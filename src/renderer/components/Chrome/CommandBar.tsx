@@ -61,8 +61,8 @@ export function CommandBar({
       )}
     >
       <div className="@container flex min-w-0 flex-1 items-center gap-2">
-        {/* The wordmark leaves when the docked controls reach it, whatever the locale makes their width. */}
-        <Wordmark className="@max-[52px]:hidden" />
+        {/* The wordmark leaves when the docked controls reach it and the unsaved dot, whatever the locale makes their width. */}
+        <Wordmark className="@max-[66px]:hidden" />
         <span className="hidden text-border-strong min-[760px]:inline" aria-hidden="true">
           ·
         </span>

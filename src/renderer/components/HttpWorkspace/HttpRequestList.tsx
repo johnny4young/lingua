@@ -196,53 +196,55 @@ export function HttpRequestList({
                 </span>
               )}
               {/* Rename, duplicate and delete float over the name's end on hover or focus, so a narrow list keeps the name. */}
-              <span className="http-request-row-actions">
-                <button
-                  type="button"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    setRenamingId(req.id);
-                  }}
-                  aria-label={t('httpWorkspace.requestList.rename.aria', {
-                    name: req.name,
-                  })}
-                  title={t('httpWorkspace.requestList.rename.title')}
-                  data-testid="http-request-list-rename"
-                  className="inline-flex h-5 w-5 items-center justify-center rounded text-fg-subtle transition-colors hover:text-fg-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
-                >
-                  <Pencil size={11} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onDuplicate(req.id);
-                  }}
-                  aria-label={t('httpWorkspace.requestList.duplicate.aria', {
-                    name: req.name,
-                  })}
-                  title={t('httpWorkspace.requestList.duplicate.title')}
-                  data-testid="http-request-list-duplicate"
-                  className="inline-flex h-5 w-5 items-center justify-center rounded text-fg-subtle transition-colors hover:text-fg-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
-                >
-                  <Copy size={11} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    handleDeleteClick(req.id);
-                  }}
-                  aria-label={t('httpWorkspace.requestList.delete.aria', {
-                    name: req.name,
-                  })}
-                  title={t('httpWorkspace.requestList.delete.title')}
-                  data-testid="http-request-list-delete"
-                  className="inline-flex h-5 w-5 items-center justify-center rounded text-fg-subtle transition-colors hover:text-error-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
-                >
-                  <Trash2 size={11} aria-hidden="true" />
-                </button>
-              </span>
+              {isRenaming ? null : (
+                <span className="http-request-row-actions">
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setRenamingId(req.id);
+                    }}
+                    aria-label={t('httpWorkspace.requestList.rename.aria', {
+                      name: req.name,
+                    })}
+                    title={t('httpWorkspace.requestList.rename.title')}
+                    data-testid="http-request-list-rename"
+                    className="inline-flex h-5 w-5 items-center justify-center rounded text-fg-subtle transition-colors hover:text-fg-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+                  >
+                    <Pencil size={11} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onDuplicate(req.id);
+                    }}
+                    aria-label={t('httpWorkspace.requestList.duplicate.aria', {
+                      name: req.name,
+                    })}
+                    title={t('httpWorkspace.requestList.duplicate.title')}
+                    data-testid="http-request-list-duplicate"
+                    className="inline-flex h-5 w-5 items-center justify-center rounded text-fg-subtle transition-colors hover:text-fg-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+                  >
+                    <Copy size={11} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      handleDeleteClick(req.id);
+                    }}
+                    aria-label={t('httpWorkspace.requestList.delete.aria', {
+                      name: req.name,
+                    })}
+                    title={t('httpWorkspace.requestList.delete.title')}
+                    data-testid="http-request-list-delete"
+                    className="inline-flex h-5 w-5 items-center justify-center rounded text-fg-subtle transition-colors hover:text-error-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+                  >
+                    <Trash2 size={11} aria-hidden="true" />
+                  </button>
+                </span>
+              )}
             </li>
           );
         })}

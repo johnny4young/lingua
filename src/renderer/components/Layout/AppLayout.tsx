@@ -337,12 +337,15 @@ function MainContent({ dockShown, dockExpanded, layoutPreset }: MainContentProps
     const restore = () => {
       programmaticRef.current = true;
       groupRef.current?.setLayout(layout.defaultLayout ?? defaultSplit);
+      // A saved drag can hold the dock shut after the hide button reopened it.
+      const dock = dockPanelRef.current;
+      if (dockExpanded && dock?.isCollapsed()) dock.expand();
       programmaticRef.current = false;
     };
     if (previous.vertical !== vertical) restore();
-    // A tab replacing Start drops the dock minimum that may have grown it; the panels
-    // register the new minimum a render later.
-    else if (previous.startShown && !startShown && !vertical && dockExpanded) {
+    // A tab replacing Start drops the dock minimum that may have grown a dock the user sized; the
+    // panels register the new minimum a render later. Without a saved drag the dock keeps its height.
+    else if (previous.startShown && !startShown && !vertical && dockExpanded && layout.defaultLayout) {
       const frame = requestAnimationFrame(restore);
       return () => cancelAnimationFrame(frame);
     }

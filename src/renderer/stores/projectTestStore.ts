@@ -40,11 +40,11 @@ export interface ProjectTestBinding {
   projectName: string;
 }
 
-/** One whole-project run as the Tests meter draws it. */
 /** The Tests list filters, in the order the dock offers them. */
 export const PROJECT_TEST_FILTERS = ['all', 'failed'] as const;
 type ProjectTestFilter = (typeof PROJECT_TEST_FILTERS)[number];
 
+/** One whole-project run as the Tests meter draws it. */
 export interface ProjectTestRunSummary {
   kind: ProjectTestRunResult['kind'];
   passed: number;

@@ -18,6 +18,11 @@
   transition: opacity var(--duration-fast) var(--curve-ease-out);
 }
 
+/* Keyboard focus without hover: the row keeps the panel colour. */
+.http-request-row:not(:hover) .http-request-row-actions {
+  --http-row-bg: var(--color-bg-panel);
+}
+
 .http-request-row[data-active='true'] .http-request-row-actions {
   --http-row-bg: var(--color-bg-inset);
 }

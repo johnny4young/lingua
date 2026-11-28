@@ -195,7 +195,7 @@ export function EditorTabs() {
     visibleTabsRef.current = visibleTabs;
   });
 
-  // A strip narrower than its tabs keeps the active one in view; the rest stay a click or an arrow key away.
+  // A strip narrower than its tabs keeps the active one in view; the rest stay an arrow key away.
   const stripRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const strip = stripRef.current;

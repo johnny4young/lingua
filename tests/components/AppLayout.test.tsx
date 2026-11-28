@@ -39,15 +39,19 @@ async function renderLayout() {
 }
 
 let groupLayoutChanged: ((layout: Record<string, number>, meta: { isUserInteraction: boolean }) => void) | undefined;
-const dockPanel = { size: 160, collapsed: false, resize: vi.fn() };
+const dockPanel = { size: 160, collapsed: false, resize: vi.fn(), expand: vi.fn() };
+const groupHandle = { setLayout: vi.fn() };
+let savedMainLayout: Record<string, number> | undefined;
 const layoutOptions: Array<{ id?: string; onlySaveAfterUserInteractions?: boolean }> = [];
 
 function MockGroup({
   children,
   className,
   onLayoutChanged,
-}: PropsWithChildren<{ className?: string; onLayoutChanged?: typeof groupLayoutChanged }>) {
+  groupRef,
+}: PropsWithChildren<{ className?: string; onLayoutChanged?: typeof groupLayoutChanged; groupRef?: { current: unknown } }>) {
   groupLayoutChanged = onLayoutChanged;
+  if (groupRef) groupRef.current = groupHandle;
   return (
     <div data-panel-group="" className={className}>
       {children}
@@ -65,7 +69,7 @@ function MockPanel({
   if (panelRef && id === 'console-panel') {
     panelRef.current = {
       collapse: vi.fn(),
-      expand: vi.fn(),
+      expand: dockPanel.expand,
       isCollapsed: () => dockPanel.collapsed,
       getSize: () => ({ asPercentage: 20, inPixels: dockPanel.size }),
       resize: dockPanel.resize,
@@ -92,7 +96,7 @@ vi.mock('react-resizable-panels', () => ({
   Separator: MockSeparator,
   useDefaultLayout: (options: { id?: string; onlySaveAfterUserInteractions?: boolean }) => {
     layoutOptions.push(options);
-    return { defaultLayout: undefined, onLayoutChanged: vi.fn() };
+    return { defaultLayout: options.id?.startsWith('lingua-main-') ? savedMainLayout : undefined, onLayoutChanged: vi.fn() };
   },
 }));
 
@@ -393,6 +397,40 @@ describe('AppLayout responsive shell', () => {
     activeTabId = 'tab-1';
     rerender(<AppLayout />);
     expect(minSizes()).toEqual(['260', '160']);
+  });
+
+  it('reopens the dock when the restored split was saved with it shut', async () => {
+    useUIStore.setState({ sidebarVisible: false, consoleVisible: true, activeBottomPanel: 'console' });
+    const { rerender } = render(<AppLayout />);
+    await screen.findByTestId('code-editor');
+    groupHandle.setLayout.mockImplementation(() => {
+      dockPanel.collapsed = true;
+    });
+    dockPanel.expand.mockClear();
+    savedMainLayout = { 'workspace-panel': 100, 'console-panel': 0 };
+    try {
+      editorTabs = [{ id: 'tab-1', language: 'javascript' }];
+      activeTabId = 'tab-1';
+      rerender(<AppLayout />);
+      await waitFor(() => expect(groupHandle.setLayout).toHaveBeenCalled());
+      expect(dockPanel.expand).toHaveBeenCalled();
+    } finally {
+      groupHandle.setLayout.mockReset();
+      dockPanel.collapsed = false;
+      savedMainLayout = undefined;
+    }
+  });
+
+  it('leaves the dock at its height when a tab replaces Start and no drag was saved', async () => {
+    useUIStore.setState({ sidebarVisible: false, consoleVisible: true, activeBottomPanel: 'console' });
+    const { rerender } = render(<AppLayout />);
+    await screen.findByTestId('code-editor');
+    groupHandle.setLayout.mockClear();
+    editorTabs = [{ id: 'tab-1', language: 'javascript' }];
+    activeTabId = 'tab-1';
+    rerender(<AppLayout />);
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    expect(groupHandle.setLayout).not.toHaveBeenCalled();
   });
 
   it('opens a dock tab hint above the tab, away from the panel it would cover', async () => {

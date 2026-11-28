@@ -162,8 +162,10 @@ try {
         await page.waitForTimeout(100);
         // Start yields height to the dock, so the list header and the output show without scrolling.
         const dockFit = await page.evaluate(() => {
-          const box = id => document.querySelector(`[data-testid="${id}"]`).getBoundingClientRect();
-          return { dock: box('results-dock').height, summaryShown: box('tests-summary').top >= box('results-dock-tab-row').bottom - 0.5 };
+          const box = id => document.querySelector(`[data-testid="${id}"]`)?.getBoundingClientRect();
+          const [dock, summary, row] = ['results-dock', 'tests-summary', 'results-dock-tab-row'].map(box);
+          if (!dock || !summary || !row) return { missing: true };
+          return { dock: dock.height, summaryShown: summary.top >= row.bottom - 0.5 };
         });
         assert(dockFit.dock >= 238 && dockFit.summaryShown, `Dock keeps its height beside Start at ${width}px, zoom ${zoom}: ${JSON.stringify(dockFit)}`);
         await output.scrollIntoViewIfNeeded();
