@@ -18,7 +18,7 @@ import type { HttpCaptureRule, HttpRequestV1, HttpResponseV1 } from './httpWorks
 const MIN_CAPTURED_SECRET_CHARS = 8;
 
 /** Whether a captured value is a secret: a long enough value bound for a secret-looking variable, or a token by shape. */
-export function isSecretCapture(
+function isSecretCapture(
   { targetVariable, value }: { targetVariable: string; value: string },
   secretKeys: ReadonlySet<string>
 ): boolean {
@@ -28,15 +28,29 @@ export function isSecretCapture(
   );
 }
 
+/** Each capture write, flagged with whether its value is a secret. */
+export function markSecretCaptures<T extends { targetVariable: string; value: string }>(
+  writes: ReadonlyArray<T>,
+  secretKeys: ReadonlySet<string>
+): Array<T & { secret: boolean }> {
+  return writes.map((write) => ({ ...write, secret: isSecretCapture(write, secretKeys) }));
+}
+
+/** The secret values among capture writes already read off a response. */
+export function secretValuesOf(
+  writes: ReadonlyArray<{ targetVariable: string; value: string }>,
+  secretKeys: ReadonlySet<string>
+): string[] {
+  return markSecretCaptures(writes, secretKeys).flatMap((write) => (write.secret ? [write.value] : []));
+}
+
 /** The values these rules pull from a response into a secret variable. */
 export function secretCaptureValues(
   response: Pick<HttpResponseV1, 'status' | 'headers' | 'body'>,
   rules: ReadonlyArray<HttpCaptureRule>,
   secretKeys: ReadonlySet<string>
 ): string[] {
-  return applyCaptureRules(response, rules)
-    .filter((write) => isSecretCapture(write, secretKeys))
-    .map(({ value }) => value);
+  return secretValuesOf(applyCaptureRules(response, rules), secretKeys);
 }
 
 interface PersistedHttpData {

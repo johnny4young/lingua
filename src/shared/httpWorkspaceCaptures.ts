@@ -87,19 +87,26 @@ export function extractCaptureValue(
   }
 }
 
+/** One value a capture rule read off a response, for the variable it writes. */
+export interface HttpCaptureWrite {
+  targetVariable: string;
+  value: string;
+  rule: HttpCaptureRule;
+}
+
 /** Resolve every enabled, targeted capture that produced a value. */
 export function applyCaptureRules(
   response: HttpCaptureSource,
   rules: ReadonlyArray<HttpCaptureRule>
-): Array<{ targetVariable: string; value: string }> {
-  const writes: Array<{ targetVariable: string; value: string }> = [];
+): HttpCaptureWrite[] {
+  const writes: HttpCaptureWrite[] = [];
   for (const rule of rules) {
     if (!rule.enabled) continue;
     const target = rule.targetVariable.trim();
     if (target.length === 0) continue;
     const value = extractCaptureValue(response, rule);
     if (value === null) continue;
-    writes.push({ targetVariable: target, value });
+    writes.push({ targetVariable: target, value, rule });
   }
   return writes;
 }

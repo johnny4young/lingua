@@ -12,12 +12,9 @@
 import { MoveRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { StatusBadge } from '../ui/StatusBadge';
-import { useAutoLogLanguage } from './dockNotices';
 
-export function AutoLogStatusPill() {
+export function AutoLogStatusPill({ language: languageLabel }: { language: string }) {
   const { t } = useTranslation();
-  const languageLabel = useAutoLogLanguage();
-  if (languageLabel === null) return null;
 
   // UI refinement — the file extension already says JS/TS; the pill
   // only needs to communicate "auto-log is on". Drop the language

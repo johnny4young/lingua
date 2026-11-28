@@ -11,7 +11,7 @@ import { useResultStore } from '../stores/resultStore';
 import { useUIStore } from '../stores/uiStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useDependencyDetectionStore } from '../stores/dependencyDetectionStore';
-import { pushInfoNotice, pushWarningNotice } from '../utils/statusNotice';
+import { pushInfoNotice } from '../utils/statusNotice';
 import { trackEvent } from '../utils/telemetry';
 import { useUtilityWorkspaceStore } from '../stores/utilityWorkspaceStore';
 import { toggleCompareDock } from '../utils/compareDock';
@@ -23,7 +23,7 @@ import {
 import { bucketVariableCount } from '../../shared/scopeSnapshot';
 import { emitCommand } from '../stores/commandBus';
 import { type AppOverlay, useGlobalShortcuts } from './useGlobalShortcuts';
-import { loadCapsuleExporter } from '../components/Editor/runCapsuleExportLoader';
+import { exportCapsuleOnDemand } from '../components/Editor/runCapsuleExportLoader';
 
 /**
  * The closure-bound dependencies `AppChrome` must hand to
@@ -303,12 +303,7 @@ export function useAppShortcuts(deps: AppShortcutDeps): void {
         pushInfoNotice('results.actions.exportCapsule.noCapsule');
         return;
       }
-      void loadCapsuleExporter()
-        .then(({ exportCapsuleWithNotice }) => exportCapsuleWithNotice(capsule))
-        .catch((error: unknown) => {
-          console.error('[run-capsule] failed to load the export pipeline', error);
-          pushWarningNotice('results.actions.exportCapsule.loadFailed');
-        });
+      void exportCapsuleOnDemand(capsule);
     },
     // Keyboard shortcut for the share-link
     // copy. Emits the same `share.trigger` command the command palette

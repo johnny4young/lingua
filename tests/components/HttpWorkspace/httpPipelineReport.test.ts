@@ -7,6 +7,8 @@ import {
   summarizePipelineRun,
 } from '../../../src/renderer/components/HttpWorkspace/httpPipelineReport';
 import type { HttpPipelineRunSnapshot, HttpPipelineV1 } from '../../../src/shared/httpPipeline';
+import { markSecretCaptures } from '../../../src/shared/httpPersistedSecrets';
+import { applyCaptureRules } from '../../../src/shared/httpWorkspaceCaptures';
 import { createBlankHttpRequest, type HttpRequestV1, type HttpResponseV1 } from '../../../src/shared/httpWorkspaceSchema';
 
 function response(overrides: Partial<HttpResponseV1> = {}): HttpResponseV1 {
@@ -41,9 +43,14 @@ const capture = (id: string, source: 'body-json' | 'header' | 'status', path: st
   enabled,
 });
 
+/** A step as the workspace hands it over: the captures its send read off the recorded response. */
+function read(req: HttpRequestV1, res: HttpResponseV1, secretKeys: ReadonlySet<string>) {
+  return readPipelineStep(req, { response: res, captures: markSecretCaptures(applyCaptureRules(res, req.captures ?? []), secretKeys) });
+}
+
 describe('readPipelineStep', () => {
   it('reports time, status text and each value a step captures, typed as code reads it', () => {
-    const step = readPipelineStep(
+    const step = read(
       request({
         captures: [
           capture('c1', 'body-json', 'id', 'deployId'),
@@ -70,11 +77,11 @@ describe('readPipelineStep', () => {
 
   it('never carries a value that looks secret: by environment key, by name or by shape', () => {
     // Values shorter than eight characters are flags and counts, as in the stored-data mask.
-    expect(readPipelineStep(request({ captures: [capture('c', 'body-json', 'count', 'authCount')] }), response(), new Set(['authCount'])).report.captures).toEqual([
+    expect(read(request({ captures: [capture('c', 'body-json', 'count', 'authCount')] }), response(), new Set(['authCount'])).report.captures).toEqual([
       { variable: 'authCount', from: 'body.count', value: '3' },
     ]);
     const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig';
-    const step = readPipelineStep(
+    const step = read(
       request({
         captures: [
           capture('c1', 'body-json', 'id', 'deployId'),
@@ -93,7 +100,7 @@ describe('readPipelineStep', () => {
   });
 
   it('reads out the first failing check with what the response gave, and counts the rest', () => {
-    const step = readPipelineStep(
+    const step = read(
       request({
         assertions: [
           { id: 'a1', source: 'status', path: '', comparator: 'equals', expected: '201', enabled: true },
@@ -111,7 +118,7 @@ describe('readPipelineStep', () => {
   });
 
   it('masks the received value when it is a token the same step captures', () => {
-    const step = readPipelineStep(
+    const step = read(
       request({
         captures: [capture('c', 'body-json', 'token', 'accessToken')],
         assertions: [{ id: 'a', source: 'body-json', path: 'token', comparator: 'equals', expected: 'x', enabled: true }],
@@ -120,7 +127,7 @@ describe('readPipelineStep', () => {
       new Set()
     );
     expect(step.report.check?.received).toBe('••••••');
-    const inside = readPipelineStep(
+    const inside = read(
       request({
         captures: [capture('c', 'body-json', 'auth.token', 'accessToken')],
         assertions: [{ id: 'a', source: 'body-json', path: 'auth', comparator: 'not-exists', expected: '', enabled: true }],
@@ -133,13 +140,13 @@ describe('readPipelineStep', () => {
   });
 
   it('reads out the first check when every check passes, and leaves out a value the response lacked', () => {
-    const passing = readPipelineStep(
+    const passing = read(
       request({ assertions: [{ id: 'a', source: 'body-json', path: 'count', comparator: 'equals', expected: '3', enabled: true }] }),
       response(),
       new Set()
     );
     expect(passing.report.check).toEqual({ expression: 'body.count == 3', pass: true, received: '3', count: 1 });
-    const missing = readPipelineStep(
+    const missing = read(
       request({ assertions: [{ id: 'a', source: 'body-json', path: 'nope', comparator: 'exists', expected: '', enabled: true }] }),
       response(),
       new Set()
@@ -148,7 +155,7 @@ describe('readPipelineStep', () => {
   });
 
   it('fails on a transport error or a changed snapshot, and captures nothing from a failed response', () => {
-    const errored = readPipelineStep(
+    const errored = read(
       request({ captures: [capture('c', 'status', '', 'code')] }),
       response({ kind: 'server-error', status: 500, statusText: 'Internal Server Error' }),
       new Set()
@@ -156,7 +163,7 @@ describe('readPipelineStep', () => {
     expect(errored.passed).toBe(false);
     expect(errored.report.captures).toEqual([]);
     const snapshot = { version: 1 as const, status: 201, body: '{"id":"other"}', recordedAt: '2026-11-20T10:00:00.000Z', scrubbers: { timestamps: false, uuids: false, ids: false, hostname: false, regex: '' } };
-    const changed = readPipelineStep(request({ snapshot }), response(), new Set());
+    const changed = read(request({ snapshot }), response(), new Set());
     expect(changed.passed).toBe(false);
     expect(changed.report.snapshotChanged).toBe(true);
   });

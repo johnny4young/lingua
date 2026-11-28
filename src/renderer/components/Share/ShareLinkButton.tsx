@@ -1,8 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, Share2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { useActiveTab } from '../../hooks/useActiveTab';
-import { emitCommand } from '../../stores/commandBus';
 import { useCommandListener } from '../../hooks/useCommandListener';
 import { Tooltip } from '../ui/chrome';
 
@@ -13,12 +11,11 @@ const FEEDBACK_RESET_MS = 1000;
  *
  * The button remains immediately available beside the results dock, but it
  * owns no encoding, clipboard, telemetry, or confirmation implementation.
- * Those concerns load through the single app-level ShareLinkController after
- * this component emits an explicit share.trigger command.
+ * Those concerns load through the single app-level ShareLinkController once
+ * `onShare`, the dock's share action, emits share.trigger.
  */
-export function ShareLinkButton() {
+export function ShareLinkButton({ onShare }: { onShare: () => void }) {
   const { t } = useTranslation();
-  const activeTab = useActiveTab();
   const [justCopied, setJustCopied] = useState(false);
   const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -42,17 +39,11 @@ export function ShareLinkButton() {
     []
   );
 
-  const handleClick = useCallback(() => {
-    emitCommand('share.trigger', { trigger: 'button' });
-  }, []);
-
-  if (!activeTab) return null;
-
   return (
     <Tooltip content={t('share.button.tooltip')}>
       <button
         type="button"
-        onClick={handleClick}
+        onClick={onShare}
         aria-label={t('share.button.aria')}
         data-testid="result-panel-share-link"
         data-just-copied={justCopied ? 'true' : 'false'}

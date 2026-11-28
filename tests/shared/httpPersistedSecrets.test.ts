@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { maskPersistedHttpData, secretCaptureValues } from '@/../shared/httpPersistedSecrets';
+import { markSecretCaptures, maskPersistedHttpData, secretCaptureValues, secretValuesOf } from '@/../shared/httpPersistedSecrets';
+import { applyCaptureRules } from '@/../shared/httpWorkspaceCaptures';
 import { chainValue } from '@/../shared/httpChain';
 import type { HttpCaptureRule, HttpRequestV1, HttpResponseV1 } from '@/../shared/httpWorkspaceSchema';
 
@@ -88,5 +89,11 @@ describe('secretCaptureValues', () => {
   it('skips plain names and short values', () => {
     expect(secretCaptureValues(body, [rule('owner', 'name')], new Set())).toEqual([]);
     expect(secretCaptureValues(body, [rule('auth', 'flag')], new Set())).toEqual([]);
+  });
+
+  it('flags writes already read off a response with the same rule', () => {
+    const writes = applyCaptureRules(body, [rule('session', 'access'), rule('owner', 'name')]);
+    expect(markSecretCaptures(writes, new Set()).map(write => write.secret)).toEqual([true, false]);
+    expect(secretValuesOf(writes, new Set(['owner']))).toEqual([TOKEN, 'ada lovelace']);
   });
 });

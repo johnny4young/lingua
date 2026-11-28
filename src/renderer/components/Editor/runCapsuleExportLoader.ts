@@ -1,18 +1,18 @@
 import type { ComponentType } from 'react';
 import type { RunCapsuleV1 } from '../../../shared/runCapsule';
+import { pushWarningNotice } from '../../utils/statusNotice';
 
 export interface RunCapsuleExportButtonProps {
-  readonly capsule: RunCapsuleV1;
+  readonly richOutputs: boolean;
+  /** Resolves true once the capsule is on the clipboard. */
+  readonly onExport: () => Promise<boolean>;
 }
 
 interface RunCapsuleExportButtonModule {
   RunCapsuleExportButton: ComponentType<RunCapsuleExportButtonProps>;
 }
 
-type CapsuleExporterModule = Pick<
-  typeof import('../../utils/exportCapsule'),
-  'exportCapsuleToClipboard' | 'exportCapsuleWithNotice'
->;
+type CapsuleExporterModule = Pick<typeof import('../../utils/exportCapsule'), 'exportCapsuleWithNotice'>;
 
 let buttonPromise: Promise<RunCapsuleExportButtonModule> | null = null;
 let exporterPromise: Promise<CapsuleExporterModule> | null = null;
@@ -36,4 +36,16 @@ export function loadRunCapsuleExportButton(): Promise<RunCapsuleExportButtonModu
 export function loadCapsuleExporter(): Promise<CapsuleExporterModule> {
   exporterPromise ??= import('../../utils/exportCapsule');
   return exporterPromise;
+}
+
+/** Exports through the lazy pipeline; a failed load logs, leaves a notice and resolves false. */
+export function exportCapsuleOnDemand(capsule: RunCapsuleV1): Promise<boolean> {
+  return loadCapsuleExporter().then(
+    module => module.exportCapsuleWithNotice(capsule),
+    (error: unknown) => {
+      console.error('[run-capsule] failed to load the export pipeline', error);
+      pushWarningNotice('results.actions.exportCapsule.loadFailed');
+      return false;
+    }
+  );
 }

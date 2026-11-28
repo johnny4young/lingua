@@ -126,9 +126,9 @@ describe('applyCaptureRules', () => {
       rule({ id: 'd', path: 'data.miss', targetVariable: 'Y' }),
       rule({ id: 'e', source: 'status', path: '', targetVariable: ' CODE ' }),
     ]);
-    expect(writes).toEqual([
-      { targetVariable: 'TOKEN', value: 'abc.def' },
-      { targetVariable: 'CODE', value: '201' },
+    expect(writes.map(({ targetVariable, value, rule }) => ({ targetVariable, value, rule: rule.id }))).toEqual([
+      { targetVariable: 'TOKEN', value: 'abc.def', rule: 'a' },
+      { targetVariable: 'CODE', value: '201', rule: 'e' },
     ]);
   });
 

@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-/** Acorn helpers the record-run and live-signal instrumenters share. */
+/** Acorn helpers the instrumenters, scope capture and the notebook session share. */
 export type AcornNode = any;
 
 export const MAX_NESTING = 400;
@@ -38,4 +38,44 @@ export function statementList(node: AcornNode): AcornNode[] | null {
   if (node.type === 'Program' || node.type === 'BlockStatement' || node.type === 'StaticBlock') return node.body;
   if (node.type === 'SwitchCase') return node.consequent;
   return null;
+}
+
+/**
+ * Calls `add` for every name a binding pattern declares, through object and
+ * array destructuring, defaults and rest. `memberObjects` also yields the base
+ * of a member target (`a` in `[a.b] = x`), which only assignments have.
+ */
+export function forEachPatternName(
+  pattern: unknown,
+  add: (name: string) => void,
+  { memberObjects = false }: { memberObjects?: boolean } = {}
+): void {
+  walkPattern(pattern, add, memberObjects, 0);
+}
+
+function walkPattern(pattern: unknown, add: (name: string) => void, memberObjects: boolean, nesting: number): void {
+  if (!isNode(pattern) || nesting > MAX_NESTING) return;
+  const depth = nesting + 1;
+  switch (pattern.type) {
+    case 'Identifier':
+      if (typeof pattern.name === 'string') add(pattern.name);
+      return;
+    case 'MemberExpression':
+      if (memberObjects) walkPattern(pattern.object, add, memberObjects, depth);
+      return;
+    case 'ObjectPattern':
+      for (const prop of pattern.properties ?? []) {
+        walkPattern(prop?.type === 'RestElement' ? prop.argument : prop?.value, add, memberObjects, depth);
+      }
+      return;
+    case 'ArrayPattern':
+      for (const element of pattern.elements ?? []) walkPattern(element, add, memberObjects, depth);
+      return;
+    case 'AssignmentPattern':
+      walkPattern(pattern.left, add, memberObjects, depth);
+      return;
+    case 'RestElement':
+      walkPattern(pattern.argument, add, memberObjects, depth);
+      return;
+  }
 }

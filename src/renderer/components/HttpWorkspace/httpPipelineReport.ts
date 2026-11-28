@@ -1,7 +1,6 @@
 /** What one pipeline step read off its response: time, captures and the check its row reads out. */
 
 import { splitVariableTokens } from '../../../shared/httpEnvironment';
-import { isSecretCapture, secretCaptureValues } from '../../../shared/httpPersistedSecrets';
 import type {
   HttpPipelineCapture,
   HttpPipelineRunSnapshot,
@@ -9,7 +8,7 @@ import type {
   HttpPipelineV1,
 } from '../../../shared/httpPipeline';
 import { runAssertions } from '../../../shared/httpWorkspaceAssertions';
-import { extractCaptureValue, parseJsonBodyOnce } from '../../../shared/httpWorkspaceCaptures';
+import { parseJsonBodyOnce, type HttpCaptureWrite } from '../../../shared/httpWorkspaceCaptures';
 import type { HttpRequestV1, HttpResponseV1 } from '../../../shared/httpWorkspaceSchema';
 import { snapshotChanges } from '../../../shared/httpSnapshot';
 import { MASKED_VALUE } from './httpScopeColors';
@@ -61,23 +60,27 @@ export function enabledCaptures(request: HttpRequestV1 | undefined) {
   return (request?.captures ?? []).filter(rule => rule.enabled && rule.targetVariable.trim().length > 0);
 }
 
-function capturesOf(request: HttpRequestV1, response: HttpResponseV1, secretKeys: ReadonlySet<string>): HttpPipelineCapture[] {
-  return enabledCaptures(request).flatMap(rule => {
-    const variable = rule.targetVariable.trim();
-    const value = extractCaptureValue(response, rule);
-    if (value === null) return [];
-    const secret = isSecretCapture({ targetVariable: variable, value }, secretKeys);
+/** A capture a send read off its recorded response, flagged when its value is a secret. */
+type HttpSentCapture = HttpCaptureWrite & { readonly secret: boolean };
+
+/** What a send hands back: the recorded response and the captures read off it. */
+export interface HttpSent {
+  readonly response: HttpResponseV1;
+  readonly captures: readonly HttpSentCapture[];
+}
+
+function capturesOf(captures: readonly HttpSentCapture[]): HttpPipelineCapture[] {
+  return captures.map(({ targetVariable: variable, value, rule, secret }) => {
     // Captured text keeps its JSON type where it has one: 3 stays a number, "3" would not.
     const shown = literalKind(value) === 'string' ? literalText(value) : value;
-    return [{ variable, from: sourceExpression(rule), ...(secret ? {} : { value: shown }) }];
+    return { variable, from: sourceExpression(rule), ...(secret ? {} : { value: shown }) };
   });
 }
 
 /** Reads a settled step; `passed` folds the transport, assertions and a pending snapshot diff. */
 export function readPipelineStep(
   request: HttpRequestV1,
-  response: HttpResponseV1,
-  secretKeys: ReadonlySet<string>
+  { response, captures }: HttpSent
 ): { passed: boolean; assertionFailures: number; report: HttpPipelineStepReport } {
   const assertions = (request.assertions ?? []).filter(assertion => assertion.enabled);
   const results = runAssertions(response, assertions);
@@ -94,7 +97,7 @@ export function readPipelineStep(
     const answer = answerAssertion(response, body, shown, result);
     // A token this step just captured is not a known secret yet, so the mask catches it here, also inside an object.
     const raw = typeof answer.value === 'string' ? answer.value : (JSON.stringify(answer.value) ?? '');
-    const secret = secretCaptureValues(response, request.captures ?? [], secretKeys).some(value => raw.includes(value));
+    const secret = captures.some(write => write.secret && raw.includes(write.value));
     check = {
       expression: assertionExpression(shown),
       pass: result.pass,
@@ -110,7 +113,7 @@ export function readPipelineStep(
     report: {
       durationMs: Math.max(0, Math.round(response.durationMs)),
       statusText: response.statusText,
-      captures: response.kind === 'success' ? capturesOf(request, response, secretKeys) : [],
+      captures: response.kind === 'success' ? capturesOf(captures) : [],
       ...(check ? { check } : {}),
       ...(snapshotChanged ? { snapshotChanged } : {}),
     },

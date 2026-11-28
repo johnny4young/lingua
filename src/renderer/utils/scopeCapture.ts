@@ -1,54 +1,8 @@
 import { parse } from 'acorn';
-
-interface AcornNode {
-  type: string;
-  [key: string]: unknown;
-}
+import { forEachPatternName, isNode, type AcornNode } from '../runtime/instrumentAst';
 
 function asNode(value: unknown): AcornNode | null {
-  return value && typeof value === 'object' && typeof (value as AcornNode).type === 'string'
-    ? (value as AcornNode)
-    : null;
-}
-
-function collectPatternNames(pattern: unknown, names: Set<string>): void {
-  const node = asNode(pattern);
-  if (!node) return;
-
-  switch (node.type) {
-    case 'Identifier': {
-      if (typeof node.name === 'string') names.add(node.name);
-      return;
-    }
-    case 'ObjectPattern': {
-      const properties = Array.isArray(node.properties) ? node.properties : [];
-      for (const property of properties) {
-        const prop = asNode(property);
-        if (!prop) continue;
-        if (prop.type === 'RestElement') {
-          collectPatternNames(prop.argument, names);
-          continue;
-        }
-        collectPatternNames(prop.value, names);
-      }
-      return;
-    }
-    case 'ArrayPattern': {
-      const elements = Array.isArray(node.elements) ? node.elements : [];
-      for (const element of elements) collectPatternNames(element, names);
-      return;
-    }
-    case 'AssignmentPattern': {
-      collectPatternNames(node.left, names);
-      return;
-    }
-    case 'RestElement': {
-      collectPatternNames(node.argument, names);
-      return;
-    }
-    default:
-      return;
-  }
+  return isNode(value) ? value : null;
 }
 
 /**
@@ -85,7 +39,7 @@ export function collectTopLevelScopeNames(code: string): string[] {
       for (const declaration of declarations) {
         const decl = asNode(declaration);
         if (!decl) continue;
-        collectPatternNames(decl.id, names);
+        forEachPatternName(decl.id, (name) => names.add(name));
       }
       continue;
     }

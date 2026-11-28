@@ -1,14 +1,12 @@
 import { StrictMode } from 'react';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RunCapsuleV1 } from '@/../shared/runCapsule';
 import { RunCapsuleExportButtonHost } from '@/components/Editor/RunCapsuleExportButtonHost';
 import type { RunCapsuleExportButtonProps } from '@/components/Editor/runCapsuleExportLoader';
-import { FIXTURE_MINIMAL_JS } from '../shared/runCapsule.fixtures';
 
 const mocks = vi.hoisted(() => ({
-  capsule: { current: null as RunCapsuleV1 | null },
   loadButton: vi.fn(),
+  loadExporter: vi.fn(),
   pushErrorNotice: vi.fn(),
 }));
 
@@ -18,14 +16,9 @@ vi.mock('@/components/Editor/runCapsuleExportLoader', async importOriginal => {
   return {
     ...actual,
     loadRunCapsuleExportButton: mocks.loadButton,
+    loadCapsuleExporter: mocks.loadExporter,
   };
 });
-
-vi.mock('@/stores/executionHistoryStore', () => ({
-  useExecutionHistoryStore: (
-    selector: (state: { latestCapsule: () => RunCapsuleV1 | null }) => unknown
-  ) => selector({ latestCapsule: () => mocks.capsule.current }),
-}));
 
 vi.mock('@/hooks/useStatusNotice', () => ({
   useStatusNotice: () => ({
@@ -44,14 +37,24 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function ExportButtonProbe({ capsule }: RunCapsuleExportButtonProps) {
-  return <button data-testid="run-capsule-export-probe">{capsule.tab.language}</button>;
+function ExportButtonProbe({ richOutputs, onExport }: RunCapsuleExportButtonProps) {
+  return (
+    <button type="button" data-testid="run-capsule-export-probe" onClick={() => void onExport()}>
+      {String(richOutputs)}
+    </button>
+  );
+}
+
+const run = vi.fn().mockResolvedValue(true);
+
+function exportAction() {
+  return { richOutputs: true, run };
 }
 
 describe('RunCapsuleExportButtonHost', () => {
   beforeEach(() => {
-    mocks.capsule.current = null;
     mocks.loadButton.mockReset();
+    mocks.loadExporter.mockReset().mockResolvedValue({});
     mocks.pushErrorNotice.mockReset();
   });
 
@@ -60,38 +63,33 @@ describe('RunCapsuleExportButtonHost', () => {
     vi.restoreAllMocks();
   });
 
-  it('does not load or advertise export before a capsule exists', () => {
-    render(<RunCapsuleExportButtonHost />);
-
-    expect(mocks.loadButton).not.toHaveBeenCalled();
-    expect(screen.queryByTestId('run-capsule-export-probe')).toBeNull();
-  });
-
-  it('passes the current capsule to the loaded control under StrictMode', async () => {
-    mocks.capsule.current = FIXTURE_MINIMAL_JS;
+  it('passes the export action to the loaded control and warms the pipeline under StrictMode', async () => {
     mocks.loadButton.mockResolvedValue({ RunCapsuleExportButton: ExportButtonProbe });
 
     render(
       <StrictMode>
-        <RunCapsuleExportButtonHost />
+        <RunCapsuleExportButtonHost action={exportAction()} />
       </StrictMode>
     );
 
-    expect((await screen.findByTestId('run-capsule-export-probe')).textContent).toBe('javascript');
+    const probe = await screen.findByTestId('run-capsule-export-probe');
+    expect(probe.textContent).toBe('true');
+    probe.click();
+    expect(run).toHaveBeenCalledTimes(1);
     // React deliberately re-runs mount effects in StrictMode. The production
     // loader absorbs these two calls into one cached module promise.
     expect(mocks.loadButton).toHaveBeenCalledTimes(2);
+    expect(mocks.loadExporter).toHaveBeenCalled();
   });
 
   it('reports a failed control chunk and does not retry in the same document', async () => {
     const error = new Error('export control chunk unavailable');
-    mocks.capsule.current = FIXTURE_MINIMAL_JS;
     mocks.loadButton.mockRejectedValue(error);
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
-    const { rerender } = render(<RunCapsuleExportButtonHost />);
+    const { rerender } = render(<RunCapsuleExportButtonHost action={exportAction()} />);
     await act(async () => undefined);
-    rerender(<RunCapsuleExportButtonHost />);
+    rerender(<RunCapsuleExportButtonHost action={exportAction()} />);
 
     expect(consoleError).toHaveBeenCalledWith(
       '[run-capsule] failed to load the export control',
@@ -103,9 +101,8 @@ describe('RunCapsuleExportButtonHost', () => {
 
   it('ignores a late module result after unmount', async () => {
     const pending = deferred<{ RunCapsuleExportButton: typeof ExportButtonProbe }>();
-    mocks.capsule.current = FIXTURE_MINIMAL_JS;
     mocks.loadButton.mockReturnValue(pending.promise);
-    const { unmount } = render(<RunCapsuleExportButtonHost />);
+    const { unmount } = render(<RunCapsuleExportButtonHost action={exportAction()} />);
 
     unmount();
     await act(async () => {

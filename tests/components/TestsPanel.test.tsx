@@ -4,7 +4,7 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import userEvent from '@testing-library/user-event';
 import i18next from 'i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DockOverflowMenu } from '../../src/renderer/components/Layout/DockOverflowMenu';
+import { DockHeaderControls } from '../../src/renderer/components/Layout/DockHeaderControls';
 import { useTestsFilterMenuRows } from '../../src/renderer/components/ProjectTests/useTestsFilter';
 import { TestsDockControls } from '../../src/renderer/components/ProjectTests/TestsDockControls';
 import { TestsMeter } from '../../src/renderer/components/ProjectTests/TestsMeter';
@@ -72,7 +72,7 @@ function TestsDock() {
 
 /** The compact dock's ⋯ menu, with the Tests rows BottomPanel passes while Tests is on screen. */
 function CompactMenu({ testsOnScreen }: { testsOnScreen: boolean }) {
-  return <DockOverflowMenu leading={useTestsFilterMenuRows(testsOnScreen)} />;
+  return <DockHeaderControls compact menuLeading={useTestsFilterMenuRows(testsOnScreen)} />;
 }
 
 function openProject(): void {

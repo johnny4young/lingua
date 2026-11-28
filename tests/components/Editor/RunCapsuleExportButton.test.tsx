@@ -42,7 +42,20 @@ vi.mock('../../../src/renderer/stores/uiStore', () => ({
   ),
 }));
 
+// The lazy loader resolves to this module; import it eagerly so fake timers never wait on a chunk.
+vi.mock('../../../src/renderer/components/Editor/runCapsuleExportLoader', async () => {
+  const { exportCapsuleWithNotice } = await import('../../../src/renderer/utils/exportCapsule');
+  return { exportCapsuleOnDemand: exportCapsuleWithNotice };
+});
+
+import type { RunCapsuleV1 } from '../../../src/shared/runCapsule';
 import { RunCapsuleExportButton } from '../../../src/renderer/components/Editor/RunCapsuleExportButton';
+import { dockExportAction } from '../../../src/renderer/hooks/useDockActions';
+
+function Button({ capsule }: { capsule: RunCapsuleV1 }) {
+  const action = dockExportAction(capsule);
+  return <RunCapsuleExportButton richOutputs={action.richOutputs} onExport={action.run} />;
+}
 import { FIXTURE_MINIMAL_JS, FIXTURE_PYTHON_CHART } from '../../shared/runCapsule.fixtures';
 
 describe('RunCapsuleExportButton', () => {
@@ -61,7 +74,7 @@ describe('RunCapsuleExportButton', () => {
   });
 
   it('renders the button when a capsule is available', () => {
-    render(<RunCapsuleExportButton capsule={FIXTURE_MINIMAL_JS} />);
+    render(<Button capsule={FIXTURE_MINIMAL_JS} />);
     const button = screen.getByTestId('result-panel-export-capsule');
     expect(button.getAttribute('aria-label')).toBe('Export run as capsule');
     expect(button.getAttribute('title')).toBe('Export this run as a JSON capsule');
@@ -70,7 +83,7 @@ describe('RunCapsuleExportButton', () => {
   it('renders neutral Spanish capsule copy', async () => {
     await i18next.changeLanguage('es');
 
-    render(<RunCapsuleExportButton capsule={FIXTURE_PYTHON_CHART} />);
+    render(<Button capsule={FIXTURE_PYTHON_CHART} />);
     const button = screen.getByTestId('result-panel-export-capsule');
     expect(button.getAttribute('aria-label')).toBe('Exporta la ejecución como cápsula');
     expect(button.getAttribute('title')).toBe('Exporta esta ejecución como una cápsula JSON');
@@ -86,7 +99,7 @@ describe('RunCapsuleExportButton', () => {
       value: { writeText },
     });
 
-    render(<RunCapsuleExportButton capsule={FIXTURE_MINIMAL_JS} />);
+    render(<Button capsule={FIXTURE_MINIMAL_JS} />);
     fireEvent.click(screen.getByTestId('result-panel-export-capsule'));
     await act(async () => {
       // Flush the microtask that resolves the clipboard.writeText
@@ -116,7 +129,7 @@ describe('RunCapsuleExportButton', () => {
       value: { writeText },
     });
 
-    render(<RunCapsuleExportButton capsule={FIXTURE_MINIMAL_JS} />);
+    render(<Button capsule={FIXTURE_MINIMAL_JS} />);
     const button = screen.getByTestId('result-panel-export-capsule');
     expect(button.getAttribute('data-just-copied')).toBe('false');
 
@@ -139,7 +152,7 @@ describe('RunCapsuleExportButton', () => {
       value: { writeText },
     });
 
-    render(<RunCapsuleExportButton capsule={FIXTURE_MINIMAL_JS} />);
+    render(<Button capsule={FIXTURE_MINIMAL_JS} />);
     const button = screen.getByTestId('result-panel-export-capsule');
 
     fireEvent.click(button);
@@ -179,14 +192,14 @@ describe('RunCapsuleExportButton', () => {
   });
 
   it('surfaces the Pro badge for capsules with richOutputs', () => {
-    render(<RunCapsuleExportButton capsule={FIXTURE_PYTHON_CHART} />);
+    render(<Button capsule={FIXTURE_PYTHON_CHART} />);
     expect(screen.queryByTestId('result-panel-export-pro-badge')).not.toBeNull();
     const button = screen.getByTestId('result-panel-export-capsule');
     expect(button.getAttribute('data-has-rich-outputs')).toBe('true');
   });
 
   it('hides the Pro badge for capsules without richOutputs', () => {
-    render(<RunCapsuleExportButton capsule={FIXTURE_MINIMAL_JS} />);
+    render(<Button capsule={FIXTURE_MINIMAL_JS} />);
     expect(screen.queryByTestId('result-panel-export-pro-badge')).toBeNull();
     const button = screen.getByTestId('result-panel-export-capsule');
     expect(button.getAttribute('data-has-rich-outputs')).toBe('false');
@@ -199,7 +212,7 @@ describe('RunCapsuleExportButton', () => {
       value: { writeText },
     });
 
-    render(<RunCapsuleExportButton capsule={FIXTURE_MINIMAL_JS} />);
+    render(<Button capsule={FIXTURE_MINIMAL_JS} />);
     fireEvent.click(screen.getByTestId('result-panel-export-capsule'));
     // Two microtasks: clipboard.writeText rejects → exportCapsuleToClipboard
     // returns `{ ok: false }` → component pushes notice.

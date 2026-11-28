@@ -3,7 +3,8 @@ import i18next from 'i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RunCapsuleV1 } from '@/../shared/runCapsule';
 import { initI18n } from '@/i18n';
-import { DockOverflowMenu } from '@/components/Layout/DockOverflowMenu';
+import { DockHeaderControls } from '@/components/Layout/DockHeaderControls';
+import type { RunCapsuleExportButtonProps } from '@/components/Editor/runCapsuleExportLoader';
 import { useResultStore } from '@/stores/resultStore';
 import { FIXTURE_MINIMAL_JS } from '../shared/runCapsule.fixtures';
 
@@ -20,16 +21,29 @@ vi.mock('@/stores/editorStore', async importOriginal => ({
   getActiveTab: () => mocks.activeTab(),
 }));
 
-vi.mock('@/stores/commandBus', () => ({ emitCommand: mocks.emitCommand }));
+vi.mock('@/stores/commandBus', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/stores/commandBus')>()),
+  emitCommand: mocks.emitCommand,
+}));
 vi.mock('@/stores/executionHistoryStore', () => ({
   useExecutionHistoryStore: (selector: (state: { latestCapsule: () => RunCapsuleV1 | null }) => unknown) =>
     selector({ latestCapsule: () => mocks.capsule.current }),
 }));
+function ExportButtonProbe({ onExport }: RunCapsuleExportButtonProps) {
+  return (
+    <button type="button" data-testid="export-probe" onClick={() => void onExport()}>
+      export
+    </button>
+  );
+}
+
 vi.mock('@/components/Editor/runCapsuleExportLoader', () => ({
-  loadCapsuleExporter: () => Promise.resolve({ exportCapsuleWithNotice: mocks.exportCapsuleWithNotice }),
+  exportCapsuleOnDemand: mocks.exportCapsuleWithNotice,
+  loadCapsuleExporter: () => Promise.resolve({}),
+  loadRunCapsuleExportButton: () => Promise.resolve({ RunCapsuleExportButton: ExportButtonProbe }),
 }));
 
-describe('DockOverflowMenu', () => {
+describe('DockHeaderControls compact menu', () => {
   beforeEach(async () => {
     initI18n('en');
     await i18next.changeLanguage('en');
@@ -44,7 +58,7 @@ describe('DockOverflowMenu', () => {
   });
 
   it('lists the notices as inert rows and runs share and export from the menu', async () => {
-    render(<DockOverflowMenu />);
+    render(<DockHeaderControls compact />);
     expect(screen.getByRole('status').textContent).toBe('Live updates paused');
     expect(screen.getByRole('status').getAttribute('data-gate-variant')).toBe('default');
 
@@ -85,7 +99,7 @@ describe('DockOverflowMenu', () => {
   });
 
   it('closes on Escape and returns focus to its trigger', () => {
-    render(<DockOverflowMenu />);
+    render(<DockHeaderControls compact />);
     const trigger = screen.getByRole('button', { name: 'More dock actions' });
     fireEvent.click(trigger);
     fireEvent.keyDown(screen.getAllByRole('menuitem')[0]!, { key: 'Escape' });
@@ -94,7 +108,7 @@ describe('DockOverflowMenu', () => {
   });
 
   it('hands focus back to its trigger on Tab, so Tab continues from there', () => {
-    render(<DockOverflowMenu />);
+    render(<DockHeaderControls compact />);
     const trigger = screen.getByRole('button', { name: 'More dock actions' });
     fireEvent.click(trigger);
     fireEvent.keyDown(screen.getAllByRole('menuitem')[0]!, { key: 'Tab' });
@@ -106,7 +120,43 @@ describe('DockOverflowMenu', () => {
     mocks.activeTab.mockReturnValue(null);
     mocks.capsule.current = null;
     useResultStore.setState({ autoRunGateReason: null });
-    const { container } = render(<DockOverflowMenu />);
-    expect(container.innerHTML).toBe('');
+    render(<DockHeaderControls compact />);
+    expect(screen.getByTestId('result-panel').innerHTML).toBe('');
+  });
+});
+
+describe('DockHeaderControls inline row', () => {
+  beforeEach(async () => {
+    initI18n('en');
+    await i18next.changeLanguage('en');
+    mocks.activeTab.mockReturnValue({ id: 'tab-1', language: 'javascript', workflowMode: 'scratchpad', autoLogEnabled: true });
+    mocks.capsule.current = FIXTURE_MINIMAL_JS;
+    useResultStore.setState({ autoRunGateReason: 'incomplete' });
+  });
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    useResultStore.setState({ autoRunGateReason: null });
+  });
+
+  it('shows the same actions inline as the compact menu lists, and runs them', async () => {
+    render(<DockHeaderControls />);
+    expect(screen.getByTestId('auto-run-gate-notice').textContent).toBe('Live updates paused');
+    expect(document.querySelector('[data-result-kind="autoLog-pill"]')?.getAttribute('aria-label')).toContain('JavaScript');
+    expect(screen.queryByTestId('dock-more')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('result-panel-share-link'));
+    expect(mocks.emitCommand).toHaveBeenCalledWith('share.trigger', { trigger: 'button' });
+
+    fireEvent.click(await screen.findByTestId('export-probe'));
+    expect(mocks.exportCapsuleWithNotice).toHaveBeenCalledWith(FIXTURE_MINIMAL_JS);
+  });
+
+  it('hides every action the model leaves out', () => {
+    mocks.activeTab.mockReturnValue(null);
+    mocks.capsule.current = null;
+    useResultStore.setState({ autoRunGateReason: null });
+    render(<DockHeaderControls />);
+    expect(screen.getByTestId('result-panel').innerHTML).toBe('');
   });
 });

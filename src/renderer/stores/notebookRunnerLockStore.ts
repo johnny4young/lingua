@@ -9,6 +9,7 @@
  */
 import { create } from 'zustand';
 import { languageHasRuntimeModes, type RuntimeMode } from '../../shared/runtimeModes';
+import { useResultStore } from './resultStore';
 
 /** TypeScript cells run on the JavaScript worker after type stripping. */
 export type NotebookRunnerKey = 'javascript' | 'python';
@@ -23,7 +24,7 @@ interface NotebookRunnerLockState {
   claimEpochs: Partial<Record<NotebookRunnerKey, number>>;
 }
 
-export const useNotebookRunnerLockStore = create<NotebookRunnerLockState>(() => ({
+const useNotebookRunnerLockStore = create<NotebookRunnerLockState>(() => ({
   owners: {},
   claimEpochs: {},
 }));
@@ -52,9 +53,15 @@ export function notebookRunnerOwner(key: NotebookRunnerKey | null): string | nul
   return useNotebookRunnerLockStore.getState().owners[key]?.tabId ?? null;
 }
 
-export function notebookRunnerClaimEpoch(key: NotebookRunnerKey | null): number {
+function claimEpoch(key: NotebookRunnerKey | null): number {
   if (!key) return 0;
   return useNotebookRunnerLockStore.getState().claimEpochs[key] ?? 0;
+}
+
+/** Taken before a run starts: `preempted()` turns true once a notebook claims the runner, which terminates that run. */
+export function watchNotebookClaim(key: NotebookRunnerKey | null): { preempted: () => boolean } {
+  const epoch = claimEpoch(key);
+  return { preempted: () => claimEpoch(key) !== epoch };
 }
 
 /** Returns an idempotent release, or null when another notebook holds the runner. */
@@ -72,6 +79,29 @@ export function claimNotebookRunner(key: NotebookRunnerKey, tabId: string): (() 
     const next = { ...owners };
     delete next[key];
     useNotebookRunnerLockStore.setState({ owners: next });
+  };
+}
+
+/** A notebook cell or a manual run holds the runner; starting would terminate it. */
+export function runnerBusy(key: NotebookRunnerKey | null): boolean {
+  return notebookRunnerOwner(key) !== null || useResultStore.getState().isManualRunning;
+}
+
+export function useRunnerBusy(key: NotebookRunnerKey | null): boolean {
+  const heldByNotebook = useNotebookRunnerLockStore(state => (key ? state.owners[key] !== undefined : false));
+  const manualRunning = useResultStore(state => state.isManualRunning);
+  return heldByNotebook || manualRunning;
+}
+
+/** Calls `listener` on every notebook claim change and whenever a manual run starts or ends. */
+export function subscribeRunnerHolders(listener: () => void): () => void {
+  const unsubscribeLock = useNotebookRunnerLockStore.subscribe(listener);
+  const unsubscribeManual = useResultStore.subscribe((state, previous) => {
+    if (state.isManualRunning !== previous.isManualRunning) listener();
+  });
+  return () => {
+    unsubscribeLock();
+    unsubscribeManual();
   };
 }
 

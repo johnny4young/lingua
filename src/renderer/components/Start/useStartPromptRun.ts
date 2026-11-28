@@ -5,11 +5,10 @@ import { useEditorStore } from '../../stores/editorStore';
 import { createDefaultTab } from '../../stores/editorTabUtils';
 import {
   editorRunnerKey,
-  notebookRunnerClaimEpoch,
-  notebookRunnerOwner,
-  useNotebookRunnerLockStore,
+  runnerBusy,
+  subscribeRunnerHolders,
+  watchNotebookClaim,
 } from '../../stores/notebookRunnerLockStore';
-import { useResultStore } from '../../stores/resultStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { loadLastAnswer } from '../../stores/tabLastAnswer';
 import type { Language } from '../../types/language';
@@ -34,11 +33,6 @@ function loadRunnerManager() {
     }
   );
   return runnerManagerLoad;
-}
-
-/** A notebook cell or a manual run holds the shared runner; starting would terminate it. */
-function runnerHeld(key: ReturnType<typeof editorRunnerKey>): boolean {
-  return Boolean(notebookRunnerOwner(key)) || useResultStore.getState().isManualRunning;
 }
 
 function lastAnswerOf(run: PromptRun): PromptAnswer | undefined {
@@ -72,11 +66,11 @@ export function useStartPromptRun(language: Language) {
       cancelPending();
       const token = ++tokenRef.current;
       const key = editorRunnerKey(language, undefined);
-      if (runnerHeld(key)) {
+      if (runnerBusy(key)) {
         setRun({ phase: 'busy', code });
         return;
       }
-      const epoch = notebookRunnerClaimEpoch(key);
+      const claim = watchNotebookClaim(key);
       setRun(previous => ({ phase: 'running', code, previous: lastAnswerOf(previous) }));
       try {
         const [runnerManager, answers, { answerKind }] = await Promise.all([
@@ -86,13 +80,13 @@ export function useStartPromptRun(language: Language) {
         ]);
         // Enter, unmount or a new owner may have come while the runner loaded.
         if (token !== tokenRef.current) return;
-        if (runnerHeld(key) || notebookRunnerClaimEpoch(key) !== epoch) {
+        if (runnerBusy(key) || claim.preempted()) {
           setRun({ phase: 'busy', code });
           return;
         }
         const result = await runnerManager.execute(language, code, { language, autoLog: true });
         if (token !== tokenRef.current) return;
-        if (notebookRunnerClaimEpoch(key) !== epoch) {
+        if (claim.preempted()) {
           setRun({ phase: 'busy', code });
           return;
         }
@@ -149,16 +143,9 @@ export function useStartPromptRun(language: Language) {
     const key = editorRunnerKey(language, undefined);
     const resume = () => {
       const waiting = runRef.current;
-      if (waiting.phase === 'busy' && !runnerHeld(key)) void execute(waiting.code);
+      if (waiting.phase === 'busy' && !runnerBusy(key)) void execute(waiting.code);
     };
-    const unsubscribeLock = useNotebookRunnerLockStore.subscribe(resume);
-    const unsubscribeManual = useResultStore.subscribe((state, previous) => {
-      if (state.isManualRunning !== previous.isManualRunning) resume();
-    });
-    return () => {
-      unsubscribeLock();
-      unsubscribeManual();
-    };
+    return subscribeRunnerHolders(resume);
   }, [execute, language]);
 
   return { run, shown: lastAnswerOf(run), edit, submit };

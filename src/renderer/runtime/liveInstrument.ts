@@ -2,7 +2,7 @@ import { Parser } from 'acorn';
 import MagicString from 'magic-string';
 import type { LiveLoopSpan } from '../../shared/liveRun';
 import { buildLineTranslator, type LineTranslator } from './debuggerInstrument';
-import { HOISTED, MAX_NESTING, isFunction, isInjected, isNode, statementList, type AcornNode } from './instrumentAst';
+import { HOISTED, MAX_NESTING, forEachPatternName, isFunction, isInjected, isNode, statementList, type AcornNode } from './instrumentAst';
 
 /**
  * Live run signal: `__lingua_live(line)` before every statement that can take
@@ -104,14 +104,12 @@ function redeclares(body: AcornNode, name: string): boolean {
   );
 }
 
-function declaresName(pattern: AcornNode | null | undefined, name: string, nesting = 0): boolean {
-  if (!isNode(pattern) || nesting > MAX_NESTING) return false;
-  if (pattern.type === 'Identifier') return pattern.name === name;
-  if (pattern.type === 'ObjectPattern') return pattern.properties.some((prop: AcornNode) => declaresName(prop.type === 'RestElement' ? prop.argument : prop.value, name, nesting + 1));
-  if (pattern.type === 'ArrayPattern') return pattern.elements.some((item: AcornNode | null) => declaresName(item, name, nesting + 1));
-  if (pattern.type === 'AssignmentPattern') return declaresName(pattern.left, name, nesting + 1);
-  if (pattern.type === 'RestElement') return declaresName(pattern.argument, name, nesting + 1);
-  return false;
+function declaresName(pattern: AcornNode | null | undefined, name: string): boolean {
+  let found = false;
+  forEachPatternName(pattern, (declared) => {
+    if (declared === name) found = true;
+  });
+  return found;
 }
 
 function wrapLoop(node: AcornNode, target: AcornNode, state: WalkState): void {
