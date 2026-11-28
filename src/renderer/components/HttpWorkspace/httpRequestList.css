@@ -13,8 +13,8 @@
   gap: 2px;
   padding-left: 14px;
   background: linear-gradient(to right, transparent, var(--http-row-bg) 14px);
+  /* Opacity only: hidden actions stay hit-testable, like the old group-hover row. */
   opacity: 0;
-  pointer-events: none;
   transition: opacity var(--duration-fast) var(--curve-ease-out);
 }
 
@@ -30,12 +30,10 @@
 .http-request-row:hover .http-request-row-actions,
 .http-request-row-actions:focus-within {
   opacity: 1;
-  pointer-events: auto;
 }
 
 @media (hover: none) {
   .http-request-row-actions {
     opacity: 1;
-    pointer-events: auto;
   }
 }
