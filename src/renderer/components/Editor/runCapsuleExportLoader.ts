@@ -38,14 +38,13 @@ export function loadCapsuleExporter(): Promise<CapsuleExporterModule> {
   return exporterPromise;
 }
 
-/** Exports through the lazy pipeline; a failed load logs, leaves a notice and resolves false. */
+/** Exports through the lazy pipeline; a failed load or export logs, leaves a notice and resolves false. */
 export function exportCapsuleOnDemand(capsule: RunCapsuleV1): Promise<boolean> {
-  return loadCapsuleExporter().then(
-    module => module.exportCapsuleWithNotice(capsule),
-    (error: unknown) => {
+  return loadCapsuleExporter()
+    .then(module => module.exportCapsuleWithNotice(capsule))
+    .catch((error: unknown) => {
       console.error('[run-capsule] failed to load the export pipeline', error);
       pushWarningNotice('results.actions.exportCapsule.loadFailed');
       return false;
-    }
-  );
+    });
 }

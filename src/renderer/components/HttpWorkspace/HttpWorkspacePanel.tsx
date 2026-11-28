@@ -14,7 +14,7 @@ import { useTranslation } from 'react-i18next';
 import { useWidthTier } from '../../hooks/useWidthTier';
 import { ResizeHandle } from '../ui/ResizeHandle';
 import { cn } from '../../utils/cn';
-import { markSecretCaptures, secretValuesOf } from '../../../shared/httpPersistedSecrets';
+import { markSecretCaptures } from '../../../shared/httpPersistedSecrets';
 import { useWorkspaceToolStore } from '../../stores/workspaceToolStore';
 import { HttpStarterRequests } from './HttpStarterRequests';
 import { isPristineRequest, type StarterPatch } from './httpStarters';
@@ -599,7 +599,8 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
         }
         // A token this response introduced was not a known secret when it was masked.
         const secretKeys = collectSecretKeys(env);
-        const answered = maskSecretValuesInResponse(response, secretValuesOf(captures, secretKeys));
+        const marked = markSecretCaptures(captures, secretKeys);
+        const answered = maskSecretValuesInResponse(response, marked.flatMap(write => (write.secret ? [write.value] : [])));
         let capsule;
         try {
           const appInfo = getBundledAppInfo();
@@ -629,7 +630,7 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
             : {}),
         });
         // Readers see the recorded response, so its captures come from it; a variable this send made secret stays secret.
-        const keysAfterSend = new Set([...secretKeys, ...markSecretCaptures(captures, secretKeys).flatMap(write => (write.secret ? [write.targetVariable] : []))]);
+        const keysAfterSend = new Set([...secretKeys, ...marked.flatMap(write => (write.secret ? [write.targetVariable] : []))]);
         return { response, captures: markSecretCaptures(applyCaptureRules(response, requestToSend.captures ?? []), keysAfterSend) };
       } catch (err) {
         // `executeHttpRequest` always settles; this catch is defensive.

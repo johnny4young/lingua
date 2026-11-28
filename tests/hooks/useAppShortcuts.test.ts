@@ -1,4 +1,4 @@
-import { act, renderHook } from '@testing-library/react';
+import { renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RunCapsuleV1 } from '@/../shared/runCapsule';
 import type { UseGlobalShortcutsOptions } from '@/hooks/useGlobalShortcuts';

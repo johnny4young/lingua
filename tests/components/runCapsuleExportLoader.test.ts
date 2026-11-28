@@ -40,4 +40,14 @@ describe('exportCapsuleOnDemand', () => {
     expect(mocks.pushWarningNotice).toHaveBeenCalledWith('results.actions.exportCapsule.loadFailed');
     expect(mocks.exportCapsuleWithNotice).not.toHaveBeenCalled();
   });
+
+  it('resolves false with the same recovery copy when the export itself throws', async () => {
+    mocks.exportCapsuleWithNotice.mockRejectedValue(new Error('serialize failed'));
+    vi.doMock('@/utils/exportCapsule', () => ({ exportCapsuleWithNotice: mocks.exportCapsuleWithNotice }));
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { exportCapsuleOnDemand } = await import('@/components/Editor/runCapsuleExportLoader');
+
+    await expect(exportCapsuleOnDemand(FIXTURE_MINIMAL_JS)).resolves.toBe(false);
+    expect(mocks.pushWarningNotice).toHaveBeenCalledWith('results.actions.exportCapsule.loadFailed');
+  });
 });
