@@ -158,3 +158,35 @@ for (const palette of ['ink', 'paper'] as const) {
     expect((await dockGeometry(page)).inMore).toEqual([]);
   });
 }
+
+for (const language of ['en', 'es'] as const) {
+  test(`moves the Tests filter into the dock menu at 375 px (${language})`, async ({ page }) => {
+    const errors: string[] = [];
+    page.on('console', message => {
+      if (message.type() === 'error') errors.push(message.text());
+    });
+    await page.setViewportSize({ width: 375, height: 812 });
+    await seedSession(page, { language });
+    await page.goto(`/?e2e=project-tests-editor&locale=${language}`);
+    await page.waitForSelector('.monaco-editor .view-lines');
+    await page.evaluate(() => window.dispatchEvent(new Event('e2e-open-test-file')));
+    await expect(page.getByTestId('tests-panel')).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    await expect(page.getByTestId('results-dock')).toHaveAttribute('data-compact', 'true');
+    await expect(page.getByTestId('tests-filter-all')).toHaveCount(0);
+    const tabList = page.getByTestId('results-dock-tab-row').getByRole('tablist');
+    expect(await tabList.evaluate(list => list.scrollWidth > list.clientWidth)).toBe(false);
+    const listBox = (await tabList.boundingBox())!;
+    const testsBox = (await page.getByTestId('bottom-panel-tests-tab').boundingBox())!;
+    expect(testsBox.x + testsBox.width).toBeLessThanOrEqual(listBox.x + listBox.width + 0.5);
+
+    await page.getByTestId('dock-more').click();
+    const radios = page.getByTestId('dock-more-menu').getByRole('menuitemradio');
+    await expect(radios).toHaveCount(2);
+    await expect(radios.first()).toHaveAttribute('aria-checked', 'true');
+    await page.getByTestId('dock-more-tests-filter-failed').click();
+    await expect(page.getByTestId('tests-list').getByTestId('tests-file')).toHaveCount(1);
+    expect(errors).toEqual([]);
+  });
+}

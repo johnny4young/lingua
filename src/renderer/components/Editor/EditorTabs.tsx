@@ -195,6 +195,23 @@ export function EditorTabs() {
     visibleTabsRef.current = visibleTabs;
   });
 
+  // A strip narrower than its tabs keeps the active one in view; the rest stay a click or an arrow key away.
+  const stripRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const strip = stripRef.current;
+    if (!strip || typeof ResizeObserver === 'undefined') return;
+    const reveal = () => {
+      const tab = strip.querySelector<HTMLElement>('[data-active="true"]');
+      if (!tab) return;
+      const edge = tab.offsetLeft + tab.offsetWidth - strip.clientWidth;
+      strip.scrollLeft = Math.min(tab.offsetLeft, Math.max(strip.scrollLeft, edge));
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(strip);
+    return () => observer.disconnect();
+  }, [activeTabId, tabs.length]);
+
   if (tabs.length === 0) {
     return (
       <div className="flex h-[34px] items-stretch" data-testid="editor-tab-start">
@@ -208,6 +225,7 @@ export function EditorTabs() {
   return (
     <>
       <div
+        ref={stripRef}
         role="group"
         aria-label={t('editorTabs.ariaLabel')}
         className="relative flex h-[34px] items-stretch overflow-hidden bg-surface-strong/72"

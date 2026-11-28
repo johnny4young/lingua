@@ -4,6 +4,8 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import userEvent from '@testing-library/user-event';
 import i18next from 'i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DockOverflowMenu } from '../../src/renderer/components/Layout/DockOverflowMenu';
+import { useTestsFilterMenuRows } from '../../src/renderer/components/ProjectTests/useTestsFilter';
 import { TestsDockControls } from '../../src/renderer/components/ProjectTests/TestsDockControls';
 import { TestsMeter } from '../../src/renderer/components/ProjectTests/TestsMeter';
 import { TestsPanel } from '../../src/renderer/components/ProjectTests/TestsPanel';
@@ -66,6 +68,11 @@ function TestsDock() {
       <TestsPanel />
     </>
   );
+}
+
+/** The compact dock's ⋯ menu, with the Tests rows BottomPanel passes while Tests is on screen. */
+function CompactMenu({ testsOnScreen }: { testsOnScreen: boolean }) {
+  return <DockOverflowMenu leading={useTestsFilterMenuRows(testsOnScreen)} />;
 }
 
 function openProject(): void {
@@ -198,6 +205,50 @@ describe('TestsPanel', () => {
     await user.click(screen.getByTestId('tests-filter-failed'));
     expect(screen.getAllByTestId('tests-file')).toHaveLength(1);
     expect(screen.getAllByTestId('tests-case').map((row) => row.dataset.status)).toEqual(['failed']);
+  });
+
+  it('moves the filter into the dock menu on a compact dock', async () => {
+    openProject();
+    installBridge();
+    const user = userEvent.setup();
+    render(
+      <>
+        <TestsDockControls compact />
+        <CompactMenu testsOnScreen />
+        <TestsPanel />
+      </>
+    );
+    await user.click(await screen.findByTestId('tests-run-all'));
+    await screen.findAllByTestId('tests-file');
+    expect(screen.queryByTestId('tests-filter-all')).toBeNull();
+
+    await user.click(screen.getByTestId('dock-more'));
+    const radios = screen.getAllByRole('menuitemradio');
+    expect(radios.map(row => [row.textContent, row.getAttribute('aria-checked')])).toEqual([
+      ['All4', 'true'],
+      ['Failed only1', 'false'],
+    ]);
+    await user.click(screen.getByTestId('dock-more-tests-filter-failed'));
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(screen.getAllByTestId('tests-file')).toHaveLength(1);
+    await user.click(screen.getByTestId('dock-more'));
+    expect(screen.getByTestId('dock-more-tests-filter-failed').getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('keeps the filter out of the dock menu while Tests is off screen', async () => {
+    openProject();
+    installBridge();
+    const user = userEvent.setup();
+    render(
+      <>
+        <TestsDockControls compact />
+        <CompactMenu testsOnScreen={false} />
+        <TestsPanel />
+      </>
+    );
+    await user.click(await screen.findByTestId('tests-run-all'));
+    await screen.findAllByTestId('tests-file');
+    expect(screen.queryByTestId('dock-more')).toBeNull();
   });
 
   it('runs one file or one test and updates only that part of the list', async () => {

@@ -60,9 +60,9 @@ export function CommandBar({
         platform === 'darwin' ? 'pl-[84px]' : 'pl-3'
       )}
     >
-      <div className="mr-auto flex min-w-0 items-center gap-2">
-        {/* Below 480 px the docked controls need the whole row. */}
-        <Wordmark className="max-[479px]:hidden" />
+      <div className="@container flex min-w-0 flex-1 items-center gap-2">
+        {/* The wordmark leaves when the docked controls reach it, whatever the locale makes their width. */}
+        <Wordmark className="@max-[52px]:hidden" />
         <span className="hidden text-border-strong min-[760px]:inline" aria-hidden="true">
           ·
         </span>

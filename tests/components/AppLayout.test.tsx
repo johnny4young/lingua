@@ -40,6 +40,7 @@ async function renderLayout() {
 
 let groupLayoutChanged: ((layout: Record<string, number>, meta: { isUserInteraction: boolean }) => void) | undefined;
 const dockPanel = { size: 160, collapsed: false, resize: vi.fn() };
+const layoutOptions: Array<{ id?: string; onlySaveAfterUserInteractions?: boolean }> = [];
 
 function MockGroup({
   children,
@@ -59,7 +60,8 @@ function MockPanel({
   id,
   className,
   panelRef,
-}: PropsWithChildren<{ id?: string; className?: string; panelRef?: { current: unknown } }>) {
+  minSize,
+}: PropsWithChildren<{ id?: string; className?: string; panelRef?: { current: unknown }; minSize?: number | string }>) {
   if (panelRef && id === 'console-panel') {
     panelRef.current = {
       collapse: vi.fn(),
@@ -70,7 +72,7 @@ function MockPanel({
     };
   }
   return (
-    <div data-panel={id} className={className}>
+    <div data-panel={id} data-min-size={minSize} className={className}>
       {children}
     </div>
   );
@@ -88,10 +90,10 @@ vi.mock('react-resizable-panels', () => ({
   Group: MockGroup,
   Panel: MockPanel,
   Separator: MockSeparator,
-  useDefaultLayout: () => ({
-    defaultLayout: undefined,
-    onLayoutChanged: vi.fn(),
-  }),
+  useDefaultLayout: (options: { id?: string; onlySaveAfterUserInteractions?: boolean }) => {
+    layoutOptions.push(options);
+    return { defaultLayout: undefined, onLayoutChanged: vi.fn() };
+  },
 }));
 
 // FloatingActionPill is mounted by AppLayout and transitively
@@ -375,6 +377,22 @@ describe('AppLayout responsive shell', () => {
     expect(await screen.findByTestId('results-dock')).toBeTruthy();
     expect(screen.getByTestId('bottom-panel-console-tab').getAttribute('aria-selected')).toBe('true');
     expect(screen.getByTestId('console-panel')).toBeTruthy();
+  });
+
+  it('lets Start yield height to the dock, and gives the editor its minimum back once a tab opens', async () => {
+    useUIStore.setState({ sidebarVisible: false, consoleVisible: true, activeBottomPanel: 'console' });
+    const { rerender } = render(<AppLayout />);
+    await screen.findByTestId('code-editor');
+    const minSizes = () =>
+      ['workspace-panel', 'console-panel'].map(id => document.querySelector(`[data-panel="${id}"]`)?.getAttribute('data-min-size'));
+    expect(minSizes()).toEqual(['160', '240']);
+    // A minimum that clamps the dock must not rewrite the saved split.
+    expect(layoutOptions.filter(option => option.id?.startsWith('lingua-main-')).every(option => option.onlySaveAfterUserInteractions)).toBe(true);
+
+    editorTabs = [{ id: 'tab-1', language: 'javascript' }];
+    activeTabId = 'tab-1';
+    rerender(<AppLayout />);
+    expect(minSizes()).toEqual(['260', '160']);
   });
 
   it('opens a dock tab hint above the tab, away from the panel it would cover', async () => {

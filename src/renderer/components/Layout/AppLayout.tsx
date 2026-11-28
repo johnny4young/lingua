@@ -24,7 +24,7 @@ import { usePresenterModeStore } from '../../stores/presenterModeStore';
 import { FloatingActionPill } from '../Toolbar/FloatingActionPill';
 import { IconButton, OverlayBackdrop } from '../ui/chrome';
 import { ResizeHandle } from '../ui/ResizeHandle';
-import { DOCK_RESIZED_KEY } from './dockTabs';
+import { DOCK_RESIZED_KEY, TESTS_DOCK_HEIGHT } from './dockTabs';
 import { ICON_GLYPH } from '../ui/iconScale';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useUIStore, writePersisted } from '../../stores/uiStore';
@@ -292,6 +292,8 @@ interface MainContentProps {
 }
 
 const DOCK_ROW_PX = 34;
+// Start scrolls, so below it the dock keeps the height its Tests list needs and Start takes the rest.
+const MIN_HEIGHT = { editor: 260, start: 160, dock: 160, dockBesideStart: TESTS_DOCK_HEIGHT } as const;
 const DEFAULT_SPLIT = {
   beside: { 'workspace-panel': 60, 'console-panel': 40 },
   below: { 'workspace-panel': 66, 'console-panel': 34 },
@@ -305,34 +307,46 @@ const DEFAULT_SPLIT = {
  */
 function MainContent({ dockShown, dockExpanded, layoutPreset }: MainContentProps) {
   const vertical = layoutPreset === 'vertical';
+  // Only drags are saved: a minimum that clamps the dock on Start must not rewrite the user's sizes.
   const verticalLayout = useDefaultLayout({
     id: 'lingua-main-vertical-layout',
     panelIds: ['workspace-panel', 'console-panel'],
     storage: localStorage,
+    onlySaveAfterUserInteractions: true,
   });
   const horizontalLayout = useDefaultLayout({
     id: 'lingua-main-horizontal-layout',
     panelIds: ['workspace-panel', 'console-panel'],
     storage: localStorage,
+    onlySaveAfterUserInteractions: true,
   });
+  const startShown = useEditorStore(s => s.tabs.length === 0);
   const layout = vertical ? verticalLayout : horizontalLayout;
   const defaultSplit = DEFAULT_SPLIT[vertical ? 'beside' : 'below'];
   const groupRef = useRef<GroupImperativeHandle | null>(null);
   const dockPanelRef = useRef<PanelImperativeHandle | null>(null);
-  const previousVerticalRef = useRef(vertical);
+  const previousRef = useRef({ vertical, startShown });
   const programmaticRef = useRef(false);
   const collapsedSize = vertical || !dockShown ? 0 : DOCK_ROW_PX;
 
   useLayoutEffect(() => {
-    // Restore each orientation's sizes without replacing the Group: its editor
-    // subtree owns the open Utilities panels and their in-memory drafts.
-    if (previousVerticalRef.current !== vertical) {
-      previousVerticalRef.current = vertical;
+    // Restore the saved sizes without replacing the Group: its editor subtree owns the open
+    // Utilities panels and their in-memory drafts.
+    const previous = previousRef.current;
+    previousRef.current = { vertical, startShown };
+    const restore = () => {
       programmaticRef.current = true;
       groupRef.current?.setLayout(layout.defaultLayout ?? defaultSplit);
       programmaticRef.current = false;
+    };
+    if (previous.vertical !== vertical) restore();
+    // A tab replacing Start drops the dock minimum that may have grown it; the panels
+    // register the new minimum a render later.
+    else if (previous.startShown && !startShown && !vertical && dockExpanded) {
+      const frame = requestAnimationFrame(restore);
+      return () => cancelAnimationFrame(frame);
     }
-  }, [vertical, layout.defaultLayout, defaultSplit]);
+  }, [vertical, startShown, layout.defaultLayout, defaultSplit, dockExpanded]);
 
   useLayoutEffect(() => {
     const panel = dockPanelRef.current;
@@ -377,7 +391,7 @@ function MainContent({ dockShown, dockExpanded, layoutPreset }: MainContentProps
           <Panel
             id="workspace-panel"
             defaultSize={`${defaultSplit['workspace-panel']}%`}
-            minSize={vertical ? 420 : 260}
+            minSize={vertical ? 420 : startShown ? MIN_HEIGHT.start : MIN_HEIGHT.editor}
           >
             <EditorArea />
           </Panel>
@@ -388,7 +402,7 @@ function MainContent({ dockShown, dockExpanded, layoutPreset }: MainContentProps
             collapsible
             collapsedSize={collapsedSize}
             defaultSize={`${defaultSplit['console-panel']}%`}
-            minSize={vertical ? 260 : 160}
+            minSize={vertical ? 260 : startShown ? MIN_HEIGHT.dockBesideStart : MIN_HEIGHT.dock}
             onResize={handleDockResize}
           >
             {dockInPanel ? (

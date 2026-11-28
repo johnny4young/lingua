@@ -1,0 +1,36 @@
+/* Row actions float over the end of the name instead of reserving its width. */
+.http-request-row {
+  position: relative;
+}
+
+.http-request-row-actions {
+  --http-row-bg: color-mix(in oklab, var(--color-bg-inset) 60%, var(--color-bg-panel));
+  position: absolute;
+  inset-block: 0;
+  right: 6px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-left: 14px;
+  background: linear-gradient(to right, transparent, var(--http-row-bg) 14px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast) var(--curve-ease-out);
+}
+
+.http-request-row[data-active='true'] .http-request-row-actions {
+  --http-row-bg: var(--color-bg-inset);
+}
+
+.http-request-row:hover .http-request-row-actions,
+.http-request-row-actions:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .http-request-row-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}

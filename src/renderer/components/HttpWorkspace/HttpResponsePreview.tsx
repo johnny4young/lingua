@@ -110,6 +110,9 @@ export interface HttpResponsePreviewProps {
   starters?: ReactNode;
 }
 
+/** Narrower than this, the views fold into a menu so the header keeps one row. */
+const HTTP_HEADER_ONE_ROW_WIDTH = 760;
+
 export function HttpResponsePreview({
   response,
   isExecuting,
@@ -289,6 +292,7 @@ export function HttpResponsePreview({
         activeTab={tab}
         onTabChange={(id) => setTab(id as PreviewTab)}
         actions={headerActions}
+        foldViewsBelow={HTTP_HEADER_ONE_ROW_WIDTH}
         trailing={
           response.redactedHeaders.length > 0 ? (
             <span
