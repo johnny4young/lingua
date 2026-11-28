@@ -40,6 +40,10 @@ export interface ProjectTestBinding {
   projectName: string;
 }
 
+/** The Tests list filters, in the order the dock offers them. */
+export const PROJECT_TEST_FILTERS = ['all', 'failed'] as const;
+type ProjectTestFilter = (typeof PROJECT_TEST_FILTERS)[number];
+
 /** One whole-project run as the Tests meter draws it. */
 export interface ProjectTestRunSummary {
   kind: ProjectTestRunResult['kind'];
@@ -67,7 +71,7 @@ interface ProjectTestState {
   cases: ProjectTestDisplayCase[] | null;
   casesTruncated: boolean;
   runningScope: ProjectTestScope | null;
-  filter: 'all' | 'failed';
+  filter: ProjectTestFilter;
   /** This session's last whole-project runs, oldest first. */
   runs: ProjectTestRunSummary[];
   /** The failed test the editor shows a card for; its result is read from `cases`. */
@@ -76,7 +80,7 @@ interface ProjectTestState {
   selectFramework: (framework: ProjectTestFramework) => void;
   run: (binding: ProjectTestBinding, scope?: ProjectTestScope) => Promise<void>;
   stop: (binding: ProjectTestBinding) => Promise<void>;
-  setFilter: (filter: 'all' | 'failed') => void;
+  setFilter: (filter: ProjectTestFilter) => void;
   focusFailure: (test: Pick<ProjectTestCase, 'file' | 'path'> | null) => void;
 }
 

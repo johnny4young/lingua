@@ -410,3 +410,37 @@ test('stacks the response under the editor until the window is wide, with the he
   await expect(page.getByTestId('http-request-list').getByTestId('http-response-history')).toHaveCount(0);
   await expect(page.getByTestId('http-response-history')).toBeVisible();
 });
+
+for (const language of ['en', 'es'] as const) {
+  test(`fits the response header and request names into a 768 px window (${language})`, async ({ page }) => {
+    const errors: string[] = [];
+    page.on('console', (message) => {
+      if (message.type() === 'error') errors.push(message.text());
+    });
+    const at = '2026-01-01T00:00:00.000Z';
+    const request = (id: string, name: string) => ({ version: 1, id, name, method: 'GET', url: `${API}/users`, headers: [], createdAt: at, updatedAt: at });
+    await openBuilder(page, language, {
+      activeRequestId: 'r2',
+      requests: [request('r1', 'Create invoice for subscription renewal'), request('r2', 'Health')],
+    });
+    await page.setViewportSize({ width: 768, height: 900 });
+    await page.getByTestId('http-request-editor-send').click();
+    await expect(page.getByTestId('http-response-preview-body-tree')).toBeVisible();
+
+    // The views fold into one menu, so numeral, views and actions keep one row.
+    const header = page.getByTestId('result-header');
+    await expect(header).toHaveAttribute('data-folded', 'true');
+    await expect(page.getByTestId('result-header-views')).toBeVisible();
+    expect((await header.boundingBox())?.height ?? 0).toBeLessThan(90);
+
+    // A row's actions never reserve the name's width; the full name stays in its tooltip.
+    const row = page.locator('[data-testid="http-request-list-row"][data-request-id="r1"]');
+    const name = row.getByTitle('Create invoice for subscription renewal');
+    const rowBox = (await row.boundingBox())!;
+    const nameBox = (await name.boundingBox())!;
+    expect(rowBox.x + rowBox.width - (nameBox.x + nameBox.width)).toBeLessThan(16);
+    await row.hover();
+    await expect(row.getByTestId('http-request-list-rename')).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+}

@@ -224,7 +224,7 @@ async function prepareDesktopSmokeCapture(): Promise<void> {
   }
 }
 
-function createSmokeTab(
+export function createSmokeTab(
   language: BuiltInLanguage,
   fileName: string,
   content: string,
@@ -236,6 +236,9 @@ function createSmokeTab(
     name: fileName || `smoke.${extensionForLanguage(language)}`,
     content,
     runtimeMode: runtimeMode ?? tab.runtimeMode,
+    // A Scratchpad tab auto-runs the same code again and restarts the console
+    // while the case is still collecting its evidence.
+    workflowMode: 'run',
   };
 }
 
@@ -424,6 +427,8 @@ export async function runDesktopSmoke(): Promise<void> {
         `${smokeCase.caseId} smoke execution`
       );
       const executionWallTimeMs = Math.round(performance.now() - executionStartedAt);
+      // The settled run has flushed its output; read it before yielding to the capture.
+      const consoleEntries = useConsoleStore.getState().entries;
       await prepareDesktopSmokeCapture();
 
       const screenshotPath = await withTimeout(
@@ -453,7 +458,6 @@ export async function runDesktopSmoke(): Promise<void> {
             ? `Expected timeout-shaped error, got: ${execution.message}`
             : `Timeout case did not match parent kill timer (executionTime=${execution.executionTime}ms vs expected ${expectedDeadline}ms)`;
       } else {
-        const consoleEntries = useConsoleStore.getState().entries;
         const sawExpectedOutput = consoleEntries.some(entry =>
           smokeCase.expectText ? entry.content.includes(smokeCase.expectText) : false
         );

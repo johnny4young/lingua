@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { MoreHorizontal } from 'lucide-react';
+import { Check, MoreHorizontal } from 'lucide-react';
 import { usePortalMenu } from '../../hooks/usePortalMenu';
 import { cn } from '../../utils/cn';
 import { IconButton } from './chrome';
@@ -10,12 +10,17 @@ const MIN_WIDTH = 220;
 
 export interface OverflowMenuItem {
   id: string;
-  icon: ReactNode;
+  /** Radio rows draw their own check. */
+  icon?: ReactNode;
   label: string;
   title?: string;
   tone?: 'warning';
-  /** A state the row reports as on; it cannot be toggled from here. */
+  /** On: an inert checkbox row, or the current choice of a radio row. */
   checked?: boolean;
+  /** One choice of a set (menuitemradio) that `run` picks. */
+  radio?: boolean;
+  /** A count or value after the label. */
+  meta?: string;
   /** Omitted for a row that only reports state. */
   run?: () => void;
 }
@@ -66,8 +71,8 @@ export function OverflowMenu({ label, items, testId, itemTestIdPrefix = testId, 
                 <button
                   key={item.id}
                   type="button"
-                  role={item.checked ? 'menuitemcheckbox' : 'menuitem'}
-                  aria-checked={item.checked}
+                  role={item.radio ? 'menuitemradio' : item.checked ? 'menuitemcheckbox' : 'menuitem'}
+                  aria-checked={item.radio ? item.checked === true : item.checked}
                   aria-disabled={item.run ? undefined : true}
                   data-testid={`${itemTestIdPrefix}-${item.id}`}
                   title={item.title}
@@ -79,9 +84,10 @@ export function OverflowMenu({ label, items, testId, itemTestIdPrefix = testId, 
                   className={cn('dropdown-rich-row flex w-full items-center gap-3 text-left', item.tone === 'warning' && 'text-warning')}
                 >
                   <span aria-hidden="true" className="flex shrink-0">
-                    {item.icon}
+                    {item.radio ? <Check size={ICON_GLYPH.md} className={item.checked ? undefined : 'invisible'} /> : item.icon}
                   </span>
                   <span>{item.label}</span>
+                  {item.meta !== undefined ? <span className="ml-auto pl-3 tabular-nums text-fg-subtle">{item.meta}</span> : null}
                 </button>
               ))}
             </div>,

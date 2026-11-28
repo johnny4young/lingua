@@ -10,15 +10,15 @@ import { loadCapsuleExporter } from '../Editor/runCapsuleExportLoader';
 import { ICON_GLYPH } from '../ui/iconScale';
 import { OverflowMenu, type OverflowMenuItem } from '../ui/OverflowMenu';
 
-/** The dock row's notices and run actions in one menu, for docks too narrow to show them inline. */
-export function DockOverflowMenu() {
+/** The dock row's notices and run actions, after the shown tab's own `leading` rows, in one menu for docks too narrow to show them inline. */
+export function DockOverflowMenu({ leading = [] }: { leading?: readonly OverflowMenuItem[] }) {
   const { t } = useTranslation();
   const hasTab = useEditorStore(state => getActiveTab(state) !== null);
   const gate = useAutoRunGateCopy();
   const autoLogLanguage = useAutoLogLanguage();
   const capsule = useExecutionHistoryStore(state => state.latestCapsule());
 
-  const rows: OverflowMenuItem[] = [];
+  const rows: OverflowMenuItem[] = [...leading];
   if (gate) {
     rows.push({ id: 'gate', icon: <PauseCircle size={ICON_GLYPH.md} />, label: gate.title, title: gate.description, tone: 'warning' });
   }

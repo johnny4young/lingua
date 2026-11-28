@@ -119,7 +119,7 @@ try {
     });
     await page.getByTestId('file-tree-footer-tests').click();
     const panel = page.getByTestId('tests-panel');
-    const runAll = panel.getByTestId('tests-run-all');
+    const runAll = page.getByTestId('tests-run-all');
     const output = panel.getByTestId('tests-output');
     await runAll.waitFor();
     // Narrow windows draw the Explorer as a drawer over the dock.
@@ -160,6 +160,14 @@ try {
           zoom
         );
         await page.waitForTimeout(100);
+        // Start yields height to the dock, so the list header and the output show without scrolling.
+        const dockFit = await page.evaluate(() => {
+          const box = id => document.querySelector(`[data-testid="${id}"]`)?.getBoundingClientRect();
+          const [dock, summary, row] = ['results-dock', 'tests-summary', 'results-dock-tab-row'].map(box);
+          if (!dock || !summary || !row) return { missing: true };
+          return { dock: dock.height, summaryShown: summary.top >= row.bottom - 0.5 };
+        });
+        assert(dockFit.dock >= 238 && dockFit.summaryShown, `Dock keeps its height beside Start at ${width}px, zoom ${zoom}: ${JSON.stringify(dockFit)}`);
         await output.scrollIntoViewIfNeeded();
         const visible = await output.evaluate(element => {
           const rect = element.getBoundingClientRect();

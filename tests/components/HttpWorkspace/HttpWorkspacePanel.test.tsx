@@ -1,5 +1,5 @@
 import type { PropsWithChildren } from 'react';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { HttpWorkspacePanel } from '../../../src/renderer/components/HttpWorkspace';
@@ -880,6 +880,21 @@ describe('HttpWorkspacePanel — collection workspace (rail-driven)', () => {
     expect(
       useEditorStore.getState().tabs.filter((t) => t.kind === 'http').length
     ).toBe(1);
+  });
+
+  it('keeps a long request name whole behind its row actions, with the full name as its tooltip', async () => {
+    const user = userEvent.setup();
+    useEditorStore.getState().addHttpTab();
+    render(<HttpWorkspacePanel />);
+    await user.click(screen.getByTestId('http-request-list-create'));
+    const id = useWorkspaceToolStore.getState().requests[0]!.id;
+    const name = 'Create invoice for subscription renewal';
+    act(() => useWorkspaceToolStore.getState().updateRequest(id, { name }));
+
+    const row = screen.getAllByTestId('http-request-list-row').find((r) => r.getAttribute('data-request-id') === id)!;
+    expect(within(row).getByTitle(name).textContent).toBe(name);
+    // The actions float over the name instead of sitting in the row's flow.
+    expect(within(row).getByTestId('http-request-list-rename').parentElement?.className).toBe('http-request-row-actions');
   });
 
   /**

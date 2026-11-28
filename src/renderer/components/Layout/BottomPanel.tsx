@@ -62,6 +62,7 @@ import { useDockRowFit } from './useDockRowFit';
 import { rankDockTabs, readDockTabUse, recordDockTabUse } from './dockTabUse';
 import { DockTabsMore } from './DockTabsMore';
 import { DockHeaderControls } from './DockHeaderControls';
+import { useTestsFilterMenuRows } from '../ProjectTests/useTestsFilter';
 import { DockOutputReport } from './DockOutputReport';
 import { MissingToolchainPanel } from './MissingToolchainPanel';
 import { useMissingActiveToolchain } from '../../hooks/useMissingActiveToolchain';
@@ -298,6 +299,8 @@ export function BottomPanel({
   if (pairNow.tests !== pairMounted.tests || pairNow.terminal !== pairMounted.terminal) setPairMounted(pairNow);
   // The Tests meter and controls answer for the project while its tests are on screen.
   const testsOnScreen = currentProject !== null && shown('tests');
+  // A compact dock lists the Tests filter in its ⋯ menu.
+  const testsFilterRows = useTestsFilterMenuRows(compact && testsOnScreen);
   // Until detection binds the test store to this project the code meter keeps the column.
   const testsBound = useProjectTestStore(state => state.rootId !== null && state.rootId === currentProject?.rootId);
 
@@ -475,7 +478,7 @@ export function BottomPanel({
             <div ref={controlsRef} className="ml-auto flex shrink-0 items-center gap-1.5 pl-2 pr-2">
               {testsOnScreen ? (
                 <Suspense fallback={null}>
-                  <TestsDockControls />
+                  <TestsDockControls compact={compact} />
                 </Suspense>
               ) : null}
               {shown('debugger') && debuggerLive && !compact ? (
@@ -483,7 +486,7 @@ export function BottomPanel({
                   <DebuggerChangesSwitch tabId={activeTabId ?? null} />
                 </Suspense>
               ) : null}
-              <DockHeaderControls compact={compact} />
+              <DockHeaderControls compact={compact} menuLeading={testsFilterRows} />
               <Tooltip
                 content={t(expanded ? 'bottomPanel.actions.hide' : 'bottomPanel.actions.show', {
                   combo: dockCombo ?? '',

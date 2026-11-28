@@ -14,6 +14,7 @@ import { useTranslation } from 'react-i18next';
 import type { HttpRequestV1 } from '../../../shared/httpWorkspaceSchema';
 import { emitCommand } from '../../stores/commandBus';
 import { cn } from '../../utils/cn';
+import './httpRequestList.css';
 
 export interface HttpRequestListProps {
   requests: ReadonlyArray<HttpRequestV1>;
@@ -131,7 +132,7 @@ export function HttpRequestList({
               tabIndex={isRenaming ? -1 : 0}
               aria-current={isActive ? 'true' : undefined}
               className={cn(
-                'group mb-0.5 flex min-h-[32px] cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-body-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70',
+                'http-request-row mb-0.5 flex min-h-[32px] cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-body-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70',
                 isActive
                   ? 'bg-bg-inset font-semibold text-fg-base'
                   : 'text-fg-muted hover:bg-bg-inset/60 hover:text-fg-base'
@@ -183,6 +184,7 @@ export function HttpRequestList({
               ) : (
                 <span
                   className="min-w-0 flex-1 truncate"
+                  title={req.name.length > 0 ? req.name : undefined}
                   onDoubleClick={(event) => {
                     event.stopPropagation();
                     setRenamingId(req.id);
@@ -193,56 +195,56 @@ export function HttpRequestList({
                     : t('httpWorkspace.requestList.rename.placeholder')}
                 </span>
               )}
-              {/* Row actions: rename / duplicate / delete. Hidden until
-                  hover or keyboard focus to keep the rail uncluttered;
-                  always reachable via Tab (focus-visible reveals them). */}
-              <span className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
-                <button
-                  type="button"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    setRenamingId(req.id);
-                  }}
-                  aria-label={t('httpWorkspace.requestList.rename.aria', {
-                    name: req.name,
-                  })}
-                  title={t('httpWorkspace.requestList.rename.title')}
-                  data-testid="http-request-list-rename"
-                  className="inline-flex h-5 w-5 items-center justify-center rounded text-fg-subtle transition-colors hover:text-fg-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
-                >
-                  <Pencil size={11} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onDuplicate(req.id);
-                  }}
-                  aria-label={t('httpWorkspace.requestList.duplicate.aria', {
-                    name: req.name,
-                  })}
-                  title={t('httpWorkspace.requestList.duplicate.title')}
-                  data-testid="http-request-list-duplicate"
-                  className="inline-flex h-5 w-5 items-center justify-center rounded text-fg-subtle transition-colors hover:text-fg-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
-                >
-                  <Copy size={11} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    handleDeleteClick(req.id);
-                  }}
-                  aria-label={t('httpWorkspace.requestList.delete.aria', {
-                    name: req.name,
-                  })}
-                  title={t('httpWorkspace.requestList.delete.title')}
-                  data-testid="http-request-list-delete"
-                  className="inline-flex h-5 w-5 items-center justify-center rounded text-fg-subtle transition-colors hover:text-error-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
-                >
-                  <Trash2 size={11} aria-hidden="true" />
-                </button>
-              </span>
+              {/* Rename, duplicate and delete float over the name's end on hover or focus, so a narrow list keeps the name. */}
+              {isRenaming ? null : (
+                <span className="http-request-row-actions">
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setRenamingId(req.id);
+                    }}
+                    aria-label={t('httpWorkspace.requestList.rename.aria', {
+                      name: req.name,
+                    })}
+                    title={t('httpWorkspace.requestList.rename.title')}
+                    data-testid="http-request-list-rename"
+                    className="inline-flex h-5 w-5 items-center justify-center rounded text-fg-subtle transition-colors hover:text-fg-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+                  >
+                    <Pencil size={11} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onDuplicate(req.id);
+                    }}
+                    aria-label={t('httpWorkspace.requestList.duplicate.aria', {
+                      name: req.name,
+                    })}
+                    title={t('httpWorkspace.requestList.duplicate.title')}
+                    data-testid="http-request-list-duplicate"
+                    className="inline-flex h-5 w-5 items-center justify-center rounded text-fg-subtle transition-colors hover:text-fg-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+                  >
+                    <Copy size={11} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      handleDeleteClick(req.id);
+                    }}
+                    aria-label={t('httpWorkspace.requestList.delete.aria', {
+                      name: req.name,
+                    })}
+                    title={t('httpWorkspace.requestList.delete.title')}
+                    data-testid="http-request-list-delete"
+                    className="inline-flex h-5 w-5 items-center justify-center rounded text-fg-subtle transition-colors hover:text-error-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+                  >
+                    <Trash2 size={11} aria-hidden="true" />
+                  </button>
+                </span>
+              )}
             </li>
           );
         })}
@@ -252,11 +254,10 @@ export function HttpRequestList({
         type="button"
         onClick={() => emitCommand('overlay.openImport')}
         data-testid="http-request-list-import"
-        title={t('httpWorkspace.empty.importAction')}
-        className="focus-ring flex h-9 w-full shrink-0 items-center gap-2 border-t border-border-subtle px-3 text-body-sm text-fg-muted transition-colors hover:bg-bg-panel-alt hover:text-fg-base"
+        className="focus-ring flex min-h-9 w-full shrink-0 items-center gap-2 border-t border-border-subtle px-3 py-2 text-left text-body-sm text-fg-muted transition-colors hover:bg-bg-panel-alt hover:text-fg-base"
       >
         <ArrowDownToLine size={12} aria-hidden="true" className="shrink-0" />
-        <span className="truncate whitespace-nowrap">{t('httpWorkspace.empty.importAction')}</span>
+        <span className="min-w-0">{t('httpWorkspace.empty.importAction')}</span>
       </button>
     </div>
   );
