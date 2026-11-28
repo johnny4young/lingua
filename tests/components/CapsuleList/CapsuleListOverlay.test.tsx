@@ -242,7 +242,7 @@ describe('CapsuleListOverlay — Pro browser', () => {
           matches: false,
           media: query,
           addEventListener: (_type: string, listener: () => void) => listeners.push(listener),
-          removeEventListener: vi.fn(),
+          removeEventListener: (_type: string, listener: () => void) => listeners.splice(listeners.indexOf(listener) >>> 0, 1),
           addListener: vi.fn(),
           removeListener: vi.fn(),
         }) as unknown as MediaQueryList
@@ -275,8 +275,16 @@ describe('CapsuleListOverlay — Pro browser', () => {
       screen.getByTestId('capsule-detail-back').focus();
       cross(true);
       expect(document.activeElement).toBe(screen.getByTestId('capsule-detail-back'));
+      // A comparison dialog stacked above keeps focus to itself.
+      fireEvent.click(screen.getByTestId('capsule-compare-button'));
+      fireEvent.click(screen.getAllByTestId('capsule-list-row')[0]!);
+      expect(screen.getByTestId('capsule-compare-modal')).toBeTruthy();
+      (document.activeElement as HTMLElement | null)?.blur();
+      cross(false);
+      expect(document.activeElement).toBe(document.body);
     } finally {
       delete (HTMLElement.prototype as { checkVisibility?: unknown }).checkVisibility;
+      vi.restoreAllMocks();
     }
   });
 

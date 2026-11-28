@@ -50,10 +50,16 @@ export function OverflowMenu({ label, items, testId, itemTestIdPrefix = testId, 
       const active = document.activeElement;
       if (!trigger || !active || !(trigger.contains(active) || menu?.contains(active))) return;
       getFocusableElements(document.body)
-        .find(element => trigger.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING && !menu?.contains(element))
+        .find(
+          element =>
+            trigger.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING &&
+            !menu?.contains(element) &&
+            !element.closest('[inert]') &&
+            element.checkVisibility?.() !== false
+        )
         ?.focus();
     },
-    []
+    [triggerRef, menuRef]
   );
 
   return (

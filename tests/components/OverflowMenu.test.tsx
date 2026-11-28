@@ -41,6 +41,9 @@ describe('OverflowMenu', () => {
         <>
           <button type="button">Before</button>
           {withMenu ? <OverflowMenu label="More" testId="dock-more" items={actions()} /> : null}
+          <div inert>
+            <button type="button">Behind a dialog</button>
+          </div>
           <button type="button">Hide</button>
         </>
       );

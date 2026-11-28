@@ -143,9 +143,12 @@ export function CapsuleListOverlay({ onClose }: CapsuleListOverlayProps) {
     if (detailOpen && backRef.current?.checkVisibility?.()) backRef.current.focus({ preventScroll: true });
   }, [detailOpen]);
 
+  const stacked = comparePair !== null || regressionCapsule !== null || workspaceCapsule !== null;
   // Crossing 768 px hides the pane holding focus (the list beside an open detail, or Back); focus follows to what shows.
   const browserRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    // A dialog stacked above (compare, regression or workspace export) owns focus while it is open.
+    if (stacked) return;
     const narrow = window.matchMedia(NARROW_QUERY);
     const refocus = () => {
       const active = document.activeElement;
@@ -156,7 +159,7 @@ export function CapsuleListOverlay({ onClose }: CapsuleListOverlayProps) {
     };
     narrow.addEventListener('change', refocus);
     return () => narrow.removeEventListener('change', refocus);
-  }, []);
+  }, [stacked]);
 
   // Requested with the list's return to the screen; focused once it has rendered.
   const [listFocusRequest, setListFocusRequest] = useState(0);
