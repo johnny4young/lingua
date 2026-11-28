@@ -8,7 +8,8 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import type { ShortcutId } from '../../data/keyboardShortcuts';
 import { useDebuggerControls } from './useDebuggerControls';
 import { useLineWidget } from '../Editor/useLineWidget';
-import { DEBUGGER_HUD_HEIGHT, setStepHudLine } from './debuggerHudGeometry';
+import { answerLayout, type AnswerRow } from '../Editor/answerLayout';
+import { DEBUGGER_HUD_HEIGHT } from './debuggerHudGeometry';
 import { Glyph } from '../ui/Glyph';
 import type { GlyphName } from '../ui/glyphSet';
 import './stepHud.css';
@@ -41,17 +42,28 @@ export function DebuggerStepHud({ editor, monaco, tabId }: DebuggerStepHudProps)
 
   useEffect(() => {
     if (!editor || !monaco || line === null) return;
-    let zoneId = '';
-    editor.changeViewZones((accessor) => {
-      // Ordinal 0 keeps this row above an answer's row under the same line.
-      zoneId = accessor.addZone({ afterLineNumber: line, ordinal: 0, heightInPx: DEBUGGER_HUD_HEIGHT, domNode: document.createElement('div'), suppressMouseDown: true });
-    });
+    const layout = answerLayout(editor);
     const tracker = editor.createDecorationsCollection([{ range: new monaco.Range(line, 1, line, 1), options: {} }]);
-    setStepHudLine(editor, () => tracker.getRange(0)?.startLineNumber ?? line);
+    // First in the stack under its line, above any answer's row.
+    const row: AnswerRow = { line, height: DEBUGGER_HUD_HEIGHT };
+    layout.publish('hud', { rows: [row] });
+    let frame = 0;
+    // An edit can part the row from the paused line; it rejoins the line once the edit settles.
+    const edits = editor.onDidChangeModelContent(() => {
+      if (frame !== 0) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        const tracked = tracker.getRange(0)?.startLineNumber ?? row.line;
+        if (tracked === row.line) return;
+        row.line = tracked;
+        layout.publish('hud', { rows: [row] });
+      });
+    });
     return () => {
-      setStepHudLine(editor, null);
+      cancelAnimationFrame(frame);
+      edits.dispose();
       tracker.clear();
-      editor.changeViewZones((accessor) => accessor.removeZone(zoneId));
+      layout.publish('hud');
     };
   }, [editor, monaco, line]);
   // Edits move the reserved row, so the toolbar follows the line.

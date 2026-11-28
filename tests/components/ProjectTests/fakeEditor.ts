@@ -5,7 +5,9 @@ import { vi } from 'vitest';
 export function fakeEditor(options: { lines?: string[]; contentWidth?: number } = {}) {
   const lines = options.lines ?? Array.from({ length: 20 }, () => 'x');
   const node = document.createElement('div');
-  const zones: Array<{ afterLineNumber: number; heightInPx: number }> = [];
+  const zones: Array<{ afterLineNumber: number; heightInPx: number; marginDomNode?: HTMLElement }> = [];
+  /** Run-rail classes by line, as the rail's decorations carry them. */
+  const rails = new Map<number, string>();
   const widgets: monacoTypes.editor.IContentWidget[] = [];
   let keyListener: ((event: { browserEvent: KeyboardEvent }) => void) | null = null;
   const disposable = { dispose: vi.fn() };
@@ -20,14 +22,18 @@ export function fakeEditor(options: { lines?: string[]; contentWidth?: number } 
     getOption: (option: number) => (option === 1 ? 20 : { typicalHalfwidthCharacterWidth: 8 }),
     getOffsetForColumn: (_line: number, column: number) => (column - 1) * 8,
     getScrollLeft: () => 0,
-    changeViewZones: (callback: (accessor: { addZone: (zone: never) => string; removeZone: (id: string) => void }) => void) =>
+    changeViewZones: (callback: (accessor: { addZone: (zone: never) => string; removeZone: (id: string) => void; layoutZone: (id: string) => void }) => void) =>
       callback({
         addZone: zone => {
           zones.push(zone);
           return String(zones.length);
         },
         removeZone: id => zones.splice(Number(id) - 1, 1, { afterLineNumber: -1, heightInPx: 0 }),
+        layoutZone: () => undefined,
       }),
+    getLineDecorations: (line: number) => (rails.has(line) ? [{ options: { linesDecorationsClassName: rails.get(line) } }] : []),
+    onDidChangeModel: () => disposable,
+    onDidChangeModelDecorations: () => disposable,
     createDecorationsCollection: vi.fn(() => ({ clear: vi.fn(), getRange: () => null })),
     addContentWidget: (widget: monacoTypes.editor.IContentWidget) => {
       widgets.push(widget);
@@ -42,7 +48,7 @@ export function fakeEditor(options: { lines?: string[]; contentWidth?: number } 
     onDidLayoutChange: () => disposable,
     onDidScrollChange: () => disposable,
     onDidChangeConfiguration: () => disposable,
-    getLayoutInfo: () => ({ contentWidth: options.contentWidth ?? 1200 }),
+    getLayoutInfo: () => ({ contentWidth: options.contentWidth ?? 1200, decorationsLeft: 34, decorationsWidth: 26 }),
     onKeyDown: (listener: typeof keyListener) => {
       keyListener = listener;
       return disposable;
@@ -72,6 +78,7 @@ export function fakeEditor(options: { lines?: string[]; contentWidth?: number } 
     monaco: monaco as unknown as typeof monacoTypes,
     node,
     zones,
+    rails,
     activeZones: () => zones.filter(zone => zone.afterLineNumber > 0),
     widgets,
     pressEscape: () => keyListener?.({ browserEvent: new KeyboardEvent('keydown', { key: 'Escape' }) }),

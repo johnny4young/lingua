@@ -10,6 +10,7 @@ import { useExplainPanelStore } from '../../stores/explainPanelStore';
 import { useResultStore } from '../../stores/resultStore';
 import { languageSupportsDebugger } from '../../utils/languageMeta';
 import { describeError } from '../../utils/describeError';
+import { answerLayout } from '../Editor/answerLayout';
 import { useLineWidget } from '../Editor/useLineWidget';
 import { useErrorLineMarks } from '../../hooks/useErrorLineMarks';
 
@@ -21,8 +22,6 @@ export interface ErrorLineRowProps {
   monaco: typeof monacoTypes | null;
   tabId: string | null;
   language: string | undefined;
-  /** The width the actions take after the line's text, so inline results can make room. */
-  onWidthChange?: (reserve: { line: number; width: number } | null) => void;
 }
 
 /**
@@ -30,7 +29,7 @@ export interface ErrorLineRowProps {
  * error text itself stays in the line's inline result, so nothing is shown
  * twice and no row is reserved that would shift the code.
  */
-export function ErrorLineRow({ editor, monaco, tabId, language, onWidthChange }: ErrorLineRowProps) {
+export function ErrorLineRow({ editor, monaco, tabId, language }: ErrorLineRowProps) {
   const { t } = useTranslation();
   const error = useResultStore((state) => state.error);
   const explainable = useEntitlement('LOCAL_AI');
@@ -50,23 +49,21 @@ export function ErrorLineRow({ editor, monaco, tabId, language, onWidthChange }:
   // The tint and the gutter mark load with these actions, on the first failure on a known line.
   useErrorLineMarks(editor, monaco);
 
+  // The actions reserve their width after the line's text, so answers on the line make room.
   useEffect(() => {
-    if (!onWidthChange) return;
-    if (line === null || typeof ResizeObserver === 'undefined') {
-      onWidthChange(null);
-      return;
-    }
+    if (!editor || line === null || typeof ResizeObserver === 'undefined') return;
+    const layout = answerLayout(editor);
     const observer = new ResizeObserver(() => {
       const width = Math.ceil(node.getBoundingClientRect().width);
       if (!compact) fullWidthRef.current = width;
-      onWidthChange({ line, width });
+      layout.publish('actions', { lineEnds: new Map([[line, width]]) });
     });
     observer.observe(node);
     return () => {
       observer.disconnect();
-      onWidthChange(null);
+      layout.publish('actions');
     };
-  }, [line, node, onWidthChange, compact]);
+  }, [editor, line, node, compact]);
 
   useEffect(() => {
     if (!editor || line === null) return;

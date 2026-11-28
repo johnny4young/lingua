@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type * as monacoTypes from 'monaco-editor';
 import { useTranslation } from 'react-i18next';
@@ -16,8 +16,9 @@ import { parentDirOf } from '../../utils/filePath';
 import { formatWholeDuration } from '../../utils/latencyScale';
 import { projectTestFailureHeadline } from '../../utils/projectTestFailure';
 import { AnswerColumnHeader } from '../Editor/AnswerColumnHeader';
-import { inferKind } from '../Editor/inlineResultWidgetDom';
+import { answerKind } from '../Answer/answerObjectModel';
 import { railDecoration } from '../Editor/pulseRailDecoration';
+import { isClipped } from '../Editor/inlineResultWidgetDom';
 import { useAnswerColumnWidgets } from './answerColumn';
 import { openProjectFileAt, openTestFailure } from './openTestFailure';
 import { TestFailureCard } from './TestFailureCard';
@@ -45,7 +46,7 @@ export function TestLineAnswers({ editor, monaco, headerSlot = null }: TestLineA
   const tab = useEditorStore(
     useShallow(state => {
       const active = getActiveTab(state);
-      return { id: active?.id, rootId: active?.rootId, file: active?.relativePath };
+      return { id: active?.id, rootId: active?.rootId, file: active?.relativePath, language: active?.language };
     })
   );
   const rootId = useProjectTestStore(state => state.rootId);
@@ -61,6 +62,9 @@ export function TestLineAnswers({ editor, monaco, headerSlot = null }: TestLineA
   );
   const focusedAnswer = focused ? answers.find(answer => answer.kind === 'assertion' && sameTest(answer.test, focused)) : undefined;
   const entry = focusedAnswer?.kind === 'assertion' ? focusedAnswer.test : undefined;
+  // The card repeats the assertion only while its line answer cannot show it.
+  const [hiddenKey, setHiddenKey] = useState<string | null>(null);
+  const headline = entry && hiddenKey === focusedAnswer?.key ? projectTestFailureHeadline(entry.failureMessage) : null;
   const lookup = useCodeUnderTestChange(entry);
   const change = lookup.status === 'done' ? lookup.change : null;
   const { nodes, crowded } = useAnswerColumnWidgets(editor, monaco, answers);
@@ -112,10 +116,28 @@ export function TestLineAnswers({ editor, monaco, headerSlot = null }: TestLineA
         : null}
       {answers.map(answer => {
         const node = nodes.get(answer.key);
-        return node ? createPortal(<LineAnswer answer={answer} file={file} change={answer === focusedAnswer ? change : null} />, node, answer.key) : null;
+        return node ? createPortal(
+              <LineAnswer
+                answer={answer}
+                file={file}
+                language={tab.language}
+                change={answer === focusedAnswer ? change : null}
+                onHidden={answer === focusedAnswer ? hidden => setHiddenKey(hidden ? answer.key : null) : undefined}
+              />,
+              node,
+              answer.key
+            ) : null;
       })}
       {entry && lookup.status === 'done' && tab.id ? (
-        <TestFailureCard editor={editor} monaco={monaco} entry={entry} change={change} tabId={tab.id} answeredLines={answeredLines} />
+        <TestFailureCard
+          editor={editor}
+          monaco={monaco}
+          entry={entry}
+          change={change}
+          tabId={tab.id}
+          answeredLines={answeredLines}
+          headline={headline}
+        />
       ) : null}
     </>
   );
@@ -128,8 +150,56 @@ function answerRailState(answer: TestLineAnswer): PulseRailLine['state'] | null 
   return answer.test.status === 'failed' ? 'reached' : null;
 }
 
-function LineAnswer({ answer, file, change }: { answer: TestLineAnswer; file: string; change: CodeChange | null }) {
+/** Calls `onHidden` with whether the assertion's values or message are cut or wrapped out of the line answer. */
+function useAssertionHidden(
+  body: RefObject<HTMLSpanElement | null>,
+  link: RefObject<HTMLButtonElement | null>,
+  onHidden: ((hidden: boolean) => void) | undefined
+) {
+  const report = useEffectEvent((hidden: boolean) => onHidden?.(hidden));
+  const watching = onHidden !== undefined;
+  useLayoutEffect(() => {
+    const bodyNode = body.current;
+    const linkNode = link.current;
+    if (!watching || !bodyNode || !linkNode) return;
+    const check = () => {
+      report(
+        linkNode.getBoundingClientRect().bottom > bodyNode.getBoundingClientRect().bottom + 1 ||
+          isClipped(linkNode) ||
+          isClipped(linkNode.querySelector('[data-headline]'))
+      );
+    };
+    // The observer's first callback measures; without one, measure once now.
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(check);
+    if (!observer) check();
+    observer?.observe(bodyNode);
+    observer?.observe(linkNode);
+    return () => {
+      observer?.disconnect();
+      report(false);
+    };
+  }, [body, link, watching]);
+}
+
+function LineAnswer({
+  answer,
+  file,
+  language,
+  change,
+  onHidden,
+}: {
+  answer: TestLineAnswer;
+  file: string;
+  language: string | undefined;
+  change: CodeChange | null;
+  onHidden?: (hidden: boolean) => void;
+}) {
   const { t } = useTranslation();
+  const bodyRef = useRef<HTMLSpanElement>(null);
+  const linkRef = useRef<HTMLButtonElement>(null);
+  useAssertionHidden(bodyRef, linkRef, onHidden);
+  const expected = answer.kind === 'assertion' ? answer.test.expected : undefined;
+  const expectedKind = useMemo(() => (expected === undefined ? undefined : answerKind({ text: expected, language })), [expected, language]);
   // Opening also reveals the assertion line, which can be off screen in a long test.
   const focus = (test: ProjectTestDisplayCase) => void openTestFailure(test);
   let tag: string;
@@ -195,6 +265,7 @@ function LineAnswer({ answer, file, change }: { answer: TestLineAnswer; file: st
     body = (
       <>
         <button
+          ref={linkRef}
           type="button"
           className="test-answer-link flex min-w-0 items-center gap-2.5"
           onClick={() => focus(test)}
@@ -207,12 +278,12 @@ function LineAnswer({ answer, file, change }: { answer: TestLineAnswer; file: st
                 {test.received}
               </span>
               <span className="shrink-0 text-fg-subtle">{t('projectTests.line.expected')}</span>
-              <span className="test-answer-pill" data-tone={inferKind(test.expected)}>
+              <span className="test-answer-pill" data-tone={expectedKind}>
                 {test.expected}
               </span>
             </>
           ) : (
-            <span className="truncate text-value-error">{projectTestFailureHeadline(test.failureMessage) ?? t('projectTests.line.failed')}</span>
+            <span className="truncate text-value-error" data-headline>{projectTestFailureHeadline(test.failureMessage) ?? t('projectTests.line.failed')}</span>
           )}
         </button>
         {change ? (
@@ -232,7 +303,7 @@ function LineAnswer({ answer, file, change }: { answer: TestLineAnswer; file: st
   return (
     <div className="test-answer" data-testid="test-line-answer" data-kind={answer.kind} data-line={answer.line}>
       <span className="dot-leader test-answer-leader" data-tone={tone} aria-hidden="true" />
-      <span className="test-answer-body">
+      <span ref={bodyRef} className="test-answer-body">
         <span className="test-answer-tag" data-tone={tone}>
           {tag}
         </span>

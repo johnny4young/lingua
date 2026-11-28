@@ -13,7 +13,7 @@ import { monacoLanguageFor } from '../../utils/languageMeta';
 import { useLineWidget } from '../Editor/useLineWidget';
 import { LanguageSquare } from '../ui/LanguageSquare';
 import { lineEnd } from '../Editor/answerColumnGeometry';
-import { answerLinesOf, onAnswerLinesChange } from '../Editor/answerLines';
+import { answerLayout } from '../Editor/answerLayout';
 import { answerColumn } from './answerColumn';
 import { useColorizedLines, type ColorToken } from './colorizedLines';
 import { explainTestFailureText, type CodeChange } from './codeUnderTestChange';
@@ -31,6 +31,8 @@ export interface TestFailureCardProps {
   tabId: string;
   /** Lines with their own answer, which the card must not cover. */
   answeredLines: readonly number[];
+  /** The assertion's message, given only while its line answer has no room to show it. */
+  headline?: string | null;
 }
 
 /**
@@ -38,7 +40,7 @@ export interface TestFailureCardProps {
  * uncommitted change in the code under test and what to do next. It reserves
  * rows only when the code or answers beside it would run under it.
  */
-export function TestFailureCard({ editor, monaco, entry, change, tabId, answeredLines }: TestFailureCardProps) {
+export function TestFailureCard({ editor, monaco, entry, change, tabId, answeredLines, headline = null }: TestFailureCardProps) {
   const { t } = useTranslation();
   const rootId = useProjectTestStore(state => state.rootId);
   const projectName = useProjectTestStore(state => state.projectName);
@@ -84,13 +86,13 @@ export function TestFailureCard({ editor, monaco, entry, change, tabId, answered
       const charWidth = editor.getOption(monaco.editor.EditorOption.fontInfo).typicalHalfwidthCharacterWidth;
       const model = editor.getModel();
       const last = model ? Math.min(model.getLineCount(), line + Math.ceil(height / lineHeight)) : line;
-      const code = answerLinesOf(editor, 'code');
+      const reservations = answerLayout(editor);
       // Rows answers already take under the line come before the card.
-      const offset = (code.below.get(line) ?? 0) + (answerLinesOf(editor, 'tests').below.get(line) ?? 0);
+      const offset = reservations.offset('card', line);
       let reserve = false;
       for (let next = line + 1; model && next <= last && !reserve; next += 1) {
         const end = lineEnd(editor, next) ?? model.getLineMaxColumn(next) * charWidth;
-        reserve = end + 16 > left || answeredLines.includes(next) || code.beside.has(next);
+        reserve = end + 16 > left || answeredLines.includes(next) || reservations.lineTaken(next);
       }
       setBox(current =>
         current.left === left && current.width === width && current.reserve === reserve && current.offset === offset
@@ -112,8 +114,7 @@ export function TestFailureCard({ editor, monaco, entry, change, tabId, answered
       editor.onDidScrollChange(event => {
         if (event.scrollLeftChanged) schedule();
       }),
-      { dispose: onAnswerLinesChange(editor, 'code', schedule) },
-      { dispose: onAnswerLinesChange(editor, 'tests', schedule) },
+      { dispose: answerLayout(editor).onChange('card', schedule) },
     ];
     return () => {
       cancelAnimationFrame(frame);
@@ -133,18 +134,15 @@ export function TestFailureCard({ editor, monaco, entry, change, tabId, answered
   }, [editor]);
 
   useEffect(() => {
-    if (!editor || !box.reserve) return;
-    let zoneId = '';
-    editor.changeViewZones(accessor => {
-      zoneId = accessor.addZone({
-        afterLineNumber: line,
-        heightInPx: height,
-        domNode: document.createElement('div'),
-        suppressMouseDown: true,
-      });
-    });
-    return () => editor.changeViewZones(accessor => accessor.removeZone(zoneId));
+    if (!editor) return;
+    // Last in the stack under its line; a new height resizes the row in place.
+    answerLayout(editor).publish('card', { rows: box.reserve ? [{ line, height }] : [] });
   }, [editor, line, height, box.reserve]);
+
+  useEffect(() => {
+    if (!editor) return;
+    return () => answerLayout(editor).publish('card');
+  }, [editor]);
 
   useLineWidget(editor, monaco, line, node, { id: CARD_ID, placement: 'below' });
 
@@ -212,6 +210,14 @@ export function TestFailureCard({ editor, monaco, entry, change, tabId, answered
             <X size={12} aria-hidden="true" />
           </button>
         </div>
+        {headline ? (
+          <div
+            className="border-b border-border-subtle px-3 py-1.5 font-mono text-[12.5px] leading-[20px] text-value-error [overflow-wrap:anywhere]"
+            data-testid="test-failure-headline"
+          >
+            {headline}
+          </div>
+        ) : null}
         {change ? (
           <div
             className="whitespace-pre py-2 font-mono text-[12.5px] leading-[22px]"

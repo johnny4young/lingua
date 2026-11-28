@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createInlineResultNode, inferKind } from '@/components/Editor/inlineResultWidgetDom';
+import { createInlineResultNode } from '@/components/Editor/inlineResultWidgetDom';
 import { isHiddenUndefinedLineResult } from '@/hooks/inlineResultVisibility';
 
 describe('inline result widget shell', () => {
@@ -17,8 +17,4 @@ describe('inline result widget shell', () => {
     expect(isHiddenUndefinedLineResult({ line: 4, value: 'undefined', type: 'magic' })).toBe(false);
   });
 
-  it('infers a kind from printed text', () => {
-    expect(['1', 'true', '[1]', '{}', 'null', 'x'].map(inferKind)).toEqual(['number', 'boolean', 'array', 'object', 'null', 'string']);
-    expect(['+0', '-0', '-4.9', '+1.5', '+', '1e3'].map(inferKind)).toEqual(['number', 'number', 'number', 'number', 'string', 'string']);
-  });
 });

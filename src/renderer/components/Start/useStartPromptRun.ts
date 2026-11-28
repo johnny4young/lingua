@@ -79,7 +79,11 @@ export function useStartPromptRun(language: Language) {
       const epoch = notebookRunnerClaimEpoch(key);
       setRun(previous => ({ phase: 'running', code, previous: lastAnswerOf(previous) }));
       try {
-        const [runnerManager, answers] = await Promise.all([loadRunnerManager(), loadLastAnswer()]);
+        const [runnerManager, answers, { answerKind }] = await Promise.all([
+          loadRunnerManager(),
+          loadLastAnswer(),
+          import('../Answer/answerObjectModel'),
+        ]);
         // Enter, unmount or a new owner may have come while the runner loaded.
         if (token !== tokenRef.current) return;
         if (runnerHeld(key) || notebookRunnerClaimEpoch(key) !== epoch) {
@@ -92,7 +96,7 @@ export function useStartPromptRun(language: Language) {
           setRun({ phase: 'busy', code });
           return;
         }
-        setRun({ phase: 'answered', code, answer: promptAnswer(answers, code, result, Date.now()) });
+        setRun({ phase: 'answered', code, answer: promptAnswer(answers, answerKind, code, result, Date.now(), language) });
       } catch (error) {
         if (token !== tokenRef.current) return;
         const name = error instanceof Error ? error.name : 'Error';

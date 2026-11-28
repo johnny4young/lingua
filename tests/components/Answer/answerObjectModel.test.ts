@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readLiteral } from '@/components/Answer/answerLiteral';
 import { detectColour, detectGauge, detectIsoDate } from '@/components/Answer/answerDetectors';
-import { formatAnswerNumber, readAnswer, type AnswerInput } from '@/components/Answer/answerObjectModel';
+import { formatAnswerNumber, lineResultRole, readAnswer, type AnswerInput } from '@/components/Answer/answerObjectModel';
 import type { RichOutputPayload } from '../../../src/shared/richOutput';
 
 const NOW = Date.UTC(2026, 10, 11, 11, 0);
@@ -257,5 +257,25 @@ describe('readAnswer', () => {
     const table: RichOutputPayload = { kind: 'table', columns: ['f'], rows: [[{ kind: 'function', name: 'go' }]] };
     const picture = read({ text: 'x', payload: table }).picture;
     expect(picture?.kind === 'table' ? picture.rows[0]![0]!.text : null).toBe('[Function: go]');
+  });
+});
+
+describe('lineResultRole', () => {
+  it('reads a run line as a value, printed output or an error, and a paused variable as a value', () => {
+    expect(['result', 'autoLog', 'log', 'info', 'warn', 'error'].map(type => lineResultRole({ type: type as 'log' }))).toEqual([
+      'value',
+      'value',
+      'stdout',
+      'stdout',
+      'stderr',
+      'error',
+    ]);
+    expect(lineResultRole({ type: 'log', name: 'arr' })).toBe('value');
+  });
+
+  it('gives the kind the inline answers draw to the surfaces that only tag a value', () => {
+    expect(['[1]', '{}', '42', 'true', 'null', 'x'].map(text => read(text).kind)).toEqual(['array', 'object', 'number', 'boolean', 'null', 'string']);
+    expect(py("'x'").kind).toBe('string');
+    expect(py('None').kind).toBe('null');
   });
 });

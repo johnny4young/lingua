@@ -4,6 +4,7 @@ import type * as monacoTypes from 'monaco-editor';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initI18n } from '../../../src/renderer/i18n';
 import { ErrorLineRow } from '../../../src/renderer/components/AI/ErrorLineRow';
+import { answerLayout } from '../../../src/renderer/components/Editor/answerLayout';
 import { describeError } from '../../../src/renderer/utils/describeError';
 import { useDebuggerStore } from '../../../src/renderer/stores/debuggerStore';
 import { useExplainPanelStore } from '../../../src/renderer/stores/explainPanelStore';
@@ -92,8 +93,11 @@ describe('error line row', () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ width: 420 } as DOMRect);
     layoutWidth.current = 700;
     const fake = fakeEditor();
-    render(<ErrorLineRow editor={fake.editor} monaco={fake.monaco} tabId="t1" language="javascript" onWidthChange={() => undefined} />);
+    render(<ErrorLineRow editor={fake.editor} monaco={fake.monaco} tabId="t1" language="javascript" />);
     await waitFor(() => expect(screen.getByTestId('error-line-copy').textContent).toBe(''));
+    // Answers on the failing line make room for the actions' width.
+    expect(answerLayout(fake.editor).lineEndReserve('code', 2)).toBe(420);
+    expect(answerLayout(fake.editor).lineEndReserve('tests', 2)).toBe(420);
     expect(screen.getByTestId('error-line-copy').getAttribute('aria-label')).toBe('Copy stack');
     layoutWidth.current = 1600;
     vi.unstubAllGlobals();

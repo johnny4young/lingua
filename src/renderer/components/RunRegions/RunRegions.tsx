@@ -17,7 +17,7 @@ import type { ExecutionResult } from '../../types/execution';
 import { formatRunDuration } from '../../utils/timeLabels';
 import { cn } from '../../utils/cn';
 import { formatPayloadInlineSummary } from '../../../shared/richOutput';
-import { inferKind } from '../Editor/inlineResultWidgetDom';
+import { answerKind, lineResultRole } from '../Answer/answerObjectModel';
 import { useLineWidget } from '../Editor/useLineWidget';
 import { EyebrowMono } from '../ui/primitives';
 
@@ -44,10 +44,10 @@ function lastCodeLine(content: string, region: RunRegion): number {
   return region.startLine;
 }
 
-function ResultRow({ row }: { row: LineResult }) {
+function ResultRow({ row, language }: { row: LineResult; language: RunRegionLanguage }) {
   const rich = row.payload ? formatPayloadInlineSummary(row.payload) : null;
   const value = rich ? rich.display : row.value;
-  const kind = row.type === 'error' ? 'error' : rich ? rich.kindLabel : inferKind(value);
+  const kind = useMemo(() => answerKind({ text: row.value, payload: row.payload, role: lineResultRole(row), language }), [row, language]);
   return (
     <div className="flex min-w-0 items-center gap-2 font-mono text-caption leading-[22px]">
       <span className="w-9 shrink-0 text-right text-fg-subtle">L{row.line}</span>
@@ -338,7 +338,7 @@ export function RunRegions({ editor, monaco, tabId, language, content }: RunRegi
               {rows.length > 0 ? (
                 <div className="mt-1" data-testid="run-regions-rows">
                   {rows.slice(-MAX_ROWS).map((row, index) => (
-                    <ResultRow key={`${row.line}-${index}`} row={row} />
+                    <ResultRow key={`${row.line}-${index}`} row={row} language={language} />
                   ))}
                 </div>
               ) : last.ok && !last.request ? (

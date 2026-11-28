@@ -277,8 +277,6 @@ export function CodeEditor() {
     language: activeTab?.language,
     toggleAriaLabel: (line, modes) => t(modes ? 'debugger.gutter.toggleModes' : 'debugger.gutter.togglePauseOnly', { line }),
   });
-  // The failing-line actions sit after the text; inline results make room for them.
-  const [errorActionsReserve, setErrorActionsReserve] = useState<{ line: number; width: number } | null>(null);
   // Listen for editor.highlightLine commands
   // emitted by `<OutputLineBadge>` on hover, apply the
   // `lingua-highlight-flash` decoration to the hinted line, and
@@ -626,7 +624,6 @@ export function CodeEditor() {
           lineResults={inlineLineResults}
           tabId={activeTabId}
           lineTimings={lineTimings}
-          lineEndReserve={errorActionsReserve}
           language={activeTab?.language}
           headerSlot={answerHeaderSlot}
         />
@@ -639,7 +636,6 @@ export function CodeEditor() {
           monaco={monacoInstance}
           tabId={activeTabId}
           language={activeTab?.language}
-          onWidthChange={setErrorActionsReserve}
         />
       </div>
       <VimStatusBar ref={vimStatusBarRef} vimEnabled={vimMode} />

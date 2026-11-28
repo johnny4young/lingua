@@ -1,4 +1,5 @@
-import { DEBUGGER_HUD_HEIGHT, stepHudLine } from '@/components/Debugger/debuggerHudGeometry';
+import { DEBUGGER_HUD_HEIGHT } from '@/components/Debugger/debuggerHudGeometry';
+import { answerLayout } from '@/components/Editor/answerLayout';
 import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import i18next from 'i18next';
@@ -13,33 +14,46 @@ vi.mock('@/runtime/debuggerWorkerBridge', () => ({ postDebuggerMessage: vi.fn(()
 
 function fakeEditor() {
   const zones: { afterLineNumber: number; heightInPx?: number }[] = [];
+  const zoneIds: string[] = [];
+  let nextZone = 0;
   const widgets: monacoTypes.editor.IContentWidget[] = [];
   const trackedLine: { current: number | null } = { current: null };
-  const edit: { current: (() => void) | null } = { current: null };
+  const edits = new Set<() => void>();
+  const edit = { current: () => [...edits].forEach(handler => handler()) };
+  const disposable = { dispose: vi.fn() };
   const layout: { width: number; changed: (() => void) | null } = { width: 1200, changed: null };
   const editor = {
-    getLayoutInfo: () => ({ contentWidth: layout.width }),
+    getLayoutInfo: () => ({ contentWidth: layout.width, decorationsLeft: 34, decorationsWidth: 26 }),
     onDidLayoutChange: (handler: () => void) => {
       layout.changed = handler;
       return { dispose: vi.fn() };
     },
-    changeViewZones: (callback: (accessor: { addZone: (zone: never) => string; removeZone: (id: string) => void }) => void) =>
+    changeViewZones: (callback: (accessor: { addZone: (zone: never) => string; removeZone: (id: string) => void; layoutZone: () => void }) => void) =>
       callback({
         addZone: (zone: never) => {
           zones.push(zone);
-          return String(zones.length);
+          zoneIds.push(String((nextZone += 1)));
+          return String(nextZone);
         },
-        removeZone: () => zones.pop(),
+        removeZone: (id: string) => {
+          zones.splice(zoneIds.indexOf(id), 1);
+          zoneIds.splice(zoneIds.indexOf(id), 1);
+        },
+        layoutZone: () => undefined,
       }),
+    getLineDecorations: () => [],
+    onDidChangeModel: () => disposable,
+    onDidChangeModelDecorations: () => disposable,
     addContentWidget: (widget: monacoTypes.editor.IContentWidget) => {
       widgets.push(widget);
       document.body.appendChild(widget.getDomNode());
     },
     getModel: () => ({ getLineCount: () => 20, getLineMaxColumn: () => 1 }),
     createDecorationsCollection: () => ({ getRange: () => ({ startLineNumber: trackedLine.current ?? 0 }), clear: vi.fn() }),
-    onDidChangeModelContent: (handler: () => void) => {
-      edit.current = handler;
-      return { dispose: vi.fn() };
+    onDidChangeModelContent: (handler: (event: { changes: never[] }) => void) => {
+      const listener = () => handler({ changes: [] });
+      edits.add(listener);
+      return { dispose: () => edits.delete(listener) };
     },
     layoutContentWidget: vi.fn(),
     removeContentWidget: (widget: monacoTypes.editor.IContentWidget) => {
@@ -86,6 +100,8 @@ describe('step HUD', () => {
     expect(fake.zones).toHaveLength(0);
     pause(3);
     expect(fake.zones).toEqual([expect.objectContaining({ afterLineNumber: 3, ordinal: 0, heightInPx: DEBUGGER_HUD_HEIGHT })]);
+    // First in the stack under the paused line: answers there start below it.
+    expect(answerLayout(fake.editor).offset('code', 3)).toBe(DEBUGGER_HUD_HEIGHT);
     expect(fake.widgets[0]?.getPosition()).toEqual({ position: { lineNumber: 3, column: 1 }, preference: [2] });
     const toolbar = screen.getByRole('toolbar', { name: 'Debugger controls' });
     // The run meter says where the run is held; the HUD only steps, with Continue as its primary action.
@@ -122,13 +138,22 @@ describe('step HUD', () => {
     render(<DebuggerStepHud editor={fake.editor} monaco={fake.monaco} tabId="t1" />);
     pause(3);
     fake.trackedLine.current = 4;
-    act(() => fake.edit.current?.());
-    expect(fake.editor.layoutContentWidget).toHaveBeenCalledTimes(1);
-    expect(fake.widgets[0]?.getPosition()?.position).toEqual({ lineNumber: 4, column: 1 });
-    // Answers placed under a line read where the HUD row sits now, not the paused frame's line.
-    expect(stepHudLine(fake.editor)).toBe(4);
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
+    try {
+      act(() => fake.edit.current());
+      expect(fake.editor.layoutContentWidget).toHaveBeenCalledTimes(1);
+      expect(fake.widgets[0]?.getPosition()?.position).toEqual({ lineNumber: 4, column: 1 });
+      act(() => frames.forEach(frame => frame(0)));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    // The reserved row rejoins the line the HUD sits under now, not the paused frame's line.
+    const layout = answerLayout(fake.editor);
+    expect([layout.rowHeight('hud', 3), layout.rowHeight('hud', 4)]).toEqual([0, DEBUGGER_HUD_HEIGHT]);
+    expect(fake.zones).toEqual([expect.objectContaining({ afterLineNumber: 4 })]);
     act(() => useDebuggerStore.getState().setPausedFrame(null));
-    expect(stepHudLine(fake.editor)).toBeNull();
+    expect(layout.rowHeight('hud', 4)).toBe(0);
   });
 
   it('folds to fit a narrow editor: key caps first, then every label but Continue', () => {
