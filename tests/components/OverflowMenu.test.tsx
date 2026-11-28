@@ -35,6 +35,32 @@ describe('OverflowMenu', () => {
     expect(screen.queryByRole('menu')).toBeNull();
   });
 
+  it('hands focus to the next control when it leaves the page open or focused, and only then', async () => {
+    function Row({ withMenu }: { withMenu: boolean }) {
+      return (
+        <>
+          <button type="button">Before</button>
+          {withMenu ? <OverflowMenu label="More" testId="dock-more" items={actions()} /> : null}
+          <div inert>
+            <button type="button">Behind a dialog</button>
+          </div>
+          <button type="button">Hide</button>
+        </>
+      );
+    }
+    const user = userEvent.setup();
+    const { rerender } = render(<Row withMenu />);
+    await user.click(screen.getByRole('button', { name: 'More' }));
+    expect(screen.getByRole('menu').contains(document.activeElement)).toBe(true);
+    rerender(<Row withMenu={false} />);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Hide' }));
+
+    rerender(<Row withMenu />);
+    screen.getByRole('button', { name: 'Before' }).focus();
+    rerender(<Row withMenu={false} />);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Before' }));
+  });
+
   it('moves with the arrow keys and closes on Escape or a click outside', async () => {
     render(<Menu actions={actions()} />);
     const user = userEvent.setup();

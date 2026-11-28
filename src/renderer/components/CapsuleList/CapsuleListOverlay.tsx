@@ -56,6 +56,8 @@ const FILTERS: ReadonlyArray<{ id: CapsuleResultFilter; labelKey: string }> = [
   { id: 'errors', labelKey: 'capsuleList.filter.statusError' },
 ];
 
+// The list and the detail take turns below the 768 px of capsuleList.css.
+const NARROW_QUERY = '(max-width: 767.98px)';
 const ROW = 'flex h-[52px] items-center gap-[9px] whitespace-nowrap border-t border-border-subtle px-3.5';
 
 export function CapsuleListOverlay({ onClose }: CapsuleListOverlayProps) {
@@ -140,6 +142,24 @@ export function CapsuleListOverlay({ onClose }: CapsuleListOverlayProps) {
   useEffect(() => {
     if (detailOpen && backRef.current?.checkVisibility?.()) backRef.current.focus({ preventScroll: true });
   }, [detailOpen]);
+
+  const stacked = comparePair !== null || regressionCapsule !== null || workspaceCapsule !== null;
+  // Crossing 768 px hides the pane holding focus (the list beside an open detail, or Back); focus follows to what shows.
+  const browserRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    // A dialog stacked above (compare, regression or workspace export) owns focus while it is open.
+    if (stacked) return;
+    const narrow = window.matchMedia(NARROW_QUERY);
+    const refocus = () => {
+      const active = document.activeElement;
+      const dropped = active === document.body || (active && browserRef.current?.contains(active) && active.checkVisibility?.() === false);
+      if (!dropped) return;
+      if (backRef.current?.checkVisibility?.()) backRef.current.focus({ preventScroll: true });
+      else listRef.current?.focus({ preventScroll: true });
+    };
+    narrow.addEventListener('change', refocus);
+    return () => narrow.removeEventListener('change', refocus);
+  }, [stacked]);
 
   // Requested with the list's return to the screen; focused once it has rendered.
   const [listFocusRequest, setListFocusRequest] = useState(0);
@@ -345,6 +365,7 @@ export function CapsuleListOverlay({ onClose }: CapsuleListOverlayProps) {
         trailing={<CapsuleListShortcut />}
       >
         <div
+          ref={browserRef}
           onKeyDown={onBodyKeyDown}
           data-view={rows.length === 0 ? 'empty' : detailOpen ? 'detail' : 'list'}
           className="capsule-browser h-full min-h-0"

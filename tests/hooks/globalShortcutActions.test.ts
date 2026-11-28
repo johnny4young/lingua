@@ -4,6 +4,7 @@ import { buildGlobalShortcutActions } from '@/hooks/globalShortcutActions';
 import type { UseGlobalShortcutsOptions } from '@/hooks/globalShortcutTypes';
 import { useEditorStore } from '@/stores/editorStore';
 import { useExplainPanelStore } from '@/stores/explainPanelStore';
+import { useProjectStore } from '@/stores/projectStore';
 import { setActiveEditor } from '@/runtime/editorAccess';
 
 function options(isRunning = false): UseGlobalShortcutsOptions {
@@ -47,9 +48,11 @@ function options(isRunning = false): UseGlobalShortcutsOptions {
 describe('buildGlobalShortcutActions', () => {
   it('registers every dispatchable catalog entry', () => {
     const actions = buildGlobalShortcutActions(options());
-    // The jump to an explained error and Stop are bound only while they apply (covered below).
+    // The jump to an explained error, Stop and the dock toggle are bound only while they apply (covered below).
     const missing = KEYBOARD_SHORTCUTS.filter(
-      definition => !['overlay-close', 'ai-jump-to-error', 'run-stop'].includes(definition.id) && !actions[definition.id]
+      definition =>
+        !['overlay-close', 'ai-jump-to-error', 'run-stop', 'view-toggle-console'].includes(definition.id) &&
+        !actions[definition.id]
     ).map(definition => definition.id);
 
     expect(missing).toEqual([]);
@@ -60,6 +63,25 @@ describe('buildGlobalShortcutActions', () => {
     expect(buildGlobalShortcutActions({ ...options(), stop, isRunning: false })['run-stop']).toBeUndefined();
     buildGlobalShortcutActions({ ...options(), stop, isRunning: true })['run-stop']?.(new KeyboardEvent('keydown'));
     expect(stop).toHaveBeenCalledOnce();
+  });
+
+  it('binds Cmd/Ctrl+\\ only while the dock is shown, so a hidden dock never toggles behind the user', () => {
+    const toggleConsole = vi.fn();
+    const restore = (tab: Record<string, unknown>) =>
+      useEditorStore.getState().restoreTabs([{ id: 'dock-tab', name: 'q', language: 'sql', content: '', ...tab }] as never, 'dock-tab');
+    for (const kind of ['sql', 'http', 'utilities']) {
+      restore({ kind });
+      expect(buildGlobalShortcutActions({ ...options(), toggleConsole })['view-toggle-console']).toBeUndefined();
+    }
+    // A project's Terminal and Tests give SQL and HTTP the dock.
+    restore({ kind: 'sql' });
+    useProjectStore.setState({ currentProject: { id: 'p', name: 'P', rootPath: '/p', rootId: 'r', openedAt: 1 } as never });
+    expect(buildGlobalShortcutActions(options())['view-toggle-console']).toBeDefined();
+    useProjectStore.setState({ currentProject: null });
+    restore({ language: 'javascript' });
+    buildGlobalShortcutActions({ ...options(), toggleConsole })['view-toggle-console']?.(new KeyboardEvent('keydown'));
+    expect(toggleConsole).toHaveBeenCalledOnce();
+    useEditorStore.getState().restoreTabs([], null);
   });
 
   it('binds Cmd/Ctrl+J only while the explain panel has an error on the active tab', () => {
