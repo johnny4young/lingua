@@ -1,4 +1,4 @@
-import { useAutoRunGateCopy } from './dockNotices';
+import type { AutoRunGateCopy } from './dockNotices';
 
 /**
  * Ambient footer notice for the auto-run completion
@@ -14,10 +14,7 @@ import { useAutoRunGateCopy } from './dockNotices';
  * oriented user knows that what is paused is the iframe re-render,
  * not the console refresh.
  */
-export function AutoRunGateNotice() {
-  const gate = useAutoRunGateCopy();
-  if (!gate) return null;
-
+export function AutoRunGateNotice({ gate }: { gate: AutoRunGateCopy }) {
   return (
     <span
       role="status"

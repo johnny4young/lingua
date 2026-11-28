@@ -14,7 +14,7 @@ import { useTranslation } from 'react-i18next';
 import { useWidthTier } from '../../hooks/useWidthTier';
 import { ResizeHandle } from '../ui/ResizeHandle';
 import { cn } from '../../utils/cn';
-import { secretCaptureValues } from '../../../shared/httpPersistedSecrets';
+import { markSecretCaptures } from '../../../shared/httpPersistedSecrets';
 import { useWorkspaceToolStore } from '../../stores/workspaceToolStore';
 import { HttpStarterRequests } from './HttpStarterRequests';
 import { isPristineRequest, type StarterPatch } from './httpStarters';
@@ -70,7 +70,7 @@ import { HttpEnvironmentSelector } from './HttpEnvironmentSelector';
 import { ENVIRONMENT_TINTS } from './httpScopeColors';
 import { CommandBarSlot } from '../Chrome/CommandBarSlot';
 import { HttpPipelineManager } from './HttpPipelineManager';
-import { readPipelineStep } from './httpPipelineReport';
+import { readPipelineStep, type HttpSent } from './httpPipelineReport';
 import { appPlatform } from '../../utils/appPlatform';
 import { recordTabLastAnswer } from '../../stores/tabLastAnswer';
 import { HTTP_WORKSPACE_TAB_ID } from '../../stores/editorTabUtils';
@@ -388,7 +388,7 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
       });
     });
   }, []);
-  const handleSendRef = useRef<((request: HttpRequestV1, options?: HttpSendOptions) => Promise<HttpResponseV1 | null>) | null>(null);
+  const handleSendRef = useRef<((request: HttpRequestV1, options?: HttpSendOptions) => Promise<HttpSent | null>) | null>(null);
   const sendChain = useCallback(
     async (target: HttpRequestV1, force: boolean): Promise<ReadonlySet<string> | null> => {
       const requests = useWorkspaceToolStore.getState().requests.map(request => (request.id === target.id ? target : request));
@@ -419,7 +419,7 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
         if (!needed.has(id) || !source) continue;
         if ((source.transport ?? 'http') !== 'http') return stop('httpWorkspace.chain.liveSource', { name: requestLabel(source) });
         if (!(await confirmOrigin(source, fresh))) return stop('httpWorkspace.chain.stopped', { name: requestLabel(source), status: t('httpWorkspace.chain.cancelled') }, 'info');
-        const response = await handleSendRef.current?.(source, { skipChain: true });
+        const response = (await handleSendRef.current?.(source, { skipChain: true }))?.response;
         // No response, or Stop while it was being recorded, means the user stopped the chain.
         if (!response || chainCancelledRef.current) return stop('httpWorkspace.chain.stopped', { name: requestLabel(source), status: t('httpWorkspace.chain.cancelled') }, 'info');
         const status = String(response.status || response.kind);
@@ -442,7 +442,7 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
   //   - `maskSecretsForCapsule` keeps secret tokens as `{{key}}` in the
   //     capsule source so the export never carries the resolved value.
   const handleSend = useCallback(
-    async (requestToSend: HttpRequestV1, options?: HttpSendOptions): Promise<HttpResponseV1 | null> => {
+    async (requestToSend: HttpRequestV1, options?: HttpSendOptions): Promise<HttpSent | null> => {
       // Block a duplicate send of the SAME request; a different request
       // may still start (per-request execution model). Abort any prior
       // in-flight send so only one request executes at a time.
@@ -576,9 +576,8 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
         // `{{VAR}}`. A brand-new captured token is not yet a known secret,
         // so extracting from `raw` (not the masked `response`) is what
         // yields the real value to store.
-        if (response.kind === 'success' && requestToSend.captures?.length) {
-          applyCapturesToActiveEnvironment(applyCaptureRules(raw, requestToSend.captures), options?.skipChain === true);
-        }
+        const captures = applyCaptureRules(raw, requestToSend.captures ?? []);
+        if (response.kind === 'success') applyCapturesToActiveEnvironment(captures, options?.skipChain === true);
         const resolvedCount = findResolvedVariables(requestToSend, env).length;
         trackHttpRequestExecuted(requestToSend.method, response, resolvedCount);
         // accessibility pass — announce the response to screen readers; the status
@@ -599,7 +598,9 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
           announce(t('httpWorkspace.run.announceError'));
         }
         // A token this response introduced was not a known secret when it was masked.
-        const answered = maskSecretValuesInResponse(response, secretCaptureValues(raw, requestToSend.captures ?? [], collectSecretKeys(env)));
+        const secretKeys = collectSecretKeys(env);
+        const marked = markSecretCaptures(captures, secretKeys);
+        const answered = maskSecretValuesInResponse(response, marked.flatMap(write => (write.secret ? [write.value] : [])));
         let capsule;
         try {
           const appInfo = getBundledAppInfo();
@@ -628,7 +629,9 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
             ? { summary: { kind: 'http' as const, method: requestToSend.method, status: response.status, statusText: response.statusText, bytes: response.sizeBytes } }
             : {}),
         });
-        return response;
+        // Readers see the recorded response, so its captures come from it; a variable this send made secret stays secret.
+        const keysAfterSend = new Set([...secretKeys, ...marked.flatMap(write => (write.secret ? [write.targetVariable] : []))]);
+        return { response, captures: markSecretCaptures(applyCaptureRules(response, requestToSend.captures ?? []), keysAfterSend) };
       } catch (err) {
         // `executeHttpRequest` always settles; this catch is defensive.
         useUIStore.getState().pushStatusNotice({
@@ -712,8 +715,8 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
             });
           } else {
             // Explicit pipelines keep their own order, so their steps never run tag chains.
-            const response = await handleSend(request, { skipChain: true });
-            if (!response) {
+            const sent = await handleSend(request, { skipChain: true });
+            if (!sent) {
               if (pipelineCancelledRef.current) {
                 results.push({
                   stepId: step.id,
@@ -740,14 +743,13 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
               });
             } else {
               // A pending snapshot diff fails the step like a failed assertion.
-              const env = scopedEnvironmentFor(request, useWorkspaceToolStore.getState().getActiveEnvironment() ?? null);
-              const { passed, assertionFailures, report } = readPipelineStep(request, response, collectSecretKeys(env));
+              const { passed, assertionFailures, report } = readPipelineStep(request, sent);
               results.push({
                 stepId: step.id,
                 requestId: step.requestId,
                 status: passed ? 'passed' : 'failed',
-                responseKind: response.kind,
-                httpStatus: response.status,
+                responseKind: sent.response.kind,
+                httpStatus: sent.response.status,
                 assertionFailures,
                 report,
               });

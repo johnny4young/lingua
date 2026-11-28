@@ -1,16 +1,16 @@
 import { renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { executeQuery, exportCapsuleToClipboard } = vi.hoisted(() => ({
+const { executeQuery, exportCapsuleOnDemand } = vi.hoisted(() => ({
   executeQuery: vi.fn(),
-  exportCapsuleToClipboard: vi.fn(),
+  exportCapsuleOnDemand: vi.fn(),
 }));
 vi.mock('../../../src/renderer/runtime/duckdbClient', async importOriginal => ({
   ...(await importOriginal<object>()),
   executeQuery,
 }));
 vi.mock('../../../src/renderer/components/Editor/runCapsuleExportLoader', () => ({
-  loadCapsuleExporter: async () => ({ exportCapsuleToClipboard }),
+  exportCapsuleOnDemand,
 }));
 vi.mock('../../../src/renderer/runtime/sqlResponseCapsule', () => ({
   buildSqlResponseCapsule: async (input: { query: { query: string }; platform: string }) => ({
@@ -66,7 +66,7 @@ import { MAX_QUERY_BYTES } from '../../../src/shared/sqlWorkspace';
 describe('SQL result hand-offs', () => {
   beforeEach(() => {
     executeQuery.mockReset();
-    exportCapsuleToClipboard.mockReset();
+    exportCapsuleOnDemand.mockReset();
     useEditorStore.setState({ tabs: [], activeTabId: null });
     useUIStore.setState({ statusNotice: null });
   });
@@ -111,26 +111,20 @@ describe('SQL result hand-offs', () => {
   });
 
   it('copies a run capsule built from the SQL behind the rows', async () => {
-    exportCapsuleToClipboard.mockResolvedValue({ ok: true });
+    exportCapsuleOnDemand.mockResolvedValue(true);
     handoffs('SELECT city FROM cities').onSaveCapsule!();
     await waitFor(() =>
-      expect(exportCapsuleToClipboard).toHaveBeenCalledWith(
-        { sql: 'SELECT city FROM cities', platform: 'web' },
-        'result-panel-export'
-      )
+      expect(exportCapsuleOnDemand).toHaveBeenCalledWith({ sql: 'SELECT city FROM cities', platform: 'web' })
     );
   });
 
   it('labels the copied capsule desktop when the preload reports an OS platform', async () => {
-    exportCapsuleToClipboard.mockResolvedValue({ ok: true });
+    exportCapsuleOnDemand.mockResolvedValue(true);
     (window as unknown as { lingua?: unknown }).lingua = { platform: 'darwin' };
     try {
       handoffs('SELECT 1').onSaveCapsule!();
       await waitFor(() =>
-        expect(exportCapsuleToClipboard).toHaveBeenCalledWith(
-          { sql: 'SELECT 1', platform: 'desktop' },
-          'result-panel-export'
-        )
+        expect(exportCapsuleOnDemand).toHaveBeenCalledWith({ sql: 'SELECT 1', platform: 'desktop' })
       );
     } finally {
       delete (window as unknown as { lingua?: unknown }).lingua;

@@ -2,6 +2,7 @@ import { Parser } from 'acorn';
 import MagicString from 'magic-string';
 import { TraceMap, originalPositionFor } from '@jridgewell/trace-mapping';
 import type { UnassignedBinding } from '../../shared/scopeSnapshot';
+import { forEachPatternName } from './instrumentAst';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // Acorn's exported types are loose; we cast to a structural shape per
@@ -183,40 +184,6 @@ export function buildLineTranslator(inputMap: string | undefined): LineTranslato
   };
 }
 
-/** Every name a binding pattern declares. */
-function patternNames(pattern: AcornNode, add: (name: string) => void): void {
-  if (!pattern || typeof pattern !== 'object') return;
-  switch (pattern.type) {
-    case 'Identifier':
-      add((pattern as { name: string }).name);
-      return;
-    case 'ObjectPattern': {
-      const props = (pattern as { properties: AcornNode[] }).properties;
-      for (const prop of props) {
-        if (prop.type === 'Property') {
-          patternNames((prop as { value: AcornNode }).value, add);
-        } else if (prop.type === 'RestElement') {
-          patternNames((prop as { argument: AcornNode }).argument, add);
-        }
-      }
-      return;
-    }
-    case 'ArrayPattern': {
-      const elements = (pattern as { elements: (AcornNode | null)[] }).elements;
-      for (const element of elements) {
-        if (element) patternNames(element, add);
-      }
-      return;
-    }
-    case 'AssignmentPattern':
-      patternNames((pattern as { left: AcornNode }).left, add);
-      return;
-    case 'RestElement':
-      patternNames((pattern as { argument: AcornNode }).argument, add);
-      return;
-  }
-}
-
 /**
  * Local-scope discovery: walk the AST and collect the names declared
  * directly in the enclosing function / program body. The yield helper
@@ -269,7 +236,7 @@ export function collectLocalIdentifiers(node: AcornNode): string[] {
   // Collect parameters when the node is a function-like.
   const params = (node as { params?: AcornNode[] }).params;
   if (Array.isArray(params)) {
-    for (const param of params) patternNames(param, add);
+    for (const param of params) forEachPatternName(param, add);
   }
 
   for (const stmt of statements) {
@@ -278,18 +245,18 @@ export function collectLocalIdentifiers(node: AcornNode): string[] {
       case 'VariableDeclaration': {
         const decls = (stmt as { declarations: AcornNode[] }).declarations;
         for (const decl of decls) {
-          patternNames((decl as { id: AcornNode }).id, add);
+          forEachPatternName((decl as { id: AcornNode }).id, add);
         }
         break;
       }
       case 'FunctionDeclaration': {
         const id = (stmt as { id: AcornNode | null }).id;
-        if (id) patternNames(id, add);
+        if (id) forEachPatternName(id, add);
         break;
       }
       case 'ClassDeclaration': {
         const id = (stmt as { id: AcornNode | null }).id;
-        if (id) patternNames(id, add);
+        if (id) forEachPatternName(id, add);
         break;
       }
     }
@@ -319,9 +286,9 @@ function lexicalDeclarations(node: AcornNode, translateLine: LineTranslator): Le
     const kind = (stmt as { kind?: string }).kind;
     const add = (lexicalKind: UnassignedBinding['kind']) => (name: string) => declared.push({ name, kind: lexicalKind, line, start: stmt.start });
     if (stmt.type === 'VariableDeclaration' && (kind === 'const' || kind === 'let')) {
-      for (const decl of (stmt as { declarations: AcornNode[] }).declarations) patternNames((decl as { id: AcornNode }).id, add(kind));
+      for (const decl of (stmt as { declarations: AcornNode[] }).declarations) forEachPatternName((decl as { id: AcornNode }).id, add(kind));
     } else if (stmt.type === 'ClassDeclaration' && (stmt as { id: AcornNode | null }).id) {
-      patternNames((stmt as { id: AcornNode }).id, add('class'));
+      forEachPatternName((stmt as { id: AcornNode }).id, add('class'));
     }
   }
   lexicalByBody.set(node, declared);
@@ -337,10 +304,10 @@ function collectAssignmentIdentifiers(
 
   switch (node.type) {
     case 'AssignmentExpression':
-      collectIdentifierPattern((node as { left: AcornNode }).left, add);
+      forEachPatternName((node as { left: AcornNode }).left, add, { memberObjects: true });
       break;
     case 'UpdateExpression':
-      collectIdentifierPattern((node as { argument: AcornNode }).argument, add);
+      forEachPatternName((node as { argument: AcornNode }).argument, add, { memberObjects: true });
       break;
   }
 
@@ -354,41 +321,6 @@ function collectAssignmentIdentifiers(
     } else if (isAcornNode(value)) {
       collectAssignmentIdentifiers(value as AcornNode, add);
     }
-  }
-}
-
-function collectIdentifierPattern(
-  node: AcornNode,
-  add: (name: string) => void
-): void {
-  if (!node || typeof node !== 'object') return;
-  switch (node.type) {
-    case 'Identifier':
-      add((node as { name: string }).name);
-      return;
-    case 'MemberExpression':
-      collectIdentifierPattern((node as { object: AcornNode }).object, add);
-      return;
-    case 'ObjectPattern':
-      for (const prop of (node as { properties: AcornNode[] }).properties) {
-        if (prop.type === 'Property') {
-          collectIdentifierPattern((prop as { value: AcornNode }).value, add);
-        } else if (prop.type === 'RestElement') {
-          collectIdentifierPattern((prop as { argument: AcornNode }).argument, add);
-        }
-      }
-      return;
-    case 'ArrayPattern':
-      for (const element of (node as { elements: (AcornNode | null)[] }).elements) {
-        if (element) collectIdentifierPattern(element, add);
-      }
-      return;
-    case 'AssignmentPattern':
-      collectIdentifierPattern((node as { left: AcornNode }).left, add);
-      return;
-    case 'RestElement':
-      collectIdentifierPattern((node as { argument: AcornNode }).argument, add);
-      return;
   }
 }
 

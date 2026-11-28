@@ -3,9 +3,10 @@ import { defaultWorkflowMode } from '../../shared/workflowMode';
 import { getActiveTab, useEditorStore } from '../stores/editorStore';
 import {
   editorRunnerKey,
-  notebookRunnerClaimEpoch,
   notebookRunnerOwner,
-  useNotebookRunnerLockStore,
+  runnerBusy,
+  useRunnerBusy,
+  watchNotebookClaim,
 } from '../stores/notebookRunnerLockStore';
 import { useResultStore } from '../stores/resultStore';
 import { useSettingsStore } from '../stores/settingsStore';
@@ -34,7 +35,6 @@ export function useAutoRun() {
 
   const activeTabId = useEditorStore(state => state.activeTabId);
   const activeTab = useEditorStore(state => getActiveTab(state));
-  const isManualRunning = useResultStore(state => state.isManualRunning);
   const autoLogByLanguage = useSettingsStore(state => state.scratchpadAutoLogByLanguage);
   const browserPreviewRefreshPreference = useSettingsStore(
     state => state.browserPreviewRefreshIntervalMs
@@ -55,9 +55,7 @@ export function useAutoRun() {
   );
   const stdinBuffer = activeTab?.stdinBuffer;
   const runnerKey = editorRunnerKey(language, runtimeMode);
-  const isNotebookHoldingRunner = useNotebookRunnerLockStore(state =>
-    runnerKey ? state.owners[runnerKey] !== undefined : false
-  );
+  const isRunnerBusy = useRunnerBusy(runnerKey);
   const autoRunSchedule = resolveAutoRunSchedule(
     runtimeMode,
     code,
@@ -68,10 +66,10 @@ export function useAutoRun() {
   // A timer skipped (or a run preempted) while a manual run or a notebook
   // cell held the runner is scheduled once that owner releases it.
   useEffect(() => {
-    if (isManualRunning || isNotebookHoldingRunner || !blockedByRunnerOwnerRef.current) return;
+    if (isRunnerBusy || !blockedByRunnerOwnerRef.current) return;
     blockedByRunnerOwnerRef.current = false;
     setRunnerReleaseResumes(count => count + 1);
-  }, [isManualRunning, isNotebookHoldingRunner]);
+  }, [isRunnerBusy]);
 
   useEffect(() => {
     blockedByRunnerOwnerRef.current = false;
@@ -151,8 +149,7 @@ export function useAutoRun() {
 
     timerRef.current = setTimeout(async () => {
       // A notebook claim mid-run terminates this run on the shared runner.
-      const claimEpoch = notebookRunnerClaimEpoch(runnerKey);
-      const wasPreemptedByNotebook = () => notebookRunnerClaimEpoch(runnerKey) !== claimEpoch;
+      const { preempted: wasPreemptedByNotebook } = watchNotebookClaim(runnerKey);
       const isRunStale = () =>
         abortRef.current ||
         runToken !== runTokenRef.current ||
@@ -167,7 +164,7 @@ export function useAutoRun() {
       };
 
       if (runToken !== runTokenRef.current) return;
-      if (useResultStore.getState().isManualRunning || notebookRunnerOwner(runnerKey)) {
+      if (runnerBusy(runnerKey)) {
         blockedByRunnerOwnerRef.current = true;
         return;
       }

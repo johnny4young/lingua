@@ -52,7 +52,8 @@
 // replaces a lazy `import('typescript')` that pulled the ~0.9 MB gzip
 // compiler on EVERY cell run, JavaScript cells included.
 import { parse } from 'acorn';
-import type { Node as AcornNode, Program as AcornProgram } from 'acorn';
+import type { Program as AcornProgram } from 'acorn';
+import { forEachPatternName } from './instrumentAst';
 import { loadEsbuild } from '../runners/esbuildLoader';
 import { runnerManager } from '../runners';
 import { executeQuery, executeSqlInTransaction, getDuckDbDataGeneration, type DuckDbExecuteOutcome } from './duckdbClient';
@@ -303,53 +304,6 @@ export async function transpileTypescriptCell(
 }
 
 /**
- * Collect every identifier a binding name introduces, recursing through
- * object + array destructuring patterns (rest, renamed, defaults, and
- * array holes). `const { a: x, ...rest } = obj` yields `['x', 'rest']`;
- * `const [, y] = arr` yields `['y']`. `tsApi` is the lazily-loaded
- * compiler module (passed in so this helper stays free of a static
- * `typescript` value import).
- */
-function collectBindingNames(pattern: AcornNode, out: string[]): void {
-  const node = pattern as unknown as {
-    name?: string;
-    properties?: Array<{ value?: AcornNode; argument?: AcornNode }>;
-    elements?: Array<AcornNode | null>;
-    left?: AcornNode;
-    argument?: AcornNode;
-  };
-  switch (pattern.type) {
-    case 'Identifier':
-      if (node.name !== undefined) out.push(node.name);
-      return;
-    case 'ObjectPattern':
-      // `{ a, b: c, ...rest }` — a property binds its VALUE (`c` in
-      // `b: c`), while a rest element carries its own argument.
-      for (const property of node.properties ?? []) {
-        const child = property.value ?? property.argument;
-        if (child !== undefined) collectBindingNames(child, out);
-      }
-      return;
-    case 'ArrayPattern':
-      // `[, y]` — a hole is a null element, the ESTree spelling of the
-      // OmittedExpression the compiler-based version skipped.
-      for (const element of node.elements ?? []) {
-        if (element !== null) collectBindingNames(element, out);
-      }
-      return;
-    case 'AssignmentPattern':
-      // `{ a = 1 }` / `[b = 2]` — the default value is not a binding.
-      if (node.left !== undefined) collectBindingNames(node.left, out);
-      return;
-    case 'RestElement':
-      if (node.argument !== undefined) collectBindingNames(node.argument, out);
-      return;
-    default:
-      return;
-  }
-}
-
-/**
  * Rewrite top-level declarations to ALSO assign their
  * bindings onto the local `_sessionDelta` object so the post-run capture
  * step shares them with later cells. ONLY top-level statements are
@@ -396,7 +350,7 @@ export async function rewriteTopLevelDeclarationsForSession(
     if (statement.type === 'VariableDeclaration') {
       for (const declaration of statement.declarations) {
         const declarationNames: string[] = [];
-        collectBindingNames(declaration.id, declarationNames);
+        forEachPatternName(declaration.id, (name) => declarationNames.push(name));
         if (declaration.init === null || declaration.init === undefined) {
           deferredVariableNames.push(...declarationNames);
         } else {
@@ -457,11 +411,9 @@ export async function collectTopLevelDeclaredNames(
   if (program === null) return declared;
   for (const statement of program.body) {
     if (statement.type === 'VariableDeclaration') {
-      const names: string[] = [];
       for (const declaration of statement.declarations) {
-        collectBindingNames(declaration.id, names);
+        forEachPatternName(declaration.id, (name) => declared.add(name));
       }
-      for (const name of names) declared.add(name);
     } else if (
       (statement.type === 'FunctionDeclaration' ||
         statement.type === 'ClassDeclaration') &&

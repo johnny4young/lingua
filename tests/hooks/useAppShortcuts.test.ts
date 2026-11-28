@@ -1,4 +1,4 @@
-import { act, renderHook } from '@testing-library/react';
+import { renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RunCapsuleV1 } from '@/../shared/runCapsule';
 import type { UseGlobalShortcutsOptions } from '@/hooks/useGlobalShortcuts';
@@ -11,7 +11,7 @@ import { setRecentRunsPopoverOpener } from '@/runtime/recentRunsPopoverBridge';
 const mocks = vi.hoisted(() => ({
   registeredOptions: null as UseGlobalShortcutsOptions | null,
   capsule: { current: null as RunCapsuleV1 | null },
-  loadExporter: vi.fn(),
+  exportOnDemand: vi.fn(),
   pushInfoNotice: vi.fn(),
   pushSuccessNotice: vi.fn(),
   pushWarningNotice: vi.fn(),
@@ -36,7 +36,7 @@ vi.mock('@/stores/executionHistoryStore', () => ({
 }));
 
 vi.mock('@/components/Editor/runCapsuleExportLoader', () => ({
-  loadCapsuleExporter: mocks.loadExporter,
+  exportCapsuleOnDemand: mocks.exportOnDemand,
 }));
 
 vi.mock('@/utils/statusNotice', () => ({
@@ -78,7 +78,7 @@ describe('useAppShortcuts', () => {
   beforeEach(() => {
     mocks.registeredOptions = null;
     mocks.capsule.current = null;
-    mocks.loadExporter.mockReset();
+    mocks.exportOnDemand.mockReset();
     mocks.pushInfoNotice.mockReset();
     mocks.pushSuccessNotice.mockReset();
     mocks.pushWarningNotice.mockReset();
@@ -139,39 +139,16 @@ describe('useAppShortcuts', () => {
 
     registeredOptions().exportLatestCapsule();
 
-    expect(mocks.loadExporter).not.toHaveBeenCalled();
+    expect(mocks.exportOnDemand).not.toHaveBeenCalled();
     expect(mocks.pushInfoNotice).toHaveBeenCalledWith('results.actions.exportCapsule.noCapsule');
   });
 
-  it('loads the exporter on demand and exports through the shared notice flow', async () => {
-    const exportCapsuleWithNotice = vi.fn().mockResolvedValue(true);
+  it('exports the latest capsule through the shared on-demand pipeline', () => {
     mocks.capsule.current = FIXTURE_MINIMAL_JS;
-    mocks.loadExporter.mockResolvedValue({ exportCapsuleWithNotice });
     renderHook(() => useAppShortcuts(makeDeps()));
 
     registeredOptions().exportLatestCapsule();
-    await act(async () => undefined);
 
-    expect(mocks.loadExporter).toHaveBeenCalledTimes(1);
-    expect(exportCapsuleWithNotice).toHaveBeenCalledWith(FIXTURE_MINIMAL_JS);
-  });
-
-  it('surfaces a failed exporter chunk through localized recovery copy', async () => {
-    const error = new Error('export pipeline unavailable');
-    mocks.capsule.current = FIXTURE_MINIMAL_JS;
-    mocks.loadExporter.mockRejectedValue(error);
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    renderHook(() => useAppShortcuts(makeDeps()));
-
-    registeredOptions().exportLatestCapsule();
-    await act(async () => undefined);
-
-    expect(consoleError).toHaveBeenCalledWith(
-      '[run-capsule] failed to load the export pipeline',
-      error
-    );
-    expect(mocks.pushWarningNotice).toHaveBeenCalledWith(
-      'results.actions.exportCapsule.loadFailed'
-    );
+    expect(mocks.exportOnDemand).toHaveBeenCalledWith(FIXTURE_MINIMAL_JS);
   });
 });

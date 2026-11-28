@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Package } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { exportCapsuleWithNotice } from '../../utils/exportCapsule';
 import type { RunCapsuleExportButtonProps } from './runCapsuleExportLoader';
 
 /**
@@ -17,10 +16,9 @@ import type { RunCapsuleExportButtonProps } from './runCapsuleExportLoader';
  *
  * Design choices:
  *
- *   - **Receives the selected capsule from the activation host.** The host
- *     hides the unavailable action and keeps this complete control outside
- *     fresh-workspace startup. The button therefore owns presentation and
- *     export feedback without a duplicate history-store subscription.
+ *   - **Receives the dock's export action from the activation host.** The
+ *     host keeps this control outside fresh-workspace startup; the compact
+ *     dock menu runs the same action.
  *   - Pro badge for rich-media capsules.** When the
  *     capsule carries `richOutputs` (chart / image / html / table),
  *     a small badge dot signals that the exported JSON contains
@@ -42,7 +40,7 @@ import type { RunCapsuleExportButtonProps } from './runCapsuleExportLoader';
 
 const FEEDBACK_RESET_MS = 1000;
 
-export function RunCapsuleExportButton({ capsule }: RunCapsuleExportButtonProps) {
+export function RunCapsuleExportButton({ richOutputs, onExport }: RunCapsuleExportButtonProps) {
   const { t } = useTranslation();
   const [justCopied, setJustCopied] = useState(false);
   const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -58,7 +56,7 @@ export function RunCapsuleExportButton({ capsule }: RunCapsuleExportButtonProps)
   }, []);
 
   const handleClick = useCallback(async () => {
-    if (!(await exportCapsuleWithNotice(capsule))) return;
+    if (!(await onExport())) return;
     setJustCopied(true);
     if (resetTimerRef.current !== null) {
       clearTimeout(resetTimerRef.current);
@@ -67,10 +65,7 @@ export function RunCapsuleExportButton({ capsule }: RunCapsuleExportButtonProps)
       setJustCopied(false);
       resetTimerRef.current = null;
     }, FEEDBACK_RESET_MS);
-  }, [capsule]);
-
-  const hasRichOutputs =
-    Array.isArray(capsule.result.richOutputs) && capsule.result.richOutputs.length > 0;
+  }, [onExport]);
 
   return (
     <button
@@ -80,7 +75,7 @@ export function RunCapsuleExportButton({ capsule }: RunCapsuleExportButtonProps)
       aria-label={t('results.actions.exportCapsule.aria')}
       data-testid="result-panel-export-capsule"
       data-just-copied={justCopied ? 'true' : 'false'}
-      data-has-rich-outputs={hasRichOutputs ? 'true' : 'false'}
+      data-has-rich-outputs={richOutputs ? 'true' : 'false'}
       className={`relative button-secondary inline-flex items-center justify-center px-2 py-1 ${
         justCopied ? 'ring-2 ring-primary/60 ring-offset-1 ring-offset-bg-panel-alt' : ''
       }`}
@@ -90,7 +85,7 @@ export function RunCapsuleExportButton({ capsule }: RunCapsuleExportButtonProps)
       ) : (
         <Package size={13} aria-hidden="true" />
       )}
-      {hasRichOutputs && !justCopied ? (
+      {richOutputs && !justCopied ? (
         <span
           aria-hidden="true"
           data-testid="result-panel-export-pro-badge"

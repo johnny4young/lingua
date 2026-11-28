@@ -4,6 +4,9 @@ import { initI18n } from '@/i18n';
 import { _resetCommandBusForTesting } from '@/stores/commandBus';
 import { useUIStore } from '@/stores/uiStore';
 import { ShareLinkButton } from '@/components/Share/ShareLinkButton';
+import { useDockActions } from '@/hooks/useDockActions';
+import { useEditorStore } from '@/stores/editorStore';
+import { createDefaultTab } from '@/stores/editorTabUtils';
 import { ShareLinkController } from '@/components/Share/ShareLinkController';
 
 const { prepareShareLinkMock, writeShareLinkMock, trackShareCreatedMock } = vi.hoisted(() => ({
@@ -32,9 +35,17 @@ vi.mock('@/utils/shareLink', () => ({
   writeShareLinkToClipboard: (...args: unknown[]) => writeShareLinkMock(...args),
 }));
 
+/** The dock renders the button from its action model, as on the tab row. */
+function DockShare() {
+  const { share } = useDockActions();
+  return share ? <ShareLinkButton onShare={share.run} /> : null;
+}
+
 describe('ShareLink command bus integration', () => {
   beforeEach(() => {
     initI18n('en');
+    const tab = createDefaultTab('javascript');
+    useEditorStore.setState({ tabs: [tab], activeTabId: tab.id });
     useUIStore.setState({ statusNotice: null });
     prepareShareLinkMock.mockResolvedValue({
       ok: true,
@@ -64,7 +75,7 @@ describe('ShareLink command bus integration', () => {
     render(
       <>
         <ShareLinkController />
-        <ShareLinkButton />
+        <DockShare />
       </>
     );
 

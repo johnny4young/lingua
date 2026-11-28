@@ -98,7 +98,8 @@ full-width editor. Its tab row always lists Console; Input, Compare, Timeline
 (after a Record run), Variables,
 Tests and Terminal (desktop, with a project open), Debugger, Browser preview,
 Dependencies, Git diff and Recipe join it once they apply (`Layout/dockTabs.ts`, gated by `hooks/useLayoutAvailability.ts`),
-and carries auto-log, capsule export and share. Tabs that do not fit move into
+and carries auto-log, capsule export and share, read from one action model
+(`hooks/useDockActions.ts`) by the inline row and the compact dock's menu. Tabs that do not fit move into
 More (`Layout/useDockRowFit.ts`, `Layout/DockTabsMore.tsx`), least picked first
 (`Layout/dockTabUse.ts`). On a dock at least
 `DOCK_SPLIT_MIN_WIDTH` wide, Tests and Terminal share the body side by side
@@ -830,7 +831,7 @@ Use the closest store that already owns the product concept instead of adding cr
 | editor split — pure helpers: [editorStoreContext.ts](stores/editorStoreContext.ts) (shared `EditorSet`/`EditorGet` types), [editorModeHelpers.ts](stores/editorModeHelpers.ts) (runtime/workflow mode resolution), [editorTabUtils.ts](stores/editorTabUtils.ts) (tab helpers, capability droppers, workspace consts, `createDefaultTab`), [editorPersistence.ts](stores/editorPersistence.ts) (format-on-save + `persistTab`), [editorSelectors.ts](stores/editorSelectors.ts) (`getActiveTab`/`getActiveTabIndex`) | leaf helpers the assembly + consumers import; no store-cycle |
 | editor split — action factories: [editorTabActions.ts](stores/editorTabActions.ts) (create/restore/remove/focus/duplicate), [editorWorkspaceActions.ts](stores/editorWorkspaceActions.ts) (notebook + SQL/HTTP openers), [editorContentActions.ts](stores/editorContentActions.ts) (buffer/exec-state/timeout/recipe-clear), [editorModeActions.ts](stores/editorModeActions.ts) (runtime/workflow mode + capability toggles), [editorInputActions.ts](stores/editorInputActions.ts) (stdin/argv/named input sets), [editorSaveActions.ts](stores/editorSaveActions.ts) (open/save/save-as), [editorCloseActions.ts](stores/editorCloseActions.ts) (close + bulk + rename), [saveTabsBeforeQuit.ts](stores/saveTabsBeforeQuit.ts) (Save All on quit; reports tabs left dirty) | `(set, get) => Pick<EditorState, …>` slices spread into `useEditorStore` |
 | [resultStore.ts](stores/resultStore.ts)     | inline results, diagnostics, shared manual-run lifecycle, run timing, compare snapshots, variable scope |
-| [notebookRunnerLockStore.ts](stores/notebookRunnerLockStore.ts) | in-memory claim on the shared JS/Python runner a running notebook cell holds; auto-run, manual runs and notebook Stop respect it |
+| [notebookRunnerLockStore.ts](stores/notebookRunnerLockStore.ts) | in-memory claim on the shared JS/Python runner a running notebook cell holds; auto-run, manual runs and the Start prompt check it through `runnerBusy` (with the manual run as one busy rule) and `watchNotebookClaim` (a run learns it was preempted); notebook Stop respects it too |
 | [consoleStore.ts](stores/consoleStore.ts)   | console entries and runtime output filters                        |
 | [consoleEntryBatcher.ts](stores/consoleEntryBatcher.ts) | per-frame coalescing of streamed console entries into one `addEntries` update |
 | [announcerStore.ts](stores/announcerStore.ts) | shared polite screen-reader announcer (drives `LiveAnnouncer`)   |

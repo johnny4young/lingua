@@ -10,7 +10,7 @@ import { copyConnectionResultToLocal, CopyToLocalError } from '../runtime/sqlCop
 import { sqlDbBridge } from '../runtime/sqlRemote';
 import { buildColumnProfileQuery, profileableReadSql } from '../runtime/sqlColumnProfile';
 import { buildSqlResponseCapsule } from '../runtime/sqlResponseCapsule';
-import { loadCapsuleExporter } from '../components/Editor/runCapsuleExportLoader';
+import { exportCapsuleOnDemand } from '../components/Editor/runCapsuleExportLoader';
 import { useEditorStore } from '../stores/editorStore';
 import { useUIStore } from '../stores/uiStore';
 import { quoteSqlIdentifier } from '../components/SqlWorkspace/sqlResultFormatters';
@@ -173,26 +173,12 @@ export function useSqlResultHandoffs({
               createdAt: now,
               updatedAt: now,
             };
-        void (async () => {
-          try {
-            const capsule = await buildSqlResponseCapsule({
-              appVersion: getBundledAppInfo().version,
-              query: capsuleQuery,
-              response,
-              platform: appPlatform(),
-            });
-            const { exportCapsuleToClipboard } = await loadCapsuleExporter();
-            const result = await exportCapsuleToClipboard(capsule, 'result-panel-export');
-            notice(
-              result.ok ? 'success' : 'warning',
-              result.ok
-                ? 'settings.account.runCapsules.copiedNotice'
-                : 'results.actions.exportCapsule.clipboardUnavailable'
-            );
-          } catch {
-            notice('warning', 'results.actions.exportCapsule.loadFailed');
-          }
-        })();
+        void buildSqlResponseCapsule({
+          appVersion: getBundledAppInfo().version,
+          query: capsuleQuery,
+          response,
+          platform: appPlatform(),
+        }).then(exportCapsuleOnDemand, () => notice('warning', 'results.actions.exportCapsule.loadFailed'));
       };
     }
     return handoffs;
