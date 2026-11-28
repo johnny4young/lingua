@@ -5,7 +5,7 @@
  * strip, and the Free gate that opens only the user's own last run.
  */
 
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18next from 'i18next';
 
@@ -229,6 +229,52 @@ describe('CapsuleListOverlay — Pro browser', () => {
       fireEvent.keyDown(screen.getByTestId('capsule-detail-back'), { key: 'Escape' });
       expect(browser.getAttribute('data-view')).toBe('list');
       expect(onClose).not.toHaveBeenCalled();
+    } finally {
+      delete (HTMLElement.prototype as { checkVisibility?: unknown }).checkVisibility;
+    }
+  });
+
+  it('moves focus to what stays on screen when the window crosses 768 px', () => {
+    const listeners: Array<() => void> = [];
+    vi.spyOn(window, 'matchMedia').mockImplementation(
+      (query) =>
+        ({
+          matches: false,
+          media: query,
+          addEventListener: (_type: string, listener: () => void) => listeners.push(listener),
+          removeEventListener: vi.fn(),
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+        }) as unknown as MediaQueryList
+    );
+    // The list and Back trade places with the width, as capsuleList.css does.
+    let narrow = false;
+    Object.defineProperty(HTMLElement.prototype, 'checkVisibility', {
+      configurable: true,
+      value(this: HTMLElement) {
+        return narrow ? !this.closest('.capsule-browser-list') : this.dataset.testid !== 'capsule-detail-back';
+      },
+    });
+    const cross = (toNarrow: boolean) => {
+      narrow = toNarrow;
+      act(() => listeners.forEach((listener) => listener()));
+    };
+    try {
+      seed(FIXTURE_MINIMAL_JS, FIXTURE_FULL_TS);
+      render(<CapsuleListOverlay onClose={vi.fn()} />);
+      fireEvent.click(screen.getAllByTestId('capsule-list-row')[1]!);
+      const rows = screen.getByTestId('capsule-list-rows');
+      rows.focus();
+
+      cross(true);
+      expect(document.activeElement).toBe(screen.getByTestId('capsule-detail-back'));
+      cross(false);
+      expect(document.activeElement).toBe(rows);
+      // Focus that stays visible is left alone.
+      cross(true);
+      screen.getByTestId('capsule-detail-back').focus();
+      cross(true);
+      expect(document.activeElement).toBe(screen.getByTestId('capsule-detail-back'));
     } finally {
       delete (HTMLElement.prototype as { checkVisibility?: unknown }).checkVisibility;
     }

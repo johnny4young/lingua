@@ -732,6 +732,46 @@ describe('AppLayout responsive shell', () => {
     expect(screen.getByTestId('results-dock')).toBe(dock);
   });
 
+  it('hands focus to the hide button when the dock widens with its menu open', async () => {
+    const observers: Array<{ callback: ResizeObserverCallback; node: Element | null }> = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        entry: { callback: ResizeObserverCallback; node: Element | null };
+        constructor(callback: ResizeObserverCallback) {
+          this.entry = { callback, node: null };
+          observers.push(this.entry);
+        }
+        observe(node: Element) {
+          this.entry.node = node;
+        }
+        unobserve() {}
+        disconnect() {}
+      }
+    );
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ width: 500, height: 240 } as DOMRect);
+    editorTabs = [{ id: 'tab-1', language: 'javascript' }];
+    activeTabId = 'tab-1';
+    useUIStore.setState({ sidebarVisible: false, consoleVisible: true, activeBottomPanel: 'console' });
+    const user = userEvent.setup();
+
+    await renderLayout();
+    await user.click(await screen.findByTestId('dock-more'));
+    expect(screen.getByTestId('dock-more-menu').contains(document.activeElement)).toBe(true);
+    act(() => {
+      for (const { callback, node } of observers) {
+        if (node === screen.getByTestId('results-dock')) {
+          callback([{ borderBoxSize: [{ inlineSize: 900 }] } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+        }
+      }
+    });
+
+    expect(screen.queryByTestId('dock-more')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId('bottom-panel-hide'));
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
   it('lists Variables in the dock once a capture exists and opens it', async () => {
     const user = userEvent.setup();
     editorTabs = [

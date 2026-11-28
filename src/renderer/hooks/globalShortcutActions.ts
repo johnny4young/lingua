@@ -11,6 +11,7 @@ import {
 import { useDebuggerStore } from '../stores/debuggerStore';
 import { getActiveTab, useEditorStore } from '../stores/editorStore';
 import { languageSupportsDebugger } from '../utils/languageMeta';
+import { isDockShown } from './useLayoutAvailability';
 import { runUtilityApplyFromInput, writeUtilityOutputToClipboard } from './globalShortcutUtilities';
 import type { ShortcutHandler, UseGlobalShortcutsOptions } from './globalShortcutTypes';
 
@@ -67,7 +68,8 @@ export function buildGlobalShortcutActions(
     'overlay-developer-utilities': () => options.openDeveloperUtilities(),
     'view-toggle-sidebar': () => options.toggleSidebar(),
     'view-toggle-presenter': () => usePresenterModeStore.getState().toggle(),
-    'view-toggle-console': () => options.toggleConsole(),
+    // A hidden dock (SQL and HTTP without a project, Utilities) is not toggled behind the user's back.
+    ...(isDockShown() ? { 'view-toggle-console': () => options.toggleConsole() } : {}),
     'utility-copy-output': () => void writeUtilityOutputToClipboard('copy'),
     'utility-replace-clipboard': () => void writeUtilityOutputToClipboard('replace'),
     'utility-apply-from-input': () => runUtilityApplyFromInput(),

@@ -1,9 +1,10 @@
-import type { ReactNode } from 'react';
+import { useLayoutEffect, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, MoreHorizontal } from 'lucide-react';
 import { usePortalMenu } from '../../hooks/usePortalMenu';
 import { cn } from '../../utils/cn';
 import { IconButton } from './chrome';
+import { getFocusableElements } from './focusTrap';
 import { ICON_GLYPH } from './iconScale';
 
 const MIN_WIDTH = 220;
@@ -40,6 +41,20 @@ export interface OverflowMenuProps {
 /** A ⋯ trigger with a role=menu portaled under it, so clipped panes (dock, sidebar) never cut it. */
 export function OverflowMenu({ label, items, testId, itemTestIdPrefix = testId, attention = false, tooltipSide }: OverflowMenuProps) {
   const { open, setOpen, triggerRef, menuRef, position, onMenuKeyDown, closeToTrigger } = usePortalMenu();
+  // Leaving the page while it holds focus (a row that folds back open, its last item gone) hands focus to the next
+  // control instead of the page. A layout cleanup runs while the trigger and the menu are still in the document.
+  useLayoutEffect(
+    () => () => {
+      const trigger = triggerRef.current;
+      const menu = menuRef.current;
+      const active = document.activeElement;
+      if (!trigger || !active || !(trigger.contains(active) || menu?.contains(active))) return;
+      getFocusableElements(document.body)
+        .find(element => trigger.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING && !menu?.contains(element))
+        ?.focus();
+    },
+    []
+  );
 
   return (
     <>

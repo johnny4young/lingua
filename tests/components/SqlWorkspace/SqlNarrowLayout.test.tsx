@@ -1,7 +1,7 @@
 /** The SQL tab under 640 px: the Explorer as rail and drawer, glyph-only QUERY buttons, a short statement count. */
 
 import type { PropsWithChildren } from 'react';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import i18next from 'i18next';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -25,8 +25,12 @@ vi.mock('react-resizable-panels', () => ({
   ),
   Panel: ({ children, id }: PropsWithChildren<{ id?: string }>) => <div data-panel-id={id}>{children}</div>,
   Separator: () => <div />,
-  useDefaultLayout: () => ({ defaultLayout: undefined, onLayoutChanged: vi.fn() }),
+  useDefaultLayout: ({ panelIds }: { panelIds?: string[] }) => {
+    layoutPanelSets.push(panelIds?.join(',') ?? '');
+    return { defaultLayout: undefined, onLayoutChanged: vi.fn() };
+  },
 }));
+const layoutPanelSets = vi.hoisted((): string[] => []);
 import { sqlMonacoHarness } from '../../__fixtures__/sqlMonacoMock';
 
 vi.mock('@monaco-editor/react', async () => (await import('../../__fixtures__/sqlMonacoMock')).sqlMonacoModule);
@@ -71,7 +75,7 @@ describe('SQL tab under 640 px', () => {
     expect(screen.getByTestId('sql-workspace-body').dataset.compact).toBe('true');
     expect(screen.getByTestId('sql-explorer-rail')).toBeTruthy();
     expect(screen.queryByTestId('sql-explorer')).toBeNull();
-    expect(screen.queryByTestId('sql-workspace-layout')?.querySelector('[data-panel-id="sql-explorer-pane"]') ?? null).toBeNull();
+    expect(document.querySelector('[data-panel-id="sql-explorer-pane"]')).toBeNull();
     await waitFor(() => expect(useSqlExplorerDrawerStore.getState().compact).toBe(true));
 
     await user.click(screen.getByTestId('sql-explorer-unfold'));
@@ -129,6 +133,52 @@ describe('SQL tab under 640 px', () => {
 
     await user.click(screen.getByTestId('sql-explorer-rail-history'));
     expect(screen.getByTestId('sql-explorer-drawer')).toBeTruthy();
+  });
+
+  it('keeps the editor mounted across 640 px and the fold, saving the split per panel set', async () => {
+    const observers: Array<{ callback: ResizeObserverCallback; node: Element | null }> = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        entry: { callback: ResizeObserverCallback; node: Element | null };
+        constructor(callback: ResizeObserverCallback) {
+          this.entry = { callback, node: null };
+          observers.push(this.entry);
+        }
+        observe(node: Element) {
+          this.entry.node = node;
+        }
+        unobserve() {}
+        disconnect() {}
+      }
+    );
+    const resize = (width: number) =>
+      act(() => {
+        for (const { callback, node } of observers) {
+          if (node === screen.getByTestId('sql-workspace-body')) {
+            callback([{ borderBoxSize: [{ inlineSize: width }] } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+          }
+        }
+      });
+    atWidth(900);
+    useWorkspaceSqlStore.getState().createQuery(createBlankSqlQuery({ id: 'a', name: 'orders', query: 'SELECT 1' }));
+    useWorkspaceSqlStore.getState().setActiveQuery('a');
+    render(<SqlWorkspacePanel />);
+    const editor = screen.getByTestId('sql-query-editor');
+    expect(screen.getByTestId('sql-explorer')).toBeTruthy();
+    expect(layoutPanelSets.at(-1)).toBe('sql-explorer-pane,sql-main-pane');
+
+    resize(500);
+    expect(screen.getByTestId('sql-explorer-rail')).toBeTruthy();
+    expect(screen.getByTestId('sql-query-editor')).toBe(editor);
+    expect(layoutPanelSets.at(-1)).toBe('sql-main-pane');
+
+    resize(900);
+    expect(screen.getByTestId('sql-explorer')).toBeTruthy();
+    act(() => toggleSqlExplorer());
+    expect(screen.queryByTestId('sql-explorer')).toBeNull();
+    expect(screen.getByTestId('sql-query-editor')).toBe(editor);
+    vi.unstubAllGlobals();
   });
 
   it('keeps the Explorer beside the editor from 640 px', () => {

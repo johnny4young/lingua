@@ -18,6 +18,8 @@ import type { DockTabAvailability } from '../components/Layout/dockTabs';
 import { useExecutionHistoryStore } from '../stores/executionHistoryStore';
 import { useRunCompareActive } from './useRunCompareActive';
 import { useTimelineStore } from '../stores/timelineStore';
+import type { LayoutPreset } from '../types/settings';
+import type { FileTab } from '../types/editor';
 
 export interface DockShell {
   /** False in the editor-only layout, on Utilities tabs, and on Start, SQL and HTTP tabs without a project. */
@@ -33,6 +35,32 @@ export interface LayoutAvailability extends DockShell {
   tabs: DockTabAvailability;
 }
 
+// SQL and HTTP carry their own results; only a project's Terminal and Tests earn them the dock.
+function dockShownFor(
+  layoutPreset: LayoutPreset,
+  hasProject: boolean,
+  activeTabId: string | null,
+  activeKind: FileTab['kind']
+): boolean {
+  const workspaceTab = activeKind === 'sql' || activeKind === 'http';
+  return (
+    (hasProject || (activeTabId !== null && !workspaceTab)) &&
+    layoutPreset !== 'editor-only' &&
+    activeKind !== 'utilities'
+  );
+}
+
+/** `useDockShell().dockShown` read outside React, for shortcuts that act on the dock. */
+export function isDockShown(): boolean {
+  const editor = useEditorStore.getState();
+  return dockShownFor(
+    useSettingsStore.getState().layoutPreset,
+    useProjectStore.getState().currentProject !== null,
+    editor.activeTabId,
+    getActiveTab(editor)?.kind
+  );
+}
+
 /**
  * Whether the dock shows and whether its body is open: the only gates the
  * shell needs, so a tab gate flipping does not re-render the whole layout.
@@ -46,13 +74,8 @@ export function useDockShell(): DockShell {
   const runtimeMode = useEditorStore(s => getActiveTab(s)?.runtimeMode);
   const debuggerLive = useDebuggerStore(s => s.session !== null && s.session.tabId === activeTabId);
   const browserPreview = languageHasRuntimeModes(language) && runtimeMode === 'browser-preview';
-  // SQL and HTTP carry their own results; only a project's Terminal and Tests earn them the dock.
   const hasProject = useProjectStore(s => s.currentProject !== null);
-  const workspaceTab = activeKind === 'sql' || activeKind === 'http';
-  const dockShown =
-    (hasProject || (activeTabId !== null && !workspaceTab)) &&
-    layoutPreset !== 'editor-only' &&
-    activeKind !== 'utilities';
+  const dockShown = dockShownFor(layoutPreset, hasProject, activeTabId, activeKind);
   const claimed = browserPreview || (debuggerLive && languageSupportsDebugger(language));
   return {
     dockShown,

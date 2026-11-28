@@ -1,5 +1,5 @@
-import { useEffect, useRef, type ReactNode } from 'react';
-import { Group, Panel, useDefaultLayout } from 'react-resizable-panels';
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, type ReactNode } from 'react';
+import { Group, Panel, useDefaultLayout, type GroupImperativeHandle, type Layout } from 'react-resizable-panels';
 import { useTranslation } from 'react-i18next';
 import { useWidthTier } from '../../hooks/useWidthTier';
 import { useWorkspaceSqlStore } from '../../stores/workspaceSqlStore';
@@ -10,6 +10,9 @@ import { SqlExplorerRail } from './SqlExplorerRail';
 
 /** At or above this width the Explorer sits beside the editor; below it, a rail that opens a drawer. */
 const SIDE_BY_SIDE_WIDTHS = [640] as const;
+const SPLIT_PANELS = ['sql-explorer-pane', 'sql-main-pane'];
+const MAIN_ONLY = ['sql-main-pane'];
+const DEFAULT_SPLIT: Layout = { 'sql-explorer-pane': 22, 'sql-main-pane': 78 };
 
 interface SqlExplorerLayoutProps {
   explorer: ReactNode;
@@ -26,13 +29,27 @@ interface SqlExplorerLayoutProps {
 export function SqlExplorerLayout({ explorer, main, importInput, onCreate, onImport, onShowHistory, isImportBusy }: SqlExplorerLayoutProps) {
   const { t } = useTranslation();
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const sidebarLayout = useDefaultLayout({
-    id: 'lingua-sql-workspace-sidebar-layout',
-    panelIds: ['sql-explorer-pane', 'sql-main-pane'],
-    storage: localStorage,
-  });
   const compact = useWidthTier(rootRef, SIDE_BY_SIDE_WIDTHS, SIDE_BY_SIDE_WIDTHS.length) === 0;
   const folded = useWorkspaceSqlStore((state) => state.explorerFolded);
+  const inline = !compact && !folded;
+  // Saved per panel set and only after a drag, so neither the main pane alone nor a clamp overwrites the split.
+  const sidebarLayout = useDefaultLayout({
+    id: 'lingua-sql-workspace-sidebar-layout',
+    panelIds: inline ? SPLIT_PANELS : MAIN_ONLY,
+    storage: localStorage,
+    onlySaveAfterUserInteractions: true,
+  });
+  const groupRef = useRef<GroupImperativeHandle | null>(null);
+  const restoreSplit = useEffectEvent(() => groupRef.current?.setLayout(sidebarLayout.defaultLayout ?? DEFAULT_SPLIT));
+  const wasInline = useRef(inline);
+  // The Group re-adds the Explorer against its last measured width, where the minimum can outgrow the split.
+  useLayoutEffect(() => {
+    const returned = inline && !wasInline.current;
+    wasInline.current = inline;
+    if (!returned) return;
+    const frame = requestAnimationFrame(restoreSplit);
+    return () => cancelAnimationFrame(frame);
+  }, [inline]);
   // Guards the first render, before the effect below tells the store.
   const drawerOpen = useSqlExplorerDrawerStore((state) => state.open) && compact;
   const shown = compact ? drawerOpen : !folded;
@@ -53,40 +70,42 @@ export function SqlExplorerLayout({ explorer, main, importInput, onCreate, onImp
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [drawerOpen]);
 
+  // One Group in every mode, so folding the Explorer or crossing 640 px never remounts the editor and grid.
   return (
     <div ref={rootRef} data-testid="sql-workspace-body" data-compact={compact ? 'true' : undefined} className="flex min-h-0 flex-1">
-      {compact || folded ? (
-        <>
-          {shown ? null : importInput(true)}
-          <SqlExplorerRail
-            onUnfold={toggleSqlExplorer}
-            onCreate={onCreate}
-            onImport={onImport}
-            onShowHistory={() => {
-              onShowHistory();
-              toggleSqlExplorer();
-            }}
-            isImportBusy={isImportBusy}
-          />
-          <div className="min-w-0 flex-1">{main}</div>
-        </>
-      ) : (
-        <Group
-          orientation="horizontal"
-          defaultLayout={sidebarLayout.defaultLayout}
-          onLayoutChanged={sidebarLayout.onLayoutChanged}
-          resizeTargetMinimumSize={{ coarse: 24, fine: 24 }}
-          className="min-h-0 flex-1"
-        >
-          <Panel id="sql-explorer-pane" defaultSize="22%" minSize={200}>
-            <div className="h-full border-r border-border-subtle">{explorer}</div>
-          </Panel>
-          <ResizeHandle orientation="vertical" />
-          <Panel id="sql-main-pane" minSize={360}>
-            {main}
-          </Panel>
-        </Group>
+      {shown ? null : importInput(true)}
+      {inline ? null : (
+        <SqlExplorerRail
+          onUnfold={toggleSqlExplorer}
+          onCreate={onCreate}
+          onImport={onImport}
+          onShowHistory={() => {
+            onShowHistory();
+            toggleSqlExplorer();
+          }}
+          isImportBusy={isImportBusy}
+        />
       )}
+      <Group
+        groupRef={groupRef}
+        orientation="horizontal"
+        defaultLayout={sidebarLayout.defaultLayout}
+        onLayoutChanged={sidebarLayout.onLayoutChanged}
+        resizeTargetMinimumSize={{ coarse: 24, fine: 24 }}
+        className="min-h-0 min-w-0 flex-1"
+      >
+        {inline ? (
+          <>
+            <Panel id="sql-explorer-pane" defaultSize="22%" minSize={200}>
+              <div className="h-full border-r border-border-subtle">{explorer}</div>
+            </Panel>
+            <ResizeHandle orientation="vertical" />
+          </>
+        ) : null}
+        <Panel id="sql-main-pane" minSize={inline ? 360 : undefined}>
+          {main}
+        </Panel>
+      </Group>
       {drawerOpen ? (
         <OverlayBackdrop
           portal

@@ -167,6 +167,30 @@ for (const { language, title, back } of LOCALES) {
   });
 }
 
+test('keeps focus on screen when the window crosses 768 px with a detail open', async ({ page }) => {
+  await seedSession(page, { language: 'en', primeProLicense: true });
+  await gotoApp(page);
+  await expectTier(page, 'PRO');
+  await dismissWhatsNew(page);
+  await recordRuns(page);
+
+  await page.setViewportSize({ width: 1024, height: 812 });
+  const dialog = await openCapsules(page, /run capsules/i);
+  await dialog.getByTestId('capsule-list-row').nth(1).click();
+  const rows = dialog.getByTestId('capsule-list-rows');
+  await expect(rows).toBeFocused();
+
+  // The list leaves the screen beside the open detail: Back takes focus.
+  await page.setViewportSize({ width: 600, height: 812 });
+  await expect(dialog.getByTestId('capsule-detail')).toBeVisible();
+  await expect(dialog.getByTestId('capsule-detail-back')).toBeFocused();
+  await capture(page, 'capsules-600-detail-back-en');
+
+  // Back leaves the screen when the window widens: the list takes it again.
+  await page.setViewportSize({ width: 1024, height: 812 });
+  await expect(rows).toBeFocused();
+});
+
 // Evidence only: the wide Pro layout and the Free gate at 375 px.
 test('captures the wide and Free layouts', async ({ page }) => {
   test.skip(!CAPTURE_DIR, 'evidence capture only');
