@@ -5,7 +5,7 @@ import { replaceUnsafeText } from '../../utils/unsafeText';
 import { AnswerObject } from '../Answer/AnswerObject';
 import { AnswerDeltaChip, AnswerWasChip } from '../Answer/AnswerDeltaChip';
 import type { AnswerDelta } from '../Answer/answerDelta';
-import type { AnswerRole } from '../Answer/answerObjectModel';
+import { lineResultRole } from '../Answer/answerObjectModel';
 import { DotLeader, TypeTag } from '../ui/answer';
 import '../../i18n/answersCatalog';
 
@@ -27,15 +27,6 @@ export interface InlineAnswerLineProps {
   readonly loop?: { readonly total: number; readonly pass: number };
 }
 
-function roleOf(result: LineResult): AnswerRole {
-  if (result.type === 'error') return 'error';
-  // A named value is a paused frame's variable, whatever channel carried it.
-  if (result.name) return 'value';
-  if (result.type === 'log' || result.type === 'info') return 'stdout';
-  if (result.type === 'warn') return 'stderr';
-  return 'value';
-}
-
 /**
  * A line that answered on loop passes: the latest pass's answers and how many passes, one included.
  * With pass numbers, answers of one pass are separate calls; without them, unnamed answers of one kind count as passes.
@@ -46,20 +37,20 @@ function readRepeat(items: readonly LineResult[]): { readonly latest: readonly L
     const last = items[items.length - 1]!.pass;
     return { latest: items.filter(item => item.pass === last), passes: new Set(items.map(item => item.pass)).size };
   }
-  const role = roleOf(items[0]!);
-  return items.length > 1 && items.every(item => roleOf(item) === role) ? { latest: items.slice(-1), passes: items.length } : null;
+  const role = lineResultRole(items[0]!);
+  return items.length > 1 && items.every(item => lineResultRole(item) === role) ? { latest: items.slice(-1), passes: items.length } : null;
 }
 
 function isOutput(result: LineResult): boolean {
-  const role = roleOf(result);
+  const role = lineResultRole(result);
   return role === 'stdout' || role === 'stderr';
 }
 
 /** Output after output of the same kind on one line keeps the line's single kind tag. */
 function repeatsKind(items: readonly LineResult[], index: number): boolean {
   if (index === 0) return false;
-  const role = roleOf(items[index]!);
-  return role !== 'value' && role === roleOf(items[index - 1]!);
+  const role = lineResultRole(items[index]!);
+  return role !== 'value' && role === lineResultRole(items[index - 1]!);
 }
 
 /** Sub-100 ms keeps one decimal so quick statements do not all read as 0 ms. */
@@ -113,7 +104,7 @@ export function InlineAnswerLine({ items, timing, language, source, change, kept
               <AnswerObject
                 text={String(result.value ?? '')}
                 payload={result.payload}
-                role={roleOf(result)}
+                role={lineResultRole(result)}
                 language={language}
                 source={single ? source : undefined}
                 compact={!single}

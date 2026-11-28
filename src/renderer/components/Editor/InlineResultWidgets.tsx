@@ -1,4 +1,3 @@
-import { DEBUGGER_HUD_HEIGHT, stepHudLine } from '../Debugger/debuggerHudGeometry';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type * as monacoTypes from 'monaco-editor';
@@ -20,9 +19,9 @@ import {
   type JsLineDepth,
 } from './answerColumnGeometry';
 import { walkTopLevelLines } from '../../utils/magicComments/jsLexer';
-import { createInlineResultNode } from './inlineResultWidgetDom';
+import { createInlineResultNode, isClipped } from './inlineResultWidgetDom';
 import { LiveLineAnswers } from './LiveLineAnswers';
-import { addSpacerZone, answerLinesOf, onAnswerLinesChange, publishAnswerLines } from './answerLines';
+import { WHOLE_LINE_END, answerLayout, placeRow, shiftSourceLine, type AnswerRow } from './answerLayout';
 import { dropRunStateWithItsTab } from '../../stores/dropRunStateWithItsTab';
 import { enclosingLoop, loopTotalsKey, type EnclosingLoop } from './liveLineModel';
 import './inlineAnswers.css';
@@ -38,8 +37,6 @@ export interface InlineResultWidgetsProps {
   readonly lineTimings?: readonly LineTimingEntry[];
   // True while a run is in flight; reserved rows wait for it to finish.
   readonly running?: boolean;
-  // Room another widget takes right after a line's text (the failing-line actions); a result that no longer fits beside it moves to its own row.
-  readonly lineEndReserve?: { readonly line: number; readonly width: number } | null;
   readonly language?: string;
   /** Where the column header renders, above the editor. */
   readonly headerSlot?: HTMLElement | null;
@@ -61,12 +58,11 @@ export function InlineResultWidgets({
   tabId,
   lineTimings = NO_TIMINGS,
   running = false,
-  lineEndReserve = null,
   language,
   headerSlot = null,
   keptRun = null,
 }: InlineResultWidgetsProps) {
-  const widgets = useInlineResultWidgets(editor, monaco, lineResults, tabId, lineTimings, running, lineEndReserve, keptRun);
+  const widgets = useInlineResultWidgets(editor, monaco, lineResults, tabId, lineTimings, running, keptRun);
   const [liveLines, setLiveLines] = useState<ReadonlySet<number>>(() => new Set());
   // A live answer stands in for what its line answered before.
   useLayoutEffect(() => {
@@ -101,7 +97,7 @@ export function InlineResultWidgets({
   return (
     <>
       {header && editor && headerSlot ? createPortal(<AnswerColumnHeader editor={editor} tabId={tabId} since={since} />, headerSlot) : null}
-      {editor ? <LiveLineAnswers editor={editor} tabId={tabId} language={language} lineEndReserve={lineEndReserve} onShown={setLiveLines} /> : null}
+      {editor ? <LiveLineAnswers editor={editor} tabId={tabId} language={language} onShown={setLiveLines} /> : null}
       {widgets.map(widget =>
         createPortal(
           <InlineAnswerLine
@@ -137,19 +133,12 @@ function useEnclosingLoops(tabId: string | null, widgets: readonly InlineWidget[
   }, [key, widgets]);
 }
 
-interface InlineZone {
-  id: string;
-  height: number;
-  // Line Monaco anchors the zone after; kept in step with its line layout.
-  line: number;
-  delegate: monacoTypes.editor.IViewZone;
-}
-
 interface InlineWidget {
   id: string;
   domNode: HTMLElement;
   line: number;
-  zone?: InlineZone;
+  /** The row reserved for it in the answer layout, which moves it through edits. */
+  row?: AnswerRow;
   /** The answer sits on its own row under the line instead of after a leader. */
   below: boolean;
   /** Lines from `line` to the line its row follows: the statement's end, or the last free line. */
@@ -177,18 +166,14 @@ interface LineCache {
   js?: JsLineDepth[];
 }
 
-interface RetainedZone {
+interface RetainedRow {
   line: number;
-  zone: InlineZone;
+  row: AnswerRow;
 }
 
 /** A kept answer belongs to the code its run saw; once its line changes, it goes. */
 function holdsItsSource(model: monacoTypes.editor.ITextModel | null, widget: InlineWidget): boolean {
   return model !== null && widget.line <= model.getLineCount() && model.getLineContent(widget.line) === widget.ranSource;
-}
-
-function isClipped(element: Element | null): boolean {
-  return element instanceof HTMLElement && element.scrollWidth > element.clientWidth + 1;
 }
 
 function sameAnswers(a: readonly LineResult[], b: readonly LineResult[]): boolean {
@@ -204,41 +189,11 @@ function answerSignature(items: readonly LineResult[]): string {
     .join('\u0001');
 }
 
-function newlineCount(text: string): number {
-  return text.split('\n').length - 1;
-}
-
-/** Where Monaco's line layout moves a zone anchored after `line` for one edit. */
-function shiftZoneLine(line: number, change: monacoTypes.editor.IModelContentChange): number {
-  const { startLineNumber: start, endLineNumber: end } = change.range;
-  const deleting = end - start;
-  const inserting = newlineCount(change.text);
-  const editing = Math.min(deleting, inserting);
-  const from = start + editing + 1;
-  let next = line;
-  if (deleting > editing) {
-    if (next > end) next -= end - from + 1;
-    else if (next >= from) next = from - 1;
-  }
-  if (inserting > editing && next >= from) next += inserting - editing;
-  return next;
-}
-
-/** Line that holds the source of `line` after one edit, or null once it is deleted. */
-function shiftSourceLine(line: number, change: monacoTypes.editor.IModelContentChange): number | null {
-  const { startLineNumber: start, endLineNumber: end, startColumn } = change.range;
-  if (line < start || (line === start && startColumn > 1)) return line;
-  if (line > end) return line + newlineCount(change.text) - (end - start);
-  if (line === start && start !== end) return null;
-  if (line > start && line < end) return null;
-  return start + newlineCount(change.text);
-}
-
 /**
  * Answers line up in a fixed column, joined to their line by a dotted leader.
- * A line whose text reaches the column, or wraps, gets a Monaco view zone and
- * its answer moves beneath it; an answer taller than its line spreads over the
- * free lines below and reserves a zone only for what still does not fit. Model
+ * A line whose text reaches the column, or wraps, reserves a row under it in
+ * the answer layout and its answer moves there; an answer taller than its line
+ * spreads over the free lines below and reserves a row only for what still does not fit. Model
  * line numbers never shift.
  */
 function useInlineResultWidgets(
@@ -251,7 +206,6 @@ function useInlineResultWidgets(
   // widget for lines with no value result). Empty = feature inactive.
   lineTimings: readonly LineTimingEntry[],
   running: boolean,
-  lineEndReserve: { readonly line: number; readonly width: number } | null,
   keptRun: number | null
 ) {
   const widgetsRef = useRef<Map<number, InlineWidget>>(new Map());
@@ -264,15 +218,14 @@ function useInlineResultWidgets(
   }, [keptRun]);
   const nextIdRef = useRef(0);
   const [mounted, setMounted] = useState<readonly InlineWidget[]>([]);
-  const lineEndReserveRef = useRef(lineEndReserve);
   const repositioningRef = useRef(false);
   const scheduledFrameRef = useRef<number | null>(null);
   const measurementGenerationRef = useRef(0);
-  // Rows whose result line was deleted or merged; removed on the next frame.
-  const orphanZonesRef = useRef<InlineZone[]>([]);
+  // An edit dropped a widget; its row goes on the next frame.
+  const droppedRef = useRef(false);
   // Every run clears results before it publishes new ones. Keeping the old
   // rows reserved until the run finishes stops the source below from jumping.
-  const retainedZonesRef = useRef<RetainedZone[]>([]);
+  const retainedRowsRef = useRef<RetainedRow[]>([]);
   // Statement ends and indents per line for one model version and font.
   const lineCacheRef = useRef<LineCache>({ key: '', ends: new Map(), indents: new Map() });
   // Clipping only changes with an answer's size or the column; vertical scrolling skips the check.
@@ -288,19 +241,32 @@ function useInlineResultWidgets(
     }
   }, []);
 
-  const removeRetainedZones = useCallback(() => {
-    const retained = retainedZonesRef.current;
-    retainedZonesRef.current = [];
-    if (!editor || retained.length === 0) return;
+  // The rows under lines and the lines whose space after the text the answers take.
+  const publishReservations = useCallback(() => {
+    if (!editor) return;
+    const placed = [...widgetsRef.current.values()];
+    const lineEnds = new Map<number, number>();
+    for (const widget of placed) {
+      // A code answer's own line stays taken when it moves below, so a test answer there never moves back and forth with it.
+      const last = widget.line + (widget.below ? 0 : widget.zoneOffset);
+      for (let line = widget.line; line <= last; line += 1) lineEnds.set(line, WHOLE_LINE_END);
+    }
+    answerLayout(editor).publish('code', {
+      rows: [...placed.flatMap(widget => (widget.row ? [widget.row] : [])), ...retainedRowsRef.current.map(item => item.row)],
+      lineEnds,
+    });
+  }, [editor]);
+
+  const removeRetainedRows = useCallback(() => {
+    if (retainedRowsRef.current.length === 0) return;
+    retainedRowsRef.current = [];
     repositioningRef.current = true;
     try {
-      editor.changeViewZones(accessor => {
-        for (const { zone } of retained) accessor.removeZone(zone.id);
-      });
+      publishReservations();
     } finally {
       repositioningRef.current = false;
     }
-  }, [editor]);
+  }, [publishReservations]);
 
   const removeOverlay = useCallback(
     (widget: InlineWidget) => {
@@ -320,7 +286,7 @@ function useInlineResultWidgets(
   // Removes an overlay but keeps its row reserved for the next results.
   const releaseWidget = useCallback(
     (widget: InlineWidget) => {
-      if (widget.zone) retainedZonesRef.current.push({ line: widget.line, zone: widget.zone });
+      if (widget.row) retainedRowsRef.current.push({ line: widget.line, row: widget.row });
       removeOverlay(widget);
     },
     [removeOverlay]
@@ -356,7 +322,12 @@ function useInlineResultWidgets(
       const cacheKey = `${model.id}\u0000${model.getLanguageId()}\u0000${model.getVersionId()}`;
       if (lineCacheRef.current.key !== cacheKey) lineCacheRef.current = { key: cacheKey, ends: new Map(), indents: new Map() };
       const cache = lineCacheRef.current;
-      const tests = answerLinesOf(editor, 'tests');
+      const reservations = answerLayout(editor);
+      droppedRef.current = false;
+      // Each row followed its line through edits; an edit inside the statement must not pull it back.
+      for (const widget of widgetsRef.current.values()) {
+        if (widget.row) widget.zoneOffset = Math.max(0, widget.row.line - widget.line);
+      }
       // The statement starting on a line, cut short when another answer sits inside it.
       const spanEnd = (line: number) => {
         let end = cache.ends.get(line);
@@ -403,17 +374,8 @@ function useInlineResultWidgets(
       const leaderRoom = (line: number) => {
         const end = lineEnd(editor, line);
         if (end === null) return null;
-        const reserved = lineEndReserveRef.current?.line === line ? lineEndReserveRef.current.width : 0;
-        return band.start - end + scrollLeft - reserved - LEADER_MARGIN * 2;
+        return band.start - end + scrollLeft - reservations.lineEndReserve('code', line) - LEADER_MARGIN * 2;
       };
-      const orphans = orphanZonesRef.current;
-      orphanZonesRef.current = [];
-      if (orphans.length > 0) {
-        editor.changeViewZones(accessor => {
-          for (const zone of orphans) accessor.removeZone(zone.id);
-        });
-      }
-      const changes: Array<{ widget: InlineWidget; height: number; anchor: number }> = [];
       const measured: Array<{ widget: InlineWidget; lineHeight: number; height: number; room: number | null; wrapped: boolean; free: number; spanBlocked: boolean; indent: number }> = [];
       // Write first, then read everything, then write again: one layout per pass.
       for (const widget of widgetsRef.current.values()) {
@@ -434,14 +396,13 @@ function useInlineResultWidgets(
         const valid = widget.line >= 1 && widget.line <= model.getLineCount();
         // Monaco cannot measure columns on an unrendered line. Preserve its
         // reserved row while scrolling, avoiding document-height oscillation;
-        // an edit above it can still move the zone, so the row follows its source.
+        // a row an edit left above its source still moves down to it.
         if (valid && widget.domNode.style.visibility === 'hidden') {
-          const anchor = widget.line + widget.zoneOffset;
-          if (widget.zone && widget.zone.line !== anchor) changes.push({ widget, height: widget.zone.height, anchor });
+          if (widget.row) widget.row.line = widget.line + widget.zoneOffset;
           continue;
         }
         if (!valid) {
-          if (widget.zone) changes.push({ widget, height: 0, anchor: widget.line });
+          widget.row = undefined;
           continue;
         }
         const lineHeight = editor.getLineHeightForPosition({ lineNumber: widget.line, column: 1 });
@@ -455,8 +416,15 @@ function useInlineResultWidgets(
           // Two pixels may overhang into the next line's leading.
           const needed = Math.ceil((height - 2) / lineHeight) - 1;
           for (let next = widget.line + 1; free < needed && next <= model.getLineCount(); next += 1) {
-            // A test answer beside a line, or on a row under the one before it, takes that space.
-            if (widgetsRef.current.has(next) || tests.beside.has(next) || tests.below.has(next - 1)) break;
+            // A test answer beside a line, or a test or step-bar row under the one before it, takes that space.
+            if (
+              widgetsRef.current.has(next) ||
+              reservations.lineTaken(next, 'code') ||
+              reservations.rowHeight('tests', next - 1) > 0 ||
+              reservations.rowHeight('hud', next - 1) > 0
+            ) {
+              break;
+            }
             // An unrendered line cannot be measured; counting it free keeps the row steady while scrolling.
             if (!isVisible(next)) {
               free += 1;
@@ -466,8 +434,8 @@ function useInlineResultWidgets(
             if (nextRoom === null || nextRoom < 0) break;
             free += 1;
           }
-          // A tall answer that cannot stand beside its whole statement moves under it rather than splitting it.
-          spanBlocked = free < Math.min(needed, spanEnd(widget.line) - widget.line);
+          // A tall answer that cannot stand beside its whole statement, or would run over the step bar under its line, moves under it.
+          spanBlocked = free < Math.min(needed, spanEnd(widget.line) - widget.line) || reservations.rowHeight('hud', widget.line) > 0;
         }
         if (!widget.clipChecked) {
           widget.clipChecked = true;
@@ -502,71 +470,49 @@ function useInlineResultWidgets(
           }
         }
         widget.zoneOffset = anchor - widget.line;
-        const zoneHeight = widget.zone?.height ?? 0;
-        const misplaced = widget.zone !== undefined && widget.zone.line !== anchor;
-        if (zoneHeight !== height || (misplaced && height > 0)) {
-          changes.push({ widget, height, anchor });
-        }
+        widget.row = placeRow(widget.row, anchor, height);
       }
-      if (changes.length > 0) {
-        editor.changeViewZones(accessor => {
-          for (const { widget, height, anchor } of changes) {
-            if (widget.zone) accessor.removeZone(widget.zone.id);
-            widget.zone = undefined;
-            if (height > 0) widget.zone = { ...addSpacerZone(accessor, anchor, height), height, line: anchor };
-          }
-        });
-      }
-      // Adding a zone moves subsequent lines; read positions after the batch.
+      publishReservations();
+      // A changed row moves subsequent lines; read positions after the batch.
       const scrollTop = editor.getScrollTop();
-      // The step HUD's row comes first under the line it holds.
-      const hudLine = stepHudLine(editor);
       for (const widget of widgetsRef.current.values()) {
         if (widget.domNode.style.visibility === 'hidden') continue;
+        // Rows of owners ahead of the answers, such as the step HUD's, come first under the line.
         const top =
-          widget.zone && widget.below
-            ? editor.getBottomForLineNumber(widget.zone.line) + (widget.zone.line === hudLine ? DEBUGGER_HUD_HEIGHT : 0)
+          widget.row && widget.below
+            ? editor.getBottomForLineNumber(widget.row.line) + reservations.offset('code', widget.row.line)
             : editor.getTopForLineNumber(widget.line);
         widget.domNode.style.top = `${top - scrollTop}px`;
       }
-      const placed = [...widgetsRef.current.values()];
-      publishAnswerLines(editor, 'code', {
-        // A code answer's own line stays taken when it moves below, so a test answer there never moves back and forth with it.
-        beside: new Set(placed.flatMap(widget => Array.from({ length: widget.below ? 1 : widget.zoneOffset + 1 }, (_, at) => widget.line + at))),
-        below: new Map(placed.flatMap(widget => (widget.zone ? [[widget.zone.line, widget.zone.height] as const] : []))),
-      });
     } finally {
       repositioningRef.current = false;
     }
-  }, [editor]);
+  }, [editor, publishReservations]);
 
   // getOffsetForColumn forces a Monaco render. Measuring synchronously from a
   // model/layout event can render before Monaco has updated its selections.
   // Coalesce every entry point after that event transaction, and never let an
   // old editor/widget generation measure or mutate its replacement.
   const scheduleReposition = useCallback(() => {
-    if (editor && widgetsRef.current.size === 0) publishAnswerLines(editor, 'code');
-    if (
-      !editor ||
-      repositioningRef.current ||
-      scheduledFrameRef.current !== null ||
-      (widgetsRef.current.size === 0 && orphanZonesRef.current.length === 0)
-    ) {
+    if (!editor || repositioningRef.current) return;
+    if (widgetsRef.current.size === 0 && !droppedRef.current) {
+      // Nothing to measure: only the rows kept for the run in flight stay reserved.
+      repositioningRef.current = true;
+      try {
+        publishReservations();
+      } finally {
+        repositioningRef.current = false;
+      }
       return;
     }
+    if (scheduledFrameRef.current !== null) return;
     const generation = measurementGenerationRef.current;
     scheduledFrameRef.current = requestAnimationFrame(() => {
       if (generation !== measurementGenerationRef.current) return;
       scheduledFrameRef.current = null;
       repositionAll();
     });
-  }, [editor, repositionAll]);
-
-  useEffect(() => {
-    lineEndReserveRef.current = lineEndReserve;
-    scheduleReposition();
-  }, [lineEndReserve?.line, lineEndReserve?.width, scheduleReposition]);
-
+  }, [editor, repositionAll, publishReservations]);
 
   // Wire scroll + layout listeners. Disposed on unmount / tab swap.
   useEffect(() => {
@@ -604,55 +550,46 @@ function useInlineResultWidgets(
           for (const change of bottomUp) if (line !== null) line = shiftSourceLine(line, change);
           return line;
         };
-        const followZone = (zone: InlineZone) => {
-          for (const change of bottomUp) zone.line = shiftZoneLine(zone.line, change);
-          zone.delegate.afterLineNumber = zone.line;
-        };
         const moved = new Map<number, InlineWidget>();
         const byLine = [...widgetsRef.current.values()].sort((a, b) => a.line - b.line);
         const model = editor.getModel();
         for (const widget of byLine) {
-          if (widget.zone) followZone(widget.zone);
           const line = followSource(widget.line);
           if (line !== null) widget.line = line;
           if (line === null || moved.has(line) || (widget.kept && !holdsItsSource(model, widget))) {
-            if (widget.zone) orphanZonesRef.current.push(widget.zone);
+            droppedRef.current = true;
             removeOverlay(widget);
             continue;
           }
-          // The zone followed its own line; an edit inside the statement must not pull it back.
-          if (widget.zone) widget.zoneOffset = Math.max(0, widget.zone.line - line);
           widget.domNode.setAttribute('data-line', String(line));
           moved.set(line, widget);
         }
         if (moved.size !== widgetsRef.current.size) setMounted([...moved.values()]);
         widgetsRef.current = moved;
-        const retained: RetainedZone[] = [];
-        for (const item of retainedZonesRef.current) {
-          followZone(item.zone);
+        const retained: RetainedRow[] = [];
+        for (const item of retainedRowsRef.current) {
           const line = followSource(item.line);
-          if (line === null) orphanZonesRef.current.push(item.zone);
-          else retained.push({ line, zone: item.zone });
+          if (line === null) droppedRef.current = true;
+          else retained.push({ line, row: item.row });
         }
-        retainedZonesRef.current = retained;
+        retainedRowsRef.current = retained;
         schedule();
       })
     );
     disposables.push(
       editor.onDidChangeModel(() => {
         // A model swap rebuilds Monaco's view and drops every view zone.
-        for (const widget of widgetsRef.current.values()) widget.zone = undefined;
-        retainedZonesRef.current = [];
-        orphanZonesRef.current = [];
+        for (const widget of widgetsRef.current.values()) widget.row = undefined;
+        retainedRowsRef.current = [];
         schedule();
       })
     );
-    disposables.push({ dispose: onAnswerLinesChange(editor, 'tests', schedule) });
+    disposables.push({ dispose: answerLayout(editor).onChange('code', schedule) });
     return () => {
       active = false;
       cancelMeasurement();
       for (const d of disposables) d.dispose();
-      publishAnswerLines(editor, 'code');
+      answerLayout(editor).publish('code');
     };
   }, [editor, scheduleReposition, cancelMeasurement, removeOverlay]);
 
@@ -734,11 +671,11 @@ function useInlineResultWidgets(
         ranSource: ranLines?.[line - 1] ?? null,
         kept: false,
       };
-      const retainedIndex = retainedZonesRef.current.findIndex(item => item.line === line);
+      const retainedIndex = retainedRowsRef.current.findIndex(item => item.line === line);
       if (retainedIndex >= 0) {
-        widget.zone = retainedZonesRef.current[retainedIndex]!.zone;
-        widget.zoneOffset = Math.max(0, widget.zone.line - line);
-        retainedZonesRef.current.splice(retainedIndex, 1);
+        widget.row = retainedRowsRef.current[retainedIndex]!.row;
+        widget.zoneOffset = Math.max(0, widget.row.line - line);
+        retainedRowsRef.current.splice(retainedIndex, 1);
       }
       widgetsRef.current.set(line, widget);
       editor.addOverlayWidget({
@@ -793,17 +730,17 @@ function useInlineResultWidgets(
 
   // Runs after the widget effect has adopted the rows its results still need.
   useEffect(() => {
-    if (!running) removeRetainedZones();
-  }, [running, keptRun, lineResults, lineTimings, removeRetainedZones]);
+    if (!running) removeRetainedRows();
+  }, [running, keptRun, lineResults, lineTimings, removeRetainedRows]);
 
   // Declared after the widget effect so its cleanup runs last and also
   // removes the overlays and rows that cleanup just detached.
   useEffect(
     () => () => {
       releaseDetached();
-      removeRetainedZones();
+      removeRetainedRows();
     },
-    [releaseDetached, removeRetainedZones]
+    [releaseDetached, removeRetainedRows]
   );
 
   return mounted;

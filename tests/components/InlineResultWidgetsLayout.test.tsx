@@ -2,7 +2,7 @@ import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as monacoTypes from 'monaco-editor';
 import { InlineResultWidgets } from '@/components/Editor/InlineResultWidgets';
-import { answerLinesOf, publishAnswerLines } from '@/components/Editor/answerLines';
+import { WHOLE_LINE_END, answerLayout } from '@/components/Editor/answerLayout';
 import { useResultStore } from '@/stores/resultStore';
 import { useEditorStore } from '@/stores/editorStore';
 import { useLiveRunStore } from '@/stores/liveRunStore';
@@ -30,11 +30,25 @@ function harness() {
   let nextZone = 0;
   let inSelectionTransaction = false;
   let emitZoneEvents = false;
-  const callbacks = new Map<string, () => void>();
+  // Several listeners share an event, as the widgets and the answer layout do.
+  const listeners = new Map<string, Set<() => void>>();
+  const callbacks = {
+    get: (name: string) => () => [...(listeners.get(name) ?? [])].forEach(fn => fn()),
+    get size() {
+      return listeners.size;
+    },
+  };
+  let railClass: string | null = null;
   const zones = new Map<string, monacoTypes.editor.IViewZone>();
   const subscribe = (name: string) => (fn: () => void) => {
-    callbacks.set(name, fn);
-    return { dispose: () => callbacks.delete(name) };
+    const set = listeners.get(name) ?? new Set();
+    listeners.set(name, set.add(fn));
+    return {
+      dispose: () => {
+        set.delete(fn);
+        if (set.size === 0) listeners.delete(name);
+      },
+    };
   };
   type EditRange = { startLineNumber: number; endLineNumber: number; startColumn: number };
   let contentChanges: Array<{ range: EditRange; text: string }> = [];
@@ -54,6 +68,8 @@ function harness() {
     getLayoutInfo: () => ({
       width: 800,
       contentLeft: 60,
+      decorationsLeft: 34,
+      decorationsWidth: 26,
       contentWidth,
       minimap: { minimapWidth: 0 },
       verticalScrollbarWidth: 14,
@@ -75,6 +91,8 @@ function harness() {
     onDidChangeModelContent: (fn: (event: { changes: typeof contentChanges }) => void) =>
       subscribe('content')(() => fn({ changes: contentChanges })),
     onDidChangeModel: subscribe('model'),
+    onDidChangeModelDecorations: subscribe('decorations'),
+    getLineDecorations: () => (railClass === null ? [] : [{ options: { linesDecorationsClassName: railClass } }]),
     addOverlayWidget: (widget: monacoTypes.editor.IOverlayWidget) =>
       document.body.append(widget.getDomNode()),
     removeOverlayWidget: (widget: monacoTypes.editor.IOverlayWidget) =>
@@ -85,8 +103,8 @@ function harness() {
           const id = String(++nextZone);
           zones.set(id, zone);
           if (emitZoneEvents) {
-            callbacks.get('layout')?.();
-            callbacks.get('scroll')?.();
+            callbacks.get('layout')();
+            callbacks.get('scroll')();
           }
           return id;
         },
@@ -101,6 +119,10 @@ function harness() {
     zones,
     setOffset: (value: number) => {
       offset = value;
+    },
+    setRail: (value: string | null) => {
+      railClass = value;
+      act(() => callbacks.get('decorations')());
     },
     setContentWidth: (value: number) => {
       contentWidth = value;
@@ -144,7 +166,7 @@ function harness() {
       act(() => {
         inSelectionTransaction = true;
         try {
-          callbacks.get(name)?.();
+          callbacks.get(name)();
         } finally {
           inSelectionTransaction = false;
         }
@@ -153,7 +175,7 @@ function harness() {
       emitZoneEvents = true;
     },
     fire: (name: string) => {
-      act(() => callbacks.get(name)?.());
+      act(() => callbacks.get(name)());
       flushFrames();
     },
     measure: editor.getOffsetForColumn,
@@ -258,14 +280,26 @@ describe('inline results line up in the answer column', () => {
   it('does not spread a tall answer over a line a test answer takes, and publishes the lines it took', () => {
     tall(70);
     const h = harness();
-    publishAnswerLines(h.editor, 'tests', { beside: new Set([2]), below: new Map() });
+    const layout = answerLayout(h.editor);
+    layout.publish('tests', { lineEnds: new Map([[2, WHOLE_LINE_END]]) });
     render(<InlineResultWidgets {...props} editor={h.editor} />);
     flushFrames();
     // Line 2 is the test answer's, so the code answer reserves 50 px right after its own line.
     expect([...h.zones.values()]).toMatchObject([{ afterLineNumber: 1, heightInPx: 50 }]);
-    expect([...answerLinesOf(h.editor, 'code').beside]).toEqual([1]);
-    expect([...answerLinesOf(h.editor, 'code').below]).toEqual([[1, 50]]);
-    publishAnswerLines(h.editor, 'tests');
+    expect([layout.lineTaken(1, 'tests'), layout.lineTaken(2, 'tests')]).toEqual([true, false]);
+    expect(layout.rowHeight('code', 1)).toBe(50);
+  });
+
+  it('moves a tall answer under the step bar of its paused line instead of drawing over it', () => {
+    tall(70);
+    const h = harness();
+    answerLayout(h.editor).publish('hud', { rows: [{ line: 1, height: 46 }] });
+    render(<InlineResultWidgets {...props} editor={h.editor} />);
+    flushFrames();
+    const widget = document.querySelector<HTMLElement>('.lingua-inline-result')!;
+    expect(widget.hasAttribute('data-below')).toBe(true);
+    // Line 1 ends at 20 px and the bar takes the first 46 px under it.
+    expect(widget.style.top).toBe('66px');
   });
 
   it('does not spread a tall answer over a line that has its own answer', () => {
@@ -311,15 +345,49 @@ describe('inline results avoid source collisions', () => {
   });
   it('moves a result to its own row when actions after the line text leave it no room', () => {
     const h = harness();
-    const view = render(<InlineResultWidgets {...props} editor={h.editor} lineEndReserve={null} />);
+    const layout = answerLayout(h.editor);
+    render(<InlineResultWidgets {...props} editor={h.editor} />);
     flushFrames();
     expect(h.zones.size).toBe(0);
-    view.rerender(<InlineResultWidgets {...props} editor={h.editor} lineEndReserve={{ line: 1, width: 520 }} />);
+    act(() => layout.publish('actions', { lineEnds: new Map([[1, 520]]) }));
     flushFrames();
     expect(h.zones.size).toBe(1);
-    view.rerender(<InlineResultWidgets {...props} editor={h.editor} lineEndReserve={{ line: 2, width: 520 }} />);
+    act(() => layout.publish('actions', { lineEnds: new Map([[2, 520]]) }));
     flushFrames();
     expect(h.zones.size).toBe(0);
+  });
+
+  it('starts under the step HUD in the one row both reserve under the line', () => {
+    const h = harness();
+    h.setOffset(700);
+    const layout = answerLayout(h.editor);
+    layout.publish('hud', { rows: [{ line: 1, height: 46 }] });
+    render(<InlineResultWidgets {...props} editor={h.editor} />);
+    flushFrames();
+    expect([...h.zones.values()]).toMatchObject([{ afterLineNumber: 1, heightInPx: 76 }]);
+    // Line 1 ends at 20 px and the HUD takes the first 46 px under it.
+    expect(document.querySelector<HTMLElement>('.lingua-inline-result')?.style.top).toBe('66px');
+    act(() => layout.publish('hud'));
+    flushFrames();
+    expect([...h.zones.values()]).toMatchObject([{ afterLineNumber: 1, heightInPx: 30 }]);
+    expect(document.querySelector<HTMLElement>('.lingua-inline-result')?.style.top).toBe('20px');
+  });
+
+  it('continues the run rail of its line through the row under it', () => {
+    const h = harness();
+    h.setOffset(700);
+    h.setRail('lingua-rail lingua-rail--answered');
+    render(<InlineResultWidgets {...props} editor={h.editor} />);
+    flushFrames();
+    const rail = () => [...h.zones.values()][0]!.marginDomNode!.firstElementChild as HTMLElement;
+    expect(rail().className).toBe('cldr lingua-rail lingua-rail--answered lingua-rail--below');
+    expect([rail().style.left, rail().style.width]).toEqual(['34px', '26px']);
+    h.setRail('lingua-rail lingua-rail--raised');
+    flushFrames();
+    expect(rail().className).toBe('cldr lingua-rail lingua-rail--raised lingua-rail--below');
+    h.setRail(null);
+    flushFrames();
+    expect(rail().hidden).toBe(true);
   });
 
   it('keeps wrapped source clear even if its last visual segment is short', () => {
@@ -522,8 +590,8 @@ describe('inline results avoid source collisions', () => {
     const h = harness();
     render(<InlineResultWidgets {...props} lineResults={[]} editor={h.editor} />);
     act(() => {
-      h.callbacks.get('scroll')?.();
-      h.callbacks.get('content')?.();
+      h.callbacks.get('scroll')();
+      h.callbacks.get('content')();
     });
     expect(frames.size).toBe(0);
   });
@@ -636,13 +704,13 @@ describe('answers span their statement, fall back under narrow editors and never
     const h = harness();
     h.setLineCount(5);
     h.setLines({ 1: 'console.table([', 2: '  { a: 1 },', 3: '  { a: 2 },', 4: '])', 5: 'next' });
-    publishAnswerLines(h.editor, 'tests', { beside: new Set(), below: new Map([[1, 24]]) });
+    const layout = answerLayout(h.editor);
+    layout.publish('tests', { rows: [{ line: 1, height: 24 }] });
     render(<InlineResultWidgets {...props} lineResults={[{ line: 1, type: 'log', value: 'table' }]} editor={h.editor} />);
     flushFrames();
     expect(document.querySelector('.lingua-inline-result')!.hasAttribute('data-below')).toBe(true);
     // The test answer reads line 1 as taken and stays below, so the two never trade places.
-    expect(answerLinesOf(h.editor, 'code').beside.has(1)).toBe(true);
-    publishAnswerLines(h.editor, 'tests');
+    expect(layout.lineTaken(1, 'tests')).toBe(true);
   });
 
   it('keeps a tall answer beside its statement when every line leaves room', () => {
@@ -730,7 +798,7 @@ describe('answers span their statement, fall back under narrow editors and never
     expect(slot.querySelector('[data-testid="answer-column-header"]')).toBeNull();
     h.setContentWidth(500);
     view.rerender(<InlineResultWidgets {...props} editor={h.editor} headerSlot={slot} />);
-    act(() => h.callbacks.get('layout')?.());
+    act(() => h.callbacks.get('layout')());
     expect(slot.querySelector('[data-testid="answer-column-header"]')).toBeNull();
     slot.remove();
   });

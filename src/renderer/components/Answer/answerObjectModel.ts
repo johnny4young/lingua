@@ -1,5 +1,6 @@
 import type { RichOutputPayload } from '../../../shared/richOutput';
 import type { ScopeValue } from '../../../shared/scopeSnapshot';
+import type { LineResult } from '../../stores/resultStore';
 import { measurableMax } from '../../utils/lastAnswer';
 import { truncateText } from '../../../shared/truncateText';
 import { formatRelativeTime } from '../../utils/timeLabels';
@@ -12,6 +13,16 @@ type AnswerTone = 'number' | 'string' | 'boolean' | 'date' | 'none' | 'error' | 
 /** What kind of line produced the answer. */
 /** `text` is a reading hint: the value is shown as is, never parsed (a utility's text output). */
 export type AnswerRole = 'value' | 'stdout' | 'stderr' | 'error' | 'text';
+
+/** The role a run's line result answers in. */
+export function lineResultRole(result: Pick<LineResult, 'type' | 'name'>): AnswerRole {
+  if (result.type === 'error') return 'error';
+  // A named value is a paused frame's variable, whatever channel carried it.
+  if (result.name) return 'value';
+  if (result.type === 'log' || result.type === 'info') return 'stdout';
+  if (result.type === 'warn') return 'stderr';
+  return 'value';
+}
 
 export interface AnswerInput {
   /** The printed value, always present; a payload refines it. */
@@ -582,6 +593,13 @@ export function readAnswer(input: AnswerInput, context: AnswerContext): AnswerMo
   // A Python value that is not a literal is an object repr; a script string arrives without quotes.
   if (python) return plainAnswer('object', 'object', head.line);
   return stringAnswer(text, reading);
+}
+
+const KIND_CONTEXT: AnswerContext = { now: 0, locale: 'en' };
+
+/** The kind a value reads as, for surfaces that only tag it; the kind never depends on the clock or locale. */
+export function answerKind(input: AnswerInput): string {
+  return readAnswer(input, KIND_CONTEXT).kind;
 }
 
 export interface RunningAnswer {

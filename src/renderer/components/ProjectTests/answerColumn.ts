@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type * as monacoTypes from 'monaco-editor';
 import { answerColumnBand, belowAnswerWidth, lineEnd, lineIndent } from '../Editor/answerColumnGeometry';
-import { addSpacerZone, answerLinesOf, onAnswerLinesChange, publishAnswerLines } from '../Editor/answerLines';
+import { WHOLE_LINE_END, answerLayout, placeRow, type AnswerRow } from '../Editor/answerLayout';
 import { createLineWidget, type LineWidget } from '../Editor/useLineWidget';
 
 type Editor = monacoTypes.editor.IStandaloneCodeEditor;
@@ -19,7 +19,8 @@ interface Placed extends LineWidget {
   measured: boolean;
   /** On a row of its own under the line instead of beside it. */
   below: boolean;
-  zone: { id: string; line: number; height: number } | null;
+  /** The row reserved under its line while it sits below. */
+  row: AnswerRow | undefined;
 }
 
 /** The answer column in content coordinates: its start, its right edge and its width. */
@@ -64,7 +65,7 @@ export function useAnswerColumnWidgets(
           node.className = 'test-answer-widget';
           nodesRef.current.set(row.key, node);
         }
-        const entry: Omit<Placed, keyof LineWidget> = { key: row.key, node, applied: '', measured: false, below: false, zone: null };
+        const entry: Omit<Placed, keyof LineWidget> = { key: row.key, node, applied: '', measured: false, below: false, row: undefined };
         const placement = (): 'below' | 'line-end' => (entry.below ? 'below' : 'line-end');
         return Object.assign(entry, createLineWidget(editor, monaco, row.line, node, { id: `${WIDGET_PREFIX}.${row.key}`, placement }));
       });
@@ -83,12 +84,12 @@ export function useAnswerColumnWidgets(
     };
     // Set now so a re-run of this effect never leaves a frame without it.
     markColumn(answerColumn(editor).start);
+    const reservations = answerLayout(editor);
     const layout = () => {
       const info = editor.getLayoutInfo();
       const narrow = answerColumnBand(info).narrow;
       const column = answerColumn(editor);
       markColumn(column.start);
-      const code = answerLinesOf(editor, 'code');
       const lineHeight = editor.getOption(monaco.editor.EditorOption.lineHeight);
       const scrollLeft = editor.getScrollLeft();
       const lines = placed.map(entry => entry.currentLine());
@@ -101,27 +102,29 @@ export function useAnswerColumnWidgets(
         if (end === null || end === undefined) return;
         entry.measured = true;
         if (end + LEADER_MARGIN + MIN_LEADER > column.start) into.add(entry.key);
-        const leader = Math.max(MIN_LEADER, column.start - end - LEADER_MARGIN);
-        const answer = Math.min(column.width, column.right - end - LEADER_MARGIN - leader);
-        entry.below = narrow || answer < MIN_ANSWER || code.beside.has(line);
+        // What the owners ahead take after the text: the failing-line actions' width, or all of it under a code answer.
+        const reserved = reservations.lineEndReserve('tests', line);
+        const leader = Math.max(MIN_LEADER, column.start - end - reserved - LEADER_MARGIN);
+        const answer = Math.min(column.width, column.right - end - reserved - LEADER_MARGIN - leader);
+        entry.below = narrow || answer < MIN_ANSWER;
         if (entry.below) into.add(entry.key);
         const indent = indents[index] ?? 0;
-        const offset = code.below.get(line) ?? 0;
+        const offset = reservations.offset('tests', line);
         const belowWidth = belowAnswerWidth(info, Math.max(0, indent - scrollLeft));
         // Monaco keeps a widget's model position until it is laid out again, so a moved line counts as a change.
-        const applied = entry.below ? `below:${line}:${indent}:${offset}:${belowWidth}` : `${line}:${leader}:${answer}`;
+        const applied = entry.below ? `below:${line}:${indent}:${offset}:${belowWidth}` : `${line}:${leader}:${answer}:${reserved}`;
         if (applied === entry.applied) return;
         entry.applied = applied;
         entry.node.toggleAttribute('data-below', entry.below);
         entry.node.style.setProperty('--test-answer-line', `${lineHeight}px`);
         if (entry.below) {
-          // A code answer's row under the same line comes first.
+          // Rows ahead in the stack under the same line, such as a code answer's, come first.
           entry.node.style.marginTop = `${offset}px`;
           entry.node.style.marginLeft = `${indent}px`;
           entry.node.style.width = `${belowWidth}px`;
         } else {
           entry.node.style.marginTop = '';
-          entry.node.style.marginLeft = '';
+          entry.node.style.marginLeft = reserved > 0 ? `${reserved}px` : '';
           entry.node.style.setProperty('--test-answer-leader', `${leader}px`);
           entry.node.style.width = `${LEADER_MARGIN + leader + answer}px`;
         }
@@ -133,19 +136,12 @@ export function useAnswerColumnWidgets(
         line: lines[index]!,
         height: entry.below ? Math.ceil(Math.max(lineHeight, entry.node.getBoundingClientRect().height + 4)) : 0,
       }));
-      const moved = zones.filter(({ entry, line, height }) => (entry.zone?.height ?? 0) !== height || (height > 0 && entry.zone?.line !== line));
-      if (moved.length > 0) {
-        editor.changeViewZones(accessor => {
-          for (const { entry, line, height } of moved) {
-            if (entry.zone) accessor.removeZone(entry.zone.id);
-            entry.zone = null;
-            if (height > 0) entry.zone = { id: addSpacerZone(accessor, line, height).id, line, height };
-          }
-        });
+      for (const { entry, line, height } of zones) {
+        entry.row = placeRow(entry.row, line, height);
       }
-      publishAnswerLines(editor, 'tests', {
-        beside: new Set(zones.filter(({ entry }) => entry.measured && !entry.below).map(({ line }) => line)),
-        below: new Map(zones.filter(({ entry }) => entry.zone).map(({ entry }) => [entry.zone!.line, entry.zone!.height])),
+      reservations.publish('tests', {
+        rows: placed.flatMap(entry => (entry.row ? [entry.row] : [])),
+        lineEnds: new Map(zones.filter(({ entry }) => entry.measured && !entry.below).map(({ line }) => [line, WHOLE_LINE_END])),
       });
       setCrowded(current => (current.size === into.size && [...into].every(key => current.has(key)) ? current : into));
     };
@@ -166,7 +162,7 @@ export function useAnswerColumnWidgets(
         if (event.scrollLeftChanged || placed.some(entry => !entry.measured)) schedule();
       }),
     ];
-    const stopListening = onAnswerLinesChange(editor, 'code', schedule);
+    const stopListening = reservations.onChange('tests', schedule);
     // A new result under the same key can change an answer's height, and the row under its line follows it.
     const resized = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule);
     for (const entry of placed) resized?.observe(entry.node);
@@ -177,9 +173,7 @@ export function useAnswerColumnWidgets(
       resized?.disconnect();
       for (const listener of listeners) listener.dispose();
       for (const entry of placed) entry.dispose();
-      const zones = placed.flatMap(entry => (entry.zone ? [entry.zone.id] : []));
-      if (zones.length > 0) editor.changeViewZones(accessor => zones.forEach(id => accessor.removeZone(id)));
-      publishAnswerLines(editor, 'tests');
+      reservations.publish('tests');
       root?.style.removeProperty('--answer-column-start');
     };
     // `signature` stands for `rows`, which callers rebuild on every render.

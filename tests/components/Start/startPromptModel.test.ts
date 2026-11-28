@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as answers from '@/utils/lastAnswer';
+import { answerKind } from '@/components/Answer/answerObjectModel';
 import { promptAnswer, runsOnPause, toOneLine, valueKind } from '@/components/Start/startPromptModel';
 import type { ExecutionResult } from '@/types/execution';
 
@@ -23,19 +24,22 @@ describe('startPromptModel', () => {
     expect(toOneLine('one line')).toBe('one line');
   });
 
-  it('tags values with the inline pill heuristic, never null or undefined', () => {
-    expect(valueKind('[ 1, 4, 9 ]')).toBe('array');
-    expect(valueKind('{ a: 1 }')).toBe('object');
-    expect(valueKind('42')).toBe('number');
-    expect(valueKind('true')).toBe('boolean');
-    expect(valueKind('HOLA')).toBe('string');
-    expect(valueKind('null')).toBeUndefined();
-    expect(valueKind('undefined')).toBeUndefined();
+  it('tags values with the kind the answer model reads, never null or undefined', () => {
+    expect(valueKind(answerKind, '[ 1, 4, 9 ]')).toBe('array');
+    expect(valueKind(answerKind, '{ a: 1 }')).toBe('object');
+    expect(valueKind(answerKind, '42')).toBe('number');
+    expect(valueKind(answerKind, 'true')).toBe('boolean');
+    expect(valueKind(answerKind, 'HOLA')).toBe('string');
+    expect(valueKind(answerKind, 'null')).toBeUndefined();
+    expect(valueKind(answerKind, 'undefined')).toBeUndefined();
+    expect(valueKind(answerKind, "'hola'", 'python')).toBe('string');
+    expect(valueKind(answerKind, 'None', 'python')).toBeUndefined();
   });
 
   it('answers with the evaluated array as a range, its bars and its length', () => {
     const shown = promptAnswer(
       answers,
+      answerKind,
       '[1, 2, 3, 4, 5, 6, 7, 8].map(n => n * n)',
       result({ magicResults: [{ line: 1, value: '[ 1, 4, 9, 16, 25, 36, 49, 64 ]', kind: 'autoLog' }] }),
       100
@@ -48,6 +52,7 @@ describe('startPromptModel', () => {
   it('answers a print with what it printed, not the undefined it evaluated to', () => {
     const shown = promptAnswer(
       answers,
+      answerKind,
       'console.log(42)',
       result({
         magicResults: [{ line: 1, value: 'undefined', kind: 'autoLog' }],
@@ -62,6 +67,7 @@ describe('startPromptModel', () => {
   it('names the error a captured expression threw', () => {
     const shown = promptAnswer(
       answers,
+      answerKind,
       'x',
       result({
         magicResults: [

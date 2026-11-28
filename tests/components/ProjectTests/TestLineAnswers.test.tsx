@@ -11,7 +11,7 @@ import { useResultStore } from '../../../src/renderer/stores/resultStore';
 import { useTimelineStore } from '../../../src/renderer/stores/timelineStore';
 import { asRootId } from '../../../src/shared/fs/brandedIds';
 import { fakeEditor } from './fakeEditor';
-import { answerLinesOf, publishAnswerLines } from '../../../src/renderer/components/Editor/answerLines';
+import { WHOLE_LINE_END, answerLayout } from '../../../src/renderer/components/Editor/answerLayout';
 
 const initialEditor = useEditorStore.getState();
 const initialProject = useProjectStore.getState();
@@ -212,25 +212,33 @@ describe('TestLineAnswers', () => {
 
   it('moves every answer under its line in a narrow editor and reserves a row for each', async () => {
     const fake = fakeEditor({ lines: source.split('\n'), contentWidth: 600 });
+    fake.rails.set(5, 'lingua-rail lingua-rail--answered');
     render(<TestLineAnswers editor={fake.editor} monaco={fake.monaco} />);
     await waitFor(() => expect(fake.widgets.length).toBeGreaterThan(0));
     await waitFor(() => expect(fake.widgets.every(widget => widget.getDomNode().hasAttribute('data-below'))).toBe(true));
     expect(fake.widgets.every(widget => widget.getPosition()!.preference![0] === fake.monaco.editor.ContentWidgetPositionPreference.BELOW)).toBe(true);
     const lines = fake.widgets.map(widget => widget.getPosition()!.position!.lineNumber).sort((a, b) => a - b);
     expect(fake.activeZones().map(zone => zone.afterLineNumber).sort((a, b) => a - b)).toEqual(lines);
-    expect([...answerLinesOf(fake.editor, 'tests').below.keys()].sort((a, b) => a - b)).toEqual(lines);
+    expect(lines.every(line => answerLayout(fake.editor).rowHeight('tests', line) > 0)).toBe(true);
+    // The row under a passed test continues its rail; a line without one draws nothing.
+    const railUnder = (line: number) => fake.activeZones().find(zone => zone.afterLineNumber === line)!.marginDomNode!.firstElementChild as HTMLElement;
+    expect(railUnder(5).className).toBe('cldr lingua-rail lingua-rail--answered lingua-rail--below');
+    expect(railUnder(8).hidden).toBe(true);
   });
 
   it('moves a test answer under a line a code answer takes, after the code answer\'s row', async () => {
     const fake = fakeEditor({ lines: source.split('\n') });
-    publishAnswerLines(fake.editor, 'code', { beside: new Set([5]), below: new Map([[5, 40]]) });
+    const layout = answerLayout(fake.editor);
+    layout.publish('code', { rows: [{ line: 5, height: 40 }], lineEnds: new Map([[5, WHOLE_LINE_END]]) });
     render(<TestLineAnswers editor={fake.editor} monaco={fake.monaco} />);
     const onLine = (line: number) => fake.widgets.find(widget => widget.getPosition()!.position!.lineNumber === line)!.getDomNode();
     await waitFor(() => expect(onLine(5).hasAttribute('data-below')).toBe(true));
     expect(onLine(5).style.marginTop).toBe('40px');
     expect(onLine(8).hasAttribute('data-below')).toBe(false);
-    expect(answerLinesOf(fake.editor, 'tests').beside.has(8)).toBe(true);
-    publishAnswerLines(fake.editor, 'code');
+    expect(layout.lineTaken(8, 'code')).toBe(true);
+    // One view zone under line 5 holds the code answer's row and the test answer's.
+    await waitFor(() => expect(fake.activeZones().filter(zone => zone.afterLineNumber === 5)).toEqual([expect.objectContaining({ heightInPx: 40 + layout.rowHeight('tests', 5) })]));
+    expect(layout.rowHeight('tests', 5)).toBeGreaterThan(0);
   });
 
   it('opens the card with the change under test from the failing line', async () => {
@@ -242,6 +250,26 @@ describe('TestLineAnswers', () => {
     await waitFor(() => expect(screen.getByTestId('test-failure-card')).toBeTruthy());
     expect(screen.getByTestId('test-failure-change-file').textContent).toBe('shipping.ts');
     expect(screen.getByTestId('test-line-open-change').textContent).toBe('Open shipping.ts:4');
+  });
+
+  it('repeats the assertion in the card only while its line answer has no room for it', async () => {
+    let cut = false;
+    const scrollWidth = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return cut && this.dataset.testid === 'test-line-show-failure' ? 400 : 0;
+    });
+    try {
+      useProjectTestStore.setState({ focusedFailure: { file: 'src/cart.test.ts', path: ['cart', 'ships free over 40'] } });
+      const fake = fakeEditor({ lines: source.split('\n') });
+      const view = render(<TestLineAnswers editor={fake.editor} monaco={fake.monaco} />);
+      await waitFor(() => expect(screen.getByTestId('test-failure-card')).toBeTruthy());
+      expect(screen.queryByTestId('test-failure-headline')).toBeNull();
+      cut = true;
+      view.unmount();
+      render(<TestLineAnswers editor={fake.editor} monaco={fake.monaco} />);
+      await waitFor(() => expect(screen.getByTestId('test-failure-headline').textContent).toBe('expected 4.9 to be +0'));
+    } finally {
+      scrollWidth.mockRestore();
+    }
   });
 
   it('says nothing for a file from another project', async () => {

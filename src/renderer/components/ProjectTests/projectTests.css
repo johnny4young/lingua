@@ -115,8 +115,7 @@
   --test-answer-tone: var(--color-value-boolean);
 }
 
-.test-answer-pill[data-tone='null'],
-.test-answer-pill[data-tone='undefined'] {
+.test-answer-pill[data-tone='null'] {
   --test-answer-tone: var(--color-fg-muted);
 }
 
