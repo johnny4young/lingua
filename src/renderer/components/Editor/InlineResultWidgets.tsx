@@ -416,8 +416,15 @@ function useInlineResultWidgets(
           // Two pixels may overhang into the next line's leading.
           const needed = Math.ceil((height - 2) / lineHeight) - 1;
           for (let next = widget.line + 1; free < needed && next <= model.getLineCount(); next += 1) {
-            // A test answer beside a line, or on a row under the one before it, takes that space.
-            if (widgetsRef.current.has(next) || reservations.lineTaken(next, 'code') || reservations.rowHeight('tests', next - 1) > 0) break;
+            // A test answer beside a line, or a test or step-bar row under the one before it, takes that space.
+            if (
+              widgetsRef.current.has(next) ||
+              reservations.lineTaken(next, 'code') ||
+              reservations.rowHeight('tests', next - 1) > 0 ||
+              reservations.rowHeight('hud', next - 1) > 0
+            ) {
+              break;
+            }
             // An unrendered line cannot be measured; counting it free keeps the row steady while scrolling.
             if (!isVisible(next)) {
               free += 1;
@@ -427,8 +434,8 @@ function useInlineResultWidgets(
             if (nextRoom === null || nextRoom < 0) break;
             free += 1;
           }
-          // A tall answer that cannot stand beside its whole statement moves under it rather than splitting it.
-          spanBlocked = free < Math.min(needed, spanEnd(widget.line) - widget.line);
+          // A tall answer that cannot stand beside its whole statement, or would run over the step bar under its line, moves under it.
+          spanBlocked = free < Math.min(needed, spanEnd(widget.line) - widget.line) || reservations.rowHeight('hud', widget.line) > 0;
         }
         if (!widget.clipChecked) {
           widget.clipChecked = true;

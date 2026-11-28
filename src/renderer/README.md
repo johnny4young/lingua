@@ -377,16 +377,18 @@ presentation:
 - [`components/Editor/answerLayout.ts`](components/Editor/answerLayout.ts) is
   the one place an editor's answer column reserves space; owners still measure
   and draw their own widgets. The step HUD, code answers, test answers
-  (`ProjectTests/answerColumn.ts`) and the failure card publish the rows they
+  (`ProjectTests/answerColumn.ts`), the failure card and the run region card
+  (`RunRegions/RunRegions.tsx`) publish the rows they
   need under a line, and the layout keeps one view zone per line, stacked in
   that order, tells each owner where its row starts, follows the rows through
   edits and touches only the lines whose stack changed. Each zone continues the
   run rail of the line above in its margin, read from that line's rail
-  decoration: lit under an answered or reached line, dotted otherwise, never the
-  mark. Owners also publish the space they take after a line's text (the
+  decoration: lit under an answered or reached line, dotted otherwise (only into
+  a line the rail goes on through), never the mark. Owners also publish the space
+  they take after a line's text, which follows that text through edits (the
   failing-line actions, then code answers, then test answers), so a test answer
   on a line a code answer takes moves under it, after the code's row, and a tall
-  code answer never spreads over a test answer's line. It loads with the answer
+  code answer never spreads over a test answer's line or the step bar. It loads with the answer
   chunks, never at startup.
 - Structured runtime and transpile failures also project one bounded red inline
   row onto their source line (or the last non-empty line when no trustworthy

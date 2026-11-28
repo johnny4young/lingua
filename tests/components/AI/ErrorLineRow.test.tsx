@@ -29,6 +29,8 @@ function fakeEditor() {
     },
     removeContentWidget: (widget: monacoTypes.editor.IContentWidget) => widget.getDomNode().remove(),
     onDidChangeModelContent: () => ({ dispose: vi.fn() }),
+    onDidChangeModel: () => ({ dispose: vi.fn() }),
+    onDidChangeModelDecorations: () => ({ dispose: vi.fn() }),
     onDidLayoutChange: () => ({ dispose: vi.fn() }),
     onDidScrollChange: () => ({ dispose: vi.fn() }),
     getLayoutInfo: () => ({ width: layoutWidth.current, contentLeft: 60, verticalScrollbarWidth: 14, minimap: { minimapWidth: 0 } }),

@@ -3,7 +3,7 @@ import type * as monacoTypes from 'monaco-editor';
 type Editor = monacoTypes.editor.ICodeEditor;
 
 /** Rows under one line stack in this order. */
-const ROW_ORDER = ['hud', 'code', 'tests', 'card'] as const;
+const ROW_ORDER = ['hud', 'code', 'tests', 'card', 'region'] as const;
 /** On a line two owners want, the earlier one keeps the space after its text. */
 const LINE_END_ORDER = ['actions', 'code', 'tests'] as const;
 
@@ -147,6 +147,11 @@ class AnswerLayout {
     return offset;
   }
 
+  /** Moves a widget placed at the bottom of `line` to where `owner`'s row starts in the stack. */
+  placeInStack(node: HTMLElement, owner: AnswerRowOwner, line: number): void {
+    node.style.marginTop = `${this.offset(owner, line)}px`;
+  }
+
   /** Pixels after `line`'s text that `owner` leaves to the owners ahead of it. */
   lineEndReserve(owner: LineEndOwner, line: number): number {
     let reserved = 0;
@@ -252,10 +257,19 @@ class AnswerLayout {
     // Ranges use pre-edit lines, so apply them bottom-up.
     const bottomUp = [...event.changes].sort((a, b) => b.range.startLineNumber - a.range.startLineNumber);
     const shift = (line: number) => bottomUp.reduce(shiftZoneLine, line);
-    for (const [owner, rows] of this.rows) {
-      for (const row of rows) row.line = shift(row.line);
-      this.signatures.set(owner, this.signatureOf(owner));
+    for (const rows of this.rows.values()) for (const row of rows) row.line = shift(row.line);
+    // Space after a line's text follows that text; a deleted line gives it up.
+    const shiftText = (line: number) => bottomUp.reduce<number | null>((at, change) => (at === null ? null : shiftSourceLine(at, change)), line);
+    for (const [owner, ends] of this.lineEnds) {
+      if (ends.size === 0) continue;
+      const moved = new Map<number, number>();
+      for (const [line, width] of ends) {
+        const next = shiftText(line);
+        if (next !== null) moved.set(next, width);
+      }
+      this.lineEnds.set(owner, moved);
     }
+    for (const owner of this.signatures.keys()) this.signatures.set(owner, this.signatureOf(owner));
     const moved = new Map<number, StackZone>();
     for (const [line, zone] of this.zones) {
       const next = shift(line);
@@ -264,7 +278,7 @@ class AnswerLayout {
       else moved.set(next, zone);
     }
     this.zones = moved;
-    this.paintRailsSoon();
+    this.paintRails();
     if (this.merged.length > 0) this.settleSoon();
   }
 
@@ -280,7 +294,7 @@ class AnswerLayout {
 
   /** Editor events are heard only while something is reserved. */
   private listen(): void {
-    const needed = ROW_ORDER.some(owner => (this.rows.get(owner) ?? NO_ROWS).length > 0);
+    const needed = [...this.signatures.values()].some(signature => signature !== '');
     if (needed === (this.subscriptions !== null)) return;
     if (!needed) {
       for (const subscription of this.subscriptions ?? []) subscription.dispose();

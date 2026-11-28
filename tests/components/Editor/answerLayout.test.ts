@@ -149,6 +149,27 @@ describe('rows under a line', () => {
     expect(fake.calls).toEqual({ added: 2, removed: 0, resized: 0 });
   });
 
+  it('moves the space after a line with its text, and drops it with a deleted line', () => {
+    const fake = fakeEditor();
+    const layout = answerLayout(fake.editor);
+    layout.publish('actions', { lineEnds: new Map([[3, 200]]) });
+    layout.publish('code', { lineEnds: new Map([[5, WHOLE_LINE_END]]) });
+    fake.edit({ range: { startLineNumber: 1, endLineNumber: 1 }, text: '\n' });
+    expect([layout.lineEndReserve('code', 3), layout.lineEndReserve('code', 4)]).toEqual([0, 200]);
+    expect([layout.lineTaken(5), layout.lineTaken(6)]).toEqual([false, true]);
+    fake.edit({ range: { startLineNumber: 3, endLineNumber: 5 }, text: '' });
+    expect(layout.lineEndReserve('code', 3)).toBe(0);
+  });
+
+  it('puts a run region card last in the stack under its line', () => {
+    const fake = fakeEditor();
+    const layout = answerLayout(fake.editor);
+    layout.publish('region', { rows: [{ line: 4, height: 90 }] });
+    layout.publish('code', { rows: [{ line: 4, height: 30 }] });
+    expect(fake.stack()).toEqual([[4, 120]]);
+    expect(layout.offset('region', 4)).toBe(30);
+  });
+
   it('joins two zones an edit moves under one line', () => {
     const fake = fakeEditor();
     const layout = answerLayout(fake.editor);
@@ -173,11 +194,14 @@ describe('rows under a line', () => {
   it('hears editor events only while something is reserved', () => {
     const fake = fakeEditor();
     const layout = answerLayout(fake.editor);
-    layout.publish('actions', { lineEnds: new Map([[1, 200]]) });
-    expect(fake.listening()).toBe(0);
     layout.publish('code', { rows: [{ line: 1, height: 30 }] });
     expect(fake.listening()).toBe(4);
     layout.publish('code');
+    expect(fake.listening()).toBe(0);
+    // Space after a line's text follows edits too.
+    layout.publish('actions', { lineEnds: new Map([[1, 200]]) });
+    expect(fake.listening()).toBe(4);
+    layout.publish('actions');
     expect(fake.listening()).toBe(0);
   });
 });

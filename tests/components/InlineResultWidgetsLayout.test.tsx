@@ -290,6 +290,18 @@ describe('inline results line up in the answer column', () => {
     expect(layout.rowHeight('code', 1)).toBe(50);
   });
 
+  it('moves a tall answer under the step bar of its paused line instead of drawing over it', () => {
+    tall(70);
+    const h = harness();
+    answerLayout(h.editor).publish('hud', { rows: [{ line: 1, height: 46 }] });
+    render(<InlineResultWidgets {...props} editor={h.editor} />);
+    flushFrames();
+    const widget = document.querySelector<HTMLElement>('.lingua-inline-result')!;
+    expect(widget.hasAttribute('data-below')).toBe(true);
+    // Line 1 ends at 20 px and the bar takes the first 46 px under it.
+    expect(widget.style.top).toBe('66px');
+  });
+
   it('does not spread a tall answer over a line that has its own answer', () => {
     tall(70);
     const h = harness();

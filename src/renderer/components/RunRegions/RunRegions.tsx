@@ -19,6 +19,7 @@ import { cn } from '../../utils/cn';
 import { formatPayloadInlineSummary } from '../../../shared/richOutput';
 import { answerKind, lineResultRole } from '../Answer/answerObjectModel';
 import { useLineWidget } from '../Editor/useLineWidget';
+import { answerLayout } from '../Editor/answerLayout';
 import { EyebrowMono } from '../ui/primitives';
 
 type StdinRequest = NonNullable<ExecutionResult['stdinRequest']>;
@@ -212,18 +213,21 @@ export function RunRegions({ editor, monaco, tabId, language, content }: RunRegi
 
   useEffect(() => {
     if (!editor || anchor === null) return;
-    let zoneId = '';
-    editor.changeViewZones(accessor => {
-      zoneId = accessor.addZone({ afterLineNumber: anchor, heightInPx: height, domNode: document.createElement('div'), suppressMouseDown: true });
-    });
+    // Last in the stack under its line, after any answer rows there.
+    const stack = answerLayout(editor);
+    stack.publish('region', { rows: [{ line: anchor, height }] });
+    const place = () => stack.placeInStack(node, 'region', anchor);
+    place();
+    const stopPlacing = stack.onChange('region', place);
     const fit = () => setWidth(Math.min(CARD_WIDTH, editor.getLayoutInfo().contentWidth - 32));
     fit();
     const layout = editor.onDidLayoutChange(fit);
     return () => {
       layout.dispose();
-      editor.changeViewZones(accessor => accessor.removeZone(zoneId));
+      stopPlacing();
+      stack.publish('region');
     };
-  }, [editor, anchor, height]);
+  }, [editor, anchor, height, node]);
 
   useLineWidget(editor, monaco, anchor, node, { id: CARD_ID, placement: 'below' });
 

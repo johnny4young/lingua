@@ -1,5 +1,5 @@
 import { GitCompare, Loader2, RefreshCw, Sparkles, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type * as monacoTypes from 'monaco-editor';
 import { useTranslation } from 'react-i18next';
@@ -13,7 +13,7 @@ import { monacoLanguageFor } from '../../utils/languageMeta';
 import { useLineWidget } from '../Editor/useLineWidget';
 import { LanguageSquare } from '../ui/LanguageSquare';
 import { lineEnd } from '../Editor/answerColumnGeometry';
-import { answerLayout } from '../Editor/answerLayout';
+import { answerLayout, placeRow, type AnswerRow } from '../Editor/answerLayout';
 import { answerColumn } from './answerColumn';
 import { useColorizedLines, type ColorToken } from './colorizedLines';
 import { explainTestFailureText, type CodeChange } from './codeUnderTestChange';
@@ -53,6 +53,8 @@ export function TestFailureCard({ editor, monaco, entry, change, tabId, answered
   });
   const [height, setHeight] = useState(84);
   const [box, setBox] = useState({ left: 0, width: CARD_MAX, reserve: true, offset: 0 });
+  // The row reserved for the failure on `from`, which edits may have moved off that line.
+  const rowRef = useRef<{ from: number; row: AnswerRow | undefined } | null>(null);
   const line = entry.failureLine!;
   const changeLanguage = change ? (languageFromPath(change.file) ?? PLAINTEXT_LANGUAGE) : PLAINTEXT_LANGUAGE;
   const colored = useColorizedLines(
@@ -88,7 +90,8 @@ export function TestFailureCard({ editor, monaco, entry, change, tabId, answered
       const last = model ? Math.min(model.getLineCount(), line + Math.ceil(height / lineHeight)) : line;
       const reservations = answerLayout(editor);
       // Rows answers already take under the line come before the card.
-      const offset = reservations.offset('card', line);
+      const kept = rowRef.current?.from === line ? rowRef.current.row : undefined;
+      const offset = reservations.offset('card', kept?.line ?? line);
       let reserve = false;
       for (let next = line + 1; model && next <= last && !reserve; next += 1) {
         const end = lineEnd(editor, next) ?? model.getLineMaxColumn(next) * charWidth;
@@ -135,8 +138,11 @@ export function TestFailureCard({ editor, monaco, entry, change, tabId, answered
 
   useEffect(() => {
     if (!editor) return;
-    // Last in the stack under its line; a new height resizes the row in place.
-    answerLayout(editor).publish('card', { rows: box.reserve ? [{ line, height }] : [] });
+    // Last in the stack under its line; the layout moves the row through edits, so a new height keeps the line it moved to.
+    const kept = rowRef.current?.from === line ? rowRef.current.row : undefined;
+    const row = placeRow(kept, kept?.line ?? line, box.reserve ? height : 0);
+    rowRef.current = { from: line, row };
+    answerLayout(editor).publish('card', { rows: row ? [row] : [] });
   }, [editor, line, height, box.reserve]);
 
   useEffect(() => {
