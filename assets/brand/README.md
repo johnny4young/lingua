@@ -9,7 +9,7 @@ Every SVG here, the app icons in `assets/` and the favicons are written by
 | `wordmark-inverse.svg` | Wordmark for Ink grounds: Paper letters, pulse dot |
 | `wordmark-mono.svg` | One colour (`currentColor`), for pulse grounds, print and embossing |
 | `mark-mono.svg` | One-colour mark (`currentColor`), for tray templates, print and watermarks |
-| `../icon.svg` | Master app icon, macOS squircle |
+| `../icon.svg` | Master macOS app icon, on the Big Sur grid |
 | `../../public/favicon.svg` | Lite mark, browser tab |
 
 The generator also writes the website's copies: the four wordmark and mark
@@ -42,10 +42,17 @@ lite mark).
 
 | Platform | File | Corner radius |
 | --- | --- | --- |
-| macOS | `assets/icon.icns`, 16–1024 with @2x | 22.5 % |
+| macOS | `assets/icon.icns`, 16–1024 with @2x | 22.5 % continuous corners on an 824 px tile (see below) |
 | Windows | `assets/icon.ico`, 16, 24, 32, 48, 64, 256 | 6 % |
 | Linux, web | `assets/icon.png` (1024), `public/icon-192.png`, `public/icon-512.png`, favicons | 18 % |
 | PWA maskable | `public/icon-maskable-512.png` | full bleed, mark inside the 80 % safe circle |
+
+macOS follows the Big Sur icon grid so the Dock shows Lingua at the size of
+Finder and Safari: the tile is 824 px centred on the 1024 px canvas, with
+Apple's continuous corner (radius 22.5 % of the tile, smoothed 60 %) and the
+shadow system icons bake in (black at 25 %, 8 px down, 14 px blur). The margin
+is transparent. Only `icon.svg` and `icon.icns` use it; the other platforms
+keep the full-bleed ground.
 
 ## Minimum sizes
 

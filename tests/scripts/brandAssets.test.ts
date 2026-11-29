@@ -1,10 +1,12 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import {
   ICNS_ARGB_TYPES,
   ICNS_TYPES,
   ICO_SIZES,
+  MAC_TILE,
   appIconSvg,
   driftedSvgs,
   encodeIco,
@@ -85,6 +87,27 @@ describe('brand assets', () => {
         expect(pngSize(payload)).toEqual([px, px]);
       }
     }
+  });
+
+  it('draws the macOS icon on the Big Sur grid and keeps the other platforms full bleed', async () => {
+    const alpha = async (png: Buffer) => {
+      const { data, info } = await sharp(png).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+      return (x: number, y: number) => data[(y * info.width + x) * 4 + 3]!;
+    };
+    expect(MAC_TILE * 1024).toBe(824);
+    const mac = await alpha(icnsEntries(read('assets/icon.icns')).get('ic10')!);
+    // The tile spans 100-923 px; outside it only the soft system shadow, heavier below.
+    for (const [x, y] of [[101, 512], [922, 512], [512, 101], [512, 922], [512, 512]] as const) {
+      expect(mac(x, y)).toBe(255);
+    }
+    expect(mac(4, 4)).toBe(0);
+    expect(mac(92, 512)).toBeLessThan(32);
+    expect(mac(512, 930)).toBeGreaterThan(mac(512, 93));
+    // Continuous corners leave the tile corner itself transparent, like the system icons.
+    expect(mac(102, 102)).toBeLessThan(32);
+    const linux = await alpha(read('assets/icon.png'));
+    expect(linux(1, 512)).toBe(255);
+    expect(linux(512, 1)).toBe(255);
   });
 
   it('round-trips ICNS PackBits runs and literals', () => {
