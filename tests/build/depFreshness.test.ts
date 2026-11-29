@@ -335,3 +335,43 @@ describe('undici advisory floors', () => {
     }
   );
 });
+
+describe('hono and ws advisory floors', () => {
+  it.each(['', 'license-server'])('keeps %s hono on 4.13.23 or newer', project => {
+    const lock = load(readFileSync(resolve(ROOT, project, 'pnpm-lock.yaml'), 'utf8')) as {
+      packages: Record<string, unknown>;
+    };
+    const versions = Object.keys(lock.packages).filter(key => /^hono@\d+\.\d+\.\d+/.test(key));
+    expect(versions.length).toBeGreaterThan(0);
+    for (const key of versions) {
+      const match = /^hono@(\d+)\.(\d+)\.(\d+)(-[^()]+)?/.exec(key)!;
+      const major = Number(match[1]);
+      const minor = Number(match[2]);
+      const patch = Number(match[3]);
+      const isPrerelease = Boolean(match[4]);
+      const atOrAbove =
+        major > 4 ||
+        (major === 4 && (minor > 13 || (minor === 13 && (patch > 23 || (patch === 23 && !isPrerelease)))));
+      expect(atOrAbove, `unpatched ${project || 'root'}/${key}`).toBe(true);
+    }
+  });
+
+  it.each(['', 'license-server', 'update-server'])('keeps %s ws on 8.21.1 or newer', project => {
+    const lock = load(readFileSync(resolve(ROOT, project, 'pnpm-lock.yaml'), 'utf8')) as {
+      packages: Record<string, unknown>;
+    };
+    const versions = Object.keys(lock.packages).filter(key => /^ws@\d+\.\d+\.\d+/.test(key));
+    expect(versions.length).toBeGreaterThan(0);
+    for (const key of versions) {
+      const match = /^ws@(\d+)\.(\d+)\.(\d+)(-[^()]+)?/.exec(key)!;
+      const major = Number(match[1]);
+      const minor = Number(match[2]);
+      const patch = Number(match[3]);
+      const isPrerelease = Boolean(match[4]);
+      const atOrAbove =
+        major > 8 ||
+        (major === 8 && (minor > 21 || (minor === 21 && (patch > 1 || (patch === 1 && !isPrerelease)))));
+      expect(atOrAbove, `unpatched ${project || 'root'}/${key}`).toBe(true);
+    }
+  });
+});

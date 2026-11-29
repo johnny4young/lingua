@@ -15,6 +15,12 @@ interface CrossTabOptions<S> {
   defaults: () => Partial<S>;
   /** Fields that belong to this tab, resolved against what the other tab stored. */
   keepLocal?: (next: S, live: S) => Partial<S>;
+  /**
+   * Called right before/after a synchronous localStorage cross-tab rehydration
+   * so observers avoid writing rehydrated rows back to external stores.
+   */
+  onSyncStart?: () => void;
+  onSyncEnd?: () => void;
 }
 
 /**
@@ -33,9 +39,18 @@ interface CrossTabOptions<S> {
  * write carries this tab's own fields. So a tab writes only when its stored fields
  * differ from what it last read or wrote.
  */
+const DETACHERS_KEY = Symbol.for('lingua.crossTabSync.detachers');
+
+function replaceDetacher(name: string, detach: () => void): void {
+  const host = window as unknown as Record<symbol, Map<string, () => void> | undefined>;
+  const map = (host[DETACHERS_KEY] ??= new Map<string, () => void>());
+  map.get(name)?.();
+  map.set(name, detach);
+}
+
 export function attachCrossTabSync<S, P>(
   store: CrossTabStore<S, P>,
-  { defaults, keepLocal }: CrossTabOptions<S>
+  { defaults, keepLocal, onSyncStart, onSyncEnd }: CrossTabOptions<S>
 ): void {
   const { persist } = store;
   if (!persist || typeof window === 'undefined') return;
@@ -67,16 +82,43 @@ export function attachCrossTabSync<S, P>(
   const sync = () => {
     try {
       const raw = window.localStorage.getItem(name);
-      if (raw === null || JSON.parse(raw)?.version === version) void persist.rehydrate();
+      if (raw === null || JSON.parse(raw)?.version === version) {
+        onSyncStart?.();
+        let finished = false;
+        const finish = () => {
+          if (finished) return;
+          finished = true;
+          onSyncEnd?.();
+        };
+        try {
+          const result = persist.rehydrate();
+          if (result && typeof (result as PromiseLike<void>).then === 'function') {
+            const chained = (result as PromiseLike<void>).then(finish, finish) as Promise<void> | undefined;
+            if (chained && typeof chained.catch === 'function') void chained.catch(finish);
+          } else {
+            finish();
+          }
+        } catch (error) {
+          finish();
+          throw error;
+        }
+      }
     } catch {
       // Unreadable value: keep the live copy.
     }
   };
-  window.addEventListener('storage', (event) => {
+  const onStorage = (event: StorageEvent) => {
     // A null key means `localStorage.clear()`.
     if (event.key === name || event.key === null) sync();
-  });
-  window.addEventListener('pageshow', (event) => {
+  };
+  const onPageShow = (event: PageTransitionEvent) => {
     if (event.persisted) sync();
+  };
+  window.addEventListener('storage', onStorage);
+  window.addEventListener('pageshow', onPageShow);
+  // Replace any prior listener registered for the same key (HMR / test module resets).
+  replaceDetacher(name, () => {
+    window.removeEventListener('storage', onStorage);
+    window.removeEventListener('pageshow', onPageShow);
   });
 }

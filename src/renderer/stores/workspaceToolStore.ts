@@ -740,13 +740,241 @@ export const useWorkspaceToolStore = create<WorkspaceToolState>()(
   )
 );
 
+/** Suppresses vault writes while rehydrating a cross-tab storage update or vault refresh. */
+let suppressSecretSyncDepth = 0;
+let vaultRefreshGeneration = 0;
+let vaultMigrationInFlight = false;
+let crossTabSyncDuringMigration = false;
+const HTTP_ENV_VAULT_CHANNEL = 'lingua-http-env-vault-sync';
+const VAULT_CHANNEL_KEY = Symbol.for('lingua.httpEnvVaultChannel');
+const VAULT_REFRESH_DEBOUNCE_MS = 50;
+
+let vaultSyncChannel: BroadcastChannel | null = null;
+let vaultRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingSkipIds: Set<string> | null = null;
+let incomingPlaintextSecretIds = new Set<string>();
+const inFlightSecretWrites = new Map<string, number>();
+
+function trackSecretWrite(id: string, promise: Promise<boolean>): Promise<boolean> {
+  inFlightSecretWrites.set(id, (inFlightSecretWrites.get(id) ?? 0) + 1);
+  return promise.finally(() => {
+    const remaining = (inFlightSecretWrites.get(id) ?? 1) - 1;
+    if (remaining <= 0) inFlightSecretWrites.delete(id);
+    else inFlightSecretWrites.set(id, remaining);
+  });
+}
+
+function scheduleVaultRefresh(skipIds?: ReadonlySet<string>): void {
+  if (!vaultOwnsEnvSecrets) return;
+  if (skipIds?.size) {
+    pendingSkipIds ??= new Set<string>();
+    for (const id of skipIds) pendingSkipIds.add(id);
+  }
+  if (vaultRefreshTimer !== null) clearTimeout(vaultRefreshTimer);
+  vaultRefreshTimer = setTimeout(() => {
+    vaultRefreshTimer = null;
+    const skips = pendingSkipIds ?? undefined;
+    pendingSkipIds = null;
+    void refreshHttpEnvSecretsFromVault(skips);
+  }, VAULT_REFRESH_DEBOUNCE_MS);
+}
+
+function getVaultSyncChannel(): BroadcastChannel | null {
+  if (typeof BroadcastChannel === 'undefined') return null;
+  if (!vaultSyncChannel) {
+    try {
+      const host = globalThis as unknown as Record<symbol, BroadcastChannel | undefined>;
+      host[VAULT_CHANNEL_KEY]?.close();
+      vaultSyncChannel = new BroadcastChannel(HTTP_ENV_VAULT_CHANNEL);
+      vaultSyncChannel.onmessage = () => {
+        if (vaultOwnsEnvSecrets) scheduleVaultRefresh();
+      };
+      host[VAULT_CHANNEL_KEY] = vaultSyncChannel;
+    } catch {
+      vaultSyncChannel = null;
+    }
+  }
+  return vaultSyncChannel;
+}
+
+function notifyVaultSynced(): void {
+  try {
+    getVaultSyncChannel()?.postMessage('vault-synced');
+  } catch {
+    // Best-effort cross-tab hint; storage events still trigger a refresh.
+  }
+}
+
+function withSuppressedSecretSync<T>(fn: () => T): T {
+  suppressSecretSyncDepth += 1;
+  try {
+    return fn();
+  } finally {
+    suppressSecretSyncDepth -= 1;
+  }
+}
+
+function applyVaultValues(
+  state: Pick<WorkspaceToolState, 'environments' | 'collectionVariables' | 'requests'>,
+  filled: ReadonlyMap<string, string>
+): Pick<WorkspaceToolState, 'environments' | 'collectionVariables' | 'requests'> {
+  return {
+    environments: state.environments.map((env) => ({
+      ...env,
+      variables: fillVariables(env.variables, env.id, filled),
+    })),
+    collectionVariables: fillVariables(state.collectionVariables, HTTP_COLLECTION_SCOPE_ID, filled),
+    requests: state.requests.map((request) =>
+      request.variables?.length
+        ? { ...request, variables: fillVariables(request.variables, requestScopeId(request.id), filled) }
+        : request
+    ),
+  };
+}
+
+function reconcileVariablesFromVault(
+  variables: ReadonlyArray<HttpEnvVariableV1>,
+  setId: string,
+  snapshot: ReadonlyMap<string, string>,
+  vaultValues: ReadonlyMap<string, string>
+): HttpEnvVariableV1[] {
+  let changed = false;
+  const next = variables.map((variable) => {
+    if (!variable.secret) return variable;
+    const id = httpEnvSecretId(setId, variable.id);
+    if ((inFlightSecretWrites.get(id) ?? 0) > 0) return variable;
+    if (!vaultValues.has(id)) return variable;
+    const prior = snapshot.get(id) ?? '';
+    if (variable.value !== prior) return variable;
+    const latest = vaultValues.get(id) ?? '';
+    if (variable.value === latest) return variable;
+    changed = true;
+    return { ...variable, value: latest };
+  });
+  return changed ? next : (variables as HttpEnvVariableV1[]);
+}
+
+function reconcileStateFromVault(
+  state: Pick<WorkspaceToolState, 'environments' | 'collectionVariables' | 'requests'>,
+  snapshot: ReadonlyMap<string, string>,
+  vaultValues: ReadonlyMap<string, string>
+): Partial<Pick<WorkspaceToolState, 'environments' | 'collectionVariables' | 'requests'>> | null {
+  let anyChanged = false;
+  const environments = state.environments.map((env) => {
+    const variables = reconcileVariablesFromVault(env.variables, env.id, snapshot, vaultValues);
+    if (variables !== env.variables) {
+      anyChanged = true;
+      return { ...env, variables };
+    }
+    return env;
+  });
+  const collectionVariables = reconcileVariablesFromVault(
+    state.collectionVariables,
+    HTTP_COLLECTION_SCOPE_ID,
+    snapshot,
+    vaultValues
+  );
+  if (collectionVariables !== state.collectionVariables) anyChanged = true;
+  const requests = state.requests.map((request) => {
+    if (!request.variables?.length) return request;
+    const variables = reconcileVariablesFromVault(
+      request.variables,
+      requestScopeId(request.id),
+      snapshot,
+      vaultValues
+    );
+    if (variables !== request.variables) {
+      anyChanged = true;
+      return { ...request, variables };
+    }
+    return request;
+  });
+  return anyChanged ? { environments, collectionVariables, requests } : null;
+}
+
+/** Re-reads vault values for current secret rows after another tab updates localStorage. */
+async function refreshHttpEnvSecretsFromVault(skipIds?: ReadonlySet<string>): Promise<void> {
+  if (!vaultOwnsEnvSecrets) return;
+  const vault = getSecretVault();
+  if (!vault) return;
+  const generation = ++vaultRefreshGeneration;
+  const sets = variableSets(useWorkspaceToolStore.getState());
+  const snapshot = secretValues(sets);
+  // Present keys mean the read succeeded ('' = cleared in vault); absent keys mean a read error.
+  const vaultValues = new Map<string, string>();
+  await Promise.all(
+    sets.flatMap((set) =>
+      set.variables
+        .filter((variable) => variable.secret)
+        .map(async (variable) => {
+          const id = httpEnvSecretId(set.id, variable.id);
+          if (skipIds?.has(id) || (inFlightSecretWrites.get(id) ?? 0) > 0) return;
+          try {
+            const value = await vault.get(id);
+            vaultValues.set(id, value ?? '');
+          } catch {
+            // Keep the in-memory value on transient vault read errors.
+          }
+        })
+    )
+  );
+  if (generation !== vaultRefreshGeneration || !vaultOwnsEnvSecrets) return;
+  withSuppressedSecretSync(() => {
+    const patch = reconcileStateFromVault(useWorkspaceToolStore.getState(), snapshot, vaultValues);
+    if (patch) useWorkspaceToolStore.setState(patch);
+  });
+  syncedSecrets = secretValues(variableSets(useWorkspaceToolStore.getState()));
+}
+
 attachCrossTabSync(useWorkspaceToolStore, {
   defaults: createInitialState,
+  onSyncStart: () => {
+    suppressSecretSyncDepth += 1;
+    incomingPlaintextSecretIds = new Set<string>();
+    if (vaultMigrationInFlight) crossTabSyncDuringMigration = true;
+  },
+  onSyncEnd: () => {
+    suppressSecretSyncDepth = Math.max(0, suppressSecretSyncDepth - 1);
+    const incomingIds = incomingPlaintextSecretIds;
+    incomingPlaintextSecretIds = new Set<string>();
+    if (vaultOwnsEnvSecrets) {
+      const currentSets = variableSets(useWorkspaceToolStore.getState());
+      const currentValues = secretValues(currentSets);
+      if (incomingIds.size > 0) {
+        // Sync incoming plaintext-fallback values to the vault without clobbering their prior baseline.
+        const baseline = new Map<string, string>();
+        for (const [id, value] of currentValues) {
+          if (incomingIds.has(id)) {
+            const prior = syncedSecrets.get(id);
+            if (prior !== undefined) baseline.set(id, prior);
+          } else {
+            baseline.set(id, value);
+          }
+        }
+        syncedSecrets = baseline;
+        syncSecretDiff(currentSets, incomingIds);
+        scheduleVaultRefresh(incomingIds);
+      } else {
+        syncedSecrets = currentValues;
+        scheduleVaultRefresh();
+      }
+    }
+  },
   keepLocal: (next, live) => {
     const requestExists = (id: string) => next.requests.some((request) => request.id === id);
     const stillThere = (id: string | null, exists: (id: string) => boolean) =>
       id !== null && exists(id) ? id : null;
+    if (vaultOwnsEnvSecrets) {
+      for (const id of secretValues(variableSets(next)).keys()) {
+        incomingPlaintextSecretIds.add(id);
+      }
+    }
+    const restoredSecrets =
+      vaultOwnsEnvSecrets || vaultMigrationInFlight
+        ? applyVaultValues(next, secretValues(variableSets(live)))
+        : {};
     return {
+      ...restoredSecrets,
       activeRequestId: stillThere(live.activeRequestId, requestExists),
       activeEnvironmentId: stillThere(live.activeEnvironmentId, (id) =>
         next.environments.some((environment) => environment.id === id)
@@ -840,21 +1068,37 @@ function blankSecretValues(
 let syncedSecrets = new Map<string, string>();
 let unsubscribeSecretSync: (() => void) | null = null;
 
-function syncSecretDiff(sets: ReadonlyArray<VariableSet>): void {
+function syncSecretDiff(sets: ReadonlyArray<VariableSet>, onlyIds?: ReadonlySet<string>): void {
   const vault = getSecretVault();
   if (!vault) return;
   const next = secretValues(sets);
   const writes: Promise<boolean>[] = [];
   for (const [id, value] of next) {
-    if (syncedSecrets.get(id) !== value) writes.push(writeSecret(vault, id, value));
+    if (onlyIds && !onlyIds.has(id)) continue;
+    if (syncedSecrets.get(id) !== value) writes.push(trackSecretWrite(id, writeSecret(vault, id, value)));
   }
   for (const id of syncedSecrets.keys()) {
-    if (!next.has(id)) writes.push(writeSecret(vault, id, ''));
+    if (onlyIds && !onlyIds.has(id)) continue;
+    if (!next.has(id)) writes.push(trackSecretWrite(id, writeSecret(vault, id, '')));
   }
-  syncedSecrets = next;
+  if (onlyIds) {
+    const updated = new Map(syncedSecrets);
+    for (const id of onlyIds) {
+      const value = next.get(id);
+      if (value !== undefined) updated.set(id, value);
+      else updated.delete(id);
+    }
+    syncedSecrets = updated;
+  } else {
+    syncedSecrets = next;
+  }
   if (writes.length === 0) return;
   void Promise.all(writes).then((results) => {
-    if (results.every(Boolean) || !vaultOwnsEnvSecrets) return;
+    if (results.every(Boolean)) {
+      notifyVaultSynced();
+      return;
+    }
+    if (!vaultOwnsEnvSecrets) return;
     // Keep the values across restarts rather than lose them to a failed write.
     vaultOwnsEnvSecrets = false;
     useWorkspaceToolStore.setState({});
@@ -862,8 +1106,10 @@ function syncSecretDiff(sets: ReadonlyArray<VariableSet>): void {
 }
 
 function startSecretSync(): void {
+  getVaultSyncChannel();
   unsubscribeSecretSync?.();
   unsubscribeSecretSync = useWorkspaceToolStore.subscribe((state, previous) => {
+    if (suppressSecretSyncDepth > 0) return;
     if (
       state.environments !== previous.environments ||
       state.collectionVariables !== previous.collectionVariables ||
@@ -880,7 +1126,7 @@ function startSecretSync(): void {
  * blanked values from the vault on later boots. Orphaned vault entries are
  * removed once the vault owns the values.
  */
-export async function syncHttpEnvSecretsWithVault(): Promise<void> {
+async function syncHttpEnvSecretsWithVault(): Promise<void> {
   const vault = getSecretVault();
   if (!vault) return;
   // Without a real keyring the values keep today's localStorage storage.
@@ -889,15 +1135,53 @@ export async function syncHttpEnvSecretsWithVault(): Promise<void> {
   const sets = variableSets(useWorkspaceToolStore.getState());
   const legacy = secretValues(sets);
   if (legacy.size > 0) {
-    const results = await Promise.all(
-      [...legacy].map(([id, value]) => writeSecretVerified(vault, id, value))
-    );
+    vaultMigrationInFlight = true;
+    crossTabSyncDuringMigration = false;
+    const localEditsDuringMigration = new Set<string>();
+    const unsubscribeMigrationTracker = useWorkspaceToolStore.subscribe((state, previous) => {
+      if (suppressSecretSyncDepth > 0) return;
+      const before = secretValues(variableSets(previous));
+      const after = secretValues(variableSets(state));
+      for (const id of new Set([...before.keys(), ...after.keys()])) {
+        if (before.get(id) !== after.get(id)) localEditsDuringMigration.add(id);
+      }
+    });
+    let results: boolean[];
+    try {
+      results = await Promise.all(
+        [...legacy].map(([id, value]) => writeSecretVerified(vault, id, value))
+      );
+    } finally {
+      unsubscribeMigrationTracker();
+      vaultMigrationInFlight = false;
+    }
     if (!results.every(Boolean)) return;
     vaultOwnsEnvSecrets = true;
     syncedSecrets = legacy;
     startSecretSync();
-    // Edits made while the copy was in flight.
-    syncSecretDiff(variableSets(useWorkspaceToolStore.getState()));
+    if (crossTabSyncDuringMigration) {
+      const currentSets = variableSets(useWorkspaceToolStore.getState());
+      const currentRowIds = new Set<string>();
+      for (const set of currentSets) {
+        for (const variable of set.variables) {
+          if (variable.secret) currentRowIds.add(httpEnvSecretId(set.id, variable.id));
+        }
+      }
+      const syncIds = new Set(localEditsDuringMigration);
+      // Drop vault entries for legacy rows that disappeared during the cross-tab sync.
+      for (const id of legacy.keys()) {
+        if (!currentRowIds.has(id)) syncIds.add(id);
+      }
+      if (syncIds.size > 0) {
+        syncSecretDiff(currentSets, syncIds);
+      } else {
+        syncedSecrets = secretValues(currentSets);
+      }
+      scheduleVaultRefresh(localEditsDuringMigration);
+    } else {
+      // Edits made while the copy was in flight.
+      syncSecretDiff(variableSets(useWorkspaceToolStore.getState()));
+    }
     useWorkspaceToolStore.setState({});
     return;
   }
@@ -945,5 +1229,18 @@ void syncHttpEnvSecretsWithVault();
  * without ripple effects between cases.
  */
 export function resetWorkspaceToolStoreForTests(): void {
-  useWorkspaceToolStore.setState(createInitialState());
+  if (vaultRefreshTimer !== null) {
+    clearTimeout(vaultRefreshTimer);
+    vaultRefreshTimer = null;
+  }
+  vaultRefreshGeneration += 1;
+  pendingSkipIds = null;
+  incomingPlaintextSecretIds = new Set<string>();
+  inFlightSecretWrites.clear();
+  syncedSecrets = new Map<string, string>();
+  vaultSyncChannel?.close();
+  vaultSyncChannel = null;
+  withSuppressedSecretSync(() => {
+    useWorkspaceToolStore.setState(createInitialState());
+  });
 }

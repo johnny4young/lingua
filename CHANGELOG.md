@@ -4,7 +4,13 @@ All notable changes to Lingua are documented here.
 
 The format follows Keep a Changelog and groups changes by release.
 
-## [Unreleased]
+## [2.5.0] — 2026-11-29
+
+### Fixed
+- HTTP environment, collection and request secrets stored in the desktop keychain are preserved when another tab or window updates workspace storage instead of being cleared.
+
+### Security
+- The license server Worker moves to hono 4.13.23+ and ws 8.21.1+, the update server Worker moves to ws 8.21.1+, and the root workspace raises its hono override floor to 4.13.23+ with range floors instead of frozen exact pins.
 
 ## [2.4.0] — 2026-11-29
 
