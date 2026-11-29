@@ -502,6 +502,20 @@ describe('repository filter override cache', () => {
     expect(localConfigReads()).toBe(2);
   });
 
+  it('asks for the toplevel alone when a reported path holds a newline', async () => {
+    mocks.inner.mockImplementation(async (_binary: string, args: string[]) => ({
+      stdout: !args.includes('rev-parse')
+        ? ''
+        : args.includes('--absolute-git-dir')
+          ? `${workdir}\nsuffix\n${reportedGitDir}\n${reportedGitDir}\n`
+          : `${workdir}\n`,
+      stderr: '',
+    }));
+    expect(await refresh()).not.toBeNull();
+    await refresh();
+    expect(localConfigReads()).toBe(2);
+  });
+
   it('reads the drivers for every single-file status', async () => {
     writeFileSync(path.join(workdir, 'foo.js'), '');
     const { getFileStatus } = await import('../../src/main/git');

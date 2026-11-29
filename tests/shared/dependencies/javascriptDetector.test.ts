@@ -140,6 +140,13 @@ describe('detectJavaScriptDependencies', () => {
     expect(result).toEqual([{ name: 'zod', kind: 'import' }]);
   });
 
+  it('does not read JSX text that says from as an import', () => {
+    const result = detectJavaScriptDependencies(
+      ["import React from 'react'", 'export function Plans() {', "  return <p>Choose from 'Basic' or 'Pro'</p>", '}'].join('\n')
+    );
+    expect(result).toEqual([{ name: 'react', kind: 'import' }]);
+  });
+
   it('de-duplicates by name across mixed kinds', () => {
     const result = detectJavaScriptDependencies(
       "import x from 'lodash';\nconst y = require('lodash');"

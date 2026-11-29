@@ -231,8 +231,10 @@ async function repositoryFilterOverrides(
 }
 
 function forgetFilterOverrides(gitDirs: readonly string[]): void {
+  // Git reports forward slashes on Windows; path.resolve gives both sides one separator.
+  const watched = gitDirs.map(dir => path.resolve(dir));
   for (const [key, entry] of filterOverrideCache) {
-    if (gitDirs.includes(entry.gitDir)) filterOverrideCache.delete(key);
+    if (watched.includes(path.resolve(entry.gitDir))) filterOverrideCache.delete(key);
   }
 }
 
@@ -369,11 +371,19 @@ async function resolveRepoRoot(
       }
     );
     const lines = stdout.replace(/\n$/u, '').split('\n');
-    const toplevel = (lines[0] ?? '').trim();
-    if (toplevel.length === 0) return null;
-    // A directory name holding a newline would shift the lines; then nothing is cached.
-    const [, gitDir, commonDir] = lines;
-    return { toplevel, dirs: lines.length === 3 && gitDir && commonDir ? { gitDir, commonDir } : null };
+    const [first, gitDir, commonDir] = lines;
+    if (lines.length <= 3) {
+      const toplevel = (first ?? '').trim();
+      if (toplevel.length === 0) return null;
+      return { toplevel, dirs: lines.length === 3 && gitDir && commonDir ? { gitDir, commonDir } : null };
+    }
+    // A path holding a newline makes the lines ambiguous; ask for the toplevel alone and cache nothing.
+    const { stdout: alone } = await runGit(binary, ['rev-parse', '--show-toplevel'], {
+      cwd: folderPath,
+      timeout: GIT_INVOCATION_TIMEOUT_MS,
+    });
+    const toplevel = alone.trim();
+    return toplevel.length === 0 ? null : { toplevel, dirs: null };
   } catch {
     // Not a repo, permissions error, or git error. The renderer
     // treats this as "no git posture" and suppresses the pill.
@@ -1118,6 +1128,7 @@ export async function watchRepoHead(
           return;
         }
         forgetFilterOverrides(headDirs);
+        if (!filename) scheduleIndexChange();
         scheduleResolve();
       });
       watcher.on('error', () => {

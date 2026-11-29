@@ -210,8 +210,8 @@ const FALLBACK_PATTERNS: ReadonlyArray<{
     re: /\brequire\s*\(\s*['"]([^'"\n]+)['"]\s*\)/gu,
     kind: 'require',
   },
-  // Any import or re-export with `from`, including lists that span lines.
-  { re: /\bfrom\s*['"]([^'"\n]+)['"]/gu, kind: 'import' },
+  // Any import or re-export with `from`, including lists that span lines; prose such as JSX text is not one.
+  { re: /\b(?:import|export)\b[^;'"()<>=]*?\bfrom\s*['"]([^'"\n]+)['"]/gu, kind: 'import' },
 ];
 
 function blankRangePreservingNewlines(
