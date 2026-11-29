@@ -213,6 +213,8 @@ export default defineConfig(({ command }) => {
               // first SQL workspace open.
               { name: 'duckdb-wasm', test: /node_modules\/(?:@duckdb\/duckdb-wasm|apache-arrow)\//, priority: 50 },
               { name: 'esbuild-wasm', test: /node_modules\/esbuild-wasm\//, priority: 50 },
+              // The Spanish catalog files only ever load together, so they share one request.
+              { name: 'i18n-es', test: /src[\\/]renderer[\\/]i18n[\\/]locales[\\/]es[\\/]/, priority: 50 },
             ],
           },
         },
