@@ -50,9 +50,9 @@ lite mark).
 macOS follows the Big Sur icon grid so the Dock shows Lingua at the size of
 Finder and Safari: the tile is 824 px centred on the 1024 px canvas, with
 Apple's continuous corner (radius 22.5 % of the tile, smoothed 60 %) and the
-shadow system icons bake in (black at 25 %, 8 px down, 14 px blur). The margin
-is transparent. Only `icon.svg` and `icon.icns` use it; the other platforms
-keep the full-bleed ground.
+shadow system icons bake in (black at 25 %, 8 px down, Gaussian standard
+deviation 14 px). The margin is transparent. Only `icon.svg` and `icon.icns`
+use it; the other platforms keep the full-bleed ground.
 
 ## Minimum sizes
 

@@ -380,10 +380,9 @@ async function writeAll() {
   const icns = [];
   for (const [type, px] of ICNS_TYPES) {
     const svg = macIconSvg(px);
-    const payload = ICNS_ARGB_TYPES.has(type)
-      ? encodeArgb(await sharp(Buffer.from(svg)).ensureAlpha().raw().toBuffer())
-      : await rasterize(sharp, svg);
-    icns.push([type, payload]);
+    const argb = ICNS_ARGB_TYPES.has(type);
+    if (!argb && !rendered.has(svg)) rendered.set(svg, await rasterize(sharp, svg));
+    icns.push([type, argb ? encodeArgb(await sharp(Buffer.from(svg)).ensureAlpha().raw().toBuffer()) : rendered.get(svg)]);
   }
   await write('assets/icon.icns', encodeIcns(icns));
   const ico = [];
