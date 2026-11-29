@@ -178,36 +178,18 @@ interface FilterOverrideEntry {
   readonly overrides: GitConfigEntry[];
 }
 
-// Keyed by the queried root. Each hit re-stats the config files, and the HEAD watcher drops the entry.
+// Keyed by toplevel. Each hit re-stats the config files, and the HEAD watcher drops the entry.
 const filterOverrideCache = new Map<string, FilterOverrideEntry>();
 const MAX_FILTER_OVERRIDE_ENTRIES = 16;
 
-/** A one-line pointer file's target as Git reads it, or null when a trimming parser would read it differently. */
-function exactPointer(raw: string, prefix: string): string | null {
-  const line = raw.replace(/[\r\n]+$/u, '');
-  const target = line.startsWith(prefix) ? line.slice(prefix.length) : '';
-  return target.length > 0 && target === target.trim() && !/[\r\n]/u.test(target) ? target : null;
+/** Where Git itself reads this repository's config, from the toplevel check's rev-parse. */
+interface GitRepoDirs {
+  readonly gitDir: string;
+  readonly commonDir: string;
 }
 
 /** Identity of the repository config files; null when they cannot be read. */
-async function configFingerprint(repoRoot: string): Promise<{ gitDir: string; fingerprint: string } | null> {
-  const headPath = await resolveRepoHeadPath(repoRoot);
-  if (!headPath) return null;
-  const gitDir = path.dirname(headPath);
-  const dotGit = path.join(repoRoot, '.git');
-  if (gitDir !== dotGit) {
-    // Git keeps every character after `gitdir: ` but the line end; skip caching unless both readings agree.
-    const pointer = exactPointer(await fsAsync.readFile(dotGit, 'utf-8').catch(() => ''), 'gitdir: ');
-    if (pointer === null || path.resolve(repoRoot, pointer) !== gitDir) return null;
-  }
-  let commonDir = gitDir;
-  try {
-    const pointer = exactPointer(await fsAsync.readFile(path.join(gitDir, 'commondir'), 'utf-8'), '');
-    if (pointer === null) return null;
-    commonDir = path.resolve(gitDir, pointer);
-  } catch (error) {
-    if ((error as { code?: unknown }).code !== 'ENOENT') return null;
-  }
+async function configFingerprint({ gitDir, commonDir }: GitRepoDirs): Promise<string | null> {
   const parts = await Promise.all(
     [path.join(commonDir, 'config'), path.join(gitDir, 'config.worktree')].map(file =>
       fsAsync.stat(file, { bigint: true }).then(
@@ -216,39 +198,41 @@ async function configFingerprint(repoRoot: string): Promise<{ gitDir: string; fi
       )
     )
   );
-  return parts.includes(null) ? null : { gitDir, fingerprint: parts.join('|') };
+  return parts.includes(null) ? null : parts.join('|');
 }
 
 /**
- * Overrides for every repository filter driver, reused while the config files
- * are unchanged. A config with includes is read every time, since an included
- * file can change on its own.
+ * Overrides for every repository filter driver. With the directories Git
+ * reported for `cwd`, they are reused while the config files are unchanged; a
+ * config with includes is read every time, since an included file can change
+ * on its own.
  */
 async function repositoryFilterOverrides(
   binary: string,
-  cwd: string
+  cwd: string,
+  dirs?: GitRepoDirs | null
 ): Promise<GitConfigEntry[] | null> {
   const key = path.resolve(cwd);
-  const identity = await configFingerprint(key);
+  const fingerprint = dirs ? await configFingerprint(dirs) : null;
   const cached = filterOverrideCache.get(key);
-  if (identity && cached?.gitDir === identity.gitDir && cached.fingerprint === identity.fingerprint) {
+  if (dirs && fingerprint && cached?.gitDir === dirs.gitDir && cached.fingerprint === fingerprint) {
     return cached.overrides;
   }
   filterOverrideCache.delete(key);
   const read = await readFilterOverrides(binary, cwd);
   if (!read) return null;
-  if (identity && !read.includes) {
+  if (dirs && fingerprint && !read.includes) {
     if (filterOverrideCache.size >= MAX_FILTER_OVERRIDE_ENTRIES) {
       filterOverrideCache.delete(filterOverrideCache.keys().next().value as string);
     }
-    filterOverrideCache.set(key, { ...identity, overrides: read.overrides });
+    filterOverrideCache.set(key, { gitDir: dirs.gitDir, fingerprint, overrides: read.overrides });
   }
   return read.overrides;
 }
 
-function forgetFilterOverrides(gitDir: string): void {
+function forgetFilterOverrides(gitDirs: readonly string[]): void {
   for (const [key, entry] of filterOverrideCache) {
-    if (entry.gitDir === gitDir) filterOverrideCache.delete(key);
+    if (gitDirs.includes(entry.gitDir)) filterOverrideCache.delete(key);
   }
 }
 
@@ -374,19 +358,22 @@ async function getGitBinary(): Promise<string | null> {
 async function resolveRepoRoot(
   binary: string,
   folderPath: string
-): Promise<string | null> {
+): Promise<{ toplevel: string; dirs: GitRepoDirs | null } | null> {
   try {
     const { stdout } = await runGit(
       binary,
-      ['rev-parse', '--show-toplevel'],
+      ['rev-parse', '--path-format=absolute', '--show-toplevel', '--absolute-git-dir', '--git-common-dir'],
       {
         cwd: folderPath,
         timeout: GIT_INVOCATION_TIMEOUT_MS,
       }
     );
-    const trimmed = stdout.trim();
-    if (trimmed.length === 0) return null;
-    return trimmed;
+    const lines = stdout.replace(/\n$/u, '').split('\n');
+    const toplevel = (lines[0] ?? '').trim();
+    if (toplevel.length === 0) return null;
+    // A directory name holding a newline would shift the lines; then nothing is cached.
+    const [, gitDir, commonDir] = lines;
+    return { toplevel, dirs: lines.length === 3 && gitDir && commonDir ? { gitDir, commonDir } : null };
   } catch {
     // Not a repo, permissions error, or git error. The renderer
     // treats this as "no git posture" and suppresses the pill.
@@ -440,7 +427,7 @@ export async function detectGit(folderPath?: string): Promise<GitDetectResult> {
   if (typeof folderPath !== 'string' || folderPath.length === 0) {
     return { installed: true, ...(version ? { version } : {}) };
   }
-  const repoRoot = await resolveRepoRoot(probe.binary, folderPath);
+  const repoRoot = (await resolveRepoRoot(probe.binary, folderPath))?.toplevel;
   if (!repoRoot) {
     return { installed: true, ...(version ? { version } : {}) };
   }
@@ -495,17 +482,17 @@ async function realpathOrResolved(targetPath: string): Promise<string> {
 async function validateGitRepoRoot(
   binary: string,
   repoRoot: string
-): Promise<string | null> {
+): Promise<{ root: string; dirs: GitRepoDirs | null } | null> {
   if (typeof repoRoot !== 'string' || repoRoot.length === 0) return null;
   const claimedRoot = path.resolve(repoRoot);
-  const resolvedRoot = await resolveRepoRoot(binary, claimedRoot);
-  if (!resolvedRoot) return null;
+  const resolved = await resolveRepoRoot(binary, claimedRoot);
+  if (!resolved) return null;
   const [claimedReal, resolvedReal] = await Promise.all([
     realpathOrResolved(claimedRoot),
-    realpathOrResolved(resolvedRoot),
+    realpathOrResolved(resolved.toplevel),
   ]);
   if (claimedReal !== resolvedReal) return null;
-  return claimedRoot;
+  return { root: claimedRoot, dirs: resolved.dirs };
 }
 
 /**
@@ -616,14 +603,14 @@ export async function getFolderChanges(
   const binary = await getGitBinary();
   if (!binary || typeof repoRoot !== 'string' || typeof folderPath !== 'string') return null;
   // Porcelain paths are relative to the toplevel, so the claimed root must be it.
-  const toplevel = await validateGitRepoRoot(binary, repoRoot);
-  if (!toplevel) return null;
-  const [root, folder] = await Promise.all([realpathOrResolved(toplevel), realpathOrResolved(folderPath)]);
+  const validated = await validateGitRepoRoot(binary, repoRoot);
+  if (!validated) return null;
+  const [root, folder] = await Promise.all([realpathOrResolved(validated.root), realpathOrResolved(folderPath)]);
   const relative = path.relative(root, folder);
   if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return null;
   const folderPrefix = relative.length === 0 ? '' : `${relative.split(path.sep).join('/')}/`;
   try {
-    const filters = await repositoryFilterOverrides(binary, root);
+    const filters = await repositoryFilterOverrides(binary, root, validated.dirs);
     if (!filters) return null;
     const { stdout } = await runGit(
       binary,
@@ -686,7 +673,7 @@ export async function getFileDiff(
   if (!relative) {
     return { originalContent: '', modifiedContent: '', truncated: false };
   }
-  const trustedRepoRoot = await validateGitRepoRoot(binary, repoRoot);
+  const trustedRepoRoot = (await validateGitRepoRoot(binary, repoRoot))?.root;
   if (!trustedRepoRoot) {
     return { originalContent: '', modifiedContent: '', truncated: false };
   }
@@ -1043,6 +1030,8 @@ export async function watchRepoHead(
   }
 
   const headDir = path.dirname(headPath);
+  // Git reports its directory with symlinks resolved.
+  const headDirs = [headDir, await realpathOrResolved(headDir)];
   const headBasename = path.basename(headPath);
 
   // Called fire-and-forget from the debounce timer and from startWatcher, so
@@ -1123,12 +1112,12 @@ export async function watchRepoHead(
         // avoid double-firing on sibling-file noise (`ORIG_HEAD`,
         // `FETCH_HEAD`, `packed-refs`).
         if (filename && filename !== headBasename) {
-          if (filename === 'config' || filename === 'config.worktree') forgetFilterOverrides(headDir);
+          if (filename === 'config' || filename === 'config.worktree') forgetFilterOverrides(headDirs);
           // The project folder's own watcher misses the index when the project is a repo subfolder.
           if (filename === 'index') scheduleIndexChange();
           return;
         }
-        forgetFilterOverrides(headDir);
+        forgetFilterOverrides(headDirs);
         scheduleResolve();
       });
       watcher.on('error', () => {

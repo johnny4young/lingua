@@ -421,17 +421,29 @@ describe('getFileStatus', () => {
 
 describe('repository filter override cache', () => {
   let workdir = '';
+  // The git directory Git reports for the toplevel; tests point it elsewhere to prove it is the one fingerprinted.
+  let reportedGitDir = '';
+  let revParse = (): string => `${workdir}\n${reportedGitDir}\n${reportedGitDir}\n`;
   const localConfigReads = () =>
     mocks.config.mock.calls.filter(([, args]) => !args.includes('--global') && !args.includes('--system')).length;
+  const refresh = async () => {
+    const { getFolderChanges } = await import('../../src/main/git');
+    return getFolderChanges(workdir, workdir);
+  };
 
   beforeEach(async () => {
     workdir = mkdtempSync(path.join(tmpdir(), 'lingua-git-filters-'));
-    mkdirSync(path.join(workdir, '.git'));
-    writeFileSync(path.join(workdir, '.git', 'HEAD'), 'ref: refs/heads/main\n');
-    writeFileSync(path.join(workdir, '.git', 'config'), '[core]\n');
-    writeFileSync(path.join(workdir, 'foo.js'), '');
+    reportedGitDir = path.join(workdir, '.git');
+    revParse = () => `${workdir}\n${reportedGitDir}\n${reportedGitDir}\n`;
+    mkdirSync(reportedGitDir);
+    writeFileSync(path.join(reportedGitDir, 'HEAD'), 'ref: refs/heads/main\n');
+    writeFileSync(path.join(reportedGitDir, 'config'), '[core]\n');
     mocks.inner.mockReset();
-    mocks.inner.mockResolvedValueOnce({ stdout: 'git version 2.45.2\n', stderr: '' }).mockResolvedValue({ stdout: '', stderr: '' });
+    mocks.inner.mockResolvedValueOnce({ stdout: 'git version 2.45.2\n', stderr: '' });
+    mocks.inner.mockImplementation(async (_binary: string, args: string[]) => ({
+      stdout: args.includes('rev-parse') ? revParse() : '',
+      stderr: '',
+    }));
     mocks.config.mockReset().mockImplementation(mocks.noConfigMatch);
     vi.resetModules();
     vi.doUnmock('node:fs');
@@ -444,21 +456,33 @@ describe('repository filter override cache', () => {
     rmSync(workdir, { recursive: true, force: true });
   });
 
-  it('reads the drivers once while the repository config is unchanged', async () => {
-    const { getFileStatus } = await import('../../src/main/git');
-    const file = path.join(workdir, 'foo.js');
-    await getFileStatus(workdir, file);
-    await getFileStatus(workdir, file);
+  it('reads the drivers once while the config Git reads is unchanged', async () => {
+    await refresh();
+    await refresh();
     expect(localConfigReads()).toBe(1);
-    writeFileSync(path.join(workdir, '.git', 'config'), '[core]\n[filter "new"]\n\tclean = evil\n');
+    writeFileSync(path.join(reportedGitDir, 'config'), '[core]\n[filter "new"]\n\tclean = evil\n');
     mocks.config.mockImplementation(async (_binary: string, args: string[]) => {
       if (args.includes('--global') || args.includes('--system')) throw Object.assign(new Error(), { code: 1 });
       return { stdout: 'filter.new.clean\0', stderr: '' };
     });
-    await getFileStatus(workdir, file);
+    await refresh();
     expect(localConfigReads()).toBe(2);
     const status = mocks.inner.mock.calls.at(-1)!;
+    expect(status[1]).toContain('status');
     expect((status[2] as { env: NodeJS.ProcessEnv }).env).toMatchObject({ GIT_CONFIG_KEY_0: 'filter.new.clean', GIT_CONFIG_VALUE_0: '' });
+  });
+
+  it('fingerprints the git directory Git reports, not the one beside the root', async () => {
+    reportedGitDir = path.join(workdir, 'elsewhere');
+    mkdirSync(reportedGitDir);
+    writeFileSync(path.join(reportedGitDir, 'config'), '[core]\n');
+    await refresh();
+    writeFileSync(path.join(workdir, '.git', 'config'), '[core]\n\tbare = false\n');
+    await refresh();
+    expect(localConfigReads()).toBe(1);
+    writeFileSync(path.join(reportedGitDir, 'config'), '[core]\n\tbare = false\n');
+    await refresh();
+    expect(localConfigReads()).toBe(2);
   });
 
   it('reads the drivers every time when the config includes another file', async () => {
@@ -466,62 +490,60 @@ describe('repository filter override cache', () => {
       if (args.includes('--global') || args.includes('--system')) throw Object.assign(new Error(), { code: 1 });
       return { stdout: 'include.path\0', stderr: '' };
     });
+    await refresh();
+    await refresh();
+    expect(localConfigReads()).toBe(2);
+  });
+
+  it('reads the drivers every time when Git does not report its directories', async () => {
+    revParse = () => `${workdir}\n`;
+    await refresh();
+    await refresh();
+    expect(localConfigReads()).toBe(2);
+  });
+
+  it('reads the drivers for every single-file status', async () => {
+    writeFileSync(path.join(workdir, 'foo.js'), '');
     const { getFileStatus } = await import('../../src/main/git');
     await getFileStatus(workdir, path.join(workdir, 'foo.js'));
     await getFileStatus(workdir, path.join(workdir, 'foo.js'));
     expect(localConfigReads()).toBe(2);
   });
 
-  it.each([
-    ['gitdir: linked\n', 1],
-    ['gitdir:  linked\n', 2],
-    ['gitdir: linked \n', 2],
-  ])('caches a linked git directory only when Git reads %j the same way', async (pointer, reads) => {
-    rmSync(path.join(workdir, '.git'), { recursive: true });
-    mkdirSync(path.join(workdir, 'linked'));
-    writeFileSync(path.join(workdir, 'linked', 'HEAD'), 'ref: refs/heads/main\n');
-    writeFileSync(path.join(workdir, 'linked', 'config'), '[core]\n');
-    writeFileSync(path.join(workdir, '.git'), pointer);
-    const { getFileStatus } = await import('../../src/main/git');
-    await getFileStatus(workdir, path.join(workdir, 'foo.js'));
-    await getFileStatus(workdir, path.join(workdir, 'foo.js'));
-    expect(localConfigReads()).toBe(reads);
-  });
-
-  it('reads the drivers every time when the git directory cannot be found', async () => {
-    rmSync(path.join(workdir, '.git'), { recursive: true });
-    const { getFileStatus } = await import('../../src/main/git');
-    await getFileStatus(workdir, path.join(workdir, 'foo.js'));
-    await getFileStatus(workdir, path.join(workdir, 'foo.js'));
-    expect(localConfigReads()).toBe(2);
-  });
-
-  it('drops the cached drivers when the HEAD watcher sees HEAD or config change', async () => {
-    let onEvent: ((event: string, filename: string | null) => void) | undefined;
+  function mockWatch(): { emit: (event: string, filename: string | null) => void } {
+    let listener: ((event: string, filename: string | null) => void) | undefined;
     vi.doMock('node:fs', async importOriginal => {
       const actual = await importOriginal<typeof import('node:fs')>();
       const { EventEmitter } = await import('node:events');
-      const watch = (_dir: string, listener: (event: string, filename: string | null) => void) => {
-        onEvent = listener;
+      const watch = (_dir: string, onEvent: (event: string, filename: string | null) => void) => {
+        listener = onEvent;
         return Object.assign(new EventEmitter(), { close: () => {} });
       };
       return { ...actual, default: { ...actual, watch }, watch };
     });
     vi.resetModules();
-    const { getFileStatus, watchRepoHead } = await import('../../src/main/git');
-    const file = path.join(workdir, 'foo.js');
-    await getFileStatus(workdir, file);
+    return {
+      emit: (event, filename) => {
+        expect(listener).toBeTypeOf('function');
+        listener!(event, filename);
+      },
+    };
+  }
+
+  it('drops the cached drivers when the HEAD watcher sees HEAD or config change', async () => {
+    const watch = mockWatch();
+    const { watchRepoHead } = await import('../../src/main/git');
+    await refresh();
     const handle = await watchRepoHead(workdir, { onChange: () => {} });
     try {
-      expect(onEvent).toBeTypeOf('function');
-      onEvent!('change', 'ORIG_HEAD');
-      await getFileStatus(workdir, file);
+      watch.emit('change', 'ORIG_HEAD');
+      await refresh();
       expect(localConfigReads()).toBe(1);
-      onEvent!('rename', 'config');
-      await getFileStatus(workdir, file);
+      watch.emit('rename', 'config');
+      await refresh();
       expect(localConfigReads()).toBe(2);
-      onEvent!('rename', 'HEAD');
-      await getFileStatus(workdir, file);
+      watch.emit('rename', 'HEAD');
+      await refresh();
       expect(localConfigReads()).toBe(3);
     } finally {
       handle.dispose();
@@ -529,24 +551,14 @@ describe('repository filter override cache', () => {
   });
 
   it('reports index writes from the git directory, not lock files', async () => {
-    let onEvent: ((event: string, filename: string | null) => void) | undefined;
-    vi.doMock('node:fs', async importOriginal => {
-      const actual = await importOriginal<typeof import('node:fs')>();
-      const { EventEmitter } = await import('node:events');
-      const watch = (_dir: string, listener: (event: string, filename: string | null) => void) => {
-        onEvent = listener;
-        return Object.assign(new EventEmitter(), { close: () => {} });
-      };
-      return { ...actual, default: { ...actual, watch }, watch };
-    });
-    vi.resetModules();
+    const watch = mockWatch();
     const { watchRepoHead } = await import('../../src/main/git');
     const onIndexChange = vi.fn();
     const handle = await watchRepoHead(workdir, { onChange: () => {}, onIndexChange });
     try {
-      onEvent!('rename', 'index.lock');
-      onEvent!('rename', 'index');
-      onEvent!('change', 'index');
+      watch.emit('rename', 'index.lock');
+      watch.emit('rename', 'index');
+      watch.emit('change', 'index');
       await vi.waitFor(() => expect(onIndexChange).toHaveBeenCalledWith({ repoRoot: workdir }));
       await new Promise(resolve => setTimeout(resolve, 350));
       expect(onIndexChange).toHaveBeenCalledOnce();

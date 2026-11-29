@@ -2768,12 +2768,12 @@ except forwarded `safe.directory`, `core.autocrlf`, `core.eol` and
 (clean/smudge/process), external diff/text conversion and recursive submodule
 inspection, and no permitted transport for lazy object fetching. If filter
 drivers cannot be enumerated, the status query reports unknown instead of
-running. The enumerated drivers are reused per repository while the
-repository config files keep their identity (device, inode, size, timestamps)
-and the HEAD watcher has not seen HEAD or config change; a config with
-`include`/`includeIf` entries, or a repository whose git directory cannot be
-resolved exactly as Git reads its `gitdir:` and `commondir` pointers, is
-enumerated on every query. The same watcher reports writes to the
+running. The explorer's change query reuses the enumerated drivers per
+toplevel while the config files in the git and common directories that Git
+itself reports for that toplevel (in the same `rev-parse` that validates it)
+keep their identity (device, inode, size, timestamps), and until the HEAD
+watcher sees HEAD or config change. A config with `include`/`includeIf`
+entries, and every single-file status query, enumerate on every query. The same watcher reports writes to the
 git directory's `index`, so the explorer's change marks refresh after `git add`
 even when the opened project is a subfolder whose own watcher never sees
 `.git`. Missing local
