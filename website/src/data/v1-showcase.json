@@ -31,17 +31,17 @@
     },
     {
       "id": "http-pipeline",
-      "spec": "tests/e2e/httpLivePipelines.spec.ts",
+      "spec": "tests/e2e/httpPipelineRun.spec.ts",
       "sources": {
-        "en": "output/playwright/http-live-pipelines/http-pipeline-en.png",
-        "es": "output/playwright/http-live-pipelines/http-pipeline-es.png"
+        "en": "output/playwright/http-pipeline-run/http-pipeline-run-en.png",
+        "es": "output/playwright/http-pipeline-run/http-pipeline-run-es.png"
       },
       "images": {
         "en": "/screenshots/v1.0/http-pipeline-en.png",
         "es": "/screenshots/v1.0/http-pipeline-es.png"
       },
       "width": 1440,
-      "height": 1000
+      "height": 900
     },
     {
       "id": "project-terminal",
