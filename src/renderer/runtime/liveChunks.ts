@@ -80,8 +80,11 @@ export function forHeader(code: string, node: AcornNode): { init: string; test: 
   const open = find(code, node.start + 'for'.length, end, '(');
   const first = open < 0 ? -1 : find(code, node.init ? node.init.end : open + 1, end, ';');
   const second = first < 0 ? -1 : find(code, node.test ? node.test.end : first + 1, end, ';');
-  const close = second < 0 ? -1 : code.lastIndexOf(')', end - 1);
-  if (close < (node.update?.end ?? second + 1)) return null;
+  const from = node.update?.end ?? second + 1;
+  // The last `)` outside comments, so a comment before the body cannot pose as the header's end.
+  let close = -1;
+  for (let at = second < 0 ? -1 : find(code, from, end, ')'); at >= 0; at = find(code, at + 1, end, ')')) close = at;
+  if (close < from) return null;
   return { init: code.slice(open + 1, first), test: code.slice(first + 1, second).trim(), update: code.slice(second + 1, close) };
 }
 
@@ -112,7 +115,7 @@ export function retarget(node: AcornNode, labels: Set<string>, id: number, ms: M
   someChild(node, child => retarget(child, labels, id, ms, loop, select, nesting + 1));
 }
 
-/** A `for` that counts by one from an integer literal to a literal or a variable bound the body never writes. */
+/** A `for` that counts by one from an integer literal to a number literal or a `const` bound. */
 export interface CountedLoop {
   readonly name: string;
   readonly op: '<' | '<=' | '>' | '>=';
@@ -133,17 +136,31 @@ function stepOf(update: AcornNode, name: string): 1 | -1 | 0 {
   return byOne && update.operator === '+=' ? 1 : byOne && update.operator === '-=' ? -1 : 0;
 }
 
-/** Names the program declares, so a bound that is a global accessor is never read fewer times. */
-export function declaredNames(ast: AcornNode): Set<string> {
-  const names = new Set<string>();
+/**
+ * Names the program declares only with `const`, so a bound with one of them
+ * cannot change mid-loop, not even from a getter, and is never a global accessor.
+ */
+export function constNames(ast: AcornNode): Set<string> {
+  const constant = new Set<string>();
+  const other = new Set<string>();
   const visit = (node: AcornNode, nesting: number): void => {
     if (!isNode(node) || nesting > MAX_NESTING) return;
-    if (node.type === 'VariableDeclarator') forEachPatternName(node.id, name => names.add(name));
-    if (isFunction(node)) for (const param of node.params ?? []) forEachPatternName(param, name => names.add(name));
+    if (node.type === 'VariableDeclaration') {
+      const into = node.kind === 'const' ? constant : other;
+      for (const decl of node.declarations ?? []) forEachPatternName(decl.id, name => into.add(name));
+    }
+    if (isFunction(node)) {
+      if (node.id?.name) other.add(node.id.name);
+      for (const param of node.params ?? []) forEachPatternName(param, name => other.add(name));
+    }
+    if ((node.type === 'ClassDeclaration' || node.type === 'ClassExpression') && node.id?.name) other.add(node.id.name);
+    if (node.type === 'CatchClause') forEachPatternName(node.param, name => other.add(name));
+    if (node.type === 'ImportSpecifier' || node.type === 'ImportDefaultSpecifier' || node.type === 'ImportNamespaceSpecifier') other.add(node.local?.name);
     someChild(node, child => visit(child, nesting + 1));
   };
   visit(ast, 0);
-  return names;
+  for (const name of other) constant.delete(name);
+  return constant;
 }
 
 export function countedLoop(node: AcornNode, code: string, declared: () => ReadonlySet<string>, scan: LoopScan): CountedLoop | null {

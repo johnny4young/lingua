@@ -9,6 +9,8 @@ export interface JsWorkerLiveState {
   depth: number;
   /** The first threshold of a loop that is never opened, by id. */
   strides: number[];
+  /** The innermost open loop calls in every pass, so probes in loops call in too. */
+  slow: boolean;
 }
 
 export interface ActiveLoop {

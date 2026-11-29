@@ -31,6 +31,7 @@ function trace(source: string, stride = 1): Trace {
     value: undefined as unknown,
     depth: 0,
     strides: loops.map(() => stride),
+    slow: false,
     set line(line: number) {
       lines.push(line);
     },
@@ -96,7 +97,7 @@ describe('instrumentForLive', () => {
   it('writes probes inside a tracked loop as stores, and calls outside it', () => {
     const source = ['for (const v of [1, 2]) {', '  String(v);', '}', 'String(3);'].join('\n');
     const { code, lines } = trace(source);
-    expect(code).toMatch(/__lingua_t\.line = 2; String\(v\)/);
+    expect(code).toMatch(/__lingua_t\.slow \? __lingua_live\(2\) : \(__lingua_t\.line = 2\); String\(v\)/);
     expect(code).toMatch(/__lingua_live\(4\); String\(3\)/);
     expect(lines).toEqual([1, 2, 2, 4]);
   });
@@ -130,6 +131,14 @@ describe('instrumentForLive', () => {
     expect(code).toMatch(/for \(; i < __lingua_m\d; {2}i\+\+\) \{ \{ if\(\+\+__lp0>100\)/);
     expect(events).toEqual(['pass 0:8=7', 'pass 0:16=15', 'pass 0:24=23']);
     expect(() => trace(injectJSLoopProtection('for (let i = 0; i < 300; i++) {\n}', 100), 8)).toThrow(/Loop exceeded 100 iterations/);
+  });
+
+  it('narrows only a bound that is a number literal or declared only with const', () => {
+    const counted = (source: string) => /__lingua_m0/.test(instrumentForLive(source).code);
+    expect(counted('const n = 9;\nfor (let i = 0; i < n; i++) {}')).toBe(true);
+    expect(counted('let n = 9;\nfor (let i = 0; i < n; i++) {}')).toBe(false);
+    expect(counted('const n = 9;\nfunction g(n) {}\nfor (let i = 0; i < n; i++) {}')).toBe(false);
+    expect(counted('for (let i = 0; i < limit; i++) {}')).toBe(false);
   });
 
   it('narrows the bound of a counted loop so a pass does no extra work', () => {
@@ -170,6 +179,11 @@ describe('instrumentForLive', () => {
       'let s = 0; for (let i = 0; i < 1; i++) for (;;) { s++; if (s > 4) break; } return s;',
       'let s = 0; for (let i = 0; i < 5; i++) { const t = `${i}${"}"}`; s += t.length; } return s;',
       'let s = 0;\nfor (let i = 0;\n  i < 4;\n  i++) {\n  s += i;\n}\nreturn s;',
+      'let s = 0; for (let i = 0; i < 3; i++) /* ) */ s += i; return s;',
+      'let s = 0; for (let i = 0; i < 3; (i++)) /* ( */ s += i; return s;',
+      'let s = 0; const o = { valueOf() { i += 10; return 1; } }; for (var i = 0; i < 100; i++) s += o; return [s, i];',
+      'let s = 0, n = 10; const o = { get x() { n = 3; return 1; } }; for (let i = 0; i < n; i++) s += o.x; return s;',
+      'function f(n) { let s = 0; for (let i = 0; i < n; i++) s += i; return s; } return f(9);',
     ];
     for (const source of corpus) sameResult(source);
   });
@@ -210,7 +224,7 @@ describe('instrumentForLive', () => {
     expect(code).not.toMatch(/line = \d+; if\(\+\+__lp0/);
     expect(code).not.toMatch(/line = \d+; __mc_tick/);
     expect(code).not.toMatch(/__lingua_live\(2\)/);
-    expect(code).toMatch(/__lingua_t\.line = 1; const a = String\(i\);/);
+    expect(code).toMatch(/\(__lingua_t\.line = 1\); const a = String\(i\);/);
   });
 
   it('throws on malformed code like the other instrumenters', () => {

@@ -1050,8 +1050,8 @@ on every pass: probes become stores of the line on the state object
 reaches the threshold the worker last returned. The worker sizes that stride so
 calls come about every 2 ms, growing at most 16x per call, shrinking at once
 when passes slow down, capped at 2^24 passes, and a loop's next run starts from
-the stride its last run ended on. At a call the snapshot puts the run on the
-loop's header. Loop protection's own counters are closure variables the worker
+the stride its last run ended on. At a call the snapshot shows the line the
+last probe stored, which for a loop with no call is its own header. Loop protection's own counters are closure variables the worker
 cannot read, which is why JS keeps its own and Python, which reads frames, does
 not. Loops in async functions and generators are not tracked, since they
 suspend with the loop open. The worker reads the clock for probes once per
@@ -1063,7 +1063,11 @@ or a nested loop, and every `for…of` and `for…in`, whose iteration can run u
 code) is live: its block saves the state, opens it with `__lingua_loop`, writes
 its pass and loop variable to the state each pass, and restores the state with
 plain stores in `finally`, so the stack drops a loop on its next read without a
-call after the loop. Any code that runs mid-pass then reads the exact pass.
+call after the loop. Any code that runs mid-pass then reads the exact pass. A live loop calls in at
+least every 1024 passes, since a pass can turn slow at any point, and while its
+passes are slow (one per call) the probes in its body call `__lingua_live` again
+through the state's `slow` flag, so a line that blocks in a builtin still shows
+as the running line.
 A loop with no call is never opened: nothing else runs during its passes, so it
 reports itself, its pass and its loop variable, at its own calls. A getter,
 setter, `valueOf` or Proxy trap that runs inside such a loop sees the enclosing
@@ -1077,8 +1081,8 @@ its loop optimizations. `break` and labeled `continue` that leave the loop are
 pointed at the chunk loops. V8 stops optimizing the inner loop when the call
 comes after it, so the call opens each chunk. A counted loop with no call
 (`for (let i = <integer>; i < bound; i++)`, with `<=`, or counting down with `>`
-or `>=`, the bound a number literal or a declared variable the body never
-writes, and no function in the body) narrows its own test to the chunk's end
+or `>=`, the bound a number literal or a name the program declares only with `const`,
+so not even a getter can move it, and no function in the body) narrows its own test to the chunk's end
 instead of counting, so a pass does no work beyond loop protection's own
 guard; a bound that is not a number runs the loop on its own test with no
 calls. The scan that decides all this reads loop protection's guard as no call:

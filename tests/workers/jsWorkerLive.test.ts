@@ -214,6 +214,22 @@ describe('live tracker', () => {
     tracker.stop();
   });
 
+  it('keeps a loop that calls out within 1024 passes a call, and has its probes call in while its passes are slow', () => {
+    let clock = 0;
+    const tracker = createJsWorkerLive(() => {}, [{ line: 1, end: 3 }], () => clock);
+    tracker.state.strides[0] = 1 << 16;
+    expect(tracker.loop(0)).toBe(1024);
+    expect(tracker.pass(0, 1)).toBe(1025);
+    clock += 0.0001;
+    expect(tracker.pass(0, 1025)).toBe(2049);
+    expect(tracker.state.slow).toBe(false);
+    // 1024 passes in 3 s: each pass now takes longer than a call's worth of time.
+    clock += 3000;
+    expect(tracker.pass(0, 2049)).toBe(2050);
+    expect(tracker.state.slow).toBe(true);
+    tracker.stop();
+  });
+
   it('sends the loop variable as JSON only for primitives and small plain values', () => {
     let clock = 0;
     const posted: LiveRunSnapshot[] = [];

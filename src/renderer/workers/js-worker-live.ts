@@ -9,6 +9,8 @@ const MAX_COUNTDOWN = 512;
 const LOOP_CALL_MS = 2;
 const MAX_GROWTH = 16;
 const MAX_STRIDE = 1 << 24;
+// A loop that calls out can slow down at any pass, so it calls in at least this often.
+const MAX_OPEN_STRIDE = 1024;
 
 export interface JsWorkerLiveTracker {
   readonly state: JsWorkerLiveState;
@@ -35,7 +37,7 @@ export function createJsWorkerLive(
   const start = now();
   // Each loop starts a run with the stride its last run ended on.
   const strides = loopSpans.map(() => 1);
-  const state: JsWorkerLiveState = { line: 0, pass: 0, value: undefined, depth: 0, strides };
+  const state: JsWorkerLiveState = { line: 0, pass: 0, value: undefined, depth: 0, strides, slow: false };
   // The pass a loop's next call is due at and when its last came; a call off schedule starts a new run of the loop.
   const due = new Float64Array(loopSpans.length).fill(Number.NaN);
   const lastCall = new Float64Array(loopSpans.length);
@@ -104,7 +106,7 @@ export function createJsWorkerLive(
       state.depth = size;
       state.pass = 0;
       state.value = undefined;
-      return strides[id] ?? 1;
+      return Math.min(strides[id] ?? 1, MAX_OPEN_STRIDE);
     },
     pass(id, pass, value, name) {
       if (!Number.isSafeInteger(id) || id < 0 || id >= loopSpans.length || !Number.isSafeInteger(pass)) return pass + 1;
@@ -117,7 +119,9 @@ export function createJsWorkerLive(
       // Sized from the last stride's time, growing at most MAX_GROWTH times per call; shrinks at once when passes slow down.
       const gap = at - lastCall[id]!;
       const sized = gap > 0 ? Math.floor((stride * LOOP_CALL_MS) / gap) : MAX_STRIDE;
-      const next = pass !== due[id] ? stride : Math.max(1, Math.min(MAX_STRIDE, stride * MAX_GROWTH, sized));
+      const cap = self ? MAX_STRIDE : MAX_OPEN_STRIDE;
+      const next = Math.min(cap, pass !== due[id] ? stride : Math.max(1, Math.min(MAX_STRIDE, stride * MAX_GROWTH, sized)));
+      if (!self) state.slow = next === 1;
       strides[id] = next;
       due[id] = pass + next;
       lastCall[id] = at;

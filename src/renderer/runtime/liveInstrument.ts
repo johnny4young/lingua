@@ -3,7 +3,7 @@ import MagicString from 'magic-string';
 import type { LiveLoopSpan } from '../../shared/liveRun';
 import { buildLineTranslator, type LineTranslator } from './debuggerInstrument';
 import { HOISTED, MAX_NESTING, isFunction, isInjected, someChild, statementList, type AcornNode } from './instrumentAst';
-import { LOOPS, chunkable, countedLoop, declaredNames, forHeader, retarget, scanLoop, takesTime, type CountedLoop } from './liveChunks';
+import { LOOPS, chunkable, countedLoop, constNames, forHeader, retarget, scanLoop, takesTime, type CountedLoop } from './liveChunks';
 
 /**
  * Live run signal; docs/ARCHITECTURE.md § Live run signal has the shapes. Hot
@@ -51,7 +51,7 @@ function holdsRun(stmt: AcornNode): boolean {
 
 interface WalkState {
   readonly code: string;
-  /** Names the program declares, walked for on first use. */
+  /** Names the program declares only with const, walked for on first use. */
   readonly declared: () => ReadonlySet<string>;
   readonly ms: MagicString;
   readonly translate: LineTranslator;
@@ -64,12 +64,15 @@ function userLine(stmt: AcornNode, state: WalkState, edge: 'start' | 'end' = 'st
   return Number.isInteger(line) && line > 0 && line <= state.maxLine ? line : 0;
 }
 
-/** Inside a tracked loop the probe is a store; the loop's next call to the tracker reads it. */
+/**
+ * Inside a tracked loop the probe is a store the loop's next call reads; while
+ * that loop's passes are slow it calls in, so a line that blocks still shows.
+ */
 function probe(stmt: AcornNode, state: WalkState, inLoop: boolean): string {
   if (HOISTED.has(stmt.type) || isInternal(stmt) || !holdsRun(stmt)) return '';
   const line = userLine(stmt, state);
   if (line === 0) return '';
-  return inLoop ? `${STATE}.line = ${line}; ` : `__lingua_live(${line}); `;
+  return inLoop ? `${STATE}.slow ? __lingua_live(${line}) : (${STATE}.line = ${line}); ` : `__lingua_live(${line}); `;
 }
 
 /** The one name a loop binds each pass (`for (const x of xs)`, `for (let i = 0; …)`), or null. */
@@ -92,7 +95,8 @@ function countedChunk(loop: CountedLoop, id: number, init: string, update: strin
   const report = `${n} = __lingua_pass(${id}, ${passes}, ${name} ${step === 1 ? '-' : '+'} 1, ${JSON.stringify(name)})`;
   // When the loop's own test still holds at the chunk's end, the next chunk follows; otherwise the test ends the loop.
   const before = `typeof ${bound} === 'number' && ${limit} ${op} ${bound}`;
-  return `__lingua_L${id}: for (${init}, ${a} = ${name}; ; ) { if (${passes} === ${n}) ${report}; const ${c} = ${before}, ${m} = ${c} ? ${last} : ${bound}; __lingua_I${id}: for (; ${name} ${op} ${m}; ${update}) { ${lead}`;
+  // `>=`, so a counter a getter or valueOf moves past the chunk's end still reports instead of spinning.
+  return `__lingua_L${id}: for (${init}, ${a} = ${name}; ; ) { if (${passes} >= ${n}) ${report}; const ${c} = ${before}, ${m} = ${c} ? ${last} : ${bound}; __lingua_I${id}: for (; ${name} ${op} ${m}; ${update}) { ${lead}`;
 }
 
 function wrapLoop(node: AcornNode, target: AcornNode, state: WalkState): boolean {
@@ -206,7 +210,7 @@ export function instrumentForLive(
   const ms = new MagicString(code, { filename });
   const loops: LiveLoopSpan[] = [];
   let declared: ReadonlySet<string> | undefined;
-  const state = { code, declared: () => (declared ??= declaredNames(ast)), ms, translate: buildLineTranslator(options.inputMap), maxLine: options.maxLine ?? Number.MAX_SAFE_INTEGER, loops };
+  const state = { code, declared: () => (declared ??= constNames(ast)), ms, translate: buildLineTranslator(options.inputMap), maxLine: options.maxLine ?? Number.MAX_SAFE_INTEGER, loops };
   walk(ast, null, true, false, state, 0);
   return {
     code: ms.toString(),
