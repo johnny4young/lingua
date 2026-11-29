@@ -115,6 +115,9 @@ The format follows Keep a Changelog and groups changes by release.
 - Send to an environment coloured red or another custom colour keeps readable white text in the dark theme.
 - Cancel and query timeouts on a database server answer within three seconds. The tab used to stay busy until the server stopped the statement, up to 30 seconds; the next query on that connection still waits for it.
 
+### Security
+- The desktop local MCP server moves to hono 4.13.23, which fixes router and mount paths that could skip middleware, form validation skipped for some multipart requests, CSRF checks missing hyperlink-auditing pings and HTML injection through the css helper.
+
 ## [2.3.0] — 2026-11-09
 
 ### Changed

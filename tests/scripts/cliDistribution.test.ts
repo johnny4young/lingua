@@ -37,7 +37,7 @@ describe('CLI distribution packaging', () => {
       },
       files: ['bin', 'README.md', 'LICENSE'],
       engines: {
-        node: '>=26.13.0',
+        node: '>=26.13.1',
       },
       publishConfig: {
         access: 'public',
