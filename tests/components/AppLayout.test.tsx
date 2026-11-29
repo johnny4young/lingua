@@ -821,7 +821,7 @@ describe('AppLayout responsive shell', () => {
     expect(document.querySelector('[data-panel="sidebar-panel"]')).toBeNull();
   });
 
-  it('moves an open sidebar into the compact drawer when the shell shrinks', async () => {
+  it('hides an open sidebar when the shell shrinks, opens the drawer on toggle and restores the sidebar on widening', async () => {
     await renderLayout();
     expect(document.querySelector('[data-panel="sidebar-panel"]')).toBeTruthy();
     await waitFor(() => {
@@ -833,7 +833,63 @@ describe('AppLayout responsive shell', () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByRole('dialog', { name: 'Project explorer' })).toBeTruthy();
+      expect(document.querySelector('[data-panel="sidebar-panel"]')).toBeNull();
+    });
+    expect(screen.queryByRole('dialog', { name: 'Project explorer' })).toBeNull();
+    expect(useUIStore.getState().sidebarVisible).toBe(false);
+    expect(screen.getByTestId('shell-underlay').hasAttribute('inert')).toBe(false);
+
+    act(() => {
+      useUIStore.getState().toggleSidebar();
+    });
+    expect(await screen.findByRole('dialog', { name: 'Project explorer' })).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Project explorer' })).toBeNull();
+    });
+
+    act(() => {
+      setCompactShell(false);
+    });
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-panel="sidebar-panel"]')).toBeTruthy();
+    });
+    expect(useUIStore.getState().sidebarVisible).toBe(true);
+  });
+
+  it('moves focus from the explorer to its toggle when the crossing hides it', async () => {
+    await renderLayout();
+    await waitFor(() => {
+      expect(matchMediaListeners.size).toBeGreaterThan(0);
+    });
+    screen.getByTestId('file-tree-action').focus();
+
+    act(() => {
+      setCompactShell(true);
+    });
+
+    await waitFor(() => {
+      expect(document.activeElement?.getAttribute('aria-controls')).toBe('project-explorer');
+    });
+  });
+
+  it('keeps a hidden sidebar hidden across the compact crossing', async () => {
+    useUIStore.setState({ sidebarVisible: false });
+    await renderLayout();
+    await waitFor(() => {
+      expect(matchMediaListeners.size).toBeGreaterThan(0);
+    });
+
+    act(() => {
+      setCompactShell(true);
+    });
+    act(() => {
+      setCompactShell(false);
+    });
+
+    await waitFor(() => {
+      expect(useUIStore.getState().sidebarVisible).toBe(false);
     });
     expect(document.querySelector('[data-panel="sidebar-panel"]')).toBeNull();
   });

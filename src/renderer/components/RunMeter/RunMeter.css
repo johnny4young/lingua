@@ -357,8 +357,8 @@ button.run-meter-bar:focus-visible {
   .run-meter-head .run-meter-state { flex: 0 1 auto; }
   .run-meter-numeral { flex: none; align-items: center; }
   .run-meter-numeral .result-numeral { gap: 4px; }
-  .run-meter-numeral .result-numeral-value { font-size: 19px; line-height: 1; }
-  .run-meter-numeral .result-numeral-unit { font-family: var(--font-ui); font-variation-settings: normal; font-size: 12.5px; }
+  .run-meter-numeral .result-numeral-value { font-size: var(--numeral-sm); line-height: 1; }
+  .run-meter-numeral .result-numeral-unit { font-family: var(--font-ui); font-variation-settings: normal; font-size: var(--numeral-sm-unit); }
   .run-meter-bars { display: none; }
   /* Scoped to the meter: the Debugger tab's fallback stack shares the class. */
   .run-meter .run-meter-stack,

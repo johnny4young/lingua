@@ -80,7 +80,7 @@ function AnswerValue({ answer }: { answer: LastAnswer }) {
   const { t } = useTranslation();
   const { value, unit, failed } = answerDisplay(answer, t);
   return (
-    <span className="start-answer flex min-w-0 items-baseline gap-1.5 whitespace-nowrap">
+    <span className="start-answer flex min-w-0 items-baseline gap-1 whitespace-nowrap">
       <span
         className="start-numeral min-w-0 truncate font-display tracking-[-0.02em]"
         data-empty={answer.numeral ? undefined : ''}
