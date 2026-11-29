@@ -47,14 +47,27 @@ describe('JS worker live line', () => {
     for (const [index, entry] of lives.entries()) {
       expect(entry.v).toBe(1);
       expect(sanitizeLiveRun(entry.live)).toEqual(entry.live);
-      expect([5, 6]).toContain(entry.live.line);
       expect(entry.live.loops[0]).toMatchObject({ line: 3, total: 3 });
-      expect(entry.live.loops[1]?.line).toBe(5);
+      expect([5, 6]).toContain(entry.live.line);
+      // A call of the for loop between its passes posts while the while loop is closed.
+      if (entry.live.loops.length > 1) expect(entry.live.loops[1]?.line).toBe(5);
       if (index > 0) expect(entry.at - lives[index - 1]!.at).toBeGreaterThanOrEqual(LIVE_RUN_THROTTLE_MS - 5);
     }
     expect(lives.map(entry => entry.live.loops[0]!.pass)).toEqual([...lives.map(entry => entry.live.loops[0]!.pass)].sort());
     expect(lives.at(-1)!.live.loops[0]!.pass).toBe(3);
-    expect(lives.at(-1)!.live.loops[1]!.pass).toBeGreaterThan(1000);
+    expect(Math.max(...lives.map(entry => entry.live.loops[1]?.pass ?? 0))).toBeGreaterThan(1000);
+  });
+
+  it('reports a hot loop with no call at its own calls, with the exact pass and loop variable', async () => {
+    const { lives } = await run('let total = 0;\nfor (let i = 0; i < 400_000_000; i++) total += i % 3;\ntotal;');
+    expect(lives.length).toBeGreaterThanOrEqual(2);
+    for (const { live } of lives) {
+      expect(live.line).toBe(2);
+      const [loop] = live.loops;
+      expect(loop).toMatchObject({ line: 2, end: 2, binding: { name: 'i', value: String(loop!.pass - 1) } });
+    }
+    const passes = lives.map(entry => entry.live.loops[0]!.pass);
+    expect(passes).toEqual([...passes].sort((a, b) => a - b));
   });
 
   it('keeps measuring a blocking sleep on its own line while the run waits', async () => {
@@ -125,51 +138,115 @@ describe('live tracker', () => {
     tracker.stop();
   });
 
-  it('reports loop passes and totals, outermost first, and pops loops that end', () => {
+  it('reports loop passes and totals, outermost first, and drops loops whose finally ran', () => {
     let clock = 0;
-    let outer = 0;
-    let inner = 0;
     const posted: LiveRunSnapshot[] = [];
     const tracker = createJsWorkerLive(live => posted.push(live), [{ line: 2, end: 6 }, { line: 4, end: 5 }], () => clock);
+    const { state } = tracker;
     clock = 10;
-    tracker.loop(0, () => outer);
+    tracker.loop(0, 'name');
     tracker.of(0, new Set(['a', 'b']));
-    outer = 1;
-    tracker.loop(1, () => inner);
+    state.pass = 1;
+    state.value = 'a';
+    // What the inner loop's block saves before it opens and restores in finally.
+    const saved = { pass: state.pass, value: state.value, depth: state.depth };
+    tracker.loop(1);
     tracker.of(1, (function* () {})());
-    inner = 2;
+    state.pass = 2;
     const first = tracker.passOrdinal();
     clock = 60;
     tracker.line(5);
-    expect(posted.at(-1)!.loops).toEqual([{ line: 2, end: 6, pass: 1, total: 2 }, { line: 4, end: 5, pass: 2 }]);
+    expect(posted.at(-1)!.loops).toEqual([
+      { line: 2, end: 6, pass: 1, total: 2, binding: { name: 'name', value: '"a"' } },
+      { line: 4, end: 5, pass: 2 },
+    ]);
     expect(tracker.passOrdinal()).toBe(first);
-    inner = 3;
+    state.pass = 3;
     expect(tracker.passOrdinal()).not.toBe(first);
-    tracker.end(1);
+    Object.assign(state, saved);
     expect(tracker.passOrdinal()).toBeGreaterThan(0);
-    tracker.end(0);
+    clock = 120;
+    tracker.line(6);
+    expect(posted.at(-1)!.loops).toEqual([{ line: 2, end: 6, pass: 1, total: 2, binding: { name: 'name', value: '"a"' } }]);
+    Object.assign(state, { pass: 0, value: undefined, depth: 0 });
     expect(tracker.passOrdinal()).toBe(0);
+    tracker.stop();
+  });
+
+  it('reports a loop that is never opened at its calls, inside the open ones', () => {
+    let clock = 0;
+    const posted: LiveRunSnapshot[] = [];
+    const tracker = createJsWorkerLive(live => posted.push(live), [{ line: 1, end: 6 }, { line: 3, end: 4 }], () => clock);
+    tracker.loop(0, 'row');
+    Object.assign(tracker.state, { pass: 2, value: 'b', line: 3 });
+    clock = 60;
+    tracker.pass(1, 7, 6, 'i');
+    expect(posted.at(-1)).toEqual({
+      line: 3,
+      lineMs: 60,
+      elapsedMs: 60,
+      loops: [
+        { line: 1, end: 6, pass: 2, binding: { name: 'row', value: '"b"' } },
+        { line: 3, end: 4, pass: 7, binding: { name: 'i', value: '6' } },
+      ],
+    });
+    tracker.stop();
+  });
+
+  it('sizes a loop\'s stride from the time its last one took, and starts the next run of the loop from it', () => {
+    let clock = 0;
+    const tracker = createJsWorkerLive(() => {}, [{ line: 1, end: 2 }], () => clock);
+    expect(tracker.state.strides).toEqual([1]);
+    // The first call of a run has nothing to time.
+    expect(tracker.pass(0, 1)).toBe(2);
+    clock += 0.0001;
+    // Fast passes grow it, at most 16x per call.
+    expect(tracker.pass(0, 2)).toBe(18);
+    clock += 0.0016;
+    expect(tracker.pass(0, 18)).toBe(18 + 256);
+    // A stride that took 10 ms shrinks at once to about 2 ms of passes.
+    clock += 10;
+    expect(tracker.pass(0, 274)).toBe(274 + 51);
+    expect(tracker.state.strides).toEqual([51]);
+    // A call off schedule is a new run of the loop: its gap is not timed.
+    clock += 1000;
+    expect(tracker.pass(0, 51)).toBe(102);
+    tracker.stop();
+  });
+
+  it('keeps a loop that calls out within 1024 passes a call, and has its probes call in while its passes are slow', () => {
+    let clock = 0;
+    const tracker = createJsWorkerLive(() => {}, [{ line: 1, end: 3 }], () => clock);
+    tracker.state.strides[0] = 1 << 16;
+    expect(tracker.loop(0)).toBe(1024);
+    expect(tracker.pass(0, 1)).toBe(1025);
+    clock += 0.0001;
+    expect(tracker.pass(0, 1025)).toBe(2049);
+    expect(tracker.state.slow).toBe(false);
+    // 1024 passes in 3 s: each pass now takes longer than a call's worth of time.
+    clock += 3000;
+    expect(tracker.pass(0, 2049)).toBe(2050);
+    expect(tracker.state.slow).toBe(true);
     tracker.stop();
   });
 
   it('sends the loop variable as JSON only for primitives and small plain values', () => {
     let clock = 0;
-    let pass = 0;
-    let value: unknown = 'db';
     const posted: LiveRunSnapshot[] = [];
     const tracker = createJsWorkerLive(live => posted.push(live), [{ line: 2, end: 3 }], () => clock);
-    tracker.loop(0, () => pass, () => value, 'name');
+    tracker.loop(0, 'name');
+    const { state } = tracker;
     const bindingAfter = (next: unknown) => {
-      value = next;
+      state.value = next;
       clock += 60;
       tracker.line(3);
       return posted.at(-1)!.loops[0]!.binding;
     };
     clock = 60;
     tracker.line(3);
-    // Before its first pass the slot holds nothing yet.
+    // Before its first pass the state holds nothing yet.
     expect(posted.at(-1)!.loops[0]).not.toHaveProperty('binding');
-    pass = 1;
+    state.pass = 1;
     expect(bindingAfter('db')).toEqual({ name: 'name', value: '"db"' });
     expect(bindingAfter(42)).toEqual({ name: 'name', value: '42' });
     expect(bindingAfter([1, 'a', null])).toEqual({ name: 'name', value: '[1,"a",null]' });

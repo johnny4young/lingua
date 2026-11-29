@@ -357,7 +357,7 @@ export function createJsWorkerMessageHandler(ctx: Worker) {
             '__lingua_rec_exit',
             '__lingua_live',
             '__lingua_loop',
-            '__lingua_loop_end',
+            '__lingua_t',
             '__lingua_pass',
             '__lingua_of',
             'lingua',
@@ -377,7 +377,7 @@ export function createJsWorkerMessageHandler(ctx: Worker) {
             timeline?.exit ?? noop,
             live?.line ?? noop,
             live?.loop ?? noop,
-            live?.end ?? noop,
+            live?.state,
             live?.pass ?? noop,
             live?.of ?? passThrough,
             lingua
