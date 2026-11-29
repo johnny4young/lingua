@@ -115,7 +115,17 @@ function useCompactShellLayout() {
       const { sidebarVisible, setSidebarVisible } = useUIStore.getState();
       if (next) {
         sidebarBeforeCompact = sidebarVisible;
+        const explorerHadFocus = document.getElementById('project-explorer')?.contains(document.activeElement) ?? false;
         setSidebarVisible(false);
+        if (explorerHadFocus) {
+          // The first toggle that can take focus; a hidden toolbar's cannot.
+          window.requestAnimationFrame(() => {
+            for (const toggle of document.querySelectorAll<HTMLElement>('[aria-controls="project-explorer"]')) {
+              toggle.focus();
+              if (document.activeElement === toggle) break;
+            }
+          });
+        }
       } else if (sidebarBeforeCompact) {
         setSidebarVisible(true);
       }

@@ -858,6 +858,22 @@ describe('AppLayout responsive shell', () => {
     expect(useUIStore.getState().sidebarVisible).toBe(true);
   });
 
+  it('moves focus from the explorer to its toggle when the crossing hides it', async () => {
+    await renderLayout();
+    await waitFor(() => {
+      expect(matchMediaListeners.size).toBeGreaterThan(0);
+    });
+    screen.getByTestId('file-tree-action').focus();
+
+    act(() => {
+      setCompactShell(true);
+    });
+
+    await waitFor(() => {
+      expect(document.activeElement?.getAttribute('aria-controls')).toBe('project-explorer');
+    });
+  });
+
   it('keeps a hidden sidebar hidden across the compact crossing', async () => {
     useUIStore.setState({ sidebarVisible: false });
     await renderLayout();
