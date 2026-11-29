@@ -208,7 +208,10 @@ pnpm --dir website run sync:showcase-evidence   # copy into the gallery, record 
 ```
 
 Then review the PNG diff and commit the images together with
-`website/src/data/v1-showcase.integrity.json`.
+`website/src/data/v1-showcase.integrity.json`. The sync re-encodes each PNG
+losslessly when that is smaller, so dense frames fit the website's 200 KiB
+per-image budget; `--check` compares decoded pixels, so the re-encode never
+reads as drift.
 
 `website/tests/v1LaunchStory.test.mts` then asserts the shipped PNGs against
 those recorded digests. It needs no evidence, so it runs everywhere, including
@@ -268,9 +271,9 @@ pnpm --dir website run sync:tour-evidence
 ```
 
 `website/tests/tourShowcase.test.mts` asserts the recorded digests and that each
-locale points at its own frames. The AI shot (`ai-explain*.png`) is the one
-exception: it shows a real answer from a local model, so it cannot be
-reproduced byte for byte and is captured by hand against Ollama.
+locale points at its own frames. The AI shot (`ai-explain*.png`) comes from the
+same spec with a mocked endpoint; a hand capture against a local model such as
+Ollama can replace it, at the cost of byte reproducibility.
 
 ## Curated project template runtime smoke
 

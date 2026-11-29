@@ -29,7 +29,7 @@
  * default; `tour-showcase` feeds the landing-page tour.
  *
  * Modes:
- *   (default)   copy evidence over the shipped PNGs, then record their digests
+ *   (default)   copy evidence over the shipped PNGs (losslessly recompressed), then record their digests
  *   --check     compare shipped against evidence; writes nothing, exits 1 on drift
  *   --record    rewrite the integrity file from the shipped PNGs without copying
  *
@@ -50,11 +50,11 @@
 
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { inflateSync } from 'node:zlib';
+import { crc32, deflateSync, inflateSync } from 'node:zlib';
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const websiteRoot = resolve(scriptDirectory, '..');
@@ -198,6 +198,45 @@ function decodePng(bytes: Buffer): DecodedPng {
   return { width, height, channels, pixels };
 }
 
+function pngChunk(type: string, body: Buffer): Buffer {
+  const head = Buffer.alloc(8);
+  head.writeUInt32BE(body.length);
+  head.write(type, 4, 'latin1');
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), body])));
+  return Buffer.concat([head, body, crc]);
+}
+
+/**
+ * Lossless re-encode with unfiltered rows and maximum deflate, kept only when
+ * smaller. Flat UI captures shrink by about a tenth, which keeps dense frames
+ * inside the website's per-image byte budget without touching a pixel.
+ */
+function smallestPng(bytes: Buffer): Buffer {
+  const { width, height, channels, pixels } = decodePng(bytes);
+  const stride = width * channels;
+  const rows = Buffer.alloc(height * (stride + 1));
+  for (let y = 0; y < height; y += 1) pixels.copy(rows, y * (stride + 1) + 1, y * stride, (y + 1) * stride);
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = channels === 4 ? 6 : 2;
+  const reencoded = Buffer.concat([
+    bytes.subarray(0, 8),
+    pngChunk('IHDR', header),
+    pngChunk('IDAT', deflateSync(rows, { level: 9, memLevel: 9 })),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+  return reencoded.length < bytes.length ? reencoded : bytes;
+}
+
+async function samePixels(pathA: string, pathB: string): Promise<boolean> {
+  const a = decodePng(await readFile(pathA));
+  const b = decodePng(await readFile(pathB));
+  return a.width === b.width && a.height === b.height && a.channels === b.channels && a.pixels.equals(b.pixels);
+}
+
 async function effectivelyIdentical(pathA: string, pathB: string): Promise<boolean> {
   const a = decodePng(await readFile(pathA));
   const b = decodePng(await readFile(pathB));
@@ -318,6 +357,7 @@ async function main(): Promise<number> {
       const evidence = await fingerprint(entry.evidence);
       const shipped = existsSync(entry.shipped) ? await fingerprint(entry.shipped) : null;
       if (shipped?.sha256 === evidence.sha256) continue;
+      if (shipped && (await samePixels(entry.shipped, entry.evidence))) continue;
       if (shipped && (await effectivelyIdentical(entry.shipped, entry.evidence))) {
         withinTolerance += 1;
         continue;
@@ -349,9 +389,9 @@ async function main(): Promise<number> {
     // until something creates it — and a copyFile into a missing directory
     // throws rather than creating the path.
     await mkdir(dirname(entry.shipped), { recursive: true });
-    await copyFile(entry.evidence, entry.shipped);
+    await writeFile(entry.shipped, smallestPng(await readFile(entry.evidence)));
   }
-  // Digest the SHIPPED file, not the evidence: after the copy they are equal,
+  // Digest the SHIPPED file, not the evidence: the copy may be re-encoded,
   // and for anything left untouched above this keeps the record describing what
   // is actually in website/public rather than what some other machine has.
   const screenshots: Record<string, Fingerprint> = {};

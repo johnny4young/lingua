@@ -126,11 +126,13 @@ comes from this flow rather than a web spec.
    `<userData>/filesystem-approvals.json` and launch with
    `LINGUA_SMOKE_USER_DATA_DIR=<userData>`. Use `http://localhost:5174/` as the
    renderer URL; the dev server listens on `::1` only.
-3. Open the project and run all tests. Selecting the failing case opens its
-   assertion with the failure card; for the gallery shot, close the card and
-   open the source under test instead. Capture at 1440 px wide in English and
-   Spanish.
-4. Scale each capture to 1440 × 879, save it to
-   `output/stagewright/project-tests/project-tests-{en,es}.png`, copy it over
-   `website/public/screenshots/v1.0/`, and run
-   `npm --prefix website run record:showcase-evidence`.
+3. Commit a passing version of the source, then leave an edit that breaks one
+   test uncommitted. Open the project, run all tests, and select the failing
+   case: the test file opens with results on each line and the failure card
+   showing that uncommitted change. Start the terminal in the split beside
+   Tests and run one short command such as `git status -s`.
+4. The main window opens at 1400 × 900; resize it to 1440 × 879, launch with
+   `--force-device-scale-factor=1`, and capture in English and Spanish; a downscaled 2x capture blurs the text and
+   overruns the 200 KiB image budget. Save it to
+   `output/stagewright/project-tests/project-tests-{en,es}.png` and run
+   `pnpm --dir website run sync:showcase-evidence`.
