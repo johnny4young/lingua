@@ -221,7 +221,7 @@ export function createNativeDebuggerAdapter<
     message: error instanceof Error ? error.message : String(error),
   });
 
-  return {
+  const adapter: NativeDebuggerAdapter = {
     async execute(tab, onConsole, track) {
       const api = options.getBridge();
       const startedAt = performance.now();
@@ -503,6 +503,14 @@ export function createNativeDebuggerAdapter<
           applyResponse(run, { kind: 'stopped', sessionId: run.sessionId });
         });
       return true;
+    },
+  };
+  return {
+    ...adapter,
+    // A session that reached the bridge runs the program as a local process.
+    execute: async (tab, onConsole, track) => {
+      const result = await adapter.execute(tab, onConsole, track);
+      return options.getBridge() ? { ...result, runtime: 'local-process' } : result;
     },
   };
 }

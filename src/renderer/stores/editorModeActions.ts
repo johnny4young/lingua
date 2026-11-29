@@ -5,6 +5,7 @@ import { useUIStore } from './uiStore';
 import { formatShortcutLabel } from '../data/keyboardShortcuts';
 import { trackEvent } from '../utils/telemetry';
 import {
+  runtimeModeLabelKey,
   isRuntimeModeImplemented,
   languageHasRuntimeModes,
 } from '../../shared/runtimeModes';
@@ -90,7 +91,7 @@ export function createModeActions(
       useUIStore.getState().pushStatusNotice({
         tone: 'info',
         messageKey: 'runtimeMode.changedNotice',
-        values: { mode: i18next.t(`runtimeMode.mode.${mode === 'browser-preview' ? 'browserPreview' : mode}`) },
+        values: { mode: i18next.t(runtimeModeLabelKey(mode)) },
       });
       // Funnel telemetry for runtime-mode
       // adoption. Both `mode` and `language` are closed enums; the

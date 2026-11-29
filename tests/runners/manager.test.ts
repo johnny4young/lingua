@@ -293,11 +293,13 @@ describe('RunnerManager registry', () => {
     expect(await manager.getRunner('python')).toBe(python);
     expect(manager.getPythonRunner()).toBe(python);
     expect(constructed.python).toBe(1);
+    expect((await manager.prepareRunner('python')).runtime).toBe('pyodide');
   });
 
   it('constructs a runtime-mode runner on first resolve and reuses it', async () => {
     const first = await manager.prepareRunner('javascript', 'browser-preview');
     const second = await manager.prepareRunner('typescript', 'browser-preview');
+    expect(first.runtime).toBe('browser-preview');
 
     expect(first.runner).toBeInstanceOf(BrowserPreviewRunner);
     expect(first.initialized).toBe(true);
@@ -318,6 +320,7 @@ describe('RunnerManager registry', () => {
       const prepared = await manager.prepareRunner('javascript', mode);
       expect(prepared.initialized).toBe(false);
       expect(prepared.unavailable).toBe('desktop-only');
+      expect(prepared.runtime).toBeUndefined();
       await expect(prepared.runner?.execute('console.log(1)')).resolves.toEqual({
         stdout: [],
         stderr: [],
@@ -342,6 +345,7 @@ describe('RunnerManager registry', () => {
     expect(deno.unavailable).toBeUndefined();
     expect(deno.runner).toBeInstanceOf(AltJsRunner);
     expect(deno.runner?.id).toBe('deno');
+    expect(deno.runtime).toBe('deno');
     expect(deno.initialized).toBe(true);
     expect(constructed.deno).toBe(1);
 
@@ -355,7 +359,9 @@ describe('RunnerManager registry', () => {
   it('keeps worker mode, languages without runtime modes, and plugins on the language path', async () => {
     installDesktopBridges({ node: desktopBridge() });
 
-    expect((await manager.prepareRunner('javascript', 'worker')).runner?.id).toBe('javascript');
+    const worker = await manager.prepareRunner('javascript', 'worker');
+    expect(worker.runner?.id).toBe('javascript');
+    expect(worker.runtime).toBe('web-worker');
     // Python owns no runtime-mode surface, so a stray mode never reroutes it.
     expect(manager.needsInitialization('python', 'browser-preview')).toBe(true);
     expect(constructed).toMatchObject({ python: 1, browserPreview: 0 });
@@ -370,6 +376,7 @@ describe('RunnerManager registry', () => {
         return new SmokePluginRunner();
       },
     });
+    expect((await manager.prepareRunner('lua')).runtime).toBeUndefined();
     const lua = await manager.execute('lua', 'print("hi")', undefined, 'node');
     expect(lua.stdout[0]?.args[0]).toBe('plugin ok');
     expect(constructed.node).toBe(0);

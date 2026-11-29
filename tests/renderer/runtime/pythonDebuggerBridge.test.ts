@@ -96,7 +96,7 @@ describe('pythonDebuggerBridge', () => {
     expect(dispatchPythonDebuggerCommand('step-over')).toBe(true);
     const result = await execution;
     expect(nativeBridge.command).toHaveBeenCalledWith('session-1', 'step-over');
-    expect(result).toMatchObject({ kind: 'success' });
+    expect(result).toMatchObject({ kind: 'success', runtime: 'local-process' });
     expect(result.stdout.map(output => output.args[0])).toEqual(['before pause', '3']);
     expect(onConsole).toHaveBeenCalledTimes(2);
     expect(isPythonDebuggerActive()).toBe(false);
@@ -183,5 +183,6 @@ describe('pythonDebuggerBridge', () => {
 
     expect(result).toMatchObject({ kind: 'error' });
     expect(result.error?.message).toMatch(/desktop/i);
+    expect(result.runtime).toBeUndefined();
   });
 });

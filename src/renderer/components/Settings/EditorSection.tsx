@@ -25,6 +25,7 @@ import {
 } from '../../data/keyboardShortcuts';
 import {
   RUNTIME_MODES,
+  runtimeModeLabelKey,
   isRuntimeModeSupportedInShell,
   type RuntimeMode,
 } from '../../../shared/runtimeModes';
@@ -292,10 +293,7 @@ export function EditorSection() {
                   mode,
                   isWebBuild,
                 );
-                const labelKey =
-                  mode === 'browser-preview'
-                    ? 'runtimeMode.mode.browserPreview'
-                    : `runtimeMode.mode.${mode}`;
+                const labelKey = runtimeModeLabelKey(mode);
                 const hintKey = !enabled
                   ? 'runtimeMode.hint.desktopOnly'
                   : isNativeJsRuntimeMode(mode)

@@ -130,7 +130,8 @@ export class GoRunner implements LanguageRunner {
         if (timeoutHandle !== null) clearTimeout(timeoutHandle);
         worker?.terminate();
         if (this.cancelInFlight === cancel) this.cancelInFlight = null;
-        resolve(value);
+        // The toolchain answered, so the run went to the local Go compiler and its WebAssembly.
+        resolve({ ...value, runtime: 'go-wasm' });
       };
       const cancel = () => {
         void window.lingua.go.stop(runId).catch(() => {});

@@ -8,6 +8,7 @@ import { primaryExecutionError } from '../../utils/executionOutcome';
 import { getBundledAppInfo } from '../../../shared/appInfo';
 import { isEntitled } from '../../../shared/entitlements';
 import { buildRunCapsule, type RunCapsuleV1 } from '../../../shared/runCapsule';
+import type { CapsuleRuntime } from '../../../shared/capsuleRuntime';
 import { currentEffectiveTier } from '../../hooks/useEntitlement';
 import { useExecutionHistoryStore } from '../../stores/executionHistoryStore';
 import { useResultStore } from '../../stores/resultStore';
@@ -97,6 +98,8 @@ async function tryBuildCapsule(args: {
   runtimeMode: string;
   workflowMode: string;
   runnerId: string;
+  /** Where the code ran, as the runner reported it; absent when nothing ran. */
+  runtime?: CapsuleRuntime;
   status: 'success' | 'error' | 'timeout' | 'stopped';
   durationMs: number;
   stdout?: string;
@@ -161,6 +164,7 @@ async function tryBuildCapsule(args: {
       environment: {
         platform,
         runner: args.runnerId,
+        ...(args.runtime !== undefined ? { runtime: args.runtime } : {}),
         // Branch snapshot from run START. Omitted (rather
         // than included as an empty object) when the snapshot carries
         // neither branch nor commit so a no-git run keeps the
@@ -276,6 +280,7 @@ export async function recordCompletedRun(args: {
     (activeTab.runtimeMode ?? 'worker') === 'worker';
   const capsule = await tryBuildCapsule({
     ...capsuleTabFields(activeTab, gitSnapshot),
+    runtime: result.runtime,
     status: runStatus === 'ok' ? 'success' : runStatus,
     durationMs: result.executionTime ?? 0,
     stdout:

@@ -81,6 +81,11 @@ interface RunCapsuleEnvironment {
   platform: 'web' | 'desktop';
   /** Runner id (e.g. `'python'`, `'node:22.4.0'`). */
   runner: string;
+  /**
+   * Where the code ran (`CapsuleRuntime`), recorded at capture. Older capsules
+   * omit it; an id this build does not know is kept and read as absent.
+   */
+  runtime?: string;
   /** Optional dependency summary opaque to the schema. */
   dependencySummary?: unknown;
   /**
@@ -604,6 +609,7 @@ export function parseRunCapsule(json: string): ParseRunCapsuleResult {
   if (
     (environment.platform !== 'web' && environment.platform !== 'desktop') ||
     typeof environment.runner !== 'string' ||
+    (environment.runtime !== undefined && typeof environment.runtime !== 'string') ||
     (git !== undefined &&
       (!isRecord(git) ||
         (git.branch !== undefined && typeof git.branch !== 'string') ||

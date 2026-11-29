@@ -527,6 +527,7 @@ describe('parseRunCapsule — shape validation', () => {
       'environment.git.commit',
       { environment: { ...FIXTURE_MINIMAL_JS.environment, git: { commit: 7 } } },
     ],
+    ['environment.runtime', { environment: { ...FIXTURE_MINIMAL_JS.environment, runtime: 3 } }],
     [
       'privacy.omittedFields items',
       { privacy: { ...FIXTURE_MINIMAL_JS.privacy, omittedFields: [1] } },
@@ -547,6 +548,16 @@ describe('parseRunCapsule — shape validation', () => {
       })
     );
     expect(parsed.ok).toBe(true);
+  });
+
+  it('loads capsules with and without a recorded runtime', () => {
+    expect(parseRunCapsule(JSON.stringify(FIXTURE_MINIMAL_JS)).ok).toBe(true);
+    for (const runtime of ['pyodide', 'a-runtime-from-a-newer-build']) {
+      const parsed = parseRunCapsule(
+        JSON.stringify({ ...FIXTURE_MINIMAL_JS, environment: { ...FIXTURE_MINIMAL_JS.environment, runtime } })
+      );
+      expect(parsed.ok && parsed.value.environment.runtime).toBe(runtime);
+    }
   });
 
   it('rejects an unknown result.status', () => {

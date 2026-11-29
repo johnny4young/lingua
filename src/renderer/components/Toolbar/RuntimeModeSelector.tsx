@@ -5,6 +5,7 @@ import { useEditorStore } from '../../stores/editorStore';
 import { useActiveTab } from '../../hooks/useActiveTab';
 import {
   RUNTIME_MODES,
+  runtimeModeLabelKey,
   isRuntimeModeSupportedInShell,
   languageHasRuntimeModes,
   type RuntimeMode,
@@ -32,15 +33,6 @@ import { isNativeJsRuntimeMode, nativeJsRuntimeHintKey } from '../../utils/nativ
  *     mode is unavailable.
  *   - Escape / outside click → closes the dropdown.
  */
-
-const MODE_LABEL_KEY: Record<RuntimeMode, string> = {
-  worker: 'runtimeMode.mode.worker',
-  node: 'runtimeMode.mode.node',
-  'browser-preview': 'runtimeMode.mode.browserPreview',
-  // Deno / Bun desktop runtimes.
-  deno: 'runtimeMode.mode.deno',
-  bun: 'runtimeMode.mode.bun',
-};
 
 const MODE_HINT_KEY: Record<'worker' | 'browser-preview', string> = {
   worker: 'runtimeMode.hint.worker',
@@ -94,7 +86,7 @@ export function RuntimeModeSelector() {
   }
 
   const currentMode: RuntimeMode = activeTab.runtimeMode ?? 'worker';
-  const currentLabel = t(MODE_LABEL_KEY[currentMode]);
+  const currentLabel = t(runtimeModeLabelKey(currentMode));
   const CurrentIcon = MODE_ICON[currentMode];
   const compactTooltip = t('runtimeMode.compactTooltip', {
     label: t('runtimeMode.label'),
@@ -128,7 +120,7 @@ export function RuntimeModeSelector() {
             const Icon = MODE_ICON[mode];
             const enabled = isRuntimeModeSupportedInShell(mode, isWebBuild);
             const selected = mode === currentMode;
-            const labelKey = MODE_LABEL_KEY[mode];
+            const labelKey = runtimeModeLabelKey(mode);
             const hintKey = enabled
               ? isNativeJsRuntimeMode(mode)
                 ? nativeJsRuntimeHintKey(mode, availability[mode])

@@ -102,6 +102,21 @@ describe('strict Capsule verification', () => {
     const { body } = await verify(capsule);
     expect(body.reason).not.toBe('engine-divergent-baseline');
   });
+  it('does not refuse a Python recording that ran as a local process', async () => {
+    const capsule = await source('puts 3');
+    capsule.tab.language = 'python';
+    capsule.environment = { platform: 'desktop', runner: 'python', runtime: 'local-process' };
+    const { body } = await verify(capsule);
+    expect(body.reason).not.toBe('engine-divergent-baseline');
+  });
+  it('reads the recorded Ruby runtime before the platform', async () => {
+    const capsule = await source('throw new Error("MUST NOT EXECUTE")');
+    capsule.tab.language = 'ruby';
+    capsule.environment = { platform: 'desktop', runner: 'ruby', runtime: 'ruby-wasm' };
+    const { exit, body } = await verify(capsule);
+    expect(exit).toBe(6);
+    expect(body).toMatchObject({ verdict: 'inconclusive', reason: 'engine-divergent-baseline' });
+  });
   it('passes a baseline exactly at the CLI capture limit', async () => {
     const capsule = await source(`process.stdout.write("x".repeat(${CLI_OUTPUT_PAYLOAD_BYTES}));`);
     capsule.result.stdout = 'x'.repeat(CLI_OUTPUT_PAYLOAD_BYTES);

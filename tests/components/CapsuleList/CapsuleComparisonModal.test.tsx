@@ -46,6 +46,7 @@ function capsule(overrides: {
   stdout?: string;
   platform?: 'web' | 'desktop';
   runner?: string;
+  runtime?: string;
 }): RunCapsuleV1 {
   return {
     version: 1,
@@ -68,6 +69,7 @@ function capsule(overrides: {
     environment: {
       platform: overrides.platform ?? 'web',
       runner: overrides.runner ?? 'javascript',
+      ...(overrides.runtime !== undefined ? { runtime: overrides.runtime } : {}),
     },
     privacy: { redactionVersion: '2026-05-21', omittedFields: [] },
   };
@@ -137,6 +139,17 @@ describe('CapsuleComparisonModal', () => {
     expect(screen.queryByTestId('capsule-compare-summary-branch')).toBeNull();
   });
 
+  it('compares the recorded runtime with the one an older capsule implies', () => {
+    const older = capsule({ id: 'o', content: 'a' });
+    const newer = capsule({ id: 'n', content: 'b', runtime: 'node' });
+
+    render(<CapsuleComparisonModal capsules={[older, newer]} onClose={vi.fn()} />);
+
+    expect(
+      screen.getByTestId('capsule-compare-summary-runtime').textContent
+    ).toBe('Runtime: Web Worker → Node');
+  });
+
   it('hides env chips entirely when the environment matched', () => {
     const older = capsule({ id: 'o', content: 'a', platform: 'web', runner: 'javascript' });
     const newer = capsule({ id: 'n', content: 'b', platform: 'web', runner: 'javascript' });
@@ -145,6 +158,7 @@ describe('CapsuleComparisonModal', () => {
 
     expect(screen.queryByTestId('capsule-compare-summary-platform')).toBeNull();
     expect(screen.queryByTestId('capsule-compare-summary-runner')).toBeNull();
+    expect(screen.queryByTestId('capsule-compare-summary-runtime')).toBeNull();
   });
 
   it('renders the Code panes by default and switches sections', async () => {

@@ -756,7 +756,7 @@ export class RubyRunner implements LanguageRunner {
       bucketedSpawnMs: bucketRubySpawnMs(elapsed),
     });
 
-    return result;
+    return { ...result, runtime: dispatchTarget === 'wasm' ? 'ruby-wasm' : 'local-process' };
   }
 
   stop(): void {

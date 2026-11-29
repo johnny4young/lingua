@@ -76,6 +76,8 @@
   "capsuleList.shortcutHint": "{{combo}} opens this list",
   "capsuleList.detail.back": "Back to capsules",
   "capsuleList.group.earlier": "Earlier",
+  "capsule.compare.summary.runtime": "Runtime: {{older}} → {{newer}}",
+  "capsuleList.runtime.localProcess": "Local process",
   "capsuleList.runtime.http": "HTTP client",
   "capsuleList.runtime.pipeline": "Utility pipeline"
 }

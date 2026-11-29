@@ -252,6 +252,56 @@ describe('executeTabManually — capsule attach ', () => {
     expect(entry.lastCapsule?.environment.platform).toBe('desktop');
   });
 
+  describe('records the runtime the run used', () => {
+    const okResult = (extra: Record<string, unknown> = {}) => ({
+      stdout: [],
+      stderr: [],
+      result: undefined,
+      executionTime: 3,
+      error: undefined,
+      ...extra,
+    });
+    const recordedRuntime = () =>
+      useExecutionHistoryStore.getState().entries[0]!.lastCapsule?.environment.runtime;
+    const run = (language: string) =>
+      executeTabManually({ id: `tab-runtime-${language}`, name: 'runtime', language, content: 'x', isDirty: false });
+
+    it('records the runtime the manager prepared the runner for', async () => {
+      mockRunnerManagerPrepare.mockResolvedValue({
+        runner: { execute: mockRunnerExecute.mockResolvedValue(okResult()) },
+        initialized: false,
+        runtime: 'pyodide',
+      });
+      await run('python');
+      expect(recordedRuntime()).toBe('pyodide');
+    });
+
+    it('keeps the runtime a runner reports for itself', async () => {
+      mockRunnerManagerPrepare.mockResolvedValue({
+        runner: { execute: mockRunnerExecute.mockResolvedValue(okResult({ runtime: 'local-process' })) },
+        initialized: false,
+      });
+      await run('ruby');
+      expect(recordedRuntime()).toBe('local-process');
+    });
+
+    it('names no runtime when nothing says where the code ran', async () => {
+      mockRunnerManagerPrepare.mockResolvedValue({
+        runner: { execute: mockRunnerExecute.mockResolvedValue(okResult({ error: { message: 'desktop only' } })) },
+        initialized: false,
+        unavailable: 'desktop-only',
+      });
+      await run('javascript');
+      expect(recordedRuntime()).toBeUndefined();
+    });
+
+    it('names no runtime when the runner never ran', async () => {
+      mockRunnerManagerPrepare.mockRejectedValue(new Error('runtime missing'));
+      await run('python');
+      expect(recordedRuntime()).toBeUndefined();
+    });
+  });
+
   // `outputSourceMappingEnabled` was removed; origin
   // metadata is always passed through. The "OFF state strips origin"
   // case no longer applies; per-file `// @origin off` directive

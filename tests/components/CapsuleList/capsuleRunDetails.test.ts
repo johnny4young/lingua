@@ -37,6 +37,25 @@ describe('capsule run details', () => {
     expect(capsuleRuntimeLabel(capsule('sql', 'sql-unknown'), t)).toBeNull();
   });
 
+  it('prefers the runtime recorded at capture', () => {
+    const recorded = (base: RunCapsuleV1, runtime: string): RunCapsuleV1 => ({
+      ...base,
+      environment: { ...base.environment, runtime },
+    });
+    expect(capsuleRuntimeLabel(recorded(capsule('python', 'worker', 'desktop'), 'pyodide'), t)).toBe('Pyodide');
+    expect(capsuleRuntimeLabel(recorded(capsule('python', 'worker', 'desktop'), 'local-process'), t)).toBe('t:capsuleList.runtime.localProcess');
+    expect(capsuleRuntimeLabel(recorded(capsule('ruby', 'worker', 'desktop'), 'local-process'), t)).toBe('t:capsuleList.runtime.localProcess');
+    expect(capsuleRuntimeLabel(recorded(capsule('ruby', 'worker', 'desktop'), 'ruby-wasm'), t)).toBe('ruby.wasm');
+    expect(capsuleRuntimeLabel(recorded(capsule('go', 'worker', 'desktop'), 'go-wasm'), t)).toBe('WebAssembly');
+    expect(capsuleRuntimeLabel(recorded(capsule('javascript', 'worker'), 'web-worker'), t)).toBe('Web Worker');
+    expect(capsuleRuntimeLabel(recorded(capsule('javascript', 'bun', 'desktop'), 'bun'), t)).toBe('t:runtimeMode.mode.bun');
+  });
+
+  it('falls back to the inferred runtime for an id this build does not know', () => {
+    const future = capsule('python', 'worker');
+    expect(capsuleRuntimeLabel({ ...future, environment: { ...future.environment, runtime: 'future-vm' } }, t)).toBe('Pyodide');
+  });
+
   it('labels the platform', () => {
     expect(capsulePlatformLabel(capsule('javascript', 'worker', 'web'), t)).toBe('t:license.devices.surface.web');
     expect(capsulePlatformLabel(capsule('javascript', 'worker', 'desktop'), t)).toBe('t:license.devices.surface.desktop');

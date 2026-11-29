@@ -1,26 +1,37 @@
+import { capsuleRuntimeOf, type CapsuleRuntime } from '../../../shared/capsuleRuntime';
 import type { RunCapsuleV1 } from '../../../shared/runCapsule';
-import { isJavaScriptFamily } from '../../../shared/languageFamilies';
-import { RUNTIME_MODES } from '../../../shared/runtimeModes';
+import { runtimeModeLabelKey } from '../../../shared/runtimeModes';
 import { isSqlRemoteEngine } from '../../../shared/sqlConnections';
 import { ENGINE_LABEL, LOCAL_ENGINE } from '../SqlWorkspace/sqlConnectionStyle';
+import '../../i18n/capsuleImportCatalog';
 
 type Translate = (key: string) => string;
 
-const isRuntimeMode = (mode: string) => (RUNTIME_MODES as readonly string[]).includes(mode);
-
-/**
- * Where the code ran, or null when the capsule cannot say: non-JS tabs store the default `worker`
- * whatever ran them, so only runtimes known per language or per workspace get a name.
- */
-export function capsuleRuntimeLabel(capsule: RunCapsuleV1, t: Translate): string | null {
-  const mode = capsule.tab.runtimeMode;
-  const { language } = capsule.tab;
-  if (mode === 'browser-preview') return t('runtimeMode.mode.browserPreview');
+const RUNTIME_LABELS: Record<CapsuleRuntime, (t: Translate) => string> = {
   // The toolbar's Worker reads as Web Worker here, where no runtime picker sits beside it.
-  if (isJavaScriptFamily(language)) return mode === 'worker' ? 'Web Worker' : isRuntimeMode(mode) ? t(`runtimeMode.mode.${mode}`) : null;
-  // A desktop debug run uses native Python, and the capsule does not record that it was one.
-  if (language === 'python' && capsule.environment.platform === 'web') return 'Pyodide';
-  if (language === 'ruby' && capsule.environment.platform === 'web') return 'ruby.wasm';
+  'web-worker': () => 'Web Worker',
+  node: t => t(runtimeModeLabelKey('node')),
+  deno: t => t(runtimeModeLabelKey('deno')),
+  bun: t => t(runtimeModeLabelKey('bun')),
+  'browser-preview': t => t(runtimeModeLabelKey('browser-preview')),
+  pyodide: () => 'Pyodide',
+  'ruby-wasm': () => 'ruby.wasm',
+  'go-wasm': () => 'WebAssembly',
+  'local-process': t => t('capsuleList.runtime.localProcess'),
+};
+
+/** Where the code ran: the runtime recorded at capture, else the one inferred for older capsules. */
+export function capsuleRuntimeLabel(capsule: RunCapsuleV1, t: Translate): string | null {
+  const runtime = capsuleRuntimeOf(capsule);
+  return runtime ? capsuleRuntimeName(runtime, t) : workspaceRuntimeLabel(capsule.tab.runtimeMode, t);
+}
+
+export function capsuleRuntimeName(runtime: CapsuleRuntime, t: Translate): string {
+  return RUNTIME_LABELS[runtime](t);
+}
+
+/** SQL, HTTP and pipeline capsules name their engine in the runtime mode; null when it is not one. */
+function workspaceRuntimeLabel(mode: string, t: Translate): string | null {
   if (mode === 'duckdb-wasm') return LOCAL_ENGINE;
   if (mode.startsWith('sql-')) {
     const engine = mode.slice(4);
