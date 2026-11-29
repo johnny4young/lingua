@@ -842,6 +842,12 @@ describe('the column header while the debugger holds the run', () => {
     expect(context()).toBe('· values in quickSort, depth 1');
     pause([{ functionName: '<module>', line: 10 }]);
     expect(context()).toBe('· values in sorting.js');
+    // An outermost function frame, as native runtimes report main, reads without a depth.
+    pause([{ functionName: 'main.main', line: 5 }]);
+    expect(context()).toBe('· values in main.main');
+    // A pause without stack metadata cannot name its frame.
+    pause([]);
+    expect(context()).toBeUndefined();
     // A pause in another tab gives the header back to the run.
     pause([{ functionName: 'merge', line: 3 }], 'other');
     expect(context()).toBeUndefined();

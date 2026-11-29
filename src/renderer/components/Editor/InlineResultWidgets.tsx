@@ -127,11 +127,14 @@ export function InlineResultWidgets({
 function usePausedFrameLabel(tabId: string | null): string | undefined {
   const { t } = useTranslation();
   const callStack = useDebuggerStore(state => (state.pausedFrame && state.pausedFrame.tabId === tabId ? state.pausedFrame.callStack : null));
-  const name = useMemo(() => (callStack ? pausedFunctionName(stackRows(callStack)) : null), [callStack]);
+  // A pause without stack metadata cannot name its frame, so the run keeps the header.
+  const name = useMemo(() => (callStack?.length ? pausedFunctionName(stackRows(callStack)) : null), [callStack]);
   const fileName = useEditorStore(state => (name === '' ? state.tabs.find(tab => tab.id === tabId)?.name : undefined));
   if (!callStack || name === null) return undefined;
-  if (name) return t('answers.header.frame', { name, depth: pauseDepth(callStack) });
-  return t('answers.header.module', { name: fileName || MODULE_FRAME });
+  const depth = pauseDepth(callStack);
+  // An outermost named frame, such as Go's main.main, has no depth to report.
+  if (name && depth > 0) return t('answers.header.frame', { name, depth });
+  return t('answers.header.module', { name: name || fileName || MODULE_FRAME });
 }
 
 /** The pass count of the open loop around each answered line, while the run is live. */
