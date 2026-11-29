@@ -64,5 +64,10 @@ export interface GitHeadWatcherDiagnostic {
   reason: 'give-up' | 'resolve-error';
 }
 
+/** The index changed, as `git add` or `git reset` do; refresh changed paths. */
+export interface GitIndexChangePayload {
+  repoRoot: string;
+}
+
 /** Public bridge name retained for compatibility with the ambient API. */
 export type GitHeadWatcherFailurePayload = GitHeadWatcherDiagnostic;

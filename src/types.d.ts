@@ -1065,6 +1065,7 @@ interface LinguaAPI {
     onHeadWatcherFailed: (
       handler: (payload: GitHeadWatcherFailurePayload) => void
     ) => () => void;
+    onIndexChanged?: (handler: (payload: import('./shared/gitTypes').GitIndexChangePayload) => void) => () => void;
   };
 }
 // Augment Window with Lingua API

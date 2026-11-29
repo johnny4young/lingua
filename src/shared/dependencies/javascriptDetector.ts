@@ -93,51 +93,20 @@ function isInstallable(raw: string, name: string): boolean {
   return !NODE_BUILTINS.has(name);
 }
 
-interface SpecifierHit {
+/** A literal module specifier as written, with its source offset. */
+interface ModuleSpecifier {
+  readonly specifier: string;
+  readonly kind: DetectedDependency['kind'];
   readonly start: number;
-  readonly dependency: DetectedDependency;
-}
-
-interface DetectorScratch {
-  readonly hits: SpecifierHit[];
 }
 
 function pushSpecifier(
-  scratch: DetectorScratch,
-  raw: string | undefined,
+  out: ModuleSpecifier[],
+  raw: unknown,
   kind: DetectedDependency['kind'],
   start: number
 ): void {
-  if (typeof raw !== 'string') return;
-  const trimmed = raw.trim();
-  const split = splitSpecifier(trimmed);
-  if (!split) return;
-  if (!isInstallable(trimmed, split.name)) return;
-  scratch.hits.push({
-    start,
-    dependency: {
-      name: split.name,
-      kind,
-      ...(split.submodule ? { submodule: split.submodule } : {}),
-    },
-  });
-}
-
-function dedupeInDocumentOrder(
-  hits: readonly SpecifierHit[]
-): DetectedDependency[] {
-  // Sort by AST / regex offset so the FIRST occurrence in source
-  // order wins the dedup race — regardless of how the AST walker
-  // pushed nodes onto its work stack.
-  const sorted = [...hits].sort((a, b) => a.start - b.start);
-  const seen = new Set<string>();
-  const out: DetectedDependency[] = [];
-  for (const hit of sorted) {
-    if (seen.has(hit.dependency.name)) continue;
-    seen.add(hit.dependency.name);
-    out.push(hit.dependency);
-  }
-  return out;
+  if (typeof raw === 'string') out.push({ specifier: raw.trim(), kind, start });
 }
 
 interface AcornImportNode extends Node {
@@ -177,7 +146,7 @@ function walkAst(root: Node, visit: (node: Node) => void): void {
   }
 }
 
-function detectViaAst(source: string, scratch: DetectorScratch): boolean {
+function scanViaAst(source: string, out: ModuleSpecifier[]): boolean {
   try {
     const ast = Parser.parse(source, {
       ecmaVersion: 'latest',
@@ -194,17 +163,12 @@ function detectViaAst(source: string, scratch: DetectorScratch): boolean {
       if (
         typed.type === 'ImportDeclaration' ||
         typed.type === 'ExportNamedDeclaration' ||
-        typed.type === 'ExportAllDeclaration'
+        typed.type === 'ExportAllDeclaration' ||
+        typed.type === 'ImportExpression'
       ) {
         const src = typed.source;
-        if (src && src.type === 'Literal' && typeof src.value === 'string') {
-          pushSpecifier(scratch, src.value, 'import', src.start ?? typed.start);
-        }
-      }
-      if (typed.type === 'ImportExpression') {
-        const src = typed.source;
-        if (src && src.type === 'Literal' && typeof src.value === 'string') {
-          pushSpecifier(scratch, src.value, 'import', src.start ?? typed.start);
+        if (src && src.type === 'Literal') {
+          pushSpecifier(out, src.value, 'import', src.start ?? typed.start);
         }
       }
       if (
@@ -216,8 +180,8 @@ function detectViaAst(source: string, scratch: DetectorScratch): boolean {
         typed.arguments.length === 1
       ) {
         const arg = typed.arguments[0];
-        if (arg && arg.type === 'Literal' && typeof arg.value === 'string') {
-          pushSpecifier(scratch, arg.value, 'require', arg.start ?? typed.start);
+        if (arg && arg.type === 'Literal') {
+          pushSpecifier(out, arg.value, 'require', arg.start ?? typed.start);
         }
       }
     });
@@ -238,7 +202,7 @@ const FALLBACK_PATTERNS: ReadonlyArray<{
   readonly kind: DetectedDependency['kind'];
 }> = [
   {
-    re: /\bimport\s*(?:[^'"\n;]*?from\s*)?['"]([^'"\n]+)['"]/gu,
+    re: /\bimport\s*['"]([^'"\n]+)['"]/gu,
     kind: 'import',
   },
   { re: /\bimport\s*\(\s*['"]([^'"\n]+)['"]\s*\)/gu, kind: 'import' },
@@ -246,10 +210,8 @@ const FALLBACK_PATTERNS: ReadonlyArray<{
     re: /\brequire\s*\(\s*['"]([^'"\n]+)['"]\s*\)/gu,
     kind: 'require',
   },
-  {
-    re: /\bexport\s+(?:type\s+)?(?:\*|\{[^}]*\})\s+from\s+['"]([^'"\n]+)['"]/gu,
-    kind: 'import',
-  },
+  // Any import or re-export with `from`, including lists that span lines.
+  { re: /\bfrom\s*['"]([^'"\n]+)['"]/gu, kind: 'import' },
 ];
 
 function blankRangePreservingNewlines(
@@ -345,28 +307,58 @@ function maskFallbackSource(source: string): string {
   return chars.join('');
 }
 
-function detectViaRegex(source: string, scratch: DetectorScratch): void {
+function scanViaRegex(source: string, out: ModuleSpecifier[]): void {
   // Regex fallback is intentionally second-class. It improves mid-edit UX after
   // parse errors, but the AST path remains authoritative whenever possible.
   const masked = maskFallbackSource(source);
   for (const { re, kind } of FALLBACK_PATTERNS) {
     for (const match of masked.matchAll(re)) {
-      pushSpecifier(scratch, match[1], kind, match.index ?? 0);
+      pushSpecifier(out, match[1], kind, match.index ?? 0);
     }
   }
+}
+
+/**
+ * Every literal module specifier in source order. Specifiers inside comments
+ * and unrelated strings are skipped; TypeScript and JSX take the masked
+ * regex path because acorn cannot parse them.
+ */
+function scanModuleSpecifiers(source: string): ModuleSpecifier[] {
+  if (typeof source !== 'string' || source.length === 0) return [];
+  if (source.length > DEPENDENCY_DETECTION_MAX_BUFFER_BYTES) return [];
+  const found: ModuleSpecifier[] = [];
+  if (!scanViaAst(source, found)) {
+    found.length = 0;
+    scanViaRegex(source, found);
+  }
+  return found.sort((a, b) => a.start - b.start);
+}
+
+/** Relative specifiers (`./x`, `../y`) a JS/TS file imports, re-exports or requires, in source order. */
+export function relativeModuleSpecifiers(source: string): string[] {
+  const relative = scanModuleSpecifiers(source)
+    .map(entry => entry.specifier)
+    .filter(specifier => /^\.{1,2}\//u.test(specifier));
+  return [...new Set(relative)];
 }
 
 export function detectJavaScriptDependencies(
   source: string
 ): DetectedDependency[] {
-  if (typeof source !== 'string' || source.length === 0) return [];
-  if (source.length > DEPENDENCY_DETECTION_MAX_BUFFER_BYTES) return [];
-  const scratch: DetectorScratch = { hits: [] };
-  const astOk = detectViaAst(source, scratch);
-  if (!astOk) {
-    detectViaRegex(source, scratch);
+  // Sorted by offset, so the first occurrence in source order wins the dedup.
+  const seen = new Set<string>();
+  const out: DetectedDependency[] = [];
+  for (const { specifier, kind } of scanModuleSpecifiers(source)) {
+    const split = splitSpecifier(specifier);
+    if (!split || !isInstallable(specifier, split.name) || seen.has(split.name)) continue;
+    seen.add(split.name);
+    out.push({
+      name: split.name,
+      kind,
+      ...(split.submodule ? { submodule: split.submodule } : {}),
+    });
   }
-  return dedupeInDocumentOrder(scratch.hits);
+  return out;
 }
 
 export const javascriptDependencyAdapter: DependencyAdapter = {

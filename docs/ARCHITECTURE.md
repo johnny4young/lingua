@@ -2768,7 +2768,15 @@ except forwarded `safe.directory`, `core.autocrlf`, `core.eol` and
 (clean/smudge/process), external diff/text conversion and recursive submodule
 inspection, and no permitted transport for lazy object fetching. If filter
 drivers cannot be enumerated, the status query reports unknown instead of
-running. Missing local
+running. The enumerated drivers are reused per repository while the
+repository config files keep their identity (device, inode, size, timestamps)
+and the HEAD watcher has not seen HEAD or config change; a config with
+`include`/`includeIf` entries, or a repository whose git directory cannot be
+resolved exactly as Git reads its `gitdir:` and `commondir` pointers, is
+enumerated on every query. The same watcher reports writes to the
+git directory's `index`, so the explorer's change marks refresh after `git add`
+even when the opened project is a subfolder whose own watcher never sees
+`.git`. Missing local
 objects degrade the relevant query rather than fetching or invoking a helper.
 The host Git binary and its installation remain trusted.
 

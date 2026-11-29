@@ -25,6 +25,7 @@ import type {
   GitFileStatus,
   GitHeadChangePayload,
   GitHeadWatcherDiagnostic,
+  GitIndexChangePayload,
 } from '../shared/gitTypes';
 export type {
   GitDetectResult,
@@ -33,6 +34,7 @@ export type {
   GitFileStatus,
   GitHeadChangePayload,
   GitHeadWatcherDiagnostic,
+  GitIndexChangePayload,
 } from '../shared/gitTypes';
 
 const execFileAsync = promisify(childProc.execFile);
@@ -140,30 +142,113 @@ async function readForwardedUserConfig(binary: string): Promise<GitConfigEntry[]
  * Repository config can define clean/process filters that status and diff run
  * on stat-dirty files. Null means the drivers could not be enumerated.
  */
+async function readFilterOverrides(
+  binary: string,
+  cwd: string
+): Promise<{ overrides: GitConfigEntry[]; includes: boolean } | null> {
+  try {
+    const { stdout } = await runGit(
+      binary,
+      ['config', '-z', '--name-only', '--get-regexp', '^(filter|include|includeif)\\.'],
+      { cwd }
+    );
+    const keys = stdout.split('\0').filter(Boolean);
+    const drivers = new Set(
+      keys
+        .filter(key => key.startsWith('filter.') && key.lastIndexOf('.') > 'filter.'.length)
+        .map(key => key.slice('filter.'.length, key.lastIndexOf('.')))
+    );
+    return {
+      overrides: [...drivers].flatMap((name): GitConfigEntry[] => [
+        [`filter.${name}.clean`, ''],
+        [`filter.${name}.smudge`, ''],
+        [`filter.${name}.process`, ''],
+        [`filter.${name}.required`, 'false'],
+      ]),
+      includes: keys.some(key => key.startsWith('include')),
+    };
+  } catch (error) {
+    return (error as { code?: unknown }).code === 1 ? { overrides: [], includes: false } : null;
+  }
+}
+
+interface FilterOverrideEntry {
+  readonly gitDir: string;
+  readonly fingerprint: string;
+  readonly overrides: GitConfigEntry[];
+}
+
+// Keyed by the queried root. Each hit re-stats the config files, and the HEAD watcher drops the entry.
+const filterOverrideCache = new Map<string, FilterOverrideEntry>();
+const MAX_FILTER_OVERRIDE_ENTRIES = 16;
+
+/** A one-line pointer file's target as Git reads it, or null when a trimming parser would read it differently. */
+function exactPointer(raw: string, prefix: string): string | null {
+  const line = raw.replace(/[\r\n]+$/u, '');
+  const target = line.startsWith(prefix) ? line.slice(prefix.length) : '';
+  return target.length > 0 && target === target.trim() && !/[\r\n]/u.test(target) ? target : null;
+}
+
+/** Identity of the repository config files; null when they cannot be read. */
+async function configFingerprint(repoRoot: string): Promise<{ gitDir: string; fingerprint: string } | null> {
+  const headPath = await resolveRepoHeadPath(repoRoot);
+  if (!headPath) return null;
+  const gitDir = path.dirname(headPath);
+  const dotGit = path.join(repoRoot, '.git');
+  if (gitDir !== dotGit) {
+    // Git keeps every character after `gitdir: ` but the line end; skip caching unless both readings agree.
+    const pointer = exactPointer(await fsAsync.readFile(dotGit, 'utf-8').catch(() => ''), 'gitdir: ');
+    if (pointer === null || path.resolve(repoRoot, pointer) !== gitDir) return null;
+  }
+  let commonDir = gitDir;
+  try {
+    const pointer = exactPointer(await fsAsync.readFile(path.join(gitDir, 'commondir'), 'utf-8'), '');
+    if (pointer === null) return null;
+    commonDir = path.resolve(gitDir, pointer);
+  } catch (error) {
+    if ((error as { code?: unknown }).code !== 'ENOENT') return null;
+  }
+  const parts = await Promise.all(
+    [path.join(commonDir, 'config'), path.join(gitDir, 'config.worktree')].map(file =>
+      fsAsync.stat(file, { bigint: true }).then(
+        stat => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`,
+        (error: { code?: unknown }) => (error.code === 'ENOENT' ? '-' : null)
+      )
+    )
+  );
+  return parts.includes(null) ? null : { gitDir, fingerprint: parts.join('|') };
+}
+
+/**
+ * Overrides for every repository filter driver, reused while the config files
+ * are unchanged. A config with includes is read every time, since an included
+ * file can change on its own.
+ */
 async function repositoryFilterOverrides(
   binary: string,
   cwd: string
 ): Promise<GitConfigEntry[] | null> {
-  try {
-    const { stdout } = await runGit(
-      binary,
-      ['config', '-z', '--name-only', '--get-regexp', '^filter\\.'],
-      { cwd }
-    );
-    const drivers = new Set(
-      stdout
-        .split('\0')
-        .filter(key => key.startsWith('filter.') && key.lastIndexOf('.') > 'filter.'.length)
-        .map(key => key.slice('filter.'.length, key.lastIndexOf('.')))
-    );
-    return [...drivers].flatMap(name => [
-      [`filter.${name}.clean`, ''],
-      [`filter.${name}.smudge`, ''],
-      [`filter.${name}.process`, ''],
-      [`filter.${name}.required`, 'false'],
-    ]);
-  } catch (error) {
-    return (error as { code?: unknown }).code === 1 ? [] : null;
+  const key = path.resolve(cwd);
+  const identity = await configFingerprint(key);
+  const cached = filterOverrideCache.get(key);
+  if (identity && cached?.gitDir === identity.gitDir && cached.fingerprint === identity.fingerprint) {
+    return cached.overrides;
+  }
+  filterOverrideCache.delete(key);
+  const read = await readFilterOverrides(binary, cwd);
+  if (!read) return null;
+  if (identity && !read.includes) {
+    if (filterOverrideCache.size >= MAX_FILTER_OVERRIDE_ENTRIES) {
+      filterOverrideCache.delete(filterOverrideCache.keys().next().value as string);
+    }
+    filterOverrideCache.set(key, { ...identity, overrides: read.overrides });
+  }
+  return read.overrides;
+}
+
+function forgetFilterOverrides(gitDir: string): void {
+  for (const [key, entry] of filterOverrideCache) {
+    if (entry.gitDir === gitDir) filterOverrideCache.delete(key);
   }
 }
 
@@ -747,6 +832,7 @@ export function resetGitProbeCacheForTests(): void {
   cachedBinary = null;
   forwardedUserConfig = [];
   probeInFlight = null;
+  filterOverrideCache.clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -786,6 +872,7 @@ export interface GitHeadWatcher {
 interface HeadWatchCallbacks {
   onChange: (payload: GitHeadChangePayload) => void;
   onDiagnostic?: (diagnostic: GitHeadWatcherDiagnostic) => void;
+  onIndexChange?: (payload: GitIndexChangePayload) => void;
 }
 
 /**
@@ -903,6 +990,7 @@ export async function watchRepoHead(
   const headPath = await resolveRepoHeadPath(repoRoot);
   let cancelled = false;
   let debounceTimer: NodeJS.Timeout | null = null;
+  let indexTimer: NodeJS.Timeout | null = null;
   let retryTimer: NodeJS.Timeout | null = null;
   let watcher: import('node:fs').FSWatcher | null = null;
   let retryCount = 0;
@@ -924,6 +1012,10 @@ export async function watchRepoHead(
     if (debounceTimer) {
       clearTimeout(debounceTimer);
       debounceTimer = null;
+    }
+    if (indexTimer) {
+      clearTimeout(indexTimer);
+      indexTimer = null;
     }
     if (retryTimer) {
       clearTimeout(retryTimer);
@@ -986,6 +1078,20 @@ export async function watchRepoHead(
     }, HEAD_WATCH_DEBOUNCE_MS);
   };
 
+  const scheduleIndexChange = (): void => {
+    if (cancelled || !callbacks.onIndexChange) return;
+    if (indexTimer) clearTimeout(indexTimer);
+    indexTimer = setTimeout(() => {
+      indexTimer = null;
+      if (cancelled) return;
+      try {
+        callbacks.onIndexChange?.({ repoRoot });
+      } catch {
+        // The subscribing webContents can be gone; the next event retries.
+      }
+    }, HEAD_WATCH_DEBOUNCE_MS);
+  };
+
   const scheduleRestart = (): void => {
     if (cancelled) return;
     if (retryCount >= HEAD_WATCH_MAX_RETRIES) {
@@ -1016,7 +1122,13 @@ export async function watchRepoHead(
         // whether to fire. When present, only fire for `HEAD` to
         // avoid double-firing on sibling-file noise (`ORIG_HEAD`,
         // `FETCH_HEAD`, `packed-refs`).
-        if (filename && filename !== headBasename) return;
+        if (filename && filename !== headBasename) {
+          if (filename === 'config' || filename === 'config.worktree') forgetFilterOverrides(headDir);
+          // The project folder's own watcher misses the index when the project is a repo subfolder.
+          if (filename === 'index') scheduleIndexChange();
+          return;
+        }
+        forgetFilterOverrides(headDir);
         scheduleResolve();
       });
       watcher.on('error', () => {

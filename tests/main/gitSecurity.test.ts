@@ -120,6 +120,17 @@ describe('read-only Git trust boundary', () => {
     expect(existsSync(marker)).toBe(false);
   });
 
+  it('neutralizes a filter driver added after an earlier query', async () => {
+    const marker = path.join(root, 'late-filter-marker');
+    writeFileSync(path.join(root, '.gitattributes'), '*.txt filter=late\n');
+    expect(await getFileStatus(root, path.join(root, 'sample.txt'))).toMatchObject({ status: 'clean' });
+    git(root, 'config', 'filter.late.clean', `node -e "require('fs').writeFileSync(process.argv[1], '')" ${JSON.stringify(marker)}; cat`);
+    git(root, 'config', 'filter.late.required', 'true');
+    writeFileSync(path.join(root, 'sample.txt'), 'bofore\n');
+    expect(await getFileStatus(root, path.join(root, 'sample.txt'))).toMatchObject({ status: 'modified' });
+    expect(existsSync(marker)).toBe(false);
+  });
+
   it('honors trusted line-ending settings from the user configuration', async () => {
     const home = realpathSync(mkdtempSync(path.join(tmpdir(), 'lingua-git-home-')));
     try {

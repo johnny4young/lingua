@@ -133,6 +133,13 @@ describe('detectJavaScriptDependencies', () => {
     expect(result.map((d) => d.name).sort()).toEqual(['lodash', 'zod']);
   });
 
+  it('reads multi-line import lists when TypeScript syntax triggers fallback', () => {
+    const result = detectJavaScriptDependencies(
+      ['import {', '  z,', '  type ZodType,', "} from 'zod';", 'const schema: ZodType = z.string();'].join('\n')
+    );
+    expect(result).toEqual([{ name: 'zod', kind: 'import' }]);
+  });
+
   it('de-duplicates by name across mixed kinds', () => {
     const result = detectJavaScriptDependencies(
       "import x from 'lodash';\nconst y = require('lodash');"
