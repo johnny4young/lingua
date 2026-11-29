@@ -58,9 +58,9 @@ describe('JS worker live line', () => {
     expect(Math.max(...lives.map(entry => entry.live.loops[1]?.pass ?? 0))).toBeGreaterThan(1000);
   });
 
-  // 100M passes span several throttle windows yet stay well under the timeout with coverage instrumentation.
-  it('reports a hot loop with no call at its own calls, with the exact pass and loop variable', { timeout: 20_000 }, async () => {
-    const { lives } = await run('let total = 0;\nfor (let i = 0; i < 100_000_000; i++) total += i % 3;\ntotal;');
+  // 250M passes span several 50 ms windows on fast runners (~260 ms) and finish in ~5 s with coverage.
+  it('reports a hot loop with no call at its own calls, with the exact pass and loop variable', { timeout: 30_000 }, async () => {
+    const { lives } = await run('let total = 0;\nfor (let i = 0; i < 250_000_000; i++) total += i % 3;\ntotal;');
     expect(lives.length).toBeGreaterThanOrEqual(2);
     for (const { live } of lives) {
       expect(live.line).toBe(2);
