@@ -6,6 +6,8 @@ The format follows Keep a Changelog and groups changes by release.
 
 ## [Unreleased]
 
+## [2.4.0] — 2026-11-29
+
 ### Added
 - Inline results line up in an answer column beside the code, labelled You write and Lingua answers with the run number (live when the run started as you typed), each joined to its line by a dotted leader with its type and its value coloured by type: a list of numbers shows its bars and range, a longer one a spark line and its mean, a dict of numbers bars on one scale, a list of records a compact table, colour strings a swatch, a date how long ago or ahead it is, and a number written against a threshold such as 120 - p95 a gauge. Long strings fold to their first line, answers wrap instead of shrinking to a letter, one still wider than its column fades out with an ellipsis, and an answer that does not fit, or any answer in a narrow editor, moves under its line. A table opens beside the lines of the statement it came from, and a new or changed answer draws its leader and fades up unless motion is reduced. Answers, test answers, the failing-test card and the debugger's step bar stack under a line in one fixed order, so they never cover each other or trade places.
 - While a run is in flight the answer column keeps the previous run's answers, in subtle grey, until the run answers their line, instead of emptying for the whole run; the first reads from run N · not reached yet, and the header with its Changes since run N switch stays. A line edited since that run drops its answer, the others follow their code as you type, and the run rail keeps its marks in grey until the run answers.
