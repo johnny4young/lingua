@@ -2,9 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   findCodeUnderTestChange,
   firstHunk,
-  relativeImports,
   type CodeChangeSources,
 } from '../../../src/renderer/components/ProjectTests/codeUnderTestChange';
+import { relativeModuleSpecifiers } from '../../../src/shared/dependencies/javascriptDetector';
 
 const FILES: Record<string, { head: string; now: string }> = {
   'src/cart.test.ts': { head: '', now: '' },
@@ -35,7 +35,7 @@ function sources(): CodeChangeSources & { diff: ReturnType<typeof vi.fn> } {
   };
 }
 
-describe('relativeImports', () => {
+describe('relativeModuleSpecifiers', () => {
   it('reads imports, re-exports, dynamic imports and requires once each', () => {
     const source = [
       "import { a } from './a';",
@@ -46,7 +46,22 @@ describe('relativeImports', () => {
       "import { a as again } from './a';",
       "import vitest from 'vitest';",
     ].join('\n');
-    expect(relativeImports(source)).toEqual(['./a', '../b', './c', './d', './e']);
+    expect(relativeModuleSpecifiers(source)).toEqual(['./a', '../b', './c', './d', './e']);
+  });
+
+  it('skips commented imports and reads multi-line TypeScript imports', () => {
+    const source = [
+      "// import { old } from './old';",
+      "/* const legacy = require('./legacy'); */",
+      'import type { Cart } from "./types";',
+      'import {',
+      '  total,',
+      '  shipping,',
+      "} from './cart';",
+      "const note = 'from ./not-an-import';",
+      'const items: Cart[] = [];',
+    ].join('\n');
+    expect(relativeModuleSpecifiers(source)).toEqual(['./types', './cart']);
   });
 });
 
@@ -83,6 +98,16 @@ describe('findCodeUnderTestChange', () => {
     );
     expect(found).toBeNull();
     expect(lookup.diff).not.toHaveBeenCalledWith(expect.stringContaining('outside'));
+  });
+
+  it('does not follow a commented-out import', async () => {
+    const lookup = sources();
+    const found = await findCodeUnderTestChange(
+      { testFile: 'src/cart.test.ts', testSource: "// import { coupon } from './coupons';\nconst coupon = () => 1;", failingLine: 'expect(coupon()).toBe(2);' },
+      lookup
+    );
+    expect(found).toBeNull();
+    expect(lookup.diff).not.toHaveBeenCalled();
   });
 
   it('does not count a CRLF checkout of an LF file as a change', async () => {

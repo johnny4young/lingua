@@ -700,6 +700,7 @@ interface IpcPushContract {
   'http:stream-progress': import('./httpWorkspaceSchema').HttpStreamProgress;
   'git:on-head-changed': GitHeadChangePayload;
   'git:on-head-watcher-failed': GitHeadWatcherFailurePayload;
+  'git:on-index-changed': import('./gitTypes').GitIndexChangePayload;
 }
 
 /** Renderer → main fire-and-forget sends (`ipcRenderer.send`). */

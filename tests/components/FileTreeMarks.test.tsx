@@ -94,6 +94,7 @@ const cases: ProjectTestCase[] = [
 
 let changes: ReturnType<typeof vi.fn>;
 let fsListener: ((event: { rootId: string }) => void) | null = null;
+let indexListener: ((payload: { repoRoot: string }) => void) | null = null;
 const originalLingua = window.lingua;
 
 describe('FileTree marks and project rows', () => {
@@ -109,7 +110,15 @@ describe('FileTree marks and project rows', () => {
     });
     window.lingua = {
       ...originalLingua,
-      git: { changes } as unknown as NonNullable<typeof window.lingua.git>,
+      git: {
+        changes,
+        onIndexChanged: (handler: (payload: { repoRoot: string }) => void) => {
+          indexListener = handler;
+          return () => {
+            indexListener = null;
+          };
+        },
+      } as unknown as NonNullable<typeof window.lingua.git>,
       fs: { ...originalLingua?.fs, onChanged: (handler: (event: { rootId: string }) => void) => { fsListener = handler; return () => { fsListener = null; }; } } as unknown as typeof window.lingua.fs,
       projectTests: {} as NonNullable<typeof window.lingua.projectTests>,
       projectTerminal: {} as NonNullable<typeof window.lingua.projectTerminal>,
@@ -145,6 +154,27 @@ describe('FileTree marks and project rows', () => {
       await waitFor(() => expect(changes).toHaveBeenCalledTimes(1));
       act(() => fsListener?.({ rootId: 'root-proj' }));
       act(() => fsListener?.({ rootId: 'other-root' }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      expect(changes).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('asks Git again after the repository index changes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      render(<FileTree />);
+      await waitFor(() => expect(changes).toHaveBeenCalledTimes(1));
+      // A project in a subfolder of its repo gets no file event when `git add` writes the index.
+      act(() => indexListener?.({ repoRoot: '/elsewhere' }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      expect(changes).toHaveBeenCalledTimes(1);
+      act(() => indexListener?.({ repoRoot: '/' }));
       await act(async () => {
         await vi.advanceTimersByTimeAsync(500);
       });

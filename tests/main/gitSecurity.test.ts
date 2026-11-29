@@ -18,6 +18,7 @@ import {
   detectGit,
   getFileDiff,
   getFileStatus,
+  getFolderChanges,
   resetGitProbeCacheForTests,
 } from '../../src/main/git';
 
@@ -117,6 +118,17 @@ describe('read-only Git trust boundary', () => {
       insertions: 1,
       deletions: 1,
     });
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('neutralizes a filter driver added after an earlier query', async () => {
+    const marker = path.join(root, 'late-filter-marker');
+    writeFileSync(path.join(root, '.gitattributes'), '*.txt filter=late\n');
+    expect((await getFolderChanges(root, root))?.paths).toEqual([{ path: '.gitattributes', status: 'untracked' }]);
+    git(root, 'config', 'filter.late.clean', `node -e "require('fs').writeFileSync(process.argv[1], '')" ${JSON.stringify(marker)}; cat`);
+    git(root, 'config', 'filter.late.required', 'true');
+    writeFileSync(path.join(root, 'sample.txt'), 'bofore\n');
+    expect((await getFolderChanges(root, root))?.paths).toContainEqual({ path: 'sample.txt', status: 'modified' });
     expect(existsSync(marker)).toBe(false);
   });
 

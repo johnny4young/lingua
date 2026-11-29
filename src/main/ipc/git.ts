@@ -39,6 +39,7 @@ import {
   type GitHeadChangePayload,
   type GitHeadWatcher,
   type GitHeadWatcherDiagnostic,
+  type GitIndexChangePayload,
 } from '../git';
 import {
   pathInsideApprovedScope,
@@ -290,6 +291,14 @@ export function registerGitHandlers(): void {
           /* sender gone */
         }
       };
+      const sendIndexChange = (payload: GitIndexChangePayload): void => {
+        if (sender.isDestroyed()) return;
+        try {
+          sender.send('git:on-index-changed', payload);
+        } catch {
+          /* sender gone */
+        }
+      };
       const sendDiagnostic = (diag: GitHeadWatcherDiagnostic): void => {
         if (sender.isDestroyed()) return;
         try {
@@ -304,6 +313,7 @@ export function registerGitHandlers(): void {
         handle = await watchRepoHead(repoRoot, {
           onChange: sendChange,
           onDiagnostic: sendDiagnostic,
+          onIndexChange: sendIndexChange,
         });
       } catch {
         return { ok: false };

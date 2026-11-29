@@ -20,8 +20,9 @@ interface ProjectRef {
 }
 
 /**
- * Changed paths under the open project, refreshed after file changes, commits
- * and window focus. Null while Git is unavailable or has not answered.
+ * Changed paths under the open project, refreshed after file changes, index
+ * writes, commits and window focus. Null while Git is unavailable or has not
+ * answered.
  */
 export function useGitChanges(project: ProjectRef | null): GitFolderChanges | null {
   // Until this project's detect lands, the posture may still be the previous project's.
@@ -46,7 +47,7 @@ export function useGitChanges(project: ProjectRef | null): GitFolderChanges | nu
     let inFlight = false;
     let again = false;
     let answeredAt = 0;
-    // After a failed query (a status slower than the timeout), only focus or a commit asks again.
+    // After a failed query (a status slower than the timeout), only focus, a commit or an index write asks again.
     let failed = false;
 
     const query = async (): Promise<void> => {
@@ -87,6 +88,10 @@ export function useGitChanges(project: ProjectRef | null): GitFolderChanges | nu
     const unsubscribe = window.lingua.fs?.onChanged?.(event => {
       if (!failed && event.rootId === rootId && !IGNORED_GIT_PATHS.test(event.relativePath)) schedule();
     });
+    // A project inside a larger repo has no `.git/index` in its folder, so `git add` arrives here.
+    const unsubscribeIndex = bridge?.onIndexChanged?.(payload => {
+      if (payload.repoRoot === repoRoot) schedule();
+    });
     const onFocus = (): void => {
       if (Date.now() - answeredAt >= FOCUS_REFRESH_MIN_AGE_MS) schedule();
     };
@@ -95,6 +100,7 @@ export function useGitChanges(project: ProjectRef | null): GitFolderChanges | nu
       active = false;
       if (timer !== null) window.clearTimeout(timer);
       unsubscribe?.();
+      unsubscribeIndex?.();
       window.removeEventListener('focus', onFocus);
     };
     // The key covers the folder; a commit or branch switch changes the answer without touching it.

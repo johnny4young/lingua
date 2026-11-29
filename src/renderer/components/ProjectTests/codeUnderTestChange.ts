@@ -21,14 +21,8 @@ export interface CodeChangeSources {
 
 const SCRIPT_FILE = /\.(?:[cm]?[jt]sx?)$/u;
 const EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.mts', '.cts', '.mjs', '.cjs'];
-const IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)(['"])(\.{1,2}\/[^'"\n]+)\1/gu;
 const MAX_FILES = 8;
 const MAX_LINES = 3;
-
-/** Relative module specifiers a JS/TS file imports, re-exports or requires, in source order. */
-export function relativeImports(source: string): string[] {
-  return [...new Set([...source.matchAll(IMPORT)].map(match => match[2]!))];
-}
 
 function joinPath(directory: string, specifier: string): string | null {
   const parts = directory === '' ? [] : directory.split('/');
@@ -105,13 +99,15 @@ export async function findCodeUnderTestChange(
   sources: CodeChangeSources
 ): Promise<CodeChange | null> {
   if (!SCRIPT_FILE.test(input.testFile)) return null;
+  // The scanner brings acorn, so it loads only when a failure needs it.
+  const { relativeModuleSpecifiers } = await import('../../../shared/dependencies/javascriptDetector');
   const listings = new Map<string, Promise<ReadonlySet<string> | null>>();
   const visited = new Set<string>([input.testFile]);
   const changes: CodeChange[] = [];
   let frontier: { file: string; source: string }[] = [{ file: input.testFile, source: input.testSource }];
   for (let depth = 0; depth < 2 && frontier.length > 0; depth += 1) {
     // Each level resolves and diffs its imports together; source order still decides the fallback.
-    const specifiers = frontier.flatMap(({ file, source }) => relativeImports(source).map(specifier => ({ file, specifier })));
+    const specifiers = frontier.flatMap(({ file, source }) => relativeModuleSpecifiers(source).map(specifier => ({ file, specifier })));
     const resolved = await Promise.all(specifiers.map(({ file, specifier }) => resolveImport(file, specifier, sources, listings)));
     const files: string[] = [];
     for (const file of resolved) {

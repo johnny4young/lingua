@@ -579,5 +579,7 @@ contextBridge.exposeInMainWorld('lingua', {
     onHeadWatcherFailed: (
       handler: (payload: GitHeadWatcherFailurePayload) => void
     ) => typedOn('git:on-head-watcher-failed', handler),
+    onIndexChanged: (handler: (payload: import('../shared/gitTypes').GitIndexChangePayload) => void) =>
+      typedOn('git:on-index-changed', handler),
   },
 });
