@@ -60,6 +60,15 @@ With no tab open, Lingua shows Start.
 
 New installs start on **Lingua Ink**, a near-black theme; **Lingua Paper** is its white counterpart. Both are theme packs in Settings › Appearance, free on every plan, with Recursive Mono as the editor font, which inline answers, the Console and result metrics share: keywords and comments take its cursive forms, comments its casual style, and literals a muted tint of their answer colour. The packs repaint the window chrome, panels and selection too. While either is active, the Dark, Light and System cards move between Ink and Paper and keep your font, size and layout. **Theme: switch to Lingua Paper** (or Ink) in the command palette does the same, and from any other theme it applies the Ink pack. Updating keeps the theme you already chose; Classic is the previous default, with Lingua Dark and JetBrains Mono.
 
+With **Reduce Transparency** on in the OS accessibility settings, translucent panels, scrims and the run meter turn solid and nothing behind them is blurred.
+
+## Answer column
+
+- Above the editor a header reads **You write** over the code and **Lingua answers** over the answers, with the run number (`run 3`, or `run 3, live` while it goes).
+- Each answer sits in a fixed column at the editor's right, joined to its line by a dotted leader and led by a type tag. A line whose text reaches the column, or wraps, moves its answer to a row under it; with less than 360 px of code beside the column, every answer moves under its line and the header hides. A long value folds behind `+N lines`.
+- Answers are typed. A list of up to 24 numbers draws a bar for each across its own range, with the low and the high; a longer list draws a sparkline with its mean (`μ`). An array of objects, or a list of dicts in Python, reads as a small table with `+N rows`, and a numeric column gets a bar in each cell. Colour strings show a swatch, an ISO date its relative time, and a number computed against a threshold written on the line, such as `120 - p95`, a gauge with the threshold marked and whether it is over or under.
+- What the column shows while a run goes, after a run and while the debugger is paused is under Run state and Debugger.
+
 ## Sharing a selected code reference
 
 Select code in the editor, then choose **Copy reference** or **Copy with
@@ -171,7 +180,7 @@ Released desktop builds register the `lingua://` protocol and handle these entry
 Notes:
 
 - `open` reuses an already-open tab when the target file is open, otherwise it opens the file from disk.
-- `new` creates a fresh tab using the same starter content as the toolbar language actions.
+- `new` creates a fresh tab using the same starter content as the language tiles under **New** on Start.
 - `snippet` opens the Snippet Library and focuses the matching saved snippet when that id exists locally.
 - `license` is the button in trial, education, and recovery emails. It opens Settings → Account with the token already in the paste field; nothing is applied until you click **Apply**. Links whose token is not a two-part base64url value are ignored.
 - Web builds expose the same bridge shape internally for consistency, but the OS-level protocol registration is desktop-only.
@@ -464,6 +473,20 @@ The plugin model is intentionally manifest-only. There is no facility to load ar
 - Tick any two runs to see what changed between them: the code, the output (stdout and stderr), the inline values by line, and the exit status with both durations. The tab opens with the active tab's last two runs already ticked; ticking a third replaces the earlier pick.
 - For code runs, **Restore as new tab** opens the earlier run's code in a new tab named after the file and the time, in Run mode, and never overwrites a tab. **Pin run** keeps the earlier run in the list past the 50-run cap until you unpin it.
 - The history stays in memory for the session, like Recent runs: up to 50 runs plus the ones you pinned, with code kept up to 256 KiB and stdout and stderr up to 64 KiB each. Runs from before your plan kept run history, and runs whose capsule was removed, are listed but cannot be ticked. Settings › Privacy › Local data counts these runs, and Clear everything, or removing a run's capsule, drops their code and output. Turning off **Capture code for replay** in Settings › Editor stops new copies and returns the tab to the last-run comparison; capsules of recent runs still hold their code in memory. It is separate from the Run Ledger below, which never keeps code or output.
+
+## Notebook
+
+- Notebooks are Pro. `Cmd/Ctrl+Alt+N`, or **Notebook** under New on Start, opens one; each cell runs JavaScript, TypeScript, Python or SQL, or holds Markdown.
+- A code cell answers line by line in its own answer column, with the same typed answers as the editor: values, prints and errors on the line that made them, and for SQL the rows and columns of a query or the table a statement made. A cell that has never run shows `⇧↵ run and move on` beside its last line of code.
+- The toolbar is one row: Open, Save and Save as, the title, the cell count, **Run all** (**Stop** while cells run), **Run above**, **Run from here**, **Restart kernel**, **Clear outputs** and **Export**. As the notebook narrows, the cell count goes first, then Restart kernel, Clear outputs and Export move into **More notebook actions** (always below 900 px), then Run above and Run from here; last, the stale notice takes a row of its own.
+- Editing an executed cell marks it and the executed cells it affects stale, across languages. Their answers stay, dimmed, the last one reading **from run N · may be out of date**, and the toolbar ends with one notice, *2 cells are stale*, with **Refresh 2**, which restarts the kernels and replays the executed cells the refresh needs. A stale cell's run button reads **Refresh cell**. Nothing re-runs on its own.
+
+## Run capsules
+
+- `Cmd/Ctrl+Alt+C`, or **Capsules** under New on Start, opens the capsule browser. Each row reads as an answer: a status dot, the language, the name over the run and its age, then a dotted leader to the run's result as a numeral (its time, its rows, an HTTP status or the error's name).
+- Selecting a row opens its detail beside the list: the same numeral and name, the actions, the code, input and output, and the run details, including the runtime the run used as recorded at capture (older capsules show the one inferred from the tab). Below 768 px the list and the detail take turns in one pane, and **Back to capsules** returns to the list.
+- **Import a capsule** takes pasted JSON or a file, and a `.json` file of up to 6 MiB can be dropped on the import strip. Nothing runs until you open it.
+- On Free the browser opens and shares your last run; the earlier ones, Compare, Export and Create Capsule Workspace are Pro (see Pro in context).
 
 ## Pro in context
 

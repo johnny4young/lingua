@@ -20,23 +20,23 @@ The current implementation provides:
   elsewhere) — toggles the breakpoint at the cursor line without leaving
   the editor.
 - While paused, a step HUD sits in a row reserved under the paused line:
-  a Paused · line N label, Continue (F5), Step Over (F10), Step Into (F11), Step
-  Out (Shift+F11) and Run to end. It loads the first time execution pauses
-  and uses the same actions as the Debugger tab.
-- After a step or Continue, Locals mark the bindings that are new or changed
-  since the previous pause with an accent tint and a tag (a changed one shows its
-  previous value on hover), and keep the order they had. The paused line
+  Continue (F5), Step Over (F10), Step Into (F11), Step Out (Shift+F11) and
+  Run to end. It is the only step bar, and it loads the first time execution
+  pauses. The run meter in the dock names the paused line, the function it is
+  in and why it paused, with the call stack below it.
+- After a step or Continue, Locals mark the bindings that are new with a tag
+  and the ones that changed since the previous pause with the old value struck
+  through beside the new one, and keep the order they had. The paused line
   shows the current value of each local it names, and the line the step came
-  from shows the values that changed, both as Scratchpad inline pills (up to
-  three per line) beside what the run has logged so far. The Console ends with
-  a row naming the paused line and those values, with Open Debugger.
+  from shows the values that changed, in the editor's answer column beside what
+  the run has logged so far; each calling frame answers on the line it is
+  running, tagged with its depth. **Changes since last pause** in the dock row
+  turns the struck-through values off. The Console ends with a row naming the
+  paused line, which opens the Debugger tab.
 - A **Debugger** tab in the resizable results dock. It appears once
   the active tab has a breakpoint or a live session, and Debug opens
-  it automatically when a session attaches. It shares the dock's
-  splitter with Console. The header carries Continue (F5), Step Over (F10), Step
-  Into (F11), Step Out (Shift+F11), and Run to end buttons. The
-  chevron at the top-left collapses/expands the debugger body; the
-  choice persists across reloads.
+  it automatically when a session attaches. It only inspects: Locals, Watch
+  and Breakpoints sit side by side, and stepping stays on the HUD.
 - A Run/Debug split dropdown for JavaScript, TypeScript, and desktop Python,
   Go, and Rust tabs. The
   primary side executes the selected mode and the chevron opens the
@@ -285,7 +285,7 @@ pauses, and stepping moves through the recording. See
 
 If the Debugger tab is stuck in paused mode:
 
-1. Click **Run to end** in the Debugger header (fires
+1. Click **Run to end** on the step bar under the paused line (fires
    `debugger.detached` with `reasonBucket='user-detach'`, clears this
    worker's breakpoint set, and resumes it).
 2. If the button doesn't respond, refresh the renderer; the
