@@ -106,18 +106,6 @@ const jsonLd = {
     border-inline: 1px solid color-mix(in srgb, var(--color-border) 44%, transparent);
     pointer-events: none;
   }
-  .home-sections::after {
-    content: "";
-    position: absolute;
-    z-index: -1;
-    left: clamp(0.25rem, 2vw, 1.5rem);
-    top: 0;
-    bottom: 0;
-    width: 1px;
-    background: linear-gradient(to bottom, transparent, var(--color-accent) 16%, var(--color-signal) 52%, var(--color-flare) 82%, transparent);
-    box-shadow: 0 0 24px color-mix(in srgb, var(--color-signal) 16%, transparent);
-    pointer-events: none;
-  }
   .home-sections > :global(section) {
     position: relative;
   }
@@ -132,8 +120,7 @@ const jsonLd = {
     opacity: 0.58;
   }
   @media (max-width: 720px) {
-    .home-sections::before,
-    .home-sections::after {
+    .home-sections::before {
       display: none;
     }
   }

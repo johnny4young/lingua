@@ -74,19 +74,48 @@ interface FeatureLead {
   tip: string;
 }
 
-function leadsFor(entry: (typeof entries)[number]): FeatureLead[] {
+function extractPlainLead(text: string): FeatureLead {
+  // Prefer a short prefix before ":" or "—" when it reads like a heading.
+  const delimiter = text.match(/^([^.!?]{8,72}?)\s*(?::|—)\s+([\s\S]+)$/);
+  if (delimiter?.[1] && delimiter[2]) {
+    return { lead: delimiter[1].trim(), tip: delimiter[2].trim() };
+  }
+  const sentence = firstSentence(text);
+  if (sentence.length <= 72) {
+    return { lead: sentence.replace(/\.$/, ''), tip: text === sentence ? '' : text };
+  }
+  const clipped = sentence.slice(0, 68);
+  const lastSpace = clipped.lastIndexOf(' ');
+  const lead = `${(lastSpace > 36 ? clipped.slice(0, lastSpace) : clipped).trimEnd()}…`;
+  return { lead, tip: text };
+}
+
+const FEATURE_SECTION_RE = /^(added|changed|features)$/i;
+
+function extractLeadsFromSections(sections: (typeof entries)[number]['sections']): FeatureLead[] {
   const leads: FeatureLead[] = [];
-  for (const section of entry.sections) {
+  for (const section of sections) {
     for (const item of section.items) {
       const match = item.match(LEAD_RE);
-      if (!match?.[1]) continue;
-      leads.push({
-        lead: toPlainText(match[1]),
-        tip: toPlainText(match[2] ?? ''),
-      });
+      if (match?.[1]) {
+        leads.push({
+          lead: toPlainText(match[1]),
+          tip: toPlainText(match[2] ?? ''),
+        });
+        continue;
+      }
+      const plain = toPlainText(item);
+      if (plain) leads.push(extractPlainLead(plain));
     }
   }
   return leads;
+}
+
+function leadsFor(entry: (typeof entries)[number]): FeatureLead[] {
+  const featureSections = entry.sections.filter((section) => FEATURE_SECTION_RE.test(section.heading.trim()));
+  const primary = extractLeadsFromSections(featureSections);
+  // Patch releases with only Fixed/Security sections still show their real notes.
+  return primary.length > 0 ? primary : extractLeadsFromSections(entry.sections);
 }
 
 function formatDate(iso: string): string {

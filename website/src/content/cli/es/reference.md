@@ -15,7 +15,7 @@ Esta referencia sigue el mismo catálogo estructurado que genera `lingua --help`
 | `lingua utility <utility-id>` | Ejecuta un adaptador de utilidad compartido. |
 | `lingua capsule validate <file>` | Valida una `RunCapsuleV1` sin ejecutarla. |
 | `lingua capsule replay <file>` | Verifica y repite una Capsule confiable de una sola fuente. |
-| `lingua capsule verify <file>` | Comparación estricta del source capturado; comando de build desde source, aún no publicado. |
+| `lingua capsule verify <file>` | Comparación estricta del source capturado contra el resultado registrado de la Capsule. |
 | `lingua repro pack <capsule> --entry <path>` | Empaqueta una Capsule de JavaScript y los archivos que elijas en un sobre de reproducción; experimental. |
 | `lingua repro review <envelope>` | Muestra lo que pide una reproducción y su token de aprobación; no ejecuta nada. |
 | `lingua repro run <envelope> --approve <token>` | Ejecuta una reproducción aprobada dentro de un backend de contención, o la rechaza; experimental. |
@@ -79,12 +79,12 @@ Con `--json`, el mismo motivo estable aparece en stdout:
 
 Las guías prácticas documentan los envelopes correctos específicos. Los códigos existentes nunca cambian de número.
 
-## Verificación estricta del source capturado (sin publicar)
+## Verificación estricta del source capturado
 
 `lingua capsule verify <file> --timeout <ms> --env NAME=value --json` está disponible desde el CLI 1.6.0; en instalaciones anteriores revisa primero `lingua capsule verify --help`. Compara exactamente status, stdout y stderr; no verifica un archivo modificado, seguridad, ejecución hermética ni equivalencia entre motores. Solo acepta baselines exitosos de texto con evidencia completa, y las grabaciones de Python, Go y Ruby web son inconclusas porque el motor de la app es distinto del runtime del CLI. `ok` es verdadero únicamente para verdict `pass`; las diferencias terminan con código 5 y la evidencia inconclusa con 6. Los errores de entrada, capacidades, runtime e internos conservan los códigos 1–4. Replay conserva su contrato de salida basado únicamente en ejecución.
 
 
-### Casos de regresión (sin publicar, compilaciones desde código)
+### Casos de regresión
 
 `lingua capsule verify <file> --target <file> --json`
 

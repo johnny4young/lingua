@@ -5,7 +5,7 @@ import Legal from '~/layouts/Legal.astro';
 <Legal
   title="Security"
   description="Code signing, notarization, SHA256 checksums, how code runs, and how to report a vulnerability."
-  lastUpdated="2026-11-03"
+  lastUpdated="2026-11-29"
   locale="en"
 >
   <p>
@@ -32,11 +32,12 @@ import Legal from '~/layouts/Legal.astro';
     workflow itself runs in a public CI environment with audited steps.
   </p>
 
-  <h2>Release-blocking dependency audit</h2>
+  <h2>PR and release-blocking dependency audits</h2>
   <p>
-    Every release pipeline run executes <code>pnpm run check:prod-audit</code> as a
-    blocking gate. A high or critical vulnerability in a runtime dependency stops the release
-    train.
+    Every pull request and release pipeline runs <code>pnpm run check:prod-audit</code>,
+    <code>pnpm run check:bundled-audit</code> (covering packages Vite inlines into Electron main
+    and preload), and production audits across the license server, update server, and website as
+    blocking gates. A high or critical advisory stops merge and release.
   </p>
 
   <h2>Vendored Python runtime</h2>
@@ -61,10 +62,12 @@ import Legal from '~/layouts/Legal.astro';
     <li>Filesystem IPC uses a capability-based registry: the renderer can only operate on paths under a project root the main process has explicitly approved.</li>
   </ul>
 
-  <h2>Strict Content Security Policy</h2>
+  <h2>Strict Content Security Policy &amp; app://lingua origin</h2>
   <p>
-    The desktop renderer ships with a CSP that blocks unapproved remote script and module imports.
-    Anything Lingua needs at runtime is bundled.
+    The packaged desktop renderer runs on a dedicated <code>app://lingua</code> custom protocol
+    origin with a strict CSP on both the document and every Worker script (verified in CI),
+    blocking unapproved remote script and module imports and isolating the app origin from other
+    resources. Everything Lingua needs at runtime is bundled.
   </p>
 
   <h2>Reporting a vulnerability</h2>

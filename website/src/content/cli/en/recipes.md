@@ -371,7 +371,7 @@ Replay itself can exit 0 when the program ran successfully but differed from the
 ### Build a small container image
 
 ```dockerfile
-FROM node:24-bookworm-slim
+FROM node:26-bookworm-slim
 
 RUN npm install --global @linguacode/cli@2.4.0
 WORKDIR /workspace

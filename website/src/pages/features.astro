@@ -132,10 +132,10 @@ const sections = [
       <div class="node-runtime-note">
         <Icon name="lucide:terminal" />
         <div>
-          <strong>{isEs ? 'Runtime Node en desktop' : 'Desktop Node runtime'}</strong>
+          <strong>{isEs ? 'Runtimes JS/TS nativos en desktop (Node, Deno y Bun)' : 'Desktop JS/TS runtimes (Node, Deno, and Bun)'}</strong>
           {isEs
-            ? ' — cambia cualquier pestaña JS o TS al Node local y obtienes la biblioteca estándar completa (fs, path, http) más require() de cada paquete ya instalado en los node_modules de tu proyecto: el runner sube desde la carpeta del archivo guardado hasta encontrarlos. Node se ejecuta directamente, nunca a través de un shell, con variables de entorno restringidas a una allow-list, timeout del proceso padre y salida acotada. ESM y CJS se detectan solos.'
-            : ' — switch any JS or TS tab to local Node and you get the full standard library (fs, path, http) plus require() of every package already installed in your project node_modules: the runner walks up from the saved file to find them. Node is spawned directly, never through a shell, with an allow-listed environment, a parent-owned timeout, and capped output. ESM and CJS are detected for you.'}
+            ? ' — cambia cualquier pestaña JS o TS al runtime local (Node, Deno o Bun) y obtienes la biblioteca estándar completa (fs, path, http) más resolución de node_modules de tu proyecto; en Node, TypeScript que solo elimina tipos corre sin cargar esbuild. Cada runtime se ejecuta directamente, nunca a través de un shell, con variables de entorno restringidas a una allow-list, timeout del proceso padre y salida acotada. ESM y CJS se detectan solos.'
+            : ' — switch any JS or TS tab to local Node, Deno, or Bun and you get the full standard library (fs, path, http) plus resolution of your project node_modules; on Node, TypeScript that only needs type stripping runs without loading esbuild. Each runtime is spawned directly, never through a shell, with an allow-listed environment, a parent-owned timeout, and capped output. ESM and CJS are detected for you.'}
         </div>
       </div>
       <p class="caveat">
@@ -255,6 +255,12 @@ const sections = [
             </li>
             <li>
               <strong>Project search</strong> — {isEs ? 'busca por contenido en todo el árbol, limitado al root activo.' : 'find by content across the whole tree, scoped to the active root.'}
+            </li>
+            <li>
+              <strong>{isEs ? 'Workspace SQL y conexiones de base de datos' : 'SQL workspace & database connections'}</strong> — {isEs ? 'DuckDB integrado (archivos CSV/JSON/Parquet al instante con Instant SQL) más conexiones a Postgres, MySQL, MariaDB, SQLite, SQL Server, ClickHouse, LibSQL y Neon sobre HTTP o túnel SSH, con edición inline de filas y Ask AI consciente del dialecto.' : 'built-in DuckDB (instant CSV/JSON/Parquet querying via Instant SQL) plus connections to Postgres, MySQL, MariaDB, SQLite, SQL Server, ClickHouse, LibSQL, and Neon over HTTP or SSH tunnels, with inline table row editing and dialect-aware Ask AI.'}
+            </li>
+            <li>
+              <strong>{isEs ? 'Editar con IA (BYOK)' : 'Edit with AI (BYOK)'}</strong> — {isEs ? 'pide cambios acotados con vista previa del payload exacto y diff revisable antes de aplicar, usando tu proveedor local (Ollama, LM Studio) o remoto.' : 'request targeted code edits with an exact payload preview and reviewable diff before applying, using your own local (Ollama, LM Studio) or remote provider.'}
             </li>
             <li>
               <strong>{isEs ? 'Pruebas del proyecto' : 'Project tests'}</strong> — {isEs ? 'detecta Vitest, Jest, Pytest, Go y Cargo en la app de escritorio, lista cada prueba con su resultado y ejecuta un archivo o una sola prueba desde la pestaña Pruebas.' : 'detect Vitest, Jest, Pytest, Go, and Cargo in the desktop app, list each test with its result, and run one file or one test from the Tests tab.'}

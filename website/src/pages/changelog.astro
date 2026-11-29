@@ -22,8 +22,11 @@ const [{ planned, inProgress, totals }, releases, unreleased] = await Promise.al
 ]);
 
 const totalShipped = releases.length;
+const showPlanned = totals.planned > 0 && planned.length > 0;
 const hasUnreleased = unreleased.commits.length >= 3;
 const hiddenCount = Math.max(0, unreleased.totalSinceBase - unreleased.commits.length);
+const inProgressPhaseNum = showPlanned ? 2 : 1;
+const shippedPhaseNum = showPlanned ? 3 : 2;
 
 function formatDate(iso: string): string {
   // YYYY-MM-DD — format without timezone shenanigans
@@ -46,10 +49,14 @@ function formatDate(iso: string): string {
       </p>
 
       <ul class="head-stats" aria-label={copy.aria.roadmapTotals}>
-        <li>
-          <strong>{totals.planned}</strong>
-          <span>{copy.stats.planned}</span>
-        </li>
+        {
+          showPlanned && (
+            <li>
+              <strong>{totals.planned}</strong>
+              <span>{copy.stats.planned}</span>
+            </li>
+          )
+        }
         <li>
           <strong>{totals.inProgress}</strong>
           <span>{copy.stats.inProgress}</span>
@@ -61,56 +68,59 @@ function formatDate(iso: string): string {
       </ul>
 
       <nav class="phase-jump" aria-label={copy.aria.jumpToSection}>
-        <a href="#planned"><span class="dot dot-planned"></span> {copy.planned}</a>
+        {showPlanned && <a href="#planned"><span class="dot dot-planned"></span> {copy.planned}</a>}
         <a href="#in-progress"><span class="dot dot-progress"></span> {copy.inProgress}</a>
         {hasUnreleased && <a href="#unreleased"><span class="dot dot-brewing"></span> {copy.brewing}</a>}
         <a href="#shipped"><span class="dot dot-shipped"></span> {copy.shipped}</a>
       </nav>
     </header>
 
-    <!-- PLANNED ────────────────────────────────────────────────── -->
-    <section class="phase phase-planned" id="planned">
-      <header class="phase-head">
-        <span class="phase-num">1</span>
-        <div>
-          <p class="eyebrow">{copy.phase1.eyebrow}</p>
-          <h2>{copy.phase1.title}</h2>
-          <p class="phase-lede">{copy.phase1.lede}</p>
-        </div>
-        <span class="phase-count">{totals.planned}</span>
-      </header>
+    {
+      showPlanned && (
+        <section class="phase phase-planned" id="planned">
+          <header class="phase-head">
+            <span class="phase-num">1</span>
+            <div>
+              <p class="eyebrow">{copy.phase1.eyebrow}</p>
+              <h2>{copy.phase1.title}</h2>
+              <p class="phase-lede">{copy.phase1.lede}</p>
+            </div>
+            <span class="phase-count">{totals.planned}</span>
+          </header>
 
-      <div class="theme-grid">
-        {
-          planned.map((group) => (
-            <section class="theme">
-              <header class="theme-head">
-                <h3>{group.theme}</h3>
-                <span>{group.items.length}</span>
-              </header>
-              <ul class="roadmap-item-list">
-                {
-                  group.items.map((t) => (
-                    <li class="roadmap-item">
-                      <span class="status-pill is-planned">{copy.planned}</span>
-                      <div>
-                        <h4>{t.title}</h4>
-                        <p>{t.scope}</p>
-                      </div>
-                    </li>
-                  ))
-                }
-              </ul>
-            </section>
-          ))
-        }
-      </div>
-    </section>
+          <div class="theme-grid">
+            {
+              planned.map((group) => (
+                <section class="theme">
+                  <header class="theme-head">
+                    <h3>{group.theme}</h3>
+                    <span>{group.items.length}</span>
+                  </header>
+                  <ul class="roadmap-item-list">
+                    {
+                      group.items.map((t) => (
+                        <li class="roadmap-item">
+                          <span class="status-pill is-planned">{copy.planned}</span>
+                          <div>
+                            <h4>{t.title}</h4>
+                            <p>{t.scope}</p>
+                          </div>
+                        </li>
+                      ))
+                    }
+                  </ul>
+                </section>
+              ))
+            }
+          </div>
+        </section>
+      )
+    }
 
     <!-- IN PROGRESS ────────────────────────────────────────────── -->
     <section class="phase phase-progress" id="in-progress">
       <header class="phase-head">
-        <span class="phase-num">2</span>
+        <span class="phase-num">{inProgressPhaseNum}</span>
         <div>
           <p class="eyebrow">{copy.phase2.eyebrow}</p>
           <h2>{copy.phase2.title}</h2>
@@ -197,7 +207,7 @@ function formatDate(iso: string): string {
     <!-- SHIPPED ────────────────────────────────────────────────── -->
     <section class="phase phase-shipped" id="shipped">
       <header class="phase-head">
-        <span class="phase-num">3</span>
+        <span class="phase-num">{shippedPhaseNum}</span>
         <div>
           <p class="eyebrow">{copy.phase3.eyebrow}</p>
           <h2>{copy.phase3.title}</h2>

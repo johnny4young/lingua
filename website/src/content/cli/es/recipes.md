@@ -371,7 +371,7 @@ Replay puede terminar con código 0 cuando el programa se ejecutó correctamente
 ### Construye una imagen pequeña de contenedor
 
 ```dockerfile
-FROM node:24-bookworm-slim
+FROM node:26-bookworm-slim
 
 RUN npm install --global @linguacode/cli@2.4.0
 WORKDIR /workspace
