@@ -101,9 +101,10 @@ const CARDS = copy.home.why.cards;
     margin: 0;
     line-height: 1.6;
   }
+  /* In flow at the top, so tall text on narrow cards never runs under it. */
   .why-meta {
-    position: absolute;
-    inset: 1.25rem 1.25rem auto;
+    margin-bottom: auto;
+    padding-bottom: 1.25rem;
     display: flex;
     align-items: center;
     justify-content: space-between;

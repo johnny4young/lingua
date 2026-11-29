@@ -458,9 +458,9 @@ const hero = copy.home.hero;
     backdrop-filter: blur(12px);
     animation: node-float 4.5s ease-in-out infinite;
   }
-  .node-js { top: 10%; left: 8%; }
+  .node-js { top: 1%; left: 6%; }
   .node-ts { top: 3%; right: -1%; animation-delay: -1.2s; }
-  .node-py { bottom: 12%; left: -2%; animation-delay: -2.4s; }
+  .node-py { bottom: 1%; left: 6%; animation-delay: -2.4s; }
   .node-rb { bottom: 30%; right: -4%; animation-delay: -1.8s; }
   .node-go { bottom: 0; right: 18%; animation-delay: -3.2s; }
   .node-rs { top: -5%; right: 30%; animation-delay: -0.7s; }
@@ -517,8 +517,21 @@ const hero = copy.home.hero;
       width: 2.15rem;
       height: 2.15rem;
     }
-    .node-ts { right: -0.25rem; }
-    .node-py { left: -0.25rem; }
+  }
+  /* Single column: the language nodes leave the frame and sit in a row above it. */
+  @media (max-width: 1079px) {
+    .language-nodes {
+      position: static;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 0.5rem;
+      margin-bottom: 1.25rem;
+    }
+    .node {
+      position: static;
+      animation: none;
+    }
   }
 
   /* Staggered entry — headline first, support content cascades in.
