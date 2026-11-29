@@ -125,6 +125,7 @@ describe('RubyRunner — worker dispatch (happy path)', () => {
     expect(result.error).toBeUndefined();
     expect(result.kind).toBe('success');
     expect(result.executionTime).toBe(42);
+    expect(result.runtime).toBe('ruby-wasm');
   });
 
   it('posts an execute message carrying the user code + a runId', async () => {
@@ -598,6 +599,7 @@ describe('RubyRunner — desktop dispatcher routing', () => {
     expect(result.kind).toBe('success');
     expect(result.stdout).toHaveLength(1);
     expect(result.stdout[0]?.args).toEqual(['Hello, Ruby (system)!']);
+    expect(result.runtime).toBe('local-process');
   });
 
   it('forces the desktop bridge when preference is system', async () => {
@@ -631,6 +633,7 @@ describe('RubyRunner — desktop dispatcher routing', () => {
     // missing.
     expect(bridgeRun).not.toHaveBeenCalled();
     expect(result.kind).toBe('timeout');
+    expect(result.runtime).toBe('ruby-wasm');
     expect(useUIStore.getState().statusNotice).toMatchObject({
       tone: 'warning',
       values: { toolchain: 'Ruby' },

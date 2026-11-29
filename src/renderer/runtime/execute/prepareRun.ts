@@ -117,8 +117,15 @@ export async function acquireRunner(
   if (plan.usesNativeDebugger) {
     return nativeDebuggerRunner(activeTab, lifecycle);
   }
-  const { runner } = await runnerManager.prepareRunner(activeTab.language, activeTab.runtimeMode);
-  return runner;
+  const { runner, runtime } = await runnerManager.prepareRunner(activeTab.language, activeTab.runtimeMode);
+  if (!runner || !runtime) return runner;
+  // The run capsule records where the code ran; a runner that picks per run reports it itself.
+  return {
+    execute: async (source, context) => {
+      const result = await runner.execute(source, context);
+      return result.runtime ? result : { ...result, runtime };
+    },
+  };
 }
 
 function nativeDebuggerRunner(

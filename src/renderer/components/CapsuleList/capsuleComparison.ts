@@ -38,6 +38,7 @@
  *     is clamped BEFORE diffing so its segment count is already bounded.
  */
 
+import { capsuleRuntimeOf, type CapsuleRuntime } from '../../../shared/capsuleRuntime';
 import {
   diffLines,
   summarizeDiff,
@@ -68,6 +69,8 @@ interface CapsuleComparisonSide {
   durationMs: number;
   platform: 'web' | 'desktop';
   runner: string;
+  /** Where the code ran, recorded or inferred; null when the capsule cannot say. */
+  runtime: CapsuleRuntime | null;
   gitBranch?: string;
   gitCommit?: string;
 }
@@ -125,6 +128,7 @@ function buildSide(capsule: RunCapsuleV1): CapsuleComparisonSide {
     durationMs: capsule.result.durationMs,
     platform: capsule.environment.platform,
     runner: capsule.environment.runner,
+    runtime: capsuleRuntimeOf(capsule),
     gitBranch: capsule.environment.git?.branch,
     gitCommit: capsule.environment.git?.commit,
   };

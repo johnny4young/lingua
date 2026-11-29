@@ -32,6 +32,15 @@ export type RuntimeMode = (typeof RUNTIME_MODES)[number];
 
 const RUNTIME_MODE_SET: ReadonlySet<string> = new Set(RUNTIME_MODES);
 
+export function isRuntimeMode(value: unknown): value is RuntimeMode {
+  return typeof value === 'string' && RUNTIME_MODE_SET.has(value);
+}
+
+/** The i18n key that names a mode in the toolbar, Settings, notices and capsules. */
+export function runtimeModeLabelKey(mode: RuntimeMode): string {
+  return `runtimeMode.mode.${mode === 'browser-preview' ? 'browserPreview' : mode}`;
+}
+
 /**
  * Whether a mode reaches a runner that transpiles TypeScript through
  * esbuild-wasm.
@@ -105,8 +114,8 @@ export function coerceRuntimeMode(
   language: string | undefined
 ): RuntimeMode | null {
   if (!languageHasRuntimeModes(language)) return null;
-  if (typeof value === 'string' && RUNTIME_MODE_SET.has(value)) {
-    const mode = value as RuntimeMode;
+  if (isRuntimeMode(value)) {
+    const mode = value;
     // Unknown-future modes coerce to `worker` so an older client
     // pulling a newer session entry cannot land in an unimplemented
     // mode silently.

@@ -6,6 +6,7 @@
  * compatibility and must not become a production dependency again.
  */
 
+import type { CapsuleRuntime } from '../../shared/capsuleRuntime';
 import type { RuntimeTimeoutPreset } from '../../shared/runtimeTimeoutPresets';
 import type { ScopeSnapshot } from '../../shared/scopeSnapshot';
 import type { RichOutputPayload } from '../../shared/richOutput';
@@ -225,6 +226,8 @@ export interface ExecutionResult {
   stdinConsumed?: { count: number; total: number };
   /** With `askStdin`, the prompt (cut short) and 1-based line where `stdin` ran out. */
   stdinRequest?: { message: string; line?: number };
+  /** Where the code ran, for the run capsule; set by the runner when it chooses per run. */
+  runtime?: CapsuleRuntime;
   /**
    * Explicit termination kind. The renderer's
    * `<RunStatusPill>` self-gates on this field rather than

@@ -11,6 +11,7 @@ import { AltJsRunner } from './altJsRunner';
 import { pluginRegistry } from '../plugins';
 import { LANGUAGE_PACKS } from '../../shared/languagePacks';
 import type { RuntimeMode } from '../../shared/runtimeModes';
+import { capsuleRuntimeForMode, type CapsuleRuntime } from '../../shared/capsuleRuntime';
 import { languageHasRuntimeModes } from '../../shared/runtimeModes';
 
 export interface RunnerPreparationResult {
@@ -22,6 +23,8 @@ export interface RunnerPreparationResult {
    * the same error through its normal result path.
    */
   unavailable?: 'desktop-only';
+  /** Where this runner runs code; absent when it picks per run and reports it on the result. */
+  runtime?: CapsuleRuntime;
 }
 
 /**
@@ -44,6 +47,16 @@ const BUILT_IN_RUNNER_FACTORIES: Record<string, () => LanguageRunner> = {
   // `'No runner available'` message.
   ruby: () => new RubyRunner(),
   rust: () => new RustRunner(),
+};
+
+/**
+ * Built-in runners that always run code in one place. Ruby picks per run, and
+ * Go and Rust only once their toolchain answers, so they report it on the result.
+ */
+const BUILT_IN_RUNTIMES: Partial<Record<string, CapsuleRuntime>> = {
+  javascript: 'web-worker',
+  typescript: 'web-worker',
+  python: 'pyodide',
 };
 
 /** Language-pack id to built-in runner factory, in `LANGUAGE_PACKS` order. */
@@ -151,6 +164,7 @@ class DesktopOnlyRunner implements LanguageRunner {
 interface ResolvedRunner {
   runner: LanguageRunner;
   unavailable?: RunnerPreparationResult['unavailable'];
+  runtime?: CapsuleRuntime;
 }
 
 /**
@@ -210,7 +224,7 @@ export class RunnerManager {
       runner = entry.create();
       this.runtimeModeRunners.set(mode, runner);
     }
-    return { runner };
+    return { runner, runtime: capsuleRuntimeForMode(mode) };
   }
 
   /** A constructed language runner, or the built-in one constructed on first use. */
@@ -234,7 +248,8 @@ export class RunnerManager {
     }
     const builtIn = this.resolveLanguageRunner(language);
     if (builtIn) {
-      return { runner: builtIn };
+      const runtime = BUILT_IN_RUNTIMES[language];
+      return runtime ? { runner: builtIn, runtime } : { runner: builtIn };
     }
     const plugin = pluginRegistry.getByLanguage(language);
 
@@ -297,7 +312,7 @@ export class RunnerManager {
       return { runner: null, initialized: false };
     }
 
-    const { runner, unavailable } = resolved;
+    const { runner, unavailable, runtime } = resolved;
     if (unavailable) {
       return { runner, initialized: false, unavailable };
     }
@@ -311,7 +326,7 @@ export class RunnerManager {
       await this.initializeRunner(cacheKey, runner, initMap);
     }
 
-    return { runner, initialized };
+    return runtime ? { runner, initialized, runtime } : { runner, initialized };
   }
 
   /** Get the runner for a given language, initializing if needed */

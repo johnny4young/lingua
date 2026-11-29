@@ -11,6 +11,7 @@ import { DIFF_MAX_INPUT_CHARS, type DiffSegment } from '../../utils/diff';
 import type { RunCapsuleStatus, RunCapsuleV1 } from '../../../shared/runCapsule';
 import { IconButton, OverlayBackdrop, OverlayCard } from '../ui/chrome';
 import { ICON_GLYPH } from '../ui/iconScale';
+import { capsuleRuntimeName } from './capsuleRunDetails';
 import {
   compareRunCapsules,
   type CapsuleComparison,
@@ -26,7 +27,7 @@ import {
  *
  *   - A Code | Input | Output tab bar; the active section
  *     renders the two `<pre>` panes plus the line-by-line diff below.
- *   - Environment chips (platform / runner / git branch /
+ *   - Environment chips (platform / runner / runtime / git branch /
  *     commit) shown as `older → newer` only when they differ.
  *
  * `capsules` is `[older, newer]` sorted oldest → newest by the caller.
@@ -284,6 +285,19 @@ export function CapsuleComparisonModal({ capsules, onClose }: CapsuleComparisonM
                 older: model.older.runner,
                 newer: model.newer.runner,
               })}
+            />
+            <EnvChip
+              testid="capsule-compare-summary-runtime"
+              // An older capsule that cannot say where it ran is not a runtime change.
+              differs={model.older.runtime !== null && model.newer.runtime !== null && model.older.runtime !== model.newer.runtime}
+              text={
+                model.older.runtime && model.newer.runtime
+                  ? t('capsule.compare.summary.runtime', {
+                      older: capsuleRuntimeName(model.older.runtime, t),
+                      newer: capsuleRuntimeName(model.newer.runtime, t),
+                    })
+                  : ''
+              }
             />
             <EnvChip
               testid="capsule-compare-summary-branch"

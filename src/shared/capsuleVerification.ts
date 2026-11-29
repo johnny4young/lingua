@@ -1,4 +1,5 @@
 /** Exact stream verification, not a security or hermetic-reproduction claim. */
+import { capsuleRuntimeOf, type CapsuleRuntime } from './capsuleRuntime';
 import { MAX_STREAM_BYTES, type RunCapsuleV1 } from './runCapsule';
 import { MAX_NATIVE_STDERR_BYTES } from './runnerLimits';
 import { utf8ByteLength } from './utf8';
@@ -35,13 +36,17 @@ function capsuleVerificationBlocker(
     return 'incomplete-baseline';
   return null;
 }
+/** Runtimes whose engine differs from the CLI's host interpreter or compiler. */
+const WASM_ENGINES: ReadonlySet<CapsuleRuntime> = new Set(['pyodide', 'ruby-wasm', 'go-wasm']);
+
 /** Recordings whose app engine differs from the CLI's host interpreter or compiler. */
 function capsuleEngineDivergence(capsule: RunCapsuleV1): string | null {
+  const runtime = capsuleRuntimeOf(capsule);
+  const recorded = capsule.environment.runtime;
   const { language } = capsule.tab;
-  const divergent =
-    language === 'python' ||
-    language === 'go' ||
-    (language === 'ruby' && capsule.environment.platform === 'web');
+  // A runtime id from a newer build may name another engine, so strict verification fails closed.
+  const unknown = recorded !== undefined && recorded !== runtime;
+  const divergent = unknown || (runtime ? WASM_ENGINES.has(runtime) : language === 'python' || language === 'go');
   return divergent ? 'engine-divergent-baseline' : null;
 }
 export function compareCapsuleStreams(

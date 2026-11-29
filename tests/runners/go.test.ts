@@ -131,6 +131,7 @@ describe('GoRunner', () => {
     expect(result.error).toBeDefined();
     expect(result.error?.message).toContain('Go is not installed');
     expect(result.executionTime).toBe(0);
+    expect(result.runtime).toBeUndefined();
   });
 
   it('should return error result when compilation fails', async () => {
@@ -150,6 +151,7 @@ describe('GoRunner', () => {
       line: 3,
       column: 5,
     });
+    expect(result.runtime).toBe('go-wasm');
   });
 
   it('should use a classic worker for Go WASM execution', async () => {

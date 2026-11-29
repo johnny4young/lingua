@@ -137,6 +137,7 @@ describe('RustRunner', () => {
     expect(result.error).toBeDefined();
     expect(result.error?.message).toContain('Rust is not installed');
     expect(result.executionTime).toBe(0);
+    expect(result.runtime).toBeUndefined();
   });
 
   it('should return stdout lines as ConsoleOutput entries on success', async () => {
@@ -158,6 +159,7 @@ describe('RustRunner', () => {
     expect(result.stdout[0]?.args[0]).toBe('Hello, World!');
     expect(result.stdout[1]?.args[0]).toBe('Line 2');
     expect(result.executionTime).toBe(420);
+    expect(result.runtime).toBe('local-process');
   });
 
   it('should return compilation error with line/column when rustc fails', async () => {

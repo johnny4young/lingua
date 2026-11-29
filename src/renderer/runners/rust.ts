@@ -74,7 +74,7 @@ export class RustRunner implements LanguageRunner {
         if (resolved) return;
         resolved = true;
         if (this.cancelInFlight === cancel) this.cancelInFlight = null;
-        resolve(result);
+        resolve({ ...result, runtime: 'local-process' });
       };
       const cancel = () => {
         void window.lingua.rust.stop(runId).catch(() => {});

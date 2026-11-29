@@ -56,6 +56,21 @@ fragment percent-encoding round-trip for share links) that dimension goes
 in the consumer's own test file but MUST import from
 `runCapsule.fixtures.ts` instead of inlining a capsule literal.
 
+## Additive environment fields
+
+`environment.runtime` names where the code actually ran, as the runner
+reported it at capture (`src/shared/capsuleRuntime.ts`): `web-worker`,
+`node`, `deno`, `bun`, `browser-preview`, `pyodide`, `ruby-wasm`, `go-wasm`
+or `local-process`. It is optional and stays at schema version 1. Capsules
+written before it, and SQL, HTTP and pipeline capsules whose `runtimeMode`
+already names the engine, omit it. `capsuleRuntimeOf` reads the recorded id,
+else infers one from `tab.language` and `tab.runtimeMode`; run details, Compare
+and `lingua capsule verify` all go through it. A non-string value is
+`invalid-field-type`; an id this build does not know is kept and read as
+absent, except by `lingua capsule verify`, which refuses it as
+`engine-divergent-baseline`. Replay still selects its runner from
+`tab.runtimeMode`.
+
 ## Fixture catalog
 
 `tests/shared/runCapsule.fixtures.ts` exports ten frozen capsules
