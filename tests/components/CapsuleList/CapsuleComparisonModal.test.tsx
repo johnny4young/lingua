@@ -150,6 +150,15 @@ describe('CapsuleComparisonModal', () => {
     ).toBe('Runtime: Web Worker → Node');
   });
 
+  it('does not call a runtime the older capsule never recorded a change', () => {
+    const older = capsule({ id: 'o', content: 'a', language: 'python', platform: 'desktop' });
+    const newer = capsule({ id: 'n', content: 'b', language: 'python', platform: 'desktop', runtime: 'pyodide' });
+
+    render(<CapsuleComparisonModal capsules={[older, newer]} onClose={vi.fn()} />);
+
+    expect(screen.queryByTestId('capsule-compare-summary-runtime')).toBeNull();
+  });
+
   it('hides env chips entirely when the environment matched', () => {
     const older = capsule({ id: 'o', content: 'a', platform: 'web', runner: 'javascript' });
     const newer = capsule({ id: 'n', content: 'b', platform: 'web', runner: 'javascript' });

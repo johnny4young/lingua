@@ -117,6 +117,22 @@ describe('strict Capsule verification', () => {
     expect(exit).toBe(6);
     expect(body).toMatchObject({ verdict: 'inconclusive', reason: 'engine-divergent-baseline' });
   });
+  it('refuses a recording whose runtime this build does not know', async () => {
+    const capsule = await source('throw new Error("MUST NOT EXECUTE")');
+    capsule.environment = { ...capsule.environment, runtime: 'a-runtime-from-a-newer-build' };
+    const { exit, body } = await verify(capsule);
+    expect(exit).toBe(6);
+    expect(body).toMatchObject({ verdict: 'inconclusive', reason: 'engine-divergent-baseline' });
+  });
+  it('refuses an older Python recording as engine-divergent whatever mode its tab kept', async () => {
+    const capsule = await source('throw new Error("MUST NOT EXECUTE")');
+    capsule.tab.language = 'python';
+    capsule.tab.runtimeMode = 'browser-preview';
+    capsule.environment = { platform: 'desktop', runner: 'python' };
+    const { exit, body } = await verify(capsule);
+    expect(exit).toBe(6);
+    expect(body).toMatchObject({ verdict: 'inconclusive', reason: 'engine-divergent-baseline' });
+  });
   it('passes a baseline exactly at the CLI capture limit', async () => {
     const capsule = await source(`process.stdout.write("x".repeat(${CLI_OUTPUT_PAYLOAD_BYTES}));`);
     capsule.result.stdout = 'x'.repeat(CLI_OUTPUT_PAYLOAD_BYTES);

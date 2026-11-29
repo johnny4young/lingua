@@ -67,7 +67,9 @@ already names the engine, omit it. `capsuleRuntimeOf` reads the recorded id,
 else infers one from `tab.language` and `tab.runtimeMode`; run details, Compare
 and `lingua capsule verify` all go through it. A non-string value is
 `invalid-field-type`; an id this build does not know is kept and read as
-absent. Replay still selects its runner from `tab.runtimeMode`.
+absent, except by `lingua capsule verify`, which refuses it as
+`engine-divergent-baseline`. Replay still selects its runner from
+`tab.runtimeMode`.
 
 ## Fixture catalog
 

@@ -288,11 +288,16 @@ export function CapsuleComparisonModal({ capsules, onClose }: CapsuleComparisonM
             />
             <EnvChip
               testid="capsule-compare-summary-runtime"
-              differs={model.older.runtime !== model.newer.runtime}
-              text={t('capsule.compare.summary.runtime', {
-                older: model.older.runtime ? capsuleRuntimeName(model.older.runtime, t) : '—',
-                newer: model.newer.runtime ? capsuleRuntimeName(model.newer.runtime, t) : '—',
-              })}
+              // An older capsule that cannot say where it ran is not a runtime change.
+              differs={model.older.runtime !== null && model.newer.runtime !== null && model.older.runtime !== model.newer.runtime}
+              text={
+                model.older.runtime && model.newer.runtime
+                  ? t('capsule.compare.summary.runtime', {
+                      older: capsuleRuntimeName(model.older.runtime, t),
+                      newer: capsuleRuntimeName(model.newer.runtime, t),
+                    })
+                  : ''
+              }
             />
             <EnvChip
               testid="capsule-compare-summary-branch"

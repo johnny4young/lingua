@@ -41,7 +41,8 @@ export function capsuleRuntimeOf(capsule: RunCapsuleV1): CapsuleRuntime | null {
   const recorded = capsule.environment.runtime;
   if (isCapsuleRuntime(recorded)) return recorded;
   const { language, runtimeMode } = capsule.tab;
-  if (runtimeMode === 'browser-preview' || isJavaScriptFamily(language)) {
+  // Only JavaScript and TypeScript route by mode; another tab's stray mode never ran it.
+  if (isJavaScriptFamily(language)) {
     return isRuntimeMode(runtimeMode) ? capsuleRuntimeForMode(runtimeMode) : null;
   }
   if (capsule.environment.platform !== 'web') return null;

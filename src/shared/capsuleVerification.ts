@@ -42,8 +42,11 @@ const WASM_ENGINES: ReadonlySet<CapsuleRuntime> = new Set(['pyodide', 'ruby-wasm
 /** Recordings whose app engine differs from the CLI's host interpreter or compiler. */
 function capsuleEngineDivergence(capsule: RunCapsuleV1): string | null {
   const runtime = capsuleRuntimeOf(capsule);
+  const recorded = capsule.environment.runtime;
   const { language } = capsule.tab;
-  const divergent = runtime ? WASM_ENGINES.has(runtime) : language === 'python' || language === 'go';
+  // A runtime id from a newer build may name another engine, so strict verification fails closed.
+  const unknown = recorded !== undefined && recorded !== runtime;
+  const divergent = unknown || (runtime ? WASM_ENGINES.has(runtime) : language === 'python' || language === 'go');
   return divergent ? 'engine-divergent-baseline' : null;
 }
 export function compareCapsuleStreams(

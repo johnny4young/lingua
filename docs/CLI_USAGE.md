@@ -517,8 +517,9 @@ required evidence, rich outputs, and per-line results cannot supply this
 initial verifier's complete oracle. Recordings that ran on Pyodide, Go
 WebAssembly or Ruby WASM come from a different engine than the CLI runtime, so
 they are refused as `inconclusive` before execution. The verifier reads the
-runtime the capsule records; a capsule without one counts every Python and Go
-recording and a web Ruby recording as divergent.
+runtime the capsule records and refuses one it does not know; a capsule
+without one counts every Python and Go recording and a web Ruby recording as
+divergent.
 
 The JSON `ok` field is true only for `verdict: "pass"`. Output drift is `fail`
 and exits 5. Incomplete baseline or clipped output is `inconclusive` and exits
