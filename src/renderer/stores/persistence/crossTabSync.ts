@@ -15,6 +15,12 @@ interface CrossTabOptions<S> {
   defaults: () => Partial<S>;
   /** Fields that belong to this tab, resolved against what the other tab stored. */
   keepLocal?: (next: S, live: S) => Partial<S>;
+  /**
+   * Called right before/after a synchronous localStorage cross-tab rehydration
+   * so observers avoid writing rehydrated rows back to external stores.
+   */
+  onSyncStart?: () => void;
+  onSyncEnd?: () => void;
 }
 
 /**
@@ -35,10 +41,12 @@ interface CrossTabOptions<S> {
  */
 export function attachCrossTabSync<S, P>(
   store: CrossTabStore<S, P>,
-  { defaults, keepLocal }: CrossTabOptions<S>
-): void {
+  { defaults, keepLocal, onSyncStart, onSyncEnd }: CrossTabOptions<S>
+): () => void {
   const { persist } = store;
-  if (!persist || typeof window === 'undefined') return;
+  if (!persist || typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+    return () => {};
+  }
   const { name, version, merge, partialize, storage } = persist.getOptions() as Required<
     PersistOptions<S, P>
   >;
@@ -67,16 +75,43 @@ export function attachCrossTabSync<S, P>(
   const sync = () => {
     try {
       const raw = window.localStorage.getItem(name);
-      if (raw === null || JSON.parse(raw)?.version === version) void persist.rehydrate();
+      if (raw === null || JSON.parse(raw)?.version === version) {
+        onSyncStart?.();
+        let finished = false;
+        const finish = () => {
+          if (finished) return;
+          finished = true;
+          onSyncEnd?.();
+        };
+        try {
+          const result = persist.rehydrate();
+          if (result && typeof (result as PromiseLike<void>).then === 'function') {
+            const chained = (result as PromiseLike<void>).then(finish, finish) as Promise<void> | undefined;
+            if (chained && typeof chained.catch === 'function') void chained.catch(finish);
+          } else {
+            finish();
+          }
+        } catch (error) {
+          finish();
+          throw error;
+        }
+      }
     } catch {
       // Unreadable value: keep the live copy.
     }
   };
-  window.addEventListener('storage', (event) => {
+  const onStorage = (event: StorageEvent) => {
     // A null key means `localStorage.clear()`.
     if (event.key === name || event.key === null) sync();
-  });
-  window.addEventListener('pageshow', (event) => {
+  };
+  const onPageShow = (event: PageTransitionEvent) => {
     if (event.persisted) sync();
-  });
+  };
+  const target = window;
+  target.addEventListener('storage', onStorage);
+  target.addEventListener('pageshow', onPageShow);
+  return () => {
+    target.removeEventListener?.('storage', onStorage);
+    target.removeEventListener?.('pageshow', onPageShow);
+  };
 }
