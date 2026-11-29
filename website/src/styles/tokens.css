@@ -1,46 +1,84 @@
-@import "@fontsource-variable/bricolage-grotesque";
-@import "@fontsource-variable/manrope";
-@import "@fontsource-variable/jetbrains-mono";
 @import "tailwindcss";
 
+/* Same subsets the app bundles (scripts/fonts/build-variable-fonts.sh). Fraunces is
+   instanced at opsz 144, so it only sets display sizes. */
+@font-face {
+  font-family: "Recursive";
+  font-style: oblique 0deg 15deg;
+  font-weight: 420 720;
+  font-display: swap;
+  src: url("../assets/fonts/recursive-latin-variable.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Fraunces";
+  font-style: normal;
+  font-weight: 340 520;
+  font-display: swap;
+  src: url("../assets/fonts/fraunces-latin-variable.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Fraunces";
+  font-style: italic;
+  font-weight: 340 520;
+  font-display: swap;
+  src: url("../assets/fonts/fraunces-latin-variable-italic.woff2") format("woff2");
+}
+
 /* -------------------------------------------------------------------------- */
-/*  Lingua marketing design tokens                                            */
-/*  Dark default, light toggleable. Single accent per viewport.               */
+/*  Lingua marketing design tokens — the app's Ink (dark) and Paper (light)   */
+/*  palettes. One pulse per viewport; value colours mark types, never status. */
 /* -------------------------------------------------------------------------- */
 
 @theme {
-  /* Color — dark surface stack */
-  --color-bg: #070806;
-  --color-bg-elevated: #10130f;
-  --color-bg-sunken: #030403;
-  --color-surface: #151914;
-  --color-border: #273025;
-  --color-border-strong: #445140;
+  /* Color — Ink surface stack */
+  --color-bg: #05090a;
+  --color-bg-elevated: #0a1012;
+  --color-bg-sunken: #030607;
+  --color-surface: #111a1c;
+  --color-border: #1f2b2e;
+  --color-border-strong: #2d3b3e;
 
   /* Color — text */
-  --color-text: #f2f7eb;
-  --color-text-muted: #acb5a7;
-  --color-text-subtle: #737d6f;
+  --color-text: #f3f7f8;
+  --color-text-muted: #a9b7ba;
+  --color-text-subtle: #7f8f92;
 
-  /* Color — accent (replaceable when brand pins official accent) */
-  --color-accent: #c7ff52;
-  --color-accent-hover: #adff20;
-  --color-accent-muted: #405823;
-  --color-accent-ink: #0a1101;
-  --color-signal: #5de4ff;
-  --color-signal-muted: #173f46;
-  --color-flare: #ff715b;
+  /* Color — pulse. As a fill it always carries dark text; as text it follows the theme. */
+  --color-pulse: #00bfdf;
+  --color-pulse-hover: #33cce6;
+  --color-pulse-on: #041014;
+  --color-accent: #00bfdf;
+  --color-accent-hover: #33cce6;
+  --color-accent-muted: #0f3a43;
+  --color-accent-ink: #041014;
+  --color-signal: #8ccbd8;
+  --color-signal-muted: #12282d;
+  --color-flare: #f6b669;
+
+  /* Color — answer values */
+  --color-value-number: #f6b669;
+  --color-value-string: #63d18f;
+  --color-value-boolean: #b8b2ff;
+  --color-value-error: #ff8a8a;
+  --color-value-date: #f2a3cc;
+  --color-value-none: #8a9a9d;
+
+  /* Syntax — four low-chroma inks; everything else stays text colour */
+  --color-syntax-keyword: #8ccbd8;
+  --color-syntax-string: #8fbfa3;
+  --color-syntax-number: #d4b07a;
+  --color-syntax-comment: #7f8f92;
 
   /* Color — semantic */
-  --color-success: #76ff9f;
-  --color-warning: #ffd166;
-  --color-warning-muted: #66501f;
-  --color-danger: #ff715b;
+  --color-success: #63d18f;
+  --color-warning: #f6b669;
+  --color-warning-muted: #4a3518;
+  --color-danger: #ff8a8a;
 
-  /* Type */
-  --font-sans: "Manrope Variable", "Manrope", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  --font-display: "Bricolage Grotesque Variable", "Bricolage Grotesque", "Manrope", ui-sans-serif, sans-serif;
+  /* Type — Recursive serves UI and code (MONO axis); Fraunces is the voice. */
+  --font-sans: "Recursive", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "Recursive", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --font-display: "Fraunces", ui-serif, Georgia, "Times New Roman", serif;
 
   /* Type scale — fluid clamps for desktop ↔ mobile */
   --text-display: clamp(3rem, 6vw, 5rem);     /* 48–80px */
@@ -51,11 +89,11 @@
   --text-small: 0.875rem;                     /* 14px */
   --text-xs: 0.75rem;                         /* 12px */
 
-  /* Tracking — negative for display sizes, positive for small caps */
-  --tracking-display: -0.065em;
-  --tracking-tight: -0.045em;
+  /* Tracking — Fraunces at opsz 144 needs little tightening */
+  --tracking-display: -0.025em;
+  --tracking-tight: -0.015em;
   --tracking-normal: 0;
-  --tracking-caps: 0.14em;
+  --tracking-caps: 0.09em;
 
   /* Spacing — section rhythm */
   --space-section: clamp(3rem, 8vw, 6rem);     /* 48–96px */
@@ -67,50 +105,67 @@
   --container-narrow: 880px;
 
   /* Radius — tighter inside, softer on containers */
-  --radius-sm: 7px;
-  --radius: 12px;
-  --radius-lg: 18px;
-  --radius-xl: 28px;
+  --radius-sm: 6px;
+  --radius: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 22px;
 
-  /* Shadows — tinted to the navy base, light source above */
-  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.48), 0 24px 70px -42px rgb(0 0 0 / 0.88);
+  /* Shadows — light source above */
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.5), 0 24px 70px -42px rgb(0 0 0 / 0.9);
   --shadow-lift: 0 2px 4px rgb(0 0 0 / 0.5), 0 34px 90px -44px rgb(0 0 0 / 0.92);
-  --shadow-glow: 0 0 0 1px color-mix(in srgb, var(--color-accent) 24%, transparent), 0 18px 64px -24px color-mix(in srgb, var(--color-accent) 30%, transparent);
+  --shadow-glow: 0 0 0 1px color-mix(in srgb, var(--color-pulse) 24%, transparent), 0 18px 64px -24px color-mix(in srgb, var(--color-pulse) 30%, transparent);
 
-  /* Motion */
+  /* Motion — pulse 120 ms a line, answer 160 ms */
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --duration-fast: 150ms;
-  --duration: 200ms;
+  --duration-fast: 120ms;
+  --duration: 160ms;
   --duration-slow: 400ms;
 }
 
 /* -------------------------------------------------------------------------- */
-/*  Light theme override (opt-in via [data-theme="light"] on <html>)          */
+/*  Paper — light theme (opt-in via [data-theme="light"] on <html>)           */
 /* -------------------------------------------------------------------------- */
 
 [data-theme="light"] {
-  --color-bg: #f3f4e9;
-  --color-bg-elevated: #fbfcf4;
-  --color-bg-sunken: #e8eadc;
+  --color-bg: #ffffff;
+  --color-bg-elevated: #f5f8f9;
+  --color-bg-sunken: #ebf0f1;
   --color-surface: #ffffff;
-  --color-border: #d8dccb;
-  --color-border-strong: #b7bea9;
+  --color-border: #dce3e5;
+  --color-border-strong: #bcc7ca;
 
-  --color-text: #171a13;
-  --color-text-muted: #51594b;
-  --color-text-subtle: #6e7866;
+  --color-text: #0e1517;
+  --color-text-muted: #46575a;
+  --color-text-subtle: #5e6e71;
 
-  --color-accent: #436d00;
-  --color-accent-hover: #315700;
-  --color-accent-muted: #d9f2aa;
-  --color-accent-ink: #f7ffe9;
-  --color-signal: #00798b;
-  --color-signal-muted: #c7eaf0;
-  --color-flare: #b63222;
-  --color-warning-muted: #f2dfad;
+  --color-pulse-hover: #00aecb;
+  --color-accent: #006f8e;
+  --color-accent-hover: #005a73;
+  --color-accent-muted: #cfe9f0;
+  --color-accent-ink: #ffffff;
+  --color-signal: #0a6f8c;
+  --color-signal-muted: #dceff4;
+  --color-flare: #955800;
 
-  --shadow-card: 0 1px 2px rgb(28 25 23 / 0.06), 0 8px 24px -12px rgb(28 25 23 / 0.12);
-  --shadow-lift: 0 2px 4px rgb(28 25 23 / 0.06), 0 16px 40px -16px rgb(28 25 23 / 0.18);
+  --color-value-number: #955800;
+  --color-value-string: #12703f;
+  --color-value-boolean: #5b4bc4;
+  --color-value-error: #c2333b;
+  --color-value-date: #a8327a;
+  --color-value-none: #5e6e71;
+
+  --color-syntax-keyword: #0a6f8c;
+  --color-syntax-string: #2e7352;
+  --color-syntax-number: #8f5e12;
+  --color-syntax-comment: #5e6e71;
+
+  --color-success: #12703f;
+  --color-warning: #955800;
+  --color-warning-muted: #f3e3c4;
+  --color-danger: #c2333b;
+
+  --shadow-card: 0 1px 2px rgb(14 21 23 / 0.06), 0 8px 24px -12px rgb(14 21 23 / 0.12);
+  --shadow-lift: 0 2px 4px rgb(14 21 23 / 0.06), 0 16px 40px -16px rgb(14 21 23 / 0.18);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -122,7 +177,7 @@ html {
   background: var(--color-bg);
   color: var(--color-text);
   font-family: var(--font-sans);
-  font-feature-settings: "cv11", "ss01", "ss03";
+  font-synthesis-weight: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -131,6 +186,17 @@ html {
 
 [data-theme="light"] {
   color-scheme: light;
+}
+
+/* Hero code theme (src/lib/shiki.ts) */
+:root {
+  --shiki-foreground: var(--color-text);
+  --shiki-background: var(--color-bg-sunken);
+  --shiki-keyword: var(--color-syntax-keyword);
+  --shiki-string: var(--color-syntax-string);
+  --shiki-number: var(--color-syntax-number);
+  --shiki-comment: var(--color-syntax-comment);
+  --shiki-punctuation: var(--color-text-muted);
 }
 
 body {
@@ -178,11 +244,10 @@ body::before {
   z-index: 0;
   pointer-events: none;
   background:
-    radial-gradient(56rem 38rem at 8% 8%, color-mix(in srgb, var(--color-accent) 8%, transparent), transparent 72%),
-    radial-gradient(44rem 34rem at 92% 34%, color-mix(in srgb, var(--color-signal) 7%, transparent), transparent 74%),
+    radial-gradient(56rem 38rem at 88% 6%, color-mix(in srgb, var(--color-pulse) 6%, transparent), transparent 72%),
     linear-gradient(to right, color-mix(in srgb, var(--color-border) 26%, transparent) 1px, transparent 1px),
     linear-gradient(to bottom, color-mix(in srgb, var(--color-border) 18%, transparent) 1px, transparent 1px);
-  background-size: auto, auto, 88px 88px, 88px 88px;
+  background-size: auto, 88px 88px, 88px 88px;
   background-position: center top;
 }
 

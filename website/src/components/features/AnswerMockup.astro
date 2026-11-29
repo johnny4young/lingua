@@ -1,0 +1,184 @@
+---
+/**
+ * Mock of the editor's answer column: code on the left, a dotted leader, and
+ * each value typed and coloured by type on the right. Values are what the
+ * snippet really prints in Python.
+ */
+import type { Locale } from '~/lib/i18n';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const isEs = locale === 'es';
+const bars = [92, 88, 97, 131, 90, 86, 94];
+const barMax = Math.max(...bars);
+---
+
+<figure class="answers" aria-label={isEs ? 'Columna de respuestas del editor' : 'The editor answer column'}>
+  <div class="answers-head" aria-hidden="true">
+    <span>{isEs ? 'Tú escribes' : 'You write'}</span>
+    <span>{isEs ? 'Lingua responde · ejecución 6' : 'Lingua answers · run 6'}</span>
+  </div>
+  <ol class="answers-body">
+    <li>
+      <code><i class="kw">from</i> statistics <i class="kw">import</i> quantiles</code>
+    </li>
+    <li class="answered">
+      <code>db = [<b class="num">92</b>, <b class="num">88</b>, <b class="num">97</b>, <b class="num">131</b>, <b class="num">90</b>, <b class="num">86</b>, <b class="num">94</b>]</code>
+      <span class="leader" aria-hidden="true"></span>
+      <span class="answer">
+        <span class="a-type">list · 7</span>
+        <span class="bars" aria-hidden="true">
+          {bars.map((n) => <span style={`height:${Math.round((n / barMax) * 100)}%`}></span>)}
+        </span>
+        <span class="v-number">86 – 131</span>
+      </span>
+    </li>
+    <li class="answered">
+      <code>p95 = round(quantiles(db, n=<b class="num">20</b>)[-<b class="num">1</b>], <b class="num">1</b>)</code>
+      <span class="leader" aria-hidden="true"></span>
+      <span class="answer"><span class="a-type">float</span><span class="v-number">151.4</span></span>
+    </li>
+    <li class="answered">
+      <code>ok = p95 &lt; <b class="num">120</b>  <i class="cmt"># budget</i></code>
+      <span class="leader" aria-hidden="true"></span>
+      <span class="answer"><span class="a-type">bool</span><span class="v-boolean">False</span></span>
+    </li>
+    <li class="answered">
+      <code>print(<span class="str">f"p95 &#123;p95&#125; ms"</span>)</code>
+      <span class="leader" aria-hidden="true"></span>
+      <span class="answer"><span class="a-type">stdout</span><span class="v-text">p95 151.4 ms</span></span>
+    </li>
+  </ol>
+</figure>
+
+<style>
+  .answers {
+    margin: 0;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    background: var(--color-bg-sunken);
+    overflow: hidden;
+  }
+  .answers-head {
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.7rem 1rem;
+    border-bottom: 1px solid var(--color-border);
+    font-size: 10px;
+    font-weight: 560;
+    letter-spacing: var(--tracking-caps);
+    text-transform: uppercase;
+    color: var(--color-text-subtle);
+  }
+  .answers-body {
+    list-style: none;
+    margin: 0;
+    padding: 0.9rem 1rem 1.1rem 0.5rem;
+    counter-reset: line;
+    font-family: var(--font-mono);
+    font-variation-settings: "MONO" 1;
+    font-size: 0.8125rem;
+    line-height: 1.5;
+  }
+  .answers-body li {
+    counter-increment: line;
+    display: grid;
+    grid-template-columns: 1.6rem 0.9rem auto minmax(1.25rem, 1fr) auto;
+    align-items: center;
+    min-height: 2rem;
+  }
+  .answers-body li::before {
+    content: counter(line);
+    color: var(--color-text-subtle);
+    text-align: right;
+    padding-right: 0.25rem;
+  }
+  /* Run rail: a tick on each line that answered. */
+  .answers-body li::after {
+    content: "";
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: center;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    border: 1px solid var(--color-border-strong);
+  }
+  .answers-body li.answered::after {
+    border-color: var(--color-pulse);
+    background: var(--color-pulse);
+  }
+  code {
+    grid-column: 3;
+    font: inherit;
+    white-space: pre;
+    color: var(--color-text);
+  }
+  .kw { color: var(--color-syntax-keyword); font-variation-settings: "MONO" 1, "CRSV" 1; }
+  .num { color: var(--color-syntax-number); font-weight: inherit; }
+  .str { color: var(--color-syntax-string); }
+  .cmt { color: var(--color-syntax-comment); font-variation-settings: "MONO" 1, "CRSV" 1, "CASL" 1; }
+  .leader {
+    grid-column: 4;
+    align-self: center;
+    margin-inline: 0.6rem;
+    border-bottom: 2px dotted color-mix(in srgb, var(--color-text-subtle) 70%, transparent);
+  }
+  .answer {
+    grid-column: 5;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.55rem;
+    white-space: nowrap;
+  }
+  .a-type {
+    font-family: var(--font-sans);
+    font-variation-settings: normal;
+    font-size: 10px;
+    font-weight: 560;
+    letter-spacing: var(--tracking-caps);
+    text-transform: uppercase;
+    color: var(--color-text-subtle);
+  }
+  .bars {
+    display: inline-flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 0.95rem;
+  }
+  .bars span {
+    width: 4px;
+    border-radius: 1px;
+    background: var(--color-value-number);
+  }
+  .v-number { color: var(--color-value-number); font-variant-numeric: tabular-nums; }
+  .v-boolean {
+    color: var(--color-value-boolean);
+    padding: 0 0.4rem;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--color-value-boolean) 14%, transparent);
+  }
+  .v-text { color: var(--color-text); }
+
+  /* Narrow: each answer moves under its line, as in a narrow editor. */
+  @media (max-width: 720px) {
+    .answers-body li {
+      grid-template-columns: 1.6rem 0.9rem minmax(0, 1fr);
+      padding-block: 0.2rem;
+    }
+    code {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .leader { display: none; }
+    .answer {
+      grid-column: 3;
+      white-space: normal;
+      flex-wrap: wrap;
+    }
+  }
+</style>

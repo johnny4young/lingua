@@ -2,6 +2,7 @@ import { defineConfig } from 'astro/config';
 import sitemap from '@astrojs/sitemap';
 import icon from 'astro-icon';
 import tailwindcss from '@tailwindcss/vite';
+import { SYNTAX_THEME } from './src/lib/shiki.ts';
 
 export default defineConfig({
   site: 'https://linguacode.dev',
@@ -14,6 +15,9 @@ export default defineConfig({
       prefixDefaultLocale: false,
       redirectToDefaultLocale: false,
     },
+  },
+  markdown: {
+    shikiConfig: { theme: SYNTAX_THEME },
   },
   integrations: [
     sitemap({

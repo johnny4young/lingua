@@ -144,9 +144,9 @@ const hero = copy.home.hero;
     bottom: -0.18em;
     font-family: var(--font-display);
     font-size: clamp(5rem, 15vw, 14rem);
-    font-weight: 800;
+    font-weight: 520;
     line-height: 0.76;
-    letter-spacing: -0.08em;
+    letter-spacing: -0.03em;
     color: transparent;
     -webkit-text-stroke: 1px color-mix(in srgb, var(--color-border-strong) 38%, transparent);
     opacity: 0.36;
@@ -186,9 +186,9 @@ const hero = copy.home.hero;
   .hero-copy h1 {
     font-family: var(--font-display);
     font-size: clamp(3.8rem, 7.2vw, 7.4rem);
-    line-height: 0.88;
+    line-height: 0.92;
     letter-spacing: var(--tracking-display);
-    font-weight: 760;
+    font-weight: 440;
     margin: 1.2rem 0 1.75rem;
     max-width: 10ch;
     text-wrap: initial;
@@ -198,19 +198,19 @@ const hero = copy.home.hero;
   }
   .hero-copy h1 > span:nth-child(2) {
     color: var(--color-text-muted);
-    font-weight: 560;
+    font-weight: 360;
   }
   .hero-copy h1 .hero-last-line {
     font-size: 0.6em;
     line-height: 1.05;
-    letter-spacing: -0.045em;
+    letter-spacing: var(--tracking-tight);
     margin-top: 0.15em;
   }
   .hero-copy h1 strong {
     position: relative;
     color: var(--color-accent);
-    font-weight: 800;
-    text-shadow: 0 0 42px color-mix(in srgb, var(--color-accent) 34%, transparent);
+    font-style: italic;
+    font-weight: 480;
   }
   .hero-lede {
     color: var(--color-text-muted);
@@ -237,6 +237,7 @@ const hero = copy.home.hero;
   .hero-proof strong {
     display: block;
     font-family: var(--font-mono);
+    font-variation-settings: "MONO" 1;
     font-size: 1.25rem;
     line-height: 1;
     color: var(--color-accent);
@@ -349,6 +350,7 @@ const hero = copy.home.hero;
     justify-content: space-between;
     gap: 1rem;
     font-family: var(--font-mono);
+    font-variation-settings: "MONO" 1;
     font-size: 0.66rem;
     letter-spacing: 0.08em;
     color: var(--color-text-subtle);
@@ -448,6 +450,7 @@ const hero = copy.home.hero;
     border: 1px solid color-mix(in srgb, var(--color-accent) 42%, var(--color-border));
     border-radius: 50%;
     font-family: var(--font-mono);
+    font-variation-settings: "MONO" 1;
     font-size: 0.66rem;
     color: var(--color-text);
     background: color-mix(in srgb, var(--color-bg-sunken) 82%, transparent);

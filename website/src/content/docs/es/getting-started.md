@@ -25,13 +25,15 @@ shasum -a 256 -c SHA256SUMS.txt
 
 ## Tu primer snippet
 
-Abre Lingua. El editor inicia con una pestaña JavaScript nueva. Prueba esto:
+Abre Lingua. La primera vez se abre `welcome.js`, un archivo JavaScript corto. Reemplázalo con esto:
 
 ```js
 const x = 1 + 2; console.log(x);
 ```
 
-Presiona `Cmd/Ctrl+Enter`. Los valores aparecen junto a cada línea y la salida llega al panel de resultados bajo el editor.
+Presiona `Cmd/Ctrl+Enter`. Las respuestas se alinean en la columna junto a cada línea y la salida llega a la Consola bajo el editor.
+
+Cierra todas las pestañas y Start ocupa el lugar del editor: un prompt de una línea que responde una línea de JavaScript cuando haces una pausa, las pestañas de tu última sesión con la respuesta que dejó cada una, un archivo scratch en cualquier lenguaje y las plantillas.
 
 Si quieres provocar un error, recuperarte y entregar un archivo revisado,
 sigue el [recorrido de ejecución reproducible](/es/docs/reproducible-run).

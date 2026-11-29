@@ -210,15 +210,15 @@ export const es = {
       items: [
         {
           image: '/screenshots/tour/workspace-python-es.png',
-          alt: 'Workspace de Lingua corriendo un script Python: valores inline junto a cada statement y stdout real en el panel de consola',
-          title: 'Corre Python y mira los valores caer en cada línea',
-          body: 'Pyodide arranca en un worker, el stdout fluye a la consola y cada statement de nivel superior muestra su valor inline junto al código. El tiempo de pared de cada run también cae en la consola — el timing es output, no una promesa.',
+          alt: 'Lingua corriendo un script Python: respuestas con su tipo en la columna junto a cada línea, el medidor de ejecución en el dock y los print con su tiempo en la Consola',
+          title: 'Corre Python y lee la respuesta junto a cada línea',
+          body: 'Pyodide arranca en un worker. Cada valor llega a la columna de respuestas junto a la línea que lo produjo, con su tipo. El medidor de ejecución guarda el tiempo transcurrido y tus últimas siete ejecuciones, y la Consola lista cada print con su tiempo dentro de la ejecución.',
         },
         {
           image: '/screenshots/tour/command-palette-es.png',
           alt: 'Paleta de comandos filtrada con la consulta sql, mostrando el workspace SQL, la herramienta de escape y el formateador SQL',
           title: 'Una paleta para comandos, plantillas y utilidades',
-          body: 'Cmd+Shift+P busca todo a la vez — comandos, snippets, plantillas y cada utilidad developer. Escribe tres letras, presiona Enter y sigue codeando.',
+          body: 'Cmd+Shift+P abre con tus tres pestañas y archivos más recientes, cada uno con la respuesta que dejó su última ejecución: 1.24 s, 12 filas, 200 OK. Escribe para buscar comandos, snippets, plantillas y cada utilidad; Cmd+; trae de vuelta los comandos que ejecutaste hace poco.',
         },
         {
           image: '/screenshots/tour/utilities-es.png',
