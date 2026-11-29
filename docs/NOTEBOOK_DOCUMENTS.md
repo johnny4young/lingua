@@ -7,7 +7,9 @@ Opening/importing never runs code. Reopened outputs are stale evidence: refresh
 explicitly to recompute them, and do not assume kernel variables survived.
 
 Use Save (Cmd/Ctrl+S) for a bound file, or Save As (Cmd/Ctrl+Shift+S) to select a
-new destination. Notebook toolbar buttons expose the same actions. Disk saving
+new destination. Notebook toolbar buttons expose the same actions; on a
+narrow notebook the kernel, export and run-range actions move into **More
+notebook actions**. Disk saving
 is manual only. Export/download keeps its existing behavior but does not bind a
 file or mark a project document saved. Existing notebook entitlements apply.
 
