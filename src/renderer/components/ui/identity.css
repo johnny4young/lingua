@@ -9,6 +9,15 @@
     --motion-answer: 160ms;
     --motion-answer-curve: cubic-bezier(0.43, 0, 0.38, 1);
     --motion-answer-rise: 4px;
+    /* Numeral scale: one step per surface, unit beside it. */
+    --numeral-sm: 19px;
+    --numeral-sm-unit: 12.5px;
+    --numeral-md: 26px;
+    --numeral-md-unit: 15px;
+    --numeral-lg: 44px;
+    --numeral-lg-unit: 22px;
+    --numeral-xl: 88px;
+    --numeral-xl-unit: 40px;
   }
 
   /* No travel: values appear in place. The global guard in index.css zeroes the durations. */
@@ -101,14 +110,14 @@
     color: var(--color-fg-muted);
   }
 
-  .result-numeral[data-size='sm'] .result-numeral-value { font-size: 19px; }
-  .result-numeral[data-size='sm'] .result-numeral-unit { font-size: 12.5px; }
-  .result-numeral[data-size='md'] .result-numeral-value { font-size: 26px; }
-  .result-numeral[data-size='md'] .result-numeral-unit { font-size: 15px; }
+  .result-numeral[data-size='sm'] .result-numeral-value { font-size: var(--numeral-sm); }
+  .result-numeral[data-size='sm'] .result-numeral-unit { font-size: var(--numeral-sm-unit); }
+  .result-numeral[data-size='md'] .result-numeral-value { font-size: var(--numeral-md); }
+  .result-numeral[data-size='md'] .result-numeral-unit { font-size: var(--numeral-md-unit); }
   .result-numeral[data-size='lg'] { gap: 6px; }
-  .result-numeral[data-size='lg'] .result-numeral-value { font-size: 44px; font-weight: 360; }
+  .result-numeral[data-size='lg'] .result-numeral-value { font-size: var(--numeral-lg); font-weight: 360; }
   .result-numeral[data-size='xl'] { gap: 10px; }
-  .result-numeral[data-size='xl'] .result-numeral-value { font-size: 88px; font-weight: 340; letter-spacing: -0.04em; }
+  .result-numeral[data-size='xl'] .result-numeral-value { font-size: var(--numeral-xl); font-weight: 340; letter-spacing: -0.04em; }
   .result-numeral[data-word][data-size='sm'] .result-numeral-value { font-size: 15px; }
   .result-numeral[data-word][data-size='lg'] .result-numeral-value { font-size: 32px; }
 
@@ -118,8 +127,8 @@
     font-synthesis-weight: none;
   }
 
-  .result-numeral[data-size='lg'] .result-numeral-unit { font-size: 22px; }
-  .result-numeral[data-size='xl'] .result-numeral-unit { font-size: 40px; }
+  .result-numeral[data-size='lg'] .result-numeral-unit { font-size: var(--numeral-lg-unit); }
+  .result-numeral[data-size='xl'] .result-numeral-unit { font-size: var(--numeral-xl-unit); }
 
   /* The one dot pattern every leader uses; the owner sets its size and place. */
   .dot-leader {

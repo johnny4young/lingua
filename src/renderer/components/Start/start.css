@@ -250,14 +250,14 @@
 }
 
 .start-numeral {
-  font-size: 31px;
+  font-size: var(--numeral-md);
   font-weight: 380;
   line-height: 40px;
   color: var(--color-fg-base);
 }
 
 .start-numeral[data-empty] {
-  font-size: 22px;
+  font-size: var(--numeral-sm);
 }
 
 .start-numeral[data-failed] {
@@ -265,7 +265,7 @@
 }
 
 .start-unit {
-  font-size: 17px;
+  font-size: var(--numeral-md-unit);
 }
 
 .start-detail {

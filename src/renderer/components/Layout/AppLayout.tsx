@@ -95,14 +95,33 @@ const LazyUtilityHeaderPills = lazy(async () => {
   return { default: module.UtilityHeaderPills };
 });
 
+/**
+ * Crossing into compact hides a visible explorer instead of opening the drawer over the editor;
+ * widening restores it unless the drawer is open, which then becomes the sidebar.
+ * Runs in the media-query handler so the first compact render already has it hidden.
+ */
 function useCompactShellLayout() {
   const [isCompact, setIsCompact] = useState(() => window.innerWidth < COMPACT_SHELL_BREAKPOINT);
 
   useEffect(() => {
     const mediaQuery = window.matchMedia(`(max-width: ${COMPACT_SHELL_BREAKPOINT - 1}px)`);
-    const update = () => setIsCompact(mediaQuery.matches);
+    let compact = mediaQuery.matches;
+    let sidebarBeforeCompact = false;
+    const update = () => {
+      const next = mediaQuery.matches;
+      setIsCompact(next);
+      if (next === compact) return;
+      compact = next;
+      const { sidebarVisible, setSidebarVisible } = useUIStore.getState();
+      if (next) {
+        sidebarBeforeCompact = sidebarVisible;
+        setSidebarVisible(false);
+      } else if (sidebarBeforeCompact) {
+        setSidebarVisible(true);
+      }
+    };
 
-    update();
+    setIsCompact(compact);
     mediaQuery.addEventListener('change', update);
 
     return () => {
