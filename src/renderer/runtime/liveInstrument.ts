@@ -2,17 +2,13 @@ import { Parser } from 'acorn';
 import MagicString from 'magic-string';
 import type { LiveLoopSpan } from '../../shared/liveRun';
 import { buildLineTranslator, type LineTranslator } from './debuggerInstrument';
-import { HOISTED, MAX_NESTING, forEachPatternName, isFunction, isInjected, isNode, statementList, type AcornNode } from './instrumentAst';
+import { HOISTED, MAX_NESTING, isFunction, isInjected, someChild, statementList, type AcornNode } from './instrumentAst';
+import { LOOPS, chunkable, countedLoop, declaredNames, forHeader, retarget, scanLoop, takesTime, type CountedLoop } from './liveChunks';
 
 /**
- * Live run signal: `__lingua_live(line)` before every statement that can take
- * time, and around each loop `__lingua_loop(id, readPass)` / `__lingua_loop_end(id)`
- * with a pass counter at the start of its body. Everything stays on the
- * statement's own line. A loop that binds one name each pass copies it into a
- * slot the tracker reads. A statement with no call, `new`, `await` or `yield` is
- * not probed: it cannot hold the run, and a hot loop of them would pay for it.
- * Loops in async functions and generators are not tracked: they suspend with
- * the loop open while other code runs, so a stack of open loops would lie.
+ * Live run signal; docs/ARCHITECTURE.md § Live run signal has the shapes. Hot
+ * loops count in locals and write plain stores, and only call the tracker at a
+ * threshold it sets from elapsed time, so V8 keeps optimizing the loop.
  */
 export interface LiveInstrumentResult {
   code: string;
@@ -21,11 +17,8 @@ export interface LiveInstrumentResult {
   loops: LiveLoopSpan[];
 }
 
-/** A power of two; the first pass calls too, so a slow loop reports its first pass. */
-const PASSES_PER_CALL = 128;
-const LOOPS = new Set(['ForStatement', 'ForInStatement', 'ForOfStatement', 'WhileStatement', 'DoWhileStatement']);
 const INTERNAL_CALL = /^__(mc_tick|lingua_)/;
-const TAKES_TIME = new Set(['CallExpression', 'NewExpression', 'AwaitExpression', 'YieldExpression', 'TaggedTemplateExpression', 'ImportExpression']);
+const STATE = '__lingua_t';
 
 /** Timing ticks and scope capture are injected too. */
 function isInternal(stmt: AcornNode): boolean {
@@ -34,17 +27,6 @@ function isInternal(stmt: AcornNode): boolean {
   return callee?.type === 'Identifier' && INTERNAL_CALL.test(callee.name);
 }
 
-/** Whether running `node` itself can call out or wait; nested function bodies do not count. */
-function takesTime(node: AcornNode, nesting = 0): boolean {
-  if (!isNode(node) || nesting > MAX_NESTING || isFunction(node) || node.type === 'ClassBody') return false;
-  if (TAKES_TIME.has(node.type)) return true;
-  for (const key of Object.keys(node)) {
-    if (key === 'loc' || key === '__parent') continue;
-    const value = node[key];
-    for (const child of Array.isArray(value) ? value : [value]) if (takesTime(child, nesting + 1)) return true;
-  }
-  return false;
-}
 
 /** The statement's own work, without the statements it contains. */
 function holdsRun(stmt: AcornNode): boolean {
@@ -68,6 +50,9 @@ function holdsRun(stmt: AcornNode): boolean {
 }
 
 interface WalkState {
+  readonly code: string;
+  /** Names the program declares, walked for on first use. */
+  readonly declared: () => ReadonlySet<string>;
   readonly ms: MagicString;
   readonly translate: LineTranslator;
   readonly maxLine: number;
@@ -79,10 +64,12 @@ function userLine(stmt: AcornNode, state: WalkState, edge: 'start' | 'end' = 'st
   return Number.isInteger(line) && line > 0 && line <= state.maxLine ? line : 0;
 }
 
-function probe(stmt: AcornNode, state: WalkState): string {
+/** Inside a tracked loop the probe is a store; the loop's next call to the tracker reads it. */
+function probe(stmt: AcornNode, state: WalkState, inLoop: boolean): string {
   if (HOISTED.has(stmt.type) || isInternal(stmt) || !holdsRun(stmt)) return '';
   const line = userLine(stmt, state);
-  return line > 0 ? `__lingua_live(${line}); ` : '';
+  if (line === 0) return '';
+  return inLoop ? `${STATE}.line = ${line}; ` : `__lingua_live(${line}); `;
 }
 
 /** The one name a loop binds each pass (`for (const x of xs)`, `for (let i = 0; …)`), or null. */
@@ -94,62 +81,95 @@ function loopBinding(node: AcornNode): string | null {
   return id?.type === 'Identifier' ? id.name : null;
 }
 
-/** A body block that declares `name` again would hit its own TDZ if the pass read the name first. */
-function redeclares(body: AcornNode, name: string): boolean {
-  if (body.type !== 'BlockStatement') return false;
-  return body.body.some(
-    (stmt: AcornNode) =>
-      (stmt.type === 'VariableDeclaration' && stmt.declarations.some((decl: AcornNode) => declaresName(decl.id, name))) ||
-      ((stmt.type === 'FunctionDeclaration' || stmt.type === 'ClassDeclaration') && stmt.id?.name === name)
-  );
+/** Text that runs a counted loop as chunks by narrowing its own bound, so a pass adds no work of its own. */
+function countedChunk(loop: CountedLoop, id: number, init: string, update: string, lead: string): string {
+  const { name, op, step, bound } = loop;
+  const [a, n, c, m] = [`__lingua_a${id}`, `__lingua_n${id}`, `__lingua_c${id}`, `__lingua_m${id}`];
+  const passes = step === 1 ? `${name} - ${a}` : `${a} - ${name}`;
+  const limit = step === 1 ? `${a} + ${n}` : `${a} - ${n}`;
+  // The chunk's last value, inclusive for <= and >=.
+  const last = op === '<=' ? `${limit} - 1` : op === '>=' ? `${limit} + 1` : limit;
+  const report = `${n} = __lingua_pass(${id}, ${passes}, ${name} ${step === 1 ? '-' : '+'} 1, ${JSON.stringify(name)})`;
+  // When the loop's own test still holds at the chunk's end, the next chunk follows; otherwise the test ends the loop.
+  const before = `typeof ${bound} === 'number' && ${limit} ${op} ${bound}`;
+  return `__lingua_L${id}: for (${init}, ${a} = ${name}; ; ) { if (${passes} === ${n}) ${report}; const ${c} = ${before}, ${m} = ${c} ? ${last} : ${bound}; __lingua_I${id}: for (; ${name} ${op} ${m}; ${update}) { ${lead}`;
 }
 
-function declaresName(pattern: AcornNode | null | undefined, name: string): boolean {
-  let found = false;
-  forEachPatternName(pattern, (declared) => {
-    if (declared === name) found = true;
-  });
-  return found;
-}
-
-function wrapLoop(node: AcornNode, target: AcornNode, state: WalkState): void {
+function wrapLoop(node: AcornNode, target: AcornNode, state: WalkState): boolean {
   const line = userLine(node, state);
-  if (line === 0) return;
+  if (line === 0) return false;
   const id = state.loops.length;
   state.loops.push({ line, end: Math.max(line, userLine(node.body, state, 'end')) });
-  const { ms } = state;
-  const counter = `__lingua_p${id}`;
+  const { ms, code } = state;
+  const [p, n, b] = [`__lingua_p${id}`, `__lingua_n${id}`, `__lingua_b${id}`];
   const name = loopBinding(node);
-  const binding = name !== null && !redeclares(node.body, name) ? { name, slot: `__lingua_b${id}` } : null;
-  // The pass and the loop variable live in block-scoped slots the tracker reads; the call comes every PASSES_PER_CALL passes.
-  const slot = binding ? `, ${binding.slot}` : '';
-  const read = binding ? `, () => ${binding.slot}, ${JSON.stringify(binding.name)}` : '';
-  ms.appendLeft(target.start, `{ let ${counter} = 0${slot}; __lingua_loop(${id}, () => ${counter}${read}); try { `);
-  // Closes are prepended, so a loop nested at the same end closes first.
-  ms.prependLeft(target.end, ` } finally { __lingua_loop_end(${id}); } }`);
+  // Iteration itself can run user code, and code that runs mid-pass reads the pass from the state.
+  const iterates = node.type === 'ForOfStatement' || node.type === 'ForInStatement';
+  const scan = iterates ? null : scanLoop(node);
+  const live = !scan || scan.callsOut || scan.nestedLoop;
+  const canChunk = scan !== null && chunkable(node, code, scan);
+  const parts = !canChunk ? null : node.type === 'WhileStatement' ? { init: '', test: code.slice(node.test.start, node.test.end), update: '' } : forHeader(code, node);
+  const counted = parts && scan && !live && node.type === 'ForStatement' ? countedLoop(node, code, state.declared, scan) : null;
+  if (live) {
+    // The state is saved before the open call resets it for this loop.
+    const saved = `const __lingua_s${id} = ${STATE}.pass, __lingua_v${id} = ${STATE}.value, __lingua_d${id} = ${STATE}.depth`;
+    ms.appendLeft(target.start, `{ ${saved}; let ${p} = 0, ${n} = __lingua_loop(${id}${name ? `, ${JSON.stringify(name)}` : ''}); try { `);
+    // Closes are prepended, so a loop nested at the same end closes first.
+    ms.prependLeft(
+      target.end,
+      ` } finally { ${STATE}.pass = __lingua_s${id}; ${STATE}.value = __lingua_v${id}; ${STATE}.depth = __lingua_d${id}; } }`
+    );
+  } else {
+    // No other code runs mid-pass, so the loop reports itself at its calls and is never opened or closed.
+    const locals = counted ? '' : `${p} = 0, ${name ? `${b}, ` : ''}`;
+    ms.appendLeft(target.start, `{ let ${locals}${n} = ${STATE}.strides[${id}]; `);
+    ms.prependLeft(target.end, ' }');
+  }
   if (node.type === 'ForOfStatement') {
     // Parenthesized, so a sequence such as (a, b) stays one argument.
     ms.appendLeft(node.right.start, `__lingua_of(${id}, (`);
     ms.prependLeft(node.right.end, '))');
   }
+  const value = name ? (live ? ` ${STATE}.value = ${name};` : ` ${b} = ${name};`) : '';
+  const pass = `${live ? `${STATE}.pass = ` : ''}++${p};${value}`;
+  const call = `__lingua_pass(${id}, ${p}${name && !live ? `, ${b}, ${JSON.stringify(name)}` : ''})`;
   const body = node.body;
-  const pass = `${binding ? `${binding.slot} = ${binding.name}; ` : ''}if ((++${counter} & ${PASSES_PER_CALL - 1}) === 1) __lingua_pass();`;
-  if (body.type === 'BlockStatement') {
-    ms.appendLeft(body.start + 1, ` ${pass}`);
-  } else {
-    ms.appendLeft(body.start, `{ ${pass} ${probe(body, state)}`);
+  const lead = body.type === 'BlockStatement' ? '' : probe(body, state, true);
+  if (!parts) {
+    ms.appendLeft(body.start, `{ ${pass} if (${p} === ${n}) ${n} = ${call}; ${lead}`);
     ms.prependLeft(body.end, ' }');
+    return true;
   }
+  const labels = new Set<string>();
+  for (let up = node.__parent; up?.type === 'LabeledStatement'; up = up.__parent) labels.add(up.label.name);
+  retarget(body, labels, id, ms);
+  if (counted) {
+    ms.overwrite(node.start, body.start, countedChunk(counted, id, parts.init, parts.update, lead), { contentOnly: true });
+    ms.prependLeft(body.end, ` } if (!__lingua_c${id}) break; }`);
+    return true;
+  }
+  const exit = parts.test ? `if (!(${parts.test})) break __lingua_L${id}; ` : '';
+  ms.overwrite(
+    node.start,
+    body.start,
+    // V8 stops optimizing the inner loop when the call comes after it, so it opens the next chunk.
+    `__lingua_L${id}: for (${parts.init}; ; ) { if (${p} === ${n}) ${n} = ${call}; __lingua_I${id}: for (; ; ${parts.update}) { if (${p} === ${n}) break; ${exit}${pass} ${lead}`,
+    { contentOnly: true }
+  );
+  ms.prependLeft(body.end, ' } }');
+  return true;
 }
 
-function walk(node: AcornNode, parent: AcornNode | null, tracked: boolean, state: WalkState, nesting: number): void {
+function walk(node: AcornNode, parent: AcornNode | null, tracked: boolean, inLoop: boolean, state: WalkState, nesting: number): void {
   if (nesting > MAX_NESTING) return;
-  const inner = isFunction(node) ? !node.async && !node.generator : tracked;
+  const fn = isFunction(node);
+  const innerTracked = fn ? !node.async && !node.generator : tracked;
+  let innerLoop = fn ? false : inLoop;
 
   const list = statementList(node);
   if (list) {
     for (const stmt of list) {
-      const text = probe(stmt, state);
+      const text = probe(stmt, state, inLoop);
       if (text) state.ms.appendLeft(stmt.start, text);
     }
   }
@@ -161,19 +181,13 @@ function walk(node: AcornNode, parent: AcornNode | null, tracked: boolean, state
       target = up;
       up = up.__parent;
     }
-    wrapLoop(node, target, state);
+    if (wrapLoop(node, target, state)) innerLoop = true;
   }
 
-  for (const key of Object.keys(node)) {
-    if (key === 'type' || key === 'start' || key === 'end' || key === 'loc' || key === '__parent') continue;
-    const value = node[key];
-    const children = Array.isArray(value) ? value : [value];
-    for (const child of children) {
-      if (!isNode(child)) continue;
-      child.__parent = node;
-      walk(child, node, inner, state, nesting + 1);
-    }
-  }
+  someChild(node, child => {
+    child.__parent = node;
+    walk(child, node, innerTracked, innerLoop, state, nesting + 1);
+  });
 }
 
 /** Throws acorn's SyntaxError for malformed code, like the other instrumenters. */
@@ -191,7 +205,9 @@ export function instrumentForLive(
   });
   const ms = new MagicString(code, { filename });
   const loops: LiveLoopSpan[] = [];
-  walk(ast, null, true, { ms, translate: buildLineTranslator(options.inputMap), maxLine: options.maxLine ?? Number.MAX_SAFE_INTEGER, loops }, 0);
+  let declared: ReadonlySet<string> | undefined;
+  const state = { code, declared: () => (declared ??= declaredNames(ast)), ms, translate: buildLineTranslator(options.inputMap), maxLine: options.maxLine ?? Number.MAX_SAFE_INTEGER, loops };
+  walk(ast, null, true, false, state, 0);
   return {
     code: ms.toString(),
     map: ms.generateMap({ source: filename, hires: 'boundary' }).toString(),

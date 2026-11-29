@@ -1,59 +1,29 @@
-import {
-  LIVE_RUN_MAX_LOOPS,
-  LIVE_RUN_THROTTLE_MS,
-  type LiveLoopSpan,
-  type LiveRunBinding,
-  type LiveRunLoop,
-  type LiveRunSnapshot,
-} from '../../shared/liveRun';
-import { readPreview } from './js-worker-live-preview';
+import { LIVE_RUN_MAX_LOOPS, LIVE_RUN_THROTTLE_MS, type LiveLoopSpan, type LiveRunSnapshot } from '../../shared/liveRun';
+import { liveLoopOf, resetLoop, sizeOf, type ActiveLoop, type JsWorkerLiveState } from './js-worker-live-loops';
 
-/**
- * Probes run before every statement, so the clock is read only once per
- * countdown. The countdown doubles while probes come faster than SAMPLE_MS and
- * drops to 1 when they slow down, so slow code reads the clock at every line
- * and a hot loop pays for one read per few hundred probes.
- */
+// Probes read the clock on a countdown that grows while they come faster than
+// SAMPLE_MS. A loop calls in about every LOOP_CALL_MS, at most MAX_STRIDE passes
+// apart; fewer calls let V8 keep a loop's optimized code.
 const SAMPLE_MS = 0.5;
 const MAX_COUNTDOWN = 512;
-
-interface ActiveLoop {
-  readonly id: number;
-  readonly line: number;
-  readonly end: number;
-  /** Reads the pass counter the instrumented loop keeps. */
-  readonly pass: () => number;
-  /** Reads the loop variable's slot, for a loop that binds one name. */
-  readonly binding: { readonly name: string; readonly read: () => unknown } | undefined;
-  total?: number;
-  /** The run-wide number given to the pass `numberedPass`. */
-  ordinal: number;
-  numberedPass: number;
-}
+const LOOP_CALL_MS = 2;
+const MAX_GROWTH = 16;
+const MAX_STRIDE = 1 << 24;
 
 export interface JsWorkerLiveTracker {
+  readonly state: JsWorkerLiveState;
   readonly line: (line: number) => void;
-  readonly loop: (id: number, pass: () => number, read?: () => unknown, name?: string) => void;
-  readonly end: (id: number) => void;
-  /** Called on some passes of a hot loop, so its countdown still reaches the clock. */
-  readonly pass: () => void;
+  /** Opens a loop that calls out; returns the pass of its first `pass` call. */
+  readonly loop: (id: number, name?: string) => number;
+  /**
+   * A loop's pass reached its threshold; returns the next one. A loop that
+   * never calls out is not on the stack and passes its loop variable here.
+   */
+  readonly pass: (id: number, pass: number, value?: unknown, name?: string) => number;
   readonly of: <T>(id: number, value: T) => T;
   /** The innermost running loop's pass number, 0 outside loops. */
   readonly passOrdinal: () => number;
   readonly stop: () => void;
-}
-
-function bindingOf(entry: ActiveLoop): { binding?: LiveRunBinding } {
-  const value = entry.binding && entry.pass() > 0 ? readPreview(entry.binding.read) : undefined;
-  return value === undefined ? {} : { binding: { name: entry.binding!.name, value } };
-}
-
-function sizeOf(value: unknown): number | undefined {
-  if (typeof value === 'string' || Array.isArray(value) || ArrayBuffer.isView(value)) {
-    return (value as { length: number }).length;
-  }
-  if (value instanceof Set || value instanceof Map) return value.size;
-  return undefined;
 }
 
 /** `loopSpans[id]` is the header and body end of loop `id` in the source. */
@@ -63,83 +33,107 @@ export function createJsWorkerLive(
   now: () => number = () => performance.now()
 ): JsWorkerLiveTracker {
   const start = now();
-  let current = 0;
+  // Each loop starts a run with the stride its last run ended on.
+  const strides = loopSpans.map(() => 1);
+  const state: JsWorkerLiveState = { line: 0, pass: 0, value: undefined, depth: 0, strides };
+  // The pass a loop's next call is due at and when its last came; a call off schedule starts a new run of the loop.
+  const due = new Float64Array(loopSpans.length).fill(Number.NaN);
+  const lastCall = new Float64Array(loopSpans.length);
   let sampledLine = 0;
   let lineStart = start;
   let countdown = 1;
   let budget = 1;
+  let lastProbe = start;
   let lastSample = start;
   let lastPost = start;
   let ordinals = 0;
+  // Entries past `size` are kept for reuse: an inner loop opens once per outer pass.
   const stack: ActiveLoop[] = [];
+  let size = 0;
+  const reporting = {} as ActiveLoop;
 
-  const snapshot = (at: number): LiveRunSnapshot => ({
-    line: current,
-    lineMs: at - lineStart,
-    elapsedMs: at - start,
-    loops: stack.slice(-LIVE_RUN_MAX_LOOPS).map(
-      (entry): LiveRunLoop => ({
-        line: entry.line,
-        ...(entry.end > 0 ? { end: entry.end } : {}),
-        pass: entry.pass(),
-        ...(entry.total !== undefined ? { total: entry.total } : {}),
-        ...bindingOf(entry),
-      })
-    ),
-  });
+  // `finally` blocks close loops by restoring `state.depth`; the stack follows on its next read.
+  const top = (): ActiveLoop | undefined => {
+    const { depth } = state;
+    if (Number.isInteger(depth) && depth >= 0 && depth < size) size = depth;
+    return size > 0 ? stack[size - 1] : undefined;
+  };
 
-  // `exact` when a line probe reads the clock at every probe, so it stands right before its statement.
-  const sample = (exact: boolean) => {
-    const at = now();
-    if (current !== sampledLine) {
-      lineStart = exact && budget === 1 ? at : lastSample;
-      sampledLine = current;
+  const sample = (at: number, exact: boolean, self?: ActiveLoop) => {
+    const line = typeof state.line === 'number' ? state.line : 0;
+    if (line !== sampledLine) {
+      lineStart = exact ? at : lastSample;
+      sampledLine = line;
     }
-    const gap = at - lastSample;
     lastSample = at;
-    budget = gap < SAMPLE_MS / 2 ? Math.min(budget * 2, MAX_COUNTDOWN) : gap > SAMPLE_MS * 2 ? 1 : budget;
-    countdown = budget;
-    if (current > 0 && at - lastPost >= LIVE_RUN_THROTTLE_MS) {
-      lastPost = at;
-      post(snapshot(at));
+    const innermost = top();
+    if (line <= 0 || at - lastPost < LIVE_RUN_THROTTLE_MS) return;
+    lastPost = at;
+    if (innermost) {
+      innermost.pass = state.pass;
+      innermost.value = state.value;
     }
+    const loops = stack.slice(0, size).map(liveLoopOf);
+    if (self) loops.push(liveLoopOf(self));
+    post({ line, lineMs: at - lineStart, elapsedMs: at - start, loops: loops.slice(-LIVE_RUN_MAX_LOOPS) });
   };
 
   // Fires only while the run awaits, which is when a probe cannot.
-  const heartbeat = setInterval(() => sample(false), LIVE_RUN_THROTTLE_MS);
-
-  // Loops close in reverse order: every tracked loop sits in sync code and closes in `finally`.
-  const top = (id: number): ActiveLoop | undefined => {
-    const entry = stack[stack.length - 1];
-    return entry?.id === id ? entry : undefined;
-  };
+  const heartbeat = setInterval(() => sample(now(), false), LIVE_RUN_THROTTLE_MS);
 
   return {
+    state,
     line(line) {
-      current = line;
-      if (--countdown <= 0) sample(true);
+      state.line = line;
+      if (--countdown > 0) return;
+      const at = now();
+      const gap = at - lastProbe;
+      lastProbe = at;
+      sample(at, budget === 1);
+      budget = gap < SAMPLE_MS / 2 ? Math.min(budget * 2, MAX_COUNTDOWN) : gap > SAMPLE_MS * 2 ? 1 : budget;
+      countdown = budget;
     },
-    loop(id, pass, read, name) {
-      const { line = 0, end = 0 } = loopSpans[id] ?? {};
-      stack.push({ id, line, end, pass, binding: read && typeof name === 'string' ? { name, read } : undefined, ordinal: 0, numberedPass: -1 });
+    loop(id, name) {
+      const outer = top();
+      if (outer) {
+        outer.pass = state.pass;
+        outer.value = state.value;
+      }
+      resetLoop((stack[size] ??= {} as ActiveLoop), id, loopSpans[id], name);
+      size += 1;
+      state.depth = size;
+      state.pass = 0;
+      state.value = undefined;
+      return strides[id] ?? 1;
     },
-    end(id) {
-      if (top(id)) stack.pop();
-    },
-    pass() {
-      if (--countdown <= 0) sample(false);
+    pass(id, pass, value, name) {
+      if (!Number.isSafeInteger(id) || id < 0 || id >= loopSpans.length || !Number.isSafeInteger(pass)) return pass + 1;
+      let self: ActiveLoop | undefined;
+      if (top()?.id !== id) {
+        self = resetLoop(reporting, id, loopSpans[id], name, pass, value);
+      }
+      const at = now();
+      const stride = strides[id]!;
+      // Sized from the last stride's time, growing at most MAX_GROWTH times per call; shrinks at once when passes slow down.
+      const gap = at - lastCall[id]!;
+      const sized = gap > 0 ? Math.floor((stride * LOOP_CALL_MS) / gap) : MAX_STRIDE;
+      const next = pass !== due[id] ? stride : Math.max(1, Math.min(MAX_STRIDE, stride * MAX_GROWTH, sized));
+      strides[id] = next;
+      due[id] = pass + next;
+      lastCall[id] = at;
+      sample(at, false, self);
+      return pass + next;
     },
     of(id, value) {
-      const entry = top(id);
-      if (entry) entry.total = sizeOf(value);
+      const entry = top();
+      if (entry?.id === id) entry.total = sizeOf(value);
       return value;
     },
     passOrdinal() {
-      const entry = stack[stack.length - 1];
+      const entry = top();
       if (entry === undefined) return 0;
-      const pass = entry.pass();
-      if (pass !== entry.numberedPass) {
-        entry.numberedPass = pass;
+      if (state.pass !== entry.numberedPass) {
+        entry.numberedPass = state.pass;
         entry.ordinal = ++ordinals;
       }
       return entry.ordinal;

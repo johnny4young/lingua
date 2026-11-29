@@ -62,6 +62,7 @@ const MODULE_BUDGETS = {
   'js-worker-stdin.ts': 60,
   'js-worker-live.ts': 150,
   'js-worker-live-preview.ts': 60,
+  'js-worker-live-loops.ts': 70,
   'python-worker.ts': 70,
   'python-worker-protocol.ts': 130,
   'python-worker-execution.ts': 420,

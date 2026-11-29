@@ -1043,15 +1043,55 @@ notebook cells and Node, Deno, Bun, Browser preview and Ruby runs post none.
 
 JS / TS: `liveInstrument.ts` puts `__lingua_live(line)` before each statement
 that can take time (one with a call, `new`, `await` or `yield`, a loop or a
-`throw`), on the same line, and wraps each loop of top-level code and
-synchronous functions in a block that opens it, closes it in `finally` and
-counts its passes in a local the worker reads when it needs the pass; the
-counter calls out once every 128 passes. Loop protection's own counters are
-closure variables the worker cannot read, which is why JS keeps its own and
-Python, which reads frames, does not. Loops in async functions and
-generators are not tracked, since they suspend with the loop open. The worker
-reads the clock once per countdown that doubles while probes come fast and
-drops to 1 when they slow down, and a timer posts while the run awaits.
+`throw`), on the same line. Each loop of top-level code and synchronous
+functions counts its passes in a local, and inside it nothing calls the worker
+on every pass: probes become stores of the line on the state object
+`__lingua_t`, and the loop calls `__lingua_pass(id, pass)` only when its pass
+reaches the threshold the worker last returned. The worker sizes that stride so
+calls come about every 2 ms, growing at most 16x per call, shrinking at once
+when passes slow down, capped at 2^24 passes, and a loop's next run starts from
+the stride its last run ended on. At a call the snapshot puts the run on the
+loop's header. Loop protection's own counters are closure variables the worker
+cannot read, which is why JS keeps its own and Python, which reads frames, does
+not. Loops in async functions and generators are not tracked, since they
+suspend with the loop open. The worker reads the clock for probes once per
+countdown that doubles while they come fast and drops to 1 when they slow
+down, and a timer posts while the run awaits.
+
+A loop that calls out (its header or body has a call, `new`, `await`, `yield`
+or a nested loop, and every `for…of` and `for…in`, whose iteration can run user
+code) is live: its block saves the state, opens it with `__lingua_loop`, writes
+its pass and loop variable to the state each pass, and restores the state with
+plain stores in `finally`, so the stack drops a loop on its next read without a
+call after the loop. Any code that runs mid-pass then reads the exact pass.
+A loop with no call is never opened: nothing else runs during its passes, so it
+reports itself, its pass and its loop variable, at its own calls. A getter,
+setter, `valueOf` or Proxy trap that runs inside such a loop sees the enclosing
+loops only, and its output is tagged with their pass.
+
+A `for` or `while` whose header fits on one line, holds no function, and (for a
+`for` that declares with `let` or `const`) whose body creates no closure runs
+as chunks: an outer loop that calls the worker and an inner loop that runs the
+passes up to the threshold, so the hot inner loop holds no call and V8 keeps
+its loop optimizations. `break` and labeled `continue` that leave the loop are
+pointed at the chunk loops. V8 stops optimizing the inner loop when the call
+comes after it, so the call opens each chunk. A counted loop with no call
+(`for (let i = <integer>; i < bound; i++)`, with `<=`, or counting down with `>`
+or `>=`, the bound a number literal or a declared variable the body never
+writes, and no function in the body) narrows its own test to the chunk's end
+instead of counting, so a pass does no work beyond loop protection's own
+guard; a bound that is not a number runs the loop on its own test with no
+calls. The scan that decides all this reads loop protection's guard as no call:
+its `Error` is only built to end the run. Other loops count and
+compare each pass and call in place.
+
+Measured on the worker handlers (median of warm runs, the method the signal
+shipped with): a 3M-pass call-free loop went from +246% to about 0%, a nested
+call-free loop from +444% to +40%, a loop calling `Math.sqrt` from +189% to
+-11%, a `push` loop from +55% to about -10%; small programs stay at the 2-8%
+of the probes outside loops. The first run of new code pays a fixed few
+milliseconds while V8 compiles the larger loop, which a run long enough to
+show the live signal does not notice.
 
 Python: nothing is traced per line. CPython on Emscripten reads
 `Py_EmscriptenSignalBuffer[0]` every 50 eval-breaker checks; a getter there

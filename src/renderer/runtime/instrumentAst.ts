@@ -79,3 +79,17 @@ function walkPattern(pattern: unknown, add: (name: string) => void, memberObject
       return;
   }
 }
+
+/** Calls `visit` on each child node with its key; stops early when it returns true. */
+export function someChild(node: AcornNode, visit: (child: AcornNode, key: string) => boolean | void): boolean {
+  for (const key in node) {
+    if (key === 'loc' || key === '__parent') continue;
+    const value = node[key];
+    if (Array.isArray(value)) {
+      for (const child of value) if (isNode(child) && visit(child, key)) return true;
+    } else if (isNode(value) && visit(value, key)) {
+      return true;
+    }
+  }
+  return false;
+}
