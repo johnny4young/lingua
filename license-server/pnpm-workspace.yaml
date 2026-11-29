@@ -12,12 +12,9 @@ allowBuilds:
 # These stay local to the license server because it owns a separate lockfile.
 overrides:
   'esbuild': '0.28.1'
-  # hono is the only production dependency of this Worker; keep it pinned to
-  # an advisory-fixed release rather than drifting with a range. 4.12 never
-  # received the fixes for the parseBody nesting, query-after-fragment and
-  # toSSG advisories, so the pin moves to the current 4.13 patch (4.13.11
-  # also fixes the serveStatic double-decode advisory).
-  'hono': '4.13.16'
+  # hono is the only production dependency of this Worker; keep a range floor
+  # on the patched 4.13 line so security fixes flow through on lockfile refreshes.
+  'hono': '^4.13.23'
   'postcss': '8.5.25'
   # GHSA-wq5f-xc86-pv6w: miniflare pins sharp 0.35.4; dev-only, via wrangler.
   'sharp': '0.35.5'
@@ -25,4 +22,4 @@ overrides:
   'source-map-js': '1.2.2'
   'undici': '7.30.1'
   'vite@7': '7.3.7'
-  'ws': '8.21.0'
+  'ws': '^8.21.1'

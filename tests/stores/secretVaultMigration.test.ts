@@ -45,9 +45,15 @@ async function bootAiStore() {
   return import('../../src/renderer/stores/aiConfigStore');
 }
 
+let lastToolStoreReset: ((options?: { detach?: boolean }) => void) | null = null;
+
 async function bootToolStore() {
+  lastToolStoreReset?.({ detach: true });
+  lastToolStoreReset = null;
   vi.resetModules();
-  return import('../../src/renderer/stores/workspaceToolStore');
+  const mod = await import('../../src/renderer/stores/workspaceToolStore');
+  lastToolStoreReset = mod.resetWorkspaceToolStoreForTests;
+  return mod;
 }
 
 beforeEach(() => {
@@ -57,6 +63,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  lastToolStoreReset?.({ detach: true });
+  lastToolStoreReset = null;
   lingua.lingua = originalLingua;
   localStorage.clear();
 });
@@ -350,5 +358,183 @@ describe('HTTP collection and request secrets in the secret vault', () => {
     useWorkspaceToolStore.getState().deleteRequest('req-1');
     await vi.waitFor(() => expect(vault.values.has(requestId)).toBe(false));
     expect(vault.values.get(collectionId)).toBe('c');
+  });
+
+  it('preserves vault secrets and reconciles updates/deletes on cross-tab storage sync', async () => {
+    localStorage.setItem('lingua-workspace-tool-state', blob('coll-secret', 'req-secret'));
+    const { useWorkspaceToolStore } = await bootToolStore();
+    await vi.waitFor(() => {
+      expect(vault.values.get(collectionId)).toBe('coll-secret');
+      expect(vault.values.get(requestId)).toBe('req-secret');
+    });
+
+    const deleteSpy = vi.spyOn(vault, 'delete');
+    const getSpy = vi.spyOn(vault, 'get');
+    // Simulate another tab updating localStorage with vault-blanked secret rows.
+    const nextBlob = blob('', '');
+    localStorage.setItem('lingua-workspace-tool-state', nextBlob);
+    window.dispatchEvent(new StorageEvent('storage', { key: 'lingua-workspace-tool-state', newValue: nextBlob }));
+    await vi.waitFor(() => expect(getSpy).toHaveBeenCalledWith(collectionId));
+    await vi.waitFor(() => expect(getSpy).toHaveBeenCalledWith(requestId));
+
+    expect(deleteSpy).not.toHaveBeenCalled();
+    expect(vault.values.get(collectionId)).toBe('coll-secret');
+    expect(vault.values.get(requestId)).toBe('req-secret');
+    expect(useWorkspaceToolStore.getState().collectionVariables[0]?.value).toBe('coll-secret');
+    expect(useWorkspaceToolStore.getState().requests[0]?.variables?.[0]?.value).toBe('req-secret');
+
+    // Simulate another tab updating a secret in the vault and clearing another, then firing storage.
+    vault.values.set(collectionId, 'coll-rotated');
+    vault.values.delete(requestId);
+    window.dispatchEvent(new StorageEvent('storage', { key: 'lingua-workspace-tool-state', newValue: nextBlob }));
+    await vi.waitFor(() => {
+      expect(useWorkspaceToolStore.getState().collectionVariables[0]?.value).toBe('coll-rotated');
+      expect(useWorkspaceToolStore.getState().requests[0]?.variables?.[0]?.value).toBe('');
+    });
+
+    // An unrelated local edit must not overwrite the other tab's newer secret back to the stale value.
+    useWorkspaceToolStore.getState().updateRequest('req-1', { name: 'renamed' });
+    await vi.waitFor(() => expect(useWorkspaceToolStore.getState().requests[0]?.name).toBe('renamed'));
+    expect(vault.values.get(collectionId)).toBe('coll-rotated');
+    expect(vault.values.has(requestId)).toBe(false);
+    expect(deleteSpy).not.toHaveBeenCalled();
+
+    // Simulate another tab clearing localStorage: observer tab must not wipe OS vault entries.
+    localStorage.removeItem('lingua-workspace-tool-state');
+    window.dispatchEvent(new StorageEvent('storage', { key: null }));
+    await vi.waitFor(() => expect(useWorkspaceToolStore.getState().requests).toEqual([]));
+
+    expect(deleteSpy).not.toHaveBeenCalled();
+    expect(vault.values.get(collectionId)).toBe('coll-rotated');
+  });
+
+  it('keeps vault refresh results across unrelated local edits and picks up delayed vault writes via BroadcastChannel', async () => {
+    localStorage.setItem('lingua-workspace-tool-state', blob('coll-v1', 'req-v1'));
+    const { useWorkspaceToolStore } = await bootToolStore();
+    await vi.waitFor(() => expect(vault.values.get(collectionId)).toBe('coll-v1'));
+
+    // Delay vault.get so an unrelated local edit happens while the refresh is in flight.
+    let releaseGet!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseGet = resolve; });
+    const origGet = vault.get.bind(vault);
+    const getSpy = vi.spyOn(vault, 'get').mockImplementation(async (id) => {
+      await gate;
+      return origGet(id);
+    });
+
+    vault.values.set(collectionId, 'coll-v2');
+    const nextBlob = blob('', '');
+    localStorage.setItem('lingua-workspace-tool-state', nextBlob);
+    window.dispatchEvent(new StorageEvent('storage', { key: 'lingua-workspace-tool-state', newValue: nextBlob }));
+    useWorkspaceToolStore.getState().updateRequest('req-1', { name: 'renamed-in-flight' });
+    releaseGet();
+
+    await vi.waitFor(() => {
+      expect(useWorkspaceToolStore.getState().collectionVariables[0]?.value).toBe('coll-v2');
+      expect(useWorkspaceToolStore.getState().requests[0]?.name).toBe('renamed-in-flight');
+    });
+    getSpy.mockRestore();
+
+    // Delayed vault write settling after storage event triggers refresh via BroadcastChannel.
+    vault.values.set(collectionId, 'coll-v3');
+    const sender = new BroadcastChannel('lingua-http-env-vault-sync');
+    sender.postMessage('vault-synced');
+    await vi.waitFor(() => {
+      expect(useWorkspaceToolStore.getState().collectionVariables[0]?.value).toBe('coll-v3');
+    });
+    sender.close();
+  });
+
+  it('preserves a local secret edit made alongside a cross-tab event while legacy migration is in flight', async () => {
+    localStorage.setItem('lingua-workspace-tool-state', blob('coll-legacy', 'req-legacy'));
+    let releaseSet!: () => void;
+    const setGate = new Promise<void>((resolve) => { releaseSet = resolve; });
+    const origSet = vault.set.bind(vault);
+    vi.spyOn(vault, 'set').mockImplementationOnce(async (id, value) => {
+      await setGate;
+      return origSet(id, value);
+    });
+
+    const { useWorkspaceToolStore } = await bootToolStore();
+    // Wait until migration starts (vault.set called) while still paused on setGate.
+    await vi.waitFor(() => expect(vault.set).toHaveBeenCalled());
+
+    // Local user edits collection secret AND another tab sends a blanked storage event.
+    useWorkspaceToolStore.setState({
+      collectionVariables: [
+        { id: 'var-c', key: 'COLL_TOKEN', value: 'coll-local-edit', secret: true },
+        { id: 'var-p', key: 'path', value: 'users', secret: false },
+      ],
+    });
+    const blankBlob = blob('', '');
+    localStorage.setItem('lingua-workspace-tool-state', blankBlob);
+    window.dispatchEvent(new StorageEvent('storage', { key: 'lingua-workspace-tool-state', newValue: blankBlob }));
+
+    releaseSet();
+
+    await vi.waitFor(() => {
+      expect(vault.values.get(collectionId)).toBe('coll-local-edit');
+      expect(useWorkspaceToolStore.getState().collectionVariables[0]?.value).toBe('coll-local-edit');
+    });
+    expect(vault.values.get(requestId)).toBe('req-legacy');
+  });
+
+  it('persists an incoming non-blank secret past debounce and coalesces rapid cross-tab storage bursts', async () => {
+    localStorage.setItem('lingua-workspace-tool-state', blob('coll-old', 'req-old'));
+    const { useWorkspaceToolStore } = await bootToolStore();
+    await vi.waitFor(() => expect(vault.values.get(collectionId)).toBe('coll-old'));
+
+    // Another tab in plaintext fallback sends a non-blank secret value: keep it AND persist it past debounce.
+    const plaintextBlob = blob('coll-plaintext-newer', 'req-old');
+    localStorage.setItem('lingua-workspace-tool-state', plaintextBlob);
+    window.dispatchEvent(new StorageEvent('storage', { key: 'lingua-workspace-tool-state', newValue: plaintextBlob }));
+    await vi.waitFor(() => expect(vault.values.get(collectionId)).toBe('coll-plaintext-newer'));
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(useWorkspaceToolStore.getState().collectionVariables[0]?.value).toBe('coll-plaintext-newer');
+    expect(vault.values.get(collectionId)).toBe('coll-plaintext-newer');
+
+    // Burst of 5 storage events should coalesce into one vault refresh pass (2 reads: coll + req).
+    const getSpy = vi.spyOn(vault, 'get');
+    getSpy.mockClear();
+    const blankBlob = blob('', '');
+    localStorage.setItem('lingua-workspace-tool-state', blankBlob);
+    for (let i = 0; i < 5; i += 1) {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'lingua-workspace-tool-state', newValue: blankBlob }));
+    }
+    await vi.waitFor(() => expect(getSpy).toHaveBeenCalledTimes(2));
+  });
+
+  it('does not revert a local secret edit whose vault write is still in flight when a debounced refresh runs', async () => {
+    localStorage.setItem('lingua-workspace-tool-state', blob('coll-v1', 'req-v1'));
+    const { useWorkspaceToolStore } = await bootToolStore();
+    await vi.waitFor(() => expect(vault.values.get(collectionId)).toBe('coll-v1'));
+
+    // Schedule a cross-tab refresh, then start a slow local secret write before the 50ms debounce fires.
+    const blankBlob = blob('', '');
+    localStorage.setItem('lingua-workspace-tool-state', blankBlob);
+    window.dispatchEvent(new StorageEvent('storage', { key: 'lingua-workspace-tool-state', newValue: blankBlob }));
+
+    let releaseWrite!: () => void;
+    const writeGate = new Promise<void>((resolve) => { releaseWrite = resolve; });
+    const origSet = vault.set.bind(vault);
+    vi.spyOn(vault, 'set').mockImplementationOnce(async (id, value) => {
+      await writeGate;
+      return origSet(id, value);
+    });
+
+    useWorkspaceToolStore.setState({
+      collectionVariables: [
+        { id: 'var-c', key: 'COLL_TOKEN', value: 'coll-local-pending', secret: true },
+        { id: 'var-p', key: 'path', value: 'users', secret: false },
+      ],
+    });
+
+    // Wait past the 50ms debounce while vault still has 'coll-v1' (write hasn't settled yet).
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(useWorkspaceToolStore.getState().collectionVariables[0]?.value).toBe('coll-local-pending');
+
+    releaseWrite();
+    await vi.waitFor(() => expect(vault.values.get(collectionId)).toBe('coll-local-pending'));
+    expect(useWorkspaceToolStore.getState().collectionVariables[0]?.value).toBe('coll-local-pending');
   });
 });

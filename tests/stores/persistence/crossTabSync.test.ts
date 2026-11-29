@@ -188,6 +188,69 @@ describe('attachCrossTabSync', () => {
     expect(addEventListener).not.toHaveBeenCalled();
     addEventListener.mockRestore();
   });
+
+  it('invokes onSyncStart and onSyncEnd in pairs even when rehydrate throws', () => {
+    const store = fakeStore();
+    const events: string[] = [];
+    attachCrossTabSync(store, {
+      defaults: () => ({}),
+      onSyncStart: () => events.push('start'),
+      onSyncEnd: () => events.push('end'),
+    });
+
+    localStorage.setItem('probe', JSON.stringify({ state: {}, version: 2 }));
+    window.dispatchEvent(new StorageEvent('storage', { key: 'probe' }));
+    expect(events).toEqual(['start', 'end']);
+
+    store.persist.rehydrate.mockImplementationOnce(() => {
+      throw new Error('boom');
+    });
+    window.dispatchEvent(new StorageEvent('storage', { key: 'probe' }));
+    expect(events).toEqual(['start', 'end', 'start', 'end']);
+  });
+
+  it('waits for promise-returning rehydrate to settle before calling onSyncEnd', async () => {
+    const store = fakeStore();
+    const events: string[] = [];
+    attachCrossTabSync(store, {
+      defaults: () => ({}),
+      onSyncStart: () => events.push('start'),
+      onSyncEnd: () => events.push('end'),
+    });
+
+    let resolveHydrate!: () => void;
+    store.persist.rehydrate.mockImplementationOnce(
+      () => new Promise<void>((resolve) => { resolveHydrate = resolve; })
+    );
+    localStorage.setItem('probe', JSON.stringify({ state: {}, version: 2 }));
+    window.dispatchEvent(new StorageEvent('storage', { key: 'probe' }));
+    expect(events).toEqual(['start']);
+    resolveHydrate();
+    await vi.waitFor(() => expect(events).toEqual(['start', 'end']));
+
+    let rejectHydrate!: (err: Error) => void;
+    store.persist.rehydrate.mockImplementationOnce(
+      () => new Promise<void>((_resolve, reject) => { rejectHydrate = reject; })
+    );
+    window.dispatchEvent(new StorageEvent('storage', { key: 'probe' }));
+    expect(events).toEqual(['start', 'end', 'start']);
+    rejectHydrate(new Error('async boom'));
+    await vi.waitFor(() => expect(events).toEqual(['start', 'end', 'start', 'end']));
+  });
+
+  it('returns a detach handle that removes window listeners', () => {
+    const first = fakeStore();
+    const second = fakeStore();
+    const detachFirst = attachCrossTabSync(first, { defaults: () => ({}) });
+    attachCrossTabSync(second, { defaults: () => ({}) });
+    detachFirst();
+
+    localStorage.setItem('probe', JSON.stringify({ state: {}, version: 2 }));
+    window.dispatchEvent(new StorageEvent('storage', { key: 'probe' }));
+
+    expect(first.persist.rehydrate).not.toHaveBeenCalled();
+    expect(second.persist.rehydrate).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('lingua-ai across tabs', () => {
