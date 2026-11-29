@@ -287,6 +287,23 @@ describe('renderer locale bundle boundary', () => {
     expect(readFileSync(resolve(__dirname, '../../src/renderer/components/DeveloperUtilities/ToolAnswerParts.tsx'), 'utf8')).toContain("import '../../i18n/toolAnswersCatalog'");
   });
 
+  it('keeps the QR code panel copy out of the English boot catalog', () => {
+    const bootCatalog = JSON.parse(
+      readFileSync(resolve(__dirname, '../../src/renderer/i18n/locales/en/common.json'), 'utf8')
+    ) as Record<string, string>;
+    // The launcher reads the tool's title, label and description at boot.
+    expect(Object.keys(bootCatalog).filter((key) => key.startsWith('utilities.tool.qrCode.')).sort()).toEqual([
+      'utilities.tool.qrCode.description',
+      'utilities.tool.qrCode.label',
+      'utilities.tool.qrCode.titleLabel',
+    ]);
+    expect(rendererI18n).not.toContain('locales/en/qrCode.json');
+    expect(rendererI18n).toContain("import('./locales/es/qrCode.json')");
+    const registration = readFileSync(resolve(__dirname, '../../src/renderer/i18n/qrCodeCatalog.ts'), 'utf8');
+    expect(registration).toContain("import en from './locales/en/qrCode.json'");
+    expect(readFileSync(resolve(__dirname, '../../src/renderer/components/DeveloperUtilities/panels/QrCodePanel.tsx'), 'utf8')).toContain("import '../../../i18n/qrCodeCatalog'");
+  });
+
   it('keeps language selection metadata free of catalog imports', () => {
     expect(languageMetadata).not.toMatch(/common\.json/u);
   });

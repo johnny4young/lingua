@@ -6,6 +6,7 @@ import { CopyButton } from '../CopyButton';
 import { FileDropZone } from '../../ui/FileDropZone';
 import { QR_DEFAULT_DARK, QR_DEFAULT_LIGHT, QR_ERROR_CORRECTION_LEVELS, QR_HIGH_CONTRAST_DARK, QR_HIGH_CONTRAST_LIGHT, copyPngDataUrlToClipboard, decodeQrFromFile, generateQrPngDataUrl, generateQrSvgDataUrl, isContrastSafeForQr, isQrErrorCorrectionLevel, qrCapacityFor, wcagContrastRatio } from '../../../utils/qrCode';
 import type { QrDecodeResult, QrErrorCorrectionLevel, QrGenerationResult } from '../../../utils/qrCode';
+import '../../../i18n/qrCodeCatalog';
 
 type QrPanelMode = 'generate' | 'decode';
 type CopyPngState = 'idle' | 'success' | 'unsupported' | 'failed';

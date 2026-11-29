@@ -27,7 +27,7 @@ export const BRAND = {
   groundTo: '#04090A',
 };
 
-/** Corner radius per platform on the 160-unit grid. */
+/** Corner radius per platform on the 160-unit grid; macOS draws its grid on the inset tile. */
 export const RADIUS = { mac: 36, windows: 9.6, web: 28.8, maskable: 0 };
 
 /** At this size and below the leader is dropped: the l and a larger pulse only. */
@@ -73,19 +73,69 @@ export function markShapes({ lite = false, glyphFill = BRAND.paper, leaderFill =
   ];
 }
 
+/** macOS Big Sur grid: an 824 px tile centred on the 1024 px canvas, the rest transparent. */
+export const MAC_TILE = 824 / 1024;
+
+const tileUnits = canvasPx => round((canvasPx * GRID) / (1024 * MAC_TILE));
+
+/** The shadow macOS system icons bake in, measured in canvas px and drawn in tile units. */
+const MAC_SHADOW = { dy: tileUnits(8), blur: tileUnits(14), opacity: 0.25 };
+
+/** Apple's continuous corner: a circular arc eased into each edge by cubic transitions. */
+function continuousSquare(size, radius, smoothing = 0.6) {
+  const rad = degrees => (degrees * Math.PI) / 180;
+  const p = (1 + smoothing) * radius;
+  const arcDegrees = 90 * (1 - smoothing);
+  const arc = Math.sin(rad(arcDegrees / 2)) * radius * Math.SQRT2;
+  const c = radius * Math.tan(rad((90 - arcDegrees) / 4)) * Math.cos(rad(45 * smoothing));
+  const d = c * Math.tan(rad(45 * smoothing));
+  const b = (p - arc - c - d) / 3;
+  const a = 2 * b;
+  // Top-right corner as relative points; each next corner turns it 90 degrees clockwise.
+  let corner = [[a, 0, a + b, 0, a + b + c, d], [arc, arc], [d, c, d, b + c, d, a + b + c]];
+  let path = `M${round(p)} 0`;
+  for (const [x, y] of [[size - p, 0], [size, size - p], [p, size], [0, p]]) {
+    const [enter, arcEnd, leave] = corner.map(points => points.map(round).join(' '));
+    path += `L${round(x)} ${round(y)}c${enter}a${round(radius)} ${round(radius)} 0 0 1 ${arcEnd}c${leave}`;
+    corner = corner.map(points => points.flatMap((value, i) => (i % 2 ? [] : [-points[i + 1], value])));
+  }
+  return `${path}Z`;
+}
+
+function groundDefs(extra = '') {
+  return `<defs>
+    <linearGradient id="ground" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="${BRAND.groundFrom}"/>
+      <stop offset="1" stop-color="${BRAND.groundTo}"/>
+    </linearGradient>${extra}
+  </defs>`;
+}
+
 /** App icon: the Ink ground plus the mark. Maskable keeps the mark inside the 80 % safe circle. */
 export function appIconSvg({ radius, px = 1024, maskable = false }) {
   const shapes = markShapes({ lite: px <= LITE_MAX_PX }).join('\n    ');
   const body = maskable ? `<g transform="translate(16 16) scale(0.8)">\n    ${shapes}\n  </g>` : shapes;
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${GRID} ${GRID}" width="${px}" height="${px}">
-  <defs>
-    <linearGradient id="ground" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="${BRAND.groundFrom}"/>
-      <stop offset="1" stop-color="${BRAND.groundTo}"/>
-    </linearGradient>
-  </defs>
+  ${groundDefs()}
   <rect width="${GRID}" height="${GRID}" rx="${radius}" fill="url(#ground)"/>
   ${body}
+</svg>
+`;
+}
+
+/** macOS app icon: the ground as a continuous-corner tile with the system shadow, inset to the Big Sur grid. */
+function macIconSvg(px = 1024) {
+  const tile = continuousSquare(GRID, RADIUS.mac);
+  const shapes = markShapes({ lite: px <= LITE_MAX_PX }).join('\n    ');
+  const inset = (GRID * (1 - MAC_TILE)) / 2;
+  const blur = `\n    <filter id="shadow"><feGaussianBlur stdDeviation="${MAC_SHADOW.blur}"/></filter>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${GRID} ${GRID}" width="${px}" height="${px}">
+  ${groundDefs(blur)}
+  <g transform="translate(${inset} ${inset}) scale(${MAC_TILE})">
+    <path d="${tile}" transform="translate(0 ${MAC_SHADOW.dy})" fill="#000" fill-opacity="${MAC_SHADOW.opacity}" filter="url(#shadow)"/>
+    <path d="${tile}" fill="url(#ground)"/>
+    ${shapes}
+  </g>
 </svg>
 `;
 }
@@ -197,7 +247,7 @@ export function svgOutputs() {
   };
   const copies = prefix => Object.fromEntries(Object.entries(brand).map(([name, svg]) => [`${prefix}/${name}`, svg]));
   return {
-    'assets/icon.svg': appIconSvg({ radius: RADIUS.mac }),
+    'assets/icon.svg': macIconSvg(),
     ...copies('assets/brand'),
     'public/favicon.svg': favicon,
     'website/public/favicon.svg': favicon,
@@ -327,23 +377,16 @@ async function writeAll() {
     if (!rendered.has(svg)) rendered.set(svg, await rasterize(sharp, svg));
     await write(relative, rendered.get(svg));
   }
-  const cache = new Map();
-  const png = async (radius, px) => {
-    const key = `${radius}:${px}`;
-    if (!cache.has(key)) cache.set(key, await rasterize(sharp, appIconSvg({ radius, px })));
-    return cache.get(key);
-  };
   const icns = [];
   for (const [type, px] of ICNS_TYPES) {
-    if (!ICNS_ARGB_TYPES.has(type)) icns.push([type, await png(RADIUS.mac, px)]);
-    else {
-      const raw = await sharp(Buffer.from(appIconSvg({ radius: RADIUS.mac, px }))).ensureAlpha().raw().toBuffer();
-      icns.push([type, encodeArgb(raw)]);
-    }
+    const svg = macIconSvg(px);
+    const argb = ICNS_ARGB_TYPES.has(type);
+    if (!argb && !rendered.has(svg)) rendered.set(svg, await rasterize(sharp, svg));
+    icns.push([type, argb ? encodeArgb(await sharp(Buffer.from(svg)).ensureAlpha().raw().toBuffer()) : rendered.get(svg)]);
   }
   await write('assets/icon.icns', encodeIcns(icns));
   const ico = [];
-  for (const px of ICO_SIZES) ico.push([px, await png(RADIUS.windows, px)]);
+  for (const px of ICO_SIZES) ico.push([px, await rasterize(sharp, appIconSvg({ radius: RADIUS.windows, px }))]);
   await write('assets/icon.ico', encodeIco(ico));
 }
 
