@@ -15,18 +15,25 @@
   }
 
   .answer-column-header-answers {
-    display: inline-flex;
+    right: 22px;
+    display: flex;
+    align-items: center;
     gap: 6px;
+    min-width: 0;
+  }
+
+  .answer-column-header-context {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .answer-column-header-changes {
-    position: absolute;
-    top: 50%;
-    right: 22px;
+    flex: none;
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    transform: translateY(-50%);
+    margin-left: auto;
     border-radius: 4px;
     color: var(--color-fg-muted);
     cursor: pointer;
@@ -37,6 +44,7 @@
   }
 
   .answer-column-header-title {
+    flex: none;
     color: var(--color-fg-base);
     font-weight: 620;
   }

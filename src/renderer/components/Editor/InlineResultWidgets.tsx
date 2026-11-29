@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useTranslation } from 'react-i18next';
 import type * as monacoTypes from 'monaco-editor';
 import { useResultStore, type LineResult } from '../../stores/resultStore';
 import { useLiveRunStore } from '../../stores/liveRunStore';
+import { useDebuggerStore } from '../../stores/debuggerStore';
+import { useEditorStore } from '../../stores/editorStore';
+import { MODULE_FRAME, pauseDepth, pausedFunctionName, stackRows } from '../../utils/debuggerStack';
 import { lineAnswerDelta, type AnswerDelta } from '../Answer/answerDelta';
 import type { LineTimingEntry } from '../../types/execution';
 import { AnswerColumnHeader } from './AnswerColumnHeader';
@@ -24,6 +28,7 @@ import { LiveLineAnswers } from './LiveLineAnswers';
 import { WHOLE_LINE_END, answerLayout, placeRow, shiftSourceLine, type AnswerRow } from './answerLayout';
 import { dropRunStateWithItsTab } from '../../stores/dropRunStateWithItsTab';
 import { enclosingLoop, loopTotalsKey, type EnclosingLoop } from './liveLineModel';
+import '../../i18n/answersCatalog';
 import './inlineAnswers.css';
 
 const INLINE_RESULT_WIDGET_PREFIX = 'lingua.inlineResult';
@@ -94,9 +99,10 @@ export function InlineResultWidgets({
   }, [answers, previous, widgets]);
   // The run the kept answers come from is said once, where this run has not reached yet.
   const firstKept = widgets.reduce((first, widget) => (widget.kept && widget.line < first ? widget.line : first), Infinity);
+  const pausedFrame = usePausedFrameLabel(tabId);
   return (
     <>
-      {header && editor && headerSlot ? createPortal(<AnswerColumnHeader editor={editor} tabId={tabId} since={since} />, headerSlot) : null}
+      {header && editor && headerSlot ? createPortal(<AnswerColumnHeader editor={editor} tabId={tabId} since={since} detail={pausedFrame} />, headerSlot) : null}
       {editor ? <LiveLineAnswers editor={editor} tabId={tabId} language={language} onShown={setLiveLines} /> : null}
       {widgets.map(widget =>
         createPortal(
@@ -115,6 +121,17 @@ export function InlineResultWidgets({
       )}
     </>
   );
+}
+
+/** While the debugger holds this tab its answers are the paused frame's values, so the header names that frame. */
+function usePausedFrameLabel(tabId: string | null): string | undefined {
+  const { t } = useTranslation();
+  const callStack = useDebuggerStore(state => (state.pausedFrame && state.pausedFrame.tabId === tabId ? state.pausedFrame.callStack : null));
+  const name = useMemo(() => (callStack ? pausedFunctionName(stackRows(callStack)) : null), [callStack]);
+  const fileName = useEditorStore(state => (name === '' ? state.tabs.find(tab => tab.id === tabId)?.name : undefined));
+  if (!callStack || name === null) return undefined;
+  if (name) return t('answers.header.frame', { name, depth: pauseDepth(callStack) });
+  return t('answers.header.module', { name: fileName || MODULE_FRAME });
 }
 
 /** The pass count of the open loop around each answered line, while the run is live. */
