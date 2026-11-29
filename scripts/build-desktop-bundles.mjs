@@ -45,7 +45,24 @@ function describeTarget(config) {
 // Start from a clean tree so stale chunks never ship inside the asar.
 await rm(resolve(repoRoot, '.vite'), { recursive: true, force: true });
 
-for (const config of await getDesktopBuildConfigs(repoRoot)) {
+const configs = await getDesktopBuildConfigs(repoRoot);
+const isRendererConfig = (config) =>
+  String(config.build?.outDir ?? '')
+    .replaceAll('\\', '/')
+    .includes(`.vite/renderer/${RENDERER_NAME}`);
+const cjsConfigs = configs.filter((config) => !isRendererConfig(config));
+const rendererConfigs = configs.filter(isRendererConfig);
+
+// Main, preload, sqlHost, and sqlLocal write distinct files into .vite/build with emptyOutDir: false.
+const cjsResults = await Promise.allSettled(
+  cjsConfigs.map(async (config) => {
+    process.stdout.write(`[build-desktop-bundles] target: ${describeTarget(config)}\n`);
+    await build({ configFile: false, logLevel: 'warn', ...config, clearScreen: false });
+  })
+);
+const firstCjsFailure = cjsResults.find((result) => result.status === 'rejected');
+if (firstCjsFailure) throw firstCjsFailure.reason;
+for (const config of rendererConfigs) {
   process.stdout.write(`[build-desktop-bundles] target: ${describeTarget(config)}\n`);
   await build({ configFile: false, logLevel: 'warn', ...config, clearScreen: false });
 }

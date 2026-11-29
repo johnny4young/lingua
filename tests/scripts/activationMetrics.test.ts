@@ -12,8 +12,8 @@ import { activationSurfaceIncludes, parseArgs } from '../../scripts/measure-acti
 const repoRoot = path.resolve(__dirname, '../..');
 
 describe('activation performance metrics', () => {
-  it('keeps desktop-only runs independent from web prerequisites', () => {
-    const options = parseArgs(['--surface=desktop', '--samples=2', '--skip-build']);
+  it('keeps desktop-only runs independent from web prerequisites and strips pnpm arg separator', () => {
+    const options = parseArgs(['--', '--surface=desktop', '--samples=2', '--skip-build']);
 
     expect(options).toMatchObject({
       surface: 'desktop',

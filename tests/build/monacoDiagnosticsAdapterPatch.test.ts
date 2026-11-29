@@ -1,5 +1,24 @@
+// @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.hoisted(() => {
+  if (typeof document !== 'undefined' && typeof document.queryCommandSupported !== 'function') {
+    document.queryCommandSupported = () => false;
+  }
+  if (typeof window !== 'undefined' && typeof window.matchMedia !== 'function') {
+    window.matchMedia = ((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia;
+  }
+});
 import { editor, languages, Uri } from 'monaco-editor/esm/vs/editor/editor.api.js';
 import { DiagnosticsAdapter } from 'monaco-editor/esm/vs/language/typescript/languageFeatures.js';
 

@@ -26,32 +26,54 @@ permissions:
 
 jobs:
   changes:
-    name: Choose the macOS lane
+    name: Choose the CI lanes
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       macos: ${{ steps.pick.outputs.macos }}
+      sql_engines: ${{ steps.pick.outputs.sql_engines }}
+      windows: ${{ steps.pick.outputs.windows }}
+      web_e2e: ${{ steps.pick.outputs.web_e2e }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      # Skip only when every changed path is on the first list and none is on the
-      # second, which holds what only the macOS lane runs (worker sources included,
-      # so the worker CSP smoke sees them). Any other path runs it.
-      # grep exits 2 on an error, so only a clean no-match (1) can skip.
+      # Fail-closed safe-to-skip allowlists: grep exits 2 on error, so only a
+      # clean no-match (exit 1) outside each lane's known-irrelevant paths can
+      # skip that lane. Any unrecognized root/config file or git error runs it.
       - id: pick
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           macos=true
+          sql_engines=true
+          windows=true
+          web_e2e=true
           if [ -n "$BASE_SHA" ] && files="$(git diff --name-only --no-renames "$BASE_SHA...$HEAD_SHA")" && [ -n "$files" ]; then
             grep -vqE '^(docs/|src/renderer/|src/web/|tests/|license-server/|update-server/|\.github/(ISSUE_TEMPLATE/|workflows/|[^/]+$)|[^/]+\.md$)' <<<"$files" && others=0 || others=$?
             grep -qE '^(docs/performance/|src/renderer/.*[dD]esktopSmoke|src/renderer/workers/|src/renderer/monaco\.ts$|src/renderer/runtime/(duckdb|utilityCompute)Client\.ts$|src/renderer/runners/(workerRunnerShell|go|python|ruby)\.ts$|tests/build/|tests/cli/|tests/shared/runCapsule|tests/website/|\.github/workflows/ci\.yml$)' <<<"$files" && macos_only=0 || macos_only=$?
             if [ "$others" -eq 1 ] && [ "$macos_only" -eq 1 ]; then macos=false; fi
+
+            grep -vqE '^(docs/|website/|license-server/|update-server/|src/web/|src/cli/|tests/|\.github/(ISSUE_TEMPLATE/|workflows/|[^/]+$)|[^/]+\.md$)' <<<"$files" && sql_other=0 || sql_other=$?
+            grep -qE '^(tests/integration/|tests/__fixtures__/|\.github/workflows/ci\.yml$)' <<<"$files" && sql_only=0 || sql_only=$?
+            if [ "$sql_other" -eq 1 ] && [ "$sql_only" -eq 1 ]; then sql_engines=false; fi
+
+            grep -vqE '^(docs/|website/|license-server/|update-server/|src/renderer/|src/web/|tests/(components|e2e|hooks|stores|utils|renderer|web|website|docs|data|i18n|languageIntelligence|perf|plugins|runners|runtime|services|smoke|validation|workers|agentPlugin)/|\.github/(ISSUE_TEMPLATE/|workflows/|[^/]+$)|[^/]+\.md$)' <<<"$files" && win_other=0 || win_other=$?
+            grep -qE '^(\.github/workflows/ci\.yml$)' <<<"$files" && win_only=0 || win_only=$?
+            if [ "$win_other" -eq 1 ] && [ "$win_only" -eq 1 ]; then windows=false; fi
+
+            grep -vqE '^(docs/|website/|license-server/|update-server/|src/main/|src/preload/|src/cli/|tests/(main|cli|ipc|docs|scripts|website|integration)/|\.github/(ISSUE_TEMPLATE/|workflows/|[^/]+$)|[^/]+\.md$)' <<<"$files" && web_other=0 || web_other=$?
+            grep -qE '^(\.github/workflows/ci\.yml$)' <<<"$files" && web_only=0 || web_only=$?
+            if [ "$web_other" -eq 1 ] && [ "$web_only" -eq 1 ]; then web_e2e=false; fi
           fi
-          echo "macos=$macos" | tee -a "$GITHUB_OUTPUT"
+          {
+            echo "macos=$macos"
+            echo "sql_engines=$sql_engines"
+            echo "windows=$windows"
+            echo "web_e2e=$web_e2e"
+          } | tee -a "$GITHUB_OUTPUT"
 
   # The Linux gates run as parallel jobs. In one serial job a failing test
   # skipped every step behind it (the web build, the performance budget, the
@@ -188,6 +210,8 @@ jobs:
 
   sql-engines:
     name: SQL host against server engines
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.sql_engines == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -395,6 +419,10 @@ jobs:
           node-version-file: .nvmrc
           check-latest: true
           cache: 'pnpm'
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            license-server/pnpm-lock.yaml
+            update-server/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       # Qualify the native Vite resolver on every release OS without signing
       # or publishing. Packaging/notarization remain separate release gates.
@@ -426,6 +454,10 @@ jobs:
           node-version-file: .nvmrc
           check-latest: true
           cache: 'pnpm'
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            license-server/pnpm-lock.yaml
+            update-server/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       # Qualify the native Vite resolver on every release OS without signing
       # or publishing. Packaging/notarization remain separate release gates.
@@ -606,56 +638,64 @@ jobs:
 
   web-e2e:
     name: Web end-to-end (Playwright) ${{ matrix.shard }}/5
+    needs: changes
     runs-on: ubuntu-latest
     # The suite is ~580 tests. A hosted runner has few workers, so the ceiling
     # is generous rather than tuned.
     timeout-minutes: 30
     # PRs only, matching windows-path-hardening: this catches regressions at
     # review time, and a direct push to main has already been through it.
-    if: github.event_name == 'pull_request'
-    # Five shards on separate runners, because a hosted runner's 4 vCPUs
-    # already saturate at Playwright's default 2 workers: 3 or 4 workers saved
-    # nothing measurable and added timing failures. Each shard builds its own
-    # dist/web (about 6 s) rather than sharing one, because a build and the dev
-    # license keypair minted for it belong together. fail-fast stays off so one
-    # red shard does not discard the other shards' results, and re-running
-    # failed jobs repeats only the shard that failed.
+    # Keep the matrix job itself running on every PR so all 5 required check
+    # names expand cleanly; step-level guards skip work on non-web PRs.
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4, 5]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - name: Skip notice
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.web_e2e == 'false' }}
+        run: echo "No web/renderer/shared/e2e paths changed; skipping Playwright shard ${{ matrix.shard }}/5."
+      - if: ${{ needs.changes.result != 'success' || needs.changes.outputs.web_e2e == 'true' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: ${{ needs.changes.result != 'success' || needs.changes.outputs.web_e2e == 'true' }}
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - if: ${{ needs.changes.result != 'success' || needs.changes.outputs.web_e2e == 'true' }}
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
           check-latest: true
           cache: 'pnpm'
-      - run: pnpm install --frozen-lockfile
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            license-server/pnpm-lock.yaml
+            update-server/pnpm-lock.yaml
+      - if: ${{ needs.changes.result != 'success' || needs.changes.outputs.web_e2e == 'true' }}
+        run: pnpm install --frozen-lockfile
       # PLAYWRIGHT_BROWSERS_PATH=0 keeps the download inside node_modules, where
       # the e2e runner looks for it. No cache: this job runs only on pull
       # requests, and a PR's cache entry is invisible to every other PR.
       - name: Install Chromium
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.web_e2e == 'true' }}
         run: pnpm exec playwright install --with-deps chromium
         env:
           PLAYWRIGHT_BROWSERS_PATH: '0'
       # The same-origin e2e web build OOMs on the default heap; see
       # docs/DEVELOPMENT.md, Web build, Heap for the same-origin e2e build.
       - name: Web end-to-end suite
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.web_e2e == 'true' }}
         run: pnpm run test:e2e:web --shard="$SHARD/5"
         env:
           NODE_OPTIONS: '--max-old-space-size=8192'
           PLAYWRIGHT_BROWSERS_PATH: '0'
-          # Shards are contiguous slices in file order, and the slow specs
-          # cluster near the end. Test counts per shard from measured durations;
-          # every test still lands in exactly one shard.
-          PWTEST_SHARD_WEIGHTS: '112:130:123:114:98'
+          # Shards are contiguous slices in file order; rebalanced from measured
+          # PR durations so shard 2 no longer bottlenecks the wall clock.
+          PWTEST_SHARD_WEIGHTS: '105:100:112:149:127'
           SHARD: ${{ matrix.shard }}
       # Traces and screenshots are what make a red run diagnosable; without
       # them a failure here is just a name and a line number.
       - name: Upload first-use visual evidence
-        if: always()
+        if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.web_e2e == 'true') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: first-use-web-shard-${{ matrix.shard }}
@@ -663,7 +703,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
       - name: Upload Playwright artifacts
-        if: failure()
+        if: ${{ failure() && (needs.changes.result != 'success' || needs.changes.outputs.web_e2e == 'true') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           # Shards run in the same workflow run, and artifact names must be
@@ -672,7 +712,7 @@ jobs:
           path: output/playwright/
           retention-days: 7
       - name: Upload Capsule Workspace integrity visual evidence
-        if: always()
+        if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.web_e2e == 'true') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: capsule-integrity-web-shard-${{ matrix.shard }}
@@ -682,14 +722,12 @@ jobs:
 
   windows-path-hardening:
     name: Windows platform hardening
+    needs: changes
     runs-on: windows-latest
     timeout-minutes: 20
-    # Windows runners count 2× against the Actions budget, and the
-    # path/npm-launcher tests are regression guards that only matter
-    # when changes land on main. Skip on push (the linux-gates job
-    # ran on the PR already), keep on PR so the catch is at review
-    # time. Saves ~6-10 min per direct push to main.
-    if: github.event_name == 'pull_request'
+    # Windows runners count 2x against the Actions budget; skip on push and
+    # on PRs that never touch desktop/CLI/shared/Windows-guarded paths.
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.windows == 'true') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -698,6 +736,10 @@ jobs:
           node-version-file: .nvmrc
           check-latest: true
           cache: 'pnpm'
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            license-server/pnpm-lock.yaml
+            update-server/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       # Do not route through `pnpm test -- <file>` here: pnpm expands that to
       # `vitest run -- <file>`, and Vitest treats the path after `--` as a

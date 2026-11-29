@@ -222,24 +222,37 @@ describe('CI workflow', () => {
     expect(setup('desktop-bundles-macos').length).toBeGreaterThan(1);
   });
 
-  describe.skipIf(process.platform === 'win32')('macOS lane on a pull request', () => {
+  describe.skipIf(process.platform === 'win32')('CI lane selection on a pull request', () => {
     const pick = stepsOf(workflow, 'changes').find(step => step.id === 'pick')?.run ?? '';
     // Runs the real step script once per diff in one shell, with git replaced by a function.
     const driver = `git() { [ -z "$FAKE_GIT_FAIL" ] || return 128; printf '%s\\n' "$FAKE_DIFF"; }
-for FAKE_DIFF in "$@"; do (eval "$PICK"); done`;
+for FAKE_DIFF in "$@"; do (eval "$PICK"); echo "---"; done`;
 
-    function lanes(diffs: string[][], env: Record<string, string> = {}): string[] {
+    function lanes(
+      diffs: string[][],
+      env: Record<string, string> = {}
+    ): Array<Record<string, string>> {
       const result = spawnSync('bash', ['-e', '-c', driver, 'lane', ...diffs.map(files => files.join('\n'))], {
         encoding: 'utf-8',
         env: { PATH: process.env.PATH, PICK: pick, BASE_SHA: 'base', HEAD_SHA: 'head', GITHUB_OUTPUT: '/dev/null', ...env },
       });
       expect(result.status, result.stderr).toBe(0);
-      const picked = result.stdout.trim().split('\n');
-      expect(picked).toHaveLength(diffs.length);
-      return picked;
+      const blocks = result.stdout
+        .trim()
+        .split(/\n---\n?/u)
+        .filter(Boolean);
+      expect(blocks).toHaveLength(diffs.length);
+      return blocks.map(block => {
+        const record: Record<string, string> = {};
+        for (const line of block.trim().split('\n')) {
+          const [key, value] = line.split('=');
+          if (key) record[key] = value ?? '';
+        }
+        return record;
+      });
     }
 
-    const lane = (files: string[], env?: Record<string, string>) => lanes([files], env)[0];
+    const lane = (files: string[], env?: Record<string, string>) => lanes([files], env)[0]!;
 
     it('skips macOS when no changed path reaches the packaged app', () => {
       const diffs = [
@@ -252,7 +265,7 @@ for FAKE_DIFF in "$@"; do (eval "$PICK"); done`;
         ['.github/ISSUE_TEMPLATE/bug_report.yml', '.github/workflows/release.yml', '.github/dependabot.yml'],
       ];
       const picked = lanes(diffs);
-      expect(diffs.filter((_, index) => picked[index] !== 'macos=false')).toEqual([]);
+      expect(diffs.filter((_, index) => picked[index]?.macos !== 'false')).toEqual([]);
     });
 
     it('runs macOS for any path the packaged app or a macOS-only step reads', () => {
@@ -288,36 +301,96 @@ for FAKE_DIFF in "$@"; do (eval "$PICK"); done`;
         '.github/actions/setup/action.yml',
       ];
       const picked = lanes(files.map(file => [file]));
-      expect(files.filter((_, index) => picked[index] !== 'macos=true')).toEqual([]);
-      expect(lane(['docs/USAGE.md', 'src/main/updater.ts'])).toBe('macos=true');
+      expect(files.filter((_, index) => picked[index]?.macos !== 'true')).toEqual([]);
+      expect(lane(['docs/USAGE.md', 'src/main/updater.ts']).macos).toBe('true');
     });
 
-    it('runs macOS when the diff is empty, cannot be read or has no base', () => {
-      expect(lane([])).toBe('macos=true');
-      expect(lane(['docs/USAGE.md'], { FAKE_GIT_FAIL: '1' })).toBe('macos=true');
-      expect(lane(['docs/USAGE.md'], { BASE_SHA: '' })).toBe('macos=true');
+    it('skips sql_engines, windows, and web_e2e only on known-irrelevant paths and fails closed on unknown root files or errors', () => {
+      const allTrue = { macos: 'true', sql_engines: 'true', windows: 'true', web_e2e: 'true' };
+      expect(lane(['docs/USAGE.md'])).toEqual({
+        macos: 'false',
+        sql_engines: 'false',
+        windows: 'false',
+        web_e2e: 'false',
+      });
+      expect(lane(['website/src/pages/index.astro'])).toEqual({
+        macos: 'true',
+        sql_engines: 'false',
+        windows: 'false',
+        web_e2e: 'false',
+      });
+      expect(lane(['src/renderer/App.tsx'])).toEqual({
+        macos: 'false',
+        sql_engines: 'true',
+        windows: 'false',
+        web_e2e: 'true',
+      });
+      expect(lane(['src/main/sqlHost/host.ts'])).toEqual({
+        macos: 'true',
+        sql_engines: 'true',
+        windows: 'true',
+        web_e2e: 'false',
+      });
+      expect(lane(['src/cli/parseArgs.ts'])).toEqual({
+        macos: 'true',
+        sql_engines: 'false',
+        windows: 'true',
+        web_e2e: 'false',
+      });
+      // Unrecognized root/config files fail closed across all four lanes.
+      for (const rootFile of [
+        'vitest.config.mts',
+        'tsconfig.json',
+        'public/favicon.ico',
+        '.github/actions/setup/action.yml',
+      ]) {
+        expect(lane([rootFile]), rootFile).toEqual(allTrue);
+      }
+      // Empty diff, git failure, or missing base must fail closed (run every lane).
+      expect(lane([])).toEqual(allTrue);
+      expect(lane(['docs/USAGE.md'], { FAKE_GIT_FAIL: '1' })).toEqual(allTrue);
+      expect(lane(['docs/USAGE.md'], { BASE_SHA: '' })).toEqual(allTrue);
     });
 
-    it('runs macOS for every file the tests in the macOS job import', () => {
+    it('runs macOS, sql-engines, and windows for every file their guarded tests import', () => {
       const repoRoot = resolve(__dirname, '../..');
       const config = readFileSync(join(repoRoot, 'playwright.website-downloads.config.mts'), 'utf-8');
       const testDir = /testDir:\s*'\.\/([^']+)'/.exec(config)?.[1];
       const testMatch = /testMatch:\s*'([^']+)'/.exec(config)?.[1];
-      const entries = [
+      const macosEntries = [
         ...stepsOf(workflow, 'desktop-bundles-macos').flatMap(
           step => /^pnpm exec vitest run (\S+)$/.exec(step.run ?? '')?.slice(1) ?? []
         ),
         `${testDir}/${testMatch}`,
       ];
-      expect(entries).toHaveLength(3);
-      for (const entry of entries) {
-        const { parents } = walkStaticImportGraph({ repoRoot, entry });
-        const files = [...parents.keys()];
+      expect(macosEntries).toHaveLength(3);
+
+      const extractVitestFiles = (jobId: string) =>
+        stepsOf(workflow, jobId).flatMap(step => {
+          const match = /pnpm exec vitest run\s+([\s\S]+)$/.exec(step.run ?? '');
+          return match ? match[1]!.trim().split(/\s+/u).filter(f => f.startsWith('tests/')) : [];
+        });
+
+      const checks: Array<{ key: 'macos' | 'sql_engines' | 'windows'; entries: string[] }> = [
+        { key: 'macos', entries: macosEntries },
+        { key: 'sql_engines', entries: extractVitestFiles('sql-engines') },
+        { key: 'windows', entries: extractVitestFiles('windows-path-hardening') },
+      ];
+      for (const { key, entries } of checks) {
+        expect(entries.length, `${key} entries`).toBeGreaterThan(0);
+        const ownerByFile = new Map<string, string>();
+        for (const entry of entries) {
+          const { parents } = walkStaticImportGraph({ repoRoot, entry });
+          for (const file of parents.keys()) {
+            if (!ownerByFile.has(file)) ownerByFile.set(file, importChain(parents, file).join(' > '));
+          }
+        }
+        const files = [...ownerByFile.keys()];
         const picked = lanes(files.map(file => [file]));
-        const skipped = files.filter((_, index) => picked[index] !== 'macos=true');
-        expect(skipped.map(file => importChain(parents, file).join(' > '))).toEqual([]);
+        const skipped = files.filter((_, index) => picked[index]?.[key] !== 'true');
+        expect(skipped.map(file => `${key}: ${ownerByFile.get(file)}`)).toEqual([]);
       }
-    });
+    }, 15_000);
   });
 
   it('qualifies native output in the macOS PR app without replacing existing gates', () => {
@@ -395,7 +468,8 @@ for FAKE_DIFF in "$@"; do (eval "$PICK"); done`;
     expect(steps.some(step => step.uses?.startsWith('actions/cache@'))).toBe(false);
     const install = steps.find(step => step.name === 'Install Chromium');
     expect(install?.run).toBe('pnpm exec playwright install --with-deps chromium');
-    expect(install?.if).toBeUndefined();
+    expect(install?.if).toContain("needs.changes.result != 'success'");
+    expect(install?.if).toContain("needs.changes.outputs.web_e2e == 'true'");
   });
 
   it('checks the desktop footprint budget right after the packaged smoke on macOS', () => {
@@ -408,11 +482,14 @@ for FAKE_DIFF in "$@"; do (eval "$PICK"); done`;
     expect(steps[budget]?.['continue-on-error']).toBeUndefined();
   });
 
-  it('keeps the end-to-end and Windows jobs on pull requests only', () => {
-    expect(workflow.jobs?.['web-e2e']?.if).toBe("github.event_name == 'pull_request'");
-    expect(workflow.jobs?.['windows-path-hardening']?.if).toBe(
-      "github.event_name == 'pull_request'"
-    );
+  it('keeps the end-to-end and Windows jobs on pull requests with fail-closed lane filters', () => {
+    expect(workflow.jobs?.['web-e2e']?.needs).toBe('changes');
+    expect(workflow.jobs?.['web-e2e']?.if).toContain("github.event_name == 'pull_request'");
+    expect(workflow.jobs?.['windows-path-hardening']?.needs).toBe('changes');
+    expect(workflow.jobs?.['windows-path-hardening']?.if).toContain("github.event_name == 'pull_request'");
+    expect(workflow.jobs?.['windows-path-hardening']?.if).toContain("needs.changes.result != 'success'");
+    expect(workflow.jobs?.['sql-engines']?.needs).toBe('changes');
+    expect(workflow.jobs?.['sql-engines']?.if).toContain("needs.changes.result != 'success'");
   });
 
   it("uses pnpm audit's supported advisory threshold option", () => {

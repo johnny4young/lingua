@@ -146,12 +146,26 @@ jobs:
               echo "::error::Missing web runtime asset ${src}"
               exit 1
             fi
+            local local_size local_sha remote_meta
+            local_size="$(wc -c < "${src}" | tr -d ' ')"
+            local_sha="$(sha256sum "${src}" | awk '{print $1}')"
+            remote_meta="$(aws s3api head-object \
+              --bucket "${BUCKET}" \
+              --key "${key}" \
+              --endpoint-url "${R2_ENDPOINT}" \
+              --query '[ContentLength, Metadata.sha256]' \
+              --output text 2>/dev/null || true)"
+            if [[ "${remote_meta}" == "${local_size}"$'\t'"${local_sha}" ]]; then
+              echo "Skipping upload for immutable ${url} (already present in R2, sha256=${local_sha})"
+              return 0
+            fi
             echo "Uploading ${src} to ${url}"
             aws s3 cp "${src}" "s3://${BUCKET}/${key}" \
               --endpoint-url "${R2_ENDPOINT}" \
               --copy-props none \
               --content-type 'application/wasm' \
               --cache-control 'public, max-age=31536000, immutable' \
+              --metadata "sha256=${local_sha}" \
               --no-progress
           }
 

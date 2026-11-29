@@ -25,6 +25,8 @@ export const GATES = [
   { name: 'lint', steps: [['pnpm', 'run', 'lint']] },
   { name: 'i18n', steps: [['pnpm', 'run', 'check:i18n']] },
   { name: 'i18n:copy', steps: [['pnpm', 'run', 'check:i18n:copy']] },
+  { name: 'licenses', steps: [['pnpm', 'run', 'check:licenses']] },
+  { name: 'license-rotation', steps: [['pnpm', 'run', 'check:license-rotation']] },
   {
     name: 'deadcode',
     steps: [['pnpm', 'run', 'check:deadcode']],
@@ -144,7 +146,7 @@ export async function main(argv = process.argv.slice(2), { cwd = repoRoot } = {}
     return 1;
   }
 
-  const jobs = Number(values.jobs) || Math.max(1, Math.min(4, os.availableParallelism() - 1));
+  const jobs = Number(values.jobs) || Math.max(1, Math.min(6, os.availableParallelism() - 1));
   const sequential = runnable.filter((gate) => gate.full);
   const parallel = runnable.filter((gate) => !gate.full);
   const report = (result) => {

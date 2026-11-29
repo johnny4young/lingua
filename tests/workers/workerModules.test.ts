@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { buildPythonBoundedExecutionSource } from '../../src/renderer/workers/python-worker-boundary';
 import { describe, expect, it, vi } from 'vitest';
 import {
