@@ -176,21 +176,21 @@ export const es = {
         {
           id: 'http-pipeline',
           availability: 'Free · web + escritorio',
-          alt: 'Administrador de pipelines HTTP de Lingua con una validación local nombrada, un paso de solicitud, control para detenerse tras un fallo y acción de ejecución',
+          alt: 'Pipeline HTTP de Lingua tras una ejecución contra staging: dos pasos pasan con valores capturados, el tercero falla su verificación por un estado degradado y el cuarto queda como no alcanzado',
           title: 'Convierte solicitudes en verificaciones repetibles',
           body: 'Crea solicitudes HTTP, sesiones SSE o WebSocket en vivo, entornos que protegen secretos, capturas, aserciones y pipelines con nombre sin mover el flujo de API a otra aplicación.',
         },
         {
           id: 'project-terminal',
           availability: 'Escritorio · shell local confiable',
-          alt: 'Terminal de proyecto de Lingua ejecutando pwd y node --version dentro del proyecto sintético polyglot-checkout',
+          alt: 'Terminal de proyecto de Lingua en el proyecto sintético polyglot-checkout con git status, una ejecución de Vitest que pasa y node --version',
           title: 'Mantén el contexto cuando necesitas un shell real',
           body: 'Abre una sesión de terminal explícita en la raíz del proyecto, con entorno filtrado y transcripción acotada. Lingua nombra el límite de confianza con claridad: es tu shell local real, no una caja de arena.',
         },
         {
           id: 'project-tests',
           availability: 'Escritorio · toolchains locales',
-          alt: 'Pestaña Pruebas de la app de escritorio de Lingua con resultados de Vitest agrupados por archivo y una prueba fallida con su aserción en la línea 10',
+          alt: 'App de escritorio de Lingua con un archivo de Vitest abierto: resultados en cada línea de prueba, la aserción fallida en la línea 10 con los valores recibido y esperado, el cambio sin confirmar que la rompió y las pestañas Pruebas y Terminal lado a lado',
           title: 'Detecta y ejecuta las pruebas del proyecto',
           body: 'Los resultados de Vitest, Jest, Pytest, Go o Cargo llegan a la pestaña Pruebas, agrupados por archivo con la línea que falla. Vuelve a ejecutar un archivo o una prueba; la ejecución sigue acotada y sin shell.',
         },
@@ -228,7 +228,7 @@ export const es = {
         },
         {
           image: '/screenshots/tour/sql-workspace-es.png',
-          alt: 'Workspace SQL con una tabla releases importada en el explorador, una query de agregación formateada y la pestaña Perfil de su resultado bajo el editor',
+          alt: 'Workspace SQL con una tabla orders importada en el explorador, una query formateada de ingresos por ciudad y su tabla de resultados con barras en cada celda bajo el editor',
           title: 'Un workspace SQL completo sobre DuckDB',
           body: 'Suelta un CSV, JSON o Parquet y se convierte en una tabla consultable sobre el motor DuckDB incluido — con grid de resultados, formateo de queries con una tecla y perfil por columna. Tu Run Ledger local también se consulta desde aquí.',
         },

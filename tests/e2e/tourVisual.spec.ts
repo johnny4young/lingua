@@ -18,29 +18,46 @@ import {
 
 // Source evidence for website/public/screenshots/tour (see tour-showcase.json).
 const screenshotDir = path.resolve(process.cwd(), 'output/playwright/tour');
-const RELEASES_CSV = [
-  'version,date,channel,features,fixes',
-  '1.5.1,2026-09-29,stable,4,11',
-  '1.5.0,2026-09-16,stable,9,23',
-  '1.4.1,2026-09-02,stable,2,8',
-  '1.4.0,2026-08-26,stable,12,19',
-  '1.3.0,2026-08-12,stable,7,15',
-  '1.2.0,2026-07-29,stable,10,12',
-  '1.1.0,2026-07-15,beta,6,9',
-  '1.0.0,2026-08-03,stable,14,30',
+const ORDER_CITIES: Array<[string, number]> = [
+  ['Medellín', 24],
+  ['Bogotá', 20],
+  ['Cali', 14],
+  ['Barranquilla', 11],
+  ['Cartagena', 9],
+  ['Bucaramanga', 7],
+  ['Pereira', 6],
+  ['Manizales', 5],
+];
+const ORDERS_CSV = [
+  'order_id,city,total,status,created_at',
+  ...ORDER_CITIES.flatMap(([city, count], cityIndex) =>
+    Array.from({ length: count }, (_, index) => {
+      const id = 1000 + cityIndex * 40 + index;
+      const total = (35 + ((id * 53) % 190) + (id % 4) * 0.25).toFixed(2);
+      const status = id % 11 === 0 ? 'refunded' : 'paid';
+      const day = String(1 + (id % 28)).padStart(2, '0');
+      return `${id},${city},${total},${status},2026-10-${day}`;
+    })
+  ),
   '',
 ].join('\n');
 const PYTHON_SOURCE = [
-  'from statistics import mean',
+  'from statistics import mean, quantiles',
   '',
-  'latencies = {"api": [38, 41, 35], "worker": [12, 14, 11], "db": [92, 88, 97]}',
-  'averages = {name: round(mean(samples), 1) for name, samples in latencies.items()}',
-  'bars = {name: "#" * round(avg / 4) for name, avg in averages.items()}',
+  'api = [38, 41, 35, 44, 39, 52, 37]',
+  'worker = [12, 14, 11, 13, 19, 12, 11]',
+  'db = [92, 88, 97, 131, 90, 86, 94]',
+  'latencies = {"api": api, "worker": worker, "db": db}',
   '',
-  'rows = [f"{name:<8}{bars[name]} {averages[name]}ms" for name in averages]',
-  'print("\\n".join(rows))',
+  'averages = {n: round(mean(s), 1) for n, s in latencies.items()}',
+  'p95 = {n: round(quantiles(s, n=20)[-1], 1) for n, s in latencies.items()}',
+  'report = [{"svc": n, "p95": v, "ok": v < 120} for n, v in p95.items()]',
   '',
   'slowest = max(averages, key=averages.get)',
+  'budget = round(120 - p95[slowest], 1)',
+  '',
+  // Single-line statements only: Monaco re-indents inserted blocks.
+  'for n in latencies: print(f"{n:<7} avg {averages[n]:5.1f} ms")',
   'print(f"slowest path: {slowest}")',
 ].join('\n');
 
@@ -88,11 +105,14 @@ async function prepare(page: Page, language: 'en' | 'es'): Promise<void> {
       headers: { 'access-control-allow-origin': '*' },
       body: JSON.stringify({
         items: [
-          { id: 101, name: 'runtime', status: 'healthy', p95Ms: 118 },
-          { id: 102, name: 'editor', status: 'healthy', p95Ms: 64 },
+          { id: 101, name: 'runtime', status: 'healthy', p95Ms: 118, region: 'us-east-1' },
+          { id: 102, name: 'worker', status: 'healthy', p95Ms: 64, region: 'us-east-1' },
+          { id: 104, name: 'billing', status: 'degraded', p95Ms: 231, region: 'eu-west-1' },
+          { id: 107, name: 'search', status: 'healthy', p95Ms: 87, region: 'eu-west-1' },
         ],
         page: 1,
-        total: 2,
+        total: 4,
+        next: null,
       }),
     })
   );
@@ -139,6 +159,12 @@ test.describe('website tour evidence', () => {
       page.on('pageerror', error => errors.push(error.message));
       await prepare(page, language);
 
+      // Settings → Privacy, over a quiet workspace: a busy one behind the blur inflates the PNG.
+      await openSettings(page);
+      await openSettingsTab(page, 'privacy');
+      await capture(page, `settings-privacy-${language}.png`);
+      await page.keyboard.press('Escape');
+
       // Python scratchpad with inline values and console output.
       await page.getByRole('button', { name: 'JavaScript', exact: true }).first().click();
       await page
@@ -165,12 +191,6 @@ test.describe('website tour evidence', () => {
       await palette.screenshot({ path: path.join(screenshotDir, `command-palette-${language}.png`), animations: 'disabled' });
       await page.keyboard.press('Escape');
 
-      // Settings → Privacy.
-      await openSettings(page);
-      await openSettingsTab(page, 'privacy');
-      await capture(page, `settings-privacy-${language}.png`);
-      await page.keyboard.press('Escape');
-
       // Developer utilities: JSON formatter with a pretty-printed payload.
       await page.keyboard.press('ControlOrMeta+K');
       await expect(page.getByTestId('developer-utilities-workspace')).toBeVisible();
@@ -184,13 +204,20 @@ test.describe('website tour evidence', () => {
         })
       );
       await page.getByRole('button', { name: /^(Pretty print|Formatear)$/ }).click();
+      // Keep the Send output to actions whole at the bottom of the frame.
+      await page.getByRole('button', { name: /^(Insert at cursor|Insertar en el cursor)/ }).evaluate(button => {
+        let node = button.parentElement;
+        while (node && getComputedStyle(node).overflowY !== 'auto') node = node.parentElement;
+        if (!node) return;
+        node.scrollBy(0, button.getBoundingClientRect().bottom - node.getBoundingClientRect().bottom + 16);
+      });
       await capture(page, `utilities-${language}.png`);
 
       // HTTP workspace: GET with query params against a local fixture.
       await page.keyboard.press('ControlOrMeta+Shift+K');
       await page.getByTestId('http-workspace-empty-create').click();
       await page.getByTestId('http-request-editor-url').fill(
-        'https://api.example.dev/v1/services?status=healthy&limit=2'
+        'https://api.example.dev/v1/services?status=healthy,degraded&limit=4'
       );
       await page.getByTestId('http-request-editor-send').click();
       await expect(page.getByText('200 OK').first()).toBeVisible();
@@ -200,9 +227,9 @@ test.describe('website tour evidence', () => {
       await page.keyboard.press('ControlOrMeta+Alt+S');
       await hideConsole(page);
       await page.getByTestId('sql-workspace-empty-import-input').setInputFiles({
-        name: 'releases.csv',
+        name: 'orders.csv',
         mimeType: 'text/csv',
-        buffer: Buffer.from(RELEASES_CSV),
+        buffer: Buffer.from(ORDERS_CSV),
       });
       await page.getByTestId('sql-import-modal-confirm').click();
       // The import notice docks a row that shifts the sidebar; clear it before clicking.
@@ -212,12 +239,13 @@ test.describe('website tour evidence', () => {
       await page.getByTestId('sql-query-list-create').click();
       await replaceEditorText(
         page,
-        'SELECT channel, count(*) AS releases, sum(features) AS features, max(date) AS latest FROM releases GROUP BY channel ORDER BY releases DESC'
+        'SELECT city, count(*) AS orders, round(sum(total), 2) AS revenue, round(avg(total), 2) AS avg_ticket FROM orders GROUP BY city ORDER BY revenue DESC'
       );
       await page.getByTestId('sql-query-editor-format').click();
       await page.getByTestId('sql-query-editor-run').click();
-      await page.getByRole('button', { name: /(Show columns for|Muestra las columnas de) releases/ }).click();
-      await expect(page.getByText('stable').first()).toBeVisible();
+      await page.getByRole('button', { name: /(Show columns for|Muestra las columnas de) orders/ }).click();
+      await expect(page.getByText('Medellín').first()).toBeVisible();
+      await expect(page.getByText('Manizales').first()).toBeVisible();
       await capture(page, `sql-workspace-${language}.png`);
 
       expect(errors).toEqual([]);
@@ -254,6 +282,7 @@ test.describe('website tour evidence', () => {
       const panel = page.getByTestId('ai-explain-panel');
       await panel.getByTestId('ai-explain-send').click();
       await expect(panel).toContainText('The profile is null');
+      await hideConsole(page);
       await capture(page, `ai-explain-${language}.png`);
       expect(errors).toEqual([]);
     });

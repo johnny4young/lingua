@@ -176,21 +176,21 @@ export const en = {
         {
           id: 'http-pipeline',
           availability: 'Free · web + desktop',
-          alt: 'Lingua HTTP pipeline manager with a named local validation pipeline, one request step, stop-on-failure control, and run action',
+          alt: 'Lingua HTTP pipeline after a run against staging: two steps pass with captured values, the third fails its check on a degraded status, and the fourth is marked not reached',
           title: 'Turn requests into repeatable checks',
           body: 'Build HTTP requests, live SSE or WebSocket sessions, secret-aware environments, response captures, assertions, and named pipelines without moving an API workflow into another app.',
         },
         {
           id: 'project-terminal',
           availability: 'Desktop · trusted local shell',
-          alt: 'Lingua project terminal running pwd and node --version inside the synthetic polyglot-checkout project',
+          alt: 'Lingua project terminal in the synthetic polyglot-checkout project showing git status, a passing Vitest run, and node --version',
           title: 'Stay in context when a real shell is right',
           body: 'Open one explicit, project-rooted terminal session with a filtered environment and bounded transcript. Lingua names the trust boundary clearly: it is your real local shell, not a sandbox.',
         },
         {
           id: 'project-tests',
           availability: 'Desktop · local toolchains',
-          alt: 'Tests tab in the Lingua desktop app with Vitest results grouped by file and one failing test showing its assertion at line 10',
+          alt: 'Lingua desktop app with a Vitest file open: results on each test line, the failing assertion at line 10 with received and expected values, the uncommitted change that broke it, and the Tests and Terminal tabs side by side',
           title: 'Detect and run the project’s own tests',
           body: 'Vitest, Jest, Pytest, Go, or Cargo results land in the Tests tab, grouped by file with the failing line. Run one file or one test again; execution stays no-shell and bounded.',
         },
@@ -228,7 +228,7 @@ export const en = {
         },
         {
           image: '/screenshots/tour/sql-workspace.png',
-          alt: 'SQL workspace with an imported releases table in the Explorer, a formatted aggregate query, and the Profile tab of its result below the editor',
+          alt: 'SQL workspace with an imported orders table in the Explorer, a formatted revenue-by-city query, and its result grid with in-cell bars below the editor',
           title: 'A full SQL workspace on DuckDB',
           body: 'Drop a CSV, JSON, or Parquet file and it becomes a queryable table on the bundled DuckDB engine — results grid, one-keystroke query formatting, and per-column profiling included. Your local Run Ledger is queryable from here too.',
         },

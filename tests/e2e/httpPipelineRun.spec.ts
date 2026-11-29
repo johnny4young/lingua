@@ -149,6 +149,10 @@ for (const language of ['en', 'es'] as const) {
   }) => {
     const copy = COPY[language];
     await page.setViewportSize({ width: 1440, height: 900 });
+    // Pin measured step durations so the gallery capture is byte-identical across runs.
+    await page.addInitScript(() => {
+      (window as { __linguaE2eFixedDurationMs?: number }).__linguaE2eFixedDurationMs = 12;
+    });
     await seedSession(page, {
       language,
       restoreSessionMode: 'never',

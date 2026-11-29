@@ -22,7 +22,13 @@ export function prepareProjectTerminalE2eFixture(): void {
           dataListener?.({
             sessionId,
             data:
-              '\u001b[36m$\u001b[0m pwd\r\n/Users/demo/polyglot-checkout\r\n' +
+              '\u001b[36m$\u001b[0m git status -sb\r\n## \u001b[32mmain\u001b[0m...\u001b[31morigin/main\u001b[0m\r\n \u001b[31mM\u001b[0m src/cart/total.ts\r\n' +
+              '\u001b[36m$\u001b[0m pnpm vitest run\r\n' +
+              ' \u001b[32m✓\u001b[0m src/cart/tax.test.ts \u001b[2m(2 tests) 3ms\u001b[0m\r\n' +
+              ' \u001b[32m✓\u001b[0m src/cart/total.test.ts \u001b[2m(3 tests) 4ms\u001b[0m\r\n' +
+              ' \u001b[32m✓\u001b[0m src/checkout/shipping.test.ts \u001b[2m(1 test) 2ms\u001b[0m\r\n\r\n' +
+              ' \u001b[2mTest Files\u001b[0m  \u001b[32m3 passed\u001b[0m (3)\r\n' +
+              '      \u001b[2mTests\u001b[0m  \u001b[32m6 passed\u001b[0m (6)\r\n\r\n' +
               '\u001b[36m$\u001b[0m node --version\r\nv24.16.0\r\n' +
               '\u001b[32mProject terminal ready\u001b[0m\r\n',
           });
