@@ -15,6 +15,7 @@ import {
   summarizeDesktopActivation,
   summarizeWebActivation,
 } from './lib/activationMetrics.mjs';
+import { stripArgSeparator } from './lib/cli-args.mjs';
 import { isDirectInvocation } from './lib/isDirectInvocation.mjs';
 import { collectBuildTarget } from './performance-report.mjs';
 
@@ -58,7 +59,7 @@ export function parseArgs(argv) {
     port: 4176,
   };
 
-  for (const arg of argv) {
+  for (const arg of stripArgSeparator(argv)) {
     if (arg === '--skip-build') {
       options.skipBuild = true;
       continue;
