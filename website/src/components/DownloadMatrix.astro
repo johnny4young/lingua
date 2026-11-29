@@ -219,11 +219,13 @@ function archLabel(arch: string): string {
   .asset-name {
     overflow-wrap: anywhere;
     font-family: var(--font-mono);
+    font-variation-settings: "MONO" 1;
     font-size: var(--text-xs);
     color: var(--color-text-subtle);
   }
   .asset-size {
     font-family: var(--font-mono);
+    font-variation-settings: "MONO" 1;
     font-size: var(--text-xs);
     color: var(--color-text-subtle);
     white-space: nowrap;
@@ -236,6 +238,7 @@ function archLabel(arch: string): string {
     color: var(--color-text-subtle);
     font-size: var(--text-small);
     font-family: var(--font-mono);
+    font-variation-settings: "MONO" 1;
   }
   .coming-soon-icon {
     width: 14px;
@@ -259,10 +262,12 @@ function archLabel(arch: string): string {
     text-decoration: underline;
     text-underline-offset: 3px;
     font-family: var(--font-mono);
+    font-variation-settings: "MONO" 1;
   }
   .checksums-meta {
     color: var(--color-text-subtle);
     font-family: var(--font-mono);
+    font-variation-settings: "MONO" 1;
     font-size: var(--text-xs);
   }
   .verify-details {
@@ -298,10 +303,10 @@ function archLabel(arch: string): string {
     align-items: flex-start;
     margin: 0.75rem 0 0;
     padding-top: 0.75rem;
-    border-top: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.18));
+    border-top: 1px solid var(--color-border);
     font-size: 0.8125rem;
     line-height: 1.5;
-    color: var(--text-muted, #94a3b8);
+    color: var(--color-text-muted);
   }
 
   .platform-note-icon {

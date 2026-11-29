@@ -55,7 +55,7 @@ This site targets senior developers. Three rules govern every change:
 
 1. **No unverified claims.** Every sentence must map to shipped behavior.
 2. **No third-party JS analytics.** Cloudflare's first-party Web Analytics is the only allowance.
-3. **No fonts from CDN.** Inter and JetBrains Mono are self-hosted.
+3. **No fonts from CDN.** Fraunces and Recursive are self-hosted from `src/assets/fonts/` (OFL-1.1, licence texts beside the files).
 
 ## License and contributions
 

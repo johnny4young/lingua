@@ -24,6 +24,7 @@ button {
 
 code, pre, kbd, samp {
   font-family: var(--font-mono);
+  font-variation-settings: "MONO" 1;
   font-size: 0.95em;
 }
 
@@ -73,6 +74,7 @@ footer {
   gap: 0.55rem;
   font-size: var(--text-xs);
   font-family: var(--font-mono);
+  font-variation-settings: "MONO" 1;
   letter-spacing: var(--tracking-caps);
   text-transform: uppercase;
   color: var(--color-accent);
@@ -105,9 +107,9 @@ hr {
   gap: 0.5rem;
   padding: 0.82rem 1.3rem;
   border-radius: 999px;
-  font-weight: 750;
+  font-weight: 620;
   font-size: var(--text-small);
-  letter-spacing: -0.015em;
+  letter-spacing: 0;
   border: 1px solid transparent;
   transition: transform var(--duration-fast) var(--ease-out),
     background var(--duration-fast) var(--ease-out),
@@ -121,13 +123,13 @@ hr {
   transform: translateY(0) scale(0.98);
 }
 .btn-primary {
-  background: linear-gradient(110deg, var(--color-accent), color-mix(in srgb, var(--color-signal) 76%, var(--color-accent)));
-  color: var(--color-accent-ink);
-  box-shadow: 0 10px 34px -14px color-mix(in srgb, var(--color-accent) 70%, transparent);
+  background: var(--color-pulse);
+  color: var(--color-pulse-on);
+  box-shadow: 0 10px 34px -14px color-mix(in srgb, var(--color-pulse) 70%, transparent);
 }
 .btn-primary:hover {
-  background: linear-gradient(110deg, var(--color-accent-hover), var(--color-signal));
-  box-shadow: 0 18px 46px -16px color-mix(in srgb, var(--color-signal) 68%, transparent);
+  background: var(--color-pulse-hover);
+  box-shadow: 0 18px 46px -16px color-mix(in srgb, var(--color-pulse) 68%, transparent);
 }
 .btn-primary::before {
   content: "";
@@ -203,6 +205,7 @@ hr {
   border-radius: 999px;
   font-size: var(--text-xs);
   font-family: var(--font-mono);
+  font-variation-settings: "MONO" 1;
   letter-spacing: 0;
   border: 1px solid var(--color-border);
   color: var(--color-text-muted);
@@ -230,7 +233,7 @@ hr {
   font-size: var(--text-h1);
   letter-spacing: var(--tracking-tight);
   text-wrap: balance;
-  font-weight: 700;
+  font-weight: 460;
   margin-block: 2rem 1rem;
 }
 .prose h2 {
@@ -238,7 +241,7 @@ hr {
   font-size: var(--text-h2);
   letter-spacing: var(--tracking-tight);
   text-wrap: balance;
-  font-weight: 700;
+  font-weight: 460;
   margin-block: 2.5rem 1rem;
   border-top: 1px solid var(--color-border);
   padding-top: 2.5rem;
@@ -323,6 +326,7 @@ hr {
 /* Display voice — section and page headings share the display face. */
 h1, h2 {
   font-family: var(--font-display);
+  font-weight: 460;
   text-wrap: balance;
 }
 h3 {

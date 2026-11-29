@@ -210,15 +210,15 @@ export const en = {
       items: [
         {
           image: '/screenshots/tour/workspace-python.png',
-          alt: 'Lingua workspace running a Python script: inline values next to each statement and real stdout in the console panel',
-          title: 'Run Python, watch values land on every line',
-          body: 'Pyodide boots in a worker, stdout streams into the console, and each top-level statement shows its value inline next to the code. The wall-clock time of every run lands in the console too — timing is output, not a claim.',
+          alt: 'Lingua running a Python script: typed answers in the column beside each line, the run meter in the dock, and timed prints in the Console',
+          title: 'Run Python, read the answer beside each line',
+          body: 'Pyodide boots in a worker. Each value lands in the answer column beside the line that made it, with its type. The run meter holds the elapsed time and your last seven runs, and the Console lists every print with its time into the run.',
         },
         {
           image: '/screenshots/tour/command-palette.png',
           alt: 'Command palette filtered by the query sql, showing the SQL workspace, escape tool, and SQL formatter',
           title: 'One palette for commands, templates, and utilities',
-          body: 'Cmd+Shift+P searches everything at once — commands, snippets, templates, and every developer utility. Type three letters, hit Enter, keep coding.',
+          body: 'Cmd+Shift+P opens on your three most recent tabs and files, each with the answer its last run left: 1.24 s, 12 rows, 200 OK. Type to search commands, snippets, templates, and every developer utility; Cmd+; brings back the commands you ran recently.',
         },
         {
           image: '/screenshots/tour/utilities.png',

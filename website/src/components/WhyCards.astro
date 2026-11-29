@@ -90,8 +90,8 @@ const CARDS = copy.home.why.cards;
     font-family: var(--font-display);
     font-size: clamp(1.3rem, 2vw, 1.75rem);
     line-height: 1.05;
-    letter-spacing: -0.04em;
-    font-weight: 720;
+    letter-spacing: var(--tracking-tight);
+    font-weight: 480;
     margin: 0 0 0.5rem;
   }
   .why-card p {
@@ -101,15 +101,17 @@ const CARDS = copy.home.why.cards;
     margin: 0;
     line-height: 1.6;
   }
+  /* In flow at the top, so tall text on narrow cards never runs under it. */
   .why-meta {
-    position: absolute;
-    inset: 1.25rem 1.25rem auto;
+    margin-bottom: auto;
+    padding-bottom: 1.25rem;
     display: flex;
     align-items: center;
     justify-content: space-between;
   }
   .why-number {
     font-family: var(--font-mono);
+    font-variation-settings: "MONO" 1;
     font-size: 0.7rem;
     letter-spacing: 0.12em;
     color: var(--color-text-subtle);
@@ -119,9 +121,8 @@ const CARDS = copy.home.why.cards;
     height: 32px;
     padding: 7px;
     border-radius: 10px;
-    color: var(--color-accent-ink);
-    background: linear-gradient(135deg, var(--color-accent), color-mix(in srgb, var(--color-signal) 78%, var(--color-accent)));
-    box-shadow: 0 12px 34px -14px var(--color-accent);
+    color: var(--color-accent);
+    background: var(--color-accent-muted);
   }
   @media (min-width: 768px) {
     .why-grid {

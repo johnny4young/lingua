@@ -8,6 +8,7 @@ import EnvVarsMockup from '~/components/features/EnvVarsMockup.astro';
 import HistoryDiffMockup from '~/components/features/HistoryDiffMockup.astro';
 import SecurityMockup from '~/components/features/SecurityMockup.astro';
 import ConsentMockup from '~/components/features/ConsentMockup.astro';
+import AnswerMockup from '~/components/features/AnswerMockup.astro';
 import UtilitiesStrip from '~/components/UtilitiesStrip.astro';
 import { UTILITY_COUNT } from '~/lib/utilities';
 import FinalCTA from '~/components/FinalCTA.astro';
@@ -26,6 +27,7 @@ const locale = Astro.props.locale ?? 'en';
 const isEs = locale === 'es';
 
 const sections = [
+  { id: 'answers',    label: isEs ? 'Respuestas' : 'Answers' },
   { id: 'languages',  label: isEs ? 'Lenguajes' : 'Languages' },
   { id: 'editor',     label: isEs ? 'Editor' : 'Editor' },
   { id: 'workflow',   label: isEs ? 'Flujo' : 'Workflow' },
@@ -64,10 +66,58 @@ const sections = [
       </nav>
     </header>
 
+    <!-- ANSWERS ─────────────────────────────────────────────────── -->
+    <section class="feat-section" id="answers">
+      <header class="section-head">
+        <span class="section-no">01</span>
+        <div>
+          <p class="eyebrow">{isEs ? 'Respuestas' : 'Answers'}</p>
+          <h2>{isEs ? 'El código responde.' : 'Code answers back.'}</h2>
+          <p class="section-desc">
+            {isEs
+              ? 'Tú escribes a la izquierda; Lingua responde a la derecha, junto a la línea que produjo el valor.'
+              : 'You write on the left; Lingua answers on the right, beside the line that made the value.'}
+          </p>
+        </div>
+      </header>
+
+      <div class="split">
+        <ul class="bullet-list">
+          <li>
+            <strong>Start</strong> — {isEs ? 'sin pestañas abiertas, un prompt de una línea responde JavaScript cuando haces una pausa, y Enter la guarda como archivo scratch. Debajo: las pestañas de tu última sesión con la respuesta que dejó cada una, un scratch en cualquier lenguaje, cada workspace y las plantillas.' : 'with no tab open, a one-line prompt answers JavaScript when you pause, and Enter keeps the line as a scratch file. Below it: your last session\'s tabs with the answer each one left, a scratch file in any language, every workspace, and the templates.'}
+          </li>
+          <li>
+            <strong>{isEs ? 'Columna de respuestas' : 'Answer column'}</strong> — {isEs ? 'cada valor se une a su línea con un guion de puntos, con su tipo y su color: una lista de números muestra sus barras y rango, un dict sus barras en una escala, una lista de registros una tabla, un color su muestra y una fecha cuánto falta o cuánto pasó.' : 'each value joins its line with a dotted leader, typed and coloured by type: a list of numbers shows its bars and range, a dict bars on one scale, a list of records a table, a colour a swatch, and a date how long ago or ahead it is.'}
+          </li>
+          <li>
+            <strong>{isEs ? 'Medidor de ejecución' : 'Run meter'}</strong> — {isEs ? 'el estado de la ejecución, un tiempo transcurrido que avanza mientras corre, una barra por cada una de las últimas siete ejecuciones de la pestaña y Comparar con la anterior.' : 'the run\'s state, one elapsed time that ticks while it runs, a bar for each of the tab\'s last seven runs, and Compare with the previous run.'}
+          </li>
+          <li>
+            <strong>{isEs ? 'Riel de ejecución' : 'Run rail'}</strong> — {isEs ? 'entre los números de línea y el código: una marca en cada línea que respondió, puntos donde el código no corrió y una cruz en la línea que lanzó el error.' : 'between the line numbers and the code: a tick on each line that answered, dots where code did not run, and a cross on the line that threw.'}
+          </li>
+          <li>
+            <strong>{isEs ? 'Lanzador de utilidades' : 'Utilities launcher'}</strong> — {isEs ? 'Tu portapapeles, Favoritos y Todas las herramientas por categoría. Con acceso al portapapeles en Pro, cada herramienta dice qué respondería, como el tiempo restante de un JWT o su SHA-256, y cada ejecución reciente muestra la respuesta que dio.' : 'Your clipboard, Favorites, and All tools by category. With clipboard access on Pro, each tool says what it would answer, such as a JWT\'s time left or its SHA-256, and each recent run shows the answer it gave.'}
+          </li>
+          <li>
+            <strong>{isEs ? 'Encabezado de resultados SQL y HTTP' : 'SQL and HTTP result header'}</strong> — {isEs ? 'el resultado como un numeral grande con su unidad (12 filas, 200 ok, 1.24 s), su tiempo y tamaño, y las vistas. En SQL cada número tiene una barra a la escala de su columna y una fila Σ; en HTTP cada prueba responde con el valor que dio la respuesta.' : 'the result as a large numeral with its unit (12 rows, 200 ok, 1.24 s), its time and size, and the views. SQL numbers carry a bar scaled to their column and a Σ row; each HTTP test answers with the value the response gave.'}
+          </li>
+          <li>
+            <strong>{isEs ? 'Paleta de comandos' : 'Command palette'}</strong> — {isEs ? 'abre con tus tres pestañas y archivos más recientes y la respuesta de su última ejecución;' : 'opens on your three most recent tabs and files with the answer of their last run;'} <kbd>⌘ ;</kbd> {isEs ? 'trae de vuelta los comandos recientes.' : 'brings back recent commands.'}
+          </li>
+          <li>
+            <strong>Lingua Ink &amp; Paper</strong> — {isEs ? 'dos paquetes de tema en Recursive Mono, uno casi negro y otro blanco, gratis en todos los planes. Las instalaciones nuevas empiezan en Ink.' : 'two theme packs set in Recursive Mono, one near-black and one white, free on every plan. New installs start on Ink.'}
+          </li>
+        </ul>
+        <div class="split-visual">
+          <AnswerMockup locale={locale} />
+        </div>
+      </div>
+    </section>
+
     <!-- LANGUAGES ───────────────────────────────────────────────── -->
     <section class="feat-section" id="languages">
       <header class="section-head">
-        <span class="section-no">01</span>
+        <span class="section-no">02</span>
         <div>
           <p class="eyebrow">{isEs ? 'Lenguajes' : 'Languages'}</p>
           <h2>{isEs ? 'Seis runners. Una ventana.' : 'Six runners. One window.'}</h2>
@@ -99,7 +149,7 @@ const sections = [
     <!-- EDITOR ──────────────────────────────────────────────────── -->
     <section class="feat-section" id="editor">
       <header class="section-head">
-        <span class="section-no">02</span>
+        <span class="section-no">03</span>
         <div>
           <p class="eyebrow">Editor</p>
           <h2>{isEs ? 'Monaco, con lo que realmente usas.' : 'Monaco, with the things you actually use.'}</h2>
@@ -150,7 +200,7 @@ const sections = [
     <!-- WORKFLOW ────────────────────────────────────────────────── -->
     <section class="feat-section" id="workflow">
       <header class="section-head">
-        <span class="section-no">03</span>
+        <span class="section-no">04</span>
         <div>
           <p class="eyebrow">{isEs ? 'Flujo' : 'Workflow'}</p>
           <h2>{isEs ? 'Snippets, historial y un modelo sano de env.' : 'Snippets, history, and a sane env model.'}</h2>
@@ -210,7 +260,7 @@ const sections = [
               <strong>{isEs ? 'Pruebas del proyecto' : 'Project tests'}</strong> — {isEs ? 'detecta Vitest, Jest, Pytest, Go y Cargo en la app de escritorio, lista cada prueba con su resultado y ejecuta un archivo o una sola prueba desde la pestaña Pruebas.' : 'detect Vitest, Jest, Pytest, Go, and Cargo in the desktop app, list each test with its result, and run one file or one test from the Tests tab.'}
             </li>
             <li>
-              <strong>Theme presets</strong> — {isEs ? 'importa / exporta tu tema del editor. Vienen tres presets oscuros y uno claro.' : 'import / export your editor theme. Three dark presets and one light ship in-box.'}
+              <strong>{isEs ? 'Paquetes de tema' : 'Theme packs'}</strong> — {isEs ? 'cinco incluidos: Lingua Ink y Lingua Paper, en Recursive Mono, más Lingua Classic, Solarized Daylight y Nord Night. Ink, Paper y Classic son gratis en todos los planes. Importa y exporta tu tema del editor.' : 'five ship in-box: Lingua Ink and Lingua Paper, set in Recursive Mono, plus Lingua Classic, Solarized Daylight, and Nord Night. Ink, Paper, and Classic are free on every plan. Import and export your editor theme.'}
             </li>
             <li>
               <strong>{isEs ? 'Importación de playgrounds' : 'Playground import'}</strong> — {isEs ? 'revisa enlaces compartidos de TypeScript o Go antes de abrir su fuente en una pestaña; TypeScript se decodifica localmente y Go usa un único endpoint oficial con límites.' : 'preview shared TypeScript or Go links before opening their source in a tab; TypeScript decodes locally and Go uses one bounded official endpoint.'}
@@ -228,7 +278,7 @@ const sections = [
               <strong>{isEs ? 'Regiones' : 'Run regions'}</strong> — {isEs ? '// %% y # %% dividen un archivo; ejecuta una región y ve la salida debajo.' : '// %% and # %% split a file; run one region and read its output under it.'}
             </li>
             <li>
-              <strong>{isEs ? 'Línea de tiempo' : 'Execution timeline'}</strong> — {isEs ? 'Grabar ejecución reproduce una ejecución de JS o TS paso a paso. Free guarda los últimos 20 pasos; Pro, hasta 5,000.' : 'Record run replays a JS or TS run step by step. Free keeps the last 20 steps; Pro keeps up to 5,000.'}
+              <strong>{isEs ? 'Línea de tiempo' : 'Execution timeline'}</strong> — {isEs ? 'Grabar ejecución reproduce una ejecución de JS, TS o Python paso a paso. Free guarda los últimos 20 pasos; Pro, hasta 5,000.' : 'Record run replays a JS, TS, or Python run step by step. Free keeps the last 20 steps; Pro keeps up to 5,000.'}
             </li>
             <li>
               <strong>{isEs ? 'Salida enriquecida' : 'Rich display'}</strong> — {isEs ? 'lingua.display y display de Python dibujan tablas, JSON, imágenes, gráficos y barras de progreso.' : "lingua.display and Python's display draw tables, JSON, images, charts and progress bars."}
@@ -262,7 +312,7 @@ const sections = [
     <!-- UTILITIES ──────────────────────────────────────────────── -->
     <section class="feat-section" id="utilities">
       <header class="section-head">
-        <span class="section-no">04</span>
+        <span class="section-no">05</span>
         <div>
           <p class="eyebrow">{isEs ? 'Utilidades' : 'Utilities'}</p>
           <h2>{isEs
@@ -281,7 +331,7 @@ const sections = [
     <!-- PRIVACY & SECURITY ─────────────────────────────────────── -->
     <section class="feat-section" id="privacy">
       <header class="section-head">
-        <span class="section-no">05</span>
+        <span class="section-no">06</span>
         <div>
           <p class="eyebrow">{isEs ? 'Privacidad y seguridad' : 'Privacy & security'}</p>
           <h2>{isEs ? 'Los detalles aburridos que necesitas para confiar.' : 'The boring details you need to trust this.'}</h2>
@@ -329,7 +379,7 @@ const sections = [
     <!-- DISTRIBUTION ───────────────────────────────────────────── -->
     <section class="feat-section" id="distro">
       <header class="section-head">
-        <span class="section-no">06</span>
+        <span class="section-no">07</span>
         <div>
           <p class="eyebrow">{isEs ? 'Distribución' : 'Distribution'}</p>
           <h2>{isEs ? 'Builds verificables, licencias offline.' : 'Verifiable builds, offline licensing.'}</h2>
@@ -436,6 +486,7 @@ const sections = [
   }
   .section-no {
     font-family: var(--font-mono);
+    font-variation-settings: "MONO" 1;
     font-size: 0.78rem;
     color: var(--color-accent);
     border: 1px solid var(--color-accent-muted);
@@ -537,6 +588,7 @@ const sections = [
   .bullet-list code,
   .feat-section code {
     font-family: var(--font-mono);
+    font-variation-settings: "MONO" 1;
     font-size: 0.85em;
     color: var(--color-accent);
     background: var(--color-bg-elevated);
@@ -546,6 +598,7 @@ const sections = [
   }
   .bullet-list kbd {
     font-family: var(--font-mono);
+    font-variation-settings: "MONO" 1;
     font-size: 0.78em;
     color: var(--color-text);
     background: var(--color-bg-elevated);

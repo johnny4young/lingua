@@ -25,13 +25,15 @@ shasum -a 256 -c SHA256SUMS.txt
 
 ## Your first snippet
 
-Open Lingua. The editor opens on a fresh JavaScript tab. Try this:
+Open Lingua. The first launch opens `welcome.js`, a short JavaScript file. Replace it with this:
 
 ```js
 const x = 1 + 2; console.log(x);
 ```
 
-Hit `Cmd/Ctrl+Enter`. Values appear next to each line, and the output lands in the results dock below the editor.
+Hit `Cmd/Ctrl+Enter`. Answers line up in the column beside each line, and the output lands in the Console below the editor.
+
+Close every tab and Start takes the editor's place: a one-line prompt that answers a line of JavaScript when you pause, your last session's tabs with the answer each one left, a scratch file in any language, and the templates.
 
 For an error-and-recovery exercise followed by a reviewed file handoff, follow
 the [reproducible run walkthrough](/docs/reproducible-run). This first example
