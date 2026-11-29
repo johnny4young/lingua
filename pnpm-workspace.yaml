@@ -88,7 +88,7 @@ overrides:
   # @hono/node-server, which resolves hono itself. Keep hono on the patched
   # 4.x line (the MCP package peer-accepts ^4.11.4). The node server has no
   # 1.x fix for GHSA-rmxm-3fg6-px4f; MCP node 2.1.2 accepts ^2.1.3.
-  "hono": "^4.13.11"
+  "hono": "^4.13.16"
   "@hono/node-server": "^2.1.3"
   # postcss reaches the tree only through Vite / Tailwind / autoprefixer
   # build tooling, never the packaged artifact. Patch-line pin so the

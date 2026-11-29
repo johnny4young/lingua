@@ -112,7 +112,7 @@
     "@testing-library/react": "^16.3.3",
     "@testing-library/user-event": "^14.6.7",
     "@types/js-yaml": "^4.0.9",
-    "@types/node": "^25.9.6",
+    "@types/node": "^26.6.11",
     "@types/pg": "8.23.1",
     "@types/pg-cursor": "2.7.2",
     "@types/qrcode": "^1.5.6",
@@ -191,7 +191,7 @@
     "zod": "^4.6.7"
   },
   "engines": {
-    "node": ">=26.13.0"
+    "node": ">=26.13.1"
   },
   "overrides": {
     "brace-expansion@1.1.15": "^1.1.21",
@@ -204,7 +204,7 @@
     "smol-toml": "^1.9.0",
     "js-yaml": "$js-yaml",
     "nanoid": "^3.3.18",
-    "hono": "^4.13.11",
+    "hono": "^4.13.16",
     "@hono/node-server": "^2.1.3",
     "postcss": "^8.5.25",
     "source-map-js": "^1.2.2",

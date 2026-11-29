@@ -77,7 +77,7 @@ Any missing, unreviewed, AGPL/GPL/LGPL/SSPL, commercial, or proprietary license 
 | `@modelcontextprotocol/core` | `2.4.0` | `Apache-2.0` | `node_modules/@modelcontextprotocol/core` |
 | `@modelcontextprotocol/node` | `2.1.2` | `Apache-2.0` | `node_modules/@modelcontextprotocol/node` |
 | `@modelcontextprotocol/server` | `2.4.0` | `Apache-2.0` | `node_modules/@modelcontextprotocol/server` |
-| `@types/node` | `25.9.6` | `MIT` | `node_modules/@types/node` |
+| `@types/node` | `26.6.11` | `MIT` | `node_modules/@types/node` |
 | `@types/readable-stream` | `4.0.25` | `MIT` | `node_modules/@types/readable-stream` |
 | `@typespec/ts-http-runtime` | `0.3.9` | `MIT` | `node_modules/@typespec/ts-http-runtime` |
 | `@vscode/ripgrep` | `1.18.0` | `MIT` | `extraResources/ripgrep` |
@@ -104,7 +104,7 @@ Any missing, unreviewed, AGPL/GPL/LGPL/SSPL, commercial, or proprietary license 
 | `fs-extra` | `10.1.0` | `MIT` | `node_modules/fs-extra` |
 | `generate-function` | `2.3.1` | `MIT` | `node_modules/generate-function` |
 | `graceful-fs` | `4.2.11` | `ISC` | `node_modules/graceful-fs` |
-| `hono` | `4.13.13` | `MIT` | `node_modules/hono` |
+| `hono` | `4.13.23` | `MIT` | `node_modules/hono` |
 | `http-proxy-agent` | `7.0.2` | `MIT` | `node_modules/http-proxy-agent` |
 | `https-proxy-agent` | `7.0.6` | `MIT` | `node_modules/https-proxy-agent` |
 | `iconv-lite` | `0.7.3` | `MIT` | `node_modules/iconv-lite` |
@@ -172,7 +172,7 @@ Any missing, unreviewed, AGPL/GPL/LGPL/SSPL, commercial, or proprietary license 
 | `tslib` | `2.8.1` | `0BSD` | `node_modules/tslib` |
 | `tweetnacl` | `0.14.5` | `Unlicense` | `node_modules/tweetnacl` |
 | `undici` | `8.12.3` | `MIT` | `.vite/build/main.js` |
-| `undici-types` | `7.24.6` | `MIT` | `node_modules/undici-types` |
+| `undici-types` | `8.9.0` | `MIT` | `node_modules/undici-types` |
 | `universalify` | `2.0.1` | `MIT` | `node_modules/universalify` |
 | `ws` | `8.21.3` | `MIT` | `.vite/build/main.js` |
 | `wsl-utils` | `1.0.1` | `MIT` | `node_modules/wsl-utils` |

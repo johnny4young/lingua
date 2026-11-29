@@ -38,11 +38,11 @@
         "maxGzipBytes": 1746050
       },
       "lazy": {
-        "files": 374,
-        "baselineBytes": 11675548,
-        "baselineGzipBytes": 3057425,
-        "maxBytes": 13426881,
-        "maxGzipBytes": 3516039
+        "files": 392,
+        "baselineBytes": 13333274,
+        "baselineGzipBytes": 3554946,
+        "maxBytes": 15333266,
+        "maxGzipBytes": 4088188
       },
       "fonts": {
         "files": 12,

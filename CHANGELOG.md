@@ -82,6 +82,9 @@ The format follows Keep a Changelog and groups changes by release.
 - Database connections: Cancel on a connection that is still connecting stops the query instead of running it once the connection opens, and Cancel and query timeouts on a server answer within three seconds instead of keeping the tab busy until the server stopped the statement, up to 30 seconds; the next query on that connection still waits for it.
 - Send to an environment coloured red or another custom colour keeps readable white text in the dark theme.
 
+### Security
+- The desktop local MCP server moves to hono 4.13.23, which fixes router and mount paths that could skip middleware, form validation skipped for some multipart requests, CSRF checks missing hyperlink-auditing pings and HTML injection through the css helper.
+
 ## [2.3.0] — 2026-11-09
 
 ### Changed
