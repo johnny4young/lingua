@@ -107,6 +107,10 @@ for (const locale of ['en', 'es'] as const) {
     await gotoApp(page);
     await waitForSeededWorkspaceSettled(page);
     await createStaleNotebook(page);
+    // The cells are the subject; an empty console dock only takes their room.
+    if (await page.locator('[data-testid="results-dock"][data-expanded="true"]').isVisible().catch(() => false)) {
+      await page.keyboard.press('ControlOrMeta+Backslash');
+    }
 
     const banner = page.getByTestId('notebook-reactivity-banner');
     await expect(banner).toContainText(
