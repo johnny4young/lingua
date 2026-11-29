@@ -330,10 +330,10 @@ const hero = copy.home.hero;
     z-index: 3;
     border-radius: calc(var(--radius-xl) + 2px);
     padding: 1px;
-    background: linear-gradient(135deg, color-mix(in srgb, var(--color-accent) 72%, transparent), color-mix(in srgb, var(--color-signal) 44%, transparent) 42%, color-mix(in srgb, var(--color-flare) 35%, transparent));
+    background: color-mix(in srgb, var(--color-pulse) 46%, var(--color-border));
     box-shadow:
       0 54px 120px -48px rgb(0 0 0 / 0.98),
-      0 0 90px -44px color-mix(in srgb, var(--color-signal) 55%, transparent);
+      0 0 90px -44px color-mix(in srgb, var(--color-pulse) 50%, transparent);
     transform: rotateY(-5deg) rotateX(2deg);
     transition: transform 650ms var(--ease-out), box-shadow 650ms var(--ease-out);
   }
@@ -341,7 +341,7 @@ const hero = copy.home.hero;
     transform: rotateY(-1deg) rotateX(0deg) translateY(-8px);
     box-shadow:
       0 62px 130px -46px rgb(0 0 0 / 0.98),
-      0 0 110px -40px color-mix(in srgb, var(--color-signal) 66%, transparent);
+      0 0 110px -40px color-mix(in srgb, var(--color-pulse) 60%, transparent);
   }
   .signal-bar,
   .runner-metrics {

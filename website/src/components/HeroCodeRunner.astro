@@ -72,15 +72,6 @@ const panels = await Promise.all(
     overflow: hidden;
     box-shadow: inset 0 1px 0 color-mix(in srgb, var(--color-text) 5%, transparent);
   }
-  .hero-runner::before {
-    content: "";
-    position: absolute;
-    inset: 0 auto 0 0;
-    width: 3px;
-    background: linear-gradient(to bottom, var(--color-accent), var(--color-signal), var(--color-flare));
-    z-index: 2;
-    box-shadow: 0 0 24px color-mix(in srgb, var(--color-signal) 65%, transparent);
-  }
   .hero-runner::after {
     content: "";
     position: absolute;
