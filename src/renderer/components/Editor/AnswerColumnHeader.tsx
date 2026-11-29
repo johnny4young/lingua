@@ -31,7 +31,7 @@ export function AnswerColumnHeader({
   readonly tabId: string | null;
   /** The run the answers on screen compare with, or null when there is none. */
   readonly since: number | null;
-  /** Names what the answers are in place of the run, for answers that do not come from a run of the editor. */
+  /** Names what the answers are in place of the run, such as test results or the paused frame. */
   readonly detail?: string;
 }) {
   const { t } = useTranslation();
@@ -51,38 +51,41 @@ export function AnswerColumnHeader({
   const narrow = layout === 'narrow';
   if (narrow && since === null) return null;
   const [code, column] = layout.split(':').map(Number);
+  const context =
+    detail !== undefined
+      ? { text: detail, testid: 'answer-column-header-detail' }
+      : run === null
+        ? null
+        : { text: t(live ? 'answers.header.runLive' : 'answers.header.run', { number: run }), testid: 'answer-column-header-run' };
   return (
     <div className="answer-column-header" data-testid="answer-column-header">
       {narrow ? null : (
-        <>
-          <span className="type-tag answer-column-header-code" style={{ left: code }}>
-            {t('answers.header.code')}
-          </span>
-          <span className="answer-column-header-answers" style={{ left: column }}>
-            <span className="type-tag answer-column-header-title">{t('answers.header.answers')}</span>
-            {detail !== undefined ? (
-              <span className="type-tag" data-testid="answer-column-header-detail">{`· ${detail}`}</span>
-            ) : run === null ? null : (
-              <span className="type-tag" data-testid="answer-column-header-run">
-                {`· ${t(live ? 'answers.header.runLive' : 'answers.header.run', { number: run })}`}
-              </span>
-            )}
-          </span>
-        </>
+        <span className="type-tag answer-column-header-code" style={{ left: code }}>
+          {t('answers.header.code')}
+        </span>
       )}
-      {since === null ? null : (
-        <button
-          type="button"
-          role="switch"
-          aria-checked={showChanges}
-          className="type-tag answer-column-header-changes focus-ring"
-          onClick={() => setShowChanges(!showChanges)}
-          data-testid="answer-column-header-changes"
-        >
-          <span className="switch-track" aria-hidden />
-          {t('answers.header.changes', { number: since })}
-        </button>
-      )}
+      {/* Runs to the switch, so a long context truncates before it. */}
+      <span className="answer-column-header-answers" style={narrow ? undefined : { left: column }}>
+        {narrow ? null : <span className="type-tag answer-column-header-title">{t('answers.header.answers')}</span>}
+        {narrow || context === null ? null : (
+          <span className="type-tag answer-column-header-context" title={context.text} data-testid={context.testid}>
+            {`· ${context.text}`}
+          </span>
+        )}
+        {since === null ? null : (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={showChanges}
+            className="type-tag answer-column-header-changes focus-ring"
+            onClick={() => setShowChanges(!showChanges)}
+            data-testid="answer-column-header-changes"
+          >
+            <span className="switch-track" aria-hidden />
+            {t('answers.header.changes', { number: since })}
+          </button>
+        )}
+      </span>
     </div>
   );
 }

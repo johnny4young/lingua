@@ -6,6 +6,7 @@ import { WHOLE_LINE_END, answerLayout } from '@/components/Editor/answerLayout';
 import { useResultStore } from '@/stores/resultStore';
 import { useEditorStore } from '@/stores/editorStore';
 import { useLiveRunStore } from '@/stores/liveRunStore';
+import { useDebuggerStore, type PausedFrame } from '@/stores/debuggerStore';
 
 let nextFrame = 0;
 const frames = new Map<number, FrameRequestCallback>();
@@ -801,6 +802,55 @@ describe('answers span their statement, fall back under narrow editors and never
     act(() => h.callbacks.get('layout')());
     expect(slot.querySelector('[data-testid="answer-column-header"]')).toBeNull();
     slot.remove();
+  });
+});
+
+describe('the column header while the debugger holds the run', () => {
+  const initialDebugger = useDebuggerStore.getState();
+  const initialEditor = useEditorStore.getState();
+  afterEach(() => {
+    act(() => useDebuggerStore.setState(initialDebugger, true));
+    useEditorStore.setState(initialEditor, true);
+    document.body.replaceChildren();
+  });
+
+  it('names the paused frame, and the file at the top level', () => {
+    useEditorStore.setState({ tabs: [{ ...initialEditor.tabs[0], id: 'tab', name: 'sorting.js' }] } as never);
+    const pause = (callStack: PausedFrame['callStack'], tabId = 'tab') =>
+      act(() =>
+        useDebuggerStore.setState({
+          pausedFrame: { tabId, line: callStack[0]?.line ?? 1, reason: 'breakpoint', locals: {}, callStack, watchResults: {} },
+        })
+      );
+    const h = harness();
+    const slot = document.createElement('div');
+    document.body.append(slot);
+    render(<InlineResultWidgets {...props} editor={h.editor} headerSlot={slot} />);
+    flushFrames();
+    const context = () => slot.querySelector('[data-testid="answer-column-header-detail"]')?.textContent;
+    pause([
+      { functionName: 'quickSort', line: 4 },
+      { functionName: 'quickSort', line: 7 },
+      { functionName: '<module>', line: 10 },
+    ]);
+    expect(context()).toBe('· values in quickSort, depth 2');
+    // A step out moves to the caller.
+    pause([
+      { functionName: 'quickSort', line: 7 },
+      { functionName: '<module>', line: 10 },
+    ]);
+    expect(context()).toBe('· values in quickSort, depth 1');
+    pause([{ functionName: '<module>', line: 10 }]);
+    expect(context()).toBe('· values in sorting.js');
+    // An outermost function frame, as native runtimes report main, reads without a depth.
+    pause([{ functionName: 'main.main', line: 5 }]);
+    expect(context()).toBe('· values in main.main');
+    // A pause without stack metadata cannot name its frame.
+    pause([]);
+    expect(context()).toBeUndefined();
+    // A pause in another tab gives the header back to the run.
+    pause([{ functionName: 'merge', line: 3 }], 'other');
+    expect(context()).toBeUndefined();
   });
 });
 

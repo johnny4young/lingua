@@ -18,6 +18,8 @@
   "answers.header.answers": "Lingua answers",
   "answers.header.run": "run {{number}}",
   "answers.header.runLive": "run {{number}}, live",
+  "answers.header.frame": "values in {{name}}, depth {{depth}}",
+  "answers.header.module": "values in {{name}}",
   "answers.header.changes": "Changes since run {{number}}",
   "answers.delta.label": "Change since run {{number}}",
   "answers.delta.was": "was",

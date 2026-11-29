@@ -298,6 +298,7 @@ test.describe('Debugger ', () => {
     await expectPausedAt(page, 11);
     await expect(page.getByTestId('debugger-hud-step-out')).toBeDisabled();
     await expect(inlineValue(page, /^Hello, World!$/)).toBeVisible();
+    await expect(page.getByTestId('answer-column-header-detail')).toHaveText(/^· values in .+\.js$/);
     await expect(inlineValue(page, /^21$/)).toBeVisible();
     await expect(inlineValue(page, /^6$/)).toBeVisible();
 
@@ -306,6 +307,7 @@ test.describe('Debugger ', () => {
     await expect(page.getByTestId('debugger-callstack')).toContainText('llamar');
     await expect(page.getByTestId('debugger-hud-step-out')).toBeEnabled();
     await expectLocal(page, 'i', '1');
+    await expect(page.getByTestId('answer-column-header-detail')).toHaveText('· values in llamar, depth 1');
 
     await page.getByTestId('debugger-hud-step-out').click();
     await waitForRunCompleted(page);
@@ -338,11 +340,14 @@ test.describe('Debugger ', () => {
     await expectPausedAt(page, 4);
     const rows = page.getByTestId('debugger-callstack').getByRole('listitem');
     await expect(rows).toHaveText(['<module>:10', 'quickSort:4']);
+    const frameHeader = page.getByTestId('answer-column-header-detail');
+    await expect(frameHeader).toHaveText('· values in quickSort, depth 1');
 
     await page.getByTestId('debugger-hud-continue').click();
     await expect(page.getByTestId('run-meter-visit')).toHaveText('second visit');
     await expect(rows).toHaveText(['<module>:10', 'quickSort:7', 'quickSort:4']);
     await expect(rows.last()).toHaveAttribute('aria-current', 'step');
+    await expect(frameHeader).toHaveText('· values in quickSort, depth 2');
 
     // Each calling frame answers on the line it runs, and the lines this frame ran answer with today's values.
     const frames = page.getByTestId('lingua-inline-result-frame');
