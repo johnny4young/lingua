@@ -15,7 +15,7 @@ This reference follows the same structured catalog used to generate `lingua --he
 | `lingua utility <utility-id>` | Run one shared developer-utility adapter. |
 | `lingua capsule validate <file>` | Validate a `RunCapsuleV1` without execution. |
 | `lingua capsule replay <file>` | Verify and replay a trusted single-source Capsule. |
-| `lingua capsule verify <file>` | Strict captured-source comparison; source-build / unreleased command. |
+| `lingua capsule verify <file>` | Strict captured-source comparison against the recorded capsule result. |
 | `lingua repro pack <capsule> --entry <path>` | Wrap a JavaScript Capsule and chosen files into a reproduction envelope; experimental. |
 | `lingua repro review <envelope>` | Show what a reproduction asks for and its approval token; executes nothing. |
 | `lingua repro run <envelope> --approve <token>` | Run an approved reproduction in a containment backend, or refuse; experimental. |
@@ -79,12 +79,12 @@ With `--json`, the same stable reason moves to stdout:
 
 Command-specific success envelopes are documented in the task guides. Existing exit codes are never renumbered.
 
-## Strict captured-source verification (unreleased)
+## Strict captured-source verification
 
 `lingua capsule verify <file> --timeout <ms> --env NAME=value --json` is available in CLI 1.6.0 and later; on older installs check `lingua capsule verify --help` first. It compares status, stdout and stderr exactly; it does not verify a modified target file, security, hermetic execution or equivalence between engines. Only complete successful text baselines are supported, and Python, Go and web Ruby recordings are inconclusive because the app engine differs from the CLI runtime. `ok` is true only for verdict `pass`; drift exits 5 and inconclusive evidence exits 6. Input, capability, runtime and internal errors retain codes 1–4. Replay keeps its existing execution-only exit semantics.
 
 
-### Regression cases (unreleased/source builds)
+### Regression cases
 
 `lingua capsule verify <file> --target <file> --json`
 

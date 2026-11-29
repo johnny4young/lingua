@@ -54,8 +54,8 @@ const LANGS: LangRow[] = [
               {row.state === 'runnable' ? copy.runnable : copy.viewOnly}
             </span>
           </span>
-          <span class="lang-runtime" role="cell">{copy.notes[row.runtimeKey]}</span>
-          <span class="lang-access" role="cell">{copy.access[row.accessKey]}</span>
+          <span class="lang-runtime" role="cell" data-label={copy.columns.runtime}>{copy.notes[row.runtimeKey]}</span>
+          <span class="lang-access" role="cell" data-label={copy.columns.tier}>{copy.access[row.accessKey]}</span>
         </div>
       ))
     }
@@ -169,11 +169,9 @@ const LANGS: LangRow[] = [
       text-transform: uppercase;
       letter-spacing: 0;
     }
-    .lang-runtime::before {
-      content: "Runtime: ";
-    }
+    .lang-runtime::before,
     .lang-access::before {
-      content: "Access: ";
+      content: attr(data-label) ": ";
     }
   }
 </style>

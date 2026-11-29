@@ -5,7 +5,7 @@ import Legal from '~/layouts/Legal.astro';
 <Legal
   title="Seguridad"
   description="Firma de código, notarización, checksums SHA256, cómo se ejecuta el código y cómo reportar una vulnerabilidad."
-  lastUpdated="2026-11-03"
+  lastUpdated="2026-11-29"
   locale="es"
 >
   <p>
@@ -32,11 +32,13 @@ import Legal from '~/layouts/Legal.astro';
     El workflow corre en CI público con pasos auditables.
   </p>
 
-  <h2>Auditoría de dependencias bloqueante</h2>
+  <h2>Auditorías de dependencias bloqueantes en PR y release</h2>
   <p>
-    Cada ejecución del pipeline de release corre
-    <code>pnpm run check:prod-audit</code> como gate bloqueante. Una vulnerabilidad
-    alta o crítica en una dependencia de runtime detiene la release.
+    Cada pull request y ejecución del pipeline de release corre
+    <code>pnpm run check:prod-audit</code>, <code>pnpm run check:bundled-audit</code> (que cubre
+    los paquetes que Vite incrusta en el proceso principal y preload de Electron) y auditorías de
+    producción en el servidor de licencias, servidor de actualizaciones y sitio web como gates
+    bloqueantes. Una vulnerabilidad alta o crítica detiene el merge y la release.
   </p>
 
   <h2>Runtime Python vendored</h2>
@@ -62,10 +64,12 @@ import Legal from '~/layouts/Legal.astro';
     <li>El IPC de filesystem usa un registro basado en capacidades: el renderer solo puede operar sobre rutas bajo un root de proyecto aprobado explícitamente por el proceso principal.</li>
   </ul>
 
-  <h2>Content Security Policy estricta</h2>
+  <h2>Content Security Policy estricta y origen app://lingua</h2>
   <p>
-    El renderer desktop incluye una CSP que bloquea scripts remotos e imports de módulos no
-    aprobados. Todo lo que Lingua necesita en runtime viene empaquetado.
+    El renderer de escritorio empaquetado corre sobre un origen dedicado de protocolo propio
+    <code>app://lingua</code> con una CSP estricta tanto en el documento como en cada script de
+    Worker (verificada en CI), bloqueando scripts remotos e imports no aprobados y aislando el
+    origen frente a otros recursos. Todo lo que Lingua necesita en runtime viene empaquetado.
   </p>
 
   <h2>Reportar una vulnerabilidad</h2>
