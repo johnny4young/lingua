@@ -5,6 +5,22 @@ type StackFrame = PausedFrame['callStack'][number];
 /** The outermost frame's name, as the JS worker and Python report their top level. */
 export const MODULE_FRAME = '<module>';
 
+const ROOT_FRAMES = new Set([MODULE_FRAME, 'main', 'main.main']);
+
+/** Whether a frame name is an entry-point root frame that cannot be stepped out of. */
+function isRootDebuggerFrame(functionName: string | undefined): boolean {
+  if (!functionName) return false;
+  return ROOT_FRAMES.has(functionName) || functionName.endsWith('::main');
+}
+
+/** Whether Step Out can leave the current paused call stack. */
+export function canStepOutFromStack(callStack: readonly Pick<StackFrame, 'functionName'>[]): boolean {
+  if (callStack.length === 0) return false;
+  if (callStack[0]?.functionName === MODULE_FRAME) return false;
+  if (callStack.length === 1 && isRootDebuggerFrame(callStack[0]?.functionName)) return false;
+  return true;
+}
+
 /** One row of the call stack drawn outermost first; `line` is absent where the runtime reports none. */
 export interface StackRow {
   readonly functionName: string;

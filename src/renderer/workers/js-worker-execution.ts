@@ -281,6 +281,7 @@ export function createJsWorkerMessageHandler(ctx: Worker) {
                 runId,
                 method: logpoint.ok ? 'log' : 'warn',
                 args: [logpoint.ok ? logpoint.output : `Logpoint error: ${logpoint.error}`],
+                ...(logpoint.ok ? {} : { logpointError: { error: logpoint.error, errorCode: logpoint.errorCode, errorDetail: logpoint.errorDetail } }),
                 line,
               });
             }

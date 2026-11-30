@@ -51,18 +51,12 @@ describe('executionControlPolicy', () => {
     );
   });
 
-  it('requires an enabled breakpoint for Debug without blocking Run or Scratchpad', () => {
+  it('allows Debug with no enabled breakpoints so execution pauses on the first statement', () => {
     const policy = resolve();
 
     expect(policy.actions.run).toEqual({ disabled: false, reason: null });
-    expect(policy.actions.debug).toEqual({
-      disabled: true,
-      reason: 'no-enabled-breakpoint',
-    });
+    expect(policy.actions.debug).toEqual({ disabled: false, reason: null });
     expect(policy.actions.scratchpad).toEqual({ disabled: false, reason: null });
-    expect(
-      executionDisabledTooltipKey('debug', policy.actions.debug.reason),
-    ).toBe('toolbar.debug.noBreakpoint');
   });
 
   it('enables Debug when the active tab has an enabled breakpoint', () => {

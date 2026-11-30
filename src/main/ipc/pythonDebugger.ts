@@ -230,8 +230,10 @@ async function inspectPausedFrame(
     `!print(__import__('json').dumps({k: __import__('reprlib').repr(v) for k,v in list(locals().items())[:${MAX_INSPECTED_LOCALS}] if not k.startswith('__')}, ensure_ascii=False))`
   );
   const stackResult = await record.session.sendCommand('where');
-  const callStack = parsePdbStack(stackResult.output)
-    .filter(frame => isSameScript(frame.file, record.scriptPath))
+  const parsedFrames = parsePdbStack(stackResult.output);
+  const scriptFrames = parsedFrames.filter(frame => isSameScript(frame.file, record.scriptPath));
+  const visibleFrames = scriptFrames.length > 0 ? scriptFrames : parsedFrames.slice(-10);
+  const callStack = visibleFrames
     .reverse()
     .map(frame => ({ functionName: frame.func, line: frame.line }));
 
@@ -254,7 +256,8 @@ async function inspectPausedFrame(
 
   return {
     tabId: record.tabId,
-    line: location.line,
+    // Keep editor highlight off when paused inside an external/stdlib frame.
+    line: scriptFrames.length > 0 ? location.line : 0,
     reason,
     locals: parseLocals(localsResult.output),
     callStack,
@@ -372,7 +375,6 @@ async function startSession(owner: WebContents, rawRequest: unknown): Promise<Py
     return errorResponse('source-too-large');
   }
   const breakpoints = normalizeBreakpoints(request.breakpoints);
-  if (breakpoints.length === 0) return errorResponse('no-breakpoints');
 
   const preparation = preparations.reserve(owner, request.sessionId, id => sessions.has(id));
   if (!preparation) return errorResponse('invalid-request');
@@ -441,6 +443,9 @@ async function startSession(owner: WebContents, rawRequest: unknown): Promise<Py
           output: initial.output,
           outputTruncated: initial.outputTruncated,
         });
+      }
+      if (breakpoints.length === 0) {
+        return await responseForResult(record, initial, 'step');
       }
       for (const line of breakpoints) {
         const result = await session.setBreakpoint(line);

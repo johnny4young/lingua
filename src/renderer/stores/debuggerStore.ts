@@ -192,8 +192,8 @@ export interface DebuggerState {
    * Used by the Debugger panel's Disable all / Enable all control: a
    * single mutator avoids tearing UI re-render across 100 individual calls.
    */
-  setAllBreakpointsEnabled: (enabled: boolean) => void;
-  clearAllBreakpoints: () => void;
+  setAllBreakpointsEnabled: (enabled: boolean, tabId?: string) => void;
+  clearAllBreakpoints: (tabId?: string) => void;
   breakpointsForTab: (tabId: string) => Breakpoint[];
 
   // Mutators — session lifecycle
@@ -468,16 +468,35 @@ export const useDebuggerStore = create<DebuggerState>()(
         });
       },
 
-      clearAllBreakpoints: () => {
-        set({ breakpoints: {}, breakpointOrder: [] });
-      },
-
-      setAllBreakpointsEnabled: (enabled) => {
+      clearAllBreakpoints: (tabId) => {
+        if (!tabId) {
+          set({ breakpoints: {}, breakpointOrder: [] });
+          return;
+        }
         set((state) => {
           const next: Record<string, Breakpoint> = {};
           let changed = false;
           for (const [key, bp] of Object.entries(state.breakpoints)) {
-            if (bp.enabled === enabled) {
+            if (bp.tabId === tabId) {
+              changed = true;
+              continue;
+            }
+            next[key] = bp;
+          }
+          if (!changed) return state;
+          return {
+            breakpoints: next,
+            breakpointOrder: state.breakpointOrder.filter((key) => key in next),
+          };
+        });
+      },
+
+      setAllBreakpointsEnabled: (enabled, tabId) => {
+        set((state) => {
+          const next: Record<string, Breakpoint> = {};
+          let changed = false;
+          for (const [key, bp] of Object.entries(state.breakpoints)) {
+            if ((tabId && bp.tabId !== tabId) || bp.enabled === enabled) {
               next[key] = bp;
               continue;
             }

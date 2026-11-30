@@ -165,6 +165,7 @@ export class GoDebugSession {
         hideSystemGoroutines: true,
         stackTraceDepth: 50,
       },
+      entryFunctionBreakpoint: 'main.main',
       startAdapter: signal => launchDelveAdapter(options, signal),
       closeRequest: { command: 'terminate', arguments: { restart: false } },
       singleThreadCommands: true,

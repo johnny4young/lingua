@@ -68,7 +68,7 @@ test.describe('execution timeout preset ', () => {
     await dismissWhatsNew(page);
     await createJavaScriptTab(page);
 
-    await replaceEditorText(page, 'while (true) {}');
+    await replaceEditorText(page, 'await new Promise(() => {})');
 
     const pill = page.locator(
       '[data-result-kind="run-status-pill"][data-run-status="timeout"]'
@@ -88,7 +88,7 @@ test.describe('execution timeout preset ', () => {
     await dismissWhatsNew(page);
     await createJavaScriptTab(page);
 
-    await replaceEditorText(page, '// @timeout 2s\nwhile (true) {}');
+    await replaceEditorText(page, '// @timeout 2s\nawait new Promise(() => {})');
 
     const pill = page.locator(
       '[data-result-kind="run-status-pill"][data-run-status="timeout"]'

@@ -99,16 +99,21 @@ describe('Go debugger IPC lifecycle', () => {
     });
   });
 
-  it('rejects missing breakpoints and commands from a different owner', async () => {
+  it('pauses at entry with no breakpoints and rejects commands from a different owner', async () => {
     const owner = sender(41);
     const start = handlers.get('debugger:go:start');
     const command = handlers.get('debugger:go:command');
-    await expect(
-      start?.(
-        { sender: owner },
-        { tabId: 'go-tab', fileName: 'main.go', source: 'package main\n', breakpoints: [] }
-      )
-    ).resolves.toEqual({ kind: 'error', reason: 'no-breakpoints' });
+    const entryStarted = await start?.(
+      { sender: owner },
+      { tabId: 'go-tab', fileName: 'main.go', source: 'package main\nfunc main() {\n\tprintln(1)\n}\n', breakpoints: [] }
+    );
+    expect(entryStarted).toMatchObject({
+      kind: 'paused',
+      frame: { tabId: 'go-tab', line: 2, reason: 'step' },
+    });
+    if (entryStarted && typeof entryStarted === 'object' && 'sessionId' in entryStarted) {
+      await handlers.get('debugger:go:stop')?.({ sender: owner }, entryStarted.sessionId);
+    }
 
     const started = await start?.(
       { sender: owner },

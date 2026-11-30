@@ -184,9 +184,11 @@ function ownedRecord(ownerId: number, sessionId: unknown): GoDebuggerRecord | nu
 
 function pauseReason(
   transition: Extract<GoDebuggerTransition, { kind: 'stopped' }>,
-  command?: GoDebuggerStepCommand
+  command?: GoDebuggerStepCommand,
+  hasBreakpoints = true
 ): GoDebuggerPauseFrame['reason'] {
   if (/exception|panic|fatal/u.test(transition.reason)) return 'exception';
+  if (transition.reason === 'entry' || (!command && !hasBreakpoints)) return 'step';
   return command && command !== 'continue' ? 'step' : 'user-breakpoint';
 }
 
@@ -207,7 +209,7 @@ async function responseForTransition(
     return response;
   }
   record.paused = true;
-  record.pauseReason = pauseReason(transition, command);
+  record.pauseReason = pauseReason(transition, command, record.breakpoints.size > 0);
   record.pauseGeneration += 1;
   const frame = await record.session.inspect(record.tabId, record.watches, record.pauseReason);
   return {
@@ -251,7 +253,6 @@ async function startSession(owner: WebContents, rawRequest: unknown): Promise<Go
     return errorResponse('source-too-large');
   }
   const breakpoints = normalizeBreakpoints(request.breakpoints);
-  if (breakpoints.length === 0) return errorResponse('no-breakpoints');
 
   const preparation = preparations.reserve(owner, request.sessionId, id => sessions.has(id));
   if (!preparation) return errorResponse('invalid-request');
@@ -304,7 +305,7 @@ async function startSession(owner: WebContents, rawRequest: unknown): Promise<Go
       breakpoints: new Set(breakpoints),
       watches: normalizeWatches(request.watches),
       paused: false,
-      pauseReason: 'user-breakpoint',
+      pauseReason: breakpoints.length === 0 ? 'step' : 'user-breakpoint',
       pauseGeneration: 0,
       watchGeneration: 0,
     };

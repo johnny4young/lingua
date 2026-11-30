@@ -11,6 +11,7 @@ import {
 } from '../../stores/debuggerStore';
 import type { Language } from '../../types/language';
 import { languageSupportsBreakpointModes } from '../../utils/languageMeta';
+import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { DrawerColumn } from './DrawerColumn';
 
 // The same marks as the gutter: a red dot, an amber diamond, a ringed minus.
@@ -29,6 +30,7 @@ export function DebuggerBreakpointList({
 }) {
   const { t } = useTranslation();
   const [editing, setEditing] = useState<string | null>(null);
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const allBreakpoints = useDebuggerStore(state => state.breakpoints);
   const breakpoints = activeTabId
     ? Object.values(allBreakpoints)
@@ -45,28 +47,24 @@ export function DebuggerBreakpointList({
   const setAllBreakpointsEnabled = useDebuggerStore(state => state.setAllBreakpointsEnabled);
   const clearAllBreakpoints = useDebuggerStore(state => state.clearAllBreakpoints);
   const supportsAdvancedBreakpoints = languageSupportsBreakpointModes(activeLanguage);
-  // Bulk actions span every tab so a hidden breakpoint cannot keep surprising future runs.
-  const allCount = Object.keys(allBreakpoints).length;
-  const allDisabled = allCount > 0 && Object.values(allBreakpoints).every(bp => bp.enabled === false);
-
-  const clearAll = () => {
-    if (window.confirm(t('debugger.breakpoints.clearAll.confirm'))) clearAllBreakpoints();
-  };
+  const tabCount = breakpoints.length;
+  const allDisabled = tabCount > 0 && breakpoints.every(bp => bp.enabled === false);
 
   return (
+    <>
     <DrawerColumn
       testid="debugger-breakpoints"
       className="debugger-column--breakpoints"
       title={t('debugger.breakpoints.panel.title')}
       aside={
-        allCount > 0 ? (
+        activeTabId && tabCount > 0 ? (
           <span className="debugger-column-actions">
             <button
               type="button"
               data-testid="debugger-toggle-all-breakpoints"
               className="debugger-link"
               title={t(allDisabled ? 'debugger.breakpoints.enableAll.hint' : 'debugger.breakpoints.disableAll.hint')}
-              onClick={() => setAllBreakpointsEnabled(allDisabled)}
+              onClick={() => setAllBreakpointsEnabled(allDisabled, activeTabId)}
             >
               {t(allDisabled ? 'debugger.breakpoints.enableAll.button' : 'debugger.breakpoints.disableAll.button')}
             </button>
@@ -76,7 +74,7 @@ export function DebuggerBreakpointList({
               className="icon-button debugger-column-action"
               aria-label={t('debugger.breakpoints.clearAll.button')}
               title={t('debugger.breakpoints.clearAll.hint')}
-              onClick={clearAll}
+              onClick={() => setConfirmClearOpen(true)}
             >
               <Trash2 size={12} aria-hidden="true" />
             </button>
@@ -195,6 +193,21 @@ export function DebuggerBreakpointList({
         </ul>
       )}
     </DrawerColumn>
+    {confirmClearOpen ? (
+      <ConfirmDialog
+        testId="debugger-clear-all-confirm"
+        title={t('debugger.breakpoints.clearAll.title')}
+        body={t('debugger.breakpoints.clearAll.confirm')}
+        confirmLabel={t('debugger.breakpoints.clearAll.button')}
+        cancelLabel={t('common.cancel')}
+        onConfirm={() => {
+          setConfirmClearOpen(false);
+          if (activeTabId) clearAllBreakpoints(activeTabId);
+        }}
+        onCancel={() => setConfirmClearOpen(false)}
+      />
+    ) : null}
+    </>
   );
 }
 

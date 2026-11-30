@@ -1,10 +1,4 @@
-/**
- * Renderer execution and runner contracts.
- *
- * Runtime adapters, orchestration, diagnostics, and result state import this
- * leaf directly. The historical types index re-exports these names only for
- * compatibility and must not become a production dependency again.
- */
+/** Renderer execution and runner contracts. */
 
 import type { CapsuleRuntime } from '../../shared/capsuleRuntime';
 import type { RuntimeTimeoutPreset } from '../../shared/runtimeTimeoutPresets';
@@ -13,6 +7,7 @@ import type { RichOutputPayload } from '../../shared/richOutput';
 import type { NetworkWorkerMessage } from '../../shared/networkPolicy';
 import type { ExecutionTimeline, TimelineProgress, TimelineWorkerMessage } from '../../shared/timeline';
 import type { LiveRunSnapshot, LiveRunWorkerMessage } from '../../shared/liveRun';
+import type { DebuggerLogpointFailure } from '../../shared/debuggerExpressionErrors';
 import type { Language } from './language';
 
 export interface ExecutionContext {
@@ -349,6 +344,7 @@ export type WorkerResponse =
       args: string[];
       line?: number;
       pass?: number;
+      logpointError?: DebuggerLogpointFailure;
       /**
        * Additive typed payload aligned by index
        * with `args`. Absent from runners that don't emit rich

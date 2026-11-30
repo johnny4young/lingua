@@ -11,7 +11,7 @@ import { useDebuggerStore } from '../../stores/debuggerStore';
 import { pausedLineResults } from '../../utils/debuggerLocals';
 import { PRESENTER_EDITOR_FONT_LIFT, usePresenterModeStore } from '../../stores/presenterModeStore';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { monacoLanguageFor } from '../../utils/languageMeta';
+import { languageSupportsDebugger, monacoLanguageFor } from '../../utils/languageMeta';
 import { lspModelPathForTab } from '../../utils/filePath';
 import { fontStackSupportsLigatures } from '../Settings/settingsOptions';
 import {
@@ -469,6 +469,26 @@ export function CodeEditor() {
       edit.dispose();
     };
   }, [editorInstance, aiEntitled, t]);
+
+  // Context-menu breakpoint toggle keeps breakpoints reachable with a mouse
+  // even when narrow panes hide the glyph margin (`compactGutter`).
+  useEffect(() => {
+    const editor = editorInstance;
+    if (!editor || !languageSupportsDebugger(activeLanguage)) return;
+    const toggleAction = editor.addAction({
+      id: 'lingua.debugger.toggleBreakpoint',
+      label: t('editor.contextMenu.toggleBreakpoint'),
+      contextMenuGroupId: '9_debugger',
+      contextMenuOrder: 1,
+      run: ed => {
+        const tab = getActiveTab(useEditorStore.getState());
+        const line = ed.getPosition()?.lineNumber;
+        if (!tab || !line || !languageSupportsDebugger(tab.language)) return;
+        useDebuggerStore.getState().toggleBreakpoint(tab.id, line);
+      },
+    });
+    return () => toggleAction.dispose();
+  }, [editorInstance, activeLanguage, t]);
 
   useEffect(() => {
     if (!editorInstance) return;

@@ -60,6 +60,8 @@ import {
   type TranslateFn,
 } from './limits';
 import { sanitizeStdinRequest } from '../utils/stdinRequest';
+import { logpointErrorText } from '../components/Debugger/expressionErrorText';
+import '../i18n/debuggerCatalog';
 
 const t: TranslateFn = (key, options) => i18next.t(key, options ?? {}) as string;
 
@@ -269,13 +271,16 @@ export class WorkerRunnerShell {
 
         switch (msg.type) {
           case 'console': {
+            const args = msg.logpointError
+              ? [t('debugger.breakpoints.logpointError', { message: logpointErrorText(msg.logpointError, t) })]
+              : msg.args;
             // Thread the additive `payload` through to `ConsoleOutput`. Absent
             // when the legacy protocol omits the field, so the renderer text
             // path keeps working unchanged.
             const output: ConsoleOutput = sanitizeProgressOutput(
               msg.payload
-                ? { type: msg.method, args: msg.args, line: msg.line, payload: msg.payload }
-                : { type: msg.method, args: msg.args, line: msg.line },
+                ? { type: msg.method, args, line: msg.line, payload: msg.payload }
+                : { type: msg.method, args, line: msg.line },
               runId
             );
             output.captureOrder = nextCaptureOrder++;

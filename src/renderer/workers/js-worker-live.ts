@@ -17,10 +17,7 @@ export interface JsWorkerLiveTracker {
   readonly line: (line: number) => void;
   /** Opens a loop that calls out; returns the pass of its first `pass` call. */
   readonly loop: (id: number, name?: string) => number;
-  /**
-   * A loop's pass reached its threshold; returns the next one. A loop that
-   * never calls out is not on the stack and passes its loop variable here.
-   */
+  /** A loop's pass reached its threshold; returns the next one. */
   readonly pass: (id: number, pass: number, value?: unknown, name?: string) => number;
   readonly of: <T>(id: number, value: T) => T;
   /** The innermost running loop's pass number, 0 outside loops. */
@@ -35,10 +32,10 @@ export function createJsWorkerLive(
   now: () => number = () => performance.now()
 ): JsWorkerLiveTracker {
   const start = now();
-  // Each loop starts a run with the stride its last run ended on.
+  // Internal stride tracks the active loop; state.strides stays capped for re-entry.
   const strides = loopSpans.map(() => 1);
-  const state: JsWorkerLiveState = { line: 0, pass: 0, value: undefined, depth: 0, strides, slow: false };
-  // The pass a loop's next call is due at and when its last came; a call off schedule starts a new run of the loop.
+  const entryStrides = loopSpans.map(() => 1);
+  const state: JsWorkerLiveState = { line: 0, pass: 0, value: undefined, depth: 0, strides: entryStrides, slow: false };
   const due = new Float64Array(loopSpans.length).fill(Number.NaN);
   const lastCall = new Float64Array(loopSpans.length);
   let sampledLine = 0;
@@ -106,7 +103,8 @@ export function createJsWorkerLive(
       state.depth = size;
       state.pass = 0;
       state.value = undefined;
-      return Math.min(strides[id] ?? 1, MAX_OPEN_STRIDE);
+      state.slow = false;
+      return Math.min(Math.max(strides[id] ?? 1, entryStrides[id] ?? 1), MAX_OPEN_STRIDE);
     },
     pass(id, pass, value, name) {
       if (!Number.isSafeInteger(id) || id < 0 || id >= loopSpans.length || !Number.isSafeInteger(pass)) return pass + 1;
@@ -115,14 +113,16 @@ export function createJsWorkerLive(
         self = resetLoop(reporting, id, loopSpans[id], name, pass, value);
       }
       const at = now();
-      const stride = strides[id]!;
-      // Sized from the last stride's time, growing at most MAX_GROWTH times per call; shrinks at once when passes slow down.
+      const stride = Math.max(strides[id]!, entryStrides[id]!);
       const gap = at - lastCall[id]!;
       const sized = gap > 0 ? Math.floor((stride * LOOP_CALL_MS) / gap) : MAX_STRIDE;
       const cap = self ? MAX_STRIDE : MAX_OPEN_STRIDE;
-      const next = Math.min(cap, pass !== due[id] ? stride : Math.max(1, Math.min(MAX_STRIDE, stride * MAX_GROWTH, sized)));
+      const next = pass !== due[id]
+        ? Math.max(1, Math.min(cap, stride, MAX_OPEN_STRIDE))
+        : Math.min(cap, Math.max(1, Math.min(MAX_STRIDE, stride * MAX_GROWTH, sized)));
       if (!self) state.slow = next === 1;
       strides[id] = next;
+      entryStrides[id] = Math.min(next, MAX_OPEN_STRIDE);
       due[id] = pass + next;
       lastCall[id] = at;
       sample(at, false, self);

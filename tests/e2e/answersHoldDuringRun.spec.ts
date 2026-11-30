@@ -24,7 +24,7 @@ const SLOW_CODE = [
   'const apiAvg = avg(api);',
   'const workerAvg = avg(worker);',
   'const start = Date.now();',
-  'while (Date.now() - start < 2500);',
+  'await new Promise((resolve) => setTimeout(resolve, 2500));',
   "const slowest = apiAvg > workerAvg ? 'api' : 'worker';",
   'console.log(`slowest path: ${slowest}`);',
 ].join('\n');

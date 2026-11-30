@@ -194,7 +194,7 @@ describe('JS worker pause frames', () => {
     expect(pauses[1]).toMatchObject({ line: 4, locals: { name: 'slow' } });
   });
 
-  it('lands a step over from the end of a call in the next call its loop starts', async () => {
+  it('lands a step over from the end of a call on the next loop pass', async () => {
     vi.resetModules();
     const pauses: Paused[] = [];
     const { createJsWorkerMessageHandler } = await import('@/workers/js-worker-execution');
@@ -210,8 +210,8 @@ describe('JS worker pause frames', () => {
     const { code } = instrumentForDebugger(source);
     const breakpoints = [{ line: 2, mode: 'conditional', condition: 'n === 1' }];
     await handler({ data: { type: 'execute', runId: 'dbg', code, debug: true, breakpoints } } as MessageEvent);
-    // The loop body has no pausable statement, so the step lands on the next pass's call.
-    expect(pauses[1]).toMatchObject({ line: 2, reason: 'step', locals: { n: '2' } });
+    // Nested loop bodies now yield, so stepping out of job(1) lands on line 5 with x = 2.
+    expect(pauses[1]).toMatchObject({ line: 5, reason: 'step', locals: expect.objectContaining({ x: '2' }) });
   });
 
   it('resumes a call after its own await under the caller that made it, not the call that ran meanwhile', async () => {

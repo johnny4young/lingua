@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /* global Buffer, process */
+import path from 'node:path';
 
 if (process.argv[2] === '--version') {
   process.stdout.write('lldb-dap version 0.0.0-lingua-fixture\n');
@@ -34,6 +35,9 @@ const dispatch = request => {
       break;
     case 'launch':
       launchRequest = request;
+      if (!sourcePath && typeof request.arguments?.program === 'string') {
+        sourcePath = path.join(path.dirname(request.arguments.program), 'main.rs');
+      }
       send({ type: 'event', event: 'initialized', body: {} });
       break;
     case 'setBreakpoints': {
@@ -42,6 +46,14 @@ const dispatch = request => {
       if (Number.isInteger(requested[0]?.line)) currentLine = requested[0].line;
       respond(request, {
         breakpoints: requested.map(item => ({ verified: true, line: item.line })),
+      });
+      break;
+    }
+    case 'setFunctionBreakpoints': {
+      const requested = request.arguments?.breakpoints ?? [];
+      currentLine = 2;
+      respond(request, {
+        breakpoints: requested.map(() => ({ verified: true })),
       });
       break;
     }

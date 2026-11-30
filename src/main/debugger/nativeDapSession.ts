@@ -49,6 +49,8 @@ export interface NativeDapSessionOptions {
   readonly cwd: string;
   readonly env: NodeJS.ProcessEnv;
   readonly launchArguments: Readonly<Record<string, unknown>>;
+  /** Function name to break on when debugging starts with no line breakpoints (e.g. `main.main`). */
+  readonly entryFunctionBreakpoint?: string;
   readonly startAdapter: (signal: AbortSignal) => Promise<{
     readonly child: ChildProcessWithoutNullStreams;
     readonly client: DapClient;
@@ -133,8 +135,12 @@ export class NativeDapSession {
       this.assertNotStopped();
       const launchTimeoutMs = this.options.launchTimeoutMs ?? DEFAULT_LAUNCH_TIMEOUT_MS;
       const initialized = client.waitForEvent('initialized', undefined, launchTimeoutMs);
+      const useStopOnEntry = breakpoints.length === 0 && !this.options.entryFunctionBreakpoint;
+      const launchArguments = useStopOnEntry
+        ? { ...this.options.launchArguments, stopOnEntry: true }
+        : this.options.launchArguments;
       const launchOutcome = client
-        .request('launch', this.options.launchArguments, launchTimeoutMs)
+        .request('launch', launchArguments, launchTimeoutMs)
         .then(
           () => ({ ok: true as const }),
           error => ({ ok: false as const, error: error as Error })
@@ -152,10 +158,19 @@ export class NativeDapSession {
       ]);
       await initialized;
       this.assertNotStopped();
-      const verified = await this.setBreakpoints(breakpoints);
-      this.assertNotStopped();
-      if (verified.length === 0) {
-        throw new Error(`${this.options.runtimeName} did not verify any requested breakpoint`);
+      if (breakpoints.length > 0) {
+        const verified = await this.setBreakpoints(breakpoints);
+        this.assertNotStopped();
+        if (verified.length === 0) {
+          throw new Error(`${this.options.runtimeName} did not verify any requested breakpoint`);
+        }
+      } else if (this.options.entryFunctionBreakpoint) {
+        await client.request(
+          'setFunctionBreakpoints',
+          { breakpoints: [{ name: this.options.entryFunctionBreakpoint }] },
+          this.commandTimeoutMs
+        );
+        this.assertNotStopped();
       }
       await client.request('configurationDone', {}, this.commandTimeoutMs);
       this.assertNotStopped();
@@ -226,12 +241,16 @@ export class NativeDapSession {
       startFrame: 0,
       levels: 50,
     });
-    const sourceFrames = (stackBody.stackFrames ?? []).filter(frame =>
+    const allFrames = stackBody.stackFrames ?? [];
+    const sourceFrames = allFrames.filter(frame =>
       sameSource(frame.source?.path, this.options.scriptPath)
     );
-    const active = sourceFrames[0];
+    // Fall back to external/stdlib frames so Step Into stdlib stays inspectable
+    // and lets the user Step Out instead of aborting the debug session.
+    const visibleFrames = sourceFrames.length > 0 ? sourceFrames : allFrames.slice(0, 10);
+    const active = visibleFrames[0];
     if (!active) {
-      throw new Error(`${this.options.runtimeName} did not return a frame for the current source`);
+      throw new Error(`${this.options.runtimeName} did not return a stack frame`);
     }
 
     const scopesBody = await client.request<{ scopes?: DapScope[] }>('scopes', {
@@ -281,10 +300,11 @@ export class NativeDapSession {
 
     return {
       tabId,
-      line: active.line,
+      // Keep editor highlight off when paused inside external/stdlib code.
+      line: sourceFrames.length > 0 ? active.line : 0,
       reason,
       locals,
-      callStack: sourceFrames.map(frame => ({
+      callStack: visibleFrames.map(frame => ({
         functionName: frame.name || '<anonymous>',
         line: frame.line,
       })),

@@ -28,19 +28,12 @@ export type JsWorkerBreakpoint = Omit<DebuggerBreakpointPayload, 'line'>;
 
 export interface JsWorkerDebuggerFrame {
   functionName: string;
-  /** Absent on the top-level frame. */
   declarationLine?: number;
-  /** The statement the frame is running: the call site of the frame above it. */
   line: number;
-  /** Which call of this function on the caller's statement it is, from 1, in the order the calls started. */
   callIndex?: number;
-  /** Calls started per function name by the statement this frame is running. */
   calls?: Map<string, number>;
-  /** Every statement line this invocation has started. */
   ran?: Set<number>;
-  /** The call has returned. */
   returned?: true;
-  /** The frame that was running when this one was called; absent on the top level. */
   parent?: JsWorkerDebuggerFrame;
 }
 
@@ -124,4 +117,8 @@ export function applyJsWorkerExecutePayload(
   }
   session.watches = sanitizeJsWorkerWatches(message.watches);
   Object.assign(session, freshRunState());
+  if (session.enabled && session.breakpoints.size === 0) {
+    session.stepMode = 'into';
+    session.stepFrame = session.root;
+  }
 }

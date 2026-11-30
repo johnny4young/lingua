@@ -10,7 +10,7 @@ function adapter() {
   const client = {
     onEvent: vi.fn((callback: typeof listener) => { listener = callback; return () => {}; }),
     waitForEvent: vi.fn(async () => ({})),
-    request: vi.fn(async (command: string) => {
+    request: vi.fn(async (command: string): Promise<Record<string, unknown>> => {
       if (command === 'setBreakpoints') return { breakpoints: [{ verified: true, line: 3 }] };
       if (command === 'configurationDone') listener?.({ seq: 1, type: 'event', event: 'stopped', body: { threadId: 1 } });
       return {};
@@ -95,5 +95,26 @@ describe('native DAP startup ownership', () => {
       expect(a.client.close).toHaveBeenCalledTimes(1);
       expect(a.child.kill).toHaveBeenCalledWith('SIGKILL');
     } finally { s.terminate(); }
+  });
+
+  it('falls back to external stdlib frames during inspect instead of failing the session', async () => {
+    const a = adapter();
+    a.client.request.mockImplementation(async (command: string) => {
+      if (command === 'configurationDone') {
+        a.emit({ seq: 1, type: 'event', event: 'stopped', body: { threadId: 1, reason: 'entry' } });
+      }
+      if (command === 'stackTrace') {
+        return { stackFrames: [{ id: 10, name: 'fmt.Println', line: 42, source: { path: '/usr/local/go/src/fmt/print.go' } }] };
+      }
+      if (command === 'scopes') return { scopes: [] };
+      return {};
+    });
+    const s = session(async () => a.value);
+    try {
+      await s.start([]);
+      const frame = await s.inspect('tab-go', [], 'step');
+      expect(frame.line).toBe(0);
+      expect(frame.callStack).toEqual([{ functionName: 'fmt.Println', line: 42 }]);
+    } finally { s.terminate(true); }
   });
 });

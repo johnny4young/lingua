@@ -8,7 +8,13 @@
  */
 
 import { parseExpressionAt, type Node } from 'acorn';
-import { debuggerExpressionError, expressionFailure, type DebuggerExpressionFailure } from '../../shared/debuggerExpressionErrors';
+import {
+  debuggerExpressionError,
+  expressionFailure,
+  logpointFailure,
+  type DebuggerExpressionFailure,
+  type DebuggerLogpointFailure,
+} from '../../shared/debuggerExpressionErrors';
 
 export const MAX_DEBUGGER_EXPRESSION_LENGTH = 512;
 export const MAX_DEBUGGER_LOGPOINT_LENGTH = 1_024;
@@ -28,7 +34,9 @@ export type DebuggerScopeSnapshot = Record<string, unknown>;
 
 export type DebuggerEvaluationResult = { ok: true; value: unknown } | ({ ok: false } & DebuggerExpressionFailure);
 
-export type DebuggerLogpointResult = { ok: true; output: string } | { ok: false; error: string };
+export type DebuggerLogpointResult =
+  | { ok: true; output: string }
+  | ({ ok: false } & DebuggerLogpointFailure);
 
 interface SnapshotContext {
   seen: WeakSet<object>;
@@ -408,60 +416,63 @@ export function renderDebuggerLogpoint(
   template: string,
   scope: DebuggerScopeSnapshot
 ): DebuggerLogpointResult {
-  if (!template.trim()) return { ok: false, error: 'Logpoint message is empty' };
+  if (!template.trim()) return { ok: false, ...logpointFailure('empty') };
   if (template.length > MAX_DEBUGGER_LOGPOINT_LENGTH) {
-    return { ok: false, error: 'Logpoint message is too long' };
+    return { ok: false, ...logpointFailure('tooLong') };
   }
 
-  try {
-    let output = '';
-    let index = 0;
-    let expressions = 0;
-    while (index < template.length) {
-      const character = template[index];
-      if (character === '{' && template[index + 1] === '{') {
-        output += '{';
-        index += 2;
-        continue;
-      }
-      if (character === '}' && template[index + 1] === '}') {
-        output += '}';
-        index += 2;
-        continue;
-      }
-      if (character === '}') throw new Error('Unmatched closing brace');
-      if (character !== '{') {
-        output += character;
-        index += 1;
-        continue;
-      }
-
-      expressions += 1;
-      if (expressions > MAX_LOGPOINT_EXPRESSIONS) {
-        throw new Error('Too many logpoint expressions');
-      }
-      const expressionStart = index + 1;
-      let node: Node;
-      try {
-        node = parseExpressionAt(template, expressionStart, { ecmaVersion: 'latest' });
-      } catch {
-        throw new Error('Invalid logpoint expression');
-      }
-      let closeIndex = node.end;
-      while (/\s/u.test(template[closeIndex] ?? '')) closeIndex += 1;
-      if (template[closeIndex] !== '}') throw new Error('Unmatched opening brace');
-      const expression = template.slice(expressionStart, node.end);
-      const result = evaluateDebuggerExpression(expression, scope);
-      if (!result.ok) throw new Error(result.error);
-      output += displayValue(result.value);
-      index = closeIndex + 1;
-      if (output.length > MAX_LOGPOINT_OUTPUT_LENGTH) {
-        output = `${output.slice(0, MAX_LOGPOINT_OUTPUT_LENGTH)}…`;
-        break;
-      }
+  let output = '';
+  let index = 0;
+  let expressions = 0;
+  while (index < template.length) {
+    const character = template[index];
+    if (character === '{' && template[index + 1] === '{') {
+      output += '{';
+      index += 2;
+      continue;
     }
-    return { ok: true, output };
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : 'Logpoint failed' };
+    if (character === '}' && template[index + 1] === '}') {
+      output += '}';
+      index += 2;
+      continue;
+    }
+    if (character === '}') return { ok: false, ...logpointFailure('unmatchedClose') };
+    if (character !== '{') {
+      output += character;
+      index += 1;
+      continue;
+    }
+
+    expressions += 1;
+    if (expressions > MAX_LOGPOINT_EXPRESSIONS) {
+      return { ok: false, ...logpointFailure('tooMany') };
+    }
+    const expressionStart = index + 1;
+    let node: Node;
+    try {
+      node = parseExpressionAt(template, expressionStart, { ecmaVersion: 'latest' });
+    } catch {
+      return { ok: false, ...logpointFailure('invalidExpression') };
+    }
+    let closeIndex = node.end;
+    while (/\s/u.test(template[closeIndex] ?? '')) closeIndex += 1;
+    if (template[closeIndex] !== '}') return { ok: false, ...logpointFailure('unmatchedOpen') };
+    const expression = template.slice(expressionStart, node.end);
+    const result = evaluateDebuggerExpression(expression, scope);
+    if (!result.ok) {
+      return {
+        ok: false,
+        error: result.error,
+        errorCode: result.errorCode,
+        errorDetail: result.errorDetail,
+      };
+    }
+    output += displayValue(result.value);
+    index = closeIndex + 1;
+    if (output.length > MAX_LOGPOINT_OUTPUT_LENGTH) {
+      output = `${output.slice(0, MAX_LOGPOINT_OUTPUT_LENGTH)}…`;
+      break;
+    }
   }
+  return { ok: true, output };
 }
