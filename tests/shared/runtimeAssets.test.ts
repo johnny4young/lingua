@@ -119,8 +119,11 @@ describe('runtime-assets.lock.json integrity', () => {
       expect(footer).toContain(`${sourceVersion}`);
       expect(footer).toContain('wasm_eh');
     }
-    const client = await readFile(path.join(repoRoot, 'src/renderer/runtime/duckdbClient.ts'), 'utf8');
-    expect(client).toContain(`'../${servedPath}'`);
+    const extensionsModule = await readFile(
+      path.join(repoRoot, 'src/renderer/runtime/duckdbExtensions.ts'),
+      'utf8'
+    );
+    expect(extensionsModule).toContain(`'../${servedPath}'`);
     const engine = await readFile(path.join(repoRoot, 'node_modules/@duckdb/duckdb-wasm/dist/duckdb-eh.wasm'));
     expect(engine.includes(`${sourceVersion}\0`, 0, 'latin1')).toBe(true);
   });
