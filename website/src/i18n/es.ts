@@ -88,6 +88,12 @@ export const es = {
     },
     heroCode: {
       context: 'scratch local',
+      runtimeStatus: 'RUNTIME LOCAL',
+      footer: [
+        { code: '01', title: 'Monaco', detail: 'Sintaxis y errores en línea' },
+        { code: '02', title: 'Offline', detail: 'Pyodide y WASM incluidos' },
+        { code: '03', title: 'Privado', detail: 'Sin cuenta obligatoria' },
+      ],
     },
     why: {
       eyebrow: 'Por qué Lingua',
@@ -157,6 +163,8 @@ export const es = {
         lede: 'Un historial constante de progreso local-first. Expande cualquier versión para ver sus destacados.',
         featuresLabel: 'features',
         featureLabel: 'feature',
+        olderSummary: '{count} releases anteriores',
+        olderSummarySingle: '{count} release anterior',
       },
       items: [
         {

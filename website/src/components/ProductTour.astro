@@ -8,6 +8,16 @@ interface Props {
 const { locale } = Astro.props;
 const copy = t(locale);
 const block = copy.home.tour;
+
+const TOUR_DIMENSIONS: Record<string, { width: number; height: number }> = {
+  'command-palette.png': { width: 620, height: 335 },
+  'command-palette-es.png': { width: 620, height: 335 },
+};
+
+function dimensionsFor(image: string): { width: number; height: number } {
+  const filename = image.split('/').at(-1) ?? '';
+  return TOUR_DIMENSIONS[filename] ?? { width: 1440, height: 900 };
+}
 ---
 
 <section class="tour">
@@ -19,20 +29,30 @@ const block = copy.home.tour;
 
   <div class="tour-rows">
     {
-      block.items.map((item, index) => (
-        <article class:list={['tour-row', { reverse: index % 2 === 1 }]}>
-          <figure class="tour-shot">
-            <img src={item.image} alt={item.alt} loading="lazy" decoding="async" />
-          </figure>
-          <div class="tour-copy">
-            <span class="tour-index" aria-hidden="true">
-              {String(index + 1).padStart(2, '0')}
-            </span>
-            <h3>{item.title}</h3>
-            <p>{item.body}</p>
-          </div>
-        </article>
-      ))
+      block.items.map((item, index) => {
+        const { width, height } = dimensionsFor(item.image);
+        return (
+          <article class:list={['tour-row', { reverse: index % 2 === 1 }]}>
+            <figure class="tour-shot">
+              <img
+                src={item.image}
+                alt={item.alt}
+                width={width}
+                height={height}
+                loading="lazy"
+                decoding="async"
+              />
+            </figure>
+            <div class="tour-copy">
+              <span class="tour-index" aria-hidden="true">
+                {String(index + 1).padStart(2, '0')}
+              </span>
+              <h3>{item.title}</h3>
+              <p>{item.body}</p>
+            </div>
+          </article>
+        );
+      })
     }
   </div>
 </section>

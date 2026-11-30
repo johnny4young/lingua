@@ -5,18 +5,25 @@ import { type Locale, localizePath, t } from '~/lib/i18n';
 
 interface Props {
   locale: Locale;
+  standalone?: boolean;
 }
 
-const { locale } = Astro.props;
+const { locale, standalone = true } = Astro.props;
 const copy = t(locale).home.utilities;
+const Wrapper = standalone ? 'section' : Fragment;
+const wrapperProps = standalone ? { class: 'utils-strip', id: 'utilities' } : {};
 ---
 
-<section class="utils-strip" id="utilities">
-  <header class="utils-head">
-    <p class="eyebrow">{copy.eyebrow}</p>
-    <h2>{copy.title}</h2>
-    <p class="utils-lede">{copy.lede}</p>
-  </header>
+<Wrapper {...wrapperProps}>
+  {
+    standalone && (
+      <header class="utils-head">
+        <p class="eyebrow">{copy.eyebrow}</p>
+        <h2>{copy.title}</h2>
+        <p class="utils-lede">{copy.lede}</p>
+      </header>
+    )
+  }
 
   <ul class="utils-grid" role="list" aria-label={copy.aria}>
     {
@@ -30,7 +37,7 @@ const copy = t(locale).home.utilities;
       ))
     }
   </ul>
-</section>
+</Wrapper>
 
 <style>
   .utils-strip {

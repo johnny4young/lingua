@@ -93,12 +93,12 @@ const hero = copy.home.hero;
       <div class="runner-frame">
         <div class="signal-bar" aria-hidden="true">
           <span>LINGUA://SCRATCH</span>
-          <span class="signal-live"><i></i> LOCAL RUNTIME</span>
+          <span class="signal-live"><i></i> {copy.home.heroCode.runtimeStatus}</span>
         </div>
         <HeroCodeRunner locale={locale} />
         <div class="runner-metrics" aria-hidden="true">
-          {hero.proof.map((item, index) => (
-            <span><b>0{index + 1}</b><strong>{item.value}</strong><i>{item.label}</i></span>
+          {copy.home.heroCode.footer.map((item) => (
+            <span><b>{item.code}</b><strong>{item.title}</strong><i>{item.detail}</i></span>
           ))}
         </div>
       </div>
@@ -111,10 +111,10 @@ const hero = copy.home.hero;
     --pointer-x: 68%;
     --pointer-y: 24%;
     position: relative;
-    min-height: min(960px, calc(100svh - 1.5rem));
+    min-height: min(840px, calc(100svh - 4.5rem));
     display: grid;
     align-items: center;
-    padding-block: clamp(5rem, 9vw, 8.5rem) clamp(4rem, 8vw, 7rem);
+    padding-block: clamp(2.1rem, 3.5vw, 3.25rem) clamp(2.75rem, 4.5vw, 4.25rem);
     overflow: hidden;
     background:
       radial-gradient(32rem 26rem at var(--pointer-x) var(--pointer-y), color-mix(in srgb, var(--color-signal) 17%, transparent), transparent 72%),
@@ -185,11 +185,11 @@ const hero = copy.home.hero;
   }
   .hero-copy h1 {
     font-family: var(--font-display);
-    font-size: clamp(3.8rem, 7.2vw, 7.4rem);
-    line-height: 0.92;
+    font-size: clamp(3.4rem, 6.4vw, 6.2rem);
+    line-height: 0.94;
     letter-spacing: var(--tracking-display);
     font-weight: 440;
-    margin: 1.2rem 0 1.75rem;
+    margin: 0.85rem 0 1.2rem;
     max-width: 10ch;
     text-wrap: initial;
   }
@@ -214,17 +214,17 @@ const hero = copy.home.hero;
   }
   .hero-lede {
     color: var(--color-text-muted);
-    font-size: clamp(1rem, 1.35vw, 1.2rem);
-    line-height: 1.68;
+    font-size: clamp(1rem, 1.3vw, 1.15rem);
+    line-height: 1.62;
     max-width: 590px;
-    margin: 0 0 2.25rem;
+    margin: 0 0 1.5rem;
   }
   .hero-proof {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 0.6rem;
     width: min(100%, 590px);
-    margin-bottom: 2.25rem;
+    margin-bottom: 1.5rem;
   }
   .hero-proof div {
     min-width: 0;
@@ -277,8 +277,9 @@ const hero = copy.home.hero;
   .hero-actions-note {
     display: flex;
     align-items: center;
-    gap: 0.5rem;
-    margin: 0 0 2.25rem;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    margin: 0 0 1.35rem;
     color: var(--color-text-subtle);
     font-size: var(--text-xs);
   }
@@ -458,12 +459,12 @@ const hero = copy.home.hero;
     backdrop-filter: blur(12px);
     animation: node-float 4.5s ease-in-out infinite;
   }
-  .node-js { top: 1%; left: 6%; }
-  .node-ts { top: 3%; right: -1%; animation-delay: -1.2s; }
-  .node-py { bottom: 1%; left: 6%; animation-delay: -2.4s; }
-  .node-rb { bottom: 30%; right: -4%; animation-delay: -1.8s; }
-  .node-go { bottom: 0; right: 18%; animation-delay: -3.2s; }
-  .node-rs { top: -5%; right: 30%; animation-delay: -0.7s; }
+  .node-js { top: 0.5%; left: 6%; }
+  .node-rs { top: -2.5%; left: 46%; animation-delay: -0.7s; }
+  .node-ts { top: 1%; right: 4%; animation-delay: -1.2s; }
+  .node-py { bottom: 1%; left: 8%; animation-delay: -2.4s; }
+  .node-go { bottom: -2%; left: 48%; animation-delay: -3.2s; }
+  .node-rb { bottom: 1%; right: 6%; animation-delay: -1.8s; }
 
   @keyframes halo-spin { to { transform: rotate(360deg); } }
   @keyframes orbit-turn { to { transform: translate(-50%, -50%) rotate(378deg); } }
@@ -473,27 +474,44 @@ const hero = copy.home.hero;
 
   @media (min-width: 1080px) {
     .hero-grid {
-      grid-template-columns: minmax(0, 1.08fr) minmax(460px, 0.92fr);
-      gap: clamp(3rem, 5vw, 6rem);
+      grid-template-columns: minmax(0, 1.06fr) minmax(460px, 0.94fr);
+      gap: clamp(2.5rem, 4.5vw, 5rem);
     }
-  }
-  @media (min-width: 1380px) {
-    .runner-frame {
-      margin-right: -2rem;
+    .hero-visual {
+      padding: 3.5rem 0;
     }
   }
   @media (max-width: 520px) {
     .hero {
       min-height: auto;
-      padding-top: 5rem;
+      padding-top: 2.25rem;
     }
     .hero-copy h1 {
-      font-size: clamp(3.15rem, 16vw, 4.3rem);
-      line-height: 0.9;
-      max-width: 9ch;
+      font-size: clamp(2.85rem, 13.5vw, 3.8rem);
+      line-height: 0.94;
+      max-width: 10ch;
+      margin: 0.75rem 0 1rem;
+    }
+    .hero-lede {
+      margin-bottom: 1.15rem;
     }
     .hero-proof {
-      grid-template-columns: 1fr;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 0.45rem;
+      margin-bottom: 1.15rem;
+    }
+    .hero-proof div {
+      padding: 0.6rem 0.55rem;
+      overflow: hidden;
+    }
+    .hero-proof strong {
+      font-size: 1.05rem;
+    }
+    .hero-proof span {
+      font-size: 0.68rem;
+      line-height: 1.25;
+      overflow-wrap: break-word;
+      hyphens: auto;
     }
     .hero-actions {
       display: grid;
@@ -513,9 +531,31 @@ const hero = copy.home.hero;
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
     }
+    .runner-metrics span {
+      padding: 0.5rem 0.55rem;
+    }
+    .runner-metrics i {
+      white-space: normal;
+      line-height: 1.25;
+    }
     .node {
       width: 2.15rem;
       height: 2.15rem;
+    }
+  }
+  @media (max-width: 360px) {
+    .hero-proof {
+      grid-template-columns: 1fr;
+    }
+    .runner-metrics {
+      grid-template-columns: 1fr;
+    }
+    .runner-metrics span {
+      border-right: 0;
+      border-top: 1px solid var(--color-border);
+    }
+    .runner-metrics span:first-child {
+      border-top: 0;
     }
   }
   /* Single column: the language nodes leave the frame and sit in a row above it. */

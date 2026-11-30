@@ -135,6 +135,8 @@ const history = previous.map((entry) => ({
   date: formatDate(entry.date),
   leads: leadsFor(entry),
 }));
+const recentHistory = history.slice(0, 5);
+const olderHistory = history.slice(5);
 
 // The showcase grid below is the frozen 1.0 launch story, so nothing on this
 // page carried the CURRENT release's own copy: a new version only ever showed
@@ -213,7 +215,7 @@ const latest = current
         <h3 class="history-title">{block.history.title}</h3>
         <p class="history-lede">{block.history.lede}</p>
         <ol class="history-list" reversed>
-          {history.map((release) => (
+          {recentHistory.map((release) => (
             <li class="history-item">
               <details>
                 <summary>
@@ -250,6 +252,57 @@ const latest = current
             </li>
           ))}
         </ol>
+        {olderHistory.length > 0 && (
+          <details class="history-older">
+            <summary class="history-older-toggle">
+              <span>
+                {(olderHistory.length === 1
+                  ? block.history.olderSummarySingle
+                  : block.history.olderSummary
+                ).replace('{count}', String(olderHistory.length))}
+              </span>
+              <span class="history-chevron" aria-hidden="true">+</span>
+            </summary>
+            <ol class="history-list" reversed>
+              {olderHistory.map((release) => (
+                <li class="history-item">
+                  <details>
+                    <summary>
+                      <span class="history-version">v{release.version}</span>
+                      <span class="history-date">{release.date}</span>
+                      <span class="history-count">
+                        {release.leads.length}{' '}
+                        {release.leads.length === 1
+                          ? block.history.featureLabel
+                          : block.history.featuresLabel}
+                      </span>
+                      <span class="history-chevron" aria-hidden="true">
+                        +
+                      </span>
+                    </summary>
+                    <ul class="history-leads">
+                      {release.leads.map((feature, featureIndex) => {
+                        const tipId = feature.tip
+                          ? `lead-tip-${release.version.replace(/\./g, '-')}-${featureIndex}`
+                          : undefined;
+                        return (
+                          <li tabindex={feature.tip ? 0 : undefined} aria-describedby={tipId}>
+                            {feature.lead}
+                            {feature.tip && (
+                              <span class="lead-tip" role="tooltip" id={tipId}>
+                                {feature.tip}
+                              </span>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </details>
+                </li>
+              ))}
+            </ol>
+          </details>
+        )}
       </div>
     )
   }
@@ -488,7 +541,7 @@ const latest = current
     transition: transform var(--duration-fast) var(--ease-out),
       color var(--duration-fast) var(--ease-out);
   }
-  details[open] .history-chevron {
+  details[open] > summary .history-chevron {
     transform: rotate(45deg);
     color: var(--color-accent);
   }
@@ -557,13 +610,47 @@ const latest = current
     right: 0;
   }
 
+  .history-older {
+    margin-top: 0.75rem;
+  }
+  .history-older-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.55rem;
+    padding: 0.55rem 0.9rem;
+    border: 1px solid var(--color-border);
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--color-bg-elevated) 82%, transparent);
+    color: var(--color-text-muted);
+    font-family: var(--font-mono);
+    font-variation-settings: "MONO" 1;
+    font-size: var(--text-xs);
+    cursor: pointer;
+    list-style: none;
+    transition: border-color var(--duration-fast) var(--ease-out),
+      color var(--duration-fast) var(--ease-out),
+      background var(--duration-fast) var(--ease-out);
+  }
+  .history-older-toggle::-webkit-details-marker {
+    display: none;
+  }
+  .history-older-toggle:hover {
+    border-color: var(--color-accent-muted);
+    color: var(--color-text);
+  }
+  .history-older[open] > .history-older-toggle {
+    margin-bottom: 0.75rem;
+    border-color: var(--color-accent-muted);
+    color: var(--color-accent);
+  }
+
   @media (min-width: 768px) {
     .whats-new-grid {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
     /* The headline feature of the release gets the wide slot. */
     .whats-new-card.featured {
-      grid-column: span 3;
+      grid-column: span 2;
       display: grid;
       grid-template-columns: 1.4fr 1fr;
       gap: 1.5rem;
@@ -594,9 +681,46 @@ const latest = current
       align-self: start;
     }
   }
-  @media (min-width: 768px) and (max-width: 1099px) {
-    .whats-new-card:not(.featured) {
-      grid-column: span 1;
+  @media (min-width: 768px) and (max-width: 1023px) {
+    .whats-new-card:last-child:not(.featured) {
+      grid-column: span 2;
+      display: grid;
+      grid-template-columns: 1.15fr 1fr;
+      gap: 0.5rem 1.5rem;
+      align-items: center;
+    }
+    .whats-new-card:last-child:not(.featured) .shot-frame {
+      grid-row: span 3;
+      align-self: stretch;
+      display: grid;
+    }
+    .whats-new-card:last-child:not(.featured) .shot-frame img {
+      height: 100%;
+    }
+    .whats-new-card:last-child:not(.featured) .availability {
+      align-self: end;
+      justify-self: start;
+      margin-top: 0;
+    }
+    .whats-new-card:last-child:not(.featured) h3 {
+      margin-top: 0;
+    }
+    .whats-new-card:last-child:not(.featured) p {
+      align-self: start;
+    }
+  }
+  @media (min-width: 1024px) {
+    .whats-new-grid {
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+    }
+    .whats-new-card {
+      grid-column: span 2;
+    }
+    .whats-new-card.featured {
+      grid-column: span 6;
+    }
+    .whats-new-card:nth-last-child(-n+2):not(.featured) {
+      grid-column: span 3;
     }
   }
   @media (max-width: 767px) {

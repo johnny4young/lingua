@@ -88,8 +88,16 @@ function hrefFor(href: string): string {
   }
   .footer-cols {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 2rem;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.75rem 1.25rem;
+  }
+  .footer-cols > div:last-child {
+    grid-column: 1 / -1;
+  }
+  .footer-cols > div:last-child ul {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.35rem 1.25rem;
   }
   .footer-cols h3 {
     font-size: var(--text-xs);
@@ -106,12 +114,28 @@ function hrefFor(href: string): string {
     margin: 0;
     display: flex;
     flex-direction: column;
-    gap: 0.5rem;
+    gap: 0.35rem;
   }
   .footer-cols a {
+    display: inline-block;
+    padding-block: 0.2rem;
     color: var(--color-text-muted);
     font-size: var(--text-small);
     transition: color var(--duration-fast) var(--ease-out);
+  }
+  @media (min-width: 560px) {
+    .footer-cols {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 2rem;
+    }
+    .footer-cols > div:last-child {
+      grid-column: auto;
+    }
+    .footer-cols > div:last-child ul {
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+    }
   }
   .footer-cols a:hover {
     color: var(--color-accent);

@@ -27,11 +27,18 @@ function isActive(href: string): boolean {
 
     <nav class="primary-nav" aria-label={copy.common.primaryNav}>
       {
-        NAV.map((item) => (
-          <a href={localizePath(locale, item.href)} class:list={['nav-link', isActive(item.href) && 'is-active']}>
-            {copy.nav[item.key]}
-          </a>
-        ))
+        NAV.map((item) => {
+          const active = isActive(item.href);
+          return (
+            <a
+              href={localizePath(locale, item.href)}
+              class:list={['nav-link', active && 'is-active']}
+              aria-current={active ? 'page' : undefined}
+            >
+              {copy.nav[item.key]}
+            </a>
+          );
+        })
       }
     </nav>
 
@@ -53,7 +60,20 @@ function isActive(href: string): boolean {
   </div>
 
   <nav id="mobile-nav" class="mobile-nav" hidden aria-label={copy.common.mobilePrimaryNav}>
-    {NAV.map((item) => <a href={localizePath(locale, item.href)} class="mobile-nav-link">{copy.nav[item.key]}</a>)}
+    {
+      NAV.map((item) => {
+        const active = isActive(item.href);
+        return (
+          <a
+            href={localizePath(locale, item.href)}
+            class:list={['mobile-nav-link', active && 'is-active']}
+            aria-current={active ? 'page' : undefined}
+          >
+            {copy.nav[item.key]}
+          </a>
+        );
+      })
+    }
     <div class="mobile-language">
       <LanguageSelect locale={locale} currentPath={currentPath} compact />
     </div>
@@ -153,8 +173,10 @@ function isActive(href: string): boolean {
     border-radius: var(--radius);
     color: var(--color-text);
   }
-  .mobile-nav-link:hover {
-    background: var(--color-bg);
+  .mobile-nav-link:hover,
+  .mobile-nav-link.is-active {
+    background: color-mix(in srgb, var(--color-accent-muted) 36%, var(--color-bg));
+    color: var(--color-text);
   }
   .mobile-cta {
     margin-top: 0.5rem;
@@ -189,6 +211,10 @@ function isActive(href: string): boolean {
     .header-actions .icon-link:first-child,
     .header-actions > :global(.language-select) {
       display: none;
+    }
+    .header-actions .icon-link {
+      width: 40px;
+      height: 40px;
     }
     .header-cta {
       display: none;
