@@ -224,6 +224,26 @@ describe('runUtilityCommand', () => {
     expect(parsed.ok).toBe(false);
     expect(parsed.reason).toBeDefined();
   });
+
+  it('returns userInputError with stdin-read-failed when readStdin throws', async () => {
+    const { io, state } = createFakeIo({ stdin: '' });
+    io.readStdin = async () => {
+      throw new Error('stdin exceeded 16777216 byte limit');
+    };
+    const code = await runUtilityCommand(
+      {
+        utilityId: 'json-format',
+        options: [],
+        json: true,
+        quiet: false,
+      },
+      io
+    );
+    expect(code).toBe(CLI_EXIT_CODES.userInputError);
+    const parsed = JSON.parse(state.stdout);
+    expect(parsed.ok).toBe(false);
+    expect(parsed.reason).toBe('stdin-read-failed');
+  });
 });
 
 describe('runListUtilitiesCommand', () => {

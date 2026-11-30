@@ -243,6 +243,7 @@ async function ensureMainArtifacts(rendererUrl, syncMain) {
     '--external:electron',
     '--external:electron-updater',
     '--external:node-pty',
+    '--external:@duckdb/node-api',
     '--define:MAIN_WINDOW_VITE_DEV_SERVER_URL=' + JSON.stringify(rendererUrl),
     '--define:MAIN_WINDOW_VITE_NAME=' + JSON.stringify('main_window'),
     '--define:__LINGUA_LICENSE_PUBLIC_KEY_JWK__=' +
@@ -251,6 +252,21 @@ async function ensureMainArtifacts(rendererUrl, syncMain) {
           process.env.VITE_LINGUA_LICENSE_PUBLIC_KEY_JWK ??
           ''
       ),
+    '--define:__LINGUA_LICENSE_SERVER_URL__=' +
+      JSON.stringify(
+        process.env.LINGUA_LICENSE_SERVER_URL ??
+          process.env.VITE_LINGUA_LICENSE_SERVER_URL ??
+          ''
+      ),
+    '--define:__LINGUA_CRASH_REPORTER_URL__=' +
+      JSON.stringify(process.env.LINGUA_CRASH_REPORTER_URL ?? ''),
+    '--define:__LINGUA_CRASH_REPORTER_DISABLED__=' +
+      JSON.stringify(process.env.LINGUA_CRASH_REPORTER_DISABLED ?? ''),
+    '--define:__LINGUA_BUILD_DATE__=' + JSON.stringify(new Date().toISOString()),
+    '--define:__LINGUA_WEBSITE_URL__=' + JSON.stringify(process.env.LINGUA_WEBSITE_URL ?? ''),
+    '--define:__LINGUA_APP_VERSION__=' + JSON.stringify(process.env.VITE_LINGUA_APP_VERSION ?? '0.0.0'),
+    '--define:__LINGUA_CHANGELOG_JSON__=' + JSON.stringify('[]'),
+    '--define:__LINGUA_E2E_HOOKS__=' + JSON.stringify(process.env.LINGUA_E2E_HOOKS === '1'),
   ]);
 
   await runEsbuild([
@@ -266,6 +282,8 @@ async function ensureMainArtifacts(rendererUrl, syncMain) {
     '--external:pg-native',
     '--external:mysql2',
     '--external:ssh2',
+    '--external:tedious',
+    '--external:@clickhouse/client',
   ]);
 
   await runEsbuild([

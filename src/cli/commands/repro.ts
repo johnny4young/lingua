@@ -7,6 +7,7 @@
  * is enforced. See docs/PERMISSIONED_REPRO_ADR.md.
  */
 
+import { timingSafeEqual } from 'node:crypto';
 import { release } from 'node:os';
 import path from 'node:path';
 
@@ -120,14 +121,15 @@ async function readPackedFile(
   let bytes: Uint8Array;
   try {
     const realTarget = await io.realPath(target);
-    if (!realTarget.startsWith(`${realRoot}${path.sep}`)) {
+    const rootPrefix = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
+    if (!realTarget.startsWith(rootPrefix)) {
       return {
         ok: false,
         reason: 'outside-root',
         detail: `${file} resolves outside the root through a symbolic link.`,
       };
     }
-    bytes = await io.readFileBytes(target);
+    bytes = await io.readFileBytes(realTarget);
   } catch (error) {
     return { ok: false, reason: readFailureReason(error), detail: errorMessage(error) };
   }
@@ -528,7 +530,12 @@ export async function runReproRunCommand(args: ReproRunArgs, io: CliIo): Promise
   let receipt: ReproRefusedReceiptV1;
   let detail: string;
   let exitCode: CliExitCode = CLI_EXIT_CODES.unsupportedCapability;
-  if (args.approve.trim().toLowerCase() !== review.token) {
+  const suppliedApproval = Buffer.from(args.approve.trim().toLowerCase(), 'utf8');
+  const expectedApproval = Buffer.from(review.token, 'utf8');
+  const approvalMatches =
+    suppliedApproval.length === expectedApproval.length &&
+    timingSafeEqual(suppliedApproval, expectedApproval);
+  if (!approvalMatches) {
     receipt = refusedReceipt(review, 'approval-invalid', args);
     detail = `The approval does not match this envelope and policy. Review it again with lingua repro review ${shellQuote(args.envelopePath)}.`;
     exitCode = CLI_EXIT_CODES.userInputError;

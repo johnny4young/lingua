@@ -43,6 +43,10 @@ const BLOCKED_EXPLICIT_KEYS = new Set([
   'DYLD_LIBRARY_PATH',
   'DYLD_FRAMEWORK_PATH',
   'NODE_OPTIONS',
+  'RUBYOPT',
+  'PYTHONSTARTUP',
+  'PYTHONINSPECT',
+  'BASH_ENV',
 ]);
 
 export class CliEnvironmentError extends Error {

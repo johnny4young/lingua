@@ -14,6 +14,87 @@
 import { readFile, realpath } from 'node:fs/promises';
 import { createInterface } from 'node:readline/promises';
 
+/** Default ceiling on piped stdin reads so an unbounded stream cannot exhaust memory. */
+export const MAX_CLI_STDIN_BYTES = 16 * 1024 * 1024;
+
+export interface ReadStdinOptions {
+  signal?: AbortSignal;
+  maxBytes?: number;
+  idleTimeoutMs?: number;
+}
+
+export interface BoundedReadableStream extends AsyncIterable<Buffer | Uint8Array | string> {
+  destroy?: () => void;
+}
+
+/**
+ * Read a stream with a hard byte ceiling and an optional inactivity timer
+ * that resets on each received chunk so slow active pipes can finish.
+ */
+export async function readStreamBounded(
+  stream: BoundedReadableStream,
+  options?: ReadStdinOptions
+): Promise<string> {
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  const maxBytes = options?.maxBytes ?? MAX_CLI_STDIN_BYTES;
+  const idleTimeoutMs = options?.idleTimeoutMs;
+  const signal = options?.signal;
+  let timedOut = false;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const release = () => {
+    stream.destroy?.();
+  };
+  const armIdleTimer = () => {
+    if (idleTimer !== undefined) clearTimeout(idleTimer);
+    if (idleTimeoutMs === undefined) return;
+    idleTimer = setTimeout(() => {
+      timedOut = true;
+      release();
+    }, idleTimeoutMs);
+    idleTimer.unref?.();
+  };
+
+  if (signal?.aborted) {
+    release();
+    throw new Error('stdin read aborted');
+  }
+  signal?.addEventListener('abort', release, { once: true });
+  armIdleTimer();
+
+  try {
+    for await (const chunk of stream) {
+      armIdleTimer();
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      totalBytes += buf.byteLength;
+      if (totalBytes > maxBytes) {
+        release();
+        throw new Error(`stdin exceeded ${maxBytes} byte limit`);
+      }
+      chunks.push(buf);
+    }
+    if (timedOut) {
+      throw new Error(`stdin timed out after ${idleTimeoutMs} ms of inactivity`);
+    }
+    if (signal?.aborted) {
+      throw new Error('stdin read aborted');
+    }
+  } catch (err) {
+    if (timedOut) {
+      throw new Error(`stdin timed out after ${idleTimeoutMs} ms of inactivity`, { cause: err });
+    }
+    if (signal?.aborted) {
+      throw new Error('stdin read aborted', { cause: err });
+    }
+    throw err;
+  } finally {
+    if (idleTimer !== undefined) clearTimeout(idleTimer);
+    signal?.removeEventListener('abort', release);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 export interface CliIo {
   /** Print to stdout. No trailing newline added — caller controls it. */
   writeStdout(text: string): void;
@@ -31,7 +112,7 @@ export interface CliIo {
    * an interactive shell. Returns `''` when stdin is piped but
    * empty. Aborting `signal` stops reading and releases stdin.
    */
-  readStdin(options?: { signal?: AbortSignal }): Promise<string | null>;
+  readStdin(options?: ReadStdinOptions): Promise<string | null>;
   /** Whether stdout can render ANSI colors safely. */
   stdoutSupportsColor: boolean;
   /** Whether stderr can render ANSI colors safely. */
@@ -86,25 +167,10 @@ export function createDefaultIo(): CliIo {
       return realpath(path);
     },
     async readStdin(options) {
-      // `process.stdin.isTTY` is `true` only when the stream is
-      // attached to an interactive terminal — no pipe, no redirect.
-      // Reading from a TTY would block forever waiting for the user
-      // to type + send EOF, which is never what a CI script wants.
       if (process.stdin.isTTY) {
         return null;
       }
-      const chunks: Buffer[] = [];
-      const signal = options?.signal;
-      const release = () => process.stdin.destroy();
-      signal?.addEventListener('abort', release, { once: true });
-      try {
-        for await (const chunk of process.stdin) {
-          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-        }
-      } finally {
-        signal?.removeEventListener('abort', release);
-      }
-      return Buffer.concat(chunks).toString('utf8');
+      return readStreamBounded(process.stdin, options);
     },
   };
 }

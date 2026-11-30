@@ -8,6 +8,7 @@ import {
   CLI_TOP_LEVEL_COMMANDS,
   type CliCompletionShell,
 } from './commandModel';
+import { CLI_COMMAND_FLAGS } from './commandSpec';
 
 const commandWords = CLI_TOP_LEVEL_COMMANDS.join(' ');
 const commandPattern = CLI_TOP_LEVEL_COMMANDS.join('|');
@@ -92,12 +93,12 @@ _lingua() {
       if (( relative == 1 )); then
         COMPREPLY=( $(compgen -W "${utilityWords}" -- "$cur") )
       elif [[ "$cur" == -* ]]; then
-        COMPREPLY=( $(compgen -W "--input --option --json --quiet --color --help" -- "$cur") )
+        COMPREPLY=( $(compgen -W "${CLI_COMMAND_FLAGS.utility.join(' ')}" -- "$cur") )
       fi
       ;;
     run)
       if [[ "$cur" == -* ]]; then
-        COMPREPLY=( $(compgen -W "--stdin --timeout --env --json --quiet --color --help --" -- "$cur") )
+        COMPREPLY=( $(compgen -W "${CLI_COMMAND_FLAGS.run.join(' ')}" -- "$cur") )
       else
         compopt -o filenames 2>/dev/null || true
         COMPREPLY=( $(compgen -f -- "$cur") )
@@ -108,10 +109,11 @@ _lingua() {
       if (( relative == 1 )); then
         COMPREPLY=( $(compgen -W "validate replay verify verify-suite" -- "$cur") )
       elif [[ "$cur" == -* ]]; then
-        local flags="--timeout --env --json --quiet --color --help"
+        local flags="${CLI_COMMAND_FLAGS['capsule-validate'].join(' ')}"
         case "\${COMP_WORDS[command_index+1]}" in
-          verify) flags="$flags --target" ;;
-          verify-suite) flags="$flags --root" ;;
+          replay) flags="${CLI_COMMAND_FLAGS['capsule-replay'].join(' ')}" ;;
+          verify) flags="${CLI_COMMAND_FLAGS['capsule-verify'].join(' ')}" ;;
+          verify-suite) flags="${CLI_COMMAND_FLAGS['capsule-verify-suite'].join(' ')}" ;;
         esac
         COMPREPLY=( $(compgen -W "$flags" -- "$cur") )
       else
@@ -124,10 +126,10 @@ _lingua() {
       if (( relative == 1 )); then
         COMPREPLY=( $(compgen -W "pack review run" -- "$cur") )
       elif [[ "$cur" == -* ]]; then
-        local flags="--json --quiet --color --help"
+        local flags="${CLI_COMMAND_FLAGS['repro-review'].join(' ')}"
         case "\${COMP_WORDS[command_index+1]}" in
-          pack) flags="$flags --entry --file --root --node" ;;
-          run) flags="$flags --approve" ;;
+          pack) flags="${CLI_COMMAND_FLAGS['repro-pack'].join(' ')}" ;;
+          run) flags="${CLI_COMMAND_FLAGS['repro-run'].join(' ')}" ;;
         esac
         COMPREPLY=( $(compgen -W "$flags" -- "$cur") )
       else
@@ -240,14 +242,24 @@ _lingua() {
           else
             capsule_flags=()
             case "\${words[2]}" in
-              verify) capsule_flags=('--target=[Current relative source file]:file:_files') ;;
-              verify-suite) capsule_flags=('--root=[Suite target root]:directory:_files -/') ;;
+              replay) capsule_flags=(
+                '--timeout=[Set per-case execution timeout in milliseconds]:milliseconds:'
+                '*--env=[Add an explicit NAME=value environment entry]:environment:'
+              ) ;;
+              verify) capsule_flags=(
+                '--target=[Current relative source file]:file:_files'
+                '--timeout=[Set per-case execution timeout in milliseconds]:milliseconds:'
+                '*--env=[Add an explicit NAME=value environment entry]:environment:'
+              ) ;;
+              verify-suite) capsule_flags=(
+                '--root=[Suite target root]:directory:_files -/'
+                '--timeout=[Set per-case execution timeout in milliseconds]:milliseconds:'
+                '*--env=[Add an explicit NAME=value environment entry]:environment:'
+              ) ;;
             esac
             _arguments \\
               '2:capsule file:_files' \\
               "\${capsule_flags[@]}" \\
-              '--timeout=[Set per-case execution timeout in milliseconds]:milliseconds:' \\
-              '*--env=[Add an explicit NAME=value environment entry]:environment:' \\
               '--json[Emit structured JSON]' \\
               '--quiet[Suppress Lingua diagnostics]' \\
               '--color=[Control diagnostic color]:mode:(auto always never)' \\
@@ -402,8 +414,8 @@ complete -c lingua -n '__fish_lingua_using_command run' -l env -r -d 'Add an exp
 complete -c lingua -n '__fish_lingua_needs_first_argument capsule' -a 'validate replay verify verify-suite'
 complete -c lingua -n '__fish_lingua_using_capsule_action verify' -l target -r -d 'Current relative source file'
 complete -c lingua -n '__fish_lingua_using_capsule_action verify-suite' -l root -r -d 'Suite target root'
-complete -c lingua -n '__fish_lingua_using_command capsule' -l timeout -r -d 'Set per-case execution timeout in milliseconds'
-complete -c lingua -n '__fish_lingua_using_command capsule' -l env -r -d 'Add an explicit NAME=value environment entry'
+complete -c lingua -n '__fish_lingua_using_capsule_action replay; or __fish_lingua_using_capsule_action verify; or __fish_lingua_using_capsule_action verify-suite' -l timeout -r -d 'Set per-case execution timeout in milliseconds'
+complete -c lingua -n '__fish_lingua_using_capsule_action replay; or __fish_lingua_using_capsule_action verify; or __fish_lingua_using_capsule_action verify-suite' -l env -r -d 'Add an explicit NAME=value environment entry'
 
 complete -c lingua -n '__fish_lingua_needs_first_argument repro' -a 'pack review run'
 complete -c lingua -n '__fish_lingua_using_repro_action pack' -l entry -r -d 'Relative .mjs or .cjs entry path'

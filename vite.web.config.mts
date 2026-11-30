@@ -18,18 +18,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { applySharedEnvDefaults, getSharedBuildDefines } from './build/appBuildMetadata.mts';
 import { copyRuntimeAssetsPlugin } from './build/copyRuntimeAssetsPlugin.mts';
+import { loadRepoRootEnv, resolveBuildTimeEnvVar } from './build/resolveEnv.mts';
 import { injectRuntimePreconnect } from './build/runtimePreconnect.mts';
 import { createWebViteAliases } from './build/viteAliases.mts';
 
-// Seed `VITE_LINGUA_APP_VERSION` from `package.json#version` BEFORE
-// Vite reads `process.env` for env-substitution. Lets the telemetry
-// consumer (`src/renderer/utils/telemetry.ts`) and the web update
-// banner pick up the real app version without requiring an external
-// `.env.production` to set it. implementation
-applySharedEnvDefaults();
-
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const base = process.env.VITE_BASE_PATH ?? '/';
 
 function readPackageVersion(packageJsonPath: string): string {
   const pkg = JSON.parse(readFileSync(path.resolve(__dirname, packageJsonPath), 'utf-8')) as {
@@ -41,9 +34,6 @@ function readPackageVersion(packageJsonPath: string): string {
   return pkg.version;
 }
 
-const webRuntimeBase = (
-  process.env.VITE_LINGUA_WEB_RUNTIME_BASE ?? 'https://downloads.linguacode.dev/web-runtime'
-).replace(/\/$/, '');
 const duckdbWasmVersion = readPackageVersion('node_modules/@duckdb/duckdb-wasm/package.json');
 const rubyWasmVersion = readPackageVersion('node_modules/@ruby/3.4-wasm-wasi/package.json');
 
@@ -60,19 +50,16 @@ function sha256OfRuntimeAsset(relativePath: string): string {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
-export default defineConfig(({ command }) => {
-  // LINGUA_WEB_RUNTIME_SAME_ORIGIN=1 keeps the oversized WASM runtimes
-  // (DuckDB, Ruby) same-origin even in production-shaped builds. The
-  // local Playwright e2e runner sets it so validation runs are hermetic:
-  // the R2 mirror's bucket CORS policy allowlists only the production
-  // app origin (deploy-web.yml validates exactly that), so a localhost
-  // preview fetching the mirror gets a CORS block — which surfaced as
-  // flaky console-error failures in the SQL workspace specs. Deploys
-  // never set this var, and the deploy workflow's own CORS gate keeps
-  // covering the external path. Config-load-time process.env read,
-  // injected explicitly by scripts/run-playwright-web-validation.mjs —
-  // not a repo-root .env consumer, so the three-config envDir landmine
-  // does not apply.
+export default defineConfig(({ command, mode }) => {
+  const env = loadRepoRootEnv(mode, __dirname);
+  applySharedEnvDefaults(env);
+  const base = process.env.VITE_BASE_PATH ?? env.VITE_BASE_PATH ?? '/';
+  const webRuntimeBase = (
+    process.env.VITE_LINGUA_WEB_RUNTIME_BASE ||
+    env.VITE_LINGUA_WEB_RUNTIME_BASE ||
+    resolveBuildTimeEnvVar(env, 'LINGUA_WEB_RUNTIME_BASE') ||
+    'https://downloads.linguacode.dev/web-runtime'
+  ).replace(/\/$/, '');
   const useExternalWebRuntime =
     command === 'build' && process.env.LINGUA_WEB_RUNTIME_SAME_ORIGIN !== '1';
   const duckdbWasmUrl = `${webRuntimeBase}/duckdb/${duckdbWasmVersion}/duckdb-eh.wasm`;
@@ -91,11 +78,6 @@ export default defineConfig(({ command }) => {
       nodeTypingChunkPlugin(),
       react(),
       copyRuntimeAssetsPlugin({ exclude: useExternalWebRuntime ? ['ruby'] : [] }),
-      // Production points DuckDB/Ruby at the R2 mirror, an origin the
-      // browser has not touched by the time the user opens SQL or runs
-      // Ruby. Warm the connection from the static head. Same-origin builds
-      // (dev, e2e) never fetch from it, so the hint is gated with the
-      // runtime URLs themselves.
       ...(useExternalWebRuntime
         ? [
             {
@@ -108,7 +90,7 @@ export default defineConfig(({ command }) => {
         : []),
     ],
     define: {
-      ...getSharedBuildDefines(),
+      ...getSharedBuildDefines(env),
       // The web build self-hosts Pyodide under dist/web/pyodide via the
       // same runtime-asset copier as Electron, so the worker's
       // `new URL('../pyodide/...')` path is the authority.

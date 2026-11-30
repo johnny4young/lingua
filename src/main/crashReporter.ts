@@ -34,16 +34,27 @@ export interface CrashReporterConfig {
   readConsentAtBoot?: () => Promise<'granted' | 'declined' | 'unset'>;
 }
 
+declare const __LINGUA_CRASH_REPORTER_URL__: string | undefined;
+declare const __LINGUA_CRASH_REPORTER_DISABLED__: string | undefined;
+
 const CRASH_REPORTER_PRODUCT = 'Lingua';
 const CRASH_REPORTER_COMPANY = 'Lingua';
 
 function readKillSwitch(): boolean {
-  const raw = process.env.LINGUA_CRASH_REPORTER_DISABLED;
+  const baked =
+    typeof __LINGUA_CRASH_REPORTER_DISABLED__ === 'string'
+      ? __LINGUA_CRASH_REPORTER_DISABLED__
+      : '';
+  const raw = process.env.LINGUA_CRASH_REPORTER_DISABLED || baked;
   return raw === '1' || raw === 'true';
 }
 
 function readEndpoint(): string | null {
-  const raw = process.env.LINGUA_CRASH_REPORTER_URL;
+  const baked =
+    typeof __LINGUA_CRASH_REPORTER_URL__ === 'string'
+      ? __LINGUA_CRASH_REPORTER_URL__
+      : '';
+  const raw = process.env.LINGUA_CRASH_REPORTER_URL || baked;
   return typeof raw === 'string' && raw.length > 0 ? raw : null;
 }
 

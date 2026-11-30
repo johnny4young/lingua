@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   CLI_COMPLETION_SHELLS,
+  type CliColorMode,
   type CliCompletionShell,
 } from '../commandModel';
 import { renderCompletion } from '../completion';
@@ -25,6 +26,7 @@ ${ZSH_BLOCK_END}`;
 export interface CompletionInstallOptions {
   assumeYes: boolean;
   dryRun: boolean;
+  color?: CliColorMode;
 }
 export interface CompletionInstallTarget {
   shell: CliCompletionShell;
@@ -188,10 +190,11 @@ export async function runCompletionInstallCommand(
   io: CliIo,
   dependencies: CompletionInstallDependencies = defaultDependencies
 ): Promise<CliExitCode> {
+  const output = { json: false, quiet: false, color: options.color ?? ('auto' as CliColorMode) };
   try {
     const targets = await detectCompletionTargets(io, dependencies);
     if (targets.length === 0) {
-      emitCliFailure(io, { json: false, quiet: false, color: 'auto' }, {
+      emitCliFailure(io, output, {
         label: 'lingua completion',
         reason: 'no-supported-shells',
         detail:
@@ -213,7 +216,7 @@ export async function runCompletionInstallCommand(
         true
       );
       if (confirmed === null) {
-        emitCliFailure(io, { json: false, quiet: false, color: 'auto' }, {
+        emitCliFailure(io, output, {
           label: 'lingua completion',
           reason: 'confirmation-required',
           detail:
@@ -242,7 +245,7 @@ export async function runCompletionInstallCommand(
     return CLI_EXIT_CODES.ok;
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    emitCliFailure(io, { json: false, quiet: false, color: 'auto' }, {
+    emitCliFailure(io, output, {
       label: 'lingua completion',
       reason: 'completion-install-failed',
       detail: `Could not install shell completion: ${detail}`,
