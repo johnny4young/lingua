@@ -23,6 +23,10 @@ interface Props {
   locale?: Locale;
   /** When true, hide the global header/footer (used on bare pages — none right now). */
   bare?: boolean;
+  /** When true, merge the closing homepage CTA into the footer band. */
+  closingFooter?: boolean;
+  /** When true, load the lightweight [data-moment] runtime for interactive landing sections. */
+  loadMoments?: boolean;
 }
 
 const {
@@ -34,6 +38,8 @@ const {
   noindex = false,
   locale,
   bare = false,
+  closingFooter = false,
+  loadMoments = false,
 } = Astro.props;
 
 const pageLocale = locale ?? getLocaleFromPath(Astro.url.pathname);
@@ -86,6 +92,7 @@ const cfAnalytics = import.meta.env.PUBLIC_CF_ANALYTICS_TOKEN;
     <meta name="twitter:image" content={ogImageAbs} />
 
     <meta name="theme-color" content="#05090a" />
+    <meta name="site-kind" content="software" />
     <meta name="generator" content={Astro.generator} />
 
     {
@@ -101,7 +108,7 @@ const cfAnalytics = import.meta.env.PUBLIC_CF_ANALYTICS_TOKEN;
     <main id="main">
       <slot />
     </main>
-    {!bare && <Footer locale={pageLocale} />}
+    {!bare && <Footer locale={pageLocale} closing={closingFooter} />}
 
     {
       cfAnalytics && (
@@ -109,5 +116,6 @@ const cfAnalytics = import.meta.env.PUBLIC_CF_ANALYTICS_TOKEN;
       )
     }
     <script is:inline src="/scripts/site.js" defer></script>
+    {loadMoments && <script is:inline type="module" src="/scripts/moments/moments.js"></script>}
   </body>
 </html>

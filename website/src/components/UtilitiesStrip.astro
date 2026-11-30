@@ -1,131 +1,267 @@
 ---
-import { Icon } from 'astro-icon/components';
-import { UTILITIES } from '~/lib/utilities';
+import { UTILITIES, UTILITY_COUNT } from '~/lib/utilities';
 import { type Locale, localizePath, t } from '~/lib/i18n';
 
 interface Props {
   locale: Locale;
+  standalone?: boolean;
 }
 
-const { locale } = Astro.props;
+const { locale, standalone = true } = Astro.props;
+const Tag = standalone ? 'section' : 'div';
 const copy = t(locale).home.utilities;
+
+const CATEGORY_ORDER: Array<'data' | 'text' | 'web' | 'crypto' | 'visual' | 'time'> = [
+  'data',
+  'text',
+  'web',
+  'crypto',
+  'visual',
+  'time',
+];
+
+const CATEGORY_LABELS: Record<(typeof CATEGORY_ORDER)[number], Record<Locale, string>> = {
+  data: { en: 'Data tools', es: 'Datos' },
+  text: { en: 'Text tools', es: 'Texto' },
+  web: { en: 'Web tools', es: 'Web' },
+  crypto: { en: 'Crypto and IDs', es: 'Cripto e IDs' },
+  visual: { en: 'Color and SVG', es: 'Color y SVG' },
+  time: { en: 'Time and Cron', es: 'Tiempo y Cron' },
+};
+
+function labelFor(id: string, name: string): string {
+  if (id === 'lorem-ipsum') return locale === 'es' ? 'Texto de relleno' : 'Dummy text';
+  return name;
+}
+
+const groups = CATEGORY_ORDER.map((category) => ({
+  id: category,
+  label: CATEGORY_LABELS[category][locale],
+  items: UTILITIES.filter((item) => item.category === category),
+}));
+
+const labels = locale === 'es'
+  ? {
+      cta: `Explorar las ${UTILITY_COUNT} utilidades`,
+      diagAria: 'Vista de mesa de utilidades locales: formateador JSON, decodificador JWT y cron',
+      winTitle: 'Mesa de utilidades locales',
+      badge: `${UTILITY_COUNT} INTEGRADAS`,
+      pane1: 'FORMATEADOR JSON',
+      pane2: 'DECODIFICADOR JWT',
+      jwtStatus: 'Firma verificada',
+      jwtNet: '0 peticiones externas',
+      pane3: 'HORARIO CRON',
+      cronSummary: '*/15 * * * 1-5   ->   Cada 15 minutos, lun a vie',
+      cronNext: 'Próximas: 09:15 · 09:30 · 09:45 UTC',
+    }
+  : {
+      cta: `Browse all ${UTILITY_COUNT} utilities`,
+      diagAria: 'Local utilities workbench showing JSON formatter, JWT decoder, and cron parser',
+      winTitle: 'Local developer workbench',
+      badge: `${UTILITY_COUNT} BUILT-IN`,
+      pane1: 'JSON FORMATTER',
+      pane2: 'JWT DECODER',
+      jwtStatus: 'Signature verified',
+      jwtNet: '0 outbound requests',
+      pane3: 'CRON SCHEDULE',
+      cronSummary: '*/15 * * * 1-5   ->   Every 15 minutes, Mon through Fri',
+      cronNext: 'Next: 09:15 · 09:30 · 09:45 UTC',
+    };
 ---
 
-<section class="utils-strip" id="utilities">
-  <header class="utils-head">
-    <p class="eyebrow">{copy.eyebrow}</p>
-    <h2>{copy.title}</h2>
-    <p class="utils-lede">{copy.lede}</p>
-  </header>
-
-  <ul class="utils-grid" role="list" aria-label={copy.aria}>
+<Tag
+  class:list={[standalone && 'home-band', 'utils-strip', !standalone && 'utils-embedded']}
+  id={standalone ? 'utilities' : undefined}
+>
+  <div class:list={[standalone && 'wrap']}>
     {
-      UTILITIES.map((u) => (
-        <li>
-          <a class="util-cell" href={localizePath(locale, `/docs/utilities#${u.id}`)} title={`${u.name[locale]} (${u.category})`}>
-            <Icon name={`lucide:${u.icon}`} class="util-icon" />
-            <span class="util-name">{u.name[locale]}</span>
-          </a>
-        </li>
-      ))
+      standalone && (
+        <div class="section-head section-head--split">
+          <div>
+            <h2>{copy.title}</h2>
+            <p>{copy.lede}</p>
+          </div>
+          <a href={localizePath(locale, '/docs/utilities')} class="action-link">{labels.cta}</a>
+        </div>
+      )
     }
-  </ul>
-</section>
+
+    <div class="grid-12 utils-layout">
+      <div class="span-5 utils-catalog" aria-label={copy.aria}>
+        {
+          groups.map((group) => (
+            <div class="util-group">
+              <strong class="util-cat-title">{group.label}</strong>
+              <p class="util-links">
+                {group.items.map((u, idx) => (
+                  <>
+                    {idx > 0 && <span class="util-sep" aria-hidden="true"> · </span>}
+                    <a href={localizePath(locale, `/docs/utilities#${u.id}`)}>
+                      {labelFor(u.id, u.name[locale])}
+                    </a>
+                  </>
+                ))}
+              </p>
+            </div>
+          ))
+        }
+      </div>
+
+      <div class="span-7">
+        <figure class="utils-visual" data-visual>
+          <svg
+            viewBox="0 0 720 480"
+            preserveAspectRatio="xMidYMid meet"
+            fill="none"
+            xmlns="http://www.w3.org/2000/svg"
+            role="img"
+            aria-label={labels.diagAria}
+          >
+            <rect x="8" y="8" width="704" height="464" rx="14" class="uv-shell" />
+            <rect x="8" y="8" width="704" height="48" rx="14" class="uv-bar" />
+            <text x="32" y="38" class="uv-bar-title">{labels.winTitle}</text>
+            <text x="688" y="38" text-anchor="end" class="uv-bar-acc">{labels.badge}</text>
+
+            <rect x="28" y="76" width="320" height="236" rx="10" class="uv-pane" />
+            <text x="48" y="108" class="uv-tag">{labels.pane1}</text>
+            <text x="48" y="142" class="uv-code">&#123;</text>
+            <text x="66" y="168" class="uv-code">"runtime": "pyodide",</text>
+            <text x="66" y="194" class="uv-code">"version": "0.29.4",</text>
+            <text x="66" y="220" class="uv-code-acc">"offlineReady": true,</text>
+            <text x="66" y="246" class="uv-code">"lines": 18</text>
+            <text x="48" y="272" class="uv-code">&#125;</text>
+
+            <rect x="372" y="76" width="320" height="236" rx="10" class="uv-pane" />
+            <text x="392" y="108" class="uv-tag">{labels.pane2}</text>
+            <text x="392" y="142" class="uv-code-muted">HEADER · EdDSA</text>
+            <text x="392" y="172" class="uv-code">"tier": "pro_lifetime",</text>
+            <text x="392" y="198" class="uv-code">"offlineVerify": true,</text>
+            <text x="392" y="232" class="uv-code-ok">{labels.jwtStatus}</text>
+            <text x="392" y="262" class="uv-code-muted">{labels.jwtNet}</text>
+
+            <rect x="28" y="332" width="664" height="116" rx="10" class="uv-pane uv-pane-acc" />
+            <text x="48" y="366" class="uv-tag">{labels.pane3}</text>
+            <text x="48" y="398" class="uv-code-acc">{labels.cronSummary}</text>
+            <text x="48" y="424" class="uv-code-muted">{labels.cronNext}</text>
+          </svg>
+        </figure>
+      </div>
+    </div>
+  </div>
+</Tag>
 
 <style>
-  .utils-strip {
-    padding-block: var(--space-section);
+  .utils-layout {
+    align-items: start;
+    flex: 0 0 auto;
   }
-  .utils-head {
-    max-width: 760px;
-    margin-bottom: 2.5rem;
-  }
-  .utils-head h2 {
-    font-size: var(--text-h2);
-    letter-spacing: var(--tracking-tight);
-    font-weight: 700;
-    margin: 0.75rem 0 1rem;
-  }
-  .utils-lede {
-    color: var(--color-text-muted);
-    margin: 0;
-    max-width: 600px;
-  }
-
-  /* Dense grid — every panel in the catalog, no horizontal scroll.
-     Mobile 2-col → small tablet 3-col → tablet 4-col → desktop 5-col → wide 6-col.
-     Rows are implicit, so the catalog can grow without touching this: the old
-     comment hardcoded a cell count that had already stopped matching. */
-  .utils-grid {
-    list-style: none;
-    padding: 0;
-    margin: 0;
+  .utils-catalog {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 6px;
+    grid-template-columns: 1fr;
+    gap: 0.45rem;
   }
-
-  .util-cell {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    height: 48px;
-    padding: 0 0.75rem;
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius);
-    background: color-mix(in srgb, var(--color-bg-elevated) 90%, var(--color-bg-sunken));
+  .util-group {
+    padding-top: 0.42rem;
+    border-top: 1px solid var(--color-border);
+  }
+  .util-cat-title {
+    display: block;
+    margin: 0 0 0.18rem;
+    font-size: 0.9375rem;
+    font-weight: 560;
     color: var(--color-text);
-    text-decoration: none;
-    transition: border-color var(--duration-fast) var(--ease-out),
-      transform var(--duration-fast) var(--ease-out),
-      background var(--duration-fast) var(--ease-out),
-      color var(--duration-fast) var(--ease-out);
-    overflow: hidden;
   }
-  .util-cell:hover {
-    border-color: var(--color-accent);
-    background: color-mix(in srgb, var(--color-bg-elevated) 78%, var(--color-accent-muted));
+  .util-links {
+    margin: 0;
+    font-size: 0.875rem;
+    line-height: 1.44;
+    color: var(--color-text-muted);
+  }
+  .util-links a {
+    color: var(--color-text-muted);
+    text-decoration: underline;
+    text-decoration-color: var(--color-border-strong);
+    text-underline-offset: 3px;
+    transition: color 140ms var(--ease-out), text-decoration-color 140ms var(--ease-out);
+  }
+  .util-links a:hover,
+  .util-links a:focus-visible {
     color: var(--color-accent);
-    transform: translateY(-1px);
+    text-decoration-color: currentColor;
   }
-  .util-icon {
-    width: 14px;
-    height: 14px;
-    color: var(--color-accent);
-    flex-shrink: 0;
-    transition: transform var(--duration-fast) var(--ease-out);
-  }
-  .util-cell:hover .util-icon {
-    transform: rotate(-6deg) scale(1.08);
-  }
-  .util-name {
-    font-size: 0.8125rem;
-    line-height: 1.2;
-    font-weight: 500;
-    white-space: nowrap;
+  .utils-visual {
+    margin: 0;
+    border-radius: var(--radius-lg);
     overflow: hidden;
-    text-overflow: ellipsis;
-    min-width: 0;
+    border: 1px solid var(--color-border-strong);
+    background: var(--color-bg-elevated);
   }
+  .utils-visual svg {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+  .uv-shell { fill: var(--color-bg-sunken); }
+  .uv-bar { fill: var(--color-bg-elevated); }
+  .uv-bar-title { fill: var(--color-text-muted); font-family: var(--font-mono); font-size: 13px; }
+  .uv-bar-acc { fill: var(--color-accent); font-family: var(--font-mono); font-size: 12px; font-weight: 600; }
+  .uv-pane { fill: var(--color-bg); stroke: var(--color-border-strong); stroke-width: 1.2; }
+  .uv-pane-acc { stroke: var(--color-accent); }
+  .uv-tag { fill: var(--color-accent); font-family: var(--font-mono); font-size: 12px; font-weight: 600; letter-spacing: 0.06em; }
+  .uv-code { fill: var(--color-text); font-family: var(--font-mono); font-size: 14px; }
+  .uv-code-acc { fill: var(--color-accent); font-family: var(--font-mono); font-size: 14px; }
+  .uv-code-ok { fill: var(--color-success); font-family: var(--font-mono); font-size: 14px; font-weight: 600; }
+  .uv-code-muted { fill: var(--color-text-muted); font-family: var(--font-mono); font-size: 13px; }
 
-  @media (min-width: 520px) {
-    .utils-grid {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+  @media (min-width: 640px) and (max-width: 1023px) {
+    .utils-layout {
+      row-gap: 0.75rem;
+    }
+    .utils-catalog {
+      gap: 0.22rem;
+    }
+    .util-group {
+      padding-top: 0.2rem;
+    }
+    .util-cat-title {
+      font-size: 0.875rem;
+      margin-bottom: 0.05rem;
+    }
+    .util-links {
+      font-size: 0.8125rem;
+      line-height: 1.24;
+    }
+    .utils-visual {
+      max-width: 540px;
+      margin-inline: auto;
     }
   }
-  @media (min-width: 720px) {
-    .utils-grid {
-      grid-template-columns: repeat(4, minmax(0, 1fr));
+  @media (max-width: 639px) {
+    .section-head--split {
+      margin-bottom: 0.35rem;
+      gap: 0.25rem 1rem;
     }
-  }
-  @media (min-width: 960px) {
-    .utils-grid {
-      grid-template-columns: repeat(5, minmax(0, 1fr));
+    .section-head--split p {
+      font-size: 0.875rem;
+      line-height: 1.24;
     }
-  }
-  @media (min-width: 1180px) {
-    .utils-grid {
-      grid-template-columns: repeat(6, minmax(0, 1fr));
+    .utils-layout {
+      row-gap: 0.5rem;
+    }
+    .utils-catalog {
+      gap: 0.08rem;
+    }
+    .util-group {
+      padding-top: 0.06rem;
+      border-top: 0;
+    }
+    .util-cat-title {
+      font-size: 0.8125rem;
+      margin-bottom: 0;
+    }
+    .util-links {
+      font-size: 0.8125rem;
+      line-height: 1.18;
     }
   }
 </style>

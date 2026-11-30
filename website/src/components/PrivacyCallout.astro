@@ -1,5 +1,4 @@
 ---
-import { Icon } from 'astro-icon/components';
 import { type Locale, localizePath, t } from '~/lib/i18n';
 
 interface Props {
@@ -8,69 +7,206 @@ interface Props {
 
 const { locale } = Astro.props;
 const copy = t(locale).home.privacyCallout;
+
+const labels = locale === 'es'
+  ? {
+      securityLink: 'Leer modelo de seguridad',
+      diagAria: 'Flujo de privacidad: telemetría apagada, cabeceras HTTP redactadas e inspección previa de payload',
+      row1Title: 'TELEMETRÍA DE USO',
+      row1State: 'APAGADA',
+      row1Sub: '0 eventos enviados sin consentimiento explícito',
+      row2Title: 'CABECERAS SENSIBLES',
+      row2State: 'REDACTADAS',
+      row2Sub: 'Authorization · Cookie · X-Api-Key filtradas antes de vista previa',
+      row3Title: 'PETICIONES HTTP E IA',
+      row3State: 'VISTA PREVIA EXPLÍCITA',
+      row3Sub: 'Endpoint · Cabeceras · Body inspeccionados en local',
+      facts: [
+        { k: 'Run Ledger local', v: 'SQLite en disco; desactivado por defecto.' },
+        { k: 'Claves AI propias', v: 'Guardadas solo en tu dispositivo, nunca en exportaciones.' },
+        { k: 'Sin cuentas obligatorias', v: 'Licencias de pago verificadas offline con Ed25519.' },
+      ],
+    }
+  : {
+      securityLink: 'Read security model',
+      diagAria: 'Privacy boundary diagram: telemetry off by default, sensitive HTTP headers redacted, and explicit payload preview',
+      row1Title: 'USAGE ANALYTICS',
+      row1State: 'OFF BY DEFAULT',
+      row1Sub: '0 events sent without explicit opt-in',
+      row2Title: 'SENSITIVE HEADERS',
+      row2State: 'AUTO-REDACTED',
+      row2Sub: 'Authorization · Cookie · X-Api-Key stripped before preview',
+      row3Title: 'HTTP & REMOTE AI',
+      row3State: 'EXPLICIT PAYLOAD PREVIEW',
+      row3Sub: 'Endpoint · Headers · Body inspected locally',
+      facts: [
+        { k: 'Local Run Ledger', v: 'SQLite on device; disabled by default.' },
+        { k: 'Bring-your-own API key', v: 'Stored locally and excluded from capsules.' },
+        { k: 'Offline key check', v: 'Ed25519 verification requires zero account logins.' },
+      ],
+    };
 ---
 
-<section class="callout-wrap">
-  <aside class="privacy-callout">
-    <div class="privacy-icon">
-      <Icon name="lucide:shield-check" />
+<section class="home-band privacy-section" id="privacy">
+  <div class="wrap">
+    <div class="grid-12 privacy-split">
+      <div class="span-5 privacy-copy">
+        <div class="section-head">
+          <h2>{copy.title}</h2>
+          <p>
+            {copy.bodyStart}{' '}
+            <a href={localizePath(locale, '/privacy')} class="privacy-inline-link">{copy.link}</a>{' '}
+            {copy.bodyEnd}
+          </p>
+        </div>
+
+        <ul class="privacy-rows">
+          {
+            labels.facts.map((fact) => (
+              <li>
+                <strong>{fact.k}</strong>
+                <span>{fact.v}</span>
+              </li>
+            ))
+          }
+        </ul>
+
+        <a href={localizePath(locale, '/security')} class="action-link">{labels.securityLink}</a>
+      </div>
+
+      <div class="span-7">
+        <figure class="privacy-visual" data-visual>
+          <svg
+            viewBox="0 0 720 480"
+            preserveAspectRatio="xMidYMid meet"
+            fill="none"
+            xmlns="http://www.w3.org/2000/svg"
+            role="img"
+            aria-label={labels.diagAria}
+          >
+            <rect x="8" y="8" width="704" height="464" rx="14" class="pv-bg" />
+            <rect x="32" y="36" width="656" height="116" rx="12" class="pv-card" />
+            <text x="56" y="78" class="pv-label">{labels.row1Title}</text>
+            <text x="664" y="78" text-anchor="end" class="pv-ok">{labels.row1State}</text>
+            <text x="56" y="114" class="pv-sub">{labels.row1Sub}</text>
+
+            <rect x="32" y="182" width="656" height="116" rx="12" class="pv-card" />
+            <text x="56" y="224" class="pv-label">{labels.row2Title}</text>
+            <text x="664" y="224" text-anchor="end" class="pv-ok">{labels.row2State}</text>
+            <text x="56" y="260" class="pv-sub">{labels.row2Sub}</text>
+
+            <rect x="32" y="328" width="656" height="116" rx="12" class="pv-card pv-acc" />
+            <text x="56" y="370" class="pv-label-acc">{labels.row3Title}</text>
+            <text x="664" y="370" text-anchor="end" class="pv-label-acc">{labels.row3State}</text>
+            <text x="56" y="406" class="pv-sub">{labels.row3Sub}</text>
+          </svg>
+        </figure>
+      </div>
     </div>
-    <div>
-      <h3>{copy.title}</h3>
-      <p>
-        {copy.bodyStart}
-        <a href={localizePath(locale, '/privacy')}>{copy.link}</a>
-        {copy.bodyEnd}
-      </p>
-    </div>
-  </aside>
+  </div>
 </section>
 
 <style>
-  .callout-wrap {
-    padding-block: var(--space-section);
+  .privacy-split {
+    align-items: start;
+    flex: 0 0 auto;
   }
-  .privacy-callout {
-    display: grid;
-    grid-template-columns: 1fr;
+  .privacy-copy {
+    display: flex;
+    flex-direction: column;
     gap: 1rem;
-    padding: 1.75rem;
-    border-radius: var(--radius-lg);
-    border: 1px solid var(--color-accent-muted);
-    background: color-mix(in srgb, var(--color-accent-muted) 18%, var(--color-bg-elevated));
   }
-  .privacy-icon {
-    width: 40px;
-    height: 40px;
-    border-radius: var(--radius);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    background: color-mix(in srgb, var(--color-accent) 30%, transparent);
-    color: var(--color-accent);
+  .privacy-copy .section-head {
+    margin-bottom: 0;
   }
-  .privacy-icon svg {
-    width: 22px;
-    height: 22px;
-  }
-  .privacy-callout h3 {
-    font-size: 1.125rem;
-    font-weight: 700;
-    margin: 0 0 0.5rem;
-  }
-  .privacy-callout p {
+  .privacy-rows {
+    list-style: none;
+    padding: 0;
     margin: 0;
+  }
+  .privacy-rows li {
+    display: grid;
+    gap: 0.15rem;
+    padding-block: 0.65rem;
+    border-bottom: 1px solid var(--color-border);
+  }
+  .privacy-rows strong {
+    font-size: var(--text-body);
+    font-weight: 560;
+    color: var(--color-text);
+  }
+  .privacy-rows span {
+    font-size: var(--text-body);
     color: var(--color-text-muted);
   }
-  .privacy-callout a {
-    color: var(--color-accent);
+  .privacy-inline-link {
+    color: var(--color-text);
     text-decoration: underline;
-    text-underline-offset: 3px;
+    text-decoration-color: var(--color-border-strong);
+    text-underline-offset: 4px;
   }
-  @media (min-width: 768px) {
-    .privacy-callout {
-      grid-template-columns: auto 1fr;
-      gap: 1.5rem;
+  .privacy-inline-link:hover,
+  .privacy-inline-link:focus-visible {
+    color: var(--color-accent);
+    text-decoration-color: currentColor;
+  }
+  .privacy-visual {
+    margin: 0;
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+    border: 1px solid var(--color-border-strong);
+    background: var(--color-bg-elevated);
+  }
+  .privacy-visual svg {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+  .pv-bg { fill: var(--color-bg-elevated); }
+  .pv-card { fill: var(--color-bg); stroke: var(--color-border-strong); stroke-width: 1.5; }
+  .pv-acc { stroke: var(--color-accent); }
+  .pv-label { fill: var(--color-text); font-family: var(--font-mono); font-size: 15px; font-weight: 600; }
+  .pv-label-acc { fill: var(--color-accent); font-family: var(--font-mono); font-size: 15px; font-weight: 600; }
+  .pv-ok { fill: var(--color-success); font-family: var(--font-mono); font-size: 13px; font-weight: 600; }
+  .pv-sub { fill: var(--color-text-muted); font-family: var(--font-sans); font-size: 14px; }
+
+  @media (min-width: 640px) and (max-width: 1023px) {
+    .privacy-copy {
+      gap: 0.65rem;
+    }
+    .privacy-rows li {
+      padding-block: 0.42rem;
+    }
+    .privacy-rows span {
+      font-size: 0.9375rem;
+    }
+  }
+  @media (max-width: 639px) {
+    .privacy-split {
+      row-gap: 0.65rem;
+    }
+    .privacy-copy {
+      gap: 0.4rem;
+    }
+    .privacy-copy .section-head p {
+      font-size: 0.875rem;
+      line-height: 1.3;
+    }
+    .privacy-rows li {
+      padding-block: 0.25rem;
+    }
+    .privacy-rows strong {
+      font-size: 0.875rem;
+    }
+    .privacy-rows span {
+      font-size: 0.8125rem;
+      line-height: 1.24;
+    }
+    .privacy-copy .action-link {
+      min-height: 44px;
+      display: inline-flex;
+      align-items: center;
+      align-self: flex-start;
     }
   }
 </style>

@@ -10,10 +10,20 @@ interface Props {
 const { locale } = Astro.props;
 const copy = t(locale);
 
+const SHORT_LABELS: Record<string, string> = {
+  javascript: 'JS',
+  typescript: 'TS',
+  python: 'Py',
+  ruby: 'Rb',
+  go: 'Go',
+  rust: 'Rs',
+};
+
 const panels = await Promise.all(
   HERO_LANGS.map(async (lang) => ({
     lang,
     label: HERO_SNIPPETS[lang].label,
+    shortLabel: SHORT_LABELS[lang] ?? lang,
     html: await highlight(HERO_SNIPPETS[lang].code, lang),
   })),
 );
@@ -24,7 +34,7 @@ const panels = await Promise.all(
     <div class="window-dots" aria-hidden="true">
       <span></span><span></span><span></span>
     </div>
-    <div class="tab-strip" role="tablist" aria-label={copy.home.languageMatrix.columns.language}>
+    <div class="runner-tabs" role="tablist" aria-label={copy.home.languageMatrix.columns.language}>
       {
         panels.map((p, i) => (
           <button
@@ -36,12 +46,12 @@ const panels = await Promise.all(
             id={`hero-tab-${p.lang}`}
             data-lang={p.lang}
           >
-            {p.label}
+            <span class="tab-full">{p.label}</span>
+            <span class="tab-short" aria-hidden="true">{p.shortLabel}</span>
           </button>
         ))
       }
     </div>
-    <span class="run-hint" aria-hidden="true">{copy.home.heroCode.context}</span>
   </div>
 
   <div class="hero-body">
@@ -54,6 +64,7 @@ const panels = await Promise.all(
           aria-labelledby={`hero-tab-${p.lang}`}
           data-lang={p.lang}
           hidden={i !== 0}
+          inert={i !== 0}
           set:html={p.html}
         />
       ))
@@ -64,167 +75,131 @@ const panels = await Promise.all(
 <style>
   .hero-runner {
     position: relative;
-    isolation: isolate;
     min-width: 0;
-    border: 0;
-    border-radius: 0;
     background: var(--color-bg-sunken);
     overflow: hidden;
-    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--color-text) 5%, transparent);
-  }
-  .hero-runner::after {
-    content: "";
-    position: absolute;
-    z-index: 3;
-    inset: -30% 0 auto;
-    height: 28%;
-    pointer-events: none;
-    background: linear-gradient(to bottom, transparent, color-mix(in srgb, var(--color-signal) 11%, transparent), transparent);
-    animation: runner-scan 6s linear infinite;
   }
   .hero-chrome {
     display: flex;
-    align-items: center;
+    align-items: stretch;
     gap: 0.75rem;
-    padding: 0.625rem 0.75rem 0.625rem 1rem;
+    padding: 0 0.875rem;
     border-bottom: 1px solid var(--color-border);
-    background: color-mix(in srgb, var(--color-bg-elevated) 88%, transparent);
+    background: var(--color-bg-elevated);
   }
   .window-dots {
     display: inline-flex;
+    align-items: center;
     gap: 0.375rem;
-    margin-right: 0.25rem;
+    flex: none;
   }
   .window-dots span {
     width: 8px;
     height: 8px;
-    border-radius: 999px;
+    border-radius: 50%;
     background: var(--color-border-strong);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-text) 10%, transparent);
   }
-  .window-dots span:first-child { background: var(--color-flare); }
-  .window-dots span:nth-child(2) { background: var(--color-warning); }
-  .window-dots span:last-child { background: var(--color-accent); }
-  .tab-strip {
+  .window-dots span:nth-child(1) {
+    background: var(--color-flare);
+  }
+  .window-dots span:nth-child(2) {
+    background: var(--color-success);
+  }
+  .window-dots span:nth-child(3) {
+    background: var(--color-pulse);
+  }
+  .runner-tabs {
     display: flex;
-    gap: 0.125rem;
+    align-items: stretch;
+    gap: 0.25rem;
     flex: 1;
-    overflow-x: auto;
-    scrollbar-width: none;
+    min-width: 0;
   }
-  .tab-strip::-webkit-scrollbar { display: none; }
   .hero-tab {
-    padding: 0.45rem 0.875rem;
-    border-radius: var(--radius-sm);
-    font-size: var(--text-xs);
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 40px;
+    padding: 0 0.55rem;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
     font-family: var(--font-mono);
     font-variation-settings: "MONO" 1;
-    color: var(--color-text-subtle);
-    transition: color var(--duration-fast) var(--ease-out),
-      background var(--duration-fast) var(--ease-out);
+    font-size: 0.8125rem;
+    color: var(--color-text-muted);
     white-space: nowrap;
+    transition: color 140ms var(--ease-out), border-color 140ms var(--ease-out);
+  }
+  .tab-short {
+    display: none;
   }
   .hero-tab:hover {
     color: var(--color-text);
   }
-  .hero-tab.is-active {
+  .hero-tab.is-active,
+  .hero-tab[aria-selected="true"] {
     color: var(--color-accent);
-    background: color-mix(in srgb, var(--color-accent-muted) 42%, transparent);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-accent) 18%, transparent);
-  }
-  .run-hint {
-    font-family: var(--font-mono);
-    font-variation-settings: "MONO" 1;
-    font-size: var(--text-xs);
-    color: var(--color-text-subtle);
-    padding: 0.25rem 0.5rem;
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-sm);
+    border-bottom-color: var(--color-accent);
   }
   .hero-body {
     position: relative;
-    min-height: 214px;
-    padding: 1.5rem 1.5rem 1.5rem 1.75rem;
-    background:
-      linear-gradient(to right, color-mix(in srgb, var(--color-border) 30%, transparent) 1px, transparent 1px),
-      linear-gradient(to bottom, transparent 95%, color-mix(in srgb, var(--color-border) 22%, transparent) 95%),
-      var(--color-bg-sunken);
-    background-size: 64px 100%, 100% 28px, auto;
+    display: grid;
+    min-height: 184px;
   }
   .hero-panel {
-    opacity: 0;
-    transition: opacity var(--duration) var(--ease-out);
-    position: relative;
+    grid-area: 1 / 1;
+    padding: 1.25rem 1.25rem 1.4rem;
+    min-height: 184px;
   }
-  .hero-panel.is-active {
-    opacity: 1;
+  .hero-panel[hidden] {
+    display: block !important;
+    visibility: hidden;
+    pointer-events: none;
   }
-  .hero-panel:not(:first-child) {
-    position: absolute;
-    inset: 1.5rem;
-  }
-  .hero-panel :global(pre.hero-code) {
-    background: transparent !important;
-    padding: 0;
+  .hero-panel :global(pre.shiki) {
     margin: 0;
-    max-width: 100%;
-    font-size: var(--text-small);
-    line-height: 1.7;
-    overflow-x: auto;
-  }
-  .hero-panel :global(pre.hero-code code) {
+    background: transparent !important;
     font-family: var(--font-mono);
     font-variation-settings: "MONO" 1;
+    font-size: 0.92rem;
+    line-height: 1.68;
+    overflow-x: auto;
   }
   .hero-panel :global(.line) {
-    display: inline-block;
-    min-height: 1.7em;
-    animation: line-in 420ms var(--ease-out) both;
+    min-height: 1.5em;
   }
-  .hero-panel :global(.line:nth-child(2)) {
-    animation-delay: 80ms;
-  }
-  .hero-panel :global(.line:nth-child(3)) {
-    animation-delay: 160ms;
-  }
-  @keyframes line-in {
-    from {
-      opacity: 0;
-      transform: translateX(-6px);
-    }
-    to {
-      opacity: 1;
-      transform: translateX(0);
-    }
-  }
-  @keyframes runner-scan {
-    to { translate: 0 520%; }
-  }
-  @media (min-width: 768px) {
-    .hero-body {
-      padding: 2rem 2rem 2rem 2.25rem;
-      min-height: 238px;
-    }
-  }
-  @media (max-width: 520px) {
-    .hero-chrome {
-      padding-inline: 0.75rem;
-    }
-    .run-hint {
+
+  @media (max-width: 639px) {
+    .window-dots {
       display: none;
     }
-    .hero-body {
-      min-height: 204px;
-      padding: 1.25rem;
+    .runner-tabs {
+      justify-content: space-between;
+      gap: 0;
     }
-    .hero-panel :global(pre.hero-code) {
-      font-size: 0.78rem;
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .hero-runner::after {
-      animation: none;
+    .tab-full {
       display: none;
+    }
+    .tab-short {
+      display: inline;
+    }
+    .hero-tab {
+      flex: 1 1 0;
+      min-height: 44px;
+      padding-inline: 0.25rem;
+    }
+    .hero-body,
+    .hero-panel {
+      min-height: 120px;
+    }
+    .hero-panel {
+      padding: 0.75rem 0.9rem;
+    }
+    .hero-panel :global(pre.shiki) {
+      font-size: 0.8125rem;
+      line-height: 1.5;
     }
   }
 </style>

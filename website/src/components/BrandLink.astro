@@ -26,9 +26,11 @@ const { href, label, placement } = Astro.props;
   .brand-link {
     --wordmark-clear: calc(var(--wordmark-em) * 0.223);
     display: inline-flex;
+    align-items: center;
     flex: none;
-    padding: var(--wordmark-clear);
-    margin-inline-start: calc(var(--wordmark-clear) * -1);
+    min-height: var(--btn-h);
+    padding-block: var(--wordmark-clear);
+    padding-inline: 0 var(--wordmark-clear);
     border-radius: 0.5rem;
     color: var(--color-text);
   }

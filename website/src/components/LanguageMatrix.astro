@@ -1,5 +1,5 @@
 ---
-import { type Locale, t } from '~/lib/i18n';
+import { type Locale, localizePath, t } from '~/lib/i18n';
 
 interface Props {
   locale: Locale;
@@ -29,149 +29,328 @@ const LANGS: LangRow[] = [
   { name: 'C', state: 'view-only', runtimeKey: 'monaco', accessKey: 'allTiers' },
   { name: 'C++', state: 'view-only', runtimeKey: 'monaco', accessKey: 'allTiers' },
 ];
+
+const labels = locale === 'es'
+  ? {
+      cta: 'Leer guía de runtimes',
+      diagAria: 'Distribución de los 12 lenguajes en navegador Free, Pro local y vista Monaco',
+      execTitle: '6 Ejecutables',
+      execSub: '4 en navegador Free · 2 con toolchain Pro',
+      viewTitle: '6 Solo vista',
+      viewSub: 'Lectura Monaco e inspección en todos los tiers',
+    }
+  : {
+      cta: 'Read runtime guide',
+      diagAria: 'Distribution of 12 languages across free browser workers, Pro local toolchains, and Monaco view-only',
+      execTitle: '6 Runnable',
+      execSub: '4 in Free browser · 2 Pro local toolchains',
+      viewTitle: '6 View-only',
+      viewSub: 'Monaco syntax highlighting across all tiers',
+    };
 ---
 
-<section class="lang-matrix">
-  <header class="matrix-head">
-    <p class="eyebrow">{copy.eyebrow}</p>
-    <h2>{copy.title}</h2>
-    <p>{copy.lede}</p>
-  </header>
-
-  <div class="matrix-card" role="table" aria-label={copy.aria}>
-    <div class="matrix-row matrix-row-head" role="row">
-      <span role="columnheader">{copy.columns.language}</span>
-      <span role="columnheader">{copy.columns.status}</span>
-      <span role="columnheader">{copy.columns.runtime}</span>
-      <span role="columnheader">{copy.columns.tier}</span>
+<section class="home-band home-band--surface lang-matrix g2m" id="languages">
+  <div class="wrap">
+    <div class="section-head section-head--split">
+      <div>
+        <h2>{copy.title}</h2>
+        <p>{copy.lede}</p>
+      </div>
+      <a href={localizePath(locale, '/docs/getting-started')} class="action-link">{labels.cta}</a>
     </div>
-    {
-      LANGS.map((row) => (
-        <div class="matrix-row" role="row">
-          <span class="lang-name" role="cell">{row.name}</span>
-          <span role="cell">
-            <span class:list={['state-chip', row.state === 'runnable' ? 'is-runnable' : 'is-view']}>
-              {row.state === 'runnable' ? copy.runnable : copy.viewOnly}
-            </span>
-          </span>
-          <span class="lang-runtime" role="cell" data-label={copy.columns.runtime}>{copy.notes[row.runtimeKey]}</span>
-          <span class="lang-access" role="cell" data-label={copy.columns.tier}>{copy.access[row.accessKey]}</span>
+
+    <div class="grid-12 matrix-layout">
+      <div class="span-5 matrix-table-col">
+        <div class="matrix-list" role="table" aria-label={copy.aria}>
+          <div class="matrix-row matrix-row-head" role="row">
+            <span role="columnheader">{copy.columns.language}</span>
+            <span role="columnheader">{copy.columns.status}</span>
+            <span role="columnheader">{copy.columns.runtime}</span>
+          </div>
+          {
+            LANGS.map((row) => (
+              <div class="matrix-row" role="row">
+                <span class="lang-name" role="cell">{row.name}</span>
+                <span class:list={['state-label', row.state === 'runnable' ? 'is-runnable' : 'is-view']} role="cell">
+                  {row.state === 'runnable' ? copy.runnable : copy.viewOnly} · {copy.access[row.accessKey]}
+                </span>
+                <span class="lang-runtime" role="cell">{copy.notes[row.runtimeKey]}</span>
+              </div>
+            ))
+          }
         </div>
-      ))
-    }
+      </div>
+
+      <div class="span-7 matrix-visual-col">
+        <figure class="matrix-visual" data-visual>
+          <svg
+            class="mv-desktop"
+            viewBox="0 0 720 480"
+            preserveAspectRatio="xMidYMid meet"
+            fill="none"
+            xmlns="http://www.w3.org/2000/svg"
+            role="img"
+            aria-label={labels.diagAria}
+          >
+            <rect x="8" y="8" width="704" height="464" rx="14" class="mv-bg" />
+            <rect x="32" y="36" width="656" height="190" rx="12" class="mv-card mv-acc" />
+            <text x="60" y="78" class="mv-title-acc">{labels.execTitle}</text>
+            <text x="60" y="110" class="mv-sub">{labels.execSub}</text>
+            <rect x="60" y="142" width="88" height="44" rx="8" class="mv-pill" />
+            <text x="104" y="169" text-anchor="middle" class="mv-pill-text">JS</text>
+            <rect x="160" y="142" width="88" height="44" rx="8" class="mv-pill" />
+            <text x="204" y="169" text-anchor="middle" class="mv-pill-text">TS</text>
+            <rect x="260" y="142" width="96" height="44" rx="8" class="mv-pill" />
+            <text x="308" y="169" text-anchor="middle" class="mv-pill-text">Python</text>
+            <rect x="368" y="142" width="88" height="44" rx="8" class="mv-pill" />
+            <text x="412" y="169" text-anchor="middle" class="mv-pill-text">Ruby</text>
+            <rect x="468" y="142" width="88" height="44" rx="8" class="mv-pill mv-pill-pro" />
+            <text x="512" y="169" text-anchor="middle" class="mv-pill-text">Go</text>
+            <rect x="568" y="142" width="88" height="44" rx="8" class="mv-pill mv-pill-pro" />
+            <text x="612" y="169" text-anchor="middle" class="mv-pill-text">Rust</text>
+
+            <rect x="32" y="254" width="656" height="190" rx="12" class="mv-card" />
+            <text x="60" y="296" class="mv-title">{labels.viewTitle}</text>
+            <text x="60" y="328" class="mv-sub">{labels.viewSub}</text>
+            <rect x="60" y="360" width="88" height="44" rx="8" class="mv-pill" />
+            <text x="104" y="387" text-anchor="middle" class="mv-pill-muted">Java</text>
+            <rect x="160" y="360" width="88" height="44" rx="8" class="mv-pill" />
+            <text x="204" y="387" text-anchor="middle" class="mv-pill-muted">Kotlin</text>
+            <rect x="260" y="360" width="96" height="44" rx="8" class="mv-pill" />
+            <text x="308" y="387" text-anchor="middle" class="mv-pill-muted">Scala</text>
+            <rect x="368" y="360" width="88" height="44" rx="8" class="mv-pill" />
+            <text x="412" y="387" text-anchor="middle" class="mv-pill-muted">Swift</text>
+            <rect x="468" y="360" width="88" height="44" rx="8" class="mv-pill" />
+            <text x="512" y="387" text-anchor="middle" class="mv-pill-muted">C</text>
+            <rect x="568" y="360" width="88" height="44" rx="8" class="mv-pill" />
+            <text x="612" y="387" text-anchor="middle" class="mv-pill-muted">C++</text>
+          </svg>
+
+          <svg
+            class="mv-mobile"
+            viewBox="0 0 360 540"
+            preserveAspectRatio="xMidYMid meet"
+            fill="none"
+            xmlns="http://www.w3.org/2000/svg"
+            role="img"
+            aria-label={labels.diagAria}
+          >
+            <rect x="6" y="6" width="348" height="528" rx="14" class="mv-bg" />
+
+            <rect x="20" y="22" width="320" height="240" rx="12" class="mv-card mv-acc" />
+            <text x="38" y="56" class="mv-title-acc">{labels.execTitle}</text>
+            <text x="38" y="82" class="mv-sub">{labels.execSub}</text>
+            <rect x="38" y="108" width="134" height="40" rx="8" class="mv-pill" />
+            <text x="105" y="133" text-anchor="middle" class="mv-pill-text">JS</text>
+            <rect x="188" y="108" width="134" height="40" rx="8" class="mv-pill" />
+            <text x="255" y="133" text-anchor="middle" class="mv-pill-text">TS</text>
+            <rect x="38" y="158" width="134" height="40" rx="8" class="mv-pill" />
+            <text x="105" y="183" text-anchor="middle" class="mv-pill-text">Python</text>
+            <rect x="188" y="158" width="134" height="40" rx="8" class="mv-pill" />
+            <text x="255" y="183" text-anchor="middle" class="mv-pill-text">Ruby</text>
+            <rect x="38" y="208" width="134" height="40" rx="8" class="mv-pill mv-pill-pro" />
+            <text x="105" y="233" text-anchor="middle" class="mv-pill-text">Go</text>
+            <rect x="188" y="208" width="134" height="40" rx="8" class="mv-pill mv-pill-pro" />
+            <text x="255" y="233" text-anchor="middle" class="mv-pill-text">Rust</text>
+
+            <rect x="20" y="280" width="320" height="236" rx="12" class="mv-card" />
+            <text x="38" y="314" class="mv-title">{labels.viewTitle}</text>
+            <text x="38" y="340" class="mv-sub">{labels.viewSub}</text>
+            <rect x="38" y="366" width="134" height="40" rx="8" class="mv-pill" />
+            <text x="105" y="391" text-anchor="middle" class="mv-pill-muted">Java</text>
+            <rect x="188" y="366" width="134" height="40" rx="8" class="mv-pill" />
+            <text x="255" y="391" text-anchor="middle" class="mv-pill-muted">Kotlin</text>
+            <rect x="38" y="416" width="134" height="40" rx="8" class="mv-pill" />
+            <text x="105" y="441" text-anchor="middle" class="mv-pill-muted">Scala</text>
+            <rect x="188" y="416" width="134" height="40" rx="8" class="mv-pill" />
+            <text x="255" y="441" text-anchor="middle" class="mv-pill-muted">Swift</text>
+            <rect x="38" y="466" width="134" height="40" rx="8" class="mv-pill" />
+            <text x="105" y="491" text-anchor="middle" class="mv-pill-muted">C</text>
+            <rect x="188" y="466" width="134" height="40" rx="8" class="mv-pill" />
+            <text x="255" y="491" text-anchor="middle" class="mv-pill-muted">C++</text>
+          </svg>
+        </figure>
+      </div>
+    </div>
   </div>
 </section>
 
 <style>
-  .lang-matrix {
-    padding-block: var(--space-section);
+  .matrix-layout {
+    align-items: start;
+    flex: 0 0 auto;
   }
-  .matrix-head {
-    margin-bottom: 2.5rem;
-    max-width: 760px;
-  }
-  .matrix-head h2 {
-    font-size: var(--text-h2);
-    letter-spacing: var(--tracking-tight);
-    font-weight: 700;
-    margin: 0.75rem 0 0.75rem;
-    line-height: 1.2;
-  }
-  .matrix-head p:not(.eyebrow) {
-    color: var(--color-text-muted);
+  .matrix-list {
     margin: 0;
-    max-width: 650px;
-  }
-  .matrix-card {
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-lg);
-    background: color-mix(in srgb, var(--color-bg-elevated) 90%, var(--color-bg-sunken));
-    overflow: hidden;
-    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--color-text) 5%, transparent);
   }
   .matrix-row {
     display: grid;
-    grid-template-columns: minmax(120px, 0.8fr) minmax(100px, 0.55fr) minmax(220px, 1.4fr) minmax(88px, 0.45fr);
-    gap: 1rem;
+    grid-template-columns: minmax(86px, 0.7fr) minmax(134px, 0.95fr) minmax(0, 1.05fr);
+    gap: 0.45rem;
     align-items: center;
-    padding: 0.9rem 1rem;
-    border-top: 1px solid var(--color-border);
-  }
-  .matrix-row:first-child {
-    border-top: 0;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--color-border);
+    font-size: var(--text-small);
   }
   .matrix-row-head {
-    background: var(--color-bg-sunken);
-    color: var(--color-text-subtle);
     font-family: var(--font-mono);
     font-variation-settings: "MONO" 1;
     font-size: var(--text-xs);
     text-transform: uppercase;
-    letter-spacing: 0;
+    letter-spacing: 0.04em;
+    line-height: 1;
+    padding-top: 0;
+    color: var(--color-text-muted);
+    border-bottom-color: transparent;
+  }
+  .matrix-row-head span:last-child {
+    text-align: right;
   }
   .lang-name {
-    font-weight: 650;
-    font-family: var(--font-mono);
-    font-variation-settings: "MONO" 1;
+    font-weight: 560;
     color: var(--color-text);
   }
-  .lang-runtime,
-  .lang-access {
-    color: var(--color-text-muted);
-    font-size: var(--text-small);
-  }
-  .state-chip {
-    display: inline-flex;
-    align-items: center;
-    width: max-content;
-    padding: 0.18rem 0.5rem;
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-sm);
+  .state-label {
     font-family: var(--font-mono);
     font-variation-settings: "MONO" 1;
     font-size: var(--text-xs);
-    line-height: 1.2;
   }
-  .state-chip.is-runnable {
+  .state-label.is-runnable {
     color: var(--color-accent);
-    border-color: var(--color-accent-muted);
-    background: color-mix(in srgb, var(--color-accent-muted) 22%, transparent);
   }
-  .state-chip.is-view {
+  .state-label.is-view {
     color: var(--color-text-muted);
-    background: color-mix(in srgb, var(--color-bg-sunken) 72%, transparent);
   }
-  @media (max-width: 760px) {
-    .matrix-card {
-      display: grid;
-      gap: 1px;
-      background: var(--color-border);
-      border: 0;
+  .lang-runtime {
+    color: var(--color-text-muted);
+    font-size: 0.8125rem;
+    text-align: right;
+  }
+
+  .matrix-visual-col {
+    display: flex;
+    flex-direction: column;
+  }
+  .matrix-visual {
+    margin: 0;
+    width: 100%;
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+    border: 1px solid var(--color-border-strong);
+    background: var(--color-bg);
+  }
+  .matrix-visual svg {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+  .matrix-visual svg.mv-mobile {
+    display: none;
+  }
+  .mv-bg { fill: var(--color-bg); }
+  .mv-card { fill: var(--color-bg-elevated); stroke: var(--color-border-strong); stroke-width: 1.5; }
+  .mv-acc { stroke: var(--color-accent); }
+  .mv-title-acc { fill: var(--color-accent); font-family: var(--font-display); font-size: 24px; font-weight: 500; }
+  .mv-title { fill: var(--color-text); font-family: var(--font-display); font-size: 24px; font-weight: 500; }
+  .mv-sub { fill: var(--color-text-muted); font-family: var(--font-sans); font-size: 14px; }
+  .mv-pill { fill: var(--color-bg); stroke: var(--color-border); stroke-width: 1.2; }
+  .mv-pill-pro { stroke: var(--color-accent); }
+  .mv-pill-text { fill: var(--color-text); font-family: var(--font-mono); font-size: 14px; font-weight: 600; }
+  .mv-pill-muted { fill: var(--color-text-muted); font-family: var(--font-mono); font-size: 14px; }
+
+  @media (min-width: 1024px) and (max-width: 1279px) {
+    .matrix-row-head {
+      display: none;
     }
-    .matrix-row,
-    .matrix-row:first-child {
-      grid-template-columns: 1fr;
-      gap: 0.45rem;
-      padding: 1rem;
-      border: 0;
-      background: var(--color-bg-elevated);
+    .matrix-row {
+      grid-template-columns: minmax(90px, auto) minmax(0, 1fr);
+      gap: 0 0.5rem;
+      padding: 0.16rem 0;
+    }
+    .state-label {
+      text-align: right;
+    }
+    .lang-runtime {
+      grid-column: 1 / -1;
+      text-align: left;
+      font-size: 0.72rem;
+      line-height: 1.12;
+    }
+  }
+  @media (min-width: 640px) and (max-width: 1023px) {
+    .matrix-row-head {
+      display: none;
+    }
+    .matrix-list {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      column-gap: 1.5rem;
+    }
+    .matrix-row {
+      grid-template-columns: minmax(86px, auto) minmax(0, 1fr);
+      gap: 0.05rem 0.5rem;
+      padding: 0.16rem 0;
+    }
+    .state-label {
+      text-align: right;
+    }
+    .lang-runtime {
+      grid-column: 1 / -1;
+      text-align: left;
+      font-size: 0.75rem;
+      line-height: 1.12;
+    }
+    .matrix-layout {
+      row-gap: 0.75rem;
+    }
+    .matrix-visual {
+      max-width: 580px;
+      margin-inline: auto;
+    }
+  }
+  @media (max-width: 639px) {
+    .matrix-visual svg.mv-desktop {
+      display: none;
+    }
+    .matrix-visual svg.mv-mobile {
+      display: block;
+    }
+    .mv-mobile .mv-title-acc,
+    .mv-mobile .mv-title {
+      font-size: 21px;
+    }
+    .mv-mobile .mv-sub {
+      font-size: 12px;
     }
     .matrix-row-head {
       display: none;
     }
-    .lang-runtime::before,
-    .lang-access::before {
-      display: inline;
-      color: var(--color-text-subtle);
-      font-family: var(--font-mono);
-      font-variation-settings: "MONO" 1;
-      font-size: var(--text-xs);
-      text-transform: uppercase;
-      letter-spacing: 0;
+    .matrix-table-col {
+      min-height: calc(100svh - 170px);
     }
-    .lang-runtime::before,
-    .lang-access::before {
-      content: attr(data-label) ": ";
+    .matrix-row {
+      grid-template-columns: minmax(82px, auto) minmax(0, 1fr);
+      gap: 0.12rem 0.75rem;
+      padding: 0.24rem 0;
+    }
+    .lang-name {
+      font-size: 0.875rem;
+      line-height: 1.2;
+    }
+    .state-label {
+      justify-self: end;
+      font-size: 0.72rem;
+      line-height: 1.2;
+      text-align: right;
+    }
+    .lang-runtime {
+      grid-column: 1 / -1;
+      text-align: left;
+      font-size: 0.75rem;
+      line-height: 1.16;
+    }
+    .matrix-visual-col {
+      margin-top: 1.5rem;
     }
   }
 </style>

@@ -40,8 +40,8 @@
 
   /* Color — text */
   --color-text: #f3f7f8;
-  --color-text-muted: #a9b7ba;
-  --color-text-subtle: #7f8f92;
+  --color-text-muted: #b6c4c7;
+  --color-text-subtle: #8b9ca0;
 
   /* Color — pulse. As a fill it always carries dark text; as text it follows the theme. */
   --color-pulse: #00bfdf;
@@ -58,16 +58,16 @@
   /* Color — answer values */
   --color-value-number: #f6b669;
   --color-value-string: #63d18f;
-  --color-value-boolean: #b8b2ff;
+  --color-value-boolean: #7ddac0;
   --color-value-error: #ff8a8a;
   --color-value-date: #f2a3cc;
-  --color-value-none: #8a9a9d;
+  --color-value-none: #8b9ca0;
 
   /* Syntax — four low-chroma inks; everything else stays text colour */
   --color-syntax-keyword: #8ccbd8;
   --color-syntax-string: #8fbfa3;
   --color-syntax-number: #d4b07a;
-  --color-syntax-comment: #7f8f92;
+  --color-syntax-comment: #8b9ca0;
 
   /* Color — semantic */
   --color-success: #63d18f;
@@ -80,27 +80,38 @@
   --font-mono: "Recursive", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --font-display: "Fraunces", ui-serif, Georgia, "Times New Roman", serif;
 
-  /* Type scale — fluid clamps for desktop ↔ mobile */
-  --text-display: clamp(3rem, 6vw, 5rem);     /* 48–80px */
-  --text-h1: clamp(2.25rem, 4vw, 3.5rem);     /* 36–56px */
-  --text-h2: clamp(1.75rem, 3vw, 2.5rem);     /* 28–40px */
-  --text-h3: 1.5rem;                          /* 24px */
-  --text-body: 1rem;                          /* 16px */
-  --text-small: 0.875rem;                     /* 14px */
-  --text-xs: 0.75rem;                         /* 12px */
+  /* Type scale — crisp uniform scale desktop <-> mobile */
+  --text-display: clamp(2.5rem, 3.24vw + 1.59rem, 4.5rem); /* 40-72px */
+  --text-h1: clamp(2.25rem, 3vw + 1.4rem, 3.75rem);         /* 36-60px */
+  --text-h2: clamp(1.625rem, 1.8vw + 1.15rem, 2.75rem);     /* 26-44px */
+  --text-h3: 1.125rem;                                       /* 18px uniform sub-heading */
+  --text-lead: clamp(1.0625rem, 0.25vw + 0.98rem, 1.25rem); /* 17-20px */
+  --text-body: 1rem;                                         /* 16px */
+  --text-small: 0.875rem;                                    /* 14px */
+  --text-xs: 0.8125rem;                                      /* 13px floor for legibility */
 
   /* Tracking — Fraunces at opsz 144 needs little tightening */
   --tracking-display: -0.025em;
-  --tracking-tight: -0.015em;
+  --tracking-tight: -0.02em;
   --tracking-normal: 0;
-  --tracking-caps: 0.09em;
+  --tracking-caps: 0.08em;
 
-  /* Spacing — section rhythm */
-  --space-section: clamp(3rem, 8vw, 6rem);     /* 48–96px */
-  --space-section-lg: clamp(4rem, 10vw, 8rem); /* 64–128px */
+  /* Page rhythm + layout grid alignment (shared by header, sections, footer) */
+  --nav: 72px;
+  --gut: 80px;
+  --gutter: 24px;
+  --padt: 96px;
+  --padb: 64px;
+  --hgap: 36px;
+  --hpadb: 40px;
+  --head-gap: 40px;
+  --btn-h: 44px;
+  --r-btn: 8px;
+  --space-section: clamp(3rem, 6vw, 5.5rem);
+  --space-section-lg: clamp(4rem, 7vw, 6rem);
 
   /* Container */
-  --container-max: 1320px;
+  --container-max: 1280px;
   --container-prose: 720px;
   --container-narrow: 880px;
 
@@ -135,8 +146,8 @@
   --color-border-strong: #bcc7ca;
 
   --color-text: #0e1517;
-  --color-text-muted: #46575a;
-  --color-text-subtle: #5e6e71;
+  --color-text-muted: #3d4e51;
+  --color-text-subtle: #526366;
 
   --color-pulse-hover: #00aecb;
   --color-accent: #006f8e;
@@ -149,15 +160,15 @@
 
   --color-value-number: #955800;
   --color-value-string: #12703f;
-  --color-value-boolean: #5b4bc4;
+  --color-value-boolean: #156e57;
   --color-value-error: #c2333b;
   --color-value-date: #a8327a;
-  --color-value-none: #5e6e71;
+  --color-value-none: #526366;
 
   --color-syntax-keyword: #0a6f8c;
   --color-syntax-string: #2e7352;
   --color-syntax-number: #8f5e12;
-  --color-syntax-comment: #5e6e71;
+  --color-syntax-comment: #526366;
 
   --color-success: #12703f;
   --color-warning: #955800;
@@ -172,8 +183,38 @@
 /*  Base reset + typography                                                   */
 /* -------------------------------------------------------------------------- */
 
+@media (max-width: 1279px) {
+  :root {
+    --padt: 84px;
+    --padb: 40px;
+    --head-gap: 16px;
+  }
+}
+
+@media (max-width: 1023px) {
+  :root {
+    --gut: 48px;
+    --padt: 92px;
+    --padb: 40px;
+    --hpadb: 64px;
+    --head-gap: 18px;
+  }
+}
+
+@media (max-width: 639px) {
+  :root {
+    --nav: 56px;
+    --gut: 24px;
+    --gutter: 12px;
+    --padt: 78px;
+    --padb: 38px;
+    --hgap: 20px;
+    --hpadb: 24px;
+    --head-gap: 12px;
+  }
+}
+
 html {
-  scroll-behavior: smooth;
   background: var(--color-bg);
   color: var(--color-text);
   font-family: var(--font-sans);
@@ -182,6 +223,7 @@ html {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   color-scheme: dark;
+  scroll-padding-top: var(--nav);
 }
 
 [data-theme="light"] {
@@ -202,8 +244,8 @@ html {
 body {
   margin: 0;
   min-height: 100vh;
-  line-height: 1.6;
-  overflow-x: hidden;
+  line-height: 1.55;
+  overflow-x: clip;
   isolation: isolate;
   background: var(--color-bg);
 }
@@ -235,29 +277,4 @@ a {
 }
 
 
-/* Grain overlay — breaks digital flatness without touching legibility.
-   SVG turbulence noise inlined as a data URI; fixed and inert. */
-body::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  background:
-    radial-gradient(56rem 38rem at 88% 6%, color-mix(in srgb, var(--color-pulse) 6%, transparent), transparent 72%),
-    linear-gradient(to right, color-mix(in srgb, var(--color-border) 26%, transparent) 1px, transparent 1px),
-    linear-gradient(to bottom, color-mix(in srgb, var(--color-border) 18%, transparent) 1px, transparent 1px);
-  background-size: auto, 88px 88px, 88px 88px;
-  background-position: center top;
-}
-
-body::after {
-  content: "";
-  position: fixed;
-  inset: 0;
-  z-index: 1;
-  pointer-events: none;
-  opacity: 0.042;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-  background-size: 160px 160px;
-}
+/* Ambient surface depth stays crisp and silent behind cards for high contrast */

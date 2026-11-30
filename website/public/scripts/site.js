@@ -22,25 +22,42 @@
   }
 
   function bindThemeToggle() {
-    const toggle = document.getElementById('theme-toggle');
-    toggle && toggle.addEventListener('click', () => {
-      const next = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
-      document.documentElement.setAttribute('data-theme', next);
-      safeLocalStorageSet('lingua-theme', next);
+    document.querySelectorAll('[data-theme-toggle], #theme-toggle').forEach((toggle) => {
+      if (!(toggle instanceof HTMLElement) || toggle.dataset.themeBound === 'true') return;
+      toggle.dataset.themeBound = 'true';
+      toggle.addEventListener('click', () => {
+        const next = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+        document.documentElement.setAttribute('data-theme', next);
+        safeLocalStorageSet('lingua-theme', next);
+      });
     });
   }
 
   function bindMobileNav() {
     const navBtn = document.getElementById('nav-toggle');
     const mobileNav = document.getElementById('mobile-nav');
-    navBtn && navBtn.addEventListener('click', () => {
-      const open = mobileNav && mobileNav.hasAttribute('hidden');
+    if (!navBtn || !mobileNav) return;
+
+    function setOpen(open) {
       if (open) {
         mobileNav.removeAttribute('hidden');
         navBtn.setAttribute('aria-expanded', 'true');
-      } else if (mobileNav) {
+      } else {
         mobileNav.setAttribute('hidden', '');
         navBtn.setAttribute('aria-expanded', 'false');
+      }
+    }
+
+    navBtn.addEventListener('click', () => {
+      setOpen(mobileNav.hasAttribute('hidden'));
+    });
+    mobileNav.querySelectorAll('a').forEach((link) => {
+      link.addEventListener('click', () => setOpen(false));
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && !mobileNav.hasAttribute('hidden')) {
+        setOpen(false);
+        navBtn.focus();
       }
     });
   }
@@ -72,22 +89,13 @@
         });
         panels.forEach((panel) => {
           const active = panel.dataset.lang === lang;
-          if (active) {
-            panel.hidden = false;
-            requestAnimationFrame(() => panel.classList.add('is-active'));
-          } else {
-            panel.classList.remove('is-active');
-            window.setTimeout(() => {
-              if (!panel.classList.contains('is-active')) panel.hidden = true;
-            }, 220);
-          }
+          panel.hidden = !active;
+          panel.inert = !active;
+          panel.classList.toggle('is-active', active);
         });
       }
 
       tabs.forEach((tab) => {
-        tab.addEventListener('pointerenter', () => {
-          if (tab.dataset.lang) activate(tab.dataset.lang);
-        });
         tab.addEventListener('click', () => {
           if (tab.dataset.lang) activate(tab.dataset.lang);
         });
@@ -107,65 +115,6 @@
     });
   }
 
-  function bindKineticHero() {
-    const hero = document.querySelector('[data-kinetic-hero]');
-    if (!(hero instanceof HTMLElement)) return;
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-
-    let frame = 0;
-    hero.addEventListener('pointermove', (event) => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        const bounds = hero.getBoundingClientRect();
-        const x = ((event.clientX - bounds.left) / bounds.width) * 100;
-        const y = ((event.clientY - bounds.top) / bounds.height) * 100;
-        hero.style.setProperty('--pointer-x', `${Math.max(0, Math.min(100, x)).toFixed(2)}%`);
-        hero.style.setProperty('--pointer-y', `${Math.max(0, Math.min(100, y)).toFixed(2)}%`);
-      });
-    });
-    hero.addEventListener('pointerleave', () => {
-      hero.style.removeProperty('--pointer-x');
-      hero.style.removeProperty('--pointer-y');
-    });
-  }
-
-  function bindHistoryLeadTips() {
-    // Release-history feature chips: a chip in the right half of its
-    // list anchors its hover tooltip to the right so long changelog
-    // descriptions never overflow the viewport. Chips have no layout
-    // while the <details> is closed, so placement runs on open (and
-    // again on resize for the open rows).
-    const detailsNodes = Array.from(document.querySelectorAll('.history-item details'));
-    if (detailsNodes.length === 0) return;
-
-    function placeTips(list) {
-      const mid = list.clientWidth / 2;
-      list.querySelectorAll('li').forEach((chip) => {
-        chip.classList.toggle('tip-right', chip.offsetLeft + chip.offsetWidth / 2 > mid);
-      });
-    }
-
-    detailsNodes.forEach((node) => {
-      node.addEventListener('toggle', () => {
-        if (!node.open) return;
-        const list = node.querySelector('.history-leads');
-        if (list) placeTips(list);
-      });
-    });
-
-    let resizeFrame = 0;
-    window.addEventListener('resize', () => {
-      cancelAnimationFrame(resizeFrame);
-      resizeFrame = requestAnimationFrame(() => {
-        detailsNodes.forEach((node) => {
-          if (!node.open) return;
-          const list = node.querySelector('.history-leads');
-          if (list) placeTips(list);
-        });
-      });
-    });
-  }
-
   function bindCheckoutReference() {
     const wrapper = document.querySelector('[data-checkout-reference]');
     if (!wrapper) return;
@@ -176,6 +125,94 @@
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(raw)) return;
     slot.textContent = raw;
     wrapper.hidden = false;
+  }
+
+  function bindHeroEntrance() {
+    const html = document.documentElement;
+    const hero = document.querySelector('.hero[data-enter]');
+    if (!hero) return;
+    if (
+      !html.classList.contains('m-enter') ||
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      hero.classList.add('is-entered');
+      return;
+    }
+
+    const targets = Array.from(hero.querySelectorAll('.hero-copy > *, .hero-visual'));
+    const ease = 'cubic-bezier(0.22, 1, 0.36, 1)';
+    targets.forEach((el, index) => {
+      el.animate(
+        [
+          { opacity: 0, transform: 'translateY(10px)' },
+          { opacity: 1, transform: 'none' },
+        ],
+        {
+          duration: 420,
+          delay: Math.min(index, 6) * 55,
+          easing: ease,
+          fill: 'both',
+        }
+      );
+    });
+    hero.classList.add('is-entered');
+  }
+
+  function bindShowcaseTabs() {
+    document.querySelectorAll('[data-showcase-tabs]').forEach((root) => {
+      if (!(root instanceof HTMLElement) || root.dataset.tabsBound === 'true') return;
+      const tabs = Array.from(root.querySelectorAll('[role="tab"], [data-tab-target]')).filter(
+        (el) => el instanceof HTMLButtonElement
+      );
+      const panels = Array.from(root.querySelectorAll('[role="tabpanel"], [data-tab-panel]')).filter(
+        (el) => el instanceof HTMLElement
+      );
+      if (tabs.length === 0 || panels.length === 0) return;
+      root.dataset.tabsBound = 'true';
+
+      function activate(nextId) {
+        tabs.forEach((tab) => {
+          const ctrl = tab.getAttribute('aria-controls') || tab.dataset.tabTarget || tab.id;
+          const active = tab.id === nextId || ctrl === nextId;
+          tab.classList.toggle('is-active', active);
+          if (tab.getAttribute('role') === 'tab') {
+            tab.setAttribute('aria-selected', active ? 'true' : 'false');
+          } else {
+            tab.setAttribute('aria-pressed', active ? 'true' : 'false');
+          }
+        });
+        panels.forEach((panel) => {
+          const active =
+            panel.id === nextId ||
+            panel.dataset.tabPanel === nextId ||
+            panel.getAttribute('aria-labelledby') === nextId;
+          panel.hidden = !active;
+          panel.inert = !active;
+          panel.classList.toggle('is-active', active);
+        });
+      }
+
+      tabs.forEach((tab, index) => {
+        tab.addEventListener('click', () => {
+          const targetId = tab.getAttribute('aria-controls') || tab.dataset.tabTarget || tab.id;
+          activate(targetId);
+        });
+        tab.addEventListener('keydown', (event) => {
+          let nextIndex = -1;
+          if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+            nextIndex = (index + 1) % tabs.length;
+          } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+            nextIndex = (index - 1 + tabs.length) % tabs.length;
+          }
+          if (nextIndex < 0) return;
+          event.preventDefault();
+          const nextTab = tabs[nextIndex];
+          nextTab.focus();
+          const targetId = nextTab.getAttribute('aria-controls') || nextTab.dataset.tabTarget || nextTab.id;
+          activate(targetId);
+        });
+      });
+    });
   }
 
   function normalizeSearchValue(value) {
@@ -313,9 +350,9 @@
     bindThemeToggle();
     bindMobileNav();
     updateOsLabels();
+    bindHeroEntrance();
     bindHeroRunner();
-    bindKineticHero();
-    bindHistoryLeadTips();
+    bindShowcaseTabs();
     bindCheckoutReference();
     bindCliSearch();
     bindCliCodeCopy();

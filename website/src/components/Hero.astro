@@ -13,93 +13,73 @@ const copy = t(locale);
 const hero = copy.home.hero;
 ---
 
-<section class="hero" data-kinetic-hero>
-  <div class="hero-noise" aria-hidden="true"></div>
-  <div class="hero-horizon" aria-hidden="true"></div>
-  <div class="container hero-grid">
-    <div class="hero-copy">
-      <p class="eyebrow">{hero.eyebrow}</p>
-      <h1>
-        <span>{hero.headline[0]}</span>
-        <span>{hero.headline[1]}</span>
-        <span class="hero-last-line">
-          {hero.headline[2]} <strong>{hero.headlineSuffix}</strong> {hero.headlineEnd}
-        </span>
-      </h1>
-      <p class="hero-lede">{hero.lede}</p>
+<section class="hero" data-enter>
+  <div class="wrap hero-shell">
+    <div class="grid-12 hero-split hero-text">
+      <div class="span-5 hero-copy">
+        <p class="hero-kicker">{hero.eyebrow}</p>
 
-      <div class="hero-proof" role="list" aria-label={hero.proofLabel}>
-        {
-          hero.proof.map((item) => (
-            <div role="listitem">
-              <strong>{item.value}</strong>
-              <span>{item.label}</span>
-            </div>
-          ))
-        }
-      </div>
+        <h1>
+          {hero.headline[0]} {hero.headline[1]} {hero.headlineSuffix} <strong>{hero.headlineEnd}</strong>
+        </h1>
 
-      <div class="hero-actions">
-        <a href={SITE.appUrl} class="btn btn-primary" id="hero-try" rel="external noopener">
-          <Icon name="lucide:play" />
-          {copy.common.tryInBrowser}
-        </a>
-        <a href={localizePath(locale, '/releases')} class="btn btn-secondary" id="hero-download">
-          <Icon name="lucide:download" />
-          <span
-            data-os-label
-            data-os-generic={hero.os.generic}
-            data-os-macos={hero.os.macos}
-            data-os-windows={hero.os.windows}
-            data-os-linux={hero.os.linux}
-          >
-            {hero.os.generic}
-          </span>
-        </a>
-        <a href={localizePath(locale, '/docs/reproducible-run')} class="btn btn-secondary">
-          <Icon name="lucide:route" />
-          {hero.demoLink}
-        </a>
-      </div>
-      <ul class="hero-availability" aria-label={hero.availabilityLabel}>
-        <li>{hero.browserAvailability}</li>
-        <li>{hero.desktopAvailability}</li>
-        <li>{hero.capsuleAvailability}</li>
-      </ul>
-      <p class="hero-actions-note">
-        <Icon name="lucide:zap" />
-        {copy.common.tryInBrowserNote}
-        <a href={SITE.social.githubUrl} rel="external noopener">{copy.common.viewOnGitHub}</a>
-      </p>
+        <p class="hero-lead">{hero.lede}</p>
 
-      <ul class="hero-bullets">
-        <li><Icon name="lucide:terminal" /> {hero.bullets[0]}</li>
-        <li><Icon name="lucide:sparkles" /> {hero.bullets[1]}</li>
-        <li><Icon name="lucide:wifi-off" /> {hero.bullets[2]}</li>
-      </ul>
-    </div>
-
-    <div class="hero-visual" aria-label={copy.home.heroCode.context}>
-      <div class="orbit orbit-a" aria-hidden="true"></div>
-      <div class="orbit orbit-b" aria-hidden="true"></div>
-      <div class="language-nodes" aria-hidden="true">
-        <span class="node node-js">JS</span>
-        <span class="node node-ts">TS</span>
-        <span class="node node-py">PY</span>
-        <span class="node node-rb">RB</span>
-        <span class="node node-go">GO</span>
-        <span class="node node-rs">RS</span>
-      </div>
-      <div class="runner-frame">
-        <div class="signal-bar" aria-hidden="true">
-          <span>LINGUA://SCRATCH</span>
-          <span class="signal-live"><i></i> LOCAL RUNTIME</span>
+        <div class="hero-actions">
+          <a href={SITE.appUrl} class="btn btn-primary" id="hero-try" rel="external noopener">
+            <Icon name="lucide:play" />
+            {copy.common.tryInBrowser}
+          </a>
+          <a href={localizePath(locale, '/releases#desktop')} class="btn btn-secondary" id="hero-download">
+            <Icon name="lucide:download" />
+            <span
+              data-os-label
+              data-os-generic={hero.os.generic}
+              data-os-macos={hero.os.macos}
+              data-os-windows={hero.os.windows}
+              data-os-linux={hero.os.linux}
+            >
+              {hero.os.generic}
+            </span>
+          </a>
         </div>
-        <HeroCodeRunner locale={locale} />
-        <div class="runner-metrics" aria-hidden="true">
-          {hero.proof.map((item, index) => (
-            <span><b>0{index + 1}</b><strong>{item.value}</strong><i>{item.label}</i></span>
-          ))}
+
+        <p class="hero-demo-row">
+          <span>{copy.common.tryInBrowserNote}.</span>
+          <a href={localizePath(locale, '/docs/reproducible-run')} class="action-link">
+            {hero.demoLink}
+          </a>
+        </p>
+
+        <dl class="hero-facts" aria-label={hero.proofLabel}>
+          {
+            hero.proof.map((item) => (
+              <div class="hero-fact">
+                <dt>{item.label}</dt>
+                <dd>{item.value}</dd>
+              </div>
+            ))
+          }
+        </dl>
+      </div>
+
+      <div
+        class="span-7 hero-visual"
+        aria-label={copy.home.heroCode.context}
+        data-moment="cursor-spotlight"
+        data-moment-opts='{"rest": [0.68, 0.36], "radius": 380}'
+      >
+        <div class="runner-frame" data-ui>
+          <div class="signal-bar">
+            <span>LINGUA://SCRATCH</span>
+            <span class="signal-live"><i></i> {locale === 'es' ? 'RUNTIME LOCAL' : 'LOCAL RUNTIME'}</span>
+          </div>
+          <HeroCodeRunner locale={locale} />
+          <div class="runner-boundaries">
+            <p>{hero.browserAvailability}</p>
+            <p>{hero.desktopAvailability}</p>
+            <p>{hero.capsuleAvailability}</p>
+          </div>
         </div>
       </div>
     </div>
@@ -108,258 +88,140 @@ const hero = copy.home.hero;
 
 <style>
   .hero {
-    --pointer-x: 68%;
-    --pointer-y: 24%;
     position: relative;
-    min-height: min(960px, calc(100svh - 1.5rem));
-    display: grid;
-    align-items: center;
-    padding-block: clamp(5rem, 9vw, 8.5rem) clamp(4rem, 8vw, 7rem);
-    overflow: hidden;
-    background:
-      radial-gradient(32rem 26rem at var(--pointer-x) var(--pointer-y), color-mix(in srgb, var(--color-signal) 17%, transparent), transparent 72%),
-      radial-gradient(48rem 32rem at 18% 18%, color-mix(in srgb, var(--color-accent) 14%, transparent), transparent 70%),
-      linear-gradient(180deg, transparent, color-mix(in srgb, var(--color-bg) 96%, transparent) 88%);
+    isolation: isolate;
+    min-height: 100vh;
+    min-height: 100svh;
+    height: auto;
+    padding: calc(var(--nav) + var(--hgap)) 0 var(--hpadb);
+    display: flex;
+    flex-direction: column;
+    background: var(--color-bg);
   }
-  .hero::before {
-    content: "";
-    position: absolute;
-    width: min(76vw, 1050px);
-    aspect-ratio: 1;
-    right: -22vw;
-    top: -52%;
-    border-radius: 50%;
-    border: 1px solid color-mix(in srgb, var(--color-signal) 18%, transparent);
-    pointer-events: none;
-    background:
-      repeating-conic-gradient(from 90deg, color-mix(in srgb, var(--color-signal) 10%, transparent) 0deg 0.8deg, transparent 0.8deg 8deg),
-      radial-gradient(circle, transparent 0 58%, color-mix(in srgb, var(--color-accent) 8%, transparent) 58.2% 58.5%, transparent 58.7%);
-    mask-image: radial-gradient(circle, transparent 0 30%, black 60%);
-    animation: halo-spin 42s linear infinite;
+  .hero-shell {
+    flex: 1 0 auto;
+    display: flex;
+    flex-direction: column;
   }
-  .hero::after {
-    content: "LOCAL / PRIVATE / FAST";
-    position: absolute;
-    right: -0.04em;
-    bottom: -0.18em;
-    font-family: var(--font-display);
-    font-size: clamp(5rem, 15vw, 14rem);
-    font-weight: 520;
-    line-height: 0.76;
-    letter-spacing: -0.03em;
-    color: transparent;
-    -webkit-text-stroke: 1px color-mix(in srgb, var(--color-border-strong) 38%, transparent);
-    opacity: 0.36;
-    white-space: nowrap;
-    pointer-events: none;
-    transform: translateX(18%);
+  .hero-split {
+    flex: 1 0 auto;
+    align-items: stretch;
   }
-  .hero-noise {
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    background:
-      linear-gradient(90deg, transparent 0 49.95%, color-mix(in srgb, var(--color-border) 50%, transparent) 50%, transparent 50.05%),
-      linear-gradient(transparent 0 49.95%, color-mix(in srgb, var(--color-border) 34%, transparent) 50%, transparent 50.05%);
-    background-size: 12rem 12rem;
-    mask-image: linear-gradient(to bottom, black, transparent 92%);
-    opacity: 0.34;
+  .hero-copy {
+    display: flex;
+    flex-direction: column;
+    min-height: 100%;
+    gap: 1.05rem;
   }
-  .hero-horizon {
-    position: absolute;
-    inset: auto 0 9% 0;
-    height: 1px;
-    background: linear-gradient(90deg, transparent, var(--color-accent), var(--color-signal), transparent);
-    box-shadow: 0 0 45px 8px color-mix(in srgb, var(--color-signal) 24%, transparent);
-    opacity: 0.55;
-  }
-  .hero > .container {
-    position: relative;
-    z-index: 2;
-  }
-  .hero-grid {
-    display: grid;
-    grid-template-columns: 1fr;
-    gap: clamp(4rem, 8vw, 7rem);
-    align-items: center;
-  }
-  .hero-copy h1 {
-    font-family: var(--font-display);
-    font-size: clamp(3.8rem, 7.2vw, 7.4rem);
-    line-height: 0.92;
-    letter-spacing: var(--tracking-display);
-    font-weight: 440;
-    margin: 1.2rem 0 1.75rem;
-    max-width: 10ch;
-    text-wrap: initial;
-  }
-  .hero-copy h1 > span {
-    display: block;
-  }
-  .hero-copy h1 > span:nth-child(2) {
-    color: var(--color-text-muted);
-    font-weight: 360;
-  }
-  .hero-copy h1 .hero-last-line {
-    font-size: 0.6em;
-    line-height: 1.05;
-    letter-spacing: var(--tracking-tight);
-    margin-top: 0.15em;
-  }
-  .hero-copy h1 strong {
-    position: relative;
-    color: var(--color-accent);
-    font-style: italic;
-    font-weight: 480;
-  }
-  .hero-lede {
-    color: var(--color-text-muted);
-    font-size: clamp(1rem, 1.35vw, 1.2rem);
-    line-height: 1.68;
-    max-width: 590px;
-    margin: 0 0 2.25rem;
-  }
-  .hero-proof {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 0.6rem;
-    width: min(100%, 590px);
-    margin-bottom: 2.25rem;
-  }
-  .hero-proof div {
-    min-width: 0;
-    padding: 0.85rem 1rem;
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius);
-    background: color-mix(in srgb, var(--color-bg-sunken) 66%, transparent);
-    backdrop-filter: blur(16px);
-  }
-  .hero-proof strong {
-    display: block;
+  .hero-kicker {
+    margin: 0;
     font-family: var(--font-mono);
     font-variation-settings: "MONO" 1;
-    font-size: 1.25rem;
-    line-height: 1;
+    font-size: var(--text-small);
     color: var(--color-accent);
   }
-  .hero-proof span {
-    display: block;
-    margin-top: 0.35rem;
-    color: var(--color-text-subtle);
-    font-size: var(--text-xs);
-    line-height: 1.35;
+  .hero-copy h1 {
+    margin: 0;
+    font-size: clamp(2.125rem, 2.7vw + 1.15rem, 3.625rem);
+    line-height: 1.04;
+    letter-spacing: var(--tracking-display);
+    font-weight: 460;
+    max-width: 15ch;
+  }
+  .hero-copy h1 strong {
+    font-weight: 460;
+    font-style: italic;
+    color: var(--color-accent);
+  }
+  .hero-lead {
+    margin: 0;
+    font-size: var(--text-lead);
+    line-height: 1.48;
+    color: var(--color-text-muted);
+    max-width: 44ch;
   }
   .hero-actions {
     display: flex;
-    gap: 0.75rem;
     flex-wrap: wrap;
-    margin-bottom: 0.875rem;
+    gap: 0.75rem;
+    margin-top: 0.15rem;
   }
-  .hero-actions .btn svg {
+  .hero-actions svg {
     width: 16px;
     height: 16px;
+    flex: none;
   }
-  .hero-availability {
-    display: grid;
-    gap: 0.3rem;
-    margin: 0 0 0.85rem;
-    padding: 0;
-    list-style: none;
-    color: var(--color-text-muted);
-    font-size: var(--text-xs);
-    line-height: 1.5;
-  }
-  .hero-availability li::before {
-    content: '·';
-    color: var(--color-accent);
-    margin-right: 0.45rem;
-  }
-  .hero-actions-note {
+  .hero-demo-row {
     display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    margin: 0 0 2.25rem;
-    color: var(--color-text-subtle);
-    font-size: var(--text-xs);
-  }
-  .hero-actions-note svg {
-    width: 13px;
-    height: 13px;
-    color: var(--color-accent);
-    flex-shrink: 0;
-  }
-  .hero-actions-note a {
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.35rem 0.65rem;
+    margin: 0;
+    font-size: var(--text-small);
     color: var(--color-text-muted);
-    text-decoration: underline;
-    text-decoration-color: color-mix(in srgb, var(--color-text-muted) 40%, transparent);
-    text-underline-offset: 2px;
-    margin-left: 0.35rem;
   }
-  .hero-actions-note a:hover {
+  .hero-facts {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.85rem var(--gutter);
+    margin: auto 0 0;
+    padding-top: 1rem;
+    border-top: 1px solid var(--color-border);
+  }
+  .hero-fact {
+    display: flex;
+    flex-direction: column-reverse;
+    justify-content: flex-end;
+    gap: 0.25rem;
+  }
+  .hero-fact dt {
+    font-size: var(--text-small);
+    line-height: 1.3;
+    color: var(--color-text-muted);
+  }
+  .hero-fact dd {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: 1.75rem;
+    line-height: 1;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
     color: var(--color-text);
   }
-  .hero-bullets {
-    list-style: none;
-    padding: 0;
-    margin: 0;
+
+  .hero-visual {
+    --mo-light: color-mix(in oklab, var(--color-pulse) 11%, transparent);
+    --ink: color-mix(in oklab, var(--color-text-subtle) 55%, transparent);
+    min-width: 0;
+    align-self: stretch;
     display: flex;
     flex-direction: column;
-    gap: 0.625rem;
-    color: var(--color-text-muted);
-    font-size: var(--text-small);
-  }
-  .hero-bullets li {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-  }
-  .hero-bullets svg {
-    width: 14px;
-    height: 14px;
-    color: var(--color-accent);
-  }
-  .hero-visual {
-    position: relative;
-    isolation: isolate;
-    min-width: 0;
-    perspective: 1500px;
-    padding: clamp(2rem, 5vw, 4rem) 0;
+    border-radius: var(--radius-lg);
   }
   .runner-frame {
     position: relative;
-    z-index: 3;
-    border-radius: calc(var(--radius-xl) + 2px);
-    padding: 1px;
-    background: color-mix(in srgb, var(--color-pulse) 46%, var(--color-border));
-    box-shadow:
-      0 54px 120px -48px rgb(0 0 0 / 0.98),
-      0 0 90px -44px color-mix(in srgb, var(--color-pulse) 50%, transparent);
-    transform: rotateY(-5deg) rotateX(2deg);
-    transition: transform 650ms var(--ease-out), box-shadow 650ms var(--ease-out);
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--color-border-strong);
+    background: var(--color-bg-elevated);
+    overflow: hidden;
+    box-shadow: var(--shadow-card);
   }
-  .hero-visual:hover .runner-frame {
-    transform: rotateY(-1deg) rotateX(0deg) translateY(-8px);
-    box-shadow:
-      0 62px 130px -46px rgb(0 0 0 / 0.98),
-      0 0 110px -40px color-mix(in srgb, var(--color-pulse) 60%, transparent);
-  }
-  .signal-bar,
-  .runner-metrics {
+  .signal-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 1rem;
+    gap: 0.75rem;
+    padding: 0.6rem 1rem;
+    border-bottom: 1px solid var(--color-border);
+    background: var(--color-bg-elevated);
     font-family: var(--font-mono);
     font-variation-settings: "MONO" 1;
-    font-size: 0.66rem;
-    letter-spacing: 0.08em;
-    color: var(--color-text-subtle);
-    background: color-mix(in srgb, var(--color-bg-sunken) 96%, transparent);
-  }
-  .signal-bar {
-    padding: 0.7rem 1rem;
-    border-radius: var(--radius-xl) var(--radius-xl) 0 0;
-    border-bottom: 1px solid var(--color-border);
+    font-size: var(--text-xs);
+    letter-spacing: 0.06em;
+    color: var(--color-text-muted);
   }
   .signal-live {
     display: inline-flex;
@@ -368,206 +230,122 @@ const hero = copy.home.hero;
     color: var(--color-accent);
   }
   .signal-live i {
-    width: 0.42rem;
-    height: 0.42rem;
+    width: 7px;
+    height: 7px;
     border-radius: 50%;
-    background: currentColor;
-    box-shadow: 0 0 1rem currentColor;
-    animation: signal-pulse 1.8s ease-in-out infinite;
+    background: var(--color-accent);
   }
-  .runner-metrics {
-    padding: 0;
-    gap: 0;
-    border-radius: 0 0 var(--radius-xl) var(--radius-xl);
+  .runner-boundaries {
+    display: grid;
+    gap: 0.3rem;
+    padding: 0.75rem 1rem;
     border-top: 1px solid var(--color-border);
-    overflow: hidden;
+    background: var(--color-bg-elevated);
   }
-  .runner-metrics span {
-    flex: 1;
-    display: grid;
-    grid-template-columns: auto 1fr;
-    gap: 0.1rem 0.45rem;
-    min-width: 0;
-    padding: 0.6rem 0.75rem;
-    border-right: 1px solid var(--color-border);
+  .runner-boundaries p {
+    margin: 0;
+    font-size: var(--text-small);
+    line-height: 1.38;
+    color: var(--color-text-muted);
   }
-  .runner-metrics span:last-child {
-    border-right: 0;
-  }
-  .runner-metrics b {
-    color: var(--color-signal);
-    font-weight: 500;
-  }
-  .runner-metrics strong {
-    color: var(--color-text);
-    font-size: 0.72rem;
-  }
-  .runner-metrics i {
-    grid-column: 1 / -1;
-    overflow: hidden;
-    color: var(--color-text-subtle);
-    font-size: 0.54rem;
-    font-style: normal;
-    letter-spacing: 0;
-    line-height: 1.2;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .orbit {
-    position: absolute;
-    z-index: 0;
-    left: 50%;
-    top: 50%;
-    border: 1px solid color-mix(in srgb, var(--color-border-strong) 64%, transparent);
-    border-radius: 50%;
-    pointer-events: none;
-  }
-  .orbit-a {
-    width: min(44rem, 112%);
-    aspect-ratio: 1;
-    transform: translate(-50%, -50%) rotate(18deg);
-    animation: orbit-turn 24s linear infinite;
-  }
-  .orbit-b {
-    width: min(34rem, 88%);
-    aspect-ratio: 1;
-    transform: translate(-50%, -50%) rotate(-28deg);
-    border-style: dashed;
-    animation: orbit-turn-reverse 18s linear infinite;
-  }
-  .language-nodes {
-    position: absolute;
-    z-index: 4;
-    inset: 0;
-    pointer-events: none;
-  }
-  .node {
-    position: absolute;
-    display: grid;
-    place-items: center;
-    width: 2.5rem;
-    height: 2.5rem;
-    border: 1px solid color-mix(in srgb, var(--color-accent) 42%, var(--color-border));
-    border-radius: 50%;
-    font-family: var(--font-mono);
-    font-variation-settings: "MONO" 1;
-    font-size: 0.66rem;
-    color: var(--color-text);
-    background: color-mix(in srgb, var(--color-bg-sunken) 82%, transparent);
-    box-shadow: 0 0 28px -12px var(--color-accent);
-    backdrop-filter: blur(12px);
-    animation: node-float 4.5s ease-in-out infinite;
-  }
-  .node-js { top: 1%; left: 6%; }
-  .node-ts { top: 3%; right: -1%; animation-delay: -1.2s; }
-  .node-py { bottom: 1%; left: 6%; animation-delay: -2.4s; }
-  .node-rb { bottom: 30%; right: -4%; animation-delay: -1.8s; }
-  .node-go { bottom: 0; right: 18%; animation-delay: -3.2s; }
-  .node-rs { top: -5%; right: 30%; animation-delay: -0.7s; }
 
-  @keyframes halo-spin { to { transform: rotate(360deg); } }
-  @keyframes orbit-turn { to { transform: translate(-50%, -50%) rotate(378deg); } }
-  @keyframes orbit-turn-reverse { to { transform: translate(-50%, -50%) rotate(-388deg); } }
-  @keyframes signal-pulse { 50% { opacity: 0.35; transform: scale(0.75); } }
-  @keyframes node-float { 50% { translate: 0 -8px; } }
-
-  @media (min-width: 1080px) {
-    .hero-grid {
-      grid-template-columns: minmax(0, 1.08fr) minmax(460px, 0.92fr);
-      gap: clamp(3rem, 5vw, 6rem);
+  @media (min-width: 1024px) and (max-width: 1279px) {
+    .hero-copy {
+      gap: 0.75rem;
+    }
+    .hero-lead {
+      font-size: var(--text-body);
+    }
+    .hero-facts {
+      padding-top: 0.75rem;
+    }
+    .runner-boundaries {
+      gap: 0.2rem;
+      padding: 0.55rem 0.9rem;
+    }
+    .runner-boundaries p {
+      font-size: 0.8125rem;
+      line-height: 1.3;
     }
   }
-  @media (min-width: 1380px) {
-    .runner-frame {
-      margin-right: -2rem;
+  @media (max-width: 1023px) {
+    .hero-copy {
+      min-height: 0;
+    }
+    .hero-visual {
+      align-self: start;
+    }
+    .hero-facts {
+      margin-top: 0.5rem;
     }
   }
-  @media (max-width: 520px) {
+  @media (max-width: 639px) {
     .hero {
-      min-height: auto;
-      padding-top: 5rem;
+      padding: calc(var(--nav) + 10px) 0 14px;
+      height: auto;
+      min-height: 100vh;
+      min-height: 100svh;
+    }
+    .hero-split {
+      row-gap: 0.65rem;
+    }
+    .hero-copy {
+      gap: 0.45rem;
+    }
+    .hero-kicker {
+      font-size: 0.8125rem;
     }
     .hero-copy h1 {
-      font-size: clamp(3.15rem, 16vw, 4.3rem);
-      line-height: 0.9;
-      max-width: 9ch;
+      font-size: 1.9375rem;
+      line-height: 1.04;
     }
-    .hero-proof {
-      grid-template-columns: 1fr;
+    .hero-lead {
+      font-size: 0.875rem;
+      line-height: 1.34;
     }
     .hero-actions {
       display: grid;
-      grid-template-columns: 1fr;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.5rem;
     }
     .hero-actions .btn {
       width: 100%;
-      justify-content: center;
+      padding-inline: 0.45rem;
+      gap: 0.35rem;
+      font-size: 0.78125rem;
+      text-align: center;
     }
-    .hero-visual {
-      padding-block: 1.5rem 0;
+    .hero-demo-row {
+      font-size: 0.8125rem;
+      gap: 0.2rem 0.45rem;
     }
-    .runner-frame {
-      transform: none;
+    .hero-facts {
+      margin-top: 0.2rem;
+      padding-top: 0.5rem;
+      gap: 0.4rem 0.65rem;
     }
-    .runner-metrics {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+    .hero-fact dd {
+      font-size: 1.25rem;
     }
-    .node {
-      width: 2.15rem;
-      height: 2.15rem;
+    .hero-fact dt {
+      font-size: 0.72rem;
+      line-height: 1.15;
     }
-  }
-  /* Single column: the language nodes leave the frame and sit in a row above it. */
-  @media (max-width: 1079px) {
-    .language-nodes {
-      position: static;
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: center;
-      gap: 0.5rem;
-      margin-bottom: 1.25rem;
+    .signal-bar {
+      padding: 0.36rem 0.75rem;
     }
-    .node {
-      position: static;
-      animation: none;
+    .runner-boundaries {
+      padding: 0.42rem 0.75rem;
+      gap: 0.16rem;
     }
-  }
-
-  /* Staggered entry — headline first, support content cascades in.
-     The global prefers-reduced-motion rule zeroes these out. */
-  @keyframes hero-rise {
-    from {
-      opacity: 0;
-      transform: translateY(14px);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0);
+    .runner-boundaries p {
+      font-size: 0.72rem;
+      line-height: 1.24;
     }
   }
-  .hero-copy > *,
-  .hero-visual {
-    animation: hero-rise 760ms var(--ease-out) backwards;
-  }
-  .hero-copy > .eyebrow { animation-delay: 40ms; }
-  .hero-copy > h1 { animation-delay: 100ms; }
-  .hero-copy > .hero-lede { animation-delay: 180ms; }
-  .hero-copy > .hero-proof { animation-delay: 260ms; }
-  .hero-copy > .hero-actions { animation-delay: 320ms; }
-  .hero-copy > .hero-bullets { animation-delay: 380ms; }
-  .hero-visual { animation-delay: 240ms; }
-
-  @media (prefers-reduced-motion: reduce) {
-    .hero::before,
-    .orbit,
-    .node,
-    .signal-live i {
-      animation: none !important;
-    }
-    .runner-frame,
-    .hero-visual:hover .runner-frame {
-      transform: none;
+  @media (max-width: 359px) {
+    .hero-actions {
+      grid-template-columns: 1fr;
     }
   }
 </style>
