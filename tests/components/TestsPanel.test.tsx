@@ -300,8 +300,10 @@ describe('TestsPanel', () => {
     // With a failure on screen, a file without one folds to its row.
     expect(screen.getAllByTestId('tests-case').map(entry => entry.dataset.status)).toEqual(['not-run', 'failed']);
     const other = screen.getAllByTestId('tests-file').find(entry => entry.textContent?.includes('internal/other'))!;
-    expect(other.getAttribute('aria-expanded')).toBe('false');
-    await user.click(within(other).getByRole('button', { name: /internal\/other/ }));
+    const otherToggle = within(other).getByRole('button', { name: /internal\/other/ });
+    expect(otherToggle.getAttribute('aria-expanded')).toBe('false');
+    await user.click(otherToggle);
+    expect(otherToggle.getAttribute('aria-expanded')).toBe('true');
     expect(screen.getAllByTestId('tests-case').map(entry => entry.dataset.status)).toEqual(['not-run', 'failed', 'passed']);
     expect(screen.getByTestId('tests-counts').textContent).toContain('1 failed· 1 not run · Go');
     expect(screen.getByTestId('tests-meter-numeral').textContent).toBe('1of 2 passed');

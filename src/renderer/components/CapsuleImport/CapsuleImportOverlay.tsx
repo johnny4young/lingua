@@ -510,7 +510,7 @@ function RejectBanner({
         </h3>
       </header>
       <p>{t(messageKey)}</p>
-      <p className="font-mono text-eyebrow text-error-fg/70">
+      <p className="font-mono text-eyebrow text-error-fg">
         {formatNumber(byteLength, i18n.language)} B
         {detail ? ` · ${detail}` : ''}
       </p>

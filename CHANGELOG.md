@@ -13,6 +13,7 @@ The format follows Keep a Changelog and groups changes by release.
 - Developer Utilities focuses the search input automatically when opening or expanding the tool list, and AI code actions stay discoverable with a PRO badge for Free users in the command palette and editor context menu.
 
 ### Fixed
+- Accessibility hardening across keyboard navigation and ARIA: xterm project terminal now escapes focus on Shift+Esc without recreating the terminal instance on shell exit, CommandBar dropdown menus support Arrow/Home/End/Escape with focus restoration, SQL connection edit actions are keyboard-reachable outside role=option, TestsPanel uses semantic lists with arrow-key navigation instead of nested interactive treeitems, SQL Monaco supports Esc focus escape, and axe-core 4.13 WCAG 2.1 AA scans re-enable color-contrast across Start, SQL, HTTP, Debugger, and all Settings tabs.
 - Settings recovery resets every field from the canonical initial settings factory while preserving telemetry consent and native-execution acknowledgement.
 - Desktop shutdown and renderer reload cleanup now await bounded resource disposal on will-quit, terminate PTY process trees and in-flight spawns cleanly, stop filesystem watchers on reload/root-revoke, abort in-flight SQL queries on owner reset, and harden local MCP and filesystem delete/save-dialog checks.
 - Standalone hot loops keep their pass count and loop variable beside elapsed time once they run past 150 ms instead of being replaced by a bare running indicator.

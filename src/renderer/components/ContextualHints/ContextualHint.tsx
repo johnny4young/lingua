@@ -40,7 +40,7 @@ export function ContextualHint({
       <button
         type="button"
         onClick={() => setContextualHintsEnabled(false)}
-        className="focus-ring shrink-0 rounded px-1.5 py-1 text-caption text-fg-subtle underline-offset-2 hover:text-fg-base hover:underline"
+        className="focus-ring shrink-0 rounded px-1.5 py-1 text-caption text-fg-muted underline-offset-2 hover:text-fg-base hover:underline"
       >
         {t('hints.disable')}
       </button>

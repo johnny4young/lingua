@@ -5,9 +5,10 @@
  * verbatim.
  */
 
-import type { ReactNode } from 'react';
+import { useCallback, useRef, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, Globe, Package, Rabbit, Terminal, Zap } from 'lucide-react';
+import { useMenuKeyboard } from '../../hooks/useMenuKeyboard';
 import { isRuntimeModeSupportedInShell, type RuntimeMode } from '../../../shared/runtimeModes';
 import { useNativeJsRuntimeAvailability } from '../../hooks/useNativeJsRuntimeAvailability';
 import { isNativeJsRuntimeMode, nativeJsRuntimeHintKey } from '../../utils/nativeJsRuntimeStatus';
@@ -38,8 +39,16 @@ export function FloatingActionPillRuntimeSegment({
   setTabRuntimeMode,
 }: RuntimeSegmentProps) {
   const { t } = useTranslation();
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const isOpen = openMenu === 'runtime';
+  const closeMenu = useCallback(() => {
+    setOpenMenu(null);
+    triggerRef.current?.focus();
+  }, [setOpenMenu]);
+  useMenuKeyboard(isOpen, menuRef, closeMenu);
   const { availability, recoverMissing } = useNativeJsRuntimeAvailability(
-    openMenu === 'runtime' && !isWebBuild
+    isOpen && !isWebBuild
   );
   const runtimeItems: Array<{
     k: RuntimeMode;
@@ -83,20 +92,21 @@ export function FloatingActionPillRuntimeSegment({
     <>
       <div className="relative">
         <button
+          ref={triggerRef}
           type="button"
           className="action-pill-segment rounded-none"
           aria-haspopup="menu"
-          aria-expanded={openMenu === 'runtime'}
+          aria-expanded={isOpen}
           aria-label={runtimeChip.label}
-          onClick={() => setOpenMenu(openMenu === 'runtime' ? null : 'runtime')}
+          onClick={() => setOpenMenu(isOpen ? null : 'runtime')}
           data-testid="action-pill-runtime"
         >
           <span aria-hidden>{runtimeChip.icon}</span>
           <span className="action-pill-runtime-label">{runtimeChip.label}</span>
           <ChevronDown size={10} aria-hidden className="text-fg-subtle" />
         </button>
-        {openMenu === 'runtime' ? (
-          <div className="dropdown-rich absolute left-0 top-[calc(100%+0.4rem)] z-50 w-[340px]" role="menu">
+        {isOpen ? (
+          <div ref={menuRef} className="dropdown-rich absolute left-0 top-[calc(100%+0.4rem)] z-50 w-[340px]" role="menu">
             {runtimeItems.map((item) => {
               const isActive = activeRuntimeMode === item.k;
               const available = isRuntimeModeSupportedInShell(item.k, isWebBuild);

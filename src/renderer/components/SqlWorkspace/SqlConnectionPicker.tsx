@@ -81,7 +81,7 @@ export function SqlConnectionPicker({ remote }: SqlConnectionPickerProps) {
     tabIndex: -1,
     'aria-selected': remote.activeId === id,
     onClick: () => choose(id),
-    onKeyDown: (event: KeyboardEvent<HTMLLIElement>) => {
+    onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
       if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault();
         choose(id);
@@ -96,27 +96,30 @@ export function SqlConnectionPicker({ remote }: SqlConnectionPickerProps) {
       data-testid="sql-connection-option"
       data-connection-id={connection.id}
       className={cn(
-        'focus-ring group flex h-[30px] cursor-pointer items-center gap-2 rounded-md px-2 hover:bg-bg-panel-alt',
+        'focus-ring flex h-[30px] cursor-pointer items-center gap-2 rounded-md px-2 hover:bg-bg-panel-alt',
         connection.id === remote.activeId && 'bg-accent-tint'
       )}
     >
       <ConnectionChip connection={connection} readOnlyLabel={readOnly} />
       <span className="ml-auto truncate font-mono text-caption text-fg-subtle">{connection.group ?? ''}</span>
+    </li>
+  );
+
+  const editButton = (connection: SqlDbConnectionView) => (
+    <div key={`edit-${connection.id}`} className="flex h-[30px] items-center">
       <button
         type="button"
-        tabIndex={-1}
         data-testid="sql-connection-edit"
         aria-label={t('sqlWorkspace.connection.edit', { name: connection.name })}
-        onClick={(event) => {
-          event.stopPropagation();
+        onClick={() => {
           setOpen(false);
           remote.onEdit(connection.id);
         }}
-        className="focus-ring rounded p-0.5 text-fg-subtle opacity-0 hover:text-fg-base group-hover:opacity-100 group-focus:opacity-100"
+        className="focus-ring flex h-6 w-6 items-center justify-center rounded text-fg-subtle hover:bg-bg-panel-alt hover:text-fg-base"
       >
         <MoreHorizontal size={13} aria-hidden="true" />
       </button>
-    </li>
+    </div>
   );
 
   const pillTone: SqlConnectionTone = active ? toneOf(active.env) : missing ? 'staging' : 'local';
@@ -163,59 +166,71 @@ export function SqlConnectionPicker({ remote }: SqlConnectionPickerProps) {
             data-testid="sql-connection-search"
             className="h-[26px] w-full rounded-md border border-border-default bg-bg-inset px-2 text-body-sm text-fg-base placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
           />
-          <ul ref={listRef} id={listId} role="listbox" aria-label={t('sqlWorkspace.connection.listAria')}>
-            <li role="presentation" className="px-2 pb-[3px] pt-[7px] font-mono text-micro font-semibold uppercase tracking-[0.1em] text-fg-subtle">
-              {t('sqlWorkspace.connection.thisDevice')}
-            </li>
-            {localMatches ? (
-              <li
-                {...optionProps(undefined)}
-                data-testid="sql-connection-option-local"
-                className={cn('focus-ring flex h-8 cursor-pointer items-center gap-[7px] rounded-md px-2', !active && 'bg-accent-tint')}
-              >
-                <Chip tone="local" name={localName} detail={LOCAL_ENGINE} />
-                <span className="ml-auto font-mono text-caption text-fg-muted">{t('sqlWorkspace.connection.localDefault')}</span>
-                {!active ? <Check size={12} aria-hidden="true" className="text-accent-fg" /> : null}
+          <div className="flex items-start gap-1">
+            <ul ref={listRef} id={listId} role="listbox" aria-label={t('sqlWorkspace.connection.listAria')} className="min-w-0 flex-1">
+              <li role="presentation" className="h-[26px] px-2 pb-[3px] pt-[7px] font-mono text-micro font-semibold uppercase tracking-[0.1em] text-fg-subtle">
+                {t('sqlWorkspace.connection.thisDevice')}
               </li>
-            ) : null}
-            {!desktop ? (
-              <li role="presentation" data-testid="sql-connection-desktop-only" className="px-2 py-1.5">
-                <span className="flex items-center gap-2 text-body-sm text-fg-subtle">
-                  <Lock size={12} aria-hidden="true" />
-                  {t('sqlWorkspace.connection.desktopEngines')}
-                  <span className="ml-auto rounded border border-border-default px-1.5 font-mono text-micro font-semibold uppercase tracking-[0.06em] text-fg-muted">
-                    {t('sqlWorkspace.connection.desktopOnly')}
+              {localMatches ? (
+                <li
+                  {...optionProps(undefined)}
+                  data-testid="sql-connection-option-local"
+                  className={cn('focus-ring flex h-8 cursor-pointer items-center gap-[7px] rounded-md px-2', !active && 'bg-accent-tint')}
+                >
+                  <Chip tone="local" name={localName} detail={LOCAL_ENGINE} />
+                  <span className="ml-auto font-mono text-caption text-fg-muted">{t('sqlWorkspace.connection.localDefault')}</span>
+                  {!active ? <Check size={12} aria-hidden="true" className="text-accent-fg" /> : null}
+                </li>
+              ) : null}
+              {!desktop ? (
+                <li role="presentation" data-testid="sql-connection-desktop-only" className="px-2 py-1.5">
+                  <span className="flex items-center gap-2 text-body-sm text-fg-subtle">
+                    <Lock size={12} aria-hidden="true" />
+                    {t('sqlWorkspace.connection.desktopEngines')}
+                    <span className="ml-auto rounded border border-border-default px-1.5 font-mono text-micro font-semibold uppercase tracking-[0.06em] text-fg-muted">
+                      {t('sqlWorkspace.connection.desktopOnly')}
+                    </span>
                   </span>
-                </span>
-                <span className="mt-1 block text-caption leading-relaxed text-fg-muted">
-                  {t(catalog ? 'sqlWorkspace.connection.desktopOnlyReasonWeb' : 'sqlWorkspace.connection.desktopOnlyReason')}
-                </span>
-              </li>
+                  <span className="mt-1 block text-caption leading-relaxed text-fg-muted">
+                    {t(catalog ? 'sqlWorkspace.connection.desktopOnlyReasonWeb' : 'sqlWorkspace.connection.desktopOnlyReason')}
+                  </span>
+                </li>
+              ) : null}
+              {catalog ? (
+                <>
+                  {sessionOnly ? null : (
+                    <li role="presentation" data-testid="sql-connection-saved-count" className="h-[28px] px-2 pb-[3px] pt-[9px] font-mono text-micro font-semibold uppercase tracking-[0.1em] text-fg-subtle">
+                      {catalog.limit === null
+                        ? t('sqlWorkspace.connection.savedUnlimited', { count: catalog.used })
+                        : t('sqlWorkspace.connection.savedOfLimit', { used: catalog.used, limit: catalog.limit })}
+                    </li>
+                  )}
+                  {saved.map(row)}
+                  {adhoc.length > 0 ? (
+                    <li role="presentation" className="h-[28px] px-2 pb-[3px] pt-[9px] font-mono text-micro font-semibold uppercase tracking-[0.1em] text-fg-subtle">
+                      {t(sessionOnly ? 'sqlWorkspace.connection.thisTab' : 'sqlWorkspace.connection.session')}
+                    </li>
+                  ) : null}
+                  {adhoc.map(row)}
+                </>
+              ) : null}
+              {!localMatches && saved.length === 0 && adhoc.length === 0 ? (
+                <li role="presentation" className="px-2 py-2 text-caption text-fg-subtle">
+                  {t('sqlWorkspace.connection.noMatch')}
+                </li>
+              ) : null}
+            </ul>
+            {catalog && (saved.length > 0 || adhoc.length > 0) ? (
+              <div className="flex shrink-0 flex-col">
+                <div aria-hidden="true" className="h-[26px]" />
+                {localMatches ? <div aria-hidden="true" className="h-8" /> : null}
+                {sessionOnly ? null : <div aria-hidden="true" className="h-[28px]" />}
+                {saved.map(editButton)}
+                {adhoc.length > 0 ? <div aria-hidden="true" className="h-[28px]" /> : null}
+                {adhoc.map(editButton)}
+              </div>
             ) : null}
-            {catalog ? (
-              <>
-                {sessionOnly ? null : (
-                  <li role="presentation" data-testid="sql-connection-saved-count" className="px-2 pb-[3px] pt-[9px] font-mono text-micro font-semibold uppercase tracking-[0.1em] text-fg-subtle">
-                    {catalog.limit === null
-                      ? t('sqlWorkspace.connection.savedUnlimited', { count: catalog.used })
-                      : t('sqlWorkspace.connection.savedOfLimit', { used: catalog.used, limit: catalog.limit })}
-                  </li>
-                )}
-                {saved.map(row)}
-                {adhoc.length > 0 ? (
-                  <li role="presentation" className="px-2 pb-[3px] pt-[9px] font-mono text-micro font-semibold uppercase tracking-[0.1em] text-fg-subtle">
-                    {t(sessionOnly ? 'sqlWorkspace.connection.thisTab' : 'sqlWorkspace.connection.session')}
-                  </li>
-                ) : null}
-                {adhoc.map(row)}
-              </>
-            ) : null}
-            {!localMatches && saved.length === 0 && adhoc.length === 0 ? (
-              <li role="presentation" className="px-2 py-2 text-caption text-fg-subtle">
-                {t('sqlWorkspace.connection.noMatch')}
-              </li>
-            ) : null}
-          </ul>
+          </div>
           {catalog ? (
             <div className="mt-1 border-t border-border-subtle pt-1">
               <button

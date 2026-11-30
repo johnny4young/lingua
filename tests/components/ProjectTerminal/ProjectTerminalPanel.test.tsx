@@ -15,6 +15,8 @@ const xterm = vi.hoisted(() => ({
     write: ReturnType<typeof vi.fn>;
     clear: ReturnType<typeof vi.fn>;
     focus: ReturnType<typeof vi.fn>;
+    dispose: ReturnType<typeof vi.fn>;
+    keyHandler: ((event: KeyboardEvent) => boolean) | null;
   }>,
 }));
 
@@ -29,6 +31,10 @@ vi.mock('@xterm/xterm', () => ({
     loadAddon = vi.fn();
     dispose = vi.fn();
     onData = vi.fn(() => ({ dispose: vi.fn() }));
+    keyHandler: ((event: KeyboardEvent) => boolean) | null = null;
+    attachCustomKeyEventHandler = vi.fn((handler: (event: KeyboardEvent) => boolean) => {
+      this.keyHandler = handler;
+    });
 
     constructor() {
       xterm.instances.push(this);
@@ -147,7 +153,43 @@ describe('ProjectTerminalPanel', () => {
 
     expect(screen.getByText('Exited · code 0')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'New session' })).toBeTruthy();
-    expect(xterm.instances.at(-1)?.write).toHaveBeenCalledWith('done\r\n');
+    expect(xterm.instances).toHaveLength(1);
+    expect(xterm.instances[0]?.dispose).not.toHaveBeenCalled();
+    expect(xterm.instances[0]?.write).toHaveBeenCalledWith('done\r\n');
+
+    // Starting a new session creates a clean terminal instance and receives new output.
+    start.mockResolvedValueOnce({ ok: true, sessionId: 'session-b', shellName: 'zsh' });
+    await user.click(screen.getByTestId('project-terminal-restart'));
+    await screen.findByText('zsh · active');
+    expect(xterm.instances).toHaveLength(2);
+    expect(xterm.instances[0]?.dispose).toHaveBeenCalledTimes(1);
+    act(() => dataListener?.({ sessionId: 'session-b', data: 'fresh\r\n' }));
+    expect(xterm.instances[1]?.write).toHaveBeenCalledWith('fresh\r\n');
+  });
+
+  it('lets Shift+Escape leave the terminal and preserves Ctrl+P for readline on non-macOS', async () => {
+    useProjectTerminalStore.setState({ status: 'running', sessionId: 'session-a', shellName: 'zsh' });
+    const { unmount } = render(<ProjectTerminalPanel binding={binding} />);
+    await screen.findByTestId('project-terminal-xterm');
+    const macHandler = xterm.instances.at(-1)?.keyHandler;
+    expect(macHandler).toBeTypeOf('function');
+
+    const shiftEsc = new KeyboardEvent('keydown', { key: 'Escape', shiftKey: true, cancelable: true });
+    expect(macHandler!(shiftEsc)).toBe(false);
+    expect(document.activeElement).toBe(screen.getByTestId('project-terminal-stop'));
+
+    expect(macHandler!(new KeyboardEvent('keydown', { key: 'p', metaKey: true }))).toBe(false);
+    expect(macHandler!(new KeyboardEvent('keydown', { key: 'p', ctrlKey: true }))).toBe(true);
+    unmount();
+
+    window.lingua = { ...window.lingua, platform: 'linux' } as LinguaAPI;
+    render(<ProjectTerminalPanel binding={binding} />);
+    await screen.findByTestId('project-terminal-xterm');
+    const linuxHandler = xterm.instances.at(-1)?.keyHandler;
+    expect(linuxHandler!(new KeyboardEvent('keydown', { key: 'p', ctrlKey: true }))).toBe(true);
+    expect(linuxHandler!(new KeyboardEvent('keydown', { key: 'P', ctrlKey: true, shiftKey: true }))).toBe(false);
+    expect(linuxHandler!(new KeyboardEvent('keydown', { key: ',', ctrlKey: true }))).toBe(false);
+    expect(linuxHandler!(new KeyboardEvent('keydown', { key: 'a' }))).toBe(true);
   });
 
   it('localizes the start surface in neutral Latin American Spanish', async () => {

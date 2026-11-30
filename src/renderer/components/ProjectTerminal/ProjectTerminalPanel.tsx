@@ -18,11 +18,15 @@ const INITIAL_ROWS = 30;
 
 export function ProjectTerminalPanel({ binding, autoFocus = true }: ProjectTerminalPanelProps) {
   const { t } = useTranslation();
+  const panelRef = useRef<HTMLElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<XtermTerminal | null>(null);
+  const mountedSessionRef = useRef<string | null>(null);
   const autoFocusRef = useRef(autoFocus);
   const lastSequenceRef = useRef(0);
   const status = useProjectTerminalStore(state => state.status);
+  const sessionId = useProjectTerminalStore(state => state.sessionId);
+  const terminalVisible = status === 'running' || status === 'exited';
   const rootId = useProjectTerminalStore(state => state.rootId);
   const shellName = useProjectTerminalStore(state => state.shellName);
   const chunks = useProjectTerminalStore(state => state.chunks);
@@ -58,7 +62,7 @@ export function ProjectTerminalPanel({ binding, autoFocus = true }: ProjectTermi
   }, [clearBuffer]);
 
   useEffect(() => {
-    if ((status !== 'running' && status !== 'exited') || !containerRef.current) return;
+    if (!terminalVisible || !containerRef.current) return;
     const container = containerRef.current;
     const terminal = new XtermTerminal({
       allowProposedApi: false,
@@ -97,6 +101,27 @@ export function ProjectTerminalPanel({ binding, autoFocus = true }: ProjectTermi
     terminal.loadAddon(fitAddon);
     terminal.open(container);
     terminalRef.current = terminal;
+    mountedSessionRef.current = useProjectTerminalStore.getState().sessionId;
+    // Allow Shift+Escape to leave the terminal for keyboard users and let core app shortcuts bubble.
+    // On non-macOS, keep plain Ctrl+P inside the PTY for readline previous-history.
+    const isMac = window.lingua?.platform === 'darwin';
+    terminal.attachCustomKeyEventHandler?.(event => {
+      if (event.type !== 'keydown') return true;
+      if (event.key === 'Escape' && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault();
+        panelRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+        return false;
+      }
+      const lower = event.key.toLowerCase();
+      if (isMac) {
+        if (event.metaKey && !event.ctrlKey && !event.altKey && (lower === 'p' || lower === ',')) {
+          return false;
+        }
+      } else if (event.ctrlKey && !event.metaKey && !event.altKey) {
+        if ((lower === 'p' && event.shiftKey) || lower === ',') return false;
+      }
+      return true;
+    });
     const snapshot = useProjectTerminalStore.getState().chunks;
     for (const chunk of snapshot) terminal.write(chunk.data);
     lastSequenceRef.current = snapshot.at(-1)?.sequence ?? 0;
@@ -125,8 +150,19 @@ export function ProjectTerminalPanel({ binding, autoFocus = true }: ProjectTermi
       fitAddon.dispose();
       terminal.dispose();
       terminalRef.current = null;
+      mountedSessionRef.current = null;
     };
-  }, [resize, status, write]);
+  }, [resize, terminalVisible, write]);
+
+  // If a new session replaces a running/exited one without passing through starting, reset scrollback.
+  useEffect(() => {
+    if (!sessionId || !terminalRef.current) return;
+    if (mountedSessionRef.current !== null && mountedSessionRef.current !== sessionId) {
+      terminalRef.current.reset?.();
+      lastSequenceRef.current = 0;
+    }
+    mountedSessionRef.current = sessionId;
+  }, [sessionId]);
 
   useEffect(() => {
     autoFocusRef.current = autoFocus;
@@ -197,6 +233,7 @@ export function ProjectTerminalPanel({ binding, autoFocus = true }: ProjectTermi
 
   return (
     <section
+      ref={panelRef}
       aria-label={t('projectTerminal.panelLabel')}
       data-testid="project-terminal-panel"
       className="flex h-full min-h-0 flex-col bg-[#070a0b]"
@@ -251,6 +288,7 @@ export function ProjectTerminalPanel({ binding, autoFocus = true }: ProjectTermi
       </div>
       <div
         ref={containerRef}
+        aria-keyshortcuts="Shift+Escape"
         data-testid="project-terminal-xterm"
         className="min-h-0 flex-1 overflow-hidden px-2 py-1.5"
       />

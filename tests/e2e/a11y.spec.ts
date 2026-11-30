@@ -27,11 +27,13 @@ import {
   closeDeveloperUtilities,
   closeSettings,
   closeSnippets,
+  createJavaScriptTab,
   dismissWhatsNew,
   expect,
   expectTier,
   gotoApp,
   openCommandPalette,
+  openConsole,
   openDeveloperUtilities,
   openPaletteAction,
   openQuickOpen,
@@ -43,6 +45,7 @@ import {
   selectWorkflowMode,
   test,
   waitForRunCompleted,
+  waitForSeededWorkspaceSettled,
 } from './licenseWeb.helpers';
 import { auditA11y } from './a11y.helpers';
 
@@ -107,15 +110,75 @@ test.describe('Automated axe scans', () => {
     await auditA11y(page);
   });
 
+  test('Settings — Languages tab', async ({ page }) => {
+    await openSettings(page);
+    await openSettingsTab(page, 'languages');
+    await auditA11y(page);
+  });
+
   test('Settings — Environment tab', async ({ page }) => {
     await openSettings(page);
     await openSettingsTab(page, 'environment');
     await auditA11y(page);
   });
 
+  test('Settings — Privacy tab', async ({ page }) => {
+    await openSettings(page);
+    await openSettingsTab(page, 'privacy');
+    await auditA11y(page);
+  });
+
   test('Settings — Account tab', async ({ page }) => {
     await openSettings(page);
     await openSettingsTab(page, 'account');
+    await auditA11y(page);
+  });
+
+  test('Settings — Integrations, Shortcuts, Plugins, and Recovery tabs', async ({ page }) => {
+    await openSettings(page);
+    for (const tab of ['integrations', 'shortcuts', 'plugins', 'recovery'] as const) {
+      await openSettingsTab(page, tab);
+      await auditA11y(page);
+    }
+  });
+
+  test('Start page passes WCAG 2.1 AA', async ({ page }) => {
+    await waitForSeededWorkspaceSettled(page);
+    while ((await page.locator('[data-tab-close="true"]').count()) > 0) {
+      await page.locator('[data-tab-id]').first().hover();
+      await page.locator('[data-tab-close="true"]').first().click();
+    }
+    await expect(page.getByTestId('start-prompt')).toBeVisible();
+    await auditA11y(page);
+  });
+
+  test('SQL workspace and connection picker pass WCAG 2.1 AA', async ({ page }) => {
+    await page.getByTestId('action-pill-lang').click();
+    await page.getByTestId('action-pill-open-sql').click();
+    await expect(page.getByTestId('sql-connection-pill')).toBeVisible({ timeout: 20_000 });
+    await auditA11y(page);
+    await page.getByTestId('sql-connection-pill').click();
+    await expect(page.getByTestId('sql-connection-picker')).toBeVisible();
+    await auditA11y(page);
+  });
+
+  test('HTTP workspace passes WCAG 2.1 AA', async ({ page }) => {
+    await page.getByTestId('action-pill-lang').click();
+    await page.getByTestId('action-pill-open-http').click();
+    await expect(page.getByTestId('http-workspace-panel')).toBeVisible({ timeout: 20_000 });
+    await auditA11y(page);
+  });
+
+  test('Debugger workflow and Timeline dock pass WCAG 2.1 AA', async ({ page }) => {
+    await createJavaScriptTab(page);
+    await page.locator('.monaco-editor').first().click({ position: { x: 140, y: 42 } });
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A');
+    await page.keyboard.insertText('const total = 42;\nconsole.log(total);');
+    await page.keyboard.press('Control+Shift+B');
+    await openConsole(page);
+    await page.getByTestId('bottom-panel-debugger-tab').click();
+    await selectWorkflowMode(page, 'debug');
+    await expect(page.getByTestId('run-meter-paused-line')).toBeVisible({ timeout: 20_000 });
     await auditA11y(page);
   });
 
@@ -230,6 +293,16 @@ test.describe('Automated axe scans (es-MX neutral)', () => {
     await openCommandPalette(page);
     await auditA11y(page);
   });
+
+  test('Start page in Spanish', async ({ page }) => {
+    await waitForSeededWorkspaceSettled(page);
+    while ((await page.locator('[data-tab-close="true"]').count()) > 0) {
+      await page.locator('[data-tab-id]').first().hover();
+      await page.locator('[data-tab-close="true"]').first().click();
+    }
+    await expect(page.getByTestId('start-prompt')).toBeVisible();
+    await auditA11y(page);
+  });
 });
 
 // -----------------------------------------------------------------------
@@ -313,6 +386,23 @@ test.describe('Keyboard-only flows', () => {
     await expect(appearanceTab).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(appearanceTab).toHaveAttribute('aria-selected', 'true');
+  });
+
+  test('Command bar dropdown menus support Arrow/End/Escape and restore trigger focus', async ({ page }) => {
+    await waitForSeededWorkspaceSettled(page);
+    for (const triggerId of ['action-pill-lang', 'action-pill-runtime', 'action-pill-run-menu'] as const) {
+      const trigger = page.getByTestId(triggerId);
+      await trigger.focus();
+      await trigger.press('Enter');
+      const menu = page.getByRole('menu');
+      await expect(menu).toBeVisible();
+      const firstEnabled = menu.locator('[role^="menuitem"]:not(:disabled)').first();
+      await expect(firstEnabled).toBeFocused();
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('Escape');
+      await expect(menu).toBeHidden();
+      await expect(trigger).toBeFocused();
+    }
   });
 });
 
