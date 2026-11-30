@@ -1,8 +1,8 @@
 /* Loads with the step HUD. useHudLayout picks the step the editor has room for. */
 @layer components {
-  .debugger-hud:is([data-fit='labels'], [data-fit='glyphs'], [data-fit='compact']) .debugger-hud-key { display: none; }
+  .debugger-hud:is([data-fit='labels'], [data-fit='glyphs']) .debugger-hud-key { display: none; }
 
-  .debugger-hud:is([data-fit='glyphs'], [data-fit='compact']) .debugger-hud-button:not([data-primary]) { padding-inline: 7px; }
-  .debugger-hud:is([data-fit='glyphs'], [data-fit='compact']) .debugger-hud-button:not([data-primary]) .debugger-hud-label { display: none; }
-  .debugger-hud[data-fit='compact'] .debugger-hud-frame { display: none; }
+  .debugger-hud[data-fit='glyphs'] .debugger-hud-button:not([data-primary]) { padding-inline: 7px; }
+  .debugger-hud[data-fit='glyphs'] .debugger-hud-button:not([data-primary]) .debugger-hud-label { display: none; }
+  .debugger-hud[data-frame-hidden='true'] .debugger-hud-frame { display: none; }
 }

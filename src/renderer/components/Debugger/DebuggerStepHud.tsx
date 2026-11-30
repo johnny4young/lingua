@@ -19,8 +19,8 @@ import type { GlyphName } from '../ui/glyphSet';
 import './stepHud.css';
 
 const HUD_ID = 'lingua.debugger.stepHud';
-/** Key caps give way first, then non-primary labels, then the narrow frame pill if still too wide. */
-const HUD_FIT_STEPS = ['full', 'labels', 'glyphs', 'compact'] as const;
+/** Key caps give way first, then every label but Continue's; the tooltip and accessible name keep both. */
+const HUD_FIT_STEPS = ['full', 'labels', 'glyphs'] as const;
 type HudFit = (typeof HUD_FIT_STEPS)[number];
 // Room kept clear of the editor's right edge.
 const HUD_EDGE = 12;
@@ -83,7 +83,7 @@ export function DebuggerStepHud({ editor, monaco, tabId }: DebuggerStepHudProps)
   // Edits move the reserved row, so the toolbar follows the line.
   useLineWidget(editor, monaco, line, node, { id: HUD_ID, placement: 'below' });
   // After useLineWidget: the toolbar only has a width once its widget is in the editor.
-  const { fit, narrow } = useHudLayout(editor, toolbarRef, line, i18n.language, shortcutOverrides, frameLabel);
+  const { fit, narrow, frameHidden } = useHudLayout(editor, toolbarRef, line, i18n.language, shortcutOverrides, frameLabel);
   const narrowFrameLabel = narrow ? frameLabel : null;
 
   if (line === null) return null;
@@ -94,6 +94,7 @@ export function DebuggerStepHud({ editor, monaco, tabId }: DebuggerStepHudProps)
       aria-label={t('debugger.hud.label')}
       data-testid="debugger-step-hud"
       data-fit={fit}
+      data-frame-hidden={frameHidden ? 'true' : undefined}
       className="debugger-hud mt-1.5 inline-flex items-center gap-0.5 whitespace-nowrap rounded-[10px] border border-border-strong bg-bg-panel p-1 shadow-e2"
     >
       <HudButton fit={fit} primary glyph="continue" label={t('debugger.actions.continue')} hint={t('debugger.actions.continueHint')} shortcut="debugger-continue" onClick={resume} testid="debugger-hud-continue" />
@@ -136,9 +137,10 @@ function useHudLayout(
   language: string,
   shortcuts: unknown,
   frameLabel: string | null
-): { fit: HudFit; narrow: boolean } {
+): { fit: HudFit; narrow: boolean; frameHidden: boolean } {
   const [fit, setFit] = useState<HudFit>('full');
   const [narrow, setNarrow] = useState(false);
+  const [frameHidden, setFrameHidden] = useState(false);
   useEffect(() => {
     const toolbar = toolbarRef.current;
     if (!editor || !toolbar || line === null) return;
@@ -151,19 +153,24 @@ function useHudLayout(
       lastWidth = width;
       setNarrow(answerColumnBand(layoutInfo).narrow);
       const room = width - HUD_EDGE;
+      delete toolbar.dataset.frameHidden;
       const step =
         HUD_FIT_STEPS.find(candidate => {
           toolbar.dataset.fit = candidate;
           return toolbar.offsetWidth <= room;
-        }) ?? 'compact';
+        }) ?? 'glyphs';
       toolbar.dataset.fit = step;
+      const hideFrame = step === 'glyphs' && toolbar.offsetWidth > room;
+      if (hideFrame) toolbar.dataset.frameHidden = 'true';
+      else delete toolbar.dataset.frameHidden;
       setFit(step);
+      setFrameHidden(hideFrame);
     };
     measure();
     const layout = editor.onDidLayoutChange(measure);
     return () => layout.dispose();
   }, [editor, toolbarRef, line, language, shortcuts, frameLabel, narrow]);
-  return { fit, narrow };
+  return { fit, narrow, frameHidden };
 }
 
 function HudButton({

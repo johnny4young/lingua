@@ -1,7 +1,8 @@
 /**
- * A hot JavaScript loop with no call still says where it is while it goes: the
- * loop around it names its pass and loop variable, the pass keeps moving, the
- * hot loop's line reads RUNNING, the run meter names it, and Stop ends the run.
+ * A hot JavaScript loop with no call still says where it is while it goes: both
+ * the enclosing loop and the hot inner loop name their pass and loop variable
+ * (with elapsed duration on the hot loop once past 150 ms), the pass keeps
+ * moving, the run meter names the line, and Stop ends the run.
  */
 
 import type { Page } from '@playwright/test';
@@ -16,8 +17,8 @@ const CODE = [
 ].join('\n');
 
 const COPY = {
-  en: { pass: /pass [\d,]+/, running: 'running', line: 'line 3' },
-  es: { pass: /vuelta [\d.\s]+/, running: 'ejecutando', line: 'línea 3' },
+  en: { pass: /pass [\d,]+/, line: 'line 3' },
+  es: { pass: /vuelta [\d.\s]+/, line: 'línea 3' },
 } as const;
 
 const liveAnswer = (page: Page, line: number) => page.locator(`[data-testid="lingua-live-answer"][data-line="${line}"]`);
@@ -48,7 +49,9 @@ for (const language of ['en', 'es'] as const) {
     const header = liveAnswer(page, 2);
     await expect(header).toContainText(copy.pass, { timeout: 30_000 });
     await expect(header).toContainText('round =');
-    await expect(liveAnswer(page, 3)).toContainText(copy.running);
+    const inner = liveAnswer(page, 3);
+    await expect(inner).toContainText(copy.pass);
+    await expect(inner).toContainText('i =');
     await expect(page.getByTestId('run-meter-line')).toContainText(copy.line);
     const first = await header.innerText();
     await expect.poll(() => header.innerText(), { timeout: 10_000 }).not.toBe(first);

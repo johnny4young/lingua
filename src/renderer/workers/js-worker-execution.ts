@@ -24,6 +24,7 @@ import {
   JS_WORKER_FALLBACK_RESULT_TRUNCATION_MARKER,
   captureJsScope,
   captureLexicalScope,
+  createJsWorkerMagicCommentEmitter,
   installJsWorkerConsoleProxy,
   restoreJsWorkerConsole,
   safeJsWorkerStructuredResult,
@@ -34,7 +35,6 @@ import { buildLinguaWorkerBridge, flushLinguaProgress } from './js-worker-runtim
 import { createJsWorkerSourceMapper } from './js-worker-source';
 import { createJsWorkerStdinReader, JsWorkerStdinRequest } from './js-worker-stdin';
 import { createNetworkAsker, installNetworkGuard, type NetworkGuard } from './networkGuard';
-import { MAX_MAGIC_COMMENT_ENTRIES } from '../../shared/runnerLimits';
 
 const noop = (): void => {};
 const passThrough = (_id: number, value: unknown): unknown => value;
@@ -217,58 +217,17 @@ export function createJsWorkerMessageHandler(ctx: Worker) {
         }
       };
 
-      type SerializedMagicComment = {
-        value: string;
-        pass: number | undefined;
-        isError: boolean;
-        error?: ReturnType<typeof source.parseError>;
-      };
-      const serializeMagicComment = (value: unknown, pass: number | undefined): SerializedMagicComment => {
-        let serialized: string;
-        try {
-          serialized = serializeJsWorkerValues([value], marker)[0]!;
-        } catch {
-          serialized = truncateJsWorkerValue(String(value), marker);
-        }
-        return value instanceof Error
-          ? { value: serialized, pass, isError: true, error: source.parseError(value) }
-          : { value: serialized, pass, isError: false };
-      };
-      const postMagicComment = (line: number, entry: SerializedMagicComment) => {
-        ctx.postMessage({
-          type: 'magic-comment',
-          runId,
-          line,
-          value: entry.value,
-          ...(entry.pass !== undefined ? { pass: entry.pass } : {}),
-          ...(entry.isError ? { isError: true, error: entry.error } : {}),
-        });
-      };
-      let magicCommentCount = 0;
-      const overflowMagicByLine = new Map<number, SerializedMagicComment>();
-      const flushOverflowMagic = () => {
-        if (overflowMagicByLine.size === 0) return;
-        const pending = [...overflowMagicByLine.entries()];
-        overflowMagicByLine.clear();
-        for (const [line, entry] of pending) {
-          postMagicComment(line, entry);
-        }
-      };
+      const magicEmitter = createJsWorkerMagicCommentEmitter(
+        message => ctx.postMessage(message),
+        runId,
+        marker,
+        error => source.parseError(error),
+        live ? () => live.passOrdinal() : undefined
+      );
 
       try {
         const executionPromise = (async () => {
-          const __mc = (line: number, value: unknown) => {
-            const pass = live ? live.passOrdinal() : undefined;
-            const entry = serializeMagicComment(value, pass);
-            if (magicCommentCount < MAX_MAGIC_COMMENT_ENTRIES) {
-              magicCommentCount += 1;
-              postMagicComment(line, entry);
-            } else {
-              // Snapshot value eagerly and coalesce per line to avoid postMessage flooding and live-object drift.
-              overflowMagicByLine.set(line, entry);
-            }
-            return value;
-          };
+          const __mc = magicEmitter.emit;
 
           // Yield helper. Called before each instrumented statement. Fast path
           // when debug is off OR no breakpoint matches AND no step mode is armed.
@@ -423,7 +382,7 @@ export function createJsWorkerMessageHandler(ctx: Worker) {
         // Close the last statement's interval BEFORE scope capture /
         // result serialization so their cost never pollutes it.
         flushLineTimings();
-        flushOverflowMagic();
+        magicEmitter.flush();
         flushTimeline();
         if (lingua) flushLinguaProgress(lingua);
 
@@ -495,7 +454,7 @@ export function createJsWorkerMessageHandler(ctx: Worker) {
         // measurements and the failing statement reports the time it ran
         // before throwing — often the most interesting number of the run.
         flushLineTimings();
-        flushOverflowMagic();
+        magicEmitter.flush();
         timeline?.noteError();
         flushTimeline();
         if (lingua) flushLinguaProgress(lingua);

@@ -225,8 +225,8 @@ describe('step HUD', () => {
     expect(screen.getByTestId('debugger-hud-frame').textContent).toBe('values in quickSort, depth 1');
   });
 
-  it('drops to compact fit when even glyph-only buttons plus frame pill exceed a very narrow editor', () => {
-    const widths: Record<string, number> = { full: 740, labels: 610, glyphs: 360, compact: 210 };
+  it('hides the narrow frame pill while keeping glyphs fit when the editor is very narrow', () => {
+    const widths: Record<string, number> = { full: 740, labels: 610, glyphs: 360 };
     const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
       return this.isConnected ? (widths[this.dataset.fit ?? ''] ?? 0) : 0;
     });
@@ -238,7 +238,9 @@ describe('step HUD', () => {
         { functionName: 'quickSort', line: 4 },
         { functionName: '<module>', line: 9 },
       ]);
-      expect(screen.getByTestId('debugger-step-hud').dataset.fit).toBe('compact');
+      const hud = screen.getByTestId('debugger-step-hud');
+      expect(hud.dataset.fit).toBe('glyphs');
+      expect(hud.dataset.frameHidden).toBe('true');
     } finally {
       width.mockRestore();
     }

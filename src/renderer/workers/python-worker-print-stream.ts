@@ -8,6 +8,8 @@ __lingua_print_stdout_count = 0
 __lingua_print_stderr_count = 0
 __lingua_stream_chars = {"log": 0, "error": 0}
 __lingua_stream_truncated = {"log": False, "error": False}
+_LINGUA_CAPTURE_STREAM_MAX_CHARS = 512 * 1024
+_LINGUA_CAPTURE_STREAM_TRUNCATED_MARKER = "\\n... [output truncated at 512 KB]\\n"
 __lingua_print_flushed_at = float("-inf")
 __lingua_print_run = object()
 import functools as __lingua_functools
@@ -83,4 +85,27 @@ def __lingua_sleep(seconds):
 
 
 __lingua_time.sleep = __lingua_sleep
+
+
+class __LinguaCaptureStream(io.StringIO):
+    def __init__(self, method):
+        super().__init__()
+        self._lingua_method = method
+
+    def write(self, text):
+        if not isinstance(text, str):
+            raise TypeError(f"string argument expected, got '{type(text).__name__}'")
+        g = globals()
+        emitted, _ = g["__lingua_clip_stream_text"](self._lingua_method, text)
+        if emitted:
+            super().write(emitted)
+            if g.get("__lingua_rich_console_enabled") and not g["__lingua_print_capped"](self._lingua_method):
+                g["__lingua_push_print_entry"]({"text": emitted, "method": self._lingua_method, "payloads": []})
+        return len(text)
+
+
+__lingua_stdout = __LinguaCaptureStream("log")
+__lingua_stderr = __LinguaCaptureStream("error")
+sys.stdout = __lingua_stdout
+sys.stderr = __lingua_stderr
 `;

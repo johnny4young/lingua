@@ -15,14 +15,10 @@ import json as __lingua_json
 import builtins as __lingua_builtins
 import datetime as __lingua_datetime
 import math as __lingua_math
-__lingua_stdout = io.StringIO()
-__lingua_stderr = io.StringIO()
 __lingua_live_state = None
 __lingua_trace_state = None
 __lingua_prev_stdout = sys.stdout
 __lingua_prev_stderr = sys.stderr
-sys.stdout = __lingua_stdout
-sys.stderr = __lingua_stderr
 
 # Rich console payload pipeline.
 # The user's namespace gets a wrapped 'print' that captures (text, [payload_per_arg])
@@ -41,37 +37,7 @@ __lingua_rich_console_enabled = ${message.richConsoleEnabled === false ? 'False'
 __lingua_console_source_mapping_enabled = ${message.sourceMappingEnabled === false ? 'False' : 'True'}
 __lingua_print_entries = []
 __lingua_print_entries_cap = ${MAX_CONSOLE_ENTRIES + 1}
-_LINGUA_CAPTURE_STREAM_MAX_CHARS = 512 * 1024
-_LINGUA_CAPTURE_STREAM_TRUNCATED_MARKER = "\\n... [output truncated at 512 KB]\\n"
 ${PYTHON_PRINT_STREAM_SOURCE}
-
-
-class __LinguaCaptureStream(io.StringIO):
-    def __init__(self, method):
-        super().__init__()
-        self._lingua_method = method
-
-    def write(self, text):
-        if not isinstance(text, str):
-            raise TypeError(f"string argument expected, got '{type(text).__name__}'")
-        g = globals()
-        emitted, _ = g["__lingua_clip_stream_text"](self._lingua_method, text)
-        if emitted:
-            super().write(emitted)
-            if g.get("__lingua_rich_console_enabled") and not g["__lingua_print_capped"](self._lingua_method):
-                g["__lingua_push_print_entry"]({"text": emitted, "method": self._lingua_method, "payloads": []})
-        return len(text)
-
-
-# Rich mode uses the ordered print-entry stream as the console source.
-# These capture streams preserve direct sys.stdout.write/sys.stderr.write
-# calls as text-only entries so they are not dropped when a run also
-# contains rich print() payloads. Rich print()/displayhook paths skip
-# writing to these streams to avoid duplicate console rows.
-__lingua_stdout = __LinguaCaptureStream("log")
-__lingua_stderr = __LinguaCaptureStream("error")
-sys.stdout = __lingua_stdout
-sys.stderr = __lingua_stderr
 
 _LINGUA_MAX_TOP_LEVEL = 200
 _LINGUA_MAX_PER_CONTAINER = 100
