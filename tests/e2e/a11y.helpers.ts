@@ -29,28 +29,11 @@ const DEFAULT_EXCLUDES: readonly string[] = [
 ];
 
 /**
- * Rules silenced by default. Each entry has a one-line rationale so
- * future readers can tell at a glance whether the silence is still
- * justified or whether the underlying issue is now ready to fix.
- *
- * `color-contrast` — axe-core 4.11 does not fully resolve `oklch()`
- * color values (the entire DS token system uses `oklch()`), so it
- * computes false-positive contrast failures against tokens the
- * browser actually renders correctly. Verified by inspecting the
- * computed style of `.leading-7` (text-muted) in the Lingua dark
- * shell: `getComputedStyle(...).color` returns
- * `oklch(0.72 0.018 210)` (light gray, plenty of contrast against
- * the 0.12-lightness background), but axe reports
- * `#21292a` foreground at 1.31:1. Track upstream: when axe-core
- * supports OKLCH end-to-end, drop this disable and re-run the
- * suite. Manual contrast checks live in docs/A11Y.md.
+ * Rules silenced by default. Empty now that axe-core 4.13 resolves `oklch()`
+ * tokens accurately; keep the hook so individual callers can still pass
+ * explicit overrides when needed.
  */
-const DEFAULT_DISABLED_RULES: ReadonlyArray<{ id: string; reason: string }> = [
-  {
-    id: 'color-contrast',
-    reason: 'axe-core 4.11 misreads oklch() tokens; verified via computed-style inspection.',
-  },
-];
+const DEFAULT_DISABLED_RULES: ReadonlyArray<{ id: string; reason: string }> = [];
 
 export interface AuditA11yOptions {
   /**
@@ -117,6 +100,24 @@ export async function auditA11y(
   if (disabledRules.length > 0) {
     builder = builder.disableRules([...disabledRules]);
   }
+
+  // Wait for running finite transitions (panel fades) to settle so color-contrast
+  // measures resting tokens, capped so paused or slow animations never hang the audit.
+  await page.evaluate(() =>
+    Promise.race([
+      Promise.all(
+        document
+          .getAnimations()
+          .filter(
+            (animation) =>
+              animation.playState === 'running' &&
+              animation.effect?.getComputedTiming().iterations !== Infinity
+          )
+          .map((animation) => animation.finished.catch(() => undefined))
+      ),
+      new Promise<void>((resolve) => setTimeout(resolve, 400)),
+    ])
+  );
 
   const result = await builder.analyze();
 

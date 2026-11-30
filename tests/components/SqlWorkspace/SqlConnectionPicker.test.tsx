@@ -135,4 +135,14 @@ describe('SqlConnectionPicker', () => {
     expect(screen.queryByTestId('sql-connection-saved-count')).toBeNull();
     expect(screen.queryByTestId('sql-connection-manage')).toBeNull();
   });
+
+  it('keeps connection edit buttons keyboard-reachable and outside role=listbox', async () => {
+    const user = userEvent.setup();
+    render(<SqlConnectionPicker remote={remote()} />);
+    await user.click(screen.getByTestId('sql-connection-pill'));
+    const edit = screen.getAllByTestId('sql-connection-edit')[0]!;
+    expect(edit.getAttribute('tabindex')).toBeNull();
+    expect(edit.closest('[role="option"]')).toBeNull();
+    expect(edit.closest('[role="listbox"]')).toBeNull();
+  });
 });

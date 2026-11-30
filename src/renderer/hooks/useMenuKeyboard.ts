@@ -1,13 +1,23 @@
 import { useEffect, type RefObject } from 'react';
 
-/** Arrow-key, Home and End movement through an open role=menu; focus starts on the checked or first enabled item. */
-export function useMenuKeyboard(open: boolean, menuRef: RefObject<HTMLElement | null>): void {
+/** Arrow-key, Home, End and optional Escape handling for an open role=menu. */
+export function useMenuKeyboard(
+  open: boolean,
+  menuRef: RefObject<HTMLElement | null>,
+  onEscape?: () => void
+): void {
   useEffect(() => {
     const menu = menuRef.current;
     if (!open || !menu) return;
     const items = () => [...menu.querySelectorAll<HTMLElement>('[role^="menuitem"]:not(:disabled)')];
     (menu.querySelector<HTMLElement>('[aria-checked="true"]:not(:disabled)') ?? items()[0])?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && onEscape) {
+        event.preventDefault();
+        event.stopPropagation();
+        onEscape();
+        return;
+      }
       const list = items();
       if (list.length === 0 || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
       event.preventDefault();
@@ -22,5 +32,5 @@ export function useMenuKeyboard(open: boolean, menuRef: RefObject<HTMLElement | 
     };
     menu.addEventListener('keydown', onKeyDown);
     return () => menu.removeEventListener('keydown', onKeyDown);
-  }, [open, menuRef]);
+  }, [open, menuRef, onEscape]);
 }

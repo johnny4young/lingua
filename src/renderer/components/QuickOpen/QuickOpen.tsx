@@ -417,7 +417,7 @@ function renderQuickOpenResults(
     >
       <span className="min-w-16 shrink-0 font-mono text-micro font-semibold uppercase tracking-[0.06em] text-fg-muted">{item.badge}</span>
       <span className="min-w-0 flex-1 truncate font-mono text-body-sm text-fg-base">{item.name}</span>
-      <span className="max-w-[40%] shrink-0 truncate font-mono text-caption text-fg-subtle">{item.detail}</span>
+      <span className={`max-w-[40%] shrink-0 truncate font-mono text-caption ${index === selectedIndex ? 'text-fg-muted' : 'text-fg-subtle'}`}>{item.detail}</span>
     </button>
   );
   const renderRow = (file: FileResult, index: number) => (
@@ -437,7 +437,7 @@ function renderQuickOpenResults(
       <div className="flex min-w-0 flex-1 flex-col">
         <span className="truncate text-body font-medium text-fg-base">{file.name}</span>
         {(file.detail ?? file.path) && (file.detail ?? file.path) !== file.name ? (
-          <span className="truncate text-body-sm text-fg-subtle">{file.detail ?? file.path}</span>
+          <span className={`truncate text-body-sm ${index === selectedIndex ? 'text-fg-muted' : 'text-fg-subtle'}`}>{file.detail ?? file.path}</span>
         ) : null}
       </div>
       <div className="flex shrink-0 items-center gap-2">

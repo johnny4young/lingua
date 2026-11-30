@@ -5,7 +5,8 @@
  * per-tab workflow AND fires it in one click. Extracted verbatim.
  */
 
-import type { ReactNode } from 'react';
+import { useCallback, useRef, type ReactNode } from 'react';
+import { useMenuKeyboard } from '../../hooks/useMenuKeyboard';
 import { useResultStore } from '../../stores/resultStore';
 import {
   formatBootstrapProgress,
@@ -72,6 +73,19 @@ export function FloatingActionPillRunGroup({
   testFileRun = null,
 }: RunGroupProps) {
   const { t } = useTranslation();
+  const runButtonRef = useRef<HTMLButtonElement>(null);
+  const menuTriggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const menuOpen = openMenu === 'run';
+  const closeMenu = useCallback(() => {
+    setOpenMenu(null);
+    if (menuTriggerRef.current && !menuTriggerRef.current.disabled) {
+      menuTriggerRef.current.focus();
+    } else {
+      runButtonRef.current?.focus();
+    }
+  }, [setOpenMenu]);
+  useMenuKeyboard(menuOpen, menuRef, closeMenu);
   const { stale } = useRunStale();
   const runShortcut = useShortcutLabel('run-toggle');
   const stopShortcut = useShortcutLabel('run-stop');
@@ -98,6 +112,7 @@ export function FloatingActionPillRunGroup({
       data-workflow={currentWorkflow}
     >
       <button
+        ref={runButtonRef}
         type="button"
         onClick={() => {
           setOpenMenu(null);
@@ -140,20 +155,21 @@ export function FloatingActionPillRunGroup({
         {isRunning ? (stopShortcut ? <Kbd className="action-pill-kbd">{stopShortcut}</Kbd> : null) : !newScratch && runShortcut ? <Kbd className="action-pill-kbd">{runShortcut}</Kbd> : null}
       </button>
       <button
+        ref={menuTriggerRef}
         type="button"
         aria-haspopup="menu"
-        aria-expanded={openMenu === 'run'}
+        aria-expanded={menuOpen}
         aria-label={t('actionPill.workflowMenu')}
         data-workflow={currentWorkflow}
         data-testid="action-pill-run-menu"
         className="action-pill-run action-pill-run-menu rounded-r-lg"
         disabled={isRunning}
-        onClick={() => setOpenMenu(openMenu === 'run' ? null : 'run')}
+        onClick={() => setOpenMenu(menuOpen ? null : 'run')}
       >
         <ChevronDown size={16} aria-hidden />
       </button>
-      {openMenu === 'run' ? (
-        <div className="dropdown-rich absolute right-0 top-[calc(100%+0.4rem)] z-50 w-[320px]" role="menu">
+      {menuOpen ? (
+        <div ref={menuRef} className="dropdown-rich absolute right-0 top-[calc(100%+0.4rem)] z-50 w-[320px]" role="menu">
           {(
             [
               {

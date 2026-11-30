@@ -540,11 +540,16 @@ export function KeyboardShortcutsModal({ onClose }: KeyboardShortcutsModalProps)
         </div>
 
         <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-border/80 px-5 py-3">
-          <p className="text-body-sm text-muted">
-            {hasOverrides
-              ? t('shortcuts.editor.overrideCount', { count: Object.keys(overrides).length })
-              : t('shortcuts.editor.noOverrides')}
-          </p>
+          <div className="grid gap-0.5">
+            <p className="text-body-sm text-muted">
+              {hasOverrides
+                ? t('shortcuts.editor.overrideCount', { count: Object.keys(overrides).length })
+                : t('shortcuts.editor.noOverrides')}
+            </p>
+            <p className="text-caption text-fg-muted" data-testid="shortcuts-focus-escape-hint">
+              {t('shortcuts.focusEscapeHint')}
+            </p>
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"

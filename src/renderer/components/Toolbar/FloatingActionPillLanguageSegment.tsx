@@ -4,8 +4,10 @@
  * the pill body stays readable; behaviour is unchanged.
  */
 
+import { useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { BookOpenText, ChevronDown, Database, Globe, Wrench } from 'lucide-react';
+import { useMenuKeyboard } from '../../hooks/useMenuKeyboard';
 import type { EditorState } from '../../types/editor';
 import type { Language } from '../../types/language';
 import { openHttpWorkspaceTab, openSqlWorkspaceTab, openUtilitiesWorkspaceTab } from '../../runtime/openWorkspaceTab';
@@ -49,24 +51,33 @@ export function FloatingActionPillLanguageSegment({
   addNotebookTab,
 }: LanguageSegmentProps) {
   const { t } = useTranslation();
-  const toolchains = useNativeLanguageToolchainAvailability(openMenu === 'lang' && !isWebBuild);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const isOpen = openMenu === 'lang';
+  const closeMenu = useCallback(() => {
+    setOpenMenu(null);
+    triggerRef.current?.focus();
+  }, [setOpenMenu]);
+  useMenuKeyboard(isOpen, menuRef, closeMenu);
+  const toolchains = useNativeLanguageToolchainAvailability(isOpen && !isWebBuild);
   return (
     <div className="relative inline-flex items-stretch">
       <button
+        ref={triggerRef}
         type="button"
         className="action-pill-segment action-pill-lang rounded-l-lg rounded-r-none"
         aria-label={languageLabel(language)}
         aria-haspopup="menu"
-        aria-expanded={openMenu === 'lang'}
-        onClick={() => setOpenMenu(openMenu === 'lang' ? null : 'lang')}
+        aria-expanded={isOpen}
+        onClick={() => setOpenMenu(isOpen ? null : 'lang')}
         data-testid="action-pill-lang"
       >
         <SurfaceBadge language={language} />
         <span className="action-pill-language-label">{languageLabel(language)}</span>
         <ChevronDown size={10} className="text-fg-subtle" aria-hidden />
       </button>
-      {openMenu === 'lang' ? (
-        <div className="dropdown-rich absolute left-0 top-[calc(100%+0.4rem)] z-50 w-[280px]" role="menu">
+      {isOpen ? (
+        <div ref={menuRef} className="dropdown-rich absolute left-0 top-[calc(100%+0.4rem)] z-50 w-[280px]" role="menu">
           {LANGUAGE_LIST.map((lang) => {
             const isPro = !isLanguageAllowed(effectiveTier, lang);
             const isDesktopOnly =

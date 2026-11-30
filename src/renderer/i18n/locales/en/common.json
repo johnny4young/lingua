@@ -2027,6 +2027,7 @@
   "shortcuts.editor.conflict": "{{combo}} is already bound to \"{{label}}\".",
   "shortcuts.editor.invalidCombo": "Shortcuts must include Ctrl/Cmd or Alt so normal typing keeps working.",
   "shortcuts.editor.noOverrides": "All shortcuts match their defaults.",
+  "shortcuts.focusEscapeHint": "Editor Tab focus: Ctrl+M · SQL editor escape: Esc · Terminal escape: Shift+Esc",
   "shortcuts.editor.overrideCount": "{{count}} shortcut(s) customized.",
   "shortcuts.editor.export": "Export JSON",
   "shortcuts.editor.import": "Import JSON",

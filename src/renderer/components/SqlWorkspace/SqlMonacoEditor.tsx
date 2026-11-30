@@ -209,6 +209,7 @@ export function SqlMonacoEditor({
   const fontFamily = useSettingsStore((state) => state.fontFamily);
 
   const editorRef = useRef<EditorInstance | null>(null);
+  const hostRef = useRef<HTMLDivElement | null>(null);
 
   // Register the custom Lingua/preset themes on the Monaco singleton
   // before mount. `<CodeEditor>` does the same in its own beforeMount;
@@ -408,7 +409,31 @@ export function SqlMonacoEditor({
       handlersRef.current.onFormatShortcut()
     );
 
+    // Instance-scoped Escape focus escape (avoids Monaco's global addCommand keybinding
+    // leak and yields to vim mode, selections, and open editor widgets).
     disposables.push(
+      editor.onKeyDown((event) => {
+        if (
+          event.keyCode !== KeyCode.Escape ||
+          event.shiftKey ||
+          event.ctrlKey ||
+          event.metaKey ||
+          event.altKey
+        ) {
+          return;
+        }
+        if (!editor.hasTextFocus() || useSettingsStore.getState().vimMode) return;
+        const selection = editor.getSelection();
+        if (selection && !selection.isEmpty()) return;
+        if (
+          hostRef.current?.querySelector(
+            '.suggest-widget.visible, .find-widget.visible, .parameter-hints-widget.visible'
+          )
+        ) {
+          return;
+        }
+        hostRef.current?.focus();
+      }),
       editor.onDidChangeCursorSelection((event) => {
         const model = editor.getModel();
         if (!model) return;
@@ -528,7 +553,13 @@ export function SqlMonacoEditor({
   }, [paintRunGlyphs, paintHighlight]);
 
   return (
-    <div className="min-h-0 flex-1" data-testid="sql-query-editor-monaco" data-compact-gutter={compactGutter ? 'true' : undefined}>
+    <div
+      ref={hostRef}
+      tabIndex={-1}
+      className="min-h-0 flex-1 outline-none"
+      data-testid="sql-query-editor-monaco"
+      data-compact-gutter={compactGutter ? 'true' : undefined}
+    >
       <MonacoEditor
         height="100%"
         language="sql"

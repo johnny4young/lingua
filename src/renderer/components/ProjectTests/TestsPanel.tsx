@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
@@ -282,26 +282,125 @@ function TestResults({ binding }: { binding: ProjectTestBinding }) {
         </p>
       ) : null}
 
-      <div role="tree" aria-label={t('projectTests.list.label')} className="min-h-0 flex-1 overflow-y-auto" data-testid="tests-list">
-        {visibleGroups.length === 0 ? (
-          <p className="px-4 py-6 text-center text-fg-subtle">
-            {cases && cases.length > 0 ? t('projectTests.noFailures') : t('projectTests.noResults')}
-          </p>
-        ) : (
-          visibleGroups.map(group => {
+      <TestsList
+        visibleGroups={visibleGroups}
+        cases={cases}
+        filter={filter}
+        running={running}
+        runningScope={runningScope}
+        tallies={tallies}
+        isOpen={isOpen}
+        toggleGroup={toggleGroup}
+        canRun={canRun}
+        runScope={runScope}
+        selected={selected}
+        setSelected={setSelected}
+        unopened={unopened}
+        setUnopened={setUnopened}
+        openTestFailure={openTestFailure}
+      />
+
+      {showOutput ? (
+        <pre
+          id="tests-output"
+          data-testid="tests-output"
+          className="max-h-[45%] min-h-0 shrink-0 overflow-auto whitespace-pre-wrap break-words border-t border-border-subtle bg-bg-inset px-4 py-2 font-mono text-micro text-fg-base"
+        >
+          {output || t('projectTests.output.empty')}
+        </pre>
+      ) : null}
+    </>
+  );
+}
+
+interface TestsListProps {
+  readonly visibleGroups: readonly FileGroup[];
+  readonly cases: readonly ProjectTestDisplayCase[] | null;
+  readonly filter: 'all' | 'failed';
+  readonly running: boolean;
+  readonly runningScope: ProjectTestScope | null;
+  readonly tallies: ReadonlyMap<string, TestTally>;
+  readonly isOpen: (group: FileGroup) => boolean;
+  readonly toggleGroup: (group: FileGroup) => void;
+  readonly canRun: boolean;
+  readonly runScope: (scope: ProjectTestScope) => void;
+  readonly selected: string | null;
+  readonly setSelected: (key: string | null) => void;
+  readonly unopened: string | null;
+  readonly setUnopened: (key: string | null) => void;
+  readonly openTestFailure: (entry: ProjectTestDisplayCase) => Promise<boolean>;
+}
+
+function TestsList({
+  visibleGroups,
+  cases,
+  filter,
+  running,
+  runningScope,
+  tallies,
+  isOpen,
+  toggleGroup,
+  canRun,
+  runScope,
+  selected,
+  setSelected,
+  unopened,
+  setUnopened,
+  openTestFailure,
+}: TestsListProps) {
+  const { t } = useTranslation();
+  const listRef = useRef<HTMLDivElement>(null);
+  const handleListKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    const items = [...(listRef.current?.querySelectorAll<HTMLButtonElement>('button[data-tests-nav="true"]') ?? [])];
+    if (items.length === 0) return;
+    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (index < 0 && (event.key === 'Home' || event.key === 'End')) return;
+    event.preventDefault();
+    const next =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? items.length - 1
+          : event.key === 'ArrowDown'
+            ? (index + 1) % items.length
+            : (index - 1 + items.length) % items.length;
+    items[next]?.focus();
+  };
+
+  return (
+    <div
+      ref={listRef}
+      onKeyDown={handleListKeyDown}
+      className="min-h-0 flex-1 overflow-y-auto"
+      data-testid="tests-list"
+    >
+      {visibleGroups.length === 0 ? (
+        <p className="px-4 py-6 text-center text-fg-subtle">
+          {cases && cases.length > 0 ? t('projectTests.noFailures') : t('projectTests.noResults')}
+        </p>
+      ) : (
+        <ul aria-label={t('projectTests.list.label')}>
+          {visibleGroups.map(group => {
             const open = isOpen(group);
             const visibleCases = filter === 'failed' ? group.cases.filter(isCurrentFailure) : group.cases;
             const fileRunning = running && matchesScope(runningScope, group.file);
             const tally = tallies.get(group.file);
             return (
-              <div key={group.file} role="treeitem" aria-level={1} aria-expanded={open} aria-selected={false} data-testid="tests-file">
+              <li key={group.file} data-testid="tests-file">
                 <div className="group/file flex h-7 items-center gap-2 border-b border-border-subtle px-4">
                   <button
                     type="button"
+                    data-tests-nav="true"
+                    aria-expanded={open}
                     onClick={() => toggleGroup(group)}
                     className="focus-ring flex min-w-0 items-center gap-2 text-left"
                   >
-                    {open ? <ChevronDown size={11} className="shrink-0 text-fg-subtle" aria-hidden="true" /> : <ChevronRight size={11} className="shrink-0 text-fg-subtle" aria-hidden="true" />}
+                    {open ? (
+                      <ChevronDown size={11} className="shrink-0 text-fg-subtle" aria-hidden="true" />
+                    ) : (
+                      <ChevronRight size={11} className="shrink-0 text-fg-subtle" aria-hidden="true" />
+                    )}
                     <span aria-hidden className={cn('h-1.5 w-1.5 shrink-0 rounded-full', FILE_DOT[tally?.tone ?? 'pending'])} />
                     <span className="truncate font-mono text-caption font-medium text-fg-base">{group.file}</span>
                     <span className="sr-only">
@@ -330,18 +429,15 @@ function TestResults({ binding }: { binding: ProjectTestBinding }) {
                   ) : null}
                 </div>
                 {open ? (
-                  <div role="group">
+                  <ul>
                     {visibleCases.map(entry => {
                       const key = caseKey(entry);
                       const isSelected = selected === key;
                       const caseRunning = running && matchesScope(runningScope, entry.file, entry.path);
                       const failedNow = isCurrentFailure(entry);
                       return (
-                        <div
+                        <li
                           key={key}
-                          role="treeitem"
-                          aria-level={2}
-                          aria-selected={isSelected}
                           data-testid="tests-case"
                           data-status={entry.stale ? 'not-run' : entry.status}
                           className={cn('group/case', isSelected ? 'bg-accent-tint' : 'hover:bg-bg-panel-alt')}
@@ -350,6 +446,8 @@ function TestResults({ binding }: { binding: ProjectTestBinding }) {
                             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
                               <button
                                 type="button"
+                                data-tests-nav="true"
+                                aria-current={isSelected ? 'true' : undefined}
                                 onClick={() => {
                                   if (opensInEditor(entry)) {
                                     setSelected(key);
@@ -359,8 +457,11 @@ function TestResults({ binding }: { binding: ProjectTestBinding }) {
                                     });
                                   } else setSelected(isSelected ? null : key);
                                 }}
-                                className="focus-ring flex min-w-0 items-center gap-2 text-left">
-                                <span className={cn('flex shrink-0', entry.stale && 'opacity-50')}><StatusIcon status={entry.status} /></span>
+                                className="focus-ring flex min-w-0 items-center gap-2 text-left"
+                              >
+                                <span className={cn('flex shrink-0', entry.stale && 'opacity-50')}>
+                                  <StatusIcon status={entry.status} />
+                                </span>
                                 <span className={cn('truncate', failedNow ? 'text-error-fg' : 'text-fg-base', isSelected && 'font-medium')}>
                                   {entry.path.length > 0 ? (
                                     <>
@@ -391,7 +492,9 @@ function TestResults({ binding }: { binding: ProjectTestBinding }) {
                             </div>
                             {caseRunning ? <Loader2 size={13} className="animate-spin text-fg-subtle" aria-hidden="true" /> : null}
                             {entry.durationMs !== undefined && !entry.stale ? (
-                              <span className="w-12 shrink-0 text-right font-mono text-[11px] tabular-nums text-fg-muted">{formatWholeDuration(entry.durationMs)}</span>
+                              <span className="w-12 shrink-0 text-right font-mono text-[11px] tabular-nums text-fg-muted">
+                                {formatWholeDuration(entry.durationMs)}
+                              </span>
                             ) : null}
                           </div>
                           {isSelected && entry.failureMessage && (!opensInEditor(entry) || unopened === key) ? (
@@ -399,26 +502,16 @@ function TestResults({ binding }: { binding: ProjectTestBinding }) {
                               {entry.failureMessage}
                             </pre>
                           ) : null}
-                        </div>
+                        </li>
                       );
                     })}
-                  </div>
+                  </ul>
                 ) : null}
-              </div>
+              </li>
             );
-          })
-        )}
-      </div>
-
-      {showOutput ? (
-        <pre
-          id="tests-output"
-          data-testid="tests-output"
-          className="max-h-[45%] min-h-0 shrink-0 overflow-auto whitespace-pre-wrap break-words border-t border-border-subtle bg-bg-inset px-4 py-2 font-mono text-micro text-fg-base"
-        >
-          {output || t('projectTests.output.empty')}
-        </pre>
-      ) : null}
-    </>
+          })}
+        </ul>
+      )}
+    </div>
   );
 }

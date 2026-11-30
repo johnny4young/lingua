@@ -561,7 +561,7 @@ export function ConsolePanel({ quietEmpty = false }: { quietEmpty?: boolean } = 
                 className={`console-filter-chip focus-ring inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-eyebrow font-bold uppercase tracking-[0.14em] transition-colors ${
                   hiddenPayloadKinds.size > 0
                     ? 'border-border-strong/90 bg-bg-panel-alt text-foreground'
-                    : 'border-border/40 text-fg-subtle hover:border-border/80 hover:bg-bg-panel-alt/70'
+                    : 'border-border/40 text-fg-muted hover:border-border/80 hover:bg-bg-panel-alt/70 hover:text-foreground'
                 }`}
               >
                 <ListFilter size={14} aria-hidden />
