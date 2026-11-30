@@ -13,7 +13,6 @@ import type { LicenseTier } from './license';
 
 export const ENTITLEMENTS = [
   'UNLIMITED_TABS',
-  'NPM_PACKAGES',
   'SNIPPETS_UNLIMITED',
   'DEV_UTILITIES',
   'LANGUAGE_PACK_EXTENDED',

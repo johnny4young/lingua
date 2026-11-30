@@ -84,7 +84,8 @@ const SAME_ORIGIN_RUNTIME_PATTERNS = [/duckdb-eh[^/]*\.wasm$/iu, /ruby\+stdlib[^
  * this fraction of its baseline, which is the signal to re-baseline.
  */
 const BUDGET_SLACK_RATIO = 0.75;
-const BUDGET_SLACK_CATEGORIES = ['initial', 'lazy'];
+const BUDGET_SLACK_CATEGORIES = ['initial', 'lazy', 'utility'];
+const INITIAL_FILE_COUNT_SLACK = 6;
 
 function normalizeRelativePath(value) {
   return value.split(path.sep).join('/');
@@ -284,6 +285,7 @@ export function deriveBudgetsFromMeasurements(measurements) {
       const multiplier = BUDGET_HEADROOM_BY_CATEGORY[category] ?? 1.1;
       budgets[target.id][category] = {
         files: total.files,
+        ...(category === 'initial' ? { maxFiles: total.files + INITIAL_FILE_COUNT_SLACK } : {}),
         baselineBytes: total.bytes,
         baselineGzipBytes: total.gzipBytes,
         maxBytes: Math.ceil(total.bytes * multiplier),
@@ -365,6 +367,16 @@ export function compareWithBudgets(measurements, baseline, { requireAllTargets =
             message: `${targetId}.${category}.${metric} ${total[metric]} exceeds ${max}`,
           });
         }
+      }
+      if (Number.isFinite(budget?.maxFiles) && total.files > budget.maxFiles) {
+        violations.push({
+          target: targetId,
+          category,
+          metric: 'files',
+          actual: total.files,
+          max: budget.maxFiles,
+          message: `${targetId}.${category}.files ${total.files} exceeds ${budget.maxFiles}`,
+        });
       }
     }
   }

@@ -116,7 +116,8 @@ export const useTimelineStore = create<TimelineState>()((set, get) => ({
       set({ recording: null, current: 0 });
       return;
     }
-    const { live: _live, ...rest } = recording;
+    const rest = { ...recording };
+    delete rest.live;
     // Steps since the last post never arrived, so only a latest step on the thrown line is known to be the one.
     const last = rest.steps.length - 1;
     const steps = errorLine !== undefined && rest.steps[last]?.line === errorLine ? mark([...rest.steps], last, { error: true }) : rest.steps;

@@ -101,7 +101,9 @@ const LazyUtilityHeaderPills = lazy(async () => {
  * Runs in the media-query handler so the first compact render already has it hidden.
  */
 function useCompactShellLayout() {
-  const [isCompact, setIsCompact] = useState(() => window.innerWidth < COMPACT_SHELL_BREAKPOINT);
+  const [isCompact, setIsCompact] = useState(
+    () => window.matchMedia(`(max-width: ${COMPACT_SHELL_BREAKPOINT - 1}px)`).matches
+  );
 
   useEffect(() => {
     const mediaQuery = window.matchMedia(`(max-width: ${COMPACT_SHELL_BREAKPOINT - 1}px)`);
@@ -131,10 +133,11 @@ function useCompactShellLayout() {
       }
     };
 
-    setIsCompact(compact);
     mediaQuery.addEventListener('change', update);
+    const syncFrame = window.requestAnimationFrame(update);
 
     return () => {
+      window.cancelAnimationFrame(syncFrame);
       mediaQuery.removeEventListener('change', update);
     };
   }, []);

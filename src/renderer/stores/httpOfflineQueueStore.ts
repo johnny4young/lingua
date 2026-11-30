@@ -33,7 +33,8 @@ export const useHttpOfflineQueue = create<HttpOfflineQueueState>((set) => ({
   remove: (requestId) =>
     set((state) => {
       if (!(requestId in state.queued)) return state;
-      const { [requestId]: _removed, ...rest } = state.queued;
+      const rest = { ...state.queued };
+      delete rest[requestId];
       return { queued: rest };
     }),
 }));

@@ -29,7 +29,7 @@ export function prepareProjectTerminalE2eFixture(): void {
               ' \u001b[32m✓\u001b[0m src/checkout/shipping.test.ts \u001b[2m(1 test) 2ms\u001b[0m\r\n\r\n' +
               ' \u001b[2mTest Files\u001b[0m  \u001b[32m3 passed\u001b[0m (3)\r\n' +
               '      \u001b[2mTests\u001b[0m  \u001b[32m6 passed\u001b[0m (6)\r\n\r\n' +
-              '\u001b[36m$\u001b[0m node --version\r\nv24.16.0\r\n' +
+              '\u001b[36m$\u001b[0m node --version\r\nv26.13.1\r\n' +
               '\u001b[32mProject terminal ready\u001b[0m\r\n',
           });
         }, 20);

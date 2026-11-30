@@ -535,7 +535,7 @@ project file: this command uses the source inside the recording. `validate`
 remains non-executing; `replay` still exits according to execution success,
 even when its comparison reports drift.
 
-## Current-file regression suites (unreleased/source builds)
+## Current-file regression suites (CLI 1.6.0+)
 
 `lingua capsule verify <file> --target <relative-file> --json` checks the current saved file, not the captured source. `lingua capsule verify-suite <suite> --root <directory> --json` consumes suite v1. See [Capsule regression cases](CAPSULE_REGRESSION_CASES.md) for schema, bounds, trust and verdicts. Both commands ship in CLI 1.6.0 and later.
 

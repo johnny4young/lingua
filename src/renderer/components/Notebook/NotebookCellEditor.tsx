@@ -36,6 +36,7 @@ import { configureMonaco, applyTypeScriptDefaults, registerLanguageOnce } from '
 import { getActiveEditor, setActiveEditor } from '../../runtime/editorAccess';
 import { loadMonacoVim, type VimAdapter } from '../../runtime/monacoVim';
 import { useInlineLint } from '../../hooks/useInlineLint';
+import { useMonacoDocumentSync } from '../../hooks/useMonacoDocumentSync';
 import { trackNotebookCellEditorMounted } from '../../hooks/notebookTelemetry';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { monacoLanguageFor } from '../../utils/languageMeta';
@@ -264,11 +265,21 @@ function NotebookCellMonaco({
   const monacoLangId = monacoLanguageFor(language);
 
   const editorRef = useRef<EditorInstance | null>(null);
+  const monacoRef = useRef<Monaco | null>(null);
   const vimStatusBarRef = useRef<HTMLDivElement | null>(null);
   const vimAdapterRef = useRef<VimAdapter | null>(null);
   const [editorInstance, setEditorInstance] = useState<EditorInstance | null>(null);
   const [monacoInstance, setMonacoInstance] = useState<Monaco | null>(null);
   const [height, setHeight] = useState<number>(MIN_CELL_EDITOR_HEIGHT);
+
+  const { syncOnMount, handleEditorChange } = useMonacoDocumentSync({
+    value,
+    onChange,
+    editorRef,
+    monacoRef,
+    editSource: 'notebook-external',
+    language: monacoLangId,
+  });
 
   // Latest-callback refs so the once-registered Monaco commands always call
   // the current handlers without re-mounting the editor (the SqlMonacoEditor
@@ -312,6 +323,8 @@ function NotebookCellMonaco({
   const handleMount = useCallback<OnMount>(
     (editor, monaco) => {
       editorRef.current = editor;
+      monacoRef.current = monaco;
+      syncOnMount(editor, monaco);
       setEditorInstance(editor);
       setMonacoInstance(monaco);
       // A notebook tab has no main code editor, so registering the
@@ -365,16 +378,12 @@ function NotebookCellMonaco({
       });
 
       editor.onDidDispose(() => {
-        // Only relinquish the active-editor slot if we still own it. When the
-        // user switches cells, the NEXT cell's onMount calls
-        // setActiveEditor(next) BEFORE this (now-blurred) editor disposes, so
-        // an unconditional clear would clobber the new active editor and blank
-        // the status-bar cursor/lint segments.
         if (getActiveEditor() === editor) setActiveEditor(null);
         editorRef.current = null;
+        monacoRef.current = null;
       });
     },
-    [language]
+    [language, syncOnMount]
   );
 
   // Vim parity on the active cell, mirroring `<CodeEditor>`'s
@@ -410,13 +419,11 @@ function NotebookCellMonaco({
         <MonacoEditor
           height={height}
           language={monacoLangId}
-          value={value}
+          defaultValue={value}
           theme={editorTheme}
           beforeMount={handleBeforeMount}
           onMount={handleMount}
-          onChange={next => {
-            if (next !== undefined) onChange(next);
-          }}
+          onChange={handleEditorChange}
           options={{
             ...getSatelliteEditorOptions({ fontSize, fontFamily, ariaLabel }),
             lineHeight,

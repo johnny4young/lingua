@@ -7,6 +7,7 @@ The format follows Keep a Changelog and groups changes by release.
 ## [Unreleased]
 
 ### Changed
+- Web builds now coalesce small static boot modules into a shared boot-small chunk (cutting initial web boot requests from 44 to 16), performance budgets enforce initial file-count ceilings and track utility slack, and Pyodide and Ruby WASM workers evict automatically after 10 minutes of inactivity to reclaim linear memory.
 - Command bar hides the static autosave badge while local storage is healthy (still warning when storage is blocked), omits already-visible direct icon duplicates from the overflow menu on wide windows, and adds quick SQL, HTTP, and Utilities switchers to the language menu.
 - Notebook execution controls are split cleanly by scope: active-cell actions (Run cell, Run above, Run from here) live in the command bar while document actions (Run all, Restart, Clear outputs, Export) live in the notebook toolbar.
 - Start page adds an inline JS/TS/Python/SQL language switcher to the quick prompt, caps Pick up at four rows initially with a Show more toggle, and surfaces an actionable desktop-download notice when clicking desktop-only languages on the web build.

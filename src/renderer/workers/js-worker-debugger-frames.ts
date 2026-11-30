@@ -51,8 +51,12 @@ export function jsWorkerPauseFrames(
   const callStack: Omit<JsWorkerDebuggerFrame, 'calls' | 'ran' | 'parent' | 'returned'>[] = [];
   // Copies, since the frames keep moving after the pause is posted.
   for (let at: JsWorkerDebuggerFrame | undefined = paused; at; at = at.parent) {
-    const { calls: _calls, ran: _ran, parent: _parent, returned: _returned, ...frame } = at;
-    callStack.push(frame);
+    const frame: Partial<JsWorkerDebuggerFrame> = { ...at };
+    delete frame.calls;
+    delete frame.ran;
+    delete frame.parent;
+    delete frame.returned;
+    callStack.push(frame as Omit<JsWorkerDebuggerFrame, 'calls' | 'ran' | 'parent' | 'returned'>);
   }
   return {
     callStack,

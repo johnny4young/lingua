@@ -605,4 +605,31 @@ describe('performance-report', () => {
       })
     ).toThrow(/renderer/u);
   });
+
+  it('enforces initial maxFiles ceiling and tracks utility budget slack', async () => {
+    const root = await createFixtureBuild();
+    try {
+      const target = await collectBuildTarget({
+        id: 'web',
+        label: 'Web build',
+        root,
+        required: true,
+      });
+      const measurements = { schemaVersion: 1, generatedAt: new Date().toISOString(), targets: [target] };
+      const baseline = createBaseline(measurements, null);
+      expect(baseline.budgets.web.initial.maxFiles).toBe(target.categories.initial.files + 6);
+
+      const tight = structuredClone(baseline);
+      tight.budgets.web.initial.maxFiles = target.categories.initial.files - 1;
+      const violations = compareWithBudgets(measurements, tight);
+      expect(violations.some(v => v.metric === 'files' && v.category === 'initial')).toBe(true);
+
+      const slackBaseline = structuredClone(baseline);
+      slackBaseline.budgets.web.utility.baselineBytes = target.categories.utility.bytes * 2;
+      const warnings = findBudgetSlack(measurements, slackBaseline);
+      expect(warnings.some(w => w.category === 'utility' && w.metric === 'bytes')).toBe(true);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });

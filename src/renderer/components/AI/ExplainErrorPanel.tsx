@@ -17,7 +17,8 @@ import { diffLines } from '../../utils/diff';
 import { recordExplainRating, type ExplainVote } from '../../utils/explainRatings';
 import { scopeValueToString } from '../Console/richConsoleFormat';
 import { ApplyDiff, ExplainExchanges } from './ExplainConversationParts';
-import { ExplainModeSwitch, missingSetupKey } from './ExplainModeSwitch';
+import { missingSetupKey } from './aiSetupCopy';
+import { ExplainModeSwitch } from './ExplainModeSwitch';
 import { useExplainConversation } from './useExplainConversation';
 
 const FOLLOW_UP_CHIPS = ['why', 'safer', 'test'] as const;

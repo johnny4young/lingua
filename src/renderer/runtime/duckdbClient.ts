@@ -33,8 +33,6 @@
  *     same code path as web.
  */
 
-import i18next from 'i18next';
-import { sha256HexToIntegrity } from './wasmIntegrity';
 import { DuckDbEngineLifecycle } from './duckdbEngineLifecycle';
 import { openOwnedDuckDb } from './duckdbPersistence';
 import { openNativeEngine } from './duckdbNativeEngine';
@@ -50,20 +48,64 @@ import {
   type SqlQueryStatus,
   type SqlStorageMode,
 } from '../../shared/sqlWorkspace';
-import { quoteSqlTableReference } from '../../shared/sqlQuote';
 import { runClock } from '../../shared/sqlDriver';
-import { createRowAccumulator } from '../../shared/sqlResultRows';
-import { splitSqlStatements } from '../../shared/sqlStatements';
 import type { RowEditFailure } from '../../shared/sqlRowEdits';
-import { localCopyCheck, localCopyCheckFailure, localCopyComment, localCopyCreate, localCopyInsert, localCopyLines, type LocalCopyColumn, type LocalCopyOrigin } from '../../shared/sqlCopyToLocal';
-import {
-  buildImportStatements,
-  readerSql,
-  type SqlImportColumnMap,
-  type SqlImportCsvOptions,
-  type SqlImportTarget,
+import type { LocalCopyColumn, LocalCopyOrigin } from '../../shared/sqlCopyToLocal';
+import type {
+  SqlImportColumnMap,
+  SqlImportCsvOptions,
+  SqlImportTarget,
 } from '../../shared/sqlImportPlan';
+import {
+  CLOSE_EXTENSION_REPOSITORY_SQL,
+  VENDORED_DUCKDB_EXTENSIONS,
+  VENDORED_EXTENSIONS_DIR,
+  createExtensionLoader,
+  fetchRuntimeAssetWithRetry,
+  fetchVerifiedWasmUrl,
+  missingExtensionMessage,
+  missingExtensionName,
+  readExtensionToBlobUrl,
+  runWithExtensions,
+  type DuckDbExtensionLoaders,
+  type VendoredDuckDbExtension,
+} from './duckdbExtensions';
+import {
+  countSqlStatements,
+  duckDbErrorDetail,
+  errorMessageForUser,
+  mapArrowTable,
+  readResultStream,
+  type ArrowTableLike,
+  type SqlResultCursor,
+} from './duckdbArrow';
+import {
+  copyBatchesIntoTableWithEngine,
+  importFileAsTableWithEngine,
+  previewImportFileWithEngine,
+  readCountValue,
+  type ImportPreview,
+  type ImportResult,
+} from './duckdbImport';
 import '../i18n/sqlLocalEngineCatalog';
+
+export {
+  VENDORED_DUCKDB_EXTENSIONS,
+  countSqlStatements,
+  createExtensionLoader,
+  duckDbErrorDetail,
+  fetchRuntimeAssetWithRetry,
+  mapArrowTable,
+  missingExtensionMessage,
+  missingExtensionName,
+  readExtensionToBlobUrl,
+  readResultStream,
+  runWithExtensions,
+  type ArrowTableLike,
+  type ImportPreview,
+  type ImportResult,
+  type SqlResultCursor,
+};
 
 // ---------------------------------------------------------------------------
 // Public types — what the panel + tests consume.
@@ -459,186 +501,6 @@ export async function getDuckDbEngine(): Promise<DuckDbEngineHandle> {
 }
 
 /**
- * The runtime WASM is mirrored on R2 (it exceeds Cloudflare Pages' 25 MiB
- * per-file cap, so it can't ship as a Pages static asset). A large,
- * edge-uncached object can return a transient `5xx` under load, which
- * previously failed the whole SQL engine on the very first `fetch` with no
- * second chance. Retry transient failures — a `5xx` response or a thrown
- * network error (offline, DNS, reset) — with exponential backoff. A `4xx`
- * is deterministic (a Bot-Fight-Mode `403`, a `404` for a missing object)
- * and must NOT be retried: retrying only delays the inevitable failure and
- * hammers the origin. SRI requests make one attempt: integrity failures
- * can hide HTTP error statuses and cannot be classified as transient.
- * Exported for tests; `sleep` is injectable so specs
- * don't wait real time.
- */
-const DUCKDB_WASM_FETCH_MAX_RETRIES = 3;
-const DUCKDB_WASM_FETCH_BASE_DELAY_MS = 500;
-
-export async function fetchRuntimeAssetWithRetry(
-  url: string,
-  maxRetries: number = DUCKDB_WASM_FETCH_MAX_RETRIES,
-  baseDelayMs: number = DUCKDB_WASM_FETCH_BASE_DELAY_MS,
-  sleep: (ms: number) => Promise<void> = (ms) =>
-    new Promise((resolve) => setTimeout(resolve, ms)),
-  init?: RequestInit
-): Promise<Response> {
-  // Fetch validates SRI before exposing the Response, including error
-  // bodies. Do not retry an opaque rejection that could be a 403/404 or
-  // tampered payload. Recovery remains an explicit user retry.
-  if (init?.integrity) return fetch(url, init);
-
-  let lastError: Error | null = null;
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    try {
-      const response = await fetch(url, init);
-      // Only a transient server error is worth another attempt; any other
-      // status (2xx success, or a deterministic 4xx) is returned as-is for
-      // the caller's `response.ok` check to handle.
-      if (response.status < 500 || attempt === maxRetries) {
-        return response;
-      }
-      lastError = new Error(`${response.status} ${response.statusText}`);
-    } catch (networkError) {
-      // Without SRI, retry rejected requests within the bounded budget.
-      lastError = networkError instanceof Error ? networkError : new Error(String(networkError));
-      if (attempt === maxRetries) throw lastError;
-    }
-    await sleep(baseDelayMs * 2 ** attempt);
-  }
-  // Unreachable — the loop returns or throws — but keeps the type total.
-  throw lastError ?? new Error('Failed to fetch DuckDB runtime');
-}
-
-/**
- * Fetch the R2-mirrored DuckDB WASM verified against the build-time expected
- * sha256 (computed from the pnpm-lock-verified node_modules payload in
- * vite.web.config.mts) and hand back a blob URL DuckDB can instantiate from.
- * Verification is delegated to the browser through Subresource Integrity:
- * `fetch(url, { integrity })` checks the bytes off the main thread and
- * rejects on mismatch, so the previous arrayBuffer -> subtle.digest -> Blob
- * choreography (three copies of a 39 MB payload on the main thread) is gone
- * and `response.blob()` is the only materialization. A tampered bucket
- * object still fails loudly here — the existing `engine-load-failed` band
- * surfaces it — instead of being executed unchecked. SRI needs the mirror to
- * answer CORS for this origin, which the R2 bucket does for the production
- * app origin. The caller owns revoking the blob URL.
- */
-async function fetchVerifiedWasmUrl(
-  url: string,
-  expectedSha256: string
-): Promise<string> {
-  const integrity = sha256HexToIntegrity(expectedSha256);
-  let response: Response;
-  try {
-    response = await fetchRuntimeAssetWithRetry(
-      url,
-      undefined,
-      undefined,
-      undefined,
-      { integrity }
-    );
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(
-      `Failed to fetch DuckDB runtime (${reason}). Either the network dropped or the ` +
-        `mirror returned an HTTP error or failed its integrity check against sha256 ${expectedSha256}. ` +
-        'The browser does not expose the status for integrity failures; no automatic retry was attempted.',
-      { cause: error }
-    );
-  }
-  if (!response.ok) {
-    throw new Error(
-      `Failed to fetch DuckDB runtime (${response.status} ${response.statusText})`
-    );
-  }
-  return URL.createObjectURL(await response.blob());
-}
-
-const VENDORED_EXTENSIONS_DIR = '../duckdb-extensions/v1.4.3/wasm_eh';
-const EXTENSION_FETCH_TIMEOUT_MS = 15_000;
-
-/** Extensions Lingua ships; DuckDB reaches for any other one by name and fails. */
-export const VENDORED_DUCKDB_EXTENSIONS = ['json', 'icu', 'parquet'] as const;
-type VendoredDuckDbExtension = (typeof VENDORED_DUCKDB_EXTENSIONS)[number];
-type DuckDbExtensionLoaders = Record<VendoredDuckDbExtension, () => Promise<boolean>>;
-
-/** Keeps DuckDB off its own host. An autoload through this repository traps in the EH build, so autoloading stays off. */
-const CLOSE_EXTENSION_REPOSITORY_SQL = ["SET custom_extension_repository='data:'", 'SET autoload_known_extensions=false'];
-/** `LOAD` and `ATTACH` reach the closed repository; anything else is named by the catalog error. */
-const MISSING_EXTENSION_ERROR = /(?:Failed to load 'data:[^']*\/|but it exists in the )([a-z0-9_]+)(?:\.duckdb_extension\.wasm'| extension)/;
-/** Parquet weighs too much to load for everyone, so the first SQL that names it pays. */
-const PARQUET_SQL = /parquet/i;
-
-/** The extension a failed statement needed, when DuckDB's closed repository is why it failed. */
-export function missingExtensionName(err: unknown): string | undefined {
-  const raw = err instanceof Error ? err.message : String(err ?? '');
-  return MISSING_EXTENSION_ERROR.exec(raw)?.[1];
-}
-
-const isVendoredExtension = (name: string | undefined): name is VendoredDuckDbExtension =>
-  (VENDORED_DUCKDB_EXTENSIONS as readonly string[]).includes(name ?? '');
-
-/**
- * DuckDB's own request for an extension blocks its worker with no time limit,
- * so it gets a local URL. It names the extension after the URL's last segment.
- */
-export async function readExtensionToBlobUrl(url: string): Promise<string> {
-  const file = url.slice(url.lastIndexOf('/') + 1);
-  const response = await fetch(url, { signal: AbortSignal.timeout(EXTENSION_FETCH_TIMEOUT_MS) });
-  if (!response.ok) throw new Error(`Failed to fetch ${file} (${response.status})`);
-  return `${URL.createObjectURL(await response.blob())}#/${file}`;
-}
-
-/** A failed load leaves the next call free to retry; DuckDB checks the file's signature. */
-export function createExtensionLoader(
-  run: (sql: string) => Promise<void>,
-  readToBlobUrl: () => Promise<string>
-): () => Promise<boolean> {
-  let loading: Promise<boolean> | null = null;
-  const load = async (): Promise<boolean> => {
-    const blobUrl = await readToBlobUrl();
-    try {
-      await run(`LOAD '${blobUrl}'`);
-      return true;
-    } finally {
-      URL.revokeObjectURL(blobUrl);
-    }
-  };
-  return () =>
-    (loading ??= load().catch(() => {
-      loading = null;
-      return false;
-    }));
-}
-
-/**
- * Loads what `sql` needs before it runs. SQL can need an extension without naming
- * it, through a saved view or after a failed load at start, so a statement that
- * failed for one it ships runs again. Only one statement: a script may have written.
- */
-export async function runWithExtensions<T>(
-  sql: string,
-  run: () => Promise<T>,
-  loaders: DuckDbExtensionLoaders,
-  wasStopped: () => boolean
-): Promise<T> {
-  const load = async (loader: () => Promise<boolean>): Promise<boolean> => {
-    const loaded = await loader();
-    if (wasStopped()) throw new Error('Query cancelled');
-    return loaded;
-  };
-  if (PARQUET_SQL.test(sql)) await load(loaders.parquet);
-  try {
-    return await run();
-  } catch (err) {
-    const name = missingExtensionName(err);
-    if (!isVendoredExtension(name) || countSqlStatements(sql) !== 1 || !(await load(loaders[name]))) throw err;
-    return run();
-  }
-}
-
-/**
  * Production factory. Dynamically imports `@duckdb/duckdb-wasm` so
  * the bundler emits it on the `duckdb-wasm` chunk (see
  * `vite.web.config.mts` + `vite.renderer.config.mts`). Desktop keeps
@@ -841,155 +703,6 @@ async function wasmEngineFactory(): Promise<DuckDbEngineHandle> {
 // exercise it without the full DuckDB stack.
 // ---------------------------------------------------------------------------
 
-/**
- * Minimal Arrow Table-like shape we depend on. The real DuckDB-WASM
- * returns an `apache-arrow` `Table`; tests pass a fixture that
- * matches this surface.
- */
-export interface ArrowTableLike {
-  numRows: number;
-  schema: { fields: Array<{ name: string; type: { toString(): string } }> };
-  toArray: () => Array<Record<string, unknown>>;
-}
-
-/**
- * Convert an Arrow Table to the JSON-serialisable preview row set
- * with the row + byte caps applied. Pure function — no side effects.
- */
-export function mapArrowTable(table: ArrowTableLike): {
-  columns: SqlColumnMetadata[];
-  rows: Array<Record<string, unknown>>;
-  rowCount: number;
-  tooLarge: boolean;
-} {
-  const accumulator = createRowAccumulator(table.schema.fields);
-  const allRows = table.toArray();
-  accumulator.add(allRows);
-  const rowCount = allRows.length;
-  return {
-    columns: accumulator.columns,
-    rows: accumulator.rows,
-    rowCount,
-    tooLarge: accumulator.isFull() && accumulator.rows.length < rowCount,
-  };
-}
-
-/** Rows past the window of a result whose stream stays open, read on demand ("Load more"). */
-export interface SqlResultCursor {
-  /**
-   * Reads up to `limit` more rows within `maxBytes` of JSON; `done` once DuckDB
-   * has no more. Fewer rows with `done` false means the byte budget filled.
-   */
-  next(limit: number, maxBytes?: number): Promise<{ rows: Array<Record<string, unknown>>; done: boolean; bytes: number }>;
-  /** Stops the statement and releases its connection. Safe to call twice. */
-  close(): Promise<void>;
-}
-
-function createResultCursor(
-  fields: ArrowTableLike['schema']['fields'],
-  pending: Array<Record<string, unknown>>,
-  stream: DuckDbResultStream,
-  release: () => Promise<void>
-): SqlResultCursor {
-  let buffered = pending;
-  let done = false;
-  let closed = false;
-  const close = async () => {
-    if (closed) return;
-    closed = true;
-    done = true;
-    buffered = [];
-    await release().catch(() => {});
-  };
-  return {
-    async next(limit, maxBytes = Number.POSITIVE_INFINITY) {
-      const accumulator = createRowAccumulator(fields, { maxRows: limit, maxBytes });
-      while (!accumulator.isFull() && !closed) {
-        if (buffered.length === 0) {
-          if (done) break;
-          // A failed read throws to the caller: treating it as the end would pass a partial result off as whole.
-          const batch = await stream.next();
-          if (batch === null) {
-            done = true;
-            break;
-          }
-          buffered = batch.toArray();
-          continue;
-        }
-        const taken = accumulator.add(buffered);
-        buffered = buffered.slice(taken);
-      }
-      const exhausted = done && buffered.length === 0;
-      if (exhausted) await close();
-      return { rows: accumulator.rows, done: exhausted || closed, bytes: accumulator.bytes() };
-    },
-    close,
-  };
-}
-
-/**
- * Reads a streamed result until it ends or the window fills. On a full
- * window it cancels the rest and the row count becomes a lower bound;
- * with `keepOpen` it hands back a cursor over the rest instead.
- */
-export async function readResultStream(
-  stream: DuckDbResultStream,
-  cancel?: () => Promise<boolean>,
-  options: { keepOpen?: () => Promise<void> } = {}
-): Promise<{
-  columns: SqlColumnMetadata[];
-  rows: Array<Record<string, unknown>>;
-  rowCount: number;
-  tooLarge: boolean;
-  rowCountIsLowerBound: boolean;
-  cursor?: SqlResultCursor;
-}> {
-  let accumulator: ReturnType<typeof createRowAccumulator> | null = null;
-  let seen = 0;
-  let stoppedEarly = false;
-  // Raw rows read past the window: the rest of the last batch, then the peeked one.
-  let pending: Array<Record<string, unknown>> = [];
-  for (let batch = await stream.next(); batch !== null; batch = await stream.next()) {
-    accumulator ??= createRowAccumulator(batch.schema.fields);
-    const rows = batch.toArray();
-    seen += rows.length;
-    const taken = accumulator.add(rows);
-    if (accumulator.isFull()) {
-      pending = rows.slice(taken);
-      // Rows left in this batch, or any later batch, mean the total is unknown.
-      const peek = taken < rows.length ? null : await stream.next().catch(() => true as const);
-      if (peek !== null && peek !== true) pending = peek.toArray();
-      stoppedEarly = taken < rows.length || peek !== null;
-      break;
-    }
-  }
-  accumulator ??= createRowAccumulator(stream.fields());
-  const keepOpen = options.keepOpen;
-  const cursor =
-    stoppedEarly && keepOpen
-      ? createResultCursor(stream.fields(), pending, stream, async () => {
-          await cancel?.().catch(() => false);
-          await keepOpen();
-        })
-      : undefined;
-  if (stoppedEarly && !cursor) {
-    try {
-      await cancel?.();
-    } catch {
-      /* the window is already read; a failed cancel only wastes engine time */
-    }
-  }
-  const rowCount = stoppedEarly ? Math.max(seen, accumulator.rows.length) : seen;
-  return {
-    columns: accumulator.columns,
-    rows: accumulator.rows,
-    rowCount,
-    tooLarge: stoppedEarly || accumulator.rows.length < rowCount,
-    rowCountIsLowerBound: stoppedEarly,
-    ...(cursor ? { cursor } : {}),
-  };
-}
-
 // ---------------------------------------------------------------------------
 // executeQuery — the public entry point the panel consumes.
 // ---------------------------------------------------------------------------
@@ -1021,48 +734,6 @@ function isTimeoutSentinel(value: unknown): value is QueryTimeoutSentinel {
     value !== null &&
     (value as Partial<QueryTimeoutSentinel>).__sqlWorkspaceTimeout === true
   );
-}
-
-/** A sentence for a statement that failed for want of an extension; undefined for any other failure. */
-export function missingExtensionMessage(err: unknown): string | undefined {
-  const name = missingExtensionName(err);
-  if (!name) return undefined;
-  return i18next.t(isVendoredExtension(name) ? 'sqlWorkspace.extension.notLoaded' : 'sqlWorkspace.extension.notIncluded', { name });
-}
-
-/** A parser error comes as JSON on a streamed statement and with its source line twice on a script. */
-function readableDuckDbError(raw: string): string {
-  if (raw.startsWith('{"exception_type"')) {
-    try {
-      const { exception_type: type, exception_message: message } = JSON.parse(raw) as Record<string, string>;
-      return `${type} Error: ${message}`;
-    } catch {
-      return raw;
-    }
-  }
-  return raw.replace(/(\n\nLINE [\s\S]*)\1$/, '$1');
-}
-
-/** The native engine locks DuckDB's settings so SQL cannot widen its file access. */
-const LOCKED_SETTING_ERROR = /Cannot change configuration option "([^"]+)" - the configuration has been locked/;
-
-function errorMessageForUser(err: unknown, fallback: string): string {
-  const missing = missingExtensionMessage(err);
-  if (missing) return missing;
-  const locked = LOCKED_SETTING_ERROR.exec(err instanceof Error ? err.message : String(err ?? ''));
-  if (locked) return i18next.t('sqlWorkspace.nativeEngine.settingFixed', { name: locked[1] });
-  return readableDuckDbError(err instanceof Error ? err.message : String(err ?? fallback));
-}
-
-/** DuckDB's own reason for a failure, or undefined when it gave none. */
-export function duckDbErrorDetail(err: unknown): string | undefined {
-  const message = errorMessageForUser(err, '');
-  return message.trim() === '' ? undefined : message;
-}
-
-/** Statement count for the UX badge and the stream decision, from the shared splitter. */
-export function countSqlStatements(query: string): number {
-  return splitSqlStatements(query).length;
 }
 
 function emptyOutcome(
@@ -1391,265 +1062,34 @@ export async function restartDuckDbEngine(): Promise<void> {
 // import never leaves a phantom file pinned in the engine.
 // ---------------------------------------------------------------------------
 
-/** Number of rows shown in the import preview modal's sample table. */
-const IMPORT_PREVIEW_SAMPLE_ROWS = 10;
-
-/**
- * Map an import format to its DuckDB reader call against a registered
- * virtual file `name`. The name is single-quote-escaped because it is
- * spliced into a SQL string literal (the file name, NOT an identifier).
- */
-/**
- * Register a defensive COPY of the bytes. `AsyncDuckDB.registerFileBuffer`
- * postMessages the buffer to the worker with the underlying ArrayBuffer as
- * a transferable, which DETACHES the original `Uint8Array` on the main
- * thread. The import flow registers the same file twice (preview then
- * import), so handing the worker a fresh copy each time keeps the caller's
- * buffer alive for the second registration. A 25 MiB cap bounds
- * the copy cost.
- */
-async function registerFileCopy(
-  engine: DuckDbEngineHandle,
-  name: string,
-  bytes: Uint8Array
-): Promise<void> {
-  // `slice()` returns a new Uint8Array backed by a fresh ArrayBuffer, so
-  // the worker transfer detaches the copy, never the caller's buffer.
-  await engine.registerFile!(name, bytes.slice());
-}
-
-/**
- * A stable, collision-resistant virtual file name for the engine's file
- * registry. The user-supplied file name is never used directly (it could
- * collide or carry odd characters); the registered name only needs to be
- * unique per registration and match the reader call.
- */
-function virtualFileName(format: SqlImportFormat): string {
-  const id =
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID()
-      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  return `lingua_import_${id}.${format}`;
-}
-
-/** Outcome of {@link previewImportFile}. */
-export interface ImportPreview {
-  /** Column names in result order. */
-  columns: string[];
-  /** Arrow type of each column, as DuckDB read it. */
-  types: string[];
-  /** Up to {@link IMPORT_PREVIEW_SAMPLE_ROWS} sample rows, column-ordered. */
-  sampleRows: unknown[][];
-  /** Total row count in the source file (NOT just the sample). */
-  rowCount: number;
-}
-
-/** Outcome of {@link importFileAsTable}. */
-export interface ImportResult {
-  /** The table name actually created (the de-collided, validated name). */
-  table: string;
-  /** Total rows inserted into the new table. */
-  rowCount: number;
-}
-
-/**
- * Register `bytes` as a virtual file and read a sample + total count for
- * the import preview modal — WITHOUT creating a table. The registered
- * file is dropped before this resolves, so a preview leaves no engine
- * state behind. Throws on a parse / read failure (the caller maps it to
- * the `errorParse` notice); the file is still dropped via `finally`.
- */
 export async function previewImportFile(args: {
   fileName: string;
   format: SqlImportFormat;
   bytes: Uint8Array;
   csv?: SqlImportCsvOptions;
 }): Promise<ImportPreview> {
-  const engine = await getDuckDbEngine();
-  if (typeof engine.registerFile !== 'function') {
-    throw new Error('This SQL engine cannot register files for import.');
-  }
-  const name = virtualFileName(args.format);
-  await registerFileCopy(engine, name, args.bytes);
-  const connection = await engine.connect();
-  try {
-    const reader = readerSql(args.format, engine.filePath?.(name) ?? name, args.csv);
-    const sample = await connection.query(
-      `SELECT * FROM ${reader} LIMIT ${IMPORT_PREVIEW_SAMPLE_ROWS}`
-    );
-    const countResult = await connection.query(
-      `SELECT count(*) AS n FROM ${reader}`
-    );
-    const columns = sample.columns.map((column) => column.name);
-    const sampleRows: unknown[][] = sample.rows.map((row) =>
-      columns.map((column) => row[column] ?? null)
-    );
-    const rowCount = readCountValue(countResult.rows[0]?.['n']);
-    return { columns, types: sample.columns.map((column) => column.type), sampleRows, rowCount };
-  } finally {
-    try {
-      await connection.close();
-    } catch {
-      /* defensive */
-    }
-    try {
-      await engine.dropFile?.(name);
-    } catch {
-      /* best-effort — a leaked virtual file is harmless and small */
-    }
-  }
+  return previewImportFileWithEngine(getDuckDbEngine, args);
 }
 
-/**
- * Register `bytes` as a virtual file and create a table from it via
- * `CREATE TABLE <ident> AS SELECT * FROM read_*(…)`. `tableName` MUST be
- * a pre-validated, collision-free identifier (see `isValidTableName` /
- * `dedupeTableName` in shared) — it is double-quote-escaped and spliced
- * as the table identifier. Returns the created table + its row count.
- * Throws on a parse / DDL failure (so no table is created and the caller
- * surfaces `errorParse`); the virtual file is dropped via `finally`
- * either way.
- *
- * When persistent (OPFS), a best-effort CHECKPOINT flushes the new table
- * to disk so it survives a reload — mirroring `executeQuery`'s
- * durability pass.
- */
 export async function importFileAsTable(args: {
   fileName: string;
-  /** A new table's name; ignored when `target` names an existing table. */
   tableName: string;
   format: SqlImportFormat;
   bytes: Uint8Array;
   csv?: SqlImportCsvOptions;
-  /** Defaults to a new table named `tableName` with every column as read. */
   target?: SqlImportTarget;
   mapping?: ReadonlyArray<SqlImportColumnMap>;
 }): Promise<ImportResult> {
-  const engine = await getDuckDbEngine();
-  if (typeof engine.registerFile !== 'function') {
-    throw new Error('This SQL engine cannot register files for import.');
-  }
-  const name = virtualFileName(args.format);
-  const file = engine.filePath?.(name) ?? name;
-  await registerFileCopy(engine, name, args.bytes);
-  const connection = await engine.connect();
-  const target: SqlImportTarget = args.target ?? { mode: 'new', table: args.tableName };
-  let inTransaction = false;
-  try {
-    let mapping = args.mapping;
-    if (!mapping) {
-      const probe = await connection.query(`SELECT * FROM ${readerSql(args.format, file, args.csv)} LIMIT 0`);
-      mapping = probe.columns.map((column) => ({ source: column.name, target: column.name }));
-    }
-    let inserted: number | null = null;
-    for (const statement of buildImportStatements({ format: args.format, file, csv: args.csv, target, mapping })) {
-      if (statement === 'BEGIN TRANSACTION') inTransaction = true;
-      const result = await connection.query(statement);
-      if (statement.startsWith('INSERT INTO')) inserted = readCountValue(result.rows[0]?.['Count']);
-      if (statement === 'COMMIT') inTransaction = false;
-    }
-    const ident = quoteSqlTableReference(target.table, target.mode === 'existing' ? target.schema : undefined);
-    const rowCount =
-      inserted ?? readCountValue((await connection.query(`SELECT count(*) AS n FROM ${ident}`)).rows[0]?.['n']);
-    if (resolvedStorageMode === 'opfs') {
-      try {
-        await connection.query('CHECKPOINT');
-      } catch {
-        /* durability is best-effort; the table already exists */
-      }
-    }
-    return { table: target.table, rowCount };
-  } catch (err) {
-    // A failed row leaves an existing table as it was.
-    if (inTransaction) await connection.query('ROLLBACK').catch(() => undefined);
-    throw err;
-  } finally {
-    try {
-      await connection.close();
-    } catch {
-      /* defensive */
-    }
-    try {
-      await engine.dropFile?.(name);
-    } catch {
-      /* best-effort */
-    }
-  }
+  return importFileAsTableWithEngine(getDuckDbEngine, () => resolvedStorageMode === 'opfs', args);
 }
 
-/**
- * Creates `table` and fills it from `batches` in one transaction, then
- * records where it came from. A failed batch or Cancel rolls everything
- * back, so a half-copied table never exists.
- */
 export async function copyBatchesIntoTable(args: {
   table: string;
   columns: ReadonlyArray<LocalCopyColumn>;
-  /** Each column's name in the incoming rows, in table order. */
   sourceNames: ReadonlyArray<string>;
   batches: AsyncIterable<ReadonlyArray<Record<string, unknown>>>;
   origin: LocalCopyOrigin;
   signal?: AbortSignal;
 }): Promise<{ rowCount: number }> {
-  const engine = await getDuckDbEngine();
-  if (typeof engine.registerFile !== 'function') {
-    throw new Error('This SQL engine cannot register files for import.');
-  }
-  const encoder = new TextEncoder();
-  const connection = await engine.connect();
-  let rowCount = 0;
-  let open = false;
-  try {
-    await connection.query('BEGIN TRANSACTION');
-    open = true;
-    await connection.query(localCopyCreate(args.table, args.columns));
-    for await (const batch of args.batches) {
-      if (args.signal?.aborted) throw new DOMException('The copy was cancelled.', 'AbortError');
-      if (batch.length === 0) continue;
-      const name = virtualFileName('json');
-      await engine.registerFile(name, encoder.encode(localCopyLines(batch, args.sourceNames, args.columns)));
-      try {
-        const file = engine.filePath?.(name) ?? name;
-        const check = localCopyCheck(args.columns, file);
-        if (check) {
-          const failure = localCopyCheckFailure(args.columns, (await connection.query(check)).rows[0]);
-          if (failure) throw failure;
-        }
-        await connection.query(localCopyInsert(args.table, args.columns, file));
-      } finally {
-        await engine.dropFile?.(name).catch(() => undefined);
-      }
-      rowCount += batch.length;
-    }
-    if (args.signal?.aborted) throw new DOMException('The copy was cancelled.', 'AbortError');
-    await connection.query(localCopyComment(args.table, args.origin));
-    await connection.query('COMMIT');
-    open = false;
-    if (resolvedStorageMode === 'opfs') await connection.query('CHECKPOINT').catch(() => undefined);
-    return { rowCount };
-  } catch (err) {
-    if (open) await connection.query('ROLLBACK').catch(() => undefined);
-    throw err;
-  } finally {
-    await connection.close().catch(() => undefined);
-  }
-}
-
-/**
- * Coerce a DuckDB `count(*)` cell into a finite number. DuckDB returns
- * `BIGINT` counts, which `mapArrowTable` stringifies; this parses the
- * string (or number) back to a safe integer, falling back to `0`.
- */
-function readCountValue(value: unknown): number {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return Math.max(0, Math.trunc(value));
-  }
-  if (typeof value === 'bigint') {
-    return Number(value);
-  }
-  if (typeof value === 'string') {
-    const parsed = Number(value);
-    return Number.isFinite(parsed) ? Math.max(0, Math.trunc(parsed)) : 0;
-  }
-  return 0;
+  return copyBatchesIntoTableWithEngine(getDuckDbEngine, () => resolvedStorageMode === 'opfs', args);
 }

@@ -3,10 +3,8 @@ import i18next from 'i18next';
 import { useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initI18n } from '@/i18n';
-import {
-  SettingsSectionChips,
-  activeSectionIndex,
-} from '@/components/Settings/SettingsSectionChips';
+import { SettingsSectionChips } from '@/components/Settings/SettingsSectionChips';
+import { activeSectionIndex } from '@/components/Settings/settingsSectionIndex';
 
 function Harness({ labels }: { labels: string[] }) {
   const panelRef = useRef<HTMLDivElement>(null);

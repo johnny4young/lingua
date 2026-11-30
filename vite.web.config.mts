@@ -17,6 +17,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { applySharedEnvDefaults, getSharedBuildDefines } from './build/appBuildMetadata.mts';
+import { bootSmallGroup } from './build/bootChunk.mts';
 import { copyRuntimeAssetsPlugin } from './build/copyRuntimeAssetsPlugin.mts';
 import { loadRepoRootEnv, resolveBuildTimeEnvVar } from './build/resolveEnv.mts';
 import { injectRuntimePreconnect } from './build/runtimePreconnect.mts';
@@ -177,6 +178,9 @@ export default defineConfig(({ command, mode }) => {
             groups: [
               // This correctness pin is smaller than the vendor threshold.
               { name: 'vite-preload', test: /preload-helper/, priority: 100, minSize: 0 },
+              // Coalesce small static boot modules into one chunk to avoid
+              // dozens of tiny HTTP requests before first paint.
+              bootSmallGroup(__dirname),
               // Vendor code below is split so a deploy that touches app code
               // does not invalidate the framework bytes returning visitors
               // already cached. Every group is vendor-only on purpose: app

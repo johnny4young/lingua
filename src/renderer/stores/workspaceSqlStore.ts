@@ -561,7 +561,9 @@ export const useWorkspaceSqlStore = create<WorkspaceSqlState>()(
 attachCrossTabSync(useWorkspaceSqlStore, {
   // The storage backing describes this tab's engine, not stored data.
   defaults: () => {
-    const { storageMode: _mode, storageRequestedMode: _requested, ...stored } = createInitialState();
+    const { storageMode, storageRequestedMode, ...stored } = createInitialState();
+    void storageMode;
+    void storageRequestedMode;
     return stored;
   },
   keepLocal: (next, live) => {

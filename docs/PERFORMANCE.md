@@ -335,6 +335,15 @@ ms first TypeScript Run. These wall-clock values remain diagnostic rather than
 budgets; the stable outcome is the empty eager-package evidence and the
 blocking raw/gzip ceiling.
 
+### Current Node 26 baseline (2026-11-30)
+
+With `boot-small` applied to both the desktop renderer and standalone web
+bundles and `utility` tracked alongside `initial` and `lazy` for slack:
+
+- **Web initial:** 16 files, 1.19 MiB raw, 328.5 KiB gzip (down from 44 files / 336.1 KiB gzip in v2.4.0 before `boot-small`; +22 KiB gzip vs. the 2026-09-04 22-file / 306.5 KiB baseline due to features added through v2.4.0, re-baselined with a `maxFiles: 22` ceiling).
+- **Desktop renderer initial:** 16 files, 1.18 MiB raw, 324.8 KiB gzip (`maxFiles: 22`).
+- **Idle WASM eviction:** Pyodide (when no notebook scope is active) and Ruby WASM workers evict after 10 minutes of inactivity and lazily re-instantiate on the next run.
+
 ## Progressive onboarding and dependency detection
 
 Completed onboarding and background package classification are not first-paint

@@ -20,7 +20,7 @@ import {
 import { LICENSE_TIERS } from '../../src/shared/license';
 
 describe('entitlements policy', () => {
-  it('ENTITLEMENTS enum covers the 11 entries named in the scope', () => {
+  it('ENTITLEMENTS enum covers the 10 active entries', () => {
     expect([...ENTITLEMENTS].sort()).toEqual(
       [
         'BENCHMARK',
@@ -30,7 +30,6 @@ describe('entitlements policy', () => {
         'LANGUAGE_PACK_EXTENDED',
         'LOCAL_AI',
         'NOTEBOOK_MODE',
-        'NPM_PACKAGES',
         'SNIPPETS_UNLIMITED',
         'THEME_PACK_EXTENDED',
         'UNLIMITED_TABS',

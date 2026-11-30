@@ -51,6 +51,7 @@ import { configureMonaco } from '../../monaco';
 import { defineCustomThemes } from '../Editor/editorThemes';
 import { getSatelliteEditorOptions } from '../Editor/editorOptions';
 import { useCompactGutter } from '../Editor/useCompactGutter';
+import { useMonacoDocumentSync } from '../../hooks/useMonacoDocumentSync';
 import { quoteSqlIdentifier, quoteSqlTableReference } from './sqlResultFormatters';
 import type { SqlEngineKind } from '../../../shared/sqlConnections';
 import { sqlDialect } from '../../../shared/sqlDialect';
@@ -60,11 +61,8 @@ import { sqlDialect } from '../../../shared/sqlDialect';
 configureMonaco();
 
 type EditorInstance = Parameters<OnMount>[0];
-type ViewState = ReturnType<EditorInstance['saveViewState']>;
 
 const DOCUMENT_SCHEME = 'lingua-sql';
-
-const MAX_PENDING_ECHOES = 64;
 
 // Mirror `goCompletions.ts`: derive the completion-provider param types from
 // the Monaco namespace so the inline provider object below type-checks without
@@ -301,51 +299,24 @@ export function SqlMonacoEditor({
     editor.focus();
   }, [moveCursorTo]);
 
-  const typedValueRef = useRef(value);
-  // Texts emitted since the parent last caught up, oldest first. The parent renders them in
-  // order, so a render of one is stale rather than external; the cap bounds a long lag.
-  const pendingEchoesRef = useRef<string[]>([]);
-  const applyingExternalRef = useRef(false);
-  const documentKeyRef = useRef(documentKey);
-  const viewStatesRef = useRef(new Map<string, ViewState>());
-  useEffect(() => {
-    const echoes = pendingEchoesRef.current;
-    const editor = editorRef.current;
-    if (documentKey !== documentKeyRef.current) {
-      const previousKey = documentKeyRef.current;
-      documentKeyRef.current = documentKey;
-      echoes.length = 0;
-      typedValueRef.current = value;
-      if (!editor) return;
-      const monaco = monacoRef.current;
-      if (monaco && documentKey !== undefined) {
-        showDocument(editor, monaco, documentKey, value, previousKey, viewStatesRef.current, applyingExternalRef);
-      } else replaceModelText(editor, value, applyingExternalRef, false);
-      // Resetting the model clears its decorations.
-      paintRunGlyphs();
-      paintHighlight();
-      return;
-    }
-    const echo = echoes.indexOf(value);
-    if (echo >= 0) {
-      echoes.splice(0, echo + 1);
-      return;
-    }
-    if (value === typedValueRef.current) return;
-    echoes.length = 0;
-    typedValueRef.current = value;
-    if (editor) replaceModelText(editor, value, applyingExternalRef, true);
-  }, [value, documentKey, paintRunGlyphs, paintHighlight]);
-  const documentKeysKey = documentKeys?.join('\n');
-  useEffect(() => {
-    const monaco = monacoRef.current;
-    if (!monaco || documentKeysKey === undefined) return;
-    const live = new Set(documentKeysKey.split('\n').map((key) => documentUri(monaco, key).toString()));
-    for (const model of monaco.editor.getModels()) {
-      if (model.uri.scheme !== DOCUMENT_SCHEME || live.has(model.uri.toString())) continue;
-      if (editorRef.current?.getModel() !== model) model.dispose();
-    }
-  }, [documentKeysKey]);
+  const handleDocumentSwitched = useCallback(() => {
+    paintRunGlyphs();
+    paintHighlight();
+  }, [paintRunGlyphs, paintHighlight]);
+
+  const { syncOnMount, handleEditorChange } = useMonacoDocumentSync({
+    value,
+    onChange,
+    editorRef,
+    monacoRef,
+    editSource: 'sql-external',
+    language: 'sql',
+    documentScheme: DOCUMENT_SCHEME,
+    documentExtension: '.sql',
+    documentKey,
+    documentKeys,
+    onDocumentSwitched: handleDocumentSwitched,
+  });
   const insertedNonceRef = useRef(insertAtCursor?.nonce ?? 0);
   useEffect(() => {
     const editor = editorRef.current;
@@ -361,13 +332,7 @@ export function SqlMonacoEditor({
     editorRef.current = editor;
     setMountedEditor(editor);
     monacoRef.current = monaco;
-    const key = documentKeyRef.current;
-    if (key !== undefined) {
-      showDocument(editor, monaco, key, typedValueRef.current, undefined, viewStatesRef.current, applyingExternalRef);
-    } else if (editor.getModel()?.getValue() !== typedValueRef.current) {
-      // `value` may have changed while Monaco was loading.
-      replaceModelText(editor, typedValueRef.current, applyingExternalRef, false);
-    }
+    syncOnMount(editor, monaco);
     // INVARIANT: do NOT call setActiveEditor here — this surface stays
     // out of the global editor-access registry on purpose.
 
@@ -554,7 +519,7 @@ export function SqlMonacoEditor({
       glyphsRef.current = null;
       setMountedEditor(null);
     });
-  }, [paintRunGlyphs, paintHighlight]);
+  }, [paintRunGlyphs, paintHighlight, syncOnMount]);
 
   return (
     <div
@@ -570,82 +535,11 @@ export function SqlMonacoEditor({
         defaultValue={value}
         theme={editorTheme}
         beforeMount={handleBeforeMount}
-        onChange={(next) => {
-          if (next === undefined || applyingExternalRef.current) return;
-          typedValueRef.current = next;
-          const echoes = pendingEchoesRef.current;
-          echoes.push(next);
-          if (echoes.length > MAX_PENDING_ECHOES) echoes.shift();
-          onChange(next);
-        }}
+        onChange={handleEditorChange}
         onMount={handleMount}
         keepCurrentModel={documentKey !== undefined}
         options={{ ...getSatelliteEditorOptions({ fontSize, fontFamily, ariaLabel, compactGutter }), glyphMargin: true }}
       />
     </div>
   );
-}
-
-/**
- * Replaces the whole model, scrolled to the left edge so short lines stay visible. Format and
- * inserts stay undoable; a new document starts its own undo history, even with the same text.
- */
-function replaceModelText(
-  editor: EditorInstance,
-  text: string,
-  applying: { current: boolean },
-  undoable: boolean
-): void {
-  const model = editor.getModel();
-  if (!model) return;
-  const sameText = model.getValue() === text;
-  if (sameText && undoable) return;
-  // Same text keeps the cursor and scroll (Save As, Duplicate); only the undo stack resets.
-  const viewState = sameText ? editor.saveViewState() : null;
-  applying.current = true;
-  try {
-    if (undoable) {
-      editor.executeEdits('sql-external', [{ range: model.getFullModelRange(), text, forceMoveMarkers: true }]);
-      editor.pushUndoStop();
-    } else {
-      model.setValue(text);
-    }
-  } finally {
-    applying.current = false;
-  }
-  if (viewState) editor.restoreViewState(viewState);
-  else editor.setScrollLeft(0);
-}
-
-function documentUri(monaco: Monaco, key: string) {
-  return monaco.Uri.from({ scheme: DOCUMENT_SCHEME, path: `/${encodeURIComponent(key)}.sql` });
-}
-
-/**
- * Shows `key`'s own model, so a query keeps its undo history, cursor and scroll while others are
- * open. A new copy of the previous text (Save As, Duplicate) starts where the previous one was.
- */
-function showDocument(
-  editor: EditorInstance,
-  monaco: Monaco,
-  key: string,
-  text: string,
-  previousKey: string | undefined,
-  viewStates: Map<string, ViewState>,
-  applying: { current: boolean }
-): void {
-  const previous = editor.getModel();
-  const previousView = editor.saveViewState();
-  if (previousKey !== undefined) viewStates.set(previousKey, previousView);
-  const uri = documentUri(monaco, key);
-  const existing = monaco.editor.getModel(uri);
-  const model = existing ?? monaco.editor.createModel(text, 'sql', uri);
-  if (model !== previous) editor.setModel(model);
-  if (existing && existing.getValue() !== text) replaceModelText(editor, text, applying, true);
-  const saved = viewStates.get(key);
-  if (saved) editor.restoreViewState(saved);
-  else if (!existing && previous?.getValue() === text) editor.restoreViewState(previousView);
-  else editor.setScrollLeft(0);
-  // The wrapper's own first model has no key; this host owns keyed models from here on.
-  if (previous && previous !== model && previous.uri.scheme !== DOCUMENT_SCHEME) previous.dispose();
 }
