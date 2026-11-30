@@ -181,17 +181,32 @@ function mapServerReason(raw: unknown): LicenseServerFailureReason {
  * Node 22 where `fetch` is not a global — bundle stays usable in
  * local-verify-only mode rather than crashing.
  */
+function resolveMainFetch(): typeof fetch | null {
+  // Prefer Electron's net.fetch so corporate proxies, PAC scripts, and OS Keychain CAs work.
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports -- optional Electron runtime binding
+    const electron = require('electron') as { net?: { fetch?: typeof fetch } } | undefined;
+    if (typeof electron?.net?.fetch === 'function') {
+      return electron.net.fetch.bind(electron.net);
+    }
+  } catch {
+    // Non-Electron Node / Vitest runtimes fall through to global fetch.
+  }
+  return typeof fetch === 'function' ? fetch : null;
+}
+
 async function fetchWithTimeout(
   input: string,
   init: RequestInit
 ): Promise<{ ok: true; response: Response } | { ok: false; reason: 'unreachable' | 'disabled'; message?: string }> {
-  if (typeof fetch !== 'function') {
+  const fetchImpl = resolveMainFetch();
+  if (!fetchImpl) {
     return { ok: false, reason: 'disabled', message: 'global fetch is not available in this runtime' };
   }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
-    const response = await fetch(input, { ...init, signal: controller.signal });
+    const response = await fetchImpl(input, { ...init, redirect: 'error', signal: controller.signal });
     return { ok: true, response };
   } catch (error) {
     return {
@@ -366,19 +381,19 @@ export async function removeDevice(input: RemoveDeviceInput): Promise<RemoveDevi
 // from main, with the same base URL allowlist as activation and status.
 
 export function startTrial(input: TrialStartInput): Promise<TrialStartResult> {
-  return requestTrialStart(getBaseUrl(), input);
+  return requestTrialStart(getBaseUrl(), input, resolveMainFetch() ?? undefined);
 }
 
 export function startEducation(input: EducationStartInput): Promise<EducationStartResult> {
-  return requestEducationStart(getBaseUrl(), input);
+  return requestEducationStart(getBaseUrl(), input, resolveMainFetch() ?? undefined);
 }
 
 export function renewEducation(input: EducationRenewInput): Promise<EducationRenewResult> {
-  return requestEducationRenew(getBaseUrl(), input);
+  return requestEducationRenew(getBaseUrl(), input, resolveMainFetch() ?? undefined);
 }
 
 export function startRecovery(input: LicenseRecoverInput): Promise<LicenseRecoverResult> {
-  return requestRecoveryStart(getBaseUrl(), input);
+  return requestRecoveryStart(getBaseUrl(), input, resolveMainFetch() ?? undefined);
 }
 
 /**

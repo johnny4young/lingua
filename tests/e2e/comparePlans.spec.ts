@@ -20,9 +20,11 @@ for (const language of ['en', 'es'] as const) {
     await expect(page.getByTestId('compare-plans-row-tabs')).toContainText('3');
     await expect(page.getByTestId('compare-plans-row-timeline')).toContainText(language === 'en' ? '5,000 steps' : '5000 pasos');
     await expect(page.getByTestId('compare-plans-trial')).toContainText(language === 'en' ? 'Try Pro for 14 days' : 'Prueba Pro durante 14 días');
+    await expect(page.getByTestId('compare-plans-pricing-cards')).toBeVisible();
+    await expect(page.getByTestId('compare-plans-card-pro')).toContainText('$59');
 
     await page.getByTestId('compare-plans-start-trial').click();
-    await expect(plans).toHaveCount(0);
+    await expect(plans).toBeVisible();
     await expect(page.getByTestId('trial-email-input')).toBeVisible();
   });
 }

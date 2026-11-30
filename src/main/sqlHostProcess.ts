@@ -2,16 +2,37 @@
 
 import path from 'node:path';
 import { utilityProcess } from 'electron';
-import { createHost } from '@electron-stagewright/host-supervisor';
+import { createHost, minimalEnvironment } from '@electron-stagewright/host-supervisor';
 import { utilityProcessTransport } from '@electron-stagewright/host-supervisor/utility';
 import { reviveSqlHostError } from './sqlHost/hostError';
 import { SQL_HOST_OPERATIONS, type SqlHostOps } from './sqlHost/protocol';
 
-/** The app's environment without database client settings, so no driver picks up a password or host from it. */
+const SQL_HOST_ALLOWED_ENV_KEYS = [
+  'HOME',
+  'USER',
+  'USERPROFILE',
+  'NODE_EXTRA_CA_CERTS',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'NO_PROXY',
+  'ALL_PROXY',
+  'http_proxy',
+  'https_proxy',
+  'no_proxy',
+  'all_proxy',
+  'SSH_AUTH_SOCK',
+] as const;
+
+/** Minimal runtime env plus TLS/proxy/SSH-agent vars; never forwards PG or MYSQL vars or unrelated app secrets. */
 export function hostEnvironment(env: NodeJS.ProcessEnv): Record<string, string> {
-  return Object.fromEntries(
-    Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined && !/^(PG|MYSQL_)/i.test(entry[0]))
-  );
+  const base = minimalEnvironment(env);
+  for (const key of SQL_HOST_ALLOWED_ENV_KEYS) {
+    const value = env[key];
+    if (value !== undefined) base[key] = value;
+  }
+  return base;
 }
 
 // A crash or a forced restart ends every session; the next call starts a new host.

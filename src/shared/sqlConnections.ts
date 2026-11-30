@@ -306,8 +306,8 @@ const SSL_PARAM: Readonly<Record<string, SqlSslMode>> = {
   verify_identity: 'verify-full',
 };
 
-/** A password in a query or a `;key=value` list; a separator after it marks a finished value. */
-const URL_PASSWORD_PARAM = /([?&;])(?:password|passwd|pwd)=([^&;#]*)([&;]?)/i;
+/** A password or auth token in a query or `;key=value` list; a separator after it marks a finished value. */
+const URL_PASSWORD_PARAM = /([?&;])(?:password|passwd|pwd|authToken|auth_token)=([^&;#]*)([&;]?)/i;
 
 /**
  * Takes the password out of a connection URL, even one that does not parse, so

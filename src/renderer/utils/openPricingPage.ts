@@ -1,8 +1,11 @@
 import { useUIStore } from '../stores/uiStore';
 
-/** The public pricing page in the interface language. */
-export function pricingUrl(language: string): string {
-  return language.startsWith('es') ? 'https://linguacode.dev/es/pricing' : 'https://linguacode.dev/pricing';
+export type PricingPlanAnchor = 'pro' | 'pro-lifetime' | 'team';
+
+/** The public pricing page in the interface language, optionally anchored to a tier. */
+export function pricingUrl(language: string, plan?: PricingPlanAnchor): string {
+  const base = language.startsWith('es') ? 'https://linguacode.dev/es/pricing' : 'https://linguacode.dev/pricing';
+  return plan ? `${base}#${plan}` : base;
 }
 
 /** The public desktop releases page in the interface language. */
@@ -10,9 +13,9 @@ function downloadsUrl(language: string): string {
   return language.startsWith('es') ? 'https://linguacode.dev/es/releases' : 'https://linguacode.dev/releases';
 }
 
-export async function openPricingPage(language: string): Promise<void> {
+export async function openPricingPage(language: string, plan?: PricingPlanAnchor): Promise<void> {
   try {
-    if (await window.lingua.openExternal(pricingUrl(language))) return;
+    if (await window.lingua.openExternal(pricingUrl(language, plan))) return;
   } catch {
     // The OS shell can refuse even a fixed trusted URL.
   }

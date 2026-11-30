@@ -1,6 +1,8 @@
 import { useLicenseStore } from './licenseStore';
 import type { LicenseTier } from '../../shared/license';
 
+const GRACE_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
+
 /**
  * Non-React license selectors.
  *
@@ -22,9 +24,19 @@ type StatusLike = ReturnType<typeof useLicenseStore.getState>['status'];
  * collapse to `free` so a tampered token cannot accidentally grant paid
  * entitlements.
  */
-export function tierFromStatus(status: StatusLike): LicenseTier {
+export function tierFromStatus(status: StatusLike, now = Date.now()): LicenseTier {
   if (status.kind === 'active' || status.kind === 'grace') {
-    return status.verification.payload.tier;
+    const { payload, supportWindowEndsAt } = status.verification;
+    // Perpetual licenses stay entitled after their included-updates window ends.
+    if (payload.tier === 'pro_lifetime') return payload.tier;
+    if (
+      typeof supportWindowEndsAt === 'number' &&
+      Number.isFinite(supportWindowEndsAt) &&
+      now > supportWindowEndsAt + GRACE_WINDOW_MS
+    ) {
+      return 'free';
+    }
+    return payload.tier;
   }
   return 'free';
 }

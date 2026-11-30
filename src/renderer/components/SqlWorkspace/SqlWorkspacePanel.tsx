@@ -245,12 +245,14 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
     onSchemaChanged: handleSchemaChanged,
   });
   const runWhole = useCallback(
-    (query: SqlQueryV1) =>
+    (query: SqlQueryV1) => {
+      const engine = findConnection(query.connectionId)?.engine;
       void runner.run({
         query,
         mode: 'all',
-        statements: splitSqlStatements(query.query).map((statement) => statement.text),
-      }),
+        statements: splitSqlStatements(query.query, engine).map((statement) => statement.text),
+      });
+    },
     [runner]
   );
 

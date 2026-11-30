@@ -136,7 +136,7 @@ describe('native Local SQL service', () => {
     await mkdir(path.join(root, 'tmp', '4'), { recursive: true });
     service.releaseOwner(4);
     await service.open(4, false);
-    expect(hostOf(4).requests.map(body => body.type)).toEqual(['open', 'dispose']);
+    expect(hostOf(4).requests.map(body => body.type)).toEqual(['open']);
     expect(hostOf(4).close).toHaveBeenCalledOnce();
     expect(hosts).toHaveLength(2);
     expect(hosts[1]!.requests.map(body => body.type)).toEqual(['open']);

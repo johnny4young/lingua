@@ -147,7 +147,7 @@ export function SqlQueryEditor({
   const headerRef = useRef<HTMLElement | null>(null);
   const headerTier = useWidthTier(headerRef, HEADER_WIDTHS, HEADER_WIDTHS.length);
   const iconOnly = headerTier < 2;
-  const statements = useMemo(() => splitSqlStatements(text), [text]);
+  const statements = useMemo(() => splitSqlStatements(text, engine), [text, engine]);
   const [cursorInsert, setCursorInsert] = useState<{ text: string; nonce: number } | null>(null);
   const [cursor, setCursor] = useState<SqlEditorCursor>({ offset: 0, selectionStart: 0, selectionEnd: 0 });
   // Typing reaches these refs at once, so Run, Format and the unmount flush never read a lagging render.
@@ -254,12 +254,12 @@ export function SqlQueryEditor({
       if (isExecuting || isBusy) return;
       const buffer = context.value ?? latestTextRef.current;
       if (utf8ByteLength(buffer) > MAX_QUERY_BYTES) return;
-      const bufferStatements = buffer === text ? statements : splitSqlStatements(buffer);
+      const bufferStatements = buffer === text ? statements : splitSqlStatements(buffer, engine);
       let pieces: string[];
       let position: SqlStatementPosition | undefined;
       if (mode === 'all') pieces = bufferStatements.map((statement) => statement.text);
       else if (mode === 'selection') {
-        pieces = context.selectedText ? splitSqlStatements(context.selectedText).map((s) => s.text) : [];
+        pieces = context.selectedText ? splitSqlStatements(context.selectedText, engine).map((s) => s.text) : [];
       } else {
         const picked = statementAtOffset(bufferStatements, context.offset);
         pieces = picked ? [picked.statement.text] : [];
@@ -281,7 +281,7 @@ export function SqlQueryEditor({
       instantSql?.markRun({ queryId: query.id, text: buffer, plan: planInstantPreview(buffer, context.offset, bufferStatements) });
       onRun({ query: { ...query, query: buffer }, mode, statements: pieces, ...(position ? { position } : {}) });
     },
-    [isExecuting, isBusy, statements, text, query, onPatch, onRun, instantSql]
+    [isExecuting, isBusy, statements, text, query, onPatch, onRun, instantSql, engine]
   );
   const selectedText = useCallback(() => {
     const { selectionStart, selectionEnd } = latestCursorRef.current;
@@ -306,6 +306,10 @@ export function SqlQueryEditor({
   });
 
   // A rail predicate joins the statement under the cursor: AND after its WHERE, else WHERE.
+  const engineRef = useRef(engine);
+  useEffect(() => {
+    engineRef.current = engine;
+  }, [engine]);
   const lastPredicateNonceRef = useRef(predicateSignal?.nonce ?? 0);
   useEffect(() => {
     if (!predicateSignal || predicateSignal.nonce === lastPredicateNonceRef.current) return;
@@ -316,7 +320,7 @@ export function SqlQueryEditor({
       setCursorInsert({ text: predicateSignal.text, nonce: predicateSignal.nonce });
       return;
     }
-    const picked = statementAtOffset(splitSqlStatements(latestTextRef.current), offset);
+    const picked = statementAtOffset(splitSqlStatements(latestTextRef.current, engineRef.current), offset);
     const before = picked
       ? latestTextRef.current.slice(picked.statement.start, Math.min(offset, picked.statement.end))
       : '';
