@@ -33,7 +33,7 @@ for (const language of ['en', 'es'] as const) {
     await createJavaScriptTab(page);
     await openConsole(page);
     const run = page.getByTestId('action-pill-run');
-    await edit(page, 'while (true) {}');
+    await edit(page, 'await new Promise(() => {})');
     await run.click();
     await expect(run).toHaveAttribute('data-running', 'true');
     const stopLabel = language === 'en' ? 'Stop' : 'Detener';

@@ -132,7 +132,7 @@ test('Stop takes Run all’s place only while cells run', async ({ page }) => {
   await expect(runAll).toBeVisible();
   await expect(stop).toBeHidden();
   const row = page.getByTestId('notebook-code-cell-row').first();
-  await editCell(page, row, 'const end = Date.now() + 20000;\nwhile (Date.now() < end) {}');
+  await editCell(page, row, 'await new Promise((resolve) => setTimeout(resolve, 20000));');
   await runAll.click();
   await expect(stop).toBeVisible();
   await expect(runAll).toBeHidden();

@@ -1,10 +1,4 @@
-/**
- * Renderer execution and runner contracts.
- *
- * Runtime adapters, orchestration, diagnostics, and result state import this
- * leaf directly. The historical types index re-exports these names only for
- * compatibility and must not become a production dependency again.
- */
+/** Renderer execution and runner contracts. */
 
 import type { CapsuleRuntime } from '../../shared/capsuleRuntime';
 import type { RuntimeTimeoutPreset } from '../../shared/runtimeTimeoutPresets';

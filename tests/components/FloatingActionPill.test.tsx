@@ -204,36 +204,21 @@ describe('FloatingActionPill', () => {
     expect(screen.queryByRole('menu')).toBeNull();
   });
 
-  it('requires an enabled breakpoint before Debug can run', async () => {
+  it('allows Debug to run even with no breakpoints set', async () => {
     const user = userEvent.setup();
     renderPill();
 
     await user.click(screen.getByTestId('action-pill-run-menu'));
-    let debug = screen.getByTestId(
+    const debug = screen.getByTestId(
       'action-pill-workflow-option-debug',
     ) as HTMLButtonElement;
-    expect(debug.disabled).toBe(true);
-    expect(debug.title).toContain('Set an enabled breakpoint');
-    expect(debug.textContent).toContain(
-      'Set an enabled breakpoint to start debugging.',
-    );
-
-    act(() => {
-      useDebuggerStore.getState().toggleBreakpoint('tab-ts', 1);
-    });
-
-    await waitFor(() => {
-      debug = screen.getByTestId(
-        'action-pill-workflow-option-debug',
-      ) as HTMLButtonElement;
-      expect(debug.disabled).toBe(false);
-    });
+    expect(debug.disabled).toBe(false);
 
     await user.click(debug);
     expect(runMock).toHaveBeenCalledWith({ debug: true });
   });
 
-  it('disables the primary Debug action when every breakpoint is disabled', () => {
+  it('keeps the primary Debug action enabled when every breakpoint is disabled', () => {
     useEditorStore.setState({
       tabs: [
         {
@@ -254,8 +239,7 @@ describe('FloatingActionPill', () => {
     renderPill();
 
     const debug = screen.getByTestId('action-pill-run') as HTMLButtonElement;
-    expect(debug.disabled).toBe(true);
-    expect(debug.title).toContain('Set an enabled breakpoint');
+    expect(debug.disabled).toBe(false);
   });
 
   it('explains unsupported Scratchpad choices from the workflow matrix', async () => {
