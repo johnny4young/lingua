@@ -14,10 +14,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useWorkspaceSqlStore } from '../../stores/workspaceSqlStore';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { ProjectLinguaSyncButtons } from '../ui/ProjectLinguaSyncButtons';
 import { useUIStore } from '../../stores/uiStore';
 import type { SqlQueryV1, SqlResponseV1 } from '../../../shared/sqlWorkspace';
 import { buildSampleTable } from '../../../shared/sqlSampleTable';
-import { useSqlQueryRequest, useSqlSampleRequest } from './pendingSqlSample';
+import { useSqlImportFileRequest, useSqlQueryRequest, useSqlSampleRequest } from './pendingSqlSample';
 import { splitSqlStatements } from '../../../shared/sqlStatements';
 import {
   executeQuery,
@@ -341,6 +342,7 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
     },
     [sqlImport]
   );
+  useSqlImportFileRequest(useCallback((file: File) => handleStartImport(file, 'drop'), [handleStartImport]));
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const handlePickImport = useCallback(() => importInputRef.current?.click(), []);
 
@@ -504,7 +506,7 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
       filter={explorerFilter}
       onFilterChange={setExplorerFilter}
       {...(remote.renderRemoteTree ? { renderRemoteTree: remote.renderRemoteTree } : {})}
-      footer={importButton(false)}
+      footer={<><ProjectLinguaSyncButtons surface="sql" className="flex items-center gap-1 border-b border-border-subtle px-2 py-1.5" />{importButton(false)}</>}
     >
       <SqlQueryList
         queries={queries}

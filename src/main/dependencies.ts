@@ -57,6 +57,7 @@ import {
   killProcessTree,
 } from './runners/processTree';
 import { resolveNodeCwd } from './node-runner';
+import { hasInstalledScratchpadPackage } from './scratchpadPackages';
 import { trackNativeRunProcess } from './runners/nativeRunLifecycle';
 import { createUtf8ChunkDecoder } from './runners/utf8Chunks';
 
@@ -114,12 +115,13 @@ export async function resolveJsDependencyBatch(
   const hasFilePath = typeof filePath === 'string' && filePath.length > 0;
   const cwd = await resolveNodeCwd(hasFilePath ? filePath : undefined);
   const statuses: Record<string, DependencyResolveStatus> = {};
+  const hasPackageJson = hasFilePath ? await packageJsonExistsIn(cwd) : null;
   for (const raw of specifiers) {
     if (!isSafeSpecifier(raw)) continue;
     const name = raw;
     if (Object.prototype.hasOwnProperty.call(statuses, name)) continue;
     if (!hasFilePath) {
-      statuses[name] = 'detected';
+      statuses[name] = (await hasInstalledScratchpadPackage(name)) ? 'installed' : 'detected';
       continue;
     }
     try {
@@ -133,7 +135,14 @@ export async function resolveJsDependencyBatch(
         statuses[name] = 'invalid';
         continue;
       }
-      statuses[name] = (await pathExists(probe)) ? 'installed' : 'detected';
+      const inProject = await pathExists(probe);
+      if (inProject) {
+        statuses[name] = 'installed';
+      } else if (hasPackageJson === false) {
+        statuses[name] = (await hasInstalledScratchpadPackage(name)) ? 'installed' : 'detected';
+      } else {
+        statuses[name] = 'detected';
+      }
     } catch {
       statuses[name] = 'detected';
     }
@@ -141,7 +150,7 @@ export async function resolveJsDependencyBatch(
   return {
     statuses,
     cwd: hasFilePath ? cwd : null,
-    hasPackageJson: hasFilePath ? await packageJsonExistsIn(cwd) : null,
+    hasPackageJson,
   };
 }
 

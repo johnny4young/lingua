@@ -76,6 +76,14 @@ import type {
   TrialStartInput,
   TrialStartResult,
 } from './licenseServerTypes';
+import type {
+  GlobalQuickLauncherConfig,
+  GlobalQuickLauncherState,
+} from './globalQuickLauncher';
+import type {
+  ScratchpadPackageMutationResult,
+  ScratchpadPackagesState,
+} from './scratchpadPackages';
 
 /** A failed storage copy from an older build: it retries next launch, or it gave up. */
 export type StorageMigrationNotice = 'retry' | 'final';
@@ -100,6 +108,14 @@ interface IpcInvokeContract {
   'app:confirm-close-tab': {
     args: [fileName: string, language?: string];
     result: number;
+  };
+  'app:get-global-quick-launcher': {
+    args: [];
+    result: GlobalQuickLauncherState;
+  };
+  'app:set-global-quick-launcher': {
+    args: [config: GlobalQuickLauncherConfig];
+    result: GlobalQuickLauncherState;
   };
 
   // ------------------------------------------------------------- go runner
@@ -652,6 +668,22 @@ interface IpcInvokeContract {
     args: [language: NativePackageLanguage, specifiers: readonly string[], filePath: string];
     result: NativeInstallResult;
   };
+  'dependencies:scratchpad:list': {
+    args: [];
+    result: ScratchpadPackagesState;
+  };
+  'dependencies:scratchpad:install': {
+    args: [specifiers: readonly string[]];
+    result: ScratchpadPackageMutationResult;
+  };
+  'dependencies:scratchpad:remove': {
+    args: [name: string];
+    result: ScratchpadPackageMutationResult;
+  };
+  'dependencies:scratchpad:clear': {
+    args: [];
+    result: ScratchpadPackageMutationResult;
+  };
 
   // -------------------------------------------------------------------- git
   'git:detect': { args: [folderPath?: string]; result: GitDetectResult };
@@ -680,6 +712,7 @@ interface IpcInvokeContract {
 interface IpcPushContract {
   'app:deep-link': DeepLinkTarget;
   'app:before-close': void;
+  'app:quick-launcher-open': void;
   'lsp:rust:notification': LspNotification;
   'lsp:rust:status': RustAnalyzerStatus;
   'lsp:go:notification': LspNotification;
@@ -736,6 +769,8 @@ export const IPC_INVOKE_CHANNELS = [
   'app:consume-storage-migration-notice',
   'app:confirm-close',
   'app:confirm-close-tab',
+  'app:get-global-quick-launcher',
+  'app:set-global-quick-launcher',
   'go:detect',
   'go:compile',
   'go:stop',
@@ -899,6 +934,10 @@ export const IPC_INVOKE_CHANNELS = [
   'dependencies:js:install',
   'dependencies:js:install:cancel',
   'dependencies:native:install',
+  'dependencies:scratchpad:list',
+  'dependencies:scratchpad:install',
+  'dependencies:scratchpad:remove',
+  'dependencies:scratchpad:clear',
   'git:detect',
   'git:status',
   'git:diff',

@@ -39,6 +39,8 @@ const EXPECTED_STORE_KEYS = [
   'fontFamily',
   'fontSize',
   'formatOnSave',
+  'globalQuickLauncherEnabled',
+  'globalQuickLauncherShortcut',
   'hasCompletedOnboardingFirstRun',
   'hasCompletedOnboardingFirstSnippet',
   'hasCompletedOnboardingWelcome',
@@ -80,6 +82,8 @@ const EXPECTED_STORE_KEYS = [
   'setEditorTheme',
   'setFontFamily',
   'setFontSize',
+  'setGlobalQuickLauncherEnabled',
+  'setGlobalQuickLauncherShortcut',
   'setHasCompletedTour',
   'setHttpAllowPrivateHosts',
   'setNetworkFromRunningCode',
@@ -208,6 +212,8 @@ const STATE_FIELDS = new Set([
   'sqlWorkspacePersistTables',
   'sqlWorkspaceLocalEngine',
   'notebookDefaultCellLanguage',
+  'globalQuickLauncherEnabled',
+  'globalQuickLauncherShortcut',
 ]);
 
 /** The assembly point — must stay thin. */

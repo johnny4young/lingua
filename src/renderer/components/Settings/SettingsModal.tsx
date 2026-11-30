@@ -29,6 +29,7 @@ import { RecipesProgressResetSection } from './RecipesProgressResetSection';
 import { PrivacyTrustSection } from './PrivacyTrustSection';
 import { UtilitiesSection } from './UtilitiesSection';
 import { ThemePresetControls } from './ThemePresetControls';
+import { GlobalQuickLauncherRow } from './GlobalQuickLauncherRow';
 import { useShallow } from 'zustand/react/shallow';
 import { IconButton, Kbd, OverlayBackdrop, OverlayCard } from '../ui/chrome';
 import { ICON_GLYPH } from '../ui/iconScale';
@@ -206,7 +207,7 @@ const TAB_CONFIG_KEYS: Record<TabId, readonly string[]> = {
   // policy is the one settings slice this tab writes.
   privacy: ['networkFromRunningCode'],
   account: ['privacyTelemetryEnabled'],
-  shortcuts: ['shortcutOverrides'],
+  shortcuts: ['shortcutOverrides', 'globalQuickLauncherEnabled', 'globalQuickLauncherShortcut'],
   integrations: [],
   plugins: ['enabledPlugins', 'pluginRoots'],
   recovery: [],
@@ -529,30 +530,35 @@ export function SettingsModal({
         );
       case 'shortcuts':
         return (
-          <SettingsSearchTarget id="section-shortcuts">
-            <SettingsSection eyebrow={t('settings.shortcuts.eyebrow')}>
-              <ShortcutsPreviewCard />
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  className="button-primary shrink-0 text-body-sm"
-                  onClick={() => {
-                    if (onOpenKeyboardShortcuts) {
-                      onClose();
-                      window.setTimeout(onOpenKeyboardShortcuts, 0);
-                    }
-                  }}
-                  disabled={!onOpenKeyboardShortcuts}
-                >
-                  <Keyboard size={12} />
-                  {t('settings.shortcuts.modal.cta')}
-                  {/* accessibility pass — no global keybinding opens this modal
-                      (no `keyboard-shortcuts` combo in the catalog), so the
-                      advertised Cmd+/ keycap was misleading; removed. */}
-                </button>
-              </div>
-            </SettingsSection>
-          </SettingsSearchTarget>
+          <div className="space-y-7">
+            <SettingsSearchTarget id="section-quick-launcher">
+              <GlobalQuickLauncherRow />
+            </SettingsSearchTarget>
+            <SettingsSearchTarget id="section-shortcuts">
+              <SettingsSection eyebrow={t('settings.shortcuts.eyebrow')}>
+                <ShortcutsPreviewCard />
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    className="button-primary shrink-0 text-body-sm"
+                    onClick={() => {
+                      if (onOpenKeyboardShortcuts) {
+                        onClose();
+                        window.setTimeout(onOpenKeyboardShortcuts, 0);
+                      }
+                    }}
+                    disabled={!onOpenKeyboardShortcuts}
+                  >
+                    <Keyboard size={12} />
+                    {t('settings.shortcuts.modal.cta')}
+                    {/* accessibility pass — no global keybinding opens this modal
+                        (no `keyboard-shortcuts` combo in the catalog), so the
+                        advertised Cmd+/ keycap was misleading; removed. */}
+                  </button>
+                </div>
+              </SettingsSection>
+            </SettingsSearchTarget>
+          </div>
         );
       case 'plugins':
         return (

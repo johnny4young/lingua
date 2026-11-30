@@ -965,6 +965,7 @@ interface LinguaAPI {
     markReady: () => void;
     onLink: (callback: (target: DeepLinkTarget) => void) => () => void;
   };
+  quickLauncher?: import('./shared/globalQuickLauncher').GlobalQuickLauncherBridge;
 
   desktopSmoke?: {
     enabled: boolean;
@@ -1011,31 +1012,14 @@ interface LinguaAPI {
     revealFolder: () => Promise<RecoveryRevealFolderResult>;
   };
 
-  /**
-   * JS/TS dependency resolution and
-   * installation. A later change will extend this surface with
-   * `installPython` (Pyodide `micropip`) on web.
-   */
+  /** JS/TS dependency resolution and installation. */
   dependencies: {
-    resolveJs: (
-      specifiers: readonly string[],
-      filePath?: string
-    ) => Promise<DependencyResolveResult>;
-    installJs: (
-      runId: string,
-      specifiers: readonly string[],
-      filePath: string
-    ) => Promise<DependencyInstallResult>;
+    resolveJs: (specifiers: readonly string[], filePath?: string) => Promise<DependencyResolveResult>;
+    installJs: (runId: string, specifiers: readonly string[], filePath: string) => Promise<DependencyInstallResult>;
     cancelInstallJs: (runId: string) => Promise<{ cancelled: boolean }>;
-    onInstallLogJs: (
-      handler: (event: DependencyInstallLogEvent) => void
-    ) => () => void;
-    // Go / Rust / Ruby install (go get / cargo add / bundle add).
-    installNative: (
-      language: NativePackageLanguage,
-      specifiers: readonly string[],
-      filePath: string
-    ) => Promise<NativeInstallResult>;
+    onInstallLogJs: (handler: (event: DependencyInstallLogEvent) => void) => () => void;
+    installNative: (language: NativePackageLanguage, specifiers: readonly string[], filePath: string) => Promise<NativeInstallResult>;
+    scratchpad?: import('./shared/scratchpadPackages').ScratchpadPackagesBridge;
   };
 
   /**

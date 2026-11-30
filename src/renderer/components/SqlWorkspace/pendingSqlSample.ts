@@ -3,7 +3,9 @@ import { useEffect } from 'react';
 /** One-shot ask, from outside the lazy SQL panel, to create the sample table once its catalog loads. */
 let requested = false;
 let pendingQuery: string | null = null;
+let pendingImportFile: File | null = null;
 const queryListeners = new Set<() => void>();
+const importFileListeners = new Set<() => void>();
 
 export function requestSqlSample(): void {
   requested = true;
@@ -26,6 +28,17 @@ export function consumeSqlQueryRequest(): string | null {
   return sql;
 }
 
+export function requestSqlImportFile(file: File): void {
+  pendingImportFile = file;
+  for (const listener of importFileListeners) listener();
+}
+
+function consumeSqlImportFileRequest(): File | null {
+  const file = pendingImportFile;
+  pendingImportFile = null;
+  return file;
+}
+
 /** Once the panel is `ready`, answers a pending ask with `create`; a null `create` drops the ask. */
 export function useSqlSampleRequest(ready: boolean, create: (() => Promise<void>) | null): void {
   useEffect(() => {
@@ -44,6 +57,21 @@ export function useSqlQueryRequest(apply: (sql: string) => void): void {
     queryListeners.add(flush);
     return () => {
       queryListeners.delete(flush);
+    };
+  }, [apply]);
+}
+
+/** Opens the SQL import preview for a CSV/Parquet file dropped anywhere in the app window. */
+export function useSqlImportFileRequest(apply: (file: File) => void): void {
+  useEffect(() => {
+    const flush = () => {
+      const file = consumeSqlImportFileRequest();
+      if (file !== null) apply(file);
+    };
+    flush();
+    importFileListeners.add(flush);
+    return () => {
+      importFileListeners.delete(flush);
     };
   }, [apply]);
 }

@@ -1,5 +1,6 @@
 import type { SettingsState } from '../types/settings';
 import { currentEffectiveTier } from './licenseSelectors';
+import { sanitizeGlobalQuickLauncherShortcut } from '../../shared/globalQuickLauncher';
 import { sanitizePolicySettings } from './settingsPolicySanitizer';
 import { systemEditorTheme } from '../utils/appTheme';
 import {
@@ -230,19 +231,13 @@ export function settingsMerge(
     merged.onboardingWelcomeSeedVersion >= 0
       ? Math.floor(merged.onboardingWelcomeSeedVersion)
       : currentState.onboardingWelcomeSeedVersion;
-  // Guard the capsule-import clipboard
-  // consent on rehydrate so a tampered localStorage value can
-  // never silently bypass the opt-in. Closed enum:
-  // 'unset' | 'granted' | 'declined'. Anything else falls back
-  // to `'unset'` so the user is prompted again.
+  // Closed enum guard so tampered localStorage never bypasses clipboard opt-in.
   const capsuleImportClipboardOnFocusConsent: 'unset' | 'granted' | 'declined' =
     merged.capsuleImportClipboardOnFocusConsent === 'granted' ||
     merged.capsuleImportClipboardOnFocusConsent === 'declined' ||
     merged.capsuleImportClipboardOnFocusConsent === 'unset'
       ? merged.capsuleImportClipboardOnFocusConsent
       : 'unset';
-  // Guard the session-restore mode after migration or tampering.
-  // Unknown values use the privacy-conscious `ask` default.
   const restoreSessionMode: SettingsState['restoreSessionMode'] =
     merged.restoreSessionMode === 'never' ||
     merged.restoreSessionMode === 'ask' ||
@@ -293,5 +288,7 @@ export function settingsMerge(
     runLedgerEnabled: merged.runLedgerEnabled === true, // Coerce to boolean on rehydrate
     notebookDefaultCellLanguage: merged.notebookDefaultCellLanguage === 'typescript' ? 'typescript' : 'javascript', // Only the runnable pair; anything else falls back to JS
     capsuleImportClipboardOnFocusConsent,
+    globalQuickLauncherEnabled: merged.globalQuickLauncherEnabled === true,
+    globalQuickLauncherShortcut: sanitizeGlobalQuickLauncherShortcut(merged.globalQuickLauncherShortcut),
   };
 }

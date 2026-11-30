@@ -1,3 +1,4 @@
+import { sanitizeGlobalQuickLauncherShortcut } from '../../shared/globalQuickLauncher';
 import type { SettingsState } from '../types/settings';
 import type { SettingsSet } from './settingsStoreContext';
 
@@ -31,6 +32,8 @@ export function createSessionActions(
   | 'setSqlWorkspacePersistTables'
   | 'setSqlWorkspaceLocalEngine'
   | 'setRunLedgerEnabled'
+  | 'setGlobalQuickLauncherEnabled'
+  | 'setGlobalQuickLauncherShortcut'
 > {
   return {
     setRestoreSessionMode: (mode) => set({ restoreSessionMode: mode }),
@@ -106,6 +109,18 @@ export function createSessionActions(
         const next = value === true;
         if (state.runLedgerEnabled === next) return state;
         return { runLedgerEnabled: next };
+      }),
+    setGlobalQuickLauncherEnabled: (value) =>
+      set((state) => {
+        const next = value === true;
+        if (state.globalQuickLauncherEnabled === next) return state;
+        return { globalQuickLauncherEnabled: next };
+      }),
+    setGlobalQuickLauncherShortcut: (value) =>
+      set((state) => {
+        const next = sanitizeGlobalQuickLauncherShortcut(value);
+        if (state.globalQuickLauncherShortcut === next) return state;
+        return { globalQuickLauncherShortcut: next };
       }),
   };
 }

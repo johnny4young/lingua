@@ -1,6 +1,7 @@
 import { buildActionCommand } from '../commandPaletteModelHelpers';
 import { IDENTITY_THEME_COMMAND_ID } from '../commandPaletteGroups';
 import type { CommandEntry, CommandPaletteRegistry } from '../commandPaletteModelTypes';
+import { buildProjectLinguaSyncCommands } from './projectLinguaCommands';
 
 export const buildApplicationCommands: CommandPaletteRegistry = ({ args, translate }) => {
   const {
@@ -191,6 +192,8 @@ export const buildApplicationCommands: CommandPaletteRegistry = ({ args, transla
       )
     );
   }
+
+  commands.push(...buildProjectLinguaSyncCommands(onClose, translate));
 
   return commands;
 };

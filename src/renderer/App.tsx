@@ -29,6 +29,7 @@ import { useSessionRestoreBoot } from './hooks/useSessionRestoreBoot';
 import { useGoLspLifecycle } from './hooks/useGoLspLifecycle';
 import { useRustLspLifecycle } from './hooks/useRustLspLifecycle';
 import { useDeepLinks } from './hooks/useDeepLinks';
+import { useGlobalQuickLauncher } from './hooks/useGlobalQuickLauncher';
 import { useDownloadedUpdateNotice } from './hooks/useDownloadedUpdateNotice';
 import { useStorageMigrationNotice } from './hooks/useStorageMigrationNotice';
 import { useWhatsNewNotice } from './hooks/useWhatsNewNotice';
@@ -116,6 +117,7 @@ function AppChrome({
   const { hasCompletedTour, startTour } = useGuidedTour();
   const smokeEnabled = desktopSmokeEnabled();
   const hasHandledDeepLink = useDeepLinks({ openOverlay });
+  useGlobalQuickLauncher(openOverlay);
   // Project zip bundle export/import choreography,
   // shared by the FileTree button, the Mod+Alt+E shortcut, and the
   // command-palette actions.

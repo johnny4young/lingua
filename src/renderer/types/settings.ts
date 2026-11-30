@@ -14,6 +14,7 @@ import type { RuntimeMode } from '../../shared/runtimeModes';
 import type { RuntimeTimeoutPreset } from '../../shared/runtimeTimeoutPresets';
 import type { WorkflowMode } from '../../shared/workflowMode';
 import type { SqlLocalEnginePreference } from '../../shared/sqlLocal';
+import type { GlobalQuickLauncherPreset } from '../../shared/globalQuickLauncher';
 import type { ShortcutCombo, ShortcutOverrideMap } from '../data/keyboardShortcuts';
 import type { AppLanguage } from './language';
 
@@ -559,6 +560,12 @@ export interface SettingsState {
   setSqlWorkspaceInstantPreview: (value: boolean) => void;
   /** Toggle the local Run Ledger (see `runLedgerEnabled`). */
   setRunLedgerEnabled: (value: boolean) => void;
+  /** Desktop-only opt-in OS global hotkey to focus Lingua and open Quick Launcher. */
+  globalQuickLauncherEnabled: boolean;
+  /** Electron accelerator preset used when `globalQuickLauncherEnabled` is true. */
+  globalQuickLauncherShortcut: GlobalQuickLauncherPreset;
+  setGlobalQuickLauncherEnabled: (value: boolean) => void;
+  setGlobalQuickLauncherShortcut: (value: GlobalQuickLauncherPreset) => void;
   /**
    * Apply a named keymap preset. Replaces `shortcutOverrides` with the
    * preset's bundle and stores the preset id. Unknown ids are ignored so

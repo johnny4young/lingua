@@ -27,6 +27,12 @@ import {
   type DependencyResolveResult,
 } from '../dependencies';
 import { installNativeDependencies } from '../nativeDependencyInstall';
+import {
+  clearScratchpadPackagesCache,
+  installScratchpadPackages,
+  listScratchpadPackages,
+  removeScratchpadPackage,
+} from '../scratchpadPackages';
 import type { NativePackageLanguage } from '../../shared/dependencies/nativeDependencies';
 import { isPathBlocked } from './permissions';
 
@@ -143,4 +149,17 @@ export function registerDependencyHandlers(): void {
       });
     }
   );
+
+  typedHandle('dependencies:scratchpad:list', async () => listScratchpadPackages());
+
+  typedHandle('dependencies:scratchpad:install', async (_event, rawSpecifiers: unknown) => {
+    const specifiers = Array.isArray(rawSpecifiers) ? rawSpecifiers : [];
+    return installScratchpadPackages(specifiers);
+  });
+
+  typedHandle('dependencies:scratchpad:remove', async (_event, rawName: unknown) =>
+    removeScratchpadPackage(rawName)
+  );
+
+  typedHandle('dependencies:scratchpad:clear', async () => clearScratchpadPackagesCache());
 }

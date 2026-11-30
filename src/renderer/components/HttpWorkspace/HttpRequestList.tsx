@@ -13,6 +13,7 @@ import { useState, useRef, useCallback, useEffect, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next';
 import type { HttpRequestV1 } from '../../../shared/httpWorkspaceSchema';
 import { emitCommand } from '../../stores/commandBus';
+import { ProjectLinguaSyncButtons } from '../ui/ProjectLinguaSyncButtons';
 import { cn } from '../../utils/cn';
 import './httpRequestList.css';
 
@@ -250,6 +251,7 @@ export function HttpRequestList({
         })}
       </ul>
       {footer}
+      <ProjectLinguaSyncButtons surface="http" />
       <button
         type="button"
         onClick={() => emitCommand('overlay.openImport')}

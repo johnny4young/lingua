@@ -103,6 +103,11 @@ interface PanelContext {
    * call `bridge.installJs` for Python rows.
    */
   readonly isPythonWeb: boolean;
+  /**
+   * Desktop JS/TS scratchpad (or folder without package.json) uses Lingua's
+   * isolated scratchpad package cache instead of mutating a project manifest.
+   */
+  readonly useScratchpadCache: boolean;
 }
 
 function buildPanelContext(args: {
@@ -110,6 +115,7 @@ function buildPanelContext(args: {
   readonly hasFilePath: boolean;
   readonly cwdHasPackageJson: boolean | null;
   readonly language: DependencyAdapterLanguage | null;
+  readonly hasScratchpadCache: boolean;
 }): PanelContext {
   // Python web has its own install path via Pyodide
   // micropip. No filesystem involved → skip the unsaved-tab and
@@ -126,6 +132,7 @@ function buildPanelContext(args: {
       // native wheel; the tooltip surfaces that root cause.
       unsupportedTooltipKey: 'dependencies.install.pythonUnsupportedTooltip',
       isPythonWeb: true,
+      useScratchpadCache: false,
     };
   }
   if (args.isWeb) {
@@ -135,24 +142,29 @@ function buildPanelContext(args: {
       enabledHintKey: null,
       unsupportedTooltipKey: null,
       isPythonWeb: false,
+      useScratchpadCache: false,
     };
   }
-  if (!args.hasFilePath) {
+  if (!args.hasFilePath || args.cwdHasPackageJson === false) {
+    if (args.hasScratchpadCache && args.language !== 'python') {
+      return {
+        canInstall: true,
+        disabledReasonKey: null,
+        enabledHintKey: 'dependencies.install.scratchpadCacheTooltip',
+        unsupportedTooltipKey: null,
+        isPythonWeb: false,
+        useScratchpadCache: true,
+      };
+    }
     return {
       canInstall: false,
-      disabledReasonKey: 'dependencies.install.unsavedTabTooltip',
+      disabledReasonKey: !args.hasFilePath
+        ? 'dependencies.install.unsavedTabTooltip'
+        : 'dependencies.install.noPackageJsonTooltip',
       enabledHintKey: null,
       unsupportedTooltipKey: null,
       isPythonWeb: false,
-    };
-  }
-  if (args.cwdHasPackageJson === false) {
-    return {
-      canInstall: false,
-      disabledReasonKey: 'dependencies.install.noPackageJsonTooltip',
-      enabledHintKey: null,
-      unsupportedTooltipKey: null,
-      isPythonWeb: false,
+      useScratchpadCache: false,
     };
   }
   return {
@@ -161,6 +173,7 @@ function buildPanelContext(args: {
     enabledHintKey: null,
     unsupportedTooltipKey: null,
     isPythonWeb: false,
+    useScratchpadCache: false,
   };
 }
 
@@ -225,6 +238,9 @@ export function DependenciesPanel() {
   const hasFilePath = Boolean(activeTab?.filePath);
   const cwdHasPackageJson = detection?.cwdHasPackageJson ?? null;
   const detectionLanguage = detection?.language ?? null;
+  const hasScratchpadCache = Boolean(
+    typeof window !== 'undefined' && window.lingua?.dependencies?.scratchpad
+  );
   const ctx = useMemo(
     () =>
       buildPanelContext({
@@ -232,8 +248,9 @@ export function DependenciesPanel() {
         hasFilePath,
         cwdHasPackageJson,
         language: detectionLanguage,
+        hasScratchpadCache,
       }),
-    [isWeb, hasFilePath, cwdHasPackageJson, detectionLanguage]
+    [isWeb, hasFilePath, cwdHasPackageJson, detectionLanguage, hasScratchpadCache]
   );
 
   const isInstalling = (installState?.installing.size ?? 0) > 0;
@@ -247,13 +264,11 @@ export function DependenciesPanel() {
   const flushTimerRef = useRef<number | null>(null);
 
   const isPythonWeb = ctx.isPythonWeb;
+  const useScratchpadCache = ctx.useScratchpadCache;
   const performInstall = useCallback(
     async (names: readonly string[]) => {
       if (!tabId || !language || names.length === 0) return;
-      // Desktop JS/TS keeps the contract: needs a filePath
-      // because main resolves cwd from it. Python web bypasses
-      // filesystem entirely — `filePath` is permitted to be null.
-      if (!isPythonWeb && !filePath) return;
+      if (!isPythonWeb && !useScratchpadCache && !filePath) return;
       const runId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       startInstall(tabId, runId, names);
       fireInstallTelemetryStarted(track, language, names.length);
@@ -293,6 +308,23 @@ export function DependenciesPanel() {
             } else {
               perNameStatus[name] = mapInstallStatusToDependencyStatus(status);
             }
+          }
+        } else if (useScratchpadCache) {
+          const scratchpad = window.lingua?.dependencies?.scratchpad;
+          if (!scratchpad) {
+            const fallback: Record<string, DependencyStatus> = {};
+            for (const name of names) fallback[name] = 'failed';
+            endInstall(tabId, runId, 'failed', fallback);
+            fireInstallTelemetryCompleted(track, language, 'failed');
+            fireInstallTelemetryFailureReason(track, language, 'unknown');
+            return;
+          }
+          const result = await scratchpad.install(names);
+          outcome = result.ok ? 'success' : 'failed';
+          failureReason = result.ok ? null : 'unknown';
+          if (result.error) appendInstallLog(tabId, `${result.error}\n`);
+          for (const name of names) {
+            perNameStatus[name] = result.ok ? 'installed' : 'failed';
           }
         } else {
           const bridge = window.lingua?.dependencies;
@@ -337,6 +369,7 @@ export function DependenciesPanel() {
       language,
       filePath,
       isPythonWeb,
+      useScratchpadCache,
       startInstall,
       endInstall,
       appendInstallLog,

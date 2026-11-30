@@ -71,6 +71,11 @@ import type {
   NodeRunResult,
 } from '../shared/nativeRuntimeTypes';
 import { withBinaryDirOnPath } from './runners/toolchainBinary';
+import {
+  buildScratchpadEsmImportArg,
+  resolveScratchpadNodeModulesDir,
+  resolveScratchpadPackagesDir,
+} from './scratchpadPackages';
 export type {
   NodeDetectResult,
 } from '../shared/nativeRuntimeTypes';
@@ -637,6 +642,23 @@ async function spawnNode(
   const inputType = await pickInputType(cwd, source, options.filePath);
   if (signal.aborted) return stoppedNodeRunResult(options);
   const env = withBinaryDirOnPath(resolveNodeRunEnv(options.userEnv), nodeBinary);
+  // Only expose the isolated scratchpad package cache when no project package.json owns this run.
+  const hasProjectManifest = Boolean(
+    options.filePath && (await pathExists(path.join(cwd, 'package.json')))
+  );
+  const scratchpadDir = resolveScratchpadPackagesDir();
+  const scratchpadNodeModules = resolveScratchpadNodeModulesDir();
+  let esmImportArgs: string[] = [];
+  if (!hasProjectManifest && scratchpadDir && scratchpadNodeModules && (await pathExists(scratchpadNodeModules))) {
+    const existingNodePath = typeof env.NODE_PATH === 'string' ? env.NODE_PATH.trim() : '';
+    env.NODE_PATH = existingNodePath
+      ? `${existingNodePath}${path.delimiter}${scratchpadNodeModules}`
+      : scratchpadNodeModules;
+    if (inputType === 'module') {
+      // Keep cwd untouched so relative writes never touch the cache manifest.
+      esmImportArgs = [`--import=${buildScratchpadEsmImportArg(scratchpadDir)}`];
+    }
+  }
   const markers = truncationMarkers(options.messages);
   // Windows searches the spawn cwd (the user's project) before PATH for a bare name.
   const nodeCommand =
@@ -657,7 +679,7 @@ async function spawnNode(
   let args: string[];
   let cleanupTempDir: string | null = null;
   if (Buffer.byteLength(source, 'utf-8') <= NODE_INLINE_CODE_MAX_BYTES) {
-    args = [`--input-type=${inputType}`, '-e', source];
+    args = [...esmImportArgs, `--input-type=${inputType}`, '-e', source];
   } else {
     // Guarded so a failed write (disk full, tmp unwritable) neither leaks
     // the just-created directory nor escapes as a raw IPC rejection — the
@@ -673,7 +695,7 @@ async function spawnNode(
       const ext = inputType === 'module' ? 'mjs' : 'cjs';
       const tempFile = path.join(tempDir, `entry.${ext}`);
       await writeFile(tempFile, source, 'utf-8');
-      args = [tempFile];
+      args = [...esmImportArgs, tempFile];
       cleanupTempDir = tempDir;
     } catch (err) {
       if (tempDir) {
