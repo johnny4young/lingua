@@ -73,5 +73,6 @@ export const DEVELOPER_UTILITY_PANEL_COMPONENTS = Object.fromEntries(
  * dynamic import is cached by the bundler after the first call.
  */
 export function prefetchUtilityPanel(toolId: DeveloperUtilityId): void {
-  void PANEL_LOADERS[toolId]?.();
+  // Speculative hover/focus prefetch must never surface unhandled rejections on network loss or teardown.
+  void PANEL_LOADERS[toolId]?.().catch(() => {});
 }
