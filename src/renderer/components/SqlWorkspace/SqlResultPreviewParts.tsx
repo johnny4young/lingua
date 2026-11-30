@@ -53,7 +53,7 @@ export function ErrorBand({
             </pre>
           ) : null}
           {hintKey ? (
-            <p className="mt-1 text-eyebrow text-error-fg/80">{t(hintKey)}</p>
+            <p className="mt-1 text-eyebrow text-error-fg">{t(hintKey)}</p>
           ) : null}
           {status === 'sql-error' && message && querySource ? (
             <div className="mt-2">

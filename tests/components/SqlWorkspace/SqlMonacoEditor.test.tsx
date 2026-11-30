@@ -34,6 +34,8 @@ interface Harness {
   glyphs: Array<{ range: { startLineNumber: number }; options: { glyphMarginClassName: string } }>;
   onCursor: ((event: unknown) => void) | null;
   onMouseDown: ((event: unknown) => void) | null;
+  onKeyDown: ((event: { keyCode: number; shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean }) => void) | null;
+  hasTextFocus: boolean;
   disposeCount: number;
   didDispose: (() => void) | null;
   completionProvider:
@@ -55,13 +57,15 @@ const harness: Harness = {
   glyphs: [],
   onCursor: null,
   onMouseDown: null,
+  onKeyDown: null,
+  hasTextFocus: true,
   disposeCount: 0,
   didDispose: null,
   completionProvider: null,
 };
 
 const KeyMod = { CtrlCmd: 1 << 11, Shift: 1 << 10, Alt: 1 << 9 };
-const KeyCode = { Enter: 3, KeyF: 36, KeyS: 49, Period: 87 };
+const KeyCode = { Enter: 3, Escape: 9, KeyF: 36, KeyS: 49, Period: 87 };
 const GLYPH_MARGIN = 2;
 const chord = {
   statement: KeyMod.CtrlCmd | KeyCode.Enter,
@@ -127,7 +131,9 @@ vi.mock('@monaco-editor/react', () => {
           return true;
         },
         pushUndoStop: () => true,
-        getSelection: () => (harness.selectedRangeText !== null ? { __selection: true } : null),
+        getSelection: () =>
+          harness.selectedRangeText !== null ? { __selection: true, isEmpty: () => false } : null,
+        hasTextFocus: () => harness.hasTextFocus,
         getPosition: () => ({ lineNumber: 1, column: 1 }),
         getModel: () => modelRef.current,
         setModel: (model: Model) => {
@@ -158,6 +164,10 @@ vi.mock('@monaco-editor/react', () => {
             };
           };
         })(),
+        onKeyDown: (listener: NonNullable<Harness['onKeyDown']>) => {
+          harness.onKeyDown = listener;
+          return disposable;
+        },
         onDidChangeCursorSelection: (listener: (event: unknown) => void) => {
           harness.onCursor = listener;
           return disposable;
@@ -545,5 +555,18 @@ describe('SqlMonacoEditor', () => {
     unmount();
     act(() => harness.didDispose?.());
     expect(harness.disposeCount).toBe(1);
+  });
+
+  it('escapes focus to the host container on bare Escape unless text is selected', () => {
+    renderHost();
+    const host = screen.getByTestId('sql-query-editor-monaco');
+    harness.hasTextFocus = true;
+    harness.selectedRangeText = 'SELECT 1';
+    act(() => harness.onKeyDown?.({ keyCode: KeyCode.Escape }));
+    expect(document.activeElement).not.toBe(host);
+
+    harness.selectedRangeText = null;
+    act(() => harness.onKeyDown?.({ keyCode: KeyCode.Escape }));
+    expect(document.activeElement).toBe(host);
   });
 });

@@ -411,29 +411,33 @@ export function SqlMonacoEditor({
 
     // Instance-scoped Escape focus escape (avoids Monaco's global addCommand keybinding
     // leak and yields to vim mode, selections, and open editor widgets).
+    if (typeof editor.onKeyDown === 'function') {
+      disposables.push(
+        editor.onKeyDown((event) => {
+          if (
+            event.keyCode !== KeyCode.Escape ||
+            event.shiftKey ||
+            event.ctrlKey ||
+            event.metaKey ||
+            event.altKey
+          ) {
+            return;
+          }
+          if (!editor.hasTextFocus?.() || useSettingsStore.getState().vimMode) return;
+          const selection = editor.getSelection();
+          if (selection && typeof selection.isEmpty === 'function' && !selection.isEmpty()) return;
+          if (
+            hostRef.current?.querySelector(
+              '.suggest-widget.visible, .find-widget.visible, .parameter-hints-widget.visible'
+            )
+          ) {
+            return;
+          }
+          hostRef.current?.focus();
+        })
+      );
+    }
     disposables.push(
-      editor.onKeyDown((event) => {
-        if (
-          event.keyCode !== KeyCode.Escape ||
-          event.shiftKey ||
-          event.ctrlKey ||
-          event.metaKey ||
-          event.altKey
-        ) {
-          return;
-        }
-        if (!editor.hasTextFocus() || useSettingsStore.getState().vimMode) return;
-        const selection = editor.getSelection();
-        if (selection && !selection.isEmpty()) return;
-        if (
-          hostRef.current?.querySelector(
-            '.suggest-widget.visible, .find-widget.visible, .parameter-hints-widget.visible'
-          )
-        ) {
-          return;
-        }
-        hostRef.current?.focus();
-      }),
       editor.onDidChangeCursorSelection((event) => {
         const model = editor.getModel();
         if (!model) return;
