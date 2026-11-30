@@ -54,10 +54,9 @@ const CARDS = copy.home.why.cards;
     grid-template-columns: 1fr;
     gap: 1rem;
   }
-  /* Asymmetric bento: the first and last cards stretch, forming a
-     diagonal — deliberately not four identical towers. */
-  .why-card:first-child,
-  .why-card:last-child {
+  /* Asymmetric bento: the lead card spans wider on desktop, with three
+     balanced cards beneath it so every row stays flush. */
+  .why-card:first-child {
     background:
       radial-gradient(28rem 18rem at 4% 0%, color-mix(in srgb, var(--color-accent) 13%, transparent), transparent 72%),
       linear-gradient(145deg, color-mix(in srgb, var(--color-text) 4%, transparent), transparent 46%),
@@ -128,19 +127,23 @@ const CARDS = copy.home.why.cards;
     .why-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
+    .why-card:first-child {
+      grid-column: span 2;
+    }
   }
   @media (min-width: 1100px) {
     .why-grid {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-columns: repeat(6, minmax(0, 1fr));
     }
-    .why-card:first-child,
-    .why-card:last-child {
+    .why-card {
       grid-column: span 2;
-      min-height: 300px;
     }
-    .why-card:first-child p,
-    .why-card:last-child p {
-      max-width: 52ch;
+    .why-card:first-child {
+      grid-column: span 4;
+      min-height: 290px;
+    }
+    .why-card:first-child p {
+      max-width: 56ch;
     }
   }
 </style>

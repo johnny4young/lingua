@@ -88,6 +88,12 @@ export const en = {
     },
     heroCode: {
       context: 'local scratch',
+      runtimeStatus: 'LOCAL RUNTIME',
+      footer: [
+        { code: '01', title: 'Monaco', detail: 'Syntax + inline errors' },
+        { code: '02', title: 'Offline', detail: 'Vendored Pyodide + WASM' },
+        { code: '03', title: 'Private', detail: 'No account required' },
+      ],
     },
     why: {
       eyebrow: 'Why Lingua',
@@ -157,6 +163,8 @@ export const en = {
         lede: 'A steady record of local-first progress. Expand any version for its highlights.',
         featuresLabel: 'features',
         featureLabel: 'feature',
+        olderSummary: '{count} earlier releases',
+        olderSummarySingle: '{count} earlier release',
       },
       items: [
         {
