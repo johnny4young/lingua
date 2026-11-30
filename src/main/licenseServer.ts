@@ -182,15 +182,18 @@ function mapServerReason(raw: unknown): LicenseServerFailureReason {
  * local-verify-only mode rather than crashing.
  */
 function resolveMainFetch(): typeof fetch | null {
-  // Prefer Electron's net.fetch so corporate proxies, PAC scripts, and OS Keychain CAs work.
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports -- optional Electron runtime binding
-    const electron = require('electron') as { net?: { fetch?: typeof fetch } } | undefined;
-    if (typeof electron?.net?.fetch === 'function') {
-      return electron.net.fetch.bind(electron.net);
+  // Prefer Electron's net.fetch when running inside Electron so OS proxies and Keychain CAs work;
+  // guard on process.versions.electron so pure-Node test runners never trigger electron's CJS loader.
+  if (typeof process !== 'undefined' && typeof process.versions?.electron === 'string') {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- optional Electron runtime binding
+      const electron = require('electron') as { net?: { fetch?: typeof fetch } } | undefined;
+      if (typeof electron?.net?.fetch === 'function') {
+        return electron.net.fetch.bind(electron.net);
+      }
+    } catch {
+      // Fall through to global fetch.
     }
-  } catch {
-    // Non-Electron Node / Vitest runtimes fall through to global fetch.
   }
   return typeof fetch === 'function' ? fetch : null;
 }

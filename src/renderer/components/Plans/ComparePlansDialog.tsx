@@ -215,7 +215,7 @@ export function ComparePlansDialog({ onClose }: { onClose: () => void }) {
                 'focus-ring group flex flex-col items-start rounded-lg border px-3 py-2 text-left transition-colors',
                 card.highlight
                   ? 'border-accent bg-accent/10 hover:bg-accent/15'
-                  : 'border-border-subtle bg-bg-surface hover:border-border-default hover:bg-bg-inset'
+                  : 'border-border-subtle bg-bg-panel hover:border-border-default hover:bg-bg-inset'
               )}
             >
               <span className="flex w-full items-center justify-between text-caption font-semibold text-fg-base">
