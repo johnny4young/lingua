@@ -247,77 +247,42 @@ export function registerFileOperationHandlers(): void {
 
   // ------------------------------------------------------- close confirmations
 
-  validatedHandle(
-    'app:confirm-close',
-    (args): [string[], string | undefined] => {
-      if (args.length < 1 || args.length > 2) throw new TypeError('Invalid IPC arguments for app:confirm-close: arity');
-      const [names, lang] = args;
-      if (!Array.isArray(names) || names.length > 500 || !names.every((n): n is string => typeof n === 'string' && n.length <= 1024)) {
-        throw new TypeError('Invalid IPC arguments for app:confirm-close: dirtyFileNames');
-      }
-      if (lang !== undefined && (typeof lang !== 'string' || lang.length > 64)) {
-        throw new TypeError('Invalid IPC arguments for app:confirm-close: language');
-      }
-      return [names, lang];
-    },
-    async (event, dirtyFileNames: string[], language?: string) => {
-      const t = await loadDialogTranslator();
-      const win = BrowserWindow.fromWebContents(event.sender);
-      const options = {
-        type: 'question' as const,
-        buttons: [
-          t(language, 'dialogs.actions.saveAll'),
-          t(language, 'dialogs.actions.discard'),
-          t(language, 'dialogs.actions.cancel'),
-        ],
-        defaultId: 0,
-        cancelId: 2,
-        title: t(language, 'dialogs.closeApp.title'),
-        message: t(language, 'dialogs.closeApp.message', { count: dirtyFileNames.length }),
-        detail: dirtyFileNames.join(', '),
-      };
-      const { response } = win
-        ? await dialog.showMessageBox(win, options)
-        : await dialog.showMessageBox(options);
-      return response;
-    }
-  );
+  const showConfirmDialog = async (
+    sender: Electron.WebContents,
+    options: Electron.MessageBoxOptions
+  ): Promise<number> => {
+    const win = BrowserWindow.fromWebContents(sender);
+    const { response } = win
+      ? await dialog.showMessageBox(win, options)
+      : await dialog.showMessageBox(options);
+    return response;
+  };
 
-  validatedHandle(
-    'app:confirm-close-tab',
-    (args): [string, string | undefined] => {
-      if (args.length < 1 || args.length > 2) throw new TypeError('Invalid IPC arguments for app:confirm-close-tab: arity');
-      const [name, lang] = args;
-      if (typeof name !== 'string' || name.length === 0 || name.length > 1024) {
-        throw new TypeError('Invalid IPC arguments for app:confirm-close-tab: fileName');
-      }
-      if (lang !== undefined && (typeof lang !== 'string' || lang.length > 64)) {
-        throw new TypeError('Invalid IPC arguments for app:confirm-close-tab: language');
-      }
-      return [name, lang];
-    },
-    async (event, fileName: string, language?: string) => {
-      const t = await loadDialogTranslator();
-      const win = BrowserWindow.fromWebContents(event.sender);
-      const options = {
-        type: 'question' as const,
-        buttons: [
-          t(language, 'dialogs.actions.save'),
-          t(language, 'dialogs.actions.discard'),
-          t(language, 'dialogs.actions.cancel'),
-        ],
-        defaultId: 0,
-        cancelId: 2,
-        title: t(language, 'dialogs.closeTab.title'),
-        message: t(language, 'dialogs.closeTab.message', { name: fileName }),
-        detail: t(language, 'dialogs.closeTab.detail'),
-      };
-      const { response } = win
-        ? await dialog.showMessageBox(win, options)
-        : await dialog.showMessageBox(options);
-      return response;
-    }
-  );
+  validatedHandle('app:confirm-close', fsArgs.confirmClose, async (event, dirtyFileNames: string[], language?: string) => {
+    const t = await loadDialogTranslator();
+    return showConfirmDialog(event.sender, {
+      type: 'question',
+      buttons: [t(language, 'dialogs.actions.saveAll'), t(language, 'dialogs.actions.discard'), t(language, 'dialogs.actions.cancel')],
+      defaultId: 0,
+      cancelId: 2,
+      title: t(language, 'dialogs.closeApp.title'),
+      message: t(language, 'dialogs.closeApp.message', { count: dirtyFileNames.length }),
+      detail: dirtyFileNames.join(', '),
+    });
+  });
+
+  validatedHandle('app:confirm-close-tab', fsArgs.confirmCloseTab, async (event, fileName: string, language?: string) => {
+    const t = await loadDialogTranslator();
+    return showConfirmDialog(event.sender, {
+      type: 'question',
+      buttons: [t(language, 'dialogs.actions.save'), t(language, 'dialogs.actions.discard'), t(language, 'dialogs.actions.cancel')],
+      defaultId: 0,
+      cancelId: 2,
+      title: t(language, 'dialogs.closeTab.title'),
+      message: t(language, 'dialogs.closeTab.message', { name: fileName }),
+      detail: t(language, 'dialogs.closeTab.detail'),
+    });
+  });
 
   // --------------------------------------------------------------- readdir
 

@@ -321,4 +321,28 @@ export const fsArgs = {
     assertCount(channel, args, 1);
     return [asWatchId(boundedString(channel, 'watchId', args[0], MAX_WATCH_ID_BYTES))];
   },
+
+  confirmClose(args: readonly unknown[]): [string[], string | undefined] {
+    if (args.length < 1 || args.length > 2) throw new TypeError('Invalid IPC arguments for app:confirm-close: arity');
+    const [names, lang] = args;
+    if (!Array.isArray(names) || names.length > 500 || !names.every((n): n is string => typeof n === 'string' && n.length <= MAX_FILE_NAME_BYTES)) {
+      throw new TypeError('Invalid IPC arguments for app:confirm-close: dirtyFileNames');
+    }
+    if (lang !== undefined && (typeof lang !== 'string' || lang.length > MAX_LANGUAGE_BYTES)) {
+      throw new TypeError('Invalid IPC arguments for app:confirm-close: language');
+    }
+    return [names, lang];
+  },
+
+  confirmCloseTab(args: readonly unknown[]): [string, string | undefined] {
+    if (args.length < 1 || args.length > 2) throw new TypeError('Invalid IPC arguments for app:confirm-close-tab: arity');
+    const [name, lang] = args;
+    if (typeof name !== 'string' || name.length === 0 || name.length > MAX_FILE_NAME_BYTES) {
+      throw new TypeError('Invalid IPC arguments for app:confirm-close-tab: fileName');
+    }
+    if (lang !== undefined && (typeof lang !== 'string' || lang.length > MAX_LANGUAGE_BYTES)) {
+      throw new TypeError('Invalid IPC arguments for app:confirm-close-tab: language');
+    }
+    return [name, lang];
+  },
 };
