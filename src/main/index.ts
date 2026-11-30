@@ -1,5 +1,5 @@
 import { createStartupGuard, loadStartupRenderer, startupFailureMessage } from './startup';
-import { app, BrowserWindow, ipcMain, net, protocol, session, dialog, safeStorage } from 'electron';
+import { app, BrowserWindow, globalShortcut, ipcMain, net, protocol, session, dialog, safeStorage } from 'electron';
 import { typedHandle } from './ipc/typedHandle';
 import path from 'node:path';
 import { extractLinguaDeepLinkUrl, type DeepLinkTarget } from '../shared/deepLinks';
@@ -10,6 +10,8 @@ import {
   markDeepLinkRendererReady,
   primeDeepLinkFromArgv,
 } from './deepLinkState';
+import { createGlobalQuickLauncherController } from './globalQuickLauncher';
+import type { GlobalQuickLauncherConfig } from '../shared/globalQuickLauncher';
 import { bootCrashReporter } from './crashReporter';
 import { installPermissionHandlers } from './permissionHandlers';
 import {
@@ -94,6 +96,7 @@ const ORIGIN_MIGRATION_DEADLINE_MS = 5 * 60_000;
 let initialized = false;
 let mainWindowReady = false;
 const deepLinkState = createDeepLinkRuntimeState();
+const quickLauncher = createGlobalQuickLauncherController(globalShortcut);
 
 function focusMainWindow() {
   if (!mainWindow || mainWindow.isDestroyed() || !mainWindowReady) {
@@ -166,6 +169,7 @@ async function disposeMainResources(): Promise<void> {
     disposeRustDebuggerSessions,
     disposeSqlHost,
     disposeSqlLocalService,
+    () => quickLauncher.dispose(),
   ]) {
     try {
       tasks.push(
@@ -378,6 +382,23 @@ function registerPrimaryInstance() {
     const notice = storageMigrationNotice;
     storageMigrationNotice = null;
     return notice;
+  });
+  typedHandle('app:get-global-quick-launcher', () => quickLauncher.getState());
+  typedHandle('app:set-global-quick-launcher', (_event, rawConfig: unknown) => {
+    const cfg =
+      typeof rawConfig === 'object' && rawConfig !== null
+        ? (rawConfig as Partial<GlobalQuickLauncherConfig>)
+        : {};
+    const config: GlobalQuickLauncherConfig = {
+      enabled: cfg.enabled === true,
+      shortcut: typeof cfg.shortcut === 'string' ? cfg.shortcut : '',
+    };
+    return quickLauncher.apply(config, () => {
+      focusMainWindow();
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('app:quick-launcher-open');
+      }
+    });
   });
   ipcMain.on('app:deep-link-renderer-ready', () => {
     markDeepLinkRendererReady(deepLinkState, true);

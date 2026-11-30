@@ -966,6 +966,14 @@ interface LinguaAPI {
     onLink: (callback: (target: DeepLinkTarget) => void) => () => void;
   };
 
+  quickLauncher?: {
+    get: () => Promise<import('./shared/globalQuickLauncher').GlobalQuickLauncherState>;
+    set: (
+      config: import('./shared/globalQuickLauncher').GlobalQuickLauncherConfig
+    ) => Promise<import('./shared/globalQuickLauncher').GlobalQuickLauncherState>;
+    onOpen: (callback: () => void) => () => void;
+  };
+
   desktopSmoke?: {
     enabled: boolean;
     getConfig: () => Promise<DesktopSmokeConfig | null>;
@@ -1036,6 +1044,16 @@ interface LinguaAPI {
       specifiers: readonly string[],
       filePath: string
     ) => Promise<NativeInstallResult>;
+    scratchpad?: {
+      list: () => Promise<import('./shared/scratchpadPackages').ScratchpadPackagesState>;
+      install: (
+        specifiers: readonly string[]
+      ) => Promise<import('./shared/scratchpadPackages').ScratchpadPackageMutationResult>;
+      remove: (
+        name: string
+      ) => Promise<import('./shared/scratchpadPackages').ScratchpadPackageMutationResult>;
+      clear: () => Promise<import('./shared/scratchpadPackages').ScratchpadPackageMutationResult>;
+    };
   };
 
   /**

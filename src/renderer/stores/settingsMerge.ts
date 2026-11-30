@@ -1,5 +1,6 @@
 import type { SettingsState } from '../types/settings';
 import { currentEffectiveTier } from './licenseSelectors';
+import { sanitizeGlobalQuickLauncherShortcut } from '../../shared/globalQuickLauncher';
 import { sanitizePolicySettings } from './settingsPolicySanitizer';
 import { systemEditorTheme } from '../utils/appTheme';
 import {
@@ -293,5 +294,7 @@ export function settingsMerge(
     runLedgerEnabled: merged.runLedgerEnabled === true, // Coerce to boolean on rehydrate
     notebookDefaultCellLanguage: merged.notebookDefaultCellLanguage === 'typescript' ? 'typescript' : 'javascript', // Only the runnable pair; anything else falls back to JS
     capsuleImportClipboardOnFocusConsent,
+    globalQuickLauncherEnabled: merged.globalQuickLauncherEnabled === true,
+    globalQuickLauncherShortcut: sanitizeGlobalQuickLauncherShortcut(merged.globalQuickLauncherShortcut),
   };
 }

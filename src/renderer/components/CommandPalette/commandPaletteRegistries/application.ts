@@ -1,6 +1,7 @@
 import { buildActionCommand } from '../commandPaletteModelHelpers';
 import { IDENTITY_THEME_COMMAND_ID } from '../commandPaletteGroups';
 import type { CommandEntry, CommandPaletteRegistry } from '../commandPaletteModelTypes';
+import { useProjectStore } from '../../../stores/projectStore';
 
 export const buildApplicationCommands: CommandPaletteRegistry = ({ args, translate }) => {
   const {
@@ -187,6 +188,59 @@ export const buildApplicationCommands: CommandPaletteRegistry = ({ args, transla
         () => {
           onClose();
           onOpenGoToSymbol();
+        }
+      )
+    );
+  }
+
+  if (useProjectStore.getState().currentProject !== null) {
+    commands.push(
+      buildActionCommand(
+        'action-lingua-export-http',
+        translate('commandPalette.action.exportHttpToLingua.label'),
+        translate('commandPalette.action.exportHttpToLingua.description'),
+        ['http', 'git', 'export', 'lingua', 'collection', 'project'],
+        () => {
+          onClose();
+          void import('../../../runtime/projectLinguaSync').then((m) =>
+            m.exportHttpToProjectLingua()
+          );
+        }
+      ),
+      buildActionCommand(
+        'action-lingua-import-http',
+        translate('commandPalette.action.importHttpFromLingua.label'),
+        translate('commandPalette.action.importHttpFromLingua.description'),
+        ['http', 'git', 'import', 'lingua', 'collection', 'project'],
+        () => {
+          onClose();
+          void import('../../../runtime/projectLinguaSync').then((m) =>
+            m.importHttpFromProjectLingua()
+          );
+        }
+      ),
+      buildActionCommand(
+        'action-lingua-export-sql',
+        translate('commandPalette.action.exportSqlToLingua.label'),
+        translate('commandPalette.action.exportSqlToLingua.description'),
+        ['sql', 'git', 'export', 'lingua', 'query', 'project'],
+        () => {
+          onClose();
+          void import('../../../runtime/projectLinguaSync').then((m) =>
+            m.exportSqlToProjectLingua()
+          );
+        }
+      ),
+      buildActionCommand(
+        'action-lingua-import-sql',
+        translate('commandPalette.action.importSqlFromLingua.label'),
+        translate('commandPalette.action.importSqlFromLingua.description'),
+        ['sql', 'git', 'import', 'lingua', 'query', 'project'],
+        () => {
+          onClose();
+          void import('../../../runtime/projectLinguaSync').then((m) =>
+            m.importSqlFromProjectLingua()
+          );
         }
       )
     );

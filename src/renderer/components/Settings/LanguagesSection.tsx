@@ -4,6 +4,7 @@ import { GoLanguageIntelligenceRow } from './GoLanguageIntelligenceRow';
 import { LanguageSupportScorecard } from './LanguageSupportScorecard';
 import { RubyRuntimeRow } from './RubyRuntimeRow';
 import { RustLanguageIntelligenceRow } from './RustLanguageIntelligenceRow';
+import { ScratchpadPackagesRow } from './ScratchpadPackagesRow';
 import { ToolchainBinaryRow } from './ToolchainBinaryRow';
 
 /**
@@ -42,6 +43,7 @@ export function LanguagesSection() {
           <RubyRuntimeRow last />
         </SpecCard>
       </SettingsSection>
+      <ScratchpadPackagesRow />
     </div>
   );
 }

@@ -10,6 +10,7 @@ import {
 import { defaultRuntimeTimeoutPresetSeed } from '../../shared/runtimeTimeoutPresets';
 import { DEFAULT_BROWSER_PREVIEW_REFRESH_INTERVAL } from '../../shared/browserPreviewRefresh';
 import { DEFAULT_RUN_POLICY_BY_GROUP } from '../../shared/runPolicy';
+import { DEFAULT_GLOBAL_QUICK_LAUNCHER_SHORTCUT } from '../../shared/globalQuickLauncher';
 import { DEFAULT_NETWORK_POLICY } from '../../shared/networkPolicy';
 import { isStorageEphemeral } from '../utils/ephemeralStorage';
 
@@ -258,5 +259,8 @@ export function createInitialSettingsState() {
     runLedgerEnabled: false,
     // New notebook code cells default to JS.
     notebookDefaultCellLanguage: 'javascript',
+    // Opt-in desktop global hotkey — off by default so Lingua never grabs OS shortcuts unasked.
+    globalQuickLauncherEnabled: false,
+    globalQuickLauncherShortcut: DEFAULT_GLOBAL_QUICK_LAUNCHER_SHORTCUT,
   } satisfies Partial<SettingsState>;
 }

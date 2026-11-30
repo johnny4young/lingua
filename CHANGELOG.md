@@ -6,6 +6,12 @@ The format follows Keep a Changelog and groups changes by release.
 
 ## [Unreleased]
 
+### Added
+- Universal window drag-and-drop: dropping `.csv`, `.parquet`, `.sql`, `.har`, `.ipynb`, `.linguanb`, or `.json` files anywhere in the Lingua window automatically routes them to the SQL import preview, SQL query editor, HTTP workspace (with sensitive HAR headers blanked), Notebook, Capsule import, or a new scratchpad without adding parsers to the boot bundle.
+- Isolated desktop scratchpad npm cache: JS/TS scratchpads without a project `package.json` can now install and manage ad-hoc npm packages (`--ignore-scripts --no-audit --no-fund`) under Lingua's isolated `scratchpad-packages` cache (wired via `NODE_PATH` and unsaved ESM `cwd`) from the Dependencies panel or Settings → Languages.
+- Git-friendly `.lingua/` project sync: open project folders can export and import secret-free HTTP requests (`.lingua/http/*.json`) and SQL queries (`.lingua/sql/*.sql`) through the workspace footers and Command Palette using the project's existing root capability.
+- Optional desktop Global Quick Launcher hotkey: opt-in system-wide shortcut (`Cmd/Ctrl+Shift+Space`, `Cmd/Ctrl+Alt+L`, or `Cmd/Ctrl+Shift+L`) in Settings → Shortcuts that focuses Lingua and opens the Command Palette from any app, reporting OS shortcut conflicts cleanly.
+
 ### Changed
 - Compare plans dialog now displays the Monthly ($5/mo), Pro ($59 one-time with 12 months of updates), and Team ($3/seat/mo) tiers with direct checkout links and activates the 14-day Pro trial in place without redirecting to Settings.
 - Web builds now coalesce small static boot modules into a shared boot-small chunk (cutting initial web boot chunks from 44 to 16), performance budgets enforce initial file-count ceilings and track utility slack, and Pyodide and Ruby WASM workers evict automatically after 10 minutes of inactivity to reclaim linear memory.

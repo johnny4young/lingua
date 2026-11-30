@@ -139,6 +139,14 @@ contextBridge.exposeInMainWorld('lingua', {
       typedOn('app:deep-link', callback),
   },
 
+  quickLauncher: {
+    get: () => typedInvoke('app:get-global-quick-launcher'),
+    set: (config: { enabled: boolean; shortcut: string }) =>
+      typedInvoke('app:set-global-quick-launcher', config),
+    onOpen: (callback: () => void) =>
+      typedOn('app:quick-launcher-open', () => callback()),
+  },
+
   // Go runner IPC
   go: {
     detect: (userEnv?: Record<string, string>) =>
@@ -546,6 +554,13 @@ contextBridge.exposeInMainWorld('lingua', {
       specifiers: readonly string[],
       filePath: string
     ) => typedInvoke('dependencies:native:install', language, specifiers, filePath),
+    scratchpad: {
+      list: () => typedInvoke('dependencies:scratchpad:list'),
+      install: (specifiers: readonly string[]) =>
+        typedInvoke('dependencies:scratchpad:install', specifiers),
+      remove: (name: string) => typedInvoke('dependencies:scratchpad:remove', name),
+      clear: () => typedInvoke('dependencies:scratchpad:clear'),
+    },
   },
 
   // Git read-only layer. Three channels:

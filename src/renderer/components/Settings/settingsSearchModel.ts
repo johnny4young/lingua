@@ -348,6 +348,22 @@ const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     ],
   },
   {
+    id: 'scratchpad-packages',
+    tab: 'languages',
+    labelKey: 'settings.scratchpadPackages.title',
+    descriptionKey: 'settings.scratchpadPackages.description',
+    targetId: 'section-languages',
+    keywords: ['npm', 'packages', 'scratchpad', 'cache', 'dependencies', 'paquetes'],
+  },
+  {
+    id: 'quick-launcher',
+    tab: 'shortcuts',
+    labelKey: 'settings.quickLauncher.title',
+    descriptionKey: 'settings.quickLauncher.description',
+    targetId: 'section-quick-launcher',
+    keywords: ['quick launcher', 'global shortcut', 'hotkey', 'raycast', 'atajo global', 'lanzador'],
+  },
+  {
     id: 'shortcuts',
     tab: 'shortcuts',
     labelKey: 'settings.shortcuts.eyebrow',

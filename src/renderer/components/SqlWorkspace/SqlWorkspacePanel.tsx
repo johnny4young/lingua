@@ -13,11 +13,16 @@ import { Group, Panel, useDefaultLayout } from 'react-resizable-panels';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useWorkspaceSqlStore } from '../../stores/workspaceSqlStore';
+import { useProjectStore } from '../../stores/projectStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useUIStore } from '../../stores/uiStore';
 import type { SqlQueryV1, SqlResponseV1 } from '../../../shared/sqlWorkspace';
 import { buildSampleTable } from '../../../shared/sqlSampleTable';
-import { useSqlQueryRequest, useSqlSampleRequest } from './pendingSqlSample';
+import {
+  useSqlImportFileRequest,
+  useSqlQueryRequest,
+  useSqlSampleRequest,
+} from './pendingSqlSample';
 import { splitSqlStatements } from '../../../shared/sqlStatements';
 import {
   executeQuery,
@@ -94,6 +99,7 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
     storage: localStorage,
   });
   const queries = useWorkspaceSqlStore((state) => state.queries);
+  const hasOpenProject = useProjectStore((state) => state.currentProject !== null);
   const activeQueryId = useWorkspaceSqlStore((state) => state.activeQueryId);
   const tableSources = useWorkspaceSqlStore((state) => state.tableSources);
   const openQueryIds = useWorkspaceSqlStore((state) => state.openQueryIds);
@@ -341,6 +347,14 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
     },
     [sqlImport]
   );
+  useSqlImportFileRequest(
+    useCallback(
+      (file: File) => {
+        handleStartImport(file, 'drop');
+      },
+      [handleStartImport]
+    )
+  );
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const handlePickImport = useCallback(() => importInputRef.current?.click(), []);
 
@@ -504,7 +518,42 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
       filter={explorerFilter}
       onFilterChange={setExplorerFilter}
       {...(remote.renderRemoteTree ? { renderRemoteTree: remote.renderRemoteTree } : {})}
-      footer={importButton(false)}
+      footer={
+        <>
+          {hasOpenProject ? (
+            <div
+              data-testid="sql-project-lingua-sync"
+              className="flex items-center gap-1 border-b border-border-subtle px-2 py-1.5"
+            >
+              <button
+                type="button"
+                onClick={() =>
+                  void import('../../runtime/projectLinguaSync').then((m) =>
+                    m.exportSqlToProjectLingua()
+                  )
+                }
+                data-testid="sql-lingua-export"
+                className="focus-ring inline-flex flex-1 items-center justify-center rounded-md border border-border-subtle px-2 py-1 text-micro text-fg-muted transition-colors hover:bg-bg-inset hover:text-fg-base"
+              >
+                {t('projectLingua.exportShort')}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void import('../../runtime/projectLinguaSync').then((m) =>
+                    m.importSqlFromProjectLingua()
+                  )
+                }
+                data-testid="sql-lingua-import"
+                className="focus-ring inline-flex flex-1 items-center justify-center rounded-md border border-border-subtle px-2 py-1 text-micro text-fg-muted transition-colors hover:bg-bg-inset hover:text-fg-base"
+              >
+                {t('projectLingua.importShort')}
+              </button>
+            </div>
+          ) : null}
+          {importButton(false)}
+        </>
+      }
     >
       <SqlQueryList
         queries={queries}

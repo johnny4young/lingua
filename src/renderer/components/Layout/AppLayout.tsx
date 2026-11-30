@@ -33,6 +33,7 @@ import { cn } from '../../utils/cn';
 import type { LayoutPreset } from '../../types/settings';
 import { useDockShell } from '../../hooks/useLayoutAvailability';
 import { WorkspaceErrorBoundary } from './WorkspaceErrorBoundary';
+import { UniversalDropOverlay } from './UniversalDropOverlay';
 
 const COMPACT_SHELL_BREAKPOINT = 1180;
 const RESIZE_TARGET_MINIMUM_SIZE = { coarse: 24, fine: 24 } as const;
@@ -728,6 +729,7 @@ export function AppLayout({
       </div>
       {/* Notices stay reachable over the compact drawer; the status bar does not. */}
       <StatusNoticeBanner />
+      <UniversalDropOverlay />
       <div ref={statusBarRef} aria-hidden={isCompactDrawerOpen ? 'true' : undefined} className="contents">
         <StatusBar />
       </div>

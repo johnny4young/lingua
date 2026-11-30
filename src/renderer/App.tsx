@@ -116,6 +116,40 @@ function AppChrome({
   const { hasCompletedTour, startTour } = useGuidedTour();
   const smokeEnabled = desktopSmokeEnabled();
   const hasHandledDeepLink = useDeepLinks({ openOverlay });
+  useEffect(() => {
+    const quickLauncher = window.lingua?.quickLauncher;
+    if (!quickLauncher || window.lingua?.platform === 'web') return;
+    const {
+      globalQuickLauncherEnabled,
+      globalQuickLauncherShortcut,
+      setGlobalQuickLauncherEnabled,
+    } = useSettingsStore.getState();
+    if (globalQuickLauncherEnabled) {
+      void quickLauncher
+        .set({
+          enabled: true,
+          shortcut: globalQuickLauncherShortcut,
+        })
+        .then((result) => {
+          if (!result.ok) {
+            setGlobalQuickLauncherEnabled(false);
+            useUIStore.getState().pushStatusNotice({
+              tone: 'warning',
+              messageKey:
+                result.reason === 'shortcut-conflict'
+                  ? 'settings.quickLauncher.conflictError'
+                  : 'settings.quickLauncher.unavailableError',
+            });
+          }
+        })
+        .catch(() => {
+          setGlobalQuickLauncherEnabled(false);
+        });
+    }
+    return quickLauncher.onOpen(() => {
+      openOverlay('palette');
+    });
+  }, [openOverlay]);
   // Project zip bundle export/import choreography,
   // shared by the FileTree button, the Mod+Alt+E shortcut, and the
   // command-palette actions.

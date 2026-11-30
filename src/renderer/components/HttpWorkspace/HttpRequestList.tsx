@@ -8,11 +8,12 @@
  * native confirm matches the "no silent mutation" principle).
  */
 
-import { ArrowDownToLine, Copy, GitBranch, Pencil, Plus, Trash2 } from 'lucide-react';
+import { ArrowDownToLine, Copy, FolderInput, FolderOutput, GitBranch, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useState, useRef, useCallback, useEffect, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { HttpRequestV1 } from '../../../shared/httpWorkspaceSchema';
 import { emitCommand } from '../../stores/commandBus';
+import { useProjectStore } from '../../stores/projectStore';
 import { cn } from '../../utils/cn';
 import './httpRequestList.css';
 
@@ -46,6 +47,7 @@ export function HttpRequestList({
   edge = 'right',
 }: HttpRequestListProps) {
   const { t } = useTranslation();
+  const hasOpenProject = useProjectStore((s) => s.currentProject !== null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -250,6 +252,39 @@ export function HttpRequestList({
         })}
       </ul>
       {footer}
+      {hasOpenProject ? (
+        <div
+          data-testid="http-project-lingua-sync"
+          className="flex shrink-0 items-center gap-1 border-t border-border-subtle px-2 py-1.5"
+        >
+          <button
+            type="button"
+            onClick={() =>
+              void import('../../runtime/projectLinguaSync').then((m) =>
+                m.exportHttpToProjectLingua()
+              )
+            }
+            data-testid="http-lingua-export"
+            className="focus-ring inline-flex flex-1 items-center justify-center gap-1.5 rounded-md border border-border-subtle px-2 py-1 text-micro text-fg-muted transition-colors hover:bg-bg-inset hover:text-fg-base"
+          >
+            <FolderOutput size={11} aria-hidden="true" />
+            <span>{t('projectLingua.exportShort')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              void import('../../runtime/projectLinguaSync').then((m) =>
+                m.importHttpFromProjectLingua()
+              )
+            }
+            data-testid="http-lingua-import"
+            className="focus-ring inline-flex flex-1 items-center justify-center gap-1.5 rounded-md border border-border-subtle px-2 py-1 text-micro text-fg-muted transition-colors hover:bg-bg-inset hover:text-fg-base"
+          >
+            <FolderInput size={11} aria-hidden="true" />
+            <span>{t('projectLingua.importShort')}</span>
+          </button>
+        </div>
+      ) : null}
       <button
         type="button"
         onClick={() => emitCommand('overlay.openImport')}

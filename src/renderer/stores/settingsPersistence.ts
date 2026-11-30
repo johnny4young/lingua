@@ -115,5 +115,7 @@ export function settingsPartialize(state: SettingsState) {
     // Persist the user's default language for new
     // notebook code cells; merge sanitizes it back to JS/TS on rehydrate.
     notebookDefaultCellLanguage: state.notebookDefaultCellLanguage,
+    globalQuickLauncherEnabled: state.globalQuickLauncherEnabled,
+    globalQuickLauncherShortcut: state.globalQuickLauncherShortcut,
   };
 }

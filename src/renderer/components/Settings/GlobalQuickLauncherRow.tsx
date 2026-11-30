@@ -1,0 +1,125 @@
+import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  GLOBAL_QUICK_LAUNCHER_PRESETS,
+  type GlobalQuickLauncherFailureReason,
+  type GlobalQuickLauncherPreset,
+} from '../../../shared/globalQuickLauncher';
+import { useSettingsStore } from '../../stores/settingsStore';
+import { SettingsSection, SpecCard, SpecRow } from '../ui/SpecRow';
+import { StatusBadge } from '../ui/StatusBadge';
+
+function formatPresetLabel(preset: GlobalQuickLauncherPreset): string {
+  const isMac =
+    (typeof window !== 'undefined' && window.lingua?.platform === 'darwin') ||
+    (typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform));
+  return preset
+    .replace('CommandOrControl', isMac ? '⌘' : 'Ctrl')
+    .replace('Alt', isMac ? '⌥' : 'Alt')
+    .replace('Shift', isMac ? '⇧' : 'Shift')
+    .replace(/\+/g, isMac ? '' : '+');
+}
+
+export function GlobalQuickLauncherRow() {
+  const { t } = useTranslation();
+  const enabled = useSettingsStore((s) => s.globalQuickLauncherEnabled);
+  const shortcut = useSettingsStore((s) => s.globalQuickLauncherShortcut);
+  const setEnabled = useSettingsStore((s) => s.setGlobalQuickLauncherEnabled);
+  const setShortcut = useSettingsStore((s) => s.setGlobalQuickLauncherShortcut);
+
+  const [busy, setBusy] = useState(false);
+  const [errorReason, setErrorReason] = useState<GlobalQuickLauncherFailureReason | null>(null);
+
+  const bridge = typeof window !== 'undefined' ? window.lingua?.quickLauncher : undefined;
+  const isDesktopAvailable = Boolean(bridge && window.lingua?.platform !== 'web');
+
+  const applyConfig = async (nextEnabled: boolean, nextShortcut: GlobalQuickLauncherPreset) => {
+    setErrorReason(null);
+    if (!bridge) return;
+    setBusy(true);
+    try {
+      const result = await bridge.set({ enabled: nextEnabled, shortcut: nextShortcut });
+      if (!result.ok) {
+        setErrorReason(result.reason ?? 'shortcut-conflict');
+        setEnabled(false);
+        return;
+      }
+      setEnabled(result.enabled);
+      setShortcut(nextShortcut);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <SettingsSection eyebrow={t('settings.quickLauncher.title')}>
+      <SpecCard>
+        <SpecRow
+          label={t('settings.quickLauncher.toggleLabel')}
+          description={t('settings.quickLauncher.description')}
+          last={!isDesktopAvailable}
+          control={
+            isDesktopAvailable ? (
+              <label className="inline-flex cursor-pointer items-center gap-2 text-body-sm text-fg-base">
+                <input
+                  type="checkbox"
+                  checked={enabled}
+                  disabled={busy}
+                  data-testid="quick-launcher-toggle"
+                  onChange={(e) => void applyConfig(e.target.checked, shortcut)}
+                  className="h-4 w-4 rounded border-border-default accent-accent"
+                />
+                <span>
+                  {enabled
+                    ? t('settings.quickLauncher.enabled')
+                    : t('settings.quickLauncher.disabled')}
+                </span>
+              </label>
+            ) : (
+              <StatusBadge tone="neutral">{t('settings.quickLauncher.desktopOnly')}</StatusBadge>
+            )
+          }
+        />
+        {isDesktopAvailable ? (
+          <SpecRow
+            label={t('settings.quickLauncher.shortcutLabel')}
+            last={!errorReason}
+            control={
+              <select
+                value={shortcut}
+                disabled={busy}
+                aria-label={t('settings.quickLauncher.shortcutLabel')}
+                data-testid="quick-launcher-shortcut"
+                onChange={(e) => {
+                  const next = e.target.value as GlobalQuickLauncherPreset;
+                  setShortcut(next);
+                  if (enabled) {
+                    void applyConfig(true, next);
+                  }
+                }}
+                className="rounded-md border border-border-default bg-bg-inset px-2.5 py-1 font-mono text-caption text-fg-base"
+              >
+                {GLOBAL_QUICK_LAUNCHER_PRESETS.map((preset) => (
+                  <option key={preset} value={preset}>
+                    {formatPresetLabel(preset)}
+                  </option>
+                ))}
+              </select>
+            }
+          />
+        ) : null}
+        {errorReason ? (
+          <div
+            role="alert"
+            data-testid="quick-launcher-error"
+            className="px-4 py-2.5 text-caption text-error"
+          >
+            {errorReason === 'shortcut-conflict'
+              ? t('settings.quickLauncher.conflictError')
+              : t('settings.quickLauncher.unavailableError')}
+          </div>
+        ) : null}
+      </SpecCard>
+    </SettingsSection>
+  );
+}
