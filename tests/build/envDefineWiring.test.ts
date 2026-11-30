@@ -30,7 +30,10 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import mainConfigExport from '../../vite.main.config.mts';
+import preloadConfigExport from '../../vite.preload.config.mts';
 import rendererConfigExport from '../../vite.renderer.config.mts';
+import sqlHostConfigExport from '../../vite.sqlhost.config.mts';
+import sqlLocalConfigExport from '../../vite.sqllocal.config.mts';
 import webConfigExport from '../../vite.web.config.mts';
 
 const ROOT = resolve(__dirname, '../..');
@@ -111,6 +114,20 @@ describe('env/define wiring across build configs (AGENTS.md landmine gate)', () 
       missingFrom(consumed, provided),
       'main-process code reads build-time defines that vite.main.config.mts never injects — a packaged build will bake `undefined`. Wire them through the define block (see build/resolveEnv.mts for env-sourced values).'
     ).toEqual([]);
+  });
+
+  it('preload, sqlHost, and sqlLocal configs provide every define their entry trees consume', async () => {
+    const preloadConsumed = collectConsumedDefines('src/preload');
+    const preloadProvided = defineKeys(await resolveConfig(preloadConfigExport, 'production'));
+    expect(missingFrom(preloadConsumed, preloadProvided)).toEqual([]);
+
+    const sqlHostConsumed = collectConsumedDefines('src/main/sqlHost');
+    const sqlHostProvided = defineKeys(await resolveConfig(sqlHostConfigExport, 'production'));
+    expect(missingFrom(sqlHostConsumed, sqlHostProvided)).toEqual([]);
+
+    const sqlLocalConsumed = collectConsumedDefines('src/main/sqlLocal');
+    const sqlLocalProvided = defineKeys(await resolveConfig(sqlLocalConfigExport, 'production'));
+    expect(missingFrom(sqlLocalConsumed, sqlLocalProvided)).toEqual([]);
   });
 
   it('BOTH renderer-facing configs provide every define renderer-reachable source consumes', async () => {

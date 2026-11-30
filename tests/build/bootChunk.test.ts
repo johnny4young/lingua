@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import type { UserConfig } from 'vite';
 import { describe, expect, it } from 'vitest';
 import rendererConfig from '../../vite.renderer.config.mts';
 import webConfig from '../../vite.web.config.mts';
@@ -9,7 +10,7 @@ import { createRendererViteAliases } from '../../build/viteAliases.mts';
 import { walkStaticImportGraph } from '../../scripts/lib/staticImportGraph.mjs';
 
 const root = path.resolve(__dirname, '../..');
-const groups = (config: typeof rendererConfig) => {
+const groups = (config: UserConfig) => {
   const output = config.build!.rollupOptions!.output!;
   if (Array.isArray(output)) throw new Error('Expected one output');
   const chunking = output.codeSplitting as Exclude<typeof output.codeSplitting, boolean | undefined>;
@@ -41,9 +42,10 @@ describe('desktop boot chunk', () => {
   });
 
   it('applies to the desktop renderer only, below the preload pin', () => {
-    const boot = groups(rendererConfig).find(group => group.name === 'boot-small');
+    const renderer = rendererConfig({ command: 'build', mode: 'production' });
+    const boot = groups(renderer).find(group => group.name === 'boot-small');
     expect(boot).toMatchObject({ priority: 40, minSize: 0 });
-    const preload = groups(rendererConfig).find(group => group.name === 'vite-preload')!;
+    const preload = groups(renderer).find(group => group.name === 'vite-preload')!;
     expect(preload.priority).toBeGreaterThan(boot!.priority!);
     const web = webConfig({ command: 'build', mode: 'production' });
     expect(groups(web).some(group => group.name === 'boot-small')).toBe(false);

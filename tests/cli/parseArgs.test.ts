@@ -291,6 +291,13 @@ describe('parseArgs', () => {
   it('rejects unknown top-level commands', () => {
     expect(() => parseArgs(['build'])).toThrow(CliUsageError);
   });
+
+  it('rejects unknown short flags and missing values before another flag', () => {
+    expect(() => parseArgs(['utility', 'json-format', '-q'])).toThrow(CliUsageError);
+    expect(() => parseArgs(['capsule', 'validate', 'baseline.json', '-q'])).toThrow(CliUsageError);
+    expect(() => parseArgs(['utility', 'json-format', '--input', '--json'])).toThrow(CliUsageError);
+    expect(() => parseArgs(['utility', 'json-format', '--option', '--json'])).toThrow(CliUsageError);
+  });
 });
 
 describe('strict verify parser', () => {

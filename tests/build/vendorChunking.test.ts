@@ -6,7 +6,7 @@ import webConfig from '../../vite.web.config.mts';
 
 const configs: Array<[string, UserConfig]> = [
   ['web', webConfig({ command: 'build', mode: 'production' })],
-  ['renderer', rendererConfig],
+  ['renderer', rendererConfig({ command: 'build', mode: 'production' })],
 ];
 
 describe.each(configs)('%s vendor chunking', (_surface, config) => {

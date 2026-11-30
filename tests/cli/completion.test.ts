@@ -3,6 +3,7 @@
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { CLI_TOP_LEVEL_COMMANDS } from '../../src/cli/commandModel';
+import { CLI_COMMAND_FLAGS } from '../../src/cli/commandSpec';
 import { renderCompletion } from '../../src/cli/completion';
 import { UTILITY_ADAPTER_IDS } from '../../src/shared/utilities/types';
 
@@ -99,6 +100,25 @@ printf '%s\\n' "\${COMPREPLY[@]}"
       const flags = result.stdout.trim().split('\n');
       expect(flags.includes('--target')).toBe(action === 'verify');
       expect(flags.includes('--root')).toBe(action === 'verify-suite');
+      expect(flags.includes('--timeout')).toBe(action !== 'validate');
+      expect(flags.includes('--env')).toBe(action !== 'validate');
     }
   );
+
+  it('includes every commandSpec flag across bash, zsh, and fish and scopes validate', () => {
+    const bash = renderCompletion('bash');
+    const zsh = renderCompletion('zsh');
+    const fish = renderCompletion('fish');
+    const allFlags = new Set(Object.values(CLI_COMMAND_FLAGS).flat());
+    for (const flag of allFlags) {
+      expect(bash, `bash missing ${flag}`).toContain(flag);
+      expect(zsh, `zsh missing ${flag}`).toContain(flag);
+      expect(fish, `fish missing ${flag}`).toContain(flag.replace(/^--/, ''));
+    }
+    const validateFish = fish
+      .split('\n')
+      .filter(line => line.includes('__fish_seen_subcommand_from validate'));
+    expect(validateFish.join('\n')).not.toContain('-l timeout');
+    expect(validateFish.join('\n')).not.toContain('-l env');
+  });
 });

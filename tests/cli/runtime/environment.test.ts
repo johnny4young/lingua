@@ -26,8 +26,16 @@ describe('CLI runtime environment', () => {
     expect(env.PATH).toBe(process.env.PATH);
   });
 
-  it('blocks dynamic-loader and Node option injection', () => {
-    for (const key of ['NODE_OPTIONS', 'LD_PRELOAD', 'DYLD_INSERT_LIBRARIES']) {
+  it('blocks dynamic-loader and runtime option injection', () => {
+    for (const key of [
+      'NODE_OPTIONS',
+      'LD_PRELOAD',
+      'DYLD_INSERT_LIBRARIES',
+      'RUBYOPT',
+      'PYTHONSTARTUP',
+      'PYTHONINSPECT',
+      'BASH_ENV',
+    ]) {
       expect(() => buildCliRuntimeEnvironment([{ key, value: 'inject' }])).toThrow(
         CliEnvironmentError
       );

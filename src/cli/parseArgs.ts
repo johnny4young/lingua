@@ -33,6 +33,7 @@ import {
   type CliColorMode,
   type CliCompletionShell,
 } from './commandModel';
+import { allowedFlagsText } from './commandSpec';
 
 export class CliUsageError extends Error {
   /** Marker so the dispatcher can branch without `instanceof` brittleness. */
@@ -123,11 +124,6 @@ interface InProgressFlags {
   yes: boolean;
   dryRun: boolean;
 }
-
-/** Flags every command accepts. */
-const GLOBAL_FLAGS = new Set(['--json', '--quiet', '--color', '--help', '-h']);
-/** Flags ONLY the `utility` subcommand accepts. */
-const UTILITY_ONLY_FLAGS = new Set(['--input', '--option']);
 
 /** Parse the argv tail (after the node bin + script path). */
 export function parseArgs(argv: ReadonlyArray<string>): ParsedArgs {
@@ -260,7 +256,7 @@ function parseRun(rest: ReadonlyArray<string>, color: CliColorMode): ParsedArgs 
     }
     if (arg.startsWith('-')) {
       throw new CliUsageError(
-        `Unknown flag "${arg}" for "lingua run". Allowed: --stdin, --timeout, --env, --json, --quiet, --color, --help, --`
+        `Unknown flag "${arg}" for "lingua run". Allowed: ${allowedFlagsText('run')}`
       );
     }
     positionals.push(arg);
@@ -275,53 +271,26 @@ function parseUtility(rest: ReadonlyArray<string>, color: CliColorMode): ParsedA
   const positionals: string[] = [];
   for (let i = 0; i < rest.length; i += 1) {
     const arg = rest[i]!;
-    if (arg === '--help' || arg === '-h') {
-      flags.help = true;
-      continue;
-    }
-    if (arg === '--json') {
-      flags.json = true;
-      continue;
-    }
-    if (arg === '--quiet') {
-      flags.quiet = true;
-      continue;
-    }
+    if (parseGlobalFlag(arg, flags)) continue;
     if (arg === '--input') {
-      const next = rest[i + 1];
-      if (next === undefined) {
-        throw new CliUsageError('--input requires a file path');
-      }
-      flags.input = next;
-      i += 1;
+      flags.input = requireFlagValue(rest, i++, '--input');
       continue;
     }
     if (arg.startsWith('--input=')) {
-      flags.input = arg.slice('--input='.length);
+      flags.input = nonEmptyInlineValue(arg, '--input');
       continue;
     }
     if (arg === '--option') {
-      const next = rest[i + 1];
-      if (next === undefined) {
-        throw new CliUsageError('--option requires a key=value pair');
-      }
-      flags.options.push(parseOptionKv(next));
-      i += 1;
+      flags.options.push(parseOptionKv(requireFlagValue(rest, i++, '--option')));
       continue;
     }
     if (arg.startsWith('--option=')) {
-      flags.options.push(parseOptionKv(arg.slice('--option='.length)));
+      flags.options.push(parseOptionKv(nonEmptyInlineValue(arg, '--option')));
       continue;
     }
-    if (arg.startsWith('--')) {
+    if (arg.startsWith('-') && arg !== '-') {
       throw new CliUsageError(
-        `Unknown flag "${arg}" for "lingua utility". Allowed: ${[
-          ...GLOBAL_FLAGS,
-          ...UTILITY_ONLY_FLAGS,
-        ]
-          .filter(flag => flag !== '-h')
-          .sort()
-          .join(', ')}`
+        `Unknown flag "${arg}" for "lingua utility". Allowed: ${allowedFlagsText('utility')}`
       );
     }
     positionals.push(arg);
@@ -366,21 +335,10 @@ function parseCapsule(rest: ReadonlyArray<string>, color: CliColorMode): ParsedA
   const positionals: string[] = [];
   for (let i = 1; i < rest.length; i += 1) {
     const arg = rest[i]!;
-    if (arg === '--help' || arg === '-h') {
-      flags.help = true;
-      continue;
-    }
-    if (arg === '--json') {
-      flags.json = true;
-      continue;
-    }
-    if (arg === '--quiet') {
-      flags.quiet = true;
-      continue;
-    }
-    if (arg.startsWith('--')) {
+    if (parseGlobalFlag(arg, flags)) continue;
+    if (arg.startsWith('-') && arg !== '-') {
       throw new CliUsageError(
-        `Unknown flag "${arg}" for "lingua capsule validate". Allowed: --json, --quiet, --color, --help`
+        `Unknown flag "${arg}" for "lingua capsule validate". Allowed: ${allowedFlagsText('capsule-validate')}`
       );
     }
     positionals.push(arg);

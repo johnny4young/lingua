@@ -294,8 +294,14 @@ async function stageCompiledSource(
   programArgs: ReadonlyArray<string>
 ): Promise<CliExecutionPlan> {
   const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), `lingua-cli-${language}-`));
-  const sourcePath = path.join(temporaryRoot, filename);
-  await writeFile(sourcePath, source, 'utf8');
+  const safeName = path.basename(filename) || (language === 'go' ? 'main.go' : 'main.rs');
+  const sourcePath = path.join(temporaryRoot, safeName);
+  try {
+    await writeFile(sourcePath, source, { encoding: 'utf8', mode: 0o600 });
+  } catch (error) {
+    await rm(temporaryRoot, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
+  }
   if (language === 'go') {
     return {
       displayTarget,

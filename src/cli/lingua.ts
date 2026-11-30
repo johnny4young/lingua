@@ -72,6 +72,24 @@ const HELP_TEXT = renderCliHelpText();
  */
 export async function dispatch(argv: ReadonlyArray<string>, io: CliIo): Promise<CliExitCode> {
   const fallbackOutput = sniffOutputOptions(argv);
+  try {
+    return await dispatchParsed(argv, io, fallbackOutput);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    emitCliFailure(io, fallbackOutput, {
+      label: 'lingua',
+      reason: 'internal-error',
+      detail: `Unexpected internal error: ${detail}`,
+    });
+    return CLI_EXIT_CODES.internal;
+  }
+}
+
+async function dispatchParsed(
+  argv: ReadonlyArray<string>,
+  io: CliIo,
+  fallbackOutput: CliOutputOptions
+): Promise<CliExitCode> {
   let parsed: ParsedArgs;
   try {
     parsed = parseArgs(argv);
@@ -126,7 +144,7 @@ export async function dispatch(argv: ReadonlyArray<string>, io: CliIo): Promise<
 
   if (parsed.command === 'completion-install') {
     return runCompletionInstallCommand(
-      { assumeYes: parsed.flags.yes, dryRun: parsed.flags.dryRun },
+      { assumeYes: parsed.flags.yes, dryRun: parsed.flags.dryRun, color: parsed.flags.color },
       io
     );
   }
@@ -207,8 +225,14 @@ export async function dispatch(argv: ReadonlyArray<string>, io: CliIo): Promise<
   ) {
     const filePath = parsed.positionals[0];
     if (filePath === undefined) {
+      const sub =
+        parsed.command === 'capsule-verify-suite'
+          ? 'verify-suite'
+          : parsed.command === 'capsule-verify'
+            ? 'verify'
+            : 'replay';
       emitCliFailure(io, parsed.flags, {
-        label: `lingua capsule ${parsed.command === 'capsule-verify' ? 'verify' : 'replay'}`,
+        label: `lingua capsule ${sub}`,
         reason: 'missing-file',
         detail: 'Expected a <file> positional.',
       });
@@ -333,18 +357,19 @@ function sniffOutputOptions(argv: ReadonlyArray<string>): CliOutputOptions {
 
 async function main(): Promise<void> {
   const io = createDefaultIo();
-  // `process.argv` is `[node-bin, script-path, ...userArgs]`. Slice
-  // past the first two so command handlers see the user's tail.
-  const code = await dispatch(process.argv.slice(2), io);
-  // Use `process.exitCode` instead of `process.exit(code)` so any
-  // pending stdout writes flush before Node terminates. The
-  // synchronous `process.exit()` truncates output on a busy pipe
-  // (e.g. when piping into `head -c` or another CLI) — the standard
-  // Node CLI idiom is to set `exitCode` and let the event loop drain
-  // naturally. Since `dispatch()` resolves only after every io.write
-  // has been issued and we hold no open handles, the loop drains
-  // immediately and Node exits with the chosen code.
-  process.exitCode = code;
+  const argv = process.argv.slice(2);
+  try {
+    const code = await dispatch(argv, io);
+    process.exitCode = code;
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    emitCliFailure(io, sniffOutputOptions(argv), {
+      label: 'lingua',
+      reason: 'internal-error',
+      detail: `Unexpected internal error: ${detail}`,
+    });
+    process.exitCode = CLI_EXIT_CODES.internal;
+  }
 }
 
 // Bundler entry: only invoke main() when this module IS the entry —

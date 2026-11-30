@@ -89,7 +89,7 @@ export async function runUtilityCommand(args: RunUtilityArgs, io: CliIo): Promis
   } else {
     let piped: string | null;
     try {
-      piped = await io.readStdin();
+      piped = await io.readStdin({ idleTimeoutMs: 30_000 });
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       emitError(io, args, 'stdin-read-failed', `Failed to read stdin: ${detail}`);

@@ -213,7 +213,10 @@ describe('lingua repro pack', () => {
 
   it('packs a file whose symlink stays inside a symlinked root', async () => {
     const { io, state } = createFakeIo({
-      files: capsuleFiles,
+      files: {
+        ...capsuleFiles,
+        '/private/work/src/sum.mjs': capsuleFiles['/work/lib/sum.mjs']!,
+      },
       realPaths: { '/work': '/private/work', '/work/lib/sum.mjs': '/private/work/src/sum.mjs' },
     });
 

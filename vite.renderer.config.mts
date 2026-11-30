@@ -6,20 +6,20 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { applySharedEnvDefaults, getSharedBuildDefines } from './build/appBuildMetadata.mts';
 import { copyRuntimeAssetsPlugin } from './build/copyRuntimeAssetsPlugin.mts';
+import { loadRepoRootEnv } from './build/resolveEnv.mts';
 import { createRendererViteAliases } from './build/viteAliases.mts';
 import { bootSmallGroup } from './build/bootChunk.mts';
 
-// Seed VITE_LINGUA_APP_VERSION from package.json before Vite reads
-// process.env so the telemetry consumer and web update banner pick
-// up the real version. implementation
-applySharedEnvDefaults();
-
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-export default defineConfig({
+export default defineConfig(({ mode }) => {
+  const env = loadRepoRootEnv(mode, __dirname);
+  applySharedEnvDefaults(env);
+
+  return {
   plugins: [shellCspPlugin(), nodeTypingChunkPlugin(),react(), copyRuntimeAssetsPlugin()],
   define: {
-    ...getSharedBuildDefines(),
+    ...getSharedBuildDefines(env),
     // Desktop renderer loads Pyodide from the local copy placed under
     // <renderer-out-dir>/pyodide/. The web build overrides this to
     // the CDN until implementation picks the first-party hosting path.
@@ -126,4 +126,5 @@ export default defineConfig({
       },
     },
   },
+  };
 });
