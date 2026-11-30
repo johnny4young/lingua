@@ -368,7 +368,10 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
   const copySource = useMemo<SqlCopySource | undefined>(() => {
     // The connection the shown result came from, not the one the bar points at now.
     const connectionId = tablePreview ? tablePreview.connectionId : editorSource?.connectionId;
-    const connection = findConnection(connectionId);
+    const connection = connectionId
+      ? (connectionCatalog?.connections.find((entry) => entry.id === connectionId) ??
+        connectionCatalog?.adhoc.find((entry) => entry.id === connectionId))
+      : undefined;
     if (!connectionId || !connection) return undefined;
     if (tablePreview) {
       const table = tablePreview.table;

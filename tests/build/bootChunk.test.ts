@@ -25,12 +25,14 @@ describe('desktop boot chunk', () => {
 
   // The group also takes each listed module's imports, so one that moves
   // behind a lazy boundary would keep its whole tree in the boot download.
-  it('lists only modules the renderer entry imports statically', () => {
+  it('lists only modules both renderer and web entries import statically', () => {
     const aliases = Object.entries(createRendererViteAliases(root)).map(
       ([find, target]) => [find, path.relative(root, target).split(path.sep).join('/')] as [string, string]
     );
-    const { parents } = walkStaticImportGraph({ repoRoot: root, entry: 'src/renderer/main.tsx', aliases });
-    for (const file of BOOT_SMALL_MODULES) expect(parents.has(file), file).toBe(true);
+    for (const entry of ['src/renderer/main.tsx', 'src/web/main.tsx']) {
+      const { parents } = walkStaticImportGraph({ repoRoot: root, entry, aliases });
+      for (const file of BOOT_SMALL_MODULES) expect(parents.has(file), `${entry} -> ${file}`).toBe(true);
+    }
   });
 
   it('matches the listed modules by path, with either separator', () => {
@@ -41,13 +43,15 @@ describe('desktop boot chunk', () => {
     expect(group.test('/repo/node_modules/zustand/esm/index.mjs')).toBe(false);
   });
 
-  it('applies to the desktop renderer only, below the preload pin', () => {
-    const renderer = rendererConfig({ command: 'build', mode: 'production' });
-    const boot = groups(renderer).find(group => group.name === 'boot-small');
-    expect(boot).toMatchObject({ priority: 40, minSize: 0 });
-    const preload = groups(renderer).find(group => group.name === 'vite-preload')!;
-    expect(preload.priority).toBeGreaterThan(boot!.priority!);
-    const web = webConfig({ command: 'build', mode: 'production' });
-    expect(groups(web).some(group => group.name === 'boot-small')).toBe(false);
+  it('applies to both desktop renderer and web below the preload pin', () => {
+    for (const config of [
+      rendererConfig({ command: 'build', mode: 'production' }),
+      webConfig({ command: 'build', mode: 'production' }),
+    ]) {
+      const boot = groups(config).find(group => group.name === 'boot-small');
+      expect(boot).toMatchObject({ priority: 40, minSize: 0 });
+      const preload = groups(config).find(group => group.name === 'vite-preload')!;
+      expect(preload.priority).toBeGreaterThan(boot!.priority!);
+    }
   });
 });

@@ -4,15 +4,12 @@
  */
 import type * as monacoTypes from 'monaco-editor';
 import { createRoot } from 'react-dom/client';
-import i18next from 'i18next';
 import type { DeveloperUtilityId } from '../../data/developerUtilityCatalog';
-import { currentShortcutDisplayPlatform, formatShortcutCombo } from '../../data/keyboardShortcuts';
 import { getLastCodeCursor, type CodeCursor } from '../../runtime/editorAccess';
 import { requestEditorInsert, useEditorInsertStore, type EditorInsert } from '../../runtime/editorInsert';
 import { useEditorStore } from '../../stores/editorStore';
 import type { FileTab } from '../../types/editor';
-import { Kbd } from '../ui/chrome';
-import { UTILITY_ICON } from './utilityIcons';
+import { InsertedNote } from './InsertedNote';
 import '../../i18n/clipboardChainsCatalog';
 
 type Editor = monacoTypes.editor.IStandaloneCodeEditor;
@@ -55,21 +52,6 @@ export function resolveInsertTarget(tabs: readonly FileTab[], cursor: CodeCursor
   const length = lineLength(tab.content, line);
   const column = at ? clamp(at.column, 1, length + 1) : length + 1;
   return { tabId: tab.id, name: tab.name, line, column };
-}
-
-function InsertedNote({ utilityId, tool }: InsertSource) {
-  const Icon = UTILITY_ICON[utilityId];
-  return (
-    <div role="status" className="inserted-note-body">
-      <Icon size={12} strokeWidth={1.6} aria-hidden="true" />
-      <span>{i18next.t('utilityHandoff.inserted', { tool })}</span>
-      <span aria-hidden="true" className="inserted-note-dot">
-        ·
-      </span>
-      <Kbd>{formatShortcutCombo({ tokens: ['Mod', 'z'] }, currentShortcutDisplayPlatform())}</Kbd>
-      <span>{i18next.t('utilityHandoff.undo')}</span>
-    </div>
-  );
 }
 
 let clearMark: (() => void) | null = null;

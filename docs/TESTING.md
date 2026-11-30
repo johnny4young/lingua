@@ -164,9 +164,9 @@ only the shard that failed. `PWTEST_SHARD_WEIGHTS` sizes the shards by measured
 duration, since they are contiguous slices in file order and the slow specs
 cluster near the end; every test still lands in exactly one shard. Refresh the
 weights when one shard stays far slower than the others. Reproduce one shard
-locally with `PWTEST_SHARD_WEIGHTS=112:130:123:114:98 pnpm run test:e2e:web --shard=2/5`.
-The job restores the Playwright browser
-cache and uses CI-only timeout scaling so local feedback stays fast.
+locally with `PWTEST_SHARD_WEIGHTS=130:130:160:145:143 pnpm run test:e2e:web --shard=2/5`.
+The job runs inside the official Playwright container image (with Chromium
+pre-installed) and uses CI-only timeout scaling so local feedback stays fast.
 
 Locally, each checkout gets its own preview port, derived from its path in
 the 20000-29999 range, so worktrees can run the suite at the same time. The

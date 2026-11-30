@@ -1,36 +1,18 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '../../utils/cn';
+import { activeSectionIndex, type SettingsSectionEntry } from './settingsSectionIndex';
 
-interface SectionEntry {
-  label: string;
-  element: HTMLElement;
-}
-
-/** A section counts as current once its top reaches this far below the panel top. */
-const ACTIVE_OFFSET_PX = 24;
 /** Room left above a section the chips scroll to. */
 const SECTION_GAP_PX = 16;
 /** A chip jump keeps its chip pressed until the scroll has been quiet this long. */
 const JUMP_SETTLE_MS = 150;
 
-function collectSections(panel: HTMLElement): SectionEntry[] {
+function collectSections(panel: HTMLElement): SettingsSectionEntry[] {
   return [...panel.querySelectorAll<HTMLElement>('[data-settings-chip]')].flatMap(element => {
     const label = element.dataset.settingsChip;
     return label ? [{ label, element }] : [];
   });
-}
-
-/** The current section: the last one whose top has scrolled past the offset. */
-export function activeSectionIndex(panel: HTMLElement, sections: readonly SectionEntry[]): number {
-  if (sections.length === 0 || panel.scrollTop <= 0) return 0;
-  if (panel.scrollTop + panel.clientHeight >= panel.scrollHeight - 2) return sections.length - 1;
-  const panelTop = panel.getBoundingClientRect().top;
-  let index = 0;
-  sections.forEach((section, at) => {
-    if (section.element.getBoundingClientRect().top - panelTop <= ACTIVE_OFFSET_PX) index = at;
-  });
-  return index;
 }
 
 interface SettingsSectionChipsProps {
@@ -43,7 +25,7 @@ interface SettingsSectionChipsProps {
 /** Sticky jump chips for a tab with two or more sections; the pressed chip follows the scroll. */
 export function SettingsSectionChips({ panelRef, tabKey, tabLabel }: SettingsSectionChipsProps) {
   const { t } = useTranslation();
-  const [sections, setSections] = useState<SectionEntry[]>([]);
+  const [sections, setSections] = useState<SettingsSectionEntry[]>([]);
   const [active, setActive] = useState(0);
   // While a chip jump scrolls, the spy would press whatever passes or, at the bottom, the last chip.
   const jumping = useRef(false);

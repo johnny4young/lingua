@@ -360,7 +360,8 @@ function UtilityPipelinePanelUnlocked({ stepLimit }: { stepLimit: number }) {
         true,
         activePipeline.steps.map((step, position) => {
           if (position > index) return step;
-          const { breakpoint: _breakpoint, ...rest } = step;
+          const rest = { ...step };
+          delete rest.breakpoint;
           return rest;
         })
       );

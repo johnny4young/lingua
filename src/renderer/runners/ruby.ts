@@ -55,6 +55,8 @@ import { splitOutputLines } from './outputLines';
 
 const RUBY_LOAD_TIMEOUT = 90_000;
 const RUBY_LOAD_CANCELLED = '__LINGUA_RUBY_LOAD_CANCELLED__';
+/** Evict idle Ruby WASM workers after 10 minutes to release linear memory. */
+const DEFAULT_RUBY_WASM_IDLE_EVICT_MS = 10 * 60 * 1000;
 
 const t: TranslateFn = (key, options) =>
   i18next.t(key, options ?? {}) as string;
@@ -108,6 +110,29 @@ class WasmRubyRunner implements LanguageRunner {
    * again.
    */
   private latestExecuteSeq = 0;
+  private idleEvictTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(private readonly idleEvictMs = DEFAULT_RUBY_WASM_IDLE_EVICT_MS) {}
+
+  private clearIdleEviction(): void {
+    if (this.idleEvictTimer !== null) {
+      clearTimeout(this.idleEvictTimer);
+      this.idleEvictTimer = null;
+    }
+  }
+
+  private scheduleIdleEviction(): void {
+    this.clearIdleEviction();
+    if (this.idleEvictMs <= 0 || !this.worker) return;
+    this.idleEvictTimer = setTimeout(() => {
+      this.idleEvictTimer = null;
+      if (this.currentRunId !== null || !this.rubyLoaded || !this.worker) return;
+      this.worker.terminate();
+      this.worker = null;
+      this.rubyLoaded = false;
+      this.loadingPromise = null;
+    }, this.idleEvictMs);
+  }
 
   async init(): Promise<void> {
     this.ready = true;
@@ -230,6 +255,7 @@ class WasmRubyRunner implements LanguageRunner {
   }
 
   async execute(code: string, context?: ExecutionContext): Promise<ExecutionResult> {
+    this.clearIdleEviction();
     const settingsSnapshot = useSettingsStore.getState();
     const callerOverrode = typeof context?.timeout === 'number';
     const presetForLanguage: RuntimeTimeoutPreset | undefined =
@@ -314,6 +340,7 @@ class WasmRubyRunner implements LanguageRunner {
         if (this.cancelInFlight === cancelInFlight) {
           this.cancelInFlight = null;
         }
+        this.scheduleIdleEviction();
         resolve(value);
       };
 
@@ -435,6 +462,7 @@ class WasmRubyRunner implements LanguageRunner {
   }
 
   stop(): void {
+    this.clearIdleEviction();
     useBootstrapProgressStore.getState().clear('ruby');
     if (this.loadingCancel) {
       const cancelLoading = this.loadingCancel;
@@ -643,12 +671,16 @@ export class RubyRunner implements LanguageRunner {
   language = 'ruby' as const;
   extensions = ['.rb'];
 
-  private wasm = new WasmRubyRunner();
+  private wasm: WasmRubyRunner;
   private desktop = new DesktopRubySubprocessRunner();
   private ready = false;
   private detection: DetectionState = { inFlight: null, cached: null, envKey: null };
   /** Bumped by stop() so a run still awaiting detection never spawns afterwards. */
   private stopGeneration = 0;
+
+  constructor(idleEvictMs = DEFAULT_RUBY_WASM_IDLE_EVICT_MS) {
+    this.wasm = new WasmRubyRunner(idleEvictMs);
+  }
 
   async init(): Promise<void> {
     this.ready = true;

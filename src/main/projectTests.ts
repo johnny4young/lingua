@@ -548,7 +548,9 @@ function containedCases(parsed: ParsedProjectTestCases | null): ParsedProjectTes
     .filter(entry => isProjectTestRelativePath(entry.file))
     .map(entry => {
       if (entry.failureFile === undefined || isProjectTestRelativePath(entry.failureFile)) return entry;
-      const { failureFile: _dropped, failureLine: _line, ...rest } = entry;
+      const rest = { ...entry };
+      delete rest.failureFile;
+      delete rest.failureLine;
       return rest;
     });
   return { cases, truncated: parsed.truncated };

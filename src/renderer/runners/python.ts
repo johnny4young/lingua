@@ -55,6 +55,8 @@ import { sanitizeStdinRequest } from '../utils/stdinRequest';
 // execution window.
 const PYODIDE_LOAD_TIMEOUT = 90_000;
 const PYODIDE_LOAD_CANCELLED = '__LINGUA_PYODIDE_LOAD_CANCELLED__';
+/** Evict idle Pyodide workers after 10 minutes to release WASM linear memory. */
+const DEFAULT_PYODIDE_IDLE_EVICT_MS = 10 * 60 * 1000;
 
 const t: TranslateFn = (key, options) =>
   i18next.t(key, options ?? {}) as string;
@@ -99,9 +101,41 @@ export class PythonRunner implements LanguageRunner {
    * run's kill timer would later terminate the worker under the next run.
    */
   private latestExecuteSeq = 0;
+  private idleEvictTimer: ReturnType<typeof setTimeout> | null = null;
+  private activeScopes = new Set<string>();
 
   /** Isolated runs (Edit with AI previews) get no user env vars and leave the shared boot progress alone. */
-  constructor(private readonly isolated = false) {}
+  constructor(
+    private readonly isolated = false,
+    private readonly idleEvictMs = DEFAULT_PYODIDE_IDLE_EVICT_MS
+  ) {}
+
+  private clearIdleEviction(): void {
+    if (this.idleEvictTimer !== null) {
+      clearTimeout(this.idleEvictTimer);
+      this.idleEvictTimer = null;
+    }
+  }
+
+  private scheduleIdleEviction(): void {
+    this.clearIdleEviction();
+    if (this.idleEvictMs <= 0 || !this.worker || this.activeScopes.size > 0) return;
+    this.idleEvictTimer = setTimeout(() => {
+      this.idleEvictTimer = null;
+      if (
+        this.currentRunId !== null ||
+        !this.pyodideLoaded ||
+        !this.worker ||
+        this.activeScopes.size > 0
+      ) {
+        return;
+      }
+      this.worker.terminate();
+      this.worker = null;
+      this.pyodideLoaded = false;
+      this.loadingPromise = null;
+    }, this.idleEvictMs);
+  }
 
   private get bootProgress(): Pick<ReturnType<typeof useBootstrapProgressStore.getState>, 'report' | 'clear'> {
     return this.isolated ? NO_BOOT_PROGRESS : useBootstrapProgressStore.getState();
@@ -252,6 +286,10 @@ export class PythonRunner implements LanguageRunner {
   }
 
   async execute(code: string, context?: ExecutionContext): Promise<ExecutionResult> {
+    this.clearIdleEviction();
+    if (context?.scopeId) {
+      this.activeScopes.add(context.scopeId);
+    }
     // Resolve the per-run deadline from the
     // language preset unless the caller passed an explicit override.
     // The Pyodide bootstrap deadline is independent (see
@@ -368,6 +406,7 @@ export class PythonRunner implements LanguageRunner {
         if (this.cancelInFlight === cancelInFlight) {
           this.cancelInFlight = null;
         }
+        this.scheduleIdleEviction();
         resolve(value);
       };
 
@@ -684,6 +723,8 @@ export class PythonRunner implements LanguageRunner {
   }
 
   stop(): void {
+    this.clearIdleEviction();
+    this.activeScopes.clear();
     this.bootProgress.clear('python');
     if (this.loadingCancel) {
       const cancelLoading = this.loadingCancel;
@@ -711,7 +752,12 @@ export class PythonRunner implements LanguageRunner {
    * reset) — Pyodide is never booted just to clear an empty scope.
    */
   resetScope(scopeId: string): void {
-    if (!scopeId || !this.worker) return;
+    if (!scopeId) return;
+    this.activeScopes.delete(scopeId);
+    if (!this.worker) return;
     this.worker.postMessage({ type: 'reset-scope', scopeId });
+    if (this.activeScopes.size === 0 && this.currentRunId === null && this.pyodideLoaded) {
+      this.scheduleIdleEviction();
+    }
   }
 }
