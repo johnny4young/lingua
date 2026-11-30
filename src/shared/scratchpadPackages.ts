@@ -16,6 +16,13 @@ export interface ScratchpadPackageMutationResult {
   readonly error?: string;
 }
 
+export interface ScratchpadPackagesBridge {
+  list: () => Promise<ScratchpadPackagesState>;
+  install: (specifiers: readonly string[]) => Promise<ScratchpadPackageMutationResult>;
+  remove: (name: string) => Promise<ScratchpadPackageMutationResult>;
+  clear: () => Promise<ScratchpadPackageMutationResult>;
+}
+
 const SAFE_PACKAGE_NAME_RE = /^(?:@[a-z0-9][a-z0-9_.-]*\/)?[a-z0-9][a-z0-9_.-]*$/u;
 const SAFE_VERSION_OR_TAG_RE = /^[a-z0-9][a-z0-9._^~-]{0,63}$/iu;
 

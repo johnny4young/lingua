@@ -86,7 +86,7 @@ export function UniversalDropOverlay() {
       data-testid="universal-drop-overlay"
       role="region"
       aria-label={t('universalDrop.overlayTitle')}
-      className="overlay-backdrop pointer-events-none z-50 flex items-center justify-center bg-bg-base/75 p-6 backdrop-blur-xs"
+      className="overlay-backdrop pointer-events-none z-50 flex items-center justify-center p-6"
     >
       <div className="flex max-w-md flex-col items-center gap-3 rounded-xl border-2 border-dashed border-accent bg-bg-panel px-8 py-7 text-center shadow-lg">
         <div className="flex h-11 w-11 items-center justify-center rounded-full border border-accent/40 bg-accent/10 text-accent">

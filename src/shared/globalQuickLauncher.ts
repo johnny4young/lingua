@@ -26,6 +26,12 @@ export interface GlobalQuickLauncherState {
   readonly reason?: GlobalQuickLauncherFailureReason;
 }
 
+export interface GlobalQuickLauncherBridge {
+  get: () => Promise<GlobalQuickLauncherState>;
+  set: (config: GlobalQuickLauncherConfig) => Promise<GlobalQuickLauncherState>;
+  onOpen: (callback: () => void) => () => void;
+}
+
 const ALLOWED_PRESET_SET: ReadonlySet<string> = new Set(GLOBAL_QUICK_LAUNCHER_PRESETS);
 
 export function isAllowedGlobalQuickLauncherShortcut(value: unknown): value is GlobalQuickLauncherPreset {

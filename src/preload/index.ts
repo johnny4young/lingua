@@ -11,6 +11,8 @@ import type {
   ProjectTerminalExitEvent,
 } from '../shared/projectTerminal';
 import type { LocalMcpBridge } from '../shared/localMcp';
+import type { GlobalQuickLauncherBridge } from '../shared/globalQuickLauncher';
+import type { ScratchpadPackagesBridge } from '../shared/scratchpadPackages';
 import type { PythonDebuggerBridge } from '../shared/pythonDebugger';
 import type { GoDebuggerBridge } from '../shared/goDebugger';
 import type { RustDebuggerBridge } from '../shared/rustDebugger';
@@ -120,6 +122,19 @@ const rustDebugger: RustDebuggerBridge = {
   stop: sessionId => typedInvoke('debugger:rust:stop', sessionId),
 };
 
+const quickLauncher: GlobalQuickLauncherBridge = {
+  get: () => typedInvoke('app:get-global-quick-launcher'),
+  set: (config) => typedInvoke('app:set-global-quick-launcher', config),
+  onOpen: (callback) => typedOn('app:quick-launcher-open', () => callback()),
+};
+
+const scratchpadPackages: ScratchpadPackagesBridge = {
+  list: () => typedInvoke('dependencies:scratchpad:list'),
+  install: (specifiers) => typedInvoke('dependencies:scratchpad:install', specifiers),
+  remove: (name) => typedInvoke('dependencies:scratchpad:remove', name),
+  clear: () => typedInvoke('dependencies:scratchpad:clear'),
+};
+
 contextBridge.exposeInMainWorld('lingua', {
   platform: process.platform,
 
@@ -139,13 +154,7 @@ contextBridge.exposeInMainWorld('lingua', {
       typedOn('app:deep-link', callback),
   },
 
-  quickLauncher: {
-    get: () => typedInvoke('app:get-global-quick-launcher'),
-    set: (config: { enabled: boolean; shortcut: string }) =>
-      typedInvoke('app:set-global-quick-launcher', config),
-    onOpen: (callback: () => void) =>
-      typedOn('app:quick-launcher-open', () => callback()),
-  },
+  quickLauncher,
 
   // Go runner IPC
   go: {
@@ -554,13 +563,7 @@ contextBridge.exposeInMainWorld('lingua', {
       specifiers: readonly string[],
       filePath: string
     ) => typedInvoke('dependencies:native:install', language, specifiers, filePath),
-    scratchpad: {
-      list: () => typedInvoke('dependencies:scratchpad:list'),
-      install: (specifiers: readonly string[]) =>
-        typedInvoke('dependencies:scratchpad:install', specifiers),
-      remove: (name: string) => typedInvoke('dependencies:scratchpad:remove', name),
-      clear: () => typedInvoke('dependencies:scratchpad:clear'),
-    },
+    scratchpad: scratchpadPackages,
   },
 
   // Git read-only layer. Three channels:

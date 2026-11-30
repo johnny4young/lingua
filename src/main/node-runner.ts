@@ -656,7 +656,7 @@ async function spawnNode(
       : scratchpadNodeModules;
     if (inputType === 'module') {
       // Keep cwd untouched so relative writes never touch the cache manifest.
-      esmImportArgs = ['--import', buildScratchpadEsmImportArg(scratchpadDir)];
+      esmImportArgs = [`--import=${buildScratchpadEsmImportArg(scratchpadDir)}`];
     }
   }
   const markers = truncationMarkers(options.messages);

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './licenseWeb.helpers';
 
 for (const lang of ['en', 'es'] as const) {
   test(`v2.5.0 settings surfaces and universal file drop (${lang})`, async ({ page }) => {
