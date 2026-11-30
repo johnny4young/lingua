@@ -421,10 +421,7 @@ function DeveloperUtilitiesWorkspaceBody({
           onFavorites={() => openListAt('favorites')}
           onCategory={category => openListAt(category)}
           onPipelines={() => selectUtility('utility-pipelines')}
-          onExpand={() => {
-            toolList.setOpen(true);
-            setNarrowShowsTool(false);
-          }}
+          onExpand={() => openListAt('search')}
         />
         {panel}
       </div>
@@ -617,7 +614,7 @@ export function DeveloperUtilitiesWorkspaceView({ active = true }: { active?: bo
         onSelectUtility={setActiveUtilityId}
         testId="developer-utilities-workspace-body"
         active={active}
-        autoFocusSearch={toolListOpen}
+        autoFocusSearch={active && toolListOpen}
         toolList={{ open: toolListOpen, setOpen: setToolListOpen }}
       />
     </div>

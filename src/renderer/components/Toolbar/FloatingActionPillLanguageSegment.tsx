@@ -5,9 +5,10 @@
  */
 
 import { useTranslation } from 'react-i18next';
-import { BookOpenText, ChevronDown } from 'lucide-react';
+import { BookOpenText, ChevronDown, Database, Globe, Wrench } from 'lucide-react';
 import type { EditorState } from '../../types/editor';
 import type { Language } from '../../types/language';
+import { openHttpWorkspaceTab, openSqlWorkspaceTab, openUtilitiesWorkspaceTab } from '../../runtime/openWorkspaceTab';
 import { languageCapabilityBadgeKey, languageLabel } from '../../utils/languageMeta';
 import { isLanguageAllowed } from '../../../shared/entitlements';
 import type { LicenseTier } from '../../../shared/license';
@@ -79,6 +80,7 @@ export function FloatingActionPillLanguageSegment({
                 key={lang}
                 type="button"
                 role="menuitem"
+                data-testid={`action-pill-lang-${lang}`}
                 className="dropdown-rich-row w-full"
                 onClick={() => onPickLanguage(lang)}
               >
@@ -121,6 +123,48 @@ export function FloatingActionPillLanguageSegment({
             <span className="row-label self-center">
               {t('shortcuts.item.newNotebook.label')}
             </span>
+            <span />
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="dropdown-rich-row w-full"
+            data-testid="action-pill-open-sql"
+            onClick={() => {
+              setOpenMenu(null);
+              openSqlWorkspaceTab();
+            }}
+          >
+            <Database size={14} className="text-fg-subtle" aria-hidden="true" />
+            <span className="row-label self-center">{t('actionPill.workspaceSql')}</span>
+            <span />
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="dropdown-rich-row w-full"
+            data-testid="action-pill-open-http"
+            onClick={() => {
+              setOpenMenu(null);
+              openHttpWorkspaceTab();
+            }}
+          >
+            <Globe size={14} className="text-fg-subtle" aria-hidden="true" />
+            <span className="row-label self-center">{t('actionPill.workspaceHttp')}</span>
+            <span />
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="dropdown-rich-row w-full"
+            data-testid="action-pill-open-utilities"
+            onClick={() => {
+              setOpenMenu(null);
+              openUtilitiesWorkspaceTab();
+            }}
+          >
+            <Wrench size={14} className="text-fg-subtle" aria-hidden="true" />
+            <span className="row-label self-center">{t('actionPill.workspaceUtilities')}</span>
             <span />
           </button>
           <div className="dropdown-rich-footer">

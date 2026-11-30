@@ -97,9 +97,9 @@ function renderPill(props: ComponentProps<typeof FloatingActionPill> = {}) {
 }
 
 describe('FloatingActionPill', () => {
-  it('says autosave while storage works', () => {
+  it('hides the autosave indicator while storage works', () => {
     renderPill();
-    expect(screen.getByTestId('action-pill-autosave').textContent).toBe('autosave');
+    expect(screen.queryByTestId('action-pill-autosave')).toBeNull();
   });
 
   it('says not saved when storage is blocked', () => {
@@ -112,6 +112,17 @@ describe('FloatingActionPill', () => {
     } finally {
       delete document.documentElement.dataset.storage;
     }
+  });
+
+  it('offers SQL, HTTP, and Utilities workspace switchers in the language menu', async () => {
+    const user = userEvent.setup();
+    renderPill();
+    await user.click(screen.getByTestId('action-pill-lang'));
+    expect(screen.getByTestId('action-pill-open-sql')).toBeTruthy();
+    expect(screen.getByTestId('action-pill-open-http')).toBeTruthy();
+    expect(screen.getByTestId('action-pill-open-utilities')).toBeTruthy();
+    await user.click(screen.getByTestId('action-pill-open-sql'));
+    expect(useEditorStore.getState().tabs.some(tab => tab.kind === 'sql')).toBe(true);
   });
 
   it('renders language label and workflow-aware action button', () => {

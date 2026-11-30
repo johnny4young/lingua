@@ -39,6 +39,7 @@ import { notifyDependencyDetectionPaste } from '../../hooks/dependencyDetectionP
 import { useEntitlement } from '../../hooks/useEntitlement';
 import { openExplainCodeForEditor } from '../../stores/aiExplainCodeStore';
 import { openEditSelectionForEditor } from '../../stores/aiEditSelectionStore';
+import { pushUpsellNotice } from '../../utils/upsellNotice';
 import { EditorEmptyState } from './EditorEmptyState';
 import { getEditorOptions } from './editorOptions';
 import { useCompactGutter } from './useCompactGutter';
@@ -423,18 +424,27 @@ export function CodeEditor() {
     return () => binding.dispose();
   }, [editorInstance, monacoInstance, t]);
 
-  // register/dispose the AI context-menu actions (Explain, Edit).
-  // Only mounted when entitled, so it stays invisible on Free (matching
-  // the ExplainErrorButton/AskSqlButton convention).
+  // Register AI context-menu actions (Explain, Edit). On Free they stay
+  // discoverable with a PRO suffix and open the upgrade notice when clicked.
   useEffect(() => {
     const editor = editorInstance;
-    if (!editor || !aiEntitled) return;
+    if (!editor) return;
+    const proSuffix = aiEntitled ? '' : ` (${t('actionPill.badgePro')})`;
+    const showAiUpsell = () =>
+      pushUpsellNotice({
+        messageKey: 'upsell.freeCeilingReached',
+        featureLabel: t('upsell.feature.localAi'),
+      });
     const action = editor.addAction({
       id: 'lingua.ai.explainSelection',
-      label: t('ai.explainCode.action'),
+      label: `${t('ai.explainCode.action')}${proSuffix}`,
       contextMenuGroupId: '9_ai',
       contextMenuOrder: 1,
       run: ed => {
+        if (!aiEntitled) {
+          showAiUpsell();
+          return;
+        }
         const ctx = explainCtxRef.current;
         if (!ctx) return;
         openExplainCodeForEditor(ed, ctx.language, ctx.name);
@@ -442,10 +452,14 @@ export function CodeEditor() {
     });
     const edit = editor.addAction({
       id: 'lingua.ai.editSelection',
-      label: t('ai.editCode.action'),
+      label: `${t('ai.editCode.action')}${proSuffix}`,
       contextMenuGroupId: '9_ai',
       contextMenuOrder: 2,
       run: ed => {
+        if (!aiEntitled) {
+          showAiUpsell();
+          return;
+        }
         const ctx = explainCtxRef.current;
         if (ctx) openEditSelectionForEditor(ed, ctx.language, ctx.name, ctx.id);
       },

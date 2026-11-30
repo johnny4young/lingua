@@ -17,7 +17,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { useUIStore } from '../../stores/uiStore';
 import type { SqlQueryV1, SqlResponseV1 } from '../../../shared/sqlWorkspace';
 import { buildSampleTable } from '../../../shared/sqlSampleTable';
-import { useSqlSampleRequest } from './pendingSqlSample';
+import { useSqlQueryRequest, useSqlSampleRequest } from './pendingSqlSample';
 import { splitSqlStatements } from '../../../shared/sqlStatements';
 import {
   executeQuery,
@@ -474,6 +474,7 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
   });
   const { activeConnection } = remote;
   useSqlSampleRequest(catalogLoaded, activeConnection ? null : handleTrySample);
+  useSqlQueryRequest(handleCreate);
   const instantSql = useInstantSqlChannel(!activeConnection);
 
   // Stays mounted while the explorer is folded: the rail's Import clicks its input.

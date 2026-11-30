@@ -2,6 +2,8 @@ import { useEffect } from 'react';
 
 /** One-shot ask, from outside the lazy SQL panel, to create the sample table once its catalog loads. */
 let requested = false;
+let pendingQuery: string | null = null;
+const queryListeners = new Set<() => void>();
 
 export function requestSqlSample(): void {
   requested = true;
@@ -13,9 +15,35 @@ export function consumeSqlSampleRequest(): boolean {
   return was;
 }
 
+export function requestSqlQuery(sql: string): void {
+  pendingQuery = sql;
+  for (const listener of queryListeners) listener();
+}
+
+export function consumeSqlQueryRequest(): string | null {
+  const sql = pendingQuery;
+  pendingQuery = null;
+  return sql;
+}
+
 /** Once the panel is `ready`, answers a pending ask with `create`; a null `create` drops the ask. */
 export function useSqlSampleRequest(ready: boolean, create: (() => Promise<void>) | null): void {
   useEffect(() => {
     if (ready && consumeSqlSampleRequest()) void create?.();
   }, [ready, create]);
+}
+
+/** Seeds a SQL query passed from the Start prompt on mount or when already mounted. */
+export function useSqlQueryRequest(apply: (sql: string) => void): void {
+  useEffect(() => {
+    const flush = () => {
+      const sql = consumeSqlQueryRequest();
+      if (sql !== null) apply(sql);
+    };
+    flush();
+    queryListeners.add(flush);
+    return () => {
+      queryListeners.delete(flush);
+    };
+  }, [apply]);
 }

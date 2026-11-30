@@ -7,7 +7,8 @@ import { openHttpWorkspaceTab, openSqlWorkspaceTab } from '../../runtime/openWor
 import { useEditorStore } from '../../stores/editorStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { NEW_SCRATCH_LANGUAGE } from '../../stores/editorTabUtils';
-import { requestSqlSample } from '../SqlWorkspace/pendingSqlSample';
+import type { Language } from '../../types/language';
+import { requestSqlQuery, requestSqlSample } from '../SqlWorkspace/pendingSqlSample';
 import { Kbd } from '../ui/chrome';
 import { AnswerPicture } from './AnswerPicture';
 import { DotLeader } from '../ui/answer';
@@ -15,6 +16,21 @@ import { StartPromptEditor } from './StartPromptEditor';
 import { answerFallback } from './answerLabels';
 import { runsOnPause, type PromptAnswer } from './startPromptModel';
 import { useStartPromptRun, type PromptRun } from './useStartPromptRun';
+
+type PromptLanguage = 'javascript' | 'typescript' | 'python' | 'sql';
+
+const PROMPT_LANGUAGES: readonly { readonly id: PromptLanguage; readonly short: string; readonly label: string }[] = [
+  { id: 'javascript', short: 'JS', label: 'JavaScript' },
+  { id: 'typescript', short: 'TS', label: 'TypeScript' },
+  { id: 'python', short: 'Py', label: 'Python' },
+  { id: 'sql', short: 'SQL', label: 'SQL' },
+];
+
+function placeholderFor(language: PromptLanguage, t: TFunction): string {
+  if (language === 'sql') return t('start.prompt.placeholderSql');
+  if (isJavaScriptFamily(language)) return t('start.prompt.placeholder');
+  return t('start.prompt.placeholderPython');
+}
 
 const SAMPLE_REQUEST_URL = 'https://jsonplaceholder.typicode.com/todos/1';
 
@@ -98,33 +114,51 @@ function hintKey(run: PromptRun, onPause: boolean, current: boolean): string | u
   return onPause && current ? 'start.prompt.ranOnPause' : undefined;
 }
 
-/** One line that answers as you pause; Enter keeps it as a scratch file. */
+/** One line that answers as you pause; Enter keeps it as a scratch file or opens SQL. */
 export function StartPrompt() {
   const { t } = useTranslation();
-  const language = NEW_SCRATCH_LANGUAGE;
+  const [language, setLanguage] = useState<PromptLanguage>(
+    NEW_SCRATCH_LANGUAGE === 'typescript'
+      ? 'typescript'
+      : NEW_SCRATCH_LANGUAGE === 'python'
+        ? 'python'
+        : 'javascript'
+  );
   const [value, setValue] = useState('');
   const [textWidth, setTextWidth] = useState(0);
   const focusRef = useRef<(() => void) | null>(null);
-  const { run, shown, edit, submit } = useStartPromptRun(language);
+  const isSql = language === 'sql';
+  const runnerLanguage: Language = isSql ? NEW_SCRATCH_LANGUAGE : language;
+  const { run, shown, edit, submit } = useStartPromptRun(runnerLanguage);
   const runPolicies = useSettingsStore(state => state.runPolicyByGroup);
-  const onPause = runsOnPause(language, runPolicies);
-  const current = run.phase === 'answered' && run.code === value;
-  const hint = hintKey(run, onPause, current);
+  const onPause = !isSql && runsOnPause(runnerLanguage, runPolicies);
+  const current = !isSql && run.phase === 'answered' && run.code === value;
+  const visibleAnswer = isSql ? undefined : shown;
+  const hint = isSql ? undefined : hintKey(run, onPause, current);
 
   const handleChange = useCallback(
     (next: string) => {
       setValue(next);
-      edit(next);
+      if (!isSql) edit(next);
     },
-    [edit]
+    [edit, isSql]
   );
-  const handleSubmit = useCallback(() => submit(value), [submit, value]);
+  const handleSubmit = useCallback(() => {
+    if (isSql) {
+      const trimmed = value.trim();
+      if (!trimmed) return;
+      requestSqlQuery(trimmed);
+      openSqlWorkspaceTab();
+      return;
+    }
+    submit(value);
+  }, [isSql, submit, value]);
   const handleReady = useCallback((focus: () => void) => {
     focusRef.current = focus;
   }, []);
-  // The whole card is the field's target, apart from its buttons.
+  // The whole card is the field's target, apart from its interactive controls.
   const focusField = (event: MouseEvent) => {
-    if ((event.target as Element).closest('.monaco-editor, button')) return;
+    if ((event.target as Element).closest('.monaco-editor, button, select')) return;
     event.preventDefault();
     focusRef.current?.();
   };
@@ -135,31 +169,47 @@ export function StartPrompt() {
         <span className="start-prompt-caret font-mono" aria-hidden>
           ›
         </span>
+        <select
+          aria-label={t('start.prompt.languageLabel')}
+          data-testid="start-prompt-language"
+          value={language}
+          onChange={event => {
+            setLanguage(event.target.value as PromptLanguage);
+            focusRef.current?.();
+          }}
+          className="start-prompt-lang focus-ring shrink-0 rounded-md border border-border-subtle bg-bg-panel-alt px-1.5 py-0.5 font-mono text-[11.5px] font-semibold text-fg-muted transition-colors hover:border-border-strong hover:text-fg-base"
+        >
+          {PROMPT_LANGUAGES.map(option => (
+            <option key={option.id} value={option.id} aria-label={option.label}>
+              {option.short}
+            </option>
+          ))}
+        </select>
         <div
           className="start-prompt-field"
           data-testid="start-prompt-input"
-          data-sized={shown ? '' : undefined}
-          style={shown ? { width: textWidth + 12 } : undefined}
+          data-sized={visibleAnswer ? '' : undefined}
+          style={visibleAnswer ? { width: textWidth + 12 } : undefined}
         >
           <StartPromptEditor
             language={language}
             value={value}
             ariaLabel={t('start.prompt.label')}
-            placeholder={isJavaScriptFamily(language) ? t('start.prompt.placeholder') : ''}
+            placeholder={placeholderFor(language, t)}
             onChange={handleChange}
             onSubmit={handleSubmit}
             onTextWidth={setTextWidth}
             onReady={handleReady}
           />
         </div>
-        {shown ? <PromptAnswerView shown={shown} stale={!current} /> : null}
+        {visibleAnswer ? <PromptAnswerView shown={visibleAnswer} stale={!current} /> : null}
       </div>
       <div className="start-prompt-hints start-small text-fg-muted">
         {hint ? <span data-testid="start-prompt-hint">{t(hint)}</span> : null}
         {value.trim() ? (
           <span className="inline-flex items-center gap-2" data-testid="start-prompt-enter">
             <Kbd className="bg-transparent">↵</Kbd>
-            {t(onPause || current ? 'start.prompt.keep' : 'start.prompt.run')}
+            {t(isSql ? 'start.prompt.openSql' : onPause || current ? 'start.prompt.keep' : 'start.prompt.run')}
           </span>
         ) : null}
         <span className="flex-1" />

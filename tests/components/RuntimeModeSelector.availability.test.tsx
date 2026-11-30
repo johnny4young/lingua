@@ -2,9 +2,19 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { initI18n } from '../../src/renderer/i18n';
-import { RuntimeModeSelector } from '../../src/renderer/components/Toolbar/RuntimeModeSelector';
+import { FloatingActionPill } from '../../src/renderer/components/Toolbar/FloatingActionPill';
 import { useEditorStore } from '../../src/renderer/stores/editorStore';
 import { useUIStore } from '../../src/renderer/stores/uiStore';
+
+vi.mock('../../src/renderer/hooks/useRunner', () => ({
+  useRunner: () => ({
+    run: vi.fn(),
+    stop: vi.fn(),
+    isRunning: false,
+    isInitializing: false,
+    loadingMessage: null,
+  }),
+}));
 
 const originalLingua = window.lingua;
 
@@ -34,9 +44,9 @@ describe('desktop runtime selector availability', () => {
 
   it('explains missing Node and opens recovery without switching the active tab', async () => {
     const user = userEvent.setup();
-    render(<RuntimeModeSelector />);
-    await user.click(screen.getByTestId('runtime-mode-selector-button'));
-    const node = screen.getByTestId('runtime-mode-option-node');
+    render(<FloatingActionPill docked />);
+    await user.click(screen.getByTestId('action-pill-runtime'));
+    const node = screen.getByTestId('action-pill-runtime-option-node');
     await waitFor(() => expect(node.textContent).toContain('Install Node.js'));
     await user.click(node);
     expect(useEditorStore.getState().tabs[0]?.runtimeMode).toBeUndefined();

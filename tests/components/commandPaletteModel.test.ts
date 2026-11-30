@@ -214,8 +214,20 @@ describe('buildCommandPaletteModel', () => {
     expect(buildCommandPaletteModel(baseOptions).some((c) => c.id === 'action-explain-last-error')).toBe(false);
     const explain = withExplain.find((c) => c.id === 'action-explain-last-error');
     expect(explain).toBeDefined();
+    expect(explain?.badge).toBeUndefined();
     explain?.action();
     expect(onExplainLastError).toHaveBeenCalledTimes(1);
+
+    const withProExplain = buildCommandPaletteModel({
+      ...baseOptions,
+      onExplainLastError,
+      onExplainSelectedCode: vi.fn(),
+      onEditSelectedCode: vi.fn(),
+      aiCommandsRequirePro: true,
+    });
+    expect(withProExplain.find((c) => c.id === 'action-explain-last-error')?.badge).toBe('PRO');
+    expect(withProExplain.find((c) => c.id === 'action-explain-selected-code')?.badge).toBe('PRO');
+    expect(withProExplain.find((c) => c.id === 'action-edit-selected-code')?.badge).toBe('PRO');
 
     const onInstallNativeDependencies = vi.fn();
     const withInstall = buildCommandPaletteModel({ ...baseOptions, onInstallNativeDependencies });

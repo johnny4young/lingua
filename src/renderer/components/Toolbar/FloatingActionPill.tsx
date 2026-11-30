@@ -22,10 +22,8 @@
  * bar's slots through `CommandBarSlot`; an empty slot shows the code
  * controls. The run history lives in the results dock.
  *
- * AppLayout mounts the pill as its only execution chrome. Toolbar.tsx
- * remains a standalone fallback for focused smoke coverage, but it is
- * not mounted invisibly beside this surface. Both controls resolve
- * product eligibility through one pure execution-control policy.
+ * AppLayout mounts the pill as its only execution chrome, resolving product
+ * eligibility through one pure execution-control policy.
  *
  * The pill's segments live in sibling files
  * (`FloatingActionPill<Part>.tsx`) and its logic in
@@ -86,7 +84,6 @@ export function FloatingActionPill({
 }: FloatingActionPillProps) {
   const { t } = useTranslation();
   const setCommandBarDocked = useUIStore(state => state.setCommandBarDocked);
-  const saveCombo = useShortcutLabel('file-save');
   const settingsCombo = useShortcutLabel('overlay-settings');
   const {
     container,
@@ -203,33 +200,21 @@ export function FloatingActionPill({
       </div>
       {/* end runtime segmented group (language · runtime · run) */}
 
-      <span className="action-pill-divider action-pill-meta-divider" />
-
-      {/* 4. Autosave dot — Lingua persists every keystroke locally, so
-              the chip is informational rather than a toggle. Surfaces
-              a tooltip explaining the always-on behaviour, or that
-              blocked storage keeps nothing. */}
-      <Tooltip
-        content={
-          autoSaveEnabled
-            ? t('actionPill.autosaveTooltip', { combo: saveCombo })
-            : t('storage.ephemeral.message')
-        }
-      >
-        <div
-          className="action-pill-meta inline-flex items-center gap-1.5 pl-2 pr-3 text-eyebrow font-mono text-fg-muted"
-          data-testid="action-pill-autosave"
-        >
-          <span
-            aria-hidden
-            className={cn(
-              'inline-block size-1.5 rounded-full',
-              autoSaveEnabled ? 'bg-success-fg' : 'bg-warning-fg',
-            )}
-          />
-          <span>{t(autoSaveEnabled ? 'actionPill.autosave' : 'actionPill.notSaved')}</span>
-        </div>
-      </Tooltip>
+      {/* Storage warning — autosave is always on when storage works, so only warn when blocked. */}
+      {autoSaveEnabled ? null : (
+        <>
+          <span className="action-pill-divider action-pill-meta-divider" />
+          <Tooltip content={t('storage.ephemeral.message')}>
+            <div
+              className="action-pill-meta inline-flex items-center gap-1.5 pl-2 pr-3 text-eyebrow font-mono text-fg-muted"
+              data-testid="action-pill-autosave"
+            >
+              <span aria-hidden className="inline-block size-1.5 rounded-full bg-warning-fg" />
+              <span>{t('actionPill.notSaved')}</span>
+            </div>
+          </Tooltip>
+        </>
+      )}
 
       {hasToolbarActions || onOpenSettings ? (
         <FloatingActionPillCommandActions

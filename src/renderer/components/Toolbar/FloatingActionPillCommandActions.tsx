@@ -163,10 +163,13 @@ export function FloatingActionPillCommandActions({
     });
   }
   const overflowOpen = openMenu === 'actions';
+  const visibleMenuItems = () =>
+    [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]') ?? [])].filter(
+      item => getComputedStyle(item).display !== 'none'
+    );
 
   useEffect(() => {
-    if (overflowOpen)
-      menuRef.current?.querySelector<HTMLButtonElement>('[role^="menuitem"]')?.focus();
+    if (overflowOpen) visibleMenuItems()[0]?.focus();
   }, [overflowOpen]);
 
   const activate = (command: PillCommand) => {
@@ -174,9 +177,8 @@ export function FloatingActionPillCommandActions({
     command.activate();
   };
   const onMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const items = [
-      ...(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]') ?? []),
-    ];
+    const items = visibleMenuItems();
+    if (items.length === 0) return;
     const index = items.indexOf(document.activeElement as HTMLButtonElement);
     let next: number;
     if (event.key === 'ArrowDown') next = (index + 1) % items.length;
@@ -247,7 +249,9 @@ export function FloatingActionPillCommandActions({
               onKeyDown={onMenuKeyDown}
               className="dropdown-rich absolute right-0 top-[calc(100%+0.4rem)] z-50 min-w-[220px] max-h-[70vh] overflow-y-auto"
             >
-              {commands.map(command => (
+              {commands.map(command => {
+                const isOverflowOnly = command.id === 'undock' || command.id === 'dock';
+                return (
                 <button
                   key={command.id}
                   type="button"
@@ -255,7 +259,7 @@ export function FloatingActionPillCommandActions({
                   aria-checked={command.pressed}
                   data-testid={`action-pill-overflow-${command.id}`}
                   onClick={() => activate(command)}
-                  className="dropdown-rich-row flex w-full items-center gap-3 text-left"
+                  className={`dropdown-rich-row flex w-full items-center gap-3 text-left${isOverflowOnly ? '' : ' action-pill-overflow-narrow-only'}`}
                 >
                   <span className={command.id === 'recipes' ? 'relative inline-flex' : 'inline-flex'}>
                     {command.icon}
@@ -263,7 +267,8 @@ export function FloatingActionPillCommandActions({
                   </span>
                   <span>{command.label}</span>
                 </button>
-              ))}
+                );
+              })}
             </div>
           ) : null}
         </div>

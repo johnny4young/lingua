@@ -279,7 +279,8 @@ describe('<NotebookView /> command mode', () => {
     seed([codeCell('c1', 'console.log(1)')], 'c1');
     const user = userEvent.setup();
     render(<NotebookView tabId={TAB_ID} />);
-    await user.click(screen.getByTestId('notebook-toolbar-run-from-here'));
+    await user.click(screen.getByTestId('notebook-command-bar-run-menu'));
+    await user.click(screen.getByTestId('notebook-command-bar-run-from-here'));
     await waitFor(() => expect(mockExecute).toHaveBeenCalledTimes(1));
     fireEvent.keyDown(screen.getByTestId('notebook-cells'), {
       key: 'c',
@@ -413,7 +414,8 @@ describe('<NotebookView /> command mode', () => {
       );
       const user = userEvent.setup();
       render(<NotebookView tabId={TAB_ID} />);
-      await user.click(screen.getByTestId('notebook-toolbar-run-from-here'));
+      await user.click(screen.getByTestId('notebook-command-bar-run-menu'));
+      await user.click(screen.getByTestId('notebook-command-bar-run-from-here'));
       // c2 + c3 — two runs, not c1.
       await waitFor(() => expect(mockExecute).toHaveBeenCalledTimes(2));
     });

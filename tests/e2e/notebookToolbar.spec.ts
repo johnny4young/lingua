@@ -68,10 +68,12 @@ for (const language of ['en', 'es'] as const) {
     const banner = page.getByTestId('notebook-reactivity-banner');
     const runAll = page.getByTestId('notebook-toolbar-run-all');
     expect(Math.abs((await top(banner)) + 15 - ((await top(runAll)) + 14))).toBeLessThan(3);
-    // Every action stays inline; nothing folds into ⋯.
-    for (const id of ['restart', 'clear-outputs', 'export', 'run-above', 'run-from-here']) {
+    // Document actions stay inline; nothing folds into ⋯, and cell-range runs live in the command bar menu.
+    for (const id of ['restart', 'clear-outputs', 'export']) {
       await expect(page.getByTestId(`notebook-toolbar-${id}`)).toBeVisible();
     }
+    await expect(page.getByTestId('notebook-toolbar-run-above')).toHaveCount(0);
+    await expect(page.getByTestId('notebook-toolbar-run-from-here')).toHaveCount(0);
     await expect(page.getByTestId('notebook-toolbar-more')).toHaveCount(0);
     await expect(page.getByTestId('notebook-toolbar-add-code')).toHaveCount(0);
     expect(await top(page.getByTestId('notebook-markdown-cell-row'))).toBe(firstCellTop);
@@ -81,7 +83,7 @@ for (const language of ['en', 'es'] as const) {
 
 test('a narrow notebook folds kernel actions into ⋯ and keeps the cells still', async ({ page }) => {
   const errors = await openNotebook(page, 'en', 768);
-  await expect(toolbar(page)).toHaveAttribute('data-fit', /^(menu|runmenu)$/u);
+  await expect(toolbar(page)).toHaveAttribute('data-fit', 'menu');
   await expect(page.getByTestId('notebook-toolbar-restart')).toHaveCount(0);
   const more = page.getByTestId('notebook-toolbar-more');
   await more.click();
