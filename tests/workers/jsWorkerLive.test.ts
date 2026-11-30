@@ -231,6 +231,35 @@ describe('live tracker', () => {
     tracker.stop();
   });
 
+  it('caps re-entry probe stride after a fast run so a slowed re-entry shrinks immediately', () => {
+    let clock = 0;
+    const tracker = createJsWorkerLive(() => {}, [{ line: 1, end: 2 }], () => clock);
+    // Ramp a closed loop up past MAX_OPEN_STRIDE.
+    let due = 1;
+    for (let step = 0; step < 6; step += 1) {
+      clock += 0.001;
+      due = tracker.pass(0, due);
+    }
+    expect(due).toBeGreaterThan(100_000);
+    // Closed-loop entry stride stays bounded at 1024 for the next invocation.
+    expect(tracker.state.strides[0]).toBe(1024);
+    // Re-entering at pass 1024 (off previous due) probes at 1024 instead of 16M, then shrinks to 1 when slow.
+    const nextDue = tracker.pass(0, 1024);
+    expect(nextDue).toBe(2048);
+    clock += 5000;
+    expect(tracker.pass(0, 2048)).toBe(2049);
+    tracker.stop();
+  });
+
+  it('resets state.slow when opening an inner loop so outer slow state does not leak in', () => {
+    const tracker = createJsWorkerLive(() => {}, [{ line: 1, end: 4 }, { line: 2, end: 3 }], () => 0);
+    tracker.loop(0);
+    tracker.state.slow = true;
+    tracker.loop(1);
+    expect(tracker.state.slow).toBe(false);
+    tracker.stop();
+  });
+
   it('sends the loop variable as JSON only for primitives and small plain values', () => {
     let clock = 0;
     const posted: LiveRunSnapshot[] = [];

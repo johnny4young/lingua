@@ -106,16 +106,21 @@ describe('Rust debugger IPC lifecycle', () => {
     });
   });
 
-  it('rejects missing breakpoints and commands from a different owner', async () => {
+  it('pauses at entry with no breakpoints and rejects commands from a different owner', async () => {
     const owner = sender(41);
     const start = handlers.get('debugger:rust:start');
     const command = handlers.get('debugger:rust:command');
-    await expect(
-      start?.(
-        { sender: owner },
-        { tabId: 'rust-tab', fileName: 'main.rs', source: 'fn main() {}\n', breakpoints: [] }
-      )
-    ).resolves.toEqual({ kind: 'error', reason: 'no-breakpoints' });
+    const entryStarted = await start?.(
+      { sender: owner },
+      { tabId: 'rust-tab', fileName: 'main.rs', source: 'fn main() {\n    println!("1");\n}\n', breakpoints: [] }
+    );
+    expect(entryStarted).toMatchObject({
+      kind: 'paused',
+      frame: { tabId: 'rust-tab', line: 2, reason: 'step' },
+    });
+    if (entryStarted && typeof entryStarted === 'object' && 'sessionId' in entryStarted) {
+      await handlers.get('debugger:rust:stop')?.({ sender: owner }, entryStarted.sessionId);
+    }
 
     const started = await start?.(
       { sender: owner },

@@ -69,3 +69,29 @@ export function expressionFailure(error: unknown): DebuggerExpressionFailure {
 export function isDebuggerExpressionErrorCode(code: unknown): code is DebuggerExpressionErrorCode {
   return typeof code === 'string' && (Object.hasOwn(FIXED, code) || Object.hasOwn(WITH_DETAIL, code));
 }
+
+const LOGPOINT_FIXED = {
+  empty: 'Logpoint message is empty',
+  tooLong: 'Logpoint message is too long',
+  unmatchedClose: 'Unmatched closing brace',
+  unmatchedOpen: 'Unmatched opening brace',
+  tooMany: 'Too many logpoint expressions',
+  invalidExpression: 'Invalid logpoint expression',
+  failed: 'Logpoint failed',
+} as const;
+
+export type DebuggerLogpointErrorCode = keyof typeof LOGPOINT_FIXED;
+
+export interface DebuggerLogpointFailure {
+  error: string;
+  errorCode?: DebuggerLogpointErrorCode | DebuggerExpressionErrorCode;
+  errorDetail?: string;
+}
+
+export function isDebuggerLogpointErrorCode(code: unknown): code is DebuggerLogpointErrorCode {
+  return typeof code === 'string' && Object.hasOwn(LOGPOINT_FIXED, code);
+}
+
+export function logpointFailure(code: DebuggerLogpointErrorCode): DebuggerLogpointFailure {
+  return { error: LOGPOINT_FIXED[code], errorCode: code };
+}

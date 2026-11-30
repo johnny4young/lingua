@@ -109,11 +109,11 @@ describeReal('Python debugger IPC lifecycle', () => {
     });
   });
 
-  it('binds commands to the renderer owner and rejects missing breakpoints', async () => {
+  it('pauses at entry with no breakpoints and binds commands to the renderer owner', async () => {
     const start = handlers.get('debugger:python:start');
     const command = handlers.get('debugger:python:command');
     const owner = sender(11);
-    const rejected = await start?.(
+    const entryPaused = await start?.(
       { sender: owner },
       {
         tabId: 'python-tab',
@@ -123,7 +123,13 @@ describeReal('Python debugger IPC lifecycle', () => {
         watches: [],
       }
     );
-    expect(rejected).toEqual({ kind: 'error', reason: 'no-breakpoints' });
+    expect(entryPaused).toMatchObject({
+      kind: 'paused',
+      frame: { tabId: 'python-tab', line: 1, reason: 'step' },
+    });
+    if (entryPaused && typeof entryPaused === 'object' && 'sessionId' in entryPaused) {
+      await handlers.get('debugger:python:stop')?.({ sender: owner }, entryPaused.sessionId);
+    }
 
     const started = await start?.(
       { sender: owner },

@@ -10,6 +10,7 @@ import {
 } from '../runtime/debuggerControlBridge';
 import { useDebuggerStore } from '../stores/debuggerStore';
 import { getActiveTab, useEditorStore } from '../stores/editorStore';
+import { canStepOutFromStack } from '../utils/debuggerStack';
 import { languageSupportsDebugger } from '../utils/languageMeta';
 import { isDockShown } from './useLayoutAvailability';
 import { runUtilityApplyFromInput, writeUtilityOutputToClipboard } from './globalShortcutUtilities';
@@ -116,8 +117,7 @@ export function canDispatchDebuggerShortcut(id: string): boolean {
   const pausedFrame = debuggerState.pausedFrame;
   if (!pausedFrame) return false;
   return (
-    id !== 'debugger-step-out' ||
-    (pausedFrame.callStack.length > 0 && pausedFrame.callStack[0]?.functionName !== '<module>')
+    id !== 'debugger-step-out' || canStepOutFromStack(pausedFrame.callStack)
   );
 }
 

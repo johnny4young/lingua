@@ -4,6 +4,7 @@ import {
   dispatchDebuggerRunToEnd,
 } from '../../runtime/debuggerControlBridge';
 import { useTelemetry } from '../../hooks/useTelemetry';
+import { canStepOutFromStack } from '../../utils/debuggerStack';
 
 /** The paused frame and the step actions of the step HUD. */
 export function useDebuggerControls() {
@@ -13,7 +14,7 @@ export function useDebuggerControls() {
   const isPaused = pausedFrame !== null;
   // Some runtimes can pause without stack metadata; do not expose a
   // step-out action that the worker cannot satisfy.
-  const canStepOut = isPaused && pausedFrame.callStack.length > 0 && pausedFrame.callStack[0]?.functionName !== '<module>';
+  const canStepOut = isPaused && canStepOutFromStack(pausedFrame.callStack);
 
   const resume = () => {
     dispatchDebuggerControl({ type: 'resume' });
@@ -28,10 +29,10 @@ export function useDebuggerControls() {
     useDebuggerStore.getState().setPausedFrame(null);
   };
   const runToEnd = () => {
-    // The runners emit their own run-complete / crash / stop reasons; this
-    // covers the explicit user-initiated detach.
+    // Native bridges (Python, Go, Rust) emit `debugger.detached` in settleRun;
+    // only the JS worker path needs explicit user-detach tracking here.
     const language = session?.runtime ?? 'js';
-    if (language !== 'python') {
+    if (language === 'js') {
       track('debugger.detached', { language, reasonBucket: 'user-detach' });
     }
     dispatchDebuggerRunToEnd();

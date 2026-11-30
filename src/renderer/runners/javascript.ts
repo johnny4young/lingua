@@ -92,7 +92,7 @@ export class JavaScriptRunner implements LanguageRunner {
     const tabBreakpoints = context?.tabId
       ? debugStore.breakpointsForTab(context.tabId).filter((bp) => bp.enabled)
       : [];
-    const debug = context?.debug === true && debuggerSettings && tabBreakpoints.length > 0;
+    const debug = context?.debug === true && debuggerSettings;
     const record = context?.record === true && !debug;
 
     // Loop protection is baseline (the runtime kill switch

@@ -197,6 +197,7 @@ export class RustDebugSession {
         env: options.env,
         stopOnEntry: false,
       },
+      entryFunctionBreakpoint: 'lingua_debug::main',
       startAdapter: signal => launchLldbAdapter(options, signal),
       closeRequest: { command: 'disconnect', arguments: { terminateDebuggee: true } },
       singleThreadCommands: false,

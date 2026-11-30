@@ -162,15 +162,12 @@ export class TypeScriptRunner implements LanguageRunner {
     const tabBreakpoints = context?.tabId
       ? debugStore.breakpointsForTab(context.tabId).filter((bp) => bp.enabled)
       : [];
-    const debug = context?.debug === true && debuggerSettings && tabBreakpoints.length > 0;
+    const debug = context?.debug === true && debuggerSettings;
     const record = context?.record === true && !debug;
 
     const sourceLineCount = code.split('\n').length;
-    // Step 1: Apply loop protection unless debug mode is active.
     const { maxLoopIterations } = settings;
-    const processedCode = !debug
-      ? injectJSLoopProtection(code, maxLoopIterations, recordMap)
-      : code;
+    const processedCode = code;
 
     // Step 1b: Transform magic comments before transpilation
     // (esbuild would strip the //=> comments during transpilation)
@@ -249,6 +246,10 @@ export class TypeScriptRunner implements LanguageRunner {
 
     if (tsMap) recordMap(tsMap);
 
+    // Apply AST loop protection on transpiled JS so TS type annotations never trip the JS parser.
+    // For record runs, instrument timeline first against the exact tsMap before adding loop guards.
+    const jsProtected = !debug && !record ? injectJSLoopProtection(js, maxLoopIterations, recordMap) : js;
+
     // Instrument the transpiled JS when debug is on.
     // Pass the esbuild TS→JS map so the instrumenter
     // can compose it with its own JS→JS map and emit yields that fire
@@ -256,8 +257,8 @@ export class TypeScriptRunner implements LanguageRunner {
     // already keeps).
     const jsWithScopeCapture =
       context?.captureScope === true && !debug && !record
-        ? appendScopeCapture(js, collectTopLevelScopeNames(js))
-        : js;
+        ? appendScopeCapture(jsProtected, collectTopLevelScopeNames(jsProtected))
+        : jsProtected;
 
     let instrumented = jsWithScopeCapture;
     let liveLoops: LiveLoopSpan[] | undefined;
@@ -275,10 +276,10 @@ export class TypeScriptRunner implements LanguageRunner {
     } else if (record) {
       try {
         const result = instrumentForTimeline(js, { filename: context?.tabId ?? 'user-code.js', inputMap: tsMap });
-        instrumented = result.code;
         recordMap(result.map);
+        instrumented = injectJSLoopProtection(result.code, maxLoopIterations, recordMap);
       } catch {
-        instrumented = js;
+        instrumented = injectJSLoopProtection(js, maxLoopIterations, recordMap);
       }
     } else if (context?.onLive) {
       const live = tryInstrumentForLive(jsWithScopeCapture, { filename: context.tabId, inputMap: tsMap, maxLine: sourceLineCount });

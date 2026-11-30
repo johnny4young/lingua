@@ -115,6 +115,12 @@ describe('step HUD', () => {
     render(<DebuggerStepHud editor={fake.editor} monaco={fake.monaco} tabId="t1" />);
     pause(3);
     expect(screen.getByTestId('debugger-hud-step-out').hasAttribute('disabled')).toBe(true);
+    pause(3, [{ functionName: 'main.main', line: 3 }]);
+    expect(screen.getByTestId('debugger-hud-step-out').hasAttribute('disabled')).toBe(true);
+    pause(3, [{ functionName: 'lingua_debug::main', line: 3 }]);
+    expect(screen.getByTestId('debugger-hud-step-out').hasAttribute('disabled')).toBe(true);
+    pause(3, [{ functionName: 'helper', line: 8 }, { functionName: 'main.main', line: 3 }]);
+    expect(screen.getByTestId('debugger-hud-step-out').hasAttribute('disabled')).toBe(false);
     await userEvent.click(screen.getByTestId('debugger-hud-step-over'));
     expect(useDebuggerStore.getState().pausedFrame).toBeNull();
     expect(fake.zones).toHaveLength(0);

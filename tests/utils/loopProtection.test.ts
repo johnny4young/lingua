@@ -125,4 +125,32 @@ describe('Python loop protection', () => {
     expect(result.code.split('\n')[5]).toBe('print("after")');
     expect(result.sourceLineMap[6]).toBe(3);
   });
+
+  it('matches 2-space and tab indentation and supports async for and trailing comments in Python', () => {
+    const twoSpace = 'for i in range(5): # count\n  total += i\n';
+    const twoSpaceOut = injectPythonLoopProtection(twoSpace, 10);
+    expect(twoSpaceOut).toContain('\n  __lp0 += 1\n  if __lp0 > 10:');
+    expect(twoSpaceOut).not.toContain('\n    __lp0 += 1');
+
+    const tabbed = 'async for item in stream():\n\tprocess(item)\n';
+    const tabbedOut = injectPythonLoopProtection(tabbed, 10);
+    expect(tabbedOut).toContain('\n\t__lp0 += 1\n\tif __lp0 > 10:');
+  });
+
+  it('handles brace-less, Allman, labeled, trailing-comment, and if-parented JS loops via AST', () => {
+    const braceless = injectJSLoopProtection('let x = 0;\nfor (let i = 0; i < 10; i++) x++;', 3);
+    expect(() => new Function(braceless)()).toThrow(/Loop exceeded 3 iterations \(line 2\)/);
+
+    const ifParented = injectJSLoopProtection('let x = 0;\nif (false)\n  for (let i = 0; i < 10; i++) x++;\nreturn x;', 3);
+    expect(new Function(ifParented)()).toBe(0);
+
+    const allman = injectJSLoopProtection('let i = 0;\nwhile (i < 10) // comment\n{\n  i++;\n}', 4);
+    expect(() => new Function(allman)()).toThrow(/Loop exceeded 4 iterations \(line 2\)/);
+
+    const labeled = injectJSLoopProtection('let s = 0;\nouter: for (let i = 0; i < 10; i++) { s += i; if (i === 2) break outer; }\nreturn s;', 5);
+    expect(new Function(labeled)()).toBe(3);
+
+    const singleLineDo = injectJSLoopProtection('let i = 0; do { i++; } while (i < 10);', 3);
+    expect(() => new Function(singleLineDo)()).toThrow(/Loop exceeded 3 iterations \(line 1\)/);
+  });
 });

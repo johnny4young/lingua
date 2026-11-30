@@ -1,6 +1,6 @@
 import { Parser } from 'acorn';
 import MagicString from 'magic-string';
-import { TraceMap, originalPositionFor } from '@jridgewell/trace-mapping';
+import { LEAST_UPPER_BOUND, TraceMap, originalPositionFor } from '@jridgewell/trace-mapping';
 import type { UnassignedBinding } from '../../shared/scopeSnapshot';
 import { forEachPatternName } from './instrumentAst';
 
@@ -156,7 +156,7 @@ const FRAME_TOKEN = '__lingua_dbg_f';
  * than dropping the yield entirely — the user still pauses, just at
  * the post-transpile coordinate instead of the original.
  */
-export type LineTranslator = (jsLine: number) => number;
+export type LineTranslator = (jsLine: number, jsColumn?: number) => number;
 
 export function buildLineTranslator(inputMap: string | undefined): LineTranslator {
   if (!inputMap) {
@@ -170,12 +170,31 @@ export function buildLineTranslator(inputMap: string | undefined): LineTranslato
     // than letting the constructor exception poison the run.
     return (line) => line;
   }
-  return (jsLine) => {
+  return (jsLine, jsColumn = 0) => {
     if (!Number.isInteger(jsLine) || jsLine <= 0) return jsLine;
+    const col = Number.isInteger(jsColumn) && jsColumn >= 0 ? jsColumn : 0;
     try {
-      const original = originalPositionFor(tracer, { line: jsLine, column: 0 });
-      if (typeof original.line === 'number' && original.line > 0) {
-        return original.line;
+      const exact = originalPositionFor(tracer, { line: jsLine, column: col });
+      if (typeof exact.line === 'number' && exact.line > 0) {
+        return exact.line;
+      }
+      const next = originalPositionFor(tracer, {
+        line: jsLine,
+        column: col,
+        bias: LEAST_UPPER_BOUND,
+      });
+      if (typeof next.line === 'number' && next.line > 0) {
+        return next.line;
+      }
+      if (col > 0) {
+        const lineStart = originalPositionFor(tracer, {
+          line: jsLine,
+          column: 0,
+          bias: LEAST_UPPER_BOUND,
+        });
+        if (typeof lineStart.line === 'number' && lineStart.line > 0) {
+          return lineStart.line;
+        }
       }
     } catch {
       // ignore — map lookup is best-effort.
@@ -212,7 +231,7 @@ export function buildLineTranslator(inputMap: string | undefined): LineTranslato
  * - Anything declared inside nested blocks the user would have to
  *   step into (TDZ semantics on `let` make eager capture wrong).
  */
-export function collectLocalIdentifiers(node: AcornNode): string[] {
+export function collectLocalIdentifiers(node: AcornNode, extraScopes: readonly AcornNode[] = []): string[] {
   const seen = new Set<string>();
   const skip = new Set([
     '__mc',
@@ -229,39 +248,70 @@ export function collectLocalIdentifiers(node: AcornNode): string[] {
     if (!skip.has(name)) seen.add(name);
   }
 
-  const body = (node as { body?: AcornNode | AcornNode[] }).body;
-  if (!body) return [];
-  const statements = Array.isArray(body) ? body : (body as { body?: AcornNode[] }).body ?? [];
-
-  // Collect parameters when the node is a function-like.
-  const params = (node as { params?: AcornNode[] }).params;
-  if (Array.isArray(params)) {
-    for (const param of params) forEachPatternName(param, add);
-  }
-
-  for (const stmt of statements) {
-    if (!stmt) continue;
-    switch (stmt.type) {
-      case 'VariableDeclaration': {
-        const decls = (stmt as { declarations: AcornNode[] }).declarations;
-        for (const decl of decls) {
-          forEachPatternName((decl as { id: AcornNode }).id, add);
-        }
-        break;
-      }
-      case 'FunctionDeclaration': {
-        const id = (stmt as { id: AcornNode | null }).id;
-        if (id) forEachPatternName(id, add);
-        break;
-      }
-      case 'ClassDeclaration': {
-        const id = (stmt as { id: AcornNode | null }).id;
-        if (id) forEachPatternName(id, add);
-        break;
-      }
+  function collectScopeNode(scopeNode: AcornNode): void {
+    if (!scopeNode) return;
+    if (scopeNode.type === 'CatchClause') {
+      if (scopeNode.param) forEachPatternName(scopeNode.param, add);
+      return;
     }
-    collectAssignmentIdentifiers(stmt, add);
+    if (scopeNode.type === 'ForStatement') {
+      if (scopeNode.init?.type === 'VariableDeclaration') {
+        for (const decl of scopeNode.init.declarations ?? []) {
+          forEachPatternName(decl.id, add);
+        }
+      }
+      return;
+    }
+    if (scopeNode.type === 'ForInStatement' || scopeNode.type === 'ForOfStatement') {
+      if (scopeNode.left?.type === 'VariableDeclaration') {
+        for (const decl of scopeNode.left.declarations ?? []) {
+          forEachPatternName(decl.id, add);
+        }
+      } else if (scopeNode.left) {
+        forEachPatternName(scopeNode.left, add);
+      }
+      return;
+    }
+
+    const params = (scopeNode as { params?: AcornNode[] }).params;
+    if (Array.isArray(params)) {
+      for (const param of params) forEachPatternName(param, add);
+    }
+
+    const statements =
+      scopeNode.type === 'SwitchCase'
+        ? ((scopeNode as { consequent?: AcornNode[] }).consequent ?? [])
+        : Array.isArray((scopeNode as { body?: AcornNode | AcornNode[] }).body)
+          ? ((scopeNode as { body: AcornNode[] }).body)
+          : (((scopeNode as { body?: { body?: AcornNode[] } }).body)?.body ?? []);
+
+    for (const stmt of statements) {
+      if (!stmt) continue;
+      switch (stmt.type) {
+        case 'VariableDeclaration': {
+          const decls = (stmt as { declarations: AcornNode[] }).declarations;
+          for (const decl of decls) {
+            forEachPatternName((decl as { id: AcornNode }).id, add);
+          }
+          break;
+        }
+        case 'FunctionDeclaration': {
+          const id = (stmt as { id: AcornNode | null }).id;
+          if (id) forEachPatternName(id, add);
+          break;
+        }
+        case 'ClassDeclaration': {
+          const id = (stmt as { id: AcornNode | null }).id;
+          if (id) forEachPatternName(id, add);
+          break;
+        }
+      }
+      collectAssignmentIdentifiers(stmt, add);
+    }
   }
+
+  collectScopeNode(node);
+  for (const scope of extraScopes) collectScopeNode(scope);
 
   return [...seen];
 }
@@ -278,10 +328,14 @@ function lexicalDeclarations(node: AcornNode, translateLine: LineTranslator): Le
   const cached = lexicalByBody.get(node);
   if (cached) return cached;
   const declared: LexicalDeclaration[] = [];
-  const body = (node as { body?: AcornNode | AcornNode[] }).body;
-  const statements = Array.isArray(body) ? body : (body as { body?: AcornNode[] } | undefined)?.body ?? [];
+  const statements =
+    node.type === 'SwitchCase'
+      ? ((node as { consequent?: AcornNode[] }).consequent ?? [])
+      : Array.isArray((node as { body?: AcornNode | AcornNode[] }).body)
+        ? (node as { body: AcornNode[] }).body
+        : (((node as { body?: { body?: AcornNode[] } }).body)?.body ?? []);
   for (const stmt of statements) {
-    const line = translateLine(stmt?.loc?.start.line ?? 0);
+    const line = translateLine(stmt?.loc?.start.line ?? 0, stmt?.loc?.start.column);
     if (!Number.isInteger(line) || line <= 0) continue;
     const kind = (stmt as { kind?: string }).kind;
     const add = (lexicalKind: UnassignedBinding['kind']) => (name: string) => declared.push({ name, kind: lexicalKind, line, start: stmt.start });
@@ -480,27 +534,132 @@ function instrumentBodies(
   helperName: string,
   recordedLines: Set<number>,
   translateLine: LineTranslator,
-  awaitableTargets: AwaitableDebugTargets
+  awaitableTargets: AwaitableDebugTargets,
+  inferredNames: WeakMap<AcornNode, string>
 ): void {
   const queue: AcornNode[] = [ast];
+
+  const instrumentNestedBranch = (
+    branch: AcornNode | null | undefined,
+    ownerFn: AcornNode,
+    scopes: readonly AcornNode[],
+    allowAwait: boolean
+  ): void => {
+    if (!branch) return;
+    if (branch.type === 'BlockStatement') {
+      instrumentList(branch.body ?? [], ownerFn, [...scopes, branch], allowAwait);
+      return;
+    }
+    if (allowAwait && runsAsStatement(branch) && branch.type !== 'EmptyStatement') {
+      const yieldExpr = buildYieldCall(branch, recordedLines, ownerFn, scopes, helperName, translateLine, awaitableTargets);
+      if (yieldExpr) {
+        ms.appendLeft(branch.start, `{ ${yieldExpr}\n`);
+        ms.prependLeft(branch.end, ' }');
+      }
+    }
+    instrumentControlChildren(branch, ownerFn, scopes, allowAwait);
+  };
+
+  const instrumentControlChildren = (
+    stmt: AcornNode,
+    ownerFn: AcornNode,
+    scopes: readonly AcornNode[],
+    allowAwait: boolean
+  ): void => {
+    if (!allowAwait) {
+      collectChildFunctions(stmt, queue);
+      return;
+    }
+    switch (stmt.type) {
+      case 'BlockStatement':
+        instrumentList(stmt.body ?? [], ownerFn, [...scopes, stmt], allowAwait);
+        return;
+      case 'LabeledStatement':
+        if (stmt.body) instrumentControlChildren(stmt.body, ownerFn, scopes, allowAwait);
+        return;
+      case 'IfStatement':
+        if (stmt.test) collectChildFunctions(stmt.test, queue);
+        instrumentNestedBranch(stmt.consequent, ownerFn, scopes, allowAwait);
+        if (stmt.alternate) {
+          if (stmt.alternate.type === 'IfStatement') {
+            instrumentControlChildren(stmt.alternate, ownerFn, scopes, allowAwait);
+          } else {
+            instrumentNestedBranch(stmt.alternate, ownerFn, scopes, allowAwait);
+          }
+        }
+        return;
+      case 'ForStatement':
+        if (stmt.init) collectChildFunctions(stmt.init, queue);
+        if (stmt.test) collectChildFunctions(stmt.test, queue);
+        if (stmt.update) collectChildFunctions(stmt.update, queue);
+        instrumentNestedBranch(stmt.body, ownerFn, [...scopes, stmt], allowAwait);
+        return;
+      case 'ForInStatement':
+      case 'ForOfStatement':
+        if (stmt.left) collectChildFunctions(stmt.left, queue);
+        if (stmt.right) collectChildFunctions(stmt.right, queue);
+        instrumentNestedBranch(stmt.body, ownerFn, [...scopes, stmt], allowAwait);
+        return;
+      case 'WhileStatement':
+      case 'DoWhileStatement':
+        if (stmt.test) collectChildFunctions(stmt.test, queue);
+        instrumentNestedBranch(stmt.body, ownerFn, scopes, allowAwait);
+        return;
+      case 'WithStatement':
+        if (stmt.object) collectChildFunctions(stmt.object, queue);
+        instrumentNestedBranch(stmt.body, ownerFn, scopes, allowAwait);
+        return;
+      case 'TryStatement':
+        if (stmt.block) instrumentList(stmt.block.body ?? [], ownerFn, [...scopes, stmt.block], allowAwait);
+        if (stmt.handler?.body) {
+          instrumentList(
+            stmt.handler.body.body ?? [],
+            ownerFn,
+            [...scopes, stmt.handler, stmt.handler.body],
+            allowAwait
+          );
+        }
+        if (stmt.finalizer) {
+          instrumentList(stmt.finalizer.body ?? [], ownerFn, [...scopes, stmt.finalizer], allowAwait);
+        }
+        return;
+      case 'SwitchStatement':
+        if (stmt.discriminant) collectChildFunctions(stmt.discriminant, queue);
+        for (const switchCase of stmt.cases ?? []) {
+          if (switchCase.test) collectChildFunctions(switchCase.test, queue);
+          instrumentList(switchCase.consequent ?? [], ownerFn, [...scopes, switchCase], allowAwait);
+        }
+        return;
+      default:
+        collectChildFunctions(stmt, queue);
+    }
+  };
+
+  const instrumentList = (
+    statements: AcornNode[],
+    ownerFn: AcornNode,
+    scopes: readonly AcornNode[],
+    allowAwait: boolean
+  ): void => {
+    for (const stmt of statements) {
+      if (allowAwait) {
+        injectYieldBefore(stmt, ms, helperName, recordedLines, ownerFn, scopes, translateLine, awaitableTargets);
+      }
+      if (isFunctionLike(stmt)) {
+        queue.push(stmt);
+      } else {
+        instrumentControlChildren(stmt, ownerFn, scopes, allowAwait);
+      }
+    }
+  };
 
   while (queue.length > 0) {
     const node = queue.shift()!;
     const body = bodyStatements(node);
-    wrapAsyncFunctionBody(node, ms, translateLine, awaitableTargets);
+    const allowAwait = canAwaitInBody(node, awaitableTargets);
+    wrapAsyncFunctionBody(node, ms, translateLine, awaitableTargets, inferredNames);
 
-    for (const stmt of body) {
-      injectYieldBefore(stmt, ms, helperName, recordedLines, node, translateLine, awaitableTargets);
-      // FunctionDeclaration / FunctionExpression / ArrowFunctionExpression
-      // statements are themselves the bodies we want to descend into;
-      // enqueue directly. Other statements get a recursive scan for
-      // nested functions.
-      if (isFunctionLike(stmt)) {
-        queue.push(stmt);
-      } else {
-        collectChildFunctions(stmt, queue);
-      }
-    }
+    instrumentList(body, node, [], allowAwait);
 
     if (body.length === 0) {
       // Even when the parent has no body statements, an arrow-with-
@@ -531,48 +690,43 @@ function bodyStatements(node: AcornNode): AcornNode[] {
   return [];
 }
 
-function injectYieldBefore(
+function buildYieldCall(
   stmt: AcornNode,
-  ms: MagicString,
-  helperName: string,
   recordedLines: Set<number>,
   parent: AcornNode,
+  extraScopes: readonly AcornNode[],
+  helperName: string,
   translateLine: LineTranslator,
   awaitableTargets: AwaitableDebugTargets
-): void {
-  // Don't instrument hoisted declarations — function declarations are
-  // hoisted to the top of the scope before any statement runs, so a
-  // yield in front of them would never fire (the binding already
-  // exists). Skip pure declarations to keep semantics intact.
-  if (!runsAsStatement(stmt)) return;
-
-  // Skip generator and async-generator bodies entirely — yielding
-  // inside a `function*` would conflict with the user's own `yield`
-  // semantics.
+): string | null {
+  if (!runsAsStatement(stmt)) return null;
   if (
     parent.type === 'FunctionDeclaration' ||
     parent.type === 'FunctionExpression'
   ) {
-    if ((parent as { generator?: boolean }).generator) return;
+    if ((parent as { generator?: boolean }).generator) return null;
   }
-
-  if (!canAwaitInBody(parent, awaitableTargets)) return;
+  if (!canAwaitInBody(parent, awaitableTargets)) return null;
 
   const jsLine = stmt.loc?.start.line ?? 0;
-  if (jsLine === 0) return;
+  if (jsLine === 0) return null;
 
-  // Translate JS line back to user source line so
-  // the yield helper fires with the breakpoint-matching coordinate.
-  const userLine = translateLine(jsLine);
-  if (!Number.isInteger(userLine) || userLine <= 0) return;
+  const userLine = translateLine(jsLine, stmt.loc?.start.column);
+  if (!Number.isInteger(userLine) || userLine <= 0) return null;
 
-  const localObject = buildLocalSnapshotExpression(collectLocalIdentifiers(parent));
+  const localObject = buildLocalSnapshotExpression(collectLocalIdentifiers(parent, extraScopes));
   const endLine = ownEndLine(stmt, userLine, translateLine);
-  // Declarations from this statement on have not run, so reading them would throw.
-  const pending = lexicalDeclarations(parent, translateLine)
-    .filter(binding => binding.start >= stmt.start)
-    .map(({ name, kind, line }) => ({ name, kind, line }));
-  // A string literal, so a statement that does not pause allocates nothing for it.
+  const pendingSources = [parent, ...extraScopes];
+  const pendingSeen = new Set<string>();
+  const pending: UnassignedBinding[] = [];
+  for (const scopeNode of pendingSources) {
+    for (const binding of lexicalDeclarations(scopeNode, translateLine)) {
+      if (binding.start >= stmt.start && !pendingSeen.has(binding.name)) {
+        pendingSeen.add(binding.name);
+        pending.push({ name: binding.name, kind: binding.kind, line: binding.line });
+      }
+    }
+  }
   const pendingArg = pending.length > 0 ? `, ${JSON.stringify(JSON.stringify(pending))}` : '';
   const endArg = ownsFrameToken(parent, awaitableTargets)
     ? `, ${endLine}${pendingArg || ', undefined'}, ${FRAME_TOKEN}`
@@ -580,14 +734,23 @@ function injectYieldBefore(
       ? `, ${endLine}${pendingArg}`
       : '';
 
-  // The yield resolves to its frame, active again once the statement resumes.
-  const yieldExpr = `${RESUME_HELPER_NAME}(await ${helperName}(${userLine}, () => ${localObject}${endArg}));`;
-
-  // Inject BEFORE the statement. magic-string's `appendLeft` keeps
-  // multiple injections at the same offset in source order, so the
-  // yield ends up immediately before the original character.
-  ms.appendLeft(stmt.start, `${yieldExpr}\n`);
   recordedLines.add(userLine);
+  return `${RESUME_HELPER_NAME}(await ${helperName}(${userLine}, () => ${localObject}${endArg}));`;
+}
+
+function injectYieldBefore(
+  stmt: AcornNode,
+  ms: MagicString,
+  helperName: string,
+  recordedLines: Set<number>,
+  parent: AcornNode,
+  extraScopes: readonly AcornNode[],
+  translateLine: LineTranslator,
+  awaitableTargets: AwaitableDebugTargets
+): void {
+  const yieldExpr = buildYieldCall(stmt, recordedLines, parent, extraScopes, helperName, translateLine, awaitableTargets);
+  if (!yieldExpr) return;
+  ms.appendLeft(stmt.start, `${yieldExpr}\n`);
 }
 
 /**
@@ -660,7 +823,7 @@ function injectReachMarkers(
     if (list) {
       for (const stmt of list) {
         const jsLine = stmt.loc?.start.line ?? 0;
-        const userLine = jsLine > 0 ? translateLine(jsLine) : 0;
+        const userLine = jsLine > 0 ? translateLine(jsLine, stmt.loc?.start.column) : 0;
         if (!yields && runsAsStatement(stmt) && Number.isInteger(userLine) && userLine > 0) {
           const end = ownEndLine(stmt, userLine, translateLine);
           ms.appendLeft(stmt.start, `${REACH_HELPER_NAME}(${userLine}, ${end}, ${owner});\n`);
@@ -679,8 +842,10 @@ function injectReachMarkers(
           const own = ownsFrameToken(item, awaitableTargets) ? FRAME_TOKEN : '0';
           if (body && isAcornNode(body)) stack.push({ node: body, owner: own, yields: awaits });
           for (const param of (item as { params?: AcornNode[] }).params ?? []) stack.push({ node: param, owner, yields: false });
+        } else if (item.type === 'StaticBlock') {
+          stack.push({ node: item, owner: '0', yields: false });
         } else {
-          stack.push({ node: item, owner, yields: false });
+          stack.push({ node: item, owner, yields });
         }
       }
     }
@@ -721,16 +886,17 @@ function wrapAsyncFunctionBody(
   node: AcornNode,
   ms: MagicString,
   translateLine: LineTranslator,
-  awaitableTargets: AwaitableDebugTargets
+  awaitableTargets: AwaitableDebugTargets,
+  inferredNames: WeakMap<AcornNode, string>
 ): void {
   if (!ownsFrameToken(node, awaitableTargets)) return;
   const body = (node as { body: AcornNode }).body;
 
-  const functionName = functionDisplayName(node);
+  const functionName = functionDisplayName(node, inferredNames);
   const jsLine = node.loc?.start.line ?? 0;
   // Frame headers also report user source lines so
   // the call-stack panel matches the TS line the user sees in Monaco.
-  const userLine = translateLine(jsLine);
+  const userLine = translateLine(jsLine, node.loc?.start.column);
   ms.appendLeft(
     body.start + 1,
     `\nconst ${FRAME_TOKEN} = __lingua_dbg_frame(${JSON.stringify(functionName)}, ${userLine});\ntry {`
@@ -744,9 +910,55 @@ function ownsFrameToken(node: AcornNode, awaitableTargets: AwaitableDebugTargets
   return (node as { body?: AcornNode }).body?.type === 'BlockStatement';
 }
 
-function functionDisplayName(node: AcornNode): string {
+function keyDisplayName(key: AcornNode | null | undefined, computed?: boolean): string | null {
+  if (!key || computed) return null;
+  if (key.type === 'Identifier' && typeof key.name === 'string') return key.name;
+  if (key.type === 'Literal' && (typeof key.value === 'string' || typeof key.value === 'number')) {
+    return String(key.value);
+  }
+  return null;
+}
+
+function collectInferredFunctionNames(ast: AcornNode): WeakMap<AcornNode, string> {
+  const names = new WeakMap<AcornNode, string>();
+  const visit = (node: AcornNode): void => {
+    if (!isAcornNode(node)) return;
+    if (node.type === 'VariableDeclarator' && node.id?.type === 'Identifier' && isFunctionLike(node.init)) {
+      names.set(node.init, node.id.name);
+    } else if (node.type === 'AssignmentPattern' && node.left?.type === 'Identifier' && isFunctionLike(node.right)) {
+      names.set(node.right, node.left.name);
+    } else if (node.type === 'AssignmentExpression' && isFunctionLike(node.right)) {
+      if (node.left?.type === 'Identifier') names.set(node.right, node.left.name);
+      else if (node.left?.type === 'MemberExpression') {
+        const prop = keyDisplayName(node.left.property, node.left.computed);
+        if (prop) names.set(node.right, prop);
+      }
+    } else if (
+      (node.type === 'Property' || node.type === 'MethodDefinition' || node.type === 'PropertyDefinition') &&
+      isFunctionLike(node.value)
+    ) {
+      const prop = keyDisplayName(node.key, node.computed);
+      if (prop) names.set(node.value, prop);
+    }
+    for (const key of Object.keys(node)) {
+      if (key === 'type' || key === 'start' || key === 'end' || key === 'loc') continue;
+      const value = (node as unknown as Record<string, unknown>)[key];
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          if (isAcornNode(item)) visit(item);
+        }
+      } else if (isAcornNode(value)) {
+        visit(value);
+      }
+    }
+  };
+  visit(ast);
+  return names;
+}
+
+function functionDisplayName(node: AcornNode, inferredNames: WeakMap<AcornNode, string>): string {
   const id = (node as { id?: { name?: string } | null }).id;
-  return id?.name ?? '<anonymous>';
+  return id?.name ?? inferredNames.get(node) ?? '<anonymous>';
 }
 
 function collectChildFunctions(node: AcornNode, queue: AcornNode[]): void {
@@ -812,9 +1024,10 @@ export function instrumentForDebugger(
   const recordedLines = new Set<number>();
   const translateLine = buildLineTranslator(options.inputMap);
   const awaitableTargets = collectAwaitableDebugTargets(ast);
+  const inferredNames = collectInferredFunctionNames(ast);
   markAwaitableDebugFunctions(ast, ms, awaitableTargets);
   awaitKnownDebugCalls(ast, ms, awaitableTargets);
-  instrumentBodies(ast, ms, helperName, recordedLines, translateLine, awaitableTargets);
+  instrumentBodies(ast, ms, helperName, recordedLines, translateLine, awaitableTargets, inferredNames);
   injectReachMarkers(ast, ms, translateLine, awaitableTargets);
 
   const map = ms.generateMap({

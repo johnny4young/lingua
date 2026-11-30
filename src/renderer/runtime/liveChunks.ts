@@ -136,31 +136,91 @@ function stepOf(update: AcornNode, name: string): 1 | -1 | 0 {
   return byOne && update.operator === '+=' ? 1 : byOne && update.operator === '-=' ? -1 : 0;
 }
 
+function collectHoistedNonConst(node: AcornNode, out: Set<string>, nesting = 0): void {
+  if (!isNode(node) || nesting > MAX_NESTING) return;
+  if (node.type === 'VariableDeclaration' && node.kind === 'var') {
+    for (const decl of node.declarations ?? []) forEachPatternName(decl.id, name => out.add(name));
+  } else if (node.type === 'FunctionDeclaration' && node.id?.name) {
+    out.add(node.id.name);
+  }
+  if (isFunction(node)) return;
+  someChild(node, child => collectHoistedNonConst(child, out, nesting + 1));
+}
+
+function collectScopeBindings(scope: AcornNode): { consts: Set<string>; nonConsts: Set<string> } {
+  const consts = new Set<string>();
+  const nonConsts = new Set<string>();
+  if (scope.type === 'Program' || scope.type === 'BlockStatement' || scope.type === 'SwitchStatement') {
+    const stmts: AcornNode[] =
+      scope.type === 'SwitchStatement'
+        ? (scope.cases ?? []).flatMap((c: AcornNode) => c.consequent ?? [])
+        : (scope.body ?? []);
+    for (const stmt of stmts) {
+      if (stmt.type === 'VariableDeclaration') {
+        const into = stmt.kind === 'const' ? consts : nonConsts;
+        for (const decl of stmt.declarations ?? []) forEachPatternName(decl.id, name => into.add(name));
+      } else if (stmt.type === 'FunctionDeclaration' && stmt.id?.name) {
+        nonConsts.add(stmt.id.name);
+      } else if (stmt.type === 'ClassDeclaration' && stmt.id?.name) {
+        nonConsts.add(stmt.id.name);
+      } else if (stmt.type === 'ImportDeclaration') {
+        for (const spec of stmt.specifiers ?? []) {
+          if (spec.local?.name) nonConsts.add(spec.local.name);
+        }
+      }
+    }
+    if (scope.type === 'Program') {
+      for (const stmt of stmts) collectHoistedNonConst(stmt, nonConsts);
+    }
+  } else if (scope.type === 'ForStatement') {
+    if (scope.init?.type === 'VariableDeclaration') {
+      const into = scope.init.kind === 'const' ? consts : nonConsts;
+      for (const decl of scope.init.declarations ?? []) forEachPatternName(decl.id, name => into.add(name));
+    }
+  } else if (scope.type === 'ForInStatement' || scope.type === 'ForOfStatement') {
+    if (scope.left?.type === 'VariableDeclaration') {
+      const into = scope.left.kind === 'const' ? consts : nonConsts;
+      for (const decl of scope.left.declarations ?? []) forEachPatternName(decl.id, name => into.add(name));
+    }
+  } else if (scope.type === 'CatchClause') {
+    if (scope.param) forEachPatternName(scope.param, name => nonConsts.add(name));
+  } else if (isFunction(scope)) {
+    if (scope.id?.name) nonConsts.add(scope.id.name);
+    for (const param of scope.params ?? []) forEachPatternName(param, name => nonConsts.add(name));
+    if (scope.body) collectHoistedNonConst(scope.body, nonConsts);
+  }
+  return { consts, nonConsts };
+}
+
 /**
- * Names the program declares only with `const`, so a bound with one of them
- * cannot change mid-loop, not even from a getter, and is never a global accessor.
+ * Names whose innermost visible binding at `node` is a lexical `const`,
+ * so a loop bound using one cannot change mid-loop or resolve to a global getter.
  */
-export function constNames(ast: AcornNode): Set<string> {
-  const constant = new Set<string>();
-  const other = new Set<string>();
-  const visit = (node: AcornNode, nesting: number): void => {
-    if (!isNode(node) || nesting > MAX_NESTING) return;
-    if (node.type === 'VariableDeclaration') {
-      const into = node.kind === 'const' ? constant : other;
-      for (const decl of node.declarations ?? []) forEachPatternName(decl.id, name => into.add(name));
+export function constNamesAt(node: AcornNode): ReadonlySet<string> {
+  const resolved = new Set<string>();
+  const shadowed = new Set<string>();
+  for (let current = node.__parent; current; current = current.__parent) {
+    if (
+      current.type === 'Program' ||
+      current.type === 'BlockStatement' ||
+      current.type === 'SwitchStatement' ||
+      current.type === 'ForStatement' ||
+      current.type === 'ForInStatement' ||
+      current.type === 'ForOfStatement' ||
+      current.type === 'CatchClause' ||
+      isFunction(current)
+    ) {
+      const { consts, nonConsts } = collectScopeBindings(current);
+      for (const name of nonConsts) shadowed.add(name);
+      for (const name of consts) {
+        if (!shadowed.has(name)) {
+          resolved.add(name);
+          shadowed.add(name);
+        }
+      }
     }
-    if (isFunction(node)) {
-      if (node.id?.name) other.add(node.id.name);
-      for (const param of node.params ?? []) forEachPatternName(param, name => other.add(name));
-    }
-    if ((node.type === 'ClassDeclaration' || node.type === 'ClassExpression') && node.id?.name) other.add(node.id.name);
-    if (node.type === 'CatchClause') forEachPatternName(node.param, name => other.add(name));
-    if (node.type === 'ImportSpecifier' || node.type === 'ImportDefaultSpecifier' || node.type === 'ImportNamespaceSpecifier') other.add(node.local?.name);
-    someChild(node, child => visit(child, nesting + 1));
-  };
-  visit(ast, 0);
-  for (const name of other) constant.delete(name);
-  return constant;
+  }
+  return resolved;
 }
 
 export function countedLoop(node: AcornNode, code: string, declared: () => ReadonlySet<string>, scan: LoopScan): CountedLoop | null {

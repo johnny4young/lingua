@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /* global Buffer, process */
 import net from 'node:net';
+import path from 'node:path';
 
 if (process.argv[2] === 'version') {
   process.stdout.write('Delve Debugger\nVersion: 0.0.0-lingua-fixture\n');
@@ -37,6 +38,9 @@ const server = net.createServer(socket => {
         break;
       case 'launch':
         launchRequest = request;
+        if (!sourcePath && typeof request.arguments?.program === 'string') {
+          sourcePath = path.join(request.arguments.program, 'main.go');
+        }
         send({ type: 'event', event: 'initialized', body: {} });
         break;
       case 'setBreakpoints': {
@@ -45,6 +49,14 @@ const server = net.createServer(socket => {
         if (Number.isInteger(requested[0]?.line)) currentLine = requested[0].line;
         respond(request, {
           breakpoints: requested.map(item => ({ verified: true, line: item.line })),
+        });
+        break;
+      }
+      case 'setFunctionBreakpoints': {
+        const requested = request.arguments?.breakpoints ?? [];
+        currentLine = 2;
+        respond(request, {
+          breakpoints: requested.map(() => ({ verified: true })),
         });
         break;
       }

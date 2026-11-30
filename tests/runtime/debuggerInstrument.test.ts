@@ -25,17 +25,18 @@ describe('instrumentForDebugger ', () => {
     expect(result.code).toMatch(/__lingua_dbg_yield\(2, /);
   });
 
-  it('marks nested statements with a reach call that moves the frame line only in bodies with a frame', () => {
+  it('yields inside nested control-flow blocks and falls back to reach only in non-awaitable callbacks', () => {
     const result = instrumentForDebugger(
       ['for (const x of [1]) {', '  if (x) {', '    [x].map((y) => {', '      return y;', '    });', '  }', '}'].join('\n')
     );
-    // The loop covers only its header; each nested statement reports itself.
+    // The loop header and nested block statements each yield with enclosing loop bindings.
     expect(result.code).toContain('__lingua_dbg_at(await __lingua_dbg_yield(1, () => ({})));');
-    expect(result.code).toContain('__lingua_dbg_reach(2, 2, 1);');
-    expect(result.code).toContain('__lingua_dbg_reach(3, 3, 1);');
-    // A plain callback has no debugger frame, so it must not move its caller's line.
+    expect(result.code).toContain('await __lingua_dbg_yield(2, () =>');
+    expect(result.code).toContain('__lingua_dbg_locals["x"] = x');
+    expect(result.code).toContain('await __lingua_dbg_yield(3, () =>');
+    // A plain callback has no debugger frame, so it keeps a frame-less reach call.
     expect(result.code).toContain('__lingua_dbg_reach(4, 4, 0);');
-    expect(result.instrumentedLines).toEqual([1]);
+    expect(result.instrumentedLines).toEqual([1, 2, 3]);
   });
 
   it('marks class method and generator bodies, never hoisted declarations or directives', () => {
@@ -96,19 +97,51 @@ describe('instrumentForDebugger ', () => {
     expect(result.code).toContain('__lingua_dbg_at(await job(1), 1);');
   });
 
-  it('passes the frame token to reach calls only inside a body that owns a frame', () => {
+  it('passes the frame token to nested yields inside a body that owns a frame and omits it on top-level/callbacks', () => {
     const result = instrumentForDebugger(
       ['async function load(ids) {', '  for (const id of ids) {', '    if (id) {', '      [id].map((x) => {', '        return x;', '      });', '    }', '  }', '}', 'if (true) {', '  await load([1]);', '}'].join('\n')
     );
-    expect(result.code).toContain('__lingua_dbg_reach(3, 3, __lingua_dbg_f);');
+    expect(result.code).toMatch(/__lingua_dbg_yield\(3, [^\n]*, 3, undefined, __lingua_dbg_f\)\);/);
     expect(result.code).toContain('__lingua_dbg_reach(5, 5, 0);');
-    expect(result.code).toContain('__lingua_dbg_reach(11, 11, 1);');
+    expect(result.code).toMatch(/__lingua_dbg_yield\(11, [^\n]*\);\n__lingua_dbg_at\(await load\(\[1\]\), 1\);/);
   });
 
-  it('gives a function in a parameter default the frame token its reach calls name', () => {
+  it('gives a function in a parameter default its inferred name and frame token for nested yields', () => {
     const result = instrumentForDebugger(['function f(cb = async () => {', '  if (true) {', '    console.log(1);', '  }', '}) {', '  return cb();', '}', 'await f();'].join('\n'));
-    // The token is declared in the default's own body, which a closure in the parameter list can see.
-    expect(result.code).toMatch(/cb = async \(\) => \{\nconst __lingua_dbg_f = __lingua_dbg_frame\("<anonymous>", 1\);[^]*__lingua_dbg_reach\(3, 3, __lingua_dbg_f\);/);
+    expect(result.code).toMatch(/cb = async \(\) => \{\nconst __lingua_dbg_f = __lingua_dbg_frame\("cb", 1\);[^]*__lingua_dbg_yield\(3, [^\n]*__lingua_dbg_f\)\);/);
+  });
+
+  it('instruments nested try/catch/finally, while, switch, and single-statement branches', () => {
+    const result = instrumentForDebugger(
+      [
+        'let total = 0;',
+        'while (total < 1) {',
+        '  try {',
+        '    switch (total) {',
+        '      case 0:',
+        '        total += 1;',
+        '        break;',
+        '    }',
+        '  } catch (err) {',
+        '    console.error(err);',
+        '  } finally {',
+        '    total += 0;',
+        '  }',
+        '}',
+        'if (total > 0) total += 1;',
+      ].join('\n')
+    );
+    expect(result.instrumentedLines).toEqual([1, 2, 3, 4, 6, 7, 10, 12, 15]);
+    expect(result.code).toContain('__lingua_dbg_locals["err"] = err');
+    expect(result.code).toContain('if (total > 0) { __lingua_dbg_at(await __lingua_dbg_yield(15');
+  });
+
+  it('infers variable and property names for arrow functions in debugger frame headers', () => {
+    const result = instrumentForDebugger(
+      ['const compute = (n) => {', '  return n + 1;', '};', 'const obj = { run: async () => {', '  return 1;', '} };', 'compute(1);'].join('\n')
+    );
+    expect(result.code).toContain('__lingua_dbg_frame("compute", 1)');
+    expect(result.code).toContain('__lingua_dbg_frame("run", 4)');
   });
 
   it('keeps TDZ locals from blanking the whole locals snapshot', () => {
@@ -224,6 +257,18 @@ describe('instrumentForDebugger ', () => {
       const result = instrumentForDebugger(js, { inputMap: SHIFT_MAP_BY_ONE });
       // Frame header is emitted with the translated function line.
       expect(result.code).toContain('__lingua_dbg_frame("add", 2);');
+    });
+
+    it('translates indented statements whose first source-map segment starts after column 0', () => {
+      // VLQ "EAEA" = (genCol +2, srcIdx 0, srcLine +2, srcCol 0); generated line 1 has only a col-2 mapping.
+      const indentedMap = JSON.stringify({
+        version: 3,
+        sources: ['original.ts'],
+        mappings: 'EAEA;EACA',
+      });
+      const js = `  const a = 1;\n  const b = 2;\n`;
+      const result = instrumentForDebugger(js, { inputMap: indentedMap });
+      expect(result.instrumentedLines).toEqual([3, 4]);
     });
   });
 });

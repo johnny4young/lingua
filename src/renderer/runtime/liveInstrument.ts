@@ -3,7 +3,7 @@ import MagicString from 'magic-string';
 import type { LiveLoopSpan } from '../../shared/liveRun';
 import { buildLineTranslator, type LineTranslator } from './debuggerInstrument';
 import { HOISTED, MAX_NESTING, isFunction, isInjected, someChild, statementList, type AcornNode } from './instrumentAst';
-import { LOOPS, chunkable, countedLoop, constNames, forHeader, retarget, scanLoop, takesTime, type CountedLoop } from './liveChunks';
+import { LOOPS, chunkable, constNamesAt, countedLoop, forHeader, retarget, scanLoop, takesTime, type CountedLoop } from './liveChunks';
 
 /**
  * Live run signal; docs/ARCHITECTURE.md § Live run signal has the shapes. Hot
@@ -51,8 +51,6 @@ function holdsRun(stmt: AcornNode): boolean {
 
 interface WalkState {
   readonly code: string;
-  /** Names the program declares only with const, walked for on first use. */
-  readonly declared: () => ReadonlySet<string>;
   readonly ms: MagicString;
   readonly translate: LineTranslator;
   readonly maxLine: number;
@@ -113,15 +111,15 @@ function wrapLoop(node: AcornNode, target: AcornNode, state: WalkState): boolean
   const live = !scan || scan.callsOut || scan.nestedLoop;
   const canChunk = scan !== null && chunkable(node, code, scan);
   const parts = !canChunk ? null : node.type === 'WhileStatement' ? { init: '', test: code.slice(node.test.start, node.test.end), update: '' } : forHeader(code, node);
-  const counted = parts && scan && !live && node.type === 'ForStatement' ? countedLoop(node, code, state.declared, scan) : null;
+  const counted = parts && scan && !live && node.type === 'ForStatement' ? countedLoop(node, code, () => constNamesAt(node), scan) : null;
   if (live) {
     // The state is saved before the open call resets it for this loop.
-    const saved = `const __lingua_s${id} = ${STATE}.pass, __lingua_v${id} = ${STATE}.value, __lingua_d${id} = ${STATE}.depth`;
+    const saved = `const __lingua_s${id} = ${STATE}.pass, __lingua_v${id} = ${STATE}.value, __lingua_d${id} = ${STATE}.depth, __lingua_w${id} = ${STATE}.slow`;
     ms.appendLeft(target.start, `{ ${saved}; let ${p} = 0, ${n} = __lingua_loop(${id}${name ? `, ${JSON.stringify(name)}` : ''}); try { `);
     // Closes are prepended, so a loop nested at the same end closes first.
     ms.prependLeft(
       target.end,
-      ` } finally { ${STATE}.pass = __lingua_s${id}; ${STATE}.value = __lingua_v${id}; ${STATE}.depth = __lingua_d${id}; } }`
+      ` } finally { ${STATE}.pass = __lingua_s${id}; ${STATE}.value = __lingua_v${id}; ${STATE}.depth = __lingua_d${id}; ${STATE}.slow = __lingua_w${id}; } }`
     );
   } else {
     // No other code runs mid-pass, so the loop reports itself at its calls and is never opened or closed.
@@ -209,8 +207,7 @@ export function instrumentForLive(
   });
   const ms = new MagicString(code, { filename });
   const loops: LiveLoopSpan[] = [];
-  let declared: ReadonlySet<string> | undefined;
-  const state = { code, declared: () => (declared ??= constNames(ast)), ms, translate: buildLineTranslator(options.inputMap), maxLine: options.maxLine ?? Number.MAX_SAFE_INTEGER, loops };
+  const state = { code, ms, translate: buildLineTranslator(options.inputMap), maxLine: options.maxLine ?? Number.MAX_SAFE_INTEGER, loops };
   walk(ast, null, true, false, state, 0);
   return {
     code: ms.toString(),

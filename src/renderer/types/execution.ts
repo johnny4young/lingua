@@ -13,6 +13,7 @@ import type { RichOutputPayload } from '../../shared/richOutput';
 import type { NetworkWorkerMessage } from '../../shared/networkPolicy';
 import type { ExecutionTimeline, TimelineProgress, TimelineWorkerMessage } from '../../shared/timeline';
 import type { LiveRunSnapshot, LiveRunWorkerMessage } from '../../shared/liveRun';
+import type { DebuggerLogpointFailure } from '../../shared/debuggerExpressionErrors';
 import type { Language } from './language';
 
 export interface ExecutionContext {
@@ -349,6 +350,7 @@ export type WorkerResponse =
       args: string[];
       line?: number;
       pass?: number;
+      logpointError?: DebuggerLogpointFailure;
       /**
        * Additive typed payload aligned by index
        * with `args`. Absent from runners that don't emit rich

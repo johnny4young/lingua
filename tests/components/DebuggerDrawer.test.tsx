@@ -59,24 +59,25 @@ describe('DebuggerDrawer', () => {
     expect(screen.getByTestId('debugger-breakpoint-line-2').dataset.enabled).toBe('false');
   });
 
-  it('manages breakpoint batches from the breakpoints column', () => {
+  it('manages breakpoint batches for the active tab without touching other tabs', () => {
     useDebuggerStore.getState().toggleBreakpoint('tab-1', 2);
     useDebuggerStore.getState().toggleBreakpoint('tab-2', 9);
     render(<DebuggerDrawer activeTabId="tab-1" activeLanguage="javascript" />);
     fireEvent.click(screen.getByTestId('debugger-toggle-all-breakpoints'));
-    expect(Object.values(useDebuggerStore.getState().breakpoints).every(bp => bp.enabled === false)).toBe(true);
+    expect(useDebuggerStore.getState().breakpointsForTab('tab-1').every(bp => bp.enabled === false)).toBe(true);
+    expect(useDebuggerStore.getState().breakpointsForTab('tab-2').every(bp => bp.enabled === true)).toBe(true);
     expect(screen.getByTestId('debugger-toggle-all-breakpoints').textContent).toContain('Enable all');
   });
 
-  it('clears all breakpoints after confirmation', () => {
+  it('clears only the active tab breakpoints after ConfirmDialog confirmation', () => {
     useDebuggerStore.getState().toggleBreakpoint('tab-1', 2);
     useDebuggerStore.getState().toggleBreakpoint('tab-2', 9);
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
     render(<DebuggerDrawer activeTabId="tab-1" activeLanguage="javascript" />);
     fireEvent.click(screen.getByTestId('debugger-clear-all-breakpoints'));
-    expect(confirmSpy).toHaveBeenCalled();
-    expect(Object.keys(useDebuggerStore.getState().breakpoints)).toHaveLength(0);
-    confirmSpy.mockRestore();
+    expect(screen.getByTestId('debugger-clear-all-confirm')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('debugger-clear-all-confirm-confirm'));
+    expect(useDebuggerStore.getState().breakpointsForTab('tab-1')).toHaveLength(0);
+    expect(useDebuggerStore.getState().breakpointsForTab('tab-2')).toHaveLength(1);
   });
 
   it('uses neutral Spanish copy for breakpoint actions', async () => {

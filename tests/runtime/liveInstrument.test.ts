@@ -133,11 +133,16 @@ describe('instrumentForLive', () => {
     expect(() => trace(injectJSLoopProtection('for (let i = 0; i < 300; i++) {\n}', 100), 8)).toThrow(/Loop exceeded 100 iterations/);
   });
 
-  it('narrows only a bound that is a number literal or declared only with const', () => {
+  it('narrows only a bound that is a number literal or lexically const in scope', () => {
     const counted = (source: string) => /__lingua_m0/.test(instrumentForLive(source).code);
     expect(counted('const n = 9;\nfor (let i = 0; i < n; i++) {}')).toBe(true);
     expect(counted('let n = 9;\nfor (let i = 0; i < n; i++) {}')).toBe(false);
-    expect(counted('const n = 9;\nfunction g(n) {}\nfor (let i = 0; i < n; i++) {}')).toBe(false);
+    // An unrelated function parameter does not poison the outer lexical const.
+    expect(counted('const n = 9;\nfunction g(n) {}\nfor (let i = 0; i < n; i++) {}')).toBe(true);
+    // Inside a function whose parameter shadows `n`, `n` is not const.
+    expect(counted('const n = 9;\nfunction g(n) { for (let i = 0; i < n; i++) {} }')).toBe(false);
+    // A const inside another function must not leak to an undeclared global bound.
+    expect(counted('function other() { const limit = 9; }\nfor (let i = 0; i < limit; i++) {}')).toBe(false);
     expect(counted('for (let i = 0; i < limit; i++) {}')).toBe(false);
   });
 

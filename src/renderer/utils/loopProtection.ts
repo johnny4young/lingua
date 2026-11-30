@@ -6,45 +6,97 @@
  * Prevents infinite loops from freezing the application.
  */
 
+import { Parser } from 'acorn';
 import MagicString from 'magic-string';
+import { MAX_NESTING, isNode, someChild, type AcornNode } from '../runtime/instrumentAst';
 import { finishSourceTransform, type RecordSourceMap } from './sourceTransform';
 
 export const DEFAULT_MAX_ITERATIONS = 10_000;
+
+const JS_LOOP_TYPES = new Set([
+  'ForStatement',
+  'ForInStatement',
+  'ForOfStatement',
+  'WhileStatement',
+  'DoWhileStatement',
+]);
+
+const STATEMENT_LIST_PARENTS = new Set(['Program', 'BlockStatement', 'SwitchCase', 'StaticBlock']);
 
 // ---------------------------------------------------------------------------
 // JS / TS loop protection
 // ---------------------------------------------------------------------------
 
 /**
- * Inject loop protection into JavaScript/TypeScript code.
+ * Inject loop protection into JavaScript code via Acorn AST.
  *
- * Strategy: initialize a counter immediately before each loop and
- * increment/check it as the first statement inside the loop body.
- * The injected JS stays on the loop's original source line so inline
- * results and stack-derived console locations keep matching the editor.
- * Each loop gets a unique counter to support nesting.
+ * Initializes a unique counter before each loop (outside any labels, wrapping
+ * single-statement control-flow parents when needed) and increments/checks it
+ * at the start of the loop body (wrapping brace-less bodies in `{ ... }`).
+ * All injections stay on the loop's original source line so inline answers and
+ * stack locations preserve line alignment.
  */
 export function injectJSLoopProtection(
   code: string,
   maxIterations: number = DEFAULT_MAX_ITERATIONS,
   recordMap?: RecordSourceMap
 ): string {
+  let ast: AcornNode;
+  try {
+    ast = Parser.parse(code, {
+      ecmaVersion: 'latest',
+      sourceType: 'module',
+      locations: true,
+      allowAwaitOutsideFunction: true,
+      allowReturnOutsideFunction: true,
+    });
+  } catch {
+    return code;
+  }
+
+  const loops: Array<{ node: AcornNode; parent: AcornNode | null }> = [];
+  const collect = (node: AcornNode, parent: AcornNode | null, nesting: number): void => {
+    if (!isNode(node) || nesting > MAX_NESTING) return;
+    node.__parent = parent;
+    if (JS_LOOP_TYPES.has(node.type)) {
+      loops.push({ node, parent });
+    }
+    someChild(node, child => collect(child, node, nesting + 1));
+  };
+  collect(ast, null, 0);
+
+  if (loops.length === 0) return code;
+
   const source = new MagicString(code);
   let loopId = 0;
-  let offset = 0;
-  for (const [index, line] of code.split('\n').entries()) {
-    const trimmed = line.trimStart();
-    const isWhileLoop = /^\s*while\s*\(/.test(line) && trimmed.endsWith('{');
-    const isForLoop = /^\s*for\s*\(/.test(line) && trimmed.endsWith('{');
-    const isDoLoop = /^\s*do\s*\{/.test(line) || trimmed === 'do {';
-    if (isWhileLoop || isForLoop || isDoLoop) {
-      const counter = `__lp${loopId++}`;
-      source.appendLeft(offset + line.length - trimmed.length, `var ${counter}=0; `);
-      source.appendLeft(offset + line.length,
-        ` if(++${counter}>${maxIterations}) throw new Error("Loop exceeded ${maxIterations} iterations (line ${index + 1}). Possible infinite loop.");`);
+
+  for (const { node } of loops) {
+    let target = node;
+    let parent = node.__parent as AcornNode | null;
+    while (parent?.type === 'LabeledStatement' && parent.body === target) {
+      target = parent;
+      parent = parent.__parent as AcornNode | null;
     }
-    offset += line.length + 1;
+    const counter = `__lp${loopId++}`;
+    const line = node.loc?.start.line ?? 1;
+    const guard = ` if(++${counter}>${maxIterations}) throw new Error("Loop exceeded ${maxIterations} iterations (line ${line}). Possible infinite loop.");`;
+
+    if (parent && !STATEMENT_LIST_PARENTS.has(parent.type)) {
+      source.appendLeft(target.start, `{ var ${counter}=0; `);
+      source.prependRight(target.end, ' }');
+    } else {
+      source.appendLeft(target.start, `var ${counter}=0; `);
+    }
+
+    const body = node.body as AcornNode;
+    if (body.type === 'BlockStatement') {
+      source.appendLeft(body.start + 1, guard);
+    } else {
+      source.appendLeft(body.start, `{${guard} `);
+      source.prependRight(body.end, ' }');
+    }
   }
+
   return finishSourceTransform(source, recordMap);
 }
 
@@ -56,7 +108,8 @@ export function injectJSLoopProtection(
  * Inject loop protection into Python code.
  *
  * Strategy: Before each `for` or `while` loop, initialize a counter.
- * At the start of the loop body (the indented block), inject a guard.
+ * At the start of the loop body (the indented block), inject a guard
+ * matching the body's actual indentation (2-space, 4-space, or tabs).
  */
 export function injectPythonLoopProtection(code: string, maxIterations: number = DEFAULT_MAX_ITERATIONS): string {
   return injectPythonLoopProtectionWithLineMap(code, maxIterations).code;
@@ -70,6 +123,20 @@ export interface PythonLoopProtectionResult {
    * before they are rendered as inline output next to source code.
    */
   sourceLineMap: Record<number, number>;
+}
+
+function detectPythonBodyIndent(lines: readonly string[], headerIndex: number, headerIndent: string): string {
+  for (let next = headerIndex + 1; next < lines.length; next++) {
+    const candidate = lines[next]!;
+    const trimmed = candidate.trimStart();
+    if (trimmed.length === 0 || trimmed.startsWith('#')) continue;
+    const candidateIndent = candidate.slice(0, candidate.length - trimmed.length);
+    if (candidateIndent.length > headerIndent.length && candidateIndent.startsWith(headerIndent)) {
+      return candidateIndent;
+    }
+    break;
+  }
+  return `${headerIndent}    `;
 }
 
 export function injectPythonLoopProtectionWithLineMap(
@@ -92,17 +159,15 @@ export function injectPythonLoopProtectionWithLineMap(
     const trimmed = line.trimStart();
     const indent = line.slice(0, line.length - trimmed.length);
 
-    // Detect Python loop patterns: `for ... :` or `while ... :`
-    const isLoop = /^(for|while)\s+.+:\s*$/.test(trimmed);
+    // Detect Python loop headers: `for ...:`, `async for ...:`, or `while ...:` (optional trailing comment).
+    const isLoop = /^(?:async\s+for|for|while)\s+.+:\s*(?:#.*)?$/.test(trimmed);
 
     if (isLoop) {
       const id = loopId++;
       const counterVar = `__lp${id}`;
-      // Insert counter initialization before the loop
       pushGenerated(`${indent}${counterVar} = 0`, originalLine);
       pushGenerated(line, originalLine);
-      // Insert guard as first line in the loop body (one extra indent level)
-      const bodyIndent = indent + '    ';
+      const bodyIndent = detectPythonBodyIndent(lines, i, indent);
       pushGenerated(`${bodyIndent}${counterVar} += 1`, originalLine);
       pushGenerated(`${bodyIndent}if ${counterVar} > ${maxIterations}: raise RuntimeError("Loop exceeded ${maxIterations} iterations (line ${i + 1}). Possible infinite loop.")`, originalLine);
     } else {

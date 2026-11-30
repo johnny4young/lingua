@@ -122,10 +122,9 @@ export function resolveExecutionControlPolicy({
     (language === 'python' && isWebBuild
       ? 'desktop-only'
       : !supportsDebug
-      ? 'unsupported-workflow'
-      : enabledBreakpointCount === 0
-        ? 'no-enabled-breakpoint'
+        ? 'unsupported-workflow'
         : null);
+  void enabledBreakpointCount;
   const scratchpadReason =
     sharedReason ??
     (supportsWorkflowModeInShell(language, 'scratchpad', isWebBuild)

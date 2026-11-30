@@ -3139,6 +3139,7 @@
   "editor.git.contextMenu.ariaLabel": "Git status actions",
   "editor.git.contextMenu.showDiff": "Show diff",
   "editor.git.contextMenu.copyPath": "Copy file path",
+  "editor.contextMenu.toggleBreakpoint": "Toggle breakpoint",
   "editor.selectionTransfer.reference.label": "Copy reference",
   "editor.selectionTransfer.reference.description": "Copy the selected lines as a relative file reference.",
   "editor.selectionTransfer.reference.copied": "Reference copied.",
