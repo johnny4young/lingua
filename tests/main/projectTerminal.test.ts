@@ -209,4 +209,51 @@ describe('project terminal start reservations', () => {
     expect(spawn).not.toHaveBeenCalled();
     await expect(start()).resolves.toMatchObject({ ok: true });
   });
+
+  it('cancels a pending start when its root is revoked or the app quits', async () => {
+    const { start, spawn } = harness(13);
+    const pendingRoot = start('root-1');
+    disposeProjectTerminalSessionsForRoot('root-1');
+    await expect(pendingRoot).resolves.toEqual({ ok: false, reason: 'spawn-failed' });
+    expect(spawn).not.toHaveBeenCalled();
+
+    const pendingQuit = start('root-2');
+    disposeProjectTerminalSessions();
+    await expect(pendingQuit).resolves.toEqual({ ok: false, reason: 'spawn-failed' });
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('sends SIGHUP before SIGTERM and still SIGKILLs the POSIX process group after the shell exits', async () => {
+    vi.useFakeTimers();
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    try {
+      const a = harness(21);
+      await a.start('root-a');
+      const waitingA = disposeProjectTerminalSessions();
+      expect(a.pty.kill).toHaveBeenCalledTimes(1);
+      expect(killSpy).toHaveBeenCalledWith(-a.pty.pid, 'SIGTERM');
+      expect(a.pty.kill.mock.invocationCallOrder[0]!).toBeLessThan(
+        killSpy.mock.invocationCallOrder[0]!
+      );
+
+      // Advance past the 500 ms escalation window without an exit event -> SIGKILL fires.
+      await vi.advanceTimersByTimeAsync(500);
+      await waitingA;
+      expect(killSpy).toHaveBeenCalledWith(-a.pty.pid, 'SIGKILL');
+
+      // When onExit fires promptly, dispose resolves immediately while POSIX still sweeps the PGID.
+      killSpy.mockClear();
+      const b = harness(22);
+      await b.start('root-b');
+      const waitingB = disposeProjectTerminalSessions();
+      b.pty.emit('exit', { exitCode: 0 });
+      await waitingB;
+      await vi.advanceTimersByTimeAsync(500);
+      expect(killSpy).toHaveBeenCalledWith(-b.pty.pid, 'SIGKILL');
+      expect(b.pty.kill).toHaveBeenCalledTimes(1);
+    } finally {
+      killSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });

@@ -18,6 +18,7 @@ import { asRelativePath } from '../../../shared/fs/brandedIds';
 import { loadDialogTranslator } from '../../dialogTranslator';
 import { disposeProjectTerminalSessionsForRoot } from '../../projectTerminal';
 import { disposeLocalMcpServerForRootIfLoaded } from '../localMcp';
+import { stopWatchersForRoot } from './fsWatchers';
 import { blockedPathFamily, isPathBlocked, isSafeEntryName } from '../permissions';
 import {
   mintFileCapability,
@@ -26,7 +27,7 @@ import {
   revokeRoot,
   type RootId,
 } from '../projectCapabilities';
-import { typedHandle, validatedHandle } from '../typedHandle';
+import { validatedHandle } from '../typedHandle';
 import {
   hasApprovedFile,
   hasApprovedRoot,
@@ -134,10 +135,11 @@ export function registerFileOperationHandlers(): void {
     'fs:save-dialog',
     fsArgs.saveDialog,
     async (_event, defaultName: string, defaultDir?: string) => {
+      const safeName = path.basename(defaultName);
+      const safeDir =
+        defaultDir && !isPathBlocked(defaultDir, 'write') ? defaultDir : undefined;
       const result = await dialog.showSaveDialog({
-        defaultPath: defaultDir
-          ? path.join(defaultDir, defaultName)
-          : defaultName,
+        defaultPath: safeDir ? path.join(safeDir, safeName) : safeName,
       });
       if (result.canceled || !result.filePath) {
         return { canceled: true } as const;
@@ -237,6 +239,7 @@ export function registerFileOperationHandlers(): void {
   });
 
   validatedHandle('fs:revoke-root', (args) => fsArgs.rootOnly('fs:revoke-root', args), (_event, rootId: RootId) => {
+    stopWatchersForRoot(rootId);
     disposeProjectTerminalSessionsForRoot(rootId);
     void disposeLocalMcpServerForRootIfLoaded(rootId);
     return revokeRoot(rootId);
@@ -244,13 +247,24 @@ export function registerFileOperationHandlers(): void {
 
   // ------------------------------------------------------- close confirmations
 
-  typedHandle(
+  validatedHandle(
     'app:confirm-close',
+    (args): [string[], string | undefined] => {
+      if (args.length < 1 || args.length > 2) throw new TypeError('Invalid IPC arguments for app:confirm-close: arity');
+      const [names, lang] = args;
+      if (!Array.isArray(names) || names.length > 500 || !names.every((n): n is string => typeof n === 'string' && n.length <= 1024)) {
+        throw new TypeError('Invalid IPC arguments for app:confirm-close: dirtyFileNames');
+      }
+      if (lang !== undefined && (typeof lang !== 'string' || lang.length > 64)) {
+        throw new TypeError('Invalid IPC arguments for app:confirm-close: language');
+      }
+      return [names, lang];
+    },
     async (event, dirtyFileNames: string[], language?: string) => {
       const t = await loadDialogTranslator();
       const win = BrowserWindow.fromWebContents(event.sender);
-      const { response } = await dialog.showMessageBox(win!, {
-        type: 'question',
+      const options = {
+        type: 'question' as const,
         buttons: [
           t(language, 'dialogs.actions.saveAll'),
           t(language, 'dialogs.actions.discard'),
@@ -261,18 +275,32 @@ export function registerFileOperationHandlers(): void {
         title: t(language, 'dialogs.closeApp.title'),
         message: t(language, 'dialogs.closeApp.message', { count: dirtyFileNames.length }),
         detail: dirtyFileNames.join(', '),
-      });
+      };
+      const { response } = win
+        ? await dialog.showMessageBox(win, options)
+        : await dialog.showMessageBox(options);
       return response;
     }
   );
 
-  typedHandle(
+  validatedHandle(
     'app:confirm-close-tab',
+    (args): [string, string | undefined] => {
+      if (args.length < 1 || args.length > 2) throw new TypeError('Invalid IPC arguments for app:confirm-close-tab: arity');
+      const [name, lang] = args;
+      if (typeof name !== 'string' || name.length === 0 || name.length > 1024) {
+        throw new TypeError('Invalid IPC arguments for app:confirm-close-tab: fileName');
+      }
+      if (lang !== undefined && (typeof lang !== 'string' || lang.length > 64)) {
+        throw new TypeError('Invalid IPC arguments for app:confirm-close-tab: language');
+      }
+      return [name, lang];
+    },
     async (event, fileName: string, language?: string) => {
       const t = await loadDialogTranslator();
       const win = BrowserWindow.fromWebContents(event.sender);
-      const { response } = await dialog.showMessageBox(win!, {
-        type: 'question',
+      const options = {
+        type: 'question' as const,
         buttons: [
           t(language, 'dialogs.actions.save'),
           t(language, 'dialogs.actions.discard'),
@@ -283,7 +311,10 @@ export function registerFileOperationHandlers(): void {
         title: t(language, 'dialogs.closeTab.title'),
         message: t(language, 'dialogs.closeTab.message', { name: fileName }),
         detail: t(language, 'dialogs.closeTab.detail'),
-      });
+      };
+      const { response } = win
+        ? await dialog.showMessageBox(win, options)
+        : await dialog.showMessageBox(options);
       return response;
     }
   );
@@ -481,10 +512,20 @@ export function registerFileOperationHandlers(): void {
 
       if (response !== 0) return false; // user cancelled
 
+      // Re-validate capability and entry kind after the async confirmation modal closes to block TOCTOU swaps.
+      const { absolutePath: confirmedPath } = await resolveOrThrow(
+        rootId,
+        relativePath,
+        'delete'
+      );
+      const confirmedStat = await lstat(confirmedPath);
+      if (confirmedStat.isDirectory() !== isDirectory) {
+        throw new Error('Delete target type changed during confirmation.');
+      }
       if (isDirectory) {
-        await rm(absolutePath, { recursive: true, force: true });
+        await rm(confirmedPath, { recursive: true, force: true });
       } else {
-        await unlink(absolutePath);
+        await unlink(confirmedPath);
       }
       return true;
     }

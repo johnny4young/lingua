@@ -20,7 +20,7 @@ import { isStorageEphemeral } from '../utils/ephemeralStorage';
  * defaults it references, never on the store, sanitizers, or action factories.
  */
 
-export const DEFAULT_EDITOR_FONT_FAMILY = RECURSIVE_MONO_FONT_FAMILY;
+const DEFAULT_EDITOR_FONT_FAMILY = RECURSIVE_MONO_FONT_FAMILY;
 
 /**
  * Appearance a stored settings snapshot falls back to for fields it lacks:

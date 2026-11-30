@@ -1,4 +1,5 @@
 import { DESKTOP_RENDERER_SCHEME } from '../shared/desktopRendererOrigin';
+import { SAFE_MODE_QUERY_PARAM, SAFE_MODE_QUERY_VALUE } from '../shared/safeMode';
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 
@@ -56,6 +57,6 @@ export function isAllowedNavigationTarget(
   document.hash = '';
   if (target.href === document.href) return true;
   // Reload in safe mode builds its URL exactly this way in the renderer.
-  document.searchParams.set('safe-mode', '1');
+  document.searchParams.set(SAFE_MODE_QUERY_PARAM, SAFE_MODE_QUERY_VALUE);
   return target.href === document.href;
 }

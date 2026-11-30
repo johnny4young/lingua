@@ -1,9 +1,10 @@
 import type { WebContents } from 'electron';
 import type { RootId } from '../../shared/fs/brandedIds';
 import type { LocalMcpState } from '../../shared/localMcp';
+import { registerOwnerCleanup } from '../runners/ownerReset';
 import { typedHandle } from './typedHandle';
 
-const hookedOwners = new Set<number>();
+const hookedOwners = new Map<number, () => void>();
 
 // The server pulls the MCP SDK and zod; a session that never starts it should not load them.
 let localMcp: Promise<typeof import('../localMcp')> | null = null;
@@ -27,11 +28,8 @@ function sendState(sender: WebContents, state: LocalMcpState): void {
 }
 
 function installOwnerLifecycle(sender: WebContents): void {
-  if (hookedOwners.has(sender.id)) return;
-  hookedOwners.add(sender.id);
-  sender.once('destroyed', () => {
-    hookedOwners.delete(sender.id);
-    if (localMcp) void localMcp.then(mcp => mcp.disposeLocalMcpServerForOwner(sender.id));
+  registerOwnerCleanup(sender, hookedOwners, ownerId => {
+    if (localMcp) void localMcp.then(mcp => mcp.disposeLocalMcpServerForOwner(ownerId));
   });
 }
 

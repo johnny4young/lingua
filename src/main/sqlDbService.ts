@@ -750,11 +750,12 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
       }
     },
 
-    /** Drops the runs of a renderer that went away. */
+    /** Drops and aborts the in-flight runs of a renderer that went away. */
     releaseOwner(owner: number): void {
       for (const [key, run] of runs) {
         if (run.owner !== owner) continue;
         runs.delete(key);
+        run.abort?.abort();
         void ask('closeRun', [key]).catch(() => undefined);
       }
     },

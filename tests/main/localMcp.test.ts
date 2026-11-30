@@ -334,4 +334,41 @@ describe('MCP canonical path and UTF-8 boundaries', () => {
       expect(end.structuredContent).toMatchObject({ content: '', bytesRead: 0, nextOffset: null, truncated: false });
     });
   });
+
+  it('skips expanded secret files before counting search matches and validates Origin before 404', async () => {
+    await writeFile(path.join(projectRoot, '.envrc'), 'NEEDLE_TOKEN=1\nNEEDLE_TOKEN=2\nNEEDLE_TOKEN=3\n');
+    await writeFile(path.join(projectRoot, '.pgpass'), 'localhost:5432:*:user:NEEDLE_TOKEN\n');
+    await writeFile(path.join(projectRoot, 'src/visible.ts'), 'export const tag = "NEEDLE_TOKEN";\n');
+
+    const { rootId } = mintRootCapability(projectRoot);
+    const started = await startLocalMcpServer({
+      rootId,
+      ownerId: 99,
+      appVersion: 'test',
+      acknowledged: true,
+      isOwnerAlive: () => true,
+      onStateChanged: () => undefined,
+    });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    // Cross-origin probe to a non-existent path must be rejected by Origin validation before 404.
+    const probeUrl = new URL('/non-existent', started.state.endpoint);
+    const probeResponse = await fetch(probeUrl, {
+      headers: { Origin: 'https://evil.example' },
+    });
+    expect(probeResponse.status).toBe(403);
+
+    await stopLocalMcpServer(99);
+
+    await withClient(async (client) => {
+      const search = await client.callTool({
+        name: 'lingua_search_project',
+        arguments: { query: 'NEEDLE_TOKEN', maxResults: 1 },
+      });
+      expect(search.isError).not.toBe(true);
+      const data = search.structuredContent as { matches: Array<{ path: string }> };
+      expect(data.matches).toEqual([expect.objectContaining({ path: 'src/visible.ts' })]);
+    });
+  });
 });

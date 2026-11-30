@@ -207,6 +207,37 @@ describe('native Local SQL service', () => {
     expect(await service.next(1, crashing.ok ? crashing.value.streamId : '')).toMatchObject({ ok: false, error: { code: 'engine-gone' } });
   });
 
+  it('closes streams belonging to an engine on non-force terminate', async () => {
+    let closed = 0;
+    const { createHost } = fakeHosts(body => {
+      if (body.type === 'open') return opened(body);
+      if (body.type === 'connect') return 'conn-1';
+      if (body.type !== 'rows') return null;
+      return (async function* () {
+        try {
+          yield { columns: [{ name: 'n', type: 'INTEGER' }] };
+          yield { rows: [{ n: 1 }] };
+        } finally {
+          closed += 1;
+        }
+      })();
+    });
+    const service = createSqlLocalService({ createHost, root, available: () => true });
+    const openReply = await service.open(1, false);
+    expect(openReply.ok).toBe(true);
+    const engineId = openReply.ok ? openReply.value.engineId : '';
+    const conn = await service.connect(1, engineId);
+    expect(conn.ok).toBe(true);
+    const stream = await service.stream(1, conn.ok ? conn.value : '', 'SELECT 1');
+    expect(stream.ok).toBe(true);
+    await service.terminate(1, engineId, false);
+    await vi.waitFor(() => expect(closed).toBe(1));
+    expect(await service.next(1, stream.ok ? stream.value.streamId : '')).toEqual({
+      ok: false,
+      error: { message: 'The SQL result is closed.' },
+    });
+  });
+
   it('answers result-closed, not the end of the rows, when a new statement closes a stream mid-pull', async () => {
     let wake: (() => void) | undefined;
     const { createHost } = fakeHosts(body => {

@@ -145,7 +145,8 @@ describe('RecoverySection', () => {
     expect(useUIStore.getState().statusNotice?.messageKey).toBe('recovery.cancelled');
   });
 
-  it('Reset settings preserves telemetryConsent and nativeExecutionAcknowledged', async () => {
+  it('Reset settings resets all factory defaults while preserving telemetryConsent and nativeExecutionAcknowledged', async () => {
+    useSettingsStore.setState({ smartPasteDetectionEnabled: false, dependencyDetectionEnabled: false });
     render(<RecoverySection />);
     fireEvent.click(screen.getByTestId('recovery-reset-settings'));
     await waitFor(() => {
@@ -154,6 +155,8 @@ describe('RecoverySection', () => {
     await waitFor(() => {
       expect(useSettingsStore.getState().vimMode).toBe(false);
     });
+    expect(useSettingsStore.getState().smartPasteDetectionEnabled).toBe(true);
+    expect(useSettingsStore.getState().dependencyDetectionEnabled).toBe(true);
     expect(useSettingsStore.getState().telemetryConsent).toBe('granted');
     expect(useSettingsStore.getState().nativeExecutionAcknowledged).toBe(true);
   });

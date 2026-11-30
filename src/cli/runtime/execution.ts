@@ -10,8 +10,9 @@
  */
 
 import { truncateUtf8 } from '../../shared/utf8';
-import { execFile, spawn } from 'node:child_process';
-import type { ChildProcess, ChildProcessWithoutNullStreams } from 'node:child_process';
+import { killProcessTree } from '../../shared/processTree';
+import { spawn } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { rm } from 'node:fs/promises';
 
 import {
@@ -352,47 +353,4 @@ function forwardOutput(
 
 function asErrno(error: unknown): NodeJS.ErrnoException {
   return error instanceof Error ? (error as NodeJS.ErrnoException) : new Error(String(error));
-}
-
-function killProcessTree(child: ChildProcess, signal: 'SIGTERM' | 'SIGKILL'): void {
-  const pid = child.pid;
-  if (process.platform === 'win32') {
-    // Killing just the parent first loses the ancestry taskkill needs. Never
-    // target an already-exited Windows PID, which may have been recycled.
-    if (typeof child.exitCode === 'number' || typeof child.signalCode === 'string') return;
-    if (typeof pid === 'number' && pid > 0) {
-      try {
-        execFile('taskkill', ['/pid', String(pid), '/T', '/F'], error => {
-          if (!error) return;
-          try {
-            child.kill(signal);
-          } catch {
-            /* Already gone. */
-          }
-        });
-        return;
-      } catch {
-        // Fall through to the direct signal.
-      }
-    }
-    try {
-      child.kill(signal);
-    } catch {
-      // Already gone.
-    }
-    return;
-  }
-  if (typeof pid === 'number' && pid > 0) {
-    try {
-      process.kill(-pid, signal);
-      return;
-    } catch {
-      // The group may already be reaped; direct child is the fallback.
-    }
-  }
-  try {
-    child.kill(signal);
-  } catch {
-    // Already gone.
-  }
 }

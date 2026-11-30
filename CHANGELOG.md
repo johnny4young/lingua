@@ -7,6 +7,8 @@ The format follows Keep a Changelog and groups changes by release.
 ## [Unreleased]
 
 ### Fixed
+- Settings recovery resets every field from the canonical initial settings factory while preserving telemetry consent and native-execution acknowledgement.
+- Desktop shutdown and renderer reload cleanup now await bounded resource disposal on will-quit, terminate PTY process trees and in-flight spawns cleanly, stop filesystem watchers on reload/root-revoke, abort in-flight SQL queries on owner reset, and harden local MCP and filesystem delete/save-dialog checks.
 - Standalone hot loops keep their pass count and loop variable beside elapsed time once they run past 150 ms instead of being replaced by a bare running indicator.
 - The debugger pause header mounts even on line-1 pauses with no prior inline answers, hides the run-to-run changes switch while paused, and surfaces the paused frame in the step HUD on narrow editors.
 - JavaScript and Python workers now enforce console, magic-comment, and StringIO output caps inside the worker before serialization or IPC flooding (aligning Python rich-console output to 1,000 visible entries and coalescing hot-loop inline results to the latest value per line).

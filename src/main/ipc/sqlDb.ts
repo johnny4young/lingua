@@ -19,7 +19,7 @@ import { resolveCapabilityPath } from './projectCapabilities';
 import { parseRowEditChanges, type RowEditChanges } from '../../shared/sqlRowEdits';
 import { SQL_DB_IMPORT_SOURCES, SQL_DB_OBJECT_KINDS, type SqlDbEditTable, type SqlDbImportCandidate, type SqlDbImportSource, type SqlDbSecretKind, type SqlDbFileKind, type SqlDbIntrospect, type SqlDbObjectKind, type SqlDbRunOptions, type SqlDbTarget } from '../../shared/sqlDb';
 import { MAX_QUERY_BYTES, MAX_QUERY_TIMEOUT_MS } from '../../shared/sqlWorkspace';
-import { onOwnerReset } from '../runners/ownerReset';
+import { registerOwnerCleanup } from '../runners/ownerReset';
 import type { SqlDbService } from '../sqlDbService';
 import { validatedHandle } from './typedHandle';
 
@@ -158,19 +158,10 @@ export function registerSqlDbHandlers(service: SqlDbService, blockedPath: (fileP
       return family === null || (family === 'app-data' && isClientFile(source, candidate, homedir()));
     });
 
-  const watched = new Set<number>();
+  const watched = new Map<number, () => void>();
   // Runs belong to the renderer that started them and end with it.
-  const own = (sender: Electron.WebContents): number => {
-    if (!watched.has(sender.id)) {
-      watched.add(sender.id);
-      const id = sender.id;
-      onOwnerReset(sender, () => {
-        watched.delete(id);
-        service.releaseOwner(id);
-      });
-    }
-    return sender.id;
-  };
+  const own = (sender: Electron.WebContents): number =>
+    registerOwnerCleanup(sender, watched, id => service.releaseOwner(id));
 
   validatedHandle('sql-db:catalog', (args) => (args.length === 0 ? ([] as []) : fail('sql-db:catalog')), () => service.catalog());
 
