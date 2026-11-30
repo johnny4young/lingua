@@ -24,6 +24,7 @@ import {
   JS_WORKER_FALLBACK_RESULT_TRUNCATION_MARKER,
   captureJsScope,
   captureLexicalScope,
+  createJsWorkerMagicCommentEmitter,
   installJsWorkerConsoleProxy,
   restoreJsWorkerConsole,
   safeJsWorkerStructuredResult,
@@ -216,24 +217,17 @@ export function createJsWorkerMessageHandler(ctx: Worker) {
         }
       };
 
+      const magicEmitter = createJsWorkerMagicCommentEmitter(
+        message => ctx.postMessage(message),
+        runId,
+        marker,
+        error => source.parseError(error),
+        live ? () => live.passOrdinal() : undefined
+      );
+
       try {
         const executionPromise = (async () => {
-          const __mc = (line: number, value: unknown) => {
-            let serialized: string;
-            try {
-              serialized = serializeJsWorkerValues([value], marker)[0]!;
-            } catch {
-              serialized = truncateJsWorkerValue(String(value), marker);
-            }
-            ctx.postMessage({
-              type: 'magic-comment',
-              runId,
-              line,
-              value: serialized,
-              ...(live ? { pass: live.passOrdinal() } : {}),
-              ...(value instanceof Error ? { isError: true, error: source.parseError(value) } : {}),
-            });
-          };
+          const __mc = magicEmitter.emit;
 
           // Yield helper. Called before each instrumented statement. Fast path
           // when debug is off OR no breakpoint matches AND no step mode is armed.
@@ -388,6 +382,7 @@ export function createJsWorkerMessageHandler(ctx: Worker) {
         // Close the last statement's interval BEFORE scope capture /
         // result serialization so their cost never pollutes it.
         flushLineTimings();
+        magicEmitter.flush();
         flushTimeline();
         if (lingua) flushLinguaProgress(lingua);
 
@@ -459,6 +454,7 @@ export function createJsWorkerMessageHandler(ctx: Worker) {
         // measurements and the failing statement reports the time it ran
         // before throwing — often the most interesting number of the run.
         flushLineTimings();
+        magicEmitter.flush();
         timeline?.noteError();
         flushTimeline();
         if (lingua) flushLinguaProgress(lingua);

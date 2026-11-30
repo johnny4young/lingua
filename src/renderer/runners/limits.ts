@@ -22,15 +22,9 @@ import type { RuntimeTimeoutPreset } from '../../shared/runtimeTimeoutPresets';
 import type { ConsoleOutput, ExecutionError, ExecutionResult } from '../types/execution';
 import { progressIdOf } from '../../shared/richOutput';
 import { buildProgressPayload } from '../../shared/richDisplay';
+import { MAX_CONSOLE_ENTRIES, MAX_MAGIC_COMMENT_ENTRIES } from '../../shared/runnerLimits';
 
-// Re-export the main-side native subprocess caps so renderer
-// surfaces stay co-located and a future bump can update both worker
-// and subprocess heaps in lockstep. The renderer caps below are
-// intentionally tighter (worker heap shares with the UI thread); see
-// the comment in `src/shared/runnerLimits.ts` for the asymmetry.
-
-/** Entries kept per stdout or stderr stream, including the truncation marker. */
-export const MAX_CONSOLE_ENTRIES = 1000;
+export { MAX_CONSOLE_ENTRIES, MAX_MAGIC_COMMENT_ENTRIES };
 
 /** Aggregate cap on stderr text bytes (UTF-16 code units). */
 export const MAX_STDERR_BYTES = 256 * 1024;

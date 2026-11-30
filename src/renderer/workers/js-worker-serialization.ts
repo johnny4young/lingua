@@ -1,4 +1,5 @@
 import type { SerializeScopeValueOptions } from '../../shared/scopeSnapshot';
+import { MAX_CONSOLE_ENTRIES, MAX_MAGIC_COMMENT_ENTRIES } from '../../shared/runnerLimits';
 import { truncateSerialized } from '../runners/limits';
 import {
   DEFAULT_SCOPE_DEPTH,
@@ -275,6 +276,9 @@ function buildConsoleTablePayload(args: unknown[], errorStack?: SerializeScopeVa
   return { kind: 'table', columns: filteredColumns, rows: filteredRows };
 }
 
+// Allow MAX_CONSOLE_ENTRIES + 1 messages so the runner emits its localized truncation notice once.
+const JS_WORKER_CONSOLE_CAP = MAX_CONSOLE_ENTRIES + 1;
+
 export function installJsWorkerConsoleProxy(
   runId: string,
   marker: string,
@@ -283,9 +287,19 @@ export function installJsWorkerConsoleProxy(
   errorStack?: SerializeScopeValueOptions['errorStack'],
   passOf?: () => number
 ) {
+  let stdoutCount = 0;
+  let stderrCount = 0;
   const methods = ['log', 'warn', 'error', 'info'] as const;
   for (const method of methods) {
+    const isStderr = method === 'warn' || method === 'error';
     console[method] = (...args: unknown[]) => {
+      if (isStderr) {
+        if (stderrCount >= JS_WORKER_CONSOLE_CAP) return;
+        stderrCount += 1;
+      } else {
+        if (stdoutCount >= JS_WORKER_CONSOLE_CAP) return;
+        stdoutCount += 1;
+      }
       const line = sourceMappingEnabled ? callingLine() : undefined;
       const payload = serializePayloads(args, marker, errorStack);
       // Stamp the captured source line onto each
@@ -327,6 +341,8 @@ export function installJsWorkerConsoleProxy(
   //   - `console.table()` with no arguments emits a single empty-table
   //     entry rather than `Table(1×1)` over an undefined cell.
   (console as { table?: (...a: unknown[]) => void }).table = (...args: unknown[]) => {
+    if (stdoutCount >= JS_WORKER_CONSOLE_CAP) return;
+    stdoutCount += 1;
     const line = sourceMappingEnabled ? callingLine() : undefined;
     // Mirror the per-method `origin.line`
     // stamp from `createConsoleProxy` (lines 282-292) so the
@@ -400,4 +416,66 @@ export function restoreJsWorkerConsole() {
   } else {
     delete (console as { table?: unknown }).table;
   }
+}
+
+interface SerializedMagicComment {
+  value: string;
+  pass: number | undefined;
+  isError: boolean;
+  error?: unknown;
+}
+
+/** Caps per-run magic-comment IPC volume while preserving eagerly-snapshotted latest values per line. */
+export function createJsWorkerMagicCommentEmitter(
+  postMessage: (message: Record<string, unknown>) => void,
+  runId: string,
+  marker: string,
+  parseError: (error: unknown) => unknown,
+  passOf?: () => number
+) {
+  let count = 0;
+  const overflowByLine = new Map<number, SerializedMagicComment>();
+
+  const post = (line: number, entry: SerializedMagicComment) => {
+    postMessage({
+      type: 'magic-comment',
+      runId,
+      line,
+      value: entry.value,
+      ...(entry.pass !== undefined ? { pass: entry.pass } : {}),
+      ...(entry.isError ? { isError: true, error: entry.error } : {}),
+    });
+  };
+
+  const emit = (line: number, value: unknown): unknown => {
+    const pass = passOf ? passOf() : undefined;
+    let serialized: string;
+    try {
+      serialized = serializeJsWorkerValues([value], marker)[0]!;
+    } catch {
+      serialized = truncateJsWorkerValue(String(value), marker);
+    }
+    const entry: SerializedMagicComment =
+      value instanceof Error
+        ? { value: serialized, pass, isError: true, error: parseError(value) }
+        : { value: serialized, pass, isError: false };
+    if (count < MAX_MAGIC_COMMENT_ENTRIES) {
+      count += 1;
+      post(line, entry);
+    } else {
+      overflowByLine.set(line, entry);
+    }
+    return value;
+  };
+
+  const flush = () => {
+    if (overflowByLine.size === 0) return;
+    const pending = [...overflowByLine.entries()];
+    overflowByLine.clear();
+    for (const [line, entry] of pending) {
+      post(line, entry);
+    }
+  };
+
+  return { emit, flush };
 }

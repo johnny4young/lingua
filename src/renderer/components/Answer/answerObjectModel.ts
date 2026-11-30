@@ -612,4 +612,6 @@ export interface LoopAnswer {
   readonly total?: number;
   /** The loop variable on this pass, already read as an answer. */
   readonly binding?: { readonly name: string; readonly value: AnswerModel };
+  /** Elapsed time on this loop line once a standalone hot loop runs past the running threshold. */
+  readonly elapsedMs?: number;
 }

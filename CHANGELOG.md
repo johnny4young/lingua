@@ -7,6 +7,9 @@ The format follows Keep a Changelog and groups changes by release.
 ## [Unreleased]
 
 ### Fixed
+- Standalone hot loops keep their pass count and loop variable beside elapsed time once they run past 150 ms instead of being replaced by a bare running indicator.
+- The debugger pause header mounts even on line-1 pauses with no prior inline answers, hides the run-to-run changes switch while paused, and surfaces the paused frame in the step HUD on narrow editors.
+- JavaScript and Python workers now enforce console, magic-comment, and StringIO output caps inside the worker before serialization or IPC flooding (aligning Python rich-console output to 1,000 visible entries and coalescing hot-loop inline results to the latest value per line).
 - HTTP environment, collection and request secrets stored in the desktop keychain are preserved when another tab or window updates workspace storage instead of being cleared.
 
 ### Security

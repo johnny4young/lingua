@@ -52,6 +52,7 @@ import {
 import { BLOCK_ALL_NETWORK } from '../../shared/networkPolicy';
 import type { RuntimeTimeoutPreset } from '../../shared/runtimeTimeoutPresets';
 import {
+  MAX_MAGIC_COMMENT_ENTRIES,
   appendCappedOutput, replaceProgressOutput, sanitizeProgressOutput,
   createConsoleCapState,
   runnerStoppedResult,
@@ -175,6 +176,7 @@ export class WorkerRunnerShell {
     const stderr: ConsoleOutput[] = [];
     let nextCaptureOrder = 0;
     const magicResults: MagicCommentResult[] = [];
+    const magicLastIndexByLine = new Map<number, number>();
     let lineTimings: LineTimingEntry[] = [];
     let timeline: ExecutionTimeline | undefined;
     let result: unknown;
@@ -354,7 +356,13 @@ export class WorkerRunnerShell {
               ...(msg.isError === true ? { isError: true, ...(msg.error ? { error: msg.error } : {}) } : {}),
             };
             if (payload) entry.payload = payload;
-            magicResults.push(entry);
+            const existingIdx = magicLastIndexByLine.get(msg.line);
+            if (magicResults.length < MAX_MAGIC_COMMENT_ENTRIES || existingIdx === undefined) {
+              magicLastIndexByLine.set(msg.line, magicResults.length);
+              magicResults.push(entry);
+            } else {
+              magicResults[existingIdx] = entry;
+            }
             break;
           }
           case 'line-timing':

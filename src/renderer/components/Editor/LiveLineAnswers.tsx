@@ -164,6 +164,7 @@ export function LiveLineAnswers({
               total={answer.total}
               bindingName={answer.binding?.name}
               bindingText={answer.binding?.value}
+              lineMs={answer.lineMs}
               language={language}
             />
           );
@@ -179,6 +180,7 @@ type LoopLineProps = {
   readonly total?: number;
   readonly bindingName?: string;
   readonly bindingText?: string;
+  readonly lineMs?: number;
   readonly language?: string;
 };
 
@@ -196,7 +198,7 @@ const LiveLine = memo(function LiveLine(props: LiveLineProps) {
   );
 });
 
-function LiveLoop({ pass, total, bindingName, bindingText, language }: LoopLineProps) {
+function LiveLoop({ pass, total, bindingName, bindingText, lineMs, language }: LoopLineProps) {
   const { now, locale } = useAnswerContext();
   const binding = useMemo(
     () =>
@@ -205,5 +207,5 @@ function LiveLoop({ pass, total, bindingName, bindingText, language }: LoopLineP
         : undefined,
     [bindingName, bindingText, language, now, locale]
   );
-  return <LoopAnswerObject iteration={pass} total={total} binding={binding} />;
+  return <LoopAnswerObject iteration={pass} total={total} binding={binding} elapsedMs={lineMs} />;
 }

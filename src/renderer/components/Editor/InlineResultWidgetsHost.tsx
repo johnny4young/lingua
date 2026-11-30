@@ -1,5 +1,6 @@
 import { useEffect, useState, type ComponentType } from 'react';
 import { useStatusNotice } from '../../hooks/useStatusNotice';
+import { useDebuggerStore } from '../../stores/debuggerStore';
 import { useResultStore } from '../../stores/resultStore';
 import { useLiveRunStore } from '../../stores/liveRunStore';
 import {
@@ -16,9 +17,10 @@ type InlineResultWidgetsComponent = ComponentType<InlineResultWidgetsProps>;
  * summaries load only once a run produces something that can be displayed.
  */
 export function InlineResultWidgetsHost(props: InlineResultWidgetsProps) {
-  // A run in flight answers on its running line and loops before it prints anything.
+  // A run in flight or a paused debug frame needs the overlay/header even before any line answers.
   const live = useLiveRunStore(state => (props.tabId ? props.tabId in state.byTab : false));
-  const enabled = live || props.lineResults.length > 0 || (props.lineTimings?.length ?? 0) > 0;
+  const paused = useDebuggerStore(state => Boolean(props.tabId && state.pausedFrame?.tabId === props.tabId));
+  const enabled = live || paused || props.lineResults.length > 0 || (props.lineTimings?.length ?? 0) > 0;
   const [Widgets, setWidgets] = useState<InlineResultWidgetsComponent | null>(null);
   const [failed, setFailed] = useState(false);
   const { error: pushErrorNotice } = useStatusNotice();

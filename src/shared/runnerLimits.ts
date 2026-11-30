@@ -38,3 +38,9 @@ export const MAX_COMPILE_OUTPUT_BYTES = 1024 * 1024;
 
 /** Cap on compiled Go WASM artifacts before crossing IPC into renderer. */
 export const MAX_GO_WASM_BYTES = 10 * 1024 * 1024;
+
+/** Entries kept per stdout or stderr stream in worker runners, including the truncation marker. */
+export const MAX_CONSOLE_ENTRIES = 1000;
+
+/** Inline magic-comment emissions kept per run before coalescing to latest-per-line. */
+export const MAX_MAGIC_COMMENT_ENTRIES = 2000;
