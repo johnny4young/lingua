@@ -1882,6 +1882,13 @@
     display: inline-flex;
   }
 
+  /* Direct icons stay inline above 900px, so hide their duplicates inside the overflow menu. */
+  @media (min-width: 901px) {
+    .action-pill-overflow-narrow-only {
+      display: none !important;
+    }
+  }
+
   @media (max-width: 900px) {
     .action-pill .action-pill-direct-actions,
     .action-pill .action-pill-direct-settings,

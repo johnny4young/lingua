@@ -6,6 +6,12 @@ The format follows Keep a Changelog and groups changes by release.
 
 ## [Unreleased]
 
+### Changed
+- Command bar hides the static autosave badge while local storage is healthy (still warning when storage is blocked), omits already-visible direct icon duplicates from the overflow menu on wide windows, and adds quick SQL, HTTP, and Utilities switchers to the language menu.
+- Notebook execution controls are split cleanly by scope: active-cell actions (Run cell, Run above, Run from here) live in the command bar while document actions (Run all, Restart, Clear outputs, Export) live in the notebook toolbar.
+- Start page adds an inline JS/TS/Python/SQL language switcher to the quick prompt, caps Pick up at four rows initially with a Show more toggle, and surfaces an actionable desktop-download notice when clicking desktop-only languages on the web build.
+- Developer Utilities focuses the search input automatically when opening or expanding the tool list, and AI code actions stay discoverable with a PRO badge for Free users in the command palette and editor context menu.
+
 ### Fixed
 - Settings recovery resets every field from the canonical initial settings factory while preserving telemetry consent and native-execution acknowledgement.
 - Desktop shutdown and renderer reload cleanup now await bounded resource disposal on will-quit, terminate PTY process trees and in-flight spawns cleanly, stop filesystem watchers on reload/root-revoke, abort in-flight SQL queries on owner reset, and harden local MCP and filesystem delete/save-dialog checks.

@@ -5,7 +5,12 @@ import i18next from 'i18next';
 import { EditorEmptyState } from '@/components/Editor/EditorEmptyState';
 import { useSessionRestoreBoot } from '@/hooks/useSessionRestoreBoot';
 import { createDefaultTab } from '@/stores/editorTabUtils';
-import { consumeSqlSampleRequest } from '@/components/SqlWorkspace/pendingSqlSample';
+import {
+  consumeSqlQueryRequest,
+  consumeSqlSampleRequest,
+  requestSqlQuery,
+  useSqlQueryRequest,
+} from '@/components/SqlWorkspace/pendingSqlSample';
 import { useEditorStore } from '@/stores/editorStore';
 import { resetNativeToolchainStoreForTests, useNativeToolchainStore } from '@/stores/nativeToolchainStore';
 import { armPendingSessionRestoreSnapshot, clearPendingSessionRestoreSnapshot, useSessionStore } from '@/stores/sessionStore';
@@ -88,6 +93,7 @@ describe('Start page', () => {
     mockExecute.mockReset();
     resetNativeToolchainStoreForTests();
     consumeSqlSampleRequest();
+    consumeSqlQueryRequest();
   });
 
   afterEach(() => setPlatform(null));
@@ -433,5 +439,73 @@ describe('Start page', () => {
     expect(screen.getByText('Plantillas')).toBeTruthy();
     expect(screen.getByTestId('start-try-sample-table').textContent).toBe('una tabla de ejemplo');
     expect(screen.getByRole('textbox', { name: 'Ejecuta una línea de código' })).toBeTruthy();
+  });
+
+  it('switches the Start prompt language and opens SQL queries in the SQL workspace', async () => {
+    const user = userEvent.setup();
+    render(<EditorEmptyState />);
+    const picker = screen.getByTestId('start-prompt-language') as HTMLSelectElement;
+    expect(picker.value).toBe('javascript');
+
+    await user.selectOptions(picker, 'python');
+    expect(screen.getByRole('textbox', { name: 'Run a line of code' }).getAttribute('placeholder')).toBe(
+      '[n * n for n in range(1, 4)]'
+    );
+
+    await user.selectOptions(picker, 'sql');
+    const field = screen.getByRole('textbox', { name: 'Run a line of code' });
+    await user.type(field, 'SELECT 42 AS answer{Enter}');
+    expect(useEditorStore.getState().tabs.map(tab => tab.kind)).toEqual(['sql']);
+    expect(consumeSqlQueryRequest()).toBe('SELECT 42 AS answer');
+  });
+
+  it('caps Pick up at 4 rows initially and reveals the rest via Show more', async () => {
+    const now = Date.now();
+    useSessionStore.setState({
+      savedTabs: Array.from({ length: 6 }, (_, index) => ({
+        name: `file-${index + 1}.js`,
+        language: 'javascript' as const,
+        content: `console.log(${index + 1})`,
+        lastAnswer: { kind: 'code' as const, status: 'ok' as const, numeral: String(index + 1), ranAt: now - index * 60_000 },
+      })),
+      savedActiveIndex: 0,
+    });
+    armPendingSessionRestoreSnapshot();
+    const user = userEvent.setup();
+    render(<EditorEmptyState />);
+
+    expect(screen.getByTestId('start-pick-up-row-4')).toBeTruthy();
+    expect(screen.queryByTestId('start-pick-up-row-5')).toBeNull();
+    const more = screen.getByTestId('start-pick-up-more');
+    expect(more.textContent).toBe('Show 2 more');
+
+    await user.click(more);
+    expect(screen.getByTestId('start-pick-up-row-6')).toBeTruthy();
+    expect(screen.queryByTestId('start-pick-up-more')).toBeNull();
+  });
+
+  it('delivers Start SQL queries both before mount and while the SQL panel is already mounted', () => {
+    const apply = vi.fn();
+    requestSqlQuery('SELECT 1');
+    const { unmount } = renderHook(() => useSqlQueryRequest(apply));
+    expect(apply).toHaveBeenCalledWith('SELECT 1');
+
+    act(() => requestSqlQuery('SELECT 2'));
+    expect(apply).toHaveBeenCalledWith('SELECT 2');
+    expect(apply).toHaveBeenCalledTimes(2);
+    unmount();
+  });
+
+  it('shows a desktop download notice instead of opening a dead Go tab on Web', async () => {
+    setPlatform('web');
+    const user = userEvent.setup();
+    render(<EditorEmptyState />);
+
+    await user.click(screen.getByTestId('start-new-go'));
+    expect(useEditorStore.getState().tabs).toHaveLength(0);
+    expect(useUIStore.getState().statusNotice).toMatchObject({
+      messageKey: 'desktopOnly.notice',
+      values: { language: 'Go' },
+    });
   });
 });

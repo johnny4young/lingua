@@ -31,7 +31,3 @@ export function useMissingActiveToolchain(language: string): NativeLanguageToolc
 
   return missing;
 }
-
-export function resetMissingToolchainConsoleForTests(): void {
-  consoleOpenedFor.clear();
-}

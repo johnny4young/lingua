@@ -11,11 +11,9 @@ export function NotebookCommandBar({
   cells,
   activeCellId,
   isAnyCellRunning,
-  canRunAll,
   canRunAbove,
   canRunFromHere,
   onRunCell,
-  onRunAll,
   onRunAbove,
   onRunFromHere,
   onStop,
@@ -25,11 +23,9 @@ export function NotebookCommandBar({
   cells: readonly NotebookCellV1[];
   activeCellId: string | null;
   isAnyCellRunning: boolean;
-  canRunAll: boolean;
   canRunAbove: boolean;
   canRunFromHere: boolean;
   onRunCell: (cellId: string) => void;
-  onRunAll: () => void;
   onRunAbove: () => void;
   onRunFromHere: () => void;
   onStop: () => void;
@@ -73,7 +69,6 @@ export function NotebookCommandBar({
               testId: 'notebook-command-bar-run-menu',
               listTestId: 'notebook-command-bar-run-menu-list',
               items: [
-                { id: 'all', label: t('notebook.toolbar.runAll'), icon: <Play size={13} />, disabled: !canRunAll, testId: 'notebook-command-bar-run-all', onSelect: onRunAll },
                 { id: 'above', label: t('notebook.toolbar.runAbove'), icon: <Hammer size={13} />, disabled: !canRunAbove, testId: 'notebook-command-bar-run-above', onSelect: onRunAbove },
                 { id: 'from-here', label: t('notebook.toolbar.runFromHere'), icon: <PlayCircle size={13} />, disabled: !canRunFromHere, testId: 'notebook-command-bar-run-from-here', onSelect: onRunFromHere },
               ],

@@ -35,6 +35,8 @@ export interface CommandEntry {
   disabled?: boolean;
   /** The description states a requirement or status, so a command row shows it. */
   showDescription?: boolean;
+  /** Optional short pill badge rendered beside keycaps (e.g. PRO). */
+  badge?: string;
   /** Keycap for a shortcut outside the remappable catalog; catalog ones resolve by id. */
   shortcut?: string;
   /** What a recent file's last run answered. */
@@ -127,23 +129,14 @@ export interface BuildCommandPaletteModelArgs {
    * the command stays hidden for Free users and non-benchmarkable tabs.
    */
   onBenchmarkActiveTab?: () => void;
-  /**
-   * Fires the "Explain last error" action, which runs the offline
-   * error explainer against the most recent run error and reports the
-   * explanation to the console. Optional; the caller wires it only when
-   * there is an error to explain AND the effective tier holds the
-   * `LOCAL_AI` entitlement, so the command stays hidden otherwise.
-   */
+  /** Explains the last run error via the offline explainer (or prompts upgrade on Free). */
   onExplainLastError?: () => void;
-  /**
-   * Fires "Explain selected code with AI", opening the
-   * consent-first ExplainCodeDialog over the current editor selection (or
-   * the whole buffer). Optional; wired only when the tier holds `LOCAL_AI`
-   * and an editor tab is active, so the command stays hidden otherwise.
-   */
+  /** Explains the current selection or buffer with AI (or prompts upgrade on Free). */
   onExplainSelectedCode?: () => void;
-  /** Edit selection with AI; same gating as Explain. */
+  /** Edits the current selection with AI; same gating as Explain. */
   onEditSelectedCode?: () => void;
+  /** True when AI actions are surfaced for discovery on Free and should display a PRO badge. */
+  aiCommandsRequirePro?: boolean;
   /**
    * Fires the "Install detected packages" action for a Go / Rust /
    * Ruby tab: detects imports/crates/gems in the active buffer and runs

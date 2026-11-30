@@ -52,7 +52,7 @@ const ONE_LINE_OPTIONS = {
 } as const;
 
 export interface StartPromptEditorProps {
-  language: Language;
+  language: Language | 'sql';
   value: string;
   ariaLabel: string;
   placeholder: string;
@@ -76,7 +76,7 @@ export function StartPromptEditor({
 }: StartPromptEditorProps) {
   const editorTheme = useSettingsStore(state => state.editorTheme);
   const fontFamily = useSettingsStore(state => state.fontFamily);
-  const monacoLanguage = monacoLanguageFor(language);
+  const monacoLanguage = language === 'sql' ? 'sql' : monacoLanguageFor(language);
   // Handlers Monaco holds from mount read the latest props from here.
   const editorRef = useRef<EditorInstance | null>(null);
   const callbacks = useRef({ onChange, onSubmit, onTextWidth });

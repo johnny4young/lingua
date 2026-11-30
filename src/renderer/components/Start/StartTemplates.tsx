@@ -1,9 +1,11 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { createDefaultTab, useEditorStore } from '../../stores/editorStore';
+import { useUIStore } from '../../stores/uiStore';
 import { BUILT_IN_TEMPLATES, resolveTemplateDescription, resolveTemplateFileStem, type Template } from '../../data/templates';
 import type { Language } from '../../types/language';
-import { extensionForLanguage, languageLabel } from '../../utils/languageMeta';
+import { extensionForLanguage, languageCapabilityBadgeKey, languageLabel } from '../../utils/languageMeta';
+import { openDownloadsPage } from '../../utils/openPricingPage';
 import { cn } from '../../utils/cn';
 import { emitCommand } from '../../stores/commandBus';
 import { LanguageSquare } from '../ui/LanguageSquare';
@@ -13,7 +15,17 @@ import { isWebShell, templateLanguages, templateRows } from './startModel';
 
 const FILTER_LANGUAGES = templateLanguages(BUILT_IN_TEMPLATES);
 
-function openTemplate(template: Template): void {
+function openTemplate(template: Template, isWeb: boolean, uiLanguage: string): void {
+  if (isWeb && languageCapabilityBadgeKey(template.language) === 'language.capability.desktopOnly') {
+    useUIStore.getState().pushStatusNotice({
+      tone: 'info',
+      priority: 'high',
+      messageKey: 'desktopOnly.notice',
+      values: { language: languageLabel(template.language) },
+      actions: [{ labelKey: 'desktopOnly.downloadAction', onClick: () => void openDownloadsPage(uiLanguage) }],
+    });
+    return;
+  }
   const tab = createDefaultTab(template.language);
   useEditorStore.getState().addTab({
     ...tab,
@@ -24,7 +36,7 @@ function openTemplate(template: Template): void {
 
 /** The built-in templates as a contents list: one row per title, a badge per language. */
 export function StartTemplates() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [filter, setFilter] = useState<Language | null>(null);
   const rows = useMemo(() => templateRows(BUILT_IN_TEMPLATES, t, filter), [t, filter]);
   const isWeb = isWebShell();
@@ -92,7 +104,7 @@ export function StartTemplates() {
                 <button
                   key={template.id}
                   type="button"
-                  onClick={() => openTemplate(template)}
+                  onClick={() => openTemplate(template, isWeb, i18n.language)}
                   aria-label={t('start.templates.open', { name: row.label, language: languageLabel(template.language) })}
                   data-testid={`start-template-${template.id}`}
                   className="focus-ring rounded-md"

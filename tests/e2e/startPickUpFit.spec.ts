@@ -63,6 +63,8 @@ for (const width of [375, 768]) {
     await gotoApp(page);
 
     const rows = page.locator('[data-testid^="start-pick-up-row-"]');
+    await expect(rows).toHaveCount(4);
+    await page.getByTestId('start-pick-up-more').click();
     await expect(rows).toHaveCount(5);
     await page.evaluate(() => document.fonts.ready);
 

@@ -27,7 +27,6 @@ export const LEGACY_DIRECT_CALL_LIMITS = Object.freeze({
   'src/renderer/components/Settings/PrivacySection.tsx': 2,
   'src/renderer/components/Settings/PrivacyTrustSection.tsx': 1,
   'src/renderer/components/Settings/UtilitiesSection.tsx': 2,
-  'src/renderer/components/Toolbar/Toolbar.tsx': 1,
   'src/renderer/hooks/autoRunExecution.ts': 1,
   'src/renderer/hooks/autoRunResult.ts': 3,
   'src/renderer/hooks/gitTelemetry.ts': 5,

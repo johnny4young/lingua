@@ -514,7 +514,8 @@ describe('<NotebookView />', () => {
       useNotebookStore.getState().setActiveCell(TAB_ID, 'cell-one');
     });
     const user = userEvent.setup();
-    const runAboveButton = screen.getByTestId('notebook-toolbar-run-above') as HTMLButtonElement;
+    await user.click(screen.getByTestId('notebook-command-bar-run-menu'));
+    const runAboveButton = screen.getByTestId('notebook-command-bar-run-above') as HTMLButtonElement;
     await waitFor(() => expect(runAboveButton.disabled).toBe(false));
     await user.click(runAboveButton);
 

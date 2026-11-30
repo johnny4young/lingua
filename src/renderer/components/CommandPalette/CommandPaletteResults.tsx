@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useSettingsStore } from '../../stores/settingsStore';
 import type { ShortcutOverrideMap } from '../../data/keyboardShortcuts';
 import { Kbd } from '../ui/chrome';
+import { MonoBadge } from '../ui/primitives';
 import {
   languageBadgeClass,
   languageShortLabel,
@@ -248,8 +249,13 @@ function renderEntry(
           {recentMeta.relativeTime}
         </span>
       ) : null}
-      {/* Keycap column: the command's shortcut or its language, then ↵ on the active row. */}
+      {/* Keycap column: optional badge, shortcut or language, then ↵ on the active row. */}
       <span className="flex shrink-0 items-center gap-1.5" data-testid="command-palette-keycaps">
+        {command.badge ? (
+          <MonoBadge tone="accent" data-testid={`command-palette-badge-${command.id}`}>
+            {command.badge}
+          </MonoBadge>
+        ) : null}
         {shortcut ? <Kbd>{shortcut}</Kbd> : null}
         {command.language ? (
           <span

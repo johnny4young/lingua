@@ -39,6 +39,7 @@ import {
 } from '../../runtime/editorAccess';
 import { openExplainCodeForEditor } from '../../stores/aiExplainCodeStore';
 import { openEditSelectionForEditor } from '../../stores/aiEditSelectionStore';
+import { pushUpsellNotice } from '../../utils/upsellNotice';
 import { appendWatchAtLine, isAppendWatchSupported } from '../../utils/appendWatch';
 import { trackEvent } from '../../utils/telemetry';
 import { exportCapsuleToClipboard } from '../../utils/exportCapsule';
@@ -314,44 +315,59 @@ export function useCommandPaletteCommands({
               });
             }
           : undefined,
-      // Explain the last run error via the offline explainer. Gated
-      // on LOCAL_AI and on there actually being an error to explain.
-      onExplainLastError:
-        canExplainError && useResultStore.getState().error
-          ? () => {
-              const runError = useResultStore.getState().error;
-              if (!runError) return;
-              const explanation = explainError({
-                message: runError.message,
-                language: activeTab?.language,
+      // Explain the last run error via the offline explainer; visible with PRO badge on Free.
+      onExplainLastError: useResultStore.getState().error
+        ? () => {
+            if (!canExplainError) {
+              pushUpsellNotice({
+                messageKey: 'upsell.freeCeilingReached',
+                featureLabel: t('upsell.feature.localAi'),
               });
-              const console = useConsoleStore.getState();
-              useUIStore.getState().openBottomPanel('console');
-              console.addEntry({
-                type: 'info',
-                content: `${t('command.explainError')}\n\n${formatExplanation(explanation)}`,
+              return;
+            }
+            const runError = useResultStore.getState().error;
+            if (!runError) return;
+            const explanation = explainError({
+              message: runError.message,
+              language: activeTab?.language,
+            });
+            const console = useConsoleStore.getState();
+            useUIStore.getState().openBottomPanel('console');
+            console.addEntry({
+              type: 'info',
+              content: `${t('command.explainError')}\n\n${formatExplanation(explanation)}`,
+            });
+          }
+        : undefined,
+      // Explain / edit the current editor selection with AI; visible with PRO badge on Free.
+      onExplainSelectedCode: activeTab
+        ? () => {
+            if (!canExplainError) {
+              pushUpsellNotice({
+                messageKey: 'upsell.freeCeilingReached',
+                featureLabel: t('upsell.feature.localAi'),
               });
+              return;
             }
-          : undefined,
-      // Explain the current editor selection (or the whole
-      // buffer) with the local AI model. Gated on LOCAL_AI AND an active
-      // editor tab with a mounted editor; opens the shared consent-first
-      // ExplainCodeDialog via AiExplainCodeHost.
-      onExplainSelectedCode:
-        canExplainError && activeTab
-          ? () => {
-              const editor = getActiveEditor();
-              if (!editor) return;
-              openExplainCodeForEditor(editor, activeTab.language, activeTab.name);
+            const editor = getActiveEditor();
+            if (!editor) return;
+            openExplainCodeForEditor(editor, activeTab.language, activeTab.name);
+          }
+        : undefined,
+      onEditSelectedCode: activeTab
+        ? () => {
+            if (!canExplainError) {
+              pushUpsellNotice({
+                messageKey: 'upsell.freeCeilingReached',
+                featureLabel: t('upsell.feature.localAi'),
+              });
+              return;
             }
-          : undefined,
-      onEditSelectedCode:
-        canExplainError && activeTab
-          ? () => {
-              const editor = getActiveEditor();
-              if (editor) openEditSelectionForEditor(editor, activeTab.language, activeTab.name, activeTab.id);
-            }
-          : undefined,
+            const editor = getActiveEditor();
+            if (editor) openEditSelectionForEditor(editor, activeTab.language, activeTab.name, activeTab.id);
+          }
+        : undefined,
+      aiCommandsRequirePro: !canExplainError,
       editorSelectionAvailable,
       onCopyReference: activeTab
         ? () => { void copyEditorSelectionWithNotice(getActiveEditor(), activeTab, 'reference'); }

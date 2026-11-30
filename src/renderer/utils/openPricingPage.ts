@@ -5,6 +5,11 @@ export function pricingUrl(language: string): string {
   return language.startsWith('es') ? 'https://linguacode.dev/es/pricing' : 'https://linguacode.dev/pricing';
 }
 
+/** The public desktop releases page in the interface language. */
+function downloadsUrl(language: string): string {
+  return language.startsWith('es') ? 'https://linguacode.dev/es/releases' : 'https://linguacode.dev/releases';
+}
+
 export async function openPricingPage(language: string): Promise<void> {
   try {
     if (await window.lingua.openExternal(pricingUrl(language))) return;
@@ -12,4 +17,16 @@ export async function openPricingPage(language: string): Promise<void> {
     // The OS shell can refuse even a fixed trusted URL.
   }
   useUIStore.getState().pushStatusNotice({ tone: 'error', messageKey: 'license.benefits.pricingOpenFailed' });
+}
+
+export async function openDownloadsPage(language: string): Promise<void> {
+  const url = downloadsUrl(language);
+  try {
+    if (window.lingua?.openExternal && (await window.lingua.openExternal(url))) return;
+  } catch {
+    // Fall back to window.open on web shells when openExternal is unavailable or refuses.
+  }
+  if (typeof window !== 'undefined' && typeof window.open === 'function') {
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
 }

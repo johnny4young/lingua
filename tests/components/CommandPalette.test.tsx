@@ -1248,4 +1248,21 @@ describe('CommandPalette autodetect (Labs)', () => {
     expect(screen.queryByTestId('command-palette-group-autodetected')).toBeNull();
   });
 
+  it('surfaces AI actions with a PRO badge on Free and pushes an upsell notice instead of opening the dialog', () => {
+    grantedEntitlements.clear();
+    useAiExplainCodeStore.getState().close();
+    useUIStore.setState({ statusNotice: null, statusNoticeQueue: [] });
+    editorState.tabs = [{ id: 'tab-1', language: 'javascript', content: 'const x = 1;' }];
+    editorState.activeTabId = 'tab-1';
+    const { input } = renderPalette();
+    fireEvent.change(input, { target: { value: 'explain selected' } });
+    const badge = screen.getByTestId('command-palette-badge-action-explain-selected-code');
+    expect(badge.textContent).toBe('PRO');
+    fireEvent.click(screen.getByRole('option', { name: /Explain selected code with AI/i }));
+    expect(useAiExplainCodeStore.getState().request).toBeNull();
+    expect(useUIStore.getState().statusNotice).toMatchObject({
+      messageKey: 'upsell.freeCeilingReached',
+    });
+  });
+
 });

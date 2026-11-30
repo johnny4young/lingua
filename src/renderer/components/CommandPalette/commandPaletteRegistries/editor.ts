@@ -36,6 +36,7 @@ export const buildEditorCommands: CommandPaletteRegistry = ({ args, translate })
     onExplainLastError,
     onExplainSelectedCode,
     onEditSelectedCode,
+    aiCommandsRequirePro = false,
     onFocusStatusBar,
     onTogglePresenterMode,
     setLayoutPreset,
@@ -362,23 +363,25 @@ export const buildEditorCommands: CommandPaletteRegistry = ({ args, translate })
           ),
         ]
       : []),
-    // Explain the last run error. Wired only when there is an error
-    // to explain AND the tier holds LOCAL_AI.
+    // Explain the last run error. Wired when there is an error to explain; displays PRO on Free.
     ...(onExplainLastError
       ? [
-          buildActionCommand(
-            'action-explain-last-error',
-            translate('command.explainError'),
-            translate('command.explainErrorDescription'),
-            ['explain', 'error', 'why', 'fix', 'diagnose', 'explicar', 'error', 'ayuda'],
-            () => {
-              onExplainLastError();
-              onClose();
-            }
-          ),
+          {
+            ...buildActionCommand(
+              'action-explain-last-error',
+              translate('command.explainError'),
+              translate('command.explainErrorDescription'),
+              ['explain', 'error', 'why', 'fix', 'diagnose', 'explicar', 'error', 'ayuda'],
+              () => {
+                onExplainLastError();
+                onClose();
+              }
+            ),
+            ...(aiCommandsRequirePro ? { badge: translate('actionPill.badgePro') } : {}),
+          },
         ]
       : []),
-    ...buildAiCodeCommands({ onExplainSelectedCode, onEditSelectedCode, onClose }, translate),
+    ...buildAiCodeCommands({ onExplainSelectedCode, onEditSelectedCode, aiCommandsRequirePro, onClose }, translate),
     // Focus the status bar's first segment. Surfaced only
     // when wired AND the bar is visible (the caller gates on `showStatusBar`).
     ...(onFocusStatusBar

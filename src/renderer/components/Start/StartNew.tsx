@@ -6,11 +6,13 @@ import { createDefaultTab, useEditorStore } from '../../stores/editorStore';
 import { NEW_SCRATCH_LANGUAGE } from '../../stores/editorTabUtils';
 import { emitCommand } from '../../stores/commandBus';
 import { useNativeToolchainStore } from '../../stores/nativeToolchainStore';
+import { useUIStore } from '../../stores/uiStore';
 import { openHttpWorkspaceTab, openSqlWorkspaceTab, openUtilitiesWorkspaceTab } from '../../runtime/openWorkspaceTab';
 import { useShortcutLabel } from '../../hooks/useShortcutLabel';
 import type { Language } from '../../types/language';
 import { languageLabel } from '../../utils/languageMeta';
 import { isNativeLanguageToolchain } from '../../utils/nativeLanguageToolchainStatus';
+import { openDownloadsPage } from '../../utils/openPricingPage';
 import { Kbd } from '../ui/chrome';
 import { LanguageSquare } from '../ui/LanguageSquare';
 import { SectionHeading } from './StartParts';
@@ -34,15 +36,28 @@ function availabilityText(availability: LanguageAvailability, language: Language
 }
 
 function LanguageTile({ language, isWeb }: { language: Language; isWeb: boolean }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const status = useNativeToolchainStore(state => (isNativeLanguageToolchain(language) ? state[language].status : null));
   const availability = languageAvailability(language, isWeb, status);
   const text = availabilityText(availability, language, t);
   const warn = availability.kind === 'toolchain' && availability.status === 'missing';
+  const handleClick = () => {
+    if (availability.kind === 'desktopOnly') {
+      useUIStore.getState().pushStatusNotice({
+        tone: 'info',
+        priority: 'high',
+        messageKey: 'desktopOnly.notice',
+        values: { language: languageLabel(language) },
+        actions: [{ labelKey: 'desktopOnly.downloadAction', onClick: () => void openDownloadsPage(i18n.language) }],
+      });
+      return;
+    }
+    useEditorStore.getState().addTab(createDefaultTab(language));
+  };
   return (
     <button
       type="button"
-      onClick={() => useEditorStore.getState().addTab(createDefaultTab(language))}
+      onClick={handleClick}
       aria-label={t('start.new.scratch', { language: languageLabel(language), availability: text })}
       data-testid={`start-new-${language}`}
       data-default={language === NEW_SCRATCH_LANGUAGE ? '' : undefined}

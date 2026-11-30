@@ -36,12 +36,7 @@ interface NotebookToolbarProps {
   readonly handleTitleCommit: (value: string) => void;
   readonly codeCellsCount: number;
   readonly disabled: boolean;
-  readonly activeCellId: string | null;
-  readonly runAbove: (tabId: string, cellId: string) => void;
   readonly tabId: string;
-  readonly canRunThroughActiveCell: boolean;
-  readonly handleRunFromHere: () => void;
-  readonly canRunFromActiveCell: boolean;
   readonly handleRunAll: () => void;
   readonly staleCount: number;
   readonly handleRefreshStale: () => void;
@@ -81,12 +76,7 @@ export function NotebookToolbar(props: NotebookToolbarProps) {
     handleTitleCommit,
     codeCellsCount,
     disabled,
-    activeCellId,
-    runAbove,
     tabId,
-    canRunThroughActiveCell,
-    handleRunFromHere,
-    canRunFromActiveCell,
     handleRunAll,
     staleCount,
     handleRefreshStale,
@@ -108,7 +98,7 @@ export function NotebookToolbar(props: NotebookToolbarProps) {
     shortcutsOpen,
   } = props;
   const rowRef = useRef<HTMLElement | null>(null);
-  const { step, showsMeta, kernelInMenu, runRangeInMenu } = useNotebookToolbarFit(
+  const { step, showsMeta, kernelInMenu } = useNotebookToolbarFit(
     rowRef,
     `${i18n.language}|${notebook.title}|${notebook.cells.length}|${codeCellsCount}|${String(staleCount).length * Math.sign(staleCount)}|${isAnyCellRunning}`
   );
@@ -122,22 +112,6 @@ export function NotebookToolbar(props: NotebookToolbarProps) {
     moreTriggerRef.current?.focus();
   };
 
-  const runRange: ToolbarAction[] = [
-    {
-      testId: 'notebook-toolbar-run-above',
-      label: t('notebook.toolbar.runAbove'),
-      disabled: disabled || !canRunThroughActiveCell,
-      onSelect: () => {
-        if (activeCellId) runAbove(tabId, activeCellId);
-      },
-    },
-    {
-      testId: 'notebook-toolbar-run-from-here',
-      label: t('notebook.toolbar.runFromHere'),
-      disabled: disabled || !canRunFromActiveCell,
-      onSelect: handleRunFromHere,
-    },
-  ];
   const kernel: ToolbarAction[] = [
     {
       testId: 'notebook-toolbar-restart',
@@ -155,7 +129,7 @@ export function NotebookToolbar(props: NotebookToolbarProps) {
     },
   ];
   const exportDisabled = disabled || codeCellsCount === 0;
-  const menuGroups = [runRangeInMenu ? runRange : [], kernelInMenu ? kernel : []].filter(group => group.length > 0);
+  const menuGroups = kernelInMenu ? [kernel] : [];
   // A wider row can empty ⋯ while it is open; it closes instead of floating empty.
   if (moreOpen && menuGroups.length === 0) setMoreOpen(false);
   const moreShown = moreOpen && menuGroups.length > 0;
@@ -233,7 +207,6 @@ export function NotebookToolbar(props: NotebookToolbarProps) {
           {t('notebook.toolbar.stop')}
         </button>
       </span>
-      {runRangeInMenu ? null : runRange.map(action => <InlineAction key={action.testId} action={action} />)}
       {kernelInMenu ? null : (
         <>
           <span className="toolbar-divider" aria-hidden="true" />

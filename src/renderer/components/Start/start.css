@@ -70,6 +70,12 @@
   text-align: right;
 }
 
+.start-prompt-lang {
+  height: 24px;
+  margin-right: 10px;
+  cursor: pointer;
+}
+
 .start-prompt-field {
   flex: 1 1 auto;
   min-width: 0;

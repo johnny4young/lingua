@@ -148,6 +148,6 @@ test('with storage available, autosave and onboarding are unchanged', async ({ p
   await expect(page.locator('.guided-tour-step')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.locator('html')).not.toHaveAttribute('data-storage', 'memory');
-  await expect(page.getByTestId('action-pill-autosave')).toContainText('autosave');
+  await expect(page.getByTestId('action-pill-autosave')).toHaveCount(0);
   await expect(page.getByTestId('status-notice-banner').filter({ hasText: NOTICE })).toHaveCount(0);
 });

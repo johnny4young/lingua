@@ -14,7 +14,6 @@ vi.mock('@/hooks/useRunner', () => ({
   }),
 }));
 
-import { Toolbar } from '@/components/Toolbar/Toolbar';
 import { FloatingActionPill } from '@/components/Toolbar/FloatingActionPill';
 import { AppChrome } from '@/components/Chrome';
 import { AppearanceSection } from '@/components/Settings/AppearanceSection';
@@ -72,7 +71,6 @@ function renderSmoke() {
   render(
     <>
       <AppChrome onOpenSettings={onOpenSettings} />
-      <Toolbar />
       <FloatingActionPill
         onOpenPalette={onOpenPalette}
         onOpenSettings={onOpenSettings}
@@ -148,10 +146,11 @@ describe('web license smoke', () => {
     expect(runtimeDefault.querySelector<HTMLOptionElement>('option[value="deno"]')?.disabled).toBe(true);
     expect(runtimeDefault.querySelector<HTMLOptionElement>('option[value="bun"]')?.disabled).toBe(true);
 
-    await user.click(screen.getByRole('button', { name: 'New file language menu' }));
-    expect(screen.getByTestId('toolbar-new-file-capability-go').textContent).toContain('PRO');
-    expect(screen.getByTestId('toolbar-new-file-capability-go').textContent).toContain('Desktop only');
-    await user.click(screen.getByRole('menuitem', { name: /^Go/ }));
+    await user.click(screen.getByTestId('action-pill-lang'));
+    const goItem = screen.getByTestId('action-pill-lang-go');
+    expect(goItem.textContent).toContain('PRO');
+    expect(goItem.textContent).toContain('Desktop only');
+    await user.click(goItem);
     expect(useUIStore.getState().statusNotice?.messageKey).toBe('upsell.desktopLanguageOnWeb');
     expect(screen.getByTestId('status-notice-banner').textContent).toContain(
       'Running Go also requires Lingua Desktop'
@@ -182,11 +181,10 @@ describe('web license smoke', () => {
     expect(screen.getByTestId('license-badge').textContent).toContain('PRO');
     expect(screen.getByText('1 run recorded')).toBeTruthy();
 
-    await user.click(screen.getByRole('button', { name: 'New file language menu' }));
-    expect(screen.getByTestId('toolbar-new-file-capability-go').textContent).toContain(
-      'Desktop only'
-    );
-    await user.click(screen.getByRole('menuitem', { name: /^Go/ }));
+    await user.click(screen.getByTestId('action-pill-lang'));
+    const goItem = screen.getByTestId('action-pill-lang-go');
+    expect(goItem.textContent).toContain('Desktop only');
+    await user.click(goItem);
     expect(useEditorStore.getState().tabs.some(tab => tab.language === 'go')).toBe(true);
 
     // Command palette lives in the floating toolbar
@@ -215,10 +213,11 @@ describe('web license smoke', () => {
     expect(screen.getByText('Paquete de tema')).toBeTruthy();
     expect(screen.getByText('Familia tipográfica')).toBeTruthy();
 
-    await user.click(screen.getByRole('button', { name: 'Menú de lenguaje para nuevo archivo' }));
-    expect(screen.getByTestId('toolbar-new-file-capability-go').textContent).toContain('PRO');
-    expect(screen.getByTestId('toolbar-new-file-capability-go').textContent).toContain('Solo escritorio');
-    await user.click(screen.getByRole('menuitem', { name: /^Go/ }));
+    await user.click(screen.getByTestId('action-pill-lang'));
+    const goItem = screen.getByTestId('action-pill-lang-go');
+    expect(goItem.textContent).toContain('PRO');
+    expect(goItem.textContent).toContain('Solo escritorio');
+    await user.click(goItem);
     expect(screen.getByTestId('status-notice-banner').textContent).toContain(
       'Ejecutar Go también requiere Lingua Desktop'
     );

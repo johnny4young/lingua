@@ -168,10 +168,12 @@ export function MonoBadge({
   children,
   tone = 'neutral',
   className,
+  'data-testid': testId,
 }: {
   children: ReactNode;
   tone?: 'neutral' | 'accent' | 'success' | 'warning' | 'error';
   className?: string;
+  'data-testid'?: string;
 }) {
   const toneClass: Record<typeof tone, string> = {
     neutral: 'border-border/80 bg-bg-panel-alt text-fg-muted',
@@ -182,6 +184,7 @@ export function MonoBadge({
   };
   return (
     <span
+      data-testid={testId}
       className={cn(
         'inline-flex items-center justify-center rounded border px-1.5 py-[1px] font-mono text-eyebrow font-semibold leading-none',
         toneClass[tone],

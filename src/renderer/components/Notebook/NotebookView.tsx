@@ -674,11 +674,9 @@ export function NotebookView({ tabId }: NotebookViewProps) {
         cells={notebook.cells}
         activeCellId={activeCellId}
         isAnyCellRunning={isAnyCellRunning}
-        canRunAll={lastCodeCellId !== null}
         canRunAbove={canRunThroughActiveCell}
         canRunFromHere={canRunFromActiveCell}
         onRunCell={handleRunCell}
-        onRunAll={handleRunAll}
         onRunAbove={() => {
           if (activeCellId) runAbove(tabId, activeCellId);
         }}
@@ -692,12 +690,7 @@ export function NotebookView({ tabId }: NotebookViewProps) {
         handleTitleCommit={handleTitleCommit}
         codeCellsCount={codeCellsCount}
         disabled={disabled}
-        activeCellId={activeCellId}
-        runAbove={runAbove}
         tabId={tabId}
-        canRunThroughActiveCell={canRunThroughActiveCell}
-        handleRunFromHere={handleRunFromHere}
-        canRunFromActiveCell={canRunFromActiveCell}
         handleRunAll={handleRunAll}
         staleCount={staleCount}
         handleRefreshStale={handleRefreshStale}

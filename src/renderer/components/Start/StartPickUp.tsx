@@ -15,6 +15,7 @@ import { answerDisplay, answerIdentity } from './answerLabels';
 import { startTimeAgo } from './startModel';
 
 const MAX_ROWS = 9;
+const INITIAL_VISIBLE_ROWS = 4;
 const NAME_FLOOR_CH = 12;
 // East Asian wide characters and emoji take two monospace cells.
 const WIDE = /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6]|\p{Extended_Pictographic}/u;
@@ -126,6 +127,7 @@ export function StartPickUp() {
   const pendingTabs = useSessionStore(state => state.pendingRestoreTabs);
   // Ages read from when Start opened; Start unmounts as soon as a tab opens.
   const [now] = useState(Date.now);
+  const [showAll, setShowAll] = useState(false);
 
   const { rows, tested, sessionCount } = useMemo(() => {
     let tested: RecentProject | undefined;
@@ -149,23 +151,29 @@ export function StartPickUp() {
     // pendingTabs re-runs this after the boot hook arms and holds, even when rows stay empty.
   }, [rows.length, pendingTabs]);
 
-  // Digits reopen a row while nothing else holds the keyboard.
+  const visibleRows = useMemo(
+    () => (showAll ? rows : rows.slice(0, INITIAL_VISIBLE_ROWS)),
+    [rows, showAll]
+  );
+  const hiddenCount = rows.length - visibleRows.length;
+
+  // Digits reopen a visible row while nothing else holds the keyboard.
   useEffect(() => {
-    if (rows.length === 0) return;
+    if (visibleRows.length === 0) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) return;
       if (document.activeElement && document.activeElement !== document.body) {
         if (!document.activeElement.closest('[data-testid="start-page"]')) return;
         if (document.activeElement.closest('input, textarea, [contenteditable="true"], .monaco-editor')) return;
       }
-      const row = rows[Number(event.key) - 1];
+      const row = visibleRows[Number(event.key) - 1];
       if (!/^[1-9]$/.test(event.key) || !row) return;
       event.preventDefault();
       row.reopen();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [rows]);
+  }, [visibleRows]);
 
   if (rows.length === 0) return null;
 
@@ -192,7 +200,7 @@ export function StartPickUp() {
         }
       />
       <ol className="start-rule">
-        {rows.map((row, index) => (
+        {visibleRows.map((row, index) => (
           <li key={row.key} className="border-t border-border-subtle first:border-t-0">
             <button
               type="button"
@@ -236,6 +244,18 @@ export function StartPickUp() {
           </li>
         ))}
       </ol>
+      {hiddenCount > 0 ? (
+        <div className="mt-2 flex justify-start">
+          <button
+            type="button"
+            onClick={() => setShowAll(true)}
+            data-testid="start-pick-up-more"
+            className="rounded-md px-1.5 py-1 text-[12.5px] font-medium text-fg-muted transition-colors hover:text-fg-base focus-ring"
+          >
+            {t('start.pickUp.showMore', { count: hiddenCount })}
+          </button>
+        </div>
+      ) : null}
     </section>
   );
 }

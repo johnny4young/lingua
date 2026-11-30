@@ -59,7 +59,13 @@ export function useStartPromptRun(language: Language) {
     tokenRef.current += 1;
   }, [cancelPending]);
 
-  useEffect(() => invalidate, [invalidate]);
+  const [trackedLanguage, setTrackedLanguage] = useState(language);
+  if (trackedLanguage !== language) {
+    setTrackedLanguage(language);
+    setRun({ phase: 'idle' });
+  }
+
+  useEffect(() => invalidate, [invalidate, language]);
 
   const execute = useCallback(
     async (code: string) => {
