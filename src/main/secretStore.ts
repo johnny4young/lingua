@@ -8,7 +8,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
   isValidSecretId,
@@ -30,6 +30,7 @@ export interface SecretStore {
   status(): SecretVaultStatus;
   set(id: string, value: string): Promise<SecretWriteResult>;
   get(id: string): Promise<string | null>;
+  has(id: string): Promise<boolean>;
   delete(id: string): Promise<boolean>;
   list(prefix: string): Promise<string[]>;
 }
@@ -101,6 +102,17 @@ export function createSecretStore(options: {
         return safeStorage.decryptString(await readFile(fileFor(id)));
       } catch {
         return null;
+      }
+    },
+
+    async has(id) {
+      if (!isValidSecretId(id)) return false;
+      if (mode === 'session') return session.has(id);
+      try {
+        await stat(fileFor(id));
+        return true;
+      } catch {
+        return false;
       }
     },
 

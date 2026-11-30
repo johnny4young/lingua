@@ -7,7 +7,8 @@ The format follows Keep a Changelog and groups changes by release.
 ## [Unreleased]
 
 ### Changed
-- Web builds now coalesce small static boot modules into a shared boot-small chunk (cutting initial web boot requests from 44 to 16), performance budgets enforce initial file-count ceilings and track utility slack, and Pyodide and Ruby WASM workers evict automatically after 10 minutes of inactivity to reclaim linear memory.
+- Compare plans dialog now displays the Monthly ($5/mo), Pro ($59 one-time with 12 months of updates), and Team ($3/seat/mo) tiers with direct checkout links and activates the 14-day Pro trial in place without redirecting to Settings.
+- Web builds now coalesce small static boot modules into a shared boot-small chunk (cutting initial web boot chunks from 44 to 16), performance budgets enforce initial file-count ceilings and track utility slack, and Pyodide and Ruby WASM workers evict automatically after 10 minutes of inactivity to reclaim linear memory.
 - Command bar hides the static autosave badge while local storage is healthy (still warning when storage is blocked), omits already-visible direct icon duplicates from the overflow menu on wide windows, and adds quick SQL, HTTP, and Utilities switchers to the language menu.
 - Notebook execution controls are split cleanly by scope: active-cell actions (Run cell, Run above, Run from here) live in the command bar while document actions (Run all, Restart, Clear outputs, Export) live in the notebook toolbar.
 - Start page adds an inline JS/TS/Python/SQL language switcher to the quick prompt, caps Pick up at four rows initially with a Show more toggle, and surfaces an actionable desktop-download notice when clicking desktop-only languages on the web build.
@@ -25,6 +26,7 @@ The format follows Keep a Changelog and groups changes by release.
 - HTTP environment, collection and request secrets stored in the desktop keychain are preserved when another tab or window updates workspace storage instead of being cleared.
 
 ### Security
+- License and SQL hardening: time-bound license grace checks expire against the live clock while keeping Pro Lifetime perpetual; desktop license requests route through Electron net.fetch with redirect error enforcement; SQL host fingerprints hash session configs with SHA-256 and run under a minimal allowlisted environment; SQL connection catalog reads check secret presence without decrypting the keychain; pasted connection URLs strip authToken query parameters even on parse errors; HTTP response capsules redact sensitive query parameters and body secrets; SQL statement splitting supports MySQL hash comments and MySQL/ClickHouse backtick identifiers; and superseded SQL runs abort cleanly while local SQL shutdown avoids double dispose.
 - The license server Worker moves to hono 4.13.23+ and ws 8.21.1+, the update server Worker moves to ws 8.21.1+, and the root workspace raises its hono override floor to 4.13.23+ with range floors instead of frozen exact pins.
 
 ## [2.4.0] — 2026-11-29

@@ -34,17 +34,22 @@ type PostOutcome =
   | { ok: true; response: Response; body: Record<string, unknown> | null; json: unknown }
   | { ok: false; message: string };
 
-async function postJson(url: string, payload: unknown): Promise<PostOutcome> {
+async function postJson(
+  url: string,
+  payload: unknown,
+  fetchImpl: typeof fetch = fetch
+): Promise<PostOutcome> {
   const controller = new AbortController();
   // The timeout covers the body read too, so a stalled response cannot hang the form.
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
     let response: Response;
     try {
-      response = await fetch(url, {
+      response = await fetchImpl(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
+        redirect: 'error',
         signal: controller.signal,
       });
     } catch (error) {
@@ -96,10 +101,11 @@ const TRIAL_REASONS = [
 
 export async function requestTrialStart(
   baseUrl: string | null,
-  input: TrialStartInput
+  input: TrialStartInput,
+  fetchImpl: typeof fetch = fetch
 ): Promise<TrialStartResult> {
   if (!baseUrl) return { ok: false, reason: 'disabled' };
-  const result = await postJson(`${baseUrl}/trials/start`, input);
+  const result = await postJson(`${baseUrl}/trials/start`, input, fetchImpl);
   if (!result.ok) return { ok: false, reason: 'unreachable', message: result.message };
   const protocol = validateLicenseServerProtocol(result.json);
   if (!protocol.ok) return { ok: false, reason: protocol.reason };
@@ -132,10 +138,11 @@ const EDUCATION_START_REASONS = [
 
 export async function requestEducationStart(
   baseUrl: string | null,
-  input: EducationStartInput
+  input: EducationStartInput,
+  fetchImpl: typeof fetch = fetch
 ): Promise<EducationStartResult> {
   if (!baseUrl) return { ok: false, reason: 'disabled' };
-  const result = await postJson(`${baseUrl}/education/start`, input);
+  const result = await postJson(`${baseUrl}/education/start`, input, fetchImpl);
   if (!result.ok) return { ok: false, reason: 'unreachable', message: result.message };
   const { response, body } = result;
 
@@ -163,10 +170,11 @@ const EDUCATION_RENEW_REASONS = [
 
 export async function requestEducationRenew(
   baseUrl: string | null,
-  input: EducationRenewInput
+  input: EducationRenewInput,
+  fetchImpl: typeof fetch = fetch
 ): Promise<EducationRenewResult> {
   if (!baseUrl) return { ok: false, reason: 'disabled' };
-  const result = await postJson(`${baseUrl}/education/renew`, input);
+  const result = await postJson(`${baseUrl}/education/renew`, input, fetchImpl);
   if (!result.ok) return { ok: false, reason: 'unreachable', message: result.message };
   const { response, body } = result;
 
@@ -186,10 +194,11 @@ const RECOVER_REASONS = ['invalid-input'] as const satisfies readonly LicenseRec
 
 export async function requestRecoveryStart(
   baseUrl: string | null,
-  input: LicenseRecoverInput
+  input: LicenseRecoverInput,
+  fetchImpl: typeof fetch = fetch
 ): Promise<LicenseRecoverResult> {
   if (!baseUrl) return { ok: false, reason: 'disabled' };
-  const result = await postJson(`${baseUrl}/licenses/recover/start`, input);
+  const result = await postJson(`${baseUrl}/licenses/recover/start`, input, fetchImpl);
   if (!result.ok) return { ok: false, reason: 'unreachable', message: result.message };
   // Recovery is no-info-leak only once the response speaks a known protocol.
   const protocol = validateLicenseServerProtocol(result.json);

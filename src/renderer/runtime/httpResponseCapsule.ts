@@ -91,13 +91,54 @@ function mapResponseKindToCapsuleStatus(
  * two semantically-identical requests with different ordering must
  * produce the same hash.
  */
+const SENSITIVE_QUERY_PARAM =
+  /^(?:access_?token|api_?key|auth(?:_?token)?|bearer|client_?secret|credential|id_?token|key|pass(?:word|wd)?|pwd|refresh_?token|secret|session(?:_?id)?|sig(?:nature)?|token)$/i;
+
+const SENSITIVE_BODY_JSON_FIELD =
+  /("(?:access_?token|api_?key|auth(?:_?token)?|authorization|client_?secret|password|passwd|pwd|private_?key|refresh_?token|secret|token)"\s*:\s*)"(?:\\.|[^"\\])*"/gi;
+
+const SENSITIVE_BODY_PAIR =
+  /\b(access_?token|api_?key|auth_?token|client_?secret|password|passwd|pwd|refresh_?token|secret|token)=([^&\s]+)/gi;
+
+const SENSITIVE_BEARER_OR_JWT =
+  /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g;
+
+function redactRequestUrlForCapsule(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.password) parsed.password = '<redacted>';
+    let changed = Boolean(parsed.password);
+    for (const key of [...parsed.searchParams.keys()]) {
+      if (SENSITIVE_QUERY_PARAM.test(key)) {
+        parsed.searchParams.set(key, '<redacted>');
+        changed = true;
+      }
+    }
+    return changed ? parsed.toString() : rawUrl;
+  } catch {
+    return rawUrl.replace(
+      /([?&])(access_?token|api_?key|auth(?:_?token)?|client_?secret|key|pass(?:word|wd)?|pwd|refresh_?token|secret|token)=([^&#]*)/gi,
+      '$1$2=<redacted>'
+    );
+  }
+}
+
+function redactBodySecretsForCapsule(body: string): string {
+  return body
+    .replace(SENSITIVE_BODY_JSON_FIELD, '$1"<redacted>"')
+    .replace(SENSITIVE_BODY_PAIR, '$1=<redacted>')
+    .replace(SENSITIVE_BEARER_OR_JWT, (_match, bearerPrefix: string | undefined) =>
+      bearerPrefix ? `${bearerPrefix}<redacted>` : '<redacted>'
+    );
+}
+
 function serializeRequestForCapsule(
   request: HttpRequestV1,
   userSensitiveHeaders: readonly string[]
 ): string {
   const lines: string[] = [];
   lines.push(`# Lingua HTTP request capsule v1`);
-  lines.push(`${request.method} ${request.url}`);
+  lines.push(`${request.method} ${redactRequestUrlForCapsule(request.url)}`);
   // `composeRequestHeaders` drops disabled / empty rows and appends the
   // injected auth header (auth wins a name collision), matching the wire
   // request the cURL builder prints.
@@ -122,7 +163,7 @@ function serializeRequestForCapsule(
   }
   if (request.body && request.body.kind !== 'none' && request.body.content) {
     lines.push('');
-    lines.push(request.body.content);
+    lines.push(redactBodySecretsForCapsule(request.body.content));
   }
   return lines.join('\n');
 }
@@ -170,8 +211,10 @@ export async function buildHttpResponseCapsule(
       status,
       durationMs: Math.max(0, input.response.durationMs),
       // Body and error message ride the existing stdout/stderr slots
-      // so the consumer's existing redactor + truncator apply.
-      ...(input.response.body.length > 0 ? { stdout: input.response.body } : {}),
+      // with secret-bearing tokens and fields scrubbed before storage.
+      ...(input.response.body.length > 0
+        ? { stdout: redactBodySecretsForCapsule(input.response.body) }
+        : {}),
       ...(input.response.errorMessage !== undefined
         ? { stderr: input.response.errorMessage }
         : {}),

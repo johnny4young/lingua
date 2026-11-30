@@ -168,12 +168,18 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
     return adhoc.get(id) ?? (await deps.catalog.get(id));
   }
 
+  async function hasStoredSecret(id: string): Promise<boolean> {
+    if (typeof deps.secrets.has === 'function') return deps.secrets.has(id);
+    return (await deps.secrets.get(id)) !== null;
+  }
+
   async function view(entry: SqlConnectionV1): Promise<SqlDbConnectionView> {
     const hasPassword =
       sessionPasswords.has(entry.id) ||
-      (entry.passwordMode === 'keychain' && (await deps.secrets.get(connectionSecretId(entry.id))) !== null);
+      (entry.passwordMode === 'keychain' && (await hasStoredSecret(connectionSecretId(entry.id))));
     const mode = entry.ssh?.secretMode;
-    const hasSshSecret = sshSessionSecrets.has(entry.id) || (mode === 'keychain' && (await deps.secrets.get(sshSecretId(entry.id))) !== null);
+    const hasSshSecret =
+      sshSessionSecrets.has(entry.id) || (mode === 'keychain' && (await hasStoredSecret(sshSecretId(entry.id))));
     return { ...entry, hasPassword, ...(entry.ssh && mode !== 'none' ? { hasSshSecret } : {}) };
   }
 
@@ -592,7 +598,12 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
       const { writes, refusal } = runGuard(entry, sql, options);
       if (refusal) return fail('sql-error', refusal, 'confirm-needed');
       const key = hostRunId(owner, runId);
-      for (const [other, run] of runs) if (run.owner === owner && run.connectionId === connectionId) runs.delete(other);
+      // Drop settled cursors on the same connection, but keep still-in-flight runs reachable by cancel().
+      for (const [other, prior] of runs) {
+        if (prior.owner === owner && prior.connectionId === connectionId && !prior.abort) {
+          runs.delete(other);
+        }
+      }
       const abort = new AbortController();
       const run: OpenRun = { owner, connectionId, graceMs: cancelGraceMs(entry.engine), abort };
       runs.set(key, run);

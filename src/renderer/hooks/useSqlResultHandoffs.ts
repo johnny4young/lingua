@@ -124,7 +124,7 @@ export function useSqlResultHandoffs({
     // Copy to Local runs the read again on its connection and fills a new Local table.
     const db = sqlDbBridge();
     const copySql = copySource?.sql.trim().replace(/;\s*$/, '');
-    if (response.engine !== undefined && copySource && copySql && db && splitSqlStatements(copySql).length === 1 && !isWriteSqlStatementOn(copySource.engine, copySql)) {
+    if (response.engine !== undefined && copySource && copySql && db && splitSqlStatements(copySql, copySource.engine).length === 1 && !isWriteSqlStatementOn(copySource.engine, copySql)) {
       handoffs.saveAsTable = {
         copy: true,
         suggestedName: dedupeTableName(isValidTableName(copySource.name) ? copySource.name : 'result', existingTableNames),

@@ -24,12 +24,12 @@ const DOLLAR_TAG = /\$([A-Za-z_\u0080-\uFFFF][A-Za-z0-9_\u0080-\uFFFF]*)?\$/y;
 const IDENTIFIER_CHAR = /[A-Za-z0-9_$\u0080-\uFFFF]/;
 
 /** Offset where the token that starts at `index` ends, or -1 when it is not a quoted or comment token. */
-export function skipSqlToken(sql: string, index: number): number {
+export function skipSqlToken(sql: string, index: number, engine?: SqlEngineKind): number {
   const ch = sql[index];
   const next = sql[index + 1];
-  if (ch === '-' && next === '-') {
-    // DuckDB ends a line comment at either line break character.
-    let end = index + 2;
+  if ((ch === '-' && next === '-') || (engine === 'mysql' && ch === '#')) {
+    // End a line comment at either line break character.
+    let end = index + (ch === '#' ? 1 : 2);
     while (end < sql.length && sql[end] !== '\n' && sql[end] !== '\r') end += 1;
     return end;
   }
@@ -68,11 +68,12 @@ export function skipSqlToken(sql: string, index: number): number {
     }
     return sql.length;
   }
-  if (ch === '"') {
+  if (ch === '"' || (ch === '`' && (engine === 'mysql' || engine === 'clickhouse'))) {
+    const quote = ch;
     let i = index + 1;
     while (i < sql.length) {
-      if (sql[i] === '"') {
-        if (sql[i + 1] === '"') {
+      if (sql[i] === quote) {
+        if (sql[i + 1] === quote) {
           i += 2;
           continue;
         }
@@ -94,7 +95,7 @@ export function skipSqlToken(sql: string, index: number): number {
 }
 
 /** True when the slice holds something other than whitespace and comments. */
-function hasCode(sql: string, from: number, to: number): boolean {
+function hasCode(sql: string, from: number, to: number, engine?: SqlEngineKind): boolean {
   let i = from;
   while (i < to) {
     const ch = sql[i]!;
@@ -102,8 +103,8 @@ function hasCode(sql: string, from: number, to: number): boolean {
       i += 1;
       continue;
     }
-    if ((ch === '-' && sql[i + 1] === '-') || (ch === '/' && sql[i + 1] === '*')) {
-      i = Math.min(skipSqlToken(sql, i), to);
+    if ((ch === '-' && sql[i + 1] === '-') || (ch === '/' && sql[i + 1] === '*') || (engine === 'mysql' && ch === '#')) {
+      i = Math.min(skipSqlToken(sql, i, engine), to);
       continue;
     }
     return true;
@@ -112,14 +113,14 @@ function hasCode(sql: string, from: number, to: number): boolean {
 }
 
 /** Statements in source order; comment-only and empty pieces are dropped. */
-export function splitSqlStatements(sql: string): SqlStatement[] {
+export function splitSqlStatements(sql: string, engine?: SqlEngineKind): SqlStatement[] {
   const statements: SqlStatement[] = [];
   let pieceStart = 0;
   // Lines are counted forward from the previous statement, keeping the split linear.
   let line = 1;
   let lineOffset = 0;
   const close = (pieceEnd: number, end: number) => {
-    if (!hasCode(sql, pieceStart, pieceEnd)) return;
+    if (!hasCode(sql, pieceStart, pieceEnd, engine)) return;
     const raw = sql.slice(pieceStart, pieceEnd);
     const leading = raw.length - raw.trimStart().length;
     const start = pieceStart + leading;
@@ -128,7 +129,7 @@ export function splitSqlStatements(sql: string): SqlStatement[] {
   };
   let i = 0;
   while (i < sql.length) {
-    const skipped = skipSqlToken(sql, i);
+    const skipped = skipSqlToken(sql, i, engine);
     if (skipped !== -1) {
       i = skipped;
       continue;

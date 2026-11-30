@@ -111,7 +111,7 @@ async function fetchWithTimeout(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
-    const response = await fetch(input, { ...init, signal: controller.signal });
+    const response = await fetch(input, { ...init, redirect: 'error', signal: controller.signal });
     return { ok: true, response };
   } catch (error) {
     return {

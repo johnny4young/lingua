@@ -4,6 +4,7 @@
  * is unchanged; one open run per connection, closed when the next one starts.
  */
 
+import { createHash } from 'node:crypto';
 import net from 'node:net';
 import type { CallContext, Handlers } from '@electron-stagewright/host-supervisor';
 import type { SqlRemoteEngine } from '../../shared/sqlConnections';
@@ -34,7 +35,9 @@ interface Run extends RowPager {
 const mapRow = (row: Record<string, unknown>) =>
   Object.fromEntries(Object.entries(row).map(([key, value]) => [key, toJsonCell(value)]));
 
-const fingerprintOf = (config: HostSessionConfig) => JSON.stringify(config);
+// Hash the session config so DB/SSH passwords never stay in plaintext as map keys.
+const fingerprintOf = (config: HostSessionConfig) =>
+  createHash('sha256').update(JSON.stringify(config)).digest('hex');
 
 const fail = (detail: HostError) => new SqlHostError<HostError>(detail);
 
@@ -154,6 +157,7 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
     readRowPage(run, maxRows, maxBytes, mapRow, (row) => Buffer.byteLength(JSON.stringify(row)));
 
   async function execute(request: Extract<HostRequest, { type: 'execute' }>, signal?: AbortSignal): Promise<HostExecuteResult> {
+    if (signal?.aborted) throw fail({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
     const { config, runId, sql, readWrite, window } = request;
     for (const [id, run] of runs) if (run.connectionId === config.connectionId) await closeRun(id);
     const session = sessionFor(config);

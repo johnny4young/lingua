@@ -49,9 +49,6 @@ export interface SqlLocalServiceDeps {
 
 const home = homedir();
 
-/** How long a window's process may take to close its engines before main stops it. */
-const DISPOSE_TIMEOUT_MS = 3_000;
-
 const engineGone = (message?: string): SqlLocalError => ({ message: message ?? ENGINE_GONE_MESSAGE, code: 'engine-gone' });
 const isRunning = (host: SqlLocalHost | undefined) => host?.state === 'running' || host?.state === 'starting';
 
@@ -131,9 +128,8 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
     }
   }
 
-  /** Lets the process close its engines (checkpointing the file), then stops it and removes the window's folders. */
+  /** Stops the process cleanly (its serveHost stop hook disposes and checkpoints engines once) and sweeps its folders. */
   async function shutdown(owner: number, host: SqlLocalHost): Promise<void> {
-    if (isRunning(host)) await host.call('dispose', [], { timeoutMs: DISPOSE_TIMEOUT_MS }).catch(() => undefined);
     await host.close().catch(() => undefined);
     await sweep([filesOf(owner), tempOf(owner)]).catch(() => undefined);
   }

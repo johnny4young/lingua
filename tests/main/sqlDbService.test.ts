@@ -34,6 +34,7 @@ function memorySecrets(): SecretStore {
       return { ok: true, mode: 'encrypted' };
     },
     get: async (id) => values.get(id) ?? null,
+    has: async (id) => values.has(id),
     delete: async (id) => values.delete(id),
     list: async () => [...values.keys()],
   };
@@ -552,6 +553,31 @@ describe('estimates and cancel', () => {
     const first = svc.execute(1, 'r1', id, 'SELECT 1', { timeoutMs: 50 });
     expect(await svc.execute(1, 'r2', id, 'SELECT 2', { timeoutMs: 1_000 })).toMatchObject({ status: 'success' });
     expect(await first).toMatchObject({ status: 'timeout' });
+  });
+
+  it('keeps an in-flight run cancellable after a second run starts and drops settled cursors', async () => {
+    const { svc } = service((body, options) => {
+      if (body.type === 'execute' && body.runId === '1:r1') {
+        return new Promise((_, reject) =>
+          options?.signal?.addEventListener('abort', () => reject(new HostError('HOST_CALL_ABORTED', 'The call was aborted')))
+        );
+      }
+      if (body.type === 'execute' && body.runId === '1:r2') {
+        return { columns: [], rows: [], rowCount: 0, tooLarge: false, rowCountIsLowerBound: false, hasMore: true };
+      }
+      return {};
+    });
+    const id = ((await svc.save({ name: 'f', engine: 'sqlite', path: path.join(dir, 'x.db'), readOnly: false, passwordMode: 'none' }, undefined, undefined)) as {
+      connection: { id: string };
+    }).connection.id;
+    const first = svc.execute(1, 'r1', id, 'SELECT 1', { timeoutMs: 60_000 });
+    expect(await svc.execute(1, 'r2', id, 'SELECT 2', { timeoutMs: 1_000 })).toMatchObject({ status: 'success' });
+    // First run is still in flight and reachable by cancel().
+    expect(await svc.cancel(1, 'r1')).toEqual({ cancelled: true });
+    expect(await first).toMatchObject({ status: 'cancelled' });
+    // Starting r3 drops settled cursor r2 from the map.
+    expect(await svc.execute(1, 'r3', id, 'SELECT 3', { timeoutMs: 1_000 })).toMatchObject({ status: 'success' });
+    expect(await svc.cancel(1, 'r2')).toEqual({ cancelled: false });
   });
 });
 
