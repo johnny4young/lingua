@@ -2,6 +2,7 @@ import type { PythonWorkerExecuteMessage } from './python-worker-protocol';
 import { PYTHON_ASK_STDIN_SOURCE, PYTHON_RESTORE_INPUT_SOURCE } from './python-worker-stdin-request';
 import { PYTHON_DISPLAY_SOURCE } from './python-worker-display';
 import { PYTHON_PRINT_STREAM_SOURCE } from './python-worker-print-stream';
+import { MAX_CONSOLE_ENTRIES, MAX_MAGIC_COMMENT_ENTRIES } from '../../shared/runnerLimits';
 
 /** Build the Python bootstrap installed before each user-code execution. */
 export function buildPythonExecutionBootstrapSource(
@@ -39,7 +40,9 @@ __lingua_rich_console_enabled = ${message.richConsoleEnabled === false ? 'False'
 # depth; this flag is the actual CPU short-circuit.
 __lingua_console_source_mapping_enabled = ${message.sourceMappingEnabled === false ? 'False' : 'True'}
 __lingua_print_entries = []
-__lingua_print_entries_cap = 5000
+__lingua_print_entries_cap = ${MAX_CONSOLE_ENTRIES + 1}
+_LINGUA_CAPTURE_STREAM_MAX_CHARS = 512 * 1024
+_LINGUA_CAPTURE_STREAM_TRUNCATED_MARKER = "\\n... [output truncated at 512 KB]\\n"
 ${PYTHON_PRINT_STREAM_SOURCE}
 
 
@@ -49,12 +52,15 @@ class __LinguaCaptureStream(io.StringIO):
         self._lingua_method = method
 
     def write(self, text):
-        written = super().write(text)
-        # Names inside a class body are mangled, so module helpers are read from globals().
+        if not isinstance(text, str):
+            raise TypeError(f"string argument expected, got '{type(text).__name__}'")
         g = globals()
-        if g.get("__lingua_rich_console_enabled") and text and g["__lingua_print_count"] < g["__lingua_print_entries_cap"]:
-            g["__lingua_push_print_entry"]({"text": str(text), "method": self._lingua_method, "payloads": []})
-        return written
+        emitted, _ = g["__lingua_clip_stream_text"](self._lingua_method, text)
+        if emitted:
+            super().write(emitted)
+            if g.get("__lingua_rich_console_enabled") and not g["__lingua_print_capped"](self._lingua_method):
+                g["__lingua_push_print_entry"]({"text": emitted, "method": self._lingua_method, "payloads": []})
+        return len(text)
 
 
 # Rich mode uses the ordered print-entry stream as the console source.
@@ -280,22 +286,26 @@ def __lingua_print(*args, sep=None, end=None, file=None, flush=False):
         __lingua_builtins_print(*args, sep=sep, end=end, file=file, flush=flush)
         return
 
-    text = sep_actual.join(str(arg) for arg in args) + end_actual
-    if __lingua_print_count >= __lingua_print_entries_cap:
-        return
     method = "error" if file is sys.stderr else "log"
+    if __lingua_print_capped(method):
+        return
+    raw_text = sep_actual.join(str(arg) for arg in args) + end_actual
+    text, truncated = __lingua_clip_stream_text(method, raw_text)
+    if not text:
+        return
     # per-arg payload capture: each positional arg becomes its
     # own payload entry aligned with the joined text.
     payloads = []
-    for arg in args:
-        # print() shows str(arg); a repr payload would add quotes to strings.
-        if isinstance(arg, str):
-            payloads.append({"kind": "primitive", "type": "string", "repr": arg})
-            continue
-        payload = __lingua_console_serialize(arg)
-        if payload is None:
-            payload = {"kind": "rawText", "text": __lingua_repr_safe(arg)}
-        payloads.append(payload)
+    if not truncated:
+        for arg in args:
+            # print() shows str(arg); a repr payload would add quotes to strings.
+            if isinstance(arg, str):
+                payloads.append({"kind": "primitive", "type": "string", "repr": arg})
+                continue
+            payload = __lingua_console_serialize(arg)
+            if payload is None:
+                payload = {"kind": "rawText", "text": __lingua_repr_safe(arg)}
+            payloads.append(payload)
     entry = {"text": text, "method": method, "payloads": payloads}
     # Skip the inspect-frame walk when the
     # master toggle is OFF. Privacy-side, the renderer strips origin
@@ -331,12 +341,19 @@ def __lingua_displayhook(value):
     if not __lingua_rich_console_enabled:
         sys.stdout.write(text)
         return
-    if __lingua_print_count >= __lingua_print_entries_cap:
+    if __lingua_print_capped("log"):
         return
-    payload = __lingua_console_serialize(value)
-    if payload is None:
-        payload = {"kind": "rawText", "text": __lingua_repr_safe(value)}
-    entry = {"text": text, "method": "log", "payloads": [payload]}
+    text, truncated = __lingua_clip_stream_text("log", text)
+    if not text:
+        return
+    if truncated:
+        payloads = []
+    else:
+        payload = __lingua_console_serialize(value)
+        if payload is None:
+            payload = {"kind": "rawText", "text": __lingua_repr_safe(value)}
+        payloads = [payload]
+    entry = {"text": text, "method": "log", "payloads": payloads}
     # Same gate as __lingua_print. The
     # displayhook fires once per top-level expression so the CPU win
     # is smaller than in tight print loops, but the consistency
@@ -353,7 +370,17 @@ sys.displayhook = __lingua_displayhook
 
 
 __lingua_magic_results = []
+__lingua_magic_index_by_line = {}
+_LINGUA_MAGIC_RESULTS_CAP = ${MAX_MAGIC_COMMENT_ENTRIES}
 __lingua_rich_media_directives = ("chart", "image", "html")
+def __lingua_record_magic(line, record):
+    existing = __lingua_magic_index_by_line.get(line)
+    if len(__lingua_magic_results) < _LINGUA_MAGIC_RESULTS_CAP or existing is None:
+        __lingua_magic_index_by_line[line] = len(__lingua_magic_results)
+        __lingua_magic_results.append(record)
+    else:
+        __lingua_magic_results[existing] = record
+
 def __mc(line, expr_fn, directive=None, kind=None):
     try:
         val = expr_fn()
@@ -393,13 +420,13 @@ def __mc(line, expr_fn, directive=None, kind=None):
                 record["payload"] = __lingua_console_serialize(val, force_table=True)
             except Exception:  # noqa: BLE001 — never let payload errors hide the arrow value
                 pass
-        __lingua_magic_results.append(record)
+        __lingua_record_magic(line, record)
         return val
     except Exception as e:
         record = {"line": line, "value": str(e), "is_error": True}
         if kind is not None:
             record["kind"] = kind
-        __lingua_magic_results.append(record)
+        __lingua_record_magic(line, record)
         return None
 
 # \`__lingua\` namespace mirror of the JS

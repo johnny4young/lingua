@@ -1,13 +1,17 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type * as monacoTypes from 'monaco-editor';
 import { useTranslation } from 'react-i18next';
 import '../../i18n/debuggerCatalog';
+import '../../i18n/answersCatalog';
 import { useShortcutLabel } from '../../hooks/useShortcutLabel';
+import { useEditorStore } from '../../stores/editorStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import type { ShortcutId } from '../../data/keyboardShortcuts';
 import { useDebuggerControls } from './useDebuggerControls';
+import { MODULE_FRAME, pauseDepth, pausedFunctionName, stackRows } from '../../utils/debuggerStack';
 import { useLineWidget } from '../Editor/useLineWidget';
+import { answerColumnBand } from '../Editor/answerColumnGeometry';
 import { answerLayout, type AnswerRow } from '../Editor/answerLayout';
 import { DEBUGGER_HUD_HEIGHT } from './debuggerHudGeometry';
 import { Glyph } from '../ui/Glyph';
@@ -15,8 +19,8 @@ import type { GlyphName } from '../ui/glyphSet';
 import './stepHud.css';
 
 const HUD_ID = 'lingua.debugger.stepHud';
-/** Key caps give way first, then every label but Continue's; the tooltip and accessible name keep both. */
-const HUD_FIT_STEPS = ['full', 'labels', 'glyphs'] as const;
+/** Key caps give way first, then non-primary labels, then the narrow frame pill if still too wide. */
+const HUD_FIT_STEPS = ['full', 'labels', 'glyphs', 'compact'] as const;
 type HudFit = (typeof HUD_FIT_STEPS)[number];
 // Room kept clear of the editor's right edge.
 const HUD_EDGE = 12;
@@ -36,9 +40,19 @@ export function DebuggerStepHud({ editor, monaco, tabId }: DebuggerStepHudProps)
   const { t, i18n } = useTranslation();
   const { pausedFrame, canStepOut, resume, step, runToEnd } = useDebuggerControls();
   const line = pausedFrame && pausedFrame.tabId === tabId ? pausedFrame.line : null;
+  const callStack = pausedFrame && pausedFrame.tabId === tabId ? pausedFrame.callStack : null;
+  const frameName = useMemo(() => (callStack?.length ? pausedFunctionName(stackRows(callStack)) : null), [callStack]);
+  const fileName = useEditorStore(state => (frameName === '' ? state.tabs.find(tab => tab.id === tabId)?.name : undefined));
   const [node] = useState(() => document.createElement('div'));
   const toolbarRef = useRef<HTMLDivElement>(null);
   const shortcutOverrides = useSettingsStore(state => state.shortcutOverrides);
+
+  const frameLabel = useMemo(() => {
+    if (!callStack || frameName === null) return null;
+    const depth = pauseDepth(callStack);
+    if (frameName && depth > 0) return t('answers.header.frame', { name: frameName, depth });
+    return t('answers.header.module', { name: frameName || fileName || MODULE_FRAME });
+  }, [callStack, frameName, fileName, t]);
 
   useEffect(() => {
     if (!editor || !monaco || line === null) return;
@@ -69,7 +83,8 @@ export function DebuggerStepHud({ editor, monaco, tabId }: DebuggerStepHudProps)
   // Edits move the reserved row, so the toolbar follows the line.
   useLineWidget(editor, monaco, line, node, { id: HUD_ID, placement: 'below' });
   // After useLineWidget: the toolbar only has a width once its widget is in the editor.
-  const fit = useHudFit(editor, toolbarRef, line, i18n.language, shortcutOverrides);
+  const { fit, narrow } = useHudLayout(editor, toolbarRef, line, i18n.language, shortcutOverrides, frameLabel);
+  const narrowFrameLabel = narrow ? frameLabel : null;
 
   if (line === null) return null;
   return createPortal(
@@ -95,47 +110,60 @@ export function DebuggerStepHud({ editor, monaco, tabId }: DebuggerStepHudProps)
         testid="debugger-hud-step-out"
       />
       <HudButton fit={fit} glyph="runToEnd" label={t('debugger.actions.detach')} hint={t('debugger.actions.detachHint')} onClick={runToEnd} testid="debugger-hud-run-to-end" />
+      {narrowFrameLabel ? (
+        <span
+          data-testid="debugger-hud-frame"
+          title={narrowFrameLabel}
+          className="debugger-hud-frame ml-1 max-w-[180px] truncate rounded-md border border-border-subtle bg-bg-inset px-2 py-0.5 font-mono text-micro text-fg-muted"
+        >
+          {narrowFrameLabel}
+        </span>
+      ) : null}
     </div>,
     node
   );
 }
 
 /**
- * The first step at which the toolbar fits the editor's content width. Monaco never clips a
- * content widget, so a HUD wider than a narrow editor would hang off its edge out of reach.
+ * The first step at which the toolbar fits the editor's content width, plus
+ * whether the answer column has collapsed below the line (narrow mode).
  */
-function useHudFit(
+function useHudLayout(
   editor: monacoTypes.editor.IStandaloneCodeEditor | null,
   toolbarRef: RefObject<HTMLDivElement | null>,
   line: number | null,
-  // The locale and key bindings change the bar's width.
+  // The locale, key bindings, and compact frame pill change the bar's width.
   language: string,
-  shortcuts: unknown
-): HudFit {
+  shortcuts: unknown,
+  frameLabel: string | null
+): { fit: HudFit; narrow: boolean } {
   const [fit, setFit] = useState<HudFit>('full');
+  const [narrow, setNarrow] = useState(false);
   useEffect(() => {
     const toolbar = toolbarRef.current;
     if (!editor || !toolbar || line === null) return;
     // Height-only layouts (a dock drag) skip the reflows.
     let lastWidth = -1;
     const measure = () => {
-      const width = editor.getLayoutInfo().contentWidth;
+      const layoutInfo = editor.getLayoutInfo();
+      const width = layoutInfo.contentWidth;
       if (width === lastWidth) return;
       lastWidth = width;
+      setNarrow(answerColumnBand(layoutInfo).narrow);
       const room = width - HUD_EDGE;
       const step =
         HUD_FIT_STEPS.find(candidate => {
           toolbar.dataset.fit = candidate;
           return toolbar.offsetWidth <= room;
-        }) ?? 'glyphs';
+        }) ?? 'compact';
       toolbar.dataset.fit = step;
       setFit(step);
     };
     measure();
     const layout = editor.onDidLayoutChange(measure);
     return () => layout.dispose();
-  }, [editor, toolbarRef, line, language, shortcuts]);
-  return fit;
+  }, [editor, toolbarRef, line, language, shortcuts, frameLabel, narrow]);
+  return { fit, narrow };
 }
 
 function HudButton({

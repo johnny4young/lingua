@@ -74,7 +74,8 @@ export function InlineResultWidgets({
     for (const widget of widgets) widget.domNode.toggleAttribute('data-live-covered', liveLines.has(widget.line));
   }, [widgets, liveLines]);
   const loops = useEnclosingLoops(tabId, widgets);
-  const answering = liveLines.size > 0 || widgets.some(widget => widget.items.length > 0);
+  const pausedFrame = usePausedFrameLabel(tabId);
+  const answering = liveLines.size > 0 || pausedFrame !== undefined || widgets.some(widget => widget.items.length > 0);
   // A run clears its answers before publishing new ones; the header holds through it.
   const [header, setHeader] = useState(false);
   const showHeader = answering || (running && header);
@@ -84,9 +85,15 @@ export function InlineResultWidgets({
   const showChanges = useResultStore(state => state.showRunChanges);
   // A region run or a restored snapshot is not the run the previous one is compared with.
   const onScreen = useMemo(() => answers !== undefined && sameAnswers(lineResults, answers.latest.results), [answers, lineResults]);
-  const previous = showChanges && onScreen ? answers?.previous : undefined;
+  const previous = pausedFrame === undefined && showChanges && onScreen ? answers?.previous : undefined;
   // A run clears the answers before it publishes, so the switch holds through it.
-  const since = onScreen || lineResults.length === 0 || keptRun !== null ? (answers?.previous?.number ?? null) : null;
+  // Hide the run-to-run switch while paused so it does not contradict Changes since last pause.
+  const since =
+    pausedFrame !== undefined
+      ? null
+      : onScreen || lineResults.length === 0 || keptRun !== null
+        ? (answers?.previous?.number ?? null)
+        : null;
   const changes = useMemo(() => {
     const byLine = new Map<number, { delta: AnswerDelta; since: number }>();
     if (!answers || !previous) return byLine;
@@ -99,7 +106,6 @@ export function InlineResultWidgets({
   }, [answers, previous, widgets]);
   // The run the kept answers come from is said once, where this run has not reached yet.
   const firstKept = widgets.reduce((first, widget) => (widget.kept && widget.line < first ? widget.line : first), Infinity);
-  const pausedFrame = usePausedFrameLabel(tabId);
   return (
     <>
       {header && editor && headerSlot ? createPortal(<AnswerColumnHeader editor={editor} tabId={tabId} since={since} detail={pausedFrame} />, headerSlot) : null}

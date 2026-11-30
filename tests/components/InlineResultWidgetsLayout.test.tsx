@@ -851,6 +851,47 @@ describe('the column header while the debugger holds the run', () => {
     // A pause in another tab gives the header back to the run.
     pause([{ functionName: 'merge', line: 3 }], 'other');
     expect(context()).toBeUndefined();
+    slot.remove();
+  });
+
+  it('mounts the pause header even with zero inline answers and hides run-to-run changes while paused', () => {
+    const h = harness();
+    const slot = document.createElement('div');
+    document.body.append(slot);
+    const latestResults = [{ line: 1, type: 'log' as const, value: '2' }];
+    useResultStore.setState({
+      tabAnswers: {
+        tab: {
+          previous: { number: 1, results: [{ line: 1, type: 'log', value: '1' }], sources: { 1: 'x' } },
+          latest: { number: 2, results: latestResults, sources: { 1: 'x' } },
+        },
+      },
+    });
+    useDebuggerStore.setState({
+      pausedFrame: {
+        tabId: 'tab',
+        line: 1,
+        reason: 'breakpoint',
+        locals: {},
+        callStack: [
+          { functionName: 'calc', line: 2 },
+          { functionName: '<module>', line: 5 },
+        ],
+        watchResults: {},
+      },
+    });
+    const view = render(<InlineResultWidgets {...props} lineResults={[]} editor={h.editor} headerSlot={slot} />);
+    flushFrames();
+    expect(slot.querySelector('[data-testid="answer-column-header-detail"]')?.textContent).toBe(
+      '· values in calc, depth 1'
+    );
+    expect(slot.querySelector('[data-testid="answer-column-header-changes"]')).toBeNull();
+
+    // Even when answers match the latest run, paused lines must not show run-to-run deltas.
+    view.rerender(<InlineResultWidgets {...props} lineResults={latestResults} editor={h.editor} headerSlot={slot} />);
+    flushFrames();
+    expect(document.querySelector('[data-testid="answer-delta"]')).toBeNull();
+    slot.remove();
   });
 });
 

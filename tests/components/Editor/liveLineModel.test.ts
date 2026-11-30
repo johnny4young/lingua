@@ -20,10 +20,18 @@ describe('live line answers', () => {
       ],
     };
     expect(liveLineAnswers(live, RUNNING_SHOWN_MS - 1)).toEqual([{ line: 1, kind: 'loop', pass: 1, total: 3 }]);
-    expect(liveLineAnswers({ ...live, line: 1 }, RUNNING_SHOWN_MS)).toEqual([{ line: 1, kind: 'running', lineMs: RUNNING_SHOWN_MS }]);
+    // A standalone loop line past RUNNING_SHOWN_MS keeps its pass and loop variable alongside elapsed time.
+    expect(liveLineAnswers({ ...live, line: 1 }, RUNNING_SHOWN_MS)).toEqual([
+      { line: 1, kind: 'loop', pass: 1, total: 3, lineMs: RUNNING_SHOWN_MS },
+    ]);
     expect(liveLineAnswers({ ...live, loops: live.loops.slice(0, 1) }, 310)).toEqual([
       { line: 1, kind: 'loop', pass: 2, total: 3, binding: { name: 'name', value: "'db'" } },
       { line: 4, kind: 'running', lineMs: 310 },
+    ]);
+    expect(
+      liveLineAnswers({ ...live, line: 1, loops: live.loops.slice(0, 1) }, 310)
+    ).toEqual([
+      { line: 1, kind: 'loop', pass: 2, total: 3, binding: { name: 'name', value: "'db'" }, lineMs: 310 },
     ]);
   });
 

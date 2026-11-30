@@ -5,7 +5,14 @@ export const RUNNING_SHOWN_MS = 150;
 
 export type LiveLineAnswer =
   | { readonly line: number; readonly kind: 'running'; readonly lineMs: number }
-  | { readonly line: number; readonly kind: 'loop'; readonly pass: number; readonly total?: number; readonly binding?: LiveRunBinding };
+  | {
+      readonly line: number;
+      readonly kind: 'loop';
+      readonly pass: number;
+      readonly total?: number;
+      readonly binding?: LiveRunBinding;
+      readonly lineMs?: number;
+    };
 
 /** Time on the running line `nowMs` after the snapshot arrived at `atMs`; a sleep never reads past its length. */
 export function liveLineMs(live: LiveRunSnapshot, atMs: number, nowMs: number): number {
@@ -31,7 +38,16 @@ export function liveLineAnswers(live: LiveRunSnapshot, lineMs: number): LiveLine
       ...(loop.binding ? { binding: loop.binding } : {}),
     });
   }
-  if (lineMs >= RUNNING_SHOWN_MS) byLine.set(live.line, { line: live.line, kind: 'running', lineMs });
+  if (lineMs >= RUNNING_SHOWN_MS) {
+    const existing = byLine.get(live.line);
+    // Keep pass count and loop variable on a standalone hot loop while showing elapsed time.
+    byLine.set(
+      live.line,
+      existing?.kind === 'loop'
+        ? { ...existing, lineMs }
+        : { line: live.line, kind: 'running', lineMs }
+    );
+  }
   return [...byLine.values()].sort((a, b) => a.line - b.line);
 }
 

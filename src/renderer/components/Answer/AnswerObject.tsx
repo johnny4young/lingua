@@ -273,7 +273,7 @@ export function RunningAnswerObject({ elapsedMs }: RunningAnswer) {
 const MAX_LOOP_DOTS = 5;
 
 /** A loop header: which pass it is on, and the loop variable on that pass. */
-export function LoopAnswerObject({ iteration, total, binding }: LoopAnswer) {
+export function LoopAnswerObject({ iteration, total, binding, elapsedMs }: LoopAnswer) {
   const { t } = useTranslation();
   // Without a total the dots would promise an end the loop does not have.
   const dots = total === undefined ? 0 : Math.min(total, MAX_LOOP_DOTS);
@@ -297,6 +297,11 @@ export function LoopAnswerObject({ iteration, total, binding }: LoopAnswer) {
           <AnswerObjectView model={binding.value} hideTag compact data-testid="answer-object-binding" />
         </>
       ) : null}
+      {elapsedMs === undefined ? null : (
+        <span className="answer-object-value" data-tone="pulse" data-testid="answer-object-loop-elapsed">
+          {formatRunDuration(elapsedMs)}
+        </span>
+      )}
     </span>
   );
 }

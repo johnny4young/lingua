@@ -344,6 +344,58 @@ describe('js-worker module', () => {
     expect(successLog).toBeDefined();
     expect(successLog).toMatchObject({ method: 'log' });
   });
+
+  it('caps massive console.log and __mc floods inside the worker while preserving passthrough and latest line values', async () => {
+    const messages = await executeJsWorkerCode(`
+      let last = -1;
+      for (let i = 0; i < 10000; i += 1) {
+        console.log(i);
+        last = __mc(1, i);
+      }
+      console.error('boom');
+      return last;
+    `);
+    const stdoutMessages = messages.filter(
+      (message) => message.type === 'console' && (message.method === 'log' || message.method === 'info')
+    );
+    const stderrMessages = messages.filter(
+      (message) => message.type === 'console' && (message.method === 'error' || message.method === 'warn')
+    );
+    const magicMessages = messages.filter((message) => message.type === 'magic-comment') as Array<{
+      line: number;
+      value: string;
+    }>;
+    const resultMessage = messages.find((message) => message.type === 'result') as
+      | { value?: string }
+      | undefined;
+    expect(stdoutMessages).toHaveLength(1001);
+    // Stdout flooding must never mute stderr diagnostics.
+    expect(stderrMessages).toHaveLength(1);
+    expect(stderrMessages[0]).toMatchObject({ method: 'error', args: ['boom'] });
+    // 2000 streamed emissions + 1 coalesced final flush for line 1.
+    expect(magicMessages).toHaveLength(2001);
+    expect(magicMessages.at(-1)).toMatchObject({ line: 1, value: '9999' });
+    // __mc must keep returning its argument after hitting the cap so user computation is unchanged.
+    expect(resultMessage?.value).toBe('9999');
+    expect(messages.some((message) => message.type === 'done')).toBe(true);
+  });
+
+  it('snapshots coalesced __mc objects at emission time instead of reflecting later mutations', async () => {
+    const messages = await executeJsWorkerCode(`
+      const obj = { count: 0 };
+      for (let i = 0; i < 2005; i += 1) {
+        obj.count = i;
+        __mc(1, obj);
+      }
+      obj.count = 99999;
+    `);
+    const magicMessages = messages.filter((message) => message.type === 'magic-comment') as Array<{
+      line: number;
+      value: string;
+    }>;
+    expect(magicMessages.at(-1)?.value).toContain('2004');
+    expect(magicMessages.at(-1)?.value).not.toContain('99999');
+  });
 });
 
 // ---------------------------------------------------------------------------

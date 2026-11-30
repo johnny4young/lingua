@@ -208,6 +208,42 @@ describe('step HUD', () => {
     }
   });
 
+  it('surfaces the paused frame and depth pill in the HUD only when the editor is narrow', () => {
+    const fake = fakeEditor();
+    fake.layout.width = 1000;
+    render(<DebuggerStepHud editor={fake.editor} monaco={fake.monaco} tabId="t1" />);
+    pause(4, [
+      { functionName: 'quickSort', line: 4 },
+      { functionName: '<module>', line: 9 },
+    ]);
+    expect(screen.queryByTestId('debugger-hud-frame')).toBeNull();
+
+    act(() => {
+      fake.layout.width = 500;
+      fake.layout.changed?.();
+    });
+    expect(screen.getByTestId('debugger-hud-frame').textContent).toBe('values in quickSort, depth 1');
+  });
+
+  it('drops to compact fit when even glyph-only buttons plus frame pill exceed a very narrow editor', () => {
+    const widths: Record<string, number> = { full: 740, labels: 610, glyphs: 360, compact: 210 };
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.isConnected ? (widths[this.dataset.fit ?? ''] ?? 0) : 0;
+    });
+    try {
+      const fake = fakeEditor();
+      fake.layout.width = 280;
+      render(<DebuggerStepHud editor={fake.editor} monaco={fake.monaco} tabId="t1" />);
+      pause(4, [
+        { functionName: 'quickSort', line: 4 },
+        { functionName: '<module>', line: 9 },
+      ]);
+      expect(screen.getByTestId('debugger-step-hud').dataset.fit).toBe('compact');
+    } finally {
+      width.mockRestore();
+    }
+  });
+
   it('stays away from another tab', () => {
     const fake = fakeEditor();
     render(<DebuggerStepHud editor={fake.editor} monaco={fake.monaco} tabId="t2" />);
