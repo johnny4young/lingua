@@ -15,6 +15,7 @@ import {
   type WatcherDiagnostic,
 } from '../../../shared/fs/watcherDiagnostic';
 import type { RootId } from '../projectCapabilities';
+import { registerOwnerCleanup } from '../../runners/ownerReset';
 import { validatedHandle } from '../typedHandle';
 import { fsArgs } from './fsArgs';
 import { joinRelative, resolveOrThrow } from './fsShared';
@@ -42,7 +43,7 @@ const watcherIdsByTarget = new Map<string, WatchId>();
 // handles, and a reload mints a fresh rootId that never dedups against
 // the previous session's watcher. Mirrors the git HEAD watcher registry.
 const watcherIdsBySender = new Map<number, Set<WatchId>>();
-const senderDestroyedListenerInstalled = new Set<number>();
+const senderCleanupDisposers = new Map<number, () => void>();
 
 function rememberWatcherForSender(senderId: number, watchId: WatchId): void {
   let ids = watcherIdsBySender.get(senderId);
@@ -83,18 +84,34 @@ function stopWatcherById(watchId: WatchId): boolean {
  */
 function stopWatchersForSender(senderId: number): void {
   const ids = watcherIdsBySender.get(senderId);
-  if (!ids) return;
-  // Copy first — stopWatcherById mutates the set via forgetWatcherForSender.
-  for (const watchId of [...ids]) {
-    stopWatcherById(watchId);
+  if (ids) {
+    // Copy first — stopWatcherById mutates the set via forgetWatcherForSender.
+    for (const watchId of [...ids]) {
+      stopWatcherById(watchId);
+    }
+    watcherIdsBySender.delete(senderId);
   }
-  watcherIdsBySender.delete(senderId);
-  senderDestroyedListenerInstalled.delete(senderId);
+  const dispose = senderCleanupDisposers.get(senderId);
+  if (dispose) {
+    senderCleanupDisposers.delete(senderId);
+    dispose();
+  }
+}
+
+/** Tear down every watcher associated with a revoked project root. */
+export function stopWatchersForRoot(rootId: RootId): number {
+  let stopped = 0;
+  for (const [watchId, entry] of [...watchers.entries()]) {
+    if (entry.rootId !== rootId) continue;
+    if (stopWatcherById(watchId)) stopped += 1;
+  }
+  return stopped;
 }
 
 /**
- * Purge every active watcher. Called from `before-quit` so
- * Node's fs.watch handles never outlive the process.
+ * Purge every active watcher. Called from `will-quit` so
+ * Node's fs.watch handles never outlive the process without firing during a
+ * cancelled `before-quit` dirty-tab prompt.
  */
 function stopAllWatchers(): void {
   for (const entry of watchers.values()) {
@@ -108,26 +125,30 @@ function stopAllWatchers(): void {
   watchers.clear();
   watcherIdsByTarget.clear();
   watcherIdsBySender.clear();
-  senderDestroyedListenerInstalled.clear();
-  // Clear burst tracker too for parity with `stopWatcherById`.
-  // Moot in the `before-quit` path but matters when `stopAllWatchers`
-  // is reused for tests.
+  for (const dispose of senderCleanupDisposers.values()) {
+    try {
+      dispose();
+    } catch {
+      // ignore
+    }
+  }
+  senderCleanupDisposers.clear();
   nullFilenameBursts.clear();
 }
 
-let beforeQuitListenerInstalled = false;
+let quitCleanupListenerInstalled = false;
 
 /**
- * Install the `before-quit` handler exactly once. Called
+ * Install the `will-quit` handler exactly once. Called
  * lazily from `registerFileSystemHandlers` because Electron's `app`
  * is not safe to `app.on(...)` against in test setup that mocks the
  * module without a real lifecycle.
  */
-function ensureBeforeQuitCleanup(): void {
-  if (beforeQuitListenerInstalled) return;
+function ensureQuitCleanup(): void {
+  if (quitCleanupListenerInstalled) return;
   if (typeof app?.on !== 'function') return;
-  app.on('before-quit', stopAllWatchers);
-  beforeQuitListenerInstalled = true;
+  app.on('will-quit', stopAllWatchers);
+  quitCleanupListenerInstalled = true;
 }
 
 /**
@@ -180,7 +201,7 @@ export function _resetWatcherBurstTrackerForTests(): void {
  * call becomes a silent no-op.
  */
 export function _resetBeforeQuitInstallStateForTests(): void {
-  beforeQuitListenerInstalled = false;
+  quitCleanupListenerInstalled = false;
 }
 
 /**
@@ -192,7 +213,7 @@ export function toWatchRelativeName(filename: string, separator: string = path.s
 }
 
 export function registerWatcherHandlers(): void {
-  ensureBeforeQuitCleanup();
+  ensureQuitCleanup();
   // --------------------------------------------------------------- watch
 
   validatedHandle(
@@ -288,18 +309,10 @@ export function registerWatcherHandlers(): void {
       watcherIdsByTarget.set(targetKey, watchId);
       rememberWatcherForSender(senderId, watchId);
 
-      // Tie the watcher to the sender's lifecycle so a window close
-      // (macOS keeps the app alive) or a renderer reload disposes it
-      // instead of leaking the recursive fs.watch. Install the listener
-      // AT MOST ONCE per sender id — every watch-start on the same
-      // sender otherwise queues another `destroyed` listener. Mirrors
-      // the git HEAD watcher registry.
-      if (!senderDestroyedListenerInstalled.has(senderId)) {
-        senderDestroyedListenerInstalled.add(senderId);
-        event.sender.once('destroyed', () => {
-          stopWatchersForSender(senderId);
-        });
-      }
+      // Tie the watcher to the sender's document lifecycle so a window close,
+      // renderer reload, navigation, or crash disposes it instead of leaking
+      // the recursive fs.watch.
+      registerOwnerCleanup(event.sender, senderCleanupDisposers, stopWatchersForSender);
 
       // A recursive FSWatcher can also fail asynchronously long after
       // registration (EPERM on Windows when the watched folder is deleted

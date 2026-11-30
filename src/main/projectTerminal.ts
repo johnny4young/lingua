@@ -22,6 +22,7 @@ import {
   buildNativeRunnerEnv,
   combinedAllowlist,
 } from './runners/nativeEnv';
+import { killPidTree } from '../shared/processTree';
 
 const MIN_COLUMNS = 2;
 const MAX_COLUMNS = 500;
@@ -29,6 +30,7 @@ const MIN_ROWS = 2;
 const MAX_ROWS = 300;
 const MAX_SESSIONS_PER_OWNER = 4;
 const MAX_INPUT_CHARS = 64 * 1024;
+const PTY_KILL_ESCALATION_MS = 500;
 
 interface ProjectShell {
   readonly executable: string;
@@ -55,15 +57,23 @@ interface ActiveProjectTerminal {
   readonly sessionId: string;
   readonly rootId: string;
   readonly ownerId: number;
+  readonly platform: NodeJS.Platform;
   readonly process: IPty;
   readonly callbacks: ProjectTerminalCallbacks;
   exited: boolean;
+  processExited: boolean;
+  killEscalationTimer?: ReturnType<typeof setTimeout>;
+  exitWaiters: Array<() => void>;
 }
 
 const sessions = new Map<string, ActiveProjectTerminal>();
 // Starts await shell lookup and the node-pty import; reserve their slots up front.
 const pendingStarts = new Map<number, number>();
+const pendingStartsByRoot = new Map<string, number>();
 const ownerGenerations = new Map<number, number>();
+const rootGenerations = new Map<string, number>();
+const activeEscalationTimers = new Set<ReturnType<typeof setTimeout>>();
+let shutdownGeneration = 0;
 
 function isValidDimension(
   value: unknown,
@@ -144,17 +154,79 @@ function ownerSessionCount(ownerId: number): number {
   return count;
 }
 
-function killSession(
+function terminateSessionProcess(
   session: ActiveProjectTerminal,
   reason: Exclude<ProjectTerminalExitEvent['reason'], 'exited'>
-): boolean {
-  if (session.exited) return false;
+): Promise<void> | null {
+  if (session.exited) return null;
   session.exited = true;
   sessions.delete(session.sessionId);
-  try {
-    session.process.kill();
-  } catch {
-    // The PTY may already have exited between the map lookup and kill.
+  const pid = typeof session.process.pid === 'number' && session.process.pid > 0 ? session.process.pid : undefined;
+  let exitPromise: Promise<void> | null = null;
+  const isWin = session.platform === 'win32';
+  if (isWin) {
+    // On Windows, run taskkill /T before pty.kill() so parent-child ancestry stays intact.
+    if (pid !== undefined && !session.processExited) {
+      killPidTree(pid, 'SIGTERM', () => session.process.kill(), session.platform);
+      exitPromise = new Promise<void>(resolve => {
+        session.exitWaiters.push(() => resolve());
+        const timer = setTimeout(() => {
+          activeEscalationTimers.delete(timer);
+          session.killEscalationTimer = undefined;
+          if (!session.processExited) {
+            killPidTree(pid, 'SIGKILL', () => session.process.kill('SIGKILL'), session.platform);
+          }
+          resolve();
+        }, PTY_KILL_ESCALATION_MS);
+        timer.unref?.();
+        session.killEscalationTimer = timer;
+        activeEscalationTimers.add(timer);
+      });
+    } else if (!session.processExited) {
+      try {
+        session.process.kill();
+      } catch {
+        // Already exited.
+      }
+    }
+  } else {
+    // POSIX: send SIGHUP via pty.kill() first so job-control shells forward hangup to their jobs.
+    try {
+      session.process.kill();
+    } catch {
+      // The PTY may already have exited between the map lookup and kill.
+    }
+    if (pid !== undefined) {
+      killPidTree(pid, 'SIGTERM', undefined, session.platform);
+      exitPromise = new Promise<void>(resolve => {
+        const timer = setTimeout(() => {
+          activeEscalationTimers.delete(timer);
+          session.killEscalationTimer = undefined;
+          // Signal the process group even if the shell exited so surviving group members do not leak.
+          try {
+            process.kill(-pid, 'SIGKILL');
+          } catch {
+            // Group already gone (ESRCH).
+          }
+          if (!session.processExited) {
+            try {
+              session.process.kill('SIGKILL');
+            } catch {
+              // Already exited.
+            }
+          }
+          resolve();
+        }, PTY_KILL_ESCALATION_MS);
+        timer.unref?.();
+        session.killEscalationTimer = timer;
+        activeEscalationTimers.add(timer);
+        if (session.processExited) {
+          resolve();
+        } else {
+          session.exitWaiters.push(() => resolve());
+        }
+      });
+    }
   }
   session.callbacks.onExit({
     sessionId: session.sessionId,
@@ -162,7 +234,14 @@ function killSession(
     signal: null,
     reason,
   });
-  return true;
+  return exitPromise ?? Promise.resolve();
+}
+
+function killSession(
+  session: ActiveProjectTerminal,
+  reason: Exclude<ProjectTerminalExitEvent['reason'], 'exited'>
+): boolean {
+  return terminateSessionProcess(session, reason) !== null;
 }
 
 export async function startProjectTerminal(
@@ -185,13 +264,36 @@ export async function startProjectTerminal(
     return { ok: false, reason: 'session-limit' };
   }
   pendingStarts.set(ownerId, pending + 1);
-  const generation = ownerGenerations.get(ownerId) ?? 0;
+  pendingStartsByRoot.set(rootId, (pendingStartsByRoot.get(rootId) ?? 0) + 1);
+  const ownerGeneration = ownerGenerations.get(ownerId) ?? 0;
+  const rootGeneration = rootGenerations.get(rootId) ?? 0;
+  const globalGeneration = shutdownGeneration;
   try {
-    return await spawnProjectTerminal(rootId, rootPath, ownerId, columns, rows, callbacks, options, generation);
+    return await spawnProjectTerminal(
+      rootId,
+      rootPath,
+      ownerId,
+      columns,
+      rows,
+      callbacks,
+      options,
+      ownerGeneration,
+      rootGeneration,
+      globalGeneration
+    );
   } finally {
     const remaining = (pendingStarts.get(ownerId) ?? 1) - 1;
     if (remaining > 0) pendingStarts.set(ownerId, remaining);
-    else pendingStarts.delete(ownerId);
+    else {
+      pendingStarts.delete(ownerId);
+      ownerGenerations.delete(ownerId);
+    }
+    const remainingRoot = (pendingStartsByRoot.get(rootId) ?? 1) - 1;
+    if (remainingRoot > 0) pendingStartsByRoot.set(rootId, remainingRoot);
+    else {
+      pendingStartsByRoot.delete(rootId);
+      rootGenerations.delete(rootId);
+    }
   }
 }
 
@@ -203,7 +305,9 @@ async function spawnProjectTerminal(
   rows: number,
   callbacks: ProjectTerminalCallbacks,
   options: ProjectTerminalRuntimeOptions,
-  generation: number
+  ownerGeneration: number,
+  rootGeneration: number,
+  globalGeneration: number
 ): Promise<ProjectTerminalStartResult> {
   const platform = options.platform ?? process.platform;
   const hostEnv = options.hostEnv ?? process.env;
@@ -220,8 +324,12 @@ async function spawnProjectTerminal(
     }
   }
 
-  // The owner reset (reload or destroy) while this start was awaiting.
-  if ((ownerGenerations.get(ownerId) ?? 0) !== generation) {
+  // The owner, root, or app shut down while this start was awaiting.
+  if (
+    (ownerGenerations.get(ownerId) ?? 0) !== ownerGeneration ||
+    (rootGenerations.get(rootId) ?? 0) !== rootGeneration ||
+    shutdownGeneration !== globalGeneration
+  ) {
     return { ok: false, reason: 'spawn-failed' };
   }
 
@@ -239,9 +347,12 @@ async function spawnProjectTerminal(
       sessionId,
       rootId,
       ownerId,
+      platform,
       process: terminal,
       callbacks,
       exited: false,
+      processExited: false,
+      exitWaiters: [],
     };
     sessions.set(sessionId, session);
     terminal.onData(data => {
@@ -249,6 +360,13 @@ async function spawnProjectTerminal(
       callbacks.onData({ sessionId, data });
     });
     terminal.onExit(({ exitCode, signal }) => {
+      session.processExited = true;
+      if (session.platform === 'win32' && session.killEscalationTimer) {
+        clearTimeout(session.killEscalationTimer);
+        activeEscalationTimers.delete(session.killEscalationTimer);
+        session.killEscalationTimer = undefined;
+      }
+      for (const resolve of session.exitWaiters.splice(0)) resolve();
       if (session.exited) return;
       session.exited = true;
       sessions.delete(sessionId);
@@ -320,22 +438,45 @@ export function stopProjectTerminal(sessionId: unknown, ownerId: number): boolea
 }
 
 export function disposeProjectTerminalSessionsForRoot(rootId: string): number {
+  if ((pendingStartsByRoot.get(rootId) ?? 0) > 0) {
+    rootGenerations.set(rootId, (rootGenerations.get(rootId) ?? 0) + 1);
+  }
   const owned = [...sessions.values()].filter(session => session.rootId === rootId);
   for (const session of owned) killSession(session, 'root-revoked');
   return owned.length;
 }
 
 export function disposeProjectTerminalSessionsForOwner(ownerId: number): number {
-  ownerGenerations.set(ownerId, (ownerGenerations.get(ownerId) ?? 0) + 1);
+  if ((pendingStarts.get(ownerId) ?? 0) > 0) {
+    ownerGenerations.set(ownerId, (ownerGenerations.get(ownerId) ?? 0) + 1);
+  }
   const owned = [...sessions.values()].filter(session => session.ownerId === ownerId);
   for (const session of owned) killSession(session, 'owner-destroyed');
   return owned.length;
 }
 
-export function disposeProjectTerminalSessions(): void {
-  for (const session of [...sessions.values()]) killSession(session, 'app-quit');
+export async function disposeProjectTerminalSessions(): Promise<void> {
+  shutdownGeneration += 1;
+  const waiters: Promise<void>[] = [];
+  for (const session of [...sessions.values()]) {
+    const wait = terminateSessionProcess(session, 'app-quit');
+    if (wait) waiters.push(wait);
+  }
+  await Promise.allSettled(waiters);
 }
 
 export function _resetProjectTerminalSessionsForTests(): void {
-  disposeProjectTerminalSessions();
+  for (const session of [...sessions.values()]) {
+    session.exited = true;
+    session.processExited = true;
+    sessions.delete(session.sessionId);
+    for (const resolve of session.exitWaiters.splice(0)) resolve();
+  }
+  for (const timer of activeEscalationTimers) clearTimeout(timer);
+  activeEscalationTimers.clear();
+  pendingStarts.clear();
+  pendingStartsByRoot.clear();
+  ownerGenerations.clear();
+  rootGenerations.clear();
+  shutdownGeneration = 0;
 }

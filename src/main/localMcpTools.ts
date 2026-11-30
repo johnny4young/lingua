@@ -16,20 +16,29 @@ const MAX_TREE_ENTRIES = 500;
 const MAX_SEARCH_QUERY_CHARS = 256;
 const MAX_SEARCH_RESULTS = 250;
 
-const SECRET_DIRECTORIES = new Set(['.aws', '.gnupg', '.ssh']);
+const SECRET_DIRECTORIES = new Set(['.aws', '.docker', '.gnupg', '.kube', '.ssh']);
 const SECRET_FILE_NAMES = new Set([
+  '.envrc',
+  '.htpasswd',
+  '.my.cnf',
   '.netrc',
   '.npmrc',
+  '.pgpass',
   '.pypirc',
   '_netrc',
   'credentials',
   'credentials.json',
   'id_dsa',
   'id_ecdsa',
+  'id_ecdsa_sk',
   'id_ed25519',
+  'id_ed25519_sk',
   'id_rsa',
+  'kubeconfig',
   'service-account.json',
   'service_account.json',
+  'token',
+  'tokens.json',
 ]);
 const SECRET_EXTENSIONS = new Set(['.jks', '.key', '.keystore', '.p12', '.pfx', '.pem']);
 
@@ -317,6 +326,7 @@ export function registerLocalMcpTools(server: McpServer, context: LocalMcpToolCo
           maxTotalMatches: Math.min(MAX_SEARCH_RESULTS * 2, maxResults * 2),
           maxFileSize: 512 * 1024,
           maxFilesScanned: 5_000,
+          shouldExcludeRelativePath: isLocalMcpSensitivePath,
         });
         const authorizedResults: typeof results = [];
         for (const result of results) {

@@ -148,8 +148,11 @@ function registerProtocolClient(profile: UserDataProfile) {
 let sqlLocalService: SqlLocalService | null = null;
 const disposeSqlLocalService = () => sqlLocalService?.dispose();
 
-function disposeMainResources() {
+const SHUTDOWN_DISPOSE_DEADLINE_MS = 3_500;
+
+async function disposeMainResources(): Promise<void> {
   // A failed disposer must not strand the remaining children or prevent exit.
+  const tasks: Promise<unknown>[] = [];
   for (const dispose of [
     disposeNativeRuns,
     disposeNativeRunTempDirs,
@@ -165,10 +168,26 @@ function disposeMainResources() {
     disposeSqlLocalService,
   ]) {
     try {
-      void Promise.resolve(dispose()).catch(() => console.warn('[lingua] shutdown cleanup failed'));
+      tasks.push(
+        Promise.resolve(dispose()).catch(() => {
+          console.warn('[lingua] shutdown cleanup failed');
+        })
+      );
     } catch {
       console.warn('[lingua] shutdown cleanup failed');
     }
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.allSettled(tasks),
+      new Promise<void>(resolve => {
+        timer = setTimeout(resolve, SHUTDOWN_DISPOSE_DEADLINE_MS);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
@@ -472,9 +491,13 @@ function registerPrimaryInstance() {
     if (!initialized) startup.stop();
   });
   // Not before-quit: the dirty-tab prompt can still cancel the quit there.
-  app.on('will-quit', () => {
+  let quitDisposed = false;
+  app.on('will-quit', event => {
     startup.stop();
-    disposeMainResources();
+    if (quitDisposed) return;
+    quitDisposed = true;
+    event.preventDefault();
+    void disposeMainResources().finally(() => app.exit(0));
   });
 
   app.on('activate', () => {

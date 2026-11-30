@@ -25,21 +25,19 @@ import { FolderOpen, RefreshCcw, RotateCcw, ShieldOff } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { getActiveAppLanguage } from '../../i18n';
-import { INK_THEME_PACK_ID } from '../../data/themePacks';
 import { useEnvVarsStore } from '../../stores/envVarsStore';
-import { DEFAULT_EDITOR_FONT_FAMILY } from '../../stores/settingsDefaults';
+import { createInitialSettingsState } from '../../stores/settingsDefaults';
 import { useExecutionHistoryStore } from '../../stores/executionHistoryStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useSnippetsStore } from '../../stores/snippetsStore';
 import { useUIStore } from '../../stores/uiStore';
 import { applyFactoryReset } from '../../utils/safeBoot';
+import { withSafeModeQuery } from '../../../shared/safeMode';
 import { clearVaultSecrets } from '../../services/secretVault';
 import { SettingsSection, SpecCard, SpecRow } from '../ui/SpecRow';
 
 type ResetScope = RecoveryResetScope;
-
-const SAFE_MODE_HREF = '?safe-mode=1';
 
 interface ScopeAction {
   scope: ResetScope;
@@ -64,26 +62,7 @@ function buildScopeActions(): ScopeAction[] {
         useSettingsStore.persist.clearStorage();
         useSettingsStore.setState((draft) => ({
           ...draft,
-          theme: 'dark',
-          editorTheme: 'lingua-ink',
-          fontSize: 14,
-          fontFamily: DEFAULT_EDITOR_FONT_FAMILY,
-          fontLigatures: true,
-          showLineNumbers: true,
-          wordWrap: false,
-          minimap: false,
-          layoutPreset: 'horizontal',
-          loopProtection: true,
-          maxLoopIterations: 10000,
-          hideUndefined: true,
-          restoreSessionMode: 'ask',
-          formatOnSave: false,
-          vimMode: false,
-          syncShellWithEditorTheme: true,
-          executionHistorySnapshotEnabled: true,
-          shortcutOverrides: {},
-          keymapPreset: 'default',
-          themePack: INK_THEME_PACK_ID,
+          ...createInitialSettingsState(),
           telemetryConsent: current.telemetryConsent,
           nativeExecutionAcknowledged: current.nativeExecutionAcknowledged,
         }));
@@ -193,13 +172,7 @@ export function RecoverySection() {
 
   const handleSafeModeReload = (): void => {
     if (typeof window === 'undefined') return;
-    try {
-      const url = new URL(window.location.href);
-      url.searchParams.set('safe-mode', '1');
-      window.location.href = url.toString();
-    } catch {
-      window.location.search = SAFE_MODE_HREF;
-    }
+    window.location.href = withSafeModeQuery(window.location.href);
   };
 
   // Per settings-proto.jsx (recovery section): the routine scoped resets

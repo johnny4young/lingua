@@ -28,6 +28,7 @@ export interface ProjectTextSearchRequest extends ProjectTextSearchLimits {
   caseSensitive: boolean;
   signal?: AbortSignal;
   ripgrepCandidates?: readonly string[];
+  shouldExcludeRelativePath?: (relativePath: string) => boolean;
 }
 
 interface SearchFile {
@@ -117,7 +118,8 @@ async function collectSearchFiles(
   searchRootAbsolutePath: string,
   rootRelativePath: string,
   maxFilesScanned: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  shouldExcludeRelativePath?: (relativePath: string) => boolean
 ): Promise<SearchFile[]> {
   const files: SearchFile[] = [];
 
@@ -138,6 +140,7 @@ async function collectSearchFiles(
 
       const absolutePath = path.join(directoryPath, entry.name);
       const relativePath = joinRelative(currentRelativePath, entry.name);
+      if (shouldExcludeRelativePath?.(relativePath)) continue;
       if (entry.isDirectory()) {
         await walk(absolutePath, relativePath);
         continue;
@@ -581,7 +584,8 @@ export async function searchProjectText(
     request.searchRootAbsolutePath,
     request.rootRelativePath,
     request.maxFilesScanned,
-    request.signal
+    request.signal,
+    request.shouldExcludeRelativePath
   );
   if (request.signal?.aborted || files.length === 0) return [];
 

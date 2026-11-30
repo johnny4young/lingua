@@ -12,7 +12,10 @@ vi.mock('electron', () => ({
     showSaveDialog: vi.fn(async () => ({ canceled: true })),
   },
 }));
-vi.mock('../../src/main/runners/ownerReset', () => ({ onOwnerReset: vi.fn(() => () => undefined) }));
+vi.mock('../../src/main/runners/ownerReset', () => ({
+  onOwnerReset: vi.fn(() => () => undefined),
+  registerOwnerCleanup: vi.fn((owner: { id: number }) => owner.id),
+}));
 
 const { registerSqlDbHandlers } = await import('../../src/main/ipc/sqlDb');
 const { dialog } = await import('electron');

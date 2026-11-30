@@ -208,7 +208,7 @@ async function startActiveServer(options: StartLocalMcpOptions): Promise<LocalMc
   const accessToken = randomBytes(32).toString('base64url');
   const validateHost = localhostHostValidation();
   const validateOrigin = localhostOriginValidation();
-  let candidate: ActiveLocalMcpServer;
+  let candidate: ActiveLocalMcpServer | null = null;
 
   const mcpHandler = createMcpHandler(() => {
     const server = new McpServer(
@@ -223,7 +223,7 @@ async function startActiveServer(options: StartLocalMcpOptions): Promise<LocalMc
       projectName,
       appVersion: options.appVersion,
       onToolCall: () => {
-        if (activeServer !== candidate) return;
+        if (!candidate || activeServer !== candidate) return;
         candidate.toolCallCount += 1;
         emitRunningState(candidate);
       },
@@ -234,24 +234,36 @@ async function startActiveServer(options: StartLocalMcpOptions): Promise<LocalMc
 
   const httpServer = createServer((request, response) => {
     void (async () => {
-      const requestUrl = new URL(request.url ?? '/', `http://${LOOPBACK_HOST}`);
+      // Validate Host/Origin before path routing so cross-origin callers cannot probe endpoints.
+      if (!validateHost(request, response) || !validateOrigin(request, response)) return;
+      let requestUrl: URL;
+      try {
+        requestUrl = new URL(request.url ?? '/', `http://${LOOPBACK_HOST}`);
+      } catch {
+        answerJsonError(response, 400, 'Malformed request URL');
+        return;
+      }
       if (requestUrl.pathname !== MCP_PATH) {
         answerJsonError(response, 404, 'Not found');
         return;
       }
-      if (!validateHost(request, response) || !validateOrigin(request, response)) return;
       if (!isAuthorized(request, accessToken)) {
         unauthorized(response);
         return;
       }
-      if (candidate.activeRequests >= MAX_CONCURRENT_REQUESTS) {
+      const serverState = candidate;
+      if (!serverState || activeServer !== serverState) {
+        answerJsonError(response, 503, 'Server not ready');
+        return;
+      }
+      if (serverState.activeRequests >= MAX_CONCURRENT_REQUESTS) {
         answerJsonError(response, 429, 'Too many concurrent requests');
         return;
       }
 
-      candidate.activeRequests += 1;
-      candidate.requestCount += 1;
-      emitRunningState(candidate);
+      serverState.activeRequests += 1;
+      serverState.requestCount += 1;
+      emitRunningState(serverState);
       try {
         const parsedBody =
           request.method === 'POST' ? await readBoundedJsonBody(request) : undefined;
@@ -268,7 +280,7 @@ async function startActiveServer(options: StartLocalMcpOptions): Promise<LocalMc
           reason === 'body-too-large' ? 'Request body too large' : 'Invalid JSON request'
         );
       } finally {
-        candidate.activeRequests = Math.max(0, candidate.activeRequests - 1);
+        serverState.activeRequests = Math.max(0, serverState.activeRequests - 1);
       }
     })();
   });

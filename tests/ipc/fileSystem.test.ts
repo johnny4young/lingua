@@ -1250,7 +1250,6 @@ describe('app:confirm-close', () => {
   it('localizes the app-close dialog in Spanish', async () => {
     await invoke('app:confirm-close', ['alpha.ts', 'beta.ts'], 'es');
     expect(showMessageBox).toHaveBeenCalledWith(
-      undefined,
       expect.objectContaining({
         buttons: ['Guardar todo', 'Descartar', 'Cancelar'],
         title: 'Cambios sin guardar',
@@ -1265,7 +1264,6 @@ describe('app:confirm-close-tab', () => {
   it('localizes the dirty-tab dialog in English', async () => {
     await invoke('app:confirm-close-tab', 'draft.ts', 'en');
     expect(showMessageBox).toHaveBeenCalledWith(
-      undefined,
       expect.objectContaining({
         buttons: ['Save', 'Discard', 'Cancel'],
         title: 'Unsaved Changes',

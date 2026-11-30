@@ -18,6 +18,7 @@ import { asRelativePath } from '../../../shared/fs/brandedIds';
 import { loadDialogTranslator } from '../../dialogTranslator';
 import { disposeProjectTerminalSessionsForRoot } from '../../projectTerminal';
 import { disposeLocalMcpServerForRootIfLoaded } from '../localMcp';
+import { stopWatchersForRoot } from './fsWatchers';
 import { blockedPathFamily, isPathBlocked, isSafeEntryName } from '../permissions';
 import {
   mintFileCapability,
@@ -26,7 +27,7 @@ import {
   revokeRoot,
   type RootId,
 } from '../projectCapabilities';
-import { typedHandle, validatedHandle } from '../typedHandle';
+import { validatedHandle } from '../typedHandle';
 import {
   hasApprovedFile,
   hasApprovedRoot,
@@ -134,10 +135,11 @@ export function registerFileOperationHandlers(): void {
     'fs:save-dialog',
     fsArgs.saveDialog,
     async (_event, defaultName: string, defaultDir?: string) => {
+      const safeName = path.basename(defaultName);
+      const safeDir =
+        defaultDir && !isPathBlocked(defaultDir, 'write') ? defaultDir : undefined;
       const result = await dialog.showSaveDialog({
-        defaultPath: defaultDir
-          ? path.join(defaultDir, defaultName)
-          : defaultName,
+        defaultPath: safeDir ? path.join(safeDir, safeName) : safeName,
       });
       if (result.canceled || !result.filePath) {
         return { canceled: true } as const;
@@ -237,6 +239,7 @@ export function registerFileOperationHandlers(): void {
   });
 
   validatedHandle('fs:revoke-root', (args) => fsArgs.rootOnly('fs:revoke-root', args), (_event, rootId: RootId) => {
+    stopWatchersForRoot(rootId);
     disposeProjectTerminalSessionsForRoot(rootId);
     void disposeLocalMcpServerForRootIfLoaded(rootId);
     return revokeRoot(rootId);
@@ -244,49 +247,42 @@ export function registerFileOperationHandlers(): void {
 
   // ------------------------------------------------------- close confirmations
 
-  typedHandle(
-    'app:confirm-close',
-    async (event, dirtyFileNames: string[], language?: string) => {
-      const t = await loadDialogTranslator();
-      const win = BrowserWindow.fromWebContents(event.sender);
-      const { response } = await dialog.showMessageBox(win!, {
-        type: 'question',
-        buttons: [
-          t(language, 'dialogs.actions.saveAll'),
-          t(language, 'dialogs.actions.discard'),
-          t(language, 'dialogs.actions.cancel'),
-        ],
-        defaultId: 0,
-        cancelId: 2,
-        title: t(language, 'dialogs.closeApp.title'),
-        message: t(language, 'dialogs.closeApp.message', { count: dirtyFileNames.length }),
-        detail: dirtyFileNames.join(', '),
-      });
-      return response;
-    }
-  );
+  const showConfirmDialog = async (
+    sender: Electron.WebContents,
+    options: Electron.MessageBoxOptions
+  ): Promise<number> => {
+    const win = BrowserWindow.fromWebContents(sender);
+    const { response } = win
+      ? await dialog.showMessageBox(win, options)
+      : await dialog.showMessageBox(options);
+    return response;
+  };
 
-  typedHandle(
-    'app:confirm-close-tab',
-    async (event, fileName: string, language?: string) => {
-      const t = await loadDialogTranslator();
-      const win = BrowserWindow.fromWebContents(event.sender);
-      const { response } = await dialog.showMessageBox(win!, {
-        type: 'question',
-        buttons: [
-          t(language, 'dialogs.actions.save'),
-          t(language, 'dialogs.actions.discard'),
-          t(language, 'dialogs.actions.cancel'),
-        ],
-        defaultId: 0,
-        cancelId: 2,
-        title: t(language, 'dialogs.closeTab.title'),
-        message: t(language, 'dialogs.closeTab.message', { name: fileName }),
-        detail: t(language, 'dialogs.closeTab.detail'),
-      });
-      return response;
-    }
-  );
+  validatedHandle('app:confirm-close', fsArgs.confirmClose, async (event, dirtyFileNames: string[], language?: string) => {
+    const t = await loadDialogTranslator();
+    return showConfirmDialog(event.sender, {
+      type: 'question',
+      buttons: [t(language, 'dialogs.actions.saveAll'), t(language, 'dialogs.actions.discard'), t(language, 'dialogs.actions.cancel')],
+      defaultId: 0,
+      cancelId: 2,
+      title: t(language, 'dialogs.closeApp.title'),
+      message: t(language, 'dialogs.closeApp.message', { count: dirtyFileNames.length }),
+      detail: dirtyFileNames.join(', '),
+    });
+  });
+
+  validatedHandle('app:confirm-close-tab', fsArgs.confirmCloseTab, async (event, fileName: string, language?: string) => {
+    const t = await loadDialogTranslator();
+    return showConfirmDialog(event.sender, {
+      type: 'question',
+      buttons: [t(language, 'dialogs.actions.save'), t(language, 'dialogs.actions.discard'), t(language, 'dialogs.actions.cancel')],
+      defaultId: 0,
+      cancelId: 2,
+      title: t(language, 'dialogs.closeTab.title'),
+      message: t(language, 'dialogs.closeTab.message', { name: fileName }),
+      detail: t(language, 'dialogs.closeTab.detail'),
+    });
+  });
 
   // --------------------------------------------------------------- readdir
 
@@ -481,10 +477,20 @@ export function registerFileOperationHandlers(): void {
 
       if (response !== 0) return false; // user cancelled
 
+      // Re-validate capability and entry kind after the async confirmation modal closes to block TOCTOU swaps.
+      const { absolutePath: confirmedPath } = await resolveOrThrow(
+        rootId,
+        relativePath,
+        'delete'
+      );
+      const confirmedStat = await lstat(confirmedPath);
+      if (confirmedStat.isDirectory() !== isDirectory) {
+        throw new Error('Delete target type changed during confirmation.');
+      }
       if (isDirectory) {
-        await rm(absolutePath, { recursive: true, force: true });
+        await rm(confirmedPath, { recursive: true, force: true });
       } else {
-        await unlink(absolutePath);
+        await unlink(confirmedPath);
       }
       return true;
     }

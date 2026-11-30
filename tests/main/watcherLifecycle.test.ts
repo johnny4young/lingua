@@ -436,27 +436,27 @@ describe('watcher IPC runtime validation', () => {
   });
 });
 
-// -------------------------------------------------- before-quit cleanup
+// -------------------------------------------------- will-quit cleanup
 
-describe('before-quit cleanup', () => {
-  it('installs a single before-quit listener idempotently', () => {
+describe('will-quit cleanup', () => {
+  it('installs a single will-quit listener idempotently', () => {
     // registerFileSystemHandlers was called once in beforeEach.
-    const beforeQuitCalls = appOnSpy.mock.calls.filter(
-      ([event]) => event === 'before-quit'
+    const willQuitCalls = appOnSpy.mock.calls.filter(
+      ([event]) => event === 'will-quit'
     );
-    expect(beforeQuitCalls).toHaveLength(1);
+    expect(willQuitCalls).toHaveLength(1);
 
     // Calling registerFileSystemHandlers again WITHOUT resetting the
-    // install-state flag must be a no-op for the before-quit listener.
+    // install-state flag must be a no-op for the will-quit listener.
     clearRegistryForTests();
     registerFileSystemHandlers();
     const afterSecondRegistration = appOnSpy.mock.calls.filter(
-      ([event]) => event === 'before-quit'
+      ([event]) => event === 'will-quit'
     );
     expect(afterSecondRegistration).toHaveLength(1);
   });
 
-  it('closes every active watcher when before-quit fires', async () => {
+  it('closes every active watcher when will-quit fires', async () => {
     const { rootId: rootA } = mintFor(tmpRoot);
     const { rootId: rootB } = mintFor(altRoot);
     const sender = makeSender();
@@ -464,7 +464,7 @@ describe('before-quit cleanup', () => {
     await invoke('fs:watch-start', sender, rootB, '');
     expect(fakeWatcherInstances).toHaveLength(2);
 
-    const listeners = appListeners.get('before-quit') ?? [];
+    const listeners = appListeners.get('will-quit') ?? [];
     expect(listeners.length).toBeGreaterThan(0);
     for (const listener of listeners) {
       listener();
@@ -472,6 +472,18 @@ describe('before-quit cleanup', () => {
 
     expect(nth(fakeWatcherInstances, 0, 'a watcher').close).toHaveBeenCalledTimes(1);
     expect(nth(fakeWatcherInstances, 1, 'a watcher').close).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops watchers owned by a revoked project root', async () => {
+    const { rootId: rootA } = mintFor(tmpRoot);
+    const { rootId: rootB } = mintFor(altRoot);
+    const sender = makeSender();
+    await invoke('fs:watch-start', sender, rootA, '');
+    await invoke('fs:watch-start', sender, rootB, '');
+    await invoke('fs:revoke-root', sender, rootA);
+
+    expect(nth(fakeWatcherInstances, 0, 'watcher A').close).toHaveBeenCalledTimes(1);
+    expect(nth(fakeWatcherInstances, 1, 'watcher B').close).toHaveBeenCalledTimes(0);
   });
 
   it('tolerates a watcher that throws on close', async () => {
@@ -490,7 +502,7 @@ describe('before-quit cleanup', () => {
     });
     await invoke('fs:watch-start', sender, rootId, '');
 
-    const listeners = appListeners.get('before-quit') ?? [];
+    const listeners = appListeners.get('will-quit') ?? [];
     expect(() => listeners.forEach((l) => l())).not.toThrow();
   });
 });

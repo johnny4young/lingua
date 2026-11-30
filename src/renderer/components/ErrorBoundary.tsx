@@ -26,6 +26,7 @@ import {
   type RedactedErrorReport,
 } from '../utils/redactedErrorReport';
 import { buildCrashFingerprint, markCrashOnNextBoot, recordCrash } from '../utils/safeBoot';
+import { withSafeModeQuery } from '../../shared/safeMode';
 
 interface ErrorBoundaryProps extends WithTranslation {
   /**
@@ -96,13 +97,7 @@ class ErrorBoundaryClass extends Component<ErrorBoundaryProps, ErrorBoundaryStat
 
   private handleReloadSafe = (): void => {
     if (typeof window === 'undefined') return;
-    try {
-      const url = new URL(window.location.href);
-      url.searchParams.set('safe-mode', '1');
-      window.location.href = url.toString();
-    } catch {
-      window.location.search = '?safe-mode=1';
-    }
+    window.location.href = withSafeModeQuery(window.location.href);
   };
 
   private handleReset = (): void => {

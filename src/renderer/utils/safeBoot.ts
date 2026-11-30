@@ -16,7 +16,8 @@
  * without poking localStorage directly.
  */
 
-const SAFE_MODE_QUERY_PARAM = 'safe-mode';
+import { hasSafeModeSearchParam } from '../../shared/safeMode';
+
 const SAFE_MODE_KEY = 'lingua-safe-mode';
 const CRASH_LOG_KEY = 'lingua-crash-log';
 const FACTORY_MODE_KEY = 'lingua-factory-mode';
@@ -67,12 +68,7 @@ function safeRemove(key: string): void {
 
 function hasSafeModeQueryParam(): boolean {
   if (typeof window === 'undefined' || !window.location) return false;
-  try {
-    const params = new URLSearchParams(window.location.search);
-    return params.get(SAFE_MODE_QUERY_PARAM) === '1';
-  } catch {
-    return false;
-  }
+  return hasSafeModeSearchParam(window.location.search);
 }
 
 export function isFactoryMode(): boolean {

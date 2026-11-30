@@ -4,7 +4,7 @@ type OwnerResetEvent = 'destroyed' | 'did-navigate' | 'render-process-gone';
 
 export interface ResettableOwner {
   once(event: OwnerResetEvent, listener: () => void): unknown;
-  removeListener(event: OwnerResetEvent, listener: () => void): unknown;
+  removeListener?(event: OwnerResetEvent, listener: () => void): unknown;
 }
 
 interface OwnerSubscription {
@@ -16,7 +16,7 @@ const RESET_EVENTS: readonly OwnerResetEvent[] = ['destroyed', 'did-navigate', '
 const subscriptions = new WeakMap<ResettableOwner, OwnerSubscription>();
 
 function detach(owner: ResettableOwner, subscription: OwnerSubscription): void {
-  for (const event of RESET_EVENTS) owner.removeListener(event, subscription.listeners[event]);
+  for (const event of RESET_EVENTS) owner.removeListener?.(event, subscription.listeners[event]);
   if (subscriptions.get(owner) === subscription) subscriptions.delete(owner);
 }
 
@@ -61,4 +61,31 @@ export function onOwnerReset(owner: ResettableOwner, callback: () => void): () =
     active.callbacks.delete(callback);
     if (active.callbacks.size === 0) detach(owner, active);
   };
+}
+
+export interface IdentifiableResettableOwner extends ResettableOwner {
+  readonly id: number;
+}
+
+/**
+ * Registers `cleanup` at most once per `owner.id` in `registry`, automatically
+ * detaching and removing the entry when the owner resets (reload, navigation,
+ * crash, or destroy).
+ */
+export function registerOwnerCleanup(
+  owner: IdentifiableResettableOwner,
+  registry: Map<number, () => void>,
+  cleanup: (ownerId: number) => void
+): number {
+  const ownerId = owner.id;
+  if (!registry.has(ownerId)) {
+    let unsubscribe: (() => void) | null = null;
+    unsubscribe = onOwnerReset(owner, () => {
+      if (registry.get(ownerId) === unsubscribe) registry.delete(ownerId);
+      unsubscribe?.();
+      cleanup(ownerId);
+    });
+    registry.set(ownerId, unsubscribe);
+  }
+  return ownerId;
 }
