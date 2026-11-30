@@ -55,7 +55,10 @@ export default defineConfig(({ command, mode }) => {
   applySharedEnvDefaults(env);
   const base = process.env.VITE_BASE_PATH ?? env.VITE_BASE_PATH ?? '/';
   const webRuntimeBase = (
-    resolveBuildTimeEnvVar(env, 'LINGUA_WEB_RUNTIME_BASE') || 'https://downloads.linguacode.dev/web-runtime'
+    process.env.VITE_LINGUA_WEB_RUNTIME_BASE ||
+    env.VITE_LINGUA_WEB_RUNTIME_BASE ||
+    resolveBuildTimeEnvVar(env, 'LINGUA_WEB_RUNTIME_BASE') ||
+    'https://downloads.linguacode.dev/web-runtime'
   ).replace(/\/$/, '');
   const useExternalWebRuntime =
     command === 'build' && process.env.LINGUA_WEB_RUNTIME_SAME_ORIGIN !== '1';
