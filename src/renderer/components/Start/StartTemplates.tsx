@@ -1,11 +1,10 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { createDefaultTab, useEditorStore } from '../../stores/editorStore';
-import { useUIStore } from '../../stores/uiStore';
 import { BUILT_IN_TEMPLATES, resolveTemplateDescription, resolveTemplateFileStem, type Template } from '../../data/templates';
 import type { Language } from '../../types/language';
-import { extensionForLanguage, languageCapabilityBadgeKey, languageLabel } from '../../utils/languageMeta';
-import { openDownloadsPage } from '../../utils/openPricingPage';
+import { extensionForLanguage, isDesktopOnlyLanguage, languageLabel } from '../../utils/languageMeta';
+import { pushDesktopOnlyNotice } from '../../utils/desktopOnlyLanguage';
 import { cn } from '../../utils/cn';
 import { emitCommand } from '../../stores/commandBus';
 import { LanguageSquare } from '../ui/LanguageSquare';
@@ -16,14 +15,8 @@ import { isWebShell, templateLanguages, templateRows } from './startModel';
 const FILTER_LANGUAGES = templateLanguages(BUILT_IN_TEMPLATES);
 
 function openTemplate(template: Template, isWeb: boolean, uiLanguage: string): void {
-  if (isWeb && languageCapabilityBadgeKey(template.language) === 'language.capability.desktopOnly') {
-    useUIStore.getState().pushStatusNotice({
-      tone: 'info',
-      priority: 'high',
-      messageKey: 'desktopOnly.notice',
-      values: { language: languageLabel(template.language) },
-      actions: [{ labelKey: 'desktopOnly.downloadAction', onClick: () => void openDownloadsPage(uiLanguage) }],
-    });
+  if (isWeb && isDesktopOnlyLanguage(template.language)) {
+    pushDesktopOnlyNotice(template.language, uiLanguage);
     return;
   }
   const tab = createDefaultTab(template.language);

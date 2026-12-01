@@ -3,7 +3,7 @@ import {
   type RuntimeMode,
 } from '../../shared/runtimeModes';
 import type { Language } from '../types/language';
-import { languageCapabilityBadgeKey } from './languageMeta';
+import { isDesktopOnlyLanguage } from './languageMeta';
 
 function isWebRuntimeShell(): boolean {
   return typeof window !== 'undefined' && window.lingua?.platform === 'web';
@@ -20,7 +20,7 @@ export function webExecutionBoundary(
   webShell: boolean = isWebRuntimeShell()
 ): 'language' | 'runtime' | null {
   if (!webShell) return null;
-  if (languageCapabilityBadgeKey(language) === 'language.capability.desktopOnly') return 'language';
+  if (isDesktopOnlyLanguage(language)) return 'language';
   if (runtimeMode !== undefined && !isRuntimeModeSupportedInShell(runtimeMode, true)) return 'runtime';
   return null;
 }

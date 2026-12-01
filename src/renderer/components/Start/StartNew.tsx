@@ -6,13 +6,12 @@ import { createDefaultTab, useEditorStore } from '../../stores/editorStore';
 import { NEW_SCRATCH_LANGUAGE } from '../../stores/editorTabUtils';
 import { emitCommand } from '../../stores/commandBus';
 import { useNativeToolchainStore } from '../../stores/nativeToolchainStore';
-import { useUIStore } from '../../stores/uiStore';
 import { openHttpWorkspaceTab, openSqlWorkspaceTab, openUtilitiesWorkspaceTab } from '../../runtime/openWorkspaceTab';
 import { useShortcutLabel } from '../../hooks/useShortcutLabel';
 import type { Language } from '../../types/language';
 import { languageLabel } from '../../utils/languageMeta';
 import { isNativeLanguageToolchain } from '../../utils/nativeLanguageToolchainStatus';
-import { openDownloadsPage } from '../../utils/openPricingPage';
+import { pushDesktopOnlyNotice } from '../../utils/desktopOnlyLanguage';
 import { Kbd } from '../ui/chrome';
 import { LanguageSquare } from '../ui/LanguageSquare';
 import { SectionHeading } from './StartParts';
@@ -43,13 +42,7 @@ function LanguageTile({ language, isWeb }: { language: Language; isWeb: boolean 
   const warn = availability.kind === 'toolchain' && availability.status === 'missing';
   const handleClick = () => {
     if (availability.kind === 'desktopOnly') {
-      useUIStore.getState().pushStatusNotice({
-        tone: 'info',
-        priority: 'high',
-        messageKey: 'desktopOnly.notice',
-        values: { language: languageLabel(language) },
-        actions: [{ labelKey: 'desktopOnly.downloadAction', onClick: () => void openDownloadsPage(i18n.language) }],
-      });
+      pushDesktopOnlyNotice(language, i18n.language);
       return;
     }
     useEditorStore.getState().addTab(createDefaultTab(language));

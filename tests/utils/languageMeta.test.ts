@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   executionModeForLanguage,
   extensionForLanguage,
+  isDesktopOnlyLanguage,
   languageCapabilityBadgeKey,
   languageForExtension,
   languageSupportsDebugger,
@@ -134,6 +135,8 @@ describe('languageMeta', () => {
     expect(languageCapabilityBadgeKey('ruby')).toBeNull();
     // Plugin-only languages without a LANGUAGE_PACKS entry fall through to null.
     expect(languageCapabilityBadgeKey('unknown-language')).toBeNull();
+    // The one desktop-only predicate the Start page, templates and pill share.
+    expect(['go', 'rust', 'javascript', 'python', 'ruby'].filter(isDesktopOnlyLanguage)).toEqual(['go', 'rust']);
   });
 
   it('exposes the debugger availability gate from language-pack capabilities', () => {
