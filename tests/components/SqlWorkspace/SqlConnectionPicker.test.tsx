@@ -145,4 +145,19 @@ describe('SqlConnectionPicker', () => {
     expect(edit.closest('[role="option"]')).toBeNull();
     expect(edit.closest('[role="listbox"]')).toBeNull();
   });
+
+  it('puts each edit button on its own option row below the multi-line web notice', async () => {
+    const user = userEvent.setup();
+    const tab = { ...catalog, used: 0, limit: null, vault: 'session' as const, sessionOnly: true };
+    render(<SqlConnectionPicker remote={remote({ desktop: false, catalog: tab })} />);
+    await user.click(screen.getByTestId('sql-connection-pill'));
+    const rowOf = (element: HTMLElement) => element.style.getPropertyValue('grid-row').split('/')[0]!.trim();
+    const options = screen.getAllByTestId('sql-connection-option');
+    const edits = screen.getAllByTestId('sql-connection-edit');
+    expect(edits).toHaveLength(options.length);
+    const optionRows = options.map(rowOf);
+    expect(new Set(optionRows).size).toBe(options.length);
+    expect(edits.map((edit) => rowOf(edit.parentElement!))).toEqual(optionRows);
+    expect(Number(rowOf(options[0]!))).toBeGreaterThan(Number(rowOf(screen.getByTestId('sql-connection-desktop-only'))));
+  });
 });
