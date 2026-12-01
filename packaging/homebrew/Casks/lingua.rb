@@ -1,9 +1,9 @@
 cask "lingua" do
   arch arm: "arm64", intel: "x64"
 
-  version "2.4.0"
-  sha256 arm:   "ccef05fc183fb662dc2a97e15796c1c2ed324268c664665b92660e652e61ce6d",
-         intel: "6c84f13271d00527c30b05180502b69f07606260c36cdf0d2d34f27f4be443e9"
+  version "2.5.0"
+  sha256 arm:   "48dae96e580c3389f5d93e8e3f51590f641902325d02627957b0e06be332969b",
+         intel: "3fac98627966124573732854f40e5ad2b5d50b800640228d68c65e40fa912267"
 
   url "https://github.com/johnny4young/lingua/releases/download/v#{version}/Lingua-#{version}-mac-#{arch}.dmg"
   name "Lingua"

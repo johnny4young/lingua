@@ -1,8 +1,8 @@
 class LinguaCli < Formula
   desc "Headless offline CLI for Lingua utilities, runners, and Run Capsules"
   homepage "https://linguacode.dev/cli"
-  url "https://github.com/johnny4young/lingua/releases/download/v2.4.0/linguacode-cli-2.4.0.tgz"
-  sha256 "b1c3b5ab08d6328fc7e09d3eba29be56b9e9fb624c9e334ac32ffca9c4aba057"
+  url "https://github.com/johnny4young/lingua/releases/download/v2.5.0/linguacode-cli-2.5.0.tgz"
+  sha256 "c35ef8a041587ee1c757dbd72eab9bea821bd01f01def9d85537740052ff751b"
   license :cannot_represent
 
   depends_on "node@26"
