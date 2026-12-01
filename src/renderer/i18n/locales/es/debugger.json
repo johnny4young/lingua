@@ -1,5 +1,5 @@
 {
-  "debugger.empty.ready": "Elige Depurar para ejecutar hasta el primer punto de interrupción activo.",
+  "debugger.empty.ready": "Elige Depurar para ejecutar hasta el primer punto de interrupción activo, o para pausar en la primera instrucción si no hay ninguno.",
   "debugger.empty.noEnabled": "Todos los puntos de interrupción están desactivados. Activa uno o usa Ejecutar.",
   "debugger.paused.locals": "Variables",
   "debugger.paused.watches": "Expresiones",
