@@ -123,7 +123,9 @@ overrides:
   # 12). GHSA-r292-9mhp-454m reaches it through 7.5.20; both consumers accept
   # the 7.5.21 fix. Removing the residual Forge graph also removes tar 6.
   "tar@7": "^7.5.21"
-  "ws": "^8.21.1"
+  # ws <8.23.0 is vulnerable to memory exhaustion via unbounded pong responses
+  # (GHSA-37g9-w4hg-h9qr); ws is bundled into main/preload via devDependencies.
+  "ws": "^8.23.1"
   # tmp <0.2.6 has a path-traversal advisory (GHSA-ph9p-34f9-6g65).
   # Keep the patched floor for fengari and packaging's tmp-promise chain.
   "tmp": "^0.2.7"
