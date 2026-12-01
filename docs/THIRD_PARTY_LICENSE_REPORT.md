@@ -174,7 +174,7 @@ Any missing, unreviewed, AGPL/GPL/LGPL/SSPL, commercial, or proprietary license 
 | `undici` | `8.12.3` | `MIT` | `.vite/build/main.js` |
 | `undici-types` | `8.9.0` | `MIT` | `node_modules/undici-types` |
 | `universalify` | `2.0.1` | `MIT` | `node_modules/universalify` |
-| `ws` | `8.21.3` | `MIT` | `.vite/build/main.js` |
+| `ws` | `8.23.1` | `MIT` | `.vite/build/main.js` |
 | `wsl-utils` | `1.0.1` | `MIT` | `node_modules/wsl-utils` |
 | `xtend` | `4.0.2` | `MIT` | `node_modules/xtend` |
 | `zod` | `4.6.7` | `MIT` | `node_modules/zod` |
