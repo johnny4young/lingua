@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
 
 PackageIdentifier: Johnny4young.Lingua
-PackageVersion: 2.4.0
+PackageVersion: 2.5.0
 InstallerType: nullsoft
 Scope: user
 InstallModes:
@@ -9,10 +9,10 @@ InstallModes:
   - silent
   - silentWithProgress
 UpgradeBehavior: install
-ReleaseDate: 2026-11-29
+ReleaseDate: 2026-12-01
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/johnny4young/lingua/releases/download/v2.4.0/Lingua-2.4.0-win-x64.exe
-    InstallerSha256: 18360C143B79F1F7F4A8BC3DE0450C4CBEC6D13AB02324D04EF683B18E3A0964
+    InstallerUrl: https://github.com/johnny4young/lingua/releases/download/v2.5.0/Lingua-2.5.0-win-x64.exe
+    InstallerSha256: 418F5968FB1D3CD734775C9CAA93E83817BA873EF0A5DAD99507FB95DD2DBE8A
 ManifestType: installer
 ManifestVersion: 1.6.0
