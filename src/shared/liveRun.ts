@@ -77,6 +77,12 @@ export function livePassField(value: unknown): { pass?: number } {
   return pass === undefined ? {} : { pass };
 }
 
+/** A coalesced answer's pass total from a worker reply, as a field to spread; see `MagicCommentResult.passes`. */
+export function magicPassesField(value: unknown): { passes?: number } {
+  const passes = lineOf(value);
+  return passes > 0 ? { passes } : {};
+}
+
 /** Re-checks a snapshot from a worker, which user code can reach; undefined when it has no line. */
 export function sanitizeLiveRun(value: unknown): LiveRunSnapshot | undefined {
   if (!value || typeof value !== 'object') return undefined;

@@ -97,6 +97,7 @@ export function toLineResults(result: ExecutionResult, code: string): LineResult
       };
       if (magicResult.payload) entry.payload = magicResult.payload;
       if (magicResult.size !== undefined) entry.size = magicResult.size;
+      if (magicResult.passes !== undefined) entry.passes = magicResult.passes;
       lineResults.push(entry);
     }
   }

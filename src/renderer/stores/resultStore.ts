@@ -91,6 +91,8 @@ export interface LineResult {
   payload?: RichOutputPayload;
   /** Loop pass the answer came from, as `ConsoleOutput.pass`; absent when the runtime cannot tell. */
   pass?: number;
+  /** As `MagicCommentResult.passes`. */
+  passes?: number;
   /** As `MagicCommentResult.size`. */
   size?: number;
   /** Paused values only: what the variable held at the previous pause, when it differs. */

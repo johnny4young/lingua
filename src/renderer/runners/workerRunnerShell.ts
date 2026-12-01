@@ -21,7 +21,7 @@
  */
 
 import { sanitizeTimeline, sanitizeTimelineSteps, type ExecutionTimeline } from '../../shared/timeline';
-import { livePassField, sanitizeLiveRun, type LiveLoopSpan } from '../../shared/liveRun';
+import { livePassField, magicPassesField, sanitizeLiveRun, type LiveLoopSpan } from '../../shared/liveRun';
 import { executionKind } from '../utils/executionOutcome';
 import i18next from 'i18next';
 import type {
@@ -358,6 +358,7 @@ export class WorkerRunnerShell {
               value: msg.value,
               kind: magicKindByLine[msg.line] ?? 'arrow',
               ...livePassField(msg.pass),
+              ...magicPassesField(msg.passes),
               ...(msg.isError === true ? { isError: true, ...(msg.error ? { error: msg.error } : {}) } : {}),
             };
             if (payload) entry.payload = payload;

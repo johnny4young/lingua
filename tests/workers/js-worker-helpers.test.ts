@@ -364,6 +364,7 @@ describe('js-worker module', () => {
     const magicMessages = messages.filter((message) => message.type === 'magic-comment') as Array<{
       line: number;
       value: string;
+      passes?: number;
     }>;
     const resultMessage = messages.find((message) => message.type === 'result') as
       | { value?: string }
@@ -374,7 +375,9 @@ describe('js-worker module', () => {
     expect(stderrMessages[0]).toMatchObject({ method: 'error', args: ['boom'] });
     // 2000 streamed emissions + 1 coalesced final flush for line 1.
     expect(magicMessages).toHaveLength(2001);
-    expect(magicMessages.at(-1)).toMatchObject({ line: 1, value: '9999' });
+    // The coalesced entry carries the line's true total; streamed ones do not.
+    expect(magicMessages.at(-1)).toMatchObject({ line: 1, value: '9999', passes: 10000 });
+    expect(magicMessages[0]).not.toHaveProperty('passes');
     // __mc must keep returning its argument after hitting the cap so user computation is unchanged.
     expect(resultMessage?.value).toBe('9999');
     expect(messages.some((message) => message.type === 'done')).toBe(true);

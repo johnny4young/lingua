@@ -16,7 +16,7 @@ import {
 } from '../utils/magicComments';
 import { buildMagicLineMaps } from './magicLineMap';
 import { injectPythonLoopProtectionWithLineMap } from '../utils/loopProtection';
-import { livePassField, mapLiveRunLines, sanitizeLiveRun } from '../../shared/liveRun';
+import { livePassField, magicPassesField, mapLiveRunLines, sanitizeLiveRun } from '../../shared/liveRun';
 import { mapTimelineLines, sanitizeTimeline, sanitizeTimelineSteps, type ExecutionTimeline } from '../../shared/timeline';
 import { useSettingsStore } from '../stores/settingsStore';
 import { trackEvent } from '../utils/telemetry';
@@ -597,6 +597,7 @@ export class PythonRunner implements LanguageRunner {
               value: msg.value,
               kind: msg.kind ?? magicKindByLine[msg.line] ?? 'arrow',
               ...livePassField(msg.pass),
+              ...magicPassesField(msg.passes),
               ...(msg.isError === true ? { isError: true } : {}),
               // User code reaches the worker, so the size is checked on this side.
               ...(Number.isSafeInteger(msg.size) && (msg.size ?? -1) >= 0 ? { size: msg.size } : {}),

@@ -33,12 +33,16 @@ export interface InlineAnswerLineProps {
  */
 function readRepeat(items: readonly LineResult[]): { readonly latest: readonly LineResult[]; readonly passes: number } | null {
   if (items.length === 0 || items.some(item => item.name || item.type === 'watch')) return null;
+  // Past the per-run cap a line keeps only its latest entry, which then carries the true total.
+  const total = items[items.length - 1]!.passes;
   if (items.every(item => item.pass !== undefined)) {
     const last = items[items.length - 1]!.pass;
-    return { latest: items.filter(item => item.pass === last), passes: new Set(items.map(item => item.pass)).size };
+    return { latest: items.filter(item => item.pass === last), passes: total ?? new Set(items.map(item => item.pass)).size };
   }
   const role = lineResultRole(items[0]!);
-  return items.length > 1 && items.every(item => lineResultRole(item) === role) ? { latest: items.slice(-1), passes: items.length } : null;
+  return (items.length > 1 || total !== undefined) && items.every(item => lineResultRole(item) === role)
+    ? { latest: items.slice(-1), passes: total ?? items.length }
+    : null;
 }
 
 function isOutput(result: LineResult): boolean {

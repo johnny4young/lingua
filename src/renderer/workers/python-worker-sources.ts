@@ -337,14 +337,19 @@ sys.displayhook = __lingua_displayhook
 
 __lingua_magic_results = []
 __lingua_magic_index_by_line = {}
+__lingua_magic_passes_by_line = {}  # line -> [passes answered on, last pass], as the inline answer counts
 _LINGUA_MAGIC_RESULTS_CAP = ${MAX_MAGIC_COMMENT_ENTRIES}
 __lingua_rich_media_directives = ("chart", "image", "html")
 def __lingua_record_magic(line, record):
+    seen = __lingua_magic_passes_by_line.setdefault(line, [0, None])
+    if seen[0] == 0 or record.get("pass") is None or record.get("pass") != seen[1]:
+        seen[0], seen[1] = seen[0] + 1, record.get("pass")
     existing = __lingua_magic_index_by_line.get(line)
     if len(__lingua_magic_results) < _LINGUA_MAGIC_RESULTS_CAP or existing is None:
         __lingua_magic_index_by_line[line] = len(__lingua_magic_results)
         __lingua_magic_results.append(record)
     else:
+        record["passes"] = seen[0]  # the cap keeps only this latest entry
         __lingua_magic_results[existing] = record
 
 def __mc(line, expr_fn, directive=None, kind=None):
