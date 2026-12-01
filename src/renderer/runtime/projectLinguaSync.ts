@@ -5,6 +5,7 @@ import {
   parseProjectSqlQuery,
   PROJECT_LINGUA_HTTP_DIR,
   PROJECT_LINGUA_SQL_DIR,
+  redactUrlSecretsForShare,
   serializeProjectHttpRequest,
   serializeProjectSqlQuery,
 } from '../../shared/projectLinguaSync';
@@ -22,6 +23,62 @@ export interface ProjectLinguaSyncResult {
 
 function getActiveProjectRootId() {
   return useProjectStore.getState().currentProject?.rootId ?? null;
+}
+
+type ProjectLinguaFs = NonNullable<Window['lingua']>['fs'];
+type ProjectRootId = Parameters<ProjectLinguaFs['readdir']>[0];
+
+/** A missing folder means there is nothing to import, so readdir failure is not an error. */
+async function listProjectLinguaFiles(
+  fs: ProjectLinguaFs,
+  rootId: ProjectRootId,
+  dir: string,
+  extension: string
+): Promise<Array<{ name: string }> | null> {
+  try {
+    const entries = await fs.readdir(rootId, asRelativePath(dir));
+    return entries
+      .filter((entry) => !entry.isDirectory && entry.name.toLowerCase().endsWith(extension))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  } catch {
+    return null;
+  }
+}
+
+const IMPORT_NOTICE_KEYS = {
+  http: {
+    partial: 'projectLingua.http.importPartial',
+    nothing: 'projectLingua.http.nothingToImport',
+    imported: 'projectLingua.http.imported',
+  },
+  sql: {
+    partial: 'projectLingua.sql.importPartial',
+    nothing: 'projectLingua.sql.nothingToImport',
+    imported: 'projectLingua.sql.imported',
+  },
+} as const;
+
+function reportImportOutcome(
+  surface: keyof typeof IMPORT_NOTICE_KEYS,
+  count: number,
+  failedCount: number
+): ProjectLinguaSyncResult {
+  const keys = IMPORT_NOTICE_KEYS[surface];
+  if (failedCount > 0) {
+    pushErrorNotice(keys.partial, { values: { count, failed: failedCount } });
+    return { ok: false, count, reason: 'error' };
+  }
+  if (count === 0) {
+    pushInfoNotice(keys.nothing);
+    return { ok: true, count: 0 };
+  }
+  pushSuccessNotice(keys.imported, { values: { count } });
+  return { ok: true, count };
+}
+
+// Export blanks secret URL params, so compare redacted forms or every round trip duplicates.
+function httpDedupeKey(request: { method: string; name: string; url: string }): string {
+  return `${request.method}:${request.name}:${redactUrlSecretsForShare(request.url)}`;
 }
 
 /** Export current HTTP requests to `.lingua/http/*.json` inside the open project (zero secrets). */
@@ -55,44 +112,38 @@ export async function exportHttpToProjectLingua(): Promise<ProjectLinguaSyncResu
 /** Import Git-tracked `.lingua/http/*.json` requests from the open project into the HTTP workspace. */
 export async function importHttpFromProjectLingua(): Promise<ProjectLinguaSyncResult> {
   const rootId = getActiveProjectRootId();
-  if (!rootId || !window.lingua?.fs) {
+  const fs = window.lingua?.fs;
+  if (!rootId || !fs) {
     pushInfoNotice('projectLingua.noProject');
     return { ok: false, count: 0, reason: 'no-project' };
   }
-  try {
-    const entries = await window.lingua.fs.readdir(rootId, asRelativePath(PROJECT_LINGUA_HTTP_DIR));
-    const jsonFiles = entries
-      .filter((entry) => !entry.isDirectory && entry.name.toLowerCase().endsWith('.json'))
-      .sort((a, b) => a.name.localeCompare(b.name));
+  const jsonFiles = await listProjectLinguaFiles(fs, rootId, PROJECT_LINGUA_HTTP_DIR, '.json');
+  if (!jsonFiles) return reportImportOutcome('http', 0, 0);
 
-    const existing = useWorkspaceToolStore.getState().requests;
-    const existingKeys = new Set(existing.map((r) => `${r.method}:${r.name}:${r.url}`));
-    const imported = [];
+  const existing = useWorkspaceToolStore.getState().requests;
+  const existingKeys = new Set(existing.map(httpDedupeKey));
+  const imported = [];
+  let failedCount = 0;
 
-    for (const entry of jsonFiles) {
-      const rel = asRelativePath(`${PROJECT_LINGUA_HTTP_DIR}/${entry.name}`);
-      const content = await window.lingua.fs.read(rootId, rel);
-      const fallback = entry.name.replace(/\.json$/i, '');
-      const parsed = parseProjectHttpRequest(content, fallback, () => crypto.randomUUID());
-      if (!parsed) continue;
-      const dedupeKey = `${parsed.method}:${parsed.name}:${parsed.url}`;
-      if (existingKeys.has(dedupeKey)) continue;
-      existingKeys.add(dedupeKey);
-      imported.push(parsed);
+  for (const entry of jsonFiles) {
+    let content: string;
+    try {
+      content = await fs.read(rootId, asRelativePath(`${PROJECT_LINGUA_HTTP_DIR}/${entry.name}`));
+    } catch {
+      failedCount += 1;
+      continue;
     }
-
-    if (imported.length === 0) {
-      pushInfoNotice('projectLingua.http.nothingToImport');
-      return { ok: true, count: 0 };
-    }
-
-    useWorkspaceToolStore.getState().createRequests(imported);
-    pushSuccessNotice('projectLingua.http.imported', { values: { count: imported.length } });
-    return { ok: true, count: imported.length };
-  } catch {
-    pushInfoNotice('projectLingua.http.nothingToImport');
-    return { ok: false, count: 0, reason: 'empty' };
+    const fallback = entry.name.replace(/\.json$/i, '');
+    const parsed = parseProjectHttpRequest(content, fallback, () => crypto.randomUUID());
+    if (!parsed) continue;
+    const dedupeKey = httpDedupeKey(parsed);
+    if (existingKeys.has(dedupeKey)) continue;
+    existingKeys.add(dedupeKey);
+    imported.push(parsed);
   }
+
+  if (imported.length > 0) useWorkspaceToolStore.getState().createRequests(imported);
+  return reportImportOutcome('http', imported.length, failedCount);
 }
 
 /** Export saved SQL queries to `.lingua/sql/*.sql` inside the open project (zero credentials). */
@@ -126,46 +177,41 @@ export async function exportSqlToProjectLingua(): Promise<ProjectLinguaSyncResul
 /** Import Git-tracked `.lingua/sql/*.sql` queries from the open project into the SQL workspace. */
 export async function importSqlFromProjectLingua(): Promise<ProjectLinguaSyncResult> {
   const rootId = getActiveProjectRootId();
-  if (!rootId || !window.lingua?.fs) {
+  const fs = window.lingua?.fs;
+  if (!rootId || !fs) {
     pushInfoNotice('projectLingua.noProject');
     return { ok: false, count: 0, reason: 'no-project' };
   }
-  try {
-    const entries = await window.lingua.fs.readdir(rootId, asRelativePath(PROJECT_LINGUA_SQL_DIR));
-    const sqlFiles = entries
-      .filter((entry) => !entry.isDirectory && entry.name.toLowerCase().endsWith('.sql'))
-      .sort((a, b) => a.name.localeCompare(b.name));
+  const sqlFiles = await listProjectLinguaFiles(fs, rootId, PROJECT_LINGUA_SQL_DIR, '.sql');
+  if (!sqlFiles) return reportImportOutcome('sql', 0, 0);
 
-    const store = useWorkspaceSqlStore.getState();
-    const existingKeys = new Set(store.queries.map((q) => `${q.name}:${q.query.trim()}`));
-    let count = 0;
+  const store = useWorkspaceSqlStore.getState();
+  const existingKeys = new Set(store.queries.map((q) => `${q.name}:${q.query.trim()}`));
+  let count = 0;
+  let failedCount = 0;
 
-    for (const entry of sqlFiles) {
-      const rel = asRelativePath(`${PROJECT_LINGUA_SQL_DIR}/${entry.name}`);
-      const content = await window.lingua.fs.read(rootId, rel);
-      const fallback = entry.name.replace(/\.sql$/i, '');
-      const parsed = parseProjectSqlQuery(content, fallback);
-      if (!parsed) continue;
-      const dedupeKey = `${parsed.name}:${parsed.sql.trim()}`;
-      if (existingKeys.has(dedupeKey)) continue;
-      existingKeys.add(dedupeKey);
-      const blank = createBlankSqlQuery({ id: crypto.randomUUID(), name: parsed.name });
-      store.createQuery({
-        ...blank,
-        query: parsed.sql,
-        ...(parsed.folder ? { folder: parsed.folder } : {}),
-      });
-      count += 1;
+  for (const entry of sqlFiles) {
+    let content: string;
+    try {
+      content = await fs.read(rootId, asRelativePath(`${PROJECT_LINGUA_SQL_DIR}/${entry.name}`));
+    } catch {
+      failedCount += 1;
+      continue;
     }
-
-    if (count === 0) {
-      pushInfoNotice('projectLingua.sql.nothingToImport');
-      return { ok: true, count: 0 };
-    }
-    pushSuccessNotice('projectLingua.sql.imported', { values: { count } });
-    return { ok: true, count };
-  } catch {
-    pushInfoNotice('projectLingua.sql.nothingToImport');
-    return { ok: false, count: 0, reason: 'empty' };
+    const fallback = entry.name.replace(/\.sql$/i, '');
+    const parsed = parseProjectSqlQuery(content, fallback);
+    if (!parsed) continue;
+    const dedupeKey = `${parsed.name}:${parsed.sql.trim()}`;
+    if (existingKeys.has(dedupeKey)) continue;
+    existingKeys.add(dedupeKey);
+    const blank = createBlankSqlQuery({ id: crypto.randomUUID(), name: parsed.name });
+    store.createQuery({
+      ...blank,
+      query: parsed.sql,
+      ...(parsed.folder ? { folder: parsed.folder } : {}),
+    });
+    count += 1;
   }
+
+  return reportImportOutcome('sql', count, failedCount);
 }

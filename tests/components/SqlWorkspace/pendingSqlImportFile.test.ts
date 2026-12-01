@@ -1,0 +1,54 @@
+import { renderHook } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  requestSqlImportFile,
+  useSqlImportFileRequest,
+  type SqlImportFileBlock,
+} from '@/components/SqlWorkspace/pendingSqlSample';
+
+const pushInfoNotice = vi.hoisted(() => vi.fn());
+
+vi.mock('../../../src/renderer/utils/statusNotice', () => ({
+  pushInfoNotice,
+}));
+
+function csv(name: string): File {
+  return new File(['a,b\n1,2\n'], name, { type: 'text/csv' });
+}
+
+beforeEach(() => {
+  pushInfoNotice.mockClear();
+});
+
+describe('useSqlImportFileRequest', () => {
+  it('hands a window drop to the import when the panel is idle', () => {
+    const apply = vi.fn();
+    renderHook(() => useSqlImportFileRequest(apply, null));
+
+    const file = csv('first.csv');
+    requestSqlImportFile(file);
+
+    expect(apply).toHaveBeenCalledWith(file);
+    expect(pushInfoNotice).not.toHaveBeenCalled();
+  });
+
+  it.each<[SqlImportFileBlock, string]>([
+    ['busy', 'universalDrop.sqlImportBusy'],
+    ['remote', 'universalDrop.sqlImportRemote'],
+  ])('ignores a drop while %s and tells the user', (blocked, key) => {
+    const apply = vi.fn();
+    const { rerender } = renderHook(
+      ({ gate }: { gate: SqlImportFileBlock | null }) => useSqlImportFileRequest(apply, gate),
+      { initialProps: { gate: blocked as SqlImportFileBlock | null } }
+    );
+
+    requestSqlImportFile(csv('second.csv'));
+
+    expect(apply).not.toHaveBeenCalled();
+    expect(pushInfoNotice).toHaveBeenCalledWith(key, { values: { name: 'second.csv' } });
+
+    // The ignored file must not replay once the gate opens.
+    rerender({ gate: null });
+    expect(apply).not.toHaveBeenCalled();
+  });
+});

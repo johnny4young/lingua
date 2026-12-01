@@ -342,7 +342,7 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
     },
     [sqlImport]
   );
-  useSqlImportFileRequest(useCallback((file: File) => handleStartImport(file, 'drop'), [handleStartImport]));
+  const handleDroppedImport = useCallback((file: File) => handleStartImport(file, 'drop'), [handleStartImport]);
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const handlePickImport = useCallback(() => importInputRef.current?.click(), []);
 
@@ -481,6 +481,8 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
   });
   const { activeConnection } = remote;
   useSqlSampleRequest(catalogLoaded, activeConnection ? null : handleTrySample);
+  // Same gates as an Explorer drop: never over an open preview, a running import, or a remote tree.
+  useSqlImportFileRequest(handleDroppedImport, importBusy ? 'busy' : remote.renderRemoteTree ? 'remote' : null);
   useSqlQueryRequest(handleCreate);
   const instantSql = useInstantSqlChannel(!activeConnection);
 

@@ -17,6 +17,8 @@ export const PROJECT_LINGUA_SQL_DIR = '.lingua/sql';
 
 const SENSITIVE_HEADER_PATTERN = /(authorization|cookie|token|secret|api[-_]?key|password|passwd|credential|csrf|xsrf|session)/i;
 const SENSITIVE_QUERY_PARAM_PATTERN = /^(token|access_?token|refresh_?token|id_?token|api_?key|apikey|secret|password|passwd|auth|auth_?token|key|client_?secret|signature|sig|session|csrf_?token)$/i;
+// Presigned URLs (X-Amz-Signature, X-Goog-Credential, private_token) carry secrets under vendor-prefixed names.
+const SENSITIVE_QUERY_PARAM_SUBSTRING = /(signature|credential|token|secret|passw(?:or)?d|api[-_]?key)/i;
 const BEARER_OR_JWT_IN_TEXT = /\b(Bearer\s+[A-Za-z0-9._~+/=-]{8,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b/g;
 
 const ALLOWED_METHODS = new Set<HttpMethod>([
@@ -35,6 +37,8 @@ interface ProjectLinguaHttpFileV1 {
   readonly name: string;
   readonly method: HttpMethod;
   readonly url: string;
+  readonly transport?: HttpRequestV1['transport'];
+  readonly timeoutMs?: number;
   readonly headers: HttpRequestHeader[];
   readonly queryParams?: HttpQueryParam[];
   readonly body?: HttpRequestBody;
@@ -52,6 +56,16 @@ export interface ParsedProjectSqlFile {
 
 export function isSensitiveHttpHeaderName(name: string): boolean {
   return SENSITIVE_HEADER_PATTERN.test(name.trim());
+}
+
+/** Query parameter names whose values must never leave the machine (URL params, queryParams, form bodies). */
+function isSensitiveQueryParamName(name: string): boolean {
+  const key = name.trim();
+  return (
+    SENSITIVE_QUERY_PARAM_PATTERN.test(key) ||
+    SENSITIVE_QUERY_PARAM_SUBSTRING.test(key) ||
+    looksSecret(key)
+  );
 }
 
 /** Strip embedded URL userinfo (`user:pass@`) and blank sensitive query parameters. */
@@ -78,7 +92,7 @@ export function redactUrlSecretsForShare(rawUrl: string): string {
         // keep raw key
       }
       const value = part.slice(eq + 1);
-      if (SENSITIVE_QUERY_PARAM_PATTERN.test(decodedKey) || looksSecretValue(value)) {
+      if (isSensitiveQueryParamName(decodedKey) || looksSecretValue(value)) {
         return `${key}=`;
       }
       return part;
@@ -101,9 +115,7 @@ function redactJsonValue(value: unknown, depth = 0): unknown {
     const out: Record<string, unknown> = {};
     for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
       if (
-        (SENSITIVE_QUERY_PARAM_PATTERN.test(key) ||
-          SENSITIVE_HEADER_PATTERN.test(key) ||
-          looksSecret(key)) &&
+        (isSensitiveQueryParamName(key) || SENSITIVE_HEADER_PATTERN.test(key)) &&
         typeof entry === 'string'
       ) {
         out[key] = '';
@@ -136,9 +148,8 @@ export function redactHttpBodyForShare(body: HttpRequestBody | undefined): HttpR
     const out = new URLSearchParams();
     for (const [key, value] of params.entries()) {
       const secret =
-        SENSITIVE_QUERY_PARAM_PATTERN.test(key) ||
+        isSensitiveQueryParamName(key) ||
         SENSITIVE_HEADER_PATTERN.test(key) ||
-        looksSecret(key) ||
         looksSecretValue(value);
       out.append(key, secret ? '' : value);
     }
@@ -209,7 +220,7 @@ export function serializeProjectHttpRequest(request: HttpRequestV1): string {
   });
 
   const queryParams = request.queryParams?.map((param) =>
-    SENSITIVE_QUERY_PARAM_PATTERN.test(param.key) || looksSecretValue(param.value)
+    isSensitiveQueryParamName(param.key) || looksSecretValue(param.value)
       ? { key: param.key, value: '', enabled: param.enabled }
       : { key: param.key, value: param.value, enabled: param.enabled }
   );
@@ -229,6 +240,8 @@ export function serializeProjectHttpRequest(request: HttpRequestV1): string {
     name: request.name,
     method: request.method,
     url: redactUrlSecretsForShare(request.url),
+    ...(request.transport && request.transport !== 'http' ? { transport: request.transport } : {}),
+    ...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}),
     headers,
     ...(queryParams && queryParams.length > 0 ? { queryParams } : {}),
     ...(body ? { body } : {}),
@@ -280,6 +293,8 @@ export function parseProjectHttpRequest(
     method,
     url,
     headers,
+    ...(obj.transport !== undefined ? { transport: obj.transport } : {}),
+    ...(obj.timeoutMs !== undefined ? { timeoutMs: obj.timeoutMs } : {}),
     ...(obj.queryParams !== undefined ? { queryParams: obj.queryParams } : {}),
     ...(obj.body !== undefined ? { body: obj.body } : {}),
     ...(obj.auth !== undefined ? { auth: obj.auth } : {}),

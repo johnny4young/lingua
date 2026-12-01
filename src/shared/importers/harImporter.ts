@@ -29,8 +29,8 @@ interface ParsedHarRequest {
 
 export interface HarParseResult {
   readonly requests: ParsedHarRequest[];
-  readonly skippedCount: number;
-  readonly redactedHeaderCount: number;
+  /** Entries past HAR_MAX_ENTRIES, so the import notice can say the file was cut short. */
+  readonly truncatedCount: number;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -96,36 +96,33 @@ function parseHarBody(postData: unknown): HttpRequestBody | undefined {
  */
 export function parseHarRequests(source: string): HarParseResult {
   if (source.length === 0 || source.length > HAR_MAX_SOURCE_BYTES) {
-    return { requests: [], skippedCount: 0, redactedHeaderCount: 0 };
+    return { requests: [], truncatedCount: 0 };
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(source);
   } catch {
-    return { requests: [], skippedCount: 0, redactedHeaderCount: 0 };
+    return { requests: [], truncatedCount: 0 };
   }
   if (!isHarDocument(parsed)) {
-    return { requests: [], skippedCount: 0, redactedHeaderCount: 0 };
+    return { requests: [], truncatedCount: 0 };
   }
   const entries = (parsed as { log: { entries: unknown[] } }).log.entries;
   const requests: ParsedHarRequest[] = [];
-  let skippedCount = 0;
-  let redactedHeaderCount = 0;
+  let truncatedCount = 0;
 
   for (const entry of entries) {
     if (requests.length >= HAR_MAX_ENTRIES) {
-      skippedCount += 1;
+      truncatedCount += 1;
       continue;
     }
     if (!isRecord(entry) || !isRecord(entry.request)) {
-      skippedCount += 1;
       continue;
     }
     const req = entry.request;
     const method = normalizeMethod(req.method);
     const rawUrl = typeof req.url === 'string' ? req.url.trim() : '';
     if (!method || (!rawUrl.startsWith('http://') && !rawUrl.startsWith('https://'))) {
-      skippedCount += 1;
       continue;
     }
     const url = redactUrlSecretsForShare(rawUrl);
@@ -140,7 +137,6 @@ export function parseHarRequests(source: string): HarParseResult {
         if (lower === 'host' || lower === 'content-length') continue;
         const rawValue = typeof item.value === 'string' ? item.value : '';
         if (isSensitiveHttpHeaderName(name) || looksSecretValue(rawValue)) {
-          redactedHeaderCount += 1;
           headers.push({ name, value: '', enabled: false });
         } else {
           headers.push({ name, value: rawValue, enabled: true });
@@ -157,5 +153,5 @@ export function parseHarRequests(source: string): HarParseResult {
     });
   }
 
-  return { requests, skippedCount, redactedHeaderCount };
+  return { requests, truncatedCount };
 }
