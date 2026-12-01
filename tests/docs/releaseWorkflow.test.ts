@@ -39,9 +39,9 @@ describe('release workflow', () => {
     : { scripts: {}, devDependencies: {} };
 
   it('builds each platform with electron-builder (not Electron Forge makers)', () => {
-    expect(workflow).toMatch(/npx electron-builder --mac/u);
-    expect(workflow).toMatch(/npx electron-builder --win/u);
-    expect(workflow).toMatch(/npx electron-builder --linux/u);
+    expect(workflow).toMatch(/pnpm exec electron-builder --mac/u);
+    expect(workflow).toMatch(/pnpm exec electron-builder --win/u);
+    expect(workflow).toMatch(/pnpm exec electron-builder --linux/u);
     expect(workflow).toContain('pnpm run build:desktop-bundles');
     // The Forge maker/publish path is retired.
     expect(workflow).not.toContain('electron-forge');
@@ -50,7 +50,7 @@ describe('release workflow', () => {
 
   it('validates the shipped Linux AppImage and update manifest without the retired Forge package verifier', () => {
     const linuxJob = workflow.match(/\n {2}build-linux:[\s\S]*?(?=\n {2}publish:)/u)?.[0] ?? '';
-    expect(linuxJob).toContain('npx electron-builder --linux --publish never');
+    expect(linuxJob).toContain('pnpm exec electron-builder --linux --publish never');
     expect(linuxJob).toContain('node scripts/validate-linux-package.mjs --root out-builder');
     expect(linuxJob).toContain('out-builder/*.AppImage');
     expect(linuxJob).not.toContain('validate-linux-release-artifacts.mjs');
