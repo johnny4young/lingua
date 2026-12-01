@@ -10,7 +10,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { load } from 'js-yaml';
 import { describe, expect, it } from 'vitest';
@@ -331,12 +331,14 @@ for FAKE_DIFF in "$@"; do (eval "$PICK"); echo "---"; done`;
         windows: 'true',
         web_e2e: 'false',
       });
+      // tests/e2e drives the CLI in-process, so CLI paths run the web suite.
       expect(lane(['src/cli/parseArgs.ts'])).toEqual({
         macos: 'true',
         sql_engines: 'false',
         windows: 'true',
-        web_e2e: 'false',
+        web_e2e: 'true',
       });
+      expect(lane(['tests/cli/io-fake.ts']).web_e2e).toBe('true');
       // Unrecognized root/config files fail closed across all four lanes.
       for (const rootFile of [
         'vitest.config.mts',
@@ -352,7 +354,7 @@ for FAKE_DIFF in "$@"; do (eval "$PICK"); echo "---"; done`;
       expect(lane(['docs/USAGE.md'], { BASE_SHA: '' })).toEqual(allTrue);
     });
 
-    it('runs macOS, sql-engines, and windows for every file their guarded tests import', () => {
+    it('runs macOS, sql-engines, windows, and web e2e for every file their guarded tests import', () => {
       const repoRoot = resolve(__dirname, '../..');
       const config = readFileSync(join(repoRoot, 'playwright.website-downloads.config.mts'), 'utf-8');
       const testDir = /testDir:\s*'\.\/([^']+)'/.exec(config)?.[1];
@@ -371,12 +373,17 @@ for FAKE_DIFF in "$@"; do (eval "$PICK"); echo "---"; done`;
           return match ? match[1]!.trim().split(/\s+/u).filter(f => f.startsWith('tests/')) : [];
         });
 
-      const checks: Array<{ key: 'macos' | 'sql_engines' | 'windows'; entries: string[] }> = [
+      const webE2eEntries = readdirSync(join(repoRoot, 'tests/e2e'))
+        .filter(name => name.endsWith('.spec.ts'))
+        .map(name => `tests/e2e/${name}`);
+
+      const checks: Array<{ key: 'macos' | 'sql_engines' | 'windows' | 'web_e2e'; entries: string[] }> = [
         { key: 'macos', entries: macosEntries },
         { key: 'sql_engines', entries: extractVitestFiles('sql-engines') },
         { key: 'windows', entries: extractVitestFiles('windows-path-hardening') },
+        { key: 'web_e2e', entries: webE2eEntries },
       ];
-      for (const { key, entries } of checks) {
+      const ownersByKey = checks.map(({ key, entries }) => {
         expect(entries.length, `${key} entries`).toBeGreaterThan(0);
         const ownerByFile = new Map<string, string>();
         for (const entry of entries) {
@@ -385,12 +392,17 @@ for FAKE_DIFF in "$@"; do (eval "$PICK"); echo "---"; done`;
             if (!ownerByFile.has(file)) ownerByFile.set(file, importChain(parents, file).join(' > '));
           }
         }
-        const files = [...ownerByFile.keys()];
-        const picked = lanes(files.map(file => [file]));
-        const skipped = files.filter((_, index) => picked[index]?.[key] !== 'true');
+        return { key, ownerByFile };
+      });
+      // One shell pass over the union: each file costs a full lane-script eval.
+      const files = [...new Set(ownersByKey.flatMap(({ ownerByFile }) => [...ownerByFile.keys()]))];
+      const picked = lanes(files.map(file => [file]));
+      const pickedByFile = new Map(files.map((file, index) => [file, picked[index]]));
+      for (const { key, ownerByFile } of ownersByKey) {
+        const skipped = [...ownerByFile.keys()].filter(file => pickedByFile.get(file)?.[key] !== 'true');
         expect(skipped.map(file => `${key}: ${ownerByFile.get(file)}`)).toEqual([]);
       }
-    }, 15_000);
+    }, 60_000);
   });
 
   it('qualifies native output in the macOS PR app without replacing existing gates', () => {
