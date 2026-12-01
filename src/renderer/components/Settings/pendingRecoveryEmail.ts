@@ -24,10 +24,16 @@ export function peekRecoveryPrefill(): string | null {
   return pendingEmail;
 }
 
-/** Subscribe a mounted License section. Returns any email stashed after the initializer ran, and the unsubscribe callback. */
-export function subscribeRecoveryPrefill(listener: Listener): { late: string | null; unsubscribe: () => void } {
+/** Subscribe a mounted License section; an email stashed after its initializer ran is replayed to the listener. */
+export function subscribeRecoveryPrefill(listener: Listener): () => void {
   const late = pendingEmail;
   pendingEmail = null;
   listeners.add(listener);
-  return { late, unsubscribe: () => listeners.delete(listener) };
+  // Replayed off the effect's call stack so the subscriber never sets state synchronously inside its effect.
+  if (late !== null) queueMicrotask(() => {
+    if (listeners.has(listener)) listener(late);
+  });
+  return () => {
+    listeners.delete(listener);
+  };
 }

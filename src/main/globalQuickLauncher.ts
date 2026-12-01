@@ -112,7 +112,8 @@ export interface QuickLauncherTriggerDeps {
   /** True once a loaded window's renderer has subscribed to the open event. */
   isRendererReady(): boolean;
   hasWindow(): boolean;
-  createWindow(): void;
+  /** Returns whether a main window is now being created. */
+  createWindow(): boolean;
   focusWindow(): void;
   sendOpen(): void;
 }
@@ -140,8 +141,8 @@ export function createQuickLauncherTrigger(deps: QuickLauncherTriggerDeps): Quic
         open();
         return;
       }
-      pendingOpen = true;
-      if (!deps.hasWindow()) deps.createWindow();
+      // Only wait for a window that is loading or being created, or a later unrelated window would open the palette.
+      pendingOpen = deps.hasWindow() || deps.createWindow();
     },
     rendererReady() {
       if (!pendingOpen || !deps.isRendererReady()) return;

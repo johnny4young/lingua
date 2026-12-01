@@ -116,12 +116,12 @@ function focusMainWindow() {
 }
 
 /** Same path as `activate`: recreate the window when the app outlived it on macOS. */
-function ensureMainWindow() {
-  if (!initialized || startup.signal.aborted) return;
-  if (mainWindow && !mainWindow.isDestroyed()) return;
-  if (BrowserWindow.getAllWindows().length === 0) {
-    void startup.run('renderer-load', createWindow);
-  }
+function ensureMainWindow(): boolean {
+  if (!initialized || startup.signal.aborted) return false;
+  if (mainWindow && !mainWindow.isDestroyed()) return false;
+  if (BrowserWindow.getAllWindows().length !== 0) return false;
+  void startup.run('renderer-load', createWindow);
+  return true;
 }
 
 const quickLauncherTrigger = createQuickLauncherTrigger({

@@ -44,7 +44,7 @@ The format follows Keep a Changelog and groups changes by release.
 - The license server Worker moves to hono 4.13.23+ and ws 8.21.1+, the update server Worker moves to ws 8.21.1+, and the root workspace raises its hono override floor to 4.13.23+ with range floors instead of frozen exact pins.
 - The desktop main process stops honouring a time-bound license once its grace window ends, matching the app UI, so Pro-only database connections follow the same expiry.
 - Exported `.lingua/` requests, HAR imports and HTTP capsules blank presigned-URL signatures, credentials and tokens, capsules keep the rest of the URL byte-identical, and capsule error text is redacted too.
-- CLI and desktop native runs block `DYLD_FALLBACK_LIBRARY_PATH`, and the CLI also blocks `PERL5OPT`.
+- CLI and desktop native runs block `DYLD_FALLBACK_LIBRARY_PATH` and `DYLD_FALLBACK_FRAMEWORK_PATH`, and the CLI also blocks `PERL5OPT`.
 
 ## [2.4.0] — 2026-11-29
 

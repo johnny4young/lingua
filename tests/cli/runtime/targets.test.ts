@@ -353,6 +353,18 @@ describe('CLI execution target resolution', () => {
     });
   });
 
+  it('rejects npm script arguments cmd.exe cannot carry as a user input error', async () => {
+    const run = npmScriptCommand(
+      'start',
+      ['line\nbreak'],
+      { COMSPEC: 'C:\\Windows\\System32\\cmd.exe', PATH: 'C:\\nodejs' },
+      'win32',
+      async () => true
+    );
+    await expect(run).rejects.toBeInstanceOf(ExecutionTargetError);
+    await expect(run).rejects.toMatchObject({ reason: 'invalid-program-args' });
+  });
+
   it('leaves npm unresolved on Windows without a trusted COMSPEC or launcher', async () => {
     const env = { COMSPEC: 'cmd.exe', PATH: 'C:\\nodejs' };
     expect(await npmScriptCommand('dev', [], env, 'win32', async () => true)).toEqual({

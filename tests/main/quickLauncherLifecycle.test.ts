@@ -5,15 +5,17 @@ import {
 } from '../../src/main/globalQuickLauncher';
 import { createQuitDisposalHandler } from '../../src/main/quitDisposal';
 
-function triggerHarness(initial: { ready: boolean; window: boolean }) {
-  const state = { ...initial };
+function triggerHarness(initial: { ready: boolean; window: boolean; canCreate?: boolean }) {
+  const state = { canCreate: true, ...initial };
   const events: string[] = [];
   const trigger = createQuickLauncherTrigger({
     isRendererReady: () => state.ready,
     hasWindow: () => state.window,
     createWindow: () => {
+      if (!state.canCreate) return false;
       events.push('create');
       state.window = true;
+      return true;
     },
     focusWindow: () => events.push('focus'),
     sendOpen: () => events.push('open'),
@@ -43,6 +45,18 @@ describe('global quick launcher trigger', () => {
 
     trigger.rendererReady();
     expect(events).toEqual(['create', 'focus', 'open']);
+  });
+
+  it('drops the request when no main window can be created, so a later window does not pop the palette', () => {
+    const { state, events, trigger } = triggerHarness({ ready: false, window: false, canCreate: false });
+    trigger.trigger();
+    expect(events).toEqual([]);
+
+    // The main window appears later for an unrelated reason (Dock click).
+    state.window = true;
+    state.ready = true;
+    trigger.rendererReady();
+    expect(events).toEqual([]);
   });
 
   it('does not open the palette on a renderer reload nobody asked for', () => {

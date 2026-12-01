@@ -278,6 +278,12 @@ describe('Git-friendly .lingua/ project sync', () => {
     expect(json).toContain('"value": "3"');
   });
 
+  it('blanks the same secret query names as HTTP capsules', () => {
+    expect(redactUrlSecretsForShare('https://h/x?pwd=p1&pass=p2&bearer=b3&session_id=s4&page=1')).toBe(
+      'https://h/x?pwd=&pass=&bearer=&session_id=&page=1'
+    );
+  });
+
   it('round-trips live transport and timeout so WebSocket and SSE requests stay live', () => {
     const base = createBlankHttpRequest({ id: 'req-ws', name: 'Ticker' });
     const json = serializeProjectHttpRequest({

@@ -95,7 +95,6 @@ export function StartPromptEditor({
 
   const monacoRef = useRef<Monaco | null>(null);
   const monacoLanguageRef = useRef(monacoLanguage);
-  monacoLanguageRef.current = monacoLanguage;
   const handleBeforeMount = useCallback((monaco: Monaco) => {
     monacoRef.current = monaco;
     defineCustomThemes(monaco);
@@ -103,6 +102,7 @@ export function StartPromptEditor({
   }, []);
   // beforeMount runs once; a language picked after mount (Python is lazy) needs its own load.
   useEffect(() => {
+    monacoLanguageRef.current = monacoLanguage;
     if (monacoRef.current) void registerLanguageOnce(monacoRef.current, monacoLanguage);
   }, [monacoLanguage]);
 

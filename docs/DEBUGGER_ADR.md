@@ -239,7 +239,8 @@ remain JS/TS-only until a separate native-expression policy is accepted.
   full-width editor, and inline values stay in the editor.
 - **UX refinement shipped 2026-05-12.** The toolbar now groups
   **Run** and **Debug** into one split dropdown for JS/TS. Run ignores
-  breakpoints; Debug is explicit, requires an enabled breakpoint,
+  breakpoints; Debug is explicit, requires an enabled breakpoint (since
+  2026-11, Debug with none pauses on the first executable statement),
   attaches the pause protocol, streams console output while paused,
   suspends the parent timeout during the pause, maps instrumented
   console lines back to the user's source, highlights the paused

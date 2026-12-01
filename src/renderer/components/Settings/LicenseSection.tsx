@@ -209,11 +209,7 @@ export function LicenseSection() {
   // renderer-driven recoverHint (stale-token branch) stays derived at render
   // time so we don't need a synchronous state mirror inside an effect.
   const [recoveryPrefill, setRecoveryPrefill] = useState<string | null>(() => peekRecoveryPrefill());
-  useEffect(() => {
-    const { late, unsubscribe } = subscribeRecoveryPrefill(setRecoveryPrefill);
-    if (late) setRecoveryPrefill(late);
-    return unsubscribe;
-  }, []);
+  useEffect(() => subscribeRecoveryPrefill(setRecoveryPrefill), []);
   const recoveryPrefillEmail = recoverHint?.email ?? recoveryPrefill;
 
   const handleDismissRecoverHint = useCallback(() => {

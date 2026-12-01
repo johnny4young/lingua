@@ -32,6 +32,7 @@ describe('CLI runtime environment', () => {
       'LD_PRELOAD',
       'DYLD_INSERT_LIBRARIES',
       'DYLD_FALLBACK_LIBRARY_PATH',
+      'DYLD_FALLBACK_FRAMEWORK_PATH',
       'RUBYOPT',
       'PERL5OPT',
       'PYTHONSTARTUP',

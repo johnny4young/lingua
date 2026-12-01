@@ -8,7 +8,7 @@ import path from 'node:path';
 import { isSea } from 'node:sea';
 
 import { sourceRequiresModuleInput } from '../../shared/nodeSourceMode';
-import { cmdShimVerbatimArgs } from '../../shared/windowsCmdShim';
+import { cmdShimVerbatimArgs, isCmdShimSafeArgument } from '../../shared/windowsCmdShim';
 import {
   pythonCommandCandidates,
   resolvePythonInterpreter,
@@ -22,7 +22,8 @@ export type ExecutionTargetReason =
   | 'unsupported-language'
   | 'unsupported-runtime-mode'
   | 'invalid-project-manifest'
-  | 'no-project-entry';
+  | 'no-project-entry'
+  | 'invalid-program-args';
 
 export class ExecutionTargetError extends Error {
   constructor(
@@ -563,6 +564,12 @@ export async function npmScriptCommand(
 ): Promise<Pick<CliExecutionStep, 'command' | 'args' | 'windowsVerbatimArguments'>> {
   const npmArgs = ['run', script, '--', ...programArgs];
   if (platform !== 'win32') return { command: 'npm', args: npmArgs };
+  if (!programArgs.every(isCmdShimSafeArgument)) {
+    throw new ExecutionTargetError(
+      'invalid-program-args',
+      'Arguments for an npm script on Windows cannot contain line breaks or NUL bytes.'
+    );
+  }
   const comspec = env.COMSPEC ?? env.ComSpec;
   const npmCmd = await resolveAbsoluteOnPath('npm.cmd', env, fileExists);
   if (!comspec || !path.win32.isAbsolute(comspec) || !npmCmd) {

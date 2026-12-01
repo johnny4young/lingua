@@ -90,8 +90,19 @@ describe('.lingua/ project import', () => {
     expect(notices.info).not.toHaveBeenCalled();
   });
 
+  it('reports an unreadable .lingua/ folder as a failed sync instead of nothing to import', async () => {
+    fs.readdir.mockRejectedValue(new Error("Error invoking remote method 'fs:readdir': Error: EACCES: permission denied"));
+
+    expect(await importHttpFromProjectLingua()).toEqual({ ok: false, count: 0, reason: 'error' });
+    expect(await importSqlFromProjectLingua()).toEqual({ ok: false, count: 0, reason: 'error' });
+    expect(notices.error).toHaveBeenCalledWith('projectLingua.syncFailed');
+    expect(notices.info).not.toHaveBeenCalled();
+  });
+
   it('treats a missing .lingua/http/ folder as nothing to import', async () => {
-    fs.readdir.mockRejectedValue(new Error('ENOENT'));
+    fs.readdir.mockRejectedValue(
+      new Error("Error invoking remote method 'fs:readdir': Error: ENOENT: no such file or directory, scandir '.lingua/http'")
+    );
 
     const result = await importHttpFromProjectLingua();
 

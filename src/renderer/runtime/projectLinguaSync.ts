@@ -28,21 +28,27 @@ function getActiveProjectRootId() {
 type ProjectLinguaFs = NonNullable<Window['lingua']>['fs'];
 type ProjectRootId = Parameters<ProjectLinguaFs['readdir']>[0];
 
-/** A missing folder means there is nothing to import, so readdir failure is not an error. */
+/** A missing folder (`null`) means nothing to import; any other readdir failure is a real error. */
 async function listProjectLinguaFiles(
   fs: ProjectLinguaFs,
   rootId: ProjectRootId,
   dir: string,
   extension: string
-): Promise<Array<{ name: string }> | null> {
+): Promise<Array<{ name: string }> | null | 'unreadable'> {
   try {
     const entries = await fs.readdir(rootId, asRelativePath(dir));
     return entries
       .filter((entry) => !entry.isDirectory && entry.name.toLowerCase().endsWith(extension))
       .sort((a, b) => a.name.localeCompare(b.name));
-  } catch {
-    return null;
+  } catch (error) {
+    // IPC drops `code`, so the errno survives only in the message.
+    return /\bENOENT\b/.test(error instanceof Error ? error.message : String(error)) ? null : 'unreadable';
   }
+}
+
+function reportUnreadableFolder(): ProjectLinguaSyncResult {
+  pushErrorNotice('projectLingua.syncFailed');
+  return { ok: false, count: 0, reason: 'error' };
 }
 
 const IMPORT_NOTICE_KEYS = {
@@ -118,6 +124,7 @@ export async function importHttpFromProjectLingua(): Promise<ProjectLinguaSyncRe
     return { ok: false, count: 0, reason: 'no-project' };
   }
   const jsonFiles = await listProjectLinguaFiles(fs, rootId, PROJECT_LINGUA_HTTP_DIR, '.json');
+  if (jsonFiles === 'unreadable') return reportUnreadableFolder();
   if (!jsonFiles) return reportImportOutcome('http', 0, 0);
 
   const existing = useWorkspaceToolStore.getState().requests;
@@ -183,6 +190,7 @@ export async function importSqlFromProjectLingua(): Promise<ProjectLinguaSyncRes
     return { ok: false, count: 0, reason: 'no-project' };
   }
   const sqlFiles = await listProjectLinguaFiles(fs, rootId, PROJECT_LINGUA_SQL_DIR, '.sql');
+  if (sqlFiles === 'unreadable') return reportUnreadableFolder();
   if (!sqlFiles) return reportImportOutcome('sql', 0, 0);
 
   const store = useWorkspaceSqlStore.getState();

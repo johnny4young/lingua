@@ -331,7 +331,8 @@ export async function installScratchpadPackages(
     .filter((entry): entry is string => isValidScratchpadPackageSpec(entry))
     .map((entry) => entry.trim());
 
-  if (validSpecs.length === 0) {
+  // All or nothing: a partial install would still report every requested name as installed.
+  if (validSpecs.length === 0 || validSpecs.length !== rawSpecs.length) {
     const current = await listScratchpadPackages(options.userDataDir);
     return { ok: false, packages: current.packages, reason: 'invalid-spec' };
   }

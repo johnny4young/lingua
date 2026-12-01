@@ -1,8 +1,13 @@
 const CMD_META_CHARACTERS = /([()\][%!^"`<>&|;,= \t*?])/gu;
 const CMD_FORBIDDEN_CHARACTERS = /[\r\n\0]/u;
 
+/** cmd.exe cannot carry CR, LF or NUL through a shim line, so callers reject them as bad input first. */
+export function isCmdShimSafeArgument(value: string): boolean {
+  return !CMD_FORBIDDEN_CHARACTERS.test(value);
+}
+
 function assertSafeCmdShimToken(value: string): void {
-  if (CMD_FORBIDDEN_CHARACTERS.test(value)) {
+  if (!isCmdShimSafeArgument(value)) {
     throw new Error('Windows command shim arguments cannot contain CR, LF, or NUL bytes.');
   }
 }

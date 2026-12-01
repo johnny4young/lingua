@@ -10,15 +10,13 @@ import {
 import { parseHttpRequest } from './httpWorkspacePersistence';
 import { looksSecret, looksSecretValue } from './httpEnvironment';
 import { redactSqlSecretsOnAnyEngine } from './sqlStatements';
+import { isSensitiveQueryParamKey } from './sensitiveQueryParam';
 import type { SqlQueryV1 } from './sqlWorkspace';
 
 export const PROJECT_LINGUA_HTTP_DIR = '.lingua/http';
 export const PROJECT_LINGUA_SQL_DIR = '.lingua/sql';
 
 const SENSITIVE_HEADER_PATTERN = /(authorization|cookie|token|secret|api[-_]?key|password|passwd|credential|csrf|xsrf|session)/i;
-const SENSITIVE_QUERY_PARAM_PATTERN = /^(token|access_?token|refresh_?token|id_?token|api_?key|apikey|secret|password|passwd|auth|auth_?token|key|client_?secret|signature|sig|session|csrf_?token)$/i;
-// Presigned URLs (X-Amz-Signature, X-Goog-Credential, private_token) carry secrets under vendor-prefixed names.
-const SENSITIVE_QUERY_PARAM_SUBSTRING = /(signature|credential|token|secret|passw(?:or)?d|api[-_]?key)/i;
 const BEARER_OR_JWT_IN_TEXT = /\b(Bearer\s+[A-Za-z0-9._~+/=-]{8,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b/g;
 
 const ALLOWED_METHODS = new Set<HttpMethod>([
@@ -62,8 +60,7 @@ export function isSensitiveHttpHeaderName(name: string): boolean {
 function isSensitiveQueryParamName(name: string): boolean {
   const key = name.trim();
   return (
-    SENSITIVE_QUERY_PARAM_PATTERN.test(key) ||
-    SENSITIVE_QUERY_PARAM_SUBSTRING.test(key) ||
+    isSensitiveQueryParamKey(key) ||
     looksSecret(key)
   );
 }

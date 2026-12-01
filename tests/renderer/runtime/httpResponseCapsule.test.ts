@@ -231,4 +231,27 @@ describe('buildHttpResponseCapsule (HTTP capsule bridge)', () => {
     expect(capsule.source.content).toContain('X-Amz-Signature=<redacted>');
     expect(capsule.result.stderr).toContain('X-Amz-Signature=<redacted>');
   });
+
+  it('hides a URL password that itself contains @ in the request URL and in stderr', async () => {
+    const url = 'https://user:p@ssw0rd@api.example.com/v1';
+    const capsule = await buildHttpResponseCapsule({
+      ...ARGS,
+      request: makeReq({ url }),
+      response: makeRes({ kind: 'network-error', body: '', errorMessage: `connect failed for ${url}` }),
+    });
+    expect(capsule.source.content).not.toContain('ssw0rd');
+    expect(capsule.result.stderr).not.toContain('ssw0rd');
+    expect(capsule.source.content).toContain('https://user:<redacted>@api.example.com/v1');
+  });
+
+  it('redacts a large unbroken error text in linear time', async () => {
+    const huge = 'ab-'.repeat(80_000) + 'a'.repeat(80_000);
+    const started = performance.now();
+    await buildHttpResponseCapsule({
+      ...ARGS,
+      request: makeReq(),
+      response: makeRes({ kind: 'network-error', body: '', errorMessage: huge }),
+    });
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
 });

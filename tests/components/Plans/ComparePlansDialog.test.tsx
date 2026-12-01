@@ -100,9 +100,10 @@ describe('ComparePlansDialog', () => {
     await waitFor(() => expect(openLicense).toHaveBeenCalled());
     expect(onClose).toHaveBeenCalled();
     // The typed email reaches the recovery form instead of being dropped.
-    const { late, unsubscribe } = subscribeRecoveryPrefill(() => undefined);
+    const received: string[] = [];
+    const unsubscribe = subscribeRecoveryPrefill(email => received.push(email));
+    await waitFor(() => expect(received).toEqual(['used@example.com']));
     unsubscribe();
-    expect(late).toBe('used@example.com');
 
     startTrialSpy.mockRestore();
     setTokenSpy.mockRestore();

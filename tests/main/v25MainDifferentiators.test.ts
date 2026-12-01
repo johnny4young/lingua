@@ -124,6 +124,11 @@ describe('scratchpad npm package cache', () => {
     expect(bad.ok).toBe(false);
     expect(spawnedCalls).toHaveLength(0);
 
+    // One bad name rejects the batch, so the panel never marks it installed.
+    const mixed = await installScratchpadPackages(['dayjs', 'bad;name'], { userDataDir, spawnImpl: fakeSpawn });
+    expect(mixed).toMatchObject({ ok: false, reason: 'invalid-spec' });
+    expect(spawnedCalls).toHaveLength(0);
+
     const installed = await installScratchpadPackages(['dayjs@1.11.0'], {
       userDataDir,
       spawnImpl: fakeSpawn,
