@@ -98,8 +98,8 @@ function dialectToken(sql: string, i: number, dialect: Dialect): DialectToken | 
     return { end: sql.length, closed: false, kind: dialect.strings.includes(ch) ? 'string' : 'name' };
   }
   if (dialect.clickhouse && ch === '$' && !IDENTIFIER_CHAR.test(sql[i - 1] ?? '')) {
-    const end = heredocEnd(sql, i);
-    if (end !== -1) return { end, closed: true, kind: 'string' };
+    const heredoc = scanClickHouseHeredoc(sql, i);
+    if (heredoc) return heredoc;
   }
   return null;
 }
@@ -497,13 +497,18 @@ function dialectScan(sql: string, dialect: Dialect): DialectScan {
   return { code: code.trim().replace(/;\s*$/, ''), statements, unclosed, literals };
 }
 
-/** End of a ClickHouse heredoc: the tag is everything up to the next `$`, closed by the same tag. -1 when it is not one. */
-function heredocEnd(sql: string, start: number): number {
-  const tagEnd = sql.indexOf('$', start + 1);
-  if (tagEnd === -1) return -1;
-  const tag = sql.slice(start, tagEnd + 1);
-  const close = sql.indexOf(tag, tagEnd + 1);
-  return close === -1 ? -1 : close + tag.length;
+const CLICKHOUSE_HEREDOC_TAG = /\$([A-Za-z0-9_]*)\$/y;
+
+/** ClickHouse heredoc (`$tag$…$tag$`): tags allow ASCII word characters only; an unclosed tag consumes the rest. */
+function scanClickHouseHeredoc(sql: string, start: number): DialectToken | null {
+  CLICKHOUSE_HEREDOC_TAG.lastIndex = start;
+  const match = CLICKHOUSE_HEREDOC_TAG.exec(sql);
+  if (!match) return null;
+  const tag = match[0];
+  const close = sql.indexOf(tag, start + tag.length);
+  return close === -1
+    ? { end: sql.length, closed: false, kind: 'string' }
+    : { end: close + tag.length, closed: true, kind: 'string' };
 }
 
 /** Reads on MySQL that still lock or change the session: shared locks, assignments and named locks. */
@@ -543,7 +548,7 @@ const ESTIMABLE_LEAD = /^(select|with|values|table|insert|update|delete|merge|re
  * executable comment anywhere is refused, since MySQL runs it as code.
  */
 export function isEstimableSqlStatement(statement: string, engine?: SqlEngineKind): boolean {
-  if (statement.includes('/*!')) return false;
+  if (/\/\*M?!/.test(statement)) return false;
   return splitSqlStatements(statement, engine).length === 1 && ESTIMABLE_LEAD.test(statement.trimStart());
 }
 

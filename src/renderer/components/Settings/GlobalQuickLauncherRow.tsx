@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   GLOBAL_QUICK_LAUNCHER_PRESETS,
@@ -29,6 +29,7 @@ export function GlobalQuickLauncherRow() {
 
   const [busy, setBusy] = useState(false);
   const [errorReason, setErrorReason] = useState<GlobalQuickLauncherFailureReason | null>(null);
+  const mutationSeqRef = useRef(0);
 
   const bridge = typeof window !== 'undefined' ? window.lingua?.quickLauncher : undefined;
   const isDesktopAvailable = Boolean(bridge && window.lingua?.platform !== 'web');
@@ -37,10 +38,13 @@ export function GlobalQuickLauncherRow() {
   useEffect(() => {
     if (!isDesktopAvailable || !bridge || !enabled) return;
     let cancelled = false;
+    const seq = mutationSeqRef.current;
     void bridge
       .get()
       .then((state) => {
-        if (!cancelled && !state.ok) setErrorReason(state.reason ?? 'shortcut-conflict');
+        if (!cancelled && mutationSeqRef.current === seq && !state.ok) {
+          setErrorReason(state.reason ?? 'shortcut-conflict');
+        }
       })
       .catch(() => {
         // Status probe only; the toggle still works.
@@ -51,6 +55,7 @@ export function GlobalQuickLauncherRow() {
   }, [isDesktopAvailable, bridge, enabled]);
 
   const applyConfig = async (nextEnabled: boolean, nextShortcut: GlobalQuickLauncherPreset) => {
+    mutationSeqRef.current += 1;
     setErrorReason(null);
     if (!bridge) return;
     setBusy(true);
@@ -61,6 +66,7 @@ export function GlobalQuickLauncherRow() {
         setEnabled(false);
         return;
       }
+      setErrorReason(null);
       setEnabled(result.enabled);
       setShortcut(nextShortcut);
     } finally {

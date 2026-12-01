@@ -70,13 +70,24 @@ export function useSqlConnectionObjects({
 }: Options) {
   const { t } = useTranslation();
   const catalog = useSqlConnectionsStore((state) => state.catalog);
+  const [catalogSettled, setCatalogSettled] = useState(() => catalog !== null);
   const [connectionSheet, setConnectionSheet] = useState<SqlConnectionSheetMode | null>(null);
   // The manager stays open under the sheet it opened, and shows again when the sheet closes.
   const [managerOpen, setManagerOpen] = useState(false);
   const [managerQuery, setManagerQuery] = useState('');
   const project = useProjectStore((state) => state.currentProject);
   useEffect(() => {
-    void useSqlConnectionsStore.getState().refresh();
+    let cancelled = false;
+    void useSqlConnectionsStore
+      .getState()
+      .refresh()
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setCatalogSettled(true);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
   const listed = (id: string | undefined): SqlDbConnectionView | undefined =>
     id ? [...(catalog?.connections ?? []), ...(catalog?.adhoc ?? [])].find((entry) => entry.id === id) : undefined;
@@ -301,6 +312,7 @@ export function useSqlConnectionObjects({
     loading,
     retryCatalogAfterPassword,
     renderRemoteTree,
+    catalogSettled: catalogSettled || catalog !== null,
     connectionLabel,
     catalogPasswordPrompt,
   };

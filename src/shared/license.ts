@@ -135,7 +135,9 @@ export function entitledTier(
   if ((status.kind !== 'active' && status.kind !== 'grace') || !status.verification) return 'free';
   const { payload, supportWindowEndsAt } = status.verification;
   if (payload.tier === 'pro_lifetime') return payload.tier;
-  if (Number.isFinite(supportWindowEndsAt) && now > supportWindowEndsAt + DEFAULT_GRACE_PERIOD_MS) return 'free';
+  if (!Number.isFinite(supportWindowEndsAt) || !Number.isFinite(now) || now > supportWindowEndsAt + DEFAULT_GRACE_PERIOD_MS) {
+    return 'free';
+  }
   return payload.tier;
 }
 /**

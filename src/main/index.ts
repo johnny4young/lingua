@@ -323,6 +323,7 @@ const createWindow = async () => {
     closed.abort();
     if (mainWindow === window) {
       markDeepLinkRendererReady(deepLinkState, false);
+      quickLauncherTrigger.clearPending();
       mainWindow = null;
       mainWindowReady = false;
     }
@@ -359,6 +360,7 @@ const createWindow = async () => {
     loaded = true;
     mainWindowReady = true;
     if (painted) window.show();
+    quickLauncherTrigger.rendererReady();
   } catch (error) {
     // Closing a not-yet-loaded window is cancellation, not a startup failure.
     if (!closed.signal.aborted) throw error;

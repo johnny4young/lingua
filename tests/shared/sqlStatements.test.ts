@@ -85,6 +85,8 @@ describe('splitSqlStatements on MySQL and ClickHouse', () => {
     // Dollar quoting is not MySQL syntax.
     ['mysql', 'SELECT $$a; SELECT $$', ['SELECT $$a', 'SELECT $$']],
     ['clickhouse', 'SELECT $q$a; b$q$; SELECT 2', ['SELECT $q$a; b$q$', 'SELECT 2']],
+    ['clickhouse', 'SELECT $1, $2; SELECT $1, $2', ['SELECT $1, $2', 'SELECT $1, $2']],
+    ['clickhouse', 'SELECT $tag$ a; b', ['SELECT $tag$ a; b']],
     ['mysql', 'SELECT `a;b` FROM t; SELECT 2', ['SELECT `a;b` FROM t', 'SELECT 2']],
     ['mysql', '-- only\n# comments\n;', []],
   ] as const)('%s splits %j', (engine, sql, expected) => {
@@ -96,9 +98,15 @@ describe('splitSqlStatements on MySQL and ClickHouse', () => {
     expect(on('postgres', 'SELECT $$a; b$$; SELECT 2')).toEqual(['SELECT $$a; b$$', 'SELECT 2']);
   });
 
-  it('estimates by the engine own statement count', () => {
+  it('keeps ClickHouse write guards fail-closed on non-tag dollar signs and unclosed heredocs', () => {
+    expect(isWriteSqlStatementOn('clickhouse', "SELECT 1 AS $a, 2 AS $b INTO OUTFILE '/tmp/x' -- $a, 2 AS $b")).toBe(true);
+    expect(isWriteSqlStatementOn('clickhouse', 'SELECT $tag$ a; b')).toBe(true);
+  });
+
+  it('estimates by the engine own statement count and rejects MariaDB executable comments', () => {
     expect(isEstimableSqlStatement("SELECT 'can\\'t; x'", 'mysql')).toBe(true);
     expect(isEstimableSqlStatement("SELECT 'can\\'t; x'")).toBe(false);
+    expect(isEstimableSqlStatement('SELECT /*M! 1 */ 1', 'mysql')).toBe(false);
   });
 });
 

@@ -51,4 +51,24 @@ describe('useSqlImportFileRequest', () => {
     rerender({ gate: null });
     expect(apply).not.toHaveBeenCalled();
   });
+
+  it('holds a dropped file until the remote connection catalog settles before deciding', () => {
+    const apply = vi.fn();
+    requestSqlImportFile(csv('cold.csv'));
+
+    const { rerender } = renderHook(
+      ({ gate, ready }: { gate: SqlImportFileBlock | null; ready: boolean }) =>
+        useSqlImportFileRequest(apply, gate, ready),
+      { initialProps: { gate: null as SqlImportFileBlock | null, ready: false } }
+    );
+
+    expect(apply).not.toHaveBeenCalled();
+    expect(pushInfoNotice).not.toHaveBeenCalled();
+
+    rerender({ gate: 'remote', ready: true });
+    expect(apply).not.toHaveBeenCalled();
+    expect(pushInfoNotice).toHaveBeenCalledWith('universalDrop.sqlImportRemote', {
+      values: { name: 'cold.csv' },
+    });
+  });
 });

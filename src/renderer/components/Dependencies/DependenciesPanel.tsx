@@ -87,8 +87,10 @@ const SCRATCHPAD_FAILURE_REASONS: Record<ScratchpadPackageFailureReason, Depende
 };
 // Reasons that carry no npm output still need a line in the install log.
 const SCRATCHPAD_REASON_LOG_KEYS: Partial<Record<ScratchpadPackageFailureReason, string>> = {
+  'invalid-spec': 'settings.scratchpadPackages.invalidSpec',
   'npm-not-found': 'settings.scratchpadPackages.npmNotFound',
   timeout: 'settings.scratchpadPackages.timeout',
+  unavailable: 'settings.scratchpadPackages.installFailed',
 };
 
 interface PanelContext {

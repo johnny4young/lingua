@@ -8,7 +8,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, open, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
   isValidSecretId,
@@ -52,8 +52,12 @@ export function createSecretStore(options: {
   const { dir, safeStorage } = options;
   const platform = options.platform ?? process.platform;
   const session = new Map<string, string>();
-  // mtime of each file whose last get() could not decrypt it, so has() stays honest without decrypting.
-  const undecryptable = new Map<string, number>();
+  // File stamp whose last get() could not decrypt it, so has() stays honest without decrypting.
+  const undecryptable = new Map<string, { mtimeMs: number; ino: number }>();
+  const writeGen = new Map<string, number>();
+  const bumpWriteGen = (id: string) => {
+    writeGen.set(id, (writeGen.get(id) ?? 0) + 1);
+  };
 
   const backend =
     platform === 'linux' ? safeStorage.getSelectedStorageBackend?.() : undefined;
@@ -90,6 +94,7 @@ export function createSecretStore(options: {
         await writeFile(tmp, safeStorage.encryptString(value), { mode: 0o600 });
         if (platform !== 'win32') await chmod(tmp, 0o600);
         await rename(tmp, target);
+        bumpWriteGen(id);
         undecryptable.delete(id);
         return { ok: true, mode };
       } catch {
@@ -101,19 +106,28 @@ export function createSecretStore(options: {
     async get(id) {
       if (!isValidSecretId(id)) return null;
       if (mode === 'session') return session.get(id) ?? null;
+      const gen = writeGen.get(id) ?? 0;
       let encrypted: Buffer;
+      let stamp: { mtimeMs: number; ino: number };
+      let handle;
       try {
-        encrypted = await readFile(fileFor(id));
+        handle = await open(fileFor(id), 'r');
+        const info = await handle.stat();
+        encrypted = await handle.readFile();
+        stamp = { mtimeMs: info.mtimeMs, ino: info.ino };
       } catch {
         return null;
+      } finally {
+        await handle?.close().catch(() => undefined);
       }
       try {
         const value = safeStorage.decryptString(encrypted);
         undecryptable.delete(id);
         return value;
       } catch {
-        const info = await stat(fileFor(id)).catch(() => null);
-        if (info) undecryptable.set(id, info.mtimeMs);
+        if ((writeGen.get(id) ?? 0) === gen) {
+          undecryptable.set(id, stamp);
+        }
         return null;
       }
     },
@@ -123,7 +137,8 @@ export function createSecretStore(options: {
       if (mode === 'session') return session.has(id);
       try {
         const info = await stat(fileFor(id));
-        return undecryptable.get(id) !== info.mtimeMs;
+        const failed = undecryptable.get(id);
+        return !failed || failed.mtimeMs !== info.mtimeMs || failed.ino !== info.ino;
       } catch {
         return false;
       }
@@ -132,6 +147,7 @@ export function createSecretStore(options: {
     async delete(id) {
       if (!isValidSecretId(id)) return false;
       session.delete(id);
+      bumpWriteGen(id);
       undecryptable.delete(id);
       try {
         await rm(fileFor(id), { force: true });

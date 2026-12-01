@@ -290,7 +290,7 @@ export function useFloatingActionPill(t: (k: string) => string) {
     addNotebookTab,
     supportsRuntimeModes,
     runtimeChip,
-    activeRuntimeMode: activeTab?.runtimeMode,
+    activeRuntimeMode: activeTab?.runtimeMode ?? 'worker',
     setTabRuntimeMode,
     currentWorkflow,
     isRunning,

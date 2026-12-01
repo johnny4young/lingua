@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { getDeviceName, getOrMintDeviceId, getOs } from '../services/deviceFingerprint';
 import { startTrial } from '../services/trialServer';
 import { useLicenseStore } from '../stores/licenseStore';
@@ -18,6 +18,13 @@ export function useStartTrial(options: {
   const [email, setEmail] = useState('');
   const [busy, setBusy] = useState(false);
   const [emailError, setEmailError] = useState(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const setLicenseToken = useLicenseStore((s) => s.setLicenseToken);
   const pushStatusNotice = useUIStore((s) => s.pushStatusNotice);
 
@@ -46,8 +53,10 @@ export function useStartTrial(options: {
         const next = await setLicenseToken(result.token);
         if (next.kind === 'active' || next.kind === 'grace') {
           pushStatusNotice({ tone: 'success', messageKey: 'license.trial.notice.activated' });
-          setEmail('');
-          options.onActivated?.();
+          if (mountedRef.current) {
+            setEmail('');
+            options.onActivated?.();
+          }
           return;
         }
         pushStatusNotice({ tone: 'error', messageKey: 'license.notice.invalid' });
@@ -56,7 +65,7 @@ export function useStartTrial(options: {
       switch (result.reason) {
         case 'trial-unavailable':
           pushStatusNotice({ tone: 'info', messageKey: 'license.trial.notice.unavailable' });
-          if (result.canRecover) options.onRequestRecovery?.(trimmed);
+          if (result.canRecover && mountedRef.current) options.onRequestRecovery?.(trimmed);
           return;
         case 'rate-limited':
           pushStatusNotice({ tone: 'error', messageKey: 'license.trial.notice.rateLimited' });
@@ -66,7 +75,7 @@ export function useStartTrial(options: {
           pushStatusNotice({ tone: 'error', messageKey: 'license.trial.notice.disabled' });
           return;
         case 'invalid-input':
-          setEmailError(true);
+          if (mountedRef.current) setEmailError(true);
           pushStatusNotice({ tone: 'error', messageKey: 'license.trial.notice.invalidEmail' });
           return;
         case 'unsupported-protocol':
@@ -79,7 +88,7 @@ export function useStartTrial(options: {
           return;
       }
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
 

@@ -96,18 +96,46 @@ describe('scratchpad npm launch on Windows', () => {
     expect(shimLine.split(' ')).toContain('"--ignore-scripts"');
   });
 
-  it('reads COMSPEC from the child env and reports a missing launcher as npm-not-found', async () => {
+  it('reads COMSPEC from the child env and reports a missing or relative launcher as npm-not-found', async () => {
     const userDataDir = tempUserData();
+    const binDir = path.join(userDataDir, 'node-bin');
+    await mkdir(binDir, { recursive: true });
+    await writeFile(path.join(binDir, 'npm.cmd'), '@echo off\r\n');
     const calls: SpawnCall[] = [];
     const missingComspec = await installScratchpadPackages(['dayjs'], {
       userDataDir,
       platform: 'win32',
-      hostEnv: { PATH: '' },
+      hostEnv: { PATH: binDir, PATHEXT: '.CMD' },
       spawnImpl: fakeSpawn(calls),
     });
     expect(missingComspec).toMatchObject({ ok: false, reason: 'npm-not-found' });
     expect(missingComspec.detail).toBeUndefined();
+    const relativeComspec = await installScratchpadPackages(['dayjs'], {
+      userDataDir,
+      platform: 'win32',
+      hostEnv: { PATH: binDir, PATHEXT: '.CMD', COMSPEC: 'cmd.exe' },
+      spawnImpl: fakeSpawn(calls),
+    });
+    expect(relativeComspec).toMatchObject({ ok: false, reason: 'npm-not-found' });
     expect(calls).toHaveLength(0);
+  });
+
+  it('rejects CR, LF, and NUL in cmd shim arguments and escapes = and tabs', async () => {
+    const { cmdShimVerbatimArgs } = await import('../../src/shared/windowsCmdShim');
+    expect(() => cmdShimVerbatimArgs('C:\\nodejs\\npm.cmd', ['run', 'start', '--', 'ok\ncalc'])).toThrow();
+    expect(() => cmdShimVerbatimArgs('C:\\nodejs\\npm.cmd', ['ok\rcalc'])).toThrow();
+    expect(() => cmdShimVerbatimArgs('C:\\nodejs\\npm.cmd', ['ok\0calc'])).toThrow();
+    expect(() => cmdShimVerbatimArgs('C:\\node\njs\\npm.cmd', ['install'])).toThrow();
+
+    const [, , , rawLine] = cmdShimVerbatimArgs('C:\\node=dir\\npm.cmd', ['a=b\tc']);
+    const line = rawLine!.slice(1, -1);
+    const firstPass = cmdCaretPass(line);
+    expect(firstPass.startsWith('C:\\node=dir\\npm.cmd ')).toBe(true);
+    const shimLine = cmdCaretPass(firstPass.slice('C:\\node=dir\\npm.cmd '.length));
+    expect(shimLine).toBe('"a=b\tc"');
+    // Raw line must escape = and \t before cmd.exe sees them as argument delimiters.
+    expect(line).toContain('^=');
+    expect(line).toContain('^\t');
   });
 });
 

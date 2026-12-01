@@ -64,5 +64,7 @@ describe('desktop smoke cases', () => {
     for (const smokeCase of timeoutCases) {
       expect(smokeCase.maxLoopIterations, smokeCase.caseId).toBeGreaterThanOrEqual(1_000_000_000);
     }
+    const jsTimeout = timeoutCases.find(smokeCase => smokeCase.caseId === 'javascript-timeout');
+    expect(jsTimeout?.maxLoopIterations).toBe(Number.MAX_SAFE_INTEGER);
   });
 });

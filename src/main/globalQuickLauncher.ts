@@ -120,6 +120,7 @@ export interface QuickLauncherTriggerDeps {
 export interface QuickLauncherTrigger {
   trigger(): void;
   rendererReady(): void;
+  clearPending(): void;
 }
 
 /**
@@ -143,9 +144,12 @@ export function createQuickLauncherTrigger(deps: QuickLauncherTriggerDeps): Quic
       if (!deps.hasWindow()) deps.createWindow();
     },
     rendererReady() {
-      if (!pendingOpen) return;
+      if (!pendingOpen || !deps.isRendererReady()) return;
       pendingOpen = false;
       open();
+    },
+    clearPending() {
+      pendingOpen = false;
     },
   };
 }

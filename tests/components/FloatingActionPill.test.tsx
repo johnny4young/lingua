@@ -750,5 +750,14 @@ describe('FloatingActionPill', () => {
         expect(screen.queryByTestId('action-pill-runtime')).toBeNull();
       }
     );
+
+    it('marks Worker as aria-checked in the runtime menu when no tab is open', async () => {
+      const user = userEvent.setup();
+      useEditorStore.setState({ tabs: [], activeTabId: null });
+      renderPill({ docked: true });
+
+      await user.click(screen.getByTestId('action-pill-runtime'));
+      expect(screen.getByTestId('action-pill-runtime-option-worker').getAttribute('aria-checked')).toBe('true');
+    });
   });
 });

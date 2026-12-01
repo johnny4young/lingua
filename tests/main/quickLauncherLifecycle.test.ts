@@ -50,6 +50,29 @@ describe('global quick launcher trigger', () => {
     trigger.rendererReady();
     expect(events).toEqual([]);
   });
+
+  it('waits for both renderer IPC and window readiness before focusing and clears pending on close', () => {
+    const { state, events, trigger } = triggerHarness({ ready: false, window: false });
+    trigger.trigger();
+    expect(events).toEqual(['create']);
+
+    // Renderer IPC arrives before loadURL resolves: must not focus yet or drop pendingOpen.
+    trigger.rendererReady();
+    expect(events).toEqual(['create']);
+
+    state.ready = true;
+    trigger.rendererReady();
+    expect(events).toEqual(['create', 'focus', 'open']);
+
+    // A pending open cancelled by closing the loading window must not fire on the next open.
+    state.ready = false;
+    state.window = false;
+    trigger.trigger();
+    trigger.clearPending();
+    state.ready = true;
+    trigger.rendererReady();
+    expect(events).toEqual(['create', 'focus', 'open', 'create']);
+  });
 });
 
 describe('global quick launcher controller state', () => {

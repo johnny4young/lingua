@@ -214,4 +214,21 @@ describe('buildHttpResponseCapsule (HTTP capsule bridge)', () => {
     expect(capsule.result.stderr).not.toContain('abcdefghijk');
     expect(capsule.result.stderr).toContain('access_token=<redacted>');
   });
+
+  it('blanks vendor-prefixed presigned URL signatures, credentials, and tokens in request URLs and error stderr', async () => {
+    const presigned =
+      'https://bucket.s3.amazonaws.com/obj?X-Amz-Credential=AKIAEXAMPLE&X-Amz-Security-Token=sts-1&X-Amz-Signature=abc123sig&X-Goog-Signature=goog-sig&private_token=glpat-xyz&page=2';
+    const capsule = await buildHttpResponseCapsule({
+      ...ARGS,
+      request: makeReq({ url: presigned }),
+      response: makeRes({ kind: 'network-error', body: '', errorMessage: `GET ${presigned} failed` }),
+    });
+    for (const secret of ['AKIAEXAMPLE', 'sts-1', 'abc123sig', 'goog-sig', 'glpat-xyz']) {
+      expect(capsule.source.content).not.toContain(secret);
+      expect(capsule.result.stderr).not.toContain(secret);
+    }
+    expect(capsule.source.content).toContain('page=2');
+    expect(capsule.source.content).toContain('X-Amz-Signature=<redacted>');
+    expect(capsule.result.stderr).toContain('X-Amz-Signature=<redacted>');
+  });
 });

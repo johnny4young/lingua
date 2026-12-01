@@ -175,6 +175,7 @@ describe('WASM worker idle eviction', () => {
 
     // A stop replaces the worker, so the fresh one is evictable again.
     runner.stop();
+    expect((runner as unknown as { packageWorker: Worker | null }).packageWorker).toBeNull();
     await runner.execute('print(1)');
     vi.advanceTimersByTime(5_000);
     expect(FakeWasmWorker.instances[1]!.terminated).toBe(true);

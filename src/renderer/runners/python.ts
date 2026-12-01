@@ -451,6 +451,7 @@ export class PythonRunner implements LanguageRunner {
         if (this.currentRunId !== runId) return;
         this.bootProgress.clear('python');
         worker.terminate();
+        if (this.packageWorker === worker) this.packageWorker = null;
         if (this.worker === worker) {
           this.worker = null;
           this.pyodideLoaded = false;
@@ -693,6 +694,7 @@ export class PythonRunner implements LanguageRunner {
         clearDeadline();
         timeoutHandle = setTimeout(() => {
           worker.terminate();
+          if (this.packageWorker === worker) this.packageWorker = null;
           if (this.worker === worker) {
             this.worker = null;
             this.pyodideLoaded = false;
@@ -768,6 +770,7 @@ export class PythonRunner implements LanguageRunner {
       this.pyodideLoaded = false;
       this.loadingPromise = null;
     }
+    this.packageWorker = null;
     this.currentRunId = null;
     if (this.cancelInFlight) {
       const cancel = this.cancelInFlight;

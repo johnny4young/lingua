@@ -50,4 +50,26 @@ describe('TrialCta email validation', () => {
 
     await waitFor(() => expect(onRequestRecovery).toHaveBeenCalledWith('used@example.com'));
   });
+
+  it('does not invoke onRequestRecovery after the dialog unmounts while startTrial is in flight', async () => {
+    const user = userEvent.setup();
+    const onRequestRecovery = vi.fn();
+    let resolveTrial!: (value: { ok: false; reason: 'trial-unavailable'; canRecover: true }) => void;
+    vi.mocked(startTrial).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveTrial = resolve;
+        }) as never
+    );
+
+    const { unmount } = render(<TrialCta onRequestRecovery={onRequestRecovery} />);
+    await user.type(screen.getByTestId('trial-email-input'), 'used@example.com');
+    await user.click(screen.getByTestId('trial-start'));
+    unmount();
+
+    resolveTrial({ ok: false, reason: 'trial-unavailable', canRecover: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onRequestRecovery).not.toHaveBeenCalled();
+  });
 });

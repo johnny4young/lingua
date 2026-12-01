@@ -43,6 +43,17 @@ describe('license, SQL, and capsule hardening', () => {
     expect(licenseTier({ status: makeStatus('pro') } as never, withinGrace)).toBe('pro');
     expect(licenseTier({ status: makeStatus('pro') } as never, afterGrace)).toBe('free');
     expect(licenseTier({ status: makeStatus('pro_lifetime') } as never, afterGrace)).toBe('pro_lifetime');
+    // Non-finite clock or expiry timestamps fail closed for time-bound tiers.
+    expect(entitledTier(makeStatus('pro'), Number.NaN)).toBe('free');
+    expect(
+      entitledTier(
+        {
+          kind: 'active',
+          verification: { payload: { tier: 'pro' }, supportWindowEndsAt: Number.NaN },
+        },
+        withinGrace
+      )
+    ).toBe('free');
   });
 
   it('checks secretStore.has() without calling safeStorage.decryptString', async () => {
@@ -89,6 +100,38 @@ describe('license, SQL, and capsule hardening', () => {
       expect(decryptString.mock.calls.length).toBe(calls);
       keyChanged = false;
       await store.set('db.conn-1', 'fresh');
+      expect(await store.has('db.conn-1')).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not poison has() when a valid secret replaces a corrupt file while get() is failing to decrypt', async () => {
+    const { readdirSync, renameSync, utimesSync, writeFileSync } = await import('node:fs');
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'lingua-secret-race-'));
+    try {
+      let replaced = false;
+      const decryptString = vi.fn((buf: Buffer) => {
+        if (!replaced) {
+          replaced = true;
+          const [existing] = readdirSync(dir);
+          const target = path.join(dir, existing!);
+          const tmp = `${target}.race`;
+          writeFileSync(tmp, Buffer.from('fresh', 'utf8'));
+          const later = new Date(Date.now() + 5_000);
+          utimesSync(tmp, later, later);
+          renameSync(tmp, target);
+          throw new Error('stale keyring ciphertext');
+        }
+        return buf.toString('utf8');
+      });
+      const store = createSecretStore({
+        dir,
+        platform: 'darwin',
+        safeStorage: { isEncryptionAvailable: () => true, encryptString: value => Buffer.from(value, 'utf8'), decryptString },
+      });
+      await store.set('db.conn-1', 'corrupt');
+      expect(await store.get('db.conn-1')).toBeNull();
       expect(await store.has('db.conn-1')).toBe(true);
     } finally {
       await rm(dir, { recursive: true, force: true });

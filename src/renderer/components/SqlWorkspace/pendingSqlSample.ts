@@ -71,9 +71,11 @@ export type SqlImportFileBlock = 'busy' | 'remote';
  */
 export function useSqlImportFileRequest(
   apply: (file: File) => void,
-  blocked: SqlImportFileBlock | null
+  blocked: SqlImportFileBlock | null,
+  ready = true
 ): void {
   useEffect(() => {
+    if (!ready) return;
     const flush = () => {
       const file = consumeSqlImportFileRequest();
       if (file === null) return;
@@ -91,5 +93,5 @@ export function useSqlImportFileRequest(
     return () => {
       importFileListeners.delete(flush);
     };
-  }, [apply, blocked]);
+  }, [apply, blocked, ready]);
 }

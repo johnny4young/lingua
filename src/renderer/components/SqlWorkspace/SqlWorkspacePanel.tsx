@@ -482,7 +482,11 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
   const { activeConnection } = remote;
   useSqlSampleRequest(catalogLoaded, activeConnection ? null : handleTrySample);
   // Same gates as an Explorer drop: never over an open preview, a running import, or a remote tree.
-  useSqlImportFileRequest(handleDroppedImport, importBusy ? 'busy' : remote.renderRemoteTree ? 'remote' : null);
+  useSqlImportFileRequest(
+    handleDroppedImport,
+    importBusy ? 'busy' : remote.renderRemoteTree ? 'remote' : null,
+    !activeQuery?.connectionId || remote.catalogSettled
+  );
   useSqlQueryRequest(handleCreate);
   const instantSql = useInstantSqlChannel(!activeConnection);
 
