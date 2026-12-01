@@ -192,4 +192,26 @@ describe('buildHttpResponseCapsule (HTTP capsule bridge)', () => {
     expect(capsule.source.content).toContain('Authorization: <redacted>');
     expect(capsule.source.content).not.toContain('sk-bearer-secret');
   });
+
+  it('redacts only secret query values and leaves the rest of the URL byte-identical', async () => {
+    const url = 'https://u:pw@api.example.com/v1/{{id}}?q=a b&API_KEY=sk_live_1&page=%7B1%7D&sig=x#top';
+    const capsule = await buildHttpResponseCapsule({ ...ARGS, request: makeReq({ url }), response: makeRes() });
+    expect(capsule.source.content).toContain(
+      'POST https://u:<redacted>@api.example.com/v1/{{id}}?q=a b&API_KEY=<redacted>&page=%7B1%7D&sig=<redacted>#top'
+    );
+    const plain = 'https://example.com/{{id}}?q=a b';
+    const untouched = await buildHttpResponseCapsule({ ...ARGS, request: makeReq({ url: plain }), response: makeRes() });
+    expect(untouched.source.content).toContain(`POST ${plain}`);
+  });
+
+  it('redacts secrets in the error message it keeps as stderr', async () => {
+    const capsule = await buildHttpResponseCapsule({
+      ...ARGS,
+      request: makeReq(),
+      response: makeRes({ kind: 'network-error', body: '', errorMessage: 'fetch failed: https://h/x?access_token=tok_123 (Bearer abcdefghijk)' }),
+    });
+    expect(capsule.result.stderr).not.toContain('tok_123');
+    expect(capsule.result.stderr).not.toContain('abcdefghijk');
+    expect(capsule.result.stderr).toContain('access_token=<redacted>');
+  });
 });

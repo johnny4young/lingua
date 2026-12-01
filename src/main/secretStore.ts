@@ -52,6 +52,8 @@ export function createSecretStore(options: {
   const { dir, safeStorage } = options;
   const platform = options.platform ?? process.platform;
   const session = new Map<string, string>();
+  // mtime of each file whose last get() could not decrypt it, so has() stays honest without decrypting.
+  const undecryptable = new Map<string, number>();
 
   const backend =
     platform === 'linux' ? safeStorage.getSelectedStorageBackend?.() : undefined;
@@ -88,6 +90,7 @@ export function createSecretStore(options: {
         await writeFile(tmp, safeStorage.encryptString(value), { mode: 0o600 });
         if (platform !== 'win32') await chmod(tmp, 0o600);
         await rename(tmp, target);
+        undecryptable.delete(id);
         return { ok: true, mode };
       } catch {
         await rm(tmp, { force: true }).catch(() => undefined);
@@ -98,9 +101,19 @@ export function createSecretStore(options: {
     async get(id) {
       if (!isValidSecretId(id)) return null;
       if (mode === 'session') return session.get(id) ?? null;
+      let encrypted: Buffer;
       try {
-        return safeStorage.decryptString(await readFile(fileFor(id)));
+        encrypted = await readFile(fileFor(id));
       } catch {
+        return null;
+      }
+      try {
+        const value = safeStorage.decryptString(encrypted);
+        undecryptable.delete(id);
+        return value;
+      } catch {
+        const info = await stat(fileFor(id)).catch(() => null);
+        if (info) undecryptable.set(id, info.mtimeMs);
         return null;
       }
     },
@@ -109,8 +122,8 @@ export function createSecretStore(options: {
       if (!isValidSecretId(id)) return false;
       if (mode === 'session') return session.has(id);
       try {
-        await stat(fileFor(id));
-        return true;
+        const info = await stat(fileFor(id));
+        return undecryptable.get(id) !== info.mtimeMs;
       } catch {
         return false;
       }
@@ -119,6 +132,7 @@ export function createSecretStore(options: {
     async delete(id) {
       if (!isValidSecretId(id)) return false;
       session.delete(id);
+      undecryptable.delete(id);
       try {
         await rm(fileFor(id), { force: true });
         return true;

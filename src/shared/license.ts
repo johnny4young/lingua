@@ -122,6 +122,22 @@ export type DecodedLicense =
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_GRACE_PERIOD_MS = 14 * DAY_MS;
 const DEFAULT_CLOCK_SKEW_MS = DAY_MS;
+
+/**
+ * The tier a cached license status grants at `now`. Verification ran when the
+ * token was loaded, so a time-bound tier is re-checked against the live clock
+ * and drops to Free once its grace ends; Pro Lifetime stays entitled.
+ */
+export function entitledTier(
+  status: { kind: string; verification?: { payload: { tier: LicenseTier }; supportWindowEndsAt: number } },
+  now = Date.now()
+): LicenseTier {
+  if ((status.kind !== 'active' && status.kind !== 'grace') || !status.verification) return 'free';
+  const { payload, supportWindowEndsAt } = status.verification;
+  if (payload.tier === 'pro_lifetime') return payload.tier;
+  if (Number.isFinite(supportWindowEndsAt) && now > supportWindowEndsAt + DEFAULT_GRACE_PERIOD_MS) return 'free';
+  return payload.tier;
+}
 /**
  * Decode unpadded RFC 4648 section 5 base64url. Returns null instead of
  * throwing so malformed user-pasted tokens stay on the discriminated

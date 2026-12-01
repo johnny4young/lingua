@@ -1,10 +1,9 @@
 import { useLicenseStore } from '../stores/licenseStore';
-import { tierFromStatus } from '../stores/licenseSelectors';
 import {
   type Entitlement,
   isEntitled,
 } from '../../shared/entitlements';
-import type { LicenseTier } from '../../shared/license';
+import { entitledTier, type LicenseTier } from '../../shared/license';
 
 /**
  * Resolve the current effective tier from the license store. Invalid
@@ -13,7 +12,7 @@ import type { LicenseTier } from '../../shared/license';
  */
 export function useEffectiveTier(): LicenseTier {
   const status = useLicenseStore((state) => state.status);
-  return tierFromStatus(status);
+  return entitledTier(status);
 }
 
 /**
