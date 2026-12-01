@@ -105,6 +105,30 @@ printf '%s\\n' "\${COMPREPLY[@]}"
     }
   );
 
+  it.each([
+    ['utility', ['lingua', 'utility', 'json-format']],
+    ['run', ['lingua', 'run', 'main.js']],
+    ['capsule-validate', ['lingua', 'capsule', 'validate', 'a.json']],
+    ['capsule-replay', ['lingua', 'capsule', 'replay', 'a.json']],
+    ['capsule-verify', ['lingua', 'capsule', 'verify', 'a.json']],
+    ['capsule-verify-suite', ['lingua', 'capsule', 'verify-suite', 'dir']],
+    ['repro-pack', ['lingua', 'repro', 'pack', 'a.json']],
+    ['repro-review', ['lingua', 'repro', 'review', 'e.json']],
+    ['repro-run', ['lingua', 'repro', 'run', 'e.json']],
+    ['list-utilities', ['lingua', 'list', 'utilities']],
+    ['completion', ['lingua', 'completion', 'bash']],
+  ] as const)('offers exactly the %s flags from commandSpec in bash', (command, words) => {
+    const script = `${renderCompletion('bash')}
+COMP_WORDS=(${[...words, '-'].join(' ')})
+COMP_CWORD=${words.length}
+_lingua
+printf '%s\\n' "\${COMPREPLY[@]}"
+`;
+    const result = spawnSync('bash', [], { input: script, encoding: 'utf8' });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim().split('\n').sort()).toEqual([...CLI_COMMAND_FLAGS[command]].sort());
+  });
+
   it('includes every commandSpec flag across bash, zsh, and fish and scopes validate', () => {
     const bash = renderCompletion('bash');
     const zsh = renderCompletion('zsh');

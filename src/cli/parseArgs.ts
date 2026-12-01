@@ -33,7 +33,7 @@ import {
   type CliColorMode,
   type CliCompletionShell,
 } from './commandModel';
-import { allowedFlagsText } from './commandSpec';
+import { allowedFlagsText, CLI_COMMAND_FLAGS, CLI_GLOBAL_FLAGS } from './commandSpec';
 
 export class CliUsageError extends Error {
   /** Marker so the dispatcher can branch without `instanceof` brittleness. */
@@ -400,7 +400,7 @@ function parseCapsuleReplay(
     }
     if (arg.startsWith('-')) {
       throw new CliUsageError(
-        `Unknown flag "${arg}" for "lingua capsule ${command.slice(8)}". Allowed: ${command === 'capsule-verify' ? '--target, ' : command === 'capsule-verify-suite' ? '--root, ' : ''}--timeout, --env, --json, --quiet, --color, --help`
+        `Unknown flag "${arg}" for "lingua capsule ${command.slice(8)}". Allowed: ${allowedFlagsText(command)}`
       );
     }
     positionals.push(arg);
@@ -411,11 +411,11 @@ function parseCapsuleReplay(
 
 const REPRO_SUBCOMMANDS = 'pack <capsule>, review <envelope>, run <envelope>';
 
-const REPRO_VALUE_FLAGS = {
-  'repro-pack': ['--entry', '--file', '--root', '--node'],
-  'repro-review': [],
-  'repro-run': ['--approve'],
-} as const;
+/** The value-taking flags of a repro subcommand: its spec entry without the global flags. */
+function reproValueFlags(command: 'repro-pack' | 'repro-review' | 'repro-run'): readonly string[] {
+  const globals: readonly string[] = CLI_GLOBAL_FLAGS;
+  return CLI_COMMAND_FLAGS[command].filter((flag) => !globals.includes(flag));
+}
 
 function parseRepro(rest: ReadonlyArray<string>, color: CliColorMode): ParsedArgs {
   if (rest.length === 0) {
@@ -436,7 +436,7 @@ function parseRepro(rest: ReadonlyArray<string>, color: CliColorMode): ParsedArg
   if (!command) {
     throw new CliUsageError(`Unknown repro subcommand "${sub}". Available: ${REPRO_SUBCOMMANDS}`);
   }
-  const allowed: readonly string[] = REPRO_VALUE_FLAGS[command];
+  const allowed = reproValueFlags(command);
   const flags = freshFlags(color);
   const positionals: string[] = [];
   for (let index = 1; index < rest.length; index += 1) {
@@ -461,7 +461,7 @@ function parseRepro(rest: ReadonlyArray<string>, color: CliColorMode): ParsedArg
     }
     if (arg.startsWith('-')) {
       throw new CliUsageError(
-        `Unknown flag "${arg}" for "lingua repro ${sub}". Allowed: ${[...allowed, '--json', '--quiet', '--color', '--help'].join(', ')}`
+        `Unknown flag "${arg}" for "lingua repro ${sub}". Allowed: ${allowedFlagsText(command)}`
       );
     }
     positionals.push(arg);
@@ -516,7 +516,7 @@ function parseList(rest: ReadonlyArray<string>, color: CliColorMode): ParsedArgs
       continue;
     }
     throw new CliUsageError(
-      `Unknown argument "${arg}" for "lingua list utilities". Allowed: --json, --quiet, --color, --help`
+      `Unknown argument "${arg}" for "lingua list utilities". Allowed: ${allowedFlagsText('list-utilities')}`
     );
   }
   return finalize('list-utilities', [], flags);
@@ -540,7 +540,7 @@ function parseCompletion(rest: ReadonlyArray<string>, color: CliColorMode): Pars
     }
     if (arg.startsWith('-')) {
       throw new CliUsageError(
-        `Unknown flag "${arg}" for "lingua completion". Allowed: --yes, --dry-run, --color, --help`
+        `Unknown flag "${arg}" for "lingua completion". Allowed: ${allowedFlagsText('completion')}`
       );
     }
     positionals.push(arg);

@@ -115,6 +115,7 @@ describe('buildNativeRunnerEnv', () => {
       LD_PRELOAD: '/tmp/evil.so',
       ld_preload: '/tmp/evil-lowercase.so',
       DYLD_INSERT_LIBRARIES: '/tmp/evil.dylib',
+      DYLD_FALLBACK_LIBRARY_PATH: '/tmp/evil',
       NODE_OPTIONS: '--require /tmp/evil.js',
       SAFE: 'kept',
     });
@@ -122,6 +123,7 @@ describe('buildNativeRunnerEnv', () => {
     expect('LD_PRELOAD' in env).toBe(false);
     expect('ld_preload' in env).toBe(false);
     expect('DYLD_INSERT_LIBRARIES' in env).toBe(false);
+    expect('DYLD_FALLBACK_LIBRARY_PATH' in env).toBe(false);
     expect('NODE_OPTIONS' in env).toBe(false);
     expect(env.SAFE).toBe('kept');
   });
