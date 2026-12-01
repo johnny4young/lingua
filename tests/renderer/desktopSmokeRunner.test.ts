@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SEEDED_SCRATCHPAD_VERSION } from '../../src/renderer/onboarding/seedScratchpadMetadata';
-import { prepareDesktopSmokeWorkspace } from '../../src/renderer/hooks/desktopSmokeRunner';
+import { prepareDesktopSmokeWorkspace, SMOKE_CASES } from '../../src/renderer/hooks/desktopSmokeRunner';
 import { useSettingsStore } from '../../src/renderer/stores/settingsStore';
 import { useUIStore } from '../../src/renderer/stores/uiStore';
 
@@ -54,5 +54,15 @@ describe('desktop smoke workspace preparation', () => {
     });
     expect(noticeDismiss).toHaveBeenCalledOnce();
     expect(noticeDismiss).toHaveBeenCalledWith('auto');
+  });
+});
+
+describe('desktop smoke cases', () => {
+  it('lifts the loop guard on parent-timeout cases so the kill timer fires first', () => {
+    const timeoutCases = SMOKE_CASES.filter(smokeCase => smokeCase.caseId.endsWith('-timeout'));
+    expect(timeoutCases.map(smokeCase => smokeCase.caseId)).toEqual(['javascript-timeout', 'python-timeout']);
+    for (const smokeCase of timeoutCases) {
+      expect(smokeCase.maxLoopIterations, smokeCase.caseId).toBeGreaterThanOrEqual(1_000_000_000);
+    }
   });
 });

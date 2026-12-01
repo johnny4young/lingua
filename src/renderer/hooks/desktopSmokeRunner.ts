@@ -42,7 +42,7 @@ type SmokeCase = {
   maxLoopIterations?: number;
 };
 
-const SMOKE_CASES: SmokeCase[] = [
+export const SMOKE_CASES: readonly SmokeCase[] = [
   {
     caseId: 'javascript',
     language: 'javascript',
@@ -100,6 +100,7 @@ const SMOKE_CASES: SmokeCase[] = [
     expectFailure: /timed out|excedi[oó]/i,
     runnerTimeoutMs: 3_000,
     timeoutMs: 12_000,
+    maxLoopIterations: 1_000_000_000,
   },
   {
     caseId: 'python-timeout',
