@@ -12,7 +12,7 @@
  * The installer SHARES the Pyodide worker with `PythonRunner` so the
  * packages it installs are visible to the user's `Run` action
  * immediately after — there is one Pyodide runtime per session. The
- * shared accessor is `runnerManager.getPythonRunner()?.getOrEnsurePyodideWorker()`.
+ * shared accessor is `runnerManager.getPythonRunner()?.usePyodideWorker()`.
  *
  * Behaviors in this surface:
  *
@@ -214,18 +214,23 @@ function ensureListener(worker: Worker): void {
 }
 
 /**
- * Lazily acquire the shared Pyodide worker through the runner so the
- * installer and the user's Run path share one runtime. Returns null
- * when Python isn't a registered language pack (defensive — should
- * never happen in production).
+ * Runs `task` on the shared Pyodide worker through the runner so the
+ * installer and the user's Run path share one runtime, and idle eviction
+ * waits for the call. Returns `fallback` when Python isn't registered or
+ * the boot fails.
  */
-async function getSharedWorker(): Promise<Worker | null> {
+async function withSharedWorker<T>(
+  fallback: T,
+  task: (worker: Worker, keepForPackages: () => void) => Promise<T>
+): Promise<T> {
   const runner = runnerManager.getPythonRunner();
-  if (!runner) return null;
+  if (!runner) return fallback;
   try {
-    return await runner.getOrEnsurePyodideWorker();
+    return await runner.usePyodideWorker((worker) =>
+      task(worker, () => runner.keepWorkerForInstalledPackages(worker))
+    );
   } catch {
-    return null;
+    return fallback;
   }
 }
 
@@ -236,8 +241,12 @@ async function getSharedWorker(): Promise<Worker | null> {
  * hook falls back to `'detected'` for every name).
  */
 export async function listLoadedPackages(): Promise<readonly string[]> {
-  const worker = await getSharedWorker();
-  if (!worker) return [];
+  return withSharedWorker<readonly string[]>([], (worker) =>
+    queryLoadedPackages(worker)
+  );
+}
+
+function queryLoadedPackages(worker: Worker): Promise<readonly string[]> {
   ensureListener(worker);
   const requestId = `loaded-${Date.now()}-${Math.random()
     .toString(36)
@@ -284,17 +293,25 @@ export async function installPython(args: {
   readonly specifiers: readonly string[];
   readonly onLog?: (chunk: PythonInstallLogChunk) => void;
 }): Promise<PythonInstallResult> {
+  const statuses: Record<string, PythonInstallResultStatus> = {};
+  for (const name of args.specifiers) statuses[name] = 'failed';
+  const unavailable: PythonInstallResult = {
+    statuses,
+    outcome: 'failed',
+    failureReason: 'unknown',
+  };
+  return withSharedWorker(unavailable, async (worker, keepForPackages) => {
+    const result = await installInWorker(worker, args);
+    if (Object.values(result.statuses).includes('installed')) keepForPackages();
+    return result;
+  });
+}
+
+function installInWorker(
+  worker: Worker,
+  args: Parameters<typeof installPython>[0]
+): Promise<PythonInstallResult> {
   const { runId, specifiers, onLog } = args;
-  const worker = await getSharedWorker();
-  if (!worker) {
-    const statuses: Record<string, PythonInstallResultStatus> = {};
-    for (const name of specifiers) statuses[name] = 'failed';
-    return {
-      statuses,
-      outcome: 'failed',
-      failureReason: 'unknown',
-    };
-  }
   ensureListener(worker);
 
   // Reviewer fix — share the timer between the install promise and

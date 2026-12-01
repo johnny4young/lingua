@@ -103,6 +103,10 @@ export class PythonRunner implements LanguageRunner {
   private latestExecuteSeq = 0;
   private idleEvictTimer: ReturnType<typeof setTimeout> | null = null;
   private activeScopes = new Set<string>();
+  /** Installer calls talking to the worker; eviction mid-call would drop their reply. */
+  private workerHolds = 0;
+  /** micropip packages live only in this worker, so evicting it would lose them. */
+  private packageWorker: Worker | null = null;
 
   /** Isolated runs (Edit with AI previews) get no user env vars and leave the shared boot progress alone. */
   constructor(
@@ -117,16 +121,24 @@ export class PythonRunner implements LanguageRunner {
     }
   }
 
+  private isWorkerPinned(): boolean {
+    return (
+      this.activeScopes.size > 0 ||
+      this.workerHolds > 0 ||
+      (this.packageWorker !== null && this.packageWorker === this.worker)
+    );
+  }
+
   private scheduleIdleEviction(): void {
     this.clearIdleEviction();
-    if (this.idleEvictMs <= 0 || !this.worker || this.activeScopes.size > 0) return;
+    if (this.idleEvictMs <= 0 || !this.worker || this.isWorkerPinned()) return;
     this.idleEvictTimer = setTimeout(() => {
       this.idleEvictTimer = null;
       if (
         this.currentRunId !== null ||
         !this.pyodideLoaded ||
         !this.worker ||
-        this.activeScopes.size > 0
+        this.isWorkerPinned()
       ) {
         return;
       }
@@ -163,15 +175,31 @@ export class PythonRunner implements LanguageRunner {
   }
 
   /**
-   * Public accessor over the private `ensurePyodide`
-   * boot ceremony. `pythonWebInstaller` calls into this so the
-   * installer and the runner share the same Pyodide worker (one
-   * runtime → one set of loaded packages → user code sees what they
-   * just installed). Returns the same `Worker` instance every call;
-   * the underlying `loadingPromise` collapses parallel waiters.
+   * Runs `task` against the shared Pyodide worker, booting it if needed.
+   * `pythonWebInstaller` goes through this so installs land in the same
+   * runtime user code runs in. Idle eviction is held off until the task
+   * settles, then re-armed.
    */
-  async getOrEnsurePyodideWorker(): Promise<Worker> {
-    return this.ensurePyodide();
+  async usePyodideWorker<T>(task: (worker: Worker) => Promise<T>): Promise<T> {
+    this.clearIdleEviction();
+    this.workerHolds += 1;
+    try {
+      return await task(await this.ensurePyodide());
+    } finally {
+      this.workerHolds -= 1;
+      if (this.currentRunId === null) this.scheduleIdleEviction();
+    }
+  }
+
+  /**
+   * Marks `worker` as holding micropip-installed packages. Re-installing
+   * after a re-boot would need the network and could pick other versions,
+   * so that worker is simply never evicted for idleness.
+   */
+  keepWorkerForInstalledPackages(worker: Worker): void {
+    if (this.worker !== worker) return;
+    this.packageWorker = worker;
+    this.clearIdleEviction();
   }
 
   /** Ensure Pyodide is loaded in the worker */
@@ -287,9 +315,6 @@ export class PythonRunner implements LanguageRunner {
 
   async execute(code: string, context?: ExecutionContext): Promise<ExecutionResult> {
     this.clearIdleEviction();
-    if (context?.scopeId) {
-      this.activeScopes.add(context.scopeId);
-    }
     // Resolve the per-run deadline from the
     // language preset unless the caller passed an explicit override.
     // The Pyodide bootstrap deadline is independent (see
@@ -353,6 +378,11 @@ export class PythonRunner implements LanguageRunner {
     // shared boot stays in place for the newer call.
     if (executeSeq !== this.latestExecuteSeq) {
       return runnerStoppedResult(t, { stdout, stderr });
+    }
+
+    // Tracked only once this run owns the worker: the stop guard above clears every scope.
+    if (context?.scopeId) {
+      this.activeScopes.add(context.scopeId);
     }
 
     // Loop protection is baseline.
