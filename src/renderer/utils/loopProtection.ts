@@ -41,18 +41,24 @@ export function injectJSLoopProtection(
   maxIterations: number = DEFAULT_MAX_ITERATIONS,
   recordMap?: RecordSourceMap
 ): string {
-  let ast: AcornNode;
-  try {
-    ast = Parser.parse(code, {
-      ecmaVersion: 'latest',
-      sourceType: 'module',
-      locations: true,
-      allowAwaitOutsideFunction: true,
-      allowReturnOutsideFunction: true,
-    });
-  } catch {
-    return code;
+  let ast: AcornNode | undefined;
+  // Module (strict) parsing first; sloppy code such as `with` or legacy octal
+  // only parses as a script, and must still get its guards.
+  for (const sourceType of ['module', 'script'] as const) {
+    try {
+      ast = Parser.parse(code, {
+        ecmaVersion: 'latest',
+        sourceType,
+        locations: true,
+        allowAwaitOutsideFunction: true,
+        allowReturnOutsideFunction: true,
+      });
+      break;
+    } catch {
+      // Try the next source type.
+    }
   }
+  if (!ast) return code;
 
   const loops: Array<{ node: AcornNode; parent: AcornNode | null }> = [];
   const collect = (node: AcornNode, parent: AcornNode | null, nesting: number): void => {
