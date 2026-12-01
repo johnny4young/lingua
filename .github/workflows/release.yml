@@ -342,10 +342,10 @@ jobs:
             export CSC_KEYCHAIN="$keychain"
             # electron-builder reads these for notarytool.
             export APPLE_APP_SPECIFIC_PASSWORD="$APPLE_ID_PASSWORD"
-            npx electron-builder --mac --publish never -c.mac.notarize=true
+            pnpm exec electron-builder --mac --publish never -c.mac.notarize=true
           else
             echo "::warning::Apple signing secrets are not all set — building an ad-hoc-signed (non-distributable) macOS build."
-            npx electron-builder --mac --publish never -c.mac.identity=-
+            pnpm exec electron-builder --mac --publish never -c.mac.identity=-
           fi
 
       - name: Verify macOS artifacts
@@ -464,10 +464,10 @@ jobs:
             echo "$WIN_CERT_FILE" | base64 --decode > "$RUNNER_TEMP/lingua-cert.pfx"
             export CSC_LINK="$RUNNER_TEMP/lingua-cert.pfx"
             export CSC_KEY_PASSWORD="$WIN_CERT_PASSWORD"
-            npx electron-builder --win --publish never
+            pnpm exec electron-builder --win --publish never
           else
             echo "::warning::WIN_CERT_FILE/WIN_CERT_PASSWORD not set — building an unsigned Windows installer."
-            npx electron-builder --win --publish never
+            pnpm exec electron-builder --win --publish never
           fi
 
       - name: Verify Windows artifacts
@@ -538,7 +538,7 @@ jobs:
         run: pnpm run build:desktop-bundles
 
       - name: Build Linux AppImage
-        run: npx electron-builder --linux --publish never
+        run: pnpm exec electron-builder --linux --publish never
 
       - name: Verify Linux artifacts
         run: node scripts/validate-linux-package.mjs --root out-builder
