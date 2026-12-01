@@ -100,7 +100,8 @@ export const SMOKE_CASES: readonly SmokeCase[] = [
     expectFailure: /timed out|excedi[oó]/i,
     runnerTimeoutMs: 3_000,
     timeoutMs: 12_000,
-    maxLoopIterations: 1_000_000_000,
+    // V8 spins a billion empty passes in under the kill budget, so lift the guard fully.
+    maxLoopIterations: Number.MAX_SAFE_INTEGER,
   },
   {
     caseId: 'python-timeout',
