@@ -22,7 +22,7 @@ import {
   buildNativeRunnerEnv,
   combinedAllowlist,
 } from './runners/nativeEnv';
-import { killPidTree } from '../shared/processTree';
+import { killPidTree, taskkillTreeThen } from '../shared/processTree';
 
 const MIN_COLUMNS = 2;
 const MAX_COLUMNS = 500;
@@ -73,6 +73,8 @@ const pendingStartsByRoot = new Map<string, number>();
 const ownerGenerations = new Map<number, number>();
 const rootGenerations = new Map<string, number>();
 const activeEscalationTimers = new Set<ReturnType<typeof setTimeout>>();
+// POSIX group SIGKILLs still owed; quit runs them before app.exit beats the unref'd timer.
+const pendingGroupKills = new Set<() => void>();
 let shutdownGeneration = 0;
 
 function isValidDimension(
@@ -167,7 +169,8 @@ function terminateSessionProcess(
   if (isWin) {
     // On Windows, run taskkill /T before pty.kill() so parent-child ancestry stays intact.
     if (pid !== undefined && !session.processExited) {
-      killPidTree(pid, 'SIGTERM', () => session.process.kill(), session.platform);
+      // node-pty closes the conpty only from kill(), so it runs whatever taskkill reports.
+      taskkillTreeThen(pid, () => session.process.kill());
       exitPromise = new Promise<void>(resolve => {
         session.exitWaiters.push(() => resolve());
         const timer = setTimeout(() => {
@@ -199,7 +202,9 @@ function terminateSessionProcess(
     if (pid !== undefined) {
       killPidTree(pid, 'SIGTERM', undefined, session.platform);
       exitPromise = new Promise<void>(resolve => {
-        const timer = setTimeout(() => {
+        const escalate = () => {
+          if (!pendingGroupKills.delete(escalate)) return;
+          clearTimeout(timer);
           activeEscalationTimers.delete(timer);
           session.killEscalationTimer = undefined;
           // Signal the process group even if the shell exited so surviving group members do not leak.
@@ -216,7 +221,9 @@ function terminateSessionProcess(
             }
           }
           resolve();
-        }, PTY_KILL_ESCALATION_MS);
+        };
+        pendingGroupKills.add(escalate);
+        const timer = setTimeout(escalate, PTY_KILL_ESCALATION_MS);
         timer.unref?.();
         session.killEscalationTimer = timer;
         activeEscalationTimers.add(timer);
@@ -463,6 +470,8 @@ export async function disposeProjectTerminalSessions(): Promise<void> {
     if (wait) waiters.push(wait);
   }
   await Promise.allSettled(waiters);
+  // A shell that exited promptly leaves its group escalation on an unref'd timer.
+  for (const escalate of [...pendingGroupKills]) escalate();
 }
 
 export function _resetProjectTerminalSessionsForTests(): void {
@@ -474,6 +483,7 @@ export function _resetProjectTerminalSessionsForTests(): void {
   }
   for (const timer of activeEscalationTimers) clearTimeout(timer);
   activeEscalationTimers.clear();
+  pendingGroupKills.clear();
   pendingStarts.clear();
   pendingStartsByRoot.clear();
   ownerGenerations.clear();

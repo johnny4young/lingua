@@ -241,16 +241,28 @@ describe('project terminal start reservations', () => {
       await waitingA;
       expect(killSpy).toHaveBeenCalledWith(-a.pty.pid, 'SIGKILL');
 
-      // When onExit fires promptly, dispose resolves immediately while POSIX still sweeps the PGID.
+      // When onExit fires promptly, quit still sweeps the PGID before it resolves: app.exit
+      // follows at once and would beat the unref'd escalation timer.
       killSpy.mockClear();
       const b = harness(22);
       await b.start('root-b');
       const waitingB = disposeProjectTerminalSessions();
       b.pty.emit('exit', { exitCode: 0 });
       await waitingB;
-      await vi.advanceTimersByTimeAsync(500);
       expect(killSpy).toHaveBeenCalledWith(-b.pty.pid, 'SIGKILL');
       expect(b.pty.kill).toHaveBeenCalledTimes(1);
+      killSpy.mockClear();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(killSpy).not.toHaveBeenCalled();
+
+      // A root revoke escalates on its own timer; a later quit sweeps that group too.
+      const c = harness(23);
+      await c.start('root-c');
+      disposeProjectTerminalSessionsForRoot('root-c');
+      c.pty.emit('exit', { exitCode: 0 });
+      expect(killSpy).not.toHaveBeenCalledWith(-c.pty.pid, 'SIGKILL');
+      await disposeProjectTerminalSessions();
+      expect(killSpy).toHaveBeenCalledWith(-c.pty.pid, 'SIGKILL');
     } finally {
       killSpy.mockRestore();
       vi.useRealTimers();

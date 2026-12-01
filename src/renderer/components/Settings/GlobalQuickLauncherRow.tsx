@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   GLOBAL_QUICK_LAUNCHER_PRESETS,
@@ -32,6 +32,23 @@ export function GlobalQuickLauncherRow() {
 
   const bridge = typeof window !== 'undefined' ? window.lingua?.quickLauncher : undefined;
   const isDesktopAvailable = Boolean(bridge && window.lingua?.platform !== 'web');
+
+  // The opt-in survives a failed boot registration, so show why the hotkey is not live.
+  useEffect(() => {
+    if (!isDesktopAvailable || !bridge || !enabled) return;
+    let cancelled = false;
+    void bridge
+      .get()
+      .then((state) => {
+        if (!cancelled && !state.ok) setErrorReason(state.reason ?? 'shortcut-conflict');
+      })
+      .catch(() => {
+        // Status probe only; the toggle still works.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isDesktopAvailable, bridge, enabled]);
 
   const applyConfig = async (nextEnabled: boolean, nextShortcut: GlobalQuickLauncherPreset) => {
     setErrorReason(null);
