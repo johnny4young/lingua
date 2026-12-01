@@ -579,6 +579,27 @@ describe('estimates and cancel', () => {
     expect(await svc.execute(1, 'r3', id, 'SELECT 3', { timeoutMs: 1_000 })).toMatchObject({ status: 'success' });
     expect(await svc.cancel(1, 'r2')).toEqual({ cancelled: false });
   });
+
+  it('closes a replaced run that settles with more rows instead of leaving its cursor open', async () => {
+    let finishFirst: (value: unknown) => void = () => undefined;
+    const more = { columns: [], rows: [], rowCount: 0, tooLarge: false, rowCountIsLowerBound: false, hasMore: true };
+    const { svc, sent } = service((body) => {
+      if (body.type === 'execute' && body.runId === '1:r1') return new Promise((resolve) => (finishFirst = resolve));
+      if (body.type === 'execute') return more;
+      return {};
+    });
+    const id = ((await svc.save({ name: 'f', engine: 'sqlite', path: path.join(dir, 'x.db'), readOnly: false, passwordMode: 'none' }, undefined, undefined)) as {
+      connection: { id: string };
+    }).connection.id;
+    const first = svc.execute(1, 'r1', id, 'SELECT 1', { timeoutMs: 60_000 });
+    await vi.waitFor(() => expect(sent).toContainEqual(expect.objectContaining({ type: 'execute', runId: '1:r1' })));
+    expect(await svc.execute(1, 'r2', id, 'SELECT 2', { timeoutMs: 1_000 })).toMatchObject({ status: 'success' });
+    finishFirst(more);
+    expect(await first).toMatchObject({ status: 'success' });
+    await vi.waitFor(() => expect(sent).toContainEqual({ type: 'close-run', runId: '1:r1' }));
+    expect(sent).not.toContainEqual({ type: 'close-run', runId: '1:r2' });
+    expect(await svc.cancel(1, 'r1')).toEqual({ cancelled: false });
+  });
 });
 
 

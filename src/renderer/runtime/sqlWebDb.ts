@@ -326,7 +326,7 @@ export function createWebSqlDb(transport: HttpSqlTransport = fetchTransport): Sq
 
     async estimate(connectionId, sql) {
       const entry = connections.get(connectionId);
-      if (!entry || !isEstimableSqlStatement(sql)) return null;
+      if (!entry || !isEstimableSqlStatement(sql, entry.engine)) return null;
       try {
         return await (await sessionFor(entry, '#catalog')).estimateRows(sql);
       } catch {
