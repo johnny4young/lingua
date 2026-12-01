@@ -4150,6 +4150,8 @@
   "settings.scratchpadPackages.invalidSpec": "Ingresa un nombre de paquete npm válido (por ejemplo: dayjs o @scope/pkg).",
   "settings.scratchpadPackages.installFailed": "No se pudo instalar el paquete en la caché de scratchpads.",
   "settings.scratchpadPackages.removeFailed": "No se pudo quitar el paquete de la caché de scratchpads.",
+  "settings.scratchpadPackages.npmNotFound": "No se encontró npm en el PATH. Instala Node.js y reinicia Lingua.",
+  "settings.scratchpadPackages.timeout": "npm tardó demasiado y se detuvo. Inténtalo de nuevo.",
   "settings.scratchpadPackages.removeAria": "Quita {{name}} de la caché de scratchpads",
   "dependencies.install.scratchpadCacheTooltip": "Instala en la caché npm aislada de Lingua para scratchpads sin crear un package.json.",
   "projectLingua.exportShort": "Exporta .lingua/",

@@ -40,6 +40,7 @@ import type {
   DependencyStatus,
 } from '../../../shared/dependencies/types';
 import { bucketDependencyCount } from '../../../shared/dependencies/types';
+import type { ScratchpadPackageFailureReason } from '../../../shared/scratchpadPackages';
 import { useTelemetry, type TelemetryTrack } from '../../hooks/useTelemetry';
 import { StatusBadge, type StatusBadgeTone } from '../ui/StatusBadge';
 
@@ -76,6 +77,19 @@ const STATUS_I18N_KEY: Record<DependencyStatus, string> = {
  * still get their own batch.
  */
 const BATCH_WINDOW_MS = 500;
+
+const SCRATCHPAD_FAILURE_REASONS: Record<ScratchpadPackageFailureReason, DependencyInstallFailureReason> = {
+  'invalid-spec': 'invalid-specifier',
+  'npm-not-found': 'binary-missing',
+  'npm-failed': 'exit-nonzero',
+  timeout: 'timeout',
+  unavailable: 'unknown',
+};
+// Reasons that carry no npm output still need a line in the install log.
+const SCRATCHPAD_REASON_LOG_KEYS: Partial<Record<ScratchpadPackageFailureReason, string>> = {
+  'npm-not-found': 'settings.scratchpadPackages.npmNotFound',
+  timeout: 'settings.scratchpadPackages.timeout',
+};
 
 interface PanelContext {
   readonly canInstall: boolean;
@@ -321,8 +335,12 @@ export function DependenciesPanel() {
           }
           const result = await scratchpad.install(names);
           outcome = result.ok ? 'success' : 'failed';
-          failureReason = result.ok ? null : 'unknown';
-          if (result.error) appendInstallLog(tabId, `${result.error}\n`);
+          failureReason = result.ok
+            ? null
+            : SCRATCHPAD_FAILURE_REASONS[result.reason ?? 'unavailable'];
+          const reasonKey = result.ok ? undefined : SCRATCHPAD_REASON_LOG_KEYS[result.reason ?? 'unavailable'];
+          if (reasonKey) appendInstallLog(tabId, `${t(reasonKey)}\n`);
+          if (result.detail) appendInstallLog(tabId, `${result.detail}\n`);
           for (const name of names) {
             perNameStatus[name] = result.ok ? 'installed' : 'failed';
           }
@@ -374,6 +392,7 @@ export function DependenciesPanel() {
       endInstall,
       appendInstallLog,
       track,
+      t,
     ]
   );
 

@@ -7,6 +7,7 @@ import {
   extractPackageNameFromSpec,
   isValidScratchpadPackageName,
   isValidScratchpadPackageSpec,
+  type ScratchpadPackageFailureReason,
   type ScratchpadPackageInfo,
   type ScratchpadPackageMutationResult,
   type ScratchpadPackagesState,
@@ -18,7 +19,7 @@ import {
 } from './runners/nativeEnv';
 import { detachedSpawnOptions, killProcessTree } from './runners/processTree';
 import { trackNativeRunProcess } from './runners/nativeRunLifecycle';
-import { resolveHostExecutable } from './runners/hostExecutable';
+import { resolveHostExecutable, resolveWindowsLaunch } from './runners/hostExecutable';
 
 const SCRATCHPAD_DIR_NAME = 'scratchpad-packages';
 const INSTALL_TIMEOUT_MS = 120_000;
@@ -30,6 +31,7 @@ export interface ScratchpadNpmCommandOptions {
   readonly spawnImpl?: typeof spawn;
   readonly platform?: NodeJS.Platform;
   readonly timeoutMs?: number;
+  readonly hostEnv?: NodeJS.ProcessEnv;
 }
 
 // Per-cache-dir promise queue so concurrent install/remove/clear calls never contend on package.json.
@@ -83,9 +85,10 @@ export function buildScratchpadEsmImportArg(cacheDir: string): string {
     'function shouldFallback(specifier) {',
     '  return Boolean(specifier) && !specifier.startsWith(".") && !specifier.startsWith("/") && !specifier.startsWith("node:") && !specifier.startsWith("file:");',
     '}',
-    'export function resolve(specifier, context, nextResolve) {',
+    'export async function resolve(specifier, context, nextResolve) {',
     '  try {',
-    '    return nextResolve(specifier, context);',
+    // Async hooks get a promise back; awaiting is what routes a rejection into the catch.
+    '    return await nextResolve(specifier, context);',
     '  } catch (err) {',
     '    if (!shouldFallback(specifier)) throw err;',
     '    return nextResolve(specifier, { ...context, parentURL: anchor });',
@@ -191,33 +194,54 @@ export async function listScratchpadPackages(
   return { cacheDir, packages };
 }
 
+interface NpmLaunch {
+  readonly binary: string;
+  readonly args: readonly string[];
+  readonly windowsVerbatimArguments?: boolean;
+}
+
 async function resolveNpmCommand(
   args: readonly string[],
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform
-): Promise<{ binary: string; args: readonly string[] } | null> {
+): Promise<NpmLaunch | null> {
   if (platform === 'win32') {
-    const comspec = process.env.COMSPEC;
-    if (!comspec || !path.isAbsolute(comspec) || !(await pathExists(comspec))) return null;
-    const npmCmd = await resolveHostExecutable(['npm.cmd'], env, 'win32');
-    if (!npmCmd) return null;
-    return { binary: comspec, args: ['/d', '/s', '/c', npmCmd, ...args] };
+    const launch = await resolveWindowsLaunch('npm', args, env, { escapeShimArgs: true });
+    if (!launch) return null;
+    return {
+      binary: launch.command,
+      args: launch.args,
+      windowsVerbatimArguments: launch.windowsVerbatimArguments,
+    };
   }
   const npmBin = await resolveHostExecutable(['npm'], env, platform);
   if (!npmBin) return null;
   return { binary: npmBin, args };
 }
 
+type NpmRunResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: ScratchpadPackageFailureReason; readonly detail?: string };
+
 async function runNpmInCache(
   cacheDir: string,
   npmArgs: readonly string[],
   options: ScratchpadNpmCommandOptions
-): Promise<{ ok: boolean; stderr: string }> {
+): Promise<NpmRunResult> {
   const platform = options.platform ?? process.platform;
-  const env = buildNativeRunnerEnv(combinedAllowlist(NODE_TOOLCHAIN_KEYS), undefined);
+  const env = buildNativeRunnerEnv(
+    combinedAllowlist(NODE_TOOLCHAIN_KEYS, platform),
+    undefined,
+    {},
+    options.hostEnv
+  );
+  if (platform === 'win32') {
+    // npm's own children must not resolve bare names against the cache cwd.
+    env.NoDefaultCurrentDirectoryInExePath = '1';
+  }
   const resolved = await resolveNpmCommand(npmArgs, env, platform);
   if (!resolved) {
-    return { ok: false, stderr: 'npm was not found on PATH.' };
+    return { ok: false, reason: 'npm-not-found' };
   }
 
   const spawnFn = options.spawnImpl ?? spawn;
@@ -229,14 +253,14 @@ async function runNpmInCache(
     let stderr = '';
     let escalationTimer: NodeJS.Timeout | null = null;
     let forceSettleTimer: NodeJS.Timeout | null = null;
-    const finish = (ok: boolean, message: string) => {
+    const finish = (result: NpmRunResult) => {
       if (settled) return;
       settled = true;
       clearTimeout(killTimer);
       if (escalationTimer) clearTimeout(escalationTimer);
       if (forceSettleTimer) clearTimeout(forceSettleTimer);
       releaseChild();
-      resolve({ ok, stderr: message });
+      resolve(result);
     };
 
     let child: ReturnType<typeof spawn>;
@@ -246,10 +270,15 @@ async function runNpmInCache(
         env,
         shell: false,
         stdio: ['ignore', 'pipe', 'pipe'],
+        ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
         ...detachedSpawnOptions(),
       });
     } catch (err) {
-      resolve({ ok: false, stderr: err instanceof Error ? err.message : String(err) });
+      resolve({
+        ok: false,
+        reason: 'npm-failed',
+        detail: err instanceof Error ? err.message : String(err),
+      });
       return;
     }
 
@@ -260,7 +289,10 @@ async function runNpmInCache(
       killProcessTree(child, 'SIGTERM');
       escalationTimer = setTimeout(() => {
         killProcessTree(child, 'SIGKILL');
-        forceSettleTimer = setTimeout(() => finish(false, 'npm timed out.'), POST_SIGKILL_SETTLE_MS);
+        forceSettleTimer = setTimeout(
+          () => finish({ ok: false, reason: 'timeout' }),
+          POST_SIGKILL_SETTLE_MS
+        );
       }, KILL_ESCALATION_DELAY_MS);
     }, timeoutMs);
 
@@ -269,13 +301,24 @@ async function runNpmInCache(
         stderr += typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
       }
     });
-    child.on('error', (err) => finish(false, err.message));
+    child.on('error', (err) => {
+      const missing = (err as NodeJS.ErrnoException).code === 'ENOENT';
+      finish({ ok: false, reason: missing ? 'npm-not-found' : 'npm-failed', detail: err.message });
+    });
     child.on('close', (code) => {
       if (timedOut) {
-        finish(false, 'npm timed out.');
+        finish({ ok: false, reason: 'timeout' });
         return;
       }
-      finish(code === 0, code === 0 ? '' : stderr.trim() || `npm exited with code ${code ?? -1}`);
+      if (code === 0) {
+        finish({ ok: true });
+        return;
+      }
+      finish({
+        ok: false,
+        reason: 'npm-failed',
+        detail: stderr.trim() || `npm exited with code ${code ?? -1}`,
+      });
     });
   });
 }
@@ -290,16 +333,12 @@ export async function installScratchpadPackages(
 
   if (validSpecs.length === 0) {
     const current = await listScratchpadPackages(options.userDataDir);
-    return {
-      ok: false,
-      packages: current.packages,
-      error: 'Enter a valid npm package name (for example: dayjs or @types/node).',
-    };
+    return { ok: false, packages: current.packages, reason: 'invalid-spec' };
   }
 
   const cacheDir = resolveScratchpadPackagesDir(options.userDataDir);
   if (!cacheDir) {
-    return { ok: false, packages: [], error: 'User data directory is unavailable.' };
+    return { ok: false, packages: [], reason: 'unavailable' };
   }
 
   return enqueueCacheOp(cacheDir, async () => {
@@ -312,7 +351,7 @@ export async function installScratchpadPackages(
     );
     const state = await listScratchpadPackages(options.userDataDir);
     if (!run.ok) {
-      return { ok: false, packages: state.packages, error: run.stderr };
+      return { ok: false, packages: state.packages, reason: run.reason, detail: run.detail };
     }
     return {
       ok: true,
@@ -328,7 +367,7 @@ export async function removeScratchpadPackage(
 ): Promise<ScratchpadPackageMutationResult> {
   if (!isValidScratchpadPackageName(rawName)) {
     const current = await listScratchpadPackages(options.userDataDir);
-    return { ok: false, packages: current.packages, error: 'Invalid package name.' };
+    return { ok: false, packages: current.packages, reason: 'invalid-spec' };
   }
   const name = rawName.trim();
   const cacheDir = resolveScratchpadPackagesDir(options.userDataDir);
@@ -347,7 +386,7 @@ export async function removeScratchpadPackage(
     );
     const state = await listScratchpadPackages(options.userDataDir);
     if (!run.ok) {
-      return { ok: false, packages: state.packages, error: run.stderr };
+      return { ok: false, packages: state.packages, reason: run.reason, detail: run.detail };
     }
     return { ok: true, removed: name, packages: state.packages };
   });

@@ -213,4 +213,42 @@ describe('scratchpad npm package cache', () => {
     expect(parsed.answer).toBe(42);
     expect(path.basename(parsed.cwd)).toBe(path.basename(workDir));
   });
+
+  it('falls back through the async module.register loader when registerHooks is missing', async () => {
+    const userDataDir = mkdtempSync(path.join(tmpdir(), 'lingua-scratchpad-register-'));
+    const workDir = mkdtempSync(path.join(tmpdir(), 'lingua-scratchpad-register-cwd-'));
+    tempRoots.push(userDataDir);
+
+    const cacheDir = resolveScratchpadPackagesDir(userDataDir)!;
+    await ensureScratchpadManifest(cacheDir);
+    const pkgDir = path.join(cacheDir, 'node_modules', 'demo-register-pkg');
+    await mkdir(pkgDir, { recursive: true });
+    await writeFile(
+      path.join(pkgDir, 'package.json'),
+      JSON.stringify({ name: 'demo-register-pkg', version: '1.0.0', type: 'module', main: 'index.js' }),
+      'utf-8'
+    );
+    await writeFile(path.join(pkgDir, 'index.js'), 'export const answer = 7;\n', 'utf-8');
+
+    // Simulates a Node release that has module.register but not registerHooks.
+    const hideRegisterHooks = `data:text/javascript,${encodeURIComponent(
+      "import mod, { syncBuiltinESMExports } from 'node:module'; mod.registerHooks = undefined; syncBuiltinESMExports();"
+    )}`;
+    const stdout = execFileSync(
+      process.execPath,
+      [
+        '--no-warnings',
+        '--import',
+        hideRegisterHooks,
+        '--import',
+        buildScratchpadEsmImportArg(cacheDir),
+        '--input-type=module',
+        '-e',
+        'import { registerHooks } from "node:module"; import { answer } from "demo-register-pkg"; console.log(JSON.stringify({ answer, hooks: typeof registerHooks }));',
+      ],
+      { cwd: workDir, encoding: 'utf-8' }
+    ).trim();
+
+    expect(JSON.parse(stdout)).toEqual({ answer: 7, hooks: 'undefined' });
+  });
 });

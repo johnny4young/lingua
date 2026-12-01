@@ -8,6 +8,7 @@ import path from 'node:path';
 import { isSea } from 'node:sea';
 
 import { sourceRequiresModuleInput } from '../../shared/nodeSourceMode';
+import { cmdShimVerbatimArgs } from '../../shared/windowsCmdShim';
 import {
   pythonCommandCandidates,
   resolvePythonInterpreter,
@@ -548,15 +549,6 @@ function commandName(name: string): string {
   return process.platform === 'win32' && ['npm', 'npx'].includes(name) ? `${name}.cmd` : name;
 }
 
-// cmd.exe metacharacters, escaped the way cross-spawn does for `.cmd` shims.
-const CMD_META_CHARACTERS = /([()\][%!^"`<>&|;, *?])/gu;
-
-function escapeCmdArgument(argument: string): string {
-  const quoted = `"${argument.replace(/(\\*)"/gu, '$1$1\\"').replace(/(\\*)$/u, '$1$1')}"`;
-  // Twice: once for the cmd.exe /c line, once for the shim's own %* expansion.
-  return quoted.replace(CMD_META_CHARACTERS, '^$1').replace(CMD_META_CHARACTERS, '^$1');
-}
-
 /**
  * Node refuses to spawn `.cmd` files without a shell (EINVAL), so Windows runs
  * npm.cmd through an absolute COMSPEC with every argument escaped. A launcher
@@ -576,13 +568,9 @@ export async function npmScriptCommand(
   if (!comspec || !path.win32.isAbsolute(comspec) || !npmCmd) {
     return { command: 'npm', args: npmArgs };
   }
-  const commandLine = [
-    npmCmd.replace(CMD_META_CHARACTERS, '^$1'),
-    ...npmArgs.map(escapeCmdArgument),
-  ];
   return {
     command: comspec,
-    args: ['/d', '/s', '/c', `"${commandLine.join(' ')}"`],
+    args: cmdShimVerbatimArgs(npmCmd, npmArgs),
     windowsVerbatimArguments: true,
   };
 }
