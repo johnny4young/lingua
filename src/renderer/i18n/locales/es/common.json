@@ -1317,7 +1317,6 @@
   "toolbar.debug.title": "Depurar hasta el primer punto de interrupción",
   "toolbar.debug.label": "Depurar",
   "toolbar.debug.running": "Depurando...",
-  "toolbar.debug.noBreakpoint": "Agrega un punto de interrupción activo para iniciar la depuración.",
   "toolbar.debug.disabledSettings": "Activa el Depurador en Configuración para iniciar una depuración.",
   "toolbar.validate.title": "Validar ({{combo}})",
   "toolbar.validate.label": "Validar",

@@ -42,7 +42,6 @@ import type { WorkflowMode } from '../../../shared/workflowMode';
 import { useEffectiveTier } from '../../hooks/useEntitlement';
 import { isLanguageAllowed } from '../../../shared/entitlements';
 import { pushUpsellNotice } from '../../utils/upsellNotice';
-import { useDebuggerStore } from '../../stores/debuggerStore';
 import { useMissingActiveToolchain } from '../../hooks/useMissingActiveToolchain';
 import {
   executionDisabledTooltipKey,
@@ -114,12 +113,6 @@ export function useFloatingActionPill(t: (k: string) => string) {
   const activeTab = useActiveTab();
   const emptyWorkspace = useEmptyWorkspace(activeTab?.kind);
   const testFileRun = useCommandBarSlotStore((s) => s.testFileRun);
-  const enabledBreakpointCount = useDebuggerStore((state) => {
-    if (!activeTab) return 0;
-    return state
-      .breakpointsForTab(activeTab.id)
-      .filter((breakpoint) => breakpoint.enabled !== false).length;
-  });
   const isNotebookTab = activeTab?.kind === 'notebook';
   const language = activeTab?.language ?? NEW_SCRATCH_LANGUAGE;
   const supportsRuntimeModes = languageHasRuntimeModes(language);
@@ -135,7 +128,6 @@ export function useFloatingActionPill(t: (k: string) => string) {
     isNotebookTab,
     isWorkspaceTab: workspaceTab,
     emptyWorkspace,
-    enabledBreakpointCount,
     toolchainMissing,
     noActiveTab: !activeTab,
   });

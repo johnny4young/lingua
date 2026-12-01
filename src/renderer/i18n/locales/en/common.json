@@ -1317,7 +1317,6 @@
   "toolbar.debug.title": "Debug to first breakpoint",
   "toolbar.debug.label": "Debug",
   "toolbar.debug.running": "Debugging...",
-  "toolbar.debug.noBreakpoint": "Set an enabled breakpoint to start debugging.",
   "toolbar.debug.disabledSettings": "Turn on the Debugger setting to start a debug run.",
   "toolbar.validate.title": "Validate ({{combo}})",
   "toolbar.validate.label": "Validate",

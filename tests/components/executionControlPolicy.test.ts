@@ -12,14 +12,13 @@ function resolve(
     effectiveTier: 'pro',
     isWebBuild: true,
     isNotebookTab: false,
-    enabledBreakpointCount: 0,
     ...overrides,
   });
 }
 
 describe('executionControlPolicy', () => {
   it('disables every action when no tab is open, and says to open a file', () => {
-    const policy = resolve({ noActiveTab: true, enabledBreakpointCount: 2 });
+    const policy = resolve({ noActiveTab: true });
     expect(policy.actions.run).toEqual({ disabled: true, reason: 'no-active-tab' });
     expect(policy.actions.debug.reason).toBe('no-active-tab');
     expect(policy.actions.scratchpad.reason).toBe('no-active-tab');
@@ -59,18 +58,11 @@ describe('executionControlPolicy', () => {
     expect(policy.actions.scratchpad).toEqual({ disabled: false, reason: null });
   });
 
-  it('enables Debug when the active tab has an enabled breakpoint', () => {
-    const policy = resolve({ enabledBreakpointCount: 1 });
-
-    expect(policy.actions.debug).toEqual({ disabled: false, reason: null });
-  });
-
   it('uses the workflow capability matrix for Debug and Scratchpad', () => {
     const python = resolve({ language: 'python' });
     const pythonDesktop = resolve({
       language: 'python',
       isWebBuild: false,
-      enabledBreakpointCount: 1,
     });
     const ruby = resolve({ language: 'ruby' });
 
