@@ -135,7 +135,7 @@ describe('runLedger', () => {
 
     _resetRunLedgerForTests();
     useLicenseStore.setState({
-      status: { kind: 'active', tier: 'pro' },
+      status: { kind: 'active', verification: { payload: { tier: 'pro' }, supportWindowEndsAt: Date.now() + 86_400_000 } },
     } as unknown as Parameters<typeof useLicenseStore.setState>[0]);
     const pro = installSpyEngine();
     recordRun({ language: 'javascript', status: 'ok', durationMs: 1, startedAtMs: Date.now() });
