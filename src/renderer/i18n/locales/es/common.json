@@ -2059,7 +2059,7 @@
   "shortcuts.editor.conflict": "{{combo}} ya está asignado a \"{{label}}\".",
   "shortcuts.editor.invalidCombo": "Los atajos deben incluir Ctrl/Cmd o Alt para no romper la escritura normal.",
   "shortcuts.editor.noOverrides": "Todos los atajos coinciden con los valores por defecto.",
-  "shortcuts.focusEscapeHint": "Foco con Tab en editor: Ctrl+M · Salir del editor SQL: Esc · Salir de terminal: Shift+Esc",
+  "shortcuts.focusEscapeHint": "Foco con Tab en editor: {{tabFocus}} · Salir del editor SQL: Esc · Salir de terminal: Shift+Esc",
   "shortcuts.editor.overrideCount": "{{count}} atajo(s) personalizado(s).",
   "shortcuts.editor.export": "Exportar JSON",
   "shortcuts.editor.import": "Importar JSON",

@@ -109,7 +109,8 @@ export function ProjectTerminalPanel({ binding, autoFocus = true }: ProjectTermi
       if (event.type !== 'keydown') return true;
       if (event.key === 'Escape' && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
         event.preventDefault();
-        panelRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+        // The panel, not its first button: that is Stop while the shell runs, one Enter from killing it.
+        panelRef.current?.focus();
         return false;
       }
       const lower = event.key.toLowerCase();
@@ -234,9 +235,10 @@ export function ProjectTerminalPanel({ binding, autoFocus = true }: ProjectTermi
   return (
     <section
       ref={panelRef}
+      tabIndex={-1}
       aria-label={t('projectTerminal.panelLabel')}
       data-testid="project-terminal-panel"
-      className="flex h-full min-h-0 flex-col bg-[#070a0b]"
+      className="flex h-full min-h-0 flex-col bg-[#070a0b] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-fg"
     >
       <div className="flex min-h-8 shrink-0 flex-wrap items-center gap-x-2.5 bg-bg-inset px-4 text-caption">
         <h3 className="min-w-0 truncate text-eyebrow font-semibold uppercase tracking-[0.09em] text-fg-subtle">

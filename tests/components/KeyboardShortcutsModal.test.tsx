@@ -90,6 +90,17 @@ describe('KeyboardShortcutsModal', () => {
     expect(combo.querySelectorAll('[data-shortcut-token]')).toHaveLength(3);
   });
 
+  it('names the Monaco Tab-focus chord for the platform in the focus escape hint', async () => {
+    const { unmount } = render(<KeyboardShortcutsModal onClose={vi.fn()} />);
+    expect(screen.getByTestId('shortcuts-focus-escape-hint').textContent).toContain('Editor Tab focus: Ctrl+M ·');
+    unmount();
+
+    (window as unknown as { lingua?: { platform: string } }).lingua = { platform: 'darwin' };
+    await i18next.changeLanguage('es');
+    render(<KeyboardShortcutsModal onClose={vi.fn()} />);
+    expect(screen.getByTestId('shortcuts-focus-escape-hint').textContent).toContain('Foco con Tab en editor: Ctrl+Shift+M ·');
+  });
+
   it('shows an empty state when nothing matches', async () => {
     const user = userEvent.setup();
     render(<KeyboardShortcutsModal onClose={vi.fn()} />);

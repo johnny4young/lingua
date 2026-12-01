@@ -156,7 +156,7 @@ test.describe('Pro tier unlocks — seeded Pro session', () => {
   }) => {
     await page.getByTestId('action-pill-lang').click();
     // On Pro, the Go menu item shows "Desktop only" rather than "PRO".
-    await expect(page.getByRole('menuitem', { name: /^Go/ })).toContainText('Desktop only');
+    await expect(page.getByRole('menuitemradio', { name: /^Go/ })).toContainText('Desktop only');
     await page.keyboard.press('Escape');
     await createLanguageTab(page, /^Go\b/i, /Go .*\.go/i);
     await expect(page.getByRole('button', { name: /Go .*\.go/i })).toBeVisible();

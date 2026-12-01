@@ -411,12 +411,12 @@ describe('FloatingActionPill', () => {
     let menu = screen.getByRole('menu');
     expect(within(menu).getByText('JS')).toBeTruthy();
     expect(within(menu).getByText('TS')).toBeTruthy();
-    expect(within(menu).getByRole('menuitem', { name: /Ruby/ })).toBeTruthy();
-    await user.click(within(menu).getByRole('menuitem', { name: /JavaScript/ }));
+    expect(within(menu).getByRole('menuitemradio', { name: /Ruby/ })).toBeTruthy();
+    await user.click(within(menu).getByRole('menuitemradio', { name: /JavaScript/ }));
 
     await user.click(screen.getByTestId('action-pill-lang'));
     menu = screen.getByRole('menu');
-    await user.click(within(menu).getByRole('menuitem', { name: /JavaScript/ }));
+    await user.click(within(menu).getByRole('menuitemradio', { name: /JavaScript/ }));
 
     const javascriptTabs = useEditorStore
       .getState()
@@ -512,6 +512,31 @@ describe('FloatingActionPill', () => {
     await waitFor(() => {
       expect(screen.getByTestId('action-pill-runtime').textContent).toContain('Deno');
     });
+
+    // The current choice is a checked radio item and takes focus when the menu opens.
+    await user.click(screen.getByTestId('action-pill-runtime'));
+    const deno = screen.getByRole('menuitemradio', { name: /Deno/ });
+    expect(deno.getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByTestId('action-pill-runtime-option-worker').getAttribute('aria-checked')).toBe('false');
+    expect(document.activeElement).toBe(deno);
+  });
+
+  it('checks and focuses the current language and workflow when their menus open', async () => {
+    const user = userEvent.setup();
+    renderPill();
+
+    await user.click(screen.getByTestId('action-pill-lang'));
+    const current = screen.getByTestId('action-pill-lang-typescript');
+    expect(current.getAttribute('role')).toBe('menuitemradio');
+    expect(current.getAttribute('aria-checked')).toBe('true');
+    expect(document.activeElement).toBe(current);
+    await user.keyboard('{Escape}');
+
+    await user.click(screen.getByTestId('action-pill-run-menu'));
+    const run = screen.getByTestId('action-pill-workflow-option-run');
+    expect(run.getAttribute('role')).toBe('menuitemradio');
+    expect(run.getAttribute('aria-checked')).toBe('true');
+    expect(document.activeElement).toBe(run);
   });
 
   it('marks a missing desktop binary and offers recovery instead of selecting it', async () => {
@@ -561,11 +586,11 @@ describe('FloatingActionPill', () => {
       await user.click(screen.getByTestId('action-pill-lang'));
       const menu = screen.getByRole('menu');
       await waitFor(() => {
-        expect(within(menu).getByRole('menuitem', { name: /Go/ }).textContent).toContain('Install Go to run');
-        expect(within(menu).getByRole('menuitem', { name: /Rust/ }).textContent).toContain('Local toolchain ready');
+        expect(within(menu).getByRole('menuitemradio', { name: /Go/ }).textContent).toContain('Install Go to run');
+        expect(within(menu).getByRole('menuitemradio', { name: /Rust/ }).textContent).toContain('Local toolchain ready');
       });
       expect(goDetect).toHaveBeenCalledWith(expect.any(Object));
-      await user.click(within(menu).getByRole('menuitem', { name: /Go/ }));
+      await user.click(within(menu).getByRole('menuitemradio', { name: /Go/ }));
       expect(useEditorStore.getState().tabs.some(tab => tab.language === 'go')).toBe(true);
     } finally {
       Object.defineProperty(window, 'lingua', { configurable: true, value: originalLingua });

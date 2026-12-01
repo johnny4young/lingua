@@ -766,7 +766,7 @@ export async function createLanguageTab(
   tabName: RegExp
 ): Promise<void> {
   await page.getByTestId('action-pill-lang').click();
-  await page.getByRole('menuitem', { name: languageName }).click();
+  await page.getByRole('menuitemradio', { name: languageName }).click();
   await expect(page.getByRole('button', { name: tabName }).last()).toBeVisible();
 }
 

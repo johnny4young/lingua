@@ -88,7 +88,9 @@ export function FloatingActionPillLanguageSegment({
               <button
                 key={lang}
                 type="button"
-                role="menuitem"
+                role="menuitemradio"
+                aria-checked={lang === language}
+                data-active={lang === language ? 'true' : 'false'}
                 data-testid={`action-pill-lang-${lang}`}
                 className="dropdown-rich-row w-full"
                 onClick={() => onPickLanguage(lang)}
