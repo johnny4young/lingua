@@ -246,6 +246,15 @@ describe('LicenseSection', () => {
     expect(apply.disabled).toBe(true);
   });
 
+  it('pre-fills the recovery email a trial CTA outside Settings handed over', async () => {
+    const { offerRecoveryPrefill } = await import('@/components/Settings/pendingRecoveryEmail');
+    offerRecoveryPrefill('used@example.com');
+    render(<LicenseSection />);
+    expect((screen.getByTestId('recovery-email-input') as HTMLInputElement).value).toBe('used@example.com');
+    act(() => offerRecoveryPrefill('other@example.com'));
+    expect((screen.getByTestId('recovery-email-input') as HTMLInputElement).value).toBe('other@example.com');
+  });
+
   it('pre-fills a deep-linked token on mount and while mounted without applying it', async () => {
     const { offerLicenseTokenPrefill } = await import('@/components/Settings/pendingLicenseToken');
     const spy = vi.spyOn(useLicenseStore.getState(), 'setLicenseToken');

@@ -1,7 +1,8 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { TrialCta } from '../../../src/renderer/components/Settings/TrialCta';
+import { startTrial } from '../../../src/renderer/services/trialServer';
 
 // A malformed email is rejected by the client-side guard BEFORE any
 // network call, so these a11y assertions need no service mock.
@@ -36,5 +37,17 @@ describe('TrialCta email validation', () => {
     await user.type(input, 'a@b.co');
     expect(input.getAttribute('aria-invalid')).toBe('false');
     expect(screen.queryByTestId('trial-email-error')).toBeNull();
+  });
+
+  it('hands the trimmed email to recovery when the address already holds a license', async () => {
+    const user = userEvent.setup();
+    const onRequestRecovery = vi.fn();
+    vi.mocked(startTrial).mockResolvedValueOnce({ ok: false, reason: 'trial-unavailable', canRecover: true } as never);
+    render(<TrialCta onRequestRecovery={onRequestRecovery} />);
+
+    await user.type(screen.getByTestId('trial-email-input'), '  used@example.com ');
+    await user.click(screen.getByTestId('trial-start'));
+
+    await waitFor(() => expect(onRequestRecovery).toHaveBeenCalledWith('used@example.com'));
   });
 });

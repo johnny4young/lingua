@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { initI18n } from '../../../src/renderer/i18n';
 import { ComparePlansDialog } from '../../../src/renderer/components/Plans/ComparePlansDialog';
 import * as trialServer from '../../../src/renderer/services/trialServer';
+import { subscribeRecoveryPrefill } from '../../../src/renderer/components/Settings/pendingRecoveryEmail';
 import { _resetCommandBusForTesting, subscribeCommand } from '../../../src/renderer/stores/commandBus';
 import { useLicenseStore } from '../../../src/renderer/stores/licenseStore';
 import type { LicenseTier } from '../../../src/shared/license';
@@ -98,6 +99,10 @@ describe('ComparePlansDialog', () => {
     fireEvent.click(screen.getByTestId('trial-start'));
     await waitFor(() => expect(openLicense).toHaveBeenCalled());
     expect(onClose).toHaveBeenCalled();
+    // The typed email reaches the recovery form instead of being dropped.
+    const { late, unsubscribe } = subscribeRecoveryPrefill(() => undefined);
+    unsubscribe();
+    expect(late).toBe('used@example.com');
 
     startTrialSpy.mockRestore();
     setTokenSpy.mockRestore();
