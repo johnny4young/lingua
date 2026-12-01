@@ -42,7 +42,8 @@ The current implementation provides:
   primary side executes the selected mode and the chevron opens the
   alternate actions. **Run** always executes normally and ignores
   breakpoints; **Debug** attaches the pause protocol and runs until
-  the first enabled breakpoint.
+  the first enabled breakpoint, or pauses on the first executable
+  statement when the tab has none.
 - Breakpoint status lives in the **Debugger** tab, not the top
   toolbar. The tab shows the active file count; the panel header shows
   enabled/total status plus **Disable all / Enable all** and **Clear**
@@ -117,9 +118,10 @@ and expression length, but users must evaluate only expressions they trust.
 
 ## Pausing a run
 
-1. With at least one enabled breakpoint set, open the Run dropdown and
-   choose **Debug**. `Mod+Enter` / **Run** remains a normal execution
-   path and does not pause on breakpoints.
+1. Open the Run dropdown and choose **Debug**. Breakpoints are optional:
+   with no enabled breakpoint, JavaScript, TypeScript, Python, Go and Rust
+   pause on the first executable statement. `Mod+Enter` / **Run** remains
+   a normal execution path and does not pause on breakpoints.
 2. The runner sees the explicit debug intent and the active tab's enabled
    breakpoint set, then switches into debug
    mode:
@@ -129,7 +131,8 @@ and expression length, but users must evaluate only expressions they trust.
      `await __lingua_dbg_yield(line, () => locals)` before each
      statement.
    - The session is attached and the bridge is registered.
-3. When the worker hits a yield matching an enabled breakpoint, the
+3. When the worker hits a yield matching an enabled breakpoint (or its
+   first statement, when none is enabled), the
    `paused` message is posted; the Debugger tab flips to the paused state
    with locals + call stack + evaluated watches, Monaco tints the paused
    line with the accent and marks it with an arrow beside the line number
