@@ -11,7 +11,7 @@ import { useMenuKeyboard } from '../../hooks/useMenuKeyboard';
 import type { EditorState } from '../../types/editor';
 import type { Language } from '../../types/language';
 import { openHttpWorkspaceTab, openSqlWorkspaceTab, openUtilitiesWorkspaceTab } from '../../runtime/openWorkspaceTab';
-import { languageCapabilityBadgeKey, languageLabel } from '../../utils/languageMeta';
+import { isDesktopOnlyLanguage, languageLabel } from '../../utils/languageMeta';
 import { isLanguageAllowed } from '../../../shared/entitlements';
 import type { LicenseTier } from '../../../shared/license';
 import { LANGUAGE_PACKS } from '../../../shared/languagePacks';
@@ -80,9 +80,7 @@ export function FloatingActionPillLanguageSegment({
         <div ref={menuRef} className="dropdown-rich absolute left-0 top-[calc(100%+0.4rem)] z-50 w-[280px]" role="menu">
           {LANGUAGE_LIST.map((lang) => {
             const isPro = !isLanguageAllowed(effectiveTier, lang);
-            const isDesktopOnly =
-              isWebBuild &&
-              languageCapabilityBadgeKey(lang) === 'language.capability.desktopOnly';
+            const isDesktopOnly = isWebBuild && isDesktopOnlyLanguage(lang);
             const toolchainHint = !isWebBuild && isNativeLanguageToolchain(lang)
               ? t(nativeLanguageToolchainHintKey(toolchains[lang]), { toolchain: languageLabel(lang) })
               : null;
@@ -90,7 +88,9 @@ export function FloatingActionPillLanguageSegment({
               <button
                 key={lang}
                 type="button"
-                role="menuitem"
+                role="menuitemradio"
+                aria-checked={lang === language}
+                data-active={lang === language ? 'true' : 'false'}
                 data-testid={`action-pill-lang-${lang}`}
                 className="dropdown-rich-row w-full"
                 onClick={() => onPickLanguage(lang)}

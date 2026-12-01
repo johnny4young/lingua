@@ -156,7 +156,7 @@ export function buildGridSql(
   const numeric = numericColumns(columns);
   const select = reshaped ? shown.map((column) => dialect.quoteIdentifier(column.name)).join(', ') : '*';
   // Without its semicolon or a trailing comment, which would end the subquery early.
-  const body = splitSqlStatements(baseSql)[0]?.text ?? baseSql.trim();
+  const body = splitSqlStatements(baseSql, engine)[0]?.text ?? baseSql.trim();
   const parts = [`SELECT ${select}\nFROM (\n${body}\n) AS result`];
   if (live.length > 0) {
     parts.push(`WHERE ${live.map((condition) => conditionSql(condition, numeric.has(condition.column), dialect)).join('\n  AND ')}`);

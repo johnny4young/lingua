@@ -3,6 +3,7 @@ import { LANGUAGE_PACKS } from '../../../shared/languagePacks';
 import { resolveTemplateLabel, type Template } from '../../data/templates';
 import type { Language } from '../../types/language';
 import type { NativeJsRuntimeStatus } from '../../utils/nativeJsRuntimeStatus';
+import { isDesktopOnlyLanguage } from '../../utils/languageMeta';
 import { isNativeLanguageToolchain } from '../../utils/nativeLanguageToolchainStatus';
 
 /** Every runnable language, the ones that run without a host toolchain first. */
@@ -28,10 +29,10 @@ export function languageAvailability(
   isWeb: boolean,
   toolchainStatus: NativeJsRuntimeStatus | null
 ): LanguageAvailability {
-  if (isNativeLanguageToolchain(language)) {
-    return isWeb ? { kind: 'desktopOnly' } : { kind: 'toolchain', status: toolchainStatus ?? 'checking' };
-  }
-  return isWeb ? { kind: 'browser' } : { kind: 'offline' };
+  if (isWeb) return isDesktopOnlyLanguage(language) ? { kind: 'desktopOnly' } : { kind: 'browser' };
+  return isNativeLanguageToolchain(language)
+    ? { kind: 'toolchain', status: toolchainStatus ?? 'checking' }
+    : { kind: 'offline' };
 }
 
 export interface TemplateRow {

@@ -43,8 +43,8 @@ test.describe('Free tier gates', () => {
   test('action pill explains both Go/Rust gates and blocks Free web selection', async ({ page }) => {
     await page.getByTestId('action-pill-lang').click();
 
-    const goItem = page.getByRole('menuitem', { name: /^Go/ });
-    const rustItem = page.getByRole('menuitem', { name: /^Rust/ });
+    const goItem = page.getByRole('menuitemradio', { name: /^Go/ });
+    const rustItem = page.getByRole('menuitemradio', { name: /^Rust/ });
 
     await expect(goItem).toContainText('PRO');
     await expect(rustItem).toContainText('PRO');
@@ -87,7 +87,7 @@ test.describe('Free tier gates', () => {
     await closeSettings(page);
 
     await page.getByTestId('action-pill-lang').click();
-    const goItem = page.getByRole('menuitem', { name: /^Go/ });
+    const goItem = page.getByRole('menuitemradio', { name: /^Go/ });
     await expect(goItem).toContainText('PRO');
     await expect(goItem).toContainText('Solo escritorio');
     await goItem.click();
@@ -107,12 +107,12 @@ test.describe('Free tier gates', () => {
     await createJavaScriptTab(page);
     for (let index = 1; index < 3; index += 1) {
       await page.getByTestId('action-pill-lang').click();
-      await page.getByRole('menuitem', { name: /^JavaScript\b/i }).click();
+      await page.getByRole('menuitemradio', { name: /^JavaScript\b/i }).click();
     }
     await expect(page.getByRole('button', { name: /JS .*\.js/i })).toHaveCount(3);
 
     await page.getByTestId('action-pill-lang').click();
-    await page.getByRole('menuitem', { name: /^JavaScript\b/i }).click();
+    await page.getByRole('menuitemradio', { name: /^JavaScript\b/i }).click();
     await expectNoticeContains(page, 'additional open tabs');
     await expect(page.getByRole('button', { name: /JS .*\.js/i })).toHaveCount(3);
 
@@ -143,13 +143,13 @@ test.describe('Free tier gates', () => {
     await createJavaScriptTab(page);
     for (let index = 1; index < 3; index += 1) {
       await page.getByTestId('action-pill-lang').click();
-      await page.getByRole('menuitem', { name: /^JavaScript\b/i }).click();
+      await page.getByRole('menuitemradio', { name: /^JavaScript\b/i }).click();
     }
     await expect(page.getByRole('button', { name: /JS .*\.js/i })).toHaveCount(3);
     await dismissNotice(page);
     await dismissNotice(page);
     await page.getByTestId('action-pill-lang').click();
-    await page.getByRole('menuitem', { name: /^JavaScript\b/i }).click();
+    await page.getByRole('menuitemradio', { name: /^JavaScript\b/i }).click();
 
     await expect(page.getByTestId('status-notice-action-plans.title')).toHaveText('Comparar planes');
     await expectNoticeContains(page, 'más pestañas abiertas');

@@ -435,14 +435,17 @@ export function createJsWorkerMagicCommentEmitter(
 ) {
   let count = 0;
   const overflowByLine = new Map<number, SerializedMagicComment>();
+  // Per line: passes answered on, as the inline answer counts them (per distinct pass, else per emission), and the last pass.
+  const passesByLine = new Map<number, [number, number | undefined]>();
 
-  const post = (line: number, entry: SerializedMagicComment) => {
+  const post = (line: number, entry: SerializedMagicComment, total?: number) => {
     postMessage({
       type: 'magic-comment',
       runId,
       line,
       value: entry.value,
       ...(entry.pass !== undefined ? { pass: entry.pass } : {}),
+      ...(total !== undefined ? { passes: total } : {}),
       ...(entry.isError ? { isError: true, error: entry.error } : {}),
     });
   };
@@ -459,6 +462,9 @@ export function createJsWorkerMagicCommentEmitter(
       value instanceof Error
         ? { value: serialized, pass, isError: true, error: parseError(value) }
         : { value: serialized, pass, isError: false };
+    const seen = passesByLine.get(line);
+    if (!seen) passesByLine.set(line, [1, pass]);
+    else if (pass === undefined || pass !== seen[1]) [seen[0], seen[1]] = [seen[0] + 1, pass];
     if (count < MAX_MAGIC_COMMENT_ENTRIES) {
       count += 1;
       post(line, entry);
@@ -473,7 +479,7 @@ export function createJsWorkerMagicCommentEmitter(
     const pending = [...overflowByLine.entries()];
     overflowByLine.clear();
     for (const [line, entry] of pending) {
-      post(line, entry);
+      post(line, entry, passesByLine.get(line)?.[0]);
     }
   };
 

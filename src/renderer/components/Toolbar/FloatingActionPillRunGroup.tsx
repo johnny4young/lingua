@@ -215,7 +215,8 @@ export function FloatingActionPillRunGroup({
               <button
                 key={item.k}
                 type="button"
-                role="menuitem"
+                role="menuitemradio"
+                aria-checked={isActive}
                 className="dropdown-rich-row w-full disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:[&_.row-icon]:opacity-45 disabled:[&_.row-label]:opacity-50"
                 data-active={isActive ? 'true' : 'false'}
                 data-workflow={item.k}

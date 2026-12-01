@@ -169,6 +169,8 @@ export interface MagicCommentResult {
   kind?: 'arrow' | 'watch' | 'autoLog';
   /** Length of a builtin collection whose `value` was cut before it was built (Python notebook cells). */
   size?: number;
+  /** Passes the line answered on in all, set when the per-run cap kept only this latest entry. */
+  passes?: number;
   /**
    * The captured expression evaluated to, or threw, an Error-like value.
    * Presentation promotes this row to the inline error treatment instead of
@@ -401,6 +403,7 @@ export type WorkerResponse =
       line: number;
       value: string;
       pass?: number;
+      passes?: number;
       /** Optional worker-owned classification (Python AST auto-log). */
       kind?: 'arrow' | 'watch' | 'autoLog';
       size?: number;

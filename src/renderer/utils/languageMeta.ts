@@ -315,6 +315,11 @@ export function languageCapabilityBadgeKey(language: Language): string | null {
   return requiresHostDependency ? 'language.capability.desktopOnly' : null;
 }
 
+/** A language whose pack requires a host toolchain, which the web build cannot provide. */
+export function isDesktopOnlyLanguage(language: Language): boolean {
+  return languageCapabilityBadgeKey(language) === 'language.capability.desktopOnly';
+}
+
 export function languageSupportsFileName(language: Language, fileName: string): boolean {
   const normalized = fileName.toLowerCase();
   const fileNames = getLanguageMeta(language).fileNames ?? [];

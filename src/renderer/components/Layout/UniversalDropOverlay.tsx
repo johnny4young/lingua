@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { FileUp } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { UNIVERSAL_DROP_EXTENSIONS } from '../../../shared/universalFileDrop';
+import { UNIVERSAL_DROP_EXTENSIONS } from '../../../shared/universalFileDropKinds';
+import { pushErrorNotice } from '../../utils/statusNotice';
 
 function hasDraggedFiles(event: DragEvent): boolean {
   const types = event.dataTransfer?.types;
@@ -55,9 +56,12 @@ export function UniversalDropOverlay() {
       const file = event.dataTransfer?.files?.[0];
       if (!file) return;
       event.preventDefault();
-      void import('../../runtime/universalFileDrop').then(({ handleUniversalFileDrop }) =>
-        handleUniversalFileDrop(file)
-      );
+      // A failed chunk load or file read must surface, not become an unhandled rejection.
+      void import('../../runtime/universalFileDrop')
+        .then(({ handleUniversalFileDrop }) => handleUniversalFileDrop(file))
+        .catch(() => {
+          pushErrorNotice('universalDrop.parseError', { values: { name: file.name } });
+        });
     };
 
     const onBlur = () => {

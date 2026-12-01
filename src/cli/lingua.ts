@@ -356,20 +356,8 @@ function sniffOutputOptions(argv: ReadonlyArray<string>): CliOutputOptions {
 }
 
 async function main(): Promise<void> {
-  const io = createDefaultIo();
-  const argv = process.argv.slice(2);
-  try {
-    const code = await dispatch(argv, io);
-    process.exitCode = code;
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    emitCliFailure(io, sniffOutputOptions(argv), {
-      label: 'lingua',
-      reason: 'internal-error',
-      detail: `Unexpected internal error: ${detail}`,
-    });
-    process.exitCode = CLI_EXIT_CODES.internal;
-  }
+  // dispatch reports every failure itself; it rejects only when that report could not be written either.
+  process.exitCode = await dispatch(process.argv.slice(2), createDefaultIo()).catch(() => CLI_EXIT_CODES.internal);
 }
 
 // Bundler entry: only invoke main() when this module IS the entry —

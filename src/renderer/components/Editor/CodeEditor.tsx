@@ -39,7 +39,7 @@ import { notifyDependencyDetectionPaste } from '../../hooks/dependencyDetectionP
 import { useEntitlement } from '../../hooks/useEntitlement';
 import { openExplainCodeForEditor } from '../../stores/aiExplainCodeStore';
 import { openEditSelectionForEditor } from '../../stores/aiEditSelectionStore';
-import { pushUpsellNotice } from '../../utils/upsellNotice';
+import { pushLocalAiUpsell } from '../../utils/upsellNotice';
 import { EditorEmptyState } from './EditorEmptyState';
 import { getEditorOptions } from './editorOptions';
 import { useCompactGutter } from './useCompactGutter';
@@ -430,11 +430,7 @@ export function CodeEditor() {
     const editor = editorInstance;
     if (!editor) return;
     const proSuffix = aiEntitled ? '' : ` (${t('actionPill.badgePro')})`;
-    const showAiUpsell = () =>
-      pushUpsellNotice({
-        messageKey: 'upsell.freeCeilingReached',
-        featureLabel: t('upsell.feature.localAi'),
-      });
+    const showAiUpsell = () => pushLocalAiUpsell(t);
     const action = editor.addAction({
       id: 'lingua.ai.explainSelection',
       label: `${t('ai.explainCode.action')}${proSuffix}`,

@@ -157,25 +157,23 @@ export class TypeScriptRunner implements LanguageRunner {
     const timeoutPreset: RuntimeTimeoutPreset | 'override' = callerOverrode
       ? 'override'
       : presetForLanguage ?? 'normal';
-    const debuggerSettings = true;
     const debugStore = useDebuggerStore.getState();
     const tabBreakpoints = context?.tabId
       ? debugStore.breakpointsForTab(context.tabId).filter((bp) => bp.enabled)
       : [];
-    const debug = context?.debug === true && debuggerSettings;
+    const debug = context?.debug === true;
     const record = context?.record === true && !debug;
 
     const sourceLineCount = code.split('\n').length;
     const { maxLoopIterations } = settings;
-    const processedCode = code;
 
     // Step 1b: Transform magic comments before transpilation
     // (esbuild would strip the //=> comments during transpilation)
-    const magicEntries = detectJSMagicComments(processedCode);
+    const magicEntries = detectJSMagicComments(code);
     const hasMagic = magicEntries.length > 0;
     const magicTransformed = hasMagic
-      ? transformJSMagicComments(processedCode, recordMap)
-      : processedCode;
+      ? transformJSMagicComments(code, recordMap)
+      : code;
     // per-line kind side-table keyed by the
     // PRE-transpile line number (which is what `__mc` carries into
     // the worker; the transpile pass preserves that argument as-is).
@@ -190,7 +188,7 @@ export class TypeScriptRunner implements LanguageRunner {
     let codeForTranspile = magicTransformed;
     if (context?.autoLog && !debug) {
       const magicLines = new Set<number>(magicEntries.map((entry) => entry.line));
-      const autoLog = applyJSAutoLog(processedCode, magicTransformed, magicLines, context.autoLog, recordMap);
+      const autoLog = applyJSAutoLog(code, magicTransformed, magicLines, context.autoLog, recordMap);
       codeForTranspile = autoLog.code;
       markAutoLogLines(magicKindByLine, autoLog.lines);
     }
@@ -204,7 +202,7 @@ export class TypeScriptRunner implements LanguageRunner {
       !debug &&
       !record &&
       (context?.lineTiming === true ||
-        lineTimingRequestedByMagicComment(this.language, processedCode))
+        lineTimingRequestedByMagicComment(this.language, code))
     ) {
       const statementLines = detectJSStatementStartLines(codeForTranspile);
       if (statementLines.length > 0) {

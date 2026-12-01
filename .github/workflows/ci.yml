@@ -64,7 +64,7 @@ jobs:
             grep -qE '^(\.github/workflows/ci\.yml$)' <<<"$files" && win_only=0 || win_only=$?
             if [ "$win_other" -eq 1 ] && [ "$win_only" -eq 1 ]; then windows=false; fi
 
-            grep -vqE '^(docs/|website/|license-server/|update-server/|src/main/|src/preload/|src/cli/|tests/(main|cli|ipc|docs|scripts|website|integration)/|\.github/(ISSUE_TEMPLATE/|workflows/|[^/]+$)|[^/]+\.md$)' <<<"$files" && web_other=0 || web_other=$?
+            grep -vqE '^(docs/|website/|license-server/|update-server/|src/main/|src/preload/|tests/(main|ipc|docs|scripts|website|integration)/|\.github/(ISSUE_TEMPLATE/|workflows/|[^/]+$)|[^/]+\.md$)' <<<"$files" && web_other=0 || web_other=$?
             grep -qE '^(\.github/workflows/ci\.yml$)' <<<"$files" && web_only=0 || web_only=$?
             if [ "$web_other" -eq 1 ] && [ "$web_only" -eq 1 ]; then web_e2e=false; fi
           fi

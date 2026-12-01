@@ -94,7 +94,7 @@ test.describe('Browser preview runtime ', () => {
     await expect(preview.getByText('tab-A-visual-secret')).toBeVisible();
 
     await page.getByTestId('action-pill-lang').click();
-    await page.getByRole('menuitem', { name: /^JavaScript/ }).click();
+    await page.getByRole('menuitemradio', { name: /^JavaScript/ }).click();
     await selectRuntimeMode(page, 'browser-preview');
     await edit('throw new Error("tab-B-failed");');
     await selectWorkflowMode(page, 'scratchpad');

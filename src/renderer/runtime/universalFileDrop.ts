@@ -1,18 +1,20 @@
 import {
   classifyDroppedFileName,
-  classifyDroppedJsonContent,
   maxDropBytesForKind,
-} from '../../shared/universalFileDrop';
-import { parseHarRequests } from '../../shared/importers/harImporter';
-import { createBlankHttpRequest, type HttpRequestV1 } from '../../shared/httpWorkspaceSchema';
+} from '../../shared/universalFileDropKinds';
+import { classifyDroppedJsonContent } from '../../shared/universalFileDrop';
+import { HAR_MAX_ENTRIES, parseHarRequests } from '../../shared/importers/harImporter';
+import { utf8ByteLength } from '../../shared/httpWorkspaceSchema';
 import { createBlankSqlQuery } from '../../shared/sqlWorkspace';
 import { ipynbImporterAdapter } from '../../shared/importers/ipynbImporter';
 import { linguanbImporterAdapter } from '../../shared/importers/linguanbImporter';
 import { postmanImporterAdapter } from '../../shared/importers/postmanImporter';
+import type { ImportFlowId } from '../../shared/importers/types';
+import { confirmImportPreview, toHttpRequest } from '../hooks/importPreviewConfirm';
+import type { ImportPreviewState } from '../hooks/importPreviewModel';
 import { requestSqlImportFile } from '../components/SqlWorkspace/pendingSqlSample';
 import { openHttpWorkspaceTab, openSqlWorkspaceTab } from './openWorkspaceTab';
 import { createDefaultTab, useEditorStore } from '../stores/editorStore';
-import { useNotebookStore } from '../stores/notebookStore';
 import { useWorkspaceSqlStore } from '../stores/workspaceSqlStore';
 import { useWorkspaceToolStore } from '../stores/workspaceToolStore';
 import { setPendingCapsuleImportSource } from '../clipboard/pendingCapsuleImport';
@@ -30,90 +32,49 @@ function stripExtension(name: string): string {
   return dot > 0 ? name.slice(0, dot) : name;
 }
 
-function importIpynbFromText(text: string): boolean {
-  const previewResult = ipynbImporterAdapter.preview(text);
-  if (!previewResult.ok) return false;
-  const imported = ipynbImporterAdapter.import(previewResult.preview);
-  const language = imported.dominantLanguage ?? 'javascript';
-  const tabId = useEditorStore.getState().addNotebookTab?.({
-    title: imported.title,
-    language,
-  });
-  if (!tabId) return false;
-  const store = useNotebookStore.getState();
-  store.disposeNotebookForTab(tabId);
-  store.createNotebookForTab(tabId, imported.title);
-  const seeded = store.getNotebookForTab(tabId);
-  if (seeded) {
-    for (const cell of seeded.cells) store.removeCell(tabId, cell.id);
-  }
-  for (const cell of imported.notebook.cells) {
-    const cellId = store.addCell(
-      tabId,
-      null,
-      cell.kind === 'markdown' ? { kind: 'markdown' } : { kind: 'code', language: cell.language }
-    );
-    if (cellId === null) continue;
-    store.updateCellSource(tabId, cellId, cell.source);
-    if (cell.kind === 'code' && cell.outputs.length > 0) {
-      store.setCellOutputs(tabId, cellId, [...cell.outputs]);
-    }
-  }
-  return true;
+type DropImporterId = Extract<ImportFlowId, 'ipynb-notebook' | 'linguanb-notebook' | 'postman-collection'>;
+
+const DROP_IMPORTERS = {
+  'ipynb-notebook': ipynbImporterAdapter,
+  'linguanb-notebook': linguanbImporterAdapter,
+  'postman-collection': postmanImporterAdapter,
+} as const;
+
+/** Reuse the Import Preview confirm step so drops get the same language fallback and telemetry. */
+function confirmDroppedImport(importerId: DropImporterId, text: string) {
+  const previewResult = DROP_IMPORTERS[importerId].preview(text);
+  if (!previewResult.ok) return null;
+  const state: ImportPreviewState = {
+    phase: 'previewed',
+    importerId,
+    preview: previewResult.preview,
+    sourceBytes: utf8ByteLength(text),
+  };
+  return confirmImportPreview(state).result;
 }
 
-function importLinguanbFromText(text: string): boolean {
-  const previewResult = linguanbImporterAdapter.preview(text);
-  if (!previewResult.ok) return false;
-  const imported = linguanbImporterAdapter.import(previewResult.preview);
-  const language = imported.dominantLanguage ?? 'javascript';
-  const tabId = useEditorStore.getState().addNotebookTab?.({
-    title: imported.title,
-    language,
-  });
-  if (!tabId) return false;
-  useNotebookStore
-    .getState()
-    .installImportedNotebook(tabId, imported.notebook, imported.executionOrder);
-  return true;
-}
-
-function importHarFromText(text: string): number {
+function importHarFromText(text: string): { count: number; truncatedCount: number } {
   const parsed = parseHarRequests(text);
-  if (parsed.requests.length === 0) return 0;
-  const requests: HttpRequestV1[] = parsed.requests.map((entry) => {
-    const blank = createBlankHttpRequest({ id: crypto.randomUUID(), name: entry.name });
-    return {
-      ...blank,
-      method: entry.method,
-      url: entry.url,
-      headers: entry.headers.map((h) => ({ ...h })),
-      ...(entry.body ? { body: { ...entry.body } } : {}),
-    };
-  });
+  if (parsed.requests.length === 0) return { count: 0, truncatedCount: 0 };
+  const requests = parsed.requests.map((entry) => toHttpRequest(entry, entry.name));
   useWorkspaceToolStore.getState().createRequests(requests);
   openHttpWorkspaceTab();
-  return requests.length;
+  return { count: requests.length, truncatedCount: parsed.truncatedCount };
 }
 
-function importPostmanFromText(text: string): number {
-  const previewResult = postmanImporterAdapter.preview(text);
-  if (!previewResult.ok) return 0;
-  const imported = postmanImporterAdapter.import(previewResult.preview);
-  if (imported.requests.length === 0) return 0;
-  const requests: HttpRequestV1[] = imported.requests.map((entry) => {
-    const blank = createBlankHttpRequest({ id: crypto.randomUUID(), name: entry.name });
-    return {
-      ...blank,
-      method: entry.method,
-      url: entry.url,
-      headers: entry.headers.map((h) => ({ ...h })),
-      ...(entry.body ? { body: { ...entry.body } } : {}),
-    };
-  });
-  useWorkspaceToolStore.getState().createRequests(requests);
-  openHttpWorkspaceTab();
-  return requests.length;
+function notifyHttpImported(name: string, count: number, truncatedCount = 0): void {
+  if (truncatedCount > 0) {
+    pushSuccessNotice('universalDrop.importedHttpTruncated', {
+      values: { count, name, truncated: truncatedCount, limit: HAR_MAX_ENTRIES },
+    });
+    return;
+  }
+  pushSuccessNotice('universalDrop.importedHttp', { values: { count, name } });
+}
+
+function notifyParseError(name: string): UniversalDropOutcome {
+  pushErrorNotice('universalDrop.parseError', { values: { name } });
+  return { handled: false, reason: 'parse-error' };
 }
 
 /**
@@ -153,68 +114,57 @@ export async function handleUniversalFileDrop(file: File): Promise<UniversalDrop
   }
 
   if (kind === 'har') {
-    const count = importHarFromText(text);
-    if (count === 0) {
-      pushErrorNotice('universalDrop.parseError', { values: { name: file.name } });
-      return { handled: false, reason: 'parse-error' };
-    }
-    pushSuccessNotice('universalDrop.importedHttp', { values: { count, name: file.name } });
+    const { count, truncatedCount } = importHarFromText(text);
+    if (count === 0) return notifyParseError(file.name);
+    notifyHttpImported(file.name, count, truncatedCount);
     return { handled: true, target: 'http' };
   }
 
-  if (kind === 'ipynb') {
-    if (!importIpynbFromText(text)) {
-      pushErrorNotice('universalDrop.parseError', { values: { name: file.name } });
-      return { handled: false, reason: 'parse-error' };
-    }
+  if (kind === 'ipynb' || kind === 'linguanb') {
+    const importerId = kind === 'ipynb' ? 'ipynb-notebook' : 'linguanb-notebook';
+    if (!confirmDroppedImport(importerId, text)) return notifyParseError(file.name);
     pushSuccessNotice('universalDrop.openedNotebook', { values: { name: file.name } });
     return { handled: true, target: 'notebook' };
   }
 
-  if (kind === 'linguanb') {
-    if (!importLinguanbFromText(text)) {
-      pushErrorNotice('universalDrop.parseError', { values: { name: file.name } });
-      return { handled: false, reason: 'parse-error' };
-    }
-    pushSuccessNotice('universalDrop.openedNotebook', { values: { name: file.name } });
-    return { handled: true, target: 'notebook' };
-  }
-
-  // `.json` — sniff deterministically before opening as a scratchpad.
-  const subtype = classifyDroppedJsonContent(text);
+  // `.json`: sniff deterministically; text that is not JSON never reaches an editor.
+  const classified = classifyDroppedJsonContent(text);
+  if (!classified) return notifyParseError(file.name);
+  const { subtype, value } = classified;
   if (subtype === 'capsule') {
     setPendingCapsuleImportSource(text);
     emitCommand('capsule.openImport');
     return { handled: true, target: 'capsule' };
   }
   if (subtype === 'har') {
-    const count = importHarFromText(text);
+    const { count, truncatedCount } = importHarFromText(text);
     if (count > 0) {
-      pushSuccessNotice('universalDrop.importedHttp', { values: { count, name: file.name } });
+      notifyHttpImported(file.name, count, truncatedCount);
       return { handled: true, target: 'http' };
     }
   }
   if (subtype === 'postman') {
-    const count = importPostmanFromText(text);
+    const count = confirmDroppedImport('postman-collection', text)?.requestCount ?? 0;
     if (count > 0) {
-      pushSuccessNotice('universalDrop.importedHttp', { values: { count, name: file.name } });
+      notifyHttpImported(file.name, count);
       return { handled: true, target: 'http' };
     }
   }
-  if (subtype === 'linguanb' && importLinguanbFromText(text)) {
+  if (subtype === 'linguanb' && confirmDroppedImport('linguanb-notebook', text)) {
     pushSuccessNotice('universalDrop.openedNotebook', { values: { name: file.name } });
     return { handled: true, target: 'notebook' };
   }
-  if (subtype === 'ipynb' && importIpynbFromText(text)) {
+  if (subtype === 'ipynb' && confirmDroppedImport('ipynb-notebook', text)) {
     pushSuccessNotice('universalDrop.openedNotebook', { values: { name: file.name } });
     return { handled: true, target: 'notebook' };
   }
 
+  // Re-serialized from the parsed value so the tab holds a data literal, never file text.
   const baseTab = createDefaultTab('javascript');
   useEditorStore.getState().addTab({
     ...baseTab,
-    name: file.name,
-    content: `const data = ${text.trim()};\nconsole.log(data);\n`,
+    name: `${stripExtension(file.name)}.js`,
+    content: `const data = ${JSON.stringify(value, null, 2)};\nconsole.log(data);\n`,
   });
   pushSuccessNotice('universalDrop.openedJson', { values: { name: file.name } });
   return { handled: true, target: 'editor' };

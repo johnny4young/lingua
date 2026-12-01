@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import { useUIStore } from '../stores/uiStore';
 import { emitCommand } from '../stores/commandBus';
 
@@ -48,4 +49,9 @@ export function pushUpsellNotice(input: UpsellNoticeInput): void {
     detail: input.detail,
     actions: [{ labelKey: 'plans.title', onClick: () => emitCommand('plans.compare') }],
   });
+}
+
+/** Free-tier answer shared by every local AI entry point (palette and editor menu). */
+export function pushLocalAiUpsell(t: TFunction): void {
+  pushUpsellNotice({ messageKey: 'upsell.freeCeilingReached', featureLabel: t('upsell.feature.localAi') });
 }

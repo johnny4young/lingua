@@ -1,14 +1,6 @@
 import { isHarDocument } from './importers/harImporter';
 
-export type UniversalDropKind =
-  | 'sql-data'
-  | 'sql-query'
-  | 'har'
-  | 'ipynb'
-  | 'linguanb'
-  | 'json';
-
-export type DroppedJsonSubtype =
+type DroppedJsonSubtype =
   | 'capsule'
   | 'har'
   | 'postman'
@@ -16,46 +8,30 @@ export type DroppedJsonSubtype =
   | 'ipynb'
   | 'json';
 
-export const UNIVERSAL_DROP_MAX_TEXT_BYTES = 10 * 1024 * 1024;
-export const UNIVERSAL_DROP_MAX_DATA_BYTES = 200 * 1024 * 1024;
-
-export const UNIVERSAL_DROP_EXTENSIONS = [
-  '.csv',
-  '.parquet',
-  '.sql',
-  '.har',
-  '.ipynb',
-  '.linguanb',
-  '.json',
-] as const;
-
-export function classifyDroppedFileName(fileName: string): UniversalDropKind | null {
-  const lower = fileName.trim().toLowerCase();
-  if (lower.endsWith('.csv') || lower.endsWith('.parquet')) return 'sql-data';
-  if (lower.endsWith('.sql')) return 'sql-query';
-  if (lower.endsWith('.har')) return 'har';
-  if (lower.endsWith('.ipynb')) return 'ipynb';
-  if (lower.endsWith('.linguanb')) return 'linguanb';
-  if (lower.endsWith('.json')) return 'json';
-  return null;
-}
-
-export function maxDropBytesForKind(kind: UniversalDropKind): number {
-  return kind === 'sql-data' ? UNIVERSAL_DROP_MAX_DATA_BYTES : UNIVERSAL_DROP_MAX_TEXT_BYTES;
+export interface DroppedJsonClassification {
+  readonly subtype: DroppedJsonSubtype;
+  readonly value: unknown;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Deterministically classify a `.json` file payload without throwing. */
-export function classifyDroppedJsonContent(text: string): DroppedJsonSubtype {
+/**
+ * Deterministically classify a `.json` file payload without throwing.
+ * Returns null when the text is not JSON, so callers never treat it as data.
+ */
+export function classifyDroppedJsonContent(text: string): DroppedJsonClassification | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
-    return 'json';
+    return null;
   }
+  return { subtype: classifyParsedJson(parsed), value: parsed };
+}
+
+function classifyParsedJson(parsed: unknown): DroppedJsonSubtype {
   if (!isRecord(parsed)) return 'json';
 
   if (parsed.format === 'linguanb' && isRecord(parsed.notebook)) {

@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { pushInfoNotice } from '../../utils/statusNotice';
 
 /** One-shot ask, from outside the lazy SQL panel, to create the sample table once its catalog loads. */
 let requested = false;
@@ -61,17 +62,36 @@ export function useSqlQueryRequest(apply: (sql: string) => void): void {
   }, [apply]);
 }
 
-/** Opens the SQL import preview for a CSV/Parquet file dropped anywhere in the app window. */
-export function useSqlImportFileRequest(apply: (file: File) => void): void {
+export type SqlImportFileBlock = 'busy' | 'remote';
+
+/**
+ * Opens the SQL import preview for a CSV/Parquet file dropped anywhere in the app window.
+ * While `blocked`, a drop is consumed with a notice so it cannot replace an open preview
+ * or start a second import.
+ */
+export function useSqlImportFileRequest(
+  apply: (file: File) => void,
+  blocked: SqlImportFileBlock | null,
+  ready = true
+): void {
   useEffect(() => {
+    if (!ready) return;
     const flush = () => {
       const file = consumeSqlImportFileRequest();
-      if (file !== null) apply(file);
+      if (file === null) return;
+      if (blocked === null) {
+        apply(file);
+        return;
+      }
+      pushInfoNotice(
+        blocked === 'busy' ? 'universalDrop.sqlImportBusy' : 'universalDrop.sqlImportRemote',
+        { values: { name: file.name } }
+      );
     };
     flush();
     importFileListeners.add(flush);
     return () => {
       importFileListeners.delete(flush);
     };
-  }, [apply]);
+  }, [apply, blocked, ready]);
 }

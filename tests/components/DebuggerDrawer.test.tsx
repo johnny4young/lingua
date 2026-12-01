@@ -45,7 +45,7 @@ describe('DebuggerDrawer', () => {
     useDebuggerStore.getState().toggleBreakpoint('tab-1', 2);
     render(<DebuggerDrawer activeTabId="tab-1" activeLanguage="javascript" />);
     expect(screen.getByTestId('debugger-drawer')).toBeTruthy();
-    expect(screen.getByTestId('debugger-empty').textContent).toContain('Press Debug to run until the first enabled breakpoint.');
+    expect(screen.getByTestId('debugger-empty').textContent).toContain('or to pause on the first statement when none are set.');
     for (const id of ['debugger-continue', 'debugger-step-over', 'debugger-step-into', 'debugger-step-out', 'debugger-detach', 'debugger-collapse']) {
       expect(screen.queryByTestId(id)).toBeNull();
     }

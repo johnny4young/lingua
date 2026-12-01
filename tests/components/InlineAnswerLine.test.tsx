@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { InlineAnswerLine } from '@/components/Editor/InlineAnswerLine';
+import type { LineResult } from '@/stores/resultStore';
 
 describe('InlineAnswerLine', () => {
   it('badges only watch results, not arrow magic results', () => {
@@ -41,6 +42,18 @@ describe('InlineAnswerLine', () => {
     expect(screen.getAllByTestId('answer-object-value').map(value => value.textContent)).toEqual(['tick 11']);
     expect(screen.getByTestId('lingua-inline-result-repeat').textContent).toBe('last of 12');
     expect(container.querySelector('[data-testid="lingua-inline-result-overflow"]')).toBeNull();
+  });
+
+  it('reads the true pass total from an entry the per-run cap coalesced', () => {
+    const capped: LineResult[] = Array.from({ length: 2000 }, (_, index) => ({ line: 1, value: String(index * 2), type: 'magic' }));
+    capped[1999] = { line: 1, value: '9998', type: 'magic', passes: 5000 };
+    const { unmount } = render(<InlineAnswerLine items={capped} />);
+    expect(screen.getByTestId('lingua-inline-result-repeat').textContent).toBe('last of 5000');
+    unmount();
+
+    // A line first reached past the cap has one entry, still with its total.
+    render(<InlineAnswerLine items={[{ line: 4, value: '7', type: 'magic', pass: 3, passes: 4 }]} />);
+    expect(screen.getByTestId('lingua-inline-result-repeat').textContent).toBe('last of 4');
   });
 
   it('keeps two calls of one pass apart and counts passes, not answers', () => {

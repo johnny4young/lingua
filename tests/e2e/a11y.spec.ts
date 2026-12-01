@@ -396,8 +396,11 @@ test.describe('Keyboard-only flows', () => {
       await trigger.press('Enter');
       const menu = page.getByRole('menu');
       await expect(menu).toBeVisible();
-      const firstEnabled = menu.locator('[role^="menuitem"]:not(:disabled)').first();
-      await expect(firstEnabled).toBeFocused();
+      // Single-choice menus open on the current choice; others on the first enabled item.
+      const checked = menu.locator('[role="menuitemradio"][aria-checked="true"]');
+      const initial =
+        (await checked.count()) > 0 ? checked.first() : menu.locator('[role^="menuitem"]:not(:disabled)').first();
+      await expect(initial).toBeFocused();
       await page.keyboard.press('ArrowDown');
       await page.keyboard.press('Escape');
       await expect(menu).toBeHidden();

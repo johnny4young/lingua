@@ -6,16 +6,13 @@ import { PLAN_ROWS, TRIAL_DAYS, type PlanRow, type PlanValue } from '../../../sh
 import type { Language } from '../../types/language';
 import { useTrialStatus } from '../../hooks/useTrialStatus';
 import { useEffectiveTier } from '../../hooks/useEntitlement';
-import { getDeviceName, getOrMintDeviceId, getOs } from '../../services/deviceFingerprint';
-import { startTrial } from '../../services/trialServer';
+import { useStartTrial } from '../../hooks/useStartTrial';
 import { emitCommand } from '../../stores/commandBus';
-import { useLicenseStore } from '../../stores/licenseStore';
-import { useUIStore } from '../../stores/uiStore';
-import { isLikelyEmail } from '../../utils/email';
 import { languageLabel } from '../../utils/languageMeta';
 import { openPricingPage, type PricingPlanAnchor } from '../../utils/openPricingPage';
 import { cn } from '../../utils/cn';
 import { ModalShell } from '../ui/ModalShell';
+import { offerRecoveryPrefill } from '../Settings/pendingRecoveryEmail';
 
 const PRICING_CARDS: ReadonlyArray<{
   readonly id: 'monthly' | 'pro' | 'team';
@@ -47,13 +44,7 @@ export function ComparePlansDialog({ onClose }: { onClose: () => void }) {
   const tier = useEffectiveTier();
   const trial = useTrialStatus();
   const paid = tier !== 'free';
-  const setLicenseToken = useLicenseStore(s => s.setLicenseToken);
-  const pushStatusNotice = useUIStore(s => s.pushStatusNotice);
-
   const [trialOpen, setTrialOpen] = useState(false);
-  const [email, setEmail] = useState('');
-  const [emailError, setEmailError] = useState(false);
-  const [busy, setBusy] = useState(false);
   const emailErrorId = useId();
 
   const openAccount = () => {
@@ -61,62 +52,14 @@ export function ComparePlansDialog({ onClose }: { onClose: () => void }) {
     emitCommand('settings.openLicense');
   };
 
-  const handleStartTrial = async () => {
-    if (busy) return;
-    const trimmed = email.trim();
-    if (trimmed.length === 0) return;
-    if (!isLikelyEmail(trimmed)) {
-      setEmailError(true);
-      return;
-    }
-    setBusy(true);
-    try {
-      const result = await startTrial({
-        email: trimmed,
-        deviceId: getOrMintDeviceId(),
-        deviceName: getDeviceName(),
-        os: getOs(),
-      });
-      if (result.ok) {
-        const next = await setLicenseToken(result.token);
-        if (next.kind === 'active' || next.kind === 'grace') {
-          pushStatusNotice({ tone: 'success', messageKey: 'license.trial.notice.activated' });
-          setEmail('');
-          setTrialOpen(false);
-          return;
-        }
-        pushStatusNotice({ tone: 'error', messageKey: 'license.notice.invalid' });
-        return;
-      }
-      switch (result.reason) {
-        case 'trial-unavailable':
-          pushStatusNotice({ tone: 'info', messageKey: 'license.trial.notice.unavailable' });
-          if (result.canRecover) openAccount();
-          return;
-        case 'rate-limited':
-          pushStatusNotice({ tone: 'error', messageKey: 'license.trial.notice.rateLimited' });
-          return;
-        case 'not-implemented':
-        case 'disabled':
-          pushStatusNotice({ tone: 'error', messageKey: 'license.trial.notice.disabled' });
-          return;
-        case 'invalid-input':
-          setEmailError(true);
-          pushStatusNotice({ tone: 'error', messageKey: 'license.trial.notice.invalidEmail' });
-          return;
-        case 'unsupported-protocol':
-          pushStatusNotice({ tone: 'error', messageKey: 'license.notice.invalid.unsupportedProtocol' });
-          return;
-        case 'unreachable':
-        case 'server-error':
-        default:
-          pushStatusNotice({ tone: 'error', messageKey: 'license.trial.notice.unreachable' });
-          return;
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
+  const { email, changeEmail, emailError, busy, start: handleStartTrial } = useStartTrial({
+    onActivated: () => setTrialOpen(false),
+    // Carry the typed email to the recovery form instead of making the user retype it.
+    onRequestRecovery: (address) => {
+      offerRecoveryPrefill(address);
+      openAccount();
+    },
+  });
 
   return (
     <ModalShell
@@ -173,10 +116,7 @@ export function ComparePlansDialog({ onClose }: { onClose: () => void }) {
                     value={email}
                     spellCheck={false}
                     autoComplete="email"
-                    onChange={event => {
-                      setEmail(event.target.value);
-                      if (emailError) setEmailError(false);
-                    }}
+                    onChange={event => changeEmail(event.target.value)}
                     data-testid="trial-email-input"
                     aria-invalid={emailError}
                     aria-describedby={emailError ? emailErrorId : undefined}

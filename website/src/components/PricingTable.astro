@@ -51,11 +51,12 @@ if (process.env.CF_PAGES === '1') {
   console.log(`[pricing] Lemon Squeezy checkout env: ${statuses}`);
 }
 
+// `anchor` is each card's id; the desktop app links straight to the paid ones.
 const TIER_META = {
-  free: { href: '/releases', primary: false },
-  pro: { paidTier: 'pro' as PaidTier, primary: true },
-  pro_lifetime: { paidTier: 'pro_lifetime' as PaidTier, primary: false },
-  team: { paidTier: 'team' as PaidTier, primary: false },
+  free: { anchor: 'free', href: '/releases', primary: false },
+  pro: { anchor: 'pro', paidTier: 'pro' as PaidTier, primary: true },
+  pro_lifetime: { anchor: 'pro-lifetime', paidTier: 'pro_lifetime' as PaidTier, primary: false },
+  team: { anchor: 'team', paidTier: 'team' as PaidTier, primary: false },
 } as const;
 
 function buttonForTier(tier: (typeof copy.tiers)[number]) {
@@ -78,7 +79,7 @@ function buttonForTier(tier: (typeof copy.tiers)[number]) {
       const btn = buttonForTier(tier);
       const meta = TIER_META[tier.id];
       return (
-        <article class:list={['tier', meta.primary && 'is-primary']}>
+        <article id={meta.anchor} class:list={['tier', meta.primary && 'is-primary']}>
           {meta.primary && <span class="primary-tag">{copy.mostPopular}</span>}
           <header class="tier-head">
             <h3>{tier.name}</h3>
@@ -136,6 +137,7 @@ function buttonForTier(tier: (typeof copy.tiers)[number]) {
   }
   .tier {
     position: relative;
+    scroll-margin-top: 7rem;
     background: var(--color-bg-elevated);
     border: 1px solid var(--color-border);
     border-radius: var(--radius-lg);

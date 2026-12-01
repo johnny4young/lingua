@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Folder } from 'lucide-react';
 import { getSessionTabAnswers, projectLastAnswer, type SessionTabAnswer } from '../../stores/lastAnswerSelectors';
@@ -128,6 +128,8 @@ export function StartPickUp() {
   // Ages read from when Start opened; Start unmounts as soon as a tab opens.
   const [now] = useState(Date.now);
   const [showAll, setShowAll] = useState(false);
+  const listRef = useRef<HTMLOListElement>(null);
+  const focusFirstShownRef = useRef(false);
 
   const { rows, tested, sessionCount } = useMemo(() => {
     let tested: RecentProject | undefined;
@@ -175,6 +177,13 @@ export function StartPickUp() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [visibleRows]);
 
+  // Show more unmounts itself, so hand focus to the first row it revealed.
+  useEffect(() => {
+    if (!showAll || !focusFirstShownRef.current) return;
+    focusFirstShownRef.current = false;
+    listRef.current?.querySelectorAll<HTMLButtonElement>('li > button')[INITIAL_VISIBLE_ROWS]?.focus();
+  }, [showAll]);
+
   if (rows.length === 0) return null;
 
   const reopenAll = () => {
@@ -199,7 +208,7 @@ export function StartPickUp() {
           </button>
         }
       />
-      <ol className="start-rule">
+      <ol ref={listRef} className="start-rule">
         {visibleRows.map((row, index) => (
           <li key={row.key} className="border-t border-border-subtle first:border-t-0">
             <button
@@ -248,7 +257,10 @@ export function StartPickUp() {
         <div className="mt-2 flex justify-start">
           <button
             type="button"
-            onClick={() => setShowAll(true)}
+            onClick={() => {
+              focusFirstShownRef.current = true;
+              setShowAll(true);
+            }}
             data-testid="start-pick-up-more"
             className="rounded-md px-1.5 py-1 text-[12.5px] font-medium text-fg-muted transition-colors hover:text-fg-base focus-ring"
           >

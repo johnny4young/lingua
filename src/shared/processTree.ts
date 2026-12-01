@@ -64,6 +64,25 @@ export function killPidTree(
 }
 
 /**
+ * Windows: `taskkill /T /F` the tree, then run `after` whatever taskkill
+ * reported, for handles (such as a conpty) that only close from their owner.
+ */
+export function taskkillTreeThen(pid: number, after: () => void): void {
+  const runAfter = () => {
+    try {
+      after();
+    } catch {
+      // Already closed.
+    }
+  };
+  try {
+    execFile('taskkill', ['/pid', String(pid), '/T', '/F'], () => runAfter());
+  } catch {
+    runAfter();
+  }
+}
+
+/**
  * Best-effort terminate a ChildProcess and everything it spawned.
  * On Windows an already-exited child is left untouched so recycled PIDs are
  * never targeted.

@@ -39,7 +39,7 @@ import {
 } from '../../runtime/editorAccess';
 import { openExplainCodeForEditor } from '../../stores/aiExplainCodeStore';
 import { openEditSelectionForEditor } from '../../stores/aiEditSelectionStore';
-import { pushUpsellNotice } from '../../utils/upsellNotice';
+import { pushLocalAiUpsell } from '../../utils/upsellNotice';
 import { appendWatchAtLine, isAppendWatchSupported } from '../../utils/appendWatch';
 import { trackEvent } from '../../utils/telemetry';
 import { exportCapsuleToClipboard } from '../../utils/exportCapsule';
@@ -319,10 +319,7 @@ export function useCommandPaletteCommands({
       onExplainLastError: useResultStore.getState().error
         ? () => {
             if (!canExplainError) {
-              pushUpsellNotice({
-                messageKey: 'upsell.freeCeilingReached',
-                featureLabel: t('upsell.feature.localAi'),
-              });
+              pushLocalAiUpsell(t);
               return;
             }
             const runError = useResultStore.getState().error;
@@ -343,10 +340,7 @@ export function useCommandPaletteCommands({
       onExplainSelectedCode: activeTab
         ? () => {
             if (!canExplainError) {
-              pushUpsellNotice({
-                messageKey: 'upsell.freeCeilingReached',
-                featureLabel: t('upsell.feature.localAi'),
-              });
+              pushLocalAiUpsell(t);
               return;
             }
             const editor = getActiveEditor();
@@ -357,10 +351,7 @@ export function useCommandPaletteCommands({
       onEditSelectedCode: activeTab
         ? () => {
             if (!canExplainError) {
-              pushUpsellNotice({
-                messageKey: 'upsell.freeCeilingReached',
-                featureLabel: t('upsell.feature.localAi'),
-              });
+              pushLocalAiUpsell(t);
               return;
             }
             const editor = getActiveEditor();

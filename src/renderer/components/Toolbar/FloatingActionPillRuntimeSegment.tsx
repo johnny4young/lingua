@@ -124,7 +124,8 @@ export function FloatingActionPillRuntimeSegment({
                 <button
                   key={item.k}
                   type="button"
-                  role="menuitem"
+                  role="menuitemradio"
+                  aria-checked={isActive}
                   className="dropdown-rich-row w-full disabled:cursor-not-allowed disabled:hover:bg-transparent"
                   data-testid={`action-pill-runtime-option-${item.k}`}
                   data-active={isActive ? 'true' : 'false'}

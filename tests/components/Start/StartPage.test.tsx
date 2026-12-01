@@ -482,6 +482,8 @@ describe('Start page', () => {
     await user.click(more);
     expect(screen.getByTestId('start-pick-up-row-6')).toBeTruthy();
     expect(screen.queryByTestId('start-pick-up-more')).toBeNull();
+    // The clicked button is gone; focus lands on the first row it revealed.
+    expect(document.activeElement).toBe(screen.getByTestId('start-pick-up-row-5'));
   });
 
   it('delivers Start SQL queries both before mount and while the SQL panel is already mounted', () => {
@@ -506,6 +508,7 @@ describe('Start page', () => {
     expect(useUIStore.getState().statusNotice).toMatchObject({
       messageKey: 'desktopOnly.notice',
       values: { language: 'Go' },
+      actions: [expect.objectContaining({ labelKey: 'desktopOnly.downloadAction' })],
     });
   });
 });

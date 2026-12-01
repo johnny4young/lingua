@@ -28,6 +28,12 @@ interface MockBridge {
   installJs: ReturnType<typeof vi.fn>;
   cancelInstallJs: ReturnType<typeof vi.fn>;
   onInstallLogJs: ReturnType<typeof vi.fn>;
+  scratchpad?: {
+    list: ReturnType<typeof vi.fn>;
+    install: ReturnType<typeof vi.fn>;
+    remove: ReturnType<typeof vi.fn>;
+    clear: ReturnType<typeof vi.fn>;
+  };
 }
 
 function installMockBridge(overrides: Partial<MockBridge> = {}): MockBridge {
@@ -534,5 +540,31 @@ describe('Install flow', () => {
     } finally {
       await i18next.changeLanguage('en');
     }
+  });
+
+  it('logs a localized explanation when scratchpad install fails with unavailable and no detail', async () => {
+    installMockBridge({
+      scratchpad: {
+        list: vi.fn().mockResolvedValue({ ok: true, packages: [] }),
+        install: vi.fn().mockResolvedValue({ ok: false, packages: [], reason: 'unavailable' }),
+        remove: vi.fn(),
+        clear: vi.fn(),
+      },
+    });
+    setActiveTab({ id: 'tab-scratch-fail' });
+    seedDetection({
+      tabId: 'tab-scratch-fail',
+      rows: [{ name: 'dayjs', status: 'detected' }],
+      cwdHasPackageJson: false,
+    });
+    render(<DependenciesPanel />);
+
+    fireEvent.click(screen.getByTestId('dependency-install-dayjs'));
+    await new Promise((r) => setTimeout(r, 600));
+
+    await waitFor(() => {
+      const log = screen.getByTestId('dependencies-install-log-output');
+      expect(log.textContent).toMatch(/Could not install/u);
+    });
   });
 });

@@ -117,6 +117,70 @@ describe('WASM worker idle eviction', () => {
     runner.stop();
   });
 
+  it('keeps a notebook scope tracked when its run replaces one in flight', async () => {
+    const runner = new PythonRunner(false, 5_000);
+    await runner.init();
+    FakeWasmWorker.executeDelayMs = 1_000;
+
+    const first = runner.execute('print(1)', { timeout: 10_000 });
+    await vi.advanceTimersByTimeAsync(10);
+    const second = runner.execute('x = 1', { scopeId: 'nb-1', timeout: 10_000 });
+    expect((await first).kind).not.toBe('success');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect((await second).kind).toBe('success');
+
+    const kernel = FakeWasmWorker.instances.at(-1)!;
+    vi.advanceTimersByTime(60_000);
+    expect(kernel.terminated).toBe(false);
+    runner.resetScope('nb-1');
+    vi.advanceTimersByTime(5_000);
+    expect(kernel.terminated).toBe(true);
+    runner.stop();
+  });
+
+  it('holds Pyodide eviction while an installer call is in flight and re-arms after', async () => {
+    const runner = new PythonRunner(false, 5_000);
+    await runner.init();
+    await runner.execute('print(1)');
+
+    vi.advanceTimersByTime(4_000);
+    let settle!: () => void;
+    const call = runner.usePyodideWorker(
+      () => new Promise<void>((resolve) => { settle = resolve; })
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    vi.advanceTimersByTime(60_000);
+    expect(FakeWasmWorker.instances[0]!.terminated).toBe(false);
+
+    settle();
+    await call;
+    vi.advanceTimersByTime(4_999);
+    expect(FakeWasmWorker.instances[0]!.terminated).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(FakeWasmWorker.instances[0]!.terminated).toBe(true);
+    runner.stop();
+  });
+
+  it('never evicts the Pyodide worker that holds installed packages', async () => {
+    const runner = new PythonRunner(false, 5_000);
+    await runner.init();
+
+    await runner.usePyodideWorker(async (worker) => {
+      runner.keepWorkerForInstalledPackages(worker);
+    });
+    await runner.execute('import attrs');
+    vi.advanceTimersByTime(60_000);
+    expect(FakeWasmWorker.instances).toHaveLength(1);
+    expect(FakeWasmWorker.instances[0]!.terminated).toBe(false);
+
+    // A stop replaces the worker, so the fresh one is evictable again.
+    runner.stop();
+    expect((runner as unknown as { packageWorker: Worker | null }).packageWorker).toBeNull();
+    await runner.execute('print(1)');
+    vi.advanceTimersByTime(5_000);
+    expect(FakeWasmWorker.instances[1]!.terminated).toBe(true);
+  });
+
   it('does not evict a run that takes longer than the idle TTL', async () => {
     const runner = new PythonRunner(false, 2_000);
     await runner.init();

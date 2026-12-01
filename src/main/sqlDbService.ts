@@ -81,6 +81,8 @@ interface OpenRun {
   connectionId: string;
   graceMs: number;
   abort?: AbortController;
+  /** A newer run on the same connection started while this one was in flight. */
+  superseded?: boolean;
 }
 
 /**
@@ -600,9 +602,9 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
       const key = hostRunId(owner, runId);
       // Drop settled cursors on the same connection, but keep still-in-flight runs reachable by cancel().
       for (const [other, prior] of runs) {
-        if (prior.owner === owner && prior.connectionId === connectionId && !prior.abort) {
-          runs.delete(other);
-        }
+        if (prior.owner !== owner || prior.connectionId !== connectionId) continue;
+        if (prior.abort) prior.superseded = true;
+        else runs.delete(other);
       }
       const abort = new AbortController();
       const run: OpenRun = { owner, connectionId, graceMs: cancelGraceMs(entry.engine), abort };
@@ -633,8 +635,11 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
           delete run.abort;
         }
         if (!result.hasMore) runs.delete(key);
-        // Cancelled as it finished: nothing will page or close this run on the host.
-        else if (runs.get(key) !== run) void ask('closeRun', [key]).catch(() => undefined);
+        // Cancelled or replaced as it finished: nothing will page or close this run on the host.
+        else if (run.superseded || runs.get(key) !== run) {
+          if (runs.get(key) === run) runs.delete(key);
+          void ask('closeRun', [key]).catch(() => undefined);
+        }
         await keepAsked(entry, config);
         return {
           status: result.tooLarge ? 'too-large' : 'success',
@@ -704,7 +709,7 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
     async estimate(connectionId: string, sql: string): Promise<number | null> {
       const entry = await connection(connectionId);
       // EXPLAIN takes one statement; anything else is not estimated.
-      if (!entry || !isEstimableSqlStatement(sql)) return null;
+      if (!entry || !isEstimableSqlStatement(sql, entry.engine)) return null;
       try {
         const { config } = await configFor(entry);
         return await ask('estimate', [config, sql], { timeoutMs: 15_000 });

@@ -31,6 +31,7 @@
  * never carries secrets even if the renderer somehow recorded them.
  */
 
+import { isSensitiveQueryParamKey } from '../../shared/sensitiveQueryParam';
 import {
   buildRunCapsule,
   type RunCapsuleStatus,
@@ -64,6 +65,62 @@ function mapResponseKindToCapsuleStatus(
   return 'error';
 }
 
+const SENSITIVE_BODY_JSON_FIELD =
+  /("(?:[^"\\]*(?:signature|credential|token|secret|passw(?:or)?d|api[-_]?key)[^"\\]*|auth|authorization|pwd|private_?key)"\s*:\s*)"(?:\\.|[^"\\])*"/gi;
+
+// Anchored to the start of a name run, so long unbroken text is scanned once, not once per `.`/`-` boundary.
+const SENSITIVE_BODY_PAIR = /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+)=([^&\s]+)/g;
+const SENSITIVE_BODY_PAIR_NAME =
+  /signature|credential|token|secret|passw(?:or)?d|api[-_]?key|(?:^|[.-])(?:pwd|sig)$/i;
+
+const SENSITIVE_URL_USERINFO = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/[^/?#@:\s]*):[^/?#\s]*@/gi;
+
+const SENSITIVE_BEARER_OR_JWT =
+  /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g;
+
+function decodeQueryKey(key: string): string {
+  try {
+    return decodeURIComponent(key.replace(/\+/g, ' '));
+  } catch {
+    return key;
+  }
+}
+
+function isSensitiveCapsuleQueryKey(rawKey: string): boolean {
+  const key = decodeQueryKey(rawKey).trim();
+  return isSensitiveQueryParamKey(key);
+}
+
+/** Swaps only secret values in place, so the rest of the URL (`{{vars}}`, spaces, encoding) stays byte-identical. */
+function redactRequestUrlForCapsule(rawUrl: string): string {
+  // Userinfo ends at the authority's last `@`, like the WHATWG URL parser, so a password holding `@` is fully hidden.
+  const url = rawUrl.replace(/^([a-z][a-z0-9+.-]*:\/\/[^/?#@:]*):[^/?#]*@/i, '$1:<redacted>@');
+  const query = url.indexOf('?');
+  const hash = url.indexOf('#');
+  if (query === -1 || (hash !== -1 && hash < query)) return url;
+  const end = hash === -1 ? url.length : hash;
+  const params = url
+    .slice(query + 1, end)
+    .split('&')
+    .map((pair) => {
+      const eq = pair.indexOf('=');
+      return eq !== -1 && isSensitiveCapsuleQueryKey(pair.slice(0, eq)) ? `${pair.slice(0, eq)}=<redacted>` : pair;
+    });
+  return url.slice(0, query + 1) + params.join('&') + url.slice(end);
+}
+
+function redactBodySecretsForCapsule(body: string): string {
+  return body
+    .replace(SENSITIVE_URL_USERINFO, '$1:<redacted>@')
+    .replace(SENSITIVE_BODY_JSON_FIELD, '$1"<redacted>"')
+    .replace(SENSITIVE_BODY_PAIR, (match, name: string) =>
+      SENSITIVE_BODY_PAIR_NAME.test(name) ? `${name}=<redacted>` : match
+    )
+    .replace(SENSITIVE_BEARER_OR_JWT, (_match, bearerPrefix: string | undefined) =>
+      bearerPrefix ? `${bearerPrefix}<redacted>` : '<redacted>'
+    );
+}
+
 /**
  * Serialize the request into a deterministic string suitable for
  * `source.content`. The format mirrors a verbose curl invocation
@@ -91,47 +148,6 @@ function mapResponseKindToCapsuleStatus(
  * two semantically-identical requests with different ordering must
  * produce the same hash.
  */
-const SENSITIVE_QUERY_PARAM =
-  /^(?:access_?token|api_?key|auth(?:_?token)?|bearer|client_?secret|credential|id_?token|key|pass(?:word|wd)?|pwd|refresh_?token|secret|session(?:_?id)?|sig(?:nature)?|token)$/i;
-
-const SENSITIVE_BODY_JSON_FIELD =
-  /("(?:access_?token|api_?key|auth(?:_?token)?|authorization|client_?secret|password|passwd|pwd|private_?key|refresh_?token|secret|token)"\s*:\s*)"(?:\\.|[^"\\])*"/gi;
-
-const SENSITIVE_BODY_PAIR =
-  /\b(access_?token|api_?key|auth_?token|client_?secret|password|passwd|pwd|refresh_?token|secret|token)=([^&\s]+)/gi;
-
-const SENSITIVE_BEARER_OR_JWT =
-  /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g;
-
-function redactRequestUrlForCapsule(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.password) parsed.password = '<redacted>';
-    let changed = Boolean(parsed.password);
-    for (const key of [...parsed.searchParams.keys()]) {
-      if (SENSITIVE_QUERY_PARAM.test(key)) {
-        parsed.searchParams.set(key, '<redacted>');
-        changed = true;
-      }
-    }
-    return changed ? parsed.toString() : rawUrl;
-  } catch {
-    return rawUrl.replace(
-      /([?&])(access_?token|api_?key|auth(?:_?token)?|client_?secret|key|pass(?:word|wd)?|pwd|refresh_?token|secret|token)=([^&#]*)/gi,
-      '$1$2=<redacted>'
-    );
-  }
-}
-
-function redactBodySecretsForCapsule(body: string): string {
-  return body
-    .replace(SENSITIVE_BODY_JSON_FIELD, '$1"<redacted>"')
-    .replace(SENSITIVE_BODY_PAIR, '$1=<redacted>')
-    .replace(SENSITIVE_BEARER_OR_JWT, (_match, bearerPrefix: string | undefined) =>
-      bearerPrefix ? `${bearerPrefix}<redacted>` : '<redacted>'
-    );
-}
-
 function serializeRequestForCapsule(
   request: HttpRequestV1,
   userSensitiveHeaders: readonly string[]
@@ -216,7 +232,7 @@ export async function buildHttpResponseCapsule(
         ? { stdout: redactBodySecretsForCapsule(input.response.body) }
         : {}),
       ...(input.response.errorMessage !== undefined
-        ? { stderr: input.response.errorMessage }
+        ? { stderr: redactBodySecretsForCapsule(input.response.errorMessage) }
         : {}),
     },
     environment: {

@@ -66,6 +66,18 @@ describe('JS loop protection', () => {
     expect(result.split('\n')).toHaveLength(code.split('\n').length);
     expect(result.split('\n')[3]).toBe('value');
   });
+
+  it('still guards sloppy-mode code that only parses as a script', () => {
+    for (const code of [
+      'with (obj) { while (true) {} }',
+      'var n = 010;\nwhile (true) {}',
+      'var interface = 1;\nfor (;;) {}',
+    ]) {
+      const result = injectJSLoopProtection(code, 100);
+      expect(result, code).toContain('++__lp0>100');
+      expect(() => new Function(result), code).not.toThrow();
+    }
+  });
 });
 
 describe('Python loop protection', () => {

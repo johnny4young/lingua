@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { pushUpsellNotice, resetUpsellNoticesForTests } from '../../src/renderer/utils/upsellNotice';
+import { pushLocalAiUpsell, pushUpsellNotice, resetUpsellNoticesForTests } from '../../src/renderer/utils/upsellNotice';
 import { useUIStore } from '../../src/renderer/stores/uiStore';
 import {
   _resetCommandBusForTesting,
@@ -93,5 +93,14 @@ describe('pushUpsellNotice', () => {
     const second = useUIStore.getState().statusNotice!;
     expect(second.actions).toBeUndefined();
     expect(second.priority).toBe('high');
+  });
+
+  it('answers every local AI entry point with the same upsell', () => {
+    const t = vi.fn((key: string) => (key === 'upsell.feature.localAi' ? 'local AI' : key));
+    pushLocalAiUpsell(t as never);
+    expect(useUIStore.getState().statusNotice).toMatchObject({
+      messageKey: 'upsell.freeCeilingReached',
+      values: { feature: 'local AI' },
+    });
   });
 });

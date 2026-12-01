@@ -1,6 +1,7 @@
 import { constants as fsConstants } from 'node:fs';
 import { access } from 'node:fs/promises';
 import path from 'node:path';
+import { cmdShimVerbatimArgs } from '../../shared/windowsCmdShim';
 
 async function isHostFile(candidate: string, executable: boolean): Promise<boolean> {
   try {
@@ -47,20 +48,36 @@ export async function resolveHostExecutable(
   return null;
 }
 
+export interface WindowsLaunch {
+  command: string;
+  args: string[];
+  windowsVerbatimArguments?: boolean;
+}
+
 /**
  * Windows launch plan for a PATH tool: its absolute path, or the allowlisted
  * COMSPEC for `.cmd`/`.bat` shims, which cannot spawn without a command
  * interpreter. Null means missing; never fall back to the bare name.
+ * `escapeShimArgs` builds a verbatim, escaped cmd line so shim paths with
+ * spaces and arguments with cmd metacharacters such as `^` survive.
  */
 export async function resolveWindowsLaunch(
   name: string,
   args: readonly string[],
-  env: NodeJS.ProcessEnv
-): Promise<{ command: string; args: string[] } | null> {
+  env: NodeJS.ProcessEnv,
+  options: { escapeShimArgs?: boolean } = {}
+): Promise<WindowsLaunch | null> {
   const resolved = await resolveHostExecutable([name], env, 'win32');
   if (resolved === null) return null;
   if (!/\.(?:cmd|bat)$/iu.test(resolved)) return { command: resolved, args: [...args] };
   const comspec = typeof env.COMSPEC === 'string' ? env.COMSPEC : '';
   if (!path.isAbsolute(comspec)) return null;
+  if (options.escapeShimArgs) {
+    return {
+      command: comspec,
+      args: cmdShimVerbatimArgs(resolved, args),
+      windowsVerbatimArguments: true,
+    };
+  }
   return { command: comspec, args: ['/d', '/c', resolved, ...args] };
 }

@@ -10,14 +10,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Module-level worker stub so the service module sees a consistent
 // shape across every import. The runnerManager mock returns this
-// stub via `getOrEnsurePyodideWorker`.
+// stub via `usePyodideWorker`.
 class FakeWorker extends EventTarget {
   postMessage = vi.fn();
 }
 
 const fakeWorker = new FakeWorker();
 const mockRunner = {
-  getOrEnsurePyodideWorker: vi.fn(async () => fakeWorker as unknown as Worker),
+  usePyodideWorker: vi.fn(
+    async <T>(task: (worker: Worker) => Promise<T>): Promise<T> =>
+      task(fakeWorker as unknown as Worker)
+  ),
+  keepWorkerForInstalledPackages: vi.fn(),
 };
 
 vi.mock('../../../src/renderer/runners', () => ({
@@ -30,10 +34,8 @@ describe('pythonWebInstaller', () => {
   beforeEach(async () => {
     vi.useRealTimers();
     fakeWorker.postMessage.mockReset();
-    mockRunner.getOrEnsurePyodideWorker.mockClear();
-    mockRunner.getOrEnsurePyodideWorker.mockResolvedValue(
-      fakeWorker as unknown as Worker
-    );
+    mockRunner.usePyodideWorker.mockClear();
+    mockRunner.keepWorkerForInstalledPackages.mockClear();
     const mod = await import(
       '../../../src/renderer/services/pythonWebInstaller'
     );
@@ -126,6 +128,7 @@ describe('pythonWebInstaller', () => {
     expect(logEntries).toEqual([
       { stream: 'stdout', chunk: 'Installing requests via micropip...\n' },
     ]);
+    expect(mockRunner.keepWorkerForInstalledPackages).toHaveBeenCalledWith(fakeWorker);
   });
 
   it('installPython surfaces unsupported-wheel failureReason intact', async () => {
@@ -156,6 +159,19 @@ describe('pythonWebInstaller', () => {
     expect(result.outcome).toBe('failed');
     expect(result.failureReason).toBe('unsupported-wheel');
     expect(result.statuses.psycopg2).toBe('failed');
+    expect(mockRunner.keepWorkerForInstalledPackages).not.toHaveBeenCalled();
+  });
+
+  it('returns a failed result when the shared runtime fails to boot', async () => {
+    mockRunner.usePyodideWorker.mockRejectedValueOnce(new Error('boot failed'));
+    const { installPython, listLoadedPackages } = await import(
+      '../../../src/renderer/services/pythonWebInstaller'
+    );
+    const result = await installPython({ runId: 'r5', specifiers: ['attrs'] });
+    expect(result.outcome).toBe('failed');
+    expect(result.statuses.attrs).toBe('failed');
+    mockRunner.usePyodideWorker.mockRejectedValueOnce(new Error('boot failed'));
+    expect(await listLoadedPackages()).toEqual([]);
   });
 
   it('installPython times out after 90s with timed-out outcome', async () => {

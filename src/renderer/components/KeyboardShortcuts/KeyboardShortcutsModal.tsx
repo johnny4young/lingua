@@ -547,7 +547,10 @@ export function KeyboardShortcutsModal({ onClose }: KeyboardShortcutsModalProps)
                 : t('shortcuts.editor.noOverrides')}
             </p>
             <p className="text-caption text-fg-muted" data-testid="shortcuts-focus-escape-hint">
-              {t('shortcuts.focusEscapeHint')}
+              {t('shortcuts.focusEscapeHint', {
+                // Monaco binds toggleTabFocusMode to Ctrl+Shift+M on macOS, Ctrl+M elsewhere.
+                tabFocus: platform === 'darwin' ? 'Ctrl+Shift+M' : 'Ctrl+M',
+              })}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">

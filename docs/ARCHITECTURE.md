@@ -93,7 +93,10 @@ the worker bundle. Protocol unions close every inbound discriminator, while
 production-consumer boundaries, and per-module review budgets. Stateful
 runtime adapters are created once per worker so boot-global snapshots,
 notebook namespaces, installed Python packages, and Pyodide streams retain the
-same lifetime they had before the split.
+same lifetime they had before the split. The web Python runner evicts an idle
+Pyodide worker after 10 minutes, but never while a run, a package install or
+list, or a notebook scope holds it, and never once micropip installed a package
+in that worker, so installed packages and notebook state survive idle time.
 
 The network policy for running code is enforced
 inside these workers by `networkGuard.ts`, which wraps `fetch`,
@@ -2597,6 +2600,11 @@ server when local verification failed, and comes back the next time a build
 that trusts its signing key loads it. **Remove license** still deletes it. The
 renderer records each rejection in the Privacy & Trust log as
 `License rejected (<reason>)`.
+
+Main and the renderer read the entitled tier through one
+`entitledTier(status, now)` in `src/shared/license.ts`, so a time-bound license
+stops unlocking Pro-only main-side features, such as database connections, at
+the same grace cutoff the UI uses, even in a session left open past it.
 
 ### Desktop renderer origin
 

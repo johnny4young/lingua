@@ -144,8 +144,11 @@ export function confirmImportPreview(
   return NOT_CONFIRMED;
 }
 
-function toHttpRequest(
-  parsed: CurlImporterResult | CollectionImporterResult['requests'][number],
+type ImportedHttpRequestFields = Pick<CurlImporterResult, 'method' | 'url' | 'headers' | 'body'>;
+
+/** Shared with the window drop router so HAR imports build the same request shape. */
+export function toHttpRequest(
+  parsed: ImportedHttpRequestFields,
   name: string
 ): HttpRequestV1 {
   const blank = createBlankHttpRequest({ id: crypto.randomUUID(), name });

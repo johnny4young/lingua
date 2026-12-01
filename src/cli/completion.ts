@@ -142,7 +142,7 @@ _lingua() {
       if (( relative == 1 )); then
         COMPREPLY=( $(compgen -W "utilities" -- "$cur") )
       else
-        COMPREPLY=( $(compgen -W "--json --quiet --color --help" -- "$cur") )
+        COMPREPLY=( $(compgen -W "${CLI_COMMAND_FLAGS['list-utilities'].join(' ')}" -- "$cur") )
       fi
       ;;
     completion)
@@ -150,7 +150,7 @@ _lingua() {
       if (( relative == 1 )); then
         COMPREPLY=( $(compgen -W "${shellWords}" -- "$cur") )
       else
-        COMPREPLY=( $(compgen -W "--yes --dry-run --color --help" -- "$cur") )
+        COMPREPLY=( $(compgen -W "${CLI_COMMAND_FLAGS.completion.join(' ')}" -- "$cur") )
       fi
       ;;
   esac

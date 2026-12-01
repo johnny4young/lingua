@@ -1,6 +1,8 @@
 import { useUIStore } from '../stores/uiStore';
 
-export type PricingPlanAnchor = 'pro' | 'pro-lifetime' | 'team';
+/** Tier card ids on the public pricing page (`website/src/components/PricingTable.astro`). */
+export const PRICING_PLAN_ANCHORS = ['pro', 'pro-lifetime', 'team'] as const;
+export type PricingPlanAnchor = (typeof PRICING_PLAN_ANCHORS)[number];
 
 /** The public pricing page in the interface language, optionally anchored to a tier. */
 export function pricingUrl(language: string, plan?: PricingPlanAnchor): string {

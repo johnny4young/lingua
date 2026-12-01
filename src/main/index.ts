@@ -10,7 +10,8 @@ import {
   markDeepLinkRendererReady,
   primeDeepLinkFromArgv,
 } from './deepLinkState';
-import { createGlobalQuickLauncherController } from './globalQuickLauncher';
+import { createGlobalQuickLauncherController, createQuickLauncherTrigger } from './globalQuickLauncher';
+import { createQuitDisposalHandler } from './quitDisposal';
 import type { GlobalQuickLauncherConfig } from '../shared/globalQuickLauncher';
 import { bootCrashReporter } from './crashReporter';
 import { installPermissionHandlers } from './permissionHandlers';
@@ -113,6 +114,28 @@ function focusMainWindow() {
 
   mainWindow.focus();
 }
+
+/** Same path as `activate`: recreate the window when the app outlived it on macOS. */
+function ensureMainWindow(): boolean {
+  if (!initialized || startup.signal.aborted) return false;
+  if (mainWindow && !mainWindow.isDestroyed()) return false;
+  if (BrowserWindow.getAllWindows().length !== 0) return false;
+  void startup.run('renderer-load', createWindow);
+  return true;
+}
+
+const quickLauncherTrigger = createQuickLauncherTrigger({
+  isRendererReady: () =>
+    Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindowReady && deepLinkState.rendererReady),
+  hasWindow: () => Boolean(mainWindow && !mainWindow.isDestroyed()),
+  createWindow: ensureMainWindow,
+  focusWindow: focusMainWindow,
+  sendOpen: () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('app:quick-launcher-open');
+    }
+  },
+});
 
 function dispatchDeepLinkToRenderer(target: DeepLinkTarget): boolean {
   if (!mainWindow || mainWindow.isDestroyed()) {
@@ -300,6 +323,7 @@ const createWindow = async () => {
     closed.abort();
     if (mainWindow === window) {
       markDeepLinkRendererReady(deepLinkState, false);
+      quickLauncherTrigger.clearPending();
       mainWindow = null;
       mainWindowReady = false;
     }
@@ -336,6 +360,7 @@ const createWindow = async () => {
     loaded = true;
     mainWindowReady = true;
     if (painted) window.show();
+    quickLauncherTrigger.rendererReady();
   } catch (error) {
     // Closing a not-yet-loaded window is cancellation, not a startup failure.
     if (!closed.signal.aborted) throw error;
@@ -393,15 +418,12 @@ function registerPrimaryInstance() {
       enabled: cfg.enabled === true,
       shortcut: typeof cfg.shortcut === 'string' ? cfg.shortcut : '',
     };
-    return quickLauncher.apply(config, () => {
-      focusMainWindow();
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('app:quick-launcher-open');
-      }
-    });
+    return quickLauncher.apply(config, () => quickLauncherTrigger.trigger());
   });
   ipcMain.on('app:deep-link-renderer-ready', () => {
     markDeepLinkRendererReady(deepLinkState, true);
+    // The palette subscription is registered in the same commit as this signal.
+    quickLauncherTrigger.rendererReady();
   });
 
   const requestAppQuit = () => {
@@ -512,13 +534,10 @@ function registerPrimaryInstance() {
     if (!initialized) startup.stop();
   });
   // Not before-quit: the dirty-tab prompt can still cancel the quit there.
-  let quitDisposed = false;
+  const handleWillQuit = createQuitDisposalHandler(disposeMainResources, () => app.exit(0));
   app.on('will-quit', event => {
     startup.stop();
-    if (quitDisposed) return;
-    quitDisposed = true;
-    event.preventDefault();
-    void disposeMainResources().finally(() => app.exit(0));
+    handleWillQuit(event);
   });
 
   app.on('activate', () => {
@@ -527,10 +546,7 @@ function registerPrimaryInstance() {
       focusMainWindow();
       return;
     }
-
-    if (BrowserWindow.getAllWindows().length === 0) {
-      void startup.run('renderer-load', createWindow);
-    }
+    ensureMainWindow();
   });
 }
 

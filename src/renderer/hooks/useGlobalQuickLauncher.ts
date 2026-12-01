@@ -10,11 +10,16 @@ export function useGlobalQuickLauncher(
   useEffect(() => {
     const quickLauncher = window.lingua?.quickLauncher;
     if (!quickLauncher || window.lingua?.platform === 'web') return;
-    const {
-      globalQuickLauncherEnabled,
-      globalQuickLauncherShortcut,
-      setGlobalQuickLauncherEnabled,
-    } = useSettingsStore.getState();
+    const { globalQuickLauncherEnabled, globalQuickLauncherShortcut } =
+      useSettingsStore.getState();
+    // A boot-time failure keeps the opt-in so the next launch retries; only Settings turns it off.
+    const warn = (conflict: boolean) =>
+      useUIStore.getState().pushStatusNotice({
+        tone: 'warning',
+        messageKey: conflict
+          ? 'settings.quickLauncher.conflictError'
+          : 'settings.quickLauncher.unavailableError',
+      });
     if (globalQuickLauncherEnabled) {
       void quickLauncher
         .set({
@@ -22,20 +27,9 @@ export function useGlobalQuickLauncher(
           shortcut: globalQuickLauncherShortcut,
         })
         .then((result) => {
-          if (!result.ok) {
-            setGlobalQuickLauncherEnabled(false);
-            useUIStore.getState().pushStatusNotice({
-              tone: 'warning',
-              messageKey:
-                result.reason === 'shortcut-conflict'
-                  ? 'settings.quickLauncher.conflictError'
-                  : 'settings.quickLauncher.unavailableError',
-            });
-          }
+          if (!result.ok) warn(result.reason === 'shortcut-conflict');
         })
-        .catch(() => {
-          setGlobalQuickLauncherEnabled(false);
-        });
+        .catch(() => warn(false));
     }
     return quickLauncher.onOpen(() => {
       openOverlay('palette');

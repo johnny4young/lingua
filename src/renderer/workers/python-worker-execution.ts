@@ -34,7 +34,7 @@ import { buildPythonCellExecutionSource, PYTHON_CELL_SOURCE } from './python-wor
 import { PYTHON_CELL_ANSWER_SOURCE } from './python-worker-cell-answer-source';
 import { startPythonLive } from './python-worker-live-source';
 import { startPythonTrace } from './python-worker-trace-source';
-import { livePassField } from '../../shared/liveRun';
+import { livePassField, magicPassesField } from '../../shared/liveRun';
 
 export function createPythonExecutionHandler(ctx: PythonWorkerPort, runtime: PythonRuntimeAdapter) {
   let appliedUserEnvKeys: string[] = [];
@@ -233,6 +233,7 @@ export function createPythonExecutionHandler(ctx: PythonWorkerPort, runtime: Pyt
                   is_error?: boolean;
                   payload?: RichOutputPayload;
                   pass?: number | null;
+                  passes?: number;
                   size?: number;
                 }>;
                 print_entries?: PythonPrintEntry[];
@@ -255,10 +256,8 @@ export function createPythonExecutionHandler(ctx: PythonWorkerPort, runtime: Pyt
         // Send magic comment results
         if (streams.magic) {
           for (const entry of streams.magic) {
-            // `#=> table` directive surfaces a
-            // forced-table payload alongside the legacy `value` text.
-            // Renderers that don't consume the payload still see the
-            // text fallback unchanged.
+            // `#=> table` adds a forced-table payload beside `value`, which
+            // stays the text fallback for renderers that skip the payload.
             const magicMessage: {
               type: 'magic-comment';
               runId: string;
@@ -268,6 +267,7 @@ export function createPythonExecutionHandler(ctx: PythonWorkerPort, runtime: Pyt
               isError?: boolean;
               payload?: RichOutputPayload;
               pass?: number;
+              passes?: number;
               size?: number;
             } = {
               type: 'magic-comment',
@@ -279,7 +279,7 @@ export function createPythonExecutionHandler(ctx: PythonWorkerPort, runtime: Pyt
             if (entry.is_error === true) magicMessage.isError = true;
             if (entry.payload) magicMessage.payload = entry.payload;
             if (entry.size !== undefined) magicMessage.size = entry.size;
-            Object.assign(magicMessage, livePassField(entry.pass));
+            Object.assign(magicMessage, livePassField(entry.pass), magicPassesField(entry.passes));
             ctx.postMessage(magicMessage);
           }
         }

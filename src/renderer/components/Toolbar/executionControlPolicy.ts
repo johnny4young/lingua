@@ -13,7 +13,6 @@ export type ExecutionControlDisabledReason =
   | 'desktop-only'
   | 'desktop-and-pro'
   | 'no-active-tab'
-  | 'no-enabled-breakpoint'
   | 'notebook'
   | 'pro-only'
   | 'toolchain-missing'
@@ -45,7 +44,6 @@ interface ExecutionControlPolicyInput {
   isWorkspaceTab?: boolean;
   /** Set on a SQL / HTTP tab with no open query or request to run. */
   emptyWorkspace?: 'sql' | 'http' | null;
-  enabledBreakpointCount: number;
   /** Desktop Go or Rust tab whose binary was not found. */
   toolchainMissing?: boolean;
   /** No tab is open, so there is nothing to run. */
@@ -74,7 +72,6 @@ export function resolveExecutionControlPolicy({
   isNotebookTab,
   isWorkspaceTab = false,
   emptyWorkspace = null,
-  enabledBreakpointCount,
   toolchainMissing = false,
   noActiveTab = false,
 }: ExecutionControlPolicyInput): ExecutionControlPolicy {
@@ -124,7 +121,6 @@ export function resolveExecutionControlPolicy({
       : !supportsDebug
         ? 'unsupported-workflow'
         : null);
-  void enabledBreakpointCount;
   const scratchpadReason =
     sharedReason ??
     (supportsWorkflowModeInShell(language, 'scratchpad', isWebBuild)
@@ -162,7 +158,6 @@ export function executionDisabledTooltipKey(
   if (reason === 'toolchain-missing') return 'toolbar.run.toolchainMissingTooltip';
   if (reason === 'view-only') return 'toolbar.viewOnly.title';
   if (reason === 'notebook') return 'notebook.notice.useNotebookToolbar';
-  if (reason === 'no-enabled-breakpoint') return 'toolbar.debug.noBreakpoint';
   if (reason === 'workspace-sql-empty') return 'toolbar.run.sqlWorkspaceEmptyTooltip';
   if (reason === 'workspace-http-empty') return 'toolbar.run.httpWorkspaceEmptyTooltip';
   return `workflowMode.unsupportedReason.${workflow}`;

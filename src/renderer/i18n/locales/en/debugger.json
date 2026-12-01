@@ -1,6 +1,6 @@
 {
-  "debugger.empty.ready": "Press Debug to run until the first enabled breakpoint.",
-  "debugger.empty.noEnabled": "All breakpoints are disabled. Enable one or use Run.",
+  "debugger.empty.ready": "Press Debug to run until the first enabled breakpoint, or to pause on the first statement when none are set.",
+  "debugger.empty.noEnabled": "All breakpoints are disabled. Debug will pause on the first statement, or enable one or use Run.",
   "debugger.paused.locals": "Locals",
   "debugger.paused.watches": "Watch",
   "debugger.paused.locals.empty": "No variables are available before this line.",

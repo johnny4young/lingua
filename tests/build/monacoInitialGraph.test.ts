@@ -74,6 +74,15 @@ const MUST_STAY_LAZY: Array<{ module: string; why: string }> = [
   },
   { module: 'src/renderer/components/ui/answer.tsx', why: 'the lazy identity.css answer stylesheet' },
   { module: 'src/renderer/components/ui/RunStateGlyph.tsx', why: 'the lazy identity.css run-state stylesheet' },
+  {
+    module: 'src/renderer/runtime/universalFileDrop.ts',
+    why: 'the window drop router and every importer it reaches',
+  },
+  { module: 'src/shared/importers/harImporter.ts', why: 'the HAR parser behind the drop overlay' },
+  {
+    module: 'src/shared/projectLinguaSync.ts',
+    why: 'the .lingua/ serializers, SQL secret redaction and HTTP persistence',
+  },
 ];
 
 /**

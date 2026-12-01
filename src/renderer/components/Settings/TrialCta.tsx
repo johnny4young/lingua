@@ -1,10 +1,6 @@
-import { useId, useState } from 'react';
+import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useLicenseStore } from '../../stores/licenseStore';
-import { useUIStore } from '../../stores/uiStore';
-import { startTrial } from '../../services/trialServer';
-import { getDeviceName, getOrMintDeviceId, getOs } from '../../services/deviceFingerprint';
-import { isLikelyEmail } from '../../utils/email';
+import { useStartTrial } from '../../hooks/useStartTrial';
 import { SpecRow } from '../ui/SpecRow';
 
 /**
@@ -30,104 +26,8 @@ export function TrialCta({
   last?: boolean;
 }) {
   const { t } = useTranslation();
-  const [email, setEmail] = useState('');
-  const [busy, setBusy] = useState(false);
-  // UX-audit tail — reflect a rejected email on the input itself
-  // (aria-invalid + inline error), mirroring the license-paste pattern,
-  // instead of only surfacing a transient toast.
-  const [emailError, setEmailError] = useState(false);
+  const { email, changeEmail, emailError, busy, start } = useStartTrial({ onRequestRecovery });
   const emailErrorId = useId();
-  const setLicenseToken = useLicenseStore((s) => s.setLicenseToken);
-  const pushStatusNotice = useUIStore((s) => s.pushStatusNotice);
-
-  const handleStart = async () => {
-    if (busy) return;
-    const trimmed = email.trim();
-    if (trimmed.length === 0) return;
-    if (!isLikelyEmail(trimmed)) {
-      setEmailError(true);
-      return;
-    }
-    setBusy(true);
-    try {
-      const result = await startTrial({
-        email: trimmed,
-        deviceId: getOrMintDeviceId(),
-        deviceName: getDeviceName(),
-        os: getOs(),
-      });
-
-      if (result.ok) {
-        // Auto-paste the signed token so the user lands on Active
-        // without an extra step. setLicenseToken handles the activate
-        // call + bucket fetch internally.
-        const next = await setLicenseToken(result.token);
-        if (next.kind === 'active' || next.kind === 'grace') {
-          pushStatusNotice({
-            tone: 'success',
-            messageKey: 'license.trial.notice.activated',
-          });
-          setEmail('');
-          return;
-        }
-        pushStatusNotice({
-          tone: 'error',
-          messageKey: 'license.notice.invalid',
-        });
-        return;
-      }
-
-      // Tagged-union failure mapping. We never surface server text;
-      // the UI gets a translated key per reason.
-      switch (result.reason) {
-        case 'trial-unavailable':
-          pushStatusNotice({
-            tone: 'info',
-            messageKey: 'license.trial.notice.unavailable',
-          });
-          if (result.canRecover && onRequestRecovery) {
-            onRequestRecovery(trimmed);
-          }
-          return;
-        case 'rate-limited':
-          pushStatusNotice({
-            tone: 'error',
-            messageKey: 'license.trial.notice.rateLimited',
-          });
-          return;
-        case 'not-implemented':
-        case 'disabled':
-          pushStatusNotice({
-            tone: 'error',
-            messageKey: 'license.trial.notice.disabled',
-          });
-          return;
-        case 'invalid-input':
-          setEmailError(true);
-          pushStatusNotice({
-            tone: 'error',
-            messageKey: 'license.trial.notice.invalidEmail',
-          });
-          return;
-        case 'unsupported-protocol':
-          pushStatusNotice({
-            tone: 'error',
-            messageKey: 'license.notice.invalid.unsupportedProtocol',
-          });
-          return;
-        case 'unreachable':
-        case 'server-error':
-        default:
-          pushStatusNotice({
-            tone: 'error',
-            messageKey: 'license.trial.notice.unreachable',
-          });
-          return;
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
 
   return (
     <SpecRow
@@ -143,10 +43,7 @@ export function TrialCta({
             value={email}
             spellCheck={false}
             autoComplete="email"
-            onChange={(event) => {
-              setEmail(event.target.value);
-              if (emailError) setEmailError(false);
-            }}
+            onChange={(event) => changeEmail(event.target.value)}
             data-testid="trial-email-input"
             aria-invalid={emailError}
             aria-describedby={emailError ? emailErrorId : undefined}
@@ -168,7 +65,7 @@ export function TrialCta({
           ) : null}
           <button
             type="button"
-            onClick={() => void handleStart()}
+            onClick={() => void start()}
             disabled={busy || email.trim().length === 0}
             data-testid="trial-start"
             className="button-primary disabled:cursor-not-allowed disabled:opacity-40"

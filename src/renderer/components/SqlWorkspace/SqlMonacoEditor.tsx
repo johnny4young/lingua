@@ -391,6 +391,8 @@ export function SqlMonacoEditor({
           if (!editor.hasTextFocus?.() || useSettingsStore.getState().vimMode) return;
           const selection = editor.getSelection();
           if (selection && typeof selection.isEmpty === 'function' && !selection.isEmpty()) return;
+          // Esc first collapses extra cursors, as Monaco does.
+          if ((editor.getSelections?.()?.length ?? 1) > 1) return;
           if (
             hostRef.current?.querySelector(
               '.suggest-widget.visible, .find-widget.visible, .parameter-hints-widget.visible'
@@ -525,7 +527,7 @@ export function SqlMonacoEditor({
     <div
       ref={hostRef}
       tabIndex={-1}
-      className="min-h-0 flex-1 outline-none"
+      className="min-h-0 flex-1 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-fg"
       data-testid="sql-query-editor-monaco"
       data-compact-gutter={compactGutter ? 'true' : undefined}
     >

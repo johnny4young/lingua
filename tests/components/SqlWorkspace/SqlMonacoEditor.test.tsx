@@ -36,6 +36,7 @@ interface Harness {
   onMouseDown: ((event: unknown) => void) | null;
   onKeyDown: ((event: { keyCode: number; shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean }) => void) | null;
   hasTextFocus: boolean;
+  cursorCount: number;
   disposeCount: number;
   didDispose: (() => void) | null;
   completionProvider:
@@ -59,6 +60,7 @@ const harness: Harness = {
   onMouseDown: null,
   onKeyDown: null,
   hasTextFocus: true,
+  cursorCount: 1,
   disposeCount: 0,
   didDispose: null,
   completionProvider: null,
@@ -133,6 +135,7 @@ vi.mock('@monaco-editor/react', () => {
         pushUndoStop: () => true,
         getSelection: () =>
           harness.selectedRangeText !== null ? { __selection: true, isEmpty: () => false } : null,
+        getSelections: () => Array.from({ length: harness.cursorCount }, () => ({ isEmpty: () => true })),
         hasTextFocus: () => harness.hasTextFocus,
         getPosition: () => ({ lineNumber: 1, column: 1 }),
         getModel: () => modelRef.current,
@@ -237,6 +240,7 @@ vi.mock('@monaco-editor/react', () => {
 function resetHarness() {
   harness.commands = new Map();
   harness.selectedRangeText = null;
+  harness.cursorCount = 1;
   harness.cursorOffset = 0;
   harness.scrollLeftResets = 0;
   harness.externalEdits = 0;
@@ -557,7 +561,7 @@ describe('SqlMonacoEditor', () => {
     expect(harness.disposeCount).toBe(1);
   });
 
-  it('escapes focus to the host container on bare Escape unless text is selected', () => {
+  it('escapes focus to the host container on bare Escape unless text is selected or several cursors are active', () => {
     renderHost();
     const host = screen.getByTestId('sql-query-editor-monaco');
     harness.hasTextFocus = true;
@@ -566,6 +570,11 @@ describe('SqlMonacoEditor', () => {
     expect(document.activeElement).not.toBe(host);
 
     harness.selectedRangeText = null;
+    harness.cursorCount = 2;
+    act(() => harness.onKeyDown?.({ keyCode: KeyCode.Escape }));
+    expect(document.activeElement).not.toBe(host);
+
+    harness.cursorCount = 1;
     act(() => harness.onKeyDown?.({ keyCode: KeyCode.Escape }));
     expect(document.activeElement).toBe(host);
   });

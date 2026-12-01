@@ -192,4 +192,66 @@ describe('buildHttpResponseCapsule (HTTP capsule bridge)', () => {
     expect(capsule.source.content).toContain('Authorization: <redacted>');
     expect(capsule.source.content).not.toContain('sk-bearer-secret');
   });
+
+  it('redacts only secret query values and leaves the rest of the URL byte-identical', async () => {
+    const url = 'https://u:pw@api.example.com/v1/{{id}}?q=a b&API_KEY=sk_live_1&page=%7B1%7D&sig=x#top';
+    const capsule = await buildHttpResponseCapsule({ ...ARGS, request: makeReq({ url }), response: makeRes() });
+    expect(capsule.source.content).toContain(
+      'POST https://u:<redacted>@api.example.com/v1/{{id}}?q=a b&API_KEY=<redacted>&page=%7B1%7D&sig=<redacted>#top'
+    );
+    const plain = 'https://example.com/{{id}}?q=a b';
+    const untouched = await buildHttpResponseCapsule({ ...ARGS, request: makeReq({ url: plain }), response: makeRes() });
+    expect(untouched.source.content).toContain(`POST ${plain}`);
+  });
+
+  it('redacts secrets in the error message it keeps as stderr', async () => {
+    const capsule = await buildHttpResponseCapsule({
+      ...ARGS,
+      request: makeReq(),
+      response: makeRes({ kind: 'network-error', body: '', errorMessage: 'fetch failed: https://h/x?access_token=tok_123 (Bearer abcdefghijk)' }),
+    });
+    expect(capsule.result.stderr).not.toContain('tok_123');
+    expect(capsule.result.stderr).not.toContain('abcdefghijk');
+    expect(capsule.result.stderr).toContain('access_token=<redacted>');
+  });
+
+  it('blanks vendor-prefixed presigned URL signatures, credentials, and tokens in request URLs and error stderr', async () => {
+    const presigned =
+      'https://bucket.s3.amazonaws.com/obj?X-Amz-Credential=AKIAEXAMPLE&X-Amz-Security-Token=sts-1&X-Amz-Signature=abc123sig&X-Goog-Signature=goog-sig&private_token=glpat-xyz&page=2';
+    const capsule = await buildHttpResponseCapsule({
+      ...ARGS,
+      request: makeReq({ url: presigned }),
+      response: makeRes({ kind: 'network-error', body: '', errorMessage: `GET ${presigned} failed` }),
+    });
+    for (const secret of ['AKIAEXAMPLE', 'sts-1', 'abc123sig', 'goog-sig', 'glpat-xyz']) {
+      expect(capsule.source.content).not.toContain(secret);
+      expect(capsule.result.stderr).not.toContain(secret);
+    }
+    expect(capsule.source.content).toContain('page=2');
+    expect(capsule.source.content).toContain('X-Amz-Signature=<redacted>');
+    expect(capsule.result.stderr).toContain('X-Amz-Signature=<redacted>');
+  });
+
+  it('hides a URL password that itself contains @ in the request URL and in stderr', async () => {
+    const url = 'https://user:p@ssw0rd@api.example.com/v1';
+    const capsule = await buildHttpResponseCapsule({
+      ...ARGS,
+      request: makeReq({ url }),
+      response: makeRes({ kind: 'network-error', body: '', errorMessage: `connect failed for ${url}` }),
+    });
+    expect(capsule.source.content).not.toContain('ssw0rd');
+    expect(capsule.result.stderr).not.toContain('ssw0rd');
+    expect(capsule.source.content).toContain('https://user:<redacted>@api.example.com/v1');
+  });
+
+  it('redacts a large unbroken error text in linear time', async () => {
+    const huge = 'ab-'.repeat(80_000) + 'a'.repeat(80_000);
+    const started = performance.now();
+    await buildHttpResponseCapsule({
+      ...ARGS,
+      request: makeReq(),
+      response: makeRes({ kind: 'network-error', body: '', errorMessage: huge }),
+    });
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
 });

@@ -58,6 +58,7 @@ import {
 } from './runners/processTree';
 import { resolveNodeCwd } from './node-runner';
 import { hasInstalledScratchpadPackage } from './scratchpadPackages';
+import { SAFE_NPM_PACKAGE_NAME_RE } from '../shared/scratchpadPackages';
 import { trackNativeRunProcess } from './runners/nativeRunLifecycle';
 import { createUtf8ChunkDecoder } from './runners/utf8Chunks';
 
@@ -66,16 +67,10 @@ import { createUtf8ChunkDecoder } from './runners/utf8Chunks';
 // child process below always invokes the user's `npm` binary. Repo
 // maintenance commands still use pnpm; do not rewrite this path to
 // `pnpm add` unless the product decision changes.
-//
-// Keep `-` last in each character class so it is treated as a literal
-// hyphen. Shape: lowercase / digits / dot / underscore / hyphen, with
-// an optional `@scope/` prefix.
-const SAFE_PACKAGE_NAME_RE = /^(?:@[a-z0-9][a-z0-9_.-]*\/)?[a-z0-9][a-z0-9_.-]*$/iu;
-
 function isSafeSpecifier(specifier: unknown): specifier is string {
   if (typeof specifier !== 'string') return false;
   if (specifier.length === 0 || specifier.length > 214) return false;
-  return SAFE_PACKAGE_NAME_RE.test(specifier);
+  return SAFE_NPM_PACKAGE_NAME_RE.test(specifier);
 }
 
 function packageDirectoryFor(cwd: string, name: string): string {

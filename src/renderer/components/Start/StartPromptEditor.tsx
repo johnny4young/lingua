@@ -93,13 +93,18 @@ export function StartPromptEditor({
     [fontFamily, ariaLabel, placeholder]
   );
 
-  const handleBeforeMount = useCallback(
-    (monaco: Monaco) => {
-      defineCustomThemes(monaco);
-      void registerLanguageOnce(monaco, monacoLanguage);
-    },
-    [monacoLanguage]
-  );
+  const monacoRef = useRef<Monaco | null>(null);
+  const monacoLanguageRef = useRef(monacoLanguage);
+  const handleBeforeMount = useCallback((monaco: Monaco) => {
+    monacoRef.current = monaco;
+    defineCustomThemes(monaco);
+    void registerLanguageOnce(monaco, monacoLanguageRef.current);
+  }, []);
+  // beforeMount runs once; a language picked after mount (Python is lazy) needs its own load.
+  useEffect(() => {
+    monacoLanguageRef.current = monacoLanguage;
+    if (monacoRef.current) void registerLanguageOnce(monacoRef.current, monacoLanguage);
+  }, [monacoLanguage]);
 
   const handleChange = useCallback(
     (next: string | undefined) => callbacks.current.onChange(next ?? ''),

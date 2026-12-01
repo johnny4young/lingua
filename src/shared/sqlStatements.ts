@@ -3,7 +3,8 @@
  * run all, per-statement gutter buttons). It understands what can hide a
  * semicolon: single-quoted strings ('' escapes), E'' strings (backslash
  * escapes), double-quoted identifiers, -- line comments, nested block
- * comments, and dollar-quoted bodies ($$ or $tag$).
+ * comments, and dollar-quoted bodies ($$ or $tag$). MySQL and ClickHouse
+ * text is read by that server's quoting and comment rules instead.
  */
 
 import type { SqlEngineKind } from './sqlConnections';
@@ -23,13 +24,96 @@ const DOLLAR_TAG = /\$([A-Za-z_\u0080-\uFFFF][A-Za-z0-9_\u0080-\uFFFF]*)?\$/y;
 // DuckDB continues an identifier through `$` and any non-ASCII character.
 const IDENTIFIER_CHAR = /[A-Za-z0-9_$\u0080-\uFFFF]/;
 
+interface Dialect {
+  /** Quotes whose body takes backslash escapes. */
+  escapes: string;
+  /** Quotes that open a string rather than a name. */
+  strings: string;
+  /** MySQL needs whitespace, a control character or the end after `--`. */
+  dashNeedsSpace: boolean;
+  /** ClickHouse nests block comments and has `$tag$` heredocs. */
+  clickhouse: boolean;
+  /** SQL Server and SQLite read `[name]` as a name, and `#` starts no comment there. */
+  brackets?: boolean;
+}
+
+// MySQL's sql_mode decides how quotes end (ANSI_QUOTES, NO_BACKSLASH_ESCAPES), so every reading is checked.
+const MYSQL_DIALECTS: readonly Dialect[] = [
+  { escapes: `'"`, strings: `'"`, dashNeedsSpace: true, clickhouse: false },
+  { escapes: "'", strings: `'"`, dashNeedsSpace: true, clickhouse: false },
+  { escapes: '', strings: `'"`, dashNeedsSpace: true, clickhouse: false },
+];
+const BRACKET_DIALECTS: readonly Dialect[] = [{ escapes: '', strings: "'", dashNeedsSpace: false, clickhouse: false, brackets: true }];
+const CLICKHOUSE_DIALECTS: readonly Dialect[] = [{ escapes: `'"\``, strings: "'", dashNeedsSpace: false, clickhouse: true }];
+
+const dialectsFor = (engine: SqlEngineKind | undefined) => (engine === 'mysql' ? MYSQL_DIALECTS : engine === 'clickhouse' ? CLICKHOUSE_DIALECTS : null);
+
+interface DialectToken {
+  end: number;
+  closed: boolean;
+  kind: 'comment' | 'string' | 'name';
+}
+
+/** The comment, string or quoted name that starts at `i` as `dialect` reads it, or null when none does. */
+function dialectToken(sql: string, i: number, dialect: Dialect): DialectToken | null {
+  const ch = sql[i];
+  const next = sql[i + 1];
+  const after = sql[i + 2];
+  if (dialect.brackets && ch === '[') {
+    let j = i + 1;
+    while (j < sql.length && (sql[j] !== ']' || sql[j + 1] === ']')) j += sql[j] === ']' ? 2 : 1;
+    return { end: Math.min(j + 1, sql.length), closed: j < sql.length, kind: 'name' };
+  }
+  if ((ch === '#' && !dialect.brackets) || (ch === '-' && next === '-' && (!dialect.dashNeedsSpace || after === undefined || after <= ' ' || after === '\x7f'))) {
+    let end = i + 1;
+    while (end < sql.length && sql[end] !== '\n' && sql[end] !== '\r') end += 1;
+    return { end, closed: true, kind: 'comment' };
+  }
+  if (ch === '/' && next === '*') {
+    let depth = 1;
+    let j = i + 2;
+    while (j < sql.length && depth > 0) {
+      if (dialect.clickhouse && sql[j] === '/' && sql[j + 1] === '*') {
+        depth += 1;
+        j += 2;
+      } else if (sql[j] === '*' && sql[j + 1] === '/') {
+        depth -= 1;
+        j += 2;
+      } else j += 1;
+    }
+    return { end: Math.min(j, sql.length), closed: depth === 0, kind: 'comment' };
+  }
+  if (ch === "'" || ch === '"' || ch === '`') {
+    const escapes = dialect.escapes.includes(ch);
+    let j = i + 1;
+    while (j < sql.length) {
+      if (escapes && sql[j] === '\\') {
+        j += 2;
+      } else if (sql[j] === ch && sql[j + 1] === ch) {
+        j += 2;
+      } else if (sql[j] === ch) {
+        return { end: j + 1, closed: true, kind: dialect.strings.includes(ch) ? 'string' : 'name' };
+      } else j += 1;
+    }
+    return { end: sql.length, closed: false, kind: dialect.strings.includes(ch) ? 'string' : 'name' };
+  }
+  if (dialect.clickhouse && ch === '$' && !IDENTIFIER_CHAR.test(sql[i - 1] ?? '')) {
+    const heredoc = scanClickHouseHeredoc(sql, i);
+    if (heredoc) return heredoc;
+  }
+  return null;
+}
+
 /** Offset where the token that starts at `index` ends, or -1 when it is not a quoted or comment token. */
 export function skipSqlToken(sql: string, index: number, engine?: SqlEngineKind): number {
+  // MySQL and ClickHouse read quotes and comments by their own rules (backslash escapes, `#`, no `$tag$` on MySQL).
+  const dialect = dialectsFor(engine)?.[0];
+  if (dialect) return dialectToken(sql, index, dialect)?.end ?? -1;
   const ch = sql[index];
   const next = sql[index + 1];
-  if ((ch === '-' && next === '-') || (engine === 'mysql' && ch === '#')) {
+  if (ch === '-' && next === '-') {
     // End a line comment at either line break character.
-    let end = index + (ch === '#' ? 1 : 2);
+    let end = index + 2;
     while (end < sql.length && sql[end] !== '\n' && sql[end] !== '\r') end += 1;
     return end;
   }
@@ -68,7 +152,7 @@ export function skipSqlToken(sql: string, index: number, engine?: SqlEngineKind)
     }
     return sql.length;
   }
-  if (ch === '"' || (ch === '`' && (engine === 'mysql' || engine === 'clickhouse'))) {
+  if (ch === '"') {
     const quote = ch;
     let i = index + 1;
     while (i < sql.length) {
@@ -94,6 +178,12 @@ export function skipSqlToken(sql: string, index: number, engine?: SqlEngineKind)
   return -1;
 }
 
+function isCommentAt(sql: string, i: number, engine?: SqlEngineKind): boolean {
+  const dialect = dialectsFor(engine)?.[0];
+  if (dialect) return dialectToken(sql, i, dialect)?.kind === 'comment';
+  return (sql[i] === '-' && sql[i + 1] === '-') || (sql[i] === '/' && sql[i + 1] === '*');
+}
+
 /** True when the slice holds something other than whitespace and comments. */
 function hasCode(sql: string, from: number, to: number, engine?: SqlEngineKind): boolean {
   let i = from;
@@ -103,7 +193,7 @@ function hasCode(sql: string, from: number, to: number, engine?: SqlEngineKind):
       i += 1;
       continue;
     }
-    if ((ch === '-' && sql[i + 1] === '-') || (ch === '/' && sql[i + 1] === '*') || (engine === 'mysql' && ch === '#')) {
+    if (isCommentAt(sql, i, engine)) {
       i = Math.min(skipSqlToken(sql, i, engine), to);
       continue;
     }
@@ -364,30 +454,6 @@ function isSqliteWrite(statement: string, d1 = false): boolean {
   return !REMOTE_READ_LEAD.test(code) || WRITE_WORD.test(code) || /\b(into|execute)\b/i.test(code);
 }
 
-interface Dialect {
-  /** Quotes whose body takes backslash escapes. */
-  escapes: string;
-  /** Quotes that open a string rather than a name. */
-  strings: string;
-  /** MySQL needs whitespace, a control character or the end after `--`. */
-  dashNeedsSpace: boolean;
-  /** ClickHouse nests block comments and has `$tag$` heredocs. */
-  clickhouse: boolean;
-  /** SQL Server and SQLite read `[name]` as a name, and `#` starts no comment there. */
-  brackets?: boolean;
-}
-
-// MySQL's sql_mode decides how quotes end (ANSI_QUOTES, NO_BACKSLASH_ESCAPES), so every reading is checked.
-const MYSQL_DIALECTS: readonly Dialect[] = [
-  { escapes: `'"`, strings: `'"`, dashNeedsSpace: true, clickhouse: false },
-  { escapes: "'", strings: `'"`, dashNeedsSpace: true, clickhouse: false },
-  { escapes: '', strings: `'"`, dashNeedsSpace: true, clickhouse: false },
-];
-const BRACKET_DIALECTS: readonly Dialect[] = [{ escapes: '', strings: "'", dashNeedsSpace: false, clickhouse: false, brackets: true }];
-const CLICKHOUSE_DIALECTS: readonly Dialect[] = [{ escapes: `'"\``, strings: "'", dashNeedsSpace: false, clickhouse: true }];
-
-const dialectsFor = (engine: SqlEngineKind | undefined) => (engine === 'mysql' ? MYSQL_DIALECTS : engine === 'clickhouse' ? CLICKHOUSE_DIALECTS : null);
-
 interface DialectScan {
   code: string;
   statements: number;
@@ -410,55 +476,12 @@ function dialectScan(sql: string, dialect: Dialect): DialectScan {
   };
   while (i < sql.length) {
     const ch = sql[i]!;
-    const next = sql[i + 1];
-    const after = sql[i + 2];
-    if (dialect.brackets && ch === '[') {
-      let j = i + 1;
-      while (j < sql.length && (sql[j] !== ']' || sql[j + 1] === ']')) j += sql[j] === ']' ? 2 : 1;
-      if (j >= sql.length) unclosed = true;
-      skipTo(Math.min(j + 1, sql.length));
-    } else if ((ch === '#' && !dialect.brackets) || (ch === '-' && next === '-' && (!dialect.dashNeedsSpace || after === undefined || after <= ' ' || after === '\x7f'))) {
-      let end = i + 1;
-      while (end < sql.length && sql[end] !== '\n' && sql[end] !== '\r') end += 1;
-      skipTo(end);
-    } else if (ch === '/' && next === '*') {
-      let depth = 1;
-      let j = i + 2;
-      while (j < sql.length && depth > 0) {
-        if (dialect.clickhouse && sql[j] === '/' && sql[j + 1] === '*') {
-          depth += 1;
-          j += 2;
-        } else if (sql[j] === '*' && sql[j + 1] === '/') {
-          depth -= 1;
-          j += 2;
-        } else j += 1;
-      }
-      if (depth > 0) unclosed = true;
-      skipTo(j);
-    } else if (ch === "'" || ch === '"' || ch === '`') {
-      const escapes = dialect.escapes.includes(ch);
-      let j = i + 1;
-      let closed = false;
-      while (j < sql.length) {
-        if (escapes && sql[j] === '\\') {
-          j += 2;
-        } else if (sql[j] === ch && sql[j + 1] === ch) {
-          j += 2;
-        } else if (sql[j] === ch) {
-          closed = true;
-          break;
-        } else j += 1;
-      }
-      const end = closed ? j + 1 : sql.length;
-      if (!closed) unclosed = true;
-      if (dialect.strings.includes(ch)) literals.push([i, end]);
-      pieceHasCode = true;
-      skipTo(end);
-    } else if (dialect.clickhouse && ch === '$' && !IDENTIFIER_CHAR.test(sql[i - 1] ?? '') && heredocEnd(sql, i) !== -1) {
-      const end = heredocEnd(sql, i);
-      literals.push([i, end]);
-      pieceHasCode = true;
-      skipTo(end);
+    const token = dialectToken(sql, i, dialect);
+    if (token) {
+      if (!token.closed) unclosed = true;
+      if (token.kind === 'string') literals.push([i, token.end]);
+      if (token.kind !== 'comment') pieceHasCode = true;
+      skipTo(token.end);
     } else if (ch === ';') {
       if (pieceHasCode) statements += 1;
       pieceHasCode = false;
@@ -474,13 +497,18 @@ function dialectScan(sql: string, dialect: Dialect): DialectScan {
   return { code: code.trim().replace(/;\s*$/, ''), statements, unclosed, literals };
 }
 
-/** End of a ClickHouse heredoc: the tag is everything up to the next `$`, closed by the same tag. -1 when it is not one. */
-function heredocEnd(sql: string, start: number): number {
-  const tagEnd = sql.indexOf('$', start + 1);
-  if (tagEnd === -1) return -1;
-  const tag = sql.slice(start, tagEnd + 1);
-  const close = sql.indexOf(tag, tagEnd + 1);
-  return close === -1 ? -1 : close + tag.length;
+const CLICKHOUSE_HEREDOC_TAG = /\$([A-Za-z0-9_]*)\$/y;
+
+/** ClickHouse heredoc (`$tag$…$tag$`): tags allow ASCII word characters only; an unclosed tag consumes the rest. */
+function scanClickHouseHeredoc(sql: string, start: number): DialectToken | null {
+  CLICKHOUSE_HEREDOC_TAG.lastIndex = start;
+  const match = CLICKHOUSE_HEREDOC_TAG.exec(sql);
+  if (!match) return null;
+  const tag = match[0];
+  const close = sql.indexOf(tag, start + tag.length);
+  return close === -1
+    ? { end: sql.length, closed: false, kind: 'string' }
+    : { end: close + tag.length, closed: true, kind: 'string' };
 }
 
 /** Reads on MySQL that still lock or change the session: shared locks, assignments and named locks. */
@@ -519,9 +547,9 @@ const ESTIMABLE_LEAD = /^(select|with|values|table|insert|update|delete|merge|re
  * comment there could turn `EXPLAIN …` into `EXPLAIN ANALYZE …`. A MySQL
  * executable comment anywhere is refused, since MySQL runs it as code.
  */
-export function isEstimableSqlStatement(statement: string): boolean {
-  if (statement.includes('/*!')) return false;
-  return splitSqlStatements(statement).length === 1 && ESTIMABLE_LEAD.test(statement.trimStart());
+export function isEstimableSqlStatement(statement: string, engine?: SqlEngineKind): boolean {
+  if (/\/\*M?!/.test(statement)) return false;
+  return splitSqlStatements(statement, engine).length === 1 && ESTIMABLE_LEAD.test(statement.trimStart());
 }
 
 // Settings can carry credentials under any name (connection strings included), so every SET, RESET or PRAGMA is masked.

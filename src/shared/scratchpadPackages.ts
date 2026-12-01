@@ -8,12 +8,21 @@ export interface ScratchpadPackagesState {
   readonly packages: readonly ScratchpadPackageInfo[];
 }
 
+export type ScratchpadPackageFailureReason =
+  | 'invalid-spec'
+  | 'npm-not-found'
+  | 'npm-failed'
+  | 'timeout'
+  | 'unavailable';
+
 export interface ScratchpadPackageMutationResult {
   readonly ok: boolean;
   readonly packages: readonly ScratchpadPackageInfo[];
   readonly installed?: readonly string[];
   readonly removed?: string;
-  readonly error?: string;
+  readonly reason?: ScratchpadPackageFailureReason;
+  /** Raw npm output for a failed run; untranslated, shown as secondary detail. */
+  readonly detail?: string;
 }
 
 export interface ScratchpadPackagesBridge {
@@ -23,8 +32,13 @@ export interface ScratchpadPackagesBridge {
   clear: () => Promise<ScratchpadPackageMutationResult>;
 }
 
-const SAFE_PACKAGE_NAME_RE = /^(?:@[a-z0-9][a-z0-9_.-]*\/)?[a-z0-9][a-z0-9_.-]*$/u;
-const SAFE_VERSION_OR_TAG_RE = /^[a-z0-9][a-z0-9._^~-]{0,63}$/iu;
+/**
+ * npm package name with an optional `@scope/` prefix. Case-insensitive because
+ * legacy registry names such as `JSONStream` predate npm's lowercase rule.
+ */
+export const SAFE_NPM_PACKAGE_NAME_RE = /^(?:@[a-z0-9][a-z0-9_.-]*\/)?[a-z0-9][a-z0-9_.-]*$/iu;
+// Semver ranges such as ^1.11 or ~2.0 lead with their operator.
+const SAFE_VERSION_OR_TAG_RE = /^[\^~]?[a-z0-9][a-z0-9._^~-]{0,63}$/iu;
 
 /**
  * Validate an npm package specifier (`name`, `@scope/name`, or with `@semver`/`@tag`).
@@ -57,7 +71,7 @@ export function isValidScratchpadPackageSpec(raw: unknown): raw is string {
     }
   }
 
-  if (!SAFE_PACKAGE_NAME_RE.test(name)) return false;
+  if (!SAFE_NPM_PACKAGE_NAME_RE.test(name)) return false;
   if (version !== null && !SAFE_VERSION_OR_TAG_RE.test(version)) return false;
   return true;
 }
@@ -66,7 +80,7 @@ export function isValidScratchpadPackageName(raw: unknown): raw is string {
   if (typeof raw !== 'string') return false;
   const trimmed = raw.trim();
   if (trimmed.length === 0 || trimmed.length > 214) return false;
-  return SAFE_PACKAGE_NAME_RE.test(trimmed);
+  return SAFE_NPM_PACKAGE_NAME_RE.test(trimmed);
 }
 
 export function extractPackageNameFromSpec(spec: string): string {

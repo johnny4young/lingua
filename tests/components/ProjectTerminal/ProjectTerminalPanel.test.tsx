@@ -176,7 +176,7 @@ describe('ProjectTerminalPanel', () => {
 
     const shiftEsc = new KeyboardEvent('keydown', { key: 'Escape', shiftKey: true, cancelable: true });
     expect(macHandler!(shiftEsc)).toBe(false);
-    expect(document.activeElement).toBe(screen.getByTestId('project-terminal-stop'));
+    expect(document.activeElement).toBe(screen.getByTestId('project-terminal-panel'));
 
     expect(macHandler!(new KeyboardEvent('keydown', { key: 'p', metaKey: true }))).toBe(false);
     expect(macHandler!(new KeyboardEvent('keydown', { key: 'p', ctrlKey: true }))).toBe(true);

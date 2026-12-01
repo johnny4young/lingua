@@ -14,6 +14,7 @@ import { DeviceList } from './DeviceList';
 import { EducationCta } from './EducationCta';
 import { ExhaustedDevicesModal } from './ExhaustedDevicesModal';
 import { peekPendingLicenseToken, subscribeLicenseTokenPrefill } from './pendingLicenseToken';
+import { peekRecoveryPrefill, subscribeRecoveryPrefill } from './pendingRecoveryEmail';
 import { RecoveryCta } from './RecoveryCta';
 import { TrialCta } from './TrialCta';
 
@@ -207,7 +208,8 @@ export function LicenseSection() {
   // RecoveryCta as a prefill so the user can recover with one click. The
   // renderer-driven recoverHint (stale-token branch) stays derived at render
   // time so we don't need a synchronous state mirror inside an effect.
-  const [recoveryPrefill, setRecoveryPrefill] = useState<string | null>(null);
+  const [recoveryPrefill, setRecoveryPrefill] = useState<string | null>(() => peekRecoveryPrefill());
+  useEffect(() => subscribeRecoveryPrefill(setRecoveryPrefill), []);
   const recoveryPrefillEmail = recoverHint?.email ?? recoveryPrefill;
 
   const handleDismissRecoverHint = useCallback(() => {

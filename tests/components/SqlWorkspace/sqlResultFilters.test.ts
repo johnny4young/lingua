@@ -78,6 +78,18 @@ describe('buildGridSql', () => {
       ].join('\n')
     );
   });
+
+  it('keeps MySQL and ClickHouse backslash-escaped quotes intact when building grid SQL', () => {
+    const sql = buildGridSql(
+      "SELECT 'can\\'t; x' AS city FROM t;",
+      [cond('city', '=', 'x')],
+      { column: null, direction: 'asc' },
+      columns,
+      layout,
+      'mysql'
+    );
+    expect(sql).toContain("SELECT 'can\\'t; x' AS city FROM t");
+  });
 });
 
 describe('buildGridSql with large integers', () => {
