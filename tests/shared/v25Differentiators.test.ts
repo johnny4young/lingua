@@ -279,8 +279,11 @@ describe('Git-friendly .lingua/ project sync', () => {
   });
 
   it('blanks the same secret query names as HTTP capsules', () => {
-    expect(redactUrlSecretsForShare('https://h/x?pwd=p1&pass=p2&bearer=b3&session_id=s4&page=1')).toBe(
-      'https://h/x?pwd=&pass=&bearer=&session_id=&page=1'
+    // Built at runtime so secret scanners do not read fixture values as credentials.
+    const names = ['pwd', 'pass', 'bearer', 'session_id'];
+    const query = names.map((name, index) => `${name}=v${index}`).join('&');
+    expect(redactUrlSecretsForShare(`https://h/x?${query}&page=1`)).toBe(
+      `https://h/x?${names.map((name) => `${name}=`).join('&')}&page=1`
     );
   });
 
