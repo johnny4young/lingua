@@ -23,6 +23,7 @@ Before making non-trivial changes, open these files (in order).
 
 - Renderer and shared TypeScript/React work: review against `src/renderer/README.md` and the UI verification rules below.
 - Electron main/preload code, IPC handlers, Vite configuration, workers, and local toolchain integration: review against `docs/ARCHITECTURE.md`.
+- Cutting a release: follow `docs/RELEASING.md` step by step; `RELEASE.md` is its acceptance gate.
 - If a `typescript-react-reviewer` or `node` skill is installed in the current client, use it for the matching surface; otherwise the two lines above are the review contract.
 
 ## Landmines

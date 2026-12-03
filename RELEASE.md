@@ -4,6 +4,8 @@ Lingua uses a draft-first manual release process. The workflow creates the tag
 from `main`, builds every selected surface, and uploads desktop artifacts to a
 draft GitHub Release. GitHub Releases is the canonical desktop download and
 auto-update source. Cloudflare R2 stores only oversized web runtimes.
+[`docs/RELEASING.md`](./docs/RELEASING.md) walks through the routine path
+step by step.
 
 ## Preconditions
 

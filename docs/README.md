@@ -52,6 +52,7 @@ supersedes the old one instead of rewriting historical rationale.
 
 ## Release, security, and compliance
 
+- [`RELEASING.md`](./RELEASING.md) — routine release path: commands, workflow inputs, and maintainer approval points.
 - [`PUBLIC_RELEASE_CHECKLIST.md`](./PUBLIC_RELEASE_CHECKLIST.md) — public-source release checks.
 - [`RELEASE_SECURITY.md`](./RELEASE_SECURITY.md) — security sign-off.
 - [`MACOS_SIGNING.md`](./MACOS_SIGNING.md) — Developer ID signing and notarization.
