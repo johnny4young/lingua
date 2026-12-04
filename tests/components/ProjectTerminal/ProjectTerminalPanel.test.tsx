@@ -1,4 +1,5 @@
 import { act, cleanup, render, screen } from '@testing-library/react';
+import { Profiler } from 'react';
 import userEvent from '@testing-library/user-event';
 import i18next from 'i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -24,6 +25,7 @@ const xterm = vi.hoisted(() => ({
   }>,
   fitCalls: 0,
   nextFitSize: null as { cols: number; rows: number } | null,
+  measured: true,
 }));
 
 vi.mock('@xterm/xterm', () => ({
@@ -60,6 +62,7 @@ vi.mock('@xterm/addon-fit', () => ({
         terminal.rows = xterm.nextFitSize.rows;
       }
     });
+    proposeDimensions = vi.fn(() => (xterm.measured ? { cols: 100, rows: 30 } : undefined));
     dispose = vi.fn();
   },
 }));
@@ -139,6 +142,7 @@ beforeEach(async () => {
   xterm.instances.length = 0;
   xterm.fitCalls = 0;
   xterm.nextFitSize = null;
+  xterm.measured = true;
   resizeObservers.length = 0;
   _resetProjectTerminalListenersForTests();
   start = vi.fn().mockResolvedValue({ ok: true, sessionId: 'session-a', shellName: 'zsh' });
@@ -199,12 +203,11 @@ describe('ProjectTerminalPanel', () => {
   it('starts the native terminal and coalesces streamed PTY output into one write per frame without React re-renders', async () => {
     const user = userEvent.setup();
     let renderCount = 0;
-    function CountingTerminal() {
-      renderCount += 1;
-      return <ProjectTerminalPanel binding={binding} />;
-    }
-
-    render(<CountingTerminal />);
+    render(
+      <Profiler id="terminal" onRender={() => (renderCount += 1)}>
+        <ProjectTerminalPanel binding={binding} />
+      </Profiler>
+    );
     await user.click(screen.getByTestId('project-terminal-start'));
     expect(start).toHaveBeenCalledWith(binding.rootId, 100, 30);
     await screen.findByTestId('project-terminal-xterm');
@@ -231,6 +234,25 @@ describe('ProjectTerminalPanel', () => {
       expect(ack).toHaveBeenCalledWith('session-a', expectedBatch.length);
       expect(renderCount).toBe(rendersBeforeBurst);
       expect(screen.getByText('zsh · active')).toBeTruthy();
+    } finally {
+      frames.restore();
+    }
+  });
+
+  it('flushes a large burst without waiting for a frame, so a hidden window cannot pile it up', async () => {
+    const user = userEvent.setup();
+    render(<ProjectTerminalPanel binding={binding} />);
+    await user.click(screen.getByTestId('project-terminal-start'));
+    await screen.findByTestId('project-terminal-xterm');
+
+    const frames = createManualAnimationFrames();
+    try {
+      const chunk = 'x'.repeat(64 * 1024);
+      act(() => {
+        for (let i = 0; i < 8; i += 1) dataListener?.({ sessionId: 'session-a', data: chunk });
+      });
+      expect(xterm.instances.at(-1)?.write).toHaveBeenCalledTimes(2);
+      expect(frames.pendingCount()).toBe(0);
     } finally {
       frames.restore();
     }
@@ -333,6 +355,31 @@ describe('ProjectTerminalPanel', () => {
         frames.flush();
       });
       expect(resize).toHaveBeenCalledTimes(1);
+    } finally {
+      frames.restore();
+    }
+  });
+
+  it('sends no resize before xterm has measured its cells', async () => {
+    const frames = createManualAnimationFrames();
+    try {
+      useProjectTerminalStore.setState({ status: 'running', sessionId: 'session-a', shellName: 'zsh' });
+      render(<ProjectTerminalPanel binding={binding} />);
+      const container = await screen.findByTestId('project-terminal-xterm');
+      setElementSize(container, 784, 208);
+      xterm.measured = false;
+      act(() => frames.flush());
+      expect(xterm.fitCalls).toBe(0);
+      expect(resize).not.toHaveBeenCalled();
+
+      xterm.measured = true;
+      xterm.nextFitSize = { cols: 108, rows: 13 };
+      const observer = resizeObservers.find(entry => entry.node === container)!;
+      act(() => {
+        observer.callback([], {} as ResizeObserver);
+        frames.flush();
+      });
+      expect(resize).toHaveBeenCalledWith('session-a', 108, 13);
     } finally {
       frames.restore();
     }

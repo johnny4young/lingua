@@ -15,7 +15,7 @@ The format follows Keep a Changelog and groups changes by release.
 - Local SQL table lifecycle and multi-file import queue: the SQL Explorer adds inline Rename and confirmed Drop (for tables and views) plus one-click Refresh on Copy-to-Local tables (with secret-masked query persistence); Save as table, Copy to Local, and File Import add atomic transactional Replace on existing Local base tables; and window/Explorer drag-and-drop plus the Import data picker now accept multiple files in a single gesture and step through a queued preview flow.
 
 ### Changed
-- Integrated project terminal streams PTY output through a non-reactive bounded buffer with per-frame `xterm.write()` coalescing instead of updating Zustand state per chunk, keeps active terminal sessions mounted (hidden) across dock tab switches and dock collapse without replaying scrollback, estimates initial shell dimensions from the visible dock, and deduplicates resize IPC calls.
+- Integrated project terminal streams PTY output through a non-reactive bounded buffer with per-frame `xterm.write()` coalescing instead of updating Zustand state per chunk, keeps active terminal sessions mounted (hidden) across dock tab switches, and across dock collapse in the horizontal layout, without replaying scrollback, estimates initial shell dimensions from the visible dock, and deduplicates resize IPC calls.
 - Desktop project terminal main process coalesces burst PTY output (`8 ms` / `32 KiB`, with zero added latency on idle echo and synchronous flush before exit) and applies watermark-based `node-pty` `pause()`/`resume()` flow control driven by renderer write-completion acknowledgements.
 
 ### Fixed

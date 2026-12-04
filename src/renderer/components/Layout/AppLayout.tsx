@@ -307,13 +307,15 @@ function BottomPanelLoadingState() {
 function BottomPanelSurface({
   expanded,
   dockPanel,
+  keepsTerminal,
 }: {
   expanded: boolean;
   dockPanel?: RefObject<PanelImperativeHandle | null>;
+  keepsTerminal?: boolean;
 }) {
   return (
     <Suspense fallback={<BottomPanelLoadingState />}>
-      <LazyBottomPanel expanded={expanded} dockPanel={dockPanel} />
+      <LazyBottomPanel expanded={expanded} dockPanel={dockPanel} keepsTerminal={keepsTerminal} />
     </Suspense>
   );
 }
@@ -448,7 +450,7 @@ function MainContent({ dockShown, dockExpanded, layoutPreset }: MainContentProps
         </Group>
         {vertical && dockShown && !dockExpanded ? (
           <div className="h-[34px] shrink-0">
-            <BottomPanelSurface expanded={false} />
+            <BottomPanelSurface expanded={false} keepsTerminal={false} />
           </div>
         ) : null}
       </div>

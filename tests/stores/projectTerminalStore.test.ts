@@ -158,7 +158,7 @@ describe('projectTerminalStore', () => {
     expect(projectTerminalStream.readSnapshot()).toContain(
       `${MAX_TERMINAL_BUFFER_CHUNKS + 599}\n`
     );
-    expect(projectTerminalStream.readSnapshot()).not.toContain('\n0\n');
+    expect(projectTerminalStream.readSnapshot().startsWith('600\n')).toBe(true);
   });
 
   it('notifies stream clear listeners when clearBuffer runs', async () => {

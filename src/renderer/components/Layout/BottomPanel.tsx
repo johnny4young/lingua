@@ -194,10 +194,13 @@ const DOCK_TAB_META: Record<DockTabId, DockTabMeta> = {
 export function BottomPanel({
   expanded,
   dockPanel,
+  keepsTerminal = true,
 }: {
   expanded: boolean;
   /** The dock's panel below the editor; absent when the dock sits beside it. */
   dockPanel?: RefObject<PanelImperativeHandle | null>;
+  /** False for a collapsed strip that never shows a body, so it holds no hidden terminal. */
+  keepsTerminal?: boolean;
 }) {
   const { t } = useTranslation();
   const { tabs: availability, debuggerLive } = useLayoutAvailability();
@@ -227,6 +230,7 @@ export function BottomPanel({
   // preserves alternate-screen state and avoids teardown/replay on every switch.
   const keepTerminalMounted = useProjectTerminalStore(
     state =>
+      keepsTerminal &&
       currentProject !== null &&
       state.rootId !== null &&
       state.rootId === currentProject.rootId &&
