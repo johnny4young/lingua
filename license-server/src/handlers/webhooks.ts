@@ -1,36 +1,23 @@
 /**
- * Lemon Squeezy webhook handler.
+ * Polar webhook handler.
  *
- * Verifies the Lemon Squeezy `X-Signature` HMAC, dispatches the event
- * to a D1-backed handler, mints a fresh license token where applicable,
- * and emits an email via Resend.
+ * Verifies Polar's Standard Webhooks signature + ±5min timestamp window,
+ * dispatches events to D1-backed handlers, mints/refreshes Ed25519 offline
+ * license tokens, and emails buyers via Resend.
  *
- * Event flow differs from the Polar era in one structural way: Polar's
- * paid ORDER carried the subscription period, so subscription licenses
- * minted on `order.paid`. Lemon Squeezy inverts the reference — the
- * SUBSCRIPTION carries `order_id` + `renews_at`, while the order only
- * knows its variant. Subscription licenses therefore mint on
- * `subscription_created`, and renewals refresh on `subscription_updated`
- * when `renews_at` advances past the stored `expires_at`.
- *
- * Idempotency contract (unchanged in spirit):
- *   - `merchant_order_id` lookup — a duplicate `order_created` for the
- *     same lifetime order returns `{ ok: true, ignored: 'duplicate' }`
- *     without re-issuing the email.
- *   - `merchant_subscription_id` lookup — same for a replayed
- *     `subscription_created`.
- *   - Subscription rows store BOTH ids (`subscription_created` carries
- *     `order_id`), so an `order_refunded` for the originating order
- *     revokes subscription licenses too.
- *   - Unknown event names ack 200 with `ignored: 'unknown-event'` so a
- *     misconfigured webhook surface is loud in observability without
- *     triggering Lemon Squeezy's three-day retry storm.
- *
- * Shared-store defense: the LS store also sells the maintainer's other
- * products. Every mint path resolves the event's variant id against the
- * configured Lingua variants first; an event for a sibling product acks
- * `unknown-product` and never mints. `LS_STORE_ID`, when set, rejects
- * events from foreign stores before variant resolution even runs.
+ * Idempotency & lifecycle invariants:
+ *   - `order.paid` owns minting for both Pro Lifetime and subscriptions
+ *     (storing both `merchant_order_id` and `merchant_subscription_id`).
+ *   - `order.refunded` revokes only on a full refund of the minting order;
+ *     partial refunds and refunded renewals are acked without a change.
+ *   - `subscription.created` acks `awaiting-order-paid` so unpaid checkouts
+ *     never mint tokens.
+ *   - `refunded` is terminal: delayed updates, renewals, cancellations, or
+ *     revocations never overwrite a refunded license.
+ *   - Shared-org defense: only product UUIDs pinned in `POLAR_PRODUCT_*`
+ *     (and matching `POLAR_ORGANIZATION_ID` when configured) mint licenses.
+ *     Sibling products ack 200 `{ ok: true, ignored: 'unknown-product' }`;
+ *     `order.paid` answers 501 while no pin is set so Polar keeps retrying.
  */
 
 import { Hono, type Context } from 'hono';
@@ -38,15 +25,14 @@ import { errorResponse, methodNotAllowedResponse } from '../lib/errors';
 import { jsonNoStore } from '../lib/json';
 import {
   deviceLimitForProduct,
-  invoiceAttributes,
-  orderAttributes,
-  resolveVariantSku,
-  storeMatches,
-  subscriptionAttributes,
-  verifyLemonSqueezyWebhook,
-  type LemonSqueezyEvent,
+  hasProductPins,
+  organizationMatches,
+  resolveProductSku,
+  verifyPolarWebhook,
   type LinguaProductId,
-} from '../lib/lemonsqueezy';
+  type PolarEvent,
+  type PolarKnownEvent,
+} from '../lib/polar';
 import { mintAndSignToken } from '../lib/tokens';
 import {
   findLicenseByMerchantOrder,
@@ -67,20 +53,17 @@ const SUPPORT_GRACE_SECONDS = 14 * 24 * 60 * 60;
  * releases included with the initial one-time purchase; renewal remains an
  * optional future commerce flow.
  */
-export const PRO_LIFETIME_INCLUDED_UPDATES_SECONDS = 365 * 24 * 60 * 60;
+const PRO_LIFETIME_INCLUDED_UPDATES_SECONDS = 365 * 24 * 60 * 60;
 
-webhooksRouter.post('/lemonsqueezy', async c => {
+webhooksRouter.post('/polar', async (c) => {
   const rawBody = await c.req.text();
-  const verified = await verifyLemonSqueezyWebhook(
+  const verified = await verifyPolarWebhook(
     c.req.raw.headers,
     rawBody,
-    c.env.LS_WEBHOOK_SECRET
+    c.env.POLAR_WEBHOOK_SECRET
   );
   if (!verified.ok) {
     if (verified.reason === 'invalid-secret') {
-      // Maintainer hasn't set the secret yet. 503-class signal so
-      // monitoring catches a misconfigured worker rather than 4xx
-      // flood-pretending.
       return errorResponse(c, 'not-implemented', {
         message: verified.message,
       });
@@ -94,44 +77,55 @@ webhooksRouter.post('/lemonsqueezy', async c => {
     }
     return jsonNoStore(
       c,
-      { ok: false, reason: 'invalid-signature', message: verified.message },
+      { ok: false, reason: verified.reason, message: verified.message },
       401
     );
   }
 
-  let event: LemonSqueezyEvent;
+  let event: PolarEvent;
   try {
-    event = JSON.parse(rawBody) as LemonSqueezyEvent;
+    event = JSON.parse(rawBody) as PolarEvent;
   } catch {
     return errorResponse(c, 'invalid-input', { message: 'Webhook body is not valid JSON.' });
   }
 
-  const eventName = event?.meta?.event_name;
-  if (!event || typeof event !== 'object' || typeof eventName !== 'string') {
+  if (!event || typeof event !== 'object' || typeof event.type !== 'string') {
     return errorResponse(c, 'invalid-input', {
-      message: 'Webhook event missing `meta.event_name`.',
+      message: 'Webhook event missing `type`.',
     });
   }
 
-  switch (eventName) {
-    case 'order_created':
-      return handleOrderCreated(c, event);
-    case 'order_refunded':
-      return handleOrderRefunded(c, event);
-    case 'subscription_created':
-      return handleSubscriptionCreated(c, event);
-    case 'subscription_updated':
-      return handleSubscriptionUpdated(c, event);
-    case 'subscription_cancelled':
-      return handleSubscriptionCancelled(c, event);
-    case 'subscription_payment_success':
-      return handleSubscriptionPaymentSuccess(c, event);
+  switch (event.type) {
+    case 'order.paid':
+      return handleOrderPaid(c, event as Extract<PolarKnownEvent, { type: 'order.paid' }>);
+    case 'order.refunded':
+      return handleOrderRefunded(c, event as Extract<PolarKnownEvent, { type: 'order.refunded' }>);
+    case 'subscription.created':
+      return handleSubscriptionCreated(
+        c,
+        event as Extract<PolarKnownEvent, { type: 'subscription.created' }>
+      );
+    case 'subscription.updated':
+      return handleSubscriptionUpdated(
+        c,
+        event as Extract<PolarKnownEvent, { type: 'subscription.updated' }>
+      );
+    case 'subscription.canceled':
+      return handleSubscriptionCanceled(
+        c,
+        event as Extract<PolarKnownEvent, { type: 'subscription.canceled' }>
+      );
+    case 'subscription.revoked':
+      return handleSubscriptionRevoked(
+        c,
+        event as Extract<PolarKnownEvent, { type: 'subscription.revoked' }>
+      );
     default:
-      return jsonNoStore(c, { ok: true, ignored: 'unknown-event', type: eventName });
+      return jsonNoStore(c, { ok: true, ignored: 'unknown-event', type: event.type });
   }
 });
 
-webhooksRouter.all('/lemonsqueezy', c => methodNotAllowedResponse(c, ['POST']));
+webhooksRouter.all('/polar', (c) => methodNotAllowedResponse(c, ['POST']));
 
 // --------------------------------------------------------- Event handlers
 
@@ -189,9 +183,7 @@ async function emitLicenseAndEmail(c: WebhookContext, args: EmitArgs): Promise<R
     merchantSubscriptionId: args.merchantSubscriptionId,
   });
 
-  // Email is best-effort: a Resend failure does NOT roll back the
-  // license persistence. Lemon Squeezy is acked 200 so it doesn't retry
-  // the whole webhook (which would hit the duplicate guard anyway).
+  // Email is best-effort so a Resend outage never rolls back D1 persistence.
   const emailResult = await sendLicenseEmail({
     to: args.issuedTo,
     fromEmail: c.env.RESEND_FROM_EMAIL,
@@ -211,43 +203,70 @@ async function emitLicenseAndEmail(c: WebhookContext, args: EmitArgs): Promise<R
   });
 }
 
-async function handleOrderCreated(c: WebhookContext, event: LemonSqueezyEvent): Promise<Response> {
+interface PolarOrgContainer {
+  organization_id?: string;
+  product?: { organization_id?: string };
+  customer?: { organization_id?: string };
+  order?: {
+    organization_id?: string;
+    product?: { organization_id?: string };
+    customer?: { organization_id?: string };
+  };
+}
+
+// Polar Order and Subscription payloads place organization_id on nested product/customer
+// objects rather than top-level data; check all canonical locations uniformly.
+function extractOrganizationId(data: PolarOrgContainer | undefined): string | undefined {
+  return (
+    data?.organization_id ??
+    data?.product?.organization_id ??
+    data?.customer?.organization_id ??
+    data?.order?.organization_id ??
+    data?.order?.product?.organization_id ??
+    data?.order?.customer?.organization_id
+  );
+}
+
+async function handleOrderPaid(
+  c: WebhookContext,
+  event: Extract<PolarKnownEvent, { type: 'order.paid' }>
+): Promise<Response> {
   const orderId = event.data?.id;
-  const attrs = orderAttributes(event);
-  const email = attrs.user_email;
+  const email = event.data?.customer?.email;
+  const orgId = extractOrganizationId(event.data);
 
   if (!orderId || !email) {
     return errorResponse(c, 'invalid-input', {
-      message: 'order_created is missing required fields.',
+      message: 'order.paid is missing required fields.',
     });
   }
-  if (!storeMatches(attrs.store_id, c.env)) {
-    return jsonNoStore(c, { ok: true, ignored: 'unknown-store', storeId: attrs.store_id ?? null });
+  if (!organizationMatches(orgId, c.env)) {
+    return jsonNoStore(c, { ok: true, ignored: 'unknown-organization', organizationId: orgId ?? null });
   }
 
-  const variantId = attrs.first_order_item?.variant_id;
-  const productId = resolveVariantSku(variantId, c.env);
+  // A 200 here would drop the sale for good; a non-2xx keeps it in Polar's retry queue.
+  if (!hasProductPins(c.env)) {
+    return errorResponse(c, 'not-implemented', {
+      message: 'POLAR_PRODUCT_* pins are not configured.',
+    });
+  }
+
+  const polarProductId = event.data?.product?.id ?? event.data?.product_id;
+  const productId = resolveProductSku(polarProductId, c.env);
   if (!productId) {
     return jsonNoStore(c, {
       ok: true,
       ignored: 'unknown-product',
-      variantId: variantId ?? null,
+      productId: polarProductId ?? null,
     });
   }
 
-  if (productId === 'lingua_monthly' || productId === 'lingua_team') {
-    // The subscription event carries `order_id` + `renews_at`; minting
-    // here would produce a license with no expiry to anchor. Ack and let
-    // `subscription_created` do the mint.
-    return jsonNoStore(c, { ok: true, ignored: 'awaiting-subscription-created', orderId });
+  if (event.data?.refunded === true || event.data?.status === 'refunded') {
+    return jsonNoStore(c, { ok: true, ignored: 'order-already-refunded', orderId });
   }
 
-  // Out-of-order delivery guard: a retried `order_created` can land
-  // AFTER the refund settled. Minting an active license for an order
-  // Lemon Squeezy already reports as refunded would hand a paid-for
-  // token to a refunded buyer.
-  if (attrs.refunded === true || attrs.status === 'refunded') {
-    return jsonNoStore(c, { ok: true, ignored: 'order-already-refunded', orderId });
+  if (productId === 'lingua_monthly' || productId === 'lingua_team') {
+    return handleSubscriptionOrderPaid(c, event, productId);
   }
 
   const existing = await findLicenseByMerchantOrder(c.env.DB, orderId);
@@ -272,59 +291,52 @@ async function handleOrderCreated(c: WebhookContext, event: LemonSqueezyEvent): 
   });
 }
 
-async function handleOrderRefunded(c: WebhookContext, event: LemonSqueezyEvent): Promise<Response> {
-  const orderId = event.data?.id;
-  if (!orderId) {
-    return errorResponse(c, 'invalid-input', { message: 'order_refunded missing data.id.' });
-  }
-  const license = await findLicenseByMerchantOrder(c.env.DB, orderId);
-  if (!license) {
-    return jsonNoStore(c, { ok: true, ignored: 'unknown-order', orderId });
-  }
-  await setLicenseStatus(c.env.DB, license.id, 'refunded');
-  return jsonNoStore(c, { ok: true, licenseId: license.id, status: 'refunded' });
-}
-
-async function handleSubscriptionCreated(
+async function handleSubscriptionOrderPaid(
   c: WebhookContext,
-  event: LemonSqueezyEvent
+  event: Extract<PolarKnownEvent, { type: 'order.paid' }>,
+  productId: LinguaProductId
 ): Promise<Response> {
-  const subscriptionId = event.data?.id;
-  const attrs = subscriptionAttributes(event);
-  const email = attrs.user_email;
-  const renewsAtIso = attrs.renews_at;
+  const orderId = event.data?.id;
+  const subscriptionId = event.data?.subscription_id ?? event.data?.subscription?.id;
+  const email = event.data?.customer?.email;
+  const periodEndIso = event.data?.subscription?.current_period_end;
 
-  if (!subscriptionId || !email || !renewsAtIso) {
+  if (!orderId || !subscriptionId || !email || !periodEndIso) {
     return errorResponse(c, 'invalid-input', {
-      message: 'subscription_created is missing subscription id, user_email, or renews_at.',
+      message:
+        'subscription order.paid is missing order id, subscription id, customer email, or current_period_end.',
     });
   }
-  if (!storeMatches(attrs.store_id, c.env)) {
-    return jsonNoStore(c, { ok: true, ignored: 'unknown-store', storeId: attrs.store_id ?? null });
-  }
 
-  const productId = resolveVariantSku(attrs.variant_id, c.env);
-  if (!productId) {
-    return jsonNoStore(c, {
-      ok: true,
-      ignored: 'unknown-product',
-      variantId: attrs.variant_id ?? null,
-    });
-  }
-  if (productId === 'lingua_lifetime') {
-    return jsonNoStore(c, { ok: true, ignored: 'lifetime-handled-by-order-created' });
-  }
-
-  const expiresAt = Math.floor(Date.parse(renewsAtIso) / 1000);
+  const expiresAt = Math.floor(Date.parse(periodEndIso) / 1000);
   if (!Number.isFinite(expiresAt)) {
     return errorResponse(c, 'invalid-input', {
-      message: 'subscription_created renews_at is not a valid ISO timestamp.',
+      message: 'subscription order.paid current_period_end is not a valid ISO timestamp.',
     });
   }
 
   const existing = await findLicenseByMerchantSubscription(c.env.DB, subscriptionId);
   if (existing) {
-    return jsonNoStore(c, { ok: true, ignored: 'duplicate', licenseId: existing.id });
+    if (existing.status === 'refunded' || existing.status === 'expired') {
+      return jsonNoStore(c, { ok: true, ignored: existing.status, licenseId: existing.id });
+    }
+    const advanced = existing.expires_at === null || expiresAt > existing.expires_at;
+    if (!advanced) {
+      return jsonNoStore(c, { ok: true, ignored: 'duplicate', licenseId: existing.id });
+    }
+    const refreshed = await refreshSubscriptionLicense(c, existing.id, {
+      productId: existing.product_id as LinguaProductId,
+      issuedTo: existing.issued_to,
+      issuedAt: existing.issued_at,
+      renewsAt: expiresAt,
+    });
+    if (!refreshed.ok) return refreshed.response;
+    return jsonNoStore(c, {
+      ok: true,
+      licenseId: existing.id,
+      refreshedTokenIssued: true,
+      source: 'order.paid',
+    });
   }
 
   const issuedAt = Math.floor(Date.now() / 1000);
@@ -338,51 +350,140 @@ async function handleSubscriptionCreated(
     issuedAt,
     expiresAt,
     supportWindowEndsAt,
-    merchantOrderId: attrs.order_id !== undefined ? String(attrs.order_id) : null,
+    merchantOrderId: orderId,
     merchantSubscriptionId: subscriptionId,
     deviceLimit,
   });
 }
 
-async function handleSubscriptionUpdated(
+async function handleOrderRefunded(
   c: WebhookContext,
-  event: LemonSqueezyEvent
+  event: Extract<PolarKnownEvent, { type: 'order.refunded' }>
+): Promise<Response> {
+  const orgId = extractOrganizationId(event.data);
+  if (!organizationMatches(orgId, c.env)) {
+    return jsonNoStore(c, { ok: true, ignored: 'unknown-organization', organizationId: orgId ?? null });
+  }
+
+  const orderId = event.data?.order?.id ?? event.data?.id;
+  const subscriptionId =
+    event.data?.order?.subscription_id ??
+    event.data?.subscription_id ??
+    event.data?.subscription?.id;
+  if (!orderId && !subscriptionId) {
+    return errorResponse(c, 'invalid-input', { message: 'order.refunded missing order id.' });
+  }
+
+  if ((event.data?.order?.status ?? event.data?.status) === 'partially_refunded') {
+    return jsonNoStore(c, { ok: true, ignored: 'partial-refund', orderId: orderId ?? null });
+  }
+
+  // Only the order that minted the license revokes it. A refunded renewal leaves the
+  // subscription row to expire at its period end or to `subscription.revoked`.
+  const license = orderId ? await findLicenseByMerchantOrder(c.env.DB, orderId) : null;
+  if (!license) {
+    const renewed = subscriptionId
+      ? await findLicenseByMerchantSubscription(c.env.DB, subscriptionId)
+      : null;
+    if (renewed) {
+      return jsonNoStore(c, { ok: true, ignored: 'renewal-refund', licenseId: renewed.id });
+    }
+    return jsonNoStore(c, { ok: true, ignored: 'unknown-order', orderId: orderId ?? null });
+  }
+
+  await setLicenseStatus(c.env.DB, license.id, 'refunded');
+  return jsonNoStore(c, { ok: true, licenseId: license.id, status: 'refunded' });
+}
+
+async function handleSubscriptionCreated(
+  c: WebhookContext,
+  event: Extract<PolarKnownEvent, { type: 'subscription.created' }>
 ): Promise<Response> {
   const subscriptionId = event.data?.id;
-  const attrs = subscriptionAttributes(event);
-
+  const orgId = extractOrganizationId(event.data);
   if (!subscriptionId) {
     return errorResponse(c, 'invalid-input', {
-      message: 'subscription_updated is missing required fields.',
+      message: 'subscription.created is missing subscription id.',
     });
   }
-  const license = await findLicenseByMerchantSubscription(c.env.DB, subscriptionId);
-  if (!license) {
-    // Race: subscription_updated can land before subscription_created.
-    // Ack so the created event does the actual mint.
-    return jsonNoStore(c, { ok: true, ignored: 'unknown-subscription', subscriptionId });
-  }
-  if (license.status === 'refunded') {
-    // A delayed or replayed update after the refund settled must not
-    // flip status or hand back a fresh token. The DB-level refresh
-    // guard enforces the same rule; this pre-check keeps the ack loud.
-    return jsonNoStore(c, { ok: true, ignored: 'refunded', licenseId: license.id });
+  if (!organizationMatches(orgId, c.env)) {
+    return jsonNoStore(c, { ok: true, ignored: 'unknown-organization', organizationId: orgId ?? null });
   }
 
-  const cancelled = attrs.cancelled === true;
-  if (cancelled) {
+  const polarProductId = event.data?.product?.id ?? event.data?.product_id;
+  const productId = resolveProductSku(polarProductId, c.env);
+  if (!productId) {
+    return jsonNoStore(c, {
+      ok: true,
+      ignored: 'unknown-product',
+      productId: polarProductId ?? null,
+    });
+  }
+  if (productId === 'lingua_lifetime') {
+    return jsonNoStore(c, { ok: true, ignored: 'lifetime-handled-by-order-paid' });
+  }
+
+  const existing = await findLicenseByMerchantSubscription(c.env.DB, subscriptionId);
+  if (existing) {
+    return jsonNoStore(c, { ok: true, ignored: 'duplicate', licenseId: existing.id });
+  }
+
+  return jsonNoStore(c, { ok: true, ignored: 'awaiting-order-paid', subscriptionId });
+}
+
+async function handleSubscriptionUpdated(
+  c: WebhookContext,
+  event: Extract<PolarKnownEvent, { type: 'subscription.updated' }>
+): Promise<Response> {
+  const subscriptionId = event.data?.id;
+  if (!subscriptionId) {
+    return errorResponse(c, 'invalid-input', {
+      message: 'subscription.updated is missing subscription id.',
+    });
+  }
+  const orgId = extractOrganizationId(event.data);
+  if (!organizationMatches(orgId, c.env)) {
+    return jsonNoStore(c, {
+      ok: true,
+      ignored: 'unknown-organization',
+      organizationId: orgId ?? null,
+    });
+  }
+
+  const license = await findLicenseByMerchantSubscription(c.env.DB, subscriptionId);
+  if (!license) {
+    return jsonNoStore(c, { ok: true, ignored: 'unknown-subscription', subscriptionId });
+  }
+  if (license.status === 'refunded' || license.status === 'expired') {
+    return jsonNoStore(c, { ok: true, ignored: license.status, licenseId: license.id });
+  }
+
+  const subStatus = event.data?.status;
+  const cancelAtPeriodEnd = event.data?.cancel_at_period_end === true;
+  if (subStatus === 'canceled' && !cancelAtPeriodEnd) {
+    await setLicenseStatus(c.env.DB, license.id, 'expired');
+    return jsonNoStore(c, { ok: true, licenseId: license.id, status: 'expired' });
+  }
+  if (cancelAtPeriodEnd) {
     await setLicenseStatus(c.env.DB, license.id, 'cancel_at_period_end');
-  } else if (license.status === 'cancel_at_period_end') {
+  } else if (
+    license.status === 'cancel_at_period_end' &&
+    (subStatus === 'active' || subStatus === 'trialing')
+  ) {
     await setLicenseStatus(c.env.DB, license.id, 'active');
   }
 
-  // Renewal: when the paid period advanced past the stored expiry,
-  // re-mint the token so `/licenses/status` hands back a fresh one.
-  const renewsAt = attrs.renews_at ? Math.floor(Date.parse(attrs.renews_at) / 1000) : NaN;
+  // Only mint extended offline tokens when Polar reports the subscription is active.
+  if (subStatus !== 'active') {
+    return jsonNoStore(c, { ok: true, licenseId: license.id, cancelAtPeriodEnd });
+  }
+
+  const periodEndIso = event.data?.current_period_end;
+  const renewsAt = periodEndIso ? Math.floor(Date.parse(periodEndIso) / 1000) : Number.NaN;
   const advanced =
     Number.isFinite(renewsAt) && (license.expires_at === null || renewsAt > license.expires_at);
   if (!advanced) {
-    return jsonNoStore(c, { ok: true, licenseId: license.id, cancelAtPeriodEnd: cancelled });
+    return jsonNoStore(c, { ok: true, licenseId: license.id, cancelAtPeriodEnd });
   }
 
   const refreshed = await refreshSubscriptionLicense(c, license.id, {
@@ -396,89 +497,77 @@ async function handleSubscriptionUpdated(
     ok: true,
     licenseId: license.id,
     refreshedTokenIssued: true,
-    cancelAtPeriodEnd: cancelled,
-    source: 'subscription_updated',
+    cancelAtPeriodEnd,
+    source: 'subscription.updated',
   });
 }
 
-/**
- * Fallback renewal trigger. Lemon Squeezy documents `subscription_updated`
- * as firing on every subscription change (renewals advance `renews_at`),
- * and that event is the primary refresh path. But the invoice event is
- * the one LS GUARANTEES for a successful renewal payment, and its
- * payload carries no `renews_at` — so when `LS_API_KEY` is configured
- * the handler fetches the subscription from the LS API and refreshes
- * from its authoritative `renews_at`. Without the key it acks and
- * relies on `subscription_updated`, which keeps the worker functional
- * with webhook-only configuration.
- */
-async function handleSubscriptionPaymentSuccess(
+async function handleSubscriptionCanceled(
   c: WebhookContext,
-  event: LemonSqueezyEvent
+  event: Extract<PolarKnownEvent, { type: 'subscription.canceled' }>
 ): Promise<Response> {
-  const attrs = invoiceAttributes(event);
-  const subscriptionId = attrs.subscription_id !== undefined ? String(attrs.subscription_id) : null;
+  const subscriptionId = event.data?.id;
   if (!subscriptionId) {
-    return jsonNoStore(c, { ok: true, ignored: 'invoice-missing-subscription-id' });
+    return errorResponse(c, 'invalid-input', {
+      message: 'subscription.canceled missing data.id.',
+    });
+  }
+  const orgId = extractOrganizationId(event.data);
+  if (!organizationMatches(orgId, c.env)) {
+    return jsonNoStore(c, {
+      ok: true,
+      ignored: 'unknown-organization',
+      organizationId: orgId ?? null,
+    });
   }
 
   const license = await findLicenseByMerchantSubscription(c.env.DB, subscriptionId);
   if (!license) {
-    // First invoice can land before subscription_created mints.
+    return jsonNoStore(c, { ok: true, ignored: 'unknown-subscription', subscriptionId });
+  }
+  if (license.status === 'refunded' || license.status === 'expired') {
+    return jsonNoStore(c, { ok: true, ignored: license.status, licenseId: license.id });
+  }
+
+  const nextStatus =
+    event.data?.status === 'canceled' && event.data?.cancel_at_period_end !== true
+      ? 'expired'
+      : 'cancel_at_period_end';
+  await setLicenseStatus(c.env.DB, license.id, nextStatus);
+  return jsonNoStore(c, { ok: true, licenseId: license.id, status: nextStatus });
+}
+
+async function handleSubscriptionRevoked(
+  c: WebhookContext,
+  event: Extract<PolarKnownEvent, { type: 'subscription.revoked' }>
+): Promise<Response> {
+  const subscriptionId = event.data?.id;
+  if (!subscriptionId) {
+    return errorResponse(c, 'invalid-input', {
+      message: 'subscription.revoked missing data.id.',
+    });
+  }
+  const orgId = extractOrganizationId(event.data);
+  if (!organizationMatches(orgId, c.env)) {
+    return jsonNoStore(c, {
+      ok: true,
+      ignored: 'unknown-organization',
+      organizationId: orgId ?? null,
+    });
+  }
+
+  const license = await findLicenseByMerchantSubscription(c.env.DB, subscriptionId);
+  if (!license) {
     return jsonNoStore(c, { ok: true, ignored: 'unknown-subscription', subscriptionId });
   }
   if (license.status === 'refunded') {
     return jsonNoStore(c, { ok: true, ignored: 'refunded', licenseId: license.id });
   }
-  if (!c.env.LS_API_KEY) {
-    return jsonNoStore(c, { ok: true, ignored: 'awaiting-subscription-updated' });
-  }
 
-  let renewsAt = Number.NaN;
-  try {
-    const response = await fetch(
-      `https://api.lemonsqueezy.com/v1/subscriptions/${encodeURIComponent(subscriptionId)}`,
-      {
-        headers: {
-          Accept: 'application/vnd.api+json',
-          Authorization: `Bearer ${c.env.LS_API_KEY}`,
-        },
-      }
-    );
-    if (response.ok) {
-      const payload = (await response.json()) as {
-        data?: { attributes?: { renews_at?: string | null } };
-      };
-      const iso = payload.data?.attributes?.renews_at;
-      if (iso) renewsAt = Math.floor(Date.parse(iso) / 1000);
-    }
-  } catch {
-    // Fall through to the ack below — the primary subscription_updated
-    // path still covers the renewal, and LS retries nothing on a 200.
-  }
-
-  const advanced =
-    Number.isFinite(renewsAt) && (license.expires_at === null || renewsAt > license.expires_at);
-  if (!advanced) {
-    return jsonNoStore(c, { ok: true, ignored: 'awaiting-subscription-updated' });
-  }
-
-  const refreshed = await refreshSubscriptionLicense(c, license.id, {
-    productId: license.product_id as LinguaProductId,
-    issuedTo: license.issued_to,
-    issuedAt: license.issued_at,
-    renewsAt,
-  });
-  if (!refreshed.ok) return refreshed.response;
-  return jsonNoStore(c, {
-    ok: true,
-    licenseId: license.id,
-    refreshedTokenIssued: true,
-    source: 'subscription_payment_success',
-  });
+  await setLicenseStatus(c.env.DB, license.id, 'expired');
+  return jsonNoStore(c, { ok: true, licenseId: license.id, status: 'expired' });
 }
 
-/** Re-mint + persist a subscription renewal. Shared by both renewal triggers. */
 async function refreshSubscriptionLicense(
   c: WebhookContext,
   licenseId: string,
@@ -516,34 +605,6 @@ async function refreshSubscriptionLicense(
   await refreshLicenseToken(c.env.DB, licenseId, minted.token, args.renewsAt, supportWindowEndsAt);
   return { ok: true };
 }
-
-async function handleSubscriptionCancelled(
-  c: WebhookContext,
-  event: LemonSqueezyEvent
-): Promise<Response> {
-  const subscriptionId = event.data?.id;
-  if (!subscriptionId) {
-    return errorResponse(c, 'invalid-input', {
-      message: 'subscription_cancelled missing data.id.',
-    });
-  }
-  const license = await findLicenseByMerchantSubscription(c.env.DB, subscriptionId);
-  if (!license) {
-    return jsonNoStore(c, { ok: true, ignored: 'unknown-subscription', subscriptionId });
-  }
-  if (license.status === 'refunded') {
-    // Refunded is terminal. Refund-then-cancel is a natural operator
-    // sequence and Lemon Squeezy delivers both events; without this
-    // guard the cancellation downgrades refunded to
-    // cancel_at_period_end, leaving a refunded license valid until
-    // period end.
-    return jsonNoStore(c, { ok: true, ignored: 'refunded', licenseId: license.id });
-  }
-  await setLicenseStatus(c.env.DB, license.id, 'cancel_at_period_end');
-  return jsonNoStore(c, { ok: true, licenseId: license.id, status: 'cancel_at_period_end' });
-}
-
-// ----------------------------------------------------------------- helpers
 
 function tierForProduct(productId: LinguaProductId): 'pro' | 'pro_lifetime' | 'team' {
   if (productId === 'lingua_lifetime') return 'pro_lifetime';

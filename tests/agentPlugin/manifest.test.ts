@@ -17,7 +17,7 @@ describe('public agent plugin manifest', () => {
     expect(plugin.$schema).toBe('https://agent-plugins.org/schemas/1.0.0/plugin.schema.json');
     expect(plugin.name).toBe('lingua');
     expect(plugin.version).toBe(packageJson.version);
-    expect(plugin.license).toBe('SEE LICENSE IN LICENSE');
+    expect(plugin.license).toBe('FSL-1.1-MIT');
     expect(plugin.repository).toBe('https://github.com/johnny4young/lingua');
     expect(plugin.homepage).toBe('https://linguacode.dev/cli/ai-agents');
   });

@@ -39,7 +39,7 @@ Built-in goodies:
 - Deep links (`lingua://`) so you can share file paths or snippet IDs
   from a browser into the app
 
-Source-available (commercial license) on GitHub. Free tier is 3 tabs +
+Source-available (FSL-1.1-MIT) on GitHub. Free tier is 3 tabs +
 5 snippets + JS/TS/Python/Ruby. Monthly and Pro unlock unlimited tabs
 and snippets, Go and Rust runners, notebooks, local-first AI, and saved
 execution history. Education

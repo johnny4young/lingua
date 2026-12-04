@@ -3,7 +3,7 @@
  * Dev wrapper that boots the managed Electron desktop launcher with the
  * **production** Lingua license public key baked in, so the local
  * verifier accepts tokens issued by the real Cloudflare worker
- * (`licenses.linguacode.dev`). Useful when smoking a paid Lemon Squeezy
+ * (`licenses.linguacode.dev`). Useful when smoking a paid Polar
  * token end-to-end without minting a throwaway dev keypair. Server sync
  * (activation, Devices) needs the license-server URL configured too.
  *

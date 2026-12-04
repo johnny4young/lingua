@@ -103,7 +103,7 @@ describe('web adapter', () => {
 
     expect(info.productName).toBe('Lingua');
     expect(info.version).toBe(pkg.version);
-    expect(info.licenseType).toBe('Commercial');
+    expect(info.licenseType).toBe('FSL-1.1-MIT');
     expect(info.repositoryUrl).toBe('https://github.com/johnny4young/lingua');
     expect(info.licenseUrl).toBe('https://github.com/johnny4young/lingua/blob/main/LICENSE');
   });

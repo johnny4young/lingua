@@ -89,7 +89,7 @@
     "name": "johnny4young",
     "email": "asesordeprogramacion@gmail.com"
   },
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "FSL-1.1-MIT",
   "devDependencies": {
     "@axe-core/playwright": "^4.13.0",
     "@bjorn3/browser_wasi_shim": "^0.4.2",

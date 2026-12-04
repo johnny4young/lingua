@@ -9,7 +9,7 @@ Open it, write code and see the result next to each line. Lingua also brings a d
 [![Latest release](https://img.shields.io/github/v/release/johnny4young/lingua)](https://github.com/johnny4young/lingua/releases/latest)
 [![CI](https://github.com/johnny4young/lingua/actions/workflows/ci.yml/badge.svg)](https://github.com/johnny4young/lingua/actions/workflows/ci.yml)
 [![Node 26](https://img.shields.io/badge/node-26-brightgreen)](https://nodejs.org)
-[![License: Source-available (commercial)](https://img.shields.io/badge/license-source--available%20(commercial)-6f42c1)](./LICENSE)
+[![License: FSL-1.1-MIT](https://img.shields.io/badge/license-FSL--1.1--MIT-6f42c1)](./LICENSE)
 
 ![Lingua running Python with inline results next to each line and the console docked below](website/public/screenshots/tour/workspace-python.png)
 
@@ -68,14 +68,14 @@ because those toolchains do not exist in a browser.
 
 ## Pricing and licensing
 
-Lingua is a commercial product distributed under a source-available license — see [`LICENSE`](./LICENSE) for the full text. The repository is public so the community can read the source, audit security, and submit contributions; production, paid, hosted, redistributed, educational-at-scale, or other commercial use requires a separate commercial license from the Licensor. The public checkout and download surface is live at [`linguacode.dev`](https://linguacode.dev); the rights granted by this repository remain those described in `LICENSE`.
+Lingua is distributed under the Fair Source **[FSL-1.1-MIT](./LICENSE)** license (Functional Source License, Version 1.1 — converts to MIT two years after each release). The repository is public so the community can read, build, audit, and contribute; competing commercial products or services are restricted under FSL-1.1-MIT. The public checkout and download surface is live at [`linguacode.dev`](https://linguacode.dev).
 
 Public tiers:
 
-- **Free** — personal evaluation, self-learning, single-user non-commercial local use.
+- **Free** — core multi-language runner and utilities for non-competing local use under `LICENSE`.
 - **Monthly** ($5/month) — paid subscription unlocking the full feature set.
 - **Pro** ($59 once) — a perpetual paid entitlement that never expires, with 12 months of included updates and no recurring subscription; renewal is optional if you want later releases.
-- **Team** ($3/seat/month) — paid entitlements with seat management and invoicing.
+- **Team** ($7/seat/month) — paid entitlements with seat management and invoicing.
 - **Education** — free, renewable, in-app verification for verified students and educators.
 
 A 14-day Pro trial is available without a credit card from Settings → Account → License.
@@ -329,4 +329,4 @@ Project-specific acronyms used throughout this repository:
 
 ## License
 
-Lingua is a commercial product distributed under a source-available license. The full terms live in [`LICENSE`](./LICENSE); the short version is: the repository is public for evaluation, contributor review, and security auditing, but production, paid, hosted, redistributed, educational-at-scale, or other commercial use requires a separate commercial license from the Licensor. The public checkout is live at [`linguacode.dev`](https://linguacode.dev). Redistributing packaged binaries or competing hosted offerings is not permitted.
+Lingua is distributed under **[FSL-1.1-MIT](./LICENSE)** (Functional Source License, Version 1.1 — converts to MIT two years after each release). You can read, build, modify, and redistribute the source for any non-competing purpose; competing commercial products or services are restricted under `LICENSE`. Packaged paid tiers are available at [`linguacode.dev`](https://linguacode.dev).

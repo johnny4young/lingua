@@ -12,9 +12,7 @@ describe('appInfo helpers', () => {
 
     expect(info.productName).toBe('Lingua');
     expect(info.version).toBe(pkg.version);
-    // package.json uses `SEE LICENSE IN LICENSE` so the About
-    // panel shows a human-readable label instead of the raw SPDX expression.
-    expect(info.licenseType).toBe('Commercial');
+    expect(info.licenseType).toBe('FSL-1.1-MIT');
     expect(info.repositoryUrl).toBe('https://github.com/johnny4young/lingua');
     expect(info.licenseUrl).toBe('https://github.com/johnny4young/lingua/blob/main/LICENSE');
   });

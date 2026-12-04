@@ -9,6 +9,6 @@
   },
   "homepage": "https://linguacode.dev/cli/ai-agents",
   "repository": "https://github.com/johnny4young/lingua",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "FSL-1.1-MIT",
   "keywords": ["lingua", "cli", "code-verification", "agent-skills", "offline"]
 }

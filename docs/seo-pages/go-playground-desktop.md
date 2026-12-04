@@ -52,4 +52,4 @@ entitlements free for verified students and educators.
 ## Download
 
 Get Lingua at **[https://linguacode.dev](https://linguacode.dev)**.
-Source-available under the Lingua Commercial License.
+Source-available under FSL-1.1-MIT.
