@@ -331,11 +331,7 @@ export function createCellActions(
         // under the new one — drop them (and any SQL-only outputVar) with the language change.
         const { outputVar: _droppedOutputVar, ...cleanedExisting } = withCellRunResults(existing, []);
         void _droppedOutputVar;
-        next[idx] = {
-          ...cleanedExisting,
-          language,
-          ...(language === 'sql' && existing.outputVar ? { outputVar: existing.outputVar } : {}),
-        };
+        next[idx] = { ...cleanedExisting, language };
         const existingWasExecuted = hasNotebookExecutionEvidence(
           existing,
           slice.cellRunStatus[existing.id],

@@ -23,6 +23,6 @@
   "notebookCells.sqlOutputVarPlaceholder": "filas_var",
   "notebookCells.sqlOutputVarLabel": "Exponer filas SQL como variable",
   "notebookCells.sqlOutputVarInvalid": "Usa un identificador válido (letras, dígitos y guion bajo; sin palabras reservadas)",
-  "notebookCells.availableVarsLabel": "Disponible:",
+  "notebookCells.availableVarsLabel": "Disponibles:",
   "notebookCells.insertVarHint": "Insertar {{name}} en esta celda"
 }

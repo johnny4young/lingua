@@ -45,7 +45,11 @@ import { useNotebookExportActions } from './useNotebookExportActions';
 import { coerceNotebookCellLanguage, notebookTitleFromTabName } from './notebookViewModel';
 import { useDismissible } from '../../hooks/useDismissible';
 import { languageLabel } from '../../utils/languageMeta';
-import { computeAvailableVarsByCell, restoredPythonVarFlow } from '../../utils/notebookVarFlow';
+import {
+  computeAvailableVarsByCell,
+  restoredPythonVarFlow,
+  sqlOutputVarNames,
+} from '../../utils/notebookVarFlow';
 
 export interface NotebookViewProps {
   readonly tabId: string;
@@ -69,6 +73,10 @@ export function NotebookView({ tabId }: NotebookViewProps) {
   const availableVarsMap = useMemo(
     () => (notebook ? computeAvailableVarsByCell(notebook.cells, shownVarFlowMap) : undefined),
     [notebook, shownVarFlowMap]
+  );
+  const sqlOutputVars = useMemo(
+    () => (notebook ? sqlOutputVarNames(notebook.cells) : undefined),
+    [notebook]
   );
   const runInPlaceCellId = useNotebookStore(s => {
     const slice = s.notebooks[tabId];
@@ -733,6 +741,7 @@ export function NotebookView({ tabId }: NotebookViewProps) {
         cellDurationMsMap={cellDurationMsMap}
         cellVarFlowMap={shownVarFlowMap}
         availableVarsMap={availableVarsMap}
+        sqlOutputVars={sqlOutputVars}
         cellExecutionOrderMap={cellExecutionOrderMap}
         runInPlaceCellId={runInPlaceCellId}
         activeCellId={activeCellId}

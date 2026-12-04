@@ -118,6 +118,8 @@ export interface NotebookCodeCellRowProps {
   onLanguageChange: (cellId: string, language: NotebookCellLanguage) => void;
   /** Upstream cross-cell variables available to this JS/TS/Python cell. */
   readonly availableVars?: ReadonlyArray<string>;
+  /** Names bound by upstream SQL cells; only these hold row arrays. */
+  readonly sqlOutputVars?: ReadonlySet<string>;
   /** Bind or clear the optional cross-cell output variable name on a SQL cell. */
   onOutputVarChange?: (cellId: string, outputVar: string | null) => void;
 }
@@ -200,6 +202,7 @@ function NotebookCodeCellRowImpl({
   onDelete,
   onLanguageChange,
   availableVars,
+  sqlOutputVars,
   onOutputVarChange,
 }: NotebookCodeCellRowProps) {
   const { t } = useTranslation();
@@ -365,11 +368,13 @@ function NotebookCodeCellRowImpl({
   const insertAvailableVar = (varName: string) => {
     const current = latestSourceRef.current;
     const next =
-      current.trim().length === 0
-        ? cell.language === 'python'
-          ? `len(${varName}), ${varName}[:5]`
-          : `${varName}.slice(0, 5);`
-        : `${current.replace(/\n+$/u, '')}\n${varName}`;
+      current.trim().length > 0
+        ? `${current.replace(/\n+$/u, '')}\n${varName}`
+        : !sqlOutputVars?.has(varName)
+          ? varName
+          : cell.language === 'python'
+            ? `len(${varName}), ${varName}[:5]`
+            : `${varName}.slice(0, 5);`;
     setSource(next);
     latestSourceRef.current = next;
     pendingTargetIdRef.current = cell.id;

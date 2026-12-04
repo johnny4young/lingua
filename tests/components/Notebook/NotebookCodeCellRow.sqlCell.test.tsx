@@ -170,11 +170,26 @@ describe('NotebookCodeCellRow — SQL cell ', () => {
         })}
         onSourceChange={onSourceChange}
         availableVars={['by_country']}
+        sqlOutputVars={new Set(['by_country'])}
       />
     );
     expect(screen.getByTestId('notebook-cell-available-vars').textContent).toContain('by_country');
     fireEvent.click(screen.getByTestId('notebook-insert-var-by_country'));
     expect(onSourceChange).toHaveBeenCalledWith('cell-py', 'len(by_country), by_country[:5]');
+  });
+
+  it('inserts a bare name for upstream variables that SQL did not bind', () => {
+    const onSourceChange = vi.fn();
+    render(
+      <NotebookCodeCellRow
+        {...rowProps({ kind: 'code', id: 'cell-js', language: 'javascript', source: '', outputs: [] })}
+        onSourceChange={onSourceChange}
+        availableVars={['total']}
+        sqlOutputVars={new Set(['by_country'])}
+      />
+    );
+    fireEvent.click(screen.getByTestId('notebook-insert-var-total'));
+    expect(onSourceChange).toHaveBeenCalledWith('cell-js', 'total');
   });
 
   it('supports keyboard navigation on the language picker and accessible validation on SQL outputVar', () => {

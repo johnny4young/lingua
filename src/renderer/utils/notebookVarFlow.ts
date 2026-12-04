@@ -306,3 +306,14 @@ export function computeAvailableVarsByCell(
   }
   return result;
 }
+
+/** Variable names SQL cells bind with `outputVar`. */
+export function sqlOutputVarNames(cells: ReadonlyArray<NotebookCellV1>): ReadonlySet<string> {
+  const names = new Set<string>();
+  for (const cell of cells) {
+    if (cell.kind === 'code' && cell.language === 'sql' && isValidNotebookOutputVar(cell.outputVar)) {
+      names.add(cell.outputVar);
+    }
+  }
+  return names;
+}
