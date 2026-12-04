@@ -102,7 +102,7 @@ function seedSqlPythonNotebook(stale: ReadonlyArray<string>, sqlEngineGeneration
         cellRunStatus: Object.fromEntries(ids.map((id) => [id, stale.includes(id) ? 'stale' : 'ok'])),
         cellExecutionOrder: Object.fromEntries(ids.map((id, index) => [id, index + 1])),
         cellVarFlow: {
-          'sql-create': { uses: [], produces: ['by_city'], ...(sqlEngineGeneration !== undefined ? { sqlEngineGeneration } : {}) },
+          'sql-create': { uses: [], produces: ['by_city'], madeRelations: ['by_city'], ...(sqlEngineGeneration !== undefined ? { sqlEngineGeneration } : {}) },
           ...(sqlEngineGeneration !== undefined ? { 'sql-read': { uses: ['by_city'], produces: [], sqlEngineGeneration } } : {}),
         },
         executionCounter: 4,
@@ -755,6 +755,39 @@ describe('useNotebookRun', () => {
     expect(slice.cellRunStatus).toMatchObject({ 'sql-create': 'ok', 'sql-read': 'ok', 'py-tickets': 'ok', 'py-over': 'ok' });
     expect(slice.cellVarFlow?.['sql-create']?.produces).toEqual(['by_city']);
     expect(useAnnouncerStore.getState().message).toMatch(/4 executed cells replayed successfully/i);
+  });
+
+  it('never drops a table the cell only bound by name with outputVar', async () => {
+    seedSingleCodeCellNotebook('tab-bound', 'sql');
+    const store = useNotebookStore.getState();
+    store.updateCellSource('tab-bound', 'cell-1', 'SELECT 1 AS n;');
+    store.setCellOutputVar('tab-bound', 'cell-1', 'customers');
+    mockQuery.mockResolvedValue(sqlOutcome({ rows: [{ n: 1 }], rowCount: 1, columns: [{ name: 'n' }] }));
+    const { result } = renderHook(() => useNotebookRun());
+
+    await act(async () => {
+      await result.current.runCell('tab-bound', 'cell-1');
+    });
+    // The chip still shows the bound variable.
+    expect(useNotebookStore.getState().notebooks['tab-bound']!.cellVarFlow?.['cell-1']?.produces).toEqual(['customers']);
+
+    // A customers table made elsewhere must fail the CREATE as existing, not be dropped.
+    const create = 'CREATE TABLE customers AS SELECT 1 AS n;';
+    store.updateCellSource('tab-bound', 'cell-1', create);
+    mockQuery.mockClear();
+    await act(async () => {
+      await result.current.runCell('tab-bound', 'cell-1');
+    });
+
+    expect(mockScript).not.toHaveBeenCalled();
+    expect(mockQuery.mock.calls[0]![0]).toBe(create);
+
+    // Once the cell made customers itself, running it again replaces it.
+    mockScript.mockImplementation(async (statements: string[]) => statements.map(() => sqlOutcome()));
+    await act(async () => {
+      await result.current.runCell('tab-bound', 'cell-1');
+    });
+    expect(mockScript.mock.calls[0]![0]).toEqual(['DROP TABLE IF EXISTS customers', create]);
   });
 
   it('keeps a current SQL cell current while the Python replay above it runs', async () => {
