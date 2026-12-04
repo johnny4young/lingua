@@ -686,8 +686,8 @@ export function SqlExplorer({
         <div
           data-testid="sql-explorer-queries-pane"
           className={cn(
-            'overflow-y-auto',
-            activeSection === 'queries' ? 'min-h-0 flex-1' : 'max-h-[42%] min-h-0'
+            'min-h-0 overflow-y-auto',
+            activeSection === 'queries' ? 'flex-1' : 'max-h-[38%] shrink'
           )}
         >
           {children}

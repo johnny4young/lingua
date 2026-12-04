@@ -9,8 +9,12 @@
  * table path produces.
  */
 
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../../../src/renderer/components/Console/RichValueChart', () => ({
+  RichValueChart: () => <div data-testid="mock-rich-chart" />,
+}));
 import i18next from 'i18next';
 import { initI18n } from '../../../src/renderer/i18n';
 import { NotebookCodeCellRow } from '../../../src/renderer/components/Notebook/NotebookCodeCellRow';
@@ -114,5 +118,35 @@ describe('NotebookCodeCellRow — SQL cell ', () => {
     );
     expect(screen.queryByTestId('rich-table-grid')).toBeNull();
     expect(screen.getByText('Query OK — 0 row(s).')).toBeTruthy();
+    expect(screen.queryByTestId('notebook-sql-chart-toggle')).toBeNull();
+  });
+
+  it('toggles an inline Chart panel on non-empty SQL tables and omits it for 0-row or non-SQL cells', () => {
+    const rows = [
+      { country: 'CO', total: 42 },
+      { country: 'MX', total: 29 },
+    ];
+    const { rerender } = render(
+      <NotebookCodeCellRow
+        {...rowProps(makeSqlCell([stdout(JSON.stringify(rows))]))}
+      />
+    );
+    const toggles = screen.getAllByTestId('notebook-sql-chart-toggle');
+    expect(toggles).toHaveLength(1);
+    expect(screen.queryByTestId('notebook-sql-chart-panel')).toBeNull();
+
+    fireEvent.click(toggles[0]!);
+    expect(screen.getByTestId('notebook-sql-chart-panel')).toBeTruthy();
+
+    // Non-SQL cell never renders the SQL chart toggle
+    rerender(
+      <NotebookCodeCellRow
+        {...rowProps({
+          ...makeSqlCell([stdout(JSON.stringify(rows))]),
+          language: 'javascript',
+        })}
+      />
+    );
+    expect(screen.queryByTestId('notebook-sql-chart-toggle')).toBeNull();
   });
 });

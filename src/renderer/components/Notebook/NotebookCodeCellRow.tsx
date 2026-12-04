@@ -15,15 +15,17 @@ import { registerNotebookDocumentDraft } from '../../stores/notebookDocumentDraf
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Play, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, BarChart3, ChevronDown, ChevronRight, Play, Trash2 } from 'lucide-react';
 import {
   NOTEBOOK_CELL_LANGUAGES,
   type NotebookCellLanguage,
   type NotebookCodeCellV1,
 } from '../../../shared/notebook';
+import { sqlChartInputFromRichTable } from '../../../shared/sqlChartSpec';
 import type { NotebookCellRunStatus } from '../../stores/notebookStore';
 import { detectAutoTable, type RichOutputTable } from '../../../shared/richOutput';
 import { RichTableGrid } from '../Console/RichTableGrid';
+import { SqlChartView } from '../SqlWorkspace/SqlChartView';
 import { cn } from '../../utils/cn';
 import { languageBadgeTone, languageLabel } from '../../utils/languageMeta';
 import { ResultHeader, type ResultHeaderNumeral } from '../ui/ResultHeader';
@@ -146,6 +148,28 @@ function tableFromOutputText(text: string): RichOutputTable | null {
     return null;
   }
   return detectAutoTable(parsed);
+}
+
+function SqlChartToggle({ pressed, onToggle, compact = false }: { pressed: boolean; onToggle: () => void; compact?: boolean }) {
+  const { t } = useTranslation();
+  return (
+    <button
+      type="button"
+      aria-pressed={pressed}
+      onClick={onToggle}
+      data-testid="notebook-sql-chart-toggle"
+      className={cn(
+        'focus-ring inline-flex items-center gap-1 rounded border text-micro font-medium transition-colors',
+        compact ? 'h-5 px-1.5' : 'h-6 px-2',
+        pressed
+          ? 'border-accent bg-accent-tint text-accent-fg'
+          : 'border-border-subtle bg-bg-panel text-fg-muted hover:border-border-default hover:text-fg-base'
+      )}
+    >
+      <BarChart3 size={11} aria-hidden="true" />
+      {t('notebookAnswers.chartToggle')}
+    </button>
+  );
 }
 
 function NotebookCodeCellRowImpl({
@@ -305,6 +329,7 @@ function NotebookCodeCellRowImpl({
   const answers = cell.answers;
   const hasAnswers = answers !== undefined;
   const [collapseOverride, setCollapseOverride] = useState<boolean | null>(null);
+  const [showSqlChart, setShowSqlChart] = useState(false);
   const outputsCollapsed = collapseOverride ?? hasAnswers;
   const toggleOutputs = () => setCollapseOverride(!outputsCollapsed);
   const hasOutputs = cell.outputs.length > 0;
@@ -339,6 +364,17 @@ function NotebookCodeCellRowImpl({
   const answerTable = answerRows.some(answer => answer.kind === 'result')
     ? (outputTables.find(table => table !== null) ?? null)
     : null;
+  const sqlChartTable = useMemo(
+    () =>
+      cell.language === 'sql'
+        ? (outputTables.find(table => table !== null && table.rows.length > 0) ?? null)
+        : null,
+    [cell.language, outputTables]
+  );
+  const sqlChartInput = useMemo(
+    () => (sqlChartTable ? sqlChartInputFromRichTable(sqlChartTable) : null),
+    [sqlChartTable]
+  );
   // While the cell is running we keep the bare output list (no header):
   // the top cell-header chip already owns the spinner, and a "Success"
   // badge would be premature. The header reappears once a terminal
@@ -601,12 +637,25 @@ function NotebookCodeCellRowImpl({
       ) : null}
       </div>
       {hasOutputs && showAnswers ? (
-        <OutputToggle
-          collapsed={outputsCollapsed}
-          controls={outputsRegionId}
-          onToggle={toggleOutputs}
-          label={t('notebookAnswers.outputToggle', { count: cell.outputs.length })}
-        />
+        <div className="flex items-center gap-2">
+          <OutputToggle
+            collapsed={outputsCollapsed}
+            controls={outputsRegionId}
+            onToggle={toggleOutputs}
+            label={t('notebookAnswers.outputToggle', { count: cell.outputs.length })}
+          />
+          {sqlChartInput ? (
+            <SqlChartToggle pressed={showSqlChart} onToggle={() => setShowSqlChart(current => !current)} />
+          ) : null}
+        </div>
+      ) : null}
+      {showSqlChart && sqlChartInput ? (
+        <div
+          data-testid="notebook-sql-chart-panel"
+          className="overflow-hidden rounded border border-border/40 bg-background-elevated/50"
+        >
+          <SqlChartView columns={sqlChartInput.columns} rows={sqlChartInput.rows} compact />
+        </div>
       ) : null}
       {hasOutputs && !(showAnswers && outputsCollapsed && !explainsError) ? (
         <div className="overflow-hidden rounded border border-border/40 bg-background-elevated/50">
@@ -617,12 +666,17 @@ function NotebookCodeCellRowImpl({
               numeral={outputNumeral ?? undefined}
               meta={t('notebook.cell.outputMeta', { count: cell.outputs.length })}
               trailing={
-                <OutputToggle
-                  collapsed={outputsCollapsed}
-                  controls={outputsRegionId}
-                  onToggle={toggleOutputs}
-                  ariaLabel={t(outputsCollapsed ? 'notebook.cell.expandOutput' : 'notebook.cell.collapseOutput')}
-                />
+                <div className="flex items-center gap-1.5">
+                  {sqlChartInput ? (
+                    <SqlChartToggle compact pressed={showSqlChart} onToggle={() => setShowSqlChart(current => !current)} />
+                  ) : null}
+                  <OutputToggle
+                    collapsed={outputsCollapsed}
+                    controls={outputsRegionId}
+                    onToggle={toggleOutputs}
+                    ariaLabel={t(outputsCollapsed ? 'notebook.cell.expandOutput' : 'notebook.cell.collapseOutput')}
+                  />
+                </div>
               }
             />
           ) : null}

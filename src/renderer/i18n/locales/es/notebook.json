@@ -15,5 +15,6 @@
   "notebookAnswers.runHintKeys": "Shift+Enter",
   "notebookToolbar.more": "Más acciones del notebook",
   "notebookCells.appendCode": "Código",
-  "notebookCells.appendMarkdown": "Markdown"
+  "notebookCells.appendMarkdown": "Markdown",
+  "notebookAnswers.chartToggle": "Gráfico"
 }

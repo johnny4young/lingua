@@ -19,6 +19,7 @@ import type { SqlForeignKey } from '../../runtime/sqlForeignKeys';
 import { cn } from '../../utils/cn';
 import { formatNumber } from '../../i18n/formatNumber';
 import { EmptyState } from '../ui/EmptyState';
+import { SqlChartView } from './SqlChartView';
 import { SqlColumnProfilePanel } from './SqlColumnProfilePanel';
 import { ErrorBand, JsonView } from './SqlResultPreviewParts';
 import { SqlExportDialog, type SqlResultHandoffs } from './SqlExportDialog';
@@ -115,7 +116,7 @@ export interface SqlResultPreviewProps {
   statementPosition?: SqlStatementPosition | undefined;
 }
 
-type ResultBodyTab = 'table' | 'json' | 'profile';
+type ResultBodyTab = 'table' | 'chart' | 'json' | 'profile';
 
 const jsonReplacer = (_key: string, value: unknown) =>
   typeof value === 'bigint' ? value.toString() : value;
@@ -227,9 +228,15 @@ export function SqlResultPreview({
     if (profileRequestIdRef.current === requestId) setProfileState({ responseKey, outcome });
   }, [canProfile, onProfileQuery, profileQuerySource, responseKey]);
 
-  // Profile shows only once requested for this response; a new run falls back to the table.
+  // Profile shows only once requested for this response; Chart requires rows.
   const activeTab: ResultBodyTab =
-    bodyTab === 'profile' ? (canProfile && visibleProfile !== null ? 'profile' : 'table') : bodyTab;
+    bodyTab === 'profile'
+      ? canProfile && visibleProfile !== null
+        ? 'profile'
+        : 'table'
+      : bodyTab === 'chart' && (!response || response.rows.length === 0)
+        ? 'table'
+        : bodyTab;
 
   // The window, plus what Load more read past it. Keyed on the rows, not on more: its loading
   // flag and a parent render must not copy and profile the whole result again.
@@ -340,7 +347,7 @@ export function SqlResultPreview({
 
   // One pass feeds whichever shows the distribution: the rail when open, the column heads otherwise.
   const hasRows = displayRows.length > 0;
-  const railOpen = showRail && hasRows && activeTab !== 'profile';
+  const railOpen = showRail && hasRows && activeTab !== 'profile' && activeTab !== 'chart';
   const tableShown = hasRows && activeTab === 'table';
   // The value viewer takes the rail's place, so the heads carry the distribution meanwhile.
   const viewerShown = activeTab === 'table' && viewerOpen && selected !== null && displayRows[selected.row] !== undefined;
@@ -364,7 +371,7 @@ export function SqlResultPreview({
   );
 
   const { paneRef, headerRef, bodyRef, pinRef, layout: gridFirst, pinned, short } = useSqlResultPaneLayout(
-    (response?.status === 'success' || response?.status === 'too-large') && activeTab !== 'profile' && shownRows.length > 0,
+    (response?.status === 'success' || response?.status === 'too-large') && activeTab !== 'profile' && activeTab !== 'chart' && shownRows.length > 0,
     // Staged writes stay in sight on a short pane.
     rowEdits !== undefined && stagedCount(rowEdits.edits) > 0,
     responseKey
@@ -433,6 +440,7 @@ export function SqlResultPreview({
   const tabs = hasResultBody
     ? [
         { id: 'table', label: t('sqlWorkspace.response.tabTable') },
+        ...(response.rows.length > 0 ? [{ id: 'chart', label: t('sqlWorkspace.response.tabChart') }] : []),
         { id: 'json', label: t('sqlWorkspace.response.tabJson') },
         ...(canProfile ? [{ id: 'profile', label: t('sqlWorkspace.response.tabProfile') }] : []),
       ]
@@ -629,6 +637,10 @@ export function SqlResultPreview({
             isLoading={visibleProfile === null || visibleProfile.outcome === null}
             onRetry={() => void handleProfile()}
           />
+        </div>
+      ) : activeTab === 'chart' ? (
+        <div className="flex min-h-[16rem] flex-1 flex-col">
+          <SqlChartView columns={shownColumns} rows={displayRows} />
         </div>
       ) : (
         <div
