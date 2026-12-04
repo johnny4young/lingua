@@ -7,6 +7,7 @@ const MAX_QUEUED_IMPORT_FILES = 20;
 let requested = false;
 let pendingQuery: string | null = null;
 let pendingImportFiles: File[] = [];
+let pendingImportOverflow = 0;
 const queryListeners = new Set<() => void>();
 const importFileListeners = new Set<() => void>();
 
@@ -37,15 +38,18 @@ export function requestSqlImportFile(file: File): void {
 
 export function requestSqlImportFiles(files: ReadonlyArray<File>): void {
   if (files.length === 0) return;
-  pendingImportFiles = [...pendingImportFiles, ...files].slice(0, MAX_QUEUED_IMPORT_FILES);
+  const queued = [...pendingImportFiles, ...files];
+  pendingImportOverflow += Math.max(0, queued.length - MAX_QUEUED_IMPORT_FILES);
+  pendingImportFiles = queued.slice(0, MAX_QUEUED_IMPORT_FILES);
   for (const listener of importFileListeners) listener();
 }
 
-function consumeSqlImportFileRequests(): File[] {
-  if (pendingImportFiles.length === 0) return [];
+function consumeSqlImportFileRequests(): { files: File[]; overflow: number } {
   const files = pendingImportFiles;
+  const overflow = pendingImportOverflow;
   pendingImportFiles = [];
-  return files;
+  pendingImportOverflow = 0;
+  return { files, overflow };
 }
 
 /** Once the panel is `ready`, answers a pending ask with `create`; a null `create` drops the ask. */
@@ -86,11 +90,16 @@ export function useSqlImportFileRequest(
   useEffect(() => {
     if (!ready) return;
     const flush = () => {
-      const files = consumeSqlImportFileRequests();
+      const { files, overflow } = consumeSqlImportFileRequests();
       if (files.length === 0) return;
       if (blocked === null) {
         if (applyBatch) applyBatch(files);
         else apply(files[0]!);
+        if (overflow > 0) {
+          pushInfoNotice('universalDrop.sqlImportQueueFull', {
+            values: { limit: MAX_QUEUED_IMPORT_FILES, count: overflow },
+          });
+        }
         return;
       }
       pushInfoNotice(

@@ -154,6 +154,28 @@ function tableFromOutputText(text: string): RichOutputTable | null {
   return detectAutoTable(parsed);
 }
 
+function SqlChartToggle({ pressed, onToggle, compact = false }: { pressed: boolean; onToggle: () => void; compact?: boolean }) {
+  const { t } = useTranslation();
+  return (
+    <button
+      type="button"
+      aria-pressed={pressed}
+      onClick={onToggle}
+      data-testid="notebook-sql-chart-toggle"
+      className={cn(
+        'focus-ring inline-flex items-center gap-1 rounded border text-micro font-medium transition-colors',
+        compact ? 'h-5 px-1.5' : 'h-6 px-2',
+        pressed
+          ? 'border-accent bg-accent-tint text-accent-fg'
+          : 'border-border-subtle bg-bg-panel text-fg-muted hover:border-border-default hover:text-fg-base'
+      )}
+    >
+      <BarChart3 size={11} aria-hidden="true" />
+      {t('notebookAnswers.chartToggle')}
+    </button>
+  );
+}
+
 function NotebookCodeCellRowImpl({
   notebookTabId,
   cell,
@@ -749,21 +771,7 @@ function NotebookCodeCellRowImpl({
             label={t('notebookAnswers.outputToggle', { count: cell.outputs.length })}
           />
           {sqlChartInput ? (
-            <button
-              type="button"
-              aria-pressed={showSqlChart}
-              onClick={() => setShowSqlChart(current => !current)}
-              data-testid="notebook-sql-chart-toggle"
-              className={cn(
-                'focus-ring inline-flex h-6 items-center gap-1 rounded border px-2 text-micro font-medium transition-colors',
-                showSqlChart
-                  ? 'border-accent bg-accent-tint text-accent-fg'
-                  : 'border-border-subtle bg-bg-panel text-fg-muted hover:border-border-default hover:text-fg-base'
-              )}
-            >
-              <BarChart3 size={11} aria-hidden="true" />
-              {t('notebookAnswers.chartToggle')}
-            </button>
+            <SqlChartToggle pressed={showSqlChart} onToggle={() => setShowSqlChart(current => !current)} />
           ) : null}
         </div>
       ) : null}
@@ -786,21 +794,7 @@ function NotebookCodeCellRowImpl({
               trailing={
                 <div className="flex items-center gap-1.5">
                   {sqlChartInput ? (
-                    <button
-                      type="button"
-                      aria-pressed={showSqlChart}
-                      onClick={() => setShowSqlChart(current => !current)}
-                      data-testid="notebook-sql-chart-toggle"
-                      className={cn(
-                        'focus-ring inline-flex h-5 items-center gap-1 rounded border px-1.5 text-micro font-medium transition-colors',
-                        showSqlChart
-                          ? 'border-accent bg-accent-tint text-accent-fg'
-                          : 'border-border-subtle bg-bg-panel text-fg-muted hover:border-border-default hover:text-fg-base'
-                      )}
-                    >
-                      <BarChart3 size={11} aria-hidden="true" />
-                      {t('notebookAnswers.chartToggle')}
-                    </button>
+                    <SqlChartToggle compact pressed={showSqlChart} onToggle={() => setShowSqlChart(current => !current)} />
                   ) : null}
                   <OutputToggle
                     collapsed={outputsCollapsed}
