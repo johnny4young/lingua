@@ -71,7 +71,6 @@ export function ProjectTerminalPanel({
   const mountedSessionRef = useRef<string | null>(null);
   const autoFocusRef = useRef(autoFocus);
   const visibleRef = useRef(visible);
-  const lastSentSizeRef = useRef<{ cols: number; rows: number } | null>(null);
   const scheduleFitRef = useRef<(() => void) | null>(null);
   const cancelPendingWritesRef = useRef<(() => void) | null>(null);
   const status = useProjectTerminalStore(state => state.status);
@@ -95,7 +94,6 @@ export function ProjectTerminalPanel({
 
   const handleStart = useCallback(() => {
     const { cols, rows } = estimateInitialDimensions(emptyHostRef.current, true);
-    lastSentSizeRef.current = { cols, rows };
     void start(binding, cols, rows);
   }, [binding, start]);
 
@@ -104,7 +102,6 @@ export function ProjectTerminalPanel({
     const { cols, rows } = estimateInitialDimensions(target, target !== containerRef.current);
     await stop();
     reset(binding);
-    lastSentSizeRef.current = { cols, rows };
     await useProjectTerminalStore
       .getState()
       .start(binding, cols, rows);
@@ -184,6 +181,9 @@ export function ProjectTerminalPanel({
     // and acknowledge processed characters so main-process flow control can resume.
     let pendingWrites: string[] = [];
     let pendingChars = 0;
+    // Written but not yet parsed; xterm drops these callbacks when it is disposed.
+    let inFlightChars = 0;
+    let disposed = false;
     let writeFrameId: number | null = null;
     const cancelPendingWrites = () => {
       if (writeFrameId !== null) {
@@ -205,7 +205,10 @@ export function ProjectTerminalPanel({
       pendingWrites = [];
       pendingChars = 0;
       const batchLength = batch.length;
+      inFlightChars += batchLength;
       terminal.write(batch, () => {
+        if (disposed) return;
+        inFlightChars -= batchLength;
         ack(batchLength);
       });
     };
@@ -223,13 +226,9 @@ export function ProjectTerminalPanel({
     };
     cancelPendingWritesRef.current = cancelPendingWrites;
 
+    // Replayed output was acknowledged when it first arrived.
     const snapshot = projectTerminalStream.readSnapshot();
-    if (snapshot) {
-      const snapshotLength = snapshot.length;
-      terminal.write(snapshot, () => {
-        ack(snapshotLength);
-      });
-    }
+    if (snapshot) terminal.write(snapshot);
     const unsubscribeStream = projectTerminalStream.subscribe(enqueueWrite, cancelPendingWrites);
 
     const input = terminal.onData(data => {
@@ -249,13 +248,7 @@ export function ProjectTerminalPanel({
         // A terminal opened while hidden has no cell size until xterm measures it on reveal.
         if (!fitAddon.proposeDimensions()) return;
         fitAddon.fit();
-        const cols = terminal.cols;
-        const rows = terminal.rows;
-        const last = lastSentSizeRef.current;
-        if (!last || last.cols !== cols || last.rows !== rows) {
-          lastSentSizeRef.current = { cols, rows };
-          resize(cols, rows);
-        }
+        resize(terminal.cols, terminal.rows);
       } catch {
         // The drawer can be between layout frames while it is resized.
       }
@@ -282,6 +275,8 @@ export function ProjectTerminalPanel({
       scheduleFitRef.current = null;
       cancelPendingWrites();
       cancelPendingWritesRef.current = null;
+      disposed = true;
+      if (inFlightChars > 0) ack(inFlightChars);
       unsubscribeStream();
       observer.disconnect();
       input.dispose();
@@ -289,7 +284,6 @@ export function ProjectTerminalPanel({
       terminal.dispose();
       terminalRef.current = null;
       mountedSessionRef.current = null;
-      lastSentSizeRef.current = null;
     };
   }, [ack, resize, terminalVisible, write]);
 
@@ -299,7 +293,6 @@ export function ProjectTerminalPanel({
     if (mountedSessionRef.current !== null && mountedSessionRef.current !== sessionId) {
       cancelPendingWritesRef.current?.();
       terminalRef.current.reset?.();
-      lastSentSizeRef.current = null;
     }
     mountedSessionRef.current = sessionId;
   }, [sessionId]);

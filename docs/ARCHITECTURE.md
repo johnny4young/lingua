@@ -2103,8 +2103,11 @@ The capability and lifecycle contract is:
   a natural shell exit without making terminal history persistent on disk;
 - main coalesces PTY output into one IPC message per 8 ms or 32 KiB and pauses
   the PTY once 256 KiB are unacknowledged; the renderer acknowledges what xterm
-  has parsed, or acknowledges at once while no terminal is mounted, and main
-  resumes at 64 KiB and before any stop;
+  has parsed (or dropped, unparsed, when xterm is disposed), or acknowledges at
+  once while no terminal is mounted; replayed scrollback is never acknowledged
+  twice. Main resumes at 64 KiB, before any stop, and once the shell exits, so
+  its last output is read before node-pty closes the PTY. XON/XOFF stay with
+  the shell's tty;
 - links (plain URLs and OSC 8) open only on `Cmd/Ctrl+click` through
   `app:open-external`, which accepts credential-free http(s) URLs, and hovering
   an OSC 8 link shows its real target; OSC 52 is write-only, capped at 1 MiB,
