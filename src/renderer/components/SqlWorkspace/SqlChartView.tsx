@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import {
   buildSqlVegaLiteSpec,
   inferDefaultSqlChartConfig,
+  MAX_BAR_CATEGORIES,
   toFiniteChartNumber,
   type SqlChartAggregate,
   type SqlChartColumn,
@@ -239,7 +240,7 @@ export function SqlChartView({ columns, rows, compact = false }: SqlChartViewPro
             data-testid="sql-chart-capped-note"
             className="ml-auto font-mono text-micro text-fg-subtle"
           >
-            {t('sqlWorkspace.chart.topCategoriesNote', { count: 40 })}
+            {t('sqlWorkspace.chart.topCategoriesNote', { count: MAX_BAR_CATEGORIES })}
           </span>
         ) : null}
       </div>

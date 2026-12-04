@@ -19,7 +19,7 @@ export interface SqlChartConfig {
 type ColumnKind = 'numeric' | 'temporal' | 'categorical';
 
 const MAX_CHART_POINTS = 500;
-const MAX_BAR_CATEGORIES = 40;
+export const MAX_BAR_CATEGORIES = 40;
 
 const NUMERIC_TYPE_RE = /\b(?:int|bigint|smallint|tinyint|hugeint|ubigint|uint|usmallint|utinyint|float|double|real|decimal|numeric|number)\b/iu;
 const TEMPORAL_TYPE_RE = /\b(?:date|time|timestamp|timestamptz|datetime)\b/iu;
@@ -327,7 +327,7 @@ export function buildSqlVegaLiteSpec(
         : { type: 'bar', cornerRadiusEnd: 3, color: '#22d3ee' };
 
   const spec: Record<string, unknown> = {
-    $schema: 'https://vega.github.io/schema/vega-lite/v5.json',
+    $schema: 'https://vega.github.io/schema/vega-lite/v6.json',
     width: 'container',
     height: options?.height ?? 220,
     background: 'transparent',

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import pkg from '../../package.json';
 import {
   buildSqlVegaLiteSpec,
   inferDefaultSqlChartConfig,
@@ -7,6 +8,17 @@ import {
 } from '../../src/shared/sqlChartSpec';
 
 describe('sqlChartSpec', () => {
+  it('declares the Vega-Lite major the app bundles', () => {
+    const spec = buildSqlVegaLiteSpec([{ name: 'k', type: 'VARCHAR' }, { name: 'v', type: 'INTEGER' }], [{ k: 'a', v: 1 }], {
+      mark: 'bar',
+      xColumn: 'k',
+      yColumn: 'v',
+      aggregate: 'none',
+    })!.spec;
+    const major = (pkg.devDependencies?.['vega-lite'] ?? pkg.dependencies?.['vega-lite'] ?? '').match(/\d+/u)?.[0];
+    expect(spec['$schema']).toBe(`https://vega.github.io/schema/vega-lite/v${major}.json`);
+  });
+
   it('coerces numbers, BigInts, and DECIMAL strings while rejecting NaN, Infinity, booleans, and blanks', () => {
     expect(toFiniteChartNumber(42)).toBe(42);
     expect(toFiniteChartNumber(120n)).toBe(120);
