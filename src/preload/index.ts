@@ -319,6 +319,10 @@ contextBridge.exposeInMainWorld('lingua', {
     terminate: (engineId, force) => typedInvoke('sql-local:terminate', engineId, force),
     clearDatabase: () => typedInvoke('sql-local:clear-database'),
     databaseBytes: () => typedInvoke('sql-local:database-bytes'),
+    mountedFolder: () => typedInvoke('sql-local:mounted-folder'),
+    mountProjectFolder: (rootId) => typedInvoke('sql-local:mount-project', rootId),
+    pickMountedFolder: () => typedInvoke('sql-local:pick-folder'),
+    unmountFolder: () => typedInvoke('sql-local:unmount-folder'),
   } satisfies SqlLocalBridge,
 
   // Env-snapshot bridge . Intentionally returns an empty

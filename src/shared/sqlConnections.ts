@@ -5,8 +5,11 @@
  * a connection; they live in the secret store or in main's memory.
  */
 
-const SQL_REMOTE_ENGINES = ['postgres', 'mysql', 'sqlite', 'sqlserver', 'clickhouse', 'libsql', 'neon', 'd1'] as const;
+const SQL_REMOTE_ENGINES = ['postgres', 'mysql', 'sqlite', 'duckdb', 'sqlserver', 'clickhouse', 'libsql', 'neon', 'd1'] as const;
 export type SqlRemoteEngine = (typeof SQL_REMOTE_ENGINES)[number];
+/** Local database files opened by the desktop SQL host (`node:sqlite` or `@duckdb/node-api`). */
+export type SqlFileEngine = Extract<SqlRemoteEngine, 'sqlite' | 'duckdb'>;
+export const isFileSqlEngine = (engine: SqlEngineKind | undefined): engine is SqlFileEngine => engine === 'sqlite' || engine === 'duckdb';
 /** Engines reached with HTTPS requests instead of a database socket: Turso (libSQL), Neon and Cloudflare D1. */
 type SqlHttpEngine = Extract<SqlRemoteEngine, 'libsql' | 'neon' | 'd1'>;
 export const isHttpSqlEngine = (engine: SqlEngineKind | undefined): engine is SqlHttpEngine => engine === 'libsql' || engine === 'neon' || engine === 'd1';
@@ -71,7 +74,7 @@ export interface SqlConnectionV1 {
   database?: string;
   user?: string;
   ssl?: SqlConnectionSsl;
-  /** SQLite: absolute path of the database file. */
+  /** SQLite or DuckDB: absolute path of the database file. */
   path?: string;
   /** Cloudflare D1, which has no host of its own: requests go to Cloudflare's API. */
   d1?: SqlConnectionD1;
@@ -92,7 +95,7 @@ export interface SqlConnectionV1 {
 /** What the sheet sends to save; main assigns id and timestamps on create. */
 export type SqlConnectionDraft = Omit<SqlConnectionV1, 'version' | 'id' | 'createdAt' | 'updatedAt'>;
 
-const DEFAULT_PORTS: Readonly<Record<Exclude<SqlRemoteEngine, 'sqlite'>, number>> = {
+const DEFAULT_PORTS: Readonly<Record<Exclude<SqlRemoteEngine, SqlFileEngine>, number>> = {
   postgres: 5432,
   mysql: 3306,
   sqlserver: 1433,
@@ -236,7 +239,7 @@ export function parseConnectionDraft(value: unknown): SqlConnectionDraft | null 
     ...(confirmWrites ? { confirmWrites } : {}),
     ...(allowPrivateHost === false ? { allowPrivateHost } : {}),
   };
-  if (value.engine === 'sqlite') {
+  if (isFileSqlEngine(value.engine)) {
     const path = filePath(value.path);
     // A file has no password to keep.
     if (!path || value.passwordMode !== 'none') return null;
@@ -366,7 +369,7 @@ export function withoutUrlPassword(raw: string): string {
   }
 }
 
-const URL_ENGINES: Readonly<Record<string, Exclude<SqlRemoteEngine, 'sqlite'>>> = {
+const URL_ENGINES: Readonly<Record<string, Exclude<SqlRemoteEngine, SqlFileEngine>>> = {
   postgres: 'postgres',
   postgresql: 'postgres',
   mysql: 'mysql',
@@ -481,16 +484,16 @@ function parseLibsqlUrl(input: string): ParsedConnectionUrl | { error: Connectio
   return token ? { draft, password: token } : { draft };
 }
 
-/** postgres://, mysql://, sqlserver:// or mssql://, clickhouse://, libsql:// or sqlite:/absolute/path into a draft. */
+/** postgres://, mysql://, sqlserver:// or mssql://, clickhouse://, libsql://, sqlite:/path or duckdb:/path into a draft. */
 export function parseConnectionUrl(raw: string): ParsedConnectionUrl | { error: ConnectionUrlError } {
   const input = raw.trim();
   const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(input)?.[1]?.toLowerCase();
   if (scheme === 'libsql') return parseLibsqlUrl(input);
-  if (scheme === 'sqlite') {
-    const path = decode(input.slice('sqlite:'.length).replace(/^\/\/(?=\/|[A-Za-z]:)/, ''));
+  if (scheme === 'sqlite' || scheme === 'duckdb') {
+    const path = decode(input.slice(`${scheme}:`.length).replace(/^\/\/(?=\/|[A-Za-z]:)/, ''));
     if (!isAbsoluteFilePath(path)) return { error: 'relative-path' };
-    const name = path.split(/[\\/]/).pop() || 'SQLite';
-    return { draft: { name, engine: 'sqlite', path, readOnly: false, passwordMode: 'none' } };
+    const name = path.split(/[\\/]/).pop() || (scheme === 'duckdb' ? 'DuckDB' : 'SQLite');
+    return { draft: { name, engine: scheme, path, readOnly: false, passwordMode: 'none' } };
   }
   const engine = scheme ? URL_ENGINES[scheme] : undefined;
   if (!engine) return { error: 'unsupported-scheme' };
@@ -530,7 +533,7 @@ export function parseConnectionUrl(raw: string): ParsedConnectionUrl | { error: 
 }
 
 /** The port an engine listens on by default; ClickHouse's and libSQL's depend on TLS. */
-export const defaultPort = (engine: Exclude<SqlRemoteEngine, 'sqlite'>, sslMode: SqlSslMode = 'verify-full'): number =>
+export const defaultPort = (engine: Exclude<SqlRemoteEngine, SqlFileEngine>, sslMode: SqlSslMode = 'verify-full'): number =>
   sslMode !== 'disable' ? DEFAULT_PORTS[engine] : engine === 'clickhouse' ? CLICKHOUSE_HTTP_PORT : engine === 'libsql' ? LIBSQL_HTTP_PORT : DEFAULT_PORTS[engine];
 
 /** A Postgres draft for a Neon host, as the Neon engine reaches it: Neon's HTTPS API instead of a TCP session. */
@@ -559,7 +562,7 @@ export function httpEndpoint(connection: Pick<SqlConnectionV1, 'engine' | 'host'
 }
 
 /** The port a client such as DBeaver or TablePlus assumes when it stores none; they reach ClickHouse over plain HTTP. */
-export const clientDefaultPort = (engine: Exclude<SqlRemoteEngine, 'sqlite'>): number => defaultPort(engine, engine === 'clickhouse' ? 'disable' : 'verify-full');
+export const clientDefaultPort = (engine: Exclude<SqlRemoteEngine, SqlFileEngine>): number => defaultPort(engine, engine === 'clickhouse' ? 'disable' : 'verify-full');
 
 const sameHops = (a: SqlSshHop[] = [], b: SqlSshHop[] = []) =>
   a.length === b.length && a.every((hop, index) => hop.host === b[index]!.host && hop.port === b[index]!.port && hop.user === b[index]!.user);
@@ -575,7 +578,7 @@ export const connectionSecretId = (connectionId: string) => `db.${connectionId}`
 
 /** One-line label of where a connection points, without user or password. */
 export function connectionTarget(connection: Pick<SqlConnectionV1, 'engine' | 'host' | 'port' | 'database' | 'path' | 'd1'>): string {
-  if (connection.engine === 'sqlite') return connection.path ?? '';
+  if (isFileSqlEngine(connection.engine)) return connection.path ?? '';
   if (connection.engine === 'd1') return connection.d1 ? `D1 ${connection.d1.databaseId}` : 'D1';
   const port = connection.port && connection.port !== DEFAULT_PORTS[connection.engine] ? `:${connection.port}` : '';
   return `${connection.host ?? ''}${port}${connection.database ? `/${connection.database}` : ''}`;

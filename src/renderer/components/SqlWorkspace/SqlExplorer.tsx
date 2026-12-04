@@ -15,6 +15,7 @@ import {
   type SqlSchemaTable,
 } from './sqlExplorerModel';
 import { TreeRow } from './SqlTreeRow';
+import { SqlExplorerFolderMount, type SqlExplorerFolderMountProps } from './SqlExplorerFolderMount';
 import '../../i18n/sqlConnectionsCatalog';
 
 /** Accept predicate for drag-drop; mirrors the picker's detection. */
@@ -67,6 +68,8 @@ export interface SqlExplorerProps {
   children?: ReactNode;
   /** Pinned under the scrolling tree (Import data). */
   footer?: ReactNode;
+  /** Desktop native Local DuckDB read-only folder mount controls, if available. */
+  folderMount?: SqlExplorerFolderMountProps;
   /** A database connection's tree, shown instead of Local; the signal changes on Collapse all. */
   renderRemoteTree?: (collapseSignal: number) => ReactNode;
 }
@@ -98,6 +101,7 @@ export function SqlExplorer({
   onSectionChange,
   children,
   footer,
+  folderMount,
   renderRemoteTree,
 }: SqlExplorerProps) {
   const { t, i18n } = useTranslation();
@@ -533,6 +537,7 @@ export function SqlExplorer({
                   </>
                 }
               />
+              {isOpen('local') && folderMount ? <SqlExplorerFolderMount {...folderMount} /> : null}
               {dropState === 'over' || dropState === 'dropping' || dropState === 'error' ? (
                 <div
                   data-testid="sql-explorer-drop-target"

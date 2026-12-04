@@ -9,10 +9,12 @@
 
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { mkdir, open as openFile, rm, unlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open as openFile, readdir, realpath, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { totalmem } from 'node:os';
 import path from 'node:path';
 import type { DuckDBConnection, DuckDBInstance, DuckDBResult, DuckDBType } from '@duckdb/node-api';
+import { isPathBlocked } from '../ipc/permissions';
+import { prepareMountedLocalSql } from '../../shared/sqlMountedPaths';
 import { createRowAccumulator } from '../../shared/sqlResultRows';
 import { SQL_LOCAL_MAX_CONNECTIONS, SQL_LOCAL_MAX_READ_BYTES, SQL_LOCAL_MAX_STREAMS, type SqlLocalError, type SqlLocalOpened, type SqlLocalQueryResult, type SqlLocalStreamOpened } from '../../shared/sqlLocal';
 import type { SqlColumnMetadata, SqlStorageMode } from '../../shared/sqlWorkspace';
@@ -83,6 +85,119 @@ function messageOf(error: unknown, filesDirs: readonly string[] = []): string {
   message = message.replace(/^Failed to extract statements: /, '');
   for (const folder of filesDirs) message = withoutFolder(message, folder, '', true);
   return message;
+}
+
+const GLOB_CHAR_RE = /[*?[\]]/;
+const MAX_MOUNTED_SCAN_ENTRIES = 50_000;
+
+function withinRoot(candidate: string, root: string): boolean {
+  return candidate === root || candidate.startsWith(root + path.sep);
+}
+
+async function assertRealTargetWithin(candidate: string, realRoot: string): Promise<void> {
+  try {
+    const resolved = path.normalize(await realpath(candidate));
+    if (!withinRoot(resolved, realRoot)) {
+      throw new LocalError('Permission Error: Symbolic links outside the mounted folder are not allowed.');
+    }
+  } catch (err) {
+    if (err instanceof LocalError) throw err;
+    // Check whether the leaf itself is a dangling symlink pointing outside, or walk up to an existing ancestor.
+    const linkStat = await lstat(candidate).catch(() => null);
+    if (linkStat?.isSymbolicLink()) {
+      throw new LocalError('Permission Error: Symbolic links outside the mounted folder are not allowed.');
+    }
+    let parent = path.dirname(candidate);
+    while (withinRoot(parent, realRoot) && parent !== realRoot) {
+      try {
+        const resolvedParent = path.normalize(await realpath(parent));
+        if (!withinRoot(resolvedParent, realRoot)) {
+          throw new LocalError('Permission Error: Symbolic links outside the mounted folder are not allowed.');
+        }
+        break;
+      } catch (inner) {
+        if (inner instanceof LocalError) throw inner;
+        const next = path.dirname(parent);
+        if (next === parent) break;
+        parent = next;
+      }
+    }
+  }
+}
+
+async function walkMountedDirGuard(
+  dir: string,
+  realRoot: string,
+  lexicalRoot: string,
+  recursive: boolean,
+  budget: { count: number },
+  visited: Set<string> = new Set()
+): Promise<void> {
+  const realDir = await realpath(dir).then((p) => path.normalize(p), () => path.normalize(dir));
+  if (visited.has(realDir)) return;
+  visited.add(realDir);
+
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => null);
+  if (!entries) return;
+  for (const entry of entries) {
+    budget.count += 1;
+    if (budget.count > MAX_MOUNTED_SCAN_ENTRIES) {
+      throw new LocalError('Permission Error: Mounted folder glob matched too many directory entries.');
+    }
+    const full = path.join(dir, entry.name);
+    const rel = path.relative(realRoot, full);
+    if (isPathBlocked(path.join(lexicalRoot, rel), 'read')) {
+      throw new LocalError('Permission Error: Access to protected folders inside the mounted directory is blocked.');
+    }
+    if (entry.isSymbolicLink()) {
+      await assertRealTargetWithin(full, realRoot);
+      if (recursive) {
+        const targetInfo = await stat(full).catch(() => null);
+        if (targetInfo?.isDirectory()) {
+          await walkMountedDirGuard(full, realRoot, lexicalRoot, true, budget, visited);
+        }
+      }
+    } else if (recursive && entry.isDirectory()) {
+      await walkMountedDirGuard(full, realRoot, lexicalRoot, true, budget, visited);
+    }
+  }
+}
+
+async function prepareAndValidateSql(engine: Engine, sql: string): Promise<string> {
+  const { mountedDir, realMountedDir, files } = engine.paths;
+  if (!mountedDir || !realMountedDir) return sql;
+  const lexicalRoot = path.normalize(mountedDir);
+  const realRoot = path.normalize(realMountedDir);
+  let prepared;
+  try {
+    prepared = prepareMountedLocalSql(sql, realRoot, files);
+  } catch (err) {
+    throw new LocalError(err instanceof Error ? err.message : String(err));
+  }
+  for (const rawRef of prepared.referencedPaths) {
+    const candidate = path.normalize(rawRef);
+    const inReal = withinRoot(candidate, realRoot);
+    const inLexical = withinRoot(candidate, lexicalRoot);
+    if (!inReal && !inLexical) {
+      throw new LocalError('Permission Error: File path is outside the mounted folder.');
+    }
+    const rel = inReal ? path.relative(realRoot, candidate) : path.relative(lexicalRoot, candidate);
+    if (isPathBlocked(path.join(lexicalRoot, rel), 'read')) {
+      throw new LocalError('Permission Error: Access to protected folders is blocked.');
+    }
+    const segments = rel.split(/[\\/]/).filter(Boolean);
+    const globIndex = segments.findIndex((seg) => GLOB_CHAR_RE.test(seg));
+    if (globIndex < 0) {
+      await assertRealTargetWithin(path.join(realRoot, rel), realRoot);
+    } else {
+      const prefixRel = segments.slice(0, globIndex).join(path.sep);
+      const baseDir = prefixRel ? path.join(realRoot, prefixRel) : realRoot;
+      await assertRealTargetWithin(baseDir, realRoot);
+      const recursive = segments.slice(globIndex).some((seg) => seg.includes('**')) || globIndex < segments.length - 1;
+      await walkMountedDirGuard(baseDir, realRoot, lexicalRoot, recursive, { count: 0 });
+    }
+  }
+  return prepared.sql;
 }
 
 async function freshFolder(folder: string): Promise<void> {
@@ -204,7 +319,14 @@ export function createSqlLocalEngine(load: () => Promise<NodeApi>, readPointer?:
     let version = '';
     const setup = await instance.connect();
     try {
-      await setup.run(`SET allowed_directories=[${literal(paths.files)}]`);
+      const allowedDirs = [
+        ...new Set([
+          paths.files,
+          ...(paths.mountedDir ? [paths.mountedDir] : []),
+          ...(paths.realMountedDir ? [paths.realMountedDir] : []),
+        ]),
+      ];
+      await setup.run(`SET allowed_directories=[${allowedDirs.map(literal).join(', ')}]`);
       await setup.run('SET enable_external_access=false');
       // Last: profiling_output writes outside DuckDB's file checks, and extension_directory could aim INSTALL at an allowed folder.
       await setup.run('SET lock_configuration=true');
@@ -217,7 +339,13 @@ export function createSqlLocalEngine(load: () => Promise<NodeApi>, readPointer?:
     }
     const engine: Engine = { id: randomUUID(), owner, instance, persistent: storageMode === 'opfs', paths, connections: new Map(), files: new Map() };
     engines.set(engine.id, engine);
-    return { engineId: engine.id, storageMode, version, filesDir: paths.files };
+    return {
+      engineId: engine.id,
+      storageMode,
+      version,
+      filesDir: paths.files,
+      mountedFolder: paths.mountedName ? { name: paths.mountedName, readOnly: true } : null,
+    };
   }
 
   async function connect(owner: number, engineId: string): Promise<string> {
@@ -238,9 +366,11 @@ export function createSqlLocalEngine(load: () => Promise<NodeApi>, readPointer?:
 
   async function query(owner: number, connectionId: string, sql: string): Promise<SqlLocalQueryResult> {
     const entry = connectionFor(owner, connectionId);
+    const engine = engines.get(entry.engineId)!;
     dropStream(entry);
     return run(entry, async () => {
-      const result = await entry.connection.run(sql);
+      const preparedSql = await prepareAndValidateSql(engine, sql);
+      const result = await entry.connection.run(preparedSql);
       const names = result.columnNames();
       const types: DuckDBType[] = result.columnTypes();
       const columns = columnsOf(names, types);
@@ -258,10 +388,12 @@ export function createSqlLocalEngine(load: () => Promise<NodeApi>, readPointer?:
 
   async function stream(owner: number, connectionId: string, sql: string): Promise<SqlLocalStreamOpened> {
     const entry = connectionFor(owner, connectionId);
+    const engine = engines.get(entry.engineId)!;
     dropStream(entry);
     if ([...streams.values()].filter(found => found.owner === owner).length >= SQL_LOCAL_MAX_STREAMS) throw new LocalError('Too many open SQL results.');
     return run(entry, async () => {
-      const result = await entry.connection.stream(sql);
+      const preparedSql = await prepareAndValidateSql(engine, sql);
+      const result = await entry.connection.stream(preparedSql);
       // Closed while DuckDB started the result: the binding frees it once nothing holds it.
       if (connections.get(entry.id) !== entry) throw closedConnection();
       const names = result.columnNames();

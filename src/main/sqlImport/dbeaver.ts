@@ -3,7 +3,7 @@
  * which Lingua never opens; a user name shows only when DBeaver kept it here.
  */
 
-import { clientDefaultPort, type SqlConnectionDraft, type SqlConnectionEnv, type SqlSslMode } from '../../shared/sqlConnections';
+import { clientDefaultPort, isFileSqlEngine, type SqlConnectionDraft, type SqlConnectionEnv, type SqlFileEngine, type SqlSslMode } from '../../shared/sqlConnections';
 import type { SqlDbImportCandidate } from '../../shared/sqlDb';
 import { MAX_IMPORT_CONNECTIONS } from './limits';
 import { draftFromJdbcUrl } from './jdbcUrl';
@@ -24,6 +24,7 @@ const ENGINE: Readonly<Record<string, SqlConnectionDraft['engine']>> = {
   mysql: 'mysql',
   mariadb: 'mysql',
   sqlite: 'sqlite',
+  duckdb: 'duckdb',
   sqlserver: 'sqlserver',
   mssql: 'sqlserver',
   clickhouse: 'clickhouse',
@@ -65,7 +66,7 @@ function sshOf(configuration: Json): SqlConnectionDraft['ssh'] | null | undefine
 const PG_SSL: Readonly<Record<string, SqlSslMode>> = { disable: 'disable', allow: 'prefer', prefer: 'prefer', require: 'require', 'verify-ca': 'verify-ca', 'verify-full': 'verify-full' };
 
 /** The SSL handler's mode and files; prefer without one, as the drivers default to. */
-function sslOf(configuration: Json, engine: Exclude<SqlConnectionDraft['engine'], 'sqlite'>): NonNullable<SqlConnectionDraft['ssl']> {
+function sslOf(configuration: Json, engine: Exclude<SqlConnectionDraft['engine'], SqlFileEngine>): NonNullable<SqlConnectionDraft['ssl']> {
   // SQL Server and ClickHouse keep their TLS switches in driver properties, which are not read.
   const ssl = engine === 'postgres' || engine === 'mysql' ? handler(configuration, engine === 'postgres' ? 'postgre_ssl' : 'mysql_ssl') : undefined;
   if (!ssl) return { mode: 'prefer' };
@@ -103,8 +104,8 @@ export function dbeaverCandidates(text: string): { found: SqlDbImportCandidate[]
     const readOnly = value['read-only'] === true || configuration['read-only'] === true || env === 'prod';
     const base = { name, readOnly, ...(group ? { group } : {}), ...(env ? { env } : {}) };
     let draft: SqlConnectionDraft | null = null;
-    if (engine === 'sqlite') {
-      const path = str(configuration.database) ?? str(configuration.url)?.replace(/^jdbc:sqlite:/i, '');
+    if (isFileSqlEngine(engine)) {
+      const path = str(configuration.database) ?? str(configuration.url)?.replace(/^jdbc:(?:sqlite|duckdb):/i, '');
       draft = path && /^(?:\/|[A-Za-z]:[\\/])/.test(path) ? { ...base, engine, path, passwordMode: 'none' } : null;
     } else if (engine) {
       const host = str(configuration.host);

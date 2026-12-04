@@ -26,6 +26,11 @@ const ENGINE_GROUPS: Readonly<Record<SqlRemoteEngine, ReadonlyArray<{ id: SqlRem
     { id: 'routines', kinds: ['function', 'procedure'] },
   ],
   sqlite: SQLITE_GROUPS,
+  duckdb: [
+    { id: 'tables', kinds: ['table'] },
+    { id: 'views', kinds: ['view'] },
+    { id: 'sequences', kinds: ['sequence'] },
+  ],
   libsql: SQLITE_GROUPS,
   d1: SQLITE_GROUPS,
   sqlserver: [

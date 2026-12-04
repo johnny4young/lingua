@@ -12,7 +12,16 @@ import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
-import type { SqlLocalError, SqlLocalOpened, SqlLocalQueryResult, SqlLocalReply, SqlLocalStatus, SqlLocalStreamOpened } from '../../shared/sqlLocal';
+import type {
+  SqlLocalError,
+  SqlLocalMountedFolder,
+  SqlLocalMountResult,
+  SqlLocalOpened,
+  SqlLocalQueryResult,
+  SqlLocalReply,
+  SqlLocalStatus,
+  SqlLocalStreamOpened,
+} from '../../shared/sqlLocal';
 import { isHostError, type Host } from '@electron-stagewright/host-supervisor';
 import { settle, SqlHostError } from '../sqlHostClient';
 import { sizeOf } from './fileSize';
@@ -75,9 +84,20 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
   /** Set while that window's open is in flight, before its process runs. */
   let claiming: number | null = null;
 
+  /** Optional read-only folder approved by main for each window's zero-copy Local SQL scans. */
+  const mountedFolders = new Map<number, { path: string; realPath: string; name: string }>();
+
   const filesOf = (owner: number) => path.join(deps.root, 'files', String(owner));
   const tempOf = (owner: number) => path.join(deps.root, 'tmp', String(owner));
-  const pathsFor = (owner: number): LocalPaths => ({ database, files: filesOf(owner), temp: tempOf(owner) });
+  const pathsFor = (owner: number): LocalPaths => {
+    const mounted = mountedFolders.get(owner);
+    return {
+      database,
+      files: filesOf(owner),
+      temp: tempOf(owner),
+      ...(mounted ? { mountedDir: mounted.path, realMountedDir: mounted.realPath, mountedName: mounted.name } : {}),
+    };
+  };
 
   const sweep = (folders: string[]) => Promise.all(folders.map(folder => rm(folder, { recursive: true, force: true }))).then(() => undefined);
   // No process is alive yet: every window's leftover files and spill go.
@@ -264,7 +284,28 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
 
     /** The renderer reloaded, navigated or closed: its process, engine and files go with it. */
     releaseOwner(owner: number): void {
+      mountedFolders.delete(owner);
       void release(owner);
+    },
+
+    mountedFolder(owner: number): SqlLocalMountedFolder | null {
+      const current = mountedFolders.get(owner);
+      return current ? { name: current.name, readOnly: true } : null;
+    },
+
+    async mountFolder(owner: number, target: { path: string; realPath: string }): Promise<SqlLocalMountResult> {
+      if (!deps.available()) return { ok: false, reason: 'unavailable', message: 'This build does not include the native SQL engine.' };
+      const name = path.basename(target.path) || path.basename(target.realPath);
+      if (!name) return { ok: false, reason: 'invalid' };
+      mountedFolders.set(owner, { path: target.path, realPath: target.realPath, name });
+      await release(owner);
+      return { ok: true, folder: { name, readOnly: true } };
+    },
+
+    async unmountFolder(owner: number): Promise<{ ok: true }> {
+      const had = mountedFolders.delete(owner);
+      if (had) await release(owner);
+      return { ok: true };
     },
 
     async clearDatabase(): Promise<SqlLocalReply<null>> {

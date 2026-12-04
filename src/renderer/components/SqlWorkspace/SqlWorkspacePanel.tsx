@@ -428,6 +428,7 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
       onFilterChange={setExplorerFilter}
       section={explorerSection}
       onSectionChange={setExplorerSection}
+      {...(localCatalog.folderMount ? { folderMount: localCatalog.folderMount } : {})}
       {...(remote.renderRemoteTree ? { renderRemoteTree: remote.renderRemoteTree } : {})}
       footer={<><ProjectLinguaSyncButtons surface="sql" className="flex items-center gap-1 border-b border-border-subtle px-2 py-1.5" />{importButton(false)}</>}
     >

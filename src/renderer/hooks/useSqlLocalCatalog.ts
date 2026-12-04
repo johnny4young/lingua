@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { buildSampleTable } from '../../shared/sqlSampleTable';
+import type { SqlLocalMountedFolder } from '../../shared/sqlLocal';
 import { formatByteSize } from '../i18n/formatNumber';
 import {
   configureDuckDbPersistence,
@@ -10,10 +11,12 @@ import {
   getDuckDbEngine,
   getResolvedSqlStorageMode,
   getResolvedSqlStorageRequestMode,
+  restartDuckDbEngine,
   type DuckDbEngineHandle,
 } from '../runtime/duckdbClient';
 import { loadSqlCatalog } from '../runtime/sqlExplorerCatalog';
 import { trackSqlStorageMode } from './sqlWorkspaceTelemetry';
+import { useProjectStore } from '../stores/projectStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useUIStore } from '../stores/uiStore';
 import { useWorkspaceSqlStore } from '../stores/workspaceSqlStore';
@@ -39,6 +42,8 @@ export function useSqlLocalCatalog({
 }: UseSqlLocalCatalogOptions) {
   const { t } = useTranslation();
   const persistTables = useSettingsStore((state) => state.sqlWorkspacePersistTables);
+  const localEnginePref = useSettingsStore((state) => state.sqlWorkspaceLocalEngine);
+  const currentProject = useProjectStore((state) => state.currentProject);
   const storageMode = useWorkspaceSqlStore((state) => state.storageMode);
   const storageRequestedMode = useWorkspaceSqlStore((state) => state.storageRequestedMode);
   const tableSources = useWorkspaceSqlStore((state) => state.tableSources);
@@ -48,6 +53,9 @@ export function useSqlLocalCatalog({
   const [isLoadingTables, setIsLoadingTables] = useState(false);
   const [catalogLoaded, setCatalogLoaded] = useState(false);
   const [isCreatingSample, setIsCreatingSample] = useState(false);
+  const [nativeFolderCapable, setNativeFolderCapable] = useState(false);
+  const [mountedFolder, setMountedFolder] = useState<SqlLocalMountedFolder | null>(null);
+  const [isMountingFolder, setIsMountingFolder] = useState(false);
   const refreshTablesRef = useRef<() => void>(() => {});
 
   const schemaTables = useMemo<SqlSchemaTable[]>(
@@ -84,6 +92,9 @@ export function useSqlLocalCatalog({
     let connection;
     try {
       engine = await getDuckDbEngine();
+      useWorkspaceSqlStore
+        .getState()
+        .setStorageMode(getResolvedSqlStorageMode(), getResolvedSqlStorageRequestMode());
       connection = await engine.connect();
     } catch (err) {
       useUIStore.getState().pushStatusNotice({
@@ -196,6 +207,107 @@ export function useSqlLocalCatalog({
     };
   }, []);
 
+  useEffect(() => {
+    const bridge = window.lingua?.sqlLocal;
+    if (!bridge?.mountedFolder || localEnginePref === 'wasm') {
+      setNativeFolderCapable(false);
+      setMountedFolder(null);
+      return;
+    }
+    let cancelled = false;
+    void Promise.all([bridge.status(), bridge.mountedFolder()])
+      .then(([status, current]) => {
+        if (cancelled) return;
+        setNativeFolderCapable(status.available);
+        setMountedFolder(status.available ? current : null);
+      })
+      .catch(() => {
+        if (!cancelled) setNativeFolderCapable(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [localEnginePref]);
+
+  const handleMountProjectFolder = useCallback(async () => {
+    const bridge = window.lingua?.sqlLocal;
+    if (!bridge?.mountProjectFolder || !currentProject) return;
+    setIsMountingFolder(true);
+    try {
+      await flushAndReleaseDuckDbEngine();
+      const result = await bridge.mountProjectFolder(currentProject.rootId);
+      if (result.ok) {
+        setMountedFolder(result.folder);
+      } else if (result.reason === 'blocked') {
+        useUIStore.getState().pushStatusNotice({
+          tone: 'warning',
+          messageKey: 'sqlWorkspace.explorer.mountFolderBlocked',
+        });
+      }
+      await handleRefreshTables();
+    } finally {
+      setIsMountingFolder(false);
+    }
+  }, [currentProject, handleRefreshTables]);
+
+  const handlePickMountedFolder = useCallback(async () => {
+    const bridge = window.lingua?.sqlLocal;
+    if (!bridge?.pickMountedFolder) return;
+    setIsMountingFolder(true);
+    try {
+      const result = await bridge.pickMountedFolder();
+      if (result.ok) {
+        setMountedFolder(result.folder);
+        await restartDuckDbEngine();
+        await handleRefreshTables();
+      } else if (result.reason === 'blocked') {
+        useUIStore.getState().pushStatusNotice({
+          tone: 'warning',
+          messageKey: 'sqlWorkspace.explorer.mountFolderBlocked',
+        });
+      }
+    } finally {
+      setIsMountingFolder(false);
+    }
+  }, [handleRefreshTables]);
+
+  const handleUnmountFolder = useCallback(async () => {
+    const bridge = window.lingua?.sqlLocal;
+    if (!bridge?.unmountFolder) return;
+    setIsMountingFolder(true);
+    try {
+      await flushAndReleaseDuckDbEngine();
+      await bridge.unmountFolder();
+      setMountedFolder(null);
+      await handleRefreshTables();
+    } finally {
+      setIsMountingFolder(false);
+    }
+  }, [handleRefreshTables]);
+
+  const folderMount = useMemo(
+    () =>
+      nativeFolderCapable
+        ? {
+            mounted: mountedFolder,
+            isBusy: isMountingFolder,
+            projectName: currentProject?.name ?? null,
+            ...(currentProject ? { onMountProject: () => void handleMountProjectFolder() } : {}),
+            onPickFolder: () => void handlePickMountedFolder(),
+            onUnmount: () => void handleUnmountFolder(),
+          }
+        : undefined,
+    [
+      nativeFolderCapable,
+      mountedFolder,
+      isMountingFolder,
+      currentProject,
+      handleMountProjectFolder,
+      handlePickMountedFolder,
+      handleUnmountFolder,
+    ]
+  );
+
   return {
     storageMode,
     storageRequestedMode,
@@ -208,6 +320,7 @@ export function useSqlLocalCatalog({
     isLoadingTables,
     catalogLoaded,
     isCreatingSample,
+    folderMount,
     refreshTablesRef,
     handleRefreshTables,
     handleTrySample,

@@ -13,6 +13,7 @@ import { useTranslation } from 'react-i18next';
 import {
   asNeonDraft,
   defaultPort,
+  isFileSqlEngine,
   isHttpSqlEngine,
   SQL_CONNECTION_ENVS,
   SQL_SSL_MODES,
@@ -53,10 +54,10 @@ interface Props {
   onDone: (connection: SqlDbConnectionView) => void;
 }
 
-const ENGINES: SqlRemoteEngine[] = ['postgres', 'mysql', 'sqlserver', 'clickhouse', 'sqlite', 'libsql', 'neon', 'd1'];
+const ENGINES: SqlRemoteEngine[] = ['postgres', 'mysql', 'sqlserver', 'clickhouse', 'sqlite', 'duckdb', 'libsql', 'neon', 'd1'];
 
 function blankDraft(engine: SqlRemoteEngine): SqlConnectionDraft {
-  if (engine === 'sqlite') return { name: '', engine, path: '', readOnly: false, passwordMode: 'none' };
+  if (isFileSqlEngine(engine)) return { name: '', engine, path: '', readOnly: false, passwordMode: 'none' };
   if (engine === 'd1') return { name: '', engine, d1: { accountId: '', databaseId: '' }, readOnly: false, passwordMode: 'keychain' };
   return { name: '', engine, host: '', port: defaultPort(engine), ssl: { mode: 'verify-full' }, readOnly: false, passwordMode: 'keychain' };
 }
@@ -95,7 +96,7 @@ export function SqlConnectionSheet({ mode, onClose, onDone }: Props) {
   const atLimit = !editing && mode.kind === 'new' && catalog !== null && catalog.limit !== null && catalog.used >= catalog.limit;
   const http = isHttpSqlEngine(draft.engine);
   // Host, port and user with TLS files and a tunnel: the socket engines.
-  const network = draft.engine !== 'sqlite' && !http;
+  const network = !isFileSqlEngine(draft.engine) && !http;
   // A libSQL server without auth takes no token, so an empty field with none kept means none.
   const tokenless = draft.engine === 'libsql' && password.length === 0 && !editing?.hasPassword;
   const passwordMode = tokenless ? 'none' : (vaultSession || sessionOnly) && draft.passwordMode === 'keychain' ? 'session' : draft.passwordMode;
@@ -107,7 +108,7 @@ export function SqlConnectionSheet({ mode, onClose, onDone }: Props) {
     ...(network && ssh ? { ssh } : {}),
     name:
       draft.name.trim() ||
-      (draft.engine === 'sqlite' ? draft.path?.split(/[\\/]/).pop() || '' : draft.engine === 'd1' ? draft.d1?.databaseId.slice(0, 8) || '' : draft.database || draft.host || ''),
+      (isFileSqlEngine(draft.engine) ? draft.path?.split(/[\\/]/).pop() || '' : draft.engine === 'd1' ? draft.d1?.databaseId.slice(0, 8) || '' : draft.database || draft.host || ''),
   };
   if (!network) delete named.ssh;
   const valid = parseConnectionDraft(named) !== null;
@@ -166,7 +167,7 @@ export function SqlConnectionSheet({ mode, onClose, onDone }: Props) {
     const hasPassword = taken.password !== undefined || password.length > 0;
     setDraft((current) => ({
       ...filled,
-      ...(hasPassword && filled.engine !== 'sqlite' ? { passwordMode: 'keychain' as const } : {}),
+      ...(hasPassword && !isFileSqlEngine(filled.engine) ? { passwordMode: 'keychain' as const } : {}),
       ...(current.env ? { env: current.env } : {}),
       readOnly: current.readOnly,
     }));
@@ -197,7 +198,7 @@ export function SqlConnectionSheet({ mode, onClose, onDone }: Props) {
       return;
     }
     setError(null);
-    if (kind === 'sqlite') patch({ path: picked.path });
+    if (kind === 'sqlite' || kind === 'duckdb') patch({ path: picked.path });
     else if (kind === 'ssh-key') patch({ ssh: { ...(draft.ssh ?? { host: '', port: 22, user: '', secretMode: 'none' }), auth: 'key', keyPath: picked.path } });
     else patch({ ssl: { ...(draft.ssl ?? { mode: 'verify-full' }), [`${kind === 'ca' ? 'ca' : kind}Path`]: picked.path } as NonNullable<SqlConnectionDraft['ssl']> });
   };
@@ -609,10 +610,15 @@ export function SqlConnectionSheet({ mode, onClose, onDone }: Props) {
           </>
         ) : (
           <div>
-            <span className={LABEL}>{t('sqlWorkspace.connection.file.sqlite')}</span>
+            <span className={LABEL}>{t(draft.engine === 'duckdb' ? 'sqlWorkspace.connection.file.duckdb' : 'sqlWorkspace.connection.file.sqlite')}</span>
             <div className="mt-1 flex items-center gap-2">
               <input value={draft.path ?? ''} onChange={(event) => patch({ path: event.target.value })} spellCheck={false} data-testid="sql-connection-path" className={cn(INPUT, 'mt-0')} />
-              <button type="button" data-testid="sql-connection-file-sqlite" onClick={() => void pick('sqlite')} className={BUTTON}>
+              <button
+                type="button"
+                data-testid={draft.engine === 'duckdb' ? 'sql-connection-file-duckdb' : 'sql-connection-file-sqlite'}
+                onClick={() => void pick(draft.engine === 'duckdb' ? 'duckdb' : 'sqlite')}
+                className={cn(BUTTON, 'shrink-0 whitespace-nowrap')}
+              >
                 {t('sqlWorkspace.connection.chooseFile')}
               </button>
             </div>

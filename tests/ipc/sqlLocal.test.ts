@@ -25,7 +25,7 @@ describe('sql-local IPC handlers', () => {
     handlers.clear();
     resets.length = 0;
     service = Object.fromEntries(
-      ['status', 'open', 'connect', 'query', 'stream', 'next', 'cancel', 'closeConnection', 'registerFile', 'registerEmptyFile', 'dropFile', 'readFile', 'terminate', 'clearDatabase', 'databaseBytes', 'releaseOwner'].map(name => [
+      ['status', 'open', 'connect', 'query', 'stream', 'next', 'cancel', 'closeConnection', 'registerFile', 'registerEmptyFile', 'dropFile', 'readFile', 'terminate', 'clearDatabase', 'databaseBytes', 'mountedFolder', 'mountProjectFolder', 'pickMountedFolder', 'unmountFolder', 'releaseOwner'].map(name => [
         name,
         vi.fn(async () => ({ ok: true, value: null })),
       ])
@@ -35,7 +35,7 @@ describe('sql-local IPC handlers', () => {
 
   it('registers every channel of the contract', () => {
     expect([...handlers.keys()].sort()).toEqual(
-      ['status', 'open', 'connect', 'query', 'stream', 'next', 'cancel', 'close-connection', 'register-file', 'register-empty-file', 'drop-file', 'read-file', 'terminate', 'clear-database', 'database-bytes']
+      ['status', 'open', 'connect', 'query', 'stream', 'next', 'cancel', 'close-connection', 'register-file', 'register-empty-file', 'drop-file', 'read-file', 'terminate', 'clear-database', 'database-bytes', 'mounted-folder', 'mount-project', 'pick-folder', 'unmount-folder']
         .map(name => `sql-local:${name}`)
         .sort()
     );
@@ -58,6 +58,10 @@ describe('sql-local IPC handlers', () => {
       ['sql-local:terminate', id, 'force'],
       ['sql-local:status', 'extra'],
       ['sql-local:clear-database', 'all'],
+      ['sql-local:mounted-folder', 'extra'],
+      ['sql-local:mount-project', ''],
+      ['sql-local:pick-folder', 'extra'],
+      ['sql-local:unmount-folder', 'extra'],
     ];
     for (const [channel, ...args] of refused) await expect(invoke(channel, ...args), channel).rejects.toThrow('Invalid');
     expect(Object.values(service).every(fn => fn.mock.calls.length === 0)).toBe(true);

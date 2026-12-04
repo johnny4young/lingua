@@ -13,9 +13,9 @@ export function draftFromJdbcUrl(raw: string): SqlConnectionDraft | null {
   // `;key=value` properties can carry a password; only SQL Server's database name is read from them.
   const url = raw.trim().replace(/^jdbc:/i, '').split(';')[0]!;
   const scheme = /^([a-z0-9]+):/i.exec(url)?.[1]?.toLowerCase();
-  if (scheme === 'sqlite') {
-    const path = url.slice('sqlite:'.length).replace(/^file:/i, '').split('?')[0]!;
-    const parsed = parseConnectionUrl(`sqlite:${path}`);
+  if (scheme === 'sqlite' || scheme === 'duckdb') {
+    const path = url.slice(`${scheme}:`.length).replace(/^file:/i, '').split('?')[0]!;
+    const parsed = parseConnectionUrl(`${scheme}:${path}`);
     return 'error' in parsed ? null : parsed.draft;
   }
   const normalized = scheme === 'postgresql' ? `postgres:${url.slice(scheme.length + 1)}` : scheme === 'mariadb' ? `mysql:${url.slice(scheme.length + 1)}` : url;

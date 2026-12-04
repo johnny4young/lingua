@@ -12,7 +12,7 @@ import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import type { LicenseTier } from '../shared/license';
 import { dbConnectionCeilingForTier } from '../shared/entitlements';
-import { connectionSecretId, httpEndpoint, sameSshTarget, type SqlConnectionDraft, type SqlConnectionSsh, type SqlConnectionV1 } from '../shared/sqlConnections';
+import { connectionSecretId, httpEndpoint, isFileSqlEngine, sameSshTarget, type SqlConnectionDraft, type SqlConnectionSsh, type SqlConnectionV1 } from '../shared/sqlConnections';
 import {
   closedSqlResult,
   failedRun,
@@ -89,7 +89,7 @@ interface OpenRun {
  * How long a cancelled statement may take to stop before the host restarts. SQLite blocks the host
  * until a restart; a server keeps it responsive, and a restart would not stop its rollback.
  */
-const cancelGraceMs = (engine: SqlConnectionV1['engine']) => (engine === 'sqlite' ? 3_000 : 30_000);
+const cancelGraceMs = (engine: SqlConnectionV1['engine']) => (engine === 'sqlite' ? 3_000 : engine === 'duckdb' ? 5_000 : 30_000);
 /** How long a cancel or timeout waits for the host before it answers; the host keeps its own grace. */
 const CANCEL_ANSWER_MS = 3_000;
 
@@ -211,7 +211,7 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
   const firstHost = (entry: SqlConnectionV1 | SqlConnectionDraft): { host: string; port: number } | null => {
     const endpoint = httpEndpoint(entry);
     if (endpoint) return { host: endpoint.host, port: endpoint.port };
-    if (entry.engine === 'sqlite' || !entry.host) return null;
+    if (isFileSqlEngine(entry.engine) || !entry.host) return null;
     const hop = entry.ssh ? (entry.ssh.jumps?.[0] ?? entry.ssh) : null;
     return hop ? { host: hop.host, port: hop.port } : { host: entry.host, port: entry.port! };
   };
@@ -276,7 +276,7 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
             ...(entry.user ? { user: entry.user } : {}),
             ...(entry.d1 ? { d1: entry.d1 } : {}),
           }
-        : entry.engine === 'sqlite'
+        : isFileSqlEngine(entry.engine)
         ? { path: realFile(entry.path!) }
         : {
             // Through a tunnel, the bastion resolves the database host.
@@ -544,7 +544,7 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
             : guard.fix === 'blocked-host'
               ? 'policy'
               : guard.fix === 'blocked-path'
-                ? entry.engine === 'sqlite'
+                ? isFileSqlEngine(entry.engine)
                   ? 'file'
                   : 'policy'
                 : guard.fix?.startsWith('ssh-')
@@ -561,7 +561,7 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
       }
       try {
         const result = await ask('test', [config], { timeoutMs: 30_000 });
-        if (entry.engine === 'sqlite') {
+        if (isFileSqlEngine(entry.engine)) {
           steps.push({ id: 'file', status: 'ok', ms: result.connectMs, detail: entry.path! });
         } else {
           if (result.tcpMs !== undefined) steps.push({ id: 'tcp', status: 'ok', ms: result.tcpMs, detail: `${resolved!.address}:${first!.port}` });

@@ -10,13 +10,14 @@ import { createSqlHost } from '../../src/main/sqlHost/host';
 import { openMysql } from '../../src/main/sqlHost/mysql';
 import { openPostgres } from '../../src/main/sqlHost/postgres';
 import type { HostRequest, HostSessionConfig } from '../../src/main/sqlHost/protocol';
+import { openDuckdb } from '../../src/main/sqlHost/duckdb';
 import { openSqlite } from '../../src/main/sqlHost/sqlite';
 import type { SqlDbIntrospectResult } from '../../src/shared/sqlDb';
 import { cellText } from '../../src/renderer/components/SqlWorkspace/sqlRowEditModel';
 import { rowEditOriginal, rowEditRefusal, rowEditStatements, rowEditTableFrom, type RowEditTable } from '../../src/shared/sqlRowEdits';
 import { startBastion, type Bastion } from './sshBastion';
 
-const host = withReplies(createSqlHost({ postgres: openPostgres, mysql: openMysql, sqlite: openSqlite }));
+const host = withReplies(createSqlHost({ postgres: openPostgres, mysql: openMysql, sqlite: openSqlite, duckdb: openDuckdb } as never));
 afterAll(() => host.dispose());
 
 const send = (body: HostRequest) => host.handle(body);

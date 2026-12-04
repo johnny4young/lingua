@@ -1,6 +1,6 @@
 /** Grouping, search and import rules of the connection manager, kept apart from its markup. */
 
-import { parseConnectionDraft, type SqlConnectionDraft } from '../../../shared/sqlConnections';
+import { isFileSqlEngine, parseConnectionDraft, type SqlConnectionDraft } from '../../../shared/sqlConnections';
 import type { SqlDbConnectionView, SqlDbImportCandidate } from '../../../shared/sqlDb';
 import { ENGINE_LABEL } from './sqlConnectionStyle';
 
@@ -12,7 +12,7 @@ export interface SqlConnectionGroup {
 
 /** Where a connection points, for the row and for search: host:port/database, or the file name. */
 export function connectionWhere(connection: Pick<SqlConnectionDraft, 'engine' | 'host' | 'port' | 'database' | 'path' | 'd1'>): string {
-  if (connection.engine === 'sqlite') return connection.path?.split(/[\\/]/).pop() ?? '';
+  if (isFileSqlEngine(connection.engine)) return connection.path?.split(/[\\/]/).pop() ?? '';
   if (connection.engine === 'd1') return connection.d1?.databaseId ?? '';
   return `${connection.host ?? ''}${connection.port ? `:${connection.port}` : ''}${connection.database ? `/${connection.database}` : ''}`;
 }
@@ -42,7 +42,7 @@ export function groupConnections(connections: ReadonlyArray<SqlDbConnectionView>
 /** The same database the same way: engine, host, port, database and user, or the same file. */
 const sameDatabase = (a: SqlConnectionDraft, b: SqlConnectionDraft) =>
   a.engine === b.engine &&
-  (a.engine === 'sqlite' ? a.path === b.path : a.engine === 'd1' ? a.d1?.databaseId === b.d1?.databaseId : a.host?.toLowerCase() === b.host?.toLowerCase() && a.port === b.port && a.database === b.database && a.user === b.user);
+  (isFileSqlEngine(a.engine) ? a.path === b.path : a.engine === 'd1' ? a.d1?.databaseId === b.d1?.databaseId : a.host?.toLowerCase() === b.host?.toLowerCase() && a.port === b.port && a.database === b.database && a.user === b.user);
 
 /** Whether an import points at a connection that is already saved. */
 export const isAlreadySaved = (candidate: SqlDbImportCandidate, saved: ReadonlyArray<SqlConnectionDraft>) => saved.some((entry) => sameDatabase(entry, candidate.draft));

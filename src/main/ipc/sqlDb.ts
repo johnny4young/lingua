@@ -110,6 +110,7 @@ function introspection(value: unknown, channel: string): SqlDbIntrospect {
 
 const FILE_FILTERS: Readonly<Record<SqlDbFileKind, Electron.FileFilter[]>> = {
   sqlite: [{ name: 'SQLite', extensions: ['db', 'sqlite', 'sqlite3', 'db3'] }, { name: '*', extensions: ['*'] }],
+  duckdb: [{ name: 'DuckDB', extensions: ['duckdb', 'db'] }, { name: '*', extensions: ['*'] }],
   ca: [{ name: 'PEM', extensions: ['pem', 'crt', 'cer'] }, { name: '*', extensions: ['*'] }],
   cert: [{ name: 'PEM', extensions: ['pem', 'crt', 'cer'] }, { name: '*', extensions: ['*'] }],
   key: [{ name: 'PEM', extensions: ['pem', 'key'] }, { name: '*', extensions: ['*'] }],
@@ -261,7 +262,7 @@ export function registerSqlDbHandlers(service: SqlDbService, blockedPath: (fileP
     'sql-db:pick-file',
     (args) => {
       const kind = args[0];
-      return kind === 'sqlite' || kind === 'ca' || kind === 'cert' || kind === 'key' || kind === 'ssh-key'
+      return kind === 'sqlite' || kind === 'duckdb' || kind === 'ca' || kind === 'cert' || kind === 'key' || kind === 'ssh-key'
         ? ([kind] as [SqlDbFileKind])
         : fail('sql-db:pick-file');
     },

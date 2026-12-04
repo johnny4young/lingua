@@ -94,7 +94,7 @@ export interface SqlDbFetchResult {
 /** A fetch on a run that is no longer open: an error, so a partial result never reads as complete. */
 export const closedSqlResult = (): SqlDbFetchResult => ({ rows: [], done: true, bytes: 0, errorMessage: 'This result is closed or no longer available.', closed: true });
 
-export type SqlDbFileKind = 'sqlite' | 'ca' | 'cert' | 'key' | 'ssh-key';
+export type SqlDbFileKind = 'sqlite' | 'duckdb' | 'ca' | 'cert' | 'key' | 'ssh-key';
 export type SqlDbPickResult = { canceled: true } | { canceled: false; path: string } | { canceled: true; blocked: true };
 
 export const SQL_DB_TEST_STEPS = ['resolve', 'policy', 'file', 'tcp', 'ssh', 'tls', 'auth', 'server'] as const;

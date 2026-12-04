@@ -17,6 +17,7 @@ export const ENGINE_LABEL: Readonly<Record<SqlRemoteEngine, string>> = {
   postgres: 'Postgres',
   mysql: 'MySQL',
   sqlite: 'SQLite',
+  duckdb: 'DuckDB',
   sqlserver: 'SQL Server',
   clickhouse: 'ClickHouse',
   libsql: 'Turso',

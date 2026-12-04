@@ -4,7 +4,7 @@
  */
 
 import path from 'node:path';
-import { clientDefaultPort, type SqlConnectionDraft, type SqlConnectionEnv, type SqlSslMode } from '../../shared/sqlConnections';
+import { clientDefaultPort, isFileSqlEngine, type SqlConnectionDraft, type SqlConnectionEnv, type SqlSslMode } from '../../shared/sqlConnections';
 import type { SqlDbImportCandidate } from '../../shared/sqlDb';
 import { MAX_IMPORT_CONNECTIONS } from './limits';
 import { parsePlist, type PlistValue } from './plist';
@@ -20,6 +20,7 @@ const ENGINE: Readonly<Record<string, SqlConnectionDraft['engine']>> = {
   mysql: 'mysql',
   mariadb: 'mysql',
   sqlite: 'sqlite',
+  duckdb: 'duckdb',
   sqlserver: 'sqlserver',
   microsoftsqlserver: 'sqlserver',
   clickhouse: 'clickhouse',
@@ -88,7 +89,7 @@ export function tablePlusCandidates(data: Buffer, groups: Buffer | null, home: s
     const group = names.get(str(entry.GroupID) ?? '')?.slice(0, 60);
     const base = { name: name ?? '', readOnly: env === 'prod', ...(env ? { env } : {}), ...(group ? { group } : {}) };
     let draft: SqlConnectionDraft | null = null;
-    if (engine === 'sqlite') {
+    if (isFileSqlEngine(engine)) {
       const file = str(entry.DatabasePath);
       draft = file && path.isAbsolute(file) ? { ...base, engine, path: file, passwordMode: 'none' } : null;
     } else if (engine) {
