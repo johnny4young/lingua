@@ -20,6 +20,7 @@ The format follows Keep a Changelog and groups changes by release.
 
 ### Fixed
 - Instant SQL layout, error legibility, and Expression Breakdown discoverability: multi-line DuckDB Binder and Parser errors in Instant SQL now wrap cleanly inside a bounded alert box instead of clipping on one line; Instant SQL replaces the duplicate empty results box when no query has run yet (giving the editor a balanced 50/50 split) and adds one-click Collapse, Turn-off, and editor-header Instant toggle controls; switching to a remote connection shows a calm Local-only notice instead of vanishing silently; and computed column headers display an interactive `∑` pill (highlighted when sampled rows contain `NULL` or `±∞ / NaN`) to surface Expression Breakdown.
+- FastAPI hello project template works again: its `requirements.txt` keeps `opentelemetry-api` below 1.46, whose release made a fresh FastAPI install answer every request with HTTP 500.
 
 ## [2.5.0] — 2026-12-01
 
