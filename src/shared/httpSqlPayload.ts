@@ -87,6 +87,20 @@ export type HttpSqlPayloadOutcome =
       reason: HttpSqlPayloadRejectReason;
     };
 
+type RawJsonFactory = (source: string) => unknown;
+type SourceReviver = (key: string, value: unknown, context?: { source?: string }) => unknown;
+
+// Re-serializing parsed JSON rounds integers past 2^53, so number literals keep their source text where the runtime allows it.
+function parseJsonLossless(text: string): unknown {
+  const rawJSON = (JSON as unknown as { rawJSON?: RawJsonFactory }).rawJSON;
+  if (typeof rawJSON !== 'function') return JSON.parse(text);
+  const reviver: SourceReviver = (_key, value, context) =>
+    typeof value === 'number' && context?.source !== undefined && String(value) !== context.source
+      ? rawJSON(context.source)
+      : value;
+  return JSON.parse(text, reviver as Parameters<typeof JSON.parse>[1]);
+}
+
 function safeDecodeSegment(segment: string): string {
   try {
     return decodeURIComponent(segment);
@@ -175,7 +189,7 @@ export function extractHttpSqlPayload(
     for (const line of lines) {
       let item: unknown;
       try {
-        item = JSON.parse(line);
+        item = parseJsonLossless(line);
       } catch {
         return { ok: false, reason: 'unsupported' };
       }
@@ -190,7 +204,7 @@ export function extractHttpSqlPayload(
   if (isJsonLikeContentType(base) || trimmed.startsWith('[') || trimmed.startsWith('{')) {
     let parsed: unknown;
     try {
-      parsed = JSON.parse(trimmed);
+      parsed = parseJsonLossless(trimmed);
     } catch {
       return { ok: false, reason: 'unsupported' };
     }
