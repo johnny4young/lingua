@@ -12,7 +12,7 @@ import { postmanImporterAdapter } from '../../shared/importers/postmanImporter';
 import type { ImportFlowId } from '../../shared/importers/types';
 import { confirmImportPreview, toHttpRequest } from '../hooks/importPreviewConfirm';
 import type { ImportPreviewState } from '../hooks/importPreviewModel';
-import { requestSqlImportFile } from '../components/SqlWorkspace/pendingSqlSample';
+import { requestSqlImportFile, requestSqlImportFiles } from '../components/SqlWorkspace/pendingSqlSample';
 import { openHttpWorkspaceTab, openSqlWorkspaceTab } from './openWorkspaceTab';
 import { createDefaultTab, useEditorStore } from '../stores/editorStore';
 import { useWorkspaceSqlStore } from '../stores/workspaceSqlStore';
@@ -168,4 +168,46 @@ export async function handleUniversalFileDrop(file: File): Promise<UniversalDrop
   });
   pushSuccessNotice('universalDrop.openedJson', { values: { name: file.name } });
   return { handled: true, target: 'editor' };
+}
+
+/**
+ * Route one or more files dropped in a single window gesture. Multiple CSV or
+ * Parquet files enter the SQL import queue as one batch so the second file
+ * opens automatically after the first instead of tripping the busy guard.
+ */
+export async function handleUniversalFileDropBatch(
+  files: ReadonlyArray<File>
+): Promise<UniversalDropOutcome[]> {
+  if (files.length === 0) return [];
+  if (files.length === 1) return [await handleUniversalFileDrop(files[0]!)];
+
+  const outcomes: UniversalDropOutcome[] = [];
+  const sqlDataBatch: File[] = [];
+
+  for (const file of files) {
+    try {
+      const kind = classifyDroppedFileName(file.name);
+      if (kind === 'sql-data') {
+        const maxBytes = maxDropBytesForKind(kind);
+        if (file.size > maxBytes) {
+          pushErrorNotice('universalDrop.tooLarge', { values: { name: file.name } });
+          outcomes.push({ handled: false, reason: 'too-large' });
+        } else {
+          sqlDataBatch.push(file);
+          outcomes.push({ handled: true, target: 'sql-data' });
+        }
+      } else {
+        outcomes.push(await handleUniversalFileDrop(file));
+      }
+    } catch {
+      outcomes.push(notifyParseError(file.name));
+    }
+  }
+
+  if (sqlDataBatch.length > 0) {
+    requestSqlImportFiles(sqlDataBatch);
+    openSqlWorkspaceTab();
+  }
+
+  return outcomes;
 }

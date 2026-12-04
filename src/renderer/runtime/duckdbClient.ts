@@ -1089,6 +1089,7 @@ export async function copyBatchesIntoTable(args: {
   sourceNames: ReadonlyArray<string>;
   batches: AsyncIterable<ReadonlyArray<Record<string, unknown>>>;
   origin: LocalCopyOrigin;
+  replace?: boolean;
   signal?: AbortSignal;
 }): Promise<{ rowCount: number }> {
   return copyBatchesIntoTableWithEngine(getDuckDbEngine, () => resolvedStorageMode === 'opfs', args);

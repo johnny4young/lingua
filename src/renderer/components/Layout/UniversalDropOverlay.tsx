@@ -53,14 +53,14 @@ export function UniversalDropOverlay() {
       depthRef.current = 0;
       setDragging(false);
       if (event.defaultPrevented || !hasDraggedFiles(event)) return;
-      const file = event.dataTransfer?.files?.[0];
-      if (!file) return;
+      const files = Array.from(event.dataTransfer?.files ?? []);
+      if (files.length === 0) return;
       event.preventDefault();
       // A failed chunk load or file read must surface, not become an unhandled rejection.
       void import('../../runtime/universalFileDrop')
-        .then(({ handleUniversalFileDrop }) => handleUniversalFileDrop(file))
+        .then(({ handleUniversalFileDropBatch }) => handleUniversalFileDropBatch(files))
         .catch(() => {
-          pushErrorNotice('universalDrop.parseError', { values: { name: file.name } });
+          pushErrorNotice('universalDrop.parseError', { values: { name: files[0]!.name } });
         });
     };
 

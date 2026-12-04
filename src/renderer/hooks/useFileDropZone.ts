@@ -33,6 +33,11 @@ interface UseFileDropZoneOptions {
    */
   onFile: (file: File) => Promise<void> | void;
   /**
+   * Optional batch handler invoked when a single drop supplies multiple
+   * accepted files. Falls back to `onFile(files[0])` when omitted.
+   */
+  onFiles?: (files: ReadonlyArray<File>) => Promise<void> | void;
+  /**
    * Optional sync validator. Receives a File-or-DataTransferItem
    * (depending on event phase) and returns true if accepted. When
    * omitted, every file is accepted.
@@ -54,12 +59,14 @@ interface UseFileDropZoneReturn {
 
 export function useFileDropZone({
   onFile,
+  onFiles,
   accept,
 }: UseFileDropZoneOptions): UseFileDropZoneReturn {
   const [state, setState] = useState<FileDropState>('idle');
   // dragEnter/leave fire for every nested element. Depth counter keeps
   // the zone "over" until ALL nested enters are matched by leaves.
   const depthRef = useRef(0);
+  const dropSeqRef = useRef(0);
 
   const handleDragEnter = useCallback(
     (event: ReactDragEvent<HTMLElement>) => {
@@ -101,10 +108,17 @@ export function useFileDropZone({
         setState('error');
         return;
       }
+      dropSeqRef.current += 1;
+      const seq = dropSeqRef.current;
       setState('dropping');
-      Promise.resolve(onFile(file))
-        .then(() => setState('idle'))
-        .catch(() => setState('error'));
+      Promise.resolve()
+        .then(() => onFile(file))
+        .then(() => {
+          if (seq === dropSeqRef.current) setState('idle');
+        })
+        .catch(() => {
+          if (seq === dropSeqRef.current) setState('error');
+        });
     },
     [accept, onFile]
   );
@@ -114,13 +128,38 @@ export function useFileDropZone({
       event.preventDefault();
       event.stopPropagation();
       depthRef.current = 0;
-      processFile(event.dataTransfer?.files[0]);
+      const dropped = Array.from(event.dataTransfer?.files ?? []);
+      if (onFiles && dropped.length > 1) {
+        const accepted = accept ? dropped.filter((candidate) => accept(candidate)) : dropped;
+        if (accepted.length === 0) {
+          setState('error');
+          return;
+        }
+        if (accepted.length === 1) {
+          processFile(accepted[0]);
+          return;
+        }
+        dropSeqRef.current += 1;
+        const seq = dropSeqRef.current;
+        setState('dropping');
+        Promise.resolve()
+          .then(() => onFiles(accepted))
+          .then(() => {
+            if (seq === dropSeqRef.current) setState('idle');
+          })
+          .catch(() => {
+            if (seq === dropSeqRef.current) setState('error');
+          });
+        return;
+      }
+      processFile(dropped[0]);
     },
-    [processFile]
+    [accept, onFiles, processFile]
   );
 
   const reset = useCallback(() => {
     depthRef.current = 0;
+    dropSeqRef.current += 1;
     setState('idle');
   }, []);
 

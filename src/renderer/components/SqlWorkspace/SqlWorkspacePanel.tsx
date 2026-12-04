@@ -38,6 +38,7 @@ import { moreRowsKey, sessionRunSources, useSqlRunner } from '../../hooks/useSql
 import { useSqlTablePreview } from '../../hooks/useSqlTablePreview';
 import { useSqlQueryTabActions } from '../../hooks/useSqlQueryTabActions';
 import { useSqlImport } from '../../hooks/useSqlImport';
+import { useSqlTableLifecycle } from '../../hooks/useSqlTableLifecycle';
 import { useSqlResultHandoffs, type SqlCopySource } from '../../hooks/useSqlResultHandoffs';
 import type { SqlImportSource } from '../../hooks/sqlWorkspaceTelemetry';
 import { SqlEmptyState } from './SqlEmptyState';
@@ -326,6 +327,26 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
   }, [handleRefreshTables, invalidateForeignKeys]);
 
   const existingTableNames = useMemo(() => schemaTables.map((table) => table.name), [schemaTables]);
+  const replaceableTableNames = useMemo(
+    () =>
+      schemaTables
+        .filter(
+          (table) =>
+            table.kind !== 'view' &&
+            (table.schemaName === undefined || table.schemaName === 'main')
+        )
+        .map((table) => table.name),
+    [schemaTables]
+  );
+  const tableLifecycle = useSqlTableLifecycle({
+    tables: schemaTables,
+    openedLocalTableName:
+      tablePreview && tablePreview.connectionId === undefined ? tablePreview.table.name : null,
+    timeoutMs: queryTimeoutMs,
+    canLeaveTable,
+    onCloseOpenedTable: () => showTablePreview(null),
+    onSchemaChanged: () => refreshTablesRef.current(),
+  });
   const sqlImport = useSqlImport({
     existingTableNames,
     tables: schemaTables,
@@ -342,7 +363,17 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
     },
     [sqlImport]
   );
+  const handleStartImports = useCallback(
+    (files: ReadonlyArray<File>, source: SqlImportSource) => {
+      void sqlImport.startImports(files, source);
+    },
+    [sqlImport]
+  );
   const handleDroppedImport = useCallback((file: File) => handleStartImport(file, 'drop'), [handleStartImport]);
+  const handleDroppedImports = useCallback(
+    (files: ReadonlyArray<File>) => handleStartImports(files, 'drop'),
+    [handleStartImports]
+  );
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const handlePickImport = useCallback(() => importInputRef.current?.click(), []);
 
@@ -396,6 +427,7 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
     source: safeResponseIndex === 0 || tablePreview ? resultSource : undefined,
     query: tablePreview ? undefined : activeQuery,
     existingTableNames,
+    replaceableTableNames,
     timeoutMs: queryTimeoutMs,
     onTableCreated: () => refreshTablesRef.current(),
   });
@@ -485,13 +517,23 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
   useSqlImportFileRequest(
     handleDroppedImport,
     importBusy ? 'busy' : remote.renderRemoteTree ? 'remote' : null,
-    !activeQuery?.connectionId || remote.catalogSettled
+    !activeQuery?.connectionId || remote.catalogSettled,
+    handleDroppedImports
   );
   useSqlQueryRequest(handleCreate);
   const instantSql = useInstantSqlChannel(!activeConnection);
 
   // Stays mounted while the explorer is folded: the rail's Import clicks its input.
-  const importButton = (inputOnly: boolean) => <SqlImportButton inputRef={importInputRef} isBusy={importBusy} isPreviewing={sqlImport.isPreviewing} onImportFile={(file) => handleStartImport(file, 'picker')} inputOnly={inputOnly} />;
+  const importButton = (inputOnly: boolean) => (
+    <SqlImportButton
+      inputRef={importInputRef}
+      isBusy={importBusy}
+      isPreviewing={sqlImport.isPreviewing}
+      onImportFile={(file) => handleStartImport(file, 'picker')}
+      onImportFiles={(files) => handleStartImports(files, 'picker')}
+      inputOnly={inputOnly}
+    />
+  );
 
   const explorer = (
     <SqlExplorer
@@ -503,7 +545,13 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
       openedTableName={tablePreview?.table.name ?? null}
       onFold={toggleSqlExplorer}
       onImportFile={handleStartImport}
+      onImportFiles={handleStartImports}
       isImportBusy={importBusy}
+      onDropTable={tableLifecycle.requestDropTable}
+      onRenameTable={tableLifecycle.renameTable}
+      canRefreshTable={tableLifecycle.canRefreshTable}
+      onRefreshTable={(table) => void tableLifecycle.refreshTable(table)}
+      refreshingTables={tableLifecycle.refreshingTables}
       onTrySample={() => void handleTrySample()}
       isCreatingSample={isCreatingSample}
       storageMode={storageMode}
@@ -546,6 +594,7 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
     <SqlEmptyState
       onCreate={() => handleCreate()}
       onImportFile={(file) => handleStartImport(file, 'picker')}
+      onImportFiles={(files) => handleStartImports(files, 'picker')}
       onTrySample={() => void handleTrySample()}
       isCreatingSample={isCreatingSample}
     />
@@ -736,17 +785,22 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
           preview={sqlImport.modal.preview}
           tableName={sqlImport.modal.tableName}
           existingTableNames={existingTableNames}
+          replaceableTableNames={sqlImport.replaceableTableNames}
           tables={schemaTables}
           target={sqlImport.modal.target}
+          replaceExisting={sqlImport.modal.replaceExisting}
+          queuePosition={sqlImport.queuePosition}
           mapping={sqlImport.modal.mapping}
           csv={sqlImport.modal.csv}
           isImporting={sqlImport.isImporting}
           isPreviewing={sqlImport.isPreviewing}
           onTableNameChange={sqlImport.setTableName}
+          onReplaceExistingChange={sqlImport.setReplaceExisting}
           onTargetChange={sqlImport.setTarget}
           onMappingChange={sqlImport.setMapping}
           onCsvChange={(csv) => void sqlImport.setCsv(csv)}
           onConfirm={() => void sqlImport.confirmImport()}
+          onSkip={() => void sqlImport.skipImport()}
           onCancel={sqlImport.cancelImport}
         />
       ) : null}
@@ -769,6 +823,31 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
         />
       ) : null}
       {remote.catalogPasswordPrompt}
+      {tableLifecycle.dropTarget ? (
+        <ConfirmDialog
+          title={t(
+            tableLifecycle.dropTarget.kind === 'view'
+              ? 'sqlWorkspace.explorer.dropViewConfirmTitle'
+              : 'sqlWorkspace.explorer.dropTableConfirmTitle',
+            { name: tableLifecycle.dropTarget.name }
+          )}
+          body={t(
+            tableLifecycle.dropTarget.kind === 'view'
+              ? 'sqlWorkspace.explorer.dropViewConfirmBody'
+              : 'sqlWorkspace.explorer.dropTableConfirmBody',
+            { name: tableLifecycle.dropTarget.name }
+          )}
+          confirmLabel={t(
+            tableLifecycle.dropTarget.kind === 'view'
+              ? 'sqlWorkspace.explorer.dropView'
+              : 'sqlWorkspace.explorer.dropTable'
+          )}
+          cancelLabel={t('sqlWorkspace.save.cancel')}
+          testId="sql-drop-table-confirm"
+          onConfirm={() => void tableLifecycle.confirmDropTable()}
+          onCancel={tableLifecycle.cancelDropTable}
+        />
+      ) : null}
       {closePrompt ? (
         <ConfirmDialog
           title={t('sqlWorkspace.tabs.closeTitle', { name: closePrompt.name })}

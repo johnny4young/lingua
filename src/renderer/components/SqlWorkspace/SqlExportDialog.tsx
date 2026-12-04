@@ -32,7 +32,12 @@ export interface SqlResultHandoffs {
     copy?: true;
     suggestedName: string;
     existingNames: ReadonlyArray<string>;
-    onSave: (tableName: string, context?: { signal: AbortSignal; onProgress: (rows: number) => void }) => Promise<boolean>;
+    /** Unqualified base tables in `main` that may be overwritten. */
+    replaceableNames?: ReadonlyArray<string>;
+    onSave: (
+      tableName: string,
+      context?: { signal: AbortSignal; onProgress: (rows: number) => void; replace?: boolean }
+    ) => Promise<boolean>;
   };
   /** Receives the rows the dialog would export. */
   onSendToPython?: (rows: ReadonlyArray<Record<string, unknown>>) => void;
@@ -84,6 +89,7 @@ export function SqlExportDialog({
   const [format, setFormat] = useState<SqlExportFormat>('csv');
   const [options, setOptions] = useState<SqlExportOptions>(DEFAULT_EXPORT_OPTIONS);
   const [tableName, setTableName] = useState(handoffs.saveAsTable?.suggestedName ?? '');
+  const [replaceExisting, setReplaceExisting] = useState(false);
   const [savingTable, setSavingTable] = useState(false);
   const [copied, setCopied] = useState<number | null>(null);
   const copyRef = useRef<AbortController | null>(null);
@@ -122,11 +128,18 @@ export function SqlExportDialog({
         ? t('sqlWorkspace.export.copyTooMany', { limit: formatNumber(CLIPBOARD_ROW_CAP, i18n.language) })
         : null;
 
+  const trimmedTableName = tableName.trim();
   const nameTaken =
     handoffs.saveAsTable?.existingNames.some(
-      existing => existing.toLowerCase() === tableName.trim().toLowerCase()
+      existing => existing.toLowerCase() === trimmedTableName.toLowerCase()
     ) ?? false;
-  const canSaveTable = isValidTableName(tableName) && !nameTaken && !savingTable;
+  const replaceablePool = handoffs.saveAsTable?.replaceableNames ?? [];
+  const canReplaceTaken =
+    nameTaken &&
+    isValidTableName(tableName) &&
+    replaceablePool.some(existing => existing.toLowerCase() === trimmedTableName.toLowerCase());
+  const replacingTable = canReplaceTaken && replaceExisting;
+  const canSaveTable = isValidTableName(tableName) && (!nameTaken || replacingTable) && !savingTable;
 
   const finish = (data: string | Uint8Array, count: number, truncated: boolean) => {
     const filename = buildExportFilename(format);
@@ -191,7 +204,11 @@ export function SqlExportDialog({
     const controller = new AbortController();
     copyRef.current = controller;
     if (copyMode) setCopied(0);
-    const ok = await handoffs.saveAsTable.onSave(tableName.trim(), { signal: controller.signal, onProgress: setCopied });
+    const ok = await handoffs.saveAsTable.onSave(trimmedTableName, {
+      signal: controller.signal,
+      onProgress: setCopied,
+      ...(replacingTable ? { replace: true } : {}),
+    });
     if (copyRef.current === controller) copyRef.current = null;
     setSavingTable(false);
     setCopied(null);
@@ -420,9 +437,12 @@ export function SqlExportDialog({
               <>
                 <input
                   value={tableName}
-                  onChange={event => setTableName(event.target.value)}
+                  onChange={event => {
+                    setTableName(event.target.value);
+                    setReplaceExisting(false);
+                  }}
                   aria-label={t('sqlWorkspace.export.saveAsTableName')}
-                  aria-invalid={!isValidTableName(tableName) || nameTaken}
+                  aria-invalid={!isValidTableName(tableName) || (nameTaken && !replacingTable)}
                   data-testid="sql-export-save-table-name"
                   className="h-6 w-36 rounded-md border border-border-default bg-bg-inset px-2 font-mono text-caption text-fg-base focus:border-border-strong focus:outline-none"
                 />
@@ -436,8 +456,21 @@ export function SqlExportDialog({
                   {savingTable ? (
                     <Loader2 size={12} aria-hidden="true" className="animate-spin" />
                   ) : null}
-                  {t('sqlWorkspace.export.create')}
+                  {t(replacingTable ? 'sqlWorkspace.export.replace' : 'sqlWorkspace.export.create')}
                 </button>
+                {canReplaceTaken ? (
+                  <label className="inline-flex items-center gap-1.5 text-caption text-fg-muted">
+                    <input
+                      type="checkbox"
+                      checked={replaceExisting}
+                      disabled={savingTable}
+                      onChange={event => setReplaceExisting(event.target.checked)}
+                      data-testid="sql-export-replace-table"
+                      className="focus-ring accent-accent"
+                    />
+                    {t('sqlWorkspace.export.replaceExisting')}
+                  </label>
+                ) : null}
                 {copied !== null ? (
                   <>
                     <button type="button" onClick={() => copyRef.current?.abort()} data-testid="sql-export-copy-cancel" className={BUTTON}>
@@ -449,7 +482,11 @@ export function SqlExportDialog({
                   </>
                 ) : (
                   <span className={cn('font-mono text-caption text-fg-subtle', copyMode ? 'basis-full pl-[23px]' : 'truncate')}>
-                    {nameTaken ? t('sqlWorkspace.import.nameTaken') : copyMode ? t('sqlWorkspace.export.copyToLocalHint') : 'CREATE TABLE … AS'}
+                    {nameTaken && !replacingTable
+                      ? t('sqlWorkspace.import.nameTaken')
+                      : copyMode
+                        ? t('sqlWorkspace.export.copyToLocalHint')
+                        : 'CREATE TABLE … AS'}
                   </span>
                 )}
               </>

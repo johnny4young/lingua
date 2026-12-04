@@ -2,6 +2,7 @@ import { renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   requestSqlImportFile,
+  requestSqlImportFiles,
   useSqlImportFileRequest,
   type SqlImportFileBlock,
 } from '@/components/SqlWorkspace/pendingSqlSample';
@@ -70,5 +71,18 @@ describe('useSqlImportFileRequest', () => {
     expect(pushInfoNotice).toHaveBeenCalledWith('universalDrop.sqlImportRemote', {
       values: { name: 'cold.csv' },
     });
+  });
+
+  it('delivers a multi-file batch in one call when applyBatch is provided', () => {
+    const apply = vi.fn();
+    const applyBatch = vi.fn();
+    renderHook(() => useSqlImportFileRequest(apply, null, true, applyBatch));
+
+    const first = csv('events.csv');
+    const second = csv('campaigns.csv');
+    requestSqlImportFiles([first, second]);
+
+    expect(applyBatch).toHaveBeenCalledWith([first, second]);
+    expect(apply).not.toHaveBeenCalled();
   });
 });

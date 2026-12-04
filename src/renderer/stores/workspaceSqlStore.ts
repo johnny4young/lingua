@@ -40,6 +40,7 @@ import {
   registerSqlStoreClear,
 } from './sqlQueryTabCount';
 import {
+  MAX_QUERY_BYTES,
   isRemoteSqlResponse,
   parseSqlQuery,
   parseSqlResponse,
@@ -63,6 +64,11 @@ import {
  * pattern exactly.
  */
 const RESPONSE_LRU_CAP = 10;
+
+export interface SqlCopiedTableRecipe {
+  readonly connectionId: string;
+  readonly sql: string;
+}
 
 interface WorkspaceSqlState {
   /** Persisted list of SQL queries, newest-first. */
@@ -93,6 +99,8 @@ interface WorkspaceSqlState {
   readonly explorerFolded: boolean;
   /** File format each imported table came from, keyed by its Explorer name. */
   readonly tableSources: Readonly<Record<string, SqlImportFormat>>;
+  /** Remote connection and read SQL behind each Copy to Local table, keyed by its Explorer name. */
+  readonly copiedTables: Readonly<Record<string, SqlCopiedTableRecipe>>;
   /** Queries open as tabs in the SQL tab, in tab order. */
   readonly openQueryIds: ReadonlyArray<string>;
   /** Runs across every query, newest first, capped at `MAX_SQL_HISTORY_ENTRIES`. */
@@ -141,6 +149,12 @@ interface WorkspaceSqlState {
   toggleExplorerFolded: () => void;
   /** Remember the file a table was imported from. */
   setTableSource: (tableName: string, format: SqlImportFormat) => void;
+  /** Remember the remote read query a Copy to Local table came from. */
+  setCopiedTable: (tableName: string, recipe: SqlCopiedTableRecipe) => void;
+  /** Clear stored import/copy metadata for one table (case-insensitive). */
+  clearTableMetadata: (tableName: string) => void;
+  /** Move stored import/copy metadata when a Local table is renamed. */
+  renameTableMetadata: (fromName: string, toName: string) => void;
   /** Forget sources of tables that no longer exist (dropped in SQL, say). */
   pruneTableSources: (liveTableNames: ReadonlyArray<string>) => void;
 
@@ -166,6 +180,7 @@ function createInitialState(): Pick<
   | 'storageRequestedMode'
   | 'explorerFolded'
   | 'tableSources'
+  | 'copiedTables'
   | 'openQueryIds'
   | 'history'
 > {
@@ -177,6 +192,7 @@ function createInitialState(): Pick<
     storageRequestedMode: 'memory',
     explorerFolded: false,
     tableSources: {},
+    copiedTables: {},
     openQueryIds: [],
     history: [],
   };
@@ -193,15 +209,65 @@ function neighbourTab(openIds: ReadonlyArray<string>, closingId: string): string
 // Declared before the store: persist rehydrates synchronously when it is created.
 const IMPORT_FORMATS: ReadonlySet<string> = new Set(['csv', 'json', 'parquet']);
 
+const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+const isSafeTableKey = (name: string): boolean => name.length > 0 && !UNSAFE_OBJECT_KEYS.has(name);
+
+function setOwnKey<T>(target: Record<string, T>, key: string, value: T): void {
+  if (!isSafeTableKey(key)) return;
+  Object.defineProperty(target, key, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
+}
+
 function sanitizeTableSources(value: unknown): Record<string, SqlImportFormat> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
   const out: Record<string, SqlImportFormat> = {};
   for (const [name, format] of Object.entries(value as Record<string, unknown>)) {
-    if (typeof format === 'string' && IMPORT_FORMATS.has(format)) {
-      out[name] = format as SqlImportFormat;
+    if (isSafeTableKey(name) && typeof format === 'string' && IMPORT_FORMATS.has(format)) {
+      setOwnKey(out, name, format as SqlImportFormat);
     }
   }
   return out;
+}
+
+function sanitizeCopiedTables(value: unknown): Record<string, SqlCopiedTableRecipe> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const out: Record<string, SqlCopiedTableRecipe> = {};
+  for (const [name, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (!isSafeTableKey(name) || !raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const entry = raw as Record<string, unknown>;
+    if (
+      typeof entry.connectionId === 'string' &&
+      entry.connectionId.length > 0 &&
+      entry.connectionId.length <= 128 &&
+      typeof entry.sql === 'string' &&
+      entry.sql.trim().length > 0 &&
+      entry.sql.length <= MAX_QUERY_BYTES
+    ) {
+      setOwnKey(out, name, { connectionId: entry.connectionId, sql: entry.sql });
+    }
+  }
+  return out;
+}
+
+function withoutTableKey<T>(record: Readonly<Record<string, T>>, targetName: string): Record<string, T> {
+  const lower = targetName.toLowerCase();
+  const out: Record<string, T> = {};
+  for (const [key, val] of Object.entries(record)) {
+    if (isSafeTableKey(key) && key.toLowerCase() !== lower) setOwnKey(out, key, val);
+  }
+  return out;
+}
+
+function findByTableKey<T>(record: Readonly<Record<string, T>>, targetName: string): T | undefined {
+  const lower = targetName.toLowerCase();
+  for (const [key, val] of Object.entries(record)) {
+    if (key.toLowerCase() === lower) return val;
+  }
+  return undefined;
 }
 
 const maskedQueries = new WeakMap<SqlQueryV1, SqlQueryV1>();
@@ -437,17 +503,73 @@ export const useWorkspaceSqlStore = create<WorkspaceSqlState>()(
       toggleExplorerFolded: () =>
         set((state) => ({ explorerFolded: !state.explorerFolded })),
       setTableSource: (tableName, format) =>
+        set((state) => {
+          if (!isSafeTableKey(tableName)) return state;
+          const tableSources = withoutTableKey(state.tableSources, tableName);
+          setOwnKey(tableSources, tableName, format);
+          return {
+            tableSources,
+            copiedTables: withoutTableKey(state.copiedTables, tableName),
+          };
+        }),
+      setCopiedTable: (tableName, recipe) =>
+        set((state) => {
+          if (!isSafeTableKey(tableName)) return state;
+          const copiedTables = withoutTableKey(state.copiedTables, tableName);
+          setOwnKey(copiedTables, tableName, recipe);
+          return {
+            copiedTables,
+            tableSources: withoutTableKey(state.tableSources, tableName),
+          };
+        }),
+      clearTableMetadata: (tableName) =>
         set((state) => ({
-          tableSources: { ...state.tableSources, [tableName]: format },
+          tableSources: withoutTableKey(state.tableSources, tableName),
+          copiedTables: withoutTableKey(state.copiedTables, tableName),
         })),
+      renameTableMetadata: (fromName, toName) =>
+        set((state) => {
+          if (!isSafeTableKey(toName)) return state;
+          const source = findByTableKey(state.tableSources, fromName);
+          const copied = findByTableKey(state.copiedTables, fromName);
+          const nextSources = withoutTableKey(withoutTableKey(state.tableSources, fromName), toName);
+          const nextCopied = withoutTableKey(withoutTableKey(state.copiedTables, fromName), toName);
+          if (source !== undefined) setOwnKey(nextSources, toName, source);
+          if (copied !== undefined) setOwnKey(nextCopied, toName, copied);
+          return { tableSources: nextSources, copiedTables: nextCopied };
+        }),
       pruneTableSources: (liveTableNames) =>
         set((state) => {
-          const live = new Set(liveTableNames);
-          const kept = Object.entries(state.tableSources).filter(([name]) =>
-            live.has(name)
+          const canonicalByLower = new Map(
+            liveTableNames.filter(isSafeTableKey).map((name) => [name.toLowerCase(), name])
           );
-          if (kept.length === Object.keys(state.tableSources).length) return state;
-          return { tableSources: Object.fromEntries(kept) };
+          const nextSources: Record<string, SqlImportFormat> = {};
+          let sourcesChanged = false;
+          for (const [name, format] of Object.entries(state.tableSources)) {
+            const canonical = canonicalByLower.get(name.toLowerCase());
+            if (canonical === undefined) {
+              sourcesChanged = true;
+            } else {
+              if (canonical !== name) sourcesChanged = true;
+              setOwnKey(nextSources, canonical, format);
+            }
+          }
+          const nextCopied: Record<string, SqlCopiedTableRecipe> = {};
+          let copiedChanged = false;
+          for (const [name, recipe] of Object.entries(state.copiedTables)) {
+            const canonical = canonicalByLower.get(name.toLowerCase());
+            if (canonical === undefined) {
+              copiedChanged = true;
+            } else {
+              if (canonical !== name) copiedChanged = true;
+              setOwnKey(nextCopied, canonical, recipe);
+            }
+          }
+          if (!sourcesChanged && !copiedChanged) return state;
+          return {
+            ...(sourcesChanged ? { tableSources: nextSources } : {}),
+            ...(copiedChanged ? { copiedTables: nextCopied } : {}),
+          };
         }),
 
       getQuery: (id) => get().queries.find((q) => q.id === id),
@@ -474,12 +596,21 @@ export const useWorkspaceSqlStore = create<WorkspaceSqlState>()(
           const surviving = list.filter((entry) => !isTransientSqlResponse(entry) && !isRemoteSqlResponse(entry));
           if (surviving.length > 0) persistedResponses[qid] = surviving;
         }
+        const persistedCopiedTables: Record<string, SqlCopiedTableRecipe> = {};
+        for (const [name, recipe] of Object.entries(state.copiedTables)) {
+          if (!isSafeTableKey(name)) continue;
+          setOwnKey(persistedCopiedTables, name, {
+            connectionId: recipe.connectionId,
+            sql: maskForConnection(recipe.sql, recipe.connectionId),
+          });
+        }
         return {
           queries: state.queries.map(persistedQuery),
           responsesByQueryId: persistedResponses,
           activeQueryId: state.activeQueryId,
           explorerFolded: state.explorerFolded,
           tableSources: state.tableSources,
+          copiedTables: persistedCopiedTables,
           openQueryIds: state.openQueryIds,
           history: state.history,
         };
@@ -535,6 +666,7 @@ export const useWorkspaceSqlStore = create<WorkspaceSqlState>()(
           }
           merged.explorerFolded = p.explorerFolded === true;
           merged.tableSources = sanitizeTableSources(p.tableSources);
+          merged.copiedTables = sanitizeCopiedTables(p.copiedTables);
           const liveIds = new Set(merged.queries.map((q) => q.id));
           // Stores from before query tabs open only the query that was active.
           merged.openQueryIds = Array.isArray(p.openQueryIds)
@@ -575,6 +707,19 @@ attachCrossTabSync(useWorkspaceSqlStore, {
         const own = live.queries.find((entry) => entry.id === query.id);
         return own?.connectionId && persistedQuery(own).query === query.query ? { ...query, query: own.query } : query;
       }),
+      copiedTables: Object.fromEntries(
+        Object.entries(next.copiedTables).map(([name, recipe]) => {
+          const own = findByTableKey(live.copiedTables, name);
+          return [
+            name,
+            own &&
+            own.connectionId === recipe.connectionId &&
+            maskForConnection(own.sql, own.connectionId) === recipe.sql
+              ? own
+              : recipe,
+          ];
+        })
+      ),
       openQueryIds,
       activeQueryId:
         live.activeQueryId !== null && openQueryIds.includes(live.activeQueryId)

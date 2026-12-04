@@ -5,7 +5,7 @@ import { formatNumber } from '../i18n/formatNumber';
 import { dedupeTableName, isValidTableName, type SqlQueryV1, type SqlResponseV1 } from '../../shared/sqlWorkspace';
 import { isWriteSqlStatementOn, splitSqlStatements } from '../../shared/sqlStatements';
 import type { SqlRemoteEngine } from '../../shared/sqlConnections';
-import { executeQuery } from '../runtime/duckdbClient';
+import { executeQuery, executeSqlInTransaction } from '../runtime/duckdbClient';
 import { copyConnectionResultToLocal, CopyToLocalError } from '../runtime/sqlCopyToLocal';
 import { sqlDbBridge } from '../runtime/sqlRemote';
 import { buildColumnProfileQuery, profileableReadSql } from '../runtime/sqlColumnProfile';
@@ -13,6 +13,7 @@ import { buildSqlResponseCapsule } from '../runtime/sqlResponseCapsule';
 import { exportCapsuleOnDemand } from '../components/Editor/runCapsuleExportLoader';
 import { useEditorStore } from '../stores/editorStore';
 import { useUIStore } from '../stores/uiStore';
+import { useWorkspaceSqlStore } from '../stores/workspaceSqlStore';
 import { quoteSqlIdentifier } from '../components/SqlWorkspace/sqlResultFormatters';
 import { rowsToPythonSource } from '../components/SqlWorkspace/sqlResultExport';
 import type { SqlResultHandoffs } from '../components/SqlWorkspace/SqlExportDialog';
@@ -39,6 +40,8 @@ interface HandoffInput {
   /** The query whose run is on screen; absent for a table opened from the Explorer. */
   query: SqlQueryV1 | undefined;
   existingTableNames: ReadonlyArray<string>;
+  /** Unqualified base tables in `main` that may be atomically replaced; views stay excluded. */
+  replaceableTableNames?: ReadonlyArray<string>;
   timeoutMs: number;
   onTableCreated: () => void;
 }
@@ -56,6 +59,7 @@ export function useSqlResultHandoffs({
   source,
   query,
   existingTableNames,
+  replaceableTableNames = [],
   timeoutMs,
   onTableCreated,
 }: HandoffInput): SqlResultHandoffs {
@@ -103,7 +107,38 @@ export function useSqlResultHandoffs({
       handoffs.saveAsTable = {
         suggestedName: dedupeTableName('result', existingTableNames),
         existingNames: existingTableNames,
-        onSave: async tableName => {
+        replaceableNames: replaceableTableNames,
+        onSave: async (tableName, context) => {
+          const replace = context?.replace === true;
+          if (replace) {
+            const allowed = replaceableTableNames.some(
+              (existing) => existing.toLowerCase() === tableName.toLowerCase()
+            );
+            if (!allowed) {
+              notice('error', 'sqlWorkspace.import.nameTaken');
+              return false;
+            }
+            const staging = `__lingua_replace_${crypto.randomUUID().replaceAll('-', '_')}`;
+            const outcomes = await executeSqlInTransaction(
+              [
+                `CREATE TABLE ${quoteSqlIdentifier(staging)} AS ${readSource}`,
+                `DROP TABLE IF EXISTS ${quoteSqlIdentifier(tableName)}`,
+                `ALTER TABLE ${quoteSqlIdentifier(staging)} RENAME TO ${quoteSqlIdentifier(tableName)}`,
+              ],
+              { timeoutMs }
+            );
+            const failed = outcomes.find((entry) => entry.status !== 'success' && entry.status !== 'too-large');
+            if (outcomes.length !== 3 || failed !== undefined) {
+              notice('error', 'sqlWorkspace.handoff.tableFailed', {
+                detail: failed?.errorMessage ?? failed?.status ?? 'transaction-aborted',
+              });
+              return false;
+            }
+            useWorkspaceSqlStore.getState().clearTableMetadata(tableName);
+            notice('success', 'sqlWorkspace.handoff.tableReplaced', { name: tableName });
+            onTableCreated();
+            return true;
+          }
           const outcome = await executeQuery(
             `CREATE TABLE ${quoteSqlIdentifier(tableName)} AS ${readSource};`,
             { timeoutMs }
@@ -129,7 +164,18 @@ export function useSqlResultHandoffs({
         copy: true,
         suggestedName: dedupeTableName(isValidTableName(copySource.name) ? copySource.name : 'result', existingTableNames),
         existingNames: existingTableNames,
+        replaceableNames: replaceableTableNames,
         onSave: async (tableName, context) => {
+          const replace = context?.replace === true;
+          if (
+            replace &&
+            !replaceableTableNames.some(
+              (existing) => existing.toLowerCase() === tableName.toLowerCase()
+            )
+          ) {
+            notice('error', 'sqlWorkspace.import.nameTaken');
+            return false;
+          }
           try {
             const copied = await copyConnectionResultToLocal({
               db,
@@ -138,10 +184,15 @@ export function useSqlResultHandoffs({
               sql: copySql,
               table: tableName,
               timeoutMs,
+              ...(replace ? { replace: true } : {}),
               ...(context?.signal ? { signal: context.signal } : {}),
               ...(context?.onProgress ? { onProgress: context.onProgress } : {}),
             });
-            notice(copied.truncated ? 'warning' : 'success', copied.truncated ? 'sqlWorkspace.handoff.copiedTruncated' : 'sqlWorkspace.handoff.copied', {
+            useWorkspaceSqlStore.getState().setCopiedTable(tableName, {
+              connectionId: copySource.connectionId,
+              sql: copySql,
+            });
+            notice(copied.truncated ? 'warning' : 'success', copied.truncated ? 'sqlWorkspace.handoff.copiedTruncated' : replace ? 'sqlWorkspace.handoff.copiedReplaced' : 'sqlWorkspace.handoff.copied', {
               name: tableName,
               count: copied.rowCount,
               formatted: formatNumber(copied.rowCount, i18n.language),
@@ -182,5 +233,5 @@ export function useSqlResultHandoffs({
       };
     }
     return handoffs;
-  }, [response, copySource, source, query, existingTableNames, timeoutMs, onTableCreated, t, i18n.language]);
+  }, [response, copySource, source, query, existingTableNames, replaceableTableNames, timeoutMs, onTableCreated, t, i18n.language]);
 }
