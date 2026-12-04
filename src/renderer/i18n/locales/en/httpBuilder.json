@@ -202,5 +202,12 @@
   "httpWorkspace.pipeline.phase.cancelled": "Pipeline cancelled.",
   "httpWorkspace.pipeline.status.passed": "Passed",
   "httpWorkspace.pipeline.status.failed": "Failed",
-  "httpWorkspace.pipeline.status.skipped": "Skipped"
+  "httpWorkspace.pipeline.status.skipped": "Skipped",
+  "httpWorkspace.response.queryInSql": "Query in SQL",
+  "httpWorkspace.response.queryInSqlTitle": "Load this response into a Local DuckDB table and open SQL Workspace",
+  "httpWorkspace.response.queryInSqlSuccess": "Loaded {{count}} rows into Local table {{table}}.",
+  "httpWorkspace.response.queryInSqlEmpty": "This response has no rows to load into SQL.",
+  "httpWorkspace.response.queryInSqlTooLarge": "This response exceeds the 25 MiB SQL import limit.",
+  "httpWorkspace.response.queryInSqlUnsupported": "Only JSON, NDJSON, and CSV responses can be queried in SQL.",
+  "httpWorkspace.response.queryInSqlFailed": "Could not load response into SQL: {{detail}}"
 }
