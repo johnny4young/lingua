@@ -4162,6 +4162,8 @@
   "universalDrop.openedJson": "Opened {{name}} in a new scratchpad.",
   "universalDrop.sqlImportBusy": "Finish the current SQL import before dropping {{name}}.",
   "universalDrop.sqlImportRemote": "Switch the SQL workspace to the Local connection to import {{name}}.",
+  "universalDrop.sqlImportQueueFull_one": "Queued the first {{limit}} files; {{count}} more file was skipped.",
+  "universalDrop.sqlImportQueueFull_other": "Queued the first {{limit}} files; {{count}} more files were skipped.",
   "settings.quickLauncher.title": "Global Quick Launcher",
   "settings.quickLauncher.toggleLabel": "Enable system-wide hotkey",
   "settings.quickLauncher.description": "Focus Lingua and open Command Palette from any app.",

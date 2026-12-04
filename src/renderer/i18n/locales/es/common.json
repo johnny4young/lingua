@@ -4162,6 +4162,8 @@
   "universalDrop.openedJson": "Se abrió {{name}} en un nuevo scratchpad.",
   "universalDrop.sqlImportBusy": "Termina la importación SQL en curso antes de soltar {{name}}.",
   "universalDrop.sqlImportRemote": "Cambia el espacio de trabajo SQL a la conexión Local para importar {{name}}.",
+  "universalDrop.sqlImportQueueFull_one": "Se pusieron en cola los primeros {{limit}} archivos; se omitió {{count}} archivo más.",
+  "universalDrop.sqlImportQueueFull_other": "Se pusieron en cola los primeros {{limit}} archivos; se omitieron {{count}} archivos más.",
   "settings.quickLauncher.title": "Lanzador rápido global",
   "settings.quickLauncher.toggleLabel": "Activa el atajo en todo el sistema",
   "settings.quickLauncher.description": "Enfoca Lingua y abre la paleta de comandos desde cualquier aplicación.",
