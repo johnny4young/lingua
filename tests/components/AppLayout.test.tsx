@@ -745,6 +745,25 @@ describe('AppLayout responsive shell', () => {
       });
       expect(screen.queryByTestId('project-terminal-panel')).toBeNull();
     });
+
+    it('mounts no hidden terminal in the vertical layout strip, which can never show it', async () => {
+      openProjectWithTestsAndTerminal(900);
+      useSettingsStore.setState({ layoutPreset: 'vertical' });
+      useProjectTerminalStore.setState({
+        rootId: asRootId('root-alpha'),
+        projectName: 'Alpha',
+        status: 'running',
+        sessionId: 'session-live',
+        shellName: 'zsh',
+      });
+      useUIStore.setState({ sidebarVisible: false, consoleVisible: true, activeBottomPanel: 'project-terminal' });
+
+      await renderLayout();
+      expect(await screen.findByTestId('project-terminal-panel')).toBeTruthy();
+
+      act(() => useUIStore.getState().setConsoleVisible(false));
+      expect(screen.queryByTestId('project-terminal-panel')).toBeNull();
+    });
   });
 
   it('keeps the editor mounted while the dock folds and opens', async () => {

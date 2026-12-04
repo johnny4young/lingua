@@ -228,6 +228,8 @@ export function ProjectTerminalPanel({
         return;
       }
       try {
+        // A terminal opened while hidden has no cell size until xterm measures it on reveal.
+        if (!fitAddon.proposeDimensions()) return;
         fitAddon.fit();
         const cols = terminal.cols;
         const rows = terminal.rows;

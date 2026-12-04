@@ -25,6 +25,7 @@ const xterm = vi.hoisted(() => ({
   }>,
   fitCalls: 0,
   nextFitSize: null as { cols: number; rows: number } | null,
+  measured: true,
 }));
 
 vi.mock('@xterm/xterm', () => ({
@@ -59,6 +60,7 @@ vi.mock('@xterm/addon-fit', () => ({
         terminal.rows = xterm.nextFitSize.rows;
       }
     });
+    proposeDimensions = vi.fn(() => (xterm.measured ? { cols: 100, rows: 30 } : undefined));
     dispose = vi.fn();
   },
 }));
@@ -137,6 +139,7 @@ beforeEach(async () => {
   xterm.instances.length = 0;
   xterm.fitCalls = 0;
   xterm.nextFitSize = null;
+  xterm.measured = true;
   resizeObservers.length = 0;
   _resetProjectTerminalListenersForTests();
   start = vi.fn().mockResolvedValue({ ok: true, sessionId: 'session-a', shellName: 'zsh' });
@@ -337,6 +340,31 @@ describe('ProjectTerminalPanel', () => {
         frames.flush();
       });
       expect(resize).toHaveBeenCalledTimes(1);
+    } finally {
+      frames.restore();
+    }
+  });
+
+  it('sends no resize before xterm has measured its cells', async () => {
+    const frames = createManualAnimationFrames();
+    try {
+      useProjectTerminalStore.setState({ status: 'running', sessionId: 'session-a', shellName: 'zsh' });
+      render(<ProjectTerminalPanel binding={binding} />);
+      const container = await screen.findByTestId('project-terminal-xterm');
+      setElementSize(container, 784, 208);
+      xterm.measured = false;
+      act(() => frames.flush());
+      expect(xterm.fitCalls).toBe(0);
+      expect(resize).not.toHaveBeenCalled();
+
+      xterm.measured = true;
+      xterm.nextFitSize = { cols: 108, rows: 13 };
+      const observer = resizeObservers.find(entry => entry.node === container)!;
+      act(() => {
+        observer.callback([], {} as ResizeObserver);
+        frames.flush();
+      });
+      expect(resize).toHaveBeenCalledWith('session-a', 108, 13);
     } finally {
       frames.restore();
     }
