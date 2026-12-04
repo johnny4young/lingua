@@ -500,7 +500,13 @@ export function SqlExplorer({
         </div>
       ) : null}
       {showSchema ? (
-        <div className="min-h-0 flex-1 overflow-y-auto" data-testid="sql-explorer-schema-pane">
+        <div
+          className={cn(
+            'flex-1 overflow-y-auto',
+            activeSection === 'split' ? 'min-h-20' : 'min-h-0'
+          )}
+          data-testid="sql-explorer-schema-pane"
+        >
           <div className="py-[5px]">
           {remote ? (
             renderRemoteTree(collapseSignal)
@@ -682,8 +688,8 @@ export function SqlExplorer({
         <div
           data-testid="sql-explorer-queries-pane"
           className={cn(
-            'overflow-y-auto',
-            activeSection === 'queries' ? 'min-h-0 flex-1' : 'max-h-[42%] shrink-0'
+            'min-h-0 overflow-y-auto',
+            activeSection === 'queries' ? 'flex-1' : 'max-h-[38%] shrink'
           )}
         >
           {children}
