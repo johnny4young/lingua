@@ -484,6 +484,28 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
     }
   };
   const handleInsertPredicate = (predicate: string) => setPredicateSignal((prev) => ({ text: predicate, nonce: (prev?.nonce ?? 0) + 1 }));
+  const activeQueryInstantCollapsed =
+    activeQuery !== undefined && collapsedInstantQueryIds.has(activeQuery.id);
+  const setActiveQueryInstantCollapsed = useCallback(
+    (collapsed: boolean) => {
+      if (!activeQuery) return;
+      setCollapsedInstantQueryIds((prev) => {
+        const next = new Set(prev);
+        if (collapsed) next.add(activeQuery.id);
+        else next.delete(activeQuery.id);
+        return next;
+      });
+    },
+    [activeQuery]
+  );
+  const hasEmptyResult =
+    (runSetResponse ?? shownResponse) === null &&
+    !isExecuting &&
+    !tablePreview &&
+    !objectView &&
+    !showResultTabs;
+  const instantReplacesEmptyResult =
+    hasEmptyResult && Boolean(instantSql && activeQuery && instantPreviewActive && !activeQueryInstantCollapsed);
 
   const runBody =
     showResultTabs && view.kind === 'plan' && plan ? (
@@ -504,6 +526,7 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
         onApplyFix={handleApplyFix}
         onProfileQuery={handleProfileQuery}
         canRun={activeQuery !== undefined && runner.runningQueryId === null}
+        compactEmpty={instantReplacesEmptyResult}
         onRun={activeQuery ? () => runWhole(activeQuery) : undefined}
         onSaveSnippet={activeQuery && !tablePreview ? () => handleSaveSnippet(activeQuery) : undefined}
         {...(resultSource !== undefined && !runSetResponse ? { source: resultSource } : {})}
@@ -574,28 +597,6 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
     emptyState
   );
 
-  const activeQueryInstantCollapsed =
-    activeQuery !== undefined && collapsedInstantQueryIds.has(activeQuery.id);
-  const setActiveQueryInstantCollapsed = useCallback(
-    (collapsed: boolean) => {
-      if (!activeQuery) return;
-      setCollapsedInstantQueryIds((prev) => {
-        const next = new Set(prev);
-        if (collapsed) next.add(activeQuery.id);
-        else next.delete(activeQuery.id);
-        return next;
-      });
-    },
-    [activeQuery]
-  );
-  const hasEmptyResult =
-    (runSetResponse ?? shownResponse) === null &&
-    !isExecuting &&
-    !tablePreview &&
-    !objectView &&
-    !showResultTabs;
-  const instantReplacesEmptyResult =
-    hasEmptyResult && Boolean(instantSql && activeQuery && instantPreviewActive && !activeQueryInstantCollapsed);
   const showRemoteInstantHint = Boolean(
     activeConnection &&
       activeQuery &&
@@ -615,11 +616,11 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
       resizeTargetMinimumSize={{ coarse: 24, fine: 24 }}
       className="h-full min-h-0"
     >
-      <Panel id="sql-editor-pane" defaultSize="50%" minSize={96}>
+      <Panel id="sql-editor-pane" defaultSize="40%" minSize={96}>
         {editorPane}
       </Panel>
       <ResizeHandle orientation="horizontal" />
-      <Panel id="sql-results-pane" defaultSize="50%" minSize={140}>
+      <Panel id="sql-results-pane" defaultSize="60%" minSize={140}>
         {/* A short pane scrolls as a whole, so the preview keeps its rows and the results stay in reach. */}
         <div className="flex h-full min-h-0 flex-col overflow-y-auto">
           {runner.stuck ? (
@@ -660,7 +661,9 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
           {showResultTabs ? (
             <SqlResultTabs runSet={runSet} hasPlan={plan !== null} view={view} onSelect={runner.setView} />
           ) : null}
-          {instantReplacesEmptyResult ? null : (
+          {instantReplacesEmptyResult ? (
+            <div className="shrink-0">{resultBody}</div>
+          ) : (
             <div className="min-h-[6.5rem] flex-1">{resultBody}</div>
           )}
         </div>

@@ -1126,12 +1126,14 @@ describe('SqlWorkspacePanel Instant SQL', () => {
     expect(seen).toContain('SELECT * FROM (\nSELECT 7 AS v\n) AS lingua_instant LIMIT 1000');
     const results = document.querySelector('[data-panel-id="sql-results-pane"]')!;
     expect(results.contains(screen.getByTestId('sql-instant-preview'))).toBe(true);
-    // Replaces the duplicate empty-result CTA while Instant SQL is actively previewing an unrun query
-    expect(screen.queryByTestId('sql-result-preview-run')).toBeNull();
+    // Collapses the unrun empty-result placeholder to a compact footer bar while Instant SQL fills the pane
+    expect(screen.getByTestId('sql-result-preview').getAttribute('data-state')).toBe('empty');
+    expect(screen.getByTestId('sql-result-preview').getAttribute('data-compact')).toBe('true');
 
-    // Toggling Instant off from the editor header brings back the empty-result state
+    // Toggling Instant off from the editor header brings back the full empty-result state
     fireEvent.click(screen.getByTestId('sql-editor-instant-toggle'));
     expect(screen.queryByTestId('sql-instant-preview')).toBeNull();
+    expect(screen.getByTestId('sql-result-preview').getAttribute('data-compact')).toBeNull();
     expect(screen.getByTestId('sql-result-preview-run')).toBeTruthy();
     useSettingsStore.setState({ sqlWorkspaceInstantPreview: true });
   });
@@ -1141,6 +1143,7 @@ describe('SqlWorkspacePanel Instant SQL', () => {
     render(<SqlWorkspacePanel />);
     const preview = await screen.findByTestId('sql-instant-preview');
     expect(preview.textContent).toContain('DML / DDL never auto-run');
+    expect(screen.getByTestId('sql-result-preview').getAttribute('data-compact')).toBeNull();
     expect(screen.getByTestId('sql-result-preview-run')).toBeTruthy();
   });
 
