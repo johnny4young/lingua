@@ -27,7 +27,7 @@
   "sqlWorkspace.instant.breakdown.openHint": "Break down {{name}} — inspect sub-expression NULLs and zero divisors",
   "sqlWorkspace.instant.breakdown.openFlaggedHint": "Break down {{name}} — sample contains NULL or ±∞ / NaN",
   "sqlWorkspace.instant.toggleLabel": "Instant",
-  "sqlWorkspace.instant.toggleOnHint": "Instant SQL is on (samples 1,000 rows on Local DuckDB). Click to turn off",
+  "sqlWorkspace.instant.toggleOnHint": "Instant SQL is on (samples {{rows}} rows on Local DuckDB). Click to turn off",
   "sqlWorkspace.instant.toggleOffHint": "Instant SQL is off. Click to enable live Local previews",
   "sqlWorkspace.instant.localOnlyShort": "Instant · Local only",
   "sqlWorkspace.instant.localOnlyHint": "Instant SQL runs on Local DuckDB only so remote connections never auto-run queries while you type.",

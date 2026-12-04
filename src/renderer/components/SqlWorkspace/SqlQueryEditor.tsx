@@ -46,6 +46,7 @@ import type { SqlSchemaTable } from './sqlExplorerModel';
 import type { SqlEngineKind } from '../../../shared/sqlConnections';
 import type { SqlFunctionEntry } from '../../../shared/sqlCompletionContext';
 import { sqlDialect } from '../../../shared/sqlDialect';
+import { INSTANT_SAMPLE_ROWS } from '../../../shared/sqlCtePreview';
 
 /** 1-based place of one statement among the statements of its editor. */
 export interface SqlStatementPosition {
@@ -413,7 +414,8 @@ export function SqlQueryEditor({
             title={t(
               instantEnabled
                 ? 'sqlWorkspace.instant.toggleOnHint'
-                : 'sqlWorkspace.instant.toggleOffHint'
+                : 'sqlWorkspace.instant.toggleOffHint',
+              { rows: formatNumber(INSTANT_SAMPLE_ROWS, i18n.language) }
             )}
             onClick={() => setInstantEnabled(!instantEnabled)}
             className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2 text-body-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 ${

@@ -27,7 +27,7 @@
   "sqlWorkspace.instant.breakdown.openHint": "Desglosar {{name}} — inspecciona NULL y divisores en cero por subexpresión",
   "sqlWorkspace.instant.breakdown.openFlaggedHint": "Desglosar {{name}} — la muestra contiene NULL o ±∞ / NaN",
   "sqlWorkspace.instant.toggleLabel": "Instantáneo",
-  "sqlWorkspace.instant.toggleOnHint": "SQL instantáneo activo (toma una muestra de 1,000 filas en Local). Haz clic para desactivar",
+  "sqlWorkspace.instant.toggleOnHint": "SQL instantáneo activo (toma una muestra de {{rows}} filas en Local). Haz clic para desactivar",
   "sqlWorkspace.instant.toggleOffHint": "SQL instantáneo desactivado. Haz clic para activar vistas previas en Local",
   "sqlWorkspace.instant.localOnlyShort": "Instantáneo · Solo Local",
   "sqlWorkspace.instant.localOnlyHint": "SQL instantáneo solo corre en Local (DuckDB) para nunca ejecutar consultas solas en conexiones remotas.",
