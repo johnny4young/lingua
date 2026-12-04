@@ -250,6 +250,15 @@ function terminateSessionProcess(
   session.coalesceChunks = [];
   session.coalesceChars = 0;
   sessions.delete(session.sessionId);
+  // A paused ConPTY can block kill() until its output is read, so drain before stopping.
+  if (session.paused) {
+    session.paused = false;
+    try {
+      session.process.resume();
+    } catch {
+      // Already gone.
+    }
+  }
   const pid = typeof session.process.pid === 'number' && session.process.pid > 0 ? session.process.pid : undefined;
   let exitPromise: Promise<void> | null = null;
   const isWin = session.platform === 'win32';

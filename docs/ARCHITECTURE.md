@@ -2100,7 +2100,11 @@ The capability and lifecycle contract is:
   sizes, then stops sessions when the root capability is revoked, the renderer
   is destroyed, reloaded or crashes, or the app quits;
 - the renderer retains a bounded transcript so output survives panel hiding and
-  a natural shell exit without making terminal history persistent on disk.
+  a natural shell exit without making terminal history persistent on disk;
+- main coalesces PTY output into one IPC message per 8 ms or 32 KiB and pauses
+  the PTY once 256 KiB are unacknowledged; the renderer acknowledges what xterm
+  has parsed, or acknowledges at once while no terminal is mounted, and main
+  resumes at 64 KiB and before any stop.
 
 This boundary controls ownership and accidental secret inheritance; it does
 not sandbox shell commands. A shell that starts under the approved project can

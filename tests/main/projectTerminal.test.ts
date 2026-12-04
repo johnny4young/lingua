@@ -382,4 +382,23 @@ describe('project terminal output coalescing and flow control', () => {
       vi.useRealTimers();
     }
   });
+
+  it('resumes a paused PTY before killing it, so a stop never waits on unread output', async () => {
+    vi.useFakeTimers();
+    try {
+      const { pty, start } = harness(34);
+      const result = await start();
+      if (!result.ok) throw new Error('expected terminal start');
+      const chunk = 'k'.repeat(32 * 1024);
+      for (let i = 0; i < 8; i += 1) pty.emit('data', chunk);
+      expect(pty.pause).toHaveBeenCalledTimes(1);
+
+      expect(stopProjectTerminal(result.sessionId, 34)).toBe(true);
+      expect(pty.resume).toHaveBeenCalledTimes(1);
+      expect(pty.kill).toHaveBeenCalled();
+      expect(pty.resume.mock.invocationCallOrder[0]!).toBeLessThan(pty.kill.mock.invocationCallOrder[0]!);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
