@@ -202,5 +202,13 @@
   "httpWorkspace.pipeline.phase.cancelled": "Pipeline cancelado.",
   "httpWorkspace.pipeline.status.passed": "Correcto",
   "httpWorkspace.pipeline.status.failed": "Falló",
-  "httpWorkspace.pipeline.status.skipped": "Omitido"
+  "httpWorkspace.pipeline.status.skipped": "Omitido",
+  "httpWorkspace.response.queryInSql": "Consultar en SQL",
+  "httpWorkspace.response.queryInSqlTitle": "Cargar esta respuesta en una tabla Local de DuckDB y abrir el espacio SQL",
+  "httpWorkspace.response.queryInSqlSuccess_one": "Se cargó {{count}} fila en la tabla Local {{table}}.",
+  "httpWorkspace.response.queryInSqlSuccess_other": "Se cargaron {{count}} filas en la tabla Local {{table}}.",
+  "httpWorkspace.response.queryInSqlEmpty": "Esta respuesta no tiene filas para cargar en SQL.",
+  "httpWorkspace.response.queryInSqlTooLarge": "Esta respuesta supera el límite de importación SQL de {{limit}} MiB.",
+  "httpWorkspace.response.queryInSqlUnsupported": "Solo las respuestas JSON, NDJSON y CSV se pueden consultar en SQL.",
+  "httpWorkspace.response.queryInSqlFailed": "No se pudo cargar la respuesta en SQL: {{detail}}"
 }

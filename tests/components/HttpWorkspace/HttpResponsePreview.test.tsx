@@ -1,5 +1,18 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+
+const { queryHttpResponseInSqlMock } = vi.hoisted(() => ({
+  queryHttpResponseInSqlMock: vi.fn().mockResolvedValue({
+    ok: true,
+    tableName: 'releases',
+    rowCount: 1,
+    openedScratch: true,
+  }),
+}));
+vi.mock('../../../src/renderer/runtime/httpToSqlBridge', () => ({
+  queryHttpResponseInSql: queryHttpResponseInSqlMock,
+}));
+
 import { HttpResponsePreview } from '../../../src/renderer/components/HttpWorkspace/HttpResponsePreview';
 import type { HttpResponseV1 } from '../../../src/shared/httpWorkspace';
 
@@ -253,5 +266,33 @@ describe('JSON body tree', () => {
   it('renders a body that is not valid JSON as text', () => {
     render(<HttpResponsePreview response={json(null, { body: '{"broken": ' })} isExecuting={false} />);
     expect(screen.getByTestId('http-response-preview-body-text').textContent).toBe('{"broken": ');
+  });
+
+  it('offers Query in SQL on structured JSON/CSV bodies, invokes the bridge on click, and hides it on HTML or images', async () => {
+    queryHttpResponseInSqlMock.mockClear();
+    const res = json([{ id: 1, tag_name: 'v2.0.0' }]);
+    const { rerender } = render(
+      <HttpResponsePreview
+        response={res}
+        isExecuting={false}
+        requestName="Releases"
+      />
+    );
+    const btn = screen.getByTestId('http-response-query-in-sql');
+    fireEvent.click(btn);
+    await waitFor(() => {
+      expect(queryHttpResponseInSqlMock).toHaveBeenCalledWith({
+        response: res,
+        requestName: 'Releases',
+      });
+    });
+
+    rerender(
+      <HttpResponsePreview
+        response={makeResponse({ contentType: 'text/html', body: '<h1>Hi</h1>' })}
+        isExecuting={false}
+      />
+    );
+    expect(screen.queryByTestId('http-response-query-in-sql')).toBeNull();
   });
 });
