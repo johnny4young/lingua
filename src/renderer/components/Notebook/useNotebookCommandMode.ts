@@ -184,11 +184,8 @@ export function useNotebookCommandMode({
         target &&
         (target.tagName === 'TEXTAREA' ||
           target.tagName === 'INPUT' ||
-          // The cell-header language `<select>` is
-          // focusable; without this a keyboard user operating the
-          // selector (option type-ahead) would also trigger single-letter
-          // command-mode ops (j/k/d/a/b/m) on the cell.
           target.tagName === 'SELECT' ||
+          target.closest('[data-notebook-language-picker="true"]') !== null ||
           target.isContentEditable)
       ) {
         return;

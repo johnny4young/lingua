@@ -195,6 +195,12 @@ export interface NotebookState {
     cellId: string,
     language: NotebookCellLanguage
   ) => void;
+  /** Bind or clear a SQL code cell's cross-cell output variable name. */
+  setCellOutputVar: (
+    tabId: string,
+    cellId: string,
+    outputVar: string | null
+  ) => void;
   /** Reorder cells — move from index `fromIdx` to `toIdx`. */
   moveCell: (tabId: string, fromIdx: number, toIdx: number) => void;
   /** Set the outputs and per-line answers of a cell after a Run+settle. */

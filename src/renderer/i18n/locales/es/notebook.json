@@ -16,5 +16,13 @@
   "notebookToolbar.more": "Más acciones del notebook",
   "notebookCells.appendCode": "Código",
   "notebookCells.appendMarkdown": "Markdown",
-  "notebookAnswers.chartToggle": "Gráfico"
+  "notebookAnswers.chartToggle": "Gráfico",
+  "notebookCells.sqlEngineBadge": "Local · DuckDB",
+  "notebookCells.sqlEngineHint": "Consulta tablas en la sesión compartida Local DuckDB",
+  "notebookCells.sqlOutputVarPrefix": "como",
+  "notebookCells.sqlOutputVarPlaceholder": "filas_var",
+  "notebookCells.sqlOutputVarLabel": "Exponer filas SQL como variable",
+  "notebookCells.sqlOutputVarInvalid": "Usa un identificador válido (letras, dígitos y guion bajo; sin palabras reservadas)",
+  "notebookCells.availableVarsLabel": "Disponibles:",
+  "notebookCells.insertVarHint": "Insertar {{name}} en esta celda"
 }
