@@ -31,8 +31,10 @@ async function saveAndRun(page: Page, language: 'en' | 'es', utilities: string[]
   await page.getByTestId('utility-pipeline-editor-eject').click();
   await expect(page.getByRole('status').filter({ hasText: language === 'en' ? 'Saved this pipeline' : 'Guardaste este pipeline' }).first()).toBeVisible();
   const saved = await page.evaluate(() => localStorage.getItem('lingua-snippets') ?? '');
-  expect(saved).not.toContain(input);
-  const label = (JSON.parse(saved) as { state: { snippets: Array<{ label: string }> } }).state.snippets[0]!.label;
+  const snippet = (JSON.parse(saved) as { state: { snippets: Array<{ label: string; description: string; code: string }> } }).state.snippets[0]!;
+  // Only the user-visible fields: the id and createdAt are timestamps that can contain a numeric input.
+  expect(JSON.stringify([snippet.label, snippet.description, snippet.code])).not.toContain(input);
+  const label = snippet.label;
   expect(label).not.toBe('');
 
   await page.keyboard.press('Escape');
