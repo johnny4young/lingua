@@ -1126,6 +1126,22 @@ describe('SqlWorkspacePanel Instant SQL', () => {
     expect(seen).toContain('SELECT * FROM (\nSELECT 7 AS v\n) AS lingua_instant LIMIT 1000');
     const results = document.querySelector('[data-panel-id="sql-results-pane"]')!;
     expect(results.contains(screen.getByTestId('sql-instant-preview'))).toBe(true);
+    // Replaces the duplicate empty-result CTA while Instant SQL is actively previewing an unrun query
+    expect(screen.queryByTestId('sql-result-preview-run')).toBeNull();
+
+    // Toggling Instant off from the editor header brings back the empty-result state
+    fireEvent.click(screen.getByTestId('sql-editor-instant-toggle'));
+    expect(screen.queryByTestId('sql-instant-preview')).toBeNull();
+    expect(screen.getByTestId('sql-result-preview-run')).toBeTruthy();
+    useSettingsStore.setState({ sqlWorkspaceInstantPreview: true });
+  });
+
+  it('keeps the empty-result Run CTA visible below blocked DDL/DML Instant SQL badges', async () => {
+    useWorkspaceSqlStore.getState().updateQuery('q', { query: 'CREATE TABLE probe AS SELECT 1 AS x' });
+    render(<SqlWorkspacePanel />);
+    const preview = await screen.findByTestId('sql-instant-preview');
+    expect(preview.textContent).toContain('DML / DDL never auto-run');
+    expect(screen.getByTestId('sql-result-preview-run')).toBeTruthy();
   });
 
   it('stays off with its setting off', async () => {
