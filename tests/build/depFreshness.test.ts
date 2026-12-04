@@ -198,7 +198,11 @@ describe('dependency override hygiene', () => {
     // parent>child override in pnpm-workspace.yaml. Without it Monaco
     // resolves its declared (older) dompurify — a security regression.
     const workspace = readFileSync(PNPM_WORKSPACE_PATH, 'utf-8');
-    expect(workspace).toMatch(/["']?monaco-editor>dompurify["']?:\s*["']\^3\.4/u);
+    const rootSpec = pkg.dependencies?.dompurify ?? pkg.devDependencies?.dompurify;
+    expect(rootSpec).toBeDefined();
+    const pinned = /["']?monaco-editor>dompurify["']?:\s*["']([^"']+)["']/u.exec(workspace)?.[1];
+    // Lockstep with the root range, so a bump cannot leave Monaco on an older line.
+    expect(pinned).toBe(rootSpec);
     // The installed root dompurify is on the patched 3.4.x line.
     const rootDompurify = JSON.parse(
       readFileSync(resolve(ROOT, 'node_modules/dompurify/package.json'), 'utf-8')
