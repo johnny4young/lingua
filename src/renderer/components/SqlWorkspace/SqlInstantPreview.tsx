@@ -4,13 +4,15 @@
  * anything that writes, reads remotely or has side effects never auto-runs.
  */
 
-import { RefreshCw } from 'lucide-react';
+import { ChevronDown, ChevronRight, RefreshCw, X } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { formatNumber } from '../../i18n/formatNumber';
 import '../../i18n/sqlInstantCatalog';
 import { INSTANT_SAMPLE_ROWS, type InstantBlockReason } from '../../../shared/sqlCtePreview';
 import { INSTANT_TIMEOUT_MS, runInstantPreview } from '../../runtime/sqlInstantPreview';
+import { useSettingsStore } from '../../stores/settingsStore';
+import { useUIStore } from '../../stores/uiStore';
 import { cn } from '../../utils/cn';
 import { StatusBadge } from '../ui/StatusBadge';
 import { instantPreviewVisible, type InstantSqlChannel, type InstantSqlDraft } from './instantSqlChannel';
@@ -35,16 +37,36 @@ export interface SqlInstantPreviewProps {
   queryId: string;
   /** A Run is in flight; the preview waits for it. */
   busy: boolean;
+  /** When true, no run result exists below, so the preview fills the results area instead of capping at 45%. */
+  replacesEmptyResult?: boolean;
+  collapsed?: boolean;
+  onCollapsedChange?: (collapsed: boolean) => void;
 }
 
-export function SqlInstantPreview({ channel, queryId, busy }: SqlInstantPreviewProps) {
+export function SqlInstantPreview({
+  channel,
+  queryId,
+  busy,
+  replacesEmptyResult = false,
+  collapsed: controlledCollapsed,
+  onCollapsedChange,
+}: SqlInstantPreviewProps) {
   const { t, i18n } = useTranslation();
   const [state, setState] = useState<PreviewState>({ kind: 'idle' });
+  const [internalCollapsed, setInternalCollapsed] = useState(false);
+  const collapsed = controlledCollapsed ?? internalCollapsed;
+  const setCollapsed = useCallback(
+    (next: boolean) => {
+      if (controlledCollapsed === undefined) setInternalCollapsed(next);
+      onCollapsedChange?.(next);
+    },
+    [controlledCollapsed, onCollapsedChange]
+  );
   const snapshot = useSyncExternalStore(channel.subscribe, channel.snapshot);
   const plan = snapshot.draft?.plan ?? null;
   const visible = instantPreviewVisible(snapshot, queryId);
   const stuck = state.kind === 'stuck' && state.ran === snapshot.ran;
-  const sql = visible && !busy && !stuck ? plan?.sql : undefined;
+  const sql = visible && !collapsed && !busy && !stuck ? plan?.sql : undefined;
   const cte = plan?.cte;
 
   useEffect(() => {
@@ -75,6 +97,14 @@ export function SqlInstantPreview({ channel, queryId, busy }: SqlInstantPreviewP
     setState((prev) => ({ kind: 'stuck', ran: channel.snapshot().ran, ...(prev.shown ? { shown: prev.shown } : {}) }));
   }, [channel]);
 
+  const handleTurnOff = useCallback(() => {
+    useSettingsStore.getState().setSqlWorkspaceInstantPreview(false);
+    useUIStore.getState().pushStatusNotice({
+      tone: 'info',
+      messageKey: 'sqlWorkspace.instant.turnedOffNotice',
+    });
+  }, []);
+
   if (!visible || !plan) return null;
   // A verdict on other SQL says nothing about this one.
   const verdict = (state.kind === 'rejected' || state.kind === 'blocked') && state.sql === plan.sql ? state : undefined;
@@ -91,10 +121,29 @@ export function SqlInstantPreview({ channel, queryId, busy }: SqlInstantPreviewP
   return (
     <section
       data-testid="sql-instant-preview"
+      data-collapsed={collapsed || undefined}
       aria-label={t('sqlWorkspace.instant.label')}
-      className="flex max-h-[max(45%,9.5rem)] min-h-0 shrink-0 flex-col border-b border-border-subtle bg-bg-panel has-[[data-breakdown-open]]:max-h-[max(70%,9.5rem)]"
+      className={cn(
+        'flex min-h-0 flex-col border-b border-border-subtle bg-bg-panel',
+        collapsed
+          ? 'shrink-0'
+          : replacesEmptyResult
+            ? 'flex-1'
+            : 'max-h-[max(45%,9.5rem)] shrink-0 has-[[data-breakdown-open]]:max-h-[max(70%,9.5rem)]'
+      )}
     >
-      <header className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-1.5">
+      <header className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 px-3 py-1.5">
+        <button
+          type="button"
+          data-testid="sql-instant-collapse"
+          aria-expanded={!collapsed}
+          aria-label={t(collapsed ? 'sqlWorkspace.instant.expand' : 'sqlWorkspace.instant.collapse')}
+          title={t(collapsed ? 'sqlWorkspace.instant.expand' : 'sqlWorkspace.instant.collapse')}
+          onClick={() => setCollapsed(!collapsed)}
+          className="focus-ring inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-fg-muted transition-colors hover:bg-bg-panel-alt hover:text-fg-base"
+        >
+          {collapsed ? <ChevronRight size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
+        </button>
         {blocked ? (
           <StatusBadge tone="warning">{t(`sqlWorkspace.instant.blocked.${blocked}`)}</StatusBadge>
         ) : (
@@ -153,9 +202,27 @@ export function SqlInstantPreview({ channel, queryId, busy }: SqlInstantPreviewP
             })}
           </nav>
         ) : null}
+        <button
+          type="button"
+          data-testid="sql-instant-turn-off"
+          aria-label={t('sqlWorkspace.instant.turnOff')}
+          title={t('sqlWorkspace.instant.turnOff')}
+          onClick={handleTurnOff}
+          className={cn(
+            'focus-ring inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-fg-subtle transition-colors hover:bg-bg-panel-alt hover:text-fg-base',
+            plan.crumbs.length === 0 && 'ml-auto'
+          )}
+        >
+          <X size={13} aria-hidden="true" />
+        </button>
       </header>
-      {!blocked && (state.kind === 'error' || state.kind === 'timeout' || state.kind === 'unavailable' || stuck) ? (
-        <p role="status" data-testid="sql-instant-error" className="truncate px-3 pb-1.5 font-mono text-caption text-error-fg" title={state.kind === 'error' ? state.message : undefined}>
+      {!collapsed && !blocked && (state.kind === 'error' || state.kind === 'timeout' || state.kind === 'unavailable' || stuck) ? (
+        <div
+          role="status"
+          tabIndex={0}
+          data-testid="sql-instant-error"
+          className="focus-ring mx-3 mb-2 max-h-28 shrink-0 overflow-y-auto rounded-md border border-error/30 bg-error/10 px-2.5 py-1.5 font-mono text-caption leading-relaxed whitespace-pre-wrap break-words text-error-fg"
+        >
           {state.kind === 'error'
             ? state.message
             : state.kind === 'unavailable'
@@ -163,9 +230,16 @@ export function SqlInstantPreview({ channel, queryId, busy }: SqlInstantPreviewP
               : stuck
                 ? t('sqlWorkspace.instant.stuck')
                 : t('sqlWorkspace.instant.timeout', { seconds: INSTANT_TIMEOUT_MS / 1000 })}
-        </p>
+        </div>
       ) : null}
-      {shown ? <SqlInstantTable shown={shown} dimmed={state.kind !== 'shown'} busy={busy || stuck || state.kind === 'running'} onStuck={pauseOnStuck} /> : null}
+      {!collapsed && shown ? (
+        <SqlInstantTable
+          shown={shown}
+          dimmed={state.kind !== 'shown'}
+          busy={busy || stuck || state.kind === 'running'}
+          onStuck={pauseOnStuck}
+        />
+      ) : null}
     </section>
   );
 }

@@ -253,4 +253,42 @@ describe('SqlInstantPreview', () => {
     expect(screen.getByTestId('sql-instant-meta').textContent).toBe('1,000+ rows · 4 ms');
     expect(screen.getByTestId('sql-instant-preview').textContent).toContain('900 more rows in the sample');
   });
+
+  it('wraps multi-line DuckDB errors cleanly, collapses/expands, and turns off Instant SQL', async () => {
+    const multilineError =
+      'Binder Error: Referenced column "budget_usd" not found in FROM clause!\nCandidate bindings: "event_id", "country"\nLINE 1: SELECT budget_usd FROM events';
+    runInstantPreview.mockResolvedValueOnce({ kind: 'error', message: multilineError });
+    render(<SqlInstantPreview channel={channel} queryId="q1" busy={false} replacesEmptyResult />);
+    publish(channel, 'SELECT budget_usd FROM events', 10);
+    await settle();
+
+    const preview = screen.getByTestId('sql-instant-preview');
+    expect(preview.className).toContain('flex-1');
+    const errorEl = screen.getByTestId('sql-instant-error');
+    expect(errorEl.className).not.toContain('truncate');
+    expect(errorEl.className).toContain('whitespace-pre-wrap');
+    expect(errorEl.textContent).toBe(multilineError);
+
+    // Collapse hides the error/table body and pauses new runs while collapsed
+    fireEvent.click(screen.getByTestId('sql-instant-collapse'));
+    expect(preview.getAttribute('data-collapsed')).toBe('true');
+    expect(screen.queryByTestId('sql-instant-error')).toBeNull();
+    runInstantPreview.mockClear();
+    publish(channel, 'SELECT 42 AS answer', 10);
+    await settle();
+    expect(runInstantPreview).not.toHaveBeenCalled();
+
+    // Expanding immediately runs the pending preview
+    runInstantPreview.mockResolvedValueOnce(rows(42));
+    fireEvent.click(screen.getByTestId('sql-instant-collapse'));
+    await settle();
+    expect(runInstantPreview).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('sql-instant-table')).toBeTruthy();
+
+    // Turn-off flips the setting off
+    fireEvent.click(screen.getByTestId('sql-instant-turn-off'));
+    const { useSettingsStore } = await import('../../../src/renderer/stores/settingsStore');
+    expect(useSettingsStore.getState().sqlWorkspaceInstantPreview).toBe(false);
+    useSettingsStore.getState().setSqlWorkspaceInstantPreview(true);
+  });
 });

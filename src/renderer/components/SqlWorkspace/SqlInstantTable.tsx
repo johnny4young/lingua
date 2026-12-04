@@ -3,6 +3,7 @@
  * breakdown, and a sub-expression narrows the table to the rows behind it.
  */
 
+import { Sigma } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { formatNumber } from '../../i18n/formatNumber';
@@ -13,6 +14,15 @@ import { runInstantPreview, type InstantPreviewResult } from '../../runtime/sqlI
 import { cn } from '../../utils/cn';
 import { SqlExprBreakdown, type BreakdownSelection } from './SqlExprBreakdown';
 import { renderCell } from './sqlResultFormatters';
+
+function isFlaggedSampleValue(value: unknown, numeric: boolean): boolean {
+  if (value === null || value === undefined) return true;
+  if (typeof value === 'number') return !Number.isFinite(value);
+  if (numeric && typeof value === 'string') {
+    return value === 'Infinity' || value === '-Infinity' || value === 'NaN';
+  }
+  return false;
+}
 
 const RENDERED_ROWS = 100;
 
@@ -55,7 +65,11 @@ export function SqlInstantTable({ shown, dimmed, busy, onStuck }: SqlInstantTabl
   const rows = pick && outcome?.kind === 'rows' ? outcome.rows : shown.rows;
   const columns = shown.columns.map((column) => {
     const type = arrowTypeToDuckDb(column.type);
-    return { name: column.name, type, numeric: isNumericSqlType(type), computed: computed.some((entry) => entry.column === column.name) };
+    const numeric = isNumericSqlType(type);
+    const isComputed = computed.some((entry) => entry.column === column.name);
+    const flagged =
+      isComputed && shown.rows.some((row) => isFlaggedSampleValue(row[column.name], numeric));
+    return { name: column.name, type, numeric, computed: isComputed, flagged };
   });
   const select = (next: BreakdownSelection | null) => setSelection(next ? { shown, pick: next } : null);
 
@@ -82,15 +96,35 @@ export function SqlInstantTable({ shown, dimmed, busy, onStuck }: SqlInstantTabl
                       <button
                         type="button"
                         data-testid="sql-instant-column-breakdown"
+                        data-flagged={column.flagged || undefined}
                         aria-expanded={openColumn === column.name}
                         aria-label={t('sqlWorkspace.instant.breakdown.open', { name: column.name })}
+                        aria-description={
+                          column.flagged
+                            ? t('sqlWorkspace.instant.breakdown.openFlaggedHint', { name: column.name })
+                            : undefined
+                        }
+                        title={t(
+                          column.flagged
+                            ? 'sqlWorkspace.instant.breakdown.openFlaggedHint'
+                            : 'sqlWorkspace.instant.breakdown.openHint',
+                          { name: column.name }
+                        )}
                         onClick={() => {
                           setOpenColumn(openColumn === column.name ? null : column.name);
                           setSelection(null);
                         }}
-                        className="focus-ring rounded-sm underline decoration-dotted underline-offset-2 hover:text-fg-base"
+                        className={cn(
+                          'focus-ring inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-medium transition-colors',
+                          openColumn === column.name
+                            ? 'border-accent bg-accent-tint text-accent-fg'
+                            : column.flagged
+                              ? 'border-warning/50 bg-warning/10 text-warning-fg hover:border-warning hover:bg-warning/15'
+                              : 'border-border-strong bg-bg-panel-alt text-fg-base hover:border-accent/60 hover:text-accent-fg'
+                        )}
                       >
-                        {column.name}
+                        <Sigma size={10} aria-hidden="true" />
+                        <span>{column.name}</span>
                       </button>
                     ) : (
                       column.name

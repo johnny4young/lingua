@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import type { InstantPreviewPlan } from '../../../shared/sqlCtePreview';
 import { useSettingsStore } from '../../stores/settingsStore';
 
@@ -55,8 +55,25 @@ export function useInstantSqlChannel(local: boolean): InstantSqlChannel | null {
   return on && local ? channel : null;
 }
 
+const NO_SUBSCRIBE = () => () => {};
+
 /** True while the draft differs from what last ran, in text or in the part the cursor is on. */
 export function instantPreviewVisible({ draft, ran }: InstantSqlSnapshot, queryId: string): boolean {
   if (!draft?.plan || draft.queryId !== queryId) return false;
   return !ran || ran.queryId !== draft.queryId || ran.text !== draft.text || ran.plan?.targetKey !== draft.plan.targetKey;
+}
+
+/** True while an executable (non-blocked) Instant SQL preview is active for `queryId`. */
+export function useInstantPreviewActive(
+  channel: InstantSqlChannel | null,
+  queryId: string | undefined
+): boolean {
+  return useSyncExternalStore(
+    channel?.subscribe ?? NO_SUBSCRIBE,
+    () => {
+      if (!channel || !queryId) return false;
+      const snap = channel.snapshot();
+      return instantPreviewVisible(snap, queryId) && snap.draft?.plan?.blocked === undefined;
+    }
+  );
 }

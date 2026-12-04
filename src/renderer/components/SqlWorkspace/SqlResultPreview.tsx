@@ -76,6 +76,8 @@ export interface SqlResultPreviewProps {
   rowDisplayLimit: number;
   /** An active query exists, so the empty state can offer Run. */
   canRun?: boolean;
+  /** Collapse the unrun empty state to a single footer strip under an active Instant SQL sample. */
+  compactEmpty?: boolean;
   onRun?: () => void;
   onSaveSnippet?: () => void;
   /** The name a snippet of the grid's SQL takes. */
@@ -123,6 +125,7 @@ export function SqlResultPreview({
   isExecuting,
   rowDisplayLimit,
   canRun = false,
+  compactEmpty = false,
   onRun,
   onSaveSnippet,
   snippetLabel,
@@ -368,6 +371,28 @@ export function SqlResultPreview({
   );
 
   if (response === null) {
+    if (compactEmpty && !isExecuting) {
+      return (
+        <div
+          data-testid="sql-result-preview"
+          data-state="empty"
+          data-compact="true"
+          className="flex shrink-0 items-center justify-between gap-2 border-t border-border-subtle bg-bg-base px-3 py-1.5 text-caption text-fg-muted"
+        >
+          <span>{t('sqlWorkspace.response.emptyTitle')}</span>
+          {canRun && onRun ? (
+            <button
+              type="button"
+              onClick={onRun}
+              data-testid="sql-result-preview-run"
+              className="focus-ring inline-flex h-6 items-center gap-1.5 rounded bg-accent px-2.5 text-caption font-medium text-fg-on-accent transition-colors hover:bg-accent-hover"
+            >
+              {t('sqlWorkspace.response.emptyCta')}
+            </button>
+          ) : null}
+        </div>
+      );
+    }
     return (
       <div
         data-testid="sql-result-preview"

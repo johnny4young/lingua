@@ -9,8 +9,9 @@
  * auto-save always persists the FULL buffer, never the part that ran.
  */
 
-import { Wand2 } from 'lucide-react';
+import { Wand2, Zap } from 'lucide-react';
 import { SqlHeaderButton } from './SqlHeaderButton';
+import '../../i18n/sqlInstantCatalog';
 import {
   useCallback,
   useEffect,
@@ -27,6 +28,7 @@ import { useWidthTier } from '../../hooks/useWidthTier';
 import { useWorkspaceRunTarget } from '../../hooks/useWorkspaceRunTarget';
 import { formatNumber } from '../../i18n/formatNumber';
 import { useUIStore } from '../../stores/uiStore';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { useWorkspaceSqlStore } from '../../stores/workspaceSqlStore';
 import {
   MAX_QUERY_BYTES,
@@ -44,6 +46,7 @@ import type { SqlSchemaTable } from './sqlExplorerModel';
 import type { SqlEngineKind } from '../../../shared/sqlConnections';
 import type { SqlFunctionEntry } from '../../../shared/sqlCompletionContext';
 import { sqlDialect } from '../../../shared/sqlDialect';
+import { INSTANT_SAMPLE_ROWS } from '../../../shared/sqlCtePreview';
 
 /** 1-based place of one statement among the statements of its editor. */
 export interface SqlStatementPosition {
@@ -130,6 +133,8 @@ export function SqlQueryEditor({
   instantSql,
 }: SqlQueryEditorProps) {
   const { t, i18n } = useTranslation();
+  const instantEnabled = useSettingsStore((state) => state.sqlWorkspaceInstantPreview);
+  const setInstantEnabled = useSettingsStore((state) => state.setSqlWorkspaceInstantPreview);
   const queryIds = useWorkspaceSqlStore(useShallow((state) => state.queries.map((saved) => saved.id)));
   const [text, setText] = useState<string>(query.query);
   const lastInsertNonceRef = useRef<number>(insertSignal?.nonce ?? 0);
@@ -386,6 +391,43 @@ export function SqlQueryEditor({
                 size: formatNumber(sizeBytes, i18n.language),
               })}
         </span>
+        {engine ? (
+          instantEnabled ? (
+            <span
+              tabIndex={0}
+              role="note"
+              aria-label={t('sqlWorkspace.instant.localOnlyHint')}
+              data-testid="sql-instant-remote-badge"
+              title={t('sqlWorkspace.instant.localOnlyHint')}
+              className="focus-ring inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-border-subtle bg-bg-panel-alt/60 px-2 font-mono text-caption text-fg-subtle"
+            >
+              <Zap size={11} aria-hidden="true" />
+              {!iconOnly ? <span>{t('sqlWorkspace.instant.localOnlyShort')}</span> : null}
+            </span>
+          ) : null
+        ) : (
+          <button
+            type="button"
+            data-testid="sql-editor-instant-toggle"
+            aria-pressed={instantEnabled}
+            aria-label={t('sqlWorkspace.instant.toggleLabel')}
+            title={t(
+              instantEnabled
+                ? 'sqlWorkspace.instant.toggleOnHint'
+                : 'sqlWorkspace.instant.toggleOffHint',
+              { rows: formatNumber(INSTANT_SAMPLE_ROWS, i18n.language) }
+            )}
+            onClick={() => setInstantEnabled(!instantEnabled)}
+            className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2 text-body-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 ${
+              instantEnabled
+                ? 'border-accent/50 bg-accent-tint text-accent-fg hover:border-accent'
+                : 'border-border-default bg-bg-panel text-fg-muted hover:border-border-strong hover:bg-bg-panel-alt hover:text-fg-base'
+            }`}
+          >
+            <Zap size={11} aria-hidden="true" />
+            {!iconOnly ? <span>{t('sqlWorkspace.instant.toggleLabel')}</span> : null}
+          </button>
+        )}
         {typeof headerExtra === 'function' ? headerExtra(iconOnly) : headerExtra}
         <SqlHeaderButton
           icon={Wand2}

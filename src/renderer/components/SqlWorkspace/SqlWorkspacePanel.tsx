@@ -9,6 +9,7 @@
  * connections open per call.
  */
 
+import { X } from 'lucide-react';
 import { Group, Panel, useDefaultLayout } from 'react-resizable-panels';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -34,7 +35,7 @@ import { SqlQueryList } from './SqlQueryList';
 import { SqlQueryEditor } from './SqlQueryEditor';
 import { SqlInstantPreview } from './SqlInstantPreview';
 import { saveSqlSnippet } from './sqlSnippet';
-import { useInstantSqlChannel } from './instantSqlChannel';
+import { useInstantPreviewActive, useInstantSqlChannel } from './instantSqlChannel';
 import { SqlResultPreview, type SqlResultSource } from './SqlResultPreview';
 import { AskSqlButton } from './AskSqlButton';
 import { SqlStarterPrompts } from './SqlStarterPrompts';
@@ -94,8 +95,17 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
   const responsesByQueryId = useWorkspaceSqlStore((state) => state.responsesByQueryId);
   const rowDisplayLimit = useSettingsStore((state) => state.sqlWorkspaceRowDisplayLimit);
   const queryTimeoutMs = useSettingsStore((state) => state.sqlWorkspaceQueryTimeoutMs);
+  const instantEnabled = useSettingsStore((state) => state.sqlWorkspaceInstantPreview);
 
   const [explorerFilter, setExplorerFilter] = useState('');
+  const [collapsedInstantQueryIds, setCollapsedInstantQueryIds] = useState<ReadonlySet<string>>(new Set());
+  const [dismissedRemoteHintConnIds, setDismissedRemoteHintConnIds] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    if (!instantEnabled) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- Reset per-query collapse overrides when Instant SQL is turned off globally so re-enabling starts expanded.
+      setCollapsedInstantQueryIds(new Set());
+    }
+  }, [instantEnabled]);
   const [selectedResponseIndex, setSelectedResponseIndex] = useState(0);
   // The nonce makes the editor append even when the text repeats.
   const [insertSignal, setInsertSignal] = useState<{ text: string; nonce: number } | null>(null);
@@ -373,6 +383,7 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
   );
   useSqlQueryRequest(handleCreate);
   const instantSql = useInstantSqlChannel(!activeConnection);
+  const instantPreviewActive = useInstantPreviewActive(instantSql, activeQuery?.id);
 
   // Stays mounted while the explorer is folded: the rail's Import clicks its input.
   const importButton = (inputOnly: boolean) => (
@@ -473,6 +484,28 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
     }
   };
   const handleInsertPredicate = (predicate: string) => setPredicateSignal((prev) => ({ text: predicate, nonce: (prev?.nonce ?? 0) + 1 }));
+  const activeQueryInstantCollapsed =
+    activeQuery !== undefined && collapsedInstantQueryIds.has(activeQuery.id);
+  const setActiveQueryInstantCollapsed = useCallback(
+    (collapsed: boolean) => {
+      if (!activeQuery) return;
+      setCollapsedInstantQueryIds((prev) => {
+        const next = new Set(prev);
+        if (collapsed) next.add(activeQuery.id);
+        else next.delete(activeQuery.id);
+        return next;
+      });
+    },
+    [activeQuery]
+  );
+  const hasEmptyResult =
+    (runSetResponse ?? shownResponse) === null &&
+    !isExecuting &&
+    !tablePreview &&
+    !objectView &&
+    !showResultTabs;
+  const instantReplacesEmptyResult =
+    hasEmptyResult && Boolean(instantSql && activeQuery && instantPreviewActive && !activeQueryInstantCollapsed);
 
   const runBody =
     showResultTabs && view.kind === 'plan' && plan ? (
@@ -493,6 +526,7 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
         onApplyFix={handleApplyFix}
         onProfileQuery={handleProfileQuery}
         canRun={activeQuery !== undefined && runner.runningQueryId === null}
+        compactEmpty={instantReplacesEmptyResult}
         onRun={activeQuery ? () => runWhole(activeQuery) : undefined}
         onSaveSnippet={activeQuery && !tablePreview ? () => handleSaveSnippet(activeQuery) : undefined}
         {...(resultSource !== undefined && !runSetResponse ? { source: resultSource } : {})}
@@ -563,6 +597,14 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
     emptyState
   );
 
+  const showRemoteInstantHint = Boolean(
+    activeConnection &&
+      activeQuery &&
+      instantEnabled &&
+      hasEmptyResult &&
+      !dismissedRemoteHintConnIds.has(activeConnection.id)
+  );
+
   // With nothing to edit or show, the empty state gets the whole area instead of a split.
   const split = !activeQuery && !tablePreview && !objectView ? (
     emptyState
@@ -584,11 +626,46 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
           {runner.stuck ? (
             <SqlStuckQueryBand onRestart={() => void runner.restartEngine()} isRestarting={runner.isRestarting} />
           ) : null}
-          {instantSql && activeQuery && !tablePreview && !objectView ? <SqlInstantPreview key={activeQuery.id} channel={instantSql} queryId={activeQuery.id} busy={runner.runningQueryId !== null || importBusy} /> : null}
+          {showRemoteInstantHint && activeConnection ? (
+            <div
+              role="status"
+              data-testid="sql-instant-remote-hint"
+              className="flex items-center justify-between gap-2 border-b border-border-subtle bg-bg-panel px-3 py-1.5 text-caption text-fg-muted"
+            >
+              <span>{t('sqlWorkspace.instant.remoteNotice', { connection: activeConnection.name })}</span>
+              <button
+                type="button"
+                data-testid="sql-instant-remote-hint-dismiss"
+                aria-label={t('sqlWorkspace.instant.dismissNotice')}
+                title={t('sqlWorkspace.instant.dismissNotice')}
+                onClick={() =>
+                  setDismissedRemoteHintConnIds((prev) => new Set(prev).add(activeConnection.id))
+                }
+                className="focus-ring inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-fg-subtle hover:bg-bg-panel-alt hover:text-fg-base"
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            </div>
+          ) : null}
+          {instantSql && activeQuery && !tablePreview && !objectView ? (
+            <SqlInstantPreview
+              key={activeQuery.id}
+              channel={instantSql}
+              queryId={activeQuery.id}
+              busy={runner.runningQueryId !== null || importBusy}
+              replacesEmptyResult={instantReplacesEmptyResult}
+              collapsed={activeQueryInstantCollapsed}
+              onCollapsedChange={setActiveQueryInstantCollapsed}
+            />
+          ) : null}
           {showResultTabs ? (
             <SqlResultTabs runSet={runSet} hasPlan={plan !== null} view={view} onSelect={runner.setView} />
           ) : null}
-          <div className="min-h-[6.5rem] flex-1">{resultBody}</div>
+          {instantReplacesEmptyResult ? (
+            <div className="shrink-0">{resultBody}</div>
+          ) : (
+            <div className="min-h-[6.5rem] flex-1">{resultBody}</div>
+          )}
         </div>
       </Panel>
     </Group>

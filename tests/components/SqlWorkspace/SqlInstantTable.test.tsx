@@ -176,4 +176,44 @@ describe('SqlInstantTable', () => {
     render(<SqlInstantTable shown={makeShown()} dimmed busy={false} />);
     expect(screen.getByTestId('sql-instant-table').parentElement!.className).toContain('opacity-60');
   });
+
+  it('flags computed column breakdown pills when the sample contains NULL or non-finite values', () => {
+    const { rerender } = render(<SqlInstantTable shown={makeShown()} dimmed={false} busy={false} />);
+    expect(screen.getByTestId('sql-instant-column-breakdown').getAttribute('data-flagged')).toBe('true');
+
+    rerender(
+      <SqlInstantTable
+        shown={{ ...makeShown(), rows: [{ city: 'Bogota', ticket: 42 }, { city: 'Medellin', ticket: 15 }] }}
+        dimmed={false}
+        busy={false}
+      />
+    );
+    expect(screen.getByTestId('sql-instant-column-breakdown').getAttribute('data-flagged')).toBeNull();
+
+    rerender(
+      <SqlInstantTable
+        shown={{ ...makeShown(), rows: [{ city: 'Envigado', ticket: Infinity }] }}
+        dimmed={false}
+        busy={false}
+      />
+    );
+    expect(screen.getByTestId('sql-instant-column-breakdown').getAttribute('data-flagged')).toBe('true');
+
+    // Text column yielding literal string 'NaN' is not misclassified as non-finite numeric
+    const textComputed = { class: 'FUNCTION', alias: 'label_out', function_name: '||', is_operator: true, children: [column('city'), column('city')] };
+    const textInner = { type: 'SELECT_NODE', select_list: [textComputed], modifiers: [], group_expressions: [], aggregate_handling: 'STANDARD_HANDLING' };
+    rerender(
+      <SqlInstantTable
+        shown={{
+          ...makeShown(),
+          columns: [{ name: 'label_out', type: 'Utf8' }],
+          rows: [{ label_out: 'NaN' }],
+          statements: [{ node: { type: 'SELECT_NODE', from_table: { type: 'SUBQUERY', subquery: { node: textInner } } } }],
+        }}
+        dimmed={false}
+        busy={false}
+      />
+    );
+    expect(screen.getByTestId('sql-instant-column-breakdown').getAttribute('data-flagged')).toBeNull();
+  });
 });
