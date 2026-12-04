@@ -63,4 +63,26 @@ describe('FileDropZone', () => {
     expect(screen.getByTestId('dropzone').getAttribute('data-drop-state')).toBe('error');
     expect(screen.getByText('That file was rejected')).toBeTruthy();
   });
+
+  it('transitions to error when onFile throws synchronously', () => {
+    const onFile = vi.fn(() => {
+      throw new Error('sync boom');
+    });
+    render(
+      <FileDropZone
+        testId="dropzone"
+        inputTestId="dropzone-input"
+        hint="Drop a file"
+        onFile={onFile}
+      />
+    );
+
+    const file = new File(['bad'], 'bad.txt', { type: 'text/plain' });
+    fireEvent.change(screen.getByTestId('dropzone-input'), {
+      target: { files: [file] },
+    });
+
+    expect(onFile).toHaveBeenCalledWith(file);
+    expect(screen.getByTestId('dropzone').getAttribute('data-drop-state')).toBe('error');
+  });
 });

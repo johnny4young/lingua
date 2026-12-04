@@ -15,29 +15,17 @@ import { useTranslation } from 'react-i18next';
 import { useWorkspaceSqlStore } from '../../stores/workspaceSqlStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { ProjectLinguaSyncButtons } from '../ui/ProjectLinguaSyncButtons';
-import { useUIStore } from '../../stores/uiStore';
 import type { SqlQueryV1, SqlResponseV1 } from '../../../shared/sqlWorkspace';
-import { buildSampleTable } from '../../../shared/sqlSampleTable';
 import { useSqlImportFileRequest, useSqlQueryRequest, useSqlSampleRequest } from './pendingSqlSample';
 import { splitSqlStatements } from '../../../shared/sqlStatements';
-import {
-  executeQuery,
-  getDuckDbEngine,
-  configureDuckDbPersistence,
-  getResolvedSqlStorageMode,
-  getResolvedSqlStorageRequestMode,
-  flushAndReleaseDuckDbEngine,
-  estimateOriginStorageBytes,
-  type DuckDbEngineHandle,
-} from '../../runtime/duckdbClient';
-import { loadSqlCatalog } from '../../runtime/sqlExplorerCatalog';
 import { profileSqlQuery } from '../../runtime/sqlColumnProfile';
-import { trackSqlProfileOpened, trackSqlStorageMode } from '../../hooks/sqlWorkspaceTelemetry';
+import { trackSqlProfileOpened } from '../../hooks/sqlWorkspaceTelemetry';
 import { useEffectiveTier } from '../../hooks/useEntitlement';
 import { moreRowsKey, sessionRunSources, useSqlRunner } from '../../hooks/useSqlRunner';
 import { useSqlTablePreview } from '../../hooks/useSqlTablePreview';
 import { useSqlQueryTabActions } from '../../hooks/useSqlQueryTabActions';
 import { useSqlImport } from '../../hooks/useSqlImport';
+import { useSqlLocalCatalog } from '../../hooks/useSqlLocalCatalog';
 import { useSqlTableLifecycle } from '../../hooks/useSqlTableLifecycle';
 import { useSqlResultHandoffs, type SqlCopySource } from '../../hooks/useSqlResultHandoffs';
 import type { SqlImportSource } from '../../hooks/sqlWorkspaceTelemetry';
@@ -57,8 +45,6 @@ import { ResizeHandle } from '../ui/ResizeHandle';
 import { SqlConnectionPicker } from './SqlConnectionPicker';
 import { CommandBarSlot } from '../Chrome/CommandBarSlot';
 import { SqlImportButton } from './SqlImportButton';
-import { EMPTY_SQL_CATALOG, type SqlCatalog, type SqlSchemaTable } from './sqlExplorerModel';
-import { SqlImportPreviewModal } from './SqlImportPreviewModal';
 import { SqlQueryTabs } from './SqlQueryTabs';
 import { connectionContextLabel, toneOf } from './sqlConnectionStyle';
 import { SqlSaveQueryPopover } from './SqlSaveQueryPopover';
@@ -66,18 +52,14 @@ import { SqlHistorySection } from './SqlHistorySection';
 import { lastDurationByQuery } from './sqlLatency';
 import { SqlPlanView } from './SqlPlanView';
 import { SqlResultTabs, SqlRunMessages, SqlStuckQueryBand } from './SqlRunOutput';
-import { ConfirmDialog } from '../ui/ConfirmDialog';
-import { SqlPasswordPrompt, SqlProdBanner, SqlWriteConfirmDialog } from './SqlConnectionDialogs';
+import { SqlProdBanner } from './SqlConnectionDialogs';
+import { SqlWorkspaceOverlays } from './SqlWorkspaceOverlays';
 import { useSqlRemoteCatalogStore } from '../../stores/sqlRemoteCatalogStore';
-import { findConnection, keepsAskedSecret, useSqlConnectionsStore } from '../../stores/sqlConnectionsStore';
+import { findConnection, useSqlConnectionsStore } from '../../stores/sqlConnectionsStore';
 import { quoteSqlTableReference } from '../../../shared/sqlQuote';
 import { useSqlRowEdits } from '../../hooks/useSqlRowEdits';
 import { useSqlConnectionObjects, type SqlObjectView } from '../../hooks/useSqlConnectionObjects';
-import { formatByteSize } from '../../i18n/formatNumber';
 import { sqlDialect } from '../../../shared/sqlDialect';
-
-/** Origin-wide usage, hence approximate (`~5 MB`). */
-const formatApproxStorage = (bytes: number) => `~${formatByteSize(bytes)}`;
 
 export interface SqlWorkspacePanelProps {
   /**
@@ -97,7 +79,6 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
   });
   const queries = useWorkspaceSqlStore((state) => state.queries);
   const activeQueryId = useWorkspaceSqlStore((state) => state.activeQueryId);
-  const tableSources = useWorkspaceSqlStore((state) => state.tableSources);
   const openQueryIds = useWorkspaceSqlStore((state) => state.openQueryIds);
   const history = useWorkspaceSqlStore((state) => state.history);
   const lastDurations = useMemo(() => lastDurationByQuery(history), [history]);
@@ -113,21 +94,8 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
   const responsesByQueryId = useWorkspaceSqlStore((state) => state.responsesByQueryId);
   const rowDisplayLimit = useSettingsStore((state) => state.sqlWorkspaceRowDisplayLimit);
   const queryTimeoutMs = useSettingsStore((state) => state.sqlWorkspaceQueryTimeoutMs);
-  // Applied to the engine on mount, before the eager load.
-  const persistTables = useSettingsStore((state) => state.sqlWorkspacePersistTables);
 
-  // The resolved backing lives in the store so Settings "Reconnect now" keeps the label live.
-  const storageMode = useWorkspaceSqlStore((state) => state.storageMode);
-  const storageRequestedMode = useWorkspaceSqlStore((state) => state.storageRequestedMode);
-  const [storageUsageLabel, setStorageUsageLabel] = useState<string | null>(null);
-
-  const [catalog, setCatalog] = useState<SqlCatalog>(EMPTY_SQL_CATALOG);
-  const [isLoadingTables, setIsLoadingTables] = useState(false);
   const [explorerFilter, setExplorerFilter] = useState('');
-  const [catalogLoaded, setCatalogLoaded] = useState(false);
-  const [isCreatingSample, setIsCreatingSample] = useState(false);
-  // Lets the run handler refresh the Explorer without a forward dependency.
-  const refreshTablesRef = useRef<() => void>(() => {});
   const [selectedResponseIndex, setSelectedResponseIndex] = useState(0);
   // The nonce makes the editor append even when the text repeats.
   const [insertSignal, setInsertSignal] = useState<{ text: string; nonce: number } | null>(null);
@@ -137,19 +105,34 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
   const [objectView, setObjectView] = useState<SqlObjectView | null>(null);
   const editorPaneRef = useRef<HTMLDivElement | null>(null);
 
-  const schemaTables = useMemo<SqlSchemaTable[]>(
-    () =>
-      catalog.tables.map((table) => {
-        const format = tableSources[table.name];
-        return format ? { ...table, source: format } : table;
-      }),
-    [catalog.tables, tableSources]
-  );
-  const explorerCatalog = useMemo(() => ({ ...catalog, tables: schemaTables }), [catalog, schemaTables]);
+  const invalidateForeignKeysRef = useRef<() => void>(() => {});
+  const createSampleQueryRef = useRef<(sql: string, name: string) => void>(() => {});
+  const localCatalog = useSqlLocalCatalog({
+    queryTimeoutMs,
+    onInvalidateForeignKeys: useCallback(() => invalidateForeignKeysRef.current(), []),
+    onCreateSampleQuery: useCallback((sql: string, name: string) => createSampleQueryRef.current(sql, name), []),
+  });
+  const {
+    storageMode,
+    storageRequestedMode,
+    storageUsageLabel,
+    schemaTables,
+    explorerCatalog,
+    existingTableNames,
+    replaceableTableNames,
+    isLoadingTables,
+    catalogLoaded,
+    isCreatingSample,
+    refreshTablesRef,
+    handleRefreshTables,
+    handleTrySample,
+  } = localCatalog;
+
   // Set below, once the staged edits exist; they depend on the table preview.
   const confirmLeaveRef = useRef<() => boolean>(() => true);
   const canLeaveTable = useCallback(() => confirmLeaveRef.current(), []);
   const tables = useSqlTablePreview(queryTimeoutMs, schemaTables, canLeaveTable);
+  invalidateForeignKeysRef.current = tables.invalidate;
   const { preview: tablePreview, show: showTablePreview } = tables;
   // After a commit the table is read again, from the same SQL, so its rows show what the database holds.
   const rowEdits = useSqlRowEdits(tablePreview, (shown) => {
@@ -208,6 +191,7 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
   }, [showTablePreview]);
   const tabActions = useSqlQueryTabActions(resetView, canLeaveTable);
   const { create: handleCreate, select: handleSelect, saveDialog } = tabActions;
+  createSampleQueryRef.current = handleCreate;
 
   const handleEditInEditor = useCallback(
     (sql: string) => {
@@ -280,64 +264,6 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
     [runWhole]
   );
 
-  const handleRefreshTables = useCallback(async () => {
-    setIsLoadingTables(true);
-    let engine: DuckDbEngineHandle;
-    let connection;
-    try {
-      engine = await getDuckDbEngine();
-      connection = await engine.connect();
-    } catch (err) {
-      useUIStore.getState().pushStatusNotice({
-        tone: 'warning',
-        messageKey: 'sqlWorkspace.response.engineLoadFailedBand',
-        detail: err instanceof Error ? err.message : String(err ?? 'unknown'),
-      });
-      setIsLoadingTables(false);
-      setCatalogLoaded(true);
-      return;
-    }
-    try {
-      const next = await loadSqlCatalog(connection);
-      setCatalog(next);
-      useWorkspaceSqlStore.getState().pruneTableSources(next.tables.map((table) => table.name));
-    } catch (err) {
-      useUIStore.getState().pushStatusNotice({
-        tone: 'warning',
-        messageKey: 'sqlWorkspace.response.errorBand',
-        detail: err instanceof Error ? err.message : String(err ?? 'unknown'),
-      });
-    } finally {
-      try {
-        await connection.close();
-      } catch {
-        /* defensive */
-      }
-      setIsLoadingTables(false);
-      setCatalogLoaded(true);
-    }
-  }, []);
-
-  const invalidateForeignKeys = tables.invalidate;
-  useEffect(() => {
-    refreshTablesRef.current = () => {
-      invalidateForeignKeys();
-      void handleRefreshTables();
-    };
-  }, [handleRefreshTables, invalidateForeignKeys]);
-
-  const existingTableNames = useMemo(() => schemaTables.map((table) => table.name), [schemaTables]);
-  const replaceableTableNames = useMemo(
-    () =>
-      schemaTables
-        .filter(
-          (table) =>
-            table.kind !== 'view' &&
-            (table.schemaName === undefined || table.schemaName === 'main')
-        )
-        .map((table) => table.name),
-    [schemaTables]
-  );
   const tableLifecycle = useSqlTableLifecycle({
     tables: schemaTables,
     openedLocalTableName:
@@ -376,27 +302,6 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
   );
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const handlePickImport = useCallback(() => importInputRef.current?.click(), []);
-
-  // Creates `cities` (or `cities_2`…) and opens a ready-to-run SELECT; it does not run it.
-  const handleTrySample = useCallback(async () => {
-    setIsCreatingSample(true);
-    try {
-      const sample = buildSampleTable(existingTableNames);
-      const outcome = await executeQuery(sample.createSql, { timeoutMs: queryTimeoutMs });
-      if (outcome.status !== 'success') {
-        useUIStore.getState().pushStatusNotice({
-          tone: 'error',
-          messageKey: 'sqlWorkspace.sample.failed',
-          detail: outcome.errorMessage ?? outcome.status,
-        });
-        return;
-      }
-      handleCreate(sample.selectSql, t('sqlWorkspace.sample.queryName', { name: sample.tableName }));
-      await handleRefreshTables();
-    } finally {
-      setIsCreatingSample(false);
-    }
-  }, [existingTableNames, handleCreate, handleRefreshTables, queryTimeoutMs, t]);
 
   const connectionCatalog = useSqlConnectionsStore((state) => state.catalog);
   // A connection's result copies to Local: a whole Explorer table, or the editor's statement.
@@ -439,60 +344,6 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
     },
     []
   );
-
-  // Load DuckDB in the background on first mount so the first Run is not a cold boot.
-  // `persistTables` is read once here; a change applies on reload or "Reconnect now".
-  useEffect(() => {
-    configureDuckDbPersistence(persistTables);
-    let cancelled = false;
-    void getDuckDbEngine()
-      .then(() => {
-        if (cancelled) return;
-        const resolved = getResolvedSqlStorageMode();
-        const requested = getResolvedSqlStorageRequestMode();
-        useWorkspaceSqlStore.getState().setStorageMode(resolved, requested);
-        trackSqlStorageMode(resolved, requested);
-        if (requested === 'opfs' && resolved === 'memory') {
-          useUIStore.getState().pushStatusNotice({
-            tone: 'warning',
-            messageKey: 'sqlWorkspace.storage.unavailableNotice',
-          });
-        }
-        // With OPFS persistence, tables from a previous session exist before any refresh.
-        refreshTablesRef.current();
-      })
-      .catch(() => {
-        // The Run path surfaces engine failures; the Explorer stops waiting for a catalog.
-        setCatalogLoaded(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-    // Mount-once: the engine is a session singleton.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
-    if (storageMode !== 'opfs') return;
-    let cancelled = false;
-    void estimateOriginStorageBytes().then((bytes) => {
-      if (!cancelled) setStorageUsageLabel(bytes === null ? null : formatApproxStorage(bytes));
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [storageMode]);
-
-  // Release OPFS sync-access handles on teardown so the next session opens cleanly.
-  useEffect(() => {
-    const handlePageHide = () => {
-      void flushAndReleaseDuckDbEngine();
-    };
-    window.addEventListener('pagehide', handlePageHide);
-    return () => {
-      window.removeEventListener('pagehide', handlePageHide);
-    };
-  }, []);
 
   // Whatever the compact drawer opened, a query, a table or an object, it steps aside for it.
   useEffect(() => useSqlExplorerDrawerStore.getState().setOpen(false), [activeQueryId, tablePreview, objectView]);
@@ -779,90 +630,28 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
         onShowHistory={() => setHistoryOpen(true)}
         isImportBusy={importBusy}
       />
-      {sqlImport.modal !== null ? (
-        <SqlImportPreviewModal
-          format={sqlImport.modal.format}
-          preview={sqlImport.modal.preview}
-          tableName={sqlImport.modal.tableName}
-          existingTableNames={existingTableNames}
-          replaceableTableNames={sqlImport.replaceableTableNames}
-          tables={schemaTables}
-          target={sqlImport.modal.target}
-          replaceExisting={sqlImport.modal.replaceExisting}
-          queuePosition={sqlImport.queuePosition}
-          mapping={sqlImport.modal.mapping}
-          csv={sqlImport.modal.csv}
-          isImporting={sqlImport.isImporting}
-          isPreviewing={sqlImport.isPreviewing}
-          onTableNameChange={sqlImport.setTableName}
-          onReplaceExistingChange={sqlImport.setReplaceExisting}
-          onTargetChange={sqlImport.setTarget}
-          onMappingChange={sqlImport.setMapping}
-          onCsvChange={(csv) => void sqlImport.setCsv(csv)}
-          onConfirm={() => void sqlImport.confirmImport()}
-          onSkip={() => void sqlImport.skipImport()}
-          onCancel={sqlImport.cancelImport}
-        />
-      ) : null}
-      {remote.connectionSheetElement}
-      {runner.confirm ? <SqlWriteConfirmDialog confirm={runner.confirm} onResolve={runner.resolveConfirm} /> : null}
-      {rowEdits.confirm ? <SqlWriteConfirmDialog confirm={rowEdits.confirm} onResolve={rowEdits.resolveConfirm} /> : null}
-      {runner.passwordPrompt ? (
-        <SqlPasswordPrompt
-          name={runner.passwordPrompt.connectionName}
-          refused={runner.passwordPrompt.refused}
-          kind={runner.passwordPrompt.kind}
-          keepsInKeychain={keepsAskedSecret(runner.passwordPrompt.connectionId, runner.passwordPrompt.kind)}
-          onSubmit={(password) => {
-            const connectionId = runner.passwordPrompt?.connectionId;
-            void runner.submitPassword(password).then(() => {
-              if (connectionId) remote.retryCatalogAfterPassword(connectionId);
-            });
-          }}
-          onCancel={runner.dismissPassword}
-        />
-      ) : null}
-      {remote.catalogPasswordPrompt}
-      {tableLifecycle.dropTarget ? (
-        <ConfirmDialog
-          title={t(
-            tableLifecycle.dropTarget.kind === 'view'
-              ? 'sqlWorkspace.explorer.dropViewConfirmTitle'
-              : 'sqlWorkspace.explorer.dropTableConfirmTitle',
-            { name: tableLifecycle.dropTarget.name }
-          )}
-          body={t(
-            tableLifecycle.dropTarget.kind === 'view'
-              ? 'sqlWorkspace.explorer.dropViewConfirmBody'
-              : 'sqlWorkspace.explorer.dropTableConfirmBody',
-            { name: tableLifecycle.dropTarget.name }
-          )}
-          confirmLabel={t(
-            tableLifecycle.dropTarget.kind === 'view'
-              ? 'sqlWorkspace.explorer.dropView'
-              : 'sqlWorkspace.explorer.dropTable'
-          )}
-          cancelLabel={t('sqlWorkspace.save.cancel')}
-          testId="sql-drop-table-confirm"
-          onConfirm={() => void tableLifecycle.confirmDropTable()}
-          onCancel={tableLifecycle.cancelDropTable}
-        />
-      ) : null}
-      {closePrompt ? (
-        <ConfirmDialog
-          title={t('sqlWorkspace.tabs.closeTitle', { name: closePrompt.name })}
-          body={t('sqlWorkspace.tabs.closeBody')}
-          confirmLabel={t('sqlWorkspace.tabs.discard')}
-          cancelLabel={t('sqlWorkspace.save.cancel')}
-          testId="sql-close-scratch"
-          alternative={{
-            label: t('sqlWorkspace.tabs.saveFirst'),
-            onSelect: () => tabActions.saveBeforeClose(closePrompt.id),
-          }}
-          onConfirm={() => tabActions.discard(closePrompt.id)}
-          onCancel={tabActions.cancelClose}
-        />
-      ) : null}
+      <SqlWorkspaceOverlays
+        sqlImport={sqlImport}
+        existingTableNames={existingTableNames}
+        schemaTables={schemaTables}
+        connectionSheetElement={remote.connectionSheetElement}
+        runnerConfirm={runner.confirm}
+        onResolveRunnerConfirm={runner.resolveConfirm}
+        rowEditsConfirm={rowEdits.confirm}
+        onResolveRowEditsConfirm={rowEdits.resolveConfirm}
+        runnerPasswordPrompt={runner.passwordPrompt}
+        onSubmitRunnerPassword={(password) => {
+          const connectionId = runner.passwordPrompt?.connectionId;
+          void runner.submitPassword(password).then(() => {
+            if (connectionId) remote.retryCatalogAfterPassword(connectionId);
+          });
+        }}
+        onDismissRunnerPassword={runner.dismissPassword}
+        catalogPasswordPrompt={remote.catalogPasswordPrompt}
+        tableLifecycle={tableLifecycle}
+        closePrompt={closePrompt}
+        tabActions={tabActions}
+      />
     </div>
   );
 }

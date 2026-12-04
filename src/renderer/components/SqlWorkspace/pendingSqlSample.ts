@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { pushInfoNotice } from '../../utils/statusNotice';
 
 /** One-shot ask, from outside the lazy SQL panel, to create the sample table once its catalog loads. */
-export const MAX_QUEUED_IMPORT_FILES = 20;
+const MAX_QUEUED_IMPORT_FILES = 20;
 
 let requested = false;
 let pendingQuery: string | null = null;

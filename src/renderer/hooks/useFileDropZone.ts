@@ -111,8 +111,14 @@ export function useFileDropZone({
       dropSeqRef.current += 1;
       const seq = dropSeqRef.current;
       setState('dropping');
-      Promise.resolve()
-        .then(() => onFile(file))
+      let pending: Promise<void>;
+      try {
+        pending = Promise.resolve(onFile(file));
+      } catch {
+        if (seq === dropSeqRef.current) setState('error');
+        return;
+      }
+      pending
         .then(() => {
           if (seq === dropSeqRef.current) setState('idle');
         })
@@ -142,8 +148,14 @@ export function useFileDropZone({
         dropSeqRef.current += 1;
         const seq = dropSeqRef.current;
         setState('dropping');
-        Promise.resolve()
-          .then(() => onFiles(accepted))
+        let pending: Promise<void>;
+        try {
+          pending = Promise.resolve(onFiles(accepted));
+        } catch {
+          if (seq === dropSeqRef.current) setState('error');
+          return;
+        }
+        pending
           .then(() => {
             if (seq === dropSeqRef.current) setState('idle');
           })
