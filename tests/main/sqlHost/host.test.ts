@@ -309,8 +309,13 @@ describe('SQLite driver (node:sqlite)', () => {
     expect(Object.keys((await phasesOf(counted, false, false))!)).toEqual(['plan', 'execute', 'fetch']);
     expect(Object.keys((await phasesOf(`CREATE TABLE big AS ${counted}`, false, false))!)).toEqual(['plan', 'execute']);
     expect(Object.keys((await phasesOf(counted, true, true))!)).toEqual(['plan', 'execute']);
-    // A statement too quick to measure reports its total only.
-    expect(await phasesOf('SELECT 1', false, false)).toBeUndefined();
+    // A statement too quick to measure reports its total only; a frozen clock keeps a loaded runner from timing it.
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1_000);
+    try {
+      expect(await phasesOf('SELECT 1', false, false)).toBeUndefined();
+    } finally {
+      now.mockRestore();
+    }
     await host.dispose();
   });
 
