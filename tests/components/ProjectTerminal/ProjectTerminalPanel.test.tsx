@@ -247,11 +247,13 @@ describe('ProjectTerminalPanel', () => {
 
     const frames = createManualAnimationFrames();
     try {
-      const chunk = 'x'.repeat(64 * 1024);
+      // Two flushes at the 64 KiB resume point, so a paused PTY always gets ACKed back below it.
+      const chunk = 'x'.repeat(16 * 1024);
       act(() => {
         for (let i = 0; i < 8; i += 1) dataListener?.({ sessionId: 'session-a', data: chunk });
       });
       expect(xterm.instances.at(-1)?.write).toHaveBeenCalledTimes(2);
+      expect(ack).toHaveBeenCalledWith('session-a', 64 * 1024);
       expect(frames.pendingCount()).toBe(0);
     } finally {
       frames.restore();

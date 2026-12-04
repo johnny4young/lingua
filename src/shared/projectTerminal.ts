@@ -2,6 +2,11 @@
 
 import type { RootId } from './fs/brandedIds';
 
+/** Main pauses the PTY once this much output is unacknowledged by the renderer. */
+export const PROJECT_TERMINAL_FLOW_HIGH_WATERMARK_CHARS = 256 * 1024;
+/** Main resumes at this level; the renderer flushes before queueing more, so it can always get here. */
+export const PROJECT_TERMINAL_FLOW_LOW_WATERMARK_CHARS = 64 * 1024;
+
 export type ProjectTerminalStartFailureReason =
   | 'invalid-dimensions'
   | 'session-limit'

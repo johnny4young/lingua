@@ -19,6 +19,10 @@ import type {
   ProjectTerminalStartResult,
 } from '../shared/projectTerminal';
 import {
+  PROJECT_TERMINAL_FLOW_HIGH_WATERMARK_CHARS,
+  PROJECT_TERMINAL_FLOW_LOW_WATERMARK_CHARS,
+} from '../shared/projectTerminal';
+import {
   buildNativeRunnerEnv,
   combinedAllowlist,
 } from './runners/nativeEnv';
@@ -33,8 +37,6 @@ const MAX_INPUT_CHARS = 64 * 1024;
 const PTY_KILL_ESCALATION_MS = 500;
 const OUTPUT_COALESCE_MS = 8;
 const OUTPUT_COALESCE_MAX_CHARS = 32 * 1024;
-const FLOW_HIGH_WATERMARK_CHARS = 256 * 1024;
-const FLOW_LOW_WATERMARK_CHARS = 64 * 1024;
 const MAX_ACK_CHARS = 4 * 1024 * 1024;
 
 interface ProjectShell {
@@ -179,7 +181,7 @@ function emitOutput(session: ActiveProjectTerminal, data: string): void {
     return;
   }
   session.unackedChars += data.length;
-  if (!session.paused && session.unackedChars >= FLOW_HIGH_WATERMARK_CHARS) {
+  if (!session.paused && session.unackedChars >= PROJECT_TERMINAL_FLOW_HIGH_WATERMARK_CHARS) {
     session.paused = true;
     try {
       session.process.pause();
@@ -544,7 +546,7 @@ export function ackProjectTerminal(
   const session = sessions.get(sessionId);
   if (!session || session.ownerId !== ownerId || session.exited) return false;
   session.unackedChars = Math.max(0, session.unackedChars - charCount);
-  if (session.paused && session.unackedChars <= FLOW_LOW_WATERMARK_CHARS) {
+  if (session.paused && session.unackedChars <= PROJECT_TERMINAL_FLOW_LOW_WATERMARK_CHARS) {
     session.paused = false;
     try {
       session.process.resume();

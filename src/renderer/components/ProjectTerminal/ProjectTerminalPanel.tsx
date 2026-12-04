@@ -7,6 +7,7 @@ import '@xterm/xterm/css/xterm.css';
 import type { ProjectTerminalBinding } from '../../stores/projectTerminalStore';
 import { useProjectTerminalStore } from '../../stores/projectTerminalStore';
 import { projectTerminalStream } from '../../stores/projectTerminalStream';
+import { PROJECT_TERMINAL_FLOW_LOW_WATERMARK_CHARS } from '../../../shared/projectTerminal';
 
 interface ProjectTerminalPanelProps {
   readonly binding: ProjectTerminalBinding;
@@ -28,8 +29,8 @@ const APPROX_CELL_HEIGHT_PX = 15;
 const HEADER_CHROME_HEIGHT_PX = 32;
 const CONTAINER_PADDING_X_PX = 16;
 const CONTAINER_PADDING_Y_PX = 12;
-// rAF pauses in a hidden window, so a long burst is handed to xterm's own queue instead.
-const MAX_PENDING_WRITE_CHARS = 256 * 1024;
+// rAF pauses in a hidden window, so output is handed to xterm before main would stay paused.
+const MAX_PENDING_WRITE_CHARS = PROJECT_TERMINAL_FLOW_LOW_WATERMARK_CHARS;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));

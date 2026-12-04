@@ -72,6 +72,10 @@ function ensureTerminalListeners(): void {
       useProjectTerminalStore.setState({ sessionId: event.sessionId });
     }
     projectTerminalStream.append(event.data);
+    // With no terminal mounted the bounded buffer drops old output, so main must not wait for it.
+    if (!projectTerminalStream.hasSubscribers()) {
+      useProjectTerminalStore.getState().ack(event.data.length);
+    }
   });
   bridge.onExit(event => {
     useProjectTerminalStore.setState(state =>

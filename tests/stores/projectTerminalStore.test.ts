@@ -161,6 +161,17 @@ describe('projectTerminalStore', () => {
     expect(projectTerminalStream.readSnapshot().startsWith('600\n')).toBe(true);
   });
 
+  it('acknowledges output at once while no terminal is mounted, so main never stays paused', async () => {
+    await useProjectTerminalStore.getState().start(bindingA, 100, 30);
+    dataListener?.({ sessionId: 'session-a', data: 'unseen\r\n' });
+    expect(bridge.ack).toHaveBeenCalledWith('session-a', 'unseen\r\n'.length);
+
+    const unsubscribe = projectTerminalStream.subscribe(() => undefined);
+    dataListener?.({ sessionId: 'session-a', data: 'shown\r\n' });
+    expect(bridge.ack).toHaveBeenCalledTimes(1);
+    unsubscribe();
+  });
+
   it('notifies stream clear listeners when clearBuffer runs', async () => {
     await useProjectTerminalStore.getState().start(bindingA, 100, 30);
     const onClear = vi.fn();
