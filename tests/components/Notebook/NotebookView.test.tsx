@@ -307,9 +307,10 @@ describe('<NotebookView />', () => {
   it('the cell language selector switches JS to TS and emits the adoption event', async () => {
     const telemetry = await import('../../../src/renderer/utils/telemetry');
     render(<NotebookView tabId={TAB_ID} />);
-    const select = screen.getByTestId('notebook-code-cell-language') as HTMLSelectElement;
-    expect(select.value).toBe('javascript');
-    fireEvent.change(select, { target: { value: 'typescript' } });
+    const trigger = screen.getByTestId('notebook-code-cell-language');
+    expect(trigger.dataset.language).toBe('javascript');
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByTestId('notebook-language-option-typescript'));
     const codeCell = useNotebookStore
       .getState()
       .getNotebookForTab(TAB_ID)!
@@ -325,13 +326,12 @@ describe('<NotebookView />', () => {
     const telemetry = await import('../../../src/renderer/utils/telemetry');
     vi.mocked(telemetry.trackEvent).mockClear();
     render(<NotebookView tabId={TAB_ID} />);
-    const select = screen.getByTestId('notebook-code-cell-language');
-    const python = select.querySelector('option[value="python"]') as HTMLOptionElement | null;
-    expect(python).not.toBeNull();
-    // Python now runs, so the option is no longer disabled.
-    expect(python?.disabled).toBe(false);
+    const trigger = screen.getByTestId('notebook-code-cell-language');
+    fireEvent.click(trigger);
+    const python = screen.getByTestId('notebook-language-option-python') as HTMLButtonElement;
+    expect(python.disabled).toBe(false);
 
-    fireEvent.change(select, { target: { value: 'python' } });
+    fireEvent.click(python);
     const codeCell = useNotebookStore
       .getState()
       .getNotebookForTab(TAB_ID)!

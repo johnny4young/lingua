@@ -175,9 +175,8 @@ test.describe('Notebook — TypeScript cells ', () => {
     // run a typed declaration — it type-strips through `ts.transpileModule`
     // and executes on the JS worker.
     const firstRow = page.getByTestId('notebook-code-cell-row').first();
-    await firstRow
-      .getByTestId('notebook-code-cell-language')
-      .selectOption('typescript');
+    await firstRow.getByTestId('notebook-code-cell-language').click();
+    await firstRow.getByTestId('notebook-language-option-typescript').click();
     await editCell(
       page,
       firstRow,
@@ -219,9 +218,8 @@ test.describe('Notebook — TypeScript cells ', () => {
     await expect(page.getByTestId('notebook-view')).toBeVisible();
 
     const firstRow = page.getByTestId('notebook-code-cell-row').first();
-    await firstRow
-      .getByTestId('notebook-code-cell-language')
-      .selectOption('typescript');
+    await firstRow.getByTestId('notebook-code-cell-language').click();
+    await firstRow.getByTestId('notebook-language-option-typescript').click();
     await editCell(page, firstRow, 'const broken: number = ;');
     await firstRow.getByTestId('notebook-code-cell-run').click();
     await expect(
@@ -246,9 +244,8 @@ test.describe('Notebook — Python cells ', () => {
     await expect(page.getByTestId('notebook-view')).toBeVisible();
 
     const firstRow = page.getByTestId('notebook-code-cell-row').first();
-    await firstRow
-      .getByTestId('notebook-code-cell-language')
-      .selectOption('python');
+    await firstRow.getByTestId('notebook-code-cell-language').click();
+    await firstRow.getByTestId('notebook-language-option-python').click();
     await editCell(page, firstRow, 'print("hello from python")');
     await firstRow.getByTestId('notebook-code-cell-run').click();
 

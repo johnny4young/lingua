@@ -26,7 +26,10 @@ async function addCell(page: Page, language: string, code: string): Promise<Loca
   await page.getByTestId('notebook-cells-append-code').click();
   await expect(rows).toHaveCount(before + 1);
   const row = rows.nth(before);
-  await row.getByTestId('notebook-code-cell-language').selectOption(language);
+  if ((await row.getByTestId('notebook-code-cell-language').getAttribute('data-language')) !== language) {
+    await row.getByTestId('notebook-code-cell-language').click();
+    await row.getByTestId(`notebook-language-option-${language}`).click();
+  }
   await editCell(page, row, code);
   return row;
 }

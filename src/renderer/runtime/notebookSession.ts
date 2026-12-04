@@ -63,6 +63,7 @@ import {
   type NotebookRunnerKey,
 } from '../stores/notebookRunnerLockStore';
 import {
+  isValidNotebookOutputVar,
   MAX_ANSWERS_PER_CELL,
   MAX_ANSWER_TEXT_LENGTH,
   NOTEBOOK_CELL_LANGUAGES,
@@ -156,6 +157,53 @@ export const MAX_NOTEBOOK_CELL_OUTPUTS = 50;
  * delta. */
 export const MAX_NOTEBOOK_SANDBOX_KEYS = 128;
 
+/** Maximum rows exposed when a SQL cell binds `outputVar` for downstream JS/TS/Python cells. */
+export const MAX_NOTEBOOK_SQL_CROSS_CELL_ROWS = 1000;
+
+function normalizeSqlCellValue(value: unknown): unknown {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'boolean' || typeof value === 'string') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'bigint') {
+    const asNum = Number(value);
+    return Number.isSafeInteger(asNum) ? asNum : value.toString();
+  }
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  }
+  if (value instanceof Uint8Array) {
+    return Array.from(value);
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => normalizeSqlCellValue(item));
+  }
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = normalizeSqlCellValue(v);
+    }
+    return out;
+  }
+  return String(value);
+}
+
+/**
+ * Convert DuckDB result rows into bounded JSON-safe plain objects so a named
+ * SQL `outputVar` round-trips cleanly into both JS/TS (`session.sandbox`) and
+ * Python (`scopeId` JSON preamble) without choking on `BigInt` or `NaN`.
+ */
+export function normalizeSqlRowsForCrossCell(
+  rows: ReadonlyArray<Record<string, unknown>>
+): Array<Record<string, unknown>> {
+  return rows.slice(0, MAX_NOTEBOOK_SQL_CROSS_CELL_ROWS).map((row) => {
+    const out: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(row)) {
+      out[key] = normalizeSqlCellValue(val);
+    }
+    return out;
+  });
+}
+
 /**
  * Serialize as many leading rows as fit under the per-output text cap while
  * keeping the payload **valid JSON** so the rich-output layer
@@ -168,11 +216,21 @@ export const MAX_NOTEBOOK_SANDBOX_KEYS = 128;
  * cap). Callers compare it against the full `rowCount` to decide whether a
  * truncation note is needed.
  */
+function stringifySqlRows(rows: ReadonlyArray<Record<string, unknown>>): string {
+  return JSON.stringify(rows, (_key, val: unknown) => {
+    if (typeof val === 'bigint') {
+      const asNum = Number(val);
+      return Number.isSafeInteger(asNum) ? asNum : val.toString();
+    }
+    return val;
+  });
+}
+
 export function serializeRowsWithinCap(rows: Array<Record<string, unknown>>): {
   text: string;
   shownRows: number;
 } {
-  const full = JSON.stringify(rows);
+  const full = stringifySqlRows(rows);
   if (full.length <= MAX_NOTEBOOK_CELL_OUTPUT_TEXT_LENGTH) {
     return { text: full, shownRows: rows.length };
   }
@@ -184,7 +242,7 @@ export function serializeRowsWithinCap(rows: Array<Record<string, unknown>>): {
   // Shrink while the estimate is still over the cap.
   while (
     count > 0 &&
-    JSON.stringify(rows.slice(0, count)).length >
+    stringifySqlRows(rows.slice(0, count)).length >
       MAX_NOTEBOOK_CELL_OUTPUT_TEXT_LENGTH
   ) {
     count -= 1;
@@ -192,12 +250,12 @@ export function serializeRowsWithinCap(rows: Array<Record<string, unknown>>): {
   // Grow while the next row still fits (the estimate can be conservative).
   while (
     count < rows.length &&
-    JSON.stringify(rows.slice(0, count + 1)).length <=
+    stringifySqlRows(rows.slice(0, count + 1)).length <=
       MAX_NOTEBOOK_CELL_OUTPUT_TEXT_LENGTH
   ) {
     count += 1;
   }
-  return { text: JSON.stringify(rows.slice(0, count)), shownRows: count };
+  return { text: stringifySqlRows(rows.slice(0, count)), shownRows: count };
 }
 
 // ---------------------------------------------------------------------------
@@ -622,6 +680,12 @@ interface NotebookSessionState {
   /** JSON-serializable sandbox object. Keys are top-level declaration
    * names captured by the rewriter; values are JSON-round-trippable. */
   sandbox: Record<string, unknown>;
+  /** SQL `outputVar` bindings queued to sync into this tab's Python `scopeId` before the next Python run. */
+  pendingPythonSqlVars: Record<string, Array<Record<string, unknown>>>;
+  /** Old SQL `outputVar` names queued to `del` from Python `scopeId` when renamed or cleared. */
+  pendingPythonDeletes: Set<string>;
+  /** Tracks the last `outputVar` bound by each SQL `cellId` so renames/clears evict stale keys. */
+  cellSqlOutputVars: Record<string, string>;
   /** Per-cell in-flight flag — blocks `'concurrent-run'`. */
   isRunning: boolean;
   /** Shared runner the in-flight cell holds; SQL cells hold none. */
@@ -639,7 +703,14 @@ const sessions = new Map<string, NotebookSessionState>();
 function getOrCreateSession(tabId: string): NotebookSessionState {
   let state = sessions.get(tabId);
   if (!state) {
-    state = { sandbox: {}, isRunning: false, heldRunner: null };
+    state = {
+      sandbox: {},
+      pendingPythonSqlVars: {},
+      pendingPythonDeletes: new Set(),
+      cellSqlOutputVars: {},
+      isRunning: false,
+      heldRunner: null,
+    };
     sessions.set(tabId, state);
   }
   return state;
@@ -675,12 +746,15 @@ export type NotebookCellRunResult =
 
 export interface NotebookCellRunRequest {
   readonly tabId: string;
+  readonly cellId?: string;
   readonly language: NotebookCellLanguage;
   readonly source: string;
   /** Optional timeout ms; falls back to the runner default. */
   readonly timeoutMs?: number;
   /** SQL: relations this cell made on its last run, replaced instead of failing as existing. */
   readonly replaces?: ReadonlyArray<string>;
+  /** SQL: optional variable name exposing bounded query rows to downstream JS/TS and Python cells. */
+  readonly outputVar?: string;
 }
 
 /**
@@ -792,15 +866,41 @@ export async function runNotebookCell(
       const target = sqlAnswerTarget(request.source);
       const answers = target ? await sqlCellAnswers(target, outcome, request.timeoutMs) : [];
       if (!isCurrentSession()) return { ok: false, reason: 'session-disposed' };
+      const validOutputVar = isValidNotebookOutputVar(request.outputVar)
+        ? request.outputVar
+        : undefined;
+      const previousVar = request.cellId ? session.cellSqlOutputVars[request.cellId] : undefined;
+      if (previousVar && previousVar !== validOutputVar) {
+        delete session.sandbox[previousVar];
+        delete session.pendingPythonSqlVars[previousVar];
+        session.pendingPythonDeletes.add(previousVar);
+        if (request.cellId) delete session.cellSqlOutputVars[request.cellId];
+      }
+      if (validOutputVar) {
+        const crossCellRows = normalizeSqlRowsForCrossCell(outcome.rows);
+        session.sandbox = enforceSandboxCap({
+          ...session.sandbox,
+          [validOutputVar]: crossCellRows,
+        });
+        session.pendingPythonSqlVars[validOutputVar] = crossCellRows;
+        session.pendingPythonDeletes.delete(validOutputVar);
+        if (request.cellId) session.cellSqlOutputVars[request.cellId] = validOutputVar;
+      }
+      const nextSandboxKeyCount = Object.keys(session.sandbox).length;
       return {
         ok: true,
         outcome: {
           status: 'ok',
           stdout,
           stderr: [],
-          sandboxKeyCount,
-          // A CREATE leaves a table for the cells below.
-          producedKeys: [...new Set(effects.made.map((relation) => relation.label))],
+          sandboxKeyCount: nextSandboxKeyCount,
+          // A CREATE leaves a table for SQL cells below; outputVar binds rows for JS/TS/Python cells below.
+          producedKeys: [
+            ...new Set([
+              ...effects.made.map((relation) => relation.label),
+              ...(validOutputVar ? [validOutputVar] : []),
+            ]),
+          ],
           answers,
           sqlEngineGeneration,
         },
@@ -810,11 +910,62 @@ export async function runNotebookCell(
     // runner (Pyodide on web + desktop) with a per-notebook kernel scope
     // (`scopeId: tabId`): cells in this notebook share Python state
     // (imports, DataFrames, functions), isolated from the editor scratchpad
-    // and other notebooks. They do NOT join the JS composed-source +
-    // serialized-sandbox channel (that round-trips JS values only), so the
-    // per-tab JS sandbox is left untouched and `producedKeys` is empty.
-    // stdout / stderr / error / stopped map straight onto the outcome.
+    // and other notebooks. Any SQL `outputVar` bindings queued since the last
+    // Python run are injected into `scopeId: tabId` beforehand without shifting
+    // the user cell's line numbers.
     if (request.language === 'python') {
+      const pendingSqlEntries = Object.entries(session.pendingPythonSqlVars);
+      const pendingDeletes = [...session.pendingPythonDeletes];
+      if (pendingSqlEntries.length > 0 || pendingDeletes.length > 0) {
+        const preambleLines: string[] = [];
+        for (const oldVar of pendingDeletes) {
+          preambleLines.push(`try:\n  del ${oldVar}\nexcept NameError:\n  pass`);
+        }
+        if (pendingSqlEntries.length > 0) {
+          preambleLines.push('import json as __lingua_sql_json');
+          for (const [varName, rowsVal] of pendingSqlEntries) {
+            const encoded = JSON.stringify(JSON.stringify(rowsVal))
+              .replace(/\u2028/gu, '\\u2028')
+              .replace(/\u2029/gu, '\\u2029');
+            preambleLines.push(`${varName} = __lingua_sql_json.loads(${encoded})`);
+          }
+          preambleLines.push('del __lingua_sql_json');
+        }
+        const injectResult = await runnerManager.execute('python', preambleLines.join('\n'), {
+          language: 'python',
+          scopeId: request.tabId,
+          ...(request.timeoutMs !== undefined ? { timeout: request.timeoutMs } : {}),
+        });
+        if (!isCurrentSession()) return { ok: false, reason: 'session-disposed' };
+        if (injectResult.kind === 'stopped' || injectResult.cancelled === true) {
+          return {
+            ok: true,
+            outcome: {
+              status: 'stopped',
+              stdout: [],
+              stderr: [],
+              sandboxKeyCount: Object.keys(session.sandbox).length,
+              producedKeys: [],
+            },
+          };
+        }
+        session.pendingPythonSqlVars = {};
+        session.pendingPythonDeletes.clear();
+        if (injectResult.error?.message) {
+          const injectErr = injectResult.error.message;
+          return {
+            ok: true,
+            outcome: {
+              status: 'error',
+              stdout: flattenStdoutText(injectResult.stdout),
+              stderr: [...flattenStdoutText(injectResult.stderr), injectErr],
+              errorMessage: injectErr,
+              sandboxKeyCount: Object.keys(session.sandbox).length,
+              producedKeys: [],
+            },
+          };
+        }
+      }
       const result = await runnerManager.execute('python', request.source, {
         language: 'python',
         // Every module-level expression and assignment answers on its line.
@@ -1080,7 +1231,12 @@ function enforceSandboxCap(
   // intuition.
   const kept = keys.slice(keys.length - MAX_NOTEBOOK_SANDBOX_KEYS);
   for (const key of kept) {
-    trimmed[key] = sandbox[key];
+    Object.defineProperty(trimmed, key, {
+      value: sandbox[key],
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return trimmed;
 }

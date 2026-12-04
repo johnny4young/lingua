@@ -21,13 +21,19 @@ async function editCell(page: Page, row: Locator, code: string): Promise<void> {
   await page.keyboard.insertText(code);
 }
 
+async function setCellLanguage(row: Locator, language: string): Promise<void> {
+  if ((await row.getByTestId('notebook-code-cell-language').getAttribute('data-language')) === language) return;
+  await row.getByTestId('notebook-code-cell-language').click();
+  await row.getByTestId(`notebook-language-option-${language}`).click();
+}
+
 async function addSqlCell(page: Page, code: string): Promise<Locator> {
   const rows = page.getByTestId('notebook-code-cell-row');
   const before = await rows.count();
   await page.getByTestId('notebook-cells-append-code').click();
   await expect(rows).toHaveCount(before + 1);
   const row = rows.nth(before);
-  await row.getByTestId('notebook-code-cell-language').selectOption('sql');
+  await setCellLanguage(row, 'sql');
   await editCell(page, row, code);
   return row;
 }
@@ -63,7 +69,7 @@ test('a cell header and its answers fit at 768 and 375 px', async ({ page }) => 
 
   const rows = page.getByTestId('notebook-code-cell-row');
   const create = rows.first();
-  await create.getByTestId('notebook-code-cell-language').selectOption('sql');
+  await setCellLanguage(create, 'sql');
   await editCell(page, create, CREATE_SQL);
   const share = await addSqlCell(page, SHARE_SQL);
   const broken = await addSqlCell(page, BROKEN_SQL);

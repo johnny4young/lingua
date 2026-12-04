@@ -212,7 +212,10 @@ async function addCodeCell(page: Page, language: 'sql' | 'python'): Promise<Loca
   await page.getByTestId('notebook-cells-append-code').click();
   await expect(rows).toHaveCount(before + 1);
   const row = rows.nth(before);
-  await row.getByTestId('notebook-code-cell-language').selectOption(language);
+  if ((await row.getByTestId('notebook-code-cell-language').getAttribute('data-language')) !== language) {
+    await row.getByTestId('notebook-code-cell-language').click();
+    await row.getByTestId(`notebook-language-option-${language}`).click();
+  }
   return row;
 }
 
@@ -242,7 +245,8 @@ test('SQL tables and Python cells refresh with one click after an edit', async (
   await expect(page.getByTestId('notebook-view')).toBeVisible();
   const rows = page.getByTestId('notebook-code-cell-row');
   const create = rows.first();
-  await create.getByTestId('notebook-code-cell-language').selectOption('sql');
+  await create.getByTestId('notebook-code-cell-language').click();
+  await create.getByTestId('notebook-language-option-sql').click();
   await editCell(page, create, CREATE_SQL);
   const select = await addCodeCell(page, 'sql');
   await editCell(page, select, 'SELECT city, revenue FROM by_city ORDER BY revenue DESC;');
