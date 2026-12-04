@@ -44,6 +44,8 @@ def hello():
       content: `# SPDX-License-Identifier: MIT
 fastapi>=0.110
 uvicorn[standard]>=0.27
+# opentelemetry-api 1.46.0 makes FastAPI answer every request with HTTP 500.
+opentelemetry-api<1.46
 `,
     },
     {
