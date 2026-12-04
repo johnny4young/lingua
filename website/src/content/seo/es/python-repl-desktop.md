@@ -51,4 +51,4 @@ agregan pestañas y snippets ilimitados, notebooks y el conjunto Pro.
 
 Descarga Lingua en
 **[https://linguacode.dev/es](https://linguacode.dev/es)**.
-Source-available bajo la Licencia Comercial de Lingua.
+Source-available bajo FSL-1.1-MIT.

@@ -2,9 +2,8 @@
 
 Thanks for helping improve the Lingua marketing site.
 
-This repository is source-available under the root `LICENSE`. Contributions are
-welcome, but the license is not open source and does not grant permission to
-redistribute or host this website independently.
+This repository is source-available under the root `LICENSE` (FSL-1.1-MIT).
+Contributions follow the grant in the root `CONTRIBUTING.md`.
 
 ## Local Setup
 

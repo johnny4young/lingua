@@ -327,6 +327,7 @@ class MockStatement {
       const [status, updatedAt, id] = this.boundParams as [string, number, string];
       const row = this.db.licenses.get(id);
       if (!row) return 0;
+      if (q.includes("status != 'refunded'") && row.status === 'refunded') return 0;
       row.status = status;
       row.updated_at = updatedAt;
       return 1;

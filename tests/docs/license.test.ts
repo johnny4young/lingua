@@ -5,7 +5,7 @@
  * badge — any of those would republish the product under the wrong terms.
  */
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -62,6 +62,25 @@ describe('repository license posture', () => {
     }
 
     expect(readme).not.toMatch(/^- \*\*Pro Lifetime\*\*/mu);
+  });
+
+  it('public copy no longer names the retired commercial license', () => {
+    const files = [
+      README_PATH,
+      resolve(REPO_ROOT, 'docs/press-kit/launch-copy.md'),
+      resolve(REPO_ROOT, 'website/src/content/press-kit/launch-copy.md'),
+      ...['en', 'es'].flatMap(locale => {
+        const dir = resolve(REPO_ROOT, 'website/src/content/seo', locale);
+        return readdirSync(dir)
+          .filter(name => name.endsWith('.md'))
+          .map(name => resolve(dir, name));
+      }),
+    ];
+    for (const file of files) {
+      expect(readFileSync(file, 'utf-8'), file).not.toMatch(
+        /Licencia Comercial de Lingua|Lingua Commercial License|source-available \(commercial/iu
+      );
+    }
   });
 
   it('package.json no longer claims the MIT license', () => {

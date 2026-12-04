@@ -148,10 +148,8 @@ export async function refreshLicenseToken(
   // Status semantics: a paid renewal revives an `expired` row, leaves
   // `active` and `cancel_at_period_end` as the webhook handlers set them
   // (paid-through-but-still-ending is a valid state), and NEVER touches a
-  // `refunded` row — a delayed or replayed subscription_updated after a
-  // refund must not hand the buyer a fresh token. With no signed
-  // timestamp in the merchant's webhook scheme, this guard is part of
-  // the replay defense, not just tidiness.
+  // `refunded` row — a delayed or replayed subscription.updated after a
+  // refund must not hand the buyer a fresh token.
   await db
     .prepare(
       `UPDATE licenses SET token = ?, expires_at = ?, support_window_ends_at = ?,
@@ -192,8 +190,10 @@ export async function setLicenseStatus(
   status: LicenseStatus
 ): Promise<void> {
   const now = Math.floor(Date.now() / 1000);
+  // Refunded is terminal even when a lifecycle event read the row before a
+  // concurrent refund landed.
   await db
-    .prepare(`UPDATE licenses SET status = ?, updated_at = ? WHERE id = ?`)
+    .prepare(`UPDATE licenses SET status = ?, updated_at = ? WHERE id = ? AND status != 'refunded'`)
     .bind(status, now, licenseId)
     .run();
 }

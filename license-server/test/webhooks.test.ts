@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import app from '../src/index';
+import { setLicenseStatus } from '../src/lib/db';
 import { verifyLicenseToken } from '../src/lib/sign';
 import {
   buildSignedPolarWebhook,
@@ -408,5 +409,29 @@ describe('POST /webhooks/polar', () => {
       status: 'refunded',
     });
     expect(env.__db.licenses.get(row.id)!.status).toBe('refunded');
+  });
+
+  it('keeps a refund when a lifecycle write lands after it', async () => {
+    const env = createMockEnv();
+    env.__db.licenses.set('lic-race', {
+      id: 'lic-race',
+      token: 'tok',
+      product_id: 'lingua_monthly',
+      tier: 'pro',
+      device_limit: 3,
+      issued_to: 'buyer@example.com',
+      issued_at: 1,
+      expires_at: 2,
+      support_window_ends_at: 3,
+      status: 'refunded',
+      merchant_order_id: 'ord-race',
+      merchant_subscription_id: 'sub-race',
+      created_at: 1,
+      updated_at: 1,
+    });
+    // A subscription event that read the row before the refund writes afterwards.
+    await setLicenseStatus(env.DB, 'lic-race', 'cancel_at_period_end');
+    await setLicenseStatus(env.DB, 'lic-race', 'expired');
+    expect(env.__db.licenses.get('lic-race')!.status).toBe('refunded');
   });
 });

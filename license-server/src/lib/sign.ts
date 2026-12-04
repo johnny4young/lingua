@@ -113,8 +113,7 @@ function getSubtle(): SubtleCrypto | null {
  * or a tagged-union failure shape.
  *
  * implementation callers:
- * - Polar webhook handler (mints a fresh token on `order.paid` and
- *   `subscription.created`).
+ * - Polar webhook handler (mints a fresh token on `order.paid`).
  * - Polar webhook handler (re-mints on `subscription.updated` so the
  *   client picks up a refreshed `expires_at` via `/licenses/status`).
  *

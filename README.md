@@ -9,7 +9,7 @@ Open it, write code and see the result next to each line. Lingua also brings a d
 [![Latest release](https://img.shields.io/github/v/release/johnny4young/lingua)](https://github.com/johnny4young/lingua/releases/latest)
 [![CI](https://github.com/johnny4young/lingua/actions/workflows/ci.yml/badge.svg)](https://github.com/johnny4young/lingua/actions/workflows/ci.yml)
 [![Node 26](https://img.shields.io/badge/node-26-brightgreen)](https://nodejs.org)
-[![License: Source-available (commercial)](https://img.shields.io/badge/license-source--available%20(commercial)-6f42c1)](./LICENSE)
+[![License: FSL-1.1-MIT](https://img.shields.io/badge/license-FSL--1.1--MIT-6f42c1)](./LICENSE)
 
 ![Lingua running Python with inline results next to each line and the console docked below](website/public/screenshots/tour/workspace-python.png)
 
