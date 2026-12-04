@@ -501,10 +501,8 @@ export function SqlExplorer({
       ) : null}
       {showSchema ? (
         <div
-          className={cn(
-            'flex-1 overflow-y-auto',
-            activeSection === 'split' ? 'min-h-20' : 'min-h-0'
-          )}
+          // In Split view the schema keeps a few rows on screen; the queries pane gives up height first.
+          className={cn('flex-1 overflow-y-auto', showQueries ? 'min-h-24' : 'min-h-0')}
           data-testid="sql-explorer-schema-pane"
         >
           <div className="py-[5px]">
