@@ -10,6 +10,7 @@ interface TerminalAddonHost {
   readonly isMac: boolean;
   readonly openExternal?: (url: string) => Promise<boolean>;
   readonly writeClipboard?: (text: string) => Promise<void>;
+  readonly isTerminalFocused?: () => boolean;
 }
 
 function defaultHost(): TerminalAddonHost {
@@ -34,13 +35,21 @@ export function createLinkOpener(host: TerminalAddonHost) {
   };
 }
 
-/** Programs may copy to the system clipboard, but never read it back through OSC 52. */
+// Keeps tab and line breaks; an escape could end a bracketed paste early and run the rest.
+// eslint-disable-next-line no-control-regex
+const CLIPBOARD_CONTROL_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g;
+
+/**
+ * Programs may copy to the system clipboard while the terminal has focus, but never read it
+ * back through OSC 52, so output in an unattended terminal cannot plant or steal a paste.
+ */
 export function createWriteOnlyClipboardProvider(host: TerminalAddonHost): IClipboardProvider {
   return {
     readText: () => '',
     writeText: (selection, text) => {
       if (String(selection) !== 'c' || text.length > MAX_TERMINAL_CLIPBOARD_CHARS) return;
-      return host.writeClipboard?.(text).catch(() => undefined);
+      if (!host.isTerminalFocused?.()) return;
+      return host.writeClipboard?.(text.replace(CLIPBOARD_CONTROL_CHARS, '')).catch(() => undefined);
     },
   };
 }
@@ -54,6 +63,17 @@ export function loadProjectTerminalAddons(
   terminal.unicode.activeVersion = '11';
   const openLink = createLinkOpener(host);
   terminal.loadAddon(new WebLinksAddon(openLink));
-  terminal.options.linkHandler = { activate: openLink };
-  terminal.loadAddon(new ClipboardAddon(undefined, createWriteOnlyClipboardProvider(host)));
+  // OSC 8 text can differ from its target, so hovering shows the real URI.
+  terminal.options.linkHandler = {
+    activate: openLink,
+    hover: (_event, uri) => terminal.element?.setAttribute('title', uri),
+    leave: () => terminal.element?.removeAttribute('title'),
+  };
+  const clipboardHost: TerminalAddonHost = {
+    ...host,
+    isTerminalFocused:
+      host.isTerminalFocused ??
+      (() => terminal.textarea !== undefined && document.activeElement === terminal.textarea),
+  };
+  terminal.loadAddon(new ClipboardAddon(undefined, createWriteOnlyClipboardProvider(clipboardHost)));
 }

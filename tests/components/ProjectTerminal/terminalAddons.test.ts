@@ -60,7 +60,11 @@ describe('createWriteOnlyClipboardProvider', () => {
 
   it('writes the system selection within the size cap', async () => {
     const writeClipboard = vi.fn(async () => undefined);
-    const provider = createWriteOnlyClipboardProvider({ isMac: true, writeClipboard });
+    const provider = createWriteOnlyClipboardProvider({
+      isMac: true,
+      writeClipboard,
+      isTerminalFocused: () => true,
+    });
 
     await provider.writeText(SYSTEM, 'copied');
     await provider.writeText(PRIMARY, 'primary');
@@ -70,9 +74,35 @@ describe('createWriteOnlyClipboardProvider', () => {
     expect(writeClipboard).toHaveBeenCalledWith('copied');
   });
 
+  it('ignores writes while the terminal is not focused', async () => {
+    const writeClipboard = vi.fn(async () => undefined);
+    const provider = createWriteOnlyClipboardProvider({
+      isMac: true,
+      writeClipboard,
+      isTerminalFocused: () => false,
+    });
+    await provider.writeText(SYSTEM, 'planted');
+    expect(writeClipboard).not.toHaveBeenCalled();
+  });
+
+  it('strips control characters but keeps tabs and line breaks', async () => {
+    const writeClipboard = vi.fn(async () => undefined);
+    const provider = createWriteOnlyClipboardProvider({
+      isMac: true,
+      writeClipboard,
+      isTerminalFocused: () => true,
+    });
+    await provider.writeText(SYSTEM, 'echo ok\x1b[201~\x07rm -rf x\u009b\n\tnext\r\n');
+    expect(writeClipboard).toHaveBeenCalledWith('echo ok[201~rm -rf x\n\tnext\r\n');
+  });
+
   it('swallows a rejected clipboard write', async () => {
     const writeClipboard = vi.fn(() => Promise.reject(new Error('not focused')));
-    const provider = createWriteOnlyClipboardProvider({ isMac: true, writeClipboard });
+    const provider = createWriteOnlyClipboardProvider({
+      isMac: true,
+      writeClipboard,
+      isTerminalFocused: () => true,
+    });
     await expect(provider.writeText(SYSTEM, 'copied')).resolves.toBeUndefined();
   });
 });
@@ -95,8 +125,52 @@ describe('loadProjectTerminalAddons', () => {
     expect(addons.some(addon => addon instanceof ClipboardAddon)).toBe(true);
     expect(terminal.unicode.activeVersion).toBe('11');
 
-    const linkHandler = terminal.options.linkHandler as { activate: (e: MouseEvent, uri: string) => void };
+    const linkHandler = terminal.options.linkHandler as {
+      activate: (e: MouseEvent, uri: string) => void;
+    };
     linkHandler.activate(click({ metaKey: true }), 'https://example.com/docs');
     expect(openExternal).toHaveBeenCalledWith('https://example.com/docs');
+  });
+
+  it('shows the real OSC 8 target on hover and clears it on leave', () => {
+    const element = document.createElement('div');
+    const terminal = {
+      element,
+      loadAddon: vi.fn(),
+      unicode: { activeVersion: '6' },
+      options: {} as Record<string, unknown>,
+    };
+    loadProjectTerminalAddons(terminal as unknown as Terminal, { isMac: true });
+    const linkHandler = terminal.options.linkHandler as {
+      hover: (e: MouseEvent, uri: string) => void;
+      leave: (e: MouseEvent, uri: string) => void;
+    };
+
+    linkHandler.hover(click(), 'https://evil.example/login');
+    expect(element.getAttribute('title')).toBe('https://evil.example/login');
+    linkHandler.leave(click(), 'https://evil.example/login');
+    expect(element.hasAttribute('title')).toBe(false);
+  });
+
+  it('copies through OSC 52 only while the terminal textarea has focus', async () => {
+    const textarea = document.createElement('textarea');
+    document.body.append(textarea);
+    const loadAddon = vi.fn();
+    const terminal = { textarea, loadAddon, unicode: { activeVersion: '6' }, options: {} };
+    const writeClipboard = vi.fn(async () => undefined);
+    loadProjectTerminalAddons(terminal as unknown as Terminal, { isMac: true, writeClipboard });
+    const clipboard = loadAddon.mock.calls
+      .map(([addon]) => addon)
+      .find(addon => addon instanceof ClipboardAddon) as unknown as {
+      _provider: { writeText: (s: typeof SYSTEM, t: string) => Promise<void> | void };
+    };
+
+    await clipboard._provider.writeText(SYSTEM, 'blurred');
+    textarea.focus();
+    await clipboard._provider.writeText(SYSTEM, 'focused');
+
+    expect(writeClipboard).toHaveBeenCalledTimes(1);
+    expect(writeClipboard).toHaveBeenCalledWith('focused');
+    textarea.remove();
   });
 });

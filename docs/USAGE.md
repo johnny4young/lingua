@@ -289,8 +289,9 @@ The plugin model is intentionally manifest-only. There is no facility to load ar
   stops the current shell, if any, and starts a fresh one.
 - `Cmd+click` (macOS) or `Ctrl+click` (Windows, Linux) opens a web link the
   shell prints, plain or as an OSC 8 hyperlink, in your browser; a plain click
-  still selects text. Programs can copy to the clipboard with OSC 52 (as `nvim`,
-  `tmux` and coding agents do) but cannot read it back. Emoji and wide
+  still selects text, and hovering a hyperlink shows where it goes. While the
+  terminal has focus, programs can copy to the clipboard with OSC 52 (as
+  `nvim`, `tmux` and coding agents do) but cannot read it back. Emoji and wide
   characters use Unicode 11 widths.
 - Lingua chooses an absolute system shell, filters inherited environment
   variables, bounds input and retained output, and stops the session when the
