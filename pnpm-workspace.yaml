@@ -120,9 +120,14 @@ overrides:
   "@xmldom/xmldom@0.8": "^0.8.15"
   "@xmldom/xmldom@0.9": "^0.9.12"
   # tar 7 feeds electron-builder's packaging chain (app-builder-lib, node-gyp
-  # 12). GHSA-r292-9mhp-454m reaches it through 7.5.20; both consumers accept
-  # the 7.5.21 fix. Removing the residual Forge graph also removes tar 6.
-  "tar@7": "^7.5.21"
+  # 12). 7.5.24 is the last 7.x fix (GHSA-ph3c-p786-j4rp); the rest of the
+  # 2026 tar advisories need tar 8, whose stream-free API breaks node-gyp's
+  # piped extract. Removing the residual Forge graph also removes tar 6.
+  "tar@7": "^7.5.24"
+  # cross-spawn <7.1.0 lets batch-file arguments inject commands on Windows
+  # (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh); packaging and the MCP client
+  # spawn through it.
+  "cross-spawn@7": "^7.1.2"
   # ws <8.23.0 is vulnerable to memory exhaustion via unbounded pong responses
   # (GHSA-37g9-w4hg-h9qr); ws is bundled into main/preload via devDependencies.
   "ws": "^8.23.1"
