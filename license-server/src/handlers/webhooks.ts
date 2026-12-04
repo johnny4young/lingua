@@ -7,15 +7,17 @@
  *
  * Idempotency & lifecycle invariants:
  *   - `order.paid` owns minting for both Pro Lifetime and subscriptions
- *     (storing both `merchant_order_id` and `merchant_subscription_id` on
- *     subscriptions so `order.refunded` revokes them too).
+ *     (storing both `merchant_order_id` and `merchant_subscription_id`).
+ *   - `order.refunded` revokes only on a full refund of the minting order;
+ *     partial refunds and refunded renewals are acked without a change.
  *   - `subscription.created` acks `awaiting-order-paid` so unpaid checkouts
  *     never mint tokens.
  *   - `refunded` is terminal: delayed updates, renewals, cancellations, or
  *     revocations never overwrite a refunded license.
  *   - Shared-org defense: only product UUIDs pinned in `POLAR_PRODUCT_*`
  *     (and matching `POLAR_ORGANIZATION_ID` when configured) mint licenses.
- *     Sibling products ack 200 `{ ok: true, ignored: 'unknown-product' }`.
+ *     Sibling products ack 200 `{ ok: true, ignored: 'unknown-product' }`;
+ *     `order.paid` answers 501 while no pin is set so Polar keeps retrying.
  */
 
 import { Hono, type Context } from 'hono';
@@ -23,6 +25,7 @@ import { errorResponse, methodNotAllowedResponse } from '../lib/errors';
 import { jsonNoStore } from '../lib/json';
 import {
   deviceLimitForProduct,
+  hasProductPins,
   organizationMatches,
   resolveProductSku,
   verifyPolarWebhook,
@@ -241,6 +244,13 @@ async function handleOrderPaid(
     return jsonNoStore(c, { ok: true, ignored: 'unknown-organization', organizationId: orgId ?? null });
   }
 
+  // A 200 here would drop the sale for good; a non-2xx keeps it in Polar's retry queue.
+  if (!hasProductPins(c.env)) {
+    return errorResponse(c, 'not-implemented', {
+      message: 'POLAR_PRODUCT_* pins are not configured.',
+    });
+  }
+
   const polarProductId = event.data?.product?.id ?? event.data?.product_id;
   const productId = resolveProductSku(polarProductId, c.env);
   if (!productId) {
@@ -364,11 +374,20 @@ async function handleOrderRefunded(
     return errorResponse(c, 'invalid-input', { message: 'order.refunded missing order id.' });
   }
 
-  let license = orderId ? await findLicenseByMerchantOrder(c.env.DB, orderId) : null;
-  if (!license && subscriptionId) {
-    license = await findLicenseByMerchantSubscription(c.env.DB, subscriptionId);
+  if ((event.data?.order?.status ?? event.data?.status) === 'partially_refunded') {
+    return jsonNoStore(c, { ok: true, ignored: 'partial-refund', orderId: orderId ?? null });
   }
+
+  // Only the order that minted the license revokes it. A refunded renewal leaves the
+  // subscription row to expire at its period end or to `subscription.revoked`.
+  const license = orderId ? await findLicenseByMerchantOrder(c.env.DB, orderId) : null;
   if (!license) {
+    const renewed = subscriptionId
+      ? await findLicenseByMerchantSubscription(c.env.DB, subscriptionId)
+      : null;
+    if (renewed) {
+      return jsonNoStore(c, { ok: true, ignored: 'renewal-refund', licenseId: renewed.id });
+    }
     return jsonNoStore(c, { ok: true, ignored: 'unknown-order', orderId: orderId ?? null });
   }
 

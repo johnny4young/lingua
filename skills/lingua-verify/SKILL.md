@@ -2,7 +2,7 @@
 name: lingua-verify
 description: Verify trusted AI-generated code, local scripts, project entry points, Run Capsules, and developer-utility transformations with the Lingua CLI. Use when a user asks to run, check, reproduce, or gather machine-readable evidence for JavaScript, TypeScript, Python, Go, Rust, Ruby, or Lua code. Do not use for untrusted code unless the user explicitly accepts local execution.
 compatibility: Requires the Lingua CLI 1.3.0 or later on PATH, an agent that can run local commands, and the target language runtime for execution or replay.
-license: SEE LICENSE IN https://github.com/johnny4young/lingua/blob/main/LICENSE
+license: FSL-1.1-MIT
 metadata:
   author: johnny4young
   version: '2.5.0'

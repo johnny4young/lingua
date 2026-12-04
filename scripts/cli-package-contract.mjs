@@ -38,7 +38,7 @@ export function buildCliPackageManifest(rootPackage) {
     name: CLI_PACKAGE_NAME,
     version: rootPackage.version,
     description: 'Headless offline CLI for Lingua utilities, local runners, and Run Capsules',
-    license: 'SEE LICENSE IN LICENSE',
+    license: 'FSL-1.1-MIT',
     homepage: 'https://linguacode.dev',
     repository: {
       type: 'git',

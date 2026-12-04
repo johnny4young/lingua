@@ -41,7 +41,7 @@ describe('appInfo IPC', () => {
     expect(result).toMatchObject({
       productName: 'Lingua',
       version: '9.9.9',
-      licenseType: 'Commercial',
+      licenseType: 'FSL-1.1-MIT',
     });
   });
 

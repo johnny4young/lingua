@@ -83,11 +83,10 @@ describe('repository license posture', () => {
     }
   });
 
-  it('package.json no longer claims the MIT license', () => {
+  it('package.json declares the FSL-1.1-MIT SPDX id', () => {
     const pkg = JSON.parse(readFileSync(PACKAGE_PATH, 'utf-8')) as {
       license: string;
     };
-    expect(pkg.license).not.toBe('MIT');
-    expect(pkg.license).toMatch(/SEE LICENSE IN LICENSE/);
+    expect(pkg.license).toBe('FSL-1.1-MIT');
   });
 });

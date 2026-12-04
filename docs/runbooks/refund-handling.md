@@ -10,7 +10,7 @@
 - Log signal: `request.completed { route: 'webhooks.polar', status: 200 }` around the refund delivery timestamp, plus the D1 license row changing to `refunded`.
 - Customer support email: "I want to cancel my purchase / I requested a refund".
 
-The webhook handler auto-deactivates licenses for `order.refunded` events by looking up `merchant_order_id` first and falling back to `merchant_subscription_id` when a subscription order is refunded. Manual intervention is only required when the webhook missed (rare — see `webhook-replay.md`) or when the customer disputes the refund.
+The webhook handler auto-deactivates a license when `order.refunded` reports a full refund of the order that minted it (`merchant_order_id`). A partial refund (`partially_refunded`) or a refunded renewal order is acked without a change: the subscription license runs to its period end. To cut access after refunding a renewal, revoke the subscription in Polar, which sends `subscription.revoked` and expires the license. Manual intervention is only required when the webhook missed (rare — see `webhook-replay.md`) or when the customer disputes the refund.
 
 ## Mitigation
 
@@ -18,7 +18,7 @@ The webhook handler auto-deactivates licenses for `order.refunded` events by loo
 
 When the webhook fires successfully, the handler:
 
-1. Looks up the license by `merchant_order_id` (falling back to `merchant_subscription_id` for subscription orders).
+1. Looks up the license by `merchant_order_id`. A partial refund, or a refunded renewal that only matches `merchant_subscription_id`, stops here and is acked as `partial-refund` or `renewal-refund`.
 2. Sets `licenses.status = 'refunded'` in D1.
 3. Emits a `request.completed` envelope for `route = 'webhooks.polar'`.
 

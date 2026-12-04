@@ -134,7 +134,7 @@ describe('POST /webhooks/polar', () => {
     expect(env.__db.licenses.size).toBe(1);
   });
 
-  it('fails safe when POLAR_PRODUCT_* vars are unset', async () => {
+  it('refuses to ack order.paid while no POLAR_PRODUCT_* pin is set, so Polar retries it', async () => {
     const keys = await generateEd25519Keypair();
     const env = createMockEnv({
       polarWebhookSecret: WEBHOOK_SECRET,
@@ -152,8 +152,8 @@ describe('POST /webhooks/polar', () => {
         product: { id: 'prod-lifetime-222' },
       },
     });
-    expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ ok: true, ignored: 'unknown-product' });
+    expect(res.status).toBe(501);
+    expect(await res.json()).toMatchObject({ ok: false, reason: 'not-implemented' });
     expect(env.__db.licenses.size).toBe(0);
   });
 
@@ -233,6 +233,35 @@ describe('POST /webhooks/polar', () => {
       source: 'order.paid',
     });
     expect(env.__db.licenses.get(row.id)!.expires_at).toBe(Math.floor(Date.parse(period2) / 1000));
+
+    // A partial refund or a refunded renewal keeps the license; only the minting order's full refund revokes it.
+    const partial = await postPolar(env, {
+      type: 'order.refunded',
+      data: {
+        id: 'ord_sub_1',
+        status: 'partially_refunded',
+        organization_id: 'org_johnny',
+        subscription_id: 'sub_1',
+      },
+    });
+    expect(await partial.json()).toMatchObject({ ok: true, ignored: 'partial-refund' });
+    expect(env.__db.licenses.get(row.id)!.status).toBe('active');
+
+    const renewalRefund = await postPolar(env, {
+      type: 'order.refunded',
+      data: {
+        id: 'ord_sub_2',
+        status: 'refunded',
+        organization_id: 'org_johnny',
+        subscription_id: 'sub_1',
+      },
+    });
+    expect(await renewalRefund.json()).toMatchObject({
+      ok: true,
+      ignored: 'renewal-refund',
+      licenseId: row.id,
+    });
+    expect(env.__db.licenses.get(row.id)!.status).toBe('active');
 
     // Refund revokes the subscription license.
     const refunded = await postPolar(env, {
@@ -394,7 +423,7 @@ describe('POST /webhooks/polar', () => {
     expect(await lateOrder.json()).toMatchObject({ ok: true, ignored: 'expired', licenseId: row.id });
     expect(env.__db.licenses.get(row.id)!.status).toBe('expired');
 
-    // Refund on renewal order referencing data.subscription.id + nested product.organization_id still transitions expired -> refunded.
+    // A renewal-order refund (matched through data.subscription.id + nested product.organization_id) leaves the row alone.
     const renewalRefund = await postPolar(env, {
       type: 'order.refunded',
       data: {
@@ -405,10 +434,10 @@ describe('POST /webhooks/polar', () => {
     });
     expect(await renewalRefund.json()).toMatchObject({
       ok: true,
+      ignored: 'renewal-refund',
       licenseId: row.id,
-      status: 'refunded',
     });
-    expect(env.__db.licenses.get(row.id)!.status).toBe('refunded');
+    expect(env.__db.licenses.get(row.id)!.status).toBe('expired');
   });
 
   it('keeps a refund when a lifecycle write lands after it', async () => {

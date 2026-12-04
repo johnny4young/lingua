@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "FSL-1.1-MIT",
   "description": "Marketing site for Lingua (linguacode.dev). Astro 6 + Tailwind v4, deployed to Cloudflare Pages. Lives inside the lingua monorepo as a standalone (--ignore-workspace) package.",
   "scripts": {
     "dev": "astro dev",

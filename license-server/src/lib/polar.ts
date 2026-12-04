@@ -171,6 +171,7 @@ interface PolarOrderRefundedEvent {
   type: 'order.refunded';
   data: {
     id?: string;
+    status?: string;
     subscription_id?: string | null;
     organization_id?: string;
     product?: PolarProductRef;
@@ -178,6 +179,7 @@ interface PolarOrderRefundedEvent {
     subscription?: { id?: string };
     order?: {
       id?: string;
+      status?: string;
       subscription_id?: string | null;
       organization_id?: string;
       product?: PolarProductRef;
@@ -286,6 +288,13 @@ export function resolveProductSku(
   if (lifetime && candidate === lifetime) return 'lingua_lifetime';
   if (team && candidate === team) return 'lingua_team';
   return null;
+}
+
+/** True once at least one Lingua product pin is set; an unpinned Worker must not ack sales. */
+export function hasProductPins(env: PolarProductEnv): boolean {
+  return [env.POLAR_PRODUCT_MONTHLY, env.POLAR_PRODUCT_LIFETIME, env.POLAR_PRODUCT_TEAM].some(
+    (pin) => (pin?.trim() ?? '') !== ''
+  );
 }
 
 /**
