@@ -37,6 +37,8 @@ vi.mock('@xterm/xterm', () => ({
     focus = vi.fn();
     open = vi.fn();
     loadAddon = vi.fn();
+    unicode = { activeVersion: '6' };
+    options: Record<string, unknown> = {};
     dispose = vi.fn();
     onData = vi.fn(() => ({ dispose: vi.fn() }));
     keyHandler: ((event: KeyboardEvent) => boolean) | null = null;

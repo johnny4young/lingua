@@ -2100,7 +2100,13 @@ The capability and lifecycle contract is:
   sizes, then stops sessions when the root capability is revoked, the renderer
   is destroyed, reloaded or crashes, or the app quits;
 - the renderer retains a bounded transcript so output survives panel hiding and
-  a natural shell exit without making terminal history persistent on disk.
+  a natural shell exit without making terminal history persistent on disk;
+- links (plain URLs and OSC 8) open only on `Cmd/Ctrl+click` through
+  `app:open-external`, which accepts credential-free http(s) URLs, and hovering
+  an OSC 8 link shows its real target; OSC 52 is write-only, capped at 1 MiB,
+  accepted only while the terminal has focus and stripped of control
+  characters, so output can neither read the clipboard nor plant a paste that
+  escapes bracketed paste.
 
 This boundary controls ownership and accidental secret inheritance; it does
 not sandbox shell commands. A shell that starts under the approved project can
