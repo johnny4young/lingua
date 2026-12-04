@@ -15,7 +15,7 @@ describe('sqlChartSpec', () => {
       yColumn: 'v',
       aggregate: 'none',
     })!.spec;
-    const major = (pkg.devDependencies?.['vega-lite'] ?? pkg.dependencies?.['vega-lite'] ?? '').match(/\d+/u)?.[0];
+    const major = pkg.devDependencies['vega-lite'].match(/\d+/u)?.[0];
     expect(spec['$schema']).toBe(`https://vega.github.io/schema/vega-lite/v${major}.json`);
   });
 
