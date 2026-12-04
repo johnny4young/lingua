@@ -237,7 +237,10 @@ describe('dependency override hygiene', () => {
       for (const name of tar) {
         const match = /^tar@7\.5\.(\d+)$/u.exec(name);
         expect(match, name).not.toBeNull();
-        expect(Number(match![1]), name).toBeGreaterThanOrEqual(21);
+        expect(Number(match![1]), name).toBeGreaterThanOrEqual(24);
+      }
+      for (const name of names.filter(n => n.startsWith('cross-spawn@'))) {
+        expect(name, name).toMatch(/^cross-spawn@7\.(?:[1-9]|\d{2,})\./u);
       }
     }
   });
