@@ -35,7 +35,7 @@ export const en = {
     company: 'Company',
     tagline: 'Multi-language code runner for your desktop.',
     meta: 'Source-available. Telemetry off by default. Built by a solo developer.',
-    copyright: 'Lingua. Source-available under the Lingua Commercial License.',
+    copyright: 'Lingua. Source-available under FSL-1.1-MIT.',
     links: {
       home: 'Home',
       features: 'Features',
@@ -665,7 +665,7 @@ export const en = {
       },
       {
         title: 'About Lingua — 150 words',
-        body: 'Lingua is a commercial multi-language desktop code runner. JavaScript, TypeScript, Python, Ruby, Go, and Rust are first-class citizens — each with its own runner, templates, and inline results — and they live inside the same offline-first Monaco-powered app. Developer utilities (JSON formatter, regex tester, Base64, UUID, hash, timestamp converter, JWT decoder, color converter, diff viewer) are built in, so the app replaces the half-dozen browser tabs that usually sit alongside a code runner. Snippets, project indexing, quick-open, project search, and customizable shortcuts keep the workflow fast. Paid tiers (Monthly, one-time Pro, Team per seat) unlock via a signed license key verified offline — startup never waits on a server. Education access is free for verified students and teachers. The repository is source-available for evaluation and contributor review under the Lingua Commercial License.',
+        body: 'Lingua is a commercial multi-language desktop code runner. JavaScript, TypeScript, Python, Ruby, Go, and Rust are first-class citizens — each with its own runner, templates, and inline results — and they live inside the same offline-first Monaco-powered app. Developer utilities (JSON formatter, regex tester, Base64, UUID, hash, timestamp converter, JWT decoder, color converter, diff viewer) are built in, so the app replaces the half-dozen browser tabs that usually sit alongside a code runner. Snippets, project indexing, quick-open, project search, and customizable shortcuts keep the workflow fast. Paid tiers (Monthly, one-time Pro, Team per seat) unlock via a signed license key verified offline — startup never waits on a server. Education access is free for verified students and teachers. The repository is source-available for evaluation and contributor review under FSL-1.1-MIT.',
       },
       {
         title: 'Founder bio — 40 words',

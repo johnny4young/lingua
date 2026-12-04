@@ -33,7 +33,7 @@ Monthly, Pro, Team, and Education, with paid access
 unlocked via a signed license key verified offline — startup never
 waits on a server. Education access is free for verified students and teachers.
 The repository is source-available for evaluation and contributor
-review under the Lingua Commercial License.
+review under FSL-1.1-MIT.
 
 ## Español
 
@@ -69,4 +69,4 @@ son Free, Mensual, Pro, Team y Educativa, con acceso de
 pago activado por una licencia firmada verificada offline — el arranque
 nunca espera a un servidor. El acceso educativo es gratuito para estudiantes y
 profesores verificados. El repositorio es source-available para
-evaluación y revisión bajo la Lingua Commercial License.
+evaluación y revisión bajo FSL-1.1-MIT.

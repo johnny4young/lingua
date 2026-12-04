@@ -35,7 +35,7 @@ export const es = {
     company: 'Compañía',
     tagline: 'Runner multi-lenguaje para tu escritorio.',
     meta: 'Source-available. Telemetría desactivada por defecto. Creado por un desarrollador independiente.',
-    copyright: 'Lingua. Source-available bajo la Licencia Comercial de Lingua.',
+    copyright: 'Lingua. Source-available bajo FSL-1.1-MIT.',
     links: {
       home: 'Inicio',
       features: 'Funciones',
@@ -667,7 +667,7 @@ export const es = {
       },
       {
         title: 'Sobre Lingua — 150 palabras',
-        body: 'Lingua es un runner desktop comercial y multi-lenguaje. JavaScript, TypeScript, Python, Ruby, Go y Rust son ciudadanos de primera clase, cada uno con su runner, templates y panel de resultados inline, dentro de la misma app offline-first con Monaco. Las utilidades developer (formateador JSON, tester regex, Base64, UUID, hash, conversor de timestamps, decodificador JWT, conversor de color y diff viewer) vienen integradas, así que reemplaza varias pestañas de navegador alrededor del runner. Snippets, indexación de proyecto, quick-open, búsqueda de proyecto y atajos personalizables mantienen el flujo rápido. Los tiers pagos (Mensual, Pro de pago único y Team por asiento) se desbloquean con una licencia firmada y verificada offline; el arranque nunca espera a un servidor. El acceso educativo es gratis para estudiantes y docentes verificados. El repositorio es source-available para evaluación y revisión bajo la Licencia Comercial de Lingua.',
+        body: 'Lingua es un runner desktop comercial y multi-lenguaje. JavaScript, TypeScript, Python, Ruby, Go y Rust son ciudadanos de primera clase, cada uno con su runner, templates y panel de resultados inline, dentro de la misma app offline-first con Monaco. Las utilidades developer (formateador JSON, tester regex, Base64, UUID, hash, conversor de timestamps, decodificador JWT, conversor de color y diff viewer) vienen integradas, así que reemplaza varias pestañas de navegador alrededor del runner. Snippets, indexación de proyecto, quick-open, búsqueda de proyecto y atajos personalizables mantienen el flujo rápido. Los tiers pagos (Mensual, Pro de pago único y Team por asiento) se desbloquean con una licencia firmada y verificada offline; el arranque nunca espera a un servidor. El acceso educativo es gratis para estudiantes y docentes verificados. El repositorio es source-available para evaluación y revisión bajo FSL-1.1-MIT.',
       },
       {
         title: 'Bio del fundador — 40 palabras',

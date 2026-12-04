@@ -1,8 +1,9 @@
 # Contributing
 
-Thanks for helping improve Lingua. This repository is source-available under
-the commercial license in `LICENSE`; it is not an open-source license. By
-submitting a contribution, you agree to the contribution grant described there.
+Thanks for helping improve Lingua. This repository is published under
+**FSL-1.1-MIT** (see `LICENSE`; Functional Source License, Version 1.1,
+converting to MIT two years after each release). By submitting a contribution,
+you agree that your contribution is licensed under the same terms.
 
 ## Setup
 

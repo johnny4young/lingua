@@ -68,7 +68,7 @@ because those toolchains do not exist in a browser.
 
 ## Pricing and licensing
 
-Lingua is a commercial product distributed under a source-available license — see [`LICENSE`](./LICENSE) for the full text. The repository is public so the community can read the source, audit security, and submit contributions; production, paid, hosted, redistributed, educational-at-scale, or other commercial use requires a separate commercial license from the Licensor. The public checkout and download surface is live at [`linguacode.dev`](https://linguacode.dev); the rights granted by this repository remain those described in `LICENSE`.
+Lingua is distributed under the Fair Source **[FSL-1.1-MIT](./LICENSE)** license (Functional Source License, Version 1.1 — converts to MIT two years after each release). The repository is public so the community can read, build, audit, and contribute; competing commercial products or services are restricted under FSL-1.1-MIT, and paid tiers for packaged desktop builds are available at [`linguacode.dev`](https://linguacode.dev).
 
 Public tiers:
 
@@ -329,4 +329,4 @@ Project-specific acronyms used throughout this repository:
 
 ## License
 
-Lingua is a commercial product distributed under a source-available license. The full terms live in [`LICENSE`](./LICENSE); the short version is: the repository is public for evaluation, contributor review, and security auditing, but production, paid, hosted, redistributed, educational-at-scale, or other commercial use requires a separate commercial license from the Licensor. The public checkout is live at [`linguacode.dev`](https://linguacode.dev). Redistributing packaged binaries or competing hosted offerings is not permitted.
+Lingua is distributed under **[FSL-1.1-MIT](./LICENSE)** (Functional Source License, Version 1.1 — converts to MIT two years after each release). You can read, build, modify, and audit the source for any non-competing purpose; competing commercial products or redistributions are restricted under `LICENSE`. Packaged paid tiers are available at [`linguacode.dev`](https://linguacode.dev).
