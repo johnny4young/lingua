@@ -37,6 +37,8 @@ const MAX_INPUT_CHARS = 64 * 1024;
 const PTY_KILL_ESCALATION_MS = 500;
 const OUTPUT_COALESCE_MS = 8;
 const OUTPUT_COALESCE_MAX_CHARS = 32 * 1024;
+// node-pty drops what a paused PTY still buffers 200 ms after the shell exits.
+const PAUSED_EXIT_POLL_MS = 25;
 const MAX_ACK_CHARS = 4 * 1024 * 1024;
 
 interface ProjectShell {
@@ -76,6 +78,9 @@ interface ActiveProjectTerminal {
   coalesceTimer?: ReturnType<typeof setTimeout>;
   unackedChars: number;
   paused: boolean;
+  pausedExitPoll?: ReturnType<typeof setInterval>;
+  // Seen dead by the paused-exit poll; node-pty fires onExit only once the PTY is drained.
+  shellGone?: boolean;
 }
 
 const sessions = new Map<string, ActiveProjectTerminal>();
@@ -86,6 +91,7 @@ const ownerGenerations = new Map<number, number>();
 const rootGenerations = new Map<string, number>();
 const activeEscalationTimers = new Set<ReturnType<typeof setTimeout>>();
 const activeCoalesceTimers = new Set<ReturnType<typeof setTimeout>>();
+const activePausedExitPolls = new Set<ReturnType<typeof setInterval>>();
 // POSIX group SIGKILLs still owed; quit runs them before app.exit beats the unref'd timer.
 const pendingGroupKills = new Set<() => void>();
 let shutdownGeneration = 0;
@@ -176,18 +182,63 @@ function clearCoalesceTimer(session: ActiveProjectTerminal): void {
   session.coalesceTimer = undefined;
 }
 
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+function resumeSessionPty(session: ActiveProjectTerminal): void {
+  if (session.pausedExitPoll) {
+    clearInterval(session.pausedExitPoll);
+    activePausedExitPolls.delete(session.pausedExitPoll);
+    session.pausedExitPoll = undefined;
+  }
+  if (!session.paused) return;
+  session.paused = false;
+  try {
+    session.process.resume();
+  } catch {
+    // The PTY can exit right before resume().
+  }
+}
+
+function pauseSessionPty(session: ActiveProjectTerminal): void {
+  session.paused = true;
+  try {
+    session.process.pause();
+  } catch {
+    // The PTY can exit right before pause().
+  }
+  const pid = session.process.pid;
+  if (typeof pid !== 'number' || pid <= 0) return;
+  // Drain once the shell is gone so its last output is read before node-pty closes the PTY.
+  const poll = setInterval(() => {
+    if (isPidAlive(pid)) return;
+    session.shellGone = true;
+    resumeSessionPty(session);
+  }, PAUSED_EXIT_POLL_MS);
+  poll.unref?.();
+  session.pausedExitPoll = poll;
+  activePausedExitPolls.add(poll);
+}
+
 function emitOutput(session: ActiveProjectTerminal, data: string): void {
   if (data.length === 0 || session.exited || sessions.get(session.sessionId) !== session) {
     return;
   }
   session.unackedChars += data.length;
-  if (!session.paused && session.unackedChars >= PROJECT_TERMINAL_FLOW_HIGH_WATERMARK_CHARS) {
-    session.paused = true;
-    try {
-      session.process.pause();
-    } catch {
-      // The PTY can exit right before pause().
-    }
+  // Once the shell is gone, its remaining output drains without pausing again.
+  if (
+    !session.paused &&
+    !session.processExited &&
+    !session.shellGone &&
+    session.unackedChars >= PROJECT_TERMINAL_FLOW_HIGH_WATERMARK_CHARS
+  ) {
+    pauseSessionPty(session);
   }
   session.callbacks.onData({ sessionId: session.sessionId, data });
 }
@@ -251,14 +302,7 @@ function terminateSessionProcess(
   session.coalesceChars = 0;
   sessions.delete(session.sessionId);
   // A paused ConPTY can block kill() until its output is read, so drain before stopping.
-  if (session.paused) {
-    session.paused = false;
-    try {
-      session.process.resume();
-    } catch {
-      // Already gone.
-    }
-  }
+  resumeSessionPty(session);
   const pid = typeof session.process.pid === 'number' && session.process.pid > 0 ? session.process.pid : undefined;
   let exitPromise: Promise<void> | null = null;
   const isWin = session.platform === 'win32';
@@ -444,7 +488,6 @@ async function spawnProjectTerminal(
       rows,
       cwd: rootPath,
       env: buildProjectTerminalEnv(platform, hostEnv),
-      handleFlowControl: true,
     });
     const session: ActiveProjectTerminal = {
       sessionId,
@@ -468,6 +511,7 @@ async function spawnProjectTerminal(
     terminal.onExit(({ exitCode, signal }) => {
       session.processExited = true;
       clearCoalesceTimer(session);
+      resumeSessionPty(session);
       if (session.platform === 'win32' && session.killEscalationTimer) {
         clearTimeout(session.killEscalationTimer);
         activeEscalationTimers.delete(session.killEscalationTimer);
@@ -556,12 +600,7 @@ export function ackProjectTerminal(
   if (!session || session.ownerId !== ownerId || session.exited) return false;
   session.unackedChars = Math.max(0, session.unackedChars - charCount);
   if (session.paused && session.unackedChars <= PROJECT_TERMINAL_FLOW_LOW_WATERMARK_CHARS) {
-    session.paused = false;
-    try {
-      session.process.resume();
-    } catch {
-      // The PTY can exit between the ownership lookup and resume().
-    }
+    resumeSessionPty(session);
   }
   return true;
 }
@@ -614,6 +653,8 @@ export function _resetProjectTerminalSessionsForTests(): void {
   activeEscalationTimers.clear();
   for (const timer of activeCoalesceTimers) clearTimeout(timer);
   activeCoalesceTimers.clear();
+  for (const poll of activePausedExitPolls) clearInterval(poll);
+  activePausedExitPolls.clear();
   pendingGroupKills.clear();
   pendingStarts.clear();
   pendingStartsByRoot.clear();

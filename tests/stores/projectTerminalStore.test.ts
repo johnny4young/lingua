@@ -118,6 +118,8 @@ describe('projectTerminalStore', () => {
     });
     expect(projectTerminalStream.getBufferedCharCount()).toBe(7);
     expect(projectTerminalStream.readSnapshot()).toBe('ready\r\n');
+    // Early output counts against the PTY's flow control like any other chunk.
+    expect(bridge.ack).toHaveBeenCalledWith('early-session', 7);
   });
 
   it('streams steady-state PTY output without notifying Zustand subscribers', async () => {
@@ -215,6 +217,10 @@ describe('projectTerminalStore', () => {
     expect(bridge.resize).toHaveBeenCalledWith('session-a', 120, 40);
     expect(bridge.ack).toHaveBeenCalledTimes(1);
     expect(bridge.ack).toHaveBeenCalledWith('session-a', 128);
+
+    // The PTY already has a size; repeating it, or the spawn size, sends nothing.
+    useProjectTerminalStore.getState().resize(120, 40);
+    expect(bridge.resize).toHaveBeenCalledTimes(1);
 
     exitListener?.({
       sessionId: 'session-a',

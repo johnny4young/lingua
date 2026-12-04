@@ -125,8 +125,13 @@ describe('project terminal lifecycle', () => {
         cols: 100,
         rows: 30,
         name: 'xterm-256color',
-        handleFlowControl: true,
       })
+    );
+    // Watermark flow control owns pause(); XON/XOFF stay with the shell's tty.
+    expect(spawn).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.not.objectContaining({ handleFlowControl: true })
     );
 
     pty.emit('data', 'project-ready\r\n');
@@ -398,6 +403,63 @@ describe('project terminal output coalescing and flow control', () => {
       expect(pty.kill).toHaveBeenCalled();
       expect(pty.resume.mock.invocationCallOrder[0]!).toBeLessThan(pty.kill.mock.invocationCallOrder[0]!);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not pause a PTY whose exit flush crosses the high watermark', async () => {
+    vi.useFakeTimers();
+    try {
+      const { pty, start } = harness(36);
+      const result = await start();
+      if (!result.ok) throw new Error('expected terminal start');
+      pty.emit('data', 'a');
+      // Seven 32 KiB flushes leave the session just under the watermark.
+      const chunk = 'k'.repeat(32 * 1024);
+      for (let i = 0; i < 7; i += 1) pty.emit('data', chunk);
+      // One char short of a flush, so only the exit flush reaches 256 KiB.
+      pty.emit('data', 't'.repeat(32 * 1024 - 1));
+      expect(pty.pause).not.toHaveBeenCalled();
+      pty.emit('exit', { exitCode: 0, signal: 0 });
+      expect(pty.pause).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('drains a paused PTY once its shell exits, so the last output is not dropped', async () => {
+    vi.useFakeTimers();
+    let alive: 'yes' | 'eperm' | 'gone' = 'yes';
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation(((_pid: number, signal?: string | number) => {
+      if (signal !== 0) return true;
+      if (alive === 'yes') return true;
+      throw Object.assign(new Error(alive), { code: alive === 'eperm' ? 'EPERM' : 'ESRCH' });
+    }) as typeof process.kill);
+    try {
+      const { pty, start } = harness(35);
+      const result = await start();
+      if (!result.ok) throw new Error('expected terminal start');
+      const chunk = 'k'.repeat(32 * 1024);
+      for (let i = 0; i < 8; i += 1) pty.emit('data', chunk);
+      expect(pty.pause).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(100);
+      alive = 'eperm';
+      vi.advanceTimersByTime(100);
+      expect(pty.resume).not.toHaveBeenCalled();
+
+      alive = 'gone';
+      vi.advanceTimersByTime(25);
+      expect(pty.resume).toHaveBeenCalledTimes(1);
+      const probes = killSpy.mock.calls.length;
+      // The rest of the buffered output still flows past the watermark without another pause.
+      for (let i = 0; i < 4; i += 1) pty.emit('data', chunk);
+      vi.advanceTimersByTime(200);
+      expect(pty.pause).toHaveBeenCalledTimes(1);
+      expect(killSpy.mock.calls.length).toBe(probes);
+    } finally {
+      killSpy.mockRestore();
       vi.useRealTimers();
     }
   });

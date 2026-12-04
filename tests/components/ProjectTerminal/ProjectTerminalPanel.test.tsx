@@ -284,6 +284,86 @@ describe('ProjectTerminalPanel', () => {
     }
   });
 
+  it('acknowledges each PTY character once and resends no size across a remount', async () => {
+    const user = userEvent.setup();
+    const frames = createManualAnimationFrames();
+    try {
+      const first = render(<ProjectTerminalPanel binding={binding} />);
+      await user.click(screen.getByTestId('project-terminal-start'));
+      setElementSize(await screen.findByTestId('project-terminal-xterm'), 784, 208);
+      act(() => frames.flush());
+      act(() => dataListener?.({ sessionId: 'session-a', data: 'one\r\n' }));
+      act(() => frames.flush());
+      first.unmount();
+
+      act(() => dataListener?.({ sessionId: 'session-a', data: 'two\r\n' }));
+      render(<ProjectTerminalPanel binding={binding} />);
+      setElementSize(await screen.findByTestId('project-terminal-xterm'), 784, 208);
+      act(() => frames.flush());
+
+      expect(xterm.fitCalls).toBe(2);
+      expect(xterm.instances.at(-1)?.write).toHaveBeenCalledWith('one\r\ntwo\r\n');
+      const acked = ack.mock.calls.reduce((sum, call) => sum + (call[1] as number), 0);
+      expect(acked).toBe('one\r\ntwo\r\n'.length);
+      expect(resize).not.toHaveBeenCalled();
+    } finally {
+      frames.restore();
+    }
+  });
+
+  it('sends no resize to a restarted session that already has the fitted size', async () => {
+    const user = userEvent.setup();
+    const frames = createManualAnimationFrames();
+    try {
+      render(<ProjectTerminalPanel binding={binding} />);
+      await user.click(screen.getByTestId('project-terminal-start'));
+      setElementSize(await screen.findByTestId('project-terminal-xterm'), 784, 208);
+      act(() => frames.flush());
+      act(() =>
+        exitListener?.({ sessionId: 'session-a', exitCode: 0, signal: 0, reason: 'exited' })
+      );
+
+      start.mockResolvedValueOnce({ ok: true, sessionId: 'session-b', shellName: 'zsh' });
+      await user.click(screen.getByTestId('project-terminal-restart'));
+      await screen.findByText('zsh · active');
+      const [, cols, rows] = start.mock.calls.at(-1) as [unknown, number, number];
+      xterm.nextFitSize = { cols, rows };
+      setElementSize(await screen.findByTestId('project-terminal-xterm'), 784, 208);
+      act(() => frames.flush());
+
+      expect(xterm.fitCalls).toBe(2);
+      expect(resize).not.toHaveBeenCalled();
+    } finally {
+      frames.restore();
+    }
+  });
+
+  it('acknowledges output xterm had not parsed when it is disposed', async () => {
+    const user = userEvent.setup();
+    const frames = createManualAnimationFrames();
+    try {
+      const view = render(<ProjectTerminalPanel binding={binding} />);
+      await user.click(screen.getByTestId('project-terminal-start'));
+      await screen.findByTestId('project-terminal-xterm');
+      const held: Array<() => void> = [];
+      xterm.instances.at(-1)!.write.mockImplementation((_data: string, callback?: () => void) => {
+        if (callback) held.push(callback);
+      });
+      const payload = 'in-flight\r\n';
+      act(() => dataListener?.({ sessionId: 'session-a', data: payload }));
+      act(() => frames.flush());
+      expect(ack).not.toHaveBeenCalled();
+
+      view.unmount();
+      expect(ack).toHaveBeenCalledTimes(1);
+      expect(ack).toHaveBeenCalledWith('session-a', payload.length);
+      for (const callback of held) callback();
+      expect(ack).toHaveBeenCalledTimes(1);
+    } finally {
+      frames.restore();
+    }
+  });
+
   it('keeps completed output visible and offers a fresh session after exit', async () => {
     const user = userEvent.setup();
     render(<ProjectTerminalPanel binding={binding} />);

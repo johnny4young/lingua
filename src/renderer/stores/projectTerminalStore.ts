@@ -45,10 +45,13 @@ interface ProjectTerminalState {
 }
 
 let listenersAttached = false;
+// The PTY's current size, whichever panel mount sent it, so a remount does not resend it.
+let ptySize: { columns: number; rows: number } | null = null;
 
 /** Test seam for replacing the preload bridge between isolated store cases. */
 export function _resetProjectTerminalListenersForTests(): void {
   listenersAttached = false;
+  ptySize = null;
   projectTerminalStream.clear();
 }
 
@@ -126,6 +129,7 @@ export const useProjectTerminalStore = create<ProjectTerminalState>((set, get) =
       exit: null,
       error: null,
     });
+    ptySize = { columns, rows };
     try {
       const result = await bridge.start(binding.rootId, columns, rows);
       if (get().rootId !== binding.rootId || get().status !== 'starting') {
@@ -159,14 +163,17 @@ export const useProjectTerminalStore = create<ProjectTerminalState>((set, get) =
     const bridge = window.lingua?.projectTerminal;
     const sessionId = get().sessionId;
     if (!bridge || !sessionId || get().status !== 'running') return;
+    if (ptySize?.columns === columns && ptySize.rows === rows) return;
+    ptySize = { columns, rows };
     void bridge.resize(sessionId, columns, rows);
   },
 
   ack: charCount => {
     if (!Number.isInteger(charCount) || charCount <= 0) return;
     const bridge = window.lingua?.projectTerminal;
-    const sessionId = get().sessionId;
-    if (!bridge?.ack || !sessionId || get().status !== 'running') return;
+    const { sessionId, status } = get();
+    // Output that arrives before start() resolves counts against the PTY too.
+    if (!bridge?.ack || !sessionId || (status !== 'running' && status !== 'starting')) return;
     bridge.ack(sessionId, charCount);
   },
 
@@ -196,6 +203,7 @@ export const useProjectTerminalStore = create<ProjectTerminalState>((set, get) =
   reset: binding => {
     const previousSessionId = get().sessionId;
     if (previousSessionId) void get().stop();
+    ptySize = null;
     projectTerminalStream.clear();
     set({
       rootId: binding?.rootId ?? null,
