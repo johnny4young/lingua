@@ -16,7 +16,7 @@
 const ENCODER = new TextEncoder();
 const FIVE_MINUTES_MS = 5 * 60 * 1000;
 
-export type PolarVerifyFailure =
+type PolarVerifyFailure =
   | { ok: false; reason: 'missing-headers'; message: string }
   | { ok: false; reason: 'bad-timestamp'; message: string }
   | { ok: false; reason: 'replay-window'; message: string }
@@ -25,7 +25,7 @@ export type PolarVerifyFailure =
 
 export type PolarVerifyResult = { ok: true; webhookId: string } | PolarVerifyFailure;
 
-export async function hmacSha256Base64(secret: string, message: string): Promise<string> {
+async function hmacSha256Base64(secret: string, message: string): Promise<string> {
   let keyBytes: Uint8Array;
   if (secret.startsWith('whsec_')) {
     const base64 = secret.slice('whsec_'.length);
@@ -139,13 +139,13 @@ export async function verifyPolarWebhook(
 
 export type LinguaProductId = 'lingua_monthly' | 'lingua_lifetime' | 'lingua_team';
 
-export interface PolarProductRef {
+interface PolarProductRef {
   id?: string;
   name?: string;
   organization_id?: string;
 }
 
-export interface PolarOrderPaidEvent {
+interface PolarOrderPaidEvent {
   type: 'order.paid';
   data: {
     id: string;
@@ -162,7 +162,7 @@ export interface PolarOrderPaidEvent {
   };
 }
 
-export interface PolarOrderRefundedEvent {
+interface PolarOrderRefundedEvent {
   type: 'order.refunded';
   data: {
     id?: string;
@@ -176,7 +176,7 @@ export interface PolarOrderRefundedEvent {
   };
 }
 
-export interface PolarSubscriptionCreatedEvent {
+interface PolarSubscriptionCreatedEvent {
   type: 'subscription.created';
   data: {
     id: string;
@@ -188,7 +188,7 @@ export interface PolarSubscriptionCreatedEvent {
   };
 }
 
-export interface PolarSubscriptionUpdatedEvent {
+interface PolarSubscriptionUpdatedEvent {
   type: 'subscription.updated';
   data: {
     id: string;
@@ -200,7 +200,7 @@ export interface PolarSubscriptionUpdatedEvent {
   };
 }
 
-export interface PolarSubscriptionCanceledEvent {
+interface PolarSubscriptionCanceledEvent {
   type: 'subscription.canceled';
   data: {
     id: string;
@@ -208,7 +208,7 @@ export interface PolarSubscriptionCanceledEvent {
   };
 }
 
-export interface PolarSubscriptionRevokedEvent {
+interface PolarSubscriptionRevokedEvent {
   type: 'subscription.revoked';
   data: {
     id: string;

@@ -50,7 +50,7 @@ const SUPPORT_GRACE_SECONDS = 14 * 24 * 60 * 60;
  * releases included with the initial one-time purchase; renewal remains an
  * optional future commerce flow.
  */
-export const PRO_LIFETIME_INCLUDED_UPDATES_SECONDS = 365 * 24 * 60 * 60;
+const PRO_LIFETIME_INCLUDED_UPDATES_SECONDS = 365 * 24 * 60 * 60;
 
 webhooksRouter.post('/polar', async (c) => {
   const rawBody = await c.req.text();

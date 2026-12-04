@@ -68,14 +68,14 @@ because those toolchains do not exist in a browser.
 
 ## Pricing and licensing
 
-Lingua is distributed under the Fair Source **[FSL-1.1-MIT](./LICENSE)** license (Functional Source License, Version 1.1 — converts to MIT two years after each release). The repository is public so the community can read, build, audit, and contribute; competing commercial products or services are restricted under FSL-1.1-MIT, and paid tiers for packaged desktop builds are available at [`linguacode.dev`](https://linguacode.dev).
+Lingua is distributed under the Fair Source **[FSL-1.1-MIT](./LICENSE)** license (Functional Source License, Version 1.1 — converts to MIT two years after each release). The repository is public so the community can read, build, audit, and contribute; competing commercial products or services are restricted under FSL-1.1-MIT. The public checkout and download surface is live at [`linguacode.dev`](https://linguacode.dev).
 
 Public tiers:
 
 - **Free** — personal evaluation, self-learning, single-user non-commercial local use.
 - **Monthly** ($5/month) — paid subscription unlocking the full feature set.
 - **Pro** ($59 once) — a perpetual paid entitlement that never expires, with 12 months of included updates and no recurring subscription; renewal is optional if you want later releases.
-- **Team** ($3/seat/month) — paid entitlements with seat management and invoicing.
+- **Team** ($7/seat/month) — paid entitlements with seat management and invoicing.
 - **Education** — free, renewable, in-app verification for verified students and educators.
 
 A 14-day Pro trial is available without a credit card from Settings → Account → License.
