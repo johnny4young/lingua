@@ -13,9 +13,9 @@
  * adding rows is a one-line catalog change.
  */
 
-export type SqlDialect = 'sql' | 'postgresql' | 'mysql';
+export type SqlDialect = 'sql' | 'duckdb' | 'postgresql' | 'mysql';
 
-export const SQL_DIALECTS: readonly SqlDialect[] = ['sql', 'postgresql', 'mysql'];
+export const SQL_DIALECTS: readonly SqlDialect[] = ['sql', 'duckdb', 'postgresql', 'mysql'];
 
 export interface SqlFormatOptions {
   readonly dialect: SqlDialect;

@@ -1,3 +1,4 @@
+import type { SqlFunctionInfo } from '../../../shared/sqlCompletionContext';
 import type { LocalCopyOrigin } from '../../../shared/sqlCopyToLocal';
 import type { SqlImportFormat } from '../../../shared/sqlWorkspace';
 
@@ -37,9 +38,11 @@ export interface SqlCatalog {
   macros: SqlSchemaMacro[];
   /** View names of information_schema, listed collapsed at the bottom. */
   systemViews: string[];
+  /** Scalar, aggregate, table and macro functions for editor completion and hover. */
+  functions?: ReadonlyArray<SqlFunctionInfo>;
 }
 
-export const EMPTY_SQL_CATALOG: SqlCatalog = { tables: [], macros: [], systemViews: [] };
+export const EMPTY_SQL_CATALOG: SqlCatalog = { tables: [], macros: [], systemViews: [], functions: [] };
 
 /** Run Ledger internals: queryable by name, not listed. */
 const HIDDEN_EXPLORER_SCHEMAS: ReadonlySet<string> = new Set(['lingua_ledger']);

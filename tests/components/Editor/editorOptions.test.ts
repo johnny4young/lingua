@@ -85,4 +85,27 @@ describe('getEditorOptions', () => {
       getSatelliteEditorOptions({ fontSize: 14, fontFamily: 'Menlo, monospace', ariaLabel: 'cell' }).fontVariations
     ).toBe(false);
   });
+
+  it('enables zero-delay proactive suggestions only when requested on satellite editors', () => {
+    const passive = getSatelliteEditorOptions({
+      fontSize: 14,
+      fontFamily: 'Menlo, monospace',
+      ariaLabel: 'prompt',
+    });
+    expect('quickSuggestions' in passive).toBe(false);
+
+    const proactive = getSatelliteEditorOptions({
+      fontSize: 14,
+      fontFamily: 'Menlo, monospace',
+      ariaLabel: 'SQL query editor',
+      proactiveSuggestions: true,
+    });
+    expect(proactive).toMatchObject({
+      quickSuggestions: { other: true, comments: false, strings: false },
+      quickSuggestionsDelay: 40,
+      suggestOnTriggerCharacters: true,
+      wordBasedSuggestions: 'off',
+    });
+    expect('tabCompletion' in proactive).toBe(false);
+  });
 });

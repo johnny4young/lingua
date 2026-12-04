@@ -52,9 +52,12 @@ import { defineCustomThemes } from '../Editor/editorThemes';
 import { getSatelliteEditorOptions } from '../Editor/editorOptions';
 import { useCompactGutter } from '../Editor/useCompactGutter';
 import { useMonacoDocumentSync } from '../../hooks/useMonacoDocumentSync';
-import { quoteSqlIdentifier, quoteSqlTableReference } from './sqlResultFormatters';
 import type { SqlEngineKind } from '../../../shared/sqlConnections';
-import { sqlDialect } from '../../../shared/sqlDialect';
+import type { SqlFunctionEntry } from '../../../shared/sqlCompletionContext';
+import {
+  createSqlCompletionProvider,
+  createSqlHoverProvider,
+} from './sqlMonacoProviders';
 
 // Ensure the worker environment + the `sql` contribution are registered
 // before any editor mounts (idempotent; shared with `<CodeEditor>`).
@@ -63,60 +66,6 @@ configureMonaco();
 type EditorInstance = Parameters<OnMount>[0];
 
 const DOCUMENT_SCHEME = 'lingua-sql';
-
-// Mirror `goCompletions.ts`: derive the completion-provider param types from
-// the Monaco namespace so the inline provider object below type-checks without
-// `any` on `model` / `position`.
-type SqlCompletionProvider = Parameters<
-  Monaco['languages']['registerCompletionItemProvider']
->[1];
-type ProvideCompletionItems = NonNullable<
-  SqlCompletionProvider['provideCompletionItems']
->;
-type SqlCompletionModel = Parameters<ProvideCompletionItems>[0];
-type SqlCompletionPosition = Parameters<ProvideCompletionItems>[1];
-
-/**
- * Common SQL keywords surfaced as completion items alongside the live
- * session table names. Intentionally a small, dialect-agnostic set —
- * Monaco's word-based suggestions already cover identifiers the user
- * has typed; this just primes the obvious statement scaffolding.
- */
-const SQL_KEYWORD_SUGGESTIONS: readonly string[] = [
-  'SELECT',
-  'FROM',
-  'WHERE',
-  'JOIN',
-  'LEFT JOIN',
-  'INNER JOIN',
-  'GROUP BY',
-  'ORDER BY',
-  'HAVING',
-  'LIMIT',
-  'OFFSET',
-  'DISTINCT',
-  'AS',
-  'ON',
-  'AND',
-  'OR',
-  'INSERT INTO',
-  'VALUES',
-  'UPDATE',
-  'SET',
-  'DELETE',
-  'CREATE TABLE',
-  'DROP TABLE',
-  'WITH',
-  'UNION',
-  'UNION ALL',
-];
-
-/**
- * A column name that is a plain lower/upper identifier can be inserted
- * verbatim (`table.col`); anything else (spaces, quotes, leading digit,
- * punctuation) gets a quoted identifier so the completion stays valid.
- */
-const SAFE_BARE_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 export type SqlEditorRunMode = 'statement' | 'selection' | 'all';
 
@@ -155,6 +104,8 @@ export interface SqlMonacoEditorProps {
   insertAtCursor?: { text: string; nonce: number };
   /** Shift+Alt+F — pretty-print the SQL. */
   onFormatShortcut: () => void;
+  /** Context-menu label for the Format action. */
+  formatLabel?: string;
   /**
    * Live session tables. Read through a ref inside the
    * completion provider so newly-introspected tables appear without
@@ -165,14 +116,15 @@ export interface SqlMonacoEditorProps {
     name: string;
     sqlName?: string;
     schemaName?: string;
+    rowCount?: number;
     columns?: ReadonlyArray<{ name: string; type: string }>;
   }>;
   /** Accessible name for the editor textarea. */
   ariaLabel: string;
   /** The engine the query runs on: quoting and extra keywords follow it. Local when unset. */
   engine?: SqlEngineKind;
-  /** Function names from a connection's catalog. */
-  functions?: ReadonlyArray<string>;
+  /** Function names or metadata from the active catalog. */
+  functions?: ReadonlyArray<SqlFunctionEntry>;
   /** Offsets whose lines get the Instant SQL highlight. */
   highlightRange?: { start: number; end: number };
   /** Moves the cursor to `offset`; a new nonce moves it again. */
@@ -189,6 +141,7 @@ export function SqlMonacoEditor({
   onSaveShortcut,
   onCursorChange,
   onFormatShortcut,
+  formatLabel = 'Format SQL',
   statements,
   runGlyphLabel,
   insertAtCursor,
@@ -236,6 +189,27 @@ export function SqlMonacoEditor({
   useEffect(() => {
     handlersRef.current = { onRunCommand, onCancelShortcut, onSaveShortcut, onCursorChange, onFormatShortcut };
   }, [onRunCommand, onCancelShortcut, onSaveShortcut, onCursorChange, onFormatShortcut]);
+
+  // Keep the context-menu Format action in sync with live locale changes.
+  useEffect(() => {
+    const editor = mountedEditor;
+    const monaco = monacoRef.current;
+    if (!editor || !monaco || typeof editor.addAction !== 'function') return;
+    const { KeyMod, KeyCode } = monaco;
+    const disposable = editor.addAction({
+      id: 'lingua.sql.format',
+      label: formatLabel,
+      keybindings: [KeyMod.Shift | KeyMod.Alt | KeyCode.KeyF],
+      contextMenuGroupId: '1_modification',
+      contextMenuOrder: 1.5,
+      run: () => {
+        handlersRef.current.onFormatShortcut();
+      },
+    });
+    return () => {
+      disposable.dispose();
+    };
+  }, [mountedEditor, formatLabel]);
   const statementsRef = useRef(statements);
   const runGlyphLabelRef = useRef(runGlyphLabel);
   const glyphsRef = useRef<ReturnType<EditorInstance['createDecorationsCollection']> | null>(null);
@@ -370,9 +344,11 @@ export function SqlMonacoEditor({
     editor.addCommand(KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyS, () =>
       handlersRef.current.onSaveShortcut(true)
     );
-    editor.addCommand(KeyMod.Shift | KeyMod.Alt | KeyCode.KeyF, () =>
-      handlersRef.current.onFormatShortcut()
-    );
+    if (typeof editor.addAction !== 'function') {
+      editor.addCommand(KeyMod.Shift | KeyMod.Alt | KeyCode.KeyF, () =>
+        handlersRef.current.onFormatShortcut()
+      );
+    }
 
     // Instance-scoped Escape focus escape (avoids Monaco's global addCommand keybinding
     // leak and yields to vim mode, selections, and open editor widgets).
@@ -422,94 +398,31 @@ export function SqlMonacoEditor({
       })
     );
 
-    // `sql` completion provider: tables, columns, functions and keywords.
-    // Disposed on unmount via onDidDispose below.
-    const completionProvider: SqlCompletionProvider = {
-      provideCompletionItems: (
-        completionModel: SqlCompletionModel,
-        position: SqlCompletionPosition
-      ) => {
-        const word = completionModel.getWordUntilPosition(position);
-        const range = {
-          startLineNumber: position.lineNumber,
-          endLineNumber: position.lineNumber,
-          startColumn: word.startColumn,
-          endColumn: word.endColumn,
-        };
-        const tableSuggestions = tablesRef.current.map((table) => ({
-          label: table.name,
-          kind: monaco.languages.CompletionItemKind.Struct,
-          insertText: quoteSqlTableReference(table.sqlName ?? table.name, table.schemaName, dialectRef.current.engine),
-          detail: 'table',
-          range,
-        }));
-        // Column suggestions, deduped by name (case-insensitive). A column
-        // can live in more than one table; the first occurrence's type wins
-        // for the detail label and we note the extra owners. Simple bare
-        // identifiers insert unquoted for a clean `table.col`; anything with
-        // spaces/quotes/reserved shapes falls back to a quoted identifier.
-        const columnDetails = new Map<
-          string,
-          { label: string; type: string; tables: string[] }
-        >();
-        for (const table of tablesRef.current) {
-          for (const column of table.columns ?? []) {
-            const key = column.name.toLowerCase();
-            const existing = columnDetails.get(key);
-            if (existing) {
-              if (!existing.tables.includes(table.name)) {
-                existing.tables.push(table.name);
-              }
-            } else {
-              columnDetails.set(key, {
-                label: column.name,
-                type: column.type,
-                tables: [table.name],
-              });
-            }
-          }
+    const providerRefs = {
+      getTables: () => tablesRef.current,
+      getDialect: () => dialectRef.current,
+      isOwnedModel: (candidate: unknown) => {
+        const owned = editor.getModel();
+        if (!owned || typeof candidate !== 'object' || candidate === null || !('uri' in candidate)) {
+          return true;
         }
-        const columnSuggestions = Array.from(columnDetails.values()).map(
-          (column) => ({
-            label: column.label,
-            kind: monaco.languages.CompletionItemKind.Field,
-            insertText: SAFE_BARE_IDENTIFIER.test(column.label)
-              ? column.label
-              : quoteSqlIdentifier(column.label, dialectRef.current.engine),
-            detail:
-              column.tables.length > 1
-                ? `${column.type} · ${column.tables.join(', ')}`
-                : `${column.type} · ${column.tables[0]}`,
-            range,
-          })
-        );
-        const functionSuggestions = (dialectRef.current.functions ?? []).map((name) => ({
-          label: name,
-          kind: monaco.languages.CompletionItemKind.Function,
-          insertText: name,
-          detail: 'function',
-          range,
-        }));
-        const keywords = [...new Set([...SQL_KEYWORD_SUGGESTIONS, ...sqlDialect(dialectRef.current.engine).keywords])];
-        const keywordSuggestions = keywords.map((keyword) => ({
-          label: keyword,
-          kind: monaco.languages.CompletionItemKind.Keyword,
-          insertText: keyword,
-          range,
-        }));
-        return {
-          suggestions: [
-            ...tableSuggestions,
-            ...columnSuggestions,
-            ...functionSuggestions,
-            ...keywordSuggestions,
-          ],
-        };
+        return candidate === owned;
       },
     };
     disposables.push(
-      monaco.languages.registerCompletionItemProvider('sql', completionProvider)
+      monaco.languages.registerCompletionItemProvider(
+        'sql',
+        createSqlCompletionProvider(monaco, providerRefs)
+      )
     );
+    if (typeof monaco.languages.registerHoverProvider === 'function') {
+      disposables.push(
+        monaco.languages.registerHoverProvider(
+          'sql',
+          createSqlHoverProvider(monaco, providerRefs)
+        )
+      );
+    }
 
     // Tear down the registered providers when the editor disposes. Keyed
     // models outlive it, so a query keeps its history across mounts.
@@ -540,7 +453,17 @@ export function SqlMonacoEditor({
         onChange={handleEditorChange}
         onMount={handleMount}
         keepCurrentModel={documentKey !== undefined}
-        options={{ ...getSatelliteEditorOptions({ fontSize, fontFamily, ariaLabel, compactGutter }), glyphMargin: true }}
+        options={{
+          ...getSatelliteEditorOptions({
+            fontSize,
+            fontFamily,
+            ariaLabel,
+            compactGutter,
+            proactiveSuggestions: true,
+          }),
+          glyphMargin: true,
+          fixedOverflowWidgets: true,
+        }}
       />
     </div>
   );

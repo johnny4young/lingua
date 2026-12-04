@@ -522,7 +522,11 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
         isExecuting={isExecuting}
         isBusy={runner.runningQueryId !== null && !isExecuting}
         tables={remote.editorTables}
-        {...(activeConnection ? { engine: activeConnection.engine, functions: remote.functions } : {})}
+        {...(activeConnection
+          ? { engine: activeConnection.engine, functions: remote.functions }
+          : localCatalog.catalog.functions
+            ? { functions: localCatalog.catalog.functions }
+            : {})}
         {...(insertSignal !== null ? { insertSignal } : {})}
         {...(predicateSignal !== null ? { predicateSignal } : {})}
         {...(instantSql ? { instantSql } : {})}

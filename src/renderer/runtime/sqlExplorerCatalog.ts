@@ -1,3 +1,4 @@
+import type { SqlFunctionInfo } from '../../shared/sqlCompletionContext';
 import { parseLocalCopyOrigin } from '../../shared/sqlCopyToLocal';
 import type { DuckDbConnection } from './duckdbClient';
 import type {
@@ -6,6 +7,15 @@ import type {
   SqlSchemaMacro,
   SqlSchemaTable,
 } from '../components/SqlWorkspace/sqlExplorerModel';
+
+const IDENTIFIER_FUNCTION_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const VALID_FUNCTION_KINDS = new Set([
+  'scalar',
+  'aggregate',
+  'table',
+  'macro',
+  'table_macro',
+]);
 
 const displayName = (schema: unknown, table: string) =>
   typeof schema === 'string' && schema !== 'main' ? `${schema}.${table}` : table;
@@ -86,22 +96,105 @@ export async function loadSqlCatalog(connection: DuckDbConnection): Promise<SqlC
   }
 
   const macros: SqlSchemaMacro[] = [];
+  const functionsByQualifiedName = new Map<string, SqlFunctionInfo>();
+  const seenMacros = new Set<string>();
+  const recordMacro = (schemaName: string, name: string) => {
+    const macroKey = `${schemaName.toLowerCase()}.${name.toLowerCase()}`;
+    if (!seenMacros.has(macroKey)) {
+      seenMacros.add(macroKey);
+      macros.push({ schemaName, name });
+    }
+  };
   try {
-    const macroRows = await connection.query(
-      'SELECT DISTINCT schema_name, function_name FROM duckdb_functions() ' +
-        "WHERE NOT internal AND function_type IN ('macro', 'table_macro') " +
-        'ORDER BY schema_name, function_name'
+    const fnRows = await connection.query(
+      'WITH dedup AS (' +
+        'SELECT DISTINCT schema_name, function_name, function_type, ' +
+        "array_to_string(parameters, ', ') AS raw_params, varargs, return_type, description, internal " +
+        'FROM duckdb_functions() ' +
+        // User macros of ATTACHed databases stay listed, as the macro-only probe listed them.
+        "WHERE (database_name IN (current_database(), 'system', 'temp') " +
+        "OR (NOT internal AND function_type IN ('macro', 'table_macro'))) " +
+        "AND schema_name NOT IN ('pg_catalog', 'information_schema') " +
+        "AND function_type IN ('scalar', 'aggregate', 'table', 'macro', 'table_macro')" +
+        '), ranked AS (' +
+        'SELECT schema_name, function_name, function_type, ' +
+        "CASE WHEN raw_params IS NOT NULL AND raw_params <> '' THEN raw_params " +
+        "WHEN varargs IS NOT NULL AND varargs <> '' THEN '...' ELSE '' END AS params, " +
+        'return_type, description, ' +
+        'row_number() OVER (' +
+        'PARTITION BY schema_name, lower(function_name) ' +
+        "ORDER BY (description IS NOT NULL AND description <> '') DESC, " +
+        "(raw_params IS NOT NULL AND raw_params <> '') DESC, " +
+        "length(coalesce(raw_params, '')) ASC, return_type ASC NULLS LAST" +
+        ') AS rn, ' +
+        'count(*) OVER (PARTITION BY schema_name, lower(function_name))::INTEGER AS overloads, ' +
+        "bool_or(NOT internal AND function_type IN ('macro', 'table_macro')) OVER (" +
+        'PARTITION BY schema_name, lower(function_name)' +
+        ') AS is_user_macro ' +
+        'FROM dedup' +
+        ') ' +
+        'SELECT schema_name, function_name, function_type, params, return_type, description, is_user_macro, overloads ' +
+        'FROM ranked WHERE rn = 1 ORDER BY schema_name, function_name'
     );
-    for (const row of macroRows.rows) {
+    for (const row of fnRows.rows) {
       const schemaName = row['schema_name'];
       const name = row['function_name'];
-      if (typeof schemaName === 'string' && typeof name === 'string') {
-        macros.push({ schemaName, name });
+      if (typeof schemaName !== 'string' || typeof name !== 'string') continue;
+      const rawKind = typeof row['function_type'] === 'string' ? row['function_type'] : undefined;
+      const isUserMacroField = row['is_user_macro'] ?? row['user_defined'];
+      const isMacro =
+        isUserMacroField === true ||
+        (isUserMacroField == null &&
+          row['internal'] !== true &&
+          (rawKind === undefined || rawKind === 'macro' || rawKind === 'table_macro'));
+      if (isMacro) {
+        recordMacro(schemaName, name);
       }
+      if (!IDENTIFIER_FUNCTION_NAME.test(name)) continue;
+      const qualifiedKey = `${schemaName.toLowerCase()}.${name.toLowerCase()}`;
+      const kind =
+        rawKind && VALID_FUNCTION_KINDS.has(rawKind)
+          ? (rawKind as SqlFunctionInfo['kind'])
+          : isMacro
+            ? 'macro'
+            : undefined;
+      const params = typeof row['params'] === 'string' ? row['params'] : undefined;
+      const returnType = typeof row['return_type'] === 'string' && row['return_type'].length > 0 ? row['return_type'] : undefined;
+      const description = typeof row['description'] === 'string' && row['description'].length > 0 ? row['description'] : undefined;
+      const overloads = typeof row['overloads'] === 'number' && Number.isFinite(row['overloads']) ? row['overloads'] : undefined;
+      functionsByQualifiedName.set(qualifiedKey, {
+        name,
+        ...(schemaName !== 'main' ? { schemaName } : {}),
+        ...(kind ? { kind } : {}),
+        ...(params !== undefined ? { params } : {}),
+        ...(returnType ? { returnType } : {}),
+        ...(description ? { description } : {}),
+        ...(overloads ? { overloads } : {}),
+      });
     }
   } catch {
-    // Macros are optional.
+    try {
+      const macroRows = await connection.query(
+        'SELECT DISTINCT schema_name, function_name FROM duckdb_functions() ' +
+          "WHERE NOT internal AND function_type IN ('macro', 'table_macro') " +
+          'ORDER BY schema_name, function_name'
+      );
+      for (const row of macroRows.rows) {
+        const schemaName = row['schema_name'];
+        const name = row['function_name'];
+        if (typeof schemaName === 'string' && typeof name === 'string') {
+          recordMacro(schemaName, name);
+        }
+      }
+    } catch {
+      // Macros and function metadata are optional.
+    }
   }
 
-  return { tables: [...tables.values()], macros, systemViews };
+  return {
+    tables: [...tables.values()],
+    macros,
+    systemViews,
+    functions: [...functionsByQualifiedName.values()],
+  };
 }

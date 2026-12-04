@@ -43,6 +43,8 @@ export interface SatelliteEditorOptionInput {
   ariaLabel: string;
   /** Narrow editors drop folding and pad fewer line-number digits, as the code editor does. */
   compactGutter?: boolean;
+  /** Enables near-instant (40 ms) completion popups on typing and trigger characters (used by the SQL editor). */
+  proactiveSuggestions?: boolean;
 }
 
 export function getSatelliteEditorOptions({
@@ -50,6 +52,7 @@ export function getSatelliteEditorOptions({
   fontFamily,
   ariaLabel,
   compactGutter = false,
+  proactiveSuggestions = false,
 }: SatelliteEditorOptionInput) {
   return {
     ariaLabel,
@@ -68,6 +71,18 @@ export function getSatelliteEditorOptions({
     automaticLayout: true,
     renderLineHighlight: 'line',
     overviewRulerLanes: 0,
+    ...(proactiveSuggestions
+      ? {
+          quickSuggestions: {
+            other: true,
+            comments: false,
+            strings: false,
+          },
+          quickSuggestionsDelay: 40,
+          suggestOnTriggerCharacters: true,
+          wordBasedSuggestions: 'off' as const,
+        }
+      : {}),
   } as const;
 }
 

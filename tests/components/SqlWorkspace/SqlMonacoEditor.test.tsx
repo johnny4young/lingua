@@ -17,10 +17,18 @@ interface CompletionItem {
   kind: number;
   insertText: string;
   detail?: string;
+  documentation?: { value: string };
+  sortText?: string;
+  range?: { startLineNumber: number; endLineNumber: number; startColumn: number; endColumn: number };
+}
+
+interface HoverResult {
+  contents: Array<{ value: string }>;
 }
 
 interface Harness {
   commands: Map<number, () => void>;
+  actions: Array<{ id: string; label: string; run: () => void }>;
   selectedRangeText: string | null;
   cursorOffset: number;
   scrollLeftResets: number;
@@ -38,14 +46,24 @@ interface Harness {
   hasTextFocus: boolean;
   cursorCount: number;
   disposeCount: number;
+  hoverDisposeCount: number;
   didDispose: (() => void) | null;
   completionProvider:
-    | { provideCompletionItems: (m: unknown, p: unknown) => { suggestions: CompletionItem[] } }
+    | {
+        triggerCharacters?: string[];
+        provideCompletionItems: (m: unknown, p: unknown) => { suggestions: CompletionItem[] };
+      }
+    | null;
+  hoverProvider:
+    | {
+        provideHover: (m: unknown, p: unknown) => HoverResult | null;
+      }
     | null;
 }
 
 const harness: Harness = {
   commands: new Map(),
+  actions: [],
   selectedRangeText: null,
   cursorOffset: 0,
   scrollLeftResets: 0,
@@ -62,8 +80,10 @@ const harness: Harness = {
   hasTextFocus: true,
   cursorCount: 1,
   disposeCount: 0,
+  hoverDisposeCount: 0,
   didDispose: null,
   completionProvider: null,
+  hoverProvider: null,
 };
 
 const KeyMod = { CtrlCmd: 1 << 11, Shift: 1 << 10, Alt: 1 << 9 };
@@ -148,6 +168,18 @@ vi.mock('@monaco-editor/react', () => {
         addCommand: (key: number, callback: () => void) => {
           harness.commands.set(key, callback);
         },
+        addAction: (action: { id: string; label: string; keybindings?: number[]; run: () => void }) => {
+          harness.actions.push(action);
+          for (const key of action.keybindings ?? []) {
+            harness.commands.set(key, action.run);
+          }
+          return {
+            dispose: () => {
+              const idx = harness.actions.indexOf(action);
+              if (idx >= 0) harness.actions.splice(idx, 1);
+            },
+          };
+        },
         setScrollLeft: () => {
           harness.scrollLeftResets += 1;
         },
@@ -213,6 +245,14 @@ vi.mock('@monaco-editor/react', () => {
               },
             };
           },
+          registerHoverProvider: (_lang: string, provider: Harness['hoverProvider']) => {
+            harness.hoverProvider = provider;
+            return {
+              dispose: () => {
+                harness.hoverDisposeCount += 1;
+              },
+            };
+          },
         },
       };
       mounted.current = { editor, monaco };
@@ -239,6 +279,7 @@ vi.mock('@monaco-editor/react', () => {
 
 function resetHarness() {
   harness.commands = new Map();
+  harness.actions = [];
   harness.selectedRangeText = null;
   harness.cursorCount = 1;
   harness.cursorOffset = 0;
@@ -252,8 +293,10 @@ function resetHarness() {
   harness.onCursor = null;
   harness.onMouseDown = null;
   harness.disposeCount = 0;
+  harness.hoverDisposeCount = 0;
   harness.didDispose = null;
   harness.completionProvider = null;
+  harness.hoverProvider = null;
 }
 
 /** Invoke the captured completion provider with a stub model/position. */
@@ -559,6 +602,126 @@ describe('SqlMonacoEditor', () => {
     unmount();
     act(() => harness.didDispose?.());
     expect(harness.disposeCount).toBe(1);
+    expect(harness.hoverDisposeCount).toBe(1);
+  });
+
+  it('scopes dot-qualified completions to the matching table alias and renders function hover metadata', () => {
+    const sql = 'SELECT e. FROM events e JOIN orgs o ON o.org_id = e.org_id';
+    const { onFormatShortcut } = renderHost({
+      value: sql,
+      formatLabel: 'Format',
+      functions: [
+        {
+          name: 'approx_quantile',
+          kind: 'aggregate',
+          params: 'x, pos',
+          returnType: 'DECIMAL',
+          description: 'Computes the approximate quantile using T-Digest.',
+          overloads: 24,
+        },
+      ],
+      tables: [
+        {
+          name: 'events',
+          rowCount: 250_000,
+          columns: [
+            { name: 'event_id', type: 'BIGINT' },
+            { name: 'org_id', type: 'BIGINT' },
+            { name: 'gross_amount', type: 'DECIMAL(22,2)' },
+          ],
+        },
+        {
+          name: 'orgs',
+          columns: [
+            { name: 'org_id', type: 'BIGINT' },
+            { name: 'mrr_usd', type: 'DOUBLE' },
+          ],
+        },
+      ],
+    });
+
+    expect(harness.completionProvider?.triggerCharacters).toEqual(['.']);
+    expect(harness.actions.map((a) => a.id)).toContain('lingua.sql.format');
+    act(() => harness.actions.find((a) => a.id === 'lingua.sql.format')?.run());
+    expect(onFormatShortcut).toHaveBeenCalledOnce();
+
+    const dotOffset = sql.indexOf('e.') + 2;
+    const dotModel = {
+      getValue: () => sql,
+      getLineContent: () => sql,
+      getOffsetAt: () => dotOffset,
+      getWordUntilPosition: () => ({ startColumn: dotOffset + 1, endColumn: dotOffset + 1 }),
+    };
+    const scoped =
+      harness.completionProvider?.provideCompletionItems(dotModel, {
+        lineNumber: 1,
+        column: dotOffset + 1,
+      }).suggestions ?? [];
+    expect(scoped.map((item) => item.label)).toEqual(['event_id', 'org_id', 'gross_amount']);
+    expect(scoped[0]?.detail).toBe('BIGINT · events');
+
+    // Hover on DuckDB function
+    const fnSql = 'SELECT approx_quantile(gross_amount, 0.95) FROM events';
+    const fnModel = {
+      getValue: () => fnSql,
+      getLineContent: () => fnSql,
+      getOffsetAt: () => 10,
+      getWordAtPosition: () => ({ word: 'approx_quantile', startColumn: 8, endColumn: 23 }),
+    };
+    const hover = harness.hoverProvider?.provideHover(fnModel, { lineNumber: 1, column: 10 });
+    expect(hover?.contents[0]?.value).toContain('approx_quantile(x, pos)');
+    expect(hover?.contents[0]?.value).toContain('T-Digest');
+
+    // Foreign Monaco model with `.uri` is ignored so workspace schema never leaks to other SQL editors
+    const foreignModel = {
+      uri: { scheme: 'inmemory', toString: () => 'inmemory://other' },
+      getWordUntilPosition: () => ({ startColumn: 1, endColumn: 1 }),
+      getWordAtPosition: () => ({ word: 'approx_quantile', startColumn: 1, endColumn: 16 }),
+    };
+    expect(
+      harness.completionProvider?.provideCompletionItems(foreignModel, { lineNumber: 1, column: 1 })
+        .suggestions
+    ).toEqual([]);
+    expect(harness.hoverProvider?.provideHover(foreignModel, { lineNumber: 1, column: 1 })).toBeNull();
+
+    // Multi-word keyword (`GROUP BY ALL`) replaces preceding `GROUP BY ` prefix cleanly
+    const groupSql = 'SELECT country FROM events GROUP BY A';
+    const groupModel = {
+      getValue: () => groupSql,
+      getLineContent: () => groupSql,
+      getOffsetAt: () => groupSql.length,
+      getWordUntilPosition: () => ({ startColumn: groupSql.length, endColumn: groupSql.length + 1 }),
+    };
+    const groupSuggestions =
+      harness.completionProvider?.provideCompletionItems(groupModel, {
+        lineNumber: 1,
+        column: groupSql.length + 1,
+      }).suggestions ?? [];
+    const groupByAll = groupSuggestions.find((item) => item.label === 'GROUP BY ALL');
+    expect(groupByAll?.range?.startColumn).toBe(groupSql.indexOf('GROUP BY ') + 1);
+  });
+
+  it('refreshes the Format action label when locale changes', () => {
+    const { rerender } = renderHost({ formatLabel: 'Format' });
+    expect(harness.actions.find((a) => a.id === 'lingua.sql.format')?.label).toBe('Format');
+    rerender(
+      <SqlMonacoEditor
+        value="SELECT 1;"
+        statements={splitSqlStatements('SELECT 1;')}
+        runGlyphLabel="Ejecutar sentencia"
+        formatLabel="Formatear"
+        tables={[]}
+        ariaLabel="Editor de consulta SQL"
+        onChange={vi.fn()}
+        onRunCommand={vi.fn()}
+        onCancelShortcut={vi.fn()}
+        onSaveShortcut={vi.fn()}
+        onCursorChange={vi.fn()}
+        onFormatShortcut={vi.fn()}
+      />
+    );
+    expect(harness.actions.filter((a) => a.id === 'lingua.sql.format')).toHaveLength(1);
+    expect(harness.actions.find((a) => a.id === 'lingua.sql.format')?.label).toBe('Formatear');
   });
 
   it('escapes focus to the host container on bare Escape unless text is selected or several cursors are active', () => {
