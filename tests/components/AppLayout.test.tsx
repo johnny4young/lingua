@@ -8,6 +8,7 @@ import { useUIStore } from '../../src/renderer/stores/uiStore';
 import { useResultStore } from '../../src/renderer/stores/resultStore';
 import { useProjectStore } from '../../src/renderer/stores/projectStore';
 import { useProjectTestStore } from '../../src/renderer/stores/projectTestStore';
+import { useProjectTerminalStore } from '../../src/renderer/stores/projectTerminalStore';
 import { asRootId } from '../../src/shared/fs/brandedIds';
 
 let compactShell = false;
@@ -284,6 +285,15 @@ describe('AppLayout responsive shell', () => {
     matchMediaListeners.clear();
     useResultStore.setState({ scopeSnapshot: null, snapshotRing: [] });
     useProjectStore.setState({ currentProject: null, nodes: [] });
+    useProjectTerminalStore.setState({
+      rootId: null,
+      projectName: null,
+      status: 'idle',
+      sessionId: null,
+      shellName: null,
+      exit: null,
+      error: null,
+    });
 
     window.matchMedia = vi.fn().mockImplementation((query: string) => ({
       get matches() {
@@ -694,6 +704,65 @@ describe('AppLayout responsive shell', () => {
       expect(await screen.findByTestId('console-panel')).toBeTruthy();
       expect(screen.queryByTestId('results-dock-split')).toBeNull();
       expect(screen.queryByTestId('tests-dock-controls')).toBeNull();
+    });
+
+    it('keeps a running project terminal mounted across dock tab switches and dock collapse', async () => {
+      openProjectWithTestsAndTerminal(900);
+      useProjectTerminalStore.setState({
+        rootId: asRootId('root-alpha'),
+        projectName: 'Alpha',
+        status: 'running',
+        sessionId: 'session-live',
+        shellName: 'zsh',
+      });
+      useUIStore.setState({
+        sidebarVisible: false,
+        consoleVisible: true,
+        activeBottomPanel: 'project-terminal',
+      });
+
+      await renderLayout();
+      const terminal = await screen.findByTestId('project-terminal-panel');
+      expect(terminal.closest('[hidden]')).toBeNull();
+
+      act(() => useUIStore.getState().openBottomPanel('console'));
+      expect(await screen.findByTestId('console-panel')).toBeTruthy();
+      expect(screen.getByTestId('project-terminal-panel')).toBe(terminal);
+      expect(terminal.closest('[hidden]')).not.toBeNull();
+
+      act(() => useUIStore.getState().setConsoleVisible(false));
+      expect(screen.getByTestId('project-terminal-panel')).toBe(terminal);
+      expect(terminal.closest('[hidden]')).not.toBeNull();
+
+      act(() => useUIStore.getState().openBottomPanel('project-terminal'));
+      expect(screen.getByTestId('project-terminal-panel')).toBe(terminal);
+      expect(terminal.closest('[hidden]')).toBeNull();
+
+      // Once the session returns to idle, leaving the tab unmounts the empty state cleanly.
+      act(() => {
+        useProjectTerminalStore.setState({ status: 'idle', sessionId: null, shellName: null });
+        useUIStore.getState().openBottomPanel('console');
+      });
+      expect(screen.queryByTestId('project-terminal-panel')).toBeNull();
+    });
+
+    it('mounts no hidden terminal in the vertical layout strip, which can never show it', async () => {
+      openProjectWithTestsAndTerminal(900);
+      useSettingsStore.setState({ layoutPreset: 'vertical' });
+      useProjectTerminalStore.setState({
+        rootId: asRootId('root-alpha'),
+        projectName: 'Alpha',
+        status: 'running',
+        sessionId: 'session-live',
+        shellName: 'zsh',
+      });
+      useUIStore.setState({ sidebarVisible: false, consoleVisible: true, activeBottomPanel: 'project-terminal' });
+
+      await renderLayout();
+      expect(await screen.findByTestId('project-terminal-panel')).toBeTruthy();
+
+      act(() => useUIStore.getState().setConsoleVisible(false));
+      expect(screen.queryByTestId('project-terminal-panel')).toBeNull();
     });
   });
 

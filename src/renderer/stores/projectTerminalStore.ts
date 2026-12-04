@@ -1,4 +1,4 @@
-/** Transient renderer orchestration for one project-scoped terminal session. */
+/** Transient renderer control state for one project-scoped terminal session. */
 
 import { create } from 'zustand';
 import type { RootId } from '../../shared/fs/brandedIds';
@@ -7,19 +7,12 @@ import type {
   ProjectTerminalStartFailureReason,
 } from '../../shared/projectTerminal';
 import { useNativeExecutionGateStore } from './nativeExecutionGateStore';
+import { projectTerminalStream } from './projectTerminalStream';
 import { useSettingsStore } from './settingsStore';
-
-const MAX_BUFFER_CHARS = 2 * 1024 * 1024;
-const MAX_BUFFER_CHUNKS = 4_096;
 
 export interface ProjectTerminalBinding {
   readonly rootId: RootId;
   readonly projectName: string;
-}
-
-interface ProjectTerminalChunk {
-  readonly sequence: number;
-  readonly data: string;
 }
 
 type ProjectTerminalStatus =
@@ -36,9 +29,6 @@ interface ProjectTerminalState {
   readonly status: ProjectTerminalStatus;
   readonly sessionId: string | null;
   readonly shellName: string | null;
-  readonly chunks: readonly ProjectTerminalChunk[];
-  readonly bufferChars: number;
-  readonly nextSequence: number;
   readonly exit: ProjectTerminalExitEvent | null;
   readonly error: ProjectTerminalStartFailureReason | null;
   start: (
@@ -58,26 +48,7 @@ let listenersAttached = false;
 /** Test seam for replacing the preload bridge between isolated store cases. */
 export function _resetProjectTerminalListenersForTests(): void {
   listenersAttached = false;
-}
-
-function appendBoundedChunk(
-  chunks: readonly ProjectTerminalChunk[],
-  bufferChars: number,
-  sequence: number,
-  data: string
-): { chunks: ProjectTerminalChunk[]; bufferChars: number } {
-  const clippedData =
-    data.length > MAX_BUFFER_CHARS ? data.slice(-MAX_BUFFER_CHARS) : data;
-  const next = [...chunks, { sequence, data: clippedData }];
-  let nextChars = bufferChars + clippedData.length;
-  while (
-    next.length > 1 &&
-    (next.length > MAX_BUFFER_CHUNKS || nextChars > MAX_BUFFER_CHARS)
-  ) {
-    const removed = next.shift();
-    nextChars -= removed?.data.length ?? 0;
-  }
-  return { chunks: next, bufferChars: Math.max(0, nextChars) };
+  projectTerminalStream.clear();
 }
 
 function ensureTerminalListeners(): void {
@@ -85,28 +56,21 @@ function ensureTerminalListeners(): void {
   if (!bridge || listenersAttached) return;
   listenersAttached = true;
   bridge.onData(event => {
-    useProjectTerminalStore.setState(state => {
-      const isPendingFirstChunk =
-        state.status === 'starting' && state.sessionId === null;
-      if (
-        (!isPendingFirstChunk && state.sessionId !== event.sessionId) ||
-        (state.status !== 'starting' && state.status !== 'running')
-      ) {
-        return state;
-      }
-      const appended = appendBoundedChunk(
-        state.chunks,
-        state.bufferChars,
-        state.nextSequence,
-        event.data
-      );
-      return {
-        ...(isPendingFirstChunk ? { sessionId: event.sessionId } : {}),
-        chunks: appended.chunks,
-        bufferChars: appended.bufferChars,
-        nextSequence: state.nextSequence + 1,
-      };
-    });
+    const state = useProjectTerminalStore.getState();
+    const isPendingFirstChunk =
+      state.status === 'starting' && state.sessionId === null;
+    if (
+      (!isPendingFirstChunk && state.sessionId !== event.sessionId) ||
+      (state.status !== 'starting' && state.status !== 'running')
+    ) {
+      return;
+    }
+    // Capture sessionId once if output arrives before start() resolves; steady-state
+    // chunks bypass Zustand completely so React never re-renders on PTY output.
+    if (isPendingFirstChunk) {
+      useProjectTerminalStore.setState({ sessionId: event.sessionId });
+    }
+    projectTerminalStream.append(event.data);
   });
   bridge.onExit(event => {
     useProjectTerminalStore.setState(state =>
@@ -128,9 +92,6 @@ export const useProjectTerminalStore = create<ProjectTerminalState>((set, get) =
   status: window.lingua?.projectTerminal ? 'idle' : 'unavailable',
   sessionId: null,
   shellName: null,
-  chunks: [],
-  bufferChars: 0,
-  nextSequence: 1,
   exit: null,
   error: null,
 
@@ -150,15 +111,13 @@ export const useProjectTerminalStore = create<ProjectTerminalState>((set, get) =
     }
 
     ensureTerminalListeners();
+    projectTerminalStream.clear();
     set({
       rootId: binding.rootId,
       projectName: binding.projectName,
       status: 'starting',
       sessionId: null,
       shellName: null,
-      chunks: [],
-      bufferChars: 0,
-      nextSequence: 1,
       exit: null,
       error: null,
     });
@@ -217,20 +176,20 @@ export const useProjectTerminalStore = create<ProjectTerminalState>((set, get) =
     }
   },
 
-  clearBuffer: () => set({ chunks: [], bufferChars: 0 }),
+  clearBuffer: () => {
+    projectTerminalStream.clear();
+  },
 
   reset: binding => {
     const previousSessionId = get().sessionId;
     if (previousSessionId) void get().stop();
+    projectTerminalStream.clear();
     set({
       rootId: binding?.rootId ?? null,
       projectName: binding?.projectName ?? null,
       status: window.lingua?.projectTerminal ? 'idle' : 'unavailable',
       sessionId: null,
       shellName: null,
-      chunks: [],
-      bufferChars: 0,
-      nextSequence: 1,
       exit: null,
       error: null,
     });

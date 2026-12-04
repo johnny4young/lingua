@@ -6,30 +6,77 @@ import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import type { ProjectTerminalBinding } from '../../stores/projectTerminalStore';
 import { useProjectTerminalStore } from '../../stores/projectTerminalStore';
+import { projectTerminalStream } from '../../stores/projectTerminalStream';
 
 interface ProjectTerminalPanelProps {
   readonly binding: ProjectTerminalBinding;
   /** Take keyboard focus; false while Terminal only sits beside Tests. */
   readonly autoFocus?: boolean;
+  /** False while the dock keeps a live session mounted behind another tab or collapsed dock. */
+  readonly visible?: boolean;
 }
 
 const INITIAL_COLUMNS = 100;
 const INITIAL_ROWS = 30;
+const MIN_COLUMNS = 2;
+const MAX_COLUMNS = 500;
+const MIN_ROWS = 2;
+const MAX_ROWS = 300;
+// Approximate JetBrains Mono 12px (lineHeight 1.25) cell box plus header/padding chrome.
+const APPROX_CELL_WIDTH_PX = 7.25;
+const APPROX_CELL_HEIGHT_PX = 15;
+const HEADER_CHROME_HEIGHT_PX = 32;
+const CONTAINER_PADDING_X_PX = 16;
+const CONTAINER_PADDING_Y_PX = 12;
+// rAF pauses in a hidden window, so a long burst is handed to xterm's own queue instead.
+const MAX_PENDING_WRITE_CHARS = 256 * 1024;
 
-export function ProjectTerminalPanel({ binding, autoFocus = true }: ProjectTerminalPanelProps) {
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function estimateInitialDimensions(
+  host: HTMLElement | null,
+  includesHeaderChrome: boolean
+): { cols: number; rows: number } {
+  if (!host || host.clientWidth <= 0 || host.clientHeight <= 0) {
+    return { cols: INITIAL_COLUMNS, rows: INITIAL_ROWS };
+  }
+  const usableWidth = Math.max(0, host.clientWidth - CONTAINER_PADDING_X_PX);
+  const usableHeight = Math.max(
+    0,
+    host.clientHeight - (includesHeaderChrome ? HEADER_CHROME_HEIGHT_PX : 0) - CONTAINER_PADDING_Y_PX
+  );
+  if (usableWidth <= 0 || usableHeight <= 0) {
+    return { cols: INITIAL_COLUMNS, rows: INITIAL_ROWS };
+  }
+  return {
+    cols: clamp(Math.floor(usableWidth / APPROX_CELL_WIDTH_PX), MIN_COLUMNS, MAX_COLUMNS),
+    rows: clamp(Math.floor(usableHeight / APPROX_CELL_HEIGHT_PX), MIN_ROWS, MAX_ROWS),
+  };
+}
+
+export function ProjectTerminalPanel({
+  binding,
+  autoFocus = true,
+  visible = true,
+}: ProjectTerminalPanelProps) {
   const { t } = useTranslation();
+  const emptyHostRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<XtermTerminal | null>(null);
   const mountedSessionRef = useRef<string | null>(null);
   const autoFocusRef = useRef(autoFocus);
-  const lastSequenceRef = useRef(0);
+  const visibleRef = useRef(visible);
+  const lastSentSizeRef = useRef<{ cols: number; rows: number } | null>(null);
+  const scheduleFitRef = useRef<(() => void) | null>(null);
+  const cancelPendingWritesRef = useRef<(() => void) | null>(null);
   const status = useProjectTerminalStore(state => state.status);
   const sessionId = useProjectTerminalStore(state => state.sessionId);
   const terminalVisible = status === 'running' || status === 'exited';
   const rootId = useProjectTerminalStore(state => state.rootId);
   const shellName = useProjectTerminalStore(state => state.shellName);
-  const chunks = useProjectTerminalStore(state => state.chunks);
   const exit = useProjectTerminalStore(state => state.exit);
   const error = useProjectTerminalStore(state => state.error);
   const start = useProjectTerminalStore(state => state.start);
@@ -44,21 +91,26 @@ export function ProjectTerminalPanel({ binding, autoFocus = true }: ProjectTermi
   }, [binding, reset, rootId]);
 
   const handleStart = useCallback(() => {
-    void start(binding, INITIAL_COLUMNS, INITIAL_ROWS);
+    const { cols, rows } = estimateInitialDimensions(emptyHostRef.current, true);
+    lastSentSizeRef.current = { cols, rows };
+    void start(binding, cols, rows);
   }, [binding, start]);
 
   const handleRestart = useCallback(async () => {
+    const target = containerRef.current ?? panelRef.current;
+    const { cols, rows } = estimateInitialDimensions(target, target !== containerRef.current);
     await stop();
     reset(binding);
+    lastSentSizeRef.current = { cols, rows };
     await useProjectTerminalStore
       .getState()
-      .start(binding, INITIAL_COLUMNS, INITIAL_ROWS);
+      .start(binding, cols, rows);
   }, [binding, reset, stop]);
 
   const handleClear = useCallback(() => {
+    cancelPendingWritesRef.current?.();
     terminalRef.current?.clear();
     clearBuffer();
-    lastSequenceRef.current = 0;
   }, [clearBuffer]);
 
   useEffect(() => {
@@ -123,35 +175,103 @@ export function ProjectTerminalPanel({ binding, autoFocus = true }: ProjectTermi
       }
       return true;
     });
-    const snapshot = useProjectTerminalStore.getState().chunks;
-    for (const chunk of snapshot) terminal.write(chunk.data);
-    lastSequenceRef.current = snapshot.at(-1)?.sequence ?? 0;
+
+    // Coalesce high-frequency PTY chunks into one xterm.write() per painted frame.
+    let pendingWrites: string[] = [];
+    let pendingChars = 0;
+    let writeFrameId: number | null = null;
+    const cancelPendingWrites = () => {
+      if (writeFrameId !== null) {
+        cancelAnimationFrame(writeFrameId);
+        writeFrameId = null;
+      }
+      pendingWrites = [];
+      pendingChars = 0;
+    };
+    const flushWrites = () => {
+      writeFrameId = null;
+      if (pendingWrites.length === 0) return;
+      const batch = pendingWrites.length === 1 ? pendingWrites[0]! : pendingWrites.join('');
+      pendingWrites = [];
+      pendingChars = 0;
+      terminal.write(batch);
+    };
+    const enqueueWrite = (data: string) => {
+      pendingWrites.push(data);
+      pendingChars += data.length;
+      if (pendingChars >= MAX_PENDING_WRITE_CHARS) {
+        if (writeFrameId !== null) cancelAnimationFrame(writeFrameId);
+        flushWrites();
+        return;
+      }
+      if (writeFrameId === null) {
+        writeFrameId = requestAnimationFrame(flushWrites);
+      }
+    };
+    cancelPendingWritesRef.current = cancelPendingWrites;
+
+    const snapshot = projectTerminalStream.readSnapshot();
+    if (snapshot) terminal.write(snapshot);
+    const unsubscribeStream = projectTerminalStream.subscribe(enqueueWrite, cancelPendingWrites);
+
     const input = terminal.onData(data => {
       if (useProjectTerminalStore.getState().status === 'running') write(data);
     });
 
     const fit = () => {
-      if (!container.isConnected) return;
+      if (
+        !visibleRef.current ||
+        !container.isConnected ||
+        container.clientWidth === 0 ||
+        container.clientHeight === 0
+      ) {
+        return;
+      }
       try {
+        // A terminal opened while hidden has no cell size until xterm measures it on reveal.
+        if (!fitAddon.proposeDimensions()) return;
         fitAddon.fit();
-        resize(terminal.cols, terminal.rows);
+        const cols = terminal.cols;
+        const rows = terminal.rows;
+        const last = lastSentSizeRef.current;
+        if (!last || last.cols !== cols || last.rows !== rows) {
+          lastSentSizeRef.current = { cols, rows };
+          resize(cols, rows);
+        }
       } catch {
         // The drawer can be between layout frames while it is resized.
       }
     };
-    const observer = new ResizeObserver(() => requestAnimationFrame(fit));
+    let resizeFrameId: number | null = null;
+    const scheduleFit = () => {
+      if (resizeFrameId !== null) cancelAnimationFrame(resizeFrameId);
+      resizeFrameId = requestAnimationFrame(() => {
+        resizeFrameId = null;
+        fit();
+      });
+    };
+    scheduleFitRef.current = scheduleFit;
+
+    const observer = new ResizeObserver(scheduleFit);
     observer.observe(container);
-    requestAnimationFrame(() => {
+    resizeFrameId = requestAnimationFrame(() => {
+      resizeFrameId = null;
       fit();
-      if (autoFocusRef.current) terminal.focus();
+      if (autoFocusRef.current && visibleRef.current) terminal.focus();
     });
     return () => {
+      if (resizeFrameId !== null) cancelAnimationFrame(resizeFrameId);
+      scheduleFitRef.current = null;
+      cancelPendingWrites();
+      cancelPendingWritesRef.current = null;
+      unsubscribeStream();
       observer.disconnect();
       input.dispose();
       fitAddon.dispose();
       terminal.dispose();
       terminalRef.current = null;
       mountedSessionRef.current = null;
+      lastSentSizeRef.current = null;
     };
   }, [resize, terminalVisible, write]);
 
@@ -159,32 +279,29 @@ export function ProjectTerminalPanel({ binding, autoFocus = true }: ProjectTermi
   useEffect(() => {
     if (!sessionId || !terminalRef.current) return;
     if (mountedSessionRef.current !== null && mountedSessionRef.current !== sessionId) {
+      cancelPendingWritesRef.current?.();
       terminalRef.current.reset?.();
-      lastSequenceRef.current = 0;
+      lastSentSizeRef.current = null;
     }
     mountedSessionRef.current = sessionId;
   }, [sessionId]);
 
   useEffect(() => {
-    autoFocusRef.current = autoFocus;
-    if (autoFocus) terminalRef.current?.focus();
-  }, [autoFocus]);
+    visibleRef.current = visible;
+    if (!visible) return;
+    scheduleFitRef.current?.();
+    if (autoFocusRef.current) terminalRef.current?.focus();
+  }, [visible]);
 
   useEffect(() => {
-    const terminal = terminalRef.current;
-    if (!terminal) return;
-    for (const chunk of chunks) {
-      if (chunk.sequence > lastSequenceRef.current) terminal.write(chunk.data);
-    }
-    lastSequenceRef.current = Math.max(
-      lastSequenceRef.current,
-      chunks.at(-1)?.sequence ?? 0
-    );
-  }, [chunks]);
+    autoFocusRef.current = autoFocus;
+    if (autoFocus && visibleRef.current) terminalRef.current?.focus();
+  }, [autoFocus]);
 
   if (status === 'idle' || status === 'unavailable' || status === 'error') {
     return (
       <div
+        ref={emptyHostRef}
         data-testid="project-terminal-empty"
         className="flex h-full min-h-0 items-center justify-center overflow-auto p-5"
       >

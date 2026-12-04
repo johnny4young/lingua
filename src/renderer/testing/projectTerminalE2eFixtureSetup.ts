@@ -4,6 +4,7 @@ import { asRootId } from '../../shared/fs/brandedIds';
 import type { ProjectTerminalExitEvent } from '../../shared/projectTerminal';
 import { useProjectStore } from '../stores/projectStore';
 import { useProjectTerminalStore } from '../stores/projectTerminalStore';
+import { projectTerminalStream } from '../stores/projectTerminalStream';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useUIStore } from '../stores/uiStore';
 
@@ -76,15 +77,13 @@ export function prepareProjectTerminalE2eFixture(): void {
     activeBottomPanel: 'project-terminal',
     consoleVisible: true,
   });
+  projectTerminalStream.clear();
   useProjectTerminalStore.setState({
     rootId,
     projectName: 'polyglot-checkout',
     status: 'idle',
     sessionId: null,
     shellName: null,
-    chunks: [],
-    bufferChars: 0,
-    nextSequence: 1,
     exit: null,
     error: null,
   });
