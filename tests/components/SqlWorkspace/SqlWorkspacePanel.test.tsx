@@ -10,6 +10,8 @@ import type { PropsWithChildren } from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import enInstant from '../../../src/renderer/i18n/locales/en/sqlInstant.json';
+import esInstant from '../../../src/renderer/i18n/locales/es/sqlInstant.json';
 import { SqlWorkspacePanel } from '../../../src/renderer/components/SqlWorkspace';
 import { resetSqlRunStateForTests } from '../../../src/renderer/hooks/useSqlRunner';
 import { useExecutionHistoryStore } from '../../../src/renderer/stores/executionHistoryStore';
@@ -1129,6 +1131,12 @@ describe('SqlWorkspacePanel Instant SQL', () => {
     // Collapses the unrun empty-result placeholder to a compact footer bar while Instant SQL fills the pane
     expect(screen.getByTestId('sql-result-preview').getAttribute('data-state')).toBe('empty');
     expect(screen.getByTestId('sql-result-preview').getAttribute('data-compact')).toBe('true');
+
+    // The hint states the real sample size, so it cannot drift from INSTANT_SAMPLE_ROWS.
+    expect(screen.getByTestId('sql-editor-instant-toggle').getAttribute('title')).toContain('samples 1,000 rows');
+    for (const catalog of [enInstant, esInstant]) {
+      expect(catalog['sqlWorkspace.instant.toggleOnHint']).toContain('{{rows}}');
+    }
 
     // Toggling Instant off from the editor header brings back the full empty-result state
     fireEvent.click(screen.getByTestId('sql-editor-instant-toggle'));
