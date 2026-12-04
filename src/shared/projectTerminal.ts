@@ -36,6 +36,7 @@ export interface ProjectTerminalBridge {
   write: (sessionId: string, data: string) => Promise<{ written: boolean }>;
   resize: (sessionId: string, columns: number, rows: number) => Promise<{ resized: boolean }>;
   stop: (sessionId: string) => Promise<{ stopped: boolean }>;
+  ack?: (sessionId: string, charCount: number) => void;
   onData: (handler: (event: ProjectTerminalDataEvent) => void) => () => void;
   onExit: (handler: (event: ProjectTerminalExitEvent) => void) => () => void;
 }

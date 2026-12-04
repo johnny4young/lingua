@@ -77,6 +77,8 @@ const projectTerminal: ProjectTerminalBridge = {
   resize: (sessionId, columns, rows) =>
     typedInvoke('project-terminal:resize', sessionId, columns, rows),
   stop: sessionId => typedInvoke('project-terminal:stop', sessionId),
+  ack: (sessionId, charCount) =>
+    typedSend('project-terminal:ack', sessionId, charCount),
   onData: (handler: (event: ProjectTerminalDataEvent) => void) =>
     typedOn('project-terminal:data', handler),
   onExit: (handler: (event: ProjectTerminalExitEvent) => void) =>

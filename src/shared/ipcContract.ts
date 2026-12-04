@@ -742,6 +742,7 @@ interface IpcSendContract {
   'app:force-close': [];
   'lsp:rust:notify': [method: string, params: unknown];
   'lsp:go:notify': [method: string, params: unknown];
+  'project-terminal:ack': [sessionId: string, charCount: number];
   'desktop-smoke:finish': [success: boolean];
 }
 

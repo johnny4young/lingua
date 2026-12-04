@@ -1,7 +1,8 @@
 /** Capability- and owner-bound IPC for the desktop project terminal. */
 
-import type { WebContents } from 'electron';
+import { ipcMain, type WebContents } from 'electron';
 import {
+  ackProjectTerminal,
   disposeProjectTerminalSessionsForOwner,
   resizeProjectTerminal,
   startProjectTerminal,
@@ -92,4 +93,11 @@ export function registerProjectTerminalHandlers(): void {
   typedHandle('project-terminal:stop', (event, sessionId: unknown) => ({
     stopped: stopProjectTerminal(sessionId, event.sender.id),
   }));
+
+  ipcMain.on(
+    'project-terminal:ack',
+    (event, sessionId: unknown, charCount: unknown) => {
+      ackProjectTerminal(sessionId, event.sender.id, charCount);
+    }
+  );
 }

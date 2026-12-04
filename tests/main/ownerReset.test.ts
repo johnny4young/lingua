@@ -17,12 +17,16 @@ vi.mock('electron', () => ({
     handle: (channel: string, handler: (...args: unknown[]) => unknown) => {
       ipcHandlers.set(channel, handler);
     },
+    on: (channel: string, handler: (...args: unknown[]) => unknown) => {
+      ipcHandlers.set(channel, handler);
+    },
   },
 }));
 vi.mock('../../src/main/ipc/projectCapabilities', () => ({
   resolveCapabilityPath: async () => ({ ok: true, absolutePath: '/trusted/project' }),
 }));
 vi.mock('../../src/main/projectTerminal', () => ({
+  ackProjectTerminal: vi.fn(),
   startProjectTerminal: terminal.start,
   disposeProjectTerminalSessionsForOwner: terminal.disposeForOwner,
   resizeProjectTerminal: vi.fn(),

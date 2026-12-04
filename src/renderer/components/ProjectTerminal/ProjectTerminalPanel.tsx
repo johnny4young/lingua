@@ -80,6 +80,7 @@ export function ProjectTerminalPanel({
   const start = useProjectTerminalStore(state => state.start);
   const write = useProjectTerminalStore(state => state.write);
   const resize = useProjectTerminalStore(state => state.resize);
+  const ack = useProjectTerminalStore(state => state.ack);
   const stop = useProjectTerminalStore(state => state.stop);
   const clearBuffer = useProjectTerminalStore(state => state.clearBuffer);
   const reset = useProjectTerminalStore(state => state.reset);
@@ -174,7 +175,8 @@ export function ProjectTerminalPanel({
       return true;
     });
 
-    // Coalesce high-frequency PTY chunks into one xterm.write() per painted frame.
+    // Coalesce high-frequency PTY chunks into one xterm.write() per painted frame
+    // and acknowledge processed characters so main-process flow control can resume.
     let pendingWrites: string[] = [];
     let writeFrameId: number | null = null;
     const cancelPendingWrites = () => {
@@ -182,14 +184,22 @@ export function ProjectTerminalPanel({
         cancelAnimationFrame(writeFrameId);
         writeFrameId = null;
       }
-      pendingWrites = [];
+      if (pendingWrites.length > 0) {
+        let droppedChars = 0;
+        for (const chunk of pendingWrites) droppedChars += chunk.length;
+        pendingWrites = [];
+        if (droppedChars > 0) ack(droppedChars);
+      }
     };
     const flushWrites = () => {
       writeFrameId = null;
       if (pendingWrites.length === 0) return;
       const batch = pendingWrites.length === 1 ? pendingWrites[0]! : pendingWrites.join('');
       pendingWrites = [];
-      terminal.write(batch);
+      const batchLength = batch.length;
+      terminal.write(batch, () => {
+        ack(batchLength);
+      });
     };
     const enqueueWrite = (data: string) => {
       pendingWrites.push(data);
@@ -200,7 +210,12 @@ export function ProjectTerminalPanel({
     cancelPendingWritesRef.current = cancelPendingWrites;
 
     const snapshot = projectTerminalStream.readSnapshot();
-    if (snapshot) terminal.write(snapshot);
+    if (snapshot) {
+      const snapshotLength = snapshot.length;
+      terminal.write(snapshot, () => {
+        ack(snapshotLength);
+      });
+    }
     const unsubscribeStream = projectTerminalStream.subscribe(enqueueWrite, cancelPendingWrites);
 
     const input = terminal.onData(data => {
@@ -260,7 +275,7 @@ export function ProjectTerminalPanel({
       mountedSessionRef.current = null;
       lastSentSizeRef.current = null;
     };
-  }, [resize, terminalVisible, write]);
+  }, [ack, resize, terminalVisible, write]);
 
   // If a new session replaces a running/exited one without passing through starting, reset scrollback.
   useEffect(() => {

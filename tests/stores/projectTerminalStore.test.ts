@@ -43,6 +43,7 @@ function installBridge(
     write: vi.fn().mockResolvedValue({ written: true }),
     resize: vi.fn().mockResolvedValue({ resized: true }),
     stop: vi.fn().mockResolvedValue({ stopped: true }),
+    ack: vi.fn(),
     onData: vi.fn(listener => {
       dataListener = listener;
       return () => {
@@ -192,12 +193,17 @@ describe('projectTerminalStore', () => {
     });
   });
 
-  it('forwards input and resize only while active, then records root revocation', async () => {
+  it('forwards input, resize, and flow-control acks only while active, then records root revocation', async () => {
     await useProjectTerminalStore.getState().start(bindingA, 100, 30);
     useProjectTerminalStore.getState().write('pwd\r');
     useProjectTerminalStore.getState().resize(120, 40);
+    useProjectTerminalStore.getState().ack(128);
+    useProjectTerminalStore.getState().ack(0);
+    useProjectTerminalStore.getState().ack(-4);
     expect(bridge.write).toHaveBeenCalledWith('session-a', 'pwd\r');
     expect(bridge.resize).toHaveBeenCalledWith('session-a', 120, 40);
+    expect(bridge.ack).toHaveBeenCalledTimes(1);
+    expect(bridge.ack).toHaveBeenCalledWith('session-a', 128);
 
     exitListener?.({
       sessionId: 'session-a',
@@ -211,7 +217,9 @@ describe('projectTerminalStore', () => {
       exit: { reason: 'root-revoked' },
     });
     useProjectTerminalStore.getState().write('ignored');
+    useProjectTerminalStore.getState().ack(64);
     expect(bridge.write).toHaveBeenCalledTimes(1);
+    expect(bridge.ack).toHaveBeenCalledTimes(1);
   });
 
   it('surfaces honest unavailability when no desktop bridge exists', async () => {

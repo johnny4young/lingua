@@ -38,6 +38,7 @@ export function prepareProjectTerminalE2eFixture(): void {
       },
       write: async () => ({ written: true }),
       resize: async () => ({ resized: true }),
+      ack: () => undefined,
       stop: async () => {
         exitListener?.({
           sessionId,

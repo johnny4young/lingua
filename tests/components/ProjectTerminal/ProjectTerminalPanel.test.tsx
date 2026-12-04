@@ -30,7 +30,9 @@ vi.mock('@xterm/xterm', () => ({
   Terminal: class {
     cols = 100;
     rows = 30;
-    write = vi.fn();
+    write = vi.fn((_data: string, callback?: () => void) => {
+      callback?.();
+    });
     clear = vi.fn();
     focus = vi.fn();
     open = vi.fn();
@@ -118,6 +120,7 @@ let dataListener: ((event: { sessionId: string; data: string }) => void) | undef
 let exitListener: ((event: ProjectTerminalExitEvent) => void) | undefined;
 let start: ReturnType<typeof vi.fn>;
 let resize: ReturnType<typeof vi.fn>;
+let ack: ReturnType<typeof vi.fn>;
 
 function resetStore() {
   projectTerminalStream.clear();
@@ -140,12 +143,14 @@ beforeEach(async () => {
   _resetProjectTerminalListenersForTests();
   start = vi.fn().mockResolvedValue({ ok: true, sessionId: 'session-a', shellName: 'zsh' });
   resize = vi.fn().mockResolvedValue({ resized: true });
+  ack = vi.fn();
   window.lingua = {
     ...(window.lingua ?? ({ platform: 'darwin' } as LinguaAPI)),
     projectTerminal: {
       start,
       write: vi.fn().mockResolvedValue({ written: true }),
       resize,
+      ack,
       stop: vi.fn().mockResolvedValue({ stopped: true }),
       onData: vi.fn(listener => {
         dataListener = listener;
@@ -217,10 +222,13 @@ describe('ProjectTerminalPanel', () => {
       expect(xterm.instances.at(-1)?.write).not.toHaveBeenCalled();
 
       act(() => frames.flush());
+      const expectedBatch = Array.from({ length: 20 }, (_, i) => `chunk-${i}\r\n`).join('');
       expect(xterm.instances.at(-1)?.write).toHaveBeenCalledTimes(1);
       expect(xterm.instances.at(-1)?.write).toHaveBeenCalledWith(
-        Array.from({ length: 20 }, (_, i) => `chunk-${i}\r\n`).join('')
+        expectedBatch,
+        expect.any(Function)
       );
+      expect(ack).toHaveBeenCalledWith('session-a', expectedBatch.length);
       expect(renderCount).toBe(rendersBeforeBurst);
       expect(screen.getByText('zsh · active')).toBeTruthy();
     } finally {
@@ -228,7 +236,7 @@ describe('ProjectTerminalPanel', () => {
     }
   });
 
-  it('drops queued frame output when Clear is pressed before the next animation frame', async () => {
+  it('drops queued frame output when Clear is pressed and still acknowledges dropped bytes', async () => {
     const user = userEvent.setup();
     render(<ProjectTerminalPanel binding={binding} />);
     await user.click(screen.getByTestId('project-terminal-start'));
@@ -236,12 +244,15 @@ describe('ProjectTerminalPanel', () => {
 
     const frames = createManualAnimationFrames();
     try {
-      act(() => dataListener?.({ sessionId: 'session-a', data: 'stale-before-clear\r\n' }));
+      const payload = 'stale-before-clear\r\n';
+      act(() => dataListener?.({ sessionId: 'session-a', data: payload }));
       await user.click(screen.getByTestId('project-terminal-clear'));
       act(() => frames.flush());
 
       expect(xterm.instances.at(-1)?.clear).toHaveBeenCalledTimes(1);
       expect(xterm.instances.at(-1)?.write).not.toHaveBeenCalled();
+      expect(ack).toHaveBeenCalledTimes(1);
+      expect(ack).toHaveBeenCalledWith('session-a', payload.length);
     } finally {
       frames.restore();
     }
@@ -262,7 +273,9 @@ describe('ProjectTerminalPanel', () => {
     expect(screen.getByRole('button', { name: 'New session' })).toBeTruthy();
     expect(xterm.instances).toHaveLength(1);
     expect(xterm.instances[0]?.dispose).not.toHaveBeenCalled();
-    await vi.waitFor(() => expect(xterm.instances[0]?.write).toHaveBeenCalledWith('done\r\n'));
+    await vi.waitFor(() =>
+      expect(xterm.instances[0]?.write).toHaveBeenCalledWith('done\r\n', expect.any(Function))
+    );
 
     // Starting a new session creates a clean terminal instance and receives new output.
     start.mockResolvedValueOnce({ ok: true, sessionId: 'session-b', shellName: 'zsh' });
@@ -271,7 +284,9 @@ describe('ProjectTerminalPanel', () => {
     expect(xterm.instances).toHaveLength(2);
     expect(xterm.instances[0]?.dispose).toHaveBeenCalledTimes(1);
     act(() => dataListener?.({ sessionId: 'session-b', data: 'fresh\r\n' }));
-    await vi.waitFor(() => expect(xterm.instances[1]?.write).toHaveBeenCalledWith('fresh\r\n'));
+    await vi.waitFor(() =>
+      expect(xterm.instances[1]?.write).toHaveBeenCalledWith('fresh\r\n', expect.any(Function))
+    );
   });
 
   it('estimates initial dimensions from the dock, skips hidden fits, and deduplicates identical resize IPC calls', async () => {

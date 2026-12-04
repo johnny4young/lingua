@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IPty } from 'node-pty';
 import {
   _resetProjectTerminalSessionsForTests,
+  ackProjectTerminal,
   buildProjectTerminalEnv,
   disposeProjectTerminalSessions,
   disposeProjectTerminalSessionsForOwner,
@@ -265,6 +266,119 @@ describe('project terminal start reservations', () => {
       expect(killSpy).toHaveBeenCalledWith(-c.pty.pid, 'SIGKILL');
     } finally {
       killSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('project terminal output coalescing and flow control', () => {
+  it('delivers idle output immediately, coalesces burst chunks within 8 ms, and flushes at 32 KiB', async () => {
+    vi.useFakeTimers();
+    try {
+      const { pty, data, start } = harness(31);
+      const result = await start();
+      if (!result.ok) throw new Error('expected terminal start');
+
+      // Leading-edge delivery while idle keeps interactive echo at 0 ms latency.
+      pty.emit('data', 'a');
+      expect(data).toEqual([{ sessionId: result.sessionId, data: 'a' }]);
+
+      // Subsequent burst chunks inside the 8 ms window coalesce into one IPC payload.
+      pty.emit('data', 'b');
+      pty.emit('data', 'c');
+      pty.emit('data', 'd');
+      expect(data).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(8);
+      expect(data).toEqual([
+        { sessionId: result.sessionId, data: 'a' },
+        { sessionId: result.sessionId, data: 'bcd' },
+      ]);
+
+      // Exceeding the 32 KiB batch threshold flushes immediately without waiting for the timer.
+      const half = 'x'.repeat(16 * 1024);
+      pty.emit('data', half);
+      expect(data).toHaveLength(2);
+      pty.emit('data', half);
+      expect(data).toHaveLength(3);
+      expect(data[2]!.data).toHaveLength(32 * 1024);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('flushes buffered output synchronously before emitting natural exit', async () => {
+    vi.useFakeTimers();
+    try {
+      const events: string[] = [];
+      const pty = new FakePty();
+      const result = await startProjectTerminal(
+        'root-a',
+        '/trusted/project',
+        32,
+        100,
+        30,
+        {
+          onData: event => events.push(`data:${event.data}`),
+          onExit: event => events.push(`exit:${event.reason}:${event.exitCode}`),
+        },
+        {
+          platform: 'linux',
+          hostEnv: { SHELL: '/bin/sh', HOME: '/Users/test', USER: 'test', PATH: '/usr/bin:/bin' },
+          spawn: () => pty as unknown as IPty,
+        }
+      );
+      if (!result.ok) throw new Error('expected terminal start');
+
+      pty.emit('data', 'first\r\n');
+      pty.emit('data', 'trailing-1\r\n');
+      pty.emit('data', 'trailing-2\r\n');
+      pty.emit('exit', { exitCode: 0, signal: 0 });
+
+      expect(events).toEqual([
+        'data:first\r\n',
+        'data:trailing-1\r\ntrailing-2\r\n',
+        'exit:exited:0',
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('pauses the PTY past the high watermark and resumes once renderer ACKs drain below the low watermark', async () => {
+    vi.useFakeTimers();
+    try {
+      const { pty, start } = harness(33);
+      const result = await start();
+      if (!result.ok) throw new Error('expected terminal start');
+
+      const chunk = 'k'.repeat(32 * 1024);
+      for (let i = 0; i < 8; i += 1) {
+        pty.emit('data', chunk);
+      }
+      // 8 * 32 KiB = 256 KiB reaches the high watermark and pauses the PTY once.
+      expect(pty.pause).toHaveBeenCalledTimes(1);
+      pty.emit('data', chunk);
+      expect(pty.pause).toHaveBeenCalledTimes(1);
+
+      // Invalid, wrong-owner, or out-of-range ACKs are rejected without resuming.
+      expect(ackProjectTerminal(result.sessionId, 999, 256 * 1024)).toBe(false);
+      expect(ackProjectTerminal(result.sessionId, 33, 0)).toBe(false);
+      expect(ackProjectTerminal(result.sessionId, 33, -10)).toBe(false);
+      expect(ackProjectTerminal(result.sessionId, 33, 1.5)).toBe(false);
+      expect(ackProjectTerminal(result.sessionId, 33, 5 * 1024 * 1024)).toBe(false);
+      expect(pty.resume).not.toHaveBeenCalled();
+
+      // Partial ACK that leaves unacked chars above the 64 KiB low watermark keeps it paused.
+      expect(ackProjectTerminal(result.sessionId, 33, 192 * 1024)).toBe(true);
+      expect(pty.resume).not.toHaveBeenCalled();
+
+      // Draining to <= 64 KiB resumes the PTY once.
+      expect(ackProjectTerminal(result.sessionId, 33, 64 * 1024)).toBe(true);
+      expect(pty.resume).toHaveBeenCalledTimes(1);
+      expect(ackProjectTerminal(result.sessionId, 33, 32 * 1024)).toBe(true);
+      expect(pty.resume).toHaveBeenCalledTimes(1);
+    } finally {
       vi.useRealTimers();
     }
   });
