@@ -22,6 +22,11 @@ pnpm run compliance:release
 | `@monaco-editor/react` | MIT |
 | `@prettier/plugin-xml` | MIT |
 | `@vscode/ripgrep` | MIT |
+| `@xterm/addon-clipboard` | MIT |
+| `@xterm/addon-fit` | MIT |
+| `@xterm/addon-unicode11` | MIT |
+| `@xterm/addon-web-links` | MIT |
+| `@xterm/xterm` | MIT |
 | `cron-parser` | MIT |
 | `cronstrue` | MIT |
 | `dompurify` | MPL-2.0 OR Apache-2.0 |
@@ -29,6 +34,7 @@ pnpm run compliance:release
 | `esbuild-wasm` | MIT |
 | `fengari` | MIT |
 | `i18next` | MIT |
+| `js-base64` | BSD-3-Clause |
 | `js-yaml` | MIT |
 | `lucide-react` | ISC |
 | `marked` | MIT |

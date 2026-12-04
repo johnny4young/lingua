@@ -4,6 +4,7 @@ import { Play, ShieldCheck, Square } from 'lucide-react';
 import { Terminal as XtermTerminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
+import { loadProjectTerminalAddons } from './terminalAddons';
 import type { ProjectTerminalBinding } from '../../stores/projectTerminalStore';
 import { useProjectTerminalStore } from '../../stores/projectTerminalStore';
 import { projectTerminalStream } from '../../stores/projectTerminalStream';
@@ -119,7 +120,7 @@ export function ProjectTerminalPanel({
     if (!terminalVisible || !containerRef.current) return;
     const container = containerRef.current;
     const terminal = new XtermTerminal({
-      allowProposedApi: false,
+      allowProposedApi: true,
       convertEol: false,
       cursorBlink: true,
       cursorStyle: 'bar',
@@ -153,6 +154,7 @@ export function ProjectTerminalPanel({
     });
     const fitAddon = new FitAddon();
     terminal.loadAddon(fitAddon);
+    loadProjectTerminalAddons(terminal);
     terminal.open(container);
     terminalRef.current = terminal;
     mountedSessionRef.current = useProjectTerminalStore.getState().sessionId;
