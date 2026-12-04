@@ -68,7 +68,7 @@ describe('ComparePlansDialog', () => {
     render(<ComparePlansDialog onClose={vi.fn()} />);
     expect(screen.getByTestId('compare-plans-card-monthly').textContent).toContain('$5');
     expect(screen.getByTestId('compare-plans-card-pro').textContent).toContain('$59');
-    expect(screen.getByTestId('compare-plans-card-team').textContent).toContain('$3');
+    expect(screen.getByTestId('compare-plans-card-team').textContent).toContain('$7');
     fireEvent.click(screen.getByTestId('compare-plans-card-pro'));
     expect(openExternal).toHaveBeenCalledWith('https://linguacode.dev/pricing#pro-lifetime');
   });

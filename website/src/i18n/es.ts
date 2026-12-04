@@ -350,7 +350,7 @@ export const es = {
         },
         {
           name: 'Team',
-          price: '$3 / asiento / mes',
+          price: '$7 / asiento / mes',
           tag: 'Por asiento',
           desc: 'Asientos de equipo, facturación y manejo de licencias para organizaciones.',
         },
@@ -371,10 +371,10 @@ export const es = {
   pricing: {
     title: 'Precios — Lingua',
     description:
-      'Free, Mensual a $5/mes, Pro a $59 una vez y Team a $3/asiento/mes. Licencias verificadas offline. Acceso de pago gratis para estudiantes y docentes verificados.',
+      'Free, Mensual a $5/mes, Pro a $59 una vez y Team a $7/asiento/mes. Licencias verificadas offline. Acceso de pago gratis para estudiantes y docentes verificados.',
     eyebrow: 'Precios',
     heading: 'Cuatro tiers. Paga solo por lo que necesitas.',
-    lede: 'Mensual es una suscripción de $5/mes. Pro cuesta $59 una vez por un desbloqueo de pago perpetuo y 12 meses de actualizaciones; renueva solo si quieres releases posteriores. Team cuesta $3/asiento/mes con facturación. Free cubre scratchpads de hasta tres pestañas para siempre. Las licencias se verifican offline.',
+    lede: 'Mensual es una suscripción de $5/mes. Pro cuesta $59 una vez por un desbloqueo de pago perpetuo y 12 meses de actualizaciones; renueva solo si quieres releases posteriores. Team cuesta $7/asiento/mes con facturación. Free cubre scratchpads de hasta tres pestañas para siempre. Las licencias se verifican offline.',
     trialCallout: {
       text: '¿Primera vez? Prueba Pro gratis 14 días — sin tarjeta de crédito.',
       linkText: 'Cómo empezar →',
@@ -387,7 +387,7 @@ export const es = {
       mostPopular: 'Más popular',
       disabled: 'Checkout próximamente',
       disabledTitle:
-        'La URL de checkout no está configurada — define PUBLIC_LS_CHECKOUT_* en Cloudflare Pages',
+        'La URL de checkout no está configurada — define PUBLIC_POLAR_CHECKOUT_* en Cloudflare Pages',
       educationTitle: 'Educación',
       education:
         'Pro gratis durante un año, renovable. Abre Lingua → Configuración → Cuenta → Licencia → Licencia educativa, ingresa tu email académico (cualquier dominio .edu más .ac.uk, .edu.mx, .edu.au, .edu.ca, .edu.br y .ac.in) y confirma con el magic link que te enviamos. El token llega por email y se pega solo en la app.',
@@ -445,7 +445,7 @@ export const es = {
         {
           id: 'team',
           name: 'Team',
-          price: '$3',
+          price: '$7',
           cadence: '/ asiento / mes',
           bestFor: 'Equipos y agencias',
           features: ['Todo lo de Pro', 'Gestión de asientos', 'Facturación'],
@@ -681,7 +681,7 @@ export const es = {
     pricing: {
       title: 'Precios',
       bodyStart:
-        'Cuatro tiers: Free, Mensual a $5/mes, Pro a $59 una vez y Team a $3/asiento/mes. Education es gratis para estudiantes y docentes verificados. Consulta la',
+        'Cuatro tiers: Free, Mensual a $5/mes, Pro a $59 una vez y Team a $7/asiento/mes. Education es gratis para estudiantes y docentes verificados. Consulta la',
       link: 'página completa de precios',
       bodyEnd: 'para ver qué desbloquea cada tier.',
     },

@@ -585,13 +585,12 @@ export function createMockKV(): KVNamespace {
 }
 
 export interface MockEnvOptions {
-  lsWebhookSecret?: string;
-  lsApiKey?: string;
-  lsStoreId?: string;
-  lsVariantMonthly?: string;
-  lsVariantLifetime?: string;
-  lsVariantTeam?: string;
-  lsTeamDeviceLimit?: string;
+  polarWebhookSecret?: string;
+  polarOrganizationId?: string;
+  polarProductMonthly?: string;
+  polarProductLifetime?: string;
+  polarProductTeam?: string;
+  polarTeamDeviceLimit?: string;
   privateKeyJwk?: JsonWebKey;
   nextPrivateKeyJwk?: JsonWebKey;
   signingKeySlot?: 'current' | 'next';
@@ -606,15 +605,12 @@ export function createMockEnv(options: MockEnvOptions = {}): Env & { __db: MockD
   return {
     DB: db as unknown as D1Database,
     RATE_LIMIT: createMockKV(),
-    LS_WEBHOOK_SECRET: options.lsWebhookSecret ?? '',
-    // Default EMPTY so tests exercise the webhook-only configuration;
-    // the API-fallback tests opt in explicitly and stub global fetch.
-    LS_API_KEY: options.lsApiKey ?? '',
-    LS_STORE_ID: options.lsStoreId ?? '',
-    LS_VARIANT_MONTHLY: options.lsVariantMonthly ?? '111',
-    LS_VARIANT_LIFETIME: options.lsVariantLifetime ?? '222',
-    LS_VARIANT_TEAM: options.lsVariantTeam ?? '333',
-    LS_TEAM_DEVICE_LIMIT: options.lsTeamDeviceLimit ?? '',
+    POLAR_WEBHOOK_SECRET: options.polarWebhookSecret ?? '',
+    POLAR_ORGANIZATION_ID: options.polarOrganizationId ?? '',
+    POLAR_PRODUCT_MONTHLY: options.polarProductMonthly ?? 'prod-monthly-111',
+    POLAR_PRODUCT_LIFETIME: options.polarProductLifetime ?? 'prod-lifetime-222',
+    POLAR_PRODUCT_TEAM: options.polarProductTeam ?? 'prod-team-333',
+    POLAR_TEAM_DEVICE_LIMIT: options.polarTeamDeviceLimit ?? '',
     LINGUA_LICENSE_PRIVATE_KEY_JWK: options.privateKeyJwk ? JSON.stringify(options.privateKeyJwk) : '',
     LINGUA_LICENSE_NEXT_PRIVATE_KEY_JWK: options.nextPrivateKeyJwk
       ? JSON.stringify(options.nextPrivateKeyJwk)
@@ -652,23 +648,37 @@ export async function generateEd25519Keypair(): Promise<{
 
 
 /**
- * Build a Lemon Squeezy webhook request: HMAC-SHA256 lowercase-hex of
- * the RAW body in `X-Signature` — no message id, no signed timestamp
- * (see src/lib/lemonsqueezy.ts for why the replay stance differs from
- * the Polar-era Standard Webhooks scheme).
+ * Build a Standard Webhooks signed Polar request (`webhook-id`,
+ * `webhook-timestamp`, `webhook-signature: v1,<base64>`).
  */
-export async function buildSignedLemonSqueezyWebhook(
+export async function buildSignedPolarWebhook(
   secret: string,
-  event: {
-    meta: { event_name: string; custom_data?: Record<string, unknown> };
-    data: unknown;
-  },
-  options: { signatureOverride?: string } = {}
+  event: { type: string; data: unknown },
+  options: {
+    webhookId?: string;
+    timestamp?: number;
+    signatureOverride?: string;
+  } = {}
 ): Promise<{ headers: Headers; body: string }> {
   const body = JSON.stringify(event);
+  const webhookId = options.webhookId ?? `msg_${crypto.randomUUID()}`;
+  const timestamp = String(options.timestamp ?? Math.floor(Date.now() / 1000));
+
+  let keyBytes: Uint8Array;
+  if (secret.startsWith('whsec_')) {
+    const base64 = secret.slice('whsec_'.length);
+    const padLength = (4 - (base64.length % 4)) % 4;
+    const normalized = base64.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat(padLength);
+    const binary = atob(normalized);
+    keyBytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) keyBytes[i] = binary.charCodeAt(i);
+  } else {
+    keyBytes = new TextEncoder().encode(secret);
+  }
+
   const key = await crypto.subtle.importKey(
     'raw',
-    new TextEncoder().encode(secret) as BufferSource,
+    keyBytes as BufferSource,
     { name: 'HMAC', hash: 'SHA-256' },
     false,
     ['sign']
@@ -676,16 +686,17 @@ export async function buildSignedLemonSqueezyWebhook(
   const sigBuf = await crypto.subtle.sign(
     'HMAC',
     key,
-    new TextEncoder().encode(body) as BufferSource
+    new TextEncoder().encode(`${webhookId}.${timestamp}.${body}`) as BufferSource
   );
-  const bytes = new Uint8Array(sigBuf);
-  let hex = '';
-  for (const byte of bytes) hex += byte.toString(16).padStart(2, '0');
+  let binary = '';
+  for (const byte of new Uint8Array(sigBuf)) binary += String.fromCharCode(byte);
+  const sig = `v1,${btoa(binary)}`;
 
   const headers = new Headers({
     'content-type': 'application/json',
-    'x-signature': options.signatureOverride ?? hex,
-    'x-event-name': event.meta.event_name,
+    'webhook-id': webhookId,
+    'webhook-timestamp': timestamp,
+    'webhook-signature': options.signatureOverride ?? sig,
   });
   return { headers, body };
 }

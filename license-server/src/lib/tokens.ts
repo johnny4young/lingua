@@ -96,7 +96,7 @@ export function buildLicensePayload(input: MintInput): LicensePayload {
 
 /**
  * Mint + sign in one call. Wraps `buildLicensePayload` + `signLicenseToken`.
- * implementation callers reach this from the Lemon Squeezy webhook handler.
+ * Callers reach this from the Polar webhook handler.
  */
 export async function mintAndSignToken(
   input: MintInput,

@@ -48,7 +48,7 @@ Cloudflare Workers secrets, Apple/Windows signing stores, or local ignored env
 files:
 
 - private Ed25519 license-signing keys
-- Lemon Squeezy, Resend, GitHub, or Cloudflare API tokens
+- Polar, Resend, GitHub, or Cloudflare API tokens
 - webhook secrets
 - Apple or Windows signing certificates and passwords
 - real customer license tokens
