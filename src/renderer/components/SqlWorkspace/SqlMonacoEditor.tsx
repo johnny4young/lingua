@@ -102,7 +102,7 @@ export interface SqlMonacoEditorProps {
   runGlyphLabel: string;
   /** Text to insert at the cursor; a new nonce inserts again. */
   insertAtCursor?: { text: string; nonce: number };
-  /** Shift+Alt+F / Mod+Shift+I — pretty-print the SQL. */
+  /** Shift+Alt+F — pretty-print the SQL. */
   onFormatShortcut: () => void;
   /** Context-menu label for the Format action. */
   formatLabel?: string;
