@@ -2,22 +2,28 @@ import { act, cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import i18next from 'i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ProjectTerminalExitEvent } from '../../../src/shared/projectTerminal';
 import { asRootId } from '../../../src/shared/fs/brandedIds';
 import { ProjectTerminalPanel } from '../../../src/renderer/components/ProjectTerminal/ProjectTerminalPanel';
 import {
   _resetProjectTerminalListenersForTests,
   useProjectTerminalStore,
 } from '../../../src/renderer/stores/projectTerminalStore';
+import { projectTerminalStream } from '../../../src/renderer/stores/projectTerminalStream';
 import { useSettingsStore } from '../../../src/renderer/stores/settingsStore';
 
 const xterm = vi.hoisted(() => ({
   instances: [] as Array<{
+    cols: number;
+    rows: number;
     write: ReturnType<typeof vi.fn>;
     clear: ReturnType<typeof vi.fn>;
     focus: ReturnType<typeof vi.fn>;
     dispose: ReturnType<typeof vi.fn>;
     keyHandler: ((event: KeyboardEvent) => boolean) | null;
   }>,
+  fitCalls: 0,
+  nextFitSize: null as { cols: number; rows: number } | null,
 }));
 
 vi.mock('@xterm/xterm', () => ({
@@ -44,31 +50,83 @@ vi.mock('@xterm/xterm', () => ({
 
 vi.mock('@xterm/addon-fit', () => ({
   FitAddon: class {
-    fit = vi.fn();
+    fit = vi.fn(() => {
+      xterm.fitCalls += 1;
+      const terminal = xterm.instances.at(-1);
+      if (terminal && xterm.nextFitSize) {
+        terminal.cols = xterm.nextFitSize.cols;
+        terminal.rows = xterm.nextFitSize.rows;
+      }
+    });
     dispose = vi.fn();
   },
 }));
 
+const resizeObservers: Array<{ callback: ResizeObserverCallback; node: Element | null }> = [];
+
 class ResizeObserverStub {
-  observe() {}
-  disconnect() {}
+  entry: { callback: ResizeObserverCallback; node: Element | null };
+
+  constructor(callback: ResizeObserverCallback) {
+    this.entry = { callback, node: null };
+    resizeObservers.push(this.entry);
+  }
+
+  observe(node: Element) {
+    this.entry.node = node;
+  }
+
+  disconnect() {
+    this.entry.node = null;
+  }
+}
+
+function setElementSize(element: HTMLElement, width: number, height: number): void {
+  Object.defineProperty(element, 'clientWidth', { configurable: true, value: width });
+  Object.defineProperty(element, 'clientHeight', { configurable: true, value: height });
+}
+
+function createManualAnimationFrames() {
+  let nextId = 1;
+  const callbacks = new Map<number, FrameRequestCallback>();
+  const requestSpy = vi
+    .spyOn(window, 'requestAnimationFrame')
+    .mockImplementation(callback => {
+      const id = nextId++;
+      callbacks.set(id, callback);
+      return id;
+    });
+  const cancelSpy = vi
+    .spyOn(window, 'cancelAnimationFrame')
+    .mockImplementation(id => {
+      callbacks.delete(id);
+    });
+  const flush = () => {
+    const entries = [...callbacks.entries()];
+    callbacks.clear();
+    for (const [, callback] of entries) callback(0);
+  };
+  const restore = () => {
+    requestSpy.mockRestore();
+    cancelSpy.mockRestore();
+  };
+  return { flush, restore, pendingCount: () => callbacks.size };
 }
 
 const binding = { rootId: asRootId('root-a'), projectName: 'Alpha' };
 let dataListener: ((event: { sessionId: string; data: string }) => void) | undefined;
 let exitListener: ((event: ProjectTerminalExitEvent) => void) | undefined;
 let start: ReturnType<typeof vi.fn>;
+let resize: ReturnType<typeof vi.fn>;
 
 function resetStore() {
+  projectTerminalStream.clear();
   useProjectTerminalStore.setState({
     rootId: binding.rootId,
     projectName: binding.projectName,
     status: 'idle',
     sessionId: null,
     shellName: null,
-    chunks: [],
-    bufferChars: 0,
-    nextSequence: 1,
     exit: null,
     error: null,
   });
@@ -76,14 +134,18 @@ function resetStore() {
 
 beforeEach(async () => {
   xterm.instances.length = 0;
+  xterm.fitCalls = 0;
+  xterm.nextFitSize = null;
+  resizeObservers.length = 0;
   _resetProjectTerminalListenersForTests();
   start = vi.fn().mockResolvedValue({ ok: true, sessionId: 'session-a', shellName: 'zsh' });
+  resize = vi.fn().mockResolvedValue({ resized: true });
   window.lingua = {
     ...(window.lingua ?? ({ platform: 'darwin' } as LinguaAPI)),
     projectTerminal: {
       start,
       write: vi.fn().mockResolvedValue({ written: true }),
-      resize: vi.fn().mockResolvedValue({ resized: true }),
+      resize,
       stop: vi.fn().mockResolvedValue({ stopped: true }),
       onData: vi.fn(listener => {
         dataListener = listener;
@@ -129,16 +191,60 @@ describe('ProjectTerminalPanel', () => {
     frame.mockRestore();
   });
 
-  it('starts the native terminal and renders buffered PTY output', async () => {
+  it('starts the native terminal and coalesces streamed PTY output into one write per frame without React re-renders', async () => {
     const user = userEvent.setup();
-    render(<ProjectTerminalPanel binding={binding} />);
+    let renderCount = 0;
+    function CountingTerminal() {
+      renderCount += 1;
+      return <ProjectTerminalPanel binding={binding} />;
+    }
+
+    render(<CountingTerminal />);
     await user.click(screen.getByTestId('project-terminal-start'));
     expect(start).toHaveBeenCalledWith(binding.rootId, 100, 30);
     await screen.findByTestId('project-terminal-xterm');
 
-    act(() => dataListener?.({ sessionId: 'session-a', data: 'alpha-ready\r\n' }));
-    expect(xterm.instances.at(-1)?.write).toHaveBeenCalledWith('alpha-ready\r\n');
-    expect(screen.getByText('zsh · active')).toBeTruthy();
+    const frames = createManualAnimationFrames();
+    try {
+      const rendersBeforeBurst = renderCount;
+      act(() => {
+        for (let i = 0; i < 20; i += 1) {
+          dataListener?.({ sessionId: 'session-a', data: `chunk-${i}\r\n` });
+        }
+      });
+
+      expect(renderCount).toBe(rendersBeforeBurst);
+      expect(xterm.instances.at(-1)?.write).not.toHaveBeenCalled();
+
+      act(() => frames.flush());
+      expect(xterm.instances.at(-1)?.write).toHaveBeenCalledTimes(1);
+      expect(xterm.instances.at(-1)?.write).toHaveBeenCalledWith(
+        Array.from({ length: 20 }, (_, i) => `chunk-${i}\r\n`).join('')
+      );
+      expect(renderCount).toBe(rendersBeforeBurst);
+      expect(screen.getByText('zsh · active')).toBeTruthy();
+    } finally {
+      frames.restore();
+    }
+  });
+
+  it('drops queued frame output when Clear is pressed before the next animation frame', async () => {
+    const user = userEvent.setup();
+    render(<ProjectTerminalPanel binding={binding} />);
+    await user.click(screen.getByTestId('project-terminal-start'));
+    await screen.findByTestId('project-terminal-xterm');
+
+    const frames = createManualAnimationFrames();
+    try {
+      act(() => dataListener?.({ sessionId: 'session-a', data: 'stale-before-clear\r\n' }));
+      await user.click(screen.getByTestId('project-terminal-clear'));
+      act(() => frames.flush());
+
+      expect(xterm.instances.at(-1)?.clear).toHaveBeenCalledTimes(1);
+      expect(xterm.instances.at(-1)?.write).not.toHaveBeenCalled();
+    } finally {
+      frames.restore();
+    }
   });
 
   it('keeps completed output visible and offers a fresh session after exit', async () => {
@@ -146,6 +252,7 @@ describe('ProjectTerminalPanel', () => {
     render(<ProjectTerminalPanel binding={binding} />);
     await user.click(screen.getByTestId('project-terminal-start'));
     await screen.findByTestId('project-terminal-xterm');
+
     act(() => dataListener?.({ sessionId: 'session-a', data: 'done\r\n' }));
     act(() =>
       exitListener?.({ sessionId: 'session-a', exitCode: 0, signal: 0, reason: 'exited' })
@@ -155,7 +262,7 @@ describe('ProjectTerminalPanel', () => {
     expect(screen.getByRole('button', { name: 'New session' })).toBeTruthy();
     expect(xterm.instances).toHaveLength(1);
     expect(xterm.instances[0]?.dispose).not.toHaveBeenCalled();
-    expect(xterm.instances[0]?.write).toHaveBeenCalledWith('done\r\n');
+    await vi.waitFor(() => expect(xterm.instances[0]?.write).toHaveBeenCalledWith('done\r\n'));
 
     // Starting a new session creates a clean terminal instance and receives new output.
     start.mockResolvedValueOnce({ ok: true, sessionId: 'session-b', shellName: 'zsh' });
@@ -164,7 +271,56 @@ describe('ProjectTerminalPanel', () => {
     expect(xterm.instances).toHaveLength(2);
     expect(xterm.instances[0]?.dispose).toHaveBeenCalledTimes(1);
     act(() => dataListener?.({ sessionId: 'session-b', data: 'fresh\r\n' }));
-    expect(xterm.instances[1]?.write).toHaveBeenCalledWith('fresh\r\n');
+    await vi.waitFor(() => expect(xterm.instances[1]?.write).toHaveBeenCalledWith('fresh\r\n'));
+  });
+
+  it('estimates initial dimensions from the dock, skips hidden fits, and deduplicates identical resize IPC calls', async () => {
+    const user = userEvent.setup();
+    const frames = createManualAnimationFrames();
+    try {
+      const { rerender } = render(<ProjectTerminalPanel binding={binding} />);
+      setElementSize(screen.getByTestId('project-terminal-empty'), 800, 240);
+
+      await user.click(screen.getByTestId('project-terminal-start'));
+      // 800 - 16 = 784 -> floor(784 / 7.25) = 108 cols; 240 - 32 - 12 = 196 -> floor(196 / 15) = 13 rows.
+      expect(start).toHaveBeenCalledWith(binding.rootId, 108, 13);
+
+      const container = await screen.findByTestId('project-terminal-xterm');
+      setElementSize(container, 784, 208);
+      xterm.nextFitSize = { cols: 108, rows: 13 };
+      act(() => frames.flush());
+
+      // Exact match with initial spawned size skips redundant resize IPC.
+      expect(xterm.fitCalls).toBe(1);
+      expect(resize).not.toHaveBeenCalled();
+
+      // Hidden panels must not fit or send resize events.
+      rerender(<ProjectTerminalPanel binding={binding} visible={false} />);
+      const observer = resizeObservers.find(entry => entry.node === container)!;
+      act(() => {
+        observer.callback([], {} as ResizeObserver);
+        frames.flush();
+      });
+      expect(xterm.fitCalls).toBe(1);
+      expect(resize).not.toHaveBeenCalled();
+
+      // Becoming visible again with a new fitted size sends exactly one resize,
+      // and repeated observer ticks at the same size are deduplicated.
+      xterm.nextFitSize = { cols: 120, rows: 18 };
+      rerender(<ProjectTerminalPanel binding={binding} visible />);
+      act(() => frames.flush());
+      expect(resize).toHaveBeenCalledTimes(1);
+      expect(resize).toHaveBeenCalledWith('session-a', 120, 18);
+
+      act(() => {
+        observer.callback([], {} as ResizeObserver);
+        observer.callback([], {} as ResizeObserver);
+        frames.flush();
+      });
+      expect(resize).toHaveBeenCalledTimes(1);
+    } finally {
+      frames.restore();
+    }
   });
 
   it('lets Shift+Escape leave the terminal and preserves Ctrl+P for readline on non-macOS', async () => {

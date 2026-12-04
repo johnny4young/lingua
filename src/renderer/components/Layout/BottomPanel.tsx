@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type RefObject } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { PanelImperativeHandle } from 'react-resizable-panels';
 import {
   Boxes,
@@ -223,6 +223,22 @@ export function BottomPanel({
       ? (state.shellName ?? '')
       : null
   );
+  // Keep a running or exited terminal mounted across tab switches and dock folds so xterm
+  // preserves alternate-screen state and avoids teardown/replay on every switch.
+  const keepTerminalMounted = useProjectTerminalStore(
+    state =>
+      currentProject !== null &&
+      state.rootId !== null &&
+      state.rootId === currentProject.rootId &&
+      (state.status === 'running' || state.status === 'exited')
+  );
+  const terminalBinding = useMemo(
+    () =>
+      currentProject
+        ? { rootId: currentProject.rootId, projectName: currentProject.name }
+        : null,
+    [currentProject?.rootId, currentProject?.name]
+  );
   const shellRef = useRef<HTMLElement>(null);
   const widthTier = useWidthTier(shellRef, DOCK_WIDTH_TIERS);
   const compact = widthTier === 0;
@@ -364,7 +380,11 @@ export function BottomPanel({
     );
   };
 
-  const terminalPanel = currentProject ? (
+  const terminalShown = currentProject !== null && shown('project-terminal');
+  const mountProjectPair = projectPair || keepTerminalMounted;
+  const mountTests = projectPair && pairNow.tests;
+  const mountTerminal = currentProject !== null && ((projectPair && pairNow.terminal) || keepTerminalMounted);
+  const terminalPanel = terminalBinding ? (
     <Suspense
       fallback={
         <div role="status" className="flex h-full items-center justify-center text-caption text-muted">
@@ -373,8 +393,9 @@ export function BottomPanel({
       }
     >
       <ProjectTerminalPanel
-        binding={{ rootId: currentProject.rootId, projectName: currentProject.name }}
-        autoFocus={effectiveTab === 'project-terminal'}
+        binding={terminalBinding}
+        autoFocus={expanded && effectiveTab === 'project-terminal'}
+        visible={terminalShown}
       />
     </Suspense>
   ) : null;
@@ -514,32 +535,46 @@ export function BottomPanel({
               </Tooltip>
             </div>
           </div>
-          {expanded ? (
-            <div key={projectPair ? 'project' : effectiveTab} className="dock-tab-body flex min-h-0 flex-1 flex-col overflow-hidden">
-              {projectPair ? (
-                <div className="flex min-h-0 flex-1" data-testid={split ? 'results-dock-split' : undefined}>
-                  {pairNow.tests ? (
-                    <div
-                      hidden={!shown('tests')}
-                      className={cn('min-h-0 min-w-0', split ? 'flex-[1.25] border-r border-border-subtle' : 'flex-1')}
-                      data-testid={split ? 'results-dock-split-tests' : undefined}
-                    >
-                      <Suspense fallback={null}>
-                        <TestsPanel />
-                      </Suspense>
-                    </div>
-                  ) : null}
-                  {pairNow.terminal ? (
-                    <div
-                      hidden={!shown('project-terminal')}
-                      className="min-h-0 min-w-0 flex-1"
-                      data-testid={split ? 'results-dock-split-terminal' : undefined}
-                    >
-                      {terminalPanel}
-                    </div>
-                  ) : null}
-                </div>
-              ) : effectiveTab === 'debugger' ? (
+          {mountProjectPair ? (
+            <div
+              hidden={!projectPair}
+              className={
+                projectPair
+                  ? 'dock-tab-body flex min-h-0 flex-1 flex-col overflow-hidden'
+                  : 'hidden'
+              }
+            >
+              <div className="flex min-h-0 flex-1" data-testid={split ? 'results-dock-split' : undefined}>
+                {mountTests ? (
+                  <div
+                    hidden={!shown('tests')}
+                    className={cn(
+                      'min-h-0 min-w-0',
+                      split ? 'flex-[1.25] border-r border-border-subtle' : 'flex-1',
+                      !shown('tests') && 'hidden'
+                    )}
+                    data-testid={split ? 'results-dock-split-tests' : undefined}
+                  >
+                    <Suspense fallback={null}>
+                      <TestsPanel />
+                    </Suspense>
+                  </div>
+                ) : null}
+                {mountTerminal ? (
+                  <div
+                    hidden={!terminalShown}
+                    className={cn('min-h-0 min-w-0 flex-1', !terminalShown && 'hidden')}
+                    data-testid={split ? 'results-dock-split-terminal' : undefined}
+                  >
+                    {terminalPanel}
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+          {expanded && !projectPair ? (
+            <div key={effectiveTab} className="dock-tab-body flex min-h-0 flex-1 flex-col overflow-hidden">
+              {effectiveTab === 'debugger' ? (
                 <DebuggerDrawerHost activeTabId={activeTabId ?? null} activeLanguage={activeLanguage} compactDock={compact} />
               ) : effectiveTab === 'browser-preview' ? (
                 <BrowserPreviewPanel />

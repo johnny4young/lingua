@@ -9,6 +9,11 @@ import {
   _resetProjectTerminalListenersForTests,
   useProjectTerminalStore,
 } from '../../src/renderer/stores/projectTerminalStore';
+import {
+  MAX_TERMINAL_BUFFER_CHARS,
+  MAX_TERMINAL_BUFFER_CHUNKS,
+  projectTerminalStream,
+} from '../../src/renderer/stores/projectTerminalStream';
 import { useNativeExecutionGateStore } from '../../src/renderer/stores/nativeExecutionGateStore';
 import { useSettingsStore } from '../../src/renderer/stores/settingsStore';
 
@@ -59,15 +64,13 @@ function installBridge(
 }
 
 function resetStore(): void {
+  projectTerminalStream.clear();
   useProjectTerminalStore.setState({
     rootId: null,
     projectName: null,
     status: 'idle',
     sessionId: null,
     shellName: null,
-    chunks: [],
-    bufferChars: 0,
-    nextSequence: 1,
     exit: null,
     error: null,
   });
@@ -111,20 +114,64 @@ describe('projectTerminalStore', () => {
       status: 'running',
       sessionId: 'early-session',
       shellName: 'zsh',
-      bufferChars: 7,
-      chunks: [{ sequence: 1, data: 'ready\r\n' }],
     });
+    expect(projectTerminalStream.getBufferedCharCount()).toBe(7);
+    expect(projectTerminalStream.readSnapshot()).toBe('ready\r\n');
   });
 
-  it('bounds retained output while preserving the newest terminal content', async () => {
+  it('streams steady-state PTY output without notifying Zustand subscribers', async () => {
     await useProjectTerminalStore.getState().start(bindingA, 100, 30);
-    const large = 'a'.repeat(2 * 1024 * 1024);
+    const storeListener = vi.fn();
+    const streamListener = vi.fn();
+    const unsubStore = useProjectTerminalStore.subscribe(storeListener);
+    const unsubStream = projectTerminalStream.subscribe(streamListener);
+
+    for (let i = 0; i < 100; i += 1) {
+      dataListener?.({ sessionId: 'session-a', data: `line-${i}\r\n` });
+    }
+
+    expect(storeListener).not.toHaveBeenCalled();
+    expect(streamListener).toHaveBeenCalledTimes(100);
+    expect(projectTerminalStream.readSnapshot()).toContain('line-99\r\n');
+
+    unsubStore();
+    unsubStream();
+  });
+
+  it('bounds retained output by chars and chunk count while preserving the newest content', async () => {
+    await useProjectTerminalStore.getState().start(bindingA, 100, 30);
+    const large = 'a'.repeat(MAX_TERMINAL_BUFFER_CHARS);
     dataListener?.({ sessionId: 'session-a', data: `discard-${large}` });
     dataListener?.({ sessionId: 'session-a', data: 'newest' });
 
-    const state = useProjectTerminalStore.getState();
-    expect(state.bufferChars).toBeLessThanOrEqual(2 * 1024 * 1024);
-    expect(state.chunks.at(-1)?.data).toBe('newest');
+    expect(projectTerminalStream.getBufferedCharCount()).toBeLessThanOrEqual(
+      MAX_TERMINAL_BUFFER_CHARS
+    );
+    expect(projectTerminalStream.readSnapshot()).toBe('newest');
+
+    projectTerminalStream.clear();
+    for (let i = 0; i < MAX_TERMINAL_BUFFER_CHUNKS + 600; i += 1) {
+      dataListener?.({ sessionId: 'session-a', data: `${i}\n` });
+    }
+    expect(projectTerminalStream.getBufferedChunkCount()).toBe(MAX_TERMINAL_BUFFER_CHUNKS);
+    expect(projectTerminalStream.readSnapshot()).toContain(
+      `${MAX_TERMINAL_BUFFER_CHUNKS + 599}\n`
+    );
+    expect(projectTerminalStream.readSnapshot()).not.toContain('\n0\n');
+  });
+
+  it('notifies stream clear listeners when clearBuffer runs', async () => {
+    await useProjectTerminalStore.getState().start(bindingA, 100, 30);
+    const onClear = vi.fn();
+    const unsubscribe = projectTerminalStream.subscribe(() => undefined, onClear);
+
+    dataListener?.({ sessionId: 'session-a', data: 'output\r\n' });
+    useProjectTerminalStore.getState().clearBuffer();
+
+    expect(onClear).toHaveBeenCalledTimes(1);
+    expect(projectTerminalStream.readSnapshot()).toBe('');
+    expect(projectTerminalStream.getBufferedCharCount()).toBe(0);
+    unsubscribe();
   });
 
   it('drops a stale start response and stops its native session after a project switch', async () => {

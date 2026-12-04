@@ -6,6 +6,7 @@ import { useEditorStore } from '../stores/editorStore';
 import { gitDetectKey, useGitStore } from '../stores/gitStore';
 import { useProjectStore } from '../stores/projectStore';
 import { useProjectTerminalStore } from '../stores/projectTerminalStore';
+import { projectTerminalStream } from '../stores/projectTerminalStream';
 import { useProjectTestStore } from '../stores/projectTestStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useUIStore } from '../stores/uiStore';
@@ -180,15 +181,14 @@ async function openProjectTestsEditorE2eFile(): Promise<void> {
   const transcript =
     `${prompt}git status -s\r\n\u001b[33m M\u001b[0m src/coupons.ts\r\n\u001b[33m M\u001b[0m src/shipping.ts\r\n` +
     `${prompt}pnpm vitest run shipping\r\n\u001b[32m ✓\u001b[0m src/shipping.test.ts \u001b[90m(1 test) 3ms\u001b[0m\r\n${prompt}`;
+  projectTerminalStream.clear();
+  projectTerminalStream.append(transcript);
   useProjectTerminalStore.setState({
     rootId,
     projectName: 'checkout-api',
     status: 'running',
     sessionId: 'e2e-terminal',
     shellName: 'zsh',
-    chunks: [{ sequence: 1, data: transcript }],
-    bufferChars: transcript.length,
-    nextSequence: 2,
   });
   useGitStore.setState({ posture: { available: true, repoRoot: rootPath, branch: 'main', commit: 'e2e' }, lastDetectKey: gitDetectKey(rootPath, rootId), lastDetectAt: Date.now() });
   useProjectTestStore.setState({

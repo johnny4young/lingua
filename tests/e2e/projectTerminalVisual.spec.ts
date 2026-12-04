@@ -58,4 +58,37 @@ test.describe('project terminal bilingual evidence', () => {
       expect(consoleErrors).toEqual([]);
     });
   }
+
+  test('keeps the live xterm instance mounted across Console tab switches', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    const consoleErrors: string[] = [];
+    page.on('console', message => {
+      if (message.type() === 'error') consoleErrors.push(message.text());
+    });
+    page.on('pageerror', error => consoleErrors.push(error.message));
+
+    await page.goto('/?e2e=project-terminal&locale=en');
+    await page.getByRole('button', { name: 'Start terminal' }).click();
+    await expect(page.getByText('zsh · active', { exact: true })).toBeVisible();
+    await expect(page.locator('.xterm-screen')).toContainText('Project terminal ready');
+
+    // Stamp the mounted xterm host node so any unmount/remount clears the marker.
+    await page.getByTestId('project-terminal-xterm').evaluate(node => {
+      (node as HTMLElement).dataset.liveInstance = 'preserved';
+    });
+
+    // Switch to Console and back to Terminal: same xterm node and rendered output remain intact.
+    await page.getByTestId('bottom-panel-console-tab').click();
+    await expect(page.getByTestId('project-terminal-xterm')).toBeHidden();
+    await page.getByTestId('bottom-panel-project-terminal-tab').click();
+    await expect(page.getByTestId('project-terminal-xterm')).toBeVisible();
+    await expect(page.getByTestId('project-terminal-xterm')).toHaveAttribute(
+      'data-live-instance',
+      'preserved'
+    );
+    await expect(page.locator('.xterm-screen')).toContainText('Project terminal ready');
+    expect(consoleErrors).toEqual([]);
+  });
 });
