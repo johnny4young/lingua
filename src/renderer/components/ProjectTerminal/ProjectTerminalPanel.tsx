@@ -28,6 +28,8 @@ const APPROX_CELL_HEIGHT_PX = 15;
 const HEADER_CHROME_HEIGHT_PX = 32;
 const CONTAINER_PADDING_X_PX = 16;
 const CONTAINER_PADDING_Y_PX = 12;
+// rAF pauses in a hidden window, so a long burst is handed to xterm's own queue instead.
+const MAX_PENDING_WRITE_CHARS = 256 * 1024;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -176,6 +178,7 @@ export function ProjectTerminalPanel({
 
     // Coalesce high-frequency PTY chunks into one xterm.write() per painted frame.
     let pendingWrites: string[] = [];
+    let pendingChars = 0;
     let writeFrameId: number | null = null;
     const cancelPendingWrites = () => {
       if (writeFrameId !== null) {
@@ -183,16 +186,24 @@ export function ProjectTerminalPanel({
         writeFrameId = null;
       }
       pendingWrites = [];
+      pendingChars = 0;
     };
     const flushWrites = () => {
       writeFrameId = null;
       if (pendingWrites.length === 0) return;
       const batch = pendingWrites.length === 1 ? pendingWrites[0]! : pendingWrites.join('');
       pendingWrites = [];
+      pendingChars = 0;
       terminal.write(batch);
     };
     const enqueueWrite = (data: string) => {
       pendingWrites.push(data);
+      pendingChars += data.length;
+      if (pendingChars >= MAX_PENDING_WRITE_CHARS) {
+        if (writeFrameId !== null) cancelAnimationFrame(writeFrameId);
+        flushWrites();
+        return;
+      }
       if (writeFrameId === null) {
         writeFrameId = requestAnimationFrame(flushWrites);
       }

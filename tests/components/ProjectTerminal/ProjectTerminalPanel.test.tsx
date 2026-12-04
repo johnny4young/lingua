@@ -1,4 +1,5 @@
 import { act, cleanup, render, screen } from '@testing-library/react';
+import { Profiler } from 'react';
 import userEvent from '@testing-library/user-event';
 import i18next from 'i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -194,12 +195,11 @@ describe('ProjectTerminalPanel', () => {
   it('starts the native terminal and coalesces streamed PTY output into one write per frame without React re-renders', async () => {
     const user = userEvent.setup();
     let renderCount = 0;
-    function CountingTerminal() {
-      renderCount += 1;
-      return <ProjectTerminalPanel binding={binding} />;
-    }
-
-    render(<CountingTerminal />);
+    render(
+      <Profiler id="terminal" onRender={() => (renderCount += 1)}>
+        <ProjectTerminalPanel binding={binding} />
+      </Profiler>
+    );
     await user.click(screen.getByTestId('project-terminal-start'));
     expect(start).toHaveBeenCalledWith(binding.rootId, 100, 30);
     await screen.findByTestId('project-terminal-xterm');
@@ -223,6 +223,25 @@ describe('ProjectTerminalPanel', () => {
       );
       expect(renderCount).toBe(rendersBeforeBurst);
       expect(screen.getByText('zsh · active')).toBeTruthy();
+    } finally {
+      frames.restore();
+    }
+  });
+
+  it('flushes a large burst without waiting for a frame, so a hidden window cannot pile it up', async () => {
+    const user = userEvent.setup();
+    render(<ProjectTerminalPanel binding={binding} />);
+    await user.click(screen.getByTestId('project-terminal-start'));
+    await screen.findByTestId('project-terminal-xterm');
+
+    const frames = createManualAnimationFrames();
+    try {
+      const chunk = 'x'.repeat(64 * 1024);
+      act(() => {
+        for (let i = 0; i < 8; i += 1) dataListener?.({ sessionId: 'session-a', data: chunk });
+      });
+      expect(xterm.instances.at(-1)?.write).toHaveBeenCalledTimes(2);
+      expect(frames.pendingCount()).toBe(0);
     } finally {
       frames.restore();
     }
