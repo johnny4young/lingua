@@ -39,6 +39,11 @@ export function createLinkOpener(host: TerminalAddonHost) {
 // eslint-disable-next-line no-control-regex
 const CLIPBOARD_CONTROL_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g;
 
+// tmux sends an empty selection and some programs combine letters; primary alone has no OS clipboard.
+function isSystemClipboard(selection: string): boolean {
+  return selection === '' || selection.includes('c');
+}
+
 /**
  * Programs may copy to the system clipboard while the terminal has focus, but never read it
  * back through OSC 52, so output in an unattended terminal cannot plant or steal a paste.
@@ -47,7 +52,7 @@ export function createWriteOnlyClipboardProvider(host: TerminalAddonHost): IClip
   return {
     readText: () => '',
     writeText: (selection, text) => {
-      if (String(selection) !== 'c' || text.length > MAX_TERMINAL_CLIPBOARD_CHARS) return;
+      if (!isSystemClipboard(String(selection)) || text.length > MAX_TERMINAL_CLIPBOARD_CHARS) return;
       if (!host.isTerminalFocused?.()) return;
       return host.writeClipboard?.(text.replace(CLIPBOARD_CONTROL_CHARS, '')).catch(() => undefined);
     },
@@ -73,7 +78,10 @@ export function loadProjectTerminalAddons(
     ...host,
     isTerminalFocused:
       host.isTerminalFocused ??
-      (() => terminal.textarea !== undefined && document.activeElement === terminal.textarea),
+      (() =>
+        terminal.textarea !== undefined &&
+        document.activeElement === terminal.textarea &&
+        document.hasFocus()),
   };
   terminal.loadAddon(new ClipboardAddon(undefined, createWriteOnlyClipboardProvider(clipboardHost)));
 }

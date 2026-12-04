@@ -13,6 +13,7 @@ import {
 
 const SYSTEM = 'c' as Parameters<ReturnType<typeof createWriteOnlyClipboardProvider>['readText']>[0];
 const PRIMARY = 'p' as typeof SYSTEM;
+const asSelection = (value: string) => value as typeof SYSTEM;
 
 function click(modifiers: Partial<Pick<MouseEvent, 'metaKey' | 'ctrlKey'>> = {}): MouseEvent {
   return new MouseEvent('click', { cancelable: true, ...modifiers });
@@ -72,6 +73,21 @@ describe('createWriteOnlyClipboardProvider', () => {
 
     expect(writeClipboard).toHaveBeenCalledTimes(1);
     expect(writeClipboard).toHaveBeenCalledWith('copied');
+  });
+
+  it('treats an empty or combined selection as the system clipboard, as tmux sends it', async () => {
+    const writeClipboard = vi.fn(async () => undefined);
+    const provider = createWriteOnlyClipboardProvider({
+      isMac: true,
+      writeClipboard,
+      isTerminalFocused: () => true,
+    });
+
+    await provider.writeText(asSelection(''), 'from tmux');
+    await provider.writeText(asSelection('sc'), 'combined');
+    await provider.writeText(asSelection('s'), 'selection only');
+
+    expect(writeClipboard.mock.calls).toEqual([['from tmux'], ['combined']]);
   });
 
   it('ignores writes while the terminal is not focused', async () => {
@@ -167,10 +183,14 @@ describe('loadProjectTerminalAddons', () => {
 
     await clipboard._provider.writeText(SYSTEM, 'blurred');
     textarea.focus();
+    const windowFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    await clipboard._provider.writeText(SYSTEM, 'window in background');
+    windowFocus.mockReturnValue(true);
     await clipboard._provider.writeText(SYSTEM, 'focused');
 
     expect(writeClipboard).toHaveBeenCalledTimes(1);
     expect(writeClipboard).toHaveBeenCalledWith('focused');
+    windowFocus.mockRestore();
     textarea.remove();
   });
 });
