@@ -21,16 +21,18 @@
  * `<HttpStatusPill>` stands in for the code when the request never got an answer.
  */
 
-import { Loader2, SendHorizontal, X } from 'lucide-react';
+import { Database, Loader2, SendHorizontal, X } from 'lucide-react';
 import { Fragment, useDeferredValue, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { HttpCaptureRule, HttpResponseV1 } from '../../../shared/httpWorkspaceSchema';
+import { canQueryHttpResponseInSql } from '../../../shared/httpSqlPayload';
 import { ExplainErrorButton } from '../AI/ExplainErrorButton';
 import { EmptyState } from '../ui/EmptyState';
 import { ResultHeader, type ResultHeaderAction, type ResultHeaderTab } from '../ui/ResultHeader';
 import { cn } from '../../utils/cn';
 import { downloadTextFile } from '../../utils/downloadTextFile';
 import { formatBinarySize } from '../../utils/formatSize';
+import { pushErrorNotice } from '../../utils/statusNotice';
 import '../../i18n/httpBuilderCatalog';
 import { HttpStatusPill } from './HttpStatusPill';
 import { isTextContentType, isTransportFailure, labelForResponse, shortContentType, toneForResponse } from './httpStatus';
@@ -93,6 +95,8 @@ function externalHttpUrl(value: string): string | null {
 export interface HttpResponsePreviewProps {
   response: HttpResponseV1 | undefined;
   isExecuting: boolean;
+  /** Optional saved name of the active request, used to name the Local SQL table on `Query in SQL`. */
+  requestName?: string | undefined;
   /**
    * A one-line `METHOD url` summary of the active request. Lets a
    * failed request (CORS / network / timeout) offer the AI "Explain this
@@ -116,6 +120,7 @@ const HTTP_HEADER_ONE_ROW_WIDTH = 760;
 export function HttpResponsePreview({
   response,
   isExecuting,
+  requestName,
   requestSummary,
   previous,
   captures,
@@ -134,8 +139,10 @@ export function HttpResponsePreview({
   const [wrap, setWrap] = useState<boolean>(false);
   // Response body search/filter (Body tab). Highlights matches inline.
   const [search, setSearch] = useState<string>('');
+  const [isOpeningInSql, setIsOpeningInSql] = useState<boolean>(false);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const deferredSearch = useDeferredValue(search.trim());
+  const canQueryInSql = useMemo(() => canQueryHttpResponseInSql(response), [response]);
 
   const parsedBody = useMemo(() => {
     if (!response || !isJsonContentType(response.contentType) || !prettyJson) return null;
@@ -415,6 +422,37 @@ export function HttpResponsePreview({
               />
               {t('httpWorkspace.response.body.pretty')}
             </label>
+          ) : null}
+          {canQueryInSql ? (
+            <button
+              type="button"
+              disabled={isOpeningInSql}
+              onClick={() => {
+                if (isOpeningInSql || !response) return;
+                setIsOpeningInSql(true);
+                void import('../../runtime/httpToSqlBridge')
+                  .then(({ queryHttpResponseInSql }) =>
+                    queryHttpResponseInSql({ response, requestName })
+                  )
+                  .catch((error: unknown) => {
+                    const detail = error instanceof Error ? error.message : String(error);
+                    pushErrorNotice('httpWorkspace.response.queryInSqlFailed', {
+                      values: { detail },
+                    });
+                  })
+                  .finally(() => setIsOpeningInSql(false));
+              }}
+              data-testid="http-response-query-in-sql"
+              title={t('httpWorkspace.response.queryInSqlTitle')}
+              className="focus-ring inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md border border-border-default bg-bg-panel px-2 text-caption font-medium text-fg-base transition-colors hover:border-border-strong hover:bg-bg-panel-alt disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {isOpeningInSql ? (
+                <Loader2 size={12} aria-hidden="true" className="animate-spin text-accent-fg" />
+              ) : (
+                <Database size={12} aria-hidden="true" className="text-accent-fg" />
+              )}
+              {t('httpWorkspace.response.queryInSql')}
+            </button>
           ) : null}
         </div>
       ) : null}

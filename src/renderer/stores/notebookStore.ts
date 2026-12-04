@@ -73,6 +73,8 @@ export type { NotebookCellRunStatus } from './notebookStorePrimitives';
 export interface NotebookCellVarFlow {
   readonly uses: ReadonlyArray<string>;
   readonly produces: ReadonlyArray<string>;
+  /** SQL cells: the tables and views in `produces`, apart from the bound `outputVar` name. */
+  readonly madeRelations?: ReadonlyArray<string>;
   /** SQL cells: the DuckDB data generation the tables in `produces` live in. */
   readonly sqlEngineGeneration?: number;
 }
@@ -194,6 +196,12 @@ export interface NotebookState {
     tabId: string,
     cellId: string,
     language: NotebookCellLanguage
+  ) => void;
+  /** Bind or clear a SQL code cell's cross-cell output variable name. */
+  setCellOutputVar: (
+    tabId: string,
+    cellId: string,
+    outputVar: string | null
   ) => void;
   /** Reorder cells — move from index `fromIdx` to `toIdx`. */
   moveCell: (tabId: string, fromIdx: number, toIdx: number) => void;

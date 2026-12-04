@@ -828,6 +828,7 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
       <div className="min-h-0 flex-1">
         <HttpResponsePreview
           response={activeResponse}
+          requestName={activeRequest?.name}
           {...(activeRequest && isPristineRequest(activeRequest)
             ? { starters: <HttpStarterRequests onApply={starter => applyStarter(activeRequest, starter)} /> }
             : {})}

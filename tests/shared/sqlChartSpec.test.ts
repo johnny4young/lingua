@@ -1,0 +1,198 @@
+import { describe, expect, it } from 'vitest';
+import pkg from '../../package.json';
+import {
+  buildSqlVegaLiteSpec,
+  inferDefaultSqlChartConfig,
+  sqlChartInputFromRichTable,
+  toFiniteChartNumber,
+} from '../../src/shared/sqlChartSpec';
+
+describe('sqlChartSpec', () => {
+  it('declares the Vega-Lite major the app bundles', () => {
+    const spec = buildSqlVegaLiteSpec([{ name: 'k', type: 'VARCHAR' }, { name: 'v', type: 'INTEGER' }], [{ k: 'a', v: 1 }], {
+      mark: 'bar',
+      xColumn: 'k',
+      yColumn: 'v',
+      aggregate: 'none',
+    })!.spec;
+    const major = pkg.devDependencies['vega-lite'].match(/\d+/u)?.[0];
+    expect(spec['$schema']).toBe(`https://vega.github.io/schema/vega-lite/v${major}.json`);
+  });
+
+  it('coerces numbers, BigInts, and DECIMAL strings while rejecting NaN, Infinity, booleans, and blanks', () => {
+    expect(toFiniteChartNumber(42)).toBe(42);
+    expect(toFiniteChartNumber(120n)).toBe(120);
+    expect(toFiniteChartNumber('28770.90')).toBe(28770.9);
+    expect(toFiniteChartNumber('-1.5e2')).toBe(-150);
+    expect(toFiniteChartNumber(Number.NaN)).toBeNull();
+    expect(toFiniteChartNumber(Number.POSITIVE_INFINITY)).toBeNull();
+    expect(toFiniteChartNumber('')).toBeNull();
+    expect(toFiniteChartNumber(true)).toBeNull();
+    expect(toFiniteChartNumber(null)).toBeNull();
+  });
+
+  it('infers bar (none vs sum), line (temporal), scatter (numeric-only), and count fallback', () => {
+    // Unique grouped categories -> bar + none
+    expect(
+      inferDefaultSqlChartConfig(
+        [
+          { name: 'country', type: 'VARCHAR' },
+          { name: 'revenue', type: 'DECIMAL(12,2)' },
+        ],
+        [
+          { country: 'US', revenue: '430.50' },
+          { country: 'CO', revenue: '210.00' },
+        ]
+      )
+    ).toEqual({ mark: 'bar', xColumn: 'country', yColumn: 'revenue', aggregate: 'none' });
+
+    // Duplicate categories -> bar + sum
+    expect(
+      inferDefaultSqlChartConfig(
+        [
+          { name: 'country', type: 'VARCHAR' },
+          { name: 'revenue', type: 'DOUBLE' },
+        ],
+        [
+          { country: 'CO', revenue: 100 },
+          { country: 'CO', revenue: 50 },
+        ]
+      )
+    ).toEqual({ mark: 'bar', xColumn: 'country', yColumn: 'revenue', aggregate: 'sum' });
+
+    // Temporal X + numeric Y -> line
+    expect(
+      inferDefaultSqlChartConfig(
+        [
+          { name: 'day', type: 'DATE' },
+          { name: 'signups', type: 'BIGINT' },
+        ],
+        [
+          { day: '2026-11-01', signups: '12' },
+          { day: '2026-11-02', signups: '19' },
+        ]
+      )
+    ).toEqual({ mark: 'line', xColumn: 'day', yColumn: 'signups', aggregate: 'none' });
+
+    // Numeric-only -> scatter ('point')
+    expect(
+      inferDefaultSqlChartConfig(
+        [
+          { name: 'latency_ms', type: 'DOUBLE' },
+          { name: 'payload_kb', type: 'DOUBLE' },
+        ],
+        [
+          { latency_ms: 12, payload_kb: 4 },
+          { latency_ms: 35, payload_kb: 18 },
+        ]
+      )
+    ).toEqual({ mark: 'point', xColumn: 'latency_ms', yColumn: 'payload_kb', aggregate: 'none' });
+
+    // Text-only -> bar + count
+    expect(
+      inferDefaultSqlChartConfig(
+        [
+          { name: 'country', type: 'VARCHAR' },
+          { name: 'channel', type: 'VARCHAR' },
+        ],
+        [
+          { country: 'CO', channel: 'email' },
+          { country: 'MX', channel: 'video' },
+        ]
+      )
+    ).toEqual({ mark: 'bar', xColumn: 'country', yColumn: null, aggregate: 'count' });
+  });
+
+  it('aggregates, filters non-finite numbers, and caps bar categories at 40', () => {
+    const columns = [
+      { name: 'cat', type: 'VARCHAR' },
+      { name: 'val', type: 'DOUBLE' },
+    ];
+    const rows = Array.from({ length: 55 }, (_, i) => ({
+      cat: `c_${i}`,
+      val: i === 0 ? Number.POSITIVE_INFINITY : 100 - i,
+    }));
+
+    const built = buildSqlVegaLiteSpec(columns, rows, {
+      mark: 'bar',
+      xColumn: 'cat',
+      yColumn: 'val',
+      aggregate: 'sum',
+    });
+    expect(built).not.toBeNull();
+    expect(built!.pointCount).toBe(40);
+    expect(built!.cappedCategories).toBe(true);
+    expect(JSON.stringify(built!.spec)).not.toContain('Infinity');
+  });
+
+  it('converts Notebook RichOutputTable ScopeValue cells including quoted strings, BigInt, and non-finite numbers', () => {
+    const converted = sqlChartInputFromRichTable({
+      kind: 'table',
+      columns: ['country', 'n'],
+      rows: [
+        [
+          { kind: 'primitive', type: 'string', repr: '"CO"' },
+          { kind: 'primitive', type: 'bigint', repr: '31250n' },
+        ],
+        [
+          { kind: 'primitive', type: 'string', repr: '"MX"' },
+          { kind: 'primitive', type: 'number', repr: 'Infinity' },
+        ],
+      ],
+    });
+    expect(converted.rows).toEqual([
+      { country: 'CO', n: 31250 },
+      { country: 'MX', n: null },
+    ]);
+    const config = inferDefaultSqlChartConfig(converted.columns, converted.rows);
+    expect(config).toEqual({ mark: 'bar', xColumn: 'country', yColumn: 'n', aggregate: 'none' });
+  });
+
+  it('handles BigInt nested in struct X values, Date instances, small floats, and descending temporal line order', () => {
+    const columns = [
+      { name: 'day', type: '' },
+      { name: 'rate', type: 'DOUBLE' },
+      { name: 'meta', type: 'STRUCT' },
+    ];
+    const d1 = new Date('2026-11-01T00:00:00.000Z');
+    const d2 = new Date('2026-11-03T00:00:00.000Z');
+    const d3 = new Date('2026-11-02T00:00:00.000Z');
+
+    // Date instances infer temporal line chart even when column.type is blank
+    const inferred = inferDefaultSqlChartConfig(columns, [
+      { day: d2, rate: 0.000012, meta: { id: 99n } },
+      { day: d1, rate: 0.000024, meta: { id: 100n } },
+      { day: d3, rate: 0.000018, meta: { id: 101n } },
+    ]);
+    expect(inferred).toEqual({ mark: 'line', xColumn: 'day', yColumn: 'rate', aggregate: 'none' });
+
+    // Temporal line with aggregate: 'none' sorts chronologically even when rows arrive DESC
+    const lineSpec = buildSqlVegaLiteSpec(
+      columns,
+      [
+        { day: d2, rate: 0.000012, meta: { id: 99n } },
+        { day: d1, rate: 0.000024, meta: { id: 100n } },
+        { day: d3, rate: 0.000018, meta: { id: 101n } },
+      ],
+      inferred!
+    );
+    const lineValues = (lineSpec!.spec.data as { values: Array<{ x: string; y: number }> }).values;
+    expect(lineValues.map((v) => v.x)).toEqual([
+      '2026-11-01T00:00:00.000Z',
+      '2026-11-02T00:00:00.000Z',
+      '2026-11-03T00:00:00.000Z',
+    ]);
+
+    // Small floats survive sum/avg without collapsing to 0, and BigInt-bearing object X serializes safely
+    const structSpec = buildSqlVegaLiteSpec(
+      columns,
+      [
+        { day: d1, rate: 0.000012, meta: { id: 99n } },
+        { day: d2, rate: 0.000012, meta: { id: 99n } },
+      ],
+      { mark: 'bar', xColumn: 'meta', yColumn: 'rate', aggregate: 'avg' }
+    );
+    const structValues = (structSpec!.spec.data as { values: Array<{ x: string; y: number }> }).values;
+    expect(structValues).toEqual([{ x: '{"id":"99"}', y: 0.000012 }]);
+  });
+});

@@ -29,7 +29,7 @@ const formatApproxStorage = (bytes: number) => `~${formatByteSize(bytes)}`;
 export interface UseSqlLocalCatalogOptions {
   queryTimeoutMs: number;
   onInvalidateForeignKeys: () => void;
-  onCreateSampleQuery: (sql: string, name: string) => void;
+  onCreateSampleQuery: (sql: string, name: string, connectionId?: string | null) => void;
 }
 
 export function useSqlLocalCatalog({
@@ -138,7 +138,8 @@ export function useSqlLocalCatalog({
       }
       onCreateSampleQuery(
         sample.selectSql,
-        t('sqlWorkspace.sample.queryName', { name: sample.tableName })
+        t('sqlWorkspace.sample.queryName', { name: sample.tableName }),
+        null
       );
       await handleRefreshTables();
     } finally {

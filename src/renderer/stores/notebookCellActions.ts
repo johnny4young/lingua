@@ -1,4 +1,5 @@
 import {
+  isValidNotebookOutputVar,
   MAX_CELLS_PER_NOTEBOOK,
   MAX_CELL_SOURCE_LENGTH,
   NOTEBOOK_CELL_LANGUAGES,
@@ -32,6 +33,7 @@ export function createCellActions(
   | 'updateCellSource'
   | 'transformCell'
   | 'setCellLanguage'
+  | 'setCellOutputVar'
   | 'moveCell'
 > {
   return {
@@ -326,8 +328,10 @@ export function createCellActions(
         }
         const next = slice.notebook.cells.slice();
         // Outputs from the prior language are stale once the cell runs
-        // under the new one — drop them with the language change.
-        next[idx] = { ...withCellRunResults(existing, []), language };
+        // under the new one — drop them (and any SQL-only outputVar) with the language change.
+        const { outputVar: _droppedOutputVar, ...cleanedExisting } = withCellRunResults(existing, []);
+        void _droppedOutputVar;
+        next[idx] = { ...cleanedExisting, language };
         const existingWasExecuted = hasNotebookExecutionEvidence(
           existing,
           slice.cellRunStatus[existing.id],
@@ -365,6 +369,58 @@ export function createCellActions(
               cellDurationMs: remainingDuration,
               cellVarFlow: remainingVarFlow,
               cellExecutionOrder: remainingOrder,
+            },
+          },
+        };
+      }),
+
+    setCellOutputVar: (tabId, cellId, outputVar) =>
+      set((state) => {
+        const slice = state.notebooks[tabId];
+        if (!slice) return state;
+        const idx = slice.notebook.cells.findIndex((c) => c.id === cellId);
+        if (idx === -1) return state;
+        const existing = slice.notebook.cells[idx]!;
+        if (existing.kind !== 'code' || existing.language !== 'sql') {
+          return state;
+        }
+        const trimmed = outputVar?.trim() ?? '';
+        const normalized = trimmed.length > 0 ? trimmed : undefined;
+        if (normalized !== undefined && !isValidNotebookOutputVar(normalized)) {
+          return state;
+        }
+        if (existing.outputVar === normalized) return state;
+        const { outputVar: _prevVar, ...withoutVar } = existing;
+        void _prevVar;
+        const updatedCell: NotebookCellV1 = normalized
+          ? { ...withoutVar, outputVar: normalized }
+          : withoutVar;
+        const next = slice.notebook.cells.slice();
+        next[idx] = updatedCell;
+        const executed = hasNotebookExecutionEvidence(
+          existing,
+          slice.cellRunStatus[existing.id],
+          slice.cellExecutionOrder?.[existing.id]
+        );
+        const cellRunStatus = executed
+          ? markExecutedNotebookCellsStale(
+              next,
+              slice.cellRunStatus,
+              slice.cellExecutionOrder,
+              idx,
+              existing.id
+            )
+          : slice.cellRunStatus;
+        return {
+          notebooks: {
+            ...state.notebooks,
+            [tabId]: {
+              ...slice,
+              notebook: { ...slice.notebook, cells: next },
+              cellRunStatus,
+              ...(executed && !slice.cellEditedSinceRun?.[cellId]
+                ? { cellEditedSinceRun: { ...slice.cellEditedSinceRun, [cellId]: true as const } }
+                : {}),
             },
           },
         };

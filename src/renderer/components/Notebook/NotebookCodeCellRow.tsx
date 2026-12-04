@@ -15,23 +15,26 @@ import { registerNotebookDocumentDraft } from '../../stores/notebookDocumentDraf
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Play, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, BarChart3, ChevronDown, ChevronRight, Play, Trash2 } from 'lucide-react';
+import '../../i18n/notebookCatalog';
 import {
-  NOTEBOOK_CELL_LANGUAGES,
+  isValidNotebookOutputVar,
   type NotebookCellLanguage,
   type NotebookCodeCellV1,
 } from '../../../shared/notebook';
+import { sqlChartInputFromRichTable } from '../../../shared/sqlChartSpec';
 import type { NotebookCellRunStatus } from '../../stores/notebookStore';
 import { detectAutoTable, type RichOutputTable } from '../../../shared/richOutput';
 import { RichTableGrid } from '../Console/RichTableGrid';
+import { SqlChartView } from '../SqlWorkspace/SqlChartView';
 import { cn } from '../../utils/cn';
-import { languageBadgeTone, languageLabel } from '../../utils/languageMeta';
+import { languageLabel } from '../../utils/languageMeta';
 import { ResultHeader, type ResultHeaderNumeral } from '../ui/ResultHeader';
 import { formatRunDuration, splitRunDuration } from '../../utils/timeLabels';
 import '../ui/identity.css';
 import { getNotebookCellAutoSaveDebounceMs } from './notebookCellEditorTiming';
 import { NotebookCellEditor } from './NotebookCellEditor';
-import { isNotebookRunnableLanguage } from '../../runtime/notebookSession';
+import { NotebookLanguagePicker } from './NotebookLanguagePicker';
 import { ExplainErrorButton } from '../AI/ExplainErrorButton';
 import { useEntitlement } from '../../hooks/useEntitlement';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -111,9 +114,14 @@ export interface NotebookCodeCellRowProps {
   onMoveUp: (cellId: string) => void;
   onMoveDown: (cellId: string) => void;
   onDelete: (cellId: string) => void;
-  /** Change this cell's language via the header
-   * selector (JavaScript ↔ TypeScript; Python is shown but disabled). */
+  /** Change this cell's language via the header selector. */
   onLanguageChange: (cellId: string, language: NotebookCellLanguage) => void;
+  /** Upstream cross-cell variables available to this JS/TS/Python cell. */
+  readonly availableVars?: ReadonlyArray<string>;
+  /** Names bound by upstream SQL cells; only these hold row arrays. */
+  readonly sqlOutputVars?: ReadonlySet<string>;
+  /** Bind or clear the optional cross-cell output variable name on a SQL cell. */
+  onOutputVarChange?: (cellId: string, outputVar: string | null) => void;
 }
 
 
@@ -148,6 +156,28 @@ function tableFromOutputText(text: string): RichOutputTable | null {
   return detectAutoTable(parsed);
 }
 
+function SqlChartToggle({ pressed, onToggle, compact = false }: { pressed: boolean; onToggle: () => void; compact?: boolean }) {
+  const { t } = useTranslation();
+  return (
+    <button
+      type="button"
+      aria-pressed={pressed}
+      onClick={onToggle}
+      data-testid="notebook-sql-chart-toggle"
+      className={cn(
+        'focus-ring inline-flex items-center gap-1 rounded border text-micro font-medium transition-colors',
+        compact ? 'h-5 px-1.5' : 'h-6 px-2',
+        pressed
+          ? 'border-accent bg-accent-tint text-accent-fg'
+          : 'border-border-subtle bg-bg-panel text-fg-muted hover:border-border-default hover:text-fg-base'
+      )}
+    >
+      <BarChart3 size={11} aria-hidden="true" />
+      {t('notebookAnswers.chartToggle')}
+    </button>
+  );
+}
+
 function NotebookCodeCellRowImpl({
   notebookTabId,
   cell,
@@ -171,6 +201,9 @@ function NotebookCodeCellRowImpl({
   onMoveDown,
   onDelete,
   onLanguageChange,
+  availableVars,
+  sqlOutputVars,
+  onOutputVarChange,
 }: NotebookCodeCellRowProps) {
   const { t } = useTranslation();
   const shellRef = useRef<HTMLElement | null>(null);
@@ -198,9 +231,13 @@ function NotebookCodeCellRowImpl({
   // of quiet, so typing in one cell neither persists per-char nor
   // churns its siblings.
   const [source, setSource] = useState<string>(cell.source);
+  const [outputVarDraft, setOutputVarDraft] = useState<string>(cell.outputVar ?? '');
   const lastSavedRef = useRef<string>(cell.source);
   const latestSourceRef = useRef<string>(cell.source);
+  const latestOutputVarRef = useRef<string>(cell.outputVar ?? '');
+  const lastSavedOutputVarRef = useRef<string>(cell.outputVar ?? '');
   const latestOnSourceChangeRef = useRef(onSourceChange);
+  const latestOnOutputVarChangeRef = useRef(onOutputVarChange);
   // The id of the cell the pending draft was typed into, captured at
   // schedule time. The flush reads THIS id (not the live `cell.id`
   // prop) so a flush that fires after the row rebinds to a different
@@ -215,8 +252,28 @@ function NotebookCodeCellRowImpl({
   }, [onSourceChange]);
 
   useEffect(() => {
+    latestOnOutputVarChangeRef.current = onOutputVarChange;
+  }, [onOutputVarChange]);
+
+  useEffect(() => {
     latestSourceRef.current = source;
   }, [source]);
+
+  const flushPendingOutputVar = useCallback(() => {
+    const handler = latestOnOutputVarChangeRef.current;
+    if (!handler) return;
+    const trimmed = latestOutputVarRef.current.trim();
+    if (trimmed === lastSavedOutputVarRef.current) return;
+    if (trimmed.length > 0 && !isValidNotebookOutputVar(trimmed)) {
+      if (lastSavedOutputVarRef.current.length > 0) {
+        handler(pendingTargetIdRef.current, null);
+        lastSavedOutputVarRef.current = '';
+      }
+      return;
+    }
+    handler(pendingTargetIdRef.current, trimmed.length > 0 ? trimmed : null);
+    lastSavedOutputVarRef.current = trimmed;
+  }, []);
 
   // Flush the pending draft to the cell it was typed into. Stable
   // identity (no deps) so the cell-switch + unmount effects can call it
@@ -231,7 +288,8 @@ function NotebookCodeCellRowImpl({
       latestOnSourceChangeRef.current(pendingTargetIdRef.current, latest);
       lastSavedRef.current = latest;
     }
-  }, []);
+    flushPendingOutputVar();
+  }, [flushPendingOutputVar]);
 
   // Sync the local draft when the row rebinds to a different cell or
   // when an external edit (run output never touches source; reorder /
@@ -256,7 +314,14 @@ function NotebookCodeCellRowImpl({
       lastSavedRef.current = cell.source;
       pendingTargetIdRef.current = cell.id;
     }
-  }, [cell.id, cell.source, flushPendingSource]);
+    const externalVar = cell.outputVar ?? '';
+    if (externalVar !== lastSavedOutputVarRef.current) {
+      setOutputVarDraft(externalVar);
+      latestOutputVarRef.current = externalVar;
+      lastSavedOutputVarRef.current = externalVar;
+      pendingTargetIdRef.current = cell.id;
+    }
+  }, [cell.id, cell.outputVar, cell.source, flushPendingSource]);
 
   // Flush on unmount (tab close, panel teardown, cell delete) so an
   // edit typed <debounce before the row unmounts still persists.
@@ -295,16 +360,35 @@ function NotebookCodeCellRowImpl({
     },
     [cell.id, flushPendingSource]
   );
-  // The language chip reuses the canonical
-  // `languageBadgeTone` triple (the same token-backed oklch pairs the
-  // file-tree glyph, editor tab strip, and action pill consume) instead
-  // of a bespoke raw-palette map, so JS/TS/PY tints can never drift from
-  // the rest of the app and carry no hardcoded Tailwind scale.
-  const languageTone = languageBadgeTone(cell.language);
   // The output is a view toggle; while the lines answer, it starts folded.
+  const trimmedOutputVar = outputVarDraft.trim();
+  const outputVarInvalid =
+    trimmedOutputVar.length > 0 && !isValidNotebookOutputVar(trimmedOutputVar);
+
+  const insertAvailableVar = (varName: string) => {
+    const current = latestSourceRef.current;
+    const next =
+      current.trim().length > 0
+        ? `${current.replace(/\n+$/u, '')}\n${varName}`
+        : !sqlOutputVars?.has(varName)
+          ? varName
+          : cell.language === 'python'
+            ? `len(${varName}), ${varName}[:5]`
+            : `${varName}.slice(0, 5);`;
+    setSource(next);
+    latestSourceRef.current = next;
+    pendingTargetIdRef.current = cell.id;
+    if (debounceRef.current !== null) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+    onSourceChange(cell.id, next);
+    lastSavedRef.current = next;
+  };
   const answers = cell.answers;
   const hasAnswers = answers !== undefined;
   const [collapseOverride, setCollapseOverride] = useState<boolean | null>(null);
+  const [showSqlChart, setShowSqlChart] = useState(false);
   const outputsCollapsed = collapseOverride ?? hasAnswers;
   const toggleOutputs = () => setCollapseOverride(!outputsCollapsed);
   const hasOutputs = cell.outputs.length > 0;
@@ -339,6 +423,17 @@ function NotebookCodeCellRowImpl({
   const answerTable = answerRows.some(answer => answer.kind === 'result')
     ? (outputTables.find(table => table !== null) ?? null)
     : null;
+  const sqlChartTable = useMemo(
+    () =>
+      cell.language === 'sql'
+        ? (outputTables.find(table => table !== null && table.rows.length > 0) ?? null)
+        : null,
+    [cell.language, outputTables]
+  );
+  const sqlChartInput = useMemo(
+    () => (sqlChartTable ? sqlChartInputFromRichTable(sqlChartTable) : null),
+    [sqlChartTable]
+  );
   // While the cell is running we keep the bare output list (no header):
   // the top cell-header chip already owns the spinner, and a "Success"
   // badge would be premature. The header reappears once a terminal
@@ -408,33 +503,84 @@ function NotebookCodeCellRowImpl({
       )}
     >
       <header className="notebook-cell-header">
-        <div className="notebook-cell-header-lang">
-          {/* The language pill is the selector; disabled entries are schema languages without a runner yet. */}
-          <select
-            className="h-5 cursor-pointer appearance-none rounded px-1.5 text-eyebrow font-bold uppercase tracking-wider outline-none focus-visible:ring-1 focus-visible:ring-primary disabled:cursor-not-allowed"
-            style={{
-              background: languageTone.background,
-              color: languageTone.foreground,
-            }}
-            data-testid="notebook-code-cell-language"
-            aria-label={t('notebook.cell.languageSelectLabel')}
+        <div className="notebook-cell-header-lang min-w-0 flex-wrap">
+          <NotebookLanguagePicker
             value={cell.language}
+            cellName={cellName}
             disabled={disabled}
-            onChange={event =>
-              onLanguageChange(cell.id, event.target.value as NotebookCellLanguage)
-            }
-          >
-            {NOTEBOOK_CELL_LANGUAGES.map(lang => (
-              <option key={lang} value={lang} disabled={!isNotebookRunnableLanguage(lang)}>
-                {languageBadgeTone(lang).code}
-              </option>
-            ))}
-          </select>
-          <Tooltip content={cellName}>
-            <span className="notebook-cell-language-name" data-testid="notebook-code-cell-language-name">
-              {label}
-            </span>
-          </Tooltip>
+            onChange={nextLang => onLanguageChange(cell.id, nextLang)}
+          />
+          {cell.language === 'sql' ? (
+            <>
+              <span
+                data-testid="notebook-sql-engine-badge"
+                title={t('notebookCells.sqlEngineHint')}
+                className="inline-flex h-6 items-center gap-1.5 rounded-md border border-border-subtle bg-bg-inset px-2 font-mono text-micro text-fg-muted"
+              >
+                <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent" />
+                {t('notebookCells.sqlEngineBadge')}
+              </span>
+              {onOutputVarChange ? (
+                <label
+                  title={
+                    outputVarInvalid
+                      ? t('notebookCells.sqlOutputVarInvalid')
+                      : t('notebookCells.sqlOutputVarLabel')
+                  }
+                  className={cn(
+                    'inline-flex h-6 items-center gap-1 rounded-md border bg-bg-inset px-1.5 font-mono text-micro transition-colors',
+                    outputVarInvalid
+                      ? 'border-error-fg/70 text-error-fg'
+                      : 'border-border-subtle text-fg-subtle focus-within:border-border-strong'
+                  )}
+                >
+                  <span>{t('notebookCells.sqlOutputVarPrefix')}</span>
+                  <input
+                    type="text"
+                    spellCheck={false}
+                    disabled={disabled}
+                    value={outputVarDraft}
+                    aria-label={t('notebookCells.sqlOutputVarLabel')}
+                    aria-invalid={outputVarInvalid || undefined}
+                    aria-describedby={
+                      outputVarInvalid ? `${cell.id}-output-var-error` : undefined
+                    }
+                    placeholder={t('notebookCells.sqlOutputVarPlaceholder')}
+                    data-testid="notebook-sql-output-var"
+                    onChange={event => {
+                      const next = event.target.value;
+                      pendingTargetIdRef.current = cell.id;
+                      setOutputVarDraft(next);
+                      latestOutputVarRef.current = next;
+                    }}
+                    onBlur={flushPendingOutputVar}
+                    onKeyDown={event => {
+                      if (event.key === 'Escape') {
+                        event.preventDefault();
+                        flushPendingOutputVar();
+                        event.currentTarget.blur();
+                        shellRef.current?.focus();
+                        return;
+                      }
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        flushPendingOutputVar();
+                        if (event.metaKey || event.ctrlKey) {
+                          runWithFlush(onRunCell);
+                        }
+                      }
+                    }}
+                    className="w-20 bg-transparent font-mono text-caption text-fg-base outline-none placeholder:text-fg-subtle/60"
+                  />
+                  {outputVarInvalid ? (
+                    <span id={`${cell.id}-output-var-error`} role="alert" className="sr-only">
+                      {t('notebookCells.sqlOutputVarInvalid')}
+                    </span>
+                  ) : null}
+                </label>
+              ) : null}
+            </>
+          ) : null}
         </div>
         {/* What this cell takes from earlier cells and what it leaves for later ones. */}
         {producesKeys.length > 0 || usesKeys.length > 0 ? (
@@ -535,6 +681,27 @@ function NotebookCodeCellRowImpl({
           </button>
         </div>
       </header>
+      {cell.language !== 'sql' && availableVars && availableVars.length > 0 ? (
+        <div
+          data-testid="notebook-cell-available-vars"
+          className="flex flex-wrap items-center gap-1.5 text-micro text-fg-subtle"
+        >
+          <span>{t('notebookCells.availableVarsLabel')}</span>
+          {availableVars.map(varName => (
+            <button
+              key={varName}
+              type="button"
+              disabled={disabled || status === 'running'}
+              title={t('notebookCells.insertVarHint', { name: varName })}
+              data-testid={`notebook-insert-var-${varName}`}
+              onClick={() => insertAvailableVar(varName)}
+              className="focus-ring inline-flex h-5 items-center rounded border border-border-default bg-bg-panel px-1.5 font-mono text-micro text-fg-base transition-colors hover:border-accent hover:text-accent-fg disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {varName}
+            </button>
+          ))}
+        </div>
+      ) : null}
       {/* The body is a Monaco editor while
           editing and a cheap colorized static view otherwise, so a large
           notebook never mounts more than ~1 editor. The run / Esc keybinds
@@ -601,12 +768,25 @@ function NotebookCodeCellRowImpl({
       ) : null}
       </div>
       {hasOutputs && showAnswers ? (
-        <OutputToggle
-          collapsed={outputsCollapsed}
-          controls={outputsRegionId}
-          onToggle={toggleOutputs}
-          label={t('notebookAnswers.outputToggle', { count: cell.outputs.length })}
-        />
+        <div className="flex items-center gap-2">
+          <OutputToggle
+            collapsed={outputsCollapsed}
+            controls={outputsRegionId}
+            onToggle={toggleOutputs}
+            label={t('notebookAnswers.outputToggle', { count: cell.outputs.length })}
+          />
+          {sqlChartInput ? (
+            <SqlChartToggle pressed={showSqlChart} onToggle={() => setShowSqlChart(current => !current)} />
+          ) : null}
+        </div>
+      ) : null}
+      {showSqlChart && sqlChartInput ? (
+        <div
+          data-testid="notebook-sql-chart-panel"
+          className="overflow-hidden rounded border border-border/40 bg-background-elevated/50"
+        >
+          <SqlChartView columns={sqlChartInput.columns} rows={sqlChartInput.rows} compact />
+        </div>
       ) : null}
       {hasOutputs && !(showAnswers && outputsCollapsed && !explainsError) ? (
         <div className="overflow-hidden rounded border border-border/40 bg-background-elevated/50">
@@ -617,12 +797,17 @@ function NotebookCodeCellRowImpl({
               numeral={outputNumeral ?? undefined}
               meta={t('notebook.cell.outputMeta', { count: cell.outputs.length })}
               trailing={
-                <OutputToggle
-                  collapsed={outputsCollapsed}
-                  controls={outputsRegionId}
-                  onToggle={toggleOutputs}
-                  ariaLabel={t(outputsCollapsed ? 'notebook.cell.expandOutput' : 'notebook.cell.collapseOutput')}
-                />
+                <div className="flex items-center gap-1.5">
+                  {sqlChartInput ? (
+                    <SqlChartToggle compact pressed={showSqlChart} onToggle={() => setShowSqlChart(current => !current)} />
+                  ) : null}
+                  <OutputToggle
+                    collapsed={outputsCollapsed}
+                    controls={outputsRegionId}
+                    onToggle={toggleOutputs}
+                    ariaLabel={t(outputsCollapsed ? 'notebook.cell.expandOutput' : 'notebook.cell.collapseOutput')}
+                  />
+                </div>
               }
             />
           ) : null}

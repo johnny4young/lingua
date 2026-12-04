@@ -1,4 +1,8 @@
-import type { NotebookCellLanguage, NotebookCellV1 } from '../../shared/notebook';
+import {
+  isValidNotebookOutputVar,
+  type NotebookCellLanguage,
+  type NotebookCellV1,
+} from '../../shared/notebook';
 import { hasNotebookExecutionEvidence } from '../stores/notebookReactivity';
 import type { NotebookCellRunStatus } from '../stores/notebookStorePrimitives';
 
@@ -228,7 +232,17 @@ export function restoredPythonVarFlow(
   let restored: Record<string, NotebookVarFlow> | undefined;
   const made = new Set<string>();
   for (const cell of cells) {
-    if (cell.kind !== 'code' || cell.language !== 'python') continue;
+    if (cell.kind !== 'code') continue;
+    if (cell.language === 'sql') {
+      if (
+        isValidNotebookOutputVar(cell.outputVar) &&
+        hasNotebookExecutionEvidence(cell, statuses?.[cell.id], order?.[cell.id])
+      ) {
+        made.add(cell.outputVar);
+      }
+      continue;
+    }
+    if (cell.language !== 'python') continue;
     let flow = current?.[cell.id];
     if (!flow && hasNotebookExecutionEvidence(cell, statuses?.[cell.id], order?.[cell.id])) {
       flow = restoredFlow(cell, made);
@@ -238,4 +252,68 @@ export function restoredPythonVarFlow(
     for (const name of flow?.produces ?? []) made.add(name);
   }
   return restored ?? current;
+}
+
+const EMPTY_AVAILABLE_VARS: ReadonlyArray<string> = Object.freeze([]);
+const prevAvailableVarsCache = new Map<string, ReadonlyArray<string>>();
+
+function internAvailableVars(cellId: string, next: ReadonlyArray<string>): ReadonlyArray<string> {
+  if (next.length === 0) return EMPTY_AVAILABLE_VARS;
+  const prev = prevAvailableVarsCache.get(cellId);
+  if (
+    prev &&
+    prev.length === next.length &&
+    prev.every((val, idx) => val === next[idx])
+  ) {
+    return prev;
+  }
+  prevAvailableVarsCache.set(cellId, next);
+  return next;
+}
+
+/**
+ * Compute upstream cross-cell variable names available to each JS/TS and Python
+ * code cell (including named `outputVar` bindings declared on upstream SQL cells).
+ */
+export function computeAvailableVarsByCell(
+  cells: ReadonlyArray<NotebookCellV1>,
+  varFlows: Readonly<Record<string, NotebookVarFlow>> | undefined
+): Readonly<Record<string, ReadonlyArray<string>>> {
+  const result: Record<string, ReadonlyArray<string>> = {};
+  const jsAvailable = new Set<string>();
+  const pyAvailable = new Set<string>();
+
+  for (const cell of cells) {
+    if (cell.kind !== 'code') continue;
+    if (cell.language === 'javascript' || cell.language === 'typescript') {
+      result[cell.id] = internAvailableVars(cell.id, [...jsAvailable]);
+      for (const produced of varFlows?.[cell.id]?.produces ?? []) {
+        jsAvailable.add(produced);
+      }
+    } else if (cell.language === 'python') {
+      result[cell.id] = internAvailableVars(cell.id, [...pyAvailable]);
+      const produced = varFlows?.[cell.id]?.produces ?? pythonMadeNames(cell.source);
+      for (const name of produced) {
+        pyAvailable.add(name);
+      }
+    } else if (cell.language === 'sql') {
+      result[cell.id] = EMPTY_AVAILABLE_VARS;
+      if (isValidNotebookOutputVar(cell.outputVar)) {
+        jsAvailable.add(cell.outputVar);
+        pyAvailable.add(cell.outputVar);
+      }
+    }
+  }
+  return result;
+}
+
+/** Variable names SQL cells bind with `outputVar`. */
+export function sqlOutputVarNames(cells: ReadonlyArray<NotebookCellV1>): ReadonlySet<string> {
+  const names = new Set<string>();
+  for (const cell of cells) {
+    if (cell.kind === 'code' && cell.language === 'sql' && isValidNotebookOutputVar(cell.outputVar)) {
+      names.add(cell.outputVar);
+    }
+  }
+  return names;
 }

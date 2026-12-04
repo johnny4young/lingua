@@ -545,4 +545,34 @@ describe('Explorer on a saved connection', () => {
     expect(screen.queryByTestId('sql-remote-tree')).toBeNull();
     expect(db.introspect).not.toHaveBeenCalled();
   });
+
+  it('inherits the active connection on + New query and badges remote tabs', async () => {
+    openQuery('SELECT 1', 'c_prod');
+    await renderPanel();
+
+    expect(screen.getByTestId('sql-query-tab-connection').textContent).toBe('orders-prod');
+
+    fireEvent.click(screen.getByTestId('sql-query-tabs-create'));
+    const state = useWorkspaceSqlStore.getState();
+    expect(state.queries).toHaveLength(2);
+    const newest = state.queries.find((q) => q.id === state.activeQueryId);
+    expect(newest?.connectionId).toBe('c_prod');
+    expect(screen.getAllByTestId('sql-query-tab-connection').map((el) => el.textContent)).toEqual([
+      'orders-prod',
+      'orders-prod',
+    ]);
+  });
+
+  it('targets Local explicitly on Try sample even after working on a remote connection', async () => {
+    openQuery('SELECT 1', 'c_prod');
+    await renderPanel();
+
+    // Close the remote query tab so empty state offers Try sample while store still remembers queries[0].connectionId = 'c_prod'
+    fireEvent.click(screen.getByTestId('sql-query-tab-close'));
+    fireEvent.click(await screen.findByTestId('sql-explorer-try-sample'));
+    await waitFor(() => expect(useWorkspaceSqlStore.getState().queries).toHaveLength(2));
+    const state = useWorkspaceSqlStore.getState();
+    const sampleQuery = state.queries.find((q) => q.id === state.activeQueryId);
+    expect(sampleQuery?.connectionId).toBeUndefined();
+  });
 });

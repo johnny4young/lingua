@@ -126,6 +126,11 @@ export interface NotebookCodeCellV1 {
   readonly outputs: ReadonlyArray<NotebookCellOutputV1>;
   /** Per-line answers of the last run. Optional so older notebooks load unchanged. */
   readonly answers?: ReadonlyArray<NotebookLineAnswerV1>;
+  /**
+   * Optional SQL result variable name (`[A-Za-z_][A-Za-z0-9_]{0,63}`) exposed to
+   * downstream JavaScript, TypeScript, and Python cells in the same notebook tab.
+   */
+  readonly outputVar?: string;
 }
 
 export interface NotebookMarkdownCellV1 {
@@ -176,6 +181,30 @@ export const MAX_OUTPUT_TEXT_LENGTH = 16 * 1024;
 export const MAX_ANSWERS_PER_CELL = 50;
 /** An answer is a one-line summary; the full value stays in the outputs. */
 export const MAX_ANSWER_TEXT_LENGTH = 240;
+
+const NOTEBOOK_SQL_OUTPUT_VAR_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+
+const RESERVED_NOTEBOOK_OUTPUT_VARS: ReadonlySet<string> = new Set([
+  'and', 'arguments', 'as', 'assert', 'async', 'await', 'break', 'case', 'catch', 'class',
+  'const', 'constructor', 'continue', 'debugger', 'def', 'default', 'del', 'delete', 'do',
+  'elif', 'else', 'enum', 'eval', 'except', 'export', 'extends', 'false', 'False', 'finally',
+  'for', 'from', 'function', 'global', 'hasOwnProperty', 'if', 'implements', 'import', 'in',
+  'instanceof', 'interface', 'is', 'lambda', 'let', 'match', 'new', 'None', 'nonlocal', 'not',
+  'null', 'of', 'or', 'package', 'pass', 'private', 'protected', 'prototype', 'public',
+  'raise', 'return', 'static', 'super', 'switch', 'this', 'throw', 'toString', 'true', 'True',
+  'try', 'type', 'typeof', 'undefined', 'valueOf', 'var', 'void', 'while', 'with', 'yield',
+  '__proto__', '_sessionDelta',
+]);
+
+export function isValidNotebookOutputVar(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    NOTEBOOK_SQL_OUTPUT_VAR_RE.test(value) &&
+    !RESERVED_NOTEBOOK_OUTPUT_VARS.has(value) &&
+    !value.startsWith('__notebook_') &&
+    !value.startsWith('__lingua_')
+  );
+}
 
 export function utf8ByteLength(value: string): number {
   return new TextEncoder().encode(value).length;
@@ -313,6 +342,15 @@ function parseCell(raw: unknown): NotebookCellV1 | null | CellParseReject {
     }
   }
   const answers = parseAnswers(obj.answers, obj.source);
+  let outputVar: string | undefined;
+  if (obj.outputVar !== undefined) {
+    if (typeof obj.outputVar !== 'string') return null;
+    const trimmedVar = obj.outputVar.trim();
+    if (trimmedVar.length > 0) {
+      if (obj.language !== 'sql' || !isValidNotebookOutputVar(trimmedVar)) return null;
+      outputVar = trimmedVar;
+    }
+  }
   return {
     kind: 'code',
     id: obj.id,
@@ -320,6 +358,7 @@ function parseCell(raw: unknown): NotebookCellV1 | null | CellParseReject {
     source: obj.source,
     outputs,
     ...(answers ? { answers } : {}),
+    ...(outputVar ? { outputVar } : {}),
   };
 }
 

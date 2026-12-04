@@ -24,6 +24,8 @@ interface NotebookCellListProps {
   readonly cellRunStatusMap: Readonly<Record<string, NotebookCellRunStatus>> | undefined;
   readonly cellDurationMsMap: Readonly<Record<string, number>> | undefined;
   readonly cellVarFlowMap: Readonly<Record<string, NotebookCellVarFlow>> | undefined;
+  readonly availableVarsMap?: Readonly<Record<string, ReadonlyArray<string>>>;
+  readonly sqlOutputVars?: ReadonlySet<string>;
   readonly cellExecutionOrderMap: Readonly<Record<string, number>> | undefined;
   /** The stale cell whose Run runs it in place instead of refreshing. */
   readonly runInPlaceCellId: string | null;
@@ -39,6 +41,7 @@ interface NotebookCellListProps {
   readonly handleMoveDown: (cellId: string) => void;
   readonly handleDelete: (cellId: string) => void;
   readonly handleLanguageChange: (cellId: string, language: NotebookCellLanguage) => void;
+  readonly handleOutputVarChange?: (cellId: string, outputVar: string | null) => void;
   readonly handleAddCode: (language: NotebookCellLanguage) => void;
   readonly preferredCodeLanguage: NotebookCellLanguage;
   readonly handleAddMarkdown: () => void;
@@ -56,6 +59,8 @@ export function NotebookCellList(props: NotebookCellListProps) {
     cellRunStatusMap,
     cellDurationMsMap,
     cellVarFlowMap,
+    availableVarsMap,
+    sqlOutputVars,
     cellExecutionOrderMap,
     runInPlaceCellId,
     activeCellId,
@@ -70,6 +75,7 @@ export function NotebookCellList(props: NotebookCellListProps) {
     handleMoveDown,
     handleDelete,
     handleLanguageChange,
+    handleOutputVarChange,
     handleAddCode,
     preferredCodeLanguage,
     handleAddMarkdown,
@@ -174,6 +180,9 @@ export function NotebookCellList(props: NotebookCellListProps) {
                   onMoveDown={handleMoveDown}
                   onDelete={handleDelete}
                   onLanguageChange={handleLanguageChange}
+                  availableVars={availableVarsMap?.[cell.id]}
+                  sqlOutputVars={sqlOutputVars}
+                  onOutputVarChange={handleOutputVarChange}
                 />
               </li>
             );

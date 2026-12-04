@@ -34,6 +34,8 @@ const ICON_BUTTON =
 const ROW_ACTION =
   'inline-flex h-4 w-4 items-center justify-center rounded text-fg-subtle transition-colors hover:text-fg-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:cursor-not-allowed disabled:opacity-40';
 
+export type SqlExplorerSection = 'split' | 'schema' | 'queries';
+
 export interface SqlExplorerProps {
   catalog: SqlCatalog;
   isLoading: boolean;
@@ -59,7 +61,9 @@ export interface SqlExplorerProps {
   storageUsageLabel: string | null;
   filter: string;
   onFilterChange: (value: string) => void;
-  /** The Queries section, rendered under the tree. */
+  section?: SqlExplorerSection;
+  onSectionChange?: (section: SqlExplorerSection) => void;
+  /** The Queries section, rendered under or instead of the tree depending on `section`. */
   children?: ReactNode;
   /** Pinned under the scrolling tree (Import data). */
   footer?: ReactNode;
@@ -90,12 +94,23 @@ export function SqlExplorer({
   storageUsageLabel,
   filter,
   onFilterChange,
+  section: controlledSection,
+  onSectionChange,
   children,
   footer,
   renderRemoteTree,
 }: SqlExplorerProps) {
   const { t, i18n } = useTranslation();
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(DEFAULT_EXPANDED_NODES);
+  const [internalSection, setInternalSection] = useState<SqlExplorerSection>('split');
+  const activeSection: SqlExplorerSection =
+    children === undefined ? 'schema' : (controlledSection ?? internalSection);
+  const selectSection = (next: SqlExplorerSection) => {
+    if (controlledSection === undefined) setInternalSection(next);
+    onSectionChange?.(next);
+  };
+  const showSchema = activeSection !== 'queries';
+  const showQueries = children !== undefined && activeSection !== 'schema';
   const [collapseSignal, setCollapseSignal] = useState(0);
   const [renamingTableKey, setRenamingTableKey] = useState<string | null>(null);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
@@ -433,8 +448,64 @@ export function SqlExplorer({
           className="h-[22px] min-w-0 flex-1 rounded-md border border-border-default bg-bg-inset px-2 text-body-sm text-fg-base placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
         />
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="py-[5px]">
+      {children !== undefined ? (
+        <div
+          role="tablist"
+          aria-label={t('sqlWorkspace.explorer.viewLabel')}
+          data-testid="sql-explorer-view-tabs"
+          className="grid shrink-0 grid-cols-3 gap-0.5 border-b border-border-subtle bg-bg-panel px-1.5 py-1"
+        >
+          {(
+            [
+              ['schema', 'sqlWorkspace.explorer.tabSchema', 'sql-explorer-tab-schema'],
+              ['queries', 'sqlWorkspace.explorer.tabQueries', 'sql-explorer-tab-queries'],
+              ['split', 'sqlWorkspace.explorer.tabAll', 'sql-explorer-tab-all'],
+            ] as const
+          ).map(([id, labelKey, testId], index, tabs) => {
+            const selected = activeSection === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                tabIndex={selected ? 0 : -1}
+                aria-selected={selected}
+                data-testid={testId}
+                onClick={() => selectSection(id)}
+                onKeyDown={(event) => {
+                  let nextIndex: number | null = null;
+                  if (event.key === 'ArrowRight') nextIndex = (index + 1) % tabs.length;
+                  else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + tabs.length) % tabs.length;
+                  else if (event.key === 'Home') nextIndex = 0;
+                  else if (event.key === 'End') nextIndex = tabs.length - 1;
+                  if (nextIndex === null) return;
+                  event.preventDefault();
+                  const target = tabs[nextIndex]!;
+                  selectSection(target[0]);
+                  event.currentTarget.parentElement
+                    ?.querySelector<HTMLButtonElement>(`[data-testid="${target[2]}"]`)
+                    ?.focus();
+                }}
+                className={cn(
+                  'focus-ring rounded border px-1.5 py-0.5 text-center font-mono text-micro font-medium transition-colors',
+                  selected
+                    ? 'border-border-default bg-bg-panel-alt text-fg-base shadow-2xs'
+                    : 'border-transparent text-fg-subtle hover:text-fg-muted'
+                )}
+              >
+                {t(labelKey)}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+      {showSchema ? (
+        <div
+          // In Split view the schema keeps a few rows on screen; the queries pane gives up height first.
+          className={cn('flex-1 overflow-y-auto', showQueries ? 'min-h-24' : 'min-h-0')}
+          data-testid="sql-explorer-schema-pane"
+        >
+          <div className="py-[5px]">
           {remote ? (
             renderRemoteTree(collapseSignal)
           ) : (
@@ -608,9 +679,20 @@ export function SqlExplorer({
               ) : null}
             </>
           )}
+          </div>
         </div>
-        {children}
-      </div>
+      ) : null}
+      {showQueries ? (
+        <div
+          data-testid="sql-explorer-queries-pane"
+          className={cn(
+            'min-h-0 overflow-y-auto',
+            activeSection === 'queries' ? 'flex-1' : 'max-h-[38%] shrink'
+          )}
+        >
+          {children}
+        </div>
+      ) : null}
       {footer ? <div className="shrink-0 border-t border-border-subtle">{footer}</div> : null}
     </section>
   );

@@ -33,7 +33,10 @@ async function addCell(page: Page, language: string, code: string): Promise<Loca
   await page.getByTestId('notebook-cells-append-code').click();
   await expect(rows).toHaveCount(before + 1);
   const row = rows.nth(before);
-  await row.getByTestId('notebook-code-cell-language').selectOption(language);
+  if ((await row.getByTestId('notebook-code-cell-language').getAttribute('data-language')) !== language) {
+    await row.getByTestId('notebook-code-cell-language').click();
+    await row.getByTestId(`notebook-language-option-${language}`).click();
+  }
   await editCell(page, row, code);
   return row;
 }
@@ -64,7 +67,8 @@ for (const language of ['en', 'es'] as const) {
     await expect(page.getByTestId('notebook-view')).toBeVisible();
 
     const python = page.getByTestId('notebook-code-cell-row').first();
-    await python.getByTestId('notebook-code-cell-language').selectOption('python');
+    await python.getByTestId('notebook-code-cell-language').click();
+    await python.getByTestId('notebook-language-option-python').click();
     await editCell(page, python, 'readings = list(range(100000))\nhuge = 2 ** 20000\nlabels = {f"k{i}": i for i in range(2000)}');
     await runCell(python);
     // The tag counts the whole value, not the part that fits on the line.

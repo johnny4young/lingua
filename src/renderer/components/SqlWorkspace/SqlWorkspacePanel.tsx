@@ -39,7 +39,7 @@ import { useInstantPreviewActive, useInstantSqlChannel } from './instantSqlChann
 import { SqlResultPreview, type SqlResultSource } from './SqlResultPreview';
 import { AskSqlButton } from './AskSqlButton';
 import { SqlStarterPrompts } from './SqlStarterPrompts';
-import { SqlExplorer } from './SqlExplorer';
+import { SqlExplorer, type SqlExplorerSection } from './SqlExplorer';
 import { SqlExplorerLayout } from './SqlExplorerLayout';
 import { toggleSqlExplorer, useSqlExplorerDrawerStore } from '../../stores/sqlExplorerDrawerStore';
 import { ResizeHandle } from '../ui/ResizeHandle';
@@ -98,6 +98,7 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
   const instantEnabled = useSettingsStore((state) => state.sqlWorkspaceInstantPreview);
 
   const [explorerFilter, setExplorerFilter] = useState('');
+  const [explorerSection, setExplorerSection] = useState<SqlExplorerSection>('split');
   const [collapsedInstantQueryIds, setCollapsedInstantQueryIds] = useState<ReadonlySet<string>>(new Set());
   const [dismissedRemoteHintConnIds, setDismissedRemoteHintConnIds] = useState<ReadonlySet<string>>(new Set());
   useEffect(() => {
@@ -116,11 +117,15 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
   const editorPaneRef = useRef<HTMLDivElement | null>(null);
 
   const invalidateForeignKeysRef = useRef<() => void>(() => {});
-  const createSampleQueryRef = useRef<(sql: string, name: string) => void>(() => {});
+  const createSampleQueryRef = useRef<(sql: string, name: string, connectionId?: string | null) => void>(() => {});
   const localCatalog = useSqlLocalCatalog({
     queryTimeoutMs,
     onInvalidateForeignKeys: useCallback(() => invalidateForeignKeysRef.current(), []),
-    onCreateSampleQuery: useCallback((sql: string, name: string) => createSampleQueryRef.current(sql, name), []),
+    onCreateSampleQuery: useCallback(
+      (sql: string, name: string, connectionId?: string | null) =>
+        createSampleQueryRef.current(sql, name, connectionId),
+      []
+    ),
   });
   const {
     storageMode,
@@ -421,6 +426,8 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
       storageUsageLabel={storageUsageLabel}
       filter={explorerFilter}
       onFilterChange={setExplorerFilter}
+      section={explorerSection}
+      onSectionChange={setExplorerSection}
       {...(remote.renderRemoteTree ? { renderRemoteTree: remote.renderRemoteTree } : {})}
       footer={<><ProjectLinguaSyncButtons surface="sql" className="flex items-center gap-1 border-b border-border-subtle px-2 py-1.5" />{importButton(false)}</>}
     >
@@ -445,6 +452,7 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
         {...(activeConnection ? { connectionId: activeConnection.id } : {})}
         connectionLabel={activeConnection?.name ?? t('sqlWorkspace.connection.localName')}
         open={historyOpen}
+        bounded={explorerSection === 'split'}
         onToggle={() => setHistoryOpen((open) => !open)}
         onOpenEntry={tabActions.openHistoryEntry}
         onClear={() => useWorkspaceSqlStore.getState().clearSqlHistory(activeConnection?.id ?? null)}
@@ -671,6 +679,28 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
     </Group>
   );
 
+  const hasMixedConnections = useMemo(() => {
+    const keys = new Set(openQueries.map((q) => q.connectionId ?? '__local__'));
+    return keys.size > 1;
+  }, [openQueries]);
+  const connectionBadgeFor = useCallback(
+    (connectionId: string | undefined) => {
+      if (!connectionId) {
+        return hasMixedConnections
+          ? { label: t('sqlWorkspace.connection.localName'), tone: 'local' as const }
+          : null;
+      }
+      const conn =
+        connectionCatalog?.connections.find((entry) => entry.id === connectionId) ??
+        connectionCatalog?.adhoc.find((entry) => entry.id === connectionId);
+      return {
+        label: conn?.name ?? connectionId,
+        tone: conn ? toneOf(conn.env) : ('none' as const),
+      };
+    },
+    [connectionCatalog, hasMixedConnections, t]
+  );
+
   const main = (
     <div className="flex h-full min-h-0 flex-col">
       {openQueries.length > 0 ? (
@@ -683,6 +713,7 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
           onCreate={() => handleCreate()}
           freeHint={tier === 'free' ? t('sqlWorkspace.tabs.freeHint') : null}
           tone={activeConnection ? toneOf(activeConnection.env) : 'local'}
+          connectionBadgeFor={connectionBadgeFor}
         />
       ) : null}
       <div className="min-h-0 flex-1">{split}</div>
@@ -708,7 +739,10 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
         importInput={importButton}
         onCreate={() => handleCreate()}
         onImport={handlePickImport}
-        onShowHistory={() => setHistoryOpen(true)}
+        onShowHistory={() => {
+          setHistoryOpen(true);
+          setExplorerSection((current) => (current === 'schema' ? 'queries' : current));
+        }}
         isImportBusy={importBusy}
       />
       <SqlWorkspaceOverlays

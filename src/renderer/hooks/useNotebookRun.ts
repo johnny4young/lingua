@@ -27,6 +27,7 @@ import { e2eFixedDurationMs } from '../testing/e2eDurations';
 import { useCallback, useRef, useState } from 'react';
 import {
   isNotebookCodeCell,
+  isValidNotebookOutputVar,
   type NotebookCellLanguage,
   type NotebookCellOutputV1,
   type NotebookCellV1,
@@ -68,15 +69,29 @@ function namesMadeBySameKernel(
   const names = new Set<string>();
   for (const cell of slice.notebook.cells) {
     if (cell.id === cellId) break;
-    if (cell.kind !== 'code' || cell.language !== language) continue;
-    for (const name of slice.cellVarFlow?.[cell.id]?.produces ?? []) names.add(name);
+    if (cell.kind !== 'code') continue;
+    if (cell.language === language) {
+      const flow = slice.cellVarFlow?.[cell.id];
+      // SQL cells below see tables, not the rows a cell bound with outputVar.
+      for (const name of (language === 'sql' ? flow?.madeRelations : flow?.produces) ?? []) names.add(name);
+    } else if (
+      language === 'python' &&
+      cell.language === 'sql' &&
+      isValidNotebookOutputVar(cell.outputVar) &&
+      slice.cellVarFlow?.[cell.id]?.produces?.includes(cell.outputVar)
+    ) {
+      names.add(cell.outputVar);
+    }
   }
   return [...names];
 }
 
-/** Tables and views a SQL cell made in this session; a notebook file never decides what gets dropped. */
+/**
+ * Tables and views a SQL cell made in this session; `replacedRelations` intersects with `effects.made`.
+ * Never `produces`: its bound outputVar name could match a table made elsewhere, which would be dropped.
+ */
 function relationsMadeBy(tabId: string, cellId: string): ReadonlyArray<string> {
-  return useNotebookStore.getState().notebooks[tabId]?.cellVarFlow?.[cellId]?.produces ?? [];
+  return useNotebookStore.getState().notebooks[tabId]?.cellVarFlow?.[cellId]?.madeRelations ?? [];
 }
 
 type NotebookSlice = NonNullable<ReturnType<typeof useNotebookStore.getState>['notebooks'][string]>;
@@ -210,9 +225,15 @@ export function useNotebookRun(): UseNotebookRunResult {
       try {
         const result = await runNotebookCell({
           tabId,
+          cellId: cell.id,
           language: cell.language,
           source: cell.source,
-          ...(cell.language === 'sql' ? { replaces: relationsMadeBy(tabId, cell.id) } : {}),
+          ...(cell.language === 'sql'
+            ? {
+                replaces: relationsMadeBy(tabId, cell.id),
+                ...(cell.outputVar ? { outputVar: cell.outputVar } : {}),
+              }
+            : {}),
         });
         // Measure only the kernel round-trip; timing lives in
         // the hook, never in `notebookSession`, to keep the kernel file
@@ -270,6 +291,7 @@ export function useNotebookRun(): UseNotebookRunResult {
         store.setCellVarFlow(tabId, cellId, {
           uses: deriveUsesKeys(cell.source, priorSandboxKeys, cell.language),
           produces: outcome.producedKeys,
+          madeRelations: outcome.madeRelations,
           sqlEngineGeneration: outcome.sqlEngineGeneration,
         });
         // The engine dropped its tables while the cell ran, after the drop marked cells stale.
@@ -469,7 +491,9 @@ export function useNotebookRun(): UseNotebookRunResult {
       // SQL cell's tables are still there unless the engine dropped them, and
       // only stale SQL cells or those whose tables are gone run again.
       const keepsSql = (cell: NotebookCellV1) =>
-        slice.cellRunStatus[cell.id] !== 'stale' && !ranOnDroppedEngine(slice, cell.id);
+        !(cell.kind === 'code' && isValidNotebookOutputVar(cell.outputVar)) &&
+        slice.cellRunStatus[cell.id] !== 'stale' &&
+        !ranOnDroppedEngine(slice, cell.id);
       const replay = slice.notebook.cells
         .slice(0, lastStaleIndex + 1)
         .filter(
@@ -517,6 +541,22 @@ export function useNotebookRun(): UseNotebookRunResult {
           if (kept.index > firstRerunSqlIndex) continue;
           if (store.getCellRunStatus(tabId, kept.id) === 'stale') {
             store.setCellRunStatus(tabId, kept.id, kept.status);
+          }
+        }
+        if (sameNotebook) {
+          for (const cell of slice.notebook.cells.slice(lastStaleIndex + 1)) {
+            if (
+              cell.kind === 'code' &&
+              cell.language === 'sql' &&
+              isValidNotebookOutputVar(cell.outputVar) &&
+              hasNotebookExecutionEvidence(
+                cell,
+                slice.cellRunStatus[cell.id],
+                slice.cellExecutionOrder?.[cell.id]
+              )
+            ) {
+              store.setCellRunStatus(tabId, cell.id, 'stale');
+            }
           }
         }
         if (runCount > 0 && terminalStatus) {
