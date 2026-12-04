@@ -290,7 +290,7 @@ describe('ProjectTerminalPanel', () => {
     try {
       const first = render(<ProjectTerminalPanel binding={binding} />);
       await user.click(screen.getByTestId('project-terminal-start'));
-      await screen.findByTestId('project-terminal-xterm');
+      setElementSize(await screen.findByTestId('project-terminal-xterm'), 784, 208);
       act(() => frames.flush());
       act(() => dataListener?.({ sessionId: 'session-a', data: 'one\r\n' }));
       act(() => frames.flush());
@@ -298,12 +298,40 @@ describe('ProjectTerminalPanel', () => {
 
       act(() => dataListener?.({ sessionId: 'session-a', data: 'two\r\n' }));
       render(<ProjectTerminalPanel binding={binding} />);
-      await screen.findByTestId('project-terminal-xterm');
+      setElementSize(await screen.findByTestId('project-terminal-xterm'), 784, 208);
       act(() => frames.flush());
 
+      expect(xterm.fitCalls).toBe(2);
       expect(xterm.instances.at(-1)?.write).toHaveBeenCalledWith('one\r\ntwo\r\n');
       const acked = ack.mock.calls.reduce((sum, call) => sum + (call[1] as number), 0);
       expect(acked).toBe('one\r\ntwo\r\n'.length);
+      expect(resize).not.toHaveBeenCalled();
+    } finally {
+      frames.restore();
+    }
+  });
+
+  it('sends no resize to a restarted session that already has the fitted size', async () => {
+    const user = userEvent.setup();
+    const frames = createManualAnimationFrames();
+    try {
+      render(<ProjectTerminalPanel binding={binding} />);
+      await user.click(screen.getByTestId('project-terminal-start'));
+      setElementSize(await screen.findByTestId('project-terminal-xterm'), 784, 208);
+      act(() => frames.flush());
+      act(() =>
+        exitListener?.({ sessionId: 'session-a', exitCode: 0, signal: 0, reason: 'exited' })
+      );
+
+      start.mockResolvedValueOnce({ ok: true, sessionId: 'session-b', shellName: 'zsh' });
+      await user.click(screen.getByTestId('project-terminal-restart'));
+      await screen.findByText('zsh · active');
+      const [, cols, rows] = start.mock.calls.at(-1) as [unknown, number, number];
+      xterm.nextFitSize = { cols, rows };
+      setElementSize(await screen.findByTestId('project-terminal-xterm'), 784, 208);
+      act(() => frames.flush());
+
+      expect(xterm.fitCalls).toBe(2);
       expect(resize).not.toHaveBeenCalled();
     } finally {
       frames.restore();

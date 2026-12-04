@@ -292,7 +292,8 @@ The plugin model is intentionally manifest-only. There is no facility to load ar
   still selects text, and hovering a hyperlink shows where it goes. While the
   terminal has focus, programs can copy to the clipboard with OSC 52 (as
   `nvim`, `tmux` and coding agents do) but cannot read it back. Emoji and wide
-  characters use Unicode 11 widths.
+  characters use Unicode 11 widths. `Ctrl+S` and `Ctrl+Q` go to the shell, as
+  in any terminal.
 - Lingua chooses an absolute system shell, filters inherited environment
   variables, bounds input and retained output, and stops the session when the
   project closes, the window is destroyed, or the app quits.

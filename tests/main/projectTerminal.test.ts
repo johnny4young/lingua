@@ -407,6 +407,27 @@ describe('project terminal output coalescing and flow control', () => {
     }
   });
 
+  it('does not pause a PTY whose exit flush crosses the high watermark', async () => {
+    vi.useFakeTimers();
+    try {
+      const { pty, start } = harness(36);
+      const result = await start();
+      if (!result.ok) throw new Error('expected terminal start');
+      pty.emit('data', 'a');
+      // Seven 32 KiB flushes leave the session just under the watermark.
+      const chunk = 'k'.repeat(32 * 1024);
+      for (let i = 0; i < 7; i += 1) pty.emit('data', chunk);
+      // One char short of a flush, so only the exit flush reaches 256 KiB.
+      pty.emit('data', 't'.repeat(32 * 1024 - 1));
+      expect(pty.pause).not.toHaveBeenCalled();
+      pty.emit('exit', { exitCode: 0, signal: 0 });
+      expect(pty.pause).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('drains a paused PTY once its shell exits, so the last output is not dropped', async () => {
     vi.useFakeTimers();
     let alive: 'yes' | 'eperm' | 'gone' = 'yes';
@@ -432,7 +453,10 @@ describe('project terminal output coalescing and flow control', () => {
       vi.advanceTimersByTime(25);
       expect(pty.resume).toHaveBeenCalledTimes(1);
       const probes = killSpy.mock.calls.length;
+      // The rest of the buffered output still flows past the watermark without another pause.
+      for (let i = 0; i < 4; i += 1) pty.emit('data', chunk);
       vi.advanceTimersByTime(200);
+      expect(pty.pause).toHaveBeenCalledTimes(1);
       expect(killSpy.mock.calls.length).toBe(probes);
     } finally {
       killSpy.mockRestore();

@@ -79,6 +79,8 @@ interface ActiveProjectTerminal {
   unackedChars: number;
   paused: boolean;
   pausedExitPoll?: ReturnType<typeof setInterval>;
+  // Seen dead by the paused-exit poll; node-pty fires onExit only once the PTY is drained.
+  shellGone?: boolean;
 }
 
 const sessions = new Map<string, ActiveProjectTerminal>();
@@ -215,7 +217,9 @@ function pauseSessionPty(session: ActiveProjectTerminal): void {
   if (typeof pid !== 'number' || pid <= 0) return;
   // Drain once the shell is gone so its last output is read before node-pty closes the PTY.
   const poll = setInterval(() => {
-    if (!isPidAlive(pid)) resumeSessionPty(session);
+    if (isPidAlive(pid)) return;
+    session.shellGone = true;
+    resumeSessionPty(session);
   }, PAUSED_EXIT_POLL_MS);
   poll.unref?.();
   session.pausedExitPoll = poll;
@@ -227,7 +231,13 @@ function emitOutput(session: ActiveProjectTerminal, data: string): void {
     return;
   }
   session.unackedChars += data.length;
-  if (!session.paused && session.unackedChars >= PROJECT_TERMINAL_FLOW_HIGH_WATERMARK_CHARS) {
+  // Once the shell is gone, its remaining output drains without pausing again.
+  if (
+    !session.paused &&
+    !session.processExited &&
+    !session.shellGone &&
+    session.unackedChars >= PROJECT_TERMINAL_FLOW_HIGH_WATERMARK_CHARS
+  ) {
     pauseSessionPty(session);
   }
   session.callbacks.onData({ sessionId: session.sessionId, data });
