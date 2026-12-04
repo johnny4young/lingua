@@ -24,6 +24,7 @@ export interface SqlImportColumnMap {
 
 export type SqlImportTarget =
   | { mode: 'new'; table: string }
+  | { mode: 'replace'; table: string }
   | { mode: 'existing'; table: string; schema?: string; columns: ReadonlyArray<{ name: string; type: string }> };
 
 const SAFE_TYPE = /^[A-Za-z][A-Za-z0-9_ ,()[\]]*$/;
@@ -55,7 +56,9 @@ export function defaultMapping(
   sourceColumns: ReadonlyArray<string>,
   target: SqlImportTarget
 ): SqlImportColumnMap[] {
-  if (target.mode === 'new') return sourceColumns.map((source) => ({ source, target: source }));
+  if (target.mode === 'new' || target.mode === 'replace') {
+    return sourceColumns.map((source) => ({ source, target: source }));
+  }
   return sourceColumns.map((source) => ({
     source,
     target: target.columns.find((column) => column.name.toLowerCase() === source.toLowerCase())?.name ?? null,
@@ -87,12 +90,15 @@ export function buildImportStatements(args: {
   const { format, file, csv, target, mapping } = args;
   const reader = readerSql(format, file, csv);
   const mapped = mapping.filter((entry): entry is { source: string; target: string } => entry.target !== null);
-  if (target.mode === 'new') {
+  if (target.mode === 'new' || target.mode === 'replace') {
     const identity = mapped.length === mapping.length && mapped.every((entry) => entry.source === entry.target);
     const select = identity
       ? '*'
       : mapped.map((entry) => `${quote(entry.source)} AS ${quote(entry.target.trim())}`).join(', ');
-    return [`CREATE TABLE ${quote(target.table)} AS SELECT ${select} FROM ${reader}`];
+    const create = `CREATE TABLE ${quote(target.table)} AS SELECT ${select} FROM ${reader}`;
+    return target.mode === 'replace'
+      ? ['BEGIN TRANSACTION', `DROP TABLE IF EXISTS ${quote(target.table)}`, create, 'COMMIT']
+      : [create];
   }
   const table = quoteSqlTableReference(target.table, target.schema);
   const typeOf = new Map(target.columns.map((column) => [column.name, column.type]));

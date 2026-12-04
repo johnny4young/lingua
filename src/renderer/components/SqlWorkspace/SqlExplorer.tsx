@@ -1,5 +1,5 @@
-import { ChevronsDownUp, Download, PanelLeftClose, RefreshCw, Sparkles } from 'lucide-react';
-import { useMemo, useState, type ReactNode } from 'react';
+import { ChevronsDownUp, Download, PanelLeftClose, Pencil, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '../../utils/cn';
 import { formatNumber } from '../../i18n/formatNumber';
@@ -31,6 +31,9 @@ const SYSTEM_SCHEMA = 'information_schema';
 const ICON_BUTTON =
   'focus-ring inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-fg-subtle transition-colors hover:bg-bg-panel-alt hover:text-fg-base disabled:cursor-not-allowed disabled:opacity-40';
 
+const ROW_ACTION =
+  'inline-flex h-4 w-4 items-center justify-center rounded text-fg-subtle transition-colors hover:text-fg-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:cursor-not-allowed disabled:opacity-40';
+
 export interface SqlExplorerProps {
   catalog: SqlCatalog;
   isLoading: boolean;
@@ -42,7 +45,13 @@ export interface SqlExplorerProps {
   openedTableName?: string | null;
   onFold: () => void;
   onImportFile: (file: File, source: SqlImportSource) => void;
+  onImportFiles?: (files: ReadonlyArray<File>, source: SqlImportSource) => void;
   isImportBusy: boolean;
+  onDropTable?: (table: SqlSchemaTable) => void;
+  onRenameTable?: (table: SqlSchemaTable, nextName: string) => void | Promise<unknown>;
+  canRefreshTable?: (table: SqlSchemaTable) => boolean;
+  onRefreshTable?: (table: SqlSchemaTable) => void;
+  refreshingTables?: ReadonlySet<string>;
   onTrySample: () => void;
   isCreatingSample?: boolean;
   storageMode: SqlStorageMode;
@@ -67,7 +76,13 @@ export function SqlExplorer({
   openedTableName = null,
   onFold,
   onImportFile,
+  onImportFiles,
   isImportBusy,
+  onDropTable,
+  onRenameTable,
+  canRefreshTable,
+  onRefreshTable,
+  refreshingTables,
   onTrySample,
   isCreatingSample = false,
   storageMode,
@@ -82,6 +97,16 @@ export function SqlExplorer({
   const { t, i18n } = useTranslation();
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(DEFAULT_EXPANDED_NODES);
   const [collapseSignal, setCollapseSignal] = useState(0);
+  const [renamingTableKey, setRenamingTableKey] = useState<string | null>(null);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const renameCommittedRef = useRef(false);
+  useEffect(() => {
+    if (renamingTableKey !== null) {
+      renameCommittedRef.current = false;
+      renameInputRef.current?.focus();
+      renameInputRef.current?.select();
+    }
+  }, [renamingTableKey]);
   const remote = renderRemoteTree !== undefined;
   const combo = useShortcutLabel('view-toggle-sidebar');
   const foldLabel = combo
@@ -91,6 +116,13 @@ export function SqlExplorer({
     onFile: file => {
       if (!isImportBusy && !remote) onImportFile(file, 'drop');
     },
+    ...(onImportFiles
+      ? {
+          onFiles: (files: ReadonlyArray<File>) => {
+            if (!isImportBusy && !remote) onImportFiles(files, 'drop');
+          },
+        }
+      : {}),
     // Files become Local tables, so the tree of another connection takes none.
     accept: item => !isImportBusy && !remote && acceptImportItem(item),
   });
@@ -126,12 +158,21 @@ export function SqlExplorer({
     const open = expanded.has(key);
     const selected = openedTableName === table.name;
     const hasColumns = (table.columns?.length ?? 0) > 0;
+    const isRenaming = renamingTableKey === key;
+    const rawName = table.sqlName ?? table.name;
+    const isRefreshing = refreshingTables?.has(table.name) === true;
+    const inMainSchema = table.schemaName === undefined || table.schemaName === 'main';
+    const refreshable = canRefreshTable?.(table) === true && onRefreshTable !== undefined;
+    const renameable = inMainSchema && onRenameTable !== undefined;
+    const droppable = inMainSchema && onDropTable !== undefined;
+    const hasActions = refreshable || renameable || droppable;
+    const isView = table.kind === 'view';
     return (
       <li key={table.name}>
         <div
           style={{ paddingLeft: 8 + depth * 12 }}
           className={cn(
-            'group flex h-5 items-center gap-[5px] pr-2.5 font-mono text-caption',
+            'group flex h-5 items-center gap-[5px] pr-2 font-mono text-caption',
             selected
               ? 'bg-accent-tint font-semibold'
               : 'hover:bg-bg-panel-alt'
@@ -152,50 +193,161 @@ export function SqlExplorer({
           >
             <span aria-hidden="true">{open ? '▾' : '▸'}</span>
           </button>
-          <button
-            type="button"
-            onClick={() => onOpenTable(table)}
-            data-testid="sql-explorer-table"
-            data-table-name={table.name}
-            aria-current={selected ? 'true' : undefined}
-            title={t('sqlWorkspace.explorer.openTable', { name: table.name })}
-            className={cn(
-              'focus-ring min-w-0 flex-1 truncate text-left',
-              selected ? 'text-accent-fg' : 'text-fg-muted group-hover:text-fg-base'
-            )}
-          >
-            {table.sqlName ?? table.name}
-          </button>
-          {table.rowCount !== undefined ? (
-            <span
-              data-testid="sql-explorer-row-count"
-              title={t('sqlWorkspace.explorer.rowCount', { count: table.rowCount })}
-              className="shrink-0 tabular-nums text-fg-subtle"
+          {isRenaming ? (
+            <input
+              ref={renameInputRef}
+              type="text"
+              defaultValue={rawName}
+              aria-label={t('sqlWorkspace.explorer.renameAria', { name: table.name })}
+              data-testid="sql-explorer-table-rename-input"
+              data-table-name={table.name}
+              spellCheck={false}
+              autoComplete="off"
+              className="min-w-0 flex-1 rounded bg-bg-inset px-1 font-mono text-caption text-fg-base outline-none ring-1 ring-border-strong"
+              onBlur={(event) => {
+                if (renameCommittedRef.current) return;
+                renameCommittedRef.current = true;
+                const next = event.target.value.trim();
+                setRenamingTableKey(null);
+                if (next.length > 0 && next !== rawName) {
+                  void onRenameTable?.(table, next);
+                }
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  event.currentTarget.blur();
+                } else if (event.key === 'Escape') {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  renameCommittedRef.current = true;
+                  setRenamingTableKey(null);
+                }
+              }}
+            />
+          ) : (
+            <button
+              type="button"
+              onClick={() => onOpenTable(table)}
+              data-testid="sql-explorer-table"
+              data-table-name={table.name}
+              aria-current={selected ? 'true' : undefined}
+              title={t('sqlWorkspace.explorer.openTable', { name: table.name })}
+              className={cn(
+                'focus-ring min-w-0 flex-1 truncate text-left',
+                selected ? 'text-accent-fg' : 'text-fg-muted group-hover:text-fg-base'
+              )}
             >
-              {formatNumber(table.rowCount, i18n.language)}
+              {rawName}
+            </button>
+          )}
+          {isRenaming ? null : (
+            <span className="grid shrink-0 items-center justify-items-end">
+              <span
+                className={cn(
+                  'flex items-center gap-[5px] transition-opacity [grid-area:1/1]',
+                  hasActions && 'group-focus-within:opacity-0 group-hover:opacity-0',
+                  isRefreshing && 'opacity-0'
+                )}
+              >
+                {table.rowCount !== undefined ? (
+                  <span
+                    data-testid="sql-explorer-row-count"
+                    title={t('sqlWorkspace.explorer.rowCount', { count: table.rowCount })}
+                    className="shrink-0 tabular-nums text-fg-subtle"
+                  >
+                    {formatNumber(table.rowCount, i18n.language)}
+                  </span>
+                ) : null}
+                {table.copiedFrom ? (
+                  <span
+                    data-testid="sql-explorer-copied-from"
+                    title={t('sqlWorkspace.explorer.copiedFromTitle', {
+                      connection: table.copiedFrom.connection,
+                      date: new Date(table.copiedFrom.at).toLocaleString(i18n.language, { dateStyle: 'medium', timeStyle: 'short' }),
+                    })}
+                    className="max-w-[7rem] shrink-0 truncate text-micro text-fg-subtle"
+                  >
+                    {table.copiedFrom.connection}
+                  </span>
+                ) : null}
+                {table.source ? (
+                  <span
+                    data-testid="sql-explorer-source"
+                    title={t('sqlWorkspace.explorer.sourceTitle', { format: table.source })}
+                    className="shrink-0 text-micro text-fg-subtle"
+                  >
+                    {table.source}
+                  </span>
+                ) : null}
+              </span>
+              {hasActions ? (
+                <span
+                  className={cn(
+                    'flex items-center gap-0.5 transition-opacity [grid-area:1/1]',
+                    isRefreshing
+                      ? 'opacity-100'
+                      : 'pointer-events-none opacity-0 focus-within:pointer-events-auto focus-within:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100'
+                  )}
+                >
+                  {refreshable ? (
+                    <button
+                      type="button"
+                      disabled={isRefreshing}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onRefreshTable?.(table);
+                      }}
+                      aria-label={t('sqlWorkspace.explorer.refreshCopiedAria', { name: table.name })}
+                      title={t('sqlWorkspace.explorer.refreshCopied')}
+                      data-testid="sql-explorer-table-refresh"
+                      data-table-name={table.name}
+                      className={ROW_ACTION}
+                    >
+                      <RefreshCw size={11} aria-hidden="true" className={isRefreshing ? 'animate-spin' : undefined} />
+                    </button>
+                  ) : null}
+                  {renameable ? (
+                    <button
+                      type="button"
+                      disabled={isRefreshing}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setRenamingTableKey(key);
+                      }}
+                      aria-label={t('sqlWorkspace.explorer.renameAria', { name: table.name })}
+                      title={t('sqlWorkspace.explorer.rename')}
+                      data-testid="sql-explorer-table-rename"
+                      data-table-name={table.name}
+                      className={ROW_ACTION}
+                    >
+                      <Pencil size={11} aria-hidden="true" />
+                    </button>
+                  ) : null}
+                  {droppable ? (
+                    <button
+                      type="button"
+                      disabled={isRefreshing}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onDropTable?.(table);
+                      }}
+                      aria-label={t(
+                        isView ? 'sqlWorkspace.explorer.dropViewAria' : 'sqlWorkspace.explorer.dropTableAria',
+                        { name: table.name }
+                      )}
+                      title={t(isView ? 'sqlWorkspace.explorer.dropView' : 'sqlWorkspace.explorer.dropTable')}
+                      data-testid="sql-explorer-table-drop"
+                      data-table-name={table.name}
+                      className={cn(ROW_ACTION, 'hover:text-error-fg')}
+                    >
+                      <Trash2 size={11} aria-hidden="true" />
+                    </button>
+                  ) : null}
+                </span>
+              ) : null}
             </span>
-          ) : null}
-          {table.copiedFrom ? (
-            <span
-              data-testid="sql-explorer-copied-from"
-              title={t('sqlWorkspace.explorer.copiedFromTitle', {
-                connection: table.copiedFrom.connection,
-                date: new Date(table.copiedFrom.at).toLocaleString(i18n.language, { dateStyle: 'medium', timeStyle: 'short' }),
-              })}
-              className="max-w-[7rem] shrink-0 truncate text-micro text-fg-subtle"
-            >
-              {table.copiedFrom.connection}
-            </span>
-          ) : null}
-          {table.source ? (
-            <span
-              data-testid="sql-explorer-source"
-              title={t('sqlWorkspace.explorer.sourceTitle', { format: table.source })}
-              className="shrink-0 text-micro text-fg-subtle"
-            >
-              {table.source}
-            </span>
-          ) : null}
+          )}
         </div>
         {open && hasColumns ? (
           <ul role="list" data-testid="sql-explorer-columns">

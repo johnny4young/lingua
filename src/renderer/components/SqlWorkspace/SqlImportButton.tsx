@@ -7,6 +7,7 @@ interface SqlImportButtonProps {
   isBusy: boolean;
   isPreviewing: boolean;
   onImportFile: (file: File) => void;
+  onImportFiles?: (files: ReadonlyArray<File>) => void;
   /** Lets another control (the folded rail) open the same picker. */
   inputRef?: RefObject<HTMLInputElement | null>;
   /** Only the file input, for when the button itself is not on screen. */
@@ -18,6 +19,7 @@ export function SqlImportButton({
   isBusy,
   isPreviewing,
   onImportFile,
+  onImportFiles,
   inputRef: externalRef,
   inputOnly = false,
 }: SqlImportButtonProps) {
@@ -49,13 +51,15 @@ export function SqlImportButton({
       <input
         ref={inputRef}
         type="file"
+        multiple={onImportFiles !== undefined}
         accept={SQL_IMPORT_FILE_ACCEPT}
         disabled={isBusy}
         data-testid="sql-workspace-import-input"
         className="hidden"
         onChange={(event) => {
-          const file = event.target.files?.[0];
-          if (file) onImportFile(file);
+          const files = Array.from(event.target.files ?? []);
+          if (files.length > 1 && onImportFiles) onImportFiles(files);
+          else if (files[0]) onImportFile(files[0]);
           event.target.value = '';
         }}
       />

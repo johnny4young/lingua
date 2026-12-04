@@ -29,6 +29,7 @@ import {
 import { cn } from '../../utils/cn';
 import { ModalShell } from '../ui/ModalShell';
 import type { ImportPreview } from '../../runtime/duckdbClient';
+import type { SqlImportQueuePosition } from '../../hooks/useSqlImport';
 import type { SqlSchemaTable } from './sqlExplorerModel';
 
 const FORMAT_BADGE_LABEL: Readonly<Record<SqlImportFormat, string>> = {
@@ -57,19 +58,25 @@ export interface SqlImportPreviewModalProps {
   preview: ImportPreview;
   tableName: string;
   existingTableNames: ReadonlyArray<string>;
+  /** Unqualified base tables in `main` that may be replaced under `mode: 'new'`. */
+  replaceableTableNames?: ReadonlyArray<string>;
   /** Tables the rows can go into; views are left out. */
   tables: ReadonlyArray<SqlSchemaTable>;
   target: SqlImportModalTarget;
+  replaceExisting?: boolean;
+  queuePosition?: SqlImportQueuePosition | null;
   mapping: ReadonlyArray<SqlImportColumnMap>;
   csv: SqlImportCsvOptions;
   isImporting: boolean;
   /** The preview is being read again after a CSV option changed. */
   isPreviewing?: boolean;
   onTableNameChange: (name: string) => void;
+  onReplaceExistingChange?: (replace: boolean) => void;
   onTargetChange: (target: SqlImportModalTarget) => void;
   onMappingChange: (index: number, target: string | null) => void;
   onCsvChange: (csv: SqlImportCsvOptions) => void;
   onConfirm: () => void;
+  onSkip?: () => void;
   onCancel: () => void;
 }
 
@@ -78,17 +85,22 @@ export function SqlImportPreviewModal({
   preview,
   tableName,
   existingTableNames,
+  replaceableTableNames,
   tables,
   target,
+  replaceExisting = false,
+  queuePosition = null,
   mapping,
   csv,
   isImporting,
   isPreviewing = false,
   onTableNameChange,
+  onReplaceExistingChange,
   onTargetChange,
   onMappingChange,
   onCsvChange,
   onConfirm,
+  onSkip,
   onCancel,
 }: SqlImportPreviewModalProps) {
   const { t } = useTranslation();
@@ -102,21 +114,39 @@ export function SqlImportPreviewModal({
   );
   const baseTables = tables.filter((table) => table.kind !== 'view');
   const existing = target.mode === 'existing' ? baseTables.find((table) => table.name === target.table) : undefined;
-  const nameValid = target.mode === 'existing' ? existing !== undefined : isValidTableName(tableName) && !nameTaken;
+  const replaceablePool =
+    replaceableTableNames ??
+    baseTables
+      .filter((table) => table.schemaName === undefined || table.schemaName === 'main')
+      .map((table) => table.name);
+  const canReplaceTaken =
+    target.mode === 'new' &&
+    nameTaken &&
+    isValidTableName(tableName) &&
+    replaceablePool.some((name) => name.toLowerCase() === trimmedName.toLowerCase());
+  const replacing = canReplaceTaken && replaceExisting;
+  const nameValid =
+    target.mode === 'existing'
+      ? existing !== undefined
+      : isValidTableName(tableName) && (!nameTaken || replacing);
   const problem = mappingProblem(mapping);
   const canImport = nameValid && problem === null && !isImporting && !isPreviewing;
-  const nameHint = nameTaken
-    ? t('sqlWorkspace.import.nameTaken')
-    : nameValid
-      ? t('sqlWorkspace.import.tableNameHint')
-      : t('sqlWorkspace.import.invalidName');
+  const nameHint =
+    nameTaken && !replacing
+      ? t('sqlWorkspace.import.nameTaken')
+      : nameValid
+        ? t('sqlWorkspace.import.tableNameHint')
+        : t('sqlWorkspace.import.invalidName');
   const mappedCount = mapping.filter((entry) => entry.target !== null).length;
   const summary = !nameValid
     ? nameHint
     : problem !== null
       ? t(PROBLEM_KEY[problem])
       : target.mode === 'new'
-        ? t('sqlWorkspace.import.footerSummary', { name: trimmedName, count: preview.rowCount })
+        ? t(replacing ? 'sqlWorkspace.import.footerReplace' : 'sqlWorkspace.import.footerSummary', {
+            name: trimmedName,
+            count: preview.rowCount,
+          })
         : t('sqlWorkspace.import.footerInto', {
             name: target.table,
             count: preview.rowCount,
@@ -129,15 +159,12 @@ export function SqlImportPreviewModal({
 
   // Enter inside the name input submits the import — the modal's primary
   // action — when the name is valid. ModalShell owns Esc → cancel.
-  const handleNameKeyDown = useCallback(
-    (event: React.KeyboardEvent<HTMLInputElement>) => {
-      if (event.key === 'Enter') {
-        event.preventDefault();
-        if (canImport) onConfirm();
-      }
-    },
-    [canImport, onConfirm]
-  );
+  const handleNameKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      if (canImport) onConfirm();
+    }
+  };
 
   const sampleColumns = preview.columns;
   const hasRows = preview.sampleRows.length > 0;
@@ -154,13 +181,24 @@ export function SqlImportPreviewModal({
       headerClose="esc"
       icon={<Download size={16} aria-hidden="true" />}
       header={
-        <div className="min-w-0">
+        <div className="flex min-w-0 items-center gap-2.5">
           <h2
             id={titleId}
             className="truncate text-body-lg font-semibold tracking-[-0.01em] text-fg-base"
           >
             {t('sqlWorkspace.import.modalTitle')}
           </h2>
+          {queuePosition && queuePosition.total > 1 ? (
+            <span
+              data-testid="sql-import-modal-queue"
+              className="shrink-0 rounded-full border border-border-default bg-bg-inset px-2 py-0.5 font-mono text-micro tabular-nums text-fg-muted"
+            >
+              {t('sqlWorkspace.import.queueBadge', {
+                index: queuePosition.index,
+                total: queuePosition.total,
+              })}
+            </span>
+          ) : null}
         </div>
       }
       footerLegend={
@@ -184,8 +222,23 @@ export function SqlImportPreviewModal({
             ) : (
               <Download size={13} aria-hidden="true" />
             )}
-            {t('sqlWorkspace.import.confirm')}
+            {t(replacing ? 'sqlWorkspace.import.replaceConfirm' : 'sqlWorkspace.import.confirm')}
           </button>
+          {queuePosition && queuePosition.index < queuePosition.total && onSkip ? (
+            <button
+              type="button"
+              data-testid="sql-import-modal-skip"
+              onClick={onSkip}
+              disabled={isImporting || isPreviewing}
+              className={cn(
+                'focus-ring inline-flex items-center rounded-md border border-border-subtle bg-bg-panel-alt px-3 py-1.5 text-body-sm font-medium text-fg-muted transition-colors',
+                'hover:border-border-strong hover:text-fg-base',
+                'disabled:cursor-not-allowed disabled:opacity-40'
+              )}
+            >
+              {t('sqlWorkspace.import.skip')}
+            </button>
+          ) : null}
           <button
             type="button"
             data-testid="sql-import-modal-cancel"
@@ -301,13 +354,28 @@ export function SqlImportPreviewModal({
             </div>
           </div>
           {target.mode === 'new' ? (
-            <p
-              id={nameHintId}
-              data-testid="sql-import-modal-name-hint"
-              className={cn('text-caption', nameValid ? 'text-fg-subtle' : 'text-error')}
-            >
-              {nameHint}
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p
+                id={nameHintId}
+                data-testid="sql-import-modal-name-hint"
+                className={cn('text-caption', nameValid ? 'text-fg-subtle' : 'text-error')}
+              >
+                {nameHint}
+              </p>
+              {canReplaceTaken && onReplaceExistingChange ? (
+                <label className="inline-flex items-center gap-1.5 text-caption text-fg-muted">
+                  <input
+                    type="checkbox"
+                    checked={replaceExisting}
+                    disabled={isImporting || isPreviewing}
+                    onChange={(event) => onReplaceExistingChange(event.target.checked)}
+                    data-testid="sql-import-replace-existing"
+                    className="focus-ring accent-accent"
+                  />
+                  {t('sqlWorkspace.import.replaceExisting')}
+                </label>
+              ) : null}
+            </div>
           ) : null}
         </div>
 

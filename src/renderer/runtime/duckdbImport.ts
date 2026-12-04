@@ -196,6 +196,7 @@ export async function copyBatchesIntoTableWithEngine(
     sourceNames: ReadonlyArray<string>;
     batches: AsyncIterable<ReadonlyArray<Record<string, unknown>>>;
     origin: LocalCopyOrigin;
+    replace?: boolean;
     signal?: AbortSignal;
   }
 ): Promise<{ rowCount: number }> {
@@ -210,6 +211,9 @@ export async function copyBatchesIntoTableWithEngine(
   try {
     await connection.query('BEGIN TRANSACTION');
     open = true;
+    if (args.replace) {
+      await connection.query(`DROP TABLE IF EXISTS ${quoteSqlTableReference(args.table)}`);
+    }
     await connection.query(localCopyCreate(args.table, args.columns));
     for await (const batch of args.batches) {
       if (args.signal?.aborted) throw new DOMException('The copy was cancelled.', 'AbortError');

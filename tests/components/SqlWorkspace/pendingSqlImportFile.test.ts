@@ -2,6 +2,7 @@ import { renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   requestSqlImportFile,
+  requestSqlImportFiles,
   useSqlImportFileRequest,
   type SqlImportFileBlock,
 } from '@/components/SqlWorkspace/pendingSqlSample';
@@ -21,6 +22,31 @@ beforeEach(() => {
 });
 
 describe('useSqlImportFileRequest', () => {
+  it('tells the user when a window drop overflows the import queue', () => {
+    const apply = vi.fn();
+    const applyBatch = vi.fn();
+    renderHook(() => useSqlImportFileRequest(apply, null, true, applyBatch));
+
+    requestSqlImportFiles(Array.from({ length: 23 }, (_, i) => csv(`f${i}.csv`)));
+
+    expect(applyBatch.mock.calls[0]?.[0]).toHaveLength(20);
+    expect(pushInfoNotice).toHaveBeenCalledWith('universalDrop.sqlImportQueueFull', {
+      values: { limit: 20, count: 3 },
+    });
+  });
+
+  it('reports only the busy notice when an overflowing drop is refused', () => {
+    const apply = vi.fn();
+    renderHook(() => useSqlImportFileRequest(apply, 'busy', true, vi.fn()));
+
+    requestSqlImportFiles(Array.from({ length: 23 }, (_, i) => csv(`b${i}.csv`)));
+
+    expect(pushInfoNotice).toHaveBeenCalledOnce();
+    expect(pushInfoNotice).toHaveBeenCalledWith('universalDrop.sqlImportBusy', {
+      values: { name: 'b0.csv' },
+    });
+  });
+
   it('hands a window drop to the import when the panel is idle', () => {
     const apply = vi.fn();
     renderHook(() => useSqlImportFileRequest(apply, null));
@@ -70,5 +96,18 @@ describe('useSqlImportFileRequest', () => {
     expect(pushInfoNotice).toHaveBeenCalledWith('universalDrop.sqlImportRemote', {
       values: { name: 'cold.csv' },
     });
+  });
+
+  it('delivers a multi-file batch in one call when applyBatch is provided', () => {
+    const apply = vi.fn();
+    const applyBatch = vi.fn();
+    renderHook(() => useSqlImportFileRequest(apply, null, true, applyBatch));
+
+    const first = csv('events.csv');
+    const second = csv('campaigns.csv');
+    requestSqlImportFiles([first, second]);
+
+    expect(applyBatch).toHaveBeenCalledWith([first, second]);
+    expect(apply).not.toHaveBeenCalled();
   });
 });

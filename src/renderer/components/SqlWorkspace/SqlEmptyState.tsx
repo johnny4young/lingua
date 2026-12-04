@@ -17,11 +17,13 @@ import { EmptyState } from '../ui/EmptyState';
 export function SqlEmptyState({
   onCreate,
   onImportFile,
+  onImportFiles,
   onTrySample,
   isCreatingSample = false,
 }: {
   onCreate: () => void;
   onImportFile: (file: File) => void;
+  onImportFiles?: (files: ReadonlyArray<File>) => void;
   /** Creates the in-memory sample table and opens a SELECT over it. */
   onTrySample?: () => void;
   isCreatingSample?: boolean;
@@ -73,12 +75,14 @@ export function SqlEmptyState({
               <input
                 ref={inputRef}
                 type="file"
+                multiple={onImportFiles !== undefined}
                 accept={SQL_IMPORT_FILE_ACCEPT}
                 data-testid="sql-workspace-empty-import-input"
                 className="hidden"
                 onChange={(event) => {
-                  const file = event.target.files?.[0];
-                  if (file) onImportFile(file);
+                  const files = Array.from(event.target.files ?? []);
+                  if (files.length > 1 && onImportFiles) onImportFiles(files);
+                  else if (files[0]) onImportFile(files[0]);
                   event.target.value = '';
                 }}
               />

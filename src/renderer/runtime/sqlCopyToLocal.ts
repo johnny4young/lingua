@@ -42,6 +42,7 @@ export async function copyConnectionResultToLocal(args: {
   sql: string;
   table: string;
   timeoutMs: number;
+  replace?: boolean;
   signal?: AbortSignal;
   onProgress?: (rows: number) => void;
   now?: () => Date;
@@ -111,6 +112,7 @@ export async function copyConnectionResultToLocal(args: {
       sourceNames,
       batches: batches(),
       origin: { connection: args.connectionName, at: (args.now?.() ?? new Date()).toISOString() },
+      ...(args.replace ? { replace: true } : {}),
       ...(signal ? { signal } : {}),
     });
     return { rowCount, truncated };
