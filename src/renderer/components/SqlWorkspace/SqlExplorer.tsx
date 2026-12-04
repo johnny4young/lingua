@@ -500,7 +500,11 @@ export function SqlExplorer({
         </div>
       ) : null}
       {showSchema ? (
-        <div className="min-h-0 flex-1 overflow-y-auto" data-testid="sql-explorer-schema-pane">
+        <div
+          // In Split view the schema keeps a few rows on screen; the queries pane gives up height first.
+          className={cn('flex-1 overflow-y-auto', showQueries ? 'min-h-24' : 'min-h-0')}
+          data-testid="sql-explorer-schema-pane"
+        >
           <div className="py-[5px]">
           {remote ? (
             renderRemoteTree(collapseSignal)
@@ -683,7 +687,7 @@ export function SqlExplorer({
           data-testid="sql-explorer-queries-pane"
           className={cn(
             'overflow-y-auto',
-            activeSection === 'queries' ? 'min-h-0 flex-1' : 'max-h-[42%] shrink-0'
+            activeSection === 'queries' ? 'min-h-0 flex-1' : 'max-h-[42%] min-h-0'
           )}
         >
           {children}
