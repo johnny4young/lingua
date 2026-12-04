@@ -16,6 +16,7 @@ const DEFAULT_SQL_SAMPLE = `select id, name, created_at from users where deleted
 
 const SQL_DIALECT_KEYS: Record<SqlDialect, string> = {
   sql: 'utilities.tool.sqlFormatter.dialect.ansi',
+  duckdb: 'utilities.tool.sqlFormatter.dialect.duckdb',
   postgresql: 'utilities.tool.sqlFormatter.dialect.postgresql',
   mysql: 'utilities.tool.sqlFormatter.dialect.mysql',
 };

@@ -113,4 +113,100 @@ describe('loadSqlCatalog', () => {
       { name: 'notes', sqlName: 'notes', kind: 'table', rowCount: 1 },
     ]);
   });
+
+  it('loads DuckDB function signatures and descriptions while keeping only user macros in macros', async () => {
+    const catalog = await loadSqlCatalog(
+      connection([
+        [/information_schema\.tables/, []],
+        [/information_schema\.columns/, []],
+        [/duckdb_tables/, []],
+        [
+          /duckdb_functions/,
+          [
+            {
+              schema_name: 'analytics',
+              function_name: 'approx_quantile',
+              function_type: 'macro',
+              params: 'v',
+              return_type: null,
+              description: null,
+              is_user_macro: true,
+              overloads: 1,
+            },
+            {
+              schema_name: 'main',
+              function_name: '!~~',
+              function_type: 'scalar',
+              params: 'a, b',
+              return_type: 'BOOLEAN',
+              description: null,
+              is_user_macro: false,
+              overloads: 1,
+            },
+            {
+              schema_name: 'main',
+              function_name: 'approx_quantile',
+              function_type: 'aggregate',
+              params: 'x, pos',
+              return_type: 'DECIMAL',
+              description: 'Computes the approximate quantile using T-Digest.',
+              is_user_macro: false,
+              overloads: 24,
+            },
+            {
+              schema_name: 'main',
+              function_name: 'add_tax',
+              function_type: 'macro',
+              params: 'amount',
+              return_type: null,
+              description: null,
+              is_user_macro: true,
+              overloads: 1,
+            },
+          ],
+        ],
+      ])
+    );
+    expect(catalog.macros).toEqual([
+      { schemaName: 'analytics', name: 'approx_quantile' },
+      { schemaName: 'main', name: 'add_tax' },
+    ]);
+    expect(catalog.functions).toEqual([
+      {
+        name: 'approx_quantile',
+        schemaName: 'analytics',
+        kind: 'macro',
+        params: 'v',
+        overloads: 1,
+      },
+      {
+        name: 'approx_quantile',
+        kind: 'aggregate',
+        params: 'x, pos',
+        returnType: 'DECIMAL',
+        description: 'Computes the approximate quantile using T-Digest.',
+        overloads: 24,
+      },
+      {
+        name: 'add_tax',
+        kind: 'macro',
+        params: 'amount',
+        overloads: 1,
+      },
+    ]);
+  });
+
+  it('falls back to the macro-only query when the rich function metadata query fails', async () => {
+    const catalog = await loadSqlCatalog(
+      connection([
+        [/information_schema\.tables/, []],
+        [/information_schema\.columns/, []],
+        [/duckdb_tables/, []],
+        [/WITH dedup AS/, new Error('unsupported window')],
+        [/SELECT DISTINCT schema_name, function_name FROM duckdb_functions/, [{ schema_name: 'main', function_name: 'add_tax' }]],
+      ])
+    );
+    expect(catalog.macros).toEqual([{ schemaName: 'main', name: 'add_tax' }]);
+    expect(catalog.functions).toEqual([]);
+  });
 });

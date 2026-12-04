@@ -42,6 +42,7 @@ import { SqlRunMenu, type SqlRunMenuMode } from './SqlRunMenu';
 import { CommandBarSlot } from '../Chrome/CommandBarSlot';
 import type { SqlSchemaTable } from './sqlExplorerModel';
 import type { SqlEngineKind } from '../../../shared/sqlConnections';
+import type { SqlFunctionEntry } from '../../../shared/sqlCompletionContext';
 import { sqlDialect } from '../../../shared/sqlDialect';
 
 /** 1-based place of one statement among the statements of its editor. */
@@ -94,8 +95,8 @@ export interface SqlQueryEditorProps {
   tables: ReadonlyArray<SqlSchemaTable>;
   /** The engine the query runs on; the formatter and completion follow it. Local when unset. */
   engine?: SqlEngineKind;
-  /** Function names from a connection's catalog, for completion. */
-  functions?: ReadonlyArray<string>;
+  /** Function names or metadata from the active catalog, for completion and hover. */
+  functions?: ReadonlyArray<SqlFunctionEntry>;
   /**
    * Optional extra header control (the Ask-AI trigger). A slot
    * rather than a baked-in button so the editor stays AI-agnostic.
@@ -390,6 +391,7 @@ export function SqlQueryEditor({
           icon={Wand2}
           label={t('sqlWorkspace.editor.format')}
           name={t('sqlWorkspace.editor.format')}
+          tooltip={`${t('sqlWorkspace.editor.format')} (${t('sqlWorkspace.editor.formatShortcutHint')})`}
           iconOnly={iconOnly}
           onClick={handleFormat}
           disabled={overCap || text.trim().length === 0}
@@ -417,6 +419,7 @@ export function SqlQueryEditor({
         statements={statements}
         runGlyphLabel={t('sqlWorkspace.run.statement')}
         onFormatShortcut={handleFormat}
+        formatLabel={t('sqlWorkspace.editor.format')}
         {...(cursorInsert ? { insertAtCursor: cursorInsert } : {})}
         {...(instantPlan?.range ? { highlightRange: instantPlan.range } : {})}
         {...(instantJump ? { moveCursorTo: instantJump } : {})}

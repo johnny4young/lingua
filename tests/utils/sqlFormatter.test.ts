@@ -115,4 +115,15 @@ describe('formatSql', () => {
     if (!result.ok) return;
     expect(result.output).toContain("'hello   world'");
   });
+
+  it('formats DuckDB friendly SQL including FROM-first and GROUP BY ALL', async () => {
+    const result = await formatSql(
+      'from events select country, count(*) as total group by all order by all',
+      { dialect: 'duckdb', tabWidth: 2, keywordCase: 'upper' }
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.output).toContain('FROM\n  events');
+    expect(result.output).toContain('GROUP BY ALL');
+  });
 });
