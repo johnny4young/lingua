@@ -26,6 +26,8 @@ const xterm = vi.hoisted(() => ({
   fitCalls: 0,
   nextFitSize: null as { cols: number; rows: number } | null,
   measured: true,
+  webglFail: false,
+  webglContextLoss: null as (() => void) | null,
 }));
 
 vi.mock('@xterm/xterm', () => ({
@@ -65,6 +67,20 @@ vi.mock('@xterm/addon-fit', () => ({
       }
     });
     proposeDimensions = vi.fn(() => (xterm.measured ? { cols: 100, rows: 30 } : undefined));
+    dispose = vi.fn();
+  },
+}));
+
+vi.mock('@xterm/addon-webgl', () => ({
+  WebglAddon: class {
+    constructor() {
+      if (xterm.webglFail) throw new Error('WebGL2 unavailable');
+    }
+    onContextLoss = vi.fn((handler: () => void) => {
+      xterm.webglContextLoss = handler;
+      return { dispose: vi.fn() };
+    });
+    clearTextureAtlas = vi.fn();
     dispose = vi.fn();
   },
 }));
@@ -145,6 +161,8 @@ beforeEach(async () => {
   xterm.fitCalls = 0;
   xterm.nextFitSize = null;
   xterm.measured = true;
+  xterm.webglFail = false;
+  xterm.webglContextLoss = null;
   resizeObservers.length = 0;
   _resetProjectTerminalListenersForTests();
   start = vi.fn().mockResolvedValue({ ok: true, sessionId: 'session-a', shellName: 'zsh' });
@@ -492,6 +510,22 @@ describe('ProjectTerminalPanel', () => {
     expect(linuxHandler!(new KeyboardEvent('keydown', { key: 'P', ctrlKey: true, shiftKey: true }))).toBe(false);
     expect(linuxHandler!(new KeyboardEvent('keydown', { key: ',', ctrlKey: true }))).toBe(false);
     expect(linuxHandler!(new KeyboardEvent('keydown', { key: 'a' }))).toBe(true);
+  });
+
+  it('marks WebGL rendering active and falls back to DOM on context loss or unavailable WebGL2', async () => {
+    useProjectTerminalStore.setState({ status: 'running', sessionId: 'session-a', shellName: 'zsh' });
+    const { unmount } = render(<ProjectTerminalPanel binding={binding} />);
+    const container = await screen.findByTestId('project-terminal-xterm');
+    expect(container.dataset.renderer).toBe('webgl');
+
+    act(() => xterm.webglContextLoss?.());
+    expect(container.dataset.renderer).toBe('dom');
+    unmount();
+
+    xterm.webglFail = true;
+    render(<ProjectTerminalPanel binding={binding} />);
+    const fallbackContainer = await screen.findByTestId('project-terminal-xterm');
+    expect(fallbackContainer.dataset.renderer).toBe('dom');
   });
 
   it('localizes the start surface in neutral Latin American Spanish', async () => {

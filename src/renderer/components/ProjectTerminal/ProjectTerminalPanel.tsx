@@ -4,7 +4,11 @@ import { Play, ShieldCheck, Square } from 'lucide-react';
 import { Terminal as XtermTerminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
-import { loadProjectTerminalAddons } from './terminalAddons';
+import {
+  attachProjectTerminalWebgl,
+  loadProjectTerminalAddons,
+} from './terminalAddons';
+import { registerE2eProjectTerminalReader } from '../../testing/e2eHooks';
 import type { ProjectTerminalBinding } from '../../stores/projectTerminalStore';
 import { useProjectTerminalStore } from '../../stores/projectTerminalStore';
 import { projectTerminalStream } from '../../stores/projectTerminalStream';
@@ -153,6 +157,22 @@ export function ProjectTerminalPanel({
     terminal.loadAddon(fitAddon);
     loadProjectTerminalAddons(terminal);
     terminal.open(container);
+    const webgl = attachProjectTerminalWebgl(terminal, {
+      onFallback: () => {
+        container.dataset.renderer = 'dom';
+      },
+    });
+    container.dataset.renderer = webgl.active ? 'webgl' : 'dom';
+    registerE2eProjectTerminalReader(() => {
+      const active = terminal.buffer?.active;
+      if (!active) return '';
+      const lines: string[] = [];
+      for (let i = 0; i < active.length; i += 1) {
+        const line = active.getLine(i);
+        if (line) lines.push(line.translateToString(true));
+      }
+      return lines.join('\n');
+    });
     terminalRef.current = terminal;
     mountedSessionRef.current = useProjectTerminalStore.getState().sessionId;
     // Allow Shift+Escape to leave the terminal for keyboard users and let core app shortcuts bubble.
@@ -280,6 +300,9 @@ export function ProjectTerminalPanel({
       unsubscribeStream();
       observer.disconnect();
       input.dispose();
+      registerE2eProjectTerminalReader(null);
+      delete container.dataset.renderer;
+      webgl.dispose();
       fitAddon.dispose();
       terminal.dispose();
       terminalRef.current = null;

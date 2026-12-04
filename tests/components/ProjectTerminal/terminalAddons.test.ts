@@ -5,11 +5,13 @@ import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import {
   MAX_TERMINAL_CLIPBOARD_CHARS,
+  attachProjectTerminalWebgl,
   createLinkOpener,
   createWriteOnlyClipboardProvider,
   isLinkActivation,
   loadProjectTerminalAddons,
 } from '../../../src/renderer/components/ProjectTerminal/terminalAddons';
+import type { WebglAddon } from '@xterm/addon-webgl';
 
 const SYSTEM = 'c' as Parameters<ReturnType<typeof createWriteOnlyClipboardProvider>['readText']>[0];
 const PRIMARY = 'p' as typeof SYSTEM;
@@ -192,5 +194,112 @@ describe('loadProjectTerminalAddons', () => {
     expect(writeClipboard).toHaveBeenCalledWith('focused');
     windowFocus.mockRestore();
     textarea.remove();
+  });
+});
+
+describe('attachProjectTerminalWebgl', () => {
+  function fakeWebglAddon() {
+    let lostHandler: (() => void) | null = null;
+    const listenerDispose = vi.fn();
+    const addon = {
+      onContextLoss: vi.fn((handler: () => void) => {
+        lostHandler = handler;
+        return { dispose: listenerDispose };
+      }),
+      dispose: vi.fn(),
+      clearTextureAtlas: vi.fn(),
+    };
+    return {
+      addon: addon as unknown as WebglAddon,
+      spies: addon,
+      listenerDispose,
+      triggerContextLoss: () => lostHandler?.(),
+    };
+  }
+
+  it('activates WebGL2, refreshes the texture atlas once fonts load, and releases listeners on dispose', async () => {
+    const loadAddon = vi.fn();
+    const terminal = { loadAddon } as unknown as Terminal;
+    const { addon, spies, listenerDispose } = fakeWebglAddon();
+    const onFallback = vi.fn();
+
+    let resolveFonts!: () => void;
+    const fontsReady = new Promise<void>(resolve => {
+      resolveFonts = resolve;
+    });
+    const originalFonts = Object.getOwnPropertyDescriptor(document, 'fonts');
+    Object.defineProperty(document, 'fonts', {
+      configurable: true,
+      value: { status: 'loading', ready: fontsReady },
+    });
+
+    try {
+      const handle = attachProjectTerminalWebgl(terminal, {
+        createAddon: () => addon,
+        onFallback,
+      });
+
+      expect(handle.active).toBe(true);
+      expect(loadAddon).toHaveBeenCalledWith(addon);
+      expect(onFallback).not.toHaveBeenCalled();
+
+      resolveFonts();
+      await Promise.resolve();
+      expect(spies.clearTextureAtlas).toHaveBeenCalledTimes(1);
+
+      handle.dispose();
+      handle.dispose();
+      expect(listenerDispose).toHaveBeenCalledTimes(1);
+      // Terminal teardown owns addon.dispose() so unmount does not recreate a DOM renderer.
+      expect(spies.dispose).not.toHaveBeenCalled();
+    } finally {
+      if (originalFonts) {
+        Object.defineProperty(document, 'fonts', originalFonts);
+      } else {
+        delete (document as unknown as { fonts?: unknown }).fonts;
+      }
+    }
+  });
+
+  it('disposes the addon and invokes onFallback once when the GPU context is lost', () => {
+    const terminal = { loadAddon: vi.fn() } as unknown as Terminal;
+    const { addon, spies, listenerDispose, triggerContextLoss } = fakeWebglAddon();
+    const onFallback = vi.fn();
+
+    const handle = attachProjectTerminalWebgl(terminal, {
+      createAddon: () => addon,
+      onFallback,
+    });
+
+    triggerContextLoss();
+    triggerContextLoss();
+
+    expect(listenerDispose).toHaveBeenCalledTimes(1);
+    expect(spies.dispose).toHaveBeenCalledTimes(1);
+    expect(onFallback).toHaveBeenCalledTimes(1);
+
+    handle.dispose();
+    expect(spies.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back cleanly to DOM when WebGL2 initialization throws', () => {
+    const terminal = {
+      loadAddon: vi.fn(() => {
+        throw new Error('WebGL2 unavailable');
+      }),
+    } as unknown as Terminal;
+    const { addon, spies, listenerDispose } = fakeWebglAddon();
+    const onFallback = vi.fn();
+
+    const handle = attachProjectTerminalWebgl(terminal, {
+      createAddon: () => addon,
+      onFallback,
+    });
+
+    expect(handle.active).toBe(false);
+    expect(listenerDispose).toHaveBeenCalledTimes(1);
+    expect(spies.dispose).toHaveBeenCalledTimes(1);
+    expect(onFallback).toHaveBeenCalledTimes(1);
+    expect(() => handle.dispose()).not.toThrow();
   });
 });

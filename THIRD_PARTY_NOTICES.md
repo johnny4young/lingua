@@ -26,6 +26,7 @@ pnpm run compliance:release
 | `@xterm/addon-fit` | MIT |
 | `@xterm/addon-unicode11` | MIT |
 | `@xterm/addon-web-links` | MIT |
+| `@xterm/addon-webgl` | MIT |
 | `@xterm/xterm` | MIT |
 | `cron-parser` | MIT |
 | `cronstrue` | MIT |

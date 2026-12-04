@@ -2,6 +2,7 @@ import type { Terminal } from '@xterm/xterm';
 import { ClipboardAddon, type IClipboardProvider } from '@xterm/addon-clipboard';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebLinksAddon } from '@xterm/addon-web-links';
+import { WebglAddon } from '@xterm/addon-webgl';
 
 /** Largest OSC 52 copy a program may place on the clipboard. */
 export const MAX_TERMINAL_CLIPBOARD_CHARS = 1024 * 1024;
@@ -84,4 +85,79 @@ export function loadProjectTerminalAddons(
         document.hasFocus()),
   };
   terminal.loadAddon(new ClipboardAddon(undefined, createWriteOnlyClipboardProvider(clipboardHost)));
+}
+
+export interface ProjectTerminalWebglHandle {
+  /** True when the WebGL2 renderer activated; false when falling back to DOM. */
+  readonly active: boolean;
+  /** Release listeners so terminal.dispose() can tear down the active addon once. */
+  readonly dispose: () => void;
+}
+
+export interface AttachProjectTerminalWebglOptions {
+  readonly createAddon?: () => WebglAddon;
+  readonly onFallback?: () => void;
+}
+
+/**
+ * Attach GPU-accelerated WebGL2 rendering after `terminal.open()`, falling back
+ * to xterm's built-in DOM renderer when WebGL2 is unavailable or context is lost.
+ */
+export function attachProjectTerminalWebgl(
+  terminal: Terminal,
+  options: AttachProjectTerminalWebglOptions = {}
+): ProjectTerminalWebglHandle {
+  const createAddon = options.createAddon ?? (() => new WebglAddon());
+  let addon: WebglAddon | null = null;
+  let contextLossListener: { dispose: () => void } | null = null;
+  let detached = false;
+
+  const detachContextLoss = () => {
+    contextLossListener?.dispose();
+    contextLossListener = null;
+  };
+
+  try {
+    addon = createAddon();
+    contextLossListener = addon.onContextLoss(() => {
+      detachContextLoss();
+      if (!addon) return;
+      const lost = addon;
+      addon = null;
+      try {
+        lost.dispose();
+      } catch {
+        // Addon may already be disposed if context loss raced terminal teardown.
+      }
+      options.onFallback?.();
+    });
+    terminal.loadAddon(addon);
+    if (typeof document !== 'undefined' && document.fonts && document.fonts.status !== 'loaded') {
+      void document.fonts.ready.then(() => {
+        if (!detached && addon) addon.clearTextureAtlas();
+      });
+    }
+    return {
+      active: true,
+      dispose: () => {
+        if (detached) return;
+        detached = true;
+        detachContextLoss();
+        addon = null;
+      },
+    };
+  } catch {
+    detachContextLoss();
+    if (addon) {
+      const failed = addon;
+      addon = null;
+      try {
+        failed.dispose();
+      } catch {
+        // Ignore cleanup errors from a partially initialized WebGL addon.
+      }
+    }
+    options.onFallback?.();
+    return { active: false, dispose: () => undefined };
+  }
 }

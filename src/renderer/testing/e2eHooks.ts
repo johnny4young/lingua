@@ -40,9 +40,17 @@ interface LinguaE2eHooks {
    * that run started: the seeded code's own auto-run can start the boot.
    */
   autoRunSettled: () => boolean;
+  /** Read visible + scrollback text from the mounted xterm buffer (works for WebGL and DOM). */
+  readProjectTerminalText: () => string;
 }
 
 let armedWorkspaceCrash: WorkspaceErrorBoundaryRegion | null = null;
+let projectTerminalTextReader: (() => string) | null = null;
+
+export function registerE2eProjectTerminalReader(reader: (() => string) | null): void {
+  if (!__LINGUA_E2E_HOOKS__) return;
+  projectTerminalTextReader = reader;
+}
 
 export function shouldE2eWorkspaceCrash(region: WorkspaceErrorBoundaryRegion): boolean {
   return armedWorkspaceCrash === region;
@@ -112,5 +120,6 @@ export function installE2eHooks(): void {
       // what decide whether it is the RIGHT outcome.
       return executionTime !== null || error !== null;
     },
+    readProjectTerminalText: () => projectTerminalTextReader?.() ?? '',
   };
 }

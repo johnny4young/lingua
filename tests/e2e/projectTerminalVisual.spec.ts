@@ -1,6 +1,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
+
+declare global {
+  interface Window {
+    __linguaE2e?: {
+      readProjectTerminalText?: () => string;
+    };
+  }
+}
+
+async function expectTerminalBufferContains(page: Page, expected: string): Promise<void> {
+  await expect
+    .poll(() => page.evaluate(() => window.__linguaE2e?.readProjectTerminalText?.() ?? ''))
+    .toContain(expected);
+}
 
 const screenshotDir = path.resolve(process.cwd(), 'output/playwright/project-terminal');
 
@@ -37,7 +51,12 @@ test.describe('project terminal bilingual evidence', () => {
 
       await page.getByRole('button', { name: startLabel }).click();
       await expect(page.getByText(activeLabel, { exact: true })).toBeVisible();
-      await expect(page.locator('.xterm-screen')).toContainText('Project terminal ready');
+      await expect(page.locator('.xterm-screen')).toBeVisible();
+      await expect(page.getByTestId('project-terminal-xterm')).toHaveAttribute(
+        'data-renderer',
+        /^(?:webgl|dom)$/
+      );
+      await expectTerminalBufferContains(page, 'Project terminal ready');
       await expect(page.getByRole('button', { name: locale === 'es' ? 'Detener' : 'Stop' })).toBeVisible();
       await page.waitForTimeout(250);
       expect(
@@ -72,7 +91,8 @@ test.describe('project terminal bilingual evidence', () => {
     await page.goto('/?e2e=project-terminal&locale=en');
     await page.getByRole('button', { name: 'Start terminal' }).click();
     await expect(page.getByText('zsh · active', { exact: true })).toBeVisible();
-    await expect(page.locator('.xterm-screen')).toContainText('Project terminal ready');
+    await expect(page.locator('.xterm-screen')).toBeVisible();
+    await expectTerminalBufferContains(page, 'Project terminal ready');
 
     // Stamp the mounted xterm host node so any unmount/remount clears the marker.
     await page.getByTestId('project-terminal-xterm').evaluate(node => {
@@ -88,7 +108,7 @@ test.describe('project terminal bilingual evidence', () => {
       'data-live-instance',
       'preserved'
     );
-    await expect(page.locator('.xterm-screen')).toContainText('Project terminal ready');
+    await expectTerminalBufferContains(page, 'Project terminal ready');
     expect(consoleErrors).toEqual([]);
   });
 });
