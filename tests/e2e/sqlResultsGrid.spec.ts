@@ -242,6 +242,21 @@ test.describe('SQL result grid', () => {
     });
   }
 
+  test('Split view keeps schema rows in reach on a very short window', async ({ page }) => {
+    const errors = collectConsoleErrors(page);
+    await page.setViewportSize({ width: 1100, height: 400 });
+    await seedSession(page, { language: 'en' });
+    await gotoApp(page);
+    await openSqlScratch(page);
+    await runAll(page, "CREATE TABLE places (id INTEGER PRIMARY KEY, name VARCHAR);");
+    await expect(page.getByTestId('sql-explorer-tab-all')).toHaveAttribute('aria-selected', 'true');
+    const schemaHeight = await page.getByTestId('sql-explorer-schema-pane').evaluate(el => el.getBoundingClientRect().height);
+    expect(schemaHeight).toBeGreaterThanOrEqual(96);
+    await page.locator('[data-testid="sql-explorer-table"][data-table-name="places"]').click({ timeout: 10_000 });
+    await expect(page.getByTestId('sql-result-strip-sql')).toHaveText('SELECT * FROM "places" LIMIT 100;');
+    expect(errors).toEqual([]);
+  });
+
   for (const language of ['en', 'es'] as const) {
     test(`keeps the grid and its controls in reach on a short window (${language})`, async ({ page }) => {
       const errors = collectConsoleErrors(page);

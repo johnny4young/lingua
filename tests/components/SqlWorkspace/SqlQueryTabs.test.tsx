@@ -57,4 +57,33 @@ describe('SqlQueryTabs', () => {
     expect(renderTabs()[0]!.className).not.toContain('border-t-2');
     expect(renderTabs('none')[0]!.className).not.toContain('border-t-2');
   });
+
+  it('renders per-tab connection badges with environment tones when connectionBadgeFor supplies them', () => {
+    render(
+      <SqlQueryTabs
+        tabs={[
+          { ...tab('prod_q'), connectionId: 'c_prod' } as SqlQueryV1,
+          { ...tab('local_q') } as SqlQueryV1,
+        ]}
+        activeId="prod_q"
+        runningId={null}
+        onSelect={vi.fn()}
+        onClose={vi.fn()}
+        onCreate={vi.fn()}
+        freeHint={null}
+        tone="prod"
+        connectionBadgeFor={(connId) =>
+          connId === 'c_prod'
+            ? { label: 'orders-prod', tone: 'prod' }
+            : { label: 'Local', tone: 'local' }
+        }
+      />
+    );
+    const badges = screen.getAllByTestId('sql-query-tab-connection');
+    expect(badges).toHaveLength(2);
+    expect(badges[0]!.textContent).toBe('orders-prod');
+    expect(badges[0]!.dataset.env).toBe('prod');
+    expect(badges[1]!.textContent).toBe('Local');
+    expect(badges[1]!.dataset.env).toBe('local');
+  });
 });

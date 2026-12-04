@@ -103,11 +103,20 @@ export async function handleUniversalFileDrop(file: File): Promise<UniversalDrop
   const text = await file.text();
 
   if (kind === 'sql-query') {
+    const sqlStore = useWorkspaceSqlStore.getState();
+    const inheritedConnectionId =
+      sqlStore.activeQueryId !== null
+        ? sqlStore.getQuery(sqlStore.activeQueryId)?.connectionId
+        : undefined;
     const query = createBlankSqlQuery({
       id: crypto.randomUUID(),
       name: stripExtension(file.name) || 'Imported SQL',
     });
-    useWorkspaceSqlStore.getState().createQuery({ ...query, query: text });
+    sqlStore.createQuery({
+      ...query,
+      query: text,
+      ...(inheritedConnectionId ? { connectionId: inheritedConnectionId } : {}),
+    });
     openSqlWorkspaceTab();
     pushSuccessNotice('universalDrop.openedSql', { values: { name: file.name } });
     return { handled: true, target: 'sql-query' };

@@ -20,6 +20,7 @@ export function SqlHistorySection({
   onToggle,
   onOpenEntry,
   onClear,
+  bounded = false,
 }: {
   entries: ReadonlyArray<SqlHistoryEntryV1>;
   connectionId?: string;
@@ -30,6 +31,8 @@ export function SqlHistorySection({
   onOpenEntry: (entry: SqlHistoryEntryV1) => void;
   /** Clears the runs shown here. */
   onClear: () => void;
+  /** Caps list height when stacked below the schema tree in split view. */
+  bounded?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const [search, setSearch] = useState('');
@@ -87,7 +90,11 @@ export function SqlHistorySection({
             data-testid="sql-history-search"
             className="mb-1 h-[22px] w-full rounded-md border border-border-default bg-bg-inset px-2 text-body-sm text-fg-base placeholder:text-fg-subtle focus:border-border-strong focus:outline-none"
           />
-          <ul role="list" aria-label={t('sqlWorkspace.history.label')}>
+          <ul
+            role="list"
+            aria-label={t('sqlWorkspace.history.label')}
+            className={cn(bounded && 'max-h-40 overflow-y-auto')}
+          >
             {visible.length === 0 ? (
               <li className="px-1 py-1 text-caption text-fg-subtle">
                 {t(entries.length === 0 ? 'sqlWorkspace.history.empty' : 'sqlWorkspace.history.noMatch')}
