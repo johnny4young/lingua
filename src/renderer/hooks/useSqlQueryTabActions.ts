@@ -36,14 +36,20 @@ export function useSqlQueryTabActions(onViewReset: () => void, canLeaveView: () 
   const [closePromptId, setClosePromptId] = useState<string | null>(null);
 
   const create = useCallback(
-    (sql = '', name = '', connectionId?: string) => {
+    (sql = '', name = '', connectionId?: string | null) => {
       if (!canLeaveView() || !admit()) return;
       const store = useWorkspaceSqlStore.getState();
       const label = (n: number) => t('sqlWorkspace.scratch.name', { n });
       const scratchName = name || label(nextScratchNumber(store.queries, label));
+      const inheritedConnectionId =
+        connectionId === undefined
+          ? store.activeQueryId !== null
+            ? store.getQuery(store.activeQueryId)?.connectionId
+            : undefined
+          : (connectionId ?? undefined);
       store.createQuery({
         ...createBlankSqlQuery({ id: crypto.randomUUID(), name: scratchName, query: sql, kind: 'scratch' }),
-        ...(connectionId ? { connectionId } : {}),
+        ...(inheritedConnectionId ? { connectionId: inheritedConnectionId } : {}),
       });
       setSaveDialog(null);
       onViewReset();

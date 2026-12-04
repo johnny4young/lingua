@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleUniversalFileDrop } from '@/runtime/universalFileDrop';
 import { useEditorStore } from '@/stores/editorStore';
+import { useWorkspaceSqlStore, resetWorkspaceSqlStoreForTests } from '@/stores/workspaceSqlStore';
 import { useWorkspaceToolStore } from '@/stores/workspaceToolStore';
 import { HAR_MAX_ENTRIES } from '../../../src/shared/importers/harImporter';
+import { createBlankSqlQuery } from '../../../src/shared/sqlWorkspace';
 
 const trackEventMock = vi.hoisted(() => vi.fn());
 const notices = vi.hoisted(() => ({
@@ -32,6 +34,7 @@ beforeEach(() => {
   notices.success.mockClear();
   notices.error.mockClear();
   useEditorStore.setState({ tabs: [], activeTabId: null });
+  resetWorkspaceSqlStoreForTests();
   useWorkspaceToolStore.setState({
     requests: [],
     activeRequestId: null,
@@ -107,5 +110,19 @@ describe('handleUniversalFileDrop', () => {
     expect(notices.success).toHaveBeenCalledWith('universalDrop.importedHttpTruncated', {
       values: { count: HAR_MAX_ENTRIES, name: 'capture.har', truncated: 3, limit: HAR_MAX_ENTRIES },
     });
+  });
+
+  it('inherits the active SQL connection when dropping a .sql file instead of resetting to Local', async () => {
+    useWorkspaceSqlStore
+      .getState()
+      .createQuery({ ...createBlankSqlQuery({ id: 'q_conn', name: 'Existing' }), connectionId: 'c_dev' });
+
+    const outcome = await handleUniversalFileDrop(dropFile('report.sql', 'SELECT * FROM orders;'));
+
+    expect(outcome).toEqual({ handled: true, target: 'sql-query' });
+    const state = useWorkspaceSqlStore.getState();
+    const created = state.queries.find((q) => q.id === state.activeQueryId);
+    expect(created?.name).toBe('report');
+    expect(created?.connectionId).toBe('c_dev');
   });
 });

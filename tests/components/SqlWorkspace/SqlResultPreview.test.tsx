@@ -641,5 +641,55 @@ describe('SqlResultPreview', () => {
         'SELECT changed_draft FROM metrics'
       );
     });
+
+    it('renders a compact summary table with clamped Null % bars and dash fallbacks', async () => {
+      const user = userEvent.setup();
+      const outcome: SqlColumnProfileOutcome = {
+        status: 'success',
+        tooLarge: false,
+        profiles: [
+          {
+            columnName: 'channel',
+            columnType: 'VARCHAR',
+            min: 'email',
+            max: 'video',
+            approximateUnique: '4',
+            average: null,
+            standardDeviation: null,
+            nullPercentage: '12.5',
+          },
+          {
+            columnName: 'outlier',
+            columnType: 'DOUBLE',
+            min: '0',
+            max: '100',
+            approximateUnique: '10',
+            average: '50',
+            standardDeviation: '10',
+            nullPercentage: '140',
+          },
+        ],
+      };
+      render(
+        <SqlResultPreview
+          response={response()}
+          isExecuting={false}
+          rowDisplayLimit={1000}
+          profileQuerySource="SELECT channel, outlier FROM metrics"
+          onProfileQuery={() => Promise.resolve(outcome)}
+        />
+      );
+      await user.click(screen.getByRole('button', { name: 'Profile' }));
+      const rows = await screen.findAllByTestId('sql-column-profile-item');
+      expect(rows).toHaveLength(2);
+      expect(rows[0]!.tagName).toBe('TR');
+      expect(rows[0]!.textContent).toContain('12.5%');
+      expect(rows[0]!.textContent).toContain('—');
+      const bars = screen
+        .getByTestId('sql-column-profile-panel')
+        .querySelectorAll<HTMLElement>('span[style*="width"]');
+      expect(bars[0]!.style.width).toBe('12.5%');
+      expect(bars[1]!.style.width).toBe('100%');
+    });
   });
 });

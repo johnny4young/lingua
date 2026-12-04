@@ -4,6 +4,7 @@ import type {
   SqlColumnProfile,
   SqlColumnProfileOutcome,
 } from '../../runtime/sqlColumnProfile';
+import { cn } from '../../utils/cn';
 
 interface SqlColumnProfilePanelProps {
   outcome: SqlColumnProfileOutcome | null;
@@ -11,32 +12,25 @@ interface SqlColumnProfilePanelProps {
   onRetry: () => void;
 }
 
-const PROFILE_METRICS: ReadonlyArray<{
-  key: keyof Pick<
-    SqlColumnProfile,
-    'nullPercentage' | 'approximateUnique' | 'min' | 'max' | 'average' | 'standardDeviation'
-  >;
-  labelKey: string;
-}> = [
-  { key: 'nullPercentage', labelKey: 'sqlWorkspace.profile.nulls' },
-  { key: 'approximateUnique', labelKey: 'sqlWorkspace.profile.unique' },
-  { key: 'min', labelKey: 'sqlWorkspace.profile.minimum' },
-  { key: 'max', labelKey: 'sqlWorkspace.profile.maximum' },
-  { key: 'average', labelKey: 'sqlWorkspace.profile.average' },
-  { key: 'standardDeviation', labelKey: 'sqlWorkspace.profile.standardDeviation' },
-];
-
-/**
- * The Profile tab of SQL results. Profile data stays local and ephemeral so it
- * cannot be confused with a saved SQL run or a replayable history item.
- */
-/** Long float aggregates (average, std. deviation) read better at 4 decimals. */
+/** Long float aggregates (average, std. deviation, null %) read better at up to 4 decimals. */
 function formatProfileValue(value: unknown): string {
   const text = String(value);
   if (!/^-?\d+\.\d{5,}$/u.test(text)) return text;
   return String(Number(Number(text).toFixed(4)));
 }
 
+function clampNullPercent(raw: SqlColumnProfile['nullPercentage']): number {
+  if (raw === null || raw === undefined) return 0;
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return 0;
+  return Math.max(0, Math.min(100, num));
+}
+
+/**
+ * Compact 1-row-per-column summary grid for the SQL results Profile tab.
+ * Profile data stays local and ephemeral so it cannot be confused with a saved
+ * SQL run or a replayable history item.
+ */
 export function SqlColumnProfilePanel({
   outcome,
   isLoading,
@@ -53,6 +47,14 @@ export function SqlColumnProfilePanel({
     outcome?.status === 'success' || outcome?.status === 'too-large'
       ? outcome.profiles
       : [];
+  const na = t('sqlWorkspace.profile.notAvailable');
+
+  const renderCell = (value: string | number | null) =>
+    value === null ? (
+      <span className="text-fg-subtle">{na}</span>
+    ) : (
+      <span title={String(value)}>{formatProfileValue(value)}</span>
+    );
 
   return (
     <section
@@ -61,7 +63,6 @@ export function SqlColumnProfilePanel({
       aria-busy={isLoading}
       className="flex min-h-0 flex-1 flex-col overflow-hidden bg-bg-base"
     >
-
       {isLoading ? (
         <div
           role="status"
@@ -80,9 +81,7 @@ export function SqlColumnProfilePanel({
               {t('sqlWorkspace.profile.error')}
             </p>
             {failureMessage ? (
-              <p className="mt-1 text-caption text-fg-subtle">
-                {failureMessage}
-              </p>
+              <p className="mt-1 text-caption text-fg-subtle">{failureMessage}</p>
             ) : null}
             <button
               type="button"
@@ -103,50 +102,105 @@ export function SqlColumnProfilePanel({
           {t('sqlWorkspace.profile.empty')}
         </p>
       ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto p-3">
+        <div className="min-h-0 flex-1 overflow-auto">
           {outcome?.status === 'too-large' ? (
-            <p className="mb-2 rounded-md border border-warning-border bg-warning-bg px-2.5 py-2 text-caption text-warning-fg">
+            <p className="mx-3 mt-2 rounded-md border border-warning-border bg-warning-bg px-2.5 py-1.5 text-caption text-warning-fg">
               {t('sqlWorkspace.profile.truncated')}
             </p>
           ) : null}
-          <ul className="space-y-2" aria-label={t('sqlWorkspace.profile.columns')}>
-            {profiles.map((profile, index) => (
-              <li
-                key={`${profile.columnName}:${index}`}
-                data-testid="sql-column-profile-item"
-                className="rounded-md border border-border-subtle bg-bg-panel p-3"
-              >
-                <div className="flex min-w-0 items-baseline gap-2">
-                  <h4 className="min-w-0 truncate font-mono text-caption font-semibold text-fg-base">
-                    {profile.columnName}
-                  </h4>
-                  <span className="shrink-0 rounded-sm bg-bg-panel-alt px-1.5 py-0.5 font-mono text-eyebrow text-fg-muted">
-                    {profile.columnType}
-                  </span>
-                </div>
-                <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-2">
-                  {PROFILE_METRICS.map((metric) => (
-                    <div key={metric.key} className="min-w-0">
-                      <dt className="text-eyebrow uppercase tracking-wide text-fg-subtle">
-                        {t(metric.labelKey)}
-                      </dt>
-                      <dd
-                        className="truncate font-mono text-caption text-fg-base"
-                        title={profile[metric.key] === null ? undefined : String(profile[metric.key])}
-                      >
-                        {profile[metric.key] === null
-                          ? t('sqlWorkspace.profile.notAvailable')
-                          : metric.key === 'nullPercentage'
-                            ? // SUMMARIZE's null_percentage is a percent value.
-                              `${profile[metric.key]}%`
-                            : formatProfileValue(profile[metric.key])}
-                      </dd>
-                    </div>
-                  ))}
-                </dl>
-              </li>
-            ))}
-          </ul>
+          <table
+            aria-label={t('sqlWorkspace.profile.columns')}
+            className="w-full border-collapse text-left font-mono text-caption"
+          >
+            <thead className="sticky top-0 z-10 border-b border-border-subtle bg-bg-panel text-eyebrow uppercase tracking-wider text-fg-subtle">
+              <tr>
+                <th scope="col" className="py-2 pl-3 pr-3 font-medium">
+                  {t('sqlWorkspace.profile.columnHeader')}
+                </th>
+                <th scope="col" className="py-2 pr-3 font-medium">
+                  {t('sqlWorkspace.profile.typeHeader')}
+                </th>
+                <th scope="col" className="py-2 pr-3 font-medium">
+                  {t('sqlWorkspace.profile.nulls')}
+                </th>
+                <th scope="col" className="py-2 pr-3 text-right font-medium">
+                  {t('sqlWorkspace.profile.unique')}
+                </th>
+                <th scope="col" className="py-2 pr-3 font-medium">
+                  {t('sqlWorkspace.profile.minimum')}
+                </th>
+                <th scope="col" className="py-2 pr-3 font-medium">
+                  {t('sqlWorkspace.profile.maximum')}
+                </th>
+                <th scope="col" className="py-2 pr-3 text-right font-medium">
+                  {t('sqlWorkspace.profile.average')}
+                </th>
+                <th scope="col" className="py-2 pr-3 text-right font-medium">
+                  {t('sqlWorkspace.profile.standardDeviation')}
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border-subtle">
+              {profiles.map((profile, index) => {
+                const nullPct = clampNullPercent(profile.nullPercentage);
+                const hasNulls = nullPct > 0;
+                return (
+                  <tr
+                    key={`${profile.columnName}:${index}`}
+                    data-testid="sql-column-profile-item"
+                    className="hover:bg-bg-panel-alt/60"
+                  >
+                    <td className="max-w-[14rem] truncate py-1.5 pl-3 pr-3 font-semibold text-fg-base" title={profile.columnName}>
+                      {profile.columnName}
+                    </td>
+                    <td className="whitespace-nowrap py-1.5 pr-3">
+                      <span className="rounded-sm bg-bg-panel-alt px-1.5 py-0.5 text-eyebrow text-fg-muted">
+                        {profile.columnType}
+                      </span>
+                    </td>
+                    <td className="whitespace-nowrap py-1.5 pr-3">
+                      {profile.nullPercentage === null ? (
+                        <span className="text-fg-subtle">{na}</span>
+                      ) : (
+                        <span className="inline-flex items-center gap-2 tabular-nums">
+                          <span
+                            aria-hidden="true"
+                            className="h-1.5 w-12 overflow-hidden rounded-full bg-bg-inset"
+                          >
+                            <span
+                              className={cn(
+                                'block h-full rounded-full',
+                                hasNulls ? 'bg-warning-fg' : 'bg-border-strong'
+                              )}
+                              style={{ width: `${nullPct}%` }}
+                            />
+                          </span>
+                          <span className={cn(hasNulls ? 'text-warning-fg' : 'text-fg-muted')}>
+                            {`${formatProfileValue(profile.nullPercentage)}%`}
+                          </span>
+                        </span>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap py-1.5 pr-3 text-right tabular-nums text-fg-base">
+                      {renderCell(profile.approximateUnique)}
+                    </td>
+                    <td className="max-w-[11rem] truncate py-1.5 pr-3 text-fg-base">
+                      {renderCell(profile.min)}
+                    </td>
+                    <td className="max-w-[11rem] truncate py-1.5 pr-3 text-fg-base">
+                      {renderCell(profile.max)}
+                    </td>
+                    <td className="whitespace-nowrap py-1.5 pr-3 text-right tabular-nums text-fg-base">
+                      {renderCell(profile.average)}
+                    </td>
+                    <td className="whitespace-nowrap py-1.5 pr-3 text-right tabular-nums text-fg-base">
+                      {renderCell(profile.standardDeviation)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       )}
     </section>

@@ -142,4 +142,38 @@ describe('SqlExplorer', () => {
     renderExplorer({ catalog: { tables: [], macros: [], systemViews: [] }, hasLoaded: false });
     expect(screen.queryByTestId('sql-explorer-empty')).toBeNull();
   });
+
+  it('switches between Split, Schema, and Queries views with independent panes', async () => {
+    const user = userEvent.setup();
+    renderExplorer({
+      children: <div data-testid="queries-slot">Saved queries</div>,
+    });
+
+    // Default Split shows both independent panes
+    expect(screen.getByTestId('sql-explorer-tab-all').getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByTestId('sql-explorer-schema-pane')).toBeTruthy();
+    expect(screen.getByTestId('sql-explorer-queries-pane')).toBeTruthy();
+
+    // Schema hides Queries
+    await user.click(screen.getByTestId('sql-explorer-tab-schema'));
+    expect(screen.getByTestId('sql-explorer-tab-schema').getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByTestId('sql-explorer-schema-pane')).toBeTruthy();
+    expect(screen.queryByTestId('sql-explorer-queries-pane')).toBeNull();
+
+    // Queries hides Schema and gives Queries full height
+    await user.click(screen.getByTestId('sql-explorer-tab-queries'));
+    expect(screen.getByTestId('sql-explorer-tab-queries').getAttribute('aria-selected')).toBe('true');
+    expect(screen.queryByTestId('sql-explorer-schema-pane')).toBeNull();
+    expect(screen.getByTestId('sql-explorer-queries-pane').className).toContain('flex-1');
+    expect(screen.getByTestId('queries-slot')).toBeTruthy();
+
+    // ArrowRight / Home roving keyboard navigation across tablist
+    screen.getByTestId('sql-explorer-tab-queries').focus();
+    await user.keyboard('{ArrowRight}');
+    expect(screen.getByTestId('sql-explorer-tab-all').getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(screen.getByTestId('sql-explorer-tab-all'));
+    await user.keyboard('{Home}');
+    expect(screen.getByTestId('sql-explorer-tab-schema').getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(screen.getByTestId('sql-explorer-tab-schema'));
+  });
 });

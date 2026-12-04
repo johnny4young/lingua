@@ -4,6 +4,11 @@ import type { SqlQueryV1 } from '../../../shared/sqlWorkspace';
 import { cn } from '../../utils/cn';
 import { CONNECTION_TONE, type SqlConnectionTone } from './sqlConnectionStyle';
 
+export interface SqlQueryTabBadge {
+  label: string;
+  tone: SqlConnectionTone;
+}
+
 /** Query tabs inside the SQL tab. Each one counts toward the Free tab budget. */
 export function SqlQueryTabs({
   tabs,
@@ -14,6 +19,7 @@ export function SqlQueryTabs({
   onCreate,
   freeHint,
   tone = 'local',
+  connectionBadgeFor,
 }: {
   tabs: ReadonlyArray<SqlQueryV1>;
   activeId: string | null;
@@ -25,6 +31,8 @@ export function SqlQueryTabs({
   freeHint: string | null;
   /** The active connection's environment, drawn on the active tab. */
   tone?: SqlConnectionTone;
+  /** Optional connection badge resolver shown when tabs run against remote or mixed connections. */
+  connectionBadgeFor?: (connectionId: string | undefined) => SqlQueryTabBadge | null;
 }) {
   const { t } = useTranslation();
   return (
@@ -37,6 +45,7 @@ export function SqlQueryTabs({
           const active = tab.id === activeId;
           const unsaved = tab.kind === 'scratch' && tab.query.trim().length > 0;
           const name = tab.name.length > 0 ? tab.name : t('sqlWorkspace.queryList.renamePlaceholder');
+          const badge = connectionBadgeFor?.(tab.connectionId) ?? null;
           return (
             <div
               key={tab.id}
@@ -45,7 +54,7 @@ export function SqlQueryTabs({
               data-active={active}
               data-env={active ? tone : undefined}
               className={cn(
-                'group flex max-w-[200px] shrink-0 items-center gap-1 border-r border-border-subtle pl-2.5 pr-1 text-caption',
+                'group flex max-w-[240px] shrink-0 items-center gap-1 border-r border-border-subtle pl-2.5 pr-1 text-caption',
                 active ? cn('bg-bg-base text-fg-base shadow-[inset_0_-2px_0_var(--color-accent)]', CONNECTION_TONE[tone].tab) : 'text-fg-muted hover:bg-bg-panel-alt'
               )}
             >
@@ -54,7 +63,7 @@ export function SqlQueryTabs({
                 role="tab"
                 aria-selected={active}
                 onClick={() => onSelect(tab.id)}
-                title={name}
+                title={badge ? `${name} · ${badge.label}` : name}
                 className="flex min-w-0 items-center gap-1.5 self-stretch focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60"
               >
                 {tab.id === runningId ? (
@@ -62,6 +71,24 @@ export function SqlQueryTabs({
                 ) : null}
                 {/* Truncation clips, so an italic name keeps room for its last glyph's slant. */}
                 <span className={cn('min-w-0 truncate', tab.kind === 'scratch' && 'pr-0.5 italic')}>{name}</span>
+                {badge ? (
+                  <span
+                    data-testid="sql-query-tab-connection"
+                    data-env={badge.tone}
+                    className={cn(
+                      'max-w-[5.5rem] shrink-0 truncate rounded px-1 py-px font-mono text-micro',
+                      badge.tone === 'prod'
+                        ? 'bg-error/12 text-error-fg'
+                        : badge.tone === 'staging'
+                          ? 'bg-warning/12 text-warning-fg'
+                          : badge.tone === 'dev'
+                            ? 'bg-success/12 text-success-fg'
+                            : 'bg-bg-panel-alt text-fg-subtle'
+                    )}
+                  >
+                    {badge.label}
+                  </span>
+                ) : null}
                 {unsaved ? (
                   <span
                     data-testid="sql-query-tab-unsaved"
