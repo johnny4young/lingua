@@ -17,12 +17,16 @@ vi.mock('electron', () => ({
     handle: (channel: string, handler: (...args: unknown[]) => unknown) => {
       ipcHandlers.set(channel, handler);
     },
+    on: (channel: string, handler: (...args: unknown[]) => unknown) => {
+      ipcHandlers.set(channel, handler);
+    },
   },
 }));
 vi.mock('../../src/main/ipc/projectCapabilities', () => ({
   resolveCapabilityPath: async () => ({ ok: true, absolutePath: '/trusted/project' }),
 }));
 vi.mock('../../src/main/projectTerminal', () => ({
+  ackProjectTerminal: vi.fn(),
   startProjectTerminal: terminal.start,
   disposeProjectTerminalSessionsForOwner: terminal.disposeForOwner,
   resizeProjectTerminal: vi.fn(),
@@ -105,6 +109,14 @@ describe('onOwnerReset', () => {
     run.release();
     next.release();
     expect(listenerTotal(owner)).toBe(0);
+  });
+
+  it('credits a flow-control ACK only to the sending owner', async () => {
+    const { registerProjectTerminalHandlers } = await import('../../src/main/ipc/projectTerminal');
+    const { ackProjectTerminal } = await import('../../src/main/projectTerminal');
+    registerProjectTerminalHandlers();
+    ipcHandlers.get('project-terminal:ack')!({ sender: { id: 42 } }, 'pty-1', 1024);
+    expect(ackProjectTerminal).toHaveBeenCalledWith('pty-1', 42, 1024);
   });
 
   it('disposes project terminals on every reload so the session cap never fills', async () => {

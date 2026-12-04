@@ -19,6 +19,10 @@ import type {
   ProjectTerminalStartResult,
 } from '../shared/projectTerminal';
 import {
+  PROJECT_TERMINAL_FLOW_HIGH_WATERMARK_CHARS,
+  PROJECT_TERMINAL_FLOW_LOW_WATERMARK_CHARS,
+} from '../shared/projectTerminal';
+import {
   buildNativeRunnerEnv,
   combinedAllowlist,
 } from './runners/nativeEnv';
@@ -31,6 +35,9 @@ const MAX_ROWS = 300;
 const MAX_SESSIONS_PER_OWNER = 4;
 const MAX_INPUT_CHARS = 64 * 1024;
 const PTY_KILL_ESCALATION_MS = 500;
+const OUTPUT_COALESCE_MS = 8;
+const OUTPUT_COALESCE_MAX_CHARS = 32 * 1024;
+const MAX_ACK_CHARS = 4 * 1024 * 1024;
 
 interface ProjectShell {
   readonly executable: string;
@@ -64,6 +71,11 @@ interface ActiveProjectTerminal {
   processExited: boolean;
   killEscalationTimer?: ReturnType<typeof setTimeout>;
   exitWaiters: Array<() => void>;
+  coalesceChunks: string[];
+  coalesceChars: number;
+  coalesceTimer?: ReturnType<typeof setTimeout>;
+  unackedChars: number;
+  paused: boolean;
 }
 
 const sessions = new Map<string, ActiveProjectTerminal>();
@@ -73,6 +85,7 @@ const pendingStartsByRoot = new Map<string, number>();
 const ownerGenerations = new Map<number, number>();
 const rootGenerations = new Map<string, number>();
 const activeEscalationTimers = new Set<ReturnType<typeof setTimeout>>();
+const activeCoalesceTimers = new Set<ReturnType<typeof setTimeout>>();
 // POSIX group SIGKILLs still owed; quit runs them before app.exit beats the unref'd timer.
 const pendingGroupKills = new Set<() => void>();
 let shutdownGeneration = 0;
@@ -156,13 +169,96 @@ function ownerSessionCount(ownerId: number): number {
   return count;
 }
 
+function clearCoalesceTimer(session: ActiveProjectTerminal): void {
+  if (!session.coalesceTimer) return;
+  clearTimeout(session.coalesceTimer);
+  activeCoalesceTimers.delete(session.coalesceTimer);
+  session.coalesceTimer = undefined;
+}
+
+function emitOutput(session: ActiveProjectTerminal, data: string): void {
+  if (data.length === 0 || session.exited || sessions.get(session.sessionId) !== session) {
+    return;
+  }
+  session.unackedChars += data.length;
+  if (!session.paused && session.unackedChars >= PROJECT_TERMINAL_FLOW_HIGH_WATERMARK_CHARS) {
+    session.paused = true;
+    try {
+      session.process.pause();
+    } catch {
+      // The PTY can exit right before pause().
+    }
+  }
+  session.callbacks.onData({ sessionId: session.sessionId, data });
+}
+
+function flushBufferedOutput(session: ActiveProjectTerminal): void {
+  if (session.coalesceChunks.length === 0) return;
+  const payload =
+    session.coalesceChunks.length === 1
+      ? session.coalesceChunks[0]!
+      : session.coalesceChunks.join('');
+  session.coalesceChunks = [];
+  session.coalesceChars = 0;
+  emitOutput(session, payload);
+}
+
+function armCoalesceWindow(session: ActiveProjectTerminal): void {
+  if (session.coalesceTimer || session.exited) return;
+  const timer = setTimeout(() => {
+    activeCoalesceTimers.delete(timer);
+    if (session.coalesceTimer === timer) {
+      session.coalesceTimer = undefined;
+    }
+    if (session.exited || sessions.get(session.sessionId) !== session) return;
+    if (session.coalesceChunks.length > 0) {
+      flushBufferedOutput(session);
+      armCoalesceWindow(session);
+    }
+  }, OUTPUT_COALESCE_MS);
+  timer.unref?.();
+  session.coalesceTimer = timer;
+  activeCoalesceTimers.add(timer);
+}
+
+function queueSessionOutput(session: ActiveProjectTerminal, data: string): void {
+  if (data.length === 0 || session.exited || sessions.get(session.sessionId) !== session) {
+    return;
+  }
+  // Leading-edge flush while idle keeps interactive typing echo at zero added latency.
+  if (!session.coalesceTimer && session.coalesceChunks.length === 0) {
+    emitOutput(session, data);
+    armCoalesceWindow(session);
+    return;
+  }
+  session.coalesceChunks.push(data);
+  session.coalesceChars += data.length;
+  if (session.coalesceChars >= OUTPUT_COALESCE_MAX_CHARS) {
+    flushBufferedOutput(session);
+    return;
+  }
+  armCoalesceWindow(session);
+}
+
 function terminateSessionProcess(
   session: ActiveProjectTerminal,
   reason: Exclude<ProjectTerminalExitEvent['reason'], 'exited'>
 ): Promise<void> | null {
   if (session.exited) return null;
   session.exited = true;
+  clearCoalesceTimer(session);
+  session.coalesceChunks = [];
+  session.coalesceChars = 0;
   sessions.delete(session.sessionId);
+  // A paused ConPTY can block kill() until its output is read, so drain before stopping.
+  if (session.paused) {
+    session.paused = false;
+    try {
+      session.process.resume();
+    } catch {
+      // Already gone.
+    }
+  }
   const pid = typeof session.process.pid === 'number' && session.process.pid > 0 ? session.process.pid : undefined;
   let exitPromise: Promise<void> | null = null;
   const isWin = session.platform === 'win32';
@@ -360,14 +456,18 @@ async function spawnProjectTerminal(
       exited: false,
       processExited: false,
       exitWaiters: [],
+      coalesceChunks: [],
+      coalesceChars: 0,
+      unackedChars: 0,
+      paused: false,
     };
     sessions.set(sessionId, session);
     terminal.onData(data => {
-      if (session.exited || sessions.get(sessionId) !== session) return;
-      callbacks.onData({ sessionId, data });
+      queueSessionOutput(session, data);
     });
     terminal.onExit(({ exitCode, signal }) => {
       session.processExited = true;
+      clearCoalesceTimer(session);
       if (session.platform === 'win32' && session.killEscalationTimer) {
         clearTimeout(session.killEscalationTimer);
         activeEscalationTimers.delete(session.killEscalationTimer);
@@ -375,6 +475,7 @@ async function spawnProjectTerminal(
       }
       for (const resolve of session.exitWaiters.splice(0)) resolve();
       if (session.exited) return;
+      flushBufferedOutput(session);
       session.exited = true;
       sessions.delete(sessionId);
       callbacks.onExit({
@@ -437,6 +538,34 @@ export function resizeProjectTerminal(
   }
 }
 
+export function ackProjectTerminal(
+  sessionId: unknown,
+  ownerId: number,
+  charCount: unknown
+): boolean {
+  if (
+    typeof sessionId !== 'string' ||
+    typeof charCount !== 'number' ||
+    !Number.isInteger(charCount) ||
+    charCount <= 0 ||
+    charCount > MAX_ACK_CHARS
+  ) {
+    return false;
+  }
+  const session = sessions.get(sessionId);
+  if (!session || session.ownerId !== ownerId || session.exited) return false;
+  session.unackedChars = Math.max(0, session.unackedChars - charCount);
+  if (session.paused && session.unackedChars <= PROJECT_TERMINAL_FLOW_LOW_WATERMARK_CHARS) {
+    session.paused = false;
+    try {
+      session.process.resume();
+    } catch {
+      // The PTY can exit between the ownership lookup and resume().
+    }
+  }
+  return true;
+}
+
 export function stopProjectTerminal(sessionId: unknown, ownerId: number): boolean {
   if (typeof sessionId !== 'string') return false;
   const session = sessions.get(sessionId);
@@ -483,6 +612,8 @@ export function _resetProjectTerminalSessionsForTests(): void {
   }
   for (const timer of activeEscalationTimers) clearTimeout(timer);
   activeEscalationTimers.clear();
+  for (const timer of activeCoalesceTimers) clearTimeout(timer);
+  activeCoalesceTimers.clear();
   pendingGroupKills.clear();
   pendingStarts.clear();
   pendingStartsByRoot.clear();

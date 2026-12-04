@@ -8,6 +8,7 @@ import { loadProjectTerminalAddons } from './terminalAddons';
 import type { ProjectTerminalBinding } from '../../stores/projectTerminalStore';
 import { useProjectTerminalStore } from '../../stores/projectTerminalStore';
 import { projectTerminalStream } from '../../stores/projectTerminalStream';
+import { PROJECT_TERMINAL_FLOW_LOW_WATERMARK_CHARS } from '../../../shared/projectTerminal';
 
 interface ProjectTerminalPanelProps {
   readonly binding: ProjectTerminalBinding;
@@ -29,8 +30,8 @@ const APPROX_CELL_HEIGHT_PX = 15;
 const HEADER_CHROME_HEIGHT_PX = 32;
 const CONTAINER_PADDING_X_PX = 16;
 const CONTAINER_PADDING_Y_PX = 12;
-// rAF pauses in a hidden window, so a long burst is handed to xterm's own queue instead.
-const MAX_PENDING_WRITE_CHARS = 256 * 1024;
+// rAF pauses in a hidden window, so output is handed to xterm before main would stay paused.
+const MAX_PENDING_WRITE_CHARS = PROJECT_TERMINAL_FLOW_LOW_WATERMARK_CHARS;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -83,6 +84,7 @@ export function ProjectTerminalPanel({
   const start = useProjectTerminalStore(state => state.start);
   const write = useProjectTerminalStore(state => state.write);
   const resize = useProjectTerminalStore(state => state.resize);
+  const ack = useProjectTerminalStore(state => state.ack);
   const stop = useProjectTerminalStore(state => state.stop);
   const clearBuffer = useProjectTerminalStore(state => state.clearBuffer);
   const reset = useProjectTerminalStore(state => state.reset);
@@ -178,7 +180,8 @@ export function ProjectTerminalPanel({
       return true;
     });
 
-    // Coalesce high-frequency PTY chunks into one xterm.write() per painted frame.
+    // Coalesce high-frequency PTY chunks into one xterm.write() per painted frame
+    // and acknowledge processed characters so main-process flow control can resume.
     let pendingWrites: string[] = [];
     let pendingChars = 0;
     let writeFrameId: number | null = null;
@@ -187,7 +190,12 @@ export function ProjectTerminalPanel({
         cancelAnimationFrame(writeFrameId);
         writeFrameId = null;
       }
-      pendingWrites = [];
+      if (pendingWrites.length > 0) {
+        let droppedChars = 0;
+        for (const chunk of pendingWrites) droppedChars += chunk.length;
+        pendingWrites = [];
+        if (droppedChars > 0) ack(droppedChars);
+      }
       pendingChars = 0;
     };
     const flushWrites = () => {
@@ -196,7 +204,10 @@ export function ProjectTerminalPanel({
       const batch = pendingWrites.length === 1 ? pendingWrites[0]! : pendingWrites.join('');
       pendingWrites = [];
       pendingChars = 0;
-      terminal.write(batch);
+      const batchLength = batch.length;
+      terminal.write(batch, () => {
+        ack(batchLength);
+      });
     };
     const enqueueWrite = (data: string) => {
       pendingWrites.push(data);
@@ -213,7 +224,12 @@ export function ProjectTerminalPanel({
     cancelPendingWritesRef.current = cancelPendingWrites;
 
     const snapshot = projectTerminalStream.readSnapshot();
-    if (snapshot) terminal.write(snapshot);
+    if (snapshot) {
+      const snapshotLength = snapshot.length;
+      terminal.write(snapshot, () => {
+        ack(snapshotLength);
+      });
+    }
     const unsubscribeStream = projectTerminalStream.subscribe(enqueueWrite, cancelPendingWrites);
 
     const input = terminal.onData(data => {
@@ -275,7 +291,7 @@ export function ProjectTerminalPanel({
       mountedSessionRef.current = null;
       lastSentSizeRef.current = null;
     };
-  }, [resize, terminalVisible, write]);
+  }, [ack, resize, terminalVisible, write]);
 
   // If a new session replaces a running/exited one without passing through starting, reset scrollback.
   useEffect(() => {

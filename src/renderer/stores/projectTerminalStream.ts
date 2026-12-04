@@ -66,6 +66,10 @@ export const projectTerminalStream = {
     return bufferChars;
   },
 
+  hasSubscribers(): boolean {
+    return subscribers.size > 0;
+  },
+
   getBufferedChunkCount(): number {
     return chunks.length - head;
   },

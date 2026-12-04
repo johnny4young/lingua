@@ -16,6 +16,7 @@ The format follows Keep a Changelog and groups changes by release.
 
 ### Changed
 - Integrated project terminal streams PTY output through a non-reactive bounded buffer with per-frame `xterm.write()` coalescing instead of updating Zustand state per chunk, keeps active terminal sessions mounted (hidden) across dock tab switches, and across dock collapse in the horizontal layout, without replaying scrollback, estimates initial shell dimensions from the visible dock, and deduplicates resize IPC calls.
+- Desktop project terminal main process coalesces burst PTY output (`8 ms` / `32 KiB`, with zero added latency on idle echo and synchronous flush before exit) and applies watermark-based `node-pty` `pause()`/`resume()` flow control driven by renderer write-completion acknowledgements.
 
 ### Fixed
 - Instant SQL layout, error legibility, and Expression Breakdown discoverability: multi-line DuckDB Binder and Parser errors in Instant SQL now wrap cleanly inside a bounded alert box instead of clipping on one line; Instant SQL replaces the duplicate empty results box when no query has run yet (giving the editor a balanced 50/50 split) and adds one-click Collapse, Turn-off, and editor-header Instant toggle controls; switching to a remote connection shows a calm Local-only notice instead of vanishing silently; and computed column headers display an interactive `∑` pill (highlighted when sampled rows contain `NULL` or `±∞ / NaN`) to surface Expression Breakdown.

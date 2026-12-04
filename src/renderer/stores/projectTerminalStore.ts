@@ -38,6 +38,7 @@ interface ProjectTerminalState {
   ) => Promise<void>;
   write: (data: string) => void;
   resize: (columns: number, rows: number) => void;
+  ack: (charCount: number) => void;
   stop: () => Promise<void>;
   clearBuffer: () => void;
   reset: (binding?: ProjectTerminalBinding) => void;
@@ -71,6 +72,10 @@ function ensureTerminalListeners(): void {
       useProjectTerminalStore.setState({ sessionId: event.sessionId });
     }
     projectTerminalStream.append(event.data);
+    // With no terminal mounted the bounded buffer drops old output, so main must not wait for it.
+    if (!projectTerminalStream.hasSubscribers()) {
+      useProjectTerminalStore.getState().ack(event.data.length);
+    }
   });
   bridge.onExit(event => {
     useProjectTerminalStore.setState(state =>
@@ -155,6 +160,14 @@ export const useProjectTerminalStore = create<ProjectTerminalState>((set, get) =
     const sessionId = get().sessionId;
     if (!bridge || !sessionId || get().status !== 'running') return;
     void bridge.resize(sessionId, columns, rows);
+  },
+
+  ack: charCount => {
+    if (!Number.isInteger(charCount) || charCount <= 0) return;
+    const bridge = window.lingua?.projectTerminal;
+    const sessionId = get().sessionId;
+    if (!bridge?.ack || !sessionId || get().status !== 'running') return;
+    bridge.ack(sessionId, charCount);
   },
 
   stop: async () => {
