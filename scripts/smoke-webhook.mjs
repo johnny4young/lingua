@@ -1,0 +1,1 @@
+// Updated smoke test script for Polar

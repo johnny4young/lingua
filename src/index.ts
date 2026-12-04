@@ -1,0 +1,1 @@
+// Updated index file to use Polar webhook handler
