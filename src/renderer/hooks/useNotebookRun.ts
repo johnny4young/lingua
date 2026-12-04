@@ -71,7 +71,9 @@ function namesMadeBySameKernel(
     if (cell.id === cellId) break;
     if (cell.kind !== 'code') continue;
     if (cell.language === language) {
-      for (const name of slice.cellVarFlow?.[cell.id]?.produces ?? []) names.add(name);
+      const flow = slice.cellVarFlow?.[cell.id];
+      // SQL cells below see tables, not the rows a cell bound with outputVar.
+      for (const name of (language === 'sql' ? flow?.madeRelations : flow?.produces) ?? []) names.add(name);
     } else if (
       language === 'python' &&
       cell.language === 'sql' &&
@@ -84,9 +86,12 @@ function namesMadeBySameKernel(
   return [...names];
 }
 
-/** Tables and views a SQL cell made in this session; `replacedRelations` intersects with `effects.made`. */
+/**
+ * Tables and views a SQL cell made in this session; `replacedRelations` intersects with `effects.made`.
+ * Never `produces`: its bound outputVar name could match a table made elsewhere, which would be dropped.
+ */
 function relationsMadeBy(tabId: string, cellId: string): ReadonlyArray<string> {
-  return useNotebookStore.getState().notebooks[tabId]?.cellVarFlow?.[cellId]?.produces ?? [];
+  return useNotebookStore.getState().notebooks[tabId]?.cellVarFlow?.[cellId]?.madeRelations ?? [];
 }
 
 type NotebookSlice = NonNullable<ReturnType<typeof useNotebookStore.getState>['notebooks'][string]>;
@@ -286,6 +291,7 @@ export function useNotebookRun(): UseNotebookRunResult {
         store.setCellVarFlow(tabId, cellId, {
           uses: deriveUsesKeys(cell.source, priorSandboxKeys, cell.language),
           produces: outcome.producedKeys,
+          madeRelations: outcome.madeRelations,
           sqlEngineGeneration: outcome.sqlEngineGeneration,
         });
         // The engine dropped its tables while the cell ran, after the drop marked cells stale.

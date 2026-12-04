@@ -734,6 +734,8 @@ export interface NotebookCellRunOutcome {
    * Additive only — this does NOT change the kernel merge behavior.
    */
   readonly producedKeys: ReadonlyArray<string>;
+  /** SQL cells: the tables and views the cell made, without its bound `outputVar`; the next run's `replaces`. */
+  readonly madeRelations?: ReadonlyArray<string>;
   /** What the cell answered on its lines; absent when the kernel gave none. */
   readonly answers?: ReadonlyArray<NotebookLineAnswerV1>;
   /** SQL cells: the DuckDB data generation the cell ran against. */
@@ -807,6 +809,7 @@ export async function runNotebookCell(
       const sandboxKeyCount = Object.keys(session.sandbox).length;
       const effects = sqlCellEffects(request.source);
       const replaced = replacedRelations(effects, request.replaces);
+      const replacedLabels = [...new Set(replaced.map((relation) => relation.label))];
       // Read before the run: an engine dropped while it runs leaves its tables in the older generation.
       const sqlEngineGeneration = getDuckDbDataGeneration();
       const outcome = await executeSqlCell(
@@ -832,7 +835,8 @@ export async function runNotebookCell(
             errorMessage,
             sandboxKeyCount,
             // The failed run rolled back, so what it would have replaced is still there for the next run.
-            producedKeys: [...new Set(replaced.map((relation) => relation.label))],
+            producedKeys: replacedLabels,
+            madeRelations: replacedLabels,
             sqlEngineGeneration,
             answers: [
               {
@@ -887,6 +891,7 @@ export async function runNotebookCell(
         if (request.cellId) session.cellSqlOutputVars[request.cellId] = validOutputVar;
       }
       const nextSandboxKeyCount = Object.keys(session.sandbox).length;
+      const madeRelations = [...new Set(effects.made.map((relation) => relation.label))];
       return {
         ok: true,
         outcome: {
@@ -895,12 +900,8 @@ export async function runNotebookCell(
           stderr: [],
           sandboxKeyCount: nextSandboxKeyCount,
           // A CREATE leaves a table for SQL cells below; outputVar binds rows for JS/TS/Python cells below.
-          producedKeys: [
-            ...new Set([
-              ...effects.made.map((relation) => relation.label),
-              ...(validOutputVar ? [validOutputVar] : []),
-            ]),
-          ],
+          producedKeys: [...new Set([...madeRelations, ...(validOutputVar ? [validOutputVar] : [])])],
+          madeRelations,
           answers,
           sqlEngineGeneration,
         },

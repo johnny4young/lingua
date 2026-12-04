@@ -146,6 +146,8 @@ describe('Notebook SQL cross-cell variables', () => {
     expect(sqlRes.ok).toBe(true);
     if (!sqlRes.ok) return;
     expect(sqlRes.outcome.producedKeys).toEqual(['by_country']);
+    // A bound variable is not a relation the cell made, so the next run must not replace it.
+    expect(sqlRes.outcome.madeRelations).toEqual([]);
     expect(getNotebookSessionSnapshotForTests('tab-sql-py')).toEqual({
       by_country: [
         { country: 'CO', n: 31250 },
