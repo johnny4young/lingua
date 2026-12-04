@@ -24,6 +24,11 @@ const orgId = flag('org', process.env.POLAR_ORGANIZATION_ID || '');
 const url = flag('url', 'http://127.0.0.1:8787');
 const email = flag('email', 'smoke@example.com');
 const eventType = flag('event', 'order.paid');
+const subscriptionId = flag('subscription', '');
+const periodEnd = flag(
+  'period-end',
+  new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
+);
 
 if (!secret) {
   console.error('error: POLAR_WEBHOOK_SECRET env var is required.');
@@ -36,9 +41,17 @@ const payload = {
   type: eventType,
   data: {
     id: `ord_smoke_${Date.now()}`,
-    organization_id: orgId || undefined,
-    customer: { email },
-    product: { id: productId || 'unconfigured-product-id' },
+    customer: { email, ...(orgId ? { organization_id: orgId } : {}) },
+    product: {
+      id: productId || 'unconfigured-product-id',
+      ...(orgId ? { organization_id: orgId } : {}),
+    },
+    ...(subscriptionId
+      ? {
+          subscription_id: subscriptionId,
+          subscription: { id: subscriptionId, current_period_end: periodEnd },
+        }
+      : {}),
   },
 };
 const rawBody = JSON.stringify(payload);

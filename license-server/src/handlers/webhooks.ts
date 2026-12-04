@@ -200,13 +200,37 @@ async function emitLicenseAndEmail(c: WebhookContext, args: EmitArgs): Promise<R
   });
 }
 
+interface PolarOrgContainer {
+  organization_id?: string;
+  product?: { organization_id?: string };
+  customer?: { organization_id?: string };
+  order?: {
+    organization_id?: string;
+    product?: { organization_id?: string };
+    customer?: { organization_id?: string };
+  };
+}
+
+// Polar Order and Subscription payloads place organization_id on nested product/customer
+// objects rather than top-level data; check all canonical locations uniformly.
+function extractOrganizationId(data: PolarOrgContainer | undefined): string | undefined {
+  return (
+    data?.organization_id ??
+    data?.product?.organization_id ??
+    data?.customer?.organization_id ??
+    data?.order?.organization_id ??
+    data?.order?.product?.organization_id ??
+    data?.order?.customer?.organization_id
+  );
+}
+
 async function handleOrderPaid(
   c: WebhookContext,
   event: Extract<PolarKnownEvent, { type: 'order.paid' }>
 ): Promise<Response> {
   const orderId = event.data?.id;
   const email = event.data?.customer?.email;
-  const orgId = event.data?.organization_id ?? event.data?.product?.organization_id;
+  const orgId = extractOrganizationId(event.data);
 
   if (!orderId || !email) {
     return errorResponse(c, 'invalid-input', {
@@ -283,8 +307,8 @@ async function handleSubscriptionOrderPaid(
 
   const existing = await findLicenseByMerchantSubscription(c.env.DB, subscriptionId);
   if (existing) {
-    if (existing.status === 'refunded') {
-      return jsonNoStore(c, { ok: true, ignored: 'refunded', licenseId: existing.id });
+    if (existing.status === 'refunded' || existing.status === 'expired') {
+      return jsonNoStore(c, { ok: true, ignored: existing.status, licenseId: existing.id });
     }
     const advanced = existing.expires_at === null || expiresAt > existing.expires_at;
     if (!advanced) {
@@ -326,13 +350,16 @@ async function handleOrderRefunded(
   c: WebhookContext,
   event: Extract<PolarKnownEvent, { type: 'order.refunded' }>
 ): Promise<Response> {
-  const orgId = event.data?.organization_id ?? event.data?.order?.organization_id;
+  const orgId = extractOrganizationId(event.data);
   if (!organizationMatches(orgId, c.env)) {
     return jsonNoStore(c, { ok: true, ignored: 'unknown-organization', organizationId: orgId ?? null });
   }
 
   const orderId = event.data?.order?.id ?? event.data?.id;
-  const subscriptionId = event.data?.order?.subscription_id ?? event.data?.subscription_id;
+  const subscriptionId =
+    event.data?.order?.subscription_id ??
+    event.data?.subscription_id ??
+    event.data?.subscription?.id;
   if (!orderId && !subscriptionId) {
     return errorResponse(c, 'invalid-input', { message: 'order.refunded missing order id.' });
   }
@@ -354,7 +381,7 @@ async function handleSubscriptionCreated(
   event: Extract<PolarKnownEvent, { type: 'subscription.created' }>
 ): Promise<Response> {
   const subscriptionId = event.data?.id;
-  const orgId = event.data?.organization_id ?? event.data?.product?.organization_id;
+  const orgId = extractOrganizationId(event.data);
   if (!subscriptionId) {
     return errorResponse(c, 'invalid-input', {
       message: 'subscription.created is missing subscription id.',
@@ -395,11 +422,12 @@ async function handleSubscriptionUpdated(
       message: 'subscription.updated is missing subscription id.',
     });
   }
-  if (!organizationMatches(event.data?.organization_id, c.env)) {
+  const orgId = extractOrganizationId(event.data);
+  if (!organizationMatches(orgId, c.env)) {
     return jsonNoStore(c, {
       ok: true,
       ignored: 'unknown-organization',
-      organizationId: event.data?.organization_id ?? null,
+      organizationId: orgId ?? null,
     });
   }
 
@@ -407,15 +435,28 @@ async function handleSubscriptionUpdated(
   if (!license) {
     return jsonNoStore(c, { ok: true, ignored: 'unknown-subscription', subscriptionId });
   }
-  if (license.status === 'refunded') {
-    return jsonNoStore(c, { ok: true, ignored: 'refunded', licenseId: license.id });
+  if (license.status === 'refunded' || license.status === 'expired') {
+    return jsonNoStore(c, { ok: true, ignored: license.status, licenseId: license.id });
   }
 
+  const subStatus = event.data?.status;
   const cancelAtPeriodEnd = event.data?.cancel_at_period_end === true;
+  if (subStatus === 'canceled' && !cancelAtPeriodEnd) {
+    await setLicenseStatus(c.env.DB, license.id, 'expired');
+    return jsonNoStore(c, { ok: true, licenseId: license.id, status: 'expired' });
+  }
   if (cancelAtPeriodEnd) {
     await setLicenseStatus(c.env.DB, license.id, 'cancel_at_period_end');
-  } else if (license.status === 'cancel_at_period_end') {
+  } else if (
+    license.status === 'cancel_at_period_end' &&
+    (subStatus === 'active' || subStatus === 'trialing')
+  ) {
     await setLicenseStatus(c.env.DB, license.id, 'active');
+  }
+
+  // Only mint extended offline tokens when Polar reports the subscription is active.
+  if (subStatus !== 'active') {
+    return jsonNoStore(c, { ok: true, licenseId: license.id, cancelAtPeriodEnd });
   }
 
   const periodEndIso = event.data?.current_period_end;
@@ -452,11 +493,12 @@ async function handleSubscriptionCanceled(
       message: 'subscription.canceled missing data.id.',
     });
   }
-  if (!organizationMatches(event.data?.organization_id, c.env)) {
+  const orgId = extractOrganizationId(event.data);
+  if (!organizationMatches(orgId, c.env)) {
     return jsonNoStore(c, {
       ok: true,
       ignored: 'unknown-organization',
-      organizationId: event.data?.organization_id ?? null,
+      organizationId: orgId ?? null,
     });
   }
 
@@ -464,13 +506,16 @@ async function handleSubscriptionCanceled(
   if (!license) {
     return jsonNoStore(c, { ok: true, ignored: 'unknown-subscription', subscriptionId });
   }
-  if (license.status === 'refunded') {
-    // Refunded is terminal; cancellation must not downgrade it to cancel_at_period_end.
-    return jsonNoStore(c, { ok: true, ignored: 'refunded', licenseId: license.id });
+  if (license.status === 'refunded' || license.status === 'expired') {
+    return jsonNoStore(c, { ok: true, ignored: license.status, licenseId: license.id });
   }
 
-  await setLicenseStatus(c.env.DB, license.id, 'cancel_at_period_end');
-  return jsonNoStore(c, { ok: true, licenseId: license.id, status: 'cancel_at_period_end' });
+  const nextStatus =
+    event.data?.status === 'canceled' && event.data?.cancel_at_period_end !== true
+      ? 'expired'
+      : 'cancel_at_period_end';
+  await setLicenseStatus(c.env.DB, license.id, nextStatus);
+  return jsonNoStore(c, { ok: true, licenseId: license.id, status: nextStatus });
 }
 
 async function handleSubscriptionRevoked(
@@ -483,11 +528,12 @@ async function handleSubscriptionRevoked(
       message: 'subscription.revoked missing data.id.',
     });
   }
-  if (!organizationMatches(event.data?.organization_id, c.env)) {
+  const orgId = extractOrganizationId(event.data);
+  if (!organizationMatches(orgId, c.env)) {
     return jsonNoStore(c, {
       ok: true,
       ignored: 'unknown-organization',
-      organizationId: event.data?.organization_id ?? null,
+      organizationId: orgId ?? null,
     });
   }
 

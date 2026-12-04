@@ -299,4 +299,114 @@ describe('POST /webhooks/polar', () => {
     const unknown = await postPolar(env, { type: 'checkout.created', data: { id: 'chk_1' } });
     expect(await unknown.json()).toMatchObject({ ok: true, ignored: 'unknown-event' });
   });
+
+  it('resolves nested Polar product/customer organization_id and protects unpaid or revoked states', async () => {
+    const keys = await generateEd25519Keypair();
+    const env = createMockEnv({
+      polarWebhookSecret: WEBHOOK_SECRET,
+      polarOrganizationId: 'org_johnny',
+      privateKeyJwk: keys.privateKeyJwk,
+      publicKeyJwk: keys.publicKeyJwk,
+    });
+
+    const period1 = '2027-01-03T00:00:00Z';
+    const minted = await postPolar(env, {
+      type: 'order.paid',
+      data: {
+        id: 'ord_nested_1',
+        subscription_id: 'sub_nested',
+        customer: { email: 'sub@example.com', organization_id: 'org_johnny' },
+        product: { id: 'prod-monthly-111', organization_id: 'org_johnny' },
+        subscription: { id: 'sub_nested', current_period_end: period1 },
+      },
+    });
+    const mintedBody = (await minted.json()) as { ok: boolean; licenseId: string };
+    expect(mintedBody.ok).toBe(true);
+    const row = env.__db.licenses.get(mintedBody.licenseId)!;
+    const initialExpiresAt = row.expires_at;
+
+    // Unpaid/past_due update with a later current_period_end must NOT mint a refreshed token.
+    const pastDue = await postPolar(env, {
+      type: 'subscription.updated',
+      data: {
+        id: 'sub_nested',
+        status: 'past_due',
+        cancel_at_period_end: false,
+        current_period_end: '2027-02-03T00:00:00Z',
+        product: { organization_id: 'org_johnny' },
+      },
+    });
+    expect(await pastDue.json()).toMatchObject({ ok: true, licenseId: row.id });
+    expect(env.__db.licenses.get(row.id)!.expires_at).toBe(initialExpiresAt);
+
+    // Schedule cancellation at period end via nested customer.organization_id.
+    const cancelScheduled = await postPolar(env, {
+      type: 'subscription.canceled',
+      data: {
+        id: 'sub_nested',
+        status: 'active',
+        cancel_at_period_end: true,
+        customer: { organization_id: 'org_johnny' },
+      },
+    });
+    expect(await cancelScheduled.json()).toMatchObject({
+      ok: true,
+      licenseId: row.id,
+      status: 'cancel_at_period_end',
+    });
+
+    // Final canceled update with cancel_at_period_end=false must NOT flip back to active.
+    const ended = await postPolar(env, {
+      type: 'subscription.updated',
+      data: {
+        id: 'sub_nested',
+        status: 'canceled',
+        cancel_at_period_end: false,
+        product: { organization_id: 'org_johnny' },
+      },
+    });
+    expect(await ended.json()).toMatchObject({ ok: true, licenseId: row.id, status: 'expired' });
+    expect(env.__db.licenses.get(row.id)!.status).toBe('expired');
+
+    // Out-of-order subscription.canceled or late order.paid must NOT resurrect an expired license.
+    const lateCancel = await postPolar(env, {
+      type: 'subscription.canceled',
+      data: {
+        id: 'sub_nested',
+        cancel_at_period_end: true,
+        product: { organization_id: 'org_johnny' },
+      },
+    });
+    expect(await lateCancel.json()).toMatchObject({ ok: true, ignored: 'expired', licenseId: row.id });
+    expect(env.__db.licenses.get(row.id)!.status).toBe('expired');
+
+    const lateOrder = await postPolar(env, {
+      type: 'order.paid',
+      data: {
+        id: 'ord_nested_late',
+        subscription_id: 'sub_nested',
+        customer: { email: 'sub@example.com', organization_id: 'org_johnny' },
+        product: { id: 'prod-monthly-111', organization_id: 'org_johnny' },
+        subscription: { id: 'sub_nested', current_period_end: '2027-04-03T00:00:00Z' },
+      },
+    });
+    expect(await lateOrder.json()).toMatchObject({ ok: true, ignored: 'expired', licenseId: row.id });
+    expect(env.__db.licenses.get(row.id)!.status).toBe('expired');
+
+    // Refund on renewal order referencing data.subscription.id + nested product.organization_id still transitions expired -> refunded.
+    const renewalRefund = await postPolar(env, {
+      type: 'order.refunded',
+      data: {
+        id: 'ord_nested_renewal_not_initial',
+        subscription: { id: 'sub_nested' },
+        product: { organization_id: 'org_johnny' },
+      },
+    });
+    expect(await renewalRefund.json()).toMatchObject({
+      ok: true,
+      licenseId: row.id,
+      status: 'refunded',
+    });
+    expect(env.__db.licenses.get(row.id)!.status).toBe('refunded');
+  });
 });

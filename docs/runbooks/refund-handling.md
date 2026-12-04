@@ -10,7 +10,7 @@
 - Log signal: `request.completed { route: 'webhooks.polar', status: 200 }` around the refund delivery timestamp, plus the D1 license row changing to `refunded`.
 - Customer support email: "I want to cancel my purchase / I requested a refund".
 
-The webhook handler auto-deactivates licenses for `order.refunded` events. Subscription licenses store the originating `order_id` captured at `subscription_created`, so a refund of that order revokes them through the same path. Manual intervention is only required when the webhook missed (rare — see `webhook-replay.md`) or when the customer disputes the refund.
+The webhook handler auto-deactivates licenses for `order.refunded` events by looking up `merchant_order_id` first and falling back to `merchant_subscription_id` when a subscription order is refunded. Manual intervention is only required when the webhook missed (rare — see `webhook-replay.md`) or when the customer disputes the refund.
 
 ## Mitigation
 
@@ -18,7 +18,7 @@ The webhook handler auto-deactivates licenses for `order.refunded` events. Subsc
 
 When the webhook fires successfully, the handler:
 
-1. Looks up the license by `merchant_order_id`.
+1. Looks up the license by `merchant_order_id` (falling back to `merchant_subscription_id` for subscription orders).
 2. Sets `licenses.status = 'refunded'` in D1.
 3. Emits a `request.completed` envelope for `route = 'webhooks.polar'`.
 
@@ -33,7 +33,7 @@ The desktop client polls `licenses/status` every 24h; the web build polls every 
 
 If Polar reports a refund but the webhook didn't auto-process (D1 still shows `active`):
 
-1. Verify the refund in the Polar dashboard (Store → Orders → search by customer email).
+1. Verify the refund in the Polar dashboard (Sales → Orders → search by customer email).
 2. Replay the webhook per `webhook-replay.md`. If replay still doesn't deactivate, manually update D1:
 
    ```sql
@@ -56,7 +56,7 @@ If Polar reports a refund but the webhook didn't auto-process (D1 still shows `a
 
 If the customer disputes the refund (paid via card, refund processed by Polar, but customer claims they didn't request it):
 
-1. Capture the refund record in the Polar dashboard (Store → Orders → original order).
+1. Capture the refund record in the Polar dashboard (Sales → Orders → original order).
 2. Do NOT re-issue the license without payment confirmation. The refund is already settled by the bank.
 3. Direct the customer to re-purchase if they want continued access.
 
@@ -94,4 +94,4 @@ https://linguacode.dev/pricing.
 
 1. `licenses.status` for the revoked token returns `{ ok: false, reason: 'refunded' }`.
 2. The next `licenses.activate` attempt with the same token is rejected — no double-activation.
-3. The Polar order shows `refunded: true` matching D1's `licenses.status: 'refunded'` for the same `merchant_order_id`.
+3. The Polar order shows `status: "refunded"` (or a non-zero `refunded_amount`) matching D1's `licenses.status: 'refunded'` for the same `merchant_order_id` (or `merchant_subscription_id`).

@@ -8,27 +8,31 @@
 
 The operator notices any of:
 
-- The Polar dashboard reports a delivery failure (Settings → Webhooks → the endpoint → recent deliveries; failed sends retry automatically for three days before giving up).
+- The Polar dashboard reports a delivery failure (Settings → Webhooks → the endpoint → recent deliveries; Polar retries failed deliveries automatically with exponential backoff).
 - Customer support email: "I paid but never got a license token".
 - Log alert fires on `request.completed { route: 'webhooks.polar', errorClass: 'client' }` rate spike.
 - Synthetic monitor fires on `request.completed { route: 'webhooks.polar', status: 5xx }` for >0% over 1h.
 
 ## Mitigation
 
-Webhook processing is **idempotent** — replaying a successful delivery is safe; the handler dedupes by `merchant_order_id` / `merchant_subscription_id` in D1. With no signed timestamp in Polar's scheme, that dedupe IS the replay defense, so exercising it is routine.
+Webhook processing is **idempotent** — replaying a successful delivery is safe; the handler dedupes by `merchant_order_id` / `merchant_subscription_id` in D1. Polar follows the Standard Webhooks specification (`webhook-id`, `webhook-timestamp`, and `webhook-signature` with `v1,<base64>` HMAC-SHA256 over `${webhook-id}.${webhook-timestamp}.${rawBody}`), and the worker enforces a ±5-minute timestamp window alongside D1 idempotency.
 
 Preferred: resend from the dashboard.
 
-1. Polar → Settings → Webhooks → the Lingua endpoint → open the failed delivery → **Resend**. The dashboard re-signs and re-delivers the original payload; no manual signature handling.
+1. Polar → Settings → Webhooks → the Lingua endpoint → open the failed delivery → **Resend**. The dashboard re-signs the original payload with a fresh `webhook-timestamp` and re-delivers it; no manual signature handling.
 
 Manual replay (only if the dashboard resend is unavailable):
 
 1. Copy the delivery's payload JSON from the dashboard.
-2. Sanity-check the payload's `user_email` matches the customer ticket.
-3. Replay against the production worker — the `X-Signature` must be the HMAC-SHA256 hex of the EXACT body bytes, so keep the payload byte-identical:
+2. Sanity-check the payload's `data.customer.email` (or `data.user.email`) matches the customer ticket.
+3. Re-sign with a fresh Unix timestamp (within ±5 minutes) using `POLAR_WEBHOOK_SECRET` and send all three Standard Webhooks headers (`webhook-id`, `webhook-timestamp`, `webhook-signature: v1,<base64>`) over the exact body bytes — reusing an old signature fails the ±5-minute replay window:
    ```bash
+   # Sign `${WEBHOOK_ID}.${WEBHOOK_TS}.$(cat payload.json)` with POLAR_WEBHOOK_SECRET
+   # (see license-server/scripts/smoke-webhook.mjs for the exact signing recipe)
    curl -X POST https://licenses.linguacode.dev/webhooks/polar \
-     -H "X-Signature: <signature from the delivery details>" \
+     -H "webhook-id: <fresh-id>" \
+     -H "webhook-timestamp: <current-unix-seconds>" \
+     -H "webhook-signature: v1,<base64-hmac-sha256>" \
      -H "Content-Type: application/json" \
      --data-binary @payload.json
    ```

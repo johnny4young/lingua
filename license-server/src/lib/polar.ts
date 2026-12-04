@@ -145,6 +145,11 @@ interface PolarProductRef {
   organization_id?: string;
 }
 
+interface PolarCustomerRef {
+  email?: string;
+  organization_id?: string;
+}
+
 interface PolarOrderPaidEvent {
   type: 'order.paid';
   data: {
@@ -155,7 +160,7 @@ interface PolarOrderPaidEvent {
     subscription_id?: string | null;
     product_id?: string;
     organization_id?: string;
-    customer?: { email?: string };
+    customer?: PolarCustomerRef;
     product?: PolarProductRef;
     subscription?: { id?: string; current_period_end?: string | null };
     amount?: number;
@@ -168,10 +173,15 @@ interface PolarOrderRefundedEvent {
     id?: string;
     subscription_id?: string | null;
     organization_id?: string;
+    product?: PolarProductRef;
+    customer?: PolarCustomerRef;
+    subscription?: { id?: string };
     order?: {
       id?: string;
       subscription_id?: string | null;
       organization_id?: string;
+      product?: PolarProductRef;
+      customer?: PolarCustomerRef;
     };
   };
 }
@@ -182,7 +192,7 @@ interface PolarSubscriptionCreatedEvent {
     id: string;
     product_id?: string;
     organization_id?: string;
-    customer?: { email?: string };
+    customer?: PolarCustomerRef;
     product?: PolarProductRef;
     current_period_end?: string | null;
   };
@@ -193,7 +203,8 @@ interface PolarSubscriptionUpdatedEvent {
   data: {
     id: string;
     organization_id?: string;
-    customer?: { email?: string };
+    product?: PolarProductRef;
+    customer?: PolarCustomerRef;
     current_period_end?: string | null;
     cancel_at_period_end?: boolean;
     status?: string;
@@ -205,6 +216,10 @@ interface PolarSubscriptionCanceledEvent {
   data: {
     id: string;
     organization_id?: string;
+    product?: PolarProductRef;
+    customer?: PolarCustomerRef;
+    cancel_at_period_end?: boolean;
+    status?: string;
   };
 }
 
@@ -213,6 +228,8 @@ interface PolarSubscriptionRevokedEvent {
   data: {
     id: string;
     organization_id?: string;
+    product?: PolarProductRef;
+    customer?: PolarCustomerRef;
   };
 }
 

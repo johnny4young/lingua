@@ -42,7 +42,7 @@ return the JSON `not-found` shape rather than Hono's text fallback.
   so the Worker and app reject the same malformed rotation lists. This pure
   leaf does not import the app verifier; token policy and signing remain local
   to the Worker. Validate the cross-directory import with a Wrangler dry-run.
-- Polar webhooks require HMAC verification and D1-backed idempotency. There is no signed timestamp in the scheme, so the idempotent merchant-id lookups ARE the replay defense.
+- Polar webhooks verify Standard Webhooks signatures (`webhook-id`, `webhook-timestamp`, `webhook-signature` HMAC-SHA256 with a ±5-minute replay window) and enforce D1-backed idempotency on `merchant_order_id` / `merchant_subscription_id`.
 - Trial, education, and recovery starts use KV rate limits. Email proof remains
   authoritative because KV is eventually consistent across PoPs.
 - A denied trial or education start returns `429` with `retryAfter` and must

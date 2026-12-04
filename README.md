@@ -72,7 +72,7 @@ Lingua is distributed under the Fair Source **[FSL-1.1-MIT](./LICENSE)** license
 
 Public tiers:
 
-- **Free** — personal evaluation, self-learning, single-user non-commercial local use.
+- **Free** — core multi-language runner and utilities for non-competing local use under `LICENSE`.
 - **Monthly** ($5/month) — paid subscription unlocking the full feature set.
 - **Pro** ($59 once) — a perpetual paid entitlement that never expires, with 12 months of included updates and no recurring subscription; renewal is optional if you want later releases.
 - **Team** ($7/seat/month) — paid entitlements with seat management and invoicing.
@@ -329,4 +329,4 @@ Project-specific acronyms used throughout this repository:
 
 ## License
 
-Lingua is distributed under **[FSL-1.1-MIT](./LICENSE)** (Functional Source License, Version 1.1 — converts to MIT two years after each release). You can read, build, modify, and audit the source for any non-competing purpose; competing commercial products or redistributions are restricted under `LICENSE`. Packaged paid tiers are available at [`linguacode.dev`](https://linguacode.dev).
+Lingua is distributed under **[FSL-1.1-MIT](./LICENSE)** (Functional Source License, Version 1.1 — converts to MIT two years after each release). You can read, build, modify, and redistribute the source for any non-competing purpose; competing commercial products or services are restricted under `LICENSE`. Packaged paid tiers are available at [`linguacode.dev`](https://linguacode.dev).
