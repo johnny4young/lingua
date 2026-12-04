@@ -99,7 +99,8 @@ export function scanSqlMask(
   sql: string,
   cursorOffset: number
 ): { masked: string; insideLiteralOrComment: boolean } {
-  const chars = Array.from(sql);
+  // UTF-16 units, not code points, so indexes match `sql[i]` and editor offsets.
+  const chars = sql.split('');
   let i = 0;
   let insideLiteralOrComment = false;
   const n = sql.length;
@@ -417,7 +418,7 @@ function maskNonEnclosingParens(masked: string, cursorOffset: number): string {
     }
   }
   if (pairs.length === 0) return masked;
-  const chars = Array.from(masked);
+  const chars = masked.split('');
   for (const { open, close } of pairs) {
     if (cursorOffset > open && cursorOffset <= close) continue;
     for (let k = open + 1; k < close; k++) {

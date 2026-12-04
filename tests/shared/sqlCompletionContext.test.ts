@@ -51,6 +51,13 @@ describe('sqlCompletionContext', () => {
     expect(insideComment.insideLiteralOrComment).toBe(true);
   });
 
+  it('keeps offsets aligned after astral characters in literals and comments', () => {
+    expect(scanSqlMask(`'😀' x`, 0).masked).toBe('     x');
+    const sql = `SELECT '😀😀😀' AS s, (SELECT * FROM marketing_campaigns m WHERE m.) FROM events e`;
+    const { scope } = analyzeSqlStatementScope(sql, sql.indexOf('m.)') + 2, CATALOG);
+    expect(scope.relationsByAlias.get('m')).toMatchObject({ kind: 'table' });
+  });
+
   it('resolves FROM and JOIN table aliases without treating SQL clauses as aliases', () => {
     const sql =
       'SELECT e. FROM events e LEFT JOIN marketing_campaigns AS mc ON mc.campaign_id = e.event_id WHERE e.country IS NOT NULL';

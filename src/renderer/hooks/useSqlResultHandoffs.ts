@@ -103,15 +103,21 @@ export function useSqlResultHandoffs({
     };
 
     if (readSource !== null) {
+      // An opened Explorer table reads through its 100-row preview, so replacing it with
+      // itself would truncate it.
+      const localReplaceable =
+        source?.origin === 'table'
+          ? replaceableTableNames.filter((name) => name.toLowerCase() !== source.tableName.toLowerCase())
+          : replaceableTableNames;
       handoffs.fullResult = { sql: readSource, timeoutMs };
       handoffs.saveAsTable = {
         suggestedName: dedupeTableName('result', existingTableNames),
         existingNames: existingTableNames,
-        replaceableNames: replaceableTableNames,
+        replaceableNames: localReplaceable,
         onSave: async (tableName, context) => {
           const replace = context?.replace === true;
           if (replace) {
-            const allowed = replaceableTableNames.some(
+            const allowed = localReplaceable.some(
               (existing) => existing.toLowerCase() === tableName.toLowerCase()
             );
             if (!allowed) {
