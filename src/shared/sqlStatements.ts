@@ -556,7 +556,7 @@ export function isEstimableSqlStatement(statement: string, engine?: SqlEngineKin
 // So can logins (PASSWORD =, IDENTIFIED BY, CREATE or ALTER of a user, role, login or foreign server) and ClickHouse
 // table functions that take a remote user and password.
 const SECRET_STATEMENT =
-  /\b(secret|attach)\b|^\s*(set|reset|pragma)\b|\bpassword\s*=|\bidentified\b|\b(create|alter)\s+(user|role|login|server)\b|\b(remote|remoteSecure|mysql|postgresql|s3|s3Cluster|gcs|azureBlobStorage|mongodb|redis|jdbc|odbc)\s*\(/i;
+  /\b(secret|attach)\b|^\s*(set|reset|pragma)\b|\bpassword\s*=|\bidentified\b|\b(create|alter)\s+(user|role|login|server)\b|\b(remoteSecure|mysql|postgresql|s3|s3Cluster|gcs|azureBlobStorage|mongodb|redis|jdbc|odbc)\s*\(|\bremote\s*\([^)]*,[^)]*,[^)]*,/i;
 const SECRET_LITERAL =
   /:\/\/[^\s'"/]*@|[?&;](token|key|sig|signature|password|access_token|accountkey|sharedaccesssignature|x-amz-[a-z-]+)=|(?:^|[^a-z0-9])(password|passwd|pwd|secret|client_secret|api[_-]?key|apikey|auth[_-]?token|access[_-]?token)\s*=|\bbearer\s+\S|\beyJ[\w-]+\.[\w-]+\./i
 

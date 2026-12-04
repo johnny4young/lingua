@@ -746,6 +746,27 @@ value names its column and rolls the copy back. The table's COMMENT
 records the connection's name and the time as JSON, which the Local
 Explorer reads; never the SQL.
 
+Declarative cross-source queries (`remote('<connection>', 'SELECT ...')` in
+`src/shared/sqlCrossSource.ts`, staged in main by `src/main/sqlCrossSource.ts`
+and orchestrated in `src/renderer/runtime/sqlCrossSourceClient.ts`) let a Local
+DuckDB statement join tables across saved or session connections without
+persisting intermediate tables or handing database credentials to DuckDB. A
+lexer-aware scanner extracts up to eight read-only single-statement `remote(...)`
+calls per statement (blocking DML, DDL, locking reads, `SELECT … INTO` and
+administrative commands before execution, and marking Instant SQL previews as
+`remote` so typing never triggers live remote queries). On desktop with the
+native `sqlLocal` engine, `sql-db:stage-remote` streams pages from `sqlDbService`
+directly into `lingua_remote_<uuid>.ndjson` inside the calling window's owned
+`sqlLocal` staging directory (capped at 100,000 rows / 64 MiB per call) so bulk
+remote rows never cross renderer IPC; web Turso/Neon and WASM mode fall back to
+virtual-file staging over `sqlDbBridge`. Each `remote(...)` call rewrites to a
+typed `read_json` subquery (or a schema-preserving `WHERE FALSE` subquery on zero
+rows), drops its staging file once the query or open result cursor closes,
+executes on a dedicated read-only session (`<id>#xro`) even when the saved
+connection is writable, and stamps `fromConnection: true` on the response so
+cross-source rows stay out of persisted SQL Workspace responses (`localStorage`)
+and Run Capsules.
+
 The catalog is read one level at a time through `sql-db:introspect`: the
 schemas, one schema's objects, one schema's columns, or one object's detail
 (columns, keys, indexes, size and DDL). `sqlHost/{mysql,sqlserver,clickhouse}Catalog.ts`

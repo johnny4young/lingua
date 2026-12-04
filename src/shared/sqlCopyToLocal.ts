@@ -38,11 +38,30 @@ const ALIASES: Readonly<Record<string, string>> = {
   SMALLINT: 'BIGINT',
   INTEGER: 'BIGINT',
   INT: 'BIGINT',
+  BOOL: 'BOOLEAN',
+  INT8: 'BIGINT',
+  INT16: 'BIGINT',
+  INT32: 'BIGINT',
+  INT64: 'BIGINT',
+  UINT8: 'UTINYINT',
+  UINT16: 'USMALLINT',
+  UINT32: 'UINTEGER',
+  UINT64: 'UBIGINT',
   REAL: 'FLOAT',
+  FLOAT32: 'FLOAT',
+  FLOAT64: 'DOUBLE',
+  'DATE32<DAY>': 'DATE',
   DATETIME: 'TIMESTAMP',
   DATETIME2: 'TIMESTAMP',
+  'TIMESTAMP<SECOND>': 'TIMESTAMP',
+  'TIMESTAMP<MILLISECOND>': 'TIMESTAMP',
+  'TIMESTAMP<MICROSECOND>': 'TIMESTAMP',
+  'TIMESTAMP<NANOSECOND>': 'TIMESTAMP',
+  'TIMESTAMP<MICROSECOND, UTC>': 'TIMESTAMPTZ',
   'TIMESTAMP WITH TIME ZONE': 'TIMESTAMPTZ',
   TIMESTAMPTZ: 'TIMESTAMPTZ',
+  'DECIMAL[38E0]': 'HUGEINT',
+  'DECIMAL[38E+0]': 'HUGEINT',
 };
 
 /**
@@ -54,9 +73,12 @@ export function localColumnType(type: string): string {
   const name = type.trim().toUpperCase();
   if (SAME.has(name)) return name;
   if (ALIASES[name]) return ALIASES[name];
-  const decimal = /^DECIMAL\((\d{1,2}),\s*(\d{1,2})\)$/.exec(name);
-  if (decimal && Number(decimal[1]) >= 1 && Number(decimal[1]) <= 38 && Number(decimal[2]) <= Number(decimal[1])) {
-    return `DECIMAL(${Number(decimal[1])},${Number(decimal[2])})`;
+  if (/^TIMESTAMP<[^,>]+,\s*[^>]+>$/.test(name)) return 'TIMESTAMPTZ';
+  const decimal = /^(?:DECIMAL\((\d{1,2}),\s*(\d{1,2})\)|DECIMAL\[(\d{1,2})E\+?(\d{1,2})\])$/.exec(name);
+  if (decimal) {
+    const p = Number(decimal[1] ?? decimal[3]);
+    const s = Number(decimal[2] ?? decimal[4]);
+    if (p >= 1 && p <= 38 && s <= p) return `DECIMAL(${p},${s})`;
   }
   return 'VARCHAR';
 }

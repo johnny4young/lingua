@@ -110,8 +110,8 @@ export function createWebSqlDb(transport: HttpSqlTransport = fetchTransport): Sq
 
   /** Detaches a connection's runs and sessions at once and closes them in the background, so a hung handshake cannot block a new credential. */
   function drop(id: string): void {
-    for (const [runId, run] of runs) if (run.connectionId === id) void closeRun(runId);
-    for (const lane of ['', '#catalog', '#edits']) {
+    for (const [runId, run] of runs) if (run.connectionId === id || run.connectionId === `${id}#xro`) void closeRun(runId);
+    for (const lane of ['', '#catalog', '#edits', '#xro']) {
       const key = `${id}${lane}`;
       const session = sessions.get(key);
       sessions.delete(key);
@@ -232,7 +232,14 @@ export function createWebSqlDb(transport: HttpSqlTransport = fetchTransport): Sq
       const fail = (status: SqlDbRunResult['status'], message: string, fix?: SqlDbRunResult['fix']) =>
         failedRun(entry?.engine ?? 'libsql', Math.round(performance.now() - started), status, message, fix);
       if (!entry) return fail('connection-failed', 'Unknown connection.');
-      const { writes, refusal } = runGuard(entry, sql, options);
+      const effectiveEntry = options.forceReadOnly && !entry.readOnly ? { ...entry, readOnly: true } : entry;
+      const lane = effectiveEntry !== entry ? '#xro' : '';
+      const sessionConnectionId = `${connectionId}${lane}`;
+      const { writes, refusal } = runGuard(
+        effectiveEntry,
+        sql,
+        options.forceReadOnly ? { timeoutMs: options.timeoutMs } : options
+      );
       if (refusal) return fail('sql-error', refusal, 'confirm-needed');
       let onCancel!: () => void;
       const cancelRequested = new Promise<null>((resolve) => {
@@ -242,12 +249,12 @@ export function createWebSqlDb(transport: HttpSqlTransport = fetchTransport): Sq
       const cancelled = () => fail('cancelled', 'Query cancelled');
       waiting.set(runId, pending);
       try {
-        for (const [id, run] of runs) if (run.connectionId === connectionId) await closeRun(id);
+        for (const [id, run] of runs) if (run.connectionId === sessionConnectionId) await closeRun(id);
         if (pending.cancelled) return cancelled();
         const revision = credentialRevisions.get(connectionId);
         let session: DriverSession | null;
         try {
-          session = await Promise.race([sessionFor(entry), cancelRequested]);
+          session = await Promise.race([sessionFor(effectiveEntry, lane), cancelRequested]);
         } catch (err) {
           const detail = refused(entry, classifyConnectError(err), revision);
           if (pending.cancelled) return cancelled();
@@ -263,7 +270,7 @@ export function createWebSqlDb(transport: HttpSqlTransport = fetchTransport): Sq
         try {
           // Once the statement is sent, a late Cancel cannot unsend it: keep its result.
           const rows = await session.run(sql, { readWrite: Boolean(options.readWrite) && writes });
-          const run: Run = { connectionId, session, rows, pending: [], done: false };
+          const run: Run = { connectionId: sessionConnectionId, session, rows, pending: [], done: false };
           runs.set(runId, run);
           const page = await readRowPage(run, MAX_RESULT_ROWS, MAX_RESULT_PREVIEW_BYTES, same, rowSize);
           const hasMore = !page.done;

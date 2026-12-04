@@ -262,6 +262,7 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
     registerEmptyFile: (owner: number, engineId: string, name: string) => call<null>(owner, host => host.call('registerEmptyFile', [owner, engineId, name])),
     dropFile: (owner: number, engineId: string, name: string) => call<null>(owner, host => host.call('dropFile', [owner, engineId, name])),
     readFile: (owner: number, engineId: string, name: string) => call<Uint8Array>(owner, host => host.call('readFile', [owner, engineId, name])),
+    ownsEngine: (owner: number, engineId: string): boolean => owners.get(engineId) === owner,
 
     async terminate(owner: number, engineId: string, force: boolean): Promise<SqlLocalReply<null>> {
       if (owners.get(engineId) !== owner) return { ok: true, value: null };

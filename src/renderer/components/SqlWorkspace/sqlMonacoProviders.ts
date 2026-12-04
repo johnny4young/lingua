@@ -22,6 +22,7 @@ type ProvideCompletionItems = NonNullable<
 >;
 type SqlCompletionModel = Parameters<ProvideCompletionItems>[0];
 type SqlCompletionPosition = Parameters<ProvideCompletionItems>[1];
+type SqlCompletionContext = Parameters<ProvideCompletionItems>[2];
 
 type SqlHoverProvider = Parameters<Monaco['languages']['registerHoverProvider']>[1];
 type ProvideHover = NonNullable<SqlHoverProvider['provideHover']>;
@@ -90,12 +91,20 @@ function resolveKeywordRange(
   return baseRange;
 }
 
+interface SqlLanguageProviderConnection {
+  id: string;
+  name: string;
+  engine: string;
+  env?: string;
+}
+
 export interface SqlLanguageProviderRefs {
   getTables: () => ReadonlyArray<SqlCompletionTable>;
   getDialect: () => {
     engine?: SqlEngineKind;
     functions?: ReadonlyArray<SqlFunctionEntry>;
   };
+  getConnections?: () => ReadonlyArray<SqlLanguageProviderConnection>;
   isOwnedModel?: (model: unknown) => boolean;
 }
 
@@ -104,14 +113,16 @@ export function createSqlCompletionProvider(
   refs: SqlLanguageProviderRefs
 ): SqlCompletionProvider {
   return {
-    triggerCharacters: ['.'],
+    triggerCharacters: ['.', "'"],
     provideCompletionItems: (
       completionModel: SqlCompletionModel,
-      position: SqlCompletionPosition
+      position: SqlCompletionPosition,
+      context: SqlCompletionContext
     ) => {
       if (refs.isOwnedModel && !refs.isOwnedModel(completionModel)) {
         return { suggestions: [] };
       }
+      const triggerChar = (context as { triggerCharacter?: string } | undefined)?.triggerCharacter;
       const word = completionModel.getWordUntilPosition(position);
       const range = {
         startLineNumber: position.lineNumber,
@@ -141,6 +152,53 @@ export function createSqlCompletionProvider(
         engine
       );
       if (insideLiteralOrComment) {
+        if (engine === undefined) {
+          const lineBeforeCursor = lineContent.slice(0, Math.max(0, position.column - 1));
+          const remoteArgMatch = /(?<![.\w$])remote\s*\(\s*'([^']*)$/i.exec(lineBeforeCursor);
+          const connections = refs.getConnections?.() ?? [];
+          if (remoteArgMatch && connections.length > 0) {
+            const remoteKeywordOffset = Math.max(0, cursorOffset - remoteArgMatch[0].length);
+            const keywordState = analyzeSqlStatementScope(
+              fullSql,
+              remoteKeywordOffset,
+              [],
+              engine
+            );
+            if (!keywordState.insideLiteralOrComment) {
+              const lowerCounts = new Map<string, number>();
+              for (const conn of connections) {
+                const key = conn.name.toLowerCase();
+                lowerCounts.set(key, (lowerCounts.get(key) ?? 0) + 1);
+              }
+              const typedArg = remoteArgMatch[1] ?? '';
+              const startColumn = Math.max(1, position.column - typedArg.length);
+              const argRange = {
+                startLineNumber: position.lineNumber,
+                endLineNumber: position.lineNumber,
+                startColumn,
+                endColumn: position.column,
+              };
+              return {
+                suggestions: connections.map((conn, index) => {
+                  const duplicateName = (lowerCounts.get(conn.name.toLowerCase()) ?? 0) > 1;
+                  const targetValue = duplicateName ? conn.id : conn.name;
+                  return {
+                    label: duplicateName ? `${conn.name} (${conn.id})` : conn.name,
+                    kind: monaco.languages.CompletionItemKind.Value,
+                    insertText: targetValue.replaceAll("'", "''"),
+                    detail: `${conn.engine}${conn.env ? ` · ${conn.env}` : ''}`,
+                    sortText: `0_${padSortIndex(index)}_${conn.name.toLowerCase()}`,
+                    range: argRange,
+                  };
+                }),
+              };
+            }
+          }
+        }
+        return { suggestions: [] };
+      }
+
+      if (triggerChar === "'") {
         return { suggestions: [] };
       }
 
@@ -312,10 +370,33 @@ export function createSqlCompletionProvider(
         range: resolveKeywordRange(keyword, lineBeforeWord, range),
       }));
 
+      const snippetRule = monaco.languages.CompletionItemInsertTextRule?.InsertAsSnippet;
+      const crossSourceSuggestion =
+        engine === undefined
+          ? [
+              {
+                label: 'remote',
+                kind: monaco.languages.CompletionItemKind.Function,
+                insertText: snippetRule
+                  ? "remote('${1:connection}', '${2:SELECT * FROM table}')"
+                  : 'remote',
+                ...(snippetRule ? { insertTextRules: snippetRule } : {}),
+                detail: 'remote(connection, query) · cross-source table',
+                documentation: {
+                  value:
+                    "Runs a read-only `SELECT` on a saved or session connection and joins the staged rows in Local DuckDB.\n\nExample: `FROM remote('app_prod', 'SELECT id, mrr_usd FROM orgs')`",
+                },
+                sortText: '1_2_remote',
+                range,
+              },
+            ]
+          : [];
+
       return {
         suggestions: [
           ...cteSuggestions,
           ...tableSuggestions,
+          ...crossSourceSuggestion,
           ...columnSuggestions,
           ...functionSuggestions,
           ...keywordSuggestions,
@@ -403,6 +484,18 @@ export function createSqlHoverProvider(
 
       const tokenLower = word.word.toLowerCase();
       const followedByParen = /^\s*\(/.test(afterWord);
+
+      if (engine === undefined && tokenLower === 'remote' && followedByParen) {
+        return {
+          range,
+          contents: [
+            {
+              value:
+                "**`remote(connection, query)`** · cross-source table\n\nStreams a read-only `SELECT` from a saved or session connection into Local DuckDB without exposing connection secrets to SQL.",
+            },
+          ],
+        };
+      }
 
       // Function hover (prefer `main` over non-main when unqualified)
       const normalizedFns = (functions ?? []).map(normalizeFunctionEntry);

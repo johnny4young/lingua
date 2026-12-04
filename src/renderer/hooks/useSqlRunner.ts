@@ -8,11 +8,15 @@ import { queryChangesSchema, type SqlQueryV1, type SqlResponseV1 } from '../../s
 import {
   executeQuery,
   duckDbErrorDetail,
-  executeSqlScript,
   restartDuckDbEngine,
   type DuckDbExecuteOutcome,
   type SqlResultCursor,
 } from '../runtime/duckdbClient';
+import {
+  executeCrossSourceSqlScript,
+  prepareCrossSourceStatement,
+  type CrossSourceOutcome,
+} from '../runtime/sqlCrossSourceClient';
 import {
   buildExplainSql,
   buildSingleSelectCheckSql,
@@ -217,26 +221,58 @@ export function useSqlRunner({ timeoutMs, onBeforeRun, canStartRun, onSchemaChan
 
   const runExplain = useCallback(
     async (query: SqlQueryV1, statement: string, signal: AbortSignal) => {
-      const check = await executeQuery(buildSingleSelectCheckSql(statement), { timeoutMs, signal });
-      const { sql, analyzed } = buildExplainSql(
-        statement,
-        isResult(check.status) && isSingleSelect(check.rows)
-      );
-      const outcome = await executeQuery(sql, { timeoutMs, signal });
-      if (outcome.stillRunning) setRunState({ stuck: true });
-      const parsed = isResult(outcome.status) ? parseExplainRows(outcome.rows, analyzed) : null;
-      setRunState({
-        plan: {
-          queryId: query.id,
-          sql: statement,
-          analyzed,
-          plan: parsed,
-          ...(parsed === null
-            ? { errorMessage: outcome.errorMessage ?? t('sqlWorkspace.plan.unreadable') }
-            : {}),
-        },
-        view: { kind: 'plan' },
-      });
+      const prepared = await prepareCrossSourceStatement(statement, { timeoutMs, signal });
+      if (prepared.kind === 'failure') {
+        const prompt = prepared.outcome.crossSourcePrompt;
+        const refused = passwordJustSubmitted;
+        passwordJustSubmitted = false;
+        if (prompt) {
+          setRunState({
+            passwordPrompt: {
+              connectionId: prompt.connectionId,
+              connectionName: prompt.connectionName,
+              refused,
+              kind: prompt.fix === 'ssh-password-needed' ? 'ssh' : 'database',
+            },
+          });
+        }
+        setRunState({
+          plan: {
+            queryId: query.id,
+            sql: statement,
+            analyzed: false,
+            plan: null,
+            errorMessage: prepared.outcome.errorMessage ?? t('sqlWorkspace.plan.unreadable'),
+          },
+          view: { kind: 'plan' },
+        });
+        return;
+      }
+      const targetSql = prepared.kind === 'staged' ? prepared.rewrittenSql : prepared.sql;
+      try {
+        const check = await executeQuery(buildSingleSelectCheckSql(targetSql), { timeoutMs, signal });
+        const { sql, analyzed } = buildExplainSql(
+          targetSql,
+          isResult(check.status) && isSingleSelect(check.rows)
+        );
+        const outcome = await executeQuery(sql, { timeoutMs, signal });
+        if (outcome.stillRunning) setRunState({ stuck: true });
+        const parsed = isResult(outcome.status) ? parseExplainRows(outcome.rows, analyzed) : null;
+        setRunState({
+          plan: {
+            queryId: query.id,
+            sql: statement,
+            analyzed,
+            plan: parsed,
+            ...(parsed === null
+              ? { errorMessage: outcome.errorMessage ?? t('sqlWorkspace.plan.unreadable') }
+              : {}),
+          },
+          view: { kind: 'plan' },
+        });
+      } finally {
+        if (prepared.kind === 'staged') await prepared.cleanup();
+      }
     },
     [timeoutMs, t]
   );
@@ -256,7 +292,7 @@ export function useSqlRunner({ timeoutMs, onBeforeRun, canStartRun, onSchemaChan
         recordRun(query.id, statements[index] ?? '', response, remote?.connection);
       };
       const db = sqlDbBridge();
-      const outcomes: DuckDbExecuteOutcome[] =
+      const outcomes: CrossSourceOutcome[] =
         remote && db
           ? await executeRemoteScript(db, remote.connection.id, statements, {
               timeoutMs,
@@ -265,13 +301,23 @@ export function useSqlRunner({ timeoutMs, onBeforeRun, canStartRun, onSchemaChan
               ...(remote.confirmName !== undefined ? { confirmName: remote.confirmName } : {}),
               onStatement,
             })
-          : await executeSqlScript(statements, { timeoutMs, signal, keepCursor: true, onStatement });
+          : await executeCrossSourceSqlScript(statements, { timeoutMs, signal, keepCursor: true, onStatement });
       const refused = passwordJustSubmitted;
       passwordJustSubmitted = false;
       const needed = (outcomes[0] as { fix?: string } | undefined)?.fix;
+      const crossPrompt = outcomes.find((item) => item.crossSourcePrompt)?.crossSourcePrompt;
       if (remote && (needed === 'password-needed' || needed === 'ssh-password-needed')) {
         setRunState({
           passwordPrompt: { connectionId: remote.connection.id, connectionName: remote.connection.name, refused, kind: needed === 'ssh-password-needed' ? 'ssh' : 'database' },
+        });
+      } else if (!remote && crossPrompt) {
+        setRunState({
+          passwordPrompt: {
+            connectionId: crossPrompt.connectionId,
+            connectionName: crossPrompt.connectionName,
+            refused,
+            kind: crossPrompt.fix === 'ssh-password-needed' ? 'ssh' : 'database',
+          },
         });
       }
       // An engine that fails to load reports once, before any statement.

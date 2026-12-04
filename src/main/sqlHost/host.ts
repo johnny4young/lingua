@@ -69,6 +69,8 @@ function probeTcp(address: string, port: number): Promise<number> {
 const catalogSessionId = (connectionId: string) => `${connectionId}#catalog`;
 /** Staged edits run on their own connection, so they never join a transaction the user opened in the editor. */
 const editsSessionId = (connectionId: string) => `${connectionId}#edits`;
+/** Cross-source `remote(...)` subqueries on a writable connection open a dedicated read-only session. */
+const crossReadOnlySessionId = (connectionId: string) => `${connectionId}#xro`;
 
 /** The config a driver gets behind a tunnel: no SSH settings and no address, since the tunnel makes its sockets. */
 function behindTunnel(config: HostSessionConfig): HostSessionConfig {
@@ -348,6 +350,7 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
         await dropSession(request.connectionId);
         await dropSession(catalogSessionId(request.connectionId));
         await dropSession(editsSessionId(request.connectionId));
+        await dropSession(crossReadOnlySessionId(request.connectionId));
         return null;
     }
   }

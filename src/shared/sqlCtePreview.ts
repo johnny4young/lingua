@@ -4,6 +4,7 @@
  * why a statement must not run as you type.
  */
 
+import { containsRemoteTableCall } from './sqlCrossSource';
 import { isReadOnlySqlStatement, skipSqlToken, splitSqlStatements, sqlCodeOnly, statementAtOffset, type SqlStatement } from './sqlStatements';
 
 export const INSTANT_SAMPLE_ROWS = 1000;
@@ -315,6 +316,17 @@ export function planInstantPreview(
         { key: '', offset: start + chain.mainStart, active: !cte, dependent: dependents?.main ?? false },
       ]
     : [];
+  const sampledSql = cte
+    ? `${text.slice(0, cte.end)}\nSELECT * FROM ${cte.ref} LIMIT ${INSTANT_SAMPLE_ROWS}`
+    : `SELECT * FROM (\n${text}\n) AS lingua_instant LIMIT ${INSTANT_SAMPLE_ROWS}`;
+  if (containsRemoteTableCall(sampledSql)) {
+    return {
+      targetKey: `${picked.index}:${cte?.key ?? ''}:remote`,
+      crumbs,
+      blocked: 'remote',
+      ...(cte ? { cte: cte.label, range: { start: start + cte.start, end: start + cte.end } } : {}),
+    };
+  }
   return {
     targetKey: `${picked.index}:${cte?.key ?? ''}`,
     crumbs,
@@ -322,8 +334,8 @@ export function planInstantPreview(
       ? {
           cte: cte.label,
           range: { start: start + cte.start, end: start + cte.end },
-          sql: `${text.slice(0, cte.end)}\nSELECT * FROM ${cte.ref} LIMIT ${INSTANT_SAMPLE_ROWS}`,
+          sql: sampledSql,
         }
-      : { sql: `SELECT * FROM (\n${text}\n) AS lingua_instant LIMIT ${INSTANT_SAMPLE_ROWS}` }),
+      : { sql: sampledSql }),
   };
 }

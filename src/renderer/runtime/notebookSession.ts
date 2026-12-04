@@ -56,7 +56,8 @@ import type { Program as AcornProgram } from 'acorn';
 import { forEachPatternName } from './instrumentAst';
 import { loadEsbuild } from '../runners/esbuildLoader';
 import { runnerManager } from '../runners';
-import { executeQuery, executeSqlInTransaction, getDuckDbDataGeneration, type DuckDbExecuteOutcome } from './duckdbClient';
+import { executeQuery, getDuckDbDataGeneration, type DuckDbExecuteOutcome } from './duckdbClient';
+import { executeCrossSourceCellQuery } from './sqlCrossSourceClient';
 import {
   claimNotebookRunner,
   notebookCellRunnerKey,
@@ -1382,11 +1383,8 @@ async function executeSqlCell(
   replaced: ReadonlyArray<SqlMadeRelation>,
   options: { timeoutMs?: number }
 ): Promise<DuckDbExecuteOutcome> {
-  if (replaced.length === 0) return executeQuery(source, options);
   const drops = replaced.map((relation) => `DROP ${relation.kind.toUpperCase()} IF EXISTS ${relation.name}`);
-  const outcomes = await executeSqlInTransaction([...drops, source], options);
-  const failed = outcomes.find((outcome) => outcome.status !== 'success' && outcome.status !== 'too-large');
-  return failed ?? outcomes[drops.length]!;
+  return executeCrossSourceCellQuery(source, drops, options);
 }
 
 /** Count DuckDB reports for a write: one `Count` row. */

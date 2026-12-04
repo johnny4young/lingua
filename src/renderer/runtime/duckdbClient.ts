@@ -132,6 +132,8 @@ export interface DuckDbExecuteOutcome {
   cursor?: SqlResultCursor;
   statementCount: number;
   errorMessage?: string;
+  /** True when the result includes rows from an external/file database connection (`remote(...)` or connection run). */
+  fromConnection?: true;
 }
 
 /**
@@ -200,6 +202,8 @@ export interface DuckDbEngineHandle {
   loadJsonExtension?: () => Promise<boolean>;
   /** The path SQL names a registered file by; WASM reads the bare name, the native engine an absolute path. */
   filePath?: (name: string) => string;
+  /** Desktop `sqlLocal` engine id when backed by the native utilityProcess, enabling direct main-process staging. */
+  nativeEngineId?: string;
 }
 
 /**
@@ -940,10 +944,20 @@ export async function executeQuery(
  * first statement that does not return a result; the outcomes cover
  * only the statements that ran.
  */
+export interface SqlStatementTransformResult {
+  sql: string;
+  onSettled?: (outcome: DuckDbExecuteOutcome) => Promise<DuckDbExecuteOutcome>;
+  onError?: () => Promise<void>;
+}
+
 export async function executeSqlScript(
   statements: ReadonlyArray<string>,
   options: ExecuteQueryOptions & {
     onStatement?: (index: number, outcome: DuckDbExecuteOutcome) => void;
+    transformStatement?: (
+      statement: string,
+      index: number
+    ) => Promise<SqlStatementTransformResult | { failure: DuckDbExecuteOutcome }>;
   } = {}
 ): Promise<DuckDbExecuteOutcome[]> {
   const pieces = statements.map((statement) => statement.trim()).filter((s) => s.length > 0);
@@ -957,7 +971,30 @@ export async function executeSqlScript(
       const keepCursor = options.keepCursor === true && index === pieces.length - 1;
       // A kept stream defers the closing checkpoint, so flush what the earlier statements wrote first.
       if (keepCursor && index > 0) await checkpointIfPersistent(opened.connection);
-      const outcome = await runOnConnection(opened.connection, piece, { ...options, keepCursor });
+      let sqlToRun = piece;
+      let onSettled: SqlStatementTransformResult['onSettled'];
+      let onError: SqlStatementTransformResult['onError'];
+      if (options.transformStatement) {
+        const transformed = await options.transformStatement(piece, index);
+        if ('failure' in transformed) {
+          outcomes.push(transformed.failure);
+          options.onStatement?.(index, transformed.failure);
+          break;
+        }
+        sqlToRun = transformed.sql;
+        onSettled = transformed.onSettled;
+        onError = transformed.onError;
+      }
+      let outcome: DuckDbExecuteOutcome;
+      try {
+        outcome = await runOnConnection(opened.connection, sqlToRun, { ...options, keepCursor });
+        if (onSettled) {
+          outcome = await onSettled(outcome);
+        }
+      } catch (err) {
+        await onError?.();
+        throw err;
+      }
       outcomes.push(outcome);
       options.onStatement?.(index, outcome);
       if (!isResultStatus(outcome.status)) break;

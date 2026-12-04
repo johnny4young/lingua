@@ -47,6 +47,7 @@ import MonacoEditor, {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SqlStatement } from '../../../shared/sqlStatements';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { useSqlConnectionsStore } from '../../stores/sqlConnectionsStore';
 import { configureMonaco } from '../../monaco';
 import { defineCustomThemes } from '../Editor/editorThemes';
 import { getSatelliteEditorOptions } from '../Editor/editorOptions';
@@ -401,6 +402,10 @@ export function SqlMonacoEditor({
     const providerRefs = {
       getTables: () => tablesRef.current,
       getDialect: () => dialectRef.current,
+      getConnections: () => {
+        const catalog = useSqlConnectionsStore.getState().catalog;
+        return [...(catalog?.connections ?? []), ...(catalog?.adhoc ?? [])];
+      },
       isOwnedModel: (candidate: unknown) => {
         const owned = editor.getModel();
         if (!owned || typeof candidate !== 'object' || candidate === null || !('uri' in candidate)) {
