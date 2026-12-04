@@ -43,7 +43,7 @@ export interface SatelliteEditorOptionInput {
   ariaLabel: string;
   /** Narrow editors drop folding and pad fewer line-number digits, as the code editor does. */
   compactGutter?: boolean;
-  /** Enables zero-delay completion popups on typing and trigger characters (used by the SQL editor). */
+  /** Enables near-instant (40 ms) completion popups on typing and trigger characters (used by the SQL editor). */
   proactiveSuggestions?: boolean;
 }
 

@@ -96,6 +96,24 @@ describe('SQL result hand-offs', () => {
     expect(onTableCreated).toHaveBeenCalledOnce();
   });
 
+  it('never offers to replace an opened table with its own preview rows', async () => {
+    const result = renderHook(() =>
+      useSqlResultHandoffs({
+        response,
+        source: { origin: 'table', sql: 'SELECT * FROM "cities" LIMIT 100', tableName: 'cities' },
+        query: undefined,
+        existingTableNames: ['cities', 'result'],
+        replaceableTableNames: ['cities', 'result'],
+        timeoutMs: 1000,
+        onTableCreated: vi.fn(),
+      })
+    ).result.current;
+    expect(result.saveAsTable?.replaceableNames).toEqual(['result']);
+    await expect(result.saveAsTable!.onSave('CITIES', { replace: true })).resolves.toBe(false);
+    expect(executeQuery).not.toHaveBeenCalled();
+    expect(useUIStore.getState().statusNotice?.messageKey).toBe('sqlWorkspace.import.nameTaken');
+  });
+
   it('offers no Save as table for a mutating or unknown source', () => {
     expect(handoffs('DELETE FROM cities').saveAsTable).toBeUndefined();
     expect(handoffs(undefined).saveAsTable).toBeUndefined();

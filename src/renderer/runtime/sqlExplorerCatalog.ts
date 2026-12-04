@@ -111,7 +111,9 @@ export async function loadSqlCatalog(connection: DuckDbConnection): Promise<SqlC
         'SELECT DISTINCT schema_name, function_name, function_type, ' +
         "array_to_string(parameters, ', ') AS raw_params, varargs, return_type, description, internal " +
         'FROM duckdb_functions() ' +
-        "WHERE database_name IN (current_database(), 'system', 'temp') " +
+        // User macros of ATTACHed databases stay listed, as the macro-only probe listed them.
+        "WHERE (database_name IN (current_database(), 'system', 'temp') " +
+        "OR (NOT internal AND function_type IN ('macro', 'table_macro'))) " +
         "AND schema_name NOT IN ('pg_catalog', 'information_schema') " +
         "AND function_type IN ('scalar', 'aggregate', 'table', 'macro', 'table_macro')" +
         '), ranked AS (' +

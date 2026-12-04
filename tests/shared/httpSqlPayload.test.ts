@@ -56,6 +56,18 @@ describe('httpSqlPayload', () => {
     expect(canQueryHttpResponseInSql(makeResponse({ sizeBytes: MAX_IMPORT_BYTES + 1 }))).toBe(false);
   });
 
+  it('keeps integers past 2^53 exact in arrays, envelopes and NDJSON', () => {
+    const big = '1234567890123456789';
+    const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+    for (const res of [
+      extractHttpSqlPayload(makeResponse({ body: `[{"id":${big}}]` })),
+      extractHttpSqlPayload(makeResponse({ body: `{"data":[{"id":${big}}],"total":1}` })),
+      extractHttpSqlPayload(makeResponse({ contentType: 'application/x-ndjson', body: `{"id":${big}}\n{"id":1}` })),
+    ]) {
+      expect(res.ok && text(res.bytes)).toContain(`"id":${big}`);
+    }
+  });
+
   it('unwraps collection envelopes such as { items: [...] } and { data: [...] }', () => {
     const res = extractHttpSqlPayload(
       makeResponse({

@@ -1,7 +1,7 @@
 import type { HttpResponseV1 } from '../../shared/httpWorkspaceSchema';
 import { deriveHttpSqlTableName, extractHttpSqlPayload } from '../../shared/httpSqlPayload';
 import { quoteSqlIdentifier } from '../../shared/sqlQuote';
-import { createBlankSqlQuery, dedupeTableName } from '../../shared/sqlWorkspace';
+import { createBlankSqlQuery, dedupeTableName, MAX_IMPORT_BYTES } from '../../shared/sqlWorkspace';
 import { admitSqlQueryTab } from '../components/SqlWorkspace/sqlQueryTabBudget';
 import { useWorkspaceSqlStore } from '../stores/workspaceSqlStore';
 import { pushErrorNotice, pushInfoNotice, pushSuccessNotice } from '../utils/statusNotice';
@@ -47,7 +47,9 @@ export async function queryHttpResponseInSql(args: {
   const extracted = extractHttpSqlPayload(args.response);
   if (!extracted.ok) {
     if (extracted.reason === 'too-large') {
-      pushErrorNotice('httpWorkspace.response.queryInSqlTooLarge');
+      pushErrorNotice('httpWorkspace.response.queryInSqlTooLarge', {
+        values: { limit: Math.floor(MAX_IMPORT_BYTES / (1024 * 1024)) },
+      });
     } else if (extracted.reason === 'empty-rows') {
       pushInfoNotice('httpWorkspace.response.queryInSqlEmpty');
     } else {
