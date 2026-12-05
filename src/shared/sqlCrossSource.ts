@@ -45,7 +45,7 @@ interface LexToken {
 }
 
 const LOCKING_READ_PATTERN =
-  /\bfor\s+(?:no\s+key\s+|key\s+)?(?:update|share)\b|\block\s+in\s+share\s+mode\b|\bwith\s*\(\s*(?:updlock|xlock|tablockx|holdlock)\b/i;
+  /\bfor\s+(?:no\s+key\s+|key\s+)?(?:update|share)\b|\block\s+in\s+share\s+mode\b|\b(?:updlock|xlock|tablockx|holdlock)\b/i;
 
 function decodeEscape(sql: string, backslashIndex: number): { text: string; nextIndex: number } {
   const next = sql[backslashIndex + 1];
@@ -223,7 +223,9 @@ const isRemoteCallTokenAt = (tokens: ReadonlyArray<LexToken>, index: number): bo
     tok.value === 'REMOTE' &&
     next?.kind === 'symbol' &&
     next.value === '(' &&
-    !(prev?.kind === 'symbol' && prev.value === '.')
+    !(prev?.kind === 'symbol' && prev.value === '.') &&
+    // `CREATE TABLE remote (...)` and `INSERT INTO remote (...)` name a Local table.
+    !(prev?.kind === 'word' && (prev.value === 'TABLE' || prev.value === 'INTO' || prev.value === 'EXISTS'))
   );
 };
 

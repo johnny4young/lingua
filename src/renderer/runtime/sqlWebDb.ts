@@ -233,7 +233,7 @@ export function createWebSqlDb(transport: HttpSqlTransport = fetchTransport): Sq
         failedRun(entry?.engine ?? 'libsql', Math.round(performance.now() - started), status, message, fix);
       if (!entry) return fail('connection-failed', 'Unknown connection.');
       const effectiveEntry = options.forceReadOnly && !entry.readOnly ? { ...entry, readOnly: true } : entry;
-      const lane = effectiveEntry !== entry ? '#xro' : '';
+      const lane = options.forceReadOnly ? '#xro' : '';
       const sessionConnectionId = `${connectionId}${lane}`;
       const { writes, refusal } = runGuard(
         effectiveEntry,
@@ -269,7 +269,7 @@ export function createWebSqlDb(transport: HttpSqlTransport = fetchTransport): Sq
         }, options.timeoutMs);
         try {
           // Once the statement is sent, a late Cancel cannot unsend it: keep its result.
-          const rows = await session.run(sql, { readWrite: Boolean(options.readWrite) && writes });
+          const rows = await session.run(sql, { readWrite: !options.forceReadOnly && Boolean(options.readWrite) && writes });
           const run: Run = { connectionId: sessionConnectionId, session, rows, pending: [], done: false };
           runs.set(runId, run);
           const page = await readRowPage(run, MAX_RESULT_ROWS, MAX_RESULT_PREVIEW_BYTES, same, rowSize);

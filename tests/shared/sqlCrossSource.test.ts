@@ -95,6 +95,10 @@ describe('sqlCrossSource parser, guards, and Instant/Monaco integration', () => 
     expect(validateRemoteSubquery('SELECT * FROM orgs FOR SHARE', 'postgres')).not.toBeNull();
     expect(validateRemoteSubquery('SELECT * FROM orgs FOR KEY SHARE', 'postgres')).not.toBeNull();
     expect(validateRemoteSubquery('SELECT * FROM orgs WITH (UPDLOCK)', 'sqlserver')).not.toBeNull();
+    expect(validateRemoteSubquery('SELECT * FROM orgs WITH (NOLOCK, UPDLOCK)', 'sqlserver')).not.toBeNull();
+    expect(validateRemoteSubquery('SELECT * FROM orgs WITH (ROWLOCK, XLOCK)', 'sqlserver')).not.toBeNull();
+    expect(validateRemoteSubquery('SELECT * FROM orgs (UPDLOCK)', 'sqlserver')).not.toBeNull();
+    expect(validateRemoteSubquery('SELECT * FROM orgs WITH (NOLOCK)', 'sqlserver')).toBeNull();
     expect(validateRemoteSubquery("SELECT 1 # comment\n; DELETE FROM orgs", 'mysql')).not.toBeNull();
     expect(validateRemoteSubquery("SELECT 'a\\'b'; DELETE FROM orgs", 'mysql')).not.toBeNull();
     expect(validateRemoteSubquery('SELECT 1 /*!50000 ; DELETE FROM orgs */', 'mysql')).not.toBeNull();
@@ -118,6 +122,13 @@ describe('sqlCrossSource parser, guards, and Instant/Monaco integration', () => 
     expect(redactSqlSecrets(localQuery)).toBe(localQuery);
     const clickhouseRemote = "SELECT * FROM remote('ch.internal:9000', 'analytics', 'events', 'readonly_user', 'super_secret_pw')";
     expect(redactSqlSecrets(clickhouseRemote, 'clickhouse')).not.toContain('super_secret_pw');
+    const nestedRemote = "SELECT * FROM remote('h:9000', currentDatabase(), concat('ev', 'ents'), 'u', 'hunter2')";
+    expect(redactSqlSecrets(nestedRemote, 'clickhouse')).not.toContain('hunter2');
+
+    // A Local table that happens to be named remote is not a remote(...) call.
+    expect(extractRemoteTableCalls('CREATE TABLE remote (id INT)')).toEqual([]);
+    expect(extractRemoteTableCalls('CREATE TABLE IF NOT EXISTS remote (id INT)')).toEqual([]);
+    expect(containsRemoteTableCall('INSERT INTO remote (id) VALUES (1)')).toBe(false);
   });
 
   it('resolves connections by id, exact name, or unambiguous case-insensitive name', () => {
