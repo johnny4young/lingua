@@ -171,10 +171,12 @@ describe('runInstantPreview DuckDB session & edit-transaction mutual exclusion',
     await vi.waitFor(() => expect(events).toContain('SELECT 7 AS v'));
 
     const txPromise = runEditTransaction(['UPDATE "events" SET "orders" = 2 WHERE rowid = 1']);
-    expect(await previewPromise).toBeNull();
     await expect(txPromise).resolves.toEqual({ applied: 1 });
+    // The preempted preview reruns once COMMIT settles instead of resolving as superseded.
+    expect(await previewPromise).toMatchObject({ kind: 'rows', rows: [{ v: 7 }] });
     expect(events.indexOf('CONNECTION_CLOSED')).toBeLessThan(
       events.indexOf('BEGIN TRANSACTION')
     );
+    expect(events.lastIndexOf('SELECT 7 AS v')).toBeGreaterThan(events.indexOf('COMMIT'));
   });
 });

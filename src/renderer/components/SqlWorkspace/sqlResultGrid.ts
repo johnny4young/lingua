@@ -125,6 +125,8 @@ interface DecoratedSortRow<T> {
   index: number;
   isNil: boolean;
   num: ComparableNumeric | null;
+  /** The cell is a JS number or bigint, so it orders numerically whatever the column type says. */
+  native: boolean;
   bool: boolean | null;
   str: string;
 }
@@ -145,6 +147,9 @@ function compareTextMode<T>(left: DecoratedSortRow<T>, right: DecoratedSortRow<T
   if (left.isNil && right.isNil) return 0;
   if (left.isNil) return 1;
   if (right.isNil) return -1;
+  if (left.native && right.native && left.num !== null && right.num !== null) {
+    return compareComparableNumerics(left.num, right.num);
+  }
   if (left.bool !== null || right.bool !== null) {
     if (left.bool === null) return 1;
     if (right.bool === null) return -1;
@@ -184,9 +189,10 @@ export function sortRows<T extends Record<string, unknown>>(
     const raw = row[column];
     const isNil = raw === null || raw === undefined;
     const num = isNil ? null : toComparableNumeric(raw);
+    const native = typeof raw === 'number' || typeof raw === 'bigint';
     const bool = typeof raw === 'boolean' ? raw : null;
     const str = isNil ? '' : stringifyForCompare(raw);
-    return { row, index, isNil, num, bool, str };
+    return { row, index, isNil, num, native, bool, str };
   });
 
   const numericMode =

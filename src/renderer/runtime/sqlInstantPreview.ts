@@ -3,6 +3,7 @@ import { INSTANT_SAMPLE_ROWS, instantAstBlockReason, type InstantBlockReason } f
 import { parseSerializedSql, serializedSqlCanRebuild } from '../../shared/sqlExprBreakdown';
 import {
   getDuckDbEngine,
+  isEditTransactionRunning,
   runWithInstantPreviewLock,
   waitForIdleEditTransactions,
   withDuckDbReadSession,
@@ -74,9 +75,16 @@ export async function runInstantPreview(
   const parserReady = (await engine?.loadJsonExtension?.()) ?? true;
   if (outerSignal.aborted) return null;
   if (!parserReady) return { kind: 'unavailable' };
-  await waitForIdleEditTransactions(outerSignal);
-  if (outerSignal.aborted) return null;
+  // A row-edit Commit aborts only the inner signal; the preview then waits for it and runs again.
+  for (;;) {
+    await waitForIdleEditTransactions(outerSignal);
+    if (outerSignal.aborted) return null;
+    const result = await runLockedInstantPreview(sql, outerSignal);
+    if (result !== null || outerSignal.aborted || !isEditTransactionRunning()) return result;
+  }
+}
 
+function runLockedInstantPreview(sql: string, outerSignal: AbortSignal): Promise<InstantPreviewResult | null> {
   return runWithInstantPreviewLock(outerSignal, async (signal) => {
     if (signal.aborted) return null;
     const sessionResult = await withDuckDbReadSession(async (session): Promise<InstantPreviewResult | null> => {

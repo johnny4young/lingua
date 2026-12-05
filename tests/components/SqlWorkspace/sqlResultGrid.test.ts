@@ -152,6 +152,13 @@ describe('sortRows', () => {
     ).toEqual(['1.2', '1.10']);
   });
 
+  it('orders native numbers numerically when the column type is not a known numeric name', () => {
+    const rows = [{ v: 1.5 }, { v: -2 }, { v: 1.25 }, { v: -10 }];
+    expect(
+      sortRows(rows, { column: 'v', direction: 'asc' }, [{ name: 'v', type: 'OID 16400' }]).map((r) => r.v)
+    ).toEqual([-10, -2, 1.25, 1.5]);
+  });
+
   it('is stable for equal keys', () => {
     const rows = [
       { a: 1, id: 'x' },
