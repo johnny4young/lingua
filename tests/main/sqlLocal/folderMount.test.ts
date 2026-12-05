@@ -143,6 +143,7 @@ describe('sqlLocal zero-copy folder mount and security guards', () => {
       "PRAGMA import_database('deep/tainted-dir-link')",
       "INSERT INTO trim (FROM 'tainted/evil-link.csv')",
       "INSERT INTO extract (SELECT * FROM 'tainted/evil-link.csv')",
+      "SELECT * FROM t, trim (FROM 'tainted/evil-link.csv')",
     ]) {
       await expect(
         engine.handle({ type: 'query', owner: 8, connectionId: connId, sql: badSql }),
@@ -163,13 +164,13 @@ describe('sqlLocal zero-copy folder mount and security guards', () => {
     expect(prepared.referencedPaths).toEqual(['/workspace/proj/data/a.parquet', '/workspace/proj/data/b.parquet']);
   });
 
-  it('leaves FROM-argument literals in EXTRACT, TRIM and SUBSTRING alone', () => {
-    for (const sql of [
-      "SELECT trim(BOTH '0' FROM '000123')",
-      "SELECT EXTRACT(year FROM '2020-05-01'::DATE)",
-      "SELECT substring('abc' FROM 2), overlay('abc' PLACING 'x' FROM 2)",
-    ]) {
-      expect(prepareMountedLocalSql(sql, '/workspace/proj', '/app/files')).toEqual({ sql, referencedPaths: [] });
+  it('leaves FROM-argument literals in EXTRACT, TRIM and SUBSTRING unrewritten but still checks them', () => {
+    for (const [sql, checked] of [
+      ["SELECT trim(BOTH '0' FROM '000123')", ['/workspace/proj/000123']],
+      ["SELECT EXTRACT(year FROM '2020-05-01'::DATE)", ['/workspace/proj/2020-05-01']],
+      ["SELECT substring('abc' FROM 2), overlay('abc' PLACING 'x' FROM 2)", []],
+    ] as const) {
+      expect(prepareMountedLocalSql(sql, '/workspace/proj', '/app/files')).toEqual({ sql, referencedPaths: checked });
     }
     const nested = prepareMountedLocalSql("SELECT EXTRACT(year FROM (SELECT d FROM 'dates.csv'))", '/workspace/proj', '/app/files');
     expect(nested.referencedPaths).toEqual(['/workspace/proj/dates.csv']);
