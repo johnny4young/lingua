@@ -55,7 +55,7 @@ export function SqlWorkspaceOverlays({
           format={sqlImport.modal.format}
           preview={sqlImport.modal.preview}
           tableName={sqlImport.modal.tableName}
-          existingTableNames={existingTableNames}
+          existingTableNames={sqlImport.knownTableNames ?? existingTableNames}
           replaceableTableNames={sqlImport.replaceableTableNames}
           tables={schemaTables}
           target={sqlImport.modal.target}

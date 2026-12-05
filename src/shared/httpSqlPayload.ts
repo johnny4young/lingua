@@ -13,12 +13,11 @@ const ENVELOPE_ARRAY_KEYS = [
   'list',
 ] as const;
 
-const UNTITLED_REQUEST_NAMES = new Set([
-  '',
-  'untitled request',
-  'solicitud sin titulo',
-  'solicitud sin título',
-]);
+const DEFAULT_UNTITLED_REQUEST_NAME = 'untitled request';
+
+function normalizeUntitledKey(value: string): string {
+  return value.trim().normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+}
 
 const UUID_OR_ID_SEGMENT = /^(?:\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{24,})$/iu;
 
@@ -233,9 +232,15 @@ export function deriveHttpSqlTableName(args: {
   requestName?: string | undefined;
   url?: string | undefined;
   unwrappedKey?: string | undefined;
+  untitledNames?: ReadonlyArray<string> | undefined;
 }): string {
   const trimmedName = args.requestName?.trim() ?? '';
-  if (!UNTITLED_REQUEST_NAMES.has(trimmedName.toLowerCase())) {
+  const untitledSet = new Set([
+    '',
+    DEFAULT_UNTITLED_REQUEST_NAME,
+    ...(args.untitledNames ?? []).map(normalizeUntitledKey),
+  ]);
+  if (!untitledSet.has(normalizeUntitledKey(trimmedName))) {
     const fromName = sanitizeTableName(trimmedName);
     if (fromName !== 'table') return fromName;
   }

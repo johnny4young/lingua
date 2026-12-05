@@ -25,7 +25,13 @@ export interface SqlImportColumnMap {
 export type SqlImportTarget =
   | { mode: 'new'; table: string }
   | { mode: 'replace'; table: string }
-  | { mode: 'existing'; table: string; schema?: string; columns: ReadonlyArray<{ name: string; type: string }> };
+  | {
+      mode: 'existing';
+      table: string;
+      schema?: string;
+      columns: ReadonlyArray<{ name: string; type: string }>;
+      clearCopiedComment?: boolean;
+    };
 
 const SAFE_TYPE = /^[A-Za-z][A-Za-z0-9_ ,()[\]]*$/;
 
@@ -110,5 +116,14 @@ export function buildImportStatements(args: {
       return type && SAFE_TYPE.test(type) && balanced(type) ? `CAST(${quote(entry.source)} AS ${type})` : quote(entry.source);
     })
     .join(', ');
-  return ['BEGIN TRANSACTION', `INSERT INTO ${table} (${columns}) SELECT ${values} FROM ${reader}`, 'COMMIT'];
+  const clearComment =
+    target.clearCopiedComment === true && (target.schema === undefined || target.schema === 'main')
+      ? [`COMMENT ON TABLE ${table} IS NULL`]
+      : [];
+  return [
+    'BEGIN TRANSACTION',
+    `INSERT INTO ${table} (${columns}) SELECT ${values} FROM ${reader}`,
+    ...clearComment,
+    'COMMIT',
+  ];
 }

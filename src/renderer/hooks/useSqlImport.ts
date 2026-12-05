@@ -20,8 +20,13 @@ import {
   type SqlImportCsvOptions,
   type SqlImportTarget,
 } from '../../shared/sqlImportPlan';
-import type { SqlSchemaTable } from '../components/SqlWorkspace/sqlExplorerModel';
 import {
+  canReplaceMainTable,
+  listReplaceableMainTables,
+  type SqlSchemaTable,
+} from '../components/SqlWorkspace/sqlExplorerModel';
+import {
+  DuckDbEngineLoadError,
   duckDbErrorDetail,
   importFileAsTable,
   missingExtensionMessage,
@@ -37,8 +42,20 @@ const FORMAT_LABEL: Readonly<Record<SqlImportFormat, string>> = {
   parquet: 'Parquet',
 };
 
-const isMainSchema = (schemaName: string | undefined): boolean =>
-  schemaName === undefined || schemaName === 'main';
+function reportImportFailure(err: unknown, format: SqlImportFormat): void {
+  if (err instanceof DuckDbEngineLoadError) {
+    const detail = duckDbErrorDetail(err.causeError);
+    pushErrorNotice('sqlWorkspace.response.engineLoadFailedBand', {
+      ...(detail ? { detail } : {}),
+    });
+    return;
+  }
+  const detail = missingExtensionMessage(err) ?? duckDbErrorDetail(err);
+  pushErrorNotice('sqlWorkspace.import.errorParse', {
+    values: { format: FORMAT_LABEL[format] },
+    ...(detail ? { detail } : {}),
+  });
+}
 
 interface SqlImportModalState {
   format: SqlImportFormat;
@@ -61,12 +78,16 @@ export interface SqlImportQueuePosition {
 interface UseSqlImportArgs {
   existingTableNames: ReadonlyArray<string>;
   tables?: ReadonlyArray<SqlSchemaTable>;
+  beginTableMutation?: (tableName: string) => (() => void) | null;
+  onCloseMutatedTable?: (tableName: string) => void;
   onImported: (table: { tableName: string; format: SqlImportFormat; created: boolean }) => void;
 }
 
 interface UseSqlImportReturn {
   modal: SqlImportModalState | null;
   queuePosition: SqlImportQueuePosition | null;
+  /** Existing table names merged with tables created earlier in the active import batch. */
+  knownTableNames: ReadonlyArray<string>;
   /** Unqualified base tables in `main` (including tables created earlier in the active batch). */
   replaceableTableNames: ReadonlyArray<string>;
   isPreviewing: boolean;
@@ -83,24 +104,6 @@ interface UseSqlImportReturn {
   cancelImport: () => void;
 }
 
-function computeReplaceableNames(
-  tables: ReadonlyArray<SqlSchemaTable>,
-  batchCreatedNames: ReadonlyArray<string>
-): string[] {
-  const names = tables
-    .filter((table) => table.kind !== 'view' && isMainSchema(table.schemaName))
-    .map((table) => table.name);
-  return [...new Set([...names, ...batchCreatedNames])];
-}
-
-function canReplaceInMain(
-  tableName: string,
-  replaceableNames: ReadonlyArray<string>
-): boolean {
-  const lower = tableName.trim().toLowerCase();
-  return replaceableNames.some((existing) => existing.toLowerCase() === lower);
-}
-
 function planTarget(
   modal: SqlImportModalState,
   tables: ReadonlyArray<SqlSchemaTable>,
@@ -108,7 +111,7 @@ function planTarget(
 ): SqlImportTarget | null {
   if (modal.target.mode === 'new') {
     const trimmed = modal.tableName.trim();
-    if (modal.replaceExisting && canReplaceInMain(trimmed, replaceableNames)) {
+    if (modal.replaceExisting && canReplaceMainTable(trimmed, replaceableNames)) {
       return { mode: 'replace', table: trimmed };
     }
     return { mode: 'new', table: trimmed };
@@ -121,12 +124,15 @@ function planTarget(
     table: table.sqlName ?? table.name,
     ...(table.schemaName ? { schema: table.schemaName } : {}),
     columns: table.columns ?? [],
+    ...(table.copiedFrom !== undefined ? { clearCopiedComment: true } : {}),
   };
 }
 
 export function useSqlImport({
   existingTableNames,
   tables = [],
+  beginTableMutation,
+  onCloseMutatedTable,
   onImported,
 }: UseSqlImportArgs): UseSqlImportReturn {
   const [modal, setModal] = useState<SqlImportModalState | null>(null);
@@ -150,8 +156,13 @@ export function useSqlImport({
   const batchIndexRef = useRef(0);
   const batchCreatedNamesRef = useRef<string[]>([]);
 
+  const knownTableNames = useMemo(
+    () => [...new Set([...existingTableNames, ...batchCreatedNames])],
+    [batchCreatedNames, existingTableNames]
+  );
+
   const replaceableTableNames = useMemo(
-    () => computeReplaceableNames(tables, batchCreatedNames),
+    () => listReplaceableMainTables(tables, batchCreatedNames),
     [batchCreatedNames, tables]
   );
 
@@ -224,11 +235,7 @@ export function useSqlImport({
         return 'opened';
       } catch (err) {
         if (runId !== runIdRef.current) return 'aborted';
-        const missing = missingExtensionMessage(err);
-        pushErrorNotice('sqlWorkspace.import.errorParse', {
-          values: { format: FORMAT_LABEL[format] },
-          ...(missing ? { detail: missing } : {}),
-        });
+        reportImportFailure(err, format);
         return 'skipped';
       } finally {
         if (runId === runIdRef.current) setIsPreviewing(false);
@@ -288,7 +295,7 @@ export function useSqlImport({
       setModal((prev) => {
         if (prev === null) return prev;
         const next = { ...prev, target, replaceExisting: false };
-        const replaceable = computeReplaceableNames(tablesRef.current, batchCreatedNamesRef.current);
+        const replaceable = listReplaceableMainTables(tablesRef.current, batchCreatedNamesRef.current);
         const plan = planTarget(next, tablesRef.current, replaceable);
         return { ...next, mapping: plan ? defaultMapping(prev.preview.columns, plan) : prev.mapping };
       });
@@ -323,13 +330,13 @@ export function useSqlImport({
         setModal((prev) => {
           if (prev === null) return prev;
           const next = { ...prev, csv, preview };
-          const replaceable = computeReplaceableNames(tablesRef.current, batchCreatedNamesRef.current);
+          const replaceable = listReplaceableMainTables(tablesRef.current, batchCreatedNamesRef.current);
           const plan = planTarget(next, tablesRef.current, replaceable);
           return { ...next, mapping: plan ? defaultMapping(preview.columns, plan) : next.mapping };
         });
-      } catch {
+      } catch (err) {
         if (runId === runIdRef.current && seq === csvSeqRef.current) {
-          pushErrorNotice('sqlWorkspace.import.errorParse', { values: { format: FORMAT_LABEL.csv } });
+          reportImportFailure(err, 'csv');
         }
       } finally {
         if (runId === runIdRef.current && seq === csvSeqRef.current) setIsPreviewing(false);
@@ -371,7 +378,7 @@ export function useSqlImport({
     const knownNames = [
       ...new Set([...existingTableNames, ...batchCreatedNamesRef.current]),
     ];
-    const replaceable = computeReplaceableNames(tables, batchCreatedNamesRef.current);
+    const replaceable = listReplaceableMainTables(tables, batchCreatedNamesRef.current);
     if (current.target.mode === 'new') {
       const tableNameTaken = knownNames.some(
         (existing) => existing.toLowerCase() === tableName.toLowerCase()
@@ -379,7 +386,7 @@ export function useSqlImport({
       const replacing =
         tableNameTaken &&
         current.replaceExisting &&
-        canReplaceInMain(tableName, replaceable);
+        canReplaceMainTable(tableName, replaceable);
       if (!isValidTableName(tableName) || (tableNameTaken && !replacing)) {
         pushErrorNotice(
           tableNameTaken ? 'sqlWorkspace.import.nameTaken' : 'sqlWorkspace.import.invalidName'
@@ -392,6 +399,21 @@ export function useSqlImport({
       pushErrorNotice('sqlWorkspace.import.mappingInvalid');
       return;
     }
+    const mutatedDisplayName =
+      target.mode === 'replace'
+        ? tableName
+        : target.mode === 'existing' && current.target.mode === 'existing'
+          ? current.target.table
+          : null;
+    const releaseMutation =
+      mutatedDisplayName && beginTableMutation ? beginTableMutation(mutatedDisplayName) : undefined;
+    if (mutatedDisplayName && beginTableMutation && !releaseMutation) {
+      return;
+    }
+    const reportedTableName =
+      target.mode === 'existing' && current.target.mode === 'existing'
+        ? current.target.table
+        : tableName;
     importingRef.current = true;
     setIsImporting(true);
     let succeeded = false;
@@ -405,8 +427,14 @@ export function useSqlImport({
         target,
         mapping: current.mapping,
       });
-      batchCreatedNamesRef.current = [...batchCreatedNamesRef.current, result.table];
-      setBatchCreatedNames(batchCreatedNamesRef.current);
+      const finalDisplayName =
+        target.mode === 'existing' && current.target.mode === 'existing'
+          ? current.target.table
+          : result.table;
+      if (target.mode === 'new' || target.mode === 'replace') {
+        batchCreatedNamesRef.current = [...batchCreatedNamesRef.current, result.table];
+        setBatchCreatedNames(batchCreatedNamesRef.current);
+      }
       setModal(null);
       trackSqlTableImported(current.format, current.source);
       pushSuccessNotice(
@@ -416,35 +444,33 @@ export function useSqlImport({
             ? 'sqlWorkspace.import.successReplaced'
             : 'sqlWorkspace.import.successInto',
         {
-          values: { name: result.table, count: result.rowCount },
+          values: { name: finalDisplayName, count: result.rowCount },
         }
       );
+      if (mutatedDisplayName) onCloseMutatedTable?.(mutatedDisplayName);
       onImported({
-        tableName: result.table,
+        tableName: finalDisplayName,
         format: current.format,
         created: target.mode === 'new' || target.mode === 'replace',
       });
       succeeded = true;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err ?? '');
-      if (target.mode === 'existing') {
+      if (target.mode === 'existing' && !(err instanceof DuckDbEngineLoadError)) {
         const detail = duckDbErrorDetail(err);
         pushErrorNotice('sqlWorkspace.import.errorInsert', {
-          values: { name: target.table },
+          values: { name: reportedTableName },
           ...(detail ? { detail } : {}),
         });
         return;
       }
-      const isCollision = /already exists/i.test(message);
-      const missing = missingExtensionMessage(err);
-      pushErrorNotice(
-        isCollision ? 'sqlWorkspace.import.nameTaken' : 'sqlWorkspace.import.errorParse',
-        {
-          ...(isCollision ? {} : { values: { format: FORMAT_LABEL[current.format] } }),
-          ...(missing ? { detail: missing } : {}),
-        }
-      );
+      if (/already exists/i.test(message)) {
+        pushErrorNotice('sqlWorkspace.import.nameTaken');
+      } else {
+        reportImportFailure(err, current.format);
+      }
     } finally {
+      releaseMutation?.();
       importingRef.current = false;
       setIsImporting(false);
     }
@@ -455,11 +481,12 @@ export function useSqlImport({
         resetQueue();
       }
     }
-  }, [advanceQueue, existingTableNames, modal, onImported, resetQueue, tables]);
+  }, [advanceQueue, beginTableMutation, existingTableNames, modal, onCloseMutatedTable, onImported, resetQueue, tables]);
 
   return {
     modal,
     queuePosition,
+    knownTableNames,
     replaceableTableNames,
     isPreviewing,
     isImporting,

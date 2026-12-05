@@ -22,6 +22,7 @@ import { useUIStore } from '../stores/uiStore';
 import { useWorkspaceSqlStore } from '../stores/workspaceSqlStore';
 import {
   EMPTY_SQL_CATALOG,
+  listReplaceableMainTables,
   type SqlCatalog,
   type SqlSchemaTable,
 } from '../components/SqlWorkspace/sqlExplorerModel';
@@ -75,14 +76,7 @@ export function useSqlLocalCatalog({
     [schemaTables]
   );
   const replaceableTableNames = useMemo(
-    () =>
-      schemaTables
-        .filter(
-          (table) =>
-            table.kind !== 'view' &&
-            (table.schemaName === undefined || table.schemaName === 'main')
-        )
-        .map((table) => table.name),
+    () => listReplaceableMainTables(schemaTables),
     [schemaTables]
   );
 

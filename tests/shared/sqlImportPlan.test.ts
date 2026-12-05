@@ -88,6 +88,20 @@ describe('buildImportStatements', () => {
       `INSERT INTO "shop"."orders" ("city", "total", "created_at") SELECT CAST("city" AS VARCHAR), CAST("total_cop" AS DECIMAL(12,2)), CAST("fecha" AS TIMESTAMP) FROM read_csv('f.csv', header = true, delim = ';', auto_detect = true)`,
       'COMMIT',
     ]);
+
+    expect(
+      buildImportStatements({
+        format: 'csv',
+        file: 'f.csv',
+        target: { ...existing, clearCopiedComment: true },
+        mapping: [{ source: 'city', target: 'city' }],
+      })
+    ).toEqual([
+      'BEGIN TRANSACTION',
+      `INSERT INTO "orders" ("city") SELECT CAST("city" AS VARCHAR) FROM read_csv('f.csv', header = true, delim = ',', auto_detect = true)`,
+      `COMMENT ON TABLE "orders" IS NULL`,
+      'COMMIT',
+    ]);
   });
 
   it('inserts without a cast when a column type is not plain type syntax', () => {

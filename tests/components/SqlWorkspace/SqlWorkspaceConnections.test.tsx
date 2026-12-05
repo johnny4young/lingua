@@ -546,21 +546,31 @@ describe('Explorer on a saved connection', () => {
     expect(db.introspect).not.toHaveBeenCalled();
   });
 
-  it('inherits the active connection on + New query and badges remote tabs', async () => {
-    openQuery('SELECT 1', 'c_prod');
+  it('inherits non-prod active connections on + New query, falls back to Local on prod, and badges remote tabs', async () => {
+    openQuery('SELECT 1', 'c_dev');
     await renderPanel();
 
-    expect(screen.getByTestId('sql-query-tab-connection').textContent).toBe('orders-prod');
+    expect(screen.getByTestId('sql-query-tab-connection').textContent).toBe('orders-dev');
 
     fireEvent.click(screen.getByTestId('sql-query-tabs-create'));
-    const state = useWorkspaceSqlStore.getState();
-    expect(state.queries).toHaveLength(2);
-    const newest = state.queries.find((q) => q.id === state.activeQueryId);
-    expect(newest?.connectionId).toBe('c_prod');
+    const devState = useWorkspaceSqlStore.getState();
+    expect(devState.queries).toHaveLength(2);
+    const inherited = devState.queries.find((q) => q.id === devState.activeQueryId);
+    expect(inherited?.connectionId).toBe('c_dev');
     expect(screen.getAllByTestId('sql-query-tab-connection').map((el) => el.textContent)).toEqual([
-      'orders-prod',
-      'orders-prod',
+      'orders-dev',
+      'orders-dev',
     ]);
+
+    // Switch the active tab to `c_prod`; clicking `+ New query` must fall back safely to Local instead of inheriting `prod`.
+    act(() => {
+      useWorkspaceSqlStore.getState().updateQuery(devState.activeQueryId!, { connectionId: 'c_prod' });
+    });
+    fireEvent.click(screen.getByTestId('sql-query-tabs-create'));
+    const prodState = useWorkspaceSqlStore.getState();
+    expect(prodState.queries).toHaveLength(3);
+    const safeScratch = prodState.queries.find((q) => q.id === prodState.activeQueryId);
+    expect(safeScratch?.connectionId).toBeUndefined();
   });
 
   it('targets Local explicitly on Try sample even after working on a remote connection', async () => {

@@ -104,18 +104,14 @@ export async function handleUniversalFileDrop(file: File): Promise<UniversalDrop
 
   if (kind === 'sql-query') {
     const sqlStore = useWorkspaceSqlStore.getState();
-    const inheritedConnectionId =
-      sqlStore.activeQueryId !== null
-        ? sqlStore.getQuery(sqlStore.activeQueryId)?.connectionId
-        : undefined;
     const query = createBlankSqlQuery({
       id: crypto.randomUUID(),
       name: stripExtension(file.name) || 'Imported SQL',
     });
+    // Dropped `.sql` files always open against Local DuckDB rather than inheriting an active remote/prod connection.
     sqlStore.createQuery({
       ...query,
       query: text,
-      ...(inheritedConnectionId ? { connectionId: inheritedConnectionId } : {}),
     });
     openSqlWorkspaceTab();
     pushSuccessNotice('universalDrop.openedSql', { values: { name: file.name } });

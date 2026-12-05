@@ -151,6 +151,8 @@ interface WorkspaceSqlState {
   setTableSource: (tableName: string, format: SqlImportFormat) => void;
   /** Remember the remote read query a Copy to Local table came from. */
   setCopiedTable: (tableName: string, recipe: SqlCopiedTableRecipe) => void;
+  /** Forget only the stored Copy to Local recipe for one table (e.g. after appending local file rows). */
+  clearCopiedTable: (tableName: string) => void;
   /** Clear stored import/copy metadata for one table (case-insensitive). */
   clearTableMetadata: (tableName: string) => void;
   /** Move stored import/copy metadata when a Local table is renamed. */
@@ -522,6 +524,10 @@ export const useWorkspaceSqlStore = create<WorkspaceSqlState>()(
             tableSources: withoutTableKey(state.tableSources, tableName),
           };
         }),
+      clearCopiedTable: (tableName) =>
+        set((state) => ({
+          copiedTables: withoutTableKey(state.copiedTables, tableName),
+        })),
       clearTableMetadata: (tableName) =>
         set((state) => ({
           tableSources: withoutTableKey(state.tableSources, tableName),

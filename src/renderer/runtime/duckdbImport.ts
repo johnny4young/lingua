@@ -37,6 +37,14 @@ export interface DuckDbImportEngine {
   dropFile?: (name: string) => Promise<void>;
 }
 
+/** Thrown when the Local SQL engine itself fails to instantiate before reading the file. */
+export class DuckDbEngineLoadError extends Error {
+  constructor(readonly causeError: unknown) {
+    super(causeError instanceof Error ? causeError.message : String(causeError ?? 'unknown'));
+    this.name = 'DuckDbEngineLoadError';
+  }
+}
+
 /** Outcome of {@link previewImportFile}. */
 export interface ImportPreview {
   columns: string[];
@@ -90,14 +98,20 @@ export async function previewImportFileWithEngine(
     csv?: SqlImportCsvOptions;
   }
 ): Promise<ImportPreview> {
-  const engine = await getEngine();
-  if (typeof engine.registerFile !== 'function') {
-    throw new Error('This SQL engine cannot register files for import.');
+  let engine: DuckDbImportEngine;
+  let connection: DuckDbImportConnection;
+  try {
+    engine = await getEngine();
+    if (typeof engine.registerFile !== 'function') {
+      throw new Error('This SQL engine cannot register files for import.');
+    }
+    connection = await engine.connect();
+  } catch (err) {
+    throw new DuckDbEngineLoadError(err);
   }
   const name = virtualFileName(args.format);
-  await registerFileCopy(engine, name, args.bytes);
-  const connection = await engine.connect();
   try {
+    await registerFileCopy(engine, name, args.bytes);
     const reader = readerSql(args.format, engine.filePath?.(name) ?? name, args.csv);
     const sample = await connection.query(
       `SELECT * FROM ${reader} LIMIT ${IMPORT_PREVIEW_SAMPLE_ROWS}`
@@ -136,17 +150,23 @@ export async function importFileAsTableWithEngine(
     mapping?: ReadonlyArray<SqlImportColumnMap>;
   }
 ): Promise<ImportResult> {
-  const engine = await getEngine();
-  if (typeof engine.registerFile !== 'function') {
-    throw new Error('This SQL engine cannot register files for import.');
+  let engine: DuckDbImportEngine;
+  let connection: DuckDbImportConnection;
+  try {
+    engine = await getEngine();
+    if (typeof engine.registerFile !== 'function') {
+      throw new Error('This SQL engine cannot register files for import.');
+    }
+    connection = await engine.connect();
+  } catch (err) {
+    throw new DuckDbEngineLoadError(err);
   }
   const name = virtualFileName(args.format);
   const file = engine.filePath?.(name) ?? name;
-  await registerFileCopy(engine, name, args.bytes);
-  const connection = await engine.connect();
   const target: SqlImportTarget = args.target ?? { mode: 'new', table: args.tableName };
   let inTransaction = false;
   try {
+    await registerFileCopy(engine, name, args.bytes);
     let mapping = args.mapping;
     if (!mapping) {
       const probe = await connection.query(`SELECT * FROM ${readerSql(args.format, file, args.csv)} LIMIT 0`);
@@ -200,12 +220,18 @@ export async function copyBatchesIntoTableWithEngine(
     signal?: AbortSignal;
   }
 ): Promise<{ rowCount: number }> {
-  const engine = await getEngine();
-  if (typeof engine.registerFile !== 'function') {
-    throw new Error('This SQL engine cannot register files for import.');
+  let engine: DuckDbImportEngine;
+  let connection: DuckDbImportConnection;
+  try {
+    engine = await getEngine();
+    if (typeof engine.registerFile !== 'function') {
+      throw new Error('This SQL engine cannot register files for import.');
+    }
+    connection = await engine.connect();
+  } catch (err) {
+    throw new DuckDbEngineLoadError(err);
   }
   const encoder = new TextEncoder();
-  const connection = await engine.connect();
   let rowCount = 0;
   let open = false;
   try {

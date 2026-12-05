@@ -112,10 +112,10 @@ describe('handleUniversalFileDrop', () => {
     });
   });
 
-  it('inherits the active SQL connection when dropping a .sql file instead of resetting to Local', async () => {
+  it('opens a dropped .sql file safely on Local even when a remote or prod SQL connection is active', async () => {
     useWorkspaceSqlStore
       .getState()
-      .createQuery({ ...createBlankSqlQuery({ id: 'q_conn', name: 'Existing' }), connectionId: 'c_dev' });
+      .createQuery({ ...createBlankSqlQuery({ id: 'q_conn', name: 'Existing' }), connectionId: 'c_prod' });
 
     const outcome = await handleUniversalFileDrop(dropFile('report.sql', 'SELECT * FROM orders;'));
 
@@ -123,6 +123,6 @@ describe('handleUniversalFileDrop', () => {
     const state = useWorkspaceSqlStore.getState();
     const created = state.queries.find((q) => q.id === state.activeQueryId);
     expect(created?.name).toBe('report');
-    expect(created?.connectionId).toBe('c_dev');
+    expect(created?.connectionId).toBeUndefined();
   });
 });
