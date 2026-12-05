@@ -113,6 +113,21 @@ describe('exportNotebookAsIpynb', () => {
     if (code[0]?.kind === 'code') expect(code[0].source).toBe('const a = 1;');
   });
 
+  it('leaves out outputs read from a database connection', () => {
+    const result = exportNotebookAsIpynb(
+      makeNotebook([
+        {
+          kind: 'code',
+          id: 'c1',
+          language: 'sql',
+          source: "SELECT * FROM remote('prod', 'SELECT 1');",
+          outputs: [{ kind: 'text', stream: 'stdout', text: '[{"secret":1}]', fromConnection: true }],
+        },
+      ])
+    );
+    expect(JSON.parse(result.json).cells[0].outputs).toEqual([]);
+  });
+
   it('round-trips stdout/stderr stream outputs', () => {
     const json = exportNotebookAsIpynb(
       makeNotebook([
