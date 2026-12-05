@@ -13,6 +13,7 @@ import {
   MAX_LINGUANB_BYTES,
 } from '../../src/shared/notebookDocument';
 import {
+  serializeNotebook,
   serializeNotebookDocumentWithinLimit,
   type NotebookCellV1,
   type NotebookV1,
@@ -47,6 +48,30 @@ const SAMPLE_CELLS: NotebookCellV1[] = [
 ];
 
 describe('serializeNotebookDocument / parseNotebookDocument', () => {
+  it('leaves out a run that read a database connection, keeping the other cells', () => {
+    const cells: NotebookCellV1[] = [
+      {
+        kind: 'code',
+        id: 'remote',
+        language: 'sql',
+        source: "SELECT * FROM remote('prod', 'SELECT email FROM users');",
+        outputs: [{ kind: 'text', stream: 'stdout', text: '[{"email":"a@b.c"}]', fromConnection: true }],
+        answers: [{ line: 1, kind: 'result', text: '', rows: 1, columns: 1 }],
+      },
+      ...SAMPLE_CELLS,
+    ];
+    const json = serializeNotebookDocument(notebook(cells));
+    expect(json).not.toContain('a@b.c');
+    const parsed = parseNotebookDocument(json);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const [remote, , kept] = parsed.document.notebook.cells;
+    expect(remote).toMatchObject({ outputs: [] });
+    expect(remote).not.toHaveProperty('answers');
+    expect(kept).toMatchObject({ outputs: [{ text: '1' }] });
+    expect(serializeNotebook(notebook(cells))).not.toContain('a@b.c');
+  });
+
   it('round-trips a notebook losslessly (ids, language, outputs, metadata)', () => {
     const original = notebook(SAMPLE_CELLS);
     const json = serializeNotebookDocument(original);

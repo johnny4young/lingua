@@ -9,7 +9,7 @@ function notebookWithSource(source: string): NotebookV1 {
     id: 'nb',
     title: 'My Notes',
     language: 'javascript',
-    cells: [{ id: 'c1', kind: 'code', language: 'javascript', source }],
+    cells: [{ id: 'c1', kind: 'code', language: 'javascript', source, outputs: [] }],
   } as unknown as NotebookV1;
 }
 

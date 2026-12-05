@@ -1154,6 +1154,19 @@ describe('runNotebookCell — SQL cells ', () => {
     expect(result.outcome.status).toBe('error');
     expect(result.outcome.errorMessage).toBe('Catalog Error: no table');
     expect(result.outcome.stderr).toEqual(['Catalog Error: no table']);
+    expect(result.outcome).not.toHaveProperty('fromConnection');
+  });
+
+  it('marks a run that read a connection, failed or not, so its output stays out of storage', async () => {
+    mockExecuteQuery.mockResolvedValueOnce({ ...(sqlOutcome({ rows: [{ n: 1 }], rowCount: 1 }) as object), fromConnection: true });
+    const ok = await runNotebookCell({ tabId: 'tab-remote-ok', language: 'sql', source: 'SELECT n FROM t;' });
+    mockExecuteQuery.mockResolvedValueOnce({
+      ...(sqlOutcome({ status: 'sql-error', errorMessage: 'ERROR: invalid input syntax' }) as object),
+      fromConnection: true,
+    });
+    const failed = await runNotebookCell({ tabId: 'tab-remote-err', language: 'sql', source: 'SELECT n FROM t;' });
+    expect(ok.ok && ok.outcome.fromConnection).toBe(true);
+    expect(failed.ok && failed.outcome.fromConnection).toBe(true);
   });
 });
 

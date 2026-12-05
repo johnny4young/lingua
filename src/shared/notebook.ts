@@ -94,6 +94,8 @@ export type NotebookCellOutputV1 = {
   /** `'stdout'` for regular `console.log`; `'stderr'` for `console.error`
    * + thrown errors. Mirrors the run capsule's bucketed source identity. */
   readonly stream: 'stdout' | 'stderr';
+  /** In memory only: the run read a database connection, so persistence drops this output. */
+  readonly fromConnection?: true;
 };
 
 const NOTEBOOK_LINE_ANSWER_KINDS = ['value', 'output', 'error', 'table', 'result'] as const;
@@ -420,6 +422,20 @@ export function withCellRunResults(
   return kept.length > 0 ? { ...rest, outputs: capped, answers: kept } : { ...rest, outputs: capped };
 }
 
+/**
+ * The notebook as it may be stored: a run that read a database connection
+ * keeps its rows and answers in this session only, like SQL workspace results.
+ */
+export function withoutConnectionOutputs(notebook: NotebookV1): NotebookV1 {
+  if (!notebook.cells.some((cell) => cell.kind === 'code' && cell.outputs.some((output) => output.fromConnection))) {
+    return notebook;
+  }
+  const cells = notebook.cells.map((cell) =>
+    cell.kind === 'code' && cell.outputs.some((output) => output.fromConnection) ? withCellRunResults(cell, []) : cell
+  );
+  return { ...notebook, cells };
+}
+
 function parseOutput(raw: unknown): NotebookCellOutputV1 | null {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
@@ -445,7 +461,7 @@ function parseOutput(raw: unknown): NotebookCellOutputV1 | null {
 export function serializeNotebook(notebook: NotebookV1): string | null {
   let serialized: string;
   try {
-    serialized = JSON.stringify(notebook, null, 2);
+    serialized = JSON.stringify(withoutConnectionOutputs(notebook), null, 2);
   } catch {
     return null;
   }
@@ -530,7 +546,7 @@ export function serializeNotebookDocument(
   const document: NotebookDocumentV1 = {
     format: 'linguanb',
     documentVersion: LINGUANB_DOCUMENT_VERSION,
-    notebook,
+    notebook: withoutConnectionOutputs(notebook),
     ...(Object.keys(order).length > 0 ? { executionOrder: order } : {}),
   };
   return `${JSON.stringify(document, null, 2)}\n`;
