@@ -85,6 +85,18 @@ export function getActiveAppLanguage(): string {
   );
 }
 
+/** Collects the localized string for `key` across every supported app locale (`en` and `es`). */
+export async function getSupportedLocaleTranslations(key: keyof CommonCatalog): Promise<string[]> {
+  const values: string[] = [en[key]];
+  try {
+    const esCatalog = await loadCatalog('es');
+    if (typeof esCatalog[key] === 'string') values.push(esCatalog[key]);
+  } catch {
+    // Offline/test fallback keeps at least English.
+  }
+  return [...new Set(values.filter((v): v is string => typeof v === 'string' && v.length > 0))];
+}
+
 /** Renderer/web translation without importing the main-process catalog. */
 export function translateAppCommon(
   key: string,

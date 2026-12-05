@@ -345,11 +345,9 @@ function parseCell(raw: unknown): NotebookCellV1 | null | CellParseReject {
   }
   const answers = parseAnswers(obj.answers, obj.source);
   let outputVar: string | undefined;
-  if (obj.outputVar !== undefined) {
-    if (typeof obj.outputVar !== 'string') return null;
+  if (typeof obj.outputVar === 'string' && obj.language === 'sql') {
     const trimmedVar = obj.outputVar.trim();
-    if (trimmedVar.length > 0) {
-      if (obj.language !== 'sql' || !isValidNotebookOutputVar(trimmedVar)) return null;
+    if (trimmedVar.length > 0 && isValidNotebookOutputVar(trimmedVar)) {
       outputVar = trimmedVar;
     }
   }

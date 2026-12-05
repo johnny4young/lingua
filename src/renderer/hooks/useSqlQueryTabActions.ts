@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { SqlHistoryEntryV1 } from '../../shared/sqlHistory';
 import { createBlankSqlQuery, type SqlQueryV1 } from '../../shared/sqlWorkspace';
 import { admitSqlQueryTab } from '../components/SqlWorkspace/sqlQueryTabBudget';
+import { findConnection } from '../stores/sqlConnectionsStore';
 import { useUIStore } from '../stores/uiStore';
 import { useWorkspaceSqlStore } from '../stores/workspaceSqlStore';
 import { useTelemetry } from './useTelemetry';
@@ -41,12 +42,16 @@ export function useSqlQueryTabActions(onViewReset: () => void, canLeaveView: () 
       const store = useWorkspaceSqlStore.getState();
       const label = (n: number) => t('sqlWorkspace.scratch.name', { n });
       const scratchName = name || label(nextScratchNumber(store.queries, label));
-      const inheritedConnectionId =
-        connectionId === undefined
-          ? store.activeQueryId !== null
-            ? store.getQuery(store.activeQueryId)?.connectionId
-            : undefined
-          : (connectionId ?? undefined);
+      let inheritedConnectionId: string | undefined;
+      if (connectionId === undefined) {
+        const activeConnId =
+          store.activeQueryId !== null ? store.getQuery(store.activeQueryId)?.connectionId : undefined;
+        const activeConn = activeConnId ? findConnection(activeConnId) : undefined;
+        // Inherit non-production connections only; prod or deleted connections fall back safely to Local.
+        inheritedConnectionId = activeConn && activeConn.env !== 'prod' ? activeConn.id : undefined;
+      } else {
+        inheritedConnectionId = connectionId ?? undefined;
+      }
       store.createQuery({
         ...createBlankSqlQuery({ id: crypto.randomUUID(), name: scratchName, query: sql, kind: 'scratch' }),
         ...(inheritedConnectionId ? { connectionId: inheritedConnectionId } : {}),

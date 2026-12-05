@@ -11,6 +11,7 @@ import {
   DEFAULT_EXPANDED_NODES,
   buildExplorerSchemas,
   filterSystemViews,
+  isMainSchemaName,
   type SqlCatalog,
   type SqlSchemaTable,
 } from './sqlExplorerModel';
@@ -54,7 +55,9 @@ export interface SqlExplorerProps {
   onRenameTable?: (table: SqlSchemaTable, nextName: string) => void | Promise<unknown>;
   canRefreshTable?: (table: SqlSchemaTable) => boolean;
   onRefreshTable?: (table: SqlSchemaTable) => void;
+  onCancelRefreshTable?: (table: SqlSchemaTable) => void;
   refreshingTables?: ReadonlySet<string>;
+  busyTables?: ReadonlySet<string>;
   onTrySample: () => void;
   isCreatingSample?: boolean;
   storageMode: SqlStorageMode;
@@ -89,7 +92,9 @@ export function SqlExplorer({
   onRenameTable,
   canRefreshTable,
   onRefreshTable,
+  onCancelRefreshTable,
   refreshingTables,
+  busyTables,
   onTrySample,
   isCreatingSample = false,
   storageMode,
@@ -180,7 +185,8 @@ export function SqlExplorer({
     const isRenaming = renamingTableKey === key;
     const rawName = table.sqlName ?? table.name;
     const isRefreshing = refreshingTables?.has(table.name) === true;
-    const inMainSchema = table.schemaName === undefined || table.schemaName === 'main';
+    const isBusy = isRefreshing || busyTables?.has(table.name.toLowerCase()) === true;
+    const inMainSchema = isMainSchemaName(table.schemaName);
     const refreshable = canRefreshTable?.(table) === true && onRefreshTable !== undefined;
     const renameable = inMainSchema && onRenameTable !== undefined;
     const droppable = inMainSchema && onDropTable !== undefined;
@@ -312,14 +318,28 @@ export function SqlExplorer({
                   {refreshable ? (
                     <button
                       type="button"
-                      disabled={isRefreshing}
+                      disabled={isRefreshing ? !onCancelRefreshTable : isBusy}
                       onClick={(event) => {
                         event.stopPropagation();
-                        onRefreshTable?.(table);
+                        if (isRefreshing && onCancelRefreshTable) {
+                          onCancelRefreshTable(table);
+                        } else {
+                          onRefreshTable?.(table);
+                        }
                       }}
-                      aria-label={t('sqlWorkspace.explorer.refreshCopiedAria', { name: table.name })}
-                      title={t('sqlWorkspace.explorer.refreshCopied')}
+                      aria-label={t(
+                        isRefreshing && onCancelRefreshTable
+                          ? 'sqlWorkspace.explorer.cancelRefreshAria'
+                          : 'sqlWorkspace.explorer.refreshCopiedAria',
+                        { name: table.name }
+                      )}
+                      title={t(
+                        isRefreshing && onCancelRefreshTable
+                          ? 'sqlWorkspace.explorer.cancelRefresh'
+                          : 'sqlWorkspace.explorer.refreshCopied'
+                      )}
                       data-testid="sql-explorer-table-refresh"
+                      data-refreshing={isRefreshing || undefined}
                       data-table-name={table.name}
                       className={ROW_ACTION}
                     >
@@ -329,7 +349,7 @@ export function SqlExplorer({
                   {renameable ? (
                     <button
                       type="button"
-                      disabled={isRefreshing}
+                      disabled={isBusy}
                       onClick={(event) => {
                         event.stopPropagation();
                         setRenamingTableKey(key);
@@ -346,7 +366,7 @@ export function SqlExplorer({
                   {droppable ? (
                     <button
                       type="button"
-                      disabled={isRefreshing}
+                      disabled={isBusy}
                       onClick={(event) => {
                         event.stopPropagation();
                         onDropTable?.(table);

@@ -102,3 +102,26 @@ export const DEFAULT_EXPANDED_NODES: ReadonlySet<string> = new Set([
   'schema:main',
   'group:main:tables',
 ]);
+
+export function isMainSchemaName(schemaName: string | undefined): boolean {
+  return schemaName === undefined || schemaName === 'main';
+}
+
+/** Base tables in `main` eligible for atomic Replace (excludes views and attached/non-main schemas). */
+export function listReplaceableMainTables(
+  tables: ReadonlyArray<SqlSchemaTable>,
+  extraNames: ReadonlyArray<string> = []
+): string[] {
+  const names = tables
+    .filter((table) => table.kind !== 'view' && isMainSchemaName(table.schemaName))
+    .map((table) => table.name);
+  return [...new Set([...names, ...extraNames])];
+}
+
+export function canReplaceMainTable(
+  tableName: string,
+  replaceableNames: ReadonlyArray<string>
+): boolean {
+  const lower = tableName.trim().toLowerCase();
+  return lower.length > 0 && replaceableNames.some((existing) => existing.toLowerCase() === lower);
+}

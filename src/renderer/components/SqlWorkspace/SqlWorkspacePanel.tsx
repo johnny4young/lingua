@@ -211,14 +211,15 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
   const handleEditInEditor = useCallback(
     (sql: string) => {
       if (!canLeaveTable()) return;
+      const previewConnectionId = tablePreview?.connectionId;
       showTablePreview(null);
       if (useWorkspaceSqlStore.getState().activeQueryId === null) {
-        handleCreate(sql);
+        handleCreate(sql, '', previewConnectionId ?? null);
         return;
       }
       setInsertSignal((prev) => ({ text: sql, nonce: (prev?.nonce ?? 0) + 1 }));
     },
-    [canLeaveTable, handleCreate, showTablePreview]
+    [canLeaveTable, handleCreate, showTablePreview, tablePreview?.connectionId]
   );
 
   const handleSelectResponse = useCallback((index: number) => {
@@ -291,8 +292,11 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
   const sqlImport = useSqlImport({
     existingTableNames,
     tables: schemaTables,
+    beginTableMutation: tableLifecycle.beginTableMutation,
+    onCloseMutatedTable: tableLifecycle.closeOpenedTableIfMatches,
     onImported: ({ tableName, format, created }) => {
       if (created) useWorkspaceSqlStore.getState().setTableSource(tableName, format);
+      else useWorkspaceSqlStore.getState().clearCopiedTable(tableName);
       void handleRefreshTables();
     },
   });
@@ -349,6 +353,8 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
     existingTableNames,
     replaceableTableNames,
     timeoutMs: queryTimeoutMs,
+    beginTableMutation: tableLifecycle.beginTableMutation,
+    onCloseMutatedTable: tableLifecycle.closeOpenedTableIfMatches,
     onTableCreated: () => refreshTablesRef.current(),
   });
 
@@ -386,7 +392,11 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
     !activeQuery?.connectionId || remote.catalogSettled,
     handleDroppedImports
   );
-  useSqlQueryRequest(handleCreate);
+  const handleSeedLocalQuery = useCallback(
+    (sql: string) => handleCreate(sql, '', null),
+    [handleCreate]
+  );
+  useSqlQueryRequest(handleSeedLocalQuery);
   const instantSql = useInstantSqlChannel(!activeConnection);
   const instantPreviewActive = useInstantPreviewActive(instantSql, activeQuery?.id);
 
@@ -418,7 +428,9 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
       onRenameTable={tableLifecycle.renameTable}
       canRefreshTable={tableLifecycle.canRefreshTable}
       onRefreshTable={(table) => void tableLifecycle.refreshTable(table)}
+      onCancelRefreshTable={tableLifecycle.cancelRefreshTable}
       refreshingTables={tableLifecycle.refreshingTables}
+      busyTables={tableLifecycle.busyTables}
       onTrySample={() => void handleTrySample()}
       isCreatingSample={isCreatingSample}
       storageMode={storageMode}
@@ -694,8 +706,9 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
       const conn =
         connectionCatalog?.connections.find((entry) => entry.id === connectionId) ??
         connectionCatalog?.adhoc.find((entry) => entry.id === connectionId);
+      if (!conn && connectionCatalog === null) return null;
       return {
-        label: conn?.name ?? connectionId,
+        label: conn?.name ?? t('sqlWorkspace.connection.missingName'),
         tone: conn ? toneOf(conn.env) : ('none' as const),
       };
     },

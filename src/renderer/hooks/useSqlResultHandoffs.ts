@@ -15,6 +15,7 @@ import { exportCapsuleOnDemand } from '../components/Editor/runCapsuleExportLoad
 import { useEditorStore } from '../stores/editorStore';
 import { useUIStore } from '../stores/uiStore';
 import { useWorkspaceSqlStore } from '../stores/workspaceSqlStore';
+import { canReplaceMainTable } from '../components/SqlWorkspace/sqlExplorerModel';
 import { quoteSqlIdentifier } from '../components/SqlWorkspace/sqlResultFormatters';
 import { rowsToPythonSource } from '../components/SqlWorkspace/sqlResultExport';
 import type { SqlResultHandoffs } from '../components/SqlWorkspace/SqlExportDialog';
@@ -44,6 +45,8 @@ interface HandoffInput {
   /** Unqualified base tables in `main` that may be atomically replaced; views stay excluded. */
   replaceableTableNames?: ReadonlyArray<string>;
   timeoutMs: number;
+  beginTableMutation?: (tableName: string) => (() => void) | null;
+  onCloseMutatedTable?: (tableName: string) => void;
   onTableCreated: () => void;
 }
 
@@ -62,6 +65,8 @@ export function useSqlResultHandoffs({
   existingTableNames,
   replaceableTableNames = [],
   timeoutMs,
+  beginTableMutation,
+  onCloseMutatedTable,
   onTableCreated,
 }: HandoffInput): SqlResultHandoffs {
   const { t, i18n } = useTranslation();
@@ -115,49 +120,58 @@ export function useSqlResultHandoffs({
         suggestedName: dedupeTableName('result', existingTableNames),
         existingNames: existingTableNames,
         replaceableNames: localReplaceable,
-        onSave: async (tableName, context) => {
+        onSave: async (rawTableName, context) => {
+          const tableName = rawTableName.trim();
+          if (tableName.length === 0) {
+            notice('error', 'sqlWorkspace.import.invalidName');
+            return false;
+          }
           const replace = context?.replace === true;
           if (replace) {
-            const allowed = localReplaceable.some(
-              (existing) => existing.toLowerCase() === tableName.toLowerCase()
-            );
-            if (!allowed) {
+            if (!canReplaceMainTable(tableName, localReplaceable)) {
               notice('error', 'sqlWorkspace.import.nameTaken');
               return false;
             }
-            const prepared = await prepareCrossSourceStatement(readSource, { timeoutMs });
-            if (prepared.kind === 'failure') {
-              notice('error', 'sqlWorkspace.handoff.tableFailed', {
-                detail: prepared.outcome.errorMessage ?? prepared.outcome.status,
-              });
-              return false;
-            }
-            const sourceSql = prepared.kind === 'staged' ? prepared.rewrittenSql : prepared.sql;
-            const staging = `__lingua_replace_${crypto.randomUUID().replaceAll('-', '_')}`;
-            let outcomes;
+            const releaseMutation = beginTableMutation ? beginTableMutation(tableName) : undefined;
+            if (beginTableMutation && !releaseMutation) return false;
             try {
-              outcomes = await executeSqlInTransaction(
-                [
-                  `CREATE TABLE ${quoteSqlIdentifier(staging)} AS ${sourceSql}`,
-                  `DROP TABLE IF EXISTS ${quoteSqlIdentifier(tableName)}`,
-                  `ALTER TABLE ${quoteSqlIdentifier(staging)} RENAME TO ${quoteSqlIdentifier(tableName)}`,
-                ],
-                { timeoutMs }
-              );
+              const prepared = await prepareCrossSourceStatement(readSource, { timeoutMs });
+              if (prepared.kind === 'failure') {
+                notice('error', 'sqlWorkspace.handoff.tableFailed', {
+                  detail: prepared.outcome.errorMessage ?? prepared.outcome.status,
+                });
+                return false;
+              }
+              const sourceSql = prepared.kind === 'staged' ? prepared.rewrittenSql : prepared.sql;
+              const staging = `__lingua_replace_${crypto.randomUUID().replaceAll('-', '_')}`;
+              let outcomes;
+              try {
+                outcomes = await executeSqlInTransaction(
+                  [
+                    `CREATE TABLE ${quoteSqlIdentifier(staging)} AS ${sourceSql}`,
+                    `DROP TABLE IF EXISTS ${quoteSqlIdentifier(tableName)}`,
+                    `ALTER TABLE ${quoteSqlIdentifier(staging)} RENAME TO ${quoteSqlIdentifier(tableName)}`,
+                  ],
+                  { timeoutMs }
+                );
+              } finally {
+                if (prepared.kind === 'staged') await prepared.cleanup();
+              }
+              const failed = outcomes.find((entry) => entry.status !== 'success' && entry.status !== 'too-large');
+              if (outcomes.length !== 3 || failed !== undefined) {
+                notice('error', 'sqlWorkspace.handoff.tableFailed', {
+                  detail: failed?.errorMessage ?? failed?.status ?? 'transaction-aborted',
+                });
+                return false;
+              }
+              onCloseMutatedTable?.(tableName);
+              useWorkspaceSqlStore.getState().clearTableMetadata(tableName);
+              notice('success', 'sqlWorkspace.handoff.tableReplaced', { name: tableName });
+              onTableCreated();
+              return true;
             } finally {
-              if (prepared.kind === 'staged') await prepared.cleanup();
+              releaseMutation?.();
             }
-            const failed = outcomes.find((entry) => entry.status !== 'success' && entry.status !== 'too-large');
-            if (outcomes.length !== 3 || failed !== undefined) {
-              notice('error', 'sqlWorkspace.handoff.tableFailed', {
-                detail: failed?.errorMessage ?? failed?.status ?? 'transaction-aborted',
-              });
-              return false;
-            }
-            useWorkspaceSqlStore.getState().clearTableMetadata(tableName);
-            notice('success', 'sqlWorkspace.handoff.tableReplaced', { name: tableName });
-            onTableCreated();
-            return true;
           }
           const prepared = await prepareCrossSourceStatement(readSource, { timeoutMs });
           if (prepared.kind === 'failure') {
@@ -198,17 +212,20 @@ export function useSqlResultHandoffs({
         suggestedName: dedupeTableName(isValidTableName(copySource.name) ? copySource.name : 'result', existingTableNames),
         existingNames: existingTableNames,
         replaceableNames: replaceableTableNames,
-        onSave: async (tableName, context) => {
+        onSave: async (rawTableName, context) => {
+          const tableName = rawTableName.trim();
+          if (tableName.length === 0) {
+            notice('error', 'sqlWorkspace.import.invalidName');
+            return false;
+          }
           const replace = context?.replace === true;
-          if (
-            replace &&
-            !replaceableTableNames.some(
-              (existing) => existing.toLowerCase() === tableName.toLowerCase()
-            )
-          ) {
+          if (replace && !canReplaceMainTable(tableName, replaceableTableNames)) {
             notice('error', 'sqlWorkspace.import.nameTaken');
             return false;
           }
+          const releaseMutation =
+            replace && beginTableMutation ? beginTableMutation(tableName) : undefined;
+          if (replace && beginTableMutation && !releaseMutation) return false;
           try {
             const copied = await copyConnectionResultToLocal({
               db,
@@ -221,6 +238,7 @@ export function useSqlResultHandoffs({
               ...(context?.signal ? { signal: context.signal } : {}),
               ...(context?.onProgress ? { onProgress: context.onProgress } : {}),
             });
+            if (replace) onCloseMutatedTable?.(tableName);
             useWorkspaceSqlStore.getState().setCopiedTable(tableName, {
               connectionId: copySource.connectionId,
               sql: copySql,
@@ -239,6 +257,8 @@ export function useSqlResultHandoffs({
             else if (err instanceof CopyToLocalError && err.repeated !== undefined) notice('error', 'sqlWorkspace.handoff.copyRepeatedName', { name: err.repeated });
             else useUIStore.getState().pushStatusNotice({ tone: 'error', messageKey: 'sqlWorkspace.handoff.copyFailed', detail: err instanceof Error ? err.message : String(err) });
             return false;
+          } finally {
+            releaseMutation?.();
           }
         },
       };
@@ -266,5 +286,18 @@ export function useSqlResultHandoffs({
       };
     }
     return handoffs;
-  }, [response, copySource, source, query, existingTableNames, replaceableTableNames, timeoutMs, onTableCreated, t, i18n.language]);
+  }, [
+    response,
+    copySource,
+    source,
+    query,
+    existingTableNames,
+    replaceableTableNames,
+    timeoutMs,
+    beginTableMutation,
+    onCloseMutatedTable,
+    onTableCreated,
+    t,
+    i18n.language,
+  ]);
 }

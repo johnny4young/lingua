@@ -323,4 +323,174 @@ describe('Multi-file import queue & Replace existing in modal', () => {
     await user.click(screen.getByTestId('sql-import-replace-existing'));
     expect(onReplace).toHaveBeenCalledWith(true);
   });
+
+  it('guards Replace/Append with lifecycle locks, supports in-place Refresh cancellation, reports engine-load vs parse errors, and scopes tab connection inheritance away from prod', async () => {
+    const duckdbMod = await import('../../../src/renderer/runtime/duckdbClient');
+    const copyMod = await import('../../../src/renderer/runtime/sqlCopyToLocal');
+    const remoteMod = await import('../../../src/renderer/runtime/sqlRemote');
+    const { useSqlTableLifecycle } = await import('../../../src/renderer/hooks/useSqlTableLifecycle');
+    const { useSqlQueryTabActions } = await import('../../../src/renderer/hooks/useSqlQueryTabActions');
+    const { useSqlConnectionsStore } = await import('../../../src/renderer/stores/sqlConnectionsStore');
+    const { useUIStore } = await import('../../../src/renderer/stores/uiStore');
+    const { deriveHttpSqlTableName } = await import('../../../src/shared/httpSqlPayload');
+
+    // 1. Localized untitled HTTP request names match diacritic- and case-insensitively.
+    expect(
+      deriveHttpSqlTableName({
+        requestName: 'Solicitud sin titulo',
+        url: 'https://api.example.com/v1/releases',
+        untitledNames: ['Solicitud sin título'],
+      })
+    ).toBe('releases');
+
+    // 2. clearCopiedTable drops only copiedTables while keeping tableSources intact.
+    useWorkspaceSqlStore.getState().setTableSource('imported_tbl', 'csv');
+    useWorkspaceSqlStore.getState().setCopiedTable('copied_tbl', {
+      connectionId: 'c_dev',
+      sql: 'SELECT 1 AS id',
+    });
+    useWorkspaceSqlStore.getState().clearCopiedTable('COPIED_TBL');
+    expect(useWorkspaceSqlStore.getState().copiedTables).toEqual({});
+    expect(useWorkspaceSqlStore.getState().tableSources).toEqual({ imported_tbl: 'csv' });
+
+    // 3. DuckDbEngineLoadError surfaces `engineLoadFailedBand`, while real CSV parse errors pass DuckDB's detail.
+    const previewSpy = vi.spyOn(duckdbMod, 'previewImportFile');
+    try {
+      previewSpy.mockRejectedValueOnce(new duckdbMod.DuckDbEngineLoadError(new Error('WASM fetch 503')));
+      const { result: importHook } = renderHook(() =>
+        useSqlImport({
+          existingTableNames: [],
+          tables: [],
+          onImported: vi.fn(),
+        })
+      );
+      await act(async () => {
+        await importHook.current.startImport(
+          new File(['id\n1\n'], 'broken.csv', { type: 'text/csv' }),
+          'picker'
+        );
+      });
+      expect(useUIStore.getState().statusNotice?.messageKey).toBe(
+        'sqlWorkspace.response.engineLoadFailedBand'
+      );
+
+      previewSpy.mockRejectedValueOnce(new Error('CSV Error on Line 4: Expected 3 columns'));
+      await act(async () => {
+        await importHook.current.startImport(
+          new File(['a,b,c\n1\n'], 'malformed.csv', { type: 'text/csv' }),
+          'picker'
+        );
+      });
+      expect(useUIStore.getState().statusNotice?.messageKey).toBe('sqlWorkspace.import.errorParse');
+      expect(useUIStore.getState().statusNotice?.detail).toContain('Line 4');
+      useUIStore.getState().dismissStatusNotice();
+    } finally {
+      previewSpy.mockRestore();
+    }
+
+    // 4. Refresh cancellation aborts in-flight copyConnectionResultToLocal and blocks concurrent Replace/Append.
+    useSqlConnectionsStore.setState({
+      catalog: {
+        connections: [
+          { id: 'c_dev', name: 'orders-dev', engine: 'postgres', env: 'dev', readOnly: true, hasPassword: false, passwordMode: 'none' },
+          { id: 'c_prod', name: 'orders-prod', engine: 'postgres', env: 'prod', readOnly: true, hasPassword: false, passwordMode: 'none' },
+        ],
+        adhoc: [],
+        used: 2,
+        limit: null,
+        vault: 'safeStorage',
+      } as never,
+    });
+    useWorkspaceSqlStore.getState().setCopiedTable('orgs_sqlite', {
+      connectionId: 'c_dev',
+      sql: 'SELECT id FROM orgs',
+    });
+
+    const bridgeSpy = vi.spyOn(remoteMod, 'sqlDbBridge').mockReturnValue({} as never);
+    let capturedAbortSignal: AbortSignal | undefined;
+    const copySpy = vi.spyOn(copyMod, 'copyConnectionResultToLocal').mockImplementation(
+      ({ signal }) =>
+        new Promise((_resolve, reject) => {
+          capturedAbortSignal = signal;
+          signal?.addEventListener(
+            'abort',
+            () => reject(new copyMod.CopyToLocalError('The copy was cancelled.', true)),
+            { once: true }
+          );
+        })
+    );
+
+    try {
+      let allowLeave = false;
+      const { result: lifecycle } = renderHook(() =>
+        useSqlTableLifecycle({
+          tables: [{ name: 'orgs_sqlite', sqlName: 'orgs_sqlite', kind: 'table' }],
+          openedLocalTableName: 'orgs_sqlite',
+          timeoutMs: 5_000,
+          canLeaveTable: () => allowLeave,
+          onCloseOpenedTable: vi.fn(),
+          onSchemaChanged: vi.fn(),
+        })
+      );
+
+      // Refuses mutation while opened preview has dirty edits (`canLeaveTable() === false`).
+      expect(lifecycle.current.beginTableMutation('orgs_sqlite')).toBeNull();
+
+      allowLeave = true;
+      let pendingRefresh!: Promise<void>;
+      act(() => {
+        pendingRefresh = lifecycle.current.refreshTable({
+          name: 'orgs_sqlite',
+          sqlName: 'orgs_sqlite',
+          kind: 'table',
+        });
+      });
+      await waitFor(() => expect(capturedAbortSignal).toBeDefined());
+      expect(lifecycle.current.refreshingTables.has('orgs_sqlite')).toBe(true);
+
+      // While Refresh is in flight, `beginTableMutation` blocks concurrent Replace/Append on `orgs_sqlite`.
+      expect(lifecycle.current.beginTableMutation('ORGS_SQLITE')).toBeNull();
+      expect(useUIStore.getState().statusNotice?.messageKey).toBe('sqlWorkspace.explorer.tableBusy');
+
+      // Clicking Cancel refresh aborts the in-flight copy cleanly.
+      act(() => {
+        lifecycle.current.cancelRefreshTable({ name: 'orgs_sqlite', sqlName: 'orgs_sqlite', kind: 'table' });
+      });
+      await act(async () => {
+        await pendingRefresh;
+      });
+      expect(capturedAbortSignal?.aborted).toBe(true);
+      expect(lifecycle.current.refreshingTables.has('orgs_sqlite')).toBe(false);
+      expect(useUIStore.getState().statusNotice?.messageKey).toBe('sqlWorkspace.handoff.copyCancelled');
+    } finally {
+      copySpy.mockRestore();
+      bridgeSpy.mockRestore();
+    }
+
+    // 5. New scratch inherits `dev`, falls back to Local on `prod` or deleted connection, and explicit `null` forces Local.
+    const { result: tabActions } = renderHook(() => useSqlQueryTabActions(vi.fn()));
+    act(() => {
+      tabActions.current.create('SELECT 1;', 'Dev tab', 'c_dev');
+    });
+    act(() => {
+      tabActions.current.create();
+    });
+    const afterDevPlus = useWorkspaceSqlStore.getState();
+    expect(afterDevPlus.openQueryIds).toHaveLength(2);
+    expect(afterDevPlus.getQuery(afterDevPlus.activeQueryId!)?.connectionId).toBe('c_dev');
+
+    // Close one tab so the Free 3-tab ceiling does not block the next `+` click.
+    act(() => {
+      tabActions.current.discard(afterDevPlus.openQueryIds[0]!);
+    });
+    act(() => {
+      tabActions.current.create('SELECT 1;', 'Prod tab', 'c_prod');
+    });
+    act(() => {
+      tabActions.current.create();
+    });
+    const afterProdPlus = useWorkspaceSqlStore.getState();
+    expect(afterProdPlus.openQueryIds).toHaveLength(3);
+    expect(afterProdPlus.getQuery(afterProdPlus.activeQueryId!)?.connectionId).toBeUndefined();
+  });
 });

@@ -45,7 +45,7 @@ describe('Notebook SQL cross-cell variables', () => {
     mockRunnerExecute.mockReset();
   });
 
-  it('validates outputVar identifiers and rejects reserved keywords or non-SQL cells on parse', () => {
+  it('validates outputVar identifiers and drops malformed or non-SQL outputVar fields on parse without rejecting the notebook', () => {
     expect(isValidNotebookOutputVar('by_country')).toBe(true);
     expect(isValidNotebookOutputVar('_rows_2026')).toBe(true);
     expect(isValidNotebookOutputVar('123bad')).toBe(false);
@@ -79,24 +79,47 @@ describe('Notebook SQL cross-cell variables', () => {
       }
     }
 
-    // Rejects outputVar on non-SQL cells
-    expect(
-      parseNotebook({
-        version: 1,
-        id: 'nb-2',
-        title: 'Bad',
-        cells: [
-          {
-            kind: 'code',
-            id: 'c-js',
-            language: 'javascript',
-            source: '1',
-            outputs: [],
-            outputVar: 'summary_rows',
-          },
-        ],
-      })
-    ).toEqual({ ok: false, reason: 'invalid-shape' });
+    // Malformed, reserved, non-string, or non-SQL `outputVar` fields are dropped while keeping the notebook intact.
+    const resilientParsed = parseNotebook({
+      version: 1,
+      id: 'nb-2',
+      title: 'Resilient load',
+      cells: [
+        {
+          kind: 'code',
+          id: 'c-js',
+          language: 'javascript',
+          source: '1 + 1',
+          outputs: [],
+          outputVar: 'summary_rows',
+        },
+        {
+          kind: 'code',
+          id: 'c-sql-bad',
+          language: 'sql',
+          source: 'SELECT 1;',
+          outputs: [],
+          outputVar: '123-invalid!',
+        },
+        {
+          kind: 'code',
+          id: 'c-sql-nonstring',
+          language: 'sql',
+          source: 'SELECT 2;',
+          outputs: [],
+          outputVar: 42,
+        },
+      ],
+    });
+    expect(resilientParsed.ok).toBe(true);
+    if (resilientParsed.ok) {
+      expect(resilientParsed.notebook.cells).toHaveLength(3);
+      for (const cell of resilientParsed.notebook.cells) {
+        if (cell.kind === 'code') {
+          expect(cell.outputVar).toBeUndefined();
+        }
+      }
+    }
   });
 
   it('normalizes BigInt, Date, and non-finite numbers in cross-cell SQL rows', () => {

@@ -2,6 +2,7 @@ import type { HttpResponseV1 } from '../../shared/httpWorkspaceSchema';
 import { deriveHttpSqlTableName, extractHttpSqlPayload } from '../../shared/httpSqlPayload';
 import { quoteSqlIdentifier } from '../../shared/sqlQuote';
 import { createBlankSqlQuery, dedupeTableName, MAX_IMPORT_BYTES } from '../../shared/sqlWorkspace';
+import { getSupportedLocaleTranslations } from '../i18n';
 import { admitSqlQueryTab } from '../components/SqlWorkspace/sqlQueryTabBudget';
 import { useWorkspaceSqlStore } from '../stores/workspaceSqlStore';
 import { pushErrorNotice, pushInfoNotice, pushSuccessNotice } from '../utils/statusNotice';
@@ -58,11 +59,15 @@ export async function queryHttpResponseInSql(args: {
     return { ok: false, reason: extracted.reason };
   }
 
-  const existing = await listExistingMainTableNames();
+  const [existing, untitledNames] = await Promise.all([
+    listExistingMainTableNames(),
+    getSupportedLocaleTranslations('httpWorkspace.requestList.rename.placeholder'),
+  ]);
   const baseName = deriveHttpSqlTableName({
     requestName: args.requestName,
     url: args.response.url,
     unwrappedKey: extracted.unwrappedKey,
+    untitledNames,
   });
   const tableName = dedupeTableName(baseName, existing);
 

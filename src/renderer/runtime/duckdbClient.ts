@@ -80,6 +80,7 @@ import {
   type SqlResultCursor,
 } from './duckdbArrow';
 import {
+  DuckDbEngineLoadError,
   copyBatchesIntoTableWithEngine,
   importFileAsTableWithEngine,
   previewImportFileWithEngine,
@@ -87,6 +88,7 @@ import {
   type ImportPreview,
   type ImportResult,
 } from './duckdbImport';
+export { DuckDbEngineLoadError };
 import '../i18n/sqlLocalEngineCatalog';
 
 export {
