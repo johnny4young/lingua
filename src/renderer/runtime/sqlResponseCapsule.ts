@@ -89,7 +89,7 @@ export async function buildSqlResponseCapsule(
 ): Promise<RunCapsuleV1> {
   const status = mapSqlStatusToCapsule(input.response.status);
   const engine = input.response.engine;
-  const remote = isRemoteSqlResponse(input.response);
+  const remote = Boolean(input.query.connectionId) || isRemoteSqlResponse(input.response);
   // A capsule leaves the app, so a connection's rows and its driver's words stay behind.
   const stdout = remote ? '' : serializeRowsForStdout(input.response);
   const runner = engine ? `sql-${engine}` : 'duckdb-wasm';

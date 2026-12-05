@@ -476,13 +476,15 @@ export interface SqlResponseV1 {
   errorMessage?: string;
   /** Engine that produced the response; absent means Local DuckDB. */
   engine?: SqlEngineKind;
+  /** True when the response came from a saved or session connection (including a `.duckdb` file connection). */
+  fromConnection?: boolean;
   /** Plan, execute and fetch milliseconds, when the engine measured them apart. */
   phases?: SqlPhaseTimings;
 }
 
 /** A result that came from a database connection rather than the local engine. */
-export function isRemoteSqlResponse(response: Pick<SqlResponseV1, 'engine'>): boolean {
-  return response.engine !== undefined && response.engine !== 'duckdb';
+export function isRemoteSqlResponse(response: Pick<SqlResponseV1, 'engine' | 'fromConnection'>): boolean {
+  return response.fromConnection === true || (response.engine !== undefined && response.engine !== 'duckdb');
 }
 
 // ---------------------------------------------------------------------------
@@ -634,6 +636,7 @@ export function parseSqlResponse(value: unknown): SqlResponseV1 | null {
     recordedAt: value.recordedAt,
     ...(errorMessage !== undefined ? { errorMessage } : {}),
     ...(isSqlRemoteEngine(value.engine) ? { engine: value.engine } : {}),
+    ...(value.fromConnection === true ? { fromConnection: true } : {}),
     ...(phases ? { phases } : {}),
   };
 }

@@ -47,9 +47,16 @@ API through FFI would add a toolchain and a maintenance burden for no gain.
 
 **Sandbox.** Each window gets one instance, configured before any SQL runs:
 extension install and autoload off, persistent secrets off, spill to the
-window's temp folder, then `allowed_directories` (the window's files folder;
-DuckDB adds its own temp folder to the list by itself),
-`enable_external_access=false` and `lock_configuration=true`.
+window's temp folder, then `allowed_directories` (the window's files folder,
+plus an optional read-only folder approved by main through the project root
+capability or the native folder picker; DuckDB adds its own temp folder to the
+list by itself), `enable_external_access=false` and `lock_configuration=true`.
+When a folder is mounted, `src/shared/sqlMountedPaths.ts` anchors relative file
+and glob scans (`SELECT * FROM 'data/*.parquet'`, `read_csv('events.csv')`) to
+that folder, blocks writes outside `filesDir` (`COPY … TO`, `EXPORT DATABASE`,
+`IMPORT DATABASE`, and file `ATTACH`), and `src/main/sqlLocal/engine.ts`
+resolves every matched target with `realpath` before DuckDB runs so symlinks
+pointing outside the mounted folder or into protected paths are refused.
 Without the lock, SQL could point `extension_directory` at an allowed folder
 and download an extension, or set `profiling_output` to write outside the
 sandbox; with it, every setting stays fixed. SQL therefore cannot `SET`

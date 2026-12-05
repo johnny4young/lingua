@@ -53,6 +53,7 @@ export function toSqlResponse(measured: DuckDbExecuteOutcome): SqlResponseV1 {
     recordedAt: new Date().toISOString(),
     ...(outcome.errorMessage !== undefined ? { errorMessage: outcome.errorMessage } : {}),
     ...('engine' in outcome && typeof outcome.engine === 'string' ? { engine: outcome.engine as SqlResponseV1['engine'] } : {}),
+    ...('fromConnection' in outcome && outcome.fromConnection === true ? { fromConnection: true } : {}),
   };
 }
 

@@ -337,6 +337,10 @@ interface IpcInvokeContract {
   'sql-local:terminate': { args: [engineId: string, force: boolean]; result: SqlLocalReply<null> };
   'sql-local:clear-database': { args: []; result: SqlLocalReply<null> };
   'sql-local:database-bytes': { args: []; result: SqlLocalReply<number | null> };
+  'sql-local:mounted-folder': { args: []; result: import('./sqlLocal').SqlLocalMountedFolder | null };
+  'sql-local:mount-project': { args: [rootId: string]; result: import('./sqlLocal').SqlLocalMountResult };
+  'sql-local:pick-folder': { args: []; result: import('./sqlLocal').SqlLocalMountResult };
+  'sql-local:unmount-folder': { args: []; result: { ok: true } };
 
   // -------------------------------------------------------------------- env
   'env:snapshot': { args: []; result: Record<string, string> };
@@ -858,6 +862,10 @@ export const IPC_INVOKE_CHANNELS = [
   'sql-local:terminate',
   'sql-local:clear-database',
   'sql-local:database-bytes',
+  'sql-local:mounted-folder',
+  'sql-local:mount-project',
+  'sql-local:pick-folder',
+  'sql-local:unmount-folder',
   'env:snapshot',
   'typescript:strip',
   'http:execute',

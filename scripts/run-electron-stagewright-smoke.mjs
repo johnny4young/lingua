@@ -284,6 +284,7 @@ async function ensureMainArtifacts(rendererUrl, syncMain) {
     '--external:ssh2',
     '--external:tedious',
     '--external:@clickhouse/client',
+    '--external:@duckdb/node-api',
   ]);
 
   await runEsbuild([

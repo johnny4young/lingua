@@ -1,6 +1,6 @@
 /** Database URLs in a project's .env files; their passwords are dropped. */
 
-import { parseConnectionUrl, type SqlConnectionEnv } from '../../shared/sqlConnections';
+import { isFileSqlEngine, parseConnectionUrl, type SqlConnectionEnv } from '../../shared/sqlConnections';
 import type { SqlDbImportCandidate } from '../../shared/sqlDb';
 import { MAX_IMPORT_CONNECTIONS } from './limits';
 
@@ -9,7 +9,7 @@ export const ENV_FILES = ['.env', '.env.local', '.env.development', '.env.develo
 
 const MAX_LINE = 4096;
 const MAX_KEY = 128;
-const ENGINE_WORDS = new Set(['DATABASE', 'DB', 'POSTGRES', 'POSTGRESQL', 'PG', 'MYSQL', 'MARIADB', 'SQLITE', 'MSSQL', 'SQLSERVER', 'CLICKHOUSE', 'CH', 'LIBSQL', 'TURSO']);
+const ENGINE_WORDS = new Set(['DATABASE', 'DB', 'POSTGRES', 'POSTGRESQL', 'PG', 'MYSQL', 'MARIADB', 'SQLITE', 'DUCKDB', 'MSSQL', 'SQLSERVER', 'CLICKHOUSE', 'CH', 'LIBSQL', 'TURSO']);
 
 /** DATABASE_URL, POSTGRES_URL_NON_POOLING, HEROKU_POSTGRESQL_RED_URL, PG_URI and the like, plus Prisma's DIRECT_URL. */
 function isDatabaseUrlKey(key: string): boolean {
@@ -52,7 +52,7 @@ export function envCandidates(text: string, file: string): { found: SqlDbImportC
     }
     const { draft } = parsed;
     found.push({
-      draft: { ...draft, name: draft.engine === 'sqlite' ? draft.name : `${draft.database ?? draft.host} (${key})`.slice(0, 80), ...(env ? { env, readOnly: env === 'prod' } : {}) },
+      draft: { ...draft, name: isFileSqlEngine(draft.engine) ? draft.name : `${draft.database ?? draft.host} (${key})`.slice(0, 80), ...(env ? { env, readOnly: env === 'prod' } : {}) },
       origin: `${key} · ${file}`,
     });
   }

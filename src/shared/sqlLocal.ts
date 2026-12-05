@@ -15,12 +15,24 @@ export interface SqlLocalStatus {
   version?: string;
 }
 
+export interface SqlLocalMountedFolder {
+  /** Display name of the mounted folder (its basename, never a raw home path). */
+  name: string;
+  readOnly: true;
+}
+
+export type SqlLocalMountResult =
+  | { ok: true; folder: SqlLocalMountedFolder }
+  | { ok: false; reason: 'canceled' | 'blocked' | 'invalid' | 'unavailable'; message?: string };
+
 export interface SqlLocalOpened {
   engineId: string;
   storageMode: SqlStorageMode;
   version: string;
   /** Where registered files live; SQL names them by absolute path, the only kind DuckDB lets it read. */
   filesDir: string;
+  /** Read-only folder mounted into Local DuckDB for zero-copy file/glob scans, if any. */
+  mountedFolder?: SqlLocalMountedFolder | null;
 }
 
 export interface SqlLocalQueryResult {
@@ -64,6 +76,14 @@ export interface SqlLocalBridge {
   terminate: (engineId: string, force: boolean) => Promise<SqlLocalReply<null>>;
   clearDatabase: () => Promise<SqlLocalReply<null>>;
   databaseBytes: () => Promise<SqlLocalReply<number | null>>;
+  /** Returns the read-only folder currently mounted for this window, if any. */
+  mountedFolder?: () => Promise<SqlLocalMountedFolder | null>;
+  /** Mounts an approved project directory capability (`rootId`) read-only for zero-copy Local SQL scans. */
+  mountProjectFolder?: (rootId: string) => Promise<SqlLocalMountResult>;
+  /** Opens a native directory picker and mounts the chosen folder read-only for zero-copy Local SQL scans. */
+  pickMountedFolder?: () => Promise<SqlLocalMountResult>;
+  /** Detaches the currently mounted folder for this window. */
+  unmountFolder?: () => Promise<{ ok: true }>;
 }
 
 /** Names the client generates for import and export files; nothing else is a file name. */

@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import net from 'node:net';
 import type { CallContext, Handlers } from '@electron-stagewright/host-supervisor';
-import type { SqlRemoteEngine } from '../../shared/sqlConnections';
+import { isFileSqlEngine, type SqlRemoteEngine } from '../../shared/sqlConnections';
 import type { SqlDbIntrospect, SqlDbIntrospectResult } from '../../shared/sqlDb';
 import type { RowEditStatement } from '../../shared/sqlRowEdits';
 import { classifyConnectError, EditFailedError, readRowPage, runClock, type DriverRows, type DriverSession, type RowPager } from '../../shared/sqlDriver';
@@ -81,7 +81,7 @@ function behindTunnel(config: HostSessionConfig): HostSessionConfig {
 /** A connect failure as the renderer sees it: the tunnel's own step, the file, or the driver's classification. */
 function connectError(config: HostSessionConfig, err: unknown): HostError {
   if (err instanceof TunnelError) return err.detail;
-  return config.engine === 'sqlite' ? fileError(err) : classifyConnectError(err);
+  return isFileSqlEngine(config.engine) ? fileError(err) : classifyConnectError(err);
 }
 
 export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, tunnels: TunnelPool = createTunnelPool()) {
@@ -239,7 +239,7 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
     // Through a tunnel, the first hop is what this machine reaches.
     const first = config.ssh?.hops[0];
     const probe = first ? { address: first.host, port: first.port } : config.address ? { address: config.address, port: config.port ?? 0 } : null;
-    if (config.engine !== 'sqlite' && probe) {
+    if (!isFileSqlEngine(config.engine) && probe) {
       try {
         tcpMs = await probeTcp(probe.address, probe.port);
       } catch (err) {

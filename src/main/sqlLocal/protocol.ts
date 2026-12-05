@@ -14,6 +14,12 @@ export interface LocalPaths {
   files: string;
   /** Where DuckDB spills when a query outgrows memory; SQL cannot name it. */
   temp: string;
+  /** Optional read-only user/project folder approved by main for zero-copy scans. */
+  mountedDir?: string;
+  /** `realpath`-resolved `mountedDir` for symlink containment checks. */
+  realMountedDir?: string;
+  /** Display basename of `mountedDir`. */
+  mountedName?: string;
 }
 
 /** One operation as data, as the engine's handler and its tests take it. */

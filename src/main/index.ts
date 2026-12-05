@@ -515,7 +515,7 @@ function registerPrimaryInstance() {
       );
       const sqlLocalAvailable = nativeSqlEngineAvailable();
       sqlLocalService = createSqlLocalService({ createHost: createSqlLocalHost, root: path.join(userDataDir, 'sql-local'), available: () => sqlLocalAvailable });
-      registerSqlLocalHandlers(sqlLocalService);
+      registerSqlLocalHandlers(sqlLocalService, blockedPathFamily);
 
       registerProtocolClient(userDataProfile);
       registerUpdater();

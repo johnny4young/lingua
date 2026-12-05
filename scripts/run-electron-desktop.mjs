@@ -314,6 +314,9 @@ async function ensureMainArtifacts(rendererUrl, syncMain) {
     '--external:pg-native',
     '--external:mysql2',
     '--external:ssh2',
+    '--external:tedious',
+    '--external:@clickhouse/client',
+    '--external:@duckdb/node-api',
   ]);
 
   await runEsbuild([

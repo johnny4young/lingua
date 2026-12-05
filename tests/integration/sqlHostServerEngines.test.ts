@@ -12,6 +12,7 @@ import { createSqlHost } from '../../src/main/sqlHost/host';
 import { openMysql } from '../../src/main/sqlHost/mysql';
 import { openPostgres } from '../../src/main/sqlHost/postgres';
 import type { HostRequest, HostSessionConfig } from '../../src/main/sqlHost/protocol';
+import { openDuckdb } from '../../src/main/sqlHost/duckdb';
 import { openSqlite } from '../../src/main/sqlHost/sqlite';
 import { openSqlServer } from '../../src/main/sqlHost/sqlserver';
 import type { SqlDbIntrospectResult } from '../../src/shared/sqlDb';
@@ -19,7 +20,7 @@ import { cellText } from '../../src/renderer/components/SqlWorkspace/sqlRowEditM
 import { rowEditOriginal, rowEditProblem, rowEditRefusal, rowEditStatements, type RowEditTable } from '../../src/shared/sqlRowEdits';
 import { startBastion, type Bastion } from './sshBastion';
 
-const host = withReplies(createSqlHost({ postgres: openPostgres, mysql: openMysql, sqlite: openSqlite, sqlserver: openSqlServer, clickhouse: openClickHouse }));
+const host = withReplies(createSqlHost({ postgres: openPostgres, mysql: openMysql, sqlite: openSqlite, duckdb: openDuckdb, sqlserver: openSqlServer, clickhouse: openClickHouse } as never));
 afterAll(() => host.dispose());
 
 let id = 0;

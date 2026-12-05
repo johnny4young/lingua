@@ -16,7 +16,7 @@ import { rowEditStatements, type RowEditTable } from '../../src/shared/sqlRowEdi
 import { fetchTransport } from '../../src/renderer/runtime/sqlWebDb';
 
 const unused: DriverFactory = () => Promise.reject(new Error('not in this suite'));
-const host = withReplies(createSqlHost({ postgres: unused, mysql: unused, sqlite: unused, sqlserver: unused, clickhouse: unused, libsql: openLibsqlHost, neon: openNeonHost, d1: openD1Host }));
+const host = withReplies(createSqlHost({ postgres: unused, mysql: unused, sqlite: unused, duckdb: unused, sqlserver: unused, clickhouse: unused, libsql: openLibsqlHost, neon: openNeonHost, d1: openD1Host }));
 afterAll(() => host.dispose());
 
 let id = 0;

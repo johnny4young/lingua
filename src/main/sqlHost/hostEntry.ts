@@ -2,6 +2,7 @@
 
 import { serveHost } from '@electron-stagewright/host-supervisor';
 import { openClickHouse } from './clickhouse';
+import { openDuckdb } from './duckdb';
 import { createSqlHost } from './host';
 import { SQL_HOST_ERROR_DETAIL } from './hostError';
 import { openD1Host, openLibsqlHost, openNeonHost } from './httpEngines';
@@ -15,6 +16,7 @@ const host = createSqlHost({
   postgres: openPostgres,
   mysql: openMysql,
   sqlite: openSqlite,
+  duckdb: openDuckdb,
   sqlserver: openSqlServer,
   clickhouse: openClickHouse,
   libsql: openLibsqlHost,

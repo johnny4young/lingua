@@ -11,7 +11,7 @@ import { appPlatform } from '../utils/appPlatform';
 import { createWebSqlDb } from './sqlWebDb';
 import i18next from 'i18next';
 
-export type RemoteOutcome = DuckDbExecuteOutcome & { engine: SqlRemoteEngine; fix?: SqlDbFixHint; affectedRows?: number };
+export type RemoteOutcome = DuckDbExecuteOutcome & { engine: SqlRemoteEngine; fromConnection?: true; fix?: SqlDbFixHint; affectedRows?: number };
 
 let webBridge: SqlDbBridge | null = null;
 
@@ -52,6 +52,7 @@ function toOutcome(result: SqlDbRunResult): RemoteOutcome {
   return {
     status: result.status,
     engine: result.engine,
+    fromConnection: true,
     rows: counted ? [{ Count: String(result.affectedRows) }] : result.rows,
     columns: counted ? [{ name: 'Count', type: 'BIGINT' }] : result.columns,
     rowCount: counted ? 1 : result.rowCount,

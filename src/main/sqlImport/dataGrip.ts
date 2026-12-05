@@ -4,7 +4,7 @@
  * keychain or KeePass, never in these files; one embedded in a URL is dropped.
  */
 
-import type { SqlConnectionDraft, SqlSslMode } from '../../shared/sqlConnections';
+import { isFileSqlEngine, type SqlConnectionDraft, type SqlSslMode } from '../../shared/sqlConnections';
 import type { SqlDbImportCandidate } from '../../shared/sqlDb';
 import { MAX_IMPORT_CONNECTIONS } from './limits';
 import { draftFromJdbcUrl } from './jdbcUrl';
@@ -85,7 +85,7 @@ export function dataGripCandidates(xml: string, local: string | null, vars: { pr
     }
     const group = clean(source.attrs.group)?.slice(0, 60);
     let draft: SqlConnectionDraft = { ...fromUrl, name, ...(group ? { group } : {}) };
-    if (draft.engine !== 'sqlite') {
+    if (!isFileSqlEngine(draft.engine)) {
       const user = child(extra, 'user-name');
       const ssl = between(extra, 'ssl-config');
       const enabled = ssl ? child(ssl, 'enabled') === 'true' : false;

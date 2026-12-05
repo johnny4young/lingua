@@ -24,7 +24,7 @@ beforeEach(async () => {
   database.exec('CREATE TABLE fixture(id INTEGER PRIMARY KEY); WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<15000) INSERT INTO fixture SELECT x FROM n');
   database.close();
   const unexpected = async () => { throw new Error('Only the synthetic SQLite fixture is allowed'); };
-  const host = createSqlHost({ sqlite: openSqlite, postgres: unexpected, mysql: unexpected, sqlserver: unexpected, clickhouse: unexpected, libsql: unexpected, neon: unexpected, d1: unexpected });
+  const host = createSqlHost({ sqlite: openSqlite, duckdb: unexpected, postgres: unexpected, mysql: unexpected, sqlserver: unexpected, clickhouse: unexpected, libsql: unexpected, neon: unexpected, d1: unexpected });
   const supervisor = createHost<SqlHostOps>({
     operations: SQL_HOST_OPERATIONS,
     transport: inProcessTransport<SqlHostOps>({ operations: SQL_HOST_OPERATIONS, start: () => host.handlers, errors: SQL_HOST_ERROR_DETAIL }),
