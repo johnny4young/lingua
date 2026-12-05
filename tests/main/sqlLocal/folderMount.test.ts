@@ -140,6 +140,7 @@ describe('sqlLocal zero-copy folder mount and security guards', () => {
       "EXPLAIN ANALYZE COPY (SELECT 1) TO 'data/out.parquet'",
       `EXPORT DATABASE '${realMountedDir.replaceAll("'", "''")}'`,
       "ATTACH 'warehouse.duckdb' AS ext",
+      "PRAGMA import_database('deep/tainted-dir-link')",
     ]) {
       await expect(
         engine.handle({ type: 'query', owner: 8, connectionId: connId, sql: badSql }),
@@ -158,6 +159,22 @@ describe('sqlLocal zero-copy folder mount and security guards', () => {
       "SELECT * FROM read_parquet(['/workspace/proj/data/a.parquet', '/workspace/proj/data/b.parquet']) WHERE country = 'CO/MX'"
     );
     expect(prepared.referencedPaths).toEqual(['/workspace/proj/data/a.parquet', '/workspace/proj/data/b.parquet']);
+  });
+
+  it('leaves FROM-argument literals in EXTRACT, TRIM and SUBSTRING alone', () => {
+    for (const sql of [
+      "SELECT trim(BOTH '0' FROM '000123')",
+      "SELECT EXTRACT(year FROM '2020-05-01'::DATE)",
+      "SELECT substring('abc' FROM 2), overlay('abc' PLACING 'x' FROM 2)",
+    ]) {
+      expect(prepareMountedLocalSql(sql, '/workspace/proj', '/app/files')).toEqual({ sql, referencedPaths: [] });
+    }
+    const nested = prepareMountedLocalSql("SELECT EXTRACT(year FROM (SELECT d FROM 'dates.csv'))", '/workspace/proj', '/app/files');
+    expect(nested.referencedPaths).toEqual(['/workspace/proj/dates.csv']);
+  });
+
+  it('blocks the PRAGMA spelling of IMPORT DATABASE', () => {
+    expect(() => prepareMountedLocalSql("PRAGMA import_database('dump')", '/workspace/proj', '/app/files')).toThrow(/IMPORT DATABASE/);
   });
 
   it('distinguishes directory capabilities from single-file capabilities for project mounts', async () => {

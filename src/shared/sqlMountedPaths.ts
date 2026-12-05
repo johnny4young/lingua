@@ -51,6 +51,8 @@ const FILE_READER_FUNCTIONS = new Set([
 ]);
 
 const DIRECT_FILE_KEYWORDS = new Set(['FROM', 'JOIN', 'DESCRIBE', 'SUMMARIZE']);
+// `FROM` inside these calls separates arguments (`trim(BOTH '0' FROM '007')`); it never names a file.
+const FROM_ARGUMENT_FUNCTIONS = new Set(['EXTRACT', 'TRIM', 'SUBSTRING', 'SUBSTR', 'OVERLAY']);
 const FROM_CLAUSE_END_KEYWORDS = new Set([
   'WHERE',
   'GROUP',
@@ -320,6 +322,9 @@ export function prepareMountedLocalSql(sql: string, mountedDir: string, filesDir
         depth = Math.max(0, depth - 1);
         continue;
       }
+      if (tok.kind === 'word' && (tok.value === 'IMPORT_DATABASE' || tok.value === 'EXPORT_DATABASE')) {
+        throw new Error('Permission Error: EXPORT DATABASE and IMPORT DATABASE are disabled while a folder is mounted.');
+      }
       if (depth !== 0 || tok.kind !== 'word') continue;
 
       if ((tok.value === 'EXPORT' || tok.value === 'IMPORT') && stmt[j + 1]?.kind === 'word' && stmt[j + 1]?.value === 'DATABASE') {
@@ -357,6 +362,7 @@ export function prepareMountedLocalSql(sql: string, mountedDir: string, filesDir
 
   // Track `FROM` clause depth Stack so comma-separated table items (`FROM 'a.parquet', 'b.parquet'`) are all rewritten.
   const fromDepths: number[] = [];
+  const parenOwners: string[] = [];
   let parenDepth = 0;
 
   for (let i = 0; i < tokens.length; i += 1) {
@@ -366,13 +372,16 @@ export function prepareMountedLocalSql(sql: string, mountedDir: string, filesDir
     if (tok.kind === 'symbol') {
       if (tok.value === '(') {
         parenDepth += 1;
+        parenOwners.push(tokens[i - 1]?.kind === 'word' ? tokens[i - 1]!.value : '');
       } else if (tok.value === ')') {
+        parenOwners.pop();
         while (fromDepths.length > 0 && fromDepths[fromDepths.length - 1]! >= parenDepth) {
           fromDepths.pop();
         }
         parenDepth = Math.max(0, parenDepth - 1);
       } else if (tok.value === ';') {
         fromDepths.length = 0;
+        parenOwners.length = 0;
         parenDepth = 0;
       } else if (tok.value === ',' && fromDepths.length > 0 && fromDepths[fromDepths.length - 1] === parenDepth) {
         let k = i + 1;
@@ -391,7 +400,8 @@ export function prepareMountedLocalSql(sql: string, mountedDir: string, filesDir
       }
     }
 
-    if (tok.kind === 'word' && DIRECT_FILE_KEYWORDS.has(tok.value)) {
+    const argumentFrom = tok.value === 'FROM' && FROM_ARGUMENT_FUNCTIONS.has(parenOwners[parenDepth - 1] ?? '');
+    if (tok.kind === 'word' && DIRECT_FILE_KEYWORDS.has(tok.value) && !argumentFrom) {
       if (tok.value === 'FROM') {
         if (fromDepths[fromDepths.length - 1] !== parenDepth) fromDepths.push(parenDepth);
       }
