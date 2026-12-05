@@ -80,7 +80,19 @@ test.describe('test results on the line', () => {
       // A wide dock shows Tests and Terminal side by side, with the Tests meter in the dock's column.
       await expect(page.getByTestId('results-dock-split')).toBeVisible();
       await expect(page.getByTestId('results-dock-split-terminal').getByTestId('project-terminal-status')).toHaveText(copy.active);
-      await expect(page.locator('.xterm-screen')).toContainText('pnpm vitest run shipping');
+      await expect(page.locator('.xterm-screen')).toBeVisible();
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              (
+                window as {
+                  __linguaE2e?: { readProjectTerminalText?: () => string };
+                }
+              ).__linguaE2e?.readProjectTerminalText?.() ?? ''
+          )
+        )
+        .toContain('pnpm vitest run shipping');
       await expect(page.getByTestId('tests-meter-numeral')).toHaveText(copy.meter);
       await expect(page.getByTestId('tests-counts')).toHaveText(copy.heading);
       await expect(page.getByTestId('tests-filter-failed')).toHaveText(copy.failedOnly);
