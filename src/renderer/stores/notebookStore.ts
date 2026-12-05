@@ -32,6 +32,7 @@ import { persist, createJSONStorage } from 'zustand/middleware';
 import { createMigrate } from './persistence/migrationRegistry';
 import {
   parseNotebook,
+  withoutConnectionOutputs,
   type NotebookCellKind,
   type NotebookCellLanguage,
   type NotebookCellOutputV1,
@@ -285,7 +286,7 @@ export const useNotebookStore = create<NotebookState>()(
           Object.entries(state.notebooks).map(([tabId, slice]) => [
             tabId,
             {
-              notebook: slice.notebook,
+              notebook: withoutConnectionOutputs(slice.notebook),
               cellExecutionOrder: slice.cellExecutionOrder,
               activeCellId: slice.activeCellId,
             },

@@ -741,6 +741,8 @@ export interface NotebookCellRunOutcome {
   readonly answers?: ReadonlyArray<NotebookLineAnswerV1>;
   /** SQL cells: the DuckDB data generation the cell ran against. */
   readonly sqlEngineGeneration?: number;
+  /** SQL cells: the run read a database connection through `remote()`. */
+  readonly fromConnection?: true;
 }
 
 export type NotebookCellRunResult =
@@ -839,6 +841,7 @@ export async function runNotebookCell(
             producedKeys: replacedLabels,
             madeRelations: replacedLabels,
             sqlEngineGeneration,
+            ...(outcome.fromConnection ? { fromConnection: true as const } : {}),
             answers: [
               {
                 line: sqlErrorLine(errorMessage, request.source),
@@ -905,6 +908,7 @@ export async function runNotebookCell(
           madeRelations,
           answers,
           sqlEngineGeneration,
+          ...(outcome.fromConnection ? { fromConnection: true as const } : {}),
         },
       };
     }
