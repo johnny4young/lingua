@@ -53,6 +53,9 @@ const FILE_READER_FUNCTIONS = new Set([
 const DIRECT_FILE_KEYWORDS = new Set(['FROM', 'JOIN', 'DESCRIBE', 'SUMMARIZE']);
 // `FROM` inside these calls separates arguments (`trim(BOTH '0' FROM '007')`); it never names a file.
 const FROM_ARGUMENT_FUNCTIONS = new Set(['EXTRACT', 'TRIM', 'SUBSTRING', 'SUBSTR', 'OVERLAY']);
+// Before these, a word names a table (`INSERT INTO trim (FROM 'x.csv')`), not a function.
+const TABLE_NAME_PREFIXES = new Set(['INTO', 'TABLE', 'JOIN', 'FROM', 'UPDATE', 'AS', 'EXISTS']);
+const QUERY_START_KEYWORDS = new Set(['SELECT', 'FROM', 'WITH', 'VALUES', 'TABLE']);
 const FROM_CLAUSE_END_KEYWORDS = new Set([
   'WHERE',
   'GROUP',
@@ -270,6 +273,17 @@ function resolveRelativeMountPath(raw: string, mountedPrefix: string): string {
   return `${mountedPrefix}/${segments.join('/')}`;
 }
 
+/** The function whose `FROM` only separates arguments, when the paren at `parenIndex` is its call; otherwise ''. */
+function fromArgumentOwner(tokens: readonly SqlToken[], parenIndex: number): string {
+  const owner = tokens[parenIndex - 1];
+  if (owner?.kind !== 'word' || !FROM_ARGUMENT_FUNCTIONS.has(owner.value)) return '';
+  const before = tokens[parenIndex - 2];
+  if (before && ((before.kind === 'word' && TABLE_NAME_PREFIXES.has(before.value)) || (before.kind === 'symbol' && before.value === '.'))) return '';
+  const first = tokens[parenIndex + 1];
+  if (first?.kind === 'word' && QUERY_START_KEYWORDS.has(first.value)) return '';
+  return owner.value;
+}
+
 export interface PreparedMountedSql {
   sql: string;
   /** Paths or glob patterns targeting the mounted folder that must pass symlink containment before execution. */
@@ -373,7 +387,7 @@ export function prepareMountedLocalSql(sql: string, mountedDir: string, filesDir
     if (tok.kind === 'symbol') {
       if (tok.value === '(') {
         parenDepth += 1;
-        parenOwners.push(tokens[i - 1]?.kind === 'word' ? tokens[i - 1]!.value : '');
+        parenOwners.push(fromArgumentOwner(tokens, i));
       } else if (tok.value === ')') {
         parenOwners.pop();
         while (fromDepths.length > 0 && fromDepths[fromDepths.length - 1]! >= parenDepth) {
@@ -401,7 +415,7 @@ export function prepareMountedLocalSql(sql: string, mountedDir: string, filesDir
       }
     }
 
-    const argumentFrom = tok.value === 'FROM' && FROM_ARGUMENT_FUNCTIONS.has(parenOwners[parenDepth - 1] ?? '');
+    const argumentFrom = tok.value === 'FROM' && Boolean(parenOwners[parenDepth - 1]);
     if (tok.kind === 'word' && DIRECT_FILE_KEYWORDS.has(tok.value) && !argumentFrom) {
       if (tok.value === 'FROM') {
         if (fromDepths[fromDepths.length - 1] !== parenDepth) fromDepths.push(parenDepth);

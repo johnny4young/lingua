@@ -141,6 +141,8 @@ describe('sqlLocal zero-copy folder mount and security guards', () => {
       `EXPORT DATABASE '${realMountedDir.replaceAll("'", "''")}'`,
       "ATTACH 'warehouse.duckdb' AS ext",
       "PRAGMA import_database('deep/tainted-dir-link')",
+      "INSERT INTO trim (FROM 'tainted/evil-link.csv')",
+      "INSERT INTO extract (SELECT * FROM 'tainted/evil-link.csv')",
     ]) {
       await expect(
         engine.handle({ type: 'query', owner: 8, connectionId: connId, sql: badSql }),
@@ -173,6 +175,9 @@ describe('sqlLocal zero-copy folder mount and security guards', () => {
     expect(nested.referencedPaths).toEqual(['/workspace/proj/dates.csv']);
     const fromFirst = prepareMountedLocalSql("SELECT trim(FROM (FROM 'secrets.csv' SELECT v))", '/workspace/proj', '/app/files');
     expect(fromFirst.referencedPaths).toEqual(['/workspace/proj/secrets.csv']);
+    for (const tableNamed of ["INSERT INTO trim (FROM 'secrets.csv')", "INSERT INTO extract (SELECT * FROM 'secrets.csv')", "SELECT * FROM main.trim (FROM 'secrets.csv')"]) {
+      expect(prepareMountedLocalSql(tableNamed, '/workspace/proj', '/app/files').referencedPaths).toEqual(['/workspace/proj/secrets.csv']);
+    }
   });
 
   it('blocks the PRAGMA spelling of IMPORT DATABASE', () => {
