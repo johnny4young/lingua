@@ -22,6 +22,7 @@
 import {
   isNotebookCodeCell,
   isNotebookMarkdownCell,
+  withoutConnectionOutputs,
   type NotebookCellLanguage,
   type NotebookCellOutputV1,
   type NotebookV1,
@@ -147,7 +148,7 @@ export function exportNotebookAsIpynb(
   // `metadata.lingua` for a lossless Lingua round-trip).
   const kernelLanguage = pickNotebookExportLanguage(notebook) ?? 'javascript';
   const cells: IpynbCell[] = [];
-  for (const cell of notebook.cells) {
+  for (const cell of withoutConnectionOutputs(notebook).cells) {
     if (isNotebookMarkdownCell(cell)) {
       cells.push({
         cell_type: 'markdown',

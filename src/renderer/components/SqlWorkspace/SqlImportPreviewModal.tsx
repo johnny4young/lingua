@@ -30,7 +30,7 @@ import { cn } from '../../utils/cn';
 import { ModalShell } from '../ui/ModalShell';
 import type { ImportPreview } from '../../runtime/duckdbClient';
 import type { SqlImportQueuePosition } from '../../hooks/useSqlImport';
-import type { SqlSchemaTable } from './sqlExplorerModel';
+import { listReplaceableMainTables, type SqlSchemaTable } from './sqlExplorerModel';
 
 const FORMAT_BADGE_LABEL: Readonly<Record<SqlImportFormat, string>> = {
   csv: 'CSV',
@@ -114,11 +114,7 @@ export function SqlImportPreviewModal({
   );
   const baseTables = tables.filter((table) => table.kind !== 'view');
   const existing = target.mode === 'existing' ? baseTables.find((table) => table.name === target.table) : undefined;
-  const replaceablePool =
-    replaceableTableNames ??
-    baseTables
-      .filter((table) => table.schemaName === undefined || table.schemaName === 'main')
-      .map((table) => table.name);
+  const replaceablePool = replaceableTableNames ?? listReplaceableMainTables(tables);
   const canReplaceTaken =
     target.mode === 'new' &&
     nameTaken &&

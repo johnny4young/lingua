@@ -53,6 +53,7 @@ import {
 import { useUIStore } from '../../src/renderer/stores/uiStore';
 import { useEditorStore } from '../../src/renderer/stores/editorStore';
 import { useResultStore } from '../../src/renderer/stores/resultStore';
+import { notebookDocumentSnapshot } from '../../src/renderer/stores/notebookDocumentPersistence';
 import {
   claimNotebookRunner,
   notebookRunnerOwner,
@@ -755,6 +756,24 @@ describe('useNotebookRun', () => {
     expect(slice.cellRunStatus).toMatchObject({ 'sql-create': 'ok', 'sql-read': 'ok', 'py-tickets': 'ok', 'py-over': 'ok' });
     expect(slice.cellVarFlow?.['sql-create']?.produces).toEqual(['by_city']);
     expect(useAnnouncerStore.getState().message).toMatch(/4 executed cells replayed successfully/i);
+  });
+
+  it('shows rows read from a connection but never stores them', async () => {
+    seedSingleCodeCellNotebook('tab-remote', 'sql');
+    useNotebookStore.getState().updateCellSource('tab-remote', 'cell-1', 'SELECT 1 AS secret;');
+    mockQuery.mockResolvedValue(
+      sqlOutcome({ rows: [{ secret: 'from-prod' }], rowCount: 1, columns: [{ name: 'secret' }], fromConnection: true })
+    );
+    const { result } = renderHook(() => useNotebookRun());
+
+    await act(async () => {
+      await result.current.runCell('tab-remote', 'cell-1');
+    });
+
+    const cell = useNotebookStore.getState().getNotebookForTab('tab-remote')!.cells[0]!;
+    expect(cell.kind === 'code' && cell.outputs.map((output) => output.text).join('')).toContain('from-prod');
+    expect(localStorage.getItem('lingua-notebook-state')).not.toContain('from-prod');
+    expect(notebookDocumentSnapshot('tab-remote')).not.toContain('from-prod');
   });
 
   it('never drops a table the cell only bound by name with outputVar', async () => {

@@ -11,6 +11,7 @@ import {
   DEFAULT_EXPANDED_NODES,
   buildExplorerSchemas,
   filterSystemViews,
+  isMainSchemaName,
   type SqlCatalog,
   type SqlSchemaTable,
 } from './sqlExplorerModel';
@@ -185,7 +186,7 @@ export function SqlExplorer({
     const rawName = table.sqlName ?? table.name;
     const isRefreshing = refreshingTables?.has(table.name) === true;
     const isBusy = isRefreshing || busyTables?.has(table.name.toLowerCase()) === true;
-    const inMainSchema = table.schemaName === undefined || table.schemaName === 'main';
+    const inMainSchema = isMainSchemaName(table.schemaName);
     const refreshable = canRefreshTable?.(table) === true && onRefreshTable !== undefined;
     const renameable = inMainSchema && onRenameTable !== undefined;
     const droppable = inMainSchema && onDropTable !== undefined;

@@ -765,7 +765,9 @@ rows), drops its staging file once the query or open result cursor closes,
 executes on a dedicated read-only session (`<id>#xro`) even when the saved
 connection is writable, and stamps `fromConnection: true` on the response so
 cross-source rows stay out of persisted SQL Workspace responses (`localStorage`)
-and Run Capsules.
+and Run Capsules. Notebook SQL cells carry the flag onto their outputs, which
+`withoutConnectionOutputs` (`src/shared/notebook.ts`) drops from the persisted
+notebook state, `.linguanb` documents and `.ipynb` exports.
 
 The catalog is read one level at a time through `sql-db:introspect`: the
 schemas, one schema's objects, one schema's columns, or one object's detail

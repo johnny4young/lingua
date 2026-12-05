@@ -263,16 +263,19 @@ export function useNotebookRun(): UseNotebookRunResult {
         }
 
         const outcome = result.outcome;
+        const remote = outcome.fromConnection ? { fromConnection: true as const } : {};
         const outputs: NotebookCellOutputV1[] = [
           ...outcome.stdout.map<NotebookCellOutputV1>((text) => ({
             kind: 'text',
             stream: 'stdout',
             text,
+            ...remote,
           })),
           ...outcome.stderr.map<NotebookCellOutputV1>((text) => ({
             kind: 'text',
             stream: 'stderr',
             text,
+            ...remote,
           })),
         ];
         store.setCellOutputs(tabId, cellId, outputs, outcome.answers);
