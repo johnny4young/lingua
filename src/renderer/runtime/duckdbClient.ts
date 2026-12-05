@@ -1052,31 +1052,130 @@ export async function executeSqlInTransaction(
   }
 }
 
+let activeEditTransactions = 0;
+const editTransactionWaiters = new Set<() => void>();
+const activeInstantPreviews = new Set<{ controller: AbortController; done: Promise<void> }>();
+
+export function isEditTransactionRunning(): boolean {
+  return activeEditTransactions > 0;
+}
+
+export function waitForIdleEditTransactions(signal?: AbortSignal): Promise<void> {
+  if (activeEditTransactions === 0 || signal?.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      editTransactionWaiters.delete(onTransactionIdle);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const onTransactionIdle = () => {
+      if (activeEditTransactions === 0) done();
+    };
+    editTransactionWaiters.add(onTransactionIdle);
+    signal?.addEventListener('abort', done, { once: true });
+  });
+}
+
+export function runWithInstantPreviewLock<T>(
+  outerSignal: AbortSignal,
+  fn: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+  const controller = new AbortController();
+  const forwardAbort = () => controller.abort();
+  if (outerSignal.aborted) {
+    controller.abort();
+  } else {
+    outerSignal.addEventListener('abort', forwardAbort, { once: true });
+  }
+  let markDone!: () => void;
+  const done = new Promise<void>((resolve) => {
+    markDone = resolve;
+  });
+  const entry = { controller, done };
+  activeInstantPreviews.add(entry);
+  return fn(controller.signal).finally(() => {
+    outerSignal.removeEventListener('abort', forwardAbort);
+    activeInstantPreviews.delete(entry);
+    markDone();
+  });
+}
+
+async function cancelAndAwaitActiveInstantPreviews(): Promise<void> {
+  if (activeInstantPreviews.size === 0) return;
+  const pending = [...activeInstantPreviews];
+  for (const item of pending) item.controller.abort();
+  await Promise.allSettled(pending.map((item) => item.done));
+}
+
+export interface DuckDbReadSession {
+  query: (
+    sql: string,
+    options?: Omit<ExecuteQueryOptions, 'keepCursor'>
+  ) => Promise<DuckDbExecuteOutcome>;
+}
+
+/**
+ * Opens a single DuckDB connection so multi-step read probes (such as Instant
+ * SQL's parser check + sampled SELECT) share one connection and close it once.
+ */
+export async function withDuckDbReadSession<T>(
+  fn: (session: DuckDbReadSession) => Promise<T>
+): Promise<{ ok: true; value: T } | { ok: false; failure: DuckDbExecuteOutcome }> {
+  const opened = await openConnection(performance.now());
+  if ('failure' in opened) return { ok: false, failure: opened.failure };
+  let anyStillRunning = false;
+  try {
+    const value = await fn({
+      query: async (sql: string, options: Omit<ExecuteQueryOptions, 'keepCursor'> = {}) => {
+        const trimmed = sql.trim();
+        if (trimmed.length === 0) {
+          return { ...emptyOutcome('success', performance.now(), 0), durationMs: 0 };
+        }
+        const outcome = await runOnConnection(opened.connection, trimmed, options);
+        if (mayStillRun(outcome)) anyStillRunning = true;
+        return outcome;
+      },
+    });
+    return { ok: true, value };
+  } finally {
+    await closeQuietly(opened.connection, !anyStillRunning);
+  }
+}
+
 /**
  * Staged edits on one connection inside one transaction: each statement must
  * touch exactly one row, or everything is rolled back and nothing changes.
  */
 export async function runEditTransaction(statements: ReadonlyArray<string>): Promise<{ applied: number } | { errorMessage: string } | { edit: RowEditFailure }> {
-  const opened = await openConnection(performance.now());
-  if ('failure' in opened) return { errorMessage: opened.failure.errorMessage ?? 'The SQL engine could not start.' };
-  const { connection } = opened;
+  activeEditTransactions += 1;
   try {
-    await connection.query('BEGIN TRANSACTION');
-    for (const [index, statement] of statements.entries()) {
-      const touched = readCountValue((await connection.query(statement)).rows[0]?.['Count']);
-      if (touched !== 1) {
-        await connection.query('ROLLBACK').catch(() => undefined);
-        return { edit: { kind: 'conflict', change: index + 1, touched } };
+    await cancelAndAwaitActiveInstantPreviews();
+    const opened = await openConnection(performance.now());
+    if ('failure' in opened) return { errorMessage: opened.failure.errorMessage ?? 'The SQL engine could not start.' };
+    const { connection } = opened;
+    try {
+      await connection.query('BEGIN TRANSACTION');
+      for (const [index, statement] of statements.entries()) {
+        const touched = readCountValue((await connection.query(statement)).rows[0]?.['Count']);
+        if (touched !== 1) {
+          await connection.query('ROLLBACK').catch(() => undefined);
+          return { edit: { kind: 'conflict', change: index + 1, touched } };
+        }
       }
+      await connection.query('COMMIT');
+      await checkpointIfPersistent(connection);
+      return { applied: statements.length };
+    } catch (err) {
+      await connection.query('ROLLBACK').catch(() => undefined);
+      return { errorMessage: errorMessageForUser(err, 'unknown') };
+    } finally {
+      await closeQuietly(connection, true);
     }
-    await connection.query('COMMIT');
-    await checkpointIfPersistent(connection);
-    return { applied: statements.length };
-  } catch (err) {
-    await connection.query('ROLLBACK').catch(() => undefined);
-    return { errorMessage: errorMessageForUser(err, 'unknown') };
   } finally {
-    await closeQuietly(connection, true);
+    activeEditTransactions = Math.max(0, activeEditTransactions - 1);
+    if (activeEditTransactions === 0) {
+      for (const waiter of [...editTransactionWaiters]) waiter();
+    }
   }
 }
 

@@ -21,9 +21,19 @@ export interface SqlCompletionTable {
   columns?: ReadonlyArray<{ name: string; type: string }>;
 }
 
+interface SqlScopeColumn {
+  name: string;
+  type: string;
+  /** Present and true only when a mixed-case identifier came from the catalog or a quoted token. */
+  quoted?: true;
+}
+
+const HAS_UPPERCASE = /[A-Z]/;
+
 interface SqlScopeCte {
   name: string;
-  columns: ReadonlyArray<{ name: string; type: string }>;
+  quoted?: boolean;
+  columns: ReadonlyArray<SqlScopeColumn>;
 }
 
 export interface SqlStatementScope {
@@ -253,7 +263,7 @@ function inferSimpleSelectColumns(
   body: string,
   tables: ReadonlyArray<SqlCompletionTable>,
   priorCtes: ReadonlyMap<string, SqlScopeCte>
-): ReadonlyArray<{ name: string; type: string }> {
+): ReadonlyArray<SqlScopeColumn> {
   const selectMatch = /\bSELECT\s+(?:DISTINCT\s+)?/i.exec(body);
   if (!selectMatch) return [];
   const listStart = selectMatch.index + selectMatch[0].length;
@@ -278,20 +288,28 @@ function inferSimpleSelectColumns(
   const selectClause = (fromIndex >= 0 ? body.slice(listStart, fromIndex) : body.slice(listStart)).trim();
   if (!selectClause) return [];
 
-  const sourceColumns = new Map<string, string>();
+  const sourceColumns = new Map<string, SqlScopeColumn>();
   if (fromTableRef) {
     const cleanFrom = unquoteIdentifier(fromTableRef).toLowerCase();
     const priorCte = priorCtes.get(cleanFrom);
     if (priorCte) {
-      for (const col of priorCte.columns) sourceColumns.set(col.name.toLowerCase(), col.type);
+      for (const col of priorCte.columns) {
+        sourceColumns.set(col.name.toLowerCase(), col);
+      }
     } else {
       const matched = matchCatalogTable(fromTableRef, tables);
-      for (const col of matched?.columns ?? []) sourceColumns.set(col.name.toLowerCase(), col.type);
+      for (const col of matched?.columns ?? []) {
+        sourceColumns.set(col.name.toLowerCase(), {
+          name: col.name,
+          type: col.type,
+          ...(HAS_UPPERCASE.test(col.name) ? { quoted: true } : {}),
+        });
+      }
     }
   }
 
   if (selectClause === '*') {
-    return Array.from(sourceColumns.entries()).map(([name, type]) => ({ name, type }));
+    return Array.from(sourceColumns.values());
   }
 
   // Split top-level comma items
@@ -309,37 +327,52 @@ function inferSimpleSelectColumns(
   }
   items.push(selectClause.slice(itemStart));
 
-  const cols: Array<{ name: string; type: string }> = [];
+  const cols: SqlScopeColumn[] = [];
   const seen = new Set<string>();
   for (const rawItem of items) {
     const item = rawItem.trim();
     if (!item) continue;
     if (item === '*') {
-      for (const [name, type] of sourceColumns.entries()) {
-        if (!seen.has(name)) {
-          seen.add(name);
-          cols.push({ name, type });
+      for (const [key, col] of sourceColumns.entries()) {
+        if (!seen.has(key)) {
+          seen.add(key);
+          cols.push(col);
         }
       }
       continue;
     }
     const asMatch = /\bAS\s+([A-Za-z_][A-Za-z0-9_]*|"[^"]+")\s*$/i.exec(item);
     if (asMatch) {
-      const name = unquoteIdentifier(asMatch[1]!);
+      const rawAlias = asMatch[1]!;
+      const name = unquoteIdentifier(rawAlias);
       const key = name.toLowerCase();
       if (!seen.has(key)) {
         seen.add(key);
-        cols.push({ name, type: sourceColumns.get(key) ?? 'EXPR' });
+        const wasQuoted = rawAlias.startsWith('"') && HAS_UPPERCASE.test(name);
+        cols.push({
+          name,
+          type: sourceColumns.get(key)?.type ?? 'EXPR',
+          ...(wasQuoted ? { quoted: true } : {}),
+        });
       }
       continue;
     }
     const bareMatch = /^(?:(?:[A-Za-z_][A-Za-z0-9_]*|"[^"]+")\s*\.\s*)?([A-Za-z_][A-Za-z0-9_]*|"[^"]+")$/.exec(item);
     if (bareMatch) {
-      const name = unquoteIdentifier(bareMatch[1]!);
+      const rawIdent = bareMatch[1]!;
+      const name = unquoteIdentifier(rawIdent);
       const key = name.toLowerCase();
       if (!seen.has(key)) {
         seen.add(key);
-        cols.push({ name, type: sourceColumns.get(key) ?? 'COLUMN' });
+        const sourceCol = sourceColumns.get(key);
+        const wasQuoted = rawIdent.startsWith('"');
+        const resolvedName = wasQuoted ? name : (sourceCol?.name ?? name);
+        const needsQuote = (wasQuoted || sourceCol?.quoted === true) && HAS_UPPERCASE.test(resolvedName);
+        cols.push({
+          name: resolvedName,
+          type: sourceCol?.type ?? 'COLUMN',
+          ...(needsQuote ? { quoted: true } : {}),
+        });
       }
     }
   }
@@ -360,10 +393,12 @@ function extractCtes(
     const rest = maskedSql.slice(cursor);
     const header = /^\s*([A-Za-z_][A-Za-z0-9_]*|"[^"]+")\s*/.exec(rest);
     if (!header) break;
-    const cteName = unquoteIdentifier(header[1]!);
+    const rawHeader = header[1]!;
+    const cteName = unquoteIdentifier(rawHeader);
+    const cteQuoted = rawHeader.startsWith('"');
     cursor += header[0].length;
 
-    let explicitCols: string[] | null = null;
+    let explicitCols: SqlScopeColumn[] | null = null;
     // Optional CTE column list: cte_name (a, b) AS (...)
     if (maskedSql[cursor] === '(') {
       const closeCols = findMatchingParen(maskedSql, cursor);
@@ -371,8 +406,17 @@ function extractCtes(
       explicitCols = maskedSql
         .slice(cursor + 1, closeCols)
         .split(',')
-        .map((part) => unquoteIdentifier(part))
-        .filter((part) => part.length > 0);
+        .map((part) => {
+          const trimmed = part.trim();
+          const colName = unquoteIdentifier(trimmed);
+          const wasQuoted = /^["`[]/.test(trimmed) && HAS_UPPERCASE.test(colName);
+          return {
+            name: colName,
+            type: 'COLUMN',
+            ...(wasQuoted ? { quoted: true as const } : {}),
+          };
+        })
+        .filter((part) => part.name.length > 0);
       cursor = closeCols + 1;
     }
 
@@ -381,10 +425,8 @@ function extractCtes(
     const openParen = cursor + asHeader[0].length - 1;
     const closeParen = findMatchingParen(maskedSql, openParen);
     const body = closeParen >= 0 ? maskedSql.slice(openParen + 1, closeParen) : maskedSql.slice(openParen + 1);
-    const inferred = explicitCols
-      ? explicitCols.map((name) => ({ name, type: 'COLUMN' }))
-      : inferSimpleSelectColumns(body, tables, byName);
-    const entry: SqlScopeCte = { name: cteName, columns: inferred };
+    const inferred = explicitCols ?? inferSimpleSelectColumns(body, tables, byName);
+    const entry: SqlScopeCte = { name: cteName, quoted: cteQuoted, columns: inferred };
     ctes.push(entry);
     byName.set(cteName.toLowerCase(), entry);
 
@@ -547,10 +589,18 @@ function formatFunctionSignature(fn: SqlFunctionInfo): string {
   return `${fn.name}(${compactParams})`;
 }
 
-export function formatFunctionDetail(fn: SqlFunctionInfo): string {
+export interface SqlFunctionCopy {
+  functionKinds?: Partial<
+    Record<'function' | 'scalar' | 'aggregate' | 'table' | 'macro' | 'table_macro', string>
+  >;
+  formatOverloads?: (count: number) => string;
+}
+
+export function formatFunctionDetail(fn: SqlFunctionInfo, copy?: SqlFunctionCopy): string {
   const sig = fn.params !== undefined ? `(${formatCompactParams(fn.params)})` : '';
   const ret = fn.returnType ? ` → ${fn.returnType}` : '';
-  const kind = fn.kind ?? 'function';
+  const rawKind = fn.kind ?? 'function';
+  const kind = copy?.functionKinds?.[rawKind] ?? rawKind.replace('_', ' ');
   return `${sig}${ret}${sig || ret ? ' · ' : ''}${kind}`;
 }
 
@@ -562,12 +612,18 @@ function formatCompactParams(params: string): string {
   return parts.length > 4 ? `${parts.slice(0, 3).join(', ')}, …` : parts.join(', ');
 }
 
-export function formatFunctionHoverMarkdown(fn: SqlFunctionInfo): string {
+export function formatFunctionHoverMarkdown(fn: SqlFunctionInfo, copy?: SqlFunctionCopy): string {
   const signature = formatFunctionSignature(fn);
   const returnSuffix = fn.returnType ? ` → ${formatMarkdownInlineCode(fn.returnType)}` : '';
   const metaParts: string[] = [];
-  if (fn.kind) metaParts.push(fn.kind.replace('_', ' '));
-  if (fn.overloads && fn.overloads > 1) metaParts.push(`${fn.overloads} overloads`);
+  if (fn.kind) {
+    metaParts.push(copy?.functionKinds?.[fn.kind] ?? fn.kind.replace('_', ' '));
+  }
+  if (fn.overloads && fn.overloads > 1) {
+    metaParts.push(
+      copy?.formatOverloads ? copy.formatOverloads(fn.overloads) : `${fn.overloads} overloads`
+    );
+  }
   const metaLine = metaParts.length > 0 ? `\n\n*${metaParts.join(' · ')}*` : '';
   const descLine = fn.description ? `\n\n${fn.description}` : '';
   return `**${formatMarkdownInlineCode(signature)}**${returnSuffix}${metaLine}${descLine}`;

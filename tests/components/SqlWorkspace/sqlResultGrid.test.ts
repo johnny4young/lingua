@@ -79,13 +79,77 @@ describe('sortRows', () => {
     ]);
   });
 
-  it('orders bigint columns numerically', () => {
-    const rows = [{ a: 100n }, { a: 9n }, { a: 50n }];
-    expect(sortRows(rows, { column: 'a', direction: 'asc' })).toEqual([
-      { a: 9n },
-      { a: 50n },
+  it('orders bigint columns numerically, including integers beyond Number.MAX_SAFE_INTEGER', () => {
+    const rows = [
+      { a: 9007199254740993n },
       { a: 100n },
+      { a: -100n },
+      { a: -20n },
+      { a: 9007199254740992n },
+      { a: 9n },
+    ];
+    expect(sortRows(rows, { column: 'a', direction: 'asc' }).map((r) => r.a)).toEqual([
+      -100n,
+      -20n,
+      9n,
+      100n,
+      9007199254740992n,
+      9007199254740993n,
     ]);
+  });
+
+  it('orders negative and high-precision BIGINT/DECIMAL strings numerically while keeping zero-padded codes lexical', () => {
+    const decimalRows = [
+      { v: '-20' },
+      { v: '-100' },
+      { v: '-2.05' },
+      { v: '-2.50' },
+      { v: '0' },
+      { v: '9007199254740993' },
+      { v: '9007199254740992' },
+      { v: '2.10' },
+      { v: '2.05' },
+      { v: 'Infinity' },
+      { v: '-Infinity' },
+      { v: 'NaN' },
+      { v: null },
+    ];
+    expect(sortRows(decimalRows, { column: 'v', direction: 'asc' }).map((r) => r.v)).toEqual([
+      '-Infinity',
+      '-100',
+      '-20',
+      '-2.50',
+      '-2.05',
+      '0',
+      '2.05',
+      '2.10',
+      '9007199254740992',
+      '9007199254740993',
+      'Infinity',
+      'NaN',
+      null,
+    ]);
+
+    const paddedCodes = [{ code: '012' }, { code: '007' }];
+    expect(sortRows(paddedCodes, { column: 'code', direction: 'asc' }).map((r) => r.code)).toEqual([
+      '007',
+      '012',
+    ]);
+
+    // Mixed numeric-looking and non-numeric strings in a text column stay strictly transitive across permutations
+    const mixedA = [{ v: '-5' }, { v: '-7x' }, { v: '-10' }];
+    const mixedB = [{ v: '-7x' }, { v: '-10' }, { v: '-5' }];
+    const sortedMixedA = sortRows(mixedA, { column: 'v', direction: 'asc' }).map((r) => r.v);
+    const sortedMixedB = sortRows(mixedB, { column: 'v', direction: 'asc' }).map((r) => r.v);
+    expect(sortedMixedA).toEqual(sortedMixedB);
+
+    // Explicit VARCHAR column metadata keeps version strings in version order (`1.2` before `1.10`)
+    const versions = [{ ver: '1.10' }, { ver: '1.2' }];
+    expect(
+      sortRows(versions, { column: 'ver', direction: 'asc' }, [{ name: 'ver', type: 'Utf8' }]).map(
+        (r) => r.ver
+      )
+    ).toEqual(['1.2', '1.10']);
   });
 
   it('is stable for equal keys', () => {

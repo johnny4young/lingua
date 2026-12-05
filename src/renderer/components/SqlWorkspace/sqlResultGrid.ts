@@ -9,7 +9,9 @@
  */
 
 import { coerceSupportedLanguage } from '../../../shared/i18n/languages';
-import { compareNumbers, nonFiniteNumber } from './sqlNonFinite';
+import type { SqlColumnMetadata } from '../../../shared/sqlWorkspace';
+import { arrowTypeToDuckDb, isNumericSqlType } from '../../../shared/sqlTypeNames';
+import { nonFiniteNumber } from './sqlNonFinite';
 
 type SqlSortDirection = 'asc' | 'desc';
 
@@ -34,42 +36,121 @@ export function nextSortState(
   return { column: null, direction: 'asc' };
 }
 
-/**
- * Compare two cell values with type-aware ordering:
- *   - null / undefined sort last (in ascending order).
- *   - numbers + bigints compare numerically, with non-finite cells kept as
- *     text in their numeric place.
- *   - booleans compare false < true.
- *   - everything else compares as a locale-aware string.
- * Returns the ascending comparison; the caller flips for descending.
- */
-function compareCells(a: unknown, b: unknown): number {
-  const aNil = a === null || a === undefined;
-  const bNil = b === null || b === undefined;
-  if (aNil && bNil) return 0;
-  if (aNil) return 1; // nulls last
-  if (bNil) return -1;
+type ComparableNumeric =
+  | { kind: 'nan' }
+  | { kind: 'inf'; sign: 1 | -1 }
+  | { kind: 'finite'; neg: boolean; intPart: string; fracPart: string };
 
-  const aNum = toComparableNumber(a);
-  const bNum = toComparableNumber(b);
-  if (aNum !== null && bNum !== null) {
-    return compareNumbers(aNum, bNum);
-  }
+const CANONICAL_DECIMAL_STRING = /^(-?)(0|[1-9]\d*)(?:\.(\d+))?$/;
+const SCIENTIFIC_NUMBER = /^(-?)(\d+)(?:\.(\d+))?[eE]([+-]?\d+)$/;
 
-  if (typeof a === 'boolean' && typeof b === 'boolean') {
-    return a === b ? 0 : a ? 1 : -1;
-  }
-
-  return stringifyForCompare(a).localeCompare(stringifyForCompare(b), undefined, {
-    numeric: true,
-    sensitivity: 'base',
-  });
+function normalizeFiniteParts(neg: boolean, rawInt: string, rawFrac: string): ComparableNumeric {
+  const intPart = rawInt.replace(/^0+(?=\d)/, '') || '0';
+  const fracPart = rawFrac.replace(/0+$/, '');
+  const isZero = intPart === '0' && fracPart.length === 0;
+  return { kind: 'finite', neg: isZero ? false : neg, intPart, fracPart };
 }
 
-function toComparableNumber(value: unknown): number | null {
-  if (typeof value === 'number') return value;
-  if (typeof value === 'bigint') return Number(value);
-  return nonFiniteNumber(value);
+function finiteFromNumber(value: number): ComparableNumeric {
+  const text = String(value);
+  const plain = CANONICAL_DECIMAL_STRING.exec(text);
+  if (plain) {
+    return normalizeFiniteParts(plain[1] === '-', plain[2]!, plain[3] ?? '');
+  }
+  const sci = SCIENTIFIC_NUMBER.exec(text);
+  if (sci) {
+    const neg = sci[1] === '-';
+    const digits = `${sci[2]!}${sci[3] ?? ''}`;
+    const fracLen = (sci[3] ?? '').length;
+    const exp = Number(sci[4]!);
+    const pointIndex = digits.length - fracLen + exp;
+    if (pointIndex <= 0) {
+      return normalizeFiniteParts(neg, '0', `${'0'.repeat(-pointIndex)}${digits}`);
+    }
+    if (pointIndex >= digits.length) {
+      return normalizeFiniteParts(neg, `${digits}${'0'.repeat(pointIndex - digits.length)}`, '');
+    }
+    return normalizeFiniteParts(neg, digits.slice(0, pointIndex), digits.slice(pointIndex));
+  }
+  return normalizeFiniteParts(value < 0, String(Math.trunc(Math.abs(value))), '');
+}
+
+function toComparableNumeric(value: unknown): ComparableNumeric | null {
+  if (typeof value === 'number') {
+    if (Number.isNaN(value)) return { kind: 'nan' };
+    if (!Number.isFinite(value)) return { kind: 'inf', sign: value < 0 ? -1 : 1 };
+    return finiteFromNumber(value);
+  }
+  if (typeof value === 'bigint') {
+    const neg = value < 0n;
+    return normalizeFiniteParts(neg, (neg ? -value : value).toString(), '');
+  }
+  const nonFinite = nonFiniteNumber(value);
+  if (nonFinite !== null) {
+    if (Number.isNaN(nonFinite)) return { kind: 'nan' };
+    return { kind: 'inf', sign: nonFinite < 0 ? -1 : 1 };
+  }
+  if (typeof value === 'string') {
+    const match = CANONICAL_DECIMAL_STRING.exec(value);
+    if (match) {
+      return normalizeFiniteParts(match[1] === '-', match[2]!, match[3] ?? '');
+    }
+  }
+  return null;
+}
+
+function compareComparableNumerics(a: ComparableNumeric, b: ComparableNumeric): number {
+  if (a.kind === 'nan' || b.kind === 'nan') {
+    return Number(a.kind === 'nan') - Number(b.kind === 'nan');
+  }
+  if (a.kind === 'inf' && b.kind === 'inf') {
+    return a.sign === b.sign ? 0 : a.sign < b.sign ? -1 : 1;
+  }
+  if (a.kind === 'inf') return a.sign;
+  if (b.kind === 'inf') return -b.sign;
+  if (a.neg !== b.neg) return a.neg ? -1 : 1;
+  let mag = 0;
+  if (a.intPart.length !== b.intPart.length) {
+    mag = a.intPart.length < b.intPart.length ? -1 : 1;
+  } else if (a.intPart !== b.intPart) {
+    mag = a.intPart < b.intPart ? -1 : 1;
+  } else if (a.fracPart !== b.fracPart) {
+    mag = a.fracPart < b.fracPart ? -1 : 1;
+  }
+  return mag === 0 ? 0 : a.neg ? -mag : mag;
+}
+
+interface DecoratedSortRow<T> {
+  row: T;
+  index: number;
+  isNil: boolean;
+  num: ComparableNumeric | null;
+  bool: boolean | null;
+  str: string;
+}
+
+function compareNumericMode<T>(left: DecoratedSortRow<T>, right: DecoratedSortRow<T>): number {
+  if (left.isNil && right.isNil) return 0;
+  if (left.isNil) return 1;
+  if (right.isNil) return -1;
+  if (left.num !== null || right.num !== null) {
+    if (left.num === null) return 1;
+    if (right.num === null) return -1;
+    return compareComparableNumerics(left.num, right.num);
+  }
+  return left.str.localeCompare(right.str, undefined, { numeric: true, sensitivity: 'base' });
+}
+
+function compareTextMode<T>(left: DecoratedSortRow<T>, right: DecoratedSortRow<T>): number {
+  if (left.isNil && right.isNil) return 0;
+  if (left.isNil) return 1;
+  if (right.isNil) return -1;
+  if (left.bool !== null || right.bool !== null) {
+    if (left.bool === null) return 1;
+    if (right.bool === null) return -1;
+    return left.bool === right.bool ? 0 : left.bool ? 1 : -1;
+  }
+  return left.str.localeCompare(right.str, undefined, { numeric: true, sensitivity: 'base' });
 }
 
 function stringifyForCompare(value: unknown): string {
@@ -92,17 +173,39 @@ function stringifyForCompare(value: unknown): string {
  */
 export function sortRows<T extends Record<string, unknown>>(
   rows: ReadonlyArray<T>,
-  sort: SqlSortState
+  sort: SqlSortState,
+  columns?: ReadonlyArray<SqlColumnMetadata>
 ): T[] {
   if (sort.column === null) return [...rows];
   const column = sort.column;
   const factor = sort.direction === 'asc' ? 1 : -1;
-  // Stable sort via index decoration — Array.prototype.sort is stable
-  // in modern engines, but the index tiebreaker keeps it explicit.
-  return rows
-    .map((row, index) => ({ row, index }))
+  const colMeta = columns?.find((candidate) => candidate.name === column);
+  const decorated: DecoratedSortRow<T>[] = rows.map((row, index) => {
+    const raw = row[column];
+    const isNil = raw === null || raw === undefined;
+    const num = isNil ? null : toComparableNumeric(raw);
+    const bool = typeof raw === 'boolean' ? raw : null;
+    const str = isNil ? '' : stringifyForCompare(raw);
+    return { row, index, isNil, num, bool, str };
+  });
+
+  const numericMode =
+    colMeta !== undefined
+      ? isNumericSqlType(arrowTypeToDuckDb(colMeta.type))
+      : (() => {
+          let sawNonNil = false;
+          for (const item of decorated) {
+            if (item.isNil) continue;
+            sawNonNil = true;
+            if (item.num === null) return false;
+          }
+          return sawNonNil;
+        })();
+
+  const comparator = numericMode ? compareNumericMode : compareTextMode;
+  return decorated
     .sort((left, right) => {
-      const cmp = compareCells(left.row[column], right.row[column]);
+      const cmp = comparator(left, right);
       if (cmp !== 0) return cmp * factor;
       return left.index - right.index;
     })

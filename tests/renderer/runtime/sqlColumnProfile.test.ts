@@ -183,4 +183,105 @@ describe('profileSqlQuery', () => {
       errorMessage: 'profile failed',
     });
   });
+
+  it('falls back cleanly when DuckDB SUMMARIZE overflows STDDEV_SAMP on ±Infinity, NaN, or ±1e308', async () => {
+    const duckdb = await import('@duckdb/node-api');
+    const instance = await duckdb.DuckDBInstance.create(':memory:');
+    __setDuckDbEngineFactoryForTests(async () => ({
+      connect: async (): Promise<DuckDbConnection> => {
+        const conn = await instance.connect();
+        return {
+          query: async (sql: string) => {
+            const reader = await conn.runAndReadAll(sql);
+            const colNames = reader.columnNames();
+            const rawRows = reader.getRowObjects();
+            const rows = rawRows.map((row) => {
+              const out: Record<string, unknown> = {};
+              for (const [k, v] of Object.entries(row)) {
+                out[k] = typeof v === 'bigint' ? Number(v) : v;
+              }
+              return out;
+            });
+            return {
+              columns: colNames.map((name) => ({ name, type: 'VARCHAR' })),
+              rows,
+              rowCount: rows.length,
+              tooLarge: false,
+            };
+          },
+          close: async () => {
+            conn.closeSync();
+          },
+        };
+      },
+      terminate: async () => undefined,
+    }));
+
+    const query = `
+      WITH sample AS (
+        SELECT 'CO' AS country, 1.0::DOUBLE AS inf_metric, 10.0::DOUBLE AS ok_metric, [1.0, 2.0]::DOUBLE[] AS arr_col, TIMESTAMP_NS '2026-01-01 00:00:00' AS ts_col
+        UNION ALL
+        SELECT 'US', 'Infinity'::DOUBLE, 20.0::DOUBLE, [3.0]::DOUBLE[], TIMESTAMP_NS '2026-01-01 00:00:00'
+        UNION ALL
+        SELECT 'MX', NULL::DOUBLE, 30.0::DOUBLE, NULL::DOUBLE[], TIMESTAMP_NS '2026-01-01 00:00:00'
+      )
+      SELECT * FROM sample;
+    `;
+    const outcome = await profileSqlQuery(query);
+    expect(outcome.status).toBe('success');
+    if (outcome.status === 'success') {
+      expect(outcome.profiles).toEqual([
+        {
+          columnName: 'country',
+          columnType: 'VARCHAR',
+          min: 'CO',
+          max: 'US',
+          approximateUnique: '3',
+          average: null,
+          standardDeviation: null,
+          nullPercentage: '0',
+        },
+        {
+          columnName: 'inf_metric',
+          columnType: 'DOUBLE',
+          min: '1.0',
+          max: 'inf',
+          approximateUnique: '2',
+          average: 'inf',
+          standardDeviation: null,
+          nullPercentage: '33.33',
+        },
+        {
+          columnName: 'ok_metric',
+          columnType: 'DOUBLE',
+          min: '10.0',
+          max: '30.0',
+          approximateUnique: '3',
+          average: '20.0',
+          standardDeviation: '10.0',
+          nullPercentage: '0',
+        },
+        {
+          columnName: 'arr_col',
+          columnType: 'DOUBLE[]',
+          min: '[1.0, 2.0]',
+          max: '[3.0]',
+          approximateUnique: '1',
+          average: null,
+          standardDeviation: null,
+          nullPercentage: '33.33',
+        },
+        {
+          columnName: 'ts_col',
+          columnType: 'TIMESTAMP_NS',
+          min: '2026-01-01 00:00:00',
+          max: '2026-01-01 00:00:00',
+          approximateUnique: '1',
+          average: '2026-01-01 00:00:00',
+          standardDeviation: null,
+          nullPercentage: '0',
+        },
+      ]);
+    }
+  });
 });

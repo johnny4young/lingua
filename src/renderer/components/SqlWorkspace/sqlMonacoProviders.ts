@@ -7,6 +7,7 @@ import {
   formatMarkdownInlineCode,
   normalizeFunctionEntry,
   type SqlCompletionTable,
+  type SqlFunctionCopy,
   type SqlFunctionEntry,
   type SqlFunctionInfo,
 } from '../../../shared/sqlCompletionContext';
@@ -29,7 +30,140 @@ type ProvideHover = NonNullable<SqlHoverProvider['provideHover']>;
 type SqlHoverModel = Parameters<ProvideHover>[0];
 type SqlHoverPosition = Parameters<ProvideHover>[1];
 
-const SAFE_BARE_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const LOWER_SNAKE_IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
+const SAFE_ASCII_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+const SQL_RESERVED_IDENTIFIERS = new Set([
+  'ALL',
+  'ALTER',
+  'ANALYZE',
+  'AND',
+  'ANTI',
+  'ANY',
+  'ARRAY',
+  'AS',
+  'ASC',
+  'ASOF',
+  'ASYMMETRIC',
+  'AUTHORIZATION',
+  'BETWEEN',
+  'BINARY',
+  'BOTH',
+  'BY',
+  'CASE',
+  'CAST',
+  'CHECK',
+  'COLLATE',
+  'COLUMN',
+  'CONSTRAINT',
+  'CREATE',
+  'CROSS',
+  'CURRENT_CATALOG',
+  'CURRENT_DATE',
+  'CURRENT_ROLE',
+  'CURRENT_SCHEMA',
+  'CURRENT_TIME',
+  'CURRENT_TIMESTAMP',
+  'CURRENT_USER',
+  'DATABASE',
+  'DEFAULT',
+  'DEFERRABLE',
+  'DELETE',
+  'DESC',
+  'DESCRIBE',
+  'DISTINCT',
+  'DO',
+  'DROP',
+  'ELSE',
+  'END',
+  'EXCEPT',
+  'EXISTS',
+  'EXPLAIN',
+  'FALSE',
+  'FETCH',
+  'FILTER',
+  'FOR',
+  'FOREIGN',
+  'FROM',
+  'FULL',
+  'GLOB',
+  'GRANT',
+  'GROUP',
+  'HAVING',
+  'ILIKE',
+  'IN',
+  'INDEX',
+  'INITIALLY',
+  'INNER',
+  'INSERT',
+  'INTERSECT',
+  'INTERVAL',
+  'INTO',
+  'IS',
+  'JOIN',
+  'KEY',
+  'LATERAL',
+  'LEADING',
+  'LEFT',
+  'LIKE',
+  'LIMIT',
+  'LOCALTIME',
+  'LOCALTIMESTAMP',
+  'MERGE',
+  'NATURAL',
+  'NOT',
+  'NULL',
+  'OFFSET',
+  'ON',
+  'ONLY',
+  'OR',
+  'ORDER',
+  'OUTER',
+  'OVER',
+  'PARTITION',
+  'PIVOT',
+  'PLACING',
+  'POSITIONAL',
+  'PRAGMA',
+  'PRIMARY',
+  'QUALIFY',
+  'REFERENCES',
+  'RETURNING',
+  'REVOKE',
+  'RIGHT',
+  'SAMPLE',
+  'SCHEMA',
+  'SELECT',
+  'SEMI',
+  'SESSION_USER',
+  'SET',
+  'SHOW',
+  'SIMILAR',
+  'SOME',
+  'SUMMARIZE',
+  'SYMMETRIC',
+  'TABLE',
+  'TABLESAMPLE',
+  'THEN',
+  'TO',
+  'TOP',
+  'TRAILING',
+  'TRUE',
+  'TRUNCATE',
+  'UNION',
+  'UNIQUE',
+  'UNPIVOT',
+  'UPDATE',
+  'USER',
+  'USING',
+  'VALUES',
+  'VARIADIC',
+  'VIEW',
+  'WHEN',
+  'WHERE',
+  'WINDOW',
+  'WITH',
+]);
 
 const SQL_KEYWORD_SUGGESTIONS: readonly string[] = [
   'SELECT',
@@ -64,8 +198,89 @@ function padSortIndex(index: number): string {
   return String(index).padStart(4, '0');
 }
 
-function formatColumnInsert(name: string, engine: SqlEngineKind | undefined): string {
-  return SAFE_BARE_IDENTIFIER.test(name) ? name : quoteSqlIdentifier(name, engine);
+function isReservedSqlIdentifier(name: string, engine: SqlEngineKind | undefined): boolean {
+  const upper = name.toUpperCase();
+  if (SQL_RESERVED_IDENTIFIERS.has(upper)) return true;
+  return sqlDialect(engine).keywords.some((kw) => !kw.includes(' ') && kw.toUpperCase() === upper);
+}
+
+function formatIdentifierInsert(
+  name: string,
+  engine: SqlEngineKind | undefined,
+  preserveCase = true
+): string {
+  const validShape = preserveCase
+    ? LOWER_SNAKE_IDENTIFIER.test(name)
+    : SAFE_ASCII_IDENTIFIER.test(name);
+  return validShape && !isReservedSqlIdentifier(name, engine)
+    ? name
+    : quoteSqlIdentifier(name, engine);
+}
+
+function unquoteSingleSegment(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    return trimmed.slice(1, -1).replaceAll('""', '"');
+  }
+  if (trimmed.length >= 2 && trimmed.startsWith('`') && trimmed.endsWith('`')) {
+    return trimmed.slice(1, -1).replaceAll('``', '`');
+  }
+  if (trimmed.length >= 2 && trimmed.startsWith('[') && trimmed.endsWith(']')) {
+    return trimmed.slice(1, -1).replaceAll(']]', ']');
+  }
+  return trimmed;
+}
+
+function unquoteQualifierSegments(qualifier: string): string {
+  const segments: string[] = [];
+  let current = '';
+  let quoteChar: '"' | '`' | ']' | null = null;
+  for (let i = 0; i < qualifier.length; i++) {
+    const ch = qualifier[i]!;
+    if (quoteChar !== null) {
+      current += ch;
+      if (ch === quoteChar) {
+        if (qualifier[i + 1] === quoteChar) {
+          current += qualifier[i + 1]!;
+          i += 1;
+        } else {
+          quoteChar = null;
+        }
+      }
+      continue;
+    }
+    if (ch === '.') {
+      segments.push(unquoteSingleSegment(current));
+      current = '';
+      continue;
+    }
+    if (ch === '"') quoteChar = '"';
+    else if (ch === '`') quoteChar = '`';
+    else if (ch === '[') quoteChar = ']';
+    current += ch;
+  }
+  segments.push(unquoteSingleSegment(current));
+  return segments.join('.').toLowerCase();
+}
+
+function escapeSnippetPlaceholderSql(text: string): string {
+  return text.replaceAll("'", "''").replace(/[\\$}]/g, '\\$&');
+}
+
+function stripSurroundingIdentifierQuotes(
+  beforeWord: string,
+  afterWord: string
+): { before: string; after: string } {
+  const open = beforeWord.at(-1);
+  const close = afterWord[0];
+  if (
+    (open === '"' && close === '"') ||
+    (open === '`' && close === '`') ||
+    (open === '[' && close === ']')
+  ) {
+    return { before: beforeWord.slice(0, -1), after: afterWord.slice(1) };
+  }
+  return { before: beforeWord, after: afterWord };
 }
 
 function resolveKeywordRange(
@@ -98,6 +313,32 @@ interface SqlLanguageProviderConnection {
   env?: string;
 }
 
+export interface SqlLanguageProviderCopy extends SqlFunctionCopy {
+  table: string;
+  cte: string;
+  remoteDetail: string;
+  remoteSnippetConnectionPlaceholder: string;
+  remoteSnippetQueryPlaceholder: string;
+  remoteDoc: string;
+  remoteHover: string;
+  formatRows: (count: number) => string;
+  formatMoreColumns: (count: number) => string;
+}
+
+const DEFAULT_PROVIDER_COPY: SqlLanguageProviderCopy = {
+  table: 'table',
+  cte: 'CTE',
+  remoteDetail: 'remote(connection, query) · cross-source table',
+  remoteSnippetConnectionPlaceholder: 'connection',
+  remoteSnippetQueryPlaceholder: 'SELECT * FROM table',
+  remoteDoc:
+    "Runs a read-only `SELECT` on a saved or session connection and joins the staged rows in Local DuckDB.\n\nExample: `FROM remote('app_prod', 'SELECT id, mrr_usd FROM orgs')`",
+  remoteHover:
+    "**`remote(connection, query)`** · cross-source table\n\nStreams a read-only `SELECT` from a saved or session connection into Local DuckDB without exposing connection secrets to SQL.",
+  formatRows: (count) => `${count.toLocaleString()} ${count === 1 ? 'row' : 'rows'}`,
+  formatMoreColumns: (count) => `+${count} more`,
+};
+
 export interface SqlLanguageProviderRefs {
   getTables: () => ReadonlyArray<SqlCompletionTable>;
   getDialect: () => {
@@ -105,6 +346,7 @@ export interface SqlLanguageProviderRefs {
     functions?: ReadonlyArray<SqlFunctionEntry>;
   };
   getConnections?: () => ReadonlyArray<SqlLanguageProviderConnection>;
+  getCopy?: () => SqlLanguageProviderCopy;
   isOwnedModel?: (model: unknown) => boolean;
 }
 
@@ -133,6 +375,7 @@ export function createSqlCompletionProvider(
 
       const tables = refs.getTables();
       const { engine, functions } = refs.getDialect();
+      const copy = refs.getCopy?.() ?? DEFAULT_PROVIDER_COPY;
       const fullSql =
         typeof completionModel.getValue === 'function' ? completionModel.getValue() : '';
       const cursorOffset =
@@ -204,7 +447,7 @@ export function createSqlCompletionProvider(
 
       const qualifier = extractDotQualifier(lineBeforeWord);
       if (qualifier !== null) {
-        const cleanQualifier = qualifier.replace(/^["`[]|["`\]]$/g, '').toLowerCase();
+        const cleanQualifier = unquoteQualifierSegments(qualifier);
         const relation =
           scope.relationsByAlias.get(cleanQualifier) ??
           scope.relationsByAlias.get(qualifier.toLowerCase());
@@ -216,7 +459,13 @@ export function createSqlCompletionProvider(
             suggestions: columns.map((column, index) => ({
               label: column.name,
               kind: monaco.languages.CompletionItemKind.Field,
-              insertText: formatColumnInsert(column.name, engine),
+              insertText: formatIdentifierInsert(
+                column.name,
+                engine,
+                relation.kind === 'table'
+                  ? true
+                  : 'quoted' in column && column.quoted === true
+              ),
               detail: `${column.type} · ${ownerName}`,
               sortText: `0_${padSortIndex(index)}_${column.name.toLowerCase()}`,
               range,
@@ -240,10 +489,8 @@ export function createSqlCompletionProvider(
                   return {
                     label: rawName,
                     kind: monaco.languages.CompletionItemKind.Struct,
-                    insertText: SAFE_BARE_IDENTIFIER.test(rawName)
-                      ? rawName
-                      : quoteSqlIdentifier(rawName, engine),
-                    detail: `table · ${cleanQualifier}`,
+                    insertText: formatIdentifierInsert(rawName, engine),
+                    detail: `${copy.table} · ${cleanQualifier}`,
                     sortText: `0_${padSortIndex(index)}_${rawName.toLowerCase()}`,
                     range,
                   };
@@ -251,8 +498,8 @@ export function createSqlCompletionProvider(
                 ...schemaFunctions.map((fn, index) => ({
                   label: fn.name,
                   kind: monaco.languages.CompletionItemKind.Function,
-                  insertText: formatColumnInsert(fn.name, engine),
-                  detail: formatFunctionDetail(fn),
+                  insertText: formatIdentifierInsert(fn.name, engine),
+                  detail: formatFunctionDetail(fn, copy),
                   ...(fn.description ? { documentation: { value: fn.description } } : {}),
                   sortText: `1_${padSortIndex(index)}_${fn.name.toLowerCase()}`,
                   range,
@@ -268,8 +515,8 @@ export function createSqlCompletionProvider(
       const cteSuggestions = scope.ctes.map((cte) => ({
         label: cte.name,
         kind: monaco.languages.CompletionItemKind.Struct,
-        insertText: formatColumnInsert(cte.name, engine),
-        detail: 'CTE',
+        insertText: formatIdentifierInsert(cte.name, engine, cte.quoted === true),
+        detail: copy.cte,
         sortText: `1_0_${cte.name.toLowerCase()}`,
         range,
       }));
@@ -282,14 +529,20 @@ export function createSqlCompletionProvider(
           table.schemaName,
           engine
         ),
-        detail: 'table',
+        detail: copy.table,
         sortText: `1_1_${table.name.toLowerCase()}`,
         range,
       }));
 
       const columnDetails = new Map<
         string,
-        { label: string; type: string; tables: string[]; referenced: boolean }
+        {
+          label: string;
+          type: string;
+          tables: string[];
+          referenced: boolean;
+          preserveCase: boolean;
+        }
       >();
       // Collect CTE columns from CTEs referenced in FROM/JOIN first
       for (const cte of scope.ctes) {
@@ -302,6 +555,7 @@ export function createSqlCompletionProvider(
               type: column.type,
               tables: [cte.name],
               referenced: true,
+              preserveCase: column.quoted === true,
             });
           }
         }
@@ -322,6 +576,7 @@ export function createSqlCompletionProvider(
               type: column.type,
               tables: [table.name],
               referenced: isReferenced,
+              preserveCase: true,
             });
           }
         }
@@ -330,7 +585,7 @@ export function createSqlCompletionProvider(
       const columnSuggestions = Array.from(columnDetails.values()).map((column) => ({
         label: column.label,
         kind: monaco.languages.CompletionItemKind.Field,
-        insertText: formatColumnInsert(column.label, engine),
+        insertText: formatIdentifierInsert(column.label, engine, column.preserveCase),
         detail:
           column.tables.length > 1
             ? `${column.type} · ${column.tables.join(', ')}`
@@ -344,12 +599,14 @@ export function createSqlCompletionProvider(
         const displayLabel = fn.schemaName ? `${fn.schemaName}.${fn.name}` : fn.name;
         const insertText = fn.schemaName
           ? quoteSqlTableReference(fn.name, fn.schemaName, engine)
-          : fn.name;
+          : SAFE_ASCII_IDENTIFIER.test(fn.name)
+            ? fn.name
+            : quoteSqlIdentifier(fn.name, engine);
         return {
           label: displayLabel,
           kind: monaco.languages.CompletionItemKind.Function,
           insertText,
-          detail: formatFunctionDetail(fn),
+          detail: formatFunctionDetail(fn, copy),
           ...(fn.description ? { documentation: { value: fn.description } } : {}),
           sortText: `3_${fn.schemaName ? '1' : '0'}_${displayLabel.toLowerCase()}`,
           range,
@@ -378,13 +635,12 @@ export function createSqlCompletionProvider(
                 label: 'remote',
                 kind: monaco.languages.CompletionItemKind.Function,
                 insertText: snippetRule
-                  ? "remote('${1:connection}', '${2:SELECT * FROM table}')"
+                  ? `remote('\${1:${escapeSnippetPlaceholderSql(copy.remoteSnippetConnectionPlaceholder)}}', '\${2:${escapeSnippetPlaceholderSql(copy.remoteSnippetQueryPlaceholder)}}')`
                   : 'remote',
                 ...(snippetRule ? { insertTextRules: snippetRule } : {}),
-                detail: 'remote(connection, query) · cross-source table',
+                detail: copy.remoteDetail,
                 documentation: {
-                  value:
-                    "Runs a read-only `SELECT` on a saved or session connection and joins the staged rows in Local DuckDB.\n\nExample: `FROM remote('app_prod', 'SELECT id, mrr_usd FROM orgs')`",
+                  value: copy.remoteDoc,
                 },
                 sortText: '1_2_remote',
                 range,
@@ -406,6 +662,25 @@ export function createSqlCompletionProvider(
   };
 }
 
+function renderTableHoverMarkdown(
+  table: SqlCompletionTable,
+  copy: SqlLanguageProviderCopy
+): string {
+  const rowSuffix =
+    typeof table.rowCount === 'number' ? ` · ${copy.formatRows(table.rowCount)}` : '';
+  const cols = table.columns ?? [];
+  const previewCols = cols
+    .slice(0, 8)
+    .map((c) => `${formatMarkdownInlineCode(c.name)} ${c.type}`)
+    .join(', ');
+  const moreCols = cols.length > 8 ? `, ${copy.formatMoreColumns(cols.length - 8)}` : '';
+  const displayName =
+    table.schemaName && table.schemaName !== 'main' && !table.name.includes('.')
+      ? `${table.schemaName}.${table.sqlName ?? table.name}`
+      : table.name;
+  return `**${formatMarkdownInlineCode(displayName)}** · ${copy.table}${rowSuffix}${previewCols ? `\n\n${previewCols}${moreCols}` : ''}`;
+}
+
 export function createSqlHoverProvider(
   monaco: Monaco,
   refs: SqlLanguageProviderRefs
@@ -422,6 +697,7 @@ export function createSqlHoverProvider(
         typeof hoverModel.getOffsetAt === 'function' ? hoverModel.getOffsetAt(position) : 0;
       const tables = refs.getTables();
       const { engine, functions } = refs.getDialect();
+      const copy = refs.getCopy?.() ?? DEFAULT_PROVIDER_COPY;
       const { scope, insideLiteralOrComment } = analyzeSqlStatementScope(
         fullSql,
         offset,
@@ -434,8 +710,12 @@ export function createSqlHoverProvider(
         typeof hoverModel.getLineContent === 'function'
           ? hoverModel.getLineContent(position.lineNumber)
           : '';
-      const beforeWord = lineContent.slice(0, Math.max(0, word.startColumn - 1));
-      const afterWord = lineContent.slice(Math.max(0, word.endColumn - 1));
+      const rawBeforeWord = lineContent.slice(0, Math.max(0, word.startColumn - 1));
+      const rawAfterWord = lineContent.slice(Math.max(0, word.endColumn - 1));
+      const { before: beforeWord, after: afterWord } = stripSurroundingIdentifierQuotes(
+        rawBeforeWord,
+        rawAfterWord
+      );
       const range = new monaco.Range(
         position.lineNumber,
         word.startColumn,
@@ -443,11 +723,13 @@ export function createSqlHoverProvider(
         word.endColumn
       );
 
-      // Qualified column hover: `e.gross_amount`
+      // Qualified column or schema-qualified table/function hover
       const qualifier = extractDotQualifier(beforeWord);
       if (qualifier !== null) {
-        const cleanQualifier = qualifier.replace(/^["`[]|["`\]]$/g, '').toLowerCase();
-        const relation = scope.relationsByAlias.get(cleanQualifier);
+        const cleanQualifier = unquoteQualifierSegments(qualifier);
+        const relation =
+          scope.relationsByAlias.get(cleanQualifier) ??
+          scope.relationsByAlias.get(qualifier.toLowerCase());
         if (relation) {
           const ownerName = relation.kind === 'table' ? relation.table.name : relation.cte.name;
           const columns =
@@ -465,17 +747,31 @@ export function createSqlHoverProvider(
           }
         }
         if (!qualifier.includes('.')) {
+          const wordLower = word.word.toLowerCase();
+          const followedByParen = /^\s*\(/.test(afterWord);
           const schemaFn = (functions ?? [])
             .map(normalizeFunctionEntry)
             .find(
               (fn) =>
                 (fn.schemaName ?? 'main').toLowerCase() === cleanQualifier &&
-                fn.name.toLowerCase() === word.word.toLowerCase()
+                fn.name.toLowerCase() === wordLower
             );
-          if (schemaFn) {
+          const schemaTable = tables.find(
+            (candidate) =>
+              (candidate.schemaName ?? 'main').toLowerCase() === cleanQualifier &&
+              ((candidate.sqlName ?? candidate.name).toLowerCase() === wordLower ||
+                candidate.name.toLowerCase() === `${cleanQualifier}.${wordLower}`)
+          );
+          if (schemaFn && (followedByParen || !schemaTable)) {
             return {
               range,
-              contents: [{ value: formatFunctionHoverMarkdown(schemaFn) }],
+              contents: [{ value: formatFunctionHoverMarkdown(schemaFn, copy) }],
+            };
+          }
+          if (schemaTable) {
+            return {
+              range,
+              contents: [{ value: renderTableHoverMarkdown(schemaTable, copy) }],
             };
           }
         }
@@ -488,12 +784,7 @@ export function createSqlHoverProvider(
       if (engine === undefined && tokenLower === 'remote' && followedByParen) {
         return {
           range,
-          contents: [
-            {
-              value:
-                "**`remote(connection, query)`** · cross-source table\n\nStreams a read-only `SELECT` from a saved or session connection into Local DuckDB without exposing connection secrets to SQL.",
-            },
-          ],
+          contents: [{ value: copy.remoteHover }],
         };
       }
 
@@ -505,7 +796,7 @@ export function createSqlHoverProvider(
       if (matchedFn && (followedByParen || matchedFn.description || matchedFn.params !== undefined)) {
         return {
           range,
-          contents: [{ value: formatFunctionHoverMarkdown(matchedFn) }],
+          contents: [{ value: formatFunctionHoverMarkdown(matchedFn, copy) }],
         };
       }
 
@@ -527,31 +818,22 @@ export function createSqlHoverProvider(
             .slice(0, 8)
             .map((c) => `${formatMarkdownInlineCode(c.name)} ${c.type}`)
             .join(', ');
+          const moreCols =
+            relation.cte.columns.length > 8
+              ? `, ${copy.formatMoreColumns(relation.cte.columns.length - 8)}`
+              : '';
           return {
             range,
             contents: [
               {
-                value: `**${formatMarkdownInlineCode(relation.cte.name)}** · CTE${previewCols ? `\n\n${previewCols}` : ''}`,
+                value: `**${formatMarkdownInlineCode(relation.cte.name)}** · ${copy.cte}${previewCols ? `\n\n${previewCols}${moreCols}` : ''}`,
               },
             ],
           };
         }
-        const table = relation.table;
-        const rowSuffix =
-          typeof table.rowCount === 'number' ? ` · ${table.rowCount.toLocaleString()} rows` : '';
-        const cols = table.columns ?? [];
-        const previewCols = cols
-          .slice(0, 8)
-          .map((c) => `${formatMarkdownInlineCode(c.name)} ${c.type}`)
-          .join(', ');
-        const moreCols = cols.length > 8 ? `, +${cols.length - 8} more` : '';
         return {
           range,
-          contents: [
-            {
-              value: `**${formatMarkdownInlineCode(table.name)}** · table${rowSuffix}${previewCols ? `\n\n${previewCols}${moreCols}` : ''}`,
-            },
-          ],
+          contents: [{ value: renderTableHoverMarkdown(relation.table, copy) }],
         };
       }
 

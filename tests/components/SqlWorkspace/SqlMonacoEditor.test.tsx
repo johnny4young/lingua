@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { useRef, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { changeAppLanguage } from '../../../src/renderer/i18n';
 import {
   SqlMonacoEditor,
   type SqlMonacoEditorProps,
@@ -740,5 +741,190 @@ describe('SqlMonacoEditor', () => {
     harness.cursorCount = 1;
     act(() => harness.onKeyDown?.({ keyCode: KeyCode.Escape }));
     expect(document.activeElement).toBe(host);
+  });
+
+  it('quotes reserved SQL keywords and mixed-case column or schema-table completions per dialect', () => {
+    renderHost({
+      value: 'SELECT analytics.',
+      engine: 'postgres',
+      tables: [
+        {
+          name: 'analytics.OrderSummary',
+          sqlName: 'OrderSummary',
+          schemaName: 'analytics',
+          columns: [
+            { name: 'id', type: 'BIGINT' },
+            { name: 'order', type: 'VARCHAR' },
+            { name: 'select', type: 'BOOLEAN' },
+            { name: 'UserId', type: 'UUID' },
+          ],
+        },
+        {
+          name: 'analytics.user',
+          sqlName: 'user',
+          schemaName: 'analytics',
+          columns: [{ name: 'event_id', type: 'BIGINT' }],
+        },
+      ],
+    });
+
+    const topSuggestions = runCompletions();
+    const byLabel = (label: string) => topSuggestions.find((s) => s.label === label);
+    expect(byLabel('id')?.insertText).toBe('id');
+    expect(byLabel('event_id')?.insertText).toBe('event_id');
+    expect(byLabel('order')?.insertText).toBe('"order"');
+    expect(byLabel('select')?.insertText).toBe('"select"');
+    expect(byLabel('UserId')?.insertText).toBe('"UserId"');
+
+    const schemaSql = 'SELECT * FROM analytics.';
+    const schemaModel = {
+      getValue: () => schemaSql,
+      getLineContent: () => schemaSql,
+      getOffsetAt: () => schemaSql.length,
+      getWordUntilPosition: () => ({
+        startColumn: schemaSql.length + 1,
+        endColumn: schemaSql.length + 1,
+      }),
+    };
+    const schemaSuggestions =
+      harness.completionProvider?.provideCompletionItems(schemaModel, {
+        lineNumber: 1,
+        column: schemaSql.length + 1,
+      }).suggestions ?? [];
+    expect(schemaSuggestions.find((s) => s.label === 'OrderSummary')?.insertText).toBe(
+      '"OrderSummary"'
+    );
+    expect(schemaSuggestions.find((s) => s.label === 'user')?.insertText).toBe('"user"');
+
+    // Unquoted CTE names and AS aliases stay unquoted on Postgres so case folding matches
+    const cteSql = 'WITH Totals AS (SELECT id AS Net FROM analytics."OrderSummary") SELECT  FROM Totals';
+    const cteCursor = cteSql.indexOf('SELECT  FROM') + 7;
+    const cteModel = {
+      getValue: () => cteSql,
+      getLineContent: () => cteSql,
+      getOffsetAt: () => cteCursor,
+      getWordUntilPosition: () => ({ startColumn: cteCursor + 1, endColumn: cteCursor + 1 }),
+    };
+    const cteSuggestions =
+      harness.completionProvider?.provideCompletionItems(cteModel, {
+        lineNumber: 1,
+        column: cteCursor + 1,
+      }).suggestions ?? [];
+    expect(cteSuggestions.find((s) => s.label === 'Totals')?.insertText).toBe('Totals');
+    expect(cteSuggestions.find((s) => s.label === 'Net')?.insertText).toBe('Net');
+
+    // Hover works on quoted column references (`e."UserId"`) and quoted schema.table (`"analytics"."OrderSummary"`)
+    const quotedColSql = 'SELECT o."UserId" FROM "analytics"."OrderSummary" o';
+    const colStart = quotedColSql.indexOf('UserId') + 1;
+    const colHover = harness.hoverProvider?.provideHover(
+      {
+        getValue: () => quotedColSql,
+        getLineContent: () => quotedColSql,
+        getOffsetAt: () => colStart + 1,
+        getWordAtPosition: () => ({ word: 'UserId', startColumn: colStart, endColumn: colStart + 6 }),
+      },
+      { lineNumber: 1, column: colStart + 1 }
+    );
+    expect(colHover?.contents[0]?.value).toContain('OrderSummary.UserId');
+
+    const tblStart = quotedColSql.indexOf('OrderSummary') + 1;
+    const tblHover = harness.hoverProvider?.provideHover(
+      {
+        getValue: () => quotedColSql,
+        getLineContent: () => quotedColSql,
+        getOffsetAt: () => tblStart + 1,
+        getWordAtPosition: () => ({
+          word: 'OrderSummary',
+          startColumn: tblStart,
+          endColumn: tblStart + 12,
+        }),
+      },
+      { lineNumber: 1, column: tblStart + 1 }
+    );
+    expect(tblHover?.contents[0]?.value).toContain('`analytics.OrderSummary`');
+  });
+
+  it('supports schema-qualified table hover and localizes completion and hover metadata in Spanish', async () => {
+    const sql = 'SELECT * FROM lingua_ledger.runs';
+    renderHost({
+      value: sql,
+      functions: [
+        {
+          name: 'approx_quantile',
+          kind: 'aggregate',
+          params: 'x, pos',
+          returnType: 'DECIMAL',
+          overloads: 4,
+        },
+      ],
+      tables: [
+        {
+          name: 'lingua_ledger.runs',
+          sqlName: 'runs',
+          schemaName: 'lingua_ledger',
+          rowCount: 1_250,
+          columns: Array.from({ length: 10 }, (_, idx) => ({
+            name: `col_${idx + 1}`,
+            type: 'VARCHAR',
+          })),
+        },
+      ],
+    });
+
+    const tableWordStart = sql.indexOf('runs') + 1;
+    const hoverModel = {
+      getValue: () => sql,
+      getLineContent: () => sql,
+      getOffsetAt: () => sql.indexOf('runs') + 2,
+      getWordAtPosition: () => ({
+        word: 'runs',
+        startColumn: tableWordStart,
+        endColumn: tableWordStart + 4,
+      }),
+    };
+
+    const enHover = harness.hoverProvider?.provideHover(hoverModel, {
+      lineNumber: 1,
+      column: tableWordStart + 1,
+    });
+    expect(enHover?.contents[0]?.value).toContain('`lingua_ledger.runs`');
+    expect(enHover?.contents[0]?.value).toContain('table · 1,250 rows');
+    expect(enHover?.contents[0]?.value).toContain('+2 more');
+
+    try {
+      await act(async () => {
+        await changeAppLanguage('es', async () => ['es']);
+      });
+
+      const esHover = harness.hoverProvider?.provideHover(hoverModel, {
+        lineNumber: 1,
+        column: tableWordStart + 1,
+      });
+      expect(esHover?.contents[0]?.value).toContain('tabla ·');
+      expect(esHover?.contents[0]?.value).toContain('filas');
+      expect(esHover?.contents[0]?.value).toContain('+2 más');
+
+      const esSuggestions = runCompletions();
+      expect(esSuggestions.find((s) => s.label === 'lingua_ledger.runs')?.detail).toBe('tabla');
+      expect(esSuggestions.find((s) => s.label === 'remote')?.detail).toContain(
+        'tabla entre orígenes'
+      );
+
+      const fnSql = 'SELECT approx_quantile(1, 0.5)';
+      const fnHover = harness.hoverProvider?.provideHover(
+        {
+          getValue: () => fnSql,
+          getLineContent: () => fnSql,
+          getOffsetAt: () => 10,
+          getWordAtPosition: () => ({ word: 'approx_quantile', startColumn: 8, endColumn: 23 }),
+        },
+        { lineNumber: 1, column: 10 }
+      );
+      expect(fnHover?.contents[0]?.value).toContain('agregación · 4 sobrecargas');
+    } finally {
+      await act(async () => {
+        await changeAppLanguage('en', async () => ['en']);
+      });
+    }
   });
 });
