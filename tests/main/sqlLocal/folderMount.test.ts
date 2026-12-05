@@ -171,10 +171,14 @@ describe('sqlLocal zero-copy folder mount and security guards', () => {
     }
     const nested = prepareMountedLocalSql("SELECT EXTRACT(year FROM (SELECT d FROM 'dates.csv'))", '/workspace/proj', '/app/files');
     expect(nested.referencedPaths).toEqual(['/workspace/proj/dates.csv']);
+    const fromFirst = prepareMountedLocalSql("SELECT trim(FROM (FROM 'secrets.csv' SELECT v))", '/workspace/proj', '/app/files');
+    expect(fromFirst.referencedPaths).toEqual(['/workspace/proj/secrets.csv']);
   });
 
   it('blocks the PRAGMA spelling of IMPORT DATABASE', () => {
-    expect(() => prepareMountedLocalSql("PRAGMA import_database('dump')", '/workspace/proj', '/app/files')).toThrow(/IMPORT DATABASE/);
+    for (const sql of ["PRAGMA import_database('dump')", "PRAGMA \"Import_Database\"('dump')"]) {
+      expect(() => prepareMountedLocalSql(sql, '/workspace/proj', '/app/files')).toThrow(/IMPORT DATABASE/);
+    }
   });
 
   it('distinguishes directory capabilities from single-file capabilities for project mounts', async () => {

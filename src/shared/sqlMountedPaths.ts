@@ -322,7 +322,8 @@ export function prepareMountedLocalSql(sql: string, mountedDir: string, filesDir
         depth = Math.max(0, depth - 1);
         continue;
       }
-      if (tok.kind === 'word' && (tok.value === 'IMPORT_DATABASE' || tok.value === 'EXPORT_DATABASE')) {
+      const name = tok.kind === 'word' || tok.kind === 'ident' ? tok.value.toUpperCase() : '';
+      if (name === 'IMPORT_DATABASE' || name === 'EXPORT_DATABASE') {
         throw new Error('Permission Error: EXPORT DATABASE and IMPORT DATABASE are disabled while a folder is mounted.');
       }
       if (depth !== 0 || tok.kind !== 'word') continue;
