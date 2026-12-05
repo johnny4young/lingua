@@ -176,10 +176,13 @@ describe('SQL workspace on a saved connection', () => {
     openQuery('SELECT id FROM orders', 'c_dev');
     await renderPanel();
     expect(screen.queryByTestId('sql-instant-preview')).toBeNull();
-    expect(screen.getByTestId('sql-instant-remote-badge')).toBeTruthy();
     expect(screen.getByTestId('sql-instant-remote-hint')).toBeTruthy();
+    expect(screen.queryByTestId('sql-instant-remote-badge')).toBeNull();
     fireEvent.click(screen.getByTestId('sql-instant-remote-hint-dismiss'));
     expect(screen.queryByTestId('sql-instant-remote-hint')).toBeNull();
+    const badge = screen.getByTestId('sql-instant-remote-badge');
+    expect(badge.getAttribute('tabindex')).toBeNull();
+    expect(badge.getAttribute('role')).toBeNull();
     expect(db.execute).not.toHaveBeenCalled();
     expect(duckRan.some((sql) => sql.includes('lingua_instant'))).toBe(false);
   });

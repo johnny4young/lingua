@@ -44,8 +44,10 @@ import MonacoEditor, {
   type Monaco,
   type OnMount,
 } from '@monaco-editor/react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import type { SqlStatement } from '../../../shared/sqlStatements';
+import { formatNumber } from '../../i18n/formatNumber';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useSqlConnectionsStore } from '../../stores/sqlConnectionsStore';
 import { configureMonaco } from '../../monaco';
@@ -58,6 +60,7 @@ import type { SqlFunctionEntry } from '../../../shared/sqlCompletionContext';
 import {
   createSqlCompletionProvider,
   createSqlHoverProvider,
+  type SqlLanguageProviderCopy,
 } from './sqlMonacoProviders';
 
 // Ensure the worker environment + the `sql` contribution are registered
@@ -153,6 +156,7 @@ export function SqlMonacoEditor({
   highlightRange,
   moveCursorTo,
 }: SqlMonacoEditorProps) {
+  const { t, i18n } = useTranslation();
   const editorTheme = useSettingsStore((state) => state.editorTheme);
   // A narrow editor drops folding and pads fewer line-number digits; the run glyphs stay.
   const [mountedEditor, setMountedEditor] = useState<EditorInstance | null>(null);
@@ -173,17 +177,49 @@ export function SqlMonacoEditor({
     defineCustomThemes(monaco);
   }, []);
 
+  const providerCopy = useMemo<SqlLanguageProviderCopy>(
+    () => ({
+      table: t('sqlWorkspace.editor.provider.table'),
+      cte: t('sqlWorkspace.editor.provider.cte'),
+      remoteDetail: t('sqlWorkspace.editor.provider.remoteDetail'),
+      remoteSnippetConnectionPlaceholder: t('sqlWorkspace.editor.provider.remoteSnippetConnection'),
+      remoteSnippetQueryPlaceholder: t('sqlWorkspace.editor.provider.remoteSnippetQuery'),
+      remoteDoc: t('sqlWorkspace.editor.provider.remoteDoc'),
+      remoteHover: t('sqlWorkspace.editor.provider.remoteHover'),
+      formatRows: (count) =>
+        t('sqlWorkspace.editor.provider.rows', {
+          count,
+          rows: formatNumber(count, i18n.language),
+        }),
+      formatMoreColumns: (count) => t('sqlWorkspace.editor.provider.moreColumns', { count }),
+      functionKinds: {
+        function: t('sqlWorkspace.editor.provider.kindFunction'),
+        scalar: t('sqlWorkspace.editor.provider.kindScalar'),
+        aggregate: t('sqlWorkspace.editor.provider.kindAggregate'),
+        table: t('sqlWorkspace.editor.provider.kindTableFunction'),
+        macro: t('sqlWorkspace.editor.provider.kindMacro'),
+        table_macro: t('sqlWorkspace.editor.provider.kindTableMacro'),
+      },
+      formatOverloads: (count) => t('sqlWorkspace.editor.provider.overloads', { count }),
+    }),
+    [t, i18n.language]
+  );
+
   // Latest-tables ref so the completion provider (registered once in
   // onMount) always reads the current `tables` prop. Updating the ref is
   // cheap and never re-registers the provider.
   const tablesRef = useRef(tables);
   const dialectRef = useRef({ engine, functions });
+  const copyRef = useRef(providerCopy);
   useEffect(() => {
     dialectRef.current = { engine, functions };
   }, [engine, functions]);
   useEffect(() => {
     tablesRef.current = tables;
   }, [tables]);
+  useEffect(() => {
+    copyRef.current = providerCopy;
+  }, [providerCopy]);
 
   // Latest-value refs so the commands registered once in onMount call the current handlers.
   const handlersRef = useRef({ onRunCommand, onCancelShortcut, onSaveShortcut, onCursorChange, onFormatShortcut });
@@ -402,6 +438,7 @@ export function SqlMonacoEditor({
     const providerRefs = {
       getTables: () => tablesRef.current,
       getDialect: () => dialectRef.current,
+      getCopy: () => copyRef.current,
       getConnections: () => {
         const catalog = useSqlConnectionsStore.getState().catalog;
         return [...(catalog?.connections ?? []), ...(catalog?.adhoc ?? [])];

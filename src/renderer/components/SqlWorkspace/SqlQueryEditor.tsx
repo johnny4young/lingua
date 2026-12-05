@@ -108,6 +108,8 @@ export interface SqlQueryEditorProps {
   headerExtra?: ReactNode | ((iconOnly: boolean) => ReactNode);
   /** Instant SQL: the draft and cursor go to the preview, and the CTE shown is highlighted. */
   instantSql?: InstantSqlChannel;
+  /** Suppresses the header Local-only pill while the dismissible remote notice banner is visible. */
+  hideRemoteInstantBadge?: boolean;
 }
 
 /** At 420 px the statement count is spelled out; at 600 px the buttons carry their labels. */
@@ -131,6 +133,7 @@ export function SqlQueryEditor({
   functions,
   headerExtra,
   instantSql,
+  hideRemoteInstantBadge = false,
 }: SqlQueryEditorProps) {
   const { t, i18n } = useTranslation();
   const instantEnabled = useSettingsStore((state) => state.sqlWorkspaceInstantPreview);
@@ -392,17 +395,16 @@ export function SqlQueryEditor({
               })}
         </span>
         {engine ? (
-          instantEnabled ? (
+          instantEnabled && !hideRemoteInstantBadge ? (
             <span
-              tabIndex={0}
-              role="note"
-              aria-label={t('sqlWorkspace.instant.localOnlyHint')}
               data-testid="sql-instant-remote-badge"
               title={t('sqlWorkspace.instant.localOnlyHint')}
-              className="focus-ring inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-border-subtle bg-bg-panel-alt/60 px-2 font-mono text-caption text-fg-subtle"
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-border-subtle bg-bg-panel-alt/60 px-2 font-mono text-caption text-fg-subtle"
             >
               <Zap size={11} aria-hidden="true" />
-              {!iconOnly ? <span>{t('sqlWorkspace.instant.localOnlyShort')}</span> : null}
+              <span className={iconOnly ? 'sr-only' : undefined}>
+                {t('sqlWorkspace.instant.localOnlyShort')}
+              </span>
             </span>
           ) : null
         ) : (

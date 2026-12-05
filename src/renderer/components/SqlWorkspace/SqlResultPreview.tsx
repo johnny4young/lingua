@@ -264,7 +264,7 @@ export function SqlResultPreview({
     () => (shownRows === loadedRows ? filteredRows : applyConditions(filterRows(loadedRows, searchText, i18n.language), conditions, columns)),
     [shownRows, loadedRows, filteredRows, searchText, conditions, columns, i18n.language]
   );
-  const filteredSortedRows = useMemo(() => sortRows(filteredRows, sort), [filteredRows, sort]);
+  const filteredSortedRows = useMemo(() => sortRows(filteredRows, sort, columns), [filteredRows, sort, columns]);
   // Rows on screen grow by one page per Load more; a new response starts over.
   const pageCount = pages.key === responseKey ? pages.count : 1;
   const pageSize = Math.max(1, rowDisplayLimit);

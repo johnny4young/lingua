@@ -53,7 +53,8 @@ export function numberOf(value: unknown): number | null {
 const textOf = (value: unknown) =>
   typeof value === 'string' ? value : typeof value === 'object' ? JSON.stringify(value) : String(value);
 
-function binsOf(values: number[]): SqlHistogramBin[] {
+function binsOf(rawValues: number[]): SqlHistogramBin[] {
+  const values = rawValues.filter(Number.isFinite);
   if (values.length === 0) return [];
   let low = values[0]!;
   let high = values[0]!;
@@ -62,13 +63,39 @@ function binsOf(values: number[]): SqlHistogramBin[] {
     if (value > high) high = value;
   }
   if (low === high) return [{ low, high, count: values.length }];
-  const width = (high - low) / BIN_COUNT;
+  const span = high - low;
+  if (Number.isFinite(span)) {
+    const width = span / BIN_COUNT;
+    if (width === 0) return [{ low, high, count: values.length }];
+    const bins = Array.from({ length: BIN_COUNT }, (_, index) => ({
+      low: low + index * width,
+      high: index === BIN_COUNT - 1 ? high : low + (index + 1) * width,
+      count: 0,
+    }));
+    for (const value of values) {
+      const raw = Math.floor((value - low) / width);
+      const index = Number.isFinite(raw) ? Math.max(0, Math.min(BIN_COUNT - 1, raw)) : 0;
+      bins[index]!.count += 1;
+    }
+    return bins;
+  }
+  const step = high / BIN_COUNT - low / BIN_COUNT;
+  const edge = (k: number) =>
+    k === 0
+      ? low
+      : k === BIN_COUNT
+        ? high
+        : ((BIN_COUNT - k) / BIN_COUNT) * low + (k / BIN_COUNT) * high;
   const bins = Array.from({ length: BIN_COUNT }, (_, index) => ({
-    low: low + index * width,
-    high: index === BIN_COUNT - 1 ? high : low + (index + 1) * width,
+    low: edge(index),
+    high: edge(index + 1),
     count: 0,
   }));
-  for (const value of values) bins[Math.min(BIN_COUNT - 1, Math.floor((value - low) / width))]!.count += 1;
+  for (const value of values) {
+    const raw = Math.floor(value / step - low / step);
+    const index = Number.isFinite(raw) ? Math.max(0, Math.min(BIN_COUNT - 1, raw)) : 0;
+    bins[index]!.count += 1;
+  }
   return bins;
 }
 
@@ -175,7 +202,12 @@ function boundText(stats: SqlColumnStats, bound: number, edge: 'low' | 'high'): 
   }
   const integral = /INT/.test(stats.duckType);
   if (integral) return String(edge === 'low' ? Math.floor(bound) : Math.ceil(bound));
-  return String(Number(bound.toPrecision(12)));
+  const rounded = Number(bound.toPrecision(12));
+  if (!Number.isFinite(rounded)) return String(bound);
+  if ((edge === 'low' && rounded > bound) || (edge === 'high' && rounded < bound)) {
+    return String(bound);
+  }
+  return String(rounded);
 }
 
 /** `col BETWEEN low AND high` over one bin or a run of bins. */

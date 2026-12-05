@@ -566,6 +566,14 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
 
   const resultBody = remote.renderObjectDetail(runBody);
 
+  const showRemoteInstantHint = Boolean(
+    activeConnection &&
+      activeQuery &&
+      instantEnabled &&
+      hasEmptyResult &&
+      !dismissedRemoteHintConnIds.has(activeConnection.id)
+  );
+
   const editorPane = activeQuery ? (
     <div ref={editorPaneRef} className="relative flex h-full min-h-0 flex-col">
       <SqlQueryEditor
@@ -577,6 +585,7 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
         isExecuting={isExecuting}
         isBusy={runner.runningQueryId !== null && !isExecuting}
         tables={remote.editorTables}
+        hideRemoteInstantBadge={showRemoteInstantHint}
         {...(activeConnection
           ? { engine: activeConnection.engine, functions: remote.functions }
           : localCatalog.catalog.functions
@@ -616,14 +625,6 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
     </div>
   ) : (
     emptyState
-  );
-
-  const showRemoteInstantHint = Boolean(
-    activeConnection &&
-      activeQuery &&
-      instantEnabled &&
-      hasEmptyResult &&
-      !dismissedRemoteHintConnIds.has(activeConnection.id)
   );
 
   // With nothing to edit or show, the empty state gets the whole area instead of a split.
@@ -673,7 +674,7 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
               key={activeQuery.id}
               channel={instantSql}
               queryId={activeQuery.id}
-              busy={runner.runningQueryId !== null || importBusy}
+              busy={runner.runningQueryId !== null || importBusy || rowEdits.busy}
               replacesEmptyResult={instantReplacesEmptyResult}
               collapsed={activeQueryInstantCollapsed}
               onCollapsedChange={setActiveQueryInstantCollapsed}

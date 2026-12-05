@@ -1,7 +1,13 @@
 import type { SqlColumnMetadata } from '../../shared/sqlWorkspace';
 import { INSTANT_SAMPLE_ROWS, instantAstBlockReason, type InstantBlockReason } from '../../shared/sqlCtePreview';
 import { parseSerializedSql, serializedSqlCanRebuild } from '../../shared/sqlExprBreakdown';
-import { executeQuery, getDuckDbEngine } from './duckdbClient';
+import {
+  getDuckDbEngine,
+  isEditTransactionRunning,
+  runWithInstantPreviewLock,
+  waitForIdleEditTransactions,
+  withDuckDbReadSession,
+} from './duckdbClient';
 
 export const INSTANT_TIMEOUT_MS = 3_000;
 
@@ -56,43 +62,72 @@ function singleSelectVerdict(rows: ReadonlyArray<Record<string, unknown>>): { st
   }
 }
 
-/** Checks with DuckDB's own parser that `sql` is one SELECT, then runs it; null once `signal` aborts. */
-export async function runInstantPreview(sql: string, signal: AbortSignal): Promise<InstantPreviewResult | null> {
+/** Checks with DuckDB's own parser that `sql` is one SELECT, then runs it on the same connection; null once `signal` aborts. */
+export async function runInstantPreview(
+  sql: string,
+  outerSignal: AbortSignal
+): Promise<InstantPreviewResult | null> {
+  await waitForIdleEditTransactions(outerSignal);
+  if (outerSignal.aborted) return null;
   // A cold engine start can outlast the budget, which is for the check and the sample.
   // The check itself reports an engine that failed to start.
   const engine = await getDuckDbEngine().catch(() => undefined);
   const parserReady = (await engine?.loadJsonExtension?.()) ?? true;
-  if (signal.aborted) return null;
+  if (outerSignal.aborted) return null;
   if (!parserReady) return { kind: 'unavailable' };
-  const deadline = performance.now() + INSTANT_TIMEOUT_MS;
-  const options = () => ({ timeoutMs: Math.max(1, Math.round(deadline - performance.now())), signal });
-  const check = await executeQuery(buildCheckSql(sql), options());
-  if (signal.aborted || check.status === 'cancelled') return null;
-  if (check.status === 'timeout') return { kind: 'timeout', ...(check.stillRunning ? { stuck: true } : {}) };
-  if (check.status !== 'success') return { kind: 'error', message: check.errorMessage ?? check.status };
-  const verdict = singleSelectVerdict(check.rows);
-  if (verdict === false) return { kind: 'rejected' };
-  if (typeof verdict === 'string') return { kind: 'error', message: verdict };
-  let reason: InstantBlockReason | undefined;
-  try {
-    reason = instantAstBlockReason(verdict.statements, verdict.userFunctions);
-  } catch {
-    // Too deep to walk means it was not checked, so it does not run.
-    return { kind: 'rejected' };
+  // A row-edit Commit aborts only the inner signal; the preview then waits for it and runs again.
+  for (;;) {
+    await waitForIdleEditTransactions(outerSignal);
+    if (outerSignal.aborted) return null;
+    const result = await runLockedInstantPreview(sql, outerSignal);
+    if (result !== null || outerSignal.aborted || !isEditTransactionRunning()) return result;
   }
-  if (reason) return { kind: 'blocked', reason };
-  const outcome = await executeQuery(sql, options());
-  if (signal.aborted || outcome.status === 'cancelled') return null;
-  if (outcome.status === 'timeout') return { kind: 'timeout', ...(outcome.stillRunning ? { stuck: true } : {}) };
-  if (outcome.status !== 'success' && outcome.status !== 'too-large') {
-    return { kind: 'error', message: outcome.errorMessage ?? outcome.status };
-  }
-  return {
-    kind: 'rows',
-    columns: outcome.columns,
-    rows: outcome.rows,
-    capped: outcome.rows.length >= INSTANT_SAMPLE_ROWS,
-    durationMs: outcome.durationMs,
-    statements: verdict.rebuildable ? verdict.statements : [],
-  };
+}
+
+function runLockedInstantPreview(sql: string, outerSignal: AbortSignal): Promise<InstantPreviewResult | null> {
+  return runWithInstantPreviewLock(outerSignal, async (signal) => {
+    if (signal.aborted) return null;
+    const sessionResult = await withDuckDbReadSession(async (session): Promise<InstantPreviewResult | null> => {
+      const deadline = performance.now() + INSTANT_TIMEOUT_MS;
+      const options = () => ({ timeoutMs: Math.max(1, Math.round(deadline - performance.now())), signal });
+      const check = await session.query(buildCheckSql(sql), options());
+      if (signal.aborted || check.status === 'cancelled') return null;
+      if (check.status === 'timeout') return { kind: 'timeout', ...(check.stillRunning ? { stuck: true } : {}) };
+      if (check.status !== 'success') return { kind: 'error', message: check.errorMessage ?? check.status };
+      const verdict = singleSelectVerdict(check.rows);
+      if (verdict === false) return { kind: 'rejected' };
+      if (typeof verdict === 'string') return { kind: 'error', message: verdict };
+      let reason: InstantBlockReason | undefined;
+      try {
+        reason = instantAstBlockReason(verdict.statements, verdict.userFunctions);
+      } catch {
+        // Too deep to walk means it was not checked, so it does not run.
+        return { kind: 'rejected' };
+      }
+      if (reason) return { kind: 'blocked', reason };
+      if (signal.aborted) return null;
+      const outcome = await session.query(sql, options());
+      if (signal.aborted || outcome.status === 'cancelled') return null;
+      if (outcome.status === 'timeout') return { kind: 'timeout', ...(outcome.stillRunning ? { stuck: true } : {}) };
+      if (outcome.status !== 'success' && outcome.status !== 'too-large') {
+        return { kind: 'error', message: outcome.errorMessage ?? outcome.status };
+      }
+      return {
+        kind: 'rows',
+        columns: outcome.columns,
+        rows: outcome.rows,
+        capped: outcome.rows.length >= INSTANT_SAMPLE_ROWS,
+        durationMs: outcome.durationMs,
+        statements: verdict.rebuildable ? verdict.statements : [],
+      };
+    });
+    if (!sessionResult.ok) {
+      if (signal.aborted) return null;
+      return {
+        kind: 'error',
+        message: sessionResult.failure.errorMessage ?? sessionResult.failure.status,
+      };
+    }
+    return sessionResult.value;
+  });
 }

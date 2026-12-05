@@ -44,6 +44,34 @@ describe('columnStats', () => {
   it('handles an empty result', () => {
     expect(columnStats(columns, [])[0]).toMatchObject({ nullShare: 0, distinct: 0, range: null, bins: [] });
   });
+
+  it('bins extreme Float64 ranges (±1e308, ±MAX_VALUE) and subnormals without overflowing to Infinity or NaN', () => {
+    const [extreme] = columnStats(
+      [{ name: 'x', type: 'Float64' }],
+      [{ x: -1e308 }, { x: 0 }, { x: 1e308 }]
+    );
+    expect(extreme!.bins).toHaveLength(8);
+    expect(extreme!.bins.every((b) => Number.isFinite(b.low) && Number.isFinite(b.high))).toBe(true);
+    expect(extreme!.bins.reduce((sum, b) => sum + b.count, 0)).toBe(3);
+    expect(extreme!.bins[0]!.count).toBe(1);
+    expect(extreme!.bins[7]!.count).toBe(1);
+    expect(betweenPredicate(extreme!, extreme!.bins[0]!, extreme!.bins[7]!)).not.toContain('Infinity');
+
+    const [maxRange] = columnStats(
+      [{ name: 'x', type: 'Float64' }],
+      [{ x: -Number.MAX_VALUE }, { x: Number.MAX_VALUE }]
+    );
+    expect(maxRange!.bins.reduce((sum, b) => sum + b.count, 0)).toBe(2);
+    const maxPredicate = betweenPredicate(maxRange!, maxRange!.bins[0]!, maxRange!.bins[7]!);
+    expect(maxPredicate).not.toContain('Infinity');
+    expect(maxPredicate).toBe(`x BETWEEN ${-Number.MAX_VALUE} AND ${Number.MAX_VALUE}`);
+
+    const [subnormal] = columnStats(
+      [{ name: 'x', type: 'Float64' }],
+      [{ x: 0 }, { x: Number.MIN_VALUE }]
+    );
+    expect(subnormal!.bins.reduce((sum, b) => sum + b.count, 0)).toBe(2);
+  });
 });
 
 describe('wide and long results', () => {

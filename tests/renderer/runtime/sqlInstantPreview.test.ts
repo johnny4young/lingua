@@ -1,8 +1,35 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DuckDbExecuteOutcome } from '../../../src/renderer/runtime/duckdbClient';
 
-const { executeQuery, getDuckDbEngine } = vi.hoisted(() => ({ executeQuery: vi.fn(), getDuckDbEngine: vi.fn() }));
-vi.mock('../../../src/renderer/runtime/duckdbClient', () => ({ executeQuery, getDuckDbEngine }));
+const {
+  sessionQuery: executeQuery,
+  getDuckDbEngine,
+  runWithInstantPreviewLock,
+  waitForIdleEditTransactions,
+  withDuckDbReadSession,
+} = vi.hoisted(() => {
+  const sessionQuery = vi.fn();
+  return {
+    sessionQuery,
+    getDuckDbEngine: vi.fn(),
+    runWithInstantPreviewLock: vi.fn(
+      async (signal: AbortSignal, fn: (innerSignal: AbortSignal) => Promise<unknown>) => fn(signal)
+    ),
+    waitForIdleEditTransactions: vi.fn(async () => undefined),
+    withDuckDbReadSession: vi.fn(
+      async (fn: (session: { query: typeof sessionQuery }) => Promise<unknown>) => ({
+        ok: true as const,
+        value: await fn({ query: sessionQuery }),
+      })
+    ),
+  };
+});
+vi.mock('../../../src/renderer/runtime/duckdbClient', () => ({
+  getDuckDbEngine,
+  runWithInstantPreviewLock,
+  waitForIdleEditTransactions,
+  withDuckDbReadSession,
+}));
 
 import { INSTANT_TIMEOUT_MS, runInstantPreview } from '../../../src/renderer/runtime/sqlInstantPreview';
 
@@ -24,6 +51,15 @@ describe('runInstantPreview', () => {
     executeQuery.mockReset();
     getDuckDbEngine.mockReset();
     getDuckDbEngine.mockResolvedValue({});
+    waitForIdleEditTransactions.mockReset();
+    waitForIdleEditTransactions.mockResolvedValue(undefined);
+    runWithInstantPreviewLock.mockReset();
+    runWithInstantPreviewLock.mockImplementation(async (signal, fn) => fn(signal));
+    withDuckDbReadSession.mockReset();
+    withDuckDbReadSession.mockImplementation(async (fn) => ({
+      ok: true as const,
+      value: await fn({ query: executeQuery }),
+    }));
   });
 
   it('does not charge a cold engine start to the budget of the check and the sample', async () => {
@@ -54,9 +90,12 @@ describe('runInstantPreview', () => {
 
   it('reports an engine that fails to start, and stops if the edit moved on while it started', async () => {
     getDuckDbEngine.mockRejectedValueOnce(new Error('wasm 503'));
-    executeQuery.mockResolvedValueOnce(outcome({ status: 'engine-load-failed', errorMessage: 'wasm 503' }));
+    withDuckDbReadSession.mockResolvedValueOnce({
+      ok: false as const,
+      failure: outcome({ status: 'engine-load-failed', errorMessage: 'wasm 503' }),
+    });
     expect(await runInstantPreview('SELECT 1', new AbortController().signal)).toEqual({ kind: 'error', message: 'wasm 503' });
-    executeQuery.mockClear();
+    expect(executeQuery).not.toHaveBeenCalled();
     const controller = new AbortController();
     getDuckDbEngine.mockImplementationOnce(async () => {
       controller.abort();
