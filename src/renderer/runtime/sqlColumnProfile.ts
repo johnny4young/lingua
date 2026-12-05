@@ -9,8 +9,8 @@
 import {
   type ExecuteQueryOptions,
   countSqlStatements,
-  executeQuery,
 } from './duckdbClient';
+import { executeCrossSourceQuery } from './sqlCrossSourceClient';
 import { MAX_QUERY_BYTES, utf8ByteLength, type SqlQueryStatus } from '../../shared/sqlWorkspace';
 import { sqlCodeOnly, trimSqlComments } from '../../shared/sqlStatements';
 
@@ -87,7 +87,7 @@ export async function profileSqlQuery(
   const profileQuery = buildColumnProfileQuery(query);
   if (profileQuery === null) return { status: 'not-profileable' };
 
-  const outcome = await executeQuery(profileQuery, options);
+  const outcome = await executeCrossSourceQuery(profileQuery, options);
   if (outcome.status !== 'success' && outcome.status !== 'too-large') {
     return {
       status: outcome.status,

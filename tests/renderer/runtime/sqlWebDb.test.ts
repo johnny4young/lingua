@@ -59,6 +59,15 @@ describe('web database bridge', () => {
     expect(sent).toHaveLength(0);
   });
 
+  it('ignores readWrite on a forced read-only run', async () => {
+    const { db, sent } = bridge(() => pipeline({ cols: [], rows: [], affected_row_count: 0 }));
+    const id = ((await db.openAdhoc(turso, 'token')) as { connection: { id: string } }).connection.id;
+    await db.execute('f1', id, 'DELETE FROM notes', { timeoutMs: 1_000, forceReadOnly: true });
+    const plain = sent.at(-1)!.body;
+    await db.execute('f2', id, 'DELETE FROM notes', { timeoutMs: 1_000, forceReadOnly: true, readWrite: { confirmName: 'notes' } });
+    expect(sent.at(-1)!.body).toBe(plain);
+  });
+
   it('stops only the run it was asked to cancel while both wait for their answer', async () => {
     let slow = false;
     const db = createWebSqlDb(

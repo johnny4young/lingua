@@ -5,7 +5,8 @@ import { formatNumber } from '../i18n/formatNumber';
 import { dedupeTableName, isValidTableName, type SqlQueryV1, type SqlResponseV1 } from '../../shared/sqlWorkspace';
 import { isWriteSqlStatementOn, splitSqlStatements } from '../../shared/sqlStatements';
 import type { SqlRemoteEngine } from '../../shared/sqlConnections';
-import { executeQuery, executeSqlInTransaction } from '../runtime/duckdbClient';
+import { executeSqlInTransaction } from '../runtime/duckdbClient';
+import { executeCrossSourceQuery, prepareCrossSourceStatement } from '../runtime/sqlCrossSourceClient';
 import { copyConnectionResultToLocal, CopyToLocalError } from '../runtime/sqlCopyToLocal';
 import { sqlDbBridge } from '../runtime/sqlRemote';
 import { buildColumnProfileQuery, profileableReadSql } from '../runtime/sqlColumnProfile';
@@ -124,15 +125,28 @@ export function useSqlResultHandoffs({
               notice('error', 'sqlWorkspace.import.nameTaken');
               return false;
             }
+            const prepared = await prepareCrossSourceStatement(readSource, { timeoutMs });
+            if (prepared.kind === 'failure') {
+              notice('error', 'sqlWorkspace.handoff.tableFailed', {
+                detail: prepared.outcome.errorMessage ?? prepared.outcome.status,
+              });
+              return false;
+            }
+            const sourceSql = prepared.kind === 'staged' ? prepared.rewrittenSql : prepared.sql;
             const staging = `__lingua_replace_${crypto.randomUUID().replaceAll('-', '_')}`;
-            const outcomes = await executeSqlInTransaction(
-              [
-                `CREATE TABLE ${quoteSqlIdentifier(staging)} AS ${readSource}`,
-                `DROP TABLE IF EXISTS ${quoteSqlIdentifier(tableName)}`,
-                `ALTER TABLE ${quoteSqlIdentifier(staging)} RENAME TO ${quoteSqlIdentifier(tableName)}`,
-              ],
-              { timeoutMs }
-            );
+            let outcomes;
+            try {
+              outcomes = await executeSqlInTransaction(
+                [
+                  `CREATE TABLE ${quoteSqlIdentifier(staging)} AS ${sourceSql}`,
+                  `DROP TABLE IF EXISTS ${quoteSqlIdentifier(tableName)}`,
+                  `ALTER TABLE ${quoteSqlIdentifier(staging)} RENAME TO ${quoteSqlIdentifier(tableName)}`,
+                ],
+                { timeoutMs }
+              );
+            } finally {
+              if (prepared.kind === 'staged') await prepared.cleanup();
+            }
             const failed = outcomes.find((entry) => entry.status !== 'success' && entry.status !== 'too-large');
             if (outcomes.length !== 3 || failed !== undefined) {
               notice('error', 'sqlWorkspace.handoff.tableFailed', {
@@ -145,10 +159,23 @@ export function useSqlResultHandoffs({
             onTableCreated();
             return true;
           }
-          const outcome = await executeQuery(
-            `CREATE TABLE ${quoteSqlIdentifier(tableName)} AS ${readSource};`,
-            { timeoutMs }
-          );
+          const prepared = await prepareCrossSourceStatement(readSource, { timeoutMs });
+          if (prepared.kind === 'failure') {
+            notice('error', 'sqlWorkspace.handoff.tableFailed', {
+              detail: prepared.outcome.errorMessage ?? prepared.outcome.status,
+            });
+            return false;
+          }
+          const sourceSql = prepared.kind === 'staged' ? prepared.rewrittenSql : prepared.sql;
+          let outcome;
+          try {
+            outcome = await executeCrossSourceQuery(
+              `CREATE TABLE ${quoteSqlIdentifier(tableName)} AS ${sourceSql};`,
+              { timeoutMs }
+            );
+          } finally {
+            if (prepared.kind === 'staged') await prepared.cleanup();
+          }
           if (outcome.status !== 'success') {
             notice('error', 'sqlWorkspace.handoff.tableFailed', {
               detail: outcome.errorMessage ?? outcome.status,

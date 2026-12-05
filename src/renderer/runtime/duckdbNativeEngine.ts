@@ -82,6 +82,7 @@ export async function openNativeEngine(
     },
     readFile: name => unwrap(bridge.readFile(engineId, name)),
     filePath: name => `${filesDir}${separator}${name}`,
+    nativeEngineId: engineId,
     // JSON, ICU and Parquet are compiled into the native library.
     loadJsonExtension: async () => true,
   };

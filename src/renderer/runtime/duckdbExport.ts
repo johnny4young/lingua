@@ -1,6 +1,7 @@
 import { splitSqlStatements } from '../../shared/sqlStatements';
 import type { SqlColumnMetadata } from '../../shared/sqlWorkspace';
-import { executeQuery, getDuckDbEngine, type DuckDbExecuteOutcome, type ExecuteQueryOptions } from './duckdbClient';
+import { getDuckDbEngine, type DuckDbExecuteOutcome, type ExecuteQueryOptions } from './duckdbClient';
+import { executeCrossSourceQuery, prepareCrossSourceStatement } from './sqlCrossSourceClient';
 
 /** A full-result export that DuckDB stopped, refused or could not run. */
 export class SqlExportError extends Error {
@@ -35,15 +36,22 @@ export async function copyQueryToBytes(
   }
   const name = `lingua_export_${crypto.randomUUID()}.${extension}`;
   await engine.registerEmptyFile(name);
+  const prepared = await prepareCrossSourceStatement(asSubquery(sql), options);
+  if (prepared.kind === 'failure') {
+    await engine.dropFile?.(name).catch(() => {});
+    throw failure(prepared.outcome);
+  }
+  const innerSql = prepared.kind === 'staged' ? prepared.rewrittenSql : prepared.sql;
   try {
     // The newline keeps a trailing line comment from swallowing the closing parenthesis.
     const target = (engine.filePath?.(name) ?? name).replaceAll("'", "''");
-    const outcome = await executeQuery(`COPY (\n${asSubquery(sql)}\n) TO '${target}' (${copyOptions})`, options);
+    const outcome = await executeCrossSourceQuery(`COPY (\n${innerSql}\n) TO '${target}' (${copyOptions})`, options);
     if (outcome.status !== 'success') throw failure(outcome);
     const count = Number(outcome.rows[0]?.['Count'] ?? Number.NaN);
     const bytes = await engine.readFile(name);
     return { bytes, rowCount: Number.isFinite(count) ? count : 0 };
   } finally {
+    if (prepared.kind === 'staged') await prepared.cleanup();
     await engine.dropFile?.(name).catch(() => {});
   }
 }
@@ -66,7 +74,7 @@ export async function streamQueryRows(
 ): Promise<{ columns: SqlColumnMetadata[]; rows: Array<Record<string, unknown>>; truncated: boolean }> {
   const { batchSize = 5_000, onProgress, maxCells = Number.POSITIVE_INFINITY, maxBytes = Number.POSITIVE_INFINITY, ...rest } = options;
   const { cap: rowCap, ...query } = rest;
-  const outcome = await executeQuery(sql, { ...query, keepCursor: true });
+  const outcome = await executeCrossSourceQuery(sql, { ...query, keepCursor: true });
   if (outcome.status !== 'success' && outcome.status !== 'too-large') throw failure(outcome);
   const cap = Math.min(rowCap, Math.floor(maxCells / Math.max(1, outcome.columns.length)));
   let cursor = outcome.cursor;

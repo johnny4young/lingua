@@ -317,6 +317,17 @@ describe('running statements', () => {
     expect(await svc.execute(1, 'r4', prod, 'SELECT 1', { timeoutMs: 1_000 })).toMatchObject({ status: 'success' });
   });
 
+  it('runs a forced read-only stage on its own session and never read-write, even when readWrite is passed too', async () => {
+    const { svc, sent } = service(() => ok);
+    const dev = ((await svc.save(pg, undefined, 'pw')) as { connection: { id: string } }).connection.id;
+    const ro = ((await svc.save({ ...pg, name: 'orders-ro', readOnly: true }, undefined, 'pw')) as { connection: { id: string } }).connection.id;
+    await svc.execute(1, 'x1', dev, 'DELETE FROM orders', { timeoutMs: 1_000, forceReadOnly: true, readWrite: { confirmName: 'orders-dev' } });
+    await svc.execute(1, 'x2', ro, 'SELECT 1', { timeoutMs: 1_000, forceReadOnly: true });
+    const executes = sent.filter((body) => body.type === 'execute');
+    expect(executes.map((body) => body.readWrite)).toEqual([false, false]);
+    expect(executes.map((body) => (body.config as { connectionId: string }).connectionId)).toEqual([`${dev}#xro`, `${ro}#xro`]);
+  });
+
   it('on SQL Server runs only a proven single query without the typed name, since its batches need no semicolons', async () => {
     const { svc, sent } = service(() => ok);
     const prod = ((await svc.save({ ...pg, name: 'erp-prod', engine: 'sqlserver', port: 1433, env: 'prod', readOnly: true }, undefined, 'pw')) as { connection: { id: string } }).connection.id;

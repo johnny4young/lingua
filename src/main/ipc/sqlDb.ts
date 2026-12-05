@@ -17,9 +17,11 @@ import { isClientFile } from '../sqlImport/clientFiles';
 import { ENV_FILES, envCandidates } from '../sqlImport/envFile';
 import { resolveCapabilityPath } from './projectCapabilities';
 import { parseRowEditChanges, type RowEditChanges } from '../../shared/sqlRowEdits';
-import { SQL_DB_IMPORT_SOURCES, SQL_DB_OBJECT_KINDS, type SqlDbEditTable, type SqlDbImportCandidate, type SqlDbImportSource, type SqlDbSecretKind, type SqlDbFileKind, type SqlDbIntrospect, type SqlDbObjectKind, type SqlDbRunOptions, type SqlDbTarget } from '../../shared/sqlDb';
+import { SQL_DB_IMPORT_SOURCES, SQL_DB_OBJECT_KINDS, type SqlDbEditTable, type SqlDbImportCandidate, type SqlDbImportSource, type SqlDbSecretKind, type SqlDbFileKind, type SqlDbIntrospect, type SqlDbObjectKind, type SqlDbRunOptions, type SqlDbStageRemoteRequest, type SqlDbTarget } from '../../shared/sqlDb';
+import { isSqlLocalId } from '../../shared/sqlLocal';
 import { MAX_QUERY_BYTES, MAX_QUERY_TIMEOUT_MS } from '../../shared/sqlWorkspace';
 import { registerOwnerCleanup } from '../runners/ownerReset';
+import type { CrossSourceStager } from '../sqlCrossSource';
 import type { SqlDbService } from '../sqlDbService';
 import { validatedHandle } from './typedHandle';
 
@@ -71,10 +73,12 @@ function runOptions(value: unknown, channel: string): SqlDbRunOptions {
   if (!value || typeof value !== 'object') return fail(channel);
   const record = value as Record<string, unknown>;
   const timeoutMs = count(record.timeoutMs, MAX_QUERY_TIMEOUT_MS, channel);
-  if (record.readWrite === undefined) return { timeoutMs };
+  if (record.forceReadOnly !== undefined && typeof record.forceReadOnly !== 'boolean') return fail(channel);
+  const forceReadOnly = record.forceReadOnly === true ? { forceReadOnly: true as const } : {};
+  if (record.readWrite === undefined) return { timeoutMs, ...forceReadOnly };
   const readWrite = record.readWrite as Record<string, unknown> | null;
   if (!readWrite || typeof readWrite.confirmName !== 'string' || readWrite.confirmName.length > 200) return fail(channel);
-  return { timeoutMs, readWrite: { confirmName: readWrite.confirmName } };
+  return { timeoutMs, ...forceReadOnly, readWrite: { confirmName: readWrite.confirmName } };
 }
 
 const MAX_NAME = 256;
@@ -151,7 +155,11 @@ const realOrSelf = (file: string) => {
   }
 };
 
-export function registerSqlDbHandlers(service: SqlDbService, blockedPath: (filePath: string) => string | null): void {
+export function registerSqlDbHandlers(
+  service: SqlDbService,
+  blockedPath: (filePath: string) => string | null,
+  crossSource?: CrossSourceStager
+): void {
   /** Outside protected folders, or exactly a client's own file in an app-data folder; checked as given and after symlinks. */
   const importReadable = (source: SqlDbImportSource, file: string) =>
     [file, realOrSelf(file)].every((candidate) => {
@@ -162,7 +170,10 @@ export function registerSqlDbHandlers(service: SqlDbService, blockedPath: (fileP
   const watched = new Map<number, () => void>();
   // Runs belong to the renderer that started them and end with it.
   const own = (sender: Electron.WebContents): number =>
-    registerOwnerCleanup(sender, watched, id => service.releaseOwner(id));
+    registerOwnerCleanup(sender, watched, id => {
+      service.releaseOwner(id);
+      crossSource?.releaseOwner(id);
+    });
 
   validatedHandle('sql-db:catalog', (args) => (args.length === 0 ? ([] as []) : fail('sql-db:catalog')), () => service.catalog());
 
@@ -364,5 +375,34 @@ export function registerSqlDbHandlers(service: SqlDbService, blockedPath: (fileP
       return [connectionId(args[0], 'sql-db:apply-edits'), table, changes, confirmName] as [string, SqlDbEditTable, RowEditChanges, string | undefined];
     },
     (_event, id, table, changes, confirmName) => service.applyEdits(id, table, changes, confirmName)
+  );
+
+  validatedHandle(
+    'sql-db:stage-remote',
+    (args) => {
+      if (args.length !== 1 || !args[0] || typeof args[0] !== 'object') return fail('sql-db:stage-remote');
+      const record = args[0] as Record<string, unknown>;
+      const engineId = isSqlLocalId(record.engineId) ? record.engineId : fail('sql-db:stage-remote');
+      const parsed: SqlDbStageRemoteRequest = {
+        stageId: runId(record.stageId, 'sql-db:stage-remote'),
+        engineId,
+        target: bounded(record.target, MAX_NAME, 'sql-db:stage-remote'),
+        sql: sql(record.sql, 'sql-db:stage-remote'),
+        timeoutMs: count(record.timeoutMs, MAX_QUERY_TIMEOUT_MS, 'sql-db:stage-remote'),
+      };
+      return [parsed] as [SqlDbStageRemoteRequest];
+    },
+    async (event, request) => {
+      if (!crossSource) {
+        return { ok: false, status: 'sql-error', errorMessage: 'Cross-source staging is unavailable in this build.' } as const;
+      }
+      return crossSource.stageRemote(own(event.sender), request);
+    }
+  );
+
+  validatedHandle(
+    'sql-db:cancel-stage-remote',
+    (args) => (args.length === 1 ? ([runId(args[0], 'sql-db:cancel-stage-remote')] as [string]) : fail('sql-db:cancel-stage-remote')),
+    async (event, stageId) => (crossSource ? crossSource.cancelStageRemote(own(event.sender), stageId) : { cancelled: false })
   );
 }

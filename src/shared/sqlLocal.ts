@@ -86,8 +86,9 @@ export interface SqlLocalBridge {
   unmountFolder?: () => Promise<{ ok: true }>;
 }
 
-/** Names the client generates for import and export files; nothing else is a file name. */
-const SQL_LOCAL_FILE_NAME = /^lingua_(?:import|export)_[A-Za-z0-9-]{1,64}\.(?:csv|tsv|json|ndjson|parquet|md|sql|xlsx)$/;
+/** Names the client generates for import, export, and cross-source staging files; nothing else is a file name. */
+const SQL_LOCAL_FILE_NAME =
+  /^lingua_(?:(?:import|export)_[A-Za-z0-9-]{1,64}\.(?:csv|tsv|json|ndjson|parquet|md|sql|xlsx)|remote_[A-Za-z0-9-]{1,64}\.ndjson)$/;
 
 export const isSqlLocalFileName = (value: unknown): value is string =>
   typeof value === 'string' && SQL_LOCAL_FILE_NAME.test(value);

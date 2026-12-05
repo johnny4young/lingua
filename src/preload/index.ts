@@ -300,6 +300,8 @@ contextBridge.exposeInMainWorld('lingua', {
     importEnv: (rootId) => typedInvoke('sql-db:import-env', rootId),
     exportCatalog: () => typedInvoke('sql-db:export'),
     applyEdits: (connectionId, table, changes, confirmName) => typedInvoke('sql-db:apply-edits', connectionId, table, changes, confirmName),
+    stageRemote: (request) => typedInvoke('sql-db:stage-remote', request),
+    cancelStageRemote: (stageId) => typedInvoke('sql-db:cancel-stage-remote', stageId),
   } satisfies SqlDbBridge,
 
   // Native Local SQL engine; main keeps every path and serves ids only to this window.

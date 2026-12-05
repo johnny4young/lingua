@@ -24,6 +24,7 @@ import { registerSecretHandlers } from './ipc/secrets';
 import { createSecretStore, resolveSecretsDir } from './secretStore';
 import { registerSqlDbHandlers } from './ipc/sqlDb';
 import { registerSqlLocalHandlers } from './ipc/sqlLocal';
+import { createCrossSourceStager } from './sqlCrossSource';
 import { createSqlDbService } from './sqlDbService';
 import { createConnectionCatalog, resolveConnectionCatalogPath } from './sqlConnectionCatalog';
 import { createSystemSshTargets } from './sqlSsh/sshTargets';
@@ -502,19 +503,21 @@ function registerPrimaryInstance() {
       registerLicenseHandlers(licenseRuntime);
       const secretStore = createSecretStore({ dir: resolveSecretsDir(userDataDir), safeStorage });
       registerSecretHandlers(secretStore);
-      registerSqlDbHandlers(
-        createSqlDbService({
-          catalog: createConnectionCatalog(resolveConnectionCatalogPath(userDataDir)),
-          secrets: secretStore,
-          host: sqlHost,
-          tier: async () => licenseTier((await licenseRuntime).getSnapshot()),
-          blockedPath: blockedPathFamily,
-          ssh: createSystemSshTargets(userDataDir, blockedPathFamily),
-        }),
-        blockedPathFamily
-      );
       const sqlLocalAvailable = nativeSqlEngineAvailable();
       sqlLocalService = createSqlLocalService({ createHost: createSqlLocalHost, root: path.join(userDataDir, 'sql-local'), available: () => sqlLocalAvailable });
+      const sqlDbService = createSqlDbService({
+        catalog: createConnectionCatalog(resolveConnectionCatalogPath(userDataDir)),
+        secrets: secretStore,
+        host: sqlHost,
+        tier: async () => licenseTier((await licenseRuntime).getSnapshot()),
+        blockedPath: blockedPathFamily,
+        ssh: createSystemSshTargets(userDataDir, blockedPathFamily),
+      });
+      registerSqlDbHandlers(
+        sqlDbService,
+        blockedPathFamily,
+        createCrossSourceStager({ dbService: sqlDbService, getLocalService: () => sqlLocalService })
+      );
       registerSqlLocalHandlers(sqlLocalService, blockedPathFamily);
 
       registerProtocolClient(userDataProfile);

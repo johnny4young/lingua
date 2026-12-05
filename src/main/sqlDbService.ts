@@ -597,23 +597,31 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
         failedRun(entry?.engine ?? 'postgres', Math.round(performance.now() - started), status, message, fix);
       const entry = await connection(connectionId);
       if (!entry) return fail('connection-failed', 'Unknown connection.');
-      const { writes, refusal } = runGuard(entry, sql, options);
+      const effectiveEntry =
+        options.forceReadOnly && !entry.readOnly && entry.engine !== 'duckdb'
+          ? { ...entry, readOnly: true }
+          : entry;
+      const { writes, refusal } = runGuard(effectiveEntry, sql, options.forceReadOnly ? { timeoutMs: options.timeoutMs } : options);
       if (refusal) return fail('sql-error', refusal, 'confirm-needed');
+      // A forced read-only run gets its own session, so it never closes the editor's cursor on this connection.
+      const sessionId = options.forceReadOnly ? `${entry.id}#xro` : entry.id;
+      const hostReadWrite = !options.forceReadOnly && Boolean(options.readWrite) && writes;
       const key = hostRunId(owner, runId);
       // Drop settled cursors on the same connection, but keep still-in-flight runs reachable by cancel().
       for (const [other, prior] of runs) {
-        if (prior.owner !== owner || prior.connectionId !== connectionId) continue;
+        if (prior.owner !== owner || prior.connectionId !== sessionId) continue;
         if (prior.abort) prior.superseded = true;
         else runs.delete(other);
       }
       const abort = new AbortController();
-      const run: OpenRun = { owner, connectionId, graceMs: cancelGraceMs(entry.engine), abort };
+      const run: OpenRun = { owner, connectionId: sessionId, graceMs: cancelGraceMs(entry.engine), abort };
       runs.set(key, run);
       let timedOut = false;
       try {
-        const { config } = await configFor(entry);
+        const { config: baseConfig } = await configFor(effectiveEntry);
+        const config = sessionId === entry.id ? baseConfig : { ...baseConfig, connectionId: sessionId };
         const window = { maxRows: MAX_RESULT_ROWS, maxBytes: MAX_RESULT_PREVIEW_BYTES };
-        const request = ask('execute', [config, key, sql, Boolean(options.readWrite) && writes, window], {
+        const request = ask('execute', [config, key, sql, hostReadWrite, window], {
           timeoutMs: options.timeoutMs + run.graceMs + 5_000,
           signal: abort.signal,
           abortGraceMs: run.graceMs,

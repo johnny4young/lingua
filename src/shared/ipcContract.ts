@@ -320,6 +320,14 @@ interface IpcInvokeContract {
     args: [connectionId: string, table: import('./sqlDb').SqlDbEditTable, changes: import('./sqlRowEdits').RowEditChanges, confirmName?: string];
     result: import('./sqlDb').SqlDbApplyResult;
   };
+  'sql-db:stage-remote': {
+    args: [request: import('./sqlDb').SqlDbStageRemoteRequest];
+    result: import('./sqlDb').SqlDbStageRemoteResult;
+  };
+  'sql-db:cancel-stage-remote': {
+    args: [stageId: string];
+    result: { cancelled: boolean };
+  };
 
   // ------------------------------------------------ native Local SQL engine
   'sql-local:status': { args: []; result: import('./sqlLocal').SqlLocalStatus };
@@ -847,6 +855,8 @@ export const IPC_INVOKE_CHANNELS = [
   'sql-db:import-env',
   'sql-db:export',
   'sql-db:apply-edits',
+  'sql-db:stage-remote',
+  'sql-db:cancel-stage-remote',
   'sql-local:status',
   'sql-local:open',
   'sql-local:connect',

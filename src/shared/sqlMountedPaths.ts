@@ -253,7 +253,7 @@ function isAllowedExportTarget(target: string, filesPrefix: string): boolean {
     if (slash <= 0) return false;
     const dir = normalized.slice(0, slash);
     const base = normalized.slice(slash + 1);
-    return dir === filesPrefix && isSqlLocalFileName(base);
+    return dir === filesPrefix && base.startsWith('lingua_export_') && isSqlLocalFileName(base);
   } catch {
     return false;
   }

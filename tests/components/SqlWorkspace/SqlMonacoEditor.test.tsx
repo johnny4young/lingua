@@ -640,7 +640,7 @@ describe('SqlMonacoEditor', () => {
       ],
     });
 
-    expect(harness.completionProvider?.triggerCharacters).toEqual(['.']);
+    expect(harness.completionProvider?.triggerCharacters).toEqual(['.', "'"]);
     expect(harness.actions.map((a) => a.id)).toContain('lingua.sql.format');
     act(() => harness.actions.find((a) => a.id === 'lingua.sql.format')?.run());
     expect(onFormatShortcut).toHaveBeenCalledOnce();

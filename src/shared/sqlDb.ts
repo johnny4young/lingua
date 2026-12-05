@@ -6,6 +6,7 @@
 
 import type { SqlColumnMetadata, SqlPhaseTimings, SqlQueryStatus } from './sqlWorkspace';
 import type { SqlConnectionDraft, SqlConnectionV1, SqlRemoteEngine } from './sqlConnections';
+import type { LocalCopyColumn } from './sqlCopyToLocal';
 import type { RowEditChanges, RowEditFailure } from './sqlRowEdits';
 import type { SecretStorageMode } from './secretVault';
 
@@ -55,6 +56,8 @@ export interface SqlDbRunOptions {
   timeoutMs: number;
   /** Lift read-only for this run only; main requires the typed connection name for prod. */
   readWrite?: { confirmName: string };
+  /** Forces a read-only session/transaction even when the saved connection allows writes (used by `remote(...)`). */
+  forceReadOnly?: true;
 }
 
 export interface SqlDbRunResult {
@@ -262,6 +265,33 @@ export type SqlDbApplyResult =
       edit?: RowEditFailure;
     };
 
+export interface SqlDbStageRemoteRequest {
+  stageId: string;
+  engineId: string;
+  target: string;
+  sql: string;
+  timeoutMs: number;
+}
+
+export type SqlDbStageRemoteResult =
+  | {
+      ok: true;
+      columns: LocalCopyColumn[];
+      /** Registered staging file inside the window's native Local DuckDB `filesDir`; absent when `rowCount` is 0. */
+      fileName?: string;
+      rowCount: number;
+      connectionId: string;
+      connectionName: string;
+    }
+  | {
+      ok: false;
+      status: SqlQueryStatus;
+      errorMessage: string;
+      fix?: SqlDbFixHint;
+      connectionId?: string;
+      connectionName?: string;
+    };
+
 /** `window.lingua.db` on desktop; the web build has its own for session-only connections. */
 export interface SqlDbBridge {
   catalog(): Promise<SqlDbCatalogView>;
@@ -287,5 +317,8 @@ export interface SqlDbBridge {
   exportCatalog(): Promise<SqlDbExportResult>;
   /** Applies staged edits to one table in one transaction; main rebuilds the SQL and checks the primary key itself. */
   applyEdits(connectionId: string, table: SqlDbEditTable, changes: RowEditChanges, confirmName?: string): Promise<SqlDbApplyResult>;
+  /** Stages a read-only `remote(connection, query)` result directly from `sqlHost` into `sqlLocal` in main without crossing renderer IPC. */
+  stageRemote?: (request: SqlDbStageRemoteRequest) => Promise<SqlDbStageRemoteResult>;
+  cancelStageRemote?: (stageId: string) => Promise<{ cancelled: boolean }>;
 }
 

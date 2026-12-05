@@ -38,7 +38,7 @@ describe('sql-db IPC handlers', () => {
 
   it('registers every channel', () => {
     expect([...handlers.keys()].sort()).toEqual(
-      ['catalog', 'save', 'delete', 'open-adhoc', 'session-password', 'test', 'execute', 'fetch', 'cancel', 'close-run', 'estimate', 'introspect', 'trust-host-key', 'ssh-info', 'pick-file', 'import-file', 'import-env', 'export', 'apply-edits'].map((name) => `sql-db:${name}`).sort()
+      ['catalog', 'save', 'delete', 'open-adhoc', 'session-password', 'test', 'execute', 'fetch', 'cancel', 'close-run', 'estimate', 'introspect', 'trust-host-key', 'ssh-info', 'pick-file', 'import-file', 'import-env', 'export', 'apply-edits', 'stage-remote', 'cancel-stage-remote'].map((name) => `sql-db:${name}`).sort()
     );
   });
 
