@@ -235,10 +235,20 @@ describe('dependency override hygiene', () => {
       const tar = names.filter(name => name.startsWith('tar@'));
       expect(tar.length).toBeGreaterThan(0);
       for (const name of tar) {
-        const match = /^tar@7\.5\.(\d+)$/u.exec(name);
+        const match = /^tar@8\.(\d+)\.(\d+)$/u.exec(name);
         expect(match, name).not.toBeNull();
-        expect(Number(match![1]), name).toBeGreaterThanOrEqual(24);
+        const [minor, patch] = [Number(match![1]), Number(match![2])];
+        expect(minor > 1 || (minor === 1 && patch >= 7), name).toBe(true);
       }
+      // Every glob 7 release is vulnerable; asar 4 and the optional Squirrel
+      // peer keep the old line out of the packaging graph.
+      for (const name of names.filter(n => n.startsWith('glob@'))) {
+        expect(name, name).not.toMatch(/^glob@[1-7]\./u);
+      }
+      expect(
+        names.some(name => name.startsWith('electron-winstaller@')),
+        'electron-winstaller'
+      ).toBe(false);
       for (const name of names.filter(n => n.startsWith('cross-spawn@'))) {
         expect(name, name).toMatch(/^cross-spawn@7\.(?:[1-9]|\d{2,})\./u);
       }
