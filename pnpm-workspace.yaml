@@ -28,9 +28,9 @@ supportedArchitectures:
 allowBuilds:
   electron: true
   esbuild: true
-  # electron-builder still pulls electron-winstaller for its optional Squirrel
-  # target. Lingua uses NSIS; explicitly deny its download script. Omitting
-  # this decision makes clean CI installs fail with ERR_PNPM_IGNORED_BUILDS.
+  # electron-winstaller only serves the optional Squirrel target. Lingua uses
+  # NSIS and packageExtensions below keeps it out of the graph; the explicit
+  # deny stays so a future peer change cannot run its download script.
   electron-winstaller: false
   # Root deploy-web uses Wrangler for Cloudflare Pages direct uploads.
   # Wrangler's install graph needs workerd and sharp build scripts.
@@ -40,6 +40,16 @@ allowBuilds:
   # ssh2 (SQL host tunnels) only compiles an optional native crypto binding;
   # denied, ssh2 runs on its JS crypto.
   ssh2: false
+
+# app-builder-lib declares electron-builder-squirrel-windows as a peer for the
+# Squirrel.Windows target only. Lingua ships Windows as NSIS, so mark that peer
+# optional instead of installing electron-winstaller, whose temp > rimraf 2
+# chain carried a vulnerable glob 7.
+packageExtensions:
+  'app-builder-lib':
+    peerDependenciesMeta:
+      electron-builder-squirrel-windows:
+        optional: true
 
 # Reject git/tarball subdependencies; all tooling resolves from the registry.
 blockExoticSubdeps: true
@@ -120,10 +130,23 @@ overrides:
   "@xmldom/xmldom@0.8": "^0.8.15"
   "@xmldom/xmldom@0.9": "^0.9.12"
   # tar 7 feeds electron-builder's packaging chain (app-builder-lib, node-gyp
-  # 12). 7.5.24 is the last 7.x fix (GHSA-ph3c-p786-j4rp); the rest of the
-  # 2026 tar advisories need tar 8, whose stream-free API breaks node-gyp's
-  # piped extract. Removing the residual Forge graph also removes tar 6.
-  "tar@7": "^7.5.24"
+  # 12). 7.5.24 was the last 7.x fix (GHSA-ph3c-p786-j4rp); the rest of the
+  # 2026 tar advisories need tar 8. tar 8's stream-free API breaks node-gyp
+  # 12's piped extract, so node-gyp moves to 13, which depends on tar 8
+  # itself and keeps the CLI that @electron/rebuild forks. app-builder-lib
+  # only calls tar's file-based create/extract, which tar 8 keeps.
+  "tar@7": "^8.1.7"
+  "node-gyp@12": "^13.2.0"
+  # @electron/asar 3.4.1 (pinned by app-builder-lib and @electron/universal)
+  # is the last root consumer of glob 7, and every glob 7 release is
+  # vulnerable. app-builder-lib already loads asar through dynamic import,
+  # and asar 4 (ESM, Node >= 22.12) keeps the named exports both callers use.
+  "@electron/asar@3": "^4.3.4"
+  # minimatch 9 (@electron/universal) and 10 (app-builder-lib) have no
+  # backport for the advisories fixed in 11.0.1 and 11.0.8. Both callers only
+  # use the minimatch and Minimatch named exports, which 11 keeps.
+  "minimatch@9": "^11.0.12"
+  "minimatch@10": "^11.0.12"
   # cross-spawn <7.1.0 lets batch-file arguments inject commands on Windows
   # (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh); packaging and the MCP client
   # spawn through it.

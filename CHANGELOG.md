@@ -29,6 +29,7 @@ The format follows Keep a Changelog and groups changes by release.
 - Project terminal links open: `Cmd/Ctrl+click` opens a web link the shell prints, plain or as an OSC 8 hyperlink, in your browser instead of showing an untranslated prompt and doing nothing, and hovering a hyperlink shows its real target. While the terminal has focus, programs such as `nvim`, `tmux` and coding agents can copy to the clipboard with OSC 52 (never read it), and emoji and wide characters line up using Unicode 11 widths.
 - Project terminal keeps the last output of a shell that exits while output is backed up, sends each character's acknowledgement once (replayed scrollback no longer counts twice, and output still unparsed when the terminal closes is no longer left owed), no longer resends the PTY size when the terminal remounts, and leaves `Ctrl+S`/`Ctrl+Q` to the shell instead of letting them override flow control.
 - FastAPI hello project template works again: its `requirements.txt` keeps `opentelemetry-api` below 1.46, whose release made a fresh FastAPI install answer every request with HTTP 500.
+- Desktop packaging dependencies: move the electron-builder chain to tar 8 (with node-gyp 13), @electron/asar 4 and minimatch 11, and stop installing the unused Squirrel.Windows toolchain, so the root install no longer carries the vulnerable glob 7, tar 7 and minimatch 9 and 10 lines that Dependabot could not update.
 
 ## [2.5.0] — 2026-12-01
 
