@@ -323,7 +323,8 @@ describe('ProjectReplace', () => {
     await waitFor(() => {
       expect(mockSetTabContentFromDisk).toHaveBeenCalledWith(
         'tab-a',
-        'const newName = 1;\n'
+        'const newName = 1;\n',
+        expect.stringMatching(/^[a-f0-9]{64}$/)
       );
     });
     expect(mockRead).toHaveBeenCalledWith('root-proj', 'a.ts');

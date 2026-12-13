@@ -1,5 +1,6 @@
 import i18next from 'i18next';
 import { asRelativePath, asRootId } from '../../shared/fs/brandedIds';
+import { computeContentHash } from '../../shared/contentHash';
 import { useEditorStore } from '../stores/editorStore';
 import { useUIStore } from '../stores/uiStore';
 import type { FileTab } from '../types/editor';
@@ -17,6 +18,7 @@ export interface ReloadCandidate {
   tabId: string;
   tabName: string;
   diskSnapshot: string;
+  diskHash?: string;
   isDirty: boolean;
   notebookSnapshot?: string | null;
   rootId?: string;
@@ -90,11 +92,17 @@ async function readReloadCandidate(tabId: string): Promise<ReloadCandidate | nul
     const { readNotebookReloadCandidate } = await import('./notebookDocumentExternalReload');
     return readNotebookReloadCandidate(tab, latestTab, rawDiskContent);
   }
+  const diskHash = await computeContentHash(rawDiskContent).catch(() => undefined);
+  const afterHashTab = useEditorStore.getState().tabs.find(candidate => candidate.id === tabId);
+  if (!afterHashTab || afterHashTab.rootId !== tab.rootId || afterHashTab.relativePath !== tab.relativePath)
+    return null;
+  if (rawDiskContent === afterHashTab.content) return null;
   return {
     tabId,
-    tabName: latestTab.name,
+    tabName: afterHashTab.name,
     diskSnapshot: rawDiskContent,
-    isDirty: latestTab.isDirty,
+    diskHash,
+    isDirty: afterHashTab.isDirty,
   };
 }
 
@@ -114,7 +122,9 @@ async function applyReloadCandidate(
     const { applyNotebookReloadCandidate } = await import('./notebookDocumentExternalReload');
     return applyNotebookReloadCandidate(tab, candidate, confirmDirtyReload, alreadyConfirmed);
   }
-  useEditorStore.getState().setTabContentFromDisk(candidate.tabId, candidate.diskSnapshot);
+  useEditorStore
+    .getState()
+    .setTabContentFromDisk(candidate.tabId, candidate.diskSnapshot, candidate.diskHash);
   return true;
 }
 
