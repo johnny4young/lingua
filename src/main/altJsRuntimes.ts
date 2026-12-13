@@ -343,7 +343,7 @@ export function registerAltJsRuntimeHandlers(): void {
   // typed IPC contract type-checks each one and the ipcContract drift test
   // can statically see them.
   typedHandle('deno:detect', async (_event, userEnv?: Record<string, string>, force?: boolean) =>
-    detectAltRuntime('deno', userEnv, force === true)
+    detectAltRuntime('deno', normalizeStringMap(userEnv), force === true)
   );
   typedHandle('deno:run', async (event, source: string, options?: AltJsRunInvokeOptions) =>
     typeof source === 'string'
@@ -353,7 +353,7 @@ export function registerAltJsRuntimeHandlers(): void {
   typedHandle('deno:stop', async (event, runId: string) => stopAltRun(runId, event.sender.id));
 
   typedHandle('bun:detect', async (_event, userEnv?: Record<string, string>, force?: boolean) =>
-    detectAltRuntime('bun', userEnv, force === true)
+    detectAltRuntime('bun', normalizeStringMap(userEnv), force === true)
   );
   typedHandle('bun:run', async (event, source: string, options?: AltJsRunInvokeOptions) =>
     typeof source === 'string'

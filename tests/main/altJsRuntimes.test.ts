@@ -335,4 +335,18 @@ describe('Deno & Bun runtimes', () => {
     await expect(promise).resolves.toMatchObject({ kind: 'stopped' });
     expect(stopAltRun('stop-me')).toEqual({ stopped: false });
   });
+
+  it.each(['deno', 'bun'])('%s:detect handles null and non-record userEnv without throwing', async id => {
+    mocks.execFileAsync.mockResolvedValue({ stdout: `${id} 2.0.0\n`, stderr: '' });
+    const { registerAltJsRuntimeHandlers } = await import('../../src/main/altJsRuntimes');
+    registerAltJsRuntimeHandlers();
+    const detect = handlerFor<(_e: unknown, userEnv?: unknown, force?: boolean) => Promise<{ installed: boolean }>>(
+      `${id}:detect`
+    );
+
+    await expect(detect({}, null)).resolves.toMatchObject({ installed: true });
+    await expect(detect({}, 'not-an-object')).resolves.toMatchObject({ installed: true });
+    // Both normalize to host-only env, so the second call hits the detection cache.
+    expect(mocks.execFileAsync).toHaveBeenCalledTimes(1);
+  });
 });

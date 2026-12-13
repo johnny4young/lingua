@@ -405,6 +405,10 @@ export function DependenciesPanel() {
     if (!pending || pending.names.size === 0) return;
     void performInstall([...pending.names]);
   }, [performInstall]);
+  const flushBatchRef = useRef(flushBatch);
+  useEffect(() => {
+    flushBatchRef.current = flushBatch;
+  }, [flushBatch]);
 
   const queueForInstall = useCallback(
     (name: string) => {
@@ -417,9 +421,9 @@ export function DependenciesPanel() {
       if (flushTimerRef.current !== null) {
         window.clearTimeout(flushTimerRef.current);
       }
-      flushTimerRef.current = window.setTimeout(flushBatch, BATCH_WINDOW_MS);
+      flushTimerRef.current = window.setTimeout(() => flushBatchRef.current(), BATCH_WINDOW_MS);
     },
-    [ctx.canInstall, flushBatch, isInstalling]
+    [ctx.canInstall, isInstalling]
   );
 
   const handleInstallAll = useCallback(() => {
@@ -465,17 +469,16 @@ export function DependenciesPanel() {
     return () => off();
   }, [tabId, appendInstallLog]);
 
-  // Flush a pending batch when the tab changes or the panel unmounts —
-  // otherwise a click inside the coalescing window would never install.
-  // `flushBatch` changes identity with the tab, so the cleanup installs
-  // into the tab the names were queued for.
+  // Flush a pending batch only when the tab changes or the panel unmounts —
+  // otherwise a click inside the coalescing window would never install, while
+  // same-tab updates (e.g. saving filePath) keep coalescing intact.
   useEffect(() => {
     return () => {
       if (flushTimerRef.current === null) return;
       window.clearTimeout(flushTimerRef.current);
-      flushBatch();
+      flushBatchRef.current();
     };
-  }, [flushBatch]);
+  }, [tabId]);
 
   if (!detectionEnabled) {
     return (

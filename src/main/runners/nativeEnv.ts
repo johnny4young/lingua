@@ -162,5 +162,7 @@ export function combinedAllowlist(
  * can be cached. The renderer always sends an object, usually an empty one.
  */
 export function isHostEnvOnly(userEnv: Record<string, string> | undefined): boolean {
-  return userEnv === undefined || Object.keys(userEnv).length === 0;
+  if (userEnv === undefined) return true;
+  if (typeof userEnv !== 'object' || userEnv === null || Array.isArray(userEnv)) return false;
+  return Object.keys(userEnv).length === 0;
 }

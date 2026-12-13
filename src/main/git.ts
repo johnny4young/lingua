@@ -740,12 +740,14 @@ async function readHeadVersion(
       return ['', hitBuffer];
     }
     const partial = (err as { stdout?: unknown }).stdout;
+    if (Buffer.isBuffer(partial) && partial.includes(0)) return ['', true];
     const text =
       typeof partial === 'string'
         ? partial
         : Buffer.isBuffer(partial)
           ? partial.toString('utf-8')
           : '';
+    if (text.includes('\0')) return ['', true];
     return [text.slice(0, MAX_DIFF_BYTES), true];
   }
 }

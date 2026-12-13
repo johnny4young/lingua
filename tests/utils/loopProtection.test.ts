@@ -89,6 +89,13 @@ describe('Python loop protection', () => {
     expect(result.match(/__lp\d+ = 0/g)).toEqual(['__lp0 = 0']);
   });
 
+  it('still guards loops after a single-line triple-quoted string containing #', () => {
+    const code = ['banner = """a # b"""', 'while True:', '    pass'].join('\n');
+    const result = injectPythonLoopProtection(code, 100);
+    expect(result).toContain('__lp0 = 0');
+    expect(result).toContain('if __lp0 > 100: raise RuntimeError');
+  });
+
   it('injects counter before while loop and guard inside', () => {
     const code = 'while True:\n    print("hi")';
     const result = injectPythonLoopProtection(code, 100);

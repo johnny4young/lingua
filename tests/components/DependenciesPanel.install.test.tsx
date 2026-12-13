@@ -363,6 +363,42 @@ describe('Install flow', () => {
     expect(bridge.installJs.mock.calls[0]![1]).toEqual(['lodash']);
   });
 
+  it('keeps coalescing clicks when the same tab updates filePath inside the window', async () => {
+    const bridge = installMockBridge({
+      installJs: vi.fn(async () => ({
+        statuses: { lodash: 'installed', 'date-fns': 'installed' },
+        outcome: 'success' as const,
+        failureReason: null,
+        cwd: '/p',
+        exitCode: 0,
+      })),
+    });
+
+    setActiveTab({ id: 'tab-rename', filePath: '/p/a.js' });
+    seedDetection({
+      tabId: 'tab-rename',
+      rows: [
+        { name: 'lodash', status: 'detected' },
+        { name: 'date-fns', status: 'detected' },
+      ],
+      cwdHasPackageJson: true,
+    });
+    render(<DependenciesPanel />);
+
+    fireEvent.click(screen.getByTestId('dependency-install-lodash'));
+    // Saving/updating filePath on the same tab must not flush the pending batch early.
+    act(() => setActiveTab({ id: 'tab-rename', filePath: '/p/b.js' }));
+    expect(bridge.installJs).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('dependency-install-date-fns'));
+    await new Promise((r) => setTimeout(r, 700));
+
+    expect(bridge.installJs).toHaveBeenCalledTimes(1);
+    const [, names, targetPath] = bridge.installJs.mock.calls[0]!;
+    expect(targetPath).toBe('/p/b.js');
+    expect((names as string[]).sort()).toEqual(['date-fns', 'lodash']);
+  });
+
   it('names each install button after its package', () => {
     installMockBridge();
     setActiveTab({ id: 'tab-names', filePath: '/p/file.js' });

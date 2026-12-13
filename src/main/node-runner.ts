@@ -684,8 +684,13 @@ async function spawnNode(
   let args: string[];
   let cleanupTempDir: string | null = null;
   if (Buffer.byteLength(source, 'utf-8') <= NODE_INLINE_CODE_MAX_BYTES) {
-    // `--eval=`, not `-e <source>`: Node reads a source starting with `-` as an option.
-    args = [...esmImportArgs, `--input-type=${inputType}`, `--eval=${source}`];
+    // `--eval=` prevents Node from reading a leading `-` as an option;
+    // `-e ''` avoids `--eval=` rejecting empty (e.g. type-only TS) source.
+    args = [
+      ...esmImportArgs,
+      `--input-type=${inputType}`,
+      ...(source.length === 0 ? ['-e', ''] : [`--eval=${source}`]),
+    ];
   } else {
     // Guarded so a failed write (disk full, tmp unwritable) neither leaks
     // the just-created directory nor escapes as a raw IPC rejection — the

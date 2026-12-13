@@ -69,7 +69,13 @@ export function splitRunDuration(durationMs: number | null): { value: string; un
 
 /** How a newer run's duration moved against an older one: `+12 ms`, `−0.40 s`, `±0.0 ms`. */
 export function formatRunDurationDelta(olderMs: number | null, newerMs: number | null): string {
-  if (olderMs === null || newerMs === null) return '—';
+  if (
+    olderMs === null ||
+    newerMs === null ||
+    !Number.isFinite(olderMs) ||
+    !Number.isFinite(newerMs)
+  )
+    return '—';
   const delta = newerMs - olderMs;
   const sign = delta > 0 ? '+' : delta < 0 ? '−' : '±';
   return `${sign}${formatRunDuration(Math.abs(delta))}`;

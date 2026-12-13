@@ -100,8 +100,12 @@ export function useSessionRestoreBoot(smokeEnabled: boolean): boolean {
               labelKey: 'editor.restoreSession.promptCta',
               onClick: () => {
                 void (async () => {
-                  await useSessionStore.getState().restoreSession();
-                  void trackEvent('session.restored', { tabCount, source: 'prompt' });
+                  try {
+                    await useSessionStore.getState().restoreSession();
+                    void trackEvent('session.restored', { tabCount, source: 'prompt' });
+                  } catch {
+                    // The saved session stays in storage for the Restore command.
+                  }
                 })();
               },
             },

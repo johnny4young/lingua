@@ -45,8 +45,10 @@ describe('time labels', () => {
     expect(formatRunDurationDelta(20, 20)).toBe('±0.0 ms');
   });
 
-  it('has no delta when either run was never timed', () => {
+  it('has no delta when either run was never timed or is non-finite', () => {
     expect(formatRunDurationDelta(null, 20)).toBe('—');
     expect(formatRunDurationDelta(20, null)).toBe('—');
+    expect(formatRunDurationDelta(Number.NaN, 20)).toBe('—');
+    expect(formatRunDurationDelta(20, Number.POSITIVE_INFINITY)).toBe('—');
   });
 });

@@ -395,6 +395,26 @@ describe('main node runner', () => {
     );
   });
 
+  it('passes -e for empty source so Node does not reject --eval=', async () => {
+    const child = createChildProcess();
+    mocks.spawn.mockReturnValue(child);
+
+    const { registerNodeJSHandlers } = await import('../../src/main/node-runner');
+    registerNodeJSHandlers();
+    const run = handlerFor<NodeRunHandler>('node:run');
+    const promise = run({}, '', {});
+
+    await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledTimes(1));
+    child.emit('close', 0);
+    await expect(promise).resolves.toMatchObject({ kind: 'success' });
+
+    expect(mocks.spawn).toHaveBeenCalledWith(
+      'node',
+      ['--input-type=commonjs', '-e', ''],
+      expect.any(Object)
+    );
+  });
+
   it('lets explicit CommonJS extensions override package ESM defaults', async () => {
     const project = path.join(tempRoot, 'project');
     await mkdir(project, { recursive: true });

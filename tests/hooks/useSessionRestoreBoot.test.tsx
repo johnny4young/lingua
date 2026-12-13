@@ -48,4 +48,23 @@ describe('useSessionRestoreBoot', () => {
     const { result } = renderHook(() => useSessionRestoreBoot(false));
     await waitFor(() => expect(result.current).toBe(true));
   });
+
+  it('catches restore failures triggered from the ask-mode prompt CTA', async () => {
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown) => rejections.push(reason);
+    process.on('unhandledRejection', onRejection);
+    try {
+      useSettingsStore.setState({ restoreSessionMode: 'ask' });
+      held.restore = () => Promise.reject(new Error('chunk did not load'));
+      renderHook(() => useSessionRestoreBoot(false));
+      held.show?.();
+      const cta = useUIStore.getState().statusNotice?.actions?.[0];
+      expect(cta).toBeDefined();
+      cta?.onClick();
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(rejections).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onRejection);
+    }
+  });
 });

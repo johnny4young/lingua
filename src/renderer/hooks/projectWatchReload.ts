@@ -85,14 +85,14 @@ async function readReloadCandidate(tabId: string): Promise<ReloadCandidate | nul
   const latestTab = useEditorStore.getState().tabs.find(candidate => candidate.id === tabId);
   if (!latestTab || latestTab.rootId !== tab.rootId || latestTab.relativePath !== tab.relativePath)
     return null;
-  if (rawDiskContent === null || rawDiskContent === tab.content) return null;
-  if (tab.kind === 'notebook') {
+  if (rawDiskContent === null || rawDiskContent === latestTab.content) return null;
+  if (latestTab.kind === 'notebook') {
     const { readNotebookReloadCandidate } = await import('./notebookDocumentExternalReload');
     return readNotebookReloadCandidate(tab, latestTab, rawDiskContent);
   }
   return {
     tabId,
-    tabName: tab.name,
+    tabName: latestTab.name,
     diskSnapshot: rawDiskContent,
     isDirty: latestTab.isDirty,
   };
@@ -104,15 +104,18 @@ function confirmDirtyReload(): boolean {
   );
 }
 
-async function applyReloadCandidate(candidate: ReloadCandidate): Promise<void> {
+async function applyReloadCandidate(
+  candidate: ReloadCandidate,
+  alreadyConfirmed = false
+): Promise<boolean> {
   const tab = useEditorStore.getState().tabs.find(t => t.id === candidate.tabId);
-  if (!tab) return;
+  if (!tab) return false;
   if (tab.kind === 'notebook') {
     const { applyNotebookReloadCandidate } = await import('./notebookDocumentExternalReload');
-    await applyNotebookReloadCandidate(tab, candidate, confirmDirtyReload);
-    return;
+    return applyNotebookReloadCandidate(tab, candidate, confirmDirtyReload, alreadyConfirmed);
   }
   useEditorStore.getState().setTabContentFromDisk(candidate.tabId, candidate.diskSnapshot);
+  return true;
 }
 
 /** Replace `tabId` with its disk copy, confirming first when it has unsaved edits. */
@@ -120,8 +123,7 @@ export async function reloadTabFromDisk(tabId: string): Promise<boolean> {
   const candidate = await readReloadCandidate(tabId);
   if (!candidate) return false;
   if (candidate.isDirty && !confirmDirtyReload()) return false;
-  await applyReloadCandidate(candidate);
-  return true;
+  return applyReloadCandidate(candidate, candidate.isDirty);
 }
 
 async function applyBatchedReload(tabIds: ReadonlyArray<string>): Promise<void> {
@@ -129,13 +131,15 @@ async function applyBatchedReload(tabIds: ReadonlyArray<string>): Promise<void> 
     (candidate): candidate is ReloadCandidate => candidate !== null
   );
   if (candidates.length === 0) return;
-  if (candidates.some(candidate => candidate.isDirty) && !confirmDirtyReload()) {
+  const hasDirty = candidates.some(candidate => candidate.isDirty);
+  if (hasDirty && !confirmDirtyReload()) {
     trackGitExternalModificationReload('user-rejected');
     return;
   }
   for (const candidate of candidates) {
-    await applyReloadCandidate(candidate);
-    trackGitExternalModificationReload('user-accepted');
+    if (await applyReloadCandidate(candidate, hasDirty)) {
+      trackGitExternalModificationReload('user-accepted');
+    }
   }
 }
 

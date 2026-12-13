@@ -631,6 +631,24 @@ describe('getFileDiff', () => {
     });
   });
 
+  it('returns no text for a large binary file in HEAD that exceeds maxBuffer', async () => {
+    mocks.inner.mockResolvedValueOnce({ stdout: 'git version 2.45.2\n', stderr: '' });
+    mocks.inner.mockResolvedValueOnce({ stdout: `${workdir}\n`, stderr: '' });
+    mocks.inner.mockRejectedValueOnce(
+      Object.assign(new Error('stdout maxBuffer length exceeded'), {
+        stdout: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02]),
+      })
+    );
+    const filePath = path.join(workdir, 'large.png');
+    writeFileSync(filePath, Buffer.from([0x89, 0x50, 0x00, 0x01]));
+    const { getFileDiff } = await import('../../src/main/git');
+    expect(await getFileDiff(workdir, filePath)).toEqual({
+      originalContent: '',
+      modifiedContent: '',
+      truncated: true,
+    });
+  });
+
   it('returns empty `originalContent` for an untracked file (no HEAD entry)', async () => {
     mocks.inner.mockResolvedValueOnce({
       stdout: 'git version 2.45.2\n',
