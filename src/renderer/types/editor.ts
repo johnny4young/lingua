@@ -202,7 +202,7 @@ export interface FileTab {
  *
  * When both are supplied, `tabId` wins since it's the tighter identity.
  */
-export interface SaveTabTargetOverride {
+interface SaveTabTargetOverride {
   rootId: string;
   relativePath: string;
   filePath: string;
