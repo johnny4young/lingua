@@ -790,6 +790,7 @@ export const IPC_INVOKE_CHANNELS = [
   'app:open-external',
   'app:consume-pending-deep-link',
   'app:consume-storage-migration-notice',
+  'app:consume-renderer-recovery',
   'app:confirm-close',
   'app:confirm-close-tab',
   'app:get-global-quick-launcher',

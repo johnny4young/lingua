@@ -22,6 +22,22 @@ export interface RichOutputBudget {
   tryConsume: (payload: unknown) => RichOutputBudgetResult;
 }
 
+const BUDGETED_PRINT_PAYLOAD_KINDS = new Set([
+  'chart',
+  'image',
+  'html',
+  'table',
+  'object',
+  'array',
+  'map',
+  'set',
+]);
+
+/** True when a print-stream payload list carries structured or media output worth budgeting. */
+export function hasBudgetedRichPayload(payloads: ReadonlyArray<{ kind: string }>): boolean {
+  return payloads.some(item => BUDGETED_PRINT_PAYLOAD_KINDS.has(item.kind));
+}
+
 /** Bounds cumulative rich-media payloads per worker run so loops cannot OOM the renderer. */
 export function createRichOutputBudget(
   maxEntries = MAX_RICH_OUTPUT_ENTRIES,
