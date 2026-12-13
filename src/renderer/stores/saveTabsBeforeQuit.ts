@@ -1,6 +1,19 @@
 import { flushNotebookDocumentDrafts } from './notebookDocumentDrafts';
 import { useEditorStore } from './editorStore';
+import { useSessionStore } from './sessionStore';
 import { useUIStore } from './uiStore';
+
+/** Drop dirty drafts on disk-backed code tabs when the user explicitly chooses Don't Save on quit. */
+export function discardDirtyFileDraftsBeforeQuit(tabIds: readonly string[]): void {
+  const editor = useEditorStore.getState();
+  for (const id of tabIds) {
+    const tab = editor.tabs.find(t => t.id === id);
+    if (tab?.filePath && tab.kind !== 'notebook') {
+      editor.markSaved(id);
+    }
+  }
+  useSessionStore.getState().saveSession();
+}
 
 /**
  * Save `tabIds` for a Save All quit. Resolves true only when nothing is left

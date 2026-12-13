@@ -32,6 +32,7 @@ import { useDeepLinks } from './hooks/useDeepLinks';
 import { useGlobalQuickLauncher } from './hooks/useGlobalQuickLauncher';
 import { useDownloadedUpdateNotice } from './hooks/useDownloadedUpdateNotice';
 import { useStorageMigrationNotice } from './hooks/useStorageMigrationNotice';
+import { useRendererRecoveryNotice } from './hooks/useRendererRecoveryNotice';
 import { useWhatsNewNotice } from './hooks/useWhatsNewNotice';
 import { useDefaultOpenFileConsumer } from './hooks/useDefaultOpenFileConsumer';
 import { useShareLinkBoot } from './hooks/useShareLinkBoot';
@@ -151,6 +152,7 @@ function AppChrome({
   // user opens Settings → Updates.
   useDownloadedUpdateNotice();
   useStorageMigrationNotice();
+  useRendererRecoveryNotice();
   useWhatsNewNotice({
     currentVersion: appInfo?.version,
     hasHandledDeepLink,
@@ -280,6 +282,8 @@ function AppChrome({
           const { saveTabsBeforeQuit } = await import('./stores/saveTabsBeforeQuit');
           if (await saveTabsBeforeQuit(dirtyTabs.map(tab => tab.id))) window.lingua.forceClose();
         } else if (response === 1) {
+          const { discardDirtyFileDraftsBeforeQuit } = await import('./stores/saveTabsBeforeQuit');
+          discardDirtyFileDraftsBeforeQuit(dirtyTabs.map(tab => tab.id));
           window.lingua.forceClose();
         }
       })();

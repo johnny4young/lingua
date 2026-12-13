@@ -139,6 +139,17 @@ export function createDocumentSaveAction(set: EditorSet, get: EditorGet) {
       });
     }
 
+    if (tab.kind !== 'notebook') {
+      // Flush dirtyContent out of localStorage right away so a crash before the 1s debounce cannot restore stale edits.
+      void import('./settingsStore')
+        .then(async ({ useSettingsStore }) => {
+          if (useSettingsStore.getState().restoreSessionMode === 'never') return;
+          const { useSessionStore } = await import('./sessionStore');
+          useSessionStore.getState().saveSession();
+        })
+        .catch(() => {});
+    }
+
     return true;
   };
 

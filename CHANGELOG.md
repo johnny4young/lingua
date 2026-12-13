@@ -25,6 +25,7 @@ The format follows Keep a Changelog and groups changes by release.
 - Integrated project terminal accelerates rendering with `@xterm/addon-webgl` (GPU texture atlas with font-ready refresh) and falls back automatically to the DOM renderer when WebGL2 is unavailable or the GPU context is lost.
 
 ### Fixed
+- Desktop windows now automatically reload when the renderer crashes or runs out of memory (with a crash-loop guard and recovery banner), preserve bounded unsaved edits for dirty file-backed tabs across reloads, and cap cumulative rich output per worker run (`200` items / `8 MB`) to prevent OOMs.
 - Project Replace with a regular expression now changes exactly the matches the preview listed: `^` and `$` anchor every line and `\s` no longer swallows line breaks, and the 100,000-replacement cap is a real cap.
 - Format Document no longer corrupts accented or non-Latin characters in a large file formatted by gofmt, rustfmt, Ruff or Black.
 - Desktop Node runs accept code that starts with `-`, such as `-1 + 2`.

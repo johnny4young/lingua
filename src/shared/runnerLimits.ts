@@ -44,3 +44,9 @@ export const MAX_CONSOLE_ENTRIES = 1000;
 
 /** Inline magic-comment emissions kept per run before coalescing to latest-per-line. */
 export const MAX_MAGIC_COMMENT_ENTRIES = 2000;
+
+/** Cumulative rich output items kept per run before truncating to protect the renderer heap. */
+export const MAX_RICH_OUTPUT_ENTRIES = 200;
+
+/** Cumulative serialized bytes of rich output allowed per run across charts, images, HTML, and display values. */
+export const MAX_RICH_OUTPUT_TOTAL_BYTES = 8 * 1024 * 1024;

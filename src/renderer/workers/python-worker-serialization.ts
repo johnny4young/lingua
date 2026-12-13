@@ -19,6 +19,11 @@ import {
   type RichOutputProgress,
 } from '../../shared/richOutput';
 import { buildProgressPayload, progressText } from '../../shared/richDisplay';
+import {
+  createRichOutputBudget,
+  RICH_OUTPUT_TRUNCATION_NOTICE,
+  type RichOutputBudget,
+} from '../../shared/richOutputBudget';
 import type { PyodideRuntime } from './python-worker-runtime';
 
 const ctx = self as unknown as Worker;
@@ -91,7 +96,10 @@ export interface PythonRichMediaBridge {
   html: (html: unknown) => void;
 }
 
-export function buildPythonRichMediaBridge(runId: string): PythonRichMediaBridge {
+export function buildPythonRichMediaBridge(
+  runId: string,
+  budget: RichOutputBudget = createRichOutputBudget()
+): PythonRichMediaBridge {
   const postRejection = (
     kind: 'chart' | 'image' | 'html',
     reason: 'invalid-src' | 'size-limit' | 'validation-failed',
@@ -107,6 +115,17 @@ export function buildPythonRichMediaBridge(runId: string): PythonRichMediaBridge
   };
 
   const postPayload = (payload: RichOutputPayload, fallbackText: string): void => {
+    const verdict = budget.tryConsume(payload);
+    if (verdict === 'exhausted') return;
+    if (verdict === 'limit-hit') {
+      ctx.postMessage({
+        type: 'console',
+        runId,
+        method: 'warn',
+        args: [RICH_OUTPUT_TRUNCATION_NOTICE],
+      });
+      return;
+    }
     ctx.postMessage({
       type: 'console',
       runId,
@@ -439,7 +458,10 @@ function progressEntry(runId: string, entry: PythonPrintEntry): { payload: RichO
  * Skips entries with empty text (e.g. `print(end='')`) to mirror the
  * legacy `postBufferedOutput` filter.
  */
-export function createPythonPrintPoster(runId: string): (entries: PythonPrintEntry[]) => void {
+export function createPythonPrintPoster(
+  runId: string,
+  budget: RichOutputBudget = createRichOutputBudget()
+): (entries: PythonPrintEntry[]) => void {
   let captureOrder = 0;
   return entries => {
     for (const entry of entries) {
@@ -453,13 +475,24 @@ export function createPythonPrintPoster(runId: string): (entries: PythonPrintEnt
       if (lines.length === 0) continue;
       const first = lines[0]!;
       const rest = lines.slice(1);
+      let payloads: RichOutputPayload[] = progress ? [progress.payload] : entry.payloads;
+      let emitTruncationNotice = false;
+      if (!progress && payloads.length > 0) {
+        const verdict = budget.tryConsume(payloads);
+        if (verdict === 'limit-hit') {
+          payloads = [];
+          emitTruncationNotice = true;
+        } else if (verdict === 'exhausted') {
+          payloads = [];
+        }
+      }
       const message: {
         type: 'console';
         captureOrder: number;
         runId: string;
         method: 'log' | 'error';
         args: string[];
-        payload: RichOutputPayload[];
+        payload?: RichOutputPayload[];
         line?: number;
         pass?: number;
       } = {
@@ -468,11 +501,20 @@ export function createPythonPrintPoster(runId: string): (entries: PythonPrintEnt
         runId,
         method: entry.method,
         args: [first],
-        payload: progress ? [progress.payload] : entry.payloads,
+        ...(payloads.length > 0 ? { payload: payloads } : {}),
       };
       if (typeof entry.line === 'number') message.line = entry.line;
       if (typeof entry.pass === 'number') message.pass = entry.pass;
       ctx.postMessage(message);
+      if (emitTruncationNotice) {
+        ctx.postMessage({
+          type: 'console',
+          captureOrder: captureOrder++,
+          runId,
+          method: 'warn',
+          args: [RICH_OUTPUT_TRUNCATION_NOTICE],
+        });
+      }
       for (const continuation of rest) {
         const continuationMessage: {
           type: 'console';
