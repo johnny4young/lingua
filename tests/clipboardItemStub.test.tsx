@@ -10,7 +10,7 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BrowserClipboardService } from 'monaco-editor/esm/vs/platform/clipboard/browser/clipboardService.js';
+import { BrowserClipboardService } from 'monaco-editor/platform/clipboard/browser/clipboardService';
 
 let unhandled: unknown[] = [];
 const recordUnhandled = (reason: unknown) => {
