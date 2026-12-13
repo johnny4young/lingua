@@ -287,9 +287,7 @@ command: `components/Plans/ComparePlansDialog.tsx` (lazy overlay
 `compare-plans`) renders `shared/plans.ts`, whose Free numbers come from
 `FREE_TIER_LIMITS` and the timeline caps, and `components/ui/ProChip.tsx` is
 the PRO mark limited features use to open it.
-`stores/proAccess.ts` (`currentProAccess`) and `hooks/useProAccess.ts` say whether a
-Pro feature is `full`, a Free `slice` under the same flag, or `locked`; the
-slice sizes live in `FREE_TIER_LIMITS`.
+The Free slice sizes live in `FREE_TIER_LIMITS` (`src/shared/entitlements.ts`).
 
 The Utilities workspace tab folds its tool list to `UtilityRail` (56 px) and
 persists the choice in `utilityWorkspaceStore.toolListOpen`; `Cmd/Ctrl+B` goes
@@ -1248,7 +1246,7 @@ Keep tests close to the behavior they validate, even though the repository uses 
 ## Related documents
 
 - [README.md](../../README.md) for setup, build, validation, and release operations
-- [ARCHITECTURE.md](../../docs/ARCHITECTURE.md) for project lifecycle, file-system IPC, and watch-state flow
+- [ARCHITECTURE.md](../../docs/ARCHITECTURE.md) for the process model and IPC contract, project lifecycle and watching, execution and debugging, SQL, HTTP and notebook boundaries
 
 Project Go/Rust definition/reference providers synchronize dirty buffers and reject version, cancellation and root changes. CodeEditor owns stable Go/Rust model paths and capability-backed navigation opening; dirty tabs are reused, not overwritten.
 

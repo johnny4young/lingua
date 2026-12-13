@@ -1,6 +1,6 @@
 # Usage reference
 
-End-user reference for running Lingua: keyboard shortcuts, deep links, plugin format, browser-vs-desktop differences, update behavior. Contributor-facing setup lives in [`DEVELOPMENT.md`](./DEVELOPMENT.md); the marketing site at [linguacode.dev](https://linguacode.dev) hosts walkthroughs and screenshots.
+End-user reference for running Lingua: keyboard shortcuts, running and debugging code, the SQL, HTTP and Utilities workspaces, projects, sharing, and what differs between the browser and the desktop app. Contributor-facing setup lives in [`DEVELOPMENT.md`](./DEVELOPMENT.md); the marketing site at [linguacode.dev](https://linguacode.dev) hosts walkthroughs and screenshots.
 
 ## Keyboard shortcuts
 
