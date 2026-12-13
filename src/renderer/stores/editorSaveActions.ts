@@ -23,7 +23,10 @@ export function createSaveActions(
     options?: SaveTabOptions
   ) => {
     const { createDocumentSaveAction } = await import('./editorDocumentSave');
-    return createDocumentSaveAction(set, get)(id, forceSaveAs, snapshot, options);
+    const action = createDocumentSaveAction(set, get);
+    return options !== undefined
+      ? action(id, forceSaveAs, snapshot, options)
+      : action(id, forceSaveAs, snapshot);
   };
   const openActions = async () => {
     const { createDocumentOpenActions } = await import('./editorDocumentOpen');
