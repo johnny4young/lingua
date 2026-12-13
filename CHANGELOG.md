@@ -17,6 +17,7 @@ The format follows Keep a Changelog and groups changes by release.
 - Local SQL table lifecycle and multi-file import queue: the SQL Explorer adds inline Rename and confirmed Drop (for tables and views) plus one-click Refresh on Copy-to-Local tables (with secret-masked query persistence); Save as table, Copy to Local, and File Import add atomic transactional Replace on existing Local base tables; and window/Explorer drag-and-drop plus the Import data picker now accept multiple files in a single gesture and step through a queued preview flow.
 
 ### Changed
+- Project text search now delegates directory traversal directly to ripgrep respecting `.gitignore` (with a new `Include Git-ignored files` toggle in Settings → Editor), returns streamed partial matches on timeout without repeating the search in JavaScript, and surfaces a `Partial results` notice when the file-scan cap or timeout is hit.
 - Desktop runs reuse the detected Node, Go, Rust, Ruby, Bun and Deno toolchain instead of probing its version before every run; a runtime reported missing is still looked for again on the next run.
 - HTTP workspace downloads no longer re-decode the whole body on every network chunk, so a large plain response loads in linear time.
 - The status bar, the action pill and the Console no longer re-render on every keystroke in the editor.

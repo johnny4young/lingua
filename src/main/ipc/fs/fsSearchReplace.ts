@@ -101,7 +101,7 @@ export function registerSearchReplaceHandlers(): void {
       relativePath: string,
       query: string,
       options: FsSearchOptions = {}
-    ): Promise<FsSearchResult[]> => {
+    ): Promise<FsSearchResponse> => {
       const senderId = event.sender.id;
       activeSearches.get(senderId)?.abort();
 
@@ -111,12 +111,13 @@ export function registerSearchReplaceHandlers(): void {
         'read'
       );
 
-      if (typeof query !== 'string') return [];
+      if (typeof query !== 'string') return { results: [] };
       const safeOptions = isRecord(options) ? options : {};
       const searchText = query;
-      if (searchText.length === 0) return [];
+      if (searchText.length === 0) return { results: [] };
 
       const caseSensitive = safeOptions.caseSensitive === true;
+      const includeGitIgnored = safeOptions.includeGitIgnored === true;
       const maxMatchesPerFile = coercePositiveLimit(
         safeOptions.maxMatchesPerFile,
         20,
@@ -139,6 +140,8 @@ export function registerSearchReplaceHandlers(): void {
       );
 
       const controller = new AbortController();
+      // Abort again after async path resolution in case another search started concurrently.
+      activeSearches.get(senderId)?.abort();
       activeSearches.set(senderId, controller);
 
       try {
@@ -147,6 +150,7 @@ export function registerSearchReplaceHandlers(): void {
           rootRelativePath: relativePath,
           query: searchText,
           caseSensitive,
+          includeGitIgnored,
           maxMatchesPerFile,
           maxTotalMatches,
           maxFileSize,

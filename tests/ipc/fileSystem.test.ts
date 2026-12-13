@@ -784,8 +784,8 @@ describe('fs:listAllFiles', () => {
 describe('fs:searchInFiles', () => {
   it('returns no results for an empty query without resolving the root', async () => {
     const { rootId } = mintFor(tmpRoot);
-    const result = await invoke('fs:searchInFiles', rootId, '', '');
-    expect(result).toEqual([]);
+    const response = (await invoke('fs:searchInFiles', rootId, '', '')) as FsSearchResponse;
+    expect(response.results).toEqual([]);
   });
 
   it('finds case-insensitive matches with previews', async () => {
@@ -797,18 +797,15 @@ describe('fs:searchInFiles', () => {
     );
     await writeFile(path.join(tmpRoot, 'README.md'), 'Nothing here.\n', 'utf-8');
 
-    const result = (await invoke(
+    const response = (await invoke(
       'fs:searchInFiles',
       rootId,
       '',
       'todo'
-    )) as Array<{
-      relativePath: string;
-      matches: Array<{ line: number; column: number }>;
-    }>;
-    expect(result).toHaveLength(1);
-    expect(result[0]!.relativePath).toBe('main.ts');
-    expect(result[0]!.matches).toHaveLength(2);
+    )) as FsSearchResponse;
+    expect(response.results).toHaveLength(1);
+    expect(response.results[0]!.relativePath).toBe('main.ts');
+    expect(response.results[0]!.matches).toHaveLength(2);
   });
 
   it('preserves leading whitespace in the search query', async () => {
@@ -819,15 +816,15 @@ describe('fs:searchInFiles', () => {
       'utf-8'
     );
 
-    const result = (await invoke(
+    const response = (await invoke(
       'fs:searchInFiles',
       rootId,
       '',
       '  todo'
-    )) as Array<{ matches: Array<{ column: number }> }>;
-    expect(result).toHaveLength(1);
-    expect(result[0]!.matches).toHaveLength(1);
-    expect(result[0]!.matches[0]!.column).toBe(1);
+    )) as FsSearchResponse;
+    expect(response.results).toHaveLength(1);
+    expect(response.results[0]!.matches).toHaveLength(1);
+    expect(response.results[0]!.matches[0]!.column).toBe(1);
   });
 
   it('skips binary files via the NUL-byte heuristic', async () => {
@@ -840,13 +837,13 @@ describe('fs:searchInFiles', () => {
     );
     await writeFile(path.join(tmpRoot, 'code.ts'), 'const needle = 1;\n', 'utf-8');
 
-    const result = (await invoke(
+    const response = (await invoke(
       'fs:searchInFiles',
       rootId,
       '',
       'needle'
-    )) as Array<{ relativePath: string }>;
-    expect(result.map((r) => r.relativePath)).toEqual(['code.ts']);
+    )) as FsSearchResponse;
+    expect(response.results.map((r) => r.relativePath)).toEqual(['code.ts']);
   });
 
   it('caps total matches', async () => {
@@ -856,11 +853,11 @@ describe('fs:searchInFiles', () => {
       'needle\n'.repeat(500),
       'utf-8'
     );
-    const result = (await invoke('fs:searchInFiles', rootId, '', 'needle', {
+    const response = (await invoke('fs:searchInFiles', rootId, '', 'needle', {
       maxTotalMatches: 3,
       maxMatchesPerFile: 10,
-    })) as Array<{ matches: Array<unknown> }>;
-    const total = result.reduce((sum, r) => sum + r.matches.length, 0);
+    })) as FsSearchResponse;
+    const total = response.results.reduce((sum, r) => sum + r.matches.length, 0);
     expect(total).toBeLessThanOrEqual(3);
   });
 

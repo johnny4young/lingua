@@ -118,6 +118,8 @@ const EXPECTED_STORE_KEYS = [
   'shortcutOverrides',
   'showLineTiming',
   'showStatusBar',
+  'searchIncludeGitIgnored',
+  'setSearchIncludeGitIgnored',
   'showStdinPanel',
   'showTimeoutCountdown',
   'smartPasteDetectionEnabled',
@@ -214,6 +216,7 @@ const STATE_FIELDS = new Set([
   'notebookDefaultCellLanguage',
   'globalQuickLauncherEnabled',
   'globalQuickLauncherShortcut',
+  'searchIncludeGitIgnored',
 ]);
 
 /** The assembly point — must stay thin. */

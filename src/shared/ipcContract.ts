@@ -497,7 +497,7 @@ interface IpcInvokeContract {
   };
   'fs:searchInFiles': {
     args: [rootId: RootId, relativePath: RelativePath, query: string, options?: FsSearchOptions];
-    result: FsSearchResult[];
+    result: FsSearchResponse;
   };
   'fs:replaceInFiles': {
     args: [

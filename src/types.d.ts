@@ -208,6 +208,8 @@ interface FsIndexedFile {
 
 interface FsSearchOptions {
   caseSensitive?: boolean;
+  /** When true, include files normally ignored by `.gitignore`. Defaults to false. */
+  includeGitIgnored?: boolean;
   /** Maximum matches returned per file. Defaults to 20. */
   maxMatchesPerFile?: number;
   /** Hard cap on total matches across the search. Defaults to 500. */
@@ -230,6 +232,14 @@ interface FsSearchResult {
   /** Path relative to the capability's project root. */
   relativePath: RelativePath;
   matches: FsSearchMatch[];
+}
+
+interface FsSearchResponse {
+  results: FsSearchResult[];
+  /** True when the project held more searchable files than `maxFilesScanned`. */
+  filesCapped?: boolean;
+  /** True when ripgrep hit its deadline and returned partial matches. */
+  timedOut?: boolean;
 }
 
 // replace-in-files preview + apply IPC contract.
@@ -794,7 +804,7 @@ interface LinguaAPI {
       relativePath: RelativePath,
       query: string,
       options?: FsSearchOptions
-    ) => Promise<FsSearchResult[]>;
+    ) => Promise<FsSearchResponse>;
     /**
      * Preview replace-in-files. Walks the project
      * the same way as `searchInFiles`, but each match also carries

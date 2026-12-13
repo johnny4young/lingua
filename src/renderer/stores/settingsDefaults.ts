@@ -137,6 +137,7 @@ export function createInitialSettingsState() {
     restoreSessionMode: 'ask',
     languageScorecardPlatform: 'all',
     formatOnSave: false,
+    searchIncludeGitIgnored: false,
     // Smart paste detection ships ON: pasting a share-link, capsule,
     // cURL, stack frame, or large JSON offers an import action. Cmd+Shift+V and
     // this toggle both bypass it.

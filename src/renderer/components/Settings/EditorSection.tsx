@@ -57,6 +57,8 @@ export function EditorSection() {
   const setRestoreSessionMode = useSettingsStore((state) => state.setRestoreSessionMode);
   const formatOnSave = useSettingsStore((state) => state.formatOnSave);
   const toggleFormatOnSave = useSettingsStore((state) => state.toggleFormatOnSave);
+  const searchIncludeGitIgnored = useSettingsStore((state) => state.searchIncludeGitIgnored);
+  const setSearchIncludeGitIgnored = useSettingsStore((state) => state.setSearchIncludeGitIgnored);
   const smartPasteDetectionEnabled = useSettingsStore(
     (state) => state.smartPasteDetectionEnabled
   );
@@ -428,6 +430,20 @@ export function EditorSection() {
           label={t('editor.formatOnSave.label')}
           description={t('editor.formatOnSave.hint')}
           control={<Toggle value={formatOnSave} onChange={toggleFormatOnSave} />}
+        />
+
+        <SpecRow
+          searchTargetId="editor-search-include-gitignored"
+          label={t('editor.searchIncludeGitIgnored.label')}
+          description={t('editor.searchIncludeGitIgnored.hint')}
+          control={
+            <Toggle
+              value={searchIncludeGitIgnored}
+              onChange={() => setSearchIncludeGitIgnored(!searchIncludeGitIgnored)}
+              aria-label={t('editor.searchIncludeGitIgnored.label')}
+              data-testid="settings-search-include-gitignored"
+            />
+          }
         />
 
         {/* Smart paste detection master toggle. */}

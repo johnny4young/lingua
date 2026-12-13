@@ -544,11 +544,11 @@ export const webFsAdapter: LinguaAPI['fs'] & DocumentWriteBridge = {
     relativePath: RelativePath,
     query: string,
     options: FsSearchOptions = {}
-  ): Promise<FsSearchResult[]> => {
-    if (typeof query !== 'string') return [];
+  ): Promise<FsSearchResponse> => {
+    if (typeof query !== 'string') return { results: [], filesCapped: false, timedOut: false };
     const safeOptions = isRecord(options) ? options : {};
     const searchText = query;
-    if (searchText.length === 0) return [];
+    if (searchText.length === 0) return { results: [], filesCapped: false, timedOut: false };
 
     const caseSensitive = safeOptions.caseSensitive === true;
     const maxMatchesPerFile = coercePositiveLimit(
@@ -581,9 +581,14 @@ export const webFsAdapter: LinguaAPI['fs'] & DocumentWriteBridge = {
     const results: FsSearchResult[] = [];
     let totalMatches = 0;
     let filesScanned = 0;
+    let filesCapped = false;
 
     for (const file of files) {
-      if (totalMatches >= maxTotalMatches || filesScanned >= maxFilesScanned) {
+      if (totalMatches >= maxTotalMatches) {
+        break;
+      }
+      if (filesScanned >= maxFilesScanned) {
+        filesCapped = true;
         break;
       }
       filesScanned += 1;
@@ -646,7 +651,7 @@ export const webFsAdapter: LinguaAPI['fs'] & DocumentWriteBridge = {
       }
     }
 
-    return results;
+    return { results, filesCapped, timedOut: false };
   },
 
   // Web does not expose a replace-in-files API (no
