@@ -26,6 +26,8 @@ import {
   buildNativeRunnerEnv,
   combinedAllowlist,
 } from '../runners/nativeEnv';
+import { spawnNativeRun } from '../runners/spawnNativeRun';
+import { buildTempGoMod } from '../runners/toolchainVersions';
 import { resolveCapabilityPath } from './projectCapabilities';
 import { typedHandle } from './typedHandle';
 import { onOwnerReset } from '../runners/ownerReset';
@@ -237,6 +239,32 @@ export function classifyGoDebuggerStartFailure(
   return 'command-failed';
 }
 
+// Always probe the `go` binary Delve itself will invoke under `env` so
+// `go.mod` never requests a newer language version than Delve's Go binary.
+async function resolveGoDebugVersion(
+  env: NodeJS.ProcessEnv,
+  signal: AbortSignal
+): Promise<string | undefined> {
+  const command = process.platform === 'win32' ? 'go.exe' : 'go';
+  const probe = await spawnNativeRun({
+    command,
+    args: ['version'],
+    env,
+    signal,
+    timeoutMs: 5_000,
+    killEscalationMs: 200,
+    maxOutputBytes: 4_096,
+    stdoutTruncationMarker: '',
+    stderrTruncationMarker: '',
+  });
+  signal.throwIfAborted();
+  if (probe.spawnError || probe.timedOut || probe.killed || probe.exitCode !== 0) {
+    return undefined;
+  }
+  const version = probe.stdout.trim();
+  return version || undefined;
+}
+
 async function startSession(owner: WebContents, rawRequest: unknown): Promise<GoDebuggerResponse> {
   if (!rawRequest || typeof rawRequest !== 'object' || Array.isArray(rawRequest)) {
     return errorResponse('invalid-request');
@@ -272,21 +300,27 @@ async function startSession(owner: WebContents, rawRequest: unknown): Promise<Go
     const scriptPath = path.join(tempDir, safeGoFileName(request.fileName));
     await writeFile(scriptPath, request.source, { encoding: 'utf8', mode: 0o600, signal });
     signal.throwIfAborted();
-    await writeFile(path.join(tempDir, 'go.mod'), 'module lingua_debug\n\ngo 1.21\n', {
-      encoding: 'utf8',
-      mode: 0o600,
-      signal,
-    });
-    signal.throwIfAborted();
 
     const userEnv = normalizeStringMap(request.userEnv);
-    const env = buildNativeRunnerEnv(combinedAllowlist(GO_TOOLCHAIN_KEYS), userEnv);
+    const env = buildNativeRunnerEnv(
+      combinedAllowlist(GO_TOOLCHAIN_KEYS),
+      userEnv,
+      { GOTOOLCHAIN: 'local' }
+    );
     const delve = await resolveDelveBinary(env, process.platform, signal);
     signal.throwIfAborted();
     if (!delve) {
       await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
       return errorResponse('binary-missing');
     }
+
+    const goVersion = await resolveGoDebugVersion(env, signal);
+    await writeFile(path.join(tempDir, 'go.mod'), buildTempGoMod('lingua_debug', goVersion), {
+      encoding: 'utf8',
+      mode: 0o600,
+      signal,
+    });
+    signal.throwIfAborted();
 
     const session = new GoDebugSession({
       dlvPath: delve.command,
