@@ -197,6 +197,29 @@ describe('RustAnalyzerLauncher initialize params', () => {
   });
 });
 
+describe('RustAnalyzerLauncher start', () => {
+  it('reuses a running server instead of spawning a second one', async () => {
+    const { RustAnalyzerLauncher } = await import('../../../src/main/lsp/rustAnalyzerLauncher');
+    const launcher = new RustAnalyzerLauncher() as unknown as {
+      start: () => Promise<{ kind: string }>;
+      runStart: () => Promise<{ kind: string }>;
+      process: { isAlive: () => boolean };
+      currentStatus: { kind: string; version?: string };
+    };
+    launcher.runStart = vi.fn().mockResolvedValue({ kind: 'starting' });
+    launcher.process = { isAlive: () => true };
+    launcher.currentStatus = { kind: 'running', version: '1.0' };
+
+    // What a reloaded renderer does with the same project context.
+    await expect(launcher.start()).resolves.toEqual({ kind: 'running', version: '1.0' });
+    expect(launcher.runStart).not.toHaveBeenCalled();
+
+    launcher.process = { isAlive: () => false };
+    void launcher.start();
+    expect(launcher.runStart).toHaveBeenCalledOnce();
+  });
+});
+
 describe('RustAnalyzerLauncher crash recovery', () => {
   it('announces a non-running status before replacing a crashed server', async () => {
     vi.useFakeTimers();

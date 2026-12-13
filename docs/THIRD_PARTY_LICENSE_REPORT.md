@@ -3,7 +3,7 @@
 Generated from `pnpm licenses list` across the installed dependency tree plus explicitly packaged external runtime components.
 
 Scope: production dependencies plus explicitly packaged external runtime components.
-Packages reviewed: 134.
+Packages reviewed: 133.
 Policy result: pass.
 
 ## License Summary
@@ -13,7 +13,7 @@ Policy result: pass.
 | `0BSD` | 1 |
 | `Apache-2.0` | 6 |
 | `BlueOak-1.0.0` | 1 |
-| `BSD-3-Clause` | 4 |
+| `BSD-3-Clause` | 3 |
 | `ISC` | 6 |
 | `MIT` | 114 |
 | `Python-2.0` | 1 |
@@ -54,7 +54,7 @@ Any missing, unreviewed, AGPL/GPL/LGPL/SSPL, commercial, or proprietary license 
 | `@azure/core-rest-pipeline` | `1.25.0` | `MIT` | `node_modules/@azure/core-rest-pipeline` |
 | `@azure/core-tracing` | `1.4.0` | `MIT` | `node_modules/@azure/core-tracing` |
 | `@azure/core-util` | `1.14.0` | `MIT` | `node_modules/@azure/core-util` |
-| `@azure/identity` | `4.14.0` | `MIT` | `node_modules/@azure/identity` |
+| `@azure/identity` | `4.14.1` | `MIT` | `node_modules/@azure/identity` |
 | `@azure/keyvault-common` | `2.1.0` | `MIT` | `node_modules/@azure/keyvault-common` |
 | `@azure/keyvault-keys` | `4.10.2` | `MIT` | `node_modules/@azure/keyvault-keys` |
 | `@azure/logger` | `1.4.0` | `MIT` | `node_modules/@azure/logger` |
@@ -62,7 +62,7 @@ Any missing, unreviewed, AGPL/GPL/LGPL/SSPL, commercial, or proprietary license 
 | `@azure/msal-common` | `16.14.2` | `MIT` | `node_modules/@azure/msal-common` |
 | `@azure/msal-common` | `16.14.3` | `MIT` | `node_modules/@azure/msal-common` |
 | `@azure/msal-node` | `7.1.1` | `MIT` | `node_modules/@azure/msal-node` |
-| `@clickhouse/client` | `1.24.1` | `Apache-2.0` | `node_modules/@clickhouse/client` |
+| `@clickhouse/client` | `1.26.0` | `Apache-2.0` | `node_modules/@clickhouse/client` |
 | `@duckdb/node-api` | `1.4.3-r.3` | `MIT` | `node_modules/@duckdb/node-api` |
 | `@duckdb/node-bindings` | `1.4.3-r.3` | `MIT` | `node_modules/@duckdb/node-bindings` |
 | `@duckdb/node-bindings-darwin-arm64` | `1.4.3-r.3` | `MIT` | `node_modules/@duckdb/node-bindings-darwin-arm64` |
@@ -73,11 +73,11 @@ Any missing, unreviewed, AGPL/GPL/LGPL/SSPL, commercial, or proprietary license 
 | `@electron-stagewright/host-supervisor` | `0.2.0` | `MIT` | `.vite/build/main.js` |
 | `@electron-stagewright/origin-migration` | `0.2.0` | `MIT` | `.vite/build/main.js` |
 | `@hono/node-server` | `2.1.6` | `MIT` | `node_modules/@hono/node-server` |
-| `@js-joda/core` | `6.3.0` | `BSD-3-Clause` | `node_modules/@js-joda/core` |
 | `@modelcontextprotocol/core` | `2.4.0` | `Apache-2.0` | `node_modules/@modelcontextprotocol/core` |
 | `@modelcontextprotocol/node` | `2.1.2` | `Apache-2.0` | `node_modules/@modelcontextprotocol/node` |
 | `@modelcontextprotocol/server` | `2.4.0` | `Apache-2.0` | `node_modules/@modelcontextprotocol/server` |
 | `@types/node` | `26.6.11` | `MIT` | `node_modules/@types/node` |
+| `@types/node` | `26.6.12` | `MIT` | `node_modules/@types/node` |
 | `@types/readable-stream` | `4.0.25` | `MIT` | `node_modules/@types/readable-stream` |
 | `@typespec/ts-http-runtime` | `0.3.9` | `MIT` | `node_modules/@typespec/ts-http-runtime` |
 | `@vscode/ripgrep` | `1.18.0` | `MIT` | `extraResources/ripgrep` |
@@ -98,7 +98,7 @@ Any missing, unreviewed, AGPL/GPL/LGPL/SSPL, commercial, or proprietary license 
 | `default-browser-id` | `5.0.1` | `MIT` | `node_modules/default-browser-id` |
 | `define-lazy-prop` | `3.0.0` | `MIT` | `node_modules/define-lazy-prop` |
 | `ecdsa-sig-formatter` | `1.0.11` | `Apache-2.0` | `node_modules/ecdsa-sig-formatter` |
-| `electron-updater` | `6.8.9` | `MIT` | `node_modules/electron-updater` |
+| `electron-updater` | `6.8.11` | `MIT` | `node_modules/electron-updater` |
 | `event-target-shim` | `5.0.1` | `MIT` | `node_modules/event-target-shim` |
 | `events` | `3.3.0` | `MIT` | `node_modules/events` |
 | `fs-extra` | `10.1.0` | `MIT` | `node_modules/fs-extra` |
@@ -134,8 +134,7 @@ Any missing, unreviewed, AGPL/GPL/LGPL/SSPL, commercial, or proprietary license 
 | `long` | `5.3.2` | `Apache-2.0` | `node_modules/long` |
 | `lru.min` | `1.1.5` | `MIT` | `node_modules/lru.min` |
 | `ms` | `2.1.3` | `MIT` | `node_modules/ms` |
-| `mysql2` | `3.24.6` | `MIT` | `node_modules/mysql2` |
-| `named-placeholders` | `1.1.6` | `MIT` | `node_modules/named-placeholders` |
+| `mysql2` | `3.26.6` | `MIT` | `node_modules/mysql2` |
 | `nan` | `2.30.0` | `MIT` | `node_modules/nan` |
 | `native-duplexpair` | `1.0.0` | `MIT` | `node_modules/native-duplexpair` |
 | `node-addon-api` | `7.1.1` | `MIT` | `node_modules/node-addon-api` |
@@ -164,10 +163,10 @@ Any missing, unreviewed, AGPL/GPL/LGPL/SSPL, commercial, or proprietary license 
 | `semver` | `7.7.4` | `ISC` | `node_modules/semver` |
 | `semver` | `7.8.5` | `ISC` | `node_modules/semver` |
 | `split2` | `4.2.0` | `ISC` | `node_modules/split2` |
-| `sql-escaper` | `1.5.2` | `MIT` | `node_modules/sql-escaper` |
+| `sql-escaper` | `1.10.3` | `MIT` | `node_modules/sql-escaper` |
 | `ssh2` | `1.17.0` | `MIT` | `node_modules/ssh2` |
 | `string_decoder` | `1.3.0` | `MIT` | `node_modules/string_decoder` |
-| `tedious` | `20.3.8` | `MIT` | `node_modules/tedious` |
+| `tedious` | `20.4.4` | `MIT` | `node_modules/tedious` |
 | `tiny-typed-emitter` | `2.1.0` | `MIT` | `node_modules/tiny-typed-emitter` |
 | `tslib` | `2.8.1` | `0BSD` | `node_modules/tslib` |
 | `tweetnacl` | `0.14.5` | `Unlicense` | `node_modules/tweetnacl` |

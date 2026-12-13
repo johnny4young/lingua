@@ -303,7 +303,6 @@ export interface ExecutionHistoryState {
   restoreCapsule: (id: string, capsule: RunCapsuleV1, runCompare?: RunCompareRecord, resultSummary?: RunCompareSummary) => void;
   /** Drop every captured capsule, Compare record and code snapshot, keeping the run rows. */
   clearCapturedData: () => void;
-  byLanguage: (language: string) => readonly ExecutionHistoryEntry[];
   /**
    * Return only the entries recorded against this
    * editor tab, newest first. Entries with `tabId: undefined` are
@@ -447,10 +446,6 @@ export const useExecutionHistoryStore = create<ExecutionHistoryState>()((set, ge
         return { ...rest, snapshot: null };
       }),
     }));
-  },
-
-  byLanguage: (language) => {
-    return get().entries.filter((entry) => entry.language === language);
   },
 
   byTabId: (tabId) => {

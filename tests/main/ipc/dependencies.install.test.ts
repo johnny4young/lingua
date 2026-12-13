@@ -101,6 +101,21 @@ describe('dependencies IPC — install lifecycle', () => {
     );
   });
 
+  it('refuses to install under a denylisted path without spawning npm', async () => {
+    const { registerDependencyHandlers } = await import('../../../src/main/ipc/dependencies');
+    registerDependencyHandlers();
+    const handler = mocks.handlers.get('dependencies:js:install') as (
+      event: { sender: ReturnType<typeof makeSender> },
+      ...rest: unknown[]
+    ) => Promise<unknown>;
+
+    const result = await handler({ sender: makeSender() }, 'run-blocked', ['lodash'], path.join(os.homedir(), '.ssh', 'app.js'));
+
+    // `unknown`, not `no-package-json`: the path was refused before it was read.
+    expect(result).toMatchObject({ outcome: 'failed', failureReason: 'unknown', cwd: null });
+    expect(mocks.spawn).not.toHaveBeenCalled();
+  });
+
   it('forwards log chunks to event.sender on the streaming channel', async () => {
     await writeFile(path.join(workdir, 'package.json'), '{}');
     const child = createChild();

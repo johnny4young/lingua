@@ -44,6 +44,7 @@ import {
   withBinaryDirOnPath,
   type ToolchainProbe,
 } from './runners/toolchainBinary';
+import { isHostEnvOnly } from './runners/nativeEnv';
 
 const WASM_EXEC_RELATIVE_PATHS = [
   ['lib', 'wasm', 'wasm_exec.js'],
@@ -137,7 +138,7 @@ async function probeGo(
 
 /** Detect with the same process ownership as compilation. */
 async function detectGo(userEnv?: Record<string, string>, signal?: AbortSignal): Promise<GoDetection> {
-  const cacheable = userEnv === undefined;
+  const cacheable = isHostEnvOnly(userEnv);
   const generation = detectGeneration;
   if (signal?.aborted) return { installed: false, reason: 'check-failed' };
   if (cacheable && cachedGoDetect) return { ...cachedGoDetect.result, command: cachedGoDetect.command };

@@ -3081,6 +3081,7 @@
   "dependencies.status.unsupported": "No compatible",
   "dependencies.status.needsDesktop": "Solo escritorio",
   "dependencies.install.button": "Instala",
+  "dependencies.install.buttonFor": "Instala {{name}}",
   "dependencies.install.inFlightTooltip": "Espera a que termine la instalación actual antes de iniciar otra.",
   "dependencies.install.disabledTooltip": "Este paquete ya no se puede instalar desde aquí.",
   "dependencies.install.needsDesktopTooltip": "Abre Lingua Escritorio para instalar paquetes.",

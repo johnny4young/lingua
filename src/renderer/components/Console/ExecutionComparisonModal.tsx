@@ -2,13 +2,11 @@ import { X } from 'lucide-react';
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { type ExecutionHistoryEntry } from '../../stores/executionHistoryStore';
-import {
-  DIFF_MAX_INPUT_CHARS,
-  summarizeDiff,
-  type DiffSegment,
-} from '../../utils/diff';
+import { DIFF_MAX_INPUT_CHARS, summarizeDiff } from '../../utils/diff';
 import { useComputedDiff } from '../../hooks/useComputedDiff';
+import { formatRunDuration, formatRunDurationDelta } from '../../utils/timeLabels';
 import { IconButton, OverlayBackdrop, OverlayCard } from '../ui/chrome';
+import { DiffLine } from '../ui/DiffLine';
 import { ICON_GLYPH } from '../ui/iconScale';
 
 /**
@@ -24,45 +22,6 @@ import { ICON_GLYPH } from '../ui/iconScale';
 export interface ExecutionComparisonModalProps {
   entries: [ExecutionHistoryEntry, ExecutionHistoryEntry] | null;
   onClose: () => void;
-}
-
-function formatDuration(durationMs: number | null): string {
-  if (durationMs === null) return '—';
-  if (durationMs < 10) return `${durationMs.toFixed(1)} ms`;
-  if (durationMs < 1000) return `${Math.round(durationMs)} ms`;
-  return `${(durationMs / 1000).toFixed(2)} s`;
-}
-
-function formatDelta(olderMs: number | null, newerMs: number | null): string {
-  if (olderMs === null || newerMs === null) return '—';
-  const delta = newerMs - olderMs;
-  const sign = delta > 0 ? '+' : delta < 0 ? '−' : '±';
-  const magnitude = Math.abs(delta);
-  if (magnitude < 10) return `${sign}${magnitude.toFixed(1)} ms`;
-  if (magnitude < 1000) return `${sign}${Math.round(magnitude)} ms`;
-  return `${sign}${(magnitude / 1000).toFixed(2)} s`;
-}
-
-function DiffLine({ segment }: { segment: DiffSegment }) {
-  const isAdd = segment.kind === 'add';
-  const isRemove = segment.kind === 'remove';
-  const tone = isAdd
-    ? 'bg-success/10 text-success'
-    : isRemove
-      ? 'bg-error/10 text-error'
-      : 'text-muted';
-  const sigil = isAdd ? '+' : isRemove ? '−' : ' ';
-  return (
-    <div
-      className={`flex gap-2 whitespace-pre-wrap px-3 py-0.5 font-mono text-body-sm leading-5 ${tone}`}
-      data-testid={`execution-compare-diff-line-${segment.kind}`}
-    >
-      <span aria-hidden="true" className="select-none opacity-60">
-        {sigil}
-      </span>
-      <span>{segment.text === '' ? ' ' : segment.text}</span>
-    </div>
-  );
 }
 
 export function ExecutionComparisonModal({ entries, onClose }: ExecutionComparisonModalProps) {
@@ -118,9 +77,9 @@ export function ExecutionComparisonModal({ entries, onClose }: ExecutionComparis
     older.durationMs === null || newer.durationMs === null
       ? t('executionHistory.compare.summary.durationMissing')
       : t('executionHistory.compare.summary.duration', {
-          older: formatDuration(older.durationMs),
-          newer: formatDuration(newer.durationMs),
-          delta: formatDelta(older.durationMs, newer.durationMs),
+          older: formatRunDuration(older.durationMs),
+          newer: formatRunDuration(newer.durationMs),
+          delta: formatRunDurationDelta(older.durationMs, newer.durationMs),
         });
 
   const isIdentical = summary.add === 0 && summary.remove === 0;
@@ -242,7 +201,7 @@ export function ExecutionComparisonModal({ entries, onClose }: ExecutionComparis
               className="max-h-[28vh] overflow-y-auto px-3 py-2"
             >
               {diff.map((segment, index) => (
-                <DiffLine key={index} segment={segment} />
+                <DiffLine key={index} segment={segment} testIdPrefix="execution-compare" />
               ))}
             </div>
           )}

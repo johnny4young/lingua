@@ -31,17 +31,19 @@ export async function readNotebookReloadCandidate(
 export async function applyNotebookReloadCandidate(
   tab: FileTab,
   candidate: ReloadCandidate,
-  confirmDirtyReload: () => boolean
-): Promise<void> {
+  confirmDirtyReload: () => boolean,
+  alreadyConfirmed = false
+): Promise<boolean> {
   // The notice is a preview, not permission to discard edits made later.
   flushNotebookDocumentDrafts(tab.id);
   const current = notebookDocumentSnapshot(tab.id);
-  if (tab.rootId !== candidate.rootId || tab.relativePath !== candidate.relativePath) return;
-  if (current !== candidate.notebookSnapshot && !confirmDirtyReload()) return;
+  if (tab.rootId !== candidate.rootId || tab.relativePath !== candidate.relativePath) return false;
+  if (!alreadyConfirmed && current !== candidate.notebookSnapshot && !confirmDirtyReload())
+    return false;
   const latest = await window.lingua.fs
     .read(asRootId(tab.rootId!), asRelativePath(tab.relativePath!))
     .catch(() => null);
-  if (latest !== candidate.diskSnapshot) return;
+  if (latest !== candidate.diskSnapshot) return false;
   const prepared = await prepareNotebookDocument(candidate.diskSnapshot);
   const stillOwned = () => {
     const live = useEditorStore.getState().tabs.find(t => t.id === tab.id);
@@ -52,10 +54,10 @@ export async function applyNotebookReloadCandidate(
       notebookDocumentSnapshot(tab.id) === current
     );
   };
-  if (!prepared || !stillOwned()) return;
+  if (!prepared || !stillOwned()) return false;
   // Tear down the old heap; imported output remains stale evidence only.
   const session = await import('../runtime/notebookSession');
-  if (!stillOwned()) return;
+  if (!stillOwned()) return false;
   session.disposeNotebookSession(tab.id);
   useNotebookStore
     .getState()
@@ -67,4 +69,5 @@ export async function applyNotebookReloadCandidate(
         : t
     ),
   }));
+  return true;
 }

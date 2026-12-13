@@ -156,3 +156,13 @@ export function combinedAllowlist(
     platform === 'win32' ? WINDOWS_TOOLCHAIN_KEYS : ([] as readonly string[]);
   return [...COMMON_TOOLCHAIN_KEYS, ...platformKeys, ...languageKeys];
 }
+
+/**
+ * True when a run adds nothing to the host environment, so a toolchain probe
+ * can be cached. The renderer always sends an object, usually an empty one.
+ */
+export function isHostEnvOnly(userEnv: Record<string, string> | undefined): boolean {
+  if (userEnv === undefined) return true;
+  if (typeof userEnv !== 'object' || userEnv === null || Array.isArray(userEnv)) return false;
+  return Object.keys(userEnv).length === 0;
+}

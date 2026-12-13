@@ -79,6 +79,7 @@ import {
 export type {
   NodeDetectResult,
 } from '../shared/nativeRuntimeTypes';
+import { isHostEnvOnly } from './runners/nativeEnv';
 
 /**
  * Source-size threshold above which we write a temp file instead of
@@ -453,8 +454,12 @@ export async function detectNode(
   force = false,
   signal?: AbortSignal
 ): Promise<NodeDetectResult> {
-  const cacheable = userEnv === undefined;
-  if (cacheable && !force && cachedDetect) return cachedDetect;
+  const cacheable = isHostEnvOnly(userEnv);
+  // A Run (it sends an env object) trusts only a found runtime: a missing one
+  // may have been installed since, and Run is how the user finds out.
+  if (cacheable && !force && cachedDetect && (cachedDetect.installed || userEnv === undefined)) {
+    return cachedDetect;
+  }
   const env = resolveNodeRunEnv(userEnv);
   let result = await probeNodeBinary('node', env, signal);
   let checkFailed = result.reason === 'check-failed';
@@ -679,7 +684,13 @@ async function spawnNode(
   let args: string[];
   let cleanupTempDir: string | null = null;
   if (Buffer.byteLength(source, 'utf-8') <= NODE_INLINE_CODE_MAX_BYTES) {
-    args = [...esmImportArgs, `--input-type=${inputType}`, '-e', source];
+    // `--eval=` prevents Node from reading a leading `-` as an option;
+    // `-e ''` avoids `--eval=` rejecting empty (e.g. type-only TS) source.
+    args = [
+      ...esmImportArgs,
+      `--input-type=${inputType}`,
+      ...(source.length === 0 ? ['-e', ''] : [`--eval=${source}`]),
+    ];
   } else {
     // Guarded so a failed write (disk full, tmp unwritable) neither leaks
     // the just-created directory nor escapes as a raw IPC rejection — the

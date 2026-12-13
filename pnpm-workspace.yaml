@@ -64,7 +64,7 @@ blockExoticSubdeps: true
 # npm-style `overrides` block stays in package.json too (npm-compat +
 # asserted by the depFreshness test).
 overrides:
-  "monaco-editor>dompurify": "^3.5.0"
+  "monaco-editor>dompurify": "^3.5.1"
   # ssh2 only probes CPU features for cipher order when cpu-features loads; without
   # it, packaging no longer tries to compile the addon for Electron.
   "ssh2>cpu-features": "-"
@@ -165,7 +165,7 @@ overrides:
   "smol-toml": "^1.9.0"
   # miniflare pins sharp exactly; 0.35.5 fixes GHSA-wq5f-xc86-pv6w. Dev-only,
   # through wrangler.
-  "sharp": "^0.35.5"
+  "sharp": "^0.35.6"
   # zod <4.6.6 can exhaust memory validating oversized constrained collections
   # (GHSA-mrhx-c7xc-m3w5); it ships through the local MCP server packages.
   "zod@4": "^4.6.7"

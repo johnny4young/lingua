@@ -10,6 +10,7 @@ import {
   loadCuratedProjectTemplates,
   runProjectTemplateRuntimeSmoke,
 } from './lib/projectTemplateRuntimeSmoke.mjs';
+import { stripArgSeparator } from './lib/cli-args.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
@@ -68,7 +69,7 @@ async function writeSummary(artifactDir, summary) {
 async function main() {
   let options;
   try {
-    options = parseArgs(process.argv.slice(2));
+    options = parseArgs(stripArgSeparator(process.argv.slice(2)));
   } catch (error) {
     console.error(
       `[project-template-smoke] ${error instanceof Error ? error.message : String(error)}`

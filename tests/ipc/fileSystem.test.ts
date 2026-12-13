@@ -1070,6 +1070,24 @@ describe('fs:applyReplaceInFile (atomic write)', () => {
     expect(absent.reason).toBe('no-matches');
   });
 
+  it('applies a regex to the same per-line matches the preview shows', async () => {
+    const { rootId } = mintFor(tmpRoot);
+    const filePath = path.join(tmpRoot, 'a.ts');
+    await writeFile(filePath, 'import a from "a";\r\nimport b from "b";\nconst c = [1,  \n  2];\n', 'utf-8');
+
+    // `^` is every line start, as in the preview, not only the start of the file.
+    const anchored = (await invoke('fs:applyReplaceInFile', rootId, 'a.ts', '^import', 'export', {
+      regex: true,
+    })) as { ok: boolean; replaced: number };
+    expect(anchored).toEqual({ ok: true, replaced: 2 });
+
+    // `\s*` stops at the end of the line: the preview never showed the line break as part of a match.
+    await invoke('fs:applyReplaceInFile', rootId, 'a.ts', ',\\s*', ', ', { regex: true });
+    expect(await readFileNode(filePath, 'utf-8')).toBe(
+      'export a from "a";\r\nexport b from "b";\nconst c = [1, \n  2];\n'
+    );
+  });
+
   it('returns invalid-regex on a malformed regex', async () => {
     const { rootId } = mintFor(tmpRoot);
     await writeFile(path.join(tmpRoot, 'a.ts'), 'oldName\n', 'utf-8');

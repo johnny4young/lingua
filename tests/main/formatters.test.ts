@@ -215,4 +215,52 @@ describe('main/formatters', () => {
       error: 'Formatter output exceeded 1048576 byte limit.',
     });
   });
+
+  it('decodes multibyte UTF-8 characters split across stdout chunks', async () => {
+    execFileMock.mockImplementation(
+      (
+        _binary: string,
+        _args: readonly string[],
+        _options: unknown,
+        callback: (error: Error | null) => void
+      ) => {
+        callback(null);
+      }
+    );
+    const encoded = Buffer.from('package main // café 🚀\n', 'utf-8');
+    // Split in the middle of the 4-byte emoji sequence.
+    const splitAt = encoded.length - 3;
+    spawnMock.mockImplementation(() => {
+      const child = new EventEmitter() as EventEmitter & {
+        stdout: EventEmitter;
+        stderr: EventEmitter;
+        stdin: { on: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn> };
+      };
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.stdin = {
+        on: vi.fn(),
+        end: vi.fn(() => {
+          child.stdout.emit('data', encoded.subarray(0, splitAt));
+          child.stdout.emit('data', encoded.subarray(splitAt));
+          child.emit('close', 0);
+        }),
+      };
+      return child;
+    });
+
+    const { registerFormatterHandlers } = await import('../../src/main/formatters');
+    registerFormatterHandlers();
+
+    const gofmtHandler = ipcHandlers.get('format:gofmt') as
+      | ((event: unknown, source: string) => Promise<FormatIpcResult>)
+      | undefined;
+
+    const result = await gofmtHandler?.({}, 'package main');
+    expect(result).toEqual({
+      available: true,
+      success: true,
+      formatted: 'package main // café 🚀\n',
+    });
+  });
 });

@@ -105,32 +105,42 @@ describe('useLanguageIntelligenceDiagnostics', () => {
     ]);
   });
 
-  it('clears markers when the active language has no adapter', () => {
+  it('clears its own markers when the tab moves to a language without an analyzer', async () => {
     const model = { id: 'model-1' };
     const setModelMarkers = vi.fn();
-    const editor = {
-      getModel: () => model,
-    };
-    const monaco = {
-      MarkerSeverity: {
-        Error: 8,
-        Warning: 4,
-        Info: 2,
-      },
-      editor: {
-        setModelMarkers,
-      },
-    };
-
-    renderHook(() =>
-      useLanguageIntelligenceDiagnostics(editor as never, monaco as never, {
-        id: 'tab-1',
-        language: 'javascript',
-        content: 'console.log("ok")',
-      })
+    const editor = { getModel: () => model };
+    const monaco = { MarkerSeverity: { Error: 8, Warning: 4, Info: 2 }, editor: { setModelMarkers } };
+    const { rerender } = renderHook(
+      ({ language }) =>
+        useLanguageIntelligenceDiagnostics(editor as never, monaco as never, {
+          id: 'tab-1',
+          language,
+          content: 'def broken()\n    pass',
+        }),
+      { initialProps: { language: 'python' } }
     );
+    await act(async () => {
+      await runDeferredDiagnostics('python');
+    });
 
-    expect(setModelMarkers).toHaveBeenCalledWith(model, 'lingua-language-intelligence', []);
+    rerender({ language: 'javascript' });
+
+    expect(setModelMarkers).toHaveBeenLastCalledWith(model, 'lingua-language-intelligence', []);
+  });
+
+  it('leaves the markers of a language server alone', () => {
+    const model = { id: 'go-model' };
+    const setModelMarkers = vi.fn();
+    const editor = { getModel: () => model };
+    const monaco = { MarkerSeverity: { Error: 8, Warning: 4, Info: 2 }, editor: { setModelMarkers } };
+    const { rerender } = renderHook(
+      ({ content }) =>
+        useLanguageIntelligenceDiagnostics(editor as never, monaco as never, { id: 'tab-1', language: 'go', content }),
+      { initialProps: { content: 'package main' } }
+    );
+    rerender({ content: 'package main\n' });
+
+    expect(setModelMarkers).not.toHaveBeenCalled();
   });
 
   it('does not run a deferred analyzer after the active language changes', async () => {
@@ -156,11 +166,6 @@ describe('useLanguageIntelligenceDiagnostics', () => {
       await vi.advanceTimersByTimeAsync(150);
     });
 
-    expect(setModelMarkers).toHaveBeenCalledWith(
-      model,
-      'lingua-language-intelligence',
-      []
-    );
     expect(
       setModelMarkers.mock.calls.some((call) => Array.isArray(call[2]) && call[2].length > 0)
     ).toBe(false);

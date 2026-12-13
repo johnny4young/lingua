@@ -337,6 +337,85 @@ describe('Install flow', () => {
     expect((names as string[]).sort()).toEqual(['date-fns', 'lodash']);
   });
 
+  it('installs a batch still inside the coalescing window when the panel unmounts', async () => {
+    const bridge = installMockBridge({
+      installJs: vi.fn(async () => ({
+        statuses: { lodash: 'installed' },
+        outcome: 'success' as const,
+        failureReason: null,
+        cwd: '/p',
+        exitCode: 0,
+      })),
+    });
+
+    setActiveTab({ id: 'tab-unmount', filePath: '/p/file.js' });
+    seedDetection({
+      tabId: 'tab-unmount',
+      rows: [{ name: 'lodash', status: 'detected' }],
+      cwdHasPackageJson: true,
+    });
+    const view = render(<DependenciesPanel />);
+
+    fireEvent.click(screen.getByTestId('dependency-install-lodash'));
+    view.unmount();
+
+    await waitFor(() => expect(bridge.installJs).toHaveBeenCalledTimes(1));
+    expect(bridge.installJs.mock.calls[0]![1]).toEqual(['lodash']);
+  });
+
+  it('keeps coalescing clicks when the same tab updates filePath inside the window', async () => {
+    const bridge = installMockBridge({
+      installJs: vi.fn(async () => ({
+        statuses: { lodash: 'installed', 'date-fns': 'installed' },
+        outcome: 'success' as const,
+        failureReason: null,
+        cwd: '/p',
+        exitCode: 0,
+      })),
+    });
+
+    setActiveTab({ id: 'tab-rename', filePath: '/p/a.js' });
+    seedDetection({
+      tabId: 'tab-rename',
+      rows: [
+        { name: 'lodash', status: 'detected' },
+        { name: 'date-fns', status: 'detected' },
+      ],
+      cwdHasPackageJson: true,
+    });
+    render(<DependenciesPanel />);
+
+    fireEvent.click(screen.getByTestId('dependency-install-lodash'));
+    // Saving/updating filePath on the same tab must not flush the pending batch early.
+    act(() => setActiveTab({ id: 'tab-rename', filePath: '/p/b.js' }));
+    expect(bridge.installJs).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('dependency-install-date-fns'));
+    await new Promise((r) => setTimeout(r, 700));
+
+    expect(bridge.installJs).toHaveBeenCalledTimes(1);
+    const [, names, targetPath] = bridge.installJs.mock.calls[0]!;
+    expect(targetPath).toBe('/p/b.js');
+    expect((names as string[]).sort()).toEqual(['date-fns', 'lodash']);
+  });
+
+  it('names each install button after its package', () => {
+    installMockBridge();
+    setActiveTab({ id: 'tab-names', filePath: '/p/file.js' });
+    seedDetection({
+      tabId: 'tab-names',
+      rows: [
+        { name: 'lodash', status: 'detected' },
+        { name: 'date-fns', status: 'detected' },
+      ],
+      cwdHasPackageJson: true,
+    });
+    render(<DependenciesPanel />);
+
+    expect(screen.getByRole('button', { name: 'Install lodash' })).toBe(screen.getByTestId('dependency-install-lodash'));
+    expect(screen.getByRole('button', { name: 'Install date-fns' })).toBe(screen.getByTestId('dependency-install-date-fns'));
+  });
+
   it('disables other install buttons while one install is in flight', async () => {
     installMockBridge({
       installJs: vi.fn(
@@ -540,6 +619,29 @@ describe('Install flow', () => {
     } finally {
       await i18next.changeLanguage('en');
     }
+  });
+
+  it('offers no Cancel while a scratchpad-cache install runs, since nothing can cancel it', async () => {
+    installMockBridge({
+      scratchpad: {
+        list: vi.fn().mockResolvedValue({ ok: true, packages: [] }),
+        install: vi.fn(() => new Promise(() => {})),
+        remove: vi.fn(),
+        clear: vi.fn(),
+      },
+    });
+    setActiveTab({ id: 'tab-scratch-running' });
+    seedDetection({
+      tabId: 'tab-scratch-running',
+      rows: [{ name: 'dayjs', status: 'detected' }],
+      cwdHasPackageJson: false,
+    });
+    render(<DependenciesPanel />);
+
+    fireEvent.click(screen.getByTestId('dependency-install-dayjs'));
+
+    await screen.findByTestId('dependencies-install-log', undefined, { timeout: 2000 });
+    expect(screen.queryByTestId('dependencies-install-cancel')).toBeNull();
   });
 
   it('logs a localized explanation when scratchpad install fails with unavailable and no detail', async () => {

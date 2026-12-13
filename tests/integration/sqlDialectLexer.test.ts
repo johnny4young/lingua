@@ -14,7 +14,15 @@ const clickhouseUrl = process.env.LINGUA_TEST_CLICKHOUSE_URL;
 
 describe.skipIf(!mysqlUrl)('MySQL reads text as the write check does', () => {
   const url = new URL(mysqlUrl ?? 'mysql://x@localhost/x');
-  const options = { host: url.hostname, port: Number(url.port), user: decodeURIComponent(url.username), password: decodeURIComponent(url.password), database: url.pathname.slice(1) };
+  const options = {
+    host: url.hostname,
+    port: Number(url.port),
+    user: decodeURIComponent(url.username),
+    password: decodeURIComponent(url.password),
+    database: url.pathname.slice(1),
+    // mysql2 >=3.26 disables caching_sha2_password RSA key retrieval over cleartext; use TLS.
+    ssl: { rejectUnauthorized: false },
+  };
   let connection: mysql.Connection;
   const scalar = async (sql: string) => ((await connection.query(sql))[0] as Array<Record<string, unknown>>)[0];
 

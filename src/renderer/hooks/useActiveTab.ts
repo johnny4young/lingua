@@ -23,6 +23,23 @@ export function useActiveTab(): FileTab | null {
 }
 
 /**
+ * Subscribe to a few fields of the active tab. `useActiveTab()` re-renders
+ * its caller on every keystroke because `content` is one of the tab's
+ * fields; chrome that never reads the source picks what it needs here.
+ */
+export function useActiveTabFields<K extends keyof FileTab>(...keys: readonly K[]): Pick<FileTab, K> | null {
+  return useEditorStore(
+    useShallow((state) => {
+      const tab = getActiveTab(state);
+      if (!tab) return null;
+      const picked = {} as Pick<FileTab, K>;
+      for (const key of keys) picked[key] = tab[key];
+      return picked;
+    })
+  );
+}
+
+/**
  * Subscribe to just the active tab's id. Use this in
  * components that only need to compare identity (tab-strip highlight,
  * "is this row the active tab?") so they do not re-render when the

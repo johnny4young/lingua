@@ -45,6 +45,7 @@ import type {
   AltJsDetectResult,
   AltJsRunResult,
 } from '../shared/nativeRuntimeTypes';
+import { isHostEnvOnly } from './runners/nativeEnv';
 
 const KILL_ESCALATION_DELAY_MS = 200;
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -111,10 +112,11 @@ async function detectAltRuntime(
   force = false,
   signal?: AbortSignal
 ): Promise<AltJsDetectResult> {
-  const cacheable = userEnv === undefined;
+  const cacheable = isHostEnvOnly(userEnv);
   if (cacheable && !force) {
     const cached = detectCache.get(id);
-    if (cached) return cached;
+    // A Run (it sends an env object) trusts only a found runtime.
+    if (cached && (cached.installed || userEnv === undefined)) return cached;
   }
   let result: AltJsDetectResult;
   const probe = await detectNativeRuntimeVersion({
@@ -341,7 +343,7 @@ export function registerAltJsRuntimeHandlers(): void {
   // typed IPC contract type-checks each one and the ipcContract drift test
   // can statically see them.
   typedHandle('deno:detect', async (_event, userEnv?: Record<string, string>, force?: boolean) =>
-    detectAltRuntime('deno', userEnv, force === true)
+    detectAltRuntime('deno', normalizeStringMap(userEnv), force === true)
   );
   typedHandle('deno:run', async (event, source: string, options?: AltJsRunInvokeOptions) =>
     typeof source === 'string'
@@ -351,7 +353,7 @@ export function registerAltJsRuntimeHandlers(): void {
   typedHandle('deno:stop', async (event, runId: string) => stopAltRun(runId, event.sender.id));
 
   typedHandle('bun:detect', async (_event, userEnv?: Record<string, string>, force?: boolean) =>
-    detectAltRuntime('bun', userEnv, force === true)
+    detectAltRuntime('bun', normalizeStringMap(userEnv), force === true)
   );
   typedHandle('bun:run', async (event, source: string, options?: AltJsRunInvokeOptions) =>
     typeof source === 'string'

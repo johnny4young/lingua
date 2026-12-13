@@ -3057,6 +3057,7 @@
   "dependencies.status.unsupported": "Not supported",
   "dependencies.status.needsDesktop": "Desktop only",
   "dependencies.install.button": "Install",
+  "dependencies.install.buttonFor": "Install {{name}}",
   "dependencies.install.inFlightTooltip": "Wait for the current install to finish before starting another.",
   "dependencies.install.disabledTooltip": "This package can no longer be installed from here.",
   "dependencies.install.needsDesktopTooltip": "Open Lingua Desktop to install packages.",

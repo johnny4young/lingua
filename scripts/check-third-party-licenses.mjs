@@ -6,6 +6,7 @@ import path from 'node:path';
 import yaml from 'js-yaml';
 
 import { isDirectInvocation } from './lib/isDirectInvocation.mjs';
+import { stripArgSeparator } from './lib/cli-args.mjs';
 
 export const APPROVED_LICENSE_EXPRESSIONS = [
   '(MPL-2.0 OR Apache-2.0)',
@@ -385,7 +386,7 @@ function parseArgs(argv) {
 }
 
 function main() {
-  const args = parseArgs(process.argv.slice(2));
+  const args = parseArgs(stripArgSeparator(process.argv.slice(2)));
   const entries = collectLicenseEntries({ includeDev: args.includeDev });
   const problems = entries
     .map(entry => ({ entry, review: reviewLicenseEntry(entry) }))

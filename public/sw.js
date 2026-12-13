@@ -4,8 +4,9 @@
  * Strategy:
  * - Network-First for navigations so deployed builds do not strand users on
  *   stale cached HTML that points at deleted hashed assets.
- * - Cache-First for same-origin static assets (CSS, JS chunks, WASM).
- * - API origins bypass the SW cache entirely.
+ * - Cache-First for same-origin static assets (CSS, JS chunks, WASM) and
+ *   for the versioned runtime files on RUNTIME_ASSET_ORIGINS.
+ * - Every other origin bypasses the SW entirely.
  *
  * The cache version is embedded at build time via Vite's import.meta.env,
  * but since this file is plain JS served from /public, we use a manual
@@ -13,18 +14,9 @@
  * force clients to refresh stale caches.
  */
 
-// Bumped to `v6` for the new app icon: favicon.svg, the manifest and its
-// icons keep their URLs, so a `v5` cache would keep serving the old mark.
-//
-// History:
-// - v5 : Pyodide self-hosting hardening; older `v4` clients could hold
-//   jsDelivr Pyodide responses outside the runtime trust boundary.
-// - v4 : web Pyodide CDN moved to cache-first.
-// - v3 : web moved from GitHub Pages (`/lingua/`) to
-//   Cloudflare Pages (`app.linguacode.dev/`). Prior `v2` had paths
-//   under `/lingua/` that no longer match the subdomain-rooted hashes.
-// - v2 : cache scope changed.
-const CACHE_VERSION = 'v6';
+// v7 drops the cross-origin responses earlier versions cached from the HTTP
+// workspace and from run code. Git history has the reason for each bump.
+const CACHE_VERSION = 'v7';
 const CACHE_NAME = `lingua-${CACHE_VERSION}`;
 const BASE_PATH = new URL(self.registration.scope).pathname;
 
@@ -67,6 +59,17 @@ const PASSTHROUGH_ORIGINS = [
   // CORS_ALLOWED_ORIGINS in `license-server/wrangler.toml`.
   'http://localhost:8787',
 ];
+
+// The only cross-origin responses kept offline: immutable, versioned files
+// (DuckDB and Ruby WASM, DuckDB extensions, Python wheels).
+const RUNTIME_ASSET_ORIGINS = [
+  'https://downloads.linguacode.dev',
+  'https://files.pythonhosted.org',
+];
+
+// micropip's package lookups change with every release: fresh when online,
+// last known answer offline.
+const PACKAGE_INDEX_ORIGIN = 'https://pypi.org';
 
 // ------------------------------------------------------------------ Install
 
@@ -134,6 +137,18 @@ self.addEventListener('fetch', event => {
     return;
   }
 
+  if (url.origin === PACKAGE_INDEX_ORIGIN) {
+    event.respondWith(networkFirst(request));
+    return;
+  }
+
+  // Any other origin is the user's own traffic (HTTP workspace sends, fetch
+  // in run code). Cached, the first response would answer every later
+  // request to that URL, whatever its Authorization header.
+  if (url.origin !== self.location.origin && !RUNTIME_ASSET_ORIGINS.includes(url.origin)) {
+    return;
+  }
+
   // Handshake tokens force a new sandbox document, not a new asset version.
   // Keep one offline entry per content hash instead of one per execution.
   if (url.origin === self.location.origin &&
@@ -165,13 +180,6 @@ async function cacheFirst(request) {
     }
     return response;
   } catch {
-    // Offline and not cached — return a simple offline page for navigation
-    if (request.mode === 'navigate') {
-      const shell = await caches.match(BASE_PATH);
-      if (shell) return shell;
-      const rootCached = await caches.match('/');
-      if (rootCached) return rootCached;
-    }
     return new Response('Offline — Lingua could not load this resource.', {
       status: 503,
       statusText: 'Service Unavailable',
@@ -190,6 +198,12 @@ async function networkFirst(request, cacheKey = request) {
   } catch {
     const cached = await caches.match(cacheKey);
     if (cached) return cached;
+    // An offline visit to a URL never opened online still gets the app shell;
+    // frames (the run sandbox) must not, so only top-level documents do.
+    if (request.mode === 'navigate' && request.destination === 'document') {
+      const shell = await caches.match(BASE_PATH);
+      if (shell) return shell;
+    }
     return new Response('Offline — Lingua could not load this resource.', {
       status: 503,
       statusText: 'Service Unavailable',

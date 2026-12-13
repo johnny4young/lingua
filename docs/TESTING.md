@@ -98,26 +98,21 @@ unchanged. The global thresholds in
 `Math.floor(measured percentage - 2)`: subtract two percentage points, then
 round down to an integer (at least two but less than three points of headroom).
 
-The root suite has two isolated Vitest projects. `node-operations` runs docs,
-scripts, main-process, CLI, IPC, and shared-module tests in Node without
-renderer-wide jsdom/i18n setup. `renderer-and-runtime` keeps jsdom and the
+The root suite has two isolated Vitest projects. `node-operations` runs the
+`docs`, `scripts`, `main`, `cli`, `ipc`, `shared`, `build`, `integration`,
+`workers`, `plugins`, `agentPlugin` and `languageIntelligence` test folders in
+Node without renderer-wide jsdom/i18n setup. `renderer-and-runtime` keeps jsdom and the
 existing setup for all other root tests. The configuration guard requires
 each root test to belong to exactly one project and keeps the independent
 website outside this suite. Both projects retain per-file isolation; ordinary
 tests still include timing benches, and CI runs project-template smoke separately.
 
-| Metric | Initial measurement | Initial floor |
-| --- | ---: | ---: |
-| Lines | 80.69% | 78 |
-| Statements | 77.92% | 75 |
-| Functions | 78.99% | 76 |
-| Branches | 69.82% | 67 |
-
-A fresh full instrumented review run measured functions at 79.04%, raising
-the configured function floor from 76 to 77; the other floors remain unchanged.
-After the move to vitest 5, a fresh full run measured lines at 80.89%,
-statements at 78.10%, functions at 79.06%, and branches at 70.01%, raising the
-statement floor to 76 and the branch floor to 68.
+| Metric | Floor |
+| --- | ---: |
+| Lines | 78 |
+| Statements | 76 |
+| Functions | 77 |
+| Branches | 68 |
 
 After a fresh full instrumented run, raise a floor when that formula yields a
 higher value; otherwise leave it unchanged. Never lower a floor to make a run
@@ -150,7 +145,7 @@ into positional test filters. Benchmarks remain part of the ordinary test run.
 
 ```bash
 pnpm run build:web
-pnpm exec vite preview -- --config vite.web.config.mts --host 127.0.0.1 --port 4173
+pnpm run preview:web   # serves dist/web on http://localhost:4173
 ```
 
 Pull requests run the full `pnpm run test:e2e:web` suite in a dedicated
@@ -164,7 +159,8 @@ only the shard that failed. `PWTEST_SHARD_WEIGHTS` sizes the shards by measured
 duration, since they are contiguous slices in file order and the slow specs
 cluster near the end; every test still lands in exactly one shard. Refresh the
 weights when one shard stays far slower than the others. Reproduce one shard
-locally with `PWTEST_SHARD_WEIGHTS=130:130:160:145:143 pnpm run test:e2e:web --shard=2/5`.
+locally with the weights `ci.yml` sets, for example
+`PWTEST_SHARD_WEIGHTS=105:100:112:149:127 pnpm run test:e2e:web --shard=2/5`.
 The job runs inside the official Playwright container image (with Chromium
 pre-installed) and uses CI-only timeout scaling so local feedback stays fast.
 
@@ -560,26 +556,7 @@ Do not treat the app as E2E-stable unless the following minimum suites pass:
 
 ---
 
-## Known Issues and Testing Notes
-
-### TC-026 — Escape key from command palette input
-
-The code path is correct (`handleCloseOnEscape` in `CommandPalette` + global `useGlobalShortcuts` Escape handler), but when testing via `mcp__computer-use` the `key "escape"` action does not reliably reach the Electron renderer's focused input — it appears to be consumed at the macOS system level. Manual verification with a real keyboard is needed to confirm this case. Backdrop click (TC-026 fallback) closes the palette correctly.
-
-**Reproduce**: `Cmd+Shift+P` → type text → press `Esc`. Expect palette closes.
-
-### TC-100 — No blocking console errors (Electron)
-
-Output for every language lands in the results dock's Console tab (INF/LOG/WRN/ERR); JS/TS/Python per-line values stay inline in the editor, and validation reports render at the top of Console. (The 2026-04-12 session below predates the dock and used a right-side results column.)
-
-### Fixes applied during 2026-04-12 testing session
-
-| Area | Fix |
-|---|---|
-| Monaco crash | Split `configureMonaco()` from `applyTypeScriptDefaults()` — TS config now in `beforeMount` callback |
-| Electron modal drag blocking | Added `-webkit-app-region: no-drag` to `.overlay-backdrop` in `index.css` |
-| Dev launcher update URL | Added `__LINGUA_UPDATE_URL__` define to esbuild command in `run-electron-desktop.mjs` |
-| Unit test alignment | Updated `monaco.test.ts` to match refactored two-function API |
+## Test conventions
 
 ### Service-test isolation
 

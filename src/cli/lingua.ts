@@ -355,7 +355,18 @@ function sniffOutputOptions(argv: ReadonlyArray<string>): CliOutputOptions {
   };
 }
 
+/** `lingua ... | head` closes the pipe early; that is the reader's choice, not a crash. */
+function exitQuietlyOnClosedPipe(): void {
+  for (const stream of [process.stdout, process.stderr]) {
+    stream.on('error', (error: NodeJS.ErrnoException) => {
+      if (error.code === 'EPIPE') process.exit(CLI_EXIT_CODES.ok);
+      throw error;
+    });
+  }
+}
+
 async function main(): Promise<void> {
+  exitQuietlyOnClosedPipe();
   // dispatch reports every failure itself; it rejects only when that report could not be written either.
   process.exitCode = await dispatch(process.argv.slice(2), createDefaultIo()).catch(() => CLI_EXIT_CODES.internal);
 }

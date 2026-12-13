@@ -71,7 +71,7 @@ export function FloatingActionPillRuntimeSegment({
     {
       k: 'browser-preview',
       icon: <Globe size={13} />,
-      label: 'Browser preview',
+      label: t('runtimeMode.mode.browserPreview'),
       desc: t('actionPill.mode.browser'),
     },
     {

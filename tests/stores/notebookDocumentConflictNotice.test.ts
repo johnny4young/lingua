@@ -96,4 +96,65 @@ describe('reloadTabFromDisk', () => {
     await expect(reloadTabFromDisk('tab')).resolves.toBe(false);
     expect(read).not.toHaveBeenCalled();
   });
+
+  it('compares disk content against the latest tab content after awaiting fs.read', async () => {
+    let resolveRead!: (value: string) => void;
+    read.mockImplementation(
+      () => new Promise<string>(resolve => { resolveRead = resolve; })
+    );
+    seedTab({ content: 'before' });
+    const pending = reloadTabFromDisk('tab');
+    // The buffer already matches what is on disk by the time fs.read resolves.
+    useEditorStore.setState(state => ({
+      tabs: state.tabs.map(t => (t.id === 'tab' ? { ...t, content: 'disk' } : t)),
+    }));
+    resolveRead('disk');
+    await expect(pending).resolves.toBe(false);
+  });
+
+  it('returns false when a notebook reload aborts because disk changed before apply', async () => {
+    seedTab({
+      kind: 'notebook',
+      name: 'notes.linguanb',
+      relativePath: 'notes.linguanb',
+      content: '{}',
+      notebookDocumentHash: 'old-hash',
+      isDirty: false,
+    });
+    read.mockResolvedValueOnce('{"version":1,"cells":[]}').mockResolvedValueOnce('{"version":1,"cells":[{"id":"changed"}]}');
+    await expect(reloadTabFromDisk('tab')).resolves.toBe(false);
+  });
+
+  it('prompts once when reloading a dirty notebook with an unflushed draft', async () => {
+    const { registerNotebookDocumentDraft } = await import(
+      '../../src/renderer/stores/notebookDocumentDrafts'
+    );
+    const { useNotebookStore } = await import('../../src/renderer/stores/notebookStore');
+    const { serializeNotebookDocument } = await import('../../src/shared/notebookDocument');
+    useNotebookStore.getState().createNotebookForTab('tab', 'From disk');
+    const diskNotebook = serializeNotebookDocument(useNotebookStore.getState().notebooks.tab!.notebook);
+    useNotebookStore.getState().renameNotebookForTab('tab', 'Local');
+    const firstCellId = useNotebookStore.getState().notebooks.tab!.notebook.cells[0]!.id;
+    const unregister = registerNotebookDocumentDraft('tab', () => {
+      useNotebookStore.getState().updateCellSource('tab', firstCellId, 'unflushed draft');
+    });
+    try {
+      seedTab({
+        kind: 'notebook',
+        name: 'notes.linguanb',
+        relativePath: 'notes.linguanb',
+        content: '{}',
+        notebookDocumentHash: 'old-hash',
+        isDirty: true,
+      });
+      read.mockResolvedValue(diskNotebook);
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+      await expect(reloadTabFromDisk('tab')).resolves.toBe(true);
+      expect(confirm).toHaveBeenCalledTimes(1);
+    } finally {
+      unregister();
+      useNotebookStore.getState().disposeNotebookForTab('tab');
+    }
+  });
 });

@@ -41,6 +41,21 @@ describe('run regions', () => {
     ]);
   });
 
+  it('keeps Python region detection intact when # appears inside strings', () => {
+    const py = [
+      'banner = """# note"""',
+      '# %% cell',
+      'x = "a # b"; doc = """',
+      '# %% inside',
+      '"""',
+      'print(x)',
+    ].join('\n');
+    expect(parseRunRegions(py, 'python')).toEqual([
+      { index: 0, name: null, markerLine: null, startLine: 1, endLine: 1 },
+      { index: 1, name: 'cell', markerLine: 2, startLine: 2, endLine: 6 },
+    ]);
+  });
+
   it('finds the region at a line and runs everything up to its end', () => {
     const regions = parseRunRegions(js, 'javascript');
     expect(runRegionAt(regions, 5)?.name).toBe('bench');

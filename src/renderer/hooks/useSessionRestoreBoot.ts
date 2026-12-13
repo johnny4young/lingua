@@ -68,11 +68,18 @@ export function useSessionRestoreBoot(smokeEnabled: boolean): boolean {
     if (restoreSessionMode === 'always') {
       void (async () => {
         const tabCount = useSessionStore.getState().savedTabs.length;
-        await useSessionStore.getState().restoreSession();
-        if (tabCount > 0) {
-          void trackEvent('session.restored', { tabCount, source: 'auto' });
+        // Boot waits on `finish`: a restore that fails (its chunk did not
+        // load) must still release share links, onboarding and boot timing.
+        try {
+          await useSessionStore.getState().restoreSession();
+          if (tabCount > 0) {
+            void trackEvent('session.restored', { tabCount, source: 'auto' });
+          }
+        } catch {
+          // The saved session stays in storage for the Restore command.
+        } finally {
+          finish();
         }
-        finish();
       })();
       return () => {
         cancelled = true;
@@ -93,8 +100,12 @@ export function useSessionRestoreBoot(smokeEnabled: boolean): boolean {
               labelKey: 'editor.restoreSession.promptCta',
               onClick: () => {
                 void (async () => {
-                  await useSessionStore.getState().restoreSession();
-                  void trackEvent('session.restored', { tabCount, source: 'prompt' });
+                  try {
+                    await useSessionStore.getState().restoreSession();
+                    void trackEvent('session.restored', { tabCount, source: 'prompt' });
+                  } catch {
+                    // The saved session stays in storage for the Restore command.
+                  }
                 })();
               },
             },

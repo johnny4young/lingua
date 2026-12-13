@@ -41,6 +41,7 @@ import {
 } from '../../utils/consoleTape';
 import { PausedConsoleSummary } from './PausedConsoleSummary';
 import { richKindBucket } from './richConsoleFormat';
+import { useActiveTabFields } from '../../hooks/useActiveTab';
 import { useListWindow } from '../../hooks/useListWindow';
 import { useCommandListener } from '../../hooks/useCommandListener';
 
@@ -181,7 +182,9 @@ export function ConsolePanel({ quietEmpty = false }: { quietEmpty?: boolean } = 
     });
   }, []);
   const presenterActive = usePresenterModeStore(state => state.active);
-  const activeTab = useEditorStore(state => getActiveTab(state));
+  // Field-level subscriptions: the panel re-renders when the answers below
+  // change, not on every keystroke in the editor.
+  const activeTab = useActiveTabFields('id', 'language', 'name', 'runtimeMode');
   const traced = useTimelineStore(state => traceShown(state.recording, activeTab?.id));
   // Offer "Explain this error" when the active tab's run left an error
   // entry. The shared button self-gates on LOCAL_AI, so here we only assemble
@@ -190,11 +193,14 @@ export function ConsolePanel({ quietEmpty = false }: { quietEmpty?: boolean } = 
   // joining every error in the history would let older ones truncate away the
   // one the user just hit.
   const consoleErrorText = entries.filter(entry => entry.type === 'error').at(-1)?.content ?? '';
-  const canExplainConsoleError =
-    consoleErrorText.length > 0 && activeTab !== null && activeTab.content.trim().length > 0;
-  const originSuppressed = activeTab
-    ? originSuppressedByMagicComment(activeTab.language ?? 'plaintext', activeTab.content)
-    : false;
+  const hasSource = useEditorStore(state => (getActiveTab(state)?.content.trim().length ?? 0) > 0);
+  const canExplainConsoleError = consoleErrorText.length > 0 && activeTab !== null && hasSource;
+  // The source itself is only read while there is an error to explain.
+  const explainCode = useEditorStore(state => (canExplainConsoleError ? (getActiveTab(state)?.content ?? '') : ''));
+  const originSuppressed = useEditorStore(state => {
+    const tab = getActiveTab(state);
+    return tab ? originSuppressedByMagicComment(tab.language ?? 'plaintext', tab.content) : false;
+  });
   // Paste an image into the console. The listener
   // lives on `document` (a read-only console row is not a focusable
   // paste target) but is scoped to the ConsolePanel lifetime via this
@@ -626,7 +632,7 @@ export function ConsolePanel({ quietEmpty = false }: { quietEmpty?: boolean } = 
           {canExplainConsoleError && activeTab ? (
             <ExplainErrorButton
               errorMessage={consoleErrorText}
-              code={activeTab.content}
+              code={explainCode}
               language={activeTab.language}
               filename={activeTab.name}
               {...(activeTab.runtimeMode ? { runtimeMode: activeTab.runtimeMode } : {})}

@@ -31,13 +31,6 @@ describe('PythonRunner', () => {
     expect(() => runner.stop()).not.toThrow();
   });
 
-  it('should reset state on stop', async () => {
-    const runner = new PythonRunner();
-    await runner.init();
-    runner.stop();
-    // After stop, calling stop again should not throw
-    expect(() => runner.stop()).not.toThrow();
-  });
 
   it('resetScope is a no-op when the worker was never created', () => {
     const runner = new PythonRunner();

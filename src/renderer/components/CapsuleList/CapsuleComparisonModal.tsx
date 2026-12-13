@@ -7,9 +7,11 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { DIFF_MAX_INPUT_CHARS, type DiffSegment } from '../../utils/diff';
+import { DIFF_MAX_INPUT_CHARS } from '../../utils/diff';
+import { formatRunDuration, formatRunDurationDelta } from '../../utils/timeLabels';
 import type { RunCapsuleStatus, RunCapsuleV1 } from '../../../shared/runCapsule';
 import { IconButton, OverlayBackdrop, OverlayCard } from '../ui/chrome';
+import { DiffLine } from '../ui/DiffLine';
 import { ICON_GLYPH } from '../ui/iconScale';
 import { capsuleRuntimeName } from './capsuleRunDetails';
 import {
@@ -40,43 +42,6 @@ export interface CapsuleComparisonModalProps {
 }
 
 type SectionKey = 'code' | 'input' | 'output';
-
-function formatDuration(durationMs: number): string {
-  if (durationMs < 10) return `${durationMs.toFixed(1)} ms`;
-  if (durationMs < 1000) return `${Math.round(durationMs)} ms`;
-  return `${(durationMs / 1000).toFixed(2)} s`;
-}
-
-function formatDelta(olderMs: number, newerMs: number): string {
-  const delta = newerMs - olderMs;
-  const sign = delta > 0 ? '+' : delta < 0 ? '−' : '±';
-  const magnitude = Math.abs(delta);
-  if (magnitude < 10) return `${sign}${magnitude.toFixed(1)} ms`;
-  if (magnitude < 1000) return `${sign}${Math.round(magnitude)} ms`;
-  return `${sign}${(magnitude / 1000).toFixed(2)} s`;
-}
-
-function DiffLine({ segment }: { segment: DiffSegment }) {
-  const isAdd = segment.kind === 'add';
-  const isRemove = segment.kind === 'remove';
-  const tone = isAdd
-    ? 'bg-success/10 text-success'
-    : isRemove
-      ? 'bg-error/10 text-error'
-      : 'text-muted';
-  const sigil = isAdd ? '+' : isRemove ? '−' : ' ';
-  return (
-    <div
-      className={`flex gap-2 whitespace-pre-wrap px-3 py-0.5 font-mono text-body-sm leading-5 ${tone}`}
-      data-testid={`capsule-compare-diff-line-${segment.kind}`}
-    >
-      <span aria-hidden="true" className="select-none opacity-60">
-        {sigil}
-      </span>
-      <span>{segment.text === '' ? ' ' : segment.text}</span>
-    </div>
-  );
-}
 
 /**
  * Compact env-delta chip, rendered only when the two sides differ.
@@ -258,9 +223,9 @@ export function CapsuleComparisonModal({ capsules, onClose }: CapsuleComparisonM
           </div>
           <div data-testid="capsule-compare-summary-duration">
             {t('capsule.compare.summary.duration', {
-              older: formatDuration(model.older.durationMs),
-              newer: formatDuration(model.newer.durationMs),
-              delta: formatDelta(model.older.durationMs, model.newer.durationMs),
+              older: formatRunDuration(model.older.durationMs),
+              newer: formatRunDuration(model.newer.durationMs),
+              delta: formatRunDurationDelta(model.older.durationMs, model.newer.durationMs),
             })}
           </div>
           {/* Environment deltas. Each chip self-hides when the
@@ -423,7 +388,7 @@ export function CapsuleComparisonModal({ capsules, onClose }: CapsuleComparisonM
                     className="focus-ring max-h-[28vh] overflow-y-auto px-3 py-2"
                   >
                     {active.diff.map((segment, index) => (
-                      <DiffLine key={index} segment={segment} />
+                      <DiffLine key={index} segment={segment} testIdPrefix="capsule-compare" />
                     ))}
                   </div>
                   {active.omittedLines > 0 ? (

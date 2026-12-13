@@ -405,6 +405,10 @@ export function DependenciesPanel() {
     if (!pending || pending.names.size === 0) return;
     void performInstall([...pending.names]);
   }, [performInstall]);
+  const flushBatchRef = useRef(flushBatch);
+  useEffect(() => {
+    flushBatchRef.current = flushBatch;
+  }, [flushBatch]);
 
   const queueForInstall = useCallback(
     (name: string) => {
@@ -417,9 +421,9 @@ export function DependenciesPanel() {
       if (flushTimerRef.current !== null) {
         window.clearTimeout(flushTimerRef.current);
       }
-      flushTimerRef.current = window.setTimeout(flushBatch, BATCH_WINDOW_MS);
+      flushTimerRef.current = window.setTimeout(() => flushBatchRef.current(), BATCH_WINDOW_MS);
     },
-    [ctx.canInstall, flushBatch, isInstalling]
+    [ctx.canInstall, isInstalling]
   );
 
   const handleInstallAll = useCallback(() => {
@@ -465,15 +469,14 @@ export function DependenciesPanel() {
     return () => off();
   }, [tabId, appendInstallLog]);
 
-  // Flush a pending batch when the tab changes — otherwise the
-  // coalescer would silently strand names.
+  // Flush a pending batch only when the tab changes or the panel unmounts —
+  // otherwise a click inside the coalescing window would never install, while
+  // same-tab updates (e.g. saving filePath) keep coalescing intact.
   useEffect(() => {
     return () => {
-      if (flushTimerRef.current !== null) {
-        window.clearTimeout(flushTimerRef.current);
-        flushTimerRef.current = null;
-      }
-      pendingBatchRef.current = null;
+      if (flushTimerRef.current === null) return;
+      window.clearTimeout(flushTimerRef.current);
+      flushBatchRef.current();
     };
   }, [tabId]);
 
@@ -559,7 +562,6 @@ export function DependenciesPanel() {
           <DependencyRow
             key={row.name}
             dep={row}
-            isWeb={isWeb}
             canInstall={ctx.canInstall}
             isInstallInFlight={isInstalling}
             disabledReasonKey={ctx.disabledReasonKey}
@@ -577,7 +579,9 @@ export function DependenciesPanel() {
           // installs hide the Cancel button. The log still streams
           // and the install runs to completion (or 90 s soft
           // timeout via `pythonWebInstaller`).
-          cancellable={isInstalling && !isPythonWeb}
+          // The scratchpad cache install has no run id on the wire, so
+          // there is nothing for Cancel to address there either.
+          cancellable={isInstalling && !isPythonWeb && !useScratchpadCache}
           installKey={`${installState?.lastAttemptAt ?? 0}:${
             installState?.runId ?? 'finished'
           }`}
@@ -591,7 +595,6 @@ export function DependenciesPanel() {
 
 function DependencyRow({
   dep,
-  isWeb: _isWeb,
   canInstall,
   isInstallInFlight,
   disabledReasonKey,
@@ -600,7 +603,6 @@ function DependencyRow({
   onInstall,
 }: {
   readonly dep: ClassifiedDependency;
-  readonly isWeb: boolean;
   readonly canInstall: boolean;
   readonly isInstallInFlight: boolean;
   readonly disabledReasonKey: string | null;
@@ -675,7 +677,7 @@ function DependencyRow({
         disabled={disabled}
         onClick={disabled ? undefined : () => onInstall(dep.name)}
         title={t(tooltipKey)}
-        aria-label={t('dependencies.install.button')}
+        aria-label={t('dependencies.install.buttonFor', { name: dep.name })}
         className={
           disabled
             ? 'inline-flex items-center gap-1 rounded-md border border-border/70 bg-surface/40 px-2 py-1 text-caption text-fg-muted opacity-60 cursor-not-allowed'
@@ -781,7 +783,3 @@ function EmptyState({
     </div>
   );
 }
-
-// `PillTone` exported for tests that want to assert the closed enum is
-// exhaustive against `DependencyStatus`. Renamed to avoid eslint
-// "unused" since the component does not consume the value directly.

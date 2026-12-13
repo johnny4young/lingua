@@ -25,12 +25,8 @@ for those packages. `website/` remains a standalone npm package with its own
 `package-lock.json`; use the commands documented in `website/CONTRIBUTING.md`
 there.
 
-Renderer architecture notes:
-
-- The editor shell is split so Monaco theme registration, editor option construction, and the empty-state surface live in focused modules instead of one oversized `CodeEditor` file.
-- The explorer shell is split so recursive tree rendering, inline creation input, and the no-project surface live in focused `FileTree` modules instead of one monolithic component file.
-- The command palette delegates command construction/filtering and result-list rendering to focused modules, keeping the modal container centered on interaction state instead of catalog assembly.
-- The project store delegates pure file-tree shaping and mutation helpers to a dedicated module, leaving the Zustand store focused on project lifecycle, file-system IPC, and watch-state transitions.
+The renderer's folder map and state ownership are in
+[`src/renderer/README.md`](../src/renderer/README.md).
 
 ## Configuration env vars
 
@@ -61,6 +57,15 @@ Use [`.env.example`](../.env.example) as the safe template for local overrides. 
 
 ## Quality checks
 
+Before pushing, run the two commands the pre-push hook and CI rely on:
+
+```bash
+pnpm test -- --run       # unit and component suites
+pnpm run preflight       # changelog, types, lint, i18n, licenses, dead code; add --full when the web bundle can change
+```
+
+The individual gates, for when one of them fails:
+
 ```bash
 pnpm run lint
 pnpm run check:telemetry-call-sites
@@ -84,7 +89,7 @@ These are the main local verification commands. The independent-project CI job r
 
 ## Package script reference
 
-`package.json#scripts` is intentionally small and grouped by workflow. Keep
+`package.json#scripts` is grouped by workflow. Keep
 this table in sync when adding or renaming scripts; it is the contributor
 reference for what each command owns.
 
@@ -183,7 +188,7 @@ The most reliable interactive validation path today is the web build:
 
 ```bash
 pnpm run build:web
-pnpm exec vite preview -- --config vite.web.config.mts --host 127.0.0.1 --port 4173
+pnpm run preview:web
 ```
 
 Then drive the preview with any Playwright client (the Playwright MCP, a
@@ -429,11 +434,11 @@ Variants:
 # Offline-mode regression (no network)
 pnpm run smoke:desktop:offline
 
-# Packaged-app smoke against out/make/ (release-blocking gate)
+# Packaged-app smoke against out-builder/ (release-blocking gate)
 pnpm run smoke:desktop:packaged
 ```
 
-The packaged variant runs against the actual `Lingua.app` produced by `pnpm run make:desktop` and is the gate the release workflow runs before publishing artifacts.
+The packaged variant runs against the app `pnpm run make:desktop` writes to `out-builder/` (`out-builder/mac-arm64/lingua.app` on Apple silicon) and is the gate the release workflow runs before publishing artifacts.
 
 ### Packaged project tests (host Node)
 
@@ -494,7 +499,7 @@ pnpm run make:desktop:linux
 pnpm run make:desktop:win
 ```
 
-Artifacts are written to `out/make/`.
+Artifacts are written to `out-builder/`.
 
 ### Web build
 
@@ -560,7 +565,7 @@ node scripts/brand/generate-brand-assets.mjs
 
 - CI runs web build, type checking, linting, tests, i18n guards, changelog/version guard, third-party license policy, and high-severity audit checks.
 - Cloudflare Pages deploy is manual or release-orchestrated via the `Deploy web build to Cloudflare Pages` workflow and serves `app.linguacode.dev` from the root path. Before the Pages upload, the workflow mirrors the versioned DuckDB/Ruby WASM runtime files to the public R2 `web-runtime/` prefix, verifies their CORS headers for `https://app.linguacode.dev`, and fails if any `dist/web` asset remains above the 25 MiB Pages limit. Each deploy uploads a `cloudflare-deploy-validation` artifact with the Wrangler log, runtime-asset evidence, app-shell check, service-worker update-endpoint bypass check, and `/web/version` response.
-- GitHub Release publishing is manual via the `Release` workflow, which accepts a single stable tag input in the form `vX.Y.Z`, creates that tag from `main`, and publishes from it.
+- GitHub Release publishing is manual via the `Release` workflow, which takes a stable tag (`release_tag`, in the form `vX.Y.Z`), creates that tag from `main`, and publishes from it. Per-target switches (`release_macos`, `release_windows`, `release_linux`, `release_cli`, `release_web`) leave a platform out of a run, and `release_skip_packaged_smoke` skips the packaged-app smoke.
 - Update server deployment is manual via the `Deploy Update Server` workflow.
 - The release workflow runs exact release-tag changelog validation, the production dependency audit, release compliance artifact generation, per-platform build gates, Linux package install/smoke/uninstall validation, checksum generation/re-verification, draft GitHub Release upload, and optional web deploy from the validated release tag.
 - Packaged macOS, Windows, and Linux builds use electron-updater against the
@@ -572,6 +577,26 @@ node scripts/brand/generate-brand-assets.mjs
 
 For the full release operator checklist and required secrets, see [`RELEASE.md`](../RELEASE.md). For the public-release security sign-off, see [`docs/RELEASE_SECURITY.md`](./RELEASE_SECURITY.md).
 
+
+## Manual desktop smokes
+
+The `scripts/smoke-*.mjs` files below are run on demand, after building the
+desktop bundles; CI does not run them. Each drives the real Electron
+main/preload with an isolated profile and removes its own fixtures.
+
+| Script | Exercises |
+| --- | --- |
+| `smoke-shell-navigation.mjs` | window, navigation and external-link boundaries |
+| `smoke-origin-migration.mjs` | stored data moving to the current app origin |
+| `smoke-sql-local-crash.mjs` | recovery after the native SQL engine dies |
+| `smoke-worker-csp.mjs` | worker and WASM loading under the packaged CSP |
+| `smoke-startup-failure.mjs` | the startup failure dialog in EN and ES |
+| `smoke-project-test-output.mjs` | project-test output order |
+| `smoke-node-preparation.mjs` | cancelling a run while it is being prepared |
+| `smoke-native-lifecycle.mjs` | process-tree cleanup on Stop, window close and quit |
+| `smoke-rust-cancellation.mjs`, `smoke-go-cancellation.mjs` | stopping a compile or a native binary |
+| `smoke-lsp-navigation.mjs` | Go and Rust definition and references through real language servers (`--fixture-servers` uses bundled fakes, `--packaged` targets the packaged app) |
+| `smoke-notebook-documents.mjs` | saving and reopening notebook documents on disk (`--packaged` targets the packaged app) |
 
 ### Shell navigation smoke
 

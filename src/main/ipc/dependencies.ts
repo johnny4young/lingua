@@ -79,9 +79,10 @@ export function registerDependencyHandlers(): void {
           exitCode: -1,
         };
       }
-      // Use a weak reference into the renderer's webContents so we
-      // can stream log chunks back without keeping the BrowserWindow
-      // alive past close.
+      // Same defense in depth as the native install: never run npm under a denylisted path.
+      if (isPathBlocked(filePath, 'read')) {
+        return { statuses: {}, outcome: 'failed', failureReason: 'unknown', cwd: null, exitCode: -1 };
+      }
       const sender = event.sender;
       return installJsDependencyBatch({
         runId,

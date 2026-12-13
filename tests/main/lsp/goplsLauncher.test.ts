@@ -290,3 +290,25 @@ describe('GoplsLauncher dispose during startup', () => {
     expect(execFileMock).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('GoplsLauncher start', () => {
+  it('reuses a running server instead of spawning a second one', async () => {
+    const { GoplsLauncher } = await import('../../../src/main/lsp/goplsLauncher');
+    const launcher = new GoplsLauncher() as unknown as {
+      start: () => Promise<{ kind: string }>;
+      runStart: () => Promise<{ kind: string }>;
+      process: { isAlive: () => boolean };
+      currentStatus: { kind: string; version?: string };
+    };
+    launcher.runStart = vi.fn().mockResolvedValue({ kind: 'starting' });
+    launcher.process = { isAlive: () => true };
+    launcher.currentStatus = { kind: 'running', version: '0.16.2' };
+
+    await expect(launcher.start()).resolves.toEqual({ kind: 'running', version: '0.16.2' });
+    expect(launcher.runStart).not.toHaveBeenCalled();
+
+    launcher.process = { isAlive: () => false };
+    void launcher.start();
+    expect(launcher.runStart).toHaveBeenCalledOnce();
+  });
+});

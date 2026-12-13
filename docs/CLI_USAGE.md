@@ -294,7 +294,11 @@ stable envelope with the recorded status, the fresh run, and the comparison:
 lingua capsule replay ./build-output/run.capsule.json
 lingua capsule replay ./build-output/run.capsule.json --json
 lingua capsule replay ./build-output/run.capsule.json --timeout 60000
+lingua capsule replay ./build-output/run.capsule.json --env MODE=development
 ```
+
+`--timeout <ms>` and the repeatable `--env NAME=value` mean the same as in
+`lingua run`; `capsule verify` and `capsule verify-suite` take both too.
 
 Replay is intentionally fail-closed:
 
@@ -555,8 +559,9 @@ lingua repro run ./repro.json --approve <token> --json
 
 - `pack` prints the envelope to stdout. The capsule source becomes the entry
   (`.mjs` or `.cjs`); each `--file` is read relative to `--root` and stored with
-  its hash. A file that resolves outside the root through a symbolic link, or
-  is not UTF-8 text, is refused. The request denies network, keeps inputs
+  its hash. `--node <major>` records the Node.js major the reproduction asks
+  for (default: the one running the CLI). A file that resolves outside the root
+  through a symbolic link, or is not UTF-8 text, is refused. The request denies network, keeps inputs
   read-only and allows only disposable scratch and output areas. Possible
   secrets are reported on stderr; file contents are not changed.
 - `review` executes nothing. It checks every hash, narrows the request to the

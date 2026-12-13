@@ -171,6 +171,11 @@ export class GoplsLauncher {
   start(): Promise<GoplsStatus> {
     if (this.disposed) return Promise.resolve(DISPOSED_STATUS);
     if (this.startPromise) return this.startPromise;
+    // A reloaded renderer starts again: reuse the running server instead of
+    // spawning a second one over it, which would leave the first unreachable.
+    if (this.process?.isAlive() && this.currentStatus.kind === 'running') {
+      return Promise.resolve(this.currentStatus);
+    }
     const pending = this.runStart();
     this.startPromise = pending.finally(() => {
       this.startPromise = null;

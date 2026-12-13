@@ -69,6 +69,7 @@ launch.
 
 - `01-javascript-loops-and-arrays.md`
 - `02-typescript-generic-functions.md`
+- `03-python-fundamentals.md`
 
 Each file is its own lesson. The future lesson runner inherits
 shared chrome (lesson list, progress bar, "Run starter" button)

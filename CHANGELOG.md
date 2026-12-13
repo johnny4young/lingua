@@ -17,11 +17,35 @@ The format follows Keep a Changelog and groups changes by release.
 - Local SQL table lifecycle and multi-file import queue: the SQL Explorer adds inline Rename and confirmed Drop (for tables and views) plus one-click Refresh on Copy-to-Local tables (with secret-masked query persistence); Save as table, Copy to Local, and File Import add atomic transactional Replace on existing Local base tables; and window/Explorer drag-and-drop plus the Import data picker now accept multiple files in a single gesture and step through a queued preview flow.
 
 ### Changed
+- Desktop runs reuse the detected Node, Go, Rust, Ruby, Bun and Deno toolchain instead of probing its version before every run; a runtime reported missing is still looked for again on the next run.
+- HTTP workspace downloads no longer re-decode the whole body on every network chunk, so a large plain response loads in linear time.
+- The status bar, the action pill and the Console no longer re-render on every keystroke in the editor.
 - Integrated project terminal streams PTY output through a non-reactive bounded buffer with per-frame `xterm.write()` coalescing instead of updating Zustand state per chunk, keeps active terminal sessions mounted (hidden) across dock tab switches, and across dock collapse in the horizontal layout, without replaying scrollback, estimates initial shell dimensions from the visible dock, and deduplicates resize IPC calls.
 - Desktop project terminal main process coalesces burst PTY output (`8 ms` / `32 KiB`, with zero added latency on idle echo and synchronous flush before exit) and applies watermark-based `node-pty` `pause()`/`resume()` flow control driven by renderer write-completion acknowledgements.
 - Integrated project terminal accelerates rendering with `@xterm/addon-webgl` (GPU texture atlas with font-ready refresh) and falls back automatically to the DOM renderer when WebGL2 is unavailable or the GPU context is lost.
 
 ### Fixed
+- Project Replace with a regular expression now changes exactly the matches the preview listed: `^` and `$` anchor every line and `\s` no longer swallows line breaks, and the 100,000-replacement cap is a real cap.
+- Format Document no longer corrupts accented or non-Latin characters in a large file formatted by gofmt, rustfmt, Ruff or Black.
+- Desktop Node runs accept code that starts with `-`, such as `-1 + 2`.
+- Desktop HTTP workspace: a request that exceeds the redirect limit fails at once instead of waiting for the request timeout, and failed connections no longer leave their connection pool open.
+- Go and Rust: reloading the window no longer starts a second language server next to the one already running.
+- Source Control diff shows the binary-file placeholder when the committed version is binary, instead of decoded bytes.
+- Installing npm packages is refused under a protected folder, as native package installs already were.
+- The web app no longer keeps responses from other sites in its offline cache: a second HTTP workspace request (or `fetch` in run code) to the same URL always reaches the network instead of replaying the first answer, whatever its headers. Only the app's own files, its versioned runtime downloads and Python wheels stay offline, and package lookups on PyPI ask the network first.
+- The Reload action on a file-changed-on-disk notice re-reads the tab when clicked, so edits typed after the notice appeared are confirmed before they are replaced, and the newest disk copy is the one loaded.
+- Scratchpad runs a tab you switch to even when it holds the same code as the tab you left, instead of leaving its results empty until the next edit.
+- Go and Rust diagnostics from the language server no longer disappear on each keystroke.
+- The Variables panel shows a Python object under every name that refers to it instead of marking the second one as a circular reference.
+- Python loop protection leaves loop-shaped lines inside a triple-quoted string untouched.
+- JavaScript `console.log(Symbol('id'))` prints `Symbol(id)` instead of nothing.
+- Node runs treat top-level `for await` and `await using` as module code, so they no longer fail as CommonJS.
+- The app finishes starting when restoring the last session fails, instead of holding share links and onboarding behind it.
+- CLI: piping output to a reader that stops early (`lingua completion zsh | head`) exits quietly instead of crashing with an unhandled EPIPE, and `lingua list utilities --quiet` prints the list as documented.
+- HTTP workspace sends no longer get stuck: a Send blocked by an unbound `{{variable}}` no longer cancels the request already in flight and leaves it marked as running, Stop still cancels a request after you switch to another tab and back, and a capture or assertion edited just before another field is no longer dropped by auto-save.
+- Dependencies panel: clicking Install and then switching tab within half a second still installs the package, the Cancel button no longer shows for scratchpad-cache installs it could not cancel, and each Install button is announced with its package name.
+- Vim mode attaches when the editor opens with it already enabled (after a reload, or when returning from a SQL, HTTP or Utilities tab) instead of waiting for the next tab switch.
+- The runtime picker shows Browser preview in the app language.
 - Website dependencies: force `css-what` to 8.1.0 so the parser advisories are patched and Dependabot security updates stop failing, while `css-select` and `svgo` still request `css-what` 7.
 - SQL editor completions/hover, Instant SQL session sharing, and extreme numeric profiling: SQL autocomplete and hover cards now localize metadata labels (`table`, `CTE`, row counts, column overflow, function kinds, and `remote(...)` help) in English and Spanish, support hover cards on schema-qualified tables, and quote reserved SQL keywords and mixed-case identifiers in completions; Instant SQL runs its parser check and sampled `SELECT` on a single DuckDB connection, pauses while row-edit `Commit` transactions execute, and removes the duplicate focusable remote indicator while the remote notice banner is shown; and numeric rail histograms (`±1e308`), client-side `BIGINT`/`DECIMAL` sorting (including negative values and integers past $2^{53}$), and `Profile` (`SUMMARIZE` with `±Infinity`/`NaN` or extreme floats) handle edge-scale values without overflow or precision loss.
 - Local SQL table lifecycle, import diagnostics, HTTP-to-SQL naming, and Notebook resiliency: `Replace` and `Append` flows across File Import, Save as table, and Copy to Local now honor per-table busy locks and uncommitted staged-edit guards on opened previews; `Refresh` on Copy-to-Local tables can be cancelled in place; appending local file rows into a copied table clears its stale copy comment and refresh recipe atomically; file import surfaces Local DuckDB engine-load failures and DuckDB parse diagnostics instead of reporting a generic invalid-file error; `Query in SQL` resolves untitled HTTP request placeholders from the active `i18n` catalog; and opening `.linguanb` notebooks drops malformed `outputVar` fields instead of rejecting the whole document.

@@ -142,7 +142,9 @@ export function serializeJsWorkerValues(args: unknown[], marker: string): string
     if (typeof arg === 'function') return `[Function: ${arg.name || 'anonymous'}]`;
     if (arg instanceof Error) return `${arg.name}: ${arg.message}`;
     try {
-      return truncateJsWorkerValue(JSON.stringify(arg, null, 2), marker);
+      // JSON.stringify answers undefined, without throwing, for a symbol or
+      // a toJSON that returns undefined.
+      return truncateJsWorkerValue(JSON.stringify(arg, null, 2) ?? String(arg), marker);
     } catch {
       return truncateJsWorkerValue(String(arg), marker);
     }

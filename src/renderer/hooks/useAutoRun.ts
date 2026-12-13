@@ -71,6 +71,14 @@ export function useAutoRun() {
     setRunnerReleaseResumes(count => count + 1);
   }, [isRunnerBusy]);
 
+  // Declared before the scheduling effect on purpose: a tab switch must forget
+  // the last input first, or a tab holding the same code would never run and
+  // would stay blank after this clear.
+  useEffect(() => {
+    lastRunInputRef.current = null;
+    useResultStore.getState().clear();
+  }, [activeTabId]);
+
   useEffect(() => {
     blockedByRunnerOwnerRef.current = false;
     // Notebooks own their kernel; document JSON is never Scratchpad source.
@@ -234,10 +242,6 @@ export function useAutoRun() {
     track,
   ]);
 
-  useEffect(() => {
-    lastRunInputRef.current = null;
-    useResultStore.getState().clear();
-  }, [activeTabId]);
 }
 
 function stopRunner(

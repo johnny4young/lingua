@@ -11,17 +11,10 @@ import { useTelemetry } from '../../hooks/useTelemetry';
 import { replayHistoryEntry } from '../../utils/replayHistoryEntry';
 import { cn } from '../../utils/cn';
 import type { RecentRunsPopoverProps } from './recentRunsPopoverLoader';
-import { formatRunAge } from '../../utils/timeLabels';
+import { formatRunAge, formatRunDuration } from '../../utils/timeLabels';
 import { ProChip } from '../ui/ProChip';
 
 const MAX_VISIBLE_ENTRIES = 8;
-
-function formatDuration(durationMs: number | null): string {
-  if (durationMs === null) return '—';
-  if (durationMs < 10) return `${durationMs.toFixed(1)} ms`;
-  if (durationMs < 1000) return `${Math.round(durationMs)} ms`;
-  return `${(durationMs / 1000).toFixed(2)} s`;
-}
 
 export function RecentRunsPopover({ entries, onClose, sliceOf, focusId }: RecentRunsPopoverProps) {
   const slice = sliceOf !== undefined;
@@ -111,7 +104,7 @@ export function RecentRunsPopover({ entries, onClose, sliceOf, focusId }: Recent
                 {entry.language}
               </span>
               <span className="shrink-0 tabular-nums text-muted">
-                {formatDuration(entry.durationMs)}
+                {formatRunDuration(entry.durationMs)}
               </span>
               <span className="shrink-0 text-eyebrow text-muted">
                 {formatRunAge(entry.timestamp, now, t)}

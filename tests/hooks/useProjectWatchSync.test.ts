@@ -149,6 +149,38 @@ describe('useProjectWatchSync — reload-from-disk notice ', () => {
     );
   });
 
+  it('asks before reloading when the tab was edited after the clean notice appeared', async () => {
+    const bridge = installMockBridge('// new disk content');
+    const tabId = primeProjectAndTab({
+      relativePath: 'src/foo.js',
+      name: 'foo.js',
+      content: '// old buffer content',
+      isDirty: false,
+    });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+
+    renderHook(() => useProjectWatchSync());
+    act(() => {
+      bridge.emit({ rootId: ROOT_ID, relativePath: 'src/foo.js', eventType: 'change', filename: 'foo.js' });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    const notice = useUIStore.getState().statusNotice;
+    expect(notice?.messageKey).toBe('git.externalReload.clean.body');
+
+    // The user keeps typing while the sticky notice sits there, then clicks Reload.
+    act(() => useEditorStore.getState().updateContent(tabId, '// typed after the notice'));
+    await act(async () => {
+      notice?.actions?.[0]?.onClick();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(useEditorStore.getState().tabs[0]?.content).toBe('// typed after the notice');
+    confirm.mockRestore();
+  });
+
   it('pushes the dirty-tab variant for a dirty open tab', async () => {
     const bridge = installMockBridge('// external rewrite');
     primeProjectAndTab({

@@ -339,17 +339,7 @@ is true:
 
 Missing all three, the desktop-native or browser-interpreter path stays.
 
-## Review log
-
-| Date       | Reviewer         | Change                                    |
-|------------|------------------|-------------------------------------------|
-| 2026-04-17 | Maintainers      | Initial matrix and decision records landed |
-| 2026-05-11 | Maintainers      | Python renderer adapter added for diagnostics and symbol-aware completions |
-| 2026-05-11 | Maintainers      | Python renderer adapter extended with hover and signature help over a shared symbol table |
-| 2026-05-19 | Maintainers      | Ruby flipped from validate-only to runnable via `@ruby/wasm-wasi` web worker; native desktop subprocess deferred |
-| 2026-05-20 | Maintainers      | Ruby desktop native subprocess shipped (`src/main/ruby-runner.ts`); renderer `RubyRunner` becomes a hybrid dispatcher with Settings preference + `.ruby-version` honoring |
-| 2026-11-03 | Maintainers      | Network policy for running code recorded in the shell-feature matrix |
-| 2026-11-07 | Maintainers      | SQL workspace gains an opt-in native DuckDB engine on desktop, with DuckDB-WASM as fallback; native file parsers now run outside the renderer sandbox |
+## Notes
 
 Git-backed project inspection requires Git 2.36 or newer. Queries disable
 repository-controlled hooks and external conversions; unsupported host Git

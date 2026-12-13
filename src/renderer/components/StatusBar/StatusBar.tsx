@@ -21,7 +21,7 @@ import { useTranslation } from 'react-i18next';
 import { LANGUAGE_PACKS } from '../../../shared/languagePacks';
 import { languageLabel } from '../../utils/languageMeta';
 import { getActiveEditor } from '../../runtime/editorAccess';
-import { useActiveTab } from '../../hooks/useActiveTab';
+import { useActiveTabFields } from '../../hooks/useActiveTab';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import { useEditorStore } from '../../stores/editorStore';
 import { useGitStore } from '../../stores/gitStore';
@@ -109,7 +109,7 @@ function StatusBarContent() {
   const { t } = useTranslation();
   const model = useStatusBarModel();
   const posture = useGitStore((state) => state.posture);
-  const activeTab = useActiveTab();
+  const activeTab = useActiveTabFields('id', 'language');
   const activeTabId = activeTab?.id ?? null;
   const activeLanguage = activeTab?.language;
   const setTabLanguage = useEditorStore((state) => state.setTabLanguage);

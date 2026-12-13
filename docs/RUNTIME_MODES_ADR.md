@@ -191,8 +191,8 @@ path stayed intact.
 | `src/renderer/stores/editorStore.ts`                  | `createDefaultTab` + `setTabRuntimeMode` action      |
 | `src/renderer/stores/sessionStore.ts`                 | Persist + rehydrate with `coerceRuntimeMode`         |
 | `src/renderer/stores/settingsStore.ts`                | `defaultRuntimeMode` + `setDefaultRuntimeMode`       |
-| `src/renderer/components/Toolbar/RuntimeModeSelector.tsx` | JS/TS-only dropdown                              |
-| `src/renderer/components/Toolbar/Toolbar.tsx`         | Mount the selector behind a JS/TS guard              |
+| `src/renderer/components/Toolbar/FloatingActionPillRuntimeSegment.tsx` | JS/TS-only runtime picker in the action pill |
+| `src/renderer/components/Toolbar/FloatingActionPill.tsx` | Mount the selector behind a JS/TS guard            |
 | `src/renderer/components/Settings/EditorSection.tsx`  | Default mode select                                  |
 | `src/renderer/components/CommandPalette/commandPaletteModel.ts` | Runtime-mode palette entries |
 | `src/renderer/runners/manager.ts`                     | Runtime-mode override map layered on top of the language-keyed registry |
@@ -441,7 +441,7 @@ a row before it lands a backend.
 
 - `CAPABILITY_MATRIX.md` — five rows (Worker, Node, Browser preview,
   Deno, Bun) tracking per-mode availability per execution class.
-- `DEBUGGER_ADR.md` § Coupled invariants — the debugger surface
+- `DEBUGGER_ADR.md` — the debugger surface
   will consume `tab.runtimeMode` if a Node debugger backend lands.
 - `src/main/node-runner.ts` — child-process timeouts and resource limits.
 
@@ -456,7 +456,7 @@ a row before it lands a backend.
 
 If the selector turns out to confuse users more than it helps:
 
-1. Revert the Toolbar mount (`Toolbar.tsx` JS/TS guard) to hide the
+1. Revert the Toolbar mount (`FloatingActionPill.tsx` JS/TS guard) to hide the
    selector. The editor store, session store, telemetry, and
    command-palette entries can stay — they're inert without a UI
    entry point.

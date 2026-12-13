@@ -410,23 +410,6 @@ const CLEARED_VISIBLE_RESULTS = {
 } satisfies Partial<ResultState>;
 
 /**
- * True when at least one comparator snapshot in the ring was
- * captured for `language`. Drives the `Compare` panel-chip + bottom-panel
- * availability. Returns a primitive boolean so a subscriber re-renders
- * only when the flag flips, not on every `snapshotRing` array
- * replacement. `language` is optional so callers can pass
- * `activeTab?.language` without a guard; an undefined language never
- * matches.
- */
-export function hasComparableSnapshotFor(
-  state: Pick<ResultState, 'snapshotRing'>,
-  language: string | undefined,
-): boolean {
-  if (!language) return false;
-  return state.snapshotRing.some((entry) => entry.language === language);
-}
-
-/**
  * Count of comparator snapshots captured for `language`. Drives
  * the `Compare` chip badge. Primitive return → identity-stable
  * subscription (re-renders only when the count itself changes). `0` when

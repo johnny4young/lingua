@@ -14,11 +14,12 @@
  * justification in the entry).
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
+import { promisify } from 'node:util';
 import { load } from 'js-yaml';
 import { describe, expect, it } from 'vitest';
 
@@ -28,6 +29,7 @@ interface PackageJson {
   overrides?: Record<string, unknown>;
 }
 
+const execFileAsync = promisify(execFile);
 const ROOT = resolve(__dirname, '../..');
 const PACKAGE_JSON_PATH = resolve(ROOT, 'package.json');
 const PNPM_LOCK_PATH = resolve(ROOT, 'pnpm-lock.yaml');
@@ -39,9 +41,8 @@ const WEBSITE_PACKAGE_LOCK_PATH = resolve(ROOT, 'website/package-lock.json');
 // make the reason specific
 // enough that the next sweep reviewer sees the why.
 const HELD_BACK: Record<string, string> = {
-  // No current hold-backs. (The former @electron/fuses pin was removed with the
-  // Electron Forge maker/fuses toolchain when desktop moved to electron-builder,
-  // which manages fuses via electron-builder.yml electronFuses.)
+  pyodide:
+    'npm latest jumped from 0.29.x to the 314.x line; Lingua self-hosts the 0.29 runtime files and the worker bootstrap targets them, so moving is a runtime migration, not a version bump.',
 };
 
 function caretMajor(spec: string | undefined): number | null {
@@ -51,13 +52,10 @@ function caretMajor(spec: string | undefined): number | null {
   return match ? Number.parseInt(match[1]!, 10) : null;
 }
 
-function latestMajor(pkg: string): number | null {
+async function latestMajor(pkg: string): Promise<number | null> {
   try {
-    const out = execFileSync('npm', ['view', pkg, 'version'], {
-      encoding: 'utf-8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-    return caretMajor(out);
+    const { stdout } = await execFileAsync('npm', ['view', pkg, 'version'], { encoding: 'utf-8' });
+    return caretMajor(stdout.trim());
   } catch {
     // Network blip → don't fail the test; just skip the pin.
     return null;
@@ -298,21 +296,25 @@ describe.skipIf(process.env.LINGUA_CHECK_FRESHNESS !== '1')(
     it(
       'keeps every direct dep at most one major behind latest',
       { timeout: 120_000 },
-      () => {
+      async () => {
         const stale: string[] = [];
-
-        for (const [name, spec] of Object.entries(direct)) {
-          if (HELD_BACK[name]) continue;
-          const current = caretMajor(spec);
-          const latest = latestMajor(name);
-          if (current === null || latest === null) continue;
-          if (latest - current > 1) {
-            stale.push(`${name}: ^${current}.x (latest ^${latest}.x)`);
+        const queue = Object.entries(direct).filter(([name]) => !HELD_BACK[name]);
+        // One registry call per dependency: eight at a time instead of ~120 in a row.
+        const worker = async () => {
+          for (let next = queue.shift(); next; next = queue.shift()) {
+            const [name, spec] = next;
+            const current = caretMajor(spec);
+            const latest = await latestMajor(name);
+            if (current === null || latest === null) continue;
+            if (latest - current > 1) {
+              stale.push(`${name}: ^${current}.x (latest ^${latest}.x)`);
+            }
           }
-        }
+        };
+        await Promise.all(Array.from({ length: 8 }, worker));
 
         expect(
-          stale,
+          stale.sort(),
           `Stale direct deps (>1 major behind):\n  ${stale.join('\n  ')}`
         ).toEqual([]);
       }

@@ -7,9 +7,9 @@ planning is intentionally excluded from the published repository.
 ## Start here
 
 1. [`DEVELOPMENT.md`](./DEVELOPMENT.md) — local development, quality gates, UI smoke, packaging, and Pro-mode testing.
-2. [`ARCHITECTURE.md`](./ARCHITECTURE.md) — Electron process model, IPC filesystem bridge, project lifecycle, and watch state.
+2. [`ARCHITECTURE.md`](./ARCHITECTURE.md) — process model and IPC contract, project lifecycle and watching, execution and debugging, SQL, HTTP and notebook boundaries; it opens with a section map.
 3. [`CAPABILITY_MATRIX.md`](./CAPABILITY_MATRIX.md) — ownership across browser WASM, browser interpreters, desktop-native runtimes, and hybrid capabilities.
-4. [`USAGE.md`](./USAGE.md) — shortcuts, deep links, plugins, browser limits, and update behavior.
+4. [`USAGE.md`](./USAGE.md) — shortcuts, running and debugging code, the SQL, HTTP and Utilities workspaces, projects, sharing, and browser limits.
 5. [`TESTING.md`](./TESTING.md) — unit, component, Playwright, desktop smoke, and release validation strategy.
 6. [`A11Y.md`](./A11Y.md) — automated and manual accessibility gates.
 7. [`PERFORMANCE.md`](./PERFORMANCE.md) — bundle and runtime budgets. Web DuckDB and Ruby assets use the R2 `web-runtime/` path configured by `VITE_LINGUA_WEB_RUNTIME_BASE`.
@@ -61,7 +61,6 @@ supersedes the old one instead of rewriting historical rationale.
 - [`security/README.md`](./security/README.md) — current security-document index.
 - [`security/filesystem-denylist.md`](./security/filesystem-denylist.md) — blocked-path policy.
 - [`security/license-key-registry.json`](./security/license-key-registry.json) — signing-key thumbprints and rotation metadata.
-- [`build/dep-baseline-2026-05-17.md`](./build/dep-baseline-2026-05-17.md) — dependency modernization baseline.
 
 ## Operator runbooks
 

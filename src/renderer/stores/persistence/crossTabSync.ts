@@ -7,6 +7,7 @@ interface CrossTabStore<S, P> {
     getOptions: () => Partial<PersistOptions<S, P>>;
     setOptions: (options: Partial<PersistOptions<S, P>>) => void;
     rehydrate: () => Promise<void> | void;
+    hasHydrated: () => boolean;
   };
 }
 
@@ -85,7 +86,11 @@ export function attachCrossTabSync<S, P>(
         };
         try {
           const result = persist.rehydrate();
-          if (result && typeof (result as PromiseLike<void>).then === 'function') {
+          // localStorage merges inside the call, yet zustand may still hand back
+          // a promise; ending late would hide this tab's next edit from observers.
+          if (persist.hasHydrated()) {
+            finish();
+          } else if (result && typeof (result as PromiseLike<void>).then === 'function') {
             const chained = (result as PromiseLike<void>).then(finish, finish) as Promise<void> | undefined;
             if (chained && typeof chained.catch === 'function') void chained.catch(finish);
           } else {

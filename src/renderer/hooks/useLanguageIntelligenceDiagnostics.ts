@@ -28,6 +28,9 @@ function markerSeverityFor(monaco: Monaco, severity: 'error' | 'warning' | 'info
   }
 }
 
+/** Models whose markers came from a local analyzer; outlives an editor remount. */
+const analyzedModels = new WeakSet<object>();
+
 export function useLanguageIntelligenceDiagnostics(
   editor: EditorInstance | null,
   monaco: Monaco | null,
@@ -44,7 +47,11 @@ export function useLanguageIntelligenceDiagnostics(
     if (!model || !monaco) return;
 
     if (!activeTab || !hasLanguageIntelligenceAdapter(activeTab.language)) {
-      monaco.editor.setModelMarkers(model, LINGUA_LANGUAGE_INTELLIGENCE_MARKER_OWNER, []);
+      // Go and Rust publish LSP diagnostics under this same owner: clear only
+      // markers this hook wrote, or every keystroke would wipe the server's.
+      if (analyzedModels.delete(model)) {
+        monaco.editor.setModelMarkers(model, LINGUA_LANGUAGE_INTELLIGENCE_MARKER_OWNER, []);
+      }
       return;
     }
 
@@ -61,6 +68,7 @@ export function useLanguageIntelligenceDiagnostics(
           return;
         }
         const result = adapter.analyze(activeTab.content);
+        analyzedModels.add(model);
         monaco.editor.setModelMarkers(
           model,
           LINGUA_LANGUAGE_INTELLIGENCE_MARKER_OWNER,

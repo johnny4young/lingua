@@ -305,6 +305,87 @@ describe('HttpWorkspacePanel', () => {
     expect(useWorkspaceToolStore.getState().executingRequestId).toBeNull();
   });
 
+  it('a send blocked by an unbound variable leaves the running request able to finish', async () => {
+    const user = userEvent.setup();
+    useWorkspaceToolStore.setState({
+      environments: [
+        {
+          version: 1,
+          id: 'e1',
+          name: 'Dev',
+          variables: [],
+          createdAt: '2026-06-16T00:00:00.000Z',
+          updatedAt: '2026-06-16T00:00:00.000Z',
+        },
+      ],
+      activeEnvironmentId: 'e1',
+    });
+    let resolveSend: ((value: ReturnType<typeof makeResponse>) => void) | null = null;
+    executeHttpRequestMock.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveSend = resolve;
+        })
+    );
+    render(<HttpWorkspacePanel />);
+
+    await user.click(screen.getByTestId('http-request-list-create'));
+    await user.type(screen.getByTestId('http-request-editor-url'), 'https://api.example.com/slow');
+    const runningId = useWorkspaceToolStore.getState().activeRequestId!;
+    await user.click(screen.getByTestId('http-request-editor-send'));
+    await waitFor(() => expect(useWorkspaceToolStore.getState().executingRequestId).toBe(runningId));
+
+    // A second request that can never go out: {{token}} has no binding.
+    await user.click(screen.getByTestId('http-request-list-create'));
+    fireEvent.change(screen.getByTestId('http-request-editor-url'), {
+      target: { value: 'https://api.example.com/users' },
+    });
+    await user.click(screen.getByTestId('http-request-editor-tab-auth'));
+    fireEvent.change(screen.getByTestId('http-request-editor-auth-kind'), {
+      target: { value: 'bearer' },
+    });
+    fireEvent.change(screen.getByTestId('http-request-editor-auth-bearer-token'), {
+      target: { value: '{{token}}' },
+    });
+    await user.click(screen.getByTestId('http-request-editor-send'));
+    await waitFor(() =>
+      expect(useUIStore.getState().statusNotice?.messageKey).toBe('httpWorkspace.environment.unresolved.body')
+    );
+    expect(executeHttpRequestMock).toHaveBeenCalledTimes(1);
+
+    // The first request was never superseded, so it records and clears.
+    resolveSend?.(makeResponse());
+    await waitFor(() => expect(useWorkspaceToolStore.getState().executingRequestId).toBeNull());
+    expect(useWorkspaceToolStore.getState().responsesByRequestId[runningId]).toBeDefined();
+  });
+
+  it('Stop still cancels a request that was sent before the panel remounted', async () => {
+    const user = userEvent.setup();
+    let resolveSend: ((value: ReturnType<typeof makeResponse>) => void) | null = null;
+    executeHttpRequestMock.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveSend = resolve;
+        })
+    );
+    const first = render(<HttpWorkspacePanel />);
+
+    await user.click(screen.getByTestId('http-request-list-create'));
+    await user.type(screen.getByTestId('http-request-editor-url'), 'https://api.example.com/slow');
+    const reqId = useWorkspaceToolStore.getState().activeRequestId!;
+    await user.click(screen.getByTestId('http-request-editor-send'));
+    await screen.findByTestId('http-request-editor-stop');
+
+    // Switching to another tab unmounts the panel; coming back mounts a new one.
+    first.unmount();
+    render(<HttpWorkspacePanel />);
+    await user.click(await screen.findByTestId('http-request-editor-stop'));
+    resolveSend?.(makeResponse());
+
+    await waitFor(() => expect(useWorkspaceToolStore.getState().executingRequestId).toBeNull());
+    expect(useWorkspaceToolStore.getState().responsesByRequestId[reqId]).toBeUndefined();
+  });
+
   it('records an HTTP response capsule as the latest exportable capsule', async () => {
     const user = userEvent.setup();
     render(<HttpWorkspacePanel />);

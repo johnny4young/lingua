@@ -204,7 +204,7 @@ describe('main node runner', () => {
     });
     expect(mocks.spawn).toHaveBeenCalledWith(
       'node',
-      ['--input-type=module', '-e', 'console.log(process.cwd())'],
+      ['--input-type=module', "--eval=console.log(process.cwd())"],
       expect.objectContaining({
         cwd: project,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -369,7 +369,7 @@ describe('main node runner', () => {
 
     expect(mocks.spawn).toHaveBeenCalledWith(
       'node',
-      ['--input-type=module', '-e', source],
+      ['--input-type=module', `--eval=${source}`],
       expect.any(Object)
     );
   });
@@ -390,7 +390,27 @@ describe('main node runner', () => {
 
     expect(mocks.spawn).toHaveBeenCalledWith(
       'node',
-      ['--input-type=module', '-e', source],
+      ['--input-type=module', `--eval=${source}`],
+      expect.any(Object)
+    );
+  });
+
+  it('passes -e for empty source so Node does not reject --eval=', async () => {
+    const child = createChildProcess();
+    mocks.spawn.mockReturnValue(child);
+
+    const { registerNodeJSHandlers } = await import('../../src/main/node-runner');
+    registerNodeJSHandlers();
+    const run = handlerFor<NodeRunHandler>('node:run');
+    const promise = run({}, '', {});
+
+    await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledTimes(1));
+    child.emit('close', 0);
+    await expect(promise).resolves.toMatchObject({ kind: 'success' });
+
+    expect(mocks.spawn).toHaveBeenCalledWith(
+      'node',
+      ['--input-type=commonjs', '-e', ''],
       expect.any(Object)
     );
   });
@@ -417,8 +437,7 @@ describe('main node runner', () => {
       'node',
       [
         '--input-type=commonjs',
-        '-e',
-        "const fs = require('node:fs'); console.log(Boolean(fs));",
+        "--eval=const fs = require('node:fs'); console.log(Boolean(fs));",
       ],
       expect.objectContaining({ cwd: project })
     );
@@ -444,6 +463,25 @@ describe('main node runner', () => {
     });
     mocks.execFileAsync.mockResolvedValue({ stdout: 'v24.11.1\n', stderr: '' });
     await expect(detectNode()).resolves.toMatchObject({ installed: true, version: 'v24.11.1' });
+  });
+
+  it('reuses a found Node for a Run env but probes again when the last answer was missing', async () => {
+    process.env.HOME = tempRoot;
+    const { detectNode } = await import('../../src/main/node-runner');
+    mocks.execFileAsync.mockImplementation(async () => {
+      throw Object.assign(new Error('spawn node ENOENT'), { code: 'ENOENT' });
+    });
+    await expect(detectNode({})).resolves.toMatchObject({ reason: 'missing' });
+    const probesWhileMissing = mocks.execFileAsync.mock.calls.length;
+
+    // Installed since: the next Run must notice without a forced detection.
+    mocks.execFileAsync.mockResolvedValue({ stdout: 'v26.14.0\n', stderr: '' });
+    await expect(detectNode({})).resolves.toMatchObject({ installed: true });
+    const probesAfterFound = mocks.execFileAsync.mock.calls.length;
+    expect(probesAfterFound).toBeGreaterThan(probesWhileMissing);
+
+    await expect(detectNode({})).resolves.toMatchObject({ installed: true });
+    expect(mocks.execFileAsync.mock.calls.length).toBe(probesAfterFound);
   });
 
   it('does not turn a failed Node version check into install guidance on Run', async () => {
@@ -505,7 +543,7 @@ describe('main node runner', () => {
       | undefined;
     expect(mocks.spawn).toHaveBeenCalledWith(
       fallbackNode,
-      ['--input-type=commonjs', '-e', 'console.log(process.version)'],
+      ['--input-type=commonjs', "--eval=console.log(process.version)"],
       expect.any(Object)
     );
     expect(spawnOptions?.env?.PATH?.split(path.delimiter)[0]).toBe(

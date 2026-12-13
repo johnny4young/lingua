@@ -44,6 +44,7 @@ import {
   withBinaryDirOnPath,
   type ToolchainProbe,
 } from './runners/toolchainBinary';
+import { isHostEnvOnly } from './runners/nativeEnv';
 
 
 /**
@@ -136,7 +137,7 @@ async function probeRust(
 }
 
 async function detectRust(userEnv?: Record<string, string>, signal?: AbortSignal): Promise<RustDetection> {
-  const cacheable = userEnv === undefined;
+  const cacheable = isHostEnvOnly(userEnv);
   const generation = detectGeneration;
   if (signal?.aborted) return { installed: false, reason: 'check-failed' };
   if (cacheable && cachedRustDetect) return { ...cachedRustDetect.result, command: cachedRustDetect.command };
