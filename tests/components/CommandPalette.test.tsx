@@ -341,7 +341,8 @@ describe('CommandPalette', () => {
 
     expect(screen.getByTestId('command-palette-group-recent').textContent).toBe('Recent — with its last answer');
     const rows = screen.getAllByTestId('command-palette-recent-file');
-    expect(rows.map(row => row.textContent)).toEqual(['PYlatencies.py1.24↵', 'SQLorders by city12rows', 'JSnotes.js']);
+    expect(rows.map(row => row.textContent)).toEqual(['latencies.py1.24↵', 'orders by city12rows', 'notes.js']);
+    expect(rows.map(row => row.querySelector('[data-monogram]')?.getAttribute('data-monogram'))).toEqual(['PY', 'SQL', 'JS']);
     expect(screen.getAllByTestId('command-palette-recent-answer')).toHaveLength(2);
     expect(screen.getByTestId('command-palette-recent-commands-hint').textContent).toContain('recent commands');
     const filesOnly = screen.getByTestId('command-palette-files-only-hint');

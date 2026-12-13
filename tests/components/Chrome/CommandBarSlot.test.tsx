@@ -128,7 +128,8 @@ describe('CommandBarVerb', () => {
     render(<CommandBarVerb label="Run statement" icon={null} shortcut="⌘↵" onClick={onClick} testId="verb" menu={menu(onSelect)} />);
     const verb = screen.getByTestId('verb');
     expect(verb.getAttribute('aria-label')).toBe('Run statement');
-    expect(verb.textContent).toContain('⌘↵');
+    expect(verb.getAttribute('aria-keyshortcuts')).toBe('⌘↵');
+    expect(verb.querySelector('[data-monogram]')?.getAttribute('data-monogram')).toBe('⌘↵');
     await user.click(verb);
     expect(onClick).toHaveBeenCalledTimes(1);
 
