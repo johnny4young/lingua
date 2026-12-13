@@ -11,6 +11,23 @@ index 5eab66263a90102fe3e04461d93c19bd6e01aa11..80fbb1afc7902040e881a2c63d5c7e05
  
  /*---------------------------------------------------------------------------------------------
   *  Copyright (c) Microsoft Corporation. All rights reserved.
+diff --git a/esm/vs/base/browser/performance.js b/esm/vs/base/browser/performance.js
+index 33fee97d0aab3f7587c1a286988f6ff026dd86d3..d2eb254e8d052092011a46092e609c9a5bccbe5c 100644
+--- a/esm/vs/base/browser/performance.js
++++ b/esm/vs/base/browser/performance.js
+@@ -164,7 +164,11 @@ var inputLatency;
+         }
+     }
+     function addMeasure(entryName, cumulativeMeasurement) {
+-        const duration = performance.getEntriesByName(entryName)[0].duration;
++        const entry = performance.getEntriesByName(entryName)[0];
++        if (!entry) {
++            return;
++        }
++        const duration = entry.duration;
+         cumulativeMeasurement.total += duration;
+         cumulativeMeasurement.min = Math.min(cumulativeMeasurement.min, duration);
+         cumulativeMeasurement.max = Math.max(cumulativeMeasurement.max, duration);
 diff --git a/esm/vs/languages/features/typescript/languageFeatures.js b/esm/vs/languages/features/typescript/languageFeatures.js
 index b3f75e0d8ba5b7c64c088177020cc7f1de38e7b1..2e44ce19b29dde7c7c1ef543c21724abe9ea09c2 100644
 --- a/esm/vs/languages/features/typescript/languageFeatures.js
