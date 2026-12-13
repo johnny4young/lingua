@@ -25,6 +25,7 @@ The format follows Keep a Changelog and groups changes by release.
 - Integrated project terminal accelerates rendering with `@xterm/addon-webgl` (GPU texture atlas with font-ready refresh) and falls back automatically to the DOM renderer when WebGL2 is unavailable or the GPU context is lost.
 
 ### Fixed
+- Project Replace now reports the exact per-file match count (with a truncation badge when preview rows are capped) so the confirmation dialog always matches what gets rewritten, and refuses files exceeding 100,000 replacements with `too-many-matches` without partial writes in both regex and literal modes.
 - Project Replace with a regular expression now changes exactly the matches the preview listed: `^` and `$` anchor every line and `\s` no longer swallows line breaks, and the 100,000-replacement cap is a real cap.
 - Format Document no longer corrupts accented or non-Latin characters in a large file formatted by gofmt, rustfmt, Ruff or Black.
 - Desktop Node runs accept code that starts with `-`, such as `-1 + 2`.

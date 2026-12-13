@@ -3092,6 +3092,8 @@
   "projectReplace.applied.toast": "Replaced {{count}} matches in {{fileCount}} files",
   "projectReplace.progress": "Applying {{done}} of {{total}} files…",
   "projectReplace.regexTimedOut": "Regex took too long in {{path}} — skipped.",
+  "projectReplace.tooManyMatches": "{{path}} exceeds the {{max}}-replacement limit — skipped without modifying the file.",
+  "projectReplace.previewTruncated": "Showing {{shown}} of {{total}}",
   "projectReplace.dirtyOpenTab": "Save or close {{path}} before replacing it.",
   "dependencies.shortcut.empty": "No dependencies to show — paste an import to populate the panel.",
   "dependencies.shortcut.disabled": "Dependency detection is off. Enable it in Settings → Editor.",
