@@ -4,6 +4,7 @@ import { computeContentHash } from '../../../shared/contentHash';
 import { useEditorStore } from '../../stores/editorStore';
 import { useSaveConflictStore, type FileSaveConflict } from '../../stores/saveConflictStore';
 import { diffLines } from '../../utils/diff';
+import { OverlayBackdrop } from '../ui/chrome';
 
 export function FileSaveConflictDialog({ conflict }: { conflict: FileSaveConflict }) {
   const { t } = useTranslation();
@@ -85,10 +86,9 @@ export function FileSaveConflictDialog({ conflict }: { conflict: FileSaveConflic
         : t('editor.saveConflict.bodyChanged', { name: conflict.tabName });
 
   return (
-    <div
-      className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
-      role="presentation"
-      onClick={() => {
+    <OverlayBackdrop
+      align="center"
+      onClose={() => {
         if (!busy) closeConflict(true);
       }}
     >
@@ -181,6 +181,6 @@ export function FileSaveConflictDialog({ conflict }: { conflict: FileSaveConflic
           </button>
         </div>
       </div>
-    </div>
+    </OverlayBackdrop>
   );
 }

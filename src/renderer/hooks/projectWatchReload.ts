@@ -18,7 +18,6 @@ export interface ReloadCandidate {
   tabId: string;
   tabName: string;
   diskSnapshot: string;
-  diskHash?: string;
   isDirty: boolean;
   notebookSnapshot?: string | null;
   rootId?: string;
@@ -92,17 +91,11 @@ async function readReloadCandidate(tabId: string): Promise<ReloadCandidate | nul
     const { readNotebookReloadCandidate } = await import('./notebookDocumentExternalReload');
     return readNotebookReloadCandidate(tab, latestTab, rawDiskContent);
   }
-  const diskHash = await computeContentHash(rawDiskContent).catch(() => undefined);
-  const afterHashTab = useEditorStore.getState().tabs.find(candidate => candidate.id === tabId);
-  if (!afterHashTab || afterHashTab.rootId !== tab.rootId || afterHashTab.relativePath !== tab.relativePath)
-    return null;
-  if (rawDiskContent === afterHashTab.content) return null;
   return {
     tabId,
-    tabName: afterHashTab.name,
+    tabName: latestTab.name,
     diskSnapshot: rawDiskContent,
-    diskHash,
-    isDirty: afterHashTab.isDirty,
+    isDirty: latestTab.isDirty,
   };
 }
 
@@ -122,9 +115,18 @@ async function applyReloadCandidate(
     const { applyNotebookReloadCandidate } = await import('./notebookDocumentExternalReload');
     return applyNotebookReloadCandidate(tab, candidate, confirmDirtyReload, alreadyConfirmed);
   }
-  useEditorStore
-    .getState()
-    .setTabContentFromDisk(candidate.tabId, candidate.diskSnapshot, candidate.diskHash);
+  useEditorStore.getState().setTabContentFromDisk(candidate.tabId, candidate.diskSnapshot);
+  void computeContentHash(candidate.diskSnapshot)
+    .then(diskHash => {
+      useEditorStore.setState(state => ({
+        tabs: state.tabs.map(t =>
+          t.id === candidate.tabId && !t.isDirty && t.content === candidate.diskSnapshot
+            ? { ...t, diskHash }
+            : t
+        ),
+      }));
+    })
+    .catch(() => {});
   return true;
 }
 
