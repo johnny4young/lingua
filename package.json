@@ -91,7 +91,7 @@
   },
   "license": "SEE LICENSE IN LICENSE",
   "devDependencies": {
-    "@axe-core/playwright": "~4.13.0",
+    "@axe-core/playwright": "^4.14.1",
     "@bjorn3/browser_wasi_shim": "^0.4.2",
     "@dnd-kit/core": "^6.3.1",
     "@dnd-kit/sortable": "^10.0.0",

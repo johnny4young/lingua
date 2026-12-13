@@ -409,8 +409,8 @@ describe('FloatingActionPill', () => {
     await user.click(screen.getByTestId('action-pill-lang'));
     expect(screen.queryByText('Active')).toBeNull();
     let menu = screen.getByRole('menu');
-    expect(within(menu).getByText('JS')).toBeTruthy();
-    expect(within(menu).getByText('TS')).toBeTruthy();
+    expect(menu.querySelector('[data-monogram="JS"]')).toBeTruthy();
+    expect(menu.querySelector('[data-monogram="TS"]')).toBeTruthy();
     expect(within(menu).getByRole('menuitemradio', { name: /Ruby/ })).toBeTruthy();
     await user.click(within(menu).getByRole('menuitemradio', { name: /JavaScript/ }));
 

@@ -14,13 +14,13 @@ const SIZE = {
 /** The filled language code (JS, PY, SQL) that leads a row. Decorative: the row names the language. */
 export function LanguageSquare({ language, size = 'md', className }: { language: Language; size?: keyof typeof SIZE; className?: string }) {
   const tone = languageBadgeTone(language);
+  const padding = tone.code.length >= 3 ? '0 3px' : undefined;
   return (
     <span
-      className={cn('inline-flex shrink-0 items-center justify-center font-mono font-bold leading-none', className)}
-      style={{ ...SIZE[size], padding: '0 3px', background: tone.background, color: tone.foreground }}
-      aria-hidden
-    >
-      {tone.code}
-    </span>
+      className={cn('lang-monogram inline-flex shrink-0 items-center justify-center font-mono font-bold leading-none', className)}
+      data-monogram={tone.code}
+      style={{ ...SIZE[size], padding, background: tone.background, color: tone.foreground }}
+      aria-hidden="true"
+    />
   );
 }

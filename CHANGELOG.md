@@ -25,6 +25,7 @@ The format follows Keep a Changelog and groups changes by release.
 - Integrated project terminal accelerates rendering with `@xterm/addon-webgl` (GPU texture atlas with font-ready refresh) and falls back automatically to the DOM renderer when WebGL2 is unavailable or the GPU context is lost.
 
 ### Fixed
+- Fixed WCAG 2.5.3 (`label-content-name-mismatch`) accessible-name mismatches on the language selector pill, editor tabs, license badge, Start page scratch tiles, SQL import button, and Notebook language picker, and upgraded `@axe-core/playwright` to `^4.14.1`.
 - Project Replace with a regular expression now changes exactly the matches the preview listed: `^` and `$` anchor every line and `\s` no longer swallows line breaks, and the 100,000-replacement cap is a real cap.
 - Format Document no longer corrupts accented or non-Latin characters in a large file formatted by gofmt, rustfmt, Ruff or Black.
 - Desktop Node runs accept code that starts with `-`, such as `-1 + 2`.
