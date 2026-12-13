@@ -111,14 +111,6 @@ export default defineConfig({
     alias: {
       '@': path.resolve(__dirname, './src/renderer'),
       '#src': path.resolve(__dirname, './src'),
-      'monaco-editor/esm/vs/editor/editor.api': path.resolve(
-        __dirname,
-        'node_modules/monaco-editor/esm/vs/editor.js'
-      ),
-      'monaco-editor/esm/vs/editor/common/commands/shiftCommand': path.resolve(
-        __dirname,
-        'node_modules/monaco-editor/esm/vs/editor/common/commands/shiftCommand.js'
-      ),
     },
   },
 });
