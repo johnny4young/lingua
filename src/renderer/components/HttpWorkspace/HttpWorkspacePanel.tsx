@@ -156,6 +156,13 @@ const SPLITS = {
   stacked: { layoutId: 'lingua-http-workspace-stacked-layout', axis: 'vertical', handle: 'horizontal', editorMin: 160, responseMin: 180, border: 'border-t', layout: { 'http-request-editor': 42, 'http-response-preview': 58 } },
 } as const;
 
+// AbortController for the in-flight send. Module scope, not a per-instance
+// ref: the panel unmounts while another tab owns the editor area but the
+// request keeps running, and Stop must still reach it after the remount.
+// The send's `finally` compares identity so a stale settle cannot clear a
+// newer send.
+const abortRef: { current: AbortController | null } = { current: null };
+
 export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
   const { t } = useTranslation();
   const announce = useAnnounce();
@@ -207,10 +214,6 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
   const [pipelineRun, setPipelineRun] = useState<HttpPipelineRunSnapshot | null>(null);
   const pipelineRunningRef = useRef(false);
   const pipelineCancelledRef = useRef(false);
-  // AbortController for the in-flight send. Held in a ref (not state) so
-  // Stop / supersede can reach it without re-rendering; the `finally`
-  // compares identity to avoid a stale settle clearing a newer send.
-  const abortRef = useRef<AbortController | null>(null);
   // Which response in the active request's history the preview shows.
   // 0 = newest (the default, which the live preview lands on). Reset to
   // newest whenever the active request changes or a new run records.
@@ -473,10 +476,6 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
         // Something else may have started this request while its sources went out.
         if (useWorkspaceToolStore.getState().executingRequestId === requestToSend.id) return null;
       }
-      abortRef.current?.abort('superseded');
-      const controller = new AbortController();
-      abortRef.current = controller;
-      setLivePreview(null);
       const tools = useWorkspaceToolStore.getState();
       const activeEnv = tools.getActiveEnvironment() ?? null;
       const env = scopedEnvironmentFor(requestToSend, activeEnv);
@@ -516,6 +515,13 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
         return null;
       }
 
+      // Supersede the in-flight send only once this one is really going out:
+      // a send blocked above must leave the running request and its
+      // controller alone, or that request could never clear its busy state.
+      abortRef.current?.abort('superseded');
+      const controller = new AbortController();
+      abortRef.current = controller;
+      setLivePreview(null);
       useWorkspaceToolStore.getState().setExecutingRequestId(requestToSend.id);
       try {
         // Resolve EVERY var (secret + non-secret) into the outbound request.

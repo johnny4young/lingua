@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatRelativeTime, formatRunAge, relativeTimeParts, utcDateLabel } from '../../src/renderer/utils/timeLabels';
+import { formatRelativeTime, formatRunAge, formatRunDurationDelta, relativeTimeParts, utcDateLabel } from '../../src/renderer/utils/timeLabels';
 
 const NOW = Date.UTC(2026, 9, 17, 1, 0, 0);
 const HOUR = 3_600_000;
@@ -35,5 +35,18 @@ describe('time labels', () => {
 
   it('localizes the phrase', () => {
     expect(formatRelativeTime(NOW + 23 * HOUR, NOW, 'es')).toBe('dentro de 23 h');
+  });
+
+  it('signs a duration delta and scales it like a duration', () => {
+    expect(formatRunDurationDelta(100, 112)).toBe('+12 ms');
+    expect(formatRunDurationDelta(1900, 1500)).toBe('−400 ms');
+    expect(formatRunDurationDelta(3000, 1600)).toBe('−1.40 s');
+    expect(formatRunDurationDelta(4.2, 9.5)).toBe('+5.3 ms');
+    expect(formatRunDurationDelta(20, 20)).toBe('±0.0 ms');
+  });
+
+  it('has no delta when either run was never timed', () => {
+    expect(formatRunDurationDelta(null, 20)).toBe('—');
+    expect(formatRunDurationDelta(20, null)).toBe('—');
   });
 });

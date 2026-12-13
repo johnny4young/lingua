@@ -13,7 +13,7 @@
 
 import { renderHook, act } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { useActiveTab, useActiveTabId } from '@/hooks/useActiveTab';
+import { useActiveTab, useActiveTabFields, useActiveTabId } from '@/hooks/useActiveTab';
 import {
   getActiveTab,
   getActiveTabIndex,
@@ -180,5 +180,33 @@ describe('useActiveTabId hook', () => {
       useEditorStore.setState({ activeTabId: 'b' });
     });
     expect(result.current).toBe('b');
+  });
+});
+
+describe('useActiveTabFields', () => {
+  it('ignores edits to fields it did not ask for, such as content', () => {
+    seed([makeTab('a')], 'a');
+    let renders = 0;
+    const { result } = renderHook(() => {
+      renders += 1;
+      return useActiveTabFields('id', 'language');
+    });
+    const first = result.current;
+    expect(first).toEqual({ id: 'a', language: 'javascript' });
+
+    act(() => useEditorStore.getState().updateContent('a', 'console.log(1)'));
+    expect(renders).toBe(1);
+    expect(result.current).toBe(first);
+  });
+
+  it('follows a picked field and the active tab', () => {
+    seed([makeTab('a'), makeTab('b', { language: 'python' })], 'a');
+    const { result } = renderHook(() => useActiveTabFields('id', 'language'));
+
+    act(() => useEditorStore.setState({ activeTabId: 'b' }));
+    expect(result.current).toEqual({ id: 'b', language: 'python' });
+
+    act(() => useEditorStore.setState({ activeTabId: null }));
+    expect(result.current).toBeNull();
   });
 });

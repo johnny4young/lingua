@@ -31,7 +31,7 @@ import {
 import { getActiveTab, useEditorStore, createDefaultTab } from '../../stores/editorStore';
 import { isWorkspaceTab, NEW_SCRATCH_LANGUAGE } from '../../stores/editorTabUtils';
 import { useEmptyWorkspace } from '../../stores/workspaceRunReadyStore';
-import { useActiveTab } from '../../hooks/useActiveTab';
+import { useActiveTabFields } from '../../hooks/useActiveTab';
 import { useRunner } from '../../hooks/useRunner';
 import { useUIStore } from '../../stores/uiStore';
 import { useDraggable } from '../../hooks/useDraggable';
@@ -79,10 +79,11 @@ function workflowChipLabel(
 
 function runtimeChipLabel(
   runtimeMode: string | undefined,
+  t: (k: string) => string,
 ): { icon: ReactNode; label: string } {
   if (runtimeMode === 'node') return { icon: <Terminal size={11} />, label: 'Node' };
   if (runtimeMode === 'browser-preview')
-    return { icon: <Globe size={11} />, label: 'Browser preview' };
+    return { icon: <Globe size={11} />, label: t('runtimeMode.mode.browserPreview') };
   if (runtimeMode === 'deno') return { icon: <Zap size={11} />, label: 'Deno' };
   if (runtimeMode === 'bun') return { icon: <Rabbit size={11} />, label: 'Bun' };
   return { icon: <Package size={11} />, label: 'Worker' };
@@ -110,7 +111,7 @@ export function useFloatingActionPill(t: (k: string) => string) {
   // during drag so React Compiler can prove the closure is initialized.
   const [openMenu, setOpenMenu] = useState<ActionPillMenu | null>(null);
 
-  const activeTab = useActiveTab();
+  const activeTab = useActiveTabFields('kind', 'language', 'runtimeMode', 'workflowMode');
   const emptyWorkspace = useEmptyWorkspace(activeTab?.kind);
   const testFileRun = useCommandBarSlotStore((s) => s.testFileRun);
   const isNotebookTab = activeTab?.kind === 'notebook';
@@ -265,7 +266,7 @@ export function useFloatingActionPill(t: (k: string) => string) {
   };
 
   const workflowChip = workflowChipLabel(t, activeTab?.workflowMode);
-  const runtimeChip = runtimeChipLabel(activeTab?.runtimeMode);
+  const runtimeChip = runtimeChipLabel(activeTab?.runtimeMode, t);
   const cssVars = {
     '--floating-pill-x': `${position.x}px`,
     '--floating-pill-y': `${position.y}px`,

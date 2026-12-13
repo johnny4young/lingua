@@ -589,10 +589,13 @@ export function CodeEditor() {
   // so locale switches reflect immediately on the next mode-change event
   // without re-initializing the Vim adapter and dropping the user's
   // buffer position.
+  // Keyed on `editorInstance`, not the ref: Monaco mounts a few renders
+  // after this component, and an effect that only read the ref would have
+  // already bailed out by then and never attached Vim.
   useEffect(() => {
     if (!vimMode) return;
     let cancelled = false;
-    const editor = editorRef.current;
+    const editor = editorInstance;
     const statusNode = vimStatusBarRef.current;
     if (!editor || !statusNode) return;
 
@@ -614,7 +617,7 @@ export function CodeEditor() {
       // without the linter false-positive about XSS.
       statusNode.replaceChildren();
     };
-  }, [vimMode, activeTab?.id]);
+  }, [vimMode, activeTab?.id, editorInstance]);
 
   if (!activeTab) {
     return <EditorEmptyState />;

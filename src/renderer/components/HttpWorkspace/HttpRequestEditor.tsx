@@ -294,7 +294,15 @@ export function HttpRequestEditor({
   const scheduleAutoSave = useCallback(
     (patch: Partial<HttpRequestV1>) => {
       const fullPatch = buildDraftPatch(patch);
-      pendingPatchRef.current = fullPatch;
+      // A capture or assertion edit still waiting on the debounce must
+      // survive a later edit to another field of the same request: only the
+      // caller that edits those lists includes them in its patch.
+      const pending = pendingTargetIdRef.current === request.id ? pendingPatchRef.current : null;
+      pendingPatchRef.current = {
+        ...(pending?.captures !== undefined ? { captures: pending.captures } : {}),
+        ...(pending?.assertions !== undefined ? { assertions: pending.assertions } : {}),
+        ...fullPatch,
+      };
       // Capture the id of the request being edited NOW. The flush reads
       // this captured id, so a switch before the timer fires cannot
       // redirect the patch onto the newly-active request.

@@ -124,6 +124,38 @@ describe('HttpRequestEditor', () => {
     );
   });
 
+  it('keeps a pending capture edit when another field changes before the debounce settles', () => {
+    const request = {
+      ...createBlankHttpRequest({ id: 'r1', now: '2026-05-25T00:00:00.000Z' }),
+      url: 'https://api.example.com/session',
+    };
+    const onPatch = vi.fn();
+
+    const { unmount } = render(
+      <HttpRequestEditor request={request} onPatch={onPatch} onSend={vi.fn()} isExecuting={false} />
+    );
+
+    fireEvent.click(screen.getByTestId('http-request-editor-tab-capture'));
+    fireEvent.click(screen.getByTestId('http-request-editor-capture-add'));
+    fireEvent.change(screen.getByTestId('http-request-editor-capture-target'), {
+      target: { value: 'TOKEN' },
+    });
+    fireEvent.change(screen.getByTestId('http-request-editor-url'), {
+      target: { value: 'https://api.example.com/login' },
+    });
+
+    unmount();
+
+    expect(onPatch).toHaveBeenCalledOnce();
+    expect(onPatch).toHaveBeenCalledWith(
+      'r1',
+      expect.objectContaining({
+        url: 'https://api.example.com/login',
+        captures: [expect.objectContaining({ targetVariable: 'TOKEN' })],
+      })
+    );
+  });
+
   it('sends and persists the latest captures and assertions before debounce settles', () => {
     const request = {
       ...createBlankHttpRequest({ id: 'r1', now: '2026-05-25T00:00:00.000Z' }),
