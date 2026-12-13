@@ -9,6 +9,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { isolatedCredentialStoreArgs } from './lib/electronLaunchArgs.mjs';
+import { stripArgSeparator } from './lib/cli-args.mjs';
 
 const require = createRequire(import.meta.url);
 const __filename = fileURLToPath(import.meta.url);
@@ -632,7 +633,7 @@ async function runStagewrightSmoke(options, rendererUrl) {
 }
 
 async function main() {
-  const options = parseArgs(process.argv.slice(2));
+  const options = parseArgs(stripArgSeparator(process.argv.slice(2)));
   const rendererUrl = new URL(options.rendererUrl).toString();
 
   await rm(artifactDir, { recursive: true, force: true });

@@ -187,7 +187,7 @@ export function buildPythonRichMediaBridge(runId: string): PythonRichMediaBridge
  * surfaces in the shared test fixture.
  */
 
-const PYTHON_CAPTURE_HELPER_SRC = `
+export const PYTHON_CAPTURE_HELPER_SRC = `
 def __lingua_capture_scope(depth, max_top_level, max_object_entries, max_array_entries, internal_symbols):
     import json as __lingua_json_local
     PRIMITIVE_REPR_MAX = 200
@@ -221,6 +221,12 @@ def __lingua_capture_scope(depth, max_top_level, max_object_entries, max_array_e
             return {"kind": "error", "message": "Circular reference"}
         if ident is not None:
             seen_ids.add(ident)
+        # A path set, not a visited set: two names for one object are not a cycle.
+        try:
+            return walk_container(v, d)
+        finally:
+            seen_ids.discard(ident)
+    def walk_container(v, d):
         if isinstance(v, (list, tuple, set, frozenset)):
             try:
                 items = list(v)

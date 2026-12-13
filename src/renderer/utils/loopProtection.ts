@@ -10,6 +10,7 @@ import { Parser } from 'acorn';
 import MagicString from 'magic-string';
 import { MAX_NESTING, isNode, someChild, type AcornNode } from '../runtime/instrumentAst';
 import { finishSourceTransform, type RecordSourceMap } from './sourceTransform';
+import { tripleQuoteAfter } from './pythonTripleQuote';
 
 export const DEFAULT_MAX_ITERATIONS = 10_000;
 
@@ -159,14 +160,18 @@ export function injectPythonLoopProtectionWithLineMap(
     sourceLineMap[result.length] = originalLine;
   };
 
+  let openQuote: string | null = null;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
     const originalLine = i + 1;
     const trimmed = line.trimStart();
     const indent = line.slice(0, line.length - trimmed.length);
+    // Text inside a docstring is data: a guard injected there would change it.
+    const insideString = openQuote !== null;
+    openQuote = tripleQuoteAfter(openQuote, line);
 
     // Detect Python loop headers: `for ...:`, `async for ...:`, or `while ...:` (optional trailing comment).
-    const isLoop = /^(?:async\s+for|for|while)\s+.+:\s*(?:#.*)?$/.test(trimmed);
+    const isLoop = !insideString && /^(?:async\s+for|for|while)\s+.+:\s*(?:#.*)?$/.test(trimmed);
 
     if (isLoop) {
       const id = loopId++;

@@ -1,7 +1,9 @@
-import { renderHook } from '@testing-library/react';
+import { renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const { held } = vi.hoisted(() => ({ held: { show: null as (() => void) | null } }));
+const { held } = vi.hoisted(() => ({
+  held: { show: null as (() => void) | null, restore: null as (() => Promise<void>) | null },
+}));
 
 vi.mock('../../src/renderer/stores/sessionStore', () => ({
   armPendingSessionRestoreSnapshot: () => 2,
@@ -9,7 +11,7 @@ vi.mock('../../src/renderer/stores/sessionStore', () => ({
     held.show = show;
   },
   RESTORE_SESSION_PROMPT_KEY: 'editor.restoreSession.prompt',
-  useSessionStore: { getState: () => ({ savedTabs: [], restoreSession: vi.fn() }) },
+  useSessionStore: { getState: () => ({ savedTabs: [], restoreSession: held.restore ?? vi.fn() }) },
 }));
 
 import { useSessionRestoreBoot } from '../../src/renderer/hooks/useSessionRestoreBoot';
@@ -23,6 +25,7 @@ describe('useSessionRestoreBoot', () => {
     useSettingsStore.setState(initialSettings, true);
     useUIStore.setState({ statusNotice: null, statusNoticeQueue: [] });
     held.show = null;
+    held.restore = null;
   });
 
   it('asks to restore with a prompt that waits for an answer', () => {
@@ -37,5 +40,12 @@ describe('useSessionRestoreBoot', () => {
       values: { count: 2 },
       sticky: true,
     });
+  });
+
+  it('still reports ready when an automatic restore fails', async () => {
+    useSettingsStore.setState({ restoreSessionMode: 'always' });
+    held.restore = () => Promise.reject(new Error('chunk did not load'));
+    const { result } = renderHook(() => useSessionRestoreBoot(false));
+    await waitFor(() => expect(result.current).toBe(true));
   });
 });

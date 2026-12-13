@@ -485,7 +485,7 @@ function parseRepro(rest: ReadonlyArray<string>, color: CliColorMode): ParsedArg
 
 function parseNodeMajor(raw: string): number {
   if (!/^\d+$/u.test(raw))
-    throw new CliUsageError('--node must be a Node.js major version, such as 24');
+    throw new CliUsageError('--node must be a Node.js major version, such as 26');
   return Number(raw);
 }
 

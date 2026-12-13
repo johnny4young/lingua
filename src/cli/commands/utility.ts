@@ -226,7 +226,6 @@ export function runListUtilitiesCommand(
     io.writeStdout(`${JSON.stringify({ utilities: entries }, null, 2)}\n`);
     return CLI_EXIT_CODES.ok;
   }
-  if (args.quiet) return CLI_EXIT_CODES.ok;
   for (const entry of entries) {
     io.writeStdout(
       `${entry.id}\t${entry.inputKind} → ${entry.outputKind}` +

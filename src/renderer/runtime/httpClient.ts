@@ -182,17 +182,15 @@ async function readBodyWithCap(
       } else {
         chunks.push(value);
       }
-      const limited = limitSseMessages(decodeChunks(chunks), maxMessages);
-      if (limited.tooLarge) {
-        chunks.splice(
-          0,
-          chunks.length,
-          new TextEncoder().encode(limited.text)
-        );
-        tooLarge = true;
-      }
-      if (onProgress) {
-        onProgress({
+      // Only a stream reads its body as it arrives; decoding a plain response
+      // on every chunk made a large download quadratic.
+      if (onProgress || maxMessages !== undefined) {
+        const limited = limitSseMessages(decodeChunks(chunks), maxMessages);
+        if (limited.tooLarge) {
+          chunks.splice(0, chunks.length, new TextEncoder().encode(limited.text));
+          tooLarge = true;
+        }
+        onProgress?.({
           body: limited.text,
           sizeBytes: Math.min(totalBytes, cap),
           messageCount: limited.count,

@@ -1,4 +1,5 @@
 import { walkTopLevelLines } from './magicComments/jsLexer';
+import { tripleQuoteAfter } from './pythonTripleQuote';
 import { replaceUnsafeText } from './unsafeText';
 import { splitStdinLines } from './stdinRequest';
 
@@ -20,7 +21,6 @@ export interface RunRegion {
 
 const COMMENT_VALUE_CHARS = 60;
 const PY_MARKER = /^#\s?%%(.*)$/;
-const PY_TRIPLE = /"""|'''/g;
 
 function nameOf(rest: string): string | null {
   const name = rest.split('·')[0]!.trim();
@@ -37,16 +37,6 @@ function jsMarkers(source: string): Array<[line: number, name: string | null]> {
     markers.push([info.lineNumber, nameOf(comment.slice(2))]);
   });
   return markers;
-}
-
-/** The triple quote still open after a Python line, given the one open before it. */
-function tripleQuoteAfter(open: string | null, text: string): string | null {
-  let current = open;
-  for (const quote of (current ? text : text.replace(/#.*$/, '')).match(PY_TRIPLE) ?? []) {
-    if (!current) current = quote;
-    else if (current === quote) current = null;
-  }
-  return current;
 }
 
 /** `# %%` lines at column 0, skipping triple-quoted strings. */

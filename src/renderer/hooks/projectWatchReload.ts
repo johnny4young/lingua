@@ -155,13 +155,12 @@ async function pushReloadNotice(tabId: string): Promise<void> {
         labelKey: candidate.isDirty
           ? 'git.externalReload.dirty.action'
           : 'git.externalReload.clean.action',
+        // Re-read on click: the tab may have been edited, or the file changed
+        // again, since this sticky notice was pushed.
         onClick: () => {
-          if (candidate.isDirty && !confirmDirtyReload()) {
-            trackGitExternalModificationReload('user-rejected');
-            return;
-          }
-          void applyReloadCandidate(candidate);
-          trackGitExternalModificationReload('user-accepted');
+          void reloadTabFromDisk(tabId).then(reloaded => {
+            trackGitExternalModificationReload(reloaded ? 'user-accepted' : 'user-rejected');
+          });
         },
       },
     ],

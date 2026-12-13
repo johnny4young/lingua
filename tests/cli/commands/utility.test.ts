@@ -294,11 +294,11 @@ describe('runListUtilitiesCommand', () => {
     expect(hash?.optionKeys).toEqual(['algorithm']);
   });
 
-  it('--quiet emits nothing in plain mode', () => {
+  it('--quiet still prints the list: it silences diagnostics, not the result', () => {
     const { io, state } = createFakeIo();
     const code = runListUtilitiesCommand({ json: false, quiet: true }, io);
     expect(code).toBe(CLI_EXIT_CODES.ok);
-    expect(state.stdout).toBe('');
+    expect(state.stdout).toContain('json-format\t');
     expect(state.stderr).toBe('');
   });
 });

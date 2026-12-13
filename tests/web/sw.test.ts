@@ -246,10 +246,45 @@ describe('public/sw.js — dev-server self-destruct', () => {
     const sw = instantiateSw(source, { hostname: 'app.linguacode.dev', port: '' });
     const responded = fetchRespondsWith(sw, {
       method: 'GET',
-      url: 'https://app.linguacode.dev/assets/index-abc123.js',
+      url: 'http://app.linguacode.dev/assets/index-abc123.js',
       mode: 'cors',
     });
     expect(responded).toBe(true);
+  });
+
+  it('never answers a GET to another origin, so API responses cannot be replayed from the cache', async () => {
+    const sw = instantiateSw(await readSwSource(), { hostname: 'app.linguacode.dev', port: '' });
+    for (const url of ['https://api.example.com/users', 'https://httpbin.org/uuid']) {
+      expect(fetchRespondsWith(sw, { method: 'GET', url, mode: 'cors' })).toBe(false);
+    }
+    expect(sw.cachedUrls()).toEqual([]);
+  });
+
+  it('asks the package index first and falls back to its last answer offline', async () => {
+    const sw = instantiateSw(await readSwSource(), { hostname: 'app.linguacode.dev', port: '' });
+    const url = 'https://pypi.org/pypi/attrs/json';
+    const ask = () => {
+      let response: Promise<{ ok?: boolean; status?: number }> | undefined;
+      sw.handlers.fetch?.({
+        request: { method: 'GET', url, mode: 'cors' },
+        respondWith: (value: typeof response) => { response = value; },
+      });
+      return response;
+    };
+    await ask();
+    expect(sw.cachedUrls()).toEqual([url]);
+    sw.setOffline();
+    expect(await ask()).toMatchObject({ ok: true });
+  });
+
+  it('still keeps the versioned runtime files of the first-party bucket and of PyPI offline', async () => {
+    const sw = instantiateSw(await readSwSource(), { hostname: 'app.linguacode.dev', port: '' });
+    for (const url of [
+      'https://downloads.linguacode.dev/web-runtime/duckdb/1.32.0/duckdb-eh.wasm',
+      'https://files.pythonhosted.org/packages/ab/cd/attrs-25.1.0-py3-none-any.whl',
+    ]) {
+      expect(fetchRespondsWith(sw, { method: 'GET', url, mode: 'cors' })).toBe(true);
+    }
   });
 
   it('on localhost:4173 (preview, hashed build assets), the SW is NOT treated as a dev server', async () => {
@@ -287,6 +322,33 @@ describe('sandbox document offline cache', () => {
     const foreign = 'https://foreign.test/assets/lingua-sandbox-abc123.htm?load=first';
     await load(sw, other);
     await load(sw, foreign);
-    expect(sw.cachedUrls()).toEqual([other, foreign]);
+    expect(sw.cachedUrls()).toEqual([other]);
+  });
+});
+
+describe('offline navigation', () => {
+  async function navigate(sw: SwHarness, url: string, destination: string) {
+    let response: Promise<{ ok?: boolean; status?: number }> | undefined;
+    sw.handlers.fetch?.({
+      request: { method: 'GET', url, mode: 'navigate', destination },
+      respondWith: (value: typeof response) => { response = value; },
+    });
+    return response;
+  }
+  async function installed() {
+    const sw = instantiateSw(await readSwSource(), { hostname: 'app.linguacode.dev', port: '' });
+    const waited: Promise<unknown>[] = [];
+    sw.handlers.install?.({ waitUntil: (promise: Promise<unknown>) => waited.push(promise) });
+    await Promise.all(waited);
+    sw.setOffline();
+    return sw;
+  }
+  it('answers a page never opened online with the app shell', async () => {
+    const sw = await installed();
+    expect(await navigate(sw, 'http://app.linguacode.dev/?safe-mode=1', 'document')).toMatchObject({ ok: true });
+  });
+  it('does not hand the app shell to a frame', async () => {
+    const sw = await installed();
+    expect(await navigate(sw, 'http://app.linguacode.dev/missing.html', 'iframe')).toMatchObject({ status: 503 });
   });
 });

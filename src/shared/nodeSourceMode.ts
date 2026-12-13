@@ -20,6 +20,14 @@ function isFunctionScope(node: AcornNode): boolean {
 
 function nodeContainsModuleOnlyExpression(node: AcornNode): boolean {
   if (node.type === 'AwaitExpression') return true;
+  // Top-level await without an AwaitExpression node.
+  if (node.type === 'ForOfStatement' && (node as AcornNode & { await?: boolean }).await) return true;
+  if (
+    node.type === 'VariableDeclaration' &&
+    (node as AcornNode & { kind?: string }).kind === 'await using'
+  ) {
+    return true;
+  }
   if (node.type === 'MetaProperty') {
     const meta = (node as AcornNode & { meta?: { name?: unknown } }).meta;
     const property = (node as AcornNode & { property?: { name?: unknown } }).property;

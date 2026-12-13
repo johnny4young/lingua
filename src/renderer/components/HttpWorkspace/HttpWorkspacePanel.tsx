@@ -156,11 +156,8 @@ const SPLITS = {
   stacked: { layoutId: 'lingua-http-workspace-stacked-layout', axis: 'vertical', handle: 'horizontal', editorMin: 160, responseMin: 180, border: 'border-t', layout: { 'http-request-editor': 42, 'http-response-preview': 58 } },
 } as const;
 
-// AbortController for the in-flight send. Module scope, not a per-instance
-// ref: the panel unmounts while another tab owns the editor area but the
-// request keeps running, and Stop must still reach it after the remount.
-// The send's `finally` compares identity so a stale settle cannot clear a
-// newer send.
+// In-flight send. Module scope because the panel unmounts while another tab
+// owns the editor area and Stop must still reach the request afterwards.
 const abortRef: { current: AbortController | null } = { current: null };
 
 export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
@@ -515,9 +512,8 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
         return null;
       }
 
-      // Supersede the in-flight send only once this one is really going out:
-      // a send blocked above must leave the running request and its
-      // controller alone, or that request could never clear its busy state.
+      // Supersede only now: a send blocked above must leave the running
+      // request's controller alone, or it could never clear its busy state.
       abortRef.current?.abort('superseded');
       const controller = new AbortController();
       abortRef.current = controller;

@@ -81,6 +81,14 @@ describe('JS loop protection', () => {
 });
 
 describe('Python loop protection', () => {
+  it('leaves loop-shaped lines inside a docstring alone', () => {
+    const code = ['doc = """', 'for each item:', '    do the thing', '"""', 'for i in range(3):', '    print(i)'].join('\n');
+    const result = injectPythonLoopProtection(code, 100);
+    // The string keeps its text; only the real loop gets a counter.
+    expect(result).toContain('doc = """\nfor each item:\n    do the thing\n"""');
+    expect(result.match(/__lp\d+ = 0/g)).toEqual(['__lp0 = 0']);
+  });
+
   it('injects counter before while loop and guard inside', () => {
     const code = 'while True:\n    print("hi")';
     const result = injectPythonLoopProtection(code, 100);

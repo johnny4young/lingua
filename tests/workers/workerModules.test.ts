@@ -104,6 +104,11 @@ describe('JavaScript worker responsibility modules', () => {
       'null',
       '{\n  "answer": 42\n}',
     ]);
+    // Values JSON cannot represent still print as text, never as undefined.
+    expect(serializeJsWorkerValues([Symbol('id'), { toJSON: () => undefined }], '[cut]')).toEqual([
+      'Symbol(id)',
+      '[object Object]',
+    ]);
     const structured = safeJsWorkerStructuredResult({ keep: [1, 2], circular }) as {
       keep: number[];
       circular: Record<string, unknown>;

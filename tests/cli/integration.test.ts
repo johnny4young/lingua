@@ -11,6 +11,7 @@
  * CI.
  */
 
+import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -31,6 +32,15 @@ describeIfBundle('CLI integration (dist/cli/lingua.cjs)', () => {
     expect(out.stdout.trim().length).toBeGreaterThan(0);
     // The bundled version is replaced at build time from package.json.
     expect(out.stdout.trim()).not.toBe('0.0.0-dev');
+  });
+
+  it.skipIf(process.platform === 'win32')('exits quietly when the reader closes the pipe', async () => {
+    const child = spawn(process.execPath, [BUNDLE_PATH, 'completion', 'zsh'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    child.stdout.destroy();
+    let stderr = '';
+    child.stderr.on('data', chunk => (stderr += String(chunk)));
+    const code = await new Promise(resolve => child.on('close', resolve));
+    expect({ code, stderr }).toEqual({ code: 0, stderr: '' });
   });
 
   it('runs utility json-format against stdin', () => {

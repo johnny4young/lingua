@@ -1354,6 +1354,26 @@ describe('useAutoRun', () => {
       expect(useResultStore.getState().isAutoRunning).toBe(false);
     });
 
+    it('runs a tab switched to even when it holds the same code as the last one', async () => {
+      const execute = mockSuccessfulRunner();
+      useEditorStore.setState({
+        tabs: [scratchpadTab('first', '1 + 1'), scratchpadTab('second', '1 + 1')],
+        activeTabId: 'first',
+      });
+      renderHook(() => useAutoRun());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AUTO_RUN_DEBOUNCE_MS + 50);
+      });
+      expect(execute).toHaveBeenCalledOnce();
+
+      act(() => useEditorStore.setState({ activeTabId: 'second' }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AUTO_RUN_DEBOUNCE_MS + 50);
+      });
+
+      expect(execute).toHaveBeenCalledTimes(2);
+    });
+
     it('auto-runs a tab switched to during a manual run once that run releases', async () => {
       const execute = mockSuccessfulRunner();
       useEditorStore.setState({
