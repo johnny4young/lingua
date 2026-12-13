@@ -196,7 +196,7 @@ export function _resetWatcherBurstTrackerForTests(): void {
 
 /**
  * Exported for tests that re-run `registerFileSystemHandlers`
- * across cases. Without this, the `beforeQuitListenerInstalled` flag
+ * across cases. Without this, the `quitCleanupListenerInstalled` flag
  * stays true between cases and the second `registerFileSystemHandlers`
  * call becomes a silent no-op.
  */

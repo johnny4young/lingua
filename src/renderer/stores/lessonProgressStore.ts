@@ -62,8 +62,6 @@ export interface LessonProgressState {
   ) => void;
   /** User explicitly skips a recipe — sticky `'skipped'` (doesn't decay). */
   markSkipped: (recipeId: string) => void;
-  /** Reset a single recipe (drop the entry). */
-  resetRecipe: (recipeId: string) => void;
   /** Wipe the whole progress map. Used by Settings → Reset recipe progress. */
   resetAll: () => void;
 
@@ -217,14 +215,6 @@ export const useLessonProgressStore = create<LessonProgressState>()(
           return { entries: enforceCap({ ...state.entries, [recipeId]: entry }) };
         });
       },
-
-      resetRecipe: (recipeId) =>
-        set((state) => {
-          if (!state.entries[recipeId]) return state;
-          const next = { ...state.entries };
-          delete next[recipeId];
-          return { entries: next };
-        }),
 
       resetAll: () => set({ entries: {} }),
 

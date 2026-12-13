@@ -13,6 +13,7 @@ import { promisify } from 'node:util';
 import type { FormatIpcResult } from '../shared/formatterTypes';
 import { buildNativeRunnerEnv, combinedAllowlist } from './runners/nativeEnv';
 import { RUST_EDITION } from './rust-compiler';
+import { createUtf8ChunkDecoder } from './runners/utf8Chunks';
 
 const execFileAsync = promisify(execFile);
 const FORMATTER_TOOLCHAIN_KEYS = combinedAllowlist([]);
@@ -62,6 +63,12 @@ interface CappedCapture {
   text: string;
   bytes: number;
   truncated: boolean;
+  /** Stateful, so a character split across two pipe reads is not corrupted. */
+  decode: (chunk: Buffer) => string;
+}
+
+function createCapture(): CappedCapture {
+  return { text: '', bytes: 0, truncated: false, decode: createUtf8ChunkDecoder() };
 }
 
 function appendCapped(capture: CappedCapture, chunk: Buffer): void {
@@ -71,12 +78,12 @@ function appendCapped(capture: CappedCapture, chunk: Buffer): void {
     return;
   }
   if (chunk.length > remaining) {
-    capture.text += chunk.subarray(0, remaining).toString();
+    capture.text += capture.decode(chunk.subarray(0, remaining));
     capture.bytes += remaining;
     capture.truncated = true;
     return;
   }
-  capture.text += chunk.toString();
+  capture.text += capture.decode(chunk);
   capture.bytes += chunk.length;
 }
 
@@ -102,8 +109,8 @@ function runFormatter(
       env: resolveFormatterEnv(),
     });
 
-    const stdout: CappedCapture = { text: '', bytes: 0, truncated: false };
-    const stderr: CappedCapture = { text: '', bytes: 0, truncated: false };
+    const stdout = createCapture();
+    const stderr = createCapture();
 
     child.stdout.on('data', (chunk: Buffer) => {
       appendCapped(stdout, chunk);

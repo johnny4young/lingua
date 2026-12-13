@@ -429,6 +429,8 @@ export async function startProjectTerminal(
       globalGeneration
     );
   } finally {
+    // A generation outlives its last pending start only: a start still in
+    // flight compares against it to learn its owner or root was reset meanwhile.
     const remaining = (pendingStarts.get(ownerId) ?? 1) - 1;
     if (remaining > 0) pendingStarts.set(ownerId, remaining);
     else {

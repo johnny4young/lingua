@@ -17,6 +17,7 @@ The format follows Keep a Changelog and groups changes by release.
 - Local SQL table lifecycle and multi-file import queue: the SQL Explorer adds inline Rename and confirmed Drop (for tables and views) plus one-click Refresh on Copy-to-Local tables (with secret-masked query persistence); Save as table, Copy to Local, and File Import add atomic transactional Replace on existing Local base tables; and window/Explorer drag-and-drop plus the Import data picker now accept multiple files in a single gesture and step through a queued preview flow.
 
 ### Changed
+- Desktop runs reuse the detected Node, Go, Rust, Ruby, Bun and Deno toolchain instead of probing its version before every run; a runtime reported missing is still looked for again on the next run.
 - HTTP workspace downloads no longer re-decode the whole body on every network chunk, so a large plain response loads in linear time.
 - The status bar, the action pill and the Console no longer re-render on every keystroke in the editor.
 - Integrated project terminal streams PTY output through a non-reactive bounded buffer with per-frame `xterm.write()` coalescing instead of updating Zustand state per chunk, keeps active terminal sessions mounted (hidden) across dock tab switches, and across dock collapse in the horizontal layout, without replaying scrollback, estimates initial shell dimensions from the visible dock, and deduplicates resize IPC calls.
@@ -24,6 +25,13 @@ The format follows Keep a Changelog and groups changes by release.
 - Integrated project terminal accelerates rendering with `@xterm/addon-webgl` (GPU texture atlas with font-ready refresh) and falls back automatically to the DOM renderer when WebGL2 is unavailable or the GPU context is lost.
 
 ### Fixed
+- Project Replace with a regular expression now changes exactly the matches the preview listed: `^` and `$` anchor every line and `\s` no longer swallows line breaks, and the 100,000-replacement cap is a real cap.
+- Format Document no longer corrupts accented or non-Latin characters in a large file formatted by gofmt, rustfmt, Ruff or Black.
+- Desktop Node runs accept code that starts with `-`, such as `-1 + 2`.
+- Desktop HTTP workspace: a request that exceeds the redirect limit fails at once instead of waiting for the request timeout, and failed connections no longer leave their connection pool open.
+- Go and Rust: reloading the window no longer starts a second language server next to the one already running.
+- Source Control diff shows the binary-file placeholder when the committed version is binary, instead of decoded bytes.
+- Installing npm packages is refused under a protected folder, as native package installs already were.
 - The web app no longer keeps responses from other sites in its offline cache: a second HTTP workspace request (or `fetch` in run code) to the same URL always reaches the network instead of replaying the first answer, whatever its headers. Only the app's own files, its versioned runtime downloads and Python wheels stay offline, and package lookups on PyPI ask the network first.
 - The Reload action on a file-changed-on-disk notice re-reads the tab when clicked, so edits typed after the notice appeared are confirmed before they are replaced, and the newest disk copy is the one loaded.
 - Scratchpad runs a tab you switch to even when it holds the same code as the tab you left, instead of leaving its results empty until the next edit.

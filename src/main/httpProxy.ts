@@ -234,6 +234,8 @@ class SseEventCounter {
 
   append(chunk: string): void {
     if (chunk.length === 0) return;
+    // A boundary can straddle two chunks with up to 3 of its 4 characters
+    // already buffered; never rescan before the segment already counted.
     const scanFrom = Math.max(this.segmentStart, this.text.length - 3);
     this.text += chunk;
     const boundary = /\r?\n\r?\n/gu;
@@ -514,6 +516,8 @@ export async function executeHttpProxyRequest(
           allowH2: false,
           connect: timeConnector(buildConnector({ allowH2: false, lookup: createPinnedLookup(target.addresses) }), marks),
         });
+        // Tracked before the fetch so a failed connect, timeout or abort still closes it.
+        currentDispatcher = hopDispatcher;
         const serializedHeaders: Array<[string, string]> = [];
         requestHeaders.forEach((value, name) => {
           serializedHeaders.push([name, value]);
@@ -526,7 +530,6 @@ export async function executeHttpProxyRequest(
           redirect: 'manual',
           dispatcher: hopDispatcher,
         })) as unknown as Response;
-        currentDispatcher = hopDispatcher;
       }
       marks.headers = performance.now();
 
@@ -547,6 +550,8 @@ export async function executeHttpProxyRequest(
         break; // redirect status without a target — treat as final
       }
       if (hop >= maxRedirects) {
+        // Body first: close() waits for a redirect body that is still streaming.
+        await response.body?.cancel().catch(() => {});
         if (hopDispatcher) await hopDispatcher.close();
         currentDispatcher = null;
         cleanup();

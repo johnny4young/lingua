@@ -141,6 +141,11 @@ export class RustAnalyzerLauncher {
     // leaking a child that holds locks on rust-analyzer's workspace
     // database. Coalesce concurrent calls onto the same promise.
     if (this.startPromise) return this.startPromise;
+    // A reloaded renderer starts again: reuse the running server instead of
+    // spawning a second one over it, which would leave the first unreachable.
+    if (this.process?.isAlive() && this.currentStatus.kind === 'running') {
+      return Promise.resolve(this.currentStatus);
+    }
     const pending = this.runStart();
     this.startPromise = pending.finally(() => {
       this.startPromise = null;

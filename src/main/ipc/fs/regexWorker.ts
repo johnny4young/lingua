@@ -44,17 +44,22 @@ function preview(request) {
   return { matches, timedOut };
 }
 
+// Line by line, like preview: the file gets the matches the user was shown,
+// so ^, $ and \\s mean the same in both, and line endings are never consumed.
 function apply(request) {
   const re = new RegExp(request.source, request.flags);
   let replaced = 0;
-  for (const _ of request.content.matchAll(re)) {
-    replaced += 1;
-    if (replaced > request.maxCount) break;
+  const parts = request.content.split(/(\\r?\\n)/);
+  for (let index = 0; index < parts.length; index += 2) {
+    let count = 0;
+    for (const _ of parts[index].matchAll(re)) count += 1;
+    if (count === 0) continue;
+    // A line that would pass the cap stays as it is, with every line after it.
+    if (replaced + count > request.maxCount) break;
+    replaced += count;
+    parts[index] = parts[index].replace(re, request.replacement);
   }
-  const next = replaced === 0
-    ? request.content
-    : request.content.replace(new RegExp(request.source, request.flags), request.replacement);
-  return { replaced, next };
+  return { replaced, next: replaced === 0 ? request.content : parts.join('') };
 }
 
 parentPort.on('message', (message) => {

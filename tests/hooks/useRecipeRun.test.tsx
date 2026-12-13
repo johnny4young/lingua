@@ -189,8 +189,11 @@ describe('useRecipeRun', () => {
 
   it('holds the manual-run mutex while executing and releases it afterward', async () => {
     bindRecipeTab('py-word-frequency');
+    // Recorded, not asserted, inside the mock: a throw there is caught by the
+    // hook as a failed run and the test would still pass.
+    let heldWhileRunning: boolean | undefined;
     mocks.execute.mockImplementation(async () => {
-      expect(useResultStore.getState().isManualRunning).toBe(true);
+      heldWhileRunning = useResultStore.getState().isManualRunning;
       return passingExecutionResult('py-word-frequency');
     });
     const { result } = renderHook(() => useRecipeRun());
@@ -199,6 +202,7 @@ describe('useRecipeRun', () => {
       await result.current.runActiveTab();
     });
 
+    expect(heldWhileRunning).toBe(true);
     expect(useResultStore.getState().isManualRunning).toBe(false);
   });
 

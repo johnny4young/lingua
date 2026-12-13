@@ -73,6 +73,7 @@ import type {
 export type {
   RubyDetectResult,
 } from '../shared/nativeRuntimeTypes';
+import { isHostEnvOnly } from './runners/nativeEnv';
 
 /**
  * SIGTERM → SIGKILL escalation window. Ruby's `at_exit` and
@@ -171,8 +172,12 @@ export async function detectRuby(
   force = false,
   signal?: AbortSignal
 ): Promise<RubyDetectResult> {
-  const cacheable = userEnv === undefined;
-  if (cacheable && !force && cachedDetect) return cachedDetect;
+  const cacheable = isHostEnvOnly(userEnv);
+  // A Run (it sends an env object) trusts only a found runtime: a missing one
+  // may have been installed since, and Run is how the user finds out.
+  if (cacheable && !force && cachedDetect && (cachedDetect.installed || userEnv === undefined)) {
+    return cachedDetect;
+  }
   let result: RubyDetectResult;
   const probe = await detectNativeRuntimeVersion({
     command: 'ruby',
@@ -198,6 +203,7 @@ export async function detectRuby(
         : 'Ruby is not installed. Install it from https://www.ruby-lang.org/en/downloads/',
     };
   }
+  // A failed check is not an answer: drop any earlier one so the next call probes.
   if (cacheable && !signal?.aborted) {
     cachedDetect = result.reason === 'check-failed' ? null : result;
   }

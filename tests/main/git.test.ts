@@ -617,6 +617,20 @@ describe('getFileDiff', () => {
     expect(result.truncated).toBe(false);
   });
 
+  it('returns no text for a file that is binary in HEAD', async () => {
+    mocks.inner.mockResolvedValueOnce({ stdout: 'git version 2.45.2\n', stderr: '' });
+    mocks.inner.mockResolvedValueOnce({ stdout: `${workdir}\n`, stderr: '' });
+    mocks.inner.mockResolvedValueOnce({ stdout: 'PNG\u0000\u0001binary', stderr: '' });
+    const filePath = path.join(workdir, 'logo.png');
+    writeFileSync(filePath, Buffer.from([0x89, 0x50, 0x00, 0x01]));
+    const { getFileDiff } = await import('../../src/main/git');
+    expect(await getFileDiff(workdir, filePath)).toEqual({
+      originalContent: '',
+      modifiedContent: '',
+      truncated: true,
+    });
+  });
+
   it('returns empty `originalContent` for an untracked file (no HEAD entry)', async () => {
     mocks.inner.mockResolvedValueOnce({
       stdout: 'git version 2.45.2\n',

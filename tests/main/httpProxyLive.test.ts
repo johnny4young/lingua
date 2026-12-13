@@ -208,3 +208,28 @@ describe('desktop SSE proxy', () => {
     expect(response.timing).toBeDefined();
   });
 });
+
+describe('desktop redirect limit', () => {
+  it('fails at once when the last redirect is still streaming its body', async () => {
+    server = createServer((_request, response) => {
+      response.writeHead(302, { location: '/again' });
+      // Never ended: closing the connection pool before cancelling this body waited for the request timeout.
+      response.write('redirecting');
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('missing port');
+
+    const startedAt = Date.now();
+    const response = await executeHttpProxyRequest(
+      { ...createBlankHttpRequest({ id: 'loop-1' }), url: `http://127.0.0.1:${address.port}/start`, timeoutMs: 8_000 },
+      { allowPrivateHosts: true, maxRedirects: 1 }
+    );
+    server.closeAllConnections();
+
+    expect(response).toMatchObject({ kind: 'network-error' });
+    expect(Date.now() - startedAt).toBeLessThan(4_000);
+  }, 15_000);
+});
+

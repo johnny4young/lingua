@@ -197,6 +197,7 @@ async function startContext<L extends LspLanguage>(
       typeof rootId === 'string' ? await resolveCapabilityPath(rootId, '', 'read') : null;
     if (!resolved?.ok || !(await stat(resolved.absolutePath).catch(() => null))?.isDirectory())
       return unauthorized('Project root is not authorized.');
+    // Resolved again after the stat: the root can be revoked while it awaits.
     const fresh = await resolveCapabilityPath(rootId, '', 'read');
     if (!fresh.ok || fresh.absolutePath !== resolved.absolutePath)
       return unauthorized('Project root was revoked.');
@@ -205,6 +206,7 @@ async function startContext<L extends LspLanguage>(
   }
   if (intent !== startIntents[language])
     return { kind: 'startup-failed', error: 'Project context changed.' } as StatusFor<L>;
+  // Checked again: a start for another project may have installed its launcher during the awaits.
   if (contexts[language] !== rootId) stopLauncher(language);
   contexts[language] = rootId;
   const launcher = ensureLauncher(language, roots?.rootPath);

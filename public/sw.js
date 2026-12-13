@@ -14,18 +14,8 @@
  * force clients to refresh stale caches.
  */
 
-// Bumped to `v7` to drop the cross-origin responses `v6` and earlier cached
-// from the HTTP workspace and from run code.
-//
-// History:
-// - v6 : new app icon; favicon.svg, the manifest and its icons keep their URLs.
-// - v5 : Pyodide self-hosting hardening; older `v4` clients could hold
-//   jsDelivr Pyodide responses outside the runtime trust boundary.
-// - v4 : web Pyodide CDN moved to cache-first.
-// - v3 : web moved from GitHub Pages (`/lingua/`) to
-//   Cloudflare Pages (`app.linguacode.dev/`). Prior `v2` had paths
-//   under `/lingua/` that no longer match the subdomain-rooted hashes.
-// - v2 : cache scope changed.
+// v7 drops the cross-origin responses earlier versions cached from the HTTP
+// workspace and from run code. Git history has the reason for each bump.
 const CACHE_VERSION = 'v7';
 const CACHE_NAME = `lingua-${CACHE_VERSION}`;
 const BASE_PATH = new URL(self.registration.scope).pathname;

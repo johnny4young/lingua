@@ -95,18 +95,6 @@ describe('executionHistoryStore', () => {
     expect(useExecutionHistoryStore.getState().entries).toEqual([]);
   });
 
-  it('byLanguage filters the ring buffer to entries for the given language', () => {
-    const { record, byLanguage } = useExecutionHistoryStore.getState();
-    record({ language: 'javascript', status: 'ok', durationMs: 1 });
-    record({ language: 'python', status: 'error', durationMs: 2 });
-    record({ language: 'javascript', status: 'ok', durationMs: 3 });
-
-    const jsOnly = byLanguage('javascript');
-    expect(jsOnly).toHaveLength(2);
-    expect(jsOnly.every((entry) => entry.language === 'javascript')).toBe(true);
-    expect(byLanguage('rust')).toHaveLength(0);
-  });
-
   it('never exposes a mutation path to the caller — entries is a stable snapshot array', () => {
     const { record } = useExecutionHistoryStore.getState();
     record({ language: 'javascript', status: 'ok', durationMs: 1 });

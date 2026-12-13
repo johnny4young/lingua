@@ -4,7 +4,6 @@ import { render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   comparableSnapshotCountFor,
-  hasComparableSnapshotFor,
   hasScopeSnapshotFor,
   scopeSnapshotVariableCountFor,
   useResultStore,
@@ -43,21 +42,6 @@ function makeScope(language: string, variableCount: number): ScopeSnapshot {
 }
 
 describe('resultStore active-snapshot selectors', () => {
-  describe('hasComparableSnapshotFor', () => {
-    it('is true only when a snapshot matches the language', () => {
-      const state = { snapshotRing: [makeSnapshot('javascript'), makeSnapshot('python')] };
-      expect(hasComparableSnapshotFor(state, 'javascript')).toBe(true);
-      expect(hasComparableSnapshotFor(state, 'go')).toBe(false);
-    });
-
-    it('is false for an undefined language or an empty ring', () => {
-      expect(hasComparableSnapshotFor({ snapshotRing: [] }, 'javascript')).toBe(false);
-      expect(
-        hasComparableSnapshotFor({ snapshotRing: [makeSnapshot('javascript')] }, undefined),
-      ).toBe(false);
-    });
-  });
-
   describe('comparableSnapshotCountFor', () => {
     it('counts only snapshots matching the language', () => {
       const state = {

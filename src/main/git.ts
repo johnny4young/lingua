@@ -59,7 +59,6 @@ function runGit(
   args: string[],
   options: {
     cwd?: string;
-    timeout?: number;
     maxBuffer?: number;
     config?: readonly GitConfigEntry[];
   }
@@ -218,6 +217,8 @@ async function repositoryFilterOverrides(
   if (dirs && fingerprint && cached?.gitDir === dirs.gitDir && cached.fingerprint === fingerprint) {
     return cached.overrides;
   }
+  // No fingerprint means nothing proves the config is unchanged, and a stale
+  // override would let a filter driver run: read again and forget the entry.
   filterOverrideCache.delete(key);
   const read = await readFilterOverrides(binary, cwd);
   if (!read) return null;
@@ -301,7 +302,6 @@ async function probeGitBinary(): Promise<CachedBinaryProbe> {
     //    machine this is the only path that matters.
     try {
       const { stdout } = await runGit('git', ['--version'], {
-        timeout: GIT_INVOCATION_TIMEOUT_MS,
       });
       const version = stdout.trim();
       cachedBinary = { binary: supportsSafeQueries(version) ? 'git' : null, version };
@@ -320,7 +320,6 @@ async function probeGitBinary(): Promise<CachedBinaryProbe> {
         if (!existsSync(candidate)) continue;
         try {
           const { stdout } = await runGit(candidate, ['--version'], {
-            timeout: GIT_INVOCATION_TIMEOUT_MS,
           });
           const version = stdout.trim();
           cachedBinary = { binary: supportsSafeQueries(version) ? candidate : null, version };
@@ -367,7 +366,6 @@ async function resolveRepoRoot(
       ['rev-parse', '--path-format=absolute', '--show-toplevel', '--absolute-git-dir', '--git-common-dir'],
       {
         cwd: folderPath,
-        timeout: GIT_INVOCATION_TIMEOUT_MS,
       }
     );
     const lines = stdout.replace(/\n$/u, '').split('\n');
@@ -380,7 +378,6 @@ async function resolveRepoRoot(
     // A path holding a newline makes the lines ambiguous; ask for the toplevel alone and cache nothing.
     const { stdout: alone } = await runGit(binary, ['rev-parse', '--show-toplevel'], {
       cwd: folderPath,
-      timeout: GIT_INVOCATION_TIMEOUT_MS,
     });
     const toplevel = alone.trim();
     return toplevel.length === 0 ? null : { toplevel, dirs: null };
@@ -406,7 +403,6 @@ async function resolveBranch(
       ['rev-parse', '--abbrev-ref', 'HEAD'],
       {
         cwd: repoRoot,
-        timeout: GIT_INVOCATION_TIMEOUT_MS,
       }
     );
     const branch = stdout.trim();
@@ -554,7 +550,6 @@ export async function getFileStatus(
       ['status', '--porcelain=v1', '--ignore-submodules=all', '--', relative],
       {
         cwd: repoRoot,
-        timeout: GIT_INVOCATION_TIMEOUT_MS,
         config: filters,
       }
     );
@@ -625,7 +620,7 @@ export async function getFolderChanges(
     const { stdout } = await runGit(
       binary,
       ['status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignore-submodules=all', '--', relative.length === 0 ? '.' : relative],
-      { cwd: root, timeout: GIT_INVOCATION_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, config: filters }
+      { cwd: root, maxBuffer: 4 * 1024 * 1024, config: filters }
     );
     return parseFolderChanges(stdout, folderPrefix);
   } catch (error) {
@@ -649,7 +644,6 @@ async function getNumstatForFile(
       ['diff', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all', '--numstat', 'HEAD', '--', relative],
       {
         cwd: repoRoot,
-        timeout: GIT_INVOCATION_TIMEOUT_MS,
         config: filters,
       }
     );
@@ -725,11 +719,12 @@ async function readHeadVersion(
       ['show', '--no-ext-diff', '--no-textconv', `HEAD:${relative}`],
       {
         cwd: repoRoot,
-        timeout: GIT_INVOCATION_TIMEOUT_MS,
         maxBuffer: MAX_DIFF_BYTES + 1,
       }
     );
     if (typeof stdout !== 'string') return ['', false];
+    // Binary: the renderer shows a placeholder instead of decoded bytes.
+    if (stdout.includes('\0')) return ['', true];
     if (stdout.length > MAX_DIFF_BYTES) {
       return [stdout.slice(0, MAX_DIFF_BYTES), true];
     }
@@ -938,11 +933,9 @@ async function resolveHeadSummary(
   const branch = await resolveBranch(binary, repoRoot);
   let commit: string | undefined;
   // Watch refreshes use the same trust boundary as foreground queries.
-  const runner = runGit;
   try {
-    const { stdout } = await runner(binary, ['rev-parse', 'HEAD'], {
+    const { stdout } = await runGit(binary, ['rev-parse', 'HEAD'], {
       cwd: repoRoot,
-      timeout: GIT_INVOCATION_TIMEOUT_MS,
     });
     const trimmed = stdout.trim();
     if (trimmed.length > 0 && trimmed !== 'HEAD') commit = trimmed;
