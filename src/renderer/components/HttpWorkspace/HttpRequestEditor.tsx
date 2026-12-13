@@ -295,8 +295,7 @@ export function HttpRequestEditor({
     (patch: Partial<HttpRequestV1>) => {
       const fullPatch = buildDraftPatch(patch);
       // A capture or assertion edit still waiting on the debounce must
-      // survive a later edit to another field of the same request: only the
-      // caller that edits those lists includes them in its patch.
+      // survive a later edit to another field of the same request.
       const pending = pendingTargetIdRef.current === request.id ? pendingPatchRef.current : null;
       pendingPatchRef.current = {
         ...(pending?.captures !== undefined ? { captures: pending.captures } : {}),
