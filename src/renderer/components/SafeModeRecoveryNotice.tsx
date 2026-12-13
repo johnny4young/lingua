@@ -20,7 +20,9 @@ export function SafeModeRecoveryNotice() {
     () => !isFactoryMode() && isSafeModeSessionActive()
   );
   const [restoring, setRestoring] = useState(false);
-  const [recoverableTabs] = useState(() => getSafeModeRecoverableTabCount());
+  const [recoverableTabs] = useState(() =>
+    visible ? getSafeModeRecoverableTabCount() : 0
+  );
 
   if (!visible) return null;
 

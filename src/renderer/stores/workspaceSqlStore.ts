@@ -28,8 +28,7 @@
  */
 
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
-import { createSafeJSONStorage } from './persistence/safeLocalStorage';
+import { persist, createJSONStorage } from 'zustand/middleware';
 import { redactSqlSecrets, redactSqlSecretsOnAnyEngine } from '../../shared/sqlStatements';
 import { attachCrossTabSync } from './persistence/crossTabSync';
 import { keepLatestTransient } from './persistence/keepLatestTransient';
@@ -586,7 +585,7 @@ export const useWorkspaceSqlStore = create<WorkspaceSqlState>()(
       name: SQL_WORKSPACE_STORAGE_KEY,
       version: 1,
       migrate: createMigrate('lingua-workspace-sql-state'),
-      storage: createSafeJSONStorage(),
+      storage: createJSONStorage(() => localStorage),
       partialize: (state) => {
         // Transient outcomes (`timeout` / `engine-load-failed` / `cancelled`)
         // live in the session for immediate feedback but persisting
