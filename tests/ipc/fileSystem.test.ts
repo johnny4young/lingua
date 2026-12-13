@@ -1070,22 +1070,98 @@ describe('fs:applyReplaceInFile (atomic write)', () => {
     expect(absent.reason).toBe('no-matches');
   });
 
-  it('applies a regex to the same per-line matches the preview shows', async () => {
+  it('applies a regex over the whole file matching preview for ^, $, newlines, and lookbehind', async () => {
     const { rootId } = mintFor(tmpRoot);
     const filePath = path.join(tmpRoot, 'a.ts');
-    await writeFile(filePath, 'import a from "a";\r\nimport b from "b";\nconst c = [1,  \n  2];\n', 'utf-8');
+    await writeFile(filePath, 'import a from "a";\r\nimport b from "b";\nfoo\nbar\nx=y z=y\n', 'utf-8');
 
-    // `^` is every line start, as in the preview, not only the start of the file.
+    // `^` anchors every line via `m` flag in both preview and apply.
+    const anchoredPreview = (await invoke('fs:replaceInFiles', rootId, '', '^import', 'export', {
+      regex: true,
+    })) as Array<{ relativePath: string; contentHash?: string; matches: Array<{ replacement: string }> }>;
+    expect(anchoredPreview).toHaveLength(1);
+    expect(anchoredPreview[0]!.matches).toHaveLength(2);
+    expect(anchoredPreview[0]!.contentHash).toMatch(/^[a-f0-9]{64}$/);
     const anchored = (await invoke('fs:applyReplaceInFile', rootId, 'a.ts', '^import', 'export', {
       regex: true,
+      expectedHash: anchoredPreview[0]!.contentHash,
     })) as { ok: boolean; replaced: number };
     expect(anchored).toEqual({ ok: true, replaced: 2 });
 
-    // `\s*` stops at the end of the line: the preview never showed the line break as part of a match.
-    await invoke('fs:applyReplaceInFile', rootId, 'a.ts', ',\\s*', ', ', { regex: true });
+    // Multiline `\n` pattern matches identically in preview and apply.
+    const multilinePreview = (await invoke('fs:replaceInFiles', rootId, '', 'foo\\nbar', 'baz', {
+      regex: true,
+    })) as Array<{ contentHash?: string; matches: Array<{ line: number; replacement: string }> }>;
+    expect(multilinePreview).toHaveLength(1);
+    expect(multilinePreview[0]!.matches).toEqual([
+      expect.objectContaining({ line: 3, replacement: 'baz' }),
+    ]);
+    const multilineApply = (await invoke('fs:applyReplaceInFile', rootId, 'a.ts', 'foo\\nbar', 'baz', {
+      regex: true,
+      expectedHash: multilinePreview[0]!.contentHash,
+    })) as { ok: boolean; replaced: number };
+    expect(multilineApply).toEqual({ ok: true, replaced: 1 });
+
+    // Lookbehind `(?<=x=)y` evaluates in full file context for both preview and apply.
+    const lookbehindPreview = (await invoke('fs:replaceInFiles', rootId, '', '(?<=x=)y', 'Y', {
+      regex: true,
+    })) as Array<{ contentHash?: string; matches: Array<{ replacement: string }> }>;
+    expect(lookbehindPreview).toHaveLength(1);
+    expect(lookbehindPreview[0]!.matches.map((m) => m.replacement)).toEqual(['Y']);
+    const lookbehindApply = (await invoke('fs:applyReplaceInFile', rootId, 'a.ts', '(?<=x=)y', 'Y', {
+      regex: true,
+      expectedHash: lookbehindPreview[0]!.contentHash,
+    })) as { ok: boolean; replaced: number };
+    expect(lookbehindApply).toEqual({ ok: true, replaced: 1 });
+
     expect(await readFileNode(filePath, 'utf-8')).toBe(
-      'export a from "a";\r\nexport b from "b";\nconst c = [1, \n  2];\n'
+      'export a from "a";\r\nexport b from "b";\nbaz\nx=Y z=y\n'
     );
+
+    // Passing a stale expectedHash refuses to overwrite the modified file.
+    const stale = (await invoke('fs:applyReplaceInFile', rootId, 'a.ts', 'export', 'import', {
+      regex: true,
+      expectedHash: anchoredPreview[0]!.contentHash,
+    })) as { ok: boolean; replaced: number; reason?: string };
+    expect(stale).toEqual({ ok: false, replaced: 0, reason: 'file-changed' });
+  });
+
+  it('does not split CRLF pairs on zero-length ^ or $ anchors and previews multiline spans', async () => {
+    const { rootId } = mintFor(tmpRoot);
+    const filePath = path.join(tmpRoot, 'crlf.txt');
+    await writeFile(filePath, 'one\r\ntwo\r\n', 'utf-8');
+
+    const anchorPreview = (await invoke('fs:replaceInFiles', rootId, '', '^', '// ', {
+      regex: true,
+    })) as Array<{ contentHash?: string; matches: Array<{ line: number }> }>;
+    // Line 1 ("one"), line 2 ("two"), and the trailing empty line after the final \r\n.
+    expect(anchorPreview[0]!.matches.map((m) => m.line)).toEqual([1, 2, 3]);
+
+    const anchorApply = (await invoke('fs:applyReplaceInFile', rootId, 'crlf.txt', '^', '// ', {
+      regex: true,
+      expectedHash: anchorPreview[0]!.contentHash,
+    })) as { ok: boolean; replaced: number };
+    expect(anchorApply).toEqual({ ok: true, replaced: 3 });
+    expect(await readFileNode(filePath, 'utf-8')).toBe('// one\r\n// two\r\n// ');
+
+    const mlPreview = (await invoke('fs:replaceInFiles', rootId, '', 'one\\r\\n// two', 'merged', {
+      regex: true,
+    })) as Array<{ matches: Array<{ preview: string; replacedPreview: string }> }>;
+    expect(mlPreview[0]!.matches[0]!.preview).toContain('one↵// two');
+    expect(mlPreview[0]!.matches[0]!.replacedPreview).toBe('// merged');
+  });
+
+  it('rejects unicode-mode invalid escapes consistently between preview and apply', async () => {
+    const { rootId } = mintFor(tmpRoot);
+    await writeFile(path.join(tmpRoot, 'u.ts'), 'abc\n', 'utf-8');
+    const preview = (await invoke('fs:replaceInFiles', rootId, '', '\\a', 'x', {
+      regex: true,
+    })) as unknown[];
+    expect(preview).toEqual([]);
+    const applied = (await invoke('fs:applyReplaceInFile', rootId, 'u.ts', '\\a', 'x', {
+      regex: true,
+    })) as { ok: boolean; reason: string };
+    expect(applied).toEqual({ ok: false, replaced: 0, reason: 'invalid-regex' });
   });
 
   it('returns invalid-regex on a malformed regex', async () => {

@@ -235,7 +235,7 @@ interface FsSearchResult {
 // replace-in-files preview + apply IPC contract.
 
 interface FsReplaceOptions extends FsSearchOptions {
-  /** When true, treat `query` as a JavaScript regex (with `g` flag implicit). */
+  /** When true, treat `query` as a JavaScript regex (with `gmu` flags implicit). */
   regex?: boolean;
   /**
    * per-line cooperative cancel for regex
@@ -244,6 +244,8 @@ interface FsReplaceOptions extends FsSearchOptions {
    * surfaces a localized notice. Defaults to 50 ms.
    */
   perLineTimeoutMs?: number;
+  /** Expected SHA-256 hex digest captured at preview time; apply skips the file if disk changed. */
+  expectedHash?: string;
 }
 
 interface FsReplaceMatch extends FsSearchMatch {
@@ -266,6 +268,8 @@ interface FsReplaceMatch extends FsSearchMatch {
 interface FsReplaceResult {
   relativePath: RelativePath;
   matches: FsReplaceMatch[];
+  /** SHA-256 hex digest of the file content read during preview for staleness detection. */
+  contentHash?: string;
   /**
    * Set when the file was skipped because the
    * cooperative-cancel deadline fired on a line. Renderer surfaces a
@@ -277,6 +281,7 @@ interface FsReplaceResult {
 
 type FsApplyReplaceReason =
   | 'no-matches'
+  | 'file-changed'
   | 'read-error'
   | 'write-error'
   | 'binary'

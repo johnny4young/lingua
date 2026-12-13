@@ -281,7 +281,13 @@ export function ProjectReplace({ onClose }: ProjectReplaceProps) {
         return;
       }
       const result = await applyToFileAction(relativePath);
-      // The previous Monaco-model path was dead code.
+      if (!result.ok && result.reason === 'file-changed') {
+        useUIStore.getState().pushStatusNotice({
+          tone: 'warning',
+          messageKey: 'projectReplace.fileChanged',
+          values: { path: relativePath },
+        });
+      }
       // Refresh the in-memory tab from disk on success so the open
       // tab's buffer reflects the replacement.
       if (result.ok && matchingTab) {
@@ -325,6 +331,13 @@ export function ProjectReplace({ onClose }: ProjectReplaceProps) {
       return tab ? [{ relativePath: result.relativePath, tabId: tab.id }] : [];
     });
     const result = await applyToAllAction();
+    if (result.fileChangedPaths && result.fileChangedPaths.length > 0) {
+      useUIStore.getState().pushStatusNotice({
+        tone: 'warning',
+        messageKey: 'projectReplace.fileChanged',
+        values: { path: result.fileChangedPaths[0]! },
+      });
+    }
     if (result.ok > 0) {
       for (const entry of openTabsToRefresh) {
         await refreshOpenTabFromDisk(entry.tabId, entry.relativePath);

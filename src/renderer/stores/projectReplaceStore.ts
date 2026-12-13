@@ -39,6 +39,8 @@ export interface ProjectReplaceMatch {
 export interface ProjectReplaceResult {
   readonly relativePath: string;
   readonly matches: readonly ProjectReplaceMatch[];
+  /** SHA-256 hex digest of the file at preview time; sent back on apply to detect external edits. */
+  readonly contentHash?: string;
   /**
    * File was skipped during preview because
    * the regex deadline fired. The overlay marks the row with a
@@ -95,9 +97,15 @@ interface ProjectReplaceState {
         readonly regex: boolean;
         readonly caseSensitive: boolean;
       };
+      readonly expectedHash?: string;
     }
-  ) => Promise<{ ok: boolean; replaced: number }>;
-  applyToAll: () => Promise<{ ok: number; failed: number; replaced: number }>;
+  ) => Promise<{ ok: boolean; replaced: number; reason?: FsApplyReplaceReason }>;
+  applyToAll: () => Promise<{
+    ok: number;
+    failed: number;
+    replaced: number;
+    fileChangedPaths?: string[];
+  }>;
   clear: () => void;
 }
 
@@ -161,6 +169,26 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
         return;
       }
 
+      if (regex) {
+        try {
+          new RegExp(searchText, caseSensitive ? 'gmu' : 'gimu');
+        } catch (err) {
+          const rawDetail = err instanceof Error ? err.message : String(err);
+          const detail = rawDetail.replace(/^Invalid regular expression:\s*/i, '');
+          set({
+            rootId,
+            status: 'error',
+            results: [],
+            totalMatches: 0,
+            error: i18next.t('projectReplace.invalidRegex', {
+              detail,
+            }),
+            requestId: get().requestId + 1,
+          });
+          return;
+        }
+      }
+
       const replaceInFiles = window.lingua?.fs?.replaceInFiles;
       if (!replaceInFiles) {
         set({
@@ -198,6 +226,7 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
               replacedPreview: match.replacedPreview,
               replacement: match.replacement,
             })),
+            ...(result.contentHash ? { contentHash: result.contentHash } : {}),
             ...(result.regexTimedOut ? { regexTimedOut: true } : {}),
           })
         );
@@ -228,11 +257,14 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
       if (applying.has(relativePath)) {
         return { ok: false, replaced: 0 };
       }
+      const expectedHash =
+        options?.expectedHash ??
+        get().results.find((r) => r.relativePath === relativePath)?.contentHash;
       const nextApplying = new Set(applying);
       nextApplying.add(relativePath);
       set({ applying: nextApplying });
 
-      let outcome: { ok: boolean; replaced: number };
+      let outcome: { ok: boolean; replaced: number; reason?: FsApplyReplaceReason };
       try {
         if (options?.via === 'monaco') {
           // The caller is responsible for applying the Monaco edit;
@@ -250,9 +282,13 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
               asRelativePath(relativePath),
               query,
               replacement,
-              { regex, caseSensitive }
+              { regex, caseSensitive, ...(expectedHash ? { expectedHash } : {}) }
             );
-            outcome = { ok: result.ok, replaced: result.replaced };
+            outcome = {
+              ok: result.ok,
+              replaced: result.replaced,
+              ...(result.reason ? { reason: result.reason } : {}),
+            };
           }
         }
       } catch {
@@ -295,17 +331,22 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
       let okCount = 0;
       let failedCount = 0;
       let totalReplaced = 0;
+      const fileChangedPaths: string[] = [];
 
       for (let i = 0; i < eligible.length; i += 1) {
         const entry = eligible[i]!;
         const result = await get().applyToFile(entry.relativePath, {
           params: frozenParams,
+          ...(entry.contentHash ? { expectedHash: entry.contentHash } : {}),
         });
         if (result.ok) {
           okCount += 1;
           totalReplaced += result.replaced;
         } else {
           failedCount += 1;
+          if (result.reason === 'file-changed') {
+            fileChangedPaths.push(entry.relativePath);
+          }
         }
         set({
           applyProgress: { done: i + 1, total: eligible.length },
@@ -321,7 +362,12 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
             : state
         );
       }, 1000);
-      return { ok: okCount, failed: failedCount, replaced: totalReplaced };
+      return {
+        ok: okCount,
+        failed: failedCount,
+        replaced: totalReplaced,
+        ...(fileChangedPaths.length > 0 ? { fileChangedPaths } : {}),
+      };
     },
 
     clear: () => {

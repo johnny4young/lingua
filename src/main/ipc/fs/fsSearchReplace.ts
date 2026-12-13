@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import {
   chmod,
@@ -24,7 +24,7 @@ import {
   createRegexWorker,
   regexHardTimeoutMs,
   RegexTimeoutError,
-  type RegexLineMatch,
+  type RegexWholeMatch,
 } from './regexWorker';
 
 /**
@@ -41,11 +41,11 @@ export function registerSearchReplaceHandlers(): void {
     query: string,
     options: Record<string, unknown>
   ): RegExp | null {
-    const flags = `g${options.caseSensitive === true ? '' : 'i'}`;
+    const caseFlag = options.caseSensitive === true ? '' : 'i';
     try {
       return options.regex === true
-        ? new RegExp(query, flags)
-        : new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags);
+        ? new RegExp(query, `gm${caseFlag}u`)
+        : new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), `g${caseFlag}`);
     } catch {
       return null;
     }
@@ -257,23 +257,25 @@ export function registerSearchReplaceHandlers(): void {
             maxMatchesPerFile,
             maxTotalMatches - totalMatches
           );
-          let rawMatches: RegexLineMatch[];
+          let rawMatches: RegexWholeMatch[];
           let fileTimedOut = false;
 
           if (regexWorker) {
+            const hardBudgetMs = regexHardTimeoutMs(content.length, perLineTimeoutMs);
+            // Leave headroom so cooperative timedOut fires before hard termination.
+            const cooperativeBudgetMs = Math.max(50, Math.floor(hardBudgetMs * 0.75));
             try {
               const outcome = await regexWorker.preview(
                 {
                   source: re.source,
                   flags: re.flags,
                   replacement,
-                  lines,
+                  content,
                   maxMatches,
                   maxMatchesPerLine: MAX_MATCHES_PER_LINE,
-                  maxLineLength: MAX_LINE_BYTES,
-                  perLineTimeoutMs,
+                  budgetMs: cooperativeBudgetMs,
                 },
-                regexHardTimeoutMs(lines.length, perLineTimeoutMs)
+                hardBudgetMs
               );
               rawMatches = outcome.matches;
               fileTimedOut = outcome.timedOut;
@@ -290,6 +292,7 @@ export function registerSearchReplaceHandlers(): void {
           } else {
             rawMatches = [];
             const fileDeadline = Date.now() + perLineTimeoutMs * lines.length;
+            let runningOffset = 0;
             for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
               if (rawMatches.length >= maxMatches) break;
               if (Date.now() > fileDeadline) {
@@ -299,6 +302,7 @@ export function registerSearchReplaceHandlers(): void {
               const rawLine = lines[lineIndex]!;
               if (rawLine.length > MAX_LINE_BYTES) {
                 fileTimedOut = true;
+                runningOffset += rawLine.length + 1;
                 continue;
               }
               let lineMatches = 0;
@@ -307,30 +311,51 @@ export function registerSearchReplaceHandlers(): void {
                 rawMatches.push({
                   lineIndex,
                   index: m.index,
+                  offset: runningOffset + m.index,
                   text: m[0],
                   replacement,
                 });
                 lineMatches += 1;
                 if (lineMatches >= MAX_MATCHES_PER_LINE) break;
               }
+              runningOffset += rawLine.length + 1;
             }
           }
 
           for (const m of rawMatches) {
-            const rawLine = lines[m.lineIndex]!;
+            const rawLine = lines[m.lineIndex] ?? '';
             const PREVIEW_BUDGET = 240;
             const previewStart = Math.max(0, m.index - 80);
+            const isMultiline = m.text.includes('\n') || m.text.includes('\r');
+            let sourceLine: string;
+            let matchedDisplayLength: number;
+            let replacedLine: string;
+            if (isMultiline) {
+              const endOffset = m.offset + m.text.length;
+              const tailEnd = content.indexOf('\n', endOffset);
+              const tail = content
+                .slice(endOffset, tailEnd === -1 ? content.length : tailEnd)
+                .replace(/\r$/, '');
+              const normalizedMatch = m.text.replace(/\r?\n/g, '↵').replace(/\r/g, '↵');
+              const normalizedReplacement = m.replacement
+                .replace(/\r?\n/g, '↵')
+                .replace(/\r/g, '↵');
+              sourceLine = rawLine.slice(0, m.index) + normalizedMatch + tail;
+              matchedDisplayLength = normalizedMatch.length;
+              replacedLine = rawLine.slice(0, m.index) + normalizedReplacement + tail;
+            } else {
+              sourceLine = rawLine;
+              matchedDisplayLength = m.text.length;
+              replacedLine =
+                rawLine.slice(0, m.index) +
+                m.replacement.replace(/\r?\n/g, '↵').replace(/\r/g, '↵') +
+                rawLine.slice(m.index + m.text.length);
+            }
             const previewEnd = Math.min(
-              rawLine.length,
+              sourceLine.length,
               previewStart + PREVIEW_BUDGET
             );
-            const preview = rawLine.slice(previewStart, previewEnd);
-            // Substitute only this match so earlier replacements on the
-            // same line cannot shift the offsets of later ones.
-            const replacedLine =
-              rawLine.slice(0, m.index) +
-              m.replacement +
-              rawLine.slice(m.index + m.text.length);
+            const preview = sourceLine.slice(previewStart, previewEnd);
             const replacedPreviewEnd = Math.min(
               replacedLine.length,
               previewStart + PREVIEW_BUDGET
@@ -340,16 +365,21 @@ export function registerSearchReplaceHandlers(): void {
               column: m.index + 1,
               preview,
               matchStart: m.index - previewStart,
-              matchEnd: m.index - previewStart + m.text.length,
+              matchEnd: Math.min(
+                preview.length,
+                m.index - previewStart + matchedDisplayLength
+              ),
               replacedPreview: replacedLine.slice(previewStart, replacedPreviewEnd),
               replacement: m.replacement,
             });
           }
 
           if (fileMatches.length > 0) {
+            const contentHash = createHash('sha256').update(content).digest('hex');
             results.push({
               relativePath: asRelativePath(fileRelativePath),
               matches: fileMatches,
+              contentHash,
               ...(fileTimedOut ? { regexTimedOut: true } : {}),
             });
             totalMatches += fileMatches.length;
@@ -425,6 +455,12 @@ export function registerSearchReplaceHandlers(): void {
       if (content.slice(0, 1024).includes(NUL)) {
         return { ok: false, replaced: 0, reason: 'binary' };
       }
+      if (typeof safeOptions.expectedHash === 'string') {
+        const currentHash = createHash('sha256').update(content).digest('hex');
+        if (currentHash !== safeOptions.expectedHash) {
+          return { ok: false, replaced: 0, reason: 'file-changed' };
+        }
+      }
 
       const MAX_REPLACEMENTS = 100_000;
       let replaced = 0;
@@ -437,7 +473,7 @@ export function registerSearchReplaceHandlers(): void {
         );
         const regexWorker = createRegexWorker();
         try {
-          ({ replaced, next } = await regexWorker.apply(
+          const applied = await regexWorker.apply(
             {
               source: re.source,
               flags: re.flags,
@@ -445,8 +481,13 @@ export function registerSearchReplaceHandlers(): void {
               content,
               maxCount: MAX_REPLACEMENTS,
             },
-            regexHardTimeoutMs(content.split('\n').length, perLineTimeoutMs)
-          ));
+            regexHardTimeoutMs(content.length, perLineTimeoutMs)
+          );
+          if (applied.limitExceeded) {
+            return { ok: false, replaced: 0, reason: 'too-large' };
+          }
+          replaced = applied.replaced;
+          next = applied.next;
         } catch (error) {
           if (error instanceof RegexTimeoutError) {
             return { ok: false, replaced: 0, reason: 'regex-timeout' };
@@ -458,7 +499,9 @@ export function registerSearchReplaceHandlers(): void {
       } else {
         for (const _ of content.matchAll(re)) {
           replaced += 1;
-          if (replaced > MAX_REPLACEMENTS) break;
+          if (replaced > MAX_REPLACEMENTS) {
+            return { ok: false, replaced: 0, reason: 'too-large' };
+          }
           void _;
         }
         // A function replacer keeps `$` sequences literal.
@@ -489,6 +532,22 @@ export function registerSearchReplaceHandlers(): void {
           /* best-effort */
         }
         return { ok: false, replaced: 0, reason: 'write-error' };
+      }
+
+      // Re-verify expectedHash immediately before rename so edits made while
+      // the regex worker ran cannot be silently overwritten.
+      if (typeof safeOptions.expectedHash === 'string') {
+        try {
+          const latest = await readFile(absolutePath, 'utf8');
+          const latestHash = createHash('sha256').update(latest).digest('hex');
+          if (latestHash !== safeOptions.expectedHash) {
+            await unlink(tmpPath).catch(() => {});
+            return { ok: false, replaced: 0, reason: 'file-changed' };
+          }
+        } catch {
+          await unlink(tmpPath).catch(() => {});
+          return { ok: false, replaced: 0, reason: 'file-changed' };
+        }
       }
 
       const renameWithRetry = async (): Promise<boolean> => {

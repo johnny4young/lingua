@@ -11,55 +11,198 @@ import { Worker } from 'node:worker_threads';
 const WORKER_SOURCE = `
 const { parentPort } = require('node:worker_threads');
 
+// ECMA-262 GetSubstitution applied directly against the full-file match so
+// lookarounds, captures, named groups, and multiline spans match String.prototype.replace.
+// Returns null when the expansion exceeds maxChars with truncate=false.
+function expandReplacement(template, match, offset, content, maxChars, truncate) {
+  const matched = match[0];
+  const captures = match.length - 1;
+  const groups = match.groups;
+  let out = '';
+  let i = 0;
+  function push(part) {
+    if (maxChars !== undefined && out.length + part.length > maxChars) {
+      if (truncate) {
+        out += part.slice(0, Math.max(0, maxChars - out.length));
+        return false;
+      }
+      return null;
+    }
+    out += part;
+    return true;
+  }
+  while (i < template.length) {
+    const ch = template[i];
+    if (ch !== '$' || i + 1 >= template.length) {
+      const ok = push(ch);
+      if (ok === null) return null;
+      if (!ok) return out;
+      i += 1;
+      continue;
+    }
+    const next = template[i + 1];
+    let part = '';
+    let step = 2;
+    if (next === '$') {
+      part = '$';
+    } else if (next === '&') {
+      part = matched;
+    } else if (next === '\`') {
+      part = content.slice(0, offset);
+    } else if (next === "'") {
+      part = content.slice(offset + matched.length);
+    } else if (next === '<' && groups) {
+      const close = template.indexOf('>', i + 2);
+      if (close === -1) {
+        part = '$<';
+      } else {
+        const name = template.slice(i + 2, close);
+        part = groups[name] === undefined ? '' : groups[name];
+        step = close + 1 - i;
+      }
+    } else if (next >= '0' && next <= '9') {
+      let consumed = 0;
+      let groupIndex = 0;
+      if (i + 2 < template.length && template[i + 2] >= '0' && template[i + 2] <= '9') {
+        const two = Number(template.slice(i + 1, i + 3));
+        if (two >= 1 && two <= captures) {
+          groupIndex = two;
+          consumed = 3;
+        }
+      }
+      if (consumed === 0) {
+        const one = Number(next);
+        if (one >= 1 && one <= captures) {
+          groupIndex = one;
+          consumed = 2;
+        }
+      }
+      if (consumed > 0) {
+        part = match[groupIndex] === undefined ? '' : match[groupIndex];
+        step = consumed;
+      } else {
+        part = '$' + next;
+      }
+    } else {
+      part = '$' + next;
+    }
+    const ok = push(part);
+    if (ok === null) return null;
+    if (!ok) return out;
+    i += step;
+  }
+  return out;
+}
+
+// JS multiline anchors (^ / $) treat \\r and \\n as separate terminators,
+// producing a zero-length match between \\r and \\n that would split CRLF.
+function isMidCrlf(content, offset) {
+  return offset > 0 && content.charCodeAt(offset - 1) === 13 && content.charCodeAt(offset) === 10;
+}
+
+const MAX_PREVIEW_REPLACEMENT_CHARS = 1024;
+const MAX_APPLY_OUTPUT_CHARS = 20 * 1024 * 1024;
+
+function buildLineStarts(content) {
+  const starts = [0];
+  for (let i = 0; i < content.length; i += 1) {
+    if (content.charCodeAt(i) === 10) starts.push(i + 1);
+  }
+  return starts;
+}
+
+function findLineIndex(lineStarts, offset) {
+  let lo = 0;
+  let hi = lineStarts.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (lineStarts[mid] <= offset) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return Math.max(0, hi);
+}
+
 function preview(request) {
+  const content = request.content;
   const re = new RegExp(request.source, request.flags);
-  const single = new RegExp(request.source, request.flags.replace('g', ''));
-  const deadline = Date.now() + request.perLineTimeoutMs * request.lines.length;
+  const deadline = Date.now() + request.budgetMs;
+  const lineStarts = buildLineStarts(content);
   const matches = [];
+  const perLineCounts = new Map();
   let timedOut = false;
-  for (let lineIndex = 0; lineIndex < request.lines.length; lineIndex += 1) {
+
+  for (const m of content.matchAll(re)) {
     if (matches.length >= request.maxMatches) break;
     if (Date.now() > deadline) {
       timedOut = true;
       break;
     }
-    const line = request.lines[lineIndex];
-    if (line.length > request.maxLineLength) {
-      timedOut = true;
-      continue;
-    }
-    let lineMatches = 0;
-    for (const m of line.matchAll(re)) {
-      if (matches.length >= request.maxMatches) break;
-      matches.push({
-        lineIndex,
-        index: m.index,
-        text: m[0],
-        replacement: m[0].replace(single, request.replacement),
-      });
-      lineMatches += 1;
-      if (lineMatches >= request.maxMatchesPerLine) break;
-    }
+    const offset = m.index;
+    if (m[0].length === 0 && isMidCrlf(content, offset)) continue;
+    const lineIndex = findLineIndex(lineStarts, offset);
+    const lineCount = perLineCounts.get(lineIndex) || 0;
+    if (lineCount >= request.maxMatchesPerLine) continue;
+    perLineCounts.set(lineIndex, lineCount + 1);
+    matches.push({
+      lineIndex,
+      index: offset - lineStarts[lineIndex],
+      offset,
+      text: m[0],
+      replacement: expandReplacement(
+        request.replacement,
+        m,
+        offset,
+        content,
+        MAX_PREVIEW_REPLACEMENT_CHARS,
+        true
+      ),
+    });
   }
   return { matches, timedOut };
 }
 
-// Line by line, like preview: the file gets the matches the user was shown,
-// so ^, $ and \\s mean the same in both, and line endings are never consumed.
+// Same whole-content matchAll + expandReplacement engine as preview so anchors,
+// newlines, lookarounds, and captures produce identical results.
 function apply(request) {
+  const content = request.content;
   const re = new RegExp(request.source, request.flags);
   let replaced = 0;
-  const parts = request.content.split(/(\\r?\\n)/);
-  for (let index = 0; index < parts.length; index += 2) {
-    let count = 0;
-    for (const _ of parts[index].matchAll(re)) count += 1;
-    if (count === 0) continue;
-    // A line that would pass the cap stays as it is, with every line after it.
-    if (replaced + count > request.maxCount) break;
-    replaced += count;
-    parts[index] = parts[index].replace(re, request.replacement);
+  let cursor = 0;
+  let out = '';
+
+  for (const m of content.matchAll(re)) {
+    const offset = m.index;
+    if (m[0].length === 0 && isMidCrlf(content, offset)) continue;
+    if (replaced >= request.maxCount) {
+      return { replaced: 0, next: content, limitExceeded: true };
+    }
+    const prefix = content.slice(cursor, offset);
+    const remaining = MAX_APPLY_OUTPUT_CHARS - out.length - prefix.length;
+    if (remaining < 0) {
+      return { replaced: 0, next: content, limitExceeded: true };
+    }
+    const expanded = expandReplacement(
+      request.replacement,
+      m,
+      offset,
+      content,
+      remaining,
+      false
+    );
+    if (expanded === null) {
+      return { replaced: 0, next: content, limitExceeded: true };
+    }
+    out += prefix + expanded;
+    cursor = offset + m[0].length;
+    replaced += 1;
   }
-  return { replaced, next: replaced === 0 ? request.content : parts.join('') };
+  if (replaced === 0) return { replaced: 0, next: content };
+  const tail = content.slice(cursor);
+  if (out.length + tail.length > MAX_APPLY_OUTPUT_CHARS) {
+    return { replaced: 0, next: content, limitExceeded: true };
+  }
+  out += tail;
+  return { replaced, next: out };
 }
 
 parentPort.on('message', (message) => {
@@ -72,9 +215,10 @@ parentPort.on('message', (message) => {
 });
 `;
 
-export interface RegexLineMatch {
+export interface RegexWholeMatch {
   lineIndex: number;
   index: number;
+  offset: number;
   text: string;
   replacement: string;
 }
@@ -83,11 +227,10 @@ interface RegexPreviewRequest {
   source: string;
   flags: string;
   replacement: string;
-  lines: string[];
+  content: string;
   maxMatches: number;
   maxMatchesPerLine: number;
-  maxLineLength: number;
-  perLineTimeoutMs: number;
+  budgetMs: number;
 }
 
 interface RegexApplyRequest {
@@ -104,20 +247,21 @@ export class RegexTimeoutError extends Error {
   }
 }
 
-/** Hard per-file budget, scaled with line count like the cooperative deadline. */
-export function regexHardTimeoutMs(lineCount: number, perLineTimeoutMs: number): number {
-  return Math.min(2_000, Math.max(250, perLineTimeoutMs * lineCount));
+/** Hard per-file budget scaled by file byte length rather than line count. */
+export function regexHardTimeoutMs(contentLength: number, perLineTimeoutMs: number): number {
+  const sizeScaled = Math.ceil(Math.max(1, contentLength) / 2_048) * perLineTimeoutMs;
+  return Math.min(2_000, Math.max(250, sizeScaled));
 }
 
 export interface RegexWorker {
   preview(
     request: RegexPreviewRequest,
     timeoutMs: number
-  ): Promise<{ matches: RegexLineMatch[]; timedOut: boolean }>;
+  ): Promise<{ matches: RegexWholeMatch[]; timedOut: boolean }>;
   apply(
     request: RegexApplyRequest,
     timeoutMs: number
-  ): Promise<{ replaced: number; next: string }>;
+  ): Promise<{ replaced: number; next: string; limitExceeded?: boolean }>;
   dispose(): void;
 }
 

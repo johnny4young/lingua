@@ -3116,6 +3116,8 @@
   "projectReplace.applied.toast": "Reemplazadas {{count}} coincidencias en {{fileCount}} archivos",
   "projectReplace.progress": "Aplicando {{done}} de {{total}} archivos…",
   "projectReplace.regexTimedOut": "El regex tardó demasiado en {{path}} — se saltó.",
+  "projectReplace.invalidRegex": "Expresión regular inválida: {{detail}}",
+  "projectReplace.fileChanged": "{{path}} cambió en disco desde la vista previa — se saltó. Actualiza la vista previa para reintentar.",
   "projectReplace.dirtyOpenTab": "Guarda o cierra {{path}} antes de reemplazarlo.",
   "dependencies.shortcut.empty": "No hay dependencias para mostrar — pega un import para poblar el panel.",
   "dependencies.shortcut.disabled": "La detección de dependencias está apagada. Actívala en Configuración → Editor.",
