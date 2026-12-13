@@ -56,6 +56,8 @@ export interface HostSessionConfig {
   /** Tunnel to the database; each driver socket is then one of its channels. */
   ssh?: HostSshConfig;
   readOnly: boolean;
+  /** True only for the host's dedicated `#catalog` session, never a user query session. */
+  dedicatedCatalog?: boolean;
 }
 
 interface HostWindow {
