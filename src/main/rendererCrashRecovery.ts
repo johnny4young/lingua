@@ -20,7 +20,8 @@ interface RendererCrashRecoveryOptions<
 
 interface RendererCrashRecoveryAttachOptions {
   shouldAutoReload?: () => boolean;
-  onBeforeReload?: () => void;
+  /** Runs on every crash, including the one that stops auto-reload. */
+  onRendererGone?: () => void;
 }
 
 interface RendererCrashRecoveryController<
@@ -56,6 +57,7 @@ export function createRendererCrashRecovery<
       window.webContents.on('render-process-gone', (_event, details) => {
         if (details.reason === 'clean-exit') return;
         if (attachOptions.shouldAutoReload && !attachOptions.shouldAutoReload()) return;
+        attachOptions.onRendererGone?.();
         const timestamp = now();
         recentCrashes = recentCrashes.filter(t => timestamp - t < windowMs);
         if (recentCrashes.length >= maxAutoReloads) {
@@ -67,7 +69,6 @@ export function createRendererCrashRecovery<
         recentCrashes.push(timestamp);
         pendingNotice = { reason: details.reason, crashedAt: timestamp };
         log('[lingua] renderer process gone; reloading window', details);
-        attachOptions.onBeforeReload?.();
         if (!window.isDestroyed()) {
           window.webContents.reload();
         }

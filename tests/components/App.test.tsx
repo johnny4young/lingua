@@ -213,7 +213,6 @@ vi.mock('../../src/renderer/stores/sessionStore', () => ({
   armPendingSessionRestoreSnapshot: mockArmPendingSessionRestoreSnapshot,
   getPendingSessionRestoreTabCount: vi.fn(() => 0),
   getSafeModeRecoverableTabCount: vi.fn(() => 0),
-  restoreSessionFromSafeMode: vi.fn().mockResolvedValue(0),
   clearPendingSessionRestoreSnapshot: vi.fn(),
   useSessionStore: {
     getState: () => ({

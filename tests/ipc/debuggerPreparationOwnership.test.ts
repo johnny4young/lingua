@@ -23,6 +23,10 @@ vi.mock('../../src/main/goDebugger', () => ({
   GoDebugSession: mocks.goSession,
   resolveDelveBinary: mocks.resolveDelveBinary,
 }));
+// The Go handler probes `go version`; a real process outlasts waitFor on a busy runner.
+vi.mock('../../src/main/runners/spawnNativeRun', () => ({
+  spawnNativeRun: async () => ({ exitCode: 0, stdout: 'go version go1.25.0 test/test' }),
+}));
 vi.mock('../../src/main/rustDebugger', () => ({
   RustDebugSession: mocks.rustSession,
   resolveRustCompiler: mocks.resolveRustCompiler,

@@ -120,6 +120,8 @@ export async function restoreSavedSession(options: { only?: number }): Promise<v
         if (diskContent === null || saved.dirtyContent !== diskContent) {
           content = saved.dirtyContent;
           restoredIsDirty = true;
+          // The draft may predate what is on disk now; with no baseline, saving asks.
+          diskHash = typeof saved.diskHash === 'string' ? saved.diskHash : undefined;
         }
       }
     }

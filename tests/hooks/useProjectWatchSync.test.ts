@@ -25,6 +25,8 @@ import { useProjectWatchSync } from '../../src/renderer/hooks/useProjectWatchSyn
 import { useEditorStore } from '../../src/renderer/stores/editorStore';
 import { useProjectStore } from '../../src/renderer/stores/projectStore';
 import { useUIStore } from '../../src/renderer/stores/uiStore';
+import { reloadTabFromDisk } from '../../src/renderer/hooks/projectWatchReload';
+import { computeContentHash } from '../../src/shared/contentHash';
 
 type ChangeEvent = {
   rootId: string;
@@ -176,7 +178,7 @@ describe('useProjectWatchSync — reload-from-disk notice ', () => {
       await vi.advanceTimersByTimeAsync(0);
     });
 
-    expect(confirm).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
     expect(useEditorStore.getState().tabs[0]?.content).toBe('// typed after the notice');
     confirm.mockRestore();
   });
@@ -363,14 +365,31 @@ describe('useProjectWatchSync — reload-from-disk notice ', () => {
       await Promise.resolve();
     });
 
-    const contents = useEditorStore
-      .getState()
-      .tabs.map((tab) => tab.content);
-    expect(contents).toEqual([
-      '// batch disk content',
-      '// batch disk content',
-      '// batch disk content',
-    ]);
+    await vi.waitFor(() =>
+      expect(useEditorStore.getState().tabs.map((tab) => tab.content)).toEqual([
+        '// batch disk content',
+        '// batch disk content',
+        '// batch disk content',
+      ])
+    );
+  });
+
+  it('keeps the disk hash when the user types right after a reload', async () => {
+    installMockBridge('// external rewrite');
+    const tabId = primeProjectAndTab({ relativePath: 'src/a.js', name: 'a.js', content: 'old' });
+    const unsubscribe = useEditorStore.subscribe((state) => {
+      if (state.tabs[0]?.content !== '// external rewrite') return;
+      unsubscribe();
+      useEditorStore.getState().updateContent(tabId, '// typed at once');
+    });
+
+    await reloadTabFromDisk(tabId);
+
+    const expected = await computeContentHash('// external rewrite');
+    expect(useEditorStore.getState().tabs[0]).toMatchObject({
+      content: '// typed at once',
+      diskHash: expected,
+    });
   });
 
   it('ignores events whose filename is null (platform dropped the entry name)', async () => {

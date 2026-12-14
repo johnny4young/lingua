@@ -29,6 +29,10 @@ The format follows Keep a Changelog and groups changes by release.
 
 ### Fixed
 - Project Replace regex mode now uses one engine for preview and apply: a pattern that names a line break (`\n` or `\r`) matches across lines in LF and CRLF files, any other pattern stays within its line, emoji are matched whole, and invalid patterns show the reason. It also verifies file hashes so files changed since preview are skipped safely.
+- Saving keeps a file's exact permissions, no longer replaces read-only files, and gives new code files the system's default permissions instead of making them private.
+- After a renderer crash, deep links, second launches, and the global quick launcher bring the window forward again, and restoring the session never duplicates tabs or leaves autosave off.
+- Choosing Don't Save on quit no longer stores the session when session restore is set to Never.
+- Saving unsaved edits recovered after a crash or restart now shows the conflict dialog when the file changed on disk in the meantime, instead of overwriting it.
 - Fixed WCAG 2.5.3 (`label-content-name-mismatch`) accessible-name mismatches on the language selector pill, editor tabs, license badge, Start page scratch tiles, SQL import button, and Notebook language picker, and upgraded `@axe-core/playwright` to `^4.14.1`.
 - Project Replace now reports the exact per-file match count (with a truncation badge when preview rows are capped) so the confirmation dialog always matches what gets rewritten, and refuses files exceeding 100,000 replacements with `too-many-matches` without partial writes in both regex and literal modes.
 - Desktop windows now automatically reload when the renderer crashes or runs out of memory (with a crash-loop guard and recovery banner), preserve bounded unsaved edits for dirty file-backed tabs across reloads, and cap cumulative rich output per worker run (`200` items / `8 MB`) to prevent OOMs.
