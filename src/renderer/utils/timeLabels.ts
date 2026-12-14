@@ -1,3 +1,5 @@
+import type { TranslateFn } from '../../shared/i18n/languages';
+
 /** `2026-10-17T00:00:00.000Z` → `2026-10-17 00:00:00 UTC`. */
 export function utcDateLabel(iso: string): string {
   return iso.replace('T', ' ').replace(/(\.\d+)?Z$/u, ' UTC');
@@ -49,7 +51,7 @@ export function relativeTimeParts(targetMs: number, nowMs: number, locale: strin
   return { lead: text(0, first), value: text(first, last + 1), unit: text(last + 1, parts.length) };
 }
 
-type Translate = (key: string, values?: Record<string, number>) => string;
+type Translate = TranslateFn<Record<string, number>>;
 
 /** "1 second ago" … "3 hours ago" for this session's runs; never "0 seconds". */
 /** A run's duration: `0.4 ms`, `13 ms`, `18.90 s`; `—` when timing never ran. */

@@ -114,7 +114,9 @@ export function StatusNoticeBanner() {
     >
       <ToneIcon tone={notice.tone} />
       <div className="grid min-w-0 flex-1 gap-0.5 text-body">
-        <p className="font-medium leading-5">{t(notice.messageKey, notice.values)}</p>
+        <p className="font-medium leading-5">
+          {notice.values ? t(notice.messageKey, notice.values) : t(notice.messageKey)}
+        </p>
         {notice.detail ? (
           <p className="max-h-12 overflow-auto text-caption leading-[1.45] text-muted">
             {notice.detail}
@@ -134,7 +136,7 @@ export function StatusNoticeBanner() {
                 data-testid={`status-notice-action-${action.labelKey}`}
                 className="rounded-full border border-foreground/20 bg-surface-strong/80 px-3 py-1 text-body-sm font-medium text-foreground transition-colors hover:bg-primary/15 hover:text-foreground"
               >
-                {t(action.labelKey, action.labelValues)}
+                {action.labelValues ? t(action.labelKey, action.labelValues) : t(action.labelKey)}
               </button>
             ))}
           </div>

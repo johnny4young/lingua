@@ -1,3 +1,4 @@
+import type { TranslateFn } from '../../../shared/i18n/languages';
 import type { RunCapsuleStatus, RunCapsuleV1 } from '../../../shared/runCapsule';
 import type { ExecutionHistoryEntry } from '../../stores/executionHistoryStore';
 import type { RunCompareSummary } from '../../utils/runCompareRecord';
@@ -114,10 +115,17 @@ export function orderForComparison(a: CapsuleBrowserRow, b: CapsuleBrowserRow): 
   return [older.capsule, newer.capsule];
 }
 
-export function capsuleRunLabel(row: CapsuleBrowserRow, t: (key: string, values?: Record<string, number>) => string): string | null {
+export function capsuleRunLabel(
+  row: CapsuleBrowserRow,
+  t: TranslateFn<Record<string, number>>
+): string | null {
   return row.runNumber !== undefined ? t('capsuleList.row.run', { run: row.runNumber }) : null;
 }
 
-export function formatCapsuleWhen(row: CapsuleBrowserRow, now: number, t: (key: string, values?: Record<string, number>) => string): string {
+export function formatCapsuleWhen(
+  row: CapsuleBrowserRow,
+  now: number,
+  t: TranslateFn<Record<string, number>>
+): string {
   return row.kind === 'imported' ? t('capsuleList.when.imported') : formatRunAge(row.timestamp, now, t);
 }
