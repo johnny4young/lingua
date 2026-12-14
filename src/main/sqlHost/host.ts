@@ -67,6 +67,11 @@ function probeTcp(address: string, port: number): Promise<number> {
 }
 
 const catalogSessionId = (connectionId: string) => `${connectionId}#catalog`;
+const catalogConfig = (config: HostSessionConfig): HostSessionConfig => ({
+  ...config,
+  connectionId: catalogSessionId(config.connectionId),
+  dedicatedCatalog: true,
+});
 /** Staged edits run on their own connection, so they never join a transaction the user opened in the editor. */
 const editsSessionId = (connectionId: string) => `${connectionId}#edits`;
 /** Cross-source `remote(...)` subqueries on a writable connection open a dedicated read-only session. */
@@ -291,13 +296,22 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
   }
 
   async function estimate(config: HostSessionConfig, sql: string): Promise<number | null> {
-    const session = sessionFor(config);
-    return serialize(session, async () => (await session.ready).estimateRows(sql));
+    // Its own connection, so write row estimation never rolls back or commits the user's open transaction.
+    const session = sessionFor(catalogConfig(config));
+    return serialize(session, async () => {
+      let driver: DriverSession;
+      try {
+        driver = await session.ready;
+      } catch (err) {
+        throw fail(connectError(config, err));
+      }
+      return driver.estimateRows(sql);
+    });
   }
 
   async function introspect(config: HostSessionConfig, request: SqlDbIntrospect): Promise<SqlDbIntrospectResult> {
     // Its own connection, so a catalog read never ends the user's transaction or open result.
-    const session = sessionFor({ ...config, connectionId: catalogSessionId(config.connectionId) });
+    const session = sessionFor(catalogConfig(config));
     return serialize(session, async () => {
       let driver: DriverSession;
       try {

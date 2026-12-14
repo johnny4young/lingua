@@ -39,6 +39,12 @@ export interface ProjectReplaceMatch {
 export interface ProjectReplaceResult {
   readonly relativePath: string;
   readonly matches: readonly ProjectReplaceMatch[];
+  /** Exact number of matches in this file (may exceed `matches.length` when preview rows are capped). */
+  readonly totalMatches?: number;
+  /** True when the preview list shows only a subset of matches in this file. */
+  readonly truncated?: boolean;
+  /** True when the file exceeds the per-file replacement cap and cannot be auto-replaced. */
+  readonly tooManyMatches?: boolean;
   /**
    * File was skipped during preview because
    * the regex deadline fired. The overlay marks the row with a
@@ -96,8 +102,13 @@ interface ProjectReplaceState {
         readonly caseSensitive: boolean;
       };
     }
-  ) => Promise<{ ok: boolean; replaced: number }>;
-  applyToAll: () => Promise<{ ok: number; failed: number; replaced: number }>;
+  ) => Promise<{ ok: boolean; replaced: number; reason?: FsApplyReplaceReason }>;
+  applyToAll: () => Promise<{
+    ok: number;
+    failed: number;
+    replaced: number;
+    tooManyMatchesPaths?: string[];
+  }>;
   clear: () => void;
 }
 
@@ -105,7 +116,10 @@ function sumMatches(
   results: readonly ProjectReplaceResult[]
 ): number {
   return results.reduce(
-    (total, result) => total + result.matches.length,
+    (total, result) =>
+      result.regexTimedOut || result.tooManyMatches
+        ? total
+        : total + (result.totalMatches ?? result.matches.length),
     0
   );
 }
@@ -198,6 +212,9 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
               replacedPreview: match.replacedPreview,
               replacement: match.replacement,
             })),
+            ...(result.totalMatches !== undefined ? { totalMatches: result.totalMatches } : {}),
+            ...(result.truncated ? { truncated: true } : {}),
+            ...(result.tooManyMatches ? { tooManyMatches: true } : {}),
             ...(result.regexTimedOut ? { regexTimedOut: true } : {}),
           })
         );
@@ -232,7 +249,7 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
       nextApplying.add(relativePath);
       set({ applying: nextApplying });
 
-      let outcome: { ok: boolean; replaced: number };
+      let outcome: { ok: boolean; replaced: number; reason?: FsApplyReplaceReason };
       try {
         if (options?.via === 'monaco') {
           // The caller is responsible for applying the Monaco edit;
@@ -252,7 +269,11 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
               replacement,
               { regex, caseSensitive }
             );
-            outcome = { ok: result.ok, replaced: result.replaced };
+            outcome = {
+              ok: result.ok,
+              replaced: result.replaced,
+              ...(result.reason ? { reason: result.reason } : {}),
+            };
           }
         }
       } catch {
@@ -284,7 +305,7 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
       // half-typed follow-up query to the remaining files.
       const frozenParams = { query, replacement, regex, caseSensitive };
       const eligible = results.filter(
-        (r) => !r.regexTimedOut && r.matches.length > 0
+        (r) => !r.regexTimedOut && !r.tooManyMatches && r.matches.length > 0
       );
       if (eligible.length === 0) {
         return { ok: 0, failed: 0, replaced: 0 };
@@ -295,6 +316,7 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
       let okCount = 0;
       let failedCount = 0;
       let totalReplaced = 0;
+      const tooManyMatchesPaths: string[] = [];
 
       for (let i = 0; i < eligible.length; i += 1) {
         const entry = eligible[i]!;
@@ -306,6 +328,9 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
           totalReplaced += result.replaced;
         } else {
           failedCount += 1;
+          if (result.reason === 'too-many-matches') {
+            tooManyMatchesPaths.push(entry.relativePath);
+          }
         }
         set({
           applyProgress: { done: i + 1, total: eligible.length },
@@ -321,7 +346,12 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
             : state
         );
       }, 1000);
-      return { ok: okCount, failed: failedCount, replaced: totalReplaced };
+      return {
+        ok: okCount,
+        failed: failedCount,
+        replaced: totalReplaced,
+        ...(tooManyMatchesPaths.length > 0 ? { tooManyMatchesPaths } : {}),
+      };
     },
 
     clear: () => {

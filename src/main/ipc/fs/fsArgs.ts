@@ -259,7 +259,7 @@ export const fsArgs = {
     assertCount(channel, args, 4);
     const hash = args[3];
     if (hash !== null && (typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash))) invalid(channel, 'expectedHash');
-    return [rootId(channel, args[0]), relativePath(channel, args[1]), boundedString(channel, 'content', args[2], 512 * 1024, true), hash];
+    return [rootId(channel, args[0]), relativePath(channel, args[1]), boundedString(channel, 'content', args[2], MAX_BUNDLE_ENTRY_BYTES, true), hash];
   },
 
   delete(args: readonly unknown[]): IpcInvokeArgs<'fs:delete'> {

@@ -22,4 +22,7 @@ export function installDirtyCloseGuard(
   window.webContents.on('render-process-gone', () => {
     rendererGone = true;
   });
+  window.webContents.on('did-finish-load', () => {
+    rendererGone = false;
+  });
 }

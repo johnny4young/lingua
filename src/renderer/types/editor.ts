@@ -67,6 +67,8 @@ export interface FileTab {
   lastEditedAt?: number;
   /** Last committed disk hash for optimistic notebook saves; not a capability. */
   notebookDocumentHash?: string | null;
+  /** Last read or saved SHA-256 disk hash for optimistic atomic code-tab saves. */
+  diskHash?: string | null;
   /** Last execution outcome. Drives the status dot in EditorTabs. */
   executionState?: TabExecutionState;
   /** Small summary of the last run's answer for Start and the palette; persisted with the session. */
@@ -200,6 +202,20 @@ export interface FileTab {
  *
  * When both are supplied, `tabId` wins since it's the tighter identity.
  */
+interface SaveTabTargetOverride {
+  rootId: string;
+  relativePath: string;
+  filePath: string;
+  mintedRootId: string | null;
+}
+
+export interface SaveTabOptions {
+  /** Override optimistic hash check (used when the user confirms Overwrite after a conflict). */
+  expectedHashOverride?: string | null;
+  /** Reuse a previously picked Save As destination without re-opening the save dialog. */
+  targetOverride?: SaveTabTargetOverride;
+}
+
 export interface EditorRevealRequest {
   endLine?: number;
   endColumn?: number;
@@ -225,7 +241,7 @@ export interface EditorState {
    * `append` keeps the open tabs and skips restored ids already open.
    */
   restoreTabs: (
-    tabs: Array<Omit<FileTab, 'isDirty'>>,
+    tabs: Array<Omit<FileTab, 'isDirty'> & { isDirty?: boolean }>,
     activeTabId?: string | null,
     options?: { append?: boolean }
   ) => void;
@@ -247,7 +263,7 @@ export interface EditorState {
    * not restore the previous content; replace-in-files is a
    * non-undoable operation per the confirmation modal copy.
    */
-  setTabContentFromDisk: (id: string, content: string) => void;
+  setTabContentFromDisk: (id: string, content: string, diskHash?: string | null) => void;
   markSaved: (id: string) => void;
   /**
    * Flip the per-tab lifecycle marker. Called by the runner
@@ -379,7 +395,11 @@ export interface EditorState {
    * Persist a specific tab, optionally forcing a Save As dialog even when the
    * tab already has a file path. Returns false when the user cancels Save As.
    */
-  saveTabById: (id: string, forceSaveAs?: boolean) => Promise<boolean>;
+  saveTabById: (
+    id: string,
+    forceSaveAs?: boolean,
+    options?: SaveTabOptions
+  ) => Promise<boolean>;
   /** Close a tab with dirty-check prompt. Returns true if closed. */
   closeTab: (id: string) => Promise<boolean>;
   /** Duplicate the active tab into a new unsaved tab. */

@@ -28,7 +28,8 @@
  */
 
 import { create } from 'zustand';
-import { persist, createJSONStorage } from 'zustand/middleware';
+import { persist } from 'zustand/middleware';
+import { createSafeJSONStorage } from './persistence/safeLocalStorage';
 import { createMigrate } from './persistence/migrationRegistry';
 import {
   parseNotebook,
@@ -280,7 +281,7 @@ export const useNotebookStore = create<NotebookState>()(
       name: 'lingua-notebook-state',
       version: 1,
       migrate: createMigrate('lingua-notebook-state'),
-      storage: createJSONStorage(() => localStorage),
+      storage: createSafeJSONStorage(),
       partialize: (state) => ({
         notebooks: Object.fromEntries(
           Object.entries(state.notebooks).map(([tabId, slice]) => [

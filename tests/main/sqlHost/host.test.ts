@@ -236,6 +236,43 @@ describe('SQL host', () => {
     const result = await host.handle(req({ type: 'test', config: pgConfig() }));
     expect(result).toMatchObject({ ok: false, error: { step: 'auth', fix: 'auth' } });
   });
+
+  it('runs write row estimation on the catalog session instead of the user query session', async () => {
+    const openedIds: string[] = [];
+    const sessionsById = new Map<string, ReturnType<typeof fakeDriver>['session']>();
+    const open = vi.fn(async (config: HostSessionConfig) => {
+      openedIds.push(config.connectionId);
+      const { session } = fakeDriver(20_000);
+      session.estimateRows = vi.fn(async () => 7);
+      sessionsById.set(config.connectionId, session);
+      return session;
+    });
+    const host = withReplies(createSqlHost({ postgres: open, mysql: open, sqlite: open, duckdb: open, sqlserver: open, clickhouse: open, libsql: open, neon: open, d1: open }));
+
+    await host.handle(req({ type: 'execute', config: pgConfig(), runId: 'r1', sql: 'BEGIN', readWrite: false, window }));
+    const estimated = await host.handle(req({ type: 'estimate', config: pgConfig(), sql: 'UPDATE t SET x = 1' }));
+    expect(estimated).toEqual({ ok: true, value: 7 });
+    // Introspect reuses the same #catalog session rather than opening a third connection.
+    await host.handle(req({ type: 'introspect', config: pgConfig(), request: { level: 'schemas' } }));
+
+    expect(openedIds).toEqual(['c1', 'c1#catalog']);
+    expect(sessionsById.get('c1')?.estimateRows).not.toHaveBeenCalled();
+    expect(sessionsById.get('c1#catalog')?.estimateRows).toHaveBeenCalledWith('UPDATE t SET x = 1');
+
+    // Disconnecting drops both the user session and the catalog session used by estimate.
+    await host.handle(req({ type: 'disconnect', connectionId: 'c1' }));
+    expect(sessionsById.get('c1')?.close).toHaveBeenCalledOnce();
+    expect(sessionsById.get('c1#catalog')?.close).toHaveBeenCalledOnce();
+  });
+
+  it('classifies connection failures during write row estimation', async () => {
+    const failing = vi.fn(async () => {
+      throw Object.assign(new Error('password authentication failed for user "app"'), { code: '28P01' });
+    });
+    const host = withReplies(createSqlHost({ postgres: failing, mysql: failing, sqlite: failing, duckdb: failing, sqlserver: failing, clickhouse: failing, libsql: failing, neon: failing, d1: failing }));
+    const result = await host.handle(req({ type: 'estimate', config: pgConfig(), sql: 'UPDATE t SET x = 1' }));
+    expect(result).toMatchObject({ ok: false, error: { step: 'auth', fix: 'auth' } });
+  });
 });
 
 describe('driver helpers', () => {

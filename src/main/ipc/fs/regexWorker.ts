@@ -15,10 +15,12 @@ function preview(request) {
   const re = new RegExp(request.source, request.flags);
   const single = new RegExp(request.source, request.flags.replace('g', ''));
   const deadline = Date.now() + request.perLineTimeoutMs * request.lines.length;
+  const maxCount = typeof request.maxCount === 'number' ? request.maxCount : 100000;
   const matches = [];
+  let totalMatches = 0;
+  let tooManyMatches = false;
   let timedOut = false;
   for (let lineIndex = 0; lineIndex < request.lines.length; lineIndex += 1) {
-    if (matches.length >= request.maxMatches) break;
     if (Date.now() > deadline) {
       timedOut = true;
       break;
@@ -30,18 +32,30 @@ function preview(request) {
     }
     let lineMatches = 0;
     for (const m of line.matchAll(re)) {
-      if (matches.length >= request.maxMatches) break;
-      matches.push({
-        lineIndex,
-        index: m.index,
-        text: m[0],
-        replacement: m[0].replace(single, request.replacement),
-      });
-      lineMatches += 1;
-      if (lineMatches >= request.maxMatchesPerLine) break;
+      totalMatches += 1;
+      if (totalMatches > maxCount) {
+        tooManyMatches = true;
+        break;
+      }
+      if (matches.length < request.maxMatches && lineMatches < request.maxMatchesPerLine) {
+        matches.push({
+          lineIndex,
+          index: m.index,
+          text: m[0],
+          replacement: m[0].replace(single, request.replacement),
+        });
+        lineMatches += 1;
+      }
     }
+    if (tooManyMatches) break;
   }
-  return { matches, timedOut };
+  return {
+    matches,
+    totalMatches,
+    truncated: totalMatches > matches.length,
+    tooManyMatches,
+    timedOut,
+  };
 }
 
 // Line by line, like preview: the file gets the matches the user was shown,
@@ -52,14 +66,17 @@ function apply(request) {
   const parts = request.content.split(/(\\r?\\n)/);
   for (let index = 0; index < parts.length; index += 2) {
     let count = 0;
-    for (const _ of parts[index].matchAll(re)) count += 1;
+    for (const _ of parts[index].matchAll(re)) {
+      count += 1;
+      if (replaced + count > request.maxCount) {
+        return { replaced: 0, next: request.content, tooManyMatches: true };
+      }
+    }
     if (count === 0) continue;
-    // A line that would pass the cap stays as it is, with every line after it.
-    if (replaced + count > request.maxCount) break;
     replaced += count;
     parts[index] = parts[index].replace(re, request.replacement);
   }
-  return { replaced, next: replaced === 0 ? request.content : parts.join('') };
+  return { replaced, next: replaced === 0 ? request.content : parts.join(''), tooManyMatches: false };
 }
 
 parentPort.on('message', (message) => {
@@ -88,6 +105,7 @@ interface RegexPreviewRequest {
   maxMatchesPerLine: number;
   maxLineLength: number;
   perLineTimeoutMs: number;
+  maxCount?: number;
 }
 
 interface RegexApplyRequest {
@@ -113,11 +131,17 @@ export interface RegexWorker {
   preview(
     request: RegexPreviewRequest,
     timeoutMs: number
-  ): Promise<{ matches: RegexLineMatch[]; timedOut: boolean }>;
+  ): Promise<{
+    matches: RegexLineMatch[];
+    totalMatches: number;
+    truncated: boolean;
+    tooManyMatches: boolean;
+    timedOut: boolean;
+  }>;
   apply(
     request: RegexApplyRequest,
     timeoutMs: number
-  ): Promise<{ replaced: number; next: string }>;
+  ): Promise<{ replaced: number; next: string; tooManyMatches: boolean }>;
   dispose(): void;
 }
 

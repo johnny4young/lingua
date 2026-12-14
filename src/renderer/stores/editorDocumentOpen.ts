@@ -11,6 +11,7 @@ import type { EditorGet, EditorSet } from './editorStoreContext';
 import { runtimeModeForNewTab, workflowModeForNewTab } from './editorModeHelpers';
 import { budgetedTabCount } from './editorTabUtils';
 import { asRelativePath, asRootId } from '../../shared/fs/brandedIds';
+import { computeContentHash } from '../../shared/contentHash';
 import { notifyBlockedFamily } from '../utils/blockedPath';
 
 /** Capability-backed file opens load only on explicit user or navigation gestures. */
@@ -57,6 +58,8 @@ export function createDocumentOpenActions(
       const prepared = documents ? await documents.prepareNotebookDocument(content) : null;
       if (stillCurrent && !stillCurrent()) return;
       if (isNotebook && !prepared) return;
+      const diskHash = isNotebook ? undefined : await computeContentHash(content);
+      if (stillCurrent && !stillCurrent()) return;
       const filePath = displayPath ?? relativePath;
 
       // Re-check the dedup + budget AFTER the disk read: a double-click on
@@ -81,7 +84,7 @@ export function createDocumentOpenActions(
         name,
         language,
         content: prepared?.content ?? content,
-        ...(prepared ? documents!.notebookTabMetadata(prepared) : {}),
+        ...(prepared ? documents!.notebookTabMetadata(prepared) : { diskHash }),
         isDirty: false,
         rootId,
         relativePath,
@@ -148,12 +151,28 @@ export function createDocumentOpenActions(
         return;
       }
 
+      const diskHash = isNotebook ? undefined : await computeContentHash(result.content);
+      const tabsAfterHash = get().tabs;
+      const existingAfterHash = tabsAfterHash.find(
+        t =>
+          (t.rootId === result.rootId && t.relativePath === result.fileRelativePath) ||
+          t.filePath === filePath
+      );
+      if (existingAfterHash) {
+        await window.lingua.fs.revokeRoot(result.rootId).catch(() => {});
+        set({ activeTabId: existingAfterHash.id });
+        return;
+      }
+      if (!withinTabBudget(currentEffectiveTier(), budgetedTabCount(tabsAfterHash) + 1)) {
+        await window.lingua.fs.revokeRoot(result.rootId).catch(() => {});
+        return;
+      }
       const newTab: FileTab = {
         id: crypto.randomUUID(),
         name: result.fileName,
         language,
         content: prepared?.content ?? result.content,
-        ...(prepared ? documents!.notebookTabMetadata(prepared) : {}),
+        ...(prepared ? documents!.notebookTabMetadata(prepared) : { diskHash }),
         isDirty: false,
         rootId: result.rootId,
         relativePath: result.fileRelativePath,
