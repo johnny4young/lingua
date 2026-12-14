@@ -107,6 +107,8 @@ const emptyRun = { stdout: '', stderr: '', exitCode: -1, executionTime: 0 };
 const stopped = (): RustRunResult => ({ ...emptyRun, success: false, kind: 'stopped' });
 const failed = (error: string): RustRunResult => ({ ...emptyRun, success: false, kind: 'error', error, stderr: error });
 
+const REJECTED_EDITION = /^error: .*edition.*2024/mu;
+
 type RustDetection = RustDetectResult & { timedOut?: boolean; command?: string };
 
 async function probeRust(
@@ -197,15 +199,25 @@ async function runRustCode(
     const binaryFile = path.join(tempDir, process.platform === 'win32' ? 'main.exe' : 'main');
     await writeFile(sourceFile, sourceCode, 'utf-8');
     if (signal.aborted) return stopped();
-    const env = withBinaryDirOnPath(resolveRustRunEnv(userEnv), rustInfo.command);
     const markers = truncationMarkers(messages);
-    const edition = rustEditionFromProbe(rustInfo.version);
-    const compiled = await spawnNativeRun({
-      command: rustInfo.command, args: ['--edition', edition, sourceFile, '-o', binaryFile],
-      env, signal, timeoutMs: 60_000, killEscalationMs: KILL_ESCALATION_DELAY_MS,
+    let command = rustInfo.command;
+    const compile = (version: string | undefined) => spawnNativeRun({
+      command, args: ['--edition', rustEditionFromProbe(version), sourceFile, '-o', binaryFile],
+      env: withBinaryDirOnPath(resolveRustRunEnv(userEnv), command),
+      signal, timeoutMs: 60_000, killEscalationMs: KILL_ESCALATION_DELAY_MS,
       maxOutputBytes: MAX_COMPILE_OUTPUT_BYTES,
       stdoutTruncationMarker: markers.compile, stderrTruncationMarker: markers.compile,
     });
+    let compiled = await compile(rustInfo.version);
+    if (compiled.exitCode !== 0 && REJECTED_EDITION.test(compiled.stderr) && !signal.aborted) {
+      // The rustc on PATH was switched to an older one after the cached probe.
+      cachedRustDetect = null;
+      const current = await detectRust(userEnv, signal);
+      if (current.command && current.version !== rustInfo.version) {
+        command = current.command;
+        compiled = await compile(current.version);
+      }
+    }
     if (signal.aborted) return stopped();
     if (compiled.spawnError && !compiled.killed) {
       // The cached binary vanished or lost its permissions; the next run detects again.
@@ -216,7 +228,8 @@ async function runRustCode(
       return processResult(compiled, 60_000);
     }
     const run = await spawnNativeRun({
-      command: binaryFile, args: [], env, signal, timeoutMs: RUST_RUN_TIMEOUT_MS,
+      command: binaryFile, args: [],
+      env: withBinaryDirOnPath(resolveRustRunEnv(userEnv), command), signal, timeoutMs: RUST_RUN_TIMEOUT_MS,
       killEscalationMs: KILL_ESCALATION_DELAY_MS, maxOutputBytes: MAX_NATIVE_STDERR_BYTES,
       stdoutTruncationMarker: markers.stdout, stderrTruncationMarker: markers.stderr,
     });

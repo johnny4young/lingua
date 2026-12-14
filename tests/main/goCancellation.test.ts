@@ -67,6 +67,22 @@ describe('Go cancellation owns every preparation phase', () => {
     expect(JSON.stringify(result)).not.toContain('/Users/dev');
   });
 
+  it('detects again when go was switched to an older one while the app is open', async () => {
+    const out = (stdout: string) => ({ ...ok, stdout });
+    mocks.spawn
+      .mockResolvedValueOnce(out('go version go1.27.1 test/test'))
+      .mockResolvedValueOnce(out('/sdk/go1.27'))
+      .mockResolvedValueOnce({ ...ok, exitCode: 1, stderr: 'go: go.mod requires go >= 1.27 (running go 1.24.0; GOTOOLCHAIN=local)' })
+      .mockResolvedValueOnce(out('go version go1.24.0 test/test'))
+      .mockResolvedValueOnce(out('/sdk/go1.24'))
+      .mockResolvedValueOnce(ok);
+    const result = await handler('go:compile')({ sender: owner() }, 'package main\nfunc main() {}', undefined, undefined, 'a');
+    expect(result).toMatchObject({ success: true, goVersion: 'go version go1.24.0 test/test' });
+    const mods = mocks.write.mock.calls.filter(([file]) => String(file).endsWith('go.mod')).map(([, text]) => text);
+    expect(mods).toEqual([expect.stringContaining('go 1.27'), expect.stringContaining('go 1.24')]);
+    expect(mocks.read).toHaveBeenCalledWith(expect.stringMatching(/go1\.24/), 'utf-8');
+  });
+
   it('rejects duplicate IDs and a foreign sender cannot stop the owner', async () => {
     const held = deferred<typeof ok>();
     mocks.spawn.mockReturnValueOnce(held.promise);
