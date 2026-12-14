@@ -277,17 +277,25 @@ export async function openMysql(config: HostSessionConfig, socket?: () => Duplex
     },
 
     async estimateRows(sql) {
-      // MySQL refuses EXPLAIN of a write in a read-only transaction, though EXPLAIN runs nothing; a
-      // transaction that is always rolled back leaves the session default alone and undoes anything.
+      // Only open a rolled-back read-write transaction on the dedicated catalog session;
+      // on a non-dedicated session, START TRANSACTION would implicitly commit an open user transaction.
+      const dedicated = config.dedicatedCatalog === true;
       try {
-        await query(connection, 'START TRANSACTION READ WRITE');
+        if (dedicated) {
+          // Bound metadata-lock waits so estimating while the user holds LOCK TABLES never stalls #catalog.
+          await query(connection, 'SET SESSION lock_wait_timeout = 2');
+          await query(connection, 'START TRANSACTION READ WRITE');
+        }
         const rows = await query<Array<{ rows?: unknown }>>(connection, `EXPLAIN ${sql}`);
         const counts = rows.map((row) => Number(row.rows)).filter(Number.isFinite);
         return counts.length > 0 ? Math.max(...counts) : null;
       } catch {
         return null;
       } finally {
-        await query(connection, 'ROLLBACK').catch(() => undefined);
+        if (dedicated) {
+          await query(connection, 'ROLLBACK').catch(() => undefined);
+          await query(connection, 'SET SESSION lock_wait_timeout = DEFAULT').catch(() => undefined);
+        }
       }
     },
 
