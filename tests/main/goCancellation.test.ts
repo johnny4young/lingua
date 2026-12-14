@@ -83,6 +83,19 @@ describe('Go cancellation owns every preparation phase', () => {
     expect(mocks.read).toHaveBeenCalledWith(expect.stringMatching(/go1\.24/), 'utf-8');
   });
 
+  it('runs every go command on the toolchain the user chose, with time to download it', async () => {
+    const out = (stdout: string) => ({ ...ok, stdout });
+    mocks.spawn
+      .mockResolvedValueOnce(out('go version go1.24.5 test/test'))
+      .mockResolvedValueOnce(out('/mod/go1.24.5'))
+      .mockResolvedValueOnce(ok);
+    await handler('go:compile')({ sender: owner() }, 'package main\nfunc main() {}', { GOTOOLCHAIN: 'go1.24.5' }, undefined, 'a');
+    const calls = mocks.spawn.mock.calls.map(([options]) => options);
+    expect(calls.map((options) => options.env.GOTOOLCHAIN)).toEqual(['go1.24.5', 'go1.24.5', 'go1.24.5']);
+    expect(calls.map((options) => options.timeoutMs)).toEqual([120_000, 120_000, 30_000]);
+    expect(mocks.write.mock.calls.find(([file]) => String(file).endsWith('go.mod'))?.[1]).toContain('go 1.24');
+  });
+
   it('rejects duplicate IDs and a foreign sender cannot stop the owner', async () => {
     const held = deferred<typeof ok>();
     mocks.spawn.mockReturnValueOnce(held.promise);

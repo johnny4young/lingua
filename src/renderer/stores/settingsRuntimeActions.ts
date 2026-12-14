@@ -1,3 +1,4 @@
+import { sanitizeRustEditionPreference } from '../../shared/rustEdition';
 import type { SettingsState } from '../types/settings';
 import { trackEvent } from '../utils/telemetry';
 import {
@@ -56,6 +57,7 @@ export function createRuntimeActions(
   | 'toggleShowTimeoutCountdown'
   | 'toggleShowLineTiming'
   | 'setRubyRuntimePreference'
+  | 'setRustEdition'
   | 'acknowledgeFirstWorkflowModeSwitch'
 > {
   return {
@@ -254,6 +256,7 @@ export function createRuntimeActions(
         preference,
       });
     },
+    setRustEdition: (edition) => set({ rustEdition: sanitizeRustEditionPreference(edition) }),
     // Record that the onboarding toast has
     // been seen so future workflow-mode switches stay silent.
     acknowledgeFirstWorkflowModeSwitch: () =>

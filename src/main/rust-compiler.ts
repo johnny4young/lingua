@@ -45,7 +45,8 @@ import {
   type ToolchainProbe,
 } from './runners/toolchainBinary';
 import { isHostEnvOnly } from './runners/nativeEnv';
-import { rustEditionFromProbe } from './runners/toolchainVersions';
+import { resolveRustEdition } from './runners/toolchainVersions';
+import { sanitizeRustEditionPreference, type RustEditionPreference } from '../shared/rustEdition';
 
 
 /** Wall-clock budget for the compiled user binary. */
@@ -178,7 +179,7 @@ function processResult(run: SpawnNativeRunResult, timeoutMs: number): RustRunRes
 async function runRustCode(
   sourceCode: string, userEnv: Record<string, string> | undefined,
   messages: NativeRunnerMessages | undefined, runId: string | undefined,
-  owner?: WebContents
+  edition: RustEditionPreference, owner?: WebContents
 ): Promise<RustRunResult> {
   if (runId && activeRuns.has(runId)) return failed('A Rust run with this ID is already active.');
   const lifecycle = createNativeRunLifecycle(owner);
@@ -202,7 +203,7 @@ async function runRustCode(
     const markers = truncationMarkers(messages);
     let command = rustInfo.command;
     const compile = (version: string | undefined) => spawnNativeRun({
-      command, args: ['--edition', rustEditionFromProbe(version), sourceFile, '-o', binaryFile],
+      command, args: ['--edition', resolveRustEdition(edition, version), sourceFile, '-o', binaryFile],
       env: withBinaryDirOnPath(resolveRustRunEnv(userEnv), command),
       signal, timeoutMs: 60_000, killEscalationMs: KILL_ESCALATION_DELAY_MS,
       maxOutputBytes: MAX_COMPILE_OUTPUT_BYTES,
@@ -261,11 +262,11 @@ export function registerRustHandlers(): void {
     try { return { cleared: await clearChosenToolchainBinary('rust') }; }
     finally { cachedRustDetect = null; detectGeneration += 1; }
   });
-  typedHandle('rust:run', async (event, source: unknown, userEnv?: unknown, messages?: unknown, runId?: unknown) => {
+  typedHandle('rust:run', async (event, source: unknown, userEnv?: unknown, messages?: unknown, runId?: unknown, edition?: unknown) => {
     if (typeof source !== 'string' || (userEnv !== undefined && !isStringRecord(userEnv))
       || (messages !== undefined && !isStringRecord(messages))
       || (runId !== undefined && !isNativeRunId(runId))) return failed('Invalid Rust run request.');
-    return runRustCode(source, userEnv, messages, runId, event.sender);
+    return runRustCode(source, userEnv, messages, runId, sanitizeRustEditionPreference(edition), event.sender);
   });
   typedHandle('rust:stop', async (event, runId: unknown) => {
     if (!isNativeRunId(runId)) return { stopped: false };

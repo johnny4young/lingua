@@ -1,3 +1,4 @@
+import type { RustEditionPreference } from './rustEdition';
 import type { RelativePath, RootId } from './fs/brandedIds';
 import type {
   NativeDebuggerBridge,
@@ -28,6 +29,7 @@ export interface RustDebuggerStartRequest {
   readonly watches: readonly string[];
   readonly userEnv?: Readonly<Record<string, string>>;
   readonly programArgs?: readonly string[];
+  readonly edition?: RustEditionPreference;
 }
 
 export type RustDebuggerFailureReason =

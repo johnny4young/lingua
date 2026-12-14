@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   buildTempGoMod,
   goModVersionFromProbe,
+  goProbeTimeoutMs,
+  goToolchainOverride,
+  resolveRustEdition,
   rustEditionFromProbe,
 } from '../../src/main/runners/toolchainVersions';
 
@@ -32,6 +35,29 @@ describe('toolchainVersions', () => {
         'module lingua_debug\n\ngo 1.21\n'
       );
     });
+  });
+
+  describe('Go toolchain choice', () => {
+    it('stays on the installed Go unless the user names a toolchain', () => {
+      for (const env of [undefined, {}, { GOTOOLCHAIN: '' }, { GOTOOLCHAIN: '  ' }]) {
+        expect(goToolchainOverride(env)).toEqual({ GOTOOLCHAIN: 'local' });
+      }
+      expect(goToolchainOverride({ GOTOOLCHAIN: 'go1.24.5' })).toEqual({});
+      expect(goToolchainOverride({ GOTOOLCHAIN: 'auto' })).toEqual({});
+    });
+
+    it('leaves time to download only when a version is named', () => {
+      expect(goProbeTimeoutMs()).toBe(5_000);
+      expect(goProbeTimeoutMs({ GOTOOLCHAIN: 'auto' })).toBe(5_000);
+      expect(goProbeTimeoutMs({ GOTOOLCHAIN: 'go1.24.5+auto' })).toBe(120_000);
+    });
+  });
+
+  it('a picked Rust edition wins over the detected rustc', () => {
+    expect(resolveRustEdition('2021', 'rustc 1.100.0')).toBe('2021');
+    expect(resolveRustEdition('2024', 'rustc 1.80.0')).toBe('2024');
+    expect(resolveRustEdition('auto', 'rustc 1.100.0')).toBe('2024');
+    expect(resolveRustEdition('auto', 'rustc 1.80.0')).toBe('2021');
   });
 
   describe('rustEditionFromProbe', () => {

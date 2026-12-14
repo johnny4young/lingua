@@ -1,3 +1,4 @@
+import { useSettingsStore } from '../stores/settingsStore';
 import type { Language } from '../types/language';
 
 export type FormatterFailure =
@@ -120,7 +121,7 @@ async function formatViaIpc(
     language === 'go'
       ? bridge.gofmt
       : language === 'rust'
-        ? bridge.rustfmt
+        ? (text: string) => bridge.rustfmt(text, useSettingsStore.getState().rustEdition)
         : bridge.python;
   const result = await invoke(source);
 

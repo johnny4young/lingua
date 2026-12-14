@@ -264,6 +264,20 @@ describe('main/formatters', () => {
     });
   });
 
+  it('formats with the Rust edition picked in Settings without asking rustc', async () => {
+    const { registerFormatterHandlers } = await import('../../src/main/formatters');
+    const commands: string[] = [];
+    execFileMock.mockImplementation((command: string, _args: unknown, _options: unknown, callback: (error: null, stdout: string) => void) => {
+      commands.push(command);
+      callback(null, 'rustfmt 1.8.0-stable\n');
+    });
+    spawnMock.mockImplementation(() => createSpawnProcess({ stdout: 'fn main() {}\n' }));
+    registerFormatterHandlers();
+    await (ipcHandlers.get('format:rustfmt') as (...args: unknown[]) => Promise<unknown>)({}, 'fn main(){}', '2021');
+    expect(spawnMock.mock.calls.at(-1)?.[1]).toEqual(['--emit', 'stdout', '--edition', '2021']);
+    expect(commands).toEqual(['rustfmt']);
+  });
+
   it('passes --edition 2024 to rustfmt when rustc 1.85+ is detected and 2021 otherwise', async () => {
     execFileMock.mockImplementation(
       (

@@ -45,7 +45,7 @@ import {
   type ToolchainProbe,
 } from './runners/toolchainBinary';
 import { isHostEnvOnly } from './runners/nativeEnv';
-import { buildTempGoMod } from './runners/toolchainVersions';
+import { buildTempGoMod, goProbeTimeoutMs, goToolchainOverride } from './runners/toolchainVersions';
 
 const WASM_EXEC_RELATIVE_PATHS = [
   ['lib', 'wasm', 'wasm_exec.js'],
@@ -101,7 +101,7 @@ function resolveGoToolchainEnv(
   return buildNativeRunnerEnv(
     combinedAllowlist(GO_TOOLCHAIN_KEYS),
     userEnv,
-    { GOTOOLCHAIN: 'local' }
+    goToolchainOverride(userEnv)
   );
 }
 
@@ -122,13 +122,13 @@ const GO_OLDER_THAN_DETECTED = /go\.mod requires go >= /;
 type GoDetection = GoDetectResult & { timedOut?: boolean; command?: string };
 
 async function probeGo(
-  command: string, env: NodeJS.ProcessEnv, signal?: AbortSignal
+  command: string, env: NodeJS.ProcessEnv, timeoutMs: number, signal?: AbortSignal
 ): Promise<ToolchainProbe<GoDetectResult>> {
   const outputs: string[] = [];
   for (const args of [['version'], ['env', 'GOROOT']]) {
     if (signal?.aborted) return { kind: 'failed' };
     const probe = await spawnNativeRun({
-      command, args, env: withBinaryDirOnPath(env, command), signal, timeoutMs: 5_000, killEscalationMs: 200,
+      command, args, env: withBinaryDirOnPath(env, command), signal, timeoutMs, killEscalationMs: 200,
       maxOutputBytes: MAX_COMPILE_OUTPUT_BYTES,
       stdoutTruncationMarker: COMPILE_TRUNCATION_MARKER,
       stderrTruncationMarker: COMPILE_TRUNCATION_MARKER,
@@ -150,7 +150,7 @@ async function detectGo(userEnv?: Record<string, string>, signal?: AbortSignal):
   if (signal?.aborted) return { installed: false, reason: 'check-failed' };
   if (cacheable && cachedGoDetect) return { ...cachedGoDetect.result, command: cachedGoDetect.command };
   const env = resolveGoToolchainEnv(userEnv);
-  const found = await findToolchain(await toolchainCandidates('go'), (command) => probeGo(command, env, signal), signal);
+  const found = await findToolchain(await toolchainCandidates('go'), (command) => probeGo(command, env, goProbeTimeoutMs(userEnv), signal), signal);
   if (signal?.aborted) return { installed: false, reason: 'check-failed' };
   if (found.kind === 'found') {
     if (cacheable && generation === detectGeneration) {
@@ -172,7 +172,7 @@ function publicGoDetection({ command: _command, goRoot: _goRoot, ...result }: Go
 }
 
 async function verifyChosenGo(binary: string): Promise<string | null> {
-  const probe = await probeGo(binary, resolveGoToolchainEnv());
+  const probe = await probeGo(binary, resolveGoToolchainEnv(), goProbeTimeoutMs());
   return probe.kind === 'found' && probe.value.version?.startsWith('go version') ? probe.value.version : null;
 }
 
@@ -182,10 +182,10 @@ async function verifyChosenGo(binary: string): Promise<string | null> {
  * Contract:
  *  - Only allowlisted host keys flow through (`buildNativeRunnerEnv`).
  *  - User env layers on top.
- *  - `GOOS=js`, `GOARCH=wasm`, and `GOTOOLCHAIN=local` are runner-owned
- *    overrides applied last; user env cannot shadow them — `GOOS`/`GOARCH`
- *    own the WASM pipeline and `GOTOOLCHAIN=local` stops the temporary
- *    `go.mod` directive from triggering network toolchain downloads.
+ *  - `GOOS=js` and `GOARCH=wasm` own the WASM pipeline: they apply last and
+ *    user env cannot shadow them.
+ *  - `GOTOOLCHAIN` is `local` unless user env sets it, so the temporary
+ *    `go.mod` directive never triggers a toolchain download on its own.
  */
 export function resolveGoCompileEnv(
   userEnv?: Record<string, string>
@@ -193,7 +193,7 @@ export function resolveGoCompileEnv(
   return buildNativeRunnerEnv(
     combinedAllowlist(GO_TOOLCHAIN_KEYS),
     userEnv,
-    { GOOS: 'js', GOARCH: 'wasm', GOTOOLCHAIN: 'local' }
+    { GOOS: 'js', GOARCH: 'wasm', ...goToolchainOverride(userEnv) }
   );
 }
 
@@ -217,7 +217,7 @@ async function compileGoToWasm(
   try {
     const goInfo = await detectGo(userEnv, signal);
     if (signal.aborted) return stopped();
-    if (goInfo.timedOut) return { success: false, kind: 'timeout', timeoutMs: 5_000 };
+    if (goInfo.timedOut) return { success: false, kind: 'timeout', timeoutMs: goProbeTimeoutMs(userEnv) };
     if (!goInfo.installed || !goInfo.goRoot || !goInfo.command) return failed(goInfo.error ?? 'Go is not installed.');
     goVersion = goInfo.version;
     tempDir = stageNativeRunTempDir('lingua-go-');

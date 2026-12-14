@@ -16,6 +16,7 @@ import type { ScratchpadPackagesBridge } from '../shared/scratchpadPackages';
 import type { PythonDebuggerBridge } from '../shared/pythonDebugger';
 import type { GoDebuggerBridge } from '../shared/goDebugger';
 import type { RustDebuggerBridge } from '../shared/rustDebugger';
+import type { RustEditionPreference } from '../shared/rustEdition';
 import type {
   EducationRenewInput,
   EducationStartInput,
@@ -190,8 +191,9 @@ contextBridge.exposeInMainWorld('lingua', {
       sourceCode: string,
       userEnv?: Record<string, string>,
       messages?: NativeRunnerMessages,
-      runId?: string
-    ) => typedInvoke('rust:run', sourceCode, userEnv, messages, runId),
+      runId?: string,
+      edition?: RustEditionPreference
+    ) => typedInvoke('rust:run', sourceCode, userEnv, messages, runId, edition),
     stop: (runId: string) => typedInvoke('rust:stop', runId),
     chooseBinary: () => typedInvoke('rust:choose-binary'),
     chosenBinary: () => typedInvoke('rust:chosen-binary'),
@@ -260,7 +262,8 @@ contextBridge.exposeInMainWorld('lingua', {
   // Formatter IPC — gofmt / rustfmt / python pipe source via stdin
   format: {
     gofmt: (source: string) => typedInvoke('format:gofmt', source),
-    rustfmt: (source: string) => typedInvoke('format:rustfmt', source),
+    rustfmt: (source: string, edition?: RustEditionPreference) =>
+      typedInvoke('format:rustfmt', source, edition),
     python: (source: string) => typedInvoke('format:python', source),
   },
 

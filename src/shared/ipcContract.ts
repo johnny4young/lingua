@@ -28,6 +28,7 @@
  * payload type.
  */
 
+import type { RustEditionPreference } from './rustEdition';
 import type { LspNotification, LspRequestResult } from './lspBridge';
 import type {
   ProjectTerminalDataEvent,
@@ -158,6 +159,7 @@ interface IpcInvokeContract {
       userEnv?: Record<string, string>,
       messages?: NativeRunnerMessages,
       runId?: string,
+      edition?: RustEditionPreference,
     ];
     result: RustRunResult;
   };
@@ -210,7 +212,7 @@ interface IpcInvokeContract {
 
   // ------------------------------------------------------------- formatters
   'format:gofmt': { args: [source: string]; result: FormatIpcResult };
-  'format:rustfmt': { args: [source: string]; result: FormatIpcResult };
+  'format:rustfmt': { args: [source: string, edition?: RustEditionPreference]; result: FormatIpcResult };
   'format:python': { args: [source: string]; result: FormatIpcResult };
 
   // ------------------------------------------------------ Python debugger

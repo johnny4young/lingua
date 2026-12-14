@@ -9,6 +9,7 @@ import type {
 import { parseRustExecutionError } from '../utils/executionDiagnostics';
 import { resolveNativeRunnerMessages, resolveUserEnvForRunner } from './env';
 import { enrichConsoleOutputLine } from './originSplitter';
+import { useSettingsStore } from '../stores/settingsStore';
 import { useNativeToolchainStore } from '../stores/nativeToolchainStore';
 
 const t: TranslateFn = (key, options) => i18next.t(key, options ?? {}) as string;
@@ -81,7 +82,9 @@ export class RustRunner implements LanguageRunner {
         finish(runnerStoppedResult(t, { stdout: [], stderr: [] }));
       };
       this.cancelInFlight = cancel;
-      void window.lingua.rust.run(code, resolveUserEnvForRunner(), resolveNativeRunnerMessages(), runId)
+      void window.lingua.rust.run(
+        code, resolveUserEnvForRunner(), resolveNativeRunnerMessages(), runId, useSettingsStore.getState().rustEdition
+      )
         .then(runResult => {
           if (resolved) return;
           if (runResult.kind === 'stopped') {

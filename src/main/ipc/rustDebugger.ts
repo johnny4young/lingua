@@ -33,7 +33,8 @@ import { typedHandle } from './typedHandle';
 import { onOwnerReset } from '../runners/ownerReset';
 import { MAX_COMPILE_OUTPUT_BYTES } from '../../shared/runnerLimits';
 import { truncateNativeOutputUtf8 } from '../runners/nativeOutputUtf8';
-import { rustEditionFromProbe } from '../runners/toolchainVersions';
+import { resolveRustEdition } from '../runners/toolchainVersions';
+import { sanitizeRustEditionPreference } from '../../shared/rustEdition';
 import { DebuggerPreparationRegistry } from './debuggerPreparation';
 import { spawnNativeRun } from '../runners/spawnNativeRun';
 
@@ -305,7 +306,7 @@ async function startSession(owner: WebContents, rawRequest: unknown): Promise<Ru
       tempDir,
       process.platform === 'win32' ? 'lingua-debug.exe' : 'lingua-debug'
     );
-    const edition = rustEditionFromProbe(compiler.version);
+    const edition = resolveRustEdition(sanitizeRustEditionPreference(request.edition), compiler.version);
     const compiled = await spawnNativeRun({
       command: compiler.command,
       args: [

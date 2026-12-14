@@ -1,6 +1,7 @@
 import { asRelativePath, asRootId } from '../../shared/fs/brandedIds';
 import type { RustDebuggerStepCommand } from '../../shared/rustDebugger';
 import { resolveUserEnvForRunner } from '../runners/env';
+import { useSettingsStore } from '../stores/settingsStore';
 import { createNativeDebuggerAdapter } from './nativeDebuggerBridge';
 
 const adapter = createNativeDebuggerAdapter({
@@ -19,6 +20,7 @@ const adapter = createNativeDebuggerAdapter({
     breakpoints,
     watches,
     userEnv: resolveUserEnvForRunner(),
+    edition: useSettingsStore.getState().rustEdition,
     ...(tab.inputArgs && tab.inputArgs.length > 0 ? { programArgs: tab.inputArgs } : {}),
   }),
 });

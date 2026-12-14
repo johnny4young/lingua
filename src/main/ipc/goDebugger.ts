@@ -27,7 +27,7 @@ import {
   combinedAllowlist,
 } from '../runners/nativeEnv';
 import { spawnNativeRun } from '../runners/spawnNativeRun';
-import { buildTempGoMod } from '../runners/toolchainVersions';
+import { buildTempGoMod, goProbeTimeoutMs, goToolchainOverride } from '../runners/toolchainVersions';
 import { resolveCapabilityPath } from './projectCapabilities';
 import { typedHandle } from './typedHandle';
 import { onOwnerReset } from '../runners/ownerReset';
@@ -243,6 +243,7 @@ export function classifyGoDebuggerStartFailure(
 // `go.mod` never requests a newer language version than Delve's Go binary.
 async function resolveGoDebugVersion(
   env: NodeJS.ProcessEnv,
+  timeoutMs: number,
   signal: AbortSignal
 ): Promise<string | undefined> {
   const command = process.platform === 'win32' ? 'go.exe' : 'go';
@@ -251,7 +252,7 @@ async function resolveGoDebugVersion(
     args: ['version'],
     env,
     signal,
-    timeoutMs: 5_000,
+    timeoutMs,
     killEscalationMs: 200,
     maxOutputBytes: 4_096,
     stdoutTruncationMarker: '',
@@ -305,7 +306,7 @@ async function startSession(owner: WebContents, rawRequest: unknown): Promise<Go
     const env = buildNativeRunnerEnv(
       combinedAllowlist(GO_TOOLCHAIN_KEYS),
       userEnv,
-      { GOTOOLCHAIN: 'local' }
+      goToolchainOverride(userEnv)
     );
     const delve = await resolveDelveBinary(env, process.platform, signal);
     signal.throwIfAborted();
@@ -314,7 +315,7 @@ async function startSession(owner: WebContents, rawRequest: unknown): Promise<Go
       return errorResponse('binary-missing');
     }
 
-    const goVersion = await resolveGoDebugVersion(env, signal);
+    const goVersion = await resolveGoDebugVersion(env, goProbeTimeoutMs(userEnv), signal);
     await writeFile(path.join(tempDir, 'go.mod'), buildTempGoMod('lingua_debug', goVersion), {
       encoding: 'utf8',
       mode: 0o600,

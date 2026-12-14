@@ -2046,8 +2046,10 @@ checks cancellation after directory allocation, source/module writes, compilatio
 artifact sizing and reads. All toolchain processes use the shared supervisor,
 including owner loss and shutdown. Existing 5-second probe and 30-second compile
 budgets remain; compile timeout is distinct from the worker's configurable
-execution deadline. The environment allowlist, runner-owned `GOOS`/`GOARCH`/
-`GOTOOLCHAIN=local` overrides, temporary `go.mod` version derived from the detected
+execution deadline. `GOTOOLCHAIN` is `local` unless the user's environment
+variables set it; naming a version (`go1.24.5`) gives the probe 120 seconds, since
+that command may download the toolchain. Passive availability checks never carry
+it. The environment allowlist, runner-owned `GOOS`/`GOARCH` overrides, temporary `go.mod` version derived from the detected
 Go toolchain, WASM size limit, Go runtime lookup order and zero-copy worker transfer
 remain.
 The optional final compile argument and additive result metadata preserve existing

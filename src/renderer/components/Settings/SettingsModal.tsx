@@ -196,13 +196,8 @@ const TAB_CONFIG_KEYS: Record<TabId, readonly string[]> = {
     'runPolicyByGroup',
     'showStdinPanel',
   ],
-  // Languages tab shows
-  // per-language LSP toggles + the capability scorecard; those don't
-  // map to specific store keys (the LSP rows write into language-
-  // specific stores like `rustLanguageStore`, and the scorecard is
-  // read-only). Leave the keys empty so the effective-config tile
-  // renders an empty slice rather than misattributing editor state.
-  languages: [],
+  // The LSP rows write into language-specific stores and the scorecard is read-only.
+  languages: ['rubyRuntimePreference', 'rustEdition'],
   environment: ['envVars'],
   // The Clear actions remove localStorage keys directly; the network
   // policy is the one settings slice this tab writes.

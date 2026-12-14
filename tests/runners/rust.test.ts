@@ -27,6 +27,7 @@ import { useEnvVarsStore } from '@/stores/envVarsStore';
 import { useEditorStore } from '@/stores/editorStore';
 import { useProjectStore } from '@/stores/projectStore';
 import { asRootId } from '../../src/shared/fs/brandedIds';
+import { useSettingsStore } from '@/stores/settingsStore';
 import { useUIStore } from '@/stores/uiStore';
 import { resetNativeToolchainStoreForTests, useNativeToolchainStore } from '@/stores/nativeToolchainStore';
 
@@ -231,7 +232,7 @@ describe('RustRunner', () => {
     expect(mockDetect).toHaveBeenCalledOnce();
   });
 
-  it('forwards the merged user env to rust:run', async () => {
+  it('forwards the merged user env and the picked edition to rust:run', async () => {
     mockDetect.mockResolvedValue({ installed: true, version: 'rustc 1.75.0' });
     mockRun.mockResolvedValue({
       success: true,
@@ -268,9 +269,11 @@ describe('RustRunner', () => {
       activeTabId: 'tab-1',
     });
 
+    useSettingsStore.setState({ rustEdition: '2021' });
     const runner = new RustRunner();
     await runner.init();
     await runner.execute('fn main() {}');
+    useSettingsStore.setState({ rustEdition: 'auto' });
 
     expect(mockDetect).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -286,6 +289,7 @@ describe('RustRunner', () => {
       Record<string, string>,
       NativeRunnerMessages,
     ];
+    expect(mockRun.mock.calls[0]![4]).toBe('2021');
     expect(sourceCode).toContain('fn main');
     expect(userEnv).toMatchObject({
       SHARED: 'from-tab',
