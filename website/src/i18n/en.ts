@@ -344,9 +344,10 @@ export const en = {
         },
         {
           name: 'Pro',
-          price: '$59 once',
-          tag: 'Pay once',
-          desc: 'Perpetual paid unlock — no recurring bill, with 12 months of updates included.',
+          price: '$39 once',
+          originalPrice: '$59',
+          tag: 'Early Adopter',
+          desc: 'Perpetual license + 12 months of updates included. Early Adopter price through March 15, 2027 (regularly $59).',
         },
         {
           name: 'Team',
@@ -371,10 +372,10 @@ export const en = {
   pricing: {
     title: 'Pricing — Lingua',
     description:
-      'Free, Monthly at $5/mo, Pro at $59 one-time, and Team at $7/seat/mo. Offline-verified license keys. Free paid access for verified students and educators.',
+      'Free, Monthly at $5/mo, Pro at $39 Early Adopter (regularly $59 one-time, through March 15, 2027), and Team at $7/seat/mo. Offline-verified license keys. Free paid access for verified students and educators.',
     eyebrow: 'Pricing',
     heading: 'Four tiers. Pay only for what you need.',
-    lede: 'Monthly is a $5/month subscription. Pro is $59 once for a perpetual paid unlock and 12 months of updates; renew only if you want later releases. Team is $7/seat/month with invoicing. Free covers three-tab scratchpads forever. License keys verify offline.',
+    lede: 'Monthly is a $5/month subscription. Pro is $39 one-time for Early Adopters through March 15, 2027 (regularly $59) for a perpetual license and 12 months of updates; renew only if you want later releases. Team is $7/seat/month with invoicing. Free covers three-tab scratchpads forever. License keys verify offline.',
     trialCallout: {
       text: 'First time? Try Pro free for 14 days — no credit card.',
       linkText: 'How to start →',
@@ -385,6 +386,7 @@ export const en = {
     footnoteEnd: 'for the exact scope of what you can do with the code.',
     table: {
       mostPopular: 'Most popular',
+      regularPriceLabel: 'Regular price',
       disabled: 'Checkout coming soon',
       disabledTitle:
         'Checkout URL not configured yet — set PUBLIC_POLAR_CHECKOUT_* env vars in Cloudflare Pages',
@@ -430,12 +432,15 @@ export const en = {
         {
           id: 'pro_lifetime',
           name: 'Pro',
-          price: '$59',
+          price: '$39',
+          originalPrice: '$59',
           cadence: 'one-time',
-          bestFor: 'Pay once, keep the paid tier forever',
+          promoTag: 'Early Adopter',
+          promoNote: 'Valid through March 15, 2027',
+          bestFor: 'Perpetual license + 12 months of updates included',
           features: [
             'Everything in Monthly',
-            'Perpetual paid unlock',
+            'Perpetual license — paid tier never expires',
             '12 months of updates included',
             'Optional renewal for later updates',
             'Priority email support during the update window',
@@ -679,7 +684,7 @@ export const en = {
     pricing: {
       title: 'Pricing',
       bodyStart:
-        'Four tiers — Free, Monthly at $5/mo, Pro at $59 one-time, Team at $7/seat/mo. Education is free for verified students and educators. See the',
+        'Four tiers — Free, Monthly at $5/mo, Pro at $39 Early Adopter through March 15, 2027 (regularly $59 one-time), Team at $7/seat/mo. Education is free for verified students and educators. See the',
       link: 'full pricing page',
       bodyEnd: 'for what each tier unlocks.',
     },
