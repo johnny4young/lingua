@@ -1,0 +1,63 @@
+import { describe, expect, it, vi } from 'vitest';
+
+const queries: string[] = [];
+
+vi.mock('mysql2', () => ({
+  default: {
+    createConnection: vi.fn(() => ({
+      threadId: 1,
+      connect: (cb: (err: Error | null) => void) => cb(null),
+      on: vi.fn(),
+      query: (sql: string, valuesOrCb: unknown, maybeCb?: (err: Error | null, rows: unknown) => void) => {
+        const cb = typeof valuesOrCb === 'function' ? (valuesOrCb as (err: Error | null, rows: unknown) => void) : maybeCb!;
+        queries.push(sql);
+        if (sql.startsWith('EXPLAIN ')) cb(null, [{ rows: 12 }]);
+        else cb(null, []);
+      },
+      end: (cb: () => void) => cb(),
+    })),
+  },
+}));
+
+import { openMysql } from '../../../src/main/sqlHost/mysql';
+
+describe('MySQL write row estimation transaction guard', () => {
+  it('avoids START TRANSACTION on a non-dedicated writable session so an open user transaction is not committed', async () => {
+    queries.length = 0;
+    const session = await openMysql({ connectionId: 'c1', engine: 'mysql', readOnly: false, ssl: { mode: 'disable' } });
+    expect(await session.estimateRows('UPDATE items SET active = 0')).toBe(12);
+    expect(queries).toEqual(['EXPLAIN UPDATE items SET active = 0']);
+    await session.close();
+  });
+
+  it('avoids START TRANSACTION on a non-dedicated read-only session too', async () => {
+    queries.length = 0;
+    const session = await openMysql({ connectionId: 'c1', engine: 'mysql', readOnly: true, ssl: { mode: 'disable' } });
+    expect(await session.estimateRows('UPDATE items SET active = 0')).toBe(12);
+    expect(queries).toEqual([
+      'SET SESSION TRANSACTION READ ONLY',
+      'EXPLAIN UPDATE items SET active = 0',
+    ]);
+    await session.close();
+  });
+
+  it('wraps EXPLAIN in a bounded rolled-back read-write transaction on the dedicated catalog session', async () => {
+    queries.length = 0;
+    const session = await openMysql({
+      connectionId: 'c1#catalog',
+      engine: 'mysql',
+      readOnly: false,
+      dedicatedCatalog: true,
+      ssl: { mode: 'disable' },
+    });
+    expect(await session.estimateRows('UPDATE items SET active = 0')).toBe(12);
+    expect(queries).toEqual([
+      'SET SESSION lock_wait_timeout = 2',
+      'START TRANSACTION READ WRITE',
+      'EXPLAIN UPDATE items SET active = 0',
+      'ROLLBACK',
+      'SET SESSION lock_wait_timeout = DEFAULT',
+    ]);
+    await session.close();
+  });
+});

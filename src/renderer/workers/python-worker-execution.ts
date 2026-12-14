@@ -13,11 +13,10 @@ import type { PythonWorkerExecutionMessage, PythonWorkerPort } from './python-wo
 import type { PythonRuntimeAdapter } from './python-worker-runtime';
 import {
   PYTHON_WORKER_FALLBACK_RESULT_TRUNCATION_MARKER,
-  buildPythonRichMediaBridge,
   capturePythonScope,
+  createPythonRichOutputRun,
   parsePythonWorkerError,
   postPythonBufferedOutput,
-  createPythonPrintPoster,
   primePythonBootGlobalsIfNeeded,
   truncatePythonWorkerValue,
   type PythonPrintEntry,
@@ -135,12 +134,10 @@ export function createPythonExecutionHandler(ctx: PythonWorkerPort, runtime: Pyt
         // tag the next run's output. Pyodide's `globals.set` is
         // re-entrant; the previous run's binding is overwritten in place
         // without leaking.
-        const richMediaBridge = buildPythonRichMediaBridge(runId);
+        const { richMediaBridge, postPrintEntries } = createPythonRichOutputRun(runId);
         py.globals.set('__lingua_emit_chart', richMediaBridge.chart);
         py.globals.set('__lingua_emit_image', richMediaBridge.image);
         py.globals.set('__lingua_emit_html', richMediaBridge.html);
-        // The preamble hands over print batches while the run goes.
-        const postPrintEntries = createPythonPrintPoster(runId);
         let printBatchesPosted = false;
         py.globals.set('__lingua_flush_print_entries', (batch: string) => {
           printBatchesPosted = true;

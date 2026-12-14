@@ -21,11 +21,15 @@ import { hasSafeModeSearchParam } from '../../shared/safeMode';
 const SAFE_MODE_KEY = 'lingua-safe-mode';
 const CRASH_LOG_KEY = 'lingua-crash-log';
 const FACTORY_MODE_KEY = 'lingua-factory-mode';
+export const SESSION_STORAGE_KEY = 'lingua-session';
+export const SESSION_QUARANTINE_KEY = 'lingua-session-quarantine';
 const PRESERVED_ON_FACTORY = ['lingua-license'] as const;
 
+const SAFE_MODE_GLOBAL_ERROR_THRESHOLD = 2;
 const FACTORY_CRASH_THRESHOLD = 3;
 const FACTORY_CRASH_WINDOW_MS = 60_000;
 const RECOVERY_MARK_CLEAR_DELAY_MS = 1_000;
+const RESIZE_OBSERVER_LOOP_RE = /resizeobserver loop/i;
 
 export type RecoveryState = 'normal' | 'safe' | 'factory';
 
@@ -37,11 +41,21 @@ interface RegionalCrashLogEntry {
 type CrashLogEntry = number | RegionalCrashLogEntry;
 
 let currentBootSawCrash = false;
+let safeModeSessionActive = false;
+
+function getStorage(): Storage | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
 
 function safeReadJson<T>(key: string): T | null {
-  if (typeof localStorage === 'undefined') return null;
+  const storage = getStorage();
+  if (!storage) return null;
   try {
-    const raw = localStorage.getItem(key);
+    const raw = storage.getItem(key);
     return raw ? (JSON.parse(raw) as T) : null;
   } catch {
     return null;
@@ -49,18 +63,20 @@ function safeReadJson<T>(key: string): T | null {
 }
 
 function safeWriteJson(key: string, value: unknown): void {
-  if (typeof localStorage === 'undefined') return;
+  const storage = getStorage();
+  if (!storage) return;
   try {
-    localStorage.setItem(key, JSON.stringify(value));
+    storage.setItem(key, JSON.stringify(value));
   } catch {
     // Best-effort; quota / private mode failures are non-fatal.
   }
 }
 
 function safeRemove(key: string): void {
-  if (typeof localStorage === 'undefined') return;
+  const storage = getStorage();
+  if (!storage) return;
   try {
-    localStorage.removeItem(key);
+    storage.removeItem(key);
   } catch {
     // ignore
   }
@@ -72,15 +88,25 @@ function hasSafeModeQueryParam(): boolean {
 }
 
 export function isFactoryMode(): boolean {
-  if (typeof localStorage === 'undefined') return false;
-  return localStorage.getItem(FACTORY_MODE_KEY) === '1';
+  const storage = getStorage();
+  if (!storage) return false;
+  try {
+    return storage.getItem(FACTORY_MODE_KEY) === '1';
+  } catch {
+    return false;
+  }
 }
 
 export function isSafeMode(): boolean {
   if (isFactoryMode()) return true;
   if (hasSafeModeQueryParam()) return true;
-  if (typeof localStorage === 'undefined') return false;
-  return localStorage.getItem(SAFE_MODE_KEY) === '1';
+  const storage = getStorage();
+  if (!storage) return false;
+  try {
+    return storage.getItem(SAFE_MODE_KEY) === '1';
+  } catch {
+    return false;
+  }
 }
 
 export function resolveRecoveryState(): RecoveryState {
@@ -121,6 +147,140 @@ const FINGERPRINT_DEDUPE_MS = 50;
 export function _resetCrashFingerprintsForTests(): void {
   RECENT_CRASH_FINGERPRINTS.clear();
   currentBootSawCrash = false;
+  safeModeSessionActive = false;
+}
+
+/**
+ * True only while the current boot entered safe mode (latched via
+ * `quarantineSessionSnapshot()` at startup) and has not yet been exited or
+ * restored. Separate from the next-boot `lingua-safe-mode` marker so a later
+ * crash mark during a normal session does not silently disable autosave.
+ */
+export function isSafeModeSessionActive(): boolean {
+  return safeModeSessionActive;
+}
+
+/**
+ * Copy `lingua-session` to `lingua-session-quarantine` before any store write
+ * can touch it during safe mode, and latch `safeModeSessionActive` for this
+ * boot. Never overwrites an existing quarantine copy, so a second reload in
+ * safe mode preserves the original snapshot.
+ */
+export function quarantineSessionSnapshot(): boolean {
+  if (resolveRecoveryState() !== 'safe') return false;
+  safeModeSessionActive = true;
+  const storage = getStorage();
+  if (!storage) return false;
+  try {
+    const existingQuarantine = storage.getItem(SESSION_QUARANTINE_KEY);
+    if (existingQuarantine !== null) return true;
+    const currentSession = storage.getItem(SESSION_STORAGE_KEY);
+    if (currentSession === null) return false;
+    storage.setItem(SESSION_QUARANTINE_KEY, currentSession);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function readQuarantinedSessionRaw(): string | null {
+  const storage = getStorage();
+  if (!storage) return null;
+  try {
+    return storage.getItem(SESSION_QUARANTINE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function hasQuarantinedSession(): boolean {
+  return readQuarantinedSessionRaw() !== null;
+}
+
+/**
+ * Release the safe-mode autosave latch and clear the quarantine/safe-mode
+ * markers AFTER a session restore has succeeded.
+ */
+export function completeSafeModeSessionRestore(restoredRaw?: string | null): void {
+  const storage = getStorage();
+  if (restoredRaw && storage) {
+    try {
+      storage.setItem(SESSION_STORAGE_KEY, restoredRaw);
+    } catch {
+      // Best-effort; restored state is already live in memory.
+    }
+  }
+  safeRemove(SESSION_QUARANTINE_KEY);
+  safeRemove(SAFE_MODE_KEY);
+  safeModeSessionActive = false;
+}
+
+/**
+ * Exit safe mode without restoring tabs right now. If `lingua-session` is
+ * missing or empty while a quarantine backup exists, copy the backup back into
+ * `lingua-session` so the next normal boot does not lose the protected snapshot.
+ */
+export function exitSafeModeSession(): void {
+  const storage = getStorage();
+  if (storage) {
+    try {
+      const quarantined = storage.getItem(SESSION_QUARANTINE_KEY);
+      const current = storage.getItem(SESSION_STORAGE_KEY);
+      if (quarantined !== null && (current === null || current.trim().length === 0)) {
+        storage.setItem(SESSION_STORAGE_KEY, quarantined);
+      }
+    } catch {
+      // Ignore storage access/quota failures.
+    }
+  }
+  safeModeSessionActive = false;
+  safeRemove(SAFE_MODE_KEY);
+  safeRemove(SESSION_QUARANTINE_KEY);
+}
+
+/**
+ * Benign browser layout notifications that fire on `window.error` without
+ * indicating broken application state.
+ */
+export function isIgnorableGlobalError(error: unknown, message?: string): boolean {
+  if (typeof message === 'string' && RESIZE_OBSERVER_LOOP_RE.test(message)) {
+    return true;
+  }
+  if (error instanceof Error && RESIZE_OBSERVER_LOOP_RE.test(error.message)) {
+    return true;
+  }
+  if (typeof error === 'string' && RESIZE_OBSERVER_LOOP_RE.test(error)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Record a global uncaught error from `window.error`. Unlike React error
+ * boundaries (which immediately mark next boot for safe mode), a single
+ * isolated async/event error only enters the rolling log; repeated failures
+ * within the 60s window trigger safe mode (and three escalate to factory).
+ */
+export function recordGlobalError(
+  error: unknown,
+  now: number = Date.now()
+): { escalatedToSafeMode: boolean; state: RecoveryState } {
+  const state = recordCrash(now, buildCrashFingerprint(error));
+  if (state === 'factory') {
+    // Factory mode already supersedes safe mode; do not write an orphaned safe-mode mark.
+    return { escalatedToSafeMode: false, state };
+  }
+  const log = safeReadJson<CrashLogEntry[]>(CRASH_LOG_KEY) ?? [];
+  const cutoff = now - FACTORY_CRASH_WINDOW_MS;
+  const recentCount = log.filter(entry => {
+    const timestamp = typeof entry === 'number' ? entry : entry.timestamp;
+    return Number.isFinite(timestamp) && timestamp >= cutoff;
+  }).length;
+  if (recentCount >= SAFE_MODE_GLOBAL_ERROR_THRESHOLD) {
+    markCrashOnNextBoot();
+    return { escalatedToSafeMode: true, state: resolveRecoveryState() };
+  }
+  return { escalatedToSafeMode: false, state };
 }
 
 /**
@@ -251,6 +411,11 @@ export function clearRecoveryMarks(): void {
 export function clearRecoveryMarksIfCurrentBootClean(): boolean {
   if (currentBootSawCrash) return false;
   clearRecoveryMarks();
+  // Drop any orphaned quarantine left over from a previous safe-mode boot once a
+  // normal boot finishes cleanly, so it can never shadow a newer session later.
+  if (!safeModeSessionActive) {
+    safeRemove(SESSION_QUARANTINE_KEY);
+  }
   return true;
 }
 

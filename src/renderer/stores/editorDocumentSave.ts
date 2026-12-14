@@ -10,19 +10,27 @@ import { FileWriteRejectedError, persistTab } from './editorPersistence';
 import { useUIStore } from './uiStore';
 import { asRootId } from '../../shared/fs/brandedIds';
 import { notebookDocumentSnapshot } from './notebookDocumentPersistence';
-import type { FileTab } from '../types/editor';
+import type { FileTab, SaveTabOptions } from '../types/editor';
 
 /** Commit disk metadata without losing edits that arrive during a save. */
 export function createDocumentSaveAction(set: EditorSet, get: EditorGet) {
   const saveTab = async (
     id: string,
     forceSaveAs = false,
-    snapshot?: string | null
+    snapshot?: string | null,
+    options?: SaveTabOptions
   ): Promise<boolean> => {
     flushNotebookDocumentDrafts(id);
     const { tabs } = get();
     const tab = tabs.find(t => t.id === id);
-    if (!tab) return false;
+    if (!tab) {
+      if (options?.targetOverride?.mintedRootId) {
+        await window.lingua.fs
+          .revokeRoot(asRootId(options.targetOverride.mintedRootId))
+          .catch(() => {});
+      }
+      return false;
+    }
     // Workspace tabs have no disk representation; their current
     // query/request/tool state is auto-persisted to the owning workspace
     // store. A Save / Save-As gesture (Cmd+S, palette) would
@@ -53,12 +61,12 @@ export function createDocumentSaveAction(set: EditorSet, get: EditorGet) {
             () => get().tabs.some(t => t.id === id),
             notebookSnapshot
           )
-        : await persistTab(tab, forceSaveAs).catch((error: unknown) => {
+        : await persistTab(tab, forceSaveAs, options).catch((error: unknown) => {
             notifySaveFailed(tab.name, error);
             return null;
           });
     if (!savedTab) return false;
-    if (tab.kind === 'notebook' && !get().tabs.some(t => t.id === id)) {
+    if (!get().tabs.some(t => t.id === id)) {
       if (
         savedTab.rootId &&
         savedTab.rootId !== useProjectStore.getState().currentProject?.rootId &&
@@ -131,12 +139,26 @@ export function createDocumentSaveAction(set: EditorSet, get: EditorGet) {
       }
     }
 
-    if (savedTab.filePath && (forceSaveAs || previousPath !== savedTab.filePath)) {
+    if (
+      savedTab.filePath &&
+      (forceSaveAs || Boolean(options?.targetOverride) || previousPath !== savedTab.filePath)
+    ) {
       useRecentFilesStore.getState().addRecentFile({
         filePath: savedTab.filePath,
         name: savedTab.name,
         language: savedTab.language,
       });
+    }
+
+    if (tab.kind !== 'notebook') {
+      // Flush dirtyContent out of localStorage right away so a crash before the 1s debounce cannot restore stale edits.
+      void import('./settingsStore')
+        .then(async ({ useSettingsStore }) => {
+          if (useSettingsStore.getState().restoreSessionMode === 'never') return;
+          const { useSessionStore } = await import('./sessionStore');
+          useSessionStore.getState().saveSession();
+        })
+        .catch(() => {});
     }
 
     return true;
@@ -168,6 +190,7 @@ function withLiveTabState(saved: FileTab, live: FileTab, original: FileTab): Fil
           filePath: saved.filePath,
           rootId: saved.rootId,
           relativePath: saved.relativePath,
+          diskHash: saved.diskHash,
           content: saved.content,
           isDirty: saved.isDirty,
         }

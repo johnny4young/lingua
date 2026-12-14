@@ -27,7 +27,8 @@
  */
 
 import { create } from 'zustand';
-import { persist, createJSONStorage } from 'zustand/middleware';
+import { persist } from 'zustand/middleware';
+import { createSafeJSONStorage } from './persistence/safeLocalStorage';
 import { createMigrate } from './persistence/migrationRegistry';
 
 export const LESSON_PROGRESS_CAP = 200;
@@ -233,7 +234,7 @@ export const useLessonProgressStore = create<LessonProgressState>()(
       name: 'lingua-lesson-progress',
       version: 1,
       migrate: createMigrate('lingua-lesson-progress'),
-      storage: createJSONStorage(() => localStorage),
+      storage: createSafeJSONStorage(),
       partialize: (state) => ({ entries: state.entries }),
       merge: (persisted, current) => {
         const merged = { ...current };

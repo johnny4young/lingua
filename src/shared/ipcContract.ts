@@ -88,6 +88,12 @@ import type {
 /** A failed storage copy from an older build: it retries next launch, or it gave up. */
 export type StorageMigrationNotice = 'retry' | 'final';
 
+/** One-shot notice returned to a renderer after main reloaded it from a crash. */
+export interface RendererRecoveryNotice {
+  reason: string;
+  crashedAt: number;
+}
+
 interface IpcInvokeContract {
   // ---------------------------------------------------------------- app
   'app:get-system-languages': { args: []; result: string[] };
@@ -100,6 +106,10 @@ interface IpcInvokeContract {
   'app:consume-storage-migration-notice': {
     args: [];
     result: StorageMigrationNotice | null;
+  };
+  'app:consume-renderer-recovery': {
+    args: [];
+    result: RendererRecoveryNotice | null;
   };
   'app:confirm-close': {
     args: [dirtyFileNames: string[], language?: string];
@@ -780,6 +790,7 @@ export const IPC_INVOKE_CHANNELS = [
   'app:open-external',
   'app:consume-pending-deep-link',
   'app:consume-storage-migration-notice',
+  'app:consume-renderer-recovery',
   'app:confirm-close',
   'app:confirm-close-tab',
   'app:get-global-quick-launcher',

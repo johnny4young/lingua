@@ -1,0 +1,47 @@
+/**
+ * Derives language version flags for temporary Go modules and single-file Rust
+ * compiles from the detected toolchain version, with safe fallbacks when a
+ * version probe is unavailable or unparseable.
+ */
+
+const DEFAULT_GO_MOD_VERSION = '1.21';
+const FALLBACK_RUST_EDITION = '2021';
+const MODERN_RUST_EDITION = '2024';
+
+/**
+ * Extract the `X.Y` language version from `go version` output (e.g.
+ * `go version go1.24.3 darwin/arm64` -> `1.24`, `go version devel go1.25-abc` -> `1.25`).
+ */
+export function goModVersionFromProbe(version?: string): string {
+  if (!version) return DEFAULT_GO_MOD_VERSION;
+  const match = /\bgo([1-9]\d*)\.(\d+)/u.exec(version);
+  if (!match) return DEFAULT_GO_MOD_VERSION;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor)) {
+    return DEFAULT_GO_MOD_VERSION;
+  }
+  return `${major}.${minor}`;
+}
+
+export function buildTempGoMod(moduleName: string, goVersion?: string): string {
+  return `module ${moduleName}\n\ngo ${goModVersionFromProbe(goVersion)}\n`;
+}
+
+/**
+ * Select `--edition 2024` when `rustc --version` reports 1.85 or newer
+ * (when Rust 2024 stabilized), falling back to `2021` for older or unknown toolchains.
+ */
+export function rustEditionFromProbe(version?: string): '2021' | '2024' {
+  if (!version) return FALLBACK_RUST_EDITION;
+  const match = /\brustc\s+(\d+)\.(\d+)/u.exec(version);
+  if (!match) return FALLBACK_RUST_EDITION;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor)) {
+    return FALLBACK_RUST_EDITION;
+  }
+  return major > 1 || (major === 1 && minor >= 85)
+    ? MODERN_RUST_EDITION
+    : FALLBACK_RUST_EDITION;
+}
