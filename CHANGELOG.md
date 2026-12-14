@@ -27,6 +27,7 @@ The format follows Keep a Changelog and groups changes by release.
 - Integrated project terminal accelerates rendering with `@xterm/addon-webgl` (GPU texture atlas with font-ready refresh) and falls back automatically to the DOM renderer when WebGL2 is unavailable or the GPU context is lost.
 
 ### Fixed
+- The SQL write confirmation no longer shows the row estimate of another table after `USE`, `SET search_path`, `SET ROLE`, or a temporary table; it says the count is unknown instead.
 - Fixed WCAG 2.5.3 (`label-content-name-mismatch`) accessible-name mismatches on the language selector pill, editor tabs, license badge, Start page scratch tiles, SQL import button, and Notebook language picker, and upgraded `@axe-core/playwright` to `^4.14.1`.
 - Project Replace now reports the exact per-file match count (with a truncation badge when preview rows are capped) so the confirmation dialog always matches what gets rewritten, and refuses files exceeding 100,000 replacements with `too-many-matches` without partial writes in both regex and literal modes.
 - Desktop windows now automatically reload when the renderer crashes or runs out of memory (with a crash-loop guard and recovery banner), preserve bounded unsaved edits for dirty file-backed tabs across reloads, and cap cumulative rich output per worker run (`200` items / `8 MB`) to prevent OOMs.

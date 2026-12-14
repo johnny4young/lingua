@@ -222,6 +222,38 @@ for (const [engine, url] of [
       }
     });
 
+    it('gives no write estimate when the session resolves the table name elsewhere', async () => {
+      const scoped = { ...config, connectionId: `${engine}-scoped` };
+      const run = (sql: string) => ok({ type: 'execute', config: scoped, runId: 'scoped', sql, readWrite: false, window });
+      const estimate = (name: string) => ok<number | null>({ type: 'estimate', config: scoped, sql: `DELETE FROM ${name}` });
+      const other = `${table}_other`;
+      const name = `${table}_shadowed`;
+      await run(`DROP TABLE IF EXISTS ${name}`);
+      await run(`CREATE TABLE ${name} (id INT)`);
+      await run(`INSERT INTO ${name} VALUES (1), (2), (3)`);
+      await run(engine === 'postgres' ? `CREATE SCHEMA IF NOT EXISTS ${other}` : `CREATE DATABASE IF NOT EXISTS ${other}`);
+      try {
+        // A new session starts with the configured names, so its estimate is trusted.
+        await ok({ type: 'disconnect', connectionId: scoped.connectionId });
+        await run('SELECT 1');
+        expect(await estimate(name)).not.toBeNull();
+
+        await run(engine === 'postgres' ? `SET search_path TO ${other}, public` : `USE ${other}`);
+        expect(await estimate(name)).toBeNull();
+
+        await run(engine === 'postgres' ? 'RESET search_path' : `USE ${config.database}`);
+        expect(await estimate(name)).not.toBeNull();
+
+        await run(`CREATE TEMPORARY TABLE ${name} (id INT)`);
+        expect(await estimate(name)).toBeNull();
+      } finally {
+        await ok({ type: 'disconnect', connectionId: scoped.connectionId });
+        await run(`DROP TABLE IF EXISTS ${name}`);
+        await run(engine === 'postgres' ? `DROP SCHEMA ${other} CASCADE` : `DROP DATABASE ${other}`);
+        await ok({ type: 'disconnect', connectionId: scoped.connectionId });
+      }
+    });
+
     it.runIf(engine === 'postgres')('returns null quickly instead of deadlocking when the user transaction holds an exclusive table lock', async () => {
       const parent = `${table}_parent`;
       await ok({ type: 'execute', config, runId: 'lock-begin', sql: 'BEGIN', readWrite: false, window });

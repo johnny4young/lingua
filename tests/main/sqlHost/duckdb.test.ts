@@ -208,6 +208,13 @@ describe('sqlHost duckdb file driver', () => {
     });
     expect(estimate).not.toBeNull();
 
+    // A temporary table can shadow the real one, so the count could be about the wrong table.
+    await ok({ type: 'disconnect', connectionId: roConfig().connectionId });
+    const temporary = { ...roConfig(), readOnly: false, connectionId: 'ddb-temp' };
+    await ok({ type: 'execute', config: temporary, runId: 'temp', sql: 'CREATE TEMP TABLE events AS SELECT 1 AS id', readWrite: false, window });
+    expect(await ok({ type: 'estimate', config: temporary, sql: 'SELECT * FROM events WHERE id <= 50' })).toBeNull();
+    await ok({ type: 'disconnect', connectionId: 'ddb-temp' });
+
     const lifted = await ok<{ affectedRows?: number }>({
       type: 'execute',
       config: roConfig(),

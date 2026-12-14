@@ -418,6 +418,18 @@ export function createDuckdbDriver(load: () => Promise<DuckDbApi> = loadDefaultD
         });
       },
 
+      async nameContext() {
+        return track(async () =>
+          JSON.stringify(
+            await queryObjects(
+              activeConnection(),
+              `SELECT current_database() AS db, current_setting('search_path') AS path,
+                EXISTS (SELECT 1 FROM duckdb_tables() WHERE temporary) OR EXISTS (SELECT 1 FROM duckdb_views() WHERE temporary AND NOT internal) AS temp`
+            )
+          )
+        );
+      },
+
       async applyEdits(statements) {
         return track(async () => {
           const conn = activeConnection();

@@ -328,6 +328,11 @@ export async function openSqlServer(config: HostSessionConfig, socket?: () => Du
       }
     },
 
+    async nameContext() {
+      // Temporary tables need no check: their # prefix never matches a regular table.
+      return JSON.stringify((await run('SELECT DB_NAME() AS db, USER_NAME() AS usr'))[0]);
+    },
+
     async introspect(request) {
       // Waits on another session's lock fail instead of holding the Explorer.
       await run('SET LOCK_TIMEOUT 10000');
