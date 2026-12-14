@@ -89,6 +89,52 @@ describe('dirty file-backed tab session recovery', () => {
     expect(restored[1]?.isDirty).toBe(false);
   });
 
+  it.each([
+    ['the hash the draft was based on', 'hash-v1'],
+    ['no hash when the snapshot has none', undefined],
+  ])('restores a draft with %s, not the hash of the file on disk now', async (_name, diskHash) => {
+    const tab: FileTab = {
+      id: 'tab-1',
+      name: 'index.ts',
+      language: 'typescript',
+      content: 'draft on v1',
+      isDirty: true,
+      filePath: '/proj/index.ts',
+      rootId: 'root-1',
+      relativePath: 'index.ts',
+      ...(diskHash ? { diskHash } : {}),
+    };
+    useEditorStore.setState({ tabs: [tab], activeTabId: 'tab-1' });
+    useSessionStore.getState().saveSession();
+    useEditorStore.setState({ tabs: [], activeTabId: null });
+    reopenFile.mockResolvedValueOnce({ ok: true, rootId: 'r-new', fileRelativePath: 'index.ts' });
+    read.mockResolvedValueOnce('v2 written outside Lingua');
+
+    await useSessionStore.getState().restoreSession();
+
+    const restored = useEditorStore.getState().tabs[0];
+    expect(restored?.content).toBe('draft on v1');
+    expect(restored?.diskHash).toBe(diskHash);
+  });
+
+  it('flips sessionSnapshotEqual when the draft baseline changes', () => {
+    const draft: FileTab = {
+      id: 't1',
+      name: 'a.ts',
+      language: 'typescript',
+      content: 'draft',
+      isDirty: true,
+      filePath: '/proj/a.ts',
+      diskHash: 'hash-v1',
+    };
+    expect(
+      sessionSnapshotEqual(
+        { tabs: [draft], activeTabId: 't1' },
+        { tabs: [{ ...draft, diskHash: 'hash-v2' }], activeTabId: 't1' }
+      )
+    ).toBe(false);
+  });
+
   it('enforces per-file and total dirtyContent caps in saveSession', () => {
     const oversized: FileTab = {
       id: 'big',

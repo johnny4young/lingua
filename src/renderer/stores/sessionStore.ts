@@ -36,6 +36,8 @@ interface SessionTab {
   content: string;
   /** Bounded unsaved draft for dirty disk-backed code tabs so crashes do not drop edits. */
   dirtyContent?: string;
+  /** Hash of the file `dirtyContent` was edited from, so a later save still detects outside changes. */
+  diskHash?: string | null;
   /**
    * Display absolute path. Used at restore time only as an approval
    * lookup key for `fs:reopen-file`; the renderer never performs disk
@@ -239,7 +241,8 @@ function sessionTabEqual(a: FileTab, b: FileTab): boolean {
     // Notebook content is the last saved baseline, needed to recover dirty cells.
     // Disk-backed code tabs compare only their bounded dirty draft, if any.
     (a.filePath && a.kind !== 'notebook'
-      ? dirtyFileDraft(a) === dirtyFileDraft(b)
+      ? dirtyFileDraft(a) === dirtyFileDraft(b) &&
+        (dirtyFileDraft(a) === undefined || a.diskHash === b.diskHash)
       : a.content === b.content) &&
     a.runtimeMode === b.runtimeMode &&
     a.workflowMode === b.workflowMode &&
@@ -368,7 +371,7 @@ export const useSessionStore = create<SessionState>()(
             // Disk-backed tabs persist only the path (plus a bounded dirtyContent
             // draft when edited); restore re-reads via a freshly minted capability.
             content: tab.filePath && tab.kind !== 'notebook' ? '' : tab.content,
-            ...(dirtyContent !== undefined ? { dirtyContent } : {}),
+            ...(dirtyContent !== undefined ? { dirtyContent, diskHash: tab.diskHash } : {}),
             ...(tab.kind === 'notebook' ? { notebookDocumentHash: tab.notebookDocumentHash } : {}),
             filePath: tab.filePath,
             runtimeMode: tab.runtimeMode,
