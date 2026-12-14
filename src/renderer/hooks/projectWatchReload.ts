@@ -1,5 +1,6 @@
 import i18next from 'i18next';
 import { asRelativePath, asRootId } from '../../shared/fs/brandedIds';
+import { computeContentHash } from '../../shared/contentHash';
 import { useEditorStore } from '../stores/editorStore';
 import { useUIStore } from '../stores/uiStore';
 import type { FileTab } from '../types/editor';
@@ -115,6 +116,17 @@ async function applyReloadCandidate(
     return applyNotebookReloadCandidate(tab, candidate, confirmDirtyReload, alreadyConfirmed);
   }
   useEditorStore.getState().setTabContentFromDisk(candidate.tabId, candidate.diskSnapshot);
+  void computeContentHash(candidate.diskSnapshot)
+    .then(diskHash => {
+      useEditorStore.setState(state => ({
+        tabs: state.tabs.map(t =>
+          t.id === candidate.tabId && !t.isDirty && t.content === candidate.diskSnapshot
+            ? { ...t, diskHash }
+            : t
+        ),
+      }));
+    })
+    .catch(() => {});
   return true;
 }
 

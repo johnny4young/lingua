@@ -317,11 +317,14 @@ export async function openSqlServer(config: HostSessionConfig, socket?: () => Du
 
     async estimateRows(sql) {
       try {
+        await run('SET LOCK_TIMEOUT 2000');
         const rows = await plan(sql);
         const estimate = Number(rows[0]?.EstimateRows);
         return Number.isFinite(estimate) ? Math.round(estimate) : null;
       } catch {
         return null;
+      } finally {
+        await run('SET LOCK_TIMEOUT -1').catch(() => undefined);
       }
     },
 

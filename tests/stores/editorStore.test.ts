@@ -542,10 +542,11 @@ describe('editorStore', () => {
       expect(tabs[0].name).toBe('script.py');
       expect(tabs[0].language).toBe('python');
       expect(tabs[0].isDirty).toBe(false);
-      expect(window.lingua.fs.write).toHaveBeenCalledWith(
+      expect(window.lingua.fs.writeDocument).toHaveBeenCalledWith(
         'root-save-1',
         'script.py',
-        'print("saved")'
+        'print("saved")',
+        expect.anything()
       );
     });
 
@@ -656,7 +657,9 @@ describe('editorStore', () => {
         rootPath: '/saved',
         fileRelativePath: 'script.py',
       });
-      (window.lingua.fs.write as ReturnType<typeof vi.fn>).mockResolvedValue(false);
+      (window.lingua.fs.writeDocument as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+        new Error('')
+      );
 
       const tab = createDefaultTab('python');
       useEditorStore.getState().addTab(tab);
@@ -703,7 +706,7 @@ describe('editorStore', () => {
           values: { name: tab.name },
           detail: 'formatter crashed',
         });
-        expect(window.lingua.fs.write).not.toHaveBeenCalled();
+        expect(window.lingua.fs.writeDocument).not.toHaveBeenCalled();
         expect(window.lingua.fs.revokeRoot).toHaveBeenCalledWith('root-format-fail');
       } finally {
         useSettingsStore.setState({ formatOnSave: false });
@@ -746,10 +749,11 @@ describe('editorStore', () => {
 
         await useEditorStore.getState().saveActiveTab();
 
-        expect(window.lingua.fs.write).toHaveBeenCalledWith(
+        expect(window.lingua.fs.writeDocument).toHaveBeenCalledWith(
           'root-fmt-1',
           'demo.js',
-          'const x = 1;\n'
+          'const x = 1;\n',
+          null
         );
         const { tabs } = useEditorStore.getState();
         expect(tabs[0]?.content).toBe('const x = 1;\n');
@@ -771,7 +775,12 @@ describe('editorStore', () => {
 
       await useEditorStore.getState().saveActiveTab();
 
-      expect(window.lingua.fs.write).toHaveBeenCalledWith('root-raw', 'raw.js', 'const  x=1\n');
+      expect(window.lingua.fs.writeDocument).toHaveBeenCalledWith(
+        'root-raw',
+        'raw.js',
+        'const  x=1\n',
+        null
+      );
     });
 
     it('falls back to the original content and pushes a status notice on parse errors', async () => {
@@ -791,10 +800,11 @@ describe('editorStore', () => {
 
         await useEditorStore.getState().saveActiveTab();
 
-        expect(window.lingua.fs.write).toHaveBeenCalledWith(
+        expect(window.lingua.fs.writeDocument).toHaveBeenCalledWith(
           'root-broken',
           'broken.json',
-          '{bad json'
+          '{bad json',
+          null
         );
         const notice = useUIStore.getState().statusNotice;
         expect(notice?.messageKey).toBe('editor.formatOnSave.parseError');
@@ -820,10 +830,11 @@ describe('editorStore', () => {
 
         await useEditorStore.getState().saveActiveTab();
 
-        expect(window.lingua.fs.write).toHaveBeenCalledWith(
+        expect(window.lingua.fs.writeDocument).toHaveBeenCalledWith(
           'root-yaml',
           'data.yaml',
-          'a:   1\nb:   2'
+          'a:   1\nb:   2',
+          null
         );
       } finally {
         useSettingsStore.setState({ formatOnSave: false });
@@ -842,18 +853,18 @@ describe('editorStore', () => {
     });
 
     it('keeps a run outcome that settled while the write was in flight', async () => {
-      let finishWrite!: (ok: boolean) => void;
-      (window.lingua.fs.write as ReturnType<typeof vi.fn>).mockReturnValue(
-        new Promise<boolean>(resolve => (finishWrite = resolve))
+      let finishWrite!: (result: { status: 'saved'; hash: string }) => void;
+      (window.lingua.fs.writeDocument as ReturnType<typeof vi.fn>).mockReturnValueOnce(
+        new Promise<{ status: 'saved'; hash: string }>(resolve => (finishWrite = resolve))
       );
       const tab = savedJsTab({ executionState: 'running' });
       useEditorStore.getState().addTab(tab);
       useEditorStore.getState().updateContent(tab.id, 'throw 1');
 
       const saving = useEditorStore.getState().saveTabById(tab.id);
-      await vi.waitFor(() => expect(window.lingua.fs.write).toHaveBeenCalled());
+      await vi.waitFor(() => expect(window.lingua.fs.writeDocument).toHaveBeenCalled());
       useEditorStore.getState().setTabExecutionState(tab.id, 'error', 'Uncaught 1');
-      finishWrite(true);
+      finishWrite({ status: 'saved', hash: 'a'.repeat(64) });
       expect(await saving).toBe(true);
 
       expect(useEditorStore.getState().tabs[0]).toMatchObject({
@@ -874,17 +885,17 @@ describe('editorStore', () => {
     });
 
     it('does not revive a one-shot timeout consumed during the save', async () => {
-      let finishWrite!: (ok: boolean) => void;
-      (window.lingua.fs.write as ReturnType<typeof vi.fn>).mockReturnValue(
-        new Promise<boolean>(resolve => (finishWrite = resolve))
+      let finishWrite!: (result: { status: 'saved'; hash: string }) => void;
+      (window.lingua.fs.writeDocument as ReturnType<typeof vi.fn>).mockReturnValueOnce(
+        new Promise<{ status: 'saved'; hash: string }>(resolve => (finishWrite = resolve))
       );
       const tab = savedJsTab({ nextRunTimeoutOverrideMs: 60_000 });
       useEditorStore.getState().addTab(tab);
 
       const saving = useEditorStore.getState().saveTabById(tab.id);
-      await vi.waitFor(() => expect(window.lingua.fs.write).toHaveBeenCalled());
+      await vi.waitFor(() => expect(window.lingua.fs.writeDocument).toHaveBeenCalled());
       useEditorStore.getState().setTabNextRunTimeoutOverride(tab.id, null);
-      finishWrite(true);
+      finishWrite({ status: 'saved', hash: 'a'.repeat(64) });
       await saving;
 
       expect(useEditorStore.getState().tabs[0]).not.toHaveProperty('nextRunTimeoutOverrideMs');
@@ -959,10 +970,11 @@ describe('editorStore', () => {
         const closed = await useEditorStore.getState().closeTab(tab.id);
 
         expect(closed).toBe(true);
-        expect(window.lingua.fs.write).toHaveBeenCalledWith(
+        expect(window.lingua.fs.writeDocument).toHaveBeenCalledWith(
           'root-close',
           'close-me.js',
-          'const x = 1;\n'
+          'const x = 1;\n',
+          null
         );
         expect(useEditorStore.getState().tabs).toHaveLength(0);
       } finally {
@@ -980,10 +992,12 @@ describe('editorStore', () => {
       };
       useEditorStore.getState().addTab(tab);
       useEditorStore.getState().updateContent(tab.id, 'const a = 1;');
-      (window.lingua.fs.write as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
-        useEditorStore.getState().updateContent(tab.id, 'const a = 2;');
-        return true;
-      });
+      (window.lingua.fs.writeDocument as ReturnType<typeof vi.fn>).mockImplementationOnce(
+        async () => {
+          useEditorStore.getState().updateContent(tab.id, 'const a = 2;');
+          return { status: 'saved', hash: 'a'.repeat(64) };
+        }
+      );
 
       await expect(useEditorStore.getState().closeTab(tab.id)).resolves.toBe(false);
       expect(useEditorStore.getState().tabs[0]?.content).toBe('const a = 2;');
@@ -992,7 +1006,7 @@ describe('editorStore', () => {
 
     it('reports a rejected write and keeps the tab open', async () => {
       (window.lingua.confirmCloseTab as ReturnType<typeof vi.fn>).mockResolvedValue(0);
-      (window.lingua.fs.write as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      (window.lingua.fs.writeDocument as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
         new Error('EACCES: permission denied')
       );
       const tab: ReturnType<typeof createDefaultTab> = {

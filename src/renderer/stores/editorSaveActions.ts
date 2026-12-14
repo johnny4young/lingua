@@ -1,7 +1,7 @@
 import { flushNotebookDocumentDrafts } from './notebookDocumentDrafts';
 import { notebookDocumentSnapshot } from './notebookDocumentPersistence';
 import { withDocumentWriteLock } from '../../shared/documentWrite';
-import type { EditorState } from '../types/editor';
+import type { EditorState, SaveTabOptions } from '../types/editor';
 import type { EditorGet, EditorSet } from './editorStoreContext';
 import { emitCommand } from './commandBus';
 
@@ -16,9 +16,17 @@ export function createSaveActions(
   EditorState,
   'openFile' | 'openFileFromDisk' | 'saveActiveTab' | 'saveActiveTabAs' | 'saveTabById'
 > {
-  const saveTab = async (id: string, forceSaveAs = false, snapshot?: string | null) => {
+  const saveTab = async (
+    id: string,
+    forceSaveAs = false,
+    snapshot?: string | null,
+    options?: SaveTabOptions
+  ) => {
     const { createDocumentSaveAction } = await import('./editorDocumentSave');
-    return createDocumentSaveAction(set, get)(id, forceSaveAs, snapshot);
+    const action = createDocumentSaveAction(set, get);
+    return options !== undefined
+      ? action(id, forceSaveAs, snapshot, options)
+      : action(id, forceSaveAs, snapshot);
   };
   const openActions = async () => {
     const { createDocumentOpenActions } = await import('./editorDocumentOpen');
@@ -47,8 +55,12 @@ export function createSaveActions(
       await saveTabById(activeTabId, true);
     },
 
-    saveTabById: (id, forceSaveAs = false) => {
-      if (get().tabs.find(t => t.id === id)?.kind !== 'notebook') return saveTab(id, forceSaveAs);
+    saveTabById: (id, forceSaveAs = false, options?: SaveTabOptions) => {
+      if (get().tabs.find(t => t.id === id)?.kind !== 'notebook') {
+        return withDocumentWriteLock(`code-tab:${id}`, () =>
+          saveTab(id, forceSaveAs, undefined, options)
+        );
+      }
       // Freeze the user's request before lock queueing or any lazy module load.
       flushNotebookDocumentDrafts(id);
       const snapshot = notebookDocumentSnapshot(id);

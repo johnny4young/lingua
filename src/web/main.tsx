@@ -27,39 +27,23 @@ import {
 import { installE2eHooks } from '../renderer/testing/e2eHooks';
 import {
   applyRecoveryStateAttr,
-  buildCrashFingerprint,
-  markCrashOnNextBoot,
-  recordCrash,
+  quarantineSessionSnapshot,
   resolveRecoveryState,
   scheduleRecoveryMarksClear,
 } from '../renderer/utils/safeBoot';
+import { installGlobalErrorListeners } from '../renderer/utils/globalErrorListeners';
 import '../renderer/index.css';
 import { markBootPhase } from '../renderer/utils/bootTimings';
 
-// Mirror the boot recovery state on `<html data-recovery-state>`
-// and install global error listeners so async + event-handler errors
-// (which React boundaries do not catch) feed the same crash counter
-// + safe-mode mark. Runs synchronously before createRoot.
-//
-// Fingerprint dedupes against the boundary's componentDidCatch path —
-// under React StrictMode a single render-time throw can fire both
-// paths, which would otherwise double-count toward the boot-loop
-// threshold.
-applyRecoveryStateAttr(resolveRecoveryState());
-const onUncaughtError = (event: ErrorEvent | PromiseRejectionEvent) => {
-  const error =
-    event instanceof ErrorEvent
-      ? event.error ?? new Error(event.message)
-      : (event as PromiseRejectionEvent).reason;
-  try {
-    markCrashOnNextBoot();
-    recordCrash(Date.now(), buildCrashFingerprint(error));
-  } catch {
-    // ignore — quota / SecurityError in private mode is non-fatal.
-  }
-};
-window.addEventListener('error', onUncaughtError);
-window.addEventListener('unhandledrejection', onUncaughtError);
+// Mirror the boot recovery state on `<html data-recovery-state>`, quarantine
+// the prior session snapshot if starting in safe mode, and install filtered
+// global error listeners synchronously before createRoot.
+const bootRecoveryState = resolveRecoveryState();
+applyRecoveryStateAttr(bootRecoveryState);
+if (bootRecoveryState === 'safe') {
+  quarantineSessionSnapshot();
+}
+installGlobalErrorListeners();
 
 // Service Worker — built web bundles only. In dev (`dev:web` /
 // `dev:web:pro` on the shared :5174 scope) a cache-first SW pins the
