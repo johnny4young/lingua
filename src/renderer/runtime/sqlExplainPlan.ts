@@ -84,12 +84,13 @@ function toNodes(value: unknown, analyzed: boolean, path: string): SqlPlanNode[]
   if (!isRecord(value)) return [];
   const name = String(value['operator_name'] ?? value['operator_type'] ?? value['name'] ?? '').trim();
   const children = toNodes(value['children'], analyzed, path);
-  if (name === '' || name === 'EXPLAIN_ANALYZE' || isInternalProjection(name, value['extra_info'])) {
+  if (name === '' || name === 'EXPLAIN_ANALYZE' || name === 'RESULT_COLLECTOR' || (analyzed && name === 'EXECUTE') || isInternalProjection(name, value['extra_info'])) {
     return children;
   }
   const { details, estimated } = detailLines(value['extra_info']);
-  const timing = finiteNumber(value['operator_timing']);
-  const cardinality = finiteNumber(value['operator_cardinality']);
+  // DuckDB 1.4 emits `operator_timing` / `operator_cardinality`; DuckDB 2.0 emits `timing` / `intermediate_rows`.
+  const timing = finiteNumber(value['operator_timing'] ?? value['timing']);
+  const cardinality = finiteNumber(value['operator_cardinality'] ?? value['intermediate_rows']);
   const rows = analyzed ? (cardinality ?? estimated) : estimated;
   return [
     {
@@ -107,7 +108,7 @@ function toNodes(value: unknown, analyzed: boolean, path: string): SqlPlanNode[]
 function sumRawTiming(value: unknown): number {
   if (Array.isArray(value)) return value.reduce((total: number, item) => total + sumRawTiming(item), 0);
   if (!isRecord(value)) return 0;
-  return (finiteNumber(value['operator_timing']) ?? 0) + sumRawTiming(value['children']);
+  return (finiteNumber(value['operator_timing'] ?? value['timing']) ?? 0) + sumRawTiming(value['operator'] ?? value['children']);
 }
 
 /** Reads the `explain_value` JSON of an EXPLAIN (FORMAT JSON) result; null when it is not a plan. */
@@ -120,12 +121,14 @@ export function parseExplainRows(rows: ReadonlyArray<Record<string, unknown>>, a
   } catch {
     return null;
   }
-  const roots = toNodes(isRecord(json) ? json['children'] : json, analyzed, 'n');
+  const roots = toNodes(isRecord(json) ? (json['operator'] ?? json['children']) : json, analyzed, 'n');
   if (roots.length === 0) return null;
   if (!analyzed) return { analyzed, roots };
   const top = isRecord(json) ? json : {};
-  const latency = finiteNumber(top['latency']);
-  const peak = finiteNumber(top['system_peak_buffer_memory']);
+  const queryInfo = isRecord(top['query']) ? top['query'] : undefined;
+  const systemInfo = isRecord(top['system']) ? top['system'] : undefined;
+  const latency = finiteNumber(top['latency'] ?? queryInfo?.['total_time']);
+  const peak = finiteNumber(top['system_peak_buffer_memory'] ?? systemInfo?.['peak_buffer_memory']);
   return {
     analyzed,
     roots,

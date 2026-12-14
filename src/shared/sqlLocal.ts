@@ -11,7 +11,7 @@ export type SqlLocalEnginePreference = 'native' | 'wasm';
 
 export interface SqlLocalStatus {
   available: boolean;
-  /** DuckDB's version once the engine has started, e.g. `v1.4.5`. */
+  /** DuckDB's version once the engine has started, e.g. `v2.0.1`. */
   version?: string;
 }
 

@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -60,9 +60,9 @@ afterEach(async () => {
 });
 
 describe('native Local SQL engine', () => {
-  it('opens in memory with DuckDB 1.4.5 and the extensions WASM loads', async () => {
+  it('opens in memory with DuckDB 2.0.1 and the extensions WASM loads', async () => {
     const { opened, query } = await openEngine();
-    expect(opened).toMatchObject({ storageMode: 'memory', version: 'v1.4.5', filesDir: pathsFor(1).files });
+    expect(opened).toMatchObject({ storageMode: 'memory', version: 'v2.0.1', filesDir: pathsFor(1).files });
     const result = await query("SELECT now() - INTERVAL 1 DAY > TIMESTAMPTZ '2000-01-01' AS icu, '{\"a\":1}'::JSON->>'a' AS json, current_setting('TimeZone') AS tz");
     expect(result.rows).toEqual([{ icu: true, json: '1', tz: expect.any(String) }]);
     expect(result.rows[0]?.tz).not.toBe('');
@@ -262,6 +262,25 @@ describe('native Local SQL engine', () => {
       for await (const item of engine.handlers.rows(owner, connectionId, 'SELECT * FROM missing_table', context)) void item;
     })();
     await expect(failed).rejects.toMatchObject({ name: 'SqlHostError', detail: { message: expect.stringContaining('missing_table') } });
+
+    // Concurrent queries, streams, next, and close-stream on one connection serialize cleanly without Resource In Use errors.
+    const [q1, s1, q2] = await Promise.all([
+      ok<SqlLocalQueryResult>({ type: 'query', owner, connectionId, sql: 'SELECT 1 AS n' }),
+      ok<SqlLocalStreamOpened>({ type: 'stream', owner, connectionId, sql: 'SELECT range AS n FROM range(3000)' }),
+      ok<SqlLocalQueryResult>({ type: 'query', owner, connectionId, sql: 'SELECT 2 AS n' }),
+    ]);
+    expect(q1.rows).toEqual([{ n: 1 }]);
+    expect(s1.columns).toEqual([{ name: 'n', type: 'Int64' }]);
+    expect(q2.rows).toEqual([{ n: 2 }]);
+
+    const s2 = await ok<SqlLocalStreamOpened>({ type: 'stream', owner, connectionId, sql: 'SELECT range AS n FROM range(5000)' });
+    const [batch, q3] = await Promise.all([
+      ok<unknown[] | null>({ type: 'next', owner, streamId: s2.streamId }),
+      ok<SqlLocalQueryResult>({ type: 'query', owner, connectionId, sql: 'SELECT 3 AS n' }),
+      ok({ type: 'close-stream', owner, streamId: s2.streamId }),
+    ]);
+    expect(batch?.length).toBeGreaterThan(0);
+    expect(q3.rows).toEqual([{ n: 3 }]);
   });
 
   it('answers a closed id with an ordinary error and only a missing engine with engine-gone', async () => {
@@ -312,7 +331,7 @@ describe('native Local SQL engine', () => {
     const { query } = await openEngine();
     const paths = pathsFor(1);
     const granted = (await query("SELECT current_setting('allowed_directories')::VARCHAR AS dirs")).rows[0]!.dirs as string;
-    expect(granted.slice(1, -1).split(', ').sort()).toEqual([`${paths.files}${path.sep}`, `${paths.temp}${path.sep}`].sort());
+    expect(granted.slice(1, -1).split(', ').sort()).toEqual([`${realpathSync(paths.files)}${path.sep}`, `${realpathSync(paths.temp)}${path.sep}`].sort());
     await expect(query(`COPY (SELECT 1) TO '${path.join(paths.temp, '..', 'x.csv')}'`)).rejects.toThrow(/Permission/i);
     expect((await query('SELECT count(*)::INTEGER AS n FROM (SELECT range FROM range(1000) ORDER BY random())')).rows).toEqual([{ n: 1000 }]);
   });

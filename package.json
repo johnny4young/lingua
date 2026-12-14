@@ -182,7 +182,7 @@
   },
   "dependencies": {
     "@clickhouse/client": "1.26.0",
-    "@duckdb/node-api": "1.4.5-r.1",
+    "@duckdb/node-api": "2.0.1-r.1",
     "@modelcontextprotocol/node": "2.1.2",
     "@modelcontextprotocol/server": "2.4.0",
     "electron-updater": "^6.8.11",

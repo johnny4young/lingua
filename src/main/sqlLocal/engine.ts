@@ -43,8 +43,8 @@ interface Connection {
   engineId: string;
   connection: DuckDBConnection;
   stream: Stream | null;
-  /** The DuckDB call in flight; a close waits for it so the binding never frees a busy connection. */
-  busy: Promise<unknown> | null;
+  /** Serializes DuckDB calls and stream teardown on one connection so closeSync() never races an in-flight call. */
+  queue: Promise<unknown>;
 }
 
 interface Engine {
@@ -53,6 +53,8 @@ interface Engine {
   instance: DuckDBInstance;
   persistent: boolean;
   paths: LocalPaths;
+  /** Canonical path of `paths.files` so error scrubbing strips DuckDB 2.0 realpath-resolved prefixes too. */
+  realFilesDir: string;
   connections: Map<string, Connection>;
   /** Bytes of each registered file, against the engine's quota. */
   files: Map<string, number>;
@@ -226,11 +228,14 @@ export function createSqlLocalEngine(load: () => Promise<NodeApi>, readPointer?:
     throw ownsEngine(owner) ? closedConnection() : gone();
   };
 
-  const filesDirsOf = (owner: number) => [...engines.values()].filter(engine => engine.owner === owner).map(engine => engine.paths.files);
-  const filesDirOf = (connection: Connection) => {
-    const folder = engines.get(connection.engineId)?.paths.files;
-    return folder ? [folder] : [];
+  const filesDirsFor = (engine: Engine | undefined): string[] => {
+    if (!engine) return [];
+    if (engine.realFilesDir === engine.paths.files) return [engine.paths.files];
+    // Longest first so `/private/var/...` is stripped before its `/var/...` suffix on macOS.
+    return [engine.realFilesDir, engine.paths.files].sort((a, b) => b.length - a.length);
   };
+  const filesDirsOf = (owner: number) => [...engines.values()].filter(engine => engine.owner === owner).flatMap(filesDirsFor);
+  const filesDirOf = (connection: Connection) => filesDirsFor(engines.get(connection.engineId));
   // Opens, terminations and releases run one at a time, so two opens never both claim the database file.
   let lifecycle: Promise<unknown> = Promise.resolve();
   const serially = <T>(work: () => Promise<T>): Promise<T> => {
@@ -239,34 +244,57 @@ export function createSqlLocalEngine(load: () => Promise<NodeApi>, readPointer?:
     return next;
   };
 
-  async function run<T>(entry: Connection, work: () => Promise<T>): Promise<T> {
-    const pending = work();
-    entry.busy = pending;
+  function enqueue<T>(entry: Connection, work: () => Promise<T>): Promise<T> {
+    const next = entry.queue.then(work, work);
+    entry.queue = next.catch(() => undefined);
+    return next;
+  }
+
+  function run<T>(entry: Connection, work: () => Promise<T>): Promise<T> {
+    return enqueue(entry, async () => {
+      try {
+        return await work();
+      } catch (error) {
+        throw new LocalError(messageOf(error, filesDirOf(entry)));
+      }
+    });
+  }
+
+  function closeResult(result: DuckDBResult | undefined): void {
+    if (!result) return;
     try {
-      return await pending;
-    } catch (error) {
-      throw new LocalError(messageOf(error, filesDirOf(entry)));
-    } finally {
-      if (entry.busy === pending) entry.busy = null;
+      result.closeSync();
+    } catch {
+      /* already closed or invalidated with its connection */
     }
   }
 
-  function dropStream(entry: Connection): void {
-    if (!entry.stream) return;
-    streams.delete(entry.stream.id);
+  function detachStream(entry: Connection): Stream | null {
+    const current = entry.stream;
+    if (!current) return null;
+    streams.delete(current.id);
     entry.stream = null;
+    return current;
+  }
+
+  // On DuckDB 2.0, an undrained streaming result blocks its connection until `closeSync()`.
+  // Call only from inside `enqueue(entry, ...)` or after draining `entry.queue`.
+  function closeActiveStreamSync(entry: Connection): void {
+    const current = detachStream(entry);
+    closeResult(current?.result);
   }
 
   async function closeConnection(entry: Connection): Promise<void> {
     if (!connections.delete(entry.id)) return;
-    dropStream(entry);
+    const active = detachStream(entry);
     engines.get(entry.engineId)?.connections.delete(entry.id);
     try {
       entry.connection.interrupt();
     } catch {
       /* nothing was running */
     }
-    await entry.busy?.catch(() => undefined);
+    await entry.queue.catch(() => undefined);
+    closeResult(active?.result);
     try {
       entry.connection.closeSync();
     } catch {
@@ -293,6 +321,7 @@ export function createSqlLocalEngine(load: () => Promise<NodeApi>, readPointer?:
     await releaseOwner(owner);
     const { DuckDBInstance } = await load();
     await Promise.all([freshFolder(paths.files), freshFolder(paths.temp)]);
+    const realFilesDir = await realpath(paths.files).catch(() => paths.files);
     const config = {
       autoinstall_known_extensions: 'false',
       autoload_known_extensions: 'false',
@@ -337,7 +366,7 @@ export function createSqlLocalEngine(load: () => Promise<NodeApi>, readPointer?:
     } finally {
       setup.closeSync();
     }
-    const engine: Engine = { id: randomUUID(), owner, instance, persistent: storageMode === 'opfs', paths, connections: new Map(), files: new Map() };
+    const engine: Engine = { id: randomUUID(), owner, instance, persistent: storageMode === 'opfs', paths, realFilesDir, connections: new Map(), files: new Map() };
     engines.set(engine.id, engine);
     return {
       engineId: engine.id,
@@ -351,7 +380,7 @@ export function createSqlLocalEngine(load: () => Promise<NodeApi>, readPointer?:
   async function connect(owner: number, engineId: string): Promise<string> {
     const engine = engineFor(owner, engineId);
     if (engine.connections.size >= SQL_LOCAL_MAX_CONNECTIONS) throw new LocalError('Too many open SQL connections.');
-    const entry: Connection = { id: randomUUID(), engineId, connection: await engine.instance.connect(), stream: null, busy: null };
+    const entry: Connection = { id: randomUUID(), engineId, connection: await engine.instance.connect(), stream: null, queue: Promise.resolve() };
     // The engine may have closed while DuckDB connected.
     if (!engines.has(engineId)) {
       entry.connection.closeSync();
@@ -367,41 +396,53 @@ export function createSqlLocalEngine(load: () => Promise<NodeApi>, readPointer?:
   async function query(owner: number, connectionId: string, sql: string): Promise<SqlLocalQueryResult> {
     const entry = connectionFor(owner, connectionId);
     const engine = engines.get(entry.engineId)!;
-    dropStream(entry);
     return run(entry, async () => {
+      if (connections.get(entry.id) !== entry) throw closedConnection();
+      closeActiveStreamSync(entry);
       const preparedSql = await prepareAndValidateSql(engine, sql);
+      if (connections.get(entry.id) !== entry) throw closedConnection();
       const result = await entry.connection.run(preparedSql);
-      const names = result.columnNames();
-      const types: DuckDBType[] = result.columnTypes();
-      const columns = columnsOf(names, types);
-      const converters = types.map(cellConverter);
-      const accumulator = createRowAccumulator(fieldsOf(columns));
-      let rowCount = 0;
-      for (let chunk = await result.fetchChunk(); chunk && chunk.rowCount > 0; chunk = await result.fetchChunk()) {
-        rowCount += chunk.rowCount;
-        const rows = chunkRows(chunk, names, types, converters, readPointer);
-        for (let index = 0; index < rows.rowCount && !accumulator.isFull(); index += 1) accumulator.add([rows.row(index)]);
+      try {
+        const names = result.columnNames();
+        const types: DuckDBType[] = result.columnTypes();
+        const columns = columnsOf(names, types);
+        const converters = types.map(cellConverter);
+        const accumulator = createRowAccumulator(fieldsOf(columns));
+        let rowCount = 0;
+        for (let chunk = await result.fetchChunk(); chunk && chunk.rowCount > 0; chunk = await result.fetchChunk()) {
+          rowCount += chunk.rowCount;
+          const rows = chunkRows(chunk, names, types, converters, readPointer);
+          for (let index = 0; index < rows.rowCount && !accumulator.isFull(); index += 1) accumulator.add([rows.row(index)]);
+        }
+        return { columns, rows: accumulator.rows, rowCount, tooLarge: accumulator.isFull() && accumulator.rows.length < rowCount };
+      } finally {
+        closeResult(result);
       }
-      return { columns, rows: accumulator.rows, rowCount, tooLarge: accumulator.isFull() && accumulator.rows.length < rowCount };
     });
   }
 
   async function stream(owner: number, connectionId: string, sql: string): Promise<SqlLocalStreamOpened> {
     const entry = connectionFor(owner, connectionId);
     const engine = engines.get(entry.engineId)!;
-    dropStream(entry);
-    if ([...streams.values()].filter(found => found.owner === owner).length >= SQL_LOCAL_MAX_STREAMS) throw new LocalError('Too many open SQL results.');
     return run(entry, async () => {
-      const preparedSql = await prepareAndValidateSql(engine, sql);
-      const result = await entry.connection.stream(preparedSql);
-      // Closed while DuckDB started the result: the binding frees it once nothing holds it.
       if (connections.get(entry.id) !== entry) throw closedConnection();
-      const names = result.columnNames();
-      const types = result.columnTypes();
-      const opened: Stream = { id: randomUUID(), owner, result, names, types, converters: types.map(cellConverter), pending: null };
-      entry.stream = opened;
-      streams.set(opened.id, { owner, connection: entry });
-      return { streamId: opened.id, columns: columnsOf(names, types) };
+      closeActiveStreamSync(entry);
+      if ([...streams.values()].filter(found => found.owner === owner).length >= SQL_LOCAL_MAX_STREAMS) throw new LocalError('Too many open SQL results.');
+      const preparedSql = await prepareAndValidateSql(engine, sql);
+      if (connections.get(entry.id) !== entry) throw closedConnection();
+      const result = await entry.connection.stream(preparedSql);
+      try {
+        if (connections.get(entry.id) !== entry) throw closedConnection();
+        const names = result.columnNames();
+        const types = result.columnTypes();
+        const opened: Stream = { id: randomUUID(), owner, result, names, types, converters: types.map(cellConverter), pending: null };
+        entry.stream = opened;
+        streams.set(opened.id, { owner, connection: entry });
+        return { streamId: opened.id, columns: columnsOf(names, types) };
+      } catch (error) {
+        closeResult(result);
+        throw error;
+      }
     });
   }
 
@@ -411,10 +452,18 @@ export function createSqlLocalEngine(load: () => Promise<NodeApi>, readPointer?:
     const entry = found.connection;
     const current = entry.stream!;
     return run(entry, async () => {
+      if (connections.get(entry.id) !== entry) throw closedConnection();
+      if (entry.stream !== current) throw closedResult();
       if (!current.pending || current.pending.next >= current.pending.rows.rowCount) {
-        const chunk = await current.result.fetchChunk();
+        let chunk;
+        try {
+          chunk = await current.result.fetchChunk();
+        } catch (error) {
+          if (entry.stream === current) closeActiveStreamSync(entry);
+          throw error;
+        }
         if (!chunk || chunk.rowCount === 0) {
-          if (entry.stream === current) dropStream(entry);
+          if (entry.stream === current) closeActiveStreamSync(entry);
           return null;
         }
         current.pending = { rows: chunkRows(chunk, current.names, current.types, current.converters, readPointer), next: 0 };
@@ -497,7 +546,12 @@ export function createSqlLocalEngine(load: () => Promise<NodeApi>, readPointer?:
         return next(request.owner, request.streamId);
       case 'close-stream': {
         const found = streams.get(request.streamId);
-        if (found && found.owner === request.owner && found.connection.stream?.id === request.streamId) dropStream(found.connection);
+        if (found && found.owner === request.owner) {
+          const entry = found.connection;
+          await enqueue(entry, async () => {
+            if (entry.stream?.id === request.streamId) closeActiveStreamSync(entry);
+          });
+        }
         return null;
       }
       case 'cancel':

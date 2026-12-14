@@ -39,11 +39,13 @@ is an ordinary error; only a missing engine or a stopped process answers
 `engine-gone`, which makes the renderer open a new engine.
 
 **Package.** `@duckdb/node-api`, the binding DuckDB Labs maintains, pinned to
-`1.4.5-r.1` on the `1.4` LTS line (alongside `@duckdb/duckdb-wasm` 1.32.0 on
-DuckDB 1.4.3), so both engines stay on the same 1.4 SQL dialect (native and
-WASM keep separate database files). DuckDB 2.0 is intentionally deferred on
-desktop until a stable `@duckdb/duckdb-wasm` release based on DuckDB 2.0 is
-available so web/desktop parity is preserved. `@duckdb/node-api` is N-API, so
+`2.0.1-r.1` (while `@duckdb/duckdb-wasm` stays on 1.32.0 / DuckDB 1.4.3 until a
+stable 2.0 WASM release ships; native and WASM keep separate database files).
+DuckDB 2.0 reads and writes existing 1.4 `.duckdb` files cleanly while preserving
+their storage format, closes undrained streaming results via `result.closeSync()`
+before the connection runs another statement, reports bare `NULL` as `SQLNULL`
+(`Null`), and emits full-token caret spans in syntax/binder errors.
+`@duckdb/node-api` is N-API, so
 Electron needs no rebuild, and ships prebuilt per platform without install
 scripts. The older `duckdb` package is deprecated; building DuckDB ourselves or
 binding the C API through FFI would add a toolchain and a maintenance burden for
@@ -132,18 +134,19 @@ disk, about 15 MB compressed).
 
 | Platform package | Size | Notes |
 |---|---|---|
-| darwin-arm64 | 111 MB | Universal library; thinned to arm64 53 MB, 45 MB with `strip -x` |
-| darwin-x64 | 111 MB | Universal library; thinned the same way |
+| darwin-arm64 | 62 MB | Single-architecture arm64 library (stripped with `strip -x`) |
+| darwin-x64 | 65 MB | Single-architecture x86_64 library (stripped with `strip -x`) |
 | linux-x64 | 65 MB | |
 | win32-x64 | 35 MB | |
 
 The change that ships it moves the package to `dependencies`, keeps only the
 target's binding package, unpacks it from app.asar (`duckdb.node` loads
-`libduckdb` from its own folder), thins and strips the macOS library in an
+`libduckdb` from its own folder), thins any universal macOS library if present
+and strips local symbols in an
 afterPack hook, and lets electron-builder sign it with the app identity and
 hardened runtime; notarization covers it like any other Mach-O. The existing
 entitlements suffice. Windows signs `duckdb.dll` through the existing hook.
-`1.4.5-r.1` includes `@duckdb/node-bindings-win32-arm64`, while official Windows
+`2.0.1-r.1` includes `@duckdb/node-bindings-win32-arm64`, while official Windows
 releases currently package only `x64` (so Windows-on-ARM machines run the `x64`
 build under emulation until a native `win32-arm64` installer target is added).
 

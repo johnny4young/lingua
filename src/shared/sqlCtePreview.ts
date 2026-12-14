@@ -213,12 +213,24 @@ const EXTENSION_FILE = /\.(?:xlsx?|sqlite3?|db|gpkg|shp|geojson|fgb|kml|avro|arr
 
 export type AstNode = Record<string, unknown>;
 export const isAstNode = (value: unknown): value is AstNode => typeof value === 'object' && value !== null && !Array.isArray(value);
-const astChildren = (node: AstNode): unknown[] => (Array.isArray(node['children']) ? node['children'] : []);
+/** Child expressions of a serialized DuckDB node across 1.4 (`children`) and 2.0 (`arguments`). */
+export const astChildren = (node: AstNode): unknown[] => {
+  if (Array.isArray(node['children'])) return node['children'];
+  if (Array.isArray(node['arguments'])) {
+    return node['arguments'].map((arg) => (isAstNode(arg) && 'expression' in arg ? arg['expression'] : arg));
+  }
+  return [];
+};
 // DuckDB serializes a quoted or schema-qualified call with its bare name.
 export const functionName = (node: AstNode) => String(node['function_name'] ?? '').toLowerCase();
 const stringConstant = (node: unknown): string | undefined => {
-  const value = isAstNode(node) && node['class'] === 'CONSTANT' && isAstNode(node['value']) ? node['value']['value'] : undefined;
-  return typeof value === 'string' ? value : undefined;
+  if (!isAstNode(node) || node['class'] !== 'CONSTANT') return undefined;
+  // DuckDB 1.4 emits `value: { value }`; DuckDB 2.0 emits `literal: { kind: "STRING", text }`.
+  if (isAstNode(node['value']) && typeof node['value']['value'] === 'string') return node['value']['value'];
+  if (isAstNode(node['literal']) && node['literal']['kind'] === 'STRING' && typeof node['literal']['text'] === 'string') {
+    return node['literal']['text'];
+  }
+  return undefined;
 };
 /** A path argument written out in full: a constant, or a list of them. */
 const literalPaths = (node: unknown): string[] | null => {
@@ -229,8 +241,20 @@ const literalPaths = (node: unknown): string[] | null => {
   return paths.every((path) => path !== null) ? paths.flat() as string[] : null;
 };
 
-// Named options arrive as `option = value` comparisons; the rest are positional.
-const positionalArgs = (fn: AstNode) => astChildren(fn).filter((child) => !(isAstNode(child) && child['class'] === 'COMPARISON'));
+// Named options arrive as `option = value` comparisons (1.4 & 2.0) or `option => value` named arguments (2.0).
+const positionalArgs = (fn: AstNode): unknown[] => {
+  if (Array.isArray(fn['arguments'])) {
+    return fn['arguments']
+      .filter((arg) => {
+        if (!isAstNode(arg)) return true;
+        if (typeof arg['name'] === 'string' && arg['name'] !== '') return false;
+        const expr = 'expression' in arg ? arg['expression'] : arg;
+        return !(isAstNode(expr) && expr['class'] === 'COMPARISON');
+      })
+      .map((arg) => (isAstNode(arg) && 'expression' in arg ? arg['expression'] : arg));
+  }
+  return astChildren(fn).filter((child) => !(isAstNode(child) && child['class'] === 'COMPARISON'));
+};
 const positionalPaths = (fn: AstNode) => positionalArgs(fn).map(literalPaths);
 /** Every string constant under `node`, so a CAST or a parenthesized URL is still seen. */
 const stringsUnder = (node: unknown): string[] => {
