@@ -187,6 +187,7 @@ describe('TELEMETRY_EVENTS', () => {
       // wire — `language` + closed-enum `status` only.
       'recipe.opened',
       'recipe.test_run',
+      'renderer.unhandled_error',
       'runner.executed',
       // bare-expression auto-log toggle.
       'runtime.auto_log_emitted',

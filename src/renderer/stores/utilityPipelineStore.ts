@@ -23,7 +23,8 @@
  */
 
 import { create } from 'zustand';
-import { persist, createJSONStorage } from 'zustand/middleware';
+import { persist } from 'zustand/middleware';
+import { createSafeJSONStorage } from './persistence/safeLocalStorage';
 import { createMigrate } from './persistence/migrationRegistry';
 import {
   PIPELINE_CAP,
@@ -252,7 +253,7 @@ export const useUtilityPipelineStore = create<UtilityPipelineState>()(
       name: 'lingua-utility-pipeline-state',
       version: 1,
       migrate: createMigrate('lingua-utility-pipeline-state'),
-      storage: createJSONStorage(() => localStorage),
+      storage: createSafeJSONStorage(),
       partialize: (state) => ({
         // The source names the input, which does not persist either.
         pipelines: state.pipelines.map(({ sourceToolId: _source, ...pipeline }) => pipeline),
