@@ -425,9 +425,9 @@ permission bits.
 #### Project text search
 
 Desktop Project Search keeps the capability boundary and path policy in main:
-when a bundled ripgrep executable is available, main delegates parallel
-directory traversal directly to ripgrep rooted at the resolved `rootId` with
-fixed exclusions translated to negative `--glob` rules and `.gitignore`
+when a bundled ripgrep executable is available, main delegates directory
+traversal to ripgrep rooted at the resolved `rootId`, sorted by path so capped
+results are stable, with fixed exclusions translated to negative `--glob` rules and `.gitignore`
 respected by default (unless the user enables `Include Git-ignored files` in
 Settings → Editor). The executable uses literal JSON output; main validates
 every reported path against the capability root and hidden/exclusion filters,
@@ -440,9 +440,12 @@ dependency. Release builds copy the current platform binary from
 `app.asar`. On a ripgrep timeout, main returns the matches already streamed
 marked with `timedOut: true` instead of repeating the search in JavaScript;
 JavaScript fallback is reserved for when ripgrep is absent, fails to start, or
-exits unsuccessfully. Responses carry `filesCapped` and `timedOut` flags so
-the search panel surfaces a `Partial results` notice whenever traversal is
-incomplete. A newer search from the same renderer aborts the older native
+stops before its summary; unreadable paths alone do not trigger it. The fallback
+and the web adapter apply the same `.gitignore` rules through
+`src/shared/gitIgnoreScope.ts`. Their file limit counts files opened; with
+ripgrep it counts files that contain a match. Responses carry `filesCapped` and
+`timedOut` flags so the search panel surfaces a `Partial results` notice
+whenever the search stops early. A newer search from the same renderer aborts the older native
 process. The web adapter keeps its File System Access API implementation behind
 the same `window.lingua.fs.searchInFiles(...)` contract.
 

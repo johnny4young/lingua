@@ -5,6 +5,7 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { app } from 'electron';
 import { asRelativePath } from '../../../shared/fs/brandedIds';
+import { GitIgnoreScope } from '../../../shared/gitIgnoreScope';
 import { HIDDEN_ENTRIES, joinRelative, shouldHide } from './fsShared';
 
 const PREVIEW_BUDGET = 240;
@@ -56,9 +57,6 @@ interface RipgrepMessage {
       start?: number;
       end?: number;
     }>;
-    stats?: {
-      searches?: number;
-    };
   };
 }
 
@@ -129,17 +127,22 @@ function isHiddenSubPath(subRelativePath: string): boolean {
   return subRelativePath.split('/').some(segment => segment.length > 0 && shouldHide(segment));
 }
 
-async function collectSearchFiles(
-  searchRootAbsolutePath: string,
-  rootRelativePath: string,
-  maxFilesScanned: number,
-  signal?: AbortSignal,
-  shouldExcludeRelativePath?: (relativePath: string) => boolean
-): Promise<{ files: SearchFile[]; filesCapped: boolean }> {
+async function collectSearchFiles({
+  searchRootAbsolutePath,
+  rootRelativePath,
+  maxFilesScanned,
+  includeGitIgnored,
+  signal,
+  shouldExcludeRelativePath,
+}: ProjectTextSearchRequest): Promise<{ files: SearchFile[]; filesCapped: boolean }> {
   const files: SearchFile[] = [];
   let filesCapped = false;
 
-  async function walk(directoryPath: string, currentRelativePath: string): Promise<void> {
+  async function walk(
+    directoryPath: string,
+    subPath: string,
+    parentScope: GitIgnoreScope
+  ): Promise<void> {
     if (signal?.aborted || filesCapped) return;
 
     let entries;
@@ -149,16 +152,28 @@ async function collectSearchFiles(
       return;
     }
 
-    entries.sort((left, right) => left.name.localeCompare(right.name));
+    let scope = parentScope;
+    if (!includeGitIgnored && entries.some(entry => entry.name === '.gitignore' && entry.isFile())) {
+      try {
+        scope = scope.enter(subPath, await readFile(path.join(directoryPath, '.gitignore'), 'utf8'));
+      } catch {
+        // An unreadable .gitignore hides nothing.
+      }
+    }
+
+    // Same order as ripgrep's `--sort path`, so a capped search keeps the same files.
+    entries.sort((left, right) => (left.name < right.name ? -1 : 1));
     for (const entry of entries) {
       if (signal?.aborted || filesCapped) return;
       if (shouldHide(entry.name)) continue;
 
       const absolutePath = path.join(directoryPath, entry.name);
-      const relativePath = joinRelative(currentRelativePath, entry.name);
+      const entrySubPath = joinRelative(subPath, entry.name);
+      const relativePath = joinRelative(rootRelativePath, entrySubPath);
       if (shouldExcludeRelativePath?.(relativePath)) continue;
+      if (scope.ignores(entrySubPath, entry.isDirectory())) continue;
       if (entry.isDirectory()) {
-        await walk(absolutePath, relativePath);
+        await walk(absolutePath, entrySubPath, scope);
         continue;
       }
       if (!entry.isFile()) continue;
@@ -172,7 +187,7 @@ async function collectSearchFiles(
     }
   }
 
-  await walk(searchRootAbsolutePath, rootRelativePath);
+  await walk(searchRootAbsolutePath, '', GitIgnoreScope.empty);
   return { files, filesCapped };
 }
 
@@ -205,7 +220,7 @@ async function searchFilesWithJavaScript(
   const caseInsensitiveRegex = request.caseSensitive
     ? null
     : literalCaseInsensitiveRegex(request.query);
-  const results: FsSearchResult[] = [];
+  const matchesByPath = new Map<string, FsSearchMatch[]>();
   let totalMatches = 0;
 
   for (const file of files) {
@@ -258,15 +273,12 @@ async function searchFilesWithJavaScript(
     }
 
     if (matches.length > 0) {
-      results.push({
-        relativePath: asRelativePath(file.relativePath),
-        matches,
-      });
+      matchesByPath.set(file.relativePath, matches);
       totalMatches += matches.length;
     }
   }
 
-  return request.signal?.aborted ? [] : results;
+  return request.signal?.aborted ? [] : sortedResults(matchesByPath);
 }
 
 function decodeRipgrepText(value: RipgrepText | undefined): string | null {
@@ -287,9 +299,20 @@ function byteOffsetToStringIndex(text: string, byteOffset: number): number {
   return Buffer.from(text, 'utf8').subarray(0, byteOffset).toString('utf8').length;
 }
 
+function comparePathSegments(left: string, right: string): number {
+  const leftSegments = left.split('/');
+  const rightSegments = right.split('/');
+  const shared = Math.min(leftSegments.length, rightSegments.length);
+  for (let index = 0; index < shared; index += 1) {
+    const order = leftSegments[index]!.localeCompare(rightSegments[index]!);
+    if (order !== 0) return order;
+  }
+  return leftSegments.length - rightSegments.length;
+}
+
 function sortedResults(matchesByPath: ReadonlyMap<string, FsSearchMatch[]>): FsSearchResult[] {
   return Array.from(matchesByPath.entries())
-    .sort(([left], [right]) => left.localeCompare(right))
+    .sort(([left], [right]) => comparePathSegments(left, right))
     .map(([relativePath, matches]) => ({
       relativePath: asRelativePath(relativePath),
       matches,
@@ -327,6 +350,9 @@ async function searchRootWithRipgrep(
     '--fixed-strings',
     request.caseSensitive ? '--case-sensitive' : '--ignore-case',
     '--hidden',
+    // Parallel traversal would make the files kept under the match cap vary per run.
+    '--sort',
+    'path',
     ...(request.includeGitIgnored === true ? ['--no-ignore'] : []),
     '--max-count',
     String(request.maxMatchesPerFile),
@@ -345,6 +371,7 @@ async function searchRootWithRipgrep(
     let settled = false;
     let stdoutBuffer = '';
     let parseFailed = false;
+    let completed = false;
     let matchCapped = false;
     let filesCapped = false;
     let timedOut = false;
@@ -412,10 +439,7 @@ async function searchRootWithRipgrep(
       }
 
       if (message.type === 'summary') {
-        const searched = message.data?.stats?.searches;
-        if (typeof searched === 'number' && searched > request.maxFilesScanned) {
-          filesCapped = true;
-        }
+        completed = true;
         return;
       }
       if (message.type !== 'match') return;
@@ -526,7 +550,8 @@ async function searchRootWithRipgrep(
         });
         return;
       }
-      const successfulExit = code === 0 || code === 1;
+      // Exit 2 with a summary means some paths were unreadable, not that the search failed.
+      const successfulExit = code === 0 || code === 1 || (code === 2 && completed);
       const ok = !parseFailed && (successfulExit || matchCapped || filesCapped);
       finish({
         ok,
@@ -573,13 +598,7 @@ export async function searchProjectText(
     }
   }
 
-  const { files, filesCapped } = await collectSearchFiles(
-    request.searchRootAbsolutePath,
-    request.rootRelativePath,
-    request.maxFilesScanned,
-    request.signal,
-    request.shouldExcludeRelativePath
-  );
+  const { files, filesCapped } = await collectSearchFiles(request);
   if (request.signal?.aborted || files.length === 0) {
     return { results: [], filesCapped: false, timedOut: false };
   }

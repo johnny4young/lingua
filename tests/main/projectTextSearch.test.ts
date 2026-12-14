@@ -175,7 +175,7 @@ describe('projectTextSearch', () => {
     );
     expect(nativeResponse.filesCapped).toBe(true);
     expect(nativeResponse.timedOut).toBe(false);
-    expect(nativeResponse.results.length).toBeLessThanOrEqual(2);
+    expect(nativeResponse.results.map(result => result.relativePath)).toEqual(['a.ts', 'b.ts']);
 
     const fallbackResponse = await searchProjectText(
       request({
@@ -209,6 +209,66 @@ describe('projectTextSearch', () => {
       'src/app.ts',
     ]);
   });
+
+  it('does not call a complete ripgrep search partial in a large project', async () => {
+    await Promise.all(
+      ['a.ts', 'b.ts', 'c.ts'].map(name => writeFile(path.join(projectRoot, name), 'hay\n', 'utf8'))
+    );
+    await writeFile(path.join(projectRoot, 'd.ts'), 'needle\n', 'utf8');
+
+    const response = await searchProjectText(
+      request({ maxFilesScanned: 2, ripgrepCandidates: [rgPath] })
+    );
+    expect(response.filesCapped).toBe(false);
+    expect(response.results.map(result => result.relativePath)).toEqual(['d.ts']);
+  });
+
+  it('applies nested .gitignore rules and result order the same way natively and in JavaScript', async () => {
+    await mkdir(path.join(projectRoot, 'a', 'logs'), { recursive: true });
+    await mkdir(path.join(projectRoot, 'a', 'out'), { recursive: true });
+    await mkdir(path.join(projectRoot, 'b', 'out'), { recursive: true });
+    await writeFile(path.join(projectRoot, '.gitignore'), '*.log\n/b/out/\n', 'utf8');
+    await writeFile(path.join(projectRoot, 'a', '.gitignore'), '!keep.log\n/out\n', 'utf8');
+    for (const file of [
+      'a.ts', 'Z.ts', 'top.log', 'a/b.ts', 'a/keep.log', 'a/logs/drop.log', 'a/logs/keep.log',
+      'a/out/x.ts', 'b/out/x.ts', 'b/keep.log', 'b/c.LOG',
+    ]) {
+      await writeFile(path.join(projectRoot, file), 'needle\n', 'utf8');
+    }
+
+    for (const overrides of [{}, { maxTotalMatches: 3 }, { includeGitIgnored: true }]) {
+      const native = await searchProjectText(request({ ...overrides, ripgrepCandidates: [rgPath] }));
+      const fallback = await searchProjectText(
+        request({ ...overrides, ripgrepCandidates: ['/definitely/missing/rg'] })
+      );
+      expect(native).toEqual(fallback);
+    }
+    const response = await searchProjectText(request({ ripgrepCandidates: [rgPath] }));
+    expect(response.results.map(result => result.relativePath)).toEqual([
+      'a/b.ts', 'a/keep.log', 'a/logs/keep.log', 'a.ts', 'b/c.LOG', 'Z.ts',
+    ]);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'keeps ripgrep results when a directory is unreadable',
+    async () => {
+      const locked = path.join(projectRoot, 'locked');
+      await mkdir(locked);
+      // The cap only trips in the JavaScript walk, so it reveals a fallback.
+      await writeFile(path.join(projectRoot, 'a.ts'), 'hay\n', 'utf8');
+      await writeFile(path.join(projectRoot, 'b.ts'), 'needle\n', 'utf8');
+      await chmod(locked, 0o000);
+      try {
+        const response = await searchProjectText(
+          request({ maxFilesScanned: 1, ripgrepCandidates: [rgPath] })
+        );
+        expect(response.filesCapped).toBe(false);
+        expect(response.results.map(result => result.relativePath)).toEqual(['b.ts']);
+      } finally {
+        await chmod(locked, 0o755);
+      }
+    }
+  );
 
   it.skipIf(process.platform === 'win32')(
     'returns partial matches with timedOut on ripgrep timeout without falling back to JavaScript',

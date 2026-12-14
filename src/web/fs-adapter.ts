@@ -22,6 +22,7 @@ import { utf8ByteLength } from '../shared/utf8';
  */
 
 import { OPEN_FILE_PICKER_TYPES } from '../shared/filePickerTypes';
+import type { GitIgnoreScope } from '../shared/gitIgnoreScope';
 import type { TelemetryEventName } from '../shared/telemetry';
 import {
   asRelativePath,
@@ -346,6 +347,63 @@ function pushDirectoryUnsupportedNoticeDebounced(): void {
   }
 }
 
+async function walkFiles(
+  rootId: string,
+  relativePath: string,
+  respectGitIgnore: boolean
+): Promise<FsIndexedFile[]> {
+  const { handle } = await resolveHandle(rootId, relativePath);
+  if (!handle || handle.kind !== 'directory') return [];
+
+  const MAX_FILES = 20_000;
+  const results: FsIndexedFile[] = [];
+
+  async function walk(
+    dirHandle: IterableFileSystemDirectoryHandle,
+    subPath: string,
+    parentScope: GitIgnoreScope | null
+  ): Promise<void> {
+    const entries: Array<[string, FileSystemHandle]> = [];
+    for await (const [name, entry] of dirHandle.entries()) {
+      if (!shouldHide(name)) entries.push([name, entry]);
+    }
+    // Browsers list entries in any order; capped searches need a stable one.
+    entries.sort(([left], [right]) => (left < right ? -1 : 1));
+
+    let scope = parentScope;
+    const gitIgnore = respectGitIgnore
+      ? entries.find(([name, entry]) => name === '.gitignore' && entry.kind === 'file')
+      : undefined;
+    if (gitIgnore) {
+      try {
+        const content = await (await (gitIgnore[1] as FileSystemFileHandle).getFile()).text();
+        const gitIgnoreModule = await import('../shared/gitIgnoreScope');
+        scope = (scope ?? gitIgnoreModule.GitIgnoreScope.empty).enter(subPath, content);
+      } catch {
+        // An unreadable .gitignore hides nothing.
+      }
+    }
+
+    for (const [name, entry] of entries) {
+      if (results.length >= MAX_FILES) return;
+      const entrySubPath = joinRelative(subPath, name);
+      const isDirectory = entry.kind === 'directory';
+      if (scope?.ignores(entrySubPath, isDirectory)) continue;
+      if (isDirectory) {
+        await walk(entry as IterableFileSystemDirectoryHandle, entrySubPath, scope);
+        continue;
+      }
+      results.push({
+        name,
+        relativePath: asRelativePath(joinRelative(relativePath, entrySubPath)),
+      });
+    }
+  }
+
+  await walk(handle as IterableFileSystemDirectoryHandle, '', null);
+  return results;
+}
+
 export const webFsAdapter: LinguaAPI['fs'] & DocumentWriteBridge = {
   selectDirectory: async () => {
     const picker = window as unknown as FileSystemPickerWindow;
@@ -508,36 +566,8 @@ export const webFsAdapter: LinguaAPI['fs'] & DocumentWriteBridge = {
     });
   },
 
-  listAllFiles: async (
-    rootId: string,
-    relativePath: string = ''
-  ): Promise<FsIndexedFile[]> => {
-    const { handle } = await resolveHandle(rootId, relativePath);
-    if (!handle || handle.kind !== 'directory') return [];
-
-    const MAX_FILES = 20_000;
-    const results: FsIndexedFile[] = [];
-
-    async function walk(
-      dirHandle: IterableFileSystemDirectoryHandle,
-      currentRelative: string
-    ): Promise<void> {
-      if (results.length >= MAX_FILES) return;
-      for await (const [name, entry] of dirHandle.entries()) {
-        if (results.length >= MAX_FILES) return;
-        if (shouldHide(name)) continue;
-        const nextRelative = joinRelative(currentRelative, name);
-        if (entry.kind === 'directory') {
-          await walk(entry as IterableFileSystemDirectoryHandle, nextRelative);
-          continue;
-        }
-        results.push({ name, relativePath: asRelativePath(nextRelative) });
-      }
-    }
-
-    await walk(handle as IterableFileSystemDirectoryHandle, relativePath);
-    return results;
-  },
+  listAllFiles: (rootId: string, relativePath: string = ''): Promise<FsIndexedFile[]> =>
+    walkFiles(rootId, relativePath, false),
 
   searchInFiles: async (
     rootId: RootId,
@@ -577,7 +607,11 @@ export const webFsAdapter: LinguaAPI['fs'] & DocumentWriteBridge = {
     const caseInsensitiveRegex = caseSensitive
       ? null
       : new RegExp(searchText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu');
-    const files = await webFsAdapter.listAllFiles(rootId, relativePath);
+    const files = await walkFiles(
+      rootId,
+      relativePath,
+      safeOptions.includeGitIgnored !== true
+    );
     const results: FsSearchResult[] = [];
     let totalMatches = 0;
     let filesScanned = 0;

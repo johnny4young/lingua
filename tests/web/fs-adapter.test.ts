@@ -537,6 +537,29 @@ describe('webFsAdapter — searchInFiles', async () => {
     expect(response.results[0]!.matches[0]!.matchEnd).toBe('  todo'.length);
   });
 
+  it('skips Git-ignored files unless the search includes them', async () => {
+    const dh = buildDirHandle({
+      name: 'project',
+      files: [
+        { name: '.gitignore', content: '*.log\n' },
+        { name: 'z.ts', content: 'todo\n' },
+        { name: 'debug.log', content: 'todo\n' },
+      ],
+    });
+    pickerWindow.showDirectoryPicker = vi
+      .fn()
+      .mockResolvedValue(dh) as typeof pickerWindow.showDirectoryPicker;
+    const picked = await webFsAdapter.selectDirectory();
+    if (picked.canceled !== false) throw new Error('picker canceled');
+
+    const paths = async (options?: FsSearchOptions) =>
+      (
+        await webFsAdapter.searchInFiles(picked.rootId, asRelativePath(''), 'todo', options)
+      ).results.map((result) => result.relativePath);
+    expect(await paths()).toEqual(['z.ts']);
+    expect(await paths({ includeGitIgnored: true })).toEqual(['debug.log', 'z.ts']);
+  });
+
   it('flags filesCapped when maxFilesScanned stops traversal early', async () => {
     const dh = buildDirHandle({
       name: 'project',

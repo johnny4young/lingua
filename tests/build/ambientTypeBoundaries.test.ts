@@ -84,6 +84,7 @@ const SHARED_CONTRACT_BUDGETS = {
   'src/shared/licenseSnapshot.ts': 50,
   'src/shared/lspLauncherTypes.ts': 40,
   'src/shared/nativeRuntimeTypes.ts': 120,
+  'src/shared/projectTextSearchTypes.ts': 45,
   'src/shared/toolchainBinary.ts': 20,
 } as const;
 
@@ -185,6 +186,10 @@ const CANONICAL_ALIAS_NAMES = [
   'GitFileDiff',
   'GitHeadChangePayload',
   'GitHeadWatcherFailurePayload',
+  'FsSearchOptions',
+  'FsSearchMatch',
+  'FsSearchResult',
+  'FsSearchResponse',
 ] as const;
 
 describe('ambient desktop bridge type boundaries', () => {

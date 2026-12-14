@@ -103,49 +103,47 @@ export function registerSearchReplaceHandlers(): void {
       query: string,
       options: FsSearchOptions = {}
     ): Promise<FsSearchResponse> => {
+      // Claim the slot before awaiting, so a slow older request cannot cancel a newer one.
       const senderId = event.sender.id;
-      activeSearches.get(senderId)?.abort();
-
-      const { absolutePath } = await resolveOrThrow(
-        rootId,
-        relativePath,
-        'read'
-      );
-
-      if (typeof query !== 'string') return { results: [] };
-      const safeOptions = isRecord(options) ? options : {};
-      const searchText = query;
-      if (searchText.length === 0) return { results: [] };
-
-      const caseSensitive = safeOptions.caseSensitive === true;
-      const includeGitIgnored = safeOptions.includeGitIgnored === true;
-      const maxMatchesPerFile = coercePositiveLimit(
-        safeOptions.maxMatchesPerFile,
-        20,
-        200
-      );
-      const maxTotalMatches = coercePositiveLimit(
-        safeOptions.maxTotalMatches,
-        500,
-        5_000
-      );
-      const maxFileSize = coercePositiveLimit(
-        safeOptions.maxFileSize,
-        1_000_000,
-        1_000_000
-      );
-      const maxFilesScanned = coercePositiveLimit(
-        safeOptions.maxFilesScanned,
-        5_000,
-        20_000
-      );
-
       const controller = new AbortController();
-      // Abort again after async path resolution in case another search started concurrently.
       activeSearches.get(senderId)?.abort();
       activeSearches.set(senderId, controller);
 
       try {
+        const { absolutePath } = await resolveOrThrow(
+          rootId,
+          relativePath,
+          'read'
+        );
+
+        if (typeof query !== 'string') return { results: [] };
+        const safeOptions = isRecord(options) ? options : {};
+        const searchText = query;
+        if (searchText.length === 0) return { results: [] };
+
+        const caseSensitive = safeOptions.caseSensitive === true;
+        const includeGitIgnored = safeOptions.includeGitIgnored === true;
+        const maxMatchesPerFile = coercePositiveLimit(
+          safeOptions.maxMatchesPerFile,
+          20,
+          200
+        );
+        const maxTotalMatches = coercePositiveLimit(
+          safeOptions.maxTotalMatches,
+          500,
+          5_000
+        );
+        const maxFileSize = coercePositiveLimit(
+          safeOptions.maxFileSize,
+          1_000_000,
+          1_000_000
+        );
+        const maxFilesScanned = coercePositiveLimit(
+          safeOptions.maxFilesScanned,
+          5_000,
+          20_000
+        );
+
         return await searchProjectText({
           searchRootAbsolutePath: absolutePath,
           rootRelativePath: relativePath,
