@@ -12,7 +12,7 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { FormatIpcResult } from '../shared/formatterTypes';
 import { buildNativeRunnerEnv, combinedAllowlist } from './runners/nativeEnv';
-import { RUST_EDITION } from './rust-compiler';
+import { rustEditionFromProbe } from './runners/toolchainVersions';
 import { createUtf8ChunkDecoder } from './runners/utf8Chunks';
 
 const execFileAsync = promisify(execFile);
@@ -35,6 +35,33 @@ const availabilityCache = new Map<
   string,
   { available: boolean; probedAt: number }
 >();
+let rustcVersionCache: { version: string | undefined; probedAt: number } | null = null;
+
+// Probe `rustc` in the exact same env `rustfmt` runs in so edition selection
+// never drifts from the `rustfmt` binary on PATH.
+async function resolveRustfmtEdition(): Promise<'2021' | '2024'> {
+  if (rustcVersionCache) {
+    if (rustcVersionCache.version) {
+      return rustEditionFromProbe(rustcVersionCache.version);
+    }
+    if (Date.now() - rustcVersionCache.probedAt < NEGATIVE_PROBE_TTL_MS) {
+      return rustEditionFromProbe(undefined);
+    }
+  }
+  try {
+    const output = await execFileAsync('rustc', ['--version'], {
+      env: resolveFormatterEnv(),
+      timeout: 5_000,
+    });
+    const stdout = typeof output === 'string' ? output : (output?.stdout ?? '');
+    const version = stdout.trim() || undefined;
+    rustcVersionCache = { version, probedAt: Date.now() };
+    return rustEditionFromProbe(version);
+  } catch {
+    rustcVersionCache = { version: undefined, probedAt: Date.now() };
+    return rustEditionFromProbe(undefined);
+  }
+}
 
 async function isBinaryAvailable(binary: string): Promise<boolean> {
   const cached = availabilityCache.get(binary);
@@ -180,9 +207,10 @@ async function formatWithRustfmt(source: string): Promise<FormatIpcResult> {
         'rustfmt is not available on PATH. Install it via `rustup component add rustfmt` to enable Rust formatting.',
     };
   }
+  const edition = await resolveRustfmtEdition();
   return runFormatter(
     'rustfmt',
-    ['--emit', 'stdout', '--edition', RUST_EDITION],
+    ['--emit', 'stdout', '--edition', edition],
     source
   );
 }
@@ -210,6 +238,7 @@ async function formatWithPython(source: string): Promise<FormatIpcResult> {
 /** Primarily for tests — lets suites reset the cached binary probe between cases. */
 export function resetFormatterAvailabilityCache(): void {
   availabilityCache.clear();
+  rustcVersionCache = null;
 }
 
 export function registerFormatterHandlers(): void {
