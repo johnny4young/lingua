@@ -26,7 +26,7 @@ interface ResolvedSymbolLoad {
  * editor.all.js, which is heavy).
  */
 async function resolveMonaco() {
-  return import('monaco-editor/esm/vs/editor/editor.api.js');
+  return import('monaco-editor/editor');
 }
 
 /**

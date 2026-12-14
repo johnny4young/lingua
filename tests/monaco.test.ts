@@ -22,7 +22,7 @@ const tsAddExtraLib = vi.fn();
 const getJavaScriptWorker = vi.fn();
 const getTypeScriptWorker = vi.fn();
 
-// Monaco 0.55.1's own diagnostics defaults per language.
+// Monaco 0.58's own diagnostics defaults per language.
 const MONACO_DIAGNOSTICS = {
   javascript: { noSemanticValidation: true, noSyntaxValidation: false, onlyVisible: false },
   typescript: { noSemanticValidation: false, noSyntaxValidation: false, onlyVisible: false },
@@ -36,7 +36,7 @@ const tsSetDiagnosticsOptions = vi.fn((options: DiagnosticsOptions) => {
   diagnostics.typescript = options;
 });
 
-// The TypeScript contribution module, the only place Monaco 0.55 exposes these defaults.
+// The TypeScript contribution module, the only place Monaco 0.58 exposes these defaults.
 const typeScriptContribution = {
   javascriptDefaults: {
     addExtraLib: routeExtraLib(jsAddExtraLib),
@@ -52,7 +52,7 @@ const typeScriptContribution = {
     setDiagnosticsOptions: tsSetDiagnosticsOptions,
     setEagerModelSync: tsSetEagerModelSync,
   },
-  // Monaco 0.55.1's enum values.
+  // Monaco 0.58's enum values.
   ModuleKind: { ESNext: 99 },
   ModuleResolutionKind: { NodeJs: 2 },
   ScriptTarget: { ESNext: 99 },
@@ -103,41 +103,41 @@ vi.mock('@monaco-editor/react', () => ({
   },
 }));
 
-vi.mock('monaco-editor/esm/vs/editor/editor.api.js', () => monacoMock);
-vi.mock('monaco-editor/esm/vs/editor/editor.all.js', () => ({}));
+vi.mock('monaco-editor/editor', () => monacoMock);
+vi.mock('monaco-editor/features/register.all', () => ({}));
 vi.mock(
-  'monaco-editor/esm/vs/language/typescript/monaco.contribution.js',
+  'monaco-editor/languages/features/typescript/register',
   () => typeScriptContribution
 );
-vi.mock('monaco-editor/esm/vs/language/json/monaco.contribution.js', () => ({}));
-vi.mock('monaco-editor/esm/vs/basic-languages/sql/sql.contribution.js', () => ({}));
-vi.mock('monaco-editor/esm/vs/basic-languages/javascript/javascript.js', () => basicLanguageModule);
-vi.mock('monaco-editor/esm/vs/basic-languages/typescript/typescript.js', () => basicLanguageModule);
-vi.mock('monaco-editor/esm/vs/basic-languages/go/go.js', () => basicLanguageModule);
-vi.mock('monaco-editor/esm/vs/basic-languages/python/python.js', () => basicLanguageModule);
-vi.mock('monaco-editor/esm/vs/basic-languages/rust/rust.js', () => basicLanguageModule);
-vi.mock('monaco-editor/esm/vs/basic-languages/lua/lua.js', () => basicLanguageModule);
-vi.mock('monaco-editor/esm/vs/basic-languages/ruby/ruby.js', () => basicLanguageModule);
-vi.mock('monaco-editor/esm/vs/basic-languages/yaml/yaml.js', () => basicLanguageModule);
-vi.mock('monaco-editor/esm/vs/basic-languages/dockerfile/dockerfile.js', () => basicLanguageModule);
-vi.mock('monaco-editor/esm/vs/basic-languages/shell/shell.js', () => basicLanguageModule);
-vi.mock('monaco-editor/esm/vs/basic-languages/ini/ini.js', () => basicLanguageModule);
-vi.mock('monaco-editor/esm/vs/editor/editor.worker?worker', () => ({
+vi.mock('monaco-editor/languages/features/json/register', () => ({}));
+vi.mock('monaco-editor/languages/definitions/sql/register', () => ({}));
+vi.mock('monaco-editor/languages/definitions/javascript/javascript', () => basicLanguageModule);
+vi.mock('monaco-editor/languages/definitions/typescript/typescript', () => basicLanguageModule);
+vi.mock('monaco-editor/languages/definitions/go/go', () => basicLanguageModule);
+vi.mock('monaco-editor/languages/definitions/python/python', () => basicLanguageModule);
+vi.mock('monaco-editor/languages/definitions/rust/rust', () => basicLanguageModule);
+vi.mock('monaco-editor/languages/definitions/lua/lua', () => basicLanguageModule);
+vi.mock('monaco-editor/languages/definitions/ruby/ruby', () => basicLanguageModule);
+vi.mock('monaco-editor/languages/definitions/yaml/yaml', () => basicLanguageModule);
+vi.mock('monaco-editor/languages/definitions/dockerfile/dockerfile', () => basicLanguageModule);
+vi.mock('monaco-editor/languages/definitions/shell/shell', () => basicLanguageModule);
+vi.mock('monaco-editor/languages/definitions/ini/ini', () => basicLanguageModule);
+vi.mock('monaco-editor/editor/editor.worker?worker', () => ({
   default: MockEditorWorker,
 }));
-vi.mock('monaco-editor/esm/vs/language/json/json.worker?worker', () => ({
+vi.mock('monaco-editor/languages/features/json/json.worker?worker', () => ({
   default: MockJsonWorker,
 }));
-vi.mock('monaco-editor/esm/vs/language/css/css.worker?worker', () => ({
+vi.mock('monaco-editor/languages/features/css/css.worker?worker', () => ({
   default: MockCssWorker,
 }));
-vi.mock('monaco-editor/esm/vs/language/html/html.worker?worker', () => ({
+vi.mock('monaco-editor/languages/features/html/html.worker?worker', () => ({
   default: MockHtmlWorker,
 }));
-vi.mock('monaco-editor/esm/vs/language/typescript/ts.worker?worker', () => ({
+vi.mock('monaco-editor/languages/features/typescript/ts.worker?worker', () => ({
   default: MockTsWorker,
 }));
-vi.mock('monaco-editor/esm/vs/language/typescript/ts.worker?worker&url', () => ({
+vi.mock('monaco-editor/languages/features/typescript/ts.worker?worker&url', () => ({
   default: '/assets/ts.worker-test.js',
 }));
 

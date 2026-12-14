@@ -1,16 +1,16 @@
 /** Minimal declarations for the exact pinned Monaco internals exercised by the patch guards. */
-declare module 'monaco-editor/esm/vs/base/common/async.js' {
+declare module 'monaco-editor/base/common/async' {
   export class Delayer<T> {
     constructor(defaultDelay: number);
     trigger(task: () => T | Promise<T>, delay?: number): Promise<T>;
     dispose(): void;
   }
 }
-declare module 'monaco-editor/esm/vs/base/common/errors.js' {
+declare module 'monaco-editor/base/common/errors' {
   export const errorHandler: { unexpectedErrorHandler: (error: unknown) => void };
   export function onUnexpectedError(error: unknown): void;
 }
-declare module 'monaco-editor/esm/vs/language/typescript/languageFeatures.js' {
+declare module 'monaco-editor/languages/features/typescript/languageFeatures' {
   export class DiagnosticsAdapter {
     constructor(
       libFiles: { fetchLibFilesIfNecessary(uris: unknown[]): Promise<void> },

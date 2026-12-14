@@ -282,7 +282,7 @@ for FAKE_DIFF in "$@"; do (eval "$PICK"); echo "---"; done`;
         '.nvmrc',
         'electron-builder.yml',
         'vite.main.config.mts',
-        'patches/monaco-editor@0.55.1.patch',
+        'patches/monaco-editor@0.58.0.patch',
         'build-resources/entitlements.mac.plist',
         'assets/icon.icns',
         'scripts/run-desktop-smoke.mjs',

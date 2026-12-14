@@ -99,7 +99,7 @@ function WholeFileDiff({ original, modified, language, theme }: { original: stri
       onMount={mounted => {
         editor.current = mounted;
       }}
-      options={{ readOnly: true, originalEditable: false, renderSideBySide: true, minimap: { enabled: false }, renderOverviewRuler: false, scrollBeyondLastLine: false, wordWrap: 'on' }}
+      options={{ readOnly: true, originalEditable: false, renderSideBySide: true, minimap: { enabled: false }, renderOverviewRuler: false, scrollBeyondLastLine: false, wordWrap: 'on', markdownImages: { allowedOrigins: [] } }}
     />
   );
 }

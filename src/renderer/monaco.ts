@@ -1,32 +1,32 @@
 import { loader, type Monaco } from '@monaco-editor/react';
 import { runWhenIdle } from './utils/runWhenIdle';
-import * as monaco from 'monaco-editor/esm/vs/editor/editor.api.js';
+import * as monaco from 'monaco-editor/editor';
 
-// `editor.api.js` only ships the core API surface. Editor contributions
+// `monaco-editor/editor` only ships the core API surface. Editor contributions
 // (suggest widget, find/replace, bracket matching, folding, etc.) live in
-// `editor.all.js` and must be imported separately. Without this import the
-// suggest popup physically cannot appear because the SuggestController
-// contribution is never registered with the editor.
-import 'monaco-editor/esm/vs/editor/editor.all.js';
+// `features/register.all` and must be imported separately. Without this import
+// the suggest popup physically cannot appear because SuggestController is never
+// registered with the editor.
+import 'monaco-editor/features/register.all';
 // JS/TS syntax coloring and language services are registered by Monaco's
-// TypeScript contribution, not by the raw editor API surface.
-import * as typeScriptContribution from 'monaco-editor/esm/vs/language/typescript/monaco.contribution.js';
-import 'monaco-editor/esm/vs/language/json/monaco.contribution.js';
+// TypeScript feature entrypoint, not by the raw editor API surface.
+import * as typeScriptContribution from 'monaco-editor/languages/features/typescript/register';
+import 'monaco-editor/languages/features/json/register';
 // The SQL workspace editor renders Monaco on the `sql`
 // language. SQL is a basic-language (Monarch tokenizer + language config),
-// so its contribution is imported eagerly here alongside JS/TS/JSON. It is
+// so its registration is imported eagerly here alongside JS/TS/JSON. It is
 // not routed through the lazy `registerLanguageOnce` registry because the
 // SQL workspace is not a file-backed editor tab — there is no
 // `LanguageSupportDescriptor` for it.
-import 'monaco-editor/esm/vs/basic-languages/sql/sql.contribution.js';
+import 'monaco-editor/languages/definitions/sql/register';
 
 // ── Workers ────────────────────────────────────────────────────────────────
-import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker';
-import JsonWorker from 'monaco-editor/esm/vs/language/json/json.worker?worker';
-import CssWorker from 'monaco-editor/esm/vs/language/css/css.worker?worker';
-import HtmlWorker from 'monaco-editor/esm/vs/language/html/html.worker?worker';
-import TsWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker?worker';
-import typeScriptWorkerUrl from 'monaco-editor/esm/vs/language/typescript/ts.worker?worker&url';
+import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
+import JsonWorker from 'monaco-editor/languages/features/json/json.worker?worker';
+import CssWorker from 'monaco-editor/languages/features/css/css.worker?worker';
+import HtmlWorker from 'monaco-editor/languages/features/html/html.worker?worker';
+import TsWorker from 'monaco-editor/languages/features/typescript/ts.worker?worker';
+import typeScriptWorkerUrl from 'monaco-editor/languages/features/typescript/ts.worker?worker&url';
 import { getLanguageSupportDescriptor } from './languageSupport/registry';
 import type { NavigationTreeItem } from './utils/symbolNavigation';
 import { loadNodeTypeDefinitions } from './nodeTypeDefinitionsLoader';
@@ -256,8 +256,8 @@ type MonacoLanguageDefaults = MonacoLanguageDefaultsWithExtraLib & {
   setCompilerOptions: (options: Record<string, unknown>) => void;
 };
 
-// Monaco 0.55 keeps the JS/TS defaults on its contribution module; `languages.typescript`
-// only exists when `editor.main.js` is imported, and Lingua imports `editor.api.js`.
+// Monaco 0.58 keeps the JS/TS defaults on its contribution module; `languages.typescript`
+// only exists when the full bundle is imported, and Lingua imports `monaco-editor/editor`.
 const typeScriptDefaults = typeScriptContribution as unknown as {
   javascriptDefaults: MonacoLanguageDefaults;
   typescriptDefaults: MonacoLanguageDefaults;
@@ -615,7 +615,7 @@ export async function loadNavigationTree(model: {
   getLanguageId: () => string;
 }): Promise<NavigationTreeItem | null> {
   const languageId = model.getLanguageId();
-  // Monaco 0.55 exports these factories from the contribution module; it does
+  // Monaco 0.58 exports these factories from the contribution module; it does
   // not attach them to `monaco.languages.typescript`. The direct ESM
   // declaration is currently an empty stub, so keep this runtime bridge narrow
   // and local until Monaco ships the matching per-module types.

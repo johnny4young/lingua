@@ -26,6 +26,7 @@ describe('getEditorOptions', () => {
       lineDecorationsWidth: 32,
       // Line numbers are baseline editor primitive; always on.
       lineNumbers: 'on',
+      markdownImages: { allowedOrigins: [] },
       wordWrap: 'on',
       minimap: { enabled: false },
       scrollBeyondLastLine: true,

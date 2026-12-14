@@ -10,7 +10,7 @@ import { createLspLanguageStore } from '@/stores/lspLanguageStoreFactory';
 import { useUIStore } from '@/stores/uiStore';
 import { useEditorStore } from '@/stores/editorStore';
 
-vi.mock('monaco-editor/esm/vs/editor/editor.api.js', () => ({
+vi.mock('monaco-editor/editor', () => ({
   MarkerSeverity: {
     Error: 8,
     Warning: 4,

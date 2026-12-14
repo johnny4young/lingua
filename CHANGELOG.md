@@ -17,6 +17,7 @@ The format follows Keep a Changelog and groups changes by release.
 - Local SQL table lifecycle and multi-file import queue: the SQL Explorer adds inline Rename and confirmed Drop (for tables and views) plus one-click Refresh on Copy-to-Local tables (with secret-masked query persistence); Save as table, Copy to Local, and File Import add atomic transactional Replace on existing Local base tables; and window/Explorer drag-and-drop plus the Import data picker now accept multiple files in a single gesture and step through a queued preview flow.
 
 ### Changed
+- Upgraded `monaco-editor` to `0.58.0`, migrated editor imports to official package entry points, dropped the obsolete upstream patches (`abstractTree` and `wordHighlighter`), and explicitly blocked remote images in Markdown hovers (`markdownImages.allowedOrigins: []`).
 - Go and Rust execution, debugging, and formatting now derive their language version from the installed toolchain (writing the detected `go X.Y` directive with `GOTOOLCHAIN=local` for Go and selecting `--edition 2024` on `rustc` 1.85+ with `2021` fallback for Rust) instead of pinning `go 1.21` and edition `2021`.
 - Desktop runs reuse the detected Node, Go, Rust, Ruby, Bun and Deno toolchain instead of probing its version before every run; a runtime reported missing is still looked for again on the next run.
 - HTTP workspace downloads no longer re-decode the whole body on every network chunk, so a large plain response loads in linear time.

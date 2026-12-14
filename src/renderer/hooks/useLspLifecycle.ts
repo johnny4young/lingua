@@ -36,7 +36,7 @@ import { LINGUA_LANGUAGE_INTELLIGENCE_MARKER_OWNER } from './useLanguageIntellig
  *      back below `'available'`.
  */
 
-type MonacoApi = typeof import('monaco-editor/esm/vs/editor/editor.api.js');
+type MonacoApi = typeof import('monaco-editor/editor');
 
 /**
  * Lazily-imported Monaco accessor (same pattern as `useDocumentSymbols`).
@@ -47,7 +47,7 @@ type MonacoApi = typeof import('monaco-editor/esm/vs/editor/editor.api.js');
  * bundle; keep the import inside the effect so cold loads stay lean.
  */
 async function resolveMonaco(): Promise<MonacoApi> {
-  return import('monaco-editor/esm/vs/editor/editor.api.js');
+  return import('monaco-editor/editor');
 }
 
 function severityFor(monacoNs: MonacoApi, severity: 'error' | 'warning' | 'info'): number {

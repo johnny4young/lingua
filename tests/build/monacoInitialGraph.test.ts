@@ -416,6 +416,8 @@ const SURFACE_ALIASES: Record<keyof typeof ENTRIES, Array<[string, string]>> = {
 const FORBIDDEN_BARE_PREFIXES = [
   'monaco-editor/esm/vs/basic-languages/',
   'monaco-editor/esm/vs/language/',
+  'monaco-editor/languages/definitions/',
+  'monaco-editor/languages/features/',
 ];
 
 /**

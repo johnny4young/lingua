@@ -1,19 +1,19 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Delayer } from 'monaco-editor/esm/vs/base/common/async.js';
-import { errorHandler, onUnexpectedError } from 'monaco-editor/esm/vs/base/common/errors.js';
+import { Delayer } from 'monaco-editor/base/common/async';
+import { errorHandler, onUnexpectedError } from 'monaco-editor/base/common/errors';
 const original = errorHandler.unexpectedErrorHandler;
 afterEach(() => (errorHandler.unexpectedErrorHandler = original));
 describe('Monaco owned delayed-task cancellation patch', () => {
   it('is wired into the authoritative lock and all affected installed call sites', () => {
     expect(readFileSync('pnpm-workspace.yaml', 'utf8')).toContain(
-      'monaco-editor@0.55.1: patches/monaco-editor@0.55.1.patch'
+      'monaco-editor@0.58.0: patches/monaco-editor@0.58.0.patch'
     );
     expect(readFileSync('pnpm-lock.yaml', 'utf8')).toContain(
-      'patchedDependencies:\n  monaco-editor@0.55.1:'
+      'patchedDependencies:\n  monaco-editor@0.58.0:'
     );
-    const monacoRoot = path.dirname(require.resolve('monaco-editor/package.json'));
+    const monacoRoot = path.resolve('node_modules/monaco-editor');
     const tree = readFileSync(
       path.join(monacoRoot, 'esm/vs/base/browser/ui/tree/abstractTree.js'),
       'utf8'
