@@ -202,7 +202,6 @@ function NotebookCellStaticView({
     <div
       data-testid="notebook-code-cell-static"
       role="textbox"
-      aria-readonly="true"
       aria-multiline="true"
       aria-placeholder={isEmpty ? placeholder : undefined}
       tabIndex={0}
