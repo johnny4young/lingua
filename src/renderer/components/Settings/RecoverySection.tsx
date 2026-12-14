@@ -244,6 +244,7 @@ export function RecoverySection() {
                 type="button"
                 onClick={handleSafeModeReload}
                 className="button-secondary"
+                aria-label={t('recovery.safeMode.button')}
                 data-testid="recovery-safe-mode-reload"
               >
                 <RefreshCcw size={14} />

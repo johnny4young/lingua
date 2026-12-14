@@ -126,7 +126,15 @@ export function FloatingActionPillRunGroup({
         data-verb={newScratch ? 'new-scratch' : undefined}
         data-tour-id="run-button"
         data-testid="action-pill-run"
-        aria-label={isRunning ? t('toolbar.run.stop') : newScratch ? t('actionPill.newScratch') : workflowChip.label}
+        aria-label={
+          isRunning
+            ? t('toolbar.run.stop')
+            : newScratch
+              ? t('actionPill.newScratch')
+              : (bootstrapLabel ??
+                (isInitializing && loadingMessage ? loadingMessage : workflowChip.label))
+        }
+        aria-keyshortcuts={(isRunning ? stopShortcut : !newScratch ? runShortcut : null) ?? undefined}
         title={newScratch ? undefined : runDisabledTooltip}
         className="action-pill-run action-pill-run-main rounded-l-none"
       >
@@ -152,7 +160,13 @@ export function FloatingActionPillRunGroup({
             {bootstrapLabel ?? loadingMessage}
           </span>
         ) : null}
-        {isRunning ? (stopShortcut ? <Kbd className="action-pill-kbd">{stopShortcut}</Kbd> : null) : !newScratch && runShortcut ? <Kbd className="action-pill-kbd">{runShortcut}</Kbd> : null}
+        {isRunning ? (
+          stopShortcut ? (
+            <Kbd className="action-pill-kbd" decorative={stopShortcut} />
+          ) : null
+        ) : !newScratch && runShortcut ? (
+          <Kbd className="action-pill-kbd" decorative={runShortcut} />
+        ) : null}
       </button>
       <button
         ref={menuTriggerRef}

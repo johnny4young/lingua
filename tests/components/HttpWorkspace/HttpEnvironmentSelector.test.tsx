@@ -28,7 +28,7 @@ describe('HttpEnvironmentSelector', () => {
     expect(chip.textContent).toContain('staging');
     expect(chip.textContent).toContain('3 variables');
     expect(chip.getAttribute('data-environment-id')).toBe('stg');
-    expect(chip.getAttribute('aria-label')).toBe('Environment: staging');
+    expect(chip.getAttribute('aria-label')).toBe('Environment: staging 3 variables');
   });
 
   it('names No environment when none is active', () => {

@@ -118,6 +118,11 @@ describe('NotebookCellEditor', () => {
     expect(onRequestEdit).toHaveBeenCalledTimes(2);
   });
 
+  it('does not announce the activatable static view as read-only', () => {
+    render(<NotebookCellEditor {...props({ editing: false })} />);
+    expect(screen.getByTestId('notebook-code-cell-static').getAttribute('aria-readonly')).toBeNull();
+  });
+
   it('forwards the Jupyter run + escape keybinds from the Monaco commands', () => {
     const onRunInPlace = vi.fn();
     const onRunAdvance = vi.fn();

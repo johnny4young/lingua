@@ -51,7 +51,6 @@ function LanguageTile({ language, isWeb }: { language: Language; isWeb: boolean 
     <button
       type="button"
       onClick={handleClick}
-      aria-label={t('start.new.scratch', { language: languageLabel(language), availability: text })}
       data-testid={`start-new-${language}`}
       data-default={language === NEW_SCRATCH_LANGUAGE ? '' : undefined}
       className="start-tile focus-ring flex min-w-0 items-center rounded-[10px] border border-border-subtle text-left transition-colors hover:border-border-strong"
@@ -59,6 +58,7 @@ function LanguageTile({ language, isWeb }: { language: Language; isWeb: boolean 
       <LanguageSquare language={language} />
       <span className="min-w-0">
         <span className="start-tile-name block truncate font-semibold text-fg-base">{languageLabel(language)}</span>
+        {' '}
         <span
           className="start-tile-sub block truncate"
           data-warn={warn ? '' : undefined}

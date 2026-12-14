@@ -74,6 +74,10 @@ export function HttpEnvironmentSelector({
     </button>
   );
 
+  const detail = active
+    ? t('httpWorkspace.environment.selector.variables', { count: active.variables.length })
+    : undefined;
+
   return (
     <div ref={rootRef} className="relative inline-flex items-stretch">
       <CommandBarContextChip
@@ -86,10 +90,14 @@ export function HttpEnvironmentSelector({
           ) : null
         }
         name={name}
-        {...(active ? { detail: t('httpWorkspace.environment.selector.variables', { count: active.variables.length }) } : {})}
+        {...(detail ? { detail } : {})}
         popup="menu"
         expanded={open}
-        ariaLabel={`${t('httpWorkspace.environment.selector.label')}: ${name}`}
+        ariaLabel={
+          detail
+            ? `${t('httpWorkspace.environment.selector.label')}: ${name} ${detail}`
+            : `${t('httpWorkspace.environment.selector.label')}: ${name}`
+        }
         data={{ 'data-environment-id': activeEnvironmentId ?? '' }}
         onClick={() => setOpen((value) => !value)}
       />
