@@ -335,10 +335,8 @@ const createWindow = async () => {
   installDirtyCloseGuard(window, () => forceQuit || !loaded);
   rendererCrashRecovery.attach(window, {
     shouldAutoReload: () => loaded && !forceQuit,
-    onBeforeReload: () => {
-      mainWindowReady = false;
-      markDeepLinkRendererReady(deepLinkState, false);
-    },
+    // The window itself stays usable; the reloaded renderer reports ready again.
+    onRendererGone: () => markDeepLinkRendererReady(deepLinkState, false),
   });
   window.webContents.on('unresponsive', () => {
     // Unresponsive is recoverable (Electron pairs it with `responsive`),

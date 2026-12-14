@@ -27,6 +27,9 @@ The format follows Keep a Changelog and groups changes by release.
 - Integrated project terminal accelerates rendering with `@xterm/addon-webgl` (GPU texture atlas with font-ready refresh) and falls back automatically to the DOM renderer when WebGL2 is unavailable or the GPU context is lost.
 
 ### Fixed
+- Saving keeps a file's exact permissions, no longer replaces read-only files, and gives new code files the system's default permissions instead of making them private.
+- After a renderer crash, deep links, second launches, and the global quick launcher bring the window forward again, and restoring the session never duplicates tabs or leaves autosave off.
+- Choosing Don't Save on quit no longer stores the session when session restore is set to Never.
 - Saving unsaved edits recovered after a crash or restart now shows the conflict dialog when the file changed on disk in the meantime, instead of overwriting it.
 - Fixed WCAG 2.5.3 (`label-content-name-mismatch`) accessible-name mismatches on the language selector pill, editor tabs, license badge, Start page scratch tiles, SQL import button, and Notebook language picker, and upgraded `@axe-core/playwright` to `^4.14.1`.
 - Project Replace now reports the exact per-file match count (with a truncation badge when preview rows are capped) so the confirmation dialog always matches what gets rewritten, and refuses files exceeding 100,000 replacements with `too-many-matches` without partial writes in both regex and literal modes.

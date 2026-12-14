@@ -1,24 +1,25 @@
-import { useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { withoutSafeModeQuery } from '../../shared/safeMode';
 import {
   getSafeModeRecoverableTabCount,
-  restoreSessionFromSafeMode,
+  useSessionStore,
 } from '../stores/sessionStore';
 import {
   applyRecoveryStateAttr,
   exitSafeModeSession,
   isFactoryMode,
   isSafeModeSessionActive,
+  subscribeSafeModeSession,
 } from '../utils/safeBoot';
 import { useTelemetry } from '../hooks/useTelemetry';
 
 export function SafeModeRecoveryNotice() {
   const { t } = useTranslation();
   const { track } = useTelemetry();
-  const [visible, setVisible] = useState(
-    () => !isFactoryMode() && isSafeModeSessionActive()
-  );
+  // Restoring from the palette or Start ends safe mode too.
+  const safeModeActive = useSyncExternalStore(subscribeSafeModeSession, isSafeModeSessionActive);
+  const visible = safeModeActive && !isFactoryMode();
   const [restoring, setRestoring] = useState(false);
   const [recoverableTabs] = useState(() =>
     visible ? getSafeModeRecoverableTabCount() : 0
@@ -30,22 +31,10 @@ export function SafeModeRecoveryNotice() {
     if (restoring) return;
     setRestoring(true);
     try {
-      const tabCount = await restoreSessionFromSafeMode();
-      if (typeof window !== 'undefined') {
-        const cleanUrl = withoutSafeModeQuery(window.location.href);
-        if (cleanUrl !== window.location.href) {
-          try {
-            window.history.replaceState(null, '', cleanUrl);
-          } catch {
-            // Best-effort — history.replaceState can fail on opaque origins.
-          }
-        }
+      await useSessionStore.getState().restoreSession();
+      if (recoverableTabs > 0) {
+        track('session.restored', { tabCount: recoverableTabs, source: 'prompt' });
       }
-      applyRecoveryStateAttr('normal');
-      if (tabCount > 0) {
-        track('session.restored', { tabCount, source: 'prompt' });
-      }
-      setVisible(false);
     } catch {
       setRestoring(false);
     }

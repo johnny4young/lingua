@@ -3,12 +3,13 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SafeModeRecoveryNotice } from '@/components/SafeModeRecoveryNotice';
 import { useEditorStore } from '@/stores/editorStore';
 import { clearPendingSessionRestoreSnapshot, useSessionStore } from '@/stores/sessionStore';
 import {
   _resetCrashFingerprintsForTests,
+  isSafeModeSessionActive,
   markCrashOnNextBoot,
   quarantineSessionSnapshot,
   recordCrash,
@@ -110,6 +111,30 @@ describe('SafeModeRecoveryNotice', () => {
     );
     expect(localStorage.getItem(SESSION_QUARANTINE_KEY)).toBeNull();
     expect(localStorage.getItem('lingua-safe-mode')).toBeNull();
+  });
+
+  it('ends safe mode when the session is restored from the palette or Start', async () => {
+    const tab = (name: string) => ({ name, language: 'typescript', content: `// ${name}` });
+    localStorage.setItem(
+      SESSION_STORAGE_KEY,
+      JSON.stringify({
+        state: { savedTabs: [tab('a.ts'), tab('b.ts')], savedActiveIndex: 0 },
+        version: 2,
+      })
+    );
+    markCrashOnNextBoot();
+    quarantineSessionSnapshot();
+    render(<SafeModeRecoveryNotice />);
+
+    // One reopened tab leaves the rest only in the backup, so safe mode stays.
+    await act(() => useSessionStore.getState().restoreSession({ only: 0 }));
+    expect(isSafeModeSessionActive()).toBe(true);
+    expect(localStorage.getItem(SESSION_QUARANTINE_KEY)).not.toBeNull();
+
+    await act(() => useSessionStore.getState().restoreSession());
+    expect(useEditorStore.getState().tabs.map(({ name }) => name)).toEqual(['a.ts', 'b.ts']);
+    expect(isSafeModeSessionActive()).toBe(false);
+    expect(screen.queryByTestId('safe-mode-recovery-notice')).toBeNull();
   });
 
   it('exits safe mode by clearing markers and removing ?safe-mode=1', () => {

@@ -127,8 +127,12 @@ interface SessionState {
   /** Tabs the pinned ask-mode snapshot still offers; in memory only, so Start can follow it. */
   pendingRestoreTabs: number;
   saveSession: () => void;
-  /** `only` reopens one saved tab beside the open ones; the rest stay offered. */
-  restoreSession: (options?: { only?: number }) => Promise<void>;
+  restoreSession: (options?: RestoreSessionOptions) => Promise<void>;
+}
+
+interface RestoreSessionOptions {
+  /** Reopens one saved tab beside the open ones; the rest stay offered. */
+  only?: number;
 }
 
 export interface PendingSessionRestoreSnapshot {
@@ -402,9 +406,9 @@ export const useSessionStore = create<SessionState>()(
 
       restoreSession: (options = {}) => {
         // A double click, or the prompt racing Start, must not restore the same tabs twice.
-        restoreInFlight ??= import('./sessionRestore')
-          .then(module => module.restoreSavedSession(options))
-          .finally(() => {
+        restoreInFlight ??= (
+          isSafeModeSessionActive() ? restoreQuarantinedSession(options) : loadSavedSession(options)
+        ).finally(() => {
             restoreInFlight = null;
           });
         return restoreInFlight;
@@ -467,28 +471,25 @@ export function getSafeModeRecoverableTabCount(): number {
   return useSessionStore.getState().savedTabs.length;
 }
 
+function loadSavedSession(options: RestoreSessionOptions): Promise<void> {
+  return import('./sessionRestore').then(module => module.restoreSavedSession(options));
+}
+
 /**
- * Restore the preserved session snapshot from safe mode. Validates and restores
- * tabs BEFORE releasing the safe-mode autosave lock or clearing quarantine so a
- * failed restore leaves the preserved snapshot untouched.
+ * Restores from the safe-mode backup, then releases the autosave lock. A failed
+ * restore, or reopening a single tab, keeps the backup and the lock.
  */
-export async function restoreSessionFromSafeMode(): Promise<number> {
+async function restoreQuarantinedSession(options: RestoreSessionOptions): Promise<void> {
   const raw = readQuarantinedSessionRaw();
   const quarantined = parseQuarantinedSnapshot(raw);
+  if (quarantined && !pendingSessionRestoreSnapshot) setPendingSessionRestoreSnapshot(quarantined);
+  await loadSavedSession(options);
+  if (options.only !== undefined) return;
+  completeSafeModeSessionRestore(quarantined ? raw : null);
   if (quarantined) {
-    setPendingSessionRestoreSnapshot(quarantined);
-    await useSessionStore.getState().restoreSession();
-    completeSafeModeSessionRestore(raw);
     useSessionStore.setState({
       savedTabs: quarantined.savedTabs,
       savedActiveIndex: quarantined.savedActiveIndex,
     });
-    return quarantined.savedTabs.length;
   }
-  const fallbackCount = useSessionStore.getState().savedTabs.length;
-  if (fallbackCount > 0) {
-    await useSessionStore.getState().restoreSession();
-  }
-  completeSafeModeSessionRestore(null);
-  return fallbackCount;
 }

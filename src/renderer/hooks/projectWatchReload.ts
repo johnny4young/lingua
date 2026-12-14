@@ -18,6 +18,7 @@ export interface ReloadCandidate {
   tabId: string;
   tabName: string;
   diskSnapshot: string;
+  diskHash?: string;
   isDirty: boolean;
   notebookSnapshot?: string | null;
   rootId?: string;
@@ -69,7 +70,10 @@ export function clearReloadBatchState(batch: ReloadBatchState): void {
   batch.pendingTabIds.clear();
 }
 
-async function readReloadCandidate(tabId: string): Promise<ReloadCandidate | null> {
+async function readReloadCandidate(
+  tabId: string,
+  forReload: boolean
+): Promise<ReloadCandidate | null> {
   const tab = useEditorStore.getState().tabs.find(candidate => candidate.id === tabId);
   if (!tab || !tab.rootId || !tab.relativePath) return null;
 
@@ -83,6 +87,11 @@ async function readReloadCandidate(tabId: string): Promise<ReloadCandidate | nul
   } catch {
     return null;
   }
+  // Hash before applying, so an edit right after the reload keeps its baseline.
+  const diskHash =
+    forReload && rawDiskContent !== null && tab.kind !== 'notebook'
+      ? await computeContentHash(rawDiskContent).catch(() => undefined)
+      : undefined;
   const latestTab = useEditorStore.getState().tabs.find(candidate => candidate.id === tabId);
   if (!latestTab || latestTab.rootId !== tab.rootId || latestTab.relativePath !== tab.relativePath)
     return null;
@@ -95,6 +104,7 @@ async function readReloadCandidate(tabId: string): Promise<ReloadCandidate | nul
     tabId,
     tabName: latestTab.name,
     diskSnapshot: rawDiskContent,
+    diskHash,
     isDirty: latestTab.isDirty,
   };
 }
@@ -115,31 +125,22 @@ async function applyReloadCandidate(
     const { applyNotebookReloadCandidate } = await import('./notebookDocumentExternalReload');
     return applyNotebookReloadCandidate(tab, candidate, confirmDirtyReload, alreadyConfirmed);
   }
-  useEditorStore.getState().setTabContentFromDisk(candidate.tabId, candidate.diskSnapshot);
-  void computeContentHash(candidate.diskSnapshot)
-    .then(diskHash => {
-      useEditorStore.setState(state => ({
-        tabs: state.tabs.map(t =>
-          t.id === candidate.tabId && !t.isDirty && t.content === candidate.diskSnapshot
-            ? { ...t, diskHash }
-            : t
-        ),
-      }));
-    })
-    .catch(() => {});
+  useEditorStore
+    .getState()
+    .setTabContentFromDisk(candidate.tabId, candidate.diskSnapshot, candidate.diskHash);
   return true;
 }
 
 /** Replace `tabId` with its disk copy, confirming first when it has unsaved edits. */
 export async function reloadTabFromDisk(tabId: string): Promise<boolean> {
-  const candidate = await readReloadCandidate(tabId);
+  const candidate = await readReloadCandidate(tabId, true);
   if (!candidate) return false;
   if (candidate.isDirty && !confirmDirtyReload()) return false;
   return applyReloadCandidate(candidate, candidate.isDirty);
 }
 
 async function applyBatchedReload(tabIds: ReadonlyArray<string>): Promise<void> {
-  const candidates = (await Promise.all(tabIds.map(tabId => readReloadCandidate(tabId)))).filter(
+  const candidates = (await Promise.all(tabIds.map(tabId => readReloadCandidate(tabId, true)))).filter(
     (candidate): candidate is ReloadCandidate => candidate !== null
   );
   if (candidates.length === 0) return;
@@ -156,7 +157,7 @@ async function applyBatchedReload(tabIds: ReadonlyArray<string>): Promise<void> 
 }
 
 async function pushReloadNotice(tabId: string): Promise<void> {
-  const candidate = await readReloadCandidate(tabId);
+  const candidate = await readReloadCandidate(tabId, false);
   if (!candidate) return;
 
   useUIStore.getState().pushStatusNotice({

@@ -11,6 +11,7 @@ import {
   sessionSnapshotEqual,
   useSessionStore,
 } from '@/stores/sessionStore';
+import { useSettingsStore } from '@/stores/settingsStore';
 import type { FileTab } from '@/types/editor';
 
 const initialEditorState = useEditorStore.getState();
@@ -207,5 +208,21 @@ describe('dirty file-backed tab session recovery', () => {
     discardDirtyFileDraftsBeforeQuit(['tab-discard']);
     expect(useEditorStore.getState().tabs[0]?.isDirty).toBe(false);
     expect(useSessionStore.getState().savedTabs[0]?.dirtyContent).toBeUndefined();
+  });
+
+  it('writes no session on Don not Save when restore is off', () => {
+    useSettingsStore.setState({ restoreSessionMode: 'never' });
+    try {
+      useEditorStore.setState({
+        tabs: [
+          { id: 'u', name: 'secret.ts', language: 'typescript', content: 'private', isDirty: true },
+        ],
+        activeTabId: 'u',
+      });
+      discardDirtyFileDraftsBeforeQuit(['u']);
+      expect(useSessionStore.getState().savedTabs).toEqual([]);
+    } finally {
+      useSettingsStore.setState({ restoreSessionMode: 'ask' });
+    }
   });
 });
