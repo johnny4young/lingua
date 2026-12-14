@@ -170,9 +170,10 @@ afterAll(async () => {
 });
 
 describe('Local engine parity: DuckDB-WASM and native', () => {
-  it('runs DuckDB 1.4.3 on both engines', async () => {
-    const outcome = await same('SELECT version() AS v');
-    expect(outcome.rows).toEqual([{ v: 'v1.4.3' }]);
+  it('runs DuckDB 1.4 LTS on both engines (WASM 1.4.3, native 1.4.5)', async () => {
+    const { wasm: onWasm, native: onNative } = await onEach(() => executeQuery('SELECT version() AS v'));
+    expect(onWasm.rows).toEqual([{ v: 'v1.4.3' }]);
+    expect(onNative.rows).toEqual([{ v: 'v1.4.5' }]);
   });
 
 

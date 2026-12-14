@@ -39,11 +39,15 @@ is an ordinary error; only a missing engine or a stopped process answers
 `engine-gone`, which makes the renderer open a new engine.
 
 **Package.** `@duckdb/node-api`, the binding DuckDB Labs maintains, pinned to
-`1.4.3-r.3`, the release duckdb-wasm 1.32.0 is built from, so both engines
-share SQL semantics and the storage format. It is N-API, so Electron needs no
-rebuild, and ships prebuilt per platform without install scripts. The older
-`duckdb` package is deprecated; building DuckDB ourselves or binding the C
-API through FFI would add a toolchain and a maintenance burden for no gain.
+`1.4.5-r.1` on the `1.4` LTS line (alongside `@duckdb/duckdb-wasm` 1.32.0 on
+DuckDB 1.4.3), so both engines stay on the same 1.4 SQL dialect (native and
+WASM keep separate database files). DuckDB 2.0 is intentionally deferred on
+desktop until a stable `@duckdb/duckdb-wasm` release based on DuckDB 2.0 is
+available so web/desktop parity is preserved. `@duckdb/node-api` is N-API, so
+Electron needs no rebuild, and ships prebuilt per platform without install
+scripts. The older `duckdb` package is deprecated; building DuckDB ourselves or
+binding the C API through FFI would add a toolchain and a maintenance burden for
+no gain.
 
 **Sandbox.** Each window gets one instance, configured before any SQL runs:
 extension install and autoload off, persistent secrets off, spill to the
@@ -139,8 +143,9 @@ target's binding package, unpacks it from app.asar (`duckdb.node` loads
 afterPack hook, and lets electron-builder sign it with the app identity and
 hardened runtime; notarization covers it like any other Mach-O. The existing
 entitlements suffice. Windows signs `duckdb.dll` through the existing hook.
-There is no win32-arm64 package, so that platform reports the engine as
-unavailable and keeps WASM.
+`1.4.5-r.1` includes `@duckdb/node-bindings-win32-arm64`, while official Windows
+releases currently package only `x64` (so Windows-on-ARM machines run the `x64`
+build under emulation until a native `win32-arm64` installer target is added).
 
 ## Residual risks
 

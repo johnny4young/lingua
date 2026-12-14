@@ -60,9 +60,9 @@ afterEach(async () => {
 });
 
 describe('native Local SQL engine', () => {
-  it('opens in memory with DuckDB 1.4.3 and the extensions WASM loads', async () => {
+  it('opens in memory with DuckDB 1.4.5 and the extensions WASM loads', async () => {
     const { opened, query } = await openEngine();
-    expect(opened).toMatchObject({ storageMode: 'memory', version: 'v1.4.3', filesDir: pathsFor(1).files });
+    expect(opened).toMatchObject({ storageMode: 'memory', version: 'v1.4.5', filesDir: pathsFor(1).files });
     const result = await query("SELECT now() - INTERVAL 1 DAY > TIMESTAMPTZ '2000-01-01' AS icu, '{\"a\":1}'::JSON->>'a' AS json, current_setting('TimeZone') AS tz");
     expect(result.rows).toEqual([{ icu: true, json: '1', tz: expect.any(String) }]);
     expect(result.rows[0]?.tz).not.toBe('');
