@@ -55,8 +55,9 @@
       "ignoreDependencies": [
         // Monaco loads these declarations through an import.meta.glob string.
         "undici-types",
-        // The Vite runtime-asset plugin copies this package into the renderer
-        // output; no source import names the package itself.
+        // The Vite runtime-asset plugin copies these packages into the renderer
+        // output; no source import names the packages themselves.
+        "@ruby/4.0-wasm-wasi",
         "@ruby/3.4-wasm-wasi"
       ]
     },
