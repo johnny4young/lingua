@@ -1,5 +1,6 @@
 import { create } from 'zustand';
-import { persist, createJSONStorage } from 'zustand/middleware';
+import { persist } from 'zustand/middleware';
+import { createSafeJSONStorage } from './persistence/safeLocalStorage';
 import i18next from 'i18next';
 import { attachCrossTabSync } from './persistence/crossTabSync';
 import { createMigrate } from './persistence/migrationRegistry';
@@ -240,7 +241,7 @@ export const useUtilityHistoryStore = create<UtilityHistoryState>()(
       name: UTILITY_HISTORY_STORAGE_KEY,
       version: 2,
       migrate: createMigrate(UTILITY_HISTORY_STORAGE_KEY),
-      storage: createJSONStorage(() => localStorage),
+      storage: createSafeJSONStorage(),
       // Only persist the bits the user explicitly opted into.
       // History is filtered per-tool by `persistEnabled[id]`. Favorites
       // always persist; workflow persistence toggles/history are paid

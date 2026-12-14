@@ -9,11 +9,17 @@
  * workspace tabs collapse to the current one-tab-per-workspace model.
  */
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { createJSONStorage, persist } from 'zustand/middleware';
 import type { EditorState, FileTab, InputSet } from '../types/editor';
 import type { Language } from '../types/language';
 import { createMigrate } from './persistence/migrationRegistry';
+import { safeLocalStorage } from './persistence/safeLocalStorage';
 import { useEditorStore } from './editorStore';
+import {
+  completeSafeModeSessionRestore,
+  isSafeModeSessionActive,
+  readQuarantinedSessionRaw,
+} from '../utils/safeBoot';
 import type { RuntimeMode } from '../../shared/runtimeModes';
 import type { WorkflowMode } from '../../shared/workflowMode';
 import type { LastAnswer } from '../utils/lastAnswer';
@@ -294,6 +300,7 @@ export const useSessionStore = create<SessionState>()(
       pendingRestoreTabs: 0,
 
       saveSession: () => {
+        if (isSafeModeSessionActive()) return;
         const { tabs, activeTabId } = useEditorStore.getState();
         const savedTabs: SessionTab[] = tabs.map(tab => ({
           name: tab.name,
@@ -363,6 +370,17 @@ export const useSessionStore = create<SessionState>()(
     {
       name: 'lingua-session',
       version: 2,
+      storage: createJSONStorage(() => ({
+        getItem: (name) => safeLocalStorage.getItem(name),
+        setItem: (name, value) => {
+          if (isSafeModeSessionActive()) return;
+          safeLocalStorage.setItem(name, value);
+        },
+        removeItem: (name) => {
+          if (isSafeModeSessionActive()) return;
+          safeLocalStorage.removeItem(name);
+        },
+      })),
       migrate: createMigrate('lingua-session'),
       // Only the serializable snapshot belongs in localStorage. Actions and
       // live editor/UI state are rebuilt from the store creators at runtime.
@@ -373,3 +391,71 @@ export const useSessionStore = create<SessionState>()(
     }
   )
 );
+
+const SESSION_SCHEMA_VERSION = 2;
+const migrateSessionState = createMigrate('lingua-session');
+
+function parseQuarantinedSnapshot(raw: string | null): PendingSessionRestoreSnapshot | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as {
+      state?: unknown;
+      version?: unknown;
+    };
+    const version =
+      typeof parsed?.version === 'number' && Number.isInteger(parsed.version)
+        ? parsed.version
+        : 0;
+    const rawState =
+      version === SESSION_SCHEMA_VERSION
+        ? parsed?.state
+        : migrateSessionState(parsed?.state, version);
+    const state = rawState as { savedTabs?: unknown; savedActiveIndex?: unknown } | undefined;
+    const savedTabs = Array.isArray(state?.savedTabs) ? (state.savedTabs as SessionTab[]) : [];
+    if (savedTabs.length === 0) return null;
+    const rawActiveIndex = state?.savedActiveIndex;
+    const savedActiveIndex =
+      typeof rawActiveIndex === 'number' &&
+      Number.isInteger(rawActiveIndex) &&
+      rawActiveIndex >= -1 &&
+      rawActiveIndex < savedTabs.length
+        ? rawActiveIndex
+        : 0;
+    return { savedTabs: cloneSessionTabs(savedTabs), savedActiveIndex };
+  } catch {
+    return null;
+  }
+}
+
+/** Count of tabs recoverable from the quarantined (or current) session snapshot while in safe mode. */
+export function getSafeModeRecoverableTabCount(): number {
+  const quarantined = parseQuarantinedSnapshot(readQuarantinedSessionRaw());
+  if (quarantined) return quarantined.savedTabs.length;
+  return useSessionStore.getState().savedTabs.length;
+}
+
+/**
+ * Restore the preserved session snapshot from safe mode. Validates and restores
+ * tabs BEFORE releasing the safe-mode autosave lock or clearing quarantine so a
+ * failed restore leaves the preserved snapshot untouched.
+ */
+export async function restoreSessionFromSafeMode(): Promise<number> {
+  const raw = readQuarantinedSessionRaw();
+  const quarantined = parseQuarantinedSnapshot(raw);
+  if (quarantined) {
+    setPendingSessionRestoreSnapshot(quarantined);
+    await useSessionStore.getState().restoreSession();
+    completeSafeModeSessionRestore(raw);
+    useSessionStore.setState({
+      savedTabs: quarantined.savedTabs,
+      savedActiveIndex: quarantined.savedActiveIndex,
+    });
+    return quarantined.savedTabs.length;
+  }
+  const fallbackCount = useSessionStore.getState().savedTabs.length;
+  if (fallbackCount > 0) {
+    await useSessionStore.getState().restoreSession();
+  }
+  completeSafeModeSessionRestore(null);
+  return fallbackCount;
+}

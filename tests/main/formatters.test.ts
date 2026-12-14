@@ -263,4 +263,60 @@ describe('main/formatters', () => {
       formatted: 'package main // café 🚀\n',
     });
   });
+
+  it('passes --edition 2024 to rustfmt when rustc 1.85+ is detected and 2021 otherwise', async () => {
+    execFileMock.mockImplementation(
+      (
+        binary: string,
+        _args: readonly string[],
+        _options: unknown,
+        callback: (error: Error | null, stdout?: string) => void
+      ) => {
+        if (binary === 'rustc') {
+          callback(null, 'rustc 1.86.0 (05f9846f8 2025-03-31)\n');
+          return;
+        }
+        callback(null, 'rustfmt 1.8.0-stable\n');
+      }
+    );
+    spawnMock.mockImplementation(() => createSpawnProcess({ stdout: 'fn main() {}\n' }));
+
+    const { registerFormatterHandlers, resetFormatterAvailabilityCache } = await import(
+      '../../src/main/formatters'
+    );
+    registerFormatterHandlers();
+    const rustfmtHandler = ipcHandlers.get('format:rustfmt') as
+      | ((event: unknown, source: string) => Promise<FormatIpcResult>)
+      | undefined;
+
+    await rustfmtHandler?.({}, 'fn main(){}');
+    expect(spawnMock).toHaveBeenLastCalledWith(
+      'rustfmt',
+      ['--emit', 'stdout', '--edition', '2024'],
+      expect.any(Object)
+    );
+
+    resetFormatterAvailabilityCache();
+    execFileMock.mockImplementation(
+      (
+        binary: string,
+        _args: readonly string[],
+        _options: unknown,
+        callback: (error: Error | null, stdout?: string) => void
+      ) => {
+        if (binary === 'rustc') {
+          callback(null, 'rustc 1.84.1\n');
+          return;
+        }
+        callback(null, 'rustfmt 1.8.0-stable\n');
+      }
+    );
+
+    await rustfmtHandler?.({}, 'fn main(){}');
+    expect(spawnMock).toHaveBeenLastCalledWith(
+      'rustfmt',
+      ['--emit', 'stdout', '--edition', '2021'],
+      expect.any(Object)
+    );
+  });
 });

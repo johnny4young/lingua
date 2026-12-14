@@ -57,6 +57,7 @@ import {
   PROJECT_BUNDLE_IMPORT_STATUSES,
   PROJECT_BUNDLE_REJECT_REASONS,
   RECIPE_RUN_STATUSES_SET,
+  RENDERER_UNHANDLED_ERROR_KINDS,
   REPLACE_IN_FILES_SCOPES,
   REVEAL_IN_SC_TARGETS,
   RICH_MEDIA_REJECTED_KINDS,
@@ -512,6 +513,8 @@ function isAllowedValue(
       return false;
     case 'env.project_scope_used':
       return key === 'hasProjectVars' && typeof value === 'boolean';
+    case 'renderer.unhandled_error':
+      return key === 'kind' && typeof value === 'string' && RENDERER_UNHANDLED_ERROR_KINDS.has(value);
     default: {
       const exhaustive: never = event;
       return exhaustive;

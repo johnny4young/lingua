@@ -12,7 +12,7 @@ beforeEach(() => {
   useSettingsStore.setState({ formatOnSave: false });
   Object.defineProperty(window, 'lingua', {
     configurable: true,
-    value: { fs: { write: vi.fn() } },
+    value: { fs: { writeDocument: vi.fn() } },
   });
 });
 afterEach(() => {
@@ -26,8 +26,8 @@ afterEach(() => {
 it.each(['edit', 'clear', 'named-set', 'workflow', 'timeout'] as const)(
   'preserves a newer %s change while an unchanged-language save is pending',
   async change => {
-    let resolveWrite!: (value: boolean) => void;
-    const write = vi.spyOn(window.lingua.fs, 'write').mockImplementation(
+    let resolveWrite!: (value: { status: 'saved'; hash: string }) => void;
+    const write = vi.spyOn(window.lingua.fs, 'writeDocument').mockImplementation(
       () =>
         new Promise(resolve => {
           resolveWrite = resolve;
@@ -55,7 +55,7 @@ it.each(['edit', 'clear', 'named-set', 'workflow', 'timeout'] as const)(
     if (change === 'workflow') store.setTabWorkflowMode(tab.id, 'run');
     if (change === 'timeout') store.setTabNextRunTimeoutOverride(tab.id, 60_000);
     const live = useEditorStore.getState().tabs.find(t => t.id === tab.id)!;
-    resolveWrite(true);
+    resolveWrite({ status: 'saved', hash: 'a'.repeat(64) });
     expect(await pending).toBe(true);
     const saved = useEditorStore.getState().tabs.find(t => t.id === tab.id)!;
     for (const key of [
@@ -73,7 +73,9 @@ it.each(['edit', 'clear', 'named-set', 'workflow', 'timeout'] as const)(
 );
 
 it('keeps an armed timeout override when a plain save writes a retitled tab', async () => {
-  const write = vi.spyOn(window.lingua.fs, 'write').mockResolvedValue(true);
+  const write = vi
+    .spyOn(window.lingua.fs, 'writeDocument')
+    .mockResolvedValue({ status: 'saved', hash: 'a'.repeat(64) });
   // The tab was retitled in place; a plain save still writes demo.js without a picker.
   const tab = {
     ...createDefaultTab('javascript'),
@@ -92,7 +94,10 @@ it('keeps an armed timeout override when a plain save writes a retitled tab', as
 });
 
 it('drops a recipe binding from the tab when the save drops it', async () => {
-  vi.spyOn(window.lingua.fs, 'write').mockResolvedValue(true);
+  vi.spyOn(window.lingua.fs, 'writeDocument').mockResolvedValue({
+    status: 'saved',
+    hash: 'a'.repeat(64),
+  });
   // A restored binding on a language where recipes cannot run.
   const tab = {
     ...createDefaultTab('go'),

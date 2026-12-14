@@ -17,6 +17,7 @@ The format follows Keep a Changelog and groups changes by release.
 - Local SQL table lifecycle and multi-file import queue: the SQL Explorer adds inline Rename and confirmed Drop (for tables and views) plus one-click Refresh on Copy-to-Local tables (with secret-masked query persistence); Save as table, Copy to Local, and File Import add atomic transactional Replace on existing Local base tables; and window/Explorer drag-and-drop plus the Import data picker now accept multiple files in a single gesture and step through a queued preview flow.
 
 ### Changed
+- Go and Rust execution, debugging, and formatting now derive their language version from the installed toolchain (writing the detected `go X.Y` directive with `GOTOOLCHAIN=local` for Go and selecting `--edition 2024` on `rustc` 1.85+ with `2021` fallback for Rust) instead of pinning `go 1.21` and edition `2021`.
 - Desktop runs reuse the detected Node, Go, Rust, Ruby, Bun and Deno toolchain instead of probing its version before every run; a runtime reported missing is still looked for again on the next run.
 - HTTP workspace downloads no longer re-decode the whole body on every network chunk, so a large plain response loads in linear time.
 - The status bar, the action pill and the Console no longer re-render on every keystroke in the editor.
@@ -26,6 +27,9 @@ The format follows Keep a Changelog and groups changes by release.
 
 ### Fixed
 - Project Replace now reports the exact per-file match count (with a truncation badge when preview rows are capped) so the confirmation dialog always matches what gets rewritten, and refuses files exceeding 100,000 replacements with `too-many-matches` without partial writes in both regex and literal modes.
+- Saving a file-backed code tab now writes atomically through `fs:write-document` with optimistic SHA-256 hash verification, preventing truncated files and surfacing a conflict dialog (Overwrite, Reload from disk, Compare) when the file changed externally on disk.
+- Benign browser errors (`ResizeObserver loop`) and isolated unhandled promise rejections no longer trigger safe mode on the next startup; safe mode now quarantines `lingua-session`, pauses destructive session autosave, catches storage quota errors on persisted stores, and shows a Safe Mode notice with Restore previous session and Exit safe mode actions.
+- SQL write confirmation row estimation on desktop now runs on the dedicated `#catalog` session instead of the user's query session, so estimating an `UPDATE` or `DELETE` no longer rolls back an open Postgres transaction or implicitly commits an open MySQL transaction.
 - Project Replace with a regular expression now changes exactly the matches the preview listed: `^` and `$` anchor every line and `\s` no longer swallows line breaks, and the 100,000-replacement cap is a real cap.
 - Format Document no longer corrupts accented or non-Latin characters in a large file formatted by gofmt, rustfmt, Ruff or Black.
 - Desktop Node runs accept code that starts with `-`, such as `-1 + 2`.

@@ -18,6 +18,7 @@ import {
 
 vi.mock('../../../src/renderer/utils/safeBoot', () => ({
   isSafeMode: () => false,
+  isSafeModeSessionActive: () => false,
 }));
 
 vi.mock('../../../src/renderer/utils/telemetry', () => ({

@@ -46,6 +46,7 @@ import {
 import { useProjectStore } from '../../stores/projectStore';
 import { asRelativePath } from '../../../shared/fs/brandedIds';
 import { MAX_PROJECT_REPLACE_MATCHES } from '../../../shared/projectReplaceLimits';
+import { computeContentHash } from '../../../shared/contentHash';
 import { joinAbsolute } from '../../utils/filePath';
 import { Kbd, OverlayBackdrop, OverlayCard } from '../ui/chrome';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
@@ -258,7 +259,12 @@ export function ProjectReplace({ onClose }: ProjectReplaceProps) {
           asRelativePath(relativePath)
         );
         if (typeof fresh === 'string') {
-          setTabContentFromDisk(tabId, fresh);
+          const diskHash = await computeContentHash(fresh).catch(() => undefined);
+          const liveTabs = useEditorStore.getState?.()?.tabs;
+          const currentTab = liveTabs?.find(t => t.id === tabId);
+          if (!liveTabs || (currentTab && !currentTab.isDirty)) {
+            setTabContentFromDisk(tabId, fresh, diskHash);
+          }
         }
       } catch {
         // Best-effort. If the re-read fails (file vanished between
