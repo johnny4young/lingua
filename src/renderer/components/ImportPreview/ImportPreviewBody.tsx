@@ -31,6 +31,7 @@ import type {
   CollectionImporterPreview,
   ParsedCollectionRequest,
 } from '../../../shared/importers/collectionTypes';
+import type { ValTownImporterPreview } from '../../../shared/importers/valTownImporter';
 import { languageBadgeClass } from '../../utils/languageMeta';
 import { cn } from '../../utils/cn';
 
@@ -39,6 +40,7 @@ type ImportPreviewBodyShape =
   | IpynbImporterPreview
   | LinguanbImporterPreview
   | CollectionImporterPreview
+  | ValTownImporterPreview
   | PlaygroundSourcePreview;
 
 export interface ImportPreviewBodyProps {
@@ -81,7 +83,105 @@ export function ImportPreviewBody({ preview }: ImportPreviewBodyProps) {
   if (preview.kind === 'playground-source') {
     return <PlaygroundSourcePreviewBand preview={preview} />;
   }
+  if (preview.kind === 'val-town') {
+    return <ValTownPreviewBand preview={preview} />;
+  }
   return <CurlPreviewBand preview={preview} />;
+}
+
+const MAX_PREVIEW_VALS = 6;
+const MAX_PREVIEW_ENV_BADGES = 24;
+
+function ValTownPreviewBand({ preview }: { preview: ValTownImporterPreview }) {
+  const { t } = useTranslation();
+  const firstVal = preview.vals[0];
+  const snippet = firstVal
+    ? firstVal.code.split('\n').slice(0, 18).join('\n')
+    : '';
+  const visibleVals = preview.vals.slice(0, MAX_PREVIEW_VALS);
+  const hiddenValCount = preview.vals.length - visibleVals.length;
+  const visibleEnv = preview.envPlaceholders.slice(0, MAX_PREVIEW_ENV_BADGES);
+  const hiddenEnvCount = preview.envPlaceholders.length - visibleEnv.length;
+  return (
+    <div
+      data-testid="import-preview-body"
+      data-preview-kind="val-town"
+      className="grid gap-3 rounded-md border border-border-subtle bg-bg-inset p-3"
+    >
+      <header className="flex flex-wrap items-center gap-2">
+        <StatusBadge tone="info">
+          {t('importPreview.format.valTown')}
+        </StatusBadge>
+        <StatusBadge tone="neutral">
+          {t('importPreview.valTown.runtimeBadge')}
+        </StatusBadge>
+        <span
+          data-testid="import-preview-val-town-count"
+          className="text-caption text-fg-subtle"
+        >
+          {t('importPreview.valTown.summary', { count: preview.vals.length })}
+        </span>
+      </header>
+
+      <ul
+        role="list"
+        data-testid="import-preview-val-town-list"
+        className="grid gap-1.5"
+      >
+        {visibleVals.map((val, index) => (
+          <li
+            key={`${val.name}-${index}`}
+            className="flex items-center justify-between gap-2 rounded border border-border-subtle bg-bg-panel px-2.5 py-1.5 text-caption"
+          >
+            <span className="min-w-0 truncate font-mono text-fg-base">
+              {val.filename}
+            </span>
+            <span className="flex shrink-0 items-center gap-1.5 text-fg-subtle">
+              <StatusBadge tone="neutral">{val.kind}</StatusBadge>
+              <span>{val.lineCount}</span>
+            </span>
+          </li>
+        ))}
+        {hiddenValCount > 0 ? (
+          <li className="px-2.5 py-1 text-caption text-fg-subtle">
+            +{hiddenValCount}
+          </li>
+        ) : null}
+      </ul>
+
+      {preview.envPlaceholders.length > 0 ? (
+        <div
+          data-testid="import-preview-val-town-env"
+          className="flex flex-wrap items-center gap-1.5 text-caption text-fg-subtle"
+        >
+          <span className="font-medium text-fg-muted">
+            {t('importPreview.valTown.envPlaceholdersLabel')}
+          </span>
+          {visibleEnv.map((key) => (
+            <code
+              key={key}
+              className="rounded border border-border-subtle bg-bg-panel px-1.5 py-0.5 font-mono text-eyebrow text-fg-base"
+            >
+              {key}
+            </code>
+          ))}
+          {hiddenEnvCount > 0 ? (
+            <span className="text-eyebrow text-fg-subtle">+{hiddenEnvCount}</span>
+          ) : null}
+        </div>
+      ) : null}
+
+      {firstVal ? (
+        <pre
+          data-testid="import-preview-val-town-source"
+          className="max-h-[200px] overflow-auto whitespace-pre-wrap break-words rounded border border-border-subtle bg-bg-panel p-3 font-mono text-eyebrow text-fg-base"
+        >
+          {snippet}
+          {firstVal.lineCount > 18 ? '\n…' : ''}
+        </pre>
+      ) : null}
+    </div>
+  );
 }
 
 function PlaygroundSourcePreviewBand({
