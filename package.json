@@ -150,7 +150,7 @@
     "lz-string": "1.5.0",
     "magic-string": "^1.4.5",
     "marked": "^18.4.1",
-    "monaco-editor": "^0.55.1",
+    "monaco-editor": "^0.58.0",
     "monaco-vim": "^0.4.4",
     "oxc-parser": "0.149.0",
     "oxlint": "1.82.0",

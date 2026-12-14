@@ -1,7 +1,7 @@
 import type { MonacoBasicLanguageId, MonacoBasicLanguageModule } from './types';
 
 /**
- * The single home for every `import('monaco-editor/esm/vs/basic-languages/…')`.
+ * The single home for every `import('monaco-editor/languages/definitions/…')`.
  *
  * These dynamic imports used to live inline on each language descriptor
  * (`javascript.ts`, `fileTypes.ts`, …). Because those descriptor modules are
@@ -21,17 +21,17 @@ import type { MonacoBasicLanguageId, MonacoBasicLanguageModule } from './types';
  * `monaco.basicLanguage` to the same id on the descriptor.
  */
 const LOADERS: Record<MonacoBasicLanguageId, () => Promise<MonacoBasicLanguageModule>> = {
-  javascript: () => import('monaco-editor/esm/vs/basic-languages/javascript/javascript.js'),
-  typescript: () => import('monaco-editor/esm/vs/basic-languages/typescript/typescript.js'),
-  go: () => import('monaco-editor/esm/vs/basic-languages/go/go.js'),
-  python: () => import('monaco-editor/esm/vs/basic-languages/python/python.js'),
-  rust: () => import('monaco-editor/esm/vs/basic-languages/rust/rust.js'),
-  lua: () => import('monaco-editor/esm/vs/basic-languages/lua/lua.js'),
-  ruby: () => import('monaco-editor/esm/vs/basic-languages/ruby/ruby.js'),
-  yaml: () => import('monaco-editor/esm/vs/basic-languages/yaml/yaml.js'),
-  dockerfile: () => import('monaco-editor/esm/vs/basic-languages/dockerfile/dockerfile.js'),
-  shell: () => import('monaco-editor/esm/vs/basic-languages/shell/shell.js'),
-  ini: () => import('monaco-editor/esm/vs/basic-languages/ini/ini.js'),
+  javascript: () => import('monaco-editor/languages/definitions/javascript/javascript'),
+  typescript: () => import('monaco-editor/languages/definitions/typescript/typescript'),
+  go: () => import('monaco-editor/languages/definitions/go/go'),
+  python: () => import('monaco-editor/languages/definitions/python/python'),
+  rust: () => import('monaco-editor/languages/definitions/rust/rust'),
+  lua: () => import('monaco-editor/languages/definitions/lua/lua'),
+  ruby: () => import('monaco-editor/languages/definitions/ruby/ruby'),
+  yaml: () => import('monaco-editor/languages/definitions/yaml/yaml'),
+  dockerfile: () => import('monaco-editor/languages/definitions/dockerfile/dockerfile'),
+  shell: () => import('monaco-editor/languages/definitions/shell/shell'),
+  ini: () => import('monaco-editor/languages/definitions/ini/ini'),
 };
 
 /**

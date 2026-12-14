@@ -9,7 +9,7 @@ import {
 import { useEditorStore } from '../../../src/renderer/stores/editorStore';
 import { useProjectStore } from '../../../src/renderer/stores/projectStore';
 import { asRootId, asRelativePath } from '../../../src/shared/fs/brandedIds';
-import { URI } from 'monaco-editor/esm/vs/base/common/uri.js';
+import { URI } from 'monaco-editor/base/common/uri';
 
 const range = { start: { line: 2, character: 3 }, end: { line: 2, character: 9 } };
 const original = window.lingua;

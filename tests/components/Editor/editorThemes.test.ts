@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { TokenMetadata } from 'monaco-editor/esm/vs/editor/common/encodedTokenAttributes.js';
-import { TokenTheme } from 'monaco-editor/esm/vs/editor/common/languages/supports/tokenization.js';
-import { vs, vs_dark } from 'monaco-editor/esm/vs/editor/standalone/common/themes.js';
+import { TokenMetadata } from 'monaco-editor/editor/common/encodedTokenAttributes';
+import { TokenTheme } from 'monaco-editor/editor/common/languages/supports/tokenization';
+import { vs, vs_dark } from 'monaco-editor/editor/standalone/common/themes';
 import { defineCustomThemes, getEditorThemeSurface } from '@/components/Editor/editorThemes';
 
 type DefineThemeCall = [name: string, theme: MonacoThemeData];
