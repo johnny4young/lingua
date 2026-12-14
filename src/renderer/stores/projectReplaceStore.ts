@@ -20,6 +20,7 @@
 
 import { create } from 'zustand';
 import i18next from 'i18next';
+import { compileProjectReplaceRegex } from '../../shared/projectReplaceRegex';
 import { asRelativePath, asRootId } from '../../shared/fs/brandedIds';
 
 type ProjectReplaceStatus = 'idle' | 'loading' | 'ready' | 'error';
@@ -181,7 +182,7 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
 
       if (regex) {
         try {
-          new RegExp(searchText, caseSensitive ? 'gmu' : 'gimu');
+          compileProjectReplaceRegex(searchText, caseSensitive);
         } catch (err) {
           const rawDetail = err instanceof Error ? err.message : String(err);
           const detail = rawDetail.replace(/^Invalid regular expression:\s*/i, '');

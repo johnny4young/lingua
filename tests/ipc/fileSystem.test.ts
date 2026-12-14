@@ -1151,17 +1151,41 @@ describe('fs:applyReplaceInFile (atomic write)', () => {
     expect(mlPreview[0]!.matches[0]!.replacedPreview).toBe('// merged');
   });
 
-  it('rejects unicode-mode invalid escapes consistently between preview and apply', async () => {
+  it.each([
+    ['cleans trailing whitespace without touching blank lines or CRLF', '\\s+$', '', 'a  \r\nb\n\nc\t\n', 'a\r\nb\n\nc\n', 2],
+    ['keeps negated classes inside the line', '//[^x]*', '', 'a // b\r\nc\r\n', 'a \r\nc\r\n', 1],
+    ['accepts an unescaped brace', 'foo\\(\\) {', 'bar() {', 'foo() {\n}\n', 'bar() {\n}\n', 1],
+    ['accepts a needless escape', '\\"key\\"', 'id', 'x = "key"\n', 'x = id\n', 1],
+    ['treats an escaped backslash before n as text', 'C:\\\\new', 'D', 'C:\\new\n', 'D\n', 1],
+    ['matches an emoji whole', '^.', 'x', '😀a\n', 'xa\n', 1],
+    ['removes blank lines written with CRLF', '^\\n', '', 'a\r\n\r\nb\r\n', 'a\r\nb\r\n', 1],
+    ['joins lines written with CRLF', 'a\\nb', 'ab', 'a\r\nb\r\n', 'ab\r\n', 1],
+    ['keeps CRLF inside captured text', '(a\\nb)', '[$1]', 'a\r\nb\nc\r\n', '[a\r\nb]\nc\r\n', 1],
+    ['removes blank lines with an optional CR', '^\\r?\\n', '', 'a\r\n\r\nb\r\n', 'a\r\nb\r\n', 1],
+    ['converts CRLF to LF when asked for the CR', '\\r$', '', 'a\r\nb\r\n', 'a\nb\n', 2],
+  ])('regex replace %s', async (_name, pattern, replacement, before, after, count) => {
     const { rootId } = mintFor(tmpRoot);
-    await writeFile(path.join(tmpRoot, 'u.ts'), 'abc\n', 'utf-8');
-    const preview = (await invoke('fs:replaceInFiles', rootId, '', '\\a', 'x', {
+    const filePath = path.join(tmpRoot, 'scope.txt');
+    await writeFile(filePath, before, 'utf-8');
+    const preview = (await invoke('fs:replaceInFiles', rootId, '', pattern, replacement, {
       regex: true,
-    })) as unknown[];
-    expect(preview).toEqual([]);
-    const applied = (await invoke('fs:applyReplaceInFile', rootId, 'u.ts', '\\a', 'x', {
-      regex: true,
-    })) as { ok: boolean; reason: string };
-    expect(applied).toEqual({ ok: false, replaced: 0, reason: 'invalid-regex' });
+    })) as Array<{ totalMatches: number }>;
+    expect(preview.map((entry) => entry.totalMatches)).toEqual([count]);
+    expect(
+      await invoke('fs:applyReplaceInFile', rootId, 'scope.txt', pattern, replacement, {
+        regex: true,
+      })
+    ).toEqual({ ok: true, replaced: count });
+    expect(await readFileNode(filePath, 'utf-8')).toBe(after);
+  });
+
+  it('keeps unicode syntax errors instead of changing what the pattern means', async () => {
+    const { rootId } = mintFor(tmpRoot);
+    await writeFile(path.join(tmpRoot, 'u.ts'), 'p{L} {\n', 'utf-8');
+    expect(await invoke('fs:replaceInFiles', rootId, '', '\\p{L} {', 'x', { regex: true })).toEqual([]);
+    expect(
+      await invoke('fs:applyReplaceInFile', rootId, 'u.ts', '\\p{L} {', 'x', { regex: true })
+    ).toEqual({ ok: false, replaced: 0, reason: 'invalid-regex' });
   });
 
   it('returns invalid-regex on a malformed regex', async () => {

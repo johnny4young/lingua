@@ -11,8 +11,8 @@ import { Worker } from 'node:worker_threads';
 const WORKER_SOURCE = `
 const { parentPort } = require('node:worker_threads');
 
-// ECMA-262 GetSubstitution applied directly against the full-file match so
-// lookarounds, captures, named groups, and multiline spans match String.prototype.replace.
+// ECMA-262 GetSubstitution against the text the match ran on, so lookarounds,
+// captures, named groups and multiline spans match String.prototype.replace.
 // Returns null when the expansion exceeds maxChars with truncate=false.
 function expandReplacement(template, match, offset, content, maxChars, truncate) {
   const matched = match[0];
@@ -94,10 +94,80 @@ function expandReplacement(template, match, offset, content, maxChars, truncate)
   return out;
 }
 
-// JS multiline anchors (^ / $) treat \\r and \\n as separate terminators,
-// producing a zero-length match between \\r and \\n that would split CRLF.
-function isMidCrlf(content, offset) {
-  return offset > 0 && content.charCodeAt(offset - 1) === 13 && content.charCodeAt(offset) === 10;
+// Only a pattern that names a line break may cross one; otherwise \\s+$ would eat
+// blank lines. \\n alone means "line break", so it runs over LF text and maps back.
+function matchScope(source) {
+  let scope = 'line';
+  for (const [, escaped] of source.matchAll(/\\\\([\\s\\S])/g)) {
+    if (escaped === 'r') return 'raw';
+    if (escaped === 'n') scope = 'lf';
+  }
+  return scope;
+}
+
+function* matchLines(content, re) {
+  let lineStart = 0;
+  while (true) {
+    const lf = content.indexOf('\\n', lineStart);
+    let lineEnd = lf === -1 ? content.length : lf;
+    if (lf > lineStart && content.charCodeAt(lf - 1) === 13) lineEnd = lf - 1;
+    const subject = content.slice(lineStart, lineEnd);
+    for (const match of subject.matchAll(re)) {
+      const start = lineStart + match.index;
+      yield { match, subject, start, end: start + match[0].length };
+    }
+    if (lf === -1) return;
+    lineStart = lf + 1;
+  }
+}
+
+function* matchLfText(content, re) {
+  const crlfOffsets = [];
+  const subject = content.replace(/\\r\\n/g, (_, offset) => {
+    crlfOffsets.push(offset - crlfOffsets.length);
+    return '\\n';
+  });
+  let removed = 0;
+  const toOriginal = (offset) => {
+    while (removed < crlfOffsets.length && crlfOffsets[removed] < offset) removed += 1;
+    return offset + removed;
+  };
+  for (const match of subject.matchAll(re)) {
+    const start = toOriginal(match.index);
+    yield { match, subject, start, end: toOriginal(match.index + match[0].length) };
+  }
+}
+
+// A match may not start inside a CRLF pair unless the previous one took its \\r.
+function* matchRaw(content, re) {
+  let previousEnd = -1;
+  for (const match of content.matchAll(re)) {
+    const start = match.index;
+    const end = start + match[0].length;
+    const insideCrlf =
+      start > 0 && content.charCodeAt(start - 1) === 13 && content.charCodeAt(start) === 10;
+    if (insideCrlf && (end === start || previousEnd !== start)) continue;
+    previousEnd = end;
+    yield { match, subject: content, start, end };
+  }
+}
+
+function findMatches(request) {
+  const re = new RegExp(request.source, request.flags);
+  const scope = matchScope(request.source);
+  if (scope === 'line') return matchLines(request.content, re);
+  return scope === 'lf' ? matchLfText(request.content, re) : matchRaw(request.content, re);
+}
+
+// Captures taken from LF text get the matched text's own line endings back.
+function expandMatch(request, found, maxChars, truncate) {
+  const expanded = expandReplacement(
+    request.replacement, found.match, found.match.index, found.subject, maxChars, truncate
+  );
+  if (expanded === null || found.subject === request.content) return expanded;
+  return request.content.slice(found.start, found.end).includes('\\r\\n')
+    ? expanded.replace(/\\r?\\n/g, '\\r\\n')
+    : expanded;
 }
 
 const MAX_PREVIEW_REPLACEMENT_CHARS = 1024;
@@ -124,7 +194,6 @@ function findLineIndex(lineStarts, offset) {
 
 function preview(request) {
   const content = request.content;
-  const re = new RegExp(request.source, request.flags);
   const deadline = Date.now() + request.budgetMs;
   const lineStarts = buildLineStarts(content);
   const maxCount = typeof request.maxCount === 'number' ? request.maxCount : 100000;
@@ -134,13 +203,12 @@ function preview(request) {
   let tooManyMatches = false;
   let timedOut = false;
 
-  for (const m of content.matchAll(re)) {
+  for (const found of findMatches(request)) {
     if (Date.now() > deadline) {
       timedOut = true;
       break;
     }
-    const offset = m.index;
-    if (m[0].length === 0 && isMidCrlf(content, offset)) continue;
+    const offset = found.start;
     totalMatches += 1;
     if (totalMatches > maxCount) {
       tooManyMatches = true;
@@ -155,15 +223,8 @@ function preview(request) {
       lineIndex,
       index: offset - lineStarts[lineIndex],
       offset,
-      text: m[0],
-      replacement: expandReplacement(
-        request.replacement,
-        m,
-        offset,
-        content,
-        MAX_PREVIEW_REPLACEMENT_CHARS,
-        true
-      ),
+      text: content.slice(offset, found.end),
+      replacement: expandMatch(request, found, MAX_PREVIEW_REPLACEMENT_CHARS, true),
     });
   }
   return {
@@ -175,39 +236,27 @@ function preview(request) {
   };
 }
 
-// Same whole-content matchAll + expandReplacement engine as preview so anchors,
-// newlines, lookarounds, and captures produce identical results.
 function apply(request) {
   const content = request.content;
-  const re = new RegExp(request.source, request.flags);
   let replaced = 0;
   let cursor = 0;
   let out = '';
 
-  for (const m of content.matchAll(re)) {
-    const offset = m.index;
-    if (m[0].length === 0 && isMidCrlf(content, offset)) continue;
+  for (const found of findMatches(request)) {
     if (replaced >= request.maxCount) {
       return { replaced: 0, next: content, tooManyMatches: true };
     }
-    const prefix = content.slice(cursor, offset);
+    const prefix = content.slice(cursor, found.start);
     const remaining = MAX_APPLY_OUTPUT_CHARS - out.length - prefix.length;
     if (remaining < 0) {
       return { replaced: 0, next: content, limitExceeded: true };
     }
-    const expanded = expandReplacement(
-      request.replacement,
-      m,
-      offset,
-      content,
-      remaining,
-      false
-    );
+    const expanded = expandMatch(request, found, remaining, false);
     if (expanded === null) {
       return { replaced: 0, next: content, limitExceeded: true };
     }
     out += prefix + expanded;
-    cursor = offset + m[0].length;
+    cursor = found.end;
     replaced += 1;
   }
   if (replaced === 0) return { replaced: 0, next: content };

@@ -27,6 +27,7 @@ import {
   type RegexWholeMatch,
 } from './regexWorker';
 import { toReplacePreviewMatch } from './replacePreviewRow';
+import { compileProjectReplaceRegex } from '../../../shared/projectReplaceRegex';
 import { MAX_PROJECT_REPLACE_MATCHES } from '../../../shared/projectReplaceLimits';
 
 /**
@@ -43,11 +44,14 @@ export function registerSearchReplaceHandlers(): void {
     query: string,
     options: Record<string, unknown>
   ): RegExp | null {
-    const caseFlag = options.caseSensitive === true ? '' : 'i';
+    const caseSensitive = options.caseSensitive === true;
     try {
       return options.regex === true
-        ? new RegExp(query, `gm${caseFlag}u`)
-        : new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), `g${caseFlag}`);
+        ? compileProjectReplaceRegex(query, caseSensitive)
+        : new RegExp(
+            query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+            caseSensitive ? 'g' : 'gi'
+          );
     } catch {
       return null;
     }
@@ -251,9 +255,6 @@ export function registerSearchReplaceHandlers(): void {
 
           const fileMatches: FsReplaceMatch[] = [];
           const lines = content.split(/\r?\n/);
-          // Lines past this length are skipped and reported as timed out
-          // rather than handed to the regex engine.
-          const MAX_LINE_BYTES = 200_000;
           const MAX_MATCHES_PER_LINE = 50;
           const maxMatches = Math.min(
             maxMatchesPerFile,
@@ -308,11 +309,6 @@ export function registerSearchReplaceHandlers(): void {
                 break;
               }
               const rawLine = lines[lineIndex]!;
-              if (rawLine.length > MAX_LINE_BYTES) {
-                fileTimedOut = true;
-                runningOffset += rawLine.length + 1;
-                continue;
-              }
               let lineMatches = 0;
               for (const m of rawLine.matchAll(re)) {
                 fileTotalMatches += 1;

@@ -235,7 +235,7 @@ interface FsSearchResult {
 // replace-in-files preview + apply IPC contract.
 
 interface FsReplaceOptions extends FsSearchOptions {
-  /** When true, treat `query` as a JavaScript regex (with `gmu` flags implicit). */
+  /** When true, treat `query` as a JavaScript regex (`g` and `m` implicit, `u` when the pattern allows it). */
   regex?: boolean;
   /**
    * per-line cooperative cancel for regex
