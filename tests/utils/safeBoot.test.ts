@@ -13,12 +13,23 @@ import {
   clearRecoveryMarks,
   clearRecoveryMarksIfCurrentBootClean,
   clearSafeModeMark,
+  completeSafeModeSessionRestore,
+  exitSafeModeSession,
+  hasQuarantinedSession,
   isFactoryMode,
+  isIgnorableGlobalError,
   isSafeMode,
+  isSafeModeSessionActive,
   markCrashOnNextBoot,
+  quarantineSessionSnapshot,
+  readQuarantinedSessionRaw,
   recordCrash,
+  recordGlobalError,
   resolveRecoveryState,
+  SESSION_QUARANTINE_KEY,
+  SESSION_STORAGE_KEY,
 } from '@/utils/safeBoot';
+import { withoutSafeModeQuery } from '../../src/shared/safeMode';
 
 const LICENSE_KEY = 'lingua-license';
 const SETTINGS_KEY = 'lingua-settings';
@@ -273,5 +284,84 @@ describe('safeBoot — buildCrashFingerprint', () => {
   it('handles non-Error throws without crashing', () => {
     expect(buildCrashFingerprint('a string')).toMatch(/non-error:a string/u);
     expect(buildCrashFingerprint(null)).toMatch(/non-error/u);
+  });
+});
+
+describe('safeBoot — session quarantine and global error filtering', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    setQueryString('');
+    _resetCrashFingerprintsForTests();
+  });
+
+  afterEach(() => {
+    localStorage.clear();
+    setQueryString('');
+    _resetCrashFingerprintsForTests();
+  });
+
+  it('quarantines lingua-session once in safe mode and preserves the original across repeated reloads', () => {
+    const original = '{"state":{"savedTabs":[{"name":"a.ts","content":"keep"}]},"version":2}';
+    localStorage.setItem(SESSION_STORAGE_KEY, original);
+    localStorage.setItem('lingua-safe-mode', '1');
+
+    expect(quarantineSessionSnapshot()).toBe(true);
+    expect(hasQuarantinedSession()).toBe(true);
+    expect(localStorage.getItem(SESSION_QUARANTINE_KEY)).toBe(original);
+
+    // A later overwrite of lingua-session must not clobber the existing quarantine.
+    localStorage.setItem(SESSION_STORAGE_KEY, '{"state":{"savedTabs":[]},"version":2}');
+    expect(quarantineSessionSnapshot()).toBe(true);
+    expect(localStorage.getItem(SESSION_QUARANTINE_KEY)).toBe(original);
+
+    expect(readQuarantinedSessionRaw()).toBe(original);
+    completeSafeModeSessionRestore(original);
+    expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBe(original);
+    expect(localStorage.getItem(SESSION_QUARANTINE_KEY)).toBeNull();
+    expect(isSafeModeSessionActive()).toBe(false);
+  });
+
+  it('keeps isSafeModeSessionActive true after clean boot mark clear until exitSafeModeSession', () => {
+    localStorage.setItem('lingua-safe-mode', '1');
+    quarantineSessionSnapshot();
+    expect(clearRecoveryMarksIfCurrentBootClean()).toBe(true);
+    expect(isSafeMode()).toBe(false);
+    expect(isSafeModeSessionActive()).toBe(true);
+
+    exitSafeModeSession();
+    expect(isSafeModeSessionActive()).toBe(false);
+  });
+
+  it('clears an orphaned quarantine on the next clean normal boot', () => {
+    localStorage.setItem(SESSION_QUARANTINE_KEY, '{"state":{"savedTabs":[]},"version":2}');
+    expect(clearRecoveryMarksIfCurrentBootClean()).toBe(true);
+    expect(localStorage.getItem(SESSION_QUARANTINE_KEY)).toBeNull();
+  });
+
+  it('identifies benign ResizeObserver loop errors', () => {
+    expect(isIgnorableGlobalError(undefined, 'ResizeObserver loop limit exceeded')).toBe(true);
+    expect(
+      isIgnorableGlobalError(new Error('ResizeObserver loop completed with undelivered notifications.'))
+    ).toBe(true);
+    expect(isIgnorableGlobalError(new TypeError('Cannot read properties of undefined'))).toBe(false);
+  });
+
+  it('only escalates global errors to safe mode on repeated failures within the window', () => {
+    const first = recordGlobalError(new Error('first error'), 1_000);
+    expect(first.escalatedToSafeMode).toBe(false);
+    expect(isSafeMode()).toBe(false);
+
+    const second = recordGlobalError(new Error('second error'), 2_000);
+    expect(second.escalatedToSafeMode).toBe(true);
+    expect(isSafeMode()).toBe(true);
+  });
+
+  it('withoutSafeModeQuery strips safe-mode while preserving other parameters', () => {
+    expect(withoutSafeModeQuery('http://localhost:4173/?safe-mode=1&tab=sql#hash')).toBe(
+      'http://localhost:4173/?tab=sql#hash'
+    );
+    expect(withoutSafeModeQuery('http://localhost:4173/?safe-mode=1')).toBe(
+      'http://localhost:4173/'
+    );
   });
 });

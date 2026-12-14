@@ -620,6 +620,12 @@ export const SMART_PASTE_HANDLERS = new Set([
   'utility-json',
 ]);
 
+export const RENDERER_UNHANDLED_ERROR_KINDS = new Set([
+  'resize-observer',
+  'unhandled-rejection',
+  'uncaught-error',
+]);
+
 export function isSafeToken(value: unknown): value is string {
   return typeof value === 'string' && SAFE_TOKEN_RE.test(value);
 }

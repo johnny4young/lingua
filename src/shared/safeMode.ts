@@ -18,6 +18,18 @@ export function withSafeModeQuery(rawUrl: string): string {
   }
 }
 
+/** Returns `rawUrl` with the `safe-mode` query parameter removed, or `'/'` if parsing fails. */
+export function withoutSafeModeQuery(rawUrl: string): string {
+  try {
+    const url = new URL(rawUrl);
+    if (!url.searchParams.has(SAFE_MODE_QUERY_PARAM)) return rawUrl;
+    url.searchParams.delete(SAFE_MODE_QUERY_PARAM);
+    return url.toString();
+  } catch {
+    return '/';
+  }
+}
+
 /** True when a URL query string enables safe mode (`?safe-mode=1`). */
 export function hasSafeModeSearchParam(search: string): boolean {
   try {

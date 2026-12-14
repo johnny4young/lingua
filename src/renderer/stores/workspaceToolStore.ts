@@ -24,7 +24,8 @@
  */
 
 import { create } from 'zustand';
-import { persist, createJSONStorage } from 'zustand/middleware';
+import { persist } from 'zustand/middleware';
+import { createSafeJSONStorage } from './persistence/safeLocalStorage';
 import { attachCrossTabSync } from './persistence/crossTabSync';
 import { keepLatestTransient } from './persistence/keepLatestTransient';
 import { createMigrate } from './persistence/migrationRegistry';
@@ -590,7 +591,7 @@ export const useWorkspaceToolStore = create<WorkspaceToolState>()(
       name: 'lingua-workspace-tool-state',
       version: 1,
       migrate: createMigrate('lingua-workspace-tool-state'),
-      storage: createJSONStorage(() => localStorage),
+      storage: createSafeJSONStorage(),
       partialize: (state) => {
         // Typed runtime failures (`network-error` / `timeout` /
         // `cors-error`) are transient: they live in the

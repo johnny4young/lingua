@@ -13,6 +13,13 @@ import { useSessionAutoSave } from '@/hooks/useSessionAutoSave';
 import { useEditorStore } from '@/stores/editorStore';
 import { useSessionStore } from '@/stores/sessionStore';
 import { useSettingsStore } from '@/stores/settingsStore';
+import {
+  _resetCrashFingerprintsForTests,
+  clearRecoveryMarksIfCurrentBootClean,
+  markCrashOnNextBoot,
+  quarantineSessionSnapshot,
+  SESSION_STORAGE_KEY,
+} from '@/utils/safeBoot';
 
 const initialSessionState = useSessionStore.getState();
 const initialEditorState = useEditorStore.getState();
@@ -39,6 +46,8 @@ describe('useSessionAutoSave', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    localStorage.clear();
+    _resetCrashFingerprintsForTests();
     useSessionStore.setState(initialSessionState, true);
     useEditorStore.setState(initialEditorState, true);
     useSettingsStore.setState(initialSettingsState, true);
@@ -125,6 +134,32 @@ describe('useSessionAutoSave', () => {
     changeUntitledContent('const x = 2;');
     vi.advanceTimersByTime(5000);
     expect(saveSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not overwrite lingua-session while safe mode is active, even after boot marks clear', () => {
+    const original = JSON.stringify({ state: { savedTabs: [{ name: 'keep.ts', content: 'keep' }], savedActiveIndex: 0 }, version: 2 });
+    localStorage.setItem(SESSION_STORAGE_KEY, original);
+    localStorage.setItem('lingua-safe-mode', '1');
+    quarantineSessionSnapshot();
+    // Simulate scheduleRecoveryMarksClear() firing 1s after clean safe-mode mount.
+    expect(clearRecoveryMarksIfCurrentBootClean()).toBe(true);
+
+    renderHook(() => useSessionAutoSave(false));
+    changeUntitledContent('new empty tab in safe mode');
+    vi.advanceTimersByTime(5000);
+    window.dispatchEvent(new Event('pagehide'));
+
+    expect(saveSpy).not.toHaveBeenCalled();
+    expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBe(original);
+  });
+
+  it('continues auto-saving during a normal session even if markCrashOnNextBoot flags the next boot', () => {
+    markCrashOnNextBoot();
+    renderHook(() => useSessionAutoSave(false));
+
+    changeUntitledContent('const x = 2;');
+    vi.advanceTimersByTime(1000);
+    expect(saveSpy).toHaveBeenCalledTimes(1);
   });
 
   it('unmount clears a pending save', () => {
