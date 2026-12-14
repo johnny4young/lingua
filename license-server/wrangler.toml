@@ -59,10 +59,10 @@ LINGUA_LICENSE_SIGNING_KEY_SLOT = "current"
 # 2.3 is no longer supported. Add additional origins (e.g. preview deploys) here.
 CORS_ALLOWED_ORIGINS = "https://linguacode.dev,https://app.linguacode.dev,http://localhost:5174,http://localhost:4173,app://lingua"
 # Polar org and product UUID pins (empty values ack `unknown-product`).
-POLAR_ORGANIZATION_ID = ""
-POLAR_PRODUCT_MONTHLY = ""
-POLAR_PRODUCT_LIFETIME = ""
-POLAR_PRODUCT_TEAM = ""
+POLAR_ORGANIZATION_ID = "2ce1716f-d63b-4dd0-b1c7-745690b4c17c"
+POLAR_PRODUCT_MONTHLY = "f954a22e-4d40-43a1-b6c0-a5f4fb4800c8"
+POLAR_PRODUCT_LIFETIME = "c610051d-aa0b-471f-acbc-2d31aaa6ab92"
+POLAR_PRODUCT_TEAM = "209578cb-c1d6-4576-8fd5-1c65aa9021aa"
 # Team seat count, maintainer-owned. Checkout metadata must never decide entitlements.
 POLAR_TEAM_DEVICE_LIMIT = "3"
 
