@@ -135,6 +135,9 @@ importers:
       '@ruby/3.4-wasm-wasi':
         specifier: 2.10.1
         version: 2.10.1
+      '@ruby/4.0-wasm-wasi':
+        specifier: 2.10.1
+        version: 2.10.1
       '@ruby/wasm-wasi':
         specifier: 2.10.1
         version: 2.10.1
@@ -1875,6 +1878,9 @@ packages:
 
   '@ruby/3.4-wasm-wasi@2.10.1':
     resolution: {integrity: sha512-qrzIJ/7TGSpsZpFyLJb9OXO6TYAq18XoLd11We17Sr78hWpb5IGGFgMQ9A2Y8Ww5n0k8uKA/I8/P8MJdzlJX0Q==}
+
+  '@ruby/4.0-wasm-wasi@2.10.1':
+    resolution: {integrity: sha512-ObIFKo4CyXJFWtJU2BRnrnvWA4YZEY9wYEVGCiVZVQ1fZ0Ox4PJuUJT0+Z7FKQ3vAVI75ymddknYEV0zPHKDpw==}
 
   '@ruby/wasm-wasi@2.10.1':
     resolution: {integrity: sha512-OGSxxDraRq8alWQsWqDJQsaAavQwhwIVRkDozpPucjD1tUofMF6n99Y8Ia1bpDhOAXCwiNIHqhumfqFw0H0DZw==}
@@ -5841,6 +5847,10 @@ snapshots:
   '@rolldown/pluginutils@1.0.1': {}
 
   '@ruby/3.4-wasm-wasi@2.10.1':
+    dependencies:
+      '@ruby/wasm-wasi': 2.10.1
+
+  '@ruby/4.0-wasm-wasi@2.10.1':
     dependencies:
       '@ruby/wasm-wasi': 2.10.1
 

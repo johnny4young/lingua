@@ -31,9 +31,11 @@ async function transformRuntimeHint(config: ResolvedConfig): Promise<string> {
 }
 
 function runtimeUrls(config: ResolvedConfig): Array<string | null> {
-  return ['__LINGUA_DUCKDB_WASM_URL__', '__LINGUA_RUBY_WASM_URL__'].map(key =>
-    JSON.parse(config.define?.[key] as string) as string | null
-  );
+  return [
+    '__LINGUA_DUCKDB_WASM_URL__',
+    '__LINGUA_RUBY_WASM_URL__',
+    '__LINGUA_RUBY_34_WASM_URL__',
+  ].map(key => JSON.parse(config.define?.[key] as string) as string | null);
 }
 
 afterEach(() => vi.unstubAllEnvs());
@@ -54,7 +56,7 @@ describe('runtime preconnect Vite wiring', () => {
     for (const url of runtimeUrls(config)) {
       expect(url).not.toBeNull();
       expect(new URL(url!).origin).toBe(origin);
-      if (base) expect(url).toMatch(/^https:\/\/runtime\.example\.test:8443\/nested\/assets\/(duckdb|ruby)\//);
+      if (base) expect(url).toMatch(/^https:\/\/runtime\.example\.test:8443\/nested\/assets\/(duckdb|ruby|ruby-4\.0)\//);
     }
     expect(runtimePlugin(config)).toBeDefined();
     expect(config.plugins.some(plugin => plugin.name === 'lingua-dev-local-ai-csp')).toBe(false);
@@ -70,7 +72,7 @@ describe('runtime preconnect Vite wiring', () => {
     const config = await loadWebConfig(command);
 
     expect(runtimePlugin(config)).toBeUndefined();
-    expect(runtimeUrls(config)).toEqual([null, null]);
+    expect(runtimeUrls(config)).toEqual([null, null, null]);
     expect(config.plugins.some(plugin => plugin.name === 'lingua-dev-local-ai-csp')).toBe(false);
   });
 });

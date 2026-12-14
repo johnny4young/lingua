@@ -8,6 +8,7 @@ import type {
   ExecutionError,
   WorkerResponse,
 } from '../types/execution';
+import { sanitizeRubyWasmVersion, type RubyWasmVersion } from '../../shared/rubyWasmVersion';
 import { useSettingsStore } from '../stores/settingsStore';
 import { getActiveTab, useEditorStore } from '../stores/editorStore';
 import {
@@ -95,6 +96,7 @@ class WasmRubyRunner implements LanguageRunner {
   private worker: Worker | null = null;
   private ready = false;
   private rubyLoaded = false;
+  private loadedWasmVersion: RubyWasmVersion | null = null;
   private loadingPromise: Promise<void> | null = null;
   private loadingCancel: (() => void) | null = null;
   private currentRunId: string | null = null;
@@ -130,6 +132,7 @@ class WasmRubyRunner implements LanguageRunner {
       this.worker.terminate();
       this.worker = null;
       this.rubyLoaded = false;
+      this.loadedWasmVersion = null;
       this.loadingPromise = null;
     }, this.idleEvictMs);
   }
@@ -142,8 +145,13 @@ class WasmRubyRunner implements LanguageRunner {
     return this.ready;
   }
 
-  private async ensureRuby(): Promise<Worker> {
-    if (this.worker && this.rubyLoaded) {
+  private async ensureRuby(wasmVersion: RubyWasmVersion): Promise<Worker> {
+    if (this.worker && this.loadedWasmVersion !== null && this.loadedWasmVersion !== wasmVersion) {
+      // Go through stop() so any in-flight run settles cleanly before spawning the new version.
+      this.stop();
+    }
+
+    if (this.worker && this.rubyLoaded && this.loadedWasmVersion === wasmVersion) {
       return this.worker;
     }
 
@@ -152,6 +160,7 @@ class WasmRubyRunner implements LanguageRunner {
         new URL('../workers/ruby-worker.ts', import.meta.url),
         { type: 'module' }
       );
+      this.loadedWasmVersion = wasmVersion;
     }
     const worker = this.worker;
 
@@ -165,9 +174,10 @@ class WasmRubyRunner implements LanguageRunner {
             worker.terminate();
             if (this.worker === worker) {
               this.worker = null;
+              this.rubyLoaded = false;
+              this.loadedWasmVersion = null;
+              this.loadingPromise = null;
             }
-            this.rubyLoaded = false;
-            this.loadingPromise = null;
             reject(
               new Error(
                 `Timed out loading Ruby runtime after ${RUBY_LOAD_TIMEOUT / 1000}s`
@@ -193,9 +203,10 @@ class WasmRubyRunner implements LanguageRunner {
           worker.terminate();
           if (this.worker === worker) {
             this.worker = null;
+            this.rubyLoaded = false;
+            this.loadedWasmVersion = null;
+            this.loadingPromise = null;
           }
-          this.rubyLoaded = false;
-          this.loadingPromise = null;
           reject(new Error(RUBY_LOAD_CANCELLED));
         };
 
@@ -220,9 +231,10 @@ class WasmRubyRunner implements LanguageRunner {
             worker.terminate();
             if (this.worker === worker) {
               this.worker = null;
+              this.rubyLoaded = false;
+              this.loadedWasmVersion = null;
+              this.loadingPromise = null;
             }
-            this.rubyLoaded = false;
-            this.loadingPromise = null;
             reject(new Error(msg.error?.message ?? 'Failed to load Ruby'));
           }
         };
@@ -233,9 +245,10 @@ class WasmRubyRunner implements LanguageRunner {
           worker.terminate();
           if (this.worker === worker) {
             this.worker = null;
+            this.rubyLoaded = false;
+            this.loadedWasmVersion = null;
+            this.loadingPromise = null;
           }
-          this.rubyLoaded = false;
-          this.loadingPromise = null;
           reject(new Error(workerLoadErrorMessage(event)));
         };
 
@@ -244,7 +257,7 @@ class WasmRubyRunner implements LanguageRunner {
         worker.addEventListener('error', errorHandler);
       });
       this.loadingPromise = loadingPromise;
-      worker.postMessage({ type: 'init' });
+      worker.postMessage({ type: 'init', wasmVersion });
     }
 
     await loadingPromise;
@@ -280,9 +293,11 @@ class WasmRubyRunner implements LanguageRunner {
     }
     const executeSeq = ++this.latestExecuteSeq;
 
+    const wasmVersion = sanitizeRubyWasmVersion(settingsSnapshot.rubyWasmVersion);
+
     let worker: Worker;
     try {
-      worker = await this.ensureRuby();
+      worker = await this.ensureRuby(wasmVersion);
     } catch (err) {
       if (err instanceof Error && err.message === RUBY_LOAD_CANCELLED) {
         return runnerStoppedResult(t, { stdout, stderr });
@@ -358,6 +373,7 @@ class WasmRubyRunner implements LanguageRunner {
         if (this.worker === worker) {
           this.worker = null;
           this.rubyLoaded = false;
+          this.loadedWasmVersion = null;
           this.loadingPromise = null;
         }
         finish({
@@ -446,6 +462,7 @@ class WasmRubyRunner implements LanguageRunner {
         if (this.worker === worker) {
           this.worker = null;
           this.rubyLoaded = false;
+          this.loadedWasmVersion = null;
           this.loadingPromise = null;
         }
         finish(runnerTimeoutResult(timeout, t, { stdout, stderr }, timeoutPreset));
@@ -457,6 +474,7 @@ class WasmRubyRunner implements LanguageRunner {
         code,
         timeout,
         network,
+        wasmVersion,
       });
     });
   }
@@ -473,6 +491,7 @@ class WasmRubyRunner implements LanguageRunner {
       this.worker.terminate();
       this.worker = null;
       this.rubyLoaded = false;
+      this.loadedWasmVersion = null;
       this.loadingPromise = null;
     }
     this.currentRunId = null;

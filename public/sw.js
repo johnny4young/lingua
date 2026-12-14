@@ -14,9 +14,8 @@
  * force clients to refresh stale caches.
  */
 
-// v7 drops the cross-origin responses earlier versions cached from the HTTP
-// workspace and from run code. Git history has the reason for each bump.
-const CACHE_VERSION = 'v7';
+// v8 invalidates cached same-origin Ruby WASM assets after switching `ruby/` to Ruby 4.0.
+const CACHE_VERSION = 'v8';
 const CACHE_NAME = `lingua-${CACHE_VERSION}`;
 const BASE_PATH = new URL(self.registration.scope).pathname;
 

@@ -113,8 +113,9 @@ Concretely:
   `__LINGUA_RUBY_WASM_URL__` to versioned R2 URLs only for production
   build commands. `vite.renderer.config.mts` keeps both `null` so packaged
   desktop builds stay fully bundled.
-- `copyRuntimeAssetsPlugin({ exclude: ['ruby'] })` is used only on web
-  production builds; the upload step copies the exact Ruby WASM from
+- `copyRuntimeAssetsPlugin({ exclude: ['ruby', 'ruby34'] })` is used only on web
+  production builds; the upload step copies Ruby 4.0 from
+  `node_modules/@ruby/4.0-wasm-wasi/dist/` and Ruby 3.4 from
   `node_modules/@ruby/3.4-wasm-wasi/dist/`. DuckDB's worker JS stays in the
   `duckdb-wasm` chunk while the WASM URL is injected at runtime.
 - `CACHE_VERSION` was bumped to `v5` so existing clients drop the old

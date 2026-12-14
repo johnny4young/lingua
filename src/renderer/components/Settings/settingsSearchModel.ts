@@ -239,6 +239,13 @@ const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     keywords: ['rust', 'edition', 'rustc', '2021', '2024', 'edicion'],
   },
   {
+    id: 'ruby-wasm-version',
+    tab: 'languages',
+    labelKey: 'settings.languages.rubyWasmVersion.label',
+    targetId: 'languages-ruby-wasm-version',
+    keywords: ['ruby', 'wasm', 'webassembly', '4.0', '3.4', 'version'],
+  },
+  {
     id: 'environment',
     tab: 'environment',
     labelKey: 'envVars.title',
