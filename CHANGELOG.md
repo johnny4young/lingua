@@ -26,6 +26,7 @@ The format follows Keep a Changelog and groups changes by release.
 - Integrated project terminal accelerates rendering with `@xterm/addon-webgl` (GPU texture atlas with font-ready refresh) and falls back automatically to the DOM renderer when WebGL2 is unavailable or the GPU context is lost.
 
 ### Fixed
+- Project Replace now reports the exact per-file match count (with a truncation badge when preview rows are capped) so the confirmation dialog always matches what gets rewritten, and refuses files exceeding 100,000 replacements with `too-many-matches` without partial writes in both regex and literal modes.
 - Desktop windows now automatically reload when the renderer crashes or runs out of memory (with a crash-loop guard and recovery banner), preserve bounded unsaved edits for dirty file-backed tabs across reloads, and cap cumulative rich output per worker run (`200` items / `8 MB`) to prevent OOMs.
 - Saving a file-backed code tab now writes atomically through `fs:write-document` with optimistic SHA-256 hash verification, preventing truncated files and surfacing a conflict dialog (Overwrite, Reload from disk, Compare) when the file changed externally on disk.
 - Benign browser errors (`ResizeObserver loop`) and isolated unhandled promise rejections no longer trigger safe mode on the next startup; safe mode now quarantines `lingua-session`, pauses destructive session autosave, catches storage quota errors on persisted stores, and shows a Safe Mode notice with Restore previous session and Exit safe mode actions.
