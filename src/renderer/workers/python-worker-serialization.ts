@@ -19,6 +19,12 @@ import {
   type RichOutputProgress,
 } from '../../shared/richOutput';
 import { buildProgressPayload, progressText } from '../../shared/richDisplay';
+import {
+  createRichOutputBudget,
+  hasBudgetedRichPayload,
+  RICH_OUTPUT_TRUNCATION_NOTICE,
+  type RichOutputBudget,
+} from '../../shared/richOutputBudget';
 import type { PyodideRuntime } from './python-worker-runtime';
 
 const ctx = self as unknown as Worker;
@@ -91,7 +97,10 @@ export interface PythonRichMediaBridge {
   html: (html: unknown) => void;
 }
 
-export function buildPythonRichMediaBridge(runId: string): PythonRichMediaBridge {
+function buildPythonRichMediaBridge(
+  runId: string,
+  budget: RichOutputBudget = createRichOutputBudget()
+): PythonRichMediaBridge {
   const postRejection = (
     kind: 'chart' | 'image' | 'html',
     reason: 'invalid-src' | 'size-limit' | 'validation-failed',
@@ -107,13 +116,13 @@ export function buildPythonRichMediaBridge(runId: string): PythonRichMediaBridge
   };
 
   const postPayload = (payload: RichOutputPayload, fallbackText: string): void => {
-    ctx.postMessage({
-      type: 'console',
-      runId,
-      method: 'log',
-      args: [fallbackText],
-      payload: [payload],
-    });
+    const verdict = budget.tryConsume(payload);
+    if (verdict === 'exhausted') return;
+    if (verdict === 'limit-hit') {
+      ctx.postMessage({ type: 'console', runId, method: 'warn', args: [RICH_OUTPUT_TRUNCATION_NOTICE] });
+      return;
+    }
+    ctx.postMessage({ type: 'console', runId, method: 'log', args: [fallbackText], payload: [payload] });
   };
 
   return {
@@ -439,61 +448,58 @@ function progressEntry(runId: string, entry: PythonPrintEntry): { payload: RichO
  * Skips entries with empty text (e.g. `print(end='')`) to mirror the
  * legacy `postBufferedOutput` filter.
  */
-export function createPythonPrintPoster(runId: string): (entries: PythonPrintEntry[]) => void {
+/** Creates a shared rich-output budget pairing the rich-media bridge and print poster for one run. */
+export function createPythonRichOutputRun(runId: string): {
+  richMediaBridge: PythonRichMediaBridge;
+  postPrintEntries: (entries: PythonPrintEntry[]) => void;
+} {
+  const budget = createRichOutputBudget();
+  return { richMediaBridge: buildPythonRichMediaBridge(runId, budget), postPrintEntries: createPythonPrintPoster(runId, budget) };
+}
+
+function createPythonPrintPoster(
+  runId: string,
+  budget: RichOutputBudget = createRichOutputBudget()
+): (entries: PythonPrintEntry[]) => void {
   let captureOrder = 0;
   return entries => {
     for (const entry of entries) {
-      // Filter on `line !== ''` (NOT `line.trim() !== ''`) so the
-      // behavior matches `postBufferedOutput` exactly: a `print('   ')`
-      // surfaces three spaces in both rich and text-only paths. The
-      // trailing newline produced by the default `end='\n'` yields a
-      // single empty segment after split, which is what we want to skip.
       const progress = progressEntry(runId, entry);
       const lines = (progress ? progress.text : entry.text).split('\n').filter(line => line !== '');
       if (lines.length === 0) continue;
-      const first = lines[0]!;
-      const rest = lines.slice(1);
-      const message: {
-        type: 'console';
-        captureOrder: number;
-        runId: string;
-        method: 'log' | 'error';
-        args: string[];
-        payload: RichOutputPayload[];
-        line?: number;
-        pass?: number;
-      } = {
+      const [first, ...rest] = lines;
+      let payloads: RichOutputPayload[] = progress ? [progress.payload] : entry.payloads;
+      let warnTruncated = false;
+      if (!progress && hasBudgetedRichPayload(payloads)) {
+        const verdict = budget.tryConsume(payloads);
+        if (verdict !== 'ok') {
+          payloads = [];
+          warnTruncated = verdict === 'limit-hit';
+        }
+      }
+      ctx.postMessage({
         type: 'console',
         captureOrder: captureOrder++,
         runId,
         method: entry.method,
-        args: [first],
-        payload: progress ? [progress.payload] : entry.payloads,
-      };
-      if (typeof entry.line === 'number') message.line = entry.line;
-      if (typeof entry.pass === 'number') message.pass = entry.pass;
-      ctx.postMessage(message);
+        args: [first!],
+        ...(payloads.length > 0 ? { payload: payloads } : {}),
+        ...(typeof entry.line === 'number' ? { line: entry.line } : {}),
+        ...(typeof entry.pass === 'number' ? { pass: entry.pass } : {}),
+      });
+      if (warnTruncated) {
+        ctx.postMessage({ type: 'console', captureOrder: captureOrder++, runId, method: 'warn', args: [RICH_OUTPUT_TRUNCATION_NOTICE] });
+      }
       for (const continuation of rest) {
-        const continuationMessage: {
-          type: 'console';
-          captureOrder: number;
-          runId: string;
-          method: 'log' | 'error';
-          args: string[];
-          line?: number;
-          pass?: number;
-        } = {
+        ctx.postMessage({
           type: 'console',
           captureOrder: captureOrder++,
           runId,
           method: entry.method,
           args: [continuation],
-        };
-        // Multi-line `print('a\nb')` keeps the line annotation on each
-        // emitted entry so the inline pill shows up alongside both.
-        if (typeof entry.line === 'number') continuationMessage.line = entry.line;
-        if (typeof entry.pass === 'number') continuationMessage.pass = entry.pass;
-        ctx.postMessage(continuationMessage);
+          ...(typeof entry.line === 'number' ? { line: entry.line } : {}),
+          ...(typeof entry.pass === 'number' ? { pass: entry.pass } : {}),
+        });
       }
     }
   };

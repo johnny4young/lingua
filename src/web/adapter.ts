@@ -205,6 +205,7 @@ const webLingua: LinguaAPI = {
   updates: updateStub,
   plugins: pluginStub,
   consumeStorageMigrationNotice: async () => null,
+  consumeRendererRecovery: async () => null,
   deepLinks: {
     consumePending: async () => null,
     markReady: () => {},

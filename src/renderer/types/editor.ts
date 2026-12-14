@@ -241,7 +241,7 @@ export interface EditorState {
    * `append` keeps the open tabs and skips restored ids already open.
    */
   restoreTabs: (
-    tabs: Array<Omit<FileTab, 'isDirty'>>,
+    tabs: Array<Omit<FileTab, 'isDirty'> & { isDirty?: boolean }>,
     activeTabId?: string | null,
     options?: { append?: boolean }
   ) => void;

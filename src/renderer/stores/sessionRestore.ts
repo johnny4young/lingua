@@ -82,6 +82,7 @@ export async function restoreSavedSession(options: { only?: number }): Promise<v
   for (let savedIdx = 0; savedIdx < savedTabs.length; savedIdx += 1) {
     const saved = savedTabs[savedIdx]!;
     let content = saved.content;
+    let restoredIsDirty = false;
     let rootId: RootId | undefined;
     let relativePath: RelativePath | undefined;
     let diskHash: string | null | undefined;
@@ -93,14 +94,16 @@ export async function restoreSavedSession(options: { only?: number }): Promise<v
       // persisted tab. If the mint fails (path no longer exists,
       // denied, or not approved), fall through with empty content
       // so the user does not lose the tab outright.
+      let diskContent: string | null = null;
       try {
         const reopen = await window.lingua.fs.reopenFile(saved.filePath);
         if (reopen.ok) {
           rootId = reopen.rootId;
           relativePath = reopen.fileRelativePath;
-          content = await window.lingua.fs.read(rootId, relativePath);
+          diskContent = await window.lingua.fs.read(rootId, relativePath);
+          content = diskContent;
           if (saved.kind !== 'notebook') {
-            diskHash = await computeContentHash(content);
+            diskHash = await computeContentHash(diskContent);
           }
         } else {
           // Name the denylist refusal so a restored tab whose
@@ -112,6 +115,12 @@ export async function restoreSavedSession(options: { only?: number }): Promise<v
         }
       } catch {
         content = `// File not found: ${saved.name}\n`;
+      }
+      if (saved.kind !== 'notebook' && typeof saved.dirtyContent === 'string') {
+        if (diskContent === null || saved.dirtyContent !== diskContent) {
+          content = saved.dirtyContent;
+          restoredIsDirty = true;
+        }
       }
     }
 
@@ -288,6 +297,7 @@ export async function restoreSavedSession(options: { only?: number }): Promise<v
         ? { recipeBindingId: restoredRecipeBindingId }
         : {}),
       ...(restoredAsNotebook ? { kind: 'notebook' as const, notebookDocumentHash } : {}),
+      ...(restoredIsDirty && !restoredAsNotebook ? { isDirty: true } : {}),
       ...(diskHash !== undefined && !restoredAsNotebook ? { diskHash } : {}),
       ...lastAnswerField,
     });
