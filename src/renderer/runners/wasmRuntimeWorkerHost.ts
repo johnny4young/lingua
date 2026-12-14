@@ -32,14 +32,14 @@ export type BootProgressReporter = Pick<
   'report' | 'clear'
 >;
 
-export class WasmWorkerLoadCancelledError extends Error {
+class WasmWorkerLoadCancelledError extends Error {
   constructor() {
     super('WASM worker load cancelled');
     this.name = 'WasmWorkerLoadCancelledError';
   }
 }
 
-export function workerLoadErrorMessage(event: Event, fallback: string): string {
+function workerLoadErrorMessage(event: Event, fallback: string): string {
   const maybeMessage = (event as { message?: unknown }).message;
   return typeof maybeMessage === 'string' && maybeMessage.length > 0
     ? maybeMessage
@@ -66,7 +66,7 @@ export interface WasmRuntimeWorkerHostOptions {
   loadFailurePrefix: string;
 }
 
-export interface WasmWorkerRunContext {
+interface WasmWorkerRunContext {
   worker: Worker;
   runId: string;
   isCurrentRun: () => boolean;
@@ -77,7 +77,7 @@ export interface WasmWorkerRunContext {
   clearBootstrapProgress: () => void;
 }
 
-export interface WasmWorkerRunHooks {
+interface WasmWorkerRunHooks {
   payload: unknown;
   onMessage: (msg: WorkerResponse) => void;
   getStreams: () => { stdout: ConsoleOutput[]; stderr: ConsoleOutput[] };
