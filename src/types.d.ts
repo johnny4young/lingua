@@ -573,6 +573,9 @@ interface LinguaAPI {
   consumeStorageMigrationNotice: () => Promise<
     import('./shared/ipcContract').StorageMigrationNotice | null
   >;
+  consumeRendererRecovery?: () => Promise<
+    import('./shared/ipcContract').RendererRecoveryNotice | null
+  >;
   openExternal: (url: string) => Promise<boolean>;
   http?: import('./shared/httpWorkspaceSchema').HttpDesktopAPI;
   /** Desktop-only encrypted secret vault; absent on web. */

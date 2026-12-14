@@ -72,6 +72,7 @@ import { createLicenseRuntime, parseEmbeddedPublicKey } from './license';
 import { registerLicenseHandlers } from './ipc/license';
 import { installOfflineSmokeFilter, isOfflineSmokeRequested } from './offlineSmoke';
 import { installDirtyCloseGuard } from './windowCloseGuard';
+import { createRendererCrashRecovery } from './rendererCrashRecovery';
 import {
   installRendererProtocol,
   registerRendererScheme,
@@ -93,6 +94,30 @@ let forceQuit = false;
 let mainWindow: BrowserWindow | null = null;
 let rendererStorageMigration: Promise<void> | null = null;
 let storageMigrationNotice: StorageMigrationNotice | null = null;
+const rendererCrashRecovery = createRendererCrashRecovery({
+  onCrashLoop: (_details, win) => {
+    if (win.isDestroyed()) return;
+    void dialog
+      .showMessageBox(win, {
+        type: 'error',
+        buttons: ['Reload', 'Quit'],
+        defaultId: 0,
+        cancelId: 1,
+        title: 'Lingua',
+        message: 'The editor window stopped unexpectedly multiple times.',
+        detail: 'Choose Reload to try again or Quit to close Lingua.',
+      })
+      .then(({ response }) => {
+        if (response === 0 && !win.isDestroyed()) {
+          win.webContents.reload();
+        } else {
+          forceQuit = true;
+          app.quit();
+        }
+      })
+      .catch(() => {});
+  },
+});
 // Generous for a large SQL database, but a launch never waits on the copy forever.
 const ORIGIN_MIGRATION_DEADLINE_MS = 5 * 60_000;
 let initialized = false;
@@ -308,6 +333,13 @@ const createWindow = async () => {
   // crashed renderer can never answer `app:force-close`, so the guard lets
   // that window close instead of blocking `app.quit()` / `quitAndInstall()`.
   installDirtyCloseGuard(window, () => forceQuit || !loaded);
+  rendererCrashRecovery.attach(window, {
+    shouldAutoReload: () => loaded && !forceQuit,
+    onBeforeReload: () => {
+      mainWindowReady = false;
+      markDeepLinkRendererReady(deepLinkState, false);
+    },
+  });
   window.webContents.on('unresponsive', () => {
     // Unresponsive is recoverable (Electron pairs it with `responsive`),
     // so don't flip forceQuit here — but log it for diagnosis.
@@ -409,6 +441,7 @@ function registerPrimaryInstance() {
     storageMigrationNotice = null;
     return notice;
   });
+  typedHandle('app:consume-renderer-recovery', () => rendererCrashRecovery.consumePendingNotice());
   typedHandle('app:get-global-quick-launcher', () => quickLauncher.getState());
   typedHandle('app:set-global-quick-launcher', (_event, rawConfig: unknown) => {
     const cfg =

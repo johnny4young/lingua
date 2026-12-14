@@ -147,7 +147,10 @@ export function createTabActions(
           dropStdinIfUnsupported(
             dropAutoLogIfUnsupported({
               ...tab,
-              isDirty: tab.kind === 'notebook' && notebookDocumentSnapshot(tab.id) !== tab.content,
+              isDirty:
+                tab.kind === 'notebook'
+                  ? notebookDocumentSnapshot(tab.id) !== tab.content
+                  : Boolean(tab.isDirty),
               // Backfill missing runtime modes for JS/TS
               // tabs restored from a legacy session. Non-JS/TS tabs
               // never carry the field.
