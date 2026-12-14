@@ -34,6 +34,7 @@ export function createSessionActions(
   | 'setRunLedgerEnabled'
   | 'setGlobalQuickLauncherEnabled'
   | 'setGlobalQuickLauncherShortcut'
+  | 'setSearchIncludeGitIgnored'
 > {
   return {
     setRestoreSessionMode: (mode) => set({ restoreSessionMode: mode }),
@@ -121,6 +122,12 @@ export function createSessionActions(
         const next = sanitizeGlobalQuickLauncherShortcut(value);
         if (state.globalQuickLauncherShortcut === next) return state;
         return { globalQuickLauncherShortcut: next };
+      }),
+    setSearchIncludeGitIgnored: (value) =>
+      set((state) => {
+        const next = value === true;
+        if (state.searchIncludeGitIgnored === next) return state;
+        return { searchIncludeGitIgnored: next };
       }),
   };
 }

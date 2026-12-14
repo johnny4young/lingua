@@ -206,31 +206,10 @@ interface FsIndexedFile {
   relativePath: RelativePath;
 }
 
-interface FsSearchOptions {
-  caseSensitive?: boolean;
-  /** Maximum matches returned per file. Defaults to 20. */
-  maxMatchesPerFile?: number;
-  /** Hard cap on total matches across the search. Defaults to 500. */
-  maxTotalMatches?: number;
-  /** Skip files larger than this (bytes). Defaults to 1,000,000. */
-  maxFileSize?: number;
-  /** Abort once this many files have been opened. Defaults to 5,000. */
-  maxFilesScanned?: number;
-}
-
-interface FsSearchMatch {
-  line: number;
-  column: number;
-  preview: string;
-  matchStart: number;
-  matchEnd: number;
-}
-
-interface FsSearchResult {
-  /** Path relative to the capability's project root. */
-  relativePath: RelativePath;
-  matches: FsSearchMatch[];
-}
+type FsSearchOptions = import('./shared/projectTextSearchTypes').FsSearchOptions;
+type FsSearchMatch = import('./shared/projectTextSearchTypes').FsSearchMatch;
+type FsSearchResult = import('./shared/projectTextSearchTypes').FsSearchResult;
+type FsSearchResponse = import('./shared/projectTextSearchTypes').FsSearchResponse;
 
 // replace-in-files preview + apply IPC contract.
 
@@ -809,7 +788,7 @@ interface LinguaAPI {
       relativePath: RelativePath,
       query: string,
       options?: FsSearchOptions
-    ) => Promise<FsSearchResult[]>;
+    ) => Promise<FsSearchResponse>;
     /**
      * Preview replace-in-files. Walks the project
      * the same way as `searchInFiles`, but each match also carries

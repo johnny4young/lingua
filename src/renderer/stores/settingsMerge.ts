@@ -290,5 +290,6 @@ export function settingsMerge(
     capsuleImportClipboardOnFocusConsent,
     globalQuickLauncherEnabled: merged.globalQuickLauncherEnabled === true,
     globalQuickLauncherShortcut: sanitizeGlobalQuickLauncherShortcut(merged.globalQuickLauncherShortcut),
+    searchIncludeGitIgnored: merged.searchIncludeGitIgnored === true,
   };
 }

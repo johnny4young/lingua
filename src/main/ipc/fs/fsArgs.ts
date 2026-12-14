@@ -102,6 +102,7 @@ function noUnknownKeys(
 
 const SEARCH_OPTION_KEYS = new Set([
   'caseSensitive',
+  'includeGitIgnored',
   'maxMatchesPerFile',
   'maxTotalMatches',
   'maxFileSize',
@@ -155,6 +156,8 @@ function searchOptions(
   const parsed: FsReplaceOptions = {};
   const caseSensitive = booleanOption(channel, value, 'caseSensitive');
   if (caseSensitive !== undefined) parsed.caseSensitive = caseSensitive;
+  const includeGitIgnored = booleanOption(channel, value, 'includeGitIgnored');
+  if (includeGitIgnored !== undefined) parsed.includeGitIgnored = includeGitIgnored;
   for (const key of [
     'maxMatchesPerFile',
     'maxTotalMatches',

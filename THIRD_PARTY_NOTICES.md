@@ -35,6 +35,7 @@ pnpm run compliance:release
 | `esbuild-wasm` | MIT |
 | `fengari` | MIT |
 | `i18next` | MIT |
+| `ignore` | MIT |
 | `js-base64` | BSD-3-Clause |
 | `js-yaml` | MIT |
 | `lucide-react` | ISC |

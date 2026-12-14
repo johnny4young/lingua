@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import i18next from 'i18next';
 import { asRelativePath, asRootId } from '../../shared/fs/brandedIds';
+import { useSettingsStore } from './settingsStore';
 
 type ProjectSearchStatus = 'idle' | 'loading' | 'ready' | 'error';
 
@@ -33,6 +34,10 @@ interface ProjectSearchState {
   totalMatches: number;
   /** True when the result set was cut at PROJECT_SEARCH_MAX_MATCHES. */
   truncated: boolean;
+  /** True when the project exceeded the file-scan budget (`maxFilesScanned`). */
+  filesCapped: boolean;
+  /** True when ripgrep exceeded its timeout and returned partial matches. */
+  timedOut: boolean;
   error: string | null;
   /** Monotonically increasing request id so stale responses can be dropped. */
   requestId: number;
@@ -66,6 +71,8 @@ export const useProjectSearchStore = create<ProjectSearchState>((set, get) => ({
   results: [],
   totalMatches: 0,
   truncated: false,
+  filesCapped: false,
+  timedOut: false,
   error: null,
   requestId: 0,
 
@@ -86,6 +93,8 @@ export const useProjectSearchStore = create<ProjectSearchState>((set, get) => ({
         results: [],
         totalMatches: 0,
         truncated: false,
+        filesCapped: false,
+        timedOut: false,
         error: null,
       });
       return;
@@ -105,21 +114,37 @@ export const useProjectSearchStore = create<ProjectSearchState>((set, get) => ({
         results: [],
         totalMatches: 0,
         truncated: false,
+        filesCapped: false,
+        timedOut: false,
         error: null,
       });
       return;
     }
 
-    set({ query, rootId, truncated: false, status: 'loading', error: null, requestId });
+    set({
+      query,
+      rootId,
+      truncated: false,
+      filesCapped: false,
+      timedOut: false,
+      status: 'loading',
+      error: null,
+      requestId,
+    });
 
     try {
-      const results = await searchInFiles(asRootId(rootId), asRelativePath(''), trimmed, {
+      const includeGitIgnored = useSettingsStore.getState().searchIncludeGitIgnored;
+      const rawResponse = await searchInFiles(asRootId(rootId), asRelativePath(''), trimmed, {
         maxTotalMatches: PROJECT_SEARCH_MAX_MATCHES + 1,
+        ...(includeGitIgnored ? { includeGitIgnored: true } : {}),
       });
       // Drop the response if a newer search has already started. Without this
       // guard, a slow search against a large project could overwrite fresher
       // results typed by the user milliseconds later.
       if (get().requestId !== requestId) return;
+      const results = Array.isArray(rawResponse) ? rawResponse : rawResponse.results;
+      const filesCapped = !Array.isArray(rawResponse) && rawResponse.filesCapped === true;
+      const timedOut = !Array.isArray(rawResponse) && rawResponse.timedOut === true;
       const truncated = sumMatches(results) > PROJECT_SEARCH_MAX_MATCHES;
       let remaining = PROJECT_SEARCH_MAX_MATCHES;
       const projectResults: ProjectSearchResult[] = [];
@@ -137,6 +162,8 @@ export const useProjectSearchStore = create<ProjectSearchState>((set, get) => ({
         results: projectResults,
         totalMatches,
         truncated,
+        filesCapped,
+        timedOut,
         error: null,
       });
     } catch (err) {
@@ -147,6 +174,8 @@ export const useProjectSearchStore = create<ProjectSearchState>((set, get) => ({
         results: [],
         totalMatches: 0,
         truncated: false,
+        filesCapped: false,
+        timedOut: false,
         error: userFacingSearchError(err),
       });
     }
@@ -162,6 +191,8 @@ export const useProjectSearchStore = create<ProjectSearchState>((set, get) => ({
       results: [],
       totalMatches: 0,
       truncated: false,
+      filesCapped: false,
+      timedOut: false,
       error: null,
     });
   },

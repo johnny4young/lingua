@@ -189,6 +189,7 @@ const TAB_CONFIG_KEYS: Record<TabId, readonly string[]> = {
     'lineNumbers',
     'minimap',
     'formatOnSave',
+    'searchIncludeGitIgnored',
     'executionHistorySnapshotEnabled',
     'scratchpadAutoLogByLanguage',
     'workflowModeDefaultsByLanguage',
