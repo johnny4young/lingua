@@ -6,6 +6,19 @@ import {
   getPendingSessionRestoreTabCount,
   useSessionStore,
 } from '../stores/sessionStore';
+import { isSafeModeSessionActive } from '../utils/safeBoot';
+
+// Boot restores on its own in `always` mode, and safe mode has its own restore button.
+function canRestoreSession(): boolean {
+  if (useSettingsStore.getState().restoreSessionMode !== 'ask' || isSafeModeSessionActive()) {
+    return false;
+  }
+  return (
+    getPendingSessionRestoreTabCount() > 0 ||
+    (useEditorStore.getState().tabs.length === 0 &&
+      useSessionStore.getState().savedTabs.length > 0)
+  );
+}
 
 /** Surfaces a one-shot recovery notice after Electron main auto-reloaded a crashed renderer. */
 export function useRendererRecoveryNotice(): void {
@@ -14,12 +27,6 @@ export function useRendererRecoveryNotice(): void {
       ?.consumeRendererRecovery?.()
       .then(notice => {
         if (!notice) return;
-        const restoreMode = useSettingsStore.getState().restoreSessionMode;
-        const canRestore =
-          restoreMode !== 'never' &&
-          (getPendingSessionRestoreTabCount() > 0 ||
-            (useEditorStore.getState().tabs.length === 0 &&
-              useSessionStore.getState().savedTabs.length > 0));
         useUIStore.getState().pushStatusNotice({
           tone: 'warning',
           messageKey:
@@ -27,12 +34,14 @@ export function useRendererRecoveryNotice(): void {
               ? 'startup.rendererRecovered.oom'
               : 'startup.rendererRecovered.crashed',
           sticky: true,
-          ...(canRestore
+          ...(canRestoreSession()
             ? {
                 actions: [
                   {
                     labelKey: 'startup.rendererRecovered.restoreAction',
                     onClick: () => {
+                      // The tabs may be back already, restored from Start or the palette.
+                      if (!canRestoreSession()) return;
                       void useSessionStore.getState().restoreSession();
                     },
                   },

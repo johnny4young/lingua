@@ -484,8 +484,8 @@ describe('webFsAdapter — searchInFiles', async () => {
   });
 
   it('short-circuits empty queries without resolving the root', async () => {
-    const result = await webFsAdapter.searchInFiles(asRootId('not-a-real-token'), asRelativePath(''), '');
-    expect(result).toEqual([]);
+    const response = await webFsAdapter.searchInFiles(asRootId('not-a-real-token'), asRelativePath(''), '');
+    expect(response).toEqual({ results: [], filesCapped: false, timedOut: false });
   });
 
   it('finds case-insensitive matches and skips binary files', async () => {
@@ -506,9 +506,11 @@ describe('webFsAdapter — searchInFiles', async () => {
     const picked = await webFsAdapter.selectDirectory();
     if (picked.canceled !== false) throw new Error('picker canceled');
 
-    const result = await webFsAdapter.searchInFiles(picked.rootId, asRelativePath(''), 'todo');
-    expect(result.map((r) => r.relativePath)).toEqual(['code.ts']);
-    expect(result[0]!.matches).toHaveLength(2);
+    const response = await webFsAdapter.searchInFiles(picked.rootId, asRelativePath(''), 'todo');
+    expect(response.filesCapped).toBe(false);
+    expect(response.timedOut).toBe(false);
+    expect(response.results.map((r) => r.relativePath)).toEqual(['code.ts']);
+    expect(response.results[0]!.matches).toHaveLength(2);
   });
 
   it('keeps whitespace queries exact and sanitizes malformed limits', async () => {
@@ -525,14 +527,60 @@ describe('webFsAdapter — searchInFiles', async () => {
     const picked = await webFsAdapter.selectDirectory();
     if (picked.canceled !== false) throw new Error('picker canceled');
 
-    const result = await webFsAdapter.searchInFiles(
+    const response = await webFsAdapter.searchInFiles(
       picked.rootId,
       asRelativePath(''),
       '  todo',
       { maxMatchesPerFile: Number.NaN }
     );
-    expect(result[0]!.matches).toHaveLength(2);
-    expect(result[0]!.matches[0]!.matchEnd).toBe('  todo'.length);
+    expect(response.results[0]!.matches).toHaveLength(2);
+    expect(response.results[0]!.matches[0]!.matchEnd).toBe('  todo'.length);
+  });
+
+  it('skips Git-ignored files unless the search includes them', async () => {
+    const dh = buildDirHandle({
+      name: 'project',
+      files: [
+        { name: '.gitignore', content: '*.log\n' },
+        { name: 'z.ts', content: 'todo\n' },
+        { name: 'debug.log', content: 'todo\n' },
+      ],
+    });
+    pickerWindow.showDirectoryPicker = vi
+      .fn()
+      .mockResolvedValue(dh) as typeof pickerWindow.showDirectoryPicker;
+    const picked = await webFsAdapter.selectDirectory();
+    if (picked.canceled !== false) throw new Error('picker canceled');
+
+    const paths = async (options?: FsSearchOptions) =>
+      (
+        await webFsAdapter.searchInFiles(picked.rootId, asRelativePath(''), 'todo', options)
+      ).results.map((result) => result.relativePath);
+    expect(await paths()).toEqual(['z.ts']);
+    expect(await paths({ includeGitIgnored: true })).toEqual(['debug.log', 'z.ts']);
+  });
+
+  it('flags filesCapped when maxFilesScanned stops traversal early', async () => {
+    const dh = buildDirHandle({
+      name: 'project',
+      files: [
+        { name: 'a.ts', content: 'todo\n' },
+        { name: 'b.ts', content: 'todo\n' },
+        { name: 'c.ts', content: 'todo\n' },
+      ],
+    });
+    pickerWindow.showDirectoryPicker = vi
+      .fn()
+      .mockResolvedValue(dh) as typeof pickerWindow.showDirectoryPicker;
+
+    const picked = await webFsAdapter.selectDirectory();
+    if (picked.canceled !== false) throw new Error('picker canceled');
+
+    const response = await webFsAdapter.searchInFiles(picked.rootId, asRelativePath(''), 'todo', {
+      maxFilesScanned: 2,
+    });
+    expect(response.filesCapped).toBe(true);
+    expect(response.results).toHaveLength(2);
   });
 });
 

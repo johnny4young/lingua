@@ -17,6 +17,7 @@ The format follows Keep a Changelog and groups changes by release.
 - Local SQL table lifecycle and multi-file import queue: the SQL Explorer adds inline Rename and confirmed Drop (for tables and views) plus one-click Refresh on Copy-to-Local tables (with secret-masked query persistence); Save as table, Copy to Local, and File Import add atomic transactional Replace on existing Local base tables; and window/Explorer drag-and-drop plus the Import data picker now accept multiple files in a single gesture and step through a queued preview flow.
 
 ### Changed
+- Project text search now delegates directory traversal directly to ripgrep respecting `.gitignore` (with a new `Include Git-ignored files` toggle in Settings → Editor), returns streamed partial matches on timeout without repeating the search in JavaScript, and surfaces a `Partial results` notice when the search stops early. Desktop and web apply the same `.gitignore` rules.
 - Upgraded `monaco-editor` to `0.58.0`, migrated editor imports to official package entry points, dropped the obsolete upstream patches (`abstractTree` and `wordHighlighter`), and explicitly blocked remote images in Markdown hovers (`markdownImages.allowedOrigins: []`).
 - Go and Rust execution, debugging, and formatting now derive their language version from the installed toolchain (writing the detected `go X.Y` directive with `GOTOOLCHAIN=local` for Go and selecting `--edition 2024` on `rustc` 1.85+ with `2021` fallback for Rust) instead of pinning `go 1.21` and edition `2021`.
 - Desktop runs reuse the detected Node, Go, Rust, Ruby, Bun and Deno toolchain instead of probing its version before every run; a runtime reported missing is still looked for again on the next run.
@@ -28,6 +29,12 @@ The format follows Keep a Changelog and groups changes by release.
 
 ### Fixed
 - Switching to an older Go or Rust toolchain while Lingua is open no longer breaks every run until a restart.
+- The SQL write confirmation no longer shows the row estimate of another table after `USE`, `SET search_path`, `SET ROLE`, or a temporary table; it says the count is unknown instead.
+- Project Replace regex mode now uses one engine for preview and apply: a pattern that names a line break (`\n` or `\r`) matches across lines in LF and CRLF files, any other pattern stays within its line, emoji are matched whole, and invalid patterns show the reason. It also verifies file hashes so files changed since preview are skipped safely.
+- Saving keeps a file's exact permissions, no longer replaces read-only files, and gives new code files the system's default permissions instead of making them private.
+- After a renderer crash, deep links, second launches, and the global quick launcher bring the window forward again, and restoring the session never duplicates tabs or leaves autosave off.
+- Choosing Don't Save on quit no longer stores the session when session restore is set to Never.
+- Saving unsaved edits recovered after a crash or restart now shows the conflict dialog when the file changed on disk in the meantime, instead of overwriting it.
 - Fixed WCAG 2.5.3 (`label-content-name-mismatch`) accessible-name mismatches on the language selector pill, editor tabs, license badge, Start page scratch tiles, SQL import button, and Notebook language picker, and upgraded `@axe-core/playwright` to `^4.14.1`.
 - Project Replace now reports the exact per-file match count (with a truncation badge when preview rows are capped) so the confirmation dialog always matches what gets rewritten, and refuses files exceeding 100,000 replacements with `too-many-matches` without partial writes in both regex and literal modes.
 - Desktop windows now automatically reload when the renderer crashes or runs out of memory (with a crash-loop guard and recovery banner), preserve bounded unsaved edits for dirty file-backed tabs across reloads, and cap cumulative rich output per worker run (`200` items / `8 MB`) to prevent OOMs.

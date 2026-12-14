@@ -189,6 +189,14 @@ export async function openPostgres(config: HostSessionConfig, connect?: () => Du
       }
     },
 
+    async nameContext() {
+      const result = await client.query(
+        `SELECT pg_catalog.current_setting('search_path') AS path, current_user::text AS role,
+          EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE relnamespace = pg_catalog.pg_my_temp_schema()) AS temp`
+      );
+      return JSON.stringify(result.rows[0]);
+    },
+
     encrypted: () => ssl !== false,
 
     tls() {

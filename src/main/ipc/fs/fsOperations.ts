@@ -426,8 +426,10 @@ export function registerFileOperationHandlers(): void {
 
   validatedHandle('fs:write-document', fsArgs.writeDocument, async (_event, rootId, relativePath, content, expectedHash) => {
     const { absolutePath } = await resolveOrThrow(rootId, relativePath, 'write');
+    // Notebooks carry run outputs, so a new one is private; code files follow the umask.
+    const newFileMode = absolutePath.toLowerCase().endsWith('.linguanb') ? 0o600 : 0o666;
     return writeAtomicDocument(absolutePath, content, expectedHash, async () =>
-      (await resolveOrThrow(rootId, relativePath, 'write')).absolutePath);
+      (await resolveOrThrow(rootId, relativePath, 'write')).absolutePath, newFileMode);
   });
 
   // ---------------------------------------------------------------- delete
