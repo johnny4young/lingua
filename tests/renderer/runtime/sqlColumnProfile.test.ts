@@ -255,7 +255,8 @@ describe('profileSqlQuery', () => {
             max: 'inf',
             approximateUnique: '2',
             average: 'inf',
-            standardDeviation: 'nan',
+            // IEEE-754 quiet NaN sign bit differs across ARM64 ("nan") and x86_64 ("-nan").
+            standardDeviation: expect.stringMatching(/^-?nan$/),
             nullPercentage: '33.33',
           },
           {
