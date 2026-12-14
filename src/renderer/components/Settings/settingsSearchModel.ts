@@ -155,6 +155,14 @@ const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     keywords: ['format', 'prettier', 'save', 'formato', 'guardar'],
   },
   {
+    id: 'search-include-gitignored',
+    tab: 'editor',
+    labelKey: 'editor.searchIncludeGitIgnored.label',
+    descriptionKey: 'editor.searchIncludeGitIgnored.hint',
+    targetId: 'editor-search-include-gitignored',
+    keywords: ['search', 'gitignore', 'ignored', 'files', 'buscar', 'ignorados', 'archivos'],
+  },
+  {
     id: 'smart-paste',
     tab: 'editor',
     labelKey: 'editor.smartPaste.label',

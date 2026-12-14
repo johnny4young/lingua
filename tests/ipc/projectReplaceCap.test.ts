@@ -142,4 +142,19 @@ describe('Project Replace preview/apply scope alignment and replacement cap', ()
     expect(preview).toHaveLength(1);
     expect(preview[0]!.tooManyMatches).toBe(true);
   });
+
+  it('offers a literal replace in a file that ends with a very long line', async () => {
+    await writeFile(
+      path.join(rootDir, 'map.js'),
+      `${'old\n'.repeat(25)}//# map ${'x'.repeat(250_000)}`,
+      'utf-8'
+    );
+    const preview = (await invoke('fs:replaceInFiles', rootId, '', 'old', 'new', {})) as Array<{
+      totalMatches: number;
+      regexTimedOut?: boolean;
+    }>;
+    expect(preview).toHaveLength(1);
+    expect(preview[0]!.totalMatches).toBe(25);
+    expect(preview[0]!.regexTimedOut).toBeUndefined();
+  });
 });

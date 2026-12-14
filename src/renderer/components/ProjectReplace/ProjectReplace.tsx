@@ -313,7 +313,13 @@ export function ProjectReplace({ onClose }: ProjectReplaceProps) {
         return;
       }
       const result = await applyToFileAction(relativePath);
-      if (!result.ok && result.reason === 'too-many-matches') {
+      if (!result.ok && result.reason === 'file-changed') {
+        useUIStore.getState().pushStatusNotice({
+          tone: 'warning',
+          messageKey: 'projectReplace.fileChanged',
+          values: { path: relativePath },
+        });
+      } else if (!result.ok && result.reason === 'too-many-matches') {
         useUIStore.getState().pushStatusNotice({
           tone: 'warning',
           messageKey: 'projectReplace.tooManyMatches',
@@ -367,6 +373,13 @@ export function ProjectReplace({ onClose }: ProjectReplaceProps) {
       return tab ? [{ relativePath: result.relativePath, tabId: tab.id }] : [];
     });
     const result = await applyToAllAction();
+    if (result.fileChangedPaths && result.fileChangedPaths.length > 0) {
+      useUIStore.getState().pushStatusNotice({
+        tone: 'warning',
+        messageKey: 'projectReplace.fileChanged',
+        values: { path: result.fileChangedPaths[0]! },
+      });
+    }
     if (result.tooManyMatchesPaths && result.tooManyMatchesPaths.length > 0) {
       useUIStore.getState().pushStatusNotice({
         tone: 'warning',

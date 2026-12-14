@@ -425,18 +425,27 @@ permission bits.
 #### Project text search
 
 Desktop Project Search keeps the capability boundary and path policy in main:
-it enumerates only visible files below the resolved `rootId`, applies the
-file-count and file-size caps, and probes for binary content before invoking
-the search engine. Eligible paths are sent to a bundled ripgrep executable in
-bounded argument chunks. The executable uses literal JSON output; main converts
-its UTF-8 byte offsets into the UTF-16 string offsets expected by the renderer.
+when a bundled ripgrep executable is available, main delegates directory
+traversal to ripgrep rooted at the resolved `rootId`, sorted by path so capped
+results are stable, with fixed exclusions translated to negative `--glob` rules and `.gitignore`
+respected by default (unless the user enables `Include Git-ignored files` in
+Settings → Editor). The executable uses literal JSON output; main validates
+every reported path against the capability root and hidden/exclusion filters,
+and converts UTF-8 byte offsets into the UTF-16 string offsets expected by the
+renderer.
 
 ripgrep is an optimization, not a second trust boundary or a required system
 dependency. Release builds copy the current platform binary from
 `@vscode/ripgrep` into Electron's `resources/ripgrep` directory outside
-`app.asar`. If that resource is absent, cannot start, times out, or emits
-malformed output, main repeats the search through the bounded JavaScript
-implementation. A newer search from the same renderer aborts the older native
+`app.asar`. On a ripgrep timeout, main returns the matches already streamed
+marked with `timedOut: true` instead of repeating the search in JavaScript;
+JavaScript fallback is reserved for when ripgrep is absent, fails to start, or
+stops before its summary; unreadable paths alone do not trigger it. The fallback
+and the web adapter apply the same `.gitignore` rules through
+`src/shared/gitIgnoreScope.ts`. Their file limit counts files opened; with
+ripgrep it counts files that contain a match. Responses carry `filesCapped` and
+`timedOut` flags so the search panel surfaces a `Partial results` notice
+whenever the search stops early. A newer search from the same renderer aborts the older native
 process. The web adapter keeps its File System Access API implementation behind
 the same `window.lingua.fs.searchInFiles(...)` contract.
 

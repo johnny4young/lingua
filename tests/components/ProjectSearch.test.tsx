@@ -370,4 +370,32 @@ describe('ProjectSearch', () => {
     expect(state.results).toEqual([]);
     expect(state.totalMatches).toBe(0);
   });
+
+  it('surfaces a partial-results notice when filesCapped or timedOut is true', () => {
+    useProjectSearchStore.setState({
+      query: 'needle',
+      rootId: 'root-1',
+      resultsQuery: 'needle',
+      status: 'ready',
+      results: [
+        {
+          relativePath: 'src/a.ts',
+          matches: [{ line: 1, column: 1, preview: 'needle', matchStart: 0, matchEnd: 6 }],
+        },
+      ],
+      totalMatches: 1,
+      truncated: false,
+      filesCapped: true,
+      timedOut: false,
+      error: null,
+    });
+    const { rerender } = render(<ProjectSearch onClose={vi.fn()} />);
+    expect(screen.getByTestId('project-search-partial-notice')).toBeTruthy();
+    expect(screen.getByText('Partial results')).toBeTruthy();
+    expect(screen.getByText(/exceeded the file scan limit/i)).toBeTruthy();
+
+    useProjectSearchStore.setState({ filesCapped: false, timedOut: true });
+    rerender(<ProjectSearch onClose={vi.fn()} />);
+    expect(screen.getByText(/timed out before finishing/i)).toBeTruthy();
+  });
 });

@@ -41,6 +41,12 @@ import type {
   GitHeadWatcherFailurePayload as CanonicalGitHeadWatcherDiagnostic,
 } from '../../src/shared/gitTypes';
 import type {
+  FsSearchOptions as CanonicalFsSearchOptions,
+  FsSearchMatch as CanonicalFsSearchMatch,
+  FsSearchResult as CanonicalFsSearchResult,
+  FsSearchResponse as CanonicalFsSearchResponse,
+} from '../../src/shared/projectTextSearchTypes';
+import type {
   LicensePayload as CanonicalLicensePayload,
   LicenseVerificationResult as CanonicalLicenseVerificationResult,
 } from '../../src/shared/license';
@@ -84,6 +90,7 @@ const SHARED_CONTRACT_BUDGETS = {
   'src/shared/licenseSnapshot.ts': 50,
   'src/shared/lspLauncherTypes.ts': 40,
   'src/shared/nativeRuntimeTypes.ts': 120,
+  'src/shared/projectTextSearchTypes.ts': 45,
   'src/shared/toolchainBinary.ts': 20,
 } as const;
 
@@ -138,7 +145,11 @@ const compatibilityProbe: [
   Assert<Equal<GitFileDiff, CanonicalGitFileDiff>>,
   Assert<Equal<GitHeadChangePayload, CanonicalGitHeadChangePayload>>,
   Assert<Equal<GitHeadWatcherFailurePayload, CanonicalGitHeadWatcherDiagnostic>>,
-] = Array.from({ length: 44 }, () => true) as never;
+  Assert<Equal<FsSearchOptions, CanonicalFsSearchOptions>>,
+  Assert<Equal<FsSearchMatch, CanonicalFsSearchMatch>>,
+  Assert<Equal<FsSearchResult, CanonicalFsSearchResult>>,
+  Assert<Equal<FsSearchResponse, CanonicalFsSearchResponse>>,
+] = Array.from({ length: 48 }, () => true) as never;
 
 const CANONICAL_ALIAS_NAMES = [
   'GoDetectResult',
@@ -185,11 +196,15 @@ const CANONICAL_ALIAS_NAMES = [
   'GitFileDiff',
   'GitHeadChangePayload',
   'GitHeadWatcherFailurePayload',
+  'FsSearchOptions',
+  'FsSearchMatch',
+  'FsSearchResult',
+  'FsSearchResponse',
 ] as const;
 
 describe('ambient desktop bridge type boundaries', () => {
   it('keeps every ambient alias exactly compatible with its canonical contract', () => {
-    expect(compatibilityProbe).toHaveLength(44);
+    expect(compatibilityProbe).toHaveLength(48);
   });
 
   it('keeps canonical bridge names as aliases instead of structural copies', () => {

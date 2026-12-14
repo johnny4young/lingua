@@ -63,6 +63,11 @@ export interface SettingsState {
    */
   smartPasteDetectionEnabled: boolean;
   /**
+   * When true, project text search also scans files ignored by `.gitignore`.
+   * Defaults to false so ignored build/generated artifacts do not crowd results.
+   */
+  searchIncludeGitIgnored: boolean;
+  /**
    * Vim mode flag. When `true`, the editor lazy-loads
    * `monaco-vim` and attaches Vim keybindings to the active Monaco
    * editor.
@@ -566,6 +571,7 @@ export interface SettingsState {
   globalQuickLauncherShortcut: GlobalQuickLauncherPreset;
   setGlobalQuickLauncherEnabled: (value: boolean) => void;
   setGlobalQuickLauncherShortcut: (value: GlobalQuickLauncherPreset) => void;
+  setSearchIncludeGitIgnored: (value: boolean) => void;
   /**
    * Apply a named keymap preset. Replaces `shortcutOverrides` with the
    * preset's bundle and stores the preset id. Unknown ids are ignored so

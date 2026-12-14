@@ -3,7 +3,7 @@
 Generated from `pnpm licenses list` across the installed dependency tree plus explicitly packaged external runtime components.
 
 Scope: production dependencies plus explicitly packaged external runtime components.
-Packages reviewed: 133.
+Packages reviewed: 134.
 Policy result: pass.
 
 ## License Summary
@@ -15,7 +15,7 @@ Policy result: pass.
 | `BlueOak-1.0.0` | 1 |
 | `BSD-3-Clause` | 3 |
 | `ISC` | 6 |
-| `MIT` | 114 |
+| `MIT` | 115 |
 | `Python-2.0` | 1 |
 | `Unlicense` | 1 |
 
@@ -109,6 +109,7 @@ Any missing, unreviewed, AGPL/GPL/LGPL/SSPL, commercial, or proprietary license 
 | `https-proxy-agent` | `7.0.6` | `MIT` | `node_modules/https-proxy-agent` |
 | `iconv-lite` | `0.7.3` | `MIT` | `node_modules/iconv-lite` |
 | `ieee754` | `1.2.1` | `BSD-3-Clause` | `node_modules/ieee754` |
+| `ignore` | `7.0.17` | `MIT` | `node_modules/ignore` |
 | `inherits` | `2.0.4` | `ISC` | `node_modules/inherits` |
 | `is-docker` | `3.0.0` | `MIT` | `node_modules/is-docker` |
 | `is-in-ssh` | `1.0.0` | `MIT` | `node_modules/is-in-ssh` |

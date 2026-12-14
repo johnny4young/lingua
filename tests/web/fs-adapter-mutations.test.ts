@@ -214,7 +214,8 @@ describe('webFsAdapter.searchInFiles columns', () => {
   it('reports columns against the original line after length-changing case folds', async () => {
     const root: MemDir = { name: 'p', files: [{ name: 'a.txt', bytes: encode('İstanbul foo\n') }], dirs: [] };
     const rootId = await mount(root);
-    const [result] = await webFsAdapter.searchInFiles(rootId, asRelativePath(''), 'FOO');
+    const { results } = await webFsAdapter.searchInFiles(rootId, asRelativePath(''), 'FOO');
+    const [result] = results;
     const match = result!.matches[0]!;
     expect(match.column).toBe(10);
     expect(match.preview.slice(match.matchStart, match.matchEnd)).toBe('foo');

@@ -47,6 +47,7 @@ export function settingsPartialize(state: SettingsState) {
     restoreSessionMode: state.restoreSessionMode,
     languageScorecardPlatform: state.languageScorecardPlatform,
     formatOnSave: state.formatOnSave,
+    searchIncludeGitIgnored: state.searchIncludeGitIgnored,
     smartPasteDetectionEnabled: state.smartPasteDetectionEnabled,
     vimMode: state.vimMode,
     nativeExecutionAcknowledged: state.nativeExecutionAcknowledged,
