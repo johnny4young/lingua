@@ -57,3 +57,14 @@ test('press kit pricing one-pager stays synced with Early Adopter $39 and regula
   assert.match(canonical, /March 15, 2027/u);
   assert.match(canonical, /15 de marzo de 2027/u);
 });
+
+test('README quotes the Early Adopter price and deadline next to the regular price', () => {
+  const proLine = read('README.md')
+    .split('\n')
+    .find((line) => line.startsWith('- **Pro**'));
+
+  assert.ok(proLine, 'README must list the Pro tier');
+  assert.match(proLine, /\$39/u);
+  assert.match(proLine, /\$59/u);
+  assert.match(proLine, /March 15, 2027/u);
+});
