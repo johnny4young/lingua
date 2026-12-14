@@ -119,7 +119,10 @@ describe('main rust compiler IPC registration', () => {
 type RustRunHandler = (
   event: unknown,
   sourceCode: string,
-  userEnv?: Record<string, string>
+  userEnv?: Record<string, string>,
+  messages?: undefined,
+  runId?: undefined,
+  edition?: string
 ) => Promise<{ success: boolean; exitCode: number }>;
 
 function createRunChild() {
@@ -231,6 +234,25 @@ describe('rust:run compile + execute contract', () => {
     );
     expect(compileCall).toBeDefined();
     expect(compileCall![1].slice(0, 2)).toEqual(['--edition', '2024']);
+  });
+
+  it.each([['2021', '2021'], ['9999', '2024']])('compiles edition %s from Settings as %s', async (picked, expected) => {
+    vi.resetModules();
+    const { registerRustHandlers: freshRegister } = await import('../../src/main/rust-compiler');
+    for (const stdout of ['rustc 1.100.0\n', '', 'ok\n']) {
+      cpMocks.spawn.mockImplementationOnce(() => {
+        const child = createRunChild();
+        queueMicrotask(() => {
+          if (stdout) child.stdout.emit('data', Buffer.from(stdout));
+          child.emit('close', 0);
+        });
+        return child;
+      });
+    }
+    freshRegister();
+    await handlerFor('rust:run')({}, 'fn main() {}', undefined, undefined, undefined, picked);
+    const compile = cpMocks.spawn.mock.calls.find((call) => call[1].includes('-o'));
+    expect(compile![1].slice(0, 2)).toEqual(['--edition', expected]);
   });
 
   it('detects again when rustc was switched to an older one while the app is open', async () => {

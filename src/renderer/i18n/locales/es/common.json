@@ -110,6 +110,8 @@
   "settings.languages.binary.fromPath": "Desde el PATH",
   "settings.languages.binary.usePath": "Usar PATH",
   "settings.languages.binary.clearFailed": "Lingua no pudo volver al PATH. Intenta de nuevo.",
+  "settings.languages.rustEdition.label": "Edición de Rust",
+  "settings.languages.rustEdition.auto": "Automática",
   "settings.tabs.environment": "Entorno",
   "settings.tabs.account": "Cuenta",
   "settings.tabs.shortcuts": "Atajos",

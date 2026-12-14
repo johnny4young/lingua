@@ -1,3 +1,5 @@
+import type { RustEditionPreference } from '../../shared/rustEdition';
+
 /**
  * Derives language version flags for temporary Go modules and single-file Rust
  * compiles from the detected toolchain version, with safe fallbacks when a
@@ -5,6 +7,8 @@
  */
 
 const DEFAULT_GO_MOD_VERSION = '1.21';
+const GO_PROBE_TIMEOUT_MS = 5_000;
+const GO_DOWNLOAD_TIMEOUT_MS = 120_000;
 const FALLBACK_RUST_EDITION = '2021';
 const MODERN_RUST_EDITION = '2024';
 
@@ -26,6 +30,34 @@ export function goModVersionFromProbe(version?: string): string {
 
 export function buildTempGoMod(moduleName: string, goVersion?: string): string {
   return `module ${moduleName}\n\ngo ${goModVersionFromProbe(goVersion)}\n`;
+}
+
+/** Only the user's own variables can pick another Go, so a run never downloads one by surprise. */
+export function goToolchainOverride(userEnv?: Readonly<Record<string, string>>): { GOTOOLCHAIN: string } {
+  return { GOTOOLCHAIN: userGoToolchain(userEnv) || 'local' };
+}
+
+/** Why Go could not start, or null when the user did not pick a toolchain. */
+export function goToolchainFailure(userEnv?: Readonly<Record<string, string>>): string | null {
+  const toolchain = userGoToolchain(userEnv);
+  return toolchain
+    ? `Go could not use GOTOOLCHAIN=${toolchain}. Check that version and your connection.`
+    : null;
+}
+
+/** Naming a version can make the first `go` command download that toolchain. */
+export function goProbeTimeoutMs(userEnv?: Readonly<Record<string, string>>): number {
+  return /^go\d/u.test(userGoToolchain(userEnv)) ? GO_DOWNLOAD_TIMEOUT_MS : GO_PROBE_TIMEOUT_MS;
+}
+
+export function userGoToolchain(userEnv?: Readonly<Record<string, string>>): string {
+  const value: unknown = userEnv?.GOTOOLCHAIN;
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+/** The edition picked in Settings, or the one the detected `rustc` supports. */
+export function resolveRustEdition(preference: RustEditionPreference, version?: string): '2021' | '2024' {
+  return preference === 'auto' ? rustEditionFromProbe(version) : preference;
 }
 
 /**

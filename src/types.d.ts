@@ -91,6 +91,7 @@ type GoCompileResult = import('./shared/nativeRuntimeTypes').GoCompileResult;
 type RustDetectResult = import('./shared/nativeRuntimeTypes').RustDetectResult;
 
 type RustRunResult = import('./shared/nativeRuntimeTypes').RustRunResult;
+type RustEditionPreference = import('./shared/rustEdition').RustEditionPreference;
 
 type ToolchainChooseResult = import('./shared/toolchainBinary').ToolchainChooseResult;
 
@@ -593,7 +594,8 @@ interface LinguaAPI {
       sourceCode: string,
       userEnv?: Record<string, string>,
       messages?: NativeRunnerMessages,
-      runId?: string
+      runId?: string,
+      edition?: RustEditionPreference
     ) => Promise<RustRunResult>;
     stop: (runId: string) => Promise<{ stopped: boolean }>;
     /** Main opens the picker, validates the binary and keeps its path. */
@@ -665,7 +667,7 @@ interface LinguaAPI {
 
   format: {
     gofmt: (source: string) => Promise<FormatIpcResult>;
-    rustfmt: (source: string) => Promise<FormatIpcResult>;
+    rustfmt: (source: string, edition?: RustEditionPreference) => Promise<FormatIpcResult>;
     python: (source: string) => Promise<FormatIpcResult>;
   };
 

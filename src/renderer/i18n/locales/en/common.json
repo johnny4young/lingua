@@ -110,6 +110,8 @@
   "settings.languages.binary.fromPath": "From PATH",
   "settings.languages.binary.usePath": "Use PATH",
   "settings.languages.binary.clearFailed": "Lingua could not go back to PATH. Try again.",
+  "settings.languages.rustEdition.label": "Rust edition",
+  "settings.languages.rustEdition.auto": "Auto",
   "settings.tabs.environment": "Environment",
   "settings.tabs.account": "Account",
   "settings.tabs.shortcuts": "Shortcuts",

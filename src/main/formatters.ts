@@ -13,6 +13,7 @@ import { promisify } from 'node:util';
 import type { FormatIpcResult } from '../shared/formatterTypes';
 import { buildNativeRunnerEnv, combinedAllowlist } from './runners/nativeEnv';
 import { rustEditionFromProbe } from './runners/toolchainVersions';
+import { sanitizeRustEditionPreference, type RustEditionPreference } from '../shared/rustEdition';
 import { createUtf8ChunkDecoder } from './runners/utf8Chunks';
 
 const execFileAsync = promisify(execFile);
@@ -193,7 +194,10 @@ async function formatWithGofmt(source: string): Promise<FormatIpcResult> {
   return runFormatter('gofmt', [], source);
 }
 
-async function formatWithRustfmt(source: string): Promise<FormatIpcResult> {
+async function formatWithRustfmt(
+  source: string,
+  preference: RustEditionPreference
+): Promise<FormatIpcResult> {
   if (!(await isBinaryAvailable('rustfmt'))) {
     return {
       available: false,
@@ -202,7 +206,7 @@ async function formatWithRustfmt(source: string): Promise<FormatIpcResult> {
         'rustfmt is not available on PATH. Install it via `rustup component add rustfmt` to enable Rust formatting.',
     };
   }
-  const edition = await resolveRustfmtEdition();
+  const edition = preference === 'auto' ? await resolveRustfmtEdition() : preference;
   return runFormatter(
     'rustfmt',
     ['--emit', 'stdout', '--edition', edition],
@@ -247,7 +251,7 @@ export function registerFormatterHandlers(): void {
     }
     return formatWithGofmt(source);
   });
-  typedHandle('format:rustfmt', async (_event, source: unknown) => {
+  typedHandle('format:rustfmt', async (_event, source: unknown, edition?: unknown) => {
     if (typeof source !== 'string') {
       return {
         available: true,
@@ -255,7 +259,7 @@ export function registerFormatterHandlers(): void {
         error: 'rustfmt formatter received invalid source.',
       } satisfies FormatIpcResult;
     }
-    return formatWithRustfmt(source);
+    return formatWithRustfmt(source, sanitizeRustEditionPreference(edition));
   });
   typedHandle('format:python', async (_event, source: unknown) => {
     if (typeof source !== 'string') {

@@ -232,6 +232,13 @@ const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     keywords: ['language', 'lsp', 'rust', 'go', 'python', 'ruby', 'lenguaje', 'soporte'],
   },
   {
+    id: 'rust-edition',
+    tab: 'languages',
+    labelKey: 'settings.languages.rustEdition.label',
+    targetId: 'languages-rust-edition',
+    keywords: ['rust', 'edition', 'rustc', '2021', '2024', 'edicion'],
+  },
+  {
     id: 'environment',
     tab: 'environment',
     labelKey: 'envVars.title',

@@ -16,8 +16,8 @@ Cargo workspace.
 ## What actually runs
 
 - `rustc` compiles the current file with edition 2024 on `rustc` 1.85+
-  (falling back to edition 2021 on older toolchains) and Lingua executes the
-  native binary without invoking a shell.
+  (edition 2021 on older toolchains, or the one you pick in Settings) and
+  Lingua executes the native binary without invoking a shell.
 - Compile errors become Monaco markers with source locations; stdout,
   stderr, and panics stream into the results dock's Console tab.
 - `rust-analyzer` provides desktop diagnostics, completions, hover, and

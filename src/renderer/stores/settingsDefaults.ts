@@ -208,6 +208,7 @@ export function createInitialSettingsState() {
     // Sanitization in the rehydrate handler maps tampered values
     // back to this seed.
     rubyRuntimePreference: 'auto',
+    rustEdition: 'auto',
     // Node first-run trust notice flag.
     // Defaults `false`; flipped to `true` after the first
     // successful Node-mode run.

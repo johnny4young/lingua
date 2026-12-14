@@ -119,17 +119,22 @@ describe('main go compiler env resolver (minimal allowlist)', () => {
     expect(resolved[ALLOWED]).toBe('/override/go');
   });
 
-  it('refuses to let userEnv overwrite GOOS / GOARCH / GOTOOLCHAIN — runner-owned overrides win', () => {
+  it('refuses to let userEnv overwrite GOOS / GOARCH — runner-owned overrides win', () => {
     const resolved = resolveGoCompileEnv({
       GOOS: 'linux',
       GOARCH: 'amd64',
-      GOTOOLCHAIN: 'auto',
       [INJECTED]: 'still-here',
     });
     expect(resolved.GOOS).toBe('js');
     expect(resolved.GOARCH).toBe('wasm');
-    expect(resolved.GOTOOLCHAIN).toBe('local');
     expect(resolved[INJECTED]).toBe('still-here');
+  });
+
+  it('keeps the GOTOOLCHAIN the user chose, but not the one the host exports', () => {
+    vi.stubEnv('GOTOOLCHAIN', 'go1.20');
+    expect(resolveGoCompileEnv().GOTOOLCHAIN).toBe('local');
+    expect(resolveGoCompileEnv({ GOTOOLCHAIN: 'go1.24.5' }).GOTOOLCHAIN).toBe('go1.24.5');
+    vi.unstubAllEnvs();
   });
 
   it('drops non-string user values defensively', () => {

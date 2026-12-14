@@ -9,6 +9,7 @@
 import type { BrowserPreviewRefreshInterval } from '../../shared/browserPreviewRefresh';
 import type { RunPolicy, RunPolicyByGroup, RunPolicyGroup } from '../../shared/runPolicy';
 import type { NetworkPolicy } from '../../shared/networkPolicy';
+import type { RustEditionPreference } from '../../shared/rustEdition';
 import type { ScorecardPlatform } from '../../shared/languageSupport';
 import type { RuntimeMode } from '../../shared/runtimeModes';
 import type { RuntimeTimeoutPreset } from '../../shared/runtimeTimeoutPresets';
@@ -239,6 +240,8 @@ export interface SettingsState {
    * always run WASM because the bridge is missing.
    */
   rubyRuntimePreference: 'auto' | 'system' | 'wasm';
+  /** Edition for desktop Rust Run, Debug and Format; `auto` follows the installed `rustc`. */
+  rustEdition: RustEditionPreference;
   /**
    * one-shot dismissal flag for the
    * "Node mode runs your code with full filesystem and network
@@ -515,6 +518,7 @@ export interface SettingsState {
   toggleShowLineTiming: () => void;
   /** Set the Ruby runtime dispatcher preference. */
   setRubyRuntimePreference: (preference: 'auto' | 'system' | 'wasm') => void;
+  setRustEdition: (edition: RustEditionPreference) => void;
   /**
    * Mark the workflow-mode onboarding toast
    * acknowledged. Idempotent. Called when the user explicitly

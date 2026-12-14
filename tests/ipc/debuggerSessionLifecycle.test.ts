@@ -201,4 +201,36 @@ describe('debugger IPC session lifecycle', () => {
     expect(rustCompileCall?.[0].args.slice(0, 2)).toEqual(['--edition', '2024']);
     await handlers.get('debugger:rust:stop')?.({ sender: rustOwner }, 'rust-ver');
   });
+
+  it('debugs with the Go toolchain and Rust edition the user chose', async () => {
+    inspectMode.reject = false;
+    spawnNativeRunMock.mockClear();
+    (await import('../../src/main/ipc/goDebugger')).registerGoDebuggerHandlers();
+    (await import('../../src/main/ipc/rustDebugger')).registerRustDebuggerHandlers();
+    const owner = Object.assign(new EventEmitter(), { id: 13, isDestroyed: () => false });
+    await handlers.get('debugger:go:start')?.(
+      { sender: owner },
+      { sessionId: 'go-pick', tabId: 'tab', fileName: 'main.go', source: 'package main\n', breakpoints: [1], userEnv: { GOTOOLCHAIN: 'go1.24.5' } }
+    );
+    expect(lastGoSessionOptions?.env.GOTOOLCHAIN).toBe('go1.24.5');
+    await handlers.get('debugger:go:stop')?.({ sender: owner }, 'go-pick');
+
+    lastGoSessionOptions = null;
+    spawnNativeRunMock.mockResolvedValueOnce({ stdout: '', stderr: 'toolchain not available', exitCode: 1 });
+    await expect(
+      handlers.get('debugger:go:start')?.(
+        { sender: owner },
+        { sessionId: 'go-bad', tabId: 'tab', fileName: 'main.go', source: 'package main\n', breakpoints: [1], userEnv: { GOTOOLCHAIN: 'go1.99.99' } }
+      )
+    ).resolves.toMatchObject({ kind: 'error', reason: 'command-failed', message: expect.stringContaining('GOTOOLCHAIN=go1.99.99') });
+    expect(lastGoSessionOptions).toBeNull();
+
+    await handlers.get('debugger:rust:start')?.(
+      { sender: owner },
+      { sessionId: 'rust-pick', tabId: 'tab', fileName: 'main.rs', source: 'fn main() {}\n', breakpoints: [1], edition: '2021' }
+    );
+    const compile = spawnNativeRunMock.mock.calls.find((call) => call[0]?.args.includes('--crate-name'));
+    expect(compile?.[0].args.slice(0, 2)).toEqual(['--edition', '2021']);
+    await handlers.get('debugger:rust:stop')?.({ sender: owner }, 'rust-pick');
+  });
 });

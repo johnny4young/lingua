@@ -1,3 +1,4 @@
+import { sanitizeRustEditionPreference } from '../../shared/rustEdition';
 import type { SettingsState } from '../types/settings';
 import { currentEffectiveTier } from './licenseSelectors';
 import { sanitizeGlobalQuickLauncherShortcut } from '../../shared/globalQuickLauncher';
@@ -277,6 +278,7 @@ export function settingsMerge(
     showTimeoutCountdown,
     showLineTiming: typeof merged.showLineTiming === 'boolean' ? merged.showLineTiming : currentState.showLineTiming,
     rubyRuntimePreference,
+    rustEdition: sanitizeRustEditionPreference(merged.rustEdition),
     firstWorkflowModeSwitchAcknowledged,
     sensitiveHttpHeaders: sanitizedSensitiveHttpHeaders,
     httpAllowPrivateHosts: merged.httpAllowPrivateHosts === true,
