@@ -3,7 +3,7 @@
 Generated from `pnpm licenses list` across the installed dependency tree plus explicitly packaged external runtime components.
 
 Scope: production dependencies plus explicitly packaged external runtime components.
-Packages reviewed: 134.
+Packages reviewed: 135.
 Policy result: pass.
 
 ## License Summary
@@ -15,7 +15,7 @@ Policy result: pass.
 | `BlueOak-1.0.0` | 1 |
 | `BSD-3-Clause` | 3 |
 | `ISC` | 6 |
-| `MIT` | 115 |
+| `MIT` | 116 |
 | `Python-2.0` | 1 |
 | `Unlicense` | 1 |
 
@@ -82,6 +82,7 @@ Any missing, unreviewed, AGPL/GPL/LGPL/SSPL, commercial, or proprietary license 
 | `@typespec/ts-http-runtime` | `0.3.9` | `MIT` | `node_modules/@typespec/ts-http-runtime` |
 | `@vscode/ripgrep` | `1.18.0` | `MIT` | `extraResources/ripgrep` |
 | `abort-controller` | `3.0.0` | `MIT` | `node_modules/abort-controller` |
+| `acorn` | `8.19.2` | `MIT` | `dist/cli/lingua.cjs` |
 | `agent-base` | `7.1.4` | `MIT` | `node_modules/agent-base` |
 | `argparse` | `2.0.1` | `Python-2.0` | `node_modules/argparse` |
 | `asn1` | `0.2.6` | `MIT` | `node_modules/asn1` |

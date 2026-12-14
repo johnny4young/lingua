@@ -19,7 +19,7 @@ const ENTRY = 'src/main/index.ts';
 
 const MUST_STAY_LAZY_MODULES: Array<{ module: string; why: string }> = [
   { module: 'src/shared/i18n/runtime.ts', why: 'the es and en catalogs, a quarter of main.js' },
-  { module: 'src/main/httpProxy.ts', why: 'undici' },
+  { module: 'src/node/httpProxy.ts', why: 'undici' },
   { module: 'src/main/httpWebSocket.ts', why: 'ws' },
   { module: 'src/main/localMcp.ts', why: 'the MCP SDK and zod' },
   { module: 'src/shared/nodeSourceMode.ts', why: 'acorn' },

@@ -12,6 +12,7 @@ import { serializeProjectHttpRequest } from '../../../src/shared/projectLinguaSy
 const notices = vi.hoisted(() => ({
   info: vi.fn(),
   success: vi.fn(),
+  warning: vi.fn(),
   error: vi.fn(),
 }));
 
@@ -19,7 +20,7 @@ vi.mock('../../../src/renderer/utils/statusNotice', () => ({
   pushInfoNotice: notices.info,
   pushSuccessNotice: notices.success,
   pushErrorNotice: notices.error,
-  pushWarningNotice: vi.fn(),
+  pushWarningNotice: notices.warning,
 }));
 
 const initialProjectState = useProjectStore.getState();
@@ -108,5 +109,235 @@ describe('.lingua/ project import', () => {
 
     expect(result).toEqual({ ok: true, count: 0 });
     expect(notices.info).toHaveBeenCalledWith('projectLingua.http.nothingToImport');
+  });
+
+  it('reports invalid HTTP and SQL files instead of dropping them silently', async () => {
+    fs.readdir.mockResolvedValue([file('broken.json')]);
+    fs.read.mockResolvedValue('{ "kind": "wrong-kind", "schemaVersion": 1 }');
+
+    const httpResult = await importHttpFromProjectLingua();
+    expect(httpResult).toEqual({ ok: false, count: 0, invalidCount: 1, reason: 'error' });
+    expect(notices.error).toHaveBeenCalledWith('projectLingua.http.importWithInvalid', {
+      values: { count: 0, failed: 1 },
+    });
+
+    notices.error.mockClear();
+    fs.readdir.mockResolvedValue([file('empty.sql')]);
+    fs.read.mockResolvedValue('-- lingua-sql-v1\n-- name: Empty\n');
+
+    const sqlResult = await importSqlFromProjectLingua();
+    expect(sqlResult).toEqual({ ok: false, count: 0, invalidCount: 1, reason: 'error' });
+    expect(notices.error).toHaveBeenCalledWith('projectLingua.sql.importWithInvalid', {
+      values: { count: 0, failed: 1 },
+    });
+  });
+
+  it('warns when an HTTP request has invalid optional fields dropped on import', async () => {
+    fs.readdir.mockResolvedValue([file('degraded.json')]);
+    fs.read.mockResolvedValue(
+      JSON.stringify({
+        kind: 'lingua-http-request',
+        schemaVersion: 1,
+        name: 'Health',
+        method: 'GET',
+        url: 'https://api.example.com/health',
+        assertions: [{ source: 'bogus', comparator: 'equals', expected: '200', enabled: true }],
+      })
+    );
+
+    const result = await importHttpFromProjectLingua();
+    expect(result).toEqual({ ok: true, count: 1, degradedCount: 1 });
+    expect(useWorkspaceToolStore.getState().requests).toHaveLength(1);
+    expect(notices.warning).toHaveBeenCalledWith('projectLingua.http.importDegraded', {
+      values: { count: 1, degraded: 1 },
+    });
+  });
+
+  it('links imported HTTP requests and SQL queries by path and updates them on re-import', async () => {
+    fs.readdir.mockResolvedValue([file('health.json')]);
+    fs.read.mockResolvedValue(
+      JSON.stringify({
+        kind: 'lingua-http-request',
+        schemaVersion: 1,
+        name: 'Health',
+        method: 'GET',
+        url: 'https://api.example.com/health',
+      })
+    );
+
+    const first = await importHttpFromProjectLingua();
+    expect(first).toEqual({ ok: true, count: 1 });
+    expect(useWorkspaceToolStore.getState().requests[0]?.projectSourcePath).toBe(
+      '.lingua/http/health.json'
+    );
+
+    // Identical re-import stays a no-op.
+    notices.info.mockClear();
+    const second = await importHttpFromProjectLingua();
+    expect(second).toEqual({ ok: true, count: 0 });
+    expect(notices.info).toHaveBeenCalledWith('projectLingua.http.nothingToImport');
+
+    // Editing assertions on disk updates the existing request in place instead of duplicating or skipping.
+    notices.success.mockClear();
+    fs.read.mockResolvedValue(
+      JSON.stringify({
+        kind: 'lingua-http-request',
+        schemaVersion: 1,
+        name: 'Health',
+        method: 'GET',
+        url: 'https://api.example.com/health',
+        assertions: [
+          {
+            id: 'a1',
+            source: 'status',
+            path: '',
+            comparator: 'equals',
+            expected: '200',
+            enabled: true,
+          },
+        ],
+      })
+    );
+    const third = await importHttpFromProjectLingua();
+    expect(third).toEqual({ ok: true, count: 0, updatedCount: 1 });
+    expect(useWorkspaceToolStore.getState().requests).toHaveLength(1);
+    expect(useWorkspaceToolStore.getState().requests[0]?.assertions).toHaveLength(1);
+    expect(notices.success).toHaveBeenCalledWith('projectLingua.http.updated', {
+      values: { count: 1 },
+    });
+
+    // SQL update-on-reimport.
+    fs.readdir.mockResolvedValue([file('orders.sql')]);
+    fs.read.mockResolvedValue('-- lingua-sql-v1\n-- name: Orders\nSELECT 1;\n');
+    expect(await importSqlFromProjectLingua()).toEqual({ ok: true, count: 1 });
+    expect(useWorkspaceSqlStore.getState().queries[0]?.projectSourcePath).toBe(
+      '.lingua/sql/orders.sql'
+    );
+
+    notices.success.mockClear();
+    fs.read.mockResolvedValue('-- lingua-sql-v1\n-- name: Orders\nSELECT 2;\n');
+    expect(await importSqlFromProjectLingua()).toEqual({ ok: true, count: 0, updatedCount: 1 });
+    expect(useWorkspaceSqlStore.getState().queries).toHaveLength(1);
+    expect(useWorkspaceSqlStore.getState().queries[0]?.query).toBe('SELECT 2;');
+    expect(notices.success).toHaveBeenCalledWith('projectLingua.sql.updated', {
+      values: { count: 1 },
+    });
+  });
+
+  it('scopes projectSourcePath per project, preserves local edits/secrets, and never overwrites with degraded files', async () => {
+    fs.readdir.mockResolvedValue([file('health.json')]);
+    fs.read.mockResolvedValue(
+      JSON.stringify({
+        kind: 'lingua-http-request',
+        schemaVersion: 1,
+        name: 'Health',
+        method: 'GET',
+        url: 'https://api-a.example.com/health',
+        auth: { kind: 'bearer', token: '' },
+        assertions: [
+          { id: 'a1', source: 'status', path: '', comparator: 'equals', expected: '200', enabled: true },
+        ],
+        variables: [{ key: 'env', value: 'prod', secret: false }],
+      })
+    );
+
+    // 1. Import into project A; a second import of the same id-less variables file is a no-op.
+    expect(await importHttpFromProjectLingua()).toEqual({ ok: true, count: 1 });
+    expect(await importHttpFromProjectLingua()).toEqual({ ok: true, count: 0 });
+
+    // 2. Fill in a local bearer secret; upstream URL edit preserves the local secret!
+    const reqA = useWorkspaceToolStore.getState().requests[0]!;
+    useWorkspaceToolStore.getState().updateRequest(reqA.id, {
+      auth: { kind: 'bearer', token: 'local-live-secret' },
+    });
+    fs.read.mockResolvedValue(
+      JSON.stringify({
+        kind: 'lingua-http-request',
+        schemaVersion: 1,
+        name: 'Health',
+        method: 'GET',
+        url: 'https://api-a.example.com/v2/health',
+        auth: { kind: 'bearer', token: '' },
+        assertions: [
+          { id: 'a1', source: 'status', path: '', comparator: 'equals', expected: '200', enabled: true },
+        ],
+        variables: [{ key: 'env', value: 'prod', secret: false }],
+      })
+    );
+    expect(await importHttpFromProjectLingua()).toEqual({ ok: true, count: 0, updatedCount: 1 });
+    expect(useWorkspaceToolStore.getState().requests[0]?.url).toBe('https://api-a.example.com/v2/health');
+    expect(useWorkspaceToolStore.getState().requests[0]?.auth).toEqual({
+      kind: 'bearer',
+      token: 'local-live-secret',
+    });
+
+    // 3. Degraded disk file must NOT wipe valid local assertions on a linked request.
+    fs.read.mockResolvedValue(
+      JSON.stringify({
+        kind: 'lingua-http-request',
+        schemaVersion: 1,
+        name: 'Health',
+        method: 'GET',
+        url: 'https://api-a.example.com/v2/health',
+        assertions: [{ source: 'bogus', comparator: 'equals', expected: '200', enabled: true }],
+      })
+    );
+    expect(await importHttpFromProjectLingua()).toEqual({ ok: true, count: 0, degradedCount: 1 });
+    expect(useWorkspaceToolStore.getState().requests[0]?.assertions).toHaveLength(1);
+
+    // 4. Local non-secret edit when disk is unchanged stays intact; 3-way conflict surfaces warning.
+    useWorkspaceToolStore.getState().updateRequest(reqA.id, { name: 'My Local Name' });
+    fs.read.mockResolvedValue(
+      JSON.stringify({
+        kind: 'lingua-http-request',
+        schemaVersion: 1,
+        name: 'Health',
+        method: 'GET',
+        url: 'https://api-a.example.com/v2/health',
+        auth: { kind: 'bearer', token: '' },
+        assertions: [
+          { id: 'a1', source: 'status', path: '', comparator: 'equals', expected: '200', enabled: true },
+        ],
+        variables: [{ key: 'env', value: 'prod', secret: false }],
+      })
+    );
+    expect(await importHttpFromProjectLingua()).toEqual({ ok: true, count: 0 });
+    expect(useWorkspaceToolStore.getState().requests[0]?.name).toBe('My Local Name');
+
+    // Disk ALSO changed -> conflict instead of silently discarding local edits.
+    fs.read.mockResolvedValue(
+      JSON.stringify({
+        kind: 'lingua-http-request',
+        schemaVersion: 1,
+        name: 'Upstream Rename',
+        method: 'GET',
+        url: 'https://api-a.example.com/v3/health',
+        auth: { kind: 'bearer', token: '' },
+      })
+    );
+    expect(await importHttpFromProjectLingua()).toEqual({ ok: true, count: 0, conflictCount: 1 });
+    expect(useWorkspaceToolStore.getState().requests[0]?.name).toBe('My Local Name');
+
+    // 5. Switching to project B imports a new request instead of clobbering project A's request.
+    useProjectStore.setState({
+      currentProject: {
+        id: '/proj-b',
+        name: 'proj-b',
+        rootId: 'root-proj-b',
+        rootPath: '/proj-b',
+        openedAt: Date.now(),
+      },
+    } as Partial<ReturnType<typeof useProjectStore.getState>>);
+    fs.read.mockResolvedValue(
+      JSON.stringify({
+        kind: 'lingua-http-request',
+        schemaVersion: 1,
+        name: 'Health B',
+        method: 'GET',
+        url: 'https://api-b.example.com/health',
+      })
+    );
+    expect(await importHttpFromProjectLingua()).toEqual({ ok: true, count: 1 });
+    expect(useWorkspaceToolStore.getState().requests).toHaveLength(2);
   });
 });

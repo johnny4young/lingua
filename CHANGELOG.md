@@ -7,6 +7,7 @@ The format follows Keep a Changelog and groups changes by release.
 ## [Unreleased]
 
 ### Added
+- Agent workflows in `lingua-cli`: added `lingua project check [<dir>] [--json]` to validate committed `.lingua/http/*.json` and `.lingua/sql/*.sql` files (reporting invalid, degraded, and literal-secret warnings), `lingua http run <file.json>` to execute committed HTTP contracts with exported `--env` files, `--var-from-env` secrets, loopback-by-default SSRF policy, assertions, masked captures, and `--max-body` caps, plus updated `lingua-verify` skill guidance.
 - Settings › Languages › Rust edition: run, debug and format desktop Rust as edition 2021 or 2024, or leave Auto to follow the installed `rustc`.
 - Declarative cross-source SQL queries in Local DuckDB: Local SQL Workspace queries, `EXPLAIN`, exports, and Notebook SQL cells now support `remote('<connection>', 'SELECT ...')` to join read-only pushdown queries from saved or session connections (Postgres, MySQL, SQLite, `.duckdb`, ClickHouse, SQL Server, Turso, Neon, D1) directly with Local DuckDB tables and mounted Parquet/CSV folders, staging batches in main (`sqlHost` to `sqlLocal`) without exposing credentials to DuckDB or persisting remote rows to local storage.
 - Desktop `.duckdb` file connections and zero-copy folder mounting in Local SQL: Connections now support local `.duckdb` files (`duckdb:/path`, native file picker, `READ_ONLY` plus one-shot confirmed writes, schema/table/view/sequence introspection, and transactional row edits locked to the target file and private spill directory), and Desktop Local DuckDB adds a read-only folder mount (open project folder or directory picker) enabling zero-copy `SELECT * FROM 'data/*.parquet'` and `read_csv(...)` queries guarded against writes and external symlinks.
@@ -30,6 +31,7 @@ The format follows Keep a Changelog and groups changes by release.
 - Integrated project terminal accelerates rendering with `@xterm/addon-webgl` (GPU texture atlas with font-ready refresh) and falls back automatically to the DOM renderer when WebGL2 is unavailable or the GPU context is lost.
 
 ### Fixed
+- Importing `.lingua/http/*.json` and `.lingua/sql/*.sql` files now reports invalid and degraded files instead of dropping them silently, updates previously imported path-linked items in place on re-import, and `lingua utility` now runs adapters in a `worker_threads` worker with a stall watchdog so catastrophic regexes time out cleanly.
 - Switching to an older Go or Rust toolchain while Lingua is open no longer breaks every run until a restart.
 - The SQL write confirmation no longer shows the row estimate of another table after `USE`, `SET search_path`, `SET ROLE`, or a temporary table; it says the count is unknown instead.
 - Project Replace regex mode now uses one engine for preview and apply: a pattern that names a line break (`\n` or `\r`) matches across lines in LF and CRLF files, any other pattern stays within its line, emoji are matched whole, and invalid patterns show the reason. It also verifies file hashes so files changed since preview are skipped safely.

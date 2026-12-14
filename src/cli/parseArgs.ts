@@ -46,6 +46,8 @@ export class CliUsageError extends Error {
 
 export type CliCommandName =
   | 'utility'
+  | 'project-check'
+  | 'http-run'
   | 'capsule-validate'
   | 'capsule-replay'
   | 'capsule-verify'
@@ -91,6 +93,14 @@ export interface ParsedArgs {
     approve?: string;
     /** Explicit environment entries passed to an executed program. */
     env: ReadonlyArray<{ key: string; value: string }>;
+    /** Exported HTTP environment file path for `http run --env <file>`. */
+    envFile?: string;
+    /** Environment variable names to read from `process.env` for `http run`. */
+    varFromEnv: ReadonlyArray<string>;
+    /** Response body cap in bytes for `http run --max-body <bytes>`. */
+    maxBodyBytes?: number;
+    /** Opt-in to non-loopback private/metadata ranges for `http run`. */
+    allowPrivateHosts: boolean;
     /** Arguments after `--`, forwarded byte-for-byte to `run` targets. */
     programArgs: ReadonlyArray<string>;
     /** `--option key=value` repeated. Only used by the `utility` command. */
@@ -118,6 +128,10 @@ interface InProgressFlags {
   nodeMajor?: number;
   approve?: string;
   env: Array<{ key: string; value: string }>;
+  envFile?: string;
+  varFromEnv: string[];
+  maxBodyBytes?: number;
+  allowPrivateHosts: boolean;
   programArgs: string[];
   options: Array<{ key: string; value: string }>;
   help: boolean;
@@ -155,6 +169,12 @@ export function parseArgs(argv: ReadonlyArray<string>): ParsedArgs {
   if (first === 'run') {
     return parseRun(args.slice(1), extracted.color);
   }
+  if (first === 'project') {
+    return parseProject(args.slice(1), extracted.color);
+  }
+  if (first === 'http') {
+    return parseHttp(args.slice(1), extracted.color);
+  }
   if (first === 'capsule') {
     return parseCapsule(args.slice(1), extracted.color);
   }
@@ -178,6 +198,8 @@ function freshFlags(color: CliColorMode = 'auto'): InProgressFlags {
     color,
     options: [],
     env: [],
+    varFromEnv: [],
+    allowPrivateHosts: false,
     files: [],
     programArgs: [],
     help: false,
@@ -209,6 +231,10 @@ function finalize(
       ...(flags.approve !== undefined ? { approve: flags.approve } : {}),
       options: flags.options,
       env: flags.env,
+      ...(flags.envFile !== undefined ? { envFile: flags.envFile } : {}),
+      varFromEnv: flags.varFromEnv,
+      ...(flags.maxBodyBytes !== undefined ? { maxBodyBytes: flags.maxBodyBytes } : {}),
+      allowPrivateHosts: flags.allowPrivateHosts,
       programArgs: flags.programArgs,
       help: flags.help,
       yes: flags.yes,
@@ -264,6 +290,127 @@ function parseRun(rest: ReadonlyArray<string>, color: CliColorMode): ParsedArgs 
 
   assertSingleTarget('lingua run', positionals, flags.help, '<file-or-directory>');
   return finalize('run', positionals, flags);
+}
+
+function parseProject(rest: ReadonlyArray<string>, color: CliColorMode): ParsedArgs {
+  if (rest.length === 0) {
+    throw new CliUsageError('lingua project requires a subcommand. Available: check [<dir>]');
+  }
+  const sub = rest[0]!;
+  if (sub === '--help' || sub === '-h') {
+    return finalize('project-check', [], { ...freshFlags(color), help: true });
+  }
+  if (sub !== 'check') {
+    throw new CliUsageError(`Unknown project subcommand "${sub}". Available: check [<dir>]`);
+  }
+  const flags = freshFlags(color);
+  const positionals: string[] = [];
+  for (let i = 1; i < rest.length; i += 1) {
+    const arg = rest[i]!;
+    if (parseGlobalFlag(arg, flags)) continue;
+    if (arg.startsWith('-')) {
+      throw new CliUsageError(
+        `Unknown flag "${arg}" for "lingua project check". Allowed: ${allowedFlagsText('project-check')}`
+      );
+    }
+    positionals.push(arg);
+  }
+  if (!flags.help && positionals.length > 1) {
+    throw new CliUsageError(
+      `lingua project check accepts at most one <dir>; got ${positionals.length}: ${positionals.join(', ')}`
+    );
+  }
+  return finalize('project-check', positionals, flags);
+}
+
+function parseHttp(rest: ReadonlyArray<string>, color: CliColorMode): ParsedArgs {
+  if (rest.length === 0) {
+    throw new CliUsageError('lingua http requires a subcommand. Available: run <file.json> ...');
+  }
+  const sub = rest[0]!;
+  if (sub === '--help' || sub === '-h') {
+    return finalize('http-run', [], { ...freshFlags(color), help: true });
+  }
+  if (sub !== 'run') {
+    throw new CliUsageError(`Unknown http subcommand "${sub}". Available: run <file.json> ...`);
+  }
+  const flags = freshFlags(color);
+  const positionals: string[] = [];
+  for (let index = 1; index < rest.length; index += 1) {
+    const arg = rest[index]!;
+    if (parseGlobalFlag(arg, flags)) continue;
+    if (arg === '--allow-private-hosts') {
+      flags.allowPrivateHosts = true;
+      continue;
+    }
+    if (arg === '--env') {
+      if (flags.envFile !== undefined) throw new CliUsageError('--env may be supplied once.');
+      flags.envFile = requireFlagValue(rest, index++, '--env');
+      continue;
+    }
+    if (arg.startsWith('--env=')) {
+      if (flags.envFile !== undefined) throw new CliUsageError('--env may be supplied once.');
+      flags.envFile = nonEmptyInlineValue(arg, '--env');
+      continue;
+    }
+    if (arg === '--var-from-env') {
+      flags.varFromEnv.push(parseEnvVarName(requireFlagValue(rest, index++, '--var-from-env')));
+      continue;
+    }
+    if (arg.startsWith('--var-from-env=')) {
+      flags.varFromEnv.push(parseEnvVarName(nonEmptyInlineValue(arg, '--var-from-env')));
+      continue;
+    }
+    if (arg === '--timeout') {
+      flags.timeoutMs = parseTimeout(requireFlagValue(rest, index++, '--timeout'));
+      continue;
+    }
+    if (arg.startsWith('--timeout=')) {
+      flags.timeoutMs = parseTimeout(nonEmptyInlineValue(arg, '--timeout'));
+      continue;
+    }
+    if (arg === '--max-body') {
+      flags.maxBodyBytes = parseMaxBodyBytes(requireFlagValue(rest, index++, '--max-body'));
+      continue;
+    }
+    if (arg.startsWith('--max-body=')) {
+      flags.maxBodyBytes = parseMaxBodyBytes(nonEmptyInlineValue(arg, '--max-body'));
+      continue;
+    }
+    if (arg.startsWith('-')) {
+      throw new CliUsageError(
+        `Unknown flag "${arg}" for "lingua http run". Allowed: ${allowedFlagsText('http-run')}`
+      );
+    }
+    positionals.push(arg);
+  }
+  if (!flags.help && positionals.length === 0) {
+    throw new CliUsageError('lingua http run requires at least one <file.json> positional.');
+  }
+  return finalize('http-run', positionals, flags);
+}
+
+function parseEnvVarName(raw: string): string {
+  if (raw.includes('=')) {
+    throw new CliUsageError(
+      '--var-from-env takes an environment variable NAME, not NAME=value (keep secrets out of argv).'
+    );
+  }
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(raw)) {
+    throw new CliUsageError(`--var-from-env has an invalid variable name "${raw}"`);
+  }
+  return raw;
+}
+
+function parseMaxBodyBytes(raw: string): number {
+  if (!/^\d+$/u.test(raw)) {
+    throw new CliUsageError(`--max-body expects integer bytes; got "${raw}"`);
+  }
+  const bytes = Number(raw);
+  if (bytes < 0 || bytes > 4 * 1024 * 1024) {
+    throw new CliUsageError('--max-body must be between 0 and 4194304 bytes');
+  }
+  return bytes;
 }
 
 function parseUtility(rest: ReadonlyArray<string>, color: CliColorMode): ParsedArgs {

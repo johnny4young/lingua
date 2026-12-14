@@ -36,6 +36,8 @@ describe('parseArgs', () => {
         color: 'auto',
         options: [],
         env: [],
+        varFromEnv: [],
+        allowPrivateHosts: false,
         files: [],
         programArgs: [],
         help: false,
@@ -414,5 +416,64 @@ describe('repro parser', () => {
   ])('rejects %j', (argv, message) => {
     expect(() => parseArgs(argv)).toThrow(CliUsageError);
     expect(() => parseArgs(argv)).toThrow(message);
+  });
+});
+
+describe('project check and http run parser', () => {
+  it('parses project check with optional dir and global flags', () => {
+    expect(parseArgs(['project', 'check']).command).toBe('project-check');
+    const parsed = parseArgs(['project', 'check', './app', '--json', '--quiet']);
+    expect(parsed.command).toBe('project-check');
+    expect(parsed.positionals).toEqual(['./app']);
+    expect(parsed.flags.json).toBe(true);
+    expect(parsed.flags.quiet).toBe(true);
+  });
+
+  it('rejects malformed project check invocations', () => {
+    expect(() => parseArgs(['project'])).toThrow(CliUsageError);
+    expect(() => parseArgs(['project', 'sync'])).toThrow(CliUsageError);
+    expect(() => parseArgs(['project', 'check', 'a', 'b'])).toThrow(CliUsageError);
+    expect(() => parseArgs(['project', 'check', '--timeout', '500'])).toThrow(CliUsageError);
+  });
+
+  it('parses http run with multiple files and flags', () => {
+    const parsed = parseArgs([
+      'http',
+      'run',
+      '.lingua/http/a.json',
+      '.lingua/http/b.json',
+      '--env',
+      './staging.env.json',
+      '--var-from-env',
+      'API_TOKEN',
+      '--var-from-env=ORG_ID',
+      '--timeout',
+      '5000',
+      '--max-body',
+      '1024',
+      '--allow-private-hosts',
+      '--json',
+    ]);
+    expect(parsed.command).toBe('http-run');
+    expect(parsed.positionals).toEqual(['.lingua/http/a.json', '.lingua/http/b.json']);
+    expect(parsed.flags.envFile).toBe('./staging.env.json');
+    expect(parsed.flags.varFromEnv).toEqual(['API_TOKEN', 'ORG_ID']);
+    expect(parsed.flags.timeoutMs).toBe(5000);
+    expect(parsed.flags.maxBodyBytes).toBe(1024);
+    expect(parsed.flags.allowPrivateHosts).toBe(true);
+    expect(parsed.flags.json).toBe(true);
+  });
+
+  it('refuses secret values in --var-from-env and invalid http run flags', () => {
+    expect(() => parseArgs(['http'])).toThrow(CliUsageError);
+    expect(() => parseArgs(['http', 'send', 'a.json'])).toThrow(CliUsageError);
+    expect(() => parseArgs(['http', 'run'])).toThrow(CliUsageError);
+    expect(() =>
+      parseArgs(['http', 'run', 'a.json', '--var-from-env', 'TOKEN=secret'])
+    ).toThrow(/keep secrets out of argv/u);
+    expect(() => parseArgs(['http', 'run', 'a.json', '--max-body', '-1'])).toThrow(CliUsageError);
+    expect(() =>
+      parseArgs(['http', 'run', 'a.json', '--env', 'a.json', '--env', 'b.json'])
+    ).toThrow(CliUsageError);
   });
 });

@@ -33,6 +33,7 @@ import { getAdapter, listAdapters } from '../../shared/utilities/registry';
 import type { CliIo } from '../io';
 import type { CliColorMode } from '../commandModel';
 import { emitCliFailure } from '../presentation';
+import { runUtilityInWorker } from '../runtime/utilityWorker';
 
 export interface RunUtilityArgs {
   utilityId: string;
@@ -128,10 +129,14 @@ export async function runUtilityCommand(args: RunUtilityArgs, io: CliIo): Promis
     return CLI_EXIT_CODES.userInputError;
   }
 
-  // 5. Run + serialize the outcome.
-  let outcome: Awaited<ReturnType<typeof adapter.run>>;
+  // 5. Run off the main thread + serialize the outcome.
+  let outcome: Awaited<ReturnType<typeof runUtilityInWorker>>;
   try {
-    outcome = await adapter.run(input, guardedOptions);
+    outcome = await runUtilityInWorker({
+      utilityId: adapter.id,
+      input,
+      options: guardedOptions,
+    });
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     emitError(io, args, 'execution-error', detail);

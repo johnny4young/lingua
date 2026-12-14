@@ -41,6 +41,8 @@ contracts over prose, preserve the user's arguments exactly, and report failures
 | ------------------------------------------ | ----------------------------------------------------- |
 | Inspect CLI availability                   | `lingua --version`                                    |
 | Run a trusted file or conventional project | `lingua run <target> --json --timeout 30000`          |
+| Validate committed `.lingua/` artifacts    | `lingua project check <dir> --json`                   |
+| Run committed `.lingua/http/` contracts    | `lingua http run <file.json> --json`                  |
 | Validate a Capsule without executing it    | `lingua capsule validate <file> --json`               |
 | Reproduce a trusted Capsule                | `lingua capsule replay <file> --json --timeout 30000` |
 | Discover pure utility adapters             | `lingua list utilities --json`                        |
@@ -71,9 +73,9 @@ it as a substitute for a repository's documented lint, typecheck, or test gates.
 | `0`  | Command completed                                        | Inspect the JSON result before claiming verification.                    |
 | `1`  | Invalid arguments or input                               | Correct the invocation or input; do not retry unchanged.                 |
 | `2`  | Runtime failure, timeout, stop, or non-zero program exit | Report the failure as product evidence.                                  |
-| `3`  | Unsupported capability or missing runtime                | Report the missing boundary; do not substitute another runtime silently. |
+| `3`  | Unsupported capability, blocked private host, or missing runtime | Report the boundary; do not substitute another runtime silently.         |
 | `4`  | Unclassified internal failure                            | Preserve details and recommend a focused retry or issue report.          |
-| `5`  | Strict Capsule verification found output or status drift | Report drift; never claim a pass.                                       |
+| `5`  | Strict Capsule verification drift or failed HTTP assertion | Report drift or assertion failures; never claim a pass.                |
 | `6`  | Strict Capsule verification has incomplete evidence      | Report inconclusive; never claim a pass.                                |
 
 Strict `lingua capsule verify <file> --json` requires a CLI that advertises that
@@ -126,6 +128,51 @@ Discover a utility schema before invoking an unfamiliar adapter:
 lingua list utilities --json
 lingua utility json-format --input "./payload.json" --json
 ```
+
+## Shared `.lingua/` artifacts (agent → human and human → agent)
+
+Share HTTP contracts and SQL queries with the user through Git-tracked files under `.lingua/http/*.json` and `.lingua/sql/*.sql`. Never write literal tokens, API keys, passwords, or cookies into these files — bind them as `{{variable}}` placeholders instead.
+
+Minimal `.lingua/http/health.json`:
+
+```json
+{
+  "kind": "lingua-http-request",
+  "schemaVersion": 1,
+  "name": "Health check",
+  "method": "GET",
+  "url": "{{baseUrl}}/health",
+  "headers": [
+    { "name": "Authorization", "value": "Bearer {{apiToken}}", "enabled": true }
+  ],
+  "assertions": [
+    { "id": "status-ok", "source": "status", "path": "", "comparator": "equals", "expected": "200", "enabled": true }
+  ]
+}
+```
+
+Minimal `.lingua/sql/recent-orders.sql`:
+
+```sql
+-- lingua-sql-v1
+-- name: Recent orders
+-- folder: Analytics
+SELECT id, created_at FROM orders ORDER BY created_at DESC LIMIT 20;
+```
+
+Validate every `.lingua/` file before handing work off, and ask the user to run **Import .lingua/** inside Lingua so their workspace loads or updates the files:
+
+```bash
+lingua project check . --json
+```
+
+Run committed `.lingua/http/*.json` contracts with an optional exported environment file and secret names read from `process.env` (never pass secret values in argv):
+
+```bash
+lingua http run .lingua/http/health.json --env ./staging.env.json --var-from-env API_TOKEN --json
+```
+
+`lingua http run` allows loopback targets (`127.0.0.1`, `::1`, `localhost` resolving to loopback) by default and blocks link-local, cloud metadata, and RFC 1918 hosts with exit code `3` unless `--allow-private-hosts` is explicitly requested by the user.
 
 ## Evidence report
 

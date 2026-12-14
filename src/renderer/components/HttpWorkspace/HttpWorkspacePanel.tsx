@@ -319,8 +319,14 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
       const now = new Date().toISOString();
       const baseName =
         source.name.length > 0 ? source.name : t('httpWorkspace.requestList.rename.placeholder');
+      const {
+        projectSourcePath: _dropPath,
+        projectSourceRoot: _dropRoot,
+        projectSourceHash: _dropHash,
+        ...sourceWithoutLink
+      } = source;
       const clone: HttpRequestV1 = {
-        ...source,
+        ...sourceWithoutLink,
         id: crypto.randomUUID(),
         name: t('httpWorkspace.requestList.duplicate.name', { name: baseName }),
         createdAt: now,
