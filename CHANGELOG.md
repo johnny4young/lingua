@@ -28,6 +28,7 @@ The format follows Keep a Changelog and groups changes by release.
 - Integrated project terminal accelerates rendering with `@xterm/addon-webgl` (GPU texture atlas with font-ready refresh) and falls back automatically to the DOM renderer when WebGL2 is unavailable or the GPU context is lost.
 
 ### Fixed
+- The SQL write confirmation no longer shows the row estimate of another table after `USE`, `SET search_path`, `SET ROLE`, or a temporary table; it says the count is unknown instead.
 - Project Replace regex mode now uses one engine for preview and apply: a pattern that names a line break (`\n` or `\r`) matches across lines in LF and CRLF files, any other pattern stays within its line, emoji are matched whole, and invalid patterns show the reason. It also verifies file hashes so files changed since preview are skipped safely.
 - Saving keeps a file's exact permissions, no longer replaces read-only files, and gives new code files the system's default permissions instead of making them private.
 - After a renderer crash, deep links, second launches, and the global quick launcher bring the window forward again, and restoring the session never duplicates tabs or leaves autosave off.

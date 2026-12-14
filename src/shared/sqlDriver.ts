@@ -75,6 +75,8 @@ export interface DriverSession {
   cancel(): Promise<boolean>;
   /** Rows the planner expects a statement to touch, or null. Never executes it. */
   estimateRows(sql: string): Promise<number | null>;
+  /** What unqualified names resolve against on this session: database, search path, role, temporary tables. */
+  nameContext?(): Promise<string>;
   tls?(): { subject?: string; validTo?: string } | undefined;
   /** False when the session ended up without TLS, as prefer allows. */
   encrypted?(): boolean;

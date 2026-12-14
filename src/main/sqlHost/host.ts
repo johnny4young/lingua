@@ -72,6 +72,8 @@ const catalogConfig = (config: HostSessionConfig): HostSessionConfig => ({
   connectionId: catalogSessionId(config.connectionId),
   dedicatedCatalog: true,
 });
+/** Null when the engine keeps no name context between runs. */
+const readNameContext = async (driver: DriverSession) => (await driver.nameContext?.()) ?? null;
 /** Staged edits run on their own connection, so they never join a transaction the user opened in the editor. */
 const editsSessionId = (connectionId: string) => `${connectionId}#edits`;
 /** Cross-source `remote(...)` subqueries on a writable connection open a dedicated read-only session. */
@@ -295,8 +297,13 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
     }
   }
 
+  const nameContext = (session: Session) =>
+    serialize(session, async () => readNameContext(await session.ready)).catch(() => undefined);
+
   async function estimate(config: HostSessionConfig, sql: string): Promise<number | null> {
     // Its own connection, so write row estimation never rolls back or commits the user's open transaction.
+    const editor = sessions.get(config.connectionId);
+    const editorContext = editor && (await nameContext(editor));
     const session = sessionFor(catalogConfig(config));
     return serialize(session, async () => {
       let driver: DriverSession;
@@ -305,6 +312,8 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
       } catch (err) {
         throw fail(connectError(config, err));
       }
+      // After USE or SET search_path the same name can be another table; no estimate beats a wrong one.
+      if (editor && editorContext !== (await readNameContext(driver).catch(() => undefined))) return null;
       return driver.estimateRows(sql);
     });
   }

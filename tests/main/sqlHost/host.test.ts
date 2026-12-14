@@ -265,6 +265,22 @@ describe('SQL host', () => {
     expect(sessionsById.get('c1#catalog')?.close).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ['the editor session resolves names elsewhere', async () => 'tenant_b', null],
+    ['the editor context cannot be read', async () => Promise.reject(new Error('aborted transaction')), null],
+    ['both sessions resolve names alike', async () => 'public', 7],
+  ])('answers a write estimate when %s', async (_name, editorContext, expected) => {
+    const open = vi.fn(async (config: HostSessionConfig) => {
+      const { session } = fakeDriver(1);
+      session.estimateRows = async () => 7;
+      session.nameContext = config.connectionId === 'c1' ? editorContext : async () => 'public';
+      return session;
+    });
+    const host = withReplies(createSqlHost({ postgres: open, mysql: open, sqlite: open, duckdb: open, sqlserver: open, clickhouse: open, libsql: open, neon: open, d1: open }));
+    await host.handle(req({ type: 'execute', config: pgConfig(), runId: 'r1', sql: 'SET search_path TO tenant_b', readWrite: false, window }));
+    expect(await host.handle(req({ type: 'estimate', config: pgConfig(), sql: 'DELETE FROM t' }))).toEqual({ ok: true, value: expected });
+  });
+
   it('classifies connection failures during write row estimation', async () => {
     const failing = vi.fn(async () => {
       throw Object.assign(new Error('password authentication failed for user "app"'), { code: '28P01' });

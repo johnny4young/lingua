@@ -190,6 +190,8 @@ export async function openMysql(config: HostSessionConfig, socket?: () => Duplex
     ssl = undefined;
     connection = await connect(options(config, ssl, socket));
   }
+  // MySQL has no list of a session's temporary tables, so the statements tell.
+  let madeTemporary = false;
   let lost: (() => void) | undefined;
   // A fatal error with no command waiting is emitted; unheard, that would end the host.
   connection.on('error', () => lost?.());
@@ -216,6 +218,7 @@ export async function openMysql(config: HostSessionConfig, socket?: () => Duplex
     },
 
     async run(sql, { readWrite }) {
+      madeTemporary ||= /\btemporary\b/i.test(sql);
       if (readWrite && config.readOnly) {
         await query(connection, 'SET SESSION TRANSACTION READ WRITE');
         try {
@@ -297,6 +300,11 @@ export async function openMysql(config: HostSessionConfig, socket?: () => Duplex
           await query(connection, 'SET SESSION lock_wait_timeout = DEFAULT').catch(() => undefined);
         }
       }
+    },
+
+    async nameContext() {
+      const [current] = await query<Array<{ db: string | null }>>(connection, 'SELECT DATABASE() AS db');
+      return JSON.stringify([current?.db ?? null, madeTemporary]);
     },
 
     async introspect(request) {
