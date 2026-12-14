@@ -40,6 +40,7 @@ import {
   insertLicense,
   refreshLicenseToken,
   setLicenseStatus,
+  updateLicenseDeviceLimit,
 } from '../lib/db';
 import { sendLicenseEmail } from '../lib/resend';
 import { resolveLicenseSigningKey } from '../lib/licenseKeys';
@@ -300,6 +301,7 @@ async function handleSubscriptionOrderPaid(
   const subscriptionId = event.data?.subscription_id ?? event.data?.subscription?.id;
   const email = event.data?.customer?.email;
   const periodEndIso = event.data?.subscription?.current_period_end;
+  const seats = event.data?.seats ?? event.data?.subscription?.seats;
 
   if (!orderId || !subscriptionId || !email || !periodEndIso) {
     return errorResponse(c, 'invalid-input', {
@@ -319,6 +321,17 @@ async function handleSubscriptionOrderPaid(
   if (existing) {
     if (existing.status === 'refunded' || existing.status === 'expired') {
       return jsonNoStore(c, { ok: true, ignored: existing.status, licenseId: existing.id });
+    }
+    if (
+      existing.product_id === 'lingua_team' &&
+      typeof seats === 'number' &&
+      Number.isSafeInteger(seats) &&
+      seats >= 1
+    ) {
+      const nextLimit = deviceLimitForProduct('lingua_team', c.env, seats);
+      if (nextLimit !== existing.device_limit) {
+        await updateLicenseDeviceLimit(c.env.DB, existing.id, nextLimit);
+      }
     }
     const advanced = existing.expires_at === null || expiresAt > existing.expires_at;
     if (!advanced) {
@@ -341,7 +354,7 @@ async function handleSubscriptionOrderPaid(
 
   const issuedAt = Math.floor(Date.now() / 1000);
   const supportWindowEndsAt = expiresAt + SUPPORT_GRACE_SECONDS;
-  const deviceLimit = deviceLimitForProduct(productId, c.env);
+  const deviceLimit = deviceLimitForProduct(productId, c.env, seats);
 
   return emitLicenseAndEmail(c, {
     licenseRowId: crypto.randomUUID(),
@@ -471,6 +484,19 @@ async function handleSubscriptionUpdated(
     (subStatus === 'active' || subStatus === 'trialing')
   ) {
     await setLicenseStatus(c.env.DB, license.id, 'active');
+  }
+
+  if (
+    (subStatus === 'active' || subStatus === 'trialing') &&
+    license.product_id === 'lingua_team' &&
+    typeof event.data?.seats === 'number' &&
+    Number.isSafeInteger(event.data.seats) &&
+    event.data.seats >= 1
+  ) {
+    const nextLimit = deviceLimitForProduct('lingua_team', c.env, event.data.seats);
+    if (nextLimit !== license.device_limit) {
+      await updateLicenseDeviceLimit(c.env.DB, license.id, nextLimit);
+    }
   }
 
   // Only mint extended offline tokens when Polar reports the subscription is active.

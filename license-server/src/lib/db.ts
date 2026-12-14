@@ -198,6 +198,21 @@ export async function setLicenseStatus(
     .run();
 }
 
+export async function updateLicenseDeviceLimit(
+  db: D1Database,
+  licenseId: string,
+  deviceLimit: number
+): Promise<void> {
+  const now = Math.floor(Date.now() / 1000);
+  await db
+    .prepare(
+      `UPDATE licenses SET device_limit = ?, updated_at = ?
+       WHERE id = ? AND status NOT IN ('refunded', 'expired')`
+    )
+    .bind(deviceLimit, now, licenseId)
+    .run();
+}
+
 export interface InsertDeviceInput {
   id: string;
   licenseId: string;

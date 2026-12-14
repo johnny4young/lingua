@@ -103,9 +103,13 @@ describe('organizationMatches & resolveProductSku & deviceLimitForProduct', () =
   });
 
   it('enforces maintainer-owned team device limits and hard-3 for non-team', () => {
-    expect(deviceLimitForProduct('lingua_monthly', { POLAR_TEAM_DEVICE_LIMIT: '25' })).toBe(3);
-    expect(deviceLimitForProduct('lingua_lifetime', { POLAR_TEAM_DEVICE_LIMIT: '25' })).toBe(3);
+    expect(deviceLimitForProduct('lingua_monthly', { POLAR_TEAM_DEVICE_LIMIT: '25' }, 10)).toBe(3);
+    expect(deviceLimitForProduct('lingua_lifetime', { POLAR_TEAM_DEVICE_LIMIT: '25' }, 10)).toBe(3);
     expect(deviceLimitForProduct('lingua_team', { POLAR_TEAM_DEVICE_LIMIT: '10' })).toBe(10);
+    expect(deviceLimitForProduct('lingua_team', { POLAR_TEAM_DEVICE_LIMIT: '3' }, 4)).toBe(12);
+    expect(deviceLimitForProduct('lingua_team', { POLAR_TEAM_DEVICE_LIMIT: '5' }, 500)).toBe(1000);
+    expect(deviceLimitForProduct('lingua_team', { POLAR_TEAM_DEVICE_LIMIT: '3' }, 0)).toBe(3);
+    expect(deviceLimitForProduct('lingua_team', { POLAR_TEAM_DEVICE_LIMIT: '3' }, -2)).toBe(3);
     expect(deviceLimitForProduct('lingua_team', { POLAR_TEAM_DEVICE_LIMIT: '0' })).toBe(3);
     expect(deviceLimitForProduct('lingua_team', { POLAR_TEAM_DEVICE_LIMIT: '9999' })).toBe(3);
     expect(deviceLimitForProduct('lingua_team', {})).toBe(3);

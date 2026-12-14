@@ -323,6 +323,14 @@ class MockStatement {
       row.updated_at = updatedAt;
       return 1;
     }
+    if (q.startsWith('UPDATE licenses SET device_limit =')) {
+      const [deviceLimit, updatedAt, id] = this.boundParams as [number, number, string];
+      const row = this.db.licenses.get(id);
+      if (!row || row.status === 'refunded' || row.status === 'expired') return 0;
+      row.device_limit = deviceLimit;
+      row.updated_at = updatedAt;
+      return 1;
+    }
     if (q.startsWith('UPDATE licenses SET status =')) {
       const [status, updatedAt, id] = this.boundParams as [string, number, string];
       const row = this.db.licenses.get(id);

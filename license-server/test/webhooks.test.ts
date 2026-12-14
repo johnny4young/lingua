@@ -463,4 +463,56 @@ describe('POST /webhooks/polar', () => {
     await setLicenseStatus(env.DB, 'lic-race', 'expired');
     expect(env.__db.licenses.get('lic-race')!.status).toBe('refunded');
   });
+
+  it('scales Team device_limit by Polar seats on initial purchase and mid-cycle updates', async () => {
+    const keys = await generateEd25519Keypair();
+    const env = createMockEnv({
+      polarWebhookSecret: WEBHOOK_SECRET,
+      polarOrganizationId: 'org_johnny',
+      polarTeamDeviceLimit: '3',
+      privateKeyJwk: keys.privateKeyJwk,
+      publicKeyJwk: keys.publicKeyJwk,
+    });
+
+    const minted = await postPolar(env, {
+      type: 'order.paid',
+      data: {
+        id: 'ord_team_seats_1',
+        subscription_id: 'sub_team_seats',
+        seats: 4,
+        customer: { email: 'lead@example.com', organization_id: 'org_johnny' },
+        product: { id: 'prod-team-333', organization_id: 'org_johnny' },
+        subscription: { id: 'sub_team_seats', current_period_end: '2027-01-15T00:00:00Z' },
+      },
+    });
+    const mintedBody = (await minted.json()) as { ok: boolean; licenseId: string };
+    expect(mintedBody.ok).toBe(true);
+    expect(env.__db.licenses.get(mintedBody.licenseId)!.device_limit).toBe(12);
+
+    // Mid-cycle seat expansion updates device_limit even when current_period_end is unchanged.
+    const expanded = await postPolar(env, {
+      type: 'subscription.updated',
+      data: {
+        id: 'sub_team_seats',
+        status: 'active',
+        seats: 6,
+        current_period_end: '2027-01-15T00:00:00Z',
+        product: { organization_id: 'org_johnny' },
+      },
+    });
+    expect(await expanded.json()).toMatchObject({ ok: true, licenseId: mintedBody.licenseId });
+    expect(env.__db.licenses.get(mintedBody.licenseId)!.device_limit).toBe(18);
+
+    // Unpaid/past_due seat change must NOT raise device_limit.
+    await postPolar(env, {
+      type: 'subscription.updated',
+      data: {
+        id: 'sub_team_seats',
+        status: 'past_due',
+        seats: 20,
+        product: { organization_id: 'org_johnny' },
+      },
+    });
+    expect(env.__db.licenses.get(mintedBody.licenseId)!.device_limit).toBe(18);
+  });
 });

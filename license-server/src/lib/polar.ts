@@ -162,7 +162,8 @@ interface PolarOrderPaidEvent {
     organization_id?: string;
     customer?: PolarCustomerRef;
     product?: PolarProductRef;
-    subscription?: { id?: string; current_period_end?: string | null };
+    subscription?: { id?: string; current_period_end?: string | null; seats?: number | null };
+    seats?: number | null;
     amount?: number;
   };
 }
@@ -210,6 +211,7 @@ interface PolarSubscriptionUpdatedEvent {
     current_period_end?: string | null;
     cancel_at_period_end?: boolean;
     status?: string;
+    seats?: number | null;
   };
 }
 
@@ -298,18 +300,20 @@ export function hasProductPins(env: PolarProductEnv): boolean {
 }
 
 /**
- * Device limit per product. Monthly and Pro Lifetime are hard-3; Team reads
- * the maintainer-owned POLAR_TEAM_DEVICE_LIMIT env var (clamped 1..1000,
- * fallback 3) so buyer-controlled checkout data can never escalate seats.
+ * Device limit per product. Monthly and Pro Lifetime are hard-3; Team uses
+ * maintainer-owned POLAR_TEAM_DEVICE_LIMIT as devices per seat (clamped 1..1000,
+ * fallback 3) scaled by Polar's paid seat count when present (capped at 1000).
  */
 export function deviceLimitForProduct(
   productId: LinguaProductId,
-  env: PolarProductEnv
+  env: PolarProductEnv,
+  seats?: number | null
 ): number {
   if (productId !== 'lingua_team') return 3;
   const raw = env.POLAR_TEAM_DEVICE_LIMIT?.trim();
-  if (!raw || !/^\d+$/.test(raw)) return 3;
-  const parsed = Number.parseInt(raw, 10);
-  if (!Number.isFinite(parsed) || parsed < 1 || parsed > 1000) return 3;
-  return parsed;
+  const parsed = raw && /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : Number.NaN;
+  const perSeat = Number.isFinite(parsed) && parsed >= 1 && parsed <= 1000 ? parsed : 3;
+  const seatCount =
+    typeof seats === 'number' && Number.isSafeInteger(seats) && seats >= 1 ? seats : 1;
+  return Math.min(1000, perSeat * seatCount);
 }
