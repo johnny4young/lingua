@@ -120,10 +120,9 @@ overrides:
   "undici@7": "^7.30.1"
   "undici@8": "^8.12.3"
   # electron-builder's @electron/rebuild maps Electron versions to Node ABIs
-  # through node-abi, and the lockfile had it on 4.31.0, which predates
-  # Electron 44: packaging failed with could not detect abi for 44.3.0. 4.35
-  # carries the Electron 44 entry. Raise this floor with each Electron major.
-  "node-abi@4": "^4.35.0"
+  # through node-abi. Raise this floor with each Electron major so packaging
+  # recognizes the pinned Electron version's ABI (4.43.0 covers Electron 45).
+  "node-abi@4": "^4.43.0"
   # plist pulls @xmldom/xmldom on two lines, 0.8 through plist 3.1.0 and 0.9
   # through plist 3.1.1. The advisory-fixed patches fit both declared ranges,
   # so these floors only stop a lockfile from sliding back below them.
