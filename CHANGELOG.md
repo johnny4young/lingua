@@ -18,6 +18,7 @@ The format follows Keep a Changelog and groups changes by release.
 - Local SQL table lifecycle and multi-file import queue: the SQL Explorer adds inline Rename and confirmed Drop (for tables and views) plus one-click Refresh on Copy-to-Local tables (with secret-masked query persistence); Save as table, Copy to Local, and File Import add atomic transactional Replace on existing Local base tables; and window/Explorer drag-and-drop plus the Import data picker now accept multiple files in a single gesture and step through a queued preview flow.
 
 ### Changed
+- Adopted Oxfmt (`0.82.0`) for repository formatting (`format` / `format:check` via `.oxfmtrc.json`) and upgraded Oxlint to `1.97.0` while keeping Prettier bundled for the in-app code formatter.
 - Go Run and Debug use the `GOTOOLCHAIN` set in Settings › Environment instead of always forcing the installed toolchain.
 - Project text search now delegates directory traversal directly to ripgrep respecting `.gitignore` (with a new `Include Git-ignored files` toggle in Settings → Editor), returns streamed partial matches on timeout without repeating the search in JavaScript, and surfaces a `Partial results` notice when the search stops early. Desktop and web apply the same `.gitignore` rules.
 - Upgraded `monaco-editor` to `0.58.0`, migrated editor imports to official package entry points, dropped the obsolete upstream patches (`abstractTree` and `wordHighlighter`), and explicitly blocked remote images in Markdown hovers (`markdownImages.allowedOrigins: []`).
