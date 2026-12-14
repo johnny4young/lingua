@@ -232,4 +232,32 @@ describe('rust:run compile + execute contract', () => {
     expect(compileCall).toBeDefined();
     expect(compileCall![1].slice(0, 2)).toEqual(['--edition', '2024']);
   });
+
+  it('detects again when rustc was switched to an older one while the app is open', async () => {
+    vi.resetModules();
+    const { registerRustHandlers: freshRegister } = await import('../../src/main/rust-compiler');
+    const done = (code: number, stdout: string, stderr = '') => () => {
+      const child = createRunChild();
+      queueMicrotask(() => {
+        if (stdout) child.stdout.emit('data', Buffer.from(stdout));
+        if (stderr) child.stderr.emit('data', Buffer.from(stderr));
+        child.emit('close', code);
+      });
+      return child;
+    };
+    const refusal =
+      'error: the crate requires edition 2024, but the latest edition supported by this Rust version is 2021\n';
+    cpMocks.spawn
+      .mockImplementationOnce(done(0, 'rustc 1.100.0\n'))
+      .mockImplementationOnce(done(1, '', refusal))
+      .mockImplementationOnce(done(0, 'rustc 1.80.1\n'))
+      .mockImplementationOnce(done(0, ''))
+      .mockImplementationOnce(done(0, 'ok\n'));
+
+    freshRegister();
+    const res = await handlerFor('rust:run')({}, 'fn main() {}');
+    expect(res).toMatchObject({ success: true, stdout: 'ok\n' });
+    const editions = cpMocks.spawn.mock.calls.filter((call) => call[1].includes('-o')).map((call) => call[1][1]);
+    expect(editions).toEqual(['2024', '2021']);
+  });
 });

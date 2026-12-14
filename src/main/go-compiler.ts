@@ -117,6 +117,8 @@ let cachedGoDetect: { result: GoDetectResult; command: string } | null = null;
 // Bumped by choose-binary so a detect that started earlier cannot cache the old binary.
 let detectGeneration = 0;
 
+const GO_OLDER_THAN_DETECTED = /go\.mod requires go >= /;
+
 type GoDetection = GoDetectResult & { timedOut?: boolean; command?: string };
 
 async function probeGo(
@@ -223,19 +225,28 @@ async function compileGoToWasm(
     const wasmFile = path.join(tempDir, 'main.wasm');
     await writeFile(path.join(tempDir, 'main.go'), sourceCode, 'utf-8');
     if (signal.aborted) return stopped();
-    await writeFile(
-      path.join(tempDir, 'go.mod'),
-      buildTempGoMod('lingua_temp', goInfo.version),
-      'utf-8'
-    );
-    if (signal.aborted) return stopped();
-    const compiled = await spawnNativeRun({
-      command: goInfo.command, args: ['build', '-o', wasmFile, '.'], cwd: tempDir,
-      env: withBinaryDirOnPath(resolveGoCompileEnv(userEnv), goInfo.command), signal, timeoutMs: 30_000, killEscalationMs: 200,
-      maxOutputBytes: MAX_COMPILE_OUTPUT_BYTES,
-      stdoutTruncationMarker: compileTruncationMarker(messages),
-      stderrTruncationMarker: compileTruncationMarker(messages),
-    });
+    const goMod = path.join(tempDir, 'go.mod');
+    const build = async (command: string, version: string | undefined) => {
+      await writeFile(goMod, buildTempGoMod('lingua_temp', version), 'utf-8');
+      return spawnNativeRun({
+        command, args: ['build', '-o', wasmFile, '.'], cwd: path.dirname(goMod),
+        env: withBinaryDirOnPath(resolveGoCompileEnv(userEnv), command), signal, timeoutMs: 30_000, killEscalationMs: 200,
+        maxOutputBytes: MAX_COMPILE_OUTPUT_BYTES,
+        stdoutTruncationMarker: compileTruncationMarker(messages),
+        stderrTruncationMarker: compileTruncationMarker(messages),
+      });
+    };
+    let goRoot = goInfo.goRoot;
+    let compiled = await build(goInfo.command, goInfo.version);
+    if (compiled.exitCode !== 0 && GO_OLDER_THAN_DETECTED.test(compiled.stderr) && !signal.aborted) {
+      // The go on PATH was switched to an older one after the cached probe.
+      cachedGoDetect = null;
+      const current = await detectGo(userEnv, signal);
+      if (current.goRoot && current.command && current.version !== goInfo.version) {
+        ({ goRoot, version: goVersion } = current);
+        compiled = await build(current.command, current.version);
+      }
+    }
     if (signal.aborted || compiled.killed) return stopped();
     if (compiled.timedOut) return { success: false, kind: 'timeout', timeoutMs: 30_000, goVersion };
     if (compiled.spawnError) {
@@ -255,7 +266,7 @@ async function compileGoToWasm(
     if (signal.aborted) return stopped();
     // Preserve the typed-array IPC/worker transfer, not an expanded number[].
     const wasmBytes = new Uint8Array(wasmBuffer.buffer, wasmBuffer.byteOffset, wasmBuffer.byteLength);
-    const { source: wasmExecJs } = await readWasmExecJs(goInfo.goRoot, signal);
+    const { source: wasmExecJs } = await readWasmExecJs(goRoot, signal);
     if (signal.aborted) return stopped();
     return { success: true, kind: 'success', wasmBytes, wasmExecJs, goVersion };
   } catch (error) {

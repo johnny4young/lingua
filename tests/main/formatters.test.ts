@@ -281,9 +281,7 @@ describe('main/formatters', () => {
     );
     spawnMock.mockImplementation(() => createSpawnProcess({ stdout: 'fn main() {}\n' }));
 
-    const { registerFormatterHandlers, resetFormatterAvailabilityCache } = await import(
-      '../../src/main/formatters'
-    );
+    const { registerFormatterHandlers } = await import('../../src/main/formatters');
     registerFormatterHandlers();
     const rustfmtHandler = ipcHandlers.get('format:rustfmt') as
       | ((event: unknown, source: string) => Promise<FormatIpcResult>)
@@ -296,7 +294,8 @@ describe('main/formatters', () => {
       expect.any(Object)
     );
 
-    resetFormatterAvailabilityCache();
+    // The version expires on its own, so switching toolchains needs no restart.
+    vi.useFakeTimers({ now: Date.now() + 31_000, toFake: ['Date'] });
     execFileMock.mockImplementation(
       (
         binary: string,
@@ -318,5 +317,6 @@ describe('main/formatters', () => {
       ['--emit', 'stdout', '--edition', '2021'],
       expect.any(Object)
     );
+    vi.useRealTimers();
   });
 });

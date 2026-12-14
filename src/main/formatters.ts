@@ -26,10 +26,10 @@ function resolveFormatterEnv(): NodeJS.ProcessEnv {
 /**
  * Negative probe results expire so a user who installs a formatter while
  * Lingua is running recovers on the next format attempt instead of staying
- * stuck on binary-missing until an app restart. Positive results stay
- * cached for the process lifetime — an installed binary does not vanish.
+ * stuck on binary-missing until an app restart. A found binary stays cached
+ * for the process lifetime; its rustc version expires, since it can change.
  */
-const NEGATIVE_PROBE_TTL_MS = 30_000;
+const PROBE_TTL_MS = 30_000;
 
 const availabilityCache = new Map<
   string,
@@ -40,13 +40,8 @@ let rustcVersionCache: { version: string | undefined; probedAt: number } | null 
 // Probe `rustc` in the exact same env `rustfmt` runs in so edition selection
 // never drifts from the `rustfmt` binary on PATH.
 async function resolveRustfmtEdition(): Promise<'2021' | '2024'> {
-  if (rustcVersionCache) {
-    if (rustcVersionCache.version) {
-      return rustEditionFromProbe(rustcVersionCache.version);
-    }
-    if (Date.now() - rustcVersionCache.probedAt < NEGATIVE_PROBE_TTL_MS) {
-      return rustEditionFromProbe(undefined);
-    }
+  if (rustcVersionCache && Date.now() - rustcVersionCache.probedAt < PROBE_TTL_MS) {
+    return rustEditionFromProbe(rustcVersionCache.version);
   }
   try {
     const output = await execFileAsync('rustc', ['--version'], {
@@ -67,7 +62,7 @@ async function isBinaryAvailable(binary: string): Promise<boolean> {
   const cached = availabilityCache.get(binary);
   if (cached !== undefined) {
     if (cached.available) return true;
-    if (Date.now() - cached.probedAt < NEGATIVE_PROBE_TTL_MS) return false;
+    if (Date.now() - cached.probedAt < PROBE_TTL_MS) return false;
     // Negative entry expired — fall through and re-probe.
   }
 
