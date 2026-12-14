@@ -307,6 +307,8 @@ export const TELEMETRY_EVENT_NAMES = [
   // internal close-out — mirror of src/shared/telemetry.ts. `{ hasProjectVars }`;
   // boolean only, no env keys/values/paths.
   'env.project_scope_used',
+  // Mirror of src/shared/telemetry.ts. Closed enum `{ kind }`; no error messages.
+  'renderer.unhandled_error',
 ] as const;
 export type TelemetryEventName = (typeof TELEMETRY_EVENT_NAMES)[number];
 
@@ -492,6 +494,7 @@ export const EVENT_PROPERTY_ALLOWLIST: Record<TelemetryEventName, readonly strin
   'ledger.cleared': [],
   // internal close-out — mirror of src/shared/telemetry.ts.
   'env.project_scope_used': ['hasProjectVars'],
+  'renderer.unhandled_error': ['kind'],
 };
 
 // (implementation note) Substring deny pass — mirror of `DENY_SUBSTRINGS` in
@@ -1798,6 +1801,12 @@ function isAllowedValue(
       return false;
     case 'env.project_scope_used':
       return key === 'hasProjectVars' && typeof value === 'boolean';
+    case 'renderer.unhandled_error':
+      return (
+        key === 'kind' &&
+        typeof value === 'string' &&
+        (value === 'resize-observer' || value === 'unhandled-rejection' || value === 'uncaught-error')
+      );
     default: {
       const exhaustive: never = event;
       return exhaustive;

@@ -127,18 +127,26 @@ function preview(request) {
   const re = new RegExp(request.source, request.flags);
   const deadline = Date.now() + request.budgetMs;
   const lineStarts = buildLineStarts(content);
+  const maxCount = typeof request.maxCount === 'number' ? request.maxCount : 100000;
   const matches = [];
   const perLineCounts = new Map();
+  let totalMatches = 0;
+  let tooManyMatches = false;
   let timedOut = false;
 
   for (const m of content.matchAll(re)) {
-    if (matches.length >= request.maxMatches) break;
     if (Date.now() > deadline) {
       timedOut = true;
       break;
     }
     const offset = m.index;
     if (m[0].length === 0 && isMidCrlf(content, offset)) continue;
+    totalMatches += 1;
+    if (totalMatches > maxCount) {
+      tooManyMatches = true;
+      break;
+    }
+    if (matches.length >= request.maxMatches) continue;
     const lineIndex = findLineIndex(lineStarts, offset);
     const lineCount = perLineCounts.get(lineIndex) || 0;
     if (lineCount >= request.maxMatchesPerLine) continue;
@@ -158,7 +166,13 @@ function preview(request) {
       ),
     });
   }
-  return { matches, timedOut };
+  return {
+    matches,
+    totalMatches,
+    truncated: totalMatches > matches.length,
+    tooManyMatches,
+    timedOut,
+  };
 }
 
 // Same whole-content matchAll + expandReplacement engine as preview so anchors,
@@ -174,7 +188,7 @@ function apply(request) {
     const offset = m.index;
     if (m[0].length === 0 && isMidCrlf(content, offset)) continue;
     if (replaced >= request.maxCount) {
-      return { replaced: 0, next: content, limitExceeded: true };
+      return { replaced: 0, next: content, tooManyMatches: true };
     }
     const prefix = content.slice(cursor, offset);
     const remaining = MAX_APPLY_OUTPUT_CHARS - out.length - prefix.length;
@@ -231,6 +245,7 @@ interface RegexPreviewRequest {
   maxMatches: number;
   maxMatchesPerLine: number;
   budgetMs: number;
+  maxCount?: number;
 }
 
 interface RegexApplyRequest {
@@ -257,11 +272,22 @@ export interface RegexWorker {
   preview(
     request: RegexPreviewRequest,
     timeoutMs: number
-  ): Promise<{ matches: RegexWholeMatch[]; timedOut: boolean }>;
+  ): Promise<{
+    matches: RegexWholeMatch[];
+    totalMatches: number;
+    truncated: boolean;
+    tooManyMatches: boolean;
+    timedOut: boolean;
+  }>;
   apply(
     request: RegexApplyRequest,
     timeoutMs: number
-  ): Promise<{ replaced: number; next: string; limitExceeded?: boolean }>;
+  ): Promise<{
+    replaced: number;
+    next: string;
+    limitExceeded?: boolean;
+    tooManyMatches?: boolean;
+  }>;
   dispose(): void;
 }
 

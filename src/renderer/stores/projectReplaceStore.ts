@@ -41,6 +41,12 @@ export interface ProjectReplaceResult {
   readonly matches: readonly ProjectReplaceMatch[];
   /** SHA-256 hex digest of the file at preview time; sent back on apply to detect external edits. */
   readonly contentHash?: string;
+  /** Exact number of matches in this file (may exceed `matches.length` when preview rows are capped). */
+  readonly totalMatches?: number;
+  /** True when the preview list shows only a subset of matches in this file. */
+  readonly truncated?: boolean;
+  /** True when the file exceeds the per-file replacement cap and cannot be auto-replaced. */
+  readonly tooManyMatches?: boolean;
   /**
    * File was skipped during preview because
    * the regex deadline fired. The overlay marks the row with a
@@ -105,6 +111,7 @@ interface ProjectReplaceState {
     failed: number;
     replaced: number;
     fileChangedPaths?: string[];
+    tooManyMatchesPaths?: string[];
   }>;
   clear: () => void;
 }
@@ -113,7 +120,10 @@ function sumMatches(
   results: readonly ProjectReplaceResult[]
 ): number {
   return results.reduce(
-    (total, result) => total + result.matches.length,
+    (total, result) =>
+      result.regexTimedOut || result.tooManyMatches
+        ? total
+        : total + (result.totalMatches ?? result.matches.length),
     0
   );
 }
@@ -227,6 +237,9 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
               replacement: match.replacement,
             })),
             ...(result.contentHash ? { contentHash: result.contentHash } : {}),
+            ...(result.totalMatches !== undefined ? { totalMatches: result.totalMatches } : {}),
+            ...(result.truncated ? { truncated: true } : {}),
+            ...(result.tooManyMatches ? { tooManyMatches: true } : {}),
             ...(result.regexTimedOut ? { regexTimedOut: true } : {}),
           })
         );
@@ -320,7 +333,7 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
       // half-typed follow-up query to the remaining files.
       const frozenParams = { query, replacement, regex, caseSensitive };
       const eligible = results.filter(
-        (r) => !r.regexTimedOut && r.matches.length > 0
+        (r) => !r.regexTimedOut && !r.tooManyMatches && r.matches.length > 0
       );
       if (eligible.length === 0) {
         return { ok: 0, failed: 0, replaced: 0 };
@@ -332,6 +345,7 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
       let failedCount = 0;
       let totalReplaced = 0;
       const fileChangedPaths: string[] = [];
+      const tooManyMatchesPaths: string[] = [];
 
       for (let i = 0; i < eligible.length; i += 1) {
         const entry = eligible[i]!;
@@ -346,6 +360,8 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
           failedCount += 1;
           if (result.reason === 'file-changed') {
             fileChangedPaths.push(entry.relativePath);
+          } else if (result.reason === 'too-many-matches') {
+            tooManyMatchesPaths.push(entry.relativePath);
           }
         }
         set({
@@ -367,6 +383,7 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
         failed: failedCount,
         replaced: totalReplaced,
         ...(fileChangedPaths.length > 0 ? { fileChangedPaths } : {}),
+        ...(tooManyMatchesPaths.length > 0 ? { tooManyMatchesPaths } : {}),
       };
     },
 

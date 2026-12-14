@@ -1695,7 +1695,7 @@ describe('optimistic document commits', () => {
   it('rejects malformed hashes, oversized documents, traversal and revoked roots', async () => {
     const { rootId } = mintFor(tmpRoot);
     await expect(invoke('fs:write-document', rootId, 'never.linguanb', '{}', 'not-a-hash')).rejects.toThrow(/Invalid IPC arguments/);
-    await expect(invoke('fs:write-document', rootId, 'never.linguanb', 'x'.repeat(512 * 1024 + 1), null)).rejects.toThrow(/Invalid IPC arguments/);
+    await expect(invoke('fs:write-document', rootId, 'never.linguanb', 'x'.repeat(MAX_BUNDLE_ENTRY_BYTES + 1), null)).rejects.toThrow(/Invalid IPC arguments/);
     await expect(invoke('fs:write-document', rootId, '../outside.linguanb', '{}', null)).rejects.toThrow();
     await invoke('fs:revoke-root', rootId);
     await expect(invoke('fs:write-document', rootId, 'never.linguanb', '{}', null)).rejects.toThrow();

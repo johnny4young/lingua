@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { useEditorStore } from '../stores/editorStore';
 import { sessionSnapshotEqual, useSessionStore } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
+import { isSafeModeSessionActive } from '../utils/safeBoot';
 
 /**
  * Debounced session auto-save, extracted from
@@ -40,6 +41,9 @@ export function useSessionAutoSave(smokeEnabled: boolean): void {
       }
       clearTimeout(timeout);
       timeout = undefined;
+      if (isSafeModeSessionActive()) {
+        return;
+      }
       useSessionStore.getState().saveSession();
     };
 
@@ -50,6 +54,10 @@ export function useSessionAutoSave(smokeEnabled: boolean): void {
     };
 
     const unsubscribe = useEditorStore.subscribe((state, prevState) => {
+      // Never overwrite the preserved session snapshot while running in safe mode.
+      if (isSafeModeSessionActive()) {
+        return;
+      }
       // Persist the snapshot for both `ask` (so the boot prompt
       // has something to offer) and `always`. `never` writes nothing,
       // which also respects the privacy intent: opting out means no
@@ -67,6 +75,9 @@ export function useSessionAutoSave(smokeEnabled: boolean): void {
       }
       timeout = setTimeout(() => {
         timeout = undefined;
+        if (isSafeModeSessionActive()) {
+          return;
+        }
         useSessionStore.getState().saveSession();
       }, 1000);
     });

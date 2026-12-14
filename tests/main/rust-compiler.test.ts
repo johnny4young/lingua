@@ -204,4 +204,32 @@ describe('rust:run compile + execute contract', () => {
       timeoutMs: 30_000,
     });
   });
+
+  it('compiles with --edition 2024 when rustc 1.85+ is detected', async () => {
+    vi.resetModules();
+    const { registerRustHandlers: freshRegister } = await import('../../src/main/rust-compiler');
+    const makeDone = (stdout: string) => {
+      const child = createRunChild();
+      queueMicrotask(() => {
+        if (stdout) child.stdout.emit('data', Buffer.from(stdout));
+        child.emit('close', 0);
+      });
+      return child;
+    };
+    cpMocks.spawn
+      .mockImplementationOnce(() => makeDone('rustc 1.85.0 (4d91de4e4 2025-02-17)\n'))
+      .mockImplementationOnce(() => makeDone(''))
+      .mockImplementationOnce(() => makeDone('ok\n'));
+
+    freshRegister();
+    const run = handlerFor('rust:run');
+    const res = await run({}, 'fn main() {}');
+    expect(res).toMatchObject({ success: true, stdout: 'ok\n' });
+
+    const compileCall = cpMocks.spawn.mock.calls.find(
+      (call) => Array.isArray(call[1]) && call[1].includes('-o')
+    );
+    expect(compileCall).toBeDefined();
+    expect(compileCall![1].slice(0, 2)).toEqual(['--edition', '2024']);
+  });
 });

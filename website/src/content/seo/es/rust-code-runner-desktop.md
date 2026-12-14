@@ -14,8 +14,9 @@ idea sin pretender reemplazar un workspace Cargo completo.
 
 ## Lo que sí corre
 
-- `rustc` compila el archivo actual como Rust 2021 y Lingua ejecuta el
-  binario sin invocar un shell.
+- `rustc` compila el archivo actual con edición 2024 en `rustc` 1.85+ (con
+  respaldo a edición 2021 en versiones anteriores) y Lingua ejecuta el binario
+  sin invocar un shell.
 - Los errores se convierten en markers de Monaco; stdout, stderr y los
   panics aparecen en el panel de resultados.
 - `rust-analyzer` aporta diagnósticos, completions, hover y signature

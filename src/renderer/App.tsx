@@ -14,7 +14,10 @@ import { NativeExecutionWarning } from './components/NativeExecutionWarning/Nati
 import { NetworkAskDialog } from './components/NetworkAsk/NetworkAskDialog';
 import { LiveAnnouncer } from './components/a11y/LiveAnnouncer';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { FileSaveConflictHost } from './components/Editor/FileSaveConflictHost';
+import { SafeModeRecoveryNotice } from './components/SafeModeRecoveryNotice';
 import { isFactoryMode, isSafeMode } from './utils/safeBoot';
+import { setGlobalErrorTelemetryReporter } from './utils/globalErrorListeners';
 import { WebUpdateBanner } from './components/WebUpdateBanner';
 import type { DeveloperUtilityId } from './data/developerUtilityCatalog';
 import { getActiveAppLanguage, translateAppCommon } from './i18n';
@@ -132,6 +135,13 @@ function AppChrome({
   // Debounced session auto-save, narrowed to save-relevant
   // editor-store changes (see useSessionAutoSave for the contract).
   useSessionAutoSave(smokeEnabled);
+
+  useEffect(() => {
+    setGlobalErrorTelemetryReporter((kind) => {
+      track('renderer.unhandled_error', { kind });
+    });
+    return () => setGlobalErrorTelemetryReporter(null);
+  }, [track]);
 
   useEffect(() => {
     // Safe mode skips plugin discovery so a broken plugin
@@ -371,6 +381,8 @@ function AppChrome({
         exportProjectBundle={exportProjectBundle}
       />
       <FactoryRecoveryNotice />
+      <FileSaveConflictHost />
+      <SafeModeRecoveryNotice />
       <LiveAnnouncer />
       <FirstRunConsentModal />
       <NativeExecutionWarning />

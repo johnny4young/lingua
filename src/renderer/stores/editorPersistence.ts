@@ -1,4 +1,4 @@
-import type { FileTab } from '../types/editor';
+import type { FileTab, SaveTabOptions } from '../types/editor';
 import { resolveFileLanguageOrPlaintext } from '../utils/language';
 import { joinAbsolute } from '../utils/filePath';
 import {
@@ -15,8 +15,10 @@ import {
   VARIABLE_INSPECTOR_SUPPORTED_LANGUAGES,
 } from './editorTabUtils';
 import { asRelativePath, asRootId } from '../../shared/fs/brandedIds';
+import { computeContentHash } from '../../shared/contentHash';
 import { isRecipeRunnableLanguage } from '../../shared/recipeLanguages';
 import { notifyBlockedFamily } from '../utils/blockedPath';
+import { useSaveConflictStore } from './saveConflictStore';
 
 /**
  * disk-persistence helpers extracted verbatim from `editorStore.ts`:
@@ -87,17 +89,26 @@ export class FileWriteRejectedError extends Error {}
 
 export async function persistTab(
   tab: FileTab,
-  forceSaveAs = false
+  forceSaveAs = false,
+  options?: SaveTabOptions
 ): Promise<
   | (FileTab & { filePath: string; rootId: string; relativePath: string })
   | null
 > {
-  let rootId: string | undefined = tab.rootId;
-  let relativePath: string | undefined = tab.relativePath;
-  let absolutePath: string | undefined = tab.filePath;
-  let mintedRootId: string | null = null;
+  const targetOverride = options?.targetOverride;
+  let rootId: string | undefined = targetOverride ? targetOverride.rootId : tab.rootId;
+  let relativePath: string | undefined = targetOverride
+    ? targetOverride.relativePath
+    : tab.relativePath;
+  let absolutePath: string | undefined = targetOverride ? targetOverride.filePath : tab.filePath;
+  let mintedRootId: string | null = targetOverride ? targetOverride.mintedRootId : null;
+  let expectedHash: string | null =
+    options?.expectedHashOverride !== undefined
+      ? options.expectedHashOverride
+      : tab.diskHash ?? null;
 
-  const needsPicker = forceSaveAs || !rootId || !relativePath;
+  const needsPicker = !targetOverride && (forceSaveAs || !rootId || !relativePath);
+  const isSaveAsTarget = needsPicker || Boolean(targetOverride);
   if (needsPicker) {
     const result = await window.lingua.fs.saveDialog(tab.name);
     if (result.canceled) {
@@ -108,6 +119,16 @@ export async function persistTab(
     mintedRootId = result.rootId;
     relativePath = result.fileRelativePath;
     absolutePath = joinAbsolute(result.rootPath, result.fileRelativePath);
+    // Match the destination file's current hash if it already exists, or null for a new file.
+    expectedHash = null;
+    try {
+      const existing = await window.lingua.fs.read(asRootId(rootId), asRelativePath(relativePath));
+      if (typeof existing === 'string') {
+        expectedHash = await computeContentHash(existing);
+      }
+    } catch {
+      expectedHash = null;
+    }
   }
 
   if (!rootId || !relativePath || !absolutePath) {
@@ -157,7 +178,7 @@ export async function persistTab(
       ? tab.recipeBindingId
       : undefined;
   const nextRunTimeoutOverrideMs =
-    !needsPicker || (name === tab.name && language === tab.language)
+    !isSaveAsTarget || (name === tab.name && language === tab.language)
       ? tab.nextRunTimeoutOverrideMs
       : undefined;
   const {
@@ -204,14 +225,42 @@ export async function persistTab(
     ...(nextRunTimeoutOverrideMs !== undefined ? { nextRunTimeoutOverrideMs } : {}),
   };
   let content: string;
+  let committedHash: string;
   try {
     content = await resolveFormattedContent(nextTab);
-    const wrote = await window.lingua.fs.write(
+    const result = await window.lingua.fs.writeDocument(
       asRootId(rootId),
       asRelativePath(relativePath),
-      content
+      content,
+      expectedHash
     );
-    if (!wrote) throw new FileWriteRejectedError();
+    if (result.status === 'conflict') {
+      let diskContent: string | null = null;
+      if (result.actualHash !== null) {
+        try {
+          const read = await window.lingua.fs.read(asRootId(rootId), asRelativePath(relativePath));
+          if (typeof read === 'string') diskContent = read;
+        } catch {
+          diskContent = null;
+        }
+      }
+      useSaveConflictStore.getState().openConflict({
+        tabId: tab.id,
+        tabName: name,
+        rootId,
+        relativePath,
+        filePath: absolutePath,
+        pendingContent: content,
+        diskContent,
+        actualHash: result.actualHash,
+        isSaveAs: isSaveAsTarget,
+        mintedRootId,
+      });
+      // Ownership of any newly minted Save As root transferred to saveConflictStore.
+      mintedRootId = null;
+      return null;
+    }
+    committedHash = result.hash;
   } catch (error) {
     if (mintedRootId)
       await window.lingua.fs.revokeRoot(asRootId(mintedRootId)).catch(() => {});
@@ -221,6 +270,7 @@ export async function persistTab(
   return {
     ...nextTab,
     content,
+    diskHash: committedHash,
     isDirty: false,
   };
 }

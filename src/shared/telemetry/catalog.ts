@@ -584,6 +584,10 @@ export const TELEMETRY_EVENTS = [
   // `{ hasProjectVars }` (did the active project carry any project-tier vars).
   // NO keys, values, or project paths reach the wire. Mirrored on update-server.
   'env.project_scope_used',
+  // Global renderer error listener signal. Closed enum `{ kind }`
+  // (`'resize-observer' | 'unhandled-rejection' | 'uncaught-error'`).
+  // NO error messages, stack traces, or code reach the wire. Mirrored on update-server.
+  'renderer.unhandled_error',
 ] as const;
 export type TelemetryEventName = (typeof TELEMETRY_EVENTS)[number];
 export const EVENT_PROPERTY_ALLOWLIST = {
@@ -919,4 +923,6 @@ export const EVENT_PROPERTY_ALLOWLIST = {
   'ledger.cleared': [],
   // `hasProjectVars` is a boolean; no env keys/values.
   'env.project_scope_used': ['hasProjectVars'],
+  // `kind` ∈ RENDERER_UNHANDLED_ERROR_KINDS; no messages or stack traces.
+  'renderer.unhandled_error': ['kind'],
 } satisfies Record<TelemetryEventName, readonly string[]>;

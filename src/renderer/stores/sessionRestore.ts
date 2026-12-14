@@ -15,6 +15,7 @@ import { resolveFileLanguageOrPlaintext } from '../utils/language';
 import { coerceRuntimeMode } from '../../shared/runtimeModes';
 import { isWorkerRunnerLanguage } from '../../shared/languageFamilies';
 import type { RelativePath, RootId } from '../../shared/fs/brandedIds';
+import { computeContentHash } from '../../shared/contentHash';
 import { MAX_INPUT_ARGS_PER_SET, sanitizeInputSets } from './editorTabUtils';
 import { loadLastAnswer } from './tabLastAnswer';
 import {
@@ -83,6 +84,7 @@ export async function restoreSavedSession(options: { only?: number }): Promise<v
     let content = saved.content;
     let rootId: RootId | undefined;
     let relativePath: RelativePath | undefined;
+    let diskHash: string | null | undefined;
     const restoredLastAnswer = sanitizeLastAnswer(saved.lastAnswer);
     const lastAnswerField = restoredLastAnswer ? { lastAnswer: restoredLastAnswer } : {};
 
@@ -97,6 +99,9 @@ export async function restoreSavedSession(options: { only?: number }): Promise<v
           rootId = reopen.rootId;
           relativePath = reopen.fileRelativePath;
           content = await window.lingua.fs.read(rootId, relativePath);
+          if (saved.kind !== 'notebook') {
+            diskHash = await computeContentHash(content);
+          }
         } else {
           // Name the denylist refusal so a restored tab whose
           // file now sits in a protected family explains itself.
@@ -283,6 +288,7 @@ export async function restoreSavedSession(options: { only?: number }): Promise<v
         ? { recipeBindingId: restoredRecipeBindingId }
         : {}),
       ...(restoredAsNotebook ? { kind: 'notebook' as const, notebookDocumentHash } : {}),
+      ...(diskHash !== undefined && !restoredAsNotebook ? { diskHash } : {}),
       ...lastAnswerField,
     });
     savedIndexToRestoredId.push(restoredId);
