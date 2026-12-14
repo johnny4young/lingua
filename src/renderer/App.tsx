@@ -14,6 +14,7 @@ import { NativeExecutionWarning } from './components/NativeExecutionWarning/Nati
 import { NetworkAskDialog } from './components/NetworkAsk/NetworkAskDialog';
 import { LiveAnnouncer } from './components/a11y/LiveAnnouncer';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { FileSaveConflictHost } from './components/Editor/FileSaveConflictHost';
 import { SafeModeRecoveryNotice } from './components/SafeModeRecoveryNotice';
 import { isFactoryMode, isSafeMode } from './utils/safeBoot';
 import { setGlobalErrorTelemetryReporter } from './utils/globalErrorListeners';
@@ -380,6 +381,7 @@ function AppChrome({
         exportProjectBundle={exportProjectBundle}
       />
       <FactoryRecoveryNotice />
+      <FileSaveConflictHost />
       <SafeModeRecoveryNotice />
       <LiveAnnouncer />
       <FirstRunConsentModal />

@@ -26,6 +26,7 @@ The format follows Keep a Changelog and groups changes by release.
 - Integrated project terminal accelerates rendering with `@xterm/addon-webgl` (GPU texture atlas with font-ready refresh) and falls back automatically to the DOM renderer when WebGL2 is unavailable or the GPU context is lost.
 
 ### Fixed
+- Saving a file-backed code tab now writes atomically through `fs:write-document` with optimistic SHA-256 hash verification, preventing truncated files and surfacing a conflict dialog (Overwrite, Reload from disk, Compare) when the file changed externally on disk.
 - Benign browser errors (`ResizeObserver loop`) and isolated unhandled promise rejections no longer trigger safe mode on the next startup; safe mode now quarantines `lingua-session`, pauses destructive session autosave, catches storage quota errors on persisted stores, and shows a Safe Mode notice with Restore previous session and Exit safe mode actions.
 - SQL write confirmation row estimation on desktop now runs on the dedicated `#catalog` session instead of the user's query session, so estimating an `UPDATE` or `DELETE` no longer rolls back an open Postgres transaction or implicitly commits an open MySQL transaction.
 - Project Replace with a regular expression now changes exactly the matches the preview listed: `^` and `$` anchor every line and `\s` no longer swallows line breaks, and the 100,000-replacement cap is a real cap.

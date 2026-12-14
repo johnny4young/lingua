@@ -53,19 +53,21 @@ export function createContentActions(
      * is documented as a non-undoable operation in the confirmation
      * modal copy.
      */
-    setTabContentFromDisk: (id: string, content: string) =>
+    setTabContentFromDisk: (id: string, content: string, diskHash?: string | null) =>
       set((state) => ({
-        tabs: state.tabs.map((t) =>
-          t.id === id
-            ? {
-                ...t,
-                content,
-                isDirty: false,
-                executionState: 'idle' as const,
-                parseError: null,
-              }
-            : t
-        ),
+        tabs: state.tabs.map((t) => {
+          if (t.id !== id) return t;
+          const { diskHash: _prevDiskHash, ...rest } = t;
+          void _prevDiskHash;
+          return {
+            ...rest,
+            content,
+            ...(diskHash !== undefined ? { diskHash } : {}),
+            isDirty: false,
+            executionState: 'idle' as const,
+            parseError: null,
+          };
+        }),
       })),
 
     setTabExecutionState: (id, executionState, parseError = null) =>
