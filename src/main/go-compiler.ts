@@ -45,6 +45,7 @@ import {
   type ToolchainProbe,
 } from './runners/toolchainBinary';
 import { isHostEnvOnly } from './runners/nativeEnv';
+import { buildTempGoMod } from './runners/toolchainVersions';
 
 const WASM_EXEC_RELATIVE_PATHS = [
   ['lib', 'wasm', 'wasm_exec.js'],
@@ -97,7 +98,11 @@ export async function readWasmExecJs(
 function resolveGoToolchainEnv(
   userEnv?: Record<string, string>
 ): NodeJS.ProcessEnv {
-  return buildNativeRunnerEnv(combinedAllowlist(GO_TOOLCHAIN_KEYS), userEnv);
+  return buildNativeRunnerEnv(
+    combinedAllowlist(GO_TOOLCHAIN_KEYS),
+    userEnv,
+    { GOTOOLCHAIN: 'local' }
+  );
 }
 
 /**
@@ -146,7 +151,9 @@ async function detectGo(userEnv?: Record<string, string>, signal?: AbortSignal):
   const found = await findToolchain(await toolchainCandidates('go'), (command) => probeGo(command, env, signal), signal);
   if (signal?.aborted) return { installed: false, reason: 'check-failed' };
   if (found.kind === 'found') {
-    if (cacheable && generation === detectGeneration) cachedGoDetect = { result: found.value, command: found.command };
+    if (cacheable && generation === detectGeneration) {
+      cachedGoDetect = { result: found.value, command: found.command };
+    }
     return { ...found.value, command: found.command };
   }
   return found.kind === 'missing'
@@ -173,9 +180,10 @@ async function verifyChosenGo(binary: string): Promise<string | null> {
  * Contract:
  *  - Only allowlisted host keys flow through (`buildNativeRunnerEnv`).
  *  - User env layers on top.
- *  - `GOOS=js` / `GOARCH=wasm` are runner-owned overrides applied
- *    last; user env cannot shadow them — they would silently break
- *    the WASM pipeline.
+ *  - `GOOS=js`, `GOARCH=wasm`, and `GOTOOLCHAIN=local` are runner-owned
+ *    overrides applied last; user env cannot shadow them — `GOOS`/`GOARCH`
+ *    own the WASM pipeline and `GOTOOLCHAIN=local` stops the temporary
+ *    `go.mod` directive from triggering network toolchain downloads.
  */
 export function resolveGoCompileEnv(
   userEnv?: Record<string, string>
@@ -183,7 +191,7 @@ export function resolveGoCompileEnv(
   return buildNativeRunnerEnv(
     combinedAllowlist(GO_TOOLCHAIN_KEYS),
     userEnv,
-    { GOOS: 'js', GOARCH: 'wasm' }
+    { GOOS: 'js', GOARCH: 'wasm', GOTOOLCHAIN: 'local' }
   );
 }
 
@@ -215,7 +223,11 @@ async function compileGoToWasm(
     const wasmFile = path.join(tempDir, 'main.wasm');
     await writeFile(path.join(tempDir, 'main.go'), sourceCode, 'utf-8');
     if (signal.aborted) return stopped();
-    await writeFile(path.join(tempDir, 'go.mod'), 'module lingua_temp\n\ngo 1.21\n', 'utf-8');
+    await writeFile(
+      path.join(tempDir, 'go.mod'),
+      buildTempGoMod('lingua_temp', goInfo.version),
+      'utf-8'
+    );
     if (signal.aborted) return stopped();
     const compiled = await spawnNativeRun({
       command: goInfo.command, args: ['build', '-o', wasmFile, '.'], cwd: tempDir,

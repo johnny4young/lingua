@@ -99,9 +99,12 @@ export function CommandBarContextChip({
       {leading}
       <span className="action-pill-context-name max-w-[14rem] truncate">{name}</span>
       {detail ? (
-        <span className="action-pill-context-detail max-w-[12rem] truncate font-mono text-caption font-normal text-fg-muted">
-          {detail}
-        </span>
+        <>
+          {' '}
+          <span className="action-pill-context-detail max-w-[12rem] truncate font-mono text-caption font-normal text-fg-muted">
+            {detail}
+          </span>
+        </>
       ) : null}
     </>
   );
@@ -217,6 +220,7 @@ export function CommandBarVerb({
         data-testid={testId}
         data-running={running ? 'true' : 'false'}
         aria-label={ariaLabel ?? label}
+        aria-keyshortcuts={shortcut ?? undefined}
         aria-describedby={describedBy}
         title={title}
         style={style}
@@ -227,7 +231,7 @@ export function CommandBarVerb({
           {icon}
         </span>
         <span className="max-w-[220px] truncate">{label}</span>
-        {shortcut ? <Kbd className="action-pill-kbd">{shortcut}</Kbd> : null}
+        {shortcut ? <Kbd className="action-pill-kbd" decorative={shortcut} /> : null}
       </button>
       {showMenu && menu ? (
         <button

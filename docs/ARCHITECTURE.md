@@ -2022,7 +2022,8 @@ immediately and ignores late replies, including errors and cleanup from older ru
 Detection, compilation and execution reuse the native subprocess supervisor:
 5-second probe, 60-second compile, 30-second binary limit, POSIX process groups,
 and Windows tree-first termination. Window destruction and application shutdown
-also cancel the compiler, not just the final binary. Rust edition 2021, environment
+also cancel the compiler, not just the final binary. Rust edition is derived from
+the detected `rustc` version (`2024` on 1.85+, `2021` fallback); environment
 allowlisting and output limits are unchanged. Timeout metadata identifies the
 actual phase budget; Rust does not suggest changing unrelated runtime settings.
 Temporary-directory cleanup is awaited after subprocess completion during normal
@@ -2042,8 +2043,10 @@ checks cancellation after directory allocation, source/module writes, compilatio
 artifact sizing and reads. All toolchain processes use the shared supervisor,
 including owner loss and shutdown. Existing 5-second probe and 30-second compile
 budgets remain; compile timeout is distinct from the worker's configurable
-execution deadline. The environment allowlist, runner-owned GOOS/GOARCH target,
-WASM size limit, Go runtime lookup order and zero-copy worker transfer remain.
+execution deadline. The environment allowlist, runner-owned `GOOS`/`GOARCH`/
+`GOTOOLCHAIN=local` overrides, temporary `go.mod` version derived from the detected
+Go toolchain, WASM size limit, Go runtime lookup order and zero-copy worker transfer
+remain.
 The optional final compile argument and additive result metadata preserve existing
 callers; the browser stop stub does not gain host execution authority.
 

@@ -1,8 +1,19 @@
 import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
 const terminated = vi.fn();
+const spawnNativeRunMock = vi.fn(async (options: { args?: readonly string[] }) => ({
+  stdout: options.args?.[0] === 'version' ? 'go version go1.24.2 darwin/arm64\n' : '',
+  stderr: '',
+  exitCode: 0,
+  executionTime: 0,
+  timedOut: false,
+  killed: false,
+}));
+let lastGoSessionOptions: { programDir: string; env: NodeJS.ProcessEnv } | null = null;
 const inspectFailure = new Error('no frame for the current source');
 const inspectMode = { reject: true };
 const pausedFrame = { tabId: 'tab', line: 3, reason: 'user-breakpoint', locals: {}, callStack: [], watchResults: {} };
@@ -16,17 +27,15 @@ vi.mock('electron', () => ({
 }));
 
 vi.mock('../../src/main/runners/spawnNativeRun', () => ({
-  spawnNativeRun: async () => ({
-    stdout: '',
-    stderr: '',
-    exitCode: 0,
-    executionTime: 0,
-    timedOut: false,
-    killed: false,
-  }),
+  spawnNativeRun: spawnNativeRunMock,
 }));
 
 class FakeDapSession {
+  constructor(options?: { programDir?: string; env?: NodeJS.ProcessEnv }) {
+    if (options?.programDir && options?.env) {
+      lastGoSessionOptions = { programDir: options.programDir, env: options.env };
+    }
+  }
   start() {
     return Promise.resolve({ kind: 'stopped', threadId: 1, reason: 'breakpoint' });
   }
@@ -53,7 +62,10 @@ vi.mock('../../src/main/goDebugger', () => ({
 }));
 
 vi.mock('../../src/main/rustDebugger', () => ({
-  resolveRustCompiler: async () => ({ command: 'rustc' }),
+  resolveRustCompiler: async () => ({
+    command: 'rustc',
+    version: 'rustc 1.86.0 (05f9846f8 2025-03-31)',
+  }),
   resolveLldbDapBinary: async () => ({ command: 'lldb-dap' }),
   RustDebugSession: FakeDapSession,
 }));
@@ -92,6 +104,8 @@ beforeEach(() => {
   vi.resetModules();
   handlers.clear();
   terminated.mockClear();
+  spawnNativeRunMock.mockClear();
+  lastGoSessionOptions = null;
   inspectMode.reject = true;
 });
 
@@ -153,5 +167,38 @@ describe('debugger IPC session lifecycle', () => {
     await expect(
       handlers.get(`debugger:${language}:stop`)?.({ sender: owner }, sessionId)
     ).resolves.toEqual({ kind: 'error', reason: 'session-not-found' });
+  });
+
+  it('derives Go go.mod version with GOTOOLCHAIN=local and Rust --edition 2024 for debug sessions', async () => {
+    inspectMode.reject = false;
+    const goIpc = await import('../../src/main/ipc/goDebugger');
+    goIpc.registerGoDebuggerHandlers();
+    const goOwner = Object.assign(new EventEmitter(), { id: 11, isDestroyed: () => false });
+    await expect(
+      handlers.get('debugger:go:start')?.(
+        { sender: goOwner },
+        { sessionId: 'go-ver', tabId: 'tab', fileName: 'main.go', source: 'package main\n', breakpoints: [1] }
+      )
+    ).resolves.toMatchObject({ kind: 'paused', sessionId: 'go-ver' });
+    expect(lastGoSessionOptions?.env.GOTOOLCHAIN).toBe('local');
+    expect(readFileSync(path.join(lastGoSessionOptions!.programDir, 'go.mod'), 'utf8')).toBe(
+      'module lingua_debug\n\ngo 1.24\n'
+    );
+    await handlers.get('debugger:go:stop')?.({ sender: goOwner }, 'go-ver');
+
+    const rustIpc = await import('../../src/main/ipc/rustDebugger');
+    rustIpc.registerRustDebuggerHandlers();
+    const rustOwner = Object.assign(new EventEmitter(), { id: 12, isDestroyed: () => false });
+    await expect(
+      handlers.get('debugger:rust:start')?.(
+        { sender: rustOwner },
+        { sessionId: 'rust-ver', tabId: 'tab', fileName: 'main.rs', source: 'fn main() {}\n', breakpoints: [1] }
+      )
+    ).resolves.toMatchObject({ kind: 'paused', sessionId: 'rust-ver' });
+    const rustCompileCall = spawnNativeRunMock.mock.calls.find(
+      (call) => Array.isArray(call[0]?.args) && call[0].args.includes('--crate-name')
+    );
+    expect(rustCompileCall?.[0].args.slice(0, 2)).toEqual(['--edition', '2024']);
+    await handlers.get('debugger:rust:stop')?.({ sender: rustOwner }, 'rust-ver');
   });
 });

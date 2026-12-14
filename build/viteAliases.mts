@@ -16,6 +16,15 @@ import path from 'node:path';
 export function createRendererViteAliases(repoRoot: string) {
   return {
     '@': path.resolve(repoRoot, 'src/renderer'),
+    // monaco-vim still imports Monaco's pre-0.56 internal paths, which 0.58's exports map hides.
+    'monaco-editor/esm/vs/editor/editor.api': path.resolve(
+      repoRoot,
+      'node_modules/monaco-editor/esm/vs/editor.js'
+    ),
+    'monaco-editor/esm/vs/editor/common/commands/shiftCommand': path.resolve(
+      repoRoot,
+      'node_modules/monaco-editor/esm/vs/editor/common/commands/shiftCommand.js'
+    ),
   } as const;
 }
 

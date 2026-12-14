@@ -1,7 +1,7 @@
 import { withDocumentWriteLock } from '../shared/documentWrite';
 import { computeContentHash } from '../shared/contentHash';
 import type { DocumentWriteBridge } from '../shared/documentWrite';
-import { MAX_LINGUANB_BYTES } from '../shared/notebookDocumentFormat';
+import { MAX_BUNDLE_ENTRY_BYTES } from '../shared/projectBundleLimits';
 import { utf8ByteLength } from '../shared/utf8';
 /**
  * Web File System Adapter
@@ -733,14 +733,14 @@ export const webFsAdapter: LinguaAPI['fs'] & DocumentWriteBridge = {
   },
 
   writeDocument: async (rootId, relativePath, content, expectedHash) => {
-    if (utf8ByteLength(content) > MAX_LINGUANB_BYTES) throw new Error('Document exceeds its size limit.');
+    if (utf8ByteLength(content) > MAX_BUNDLE_ENTRY_BYTES) throw new Error('Document exceeds its size limit.');
     if (expectedHash !== null && !/^[a-f0-9]{64}$/.test(expectedHash)) throw new Error('Invalid document hash.');
     return withDocumentWriteLock('web-document-commit', async () => {
       const { handle } = await resolveHandle(rootId, relativePath);
       if (!handle || handle.kind !== 'file') throw new Error('Document capability unavailable.');
       const fileHandle = handle as FileSystemFileHandle;
       const committed = await fileHandle.getFile();
-      if (committed.size > MAX_LINGUANB_BYTES) throw new Error('Existing document exceeds its size limit.');
+      if (committed.size > MAX_BUNDLE_ENTRY_BYTES) throw new Error('Existing document exceeds its size limit.');
       const actualHash = await computeContentHash(await committed.text());
       // A newly selected FSA file already exists as an empty file, unlike a
       // desktop destination. The renderer reads that file before its first save.
@@ -753,7 +753,7 @@ export const webFsAdapter: LinguaAPI['fs'] & DocumentWriteBridge = {
         const again = await resolveHandle(rootId, relativePath);
         if (!again.handle || again.handle.kind !== 'file') throw new Error('Document capability unavailable.');
         const latest = await fileHandle.getFile();
-        if (latest.size > MAX_LINGUANB_BYTES) throw new Error('Existing document exceeds its size limit.');
+        if (latest.size > MAX_BUNDLE_ENTRY_BYTES) throw new Error('Existing document exceeds its size limit.');
         const beforeCommit = await computeContentHash(await latest.text());
         if (beforeCommit !== expectedHash) {
           await writable.abort();

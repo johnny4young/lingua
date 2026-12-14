@@ -9,20 +9,33 @@
  * workspace tabs collapse to the current one-tab-per-workspace model.
  */
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware';
 import type { EditorState, FileTab, InputSet } from '../types/editor';
 import type { Language } from '../types/language';
 import { createMigrate } from './persistence/migrationRegistry';
 import { useEditorStore } from './editorStore';
+import {
+  completeSafeModeSessionRestore,
+  isSafeModeSessionActive,
+  readQuarantinedSessionRaw,
+} from '../utils/safeBoot';
 import type { RuntimeMode } from '../../shared/runtimeModes';
 import type { WorkflowMode } from '../../shared/workflowMode';
 import type { LastAnswer } from '../utils/lastAnswer';
+
+/** Per-file cap for persisting unsaved edits of disk-backed code tabs in localStorage. */
+export const MAX_DIRTY_FILE_CONTENT_CHARS = 128 * 1024;
+
+/** Cumulative cap across all dirty file-backed code tabs in one session snapshot. */
+export const MAX_TOTAL_DIRTY_SESSION_CHARS = 512 * 1024;
 
 interface SessionTab {
   name: string;
   language: Language;
   /** Content for in-memory tabs; empty string for disk-backed tabs (re-read on restore). */
   content: string;
+  /** Bounded unsaved draft for dirty disk-backed code tabs so crashes do not drop edits. */
+  dirtyContent?: string;
   /**
    * Display absolute path. Used at restore time only as an approval
    * lookup key for `fs:reopen-file`; the renderer never performs disk
@@ -210,6 +223,11 @@ export function getPendingSessionRestoreSnapshot(): Readonly<PendingSessionResto
  * state) are deliberately ignored — mutating them cannot change the
  * persisted snapshot.
  */
+function dirtyFileDraft(tab: FileTab): string | undefined {
+  if (!tab.filePath || tab.kind === 'notebook' || !tab.isDirty) return undefined;
+  return tab.content.length <= MAX_DIRTY_FILE_CONTENT_CHARS ? tab.content : undefined;
+}
+
 function sessionTabEqual(a: FileTab, b: FileTab): boolean {
   if (a === b) return true;
   if (a.filePath !== b.filePath) return false;
@@ -219,8 +237,10 @@ function sessionTabEqual(a: FileTab, b: FileTab): boolean {
     (a.kind !== 'notebook' || a.notebookDocumentHash === b.notebookDocumentHash) &&
     a.language === b.language &&
     // Notebook content is the last saved baseline, needed to recover dirty cells.
-    // Other disk-backed tabs still persist no buffer content.
-    (a.filePath && a.kind !== 'notebook' ? true : a.content === b.content) &&
+    // Disk-backed code tabs compare only their bounded dirty draft, if any.
+    (a.filePath && a.kind !== 'notebook'
+      ? dirtyFileDraft(a) === dirtyFileDraft(b)
+      : a.content === b.content) &&
     a.runtimeMode === b.runtimeMode &&
     a.workflowMode === b.workflowMode &&
     a.stdinBuffer === b.stdinBuffer &&
@@ -286,6 +306,44 @@ export function sessionSnapshotEqual(
   return a.tabs.every((tab, index) => sessionTabEqual(tab, b.tabs[index]!));
 }
 
+/** Fall back to stripping dirtyContent on QuotaExceededError so session metadata survives. */
+const quotaSafeSessionStorage: StateStorage = {
+  getItem: (name) => {
+    try {
+      return window.localStorage.getItem(name);
+    } catch {
+      return null;
+    }
+  },
+  setItem: (name, value) => {
+    if (isSafeModeSessionActive()) return;
+    try {
+      window.localStorage.setItem(name, value);
+    } catch {
+      try {
+        const parsed = JSON.parse(value) as { state?: { savedTabs?: SessionTab[] }; version?: number };
+        if (Array.isArray(parsed?.state?.savedTabs)) {
+          parsed.state.savedTabs = parsed.state.savedTabs.map(({ dirtyContent: _drop, ...rest }) => {
+            void _drop;
+            return rest;
+          });
+          window.localStorage.setItem(name, JSON.stringify(parsed));
+        }
+      } catch {
+        // Storage unavailable or full even without drafts; leave previous snapshot intact.
+      }
+    }
+  },
+  removeItem: (name) => {
+    if (isSafeModeSessionActive()) return;
+    try {
+      window.localStorage.removeItem(name);
+    } catch {
+      // Ignore storage errors during cleanup.
+    }
+  },
+};
+
 export const useSessionStore = create<SessionState>()(
   persist(
     (set) => ({
@@ -294,58 +352,47 @@ export const useSessionStore = create<SessionState>()(
       pendingRestoreTabs: 0,
 
       saveSession: () => {
+        if (isSafeModeSessionActive()) return;
         const { tabs, activeTabId } = useEditorStore.getState();
-        const savedTabs: SessionTab[] = tabs.map(tab => ({
-          name: tab.name,
-          language: tab.language,
-          // Disk-backed tabs persist only the path; restore re-reads via
-          // a freshly minted capability so we never persist file content
-          // we are about to re-fetch anyway. Untitled tabs persist their
-          // content so the user does not lose unsaved work.
-          content: tab.filePath && tab.kind !== 'notebook' ? '' : tab.content,
-          ...(tab.kind === 'notebook' ? { notebookDocumentHash: tab.notebookDocumentHash } : {}),
-          filePath: tab.filePath,
-          // Persist the runtime mode alongside the
-          // tab. Non-JS/TS tabs have `runtimeMode === undefined`, so
-          // the field is omitted from the serialized output.
-          runtimeMode: tab.runtimeMode,
-          workflowMode: tab.workflowMode,
-          // Persist the per-tab stdin buffer
-          // so an exploration session that ships pre-set input
-          // survives a reload. The editor store drops the field on
-          // rename / restore for languages that don't support it,
-          // so a tampered persisted entry can't leak the buffer onto
-          // a Rust / Go / JSON tab.
-          stdinBuffer: tab.stdinBuffer,
-          inputSets: tab.inputSets,
-          activeInputSetId: tab.activeInputSetId,
-          inputArgs: tab.inputArgs,
-          recipeBindingId: tab.recipeBindingId,
-          lastAnswer: tab.lastAnswer,
-          // Preserve the notebook discriminator + the
-          // original tabId so the per-tab notebook payload in
-          // `useNotebookStore` survives a reload (the store is keyed
-          // by tabId; without this, restore would mint a fresh UUID
-          // and the persisted notebook would be orphaned).
-          //
-          // Same treatment for SQL / HTTP / Utilities
-          // workspace tabs. The discriminator routes restore through the
-          // workspace tab surface, and `workspaceTabId` pins the original id
-          // so the stable tab can be re-created without treating it like a
-          // disk-backed document.
-          kind:
-            tab.kind === 'notebook' ||
-            tab.kind === 'sql' ||
-            tab.kind === 'http' ||
-            tab.kind === 'utilities'
-              ? tab.kind
-              : undefined,
-          notebookTabId: tab.kind === 'notebook' ? tab.id : undefined,
-          workspaceTabId:
-            tab.kind === 'sql' || tab.kind === 'http' || tab.kind === 'utilities'
-              ? tab.id
-              : undefined,
-        }));
+        let remainingDirtyBudget = MAX_TOTAL_DIRTY_SESSION_CHARS;
+        const savedTabs: SessionTab[] = tabs.map(tab => {
+          const draft = dirtyFileDraft(tab);
+          let dirtyContent: string | undefined;
+          if (draft !== undefined && draft.length <= remainingDirtyBudget) {
+            dirtyContent = draft;
+            remainingDirtyBudget -= draft.length;
+          }
+          return {
+            name: tab.name,
+            language: tab.language,
+            // Disk-backed tabs persist only the path (plus a bounded dirtyContent
+            // draft when edited); restore re-reads via a freshly minted capability.
+            content: tab.filePath && tab.kind !== 'notebook' ? '' : tab.content,
+            ...(dirtyContent !== undefined ? { dirtyContent } : {}),
+            ...(tab.kind === 'notebook' ? { notebookDocumentHash: tab.notebookDocumentHash } : {}),
+            filePath: tab.filePath,
+            runtimeMode: tab.runtimeMode,
+            workflowMode: tab.workflowMode,
+            stdinBuffer: tab.stdinBuffer,
+            inputSets: tab.inputSets,
+            activeInputSetId: tab.activeInputSetId,
+            inputArgs: tab.inputArgs,
+            recipeBindingId: tab.recipeBindingId,
+            lastAnswer: tab.lastAnswer,
+            kind:
+              tab.kind === 'notebook' ||
+              tab.kind === 'sql' ||
+              tab.kind === 'http' ||
+              tab.kind === 'utilities'
+                ? tab.kind
+                : undefined,
+            notebookTabId: tab.kind === 'notebook' ? tab.id : undefined,
+            workspaceTabId:
+              tab.kind === 'sql' || tab.kind === 'http' || tab.kind === 'utilities'
+                ? tab.id
+                : undefined,
+          };
+        });
         const activeIndex = tabs.findIndex(t => t.id === activeTabId);
         set({ savedTabs, savedActiveIndex: activeIndex });
       },
@@ -363,6 +410,7 @@ export const useSessionStore = create<SessionState>()(
     {
       name: 'lingua-session',
       version: 2,
+      storage: createJSONStorage(() => quotaSafeSessionStorage),
       migrate: createMigrate('lingua-session'),
       // Only the serializable snapshot belongs in localStorage. Actions and
       // live editor/UI state are rebuilt from the store creators at runtime.
@@ -373,3 +421,71 @@ export const useSessionStore = create<SessionState>()(
     }
   )
 );
+
+const SESSION_SCHEMA_VERSION = 2;
+const migrateSessionState = createMigrate('lingua-session');
+
+function parseQuarantinedSnapshot(raw: string | null): PendingSessionRestoreSnapshot | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as {
+      state?: unknown;
+      version?: unknown;
+    };
+    const version =
+      typeof parsed?.version === 'number' && Number.isInteger(parsed.version)
+        ? parsed.version
+        : 0;
+    const rawState =
+      version === SESSION_SCHEMA_VERSION
+        ? parsed?.state
+        : migrateSessionState(parsed?.state, version);
+    const state = rawState as { savedTabs?: unknown; savedActiveIndex?: unknown } | undefined;
+    const savedTabs = Array.isArray(state?.savedTabs) ? (state.savedTabs as SessionTab[]) : [];
+    if (savedTabs.length === 0) return null;
+    const rawActiveIndex = state?.savedActiveIndex;
+    const savedActiveIndex =
+      typeof rawActiveIndex === 'number' &&
+      Number.isInteger(rawActiveIndex) &&
+      rawActiveIndex >= -1 &&
+      rawActiveIndex < savedTabs.length
+        ? rawActiveIndex
+        : 0;
+    return { savedTabs: cloneSessionTabs(savedTabs), savedActiveIndex };
+  } catch {
+    return null;
+  }
+}
+
+/** Count of tabs recoverable from the quarantined (or current) session snapshot while in safe mode. */
+export function getSafeModeRecoverableTabCount(): number {
+  const quarantined = parseQuarantinedSnapshot(readQuarantinedSessionRaw());
+  if (quarantined) return quarantined.savedTabs.length;
+  return useSessionStore.getState().savedTabs.length;
+}
+
+/**
+ * Restore the preserved session snapshot from safe mode. Validates and restores
+ * tabs BEFORE releasing the safe-mode autosave lock or clearing quarantine so a
+ * failed restore leaves the preserved snapshot untouched.
+ */
+export async function restoreSessionFromSafeMode(): Promise<number> {
+  const raw = readQuarantinedSessionRaw();
+  const quarantined = parseQuarantinedSnapshot(raw);
+  if (quarantined) {
+    setPendingSessionRestoreSnapshot(quarantined);
+    await useSessionStore.getState().restoreSession();
+    completeSafeModeSessionRestore(raw);
+    useSessionStore.setState({
+      savedTabs: quarantined.savedTabs,
+      savedActiveIndex: quarantined.savedActiveIndex,
+    });
+    return quarantined.savedTabs.length;
+  }
+  const fallbackCount = useSessionStore.getState().savedTabs.length;
+  if (fallbackCount > 0) {
+    await useSessionStore.getState().restoreSession();
+  }
+  completeSafeModeSessionRestore(null);
+  return fallbackCount;
+}

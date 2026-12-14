@@ -29,7 +29,7 @@ const DEFAULT_EXCLUDES: readonly string[] = [
 ];
 
 /**
- * Rules silenced by default. Empty now that axe-core 4.13 resolves `oklch()`
+ * Rules silenced by default. Empty now that axe-core 4.14 resolves `oklch()`
  * tokens accurately; keep the hook so individual callers can still pass
  * explicit overrides when needed.
  */

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { stat, writeFile, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { createReadStream } from 'node:fs';
-import { MAX_LINGUANB_BYTES } from '../../../shared/notebookDocumentFormat';
+import { MAX_BUNDLE_ENTRY_BYTES } from '../../../shared/projectBundleLimits';
 import { type DocumentWriteResult, withDocumentWriteLock } from '../../../shared/documentWrite';
 
 async function diskHash(file: string): Promise<string | null> {
@@ -11,7 +11,7 @@ async function diskHash(file: string): Promise<string | null> {
     let bytes = 0;
     for await (const chunk of createReadStream(file)) {
       bytes += chunk.length;
-      if (bytes > MAX_LINGUANB_BYTES) throw new Error('Existing document exceeds its size limit.');
+      if (bytes > MAX_BUNDLE_ENTRY_BYTES) throw new Error('Existing document exceeds its size limit.');
       hash.update(chunk);
     }
     return hash.digest('hex');

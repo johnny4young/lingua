@@ -201,7 +201,9 @@ function NotebookCellStaticView({
   return (
     <div
       data-testid="notebook-code-cell-static"
-      role="button"
+      role="textbox"
+      aria-multiline="true"
+      aria-placeholder={isEmpty ? placeholder : undefined}
       tabIndex={0}
       aria-label={ariaLabel}
       onMouseDown={event => {
@@ -214,7 +216,7 @@ function NotebookCellStaticView({
       className="relative min-h-[44px] cursor-text overflow-x-auto rounded border border-transparent p-2 outline-none hover:border-border/60 focus-visible:border-primary/70 focus-visible:ring-1 focus-visible:ring-primary/40"
       style={{ fontFamily, fontSize, fontVariationSettings: editorFontVariations(fontFamily) || undefined }}
     >
-      {isEmpty ? <span className="font-mono text-body-sm text-muted">{placeholder}</span> : null}
+      {isEmpty ? <span aria-hidden="true" className="font-mono text-body-sm text-muted">{placeholder}</span> : null}
       {/* No wrapping: each source line keeps one row, so answers stay beside it. */}
       <pre
         ref={hostRef}

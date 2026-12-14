@@ -2499,3 +2499,9 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* Decorative language monogram badges paint via CSS so WCAG 2.5.3 checks
+ * read the button's spoken label instead of concatenating short codes (JS, PY). */
+.lang-monogram::after {
+  content: attr(data-monogram);
+}

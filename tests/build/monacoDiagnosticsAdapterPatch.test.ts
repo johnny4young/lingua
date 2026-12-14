@@ -19,8 +19,8 @@ vi.hoisted(() => {
     })) as typeof window.matchMedia;
   }
 });
-import { editor, languages, Uri } from 'monaco-editor/esm/vs/editor/editor.api.js';
-import { DiagnosticsAdapter } from 'monaco-editor/esm/vs/language/typescript/languageFeatures.js';
+import { editor, languages, Uri } from 'monaco-editor/editor';
+import { DiagnosticsAdapter } from 'monaco-editor/languages/features/typescript/languageFeatures';
 
 // Lingua's patch drops a diagnostics result that finishes after its model left the adapter. The
 // TypeScript worker gate holds the first validation until an editor is used, so a JavaScript
@@ -61,7 +61,7 @@ const adapterMarkers = (model: editor.ITextModel) =>
 
 describe('Monaco diagnostics adapter patch', () => {
   it('is in the patch file', () => {
-    expect(readFileSync('patches/monaco-editor@0.55.1.patch', 'utf8')).toContain(
+    expect(readFileSync('patches/monaco-editor@0.58.0.patch', 'utf8')).toContain(
       'this._generations[key] = (this._generations[key] ?? 0) + 1;'
     );
   });

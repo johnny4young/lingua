@@ -1,6 +1,10 @@
 import type { RichOutputPayload, RichOutputProgress } from '../../shared/richOutput';
 import { validateChartSpec, validateHtmlPayload, validateImageSrc } from '../../shared/richOutput';
 import { buildDisplayPayload, buildProgressPayload, progressPercent, progressText } from '../../shared/richDisplay';
+import {
+  createRichOutputBudget,
+  RICH_OUTPUT_TRUNCATION_NOTICE,
+} from '../../shared/richOutputBudget';
 
 /** A text-only progress change posts at most this often; a new whole percent always posts. */
 const PROGRESS_TEXT_INTERVAL_MS = 50;
@@ -65,13 +69,31 @@ export function buildLinguaWorkerBridge(
     });
   };
 
-  const postPayload = (payload: RichOutputPayload, fallbackText: string): void => {
+  const budget = createRichOutputBudget();
+  const postPayload = (
+    payload: RichOutputPayload,
+    fallbackText: string,
+    line?: number
+  ): void => {
+    const verdict = budget.tryConsume(payload);
+    if (verdict === 'exhausted') return;
+    if (verdict === 'limit-hit') {
+      context.postMessage({
+        type: 'console',
+        runId,
+        method: 'warn',
+        args: [RICH_OUTPUT_TRUNCATION_NOTICE],
+        ...(line ? { line } : {}),
+      });
+      return;
+    }
     context.postMessage({
       type: 'console',
       runId,
       method: 'log',
       args: [fallbackText],
       payload: [payload],
+      ...(line ? { line } : {}),
     });
   };
 
@@ -109,7 +131,7 @@ export function buildLinguaWorkerBridge(
       context.postMessage({ type: 'console', runId, method: 'log', args: [shown.text], richMediaRejected: shown.rejected, ...(line ? { line } : {}) });
       return;
     }
-    context.postMessage({ type: 'console', runId, method: 'log', args: [shown.text], payload: [shown.payload], ...(line ? { line } : {}) });
+    postPayload(shown.payload, shown.text, line);
   }) as LinguaDisplay;
   let bars = 0;
   const pending = new Map<string, () => void>();

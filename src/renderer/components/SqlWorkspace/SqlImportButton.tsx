@@ -27,6 +27,10 @@ export function SqlImportButton({
   const ownRef = useRef<HTMLInputElement | null>(null);
   const inputRef = externalRef ?? ownRef;
 
+  const visibleLabel = isPreviewing
+    ? t('sqlWorkspace.import.loadingPreview')
+    : t('sqlWorkspace.import.button');
+
   return (
     <>
       {inputOnly ? null : (
@@ -34,7 +38,7 @@ export function SqlImportButton({
           type="button"
           onClick={() => inputRef.current?.click()}
           disabled={isBusy}
-          aria-label={t('sqlWorkspace.import.buttonAria')}
+          aria-label={`${visibleLabel} — ${t('sqlWorkspace.import.buttonAria')}`}
           data-testid="sql-workspace-import"
           className="focus-ring flex h-9 w-full items-center gap-2 px-2.5 text-body-sm text-fg-muted transition-colors hover:bg-bg-panel-alt hover:text-fg-base disabled:cursor-not-allowed disabled:opacity-40"
         >
@@ -43,9 +47,7 @@ export function SqlImportButton({
           ) : (
             <Plus size={12} aria-hidden="true" />
           )}
-          {isPreviewing
-            ? t('sqlWorkspace.import.loadingPreview')
-            : t('sqlWorkspace.import.button')}
+          {visibleLabel}
         </button>
       )}
       <input

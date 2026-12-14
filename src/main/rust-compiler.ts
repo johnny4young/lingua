@@ -45,17 +45,8 @@ import {
   type ToolchainProbe,
 } from './runners/toolchainBinary';
 import { isHostEnvOnly } from './runners/nativeEnv';
+import { rustEditionFromProbe } from './runners/toolchainVersions';
 
-
-/**
- * Rust edition passed to BOTH rustc (compile) and rustfmt (format-on-save,
- * src/main/formatters.ts). rustc defaults to edition 2015 when no flag is
- * passed, which silently rejects `async`/`await`/`dyn` and changes
- * `into_iter()` semantics — while every real-world cargo project (and our
- * own formatter) assumes 2021. Keeping a single constant means the compile
- * and format paths cannot drift apart again.
- */
-export const RUST_EDITION = '2021';
 
 /** Wall-clock budget for the compiled user binary. */
 const RUST_RUN_TIMEOUT_MS = 30_000;
@@ -145,7 +136,9 @@ async function detectRust(userEnv?: Record<string, string>, signal?: AbortSignal
   const found = await findToolchain(await toolchainCandidates('rust'), (command) => probeRust(command, env, signal), signal);
   if (signal?.aborted) return { installed: false, reason: 'check-failed' };
   if (found.kind === 'found') {
-    if (cacheable && generation === detectGeneration) cachedRustDetect = { result: found.value, command: found.command };
+    if (cacheable && generation === detectGeneration) {
+      cachedRustDetect = { result: found.value, command: found.command };
+    }
     return { ...found.value, command: found.command };
   }
   return found.kind === 'missing'
@@ -206,8 +199,9 @@ async function runRustCode(
     if (signal.aborted) return stopped();
     const env = withBinaryDirOnPath(resolveRustRunEnv(userEnv), rustInfo.command);
     const markers = truncationMarkers(messages);
+    const edition = rustEditionFromProbe(rustInfo.version);
     const compiled = await spawnNativeRun({
-      command: rustInfo.command, args: ['--edition', RUST_EDITION, sourceFile, '-o', binaryFile],
+      command: rustInfo.command, args: ['--edition', edition, sourceFile, '-o', binaryFile],
       env, signal, timeoutMs: 60_000, killEscalationMs: KILL_ESCALATION_DELAY_MS,
       maxOutputBytes: MAX_COMPILE_OUTPUT_BYTES,
       stdoutTruncationMarker: markers.compile, stderrTruncationMarker: markers.compile,

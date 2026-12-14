@@ -200,6 +200,42 @@ for (const [engine, url] of [
       await ok({ type: 'execute', config, runId: 'rollback', sql: 'ROLLBACK', readWrite: false, window });
     });
 
+    it("estimates write rows on the catalog session without rolling back or committing the user's open transaction", async () => {
+      const parent = `${table}_parent`;
+      await ok({ type: 'execute', config, runId: 'est-begin', sql: engine === 'postgres' ? 'BEGIN' : 'START TRANSACTION', readWrite: false, window });
+      try {
+        await ok({ type: 'execute', config, runId: 'est-ins', sql: `INSERT INTO ${parent} VALUES (101, 'tx@x')`, readWrite: false, window });
+        const estimated = await ok<number | null>({ type: 'estimate', config, sql: `UPDATE ${parent} SET email = 'after@x' WHERE id = 1` });
+        expect(estimated).not.toBeNull();
+        // Postgres must not have rolled back the open transaction.
+        const stillInTx = await ok<{ rows: Array<{ n: unknown }> }>({ type: 'execute', config, runId: 'est-check', sql: `SELECT COUNT(*) AS n FROM ${parent} WHERE id = 101`, readWrite: false, window });
+        expect(Number(stillInTx.rows[0]?.n)).toBe(1);
+      } finally {
+        await ok({ type: 'execute', config, runId: 'est-rollback', sql: 'ROLLBACK', readWrite: false, window });
+      }
+      // MySQL must not have implicitly committed the open transaction before ROLLBACK.
+      const afterRollback = await ok<{ rows: Array<{ n: unknown }> }>({ type: 'execute', config, runId: 'est-after', sql: `SELECT COUNT(*) AS n FROM ${parent} WHERE id = 101`, readWrite: false, window });
+      try {
+        expect(Number(afterRollback.rows[0]?.n)).toBe(0);
+      } finally {
+        await ok({ type: 'execute', config, runId: 'est-cleanup', sql: `DELETE FROM ${parent} WHERE id = 101`, readWrite: false, window }).catch(() => undefined);
+      }
+    });
+
+    it.runIf(engine === 'postgres')('returns null quickly instead of deadlocking when the user transaction holds an exclusive table lock', async () => {
+      const parent = `${table}_parent`;
+      await ok({ type: 'execute', config, runId: 'lock-begin', sql: 'BEGIN', readWrite: false, window });
+      try {
+        await ok({ type: 'execute', config, runId: 'lock-table', sql: `LOCK TABLE ${parent} IN ACCESS EXCLUSIVE MODE`, readWrite: false, window });
+        const started = performance.now();
+        const estimated = await ok<number | null>({ type: 'estimate', config, sql: `UPDATE ${parent} SET email = 'locked@x' WHERE id = 1` });
+        expect(estimated).toBeNull();
+        expect(performance.now() - started).toBeLessThan(5_000);
+      } finally {
+        await ok({ type: 'execute', config, runId: 'lock-rollback', sql: 'ROLLBACK', readWrite: false, window });
+      }
+    });
+
     it.runIf(engine === 'mysql')('keeps catalog names out of the SQL when backslashes are not escapes', async () => {
       await ok({ type: 'execute', config, runId: 'mode', sql: "SET SESSION sql_mode = CONCAT(@@sql_mode, ',NO_BACKSLASH_ESCAPES')", readWrite: false, window });
       try {

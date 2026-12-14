@@ -90,7 +90,7 @@ export const EditorTabItem = memo(function EditorTabItem({
             <TabKindGlyph kind={tab.kind} />
           ) : (
             <TabLanguageChip language={tab.language} />
-          )}
+          )}{' '}
           {isRenaming ? (
             <RenameInput
               initialName={tab.name}
@@ -622,7 +622,9 @@ function TabLanguageChip({
   return (
     <span
       data-testid="editor-tab-lang-chip"
-      className="shrink-0 rounded-sm font-mono font-bold leading-none"
+      data-monogram={tone.code}
+      aria-hidden="true"
+      className="lang-monogram shrink-0 rounded-sm font-mono font-bold leading-none"
       style={{
         minWidth: size === 'menu' ? 24 : 21,
         height: size === 'menu' ? 22 : 17,
@@ -635,8 +637,6 @@ function TabLanguageChip({
         background: tone.background,
         color: tone.foreground,
       }}
-    >
-      {tone.code}
-    </span>
+    />
   );
 }

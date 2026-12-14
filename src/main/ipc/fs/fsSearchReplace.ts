@@ -26,6 +26,7 @@ import {
   RegexTimeoutError,
   type RegexLineMatch,
 } from './regexWorker';
+import { MAX_PROJECT_REPLACE_MATCHES } from '../../../shared/projectReplaceLimits';
 
 /**
  * project-wide text search + literal/regex replace handlers,
@@ -262,6 +263,9 @@ export function registerSearchReplaceHandlers(): void {
             maxTotalMatches - totalMatches
           );
           let rawMatches: RegexLineMatch[];
+          let fileTotalMatches = 0;
+          let fileTruncated: boolean;
+          let fileTooManyMatches = false;
           let fileTimedOut = false;
 
           if (regexWorker) {
@@ -276,10 +280,14 @@ export function registerSearchReplaceHandlers(): void {
                   maxMatchesPerLine: MAX_MATCHES_PER_LINE,
                   maxLineLength: MAX_LINE_BYTES,
                   perLineTimeoutMs,
+                  maxCount: MAX_PROJECT_REPLACE_MATCHES,
                 },
                 regexHardTimeoutMs(lines.length, perLineTimeoutMs)
               );
               rawMatches = outcome.matches;
+              fileTotalMatches = outcome.totalMatches;
+              fileTruncated = outcome.truncated;
+              fileTooManyMatches = outcome.tooManyMatches;
               fileTimedOut = outcome.timedOut;
             } catch (error) {
               if (!(error instanceof RegexTimeoutError)) throw error;
@@ -295,7 +303,6 @@ export function registerSearchReplaceHandlers(): void {
             rawMatches = [];
             const fileDeadline = Date.now() + perLineTimeoutMs * lines.length;
             for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
-              if (rawMatches.length >= maxMatches) break;
               if (Date.now() > fileDeadline) {
                 fileTimedOut = true;
                 break;
@@ -307,17 +314,24 @@ export function registerSearchReplaceHandlers(): void {
               }
               let lineMatches = 0;
               for (const m of rawLine.matchAll(re)) {
-                if (rawMatches.length >= maxMatches) break;
-                rawMatches.push({
-                  lineIndex,
-                  index: m.index,
-                  text: m[0],
-                  replacement,
-                });
-                lineMatches += 1;
-                if (lineMatches >= MAX_MATCHES_PER_LINE) break;
+                fileTotalMatches += 1;
+                if (fileTotalMatches > MAX_PROJECT_REPLACE_MATCHES) {
+                  fileTooManyMatches = true;
+                  break;
+                }
+                if (rawMatches.length < maxMatches && lineMatches < MAX_MATCHES_PER_LINE) {
+                  rawMatches.push({
+                    lineIndex,
+                    index: m.index,
+                    text: m[0],
+                    replacement,
+                  });
+                  lineMatches += 1;
+                }
               }
+              if (fileTooManyMatches) break;
             }
+            fileTruncated = fileTotalMatches > rawMatches.length;
           }
 
           for (const m of rawMatches) {
@@ -354,6 +368,9 @@ export function registerSearchReplaceHandlers(): void {
             results.push({
               relativePath: asRelativePath(fileRelativePath),
               matches: fileMatches,
+              totalMatches: fileTotalMatches,
+              ...(fileTruncated ? { truncated: true } : {}),
+              ...(fileTooManyMatches ? { tooManyMatches: true } : {}),
               ...(fileTimedOut ? { regexTimedOut: true } : {}),
             });
             totalMatches += fileMatches.length;
@@ -430,7 +447,6 @@ export function registerSearchReplaceHandlers(): void {
         return { ok: false, replaced: 0, reason: 'binary' };
       }
 
-      const MAX_REPLACEMENTS = 100_000;
       let replaced = 0;
       let next: string;
       if (regexMode) {
@@ -441,16 +457,21 @@ export function registerSearchReplaceHandlers(): void {
         );
         const regexWorker = createRegexWorker();
         try {
-          ({ replaced, next } = await regexWorker.apply(
+          const outcome = await regexWorker.apply(
             {
               source: re.source,
               flags: re.flags,
               replacement,
               content,
-              maxCount: MAX_REPLACEMENTS,
+              maxCount: MAX_PROJECT_REPLACE_MATCHES,
             },
             regexHardTimeoutMs(content.split('\n').length, perLineTimeoutMs)
-          ));
+          );
+          if (outcome.tooManyMatches) {
+            return { ok: false, replaced: 0, reason: 'too-many-matches' };
+          }
+          replaced = outcome.replaced;
+          next = outcome.next;
         } catch (error) {
           if (error instanceof RegexTimeoutError) {
             return { ok: false, replaced: 0, reason: 'regex-timeout' };
@@ -460,13 +481,23 @@ export function registerSearchReplaceHandlers(): void {
           regexWorker.dispose();
         }
       } else {
-        for (const _ of content.matchAll(re)) {
-          replaced += 1;
-          if (replaced > MAX_REPLACEMENTS) break;
-          void _;
+        // Match line-by-line like preview so a literal containing a newline cannot diverge.
+        const parts = content.split(/(\r?\n)/);
+        for (let index = 0; index < parts.length; index += 2) {
+          let lineCount = 0;
+          for (const _ of parts[index]!.matchAll(re)) {
+            lineCount += 1;
+            if (replaced + lineCount > MAX_PROJECT_REPLACE_MATCHES) {
+              return { ok: false, replaced: 0, reason: 'too-many-matches' };
+            }
+            void _;
+          }
+          if (lineCount === 0) continue;
+          replaced += lineCount;
+          // A function replacer keeps `$` sequences literal.
+          parts[index] = parts[index]!.replace(new RegExp(re.source, re.flags), () => replacement);
         }
-        // A function replacer keeps `$` sequences literal.
-        next = content.replace(new RegExp(re.source, re.flags), () => replacement);
+        next = replaced === 0 ? content : parts.join('');
       }
       if (replaced === 0) {
         return { ok: false, replaced: 0, reason: 'no-matches' };

@@ -297,12 +297,23 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
 });
 
 export interface KbdProps {
-  children: ReactNode;
+  children?: ReactNode;
   className?: string;
+  /** Paints the keycap via CSS so buttons with an explicit aria-label stay WCAG 2.5.3 compliant across OS shortcut formats. */
+  decorative?: string;
 }
 
 /** The app's one keycap. Hosts restyle it through `className` (the run verb tints it, the action pill hides it when narrow). */
-export function Kbd({ className, children }: KbdProps) {
+export function Kbd({ className, children, decorative }: KbdProps) {
+  if (decorative !== undefined) {
+    return (
+      <kbd
+        className={cn('kbd lang-monogram', className)}
+        data-monogram={decorative}
+        aria-hidden="true"
+      />
+    );
+  }
   return <kbd className={cn('kbd', className)}>{children}</kbd>;
 }
 

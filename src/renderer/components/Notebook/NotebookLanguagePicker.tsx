@@ -92,7 +92,7 @@ export function NotebookLanguagePicker({
           ref={triggerRef}
           type="button"
           disabled={disabled}
-          aria-label={t('notebook.cell.languageSelectLabel')}
+          aria-label={`${label} — ${t('notebook.cell.languageSelectLabel')}`}
           aria-haspopup="listbox"
           aria-expanded={open}
           aria-controls={open ? menuId : undefined}

@@ -8,7 +8,7 @@ import { RustLanguageIntelligenceAdapter } from '@/languageIntelligence/rust';
 import { __setRustAdapterForTesting } from '@/languageIntelligence/rustAdapterSingleton';
 import { useRustLanguageStore } from '@/stores/rustLanguageStore';
 
-vi.mock('monaco-editor/esm/vs/editor/editor.api.js', () => ({
+vi.mock('monaco-editor/editor', () => ({
   MarkerSeverity: {
     Error: 8,
     Warning: 4,

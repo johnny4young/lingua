@@ -29,7 +29,8 @@ export function SurfaceBadge({ language, size = 'pill' }: { language: Language; 
   const baseFont = size === 'menu' ? 9.5 : 9;
   return (
     <span
-      className="inline-flex shrink-0 items-center justify-center font-mono font-bold"
+      className="lang-monogram inline-flex shrink-0 items-center justify-center font-mono font-bold leading-none"
+      data-monogram={meta.code}
       style={{
         width: dimension,
         height: dimension,
@@ -39,9 +40,7 @@ export function SurfaceBadge({ language, size = 'pill' }: { language: Language; 
         background: meta.background,
         color: meta.foreground,
       }}
-      aria-hidden
-    >
-      {meta.code}
-    </span>
+      aria-hidden="true"
+    />
   );
 }

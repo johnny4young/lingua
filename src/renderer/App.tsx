@@ -14,7 +14,10 @@ import { NativeExecutionWarning } from './components/NativeExecutionWarning/Nati
 import { NetworkAskDialog } from './components/NetworkAsk/NetworkAskDialog';
 import { LiveAnnouncer } from './components/a11y/LiveAnnouncer';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { FileSaveConflictHost } from './components/Editor/FileSaveConflictHost';
+import { SafeModeRecoveryNotice } from './components/SafeModeRecoveryNotice';
 import { isFactoryMode, isSafeMode } from './utils/safeBoot';
+import { setGlobalErrorTelemetryReporter } from './utils/globalErrorListeners';
 import { WebUpdateBanner } from './components/WebUpdateBanner';
 import type { DeveloperUtilityId } from './data/developerUtilityCatalog';
 import { getActiveAppLanguage, translateAppCommon } from './i18n';
@@ -32,6 +35,7 @@ import { useDeepLinks } from './hooks/useDeepLinks';
 import { useGlobalQuickLauncher } from './hooks/useGlobalQuickLauncher';
 import { useDownloadedUpdateNotice } from './hooks/useDownloadedUpdateNotice';
 import { useStorageMigrationNotice } from './hooks/useStorageMigrationNotice';
+import { useRendererRecoveryNotice } from './hooks/useRendererRecoveryNotice';
 import { useWhatsNewNotice } from './hooks/useWhatsNewNotice';
 import { useDefaultOpenFileConsumer } from './hooks/useDefaultOpenFileConsumer';
 import { useShareLinkBoot } from './hooks/useShareLinkBoot';
@@ -134,6 +138,13 @@ function AppChrome({
   useSessionAutoSave(smokeEnabled);
 
   useEffect(() => {
+    setGlobalErrorTelemetryReporter((kind) => {
+      track('renderer.unhandled_error', { kind });
+    });
+    return () => setGlobalErrorTelemetryReporter(null);
+  }, [track]);
+
+  useEffect(() => {
     // Safe mode skips plugin discovery so a broken plugin
     // manifest cannot keep the renderer in a crash loop. The user
     // can re-enable plugins by reloading without `?safe-mode=1`.
@@ -151,6 +162,7 @@ function AppChrome({
   // user opens Settings → Updates.
   useDownloadedUpdateNotice();
   useStorageMigrationNotice();
+  useRendererRecoveryNotice();
   useWhatsNewNotice({
     currentVersion: appInfo?.version,
     hasHandledDeepLink,
@@ -280,6 +292,8 @@ function AppChrome({
           const { saveTabsBeforeQuit } = await import('./stores/saveTabsBeforeQuit');
           if (await saveTabsBeforeQuit(dirtyTabs.map(tab => tab.id))) window.lingua.forceClose();
         } else if (response === 1) {
+          const { discardDirtyFileDraftsBeforeQuit } = await import('./stores/saveTabsBeforeQuit');
+          discardDirtyFileDraftsBeforeQuit(dirtyTabs.map(tab => tab.id));
           window.lingua.forceClose();
         }
       })();
@@ -371,6 +385,8 @@ function AppChrome({
         exportProjectBundle={exportProjectBundle}
       />
       <FactoryRecoveryNotice />
+      <FileSaveConflictHost />
+      <SafeModeRecoveryNotice />
       <LiveAnnouncer />
       <FirstRunConsentModal />
       <NativeExecutionWarning />

@@ -276,6 +276,12 @@ interface FsReplaceMatch extends FsSearchMatch {
 interface FsReplaceResult {
   relativePath: RelativePath;
   matches: FsReplaceMatch[];
+  /** Total matches in the file (may exceed `matches.length` when the preview list is capped). */
+  totalMatches?: number;
+  /** True when the file has more matches than the preview rows returned in `matches`. */
+  truncated?: boolean;
+  /** True when the file exceeds the per-file replacement cap and cannot be auto-replaced. */
+  tooManyMatches?: boolean;
   /**
    * Set when the file was skipped because the
    * cooperative-cancel deadline fired on a line. Renderer surfaces a
@@ -287,6 +293,7 @@ interface FsReplaceResult {
 
 type FsApplyReplaceReason =
   | 'no-matches'
+  | 'too-many-matches'
   | 'read-error'
   | 'write-error'
   | 'binary'
@@ -570,6 +577,9 @@ interface LinguaAPI {
   getAppInfo: () => Promise<AppInfo>;
   consumeStorageMigrationNotice: () => Promise<
     import('./shared/ipcContract').StorageMigrationNotice | null
+  >;
+  consumeRendererRecovery?: () => Promise<
+    import('./shared/ipcContract').RendererRecoveryNotice | null
   >;
   openExternal: (url: string) => Promise<boolean>;
   http?: import('./shared/httpWorkspaceSchema').HttpDesktopAPI;

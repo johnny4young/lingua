@@ -176,7 +176,10 @@ export async function openPostgres(config: HostSessionConfig, connect?: () => Du
     async estimateRows(sql) {
       try {
         // A read-only transaction that is rolled back: the plan is all this may produce.
+        // Short lock/statement timeouts avoid self-deadlock if the user's open transaction holds DDL/table locks.
         await client.query('BEGIN READ ONLY');
+        await client.query("SET LOCAL lock_timeout = '2s'");
+        await client.query("SET LOCAL statement_timeout = '5s'");
         const result = await client.query(oneStatement(`EXPLAIN (FORMAT JSON) ${sql}`));
         return explainRowEstimate((result.rows[0] as Record<string, unknown> | undefined)?.['QUERY PLAN']);
       } catch {

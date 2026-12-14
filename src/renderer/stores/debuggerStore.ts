@@ -1,5 +1,6 @@
 import { create } from 'zustand';
-import { persist, createJSONStorage } from 'zustand/middleware';
+import { persist } from 'zustand/middleware';
+import { createSafeJSONStorage } from './persistence/safeLocalStorage';
 import { createMigrate } from './persistence/migrationRegistry';
 import { pauseDepth } from '../utils/debuggerStack';
 import type { DebuggerExpressionFailure, DebuggerWatchResult } from '../../shared/debuggerExpressionErrors';
@@ -594,7 +595,7 @@ export const useDebuggerStore = create<DebuggerState>()(
       name: DEBUGGER_STORAGE_KEY,
       version: 2,
       migrate: createMigrate(DEBUGGER_STORAGE_KEY),
-      storage: createJSONStorage(() => localStorage),
+      storage: createSafeJSONStorage(),
       // Only persist breakpoints + watches. Session +
       // pausedFrame are transient (rebooting the renderer always
       // detaches; a stale paused frame would be incoherent).

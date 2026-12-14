@@ -144,6 +144,7 @@ contextBridge.exposeInMainWorld('lingua', {
   getAppInfo: () => typedInvoke('app:get-info'),
   openExternal: (url: string) => typedInvoke('app:open-external', url),
   consumeStorageMigrationNotice: () => typedInvoke('app:consume-storage-migration-notice'),
+  consumeRendererRecovery: () => typedInvoke('app:consume-renderer-recovery'),
   http,
   pythonDebugger,
   goDebugger,
