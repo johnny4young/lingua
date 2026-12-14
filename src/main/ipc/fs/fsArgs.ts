@@ -108,7 +108,12 @@ const SEARCH_OPTION_KEYS = new Set([
   'maxFileSize',
   'maxFilesScanned',
 ]);
-const REPLACE_OPTION_KEYS = new Set([...SEARCH_OPTION_KEYS, 'regex', 'perLineTimeoutMs']);
+const REPLACE_OPTION_KEYS = new Set([
+  ...SEARCH_OPTION_KEYS,
+  'regex',
+  'perLineTimeoutMs',
+  'expectedHash',
+]);
 const BUNDLE_OPTION_KEYS = new Set(['entryFile', 'languageHint']);
 
 function positiveNumberOption(
@@ -167,6 +172,13 @@ function searchOptions(
     if (regex !== undefined) parsed.regex = regex;
     const perLineTimeoutMs = positiveNumberOption(channel, value, 'perLineTimeoutMs');
     if (perLineTimeoutMs !== undefined) parsed.perLineTimeoutMs = perLineTimeoutMs;
+    const expectedHash = value.expectedHash;
+    if (expectedHash !== undefined) {
+      if (typeof expectedHash !== 'string' || !/^[a-f0-9]{64}$/.test(expectedHash)) {
+        invalid(channel, 'options.expectedHash');
+      }
+      parsed.expectedHash = expectedHash;
+    }
   }
   return parsed;
 }

@@ -3138,6 +3138,8 @@
   "projectReplace.applied.toast": "Reemplazadas {{count}} coincidencias en {{fileCount}} archivos",
   "projectReplace.progress": "Aplicando {{done}} de {{total}} archivos…",
   "projectReplace.regexTimedOut": "El regex tardó demasiado en {{path}} — se saltó.",
+  "projectReplace.invalidRegex": "Expresión regular inválida: {{detail}}",
+  "projectReplace.fileChanged": "{{path}} cambió en disco desde la vista previa — se saltó. Actualiza la vista previa para reintentar.",
   "projectReplace.tooManyMatches": "{{path}} supera el límite de {{max}} reemplazos — se saltó sin modificar el archivo.",
   "projectReplace.previewTruncated": "Mostrando {{shown}} de {{total}}",
   "projectReplace.dirtyOpenTab": "Guarda o cierra {{path}} antes de reemplazarlo.",
