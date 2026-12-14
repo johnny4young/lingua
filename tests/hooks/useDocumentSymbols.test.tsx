@@ -9,7 +9,7 @@ const model = vi.hoisted(() => ({
   getPositionAt: vi.fn((offset: number) => ({ lineNumber: offset + 1, column: 1 })),
 }));
 
-vi.mock('monaco-editor/esm/vs/editor/editor.api.js', () => ({
+vi.mock('monaco-editor/editor', () => ({
   editor: {
     getEditors: () => [{ getModel: () => model }],
   },

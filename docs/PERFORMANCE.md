@@ -420,7 +420,7 @@ full `build:web` + desktop-renderer build per "Refreshing the baseline".
 ## One TypeScript worker, started on first use
 
 Each TypeScript language service worker holds its own program and libraries,
-roughly 100 to 220 MB of footprint. `patches/monaco-editor@0.55.1.patch`
+roughly 100 to 220 MB of footprint. `patches/monaco-editor@0.58.0.patch`
 makes JavaScript and TypeScript share one `WorkerManager`, so there is never
 more than one. It merges both modes' compiler options and extra libraries,
 forces `allowJs`, and sends each model's language to the worker: Lingua's

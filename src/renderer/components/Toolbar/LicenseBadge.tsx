@@ -86,7 +86,7 @@ export function LicenseBadge({ onClick: openLicense }: LicenseBadgeProps) {
       data-testid={dataTestId}
       data-license-tier={tier}
       title={title}
-      aria-label={title}
+      aria-label={`${label} — ${title}`}
       className={`inline-flex shrink-0 rounded-sm transition-colors ${wrapperToneClasses(tier)} hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40`}
     >
       {badge}

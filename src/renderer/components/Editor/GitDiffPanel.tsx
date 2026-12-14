@@ -291,6 +291,7 @@ export function GitDiffPanel() {
             // The bottom panel is short; word wrap helps users see
             // wide changes without horizontal scrolling.
             wordWrap: 'on',
+            markdownImages: { allowedOrigins: [] },
           }}
         />
       </div>

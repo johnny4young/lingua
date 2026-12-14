@@ -206,17 +206,24 @@ describe('dependency override hygiene', () => {
       readFileSync(resolve(ROOT, 'node_modules/dompurify/package.json'), 'utf-8')
     ) as { version?: string };
     expect(rootDompurify.version).toMatch(/^3\.(?:[4-9]|\d{2,})\./u);
-    // Monaco still DECLARES the older 3.2.7 (proves the override is
+    // Monaco still DECLARES an older 3.4.17 pin (proves the override is
     // load-bearing) …
     const monaco = JSON.parse(
       readFileSync(resolve(ROOT, 'node_modules/monaco-editor/package.json'), 'utf-8')
     ) as { dependencies?: Record<string, string> };
-    expect(monaco.dependencies?.dompurify).toBe('3.2.7');
+    expect(monaco.dependencies?.dompurify).toBe('3.4.17');
     // … but pnpm's override deduped it: no nested copy survives under
-    // the hoisted node_modules tree.
+    // the hoisted node_modules tree, and Monaco's ESM domSanitize imports
+    // the root dompurify package instead of its vendored copy.
     expect(
       existsSync(resolve(ROOT, 'node_modules/monaco-editor/node_modules/dompurify'))
     ).toBe(false);
+    const domSanitize = readFileSync(
+      resolve(ROOT, 'node_modules/monaco-editor/esm/vs/base/browser/domSanitize.js'),
+      'utf-8'
+    );
+    expect(domSanitize).toContain("from 'dompurify'");
+    expect(domSanitize).not.toContain('./dompurify/dompurify.js');
   });
 
   it('keeps the root graph free of the unused vulnerable Forge archive toolchain', () => {

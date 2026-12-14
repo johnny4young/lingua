@@ -1,10 +1,8 @@
 version: 2
 updates:
   # Keep GitHub Actions SHA pins current (low-noise, security-relevant).
-  # npm version bumps are intentionally NOT enabled here — Dependabot
-  # security updates (enabled in repo settings) still open PRs for
-  # vulnerable npm dependencies without flooding the queue with routine
-  # version bumps.
+  # Routine npm version bumps stay scoped to Monaco below; Dependabot
+  # security updates (enabled in repo settings) cover other npm advisories.
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -13,3 +11,16 @@ updates:
       github-actions:
         patterns:
           - "*"
+  # Track Monaco editor releases without flooding the queue with routine npm bumps.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    allow:
+      - dependency-name: monaco-editor
+      - dependency-name: "@monaco-editor/react"
+    groups:
+      monaco:
+        patterns:
+          - monaco-editor
+          - "@monaco-editor/react"

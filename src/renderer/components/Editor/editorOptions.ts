@@ -71,6 +71,8 @@ export function getSatelliteEditorOptions({
     automaticLayout: true,
     renderLineHighlight: 'line',
     overviewRulerLanes: 0,
+    // Block remote images in hovers, suggestion details, and parameter hints.
+    markdownImages: { allowedOrigins: [] as string[] },
     ...(proactiveSuggestions
       ? {
           quickSuggestions: {
@@ -134,5 +136,7 @@ export function getEditorOptions({
     tabCompletion: 'on',
     wordBasedSuggestions: 'currentDocument' as const,
     tabSize: 2,
+    // Block remote images in hovers, suggestion details, and parameter hints.
+    markdownImages: { allowedOrigins: [] as string[] },
   } as const;
 }

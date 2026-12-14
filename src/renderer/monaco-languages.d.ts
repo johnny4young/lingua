@@ -4,67 +4,67 @@
  * (Monarch tokenizer definition) but ship without declaration files.
  */
 
-declare module 'monaco-editor/esm/vs/basic-languages/go/go.js' {
+declare module 'monaco-editor/languages/definitions/go/go' {
   import type { languages } from 'monaco-editor';
   export const conf: languages.LanguageConfiguration;
   export const language: languages.IMonarchLanguage;
 }
 
-declare module 'monaco-editor/esm/vs/basic-languages/javascript/javascript.js' {
+declare module 'monaco-editor/languages/definitions/javascript/javascript' {
   import type { languages } from 'monaco-editor';
   export const conf: languages.LanguageConfiguration;
   export const language: languages.IMonarchLanguage;
 }
 
-declare module 'monaco-editor/esm/vs/basic-languages/typescript/typescript.js' {
+declare module 'monaco-editor/languages/definitions/typescript/typescript' {
   import type { languages } from 'monaco-editor';
   export const conf: languages.LanguageConfiguration;
   export const language: languages.IMonarchLanguage;
 }
 
-declare module 'monaco-editor/esm/vs/basic-languages/python/python.js' {
+declare module 'monaco-editor/languages/definitions/python/python' {
   import type { languages } from 'monaco-editor';
   export const conf: languages.LanguageConfiguration;
   export const language: languages.IMonarchLanguage;
 }
 
-declare module 'monaco-editor/esm/vs/basic-languages/rust/rust.js' {
+declare module 'monaco-editor/languages/definitions/rust/rust' {
   import type { languages } from 'monaco-editor';
   export const conf: languages.LanguageConfiguration;
   export const language: languages.IMonarchLanguage;
 }
 
-declare module 'monaco-editor/esm/vs/basic-languages/lua/lua.js' {
+declare module 'monaco-editor/languages/definitions/lua/lua' {
   import type { languages } from 'monaco-editor';
   export const conf: languages.LanguageConfiguration;
   export const language: languages.IMonarchLanguage;
 }
 
-declare module 'monaco-editor/esm/vs/basic-languages/ruby/ruby.js' {
+declare module 'monaco-editor/languages/definitions/ruby/ruby' {
   import type { languages } from 'monaco-editor';
   export const conf: languages.LanguageConfiguration;
   export const language: languages.IMonarchLanguage;
 }
 
-declare module 'monaco-editor/esm/vs/basic-languages/yaml/yaml.js' {
+declare module 'monaco-editor/languages/definitions/yaml/yaml' {
   import type { languages } from 'monaco-editor';
   export const conf: languages.LanguageConfiguration;
   export const language: languages.IMonarchLanguage;
 }
 
-declare module 'monaco-editor/esm/vs/basic-languages/dockerfile/dockerfile.js' {
+declare module 'monaco-editor/languages/definitions/dockerfile/dockerfile' {
   import type { languages } from 'monaco-editor';
   export const conf: languages.LanguageConfiguration;
   export const language: languages.IMonarchLanguage;
 }
 
-declare module 'monaco-editor/esm/vs/basic-languages/shell/shell.js' {
+declare module 'monaco-editor/languages/definitions/shell/shell' {
   import type { languages } from 'monaco-editor';
   export const conf: languages.LanguageConfiguration;
   export const language: languages.IMonarchLanguage;
 }
 
-declare module 'monaco-editor/esm/vs/basic-languages/ini/ini.js' {
+declare module 'monaco-editor/languages/definitions/ini/ini' {
   import type { languages } from 'monaco-editor';
   export const conf: languages.LanguageConfiguration;
   export const language: languages.IMonarchLanguage;

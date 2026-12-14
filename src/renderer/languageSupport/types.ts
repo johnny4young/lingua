@@ -45,7 +45,7 @@ type MonacoLanguageContribution =
   | (BaseMonacoLanguageContribution & {
       /**
        * The id of a bundled Monaco basic language. The actual
-       * `import('monaco-editor/esm/vs/basic-languages/…')` lives ONLY in
+       * `import('monaco-editor/languages/definitions/…')` lives ONLY in
        * `basicLanguageLoaders.ts`, which is dynamically imported at
        * registration time. Keeping these dynamic imports out of the
        * eagerly-reachable descriptor graph stops Rolldown from pinning
