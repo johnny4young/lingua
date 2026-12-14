@@ -235,7 +235,7 @@ interface FsSearchResult {
 // replace-in-files preview + apply IPC contract.
 
 interface FsReplaceOptions extends FsSearchOptions {
-  /** When true, treat `query` as a JavaScript regex (with `g` flag implicit). */
+  /** When true, treat `query` as a JavaScript regex (`g` and `m` implicit, `u` when the pattern allows it). */
   regex?: boolean;
   /**
    * per-line cooperative cancel for regex
@@ -244,6 +244,8 @@ interface FsReplaceOptions extends FsSearchOptions {
    * surfaces a localized notice. Defaults to 50 ms.
    */
   perLineTimeoutMs?: number;
+  /** Expected SHA-256 hex digest captured at preview time; apply skips the file if disk changed. */
+  expectedHash?: string;
 }
 
 interface FsReplaceMatch extends FsSearchMatch {
@@ -266,6 +268,8 @@ interface FsReplaceMatch extends FsSearchMatch {
 interface FsReplaceResult {
   relativePath: RelativePath;
   matches: FsReplaceMatch[];
+  /** SHA-256 hex digest of the file content read during preview for staleness detection. */
+  contentHash?: string;
   /** Total matches in the file (may exceed `matches.length` when the preview list is capped). */
   totalMatches?: number;
   /** True when the file has more matches than the preview rows returned in `matches`. */
@@ -283,6 +287,7 @@ interface FsReplaceResult {
 
 type FsApplyReplaceReason =
   | 'no-matches'
+  | 'file-changed'
   | 'too-many-matches'
   | 'read-error'
   | 'write-error'

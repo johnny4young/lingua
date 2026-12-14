@@ -20,6 +20,7 @@
 
 import { create } from 'zustand';
 import i18next from 'i18next';
+import { compileProjectReplaceRegex } from '../../shared/projectReplaceRegex';
 import { asRelativePath, asRootId } from '../../shared/fs/brandedIds';
 
 type ProjectReplaceStatus = 'idle' | 'loading' | 'ready' | 'error';
@@ -39,6 +40,8 @@ export interface ProjectReplaceMatch {
 export interface ProjectReplaceResult {
   readonly relativePath: string;
   readonly matches: readonly ProjectReplaceMatch[];
+  /** SHA-256 hex digest of the file at preview time; sent back on apply to detect external edits. */
+  readonly contentHash?: string;
   /** Exact number of matches in this file (may exceed `matches.length` when preview rows are capped). */
   readonly totalMatches?: number;
   /** True when the preview list shows only a subset of matches in this file. */
@@ -101,12 +104,14 @@ interface ProjectReplaceState {
         readonly regex: boolean;
         readonly caseSensitive: boolean;
       };
+      readonly expectedHash?: string;
     }
   ) => Promise<{ ok: boolean; replaced: number; reason?: FsApplyReplaceReason }>;
   applyToAll: () => Promise<{
     ok: number;
     failed: number;
     replaced: number;
+    fileChangedPaths?: string[];
     tooManyMatchesPaths?: string[];
   }>;
   clear: () => void;
@@ -175,6 +180,26 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
         return;
       }
 
+      if (regex) {
+        try {
+          compileProjectReplaceRegex(searchText, caseSensitive);
+        } catch (err) {
+          const rawDetail = err instanceof Error ? err.message : String(err);
+          const detail = rawDetail.replace(/^Invalid regular expression:\s*/i, '');
+          set({
+            rootId,
+            status: 'error',
+            results: [],
+            totalMatches: 0,
+            error: i18next.t('projectReplace.invalidRegex', {
+              detail,
+            }),
+            requestId: get().requestId + 1,
+          });
+          return;
+        }
+      }
+
       const replaceInFiles = window.lingua?.fs?.replaceInFiles;
       if (!replaceInFiles) {
         set({
@@ -212,6 +237,7 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
               replacedPreview: match.replacedPreview,
               replacement: match.replacement,
             })),
+            ...(result.contentHash ? { contentHash: result.contentHash } : {}),
             ...(result.totalMatches !== undefined ? { totalMatches: result.totalMatches } : {}),
             ...(result.truncated ? { truncated: true } : {}),
             ...(result.tooManyMatches ? { tooManyMatches: true } : {}),
@@ -245,6 +271,9 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
       if (applying.has(relativePath)) {
         return { ok: false, replaced: 0 };
       }
+      const expectedHash =
+        options?.expectedHash ??
+        get().results.find((r) => r.relativePath === relativePath)?.contentHash;
       const nextApplying = new Set(applying);
       nextApplying.add(relativePath);
       set({ applying: nextApplying });
@@ -267,7 +296,7 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
               asRelativePath(relativePath),
               query,
               replacement,
-              { regex, caseSensitive }
+              { regex, caseSensitive, ...(expectedHash ? { expectedHash } : {}) }
             );
             outcome = {
               ok: result.ok,
@@ -316,19 +345,23 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
       let okCount = 0;
       let failedCount = 0;
       let totalReplaced = 0;
+      const fileChangedPaths: string[] = [];
       const tooManyMatchesPaths: string[] = [];
 
       for (let i = 0; i < eligible.length; i += 1) {
         const entry = eligible[i]!;
         const result = await get().applyToFile(entry.relativePath, {
           params: frozenParams,
+          ...(entry.contentHash ? { expectedHash: entry.contentHash } : {}),
         });
         if (result.ok) {
           okCount += 1;
           totalReplaced += result.replaced;
         } else {
           failedCount += 1;
-          if (result.reason === 'too-many-matches') {
+          if (result.reason === 'file-changed') {
+            fileChangedPaths.push(entry.relativePath);
+          } else if (result.reason === 'too-many-matches') {
             tooManyMatchesPaths.push(entry.relativePath);
           }
         }
@@ -350,6 +383,7 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
         ok: okCount,
         failed: failedCount,
         replaced: totalReplaced,
+        ...(fileChangedPaths.length > 0 ? { fileChangedPaths } : {}),
         ...(tooManyMatchesPaths.length > 0 ? { tooManyMatchesPaths } : {}),
       };
     },
