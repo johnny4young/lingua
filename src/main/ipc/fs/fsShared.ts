@@ -12,7 +12,7 @@ import {
  * `fileSystem.ts`.
  */
 
-const HIDDEN_ENTRIES = new Set([
+export const HIDDEN_ENTRIES: ReadonlySet<string> = new Set([
   '.git',
   '.svn',
   '.hg',

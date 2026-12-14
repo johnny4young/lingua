@@ -317,7 +317,7 @@ export function registerLocalMcpTools(server: McpServer, context: LocalMcpToolCo
         const info = await stat(resolved.absolutePath);
         if (!info.isDirectory())
           return errorResult('The requested project path is not a directory.');
-        const results = await searchProjectText({
+        const { results, filesCapped, timedOut } = await searchProjectText({
           searchRootAbsolutePath: resolved.absolutePath,
           rootRelativePath: resolved.normalized,
           query,
@@ -354,7 +354,7 @@ export function registerLocalMcpTools(server: McpServer, context: LocalMcpToolCo
           query,
           basePath: resolved.normalized || '.',
           matches: safeResults,
-          truncated: safeResults.length === maxResults,
+          truncated: safeResults.length === maxResults || filesCapped || timedOut,
         });
       } catch (error) {
         const message = error instanceof Error ? error.message : '';

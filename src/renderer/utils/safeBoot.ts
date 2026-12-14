@@ -16,7 +16,7 @@
  * without poking localStorage directly.
  */
 
-import { hasSafeModeSearchParam } from '../../shared/safeMode';
+import { hasSafeModeSearchParam, withoutSafeModeQuery } from '../../shared/safeMode';
 
 const SAFE_MODE_KEY = 'lingua-safe-mode';
 const CRASH_LOG_KEY = 'lingua-crash-log';
@@ -160,6 +160,13 @@ export function isSafeModeSessionActive(): boolean {
   return safeModeSessionActive;
 }
 
+const safeModeSessionListeners = new Set<() => void>();
+
+export function subscribeSafeModeSession(listener: () => void): () => void {
+  safeModeSessionListeners.add(listener);
+  return () => safeModeSessionListeners.delete(listener);
+}
+
 /**
  * Copy `lingua-session` to `lingua-session-quarantine` before any store write
  * can touch it during safe mode, and latch `safeModeSessionActive` for this
@@ -213,6 +220,14 @@ export function completeSafeModeSessionRestore(restoredRaw?: string | null): voi
   safeRemove(SESSION_QUARANTINE_KEY);
   safeRemove(SAFE_MODE_KEY);
   safeModeSessionActive = false;
+  try {
+    const cleanUrl = withoutSafeModeQuery(window.location.href);
+    if (cleanUrl !== window.location.href) window.history.replaceState(null, '', cleanUrl);
+  } catch {
+    // Opaque origins refuse replaceState.
+  }
+  applyRecoveryStateAttr('normal');
+  for (const listener of safeModeSessionListeners) listener();
 }
 
 /**

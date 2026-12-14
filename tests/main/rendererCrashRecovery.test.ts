@@ -80,7 +80,8 @@ describe('createRendererCrashRecovery', () => {
       onCrashLoop,
       onLog: vi.fn(),
     });
-    recovery.attach(mock.window as never);
+    const onRendererGone = vi.fn();
+    recovery.attach(mock.window as never, { onRendererGone });
 
     const details = { reason: 'crashed', exitCode: 11 } as RenderProcessGoneDetails;
     mock.emitWeb('render-process-gone', {}, details);
@@ -95,6 +96,7 @@ describe('createRendererCrashRecovery', () => {
     mock.emitWeb('render-process-gone', {}, details);
     expect(mock.reload).toHaveBeenCalledTimes(3);
     expect(onCrashLoop).toHaveBeenCalledTimes(1);
+    expect(onRendererGone).toHaveBeenCalledTimes(4);
 
     // Once the crash window elapses, auto-reload recovers again.
     clock += 70_000;
@@ -118,23 +120,23 @@ describe('createRendererCrashRecovery', () => {
     expect(mock.send).toHaveBeenCalledWith('app:before-close');
   });
 
-  it('skips auto-reload when shouldAutoReload returns false and invokes onBeforeReload otherwise', () => {
+  it('skips auto-reload when shouldAutoReload returns false and invokes onRendererGone otherwise', () => {
     let loaded = false;
-    const onBeforeReload = vi.fn();
+    const onRendererGone = vi.fn();
     const mock = createMockWindow();
     const recovery = createRendererCrashRecovery({ onLog: vi.fn() });
     recovery.attach(mock.window as never, {
       shouldAutoReload: () => loaded,
-      onBeforeReload,
+      onRendererGone,
     });
 
     mock.emitWeb('render-process-gone', {}, { reason: 'crashed', exitCode: 11 } as RenderProcessGoneDetails);
     expect(mock.reload).not.toHaveBeenCalled();
-    expect(onBeforeReload).not.toHaveBeenCalled();
+    expect(onRendererGone).not.toHaveBeenCalled();
 
     loaded = true;
     mock.emitWeb('render-process-gone', {}, { reason: 'crashed', exitCode: 11 } as RenderProcessGoneDetails);
-    expect(onBeforeReload).toHaveBeenCalledTimes(1);
+    expect(onRendererGone).toHaveBeenCalledTimes(1);
     expect(mock.reload).toHaveBeenCalledTimes(1);
   });
 });

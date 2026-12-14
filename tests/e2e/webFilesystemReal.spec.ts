@@ -29,7 +29,8 @@ test('web filesystem persists edits and revocation stops subsequent access', asy
     const wrote = await fs.write(rootId, filePath, 'first\nneedle in OPFS\n');
     const read = await fs.read(rootId, filePath);
     const entries = await fs.readdir(rootId, directoryPath);
-    const matches = await fs.searchInFiles(rootId, rootPath, 'needle');
+    const searchResponse = await fs.searchInFiles(rootId, rootPath, 'needle');
+    const matches = searchResponse.results;
     const revoked = await fs.revokeRoot(rootId);
     const wroteAfterRevoke = await fs.write(rootId, filePath, 'stale write');
     let readAfterRevoke = '';

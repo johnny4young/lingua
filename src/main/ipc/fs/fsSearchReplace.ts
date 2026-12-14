@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import {
   chmod,
@@ -24,8 +24,10 @@ import {
   createRegexWorker,
   regexHardTimeoutMs,
   RegexTimeoutError,
-  type RegexLineMatch,
+  type RegexWholeMatch,
 } from './regexWorker';
+import { toReplacePreviewMatch } from './replacePreviewRow';
+import { compileProjectReplaceRegex } from '../../../shared/projectReplaceRegex';
 import { MAX_PROJECT_REPLACE_MATCHES } from '../../../shared/projectReplaceLimits';
 
 /**
@@ -42,11 +44,14 @@ export function registerSearchReplaceHandlers(): void {
     query: string,
     options: Record<string, unknown>
   ): RegExp | null {
-    const flags = `g${options.caseSensitive === true ? '' : 'i'}`;
+    const caseSensitive = options.caseSensitive === true;
     try {
       return options.regex === true
-        ? new RegExp(query, flags)
-        : new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags);
+        ? compileProjectReplaceRegex(query, caseSensitive)
+        : new RegExp(
+            query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+            caseSensitive ? 'g' : 'gi'
+          );
     } catch {
       return null;
     }
@@ -102,52 +107,54 @@ export function registerSearchReplaceHandlers(): void {
       relativePath: string,
       query: string,
       options: FsSearchOptions = {}
-    ): Promise<FsSearchResult[]> => {
+    ): Promise<FsSearchResponse> => {
+      // Claim the slot before awaiting, so a slow older request cannot cancel a newer one.
       const senderId = event.sender.id;
-      activeSearches.get(senderId)?.abort();
-
-      const { absolutePath } = await resolveOrThrow(
-        rootId,
-        relativePath,
-        'read'
-      );
-
-      if (typeof query !== 'string') return [];
-      const safeOptions = isRecord(options) ? options : {};
-      const searchText = query;
-      if (searchText.length === 0) return [];
-
-      const caseSensitive = safeOptions.caseSensitive === true;
-      const maxMatchesPerFile = coercePositiveLimit(
-        safeOptions.maxMatchesPerFile,
-        20,
-        200
-      );
-      const maxTotalMatches = coercePositiveLimit(
-        safeOptions.maxTotalMatches,
-        500,
-        5_000
-      );
-      const maxFileSize = coercePositiveLimit(
-        safeOptions.maxFileSize,
-        1_000_000,
-        1_000_000
-      );
-      const maxFilesScanned = coercePositiveLimit(
-        safeOptions.maxFilesScanned,
-        5_000,
-        20_000
-      );
-
       const controller = new AbortController();
+      activeSearches.get(senderId)?.abort();
       activeSearches.set(senderId, controller);
 
       try {
+        const { absolutePath } = await resolveOrThrow(
+          rootId,
+          relativePath,
+          'read'
+        );
+
+        if (typeof query !== 'string') return { results: [] };
+        const safeOptions = isRecord(options) ? options : {};
+        const searchText = query;
+        if (searchText.length === 0) return { results: [] };
+
+        const caseSensitive = safeOptions.caseSensitive === true;
+        const includeGitIgnored = safeOptions.includeGitIgnored === true;
+        const maxMatchesPerFile = coercePositiveLimit(
+          safeOptions.maxMatchesPerFile,
+          20,
+          200
+        );
+        const maxTotalMatches = coercePositiveLimit(
+          safeOptions.maxTotalMatches,
+          500,
+          5_000
+        );
+        const maxFileSize = coercePositiveLimit(
+          safeOptions.maxFileSize,
+          1_000_000,
+          1_000_000
+        );
+        const maxFilesScanned = coercePositiveLimit(
+          safeOptions.maxFilesScanned,
+          5_000,
+          20_000
+        );
+
         return await searchProjectText({
           searchRootAbsolutePath: absolutePath,
           rootRelativePath: relativePath,
           query: searchText,
           caseSensitive,
+          includeGitIgnored,
           maxMatchesPerFile,
           maxTotalMatches,
           maxFileSize,
@@ -250,35 +257,34 @@ export function registerSearchReplaceHandlers(): void {
 
           const fileMatches: FsReplaceMatch[] = [];
           const lines = content.split(/\r?\n/);
-          // Lines past this length are skipped and reported as timed out
-          // rather than handed to the regex engine.
-          const MAX_LINE_BYTES = 200_000;
           const MAX_MATCHES_PER_LINE = 50;
           const maxMatches = Math.min(
             maxMatchesPerFile,
             maxTotalMatches - totalMatches
           );
-          let rawMatches: RegexLineMatch[];
+          let rawMatches: RegexWholeMatch[];
           let fileTotalMatches = 0;
           let fileTruncated: boolean;
           let fileTooManyMatches = false;
           let fileTimedOut = false;
 
           if (regexWorker) {
+            const hardBudgetMs = regexHardTimeoutMs(content.length, perLineTimeoutMs);
+            // Leave headroom so cooperative timedOut fires before hard termination.
+            const cooperativeBudgetMs = Math.max(50, Math.floor(hardBudgetMs * 0.75));
             try {
               const outcome = await regexWorker.preview(
                 {
                   source: re.source,
                   flags: re.flags,
                   replacement,
-                  lines,
+                  content,
                   maxMatches,
                   maxMatchesPerLine: MAX_MATCHES_PER_LINE,
-                  maxLineLength: MAX_LINE_BYTES,
-                  perLineTimeoutMs,
+                  budgetMs: cooperativeBudgetMs,
                   maxCount: MAX_PROJECT_REPLACE_MATCHES,
                 },
-                regexHardTimeoutMs(lines.length, perLineTimeoutMs)
+                hardBudgetMs
               );
               rawMatches = outcome.matches;
               fileTotalMatches = outcome.totalMatches;
@@ -298,16 +304,13 @@ export function registerSearchReplaceHandlers(): void {
           } else {
             rawMatches = [];
             const fileDeadline = Date.now() + perLineTimeoutMs * lines.length;
+            let runningOffset = 0;
             for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
               if (Date.now() > fileDeadline) {
                 fileTimedOut = true;
                 break;
               }
               const rawLine = lines[lineIndex]!;
-              if (rawLine.length > MAX_LINE_BYTES) {
-                fileTimedOut = true;
-                continue;
-              }
               let lineMatches = 0;
               for (const m of rawLine.matchAll(re)) {
                 fileTotalMatches += 1;
@@ -319,6 +322,7 @@ export function registerSearchReplaceHandlers(): void {
                   rawMatches.push({
                     lineIndex,
                     index: m.index,
+                    offset: runningOffset + m.index,
                     text: m[0],
                     replacement,
                   });
@@ -326,44 +330,21 @@ export function registerSearchReplaceHandlers(): void {
                 }
               }
               if (fileTooManyMatches) break;
+              runningOffset += rawLine.length + 1;
             }
             fileTruncated = fileTotalMatches > rawMatches.length;
           }
 
           for (const m of rawMatches) {
-            const rawLine = lines[m.lineIndex]!;
-            const PREVIEW_BUDGET = 240;
-            const previewStart = Math.max(0, m.index - 80);
-            const previewEnd = Math.min(
-              rawLine.length,
-              previewStart + PREVIEW_BUDGET
-            );
-            const preview = rawLine.slice(previewStart, previewEnd);
-            // Substitute only this match so earlier replacements on the
-            // same line cannot shift the offsets of later ones.
-            const replacedLine =
-              rawLine.slice(0, m.index) +
-              m.replacement +
-              rawLine.slice(m.index + m.text.length);
-            const replacedPreviewEnd = Math.min(
-              replacedLine.length,
-              previewStart + PREVIEW_BUDGET
-            );
-            fileMatches.push({
-              line: m.lineIndex + 1,
-              column: m.index + 1,
-              preview,
-              matchStart: m.index - previewStart,
-              matchEnd: m.index - previewStart + m.text.length,
-              replacedPreview: replacedLine.slice(previewStart, replacedPreviewEnd),
-              replacement: m.replacement,
-            });
+            fileMatches.push(toReplacePreviewMatch(m, lines, content));
           }
 
           if (fileMatches.length > 0) {
+            const contentHash = createHash('sha256').update(content).digest('hex');
             results.push({
               relativePath: asRelativePath(fileRelativePath),
               matches: fileMatches,
+              contentHash,
               totalMatches: fileTotalMatches,
               ...(fileTruncated ? { truncated: true } : {}),
               ...(fileTooManyMatches ? { tooManyMatches: true } : {}),
@@ -442,6 +423,12 @@ export function registerSearchReplaceHandlers(): void {
       if (content.slice(0, 1024).includes(NUL)) {
         return { ok: false, replaced: 0, reason: 'binary' };
       }
+      if (typeof safeOptions.expectedHash === 'string') {
+        const currentHash = createHash('sha256').update(content).digest('hex');
+        if (currentHash !== safeOptions.expectedHash) {
+          return { ok: false, replaced: 0, reason: 'file-changed' };
+        }
+      }
 
       let replaced = 0;
       let next: string;
@@ -461,10 +448,13 @@ export function registerSearchReplaceHandlers(): void {
               content,
               maxCount: MAX_PROJECT_REPLACE_MATCHES,
             },
-            regexHardTimeoutMs(content.split('\n').length, perLineTimeoutMs)
+            regexHardTimeoutMs(content.length, perLineTimeoutMs)
           );
           if (outcome.tooManyMatches) {
             return { ok: false, replaced: 0, reason: 'too-many-matches' };
+          }
+          if (outcome.limitExceeded) {
+            return { ok: false, replaced: 0, reason: 'too-large' };
           }
           replaced = outcome.replaced;
           next = outcome.next;
@@ -520,6 +510,22 @@ export function registerSearchReplaceHandlers(): void {
           /* best-effort */
         }
         return { ok: false, replaced: 0, reason: 'write-error' };
+      }
+
+      // Re-verify expectedHash immediately before rename so edits made while
+      // the regex worker ran cannot be silently overwritten.
+      if (typeof safeOptions.expectedHash === 'string') {
+        try {
+          const latest = await readFile(absolutePath, 'utf8');
+          const latestHash = createHash('sha256').update(latest).digest('hex');
+          if (latestHash !== safeOptions.expectedHash) {
+            await unlink(tmpPath).catch(() => {});
+            return { ok: false, replaced: 0, reason: 'file-changed' };
+          }
+        } catch {
+          await unlink(tmpPath).catch(() => {});
+          return { ok: false, replaced: 0, reason: 'file-changed' };
+        }
       }
 
       const renameWithRetry = async (): Promise<boolean> => {

@@ -1,6 +1,7 @@
 import { flushNotebookDocumentDrafts } from './notebookDocumentDrafts';
 import { useEditorStore } from './editorStore';
 import { useSessionStore } from './sessionStore';
+import { useSettingsStore } from './settingsStore';
 import { useUIStore } from './uiStore';
 
 /** Drop dirty drafts on disk-backed code tabs when the user explicitly chooses Don't Save on quit. */
@@ -12,6 +13,7 @@ export function discardDirtyFileDraftsBeforeQuit(tabIds: readonly string[]): voi
       editor.markSaved(id);
     }
   }
+  if (useSettingsStore.getState().restoreSessionMode === 'never') return;
   useSessionStore.getState().saveSession();
 }
 

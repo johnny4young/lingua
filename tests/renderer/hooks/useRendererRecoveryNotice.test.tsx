@@ -57,6 +57,25 @@ describe('useRendererRecoveryNotice', () => {
     expect(notice.actions).toHaveLength(1);
     notice.actions?.[0]?.onClick();
     expect(restoreSpy).toHaveBeenCalledTimes(1);
+
+    // The sticky notice outlives a restore from Start, which must not add the tabs again.
+    useEditorStore.setState({
+      tabs: [{ id: 't', name: 'app.ts', language: 'typescript', content: '', isDirty: false }],
+    });
+    notice.actions?.[0]?.onClick();
+    expect(restoreSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers no restore when boot already restores the session', async () => {
+    consumeRendererRecovery.mockResolvedValueOnce({ reason: 'crashed', crashedAt: 12345 });
+    useSettingsStore.setState({ restoreSessionMode: 'always' });
+    useSessionStore.setState({
+      savedTabs: [{ name: 'app.ts', language: 'typescript', content: 'const x = 1;' }],
+      savedActiveIndex: 0,
+    });
+    render(<Harness />);
+    await waitFor(() => expect(useUIStore.getState().statusNotice).not.toBeNull());
+    expect(useUIStore.getState().statusNotice?.actions).toBeUndefined();
   });
 
   it('does nothing when no recovery notice is pending', async () => {

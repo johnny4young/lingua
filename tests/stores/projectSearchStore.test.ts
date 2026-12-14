@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useProjectSearchStore } from '@/stores/projectSearchStore';
+import { useSettingsStore } from '@/stores/settingsStore';
 import i18next from 'i18next';
 
 const mockSearchInFiles = vi.fn();
@@ -159,5 +160,38 @@ describe('projectSearchStore', () => {
     expect(state.status).toBe('idle');
     expect(state.results).toEqual([]);
     expect(state.rootId).toBeNull();
+    expect(state.filesCapped).toBe(false);
+    expect(state.timedOut).toBe(false);
+  });
+
+  it('tracks filesCapped and timedOut from FsSearchResponse and forwards includeGitIgnored', async () => {
+    useSettingsStore.setState({ searchIncludeGitIgnored: true });
+    try {
+      mockSearchInFiles.mockResolvedValue({
+        results: [
+          {
+            relativePath: 'a.ts',
+            matches: [{ line: 1, column: 1, preview: 'foo', matchStart: 0, matchEnd: 3 }],
+          },
+        ],
+        filesCapped: true,
+        timedOut: true,
+      });
+
+      await useProjectSearchStore.getState().search('/project', 'foo');
+
+      expect(mockSearchInFiles).toHaveBeenCalledWith(
+        '/project',
+        '',
+        'foo',
+        expect.objectContaining({ includeGitIgnored: true })
+      );
+      const state = useProjectSearchStore.getState();
+      expect(state.filesCapped).toBe(true);
+      expect(state.timedOut).toBe(true);
+      expect(state.totalMatches).toBe(1);
+    } finally {
+      useSettingsStore.setState({ searchIncludeGitIgnored: false });
+    }
   });
 });

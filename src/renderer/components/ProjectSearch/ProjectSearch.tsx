@@ -11,6 +11,7 @@ import {
   type ProjectSearchResult,
 } from '../../stores/projectSearchStore';
 import { useProjectStore } from '../../stores/projectStore';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { useAnnounce } from '../../hooks/useAnnounce';
 import { PLAINTEXT_LANGUAGE, languageFromPath } from '../../utils/language';
 import { joinAbsolute } from '../../utils/filePath';
@@ -89,7 +90,10 @@ export function ProjectSearch({ onClose }: ProjectSearchProps) {
   const results = useProjectSearchStore((state) => state.results);
   const totalMatches = useProjectSearchStore((state) => state.totalMatches);
   const truncated = useProjectSearchStore((state) => state.truncated);
+  const filesCapped = useProjectSearchStore((state) => state.filesCapped);
+  const timedOut = useProjectSearchStore((state) => state.timedOut);
   const error = useProjectSearchStore((state) => state.error);
+  const searchIncludeGitIgnored = useSettingsStore((state) => state.searchIncludeGitIgnored);
 
   // Debounce query → search. Disabled when no project is active.
   useEffect(() => {
@@ -102,7 +106,7 @@ export function ProjectSearch({ onClose }: ProjectSearchProps) {
     }, SEARCH_DEBOUNCE_MS);
 
     return () => window.clearTimeout(timeout);
-  }, [query, currentProject, search]);
+  }, [query, currentProject, search, searchIncludeGitIgnored]);
 
   // Focus the input on mount.
   useEffect(() => {
@@ -228,6 +232,11 @@ export function ProjectSearch({ onClose }: ProjectSearchProps) {
 
   const hasQuery = query.trim().length > 0;
   const resultsSettledForQuery = resultsQuery === query;
+  const partialNoticeText = timedOut
+    ? t('projectSearch.partial.timedOut')
+    : filesCapped
+      ? t('projectSearch.partial.filesCapped')
+      : null;
   const showEmptyState =
     status === 'ready' && resultsSettledForQuery && results.length === 0 && hasQuery;
 
@@ -240,7 +249,7 @@ export function ProjectSearch({ onClose }: ProjectSearchProps) {
     if (status === 'error') {
       announce(t('projectSearch.error', { message: error ?? '' }));
     } else if (status === 'ready' && hasQuery) {
-      announce(
+      const baseAnnouncement =
         results.length === 0
           ? t('projectSearch.empty.noMatch', { query })
           : truncated
@@ -248,13 +257,16 @@ export function ProjectSearch({ onClose }: ProjectSearchProps) {
             : t('projectSearch.count', {
               count: totalMatches,
               files: results.length,
-            })
+            });
+      announce(
+        partialNoticeText ? `${baseAnnouncement} ${partialNoticeText}` : baseAnnouncement
       );
     }
   }, [
     status,
     totalMatches,
     truncated,
+    partialNoticeText,
     results.length,
     error,
     query,
@@ -296,6 +308,16 @@ export function ProjectSearch({ onClose }: ProjectSearchProps) {
           )}
           <Kbd>esc</Kbd>
         </div>
+
+        {status === 'ready' && resultsSettledForQuery && hasQuery && partialNoticeText && (
+          <div
+            data-testid="project-search-partial-notice"
+            className="mx-3 mt-2 flex items-center gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-caption text-foreground"
+          >
+            <span className="font-semibold text-warning">{t('projectSearch.partial.badge')}</span>
+            <span className="text-muted">{partialNoticeText}</span>
+          </div>
+        )}
 
         <div ref={listRef} className="max-h-[28rem] overflow-y-auto px-2 py-2">
           {showNoProject ? (
