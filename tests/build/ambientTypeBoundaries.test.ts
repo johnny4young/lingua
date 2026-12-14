@@ -41,6 +41,12 @@ import type {
   GitHeadWatcherFailurePayload as CanonicalGitHeadWatcherDiagnostic,
 } from '../../src/shared/gitTypes';
 import type {
+  FsSearchOptions as CanonicalFsSearchOptions,
+  FsSearchMatch as CanonicalFsSearchMatch,
+  FsSearchResult as CanonicalFsSearchResult,
+  FsSearchResponse as CanonicalFsSearchResponse,
+} from '../../src/shared/projectTextSearchTypes';
+import type {
   LicensePayload as CanonicalLicensePayload,
   LicenseVerificationResult as CanonicalLicenseVerificationResult,
 } from '../../src/shared/license';
@@ -139,7 +145,11 @@ const compatibilityProbe: [
   Assert<Equal<GitFileDiff, CanonicalGitFileDiff>>,
   Assert<Equal<GitHeadChangePayload, CanonicalGitHeadChangePayload>>,
   Assert<Equal<GitHeadWatcherFailurePayload, CanonicalGitHeadWatcherDiagnostic>>,
-] = Array.from({ length: 44 }, () => true) as never;
+  Assert<Equal<FsSearchOptions, CanonicalFsSearchOptions>>,
+  Assert<Equal<FsSearchMatch, CanonicalFsSearchMatch>>,
+  Assert<Equal<FsSearchResult, CanonicalFsSearchResult>>,
+  Assert<Equal<FsSearchResponse, CanonicalFsSearchResponse>>,
+] = Array.from({ length: 48 }, () => true) as never;
 
 const CANONICAL_ALIAS_NAMES = [
   'GoDetectResult',
@@ -194,7 +204,7 @@ const CANONICAL_ALIAS_NAMES = [
 
 describe('ambient desktop bridge type boundaries', () => {
   it('keeps every ambient alias exactly compatible with its canonical contract', () => {
-    expect(compatibilityProbe).toHaveLength(44);
+    expect(compatibilityProbe).toHaveLength(48);
   });
 
   it('keeps canonical bridge names as aliases instead of structural copies', () => {
