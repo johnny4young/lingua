@@ -215,6 +215,16 @@ describe('debugger IPC session lifecycle', () => {
     expect(lastGoSessionOptions?.env.GOTOOLCHAIN).toBe('go1.24.5');
     await handlers.get('debugger:go:stop')?.({ sender: owner }, 'go-pick');
 
+    lastGoSessionOptions = null;
+    spawnNativeRunMock.mockResolvedValueOnce({ stdout: '', stderr: 'toolchain not available', exitCode: 1 });
+    await expect(
+      handlers.get('debugger:go:start')?.(
+        { sender: owner },
+        { sessionId: 'go-bad', tabId: 'tab', fileName: 'main.go', source: 'package main\n', breakpoints: [1], userEnv: { GOTOOLCHAIN: 'go1.99.99' } }
+      )
+    ).resolves.toMatchObject({ kind: 'error', reason: 'command-failed', message: expect.stringContaining('GOTOOLCHAIN=go1.99.99') });
+    expect(lastGoSessionOptions).toBeNull();
+
     await handlers.get('debugger:rust:start')?.(
       { sender: owner },
       { sessionId: 'rust-pick', tabId: 'tab', fileName: 'main.rs', source: 'fn main() {}\n', breakpoints: [1], edition: '2021' }

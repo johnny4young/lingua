@@ -33,8 +33,16 @@ export function buildTempGoMod(moduleName: string, goVersion?: string): string {
 }
 
 /** Only the user's own variables can pick another Go, so a run never downloads one by surprise. */
-export function goToolchainOverride(userEnv?: Readonly<Record<string, string>>): { GOTOOLCHAIN?: string } {
-  return userGoToolchain(userEnv) ? {} : { GOTOOLCHAIN: 'local' };
+export function goToolchainOverride(userEnv?: Readonly<Record<string, string>>): { GOTOOLCHAIN: string } {
+  return { GOTOOLCHAIN: userGoToolchain(userEnv) || 'local' };
+}
+
+/** Why Go could not start, or null when the user did not pick a toolchain. */
+export function goToolchainFailure(userEnv?: Readonly<Record<string, string>>): string | null {
+  const toolchain = userGoToolchain(userEnv);
+  return toolchain
+    ? `Go could not use GOTOOLCHAIN=${toolchain}. Check that version and your connection.`
+    : null;
 }
 
 /** Naming a version can make the first `go` command download that toolchain. */

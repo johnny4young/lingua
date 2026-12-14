@@ -27,7 +27,7 @@ import {
   combinedAllowlist,
 } from '../runners/nativeEnv';
 import { spawnNativeRun } from '../runners/spawnNativeRun';
-import { buildTempGoMod, goProbeTimeoutMs, goToolchainOverride } from '../runners/toolchainVersions';
+import { buildTempGoMod, goProbeTimeoutMs, goToolchainFailure, goToolchainOverride } from '../runners/toolchainVersions';
 import { resolveCapabilityPath } from './projectCapabilities';
 import { typedHandle } from './typedHandle';
 import { onOwnerReset } from '../runners/ownerReset';
@@ -316,6 +316,11 @@ async function startSession(owner: WebContents, rawRequest: unknown): Promise<Go
     }
 
     const goVersion = await resolveGoDebugVersion(env, goProbeTimeoutMs(userEnv), signal);
+    const toolchainFailure = goVersion ? null : goToolchainFailure(userEnv);
+    if (toolchainFailure) {
+      await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+      return errorResponse('command-failed', toolchainFailure);
+    }
     await writeFile(path.join(tempDir, 'go.mod'), buildTempGoMod('lingua_debug', goVersion), {
       encoding: 'utf8',
       mode: 0o600,

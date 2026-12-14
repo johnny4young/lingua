@@ -96,6 +96,22 @@ describe('Go cancellation owns every preparation phase', () => {
     expect(mocks.write.mock.calls.find(([file]) => String(file).endsWith('go.mod'))?.[1]).toContain('go 1.24');
   });
 
+  it('checks availability on the installed Go, so only a cancellable compile can download', async () => {
+    await handler('go:detect')({ sender: owner() }, { GOTOOLCHAIN: 'go1.24.5', GOFLAGS: '-v' });
+    const { env, timeoutMs } = mocks.spawn.mock.calls[0]![0];
+    expect(env).toMatchObject({ GOTOOLCHAIN: 'local', GOFLAGS: '-v' });
+    expect(timeoutMs).toBe(5_000);
+  });
+
+  it('says which versions work when a downloaded toolchain has no wasm_exec.js', async () => {
+    mocks.read.mockImplementation(async (file: string) => {
+      if (String(file).endsWith('wasm_exec.js')) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      return Buffer.from([0]);
+    });
+    const result = await handler('go:compile')({ sender: owner() }, 'package main', { GOTOOLCHAIN: 'go1.22.5' }, undefined, 'a');
+    expect(result).toMatchObject({ kind: 'error', error: expect.stringContaining('go1.24 or newer') });
+  });
+
   it('names the chosen toolchain when go cannot use it', async () => {
     mocks.spawn.mockResolvedValue({ ...ok, exitCode: 1, stderr: 'go: download go1.99.99: toolchain not available' });
     const result = await handler('go:compile')({ sender: owner() }, 'package main', { GOTOOLCHAIN: 'go1.99.99' }, undefined, 'a');

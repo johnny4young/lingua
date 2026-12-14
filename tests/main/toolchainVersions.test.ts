@@ -42,8 +42,8 @@ describe('toolchainVersions', () => {
       for (const env of [undefined, {} as Record<string, string>, { GOTOOLCHAIN: '' }, { GOTOOLCHAIN: '  ' }]) {
         expect(goToolchainOverride(env)).toEqual({ GOTOOLCHAIN: 'local' });
       }
-      expect(goToolchainOverride({ GOTOOLCHAIN: 'go1.24.5' })).toEqual({});
-      expect(goToolchainOverride({ GOTOOLCHAIN: 'auto' })).toEqual({});
+      expect(goToolchainOverride({ GOTOOLCHAIN: 'go1.24.5' })).toEqual({ GOTOOLCHAIN: 'go1.24.5' });
+      expect(goToolchainOverride({ GOTOOLCHAIN: ' go1.24.5 ' })).toEqual({ GOTOOLCHAIN: 'go1.24.5' });
     });
 
     it('leaves time to download only when a version is named', () => {

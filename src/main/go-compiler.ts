@@ -45,7 +45,7 @@ import {
   type ToolchainProbe,
 } from './runners/toolchainBinary';
 import { isHostEnvOnly } from './runners/nativeEnv';
-import { buildTempGoMod, goProbeTimeoutMs, goToolchainOverride, userGoToolchain } from './runners/toolchainVersions';
+import { buildTempGoMod, goProbeTimeoutMs, goToolchainFailure, goToolchainOverride, userGoToolchain } from './runners/toolchainVersions';
 
 const WASM_EXEC_RELATIVE_PATHS = [
   ['lib', 'wasm', 'wasm_exec.js'],
@@ -65,7 +65,7 @@ export function getWasmExecCandidatePaths(goRoot: string): string[] {
 }
 
 export async function readWasmExecJs(
-  goRoot: string, signal?: AbortSignal
+  goRoot: string, signal?: AbortSignal, userToolchain = ''
 ): Promise<{ path: string; source: string }> {
   const checkedPaths: string[] = [];
 
@@ -90,6 +90,10 @@ export async function readWasmExecJs(
     }
   }
 
+  // Toolchains that go downloads leave out misc/, the only place older versions keep this file.
+  if (/^go\d/u.test(userToolchain)) {
+    throw new Error(`GOTOOLCHAIN=${userToolchain} has no WebAssembly support file to run with. Use go1.24 or newer, or install that version.`);
+  }
   throw new Error(
     `wasm_exec.js was not found in the Go installation (${checkedPaths.length} locations checked).`
   );
@@ -162,9 +166,8 @@ async function detectGo(userEnv?: Record<string, string>, signal?: AbortSignal):
     ? { installed: false, reason: 'missing', searched: toolchainSearchedPlaces('go'), error: 'Go is not installed. Install it from https://go.dev/dl/' }
     : {
         installed: false, reason: 'check-failed', timedOut: found.timedOut,
-        error: userGoToolchain(userEnv)
-          ? `Go could not use GOTOOLCHAIN=${userGoToolchain(userEnv)}. Check that version and your connection.`
-          : 'Go toolchain check failed. Detect again or inspect your local Go installation.',
+        error: goToolchainFailure(userEnv)
+          ?? 'Go toolchain check failed. Detect again or inspect your local Go installation.',
       };
 }
 
@@ -268,7 +271,7 @@ async function compileGoToWasm(
     if (signal.aborted) return stopped();
     // Preserve the typed-array IPC/worker transfer, not an expanded number[].
     const wasmBytes = new Uint8Array(wasmBuffer.buffer, wasmBuffer.byteOffset, wasmBuffer.byteLength);
-    const { source: wasmExecJs } = await readWasmExecJs(goRoot, signal);
+    const { source: wasmExecJs } = await readWasmExecJs(goRoot, signal, userGoToolchain(userEnv));
     if (signal.aborted) return stopped();
     return { success: true, kind: 'success', wasmBytes, wasmExecJs, goVersion };
   } catch (error) {
@@ -288,7 +291,9 @@ export function registerGoHandlers(): void {
   typedHandle('go:detect', async (event, userEnv?: unknown) => {
     if (userEnv !== undefined && !isStringRecord(userEnv)) return { installed: false, reason: 'check-failed', error: 'Invalid Go environment.' };
     const lifecycle = createNativeRunLifecycle(event.sender);
-    try { return publicGoDetection(await detectGo(userEnv, lifecycle.controller.signal)); }
+    // Stop only cancels a compile, so a toolchain download waits for that step.
+    const { GOTOOLCHAIN: _toolchain, ...env } = userEnv ?? {};
+    try { return publicGoDetection(await detectGo(env, lifecycle.controller.signal)); }
     finally { lifecycle.release(); }
   });
   typedHandle('go:choose-binary', async (event) => {
