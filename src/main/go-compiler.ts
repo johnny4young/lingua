@@ -45,7 +45,7 @@ import {
   type ToolchainProbe,
 } from './runners/toolchainBinary';
 import { isHostEnvOnly } from './runners/nativeEnv';
-import { buildTempGoMod, goProbeTimeoutMs, goToolchainOverride } from './runners/toolchainVersions';
+import { buildTempGoMod, goProbeTimeoutMs, goToolchainOverride, userGoToolchain } from './runners/toolchainVersions';
 
 const WASM_EXEC_RELATIVE_PATHS = [
   ['lib', 'wasm', 'wasm_exec.js'],
@@ -162,7 +162,9 @@ async function detectGo(userEnv?: Record<string, string>, signal?: AbortSignal):
     ? { installed: false, reason: 'missing', searched: toolchainSearchedPlaces('go'), error: 'Go is not installed. Install it from https://go.dev/dl/' }
     : {
         installed: false, reason: 'check-failed', timedOut: found.timedOut,
-        error: 'Go toolchain check failed. Detect again or inspect your local Go installation.',
+        error: userGoToolchain(userEnv)
+          ? `Go could not use GOTOOLCHAIN=${userGoToolchain(userEnv)}. Check that version and your connection.`
+          : 'Go toolchain check failed. Detect again or inspect your local Go installation.',
       };
 }
 

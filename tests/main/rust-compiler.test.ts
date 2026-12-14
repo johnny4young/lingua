@@ -119,7 +119,10 @@ describe('main rust compiler IPC registration', () => {
 type RustRunHandler = (
   event: unknown,
   sourceCode: string,
-  userEnv?: Record<string, string>
+  userEnv?: Record<string, string>,
+  messages?: undefined,
+  runId?: undefined,
+  edition?: string
 ) => Promise<{ success: boolean; exitCode: number }>;
 
 function createRunChild() {

@@ -32,21 +32,17 @@ export function buildTempGoMod(moduleName: string, goVersion?: string): string {
   return `module ${moduleName}\n\ngo ${goModVersionFromProbe(goVersion)}\n`;
 }
 
-/**
- * Lingua stays on the installed Go unless the user's own environment variables
- * choose a toolchain. The host's GOTOOLCHAIN is not read, so a run never
- * downloads one by surprise.
- */
+/** Only the user's own variables can pick another Go, so a run never downloads one by surprise. */
 export function goToolchainOverride(userEnv?: Readonly<Record<string, string>>): { GOTOOLCHAIN?: string } {
-  return userToolchain(userEnv) ? {} : { GOTOOLCHAIN: 'local' };
+  return userGoToolchain(userEnv) ? {} : { GOTOOLCHAIN: 'local' };
 }
 
 /** Naming a version can make the first `go` command download that toolchain. */
 export function goProbeTimeoutMs(userEnv?: Readonly<Record<string, string>>): number {
-  return /^go\d/u.test(userToolchain(userEnv)) ? GO_DOWNLOAD_TIMEOUT_MS : GO_PROBE_TIMEOUT_MS;
+  return /^go\d/u.test(userGoToolchain(userEnv)) ? GO_DOWNLOAD_TIMEOUT_MS : GO_PROBE_TIMEOUT_MS;
 }
 
-function userToolchain(userEnv?: Readonly<Record<string, string>>): string {
+export function userGoToolchain(userEnv?: Readonly<Record<string, string>>): string {
   const value: unknown = userEnv?.GOTOOLCHAIN;
   return typeof value === 'string' ? value.trim() : '';
 }

@@ -39,7 +39,7 @@ describe('toolchainVersions', () => {
 
   describe('Go toolchain choice', () => {
     it('stays on the installed Go unless the user names a toolchain', () => {
-      for (const env of [undefined, {}, { GOTOOLCHAIN: '' }, { GOTOOLCHAIN: '  ' }]) {
+      for (const env of [undefined, {} as Record<string, string>, { GOTOOLCHAIN: '' }, { GOTOOLCHAIN: '  ' }]) {
         expect(goToolchainOverride(env)).toEqual({ GOTOOLCHAIN: 'local' });
       }
       expect(goToolchainOverride({ GOTOOLCHAIN: 'go1.24.5' })).toEqual({});

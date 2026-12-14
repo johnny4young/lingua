@@ -96,6 +96,12 @@ describe('Go cancellation owns every preparation phase', () => {
     expect(mocks.write.mock.calls.find(([file]) => String(file).endsWith('go.mod'))?.[1]).toContain('go 1.24');
   });
 
+  it('names the chosen toolchain when go cannot use it', async () => {
+    mocks.spawn.mockResolvedValue({ ...ok, exitCode: 1, stderr: 'go: download go1.99.99: toolchain not available' });
+    const result = await handler('go:compile')({ sender: owner() }, 'package main', { GOTOOLCHAIN: 'go1.99.99' }, undefined, 'a');
+    expect(result).toMatchObject({ kind: 'error', error: expect.stringContaining('GOTOOLCHAIN=go1.99.99') });
+  });
+
   it('rejects duplicate IDs and a foreign sender cannot stop the owner', async () => {
     const held = deferred<typeof ok>();
     mocks.spawn.mockReturnValueOnce(held.promise);
