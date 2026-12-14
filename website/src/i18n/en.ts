@@ -35,7 +35,7 @@ export const en = {
     company: 'Company',
     tagline: 'Multi-language code runner for your desktop.',
     meta: 'Source-available. Telemetry off by default. Built by a solo developer.',
-    copyright: 'Lingua. Source-available under the Lingua Commercial License.',
+    copyright: 'Lingua. Source-available under FSL-1.1-MIT.',
     links: {
       home: 'Home',
       features: 'Features',
@@ -350,7 +350,7 @@ export const en = {
         },
         {
           name: 'Team',
-          price: '$3 / seat / mo',
+          price: '$7 / seat / mo',
           tag: 'Per seat',
           desc: 'Team seats, invoicing, and organization-friendly license handling.',
         },
@@ -371,10 +371,10 @@ export const en = {
   pricing: {
     title: 'Pricing — Lingua',
     description:
-      'Free, Monthly at $5/mo, Pro at $59 one-time, and Team at $3/seat/mo. Offline-verified license keys. Free paid access for verified students and educators.',
+      'Free, Monthly at $5/mo, Pro at $59 one-time, and Team at $7/seat/mo. Offline-verified license keys. Free paid access for verified students and educators.',
     eyebrow: 'Pricing',
     heading: 'Four tiers. Pay only for what you need.',
-    lede: 'Monthly is a $5/month subscription. Pro is $59 once for a perpetual paid unlock and 12 months of updates; renew only if you want later releases. Team is $3/seat/month with invoicing. Free covers three-tab scratchpads forever. License keys verify offline.',
+    lede: 'Monthly is a $5/month subscription. Pro is $59 once for a perpetual paid unlock and 12 months of updates; renew only if you want later releases. Team is $7/seat/month with invoicing. Free covers three-tab scratchpads forever. License keys verify offline.',
     trialCallout: {
       text: 'First time? Try Pro free for 14 days — no credit card.',
       linkText: 'How to start →',
@@ -387,7 +387,7 @@ export const en = {
       mostPopular: 'Most popular',
       disabled: 'Checkout coming soon',
       disabledTitle:
-        'Checkout URL not configured yet — set PUBLIC_LS_CHECKOUT_* env vars in Cloudflare Pages',
+        'Checkout URL not configured yet — set PUBLIC_POLAR_CHECKOUT_* env vars in Cloudflare Pages',
       educationTitle: 'Education',
       education:
         'Free Pro for one year, renewable. Open Lingua → Settings → Account → License → Educational license, enter your school email (any .edu domain plus .ac.uk, .edu.mx, .edu.au, .edu.ca, .edu.br, .ac.in), and confirm with the magic link we send. The token arrives by email and pastes itself into the app.',
@@ -445,7 +445,7 @@ export const en = {
         {
           id: 'team',
           name: 'Team',
-          price: '$3',
+          price: '$7',
           cadence: '/ seat / month',
           bestFor: 'Teams and agencies',
           features: ['Everything in Pro', 'Seat management', 'Invoicing'],
@@ -665,7 +665,7 @@ export const en = {
       },
       {
         title: 'About Lingua — 150 words',
-        body: 'Lingua is a commercial multi-language desktop code runner. JavaScript, TypeScript, Python, Ruby, Go, and Rust are first-class citizens — each with its own runner, templates, and inline results — and they live inside the same offline-first Monaco-powered app. Developer utilities (JSON formatter, regex tester, Base64, UUID, hash, timestamp converter, JWT decoder, color converter, diff viewer) are built in, so the app replaces the half-dozen browser tabs that usually sit alongside a code runner. Snippets, project indexing, quick-open, project search, and customizable shortcuts keep the workflow fast. Paid tiers (Monthly, one-time Pro, Team per seat) unlock via a signed license key verified offline — startup never waits on a server. Education access is free for verified students and teachers. The repository is source-available for evaluation and contributor review under the Lingua Commercial License.',
+        body: 'Lingua is a commercial multi-language desktop code runner. JavaScript, TypeScript, Python, Ruby, Go, and Rust are first-class citizens — each with its own runner, templates, and inline results — and they live inside the same offline-first Monaco-powered app. Developer utilities (JSON formatter, regex tester, Base64, UUID, hash, timestamp converter, JWT decoder, color converter, diff viewer) are built in, so the app replaces the half-dozen browser tabs that usually sit alongside a code runner. Snippets, project indexing, quick-open, project search, and customizable shortcuts keep the workflow fast. Paid tiers (Monthly, one-time Pro, Team per seat) unlock via a signed license key verified offline — startup never waits on a server. Education access is free for verified students and teachers. The repository is source-available for evaluation and contributor review under FSL-1.1-MIT.',
       },
       {
         title: 'Founder bio — 40 words',
@@ -679,7 +679,7 @@ export const en = {
     pricing: {
       title: 'Pricing',
       bodyStart:
-        'Four tiers — Free, Monthly at $5/mo, Pro at $59 one-time, Team at $3/seat/mo. Education is free for verified students and educators. See the',
+        'Four tiers — Free, Monthly at $5/mo, Pro at $59 one-time, Team at $7/seat/mo. Education is free for verified students and educators. See the',
       link: 'full pricing page',
       bodyEnd: 'for what each tier unlocks.',
     },

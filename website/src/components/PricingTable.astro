@@ -11,9 +11,9 @@ const { locale } = Astro.props;
 const copy = t(locale).pricing.table;
 
 type CheckoutEnvKey =
-  | 'PUBLIC_LS_CHECKOUT_PRO'
-  | 'PUBLIC_LS_CHECKOUT_PRO_LIFETIME'
-  | 'PUBLIC_LS_CHECKOUT_TEAM';
+  | 'PUBLIC_POLAR_CHECKOUT_PRO'
+  | 'PUBLIC_POLAR_CHECKOUT_PRO_LIFETIME'
+  | 'PUBLIC_POLAR_CHECKOUT_TEAM';
 type CheckoutEnvSource = 'import.meta.env' | 'process.env' | 'missing';
 type CheckoutEnvEntry = { key: CheckoutEnvKey; value: string | undefined; source: CheckoutEnvSource };
 
@@ -25,12 +25,12 @@ function checkoutEnvValue(key: CheckoutEnvKey, importMetaValue: string | undefin
 }
 
 const checkoutEnv: Record<PaidTier, CheckoutEnvEntry> = {
-  pro: checkoutEnvValue('PUBLIC_LS_CHECKOUT_PRO', import.meta.env.PUBLIC_LS_CHECKOUT_PRO),
+  pro: checkoutEnvValue('PUBLIC_POLAR_CHECKOUT_PRO', import.meta.env.PUBLIC_POLAR_CHECKOUT_PRO),
   pro_lifetime: checkoutEnvValue(
-    'PUBLIC_LS_CHECKOUT_PRO_LIFETIME',
-    import.meta.env.PUBLIC_LS_CHECKOUT_PRO_LIFETIME,
+    'PUBLIC_POLAR_CHECKOUT_PRO_LIFETIME',
+    import.meta.env.PUBLIC_POLAR_CHECKOUT_PRO_LIFETIME,
   ),
-  team: checkoutEnvValue('PUBLIC_LS_CHECKOUT_TEAM', import.meta.env.PUBLIC_LS_CHECKOUT_TEAM),
+  team: checkoutEnvValue('PUBLIC_POLAR_CHECKOUT_TEAM', import.meta.env.PUBLIC_POLAR_CHECKOUT_TEAM),
 };
 
 const urls: Record<PaidTier, string | null> = {
@@ -48,7 +48,7 @@ if (process.env.CF_PAGES === '1') {
     })
     .join(', ');
 
-  console.log(`[pricing] Lemon Squeezy checkout env: ${statuses}`);
+  console.log(`[pricing] Polar checkout env: ${statuses}`);
 }
 
 // `anchor` is each card's id; the desktop app links straight to the paid ones.
