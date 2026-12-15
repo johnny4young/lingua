@@ -39,4 +39,12 @@ describe('website deploy workflow', () => {
     expect(refreshStep).toContain('npm run check:release-snapshot -- "${release_args[@]}"');
     expect(refreshStep).not.toContain('continue-on-error');
   });
+
+  it('rebuilds on March 16 so the Early Adopter offer expires from the deployed site', () => {
+    const workflow = readFileSync(WORKFLOW_PATH, 'utf-8');
+    const triggers = workflow.match(/\non:\n[\s\S]*?(?=\n\S)/u)?.[0] ?? '';
+
+    expect(triggers).toMatch(/schedule:\n\s+- cron: '0 6 16 3 \*'/u);
+    expect(workflow).not.toMatch(/ref:\s/u);
+  });
 });

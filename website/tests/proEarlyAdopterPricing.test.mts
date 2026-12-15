@@ -4,65 +4,106 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-import { en } from '../src/i18n/en.ts';
-import { es } from '../src/i18n/es.ts';
+import { proOffer } from '../src/data/proPricing.ts';
+import { en, proOfferCopy as proOfferCopyEn } from '../src/i18n/en.ts';
+import { es, proOfferCopy as proOfferCopyEs } from '../src/i18n/es.ts';
 
 const websiteRoot = fileURLToPath(new URL('..', import.meta.url));
 const repoRoot = path.resolve(websiteRoot, '..');
 const read = (name: string) => readFileSync(path.join(repoRoot, name), 'utf8');
 
-test('Pro displays Early Adopter $39 with crossed-out $59 and March 15, 2027 deadline in EN and ES', () => {
-  for (const [locale, copy, expectedDate, expectedPerpetual, expectedUpdates] of [
-    ['en', en, 'March 15, 2027', /Perpetual license/u, /12 months of updates/u],
-    ['es', es, '15 de marzo de 2027', /Licencia perpetua/u, /12 meses de actualizaciones/u],
-  ] as const) {
-    const proTier = copy.pricing.table.tiers.find((tier) => tier.id === 'pro_lifetime');
-    assert.ok(proTier && 'originalPrice' in proTier, `${locale}: Pro tier must declare originalPrice`);
-    assert.equal(proTier.price, '$39', `${locale}: Pro Early Adopter price must be $39`);
-    assert.equal(proTier.originalPrice, '$59', `${locale}: Pro regular price must stay $59`);
-    assert.equal(proTier.promoTag, 'Early Adopter', `${locale}: Pro promo tag must name Early Adopter`);
-    assert.ok(proTier.promoNote.includes(expectedDate), `${locale}: Pro promo note must include ${expectedDate}`);
-    assert.match(proTier.bestFor, expectedPerpetual, `${locale}: Pro bestFor must highlight perpetual license`);
-    assert.match(proTier.bestFor, expectedUpdates, `${locale}: Pro bestFor must highlight 12 months of updates`);
+const LAST_INSTANT = new Date('2027-03-15T23:59:59Z');
+const FIRST_AFTER = new Date('2027-03-16T00:00:00Z');
 
-    const teaserPro = copy.home.pricingTeaser.tiers.find((tier) => tier.name === 'Pro');
-    assert.ok(teaserPro && 'originalPrice' in teaserPro, `${locale}: Home Pro teaser must declare originalPrice`);
-    assert.match(teaserPro.price, /\$39/u, `${locale}: Home Pro teaser must show $39`);
-    assert.equal(teaserPro.originalPrice, '$59', `${locale}: Home Pro teaser must keep $59`);
-    assert.ok(teaserPro.desc.includes(expectedDate), `${locale}: Home Pro teaser must include ${expectedDate}`);
+const locales = [
+  ['en', proOfferCopyEn, 'March 15, 2027'],
+  ['es', proOfferCopyEs, '15 de marzo de 2027'],
+] as const;
+
+test('the offer is active through the last second of March 15, 2027 UTC and then falls back to $59', () => {
+  const during = proOffer(LAST_INSTANT);
+  assert.equal(during.active, true);
+  assert.equal(during.price, '$39');
+  assert.equal(during.regularPrice, '$59');
+  assert.equal(during.validUntil, '2027-03-15');
+  assert.deepEqual(during.endsOn, { en: 'March 15, 2027', es: '15 de marzo de 2027' });
+
+  const after = proOffer(FIRST_AFTER);
+  assert.equal(after.active, false);
+  assert.equal(after.price, '$59');
+});
+
+test('while active, every Pro surface shows $39 with the regular $59 and the deadline', () => {
+  for (const [locale, proOfferCopy, date] of locales) {
+    const copy = proOfferCopy(proOffer(LAST_INSTANT));
+    assert.equal(copy.table.price, '$39', locale);
+    assert.equal(copy.table.originalPrice, '$59', locale);
+    assert.equal(copy.table.promoTag, 'Early Adopter', locale);
+    assert.ok(copy.table.promoNote?.includes(date), `${locale}: promo note must include ${date}`);
+    assert.match(copy.teaser.price, /^\$39 /u, locale);
+    assert.equal(copy.teaser.originalPrice, '$59', locale);
+    assert.ok(copy.teaser.desc.includes(date), `${locale}: teaser must include ${date}`);
+    for (const key of ['seoPro', 'ledePro', 'pressPro', 'licensingFee'] as const) {
+      assert.ok(copy[key].includes('$39') && copy[key].includes('$59'), `${locale}: ${key} prices`);
+      assert.ok(copy[key].includes(date), `${locale}: ${key} must include ${date}`);
+    }
   }
 });
 
-test('pricing components render crossed-out original price without left accent bars', () => {
-  const pricingTable = read('website/src/components/PricingTable.astro');
-  const pricingTeaser = read('website/src/components/PricingTeaser.astro');
-
-  for (const [name, source] of [
-    ['PricingTable.astro', pricingTable],
-    ['PricingTeaser.astro', pricingTeaser],
-  ] as const) {
-    assert.match(source, /<del class="tier-price-original">/u, `${name}: must render semantic <del> for regular price`);
-    assert.match(source, /text-decoration:\s*line-through/u, `${name}: must style original price with line-through`);
-    assert.doesNotMatch(source, /border-left|border-inline-start/u, `${name}: must not add left accent bars`);
+test('after the end date, every Pro surface shows plain $59 with no badge, strike-through or deadline', () => {
+  for (const [locale, proOfferCopy] of locales) {
+    const copy = proOfferCopy(proOffer(FIRST_AFTER));
+    assert.equal(copy.table.price, '$59', locale);
+    assert.match(copy.teaser.price, /^\$59 /u, locale);
+    const serialized = JSON.stringify(copy);
+    assert.doesNotMatch(serialized, /\$39|Early Adopter|2027|originalPrice|promo/u, locale);
   }
 });
 
-test('press kit pricing one-pager stays synced with Early Adopter $39 and regular $59', () => {
+test('the built dictionaries read the shared offer', () => {
+  const offer = proOffer();
+  for (const [copy, proOfferCopy] of [
+    [en, proOfferCopyEn],
+    [es, proOfferCopyEs],
+  ] as const) {
+    const proTier = copy.pricing.table.tiers.find(tier => tier.id === 'pro_lifetime');
+    assert.equal(proTier?.price, proOfferCopy(offer).table.price);
+    assert.equal(proTier && 'originalPrice' in proTier, offer.active);
+  }
+});
+
+test('pages derive the offer instead of hardcoding it', () => {
+  for (const name of [
+    'website/src/pages/index.astro',
+    'website/src/pages/licensing.astro',
+    'website/src/pages/es/licensing.astro',
+  ]) {
+    const source = read(name);
+    assert.doesNotMatch(source, /\$39|'39'|2027-03-15/u, `${name}: must not hardcode the offer`);
+    assert.match(source, /proOffer/u, `${name}: must read the shared offer`);
+  }
+});
+
+test('pricing components render a semantic <del> without left accent bars', () => {
+  for (const name of ['PricingTable.astro', 'PricingTeaser.astro']) {
+    const source = read(`website/src/components/${name}`);
+    assert.match(source, /<del class="tier-price-original">/u, `${name}: must render <del>`);
+    assert.match(source, /text-decoration:\s*line-through/u, `${name}: must strike the price`);
+    assert.doesNotMatch(source, /border-left|border-inline-start/u, `${name}: no left accent bars`);
+  }
+});
+
+test('README and press kit state when the offer ends and stay synced', () => {
   const canonical = read('docs/press-kit/pricing-one-pager.md');
-  const vendored = read('website/src/content/press-kit/pricing-one-pager.md');
-
-  assert.equal(vendored, canonical);
+  assert.equal(read('website/src/content/press-kit/pricing-one-pager.md'), canonical);
   assert.match(canonical, /\$39/u);
   assert.match(canonical, /\$59/u);
   assert.match(canonical, /March 15, 2027/u);
   assert.match(canonical, /15 de marzo de 2027/u);
-});
 
-test('README quotes the Early Adopter price and deadline next to the regular price', () => {
   const proLine = read('README.md')
     .split('\n')
-    .find((line) => line.startsWith('- **Pro**'));
-
+    .find(line => line.startsWith('- **Pro**'));
   assert.ok(proLine, 'README must list the Pro tier');
   assert.match(proLine, /\$39/u);
   assert.match(proLine, /\$59/u);

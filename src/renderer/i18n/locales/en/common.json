@@ -1040,7 +1040,7 @@
   "plans.tier.monthly.cadence": "/ mo",
   "plans.tier.pro.name": "Pro",
   "plans.tier.pro.price": "$59",
-  "plans.tier.pro.cadence": "one-time · 12 mo updates",
+  "plans.tier.pro.cadence": "regular price · one-time · 12 mo updates",
   "plans.tier.team.name": "Team",
   "plans.tier.team.price": "$7",
   "plans.tier.team.cadence": "/ seat / mo",

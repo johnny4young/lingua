@@ -7,9 +7,13 @@ name: Deploy website (Cloudflare Pages)
 #
 # Triggers: changes under website/, changes to the content sources the site
 # vendors (CHANGELOG.md, docs/**), a published release (refresh changelog +
-# version badge), and manual dispatch.
+# version badge), manual dispatch, and a yearly rebuild on March 16 so the
+# Early Adopter offer (website/src/data/proPricing.ts) drops off the site the
+# day after it ends. Scheduled runs always build the default branch.
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '0 6 16 3 *'
   push:
     branches: [main]
     paths:
