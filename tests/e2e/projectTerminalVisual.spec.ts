@@ -154,4 +154,41 @@ test.describe('project terminal bilingual evidence', () => {
       expect(consoleErrors).toEqual([]);
     });
   }
+
+  for (const [locale, startLabel, expectedCount] of [
+    ['en', 'Start terminal', '1 / 2'],
+    ['es', 'Inicia la terminal', '1 / 2'],
+  ] as const) {
+    test(`${locale} paper light theme syncs terminal palette and search highlights`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      const consoleErrors: string[] = [];
+      page.on('console', message => {
+        if (message.type() === 'error') consoleErrors.push(message.text());
+      });
+      page.on('pageerror', error => consoleErrors.push(error.message));
+
+      await page.goto(`/?e2e=project-terminal&locale=${locale}&theme=paper&fontSize=16`);
+      await page.getByRole('button', { name: startLabel }).click();
+      await expectTerminalBufferContains(page, 'Project terminal ready');
+
+      const panel = page.getByTestId('project-terminal-panel');
+      await expect(panel).toHaveAttribute('data-terminal-theme', 'paper');
+      await expect(panel).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+
+      await page.getByTestId('project-terminal-search-trigger').click();
+      await page.getByTestId('project-terminal-search-input').fill('passed');
+      await expect(page.getByTestId('project-terminal-search-count')).toHaveText(expectedCount);
+      await page.waitForTimeout(150);
+
+      const paperPath = path.join(screenshotDir, `project-terminal-theme-paper-${locale}.png`);
+      await page.screenshot({ path: paperPath, fullPage: false, animations: 'disabled' });
+      await testInfo.attach(`project-terminal-theme-paper-${locale}.png`, {
+        path: paperPath,
+        contentType: 'image/png',
+      });
+      expect(consoleErrors).toEqual([]);
+    });
+  }
 });

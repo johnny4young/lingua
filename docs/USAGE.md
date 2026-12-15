@@ -294,7 +294,9 @@ The plugin model is intentionally manifest-only. There is no facility to load ar
   returns focus).
   **Clear** removes the renderer's current transcript; **Stop** (the square)
   terminates the owned PTY; **New session** stops the current shell, if any,
-  and starts a fresh one.
+  and starts a fresh one. The terminal's color palette, search highlights, and
+  monospace typography follow your active Lingua theme and editor font settings
+  live without restarting the shell.
 - `Cmd+click` (macOS) or `Ctrl+click` (Windows, Linux) opens a web link the
   shell prints, plain or as an OSC 8 hyperlink, in your browser; a plain click
   still selects text, and hovering a hyperlink shows where it goes. While the
