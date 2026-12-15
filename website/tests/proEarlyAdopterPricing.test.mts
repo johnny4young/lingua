@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-import { proOffer } from '../src/data/proPricing.ts';
+import { proOffer, proOfferJsonLd } from '../src/data/proPricing.ts';
 import { en, proOfferCopy as proOfferCopyEn } from '../src/i18n/en.ts';
 import { es, proOfferCopy as proOfferCopyEs } from '../src/i18n/es.ts';
 
@@ -93,19 +93,41 @@ test('pricing components render a semantic <del> without left accent bars', () =
   }
 });
 
-test('README and press kit state when the offer ends and stay synced', () => {
+test('the Pro Offer JSON-LD carries $39 and priceValidUntil only while the offer is active', () => {
+  const during = proOfferJsonLd(proOffer(LAST_INSTANT));
+  assert.equal(during.price, '39');
+  assert.equal(during.priceValidUntil, '2027-03-15');
+
+  const after = proOfferJsonLd(proOffer(FIRST_AFTER));
+  assert.equal(after.price, '59');
+  assert.ok(!('priceValidUntil' in after), 'priceValidUntil must disappear after the end date');
+  for (const offer of [during, after]) {
+    assert.equal(offer['@type'], 'Offer');
+    assert.equal(offer.name, 'Pro');
+    assert.equal(offer.priceCurrency, 'USD');
+  }
+});
+
+// Static copy cannot expire, so it only has to keep $59 and pair any $39 with its end date.
+function assertOfferStaysDated(text: string, label: string, endDate: string) {
+  assert.match(text, /\$59/u, `${label}: must keep the regular $59`);
+  if (text.includes('$39')) {
+    assert.ok(text.includes(endDate), `${label}: $39 must appear next to ${endDate}`);
+  }
+}
+
+test('README and press kit keep $59 and date any $39, and stay synced', () => {
   const canonical = read('docs/press-kit/pricing-one-pager.md');
   assert.equal(read('website/src/content/press-kit/pricing-one-pager.md'), canonical);
-  assert.match(canonical, /\$39/u);
-  assert.match(canonical, /\$59/u);
-  assert.match(canonical, /March 15, 2027/u);
-  assert.match(canonical, /15 de marzo de 2027/u);
+
+  const proRows = canonical.split('\n').filter(line => line.startsWith('| Pro '));
+  assert.equal(proRows.length, 2, 'press kit must have an English and a Spanish Pro row');
+  assertOfferStaysDated(proRows[0], 'press kit (en)', 'March 15, 2027');
+  assertOfferStaysDated(proRows[1], 'press kit (es)', '15 de marzo de 2027');
 
   const proLine = read('README.md')
     .split('\n')
     .find(line => line.startsWith('- **Pro**'));
   assert.ok(proLine, 'README must list the Pro tier');
-  assert.match(proLine, /\$39/u);
-  assert.match(proLine, /\$59/u);
-  assert.match(proLine, /March 15, 2027/u);
+  assertOfferStaysDated(proLine, 'README', 'March 15, 2027');
 });

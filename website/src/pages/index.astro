@@ -12,7 +12,7 @@ import PricingTeaser from '~/components/PricingTeaser.astro';
 import PrivacyCallout from '~/components/PrivacyCallout.astro';
 import FinalCTA from '~/components/FinalCTA.astro';
 import { SITE } from '~/lib/site';
-import { proOffer } from '~/data/proPricing';
+import { proOffer, proOfferJsonLd } from '~/data/proPricing';
 import { type Locale, localizePath, t } from '~/lib/i18n';
 
 interface Props {
@@ -24,8 +24,6 @@ const copy = t(locale);
 const description = locale === 'es'
   ? 'Lingua ejecuta JavaScript, TypeScript, Python, Ruby, Go y Rust en una app desktop offline-first. Editor Monaco, Vim mode, 31 utilidades developer y código source-available.'
   : SITE.description;
-
-const offer = proOffer();
 
 const jsonLd = {
   '@context': 'https://schema.org',
@@ -50,13 +48,7 @@ const jsonLd = {
         unitText: 'month',
       },
     },
-    {
-      '@type': 'Offer',
-      name: 'Pro',
-      price: String(offer.priceUsd),
-      priceCurrency: 'USD',
-      ...(offer.active ? { priceValidUntil: offer.validUntil } : {}),
-    },
+    proOfferJsonLd(proOffer()),
     {
       '@type': 'Offer',
       name: 'Team',
