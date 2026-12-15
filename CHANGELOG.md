@@ -9,6 +9,7 @@ The format follows Keep a Changelog and groups changes by release.
 ### Added
 - Integrated project terminal scrollback search (`@xterm/addon-search`): press `Cmd+F` (macOS) or `Ctrl+F` (Windows/Linux), or use the terminal header Search icon, to search terminal output with live match highlighting, match counts, case-sensitivity and regex toggles, `Enter`/`Shift+Enter` navigation, and `Esc` focus restoration without blocking `Cmd/Ctrl+Shift+F` project search.
 - Project terminal theme and typography synchronization: the terminal canvas, 16-color ANSI palette, cursor, selection, and search highlight decorations now follow Lingua's active shell theme (`Lingua Ink`, `Lingua Dark`, `Lingua Paper`, `Lingua Light`) with high-contrast palettes and xterm `minimumContrastRatio` enforcement, and editor font family/size changes update live without restarting the PTY.
+- Multi-session project terminal tabs: run up to 4 concurrent local shells per project inside the results dock with isolated non-reactive output streams, zero-remount tab switching, keyboard-accessible tab strip (`+`, per-tab close/stop/restart), and live active-shell count indicators in the dock tab and file tree footer.
 
 ## [2.6.0] — 2026-12-15
 

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 
 declare global {
@@ -188,6 +189,81 @@ test.describe('project terminal bilingual evidence', () => {
         path: paperPath,
         contentType: 'image/png',
       });
+      expect(consoleErrors).toEqual([]);
+    });
+  }
+
+  for (const [locale, startLabel] of [
+    ['en', 'Start terminal'],
+    ['es', 'Inicia la terminal'],
+  ] as const) {
+    test(`${locale} multi-session tabs run up to 4 concurrent shells without remounting`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      const consoleErrors: string[] = [];
+      page.on('console', message => {
+        if (message.type() === 'error') consoleErrors.push(message.text());
+      });
+      page.on('pageerror', error => consoleErrors.push(error.message));
+
+      await page.goto(`/?e2e=project-terminal&locale=${locale}`);
+      await page.getByRole('button', { name: startLabel }).click();
+      await expectTerminalBufferContains(page, 'Project terminal ready');
+      await expect(page.getByTestId('project-terminal-tab-1')).toHaveAttribute('aria-selected', 'true');
+
+      // Stamp tab 1 host node to prove switching tabs never unmounts xterm.
+      await page.getByTestId('project-terminal-xterm').evaluate(node => {
+        (node as HTMLElement).dataset.liveTabOne = 'preserved';
+      });
+
+      // Open tab 2 (Vite dev server) and verify active count badge + isolated output.
+      await page.getByTestId('project-terminal-new-tab').click();
+      await expect(page.getByTestId('project-terminal-tab-2')).toHaveAttribute('aria-selected', 'true');
+      await expectTerminalBufferContains(page, 'VITE v8.2.4');
+      await expect(page.getByTestId('bottom-panel-project-terminal-count')).toHaveText('2');
+
+      // Open tabs 3 and 4 to verify the 4-session cap disables the + button.
+      await page.getByTestId('project-terminal-new-tab').click();
+      await expect(page.getByTestId('project-terminal-tab-3')).toHaveAttribute('aria-selected', 'true');
+      await page.getByTestId('project-terminal-new-tab').click();
+      await expect(page.getByTestId('project-terminal-tab-4')).toHaveAttribute('aria-selected', 'true');
+      await expect(page.getByTestId('project-terminal-new-tab')).toBeDisabled();
+      await expect(page.getByTestId('bottom-panel-project-terminal-count')).toHaveText('4');
+
+      // Switch to tab 2 for visual evidence of multi-session strip + live dev server output.
+      await page.getByTestId('project-terminal-tab-2').click();
+      await expectTerminalBufferContains(page, 'VITE v8.2.4');
+      await page.waitForTimeout(150);
+
+      const tabsPath = path.join(screenshotDir, `project-terminal-tabs-${locale}.png`);
+      await page.screenshot({ path: tabsPath, fullPage: false, animations: 'disabled' });
+      await testInfo.attach(`project-terminal-tabs-${locale}.png`, {
+        path: tabsPath,
+        contentType: 'image/png',
+      });
+
+      // Verify zero WCAG 2.1 AA / ARIA violations on the multi-session terminal panel.
+      const axe = await new AxeBuilder({ page })
+        .include('[data-testid="project-terminal-panel"]')
+        .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+        .analyze();
+      expect(axe.violations).toEqual([]);
+
+      // Switch back to tab 1: original DOM node and transcript survived intact.
+      await page.getByTestId('project-terminal-tab-1').click();
+      await expect(page.getByTestId('project-terminal-xterm')).toHaveAttribute(
+        'data-live-tab-one',
+        'preserved'
+      );
+      await expectTerminalBufferContains(page, 'Project terminal ready');
+
+      // Closing tab 4 re-enables + and drops the badge count to 3.
+      await page.getByTestId('project-terminal-tab-4').click();
+      await page.getByTestId('project-terminal-close-tab').click();
+      await expect(page.getByTestId('project-terminal-tab-4')).toHaveCount(0);
+      await expect(page.getByTestId('project-terminal-new-tab')).toBeEnabled();
+      await expect(page.getByTestId('bottom-panel-project-terminal-count')).toHaveText('3');
       expect(consoleErrors).toEqual([]);
     });
   }

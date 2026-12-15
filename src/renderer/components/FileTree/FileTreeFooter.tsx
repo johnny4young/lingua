@@ -3,7 +3,10 @@ import { Check, ChevronRight, Search } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useShortcutLabel } from '../../hooks/useShortcutLabel';
 import { emitCommand } from '../../stores/commandBus';
-import { useProjectTerminalStore } from '../../stores/projectTerminalStore';
+import {
+  selectProjectTerminalSummary,
+  useProjectTerminalStore,
+} from '../../stores/projectTerminalStore';
 import { useUIStore } from '../../stores/uiStore';
 import { Kbd } from '../ui/chrome';
 import { TestTallyMark } from './TestTallyMark';
@@ -31,9 +34,13 @@ function FooterRow({ icon, label, testId, onClick, children }: { icon: ReactNode
 export function FileTreeFooter({ rootId, tests }: { rootId: RootId; tests: TestTally | null }) {
   const { t } = useTranslation();
   const searchShortcut = useShortcutLabel('nav-project-search');
-  // A shell left running for another project is not this project's terminal.
-  const terminalActive = useProjectTerminalStore(state => state.status === 'running' && state.rootId === rootId);
-  const shellName = useProjectTerminalStore(state => state.shellName);
+  // Shells left running for another project are not this project's terminals.
+  const runningCount = useProjectTerminalStore(
+    state => selectProjectTerminalSummary(state, rootId).runningCount
+  );
+  const shellName = useProjectTerminalStore(
+    state => selectProjectTerminalSummary(state, rootId).primaryShell
+  );
   const hasTests = Boolean(window.lingua?.projectTests);
   const hasTerminal = Boolean(window.lingua?.projectTerminal);
 
@@ -64,10 +71,11 @@ export function FileTreeFooter({ rootId, tests }: { rootId: RootId; tests: TestT
           testId="file-tree-footer-terminal"
           onClick={() => useUIStore.getState().openBottomPanel('project-terminal')}
         >
-          {terminalActive ? (
+          {runningCount > 0 ? (
             <span className="text-caption text-muted" data-testid="file-tree-footer-terminal-state">
-              {shellName ? `${shellName} · ` : ''}
-              {t('explorer.terminalActive')}
+              {runningCount > 1
+                ? t('explorer.terminalsActive', { count: runningCount })
+                : `${shellName ? `${shellName} · ` : ''}${t('explorer.terminalActive')}`}
             </span>
           ) : null}
         </FooterRow>

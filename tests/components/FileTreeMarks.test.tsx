@@ -133,7 +133,13 @@ describe('FileTree marks and project rows', () => {
     window.lingua = originalLingua;
     useGitStore.getState().clear();
     useProjectTestStore.setState({ rootId: null, cases: null });
-    useProjectTerminalStore.setState({ rootId: null, status: 'idle', shellName: null });
+    useProjectTerminalStore.setState({
+      rootId: null,
+      sessions: [],
+      activeSessionId: null,
+      status: 'idle',
+      shellName: null,
+    });
   });
 
   it('marks changed files and folders and sums the changes beside the branch', async () => {
@@ -297,6 +303,19 @@ describe('FileTree marks and project rows', () => {
     render(<FileTree />);
     expect(screen.getByTestId('file-tree-footer-terminal')).toBeTruthy();
     expect(screen.queryByTestId('file-tree-footer-terminal-state')).toBeNull();
+  });
+
+  it('shows the active terminal count when multiple shells are running for this project', () => {
+    useProjectTerminalStore.setState({
+      rootId: 'root-proj' as RootId,
+      sessions: [
+        { id: 'terminal-1', number: 1, status: 'running', sessionId: 's1', shellName: 'zsh', exit: null, error: null },
+        { id: 'terminal-2', number: 2, status: 'running', sessionId: 's2', shellName: 'zsh', exit: null, error: null },
+      ],
+      activeSessionId: 'terminal-1',
+    });
+    render(<FileTree />);
+    expect(screen.getByTestId('file-tree-footer-terminal-state').textContent).toBe('2 active');
   });
 
   it('flags a run that failed before any test ran', () => {

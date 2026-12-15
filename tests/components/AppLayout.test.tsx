@@ -288,6 +288,8 @@ describe('AppLayout responsive shell', () => {
     useProjectTerminalStore.setState({
       rootId: null,
       projectName: null,
+      sessions: [],
+      activeSessionId: null,
       status: 'idle',
       sessionId: null,
       shellName: null,

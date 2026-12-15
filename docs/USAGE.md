@@ -284,19 +284,23 @@ The plugin model is intentionally manifest-only. There is no facility to load ar
   Palette, or select **Terminal** in the results dock.
 - The panel first explains the trust boundary. Choose **Start terminal** to
   launch your default system shell in the approved project root. Opening a
-  folder or revealing the panel does not start a shell automatically.
-- The session continues while the results dock is hidden, and the Terminal tab
-  shows a green dot while it runs. Press `Cmd+F` (macOS) or `Ctrl+F`
+  folder or revealing the panel does not start a shell automatically. Use the
+  **+** button in the terminal tab strip to open up to 4 concurrent shells for
+  the project; each tab stays mounted across switches and closes independently.
+- Sessions continue while the results dock is hidden, and the Terminal tab
+  shows a green dot (plus the active count when more than one shell runs).
+  Press `Cmd+F` (macOS) or `Ctrl+F`
   (Windows, Linux; passed through to full-screen TUIs such as `vim` or `less`
   while in the alternate screen buffer) — or choose the header **Search** icon
-  — to search the terminal's scrollback with case-sensitivity and regex toggles
-  (`Enter` / `Shift+Enter` step through matches, `Esc` closes search and
-  returns focus).
-  **Clear** removes the renderer's current transcript; **Stop** (the square)
-  terminates the owned PTY; **New session** stops the current shell, if any,
-  and starts a fresh one. The terminal's color palette, search highlights, and
-  monospace typography follow your active Lingua theme and editor font settings
-  live without restarting the shell.
+  — to search the active terminal's scrollback with case-sensitivity and regex
+  toggles (`Enter` / `Shift+Enter` step through matches, `Esc` closes search
+  and returns focus).
+  **Clear** removes the active terminal's current transcript; **Stop** (the
+  square) terminates the active PTY while keeping its output visible; **New
+  session** stops the active shell, if any, and starts a fresh one in that tab.
+  The terminal's color palette, search highlights, and monospace typography
+  follow your active Lingua theme and editor font settings live without
+  restarting any shell.
 - `Cmd+click` (macOS) or `Ctrl+click` (Windows, Linux) opens a web link the
   shell prints, plain or as an OSC 8 hyperlink, in your browser; a plain click
   still selects text, and hovering a hyperlink shows where it goes. While the

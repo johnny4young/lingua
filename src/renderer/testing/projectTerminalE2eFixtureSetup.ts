@@ -13,35 +13,54 @@ const rootId = asRootId('e2e-project-terminal-root');
 export function prepareProjectTerminalE2eFixture(): void {
   let dataListener: ((event: { sessionId: string; data: string }) => void) | null = null;
   let exitListener: ((event: ProjectTerminalExitEvent) => void) | null = null;
-  const sessionId = 'e2e-project-terminal-session';
+  let nextSessionIndex = 0;
+  const activeSessions = new Set<string>();
+
+  const transcripts = [
+    '\u001b[36m$\u001b[0m git status -sb\r\n## \u001b[32mmain\u001b[0m...\u001b[31morigin/main\u001b[0m\r\n \u001b[31mM\u001b[0m src/cart/total.ts\r\n' +
+      '\u001b[36m$\u001b[0m pnpm vitest run\r\n' +
+      ' \u001b[32m✓\u001b[0m src/cart/tax.test.ts \u001b[2m(2 tests) 3ms\u001b[0m\r\n' +
+      ' \u001b[32m✓\u001b[0m src/cart/total.test.ts \u001b[2m(3 tests) 4ms\u001b[0m\r\n' +
+      ' \u001b[32m✓\u001b[0m src/checkout/shipping.test.ts \u001b[2m(1 test) 2ms\u001b[0m\r\n\r\n' +
+      ' \u001b[2mTest Files\u001b[0m  \u001b[32m3 passed\u001b[0m (3)\r\n' +
+      '      \u001b[2mTests\u001b[0m  \u001b[32m6 passed\u001b[0m (6)\r\n\r\n' +
+      '\u001b[36m$\u001b[0m node --version\r\nv26.13.1\r\n' +
+      '\u001b[32mProject terminal ready\u001b[0m\r\n',
+    '\u001b[36m$\u001b[0m pnpm dev\r\n' +
+      '  \u001b[32mVITE v8.2.4\u001b[0m  ready in 148 ms\r\n' +
+      '  ➜  Local:   \u001b[36mhttp://localhost:5173/\u001b[0m\r\n' +
+      '  \u001b[2mwatching src/ for changes…\u001b[0m\r\n',
+    '\u001b[36m$\u001b[0m pnpm run typecheck\r\n' +
+      ' \u001b[32m✓\u001b[0m tsc --noEmit (0 errors)\r\n',
+    '\u001b[36m$\u001b[0m git log -n 2 --oneline\r\n' +
+      '\u001b[33m956d1b8\u001b[0m feat(terminal): sync theme and typography\r\n' +
+      '\u001b[33mae5ad34\u001b[0m feat(terminal): add scrollback search\r\n',
+  ];
 
   window.lingua = {
     ...window.lingua,
     projectTerminal: {
       start: async () => {
+        if (activeSessions.size >= 4) {
+          return { ok: false, reason: 'session-limit' } as const;
+        }
+        const index = nextSessionIndex++;
+        const sessionId = `e2e-project-terminal-session-${index + 1}`;
+        activeSessions.add(sessionId);
+        const transcript = transcripts[index % transcripts.length]!;
         setTimeout(() => {
-          dataListener?.({
-            sessionId,
-            data:
-              '\u001b[36m$\u001b[0m git status -sb\r\n## \u001b[32mmain\u001b[0m...\u001b[31morigin/main\u001b[0m\r\n \u001b[31mM\u001b[0m src/cart/total.ts\r\n' +
-              '\u001b[36m$\u001b[0m pnpm vitest run\r\n' +
-              ' \u001b[32m✓\u001b[0m src/cart/tax.test.ts \u001b[2m(2 tests) 3ms\u001b[0m\r\n' +
-              ' \u001b[32m✓\u001b[0m src/cart/total.test.ts \u001b[2m(3 tests) 4ms\u001b[0m\r\n' +
-              ' \u001b[32m✓\u001b[0m src/checkout/shipping.test.ts \u001b[2m(1 test) 2ms\u001b[0m\r\n\r\n' +
-              ' \u001b[2mTest Files\u001b[0m  \u001b[32m3 passed\u001b[0m (3)\r\n' +
-              '      \u001b[2mTests\u001b[0m  \u001b[32m6 passed\u001b[0m (6)\r\n\r\n' +
-              '\u001b[36m$\u001b[0m node --version\r\nv26.13.1\r\n' +
-              '\u001b[32mProject terminal ready\u001b[0m\r\n',
-          });
+          if (!activeSessions.has(sessionId)) return;
+          dataListener?.({ sessionId, data: transcript });
         }, 20);
         return { ok: true, sessionId, shellName: 'zsh' } as const;
       },
       write: async () => ({ written: true }),
       resize: async () => ({ resized: true }),
       ack: () => undefined,
-      stop: async () => {
+      stop: async (targetSessionId: string) => {
+        activeSessions.delete(targetSessionId);
         exitListener?.({
-          sessionId,
+          sessionId: targetSessionId,
           exitCode: null,
           signal: null,
           reason: 'stopped',
@@ -95,10 +114,12 @@ export function prepareProjectTerminalE2eFixture(): void {
     activeBottomPanel: 'project-terminal',
     consoleVisible: true,
   });
-  projectTerminalStream.clear();
+  projectTerminalStream.clearAll();
   useProjectTerminalStore.setState({
     rootId,
     projectName: 'polyglot-checkout',
+    sessions: [],
+    activeSessionId: null,
     status: 'idle',
     sessionId: null,
     shellName: null,

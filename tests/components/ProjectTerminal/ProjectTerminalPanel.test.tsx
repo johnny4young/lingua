@@ -170,10 +170,12 @@ let resize: ReturnType<typeof vi.fn>;
 let ack: ReturnType<typeof vi.fn>;
 
 function resetStore() {
-  projectTerminalStream.clear();
+  projectTerminalStream.clearAll();
   useProjectTerminalStore.setState({
     rootId: binding.rootId,
     projectName: binding.projectName,
+    sessions: [],
+    activeSessionId: null,
     status: 'idle',
     sessionId: null,
     shellName: null,
@@ -755,6 +757,63 @@ describe('ProjectTerminalPanel', () => {
     } finally {
       frames.restore();
     }
+  });
+
+  it('supports up to 4 concurrent terminal tabs without remounting inactive panes', async () => {
+    const user = userEvent.setup();
+    let seq = 0;
+    start.mockImplementation(async () => ({
+      ok: true as const,
+      sessionId: `session-${++seq}`,
+      shellName: 'zsh',
+    }));
+
+    render(<ProjectTerminalPanel binding={binding} />);
+    await user.click(screen.getByTestId('project-terminal-start'));
+    await screen.findByTestId('project-terminal-tab-1');
+    expect(xterm.instances).toHaveLength(1);
+
+    // Add a second tab; first pane stays mounted and receives its own output independently.
+    await user.click(screen.getByTestId('project-terminal-new-tab'));
+    await screen.findByTestId('project-terminal-tab-2');
+    expect(xterm.instances).toHaveLength(2);
+    expect(xterm.instances[0]!.dispose).not.toHaveBeenCalled();
+
+    // Switch back via keyboard ArrowLeft on the tablist without stealing focus into xterm.
+    const tab1 = screen.getByTestId('project-terminal-tab-1');
+    const tab2 = screen.getByTestId('project-terminal-tab-2');
+    xterm.instances[0]!.focus.mockClear();
+    tab2.focus();
+    await user.keyboard('{ArrowLeft}');
+    expect(tab1.getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(tab1);
+    expect(xterm.instances[0]!.focus).not.toHaveBeenCalled();
+
+    // Tab and tabpanel ARIA wiring plus polite status region.
+    const panelId = tab1.getAttribute('aria-controls');
+    expect(panelId).toBeTruthy();
+    const tabPanel = document.getElementById(panelId!);
+    expect(tabPanel?.getAttribute('role')).toBe('tabpanel');
+    expect(tabPanel?.getAttribute('aria-labelledby')).toBe(tab1.id);
+    expect(screen.getByTestId('project-terminal-status').getAttribute('role')).toBe('status');
+
+    // Fill up to 4 tabs and verify the add button disables at the cap.
+    await user.click(screen.getByTestId('project-terminal-new-tab'));
+    await screen.findByTestId('project-terminal-tab-3');
+    await user.click(screen.getByTestId('project-terminal-new-tab'));
+    await screen.findByTestId('project-terminal-tab-4');
+    expect(screen.getByTestId('project-terminal-new-tab').hasAttribute('disabled')).toBe(true);
+
+    // Closing the active tab disposes only that pane and re-enables creating another.
+    await user.click(screen.getByTestId('project-terminal-close-tab'));
+    expect(screen.queryByTestId('project-terminal-tab-4')).toBeNull();
+    expect(screen.getByTestId('project-terminal-new-tab').hasAttribute('disabled')).toBe(false);
+
+    // Pressing Delete on a focused tab closes it as well.
+    const tab3 = screen.getByTestId('project-terminal-tab-3');
+    tab3.focus();
+    await user.keyboard('{Delete}');
+    expect(screen.queryByTestId('project-terminal-tab-3')).toBeNull();
   });
 
   it('localizes the start surface in neutral Latin American Spanish', async () => {
