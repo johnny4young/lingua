@@ -409,6 +409,18 @@ export function findChecksumsAsset(release: Release): ReleaseAsset | null {
   return release.assets.find(a => a.format === 'checksums') ?? null;
 }
 
+export function findSidecarAssets(release: Release): {
+  checksums: ReleaseAsset | null;
+  sbom: ReleaseAsset | null;
+  thirdPartyLicenses: ReleaseAsset | null;
+} {
+  return {
+    checksums: release.assets.find(a => a.format === 'checksums') ?? null,
+    sbom: release.assets.find(a => a.format === 'sbom') ?? null,
+    thirdPartyLicenses: release.assets.find(a => a.format === 'third-party-licenses') ?? null,
+  };
+}
+
 export function formatBytes(n: number | null): string {
   if (n == null || n <= 0) return '—';
   if (n < 1024) return `${n} B`;
