@@ -344,9 +344,10 @@ export const es = {
         },
         {
           name: 'Pro',
-          price: '$59 una vez',
-          tag: 'Pago único',
-          desc: 'Desbloqueo de pago perpetuo, sin factura recurrente y con 12 meses de actualizaciones incluidos.',
+          price: '$39 una vez',
+          originalPrice: '$59',
+          tag: 'Early Adopter',
+          desc: 'Licencia perpetua + 12 meses de actualizaciones incluidos. Precio Early Adopter hasta el 15 de marzo de 2027 (regular $59).',
         },
         {
           name: 'Team',
@@ -371,10 +372,10 @@ export const es = {
   pricing: {
     title: 'Precios — Lingua',
     description:
-      'Free, Mensual a $5/mes, Pro a $59 una vez y Team a $7/asiento/mes. Licencias verificadas offline. Acceso de pago gratis para estudiantes y docentes verificados.',
+      'Free, Mensual a $5/mes, Pro a $39 Early Adopter (regular $59 pago único, hasta el 15 de marzo de 2027) y Team a $7/asiento/mes. Licencias verificadas offline. Acceso de pago gratis para estudiantes y docentes verificados.',
     eyebrow: 'Precios',
     heading: 'Cuatro tiers. Paga solo por lo que necesitas.',
-    lede: 'Mensual es una suscripción de $5/mes. Pro cuesta $59 una vez por un desbloqueo de pago perpetuo y 12 meses de actualizaciones; renueva solo si quieres releases posteriores. Team cuesta $7/asiento/mes con facturación. Free cubre scratchpads de hasta tres pestañas para siempre. Las licencias se verifican offline.',
+    lede: 'Mensual es una suscripción de $5/mes. Pro cuesta $39 una vez para Early Adopters hasta el 15 de marzo de 2027 (regular $59) por una licencia perpetua y 12 meses de actualizaciones; renueva solo si quieres releases posteriores. Team cuesta $7/asiento/mes con facturación. Free cubre scratchpads de hasta tres pestañas para siempre. Las licencias se verifican offline.',
     trialCallout: {
       text: '¿Primera vez? Prueba Pro gratis 14 días — sin tarjeta de crédito.',
       linkText: 'Cómo empezar →',
@@ -385,6 +386,7 @@ export const es = {
     footnoteEnd: 'para ver el alcance exacto de lo que puedes hacer con el código.',
     table: {
       mostPopular: 'Más popular',
+      regularPriceLabel: 'Precio regular',
       disabled: 'Checkout próximamente',
       disabledTitle:
         'La URL de checkout no está configurada — define PUBLIC_POLAR_CHECKOUT_* en Cloudflare Pages',
@@ -430,12 +432,15 @@ export const es = {
         {
           id: 'pro_lifetime',
           name: 'Pro',
-          price: '$59',
+          price: '$39',
+          originalPrice: '$59',
           cadence: 'una vez',
-          bestFor: 'Paga una vez y conserva el tier de pago para siempre',
+          promoTag: 'Early Adopter',
+          promoNote: 'Válido hasta el 15 de marzo de 2027',
+          bestFor: 'Licencia perpetua + 12 meses de actualizaciones incluidos',
           features: [
             'Todo lo de Mensual',
-            'Desbloqueo de pago perpetuo',
+            'Licencia perpetua — tu acceso de pago nunca caduca',
             '12 meses de actualizaciones incluidos',
             'Renovación opcional para actualizaciones posteriores',
             'Soporte prioritario por email durante la ventana de actualizaciones',
@@ -681,7 +686,7 @@ export const es = {
     pricing: {
       title: 'Precios',
       bodyStart:
-        'Cuatro tiers: Free, Mensual a $5/mes, Pro a $59 una vez y Team a $7/asiento/mes. Education es gratis para estudiantes y docentes verificados. Consulta la',
+        'Cuatro tiers: Free, Mensual a $5/mes, Pro a $39 Early Adopter hasta el 15 de marzo de 2027 (regular $59 pago único) y Team a $7/asiento/mes. Education es gratis para estudiantes y docentes verificados. Consulta la',
       link: 'página completa de precios',
       bodyEnd: 'para ver qué desbloquea cada tier.',
     },
