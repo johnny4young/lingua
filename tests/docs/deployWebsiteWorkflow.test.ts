@@ -10,9 +10,9 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { proOffer } from '../../website/src/data/proPricing';
 
 const WORKFLOW_PATH = resolve(__dirname, '../../.github/workflows/deploy-website.yml');
+const PRO_PRICING_PATH = resolve(__dirname, '../../website/src/data/proPricing.ts');
 
 describe('website deploy workflow', () => {
   it('builds every localized route from the release snapshot validated earlier', () => {
@@ -46,7 +46,12 @@ describe('website deploy workflow', () => {
     const triggers = workflow.match(/\non:\n[\s\S]*?(?=\n\S)/u)?.[0] ?? '';
     const crons = [...triggers.matchAll(/- cron: '([^']+)'/gu)].flatMap(match => match[1] ?? []);
 
-    const endDay = new Date(`${proOffer().validUntil}T00:00:00Z`);
+    // The website is a standalone project, so read its source as text instead of importing it.
+    const pricingSource = readFileSync(PRO_PRICING_PATH, 'utf-8');
+    const endsAt = pricingSource.match(/PRO_OFFER_ENDS_AT = '(\d{4}-\d{2}-\d{2})T[\d:]+Z'/u)?.[1];
+    if (!endsAt) throw new Error('PRO_OFFER_ENDS_AT not found in website/src/data/proPricing.ts');
+
+    const endDay = new Date(`${endsAt}T00:00:00Z`);
     const dayAfter = new Date(endDay.getTime() + 24 * 60 * 60 * 1000);
     const firesDayAfter = (cron: string) => {
       const [minute = '', hours = '', dayOfMonth = '', month = '', dayOfWeek = ''] =
