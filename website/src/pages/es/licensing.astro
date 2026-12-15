@@ -1,5 +1,9 @@
 ---
 import Legal from '~/layouts/Legal.astro';
+import { proOffer } from '~/data/proPricing';
+import { proOfferCopy } from '~/i18n/es';
+
+const proCopy = proOfferCopy(proOffer());
 ---
 
 <Legal
@@ -35,10 +39,9 @@ import Legal from '~/layouts/Legal.astro';
 
   <h3>Pro</h3>
   <p>
-    Todo lo de Mensual, para siempre. El pago único ($39 precio Early Adopter hasta el 15 de marzo
-    de 2027; regular $59) incluye una licencia perpetua, 12 meses de actualizaciones y soporte
-    prioritario por email, sin factura recurrente. Renueva solo si quieres otra ventana de
-    actualizaciones; tu acceso de pago nunca caduca.
+    Todo lo de Mensual, para siempre. El pago único ({proCopy.licensingFee}) incluye una licencia
+    perpetua, 12 meses de actualizaciones y soporte prioritario por email, sin factura recurrente.
+    Renueva solo si quieres otra ventana de actualizaciones; tu acceso de pago nunca caduca.
   </p>
 
   <h3>Team</h3>

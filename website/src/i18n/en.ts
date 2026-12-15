@@ -1,3 +1,45 @@
+import { proOffer, type ProOffer } from '../data/proPricing.ts';
+
+/** Pro copy that changes when the Early Adopter offer ends. */
+export function proOfferCopy(offer: ProOffer) {
+  const { active, price, regularPrice } = offer;
+  const date = offer.endsOn.en;
+  return {
+    teaser: {
+      price: `${price} once`,
+      tag: active ? 'Early Adopter' : 'Pay once',
+      desc: active
+        ? `Perpetual license + 12 months of updates included. Early Adopter price through ${date} (regularly ${regularPrice}).`
+        : 'Perpetual license + 12 months of updates included.',
+      ...(active ? { originalPrice: regularPrice } : {}),
+    },
+    table: {
+      price,
+      ...(active
+        ? {
+            originalPrice: regularPrice,
+            promoTag: 'Early Adopter',
+            promoNote: `Valid through ${date}`,
+          }
+        : {}),
+    },
+    seoPro: active
+      ? `Pro at ${price} Early Adopter (regularly ${regularPrice} one-time, through ${date})`
+      : `Pro at ${price} one-time`,
+    ledePro: active
+      ? `Pro is ${price} one-time for Early Adopters through ${date} (regularly ${regularPrice}) for a perpetual license and 12 months of updates;`
+      : `Pro is ${price} once for a perpetual license and 12 months of updates;`,
+    pressPro: active
+      ? `Pro at ${price} Early Adopter through ${date} (regularly ${regularPrice} one-time)`
+      : `Pro at ${price} one-time`,
+    licensingFee: active
+      ? `${price} Early Adopter price through ${date}; regularly ${regularPrice}`
+      : price,
+  };
+}
+
+const proCopy = proOfferCopy(proOffer());
+
 export const en = {
   common: {
     languageSelect: 'Language',
@@ -344,10 +386,7 @@ export const en = {
         },
         {
           name: 'Pro',
-          price: '$39 once',
-          originalPrice: '$59',
-          tag: 'Early Adopter',
-          desc: 'Perpetual license + 12 months of updates included. Early Adopter price through March 15, 2027 (regularly $59).',
+          ...proCopy.teaser,
         },
         {
           name: 'Team',
@@ -372,10 +411,10 @@ export const en = {
   pricing: {
     title: 'Pricing — Lingua',
     description:
-      'Free, Monthly at $5/mo, Pro at $39 Early Adopter (regularly $59 one-time, through March 15, 2027), and Team at $7/seat/mo. Offline-verified license keys. Free paid access for verified students and educators.',
+      `Free, Monthly at $5/mo, ${proCopy.seoPro}, and Team at $7/seat/mo. Offline-verified license keys. Free paid access for verified students and educators.`,
     eyebrow: 'Pricing',
     heading: 'Four tiers. Pay only for what you need.',
-    lede: 'Monthly is a $5/month subscription. Pro is $39 one-time for Early Adopters through March 15, 2027 (regularly $59) for a perpetual license and 12 months of updates; renew only if you want later releases. Team is $7/seat/month with invoicing. Free covers three-tab scratchpads forever. License keys verify offline.',
+    lede: `Monthly is a $5/month subscription. ${proCopy.ledePro} renew only if you want later releases. Team is $7/seat/month with invoicing. Free covers three-tab scratchpads forever. License keys verify offline.`,
     trialCallout: {
       text: 'First time? Try Pro free for 14 days — no credit card.',
       linkText: 'How to start →',
@@ -432,11 +471,8 @@ export const en = {
         {
           id: 'pro_lifetime',
           name: 'Pro',
-          price: '$39',
-          originalPrice: '$59',
+          ...proCopy.table,
           cadence: 'one-time',
-          promoTag: 'Early Adopter',
-          promoNote: 'Valid through March 15, 2027',
           bestFor: 'Perpetual license + 12 months of updates included',
           features: [
             'Everything in Monthly',
@@ -684,7 +720,7 @@ export const en = {
     pricing: {
       title: 'Pricing',
       bodyStart:
-        'Four tiers — Free, Monthly at $5/mo, Pro at $39 Early Adopter through March 15, 2027 (regularly $59 one-time), Team at $7/seat/mo. Education is free for verified students and educators. See the',
+        `Four tiers — Free, Monthly at $5/mo, ${proCopy.pressPro}, Team at $7/seat/mo. Education is free for verified students and educators. See the`,
       link: 'full pricing page',
       bodyEnd: 'for what each tier unlocks.',
     },

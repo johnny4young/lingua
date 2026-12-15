@@ -12,6 +12,7 @@ import PricingTeaser from '~/components/PricingTeaser.astro';
 import PrivacyCallout from '~/components/PrivacyCallout.astro';
 import FinalCTA from '~/components/FinalCTA.astro';
 import { SITE } from '~/lib/site';
+import { proOffer, proOfferJsonLd } from '~/data/proPricing';
 import { type Locale, localizePath, t } from '~/lib/i18n';
 
 interface Props {
@@ -47,13 +48,7 @@ const jsonLd = {
         unitText: 'month',
       },
     },
-    {
-      '@type': 'Offer',
-      name: 'Pro',
-      price: '39',
-      priceCurrency: 'USD',
-      priceValidUntil: '2027-03-15',
-    },
+    proOfferJsonLd(proOffer()),
     {
       '@type': 'Offer',
       name: 'Team',
