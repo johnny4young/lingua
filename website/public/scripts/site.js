@@ -357,8 +357,36 @@
       const idleLabel = container.dataset.copyLabel || 'Copy';
       const successLabel = container.dataset.copySuccess || 'Copied';
       const errorLabel = container.dataset.copyError || 'Copy failed';
-      container.querySelectorAll('pre').forEach((pre) => {
-        attachCopyButton(pre, idleLabel, successLabel, errorLabel, 'code-copy-button');
+      container.querySelectorAll('.verify-cmd-box').forEach((box) => {
+        if (!(box instanceof HTMLElement) || box.dataset.copyBound === 'true') return;
+        const code = box.querySelector('pre code');
+        if (!(code instanceof HTMLElement)) return;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'code-copy-button';
+        button.textContent = idleLabel;
+        button.setAttribute('aria-label', idleLabel);
+        button.setAttribute('aria-live', 'polite');
+        let resetTimer;
+        const setLabel = (label) => {
+          button.textContent = label;
+          button.setAttribute('aria-label', label);
+        };
+        button.addEventListener('click', async () => {
+          try {
+            if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') throw new Error('clipboard unavailable');
+            await navigator.clipboard.writeText((code.textContent || '').trim());
+            setLabel(successLabel);
+          } catch {
+            setLabel(errorLabel);
+          }
+          window.clearTimeout(resetTimer);
+          resetTimer = window.setTimeout(() => {
+            setLabel(idleLabel);
+          }, 1600);
+        });
+        box.append(button);
+        box.dataset.copyBound = 'true';
       });
     });
   }

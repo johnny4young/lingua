@@ -28,10 +28,6 @@ const PLATFORMS = [
   { id: 'linux' as const,   label: 'Linux',   icon: 'terminal' },
 ];
 
-const winInstaller = downloadableAssets(grouped.windows).find(
-  (asset) => inferReleaseProduct(asset.name) === 'desktop'
-);
-
 function platformNote(id: string): string | undefined {
   return (copy.platformNotes as Record<string, string | undefined>)?.[id];
 }
@@ -138,29 +134,29 @@ function formatBadge(format: string): string {
         <div class="trust-links">
           {
             checksums && (
-              <a href={checksums.downloadUrl} class="trust-chip" rel="external noopener">
+              <span class="trust-chip">
                 <Icon name="lucide:file-check" aria-hidden="true" />
-                <span class="trust-chip-name">{checksums.name}</span>
+                <a href={checksums.downloadUrl} class="trust-chip-name" rel="external noopener">{checksums.name}</a>
                 <span class="trust-chip-size">{formatBytes(checksums.sizeBytes)}</span>
-              </a>
+              </span>
             )
           }
           {
             sbom && (
-              <a href={sbom.downloadUrl} class="trust-chip" rel="external noopener">
+              <span class="trust-chip">
                 <Icon name="lucide:package-check" aria-hidden="true" />
-                <span class="trust-chip-name">{copy.sbomLabel}</span>
+                <a href={sbom.downloadUrl} class="trust-chip-name" rel="external noopener">{copy.sbomLabel}</a>
                 <span class="trust-chip-size">{formatBytes(sbom.sizeBytes)}</span>
-              </a>
+              </span>
             )
           }
           {
             thirdPartyLicenses && (
-              <a href={thirdPartyLicenses.downloadUrl} class="trust-chip" rel="external noopener">
+              <span class="trust-chip">
                 <Icon name="lucide:scale" aria-hidden="true" />
-                <span class="trust-chip-name">{copy.licensesLabel}</span>
+                <a href={thirdPartyLicenses.downloadUrl} class="trust-chip-name" rel="external noopener">{copy.licensesLabel}</a>
                 <span class="trust-chip-size">{formatBytes(thirdPartyLicenses.sizeBytes)}</span>
-              </a>
+              </span>
             )
           }
         </div>
@@ -178,15 +174,8 @@ function formatBadge(format: string): string {
             <summary>{copy.verifySummary}</summary>
             <div class="verify-content">
               <p>{copy.downloadAlongside} <code>{checksums.name}</code> {copy.thenRun}</p>
-              <div class="verify-grid">
-                <div class="verify-cmd">
-                  <span class="verify-os">{copy.verifyMacLinux}</span>
-                  <pre><code>shasum -a 256 -c {checksums.name}</code></pre>
-                </div>
-                <div class="verify-cmd">
-                  <span class="verify-os">{copy.verifyWindows}</span>
-                  <pre><code>certutil -hashfile {winInstaller?.name ?? 'Lingua-win-x64.exe'} SHA256</code></pre>
-                </div>
+              <div class="verify-cmd-box">
+                <pre><code>shasum -a 256 -c {checksums.name}</code></pre>
               </div>
               <p class="verify-note">{copy.verifyNote}</p>
             </div>
@@ -470,6 +459,13 @@ function formatBadge(format: string): string {
     font-family: var(--font-mono);
     font-variation-settings: "MONO" 1;
     color: var(--color-text);
+    text-decoration: underline;
+    text-decoration-color: var(--color-accent-muted);
+    text-underline-offset: 3px;
+  }
+  .trust-chip-name:hover {
+    color: var(--color-accent);
+    text-decoration-color: var(--color-accent);
   }
   .trust-chip-size {
     font-family: var(--font-mono);
@@ -533,24 +529,10 @@ function formatBadge(format: string): string {
     color: var(--color-text-muted);
     font-size: var(--text-small);
   }
-  .verify-grid {
-    display: grid;
-    grid-template-columns: 1fr;
-    gap: 0.85rem;
-  }
-  .verify-cmd {
-    min-width: 0;
-  }
-  .verify-os {
-    display: block;
-    margin-bottom: 0.35rem;
-    font-family: var(--font-mono);
-    font-variation-settings: "MONO" 1;
-    font-size: var(--text-xs);
-    color: var(--color-text-subtle);
-  }
-  .verify-cmd pre {
+  .verify-cmd-box {
     position: relative;
+  }
+  .verify-cmd-box pre {
     margin: 0;
     background: var(--color-bg-sunken);
     border: 1px solid var(--color-border);
@@ -560,7 +542,7 @@ function formatBadge(format: string): string {
     font-size: var(--text-small);
     color: var(--color-accent);
   }
-  .verify-cmd :global(.code-copy-button) {
+  .verify-cmd-box :global(.code-copy-button) {
     position: absolute;
     top: 50%;
     right: 0.55rem;
@@ -574,7 +556,7 @@ function formatBadge(format: string): string {
     font-variation-settings: "MONO" 1;
     font-size: var(--text-xs);
   }
-  .verify-cmd :global(.code-copy-button:hover) {
+  .verify-cmd-box :global(.code-copy-button:hover) {
     color: var(--color-text);
     border-color: var(--color-accent);
   }
@@ -586,9 +568,6 @@ function formatBadge(format: string): string {
   @media (min-width: 768px) {
     .download-matrix {
       grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
-    .verify-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
 </style>

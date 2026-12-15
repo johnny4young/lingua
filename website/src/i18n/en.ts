@@ -643,11 +643,9 @@ export const en = {
       trustTitle: 'Verification & supply chain',
       sbomLabel: 'SBOM (CycloneDX)',
       licensesLabel: 'Third-party licenses',
-      verifySummary: 'Verify your download (SHA-256)',
+      verifySummary: 'Verify your download',
       downloadAlongside: 'Download',
       thenRun: 'alongside your installer, then run:',
-      verifyMacLinux: 'macOS / Linux',
-      verifyWindows: 'Windows (Command Prompt / PowerShell)',
       verifyNote:
         'macOS and Linux ship with shasum. On Windows use certutil -hashfile <file> SHA256 and compare against the listing.',
       checksumsLabel: 'Checksum file',
