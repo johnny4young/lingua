@@ -5,7 +5,7 @@ compatibility: Requires the Lingua CLI 1.3.0 or later on PATH, an agent that can
 license: FSL-1.1-MIT
 metadata:
   author: johnny4young
-  version: '2.5.0'
+  version: '2.6.0'
 ---
 
 # Verify with the Lingua CLI
