@@ -25,7 +25,7 @@ certutil -hashfile Lingua-2.6.0-win-x64.exe SHA256
 
 Desktop apps launched from macOS Dock, Spotlight, or a Linux desktop launcher often do not inherit shell modifications from `~/.zshrc` or `~/.bashrc`.
 
-- **Go and Rust:** Click **Detect again** in the Console, or open **Settings → Languages** and click **Choose binary…** to point directly to `go` or `rustc` (for example `~/.cargo/bin/rustc` or `/opt/homebrew/bin/go`).
+- **Go and Rust:** Click **Detect again** in the Console, or open **Settings → Languages** and click **Choose binary…** to point directly to `go` or `rustc` (for example `~/.cargo/bin/rustc` or `/usr/local/go/bin/go`).
 - **Go / Rust debuggers:** Confirm `dlv version` (Go) or `xcrun --find lldb-dap` / `lldb-dap --version` (Rust) succeeds in a terminal. Debuggers and language servers read from `PATH`.
 - **Node.js, Deno, Bun, system Ruby:** Ensure the binary is on the GUI `PATH`, then click **Retry detection** — no app restart needed.
 

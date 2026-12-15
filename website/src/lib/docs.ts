@@ -2,7 +2,7 @@ import type { CollectionEntry } from 'astro:content';
 import { type Locale, localizePath } from '~/lib/i18n';
 
 export const DOC_GROUPS = ['start', 'workspaces', 'guide', 'reference'] as const;
-export type DocGroup = (typeof DOC_GROUPS)[number];
+type DocGroup = (typeof DOC_GROUPS)[number];
 
 export interface DocSearchItem {
   href: string;

@@ -16,7 +16,7 @@
  * (`*.blockmap`, `latest-*.yml`) is filtered out.
  */
 
-import { loadCandidateChangelog, loadPublishedChangelog } from './changelog.ts';
+import { loadCandidateChangelog } from './changelog.ts';
 import packageJson from '../../../package.json' with { type: 'json' };
 import releaseSnapshot from '../data/latest-release.json' with { type: 'json' };
 import {
@@ -60,13 +60,6 @@ export interface Release {
   htmlUrl: string;
   assets: ReleaseAsset[];
   channel: string;
-}
-
-export interface OlderReleaseSummary {
-  version: string;
-  date: string;
-  notesExcerpt: string[];
-  changelogAnchor: string;
 }
 
 const RETRY_DELAYS_MS = [500, 1000, 2000];
@@ -313,38 +306,6 @@ export async function fetchLatestRelease(
   );
 }
 
-/**
- * Older releases are sourced from the committed changelog. The latest release
- * owns the download matrix; historical entries link to their changelog anchors.
- */
-export async function fetchOlderReleaseSummaries(
-  maxCount: number,
-  options: { excludeVersion?: string } = {}
-): Promise<OlderReleaseSummary[]> {
-  const entries = await loadPublishedChangelog();
-  const exclude = options.excludeVersion ? normalizeVersion(options.excludeVersion) : null;
-  return entries
-    .filter(e => e.version !== exclude)
-    .slice(0, maxCount)
-    .map(e => ({
-      version: e.version,
-      date: e.date,
-      notesExcerpt: excerptItems(e, 4),
-      changelogAnchor: changelogAnchor(e.version),
-    }));
-}
-
-function excerptItems(entry: { sections: { items: string[] }[] }, max: number): string[] {
-  const out: string[] = [];
-  for (const section of entry.sections) {
-    for (const item of section.items) {
-      out.push(item);
-      if (out.length >= max) return out;
-    }
-  }
-  return out;
-}
-
 // ────────────────────────────────────────────────────────────────────────────
 // Component helpers
 // ────────────────────────────────────────────────────────────────────────────
@@ -403,10 +364,6 @@ export function downloadableAssets(assets: ReleaseAsset[]): ReleaseAsset[] {
       (left, right) =>
         archRank[left.arch] - archRank[right.arch] || left.name.localeCompare(right.name)
     );
-}
-
-export function findChecksumsAsset(release: Release): ReleaseAsset | null {
-  return release.assets.find(a => a.format === 'checksums') ?? null;
 }
 
 export function findSidecarAssets(release: Release): {

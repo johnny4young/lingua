@@ -20,7 +20,7 @@ export type ChangelogCategory =
   | 'highlights'
   | 'other';
 
-export type ChangelogSection = {
+type ChangelogSection = {
   heading: string;
   items: string[];
 };
@@ -76,17 +76,6 @@ export async function findEntryForVersion(version: string): Promise<ChangelogEnt
   return publishedEntries.find(entry => entry.version === stripped) ?? null;
 }
 
-export function excerpt(entry: ChangelogEntry, maxItems = 4): string[] {
-  const out: string[] = [];
-  for (const section of entry.sections) {
-    for (const item of section.items) {
-      out.push(item);
-      if (out.length >= maxItems) return out;
-    }
-  }
-  return out;
-}
-
 export function sectionCategory(heading: string): ChangelogCategory {
   const normalized = heading.trim().toLowerCase();
   if (normalized === 'added' || normalized === 'features' || normalized === 'new') return 'added';
@@ -116,7 +105,7 @@ function decodeEntities(text: string): string {
     .replace(/&amp;/g, '&');
 }
 
-export function toPlainText(html: string): string {
+function toPlainText(html: string): string {
   return decodeEntities(stripTags(html))
     .replace(/\*([^*]+)\*/g, '$1')
     .replace(/\s+/g, ' ')

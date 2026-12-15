@@ -25,7 +25,7 @@ certutil -hashfile Lingua-2.6.0-win-x64.exe SHA256
 
 Las aplicaciones de escritorio abiertas desde el Dock de macOS, Spotlight o un lanzador en Linux a menudo no heredan cambios de `PATH` definidos en `~/.zshrc` o `~/.bashrc`.
 
-- **Go y Rust:** Haz clic en **Detectar de nuevo** en la Consola, o abre **Ajustes → Lenguajes** y usa **Elegir binario…** para señalar directamente `go` o `rustc` (por ejemplo `~/.cargo/bin/rustc` o `/opt/homebrew/bin/go`).
+- **Go y Rust:** Haz clic en **Detectar de nuevo** en la Consola, o abre **Ajustes → Lenguajes** y usa **Elegir binario…** para señalar directamente `go` o `rustc` (por ejemplo `~/.cargo/bin/rustc` o `/usr/local/go/bin/go`).
 - **Depuradores de Go y Rust:** Confirma en una terminal que `dlv version` (Go) o `xcrun --find lldb-dap` / `lldb-dap --version` (Rust) respondan. Los depuradores y servidores de lenguaje leen desde `PATH`.
 - **Node.js, Deno, Bun y Ruby del sistema:** Asegúrate de que el binario esté en el `PATH` de aplicaciones gráficas y haz clic en **Volver a comprobar** sin reiniciar Lingua.
 
