@@ -1,9 +1,17 @@
 ---
+import { Icon } from 'astro-icon/components';
 import Base from '~/layouts/Base.astro';
 import DownloadMatrix from '~/components/DownloadMatrix.astro';
-import { fetchLatestRelease, fetchOlderReleaseSummaries } from '~/lib/releases';
-import { findEntryForVersion, excerpt } from '~/lib/changelog';
+import { fetchLatestRelease } from '~/lib/releases';
+import {
+  type ChangelogCategory,
+  extractReleaseHighlights,
+  findEntryForVersion,
+  loadPublishedChangelog,
+  summarizeReleaseCounts,
+} from '~/lib/changelog';
 import { type Locale, localizePath, t } from '~/lib/i18n';
+import { SITE } from '~/lib/site';
 
 interface Props {
   locale?: Locale;
@@ -15,12 +23,43 @@ const latest = await fetchLatestRelease();
 if (!latest) {
   throw new Error(copy.zeroReleasesError);
 }
-const older = await fetchOlderReleaseSummaries(5, { excludeVersion: latest.version });
 
+const allPublished = await loadPublishedChangelog();
 const latestEntry = await findEntryForVersion(latest.version);
-const latestNotes = latestEntry ? excerpt(latestEntry, 4) : [];
+const latestCounts = latestEntry ? summarizeReleaseCounts(latestEntry) : null;
+const latestHighlights = latestEntry ? extractReleaseHighlights(latestEntry, 6) : [];
+
+const olderEntries = allPublished
+  .filter((entry) => entry.version !== latest.version)
+  .slice(0, 6)
+  .map((entry) => ({
+    version: entry.version,
+    date: entry.date,
+    counts: summarizeReleaseCounts(entry),
+    highlights: extractReleaseHighlights(entry, 3),
+    changelogAnchor: `/changelog#v${entry.version}`,
+  }));
 
 const publishedDate = new Date(latest.publishedAt).toLocaleDateString(copy.dates.locale, copy.dates.long);
+const githubReleaseUrl = `${SITE.social.githubUrl}/releases/tag/${latest.tag}`;
+
+const COUNT_ORDER: readonly ChangelogCategory[] = [
+  'highlights',
+  'added',
+  'changed',
+  'fixed',
+  'security',
+  'performance',
+];
+
+function countEntries(counts: ReturnType<typeof summarizeReleaseCounts> | null) {
+  if (!counts) return [];
+  return COUNT_ORDER.filter((cat) => (counts.byCategory[cat] ?? 0) > 0).map((cat) => ({
+    cat,
+    count: counts.byCategory[cat]!,
+    label: copy.categories[cat],
+  }));
+}
 ---
 
 <Base
@@ -28,71 +67,173 @@ const publishedDate = new Date(latest.publishedAt).toLocaleDateString(copy.dates
   description={copy.description(latest.version, publishedDate)}
   locale={locale}
 >
-  <article class="container section">
-    <header class="releases-head">
-      <p class="eyebrow">{copy.eyebrow}</p>
-      <h1>Lingua v{latest.version}</h1>
-      <p class="release-meta">{copy.stablePublished} {publishedDate}</p>
+  <article class="container section releases-page">
+    <header class="releases-hero">
+      <div class="hero-main">
+        <div class="hero-kicker">
+          <p class="eyebrow">{copy.eyebrow}</p>
+          <span class="stable-pill">{copy.stableBadge}</span>
+        </div>
+        <h1>Lingua v{latest.version}</h1>
+        <p class="release-meta">{copy.stablePublished} {publishedDate}</p>
+        {
+          latestCounts && (
+            <ul class="release-counts" aria-label={copy.whatsNew(latest.version)}>
+              {countEntries(latestCounts).map(({ cat, count, label }) => (
+                <li class={`count-pill cat-${cat}`}>
+                  <strong>{count}</strong>
+                  <span>{label}</span>
+                </li>
+              ))}
+            </ul>
+          )
+        }
+      </div>
+
+      <div class="hero-actions">
+        <a href={localizePath(locale, `/changelog#v${latest.version}`)} class="btn btn-secondary">
+          <Icon name="lucide:scroll-text" aria-hidden="true" />
+          {copy.fullChangelog}
+        </a>
+        <a href={githubReleaseUrl} class="btn btn-secondary" rel="external noopener">
+          <Icon name="lucide:github" aria-hidden="true" />
+          {copy.githubRelease}
+        </a>
+      </div>
     </header>
 
     <DownloadMatrix release={latest} showVerify={true} locale={locale} />
 
     {
-      latestNotes.length > 0 && (
-        <section class="notes">
-          <h2>{copy.whatsNew(latest.version)}</h2>
-          <ul>
-            {latestNotes.map((n) => <li set:html={n} />)}
+      latestHighlights.length > 0 && (
+        <section class="highlights-section" aria-labelledby="latest-highlights-heading">
+          <header class="section-head">
+            <div>
+              <h2 id="latest-highlights-heading">{copy.whatsNew(latest.version)}</h2>
+              <p>{copy.whatsNewLede}</p>
+            </div>
+            <a href={localizePath(locale, `/changelog#v${latest.version}`)} class="more-link">
+              {latestCounts ? copy.allChanges(latest.version, latestCounts.total) : copy.fullChangelog}
+              <Icon name="lucide:arrow-right" aria-hidden="true" />
+            </a>
+          </header>
+
+          <ul class="highlights-grid">
+            {
+              latestHighlights.map((item) => (
+                <li class="highlight-card">
+                  <span class={`cat-badge cat-${item.category}`}>{copy.categories[item.category]}</span>
+                  <h3>{item.lead}</h3>
+                  {item.summary && <p>{item.summary}</p>}
+                </li>
+              ))
+            }
           </ul>
-          <p>
-            <a href={localizePath(locale, `/changelog#v${latest.version}`)} class="more-link">{copy.fullChangelog}</a>
-          </p>
         </section>
       )
     }
 
     {
-      older.length > 0 && (
-        <details class="older">
-          <summary>{copy.older(older.length)}</summary>
-          <ul class="older-list">
+      olderEntries.length > 0 && (
+        <section class="older-section" aria-labelledby="older-releases-heading">
+          <header class="section-head">
+            <div>
+              <h2 id="older-releases-heading">{copy.olderTitle}</h2>
+              <p>{copy.olderLede}</p>
+            </div>
+            <a href={localizePath(locale, '/changelog#shipped')} class="more-link">
+              {copy.browseAllChangelog(allPublished.length)}
+              <Icon name="lucide:arrow-right" aria-hidden="true" />
+            </a>
+          </header>
+
+          <ol class="older-list">
             {
-              older.map((entry) => (
-                <li>
-                  <header>
-                    <h3>v{entry.version}</h3>
-                    <span>{new Date(`${entry.date}T00:00:00Z`).toLocaleDateString(copy.dates.locale, copy.dates.short)}</span>
-                  </header>
-                  {
-                    entry.notesExcerpt.length > 0 && (
-                      <ul class="older-notes">
-                        {entry.notesExcerpt.map((n) => <li set:html={n} />)}
-                      </ul>
-                    )
-                  }
-                  <p>
-                    <a href={localizePath(locale, entry.changelogAnchor)} class="more-link">{copy.viewInChangelog(entry.version)}</a>
-                  </p>
+              olderEntries.map((entry) => (
+                <li class="older-row">
+                  <details class="older-disclosure">
+                    <summary>
+                      <span class="older-ver">v{entry.version}</span>
+                      <time datetime={entry.date} class="older-date">
+                        {new Date(`${entry.date}T12:00:00Z`).toLocaleDateString(copy.dates.locale, { ...copy.dates.short, timeZone: 'UTC' })}
+                      </time>
+                      <span class="older-pills">
+                        {countEntries(entry.counts).slice(0, 3).map(({ cat, count, label }) => (
+                          <span class={`mini-pill cat-${cat}`}>{count} {label}</span>
+                        ))}
+                      </span>
+                    </summary>
+                    <div class="older-body">
+                      {
+                        entry.highlights.length > 0 && (
+                          <ul class="older-highlights">
+                            {entry.highlights.map((h) => (
+                              <li>
+                                <strong>{h.lead}</strong>
+                                {h.summary && <span>{h.summary}</span>}
+                              </li>
+                            ))}
+                          </ul>
+                        )
+                      }
+                      <p class="older-foot">
+                        <a href={localizePath(locale, entry.changelogAnchor)} class="more-link">
+                          {copy.viewInChangelog(entry.version)}
+                          <Icon name="lucide:arrow-right" aria-hidden="true" />
+                        </a>
+                      </p>
+                    </div>
+                  </details>
                 </li>
               ))
             }
-          </ul>
-        </details>
+          </ol>
+        </section>
       )
     }
   </article>
 </Base>
 
 <style>
-  .releases-head {
-    margin-bottom: 1rem;
+  .releases-hero {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 1.5rem;
+    padding: clamp(1.5rem, 4vw, 2.5rem);
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-xl);
+    background:
+      radial-gradient(circle at 86% 18%, color-mix(in srgb, var(--color-accent) 16%, transparent), transparent 36%),
+      linear-gradient(145deg, color-mix(in srgb, var(--color-bg-elevated) 94%, transparent), var(--color-bg-sunken));
   }
-  .releases-head h1 {
+  .hero-kicker {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+  }
+  .hero-kicker .eyebrow {
+    margin: 0;
+  }
+  .stable-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.16rem 0.6rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--color-success) 45%, var(--color-border));
+    background: var(--color-bg);
+    color: var(--color-success);
+    font-family: var(--font-mono);
+    font-variation-settings: "MONO" 1;
+    font-size: var(--text-xs);
+    font-weight: 600;
+  }
+  .releases-hero h1 {
     font-size: var(--text-display);
-    letter-spacing: var(--tracking-tight);
-    font-weight: 800;
-    margin: 1rem 0 0.5rem;
-    line-height: 1.05;
+    letter-spacing: var(--tracking-display);
+    font-weight: 460;
+    margin: 0.65rem 0 0.45rem;
+    line-height: 1.02;
   }
   .release-meta {
     color: var(--color-text-muted);
@@ -101,75 +242,297 @@ const publishedDate = new Date(latest.publishedAt).toLocaleDateString(copy.dates
     font-variation-settings: "MONO" 1;
     font-size: var(--text-small);
   }
-  .notes {
-    margin-top: 3rem;
-    padding-top: 2rem;
-    border-top: 1px solid var(--color-border);
+  .release-counts {
+    list-style: none;
+    padding: 0;
+    margin: 1.15rem 0 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
   }
-  .notes h2 {
-    font-size: var(--text-h3);
-    margin: 0 0 1rem;
+  .count-pill {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.35rem;
+    padding: 0.28rem 0.65rem;
+    border-radius: 999px;
+    border: 1px solid var(--color-border);
+    background: var(--color-bg-sunken);
+    font-family: var(--font-mono);
+    font-variation-settings: "MONO" 1;
+    font-size: var(--text-xs);
+    color: var(--color-text-muted);
+  }
+  .count-pill strong {
+    color: var(--color-text);
     font-weight: 700;
   }
-  .notes ul {
-    color: var(--color-text);
-    line-height: 1.7;
-    padding-left: 1.25rem;
+  .count-pill.cat-added strong { color: var(--color-accent); }
+  .count-pill.cat-changed strong { color: var(--color-warning); }
+  .count-pill.cat-fixed strong { color: var(--color-success); }
+  .count-pill.cat-security strong { color: var(--color-danger); }
+
+  .hero-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.65rem;
+    align-self: end;
+  }
+  .hero-actions .btn svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  /* Highlights grid */
+  .highlights-section,
+  .older-section {
+    margin-top: clamp(2.75rem, 6vw, 4rem);
+    padding-top: clamp(2rem, 5vw, 3rem);
+    border-top: 1px solid var(--color-border);
+  }
+  .section-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 1rem 2rem;
+    margin-bottom: 1.5rem;
+  }
+  .section-head h2 {
+    font-size: var(--text-h2);
+    letter-spacing: var(--tracking-tight);
+    font-weight: 460;
+    margin: 0 0 0.35rem;
+    line-height: 1.12;
+  }
+  .section-head p {
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: var(--text-small);
+    max-width: 60ch;
   }
   .more-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
     color: var(--color-accent);
+    font-size: var(--text-small);
+    font-weight: 600;
     text-decoration: underline;
+    text-decoration-color: var(--color-accent-muted);
     text-underline-offset: 3px;
   }
-  .older {
-    margin-top: 3rem;
-    border-top: 1px solid var(--color-border);
-    padding-top: 2rem;
+  .more-link:hover {
+    text-decoration-color: var(--color-accent);
   }
-  .older summary {
-    cursor: pointer;
-    font-weight: 600;
-    font-size: 1.125rem;
+  .more-link svg {
+    width: 15px;
+    height: 15px;
+  }
+
+  .highlights-grid {
     list-style: none;
+    padding: 0;
+    margin: 0;
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 1rem;
+  }
+  .highlight-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 1.25rem;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    background: color-mix(in srgb, var(--color-bg-elevated) 90%, transparent);
+    transition: border-color var(--duration-fast) var(--ease-out);
+  }
+  .highlight-card:hover {
+    border-color: color-mix(in srgb, var(--color-accent) 42%, var(--color-border));
+  }
+  .highlight-card h3 {
+    margin: 0;
+    font-size: 1.02rem;
+    font-weight: 650;
+    line-height: 1.35;
     color: var(--color-text);
   }
-  .older summary::-webkit-details-marker { display: none; }
+  .highlight-card p {
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: var(--text-small);
+    line-height: 1.6;
+  }
+  .cat-badge {
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    padding: 0.14rem 0.5rem;
+    border-radius: 999px;
+    border: 1px solid var(--color-border);
+    background: var(--color-bg-sunken);
+    font-family: var(--font-mono);
+    font-variation-settings: "MONO" 1;
+    font-size: 0.7rem;
+    font-weight: 650;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--color-text-muted);
+  }
+  .cat-badge.cat-added {
+    color: var(--color-accent);
+    border-color: color-mix(in srgb, var(--color-accent) 40%, var(--color-border));
+  }
+  .cat-badge.cat-changed {
+    color: var(--color-warning);
+    border-color: color-mix(in srgb, var(--color-warning) 40%, var(--color-border));
+  }
+  .cat-badge.cat-fixed {
+    color: var(--color-success);
+    border-color: color-mix(in srgb, var(--color-success) 40%, var(--color-border));
+  }
+  .cat-badge.cat-security {
+    color: var(--color-danger);
+    border-color: color-mix(in srgb, var(--color-danger) 40%, var(--color-border));
+  }
+
+  /* Previous releases */
   .older-list {
     list-style: none;
     padding: 0;
-    margin: 1.5rem 0 0;
-    display: flex;
-    flex-direction: column;
-    gap: 2rem;
-  }
-  .older-list > li {
-    padding: 1.5rem;
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius);
-    background: var(--color-bg-elevated);
-  }
-  .older-list header {
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    margin-bottom: 0.75rem;
-  }
-  .older-list header h3 {
-    font-size: 1.125rem;
     margin: 0;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    background: color-mix(in srgb, var(--color-bg-elevated) 88%, transparent);
+    overflow: hidden;
+  }
+  .older-row + .older-row {
+    border-top: 1px solid var(--color-border);
+  }
+  .older-disclosure summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.65rem 1rem;
+    padding: 0.95rem 1.25rem;
+    cursor: pointer;
+    list-style: none;
+    transition: background var(--duration-fast) var(--ease-out);
+  }
+  .older-disclosure summary::-webkit-details-marker { display: none; }
+  .older-disclosure summary:hover {
+    background: color-mix(in srgb, var(--color-bg-sunken) 70%, transparent);
+  }
+  .older-disclosure summary::before {
+    content: "";
+    inline-size: 0.55rem;
+    block-size: 0.55rem;
+    flex-shrink: 0;
+    border-right: 1.75px solid var(--color-text-subtle);
+    border-bottom: 1.75px solid var(--color-text-subtle);
+    transform: rotate(-45deg);
+  }
+  .older-disclosure[open] > summary::before {
+    border-color: var(--color-accent);
+    transform: rotate(45deg);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .older-disclosure summary::before {
+      transition: transform 180ms var(--ease-out), border-color 180ms var(--ease-out);
+    }
+    .older-disclosure::details-content {
+      transition: block-size 220ms var(--ease-out), content-visibility 220ms allow-discrete;
+    }
+  }
+  .older-disclosure::details-content {
+    interpolate-size: allow-keywords;
+    overflow: clip;
+    contain: layout;
+  }
+  .older-disclosure:not([open])::details-content {
+    block-size: 0;
+  }
+  .older-ver {
     font-family: var(--font-mono);
     font-variation-settings: "MONO" 1;
+    font-size: 0.98rem;
+    font-weight: 700;
+    color: var(--color-text);
+    min-width: 4.5rem;
   }
-  .older-list header span {
+  .older-date {
+    font-family: var(--font-mono);
+    font-variation-settings: "MONO" 1;
+    font-size: var(--text-xs);
     color: var(--color-text-subtle);
-    font-size: var(--text-small);
+  }
+  .older-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin-inline-start: auto;
+  }
+  .mini-pill {
+    padding: 0.14rem 0.5rem;
+    border-radius: 999px;
+    border: 1px solid var(--color-border);
+    background: var(--color-bg-sunken);
     font-family: var(--font-mono);
     font-variation-settings: "MONO" 1;
-  }
-  .older-notes {
+    font-size: 0.7rem;
     color: var(--color-text-muted);
+  }
+  .mini-pill.cat-added { color: var(--color-accent); }
+  .mini-pill.cat-changed { color: var(--color-warning); }
+  .mini-pill.cat-fixed { color: var(--color-success); }
+  .mini-pill.cat-security { color: var(--color-danger); }
+
+  .older-body {
+    padding: 0.25rem 1.25rem 1.25rem 2.55rem;
+  }
+  .older-highlights {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.7rem;
+  }
+  .older-highlights li {
+    display: grid;
+    gap: 0.15rem;
+  }
+  .older-highlights strong {
     font-size: var(--text-small);
-    padding-left: 1.25rem;
-    line-height: 1.6;
+    font-weight: 620;
+    color: var(--color-text);
+  }
+  .older-highlights span {
+    font-size: var(--text-small);
+    color: var(--color-text-muted);
+    line-height: 1.55;
+  }
+  .older-foot {
+    margin: 0.95rem 0 0;
+  }
+
+  @media (min-width: 768px) {
+    .releases-hero {
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: end;
+    }
+    .highlights-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 640px) {
+    .older-pills {
+      margin-inline-start: 0;
+      width: 100%;
+    }
+    .older-body {
+      padding-inline-start: 1.25rem;
+    }
   }
 </style>
