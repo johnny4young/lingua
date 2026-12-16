@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 /** Resolve source files, conventional project roots, and Capsule source into execution plans. */
 
+import { execFile } from 'node:child_process';
 import { constants as fsConstants } from 'node:fs';
 import { access, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -8,6 +9,7 @@ import path from 'node:path';
 import { isSea } from 'node:sea';
 
 import { sourceRequiresModuleInput } from '../../shared/nodeSourceMode';
+import { rustEditionFromProbe } from '../../shared/rustEdition';
 import { cmdShimVerbatimArgs, isCmdShimSafeArgument } from '../../shared/windowsCmdShim';
 import {
   pythonCommandCandidates,
@@ -115,9 +117,9 @@ export async function resolveCapsuleSource(
         { inline: programArgs.length === 0 ? source => ['-e', source] : null, filename: 'main.lua' }
       );
     case 'go':
-      return stageCompiledSource(displayTarget, 'go', 'main.go', input.source, programArgs);
+      return stageCompiledSource(displayTarget, 'go', 'main.go', input.source, programArgs, env);
     case 'rust':
-      return stageCompiledSource(displayTarget, 'rust', 'main.rs', input.source, programArgs);
+      return stageCompiledSource(displayTarget, 'rust', 'main.rs', input.source, programArgs, env);
     default:
       throw new ExecutionTargetError(
         'unsupported-language',
@@ -273,7 +275,7 @@ async function planFile(
         steps: [
           {
             command: commandName('rustc'),
-            args: [absolute, '-o', binary],
+            args: [...(await rustEditionArgs(env)), absolute, '-o', binary],
             kind: 'prepare',
           },
           { command: binary, args: [...programArgs], kind: 'execute' },
@@ -293,7 +295,8 @@ async function stageCompiledSource(
   language: 'go' | 'rust',
   filename: string,
   source: string,
-  programArgs: ReadonlyArray<string>
+  programArgs: ReadonlyArray<string>,
+  env: NodeJS.ProcessEnv
 ): Promise<CliExecutionPlan> {
   const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), `lingua-cli-${language}-`));
   const safeName = path.basename(filename) || (language === 'go' ? 'main.go' : 'main.rs');
@@ -326,10 +329,30 @@ async function stageCompiledSource(
     cwd: temporaryRoot,
     cleanupPaths: [temporaryRoot],
     steps: [
-      { command: commandName('rustc'), args: [sourcePath, '-o', binary], kind: 'prepare' },
+      {
+        command: commandName('rustc'),
+        args: [...(await rustEditionArgs(env)), sourcePath, '-o', binary],
+        kind: 'prepare',
+      },
       { command: binary, args: [...programArgs], kind: 'execute' },
     ],
   };
+}
+
+/**
+ * Plain `rustc` compiles as Rust 2015. Follow the edition the child's `rustc`
+ * supports, as the desktop runner does; an unknown version falls back to 2021.
+ */
+async function rustEditionArgs(env: NodeJS.ProcessEnv): Promise<string[]> {
+  const rustc = await findExecutableOnPath('rustc', process.platform, env);
+  const version = rustc
+    ? await new Promise<string | undefined>(resolve => {
+        execFile(rustc, ['--version'], { timeout: 5_000, env }, (error, stdout) =>
+          resolve(error ? undefined : String(stdout))
+        );
+      })
+    : undefined;
+  return ['--edition', rustEditionFromProbe(version)];
 }
 
 function singleStep(

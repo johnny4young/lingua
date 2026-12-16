@@ -164,6 +164,45 @@ describe('CLI execution target resolution', () => {
     expect((await resolveExecutionTarget(rustRoot, [])).runtime).toBe('cargo');
   });
 
+  it.skipIf(process.platform === 'win32')(
+    'compiles Rust with the edition the child rustc supports',
+    async () => {
+      const root = await tempRoot();
+      const entry = path.join(root, 'main.rs');
+      await writeFile(entry, 'fn main() {}\n', 'utf8');
+      const editionFor = async (version: string | null): Promise<string[]> => {
+        const bin = await mkdtemp(path.join(root, 'bin-'));
+        if (version !== null) {
+          await writeFile(path.join(bin, 'rustc'), `#!/bin/sh\necho "${version}"\n`, 'utf8');
+          await chmod(path.join(bin, 'rustc'), 0o755);
+        }
+        const plan = await resolveExecutionTarget(entry, [], { PATH: bin });
+        roots.push(...(plan.cleanupPaths ?? []));
+        return plan.steps[0]!.args.slice(0, 2);
+      };
+
+      expect(await editionFor('rustc 1.86.0 (05f9846f8 2025-03-31)')).toEqual(['--edition', '2024']);
+      expect(await editionFor('rustc 1.80.1 (3f5fd8dd4 2024-08-06)')).toEqual(['--edition', '2021']);
+      expect(await editionFor(null)).toEqual(['--edition', '2021']);
+    }
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'passes the probed Rust edition when replaying a Capsule',
+    async () => {
+      const bin = await tempRoot();
+      await writeFile(path.join(bin, 'rustc'), '#!/bin/sh\necho "rustc 1.85.0"\n', 'utf8');
+      await chmod(path.join(bin, 'rustc'), 0o755);
+      const plan = await resolveCapsuleSource(
+        { language: 'rust', runtimeMode: 'native', source: 'fn main() {}', capsuleId: 'cap' },
+        [],
+        { PATH: bin }
+      );
+      roots.push(...(plan.cleanupPaths ?? []));
+      expect(plan.steps[0]!.args.slice(0, 2)).toEqual(['--edition', '2024']);
+    }
+  );
+
   it('uses a project-local Python virtual environment for conventional entries', async () => {
     const root = await tempRoot();
     await writeFile(path.join(root, 'main.py'), 'print("hello")\n', 'utf8');

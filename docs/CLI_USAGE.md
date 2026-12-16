@@ -358,7 +358,9 @@ browser Worker. Only replay Capsules from sources you trust.
 Executes a source file or a conventional project root through installed host
 toolchains. Commands are spawned as argument vectors without a shell. Supported
 file types are JavaScript, TypeScript (Node type stripping), Python, Go, Rust,
-Ruby, and Lua:
+Ruby, and Lua. A single Rust file compiles with `--edition 2024` when `rustc`
+reports 1.85 or newer and `--edition 2021` otherwise, the same rule as the
+desktop app's Auto setting:
 
 ```bash
 lingua run ./scripts/check.ts -- --verbose

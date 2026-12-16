@@ -4,9 +4,8 @@ import {
   goModVersionFromProbe,
   goProbeTimeoutMs,
   goToolchainOverride,
-  resolveRustEdition,
-  rustEditionFromProbe,
 } from '../../src/main/runners/toolchainVersions';
+import { resolveRustEdition, rustEditionFromProbe } from '../../src/shared/rustEdition';
 
 describe('toolchainVersions', () => {
   describe('goModVersionFromProbe', () => {
