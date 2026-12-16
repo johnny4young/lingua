@@ -195,8 +195,6 @@ export function ConsolePanel({ quietEmpty = false }: { quietEmpty?: boolean } = 
   const consoleErrorText = entries.filter(entry => entry.type === 'error').at(-1)?.content ?? '';
   const hasSource = useEditorStore(state => (getActiveTab(state)?.content.trim().length ?? 0) > 0);
   const canExplainConsoleError = consoleErrorText.length > 0 && activeTab !== null && hasSource;
-  // The source itself is only read while there is an error to explain.
-  const explainCode = useEditorStore(state => (canExplainConsoleError ? (getActiveTab(state)?.content ?? '') : ''));
   const originSuppressed = useEditorStore(state => {
     const tab = getActiveTab(state);
     return tab ? originSuppressedByMagicComment(tab.language ?? 'plaintext', tab.content) : false;
@@ -632,7 +630,6 @@ export function ConsolePanel({ quietEmpty = false }: { quietEmpty?: boolean } = 
           {canExplainConsoleError && activeTab ? (
             <ExplainErrorButton
               errorMessage={consoleErrorText}
-              code={explainCode}
               language={activeTab.language}
               filename={activeTab.name}
               {...(activeTab.runtimeMode ? { runtimeMode: activeTab.runtimeMode } : {})}

@@ -28,6 +28,7 @@ import { useTranslation } from 'react-i18next';
 import { Boxes, Package, Download, X } from 'lucide-react';
 import { getActiveTab, useEditorStore } from '../../stores/editorStore';
 import {
+  ensureJsInstallLogSubscription,
   mapInstallStatusToDependencyStatus,
   useDependencyDetectionStore,
 } from '../../stores/dependencyDetectionStore';
@@ -356,6 +357,7 @@ export function DependenciesPanel() {
             fireInstallTelemetryFailureReason(track, language, 'unknown');
             return;
           }
+          ensureJsInstallLogSubscription();
           const result = await bridge.installJs(runId, names, filePath ?? '');
           outcome = result.outcome;
           failureReason = result.failureReason;
@@ -451,23 +453,12 @@ export function DependenciesPanel() {
     void bridge.cancelInstallJs(activeRunId);
   }, [activeRunId]);
 
-  // Subscribe to streamed log chunks from main once per tab. The
-  // unsubscribe runs when the tab changes (or unmounts).
+  // Ensure the store-level JS install log subscription is attached to the
+  // active preload bridge. It stays active across tab switches and unmounts
+  // so background npm output is never dropped.
   useEffect(() => {
-    const bridge = window.lingua?.dependencies;
-    if (!bridge || typeof bridge.onInstallLogJs !== 'function') return;
-    if (!tabId) return;
-    const off = bridge.onInstallLogJs((event) => {
-      // Only append when the runId matches the current tab's run
-      // — protects against stale event delivery after a tab switch.
-      const current = useDependencyDetectionStore
-        .getState()
-        .installByTab.get(tabId);
-      if (!current || current.runId !== event.runId) return;
-      appendInstallLog(tabId, event.chunk);
-    });
-    return () => off();
-  }, [tabId, appendInstallLog]);
+    ensureJsInstallLogSubscription();
+  }, [tabId]);
 
   // Flush a pending batch only when the tab changes or the panel unmounts —
   // otherwise a click inside the coalescing window would never install, while

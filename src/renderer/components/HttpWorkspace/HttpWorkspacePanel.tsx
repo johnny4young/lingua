@@ -156,9 +156,32 @@ const SPLITS = {
   stacked: { layoutId: 'lingua-http-workspace-stacked-layout', axis: 'vertical', handle: 'horizontal', editorMin: 160, responseMin: 180, border: 'border-t', layout: { 'http-request-editor': 42, 'http-response-preview': 58 } },
 } as const;
 
-// In-flight send. Module scope because the panel unmounts while another tab
-// owns the editor area and Stop must still reach the request afterwards.
-const abortRef: { current: AbortController | null } = { current: null };
+// Active HTTP run state. Module scope because the panel unmounts while another
+// tab owns the editor area and Stop must still cancel requests, pipelines,
+// chains, and pending origin confirmations afterwards.
+const httpRunState: {
+  abort: AbortController | null;
+  pipelineRunning: boolean;
+  pipelineCancelled: boolean;
+  chainLock: boolean;
+  chainCancelled: boolean;
+  chainRunningFor: string | null;
+  confirm: ((send: boolean) => void) | null;
+} = {
+  abort: null,
+  pipelineRunning: false,
+  pipelineCancelled: false,
+  chainLock: false,
+  chainCancelled: false,
+  chainRunningFor: null,
+  confirm: null,
+};
+
+const chainListeners = new Set<(id: string | null) => void>();
+function setSharedChainRunningFor(id: string | null): void {
+  httpRunState.chainRunningFor = id;
+  for (const listener of chainListeners) listener(id);
+}
 
 export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
   const { t } = useTranslation();
@@ -192,7 +215,14 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
   // The active request's Send button is busy only while THAT request is
   // the one in flight (per-request execution tracking).
   // While a chain sends its sources, its request counts as running, so Send turns into Stop.
-  const [chainRunningFor, setChainRunningFor] = useState<string | null>(null);
+  const [chainRunningFor, setChainRunningFor] = useState<string | null>(() => httpRunState.chainRunningFor);
+  useEffect(() => {
+    chainListeners.add(setChainRunningFor);
+    setChainRunningFor(httpRunState.chainRunningFor);
+    return () => {
+      chainListeners.delete(setChainRunningFor);
+    };
+  }, []);
   const isExecuting =
     activeRequestId !== null && (executingRequestId === activeRequestId || chainRunningFor === activeRequestId);
   const responsesByRequestId = useWorkspaceToolStore(state => state.responsesByRequestId);
@@ -209,8 +239,6 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
   const [managerFocus, setManagerFocus] = useState<HttpEnvironmentFocus | null>(null);
   const [isPipelineManagerOpen, setIsPipelineManagerOpen] = useState(false);
   const [pipelineRun, setPipelineRun] = useState<HttpPipelineRunSnapshot | null>(null);
-  const pipelineRunningRef = useRef(false);
-  const pipelineCancelledRef = useRef(false);
   // Which response in the active request's history the preview shows.
   // 0 = newest (the default, which the live preview lands on). Reset to
   // newest whenever the active request changes or a new run records.
@@ -358,9 +386,6 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
 
   // Sends the sources a request's chain tags need first, in dependency order,
   // and stops on a cycle or on any response outside 2xx.
-  const chainLockRef = useRef(false);
-  const chainCancelledRef = useRef(false);
-  const confirmRef = useRef<((send: boolean) => void) | null>(null);
   // Pauses a send whose scheme or host comes from a value the chain just captured, until the user confirms the host.
   const confirmOrigin = useCallback((request: HttpRequestV1, fresh: ReadonlySet<string>): Promise<boolean> => {
     const env = scopedEnvironmentFor(request, useWorkspaceToolStore.getState().getActiveEnvironment() ?? null);
@@ -371,10 +396,10 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
       const settle = (send: boolean) => {
         if (settled) return;
         settled = true;
-        confirmRef.current = null;
+        if (httpRunState.confirm === settle) httpRunState.confirm = null;
         resolve(send);
       };
-      confirmRef.current = settle;
+      httpRunState.confirm = settle;
       useUIStore.getState().pushStatusNotice({
         tone: 'warning',
         messageKey: 'httpWorkspace.chain.confirm',
@@ -421,7 +446,7 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
         if (!(await confirmOrigin(source, fresh))) return stop('httpWorkspace.chain.stopped', { name: requestLabel(source), status: t('httpWorkspace.chain.cancelled') }, 'info');
         const response = (await handleSendRef.current?.(source, { skipChain: true }))?.response;
         // No response, or Stop while it was being recorded, means the user stopped the chain.
-        if (!response || chainCancelledRef.current) return stop('httpWorkspace.chain.stopped', { name: requestLabel(source), status: t('httpWorkspace.chain.cancelled') }, 'info');
+        if (!response || httpRunState.chainCancelled) return stop('httpWorkspace.chain.stopped', { name: requestLabel(source), status: t('httpWorkspace.chain.cancelled') }, 'info');
         const status = String(response.status || response.kind);
         if (!chainPasses(response)) return stop('httpWorkspace.chain.stopped', { name: requestLabel(source), status });
         for (const capture of source.captures ?? []) if (capture.enabled && capture.targetVariable.trim()) fresh.add(capture.targetVariable.trim());
@@ -451,10 +476,10 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
       }
       if (!options?.skipChain) {
         // One chain at a time: a second click while sources go out is ignored.
-        if (chainLockRef.current) return null;
-        chainLockRef.current = true;
-        chainCancelledRef.current = false;
-        setChainRunningFor(requestToSend.id);
+        if (httpRunState.chainLock) return null;
+        httpRunState.chainLock = true;
+        httpRunState.chainCancelled = false;
+        setSharedChainRunningFor(requestToSend.id);
         try {
           const fresh = await sendChain(requestToSend, options?.forceChain === true);
           if (!fresh) return null;
@@ -467,8 +492,8 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
             return null;
           }
         } finally {
-          chainLockRef.current = false;
-          setChainRunningFor(null);
+          httpRunState.chainLock = false;
+          setSharedChainRunningFor(null);
         }
         // Something else may have started this request while its sources went out.
         if (useWorkspaceToolStore.getState().executingRequestId === requestToSend.id) return null;
@@ -514,9 +539,9 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
 
       // Supersede only now: a send blocked above must leave the running
       // request's controller alone, or it could never clear its busy state.
-      abortRef.current?.abort('superseded');
+      httpRunState.abort?.abort('superseded');
       const controller = new AbortController();
-      abortRef.current = controller;
+      httpRunState.abort = controller;
       setLivePreview(null);
       useWorkspaceToolStore.getState().setExecutingRequestId(requestToSend.id);
       try {
@@ -645,8 +670,8 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
       } finally {
         // Only clear execution state if THIS send is still the current one
         // (a superseding send installed its own controller + id already).
-        if (abortRef.current === controller) {
-          abortRef.current = null;
+        if (httpRunState.abort === controller) {
+          httpRunState.abort = null;
           useWorkspaceToolStore.getState().setExecutingRequestId(null);
         }
       }
@@ -662,10 +687,10 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
   // Cancel the in-flight request (Stop button). Leaves the previous
   // response on screen; the aborted send skips recording.
   const handleStop = useCallback(() => {
-    pipelineCancelledRef.current = true;
-    chainCancelledRef.current = true;
-    if (confirmRef.current) useUIStore.getState().dismissStatusNotice('manual');
-    abortRef.current?.abort('cancelled');
+    httpRunState.pipelineCancelled = true;
+    httpRunState.chainCancelled = true;
+    if (httpRunState.confirm) useUIStore.getState().dismissStatusNotice('manual');
+    httpRunState.abort?.abort('cancelled');
     stopDrain();
     setLivePreview(null);
   }, [stopDrain]);
@@ -675,9 +700,9 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
       // React state does not update synchronously, so the rendered phase alone
       // cannot reject two clicks in the same event turn. Keep an imperative
       // lock for the runner and release it from every terminal publication.
-      if (pipelineRunningRef.current) return;
-      pipelineRunningRef.current = true;
-      pipelineCancelledRef.current = false;
+      if (httpRunState.pipelineRunning) return;
+      httpRunState.pipelineRunning = true;
+      httpRunState.pipelineCancelled = false;
       const startedAt = new Date().toISOString();
       const enabledSteps = pipeline.steps.filter(step => step.enabled);
       const results: HttpPipelineStepResult[] = [];
@@ -694,7 +719,7 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
       try {
         publish('running', enabledSteps[0]?.id);
         for (const [index, step] of enabledSteps.entries()) {
-          if (pipelineCancelledRef.current) {
+          if (httpRunState.pipelineCancelled) {
             for (const remaining of enabledSteps.slice(index)) {
               results.push({
                 stepId: remaining.id,
@@ -719,7 +744,7 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
             // Explicit pipelines keep their own order, so their steps never run tag chains.
             const sent = await handleSend(request, { skipChain: true });
             if (!sent) {
-              if (pipelineCancelledRef.current) {
+              if (httpRunState.pipelineCancelled) {
                 results.push({
                   stepId: step.id,
                   requestId: step.requestId,
@@ -773,7 +798,7 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
         }
         publish(results.some(result => result.status === 'failed') ? 'failed' : 'completed');
       } finally {
-        pipelineRunningRef.current = false;
+        httpRunState.pipelineRunning = false;
       }
     },
     [handleSend]

@@ -41,6 +41,7 @@ const { mockReadPastedImageFile } = vi.hoisted(() => ({
 
 let mockTabs: FileTab[] = [];
 let mockActiveTabId: string | null = null;
+const recordedEditorSelectors: Array<(state: { tabs: FileTab[]; activeTabId: string | null }) => unknown> = [];
 
 const mockSetActiveTab = vi.fn((id: string) => {
   mockActiveTabId = id;
@@ -158,6 +159,7 @@ vi.mock('../../src/renderer/stores/editorStore', () => {
   // pre-existing call sites keep working.
   const useEditorStore = ((selector?: (state: ReturnType<typeof editorStoreState>) => unknown) => {
     const state = editorStoreState();
+    if (selector) recordedEditorSelectors.push(selector);
     return selector ? selector(state) : state;
   }) as ((selector?: unknown) => unknown) & {
     getState: () => ReturnType<typeof editorStoreState>;
@@ -197,6 +199,7 @@ vi.mock('lucide-react', () => ({
   // for the "Open details" chip in place of the old Unicode glyph.
   Maximize2: () => null,
   Lightbulb: () => null,
+  Sparkles: () => null,
 }));
 
 vi.mock('../../src/renderer/components/Console/clipboardImagePaste', async importActual => {
@@ -1275,6 +1278,36 @@ describe('ConsolePanel', () => {
       await user.keyboard('{Escape}');
       expect(screen.queryByTestId('console-search-input')).toBeNull();
       expect(screen.getAllByTestId('console-entry-row')).toHaveLength(2);
+    });
+
+    it('does not subscribe to raw tab.content on keystrokes while a console error is visible', () => {
+      resetState({
+        entries: [{ id: 'err-keystroke', type: 'error', content: 'ReferenceError: x is not defined', timestamp: 0 }],
+      });
+      mockTabs = [
+        {
+          id: 'tab-1',
+          name: 'main.js',
+          language: 'javascript',
+          content: 'const a = 1;',
+          isDirty: false,
+        },
+      ];
+      mockActiveTabId = 'tab-1';
+      recordedEditorSelectors.length = 0;
+
+      render(<ConsolePanel />);
+      expect(recordedEditorSelectors.length).toBeGreaterThan(0);
+
+      const before = { tabs: mockTabs, activeTabId: 'tab-1' };
+      const after = {
+        tabs: [{ ...mockTabs[0]!, content: 'const a = 12;' }],
+        activeTabId: 'tab-1',
+      };
+
+      for (const selector of recordedEditorSelectors) {
+        expect(selector(after)).toEqual(selector(before));
+      }
     });
   });
 });

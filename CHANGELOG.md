@@ -6,6 +6,12 @@ The format follows Keep a Changelog and groups changes by release.
 
 ## [Unreleased]
 
+### Fixed
+- `dependencies:js:resolve` now refuses denylisted paths with `isPathBlocked`, matching `dependencies:js:install` and native installs.
+- Stopping an HTTP workspace run after switching tabs and returning now also cancels running pipelines, tag chains, and pending origin confirmations rather than only the current request.
+- Dependencies panel npm install logs now keep streaming at the store level across tab switches and panel unmounts instead of dropping output in the background.
+- Console no longer subscribes to raw editor content on every keystroke while a console error is visible.
+
 ## [2.6.0] — 2026-12-15
 
 ### Added

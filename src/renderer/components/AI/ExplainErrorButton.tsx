@@ -28,7 +28,7 @@ function currentPlatform(): AiPlatform {
 
 export interface ExplainErrorButtonProps {
   readonly errorMessage: string;
-  readonly code: string;
+  readonly code?: string;
   readonly language: string;
   readonly filename?: string;
   /**
@@ -101,7 +101,7 @@ export function ExplainErrorButton({
       {open ? (
         <ExplainErrorDialog
           errorMessage={errorMessage}
-          code={code}
+          code={code ?? ''}
           language={language}
           {...(filename ? { filename } : {})}
           {...(runtimeNote ? { runtimeNote } : {})}

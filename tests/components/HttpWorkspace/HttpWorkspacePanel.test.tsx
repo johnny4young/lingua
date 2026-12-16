@@ -386,6 +386,55 @@ describe('HttpWorkspacePanel', () => {
     expect(useWorkspaceToolStore.getState().responsesByRequestId[reqId]).toBeUndefined();
   });
 
+  it('Stop after remount cancels remaining steps of a stopOnFailure:false pipeline', async () => {
+    const user = userEvent.setup();
+    const store = useWorkspaceToolStore.getState();
+    const requests = ['step-a', 'step-b'].map((id) => ({
+      ...createBlankHttpRequest({ id, name: id }),
+      url: `https://api.example.com/${id}`,
+    }));
+    store.createRequests(requests);
+    store.createHttpPipeline({
+      version: 1,
+      id: 'pipeline-remount',
+      name: 'Remount flow',
+      steps: requests.map((request, index) => ({
+        id: `rm-step-${index}`,
+        requestId: request.id,
+        enabled: true,
+      })),
+      stopOnFailure: false,
+      createdAt: '2026-08-01T00:00:00.000Z',
+      updatedAt: '2026-08-01T00:00:00.000Z',
+    });
+
+    let resolveStep1: ((value: ReturnType<typeof makeResponse>) => void) | null = null;
+    executeHttpRequestMock
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStep1 = resolve;
+          })
+      )
+      .mockResolvedValue(makeResponse());
+
+    const first = render(<HttpWorkspacePanel />);
+    await user.click(screen.getByTestId('http-pipeline-open'));
+    await user.click(screen.getByRole('button', { name: 'Run pipeline' }));
+    await waitFor(() => expect(executeHttpRequestMock).toHaveBeenCalledTimes(1));
+
+    // Switch away (unmount) and return (remount), then stop the active run.
+    first.unmount();
+    render(<HttpWorkspacePanel />);
+    await user.click(await screen.findByTestId('http-request-editor-stop'));
+    resolveStep1?.(makeResponse());
+
+    await waitFor(() => expect(useWorkspaceToolStore.getState().executingRequestId).toBeNull());
+    // Give any stray continuation turn a chance to fire; step 2 must never run.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(executeHttpRequestMock).toHaveBeenCalledTimes(1);
+  });
+
   it('records an HTTP response capsule as the latest exportable capsule', async () => {
     const user = userEvent.setup();
     render(<HttpWorkspacePanel />);
