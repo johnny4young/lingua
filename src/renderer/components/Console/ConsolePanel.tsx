@@ -187,11 +187,9 @@ export function ConsolePanel({ quietEmpty = false }: { quietEmpty?: boolean } = 
   const activeTab = useActiveTabFields('id', 'language', 'name', 'runtimeMode');
   const traced = useTimelineStore(state => traceShown(state.recording, activeTab?.id));
   // Offer "Explain this error" when the active tab's run left an error
-  // entry. The shared button self-gates on LOCAL_AI, so here we only assemble
-  // the error text + the code context (the active tab's source). Use only the
-  // MOST RECENT error entry: buildExplainErrorRequest clips from the start, so
-  // joining every error in the history would let older ones truncate away the
-  // one the user just hit.
+  // entry. The shared button self-gates on LOCAL_AI and opens the anchored
+  // explain panel (which reads the active tab's source on demand), so here we
+  // only assemble the MOST RECENT error text and check whether source exists.
   const consoleErrorText = entries.filter(entry => entry.type === 'error').at(-1)?.content ?? '';
   const hasSource = useEditorStore(state => (getActiveTab(state)?.content.trim().length ?? 0) > 0);
   const canExplainConsoleError = consoleErrorText.length > 0 && activeTab !== null && hasSource;

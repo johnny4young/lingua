@@ -130,8 +130,9 @@ export function ensureJsInstallLogSubscription(): void {
   if (typeof onLog !== 'function') return;
   if (subscribedOnInstallLog === onLog) return;
   unsubscribeInstallLog?.();
-  subscribedOnInstallLog = onLog;
-  unsubscribeInstallLog = onLog((event) => {
+  unsubscribeInstallLog = null;
+  subscribedOnInstallLog = null;
+  const off = onLog((event) => {
     const state = useDependencyDetectionStore.getState();
     for (const [tabId, install] of state.installByTab) {
       if (install.runId === event.runId) {
@@ -140,6 +141,8 @@ export function ensureJsInstallLogSubscription(): void {
       }
     }
   });
+  subscribedOnInstallLog = onLog;
+  unsubscribeInstallLog = off;
 }
 
 export const useDependencyDetectionStore = create<DependencyDetectionStateShape>(

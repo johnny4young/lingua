@@ -51,7 +51,7 @@ export function registerDependencyHandlers(): void {
       const specifiers = Array.isArray(rawSpecifiers) ? rawSpecifiers : [];
       const filePath =
         typeof rawFilePath === 'string' ? rawFilePath : undefined;
-      if (filePath && isPathBlocked(filePath, 'read')) {
+      if (filePath && (!path.isAbsolute(filePath) || isPathBlocked(filePath, 'read'))) {
         return { statuses: {}, cwd: null, hasPackageJson: null };
       }
       return resolveJsDependencyBatch(specifiers, filePath);

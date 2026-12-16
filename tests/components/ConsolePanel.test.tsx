@@ -1306,7 +1306,7 @@ describe('ConsolePanel', () => {
       };
 
       for (const selector of recordedEditorSelectors) {
-        expect(selector(after)).toEqual(selector(before));
+        expect(Object.is(selector(after), selector(before))).toBe(true);
       }
     });
   });

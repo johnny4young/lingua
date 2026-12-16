@@ -163,6 +163,7 @@ const httpRunState: {
   abort: AbortController | null;
   pipelineRunning: boolean;
   pipelineCancelled: boolean;
+  pipelineRun: HttpPipelineRunSnapshot | null;
   chainLock: boolean;
   chainCancelled: boolean;
   chainRunningFor: string | null;
@@ -171,6 +172,7 @@ const httpRunState: {
   abort: null,
   pipelineRunning: false,
   pipelineCancelled: false,
+  pipelineRun: null,
   chainLock: false,
   chainCancelled: false,
   chainRunningFor: null,
@@ -178,9 +180,29 @@ const httpRunState: {
 };
 
 const chainListeners = new Set<(id: string | null) => void>();
+const pipelineListeners = new Set<(run: HttpPipelineRunSnapshot | null) => void>();
+
 function setSharedChainRunningFor(id: string | null): void {
   httpRunState.chainRunningFor = id;
   for (const listener of chainListeners) listener(id);
+}
+
+function setSharedPipelineRun(run: HttpPipelineRunSnapshot | null): void {
+  httpRunState.pipelineRun = run;
+  for (const listener of pipelineListeners) listener(run);
+}
+
+/** Test seam — resets module-level run state between cases so an aborted test cannot poison later runs. */
+export function _resetHttpRunStateForTests(): void {
+  httpRunState.abort?.abort('reset');
+  httpRunState.abort = null;
+  httpRunState.pipelineRunning = false;
+  httpRunState.pipelineCancelled = false;
+  httpRunState.chainLock = false;
+  httpRunState.chainCancelled = false;
+  httpRunState.confirm = null;
+  setSharedChainRunningFor(null);
+  setSharedPipelineRun(null);
 }
 
 export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
@@ -238,7 +260,16 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
   const [isManagerOpen, setIsManagerOpen] = useState<boolean>(false);
   const [managerFocus, setManagerFocus] = useState<HttpEnvironmentFocus | null>(null);
   const [isPipelineManagerOpen, setIsPipelineManagerOpen] = useState(false);
-  const [pipelineRun, setPipelineRun] = useState<HttpPipelineRunSnapshot | null>(null);
+  const [pipelineRun, setPipelineRun] = useState<HttpPipelineRunSnapshot | null>(
+    () => httpRunState.pipelineRun
+  );
+  useEffect(() => {
+    pipelineListeners.add(setPipelineRun);
+    setPipelineRun(httpRunState.pipelineRun);
+    return () => {
+      pipelineListeners.delete(setPipelineRun);
+    };
+  }, []);
   // Which response in the active request's history the preview shows.
   // 0 = newest (the default, which the live preview lands on). Reset to
   // newest whenever the active request changes or a new run records.
@@ -689,7 +720,19 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
   const handleStop = useCallback(() => {
     httpRunState.pipelineCancelled = true;
     httpRunState.chainCancelled = true;
-    if (httpRunState.confirm) useUIStore.getState().dismissStatusNotice('manual');
+    if (httpRunState.confirm) {
+      httpRunState.confirm(false);
+      const ui = useUIStore.getState();
+      if (ui.statusNotice?.messageKey === 'httpWorkspace.chain.confirm') {
+        ui.dismissStatusNotice('manual');
+      } else if (ui.statusNoticeQueue.some(notice => notice.messageKey === 'httpWorkspace.chain.confirm')) {
+        useUIStore.setState(state => ({
+          statusNoticeQueue: state.statusNoticeQueue.filter(
+            notice => notice.messageKey !== 'httpWorkspace.chain.confirm'
+          ),
+        }));
+      }
+    }
     httpRunState.abort?.abort('cancelled');
     stopDrain();
     setLivePreview(null);
@@ -707,7 +750,7 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
       const enabledSteps = pipeline.steps.filter(step => step.enabled);
       const results: HttpPipelineStepResult[] = [];
       const publish = (phase: HttpPipelineRunSnapshot['phase'], activeStepId?: string): void => {
-        setPipelineRun({
+        setSharedPipelineRun({
           pipelineId: pipeline.id,
           startedAt,
           ...(phase !== 'running' ? { finishedAt: new Date().toISOString() } : {}),
