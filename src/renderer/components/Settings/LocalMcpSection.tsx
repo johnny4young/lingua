@@ -199,7 +199,7 @@ export function LocalMcpSection() {
                   tools: serverState.toolCallCount,
                 })}
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap justify-end gap-2">
                 <button
                   type="button"
                   className="button-secondary"
