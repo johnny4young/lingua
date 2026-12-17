@@ -14,7 +14,7 @@ import type {
   LocalMcpWorkbenchRequest,
 } from '../../shared/localMcp';
 import { useConsoleStore } from '../stores/consoleStore';
-import { useEditorStore } from '../stores/editorStore';
+import { getActiveTab, useEditorStore } from '../stores/editorStore';
 import { useNotebookStore } from '../stores/notebookStore';
 import { useResultStore } from '../stores/resultStore';
 import type { FileTab } from '../types/editor';
@@ -118,11 +118,12 @@ function runOf(tab: FileTab, active: boolean, lastRun: LocalMcpTabSummary['lastR
 }
 
 export function answerWorkbenchRequest(request: LocalMcpWorkbenchRequest): LocalMcpWorkbenchAnswer {
-  const { tabs, activeTabId } = useEditorStore.getState();
+  const state = useEditorStore.getState();
+  const { tabs, activeTabId } = state;
   if (request.kind === 'tabs') {
     return { ok: true, tabs: tabs.map(tab => summarize(tab, activeTabId)) };
   }
-  const tab = tabs.find(candidate => candidate.id === (request.tabId ?? activeTabId));
+  const tab = request.tabId ? tabs.find(candidate => candidate.id === request.tabId) : getActiveTab(state);
   if (!tab) return { ok: false, reason: 'no-tab' };
   const summary = summarize(tab, activeTabId);
   const kind = kindOf(tab);
