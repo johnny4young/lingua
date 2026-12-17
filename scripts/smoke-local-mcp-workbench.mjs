@@ -216,7 +216,15 @@ try {
   assert.equal(secretTab?.withheld, 'sensitive-path');
   assert.equal(secretTab?.lastRun, undefined);
 
-  const active = read(await client.callTool({ name: 'lingua_read_tab', arguments: {} }));
+  const activeRaw = await client.callTool({ name: 'lingua_read_tab', arguments: {} });
+  const activeText = activeRaw.content[0].text;
+  assert(!activeText.startsWith('{\n  '), 'Tool responses use compact JSON');
+  const active = JSON.parse(activeText);
+  assert.equal(active.schemaVersion, 1);
+  assert.equal(typeof active.redaction?.version, 'string');
+  assert(active.redaction.count > 0, 'Redactions are tracked in envelope');
+  assert(Array.isArray(active.untrusted), 'Untrusted fields list is present');
+  assert.equal(active.truncated, false);
   assert.equal(active.tab.file, 'parse_orders.py');
   assert.match(active.tab.content, /int\(quantity\)/u);
   assert.match(active.tab.input.stdin, /MUG-01,−2,12\.50/u);
@@ -225,6 +233,21 @@ try {
   assert.match(active.tab.run.error.message, /ValueError/u);
   assert(active.redactions > 0, 'Redactions are counted');
 
+  const slicedRaw = await client.callTool({ name: 'lingua_read_tab', arguments: { sections: ['run', 'input'] } });
+  const slicedText = slicedRaw.content[0].text;
+  const sliced = JSON.parse(slicedText);
+  assert.equal(sliced.tab.content, undefined);
+  assert.match(sliced.tab.run.error.message, /ValueError/u);
+  assert.match(sliced.tab.input.stdin, /MUG-01,−2,12\.50/u);
+  assert(slicedText.length < activeText.length, 'Section filter shrinks payload');
+
+  const lineSliced = read(await client.callTool({ name: 'lingua_read_tab', arguments: { startLine: 1, endLine: 3 } }));
+  assert.deepEqual(lineSliced.tab.contentRange, { startLine: 1, endLine: 3, totalLines: 10 });
+  assert.equal(lineSliced.tab.content.split('\n').length, 3);
+
+  const invalidSlice = await client.callTool({ name: 'lingua_read_tab', arguments: { startLine: 5, endLine: 2 } });
+  assert.equal(invalidSlice.isError, true);
+
   const envTab = read(await client.callTool({ name: 'lingua_read_tab', arguments: { tabId: secretTab.id } }));
   assert.equal(envTab.tab.withheld, 'sensitive-path');
   assert.equal(envTab.tab.content, undefined);
@@ -232,7 +255,7 @@ try {
   const missing = await client.callTool({ name: 'lingua_read_tab', arguments: { tabId: 'no-such-tab' } });
   assert.equal(missing.isError, true);
 
-  const everything = JSON.stringify([tabs, active, envTab]);
+  const everything = JSON.stringify([tabs, active, sliced, lineSliced, envTab]);
   assert(!everything.includes(SECRET), 'No secret leaves main');
   assert(!everything.includes(seeded.rootId), 'No rootId leaves main');
   const hostCandidates = [
@@ -251,7 +274,19 @@ try {
   await client.close();
   openClients.delete(client);
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ tabs: tabs.length, redactions: active.redactions, rendererErrors: errors.length }, null, 2));
+  console.log(
+    JSON.stringify(
+      {
+        tabs: tabs.length,
+        redactions: active.redactions,
+        fullBytes: Buffer.byteLength(activeText),
+        slicedBytes: Buffer.byteLength(slicedText),
+        rendererErrors: errors.length,
+      },
+      null,
+      2
+    )
+  );
 
   if (keepAlivePath) {
     await rm(keepAlivePath, { force: true }).catch(() => {});

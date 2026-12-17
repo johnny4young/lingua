@@ -77,7 +77,7 @@ export function isLocalMcpSensitivePath(relativePath: string): boolean {
 
 function textResult(value: unknown) {
   return {
-    content: [{ type: 'text' as const, text: JSON.stringify(value, null, 2) }],
+    content: [{ type: 'text' as const, text: JSON.stringify(value) }],
     structuredContent: value as Record<string, unknown>,
   };
 }
@@ -443,12 +443,20 @@ export function registerLocalMcpTools(server: McpServer, context: LocalMcpToolCo
     {
       title: 'Read a Lingua tab and its latest run',
       description:
-        'Read one Lingua tab as the user sees it: code tabs return the current buffer including unsaved edits, stdin, arguments, error with line and stack, console output and inline line values; notebook tabs return their cells with outputs; SQL, HTTP and utility tabs return summary metadata only. Omit tabId for the active tab. Secrets in code and output are replaced with <redacted>.',
-      inputSchema: z.object({ tabId: z.string().min(1).max(200).optional() }),
+        'Read one Lingua tab as the user sees it: active tab by default (omit tabId), returning paused debugger frame, last run outcome (stale flag, error, diagnostics, console, inline values), stdin/args, and current buffer or notebook cells. Pass sections (e.g. ["run","input","debug"]) or startLine/endLine to slice large buffers and save tokens. Secrets in code, locals, and output are replaced with <redacted>.',
+      inputSchema: z.object({
+        tabId: z.string().min(1).max(200).optional(),
+        sections: z.array(z.enum(['run', 'input', 'content', 'notebookCells', 'debug'])).min(1).max(5).optional(),
+        startLine: z.number().int().min(1).max(100_000).optional(),
+        endLine: z.number().int().min(1).max(100_000).optional(),
+      }),
       annotations: { ...readOnlyAnnotations, idempotentHint: false },
     },
-    async ({ tabId }) => {
+    async ({ tabId, sections, startLine, endLine }) => {
       context.onToolCall('lingua_read_tab');
+      if (startLine !== undefined && endLine !== undefined && endLine < startLine) {
+        return errorResult('endLine must be greater than or equal to startLine.');
+      }
       const answer = await queryWorkbench({ kind: 'tab', ...(tabId ? { tabId } : {}) });
       if (context.isServerActive && !context.isServerActive()) return errorResult(unavailable);
       if (!answer.ok) {
@@ -457,7 +465,11 @@ export function registerLocalMcpTools(server: McpServer, context: LocalMcpToolCo
       if (!('tab' in answer)) return errorResult(unavailable);
       const policy = await workbenchPolicy(answer.tab);
       if (!policy) return errorResult(revoked);
-      const sanitized = sanitizeWorkbenchTab(answer.tab, policy);
+      const sanitized = sanitizeWorkbenchTab(answer.tab, policy, {
+        ...(sections ? { sections } : {}),
+        ...(startLine !== undefined ? { startLine } : {}),
+        ...(endLine !== undefined ? { endLine } : {}),
+      });
       if (!sanitized) return errorResult(unavailable);
       return textResult(sanitized);
     }

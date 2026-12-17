@@ -104,18 +104,42 @@ describe('local MCP workbench tools', () => {
       expect(tools.filter(tool => tool.name.startsWith('lingua_workbench') || tool.name === 'lingua_read_tab')).toHaveLength(2);
       expect(tools.every(tool => tool.annotations?.readOnlyHint === true && tool.annotations?.destructiveHint === false)).toBe(true);
 
-      const listed = parse(await client.callTool({ name: 'lingua_workbench', arguments: {} }));
+      const listedRaw = await client.callTool({ name: 'lingua_workbench', arguments: {} });
+      const listedText = (listedRaw.content as Array<{ text: string }>)[0]!.text;
+      expect(listedText.startsWith('{\n  ')).toBe(false);
+      const listed = JSON.parse(listedText) as ToolBody;
+      expect(listed).toMatchObject({
+        schemaVersion: 1,
+        truncated: false,
+        untrusted: ['tabs'],
+      });
       expect(listed.tabs).toEqual([
         { id: 'tab-1', title: 'Untitled-1', kind: 'code', language: 'python', unsaved: true, active: true, lastRun: { status: 'error', durationMs: 12, line: 3 } },
       ]);
 
-      const read = parse(await client.callTool({ name: 'lingua_read_tab', arguments: {} }));
+      const readRaw = await client.callTool({ name: 'lingua_read_tab', arguments: {} });
+      const readText = (readRaw.content as Array<{ text: string }>)[0]!.text;
+      expect(readText.startsWith('{\n  ')).toBe(false);
+      const read = JSON.parse(readText) as ToolBody;
       expect(queryWorkbench).toHaveBeenLastCalledWith({ kind: 'tab' });
+      expect(read).toMatchObject({
+        schemaVersion: 1,
+        truncated: false,
+        redaction: { count: read.redactions },
+      });
       expect(read.tab.content).not.toContain('sk-live');
       expect(read.tab.content).toContain('<redacted>');
       expect(read.tab.input).toEqual({ stdin: 'twelve\n', args: ['--strict'], inputSet: 'edge case' });
       expect(read.tab.run?.error).toMatchObject({ line: 2, message: expect.stringContaining('ValueError') });
       expect(read.redactions).toBeGreaterThan(0);
+
+      const slicedOnly = parse(await client.callTool({ name: 'lingua_read_tab', arguments: { sections: ['run', 'input'] } }));
+      expect(slicedOnly.tab.content).toBeUndefined();
+      expect(slicedOnly.tab.run?.error).toBeDefined();
+      expect(slicedOnly.tab.input?.stdin).toBe('twelve\n');
+
+      const badRange = await client.callTool({ name: 'lingua_read_tab', arguments: { startLine: 5, endLine: 2 } });
+      expect(badRange.isError).toBe(true);
     } finally {
       await client.close();
     }
@@ -437,5 +461,92 @@ describe('workbench answer sanitizing', () => {
       policy
     );
     expect(performance.now() - started).toBeLessThan(250);
+  });
+
+  it('tracks envelope metadata, slices lines safely past earlier PEM keys, and sanitizes debug frames & diagnostics', () => {
+    const slicedPem = sanitizeWorkbenchTab(
+      {
+        ...scratchpad,
+        content: [
+          'const a = 1;',
+          keyMarker('BEGIN'),
+          'body_line_must_be_redacted_1',
+          'body_line_must_be_redacted_2',
+          keyMarker('END'),
+          'console.log(a);',
+        ].join('\n'),
+      },
+      policy,
+      { sections: ['content'], startLine: 3, endLine: 6 }
+    );
+    expect(slicedPem?.tab).toMatchObject({
+      contentRange: { startLine: 3, endLine: 6, totalLines: 6 },
+    });
+    expect(JSON.stringify(slicedPem)).not.toContain('body_line_must_be_redacted');
+    const slicedDetail = asDetail(slicedPem);
+    expect(slicedDetail.content).toContain('console.log(a);');
+    expect(slicedDetail.run).toBeUndefined();
+    expect(slicedPem?.untrusted).toEqual(['tab.content']);
+
+    const capped = sanitizeWorkbenchTab(
+      {
+        ...scratchpad,
+        pausedAtLine: 2,
+        input: { args: Array.from({ length: 40 }, (_, i) => `arg-${i}`) },
+        debug: {
+          line: 2,
+          reason: 'user-breakpoint',
+          runtime: 'python',
+          locals: {
+            apiKey: 'secret-local-1',
+            pathInfo: '/Users/dev/work/app/src/main.py',
+            count: '3',
+          },
+          callStack: [
+            { functionName: 'run /Users/dev/work/app/src/main.py', line: 2 },
+          ],
+          watches: [
+            { expression: 'apiSecret', value: 'must-redact' },
+            { expression: 'len(items)', value: '3' },
+          ],
+        },
+        run: {
+          status: 'error',
+          stale: true,
+          console: Array.from({ length: 210 }, (_, i) => ({ type: 'log', text: `c-${i}` })),
+          diagnostics: Array.from({ length: 55 }, (_, i) => ({
+            line: i + 1,
+            severity: 'error',
+            message: `err bearer sk-live-0123456789abcdefghijklmnop ${i}`,
+          })),
+        },
+      },
+      policy
+    );
+    expect(capped?.schemaVersion).toBe(1);
+    expect(capped?.truncated).toBe(true);
+    expect(capped?.truncatedFields).toEqual(expect.arrayContaining(['input.args', 'run.diagnostics', 'run.console']));
+    expect(capped?.untrusted).toEqual(expect.arrayContaining(['tab.debug', 'tab.run', 'tab.input', 'tab.content']));
+    const detail = asDetail(capped);
+    expect(detail.pausedAtLine).toBe(2);
+    expect(detail.run?.stale).toBe(true);
+    expect(detail.run?.diagnostics).toHaveLength(50);
+    expect(JSON.stringify(detail)).not.toContain('secret-local-1');
+    expect(JSON.stringify(detail)).not.toContain('must-redact');
+    expect(detail.debug?.locals).toEqual({
+      apiKey: '<redacted>',
+      pathInfo: '<project>/src/main.py',
+      count: '3',
+    });
+    expect(detail.debug?.callStack[0]?.functionName).toBe('run <project>/src/main.py');
+    expect(detail.debug?.watches?.[0]).toEqual({ expression: 'apiSecret', value: '<redacted>' });
+
+    const withheldDebug = sanitizeWorkbenchTab(
+      { ...scratchpad, file: '.env', rootId: 'root-1', pausedAtLine: 2, debug: { line: 2, reason: 'step', locals: { x: '1' }, callStack: [] } },
+      policy
+    );
+    expect(withheldDebug?.tab).not.toHaveProperty('pausedAtLine');
+    expect(withheldDebug?.tab).not.toHaveProperty('debug');
+    expect(withheldDebug?.untrusted).toEqual([]);
   });
 });

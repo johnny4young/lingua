@@ -4,9 +4,13 @@ import {
   redactSecretsFromExcerpt,
   redactSecretsFromOutput,
 } from '../shared/ai/explainError';
+import { REDACTION_VERSION } from '../shared/redaction';
 import type {
   LocalMcpConsoleLine,
+  LocalMcpDiagnostic,
   LocalMcpNotebookCell,
+  LocalMcpPausedDebugFrame,
+  LocalMcpReadTabSection,
   LocalMcpRunStatus,
   LocalMcpTabDetail,
   LocalMcpTabDetailResult,
@@ -23,6 +27,11 @@ const MAX_CONSOLE_PREFIX_SCAN = 2_000;
 const MAX_CONSOLE_LINE_CHARS = 2_000;
 const MAX_LINE_VALUES = 300;
 const MAX_LINE_VALUE_CHARS = 300;
+const MAX_DIAGNOSTICS = 50;
+const MAX_DEBUG_LOCALS = 64;
+const MAX_DEBUG_VALUE_CHARS = 500;
+const MAX_DEBUG_CALL_STACK = 32;
+const MAX_DEBUG_WATCHES = 20;
 const MAX_OUTPUT_CHARS = 16 * 1024;
 const MAX_STDIN_CHARS = 8 * 1024;
 const MAX_ARGS = 32;
@@ -35,6 +44,9 @@ const REDACT_WINDOW_MARGIN = 4_096;
 const TAB_KINDS = new Set<LocalMcpTabKind>(['code', 'notebook', 'sql', 'http', 'utilities']);
 const RUN_STATUSES = new Set<LocalMcpRunStatus>(['running', 'success', 'error', 'timeout', 'stopped']);
 const CONSOLE_TYPES = new Set<LocalMcpConsoleLine['type']>(['log', 'warn', 'error', 'info', 'result']);
+const DIAGNOSTIC_SEVERITIES = new Set<LocalMcpDiagnostic['severity']>(['error', 'warning', 'info']);
+const DEBUG_REASONS = new Set<LocalMcpPausedDebugFrame['reason']>(['user-breakpoint', 'step', 'exception']);
+const DEBUG_RUNTIMES = new Set<NonNullable<LocalMcpPausedDebugFrame['runtime']>>(['js', 'python', 'go', 'rust']);
 
 type Record_ = Record<string, unknown>;
 
@@ -56,6 +68,12 @@ export interface WorkbenchPolicy {
   readonly hostPaths?: ReadonlyArray<{ readonly from: string; readonly to: string }>;
   /** Override case-insensitive host path matching in tests; defaults to win32/darwin. */
   readonly caseInsensitiveHostPaths?: boolean;
+}
+
+export interface SanitizeWorkbenchTabOptions {
+  readonly sections?: readonly LocalMcpReadTabSection[];
+  readonly startLine?: number;
+  readonly endLine?: number;
 }
 
 function escapeRegExp(value: string): string {
@@ -113,10 +131,13 @@ function nextInsideKeyState(raw: string, currentlyInside: boolean): boolean {
 
 const int = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.round(value) : undefined;
+const posInt = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
 
 /** Applies the bounds and the redaction this server promises; counts what it replaced. */
 class Sanitizer {
   redactions = 0;
+  readonly truncatedFields = new Set<string>();
 
   private readonly hostPaths: ReadonlyArray<{ readonly pattern: RegExp; readonly to: string }>;
 
@@ -143,7 +164,12 @@ class Sanitizer {
    * Redact a bounded window slightly wider than `max` before truncating so tokens
    * near the boundary (JWTs, URLs, assignments) stay intact for pattern matching.
    */
-  private clip(value: unknown, max: number, redact: (text: string) => { code: string; redactedCount: number }) {
+  private clip(
+    value: unknown,
+    max: number,
+    redact: (text: string) => { code: string; redactedCount: number },
+    field?: string
+  ) {
     if (typeof value !== 'string') return undefined;
     if (value.length <= max) {
       const result = redact(value);
@@ -155,6 +181,7 @@ class Sanitizer {
     this.redactions += result.redactedCount;
     const wasTruncated = value.length > windowText.length || result.code.length > max;
     if (!wasTruncated) return result.code;
+    if (field) this.truncatedFields.add(field);
     let clipped = result.code.slice(0, max);
     const lastOpen = clipped.lastIndexOf('<');
     if (lastOpen !== -1 && REDACTED.startsWith(clipped.slice(lastOpen)) && clipped.slice(lastOpen) !== REDACTED) {
@@ -163,32 +190,71 @@ class Sanitizer {
     return `${clipped}${TRUNCATED}`;
   }
 
-  code(value: unknown, max: number, language = 'plaintext'): string | undefined {
-    return this.clip(value, max, text => redactSecretsFromExcerpt(text, language));
+  code(value: unknown, max: number, language = 'plaintext', field?: string): string | undefined {
+    return this.clip(value, max, text => redactSecretsFromExcerpt(text, language), field);
   }
 
-  output(value: unknown, max: number): string | undefined {
-    return this.clip(value, max, text => redactSecretsFromOutput(this.scrubHostPaths(text)));
+  output(value: unknown, max: number, field?: string): string | undefined {
+    return this.clip(value, max, text => redactSecretsFromOutput(this.scrubHostPaths(text)), field);
   }
 
   private scrubHostPaths(text: string): string {
     return this.hostPaths.reduce((result, entry) => result.replace(entry.pattern, entry.to), text);
   }
 
+  /** Slice 1-indexed inclusive lines while still masking any PEM key opened before `startLine`. */
+  private sliceCode(
+    raw: unknown,
+    language: string,
+    options?: SanitizeWorkbenchTabOptions
+  ): { content?: string; contentRange?: { startLine: number; endLine: number; totalLines: number } } {
+    if (typeof raw !== 'string') return {};
+    if (options?.startLine === undefined && options?.endLine === undefined) {
+      return { content: this.code(raw, MAX_CONTENT_CHARS, language, 'content') };
+    }
+    const lines = raw.split(/\r?\n/);
+    const totalLines = lines.length;
+    const start = Math.max(1, options.startLine ?? 1);
+    const end = Math.min(totalLines, options.endLine ?? totalLines);
+    const contentRange = { startLine: start, endLine: Math.max(start - 1, end), totalLines };
+    if (start > totalLines || end < start) {
+      return { content: '', contentRange };
+    }
+    let insideKey = false;
+    for (let i = 0; i < start - 1; i += 1) {
+      insideKey = nextInsideKeyState(lines[i]!, insideKey);
+    }
+    const slice = lines.slice(start - 1, end).map(line => {
+      if (insideKey) {
+        this.redactions += 1;
+        insideKey = nextInsideKeyState(line, true);
+        return REDACTED;
+      }
+      insideKey = nextInsideKeyState(line, false);
+      return line;
+    });
+    return {
+      content: this.code(slice.join('\n'), MAX_CONTENT_CHARS, language, 'content'),
+      contentRange,
+    };
+  }
+
   /** `--password hunter2` arrives as two arguments; the value after a secret-named flag is masked. */
   args(values: readonly unknown[]): string[] {
+    if (values.length > MAX_ARGS) this.truncatedFields.add('input.args');
     return values.slice(0, MAX_ARGS).map((arg, index) => {
       const flag = SECRET_FLAG.exec(typeof values[index - 1] === 'string' ? (values[index - 1] as string) : '');
       if (flag && typeof arg === 'string' && !arg.startsWith('-') && looksSecretName(flag[1]!)) {
         this.redactions += 1;
         return REDACTED;
       }
-      return this.output(arg, 1_000) ?? '';
+      return this.output(arg, 1_000, 'input.args') ?? '';
     });
   }
 
   /** Console entries are redacted one by one, tracking multi-line keys even if BEGIN appeared before the slice. */
   console(entries: readonly unknown[]): LocalMcpConsoleLine[] {
+    if (entries.length > MAX_CONSOLE_LINES) this.truncatedFields.add('run.console');
     const start = Math.max(0, entries.length - MAX_CONSOLE_LINES);
     const prefixStart = Math.max(0, start - MAX_CONSOLE_PREFIX_SCAN);
     let insideKey = false;
@@ -208,7 +274,7 @@ class Sanitizer {
         insideKey = nextInsideKeyState(raw, true);
       } else {
         insideKey = nextInsideKeyState(raw, false);
-        text = this.output(raw, MAX_CONSOLE_LINE_CHARS) ?? '';
+        text = this.output(raw, MAX_CONSOLE_LINE_CHARS, 'run.console') ?? '';
       }
       return [
         {
@@ -218,6 +284,105 @@ class Sanitizer {
         },
       ];
     });
+  }
+
+  private diagnostics(entries: readonly unknown[]): LocalMcpDiagnostic[] {
+    if (entries.length > MAX_DIAGNOSTICS) this.truncatedFields.add('run.diagnostics');
+    return entries.slice(0, MAX_DIAGNOSTICS).flatMap((entry): LocalMcpDiagnostic[] => {
+      if (!isRecord(entry)) return [];
+      const line = posInt(entry.line);
+      const severity = entry.severity as LocalMcpDiagnostic['severity'];
+      if (line === undefined || !DIAGNOSTIC_SEVERITIES.has(severity)) return [];
+      const column = posInt(entry.column);
+      return [
+        {
+          line,
+          ...(column !== undefined ? { column } : {}),
+          severity,
+          message: this.output(entry.message, MAX_CONSOLE_LINE_CHARS, 'run.diagnostics') ?? '',
+        },
+      ];
+    });
+  }
+
+  private debugFrame(value: unknown, language: string): LocalMcpPausedDebugFrame | undefined {
+    if (!isRecord(value)) return undefined;
+    const line = posInt(value.line);
+    const reason = value.reason as LocalMcpPausedDebugFrame['reason'];
+    if (line === undefined || !DEBUG_REASONS.has(reason)) return undefined;
+    const runtime = DEBUG_RUNTIMES.has(value.runtime as NonNullable<LocalMcpPausedDebugFrame['runtime']>)
+      ? (value.runtime as NonNullable<LocalMcpPausedDebugFrame['runtime']>)
+      : undefined;
+
+    const locals: Record<string, string> = {};
+    if (isRecord(value.locals)) {
+      const entries = Object.entries(value.locals);
+      if (entries.length > MAX_DEBUG_LOCALS) this.truncatedFields.add('debug.locals');
+      for (const [rawKey, rawVal] of entries.slice(0, MAX_DEBUG_LOCALS)) {
+        const key = str(rawKey, 120);
+        if (!key) continue;
+        if (looksSecretName(rawKey)) {
+          this.redactions += 1;
+          locals[key] = REDACTED;
+        } else {
+          locals[key] = this.output(rawVal, MAX_DEBUG_VALUE_CHARS, 'debug.locals') ?? '';
+        }
+      }
+    }
+
+    const rawStack = Array.isArray(value.callStack) ? value.callStack : [];
+    if (rawStack.length > MAX_DEBUG_CALL_STACK) this.truncatedFields.add('debug.callStack');
+    const callStack = rawStack.slice(0, MAX_DEBUG_CALL_STACK).flatMap(frame => {
+      if (!isRecord(frame)) return [];
+      const frameLine = posInt(frame.line);
+      if (frameLine === undefined) return [];
+      const declarationLine = posInt(frame.declarationLine);
+      return [
+        {
+          functionName: this.output(frame.functionName, 200, 'debug.callStack') ?? '<anonymous>',
+          line: frameLine,
+          ...(declarationLine !== undefined ? { declarationLine } : {}),
+        },
+      ];
+    });
+
+    let watches: NonNullable<LocalMcpPausedDebugFrame['watches']> | undefined;
+    if (Array.isArray(value.watches)) {
+      if (value.watches.length > MAX_DEBUG_WATCHES) this.truncatedFields.add('debug.watches');
+      const items = value.watches.slice(0, MAX_DEBUG_WATCHES).flatMap(entry => {
+        if (!isRecord(entry) || typeof entry.expression !== 'string') return [];
+        const expr = this.code(entry.expression, 300, language, 'debug.watches');
+        if (!expr) return [];
+        let val: string | undefined;
+        if (typeof entry.value === 'string') {
+          if (looksSecretName(entry.expression)) {
+            this.redactions += 1;
+            val = REDACTED;
+          } else {
+            val = this.output(entry.value, MAX_DEBUG_VALUE_CHARS, 'debug.watches');
+          }
+        }
+        const err = this.output(entry.error, MAX_DEBUG_VALUE_CHARS, 'debug.watches');
+        return [
+          {
+            expression: expr,
+            ...(val !== undefined ? { value: val } : {}),
+            ...(err !== undefined ? { error: err } : {}),
+            ...(entry.pending === true ? { pending: true as const } : {}),
+          },
+        ];
+      });
+      if (items.length > 0) watches = items;
+    }
+
+    return {
+      line,
+      reason,
+      ...(runtime ? { runtime } : {}),
+      locals,
+      callStack,
+      ...(watches ? { watches } : {}),
+    };
   }
 
   summary(value: unknown): LocalMcpWorkbenchListedTab | null {
@@ -249,6 +414,7 @@ class Sanitizer {
             ...(int(value.lastRun.line) !== undefined ? { line: int(value.lastRun.line) } : {}),
           }
         : undefined;
+    const pausedAtLine = !isSensitive ? posInt(value.pausedAtLine) : undefined;
     return {
       id,
       title,
@@ -258,6 +424,7 @@ class Sanitizer {
       unsaved: value.unsaved === true,
       active: value.active === true,
       ...(lastRun ? { lastRun } : {}),
+      ...(pausedAtLine !== undefined ? { pausedAtLine } : {}),
       ...(isSensitive ? { withheld: 'sensitive-path' as const } : {}),
     };
   }
@@ -267,40 +434,47 @@ class Sanitizer {
     return (file !== undefined && this.policy.isSensitivePath(file)) || this.policy.isSensitivePath(title);
   }
 
-  detail(value: unknown): LocalMcpTabDetailResult | null {
+  detail(value: unknown, options?: SanitizeWorkbenchTabOptions): LocalMcpTabDetailResult | null {
     const summary = this.summary(value);
     if (!summary || !isRecord(value)) return null;
-    // Withheld tabs keep no text, input, or run.
+    // Withheld tabs keep no text, input, debug frame, or run.
     if (summary.withheld) return summary;
 
     const fullSummary = summary as LocalMcpTabSummary;
     const isCode = fullSummary.kind === 'code';
     const isNotebook = fullSummary.kind === 'notebook';
-    const content = isCode ? this.code(value.content, MAX_CONTENT_CHARS, fullSummary.language) : undefined;
-    const cells =
-      isNotebook && Array.isArray(value.notebookCells)
-        ? value.notebookCells.slice(0, MAX_CELLS).flatMap((cell): LocalMcpNotebookCell[] => {
-            if (!isRecord(cell) || (cell.kind !== 'code' && cell.kind !== 'markdown')) return [];
-            const id = str(cell.id, MAX_TITLE_CHARS);
-            if (!id) return [];
-            const cellLanguage = str(cell.language, 40);
-            const output = this.output(cell.output, MAX_CELL_OUTPUT_CHARS);
-            return [
-              {
-                id,
-                kind: cell.kind,
-                ...(cellLanguage ? { language: cellLanguage } : {}),
-                source: this.code(cell.source, MAX_CELL_SOURCE_CHARS, cellLanguage ?? 'plaintext') ?? '',
-                ...(str(cell.status, 20) ? { status: str(cell.status, 20) } : {}),
-                ...(output ? { output } : {}),
-              },
-            ];
-          })
-        : undefined;
+    const want = (section: LocalMcpReadTabSection) => !options?.sections || options.sections.includes(section);
+
+    const debug = isCode && want('debug') ? this.debugFrame(value.debug, fullSummary.language) : undefined;
+
+    const { content, contentRange } =
+      isCode && want('content') ? this.sliceCode(value.content, fullSummary.language, options) : {};
+
+    let cells: LocalMcpNotebookCell[] | undefined;
+    if (isNotebook && want('notebookCells') && Array.isArray(value.notebookCells)) {
+      if (value.notebookCells.length > MAX_CELLS) this.truncatedFields.add('notebookCells');
+      cells = value.notebookCells.slice(0, MAX_CELLS).flatMap((cell): LocalMcpNotebookCell[] => {
+        if (!isRecord(cell) || (cell.kind !== 'code' && cell.kind !== 'markdown')) return [];
+        const id = str(cell.id, MAX_TITLE_CHARS);
+        if (!id) return [];
+        const cellLanguage = str(cell.language, 40);
+        const output = this.output(cell.output, MAX_CELL_OUTPUT_CHARS, 'notebookCells');
+        return [
+          {
+            id,
+            kind: cell.kind,
+            ...(cellLanguage ? { language: cellLanguage } : {}),
+            source: this.code(cell.source, MAX_CELL_SOURCE_CHARS, cellLanguage ?? 'plaintext', 'notebookCells') ?? '',
+            ...(str(cell.status, 20) ? { status: str(cell.status, 20) } : {}),
+            ...(output ? { output } : {}),
+          },
+        ];
+      });
+    }
 
     let input: LocalMcpTabDetail['input'];
-    if (isCode && isRecord(value.input)) {
-      const stdin = this.output(value.input.stdin, MAX_STDIN_CHARS);
+    if (isCode && want('input') && isRecord(value.input)) {
+      const stdin = this.output(value.input.stdin, MAX_STDIN_CHARS, 'input.stdin');
       const args = Array.isArray(value.input.args) ? this.args(value.input.args) : undefined;
       const inputSet = str(value.input.inputSet, MAX_TITLE_CHARS);
       if (stdin || args?.length || inputSet) {
@@ -309,29 +483,36 @@ class Sanitizer {
     }
 
     let run: LocalMcpTabDetail['run'];
-    if (isCode && isRecord(value.run) && RUN_STATUSES.has(value.run.status as LocalMcpRunStatus)) {
+    if (isCode && want('run') && isRecord(value.run) && RUN_STATUSES.has(value.run.status as LocalMcpRunStatus)) {
       const source = value.run;
       const error = isRecord(source.error)
         ? {
-            message: this.output(source.error.message, MAX_CONSOLE_LINE_CHARS) ?? '',
+            message: this.output(source.error.message, MAX_CONSOLE_LINE_CHARS, 'run.error') ?? '',
             ...(int(source.error.line) !== undefined ? { line: int(source.error.line) } : {}),
             ...(int(source.error.column) !== undefined ? { column: int(source.error.column) } : {}),
-            ...(str(source.error.stack, MAX_STACK_CHARS) ? { stack: this.output(source.error.stack, MAX_STACK_CHARS) } : {}),
+            ...(typeof source.error.stack === 'string' && source.error.stack.length > 0
+              ? { stack: this.output(source.error.stack, MAX_STACK_CHARS, 'run.error') }
+              : {}),
           }
         : undefined;
+      const diagnostics = Array.isArray(source.diagnostics) ? this.diagnostics(source.diagnostics) : undefined;
       const consoleLines = Array.isArray(source.console) ? this.console(source.console) : undefined;
-      const lineValues = Array.isArray(source.lineValues)
-        ? source.lineValues.slice(0, MAX_LINE_VALUES).flatMap(entry => {
-            if (!isRecord(entry) || int(entry.line) === undefined) return [];
-            return [{ line: int(entry.line)!, value: this.output(entry.value, MAX_LINE_VALUE_CHARS) ?? '' }];
-          })
-        : undefined;
-      const output = this.output(source.output, MAX_OUTPUT_CHARS);
+      let lineValues: Array<{ line: number; value: string }> | undefined;
+      if (Array.isArray(source.lineValues)) {
+        if (source.lineValues.length > MAX_LINE_VALUES) this.truncatedFields.add('run.lineValues');
+        lineValues = source.lineValues.slice(0, MAX_LINE_VALUES).flatMap(entry => {
+          if (!isRecord(entry) || int(entry.line) === undefined) return [];
+          return [{ line: int(entry.line)!, value: this.output(entry.value, MAX_LINE_VALUE_CHARS, 'run.lineValues') ?? '' }];
+        });
+      }
+      const output = this.output(source.output, MAX_OUTPUT_CHARS, 'run.output');
       run = {
         status: source.status as LocalMcpRunStatus,
+        ...(source.stale === true ? { stale: true as const } : {}),
         ...(int(source.number) !== undefined ? { number: int(source.number) } : {}),
         ...(int(source.durationMs) !== undefined ? { durationMs: int(source.durationMs) } : {}),
         ...(error ? { error } : {}),
+        ...(diagnostics?.length ? { diagnostics } : {}),
         ...(consoleLines?.length ? { console: consoleLines } : {}),
         ...(lineValues?.length ? { lineValues } : {}),
         ...(output ? { output } : {}),
@@ -339,12 +520,15 @@ class Sanitizer {
       };
     }
 
+    // Focus-first key order: paused debug frame, run outcome/error, and inputs precede large buffers.
     return {
       ...fullSummary,
+      ...(debug ? { debug } : {}),
+      ...(run ? { run } : {}),
+      ...(input ? { input } : {}),
+      ...(contentRange ? { contentRange } : {}),
       ...(content !== undefined ? { content } : {}),
       ...(cells ? { notebookCells: cells } : {}),
-      ...(input ? { input } : {}),
-      ...(run ? { run } : {}),
     };
   }
 }
@@ -365,16 +549,40 @@ export function sanitizeWorkbenchTabs(value: unknown, policy: WorkbenchPolicy) {
       tabs.push(summary);
     }
   }
+  const truncated = Array.isArray(value) && value.length > MAX_TABS;
   return {
+    schemaVersion: 1 as const,
     tabs,
-    truncated: Array.isArray(value) && value.length > MAX_TABS,
+    truncated,
+    ...(truncated ? { truncatedFields: ['tabs'] as const } : {}),
     ...(omittedOutsideProjectCount > 0 ? { omittedOutsideProjectCount } : {}),
+    untrusted: ['tabs'] as const,
   };
 }
 
 /** Bounds and redacts one tab's detail; secret-bearing and out-of-project files are withheld. */
-export function sanitizeWorkbenchTab(value: unknown, policy: WorkbenchPolicy) {
+export function sanitizeWorkbenchTab(
+  value: unknown,
+  policy: WorkbenchPolicy,
+  options?: SanitizeWorkbenchTabOptions
+) {
   const sanitizer = new Sanitizer(policy);
-  const tab = sanitizer.detail(value);
-  return tab ? { tab, redactions: sanitizer.redactions } : null;
+  const tab = sanitizer.detail(value, options);
+  if (!tab) return null;
+  const untrusted: string[] = [];
+  if ('debug' in tab && tab.debug) untrusted.push('tab.debug');
+  if ('run' in tab && tab.run) untrusted.push('tab.run');
+  if ('input' in tab && tab.input) untrusted.push('tab.input');
+  if ('content' in tab && tab.content !== undefined) untrusted.push('tab.content');
+  if ('notebookCells' in tab && tab.notebookCells) untrusted.push('tab.notebookCells');
+  const truncatedFields = [...sanitizer.truncatedFields];
+  return {
+    schemaVersion: 1 as const,
+    tab,
+    redaction: { version: REDACTION_VERSION, count: sanitizer.redactions },
+    redactions: sanitizer.redactions,
+    truncated: truncatedFields.length > 0,
+    ...(truncatedFields.length > 0 ? { truncatedFields } : {}),
+    untrusted,
+  };
 }

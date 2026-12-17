@@ -148,6 +148,12 @@ describe('LocalMcpSection', () => {
       ' claude mcp remove lingua --scope local; claude mcp add --scope local --transport http lingua http://127.0.0.1:41234/mcp --header "Authorization: Bearer tok-123"'
     );
 
+    await user.click(screen.getByRole('button', { name: 'Copy Codex command' }));
+    expect(writeText).toHaveBeenCalledWith(
+      ' export LINGUA_MCP_TOKEN="tok-123"; codex mcp remove lingua >/dev/null 2>&1; codex mcp add lingua --url http://127.0.0.1:41234/mcp --bearer-token-env-var LINGUA_MCP_TOKEN'
+    );
+    expect(screen.getByText('Copied to clipboard')).toBeTruthy();
+
     act(() => {
       for (const listener of listeners) listener({ status: 'stopped', reason: 'project-revoked' });
     });
@@ -156,5 +162,7 @@ describe('LocalMcpSection', () => {
     expect(consentAfter.checked).toBe(false);
     expect(shareAfter.checked).toBe(false);
     expect(shareAfter.disabled).toBe(true);
+    expect(consentAfter.getAttribute('aria-describedby')).toBeTruthy();
+    expect(shareAfter.getAttribute('aria-describedby')).toBeTruthy();
   });
 });

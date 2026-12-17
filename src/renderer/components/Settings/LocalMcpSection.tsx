@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { Check, Copy, Eye, EyeOff, LockKeyhole, Play, Server, Square } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type {
@@ -18,6 +18,10 @@ function startFailureKey(reason: LocalMcpStartFailureReason): string {
 // The leading space keeps the token out of shells that ignore space-prefixed history.
 function claudeCodeCommand(state: LocalMcpRunningState): string {
   return ` claude mcp remove lingua --scope local; claude mcp add --scope local --transport http lingua ${state.endpoint} --header "Authorization: Bearer ${state.accessToken}"`;
+}
+
+function codexCommand(state: LocalMcpRunningState): string {
+  return ` export LINGUA_MCP_TOKEN="${state.accessToken}"; codex mcp remove lingua >/dev/null 2>&1; codex mcp add lingua --url ${state.endpoint} --bearer-token-env-var LINGUA_MCP_TOKEN`;
 }
 
 function connectionConfig(state: LocalMcpRunningState): string {
@@ -42,8 +46,12 @@ export function LocalMcpSection() {
   const [shareWorkbench, setShareWorkbench] = useState(false);
   const [busy, setBusy] = useState(false);
   const [revealed, setRevealed] = useState(false);
-  const [copied, setCopied] = useState<'endpoint' | 'token' | 'config' | 'command' | null>(null);
+  const [copied, setCopied] = useState<'endpoint' | 'token' | 'config' | 'claude' | 'codex' | null>(null);
   const [errorKey, setErrorKey] = useState<string | null>(null);
+  const consentId = useId();
+  const consentHintId = useId();
+  const shareId = useId();
+  const shareHintId = useId();
 
   useEffect(() => {
     if (!bridge) return;
@@ -71,7 +79,7 @@ export function LocalMcpSection() {
     [serverState]
   );
 
-  const copy = async (kind: 'endpoint' | 'token' | 'config' | 'command', value: string) => {
+  const copy = async (kind: 'endpoint' | 'token' | 'config' | 'claude' | 'codex', value: string) => {
     try {
       await navigator.clipboard.writeText(value);
       setCopied(kind);
@@ -196,7 +204,7 @@ export function LocalMcpSection() {
                       : t('settings.localMcp.connection.revealToken')
                   }
                 >
-                  {revealed ? <EyeOff size={12} /> : <Eye size={12} />}
+                  {revealed ? <EyeOff size={12} aria-hidden /> : <Eye size={12} aria-hidden />}
                 </button>
               }
             />
@@ -207,24 +215,37 @@ export function LocalMcpSection() {
                   requests: serverState.requestCount,
                   tools: serverState.toolCallCount,
                 })}
+                <span className="sr-only" aria-live="polite">
+                  {copied ? t('settings.localMcp.connection.copiedAnnouncement') : ''}
+                </span>
               </div>
               <div className="flex flex-wrap justify-end gap-2">
                 <button
                   type="button"
                   className="button-secondary"
-                  onClick={() => void copy('command', claudeCodeCommand(serverState))}
+                  onClick={() => void copy('claude', claudeCodeCommand(serverState))}
                 >
-                  {copied === 'command' ? <Check size={12} /> : <Copy size={12} />}
-                  {copied === 'command'
+                  {copied === 'claude' ? <Check size={12} aria-hidden /> : <Copy size={12} aria-hidden />}
+                  {copied === 'claude'
                     ? t('settings.localMcp.connection.copied')
                     : t('settings.localMcp.connection.copyClaudeCommand')}
                 </button>
                 <button
                   type="button"
                   className="button-secondary"
+                  onClick={() => void copy('codex', codexCommand(serverState))}
+                >
+                  {copied === 'codex' ? <Check size={12} aria-hidden /> : <Copy size={12} aria-hidden />}
+                  {copied === 'codex'
+                    ? t('settings.localMcp.connection.copied')
+                    : t('settings.localMcp.connection.copyCodexCommand')}
+                </button>
+                <button
+                  type="button"
+                  className="button-secondary"
                   onClick={() => void copy('config', config)}
                 >
-                  {copied === 'config' ? <Check size={12} /> : <Copy size={12} />}
+                  {copied === 'config' ? <Check size={12} aria-hidden /> : <Copy size={12} aria-hidden />}
                   {copied === 'config'
                     ? t('settings.localMcp.connection.copied')
                     : t('settings.localMcp.connection.copyConfig')}
@@ -235,7 +256,7 @@ export function LocalMcpSection() {
                   disabled={busy}
                   onClick={() => void stop()}
                 >
-                  <Square size={11} />
+                  <Square size={11} aria-hidden />
                   {busy
                     ? t('settings.localMcp.actions.stopping')
                     : t('settings.localMcp.actions.stop')}
@@ -245,11 +266,13 @@ export function LocalMcpSection() {
           </div>
         ) : (
           <div className="rounded-lg border border-border-subtle bg-bg-inset p-4">
-            <label className={`flex items-start gap-3 ${baseDisabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'}`}>
+            <div className={`flex items-start gap-3 ${baseDisabled ? 'opacity-50' : ''}`}>
               <input
+                id={consentId}
                 type="checkbox"
-                className="mt-0.5 size-4 accent-accent"
+                className="focus-ring mt-0.5 size-4 shrink-0 accent-accent disabled:cursor-not-allowed"
                 checked={acknowledged}
+                aria-describedby={consentHintId}
                 onChange={event => {
                   const checked = event.target.checked;
                   setAcknowledged(checked);
@@ -257,33 +280,41 @@ export function LocalMcpSection() {
                 }}
                 disabled={baseDisabled}
               />
-              <span>
-                <span className="block text-body font-medium text-fg-base">
+              <div>
+                <label
+                  htmlFor={consentId}
+                  className={`block text-body font-medium text-fg-base ${baseDisabled ? 'cursor-not-allowed' : 'cursor-pointer'}`}
+                >
                   {t('settings.localMcp.consent.label')}
-                </span>
-                <span className="mt-1 block text-caption leading-relaxed text-fg-subtle">
+                </label>
+                <p id={consentHintId} className="mt-1 text-caption leading-relaxed text-fg-subtle">
                   {t('settings.localMcp.consent.hint')}
-                </span>
-              </span>
-            </label>
-            <label className={`mt-3 flex items-start gap-3 ${shareDisabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'}`}>
+                </p>
+              </div>
+            </div>
+            <div className={`mt-3 flex items-start gap-3 ${shareDisabled ? 'opacity-50' : ''}`}>
               <input
+                id={shareId}
                 type="checkbox"
-                className="mt-0.5 size-4 accent-accent"
+                className="focus-ring mt-0.5 size-4 shrink-0 accent-accent disabled:cursor-not-allowed"
                 checked={shareWorkbench}
+                aria-describedby={shareHintId}
                 onChange={event => setShareWorkbench(event.target.checked)}
                 disabled={shareDisabled}
                 data-testid="local-mcp-share-workbench"
               />
-              <span>
-                <span className="block text-body font-medium text-fg-base">
+              <div>
+                <label
+                  htmlFor={shareId}
+                  className={`block text-body font-medium text-fg-base ${shareDisabled ? 'cursor-not-allowed' : 'cursor-pointer'}`}
+                >
                   {t('settings.localMcp.workbench.label')}
-                </span>
-                <span className="mt-1 block text-caption leading-relaxed text-fg-subtle">
+                </label>
+                <p id={shareHintId} className="mt-1 text-caption leading-relaxed text-fg-subtle">
                   {t('settings.localMcp.workbench.hint')}
-                </span>
-              </span>
-            </label>
+                </p>
+              </div>
+            </div>
             <div className="mt-4 flex items-center justify-between gap-4 border-t border-border-subtle pt-4">
               <p className="text-caption text-fg-subtle">
                 {desktopUnavailable
@@ -298,7 +329,7 @@ export function LocalMcpSection() {
                 disabled={desktopUnavailable || projectUnavailable || !acknowledged || busy}
                 onClick={() => void start()}
               >
-                <Play size={12} />
+                <Play size={12} aria-hidden />
                 {busy
                   ? t('settings.localMcp.actions.starting')
                   : t('settings.localMcp.actions.start')}
@@ -365,7 +396,7 @@ function ConnectionRow({
         onClick={onCopy}
         aria-label={t('settings.localMcp.connection.copyValue', { label })}
       >
-        {copied ? <Check size={12} /> : <Copy size={12} />}
+        {copied ? <Check size={12} aria-hidden /> : <Copy size={12} aria-hidden />}
       </button>
     </div>
   );

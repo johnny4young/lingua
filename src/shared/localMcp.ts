@@ -32,6 +32,32 @@ export interface LocalMcpWorkbenchQuery {
 
 export type LocalMcpTabKind = 'code' | 'notebook' | 'sql' | 'http' | 'utilities';
 export type LocalMcpRunStatus = 'running' | 'success' | 'error' | 'timeout' | 'stopped';
+export type LocalMcpReadTabSection = 'run' | 'input' | 'content' | 'notebookCells' | 'debug';
+
+export interface LocalMcpDiagnostic {
+  readonly line: number;
+  readonly column?: number;
+  readonly severity: 'error' | 'warning' | 'info';
+  readonly message: string;
+}
+
+export interface LocalMcpPausedDebugFrame {
+  readonly line: number;
+  readonly reason: 'user-breakpoint' | 'step' | 'exception';
+  readonly runtime?: 'js' | 'python' | 'go' | 'rust';
+  readonly locals: Readonly<Record<string, string>>;
+  readonly callStack: readonly {
+    readonly functionName: string;
+    readonly line: number;
+    readonly declarationLine?: number;
+  }[];
+  readonly watches?: readonly {
+    readonly expression: string;
+    readonly value?: string;
+    readonly error?: string;
+    readonly pending?: true;
+  }[];
+}
 
 export interface LocalMcpTabSummary {
   readonly id: string;
@@ -47,6 +73,7 @@ export interface LocalMcpTabSummary {
   readonly unsaved: boolean;
   readonly active: boolean;
   readonly lastRun?: { readonly status: LocalMcpRunStatus; readonly durationMs?: number; readonly line?: number };
+  readonly pausedAtLine?: number;
   /** Set by main when the tab's text and run are not shared. */
   readonly withheld?: 'sensitive-path' | 'outside-project';
 }
@@ -75,15 +102,19 @@ export interface LocalMcpNotebookCell {
 }
 
 export interface LocalMcpTabDetail extends LocalMcpTabSummary {
+  readonly debug?: LocalMcpPausedDebugFrame;
+  readonly contentRange?: { readonly startLine: number; readonly endLine: number; readonly totalLines: number };
   /** Current buffer text, including unsaved edits. */
   readonly content?: string;
   readonly notebookCells?: readonly LocalMcpNotebookCell[];
   readonly input?: { readonly stdin?: string; readonly args?: readonly string[]; readonly inputSet?: string };
   readonly run?: {
     readonly status: LocalMcpRunStatus;
+    readonly stale?: true;
     readonly number?: number;
     readonly durationMs?: number;
     readonly error?: { readonly message: string; readonly line?: number; readonly column?: number; readonly stack?: string };
+    readonly diagnostics?: readonly LocalMcpDiagnostic[];
     readonly console?: readonly LocalMcpConsoleLine[];
     /** Inline values Lingua shows next to each line, from the latest run. */
     readonly lineValues?: readonly { readonly line: number; readonly value: string }[];

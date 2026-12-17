@@ -23,9 +23,11 @@ The server is:
 Stopping and restarting the server rotates both its port and token. Lingua
 never persists, logs or sends them in telemetry, and copies them only on a user
 action. A client the user configures with them keeps its own copy: **Copy Claude
-Code command** writes the token into Claude Code's MCP configuration, and the
-command starts with a space so shells that ignore space-prefixed lines leave it
-out of history. Stopping the server revokes every such copy.
+Code command** writes the token into Claude Code's MCP configuration, **Copy
+Codex command** exports `LINGUA_MCP_TOKEN` and registers `codex mcp` with
+`--bearer-token-env-var LINGUA_MCP_TOKEN`, and both commands start with a space
+so shells that ignore space-prefixed lines leave the secret out of history.
+Stopping the server revokes every such copy.
 
 ## Threat model
 
@@ -65,17 +67,25 @@ shares what the owner window shows. Without it these tools are not registered.
 | Tool               | Purpose                                                                                                   | Limits                                                                                                           |
 | ------------------ | --------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `lingua_workbench` | List open tabs with kind, language, project-relative file, unsaved state and how the latest run ended.    | 100 tabs; no absolute path or `rootId`.                                                                          |
-| `lingua_read_tab`  | Read one tab: current buffer (unsaved edits included), notebook cells, last run stdin/arguments, error, console and inline values. | 64 KiB buffer, 200 console lines, 300 inline values, 8 KiB stdin, 32 arguments; secret-bearing files are withheld. |
+| `lingua_read_tab`  | Read one tab: paused debugger frame, last run (`stale`, diagnostics, stdin/arguments, error, console, inline values), current buffer (`content` / `startLine`–`endLine`) or notebook cells; filterable via `sections`. | 64 KiB buffer, 200 console lines, 300 inline values, 50 diagnostics, 64 debugger locals, 32 call-stack frames, 20 watches, 8 KiB stdin, 32 arguments; secret-bearing files are withheld. |
 
 Main asks the owner renderer over a one-shot request id and accepts the answer
 only from that same `webContents`, with a 5-second timeout (and immediate
 drainage on stop, reload, or revocation) and at most eight pending queries. The
 renderer supplies data it already holds; main owns the policy. It drops unknown
 fields and enum values, applies every bound above, strips remote database
-outputs (`fromConnection`) from notebook cells, and runs the shared code, SQL
-excerpt, and output redactors (`redactSecretsFromExcerpt`,
+outputs (`fromConnection`) from notebook cells, masks secret-named debugger
+locals and watch expressions via `looksSecretName`, and runs the shared code,
+SQL excerpt, and output redactors (`redactSecretsFromExcerpt`,
 `redactSecretsFromOutput`) before anything leaves the process over a bounded
-prefix window larger than the output cap so tokens near the cut still match.
+prefix window larger than the output cap so tokens near the cut still match (and
+scans prior lines before `startLine` so sliced views never expose an open PEM
+block). Tool payloads use compact JSON with focus-first key ordering (`debug`,
+`run`, `input`, `content`) and include an evidence envelope (`schemaVersion: 1`,
+`redaction: { version, count }`, `truncated`, `truncatedFields`, `untrusted`).
+`McpServer` initialization instructions explicitly warn clients to treat file
+contents, buffers, outputs, and debugger locals as untrusted data rather than
+instructions.
 Output names the approved root `<project>` and the home folder `~`. A tab whose
 file, title, or canonical path matches the secret-path policy returns its
 metadata with `withheld: "sensitive-path"` and no `lastRun`. Inactive tabs from
