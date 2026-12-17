@@ -3,15 +3,15 @@ import {
   type DeveloperUtilityId,
 } from './developerUtilityIds';
 
-export const UTILITY_POPOUT_QUERY_PARAM = 'utility-popout';
+const UTILITY_POPOUT_QUERY_PARAM = 'utility-popout';
 export const MAX_UTILITY_POPOUT_WINDOWS = 12;
 
 export const POPOUT_DEFAULT_WIDTH = 760;
 export const POPOUT_DEFAULT_HEIGHT = 640;
 export const POPOUT_MIN_WIDTH = 440;
 export const POPOUT_MIN_HEIGHT = 420;
-export const POPOUT_CASCADE_OFFSET = 28;
-export const POPOUT_CASCADE_SLOTS = 6;
+const POPOUT_CASCADE_OFFSET = 28;
+const POPOUT_CASCADE_SLOTS = 6;
 
 export type UtilityPopoutPolarity = 'dark' | 'light';
 export type UtilityPopoutPalette = 'ink' | 'paper' | null;

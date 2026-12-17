@@ -29,6 +29,7 @@ const EXTRACTED_MODULES = [
   'src/renderer/hooks/useLayoutAvailability.ts',
   'src/renderer/hooks/useSessionAutoSave.ts',
   'src/renderer/hooks/useWhatsNewNotice.ts',
+  'src/renderer/hooks/useWindowCloseGuard.ts',
   'src/renderer/components/AppOverlays.tsx',
   'src/renderer/components/Layout/BottomPanel.tsx',
 ];

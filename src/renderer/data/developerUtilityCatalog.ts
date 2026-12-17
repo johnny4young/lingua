@@ -1,7 +1,6 @@
 
 import {
   DEFAULT_DEVELOPER_UTILITY_ID,
-  isDeveloperUtilityId,
   type DeveloperUtilityId,
 } from '../../shared/developerUtilityIds';
 
@@ -13,7 +12,7 @@ import {
  * Palette or Utilities workspace.
  */
 export type { DeveloperUtilityId };
-export { DEFAULT_DEVELOPER_UTILITY_ID, isDeveloperUtilityId };
+export { DEFAULT_DEVELOPER_UTILITY_ID };
 
 export interface DeveloperUtilityCatalogEntry {
   readonly id: DeveloperUtilityId;

@@ -49,7 +49,7 @@ export interface PopoutWebContentsLike {
   reload?: () => void;
 }
 
-export interface PopoutMainWindowLike {
+interface PopoutMainWindowLike {
   readonly webContents: Pick<PopoutWebContentsLike, 'id' | 'send' | 'isDestroyed'>;
   isDestroyed: () => boolean;
   isMinimized: () => boolean;

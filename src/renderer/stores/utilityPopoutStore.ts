@@ -25,7 +25,7 @@ export const useUtilityPopoutStore = create<UtilityPopoutStoreState>((set) => ({
   setOpenUtilityIds: (openUtilityIds) => set({ openUtilityIds }),
 }));
 
-export function readCurrentUtilityPopoutTheme(): UtilityPopoutTheme {
+function readCurrentUtilityPopoutTheme(): UtilityPopoutTheme {
   const { editorTheme, fontFamily } = useSettingsStore.getState();
   const polarity = isDarkEditorTheme(editorTheme) ? 'dark' : 'light';
   const palette = identityPaletteFor(editorTheme) ?? null;
