@@ -14,6 +14,7 @@
     "out-builder/",
     "out-cli/",
     "output/",
+    "bench/agentic/cases/",
     ".vite/",
     ".claude/",
     "node_modules/",

@@ -1,0 +1,208 @@
+// Pure helpers for the agentic benchmark: case loading, run matrix, agent
+// command lines, event-stream metrics and the summary table.
+
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+
+export const AGENTS = ['claude', 'codex'];
+export const CONDITIONS = ['shell', 'lingua'];
+const CASE_ID = /^[a-z0-9][a-z0-9-]*$/u;
+const LINGUA_CALL = /(^|[\s;&|(`'"])lingua(\s|$)/u;
+
+/** Every case under `casesDir`, validated; throws on a malformed case. */
+export function loadCases(casesDir) {
+  if (!existsSync(casesDir)) throw new Error(`No cases directory at ${casesDir}`);
+  return readdirSync(casesDir, { withFileTypes: true })
+    .filter(entry => entry.isDirectory())
+    .map(entry => loadCase(path.join(casesDir, entry.name)))
+    .sort((left, right) => left.id.localeCompare(right.id));
+}
+
+function loadCase(caseDir) {
+  const spec = JSON.parse(readFileSync(path.join(caseDir, 'case.json'), 'utf8'));
+  const problems = [];
+  if (typeof spec.id !== 'string' || !CASE_ID.test(spec.id)) problems.push('id');
+  if (spec.id !== path.basename(caseDir)) problems.push('id must match the folder name');
+  for (const key of ['suite', 'language', 'prompt']) {
+    if (typeof spec[key] !== 'string' || spec[key].trim() === '') problems.push(key);
+  }
+  if (!Array.isArray(spec.verify) || spec.verify.length === 0 || !spec.verify.every(isText)) {
+    problems.push('verify');
+  }
+  for (const folder of ['project', 'solution', 'verify']) {
+    if (!existsSync(path.join(caseDir, folder))) problems.push(`${folder}/`);
+  }
+  if (problems.length > 0) {
+    throw new Error(`Invalid case ${caseDir}: ${problems.join(', ')}`);
+  }
+  return { ...spec, dir: caseDir };
+}
+
+function isText(value) {
+  return typeof value === 'string' && value.length > 0;
+}
+
+/** One entry per case × agent × condition × repetition, in a stable order. */
+export function buildMatrix(cases, { agents, conditions, reps, suite, caseIds }) {
+  const selected = cases.filter(
+    item =>
+      (suite === undefined || item.suite === suite) &&
+      (caseIds === undefined || caseIds.includes(item.id))
+  );
+  const runs = [];
+  for (const item of selected) {
+    for (const agent of agents) {
+      for (const condition of conditions) {
+        for (let rep = 1; rep <= reps; rep += 1) runs.push({ case: item, agent, condition, rep });
+      }
+    }
+  }
+  return runs;
+}
+
+/**
+ * Command line for one headless agent run. Both agents get the same prompt;
+ * only the lingua condition adds the skill (Claude through --plugin-dir, Codex
+ * through the work tree's .agents/skills copy made by the runner).
+ */
+export function agentCommand({ agent, condition, prompt, workDir, skillsDir, model, bare }) {
+  if (agent === 'claude') {
+    const args = [
+      '-p',
+      prompt,
+      '--output-format',
+      'stream-json',
+      '--verbose',
+      '--no-session-persistence',
+      '--strict-mcp-config',
+      '--setting-sources',
+      'project',
+      '--allowedTools',
+      'Bash,Read,Edit,Write,Glob,Grep',
+    ];
+    if (bare) args.push('--bare');
+    if (condition === 'lingua') args.push('--plugin-dir', skillsDir);
+    if (model) args.push('--model', model);
+    return { command: 'claude', args };
+  }
+  if (agent === 'codex') {
+    const args = ['exec', '--json', '--sandbox', 'workspace-write', '--skip-git-repo-check', '-C', workDir];
+    if (model) args.push('--model', model);
+    args.push(prompt);
+    return { command: 'codex', args };
+  }
+  throw new Error(`Unknown agent ${agent}`);
+}
+
+function parseLines(stdout) {
+  const events = [];
+  for (const line of stdout.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('{')) continue;
+    try {
+      events.push(JSON.parse(trimmed));
+    } catch {
+      // Agents may interleave non-JSON diagnostics; they carry no metrics.
+    }
+  }
+  return events;
+}
+
+/** Tool calls, lingua calls, tokens and cost from `claude -p --output-format stream-json`. */
+export function claudeMetrics(stdout) {
+  const metrics = emptyMetrics();
+  for (const event of parseLines(stdout)) {
+    if (event.type === 'system' && event.subtype === 'init' && typeof event.model === 'string') {
+      metrics.model = event.model;
+    }
+    if (event.type === 'assistant' && Array.isArray(event.message?.content)) {
+      for (const block of event.message.content) {
+        if (block?.type !== 'tool_use') continue;
+        metrics.toolCalls += 1;
+        const command = block.input?.command;
+        if (typeof command === 'string' && LINGUA_CALL.test(command)) metrics.linguaCalls += 1;
+      }
+    }
+    if (event.type === 'result') {
+      const usage = event.usage ?? {};
+      metrics.inputTokens =
+        (usage.input_tokens ?? 0) +
+        (usage.cache_read_input_tokens ?? 0) +
+        (usage.cache_creation_input_tokens ?? 0);
+      metrics.outputTokens = usage.output_tokens ?? 0;
+      metrics.costUsd = typeof event.total_cost_usd === 'number' ? event.total_cost_usd : null;
+      metrics.agentTurns = typeof event.num_turns === 'number' ? event.num_turns : null;
+      metrics.agentError = event.is_error === true;
+    }
+  }
+  return metrics;
+}
+
+/** Tool calls, lingua calls and tokens from `codex exec --json`. */
+export function codexMetrics(stdout) {
+  const metrics = emptyMetrics();
+  let turns = 0;
+  for (const event of parseLines(stdout)) {
+    if (event.type === 'item.completed' && event.item?.type === 'command_execution') {
+      metrics.toolCalls += 1;
+      if (typeof event.item.command === 'string' && LINGUA_CALL.test(event.item.command)) {
+        metrics.linguaCalls += 1;
+      }
+    }
+    if (event.type === 'item.completed' && event.item?.type === 'file_change') metrics.toolCalls += 1;
+    if (event.type === 'turn.completed') {
+      turns += 1;
+      metrics.inputTokens += event.usage?.input_tokens ?? 0;
+      metrics.outputTokens += event.usage?.output_tokens ?? 0;
+    }
+    if (event.type === 'turn.failed' || event.type === 'error') metrics.agentError = true;
+  }
+  metrics.agentTurns = turns;
+  return metrics;
+}
+
+function emptyMetrics() {
+  return {
+    model: null,
+    toolCalls: 0,
+    linguaCalls: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    costUsd: null,
+    agentTurns: null,
+    agentError: false,
+  };
+}
+
+function median(values) {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((left, right) => left - right);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle];
+}
+
+/** One row per agent × condition: success rate and medians over finished runs. */
+export function summarize(records) {
+  const groups = new Map();
+  for (const record of records) {
+    const key = `${record.agent}\u0000${record.condition}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(record);
+  }
+  return [...groups.entries()]
+    .map(([key, rows]) => {
+      const [agent, condition] = key.split('\u0000');
+      return {
+        agent,
+        condition,
+        runs: rows.length,
+        successRate: rows.filter(row => row.success).length / rows.length,
+        medianToolCalls: median(rows.map(row => row.toolCalls)),
+        medianInputTokens: median(rows.map(row => row.inputTokens)),
+        medianOutputTokens: median(rows.map(row => row.outputTokens)),
+        medianSeconds: median(rows.map(row => row.durationMs / 1000)),
+        runsUsingLingua: rows.filter(row => row.linguaCalls > 0).length,
+      };
+    })
+    .sort((left, right) => `${left.agent}${left.condition}`.localeCompare(`${right.agent}${right.condition}`));
+}

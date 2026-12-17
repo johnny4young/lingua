@@ -1,0 +1,7 @@
+{
+  "id": "ts-csv-totals",
+  "suite": "debug",
+  "language": "typescript",
+  "prompt": "`node main.ts` prints revenue per customer from orders.csv, but the totals are wrong and there is a customer that does not exist in the file. Find the bug and fix it.",
+  "verify": ["node", "verify_parse.ts"]
+}

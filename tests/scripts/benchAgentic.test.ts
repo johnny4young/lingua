@@ -1,0 +1,223 @@
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import {
+  agentCommand,
+  buildMatrix,
+  claudeMetrics,
+  codexMetrics,
+  loadCases,
+  summarize,
+} from '../../scripts/lib/benchAgentic.mjs';
+
+const repoRoot = path.resolve(__dirname, '../..');
+const casesDir = path.join(repoRoot, 'bench/agentic/cases');
+const temps: string[] = [];
+
+function tempCases(): string {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'bench-cases-'));
+  temps.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+const jsonl = (...events: unknown[]): string => events.map(event => JSON.stringify(event)).join('\n');
+
+describe('agentic benchmark cases', () => {
+  it('loads every committed case with its prompt, verifier and folders', () => {
+    const cases = loadCases(casesDir);
+    expect(cases.map(item => item.id)).toEqual([
+      'go-batch-split',
+      'js-weekly-report',
+      'py-order-items',
+      'ts-csv-totals',
+    ]);
+    for (const item of cases) {
+      expect(item.prompt.length).toBeGreaterThan(20);
+      expect(item.verify.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('rejects a case whose id does not match its folder', () => {
+    const root = tempCases();
+    const dir = path.join(root, 'right-name');
+    for (const folder of ['project', 'solution', 'verify']) mkdirSync(path.join(dir, folder), { recursive: true });
+    writeFileSync(
+      path.join(dir, 'case.json'),
+      JSON.stringify({ id: 'wrong-name', suite: 'debug', language: 'js', prompt: 'fix it', verify: ['node', 'v.mjs'] })
+    );
+    expect(() => loadCases(root)).toThrow(/id must match the folder name/u);
+  });
+});
+
+describe('agentic benchmark matrix', () => {
+  const cases = [
+    { id: 'a', suite: 'debug' },
+    { id: 'b', suite: 'data' },
+  ] as never[];
+
+  it('crosses cases, agents, conditions and repetitions in a stable order', () => {
+    const runs = buildMatrix(cases, { agents: ['claude', 'codex'], conditions: ['shell', 'lingua'], reps: 2 });
+    expect(runs).toHaveLength(16);
+    expect(runs.slice(0, 3).map(run => [run.case.id, run.agent, run.condition, run.rep])).toEqual([
+      ['a', 'claude', 'shell', 1],
+      ['a', 'claude', 'shell', 2],
+      ['a', 'claude', 'lingua', 1],
+    ]);
+  });
+
+  it('filters by suite and case id, and returns nothing for an unknown suite', () => {
+    const options = { agents: ['claude'], conditions: ['shell'], reps: 1 };
+    expect(buildMatrix(cases, { ...options, suite: 'data' }).map(run => run.case.id)).toEqual(['b']);
+    expect(buildMatrix(cases, { ...options, caseIds: ['a'] }).map(run => run.case.id)).toEqual(['a']);
+    expect(buildMatrix(cases, { ...options, suite: 'missing' })).toEqual([]);
+  });
+});
+
+describe('agentic benchmark commands', () => {
+  const base = { prompt: 'Fix it', workDir: '/w', skillsDir: '/repo/skills' };
+
+  it('loads the skill for Claude only in the lingua condition', () => {
+    const shell = agentCommand({ ...base, agent: 'claude', condition: 'shell' });
+    const lingua = agentCommand({ ...base, agent: 'claude', condition: 'lingua' });
+    expect(shell.args).not.toContain('--plugin-dir');
+    expect(lingua.args).toEqual(expect.arrayContaining(['--plugin-dir', '/repo/skills']));
+    expect(lingua.args).toEqual(expect.arrayContaining(['--setting-sources', 'project', '--strict-mcp-config']));
+    expect(agentCommand({ ...base, agent: 'claude', condition: 'shell', bare: true }).args).toContain('--bare');
+  });
+
+  it('runs Codex in the workspace-write sandbox with the prompt last', () => {
+    const { command, args } = agentCommand({ ...base, agent: 'codex', condition: 'lingua', model: 'm' });
+    expect(command).toBe('codex');
+    expect(args).toEqual(expect.arrayContaining(['--sandbox', 'workspace-write', '-C', '/w', '--model', 'm']));
+    expect(args.at(-1)).toBe('Fix it');
+  });
+});
+
+describe('agentic benchmark metrics', () => {
+  it('reads tool calls, lingua calls, tokens and cost from Claude stream-json', () => {
+    const stdout = jsonl(
+      { type: 'system', subtype: 'init', model: 'claude-x' },
+      {
+        type: 'assistant',
+        message: {
+          content: [
+            { type: 'text', text: 'Looking' },
+            { type: 'tool_use', name: 'Bash', input: { command: 'lingua run report.js --json' } },
+            { type: 'tool_use', name: 'Read', input: { file_path: 'stats.js' } },
+          ],
+        },
+      },
+      { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'node report.js' } }] } },
+      {
+        type: 'result',
+        num_turns: 4,
+        total_cost_usd: 0.12,
+        is_error: false,
+        usage: { input_tokens: 10, cache_read_input_tokens: 100, cache_creation_input_tokens: 5, output_tokens: 50 },
+      }
+    );
+    expect(claudeMetrics(`not json\n${stdout}`)).toEqual({
+      model: 'claude-x',
+      toolCalls: 3,
+      linguaCalls: 1,
+      inputTokens: 115,
+      outputTokens: 50,
+      costUsd: 0.12,
+      agentTurns: 4,
+      agentError: false,
+    });
+  });
+
+  it('reads commands, file changes and per-turn tokens from Codex JSON events', () => {
+    const stdout = jsonl(
+      { type: 'thread.started' },
+      { type: 'item.completed', item: { type: 'command_execution', command: "bash -lc 'lingua run main.py'" } },
+      { type: 'item.completed', item: { type: 'command_execution', command: 'python3 main.py' } },
+      { type: 'item.completed', item: { type: 'file_change' } },
+      { type: 'item.completed', item: { type: 'agent_message', text: 'done' } },
+      { type: 'turn.completed', usage: { input_tokens: 900, cached_input_tokens: 400, output_tokens: 70 } }
+    );
+    expect(codexMetrics(stdout)).toMatchObject({
+      toolCalls: 3,
+      linguaCalls: 1,
+      inputTokens: 900,
+      outputTokens: 70,
+      agentTurns: 1,
+      agentError: false,
+    });
+  });
+
+  it('does not count a path or word that only contains lingua', () => {
+    const stdout = jsonl({
+      type: 'item.completed',
+      item: { type: 'command_execution', command: 'cat ~/linguafile && ls lingua-notes' },
+    });
+    expect(codexMetrics(stdout).linguaCalls).toBe(0);
+  });
+});
+
+describe('agentic benchmark summary', () => {
+  it('reports success rate and medians per agent and condition', () => {
+    const record = (condition: string, success: boolean, toolCalls: number, linguaCalls = 0) => ({
+      agent: 'claude',
+      condition,
+      success,
+      toolCalls,
+      inputTokens: toolCalls * 100,
+      outputTokens: toolCalls * 10,
+      durationMs: toolCalls * 1000,
+      linguaCalls,
+    });
+    const rows = summarize([
+      record('shell', true, 4),
+      record('shell', false, 8),
+      record('lingua', true, 3, 1),
+      record('lingua', true, 5),
+      record('lingua', true, 7, 2),
+    ]);
+    expect(rows).toEqual([
+      expect.objectContaining({ condition: 'lingua', runs: 3, successRate: 1, medianToolCalls: 5, runsUsingLingua: 2 }),
+      expect.objectContaining({ condition: 'shell', runs: 2, successRate: 0.5, medianToolCalls: 6, medianSeconds: 6 }),
+    ]);
+  });
+});
+
+describe('agentic benchmark CLI', () => {
+  const script = path.join(repoRoot, 'scripts/bench-agentic.mjs');
+
+  it('fails instead of running nothing when no case matches', () => {
+    const result = spawnSync(process.execPath, [script, 'run', '--suite', 'missing', '--dry-run'], { encoding: 'utf8' });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('no case matches the filters');
+  });
+
+  it('fails when a report has no records', () => {
+    const empty = path.join(tempCases(), 'empty.jsonl');
+    writeFileSync(empty, '');
+    const result = spawnSync(process.execPath, [script, 'report', empty], { encoding: 'utf8' });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('no records to report');
+  });
+
+  it('prints the dry-run matrix for the committed cases', () => {
+    const result = spawnSync(process.execPath, [script, 'run', '--dry-run', '--agent', 'claude'], { encoding: 'utf8' });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('8 run(s)');
+  });
+
+  it.skipIf(process.platform === 'win32')('each JavaScript case fails unfixed and passes with its solution', () => {
+    const result = spawnSync(process.execPath, [script, 'check', '--case', 'js-weekly-report,ts-csv-totals'], {
+      encoding: 'utf8',
+    });
+    expect(result.stdout).toContain('ok    js-weekly-report');
+    expect(result.stdout).toContain('ok    ts-csv-totals');
+    expect(result.status).toBe(0);
+  });
+});

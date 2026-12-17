@@ -1,0 +1,313 @@
+#!/usr/bin/env node
+// Agentic benchmark: run headless coding agents on seeded-bug cases with and
+// without the Lingua CLI + skill, and record success, tool calls, tokens and time.
+//
+//   node scripts/bench-agentic.mjs check                 # each case fails unfixed, passes fixed
+//   node scripts/bench-agentic.mjs run --reps 1 --dry-run
+//   node scripts/bench-agentic.mjs run --agent claude --suite debug --reps 3
+//   node scripts/bench-agentic.mjs report output/bench/<run>.jsonl
+//
+// See bench/agentic/README.md for the conditions and what each metric means.
+
+import { spawn, spawnSync } from 'node:child_process';
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+
+import { stripArgSeparator } from './lib/cli-args.mjs';
+import {
+  AGENTS,
+  CONDITIONS,
+  agentCommand,
+  buildMatrix,
+  claudeMetrics,
+  codexMetrics,
+  loadCases,
+  summarize,
+} from './lib/benchAgentic.mjs';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const casesDir = path.join(repoRoot, 'bench/agentic/cases');
+const skillsDir = path.join(repoRoot, 'skills');
+const cliBundle = path.join(repoRoot, 'dist/cli/lingua.cjs');
+const VERIFY_TIMEOUT_MS = 120_000;
+const OUTPUT_EXCERPT_BYTES = 2_000;
+
+function fail(message) {
+  console.error(`bench-agentic: ${message}`);
+  process.exit(1);
+}
+
+function list(value, allowed, label) {
+  if (value === undefined) return allowed;
+  const items = value.split(',').map(item => item.trim()).filter(Boolean);
+  const unknown = items.filter(item => !allowed.includes(item));
+  if (unknown.length > 0) fail(`unknown ${label}: ${unknown.join(', ')} (allowed: ${allowed.join(', ')})`);
+  return items;
+}
+
+function onPath(command) {
+  return spawnSync(process.platform === 'win32' ? 'where' : 'which', [command], { stdio: 'ignore' }).status === 0;
+}
+
+function excerpt(text) {
+  return text.length > OUTPUT_EXCERPT_BYTES ? `${text.slice(0, OUTPUT_EXCERPT_BYTES)}…` : text;
+}
+
+/** Copy one or more folders into a fresh directory, later folders overwriting earlier files. */
+function stage(target, folders) {
+  mkdirSync(target, { recursive: true });
+  for (const folder of folders) cpSync(folder, target, { recursive: true });
+  return target;
+}
+
+function verify(item, workDir) {
+  cpSync(path.join(item.dir, 'verify'), workDir, { recursive: true });
+  const [command, ...args] = item.verify;
+  const result = spawnSync(command, args, {
+    cwd: workDir,
+    encoding: 'utf8',
+    timeout: VERIFY_TIMEOUT_MS,
+    env: { ...process.env, GOFLAGS: '-mod=mod' },
+  });
+  return { exitCode: result.status ?? -1, output: excerpt(`${result.stdout ?? ''}${result.stderr ?? ''}`) };
+}
+
+function runCheck(cases) {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'lingua-bench-check-'));
+  let checked = 0;
+  let failed = 0;
+  try {
+    for (const item of cases) {
+      if (!onPath(item.verify[0])) {
+        console.log(`skip  ${item.id} (${item.verify[0]} not on PATH)`);
+        continue;
+      }
+      const buggy = verify(item, stage(path.join(root, item.id, 'buggy'), [path.join(item.dir, 'project')]));
+      const fixed = verify(
+        item,
+        stage(path.join(root, item.id, 'fixed'), [path.join(item.dir, 'project'), path.join(item.dir, 'solution')])
+      );
+      checked += 1;
+      const ok = buggy.exitCode !== 0 && fixed.exitCode === 0;
+      if (!ok) failed += 1;
+      console.log(
+        `${ok ? 'ok   ' : 'FAIL '} ${item.id} (unfixed exit ${buggy.exitCode}, fixed exit ${fixed.exitCode})`
+      );
+      if (!ok) console.log(fixed.exitCode === 0 ? buggy.output : fixed.output);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+  if (checked === 0) fail('no case could be checked');
+  if (failed > 0) fail(`${failed} case(s) failed the check`);
+}
+
+function git(workDir, args) {
+  return spawnSync('git', ['-c', 'user.name=bench', '-c', 'user.email=bench@localhost', ...args], {
+    cwd: workDir,
+    encoding: 'utf8',
+  });
+}
+
+/** PATH entry with the repo's CLI as `lingua`, or a stub so a Homebrew install stays out of the shell condition. */
+function writeLinguaShim(binDir, condition) {
+  mkdirSync(binDir, { recursive: true });
+  const shim = path.join(binDir, 'lingua');
+  writeFileSync(
+    shim,
+    condition === 'lingua'
+      ? `#!/bin/sh\nexec node ${JSON.stringify(cliBundle)} "$@"\n`
+      : '#!/bin/sh\necho "lingua: command not found" >&2\nexit 127\n'
+  );
+  chmodSync(shim, 0o755);
+}
+
+function runAgent({ command, args, cwd, env, timeoutMs }) {
+  return new Promise(resolve => {
+    const started = Date.now();
+    const child = spawn(command, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    child.stdout.on('data', chunk => (stdout += chunk));
+    child.stderr.on('data', chunk => (stderr += chunk));
+    const kill = signal => {
+      try {
+        process.kill(-child.pid, signal);
+      } catch {
+        // Already gone.
+      }
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      kill('SIGTERM');
+      setTimeout(() => kill('SIGKILL'), 5_000).unref();
+    }, timeoutMs);
+    child.on('error', error => {
+      clearTimeout(timer);
+      resolve({ exitCode: -1, stdout, stderr: `${stderr}${error.message}`, timedOut, durationMs: Date.now() - started });
+    });
+    child.on('close', code => {
+      clearTimeout(timer);
+      resolve({ exitCode: code ?? -1, stdout, stderr, timedOut, durationMs: Date.now() - started });
+    });
+  });
+}
+
+async function runMatrix(runs, options) {
+  const missingAgents = [...new Set(runs.map(run => run.agent))].filter(agent => !onPath(agent));
+  if (missingAgents.length > 0) fail(`agent CLI not on PATH: ${missingAgents.join(', ')}`);
+  if (runs.some(run => run.condition === 'lingua') && !existsSync(cliBundle)) {
+    fail('dist/cli/lingua.cjs is missing; run pnpm run build:cli first');
+  }
+  const runId = new Date().toISOString().replace(/[:.]/gu, '-');
+  // Outside the repository, so agents do not pick up Lingua's own CLAUDE.md or AGENTS.md.
+  const runRoot = path.join(process.env.XDG_CACHE_HOME ?? path.join(os.homedir(), '.cache'), 'lingua-bench', runId);
+  const outFile = path.resolve(options.out ?? path.join(repoRoot, 'output/bench', `${runId}.jsonl`));
+  const eventsDir = outFile.replace(/\.jsonl$/u, '.events');
+  mkdirSync(eventsDir, { recursive: true });
+  const goCache = path.join(os.tmpdir(), 'lingua-bench-go-cache');
+  const bare = Boolean(process.env.ANTHROPIC_API_KEY);
+  console.log(`run ${runId}: ${runs.length} run(s) → ${path.relative(repoRoot, outFile)}`);
+
+  for (const [index, run] of runs.entries()) {
+    const name = `${run.case.id}-${run.agent}-${run.condition}-${run.rep}`;
+    const workDir = stage(path.join(runRoot, name, 'work'), [path.join(run.case.dir, 'project')]);
+    const binDir = path.join(runRoot, name, 'bin');
+    writeLinguaShim(binDir, run.condition);
+    if (run.agent === 'codex' && run.condition === 'lingua') {
+      cpSync(path.join(skillsDir, 'lingua-verify'), path.join(workDir, '.agents/skills/lingua-verify'), {
+        recursive: true,
+      });
+    }
+    writeFileSync(path.join(workDir, '.gitignore'), '.agents/\n');
+    git(workDir, ['init', '-q']);
+    git(workDir, ['add', '-A']);
+    git(workDir, ['commit', '-q', '-m', 'case']);
+
+    const { command, args } = agentCommand({
+      agent: run.agent,
+      condition: run.condition,
+      prompt: run.case.prompt,
+      workDir,
+      skillsDir,
+      model: options.model,
+      bare,
+    });
+    const env = {
+      ...process.env,
+      PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
+      GOCACHE: goCache,
+      GOFLAGS: '-mod=mod',
+    };
+    const result = await runAgent({ command, args, cwd: workDir, env, timeoutMs: options.timeoutMs });
+    writeFileSync(path.join(eventsDir, `${name}.jsonl`), result.stdout);
+    const metrics = run.agent === 'claude' ? claudeMetrics(result.stdout) : codexMetrics(result.stdout);
+    const changed = git(workDir, ['status', '--porcelain']).stdout.split('\n').filter(Boolean).length;
+    const verdict = verify(run.case, workDir);
+    const record = {
+      runId,
+      case: run.case.id,
+      suite: run.case.suite,
+      language: run.case.language,
+      agent: run.agent,
+      condition: run.condition,
+      rep: run.rep,
+      success: verdict.exitCode === 0,
+      verifyExitCode: verdict.exitCode,
+      verifyOutput: verdict.output,
+      durationMs: result.durationMs,
+      timedOut: result.timedOut,
+      agentExitCode: result.exitCode,
+      filesChanged: changed,
+      ...metrics,
+      model: metrics.model ?? options.model ?? null,
+      stderr: excerpt(result.stderr),
+    };
+    appendFileSync(outFile, `${JSON.stringify(record)}\n`);
+    console.log(
+      `[${index + 1}/${runs.length}] ${name}: ${record.success ? 'pass' : 'fail'} · ${record.toolCalls} tool calls · ` +
+        `${record.inputTokens}/${record.outputTokens} tokens · ${(record.durationMs / 1000).toFixed(0)} s` +
+        (record.linguaCalls > 0 ? ` · lingua ×${record.linguaCalls}` : '') +
+        (record.timedOut ? ' · TIMEOUT' : '')
+    );
+  }
+  if (!options.keep) rmSync(runRoot, { recursive: true, force: true });
+  report([outFile]);
+}
+
+function report(files) {
+  if (files.length === 0) fail('report needs at least one .jsonl file');
+  const records = files.flatMap(file =>
+    readFileSync(file, 'utf8')
+      .split('\n')
+      .filter(line => line.trim() !== '')
+      .map(line => JSON.parse(line))
+  );
+  if (records.length === 0) fail('no records to report');
+  const rows = summarize(records);
+  const format = value => (value === null ? '—' : Number.isInteger(value) ? String(value) : value.toFixed(1));
+  console.log('\n| agent | condition | runs | success | tool calls | input tokens | output tokens | seconds | used lingua |');
+  console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+  for (const row of rows) {
+    console.log(
+      `| ${row.agent} | ${row.condition} | ${row.runs} | ${(row.successRate * 100).toFixed(0)} % | ` +
+        `${format(row.medianToolCalls)} | ${format(row.medianInputTokens)} | ${format(row.medianOutputTokens)} | ` +
+        `${format(row.medianSeconds)} | ${row.runsUsingLingua}/${row.runs} |`
+    );
+  }
+}
+
+const { values, positionals } = parseArgs({
+  args: stripArgSeparator(process.argv.slice(2)),
+  allowPositionals: true,
+  options: {
+    agent: { type: 'string' },
+    condition: { type: 'string' },
+    suite: { type: 'string' },
+    case: { type: 'string' },
+    reps: { type: 'string', default: '1' },
+    model: { type: 'string' },
+    'timeout-min': { type: 'string', default: '15' },
+    out: { type: 'string' },
+    keep: { type: 'boolean', default: false },
+    'dry-run': { type: 'boolean', default: false },
+  },
+});
+
+const [subcommand, ...rest] = positionals;
+if (subcommand === 'report') {
+  report(rest);
+} else if (subcommand === 'check' || subcommand === 'run') {
+  const caseIds = values.case?.split(',').map(item => item.trim()).filter(Boolean);
+  const reps = Number(values.reps);
+  const timeoutMinutes = Number(values['timeout-min']);
+  if (!Number.isInteger(reps) || reps < 1) fail('--reps must be a positive integer');
+  if (!(timeoutMinutes > 0)) fail('--timeout-min must be positive');
+  const matrix = buildMatrix(loadCases(casesDir), {
+    agents: list(values.agent, AGENTS, 'agent'),
+    conditions: list(values.condition, CONDITIONS, 'condition'),
+    reps: subcommand === 'check' ? 1 : reps,
+    suite: values.suite,
+    caseIds,
+  });
+  if (matrix.length === 0) fail('no case matches the filters');
+  if (subcommand === 'check') {
+    runCheck([...new Map(matrix.map(run => [run.case.id, run.case])).values()]);
+  } else if (values['dry-run']) {
+    for (const run of matrix) console.log(`${run.case.id}\t${run.agent}\t${run.condition}\t${run.rep}`);
+    console.log(`${matrix.length} run(s)`);
+  } else {
+    await runMatrix(matrix, {
+      model: values.model,
+      timeoutMs: timeoutMinutes * 60_000,
+      out: values.out,
+      keep: values.keep,
+    });
+  }
+} else {
+  fail('usage: bench-agentic.mjs <check|run|report> [options]; see bench/agentic/README.md');
+}
