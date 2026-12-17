@@ -33,13 +33,11 @@ const locale: Locale = Astro.props.locale ?? 'en';
       <h2>What happens next</h2>
       <ol>
         <li>
-          <strong>Check your email.</strong> The license token is sent from
-          <code>hello@linguacode.dev</code>. If it does not land in 10 minutes, look in spam, then
+          <strong>Check your email.</strong> The license token is sent from{' '}<code>noreply@linguacode.dev</code>. If it does not land in 10 minutes, look in spam, then
           email us — we can resend.
         </li>
         <li>
-          <strong>Open Lingua.</strong> No license yet? <a href={localizePath(locale, '/releases')}>Download the latest build</a>
-          for macOS, Windows or Linux.
+          <strong>Open Lingua.</strong> Haven't installed Lingua yet? <a href={localizePath(locale, '/releases')}>Download the latest build</a>{' '}for macOS, Windows or Linux.
         </li>
         <li>
           <strong>Paste the token.</strong> In the app go to <em>Settings → Account → License → Paste a license token</em>.
@@ -60,12 +58,10 @@ const locale: Locale = Astro.props.locale ?? 'en';
         </li>
         <li>
           <strong>Devices.</strong> A paid token activates on a small set of machines (currently
-          three for Pro). Manage them from <em>Settings → Account → License</em> in the app — see <a href={localizePath(locale, '/licensing')}>licensing</a>
-          for the full policy.
+          three for Pro). Manage them from <em>Settings → Account → License</em> in the app — see <a href={localizePath(locale, '/licensing')}>licensing</a>{' '}for the full policy.
         </li>
         <li>
-          <strong>Lost the email?</strong> Email <a href="mailto:hello@linguacode.dev">hello@linguacode.dev</a>
-          from the address you bought with and we'll resend the token.
+          <strong>Lost the email?</strong> Email <a href="mailto:hello@linguacode.dev">hello@linguacode.dev</a>{' '}from the address you bought with and we'll resend the token.
         </li>
       </ul>
     </section>
