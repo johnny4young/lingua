@@ -1,9 +1,10 @@
-import { open, readdir, stat } from 'node:fs/promises';
+import { open, readdir, realpath, stat } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import type { LocalMcpToolName, LocalMcpWorkbenchAnswer, LocalMcpWorkbenchRequest } from '../shared/localMcp';
-import { sanitizeWorkbenchTab, sanitizeWorkbenchTabs } from './localMcpWorkbench';
+import { sanitizeWorkbenchTab, sanitizeWorkbenchTabs, type WorkbenchPolicy } from './localMcpWorkbench';
 import { resolveCapabilityPath } from './ipc/projectCapabilities';
 import { searchProjectText } from './ipc/fs/projectTextSearch';
 import { shouldHide } from './ipc/fs/fsShared';
@@ -376,6 +377,31 @@ export function registerLocalMcpTools(server: McpServer, context: LocalMcpToolCo
 
   const queryWorkbench = context.queryWorkbench;
   if (!queryWorkbench) return;
+
+  // Output names the project as <project> and the home folder as ~, so stack frames do not reveal host paths.
+  async function workbenchPolicy(tab?: unknown): Promise<WorkbenchPolicy> {
+    const hostPaths: Array<{ from: string; to: string }> = [{ from: os.homedir(), to: '~' }];
+    const root = await resolveCapabilityPath(context.rootId, '', 'read');
+    if (root.ok) {
+      hostPaths.push({ from: root.absolutePath, to: '<project>' });
+      const canonical = await realpath(root.absolutePath).catch(() => root.absolutePath);
+      if (canonical !== root.absolutePath) hostPaths.push({ from: canonical, to: '<project>' });
+    }
+    // A tab opened through an in-project alias of a secret file is checked by its canonical path.
+    let aliasSensitive = false;
+    const wire = tab as { file?: unknown; rootId?: unknown } | undefined;
+    if (typeof wire?.file === 'string' && wire.rootId === context.rootId) {
+      aliasSensitive = await resolveReadablePath(context.rootId, wire.file).then(
+        () => false,
+        (error: unknown) => error instanceof Error && error.message === 'sensitive-path'
+      );
+    }
+    return {
+      rootId: context.rootId,
+      isSensitivePath: relativePath => aliasSensitive || isLocalMcpSensitivePath(relativePath),
+      hostPaths,
+    };
+  }
   const unavailable = 'Lingua could not read its window right now. Ask the user to keep Lingua open and try again.';
 
   server.registerTool(
@@ -390,7 +416,7 @@ export function registerLocalMcpTools(server: McpServer, context: LocalMcpToolCo
       context.onToolCall('lingua_workbench');
       const answer = await queryWorkbench({ kind: 'tabs' });
       if (!answer.ok || !('tabs' in answer)) return errorResult(unavailable);
-      return textResult(sanitizeWorkbenchTabs(answer.tabs, isLocalMcpSensitivePath));
+      return textResult(sanitizeWorkbenchTabs(answer.tabs, await workbenchPolicy()));
     }
   );
 
@@ -410,7 +436,7 @@ export function registerLocalMcpTools(server: McpServer, context: LocalMcpToolCo
         return errorResult(answer.reason === 'no-tab' ? 'No such tab is open in Lingua. List tabs with lingua_workbench.' : unavailable);
       }
       if (!('tab' in answer)) return errorResult(unavailable);
-      const sanitized = sanitizeWorkbenchTab(answer.tab, isLocalMcpSensitivePath);
+      const sanitized = sanitizeWorkbenchTab(answer.tab, await workbenchPolicy(answer.tab));
       if (!sanitized) return errorResult(unavailable);
       return textResult(sanitized);
     }

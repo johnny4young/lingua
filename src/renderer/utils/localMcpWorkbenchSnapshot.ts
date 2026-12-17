@@ -44,6 +44,7 @@ function summarize(tab: FileTab, activeTabId: string | null): LocalMcpTabSummary
     kind: kindOf(tab),
     language: tab.language,
     ...(tab.relativePath ? { file: tab.relativePath } : {}),
+    ...(tab.relativePath && tab.rootId ? { rootId: tab.rootId } : {}),
     unsaved: tab.isDirty || !tab.relativePath,
     active: tab.id === activeTabId,
     ...(lastRun ? { lastRun } : {}),

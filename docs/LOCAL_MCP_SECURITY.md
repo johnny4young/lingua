@@ -20,8 +20,12 @@ The server is:
 - stopped when the project capability is revoked, the renderer is destroyed,
   the user presses Stop, a replacement server starts, or the app quits.
 
-Stopping and restarting the server rotates both its port and token. Neither is
-persisted, logged, included in telemetry, or copied without a user action.
+Stopping and restarting the server rotates both its port and token. Lingua
+never persists, logs or sends them in telemetry, and copies them only on a user
+action. A client the user configures with them keeps its own copy: **Copy Claude
+Code command** writes the token into Claude Code's MCP configuration, and the
+command starts with a space so shells that ignore space-prefixed lines leave it
+out of history. Stopping the server revokes every such copy.
 
 ## Threat model
 
@@ -68,14 +72,22 @@ only from that same `webContents`, with a 3-second timeout and at most eight
 pending queries. The renderer supplies data it already holds; main owns the
 policy. It drops unknown fields and enum values, applies every bound above, and
 runs the shared code and output redactors (`redactSecretsFromCode`,
-`redactSecretsFromOutput`) before anything leaves the process. A tab whose file
-or title matches the secret-path policy returns its metadata with
-`withheld: "sensitive-path"` and no text or output.
+`redactSecretsFromOutput`) before anything leaves the process, cutting to a
+bound before redacting so a private key cut short is still masked. Output names
+the approved root `<project>` and the home folder `~`. A tab whose file, title
+or canonical path matches the secret-path policy returns its metadata with
+`withheld: "sensitive-path"`; a file tab from any other root (File › Open, Save
+As) returns `withheld: "outside-project"` without its path. Neither carries text,
+input or a run.
 
 | Threat                                                 | Boundary or mitigation                                                                                                                      |
 | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | Unsaved buffers or output contain pasted credentials   | Key and token patterns, secret-named assignments, `key=value` pairs and URL passwords are replaced with `<redacted>`; the count is returned. |
-| An `.env` or key file is open in an editor tab         | The secret-path policy applies to the tab's project-relative file and title; its text and run are withheld.                                  |
+| An `.env` or key file is open in an editor tab         | The secret-path policy applies to the tab's file, title and canonical path; its text and run are withheld.                                  |
+| A file from outside the approved project is open       | Main compares the tab's root with the approved one and withholds the tab's path, text and run.                                              |
+| Stack frames reveal the user name or folder layout     | The approved root and the home folder are rewritten to `<project>` and `~` in all output.                                                    |
+| A key is printed across several console entries        | Entries after a private-key BEGIN marker are masked up to the END marker; the value after a secret-named flag argument is masked.            |
+| Pathological output stalls the main process            | The pair and URL redactors cannot start inside a word, so they stay linear; every field is cut to its bound first.                           |
 | Another window or a forged IPC call answers the query  | Answers are matched by random request id and accepted only from the window that was asked.                                                   |
 | A hung renderer stalls the client                      | Queries resolve as unavailable after 3 seconds; a tool error tells the client to keep Lingua open.                                          |
 

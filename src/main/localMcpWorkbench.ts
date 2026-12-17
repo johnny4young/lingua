@@ -1,4 +1,5 @@
-import { redactSecretsFromCode, redactSecretsFromOutput } from '../shared/ai/explainError';
+import { REDACTED, redactSecretsFromCode, redactSecretsFromOutput } from '../shared/ai/explainError';
+import { looksSecret } from '../shared/httpEnvironment';
 import type {
   LocalMcpConsoleLine,
   LocalMcpNotebookCell,
@@ -30,8 +31,24 @@ const CONSOLE_TYPES = new Set<LocalMcpConsoleLine['type']>(['log', 'warn', 'erro
 type Record_ = Record<string, unknown>;
 
 const isRecord = (value: unknown): value is Record_ => typeof value === 'object' && value !== null && !Array.isArray(value);
+const TRUNCATED = '…[truncated]';
 const str = (value: unknown, max: number): string | undefined =>
-  typeof value === 'string' ? (value.length > max ? `${value.slice(0, max)}…[truncated]` : value) : undefined;
+  typeof value === 'string' ? (value.length > max ? `${value.slice(0, max)}${TRUNCATED}` : value) : undefined;
+const PRIVATE_KEY_BEGIN = /-----BEGIN [A-Z ]*PRIVATE KEY-----/;
+const PRIVATE_KEY_END = /-----END [A-Z ]*PRIVATE KEY-----/;
+const SECRET_FLAG = /^--?([A-Za-z][\w-]*)$/;
+
+export interface WorkbenchPolicy {
+  /** The approved project; file tabs of any other root are withheld. */
+  readonly rootId: string;
+  readonly isSensitivePath: (relativePath: string) => boolean;
+  /** Host path prefixes rewritten in output, such as the project root and the home folder. */
+  readonly hostPaths?: ReadonlyArray<{ readonly from: string; readonly to: string }>;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 const int = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.round(value) : undefined;
 
@@ -39,22 +56,72 @@ const int = (value: unknown): number | undefined =>
 class Sanitizer {
   redactions = 0;
 
-  constructor(private readonly isSensitivePath: (relativePath: string) => boolean) {}
+  private readonly hostPaths: ReadonlyArray<{ readonly pattern: RegExp; readonly to: string }>;
+
+  constructor(private readonly policy: WorkbenchPolicy) {
+    // Longest first, so the project root wins over the home folder that contains it.
+    this.hostPaths = [...(policy.hostPaths ?? [])]
+      .filter(entry => entry.from.length > 1)
+      .sort((a, b) => b.from.length - a.from.length)
+      .map(entry => ({ pattern: new RegExp(escapeRegExp(entry.from), 'g'), to: entry.to }));
+  }
+
+  /** Cut to the bound before redacting, and mark the cut after, so a pattern cut short still matches. */
+  private clip(value: unknown, max: number, redact: (text: string) => { code: string; redactedCount: number }) {
+    if (typeof value !== 'string') return undefined;
+    const cut = value.length > max;
+    const result = redact(cut ? value.slice(0, max) : value);
+    this.redactions += result.redactedCount;
+    return cut ? `${result.code}${TRUNCATED}` : result.code;
+  }
 
   code(value: unknown, max: number): string | undefined {
-    const text = str(value, max);
-    if (text === undefined) return undefined;
-    const result = redactSecretsFromCode(text);
-    this.redactions += result.redactedCount;
-    return result.code;
+    return this.clip(value, max, redactSecretsFromCode);
   }
 
   output(value: unknown, max: number): string | undefined {
-    const text = str(value, max);
-    if (text === undefined) return undefined;
-    const result = redactSecretsFromOutput(text);
-    this.redactions += result.redactedCount;
-    return result.code;
+    return this.clip(value, max, text => redactSecretsFromOutput(this.scrubHostPaths(text)));
+  }
+
+  private scrubHostPaths(text: string): string {
+    return this.hostPaths.reduce((result, entry) => result.replace(entry.pattern, entry.to), text);
+  }
+
+  /** `--password hunter2` arrives as two arguments; the value after a secret-named flag is masked. */
+  args(values: readonly unknown[]): string[] {
+    return values.slice(0, MAX_ARGS).map((arg, index) => {
+      const flag = SECRET_FLAG.exec(typeof values[index - 1] === 'string' ? (values[index - 1] as string) : '');
+      if (flag && typeof arg === 'string' && !arg.startsWith('-') && looksSecret(flag[1]!.replace(/-/g, '_'))) {
+        this.redactions += 1;
+        return REDACTED;
+      }
+      return this.output(arg, 1_000) ?? '';
+    });
+  }
+
+  /** Console entries are redacted one by one, so a key printed across entries is masked from BEGIN to END. */
+  console(entries: readonly unknown[]): LocalMcpConsoleLine[] {
+    let insideKey = false;
+    return entries.slice(-MAX_CONSOLE_LINES).flatMap((entry): LocalMcpConsoleLine[] => {
+      if (!isRecord(entry) || !CONSOLE_TYPES.has(entry.type as LocalMcpConsoleLine['type'])) return [];
+      const raw = typeof entry.text === 'string' ? entry.text : '';
+      let text: string;
+      if (insideKey) {
+        this.redactions += 1;
+        text = REDACTED;
+        if (PRIVATE_KEY_END.test(raw)) insideKey = false;
+      } else {
+        if (PRIVATE_KEY_BEGIN.test(raw) && !PRIVATE_KEY_END.test(raw)) insideKey = true;
+        text = this.output(raw, MAX_CONSOLE_LINE_CHARS) ?? '';
+      }
+      return [
+        {
+          type: entry.type as LocalMcpConsoleLine['type'],
+          text,
+          ...(int(entry.line) !== undefined ? { line: int(entry.line) } : {}),
+        },
+      ];
+    });
   }
 
   summary(value: unknown): LocalMcpTabSummary | null {
@@ -63,7 +130,9 @@ class Sanitizer {
     const title = str(value.title, MAX_TITLE_CHARS);
     const kind = value.kind as LocalMcpTabKind;
     if (!id || title === undefined || !TAB_KINDS.has(kind)) return null;
-    const file = str(value.file, 4_096);
+    const rawFile = str(value.file, 4_096);
+    const outside = rawFile !== undefined && value.rootId !== this.policy.rootId;
+    const file = outside ? undefined : rawFile;
     const lastRun = isRecord(value.lastRun) && RUN_STATUSES.has(value.lastRun.status as LocalMcpRunStatus)
       ? {
           status: value.lastRun.status as LocalMcpRunStatus,
@@ -80,18 +149,21 @@ class Sanitizer {
       unsaved: value.unsaved === true,
       active: value.active === true,
       ...(lastRun ? { lastRun } : {}),
+      ...(outside ? { withheld: 'outside-project' as const } : {}),
+      ...(!outside && this.sensitive(file, title) ? { withheld: 'sensitive-path' as const } : {}),
     };
   }
 
   /** Secret-bearing files keep their metadata but never their text. */
-  withheld(summary: LocalMcpTabSummary): boolean {
-    return this.isSensitivePath(summary.file ?? summary.title);
+  private sensitive(file: string | undefined, title: string): boolean {
+    return (file !== undefined && this.policy.isSensitivePath(file)) || this.policy.isSensitivePath(title);
   }
 
-  detail(value: unknown): (LocalMcpTabDetail & { withheld?: 'sensitive-path' }) | null {
+  detail(value: unknown): LocalMcpTabDetail | null {
     const summary = this.summary(value);
     if (!summary || !isRecord(value)) return null;
-    if (this.withheld(summary)) return { ...summary, withheld: 'sensitive-path' };
+    // Withheld tabs keep their metadata; their text, input and run never leave main.
+    if (summary.withheld) return summary;
 
     const content = this.code(value.content, MAX_CONTENT_CHARS);
     const cells = Array.isArray(value.notebookCells)
@@ -116,9 +188,7 @@ class Sanitizer {
     let input: LocalMcpTabDetail['input'];
     if (isRecord(value.input)) {
       const stdin = this.output(value.input.stdin, MAX_STDIN_CHARS);
-      const args = Array.isArray(value.input.args)
-        ? value.input.args.slice(0, MAX_ARGS).map(arg => this.output(arg, 1_000) ?? '')
-        : undefined;
+      const args = Array.isArray(value.input.args) ? this.args(value.input.args) : undefined;
       const inputSet = str(value.input.inputSet, MAX_TITLE_CHARS);
       if (stdin || args?.length || inputSet) {
         input = { ...(stdin ? { stdin } : {}), ...(args?.length ? { args } : {}), ...(inputSet ? { inputSet } : {}) };
@@ -136,18 +206,7 @@ class Sanitizer {
             ...(str(source.error.stack, MAX_STACK_CHARS) ? { stack: this.output(source.error.stack, MAX_STACK_CHARS) } : {}),
           }
         : undefined;
-      const consoleLines = Array.isArray(source.console)
-        ? source.console.slice(-MAX_CONSOLE_LINES).flatMap((entry): LocalMcpConsoleLine[] => {
-            if (!isRecord(entry) || !CONSOLE_TYPES.has(entry.type as LocalMcpConsoleLine['type'])) return [];
-            return [
-              {
-                type: entry.type as LocalMcpConsoleLine['type'],
-                text: this.output(entry.text, MAX_CONSOLE_LINE_CHARS) ?? '',
-                ...(int(entry.line) !== undefined ? { line: int(entry.line) } : {}),
-              },
-            ];
-          })
-        : undefined;
+      const consoleLines = Array.isArray(source.console) ? this.console(source.console) : undefined;
       const lineValues = Array.isArray(source.lineValues)
         ? source.lineValues.slice(0, MAX_LINE_VALUES).flatMap(entry => {
             if (!isRecord(entry) || int(entry.line) === undefined) return [];
@@ -177,8 +236,8 @@ class Sanitizer {
 }
 
 /** Bounds and redacts the renderer's tab list. */
-export function sanitizeWorkbenchTabs(value: unknown, isSensitivePath: (relativePath: string) => boolean) {
-  const sanitizer = new Sanitizer(isSensitivePath);
+export function sanitizeWorkbenchTabs(value: unknown, policy: WorkbenchPolicy) {
+  const sanitizer = new Sanitizer(policy);
   const tabs = Array.isArray(value)
     ? value.slice(0, MAX_TABS).flatMap(tab => {
         const summary = sanitizer.summary(tab);
@@ -188,9 +247,9 @@ export function sanitizeWorkbenchTabs(value: unknown, isSensitivePath: (relative
   return { tabs, truncated: Array.isArray(value) && value.length > MAX_TABS };
 }
 
-/** Bounds and redacts one tab's detail; secret-bearing files are withheld. */
-export function sanitizeWorkbenchTab(value: unknown, isSensitivePath: (relativePath: string) => boolean) {
-  const sanitizer = new Sanitizer(isSensitivePath);
+/** Bounds and redacts one tab's detail; secret-bearing and out-of-project files are withheld. */
+export function sanitizeWorkbenchTab(value: unknown, policy: WorkbenchPolicy) {
+  const sanitizer = new Sanitizer(policy);
   const tab = sanitizer.detail(value);
   return tab ? { tab, redactions: sanitizer.redactions } : null;
 }

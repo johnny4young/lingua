@@ -25,7 +25,7 @@ export const MAX_EXPLAIN_CODE_CHARS = 4000;
 /** Max characters of the error message included in the prompt. */
 const MAX_EXPLAIN_ERROR_CHARS = 2000;
 
-const REDACTED = '<redacted>';
+export const REDACTED = '<redacted>';
 
 /**
  * High-confidence, name-independent secret token shapes. These are redacted
@@ -45,7 +45,8 @@ const TOKEN_PATTERNS: readonly RegExp[] = [
   /github_pat_[A-Za-z0-9_]{20,}/g,
   /gh[sur]_[A-Za-z0-9]{20,}/g,
   /Bearer\s+[A-Za-z0-9._~+/-]{16,}=*/g,
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+  // Open-ended so a key cut by a size cap is still masked to the end.
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
 ];
 
 /** An assignment of a quoted string to an identifier: `NAME = "value"` / `NAME: 'value'`. */
@@ -135,9 +136,10 @@ export interface ExplainErrorInput {
  * list is not consumed, so the keys inside it are scanned in turn, and a quoted
  * value cut short by the cap runs to the end.
  */
-const NESTED_PAIR = /(["']?)([A-Za-z_$][\w$-]*)\1(\s*(?:=>|[:=])\s*)(?!\s*[{[])("(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[^,}\]]+)/g;
+// A key never starts inside a word, so a long identifier-like run fails in linear time.
+const NESTED_PAIR = /(["']?)(?<![\w$])(?<![\w$]-)([A-Za-z_$][\w$-]*)\1(\s*(?:=>|[:=])\s*)(?!\s*[{[])("(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[^,}\]]+)/g;
 /** The password in a URL's user info, the part between the user name and `@`. */
-const URL_CREDENTIALS = /([a-z][a-z0-9+.-]*:\/\/[^:/\s@]+:)[^@\s/]+@/gi;
+const URL_CREDENTIALS = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/[^:/\s@]+:)[^@\s/]+@/gi;
 /** Names that hold credentials in runtime values beyond what `looksSecret` covers. */
 const RUNTIME_SECRET_NAME = /^(?:authorization|cookie|set-cookie|credentials?|auth|session|x-api-key)$/i;
 

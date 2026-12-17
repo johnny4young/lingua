@@ -15,8 +15,9 @@ function startFailureKey(reason: LocalMcpStartFailureReason): string {
   return `settings.localMcp.error.${reason}`;
 }
 
+// The leading space keeps the token out of shells that ignore space-prefixed history.
 function claudeCodeCommand(state: LocalMcpRunningState): string {
-  return `claude mcp add --transport http lingua ${state.endpoint} --header "Authorization: Bearer ${state.accessToken}"`;
+  return ` claude mcp add --transport http lingua ${state.endpoint} --header "Authorization: Bearer ${state.accessToken}"`;
 }
 
 function connectionConfig(state: LocalMcpRunningState): string {

@@ -64,7 +64,8 @@ describe('workbench snapshot', () => {
       ok: true,
       tabs: [
         { id: 'scratch', title: 'Untitled-1', kind: 'code', language: 'python', unsaved: true, active: true, lastRun: { status: 'error', durationMs: 15, line: 1 } },
-        { id: 'file', title: 'report.js', kind: 'code', language: 'javascript', file: 'src/report.js', unsaved: false, active: false },
+        { id: 'file', title: 'report.js', kind: 'code', language: 'javascript', file: 'src/report.js',
+          rootId: 'root', unsaved: false, active: false },
         { id: 'nb', title: 'Explore', kind: 'notebook', language: 'python', unsaved: true, active: false },
       ],
     });

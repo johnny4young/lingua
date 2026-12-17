@@ -135,11 +135,23 @@ describe('local MCP workbench tools', () => {
   });
 });
 
+const policy = {
+  rootId: 'root-1',
+  isSensitivePath: isLocalMcpSensitivePath,
+  hostPaths: [
+    { from: '/Users/dev', to: '~' },
+    { from: '/Users/dev/work/app', to: '<project>' },
+  ],
+};
+// Built from parts so the fixture never reads as a literal key.
+const keyMarker = (edge: string) => `-----${edge} RSA ${['PRIVATE', 'KEY'].join(' ')}-----`;
+const privateKey = [keyMarker('BEGIN'), ...Array.from({ length: 60 }, () => 'fixturesecretkeybody0123456789abcdefghijklmnopqrstuvwxyz'), keyMarker('END')];
+
 describe('workbench answer sanitizing', () => {
   it('withholds the text of secret-bearing files but keeps their metadata', () => {
     const result = sanitizeWorkbenchTab(
-      { ...scratchpad, title: '.env', file: 'config/.env', content: 'TOKEN=abc' },
-      isLocalMcpSensitivePath
+      { ...scratchpad, title: '.env', file: 'config/.env', rootId: 'root-1', content: 'TOKEN=abc' },
+      policy
     );
     expect(result?.tab).toMatchObject({ file: 'config/.env', withheld: 'sensitive-path' });
     expect(result?.tab).not.toHaveProperty('content');
@@ -149,7 +161,7 @@ describe('workbench answer sanitizing', () => {
   it('drops malformed entries, unknown fields and enums, and bounds sizes', () => {
     const { tabs } = sanitizeWorkbenchTabs(
       [{ ...scratchpad, extra: 'nope' }, { id: 'x', title: 'y', kind: 'shell' }, 'junk', null],
-      isLocalMcpSensitivePath
+      policy
     );
     expect(tabs).toHaveLength(1);
     expect(tabs[0]).not.toHaveProperty('extra');
@@ -160,7 +172,7 @@ describe('workbench answer sanitizing', () => {
         content: 'x'.repeat(200_000),
         run: { status: 'success', console: Array.from({ length: 500 }, (_, index) => ({ type: 'log', text: `line ${index}` })) },
       },
-      isLocalMcpSensitivePath
+      policy
     );
     expect(huge?.tab.content?.length).toBeLessThan(70_000);
     expect(huge?.tab.content).toContain('[truncated]');
@@ -175,9 +187,54 @@ describe('workbench answer sanitizing', () => {
         input: { stdin: 'password=hunter2\n' },
         run: { status: 'success', console: [{ type: 'log', text: 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123' }] },
       },
-      isLocalMcpSensitivePath
+      policy
     );
     expect(JSON.stringify(result)).not.toContain('hunter2');
     expect(JSON.stringify(result)).not.toContain('abcdefghijklmnopqrstuvwxyz0123');
+  });
+
+  it('withholds files outside the approved project and never returns their root', () => {
+    const result = sanitizeWorkbenchTab({ ...scratchpad, file: 'hosts.yml', rootId: 'other-root', content: 'oauth: x' }, policy);
+    expect(result?.tab).toMatchObject({ withheld: 'outside-project' });
+    expect(result?.tab).not.toHaveProperty('file');
+    expect(result?.tab).not.toHaveProperty('content');
+    const listed = sanitizeWorkbenchTabs([{ ...scratchpad, file: 'main.py', rootId: 'root-1' }], policy);
+    expect(listed.tabs[0]).toMatchObject({ file: 'main.py' });
+    expect(listed.tabs[0]).not.toHaveProperty('rootId');
+  });
+
+  it('masks a private key cut by a bound or printed across console entries', () => {
+    const cut = sanitizeWorkbenchTab(
+      { ...scratchpad, run: { status: 'success', console: [{ type: 'log', text: privateKey.join('\n') }] } },
+      policy
+    );
+    const split = sanitizeWorkbenchTab(
+      { ...scratchpad, run: { status: 'success', console: [...privateKey, 'done'].map(text => ({ type: 'log', text })) } },
+      policy
+    );
+    for (const result of [cut, split]) expect(JSON.stringify(result)).not.toContain('secretkeybody');
+    expect(split?.tab.run?.console?.at(-1)?.text).toBe('done');
+  });
+
+  it('masks the value after a secret-named flag and rewrites host paths', () => {
+    const result = sanitizeWorkbenchTab(
+      {
+        ...scratchpad,
+        input: { args: ['--password', 'hunter2', '--verbose', 'on'] },
+        run: { status: 'error', error: { message: 'boom', stack: 'File "/Users/dev/work/app/main.py", line 3\n  /Users/dev/.cache/x' } },
+      },
+      policy
+    );
+    expect(result?.tab.input?.args).toEqual(['--password', '<redacted>', '--verbose', 'on']);
+    expect(result?.tab.run?.error?.stack).toBe('File "<project>/main.py", line 3\n  ~/.cache/x');
+  });
+
+  it('redacts a long identifier-like run in linear time', () => {
+    const started = performance.now();
+    sanitizeWorkbenchTab(
+      { ...scratchpad, run: { status: 'success', console: Array.from({ length: 200 }, () => ({ type: 'log', text: 'a'.repeat(2_000) })) } },
+      policy
+    );
+    expect(performance.now() - started).toBeLessThan(250);
   });
 });

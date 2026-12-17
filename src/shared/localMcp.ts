@@ -40,9 +40,13 @@ export interface LocalMcpTabSummary {
   readonly language: string;
   /** Project-relative path when the tab is a file of the approved project. */
   readonly file?: string;
+  /** Sent by the renderer so main can tell project files from others; never returned to clients. */
+  readonly rootId?: string;
   readonly unsaved: boolean;
   readonly active: boolean;
   readonly lastRun?: { readonly status: LocalMcpRunStatus; readonly durationMs?: number; readonly line?: number };
+  /** Set by main when the tab's text and run are not shared. */
+  readonly withheld?: 'sensitive-path' | 'outside-project';
 }
 
 export interface LocalMcpConsoleLine {
