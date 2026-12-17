@@ -137,6 +137,8 @@ describe('Script naming docs guard', () => {
       'performance:activation',
       'performance:baseline',
       'check:performance',
+      // Headless coding agents on seeded-bug cases, with and without the CLI.
+      'bench:agentic',
       // Public-release changelog helpers — draft notes from
       // conventional commits and block version/changelog drift.
       'changelog:draft',
