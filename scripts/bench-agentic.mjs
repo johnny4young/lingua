@@ -33,6 +33,17 @@ const casesDir = path.join(repoRoot, 'bench/agentic/cases');
 const skillsDir = path.join(repoRoot, 'skills');
 const cliBundle = path.join(repoRoot, 'dist/cli/lingua.cjs');
 const VERIFY_TIMEOUT_MS = 120_000;
+
+let userCodexMcpServers;
+/** Names of the MCP servers in the user's Codex config, read once. */
+function codexMcpServers() {
+  if (!userCodexMcpServers) {
+    const result = spawnSync('codex', ['mcp', 'list', '--json'], { encoding: 'utf8' });
+    if (result.status !== 0) throw new Error(`codex mcp list failed: ${result.stderr || result.error?.message}`);
+    userCodexMcpServers = JSON.parse(result.stdout).map(server => server.name);
+  }
+  return userCodexMcpServers;
+}
 const OUTPUT_EXCERPT_BYTES = 2_000;
 
 function fail(message) {
@@ -196,6 +207,7 @@ async function runMatrix(runs, options) {
       skillsDir,
       model: options.model,
       bare,
+      codexMcpServers: run.agent === 'codex' ? codexMcpServers() : [],
     });
     const env = {
       ...process.env,

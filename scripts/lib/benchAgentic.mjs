@@ -65,7 +65,7 @@ export function buildMatrix(cases, { agents, conditions, reps, suite, caseIds })
  * only the lingua condition adds the skill (Claude through --plugin-dir, Codex
  * through the work tree's .agents/skills copy made by the runner).
  */
-export function agentCommand({ agent, condition, prompt, workDir, skillsDir, model, bare }) {
+export function agentCommand({ agent, condition, prompt, workDir, skillsDir, model, bare, codexMcpServers = [] }) {
   if (agent === 'claude') {
     const args = [
       '-p',
@@ -87,6 +87,12 @@ export function agentCommand({ agent, condition, prompt, workDir, skillsDir, mod
   }
   if (agent === 'codex') {
     const args = ['exec', '--json', '--sandbox', 'workspace-write', '--skip-git-repo-check', '-C', workDir];
+    // Codex has no strict MCP mode: turn off every user server, as Claude's --strict-mcp-config does,
+    // so runs neither use nor write to the user's own tools and memory.
+    // Bare TOML keys: Codex rejects quoted ones here, and server names are already key-safe.
+    for (const name of codexMcpServers) {
+      if (/^[\w-]+$/u.test(name)) args.push('-c', `mcp_servers.${name}.enabled=false`);
+    }
     if (model) args.push('--model', model);
     args.push(prompt);
     return { command: 'codex', args };

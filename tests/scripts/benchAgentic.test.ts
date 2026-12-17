@@ -98,6 +98,13 @@ describe('agentic benchmark commands', () => {
     expect(args).toEqual(expect.arrayContaining(['--sandbox', 'workspace-write', '-C', '/w', '--model', 'm']));
     expect(args.at(-1)).toBe('Fix it');
   });
+
+  it('turns off the user\'s Codex MCP servers', () => {
+    const { args } = agentCommand({ ...base, agent: 'codex', condition: 'shell', codexMcpServers: ['engram', 'code-memory', 'bad name'] });
+    expect(args).toEqual(expect.arrayContaining(['-c', 'mcp_servers.engram.enabled=false', '-c', 'mcp_servers.code-memory.enabled=false']));
+    expect(args.join(' ')).not.toContain('bad name');
+    expect(args.at(-1)).toBe('Fix it');
+  });
 });
 
 describe('agentic benchmark metrics', () => {
