@@ -54,7 +54,8 @@ const isRecord = (value: unknown): value is Record_ => typeof value === 'object'
 const TRUNCATED = '…[truncated]';
 const str = (value: unknown, max: number): string | undefined =>
   typeof value === 'string' ? (value.length > max ? `${value.slice(0, max)}${TRUNCATED}` : value) : undefined;
-const PRIVATE_KEY_BEGIN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/g;
+// Only a header ending its line opens a key; code that quotes the header does not.
+const PRIVATE_KEY_BEGIN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?=[ \t]*(?:\r?\n|$))/g;
 const PRIVATE_KEY_END = /-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/g;
 const SECRET_FLAG = /^--?([A-Za-z][\w-]*)$/;
 const WINDOWS_DRIVE_PATH = /^[A-Za-z]:[\\/]/;

@@ -170,13 +170,23 @@ function runOf(tab: FileTab, active: boolean, lastRun: LocalMcpTabSummary['lastR
   if (!status && consoleLines.length === 0 && lineValues.length === 0 && diagnostics.length === 0 && !output) {
     return undefined;
   }
+  const keptAnswers = ownsVisible ? undefined : results.tabAnswers[tab.id]?.latest;
+  const keptLines = keptAnswers ? tab.content.split('\n') : [];
+  // Kept answers remember the source of each line they answered; a changed line makes them stale.
+  const keptStale =
+    keptAnswers !== undefined &&
+    keptAnswers.results.some(result => {
+      const source = keptAnswers.sources[result.line];
+      return source !== undefined && source !== (keptLines[result.line - 1] ?? '');
+    });
   const stale =
-    ownsVisible &&
+    keptStale ||
+    (ownsVisible &&
     results.ranCode !== null &&
     results.ranCode.tabId === tab.id &&
     !results.isManualRunning &&
     !results.isAutoRunning &&
-    (tab.content !== results.ranCode.code || runInputKey(tab.stdinBuffer, tab.inputArgs) !== results.ranCode.input);
+    (tab.content !== results.ranCode.code || runInputKey(tab.stdinBuffer, tab.inputArgs) !== results.ranCode.input));
   const detailsLimitedToActiveTab =
     !ownsVisible && status !== undefined && !error && consoleLines.length === 0 && !output && diagnostics.length === 0
       ? true

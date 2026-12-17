@@ -371,6 +371,12 @@ describe('workbench answer sanitizing', () => {
     expect(JSON.stringify(interleaved)).not.toContain('second_key_line_must_redact');
   });
 
+  it('does not blank the rest of a content slice after code that only mentions a key header', () => {
+    const content = [`const MARKER = '${keyMarker('BEGIN')}';`, 'const parsed = parse(input);', 'return parsed;'].join('\n');
+    const result = sanitizeWorkbenchTab({ ...scratchpad, content, run: undefined }, policy, { startLine: 2, endLine: 3 });
+    expect(asDetail(result).content).toBe('const parsed = parse(input);\nreturn parsed;');
+  });
+
   it('redacts >300-char JWTs in lineValues before clipping and restricts SQL/HTTP workspace payloads', () => {
     const longJwt = `eyJhbGciOiJIUzI1NiJ9.${'a'.repeat(180)}.${'b'.repeat(160)}`;
     const jwtTab = sanitizeWorkbenchTab(

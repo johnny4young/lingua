@@ -22,7 +22,7 @@
   "settings.localMcp.actions.stop": "Detener servidor",
   "settings.localMcp.actions.stopping": "Deteniendo…",
   "settings.localMcp.connection.title": "Conexión lista",
-  "settings.localMcp.connection.hint": "Agrega estos valores a un cliente MCP que admita encabezados HTTP. Detener el servidor los invalida de inmediato.",
+  "settings.localMcp.connection.hint": "Agrega estos valores a un cliente MCP que admita encabezados HTTP. Detener el servidor los invalida de inmediato. El comando de Codex define el token solo en esa terminal, así que ejecuta codex desde ella. En Windows es para PowerShell.",
   "settings.localMcp.connection.endpoint": "Endpoint",
   "settings.localMcp.connection.token": "Token",
   "settings.localMcp.connection.revealToken": "Mostrar token de acceso",

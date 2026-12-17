@@ -291,6 +291,31 @@ describe('redactSecretsFromOutput', () => {
     expect(redactSecretsFromCode('Basic authentication is enabled').code).toBe('Basic authentication is enabled');
   });
 
+  it('masks an unquoted value that contains spaces through the end of its delimiter', () => {
+    expect(redactSecretsFromOutput('password: correct horse battery staple').code).toBe('password: <redacted>');
+    expect(redactSecretsFromOutput('DB_PASSWORD=p@ss word123').code).toBe('DB_PASSWORD=<redacted>');
+    expect(redactSecretsFromOutput('{"a": 1, token: abc def, ok: 2}').code).toBe('{"a": 1, token: <redacted>, ok: 2}');
+  });
+
+  it('masks a quoted assignment whose value holds an escaped quote', () => {
+    const { code } = redactSecretsFromCode('const API_KEY = "abc\\"def";');
+    expect(code).toBe('const API_KEY = "<redacted>";');
+    expect(redactSecretsFromOutput('const API_KEY = "abc\\"def";').code).toBe('const API_KEY = "<redacted>";');
+  });
+
+  it('masks an unterminated private key only when key material follows, not a bare mention', () => {
+    const begin = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
+    const body = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7';
+    const cut = redactSecretsFromCode(`before\n${begin}\n${body}\n${body}\n… [truncated]`);
+    expect(cut.code).not.toContain(body);
+    expect(cut.code).toContain('before');
+    expect(cut.code).toContain('… [truncated]');
+    const mention = `const MARKER = '${begin}';\nconst parsed = parse(input);\nreturn parsed;`;
+    expect(redactSecretsFromCode(mention).code).toBe(mention);
+    const commentOnly = `// header is ${begin}\nconst parsed = parse(input);`;
+    expect(redactSecretsFromCode(commentOnly).code).toBe(commentOnly);
+  });
+
   it('redacts repeated --a sequences in linear time', () => {
     const adversarial = Array.from({ length: 200 }, () => '--a'.repeat(666)).join('\n');
     const started = performance.now();

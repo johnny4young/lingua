@@ -20,7 +20,11 @@ function claudeCodeCommand(state: LocalMcpRunningState): string {
   return ` claude mcp remove lingua --scope local; claude mcp add --scope local --transport http lingua ${state.endpoint} --header "Authorization: Bearer ${state.accessToken}"`;
 }
 
-function codexCommand(state: LocalMcpRunningState): string {
+// The token lives in an environment variable of the pasted shell, so Codex must start from that shell.
+function codexCommand(state: LocalMcpRunningState, platform: string | undefined): string {
+  if (platform === 'win32') {
+    return ` $env:LINGUA_MCP_TOKEN="${state.accessToken}"; codex mcp remove lingua *> $null; codex mcp add lingua --url ${state.endpoint} --bearer-token-env-var LINGUA_MCP_TOKEN`;
+  }
   return ` export LINGUA_MCP_TOKEN="${state.accessToken}"; codex mcp remove lingua >/dev/null 2>&1; codex mcp add lingua --url ${state.endpoint} --bearer-token-env-var LINGUA_MCP_TOKEN`;
 }
 
@@ -233,7 +237,7 @@ export function LocalMcpSection() {
                 <button
                   type="button"
                   className="button-secondary"
-                  onClick={() => void copy('codex', codexCommand(serverState))}
+                  onClick={() => void copy('codex', codexCommand(serverState, window.lingua?.platform))}
                 >
                   {copied === 'codex' ? <Check size={12} aria-hidden /> : <Copy size={12} aria-hidden />}
                   {copied === 'codex'

@@ -183,6 +183,29 @@ describe('workbench snapshot', () => {
     expect(inactiveErr.tab.run?.detailsLimitedToActiveTab).toBe(true);
   });
 
+  it('flags an inactive tab run as stale once the buffer no longer matches the lines that ran', () => {
+    useEditorStore.setState({ tabs: [scratch, file], activeTabId: 'scratch' });
+    useResultStore.setState({
+      ranCode: null,
+      tabRuns: { file: { count: 1, runs: [{ kind: 'success', number: 1, durationMs: 3 }] } },
+      tabAnswers: {
+        file: { latest: { number: 1, results: [{ line: 1, value: '1', type: 'log' }], sources: { 1: 'console.log(0)' } } },
+      },
+    });
+    const edited = answerWorkbenchRequest({ kind: 'tab', tabId: 'file' });
+    if (!edited.ok || !('tab' in edited)) throw new Error('expected tab');
+    expect(edited.tab.run?.stale).toBe(true);
+
+    useResultStore.setState({
+      tabAnswers: {
+        file: { latest: { number: 1, results: [{ line: 1, value: '1', type: 'log' }], sources: { 1: 'console.log(1)' } } },
+      },
+    });
+    const fresh = answerWorkbenchRequest({ kind: 'tab', tabId: 'file' });
+    if (!fresh.ok || !('tab' in fresh)) throw new Error('expected tab');
+    expect(fresh.tab.run?.stale).toBeUndefined();
+  });
+
   it('captures isAutoRunning, stale runs, validation diagnostics, notebook errors, and paused debug frames', () => {
     useResultStore.setState({
       isAutoRunning: true,

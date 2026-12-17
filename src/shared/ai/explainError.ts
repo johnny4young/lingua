@@ -46,13 +46,13 @@ const TOKEN_PATTERNS: readonly RegExp[] = [
   /gh[sur]_[A-Za-z0-9]{20,}/g,
   /Bearer\s+[A-Za-z0-9._~+/-]{16,}=*/g,
   /\bBasic\s+(?![a-z]+(?=$|[\s"',;}\]]))[A-Za-z0-9+/]{12,}={0,2}(?=$|[\s"',;}\]])/g,
-  // Open-ended so a key cut by a size cap is still masked to the end.
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/g,
+  // Without an END line, only key material that follows the header is masked (a key cut by a size cap), not the rest of the text.
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|[ \t]*\r?\n(?:[A-Za-z][\w-]*:[^\n]*\r?\n)*(?:[A-Za-z0-9+/=]{16,}[ \t]*(?:\r?\n|$))+[A-Za-z0-9+/=]*)/g,
 ];
 
 /** An assignment of a quoted string to an identifier: `NAME = "value"`, `"NAME": 'value'`, `NAME := `value``. */
 const SECRET_ASSIGN =
-  /(^[ \t]*|[ \t]*[{,;][ \t]*)(?:(const |let |var |export[ \t]+(?:const |let |var )?))?(["']?)([A-Za-z_$][\w$.]*(?:-[A-Za-z0-9_$.]+)*)\3([ \t]*(?::=|[:=])[ \t]*)(["'`])(.*?)(\6|$)/g;
+  /(^[ \t]*|[ \t]*[{,;][ \t]*)(?:(const |let |var |export[ \t]+(?:const |let |var )?))?(["']?)([A-Za-z_$][\w$.]*(?:-[A-Za-z0-9_$.]+)*)\3([ \t]*(?::=|[:=])[ \t]*)(["'`])((?:\\.|\\$|(?!\6)[^\\])*)(\6|$)/g;
 
 /** The password in a URL's user info, the part between the user name and `@`. */
 const URL_CREDENTIALS = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/[^:/\s@]+:)([^@\s/]+)@/gi;
@@ -155,7 +155,7 @@ export interface ExplainErrorInput {
  */
 // Linear-time head matcher: rejects starting after `-` in `--` chains and forbids consecutive `--` in keys.
 const PAIR_HEAD = /(["']?)(?<![\w$])(?<![\w$]-)([A-Za-z_$][\w$]*(?:-[A-Za-z0-9_$]+)*)\1(\s*(?:=>|[:=])\s*)/g;
-const UNQUOTED_PAIR_STOP = /[,}\])\s;&"']/;
+const UNQUOTED_PAIR_STOP = /[,}\]);&"']/;
 /** Names that hold credentials in runtime values beyond what `looksSecret` covers. */
 const RUNTIME_SECRET_NAME = /^(?:authorization|cookie|set-cookie|credentials?|auth|session|x-api-key)$/i;
 
