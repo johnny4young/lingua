@@ -309,6 +309,9 @@ Replay is intentionally fail-closed:
   substituting Node. TypeScript uses Node type stripping (Node 26), so
   annotated source runs as recorded; Node picks CommonJS or ESM for
   TypeScript `node` mode, and `worker` mode stays CommonJS.
+- Rust Capsules compile with `--edition 2024` when `rustc` reports 1.85 or
+  newer and `--edition 2021` otherwise, matching `lingua run` and the desktop
+  app's Auto setting.
 - A missing host runtime exits with code 3 instead of pretending the replay
   completed.
 - A successful replay may still report `comparison.matches: false`; output

@@ -70,6 +70,8 @@ describe('toolchainVersions', () => {
     it('falls back to 2021 for rustc < 1.85 or non-rustc strings', () => {
       expect(rustEditionFromProbe('rustc 1.84.1 (e71f9a9a9 2025-01-27)')).toBe('2021');
       expect(rustEditionFromProbe('rustc 1.80.0')).toBe('2021');
+      expect(rustEditionFromProbe('rustc 0.99.0')).toBe('2021');
+      expect(rustEditionFromProbe('rustc 99999999999999999999.0')).toBe('2021');
       expect(rustEditionFromProbe('rustfmt 1.88.0-stable')).toBe('2021');
       expect(rustEditionFromProbe(undefined)).toBe('2021');
       expect(rustEditionFromProbe('')).toBe('2021');

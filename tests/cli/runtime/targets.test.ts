@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { executeCliPlan } from '../../../src/cli/runtime/execution';
 import {
   ExecutionTargetError,
+  findExecutableOnPath,
   INLINE_SOURCE_MAX_BYTES,
   nodeRuntimeExecutable,
   npmScriptCommand,
@@ -170,20 +171,75 @@ describe('CLI execution target resolution', () => {
       const root = await tempRoot();
       const entry = path.join(root, 'main.rs');
       await writeFile(entry, 'fn main() {}\n', 'utf8');
-      const editionFor = async (version: string | null): Promise<string[]> => {
+      const planFor = async (script: string | null, extraEnv: NodeJS.ProcessEnv = {}) => {
         const bin = await mkdtemp(path.join(root, 'bin-'));
-        if (version !== null) {
-          await writeFile(path.join(bin, 'rustc'), `#!/bin/sh\necho "${version}"\n`, 'utf8');
-          await chmod(path.join(bin, 'rustc'), 0o755);
+        const rustcPath = path.join(bin, 'rustc');
+        if (script !== null) {
+          await writeFile(rustcPath, script, 'utf8');
+          await chmod(rustcPath, 0o755);
         }
-        const plan = await resolveExecutionTarget(entry, [], { PATH: bin });
+        const plan = await resolveExecutionTarget(entry, [], { PATH: bin, ...extraEnv });
         roots.push(...(plan.cleanupPaths ?? []));
-        return plan.steps[0]!.args.slice(0, 2);
+        return { plan, rustcPath };
       };
 
-      expect(await editionFor('rustc 1.86.0 (05f9846f8 2025-03-31)')).toEqual(['--edition', '2024']);
-      expect(await editionFor('rustc 1.80.1 (3f5fd8dd4 2024-08-06)')).toEqual(['--edition', '2021']);
-      expect(await editionFor(null)).toEqual(['--edition', '2021']);
+      const modern = await planFor('#!/bin/sh\necho "rustc 1.86.0 (05f9846f8 2025-03-31)"\n');
+      expect(modern.plan.steps[0]?.command).toBe(modern.rustcPath);
+      expect(modern.plan.steps[0]?.args.slice(0, 2)).toEqual(['--edition', '2024']);
+
+      const legacy = await planFor('#!/bin/sh\necho "rustc 1.80.1 (3f5fd8dd4 2024-08-06)"\n');
+      expect(legacy.plan.steps[0]?.args.slice(0, 2)).toEqual(['--edition', '2021']);
+
+      const nonZero = await planFor('#!/bin/sh\necho "rustc 1.86.0"\nexit 1\n');
+      expect(nonZero.plan.steps[0]?.args.slice(0, 2)).toEqual(['--edition', '2021']);
+
+      const syncThrow = await planFor('#!/bin/sh\necho "rustc 1.86.0"\n', { BAD: 'a\0b' });
+      expect(syncThrow.plan.steps[0]?.args.slice(0, 2)).toEqual(['--edition', '2021']);
+
+      const missing = await planFor(null);
+      expect(missing.plan.steps[0]?.command).toBe('rustc');
+      expect(missing.plan.steps[0]?.args.slice(0, 2)).toEqual(['--edition', '2021']);
+    }
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'probes Rust edition in the compile cwd and ignores relative PATH entries',
+    async () => {
+      const root = await tempRoot();
+      const targetDir = path.join(root, 'legacy-project');
+      const plantedDir = path.join(root, 'planted');
+      const bin = path.join(root, 'bin');
+      await mkdir(targetDir, { recursive: true });
+      await mkdir(plantedDir, { recursive: true });
+      await mkdir(bin, { recursive: true });
+      const entry = path.join(targetDir, 'main.rs');
+      await writeFile(entry, 'fn main() {}\n', 'utf8');
+      await writeFile(path.join(targetDir, 'rust-toolchain.toml'), 'channel = "1.80.0"\n', 'utf8');
+      await writeFile(path.join(plantedDir, 'rustc'), '#!/bin/sh\necho "rustc 1.99.0"\n', 'utf8');
+      await chmod(path.join(plantedDir, 'rustc'), 0o755);
+      // A rustup-style proxy sees the target directory's toolchain file, not process.cwd().
+      await writeFile(
+        path.join(bin, 'rustc'),
+        `#!/bin/sh\nif [ -f "./rust-toolchain.toml" ] || [ "$PWD" = "${process.cwd()}" ]; then echo "rustc 1.80.0"; else echo "rustc 1.86.0"; fi\n`,
+        'utf8'
+      );
+      await chmod(path.join(bin, 'rustc'), 0o755);
+
+      const relativePlanted = path.relative(process.cwd(), plantedDir);
+      const plan = await resolveExecutionTarget(entry, [], { PATH: `${relativePlanted}:${bin}` });
+      roots.push(...(plan.cleanupPaths ?? []));
+      expect(plan.steps[0]?.command).toBe(path.join(bin, 'rustc'));
+      expect(plan.steps[0]?.args.slice(0, 2)).toEqual(['--edition', '2021']);
+
+      // Capsule replay compiles in a temp dir, so process.cwd() must not steer the probe.
+      const capsule = await resolveCapsuleSource(
+        { language: 'rust', runtimeMode: 'native', source: 'fn main() {}', capsuleId: 'cap-cwd' },
+        [],
+        { PATH: `${relativePlanted}:${bin}` }
+      );
+      roots.push(...(capsule.cleanupPaths ?? []));
+      expect(capsule.steps[0]?.command).toBe(path.join(bin, 'rustc'));
+      expect(capsule.steps[0]?.args.slice(0, 2)).toEqual(['--edition', '2024']);
     }
   );
 
@@ -199,9 +255,34 @@ describe('CLI execution target resolution', () => {
         { PATH: bin }
       );
       roots.push(...(plan.cleanupPaths ?? []));
+      expect(plan.steps[0]?.command).toBe(path.join(bin, 'rustc'));
       expect(plan.steps[0]!.args.slice(0, 2)).toEqual(['--edition', '2024']);
     }
   );
+
+  it('skips relative PATH entries and non-native shims when resolving Windows binaries', async () => {
+    const resolved = await findExecutableOnPath(
+      'rustc',
+      'win32',
+      {
+        PATH: 'relative;.;C:\\shims;C:\\cargo\\bin',
+        PATHEXT: '.CMD;.BAT;.EXE',
+      },
+      {
+        absoluteOnly: true,
+        windowsExtensions: ['.exe', '.com'],
+        fileExists: async candidate =>
+          [
+            'relative\\rustc.exe',
+            'rustc.exe',
+            'C:\\shims\\rustc.cmd',
+            'C:\\shims\\rustc.bat',
+            'C:\\cargo\\bin\\rustc.exe',
+          ].includes(candidate),
+      }
+    );
+    expect(resolved).toBe('C:\\cargo\\bin\\rustc.exe');
+  });
 
   it('uses a project-local Python virtual environment for conventional entries', async () => {
     const root = await tempRoot();
