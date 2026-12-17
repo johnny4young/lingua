@@ -21,12 +21,76 @@
     });
   }
 
+  function showcaseButtons(frame) {
+    return Array.from(frame.querySelectorAll('[data-showcase-option]')).filter(
+      (btn) => btn instanceof HTMLButtonElement
+    );
+  }
+
+  function setShowcaseTheme(frame, buttons, themeId) {
+    frame.setAttribute('data-showcase-theme', themeId);
+    buttons.forEach((btn) => {
+      btn.setAttribute('aria-pressed', btn.dataset.showcaseOption === themeId ? 'true' : 'false');
+    });
+  }
+
+  function syncShowcaseFrames(themeId) {
+    document.querySelectorAll('[data-showcase-frame]').forEach((frame) => {
+      if (!(frame instanceof HTMLElement)) return;
+      const buttons = showcaseButtons(frame);
+      if (buttons.length === 0) return;
+      setShowcaseTheme(frame, buttons, themeId);
+    });
+  }
+
+  function syncThemeToggleState(toggle, theme) {
+    if (!(toggle instanceof HTMLButtonElement)) return;
+    toggle.setAttribute('aria-pressed', theme === 'light' ? 'true' : 'false');
+  }
+
   function bindThemeToggle() {
     const toggle = document.getElementById('theme-toggle');
+    const current = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+    syncThemeToggleState(toggle, current);
+
     toggle && toggle.addEventListener('click', () => {
       const next = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
       document.documentElement.setAttribute('data-theme', next);
       safeLocalStorageSet('lingua-theme', next);
+      syncThemeToggleState(toggle, next);
+      syncShowcaseFrames(next);
+    });
+
+    window.addEventListener('storage', (event) => {
+      if (event.key !== 'lingua-theme') return;
+      if (event.newValue !== 'light' && event.newValue !== 'dark') return;
+      document.documentElement.setAttribute('data-theme', event.newValue);
+      syncThemeToggleState(toggle, event.newValue);
+      syncShowcaseFrames(event.newValue);
+    });
+  }
+
+  function bindShowcaseThemeSwitcher() {
+    const frames = Array.from(document.querySelectorAll('[data-showcase-frame]')).filter(
+      (frame) => frame instanceof HTMLElement
+    );
+    if (frames.length === 0) return;
+
+    const initialTheme = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+
+    frames.forEach((frame) => {
+      const buttons = showcaseButtons(frame);
+      if (buttons.length === 0) return;
+
+      setShowcaseTheme(frame, buttons, initialTheme);
+
+      buttons.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const target = btn.dataset.showcaseOption;
+          if (!target) return;
+          setShowcaseTheme(frame, buttons, target);
+        });
+      });
     });
   }
 
@@ -625,6 +689,7 @@
   function init() {
     bindLanguageSelects();
     bindThemeToggle();
+    bindShowcaseThemeSwitcher();
     bindMobileNav();
     updateOsLabels();
     bindHeroRunner();

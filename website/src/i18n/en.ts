@@ -1,4 +1,5 @@
 import { proOffer, type ProOffer } from '../data/proPricing.ts';
+import type { ShowcaseThemeId } from '../lib/showcaseThemes.ts';
 
 /** Pro copy that changes when the Early Adopter offer ends. */
 export function proOfferCopy(offer: ProOffer) {
@@ -131,6 +132,14 @@ export const en = {
     heroCode: {
       context: 'local scratch',
       runtimeStatus: 'LOCAL RUNTIME',
+      themeSwitcherLabel: 'Showcase appearance and theme',
+      themes: {
+        dark: 'Dark',
+        light: 'Light',
+        'nord-night': 'Nord Night',
+        dracula: 'Dracula',
+        'solarized-light': 'Solarized',
+      } satisfies Record<ShowcaseThemeId, string>,
       footer: [
         { code: '01', title: 'Monaco', detail: 'Syntax + inline errors' },
         { code: '02', title: 'Offline', detail: 'Vendored Pyodide + WASM' },
