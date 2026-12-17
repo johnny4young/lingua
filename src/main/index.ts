@@ -51,6 +51,8 @@ import { registerProfileHandlers } from './ipc/profile';
 import { registerRecoveryHandlers } from './ipc/recovery';
 import { registerDependencyHandlers } from './ipc/dependencies';
 import { registerGitHandlers } from './ipc/git';
+import { registerUtilityPopoutHandlers } from './ipc/utilityPopout';
+import { createUtilityPopoutManager } from './utilityPopout';
 import { registerProjectTestHandlers } from './ipc/projectTests';
 import { registerProjectTerminalHandlers } from './ipc/projectTerminal';
 import { disposeLocalMcpServerIfLoaded, registerLocalMcpHandlers } from './ipc/localMcp';
@@ -91,6 +93,8 @@ import {
 registerRendererScheme(protocol);
 
 let forceQuit = false;
+let quitInitiated = false;
+let mainWindowCloseApproved = false;
 let mainWindow: BrowserWindow | null = null;
 let rendererStorageMigration: Promise<void> | null = null;
 let storageMigrationNotice: StorageMigrationNotice | null = null;
@@ -145,10 +149,26 @@ function focusMainWindow() {
 function ensureMainWindow(): boolean {
   if (!initialized || startup.signal.aborted) return false;
   if (mainWindow && !mainWindow.isDestroyed()) return false;
-  if (BrowserWindow.getAllWindows().length !== 0) return false;
+  const hasNonPopoutWindow = BrowserWindow.getAllWindows().some(
+    win => !utilityPopoutManager.isPopoutWindow(win)
+  );
+  if (hasNonPopoutWindow) return false;
   void startup.run('renderer-load', createWindow);
   return true;
 }
+
+function resolveRendererDocumentUrl(): string {
+  const rendererUrl = getTrustedRendererUrl(
+    process.env.LINGUA_RENDERER_URL ?? MAIN_WINDOW_VITE_DEV_SERVER_URL
+  );
+  return rendererUrl ?? RENDERER_ENTRY_URL;
+}
+
+const utilityPopoutManager = createUtilityPopoutManager({
+  getMainWindow: () => mainWindow,
+  openMainWindow: ensureMainWindow,
+  getDocumentBaseUrl: resolveRendererDocumentUrl,
+});
 
 const quickLauncherTrigger = createQuickLauncherTrigger({
   isRendererReady: () =>
@@ -219,6 +239,7 @@ async function disposeMainResources(): Promise<void> {
     disposeSqlHost,
     disposeSqlLocalService,
     () => quickLauncher.dispose(),
+    () => utilityPopoutManager.disposeAll(),
   ]) {
     try {
       tasks.push(
@@ -324,6 +345,7 @@ const createWindow = async () => {
   });
   mainWindow = window;
   mainWindowReady = false;
+  mainWindowCloseApproved = false;
   let loaded = false;
   let painted = false;
   const closed = new AbortController();
@@ -332,7 +354,10 @@ const createWindow = async () => {
   // Dirty-close intercept: ask the renderer to check for unsaved tabs. A
   // crashed renderer can never answer `app:force-close`, so the guard lets
   // that window close instead of blocking `app.quit()` / `quitAndInstall()`.
-  installDirtyCloseGuard(window, () => forceQuit || !loaded);
+  installDirtyCloseGuard(
+    window,
+    () => forceQuit || mainWindowCloseApproved || !loaded
+  );
   rendererCrashRecovery.attach(window, {
     shouldAutoReload: () => loaded && !forceQuit,
     // The window itself stays usable; the reloaded renderer reports ready again.
@@ -427,10 +452,31 @@ function registerPrimaryInstance() {
   registerPythonDebuggerHandlers();
   registerGoDebuggerHandlers();
   registerRustDebuggerHandlers();
+  registerUtilityPopoutHandlers(utilityPopoutManager);
 
-  ipcMain.on('app:force-close', () => {
+  ipcMain.on('app:force-close', event => {
+    if (mainWindow && !mainWindow.isDestroyed() && event.sender !== mainWindow.webContents) {
+      return;
+    }
+    if (
+      !quitInitiated &&
+      utilityPopoutManager.hasOpenWindows() &&
+      mainWindow &&
+      !mainWindow.isDestroyed()
+    ) {
+      mainWindowCloseApproved = true;
+      mainWindow.close();
+      return;
+    }
     forceQuit = true;
     app.quit();
+  });
+
+  ipcMain.on('app:cancel-close', event => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender === mainWindow.webContents) {
+      quitInitiated = false;
+      mainWindowCloseApproved = false;
+    }
   });
 
   typedHandle('app:consume-pending-deep-link', () => consumePendingDeepLink(deepLinkState));
@@ -565,6 +611,7 @@ function registerPrimaryInstance() {
   });
 
   app.on('before-quit', () => {
+    quitInitiated = true;
     if (!initialized) startup.stop();
   });
   // Not before-quit: the dirty-tab prompt can still cancel the quit there.

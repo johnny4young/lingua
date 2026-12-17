@@ -261,7 +261,7 @@ function AppChrome({
   useProjectWatchSync();
   useProjectIndexSync();
   useWatcherDiagnosticsSync();
-  useAppTheme();
+  useAppTheme({ syncPopouts: true });
   useDesktopSmoke(smokeEnabled);
 
   // Dirty-close handler: check for unsaved tabs before app close
@@ -272,7 +272,10 @@ function AppChrome({
 
     return window.lingua.onBeforeClose(() => {
       const staged = stagedRowEdits();
-      if (staged && !window.confirm(translateAppCommon('sqlWorkspace.edits.leaveConfirm', { count: staged.count }))) return;
+      if (staged && !window.confirm(translateAppCommon('sqlWorkspace.edits.leaveConfirm', { count: staged.count }))) {
+        window.lingua.cancelClose?.();
+        return;
+      }
       for (const tab of useEditorStore.getState().tabs) flushNotebookDocumentDrafts(tab.id);
       const { tabs } = useEditorStore.getState();
       const dirtyTabs = tabs.filter(tab => tab.isDirty);
@@ -290,11 +293,17 @@ function AppChrome({
 
         if (response === 0) {
           const { saveTabsBeforeQuit } = await import('./stores/saveTabsBeforeQuit');
-          if (await saveTabsBeforeQuit(dirtyTabs.map(tab => tab.id))) window.lingua.forceClose();
+          if (await saveTabsBeforeQuit(dirtyTabs.map(tab => tab.id))) {
+            window.lingua.forceClose();
+          } else {
+            window.lingua.cancelClose?.();
+          }
         } else if (response === 1) {
           const { discardDirtyFileDraftsBeforeQuit } = await import('./stores/saveTabsBeforeQuit');
           discardDirtyFileDraftsBeforeQuit(dirtyTabs.map(tab => tab.id));
           window.lingua.forceClose();
+        } else {
+          window.lingua.cancelClose?.();
         }
       })();
     });

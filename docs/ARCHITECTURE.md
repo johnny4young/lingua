@@ -1106,6 +1106,32 @@ second implementation, and `tests/shared/utilityPipelineJs.test.ts` runs both ov
 the same inputs and fails when they disagree. A new adapter has to add a template
 or join the list that stays a comment.
 
+### Developer utility pop-out windows
+
+The Electron build lets any tool in `DEVELOPER_UTILITY_IDS` (`src/shared/developerUtilityIds.ts`)
+detach into a compact standalone `BrowserWindow` managed by `src/main/utilityPopout.ts`
+and exposed through `validatedHandle` channels in `src/main/ipc/utilityPopout.ts`.
+`utility-popout:open` validates the utility id against the shared allowlist,
+deduplicates windows per tool, enforces a window cap (`MAX_UTILITY_POPOUT_WINDOWS`),
+and loads `UtilityPopoutApp` lazily via `?utility-popout=<id>` (`src/shared/utilityPopout.ts`)
+so initial app startup does not change.
+
+- **Security and cleanup**: pop-out windows inherit `contextIsolation: true`,
+  `nodeIntegration: false`, `sandbox: true`, `webSecurity: true`, the preload script,
+  denied `window.open`, prevented webview attachment, and `isAllowedNavigationTarget`
+  navigation/redirect guards. Sender ownership is checked by `WebContents.id` on
+  `utility-popout:set-always-on-top`, and `closed` / `disposeAll()` clean up maps
+  and native windows on close or quit.
+- **Window lifecycle**: closing the main workspace window closes only `mainWindow`
+  when pop-out windows remain open (unless a full quit is in progress), while Dock
+  activation or `utility-popout:focus-main` recreates `mainWindow` cleanly.
+- **Theme sync and web fallback**: theme and locale synchronize across windows via
+  `useSettingsStore`'s `localStorage` cross-tab sync paired with main-process
+  `utility-popout:sync-theme` -> `utility-popout:theme-changed` updates (including
+  native `BrowserWindow.setBackgroundColor`). On web builds (`src/web/adapter.ts`),
+  `window.lingua.utilityPopout` is omitted so desktop pop-out controls stay hidden,
+  while `src/web/main.tsx` still mounts `?utility-popout=<id>` directly in a standalone route.
+
 ### Encrypted secret vault
 
 The HTTP workspace's secret variable values (environment, collection and request), the AI API key and saved

@@ -27,6 +27,7 @@ import {
 import { TypeTag } from '../ui/answer';
 import { cn } from '../../utils/cn';
 import { generatorPreview, isGenerator } from './launcherPreviews';
+import { PopoutUtilityButton } from './PopoutUtilityButton';
 import { UtilityLauncherRow } from './UtilityLauncherRow';
 
 const REORDER_KEYS: Record<string, -1 | 1> = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 };
@@ -160,6 +161,7 @@ function FavoriteItem({
             >
               <GripVertical size={12} aria-hidden />
             </button>
+            <PopoutUtilityButton utilityId={id} />
             <FavoriteToggleButton utilityId={id} testId={`utility-favorite-unpin-${id}`} />
           </>
         }

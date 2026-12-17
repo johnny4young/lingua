@@ -6,6 +6,9 @@ The format follows Keep a Changelog and groups changes by release.
 
 ## [Unreleased]
 
+### Added
+- Desktop builds now let you detach any Developer Utility into a compact standalone pop-out window (from the Utilities workspace tab header, the quick modal footer, or individual tool rows) with an optional always-on-top toggle, live theme and locale synchronization, persistence across main-window closes, and clean `?utility-popout=<id>` standalone route support on web.
+
 ### Fixed
 - `lingua run` and Capsule replay compile single Rust files with `--edition 2024` on `rustc` 1.85+ (`2021` on older toolchains) instead of `rustc`'s default edition 2015, matching the desktop app.
 

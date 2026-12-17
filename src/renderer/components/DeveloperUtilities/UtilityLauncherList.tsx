@@ -15,6 +15,7 @@ import '../../i18n/clipboardChainsCatalog';
 import { DotLeader, TypeTag } from '../ui/answer';
 import { FavoriteToggleButton, FavoritesRow } from './FavoritesRow';
 import { clipboardMeta, type LauncherPreviews } from './launcherPreviews';
+import { PopoutUtilityButton } from './PopoutUtilityButton';
 import { UtilityLauncherRow } from './UtilityLauncherRow';
 import { CATEGORY_ICON } from './utilityIcons';
 
@@ -77,6 +78,7 @@ export function UtilityLauncherList({
                   onSelect={onSelect}
                   onKeyDown={onRowKeyDown}
                   preview={previews[utilityId]}
+                  actions={<PopoutUtilityButton utilityId={utilityId} />}
                 />
               </li>
             ))}
@@ -125,7 +127,12 @@ export function UtilityLauncherList({
                       testId={`utility-item-${utilityId}`}
                       onSelect={onSelect}
                       onKeyDown={onRowKeyDown}
-                      actions={<FavoriteToggleButton utilityId={utilityId} />}
+                      actions={
+                        <>
+                          <PopoutUtilityButton utilityId={utilityId} />
+                          <FavoriteToggleButton utilityId={utilityId} />
+                        </>
+                      }
                     />
                   </li>
                 ))}

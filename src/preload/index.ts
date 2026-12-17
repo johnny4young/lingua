@@ -25,6 +25,7 @@ import type {
 } from '../shared/licenseServerTypes';
 import { typedInvoke, typedOn, typedSend } from './ipcTyped';
 import { DESKTOP_SMOKE_FLAG } from '../shared/desktopSmoke';
+import type { UtilityPopoutBridge } from '../shared/utilityPopout';
 
 const lsp: LspBridge = {
   resolveTarget: (rootId: RootId, uri: string) => typedInvoke('lsp:resolve-target', rootId, uri),
@@ -136,6 +137,20 @@ const scratchpadPackages: ScratchpadPackagesBridge = {
   install: (specifiers) => typedInvoke('dependencies:scratchpad:install', specifiers),
   remove: (name) => typedInvoke('dependencies:scratchpad:remove', name),
   clear: () => typedInvoke('dependencies:scratchpad:clear'),
+};
+
+const utilityPopout: UtilityPopoutBridge = {
+  open: (utilityId, options) => typedInvoke('utility-popout:open', utilityId, options),
+  getState: (utilityId) => typedInvoke('utility-popout:get-state', utilityId),
+  setAlwaysOnTop: (alwaysOnTop) =>
+    typedInvoke('utility-popout:set-always-on-top', alwaysOnTop),
+  focusMain: () => typedInvoke('utility-popout:focus-main'),
+  listOpen: () => typedInvoke('utility-popout:list-open'),
+  syncTheme: (theme) => typedSend('utility-popout:sync-theme', theme),
+  onStateChanged: (callback) => typedOn('utility-popout:state-changed', callback),
+  onThemeChanged: (callback) => typedOn('utility-popout:theme-changed', callback),
+  onOpenWindowsChanged: (callback) =>
+    typedOn('utility-popout:open-windows-changed', callback),
 };
 
 contextBridge.exposeInMainWorld('lingua', {
@@ -371,6 +386,7 @@ contextBridge.exposeInMainWorld('lingua', {
   onBeforeClose: (callback: () => void) =>
     typedOn('app:before-close', () => callback()),
   forceClose: () => typedSend('app:force-close'),
+  cancelClose: () => typedSend('app:cancel-close'),
 
   // File system IPC — capability sandbox. Preload is a narrow typed
   // pass-through; main owns approval checks, capability resolution, and
@@ -612,4 +628,5 @@ contextBridge.exposeInMainWorld('lingua', {
     onIndexChanged: (handler: (payload: import('../shared/gitTypes').GitIndexChangePayload) => void) =>
       typedOn('git:on-index-changed', handler),
   },
+  utilityPopout,
 });

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect } from 'react';
+import { createUtilityPopoutTheme } from '../../shared/utilityPopout';
 import { identityPaletteFor, isDarkEditorTheme } from '../utils/editorThemeCatalog';
 import { useSettingsStore } from '../stores/settingsStore';
 import { applyAppTheme, systemEditorTheme } from '../utils/appTheme';
@@ -26,7 +27,12 @@ export function resolveEffectiveShellTheme(
   return isDarkEditorTheme(editorTheme) ? 'dark' : 'light';
 }
 
-export function useAppTheme() {
+export interface UseAppThemeOptions {
+  readonly syncPopouts?: boolean;
+}
+
+export function useAppTheme(options: UseAppThemeOptions = {}) {
+  const { syncPopouts = false } = options;
   const theme = useSettingsStore((state) => state.theme);
   const editorTheme = useSettingsStore((state) => state.editorTheme);
   const recursiveCode = useSettingsStore((state) => isRecursiveFontFamily(state.fontFamily));
@@ -38,6 +44,15 @@ export function useAppTheme() {
   useLayoutEffect(() => {
     applyAppTheme(effectiveTheme, document, palette, recursiveCode);
   }, [effectiveTheme, palette, recursiveCode]);
+
+  useEffect(() => {
+    if (!syncPopouts || typeof window === 'undefined' || !window.lingua?.utilityPopout) {
+      return;
+    }
+    window.lingua.utilityPopout.syncTheme(
+      createUtilityPopoutTheme(effectiveTheme, palette ?? null, recursiveCode)
+    );
+  }, [syncPopouts, effectiveTheme, palette, recursiveCode]);
 
   // System keeps the Lingua editor theme in step with the OS preference.
   useEffect(() => {
