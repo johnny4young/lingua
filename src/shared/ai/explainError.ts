@@ -25,7 +25,7 @@ export const MAX_EXPLAIN_CODE_CHARS = 4000;
 /** Max characters of the error message included in the prompt. */
 const MAX_EXPLAIN_ERROR_CHARS = 2000;
 
-const REDACTED = '<redacted>';
+export const REDACTED = '<redacted>';
 
 /**
  * High-confidence, name-independent secret token shapes. These are redacted
@@ -45,12 +45,27 @@ const TOKEN_PATTERNS: readonly RegExp[] = [
   /github_pat_[A-Za-z0-9_]{20,}/g,
   /gh[sur]_[A-Za-z0-9]{20,}/g,
   /Bearer\s+[A-Za-z0-9._~+/-]{16,}=*/g,
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+  /\bBasic\s+(?![a-z]+(?=$|[\s"',;}\]]))[A-Za-z0-9+/]{12,}={0,2}(?=$|[\s"',;}\]])/g,
+  // Without an END line, only key material that follows the header is masked (a key cut by a size cap), not the rest of the text.
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|[ \t]*\r?\n(?:[A-Za-z][\w-]*:[^\n]*\r?\n)*(?:[A-Za-z0-9+/=]{16,}[ \t]*(?:\r?\n|$))+[A-Za-z0-9+/=]*)/g,
 ];
 
-/** An assignment of a quoted string to an identifier: `NAME = "value"` / `NAME: 'value'`. */
+/** An assignment of a quoted string to an identifier: `NAME = "value"`, `"NAME": 'value'`, `NAME := `value``. */
 const SECRET_ASSIGN =
-  /^(\s*(?:const |let |var |export\s+(?:const |let |var )?)?)([A-Za-z_$][\w$.]*)(\s*[:=]\s*)(["'])(.*?)\4/;
+  /(^[ \t]*|[ \t]*[{,;][ \t]*)(?:(const |let |var |export[ \t]+(?:const |let |var )?))?(["']?)([A-Za-z_$][\w$.]*(?:-[A-Za-z0-9_$.]+)*)\3([ \t]*(?::=|[:=])[ \t]*)(["'`])((?:\\.|\\$|(?!\6)[^\\])*)(\6|$)/g;
+
+/** The password in a URL's user info, the part between the user name and `@`. */
+const URL_CREDENTIALS = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/[^:/\s@]+:)([^@\s/]+)@/gi;
+
+function redactUrlCredentials(text: string): RedactionResult {
+  let redactedCount = 0;
+  const code = text.replace(URL_CREDENTIALS, (match, head: string, pass: string) => {
+    if (pass === REDACTED) return match;
+    redactedCount += 1;
+    return `${head}${REDACTED}@`;
+  });
+  return { code, redactedCount };
+}
 
 export interface RedactionResult {
   readonly code: string;
@@ -58,33 +73,36 @@ export interface RedactionResult {
   readonly redactedCount: number;
 }
 
-/**
- * Mask obvious secrets in a code excerpt before it is previewed or sent:
- *   1. A quoted string assigned to a secret-looking identifier
- *      (`API_KEY = "…"`, `password: '…'`) — via the shared `looksSecret`
- *      name heuristic.
- *   2. Any token-shaped value (`sk-…`, `ghp_…`, `AKIA…`) anywhere.
- * Pure; never throws.
- */
+/** Mask token-shaped values, URL userinfo credentials, and secret-named quoted assignments. Pure; never throws. */
 export function redactSecretsFromCode(code: string): RedactionResult {
   let redactedCount = 0;
 
-  const byLine = code.split(/\r?\n/u).map((line) => {
-    const match = SECRET_ASSIGN.exec(line);
-    if (match && looksSecret(match[2]!) && match[5]!.length > 0) {
-      redactedCount += 1;
-      return `${match[1]}${match[2]}${match[3]}${match[4]}${REDACTED}${match[4]}`;
-    }
-    return line;
-  });
-
-  let out = byLine.join('\n');
+  let out = code;
   for (const pattern of TOKEN_PATTERNS) {
     out = out.replace(pattern, () => {
       redactedCount += 1;
       return REDACTED;
     });
   }
+
+  const urlMasked = redactUrlCredentials(out);
+  out = urlMasked.code;
+  redactedCount += urlMasked.redactedCount;
+
+  out = out
+    .split(/\r?\n/u)
+    .map((line) =>
+      line.replace(
+        SECRET_ASSIGN,
+        (full, prefix: string, decl: string | undefined, keyQuote: string, key: string, sep: string, valQuote: string, val: string, valClose: string) => {
+          if (!looksSecretName(key) || val.length === 0 || val.includes(REDACTED)) return full;
+          redactedCount += 1;
+          return `${prefix}${decl ?? ''}${keyQuote}${key}${keyQuote}${sep}${valQuote}${REDACTED}${valClose}`;
+        }
+      )
+    )
+    .join('\n');
+
   return { code: out, redactedCount };
 }
 
@@ -135,16 +153,69 @@ export interface ExplainErrorInput {
  * list is not consumed, so the keys inside it are scanned in turn, and a quoted
  * value cut short by the cap runs to the end.
  */
-const NESTED_PAIR = /(["']?)([A-Za-z_$][\w$-]*)\1(\s*(?:=>|[:=])\s*)(?!\s*[{[])("(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[^,}\]]+)/g;
-/** The password in a URL's user info, the part between the user name and `@`. */
-const URL_CREDENTIALS = /([a-z][a-z0-9+.-]*:\/\/[^:/\s@]+:)[^@\s/]+@/gi;
+// Linear-time head matcher: rejects starting after `-` in `--` chains and forbids consecutive `--` in keys.
+const PAIR_HEAD = /(["']?)(?<![\w$])(?<![\w$]-)([A-Za-z_$][\w$]*(?:-[A-Za-z0-9_$]+)*)\1(\s*(?:=>|[:=])\s*)/g;
+const UNQUOTED_PAIR_STOP = /[,}\]);&"']/;
 /** Names that hold credentials in runtime values beyond what `looksSecret` covers. */
 const RUNTIME_SECRET_NAME = /^(?:authorization|cookie|set-cookie|credentials?|auth|session|x-api-key)$/i;
 
 /** `looksSecret`, plus leading initialisms (`APIKey`, `AWSSecret`) and header-style names. */
-function looksSecretName(name: string): boolean {
+export function looksSecretName(name: string): boolean {
   const split = name.replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2').replace(/-/g, '_');
   return looksSecret(split) || RUNTIME_SECRET_NAME.test(name);
+}
+
+function redactPairsInLine(line: string): RedactionResult {
+  let out = '';
+  let cursor = 0;
+  let redactedCount = 0;
+  PAIR_HEAD.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = PAIR_HEAD.exec(line)) !== null) {
+    const key = match[2]!;
+    const afterSep = match.index + match[0].length;
+    // Advance only past the key/separator when non-secret so nested or later pairs still get scanned.
+    if (!looksSecretName(key) || afterSep >= line.length) continue;
+
+    const first = line[afterSep]!;
+    if (first === '{' || first === '[') continue;
+
+    let valueEnd: number;
+    if (first === '"' || first === "'" || first === '`') {
+      let pos = afterSep + 1;
+      let escaped = false;
+      while (pos < line.length) {
+        const ch = line[pos]!;
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === first) {
+          pos += 1;
+          break;
+        }
+        pos += 1;
+      }
+      valueEnd = pos;
+    } else {
+      let pos = afterSep;
+      while (pos < line.length && !UNQUOTED_PAIR_STOP.test(line[pos]!)) {
+        pos += 1;
+      }
+      valueEnd = pos;
+    }
+
+    if (valueEnd <= afterSep) continue;
+    const rawValue = line.slice(afterSep, valueEnd);
+    if (rawValue.includes(REDACTED)) continue;
+    out += `${line.slice(cursor, afterSep)}${REDACTED}`;
+    cursor = valueEnd;
+    redactedCount += 1;
+    PAIR_HEAD.lastIndex = valueEnd;
+  }
+  if (cursor === 0) return { code: line, redactedCount: 0 };
+  out += line.slice(cursor);
+  return { code: out, redactedCount };
 }
 
 /**
@@ -157,18 +228,13 @@ export function redactSecretsFromOutput(text: string): RedactionResult {
   let redactedCount = base.redactedCount;
   const code = base.code
     .split('\n')
-    .map(line =>
-      line
-        .replace(NESTED_PAIR, (pair, quote: string, key: string, separator: string, value: string) => {
-          if (!looksSecretName(key) || value.includes(REDACTED)) return pair;
-          redactedCount += 1;
-          return `${quote}${key}${quote}${separator}${REDACTED}`;
-        })
-        .replace(URL_CREDENTIALS, (_match, head: string) => {
-          redactedCount += 1;
-          return `${head}${REDACTED}@`;
-        })
-    )
+    .map(line => {
+      const paired = redactPairsInLine(line);
+      redactedCount += paired.redactedCount;
+      const urlMasked = redactUrlCredentials(paired.code);
+      redactedCount += urlMasked.redactedCount;
+      return urlMasked.code;
+    })
     .join('\n');
   return { code, redactedCount };
 }
@@ -191,15 +257,11 @@ export function formatRuntimeValues(values: Readonly<Record<string, string>>): R
       redactedCount += 1;
       value = REDACTED;
     } else {
-      value = raw.replace(/\s+/g, ' ').replace(NESTED_PAIR, (pair, quote: string, key: string, separator: string) => {
-        if (!looksSecretName(key)) return pair;
-        redactedCount += 1;
-        return `${quote}${key}${quote}${separator}${REDACTED}`;
-      });
-      value = value.replace(URL_CREDENTIALS, (_match, head: string) => {
-        redactedCount += 1;
-        return `${head}${REDACTED}@`;
-      });
+      const paired = redactPairsInLine(raw.replace(/\s+/g, ' '));
+      redactedCount += paired.redactedCount;
+      const urlMasked = redactUrlCredentials(paired.code);
+      redactedCount += urlMasked.redactedCount;
+      value = urlMasked.code;
       for (const pattern of TOKEN_PATTERNS) {
         value = value.replace(pattern, () => {
           redactedCount += 1;

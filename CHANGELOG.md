@@ -6,6 +6,9 @@ The format follows Keep a Changelog and groups changes by release.
 
 ## [Unreleased]
 
+### Added
+- Settings › Integrations › Local MCP server can also share your open tabs and their latest runs (a separate opt-in): `lingua_workbench` lists tabs, and `lingua_read_tab` returns a tab's paused debugger frame, unsaved buffer (with optional `sections` and `startLine`/`endLine` slicing), notebook cells, and its last run's `stale` flag, diagnostics, stdin, arguments, error, console and inline values, wrapped in a redacted read-only evidence envelope. Copy Claude Code and Copy Codex command buttons configure those clients against the local session endpoint.
+
 ### Fixed
 - `lingua run` and Capsule replay compile single Rust files with `--edition 2024` on `rustc` 1.85+ (`2021` on older toolchains) instead of `rustc`'s default edition 2015, matching the desktop app.
 

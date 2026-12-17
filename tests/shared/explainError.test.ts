@@ -254,5 +254,74 @@ describe('redactSecretsFromOutput', () => {
   it('does not count a value twice', () => {
     expect(redactSecretsFromOutput('const API_KEY = "abcdefghijkl"').redactedCount).toBe(1);
   });
+
+  it('masks secrets after non-secret prefixes, in logfmt, query strings, and quoted values', () => {
+    const cases = [
+      ['Error: api_key=mysecret123', 'mysecret123'],
+      ['ValueError: failed with password=hunter2', 'hunter2'],
+      ['user=alice password=hunter2', 'hunter2'],
+      ['https://example.com?foo=1&api_key=mysecret123', 'mysecret123'],
+      ['dsn = "host=db.prod password=hunter2"', 'hunter2'],
+    ] as const;
+    for (const [input, secret] of cases) {
+      const { code, redactedCount } = redactSecretsFromOutput(input);
+      expect(code, input).not.toContain(secret);
+      expect(code, input).toContain('<redacted>');
+      expect(redactedCount, input).toBeGreaterThanOrEqual(1);
+    }
+    expect(redactSecretsFromOutput('user=alice password=hunter2').code).toBe('user=alice password=<redacted>');
+    expect(redactSecretsFromOutput('dsn = "host=db.prod password=hunter2"').code).toBe('dsn = "host=db.prod password=<redacted>"');
+  });
+
+  it('masks URL credentials, JSON keys, Go :=, backticks, Basic tokens, and truncated assignments in code', () => {
+    const samples = [
+      ['const url = "postgres://admin:secret@host/db"', 'secret'],
+      ['{"api_key": "secret-val", "name": "ok"}', 'secret-val'],
+      ['apiKey := "go-secret-val"', 'go-secret-val'],
+      ['const API_KEY = `backtick-secret`', 'backtick-secret'],
+      ['Authorization: Basic dXNlcjpwYXNz', 'dXNlcjpwYXNz'],
+      ['const API_KEY = "unterminated-secret-near-cap', 'unterminated-secret-near-cap'],
+    ] as const;
+    for (const [input, secret] of samples) {
+      const { code, redactedCount } = redactSecretsFromCode(input);
+      expect(code, input).not.toContain(secret);
+      expect(code, input).toContain('<redacted>');
+      expect(redactedCount, input).toBeGreaterThanOrEqual(1);
+    }
+    expect(redactSecretsFromCode('Basic authentication is enabled').code).toBe('Basic authentication is enabled');
+  });
+
+  it('masks an unquoted value that contains spaces through the end of its delimiter', () => {
+    expect(redactSecretsFromOutput('password: correct horse battery staple').code).toBe('password: <redacted>');
+    expect(redactSecretsFromOutput('DB_PASSWORD=p@ss word123').code).toBe('DB_PASSWORD=<redacted>');
+    expect(redactSecretsFromOutput('{"a": 1, token: abc def, ok: 2}').code).toBe('{"a": 1, token: <redacted>, ok: 2}');
+  });
+
+  it('masks a quoted assignment whose value holds an escaped quote', () => {
+    const { code } = redactSecretsFromCode('const API_KEY = "abc\\"def";');
+    expect(code).toBe('const API_KEY = "<redacted>";');
+    expect(redactSecretsFromOutput('const API_KEY = "abc\\"def";').code).toBe('const API_KEY = "<redacted>";');
+  });
+
+  it('masks an unterminated private key only when key material follows, not a bare mention', () => {
+    const begin = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
+    const body = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7';
+    const cut = redactSecretsFromCode(`before\n${begin}\n${body}\n${body}\n… [truncated]`);
+    expect(cut.code).not.toContain(body);
+    expect(cut.code).toContain('before');
+    expect(cut.code).toContain('… [truncated]');
+    const mention = `const MARKER = '${begin}';\nconst parsed = parse(input);\nreturn parsed;`;
+    expect(redactSecretsFromCode(mention).code).toBe(mention);
+    const commentOnly = `// header is ${begin}\nconst parsed = parse(input);`;
+    expect(redactSecretsFromCode(commentOnly).code).toBe(commentOnly);
+  });
+
+  it('redacts repeated --a sequences in linear time', () => {
+    const adversarial = Array.from({ length: 200 }, () => '--a'.repeat(666)).join('\n');
+    const started = performance.now();
+    const res = redactSecretsFromOutput(adversarial);
+    expect(res.redactedCount).toBe(0);
+    expect(performance.now() - started).toBeLessThan(200);
+  });
 });
 

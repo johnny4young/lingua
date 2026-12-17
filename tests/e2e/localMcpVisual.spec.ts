@@ -12,9 +12,9 @@ test.describe('local MCP bilingual evidence', () => {
     fs.mkdirSync(screenshotDir, { recursive: true });
   });
 
-  for (const [locale, title, consent, start, ready] of [
-    ['en', 'Local MCP server', /I understand this token/, 'Start server', 'Connection ready'],
-    ['es', 'Servidor MCP local', /Entiendo que este token/, 'Iniciar servidor', 'Conexión lista'],
+  for (const [locale, title, consent, workbench, start, ready, sharing] of [
+    ['en', 'Local MCP server', /I understand this token/, /share my open tabs/, 'Start server', 'Connection ready', /plus your open tabs/],
+    ['es', 'Servidor MCP local', /Entiendo que este token/, /mis pestañas abiertas/, 'Iniciar servidor', 'Conexión lista', /más tus pestañas abiertas/],
   ] as const) {
     test(`${locale} consent and active connection`, async ({ page }, testInfo) => {
       await page.setViewportSize({ width: 1440, height: 1000 });
@@ -32,10 +32,22 @@ test.describe('local MCP bilingual evidence', () => {
         contentType: 'image/png',
       });
 
-      await page.getByRole('checkbox').check();
+      await page.getByRole('checkbox', { name: consent }).check();
+      await page.getByRole('checkbox', { name: workbench }).check();
       await page.getByRole('button', { name: start }).click();
       await expect(page.getByText(ready)).toBeVisible();
+      await expect(page.getByText(sharing)).toBeVisible();
       await expect(page.getByText('http://127.0.0.1:43127/mcp')).toBeVisible();
+      // The connection actions must stay inside the card in a narrow window.
+      await page.setViewportSize({ width: 1024, height: 900 });
+      const overflow = await page.getByTestId('local-mcp-section').evaluate(section =>
+        [...section.querySelectorAll('button')].some(
+          button => button.getBoundingClientRect().right > section.getBoundingClientRect().right + 1
+        )
+      );
+      expect(overflow).toBe(false);
+      await page.screenshot({ path: path.join(screenshotDir, `local-mcp-${locale}-1024.png`), animations: 'disabled' });
+      await page.setViewportSize({ width: 1440, height: 1000 });
       const activePath = path.join(screenshotDir, `local-mcp-${locale}.png`);
       await page.screenshot({ path: activePath, animations: 'disabled' });
       await testInfo.attach(path.basename(activePath), {

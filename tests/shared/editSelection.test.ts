@@ -79,7 +79,7 @@ describe('redaction around the span', () => {
     const request = content(code, 0, code.length);
     expect(request.redactedCount).toBe(1);
     expect(request.messages[1]!.content).not.toContain('hunter2');
-    expect(request.messages[1]!.content).toContain('<<<SELECTION>>>const API_KEY = "<redacted>"\nconst x = 1;<<<END SELECTION>>>');
+    expect(request.messages[1]!.content).toContain('<<<SELECTION>>>const API_KEY = "<redacted>";\nconst x = 1;<<<END SELECTION>>>');
   });
 
   it('redacts a secret line the selection starts on', () => {

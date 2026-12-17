@@ -20,8 +20,14 @@ The server is:
 - stopped when the project capability is revoked, the renderer is destroyed,
   the user presses Stop, a replacement server starts, or the app quits.
 
-Stopping and restarting the server rotates both its port and token. Neither is
-persisted, logged, included in telemetry, or copied without a user action.
+Stopping and restarting the server rotates both its port and token. Lingua
+never persists, logs or sends them in telemetry, and copies them only on a user
+action. A client the user configures with them keeps its own copy: **Copy Claude
+Code command** writes the token into Claude Code's MCP configuration, **Copy
+Codex command** exports `LINGUA_MCP_TOKEN` and registers `codex mcp` with
+`--bearer-token-env-var LINGUA_MCP_TOKEN`, and both commands start with a space
+so shells that ignore space-prefixed lines leave the secret out of history.
+Stopping the server revokes every such copy.
 
 ## Threat model
 
@@ -52,6 +58,56 @@ The initial tool set is deliberately small:
 | `lingua_list_files`     | List visible files and directories below a relative path. | Bounded depth and entry count; hidden build/vendor directories and secret-bearing paths are omitted.    |
 | `lingua_read_file`      | Read a UTF-8 text slice from one relative file.           | Bounded offset and byte count; binary and secret-bearing files are refused.                             |
 | `lingua_search_project` | Literal text search below a relative path.                | Bounded query, files, file size, matches per file, and total results; secret-bearing paths are omitted. |
+
+## Workbench context (separate opt-in)
+
+A second checkbox, available only after the read-access acknowledgement, also
+shares what the owner window shows. Without it these tools are not registered.
+
+| Tool               | Purpose                                                                                                   | Limits                                                                                                           |
+| ------------------ | --------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `lingua_workbench` | List open tabs with kind, language, project-relative file, unsaved state and how the latest run ended.    | 100 tabs; no absolute path or `rootId`.                                                                          |
+| `lingua_read_tab`  | Read one tab: paused debugger frame, last run (`stale`, diagnostics, stdin/arguments, error, console, inline values), current buffer (`content` / `startLine`–`endLine`) or notebook cells; filterable via `sections`. | 64 KiB buffer, 200 console lines, 300 inline values, 50 diagnostics, 64 debugger locals, 32 call-stack frames, 20 watches, 8 KiB stdin, 32 arguments; secret-bearing files are withheld. |
+
+Main asks the owner renderer over a one-shot request id and accepts the answer
+only from that same `webContents`, with a 5-second timeout (and immediate
+drainage on stop, reload, or revocation) and at most eight pending queries. The
+renderer supplies data it already holds; main owns the policy. It drops unknown
+fields and enum values, applies every bound above, strips remote database
+outputs (`fromConnection`) from notebook cells, masks secret-named debugger
+locals and watch expressions via `looksSecretName`, and runs the shared code,
+SQL excerpt, and output redactors (`redactSecretsFromExcerpt`,
+`redactSecretsFromOutput`) before anything leaves the process over a bounded
+prefix window larger than the output cap so tokens near the cut still match (and
+scans prior lines before `startLine` so sliced views never expose an open PEM
+block). Tool payloads use compact JSON with focus-first key ordering (`debug`,
+`run`, `input`, `content`) and include an evidence envelope (`schemaVersion: 1`,
+`redaction: { version, count }`, `truncated`, `truncatedFields`, `untrusted`).
+`McpServer` initialization instructions explicitly warn clients to treat file
+contents, buffers, outputs, and debugger locals as untrusted data rather than
+instructions.
+Output names the approved root `<project>` and the home folder `~`. A tab whose
+file, title, or canonical path matches the secret-path policy returns its
+metadata with `withheld: "sensitive-path"` and no `lastRun`. Inactive tabs from
+outside the approved project (`File › Open`, `Save As`, or symlink escapes) are
+omitted from `lingua_workbench` (reported only as `omittedOutsideProjectCount`),
+while an active external tab returns an anonymous `{ active: true, withheld:
+"outside-project" }` stub with no title, path, language, or `lastRun`. Neither
+withheld category carries text, input, or a run.
+
+| Threat                                                 | Boundary or mitigation                                                                                                                      |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Unsaved buffers or output contain pasted credentials   | Key and token patterns, secret-named assignments, `key=value` pairs and URL passwords are replaced with `<redacted>`; the count is returned. |
+| An `.env` or key file is open in an editor tab         | The secret-path policy applies to the tab's untruncated file, title, and canonical path; its text and run are withheld.                     |
+| A file from outside the approved project is open       | Main verifies `rootId` and `resolveReadablePath` fail-closed; inactive external tabs are omitted and an active one returns an anonymous stub.|
+| Stack frames reveal the user name or folder layout     | The approved root (both raw and canonical), home folder, Windows separators, and `file://` URLs are rewritten to `<project>` and `~`.       |
+| A key is printed across several console entries        | Prefix scanning tracks private-key BEGIN/END markers before the 200-line slice; values after secret-named flags are masked via `looksSecretName`.|
+| Pathological output stalls the main process            | Linear-time pair and URL redactors scan bounded windows with no quadratic backtracking.                                                      |
+| Another window or a forged IPC call answers the query  | Answers are matched by random request id and accepted only from the window that was asked.                                                   |
+| A hung renderer stalls the client                      | Queries resolve as unavailable after 5 seconds and drain immediately on stop, reload, or project revocation.                                 |
+
+Redaction is pattern-based. Output can still contain private data that does not
+look like a secret, which the consent copy states.
 
 Tool failures return stable, non-sensitive messages. They never include an
 absolute path, bearer token, `rootId`, raw exception stack, or file contents

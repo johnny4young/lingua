@@ -240,8 +240,8 @@ describe('EditWithAiDialog', () => {
     await runPreview();
     expect(runPreviewImpl).toHaveBeenCalledWith(
       'javascript',
-      'const API_KEY = "<redacted>"\nconst total = a + b;',
-      'const API_KEY = "<redacted>"\nconst total = 1 + 2;'
+      'const API_KEY = "<redacted>";\nconst total = a + b;',
+      'const API_KEY = "<redacted>";\nconst total = 1 + 2;'
     );
   });
 

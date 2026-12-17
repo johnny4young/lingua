@@ -16,7 +16,7 @@ export function prepareLocalMcpE2eFixture(): void {
     ...window.lingua,
     localMcp: {
       getState: async () => state,
-      start: async () => {
+      start: async (_rootId, acknowledgement) => {
         state = {
           status: 'running',
           endpoint: 'http://127.0.0.1:43127/mcp',
@@ -30,6 +30,7 @@ export function prepareLocalMcpE2eFixture(): void {
             'lingua_list_files',
             'lingua_read_file',
             'lingua_search_project',
+            ...(acknowledgement.shareWorkbench ? (['lingua_workbench', 'lingua_read_tab'] as const) : []),
           ],
         };
         emit();

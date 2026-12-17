@@ -35,7 +35,13 @@ import type {
   ProjectTerminalExitEvent,
   ProjectTerminalStartResult,
 } from './projectTerminal';
-import type { LocalMcpStartResult, LocalMcpState } from './localMcp';
+import type {
+  LocalMcpAcknowledgement,
+  LocalMcpStartResult,
+  LocalMcpState,
+  LocalMcpWorkbenchAnswer,
+  LocalMcpWorkbenchQuery,
+} from './localMcp';
 import type { SqlLocalReply } from './sqlLocal';
 import type {
   PythonDebuggerResponse,
@@ -414,10 +420,11 @@ interface IpcInvokeContract {
   // ------------------------------------------------------ local MCP server
   'local-mcp:get-state': { args: []; result: LocalMcpState };
   'local-mcp:start': {
-    args: [rootId: RootId, acknowledgement: { readonly readOnlySourceAccess: true }];
+    args: [rootId: RootId, acknowledgement: LocalMcpAcknowledgement];
     result: LocalMcpStartResult;
   };
   'local-mcp:stop': { args: []; result: LocalMcpState };
+  'local-mcp:workbench-response': { args: [requestId: string, answer: LocalMcpWorkbenchAnswer]; result: void };
 
   // -------------------------------------------------------------- lsp: rust
   'lsp:resolve-target': { args: [rootId: RootId, uri: string]; result: RelativePath | null };
@@ -754,6 +761,7 @@ interface IpcPushContract {
   'project-terminal:data': ProjectTerminalDataEvent;
   'project-terminal:exit': ProjectTerminalExitEvent;
   'local-mcp:state-changed': LocalMcpState;
+  'local-mcp:workbench-query': LocalMcpWorkbenchQuery;
   'http:stream-progress': import('./httpWorkspaceSchema').HttpStreamProgress;
   'git:on-head-changed': GitHeadChangePayload;
   'git:on-head-watcher-failed': GitHeadWatcherFailurePayload;
@@ -903,6 +911,7 @@ export const IPC_INVOKE_CHANNELS = [
   'local-mcp:get-state',
   'local-mcp:start',
   'local-mcp:stop',
+  'local-mcp:workbench-response',
   'lsp:resolve-target',
   'lsp:rust:start',
   'lsp:rust:restart',

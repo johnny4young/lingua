@@ -13,6 +13,7 @@ import {
   scheduleRecoveryMarksClear,
 } from './utils/safeBoot';
 import { installGlobalErrorListeners } from './utils/globalErrorListeners';
+import { installLocalMcpWorkbenchResponder } from './utils/localMcpWorkbenchResponder';
 import './index.css';
 
 async function bootstrap() {
@@ -23,6 +24,7 @@ async function bootstrap() {
   }
 
   installGlobalErrorListeners();
+  installLocalMcpWorkbenchResponder();
 
   const { language } = useSettingsStore.getState();
 

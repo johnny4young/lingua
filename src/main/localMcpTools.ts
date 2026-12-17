@@ -1,8 +1,10 @@
-import { open, readdir, stat } from 'node:fs/promises';
+import { open, readdir, realpath, stat } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
-import type { LocalMcpToolName } from '../shared/localMcp';
+import type { LocalMcpToolName, LocalMcpWorkbenchAnswer, LocalMcpWorkbenchRequest } from '../shared/localMcp';
+import { sanitizeWorkbenchTab, sanitizeWorkbenchTabs, type WorkbenchPolicy } from './localMcpWorkbench';
 import { resolveCapabilityPath } from './ipc/projectCapabilities';
 import { searchProjectText } from './ipc/fs/projectTextSearch';
 import { shouldHide } from './ipc/fs/fsShared';
@@ -47,6 +49,8 @@ interface LocalMcpToolContext {
   readonly projectName: string;
   readonly appVersion: string;
   readonly onToolCall: (name: LocalMcpToolName) => void;
+  readonly queryWorkbench?: (request: LocalMcpWorkbenchRequest) => Promise<LocalMcpWorkbenchAnswer>;
+  readonly isServerActive?: () => boolean;
 }
 
 interface ProjectTreeEntry {
@@ -73,7 +77,7 @@ export function isLocalMcpSensitivePath(relativePath: string): boolean {
 
 function textResult(value: unknown) {
   return {
-    content: [{ type: 'text' as const, text: JSON.stringify(value, null, 2) }],
+    content: [{ type: 'text' as const, text: JSON.stringify(value) }],
     structuredContent: value as Record<string, unknown>,
   };
 }
@@ -182,7 +186,13 @@ export function registerLocalMcpTools(server: McpServer, context: LocalMcpToolCo
         projectName: context.projectName,
         server: { name: 'Lingua', version: context.appVersion },
         access: 'read-only',
-        capabilities: ['project-info', 'list-files', 'read-text-file', 'literal-search'],
+        capabilities: [
+          'project-info',
+          'list-files',
+          'read-text-file',
+          'literal-search',
+          ...(context.queryWorkbench ? ['workbench-tabs', 'read-tab'] : []),
+        ],
         exclusions: ['writes', 'execution', 'network', 'known-secret-files', 'binary-files'],
       });
     }
@@ -363,6 +373,105 @@ export function registerLocalMcpTools(server: McpServer, context: LocalMcpToolCo
         }
         return errorResult('The requested project path is unavailable or not authorized.');
       }
+    }
+  );
+
+  const queryWorkbench = context.queryWorkbench;
+  if (!queryWorkbench) return;
+
+  // Output names the project as <project> and the home folder as ~, so stack frames do not reveal host paths.
+  async function workbenchPolicy(tabsOrTab?: unknown): Promise<WorkbenchPolicy | null> {
+    const root = await resolveCapabilityPath(context.rootId, '', 'read');
+    if (!root.ok) return null;
+    const home = os.homedir();
+    const homeReal = await realpath(home).catch(() => home);
+    const hostPaths: Array<{ from: string; to: string }> = [
+      { from: home, to: '~' },
+      ...(homeReal !== home ? [{ from: homeReal, to: '~' }] : []),
+      { from: root.rootPath, to: '<project>' },
+      ...(root.absolutePath !== root.rootPath ? [{ from: root.absolutePath, to: '<project>' }] : []),
+    ];
+    // Any tab claiming a project file is verified against resolveReadablePath; non-sensitive rejections fail closed as outside-project.
+    const sensitiveFiles = new Set<string>();
+    const outsideFiles = new Set<string>();
+    const candidates = Array.isArray(tabsOrTab) ? tabsOrTab : tabsOrTab ? [tabsOrTab] : [];
+    for (const candidate of candidates) {
+      const wire = candidate as { file?: unknown; rootId?: unknown } | undefined;
+      if (typeof wire?.file === 'string' && wire.rootId === context.rootId) {
+        try {
+          await resolveReadablePath(context.rootId, wire.file);
+        } catch (error) {
+          if (error instanceof Error && error.message === 'sensitive-path') {
+            sensitiveFiles.add(wire.file);
+          } else {
+            outsideFiles.add(wire.file);
+          }
+        }
+      }
+    }
+    return {
+      rootId: context.rootId,
+      isSensitivePath: relativePath => sensitiveFiles.has(relativePath) || isLocalMcpSensitivePath(relativePath),
+      isOutsideProject: relativePath => outsideFiles.has(relativePath),
+      hostPaths,
+    };
+  }
+  const unavailable = 'Lingua could not read its window right now. Ask the user to keep Lingua open and try again.';
+  const revoked = 'The approved Lingua project is no longer available.';
+
+  server.registerTool(
+    'lingua_workbench',
+    {
+      title: 'Lingua open tabs',
+      description:
+        'List the tabs open in Lingua right now: scratchpads and unsaved buffers that exist only in the app, project files, notebooks, and SQL/HTTP workspaces, with which one is active and how its latest run ended. Use it when the user refers to code, output or an error they see in Lingua, then read the tab with lingua_read_tab.',
+      annotations: { ...readOnlyAnnotations, idempotentHint: false },
+    },
+    async () => {
+      context.onToolCall('lingua_workbench');
+      const answer = await queryWorkbench({ kind: 'tabs' });
+      if (context.isServerActive && !context.isServerActive()) return errorResult(unavailable);
+      if (!answer.ok || !('tabs' in answer)) return errorResult(unavailable);
+      const policy = await workbenchPolicy(answer.tabs);
+      if (!policy) return errorResult(revoked);
+      return textResult(sanitizeWorkbenchTabs(answer.tabs, policy));
+    }
+  );
+
+  server.registerTool(
+    'lingua_read_tab',
+    {
+      title: 'Read a Lingua tab and its latest run',
+      description:
+        'Read one Lingua tab as the user sees it: active tab by default (omit tabId), returning paused debugger frame, last run outcome (stale flag, error, diagnostics, console, inline values), stdin/args, and current buffer or notebook cells. Pass sections (e.g. ["run","input","debug"]) or startLine/endLine to slice large buffers and save tokens. Secrets in code, locals, and output are replaced with <redacted>.',
+      inputSchema: z.object({
+        tabId: z.string().min(1).max(200).optional(),
+        sections: z.array(z.enum(['run', 'input', 'content', 'notebookCells', 'debug'])).min(1).max(5).optional(),
+        startLine: z.number().int().min(1).max(100_000).optional(),
+        endLine: z.number().int().min(1).max(100_000).optional(),
+      }),
+      annotations: { ...readOnlyAnnotations, idempotentHint: false },
+    },
+    async ({ tabId, sections, startLine, endLine }) => {
+      context.onToolCall('lingua_read_tab');
+      if (startLine !== undefined && endLine !== undefined && endLine < startLine) {
+        return errorResult('endLine must be greater than or equal to startLine.');
+      }
+      const answer = await queryWorkbench({ kind: 'tab', ...(tabId ? { tabId } : {}) });
+      if (context.isServerActive && !context.isServerActive()) return errorResult(unavailable);
+      if (!answer.ok) {
+        return errorResult(answer.reason === 'no-tab' ? 'No such tab is open in Lingua. List tabs with lingua_workbench.' : unavailable);
+      }
+      if (!('tab' in answer)) return errorResult(unavailable);
+      const policy = await workbenchPolicy(answer.tab);
+      if (!policy) return errorResult(revoked);
+      const sanitized = sanitizeWorkbenchTab(answer.tab, policy, {
+        ...(sections ? { sections } : {}),
+        ...(startLine !== undefined ? { startLine } : {}),
+        ...(endLine !== undefined ? { endLine } : {}),
+      });
+      if (!sanitized) return errorResult(unavailable);
+      return textResult(sanitized);
     }
   );
 }
