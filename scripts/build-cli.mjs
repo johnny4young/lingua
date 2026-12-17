@@ -38,9 +38,10 @@ await build({
   format: 'cjs',
   platform: 'node',
   target: 'node26',
-  // Tree-shake aggressively; the shared adapters + capsule schema
-  // are small but no reason to ship dead code.
-  minify: false,
+  // Minified to keep room under the soft cap for new commands;
+  // keepNames keeps class and function names readable in stack traces.
+  minify: true,
+  keepNames: true,
   sourcemap: false,
   // Replace the build-time version placeholder + drop any
   // accidental references to renderer-only globals (defensive — the
@@ -75,7 +76,7 @@ const sizeKb = (stats.size / 1024).toFixed(1);
 console.log(`[build-cli] wrote ${path.relative(repoRoot, outFile)} (${sizeKb} KiB)`);
 
 // Defensive bundle-size budget: warn loudly if the artifact grows
-// past 500 KiB. The current command/runtime surface is about 325 KiB.
+// past 500 KiB. The minified command/runtime surface is about 290 KiB.
 const SOFT_CAP_BYTES = 500 * 1024;
 if (stats.size > SOFT_CAP_BYTES) {
   console.warn(
