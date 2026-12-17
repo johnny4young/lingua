@@ -117,6 +117,8 @@ printf '%s\\n' "\${COMPREPLY[@]}"
     ['repro-run', ['lingua', 'repro', 'run', 'e.json']],
     ['list-utilities', ['lingua', 'list', 'utilities']],
     ['completion', ['lingua', 'completion', 'bash']],
+    ['capabilities', ['lingua', 'capabilities']],
+    ['mcp', ['lingua', 'mcp']],
   ] as const)('offers exactly the %s flags from commandSpec in bash', (command, words) => {
     const script = `${renderCompletion('bash')}
 COMP_WORDS=(${[...words, '-'].join(' ')})

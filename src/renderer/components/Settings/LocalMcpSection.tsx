@@ -50,7 +50,7 @@ export function LocalMcpSection() {
   const [shareWorkbench, setShareWorkbench] = useState(false);
   const [busy, setBusy] = useState(false);
   const [revealed, setRevealed] = useState(false);
-  const [copied, setCopied] = useState<'endpoint' | 'token' | 'config' | 'claude' | 'codex' | null>(null);
+  const [copied, setCopied] = useState<'endpoint' | 'token' | 'config' | 'claude' | 'codex' | 'stdio' | null>(null);
   const [errorKey, setErrorKey] = useState<string | null>(null);
   const consentId = useId();
   const consentHintId = useId();
@@ -83,7 +83,7 @@ export function LocalMcpSection() {
     [serverState]
   );
 
-  const copy = async (kind: 'endpoint' | 'token' | 'config' | 'claude' | 'codex', value: string) => {
+  const copy = async (kind: 'endpoint' | 'token' | 'config' | 'claude' | 'codex' | 'stdio', value: string) => {
     try {
       await navigator.clipboard.writeText(value);
       setCopied(kind);
@@ -211,6 +211,12 @@ export function LocalMcpSection() {
                   {revealed ? <EyeOff size={12} aria-hidden /> : <Eye size={12} aria-hidden />}
                 </button>
               }
+            />
+            <ConnectionRow
+              label={t('settings.localMcp.connection.stdio')}
+              value="lingua mcp"
+              copied={copied === 'stdio'}
+              onCopy={() => void copy('stdio', 'lingua mcp')}
             />
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">

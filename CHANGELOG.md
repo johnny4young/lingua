@@ -7,6 +7,8 @@ The format follows Keep a Changelog and groups changes by release.
 ## [Unreleased]
 
 ### Added
+- `lingua mcp` stdio bridge + `lingua capabilities --json`: configure AI clients once with `lingua mcp`; Desktop writes a `0600` session file (removed on Stop/quit) so rotated ports and tokens reconnect automatically without re-running `mcp add`, while `lingua capabilities --json` reports host runtimes and Desktop MCP readiness without exposing secrets.
+- Read-only Local MCP workbench v2: `lingua_tests` shares project test results and assertion diffs, `lingua_read_tab` adds `timeline` (execution recording step window) and safe `workspace` summaries for SQL and HTTP tabs (no remote credentials, DSNs, headers, rows, or HTTP bodies), and Settings › Integrations › Local MCP server adds a one-click `Stdio` (`lingua mcp`) copy row.
 - Settings › Integrations › Local MCP server can also share your open tabs and their latest runs (a separate opt-in): `lingua_workbench` lists tabs, and `lingua_read_tab` returns a tab's paused debugger frame, unsaved buffer (with optional `sections` and `startLine`/`endLine` slicing), notebook cells, and its last run's `stale` flag, diagnostics, stdin, arguments, error, console and inline values, wrapped in a redacted read-only evidence envelope. Copy Claude Code and Copy Codex command buttons configure those clients against the local session endpoint.
 
 ### Fixed

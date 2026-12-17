@@ -196,5 +196,8 @@ describe('LocalMcpSection', () => {
     expect(copied).toContain('$env:LINGUA_MCP_TOKEN="tok-123"');
     expect(copied).not.toContain('/dev/null');
     expect(copied).not.toContain('export ');
+
+    await user.click(screen.getByRole('button', { name: 'Copy Stdio' }));
+    expect(writeText).toHaveBeenLastCalledWith('lingua mcp');
   });
 });

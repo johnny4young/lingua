@@ -25,6 +25,7 @@
   "settings.localMcp.connection.hint": "Add these values to an MCP client that supports HTTP headers. Stopping the server invalidates them immediately. The Codex command sets the token for that terminal only, so run codex from it. On Windows it targets PowerShell.",
   "settings.localMcp.connection.endpoint": "Endpoint",
   "settings.localMcp.connection.token": "Token",
+  "settings.localMcp.connection.stdio": "Stdio",
   "settings.localMcp.connection.revealToken": "Reveal access token",
   "settings.localMcp.connection.hideToken": "Hide access token",
   "settings.localMcp.connection.copyValue": "Copy {{label}}",

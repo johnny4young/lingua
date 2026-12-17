@@ -69,7 +69,7 @@ _lingua() {
       COMPREPLY=( $(compgen -W "${colorWords}" -- "$cur") )
       return
       ;;
-    --input|--stdin|--target|--root|--file)
+    --input|--stdin|--target|--root|--file|--session-file)
       compopt -o filenames 2>/dev/null || true
       COMPREPLY=( $(compgen -f -- "$cur") )
       return
@@ -153,6 +153,14 @@ _lingua() {
         COMPREPLY=( $(compgen -W "${CLI_COMMAND_FLAGS.completion.join(' ')}" -- "$cur") )
       fi
       ;;
+    capabilities)
+      COMPREPLY=( $(compgen -W "${CLI_COMMAND_FLAGS.capabilities.join(' ')}" -- "$cur") )
+      ;;
+    mcp)
+      if [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "${CLI_COMMAND_FLAGS.mcp.join(' ')}" -- "$cur") )
+      fi
+      ;;
   esac
 }
 complete -F _lingua lingua
@@ -174,6 +182,8 @@ _lingua() {
     'repro:Pack, review or run a permissioned reproduction'
     'list:List available capabilities'
     'completion:Generate a shell completion script'
+    'capabilities:Report detected local runtimes and Desktop MCP status'
+    'mcp:Bridge stdio MCP clients to Lingua Desktop'
   )
   utilities=(${utilityWords})
   color_modes=(${colorWords})
@@ -300,6 +310,18 @@ _lingua() {
             '--color=[Control diagnostic color]:mode:(auto always never)' \
             '(-h --help)'{-h,--help}'[Show help]'
           ;;
+        capabilities)
+          _arguments \
+            '--json[Emit structured JSON]' \
+            '--quiet[Suppress Lingua diagnostics]' \
+            '--color=[Control diagnostic color]:mode:(auto always never)' \
+            '(-h --help)'{-h,--help}'[Show help]'
+          ;;
+        mcp)
+          _arguments \
+            '--session-file=[Override the Desktop Local MCP session descriptor path]:file:_files' \
+            '(-h --help)'{-h,--help}'[Show help]'
+          ;;
       esac
       ;;
   esac
@@ -396,6 +418,8 @@ complete -c lingua -f -n __fish_lingua_needs_command -a 'capsule' -d 'Validate o
 complete -c lingua -f -n __fish_lingua_needs_command -a 'repro' -d 'Pack, review or run a permissioned reproduction'
 complete -c lingua -f -n __fish_lingua_needs_command -a 'list' -d 'List available capabilities'
 complete -c lingua -f -n __fish_lingua_needs_command -a 'completion' -d 'Generate a shell completion script'
+complete -c lingua -f -n __fish_lingua_needs_command -a 'capabilities' -d 'Report local runtimes and Desktop MCP status'
+complete -c lingua -f -n __fish_lingua_needs_command -a 'mcp' -d 'Bridge stdio MCP clients to Lingua Desktop'
 
 complete -c lingua -l help -s h -d 'Show help'
 complete -c lingua -l version -s v -d 'Print the CLI version'
@@ -428,5 +452,7 @@ complete -c lingua -n '__fish_lingua_needs_first_argument list' -a 'utilities'
 complete -c lingua -n '__fish_lingua_needs_first_argument completion' -a '${shellWords}'
 complete -c lingua -n '__fish_lingua_using_command completion' -l yes -d 'Install without interactive confirmation'
 complete -c lingua -n '__fish_lingua_using_command completion' -l dry-run -d 'Show the install plan without writing files'
+
+complete -c lingua -n '__fish_lingua_using_command mcp' -l session-file -r -F -d 'Override the Desktop Local MCP session file'
 `;
 }

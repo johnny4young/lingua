@@ -10,7 +10,7 @@ vi.mock('electron', () => ({
 
 import { _resetLocalMcpForTests, startLocalMcpServer } from '../../src/main/localMcp';
 import { clearRegistryForTests, mintRootCapability } from '../../src/main/ipc/projectCapabilities';
-import { sanitizeWorkbenchTab, sanitizeWorkbenchTabs } from '../../src/main/localMcpWorkbench';
+import { sanitizeWorkbenchTab, sanitizeWorkbenchTabs, sanitizeWorkbenchTests } from '../../src/main/localMcpWorkbench';
 import { isLocalMcpSensitivePath } from '../../src/main/localMcpTools';
 import {
   LOCAL_MCP_TOOL_NAMES,
@@ -176,7 +176,8 @@ describe('local MCP workbench tools', () => {
       const queryWorkbench = vi.fn(async (request: LocalMcpWorkbenchRequest): Promise<LocalMcpWorkbenchAnswer> => {
         const stamped = tabs.map(t => ({ ...t, rootId: issuedRootId }));
         if (request.kind === 'tabs') return { ok: true, tabs: stamped as never };
-        const found = request.tabId ? stamped.find(t => t.id === request.tabId) : stamped[0];
+        const tabId = request.kind === 'tab' ? request.tabId : undefined;
+        const found = tabId ? stamped.find(t => t.id === tabId) : stamped[0];
         return found ? { ok: true, tab: found as never } : { ok: false, reason: 'no-tab' };
       });
 
@@ -554,5 +555,180 @@ describe('workbench answer sanitizing', () => {
     expect(withheldDebug?.tab).not.toHaveProperty('pausedAtLine');
     expect(withheldDebug?.tab).not.toHaveProperty('debug');
     expect(withheldDebug?.untrusted).toEqual([]);
+  });
+
+  it('sanitizes project test results fail-closed and excludes sensitive test paths', () => {
+    const rawTests = {
+      rootId: 'root-1',
+      status: 'ready',
+      framework: 'vitest',
+      kind: 'failed',
+      durationMs: 412,
+      focusedFailure: { file: 'tests/auth.test.ts', path: ['auth', 'rejects expired token'] },
+      cases: [
+        {
+          file: 'tests/auth.test.ts',
+          path: ['auth', 'rejects expired token'],
+          status: 'failed',
+          failureFile: 'src/auth.ts',
+          failureLine: 22,
+          failureMessage: 'Bearer sk-live-0123456789abcdefghijklmnop mismatch at /Users/dev/work/app/src/auth.ts:22',
+          expected: '401',
+          received: '200',
+        },
+        {
+          file: 'tests/ok.test.ts',
+          path: ['math', 'adds'],
+          status: 'passed',
+        },
+        {
+          file: '.env',
+          path: ['env'],
+          status: 'failed',
+          failureMessage: 'SECRET=leaked',
+        },
+      ],
+      output: 'FAIL tests/auth.test.ts token=secret-value-xyz',
+    };
+
+    const failedOnly = sanitizeWorkbenchTests(rawTests, policy);
+    expect(failedOnly.schemaVersion).toBe(1);
+    expect(failedOnly.tests.summary).toEqual({ passed: 1, failed: 1, skipped: 0 });
+    expect(failedOnly.tests.cases).toHaveLength(1);
+    expect(failedOnly.tests.cases[0]?.failureMessage).not.toContain('sk-live');
+    expect(failedOnly.tests.cases[0]?.failureMessage).toContain('<project>/src/auth.ts:22');
+    expect(JSON.stringify(failedOnly)).not.toContain('.env');
+    expect(JSON.stringify(failedOnly)).not.toContain('SECRET=leaked');
+    expect(failedOnly.tests.output).toBeUndefined();
+
+    const withOutput = sanitizeWorkbenchTests(rawTests, policy, { status: 'all', includeOutput: true });
+    expect(withOutput.tests.cases).toHaveLength(2);
+    expect(withOutput.tests.output).not.toContain('secret-value-xyz');
+    expect(withOutput.untrusted).toEqual(['tests.cases', 'tests.output']);
+
+    const mismatched = sanitizeWorkbenchTests({ ...rawTests, rootId: 'other-root' }, policy);
+    expect(mismatched.tests.cases).toEqual([]);
+    expect(mismatched.tests.status).toBe('idle');
+  });
+
+  it('sanitizes timeline steps and safe SQL/HTTP workspace summaries without leaking rows, headers, or bodies', () => {
+    const withTimeline = sanitizeWorkbenchTab(
+      {
+        ...scratchpad,
+        timelineSteps: 2,
+        timeline: {
+          currentIndex: 1,
+          totalSteps: 2,
+          recordedSteps: 2,
+          truncated: false,
+          ms: 14,
+          currentStep: {
+            index: 1,
+            line: 2,
+            frames: [{ name: '/Users/dev/work/app/parse.py', line: 2 }],
+            vars: { apiToken: 'secret-1', total: '42' },
+            log: 'log',
+          },
+          window: [
+            { index: 0, line: 1, frames: [{ name: 'main', line: 1 }], vars: { x: '1' } },
+            { index: 1, line: 2, frames: [{ name: '/Users/dev/work/app/parse.py', line: 2 }], vars: { apiToken: 'secret-1', total: '42' } },
+          ],
+        },
+      },
+      policy
+    );
+    const tl = asDetail(withTimeline);
+    expect(tl.timelineSteps).toBe(2);
+    expect(tl.timeline?.currentStep.vars).toEqual({ apiToken: '<redacted>', total: '42' });
+    expect(tl.timeline?.currentStep.frames[0]?.name).toBe('<project>/parse.py');
+    expect(withTimeline?.untrusted).toContain('tab.timeline');
+
+    const sqlSafe = sanitizeWorkbenchTab(
+      {
+        id: 'sql-1',
+        title: 'SQL',
+        kind: 'sql',
+        language: 'sql',
+        unsaved: false,
+        active: true,
+        workspace: {
+          kind: 'sql',
+          activeQueryName: 'Users',
+          engine: 'local-duckdb',
+          storageMode: 'memory',
+          openQueryCount: 1,
+          sql: "CREATE SECRET s (TYPE S3, SECRET 'my-s3-secret'); SELECT id FROM users;",
+          rows: [{ email: 'must-never-appear@example.com' }],
+          lastResponse: {
+            status: 'success',
+            durationMs: 9,
+            rowCount: 12,
+            columns: [{ name: 'id', type: 'INTEGER' }],
+          },
+        },
+      },
+      policy
+    );
+    expect(JSON.stringify(sqlSafe)).not.toContain('my-s3-secret');
+    expect(JSON.stringify(sqlSafe)).not.toContain('must-never-appear@example.com');
+    expect(asDetail(sqlSafe).workspace).toMatchObject({
+      kind: 'sql',
+      engine: 'local-duckdb',
+      lastResponse: { status: 'success', rowCount: 12, columns: [{ name: 'id', type: 'INTEGER' }] },
+    });
+
+    const remoteSql = sanitizeWorkbenchTab(
+      {
+        id: 'sql-2',
+        title: 'SQL Remote',
+        kind: 'sql',
+        language: 'sql',
+        unsaved: false,
+        active: false,
+        workspace: {
+          kind: 'sql',
+          engine: 'remote',
+          storageMode: 'memory',
+          openQueryCount: 1,
+          sql: 'SELECT secret FROM prod_db',
+        },
+      },
+      policy
+    );
+    expect((asDetail(remoteSql).workspace as { sql?: string })?.sql).toBeUndefined();
+
+    const httpSafe = sanitizeWorkbenchTab(
+      {
+        id: 'http-1',
+        title: 'HTTP',
+        kind: 'http',
+        language: 'http',
+        unsaved: false,
+        active: true,
+        workspace: {
+          kind: 'http',
+          activeRequestName: 'Auth',
+          method: 'POST',
+          transport: 'http',
+          urlTarget: 'https://user:pass@api.example.com/v1/login?api_key=leak#frag',
+          headers: [{ name: 'Authorization', value: 'Bearer secret-hdr' }],
+          body: '{"password":"leak"}',
+          requestCount: 1,
+          executing: false,
+          lastResponse: { kind: 'client-error', status: 401, statusText: 'Unauthorized', sizeBytes: 42, durationMs: 30 },
+        },
+      },
+      policy
+    );
+    expect(JSON.stringify(httpSafe)).not.toContain('user:pass');
+    expect(JSON.stringify(httpSafe)).not.toContain('api_key=leak');
+    expect(JSON.stringify(httpSafe)).not.toContain('secret-hdr');
+    expect(JSON.stringify(httpSafe)).not.toContain('password');
+    expect(asDetail(httpSafe).workspace).toMatchObject({
+      kind: 'http',
+      method: 'POST',
+      urlTarget: 'https://api.example.com/v1/login',
+      lastResponse: { status: 401 },
+    });
   });
 });

@@ -3,9 +3,9 @@
 // Pass --keep-alive <file> to leave Lingua running and write the connection there, so an
 // AI client can be pointed at the seeded workbench.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import net from 'node:net';
 import os from 'node:os';
@@ -40,6 +40,7 @@ const url = `http://127.0.0.1:${port}`;
 // Project capabilities reject OS temp paths, so the fixture lives under the repo.
 const fixture = await mkdtemp(path.join(process.env.LINGUA_SMOKE_FIXTURE_DIR ?? root, '.tmp-lingua-mcp-workbench-'));
 const profile = await mkdtemp(path.join(os.tmpdir(), 'lingua-mcp-workbench-profile-'));
+const sessionFile = path.join(profile, 'local-mcp-session.json');
 // A fresh value per run that only redaction or withholding can keep inside main.
 const SECRET = `fixture-${randomUUID()}`;
 const STDIN = `sku,quantity,unit_price\nMUG-01,−2,12.50\nMUG-01,"1,200",12.50\n# password=${SECRET}\n`;
@@ -136,7 +137,13 @@ try {
     executablePath: createRequire(import.meta.url)('electron'),
     args: [...isolatedCredentialStoreArgs(), root],
     cwd: root,
-    env: { ...process.env, LINGUA_SMOKE_USER_DATA_DIR: profile, LINGUA_RENDERER_URL: url, ELECTRON_RUN_AS_NODE: undefined },
+    env: {
+      ...process.env,
+      LINGUA_SMOKE_USER_DATA_DIR: profile,
+      LINGUA_RENDERER_URL: url,
+      LINGUA_LOCAL_MCP_SESSION_FILE: sessionFile,
+      ELECTRON_RUN_AS_NODE: undefined,
+    },
     timeout: 60_000,
   });
   const page = await app.firstWindow();
@@ -209,6 +216,19 @@ try {
   );
   assert(started.ok, 'Server starts with workbench sharing');
   const client = await connect(started.state);
+  if (process.platform !== 'win32') {
+    const sessionStat = await lstat(sessionFile);
+    assert.equal(sessionStat.mode & 0o777, 0o600, 'Session descriptor stays user-only (0600)');
+  }
+  const caps = spawnSync(
+    process.execPath,
+    ['dist/cli/lingua.cjs', 'capabilities', '--json'],
+    { cwd: root, env: { ...process.env, LINGUA_LOCAL_MCP_SESSION_FILE: sessionFile }, encoding: 'utf8' }
+  );
+  assert.equal(caps.status, 0, `capabilities exits 0: ${caps.stderr}`);
+  assert(!caps.stdout.includes(started.state.accessToken), 'capabilities never prints session token');
+  assert.equal(JSON.parse(caps.stdout).desktopMcp.available, true);
+
   const { tabs } = read(await client.callTool({ name: 'lingua_workbench', arguments: {} }));
   const script = tabs.find(tab => tab.file === 'parse_orders.py');
   const secretTab = tabs.find(tab => tab.title === '.env');
@@ -273,6 +293,91 @@ try {
   }
   await client.close();
   openClients.delete(client);
+
+  // Verify the single-config stdio bridge (`lingua mcp`) forwards requests and reconnects across port/token rotation.
+  const bridge = spawn(
+    process.execPath,
+    ['dist/cli/lingua.cjs', 'mcp', '--session-file', sessionFile],
+    { cwd: root, stdio: ['pipe', 'pipe', 'pipe'] }
+  );
+  let bridgeBuf = '';
+  const bridgeLines = [];
+  const bridgeWaiters = [];
+  bridge.stdout.on('data', chunk => {
+    bridgeBuf += chunk.toString();
+    let nl = bridgeBuf.indexOf('\n');
+    while (nl !== -1) {
+      const line = bridgeBuf.slice(0, nl);
+      bridgeBuf = bridgeBuf.slice(nl + 1);
+      const waiter = bridgeWaiters.shift();
+      if (waiter) waiter(line);
+      else bridgeLines.push(line);
+      nl = bridgeBuf.indexOf('\n');
+    }
+  });
+  const nextBridgeMsg = (targetId) =>
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`Timed out waiting for bridge message ${targetId}`)), 15_000);
+      const pump = () => {
+        const idx = bridgeLines.findIndex(line => JSON.parse(line).id === targetId);
+        if (idx !== -1) {
+          clearTimeout(timer);
+          resolve(JSON.parse(bridgeLines.splice(idx, 1)[0]));
+          return;
+        }
+        bridgeWaiters.push(() => {
+          bridgeLines.push(...[]);
+          // Re-check queue when next line arrives; non-matching lines are notifications.
+          const last = bridgeLines.at(-1);
+          void last;
+        });
+      };
+      const drain = line => {
+        const parsed = JSON.parse(line);
+        if (parsed.id === targetId) {
+          clearTimeout(timer);
+          resolve(parsed);
+        } else {
+          bridgeWaiters.push(drain);
+        }
+      };
+      const hitIdx = bridgeLines.findIndex(line => JSON.parse(line).id === targetId);
+      if (hitIdx !== -1) {
+        clearTimeout(timer);
+        resolve(JSON.parse(bridgeLines.splice(hitIdx, 1)[0]));
+        return;
+      }
+      bridgeWaiters.push(drain);
+      void pump;
+    });
+
+  bridge.stdin.write(
+    `${JSON.stringify({
+      jsonrpc: '2.0',
+      id: 101,
+      method: 'initialize',
+      params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'smoke-bridge', version: '1.0' } },
+    })}\n`
+  );
+  const initResp = await nextBridgeMsg(101);
+  assert.equal(initResp.result.serverInfo.name, 'lingua-local');
+  bridge.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+  bridge.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 102, method: 'tools/call', params: { name: 'lingua_tests', arguments: {} } })}\n`);
+  const testsResp = await nextBridgeMsg(102);
+  assert.equal(JSON.parse(testsResp.result.content[0].text).schemaVersion, 1);
+
+  // Rotate Desktop MCP port + token without restarting `lingua mcp`.
+  await page.evaluate(() => window.lingua.localMcp.stop());
+  const restarted = await page.evaluate(
+    rootId => window.lingua.localMcp.start(rootId, { readOnlySourceAccess: true, shareWorkbench: true }),
+    seeded.rootId
+  );
+  assert(restarted.ok && restarted.state.accessToken !== started.state.accessToken, 'Restart rotates token');
+  bridge.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 103, method: 'tools/call', params: { name: 'lingua_workbench', arguments: {} } })}\n`);
+  const wbAfterRotate = await nextBridgeMsg(103);
+  assert(JSON.parse(wbAfterRotate.result.content[0].text).tabs.length >= 2, 'Same bridge process survives port/token rotation');
+  bridge.stdin.end();
+  await new Promise(resolve => bridge.once('exit', resolve));
   assert.deepEqual(errors, []);
   console.log(
     JSON.stringify(

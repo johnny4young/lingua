@@ -20,14 +20,16 @@ The server is:
 - stopped when the project capability is revoked, the renderer is destroyed,
   the user presses Stop, a replacement server starts, or the app quits.
 
-Stopping and restarting the server rotates both its port and token. Lingua
-never persists, logs or sends them in telemetry, and copies them only on a user
-action. A client the user configures with them keeps its own copy: **Copy Claude
-Code command** writes the token into Claude Code's MCP configuration, **Copy
-Codex command** exports `LINGUA_MCP_TOKEN` and registers `codex mcp` with
-`--bearer-token-env-var LINGUA_MCP_TOKEN`, and both commands start with a space
-so shells that ignore space-prefixed lines leave the secret out of history.
-Stopping the server revokes every such copy.
+Stopping and restarting the server rotates both its port and token. While
+running, Desktop writes an atomic user-only (`0600`) ephemeral session
+descriptor (`~/.lingua/local-mcp-session.json` or
+`LINGUA_LOCAL_MCP_SESSION_FILE`) so the zero-privilege `lingua mcp` stdio
+bridge can reconnect automatically across restarts without keeping stale
+credentials in AI client configs. Stopping, revoking the project, or quitting
+removes the file only when its token still matches, and copies it into telemetry
+never occur. Both **Copy Claude Code command** and **Copy Codex command**
+prefix a leading space so shells ignoring space-prefixed lines leave the secret
+out of history. Stopping the server revokes every such copy.
 
 ## Threat model
 
@@ -67,7 +69,8 @@ shares what the owner window shows. Without it these tools are not registered.
 | Tool               | Purpose                                                                                                   | Limits                                                                                                           |
 | ------------------ | --------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `lingua_workbench` | List open tabs with kind, language, project-relative file, unsaved state and how the latest run ended.    | 100 tabs; no absolute path or `rootId`.                                                                          |
-| `lingua_read_tab`  | Read one tab: paused debugger frame, last run (`stale`, diagnostics, stdin/arguments, error, console, inline values), current buffer (`content` / `startLine`–`endLine`) or notebook cells; filterable via `sections`. | 64 KiB buffer, 200 console lines, 300 inline values, 50 diagnostics, 64 debugger locals, 32 call-stack frames, 20 watches, 8 KiB stdin, 32 arguments; secret-bearing files are withheld. |
+| `lingua_read_tab`  | Read one tab: paused debugger frame, recorded `timeline` window, safe SQL/HTTP `workspace` summary, last run (`stale`, diagnostics, stdin/arguments, error, console, inline values), current buffer (`content` / `startLine`–`endLine`) or notebook cells; filterable via `sections`. | 64 KiB buffer, 200 console lines, 300 inline values, 50 diagnostics, 64 debugger locals, 32 call-stack frames, 20 watches, 10 timeline steps (30 vars/step), 8 KiB SQL (local DuckDB only, zero rows), origin+path URLs only (zero headers/bodies), 8 KiB stdin, 32 arguments; secret-bearing files are withheld. |
+| `lingua_tests`     | Read project test runner status and assertions (`status`, `framework`, summary counts, failing cases with file/line/expected/received, and bounded output fallback). | Bounded at 200 cases (default 50) and 8 KiB output; checked against `rootId`; cases on sensitive paths are omitted. |
 
 Main asks the owner renderer over a one-shot request id and accepts the answer
 only from that same `webContents`, with a 5-second timeout (and immediate

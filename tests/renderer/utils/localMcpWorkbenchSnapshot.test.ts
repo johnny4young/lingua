@@ -4,7 +4,12 @@ import { useConsoleStore } from '../../../src/renderer/stores/consoleStore';
 import { useDebuggerStore } from '../../../src/renderer/stores/debuggerStore';
 import { useEditorStore } from '../../../src/renderer/stores/editorStore';
 import { useNotebookStore } from '../../../src/renderer/stores/notebookStore';
-import { useResultStore } from '../../../src/renderer/stores/resultStore';
+import { useProjectTestStore } from '../../../src/renderer/stores/projectTestStore';
+import { isHiddenUndefinedLineResult } from '../../../src/renderer/hooks/inlineResultVisibility';
+import { runInputKey, useResultStore } from '../../../src/renderer/stores/resultStore';
+import { useTimelineStore } from '../../../src/renderer/stores/timelineStore';
+import { useWorkspaceSqlStore } from '../../../src/renderer/stores/workspaceSqlStore';
+import { useWorkspaceToolStore } from '../../../src/renderer/stores/workspaceToolStore';
 import type { FileTab } from '../../../src/renderer/types/editor';
 
 const scratch: FileTab = {
@@ -31,6 +36,18 @@ const notebook: FileTab = { id: 'nb', name: 'Explore', language: 'python', conte
 
 beforeEach(() => {
   useDebuggerStore.setState({ pausedFrame: null, session: null });
+  useTimelineStore.setState({ recording: null, current: 0, blocked: 0 });
+  useProjectTestStore.setState({
+    rootId: null,
+    status: 'idle',
+    selectedFramework: null,
+    result: null,
+    cases: null,
+    casesTruncated: false,
+    focusedFailure: null,
+  });
+  useWorkspaceSqlStore.setState({ queries: [], responsesByQueryId: {}, activeQueryId: null, openQueryIds: [] });
+  useWorkspaceToolStore.setState({ requests: [], responsesByRequestId: {}, activeRequestId: null, executingRequestId: null });
   useEditorStore.setState({ tabs: [scratch, file, notebook], activeTabId: 'scratch' });
   useResultStore.setState({
     ranCode: null,
@@ -300,5 +317,88 @@ describe('workbench snapshot', () => {
     const listed = answerWorkbenchRequest({ kind: 'tabs' });
     if (!listed.ok || !('tabs' in listed)) throw new Error('expected tabs');
     expect(listed.tabs.find(t => t.id === 'nb')?.lastRun).toEqual({ status: 'error' });
+  });
+
+  it('captures project tests, recorded timelines, and safe SQL/HTTP workspace metadata', () => {
+    useTimelineStore.setState({
+      recording: {
+        tabId: 'scratch',
+        steps: [
+          { line: 1, frames: [{ name: '<module>', line: 1 }], vars: [['x', '1']] },
+          { line: 2, frames: [{ name: '<module>', line: 2 }], vars: [['x', '2']], log: 'log' },
+        ],
+        total: 2,
+        truncated: false,
+        limited: false,
+        entitled: true,
+        code: scratch.content,
+        ms: 11,
+      },
+      current: 1,
+    });
+    const tabWithTimeline = answerWorkbenchRequest({ kind: 'tab', tabId: 'scratch' });
+    if (!tabWithTimeline.ok || !('tab' in tabWithTimeline)) throw new Error('expected tab');
+    expect(tabWithTimeline.tab.timelineSteps).toBe(2);
+    expect(tabWithTimeline.tab.timeline?.currentIndex).toBe(1);
+    expect(tabWithTimeline.tab.timeline?.currentStep.vars).toEqual({ x: '2' });
+
+    useProjectTestStore.setState({
+      rootId: 'root-1' as never,
+      status: 'ready',
+      selectedFramework: 'vitest',
+      result: {
+        kind: 'failed',
+        framework: 'vitest',
+        command: 'npx vitest run',
+        stdout: 'raw',
+        stderr: '',
+        exitCode: 1,
+        executionTime: 85,
+        timeoutMs: 30_000,
+      },
+      cases: [
+        { file: 'tests/a.test.ts', path: ['suite', 'works'], status: 'passed' },
+        { file: 'tests/b.test.ts', path: ['suite', 'fails'], status: 'failed', failureLine: 10, failureMessage: 'boom', expected: '1', received: '2' },
+      ],
+      focusedFailure: { file: 'tests/b.test.ts', path: ['suite', 'fails'] },
+    });
+    const testsAnswer = answerWorkbenchRequest({ kind: 'tests' });
+    if (!testsAnswer.ok || !('tests' in testsAnswer)) throw new Error('expected tests');
+    expect(testsAnswer.tests.summary).toEqual({ passed: 1, failed: 1, skipped: 0 });
+    expect(testsAnswer.tests.focusedFailure).toEqual({ file: 'tests/b.test.ts', path: ['suite', 'fails'] });
+
+    useEditorStore.setState({
+      tabs: [
+        { id: 'sql-ws', name: 'SQL', language: 'sql', content: '', isDirty: false, kind: 'sql' },
+        { id: 'http-ws', name: 'HTTP', language: 'http', content: '', isDirty: false, kind: 'http' },
+      ],
+      activeTabId: 'sql-ws',
+    });
+    useWorkspaceSqlStore.setState({
+      queries: [{ version: 1, id: 'q1', name: 'Orders', query: 'SELECT 1', createdAt: '2026-01-01', updatedAt: '2026-01-01' }],
+      activeQueryId: 'q1',
+      openQueryIds: ['q1'],
+      storageMode: 'memory',
+      responsesByQueryId: {
+        q1: [{ version: 1, status: 'success', rows: [{ secret: 'drop-me' }], columns: [{ name: 'c', type: 'INT' }], rowCount: 1, durationMs: 4, tooLarge: false, statementCount: 1, recordedAt: '2026-01-01' }],
+      },
+    });
+    const sqlWs = answerWorkbenchRequest({ kind: 'tab', tabId: 'sql-ws' });
+    if (!sqlWs.ok || !('tab' in sqlWs)) throw new Error('expected sql tab');
+    expect(sqlWs.tab.workspace).toMatchObject({ kind: 'sql', engine: 'local-duckdb', sql: 'SELECT 1', lastResponse: { rowCount: 1 } });
+    expect(JSON.stringify(sqlWs)).not.toContain('drop-me');
+
+    useWorkspaceToolStore.setState({
+      requests: [{ version: 1, id: 'r1', name: 'Login', method: 'POST', url: 'https://user:pass@api.dev/login?token=abc', headers: [{ name: 'Authorization', value: 'Bearer xyz', enabled: true }], body: { kind: 'json', content: '{"secret":1}' }, createdAt: '2026-01-01', updatedAt: '2026-01-01' }],
+      activeRequestId: 'r1',
+      responsesByRequestId: {
+        r1: [{ version: 1, kind: 'success', status: 200, statusText: 'OK', url: 'https://api.dev/login', finalUrl: 'https://api.dev/login', headers: [], body: 'private-body', contentType: 'application/json', sizeBytes: 12, durationMs: 18, tooLarge: false, redactedHeaders: [], recordedAt: '2026-01-01' }],
+      },
+    });
+    const httpWs = answerWorkbenchRequest({ kind: 'tab', tabId: 'http-ws' });
+    if (!httpWs.ok || !('tab' in httpWs)) throw new Error('expected http tab');
+    expect(httpWs.tab.workspace).toMatchObject({ kind: 'http', method: 'POST', urlTarget: 'https://api.dev/login', lastResponse: { status: 200 } });
+    expect(JSON.stringify(httpWs)).not.toContain('Bearer xyz');
+    expect(JSON.stringify(httpWs)).not.toContain('private-body');
   });
 });

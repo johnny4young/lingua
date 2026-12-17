@@ -229,6 +229,36 @@ export const CLI_HELP_CATALOG = {
         },
       ],
     },
+    {
+      id: 'capabilities',
+      topLevel: 'capabilities',
+      invocation: 'lingua capabilities [--json] [--quiet]',
+      summary: 'Report detected local runtimes, CLI commands, and Desktop MCP availability.',
+      description:
+        'Probes supported host toolchains without shell interpolation and checks whether Lingua Desktop Local MCP is active without exposing tokens or endpoints.',
+      flags: ['json', 'quiet', 'color', 'help'],
+      examples: [
+        {
+          command: 'lingua capabilities --json',
+          description: 'Inspect available runtimes and Desktop MCP status before running code.',
+        },
+      ],
+    },
+    {
+      id: 'mcp',
+      topLevel: 'mcp',
+      invocation: 'lingua mcp [--session-file <path>]',
+      summary: 'Bridge stdio MCP clients to the active Lingua Desktop Local MCP session.',
+      description:
+        'Reads newline-delimited JSON-RPC from stdin and forwards to Lingua Desktop, rediscovering rotated ports and tokens cleanly without reconfiguring clients.',
+      flags: ['session-file', 'help'],
+      examples: [
+        {
+          command: 'lingua mcp',
+          description: 'Start the stdio MCP adapter for Claude Code, Codex, Cursor, or Antigravity.',
+        },
+      ],
+    },
   ] satisfies ReadonlyArray<CliHelpCommand>,
   flags: [
     {
@@ -298,6 +328,12 @@ export const CLI_HELP_CATALOG = {
       commands: ['utility'],
     },
     {
+      id: 'session-file',
+      syntax: '--session-file <path>',
+      summary: 'Override the Desktop Local MCP session descriptor path.',
+      commands: ['mcp'],
+    },
+    {
       id: 'json',
       syntax: '--json',
       summary: 'Emit a stable structured JSON body instead of plain text.',
@@ -312,6 +348,7 @@ export const CLI_HELP_CATALOG = {
         'repro-run',
         'run',
         'list-utilities',
+        'capabilities',
       ],
     },
     {
@@ -329,6 +366,7 @@ export const CLI_HELP_CATALOG = {
         'repro-run',
         'run',
         'list-utilities',
+        'capabilities',
       ],
     },
     {
@@ -359,6 +397,7 @@ export const CLI_HELP_CATALOG = {
         'run',
         'list-utilities',
         'completion',
+        'capabilities',
       ],
     },
     {
@@ -383,6 +422,8 @@ export const CLI_HELP_CATALOG = {
         'run',
         'list-utilities',
         'completion',
+        'capabilities',
+        'mcp',
       ],
     },
     { id: 'version', syntax: '--version, -v', summary: 'Print the CLI version.', commands: [] },

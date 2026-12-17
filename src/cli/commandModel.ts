@@ -15,6 +15,8 @@ export const CLI_TOP_LEVEL_COMMANDS = [
   'repro',
   'list',
   'completion',
+  'capabilities',
+  'mcp',
 ] as const;
 
 export function isCliColorMode(value: string): value is CliColorMode {

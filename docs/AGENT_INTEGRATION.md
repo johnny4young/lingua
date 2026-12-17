@@ -143,11 +143,13 @@ The skill selects the narrowest existing CLI command for the requested proof:
 
 | User goal                     | Lingua command                              |
 | ----------------------------- | ------------------------------------------- |
+| Check host runtimes & MCP     | `lingua capabilities --json`                |
 | Run a trusted file or project | `lingua run <target> --json`                |
 | Validate without executing    | `lingua capsule validate <file> --json`     |
 | Reproduce a trusted capture   | `lingua capsule replay <file> --json`       |
 | Discover transformations      | `lingua list utilities --json`              |
 | Apply a pure transformation   | `lingua utility <id> --input <file> --json` |
+| Bridge stdio MCP to Desktop   | `lingua mcp`                                |
 
 The agent must interpret both the process exit code and the JSON body. It may
 claim verification only when the command exits successfully and the structured
@@ -184,29 +186,47 @@ The Agent Skill and the desktop MCP server solve different problems:
 - Lingua Desktop's local MCP server provides a loopback, session-only,
   read-only view of one explicitly approved project. With the workbench opt-in
   it also shows what you see in Lingua: open tabs, unsaved scratchpads and
-  notebooks, paused debugger frames (locals, call stack, and watches), and each
-  tab's last run (`stale`, diagnostics, stdin, arguments, error, and console).
-  That is the context a shell agent cannot reach, so a request such as "it
-  crashes when I run it in Lingua" needs no copy and paste.
+  notebooks, paused debugger frames (locals, call stack, and watches), recorded
+  execution timelines (`timeline` section), safe SQL/HTTP workspace metadata
+  (`workspace` section — no credentials, DSNs, headers, DB rows, or bodies),
+  project test results (`lingua_tests`), and each tab's last run (`stale`,
+  diagnostics, stdin, arguments, error, and console). That is the context a shell
+  agent cannot reach, so a request such as "it crashes when I run it in Lingua"
+  needs no copy and paste.
   `lingua_read_tab` accepts optional `sections` (`run`, `input`, `content`,
-  `notebookCells`, `debug`) and `startLine`/`endLine` slicing to avoid re-reading
-  full buffers, omits `tabId` to read the active tab directly, and returns
-  compact JSON wrapped in the read-only evidence envelope (`schemaVersion`,
-  `redaction`, `truncated`, `truncatedFields`, `untrusted`).
+  `notebookCells`, `debug`, `timeline`, `workspace`) and `startLine`/`endLine`
+  slicing to avoid re-reading full buffers, omits `tabId` to read the active
+  tab directly, and returns compact JSON wrapped in the read-only evidence
+  envelope (`schemaVersion`, `redaction`, `truncated`, `truncatedFields`,
+  `untrusted`).
 
-To connect Claude Code or Codex, start the server in **Settings › Integrations
-› Local MCP server** and use **Copy Claude Code command** (`claude mcp remove
-lingua --scope local; claude mcp add --scope local --transport http lingua
-<endpoint> --header "Authorization: Bearer <token>"`) or **Copy Codex
-command** (`export LINGUA_MCP_TOKEN="<token>"; codex mcp remove lingua
->/dev/null 2>&1; codex mcp add lingua --url <endpoint> --bearer-token-env-var
-LINGUA_MCP_TOKEN`). The token changes on every start, so run the copied
-command again after a restart. See [`LOCAL_MCP_SECURITY.md`](LOCAL_MCP_SECURITY.md)
-for the boundary.
+To configure an MCP client once without re-running commands after every Desktop
+restart, register the CLI stdio bridge (`lingua mcp`) instead of the ephemeral
+HTTP URL:
 
-This plugin does not bundle `mcp.json`. A future stdio MCP adapter must justify
-its additional maintenance and define a separate permission boundary before it
-can expose execution or replay.
+```bash
+claude mcp add --scope user lingua -- lingua mcp
+codex mcp add lingua -- lingua mcp
+```
+
+`lingua mcp` discovers the active Desktop session from the user-only `0600`
+ephemeral descriptor (`~/.lingua/local-mcp-session.json` or
+`LINGUA_LOCAL_MCP_SESSION_FILE`), rotates seamlessly when the port or bearer
+token changes (emitting `notifications/tools/list_changed`), and exposes a
+graceful `lingua_status` response whenever Desktop sharing is stopped.
+
+Alternatively, to connect directly over HTTP for a single session, start the
+server in **Settings › Integrations › Local MCP server** and use **Copy Claude
+Code command** (`claude mcp remove lingua --scope local; claude mcp add --scope
+local --transport http lingua <endpoint> --header "Authorization: Bearer
+<token>"`) or **Copy Codex command** (`export LINGUA_MCP_TOKEN="<token>"; codex
+mcp remove lingua >/dev/null 2>&1; codex mcp add lingua --url <endpoint>
+--bearer-token-env-var LINGUA_MCP_TOKEN`). Direct HTTP tokens change on every
+start, so run the copied HTTP command again after a restart. See
+[`LOCAL_MCP_SECURITY.md`](LOCAL_MCP_SECURITY.md) for the boundary.
+
+This plugin itself does not bundle `mcp.json`; registration of `lingua mcp`
+or HTTP endpoints stays an explicit user action.
 
 ## Maintainer validation
 

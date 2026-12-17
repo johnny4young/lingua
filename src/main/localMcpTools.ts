@@ -4,7 +4,7 @@ import path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import type { LocalMcpToolName, LocalMcpWorkbenchAnswer, LocalMcpWorkbenchRequest } from '../shared/localMcp';
-import { sanitizeWorkbenchTab, sanitizeWorkbenchTabs, type WorkbenchPolicy } from './localMcpWorkbench';
+import { sanitizeWorkbenchTab, sanitizeWorkbenchTabs, sanitizeWorkbenchTests, type WorkbenchPolicy } from './localMcpWorkbench';
 import { resolveCapabilityPath } from './ipc/projectCapabilities';
 import { searchProjectText } from './ipc/fs/projectTextSearch';
 import { shouldHide } from './ipc/fs/fsShared';
@@ -191,7 +191,7 @@ export function registerLocalMcpTools(server: McpServer, context: LocalMcpToolCo
           'list-files',
           'read-text-file',
           'literal-search',
-          ...(context.queryWorkbench ? ['workbench-tabs', 'read-tab'] : []),
+          ...(context.queryWorkbench ? ['workbench-tabs', 'read-tab', 'project-tests'] : []),
         ],
         exclusions: ['writes', 'execution', 'network', 'known-secret-files', 'binary-files'],
       });
@@ -434,7 +434,7 @@ export function registerLocalMcpTools(server: McpServer, context: LocalMcpToolCo
       if (!answer.ok || !('tabs' in answer)) return errorResult(unavailable);
       const policy = await workbenchPolicy(answer.tabs);
       if (!policy) return errorResult(revoked);
-      return textResult(sanitizeWorkbenchTabs(answer.tabs, policy));
+      return textResult(sanitizeWorkbenchTabs(answer.tabs, policy, answer.tests));
     }
   );
 
@@ -443,10 +443,14 @@ export function registerLocalMcpTools(server: McpServer, context: LocalMcpToolCo
     {
       title: 'Read a Lingua tab and its latest run',
       description:
-        'Read one Lingua tab as the user sees it: active tab by default (omit tabId), returning paused debugger frame, last run outcome (stale flag, error, diagnostics, console, inline values), stdin/args, and current buffer or notebook cells. Pass sections (e.g. ["run","input","debug"]) or startLine/endLine to slice large buffers and save tokens. Secrets in code, locals, and output are replaced with <redacted>.',
+        'Read one Lingua tab as the user sees it: active tab by default (omit tabId), returning paused debugger frame, last run outcome (stale flag, error, diagnostics, console, inline values), recorded timeline window, SQL/HTTP workspace summary, stdin/args, and current buffer or notebook cells. Pass sections (e.g. ["run","input","debug","timeline","workspace"]) or startLine/endLine to slice large buffers and save tokens. Secrets in code, locals, and output are replaced with <redacted>.',
       inputSchema: z.object({
         tabId: z.string().min(1).max(200).optional(),
-        sections: z.array(z.enum(['run', 'input', 'content', 'notebookCells', 'debug'])).min(1).max(5).optional(),
+        sections: z
+          .array(z.enum(['run', 'input', 'content', 'notebookCells', 'debug', 'timeline', 'workspace']))
+          .min(1)
+          .max(7)
+          .optional(),
         startLine: z.number().int().min(1).max(100_000).optional(),
         endLine: z.number().int().min(1).max(100_000).optional(),
       }),
@@ -472,6 +476,38 @@ export function registerLocalMcpTools(server: McpServer, context: LocalMcpToolCo
       });
       if (!sanitized) return errorResult(unavailable);
       return textResult(sanitized);
+    }
+  );
+
+  server.registerTool(
+    'lingua_tests',
+    {
+      title: 'Lingua project test results',
+      description:
+        'Read the project test runner state and assertions already collected in Lingua (status, framework, pass/fail/skip counts, and failing cases with file, line, message, expected and received). Defaults to failing cases to save tokens.',
+      inputSchema: z.object({
+        status: z.enum(['failed', 'passed', 'skipped', 'all']).default('failed'),
+        file: z.string().min(1).max(500).optional(),
+        includeOutput: z.boolean().default(false),
+        maxCases: z.number().int().min(1).max(200).default(50),
+      }),
+      annotations: { ...readOnlyAnnotations, idempotentHint: false },
+    },
+    async ({ status, file, includeOutput, maxCases }) => {
+      context.onToolCall('lingua_tests');
+      const answer = await queryWorkbench({ kind: 'tests' });
+      if (context.isServerActive && !context.isServerActive()) return errorResult(unavailable);
+      if (!answer.ok || !('tests' in answer)) return errorResult(unavailable);
+      const policy = await workbenchPolicy();
+      if (!policy) return errorResult(revoked);
+      return textResult(
+        sanitizeWorkbenchTests(answer.tests, policy, {
+          status,
+          ...(file !== undefined ? { file } : {}),
+          includeOutput,
+          maxCases,
+        })
+      );
     }
   );
 }
