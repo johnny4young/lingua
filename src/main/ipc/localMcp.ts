@@ -8,7 +8,7 @@ import type {
   LocalMcpWorkbenchRequest,
 } from '../../shared/localMcp';
 import { registerOwnerCleanup } from '../runners/ownerReset';
-import { typedHandle } from './typedHandle';
+import { typedHandle, typedSendTo } from './typedHandle';
 
 const hookedOwners = new Map<number, () => void>();
 
@@ -17,23 +17,25 @@ let localMcp: Promise<typeof import('../localMcp')> | null = null;
 const loadLocalMcp = () => (localMcp ??= import('../localMcp'));
 
 export async function disposeLocalMcpServerIfLoaded(): Promise<void> {
+  drainPendingWorkbenchQueries();
   if (localMcp) await (await localMcp).disposeLocalMcpServer();
 }
 
 export async function disposeLocalMcpServerForRootIfLoaded(rootId: string): Promise<void> {
+  drainPendingWorkbenchQueries();
   if (localMcp) await (await localMcp).disposeLocalMcpServerForRoot(rootId);
 }
 
 function sendState(sender: WebContents, state: LocalMcpState): void {
   if (sender.isDestroyed()) return;
   try {
-    sender.send('local-mcp:state-changed', state);
+    typedSendTo(sender, 'local-mcp:state-changed', state);
   } catch {
     // A renderer can disappear between isDestroyed() and send().
   }
 }
 
-const WORKBENCH_QUERY_TIMEOUT_MS = 3_000;
+const WORKBENCH_QUERY_TIMEOUT_MS = 5_000;
 const MAX_PENDING_WORKBENCH_QUERIES = 8;
 
 interface PendingWorkbenchQuery {
@@ -42,6 +44,14 @@ interface PendingWorkbenchQuery {
 }
 
 const pendingWorkbenchQueries = new Map<string, PendingWorkbenchQuery>();
+
+function drainPendingWorkbenchQueries(ownerId?: number): void {
+  const unavailable: LocalMcpWorkbenchAnswer = { ok: false, reason: 'unavailable' };
+  for (const entry of [...pendingWorkbenchQueries.values()]) {
+    if (ownerId !== undefined && entry.ownerId !== ownerId) continue;
+    entry.resolve(unavailable);
+  }
+}
 
 /** Asks the owner window for workbench context; never rejects, so a closed or slow window reads as unavailable. */
 function queryOwnerWorkbench(sender: WebContents, request: LocalMcpWorkbenchRequest): Promise<LocalMcpWorkbenchAnswer> {
@@ -55,6 +65,7 @@ function queryOwnerWorkbench(sender: WebContents, request: LocalMcpWorkbenchRequ
       pendingWorkbenchQueries.delete(requestId);
       resolve(unavailable);
     }, WORKBENCH_QUERY_TIMEOUT_MS);
+    timer.unref?.();
     pendingWorkbenchQueries.set(requestId, {
       ownerId: sender.id,
       resolve: answer => {
@@ -64,7 +75,7 @@ function queryOwnerWorkbench(sender: WebContents, request: LocalMcpWorkbenchRequ
       },
     });
     try {
-      sender.send('local-mcp:workbench-query', { requestId, request });
+      typedSendTo(sender, 'local-mcp:workbench-query', { requestId, request });
     } catch {
       pendingWorkbenchQueries.get(requestId)?.resolve(unavailable);
     }
@@ -73,6 +84,7 @@ function queryOwnerWorkbench(sender: WebContents, request: LocalMcpWorkbenchRequ
 
 function installOwnerLifecycle(sender: WebContents): void {
   registerOwnerCleanup(sender, hookedOwners, ownerId => {
+    drainPendingWorkbenchQueries(ownerId);
     if (localMcp) void localMcp.then(mcp => mcp.disposeLocalMcpServerForOwner(ownerId));
   });
 }
@@ -87,6 +99,7 @@ export function registerLocalMcpHandlers(getAppVersion: () => string): void {
     async (event, rootId: RootId, acknowledgement: LocalMcpAcknowledgement) => {
       const sender = event.sender;
       installOwnerLifecycle(sender);
+      drainPendingWorkbenchQueries();
       const { startLocalMcpServer } = await loadLocalMcp();
       return startLocalMcpServer({
         rootId,
@@ -107,10 +120,15 @@ export function registerLocalMcpHandlers(getAppVersion: () => string): void {
     const pending = pendingWorkbenchQueries.get(requestId);
     // Only the window that was asked may answer; main re-bounds and redacts the answer before use.
     if (!pending || pending.ownerId !== event.sender.id) return;
-    pending.resolve(answer && typeof answer === 'object' ? (answer as LocalMcpWorkbenchAnswer) : { ok: false, reason: 'unavailable' });
+    pending.resolve(
+      answer && typeof answer === 'object' && !Array.isArray(answer)
+        ? (answer as LocalMcpWorkbenchAnswer)
+        : { ok: false, reason: 'unavailable' }
+    );
   });
 
-  typedHandle('local-mcp:stop', async event =>
-    (await loadLocalMcp()).stopLocalMcpServer(event.sender.id)
-  );
+  typedHandle('local-mcp:stop', async event => {
+    drainPendingWorkbenchQueries(event.sender.id);
+    return (await loadLocalMcp()).stopLocalMcpServer(event.sender.id);
+  });
 }

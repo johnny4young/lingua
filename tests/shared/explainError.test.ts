@@ -254,5 +254,49 @@ describe('redactSecretsFromOutput', () => {
   it('does not count a value twice', () => {
     expect(redactSecretsFromOutput('const API_KEY = "abcdefghijkl"').redactedCount).toBe(1);
   });
+
+  it('masks secrets after non-secret prefixes, in logfmt, query strings, and quoted values', () => {
+    const cases = [
+      ['Error: api_key=mysecret123', 'mysecret123'],
+      ['ValueError: failed with password=hunter2', 'hunter2'],
+      ['user=alice password=hunter2', 'hunter2'],
+      ['https://example.com?foo=1&api_key=mysecret123', 'mysecret123'],
+      ['dsn = "host=db.prod password=hunter2"', 'hunter2'],
+    ] as const;
+    for (const [input, secret] of cases) {
+      const { code, redactedCount } = redactSecretsFromOutput(input);
+      expect(code, input).not.toContain(secret);
+      expect(code, input).toContain('<redacted>');
+      expect(redactedCount, input).toBeGreaterThanOrEqual(1);
+    }
+    expect(redactSecretsFromOutput('user=alice password=hunter2').code).toBe('user=alice password=<redacted>');
+    expect(redactSecretsFromOutput('dsn = "host=db.prod password=hunter2"').code).toBe('dsn = "host=db.prod password=<redacted>"');
+  });
+
+  it('masks URL credentials, JSON keys, Go :=, backticks, Basic tokens, and truncated assignments in code', () => {
+    const samples = [
+      ['const url = "postgres://admin:secret@host/db"', 'secret'],
+      ['{"api_key": "secret-val", "name": "ok"}', 'secret-val'],
+      ['apiKey := "go-secret-val"', 'go-secret-val'],
+      ['const API_KEY = `backtick-secret`', 'backtick-secret'],
+      ['Authorization: Basic dXNlcjpwYXNz', 'dXNlcjpwYXNz'],
+      ['const API_KEY = "unterminated-secret-near-cap', 'unterminated-secret-near-cap'],
+    ] as const;
+    for (const [input, secret] of samples) {
+      const { code, redactedCount } = redactSecretsFromCode(input);
+      expect(code, input).not.toContain(secret);
+      expect(code, input).toContain('<redacted>');
+      expect(redactedCount, input).toBeGreaterThanOrEqual(1);
+    }
+    expect(redactSecretsFromCode('Basic authentication is enabled').code).toBe('Basic authentication is enabled');
+  });
+
+  it('redacts repeated --a sequences in linear time', () => {
+    const adversarial = Array.from({ length: 200 }, () => '--a'.repeat(666)).join('\n');
+    const started = performance.now();
+    const res = redactSecretsFromOutput(adversarial);
+    expect(res.redactedCount).toBe(0);
+    expect(performance.now() - started).toBeLessThan(200);
+  });
 });
 

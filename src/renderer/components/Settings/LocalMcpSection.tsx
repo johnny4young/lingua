@@ -17,7 +17,7 @@ function startFailureKey(reason: LocalMcpStartFailureReason): string {
 
 // The leading space keeps the token out of shells that ignore space-prefixed history.
 function claudeCodeCommand(state: LocalMcpRunningState): string {
-  return ` claude mcp add --transport http lingua ${state.endpoint} --header "Authorization: Bearer ${state.accessToken}"`;
+  return ` claude mcp remove lingua --scope local; claude mcp add --scope local --transport http lingua ${state.endpoint} --header "Authorization: Bearer ${state.accessToken}"`;
 }
 
 function connectionConfig(state: LocalMcpRunningState): string {
@@ -49,7 +49,13 @@ export function LocalMcpSection() {
     if (!bridge) return;
     let active = true;
     const unsubscribe = bridge.onStateChanged(next => {
-      if (active) setServerState(next);
+      if (!active) return;
+      setServerState(next);
+      if (next.status === 'stopped') {
+        setAcknowledged(false);
+        setShareWorkbench(false);
+        setRevealed(false);
+      }
     });
     void bridge.getState().then(next => {
       if (active) setServerState(next);
@@ -114,6 +120,8 @@ export function LocalMcpSection() {
 
   const desktopUnavailable = !bridge;
   const projectUnavailable = !currentProject;
+  const baseDisabled = desktopUnavailable || projectUnavailable || busy;
+  const shareDisabled = baseDisabled || !acknowledged;
 
   return (
     <div className="space-y-7" data-testid="local-mcp-section">
@@ -237,13 +245,17 @@ export function LocalMcpSection() {
           </div>
         ) : (
           <div className="rounded-lg border border-border-subtle bg-bg-inset p-4">
-            <label className="flex cursor-pointer items-start gap-3">
+            <label className={`flex items-start gap-3 ${baseDisabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'}`}>
               <input
                 type="checkbox"
                 className="mt-0.5 size-4 accent-accent"
                 checked={acknowledged}
-                onChange={event => setAcknowledged(event.target.checked)}
-                disabled={desktopUnavailable || projectUnavailable || busy}
+                onChange={event => {
+                  const checked = event.target.checked;
+                  setAcknowledged(checked);
+                  if (!checked) setShareWorkbench(false);
+                }}
+                disabled={baseDisabled}
               />
               <span>
                 <span className="block text-body font-medium text-fg-base">
@@ -254,13 +266,13 @@ export function LocalMcpSection() {
                 </span>
               </span>
             </label>
-            <label className="mt-3 flex cursor-pointer items-start gap-3">
+            <label className={`mt-3 flex items-start gap-3 ${shareDisabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'}`}>
               <input
                 type="checkbox"
                 className="mt-0.5 size-4 accent-accent"
                 checked={shareWorkbench}
                 onChange={event => setShareWorkbench(event.target.checked)}
-                disabled={desktopUnavailable || projectUnavailable || busy || !acknowledged}
+                disabled={shareDisabled}
                 data-testid="local-mcp-share-workbench"
               />
               <span>

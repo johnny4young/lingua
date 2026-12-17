@@ -5,8 +5,9 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -15,34 +16,76 @@ import { _electron } from 'playwright';
 import { isolatedCredentialStoreArgs } from './lib/electronLaunchArgs.mjs';
 
 const { values } = parseArgs({ options: { 'keep-alive': { type: 'string' } } });
+const keepAlivePath = values['keep-alive'] ? path.resolve(values['keep-alive']) : null;
 const root = process.cwd();
-const url = 'http://127.0.0.1:5193';
+
+async function getFreePort() {
+  return await new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.unref();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const address = probe.address();
+      if (!address || typeof address === 'string') {
+        probe.close(() => reject(new Error('Could not determine free loopback port')));
+        return;
+      }
+      probe.close(err => (err ? reject(err) : resolve(address.port)));
+    });
+  });
+}
+
+const port = await getFreePort();
+const url = `http://127.0.0.1:${port}`;
 // Project capabilities reject OS temp paths, so the fixture lives under the repo.
 const fixture = await mkdtemp(path.join(process.env.LINGUA_SMOKE_FIXTURE_DIR ?? root, '.tmp-lingua-mcp-workbench-'));
 const profile = await mkdtemp(path.join(os.tmpdir(), 'lingua-mcp-workbench-profile-'));
 // A fresh value per run that only redaction or withholding can keep inside main.
 const SECRET = `fixture-${randomUUID()}`;
-const STDIN = `sku,quantity,unit_price\nMUG-01,3,12.50\nMUG-01,−2,12.50\n# password=${SECRET}\n`;
+const STDIN = `sku,quantity,unit_price\nMUG-01,−2,12.50\nMUG-01,"1,200",12.50\n# password=${SECRET}\n`;
 let server;
 let app;
+let keepAliveWritten = false;
+let cleanedUp = false;
+let waitingKeepAlive = false;
+const openClients = new Set();
 const errors = [];
 
-await writeFile(
-  path.join(fixture, 'parse_orders.py'),
-  [
-    'import sys',
-    '',
-    'total = 0.0',
-    'for raw in sys.stdin:',
-    '    if raw.startswith(("sku,", "#")):',
-    '        continue',
-    '    sku, quantity, price = raw.strip().split(",")',
-    '    total += int(quantity) * float(price)',
-    'print(f"TOTAL {total:.2f}")',
-    '',
-  ].join('\n')
-);
-await writeFile(path.join(fixture, '.env'), `API_TOKEN=${SECRET}\n`);
+async function cleanup() {
+  if (cleanedUp) return;
+  cleanedUp = true;
+  await Promise.all([...openClients].map(client => client.close().catch(() => {})));
+  openClients.clear();
+  await app?.close().catch(() => {});
+  if (server && server.exitCode === null && server.signalCode === null) {
+    server.kill('SIGTERM');
+    await new Promise(resolve => {
+      const timer = setTimeout(() => {
+        if (server.exitCode === null && server.signalCode === null) {
+          server.kill('SIGKILL');
+        }
+        resolve();
+      }, 5_000);
+      timer.unref?.();
+      server.once('exit', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  }
+  if (keepAlivePath && keepAliveWritten) {
+    await rm(keepAlivePath, { force: true }).catch(() => {});
+  }
+  await rm(fixture, { recursive: true, force: true }).catch(() => {});
+  await rm(profile, { recursive: true, force: true }).catch(() => {});
+}
+
+const onEarlySignal = () => {
+  if (waitingKeepAlive) return;
+  void cleanup().finally(() => process.exit(130));
+};
+process.once('SIGINT', onEarlySignal);
+process.once('SIGTERM', onEarlySignal);
 
 async function connect(state) {
   const client = new Client({ name: 'lingua-workbench-smoke', version: '1.0.0' });
@@ -51,16 +94,34 @@ async function connect(state) {
       authProvider: { token: async () => state.accessToken },
     })
   );
+  openClients.add(client);
   return client;
 }
 
 const read = result => JSON.parse(result.content[0].text);
 
 try {
+  await writeFile(
+    path.join(fixture, 'parse_orders.py'),
+    [
+      'import sys',
+      '',
+      'total = 0.0',
+      'for raw in sys.stdin:',
+      '    if raw.startswith(("sku,", "#")):',
+      '        continue',
+      '    sku, quantity, price = raw.strip().split(",")',
+      '    total += int(quantity) * float(price)',
+      'print(f"TOTAL {total:.2f}")',
+      '',
+    ].join('\n')
+  );
+  await writeFile(path.join(fixture, '.env'), `API_TOKEN=${SECRET}\n`);
+
   server = spawn(
     process.execPath,
-    ['node_modules/vite/bin/vite.js', '--config', 'vite.renderer.config.mts', '--host', '127.0.0.1', '--port', '5193', '--strictPort'],
-    { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] }
+    ['node_modules/vite/bin/vite.js', '--config', 'vite.renderer.config.mts', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
+    { cwd: root, stdio: ['ignore', 'ignore', 'pipe'] }
   );
   server.stderr.on('data', chunk => process.stderr.write(chunk));
   let ready = false;
@@ -109,7 +170,13 @@ try {
         activeTabId: tab.id,
         tabs: state.tabs.map(candidate =>
           candidate.id === tab.id
-            ? { ...candidate, inputSets: [{ id: 'march', name: 'March export', stdin, args: ['--password', secret] }], activeInputSetId: 'march', stdinBuffer: stdin }
+            ? {
+                ...candidate,
+                inputSets: [{ id: 'march', name: 'March export', stdin, args: ['--password', secret] }],
+                activeInputSetId: 'march',
+                stdinBuffer: stdin,
+                inputArgs: ['--password', secret],
+              }
             : candidate
         ),
       }));
@@ -133,6 +200,7 @@ try {
   const plainTools = (await plainClient.listTools()).tools.map(tool => tool.name);
   assert(!plainTools.includes('lingua_read_tab'), 'No workbench tool without the opt-in');
   await plainClient.close();
+  openClients.delete(plainClient);
   await page.evaluate(() => window.lingua.localMcp.stop());
 
   const started = await page.evaluate(
@@ -146,6 +214,7 @@ try {
   const secretTab = tabs.find(tab => tab.title === '.env');
   assert.equal(script?.lastRun?.status, 'error');
   assert.equal(secretTab?.withheld, 'sensitive-path');
+  assert.equal(secretTab?.lastRun, undefined);
 
   const active = read(await client.callTool({ name: 'lingua_read_tab', arguments: {} }));
   assert.equal(active.tab.file, 'parse_orders.py');
@@ -165,29 +234,43 @@ try {
 
   const everything = JSON.stringify([tabs, active, envTab]);
   assert(!everything.includes(SECRET), 'No secret leaves main');
-  assert(!everything.includes(fixture), 'No absolute project path leaves main');
   assert(!everything.includes(seeded.rootId), 'No rootId leaves main');
+  const hostCandidates = [
+    fixture,
+    await realpath(fixture).catch(() => fixture),
+    os.homedir(),
+    await realpath(os.homedir()).catch(() => os.homedir()),
+  ].filter(candidate => candidate.length > 2);
+  for (const hostPath of hostCandidates) {
+    const jsonEscaped = JSON.stringify(hostPath).slice(1, -1);
+    const posix = hostPath.replace(/\\/g, '/');
+    for (const needle of [hostPath, jsonEscaped, posix]) {
+      assert(!everything.includes(needle), `No host path leaves main (${needle})`);
+    }
+  }
   await client.close();
+  openClients.delete(client);
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ tabs: tabs.length, redactions: active.redactions, rendererErrors: errors.length }, null, 2));
 
-  if (values['keep-alive']) {
+  if (keepAlivePath) {
+    await rm(keepAlivePath, { force: true }).catch(() => {});
     await writeFile(
-      values['keep-alive'],
-      JSON.stringify({ endpoint: started.state.endpoint, token: started.state.accessToken, project: fixture }, null, 2)
+      keepAlivePath,
+      JSON.stringify({ endpoint: started.state.endpoint, token: started.state.accessToken, project: fixture }, null, 2),
+      { mode: 0o600 }
     );
-    console.log(`Lingua is running with the seeded workbench; connection written to ${values['keep-alive']}. Press Ctrl+C to stop.`);
+    await chmod(keepAlivePath, 0o600);
+    keepAliveWritten = true;
+    console.log(`Lingua is running with the seeded workbench; connection written to ${keepAlivePath} (0600). Press Ctrl+C to stop.`);
+    waitingKeepAlive = true;
     await new Promise(resolve => {
       process.once('SIGINT', resolve);
       process.once('SIGTERM', resolve);
     });
   }
 } finally {
-  await app?.close().catch(() => {});
-  if (server && server.exitCode === null && server.signalCode === null) {
-    server.kill('SIGTERM');
-    await new Promise(resolve => server.once('exit', resolve));
-  }
-  await rm(fixture, { recursive: true, force: true });
-  await rm(profile, { recursive: true, force: true });
+  process.removeListener('SIGINT', onEarlySignal);
+  process.removeListener('SIGTERM', onEarlySignal);
+  await cleanup();
 }

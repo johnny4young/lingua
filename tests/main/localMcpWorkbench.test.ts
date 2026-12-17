@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
@@ -133,6 +134,74 @@ describe('local MCP workbench tools', () => {
       await client.close();
     }
   });
+
+  it('fails closed on external symlinks, in-project sensitive symlinks, oversized paths, and root revocation', async () => {
+    const outsideDir = await mkdtemp(path.join(os.tmpdir(), 'lingua-mcp-outside-'));
+    try {
+      await writeFile(path.join(outsideDir, 'secret.txt'), 'TOP_SECRET_VALUE', 'utf8');
+      await writeFile(path.join(projectRoot, '.env'), 'ENV_SECRET=123', 'utf8');
+      await symlink(path.join(outsideDir, 'secret.txt'), path.join(projectRoot, 'escape-link.txt'));
+      await symlink(path.join(projectRoot, '.env'), path.join(projectRoot, 'env-alias.txt'));
+
+      const tabs = [
+        { id: 't1', title: 'escape-link.txt', kind: 'code', language: 'plaintext', file: 'escape-link.txt', rootId: '', unsaved: false, active: true, content: 'TOP_SECRET_VALUE' },
+        { id: 't2', title: 'env-alias.txt', kind: 'code', language: 'plaintext', file: 'env-alias.txt', rootId: '', unsaved: false, active: false, content: 'ENV_SECRET=123' },
+        { id: 't3', title: 'long', kind: 'code', language: 'plaintext', file: `${'a/'.repeat(2050)}.env`, rootId: '', unsaved: false, active: false, content: 'LONG_SECRET=1' },
+      ];
+      let issuedRootId = '';
+      const queryWorkbench = vi.fn(async (request: LocalMcpWorkbenchRequest): Promise<LocalMcpWorkbenchAnswer> => {
+        const stamped = tabs.map(t => ({ ...t, rootId: issuedRootId }));
+        if (request.kind === 'tabs') return { ok: true, tabs: stamped as never };
+        const found = request.tabId ? stamped.find(t => t.id === request.tabId) : stamped[0];
+        return found ? { ok: true, tab: found as never } : { ok: false, reason: 'no-tab' };
+      });
+
+      const { rootId } = mintRootCapability(projectRoot);
+      issuedRootId = rootId;
+      const result = await startLocalMcpServer({
+        rootId,
+        ownerId: 8,
+        appVersion: '0.15.0-test',
+        acknowledged: true,
+        isOwnerAlive: () => true,
+        onStateChanged: vi.fn(),
+        queryWorkbench,
+      });
+      if (!result.ok) throw new Error(result.reason);
+      const client = new Client({ name: 'lingua-test', version: '1.0.0' });
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL(result.state.endpoint), {
+          authProvider: { token: async () => result.state.accessToken },
+        })
+      );
+      try {
+        const listed = parse(await client.callTool({ name: 'lingua_workbench', arguments: {} }));
+        expect(JSON.stringify(listed)).not.toContain('escape-link.txt');
+        expect(listed.tabs).toContainEqual({ active: true, withheld: 'outside-project' });
+        const alias = listed.tabs.find(t => (t as { id?: string }).id === 't2');
+        expect(alias).toMatchObject({ withheld: 'sensitive-path' });
+
+        const readEscape = parse(await client.callTool({ name: 'lingua_read_tab', arguments: { tabId: 't1' } }));
+        expect(readEscape.tab).toEqual({ active: true, withheld: 'outside-project' });
+        const readAlias = parse(await client.callTool({ name: 'lingua_read_tab', arguments: { tabId: 't2' } }));
+        expect(readAlias.tab).toMatchObject({ withheld: 'sensitive-path' });
+        expect(readAlias.tab).not.toHaveProperty('content');
+        const readLong = parse(await client.callTool({ name: 'lingua_read_tab', arguments: { tabId: 't3' } }));
+        expect(readLong.tab).toMatchObject({ withheld: 'outside-project' });
+        expect(readLong.tab).not.toHaveProperty('content');
+
+        clearRegistryForTests();
+        const afterRevokeList = await client.callTool({ name: 'lingua_workbench', arguments: {} });
+        expect(afterRevokeList.isError).toBe(true);
+        const afterRevokeRead = await client.callTool({ name: 'lingua_read_tab', arguments: {} });
+        expect(afterRevokeRead.isError).toBe(true);
+      } finally {
+        await client.close();
+      }
+    } finally {
+      await rm(outsideDir, { recursive: true, force: true });
+    }
+  });
 });
 
 const policy = {
@@ -146,6 +215,11 @@ const policy = {
 // Built from parts so the fixture never reads as a literal key.
 const keyMarker = (edge: string) => `-----${edge} RSA ${['PRIVATE', 'KEY'].join(' ')}-----`;
 const privateKey = [keyMarker('BEGIN'), ...Array.from({ length: 60 }, () => 'fixturesecretkeybody0123456789abcdefghijklmnopqrstuvwxyz'), keyMarker('END')];
+
+const asDetail = (result: ReturnType<typeof sanitizeWorkbenchTab>): LocalMcpTabDetail => {
+  if (!result) throw new Error('expected tab');
+  return result.tab as LocalMcpTabDetail;
+};
 
 describe('workbench answer sanitizing', () => {
   it('withholds the text of secret-bearing files but keeps their metadata', () => {
@@ -166,18 +240,20 @@ describe('workbench answer sanitizing', () => {
     expect(tabs).toHaveLength(1);
     expect(tabs[0]).not.toHaveProperty('extra');
 
-    const huge = sanitizeWorkbenchTab(
-      {
-        ...scratchpad,
-        content: 'x'.repeat(200_000),
-        run: { status: 'success', console: Array.from({ length: 500 }, (_, index) => ({ type: 'log', text: `line ${index}` })) },
-      },
-      policy
+    const huge = asDetail(
+      sanitizeWorkbenchTab(
+        {
+          ...scratchpad,
+          content: 'x'.repeat(200_000),
+          run: { status: 'success', console: Array.from({ length: 500 }, (_, index) => ({ type: 'log', text: `line ${index}` })) },
+        },
+        policy
+      )
     );
-    expect(huge?.tab.content?.length).toBeLessThan(70_000);
-    expect(huge?.tab.content).toContain('[truncated]');
-    expect(huge?.tab.run?.console).toHaveLength(200);
-    expect(huge?.tab.run?.console?.at(-1)?.text).toBe('line 499');
+    expect(huge.content?.length).toBeLessThan(70_000);
+    expect(huge.content).toContain('[truncated]');
+    expect(huge.run?.console).toHaveLength(200);
+    expect(huge.run?.console?.at(-1)?.text).toBe('line 499');
   });
 
   it('redacts secrets printed in output and stdin', () => {
@@ -193,17 +269,40 @@ describe('workbench answer sanitizing', () => {
     expect(JSON.stringify(result)).not.toContain('abcdefghijklmnopqrstuvwxyz0123');
   });
 
-  it('withholds files outside the approved project and never returns their root', () => {
-    const result = sanitizeWorkbenchTab({ ...scratchpad, file: 'hosts.yml', rootId: 'other-root', content: 'oauth: x' }, policy);
-    expect(result?.tab).toMatchObject({ withheld: 'outside-project' });
-    expect(result?.tab).not.toHaveProperty('file');
-    expect(result?.tab).not.toHaveProperty('content');
-    const listed = sanitizeWorkbenchTabs([{ ...scratchpad, file: 'main.py', rootId: 'root-1' }], policy);
+  it('withholds files outside the approved project and omits inactive ones from lingua_workbench', () => {
+    const activeOutside = sanitizeWorkbenchTab(
+      { ...scratchpad, file: 'hosts.yml', rootId: 'other-root', content: 'oauth: x', lastRun: { status: 'error' } },
+      policy
+    );
+    expect(activeOutside?.tab).toEqual({ active: true, withheld: 'outside-project' });
+
+    const listed = sanitizeWorkbenchTabs(
+      [
+        { ...scratchpad, id: 'in-1', file: 'main.py', rootId: 'root-1', active: true },
+        { ...scratchpad, id: 'out-1', title: 'prod-keys.txt', file: 'prod-keys.txt', rootId: 'other-root', active: false, lastRun: { status: 'error' } },
+        { ...scratchpad, id: 'out-2', title: 'restored.csv', outsideProject: true, active: false },
+      ],
+      policy
+    );
+    expect(listed.tabs).toHaveLength(1);
     expect(listed.tabs[0]).toMatchObject({ file: 'main.py' });
     expect(listed.tabs[0]).not.toHaveProperty('rootId');
+    expect(listed.omittedOutsideProjectCount).toBe(2);
+    expect(JSON.stringify(listed)).not.toContain('prod-keys.txt');
+    expect(JSON.stringify(listed)).not.toContain('restored.csv');
   });
 
-  it('masks a private key cut by a bound or printed across console entries', () => {
+  it('omits lastRun on sensitive-path tabs and checks sensitivity before truncating long paths or titles', () => {
+    const longSensitive = sanitizeWorkbenchTab(
+      { ...scratchpad, title: `${'x'.repeat(210)}.pem`, file: `${'a/'.repeat(2050)}.env`, rootId: 'root-1', content: 'SECRET=1' },
+      policy
+    );
+    expect(longSensitive?.tab).toMatchObject({ withheld: 'sensitive-path' });
+    expect(longSensitive?.tab).not.toHaveProperty('lastRun');
+    expect(longSensitive?.tab).not.toHaveProperty('content');
+  });
+
+  it('masks a private key cut by a bound, printed across >200 console entries, or interleaved on one line', () => {
     const cut = sanitizeWorkbenchTab(
       { ...scratchpad, run: { status: 'success', console: [{ type: 'log', text: privateKey.join('\n') }] } },
       policy
@@ -212,27 +311,129 @@ describe('workbench answer sanitizing', () => {
       { ...scratchpad, run: { status: 'success', console: [...privateKey, 'done'].map(text => ({ type: 'log', text })) } },
       policy
     );
-    for (const result of [cut, split]) expect(JSON.stringify(result)).not.toContain('secretkeybody');
-    expect(split?.tab.run?.console?.at(-1)?.text).toBe('done');
-  });
-
-  it('masks the value after a secret-named flag and rewrites host paths', () => {
-    const result = sanitizeWorkbenchTab(
+    const earlyBegin = sanitizeWorkbenchTab(
       {
         ...scratchpad,
-        input: { args: ['--password', 'hunter2', '--verbose', 'on'] },
-        run: { status: 'error', error: { message: 'boom', stack: 'File "/Users/dev/work/app/main.py", line 3\n  /Users/dev/.cache/x' } },
+        run: {
+          status: 'success',
+          console: [
+            { type: 'log', text: keyMarker('BEGIN') },
+            ...Array.from({ length: 220 }, (_, i) => ({ type: 'log', text: `keybody_${i}_secret` })),
+            { type: 'log', text: keyMarker('END') },
+            { type: 'log', text: 'after-key' },
+          ],
+        },
       },
       policy
     );
-    expect(result?.tab.input?.args).toEqual(['--password', '<redacted>', '--verbose', 'on']);
-    expect(result?.tab.run?.error?.stack).toBe('File "<project>/main.py", line 3\n  ~/.cache/x');
+    const interleaved = sanitizeWorkbenchTab(
+      {
+        ...scratchpad,
+        run: {
+          status: 'success',
+          console: [
+            { type: 'log', text: `${keyMarker('BEGIN')} a ${keyMarker('END')} ${keyMarker('BEGIN')}` },
+            { type: 'log', text: 'second_key_line_must_redact' },
+            { type: 'log', text: keyMarker('END') },
+          ],
+        },
+      },
+      policy
+    );
+    for (const result of [cut, split]) expect(JSON.stringify(result)).not.toContain('secretkeybody');
+    expect(asDetail(split).run?.console?.at(-1)?.text).toBe('done');
+    expect(JSON.stringify(earlyBegin)).not.toContain('keybody_');
+    expect(asDetail(earlyBegin).run?.console?.at(-1)?.text).toBe('after-key');
+    expect(JSON.stringify(interleaved)).not.toContain('second_key_line_must_redact');
   });
 
-  it('redacts a long identifier-like run in linear time', () => {
+  it('redacts >300-char JWTs in lineValues before clipping and restricts SQL/HTTP workspace payloads', () => {
+    const longJwt = `eyJhbGciOiJIUzI1NiJ9.${'a'.repeat(180)}.${'b'.repeat(160)}`;
+    const jwtTab = sanitizeWorkbenchTab(
+      { ...scratchpad, run: { status: 'success', lineValues: [{ line: 1, value: `tok = "${longJwt}"` }] } },
+      policy
+    );
+    expect(JSON.stringify(jwtTab)).not.toContain('eyJhbGci');
+    expect(asDetail(jwtTab).run?.lineValues?.[0]?.value).toBe('tok = "<redacted>"');
+
+    const sqlTab = sanitizeWorkbenchTab(
+      {
+        id: 'sql-1',
+        title: 'Query',
+        kind: 'sql',
+        language: 'sql',
+        unsaved: false,
+        active: true,
+        content: 'SELECT 1;',
+        input: { stdin: 'leaked' },
+        run: { status: 'success', output: 'rows' },
+        notebookCells: [{ id: 'c1', kind: 'code', language: 'sql', source: 'SELECT 1' }],
+      },
+      policy
+    );
+    expect(sqlTab?.tab).not.toHaveProperty('content');
+    expect(sqlTab?.tab).not.toHaveProperty('input');
+    expect(sqlTab?.tab).not.toHaveProperty('run');
+    expect(sqlTab?.tab).not.toHaveProperty('notebookCells');
+  });
+
+  it('redacts SQL credentials in notebook cells and normalizes Windows and file:// host paths', () => {
+    const nb = sanitizeWorkbenchTab(
+      {
+        id: 'nb-1',
+        title: 'SQL NB',
+        kind: 'notebook',
+        language: 'sql',
+        unsaved: true,
+        active: true,
+        notebookCells: [{ id: 'c1', kind: 'code', language: 'sql', source: "CREATE SECRET s (TYPE S3, SECRET 'super-secret')", status: 'ok', output: 'ok' }],
+      },
+      policy
+    );
+    expect(JSON.stringify(nb)).not.toContain('super-secret');
+
+    const winPolicy = {
+      rootId: 'root-1',
+      isSensitivePath: isLocalMcpSensitivePath,
+      caseInsensitiveHostPaths: true,
+      hostPaths: [
+        { from: 'C:\\Users\\Dev User', to: '~' },
+        { from: 'C:\\Users\\Dev User\\proj', to: '<project>' },
+      ],
+    };
+    const scrubbed = asDetail(
+      sanitizeWorkbenchTab(
+        {
+          ...scratchpad,
+          input: { args: ['--authorization', 'Bearer-short', '--credentials', 'raw-cred'] },
+          run: {
+            status: 'error',
+            error: {
+              message: 'boom',
+              stack: 'c:/users/dev user/proj/app.mjs\nC:\\\\Users\\\\Dev User\\\\.env\nC:\\Users\\Dev User\\sub.txt\nfile:///C:/Users/Dev%20User/proj/mod.mjs',
+            },
+          },
+        },
+        winPolicy
+      )
+    );
+    expect(scrubbed.input?.args).toEqual(['--authorization', '<redacted>', '--credentials', '<redacted>']);
+    expect(scrubbed.run?.error?.stack).toBe('<project>/app.mjs\n~\\\\.env\n~\\sub.txt\n<project>/mod.mjs');
+  });
+
+  it('redacts long identifier-like and --a runs in linear time', () => {
     const started = performance.now();
     sanitizeWorkbenchTab(
-      { ...scratchpad, run: { status: 'success', console: Array.from({ length: 200 }, () => ({ type: 'log', text: 'a'.repeat(2_000) })) } },
+      {
+        ...scratchpad,
+        run: {
+          status: 'success',
+          console: [
+            ...Array.from({ length: 100 }, () => ({ type: 'log', text: 'a'.repeat(2_000) })),
+            ...Array.from({ length: 200 }, () => ({ type: 'log', text: '--a'.repeat(666) })),
+          ],
+        },
+      },
       policy
     );
     expect(performance.now() - started).toBeLessThan(250);

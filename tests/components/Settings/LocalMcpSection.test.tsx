@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import i18next from 'i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -92,5 +92,69 @@ describe('LocalMcpSection', () => {
     await user.click(screen.getByRole('checkbox', { name: /share my open tabs/u }));
     await user.click(screen.getByRole('button', { name: 'Start server' }));
     expect(start).toHaveBeenCalledWith(asRootId('root'), { readOnlySourceAccess: true, shareWorkbench: true });
+  });
+
+  it('clears shareWorkbench when consent is unchecked, resets on external stop, and copies idempotent Claude command', async () => {
+    const user = userEvent.setup();
+    const listeners = new Set<(next: LocalMcpState) => void>();
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+
+    const start = vi.fn(async () => ({
+      ok: true,
+      state: {
+        status: 'running',
+        endpoint: 'http://127.0.0.1:41234/mcp',
+        accessToken: 'tok-123',
+        projectName: 'demo-project',
+        startedAt: '2026-08-01T12:00:00.000Z',
+        requestCount: 0,
+        toolCallCount: 0,
+        tools: ['lingua_project_info', 'lingua_workbench', 'lingua_read_tab'],
+      },
+    }) as const);
+
+    window.lingua = {
+      ...(window.lingua ?? {}),
+      localMcp: {
+        getState: () => new Promise<LocalMcpState>(() => undefined),
+        start,
+        stop: vi.fn(),
+        onStateChanged: handler => {
+          listeners.add(handler);
+          return () => listeners.delete(handler);
+        },
+      },
+    } as LinguaAPI;
+
+    render(<LocalMcpSection />);
+    const consent = screen.getByRole('checkbox', { name: /grants read access/u }) as HTMLInputElement;
+    const share = screen.getByRole('checkbox', { name: /share my open tabs/u }) as HTMLInputElement;
+
+    await user.click(consent);
+    await user.click(share);
+    expect(share.checked).toBe(true);
+    await user.click(consent);
+    expect(share.checked).toBe(false);
+    expect(share.disabled).toBe(true);
+
+    await user.click(consent);
+    await user.click(share);
+    await user.click(screen.getByRole('button', { name: 'Start server' }));
+    await screen.findByText('Connection ready');
+
+    await user.click(screen.getByRole('button', { name: 'Copy Claude Code command' }));
+    expect(writeText).toHaveBeenCalledWith(
+      ' claude mcp remove lingua --scope local; claude mcp add --scope local --transport http lingua http://127.0.0.1:41234/mcp --header "Authorization: Bearer tok-123"'
+    );
+
+    act(() => {
+      for (const listener of listeners) listener({ status: 'stopped', reason: 'project-revoked' });
+    });
+    const consentAfter = (await screen.findByRole('checkbox', { name: /grants read access/u })) as HTMLInputElement;
+    const shareAfter = screen.getByRole('checkbox', { name: /share my open tabs/u }) as HTMLInputElement;
+    expect(consentAfter.checked).toBe(false);
+    expect(shareAfter.checked).toBe(false);
+    expect(shareAfter.disabled).toBe(true);
   });
 });

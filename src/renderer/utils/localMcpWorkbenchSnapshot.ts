@@ -13,6 +13,8 @@ import type {
   LocalMcpWorkbenchAnswer,
   LocalMcpWorkbenchRequest,
 } from '../../shared/localMcp';
+import { withoutConnectionOutputs } from '../../shared/notebook';
+import { isHiddenUndefinedLineResult } from '../hooks/inlineResultVisibility';
 import { useConsoleStore } from '../stores/consoleStore';
 import { getActiveTab, useEditorStore } from '../stores/editorStore';
 import { useNotebookStore } from '../stores/notebookStore';
@@ -38,6 +40,7 @@ function lastRunOf(tab: FileTab): LocalMcpTabSummary['lastRun'] {
 
 function summarize(tab: FileTab, activeTabId: string | null): LocalMcpTabSummary {
   const lastRun = lastRunOf(tab);
+  const outsideProject = Boolean(tab.filePath && (!tab.rootId || !tab.relativePath));
   return {
     id: tab.id,
     title: tab.name,
@@ -45,6 +48,7 @@ function summarize(tab: FileTab, activeTabId: string | null): LocalMcpTabSummary
     language: tab.language,
     ...(tab.relativePath ? { file: tab.relativePath } : {}),
     ...(tab.relativePath && tab.rootId ? { rootId: tab.rootId } : {}),
+    ...(outsideProject ? { outsideProject: true } : {}),
     unsaved: tab.isDirty || !tab.relativePath,
     active: tab.id === activeTabId,
     ...(lastRun ? { lastRun } : {}),
@@ -62,7 +66,8 @@ function inputOf(tab: FileTab): LocalMcpTabDetail['input'] {
 function notebookCells(tabId: string): LocalMcpNotebookCell[] | undefined {
   const state = useNotebookStore.getState().notebooks[tabId];
   if (!state) return undefined;
-  return state.notebook.cells.map(cell =>
+  const safeNotebook = withoutConnectionOutputs(state.notebook);
+  return safeNotebook.cells.map(cell =>
     cell.kind === 'markdown'
       ? { id: cell.id, kind: 'markdown', source: cell.source }
       : {
@@ -91,13 +96,21 @@ function runOf(tab: FileTab, active: boolean, lastRun: LocalMcpTabSummary['lastR
             : []
         )
       : [];
-  // Only the active tab keeps its full result in the store; other tabs keep their last answers.
-  const lineValues = (active ? results.lineResults : (results.tabAnswers[tab.id]?.latest.results ?? []))
-    .filter(result => result.type !== 'magic')
+  const ownsVisible = active && (results.ranCode === null || results.ranCode.tabId === tab.id);
+  // Only the active tab (matching ranCode) keeps its full result in the store; other tabs fall back to kept answers.
+  const rawLineValues =
+    ownsVisible && results.lineResults.length > 0
+      ? results.lineResults
+      : (results.tabAnswers[tab.id]?.latest.results ?? []);
+  const lineValues = rawLineValues
+    .filter(result => !isHiddenUndefinedLineResult(result))
     .map(result => ({ line: result.line, value: result.name ? `${result.name} = ${result.value}` : result.value }));
-  const error = active ? results.error : null;
+  const error = ownsVisible ? results.error : null;
+  const output = ownsVisible ? results.fullOutput : '';
   const status: LocalMcpRunStatus | undefined = lastRun?.status ?? (error ? 'error' : undefined);
   if (!status && consoleLines.length === 0 && lineValues.length === 0) return undefined;
+  const detailsLimitedToActiveTab =
+    !ownsVisible && status !== undefined && !error && consoleLines.length === 0 && !output ? true : undefined;
   return {
     status: status ?? 'success',
     ...(runLog?.runs.at(-1)?.number !== undefined ? { number: runLog.runs.at(-1)!.number } : {}),
@@ -114,7 +127,8 @@ function runOf(tab: FileTab, active: boolean, lastRun: LocalMcpTabSummary['lastR
       : {}),
     ...(consoleLines.length ? { console: consoleLines } : {}),
     ...(lineValues.length ? { lineValues } : {}),
-    ...(active && results.fullOutput ? { output: results.fullOutput } : {}),
+    ...(output ? { output } : {}),
+    ...(detailsLimitedToActiveTab ? { detailsLimitedToActiveTab: true as const } : {}),
   };
 }
 

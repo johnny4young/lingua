@@ -230,6 +230,7 @@ async function startActiveServer(options: StartLocalMcpOptions): Promise<LocalMc
       projectName,
       appVersion: options.appVersion,
       ...(options.queryWorkbench ? { queryWorkbench: options.queryWorkbench } : {}),
+      isServerActive: () => candidate !== null && activeServer === candidate,
       onToolCall: () => {
         if (!candidate || activeServer !== candidate) return;
         candidate.toolCallCount += 1;

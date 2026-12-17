@@ -190,7 +190,7 @@ The Agent Skill and the desktop MCP server solve different problems:
 
 To connect Claude Code, start the server in **Settings › Integrations › Local
 MCP server** and use **Copy Claude Code command**, which runs
-`claude mcp add --transport http lingua <endpoint> --header "Authorization: Bearer <token>"`.
+`claude mcp remove lingua --scope local; claude mcp add --scope local --transport http lingua <endpoint> --header "Authorization: Bearer <token>"`.
 The token changes on every start, so run the copied command again after a
 restart. See [`LOCAL_MCP_SECURITY.md`](LOCAL_MCP_SECURITY.md) for the boundary.
 

@@ -97,4 +97,79 @@ describe('workbench snapshot', () => {
     });
     expect(answerWorkbenchRequest({ kind: 'tab', tabId: 'gone' })).toEqual({ ok: false, reason: 'no-tab' });
   });
+
+  it('preserves magic comments, falls back to tabAnswers on tab switch, and flags limited inactive errors', () => {
+    useEditorStore.setState({
+      tabs: [
+        scratch,
+        { ...file, id: 'file-err', name: 'fail.py', language: 'python', relativePath: 'src/fail.py' },
+        { id: 'ext', name: 'restored.csv', language: 'csv', content: 'secret', isDirty: true, filePath: '/tmp/restored.csv' },
+      ],
+      activeTabId: 'scratch',
+    });
+    useResultStore.setState({
+      ranCode: { tabId: 'other-tab', code: 'x' } as never,
+      tabRuns: {
+        scratch: { count: 1, runs: [{ kind: 'success', number: 1, durationMs: 5 }] },
+        'file-err': { count: 1, runs: [{ kind: 'error', number: 1, durationMs: 7, line: 2 }] },
+      },
+      tabAnswers: {
+        scratch: {
+          latest: {
+            number: 1,
+            results: [
+              { line: 1, value: '42', type: 'magic' },
+              { line: 2, value: 'undefined', type: 'result' },
+            ],
+            sources: {},
+          },
+        },
+      },
+      error: { message: 'Should not leak across tabs', line: 9 },
+      lineResults: [],
+      fullOutput: 'stale output',
+    });
+
+    const listed = answerWorkbenchRequest({ kind: 'tabs' });
+    if (!listed.ok || !('tabs' in listed)) throw new Error('expected tabs');
+    expect(listed.tabs.find(t => t.id === 'ext')?.outsideProject).toBe(true);
+
+    const activeMagic = answerWorkbenchRequest({ kind: 'tab' });
+    if (!activeMagic.ok || !('tab' in activeMagic)) throw new Error('expected tab');
+    expect(activeMagic.tab.run?.lineValues).toEqual([{ line: 1, value: '42' }]);
+    expect(activeMagic.tab.run?.error).toBeUndefined();
+    expect(activeMagic.tab.run?.output).toBeUndefined();
+
+    const inactiveErr = answerWorkbenchRequest({ kind: 'tab', tabId: 'file-err' });
+    if (!inactiveErr.ok || !('tab' in inactiveErr)) throw new Error('expected tab');
+    expect(inactiveErr.tab.run?.status).toBe('error');
+    expect(inactiveErr.tab.run?.detailsLimitedToActiveTab).toBe(true);
+  });
+
+  it('strips remote database outputs from notebook cells', () => {
+    useNotebookStore.setState({
+      notebooks: {
+        nb: {
+          notebook: {
+            version: 1,
+            id: 'nb',
+            title: 'Explore',
+            cells: [
+              {
+                kind: 'code',
+                id: 'sql-1',
+                language: 'sql',
+                source: 'SELECT * FROM users',
+                outputs: [{ kind: 'text', text: 'alice@corp.com', stream: 'stdout', fromConnection: true }],
+                answers: [{ line: 1, text: 'alice@corp.com' }],
+              },
+            ],
+          },
+          cellRunStatus: { 'sql-1': 'ok' },
+        } as never,
+      },
+    });
+    const nb = answerWorkbenchRequest({ kind: 'tab', tabId: 'nb' });
+    expect(JSON.stringify(nb)).not.toContain('alice@corp.com');
+  });
 });

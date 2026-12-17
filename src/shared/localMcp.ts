@@ -42,12 +42,22 @@ export interface LocalMcpTabSummary {
   readonly file?: string;
   /** Sent by the renderer so main can tell project files from others; never returned to clients. */
   readonly rootId?: string;
+  /** Sent by the renderer when a tab carries an external disk path without an approved rootId; never returned to clients. */
+  readonly outsideProject?: boolean;
   readonly unsaved: boolean;
   readonly active: boolean;
   readonly lastRun?: { readonly status: LocalMcpRunStatus; readonly durationMs?: number; readonly line?: number };
   /** Set by main when the tab's text and run are not shared. */
   readonly withheld?: 'sensitive-path' | 'outside-project';
 }
+
+/** Anonymous stub returned for an active tab outside the approved project (no title, path, or run). */
+interface LocalMcpOutsideProjectTab {
+  readonly active: boolean;
+  readonly withheld: 'outside-project';
+}
+
+export type LocalMcpWorkbenchListedTab = LocalMcpTabSummary | LocalMcpOutsideProjectTab;
 
 export interface LocalMcpConsoleLine {
   readonly type: 'log' | 'warn' | 'error' | 'info' | 'result';
@@ -78,8 +88,12 @@ export interface LocalMcpTabDetail extends LocalMcpTabSummary {
     /** Inline values Lingua shows next to each line, from the latest run. */
     readonly lineValues?: readonly { readonly line: number; readonly value: string }[];
     readonly output?: string;
+    /** True when the tab is inactive so its error, full output, or console are omitted. */
+    readonly detailsLimitedToActiveTab?: true;
   };
 }
+
+export type LocalMcpTabDetailResult = LocalMcpTabDetail | LocalMcpOutsideProjectTab;
 
 export type LocalMcpWorkbenchAnswer =
   | { readonly ok: true; readonly tabs: readonly LocalMcpTabSummary[] }

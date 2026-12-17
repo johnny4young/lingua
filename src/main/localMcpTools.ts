@@ -50,6 +50,7 @@ interface LocalMcpToolContext {
   readonly appVersion: string;
   readonly onToolCall: (name: LocalMcpToolName) => void;
   readonly queryWorkbench?: (request: LocalMcpWorkbenchRequest) => Promise<LocalMcpWorkbenchAnswer>;
+  readonly isServerActive?: () => boolean;
 }
 
 interface ProjectTreeEntry {
@@ -379,30 +380,44 @@ export function registerLocalMcpTools(server: McpServer, context: LocalMcpToolCo
   if (!queryWorkbench) return;
 
   // Output names the project as <project> and the home folder as ~, so stack frames do not reveal host paths.
-  async function workbenchPolicy(tab?: unknown): Promise<WorkbenchPolicy> {
-    const hostPaths: Array<{ from: string; to: string }> = [{ from: os.homedir(), to: '~' }];
+  async function workbenchPolicy(tabsOrTab?: unknown): Promise<WorkbenchPolicy | null> {
     const root = await resolveCapabilityPath(context.rootId, '', 'read');
-    if (root.ok) {
-      hostPaths.push({ from: root.absolutePath, to: '<project>' });
-      const canonical = await realpath(root.absolutePath).catch(() => root.absolutePath);
-      if (canonical !== root.absolutePath) hostPaths.push({ from: canonical, to: '<project>' });
-    }
-    // A tab opened through an in-project alias of a secret file is checked by its canonical path.
-    let aliasSensitive = false;
-    const wire = tab as { file?: unknown; rootId?: unknown } | undefined;
-    if (typeof wire?.file === 'string' && wire.rootId === context.rootId) {
-      aliasSensitive = await resolveReadablePath(context.rootId, wire.file).then(
-        () => false,
-        (error: unknown) => error instanceof Error && error.message === 'sensitive-path'
-      );
+    if (!root.ok) return null;
+    const home = os.homedir();
+    const homeReal = await realpath(home).catch(() => home);
+    const hostPaths: Array<{ from: string; to: string }> = [
+      { from: home, to: '~' },
+      ...(homeReal !== home ? [{ from: homeReal, to: '~' }] : []),
+      { from: root.rootPath, to: '<project>' },
+      ...(root.absolutePath !== root.rootPath ? [{ from: root.absolutePath, to: '<project>' }] : []),
+    ];
+    // Any tab claiming a project file is verified against resolveReadablePath; non-sensitive rejections fail closed as outside-project.
+    const sensitiveFiles = new Set<string>();
+    const outsideFiles = new Set<string>();
+    const candidates = Array.isArray(tabsOrTab) ? tabsOrTab : tabsOrTab ? [tabsOrTab] : [];
+    for (const candidate of candidates) {
+      const wire = candidate as { file?: unknown; rootId?: unknown } | undefined;
+      if (typeof wire?.file === 'string' && wire.rootId === context.rootId) {
+        try {
+          await resolveReadablePath(context.rootId, wire.file);
+        } catch (error) {
+          if (error instanceof Error && error.message === 'sensitive-path') {
+            sensitiveFiles.add(wire.file);
+          } else {
+            outsideFiles.add(wire.file);
+          }
+        }
+      }
     }
     return {
       rootId: context.rootId,
-      isSensitivePath: relativePath => aliasSensitive || isLocalMcpSensitivePath(relativePath),
+      isSensitivePath: relativePath => sensitiveFiles.has(relativePath) || isLocalMcpSensitivePath(relativePath),
+      isOutsideProject: relativePath => outsideFiles.has(relativePath),
       hostPaths,
     };
   }
   const unavailable = 'Lingua could not read its window right now. Ask the user to keep Lingua open and try again.';
+  const revoked = 'The approved Lingua project is no longer available.';
 
   server.registerTool(
     'lingua_workbench',
@@ -415,8 +430,11 @@ export function registerLocalMcpTools(server: McpServer, context: LocalMcpToolCo
     async () => {
       context.onToolCall('lingua_workbench');
       const answer = await queryWorkbench({ kind: 'tabs' });
+      if (context.isServerActive && !context.isServerActive()) return errorResult(unavailable);
       if (!answer.ok || !('tabs' in answer)) return errorResult(unavailable);
-      return textResult(sanitizeWorkbenchTabs(answer.tabs, await workbenchPolicy()));
+      const policy = await workbenchPolicy(answer.tabs);
+      if (!policy) return errorResult(revoked);
+      return textResult(sanitizeWorkbenchTabs(answer.tabs, policy));
     }
   );
 
@@ -425,18 +443,21 @@ export function registerLocalMcpTools(server: McpServer, context: LocalMcpToolCo
     {
       title: 'Read a Lingua tab and its latest run',
       description:
-        'Read one Lingua tab as the user sees it: the current buffer text including unsaved edits, the stdin and arguments of its last run, and that run\'s status, error with line and stack, console output and inline line values. Notebook tabs return their cells with outputs. Omit tabId for the active tab. Secrets in code and output are replaced with <redacted>.',
+        'Read one Lingua tab as the user sees it: code tabs return the current buffer including unsaved edits, stdin, arguments, error with line and stack, console output and inline line values; notebook tabs return their cells with outputs; SQL, HTTP and utility tabs return summary metadata only. Omit tabId for the active tab. Secrets in code and output are replaced with <redacted>.',
       inputSchema: z.object({ tabId: z.string().min(1).max(200).optional() }),
       annotations: { ...readOnlyAnnotations, idempotentHint: false },
     },
     async ({ tabId }) => {
       context.onToolCall('lingua_read_tab');
       const answer = await queryWorkbench({ kind: 'tab', ...(tabId ? { tabId } : {}) });
+      if (context.isServerActive && !context.isServerActive()) return errorResult(unavailable);
       if (!answer.ok) {
         return errorResult(answer.reason === 'no-tab' ? 'No such tab is open in Lingua. List tabs with lingua_workbench.' : unavailable);
       }
       if (!('tab' in answer)) return errorResult(unavailable);
-      const sanitized = sanitizeWorkbenchTab(answer.tab, await workbenchPolicy(answer.tab));
+      const policy = await workbenchPolicy(answer.tab);
+      if (!policy) return errorResult(revoked);
+      const sanitized = sanitizeWorkbenchTab(answer.tab, policy);
       if (!sanitized) return errorResult(unavailable);
       return textResult(sanitized);
     }
