@@ -311,7 +311,8 @@ Replay is intentionally fail-closed:
   TypeScript `node` mode, and `worker` mode stays CommonJS.
 - Rust Capsules compile with `--edition 2024` when `rustc` reports 1.85 or
   newer and `--edition 2021` otherwise, matching `lingua run` and the desktop
-  app's Auto setting.
+  app's Auto setting. The CLI always uses that Auto rule, so a Capsule recorded
+  on desktop with a fixed edition may replay differently.
 - A missing host runtime exits with code 3 instead of pretending the replay
   completed.
 - A successful replay may still report `comparison.matches: false`; output

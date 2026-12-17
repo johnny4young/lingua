@@ -299,7 +299,6 @@ async function stageCompiledSource(
   programArgs: ReadonlyArray<string>,
   env: NodeJS.ProcessEnv
 ): Promise<CliExecutionPlan> {
-  const rustc = language === 'rust' ? await resolveRustCompiler(env, os.tmpdir()) : null;
   const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), `lingua-cli-${language}-`));
   const safeName = path.basename(filename) || (language === 'go' ? 'main.go' : 'main.rs');
   const sourcePath = path.join(temporaryRoot, safeName);
@@ -324,6 +323,7 @@ async function stageCompiledSource(
       ],
     };
   }
+  const rustc = await resolveRustCompiler(env, os.tmpdir());
   const binary = path.join(temporaryRoot, process.platform === 'win32' ? 'program.exe' : 'program');
   return {
     displayTarget,
@@ -332,8 +332,8 @@ async function stageCompiledSource(
     cleanupPaths: [temporaryRoot],
     steps: [
       {
-        command: rustc!.command,
-        args: [...rustc!.editionArgs, sourcePath, '-o', binary],
+        command: rustc.command,
+        args: [...rustc.editionArgs, sourcePath, '-o', binary],
         kind: 'prepare',
       },
       { command: binary, args: [...programArgs], kind: 'execute' },
