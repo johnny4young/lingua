@@ -15,6 +15,10 @@ function startFailureKey(reason: LocalMcpStartFailureReason): string {
   return `settings.localMcp.error.${reason}`;
 }
 
+function claudeCodeCommand(state: LocalMcpRunningState): string {
+  return `claude mcp add --transport http lingua ${state.endpoint} --header "Authorization: Bearer ${state.accessToken}"`;
+}
+
 function connectionConfig(state: LocalMcpRunningState): string {
   return JSON.stringify(
     {
@@ -34,9 +38,10 @@ export function LocalMcpSection() {
   const currentProject = useProjectStore(state => state.currentProject);
   const [serverState, setServerState] = useState<LocalMcpState>({ status: 'stopped' });
   const [acknowledged, setAcknowledged] = useState(false);
+  const [shareWorkbench, setShareWorkbench] = useState(false);
   const [busy, setBusy] = useState(false);
   const [revealed, setRevealed] = useState(false);
-  const [copied, setCopied] = useState<'endpoint' | 'token' | 'config' | null>(null);
+  const [copied, setCopied] = useState<'endpoint' | 'token' | 'config' | 'command' | null>(null);
   const [errorKey, setErrorKey] = useState<string | null>(null);
 
   useEffect(() => {
@@ -59,7 +64,7 @@ export function LocalMcpSection() {
     [serverState]
   );
 
-  const copy = async (kind: 'endpoint' | 'token' | 'config', value: string) => {
+  const copy = async (kind: 'endpoint' | 'token' | 'config' | 'command', value: string) => {
     try {
       await navigator.clipboard.writeText(value);
       setCopied(kind);
@@ -76,6 +81,7 @@ export function LocalMcpSection() {
     try {
       const result = await bridge.start(currentProject.rootId, {
         readOnlySourceAccess: true,
+        ...(shareWorkbench ? { shareWorkbench: true } : {}),
       });
       if (result.ok) {
         setServerState(result.state);
@@ -96,6 +102,7 @@ export function LocalMcpSection() {
     try {
       setServerState(await bridge.stop());
       setAcknowledged(false);
+      setShareWorkbench(false);
       setRevealed(false);
     } catch {
       setErrorKey('settings.localMcp.error.unavailable');
@@ -118,9 +125,12 @@ export function LocalMcpSection() {
             label={t('settings.localMcp.status.label')}
             description={
               serverState.status === 'running'
-                ? t('settings.localMcp.status.runningHint', {
-                    project: serverState.projectName,
-                  })
+                ? t(
+                    serverState.tools.includes('lingua_workbench')
+                      ? 'settings.localMcp.status.runningWorkbenchHint'
+                      : 'settings.localMcp.status.runningHint',
+                    { project: serverState.projectName }
+                  )
                 : t('settings.localMcp.status.stoppedHint')
             }
             control={
@@ -193,6 +203,16 @@ export function LocalMcpSection() {
                 <button
                   type="button"
                   className="button-secondary"
+                  onClick={() => void copy('command', claudeCodeCommand(serverState))}
+                >
+                  {copied === 'command' ? <Check size={12} /> : <Copy size={12} />}
+                  {copied === 'command'
+                    ? t('settings.localMcp.connection.copied')
+                    : t('settings.localMcp.connection.copyClaudeCommand')}
+                </button>
+                <button
+                  type="button"
+                  className="button-secondary"
                   onClick={() => void copy('config', config)}
                 >
                   {copied === 'config' ? <Check size={12} /> : <Copy size={12} />}
@@ -230,6 +250,24 @@ export function LocalMcpSection() {
                 </span>
                 <span className="mt-1 block text-caption leading-relaxed text-fg-subtle">
                   {t('settings.localMcp.consent.hint')}
+                </span>
+              </span>
+            </label>
+            <label className="mt-3 flex cursor-pointer items-start gap-3">
+              <input
+                type="checkbox"
+                className="mt-0.5 size-4 accent-accent"
+                checked={shareWorkbench}
+                onChange={event => setShareWorkbench(event.target.checked)}
+                disabled={desktopUnavailable || projectUnavailable || busy || !acknowledged}
+                data-testid="local-mcp-share-workbench"
+              />
+              <span>
+                <span className="block text-body font-medium text-fg-base">
+                  {t('settings.localMcp.workbench.label')}
+                </span>
+                <span className="mt-1 block text-caption leading-relaxed text-fg-subtle">
+                  {t('settings.localMcp.workbench.hint')}
                 </span>
               </span>
             </label>

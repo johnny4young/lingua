@@ -10,10 +10,13 @@ import {
 } from '@modelcontextprotocol/node';
 import {
   LOCAL_MCP_TOOL_NAMES,
+  LOCAL_MCP_WORKBENCH_TOOL_NAMES,
   type LocalMcpRunningState,
   type LocalMcpStartResult,
   type LocalMcpState,
   type LocalMcpStopReason,
+  type LocalMcpWorkbenchAnswer,
+  type LocalMcpWorkbenchRequest,
 } from '../shared/localMcp';
 import type { RootId } from '../shared/fs/brandedIds';
 import { lookupRoot, resolveCapabilityPath } from './ipc/projectCapabilities';
@@ -32,6 +35,8 @@ interface StartLocalMcpOptions {
   readonly acknowledged: boolean;
   readonly isOwnerAlive: () => boolean;
   readonly onStateChanged: (state: LocalMcpState) => void;
+  /** Present only when the user also acknowledged sharing the workbench. */
+  readonly queryWorkbench?: (request: LocalMcpWorkbenchRequest) => Promise<LocalMcpWorkbenchAnswer>;
 }
 
 interface ActiveLocalMcpServer {
@@ -45,6 +50,7 @@ interface ActiveLocalMcpServer {
   readonly sockets: Set<Socket>;
   readonly closeHandler: () => Promise<void>;
   readonly onStateChanged: (state: LocalMcpState) => void;
+  readonly sharesWorkbench: boolean;
   requestCount: number;
   toolCallCount: number;
   activeRequests: number;
@@ -71,7 +77,7 @@ function runningState(server: ActiveLocalMcpServer): LocalMcpRunningState {
     startedAt: server.startedAt,
     requestCount: server.requestCount,
     toolCallCount: server.toolCallCount,
-    tools: LOCAL_MCP_TOOL_NAMES,
+    tools: server.sharesWorkbench ? [...LOCAL_MCP_TOOL_NAMES, ...LOCAL_MCP_WORKBENCH_TOOL_NAMES] : LOCAL_MCP_TOOL_NAMES,
   };
 }
 
@@ -214,14 +220,16 @@ async function startActiveServer(options: StartLocalMcpOptions): Promise<LocalMc
     const server = new McpServer(
       { name: 'lingua-local', version: options.appVersion },
       {
-        instructions:
-          'Read-only access to the single project explicitly approved in Lingua. Never assume write, execution, network, binary, or secret-file access.',
+        instructions: options.queryWorkbench
+          ? 'Read-only access to the single project approved in Lingua and to what its window shows: open tabs, unsaved buffers and their latest run output. When the user mentions something they see or ran in Lingua, start with lingua_workbench. Never assume write, execution, network, binary, or secret-file access.'
+          : 'Read-only access to the single project explicitly approved in Lingua. Never assume write, execution, network, binary, or secret-file access.',
       }
     );
     registerLocalMcpTools(server, {
       rootId: options.rootId,
       projectName,
       appVersion: options.appVersion,
+      ...(options.queryWorkbench ? { queryWorkbench: options.queryWorkbench } : {}),
       onToolCall: () => {
         if (!candidate || activeServer !== candidate) return;
         candidate.toolCallCount += 1;
@@ -308,6 +316,7 @@ async function startActiveServer(options: StartLocalMcpOptions): Promise<LocalMc
       sockets,
       closeHandler: () => mcpHandler.close(),
       onStateChanged: options.onStateChanged,
+      sharesWorkbench: options.queryWorkbench !== undefined,
       requestCount: 0,
       toolCallCount: 0,
       activeRequests: 0,

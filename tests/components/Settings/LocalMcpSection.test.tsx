@@ -58,8 +58,12 @@ describe('LocalMcpSection', () => {
     render(<LocalMcpSection />);
     const startButton = screen.getByRole('button', { name: 'Start server' });
     expect(startButton.hasAttribute('disabled')).toBe(true);
-    await user.click(screen.getByRole('checkbox'));
+    const share = screen.getByRole('checkbox', { name: /share my open tabs/u });
+    expect(share.hasAttribute('disabled')).toBe(true);
+    await user.click(screen.getByRole('checkbox', { name: /grants read access/u }));
     expect(startButton.hasAttribute('disabled')).toBe(false);
+    // Workbench sharing is a separate opt-in that needs the base acknowledgement first.
+    expect(share.hasAttribute('disabled')).toBe(false);
     await user.click(startButton);
 
     await screen.findByText('Connection ready');
@@ -68,5 +72,25 @@ describe('LocalMcpSection', () => {
 
     await user.click(screen.getByRole('button', { name: 'Stop server' }));
     await waitFor(() => expect(stop).toHaveBeenCalledOnce());
+  });
+
+  it('passes the workbench opt-in to the server', async () => {
+    const user = userEvent.setup();
+    const start = vi.fn(async () => ({ ok: false, reason: 'listen-failed' }) as const);
+    window.lingua = {
+      ...(window.lingua ?? {}),
+      localMcp: {
+        getState: () => new Promise<LocalMcpState>(() => undefined),
+        start,
+        stop: vi.fn(),
+        onStateChanged: () => () => undefined,
+      },
+    } as LinguaAPI;
+
+    render(<LocalMcpSection />);
+    await user.click(screen.getByRole('checkbox', { name: /grants read access/u }));
+    await user.click(screen.getByRole('checkbox', { name: /share my open tabs/u }));
+    await user.click(screen.getByRole('button', { name: 'Start server' }));
+    expect(start).toHaveBeenCalledWith(asRootId('root'), { readOnlySourceAccess: true, shareWorkbench: true });
   });
 });

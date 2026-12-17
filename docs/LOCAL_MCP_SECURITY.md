@@ -53,6 +53,35 @@ The initial tool set is deliberately small:
 | `lingua_read_file`      | Read a UTF-8 text slice from one relative file.           | Bounded offset and byte count; binary and secret-bearing files are refused.                             |
 | `lingua_search_project` | Literal text search below a relative path.                | Bounded query, files, file size, matches per file, and total results; secret-bearing paths are omitted. |
 
+## Workbench context (separate opt-in)
+
+A second checkbox, available only after the read-access acknowledgement, also
+shares what the owner window shows. Without it these tools are not registered.
+
+| Tool               | Purpose                                                                                                   | Limits                                                                                                           |
+| ------------------ | --------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `lingua_workbench` | List open tabs with kind, language, project-relative file, unsaved state and how the latest run ended.    | 100 tabs; no absolute path or `rootId`.                                                                          |
+| `lingua_read_tab`  | Read one tab: current buffer (unsaved edits included), notebook cells, last run stdin/arguments, error, console and inline values. | 64 KiB buffer, 200 console lines, 300 inline values, 8 KiB stdin, 32 arguments; secret-bearing files are withheld. |
+
+Main asks the owner renderer over a one-shot request id and accepts the answer
+only from that same `webContents`, with a 3-second timeout and at most eight
+pending queries. The renderer supplies data it already holds; main owns the
+policy. It drops unknown fields and enum values, applies every bound above, and
+runs the shared code and output redactors (`redactSecretsFromCode`,
+`redactSecretsFromOutput`) before anything leaves the process. A tab whose file
+or title matches the secret-path policy returns its metadata with
+`withheld: "sensitive-path"` and no text or output.
+
+| Threat                                                 | Boundary or mitigation                                                                                                                      |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Unsaved buffers or output contain pasted credentials   | Key and token patterns, secret-named assignments, `key=value` pairs and URL passwords are replaced with `<redacted>`; the count is returned. |
+| An `.env` or key file is open in an editor tab         | The secret-path policy applies to the tab's project-relative file and title; its text and run are withheld.                                  |
+| Another window or a forged IPC call answers the query  | Answers are matched by random request id and accepted only from the window that was asked.                                                   |
+| A hung renderer stalls the client                      | Queries resolve as unavailable after 3 seconds; a tool error tells the client to keep Lingua open.                                          |
+
+Redaction is pattern-based. Output can still contain private data that does not
+look like a secret, which the consent copy states.
+
 Tool failures return stable, non-sensitive messages. They never include an
 absolute path, bearer token, `rootId`, raw exception stack, or file contents
 outside a successful bounded read/search result.

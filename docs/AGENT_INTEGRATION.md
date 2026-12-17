@@ -182,7 +182,17 @@ The Agent Skill and the desktop MCP server solve different problems:
 - `lingua-verify` helps shell-capable coding agents invoke the existing CLI and
   understand its evidence.
 - Lingua Desktop's local MCP server provides a loopback, session-only,
-  read-only view of one explicitly approved project.
+  read-only view of one explicitly approved project. With the workbench opt-in
+  it also shows what you see in Lingua: open tabs, unsaved scratchpads and
+  notebooks, and each tab's last run with its stdin, arguments, error and
+  console. That is the context a shell agent cannot reach, so a request such as
+  "it crashes when I run it in Lingua" needs no copy and paste.
+
+To connect Claude Code, start the server in **Settings › Integrations › Local
+MCP server** and use **Copy Claude Code command**, which runs
+`claude mcp add --transport http lingua <endpoint> --header "Authorization: Bearer <token>"`.
+The token changes on every start, so run the copied command again after a
+restart. See [`LOCAL_MCP_SECURITY.md`](LOCAL_MCP_SECURITY.md) for the boundary.
 
 This plugin does not bundle `mcp.json`. A future stdio MCP adapter must justify
 its additional maintenance and define a separate permission boundary before it

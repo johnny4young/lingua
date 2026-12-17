@@ -92,6 +92,9 @@ const localMcp: LocalMcpBridge = {
     typedInvoke('local-mcp:start', rootId, acknowledgement),
   stop: () => typedInvoke('local-mcp:stop'),
   onStateChanged: handler => typedOn('local-mcp:state-changed', handler),
+  onWorkbenchQuery: handler => typedOn('local-mcp:workbench-query', handler),
+  answerWorkbenchQuery: (requestId, answer) =>
+    typedInvoke('local-mcp:workbench-response', requestId, answer),
 };
 
 const pythonDebugger: PythonDebuggerBridge = {

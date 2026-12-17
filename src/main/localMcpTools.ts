@@ -2,7 +2,8 @@ import { open, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
-import type { LocalMcpToolName } from '../shared/localMcp';
+import type { LocalMcpToolName, LocalMcpWorkbenchAnswer, LocalMcpWorkbenchRequest } from '../shared/localMcp';
+import { sanitizeWorkbenchTab, sanitizeWorkbenchTabs } from './localMcpWorkbench';
 import { resolveCapabilityPath } from './ipc/projectCapabilities';
 import { searchProjectText } from './ipc/fs/projectTextSearch';
 import { shouldHide } from './ipc/fs/fsShared';
@@ -47,6 +48,7 @@ interface LocalMcpToolContext {
   readonly projectName: string;
   readonly appVersion: string;
   readonly onToolCall: (name: LocalMcpToolName) => void;
+  readonly queryWorkbench?: (request: LocalMcpWorkbenchRequest) => Promise<LocalMcpWorkbenchAnswer>;
 }
 
 interface ProjectTreeEntry {
@@ -182,7 +184,13 @@ export function registerLocalMcpTools(server: McpServer, context: LocalMcpToolCo
         projectName: context.projectName,
         server: { name: 'Lingua', version: context.appVersion },
         access: 'read-only',
-        capabilities: ['project-info', 'list-files', 'read-text-file', 'literal-search'],
+        capabilities: [
+          'project-info',
+          'list-files',
+          'read-text-file',
+          'literal-search',
+          ...(context.queryWorkbench ? ['workbench-tabs', 'read-tab'] : []),
+        ],
         exclusions: ['writes', 'execution', 'network', 'known-secret-files', 'binary-files'],
       });
     }
@@ -363,6 +371,48 @@ export function registerLocalMcpTools(server: McpServer, context: LocalMcpToolCo
         }
         return errorResult('The requested project path is unavailable or not authorized.');
       }
+    }
+  );
+
+  const queryWorkbench = context.queryWorkbench;
+  if (!queryWorkbench) return;
+  const unavailable = 'Lingua could not read its window right now. Ask the user to keep Lingua open and try again.';
+
+  server.registerTool(
+    'lingua_workbench',
+    {
+      title: 'Lingua open tabs',
+      description:
+        'List the tabs open in Lingua right now: scratchpads and unsaved buffers that exist only in the app, project files, notebooks, and SQL/HTTP workspaces, with which one is active and how its latest run ended. Use it when the user refers to code, output or an error they see in Lingua, then read the tab with lingua_read_tab.',
+      annotations: { ...readOnlyAnnotations, idempotentHint: false },
+    },
+    async () => {
+      context.onToolCall('lingua_workbench');
+      const answer = await queryWorkbench({ kind: 'tabs' });
+      if (!answer.ok || !('tabs' in answer)) return errorResult(unavailable);
+      return textResult(sanitizeWorkbenchTabs(answer.tabs, isLocalMcpSensitivePath));
+    }
+  );
+
+  server.registerTool(
+    'lingua_read_tab',
+    {
+      title: 'Read a Lingua tab and its latest run',
+      description:
+        'Read one Lingua tab as the user sees it: the current buffer text including unsaved edits, the stdin and arguments of its last run, and that run\'s status, error with line and stack, console output and inline line values. Notebook tabs return their cells with outputs. Omit tabId for the active tab. Secrets in code and output are replaced with <redacted>.',
+      inputSchema: z.object({ tabId: z.string().min(1).max(200).optional() }),
+      annotations: { ...readOnlyAnnotations, idempotentHint: false },
+    },
+    async ({ tabId }) => {
+      context.onToolCall('lingua_read_tab');
+      const answer = await queryWorkbench({ kind: 'tab', ...(tabId ? { tabId } : {}) });
+      if (!answer.ok) {
+        return errorResult(answer.reason === 'no-tab' ? 'No such tab is open in Lingua. List tabs with lingua_workbench.' : unavailable);
+      }
+      if (!('tab' in answer)) return errorResult(unavailable);
+      const sanitized = sanitizeWorkbenchTab(answer.tab, isLocalMcpSensitivePath);
+      if (!sanitized) return errorResult(unavailable);
+      return textResult(sanitized);
     }
   );
 }
