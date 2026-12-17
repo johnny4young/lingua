@@ -82,6 +82,7 @@ pnpm run check:website-audit
 pnpm run build:web
 pnpm run smoke:desktop:stagewright
 pnpm run smoke:desktop:fs-ipc
+pnpm run smoke:desktop:local-mcp
 pnpm run smoke:desktop
 ```
 
@@ -112,6 +113,7 @@ reference for what each command owns.
 | `smoke:project-templates`    | Materializes, installs, and executes every curated multi-file project template, then writes a diagnostic JSON artifact.                                                                                                              |
 | `smoke:desktop:stagewright`  | Lightweight Electron Stagewright MCP desktop UI launch/snapshot/console-error smoke.                                                                                                                                                 |
 | `smoke:desktop:fs-ipc`      | Real main/preload filesystem boundary smoke for malformed payload rejection and valid file/watch recovery; build desktop bundles first.                                                                                                |
+| `smoke:desktop:local-mcp`   | Real Electron local MCP smoke: seeds a failing run with an input set and an open `.env`, checks the workbench tools stay off without the opt-in, then reads tabs through an MCP client and asserts redaction, withholding and no host paths; `--keep-alive <file>` leaves the app running for an AI client. Build desktop bundles first. |
 | `smoke:desktop`              | Full desktop smoke flow against the dev server.                                                                                                                                                                                      |
 | `smoke:desktop:offline`      | Desktop smoke with non-loopback network requests blocked.                                                                                                                                                                            |
 | `smoke:desktop:packaged`     | Release-blocking packaged-app smoke against the host-native app under `out-builder`.                                                                                                                                                 |

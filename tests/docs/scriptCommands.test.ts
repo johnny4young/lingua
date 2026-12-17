@@ -105,6 +105,7 @@ describe('Script naming docs guard', () => {
       'smoke:desktop',
       'smoke:desktop:stagewright',
       'smoke:desktop:fs-ipc',
+      'smoke:desktop:local-mcp',
       // runtime-asset lock + offline desktop smoke
       'smoke:desktop:offline',
       // Packaged desktop smoke (release-blocking)
