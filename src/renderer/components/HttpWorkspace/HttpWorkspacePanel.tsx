@@ -160,6 +160,7 @@ const SPLITS = {
 // tab owns the editor area and Stop must still cancel requests, pipelines,
 // chains, and pending origin confirmations afterwards.
 const httpRunState: {
+  runEpoch: number;
   abort: AbortController | null;
   pipelineRunning: boolean;
   pipelineCancelled: boolean;
@@ -169,6 +170,7 @@ const httpRunState: {
   chainRunningFor: string | null;
   confirm: ((send: boolean) => void) | null;
 } = {
+  runEpoch: 0,
   abort: null,
   pipelineRunning: false,
   pipelineCancelled: false,
@@ -194,13 +196,16 @@ function setSharedPipelineRun(run: HttpPipelineRunSnapshot | null): void {
 
 /** Test seam — resets module-level run state between cases so an aborted test cannot poison later runs. */
 export function _resetHttpRunStateForTests(): void {
+  httpRunState.runEpoch += 1;
+  httpRunState.pipelineCancelled = true;
+  httpRunState.chainCancelled = true;
+  const pendingConfirm = httpRunState.confirm;
+  httpRunState.confirm = null;
+  pendingConfirm?.(false);
   httpRunState.abort?.abort('reset');
   httpRunState.abort = null;
   httpRunState.pipelineRunning = false;
-  httpRunState.pipelineCancelled = false;
   httpRunState.chainLock = false;
-  httpRunState.chainCancelled = false;
-  httpRunState.confirm = null;
   setSharedChainRunningFor(null);
   setSharedPipelineRun(null);
 }
@@ -508,13 +513,15 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
       if (!options?.skipChain) {
         // One chain at a time: a second click while sources go out is ignored.
         if (httpRunState.chainLock) return null;
+        const epoch = httpRunState.runEpoch;
         httpRunState.chainLock = true;
         httpRunState.chainCancelled = false;
         setSharedChainRunningFor(requestToSend.id);
         try {
           const fresh = await sendChain(requestToSend, options?.forceChain === true);
-          if (!fresh) return null;
+          if (httpRunState.runEpoch !== epoch || !fresh) return null;
           if (!(await confirmOrigin(requestToSend, fresh))) {
+            if (httpRunState.runEpoch !== epoch) return null;
             useUIStore.getState().pushStatusNotice({
               tone: 'info',
               messageKey: 'httpWorkspace.chain.stopped',
@@ -522,9 +529,12 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
             });
             return null;
           }
+          if (httpRunState.runEpoch !== epoch || httpRunState.chainCancelled) return null;
         } finally {
-          httpRunState.chainLock = false;
-          setSharedChainRunningFor(null);
+          if (httpRunState.runEpoch === epoch) {
+            httpRunState.chainLock = false;
+            setSharedChainRunningFor(null);
+          }
         }
         // Something else may have started this request while its sources went out.
         if (useWorkspaceToolStore.getState().executingRequestId === requestToSend.id) return null;
@@ -744,12 +754,14 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
       // cannot reject two clicks in the same event turn. Keep an imperative
       // lock for the runner and release it from every terminal publication.
       if (httpRunState.pipelineRunning) return;
+      const epoch = httpRunState.runEpoch;
       httpRunState.pipelineRunning = true;
       httpRunState.pipelineCancelled = false;
       const startedAt = new Date().toISOString();
       const enabledSteps = pipeline.steps.filter(step => step.enabled);
       const results: HttpPipelineStepResult[] = [];
       const publish = (phase: HttpPipelineRunSnapshot['phase'], activeStepId?: string): void => {
+        if (httpRunState.runEpoch !== epoch) return;
         setSharedPipelineRun({
           pipelineId: pipeline.id,
           startedAt,
@@ -762,6 +774,7 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
       try {
         publish('running', enabledSteps[0]?.id);
         for (const [index, step] of enabledSteps.entries()) {
+          if (httpRunState.runEpoch !== epoch) return;
           if (httpRunState.pipelineCancelled) {
             for (const remaining of enabledSteps.slice(index)) {
               results.push({
@@ -786,6 +799,7 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
           } else {
             // Explicit pipelines keep their own order, so their steps never run tag chains.
             const sent = await handleSend(request, { skipChain: true });
+            if (httpRunState.runEpoch !== epoch) return;
             if (!sent) {
               if (httpRunState.pipelineCancelled) {
                 results.push({
@@ -841,7 +855,9 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
         }
         publish(results.some(result => result.status === 'failed') ? 'failed' : 'completed');
       } finally {
-        httpRunState.pipelineRunning = false;
+        if (httpRunState.runEpoch === epoch) {
+          httpRunState.pipelineRunning = false;
+        }
       }
     },
     [handleSend]

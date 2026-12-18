@@ -357,7 +357,11 @@ export function DependenciesPanel() {
             fireInstallTelemetryFailureReason(track, language, 'unknown');
             return;
           }
-          ensureJsInstallLogSubscription();
+          try {
+            ensureJsInstallLogSubscription();
+          } catch {
+            // Keep install running; a later mount/install retries subscribing.
+          }
           const result = await bridge.installJs(runId, names, filePath ?? '');
           outcome = result.outcome;
           failureReason = result.failureReason;
@@ -457,8 +461,12 @@ export function DependenciesPanel() {
   // active preload bridge. It stays active across tab switches and unmounts
   // so background npm output is never dropped.
   useEffect(() => {
-    ensureJsInstallLogSubscription();
-  }, [tabId]);
+    try {
+      ensureJsInstallLogSubscription();
+    } catch {
+      // Transient preload bridge errors retry on the next mount or install.
+    }
+  }, []);
 
   // Flush a pending batch only when the tab changes or the panel unmounts —
   // otherwise a click inside the coalescing window would never install, while

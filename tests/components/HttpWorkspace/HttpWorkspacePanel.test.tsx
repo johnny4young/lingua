@@ -487,6 +487,7 @@ describe('HttpWorkspacePanel', () => {
 
     await waitFor(() => expect(useWorkspaceToolStore.getState().executingRequestId).toBeNull());
     await waitFor(() => expect(screen.getByTestId('http-pipeline-run')).not.toBeNull());
+    expect(screen.getByTestId('http-pipeline-passed').getAttribute('data-phase')).toBe('cancelled');
     expect(executeHttpRequestMock).toHaveBeenCalledTimes(1);
   });
 

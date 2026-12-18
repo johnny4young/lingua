@@ -129,10 +129,16 @@ export function ensureJsInstallLogSubscription(): void {
     typeof window !== 'undefined' ? window.lingua?.dependencies?.onInstallLogJs : undefined;
   if (typeof onLog !== 'function') return;
   if (subscribedOnInstallLog === onLog) return;
-  unsubscribeInstallLog?.();
+  const prevOff = unsubscribeInstallLog;
   unsubscribeInstallLog = null;
   subscribedOnInstallLog = null;
+  try {
+    prevOff?.();
+  } catch {
+    // Old bridge teardown must not block re-attaching to the active bridge.
+  }
   const off = onLog((event) => {
+    if (!event?.runId || typeof event.chunk !== 'string') return;
     const state = useDependencyDetectionStore.getState();
     for (const [tabId, install] of state.installByTab) {
       if (install.runId === event.runId) {
@@ -142,7 +148,7 @@ export function ensureJsInstallLogSubscription(): void {
     }
   });
   subscribedOnInstallLog = onLog;
-  unsubscribeInstallLog = off;
+  unsubscribeInstallLog = typeof off === 'function' ? off : null;
 }
 
 export const useDependencyDetectionStore = create<DependencyDetectionStateShape>(
@@ -200,15 +206,19 @@ export const useDependencyDetectionStore = create<DependencyDetectionStateShape>
         };
       }),
     clear: () => {
-      unsubscribeInstallLog?.();
+      const prevOff = unsubscribeInstallLog;
       unsubscribeInstallLog = null;
       subscribedOnInstallLog = null;
-      set((state) => {
-        if (state.byTab.size === 0 && state.installByTab.size === 0) {
-          return state;
-        }
-        return { byTab: new Map(), installByTab: new Map() };
-      });
+      try {
+        prevOff?.();
+      } finally {
+        set((state) => {
+          if (state.byTab.size === 0 && state.installByTab.size === 0) {
+            return state;
+          }
+          return { byTab: new Map(), installByTab: new Map() };
+        });
+      }
     },
     startInstall: (tabId, runId, names) =>
       set((state) => {

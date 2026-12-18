@@ -60,7 +60,7 @@ export type ExplainErrorButtonProps =
       readonly code?: string;
     })
   | (ExplainErrorButtonBaseProps & {
-      readonly onOpen?: undefined;
+      readonly onOpen?: (() => void) | undefined;
       readonly code: string;
     });
 
