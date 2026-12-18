@@ -213,7 +213,7 @@ The renderer is intentionally split by feature instead of by component type.
 | [`components/Console/`](components/Console)               | `ConsolePanel.tsx`                                    | Runtime logs, filters, output actions                          |
 | [`components/GuidedTour/`](components/GuidedTour)         | `GuidedTourProvider.tsx`, step helpers                | First-run tour orchestration and target selectors              |
 | [`components/Notebook/`](components/Notebook)             | `NotebookView.tsx`, `NotebookToolbar.tsx`, `NotebookCellList.tsx`, cell rows | Notebook orchestration, toolbar/export lifecycle, virtualized cells, keyboard command mode |
-| [`components/DeveloperUtilities/`](components/DeveloperUtilities) | utility panel files                           | 31 utility panels plus panel-specific validation/output UX. GUI actions to code add Save as JS snippet to a pipeline (`../shared/utilityPipelineJs.ts`), and the launcher list (`UtilityLauncherList.tsx`) heads with the clipboard tools and their previews from `hooks/useClipboardSuggestion.ts` and `launcherPreviews.ts` and adds Send output to cards (`SendOutputCards.tsx`, ranked and previewed in `sendTargets.ts`) with step controls; Insert at cursor and Open as JSON tab under the cards hand the output back to the editor (`EditorHandoffRow.tsx`, `editorHandoff.tsx`; the insert reads the cursor `CodeEditor` records in `runtime/editorAccess.ts` and is queued in `runtime/editorInsert.ts`, which `CodeEditor` applies once it shows the tab) |
+| [`components/DeveloperUtilities/`](components/DeveloperUtilities) | utility panel files                           | 31 utility panels plus panel-specific validation/output UX. GUI actions to code add Save as JS snippet to a pipeline (`../shared/utilityPipelineJs.ts`), and the launcher list (`UtilityLauncherList.tsx`) heads with the clipboard tools and their previews from `hooks/useClipboardSuggestion.ts` and `launcherPreviews.ts` and adds Send output to cards (`SendOutputCards.tsx`, ranked and previewed in `sendTargets.ts`) with step controls; Insert at cursor and Open as JSON tab under the cards hand the output back to the editor (`EditorHandoffRow.tsx`, `editorHandoff.tsx`; the insert reads the cursor `CodeEditor` records in `runtime/editorAccess.ts` and is queued in `runtime/editorInsert.ts`, which `CodeEditor` applies once it shows the tab). Desktop builds expose `PopoutUtilityButton.tsx` to detach any tool into `UtilityPopoutApp.tsx` via the lazy `?utility-popout=<id>` route |
 | [`components/Dependencies/`](components/Dependencies)     | `DependenciesPanel.tsx`                               | JS/TS and Python dependency detection/install surfaces          |
 | [`components/BrowserPreview/`](components/BrowserPreview) | `BrowserPreviewPanel.tsx`                             | Iframe preview panel and active iframe bridge integration       |
 
@@ -691,12 +691,13 @@ collection state:
   dispatcher. Web runs browser `fetch` / `WebSocket`; desktop delegates through
   the optional preload bridge to the lifecycle-owned main-process HTTP handlers.
   SSE/WebSocket progress is bounded and scrubbed before the panel renders it.
-- [`../main/httpProxy.ts`](../main/httpProxy.ts) and
-  [`../main/httpWebSocket.ts`](../main/httpWebSocket.ts) own desktop networking:
+- [`../node/httpProxy.ts`](../node/httpProxy.ts) and
+  [`../main/httpWebSocket.ts`](../main/httpWebSocket.ts) own desktop networking
+  (with `httpProxy.ts` shared by `lingua-cli`):
   scheme checks, every-hop SSRF validation, DNS-pinned sockets, redirect and
   credential policy, timeout/cancel, and byte/message ceilings. Both validate
   destinations through the shared
-  [`../main/networkTargetPolicy.ts`](../main/networkTargetPolicy.ts) leaf. Renderer code
+  [`../node/networkTargetPolicy.ts`](../node/networkTargetPolicy.ts) leaf. Renderer code
   must not add a desktop-only direct network path around this bridge.
 - [`../shared/httpWorkspaceCurl.ts`](../shared/httpWorkspaceCurl.ts) owns
   shell-safe cURL serialization and request-body fidelity. Copy surfaces import
@@ -889,7 +890,7 @@ Use the closest store that already owns the product concept instead of adding cr
 | [projectSearchStore.ts](stores/projectSearchStore.ts) / [projectReplaceStore.ts](stores/projectReplaceStore.ts) | project-wide search and replacement sessions |
 | [snippetsStore.ts](stores/snippetsStore.ts), [recipeStore.ts](stores/recipeStore.ts), [lessonProgressStore.ts](stores/lessonProgressStore.ts) | user-created snippets, built-in recipe state, guided lesson progress |
 | [trustEventStore.ts](stores/trustEventStore.ts) | Privacy + Trust event ledger surfaced in Settings                  |
-| [utilityWorkspaceStore.ts](stores/utilityWorkspaceStore.ts), [utilityHistoryStore.ts](stores/utilityHistoryStore.ts), [utilityOutputStore.ts](stores/utilityOutputStore.ts), [utilityPipelineStore.ts](stores/utilityPipelineStore.ts), [utilityPipelineSend.ts](stores/utilityPipelineSend.ts) | Developer Utilities activation, history, output, and pipeline state |
+| [utilityWorkspaceStore.ts](stores/utilityWorkspaceStore.ts), [utilityHistoryStore.ts](stores/utilityHistoryStore.ts), [utilityOutputStore.ts](stores/utilityOutputStore.ts), [utilityPipelineStore.ts](stores/utilityPipelineStore.ts), [utilityPipelineSend.ts](stores/utilityPipelineSend.ts), [utilityPopoutStore.ts](stores/utilityPopoutStore.ts) | Developer Utilities activation, history, output, pipeline, and desktop pop-out window state |
 | [aiConfigStore.ts](stores/aiConfigStore.ts) | AI config on its own isolated `lingua-ai` persist boundary (v2): `mode` plus a Local and a My endpoint profile, with `endpoint`/`apiKey`/`model` derived from the active one; v1 migrates by host. Kept out of the settings blob/exports/capsules/telemetry; on desktop the My endpoint key lives in the encrypted secret vault and is omitted from the blob |
 | [aiExplainCodeStore.ts](stores/aiExplainCodeStore.ts) | single open-request slot for the "Explain this code" dialog so the editor context-menu action and the command palette open the same consent-first dialog (`AiExplainCodeHost`); session-only |
 | [aiEditSelectionStore.ts](stores/aiEditSelectionStore.ts) | single open-request slot for Edit with AI (`AiEditSelectionHost`): the file, the span, and the model URI and version Accept must still match; session-only |

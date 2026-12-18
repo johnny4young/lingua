@@ -25,6 +25,7 @@ import { curlImporterAdapter } from './curlImporter';
 import { ipynbImporterAdapter } from './ipynbImporter';
 import { linguanbImporterAdapter } from './linguanbImporter';
 import { postmanImporterAdapter } from './postmanImporter';
+import { valTownImporterAdapter } from './valTownImporter';
 import type { ImporterAdapter, ImporterId } from './types';
 
 // `unknown` generic params mirror the utility-registry precedent —
@@ -45,6 +46,7 @@ export const IMPORTER_REGISTRY: Readonly<
   'ipynb-notebook': ipynbImporterAdapter as ImporterAdapter<unknown, unknown>,
   'postman-collection': postmanImporterAdapter as ImporterAdapter<unknown, unknown>,
   'bruno-collection': brunoImporterAdapter as ImporterAdapter<unknown, unknown>,
+  'val-town': valTownImporterAdapter as ImporterAdapter<unknown, unknown>,
 };
 
 export function getImporter(

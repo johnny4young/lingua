@@ -31,6 +31,25 @@ const outDir = path.join(repoRoot, 'dist', 'cli');
 const outFile = path.join(outDir, 'lingua.cjs');
 mkdirSync(outDir, { recursive: true });
 
+// Bundle the lightweight utility worker in memory so dist/cli/lingua.cjs and
+// Node SEA binaries stay single-file while keeping worker threads free of undici.
+const workerBuild = await build({
+  entryPoints: [path.join(repoRoot, 'src/cli/runtime/utilityWorkerEntry.ts')],
+  bundle: true,
+  format: 'cjs',
+  platform: 'node',
+  target: 'node26',
+  minify: true,
+  sourcemap: false,
+  write: false,
+  external: [],
+  logLevel: 'silent',
+});
+const utilityWorkerCode = workerBuild.outputFiles?.[0]?.text;
+if (!utilityWorkerCode) {
+  throw new Error('[build-cli] failed to produce in-memory utility worker bundle');
+}
+
 await build({
   entryPoints: [path.join(repoRoot, 'src/cli/lingua.ts')],
   outfile: outFile,
@@ -38,16 +57,16 @@ await build({
   format: 'cjs',
   platform: 'node',
   target: 'node26',
-  // Tree-shake aggressively; the shared adapters + capsule schema
-  // are small but no reason to ship dead code.
-  minify: false,
+  // Minified to keep room under the soft cap for new commands;
+  // keepNames keeps class and function names readable in stack traces.
+  minify: true,
+  keepNames: true,
   sourcemap: false,
-  // Replace the build-time version placeholder + drop any
-  // accidental references to renderer-only globals (defensive — the
-  // ESLint rule should catch leaks first but the define keeps the
-  // bundle valid even if a leak slips through).
+  // Replace the build-time version placeholder + inject the minified
+  // utility worker source for off-main-thread execution.
   define: {
     __LINGUA_CLI_VERSION__: JSON.stringify(cliVersion),
+    __LINGUA_UTILITY_WORKER_CODE__: JSON.stringify(utilityWorkerCode),
   },
   // Banner ensures the artifact starts with the shebang so
   // `chmod +x` makes it directly runnable.
@@ -74,9 +93,10 @@ const stats = statSync(outFile);
 const sizeKb = (stats.size / 1024).toFixed(1);
 console.log(`[build-cli] wrote ${path.relative(repoRoot, outFile)} (${sizeKb} KiB)`);
 
-// Defensive bundle-size budget: warn loudly if the artifact grows
-// past 500 KiB. The current command/runtime surface is about 325 KiB.
-const SOFT_CAP_BYTES = 500 * 1024;
+// Defensive bundle-size budget: warn loudly if the minified artifact grows
+// past 2.5 MiB. The command/runtime surface plus undici (for `http run`) and
+// the minified utility worker bundle fits comfortably within this cap.
+const SOFT_CAP_BYTES = 2_500 * 1024;
 if (stats.size > SOFT_CAP_BYTES) {
   console.warn(
     `[build-cli] WARNING: bundle exceeds ${SOFT_CAP_BYTES.toLocaleString()} byte soft cap. ` +

@@ -10,6 +10,15 @@ export const CLI_GLOBAL_FLAGS = ['--json', '--quiet', '--color', '--help'] as co
 export const CLI_COMMAND_FLAGS = {
   utility: ['--input', '--option', ...CLI_GLOBAL_FLAGS],
   run: ['--stdin', '--timeout', '--env', ...CLI_GLOBAL_FLAGS, '--'],
+  'project-check': [...CLI_GLOBAL_FLAGS],
+  'http-run': [
+    '--env',
+    '--var-from-env',
+    '--timeout',
+    '--max-body',
+    '--allow-private-hosts',
+    ...CLI_GLOBAL_FLAGS,
+  ],
   'capsule-validate': [...CLI_GLOBAL_FLAGS],
   'capsule-replay': ['--timeout', '--env', ...CLI_GLOBAL_FLAGS],
   'capsule-verify': ['--target', '--timeout', '--env', ...CLI_GLOBAL_FLAGS],

@@ -76,7 +76,7 @@ describe('web runtime mirror verification', () => {
 
   it('runs verification after upload and before Pages promotion', async () => {
     const workflow = await readFile('.github/workflows/deploy-web.yml', 'utf8');
-    const upload = workflow.indexOf('"${ruby_src}"');
+    const upload = workflow.indexOf('"${ruby34_src}"');
     const verifier = workflow.indexOf('node scripts/verify-web-runtime-mirror.mjs');
     const deploy = workflow.indexOf('- name: Deploy to Cloudflare Pages');
     expect(upload).toBeGreaterThan(0);
@@ -86,7 +86,10 @@ describe('web runtime mirror verification', () => {
       '"${duckdb_src}" "${runtime_base}/duckdb/${duckdb_version}/duckdb-eh.wasm"'
     );
     expect(workflow).toContain(
-      '"${ruby_src}" "${runtime_base}/ruby/${ruby_version}/ruby+stdlib.wasm"'
+      '"${ruby40_src}" "${runtime_base}/ruby-4.0/${ruby40_version}/ruby+stdlib.wasm"'
+    );
+    expect(workflow).toContain(
+      '"${ruby34_src}" "${runtime_base}/ruby/${ruby34_version}/ruby+stdlib.wasm"'
     );
   });
 

@@ -300,4 +300,44 @@ describe('sqlHost duckdb file driver', () => {
       expect(attempt.ok, `expected blocked SQL: ${sql}`).toBe(false);
     }
   });
+
+  it('closes an undrained streaming result cleanly before running another query on the same connection', async () => {
+    const paged = await ok<{ rows: Array<Record<string, unknown>>; hasMore: boolean }>({
+      type: 'execute',
+      config: rwConfig(),
+      runId: 'undrained-1',
+      sql: 'SELECT id FROM events ORDER BY id',
+      readWrite: false,
+      window: { maxRows: 100, maxBytes: 256 * 1024 },
+    });
+    expect(paged.rows).toHaveLength(100);
+    expect(paged.hasMore).toBe(true);
+
+    // Estimate on the same connection while a paged stream is open must not fail or close the cursor.
+    const est = await ok<number | null>({
+      type: 'estimate',
+      config: rwConfig(),
+      sql: 'SELECT * FROM events WHERE id <= 50',
+    });
+    expect(est).not.toBeNull();
+    const more = await ok<{ rows: Array<Record<string, unknown>>; done: boolean }>({
+      type: 'fetch',
+      runId: 'undrained-1',
+      limit: 50,
+      maxBytes: 256 * 1024,
+    });
+    expect(more.rows).toHaveLength(50);
+
+    // Starting a new execute closes the undrained stream; on DuckDB 2.0 omitting closeSync() fails with Resource In Use.
+    const next = await ok<{ rows: Array<Record<string, unknown>> }>({
+      type: 'execute',
+      config: rwConfig(),
+      runId: 'undrained-2',
+      sql: 'SELECT count(*)::INTEGER AS total FROM orgs',
+      readWrite: false,
+      window,
+    });
+    expect(next.rows[0]?.total).toBeGreaterThanOrEqual(2);
+    await ok({ type: 'disconnect', connectionId: 'ddb-rw' });
+  });
 });

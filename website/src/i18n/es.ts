@@ -1,4 +1,5 @@
 import { proOffer, type ProOffer } from '../data/proPricing.ts';
+import type { ShowcaseThemeId } from '../lib/showcaseThemes.ts';
 
 /** Pro copy that changes when the Early Adopter offer ends. */
 export function proOfferCopy(offer: ProOffer) {
@@ -78,6 +79,26 @@ export const es = {
     tagline: 'Runner multi-lenguaje para tu escritorio.',
     meta: 'Source-available. Telemetría desactivada por defecto. Creado por un desarrollador independiente.',
     copyright: 'Lingua. Source-available bajo FSL-1.1-MIT.',
+    rssLabel: 'RSS',
+    rssAria: 'Feed RSS de versiones de Lingua',
+    newsletter: {
+      heading: 'Novedades de versiones',
+      emailLabel: 'Correo electrónico',
+      emailPlaceholder: 'tu@correo.com',
+      crossPromo: 'También avísame cuando lance nuevas apps',
+      submit: 'Suscribirme',
+      submitting: 'Suscribiendo…',
+      invalidEmail: 'Ingresa un correo electrónico válido.',
+      missingVerification: 'Completa la verificación primero.',
+      success: 'Revisa tu correo para confirmar tu suscripción.',
+      errorPrefix: 'No se pudo completar la suscripción. Intenta de nuevo o sigue el feed ',
+      errorSuffix: '.',
+      turnstileErrorPrefix: 'No se pudo cargar la verificación. Sigue las versiones por ',
+      turnstileErrorSuffix: '.',
+      disabledPrefix: 'Las suscripciones por correo no están activas en esta compilación. Sigue las versiones por ',
+      disabledSuffix: '.',
+      rssLink: 'RSS',
+    },
     links: {
       home: 'Inicio',
       features: 'Funciones',
@@ -131,6 +152,14 @@ export const es = {
     heroCode: {
       context: 'scratch local',
       runtimeStatus: 'RUNTIME LOCAL',
+      themeSwitcherLabel: 'Apariencia y tema de la vista previa',
+      themes: {
+        dark: 'Oscuro',
+        light: 'Claro',
+        'nord-night': 'Nord Night',
+        dracula: 'Dracula',
+        'solarized-light': 'Solarized',
+      } satisfies Record<ShowcaseThemeId, string>,
       footer: [
         { code: '01', title: 'Monaco', detail: 'Sintaxis y errores en línea' },
         { code: '02', title: 'Offline', detail: 'Pyodide y WASM incluidos' },
@@ -149,7 +178,7 @@ export const es = {
         {
           icon: 'wifi-off',
           title: 'Python sin internet',
-          body: 'Pyodide v0.29.4 viene dentro del binario desktop. Abre Lingua en un avión, escribe Python y ejecuta. La versión web hace lo mismo después de la primera carga.',
+          body: 'Pyodide v0.29.5 viene dentro del binario desktop. Abre Lingua en un avión, escribe Python y ejecuta. La versión web hace lo mismo después de la primera carga.',
         },
         {
           icon: 'terminal',
@@ -353,7 +382,7 @@ export const es = {
       notes: {
         js: 'Runtime en Worker',
         ts: 'esbuild-wasm → Worker',
-        py: 'Pyodide v0.29.4 incluido',
+        py: 'Pyodide v0.29.5 incluido',
         ruby: 'Ruby WASM o Ruby del sistema',
         go: 'Toolchain local de Go',
         rust: 'Toolchain local de Rust',
@@ -528,15 +557,33 @@ export const es = {
   docs: {
     label: 'Docs',
     navLabel: 'Navegación de docs',
+    navToggle: 'Explorar documentación',
     titleSuffix: 'docs de Lingua',
-    comingSoon: [
-      { id: 'languages', title: 'Lenguajes' },
-      { id: 'keyboard-shortcuts', title: 'Atajos de teclado' },
-      { id: 'licensing-and-pro', title: 'Licencias y Pro' },
-      { id: 'offline-mode', title: 'Modo offline' },
-      { id: 'privacy-and-telemetry', title: 'Privacidad y telemetría' },
-      { id: 'troubleshooting', title: 'Solución de problemas' },
-    ],
+    onThisPage: 'En esta página',
+    prevPage: 'Anterior',
+    nextPage: 'Siguiente',
+    cliCallout: '¿Buscas automatización por terminal y Run Capsules?',
+    cliCalloutLink: 'Ver docs del CLI',
+    groups: {
+      start: 'Primeros pasos',
+      workspaces: 'Workspaces',
+      guide: 'Guías',
+      reference: 'Referencia',
+    },
+    search: {
+      label: 'Buscar en la documentación',
+      placeholder: 'Busca guías, atajos, SQL, HTTP…',
+      hint: 'Presiona / para buscar',
+      noResults: 'No encontramos documentación relacionada.',
+      clear: 'Limpiar búsqueda',
+      results: 'Resultados de búsqueda',
+    },
+    copy: {
+      label: 'Copiar',
+      success: 'Copiado',
+      error: 'No se pudo copiar',
+    },
+    comingSoon: [] as Array<{ id: string; title: string }>,
   },
   cli: {
     label: 'CLI de Lingua',
@@ -582,11 +629,18 @@ export const es = {
     description: (version: string, date: string) =>
       `Última release estable de Lingua: v${version}, publicada el ${date}. Descargas para macOS, Windows y Linux con SHA256SUMS.txt.`,
     eyebrow: 'Descargas',
+    stableBadge: 'Última estable',
     stablePublished: 'Canal estable · publicada el',
-    whatsNew: (version: string) => `Novedades en v${version}`,
-    fullChangelog: 'Changelog completo →',
+    whatsNew: (version: string) => `Lo más destacado en v${version}`,
+    whatsNewLede: 'Capacidades clave y correcciones de esta versión, extraídas de CHANGELOG.md.',
+    fullChangelog: 'Changelog completo',
+    allChanges: (version: string, count: number) => `Ver los ${count} cambios de v${version}`,
+    githubRelease: 'Ver en GitHub',
+    olderTitle: 'Versiones anteriores',
+    olderLede: 'Releases estables previas con resumen de cambios y enlace directo al changelog.',
     older: (count: number) => `Releases anteriores (${count})`,
-    viewInChangelog: (version: string) => `Ver notas de v${version} →`,
+    browseAllChangelog: (count: number) => `Explorar las ${count} releases en el changelog`,
+    viewInChangelog: (version: string) => `Notas de v${version}`,
     zeroReleasesError:
       'El manifest de releases vino vacío — no se publica una página de descargas vacía.',
     dates: {
@@ -594,7 +648,17 @@ export const es = {
       long: { year: 'numeric', month: 'long', day: 'numeric' } as Intl.DateTimeFormatOptions,
       short: { year: 'numeric', month: 'short', day: 'numeric' } as Intl.DateTimeFormatOptions,
     },
+    categories: {
+      added: 'Nuevo',
+      changed: 'Cambios',
+      fixed: 'Correcciones',
+      security: 'Seguridad',
+      performance: 'Rendimiento',
+      highlights: 'Destacado',
+      other: 'Otros',
+    },
     downloadMatrix: {
+      detectedBadge: 'Tu sistema',
       products: {
         desktop: {
           title: 'Aplicación de escritorio',
@@ -606,13 +670,21 @@ export const es = {
         },
         other: { title: 'Otras descargas', description: 'Revisa el nombre del archivo y las notas de la versión antes de elegir.' },
       },
+      trustTitle: 'Verificación y trazabilidad',
+      sbomLabel: 'SBOM (CycloneDX)',
+      licensesLabel: 'Licencias de terceros',
       verifySummary: 'Verificar descarga',
       downloadAlongside: 'Descarga',
-      thenRun: 'junto al binario y ejecuta:',
+      thenRun: 'junto al instalador y ejecuta:',
       verifyNote:
         'macOS y Linux incluyen shasum. En Windows usa certutil -hashfile <file> SHA256 y compara el resultado con el listado.',
       checksumsLabel: 'Archivo de checksums',
       comingSoon: 'Próximamente',
+      copy: {
+        label: 'Copiar',
+        success: 'Copiado',
+        error: 'No se pudo copiar',
+      },
       arch: {
         arm64: 'Apple Silicon / arm64',
         x64: 'Intel / x64',
@@ -636,6 +708,33 @@ export const es = {
     inProgress: 'En progreso',
     brewing: 'En preparación',
     shipped: 'Publicado',
+    latestBadge: 'Última',
+    downloadVersion: (version: string) => `Descargar v${version}`,
+    controls: {
+      searchLabel: 'Filtrar changelog',
+      searchPlaceholder: 'Busca funciones, correcciones, SQL, terminal, Go…',
+      clearSearch: 'Limpiar',
+      allCategories: 'Todo',
+      expandAll: 'Expandir todas las versiones',
+      collapseAll: 'Contraer versiones anteriores',
+      showingAll: (releases: number) => `${releases} releases estables`,
+      showingFiltered: (releases: number, items: number) =>
+        `${releases} ${releases === 1 ? 'release coincidente' : 'releases coincidentes'} · ${items} ${items === 1 ? 'cambio' : 'cambios'}`,
+      noMatchesTitle: 'No hay cambios que coincidan',
+      noMatchesBody: 'Prueba con otra palabra clave o limpia el filtro de categoría.',
+      resetFilters: 'Restablecer filtros',
+      showMoreItems: (count: number, section: string) => `Ver ${count} más en ${section}`,
+      versionIndexTitle: 'Versiones',
+      categories: {
+        added: 'Nuevo',
+        changed: 'Cambios',
+        fixed: 'Correcciones',
+        security: 'Seguridad',
+        performance: 'Rendimiento',
+        highlights: 'Destacado',
+        other: 'Otros',
+      },
+    },
     stats: {
       planned: 'planeados',
       inProgress: 'en progreso',

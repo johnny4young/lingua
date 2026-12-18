@@ -11,7 +11,7 @@
  * this records what the production branch hands to the `Agent` constructor.
  */
 import { describe, expect, it, vi } from 'vitest';
-import type { LookupImpl } from '../../src/main/httpProxy';
+import type { LookupImpl } from '../../src/node/httpProxy';
 import { createBlankHttpRequest } from '../../src/shared/httpWorkspace';
 
 const recorded = vi.hoisted(() => ({ agentOptions: [] as unknown[], connectorOptions: [] as unknown[], fetchCalls: 0 }));
@@ -46,7 +46,7 @@ vi.mock('undici', async importOriginal => {
   };
 });
 
-const { executeHttpProxyRequest } = await import('../../src/main/httpProxy');
+const { executeHttpProxyRequest } = await import('../../src/node/httpProxy');
 
 const publicLookup: LookupImpl = async () => [{ address: '93.184.216.34', family: 4 }];
 

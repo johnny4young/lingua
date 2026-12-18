@@ -38,6 +38,7 @@ import type {
   HttpResponseV1,
 } from '../../shared/httpWorkspaceSchema';
 import {
+  parseExportedHttpEnvironment,
   parseHttpEnvironment,
   toExportableEnvironment,
   HTTP_COLLECTION_SCOPE_ID,
@@ -523,28 +524,7 @@ export const useWorkspaceToolStore = create<WorkspaceToolState>()(
       },
 
       importEnvironmentJson: (json) => {
-        let raw: unknown;
-        try {
-          raw = JSON.parse(json);
-        } catch {
-          return { ok: false };
-        }
-        // parseHttpEnvironment requires id + timestamps; an exported blob
-        // strips them. Layer the importer's own fields on top so the strict
-        // parser still validates version/name/variables (and backfills each
-        // variable's opaque id), then re-pin a FRESH env id.
-        const newId = crypto.randomUUID();
-        const now = new Date().toISOString();
-        const candidate =
-          raw && typeof raw === 'object' && !Array.isArray(raw)
-            ? {
-                ...(raw as Record<string, unknown>),
-                id: newId,
-                createdAt: now,
-                updatedAt: now,
-              }
-            : raw;
-        const parsed = parseHttpEnvironment(candidate);
+        const parsed = parseExportedHttpEnvironment(json);
         if (parsed === null) return { ok: false };
         set((state) => ({ environments: [...state.environments, parsed] }));
         return { ok: true, id: parsed.id };

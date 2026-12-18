@@ -1,6 +1,7 @@
 import { AppWindow, Braces, FileCode, FileSearch, History, Palette, Search, Sparkles, Wrench, Zap } from 'lucide-react';
 import type { ReactNode, RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TranslateFn } from '../../../shared/i18n/languages';
 import { useSettingsStore } from '../../stores/settingsStore';
 import type { ShortcutOverrideMap } from '../../data/keyboardShortcuts';
 import { Kbd } from '../ui/chrome';
@@ -121,7 +122,7 @@ export function CommandPaletteResults({
  * the Recent-runs pill describe time identically.
  */
 function relativeTimeLabel(
-  t: (key: string, options?: Record<string, unknown>) => string,
+  t: TranslateFn,
   executedAt: number | undefined
 ): string | null {
   return executedAt === undefined ? null : formatRunAge(executedAt, Date.now(), t);

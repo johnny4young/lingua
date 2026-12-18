@@ -307,10 +307,12 @@ describe('scripts/assert-bundled-audit.mjs (CLI)', () => {
     const result = runCli(['--list']);
     expect(result.status).toBe(0);
     const scanned = result.stdout.trim().split('\n');
-    // undici and ws are devDependencies that Vite inlines into main.js. If a
-    // refactor stops covering them, this gate has lost its purpose.
+    // undici and ws are devDependencies that Vite inlines into main.js, and
+    // acorn is inlined into the CLI bundle via src/shared.
     expect(scanned).toContain('undici');
     expect(scanned).toContain('ws');
+    expect(scanned).toContain('acorn');
+    expect(scanned.every((pkg) => !pkg.includes(' '))).toBe(true);
     // electron/node-pty are declared external and must never appear.
     expect(scanned).not.toContain('electron');
     expect(scanned).not.toContain('node-pty');

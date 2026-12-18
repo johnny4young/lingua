@@ -34,6 +34,7 @@ import { CLIPBOARD_TOOLS, clipboardGroup } from '../../data/clipboardTools';
 import { useClipboardSuggestion } from '../../hooks/useClipboardSuggestion';
 import { useLauncherPreviews } from './useLauncherPreviews';
 import { UtilityLauncherList } from './UtilityLauncherList';
+import { PopoutUtilityButton } from './PopoutUtilityButton';
 import { UtilityLauncherRow } from './UtilityLauncherRow';
 import { useUIStore } from '../../stores/uiStore';
 import { useUtilityOutputStore } from '../../stores/utilityOutputStore';
@@ -502,7 +503,12 @@ function DeveloperUtilitiesWorkspaceBody({
                     onSelect={pickUtility}
                     onKeyDown={handleUtilityKeyDown}
                     suggested={suggestedTools.includes(utility.id)}
-                    actions={<FavoriteToggleButton utilityId={utility.id} />}
+                    actions={
+                      <>
+                        <PopoutUtilityButton utilityId={utility.id} />
+                        <FavoriteToggleButton utilityId={utility.id} />
+                      </>
+                    }
                   />
                 </li>
               ))}
@@ -579,6 +585,14 @@ export function DeveloperUtilitiesModal({
       closeLabel={t('utilities.close')}
       header={header}
       footerLegend={footerLegend}
+      trailing={
+        <PopoutUtilityButton
+          utilityId={selectedUtilityId}
+          variant="pill"
+          testId="utility-modal-popout"
+          onOpened={onClose}
+        />
+      }
       bodyClassName="h-[min(70vh,640px)] overflow-hidden"
     >
       <CommandBarSlotScope value="inline">

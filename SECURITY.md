@@ -1,58 +1,48 @@
 # Security Policy
 
-Lingua is a source-available commercial desktop and web code runner. Security
-reports are welcome, but please do not post exploit details, license tokens,
-private keys, signing material, customer data, or sensitive file paths in a
-public issue.
+Lingua is a commercial, source-available developer application. Security reports are welcome and handled privately until a fix is published.
 
-## Supported Versions
+Do not open public GitHub issues for security vulnerabilities.
 
-Until the first public stable release, security fixes target `main` and the
-latest draft/release candidate. After public distribution begins, supported
-versions will be documented in the release notes and on `linguacode.dev`.
+## Supported Versions and Support Period
 
-## Reporting A Vulnerability
+Lingua provides security updates for each public stable major release line for a minimum support period of **5 years (60 months)** from that major line's initial public release date (aligned with EU Cyber Resilience Act Article 13(8)). Within a supported major line, security fixes ship on the latest minor/patch release; users stay covered by updating within that major line.
 
-Use GitHub private vulnerability reporting when it is enabled for this
-repository. If that surface is unavailable, open a minimal issue that says a
-private security report is needed, without technical exploit details or
-secrets.
+| Release line | Supported | Security update policy |
+| --- | --- | --- |
+| Current public stable major line | Yes | Security updates delivered via the latest release on the active major line for at least 5 years from its initial release date |
+| Earlier major lines past end of support | No | End of life; upgrade to the current supported major line |
+| Unreleased / pre-release builds | Best effort | Reported issues are fixed on `main` before tagging |
 
-Include enough information for maintainers to reproduce the issue privately:
+The exact support end date (month and year) for each major release line is disclosed at purchase and published with that major line's release notes.
 
-- affected surface: desktop app, web app, license server, update server, release
-  workflow, or documentation
-- affected version, commit, or release tag
-- high-level impact
-- safe reproduction steps that avoid exposing user code or credentials
+## Reporting a Vulnerability
 
-## High-Risk Areas
+You can report a security vulnerability through either of the following private channels:
 
-Security reviews should pay special attention to:
+1. **GitHub Private Vulnerability Reporting** — use the repository's **Security → Advisories → Report a vulnerability** form (when enabled on the repository).
+2. **Direct email (independent of GitHub)** — send details to `security@linguacode.dev`. If you need an encrypted exchange before sharing proof-of-concept details, send an initial note requesting an encrypted channel and we will share a PGP key fingerprint or secure transfer link directly.
 
-- Electron main/preload boundaries and navigation policy
-- filesystem capability grants, symlink handling, and protected-path blocks
-- JavaScript, TypeScript, Python, Go, and Rust runner isolation
-- local native toolchain execution and environment filtering
-- license token verification, device tracking, recovery, trials, and education
-  flows
-- update feed behavior and release artifact integrity
-- telemetry and crash-reporting consent plus payload redaction
-- the desktop secret vault (`safeStorage` storage and `secrets:*` IPC id,
-  prefix and size validation)
+Please include:
 
-## Secret Handling
+- The affected Lingua version (desktop OS/architecture or web build)
+- Minimal reproduction steps or proof-of-concept
+- Expected impact and any known active exploitation in the wild
 
-Never commit production secrets. The following belong only in GitHub Actions,
-Cloudflare Workers secrets, Apple/Windows signing stores, or local ignored env
-files:
+### Response Targets
 
-- private Ed25519 license-signing keys
-- Polar, Resend, GitHub, or Cloudflare API tokens
-- webhook secrets
-- Apple or Windows signing certificates and passwords
-- real customer license tokens
+- **Initial acknowledgment:** within 2 business days (within 24 hours if active exploitation is reported)
+- **Triage and severity assessment:** within 5 business days
+- **Coordinated disclosure:** once a fix or mitigation is released, or on an agreed date
 
-The repository may contain public keys, local test fixtures, and dummy secrets
-used by tests. Production private material must be rotated immediately if it is
-ever exposed.
+## Regulatory Reporting (EU Cyber Resilience Act)
+
+For actively exploited vulnerabilities or severe security incidents affecting Lingua as made available on the EU market, we follow the mandatory reporting procedure in Regulation (EU) 2024/2847 (Article 14): early warning without undue delay and within 24 hours of awareness, full notification without undue delay and within 72 hours, timely user notification with actionable mitigations (Article 14(8)), and a final report (within 14 days after a corrective or mitigating measure is available for vulnerabilities, or within 1 month of the 72-hour notification for severe incidents).
+
+Maintainers follow [`docs/runbooks/cra-vulnerability-report.md`](docs/runbooks/cra-vulnerability-report.md).
+
+## Software Bill of Materials (SBOM)
+
+Every tagged desktop GitHub Release includes a CycloneDX JSON SBOM (`lingua-<version>-sbom.cdx.json`) generated by [`scripts/write-release-compliance-artifacts.mjs`](scripts/write-release-compliance-artifacts.mjs) alongside SHA-256 checksums and release provenance. See [`docs/RELEASE_SECURITY.md`](docs/RELEASE_SECURITY.md) for verification instructions and how to regenerate an SBOM for any deployed web or service commit (`pnpm run sbom:release`).
+
+Release SBOMs and associated technical compliance records are retained on GitHub Releases and mirrored to off-GitHub archival storage for **at least 10 years after the release is placed on the market, or for the full declared support period, whichever is longer** (CRA Article 13(13)).

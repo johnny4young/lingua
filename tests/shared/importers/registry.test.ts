@@ -22,13 +22,14 @@ describe('IMPORTER_REGISTRY', () => {
     );
   });
 
-  it('ships curl-http + ipynb-notebook + postman/bruno collections + linguanb ', () => {
+  it('ships curl-http + ipynb-notebook + postman/bruno collections + linguanb + val-town', () => {
     expect([...IMPORTER_IDS].sort()).toEqual([
       'bruno-collection',
       'curl-http',
       'ipynb-notebook',
       'linguanb-notebook',
       'postman-collection',
+      'val-town',
     ]);
   });
 

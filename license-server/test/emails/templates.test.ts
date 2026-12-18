@@ -15,6 +15,7 @@
 
 import { describe, expect, it } from 'vitest';
 import layoutCss from '../../src/emails/_layout.css';
+import paidLicenseTemplate from '../../src/emails/paidLicense.html';
 import trialTemplate from '../../src/emails/trial.html';
 import educationConfirmationTemplate from '../../src/emails/educationConfirmation.html';
 import educationTokenTemplate from '../../src/emails/educationToken.html';
@@ -31,6 +32,18 @@ const FIXTURE_EXPIRES_ON = 'May 13, 2026';
 const FIXTURE_TIER_LABEL = 'Lingua Pro';
 
 describe('email templates render against fixture vars', () => {
+  it('paidLicense.html', () => {
+    const html = renderTemplate(paidLicenseTemplate, {
+      planLabel: FIXTURE_TIER_LABEL,
+      issuedTo: FIXTURE_ISSUED_TO,
+      deepLink: FIXTURE_DEEP_LINK,
+      token: FIXTURE_TOKEN,
+      updatesSummary: `Through ${FIXTURE_EXPIRES_ON} (features stay unlocked forever)`,
+      devicesSummary: 'Up to 3 desktops + 3 browsers',
+    });
+    expect(html).toMatchSnapshot();
+  });
+
   it('trial.html', () => {
     const html = renderTemplate(trialTemplate, {
       layoutCss,
@@ -94,6 +107,18 @@ describe('email templates render against fixture vars', () => {
 });
 
 describe('email templates fail loud on missing vars', () => {
+  it('paidLicense.html requires updatesSummary (regression guard)', () => {
+    expect(() =>
+      renderTemplate(paidLicenseTemplate, {
+        planLabel: FIXTURE_TIER_LABEL,
+        issuedTo: FIXTURE_ISSUED_TO,
+        deepLink: FIXTURE_DEEP_LINK,
+        token: FIXTURE_TOKEN,
+        devicesSummary: 'Up to 3 desktops + 3 browsers',
+      })
+    ).toThrowError(/missing variable "updatesSummary"/);
+  });
+
   it('trial.html requires deepLink (regression guard)', () => {
     expect(() =>
       renderTemplate(trialTemplate, {

@@ -396,6 +396,12 @@ export interface SqlQueryV1 {
   folder?: string;
   /** Saved database connection the query runs on; absent means Local DuckDB. */
   connectionId?: string;
+  /** Relative `.lingua/sql/*.sql` source path when synced with a project; updates re-sync in place. */
+  projectSourcePath?: string;
+  /** Project root identifier owning `projectSourcePath`, so separate projects never collide. */
+  projectSourceRoot?: string;
+  /** Deterministic fingerprint of the last synced disk file for 3-way re-import checks. */
+  projectSourceHash?: string;
   /** ISO timestamp (millisecond precision). */
   createdAt: string;
   updatedAt: string;
@@ -544,6 +550,23 @@ export function parseSqlQuery(value: unknown): SqlQueryV1 | null {
     typeof value.folder === 'string' && value.folder.trim().length > 0
       ? value.folder.trim().slice(0, MAX_SQL_FOLDER_LENGTH)
       : undefined;
+  const projectSourcePath =
+    typeof value.projectSourcePath === 'string' &&
+    value.projectSourcePath.length <= 256 &&
+    /^\.lingua\/sql\/[^/\\]+\.sql$/u.test(value.projectSourcePath) &&
+    value.projectSourcePath !== '.lingua/sql/..sql'
+      ? value.projectSourcePath
+      : undefined;
+  const projectSourceRoot =
+    typeof value.projectSourceRoot === 'string' &&
+    value.projectSourceRoot.length > 0 &&
+    value.projectSourceRoot.length <= 1024
+      ? value.projectSourceRoot
+      : undefined;
+  const projectSourceHash =
+    typeof value.projectSourceHash === 'string' && /^[0-9a-f]{16}$/u.test(value.projectSourceHash)
+      ? value.projectSourceHash
+      : undefined;
   return {
     version: 1,
     id: value.id,
@@ -555,6 +578,9 @@ export function parseSqlQuery(value: unknown): SqlQueryV1 | null {
     ...(typeof value.connectionId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value.connectionId)
       ? { connectionId: value.connectionId }
       : {}),
+    ...(projectSourcePath !== undefined ? { projectSourcePath } : {}),
+    ...(projectSourceRoot !== undefined ? { projectSourceRoot } : {}),
+    ...(projectSourceHash !== undefined ? { projectSourceHash } : {}),
     createdAt: value.createdAt,
     updatedAt: value.updatedAt,
   };

@@ -26,6 +26,12 @@ export interface NetworkTargetOptions {
    * toggle); false by default. The caller's scheme allowlist still applies.
    */
   allowPrivateHosts?: boolean;
+  /**
+   * Allow loopback targets (`127.0.0.0/8`, `::1`, and `localhost` resolving to
+   * loopback) while keeping link-local, cloud metadata, and RFC 1918 blocked.
+   * False by default so desktop keeps blocking loopback unless opted in.
+   */
+  allowLoopback?: boolean;
   /** Test seam: callers use their normal DNS lookup when omitted. */
   lookupImpl?: LookupImpl;
 }
@@ -177,6 +183,52 @@ function isPrivateIPv6(ip: string): boolean {
   return false;
 }
 
+function isLoopbackIPv4(ip: string): boolean {
+  const value = ipv4ToInt(ip);
+  if (value === null) return false;
+  const baseInt = ipv4ToInt('127.0.0.0');
+  if (baseInt === null) return false;
+  return ((value & 0xff000000) >>> 0) === ((baseInt & 0xff000000) >>> 0);
+}
+
+function isLoopbackIPv6(ip: string): boolean {
+  const lower = ip.toLowerCase().split('%')[0] ?? ip.toLowerCase();
+  if (lower === '::1') return true;
+  const hextets = ipv6Hextets(lower);
+  if (!hextets) return false;
+  const zeros = (from: number, to: number): boolean =>
+    hextets.slice(from, to).every((h) => h === 0);
+  if (zeros(0, 7) && hextets[7] === 1) return true;
+  // IPv4-mapped loopback (::ffff:127.0.0.0/104)
+  if (zeros(0, 5) && hextets[5] === 0xffff) {
+    return isLoopbackIPv4(embeddedIPv4(hextets));
+  }
+  return false;
+}
+
+/** True when `ip` is a loopback literal (`127.0.0.0/8`, `::1`, or IPv4-mapped loopback). */
+export function isLoopbackAddress(ip: string): boolean {
+  const family = isIP(ip);
+  if (family === 4) return isLoopbackIPv4(ip);
+  if (family === 6) return isLoopbackIPv6(ip);
+  return false;
+}
+
+/**
+ * True when `rawHostname` (possibly bracketed IPv6 from `URL.hostname`) names
+ * loopback directly (`127.0.0.0/8`, `::1`, IPv4-mapped loopback, `localhost`,
+ * or `*.localhost`). Public hostnames resolving to 127.0.0.1 return false.
+ */
+export function isLoopbackHost(rawHostname: string): boolean {
+  const hostname =
+    rawHostname.startsWith('[') && rawHostname.endsWith(']')
+      ? rawHostname.slice(1, -1)
+      : rawHostname;
+  if (isIP(hostname) !== 0) return isLoopbackAddress(hostname);
+  const bareName = hostname.toLowerCase().replace(/\.$/u, '');
+  return bareName === 'localhost' || bareName.endsWith('.localhost');
+}
+
 /**
  * True when `ip` (a literal, already validated by `isIP`) falls in a range the
  * proxy must not reach without explicit opt-in.
@@ -188,6 +240,16 @@ export function isPrivateAddress(ip: string): boolean {
   return true; // not a valid IP literal → unsafe
 }
 
+function isDisallowedAddress(
+  ip: string,
+  allowPrivateHosts: boolean,
+  allowLoopback: boolean
+): boolean {
+  if (allowPrivateHosts) return false;
+  if (allowLoopback && isLoopbackAddress(ip)) return false;
+  return isPrivateAddress(ip);
+}
+
 /**
  * Resolve `hostname` and reject if ANY resolved address is private. An IP
  * literal is checked directly (no DNS round-trip). Throws `SsrfBlockedError`
@@ -196,6 +258,7 @@ export function isPrivateAddress(ip: string): boolean {
 async function assertHostAllowed(
   rawHostname: string,
   allowPrivateHosts: boolean,
+  allowLoopback: boolean,
   lookupImpl: LookupImpl,
   signal?: AbortSignal
 ): Promise<LookupAddress[]> {
@@ -209,9 +272,13 @@ async function assertHostAllowed(
       ? rawHostname.slice(1, -1)
       : rawHostname;
 
+  // Only allow loopback addresses when the hostname itself names loopback
+  // (preventing a public DNS name from resolving to 127.0.0.1 under allowLoopback).
+  const effectiveAllowLoopback = allowLoopback && isLoopbackHost(hostname);
+
   const literalFamily = isIP(hostname);
   if (literalFamily !== 0) {
-    if (!allowPrivateHosts && isPrivateAddress(hostname)) {
+    if (isDisallowedAddress(hostname, allowPrivateHosts, effectiveAllowLoopback)) {
       throw new SsrfBlockedError(
         `Blocked request to private address ${hostname}`
       );
@@ -226,6 +293,7 @@ async function assertHostAllowed(
   const bareName = hostname.toLowerCase().replace(/\.$/u, '');
   if (
     !allowPrivateHosts &&
+    !effectiveAllowLoopback &&
     (bareName === 'localhost' || bareName.endsWith('.localhost'))
   ) {
     throw new SsrfBlockedError('Blocked request to localhost');
@@ -244,7 +312,7 @@ async function assertHostAllowed(
     throw new SsrfBlockedError(`DNS resolution returned no addresses for ${hostname}`);
   }
   for (const { address } of addresses) {
-    if (!allowPrivateHosts && isPrivateAddress(address)) {
+    if (isDisallowedAddress(address, allowPrivateHosts, effectiveAllowLoopback)) {
       throw new SsrfBlockedError(
         `Blocked request to ${hostname} — resolves to private address ${address}`
       );
@@ -280,7 +348,8 @@ export async function resolveGuardedNetworkTarget(
   allowedProtocols: ReadonlySet<string>,
   allowPrivateHosts: boolean,
   lookupImpl: LookupImpl,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  allowLoopback = false
 ): Promise<GuardedNetworkTarget> {
   let url: URL;
   try {
@@ -294,6 +363,7 @@ export async function resolveGuardedNetworkTarget(
   const addresses = await assertHostAllowed(
     url.hostname,
     allowPrivateHosts,
+    allowLoopback,
     lookupImpl,
     signal
   );

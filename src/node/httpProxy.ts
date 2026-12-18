@@ -64,6 +64,8 @@ import { hopTiming, timeConnector, type HopMarks } from './httpProxyTiming';
 import { createPinnedLookup } from './pinnedLookup';
 import {
   SsrfBlockedError,
+  isLoopbackAddress,
+  isLoopbackHost,
   resolveGuardedNetworkTarget,
   type LookupImpl,
   type NetworkTargetOptions,
@@ -424,6 +426,7 @@ export async function executeHttpProxyRequest(
   const recordedAt = new Date(start).toISOString();
   const allowlist = options.userSensitiveHeaders ?? [];
   const allowPrivateHosts = options.allowPrivateHosts ?? false;
+  const allowLoopback = options.allowLoopback ?? false;
   const bodyCap = options.maxResponseBodyBytes ?? MAX_RESPONSE_BODY_BYTES;
   const maxRedirects = options.maxRedirects ?? MAX_REDIRECTS;
   const fetchImpl = options.fetchImpl;
@@ -483,6 +486,9 @@ export async function executeHttpProxyRequest(
   let finalMarks: HopMarks | null = null;
   let firstHopStart: number | undefined;
   let redirects = 0;
+  // Loopback opt-in is scoped to chains that originate on (and stay on) loopback,
+  // so a public URL can never redirect into http://127.0.0.1:... or http://localhost:...
+  let hopAllowLoopback = allowLoopback;
   try {
     for (let hop = 0; ; hop += 1) {
       const marks: HopMarks = { start: performance.now() };
@@ -493,8 +499,16 @@ export async function executeHttpProxyRequest(
         HTTP_PROTOCOLS,
         allowPrivateHosts,
         lookupImpl,
-        controller.signal
+        controller.signal,
+        hopAllowLoopback
       );
+      if (
+        hopAllowLoopback &&
+        (!isLoopbackHost(target.url.hostname) ||
+          !target.addresses.every((entry) => isLoopbackAddress(entry.address)))
+      ) {
+        hopAllowLoopback = false;
+      }
       marks.lookupDone = performance.now();
       let hopDispatcher: Agent | null = null;
       if (fetchImpl) {
