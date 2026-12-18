@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect } from 'react';
+import { createUtilityPopoutTheme } from '../../shared/utilityPopout';
 import { identityPaletteFor, isDarkEditorTheme } from '../utils/editorThemeCatalog';
 import { useSettingsStore } from '../stores/settingsStore';
 import { applyAppTheme, systemEditorTheme } from '../utils/appTheme';
@@ -26,7 +27,18 @@ export function resolveEffectiveShellTheme(
   return isDarkEditorTheme(editorTheme) ? 'dark' : 'light';
 }
 
-export function useAppTheme() {
+export interface UseAppThemeOptions {
+  readonly syncPopouts?: boolean;
+  readonly applyToDocument?: boolean;
+  readonly watchSystemTheme?: boolean;
+}
+
+export function useAppTheme(options: UseAppThemeOptions = {}) {
+  const {
+    syncPopouts = false,
+    applyToDocument = true,
+    watchSystemTheme = true,
+  } = options;
   const theme = useSettingsStore((state) => state.theme);
   const editorTheme = useSettingsStore((state) => state.editorTheme);
   const recursiveCode = useSettingsStore((state) => isRecursiveFontFamily(state.fontFamily));
@@ -36,12 +48,22 @@ export function useAppTheme() {
 
   // Before paint, so code text never shows a frame in the other face.
   useLayoutEffect(() => {
+    if (!applyToDocument) return;
     applyAppTheme(effectiveTheme, document, palette, recursiveCode);
-  }, [effectiveTheme, palette, recursiveCode]);
+  }, [applyToDocument, effectiveTheme, palette, recursiveCode]);
+
+  useEffect(() => {
+    if (!syncPopouts || typeof window === 'undefined' || !window.lingua?.utilityPopout) {
+      return;
+    }
+    window.lingua.utilityPopout.syncTheme(
+      createUtilityPopoutTheme(effectiveTheme, palette ?? null, recursiveCode)
+    );
+  }, [syncPopouts, effectiveTheme, palette, recursiveCode]);
 
   // System keeps the Lingua editor theme in step with the OS preference.
   useEffect(() => {
-    if (theme !== 'system' || typeof window.matchMedia !== 'function') return;
+    if (!watchSystemTheme || theme !== 'system' || typeof window.matchMedia !== 'function') return;
     const sync = () => {
       const current = useSettingsStore.getState().editorTheme;
       const next = systemEditorTheme(current);

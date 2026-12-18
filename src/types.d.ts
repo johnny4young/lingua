@@ -570,6 +570,7 @@ interface LinguaAPI {
   confirmCloseTab: (fileName: string, language?: string) => Promise<number>;
   onBeforeClose: (callback: () => void) => () => void;
   forceClose: () => void;
+  cancelClose?: () => void;
 
   go: {
     detect: (userEnv?: Record<string, string>) => Promise<GoDetectResult>;
@@ -1047,6 +1048,7 @@ interface LinguaAPI {
     ) => () => void;
     onIndexChanged?: (handler: (payload: import('./shared/gitTypes').GitIndexChangePayload) => void) => () => void;
   };
+  utilityPopout?: import('./shared/utilityPopout').UtilityPopoutBridge;
 }
 // Augment Window with Lingua API
 interface Window {

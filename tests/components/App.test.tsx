@@ -12,6 +12,7 @@ const {
   mockWrite,
   mockSaveDialog,
   mockForceClose,
+  mockCancelClose,
   mockGetAppInfo,
   mockSetLastSeenVersion,
   mockSetHasCompletedTour,
@@ -30,6 +31,7 @@ const {
   mockWrite: vi.fn().mockResolvedValue(true),
   mockSaveDialog: vi.fn().mockResolvedValue('/saved/untitled.js'),
   mockForceClose: vi.fn(),
+  mockCancelClose: vi.fn(),
   mockGetAppInfo: vi.fn().mockResolvedValue({
     productName: 'Lingua',
     version: '0.1.0',
@@ -297,6 +299,7 @@ describe('App', () => {
         confirmClose: mockConfirmClose,
         getAppInfo: mockGetAppInfo,
         forceClose: mockForceClose,
+        cancelClose: mockCancelClose,
         fs: {
           write: mockWrite,
           saveDialog: mockSaveDialog,
@@ -455,6 +458,7 @@ describe('App', () => {
     try {
       act(() => beforeCloseHandler?.());
       expect(confirm).toHaveBeenCalledTimes(1);
+      expect(mockCancelClose).toHaveBeenCalledTimes(1);
       expect(mockForceClose).not.toHaveBeenCalled();
       confirm.mockReturnValue(true);
       act(() => beforeCloseHandler?.());
@@ -516,6 +520,22 @@ describe('App', () => {
       );
     });
     expect(mockEditorState.saveTabById).toHaveBeenCalledTimes(1);
+    expect(mockCancelClose).toHaveBeenCalledTimes(1);
+    expect(mockForceClose).not.toHaveBeenCalled();
+  });
+
+  it('cancels close when the user cancels the dirty-tabs prompt', async () => {
+    mockConfirmClose.mockResolvedValueOnce(2);
+    mockEditorState.tabs = [
+      { id: 'tab-1', name: 'a.js', content: '', language: 'javascript', isDirty: true },
+    ];
+
+    render(<App />);
+    beforeCloseHandler?.();
+
+    await waitFor(() => {
+      expect(mockCancelClose).toHaveBeenCalledTimes(1);
+    });
     expect(mockForceClose).not.toHaveBeenCalled();
   });
 
