@@ -4,7 +4,7 @@ import {
   type DebuggerLogpointFailure,
   type DebuggerWatchResult,
 } from '../../../shared/debuggerExpressionErrors';
-import type { TranslateFn } from '../../runners/limits';
+import type { TranslateFn } from '../../../shared/i18n/languages';
 
 /** A safe-evaluator rejection in the UI language; text from a native debugger stays as it came. */
 export function expressionErrorText(failure: DebuggerWatchResult, t: TranslateFn): string {
