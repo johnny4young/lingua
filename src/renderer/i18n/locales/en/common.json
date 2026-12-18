@@ -112,6 +112,7 @@
   "settings.languages.binary.clearFailed": "Lingua could not go back to PATH. Try again.",
   "settings.languages.rustEdition.label": "Rust edition",
   "settings.languages.rustEdition.auto": "Auto",
+  "settings.languages.rubyWasmVersion.label": "Ruby WebAssembly version",
   "settings.tabs.environment": "Environment",
   "settings.tabs.account": "Account",
   "settings.tabs.shortcuts": "Shortcuts",

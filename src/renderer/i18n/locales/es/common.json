@@ -112,6 +112,7 @@
   "settings.languages.binary.clearFailed": "Lingua no pudo volver al PATH. Intenta de nuevo.",
   "settings.languages.rustEdition.label": "Edición de Rust",
   "settings.languages.rustEdition.auto": "Automática",
+  "settings.languages.rubyWasmVersion.label": "Versión de Ruby WebAssembly",
   "settings.tabs.environment": "Entorno",
   "settings.tabs.account": "Cuenta",
   "settings.tabs.shortcuts": "Atajos",

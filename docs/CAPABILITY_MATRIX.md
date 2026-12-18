@@ -287,7 +287,7 @@ auto-derived — do not edit by hand.
 ### Ruby
 - **Browser WASM via `@ruby/wasm-wasi` is the shipping default.** `src/renderer/workers/ruby-worker.ts` + `src/renderer/runners/ruby.ts`
   wrap a persistent web worker hosting CRuby + stdlib (Ruby 3.4 head from
-  the `@ruby/3.4-wasm-wasi` package). Parent-owned deadline plus
+  the `@ruby/4.0-wasm-wasi` default and `@ruby/3.4-wasm-wasi` fallback packages). Parent-owned deadline plus
   the standard worker termination + recreate pattern for runaway loops.
 - **Bundled stdlib only.** `require 'json'` / `require 'date'` work because
   the upstream package bundles the stdlib; gems beyond the stdlib need

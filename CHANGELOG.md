@@ -22,6 +22,7 @@ The format follows Keep a Changelog and groups changes by release.
 ## [2.6.0] — 2026-12-15
 
 ### Added
+- Settings › Languages › Ruby WebAssembly version: bundles CRuby 4.0 (`@ruby/4.0-wasm-wasi`) as the default WebAssembly runtime while keeping Ruby 3.4 (`@ruby/3.4-wasm-wasi`) selectable during the transition period.
 - Settings › Languages › Rust edition: run, debug and format desktop Rust as edition 2021 or 2024, or leave Auto to follow the installed `rustc`.
 - Declarative cross-source SQL queries in Local DuckDB: Local SQL Workspace queries, `EXPLAIN`, exports, and Notebook SQL cells now support `remote('<connection>', 'SELECT ...')` to join read-only pushdown queries from saved or session connections (Postgres, MySQL, SQLite, `.duckdb`, ClickHouse, SQL Server, Turso, Neon, D1) directly with Local DuckDB tables and mounted Parquet/CSV folders, staging batches in main (`sqlHost` to `sqlLocal`) without exposing credentials to DuckDB or persisting remote rows to local storage.
 - Desktop `.duckdb` file connections and zero-copy folder mounting in Local SQL: Connections now support local `.duckdb` files (`duckdb:/path`, native file picker, `READ_ONLY` plus one-shot confirmed writes, schema/table/view/sequence introspection, and transactional row edits locked to the target file and private spill directory), and Desktop Local DuckDB adds a read-only folder mount (open project folder or directory picker) enabling zero-copy `SELECT * FROM 'data/*.parquet'` and `read_csv(...)` queries guarded against writes and external symlinks.

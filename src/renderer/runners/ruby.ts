@@ -6,6 +6,7 @@ import type {
   ConsoleOutput,
   ExecutionError,
 } from '../types/execution';
+import { sanitizeRubyWasmVersion, type RubyWasmVersion } from '../../shared/rubyWasmVersion';
 import { useSettingsStore } from '../stores/settingsStore';
 import { getActiveTab, useEditorStore } from '../stores/editorStore';
 import {
@@ -86,6 +87,8 @@ class WasmRubyRunner implements LanguageRunner {
   extensions = ['.rb'];
 
   private ready = false;
+  private wasmVersion: RubyWasmVersion = sanitizeRubyWasmVersion(undefined);
+  private loadedWasmVersion: RubyWasmVersion | null = null;
   private readonly host: WasmRuntimeWorkerHost;
 
   constructor(idleEvictMs = DEFAULT_RUBY_WASM_IDLE_EVICT_MS) {
@@ -99,6 +102,7 @@ class WasmRubyRunner implements LanguageRunner {
       translate: t,
       loadTimeoutMs: RUBY_LOAD_TIMEOUT,
       idleEvictMs,
+      initMessage: () => ({ type: 'init', wasmVersion: this.wasmVersion }),
       loadTimeoutMessage: (timeoutMs) =>
         `Timed out loading Ruby runtime after ${timeoutMs / 1000}s`,
       loadErrorFallback: 'Ruby worker failed to load',
@@ -127,6 +131,13 @@ class WasmRubyRunner implements LanguageRunner {
     const timeoutPreset: RuntimeTimeoutPreset | 'override' = callerOverrode
       ? 'override'
       : presetForLanguage ?? 'normal';
+
+    const wasmVersion = sanitizeRubyWasmVersion(settingsSnapshot.rubyWasmVersion);
+    if (this.loadedWasmVersion !== null && this.loadedWasmVersion !== wasmVersion) {
+      this.host.stop();
+    }
+    this.wasmVersion = wasmVersion;
+    this.loadedWasmVersion = wasmVersion;
 
     return this.host.run({
       timeout,
@@ -159,6 +170,7 @@ class WasmRubyRunner implements LanguageRunner {
             code,
             timeout,
             network,
+            wasmVersion,
           },
           getStreams: () => ({ stdout, stderr }),
           onMessage: (msg) => {

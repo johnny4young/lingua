@@ -96,12 +96,14 @@ describe('runtime-assets.lock.json integrity', () => {
     expect(rendererConfig).toContain('JSON.stringify(null)');
     expect(rendererConfig).toContain('__LINGUA_DUCKDB_WASM_URL__');
     expect(rendererConfig).toContain('__LINGUA_RUBY_WASM_URL__');
+    expect(rendererConfig).toContain('__LINGUA_RUBY_34_WASM_URL__');
     expect(webConfig).toContain('__LINGUA_PYODIDE_INDEX_URL__');
     expect(webConfig).toContain('JSON.stringify(null)');
     expect(webConfig).toContain('VITE_LINGUA_WEB_RUNTIME_BASE');
     expect(webConfig).toContain('__LINGUA_DUCKDB_WASM_URL__');
     expect(webConfig).toContain('__LINGUA_RUBY_WASM_URL__');
-    expect(webConfig).toContain("copyRuntimeAssetsPlugin({ exclude: useExternalWebRuntime ? ['ruby'] : [] })");
+    expect(webConfig).toContain('__LINGUA_RUBY_34_WASM_URL__');
+    expect(webConfig).toContain("copyRuntimeAssetsPlugin({ exclude: useExternalWebRuntime ? ['ruby', 'ruby34'] : [] })");
   });
 
   it('service worker no longer pins or caches the Pyodide CDN prefix', async () => {
@@ -139,7 +141,8 @@ describe('runtime-assets.lock.json integrity', () => {
     // electron-builder migration keeps only runtime-externalized modules in
     // dependencies. Accept either section to stay pinned to the same version.
     const allDeps = { ...pkg.dependencies, ...pkg.devDependencies };
-    expect(allDeps['@ruby/3.4-wasm-wasi']).toBe(RUNTIME_ASSETS.ruby.version);
+    expect(allDeps['@ruby/4.0-wasm-wasi']).toBe(RUNTIME_ASSETS.ruby.version);
+    expect(allDeps['@ruby/3.4-wasm-wasi']).toBe(RUNTIME_ASSETS.ruby34.version);
     expect(allDeps['@ruby/wasm-wasi']).toBe(RUNTIME_ASSETS.ruby.version);
   });
 

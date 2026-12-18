@@ -70,11 +70,11 @@
         "maxGzipBytes": 375393
       },
       "runtime": {
-        "files": 15,
-        "baselineBytes": 101583280,
-        "baselineGzipBytes": 29187829,
-        "maxBytes": 101583280,
-        "maxGzipBytes": 29187829
+        "files": 16,
+        "baselineBytes": 134138654,
+        "baselineGzipBytes": 39433919,
+        "maxBytes": 134138654,
+        "maxGzipBytes": 39433919
       },
       "worker": {
         "files": 12,
