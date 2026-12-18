@@ -7,10 +7,12 @@ import vm from 'node:vm';
 
 import { en } from '../src/i18n/en.ts';
 import { es } from '../src/i18n/es.ts';
+import { SYNTAX_THEME } from '../src/lib/shiki.ts';
 import { SHOWCASE_THEMES } from '../src/lib/showcaseThemes.ts';
 
 const websiteRoot = fileURLToPath(new URL('..', import.meta.url));
 const heroSource = readFileSync(path.join(websiteRoot, 'src/components/Hero.astro'), 'utf8');
+const heroCodeRunnerSource = readFileSync(path.join(websiteRoot, 'src/components/HeroCodeRunner.astro'), 'utf8');
 const headerSource = readFileSync(path.join(websiteRoot, 'src/components/Header.astro'), 'utf8');
 const siteJsSource = readFileSync(path.join(websiteRoot, 'public/scripts/site.js'), 'utf8');
 
@@ -31,18 +33,164 @@ function contrastRatio(fgHex: string, bgHex: string): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-function readThemeVars(themeId: string): Map<string, string> {
-  const marker = `.runner-frame[data-showcase-theme="${themeId}"]`;
-  const startMarker = heroSource.indexOf(marker);
-  assert.notEqual(startMarker, -1, `Hero.astro is missing CSS rule for ${marker}`);
-  const openBrace = heroSource.indexOf('{', startMarker);
-  const closeBrace = heroSource.indexOf('}', openBrace);
+function readRuleBlock(source: string, marker: string): string {
+  const escaped = marker.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+  const match = new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{`, 'u').exec(source);
+  assert.ok(match, `Missing CSS rule for ${marker}`);
+  const openBrace = match.index + match[0].length - 1;
+  const closeBrace = source.indexOf('}', openBrace);
   assert.ok(openBrace !== -1 && closeBrace > openBrace, `Malformed CSS block for ${marker}`);
+  return source.slice(openBrace + 1, closeBrace);
+}
+
+function parseCssVars(block: string): Map<string, string> {
   const vars = new Map<string, string>();
-  for (const match of heroSource.slice(openBrace + 1, closeBrace).matchAll(/(--[\w-]+)\s*:\s*([^;]+);/gu)) {
+  for (const match of block.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/gu)) {
     vars.set(match[1], match[2].trim());
   }
   return vars;
+}
+
+function readThemeBlock(themeId: string): { vars: Map<string, string>; colorScheme: string } {
+  const block = readRuleBlock(heroSource, `.runner-frame[data-showcase-theme="${themeId}"]`);
+  const schemeMatch = block.match(/color-scheme\s*:\s*(dark|light)\s*;/u);
+  assert.ok(schemeMatch, `${themeId}: missing color-scheme declaration`);
+  return { vars: parseCssVars(block), colorScheme: schemeMatch[1] };
+}
+
+function stripScopedFallbackVars(css: string): string {
+  // Remove balanced var(--sc-..., fallback) calls so only bare var(--color-*) leaks survive.
+  let out = '';
+  let i = 0;
+  while (i < css.length) {
+    if (css.startsWith('var(--sc-', i)) {
+      let depth = 0;
+      let j = i + 3;
+      while (j < css.length) {
+        if (css[j] === '(') depth += 1;
+        else if (css[j] === ')') {
+          depth -= 1;
+          if (depth === 0) {
+            j += 1;
+            break;
+          }
+        }
+        j += 1;
+      }
+      i = j;
+    } else {
+      out += css[i];
+      i += 1;
+    }
+  }
+  return out;
+}
+
+function extractShikiVars(): Set<string> {
+  const vars = new Set<string>();
+  const collect = (value: unknown) => {
+    if (typeof value !== 'string') return;
+    for (const match of value.matchAll(/var\((--shiki-[\w-]+)\)/gu)) {
+      vars.add(match[1]);
+    }
+  };
+  for (const value of Object.values(SYNTAX_THEME.colors ?? {})) collect(value);
+  for (const rule of SYNTAX_THEME.tokenColors ?? []) {
+    collect(rule.settings?.foreground);
+    collect(rule.settings?.background);
+  }
+  return vars;
+}
+
+function bootSiteJs(initialPageTheme: 'dark' | 'light') {
+  class MockElement {
+    attrs = new Map<string, string>();
+    dataset: Record<string, string> = {};
+    listeners = new Map<string, Array<(event?: unknown) => void>>();
+    classList = { toggle: () => {} };
+    setAttribute(name: string, value: string) {
+      this.attrs.set(name, String(value));
+    }
+    getAttribute(name: string) {
+      return this.attrs.get(name) ?? null;
+    }
+    addEventListener(type: string, fn: (event?: unknown) => void) {
+      const list = this.listeners.get(type) ?? [];
+      list.push(fn);
+      this.listeners.set(type, list);
+    }
+    click() {
+      for (const fn of this.listeners.get('click') ?? []) fn();
+    }
+    hasAttribute(name: string) {
+      return this.attrs.has(name);
+    }
+    querySelectorAll(selector: string): MockElement[] {
+      if (selector === '[data-showcase-option]') return optionButtons;
+      return [];
+    }
+    querySelector() {
+      return null;
+    }
+  }
+
+  class MockButton extends MockElement {}
+
+  const docEl = new MockElement();
+  docEl.setAttribute('data-theme', initialPageTheme);
+
+  const headerToggle = new MockButton();
+  const frame = new MockElement();
+  const optionButtons = SHOWCASE_THEMES.map((theme, index) => {
+    const btn = new MockButton();
+    btn.dataset.showcaseOption = theme.id;
+    btn.setAttribute('aria-pressed', index === 0 ? 'true' : 'false');
+    return btn;
+  });
+
+  const storage = new Map<string, string>();
+  const windowListeners = new Map<string, Array<(event?: unknown) => void>>();
+
+  vm.runInNewContext(siteJsSource, {
+    HTMLElement: MockElement,
+    HTMLButtonElement: MockButton,
+    HTMLSelectElement: class {},
+    HTMLInputElement: class {},
+    HTMLTextAreaElement: class {},
+    HTMLAnchorElement: class {},
+    HTMLDetailsElement: class {},
+    URLSearchParams,
+    navigator: { userAgent: 'Macintosh' },
+    localStorage: {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => storage.set(k, v),
+    },
+    window: {
+      matchMedia: () => ({ matches: false }),
+      addEventListener: (type: string, fn: (event?: unknown) => void) => {
+        const list = windowListeners.get(type) ?? [];
+        list.push(fn);
+        windowListeners.set(type, list);
+      },
+      location: { assign: () => {}, hash: '', search: '' },
+      setTimeout,
+      clearTimeout,
+    },
+    document: {
+      readyState: 'complete',
+      documentElement: docEl,
+      getElementById: (id: string) => (id === 'theme-toggle' ? headerToggle : null),
+      querySelector: () => null,
+      querySelectorAll: (selector: string) => (selector === '[data-showcase-frame]' ? [frame] : []),
+      addEventListener: () => {},
+    },
+  });
+
+  function dispatchStorage(event: { key: string | null; newValue: string | null }) {
+    for (const fn of windowListeners.get('storage') ?? []) fn(event);
+  }
+
+  return { docEl, headerToggle, frame, optionButtons, storage, dispatchStorage };
 }
 
 describe('landing page showcase appearance switcher', () => {
@@ -64,19 +212,46 @@ describe('landing page showcase appearance switcher', () => {
     }
   });
 
-  it('keeps switcher markup accessible, CSP-safe, and free of left accent bars', () => {
+  it('keeps switcher markup accessible, CSP-safe, isolated, and free of left accent bars', () => {
     assert.match(heroSource, /data-showcase-frame/u);
     assert.match(heroSource, /role="group"/u);
     assert.match(heroSource, /data-showcase-switcher/u);
     assert.match(heroSource, /data-showcase-option=\{theme\.id\}/u);
     assert.match(heroSource, /type="button"/u);
     assert.match(heroSource, /aria-pressed=\{index === 0 \? 'true' : 'false'\}/u);
-    assert.match(headerSource, /id="theme-toggle"[^>]*aria-pressed=/u);
+
+    const themeToggleTag = headerSource.match(/<button\b[^>]*id="theme-toggle"[^>]*>/u);
+    assert.ok(themeToggleTag, 'Header.astro must render #theme-toggle button');
+    assert.match(themeToggleTag[0], /\btype="button"/u);
+    assert.doesNotMatch(themeToggleTag[0], /\baria-pressed=/u, 'Action-labeled #theme-toggle must not set aria-pressed');
+
+    assert.match(
+      heroSource,
+      /:global\(\[data-theme="light"\]\)\s+\.runner-frame:not\(\[data-showcase-theme\]\)\s+\.theme-chip\[data-showcase-option="light"\]/u,
+      'Pre-JS light loads must highlight the Light chip before site.js hydrates'
+    );
+    assert.equal(
+      heroSource.match(/--sc-editor-bg\s*:/gu)?.length,
+      SHOWCASE_THEMES.length,
+      'Each showcase theme should define its token block once without duplicating Dark'
+    );
+
     assert.doesNotMatch(heroSource, /<script\b/iu, 'Hero.astro must stay free of inline scripts for CSP');
-    assert.doesNotMatch(heroSource, /border-left|border-inline-start/u, 'No left accent bars');
+    assert.doesNotMatch(heroSource, /border-left|border-inline-start/u, 'Hero.astro must not use left accent bars');
+    assert.doesNotMatch(heroCodeRunnerSource, /border-left|border-inline-start/u, 'HeroCodeRunner.astro must not use left accent bars');
+    assert.doesNotMatch(
+      stripScopedFallbackVars(heroCodeRunnerSource),
+      /var\(--color-/u,
+      'HeroCodeRunner.astro must route every theme color through --sc-* tokens'
+    );
   });
 
-  it('meets WCAG AA 4.5:1 contrast across UI surfaces and syntax tokens in every theme', () => {
+  it('matches scheme metadata, swatches, Shiki tokens, and WCAG AA 4.5:1 contrast in every theme', () => {
+    const shikiVars = extractShikiVars();
+    assert.ok(shikiVars.has('--shiki-background'), 'SYNTAX_THEME must emit --shiki-background');
+    const shikiInkVars = [...shikiVars].filter((name) => name !== '--shiki-background');
+    assert.ok(shikiInkVars.length >= 5, 'SYNTAX_THEME must emit syntax ink variables');
+
     const pairs: Array<[string, string, string]> = [
       ['--sc-text', '--sc-bar-bg', 'bar primary text'],
       ['--sc-text', '--sc-chrome-bg', 'chrome primary text'],
@@ -88,16 +263,22 @@ describe('landing page showcase appearance switcher', () => {
       ['--sc-accent', '--sc-chrome-bg', 'active theme outline/text'],
       ['--sc-accent', '--sc-accent-muted', 'active tab and chip text'],
       ['--sc-signal', '--sc-bar-bg', 'footer metric index'],
-      ['--shiki-foreground', '--shiki-background', 'code foreground'],
-      ['--shiki-keyword', '--shiki-background', 'syntax keyword'],
-      ['--shiki-string', '--shiki-background', 'syntax string'],
-      ['--shiki-number', '--shiki-background', 'syntax number'],
-      ['--shiki-comment', '--shiki-background', 'syntax comment'],
-      ['--shiki-punctuation', '--shiki-background', 'syntax punctuation'],
+      ...shikiInkVars.map((name): [string, string, string] => [name, '--shiki-background', `syntax ${name}`]),
     ];
 
     for (const theme of SHOWCASE_THEMES) {
-      const vars = readThemeVars(theme.id);
+      const { vars, colorScheme } = readThemeBlock(theme.id);
+      assert.equal(colorScheme, theme.scheme, `${theme.id}: CSS color-scheme must match SHOWCASE_THEMES.scheme`);
+      assert.equal(
+        vars.get('--sc-editor-bg'),
+        vars.get('--shiki-background'),
+        `${theme.id}: --sc-editor-bg must match --shiki-background`
+      );
+
+      const swatchVars = parseCssVars(readRuleBlock(heroSource, `.theme-chip[data-showcase-option="${theme.id}"]`));
+      assert.equal(swatchVars.get('--sw-bg'), vars.get('--sc-editor-bg'), `${theme.id}: swatch --sw-bg drifted`);
+      assert.equal(swatchVars.get('--sw-accent'), vars.get('--sc-accent'), `${theme.id}: swatch --sw-accent drifted`);
+
       for (const [fg, bg, role] of pairs) {
         const fgColor = vars.get(fg);
         const bgColor = vars.get(bg);
@@ -111,94 +292,12 @@ describe('landing page showcase appearance switcher', () => {
     }
   });
 
-  it('toggles showcase themes in one click and syncs with header theme toggle', () => {
-    class MockElement {
-      attrs = new Map<string, string>();
-      dataset: Record<string, string> = {};
-      listeners = new Map<string, Array<(event?: unknown) => void>>();
-      classList = { toggle: () => {} };
-      setAttribute(name: string, value: string) {
-        this.attrs.set(name, String(value));
-      }
-      getAttribute(name: string) {
-        return this.attrs.get(name) ?? null;
-      }
-      addEventListener(type: string, fn: (event?: unknown) => void) {
-        const list = this.listeners.get(type) ?? [];
-        list.push(fn);
-        this.listeners.set(type, list);
-      }
-      click() {
-        for (const fn of this.listeners.get('click') ?? []) fn();
-      }
-      hasAttribute(name: string) {
-        return this.attrs.has(name);
-      }
-      querySelectorAll(selector: string): MockElement[] {
-        if (selector === '[data-showcase-option]') return optionButtons;
-        return [];
-      }
-      querySelector() {
-        return null;
-      }
-    }
-
-    class MockButton extends MockElement {}
-
-    const docEl = new MockElement();
-    docEl.setAttribute('data-theme', 'dark');
-
-    const headerToggle = new MockButton();
-    headerToggle.setAttribute('aria-pressed', 'false');
-
-    const frame = new MockElement();
-    const optionButtons = SHOWCASE_THEMES.map((theme, index) => {
-      const btn = new MockButton();
-      btn.dataset.showcaseOption = theme.id;
-      btn.setAttribute('aria-pressed', index === 0 ? 'true' : 'false');
-      return btn;
-    });
-
-    const storage = new Map<string, string>();
-    const windowListeners = new Map<string, Array<(event?: unknown) => void>>();
-
-    vm.runInNewContext(siteJsSource, {
-      HTMLElement: MockElement,
-      HTMLButtonElement: MockButton,
-      HTMLSelectElement: class {},
-      HTMLInputElement: class {},
-      HTMLTextAreaElement: class {},
-      HTMLAnchorElement: class {},
-      HTMLDetailsElement: class {},
-      URLSearchParams,
-      navigator: { userAgent: 'Macintosh' },
-      localStorage: {
-        getItem: (k: string) => storage.get(k) ?? null,
-        setItem: (k: string, v: string) => storage.set(k, v),
-      },
-      window: {
-        matchMedia: () => ({ matches: false }),
-        addEventListener: (type: string, fn: (event?: unknown) => void) => {
-          const list = windowListeners.get(type) ?? [];
-          list.push(fn);
-          windowListeners.set(type, list);
-        },
-        location: { assign: () => {}, hash: '', search: '' },
-        setTimeout,
-        clearTimeout,
-      },
-      document: {
-        readyState: 'complete',
-        documentElement: docEl,
-        getElementById: (id: string) => (id === 'theme-toggle' ? headerToggle : null),
-        querySelector: () => null,
-        querySelectorAll: (selector: string) => (selector === '[data-showcase-frame]' ? [frame] : []),
-        addEventListener: () => {},
-      },
-    });
+  it('toggles showcase themes in one click and syncs with header toggle and storage events', () => {
+    const { docEl, headerToggle, frame, optionButtons, storage, dispatchStorage } = bootSiteJs('dark');
 
     assert.equal(frame.getAttribute('data-showcase-theme'), 'dark');
     assert.equal(optionButtons[0].getAttribute('aria-pressed'), 'true');
+    assert.equal(headerToggle.hasAttribute('aria-pressed'), false);
 
     // Clicking Solarized updates showcase theme and aria-pressed in one click without flipping page theme.
     const solarizedBtn = optionButtons.find((btn) => btn.dataset.showcaseOption === 'solarized-light');
@@ -209,15 +308,48 @@ describe('landing page showcase appearance switcher', () => {
     assert.equal(optionButtons[0].getAttribute('aria-pressed'), 'false');
     assert.equal(docEl.getAttribute('data-theme'), 'dark');
 
-    // Clicking header toggle flips the site theme and syncs the showcase polarity.
+    // Clicking header toggle flips the site theme and syncs showcase polarity without adding aria-pressed.
     headerToggle.click();
     assert.equal(docEl.getAttribute('data-theme'), 'light');
     assert.equal(storage.get('lingua-theme'), 'light');
-    assert.equal(headerToggle.getAttribute('aria-pressed'), 'true');
+    assert.equal(headerToggle.hasAttribute('aria-pressed'), false);
     assert.equal(frame.getAttribute('data-showcase-theme'), 'light');
     assert.equal(
       optionButtons.find((btn) => btn.dataset.showcaseOption === 'light')?.getAttribute('aria-pressed'),
       'true'
+    );
+
+    // Cross-tab storage events sync valid values and ignore unrelated keys or unknown values.
+    dispatchStorage({ key: 'other-key', newValue: 'dark' });
+    assert.equal(docEl.getAttribute('data-theme'), 'light');
+    assert.equal(frame.getAttribute('data-showcase-theme'), 'light');
+
+    dispatchStorage({ key: 'lingua-theme', newValue: 'sepia' });
+    dispatchStorage({ key: 'lingua-theme', newValue: null });
+    assert.equal(docEl.getAttribute('data-theme'), 'light');
+    assert.equal(frame.getAttribute('data-showcase-theme'), 'light');
+
+    dispatchStorage({ key: 'lingua-theme', newValue: 'dark' });
+    assert.equal(docEl.getAttribute('data-theme'), 'dark');
+    assert.equal(frame.getAttribute('data-showcase-theme'), 'dark');
+    assert.equal(optionButtons[0].getAttribute('aria-pressed'), 'true');
+    assert.equal(
+      optionButtons.find((btn) => btn.dataset.showcaseOption === 'light')?.getAttribute('aria-pressed'),
+      'false'
+    );
+  });
+
+  it('hydrates showcase frame and aria-pressed to light when page boots in light mode', () => {
+    const { frame, optionButtons } = bootSiteJs('light');
+
+    assert.equal(frame.getAttribute('data-showcase-theme'), 'light');
+    assert.equal(
+      optionButtons.find((btn) => btn.dataset.showcaseOption === 'light')?.getAttribute('aria-pressed'),
+      'true'
+    );
+    assert.equal(
+      optionButtons.find((btn) => btn.dataset.showcaseOption === 'dark')?.getAttribute('aria-pressed'),
+      'false'
     );
   });
 });

@@ -352,8 +352,20 @@ const hero = copy.home.hero;
     perspective: 1500px;
     padding: clamp(2rem, 5vw, 4rem) 0;
   }
-  /* Showcase defaults to Lingua Ink and overrides via data-showcase-theme. */
   .runner-frame {
+    color: var(--sc-text);
+    position: relative;
+    z-index: 3;
+    border-radius: calc(var(--radius-xl) + 2px);
+    padding: 1px;
+    background: var(--sc-frame-border);
+    box-shadow: var(--sc-frame-shadow);
+    transform: rotateY(-5deg) rotateX(2deg);
+    transition: transform 650ms var(--ease-out), box-shadow 650ms var(--ease-out);
+  }
+  /* Showcase defaults to Lingua Ink and overrides via data-showcase-theme. */
+  .runner-frame,
+  .runner-frame[data-showcase-theme="dark"] {
     --sc-frame-border: color-mix(in srgb, #00bfdf 42%, #1f2b2e);
     --sc-bar-bg: #070c0e;
     --sc-chrome-bg: #0a1012;
@@ -375,40 +387,6 @@ const hero = copy.home.hero;
     --sc-frame-shadow-hover:
       0 62px 130px -46px rgb(0 0 0 / 0.98),
       0 0 110px -40px color-mix(in srgb, var(--sc-accent) 56%, transparent);
-    --shiki-foreground: #f3f7f8;
-    --shiki-background: #05090a;
-    --shiki-keyword: #8ccbd8;
-    --shiki-string: #8fbfa3;
-    --shiki-number: #d4b07a;
-    --shiki-comment: #7f8f92;
-    --shiki-punctuation: #8a9a9d;
-    color-scheme: dark;
-    color: var(--sc-text);
-    position: relative;
-    z-index: 3;
-    border-radius: calc(var(--radius-xl) + 2px);
-    padding: 1px;
-    background: var(--sc-frame-border);
-    box-shadow: var(--sc-frame-shadow);
-    transform: rotateY(-5deg) rotateX(2deg);
-    transition: transform 650ms var(--ease-out), box-shadow 650ms var(--ease-out);
-  }
-  .runner-frame[data-showcase-theme="dark"] {
-    --sc-frame-border: color-mix(in srgb, #00bfdf 42%, #1f2b2e);
-    --sc-bar-bg: #070c0e;
-    --sc-chrome-bg: #0a1012;
-    --sc-editor-bg: #05090a;
-    --sc-border: #1f2b2e;
-    --sc-border-strong: #2d3b3e;
-    --sc-text: #f3f7f8;
-    --sc-text-muted: #a9b7ba;
-    --sc-text-subtle: #829295;
-    --sc-accent: #00bfdf;
-    --sc-accent-muted: #0e3139;
-    --sc-signal: #8ccbd8;
-    --sc-flare: #f6b669;
-    --sc-warning: #f6b669;
-    --sc-scan-tint: color-mix(in srgb, var(--sc-signal) 11%, transparent);
     --shiki-foreground: #f3f7f8;
     --shiki-background: #05090a;
     --shiki-keyword: #8ccbd8;
@@ -622,6 +600,19 @@ const hero = copy.home.hero;
     background: color-mix(in srgb, var(--sc-text) 6%, transparent);
   }
   .theme-chip[aria-pressed="true"] {
+    color: var(--sc-accent);
+    background: var(--sc-accent-muted);
+    border-color: var(--sc-accent);
+    font-weight: 600;
+  }
+  /* Align chip highlight on pre-JS light loads until site.js hydrates aria-pressed. */
+  :global([data-theme="light"]) .runner-frame:not([data-showcase-theme]) .theme-chip[data-showcase-option="dark"][aria-pressed="true"] {
+    color: var(--sc-text-muted);
+    background: transparent;
+    border-color: var(--sc-border);
+    font-weight: 400;
+  }
+  :global([data-theme="light"]) .runner-frame:not([data-showcase-theme]) .theme-chip[data-showcase-option="light"] {
     color: var(--sc-accent);
     background: var(--sc-accent-muted);
     border-color: var(--sc-accent);
@@ -887,6 +878,16 @@ const hero = copy.home.hero;
       color: ButtonText;
     }
     .theme-chip[aria-pressed="true"] {
+      border-color: Highlight;
+      background: Highlight;
+      color: HighlightText;
+    }
+    :global([data-theme="light"]) .runner-frame:not([data-showcase-theme]) .theme-chip[data-showcase-option="dark"][aria-pressed="true"] {
+      border-color: ButtonBorder;
+      background: transparent;
+      color: ButtonText;
+    }
+    :global([data-theme="light"]) .runner-frame:not([data-showcase-theme]) .theme-chip[data-showcase-option="light"] {
       border-color: Highlight;
       background: Highlight;
       color: HighlightText;

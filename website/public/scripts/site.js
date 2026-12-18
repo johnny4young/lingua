@@ -43,21 +43,12 @@
     });
   }
 
-  function syncThemeToggleState(toggle, theme) {
-    if (!(toggle instanceof HTMLButtonElement)) return;
-    toggle.setAttribute('aria-pressed', theme === 'light' ? 'true' : 'false');
-  }
-
   function bindThemeToggle() {
     const toggle = document.getElementById('theme-toggle');
-    const current = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
-    syncThemeToggleState(toggle, current);
-
     toggle && toggle.addEventListener('click', () => {
       const next = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
       document.documentElement.setAttribute('data-theme', next);
       safeLocalStorageSet('lingua-theme', next);
-      syncThemeToggleState(toggle, next);
       syncShowcaseFrames(next);
     });
 
@@ -65,7 +56,6 @@
       if (event.key !== 'lingua-theme') return;
       if (event.newValue !== 'light' && event.newValue !== 'dark') return;
       document.documentElement.setAttribute('data-theme', event.newValue);
-      syncThemeToggleState(toggle, event.newValue);
       syncShowcaseFrames(event.newValue);
     });
   }
