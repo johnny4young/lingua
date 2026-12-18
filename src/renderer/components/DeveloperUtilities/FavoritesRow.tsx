@@ -161,7 +161,7 @@ function FavoriteItem({
             >
               <GripVertical size={12} aria-hidden />
             </button>
-            <PopoutUtilityButton utilityId={id} />
+            <PopoutUtilityButton utilityId={id} testId={`utility-favorite-popout-${id}`} />
             <FavoriteToggleButton utilityId={id} testId={`utility-favorite-unpin-${id}`} />
           </>
         }

@@ -110,7 +110,7 @@ export function registerUtilityPopoutHandlers(manager: UtilityPopoutManager): vo
   validatedHandle(
     'utility-popout:open',
     parseUtilityPopoutOpenArgs,
-    (_event, utilityId, options) => manager.open(utilityId, options)
+    (event, utilityId, options) => manager.open(utilityId, options, event.sender.id)
   );
 
   validatedHandle(

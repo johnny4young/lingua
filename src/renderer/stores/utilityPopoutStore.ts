@@ -20,9 +20,14 @@ interface UtilityPopoutStoreState {
   setOpenUtilityIds: (utilityIds: readonly DeveloperUtilityId[]) => void;
 }
 
+let openWindowsVersion = 0;
+
 export const useUtilityPopoutStore = create<UtilityPopoutStoreState>((set) => ({
   openUtilityIds: [],
-  setOpenUtilityIds: (openUtilityIds) => set({ openUtilityIds }),
+  setOpenUtilityIds: (openUtilityIds) => {
+    openWindowsVersion += 1;
+    set({ openUtilityIds });
+  },
 }));
 
 function readCurrentUtilityPopoutTheme(): UtilityPopoutTheme {
@@ -84,6 +89,7 @@ function subscribeOpenPopoutBridge(): () => void {
   activeSubscribers += 1;
   if (activeSubscribers === 1) {
     let cancelled = false;
+    const initialVersion = openWindowsVersion;
     const unsubscribeEvents = bridge.onOpenWindowsChanged((utilityIds) => {
       if (!cancelled) {
         useUtilityPopoutStore.getState().setOpenUtilityIds(utilityIds);
@@ -92,7 +98,7 @@ function subscribeOpenPopoutBridge(): () => void {
     void bridge
       .listOpen()
       .then((utilityIds) => {
-        if (!cancelled) {
+        if (!cancelled && openWindowsVersion === initialVersion) {
           useUtilityPopoutStore.getState().setOpenUtilityIds(utilityIds);
         }
       })

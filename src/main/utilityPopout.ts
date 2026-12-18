@@ -76,6 +76,7 @@ export interface PopoutWindowLike {
       event: 'always-on-top-changed',
       listener: (event: unknown, isAlwaysOnTop: boolean) => void
     ): void;
+    (event: 'close', listener: (event: { preventDefault: () => void }) => void): void;
     (event: 'closed', listener: () => void): void;
   };
   once: (event: 'ready-to-show', listener: () => void) => void;
@@ -108,6 +109,7 @@ export interface UtilityPopoutManagerDeps {
   readonly getMainWindow: () => PopoutMainWindowLike | null;
   readonly openMainWindow: () => boolean | void;
   readonly getDocumentBaseUrl: () => string;
+  readonly shouldDeferCloseOnQuit?: () => boolean;
   readonly preloadPath?: string;
   readonly additionalArguments?: () => string[];
   readonly getWorkArea?: () => UtilityPopoutWorkArea | undefined;
@@ -119,7 +121,8 @@ export interface UtilityPopoutManagerDeps {
 export interface UtilityPopoutManager {
   open: (
     utilityId: DeveloperUtilityId,
-    options?: UtilityPopoutOpenOptions
+    options?: UtilityPopoutOpenOptions,
+    senderWebContentsId?: number
   ) => Promise<UtilityPopoutOpenResult>;
   getState: (
     senderWebContentsId?: number,
@@ -146,6 +149,7 @@ interface PopoutRecord {
   alwaysOnTop: boolean;
   loaded: boolean;
   painted: boolean;
+  loadPromise: Promise<boolean>;
   readonly closed: AbortController;
 }
 
@@ -239,7 +243,12 @@ export function createUtilityPopoutManager(
     currentTheme = nextTheme;
     for (const record of windowsByUtilityId.values()) {
       if (record.window.isDestroyed()) continue;
-      record.window.setBackgroundColor(nextTheme.backgroundColor);
+      try {
+        record.window.setBackgroundColor(nextTheme.backgroundColor);
+      } catch {
+        // Window can be torn down concurrently between isDestroyed() and setBackgroundColor().
+        continue;
+      }
       sendPush(record.window, 'utility-popout:theme-changed', nextTheme);
       sendPush(record.window, 'utility-popout:state-changed', snapshotState(record));
     }
@@ -247,7 +256,8 @@ export function createUtilityPopoutManager(
 
   const open = async (
     utilityId: DeveloperUtilityId,
-    options?: UtilityPopoutOpenOptions
+    options?: UtilityPopoutOpenOptions,
+    senderWebContentsId?: number
   ): Promise<UtilityPopoutOpenResult> => {
     if (disposed) {
       return { ok: false, reason: 'unavailable' };
@@ -255,14 +265,25 @@ export function createUtilityPopoutManager(
     if (!isDeveloperUtilityId(utilityId)) {
       return { ok: false, reason: 'invalid-utility' };
     }
-    if (options?.theme !== undefined) {
+    const senderIsPopout =
+      senderWebContentsId !== undefined && utilityByWebContentsId.has(senderWebContentsId);
+    if (options?.theme !== undefined && !senderIsPopout) {
       syncTheme(options.theme);
     }
     pruneDeadRecords();
 
     const existing = windowsByUtilityId.get(utilityId);
     if (existing && !existing.window.isDestroyed()) {
+      if (!existing.loaded) {
+        const ok = await existing.loadPromise;
+        if (!ok || disposed || existing.window.isDestroyed() || windowsByUtilityId.get(utilityId) !== existing) {
+          return { ok: false, reason: 'unavailable' };
+        }
+      }
+      const canMutatePin =
+        !senderIsPopout || senderWebContentsId === existing.webContentsId;
       if (
+        canMutatePin &&
         typeof options?.alwaysOnTop === 'boolean' &&
         existing.alwaysOnTop !== options.alwaysOnTop
       ) {
@@ -277,8 +298,10 @@ export function createUtilityPopoutManager(
       if (existing.window.isMinimized()) {
         existing.window.restore();
       }
-      existing.window.show();
-      existing.window.focus();
+      if (existing.loaded && existing.painted) {
+        existing.window.show();
+        existing.window.focus();
+      }
       return {
         ok: true,
         reused: true,
@@ -317,6 +340,11 @@ export function createUtilityPopoutManager(
       },
     });
 
+    let settleLoad!: (ok: boolean) => void;
+    const loadPromise = new Promise<boolean>((resolve) => {
+      settleLoad = resolve;
+    });
+
     const record: PopoutRecord = {
       utilityId,
       window,
@@ -324,6 +352,7 @@ export function createUtilityPopoutManager(
       alwaysOnTop: initialAlwaysOnTop,
       loaded: false,
       painted: false,
+      loadPromise,
       closed: new AbortController(),
     };
 
@@ -387,7 +416,14 @@ export function createUtilityPopoutManager(
       }
     });
 
+    window.on('close', (event: { preventDefault: () => void }) => {
+      if (!disposed && deps.shouldDeferCloseOnQuit?.()) {
+        event.preventDefault();
+      }
+    });
+
     window.on('closed', () => {
+      settleLoad(false);
       removeRecord(utilityId, record);
     });
 
@@ -396,10 +432,12 @@ export function createUtilityPopoutManager(
     try {
       await window.loadURL(popoutUrl);
       if (disposed || record.closed.signal.aborted || window.isDestroyed()) {
+        settleLoad(false);
         removeRecord(utilityId, record);
         return { ok: false, reason: 'unavailable' };
       }
       record.loaded = true;
+      settleLoad(true);
       if (record.painted) {
         window.show();
         window.focus();
@@ -411,6 +449,7 @@ export function createUtilityPopoutManager(
         state: snapshotState(record),
       };
     } catch (error) {
+      settleLoad(false);
       if (!record.closed.signal.aborted) {
         console.warn('[lingua] pop-out utility failed to load', error);
       }

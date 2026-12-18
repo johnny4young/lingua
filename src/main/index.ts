@@ -168,6 +168,8 @@ const utilityPopoutManager = createUtilityPopoutManager({
   getMainWindow: () => mainWindow,
   openMainWindow: ensureMainWindow,
   getDocumentBaseUrl: resolveRendererDocumentUrl,
+  shouldDeferCloseOnQuit: () =>
+    quitInitiated && !forceQuit && Boolean(mainWindow && !mainWindow.isDestroyed()),
 });
 
 const quickLauncherTrigger = createQuickLauncherTrigger({
@@ -346,6 +348,9 @@ const createWindow = async () => {
   mainWindow = window;
   mainWindowReady = false;
   mainWindowCloseApproved = false;
+  if (!forceQuit) {
+    quitInitiated = false;
+  }
   let loaded = false;
   let painted = false;
   const closed = new AbortController();
@@ -361,7 +366,12 @@ const createWindow = async () => {
   rendererCrashRecovery.attach(window, {
     shouldAutoReload: () => loaded && !forceQuit,
     // The window itself stays usable; the reloaded renderer reports ready again.
-    onRendererGone: () => markDeepLinkRendererReady(deepLinkState, false),
+    onRendererGone: () => {
+      markDeepLinkRendererReady(deepLinkState, false);
+      if (!forceQuit) {
+        quitInitiated = false;
+      }
+    },
   });
   window.webContents.on('unresponsive', () => {
     // Unresponsive is recoverable (Electron pairs it with `responsive`),
@@ -455,15 +465,10 @@ function registerPrimaryInstance() {
   registerUtilityPopoutHandlers(utilityPopoutManager);
 
   ipcMain.on('app:force-close', event => {
-    if (mainWindow && !mainWindow.isDestroyed() && event.sender !== mainWindow.webContents) {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
       return;
     }
-    if (
-      !quitInitiated &&
-      utilityPopoutManager.hasOpenWindows() &&
-      mainWindow &&
-      !mainWindow.isDestroyed()
-    ) {
+    if (!quitInitiated && utilityPopoutManager.hasOpenWindows()) {
       mainWindowCloseApproved = true;
       mainWindow.close();
       return;
@@ -473,10 +478,11 @@ function registerPrimaryInstance() {
   });
 
   ipcMain.on('app:cancel-close', event => {
-    if (!mainWindow || mainWindow.isDestroyed() || event.sender === mainWindow.webContents) {
-      quitInitiated = false;
-      mainWindowCloseApproved = false;
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
+      return;
     }
+    quitInitiated = false;
+    mainWindowCloseApproved = false;
   });
 
   typedHandle('app:consume-pending-deep-link', () => consumePendingDeepLink(deepLinkState));

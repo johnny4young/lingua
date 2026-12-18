@@ -78,7 +78,12 @@ export function UtilityLauncherList({
                   onSelect={onSelect}
                   onKeyDown={onRowKeyDown}
                   preview={previews[utilityId]}
-                  actions={<PopoutUtilityButton utilityId={utilityId} />}
+                  actions={
+                    <PopoutUtilityButton
+                      utilityId={utilityId}
+                      testId={`utility-clipboard-popout-${utilityId}`}
+                    />
+                  }
                 />
               </li>
             ))}

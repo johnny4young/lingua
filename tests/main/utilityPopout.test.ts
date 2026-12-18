@@ -451,6 +451,124 @@ describe('utilityPopout main manager & IPC handlers', () => {
       alwaysOnTop: true,
     });
 
+    // Popout sender calling open cannot overwrite global theme or flip another popout's pin state.
+    const jwtWin = createFakeWindow(502);
+    const isolatedManager = createUtilityPopoutManager({
+      getMainWindow: () => null,
+      openMainWindow: () => true,
+      getDocumentBaseUrl: () => 'app://lingua/index.html',
+      preloadPath: '/preload.js',
+      additionalArguments: () => [],
+      createWindow: (() => {
+        let i = 0;
+        return () => (i++ === 0 ? createFakeWindow(510) : jwtWin);
+      })(),
+    });
+    registerUtilityPopoutHandlers(isolatedManager);
+    const isoOpen = mockedElectron.invokeHandlers.get('utility-popout:open')!;
+    await isoOpen({ sender: { id: 1 } }, 'json');
+    await isoOpen({ sender: { id: 1 } }, 'jwt');
+    await isoOpen(
+      { sender: { id: 510 } },
+      'jwt',
+      { alwaysOnTop: true, theme: createUtilityPopoutTheme('light', 'paper', true) }
+    );
+    expect(isolatedManager.getTheme().theme).toBe('dark');
+    expect(jwtWin.alwaysOnTopState).toBe(false);
+
+    isolatedManager.disposeAll();
     manager.disposeAll();
+  });
+
+  it('defers pop-out close during main-window quit confirmation and survives teardown in syncTheme', async () => {
+    let deferClose = true;
+    const winA = createFakeWindow(601);
+    const winB = createFakeWindow(602);
+    winA.setBackgroundColor = () => {
+      throw new Error('Object has been destroyed');
+    };
+    let nextWin = 0;
+    const manager = createUtilityPopoutManager({
+      getMainWindow: () => null,
+      openMainWindow: () => false,
+      getDocumentBaseUrl: () => 'app://lingua/index.html',
+      shouldDeferCloseOnQuit: () => deferClose,
+      preloadPath: '/preload.js',
+      additionalArguments: () => [],
+      createWindow: () => (nextWin++ === 0 ? winA : winB),
+    });
+
+    await manager.open('json');
+    await manager.open('jwt');
+
+    let prevented = false;
+    winA.emitWindow('close', { preventDefault: () => { prevented = true; } });
+    expect(prevented).toBe(true);
+
+    deferClose = false;
+    prevented = false;
+    winA.emitWindow('close', { preventDefault: () => { prevented = true; } });
+    expect(prevented).toBe(false);
+
+    // syncTheme must catch setBackgroundColor errors on winA and still update winB.
+    const lightTheme = createUtilityPopoutTheme('light', 'paper', false);
+    expect(() => manager.syncTheme(lightTheme)).not.toThrow();
+    expect(winB.backgroundColorState).toBe('#ffffff');
+    manager.disposeAll();
+  });
+
+  it('awaits in-flight loadURL on concurrent open calls before reporting reuse', async () => {
+    let resolveLoad!: () => void;
+    let rejectLoad!: (err: Error) => void;
+    const firstWin = createFakeWindow(701);
+    firstWin.loadURL = () =>
+      new Promise<void>((resolve, reject) => {
+        resolveLoad = resolve;
+        rejectLoad = reject;
+      });
+
+    const manager = createUtilityPopoutManager({
+      getMainWindow: () => null,
+      openMainWindow: () => false,
+      getDocumentBaseUrl: () => 'app://lingua/index.html',
+      preloadPath: '/preload.js',
+      additionalArguments: () => [],
+      createWindow: () => firstWin,
+    });
+
+    const p1 = manager.open('json');
+    const p2 = manager.open('json');
+    expect(firstWin.shown).toBe(false);
+
+    rejectLoad(new Error('load failed'));
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1).toEqual({ ok: false, reason: 'unavailable' });
+    expect(r2).toEqual({ ok: false, reason: 'unavailable' });
+    expect(firstWin.shown).toBe(false);
+
+    // Now test successful concurrent open.
+    const secondWin = createFakeWindow(702);
+    secondWin.loadURL = () =>
+      new Promise<void>((resolve) => {
+        resolveLoad = resolve;
+      });
+    const manager2 = createUtilityPopoutManager({
+      getMainWindow: () => null,
+      openMainWindow: () => false,
+      getDocumentBaseUrl: () => 'app://lingua/index.html',
+      preloadPath: '/preload.js',
+      additionalArguments: () => [],
+      createWindow: () => secondWin,
+    });
+    const q1 = manager2.open('json');
+    const q2 = manager2.open('json');
+    secondWin.emitWindow('ready-to-show');
+    resolveLoad();
+    const [s1, s2] = await Promise.all([q1, q2]);
+    expect(s1.ok).toBe(true);
+    expect(s2.ok).toBe(true);
+    expect(s2.ok && s2.reused).toBe(true);
+    expect(secondWin.shown).toBe(true);
+    manager2.disposeAll();
   });
 });

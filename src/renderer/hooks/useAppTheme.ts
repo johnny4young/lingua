@@ -29,10 +29,16 @@ export function resolveEffectiveShellTheme(
 
 export interface UseAppThemeOptions {
   readonly syncPopouts?: boolean;
+  readonly applyToDocument?: boolean;
+  readonly watchSystemTheme?: boolean;
 }
 
 export function useAppTheme(options: UseAppThemeOptions = {}) {
-  const { syncPopouts = false } = options;
+  const {
+    syncPopouts = false,
+    applyToDocument = true,
+    watchSystemTheme = true,
+  } = options;
   const theme = useSettingsStore((state) => state.theme);
   const editorTheme = useSettingsStore((state) => state.editorTheme);
   const recursiveCode = useSettingsStore((state) => isRecursiveFontFamily(state.fontFamily));
@@ -42,8 +48,9 @@ export function useAppTheme(options: UseAppThemeOptions = {}) {
 
   // Before paint, so code text never shows a frame in the other face.
   useLayoutEffect(() => {
+    if (!applyToDocument) return;
     applyAppTheme(effectiveTheme, document, palette, recursiveCode);
-  }, [effectiveTheme, palette, recursiveCode]);
+  }, [applyToDocument, effectiveTheme, palette, recursiveCode]);
 
   useEffect(() => {
     if (!syncPopouts || typeof window === 'undefined' || !window.lingua?.utilityPopout) {
@@ -56,7 +63,7 @@ export function useAppTheme(options: UseAppThemeOptions = {}) {
 
   // System keeps the Lingua editor theme in step with the OS preference.
   useEffect(() => {
-    if (theme !== 'system' || typeof window.matchMedia !== 'function') return;
+    if (!watchSystemTheme || theme !== 'system' || typeof window.matchMedia !== 'function') return;
     const sync = () => {
       const current = useSettingsStore.getState().editorTheme;
       const next = systemEditorTheme(current);

@@ -1,4 +1,5 @@
 import { ExternalLink } from 'lucide-react';
+import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   findDeveloperUtilityCatalogEntry,
@@ -26,6 +27,16 @@ export function PopoutUtilityButton({
 }: PopoutUtilityButtonProps) {
   const { t } = useTranslation();
   const openUtilityIds = useOpenUtilityPopouts();
+  const mountedRef = useRef(true);
+  const openingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const bridgeAvailable =
     typeof window !== 'undefined' && Boolean(window.lingua?.utilityPopout);
 
@@ -45,11 +56,17 @@ export function PopoutUtilityButton({
 
   const handleClick = (event: React.MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
-    void openUtilityPopout(utilityId).then((result) => {
-      if (result.ok) {
-        onOpened?.();
-      }
-    });
+    if (openingRef.current) return;
+    openingRef.current = true;
+    void openUtilityPopout(utilityId)
+      .then((result) => {
+        if (result.ok && mountedRef.current) {
+          onOpened?.();
+        }
+      })
+      .finally(() => {
+        openingRef.current = false;
+      });
   };
 
   if (variant === 'pill') {

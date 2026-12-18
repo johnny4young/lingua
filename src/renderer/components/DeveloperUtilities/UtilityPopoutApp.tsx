@@ -1,5 +1,5 @@
 import { AppWindow, Pin, PinOff } from 'lucide-react';
-import { useEffect, useLayoutEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { DeveloperUtilityId } from '../../../shared/developerUtilityIds';
 import type { UtilityPopoutTheme } from '../../../shared/utilityPopout';
@@ -35,6 +35,17 @@ const POPOUT_SHORTCUT_IDS = new Set([
   'utility-apply-from-input',
 ]);
 
+function resolveWorkspaceHref(): string {
+  if (typeof window === 'undefined') return './';
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('utility-popout');
+    return `${url.pathname}${url.search}${url.hash}` || './';
+  } catch {
+    return './';
+  }
+}
+
 function UtilityPopoutShell({ utilityId }: UtilityPopoutAppProps) {
   const { t } = useTranslation();
   const language = useSettingsStore((state) => state.language);
@@ -43,8 +54,13 @@ function UtilityPopoutShell({ utilityId }: UtilityPopoutAppProps) {
   const [alwaysOnTop, setAlwaysOnTop] = useState(false);
   const [pinBusy, setPinBusy] = useState(false);
   const [ipcTheme, setIpcTheme] = useState<UtilityPopoutTheme | null>(null);
+  const receivedPinUpdateRef = useRef(false);
+  const receivedThemeUpdateRef = useRef(false);
 
-  useAppTheme();
+  const bridge =
+    typeof window !== 'undefined' ? window.lingua?.utilityPopout : undefined;
+
+  useAppTheme({ applyToDocument: !ipcTheme, watchSystemTheme: !bridge });
 
   useLayoutEffect(() => {
     if (!ipcTheme) return;
@@ -67,20 +83,22 @@ function UtilityPopoutShell({ utilityId }: UtilityPopoutAppProps) {
     });
   }, [language]);
 
-  const bridge =
-    typeof window !== 'undefined' ? window.lingua?.utilityPopout : undefined;
-
   useEffect(() => {
     if (!bridge) return;
     let cancelled = false;
+    receivedPinUpdateRef.current = false;
+    receivedThemeUpdateRef.current = false;
 
     const unsubscribeState = bridge.onStateChanged((state) => {
       if (cancelled || state.utilityId !== utilityId) return;
+      receivedPinUpdateRef.current = true;
+      receivedThemeUpdateRef.current = true;
       setAlwaysOnTop(state.alwaysOnTop);
       setIpcTheme(state.theme);
     });
     const unsubscribeTheme = bridge.onThemeChanged((nextTheme) => {
       if (cancelled) return;
+      receivedThemeUpdateRef.current = true;
       setIpcTheme(nextTheme);
     });
 
@@ -88,8 +106,12 @@ function UtilityPopoutShell({ utilityId }: UtilityPopoutAppProps) {
       .getState(utilityId)
       .then((state) => {
         if (cancelled || !state) return;
-        setAlwaysOnTop(state.alwaysOnTop);
-        setIpcTheme(state.theme);
+        if (!receivedPinUpdateRef.current) {
+          setAlwaysOnTop(state.alwaysOnTop);
+        }
+        if (!receivedThemeUpdateRef.current) {
+          setIpcTheme(state.theme);
+        }
       })
       .catch(() => {
         // Ignored when bridge tears down concurrently with unmount.
@@ -143,6 +165,7 @@ function UtilityPopoutShell({ utilityId }: UtilityPopoutAppProps) {
       .setAlwaysOnTop(nextPinned)
       .then((result) => {
         if (result.ok) {
+          receivedPinUpdateRef.current = true;
           setAlwaysOnTop(result.alwaysOnTop);
         } else {
           useUIStore.getState().pushStatusNotice({
@@ -202,7 +225,7 @@ function UtilityPopoutShell({ utilityId }: UtilityPopoutAppProps) {
                   type="button"
                   data-testid="utility-popout-pin-toggle"
                   aria-pressed={alwaysOnTop}
-                  aria-label={pinLabel}
+                  aria-label={t('utilities.popout.pin')}
                   disabled={pinBusy}
                   onClick={handleToggleAlwaysOnTop}
                   className={cn(
@@ -237,7 +260,7 @@ function UtilityPopoutShell({ utilityId }: UtilityPopoutAppProps) {
             </>
           ) : (
             <a
-              href="./"
+              href={resolveWorkspaceHref()}
               data-testid="utility-popout-open-workspace"
               className="focus-ring inline-flex h-7 items-center gap-1.5 rounded-full border border-border-subtle bg-bg-panel-alt/70 px-2.5 text-caption font-medium text-fg-muted transition-colors hover:border-border-default hover:text-fg-base"
             >

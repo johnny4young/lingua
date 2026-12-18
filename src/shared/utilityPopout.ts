@@ -137,7 +137,9 @@ export function sanitizeUtilityPopoutTheme(value: unknown): UtilityPopoutTheme {
   return createUtilityPopoutTheme(theme, palette, recursiveCode);
 }
 
-export function isValidUtilityPopoutThemePayload(value: unknown): value is UtilityPopoutTheme {
+export function isValidUtilityPopoutThemePayload(
+  value: unknown
+): value is Pick<UtilityPopoutTheme, 'theme'> & Partial<Omit<UtilityPopoutTheme, 'theme'>> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return false;
   }

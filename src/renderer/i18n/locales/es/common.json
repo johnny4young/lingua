@@ -2118,7 +2118,7 @@
   "utilities.popout.focusExistingLabel": "Enfocar ventana de {{toolName}}",
   "utilities.popout.activeBadge": "En ventana aparte",
   "utilities.popout.pin": "Siempre visible",
-  "utilities.popout.unpin": "Dejar de fijar arriba",
+  "utilities.popout.unpin": "Desactivar siempre visible",
   "utilities.popout.focusMain": "Espacio principal",
   "utilities.popout.focusMainAria": "Enfocar el espacio principal de Lingua",
   "utilities.popout.openWorkspace": "Abrir espacio completo",

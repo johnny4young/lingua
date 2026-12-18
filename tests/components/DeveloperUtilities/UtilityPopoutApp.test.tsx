@@ -186,7 +186,7 @@ describe('UtilityPopoutApp & pop-out triggers', () => {
       expect(screen.queryByTestId('utility-popout-pin-toggle')).toBeNull();
       expect(screen.queryByTestId('utility-popout-focus-main')).toBeNull();
       const backLink = screen.getByTestId('utility-popout-open-workspace');
-      expect(backLink.getAttribute('href')).toBe('./');
+      expect(backLink.getAttribute('href')).toBe('/');
     } finally {
       window.lingua = originalLingua;
     }
