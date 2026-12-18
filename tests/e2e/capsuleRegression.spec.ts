@@ -51,6 +51,8 @@ for (const language of ['en', 'es'] as const) {
     if (!(await file.isVisible()))
       await page.getByRole('button', { name: /Toggle sidebar|Alternar barra lateral/ }).click();
     await file.getByRole('button').click();
+    await expect(page.getByRole('banner')).toContainText('hello.js');
+    await waitForRunCompleted(page);
     await clickRun(page);
     await waitForRunCompleted(page);
     await expect(page.locator('button[data-testid="run-meter-bar"]').last()).toBeVisible();

@@ -6,7 +6,7 @@ section: reference
 keywords: [json, yaml, csv, sql formatter, regex, base64, jwt, hash, uuid, cron, timestamp, pipelines]
 ---
 
-Lingua incluye los paneles cotidianos que normalmente empujan un flujo de code runner hacia varias pestañas del navegador. Corren dentro de la app junto al editor y el panel de resultados.
+Lingua incluye los paneles cotidianos que normalmente empujan un flujo de code runner hacia varias pestañas del navegador. Corren dentro de la app junto al editor y el panel de resultados, y en Desktop puedes separar cualquier utilidad en una ventana pop-out compacta e independiente (con opción siempre visible, sincronización en vivo de tema e idioma y persistencia aunque cierres la ventana principal). En la versión web también puedes abrir cualquier utilidad permitida directo con `?utility-popout=<id>`.
 
 ## Datos
 

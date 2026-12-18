@@ -6,7 +6,7 @@ section: reference
 keywords: [json, yaml, csv, sql formatter, regex, base64, jwt, hash, uuid, cron, timestamp, pipelines]
 ---
 
-Lingua ships the everyday panels that usually force a code-runner workflow into browser tabs. They run inside the app, in the same window as the editor and the results dock.
+Lingua ships the everyday panels that usually force a code-runner workflow into browser tabs. They run inside the app alongside the editor and results dock, and on Desktop you can detach any utility into a compact standalone pop-out window (with optional always-on-top, live theme/locale sync, and persistence across main-window closes). On the web build, any allowlisted utility can also open directly via `?utility-popout=<id>`.
 
 ## Data
 
