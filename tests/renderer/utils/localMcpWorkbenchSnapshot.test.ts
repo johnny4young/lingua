@@ -4,7 +4,7 @@ import { useConsoleStore } from '../../../src/renderer/stores/consoleStore';
 import { useDebuggerStore } from '../../../src/renderer/stores/debuggerStore';
 import { useEditorStore } from '../../../src/renderer/stores/editorStore';
 import { useNotebookStore } from '../../../src/renderer/stores/notebookStore';
-import { useResultStore } from '../../../src/renderer/stores/resultStore';
+import { runInputKey, useResultStore } from '../../../src/renderer/stores/resultStore';
 import type { FileTab } from '../../../src/renderer/types/editor';
 
 const scratch: FileTab = {
@@ -204,6 +204,29 @@ describe('workbench snapshot', () => {
     const fresh = answerWorkbenchRequest({ kind: 'tab', tabId: 'file' });
     if (!fresh.ok || !('tab' in fresh)) throw new Error('expected tab');
     expect(fresh.tab.run?.stale).toBeUndefined();
+  });
+
+  it('flags an inactive tab run as stale when its stdin or args changed after the run,', () => {
+    const ran: FileTab = { ...file, stdinBuffer: 'secret-token\n', inputArgs: ['--mode', 'a'] };
+    useEditorStore.setState({ tabs: [scratch, ran], activeTabId: 'scratch' });
+    useResultStore.setState({ ranCode: null, tabRuns: { file: { count: 1, runs: [{ kind: 'success', number: 1, durationMs: 3 }] } }, tabAnswers: {} });
+    useResultStore
+      .getState()
+      .recordTabAnswers('file', [{ line: 1, value: '1', type: 'log' }], ran.content, runInputKey(ran.stdinBuffer, ran.inputArgs));
+    const staleOf = () => {
+      const answer = answerWorkbenchRequest({ kind: 'tab', tabId: 'file' });
+      if (!answer.ok || !('tab' in answer)) throw new Error('expected tab');
+      return answer.tab.run?.stale;
+    };
+    expect(staleOf()).toBeUndefined();
+    expect(JSON.stringify(useResultStore.getState().tabAnswers)).not.toContain('secret-token');
+
+    useEditorStore.setState({ tabs: [scratch, { ...ran, stdinBuffer: 'other\n' }], activeTabId: 'scratch' });
+    expect(staleOf()).toBe(true);
+    useEditorStore.setState({ tabs: [scratch, { ...ran, inputArgs: ['--mode', 'b'] }], activeTabId: 'scratch' });
+    expect(staleOf()).toBe(true);
+    useEditorStore.setState({ tabs: [scratch, ran], activeTabId: 'scratch' });
+    expect(staleOf()).toBeUndefined();
   });
 
   it('captures isAutoRunning, stale runs, validation diagnostics, notebook errors, and paused debug frames', () => {

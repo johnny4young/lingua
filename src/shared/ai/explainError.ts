@@ -18,6 +18,7 @@
  */
 
 import { looksSecret } from '../httpEnvironment';
+import { PRIVATE_KEY_PATTERN } from '../privateKeyBlock';
 import { redactSqlSecrets } from '../sqlStatements';
 
 /** Max characters of code context included in the prompt. */
@@ -46,8 +47,7 @@ const TOKEN_PATTERNS: readonly RegExp[] = [
   /gh[sur]_[A-Za-z0-9]{20,}/g,
   /Bearer\s+[A-Za-z0-9._~+/-]{16,}=*/g,
   /\bBasic\s+(?![a-z]+(?=$|[\s"',;}\]]))[A-Za-z0-9+/]{12,}={0,2}(?=$|[\s"',;}\]])/g,
-  // Without an END line, only key material that follows the header is masked (a key cut by a size cap), not the rest of the text.
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|[ \t]*\r?\n(?:[A-Za-z][\w-]*:[^\n]*\r?\n)*(?:[A-Za-z0-9+/=]{16,}[ \t]*(?:\r?\n|$))+[A-Za-z0-9+/=]*)/g,
+  PRIVATE_KEY_PATTERN,
 ];
 
 /** An assignment of a quoted string to an identifier: `NAME = "value"`, `"NAME": 'value'`, `NAME := `value``. */
