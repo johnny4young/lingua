@@ -7,9 +7,14 @@ name: Deploy website (Cloudflare Pages)
 #
 # Triggers: changes under website/, changes to the content sources the site
 # vendors (CHANGELOG.md, docs/**), a published release (refresh changelog +
-# version badge), and manual dispatch.
+# version badge), manual dispatch, and a March 16 rebuild (00:07, 03:07, 09:07
+# UTC; the retries are safe, the run is idempotent) so the Early Adopter offer
+# in website/src/data/proPricing.ts drops off the site the day after it ends.
+# Scheduled runs always build the default branch.
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '7 0,3,9 16 3 *'
   push:
     branches: [main]
     paths:
@@ -89,13 +94,13 @@ jobs:
           # from its validated file so every localized route sees one immutable
           # metadata view and does not repeat retries during an API incident.
           LINGUA_SOURCE: local
-          # Lemon Squeezy checkout URLs (public, repository variables — not
+          # Polar checkout URLs (public, repository variables — not
           # secrets). The pricing buttons render disabled when these are
           # unset, so a fork or a repo without the vars builds a working
           # site with purchasing off.
-          PUBLIC_LS_CHECKOUT_PRO: ${{ vars.PUBLIC_LS_CHECKOUT_PRO }}
-          PUBLIC_LS_CHECKOUT_PRO_LIFETIME: ${{ vars.PUBLIC_LS_CHECKOUT_PRO_LIFETIME }}
-          PUBLIC_LS_CHECKOUT_TEAM: ${{ vars.PUBLIC_LS_CHECKOUT_TEAM }}
+          PUBLIC_POLAR_CHECKOUT_PRO: ${{ vars.PUBLIC_POLAR_CHECKOUT_PRO }}
+          PUBLIC_POLAR_CHECKOUT_PRO_LIFETIME: ${{ vars.PUBLIC_POLAR_CHECKOUT_PRO_LIFETIME }}
+          PUBLIC_POLAR_CHECKOUT_TEAM: ${{ vars.PUBLIC_POLAR_CHECKOUT_TEAM }}
         run: npm run build
 
       - name: Deploy to Cloudflare Pages

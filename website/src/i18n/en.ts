@@ -1,3 +1,45 @@
+import { proOffer, type ProOffer } from '../data/proPricing.ts';
+
+/** Pro copy that changes when the Early Adopter offer ends. */
+export function proOfferCopy(offer: ProOffer) {
+  const { active, price, regularPrice } = offer;
+  const date = offer.endsOn.en;
+  return {
+    teaser: {
+      price: `${price} once`,
+      tag: active ? 'Early Adopter' : 'Pay once',
+      desc: active
+        ? `Perpetual license + 12 months of updates included. Early Adopter price through ${date} (regularly ${regularPrice}).`
+        : 'Perpetual license + 12 months of updates included.',
+      ...(active ? { originalPrice: regularPrice } : {}),
+    },
+    table: {
+      price,
+      ...(active
+        ? {
+            originalPrice: regularPrice,
+            promoTag: 'Early Adopter',
+            promoNote: `Valid through ${date}`,
+          }
+        : {}),
+    },
+    seoPro: active
+      ? `Pro at ${price} Early Adopter (regularly ${regularPrice} one-time, through ${date})`
+      : `Pro at ${price} one-time`,
+    ledePro: active
+      ? `Pro is ${price} one-time for Early Adopters through ${date} (regularly ${regularPrice}) for a perpetual license and 12 months of updates;`
+      : `Pro is ${price} once for a perpetual license and 12 months of updates;`,
+    pressPro: active
+      ? `Pro at ${price} Early Adopter through ${date} (regularly ${regularPrice} one-time)`
+      : `Pro at ${price} one-time`,
+    licensingFee: active
+      ? `${price} Early Adopter price through ${date}; regularly ${regularPrice}`
+      : price,
+  };
+}
+
+const proCopy = proOfferCopy(proOffer());
+
 export const en = {
   common: {
     languageSelect: 'Language',
@@ -35,7 +77,7 @@ export const en = {
     company: 'Company',
     tagline: 'Multi-language code runner for your desktop.',
     meta: 'Source-available. Telemetry off by default. Built by a solo developer.',
-    copyright: 'Lingua. Source-available under the Lingua Commercial License.',
+    copyright: 'Lingua. Source-available under FSL-1.1-MIT.',
     links: {
       home: 'Home',
       features: 'Features',
@@ -344,13 +386,11 @@ export const en = {
         },
         {
           name: 'Pro',
-          price: '$59 once',
-          tag: 'Pay once',
-          desc: 'Perpetual paid unlock — no recurring bill, with 12 months of updates included.',
+          ...proCopy.teaser,
         },
         {
           name: 'Team',
-          price: '$3 / seat / mo',
+          price: '$7 / seat / mo',
           tag: 'Per seat',
           desc: 'Team seats, invoicing, and organization-friendly license handling.',
         },
@@ -371,10 +411,10 @@ export const en = {
   pricing: {
     title: 'Pricing — Lingua',
     description:
-      'Free, Monthly at $5/mo, Pro at $59 one-time, and Team at $3/seat/mo. Offline-verified license keys. Free paid access for verified students and educators.',
+      `Free, Monthly at $5/mo, ${proCopy.seoPro}, and Team at $7/seat/mo. Offline-verified license keys. Free paid access for verified students and educators.`,
     eyebrow: 'Pricing',
     heading: 'Four tiers. Pay only for what you need.',
-    lede: 'Monthly is a $5/month subscription. Pro is $59 once for a perpetual paid unlock and 12 months of updates; renew only if you want later releases. Team is $3/seat/month with invoicing. Free covers three-tab scratchpads forever. License keys verify offline.',
+    lede: `Monthly is a $5/month subscription. ${proCopy.ledePro} renew only if you want later releases. Team is $7/seat/month with invoicing. Free covers three-tab scratchpads forever. License keys verify offline.`,
     trialCallout: {
       text: 'First time? Try Pro free for 14 days — no credit card.',
       linkText: 'How to start →',
@@ -385,9 +425,10 @@ export const en = {
     footnoteEnd: 'for the exact scope of what you can do with the code.',
     table: {
       mostPopular: 'Most popular',
+      regularPriceLabel: 'Regular price',
       disabled: 'Checkout coming soon',
       disabledTitle:
-        'Checkout URL not configured yet — set PUBLIC_LS_CHECKOUT_* env vars in Cloudflare Pages',
+        'Checkout URL not configured yet — set PUBLIC_POLAR_CHECKOUT_* env vars in Cloudflare Pages',
       educationTitle: 'Education',
       education:
         'Free Pro for one year, renewable. Open Lingua → Settings → Account → License → Educational license, enter your school email (any .edu domain plus .ac.uk, .edu.mx, .edu.au, .edu.ca, .edu.br, .ac.in), and confirm with the magic link we send. The token arrives by email and pastes itself into the app.',
@@ -430,12 +471,12 @@ export const en = {
         {
           id: 'pro_lifetime',
           name: 'Pro',
-          price: '$59',
+          ...proCopy.table,
           cadence: 'one-time',
-          bestFor: 'Pay once, keep the paid tier forever',
+          bestFor: 'Perpetual license + 12 months of updates included',
           features: [
             'Everything in Monthly',
-            'Perpetual paid unlock',
+            'Perpetual license — paid tier never expires',
             '12 months of updates included',
             'Optional renewal for later updates',
             'Priority email support during the update window',
@@ -445,7 +486,7 @@ export const en = {
         {
           id: 'team',
           name: 'Team',
-          price: '$3',
+          price: '$7',
           cadence: '/ seat / month',
           bestFor: 'Teams and agencies',
           features: ['Everything in Pro', 'Seat management', 'Invoicing'],
@@ -487,15 +528,33 @@ export const en = {
   docs: {
     label: 'Docs',
     navLabel: 'Docs navigation',
+    navToggle: 'Browse docs',
     titleSuffix: 'Lingua docs',
-    comingSoon: [
-      { id: 'languages', title: 'Languages' },
-      { id: 'keyboard-shortcuts', title: 'Keyboard shortcuts' },
-      { id: 'licensing-and-pro', title: 'Licensing & Pro' },
-      { id: 'offline-mode', title: 'Offline mode' },
-      { id: 'privacy-and-telemetry', title: 'Privacy & telemetry' },
-      { id: 'troubleshooting', title: 'Troubleshooting' },
-    ],
+    onThisPage: 'On this page',
+    prevPage: 'Previous',
+    nextPage: 'Next',
+    cliCallout: 'Looking for terminal automation and Run Capsules?',
+    cliCalloutLink: 'Browse CLI docs',
+    groups: {
+      start: 'Get started',
+      workspaces: 'Workspaces',
+      guide: 'Guides',
+      reference: 'Reference',
+    },
+    search: {
+      label: 'Search documentation',
+      placeholder: 'Search guides, shortcuts, SQL, HTTP…',
+      hint: 'Press / to search',
+      noResults: 'No matching documentation.',
+      clear: 'Clear search',
+      results: 'Search results',
+    },
+    copy: {
+      label: 'Copy',
+      success: 'Copied',
+      error: 'Copy failed',
+    },
+    comingSoon: [] as Array<{ id: string; title: string }>,
   },
   cli: {
     label: 'Lingua CLI',
@@ -540,11 +599,18 @@ export const en = {
     description: (version: string, date: string) =>
       `Latest stable release of Lingua: v${version}, published ${date}. Downloads for macOS, Windows, and Linux with SHA256SUMS.txt.`,
     eyebrow: 'Releases',
+    stableBadge: 'Latest stable',
     stablePublished: 'Stable channel · published',
-    whatsNew: (version: string) => `What's new in v${version}`,
-    fullChangelog: 'Full changelog →',
+    whatsNew: (version: string) => `Highlights in v${version}`,
+    whatsNewLede: 'Key capabilities and fixes in this release, pulled from CHANGELOG.md.',
+    fullChangelog: 'Read full changelog',
+    allChanges: (version: string, count: number) => `Read all ${count} changes in v${version}`,
+    githubRelease: 'View on GitHub',
+    olderTitle: 'Previous releases',
+    olderLede: 'Earlier stable releases with their change summaries and direct changelog anchors.',
     older: (count: number) => `Older releases (${count})`,
-    viewInChangelog: (version: string) => `Read v${version} notes →`,
+    browseAllChangelog: (count: number) => `Browse all ${count} releases in the changelog`,
+    viewInChangelog: (version: string) => `Full v${version} notes`,
     zeroReleasesError:
       'Release manifest came back empty — refusing to ship an empty downloads page.',
     dates: {
@@ -552,7 +618,17 @@ export const en = {
       long: { year: 'numeric', month: 'long', day: 'numeric' } as Intl.DateTimeFormatOptions,
       short: { year: 'numeric', month: 'short', day: 'numeric' } as Intl.DateTimeFormatOptions,
     },
+    categories: {
+      added: 'Added',
+      changed: 'Changed',
+      fixed: 'Fixed',
+      security: 'Security',
+      performance: 'Performance',
+      highlights: 'Highlights',
+      other: 'Other',
+    },
     downloadMatrix: {
+      detectedBadge: 'Your OS',
       products: {
         desktop: {
           title: 'Desktop app',
@@ -564,13 +640,21 @@ export const en = {
         },
         other: { title: 'Other downloads', description: 'Check the filename and release notes before choosing.' },
       },
+      trustTitle: 'Verification & supply chain',
+      sbomLabel: 'SBOM (CycloneDX)',
+      licensesLabel: 'Third-party licenses',
       verifySummary: 'Verify your download',
       downloadAlongside: 'Download',
-      thenRun: 'alongside your binary, then run:',
+      thenRun: 'alongside your installer, then run:',
       verifyNote:
         'macOS and Linux ship with shasum. On Windows use certutil -hashfile <file> SHA256 and compare against the listing.',
       checksumsLabel: 'Checksum file',
       comingSoon: 'Coming soon',
+      copy: {
+        label: 'Copy',
+        success: 'Copied',
+        error: 'Copy failed',
+      },
       arch: {
         arm64: 'Apple Silicon / arm64',
         x64: 'Intel / x64',
@@ -593,6 +677,33 @@ export const en = {
     inProgress: 'In progress',
     brewing: 'Brewing',
     shipped: 'Shipped',
+    latestBadge: 'Latest',
+    downloadVersion: (version: string) => `Download v${version}`,
+    controls: {
+      searchLabel: 'Filter changelog',
+      searchPlaceholder: 'Search features, fixes, SQL, terminal, Go…',
+      clearSearch: 'Clear',
+      allCategories: 'All',
+      expandAll: 'Expand all releases',
+      collapseAll: 'Collapse older releases',
+      showingAll: (releases: number) => `${releases} stable releases`,
+      showingFiltered: (releases: number, items: number) =>
+        `${releases} matching ${releases === 1 ? 'release' : 'releases'} · ${items} ${items === 1 ? 'change' : 'changes'}`,
+      noMatchesTitle: 'No matching changes',
+      noMatchesBody: 'Try another keyword or clear the category filter.',
+      resetFilters: 'Reset filters',
+      showMoreItems: (count: number, section: string) => `Show ${count} more in ${section}`,
+      versionIndexTitle: 'Versions',
+      categories: {
+        added: 'Added',
+        changed: 'Changed',
+        fixed: 'Fixed',
+        security: 'Security',
+        performance: 'Performance',
+        highlights: 'Highlights',
+        other: 'Other',
+      },
+    },
     stats: {
       planned: 'planned',
       inProgress: 'in progress',
@@ -665,7 +776,7 @@ export const en = {
       },
       {
         title: 'About Lingua — 150 words',
-        body: 'Lingua is a commercial multi-language desktop code runner. JavaScript, TypeScript, Python, Ruby, Go, and Rust are first-class citizens — each with its own runner, templates, and inline results — and they live inside the same offline-first Monaco-powered app. Developer utilities (JSON formatter, regex tester, Base64, UUID, hash, timestamp converter, JWT decoder, color converter, diff viewer) are built in, so the app replaces the half-dozen browser tabs that usually sit alongside a code runner. Snippets, project indexing, quick-open, project search, and customizable shortcuts keep the workflow fast. Paid tiers (Monthly, one-time Pro, Team per seat) unlock via a signed license key verified offline — startup never waits on a server. Education access is free for verified students and teachers. The repository is source-available for evaluation and contributor review under the Lingua Commercial License.',
+        body: 'Lingua is a commercial multi-language desktop code runner. JavaScript, TypeScript, Python, Ruby, Go, and Rust are first-class citizens — each with its own runner, templates, and inline results — and they live inside the same offline-first Monaco-powered app. Developer utilities (JSON formatter, regex tester, Base64, UUID, hash, timestamp converter, JWT decoder, color converter, diff viewer) are built in, so the app replaces the half-dozen browser tabs that usually sit alongside a code runner. Snippets, project indexing, quick-open, project search, and customizable shortcuts keep the workflow fast. Paid tiers (Monthly, one-time Pro, Team per seat) unlock via a signed license key verified offline — startup never waits on a server. Education access is free for verified students and teachers. The repository is source-available for evaluation and contributor review under FSL-1.1-MIT.',
       },
       {
         title: 'Founder bio — 40 words',
@@ -679,7 +790,7 @@ export const en = {
     pricing: {
       title: 'Pricing',
       bodyStart:
-        'Four tiers — Free, Monthly at $5/mo, Pro at $59 one-time, Team at $3/seat/mo. Education is free for verified students and educators. See the',
+        `Four tiers — Free, Monthly at $5/mo, ${proCopy.pressPro}, Team at $7/seat/mo. Education is free for verified students and educators. See the`,
       link: 'full pricing page',
       bodyEnd: 'for what each tier unlocks.',
     },

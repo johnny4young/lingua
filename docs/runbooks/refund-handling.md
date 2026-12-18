@@ -2,15 +2,15 @@
 
 **Severity:** S2 (operational). License must be deactivated promptly to honor refund.
 **Owner:** maintainer.
-**Related:** `license-server/src/handlers/webhooks.ts`, Lemon Squeezy `order_refunded` webhook contract.
+**Related:** `license-server/src/handlers/webhooks.ts`, Polar `order.refunded` webhook contract.
 
 ## Detection
 
-- Lemon Squeezy refund webhook fires (`order_refunded`; a cancelled subscription arrives as `subscription_cancelled`).
-- Log signal: `request.completed { route: 'webhooks.lemonsqueezy', status: 200 }` around the refund delivery timestamp, plus the D1 license row changing to `refunded`.
+- Polar refund webhook fires (`order.refunded`; a cancelled subscription arrives as `subscription.canceled`).
+- Log signal: `request.completed { route: 'webhooks.polar', status: 200 }` around the refund delivery timestamp, plus the D1 license row changing to `refunded`.
 - Customer support email: "I want to cancel my purchase / I requested a refund".
 
-The webhook handler auto-deactivates licenses for `order_refunded` events. Subscription licenses store the originating `order_id` captured at `subscription_created`, so a refund of that order revokes them through the same path. Manual intervention is only required when the webhook missed (rare — see `webhook-replay.md`) or when the customer disputes the refund.
+The webhook handler auto-deactivates a license when `order.refunded` reports a full refund of the order that minted it (`merchant_order_id`). A partial refund (`partially_refunded`) or a refunded renewal order is acked without a change: the subscription license runs to its period end. To cut access after refunding a renewal, revoke the subscription in Polar, which sends `subscription.revoked` and expires the license. Manual intervention is only required when the webhook missed (rare — see `webhook-replay.md`) or when the customer disputes the refund.
 
 ## Mitigation
 
@@ -18,9 +18,9 @@ The webhook handler auto-deactivates licenses for `order_refunded` events. Subsc
 
 When the webhook fires successfully, the handler:
 
-1. Looks up the license by `merchant_order_id`.
+1. Looks up the license by `merchant_order_id`. A partial refund, or a refunded renewal that only matches `merchant_subscription_id`, stops here and is acked as `partial-refund` or `renewal-refund`.
 2. Sets `licenses.status = 'refunded'` in D1.
-3. Emits a `request.completed` envelope for `route = 'webhooks.lemonsqueezy'`.
+3. Emits a `request.completed` envelope for `route = 'webhooks.polar'`.
 
 Device rows are intentionally left in place: activation and status checks
 gate on `licenses.status`, so a refunded license cannot activate anything
@@ -31,9 +31,9 @@ The desktop client polls `licenses/status` every 24h; the web build polls every 
 
 ### Path B — manual override
 
-If Lemon Squeezy reports a refund but the webhook didn't auto-process (D1 still shows `active`):
+If Polar reports a refund but the webhook didn't auto-process (D1 still shows `active`):
 
-1. Verify the refund in the Lemon Squeezy dashboard (Store → Orders → search by customer email).
+1. Verify the refund in the Polar dashboard (Sales → Orders → search by customer email).
 2. Replay the webhook per `webhook-replay.md`. If replay still doesn't deactivate, manually update D1:
 
    ```sql
@@ -54,9 +54,9 @@ If Lemon Squeezy reports a refund but the webhook didn't auto-process (D1 still 
 
 ### Path C — disputed refund
 
-If the customer disputes the refund (paid via card, refund processed by Lemon Squeezy, but customer claims they didn't request it):
+If the customer disputes the refund (paid via card, refund processed by Polar, but customer claims they didn't request it):
 
-1. Capture the refund record in the Lemon Squeezy dashboard (Store → Orders → original order).
+1. Capture the refund record in the Polar dashboard (Sales → Orders → original order).
 2. Do NOT re-issue the license without payment confirmation. The refund is already settled by the bank.
 3. Direct the customer to re-purchase if they want continued access.
 
@@ -94,4 +94,4 @@ https://linguacode.dev/pricing.
 
 1. `licenses.status` for the revoked token returns `{ ok: false, reason: 'refunded' }`.
 2. The next `licenses.activate` attempt with the same token is rejected — no double-activation.
-3. The Lemon Squeezy order shows `refunded: true` matching D1's `licenses.status: 'refunded'` for the same `merchant_order_id`.
+3. The Polar order shows `status: "refunded"` (or a non-zero `refunded_amount`) matching D1's `licenses.status: 'refunded'` for the same `merchant_order_id` (or `merchant_subscription_id`).

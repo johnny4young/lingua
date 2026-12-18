@@ -2,7 +2,8 @@
 title: Primeros pasos
 description: Instala Lingua, ejecuta un primer snippet y conoce qué lenguajes necesitan toolchains locales.
 order: 1
-section: guide
+section: start
+keywords: [instalar, descargar, primer snippet, toolchains, offline, go, rust, python, ruby]
 ---
 
 Lingua es un runner de código multilenguaje pensado primero para escritorio.
