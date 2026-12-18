@@ -162,6 +162,7 @@ describe('Script naming docs guard', () => {
       'check:i18n:copy',
       'report:i18n-usage',
       'format',
+      'format:check',
       // Restores execute bits on node-pty's Unix companion helper before
       // desktop bundling; pnpm package extraction can strip them.
       'prepare:node-pty',

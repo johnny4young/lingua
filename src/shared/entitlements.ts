@@ -67,8 +67,8 @@ export function dbConnectionCeilingForTier(tier: LicenseTier): number {
 /**
  * The Free tier entitlement matrix — everything enumerated here is
  * explicitly denied for `free` and granted for every paid tier. Keep this
- * aligned with the marketing tiers on `linguacode.dev` and the Lemon
- * Squeezy product metadata.
+ * aligned with the marketing tiers on `linguacode.dev` and the Polar
+ * product metadata.
  */
 const FREE_TIER_ENTITLEMENTS: ReadonlySet<Entitlement> = new Set([
   // Free tier access to base product surfaces (for example single-shot

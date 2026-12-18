@@ -102,7 +102,7 @@ export function translateAppCommon(
   key: string,
   options?: TOptions
 ): string {
-  return i18next.t(key, options);
+  return options !== undefined ? i18next.t(key, options) : i18next.t(key);
 }
 
 export function getBrowserSystemLanguages(

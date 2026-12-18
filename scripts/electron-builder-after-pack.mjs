@@ -1,8 +1,7 @@
 /**
- * electron-builder afterPack hook. DuckDB's macOS binding package carries a
- * universal libduckdb (x86_64 and arm64, about 111 MB); each Lingua app is one
- * architecture, so the other slice and the local symbols are dropped here,
- * before electron-builder signs the bundle.
+ * electron-builder afterPack hook. Verifies DuckDB's macOS binding slice
+ * matches the target architecture, thins a universal libduckdb if present, and
+ * strips local symbols before electron-builder signs the bundle.
  */
 
 import { execFileSync } from 'node:child_process';

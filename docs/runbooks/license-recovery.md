@@ -30,7 +30,7 @@ If this works, the operator does nothing further.
 
 Reasons path A is blocked: customer's email provider rejects Resend mail (corporate spam filter); customer typoed the email at purchase; customer no longer has access to the original mailbox.
 
-1. Verify the customer's identity. Confirm the Lemon Squeezy order id (from their receipt) or last 4 of the card used.
+1. Verify the customer's identity. Confirm the Polar order id (from their receipt) or last 4 of the card used.
 2. Look up the license:
    ```bash
    wrangler d1 execute lingua-licenses --command \

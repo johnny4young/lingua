@@ -233,7 +233,7 @@ PublisherUrl: https://linguacode.dev/
 PublisherSupportUrl: https://github.com/${repo}/issues
 PackageName: Lingua
 PackageUrl: https://linguacode.dev/
-License: Proprietary
+License: FSL-1.1-MIT
 LicenseUrl: https://github.com/${repo}/blob/main/LICENSE
 Copyright: Copyright (c) Lingua contributors
 ShortDescription: Multi-language code runner for your desktop

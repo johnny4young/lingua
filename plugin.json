@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "lingua",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "description": "Verify trusted AI-generated code locally with the Lingua CLI and stable machine-readable evidence.",
   "author": {
     "name": "johnny4young",
@@ -9,6 +9,6 @@
   },
   "homepage": "https://linguacode.dev/cli/ai-agents",
   "repository": "https://github.com/johnny4young/lingua",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "FSL-1.1-MIT",
   "keywords": ["lingua", "cli", "code-verification", "agent-skills", "offline"]
 }

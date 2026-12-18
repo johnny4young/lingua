@@ -1,14 +1,14 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
 
 PackageIdentifier: Johnny4young.Lingua
-PackageVersion: 2.5.0
+PackageVersion: 2.6.0
 PackageLocale: en-US
 Publisher: johnny4young
 PublisherUrl: https://linguacode.dev/
 PublisherSupportUrl: https://github.com/johnny4young/lingua/issues
 PackageName: Lingua
 PackageUrl: https://linguacode.dev/
-License: Proprietary
+License: FSL-1.1-MIT
 LicenseUrl: https://github.com/johnny4young/lingua/blob/main/LICENSE
 Copyright: Copyright (c) Lingua contributors
 ShortDescription: Multi-language code runner for your desktop
@@ -27,6 +27,6 @@ Tags:
   - python
   - scratchpad
   - typescript
-ReleaseNotesUrl: https://github.com/johnny4young/lingua/releases/tag/v2.5.0
+ReleaseNotesUrl: https://github.com/johnny4young/lingua/releases/tag/v2.6.0
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0

@@ -1,4 +1,5 @@
 import { sanitizeRustEditionPreference } from '../../shared/rustEdition';
+import { sanitizeRubyWasmVersion } from '../../shared/rubyWasmVersion';
 import type { SettingsState } from '../types/settings';
 import { trackEvent } from '../utils/telemetry';
 import {
@@ -57,6 +58,7 @@ export function createRuntimeActions(
   | 'toggleShowTimeoutCountdown'
   | 'toggleShowLineTiming'
   | 'setRubyRuntimePreference'
+  | 'setRubyWasmVersion'
   | 'setRustEdition'
   | 'acknowledgeFirstWorkflowModeSwitch'
 > {
@@ -256,6 +258,8 @@ export function createRuntimeActions(
         preference,
       });
     },
+    setRubyWasmVersion: (version) =>
+      set({ rubyWasmVersion: sanitizeRubyWasmVersion(version) }),
     setRustEdition: (edition) => set({ rustEdition: sanitizeRustEditionPreference(edition) }),
     // Record that the onboarding toast has
     // been seen so future workflow-mode switches stay silent.

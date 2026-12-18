@@ -1,3 +1,45 @@
+import { proOffer, type ProOffer } from '../data/proPricing.ts';
+
+/** Pro copy that changes when the Early Adopter offer ends. */
+export function proOfferCopy(offer: ProOffer) {
+  const { active, price, regularPrice } = offer;
+  const date = offer.endsOn.es;
+  return {
+    teaser: {
+      price: `${price} una vez`,
+      tag: active ? 'Early Adopter' : 'Pago único',
+      desc: active
+        ? `Licencia perpetua + 12 meses de actualizaciones incluidos. Precio Early Adopter hasta el ${date} (regular ${regularPrice}).`
+        : 'Licencia perpetua + 12 meses de actualizaciones incluidos.',
+      ...(active ? { originalPrice: regularPrice } : {}),
+    },
+    table: {
+      price,
+      ...(active
+        ? {
+            originalPrice: regularPrice,
+            promoTag: 'Early Adopter',
+            promoNote: `Válido hasta el ${date}`,
+          }
+        : {}),
+    },
+    seoPro: active
+      ? `Pro a ${price} Early Adopter (regular ${regularPrice} pago único, hasta el ${date})`
+      : `Pro a ${price} una vez`,
+    ledePro: active
+      ? `Pro cuesta ${price} una vez para Early Adopters hasta el ${date} (regular ${regularPrice}) por una licencia perpetua y 12 meses de actualizaciones;`
+      : `Pro cuesta ${price} una vez por una licencia perpetua y 12 meses de actualizaciones;`,
+    pressPro: active
+      ? `Pro a ${price} Early Adopter hasta el ${date} (regular ${regularPrice} pago único)`
+      : `Pro a ${price} una vez`,
+    licensingFee: active
+      ? `${price} precio Early Adopter hasta el ${date}; regular ${regularPrice}`
+      : price,
+  };
+}
+
+const proCopy = proOfferCopy(proOffer());
+
 export const es = {
   common: {
     languageSelect: 'Idioma',
@@ -35,7 +77,7 @@ export const es = {
     company: 'Compañía',
     tagline: 'Runner multi-lenguaje para tu escritorio.',
     meta: 'Source-available. Telemetría desactivada por defecto. Creado por un desarrollador independiente.',
-    copyright: 'Lingua. Source-available bajo la Licencia Comercial de Lingua.',
+    copyright: 'Lingua. Source-available bajo FSL-1.1-MIT.',
     links: {
       home: 'Inicio',
       features: 'Funciones',
@@ -107,7 +149,7 @@ export const es = {
         {
           icon: 'wifi-off',
           title: 'Python sin internet',
-          body: 'Pyodide v0.29.4 viene dentro del binario desktop. Abre Lingua en un avión, escribe Python y ejecuta. La versión web hace lo mismo después de la primera carga.',
+          body: 'Pyodide v0.29.5 viene dentro del binario desktop. Abre Lingua en un avión, escribe Python y ejecuta. La versión web hace lo mismo después de la primera carga.',
         },
         {
           icon: 'terminal',
@@ -311,7 +353,7 @@ export const es = {
       notes: {
         js: 'Runtime en Worker',
         ts: 'esbuild-wasm → Worker',
-        py: 'Pyodide v0.29.4 incluido',
+        py: 'Pyodide v0.29.5 incluido',
         ruby: 'Ruby WASM o Ruby del sistema',
         go: 'Toolchain local de Go',
         rust: 'Toolchain local de Rust',
@@ -344,13 +386,11 @@ export const es = {
         },
         {
           name: 'Pro',
-          price: '$59 una vez',
-          tag: 'Pago único',
-          desc: 'Desbloqueo de pago perpetuo, sin factura recurrente y con 12 meses de actualizaciones incluidos.',
+          ...proCopy.teaser,
         },
         {
           name: 'Team',
-          price: '$3 / asiento / mes',
+          price: '$7 / asiento / mes',
           tag: 'Por asiento',
           desc: 'Asientos de equipo, facturación y manejo de licencias para organizaciones.',
         },
@@ -371,10 +411,10 @@ export const es = {
   pricing: {
     title: 'Precios — Lingua',
     description:
-      'Free, Mensual a $5/mes, Pro a $59 una vez y Team a $3/asiento/mes. Licencias verificadas offline. Acceso de pago gratis para estudiantes y docentes verificados.',
+      `Free, Mensual a $5/mes, ${proCopy.seoPro} y Team a $7/asiento/mes. Licencias verificadas offline. Acceso de pago gratis para estudiantes y docentes verificados.`,
     eyebrow: 'Precios',
     heading: 'Cuatro tiers. Paga solo por lo que necesitas.',
-    lede: 'Mensual es una suscripción de $5/mes. Pro cuesta $59 una vez por un desbloqueo de pago perpetuo y 12 meses de actualizaciones; renueva solo si quieres releases posteriores. Team cuesta $3/asiento/mes con facturación. Free cubre scratchpads de hasta tres pestañas para siempre. Las licencias se verifican offline.',
+    lede: `Mensual es una suscripción de $5/mes. ${proCopy.ledePro} renueva solo si quieres releases posteriores. Team cuesta $7/asiento/mes con facturación. Free cubre scratchpads de hasta tres pestañas para siempre. Las licencias se verifican offline.`,
     trialCallout: {
       text: '¿Primera vez? Prueba Pro gratis 14 días — sin tarjeta de crédito.',
       linkText: 'Cómo empezar →',
@@ -385,9 +425,10 @@ export const es = {
     footnoteEnd: 'para ver el alcance exacto de lo que puedes hacer con el código.',
     table: {
       mostPopular: 'Más popular',
+      regularPriceLabel: 'Precio regular',
       disabled: 'Checkout próximamente',
       disabledTitle:
-        'La URL de checkout no está configurada — define PUBLIC_LS_CHECKOUT_* en Cloudflare Pages',
+        'La URL de checkout no está configurada — define PUBLIC_POLAR_CHECKOUT_* en Cloudflare Pages',
       educationTitle: 'Educación',
       education:
         'Pro gratis durante un año, renovable. Abre Lingua → Configuración → Cuenta → Licencia → Licencia educativa, ingresa tu email académico (cualquier dominio .edu más .ac.uk, .edu.mx, .edu.au, .edu.ca, .edu.br y .ac.in) y confirma con el magic link que te enviamos. El token llega por email y se pega solo en la app.',
@@ -430,12 +471,12 @@ export const es = {
         {
           id: 'pro_lifetime',
           name: 'Pro',
-          price: '$59',
+          ...proCopy.table,
           cadence: 'una vez',
-          bestFor: 'Paga una vez y conserva el tier de pago para siempre',
+          bestFor: 'Licencia perpetua + 12 meses de actualizaciones incluidos',
           features: [
             'Todo lo de Mensual',
-            'Desbloqueo de pago perpetuo',
+            'Licencia perpetua — tu acceso de pago nunca caduca',
             '12 meses de actualizaciones incluidos',
             'Renovación opcional para actualizaciones posteriores',
             'Soporte prioritario por email durante la ventana de actualizaciones',
@@ -445,7 +486,7 @@ export const es = {
         {
           id: 'team',
           name: 'Team',
-          price: '$3',
+          price: '$7',
           cadence: '/ asiento / mes',
           bestFor: 'Equipos y agencias',
           features: ['Todo lo de Pro', 'Gestión de asientos', 'Facturación'],
@@ -487,15 +528,33 @@ export const es = {
   docs: {
     label: 'Docs',
     navLabel: 'Navegación de docs',
+    navToggle: 'Explorar documentación',
     titleSuffix: 'docs de Lingua',
-    comingSoon: [
-      { id: 'languages', title: 'Lenguajes' },
-      { id: 'keyboard-shortcuts', title: 'Atajos de teclado' },
-      { id: 'licensing-and-pro', title: 'Licencias y Pro' },
-      { id: 'offline-mode', title: 'Modo offline' },
-      { id: 'privacy-and-telemetry', title: 'Privacidad y telemetría' },
-      { id: 'troubleshooting', title: 'Solución de problemas' },
-    ],
+    onThisPage: 'En esta página',
+    prevPage: 'Anterior',
+    nextPage: 'Siguiente',
+    cliCallout: '¿Buscas automatización por terminal y Run Capsules?',
+    cliCalloutLink: 'Ver docs del CLI',
+    groups: {
+      start: 'Primeros pasos',
+      workspaces: 'Workspaces',
+      guide: 'Guías',
+      reference: 'Referencia',
+    },
+    search: {
+      label: 'Buscar en la documentación',
+      placeholder: 'Busca guías, atajos, SQL, HTTP…',
+      hint: 'Presiona / para buscar',
+      noResults: 'No encontramos documentación relacionada.',
+      clear: 'Limpiar búsqueda',
+      results: 'Resultados de búsqueda',
+    },
+    copy: {
+      label: 'Copiar',
+      success: 'Copiado',
+      error: 'No se pudo copiar',
+    },
+    comingSoon: [] as Array<{ id: string; title: string }>,
   },
   cli: {
     label: 'CLI de Lingua',
@@ -541,11 +600,18 @@ export const es = {
     description: (version: string, date: string) =>
       `Última release estable de Lingua: v${version}, publicada el ${date}. Descargas para macOS, Windows y Linux con SHA256SUMS.txt.`,
     eyebrow: 'Descargas',
+    stableBadge: 'Última estable',
     stablePublished: 'Canal estable · publicada el',
-    whatsNew: (version: string) => `Novedades en v${version}`,
-    fullChangelog: 'Changelog completo →',
+    whatsNew: (version: string) => `Lo más destacado en v${version}`,
+    whatsNewLede: 'Capacidades clave y correcciones de esta versión, extraídas de CHANGELOG.md.',
+    fullChangelog: 'Changelog completo',
+    allChanges: (version: string, count: number) => `Ver los ${count} cambios de v${version}`,
+    githubRelease: 'Ver en GitHub',
+    olderTitle: 'Versiones anteriores',
+    olderLede: 'Releases estables previas con resumen de cambios y enlace directo al changelog.',
     older: (count: number) => `Releases anteriores (${count})`,
-    viewInChangelog: (version: string) => `Ver notas de v${version} →`,
+    browseAllChangelog: (count: number) => `Explorar las ${count} releases en el changelog`,
+    viewInChangelog: (version: string) => `Notas de v${version}`,
     zeroReleasesError:
       'El manifest de releases vino vacío — no se publica una página de descargas vacía.',
     dates: {
@@ -553,7 +619,17 @@ export const es = {
       long: { year: 'numeric', month: 'long', day: 'numeric' } as Intl.DateTimeFormatOptions,
       short: { year: 'numeric', month: 'short', day: 'numeric' } as Intl.DateTimeFormatOptions,
     },
+    categories: {
+      added: 'Nuevo',
+      changed: 'Cambios',
+      fixed: 'Correcciones',
+      security: 'Seguridad',
+      performance: 'Rendimiento',
+      highlights: 'Destacado',
+      other: 'Otros',
+    },
     downloadMatrix: {
+      detectedBadge: 'Tu sistema',
       products: {
         desktop: {
           title: 'Aplicación de escritorio',
@@ -565,13 +641,21 @@ export const es = {
         },
         other: { title: 'Otras descargas', description: 'Revisa el nombre del archivo y las notas de la versión antes de elegir.' },
       },
+      trustTitle: 'Verificación y trazabilidad',
+      sbomLabel: 'SBOM (CycloneDX)',
+      licensesLabel: 'Licencias de terceros',
       verifySummary: 'Verificar descarga',
       downloadAlongside: 'Descarga',
-      thenRun: 'junto al binario y ejecuta:',
+      thenRun: 'junto al instalador y ejecuta:',
       verifyNote:
         'macOS y Linux incluyen shasum. En Windows usa certutil -hashfile <file> SHA256 y compara el resultado con el listado.',
       checksumsLabel: 'Archivo de checksums',
       comingSoon: 'Próximamente',
+      copy: {
+        label: 'Copiar',
+        success: 'Copiado',
+        error: 'No se pudo copiar',
+      },
       arch: {
         arm64: 'Apple Silicon / arm64',
         x64: 'Intel / x64',
@@ -595,6 +679,33 @@ export const es = {
     inProgress: 'En progreso',
     brewing: 'En preparación',
     shipped: 'Publicado',
+    latestBadge: 'Última',
+    downloadVersion: (version: string) => `Descargar v${version}`,
+    controls: {
+      searchLabel: 'Filtrar changelog',
+      searchPlaceholder: 'Busca funciones, correcciones, SQL, terminal, Go…',
+      clearSearch: 'Limpiar',
+      allCategories: 'Todo',
+      expandAll: 'Expandir todas las versiones',
+      collapseAll: 'Contraer versiones anteriores',
+      showingAll: (releases: number) => `${releases} releases estables`,
+      showingFiltered: (releases: number, items: number) =>
+        `${releases} ${releases === 1 ? 'release coincidente' : 'releases coincidentes'} · ${items} ${items === 1 ? 'cambio' : 'cambios'}`,
+      noMatchesTitle: 'No hay cambios que coincidan',
+      noMatchesBody: 'Prueba con otra palabra clave o limpia el filtro de categoría.',
+      resetFilters: 'Restablecer filtros',
+      showMoreItems: (count: number, section: string) => `Ver ${count} más en ${section}`,
+      versionIndexTitle: 'Versiones',
+      categories: {
+        added: 'Nuevo',
+        changed: 'Cambios',
+        fixed: 'Correcciones',
+        security: 'Seguridad',
+        performance: 'Rendimiento',
+        highlights: 'Destacado',
+        other: 'Otros',
+      },
+    },
     stats: {
       planned: 'planeados',
       inProgress: 'en progreso',
@@ -667,7 +778,7 @@ export const es = {
       },
       {
         title: 'Sobre Lingua — 150 palabras',
-        body: 'Lingua es un runner desktop comercial y multi-lenguaje. JavaScript, TypeScript, Python, Ruby, Go y Rust son ciudadanos de primera clase, cada uno con su runner, templates y panel de resultados inline, dentro de la misma app offline-first con Monaco. Las utilidades developer (formateador JSON, tester regex, Base64, UUID, hash, conversor de timestamps, decodificador JWT, conversor de color y diff viewer) vienen integradas, así que reemplaza varias pestañas de navegador alrededor del runner. Snippets, indexación de proyecto, quick-open, búsqueda de proyecto y atajos personalizables mantienen el flujo rápido. Los tiers pagos (Mensual, Pro de pago único y Team por asiento) se desbloquean con una licencia firmada y verificada offline; el arranque nunca espera a un servidor. El acceso educativo es gratis para estudiantes y docentes verificados. El repositorio es source-available para evaluación y revisión bajo la Licencia Comercial de Lingua.',
+        body: 'Lingua es un runner desktop comercial y multi-lenguaje. JavaScript, TypeScript, Python, Ruby, Go y Rust son ciudadanos de primera clase, cada uno con su runner, templates y panel de resultados inline, dentro de la misma app offline-first con Monaco. Las utilidades developer (formateador JSON, tester regex, Base64, UUID, hash, conversor de timestamps, decodificador JWT, conversor de color y diff viewer) vienen integradas, así que reemplaza varias pestañas de navegador alrededor del runner. Snippets, indexación de proyecto, quick-open, búsqueda de proyecto y atajos personalizables mantienen el flujo rápido. Los tiers pagos (Mensual, Pro de pago único y Team por asiento) se desbloquean con una licencia firmada y verificada offline; el arranque nunca espera a un servidor. El acceso educativo es gratis para estudiantes y docentes verificados. El repositorio es source-available para evaluación y revisión bajo FSL-1.1-MIT.',
       },
       {
         title: 'Bio del fundador — 40 palabras',
@@ -681,7 +792,7 @@ export const es = {
     pricing: {
       title: 'Precios',
       bodyStart:
-        'Cuatro tiers: Free, Mensual a $5/mes, Pro a $59 una vez y Team a $3/asiento/mes. Education es gratis para estudiantes y docentes verificados. Consulta la',
+        `Cuatro tiers: Free, Mensual a $5/mes, ${proCopy.pressPro} y Team a $7/asiento/mes. Education es gratis para estudiantes y docentes verificados. Consulta la`,
       link: 'página completa de precios',
       bodyEnd: 'para ver qué desbloquea cada tier.',
     },
