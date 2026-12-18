@@ -13,6 +13,7 @@ import {
   type PostmanVariableSourceStatus,
 } from '../../shared/importers/postmanImporter';
 import type { CollectionImporterPreview } from '../../shared/importers/collectionTypes';
+import type { ValTownImporterPreview } from '../../shared/importers/valTownImporter';
 import { detectImporter, getImporter } from '../../shared/importers/registry';
 import type {
   ImportFlowId,
@@ -34,6 +35,7 @@ type AnyImporterPreview =
   | IpynbImporterPreview
   | LinguanbImporterPreview
   | CollectionImporterPreview
+  | ValTownImporterPreview
   | PlaygroundSourcePreview;
 
 export interface ImportPreviewState {
@@ -55,11 +57,13 @@ export interface ConfirmResult {
     | 'linguanb-notebook'
     | 'postman-collection'
     | 'bruno-collection'
+    | 'val-town'
     | 'playground-url';
   readonly request?: HttpRequestV1;
   readonly notebookTabId?: string;
   readonly dominantLanguage?: NotebookCellLanguage | null;
   readonly requestCount?: number;
+  readonly tabCount?: number;
   readonly editorTabId?: string;
 }
 

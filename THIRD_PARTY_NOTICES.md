@@ -24,6 +24,7 @@ pnpm run compliance:release
 | `@vscode/ripgrep` | MIT |
 | `@xterm/addon-clipboard` | MIT |
 | `@xterm/addon-fit` | MIT |
+| `@xterm/addon-search` | MIT |
 | `@xterm/addon-unicode11` | MIT |
 | `@xterm/addon-web-links` | MIT |
 | `@xterm/addon-webgl` | MIT |

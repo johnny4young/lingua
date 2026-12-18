@@ -197,7 +197,7 @@ const TAB_CONFIG_KEYS: Record<TabId, readonly string[]> = {
     'showStdinPanel',
   ],
   // The LSP rows write into language-specific stores and the scorecard is read-only.
-  languages: ['rubyRuntimePreference', 'rustEdition'],
+  languages: ['rubyRuntimePreference', 'rubyWasmVersion', 'rustEdition'],
   environment: ['envVars'],
   // The Clear actions remove localStorage keys directly; the network
   // policy is the one settings slice this tab writes.

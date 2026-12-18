@@ -1,13 +1,17 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Play, ShieldCheck, Square } from 'lucide-react';
+import { Play, Search, ShieldCheck, Square } from 'lucide-react';
 import { Terminal as XtermTerminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import {
+  attachProjectTerminalSearch,
   attachProjectTerminalWebgl,
+  isValidTerminalRegex,
   loadProjectTerminalAddons,
+  type ProjectTerminalSearchHandle,
 } from './terminalAddons';
+import { TerminalSearchBar, type TerminalSearchMatchState } from './TerminalSearchBar';
 import { registerE2eProjectTerminalReader } from '../../testing/e2eHooks';
 import type { ProjectTerminalBinding } from '../../stores/projectTerminalStore';
 import { useProjectTerminalStore } from '../../stores/projectTerminalStore';
@@ -36,6 +40,7 @@ const CONTAINER_PADDING_X_PX = 16;
 const CONTAINER_PADDING_Y_PX = 12;
 // rAF pauses in a hidden window, so output is handed to xterm before main would stay paused.
 const MAX_PENDING_WRITE_CHARS = PROJECT_TERMINAL_FLOW_LOW_WATERMARK_CHARS;
+const EMPTY_SEARCH_MATCHES: TerminalSearchMatchState = { resultIndex: -1, resultCount: 0 };
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -72,11 +77,23 @@ export function ProjectTerminalPanel({
   const panelRef = useRef<HTMLElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<XtermTerminal | null>(null);
+  const searchRef = useRef<ProjectTerminalSearchHandle | null>(null);
   const mountedSessionRef = useRef<string | null>(null);
   const autoFocusRef = useRef(autoFocus);
   const visibleRef = useRef(visible);
   const scheduleFitRef = useRef<(() => void) | null>(null);
   const cancelPendingWritesRef = useRef<(() => void) | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
+  const [searchRegex, setSearchRegex] = useState(false);
+  const [searchMatches, setSearchMatches] = useState<TerminalSearchMatchState>(EMPTY_SEARCH_MATCHES);
+  const [searchFocusTick, setSearchFocusTick] = useState(0);
+  const searchOpenRef = useRef(false);
+  const openSearchRef = useRef<() => void>(() => undefined);
+  const isMac = window.lingua?.platform === 'darwin';
+  const invalidSearchRegex =
+    searchRegex && searchQuery.length > 0 && !isValidTerminalRegex(searchQuery);
   const status = useProjectTerminalStore(state => state.status);
   const sessionId = useProjectTerminalStore(state => state.sessionId);
   const terminalVisible = status === 'running' || status === 'exited';
@@ -93,8 +110,24 @@ export function ProjectTerminalPanel({
   const reset = useProjectTerminalStore(state => state.reset);
 
   useEffect(() => {
-    if (rootId !== binding.rootId) reset(binding);
+    if (rootId !== binding.rootId) {
+      searchOpenRef.current = false;
+      setSearchOpen(false);
+      setSearchQuery('');
+      setSearchMatches(EMPTY_SEARCH_MATCHES);
+      searchRef.current?.clear();
+      reset(binding);
+    }
   }, [binding, reset, rootId]);
+
+  useEffect(() => {
+    if (!terminalVisible) {
+      searchOpenRef.current = false;
+      setSearchOpen(false);
+      setSearchMatches(EMPTY_SEARCH_MATCHES);
+      searchRef.current?.clear();
+    }
+  }, [terminalVisible]);
 
   const handleStart = useCallback(() => {
     const { cols, rows } = estimateInitialDimensions(emptyHostRef.current, true);
@@ -104,6 +137,10 @@ export function ProjectTerminalPanel({
   const handleRestart = useCallback(async () => {
     const target = containerRef.current ?? panelRef.current;
     const { cols, rows } = estimateInitialDimensions(target, target !== containerRef.current);
+    searchOpenRef.current = false;
+    setSearchOpen(false);
+    setSearchMatches(EMPTY_SEARCH_MATCHES);
+    searchRef.current?.clear();
     await stop();
     reset(binding);
     await useProjectTerminalStore
@@ -111,8 +148,84 @@ export function ProjectTerminalPanel({
       .start(binding, cols, rows);
   }, [binding, reset, stop]);
 
+  const runTerminalSearch = useCallback(
+    (
+      direction: 'next' | 'previous',
+      term: string,
+      caseSensitive: boolean,
+      regex: boolean,
+      incremental = false
+    ) => {
+      if (!term || (regex && !isValidTerminalRegex(term))) {
+        searchRef.current?.clear();
+        setSearchMatches(EMPTY_SEARCH_MATCHES);
+        return;
+      }
+      const options = { caseSensitive, regex, incremental };
+      const matched =
+        direction === 'next'
+          ? searchRef.current?.findNext(term, options)
+          : searchRef.current?.findPrevious(term, options);
+      if (!matched) setSearchMatches(EMPTY_SEARCH_MATCHES);
+    },
+    []
+  );
+
+  const handleOpenSearch = useCallback(() => {
+    if (!terminalVisible) return;
+    const wasOpen = searchOpenRef.current;
+    searchOpenRef.current = true;
+    setSearchOpen(true);
+    setSearchFocusTick(tick => tick + 1);
+    if (!wasOpen && searchQuery) {
+      runTerminalSearch('next', searchQuery, searchCaseSensitive, searchRegex, true);
+    }
+  }, [runTerminalSearch, searchCaseSensitive, searchQuery, searchRegex, terminalVisible]);
+
+  useEffect(() => {
+    openSearchRef.current = handleOpenSearch;
+  }, [handleOpenSearch]);
+
+  const handleCloseSearch = useCallback(() => {
+    searchOpenRef.current = false;
+    setSearchOpen(false);
+    searchRef.current?.clear();
+    setSearchMatches(EMPTY_SEARCH_MATCHES);
+    if (visibleRef.current) terminalRef.current?.focus();
+  }, []);
+
+  const handleSearchQueryChange = useCallback(
+    (nextQuery: string) => {
+      setSearchQuery(nextQuery);
+      runTerminalSearch('next', nextQuery, searchCaseSensitive, searchRegex, true);
+    },
+    [runTerminalSearch, searchCaseSensitive, searchRegex]
+  );
+
+  const handleToggleSearchCaseSensitive = useCallback(() => {
+    const next = !searchCaseSensitive;
+    setSearchCaseSensitive(next);
+    runTerminalSearch('next', searchQuery, next, searchRegex, true);
+  }, [runTerminalSearch, searchCaseSensitive, searchQuery, searchRegex]);
+
+  const handleToggleSearchRegex = useCallback(() => {
+    const next = !searchRegex;
+    setSearchRegex(next);
+    runTerminalSearch('next', searchQuery, searchCaseSensitive, next, true);
+  }, [runTerminalSearch, searchCaseSensitive, searchQuery, searchRegex]);
+
+  const handleFindNext = useCallback(() => {
+    runTerminalSearch('next', searchQuery, searchCaseSensitive, searchRegex, false);
+  }, [runTerminalSearch, searchCaseSensitive, searchQuery, searchRegex]);
+
+  const handleFindPrevious = useCallback(() => {
+    runTerminalSearch('previous', searchQuery, searchCaseSensitive, searchRegex, false);
+  }, [runTerminalSearch, searchCaseSensitive, searchQuery, searchRegex]);
+
   const handleClear = useCallback(() => {
     cancelPendingWritesRef.current?.();
+    searchRef.current?.clear();
+    setSearchMatches(EMPTY_SEARCH_MATCHES);
     terminalRef.current?.clear();
     clearBuffer();
   }, [clearBuffer]);
@@ -157,6 +270,10 @@ export function ProjectTerminalPanel({
     terminal.loadAddon(fitAddon);
     loadProjectTerminalAddons(terminal);
     terminal.open(container);
+    const search = attachProjectTerminalSearch(terminal, event => {
+      setSearchMatches({ resultIndex: event.resultIndex, resultCount: event.resultCount });
+    });
+    searchRef.current = search;
     const webgl = attachProjectTerminalWebgl(terminal, {
       onFallback: () => {
         container.dataset.renderer = 'dom';
@@ -175,9 +292,9 @@ export function ProjectTerminalPanel({
     });
     terminalRef.current = terminal;
     mountedSessionRef.current = useProjectTerminalStore.getState().sessionId;
-    // Allow Shift+Escape to leave the terminal for keyboard users and let core app shortcuts bubble.
-    // On non-macOS, keep plain Ctrl+P inside the PTY for readline previous-history.
-    const isMac = window.lingua?.platform === 'darwin';
+    // Allow Shift+Escape to leave the terminal for keyboard users, Cmd/Ctrl+F to open scrollback search,
+    // and core app shortcuts to bubble. Keep plain Ctrl+P inside the PTY for readline on non-macOS.
+    const platformIsMac = window.lingua?.platform === 'darwin';
     terminal.attachCustomKeyEventHandler?.(event => {
       if (event.type !== 'keydown') return true;
       if (event.key === 'Escape' && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
@@ -187,12 +304,33 @@ export function ProjectTerminalPanel({
         return false;
       }
       const lower = event.key.toLowerCase();
-      if (isMac) {
-        if (event.metaKey && !event.ctrlKey && !event.altKey && (lower === 'p' || lower === ',')) {
+      if (platformIsMac) {
+        if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && lower === 'f') {
+          event.preventDefault();
+          event.stopPropagation();
+          openSearchRef.current();
+          return false;
+        }
+        if (
+          event.metaKey &&
+          !event.ctrlKey &&
+          !event.altKey &&
+          (lower === 'p' || lower === ',' || (lower === 'f' && event.shiftKey))
+        ) {
           return false;
         }
       } else if (event.ctrlKey && !event.metaKey && !event.altKey) {
-        if ((lower === 'p' && event.shiftKey) || lower === ',') return false;
+        if (!event.shiftKey && lower === 'f') {
+          // Leave Ctrl+F for full-screen TUIs (vim, less) on non-macOS; header Search button still opens search.
+          if (terminal.buffer?.active?.type === 'alternate') return true;
+          event.preventDefault();
+          event.stopPropagation();
+          openSearchRef.current();
+          return false;
+        }
+        if ((lower === 'p' && event.shiftKey) || (lower === 'f' && event.shiftKey) || lower === ',') {
+          return false;
+        }
       }
       return true;
     });
@@ -288,7 +426,7 @@ export function ProjectTerminalPanel({
     resizeFrameId = requestAnimationFrame(() => {
       resizeFrameId = null;
       fit();
-      if (autoFocusRef.current && visibleRef.current) terminal.focus();
+      if (autoFocusRef.current && visibleRef.current && !searchOpenRef.current) terminal.focus();
     });
     return () => {
       if (resizeFrameId !== null) cancelAnimationFrame(resizeFrameId);
@@ -302,6 +440,11 @@ export function ProjectTerminalPanel({
       input.dispose();
       registerE2eProjectTerminalReader(null);
       delete container.dataset.renderer;
+      searchOpenRef.current = false;
+      setSearchOpen(false);
+      setSearchMatches(EMPTY_SEARCH_MATCHES);
+      search.dispose();
+      searchRef.current = null;
       webgl.dispose();
       fitAddon.dispose();
       terminal.dispose();
@@ -315,6 +458,8 @@ export function ProjectTerminalPanel({
     if (!sessionId || !terminalRef.current) return;
     if (mountedSessionRef.current !== null && mountedSessionRef.current !== sessionId) {
       cancelPendingWritesRef.current?.();
+      searchRef.current?.clear();
+      setSearchMatches(EMPTY_SEARCH_MATCHES);
       terminalRef.current.reset?.();
     }
     mountedSessionRef.current = sessionId;
@@ -324,12 +469,16 @@ export function ProjectTerminalPanel({
     visibleRef.current = visible;
     if (!visible) return;
     scheduleFitRef.current?.();
-    if (autoFocusRef.current) terminalRef.current?.focus();
+    if (!autoFocusRef.current) return;
+    if (searchOpenRef.current) setSearchFocusTick(tick => tick + 1);
+    else terminalRef.current?.focus();
   }, [visible]);
 
   useEffect(() => {
     autoFocusRef.current = autoFocus;
-    if (autoFocus && visibleRef.current) terminalRef.current?.focus();
+    if (!autoFocus || !visibleRef.current) return;
+    if (searchOpenRef.current) setSearchFocusTick(tick => tick + 1);
+    else terminalRef.current?.focus();
   }, [autoFocus]);
 
   if (status === 'idle' || status === 'unavailable' || status === 'error') {
@@ -389,6 +538,25 @@ export function ProjectTerminalPanel({
       tabIndex={-1}
       aria-label={t('projectTerminal.panelLabel')}
       data-testid="project-terminal-panel"
+      onKeyDown={event => {
+        if (
+          !terminalVisible ||
+          event.nativeEvent.isComposing ||
+          event.keyCode === 229 ||
+          containerRef.current?.contains(event.target as Node)
+        ) {
+          return;
+        }
+        const lower = event.key.toLowerCase();
+        const isTerminalFind = isMac
+          ? event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && lower === 'f'
+          : event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && lower === 'f';
+        if (isTerminalFind) {
+          event.preventDefault();
+          event.stopPropagation();
+          handleOpenSearch();
+        }
+      }}
       className="flex h-full min-h-0 flex-col bg-[#070a0b] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-fg"
     >
       <div className="flex min-h-8 shrink-0 flex-wrap items-center gap-x-2.5 bg-bg-inset px-4 text-caption">
@@ -408,6 +576,18 @@ export function ProjectTerminalPanel({
                 })}
         </span>
         <div className="ml-auto flex shrink-0 items-center gap-0.5 text-fg-muted">
+          <button
+            type="button"
+            onClick={handleOpenSearch}
+            disabled={!terminalVisible}
+            aria-expanded={searchOpen}
+            aria-label={t('projectTerminal.search.open')}
+            title={t('projectTerminal.search.open')}
+            className="focus-ring inline-flex h-6 w-6 items-center justify-center rounded hover:bg-bg-panel-alt hover:text-fg-base disabled:opacity-50"
+            data-testid="project-terminal-search-trigger"
+          >
+            <Search size={12} aria-hidden="true" />
+          </button>
           {status === 'running' ? (
             <button
               type="button"
@@ -439,12 +619,31 @@ export function ProjectTerminalPanel({
           </button>
         </div>
       </div>
-      <div
-        ref={containerRef}
-        aria-keyshortcuts="Shift+Escape"
-        data-testid="project-terminal-xterm"
-        className="min-h-0 flex-1 overflow-hidden px-2 py-1.5"
-      />
+      <div className="relative min-h-0 flex-1 overflow-hidden">
+        <div
+          ref={containerRef}
+          aria-keyshortcuts={isMac ? 'Shift+Escape Meta+F' : 'Shift+Escape Control+F'}
+          data-testid="project-terminal-xterm"
+          className="h-full w-full overflow-hidden px-2 py-1.5"
+        />
+        {searchOpen && terminalVisible ? (
+          <TerminalSearchBar
+            query={searchQuery}
+            caseSensitive={searchCaseSensitive}
+            regex={searchRegex}
+            invalidRegex={invalidSearchRegex}
+            matches={searchMatches}
+            focusTick={searchFocusTick}
+            isMac={isMac}
+            onQueryChange={handleSearchQueryChange}
+            onToggleCaseSensitive={handleToggleSearchCaseSensitive}
+            onToggleRegex={handleToggleSearchRegex}
+            onFindNext={handleFindNext}
+            onFindPrevious={handleFindPrevious}
+            onClose={handleCloseSearch}
+          />
+        ) : null}
+      </div>
     </section>
   );
 }

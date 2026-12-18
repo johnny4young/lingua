@@ -141,7 +141,7 @@ export function registerHttpHandlers(): void {
             onProgress,
           });
         }
-        const { executeHttpProxyRequest } = await import('../httpProxy');
+        const { executeHttpProxyRequest } = await import('../../node/httpProxy');
         return await executeHttpProxyRequest(request, {
           allowPrivateHosts: options.allowPrivateHosts,
           userSensitiveHeaders: options.userSensitiveHeaders,

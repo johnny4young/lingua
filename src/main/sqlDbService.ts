@@ -42,7 +42,7 @@ import { QUERY_CANCELLED_MESSAGE, type HostError, type HostSessionConfig, type H
 import { SshGuardError, type SshInfo, type SshTargets } from './sqlSsh/sshTargets';
 import { exportText } from './sqlImport/linguaExport';
 import { ROW_EDIT_BUDGET_MS, rowEditProblem, rowEditStatements, rowEditTableFrom, type RowEditChanges } from '../shared/sqlRowEdits';
-import { isPrivateAddress, type LookupImpl } from './networkTargetPolicy';
+import { isPrivateAddress, type LookupImpl } from '../node/networkTargetPolicy';
 
 export interface SqlDbServiceDeps {
   catalog: ConnectionCatalog;

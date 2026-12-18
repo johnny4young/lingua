@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next';
+import type { TranslateFn } from '../../../shared/i18n/languages';
 import type { RichOutputPayload } from '../../../shared/richOutput';
 import { formatPayloadInlineSummary } from '../../../shared/richOutput';
 
@@ -26,7 +27,7 @@ export function RichValueText({ payload, fallbackText }: RichValueTextProps) {
   return <span className="whitespace-pre-wrap text-foreground">{display}</span>;
 }
 
-type TFunc = (key: string, opts?: Record<string, unknown>) => string;
+type TFunc = TranslateFn;
 
 function displayFor(
   payload: RichOutputPayload,

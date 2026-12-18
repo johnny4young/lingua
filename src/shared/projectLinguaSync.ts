@@ -11,7 +11,7 @@ import { parseHttpRequest } from './httpWorkspacePersistence';
 import { looksSecret, looksSecretValue } from './httpEnvironment';
 import { redactSqlSecretsOnAnyEngine } from './sqlStatements';
 import { isSensitiveQueryParamKey } from './sensitiveQueryParam';
-import type { SqlQueryV1 } from './sqlWorkspace';
+import { MAX_QUERY_BYTES, type SqlQueryV1 } from './sqlWorkspace';
 
 export const PROJECT_LINGUA_HTTP_DIR = '.lingua/http';
 export const PROJECT_LINGUA_SQL_DIR = '.lingua/sql';
@@ -251,38 +251,86 @@ export function serializeProjectHttpRequest(request: HttpRequestV1): string {
   return `${JSON.stringify(payload, null, 2)}\n`;
 }
 
+export interface ParsedProjectHttpDiagnostic {
+  readonly request: HttpRequestV1 | null;
+  readonly dropped: ReadonlyArray<string>;
+  readonly error?: string;
+}
+
+const OPTIONAL_HTTP_BLOCKS = [
+  'transport',
+  'timeoutMs',
+  'queryParams',
+  'body',
+  'auth',
+  'assertions',
+  'captures',
+  'variables',
+] as const;
+
 /**
- * Parse an untrusted `.lingua/http/*.json` file through the canonical `parseHttpRequest`
- * validator so malformed fields from a cloned repository are rejected or dropped safely.
+ * Diagnostic parser for `.lingua/http/*.json` files.
+ * Reports exact invalid errors and lists any optional blocks that failed
+ * validation and were dropped during fallback parsing.
  */
-export function parseProjectHttpRequest(
+export function parseProjectHttpRequestWithDiagnostics(
   rawJson: string,
   fallbackName: string,
   idFactory: () => string
-): HttpRequestV1 | null {
+): ParsedProjectHttpDiagnostic {
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawJson);
   } catch {
-    return null;
+    return { request: null, dropped: [], error: 'Invalid JSON syntax' };
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return null;
+    return { request: null, dropped: [], error: 'Expected a JSON object' };
   }
   const obj = parsed as Record<string, unknown>;
   if (obj.kind !== 'lingua-http-request' || obj.schemaVersion !== 1) {
-    return null;
+    return {
+      request: null,
+      dropped: [],
+      error: 'Expected kind "lingua-http-request" with schemaVersion 1',
+    };
   }
-  const method =
-    typeof obj.method === 'string' && ALLOWED_METHODS.has(obj.method.toUpperCase() as HttpMethod)
-      ? (obj.method.toUpperCase() as HttpMethod)
-      : 'GET';
+  if (typeof obj.method !== 'string' || !ALLOWED_METHODS.has(obj.method.toUpperCase() as HttpMethod)) {
+    return {
+      request: null,
+      dropped: [],
+      error: 'Invalid or missing HTTP method',
+    };
+  }
+  if (typeof obj.url !== 'string') {
+    return {
+      request: null,
+      dropped: [],
+      error: 'Invalid or missing URL string',
+    };
+  }
+  const method = obj.method.toUpperCase() as HttpMethod;
   const name =
     typeof obj.name === 'string' && obj.name.trim().length > 0
       ? obj.name.trim()
       : fallbackName;
-  const url = typeof obj.url === 'string' ? obj.url : '';
+  const url = obj.url;
+  const headersInvalidShape = obj.headers !== undefined && !Array.isArray(obj.headers);
   const headers = Array.isArray(obj.headers) ? obj.headers : [];
+
+  const variablesInvalidShape =
+    obj.variables !== undefined &&
+    (!Array.isArray(obj.variables) ||
+      obj.variables.some((entry) => {
+        if (typeof entry !== 'object' || entry === null) return true;
+        const rec = entry as Record<string, unknown>;
+        return (
+          typeof rec.key !== 'string' ||
+          rec.key.trim().length === 0 ||
+          typeof rec.value !== 'string' ||
+          typeof rec.secret !== 'boolean'
+        );
+      }));
 
   const blank = createBlankHttpRequest({ id: idFactory(), name });
   const candidate: Record<string, unknown> = {
@@ -297,26 +345,410 @@ export function parseProjectHttpRequest(
     ...(obj.auth !== undefined ? { auth: obj.auth } : {}),
     ...(obj.assertions !== undefined ? { assertions: obj.assertions } : {}),
     ...(obj.captures !== undefined ? { captures: obj.captures } : {}),
-    ...(obj.variables !== undefined ? { variables: obj.variables } : {}),
+    ...(obj.variables !== undefined && !variablesInvalidShape ? { variables: obj.variables } : {}),
   };
 
   const validated = parseHttpRequest(candidate);
-  if (validated) return validated;
+  if (validated && !headersInvalidShape && !variablesInvalidShape) {
+    return { request: validated, dropped: [] };
+  }
 
-  // Retry stripping optional complex fields so one bad optional block does not drop valid headers/URL.
-  return parseHttpRequest({
+  const validHeaders = headers.filter(
+    (h): h is HttpRequestHeader =>
+      typeof h === 'object' &&
+      h !== null &&
+      typeof (h as Record<string, unknown>).name === 'string' &&
+      typeof (h as Record<string, unknown>).value === 'string' &&
+      typeof (h as Record<string, unknown>).enabled === 'boolean'
+  );
+  const dropped: string[] = [];
+  if (headersInvalidShape || validHeaders.length !== headers.length) {
+    dropped.push('headers');
+  }
+  if (variablesInvalidShape) {
+    dropped.push('variables');
+  }
+
+  // Test each present optional block individually so diagnostics name every invalid block.
+  const baseCandidate: Record<string, unknown> = {
     ...blank,
     method,
     url,
-    headers: headers.filter(
-      (h): h is HttpRequestHeader =>
-        typeof h === 'object' &&
-        h !== null &&
-        typeof (h as Record<string, unknown>).name === 'string' &&
-        typeof (h as Record<string, unknown>).value === 'string' &&
-        typeof (h as Record<string, unknown>).enabled === 'boolean'
-    ),
+    headers: validHeaders,
+  };
+  for (const field of OPTIONAL_HTTP_BLOCKS) {
+    if (obj[field] === undefined) continue;
+    if (field === 'variables' && variablesInvalidShape) continue;
+    const probe = parseHttpRequest({ ...baseCandidate, [field]: obj[field] });
+    if (!probe) {
+      dropped.push(field);
+    }
+  }
+
+  if (validated) {
+    return { request: validated, dropped };
+  }
+
+  // Preserve the exact fallback behavior: strip optional blocks on any mismatch.
+  const fallback = parseHttpRequest(baseCandidate);
+  if (!fallback) {
+    return {
+      request: null,
+      dropped,
+      error: 'Request failed base HTTP schema validation',
+    };
+  }
+  // If every individually tested optional block passed in isolation, report present optional blocks that were stripped.
+  if (dropped.length === 0) {
+    for (const field of OPTIONAL_HTTP_BLOCKS) {
+      if (obj[field] !== undefined) dropped.push(field);
+    }
+  }
+  return { request: fallback, dropped };
+}
+
+/**
+ * Parse an untrusted `.lingua/http/*.json` file through the canonical `parseHttpRequest`
+ * validator so malformed fields from a cloned repository are rejected or dropped safely.
+ */
+export function parseProjectHttpRequest(
+  rawJson: string,
+  fallbackName: string,
+  idFactory: () => string
+): HttpRequestV1 | null {
+  return parseProjectHttpRequestWithDiagnostics(rawJson, fallbackName, idFactory).request;
+}
+
+/** Fast deterministic 64-bit hex fingerprint (2x FNV-1a) for sync change detection. */
+function fnv64Hex(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  for (let i = 0; i < input.length; i += 1) {
+    const c = input.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= c ^ (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+  }
+  return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
+}
+
+/**
+ * Canonical fingerprint of a project HTTP request: strips opaque row `id`s
+ * (variables, assertions, captures) and blanks secrets so hand-authored files
+ * without ids and locally populated secrets compare equal across re-imports.
+ */
+export function projectHttpFingerprint(request: HttpRequestV1): string {
+  const normalized: HttpRequestV1 = {
+    ...request,
+    ...(request.assertions
+      ? { assertions: request.assertions.map((a) => ({ ...a, id: '' })) }
+      : {}),
+    ...(request.captures
+      ? { captures: request.captures.map((c) => ({ ...c, id: '' })) }
+      : {}),
+    ...(request.variables
+      ? { variables: request.variables.map((v) => ({ ...v, id: '' })) }
+      : {}),
+  };
+  return fnv64Hex(serializeProjectHttpRequest(normalized));
+}
+
+/** Canonical fingerprint of a project SQL query for 3-way re-import checks. */
+export function projectSqlFingerprint(query: {
+  name: string;
+  query: string;
+  folder?: string;
+}): string {
+  return fnv64Hex(serializeProjectSqlQuery(query));
+}
+
+/**
+ * Preserve locally entered secret values when updating a linked HTTP request
+ * from a secret-blanked `.lingua/http/*.json` file.
+ */
+export function mergeLocalSecretsIntoImportedHttpRequest(
+  existing: HttpRequestV1,
+  incoming: HttpRequestV1
+): HttpRequestV1 {
+  // 1. Auth secrets
+  let auth = incoming.auth;
+  if (auth && existing.auth && auth.kind === existing.auth.kind && auth.kind !== 'none') {
+    if (auth.kind === 'bearer' && !auth.token && existing.auth.token) {
+      auth = { ...auth, token: existing.auth.token };
+    } else if (auth.kind === 'basic' && !auth.password && existing.auth.password) {
+      auth = { ...auth, password: existing.auth.password };
+    } else if (auth.kind === 'apiKey' && !auth.apiKeyValue && existing.auth.apiKeyValue) {
+      auth = { ...auth, apiKeyValue: existing.auth.apiKeyValue };
+    }
+  }
+
+  // 2. Sensitive headers
+  const existingHeadersByName = new Map<string, string>();
+  for (const h of existing.headers) {
+    const key = h.name.trim().toLowerCase();
+    if (key && h.value.length > 0 && isSensitiveHttpHeaderName(h.name)) {
+      existingHeadersByName.set(key, h.value);
+    }
+  }
+  const headers = incoming.headers.map((h) => {
+    if (h.value.length === 0 && isSensitiveHttpHeaderName(h.name)) {
+      const localVal = existingHeadersByName.get(h.name.trim().toLowerCase());
+      if (localVal) return { ...h, value: localVal };
+    }
+    return h;
   });
+
+  // 3. Secret request-scoped variables
+  const existingVarsByKey = new Map<string, string>();
+  for (const v of existing.variables ?? []) {
+    if (v.secret && v.value.length > 0) existingVarsByKey.set(v.key, v.value);
+  }
+  const variables = incoming.variables?.map((v) => {
+    if (v.secret && v.value.length === 0) {
+      const localVal = existingVarsByKey.get(v.key);
+      if (localVal) return { ...v, value: localVal };
+    }
+    return v;
+  });
+
+  // 4. Secret query params in URL (when host + pathname still match)
+  let url = incoming.url;
+  try {
+    const nextUrl = new URL(incoming.url);
+    const prevUrl = new URL(existing.url);
+    if (nextUrl.origin === prevUrl.origin && nextUrl.pathname === prevUrl.pathname) {
+      let mutated = false;
+      for (const [key, value] of [...nextUrl.searchParams.entries()]) {
+        if (value === '') {
+          const prevVal = prevUrl.searchParams.get(key);
+          if (prevVal) {
+            nextUrl.searchParams.set(key, prevVal);
+            mutated = true;
+          }
+        }
+      }
+      if (mutated) url = nextUrl.toString();
+    }
+  } catch {
+    // Templated URLs (`{{baseUrl}}/...`) are not valid WHATWG URLs; leave untouched.
+  }
+
+  // 5. Blanked sensitive queryParams rows
+  const existingParams = new Map<string, string>();
+  for (const p of existing.queryParams ?? []) {
+    if (p.key && p.value.length > 0) existingParams.set(p.key.toLowerCase(), p.value);
+  }
+  const queryParams = incoming.queryParams?.map((p) => {
+    if (p.value.length === 0) {
+      const prevVal = existingParams.get(p.key.toLowerCase());
+      if (prevVal) return { ...p, value: prevVal };
+    }
+    return p;
+  });
+
+  return {
+    ...incoming,
+    url,
+    headers,
+    ...(auth !== undefined ? { auth } : {}),
+    ...(variables !== undefined ? { variables } : {}),
+    ...(queryParams !== undefined ? { queryParams } : {}),
+  };
+}
+
+const PURE_TEMPLATE_PLACEHOLDER = /^\s*\{\{\s*[A-Za-z_][A-Za-z0-9_.-]*\s*\}\}\s*$/u;
+
+function isLiteralSecretText(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || PURE_TEMPLATE_PLACEHOLDER.test(trimmed)) return false;
+  return true;
+}
+
+function isNonPlaceholderAuthValue(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || PURE_TEMPLATE_PLACEHOLDER.test(trimmed)) return false;
+  // Exempt any `<scheme> {{var}}` header value (Bearer, Basic, Token, Digest, etc.).
+  if (/^[A-Za-z][A-Za-z0-9._-]*\s+\{\{\s*[A-Za-z_][A-Za-z0-9_.-]*\s*\}\}$/u.test(trimmed)) {
+    return false;
+  }
+  return true;
+}
+
+function safeDecodeQueryKey(raw: string): string {
+  try {
+    return decodeURIComponent(raw.replace(/\+/g, ' '));
+  } catch {
+    return raw;
+  }
+}
+
+function jsonContainsLiteralSecret(value: unknown, parentKey?: string): boolean {
+  if (typeof value === 'string') {
+    if (!isLiteralSecretText(value)) return false;
+    if (parentKey && isSensitiveQueryParamKey(parentKey)) return true;
+    return looksSecretValue(value) || BEARER_OR_JWT_IN_TEXT.test(value);
+  }
+  if (Array.isArray(value)) {
+    return value.some((item) => jsonContainsLiteralSecret(item));
+  }
+  if (value && typeof value === 'object') {
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (jsonContainsLiteralSecret(v, k)) return true;
+    }
+  }
+  return false;
+}
+
+function bodyContainsLiteralSecret(body: HttpRequestBody): boolean {
+  if (!body.kind || body.kind === 'none' || typeof body.content !== 'string') return false;
+  const content = body.content.trim();
+  if (content.length === 0) return false;
+  if (body.kind === 'json') {
+    try {
+      const parsed: unknown = JSON.parse(content);
+      return jsonContainsLiteralSecret(parsed);
+    } catch {
+      return BEARER_OR_JWT_IN_TEXT.test(content);
+    }
+  }
+  if (body.kind === 'form') {
+    for (const pair of content.split('&')) {
+      const eq = pair.indexOf('=');
+      if (eq === -1) continue;
+      const key = safeDecodeQueryKey(pair.slice(0, eq));
+      const val = safeDecodeQueryKey(pair.slice(eq + 1));
+      if (
+        isLiteralSecretText(val) &&
+        (isSensitiveQueryParamKey(key) || looksSecretValue(val))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+  return BEARER_OR_JWT_IN_TEXT.test(content);
+}
+
+/**
+ * Inspect a `.lingua/http/*.json` payload for literal secret values so
+ * `lingua project check` can steer authors toward `{{variables}}`.
+ */
+export function detectProjectHttpSecretLiterals(rawJson: string): ReadonlyArray<string> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return [];
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return [];
+  const obj = parsed as Record<string, unknown>;
+  const warnings: string[] = [];
+
+  if (typeof obj.url === 'string') {
+    if (/^[a-z][a-z0-9+.-]*:\/\/[^/?#@]+@/iu.test(obj.url)) {
+      warnings.push('url contains embedded credentials');
+    }
+    const qIdx = obj.url.indexOf('?');
+    if (qIdx !== -1) {
+      const hashIdx = obj.url.indexOf('#', qIdx);
+      const query = hashIdx === -1 ? obj.url.slice(qIdx + 1) : obj.url.slice(qIdx + 1, hashIdx);
+      for (const part of query.split('&')) {
+        const eq = part.indexOf('=');
+        if (eq === -1) continue;
+        const key = safeDecodeQueryKey(part.slice(0, eq));
+        const val = safeDecodeQueryKey(part.slice(eq + 1));
+        if (
+          isLiteralSecretText(val) &&
+          (isSensitiveQueryParamName(key) || looksSecretValue(val))
+        ) {
+          warnings.push(`url query param "${key}" contains a literal secret`);
+        }
+      }
+    }
+  }
+
+  if (Array.isArray(obj.headers)) {
+    for (const entry of obj.headers) {
+      if (typeof entry !== 'object' || entry === null) continue;
+      const name = (entry as Record<string, unknown>).name;
+      const val = (entry as Record<string, unknown>).value;
+      if (typeof name !== 'string' || typeof val !== 'string') continue;
+      if (
+        isNonPlaceholderAuthValue(val) &&
+        (isSensitiveHttpHeaderName(name) || looksSecretValue(val))
+      ) {
+        warnings.push(`header "${name}" contains a literal secret`);
+      }
+    }
+  }
+
+  if (Array.isArray(obj.queryParams)) {
+    for (const entry of obj.queryParams) {
+      if (typeof entry !== 'object' || entry === null) continue;
+      const key = (entry as Record<string, unknown>).key;
+      const val = (entry as Record<string, unknown>).value;
+      if (typeof key !== 'string' || typeof val !== 'string') continue;
+      if (
+        isLiteralSecretText(val) &&
+        (isSensitiveQueryParamName(key) || looksSecretValue(val))
+      ) {
+        warnings.push(`queryParam "${key}" contains a literal secret`);
+      }
+    }
+  }
+
+  if (typeof obj.auth === 'object' && obj.auth !== null && !Array.isArray(obj.auth)) {
+    const auth = obj.auth as Record<string, unknown>;
+    if (auth.kind === 'bearer' && typeof auth.token === 'string' && isLiteralSecretText(auth.token)) {
+      warnings.push('auth.token contains a literal secret');
+    } else if (
+      auth.kind === 'basic' &&
+      typeof auth.password === 'string' &&
+      isLiteralSecretText(auth.password)
+    ) {
+      warnings.push('auth.password contains a literal secret');
+    } else if (
+      (auth.kind === 'api-key' || auth.kind === 'apiKey') &&
+      typeof auth.apiKeyValue === 'string' &&
+      isLiteralSecretText(auth.apiKeyValue)
+    ) {
+      warnings.push('auth.apiKeyValue contains a literal secret');
+    }
+  }
+
+  if (Array.isArray(obj.variables)) {
+    for (const entry of obj.variables) {
+      if (typeof entry !== 'object' || entry === null) continue;
+      const key = (entry as Record<string, unknown>).key;
+      const val = (entry as Record<string, unknown>).value;
+      const secret = (entry as Record<string, unknown>).secret;
+      if (typeof key !== 'string' || typeof val !== 'string') continue;
+      if (
+        isLiteralSecretText(val) &&
+        (secret === true || looksSecret(key) || looksSecretValue(val))
+      ) {
+        warnings.push(`variable "${key}" contains a literal secret`);
+      }
+    }
+  }
+
+  if (typeof obj.body === 'object' && obj.body !== null && !Array.isArray(obj.body)) {
+    const body = obj.body as HttpRequestBody;
+    if (bodyContainsLiteralSecret(body)) {
+      warnings.push('body contains a literal secret or token');
+    }
+  }
+
+  return warnings;
+}
+
+/** Detect inline SQL secrets by comparing against Lingua's canonical SQL redactor. */
+export function detectProjectSqlSecretLiterals(sql: string): ReadonlyArray<string> {
+  if (redactSqlSecretsOnAnyEngine(sql) !== sql) {
+    return ['SQL query contains an inline credential or secret literal'];
+  }
+  return [];
 }
 
 /**
@@ -364,7 +796,7 @@ export function parseProjectSqlQuery(
   }
 
   const sql = lines.slice(index).join('\n').trim();
-  if (sql.length === 0) return null;
+  if (sql.length === 0 || new TextEncoder().encode(sql).byteLength > MAX_QUERY_BYTES) return null;
   return {
     name,
     ...(folder ? { folder } : {}),

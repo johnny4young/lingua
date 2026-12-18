@@ -2,6 +2,7 @@
  * What each clipboard tool would answer, read with the shared adapters. The
  * clipboard text only passes through; a preview never quotes it back.
  */
+import type { TranslateFn } from '../../../shared/i18n/languages';
 import type { UtilitySuggestionId } from '../../clipboard/pasteHandlers';
 import type { DeveloperUtilityId } from '../../data/developerUtilityCatalog';
 import { formatNumber } from '../../i18n/formatNumber';
@@ -33,7 +34,7 @@ export interface LauncherPreview {
 
 export type LauncherPreviews = Partial<Record<DeveloperUtilityId, LauncherPreview>>;
 
-type Translate = (key: string, options?: Record<string, unknown>) => string;
+type Translate = TranslateFn;
 
 /** Past this the launcher names the kind and length but reads no previews. */
 export const PREVIEW_MAX_CHARS = 100_000;

@@ -42,6 +42,11 @@ import { responseWithBootstrapProgress } from './bootstrapProgress';
 import { compileWasmStreamingVerified } from '../runtime/wasmIntegrity';
 import { installNetworkGuard } from './networkGuard';
 import type { NetworkRunPolicy } from '../../shared/networkPolicy';
+import {
+  DEFAULT_RUBY_WASM_VERSION,
+  sanitizeRubyWasmVersion,
+  type RubyWasmVersion,
+} from '../../shared/rubyWasmVersion';
 
 const ctx = self as unknown as Worker;
 // Ruby's eval is synchronous and cannot wait for an answer, so Ask blocks any
@@ -51,17 +56,48 @@ const networkGuard = installNetworkGuard(globalThis, {
   report: (host, verdict) => ctx.postMessage({ type: 'network-event', runId: networkRunId, host, verdict }),
 });
 
-function resolveRubyWasmUrl(): string {
-  if (__LINGUA_RUBY_WASM_URL__) return __LINGUA_RUBY_WASM_URL__;
-  return new URL(
-    /* @vite-ignore */ '../ruby/ruby+stdlib.wasm',
-    import.meta.url
-  ).href;
+function resolveRubyWasmTarget(version: RubyWasmVersion): {
+  url: string;
+  expectedSha256: string | null;
+} {
+  if (version === '3.4') {
+    if (__LINGUA_RUBY_34_WASM_URL__) {
+      if (!__LINGUA_RUBY_34_WASM_SHA256__) {
+        throw new Error('Missing expected SHA-256 digest for external Ruby 3.4 WASM URL');
+      }
+      return {
+        url: __LINGUA_RUBY_34_WASM_URL__,
+        expectedSha256: __LINGUA_RUBY_34_WASM_SHA256__,
+      };
+    }
+    return {
+      url: new URL(
+        /* @vite-ignore */ '../ruby-3.4/ruby+stdlib.wasm',
+        import.meta.url
+      ).href,
+      expectedSha256: null,
+    };
+  }
+  if (__LINGUA_RUBY_WASM_URL__) {
+    if (!__LINGUA_RUBY_WASM_SHA256__) {
+      throw new Error('Missing expected SHA-256 digest for external Ruby 4.0 WASM URL');
+    }
+    return {
+      url: __LINGUA_RUBY_WASM_URL__,
+      expectedSha256: __LINGUA_RUBY_WASM_SHA256__,
+    };
+  }
+  return {
+    url: new URL(
+      /* @vite-ignore */ '../ruby/ruby+stdlib.wasm',
+      import.meta.url
+    ).href,
+    expectedSha256: null,
+  };
 }
 
-const RUBY_WASM_URL = resolveRubyWasmUrl();
-
 let vm: RubyVM | null = null;
+let loadedVersion: RubyWasmVersion | null = null;
 // Bound reference to the VM's code-execution entry point — captured
 // once at boot so the literal pattern stays inside the @ruby/wasm-wasi
 // library binding and not in the per-run hot path.
@@ -109,13 +145,14 @@ let stdoutBuffer: StreamBuffer = { method: 'log', pending: '' };
 let stderrBuffer: StreamBuffer = { method: 'warn', pending: '' };
 
 
-async function loadRuby(): Promise<RubyVM> {
-  if (vm) return vm;
+async function loadRuby(wasmVersion: RubyWasmVersion = DEFAULT_RUBY_WASM_VERSION): Promise<RubyVM> {
+  if (vm && loadedVersion === wasmVersion) return vm;
 
-  const response = await fetch(RUBY_WASM_URL);
+  const { url, expectedSha256 } = resolveRubyWasmTarget(wasmVersion);
+  const response = await fetch(url);
   if (!response.ok) {
     throw new Error(
-      `Failed to fetch Ruby runtime (${response.status} ${response.statusText})`
+      `Failed to fetch Ruby ${wasmVersion} runtime (${response.status} ${response.statusText})`
     );
   }
   const trackedResponse = responseWithBootstrapProgress(
@@ -129,9 +166,6 @@ async function loadRuby(): Promise<RubyVM> {
       });
     }
   );
-  const expectedSha256 = __LINGUA_RUBY_WASM_URL__
-    ? __LINGUA_RUBY_WASM_SHA256__
-    : null;
   // Only the standalone web build fetches the runtime from the R2 mirror
   // (the define is null otherwise), and only that path needs the check: a
   // tampered bucket object must fail loudly before it is instantiated.
@@ -139,7 +173,7 @@ async function loadRuby(): Promise<RubyVM> {
   // the body so the digest runs alongside instead of after a full
   // arrayBuffer() (previously ~30 MB buffered before compile even began).
   const wasmModule = expectedSha256
-    ? await compileWasmStreamingVerified(trackedResponse, expectedSha256, 'Ruby')
+    ? await compileWasmStreamingVerified(trackedResponse, expectedSha256, `Ruby ${wasmVersion}`)
     : await WebAssembly.compileStreaming(trackedResponse);
 
   // The consolePrinter overrides WASI `fd_write` for fd 1 (stdout) and
@@ -184,16 +218,20 @@ async function loadRuby(): Promise<RubyVM> {
   });
 
   // Capture the bound method handle once — `runRubyCode` is the only
-  // call site for executing user Ruby in this file.
+  // call site for executing user Ruby in this file. Commit module state
+  // only after `$stdout.sync` succeeds so a partial init failure cannot
+  // corrupt an already-loaded VM binding.
   const evalMethod = rubyVm.eval as (this: RubyVM, source: string) => unknown;
-  runRubyCode = evalMethod.bind(rubyVm);
+  const boundEval = evalMethod.bind(rubyVm);
 
   // Force unbuffered output so `puts` flushes line-by-line; otherwise
   // Ruby may buffer until `$stdout.sync` flips or the VM tears down,
   // and the user sees nothing until the very end of a long run.
-  runRubyCode('$stdout.sync = true; $stderr.sync = true');
+  boundEval('$stdout.sync = true; $stderr.sync = true');
 
   vm = rubyVm;
+  runRubyCode = boundEval;
+  loadedVersion = wasmVersion;
   return rubyVm;
 }
 
@@ -221,9 +259,10 @@ ctx.addEventListener('message', async (event) => {
   const msg = event.data;
 
   if (msg.type === 'init') {
+    const wasmVersion = sanitizeRubyWasmVersion(msg.wasmVersion);
     try {
-      ctx.postMessage({ type: 'loading', stage: 'Loading Ruby runtime...' });
-      await loadRuby();
+      ctx.postMessage({ type: 'loading', stage: `Loading Ruby ${wasmVersion} runtime...` });
+      await loadRuby(wasmVersion);
       ctx.postMessage({ type: 'ready' });
     } catch (err) {
       ctx.postMessage({
@@ -237,10 +276,11 @@ ctx.addEventListener('message', async (event) => {
   }
 
   if (msg.type === 'execute') {
-    const { runId, code, network } = msg as {
+    const { runId, code, network, wasmVersion } = msg as {
       runId: string;
       code: string;
       network?: NetworkRunPolicy;
+      wasmVersion?: RubyWasmVersion;
     };
     const startTime = performance.now();
     activeRunId = runId;
@@ -251,7 +291,13 @@ ctx.addEventListener('message', async (event) => {
     stderrBuffer = { method: 'warn', pending: '' };
 
     try {
-      await loadRuby();
+      const requestedVersion = sanitizeRubyWasmVersion(wasmVersion ?? loadedVersion);
+      if (vm && loadedVersion && loadedVersion !== requestedVersion) {
+        throw new Error(
+          `Ruby worker loaded version ${loadedVersion}, cannot execute version ${requestedVersion} without restart`
+        );
+      }
+      await loadRuby(requestedVersion);
       if (!runRubyCode) {
         throw new Error('Ruby VM is not initialized');
       }

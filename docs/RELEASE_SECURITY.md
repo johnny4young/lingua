@@ -348,7 +348,7 @@ devDependencies today:
 
 | Package | Import site | What it handles |
 | --- | --- | --- |
-| `undici` | `src/main/httpProxy.ts` | the SSRF-guarded HTTP proxy |
+| `undici` | `src/node/httpProxy.ts` | the SSRF-guarded HTTP proxy (desktop main and `lingua-cli`) |
 | `ws` | `src/main/httpWebSocket.ts` | the live WebSocket transport |
 
 Both parse untrusted remote input inside the Node-privileged main process, and
@@ -361,9 +361,9 @@ ship them as unpacked `node_modules` beside the copy Vite already inlined. The
 bundler's view is the honest one, so the gate reads it directly instead of
 bending the manifest to satisfy a tool.
 
-**How it decides.** The gate scans `src/main/**` and `src/preload/**` for
+**How it decides.** The gate scans `src/main/**`, `src/preload/**`, `src/node/**`, and `src/cli/**` for
 runtime imports, drops Node builtins and anything the *real, evaluated* Vite
-config declares in `rollupOptions.external`, then takes the transitive closure
+config declares in `rollupOptions.external` (and keeps `externals: []` for the CLI/Node surfaces), then takes the transitive closure
 over each package's `dependencies` plus its non-optional `peerDependencies`
 (that last part is how `hono` is reached, through `@hono/node-server`). It
 judges the FULL `pnpm audit --json` payload restricted to that closure.
