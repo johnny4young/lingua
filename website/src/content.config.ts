@@ -19,7 +19,8 @@ const docs = defineCollection({
     title: z.string(),
     description: z.string().max(180),
     order: z.number().default(99),
-    section: z.enum(['guide', 'reference']).default('guide'),
+    section: z.enum(['start', 'workspaces', 'guide', 'reference']).default('guide'),
+    keywords: z.array(z.string()).default([]),
   }),
 });
 

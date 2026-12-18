@@ -2,7 +2,8 @@
 title: De un fragmento a evidencia reproducible
 description: Ejecuta un ejemplo local de JavaScript, recupérate de un error y entrega una cápsula revisada a la CLI sin confundir validación con ejecución.
 order: 2
-section: guide
+section: start
+keywords: [cápsula, run capsule, replay, validate, cli, evidencia, reproducible, mcp]
 ---
 
 Este recorrido usa un scratchpad de JavaScript: no necesita solicitudes de red

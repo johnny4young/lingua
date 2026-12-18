@@ -5,7 +5,7 @@
  * badge — any of those would republish the product under the wrong terms.
  */
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -19,11 +19,11 @@ describe('repository license posture', () => {
     expect(existsSync(LICENSE_PATH)).toBe(true);
   });
 
-  it('LICENSE declares the commercial source-available posture and copyright', () => {
+  it('LICENSE declares the FSL-1.1-MIT source-available posture and copyright', () => {
     const license = readFileSync(LICENSE_PATH, 'utf-8');
-    expect(license).toContain('Lingua Commercial License');
-    expect(license).toContain('All rights reserved');
-    expect(license).toContain('NOT distributed under an open-source license');
+    expect(license).toContain('Functional Source License, Version 1.1, MIT Future License');
+    expect(license).toContain('Copyright 2026');
+    expect(license).toContain('Competing Use');
   });
 
   it('README carries a license badge that links to the LICENSE file', () => {
@@ -45,38 +45,48 @@ describe('repository license posture', () => {
   });
 
   it('README declares the live-checkout posture', () => {
-    // Before checkout shipped (2026-05-05) the README said "checkout
-    // planned … once checkout ships". Now the marketing site is live
-    // at linguacode.dev, so the README must say so. The licensing
-    // posture itself ("separate commercial license from the Licensor")
-    // and the rejection of the "purchased via …" pattern still hold.
     const readme = readFileSync(README_PATH, 'utf-8');
-    expect(readme).toContain('separate commercial license from the Licensor');
+    expect(readme).toContain('FSL-1.1-MIT');
     expect(readme).toMatch(/checkout (and download surface )?is live/i);
     expect(readme).toContain('linguacode.dev');
     expect(readme).not.toMatch(/commercial license purchased via/i);
   });
 
-  it('README and LICENSE name the public pricing tiers', () => {
+  it('README names the public pricing tiers', () => {
     const readme = readFileSync(README_PATH, 'utf-8');
-    const license = readFileSync(LICENSE_PATH, 'utf-8');
 
     // Match the published pricing page. Backend slugs stay stable;
-    // public/legal copy must not expose the retired Pro Lifetime name.
+    // public copy must not expose the retired Pro Lifetime name.
     for (const tier of ['Free', 'Monthly', 'Pro', 'Team', 'Education']) {
       expect(readme, `README must mention ${tier}`).toContain(tier);
-      expect(license, `LICENSE must mention ${tier}`).toContain(tier);
     }
 
     expect(readme).not.toMatch(/^- \*\*Pro Lifetime\*\*/mu);
-    expect(license).not.toMatch(/\bPro Lifetime\b/u);
   });
 
-  it('package.json no longer claims the MIT license', () => {
+  it('public copy no longer names the retired commercial license', () => {
+    const files = [
+      README_PATH,
+      resolve(REPO_ROOT, 'docs/press-kit/launch-copy.md'),
+      resolve(REPO_ROOT, 'website/src/content/press-kit/launch-copy.md'),
+      ...['en', 'es'].flatMap(locale => {
+        const dir = resolve(REPO_ROOT, 'website/src/content/seo', locale);
+        return readdirSync(dir)
+          .filter(name => name.endsWith('.md'))
+          .map(name => resolve(dir, name));
+      }),
+    ];
+    for (const file of files) {
+      expect(readFileSync(file, 'utf-8'), file).not.toMatch(
+        /Licencia Comercial de Lingua|Lingua Commercial License|source-available \(commercial/iu
+      );
+    }
+  });
+
+  it('package.json declares the FSL-1.1-MIT SPDX id', () => {
     const pkg = JSON.parse(readFileSync(PACKAGE_PATH, 'utf-8')) as {
       license: string;
     };
-    expect(pkg.license).not.toBe('MIT');
-    expect(pkg.license).toMatch(/SEE LICENSE IN LICENSE/);
+    expect(pkg.license).toBe('FSL-1.1-MIT');
   });
 });
