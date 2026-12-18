@@ -65,7 +65,7 @@
       // entries; public scripts are loaded by generated HTML; maintenance
       // scripts and node:test files are executable package entrypoints.
       "entry": [
-        "src/pages/**/*.astro",
+        "src/pages/**/*.{astro,ts}",
         "public/scripts/*.js",
         "scripts/**/*.{mjs,mts}",
         "tests/**/*.mts"

@@ -38,3 +38,16 @@ test('the CSP still allows the injected Pages Analytics beacon', () => {
   assert.match(csp, /script-src [^;]*https:\/\/static\.cloudflareinsights\.com/u);
   assert.match(csp, /connect-src [^;]*https:\/\/cloudflareinsights\.com/u);
 });
+
+test('the CSP allows release-updates subscription API and lazy Turnstile', () => {
+  const csp = rule('/*').find(line => line.startsWith('Content-Security-Policy:')) ?? '';
+  assert.match(csp, /connect-src [^;]*https:\/\/updates\.johnny4young\.dev/u);
+  assert.match(csp, /script-src [^;]*https:\/\/challenges\.cloudflare\.com/u);
+  assert.match(csp, /frame-src [^;]*https:\/\/challenges\.cloudflare\.com/u);
+});
+
+test('the RSS feed sets an explicit RSS media type', () => {
+  assert.ok(
+    rule('/rss.xml').some(line => /^Content-Type:\s*application\/rss\+xml;\s*charset=utf-8$/iu.test(line))
+  );
+});
