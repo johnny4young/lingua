@@ -1,5 +1,10 @@
 import type { Terminal } from '@xterm/xterm';
 import { ClipboardAddon, type IClipboardProvider } from '@xterm/addon-clipboard';
+import {
+  SearchAddon,
+  type ISearchOptions,
+  type ISearchResultChangeEvent,
+} from '@xterm/addon-search';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
@@ -160,4 +165,119 @@ export function attachProjectTerminalWebgl(
     options.onFallback?.();
     return { active: false, dispose: () => undefined };
   }
+}
+
+interface TerminalSearchQueryOptions {
+  readonly caseSensitive: boolean;
+  readonly regex: boolean;
+  readonly incremental?: boolean;
+}
+
+export interface ProjectTerminalSearchHandle {
+  readonly findNext: (term: string, options: TerminalSearchQueryOptions) => boolean;
+  readonly findPrevious: (term: string, options: TerminalSearchQueryOptions) => boolean;
+  readonly clear: () => void;
+  readonly dispose: () => void;
+}
+
+export const TERMINAL_SEARCH_HIGHLIGHT_LIMIT = 1_000;
+
+/** High-contrast #RRGGBB highlight tokens required by @xterm/addon-search decorations. */
+const DEFAULT_SEARCH_DECORATIONS: NonNullable<ISearchOptions['decorations']> = {
+  matchBackground: '#164e63',
+  matchBorder: '#22d3ee',
+  matchOverviewRuler: '#22d3ee',
+  activeMatchBackground: '#0f766e',
+  activeMatchBorder: '#5eead4',
+  activeMatchColorOverviewRuler: '#5eead4',
+};
+
+export function isValidTerminalRegex(pattern: string): boolean {
+  try {
+    // Validate user regex before forwarding to SearchAddon so partial patterns never throw.
+    new RegExp(pattern);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function attachProjectTerminalSearch(
+  terminal: Terminal,
+  onResults: (event: ISearchResultChangeEvent) => void,
+  createAddon: () => SearchAddon = () =>
+    new SearchAddon({ highlightLimit: TERMINAL_SEARCH_HIGHLIGHT_LIMIT })
+): ProjectTerminalSearchHandle {
+  let disposed = false;
+  let lastCaseSensitive: boolean | null = null;
+  let lastRegex: boolean | null = null;
+  const addon = createAddon();
+  const resultsListener = addon.onDidChangeResults(event => {
+    if (!disposed) onResults(event);
+  });
+  terminal.loadAddon(addon);
+
+  const buildOptions = (options: TerminalSearchQueryOptions): ISearchOptions => ({
+    caseSensitive: options.caseSensitive,
+    regex: options.regex,
+    ...(options.incremental ? { incremental: true } : {}),
+    decorations: DEFAULT_SEARCH_DECORATIONS,
+  });
+
+  const clear = (): void => {
+    lastCaseSensitive = null;
+    lastRegex = null;
+    if (disposed) return;
+    try {
+      addon.clearDecorations();
+    } catch {
+      // Ignore clear calls after terminal teardown.
+    }
+  };
+
+  const runSearch = (
+    direction: 'next' | 'previous',
+    term: string,
+    options: TerminalSearchQueryOptions
+  ): boolean => {
+    if (disposed) return false;
+    if (!term) {
+      clear();
+      return false;
+    }
+    if (options.regex && !isValidTerminalRegex(term)) {
+      clear();
+      return false;
+    }
+    try {
+      // @xterm/addon-search 0.16 writes lastSearchOptions before checking didOptionsChange;
+      // clearing decorations when options change forces a full re-highlight for the same term.
+      if (
+        (lastCaseSensitive !== null && lastCaseSensitive !== options.caseSensitive) ||
+        (lastRegex !== null && lastRegex !== options.regex)
+      ) {
+        addon.clearDecorations();
+      }
+      lastCaseSensitive = options.caseSensitive;
+      lastRegex = options.regex;
+      const searchOptions = buildOptions(options);
+      return direction === 'next'
+        ? addon.findNext(term, searchOptions)
+        : addon.findPrevious(term, searchOptions);
+    } catch {
+      clear();
+      return false;
+    }
+  };
+
+  return {
+    findNext: (term, options) => runSearch('next', term, options),
+    findPrevious: (term, options) => runSearch('previous', term, options),
+    clear,
+    dispose: () => {
+      if (disposed) return;
+      disposed = true;
+      resultsListener.dispose();
+    },
+  };
 }

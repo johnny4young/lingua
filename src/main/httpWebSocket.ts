@@ -17,8 +17,8 @@ import {
   resolveGuardedNetworkTarget,
   type NetworkTargetOptions,
   type LookupImpl,
-} from './networkTargetPolicy';
-import { createPinnedLookup } from './pinnedLookup';
+} from '../node/networkTargetPolicy';
+import { createPinnedLookup } from '../node/pinnedLookup';
 
 const WEBSOCKET_PROTOCOLS = new Set(['ws:', 'wss:']);
 

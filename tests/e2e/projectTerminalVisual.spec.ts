@@ -111,4 +111,47 @@ test.describe('project terminal bilingual evidence', () => {
     await expectTerminalBufferContains(page, 'Project terminal ready');
     expect(consoleErrors).toEqual([]);
   });
+
+  for (const [locale, startLabel, expectedCount, noMatchesLabel] of [
+    ['en', 'Start terminal', '1 / 2', 'No matches'],
+    ['es', 'Inicia la terminal', '1 / 2', 'Sin resultados'],
+  ] as const) {
+    test(`${locale} scrollback search finds matches, navigates, and closes on Escape`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      const consoleErrors: string[] = [];
+      page.on('console', message => {
+        if (message.type() === 'error') consoleErrors.push(message.text());
+      });
+      page.on('pageerror', error => consoleErrors.push(error.message));
+
+      await page.goto(`/?e2e=project-terminal&locale=${locale}`);
+      await page.getByRole('button', { name: startLabel }).click();
+      await expectTerminalBufferContains(page, 'Project terminal ready');
+
+      await page.getByTestId('project-terminal-search-trigger').click();
+      const input = page.getByTestId('project-terminal-search-input');
+      await expect(input).toBeFocused();
+      await input.fill('passed');
+      await expect(page.getByTestId('project-terminal-search-count')).toHaveText(expectedCount);
+
+      const searchPath = path.join(screenshotDir, `project-terminal-search-${locale}.png`);
+      await page.screenshot({ path: searchPath, fullPage: false, animations: 'disabled' });
+      await testInfo.attach(`project-terminal-search-${locale}.png`, {
+        path: searchPath,
+        contentType: 'image/png',
+      });
+
+      await page.getByTestId('project-terminal-search-next').click();
+      await expect(page.getByTestId('project-terminal-search-count')).toHaveText('2 / 2');
+
+      await input.fill('definitely-not-in-transcript');
+      await expect(page.getByTestId('project-terminal-search-count')).toHaveText(noMatchesLabel);
+
+      await input.press('Escape');
+      await expect(page.getByTestId('project-terminal-search-bar')).toHaveCount(0);
+      expect(consoleErrors).toEqual([]);
+    });
+  }
 });

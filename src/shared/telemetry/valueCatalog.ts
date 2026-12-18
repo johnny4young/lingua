@@ -192,6 +192,7 @@ export const IMPORTER_IDS_SET = new Set([
   'postman-collection',
   'bruno-collection',
   'linguanb-notebook',
+  'val-town',
   'playground-url',
 ]);
 // Closed enum of import outcomes.
@@ -327,6 +328,7 @@ export const EXTERNAL_RELOAD_MODES = new Set(['user-accepted', 'user-rejected', 
 // equality across both copies + the server mirror.
 export const TEMPLATE_PROJECT_IDS = new Set([
   'express-api-hello',
+  'deno-http-val',
   'fastapi-hello',
   'node-cli-argparse',
   'react-component-sandbox',

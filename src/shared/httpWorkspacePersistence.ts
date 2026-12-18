@@ -269,6 +269,23 @@ export function parseHttpRequest(value: unknown): HttpRequestV1 | null {
     timeoutMs = Math.min(value.timeoutMs, MAX_REQUEST_TIMEOUT_MS);
   }
   const snapshot = parseSnapshot(value.snapshot);
+  const projectSourcePath =
+    typeof value.projectSourcePath === 'string' &&
+    value.projectSourcePath.length <= 256 &&
+    /^\.lingua\/http\/[^/\\]+\.json$/u.test(value.projectSourcePath) &&
+    value.projectSourcePath !== '.lingua/http/..json'
+      ? value.projectSourcePath
+      : undefined;
+  const projectSourceRoot =
+    typeof value.projectSourceRoot === 'string' &&
+    value.projectSourceRoot.length > 0 &&
+    value.projectSourceRoot.length <= 1024
+      ? value.projectSourceRoot
+      : undefined;
+  const projectSourceHash =
+    typeof value.projectSourceHash === 'string' && /^[0-9a-f]{16}$/u.test(value.projectSourceHash)
+      ? value.projectSourceHash
+      : undefined;
   return {
     version: 1,
     id: value.id,
@@ -286,6 +303,9 @@ export function parseHttpRequest(value: unknown): HttpRequestV1 | null {
     ...(Array.isArray(value.variables) ? { variables: parseEnvVariables(value.variables) } : {}),
     ...(isRecord(value.chainRules) ? { chainRules: parseChainRules(value.chainRules) } : {}),
     ...(snapshot ? { snapshot } : {}),
+    ...(projectSourcePath !== undefined ? { projectSourcePath } : {}),
+    ...(projectSourceRoot !== undefined ? { projectSourceRoot } : {}),
+    ...(projectSourceHash !== undefined ? { projectSourceHash } : {}),
     createdAt,
     updatedAt,
   };

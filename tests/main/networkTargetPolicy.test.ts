@@ -8,15 +8,16 @@ import {
   type GuardedNetworkTarget as FacadeTarget,
   type HttpProxyOptions,
   type LookupImpl as FacadeLookup,
-} from '../../src/main/httpProxy';
+} from '../../src/node/httpProxy';
 import type { WebSocketProxyOptions } from '../../src/main/httpWebSocket';
 import {
+  isLoopbackAddress,
   isPrivateAddress,
   resolveGuardedNetworkTarget,
   SsrfBlockedError,
   type GuardedNetworkTarget,
   type LookupImpl,
-} from '../../src/main/networkTargetPolicy';
+} from '../../src/node/networkTargetPolicy';
 import { staticSpecifiers, walkStaticImportGraph } from '../../scripts/lib/staticImportGraph.mjs';
 import { parseSourceFile, topLevelImports, unwrapExport } from '../__fixtures__/sourceAst';
 
@@ -33,7 +34,7 @@ const compatibilityProbe: [
 ] = [true, true, true];
 
 const root = path.resolve(__dirname, '../..');
-const leaf = 'src/main/networkTargetPolicy.ts';
+const leaf = 'src/node/networkTargetPolicy.ts';
 const protocols = new Set(['https:']);
 const publicAddresses = [
   { address: '93.184.216.34', family: 4 },
@@ -61,13 +62,17 @@ describe('network destination policy ownership', () => {
     }
   });
 
-  it.each(['src/main/httpProxy.ts', 'src/main/httpWebSocket.ts'])(
+  it.each([
+    ['src/node/httpProxy.ts', './networkTargetPolicy'],
+    ['src/main/httpWebSocket.ts', '../node/networkTargetPolicy'],
+  ])(
     'makes %s consume the same policy leaf',
-    consumer => {
+    (consumer, expectedSpecifier) => {
       const parsed = parseSourceFile(path.join(root, consumer), consumer);
       const imports = topLevelImports(parsed.program).map(entry => entry.source.value);
-      expect(imports).toContain('./networkTargetPolicy');
+      expect(imports).toContain(expectedSpecifier);
       expect(imports).not.toContain('./httpProxy');
+      expect(imports).not.toContain('../node/httpProxy');
       expect(imports).not.toContain('./httpWebSocket');
       const graph = walkStaticImportGraph({ repoRoot: root, entry: consumer });
       expect(graph.parents.has(leaf)).toBe(true);
@@ -79,7 +84,7 @@ describe('network destination policy ownership', () => {
     const source = readFileSync(path.join(root, 'src/main/httpWebSocket.ts'), 'utf8');
     expect(source).not.toContain('HttpProxyOptions');
     const graph = walkStaticImportGraph({ repoRoot: root, entry: 'src/main/httpWebSocket.ts' });
-    expect(graph.parents.has('src/main/httpProxy.ts')).toBe(false);
+    expect(graph.parents.has('src/node/httpProxy.ts')).toBe(false);
   });
 });
 
@@ -222,5 +227,48 @@ describe('localhost fast path', () => {
     const lookup = vi.fn<LookupImpl>().mockResolvedValue(publicAddresses);
     const target = await resolveGuardedNetworkTarget('https://localhost.example.com./', protocols, false, lookup);
     expect(target.addresses).toBe(publicAddresses);
+  });
+});
+
+describe('loopback opt-in without opening private/metadata ranges', () => {
+  it('classifies loopback literals narrowly', () => {
+    expect(isLoopbackAddress('127.0.0.1')).toBe(true);
+    expect(isLoopbackAddress('127.255.0.1')).toBe(true);
+    expect(isLoopbackAddress('::1')).toBe(true);
+    expect(isLoopbackAddress('::ffff:127.0.0.1')).toBe(true);
+    expect(isLoopbackAddress('0.0.0.0')).toBe(false);
+    expect(isLoopbackAddress('::')).toBe(false);
+    expect(isLoopbackAddress('169.254.169.254')).toBe(false);
+    expect(isLoopbackAddress('10.0.0.1')).toBe(false);
+    expect(isLoopbackAddress('fe80::1')).toBe(false);
+  });
+
+  it('allows loopback literals and localhost resolving to loopback when allowLoopback is true', async () => {
+    const lookup = vi.fn<LookupImpl>().mockResolvedValue([{ address: '127.0.0.1', family: 4 }]);
+    const literal = await resolveGuardedNetworkTarget('http://127.0.0.1:8080/health', new Set(['http:']), false, lookup, undefined, true);
+    expect(literal.addresses).toEqual([{ address: '127.0.0.1', family: 4 }]);
+    const v6 = await resolveGuardedNetworkTarget('http://[::1]:8080/health', new Set(['http:']), false, lookup, undefined, true);
+    expect(v6.addresses).toEqual([{ address: '::1', family: 6 }]);
+    const local = await resolveGuardedNetworkTarget('http://localhost:8080/health', new Set(['http:']), false, lookup, undefined, true);
+    expect(local.addresses).toEqual([{ address: '127.0.0.1', family: 4 }]);
+  });
+
+  it('still blocks link-local, metadata, RFC1918, and localhost resolving to private IPs', async () => {
+    const lookup = vi.fn<LookupImpl>().mockResolvedValue([{ address: '169.254.169.254', family: 4 }]);
+    await expect(
+      resolveGuardedNetworkTarget('http://169.254.169.254/latest/meta-data/', new Set(['http:']), false, lookup, undefined, true)
+    ).rejects.toThrow('Blocked request to private address 169.254.169.254');
+    await expect(
+      resolveGuardedNetworkTarget('http://10.0.0.1/admin', new Set(['http:']), false, lookup, undefined, true)
+    ).rejects.toThrow('Blocked request to private address 10.0.0.1');
+    await expect(
+      resolveGuardedNetworkTarget('http://localhost/meta', new Set(['http:']), false, lookup, undefined, true)
+    ).rejects.toThrow('Blocked request to localhost — resolves to private address 169.254.169.254');
+
+    // Public hostname resolving to 127.0.0.1 must STILL be blocked even when allowLoopback is true.
+    const rebindLookup = vi.fn<LookupImpl>().mockResolvedValue([{ address: '127.0.0.1', family: 4 }]);
+    await expect(
+      resolveGuardedNetworkTarget('https://rebind.example.com/', new Set(['https:']), false, rebindLookup, undefined, true)
+    ).rejects.toThrow('Blocked request to rebind.example.com — resolves to private address 127.0.0.1');
   });
 });

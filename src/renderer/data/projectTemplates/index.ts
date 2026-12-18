@@ -19,6 +19,7 @@
 
 import type { ProjectTemplateV1 } from '../../../shared/projectTemplate';
 import { expressApiHelloTemplate } from './expressApiHello';
+import { denoHttpValTemplate } from './denoHttpVal';
 import { fastapiHelloTemplate } from './fastapiHello';
 import { nodeCliArgparseTemplate } from './nodeCliArgparse';
 import { reactComponentSandboxTemplate } from './reactComponentSandbox';
@@ -26,6 +27,7 @@ import { pythonDataExplorerTemplate } from './pythonDataExplorer';
 
 export const PROJECT_TEMPLATES: readonly ProjectTemplateV1[] = [
   expressApiHelloTemplate,
+  denoHttpValTemplate,
   fastapiHelloTemplate,
   nodeCliArgparseTemplate,
   reactComponentSandboxTemplate,

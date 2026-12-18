@@ -1,5 +1,6 @@
 import { Sparkles } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import type { TranslateFn } from '../../../shared/i18n/languages';
 import type { NlToSqlTable } from '../../../shared/ai/nlToSql';
 import { useEntitlement } from '../../hooks/useEntitlement';
 import { useAskSqlStore } from '../../stores/askSqlStore';
@@ -7,7 +8,10 @@ import { useAskSqlStore } from '../../stores/askSqlStore';
 const TEXT_TYPE = /char|text|string|enum/iu;
 
 /** Three questions for Ask AI, about the first table when there is one. */
-function starterSqlPrompts(tables: ReadonlyArray<NlToSqlTable>, t: (key: string, options?: Record<string, string>) => string): string[] {
+function starterSqlPrompts(
+  tables: ReadonlyArray<NlToSqlTable>,
+  t: TranslateFn<Record<string, string>>
+): string[] {
   const table = tables[0];
   if (!table) return [t('sqlWorkspace.starter.sampleUsers'), t('sqlWorkspace.starter.nextDays'), t('sqlWorkspace.starter.now')];
   const column = table.columns?.find(candidate => TEXT_TYPE.test(candidate.type))?.name;

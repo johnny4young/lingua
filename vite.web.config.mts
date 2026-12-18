@@ -36,7 +36,8 @@ function readPackageVersion(packageJsonPath: string): string {
 }
 
 const duckdbWasmVersion = readPackageVersion('node_modules/@duckdb/duckdb-wasm/package.json');
-const rubyWasmVersion = readPackageVersion('node_modules/@ruby/3.4-wasm-wasi/package.json');
+const rubyWasmVersion = readPackageVersion('node_modules/@ruby/4.0-wasm-wasi/package.json');
+const ruby34WasmVersion = readPackageVersion('node_modules/@ruby/3.4-wasm-wasi/package.json');
 
 /**
  * Build-time sha256 (hex) of a runtime WASM payload, computed from the SAME
@@ -64,11 +65,16 @@ export default defineConfig(({ command, mode }) => {
   const useExternalWebRuntime =
     command === 'build' && process.env.LINGUA_WEB_RUNTIME_SAME_ORIGIN !== '1';
   const duckdbWasmUrl = `${webRuntimeBase}/duckdb/${duckdbWasmVersion}/duckdb-eh.wasm`;
-  const rubyWasmUrl = `${webRuntimeBase}/ruby/${rubyWasmVersion}/ruby+stdlib.wasm`;
+  // R2 keeps `ruby/` pinned to 3.4 so immutable published URLs never collide; 4.0 lives under `ruby-4.0/`.
+  const rubyWasmUrl = `${webRuntimeBase}/ruby-4.0/${rubyWasmVersion}/ruby+stdlib.wasm`;
+  const ruby34WasmUrl = `${webRuntimeBase}/ruby/${ruby34WasmVersion}/ruby+stdlib.wasm`;
   const duckdbWasmSha256 = useExternalWebRuntime
     ? sha256OfRuntimeAsset('node_modules/@duckdb/duckdb-wasm/dist/duckdb-eh.wasm')
     : null;
   const rubyWasmSha256 = useExternalWebRuntime
+    ? sha256OfRuntimeAsset('node_modules/@ruby/4.0-wasm-wasi/dist/ruby+stdlib.wasm')
+    : null;
+  const ruby34WasmSha256 = useExternalWebRuntime
     ? sha256OfRuntimeAsset('node_modules/@ruby/3.4-wasm-wasi/dist/ruby+stdlib.wasm')
     : null;
 
@@ -78,7 +84,7 @@ export default defineConfig(({ command, mode }) => {
       shellCspPlugin(),
       nodeTypingChunkPlugin(),
       react(),
-      copyRuntimeAssetsPlugin({ exclude: useExternalWebRuntime ? ['ruby'] : [] }),
+      copyRuntimeAssetsPlugin({ exclude: useExternalWebRuntime ? ['ruby', 'ruby34'] : [] }),
       ...(useExternalWebRuntime
         ? [
             {
@@ -102,11 +108,13 @@ export default defineConfig(({ command, mode }) => {
       // the same-origin Vite middleware/assets.
       __LINGUA_DUCKDB_WASM_URL__: JSON.stringify(useExternalWebRuntime ? duckdbWasmUrl : null),
       __LINGUA_RUBY_WASM_URL__: JSON.stringify(useExternalWebRuntime ? rubyWasmUrl : null),
+      __LINGUA_RUBY_34_WASM_URL__: JSON.stringify(useExternalWebRuntime ? ruby34WasmUrl : null),
       // Expected sha256 of the R2-mirrored payloads (null when serving
       // same-origin assets, which skip runtime verification — they are
       // covered by runtime-assets.lock.json / pnpm-lock integrity).
       __LINGUA_DUCKDB_WASM_SHA256__: JSON.stringify(duckdbWasmSha256),
       __LINGUA_RUBY_WASM_SHA256__: JSON.stringify(rubyWasmSha256),
+      __LINGUA_RUBY_34_WASM_SHA256__: JSON.stringify(ruby34WasmSha256),
     },
     root: path.resolve(__dirname, 'src/web'),
     // Repo-root `.env` / `.env.production` are the canonical source for

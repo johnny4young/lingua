@@ -921,8 +921,8 @@ strategy needs a `CACHE_VERSION` bump: activation deletes older caches.
 
 ### Guarded HTTP workspace transport
 
-`src/main/networkTargetPolicy.ts` is the shared destination-policy leaf for
-HTTP/SSE and WebSocket. It owns URL parsing, caller-selected scheme validation,
+`src/node/networkTargetPolicy.ts` is the shared destination-policy leaf for
+HTTP/SSE (both desktop main and `lingua-cli`) and WebSocket. It owns URL parsing, caller-selected scheme validation,
 private-address classification and validation of all lookup results. It imports
 only Node's address classifier, creates no transport, and keeps no DNS cache or
 mutable singleton. Lookup evidence is returned unchanged for socket pinning.

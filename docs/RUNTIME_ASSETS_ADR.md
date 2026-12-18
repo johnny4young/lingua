@@ -13,7 +13,7 @@
 
 Lingua's renderer relies on a handful of "runtime assets" — files that
 ship outside the JS / CSS bundle but are required for code execution.
-The set today includes Pyodide v0.29.4 (CPython compiled to WASM, plus
+The set today includes Pyodide v0.29.5 (CPython compiled to WASM, plus
 its standard library and lockfile) for Python, Ruby's `ruby+stdlib.wasm`
 for the bundled Ruby worker, DuckDB's EH WASM for the SQL workspace,
 and esbuild-wasm for TypeScript transpilation.
@@ -40,7 +40,7 @@ directly through Cloudflare Pages.
 
 ### Desktop (this change)
 
-- Pin `pyodide@0.29.4` as a runtime npm dependency.
+- Pin `pyodide@0.29.5` as a runtime npm dependency.
 - A small Vite plugin (`build/copyRuntimeAssetsPlugin.mts`) copies the
   curated runtime files from `src/shared/runtimeAssets.ts` into the
   renderer output at build time. The same plugin's `configureServer`
@@ -113,8 +113,9 @@ Concretely:
   `__LINGUA_RUBY_WASM_URL__` to versioned R2 URLs only for production
   build commands. `vite.renderer.config.mts` keeps both `null` so packaged
   desktop builds stay fully bundled.
-- `copyRuntimeAssetsPlugin({ exclude: ['ruby'] })` is used only on web
-  production builds; the upload step copies the exact Ruby WASM from
+- `copyRuntimeAssetsPlugin({ exclude: ['ruby', 'ruby34'] })` is used only on web
+  production builds; the upload step copies Ruby 4.0 from
+  `node_modules/@ruby/4.0-wasm-wasi/dist/` and Ruby 3.4 from
   `node_modules/@ruby/3.4-wasm-wasi/dist/`. DuckDB's worker JS stays in the
   `duckdb-wasm` chunk while the WASM URL is injected at runtime.
 - `CACHE_VERSION` was bumped to `v5` so existing clients drop the old

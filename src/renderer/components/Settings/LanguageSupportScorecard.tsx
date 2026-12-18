@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TranslateFn } from '../../../shared/i18n/languages';
 import {
   LANGUAGE_CAPABILITIES,
   LANGUAGE_CAPABILITY_STATUSES,
@@ -293,7 +294,7 @@ interface ScorecardCellProps {
   profile: LanguageSupportProfile;
   /** Active platform filter; `all` keeps the default view. */
   platform: ScorecardPlatform;
-  t: (key: string, options?: Record<string, unknown>) => string;
+  t: TranslateFn;
 }
 
 function ScorecardCell({ capability, profile, platform, t }: ScorecardCellProps) {

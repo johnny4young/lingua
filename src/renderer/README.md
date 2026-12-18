@@ -691,12 +691,13 @@ collection state:
   dispatcher. Web runs browser `fetch` / `WebSocket`; desktop delegates through
   the optional preload bridge to the lifecycle-owned main-process HTTP handlers.
   SSE/WebSocket progress is bounded and scrubbed before the panel renders it.
-- [`../main/httpProxy.ts`](../main/httpProxy.ts) and
-  [`../main/httpWebSocket.ts`](../main/httpWebSocket.ts) own desktop networking:
+- [`../node/httpProxy.ts`](../node/httpProxy.ts) and
+  [`../main/httpWebSocket.ts`](../main/httpWebSocket.ts) own desktop networking
+  (with `httpProxy.ts` shared by `lingua-cli`):
   scheme checks, every-hop SSRF validation, DNS-pinned sockets, redirect and
   credential policy, timeout/cancel, and byte/message ceilings. Both validate
   destinations through the shared
-  [`../main/networkTargetPolicy.ts`](../main/networkTargetPolicy.ts) leaf. Renderer code
+  [`../node/networkTargetPolicy.ts`](../node/networkTargetPolicy.ts) leaf. Renderer code
   must not add a desktop-only direct network path around this bridge.
 - [`../shared/httpWorkspaceCurl.ts`](../shared/httpWorkspaceCurl.ts) owns
   shell-safe cURL serialization and request-body fidelity. Copy surfaces import

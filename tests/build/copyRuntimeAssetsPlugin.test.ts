@@ -107,7 +107,7 @@ describe('copyRuntimeAssetsPlugin helpers', () => {
   });
 
   it('can exclude runtime assets that are hosted outside the Pages bundle', () => {
-    const entries = selectRuntimeAssetEntries(['ruby']);
+    const entries = selectRuntimeAssetEntries(['ruby', 'ruby34']);
 
     expect(entries.map((entry) => entry.servedPath)).toEqual(['pyodide', 'duckdb-extensions/v1.4.3/wasm_eh']);
   });

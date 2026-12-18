@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { SqlDbConnectionView, SqlDbObjectInfo, SqlDbSchemaInfo, SqlDbSecretKind } from '../../../shared/sqlDb';
+import type {
+  SqlDbConnectionView,
+  SqlDbObjectInfo,
+  SqlDbSchemaInfo,
+  SqlDbSecretKind,
+} from '../../../shared/sqlDb';
 import { formatCompactNumber, formatNumber } from '../../i18n/formatNumber';
 import {
   objectKey,
@@ -29,9 +34,16 @@ export interface SqlRemoteTreeProps {
 }
 
 /** One connection's catalog, read a level at a time as its branches open. */
-export function SqlRemoteTree({ connection, filter, selected, onOpenObject, onEnterPassword, collapseSignal = 0 }: SqlRemoteTreeProps) {
+export function SqlRemoteTree({
+  connection,
+  filter,
+  selected,
+  onOpenObject,
+  onEnterPassword,
+  collapseSignal = 0,
+}: SqlRemoteTreeProps) {
   const { t, i18n } = useTranslation();
-  const catalog = useSqlRemoteCatalogStore(state => state.catalogs[connection.id]);
+  const catalog = useSqlRemoteCatalogStore((state) => state.catalogs[connection.id]);
   const generation = catalog?.generation ?? 0;
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set(['connection']));
   const [opened, setOpened] = useState(false);
@@ -46,7 +58,7 @@ export function SqlRemoteTree({ connection, filter, selected, onOpenObject, onEn
   const first = schemas[0]?.name;
   if (first !== undefined && !opened) {
     setOpened(true);
-    setExpanded(previous => new Set([...previous, `schema:${first}`, `group:${first}:tables`]));
+    setExpanded((previous) => new Set([...previous, `schema:${first}`, `group:${first}:tables`]));
   }
 
   const [collapsedAt, setCollapsedAt] = useState(collapseSignal);
@@ -56,7 +68,8 @@ export function SqlRemoteTree({ connection, filter, selected, onOpenObject, onEn
     setOpened(true);
   }
 
-  const isOpen = (key: string) => expanded.has(key) || (filtering && key !== 'connection' && !key.startsWith('object:'));
+  const isOpen = (key: string) =>
+    expanded.has(key) || (filtering && key !== 'connection' && !key.startsWith('object:'));
   useEffect(() => {
     const store = useSqlRemoteCatalogStore.getState();
     for (const schema of schemas) {
@@ -65,7 +78,7 @@ export function SqlRemoteTree({ connection, filter, selected, onOpenObject, onEn
   }, [schemas, expanded, connection.id]);
 
   const toggle = (key: string) =>
-    setExpanded(previous => {
+    setExpanded((previous) => {
       const next = new Set(previous);
       if (next.has(key)) next.delete(key);
       else next.add(key);
@@ -76,9 +89,15 @@ export function SqlRemoteTree({ connection, filter, selected, onOpenObject, onEn
 
   const problem = (level: SqlCatalogLevel<unknown> | undefined, depth: number, retry: () => void) =>
     level?.status === 'error' ? (
-      <div data-testid="sql-remote-error" style={indent(depth)} className="py-1 pr-2.5 text-caption text-fg-subtle">
+      <div
+        data-testid="sql-remote-error"
+        style={indent(depth)}
+        className="py-1 pr-2.5 text-caption text-fg-subtle"
+      >
         <p className="break-words text-error-fg">
-          {level.passwordNeeded ? t('sqlWorkspace.remote.needsPassword') : level.message || t('sqlWorkspace.remote.failed')}
+          {level.passwordNeeded
+            ? t('sqlWorkspace.remote.needsPassword')
+            : level.message || t('sqlWorkspace.remote.failed')}
         </p>
         <button
           type="button"
@@ -86,36 +105,54 @@ export function SqlRemoteTree({ connection, filter, selected, onOpenObject, onEn
           data-testid={level.passwordNeeded ? 'sql-remote-enter-password' : 'sql-remote-retry'}
           className="focus-ring mt-1 rounded text-caption font-medium text-accent-fg hover:underline"
         >
-          {t(level.passwordNeeded ? 'sqlWorkspace.remote.enterPassword' : 'sqlWorkspace.remote.retry')}
+          {t(
+            level.passwordNeeded ? 'sqlWorkspace.remote.enterPassword' : 'sqlWorkspace.remote.retry'
+          )}
         </button>
       </div>
     ) : null;
 
   const renderObject = (schema: string, object: SqlDbObjectInfo, depth: number) => {
-    const ref: SqlObjectRef = { schema, name: object.name, kind: object.kind, ...(object.signature !== undefined ? { signature: object.signature } : {}) };
+    const ref: SqlObjectRef = {
+      schema,
+      name: object.name,
+      kind: object.kind,
+      ...(object.signature !== undefined ? { signature: object.signature } : {}),
+    };
     const key = objectKey(ref);
     const columnsKey = `object:${key}`;
     const expandable = QUERYABLE_KINDS.has(object.kind);
     const open = expandable && expanded.has(columnsKey);
     const isSelected = key === selectedKey;
     const columnsLevel = catalog?.columns[schema];
-    const columns = open && columnsLevel?.status === 'ready' ? columnsLevel.value.filter(column => column.table === object.name) : [];
+    const columns =
+      open && columnsLevel?.status === 'ready'
+        ? columnsLevel.value.filter((column) => column.table === object.name)
+        : [];
     const routine = object.kind === 'function' || object.kind === 'procedure';
     return (
       <li key={key}>
         <div
           style={indent(depth)}
-          className={cn('group', LEAF, isSelected ? 'bg-accent-tint font-semibold' : 'hover:bg-bg-panel-alt')}
+          className={cn(
+            'group',
+            LEAF,
+            isSelected ? 'bg-accent-tint font-semibold' : 'hover:bg-bg-panel-alt'
+          )}
         >
           <button
             type="button"
             onClick={() => {
-              if (!open) void useSqlRemoteCatalogStore.getState().loadColumns(connection.id, schema);
+              if (!open)
+                void useSqlRemoteCatalogStore.getState().loadColumns(connection.id, schema);
               toggle(columnsKey);
             }}
             disabled={!expandable}
             aria-expanded={expandable ? open : undefined}
-            aria-label={t(open ? 'sqlWorkspace.schema.collapseColumns' : 'sqlWorkspace.schema.expandColumns', { name: object.name })}
+            aria-label={t(
+              open ? 'sqlWorkspace.schema.collapseColumns' : 'sqlWorkspace.schema.expandColumns',
+              { name: object.name }
+            )}
             data-testid="sql-remote-expand"
             className="focus-ring w-2 shrink-0 text-left text-fg-subtle disabled:opacity-0"
           >
@@ -129,15 +166,23 @@ export function SqlRemoteTree({ connection, filter, selected, onOpenObject, onEn
             data-object-name={object.name}
             aria-current={isSelected ? 'true' : undefined}
             title={t('sqlWorkspace.remote.showObject', { name: `${schema}.${object.name}` })}
-            className={cn('focus-ring min-w-0 flex-1 truncate text-left', isSelected ? 'text-accent-fg' : 'text-fg-muted group-hover:text-fg-base')}
+            className={cn(
+              'focus-ring min-w-0 flex-1 truncate text-left',
+              isSelected ? 'text-accent-fg' : 'text-fg-muted group-hover:text-fg-base'
+            )}
           >
             {object.name}
-            {routine && object.signature !== undefined ? <span className="text-fg-subtle">({object.signature})</span> : null}
+            {routine && object.signature !== undefined ? (
+              <span className="text-fg-subtle">({object.signature})</span>
+            ) : null}
           </button>
           {object.rowEstimate !== undefined ? (
             <span
               data-testid="sql-remote-row-estimate"
-              title={t('sqlWorkspace.remote.rowEstimate', { count: object.rowEstimate, value: formatNumber(object.rowEstimate, i18n.language) })}
+              title={t('sqlWorkspace.remote.rowEstimate', {
+                count: object.rowEstimate,
+                value: formatNumber(object.rowEstimate, i18n.language),
+              })}
               className="shrink-0 tabular-nums text-fg-subtle"
             >
               {formatCompactNumber(object.rowEstimate, i18n.language)}
@@ -149,10 +194,16 @@ export function SqlRemoteTree({ connection, filter, selected, onOpenObject, onEn
             {t('sqlWorkspace.remote.loading')}
           </p>
         ) : null}
-        {open ? problem(columnsLevel, depth + 1, () => void useSqlRemoteCatalogStore.getState().loadColumns(connection.id, schema)) : null}
+        {open
+          ? problem(
+              columnsLevel,
+              depth + 1,
+              () => void useSqlRemoteCatalogStore.getState().loadColumns(connection.id, schema)
+            )
+          : null}
         {columns.length > 0 ? (
           <ul role="list">
-            {columns.map(column => (
+            {columns.map((column) => (
               <li
                 key={column.name}
                 data-testid="sql-remote-column"
@@ -160,7 +211,9 @@ export function SqlRemoteTree({ connection, filter, selected, onOpenObject, onEn
                 className="flex h-5 items-center gap-2 pr-2.5 font-mono text-caption"
               >
                 <span className="min-w-0 flex-1 truncate text-fg-muted">{column.name}</span>
-                <span className="max-w-[45%] shrink-0 truncate text-micro uppercase tracking-[0.04em] text-fg-subtle">{column.type}</span>
+                <span className="max-w-[45%] shrink-0 truncate text-micro uppercase tracking-[0.04em] text-fg-subtle">
+                  {column.type}
+                </span>
               </li>
             ))}
           </ul>
@@ -169,14 +222,18 @@ export function SqlRemoteTree({ connection, filter, selected, onOpenObject, onEn
     );
   };
 
+  const catalogObjects = catalog?.objects;
   const visibleSchemas = useMemo(
     () =>
-      schemas.filter(schema => {
+      schemas.filter((schema) => {
         if (!filtering) return true;
-        const level = catalog?.objects[schema.name];
-        return level?.status === 'ready' && level.value.some(object => matchesObjectFilter(filter, object.name));
+        const level = catalogObjects?.[schema.name];
+        return (
+          level?.status === 'ready' &&
+          level.value.some((object) => matchesObjectFilter(filter, object.name))
+        );
       }),
-    [schemas, filtering, filter, catalog?.objects]
+    [schemas, filtering, filter, catalogObjects]
   );
 
   return (
@@ -188,7 +245,10 @@ export function SqlRemoteTree({ connection, filter, selected, onOpenObject, onEn
         testId="sql-remote-connection"
         label={
           <>
-            <span aria-hidden="true" className={cn('h-1.5 w-1.5 shrink-0 rounded-full', tone.dot)} />
+            <span
+              aria-hidden="true"
+              className={cn('h-1.5 w-1.5 shrink-0 rounded-full', tone.dot)}
+            />
             <span className="truncate text-fg-base">{connection.name}</span>
           </>
         }
@@ -200,18 +260,25 @@ export function SqlRemoteTree({ connection, filter, selected, onOpenObject, onEn
       />
       {expanded.has('connection') ? (
         <>
-          {problem(catalog?.schemas, 1, () => void useSqlRemoteCatalogStore.getState().loadSchemas(connection.id))}
+          {problem(
+            catalog?.schemas,
+            1,
+            () => void useSqlRemoteCatalogStore.getState().loadSchemas(connection.id)
+          )}
           {catalog?.schemas?.status === 'ready' && schemas.length === 0 ? (
             <p style={indent(1)} className="py-1 pr-2.5 text-caption text-fg-subtle">
               {t('sqlWorkspace.remote.noSchemas')}
             </p>
           ) : null}
           <ul role="list">
-            {visibleSchemas.map(schema => {
+            {visibleSchemas.map((schema) => {
               const schemaKey = `schema:${schema.name}`;
               const level = catalog?.objects[schema.name];
               const objects = level?.status === 'ready' ? level.value : [];
-              const groups = level?.status === 'ready' ? groupRemoteObjects(connection.engine, objects, filter) : [];
+              const groups =
+                level?.status === 'ready'
+                  ? groupRemoteObjects(connection.engine, objects, filter)
+                  : [];
               return (
                 <li key={schema.name}>
                   <TreeRow
@@ -223,15 +290,24 @@ export function SqlRemoteTree({ connection, filter, selected, onOpenObject, onEn
                     label={<span className="truncate">{schema.name}</span>}
                     trailing={
                       <span className="shrink-0 tabular-nums text-fg-subtle">
-                        {level?.status === 'loading' ? t('sqlWorkspace.remote.loading') : formatNumber(schema.objects, i18n.language)}
+                        {level?.status === 'loading'
+                          ? t('sqlWorkspace.remote.loading')
+                          : formatNumber(schema.objects, i18n.language)}
                       </span>
                     }
                   />
                   {isOpen(schemaKey) ? (
                     <>
-                      {problem(level, 2, () => void useSqlRemoteCatalogStore.getState().loadObjects(connection.id, schema.name))}
+                      {problem(
+                        level,
+                        2,
+                        () =>
+                          void useSqlRemoteCatalogStore
+                            .getState()
+                            .loadObjects(connection.id, schema.name)
+                      )}
                       <ul role="list">
-                        {groups.map(group => {
+                        {groups.map((group) => {
                           const groupKey = `group:${schema.name}:${group.id}`;
                           return (
                             <li key={group.id}>
@@ -242,18 +318,32 @@ export function SqlRemoteTree({ connection, filter, selected, onOpenObject, onEn
                                 testId={`sql-remote-group-${group.id}`}
                                 nodeName={schema.name}
                                 label={t(`sqlWorkspace.remote.group.${group.id}`)}
-                                trailing={<span className="shrink-0 tabular-nums text-fg-subtle">{group.objects.length}</span>}
+                                trailing={
+                                  <span className="shrink-0 tabular-nums text-fg-subtle">
+                                    {group.objects.length}
+                                  </span>
+                                }
                               />
                               {isOpen(groupKey) ? (
-                                <ul role="list">{group.objects.map(object => renderObject(schema.name, object, 3))}</ul>
+                                <ul role="list">
+                                  {group.objects.map((object) =>
+                                    renderObject(schema.name, object, 3)
+                                  )}
+                                </ul>
                               ) : null}
                             </li>
                           );
                         })}
                       </ul>
                       {level?.status === 'ready' && level.truncated ? (
-                        <p data-testid="sql-remote-truncated" style={indent(2)} className="py-1 pr-2.5 text-caption text-fg-subtle">
-                          {t('sqlWorkspace.remote.truncated', { value: formatNumber(objects.length, i18n.language) })}
+                        <p
+                          data-testid="sql-remote-truncated"
+                          style={indent(2)}
+                          className="py-1 pr-2.5 text-caption text-fg-subtle"
+                        >
+                          {t('sqlWorkspace.remote.truncated', {
+                            value: formatNumber(objects.length, i18n.language),
+                          })}
                         </p>
                       ) : null}
                     </>

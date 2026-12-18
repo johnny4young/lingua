@@ -10,6 +10,7 @@ import type { BrowserPreviewRefreshInterval } from '../../shared/browserPreviewR
 import type { RunPolicy, RunPolicyByGroup, RunPolicyGroup } from '../../shared/runPolicy';
 import type { NetworkPolicy } from '../../shared/networkPolicy';
 import type { RustEditionPreference } from '../../shared/rustEdition';
+import type { RubyWasmVersion } from '../../shared/rubyWasmVersion';
 import type { ScorecardPlatform } from '../../shared/languageSupport';
 import type { RuntimeMode } from '../../shared/runtimeModes';
 import type { RuntimeTimeoutPreset } from '../../shared/runtimeTimeoutPresets';
@@ -240,6 +241,8 @@ export interface SettingsState {
    * always run WASM because the bridge is missing.
    */
   rubyRuntimePreference: 'auto' | 'system' | 'wasm';
+  /** Bundled CRuby WebAssembly runtime version (`4.0` default, `3.4` transition fallback). */
+  rubyWasmVersion: RubyWasmVersion;
   /** Edition for desktop Rust Run, Debug and Format; `auto` follows the installed `rustc`. */
   rustEdition: RustEditionPreference;
   /**
@@ -518,6 +521,7 @@ export interface SettingsState {
   toggleShowLineTiming: () => void;
   /** Set the Ruby runtime dispatcher preference. */
   setRubyRuntimePreference: (preference: 'auto' | 'system' | 'wasm') => void;
+  setRubyWasmVersion: (version: RubyWasmVersion) => void;
   setRustEdition: (edition: RustEditionPreference) => void;
   /**
    * Mark the workflow-mode onboarding toast
