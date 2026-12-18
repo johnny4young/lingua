@@ -9,6 +9,9 @@ The format follows Keep a Changelog and groups changes by release.
 ### Added
 - Integrated project terminal scrollback search (`@xterm/addon-search`): press `Cmd+F` (macOS) or `Ctrl+F` (Windows/Linux), or use the terminal header Search icon, to search terminal output with live match highlighting, match counts, case-sensitivity and regex toggles, `Enter`/`Shift+Enter` navigation, and `Esc` focus restoration without blocking `Cmd/Ctrl+Shift+F` project search.
 
+### Fixed
+- `lingua run` and Capsule replay compile single Rust files with `--edition 2024` on `rustc` 1.85+ (`2021` on older toolchains) instead of `rustc`'s default edition 2015, matching the desktop app.
+
 ## [2.6.0] — 2026-12-15
 
 ### Added
