@@ -57,6 +57,8 @@ export type CliCommandName =
   | 'list-utilities'
   | 'completion'
   | 'completion-install'
+  | 'capabilities'
+  | 'mcp'
   | 'help'
   | 'version';
 
@@ -101,6 +103,8 @@ export interface ParsedArgs {
     yes: boolean;
     /** Show the completion install plan without writing files. */
     dryRun: boolean;
+    /** Override Desktop MCP session file path (`lingua mcp`). */
+    sessionFile?: string;
   };
 }
 
@@ -123,6 +127,7 @@ interface InProgressFlags {
   help: boolean;
   yes: boolean;
   dryRun: boolean;
+  sessionFile?: string;
 }
 
 /** Parse the argv tail (after the node bin + script path). */
@@ -166,6 +171,12 @@ export function parseArgs(argv: ReadonlyArray<string>): ParsedArgs {
   }
   if (first === 'completion') {
     return parseCompletion(args.slice(1), extracted.color);
+  }
+  if (first === 'capabilities') {
+    return parseCapabilities(args.slice(1), extracted.color);
+  }
+  if (first === 'mcp') {
+    return parseMcp(args.slice(1), extracted.color);
   }
 
   throw new CliUsageError(`Unknown command "${first}". Run "lingua --help" for usage.`);
@@ -213,6 +224,7 @@ function finalize(
       help: flags.help,
       yes: flags.yes,
       dryRun: flags.dryRun,
+      ...(flags.sessionFile !== undefined ? { sessionFile: flags.sessionFile } : {}),
     },
   };
 }
@@ -561,6 +573,40 @@ function parseCompletion(rest: ReadonlyArray<string>, color: CliColorMode): Pars
     throw new CliUsageError('--yes and --dry-run are only valid for completion installation');
   }
   return finalize(installing ? 'completion-install' : 'completion', positionals, flags);
+}
+
+function parseCapabilities(rest: ReadonlyArray<string>, color: CliColorMode): ParsedArgs {
+  const flags = freshFlags(color);
+  for (const arg of rest) {
+    if (parseGlobalFlag(arg, flags)) continue;
+    throw new CliUsageError(
+      `Unknown argument "${arg}" for "lingua capabilities". Allowed: ${allowedFlagsText('capabilities')}`
+    );
+  }
+  return finalize('capabilities', [], flags);
+}
+
+function parseMcp(rest: ReadonlyArray<string>, color: CliColorMode): ParsedArgs {
+  const flags = freshFlags(color);
+  for (let i = 0; i < rest.length; i += 1) {
+    const arg = rest[i]!;
+    if (arg === '--help' || arg === '-h') {
+      flags.help = true;
+      continue;
+    }
+    if (arg === '--session-file') {
+      flags.sessionFile = requireFlagValue(rest, i++, '--session-file');
+      continue;
+    }
+    if (arg.startsWith('--session-file=')) {
+      flags.sessionFile = nonEmptyInlineValue(arg, '--session-file');
+      continue;
+    }
+    throw new CliUsageError(
+      `Unknown argument "${arg}" for "lingua mcp". Allowed: ${allowedFlagsText('mcp')}`
+    );
+  }
+  return finalize('mcp', [], flags);
 }
 
 interface ExtractedColorFlag {

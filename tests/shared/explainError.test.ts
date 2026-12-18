@@ -330,6 +330,11 @@ describe('redactSecretsFromOutput', () => {
       { lines: [`// ${begin}`, 'const parsed = parse(input);'], redacts: false, tracks: false },
       { lines: [`# ${begin}`, 'parsed = parse(input)'], redacts: false, tracks: false },
       { lines: [`// ${begin}`, `// ${body}`, end], redacts: true, tracks: true },
+      { lines: [`# ${begin}`, `# ${body}`, `# ${body}`], redacts: true, tracks: true },
+      { lines: [`// ${begin}`, `// ${body}`], redacts: true, tracks: true },
+      { lines: [` * ${begin}`, ` * ${body}`], redacts: true, tracks: true },
+      // Only a leading comment token exempts a header; a quote earlier on the line does not.
+      { lines: [`const label = 'pem'; ${begin}`, 'const parsed = parse(input);'], redacts: false, tracks: true },
       // The redactor only masks material it can see; the tracker fails closed on a bare header.
       { lines: [begin, 'const parsed = parse(input);'], redacts: false, tracks: true },
       { lines: [begin], redacts: false, tracks: true },

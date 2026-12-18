@@ -20,7 +20,7 @@ function claudeCodeCommand(state: LocalMcpRunningState): string {
   return ` claude mcp remove lingua --scope local; claude mcp add --scope local --transport http lingua ${state.endpoint} --header "Authorization: Bearer ${state.accessToken}"`;
 }
 
-type CopyKind = 'endpoint' | 'token' | 'config' | 'claude' | CodexShell;
+type CopyKind = 'endpoint' | 'token' | 'config' | 'claude' | 'stdio' | CodexShell;
 type CodexShell = 'posix' | 'powershell' | 'cmd';
 
 const CODEX_SHELLS: Record<
@@ -234,6 +234,12 @@ export function LocalMcpSection() {
                   {revealed ? <EyeOff size={12} aria-hidden /> : <Eye size={12} aria-hidden />}
                 </button>
               }
+            />
+            <ConnectionRow
+              label={t('settings.localMcp.connection.stdio')}
+              value="lingua mcp"
+              copied={copied === 'stdio'}
+              onCopy={() => void copy('stdio', 'lingua mcp')}
             />
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">

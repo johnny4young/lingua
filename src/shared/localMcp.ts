@@ -8,7 +8,7 @@ export const LOCAL_MCP_TOOL_NAMES = [
 ] as const;
 
 /** Tools that read the owner window's tabs and run output; registered only with the workbench acknowledgement. */
-export const LOCAL_MCP_WORKBENCH_TOOL_NAMES = ['lingua_workbench', 'lingua_read_tab'] as const;
+export const LOCAL_MCP_WORKBENCH_TOOL_NAMES = ['lingua_workbench', 'lingua_read_tab', 'lingua_tests'] as const;
 
 export type LocalMcpToolName =
   | (typeof LOCAL_MCP_TOOL_NAMES)[number]
@@ -22,7 +22,8 @@ export interface LocalMcpAcknowledgement {
 
 export type LocalMcpWorkbenchRequest =
   | { readonly kind: 'tabs' }
-  | { readonly kind: 'tab'; readonly tabId?: string };
+  | { readonly kind: 'tab'; readonly tabId?: string }
+  | { readonly kind: 'tests' };
 
 /** Main -> renderer: answer with `local-mcp:workbench-response` and the same id. */
 export interface LocalMcpWorkbenchQuery {
@@ -32,7 +33,111 @@ export interface LocalMcpWorkbenchQuery {
 
 export type LocalMcpTabKind = 'code' | 'notebook' | 'sql' | 'http' | 'utilities';
 export type LocalMcpRunStatus = 'running' | 'success' | 'error' | 'timeout' | 'stopped';
-export type LocalMcpReadTabSection = 'run' | 'input' | 'content' | 'notebookCells' | 'debug';
+export type LocalMcpReadTabSection =
+  | 'run'
+  | 'input'
+  | 'content'
+  | 'notebookCells'
+  | 'debug'
+  | 'timeline'
+  | 'workspace';
+
+export interface LocalMcpProjectTestCase {
+  readonly file: string;
+  readonly path: readonly string[];
+  readonly status: 'passed' | 'failed' | 'skipped';
+  readonly stale?: true;
+  readonly durationMs?: number;
+  readonly declarationLine?: number;
+  readonly failureFile?: string;
+  readonly failureLine?: number;
+  readonly failureMessage?: string;
+  readonly expected?: string;
+  readonly received?: string;
+}
+
+export interface LocalMcpProjectTestsSummary {
+  readonly status: 'idle' | 'detecting' | 'ready' | 'running' | 'error';
+  readonly framework: string | null;
+  readonly kind?: string;
+  readonly passed: number;
+  readonly failed: number;
+  readonly skipped: number;
+  readonly durationMs?: number;
+}
+
+export interface LocalMcpProjectTestsSnapshot {
+  readonly status: 'idle' | 'detecting' | 'ready' | 'running' | 'error';
+  readonly framework: string | null;
+  readonly kind?: string;
+  readonly durationMs?: number;
+  readonly summary: { readonly passed: number; readonly failed: number; readonly skipped: number };
+  readonly focusedFailure?: { readonly file: string; readonly path: readonly string[] };
+  readonly cases: readonly LocalMcpProjectTestCase[];
+  readonly casesTruncated?: boolean;
+  readonly output?: string;
+}
+
+export interface LocalMcpTimelineStepSummary {
+  readonly index: number;
+  readonly line: number;
+  readonly end?: number;
+  readonly frames: readonly { readonly name: string; readonly line: number }[];
+  readonly depth?: number;
+  readonly call?: number;
+  readonly vars: Readonly<Record<string, string>>;
+  readonly log?: 'log' | 'info' | 'warn' | 'error';
+  readonly error?: true;
+  readonly ms?: number;
+}
+
+export interface LocalMcpTimelineSummary {
+  readonly currentIndex: number;
+  readonly totalSteps: number;
+  readonly recordedSteps: number;
+  readonly truncated: boolean;
+  readonly live?: true;
+  readonly ms?: number;
+  readonly currentStep: LocalMcpTimelineStepSummary;
+  readonly window: readonly LocalMcpTimelineStepSummary[];
+}
+
+export type LocalMcpWorkspaceSummary =
+  | {
+      readonly kind: 'sql';
+      readonly activeQueryName?: string;
+      readonly engine: 'local-duckdb' | 'remote';
+      readonly storageMode: 'opfs' | 'memory';
+      readonly openQueryCount: number;
+      readonly sql?: string;
+      readonly lastResponse?: {
+        readonly status: string;
+        readonly durationMs: number;
+        readonly rowCount: number;
+        readonly rowCountIsLowerBound?: boolean;
+        readonly tooLarge?: boolean;
+        readonly columns?: readonly { readonly name: string; readonly type: string }[];
+        readonly errorMessage?: string;
+      };
+    }
+  | {
+      readonly kind: 'http';
+      readonly activeRequestName?: string;
+      readonly method: string;
+      readonly transport: 'http' | 'sse' | 'websocket';
+      readonly urlTarget?: string;
+      readonly requestCount: number;
+      readonly executing: boolean;
+      readonly lastResponse?: {
+        readonly kind: string;
+        readonly status: number;
+        readonly statusText: string;
+        readonly sizeBytes: number;
+        readonly durationMs: number;
+        readonly tooLarge?: boolean;
+        readonly errorMessage?: string;
+      };
+    };
 
 export interface LocalMcpDiagnostic {
   readonly line: number;
@@ -74,6 +179,7 @@ export interface LocalMcpTabSummary {
   readonly active: boolean;
   readonly lastRun?: { readonly status: LocalMcpRunStatus; readonly durationMs?: number; readonly line?: number };
   readonly pausedAtLine?: number;
+  readonly timelineSteps?: number;
   /** Set by main when the tab's text and run are not shared. */
   readonly withheld?: 'sensitive-path' | 'outside-project';
 }
@@ -103,6 +209,8 @@ export interface LocalMcpNotebookCell {
 
 export interface LocalMcpTabDetail extends LocalMcpTabSummary {
   readonly debug?: LocalMcpPausedDebugFrame;
+  readonly timeline?: LocalMcpTimelineSummary;
+  readonly workspace?: LocalMcpWorkspaceSummary;
   readonly contentRange?: { readonly startLine: number; readonly endLine: number; readonly totalLines: number };
   /** Current buffer text, including unsaved edits. */
   readonly content?: string;
@@ -127,8 +235,13 @@ export interface LocalMcpTabDetail extends LocalMcpTabSummary {
 export type LocalMcpTabDetailResult = LocalMcpTabDetail | LocalMcpOutsideProjectTab;
 
 export type LocalMcpWorkbenchAnswer =
-  | { readonly ok: true; readonly tabs: readonly LocalMcpTabSummary[] }
+  | {
+      readonly ok: true;
+      readonly tabs: readonly LocalMcpTabSummary[];
+      readonly tests?: LocalMcpProjectTestsSummary & { readonly rootId?: string };
+    }
   | { readonly ok: true; readonly tab: LocalMcpTabDetail }
+  | { readonly ok: true; readonly tests: LocalMcpProjectTestsSnapshot & { readonly rootId?: string } }
   | { readonly ok: false; readonly reason: 'no-tab' | 'unavailable' };
 
 

@@ -19,6 +19,8 @@ export const CLI_COMMAND_FLAGS = {
   'repro-run': ['--approve', ...CLI_GLOBAL_FLAGS],
   'list-utilities': [...CLI_GLOBAL_FLAGS],
   completion: ['--yes', '--dry-run', '--color', '--help'],
+  capabilities: [...CLI_GLOBAL_FLAGS],
+  mcp: ['--session-file', '--help'],
 } as const;
 
 export type CliSpecCommand = keyof typeof CLI_COMMAND_FLAGS;

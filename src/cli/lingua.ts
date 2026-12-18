@@ -38,6 +38,8 @@ import { runVerifyCapsuleCommand } from './commands/capsuleVerify';
 import { runReplayCapsuleCommand, runValidateCapsuleCommand } from './commands/capsule';
 import { runCompletionInstallCommand } from './commands/completionInstall';
 import { runReproPackCommand, runReproReviewCommand, runReproRunCommand } from './commands/repro';
+import { runCapabilitiesCommand } from './commands/capabilities';
+import { runMcpBridgeCommand } from './commands/mcp';
 import { runTargetCommand } from './commands/run';
 import { runListUtilitiesCommand, runUtilityCommand } from './commands/utility';
 import { isCliColorMode, type CliColorMode } from './commandModel';
@@ -145,6 +147,28 @@ async function dispatchParsed(
   if (parsed.command === 'completion-install') {
     return runCompletionInstallCommand(
       { assumeYes: parsed.flags.yes, dryRun: parsed.flags.dryRun, color: parsed.flags.color },
+      io
+    );
+  }
+
+  if (parsed.command === 'capabilities') {
+    return runCapabilitiesCommand(
+      {
+        json: parsed.flags.json,
+        quiet: parsed.flags.quiet,
+        color: parsed.flags.color,
+        cliVersion: resolveCliVersion(),
+      },
+      io
+    );
+  }
+
+  if (parsed.command === 'mcp') {
+    return runMcpBridgeCommand(
+      {
+        ...(parsed.flags.sessionFile !== undefined ? { sessionFile: parsed.flags.sessionFile } : {}),
+        cliVersion: resolveCliVersion(),
+      },
       io
     );
   }

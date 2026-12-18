@@ -6,18 +6,25 @@ import {
 } from '../shared/ai/explainError';
 import { nextPrivateKeyState } from '../shared/privateKeyBlock';
 import { REDACTION_VERSION } from '../shared/redaction';
+import { redactSqlSecretsOnAnyEngine } from '../shared/sqlStatements';
 import type {
   LocalMcpConsoleLine,
   LocalMcpDiagnostic,
   LocalMcpNotebookCell,
   LocalMcpPausedDebugFrame,
+  LocalMcpProjectTestCase,
+  LocalMcpProjectTestsSnapshot,
+  LocalMcpProjectTestsSummary,
   LocalMcpReadTabSection,
   LocalMcpRunStatus,
   LocalMcpTabDetail,
   LocalMcpTabDetailResult,
   LocalMcpTabKind,
   LocalMcpTabSummary,
+  LocalMcpTimelineStepSummary,
+  LocalMcpTimelineSummary,
   LocalMcpWorkbenchListedTab,
+  LocalMcpWorkspaceSummary,
 } from '../shared/localMcp';
 
 const MAX_TABS = 100;
@@ -33,6 +40,17 @@ const MAX_DEBUG_LOCALS = 64;
 const MAX_DEBUG_VALUE_CHARS = 500;
 const MAX_DEBUG_CALL_STACK = 32;
 const MAX_DEBUG_WATCHES = 20;
+const MAX_TIMELINE_WINDOW = 10;
+const MAX_TIMELINE_FRAMES = 16;
+const MAX_TIMELINE_VARS = 30;
+const MAX_TIMELINE_VAR_CHARS = 300;
+const MAX_WORKSPACE_SQL_CHARS = 8 * 1024;
+const MAX_WORKSPACE_COLUMNS = 50;
+const MAX_URL_TARGET_CHARS = 500;
+const MAX_TEST_CASES_CAP = 200;
+const DEFAULT_MAX_TEST_CASES = 50;
+const MAX_TEST_PATH_PARTS = 16;
+const MAX_TEST_OUTPUT_CHARS = 8 * 1024;
 const MAX_OUTPUT_CHARS = 16 * 1024;
 const MAX_STDIN_CHARS = 8 * 1024;
 const MAX_ARGS = 32;
@@ -48,6 +66,9 @@ const CONSOLE_TYPES = new Set<LocalMcpConsoleLine['type']>(['log', 'warn', 'erro
 const DIAGNOSTIC_SEVERITIES = new Set<LocalMcpDiagnostic['severity']>(['error', 'warning', 'info']);
 const DEBUG_REASONS = new Set<LocalMcpPausedDebugFrame['reason']>(['user-breakpoint', 'step', 'exception']);
 const DEBUG_RUNTIMES = new Set<NonNullable<LocalMcpPausedDebugFrame['runtime']>>(['js', 'python', 'go', 'rust']);
+const TEST_STATUSES = new Set<LocalMcpProjectTestsSnapshot['status']>(['idle', 'detecting', 'ready', 'running', 'error']);
+const TEST_CASE_STATUSES = new Set<LocalMcpProjectTestCase['status']>(['passed', 'failed', 'skipped']);
+const HTTP_TRANSPORTS = new Set(['http', 'sse', 'websocket']);
 
 type Record_ = Record<string, unknown>;
 
@@ -73,6 +94,13 @@ export interface SanitizeWorkbenchTabOptions {
   readonly sections?: readonly LocalMcpReadTabSection[];
   readonly startLine?: number;
   readonly endLine?: number;
+}
+
+export interface SanitizeWorkbenchTestsOptions {
+  readonly status?: 'failed' | 'passed' | 'skipped' | 'all';
+  readonly file?: string;
+  readonly includeOutput?: boolean;
+  readonly maxCases?: number;
 }
 
 function escapeRegExp(value: string): string {
@@ -117,6 +145,24 @@ const int = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.round(value) : undefined;
 const posInt = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
+
+function sanitizeSafeOriginPath(rawUrl: unknown): string | undefined {
+  if (typeof rawUrl !== 'string' || rawUrl.length === 0 || rawUrl.includes('{{')) return undefined;
+  try {
+    const parsed = new URL(rawUrl);
+    if (
+      parsed.protocol !== 'http:' &&
+      parsed.protocol !== 'https:' &&
+      parsed.protocol !== 'ws:' &&
+      parsed.protocol !== 'wss:'
+    ) {
+      return undefined;
+    }
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return undefined;
+  }
+}
 
 /** Applies the bounds and the redaction this server promises; counts what it replaced. */
 class Sanitizer {
@@ -372,6 +418,348 @@ class Sanitizer {
     };
   }
 
+  private timelineStep(value: unknown): LocalMcpTimelineStepSummary | null {
+    if (!isRecord(value)) return null;
+    const index = int(value.index);
+    const line = int(value.line);
+    if (index === undefined || line === undefined) return null;
+    const end = posInt(value.end);
+    const rawFrames = Array.isArray(value.frames) ? value.frames : [];
+    if (rawFrames.length > MAX_TIMELINE_FRAMES) this.truncatedFields.add('timeline.frames');
+    const frames = rawFrames.slice(-MAX_TIMELINE_FRAMES).flatMap(frame => {
+      if (!isRecord(frame)) return [];
+      const frameLine = int(frame.line);
+      if (frameLine === undefined) return [];
+      return [
+        {
+          name: this.output(frame.name, 200, 'timeline.frames') ?? '<anonymous>',
+          line: frameLine,
+        },
+      ];
+    });
+    const vars: Record<string, string> = {};
+    if (isRecord(value.vars)) {
+      const entries = Object.entries(value.vars);
+      if (entries.length > MAX_TIMELINE_VARS) this.truncatedFields.add('timeline.vars');
+      for (const [rawName, rawVal] of entries.slice(0, MAX_TIMELINE_VARS)) {
+        const name = str(rawName, 120);
+        if (!name) continue;
+        if (looksSecretName(rawName)) {
+          this.redactions += 1;
+          vars[name] = REDACTED;
+        } else {
+          vars[name] = this.output(rawVal, MAX_TIMELINE_VAR_CHARS, 'timeline.vars') ?? '';
+        }
+      }
+    }
+    const log =
+      value.log === 'log' || value.log === 'info' || value.log === 'warn' || value.log === 'error'
+        ? value.log
+        : undefined;
+    return {
+      index,
+      line,
+      ...(end !== undefined ? { end } : {}),
+      frames,
+      ...(int(value.depth) !== undefined ? { depth: int(value.depth) } : {}),
+      ...(int(value.call) !== undefined ? { call: int(value.call) } : {}),
+      vars,
+      ...(log ? { log } : {}),
+      ...(value.error === true ? { error: true as const } : {}),
+      ...(int(value.ms) !== undefined ? { ms: int(value.ms) } : {}),
+    };
+  }
+
+  private timeline(value: unknown): LocalMcpTimelineSummary | undefined {
+    if (!isRecord(value)) return undefined;
+    const currentIndex = int(value.currentIndex);
+    const totalSteps = int(value.totalSteps);
+    const recordedSteps = int(value.recordedSteps);
+    if (currentIndex === undefined || totalSteps === undefined || recordedSteps === undefined) {
+      return undefined;
+    }
+    const currentStep = this.timelineStep(value.currentStep);
+    if (!currentStep) {
+      return undefined;
+    }
+    const rawWindow = Array.isArray(value.window) ? value.window : [];
+    if (rawWindow.length > MAX_TIMELINE_WINDOW) this.truncatedFields.add('timeline.window');
+    const window = rawWindow
+      .slice(0, MAX_TIMELINE_WINDOW)
+      .map(step => this.timelineStep(step))
+      .filter((step): step is LocalMcpTimelineStepSummary => step !== null);
+    return {
+      currentIndex,
+      totalSteps,
+      recordedSteps,
+      truncated: value.truncated === true,
+      ...(value.live === true ? { live: true as const } : {}),
+      ...(int(value.ms) !== undefined ? { ms: int(value.ms) } : {}),
+      currentStep,
+      window,
+    };
+  }
+
+  private workspace(value: unknown, tabKind: LocalMcpTabKind): LocalMcpWorkspaceSummary | undefined {
+    if (!isRecord(value)) return undefined;
+    if (tabKind === 'sql' && value.kind === 'sql') {
+      const engine = value.engine === 'remote' ? 'remote' : value.engine === 'local-duckdb' ? 'local-duckdb' : null;
+      const storageMode = value.storageMode === 'opfs' ? 'opfs' : value.storageMode === 'memory' ? 'memory' : null;
+      const openQueryCount = int(value.openQueryCount);
+      if (!engine || !storageMode || openQueryCount === undefined) return undefined;
+      const activeQueryName =
+        typeof value.activeQueryName === 'string'
+          ? this.output(value.activeQueryName, MAX_TITLE_CHARS, 'workspace.name')
+          : undefined;
+      let sql: string | undefined;
+      if (engine === 'local-duckdb' && typeof value.sql === 'string') {
+        const preMasked = redactSqlSecretsOnAnyEngine(value.sql);
+        if (preMasked !== value.sql) this.redactions += 1;
+        sql = this.code(preMasked, MAX_WORKSPACE_SQL_CHARS, 'sql', 'workspace.sql');
+      }
+      let lastResponse: Extract<LocalMcpWorkspaceSummary, { kind: 'sql' }>['lastResponse'];
+      if (isRecord(value.lastResponse) && typeof value.lastResponse.status === 'string') {
+        const r = value.lastResponse;
+        const durationMs = int(r.durationMs);
+        const rowCount = int(r.rowCount);
+        const status = str(r.status, 40);
+        if (status && durationMs !== undefined && rowCount !== undefined) {
+          let columns: Array<{ name: string; type: string }> | undefined;
+          if (Array.isArray(r.columns)) {
+            if (r.columns.length > MAX_WORKSPACE_COLUMNS) this.truncatedFields.add('workspace.columns');
+            columns = r.columns.slice(0, MAX_WORKSPACE_COLUMNS).flatMap(col => {
+              if (!isRecord(col) || typeof col.name !== 'string') return [];
+              const preMaskedName = redactSqlSecretsOnAnyEngine(col.name);
+              if (preMaskedName !== col.name) this.redactions += 1;
+              const name = this.output(preMaskedName, 120, 'workspace.columns');
+              const type = str(col.type, 80);
+              return name && type ? [{ name, type }] : [];
+            });
+          }
+          let errorMessage: string | undefined;
+          if (engine !== 'remote' && typeof r.errorMessage === 'string') {
+            const preMaskedErr = redactSqlSecretsOnAnyEngine(r.errorMessage);
+            if (preMaskedErr !== r.errorMessage) this.redactions += 1;
+            errorMessage = this.output(preMaskedErr, MAX_CONSOLE_LINE_CHARS, 'workspace.errorMessage');
+          }
+          lastResponse = {
+            status,
+            durationMs,
+            rowCount,
+            ...(r.rowCountIsLowerBound === true ? { rowCountIsLowerBound: true } : {}),
+            ...(r.tooLarge === true ? { tooLarge: true } : {}),
+            ...(columns?.length ? { columns } : {}),
+            ...(errorMessage ? { errorMessage } : {}),
+          };
+        }
+      }
+      return {
+        kind: 'sql',
+        ...(activeQueryName ? { activeQueryName } : {}),
+        engine,
+        storageMode,
+        openQueryCount,
+        ...(sql !== undefined ? { sql } : {}),
+        ...(lastResponse ? { lastResponse } : {}),
+      };
+    }
+
+    if (tabKind === 'http' && value.kind === 'http') {
+      const method = str(value.method, 16);
+      const transport = HTTP_TRANSPORTS.has(value.transport as string)
+        ? (value.transport as 'http' | 'sse' | 'websocket')
+        : null;
+      const requestCount = int(value.requestCount);
+      if (!method || !transport || requestCount === undefined) return undefined;
+      const activeRequestName =
+        typeof value.activeRequestName === 'string'
+          ? this.output(value.activeRequestName, MAX_TITLE_CHARS, 'workspace.name')
+          : undefined;
+      const rawUrlTarget = sanitizeSafeOriginPath(value.urlTarget);
+      const urlTarget =
+        rawUrlTarget !== undefined ? this.output(rawUrlTarget, MAX_URL_TARGET_CHARS, 'workspace.urlTarget') : undefined;
+      let lastResponse: Extract<LocalMcpWorkspaceSummary, { kind: 'http' }>['lastResponse'];
+      if (isRecord(value.lastResponse) && typeof value.lastResponse.kind === 'string') {
+        const r = value.lastResponse;
+        const kind = str(r.kind, 40);
+        const status = int(r.status);
+        const sizeBytes = int(r.sizeBytes);
+        const durationMs = int(r.durationMs);
+        if (kind && status !== undefined && sizeBytes !== undefined && durationMs !== undefined) {
+          const errorMessage =
+            typeof r.errorMessage === 'string'
+              ? this.output(
+                  r.errorMessage.replace(/\b(?:https?|wss?):\/\/[^\s'"<>]+/giu, match => sanitizeSafeOriginPath(match) ?? REDACTED),
+                  MAX_CONSOLE_LINE_CHARS,
+                  'workspace.errorMessage'
+                )
+              : undefined;
+          lastResponse = {
+            kind,
+            status,
+            statusText: str(r.statusText, 64) ?? '',
+            sizeBytes,
+            durationMs,
+            ...(r.tooLarge === true ? { tooLarge: true } : {}),
+            ...(errorMessage ? { errorMessage } : {}),
+          };
+        }
+      }
+      return {
+        kind: 'http',
+        ...(activeRequestName ? { activeRequestName } : {}),
+        method,
+        transport,
+        ...(urlTarget ? { urlTarget } : {}),
+        requestCount,
+        executing: value.executing === true,
+        ...(lastResponse ? { lastResponse } : {}),
+      };
+    }
+    return undefined;
+  }
+
+  testsSummary(value: unknown): LocalMcpProjectTestsSummary | undefined {
+    if (!isRecord(value) || value.rootId !== this.policy.rootId) return undefined;
+    const status = value.status as LocalMcpProjectTestsSummary['status'];
+    if (!TEST_STATUSES.has(status)) return undefined;
+    const passed = int(value.passed) ?? 0;
+    const failed = int(value.failed) ?? 0;
+    const skipped = int(value.skipped) ?? 0;
+    const framework = typeof value.framework === 'string' ? str(value.framework, 40) ?? null : null;
+    const kind = typeof value.kind === 'string' ? str(value.kind, 40) : undefined;
+    const durationMs = int(value.durationMs);
+    return {
+      status,
+      framework,
+      ...(kind ? { kind } : {}),
+      passed,
+      failed,
+      skipped,
+      ...(durationMs !== undefined ? { durationMs } : {}),
+    };
+  }
+
+  testsDetail(value: unknown, options?: SanitizeWorkbenchTestsOptions): LocalMcpProjectTestsSnapshot {
+    if (!isRecord(value) || value.rootId !== this.policy.rootId) {
+      return { status: 'idle', framework: null, summary: { passed: 0, failed: 0, skipped: 0 }, cases: [] };
+    }
+    const status = TEST_STATUSES.has(value.status as LocalMcpProjectTestsSnapshot['status'])
+      ? (value.status as LocalMcpProjectTestsSnapshot['status'])
+      : 'idle';
+    const framework = typeof value.framework === 'string' ? str(value.framework, 40) ?? null : null;
+    const kind = typeof value.kind === 'string' ? str(value.kind, 40) : undefined;
+    const durationMs = int(value.durationMs);
+
+    const statusFilter = options?.status ?? 'failed';
+    const fileFilter = options?.file;
+    const rawCases = Array.isArray(value.cases) ? value.cases : [];
+
+    const cap = Math.min(MAX_TEST_CASES_CAP, Math.max(1, options?.maxCases ?? DEFAULT_MAX_TEST_CASES));
+    let passed = 0;
+    let failed = 0;
+    let skipped = 0;
+    let casesCapped = false;
+    const cases: LocalMcpProjectTestCase[] = [];
+
+    for (const raw of rawCases) {
+      if (!isRecord(raw)) continue;
+      const rawFile = typeof raw.file === 'string' ? raw.file : '';
+      const file = rawFile.trim().length > 0 ? rawFile : '';
+      const failureFile =
+        typeof raw.failureFile === 'string' && raw.failureFile.trim().length > 0 ? raw.failureFile : undefined;
+      if (
+        !file ||
+        this.policy.isSensitivePath(file) ||
+        this.policy.isOutsideProject?.(file) === true ||
+        (failureFile !== undefined &&
+          (this.policy.isSensitivePath(failureFile) || this.policy.isOutsideProject?.(failureFile) === true))
+      ) {
+        continue;
+      }
+      const caseStatus = raw.status as LocalMcpProjectTestCase['status'];
+      if (!TEST_CASE_STATUSES.has(caseStatus)) continue;
+      if (caseStatus === 'passed') passed += 1;
+      else if (caseStatus === 'failed') failed += 1;
+      else skipped += 1;
+
+      if (statusFilter !== 'all' && caseStatus !== statusFilter) continue;
+      if (fileFilter !== undefined && file !== fileFilter) continue;
+
+      if (cases.length >= cap) {
+        casesCapped = true;
+        continue;
+      }
+
+      const rawPath = Array.isArray(raw.path) ? raw.path : [];
+      const pathParts = rawPath
+        .slice(0, MAX_TEST_PATH_PARTS)
+        .filter((part): part is string => typeof part === 'string')
+        .map(part => this.output(part, 200, 'tests.cases') ?? '');
+
+      cases.push({
+        file: str(file, 500) ?? file,
+        path: pathParts,
+        status: caseStatus,
+        ...(raw.stale === true ? { stale: true as const } : {}),
+        ...(int(raw.durationMs) !== undefined ? { durationMs: int(raw.durationMs) } : {}),
+        ...(posInt(raw.declarationLine) !== undefined ? { declarationLine: posInt(raw.declarationLine) } : {}),
+        ...(failureFile ? { failureFile: str(failureFile, 500) } : {}),
+        ...(posInt(raw.failureLine) !== undefined ? { failureLine: posInt(raw.failureLine) } : {}),
+        ...(typeof raw.failureMessage === 'string'
+          ? { failureMessage: this.output(raw.failureMessage, MAX_CONSOLE_LINE_CHARS, 'tests.cases') }
+          : {}),
+        ...(typeof raw.expected === 'string'
+          ? { expected: this.output(raw.expected, 400, 'tests.cases') }
+          : {}),
+        ...(typeof raw.received === 'string'
+          ? { received: this.output(raw.received, 400, 'tests.cases') }
+          : {}),
+      });
+    }
+
+    if (casesCapped || value.casesTruncated === true) {
+      this.truncatedFields.add('tests.cases');
+    }
+
+    let focusedFailure: LocalMcpProjectTestsSnapshot['focusedFailure'];
+    if (
+      isRecord(value.focusedFailure) &&
+      typeof value.focusedFailure.file === 'string' &&
+      value.focusedFailure.file.trim().length > 0 &&
+      !this.policy.isSensitivePath(value.focusedFailure.file) &&
+      this.policy.isOutsideProject?.(value.focusedFailure.file) !== true
+    ) {
+      const fPath = Array.isArray(value.focusedFailure.path)
+        ? value.focusedFailure.path
+            .slice(0, MAX_TEST_PATH_PARTS)
+            .filter((part): part is string => typeof part === 'string')
+            .map(part => this.output(part, 200, 'tests.cases') ?? '')
+        : [];
+      focusedFailure = { file: str(value.focusedFailure.file, 500) ?? '', path: fPath };
+    }
+
+    const shouldIncludeOutput =
+      options?.includeOutput === true ||
+      (rawCases.length === 0 && (kind === 'failed' || kind === 'timed-out' || status === 'running'));
+    const output =
+      shouldIncludeOutput && typeof value.output === 'string'
+        ? this.output(value.output, MAX_TEST_OUTPUT_CHARS, 'tests.output')
+        : undefined;
+
+    return {
+      status,
+      framework,
+      ...(kind ? { kind } : {}),
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      summary: { passed, failed, skipped },
+      ...(focusedFailure ? { focusedFailure } : {}),
+      cases,
+      ...(value.casesTruncated === true || casesCapped ? { casesTruncated: true } : {}),
+      ...(output ? { output } : {}),
+    };
+  }
+
   summary(value: unknown): LocalMcpWorkbenchListedTab | null {
     if (!isRecord(value)) return null;
     const rawFile = typeof value.file === 'string' ? value.file : undefined;
@@ -402,6 +790,7 @@ class Sanitizer {
           }
         : undefined;
     const pausedAtLine = !isSensitive ? posInt(value.pausedAtLine) : undefined;
+    const timelineSteps = !isSensitive && kind === 'code' ? posInt(value.timelineSteps) : undefined;
     return {
       id,
       title,
@@ -412,6 +801,7 @@ class Sanitizer {
       active: value.active === true,
       ...(lastRun ? { lastRun } : {}),
       ...(pausedAtLine !== undefined ? { pausedAtLine } : {}),
+      ...(timelineSteps !== undefined ? { timelineSteps } : {}),
       ...(isSensitive ? { withheld: 'sensitive-path' as const } : {}),
     };
   }
@@ -424,7 +814,7 @@ class Sanitizer {
   detail(value: unknown, options?: SanitizeWorkbenchTabOptions): LocalMcpTabDetailResult | null {
     const summary = this.summary(value);
     if (!summary || !isRecord(value)) return null;
-    // Withheld tabs keep no text, input, debug frame, or run.
+    // Withheld tabs keep no text, input, debug frame, timeline, workspace metadata, or run.
     if (summary.withheld) return summary;
 
     const fullSummary = summary as LocalMcpTabSummary;
@@ -433,6 +823,11 @@ class Sanitizer {
     const want = (section: LocalMcpReadTabSection) => !options?.sections || options.sections.includes(section);
 
     const debug = isCode && want('debug') ? this.debugFrame(value.debug, fullSummary.language) : undefined;
+    const timeline = isCode && want('timeline') ? this.timeline(value.timeline) : undefined;
+    const workspace =
+      (fullSummary.kind === 'sql' || fullSummary.kind === 'http') && want('workspace')
+        ? this.workspace(value.workspace, fullSummary.kind)
+        : undefined;
 
     const { content, contentRange } =
       isCode && want('content') ? this.sliceCode(value.content, fullSummary.language, options) : {};
@@ -507,11 +902,13 @@ class Sanitizer {
       };
     }
 
-    // Focus-first key order: paused debug frame, run outcome/error, and inputs precede large buffers.
+    // Focus-first key order: paused debug frame, run outcome/error, timeline, workspace, and inputs precede large buffers.
     return {
       ...fullSummary,
       ...(debug ? { debug } : {}),
       ...(run ? { run } : {}),
+      ...(timeline ? { timeline } : {}),
+      ...(workspace ? { workspace } : {}),
       ...(input ? { input } : {}),
       ...(contentRange ? { contentRange } : {}),
       ...(content !== undefined ? { content } : {}),
@@ -521,7 +918,7 @@ class Sanitizer {
 }
 
 /** Bounds and redacts the renderer's tab list; inactive outside-project tabs are omitted. */
-export function sanitizeWorkbenchTabs(value: unknown, policy: WorkbenchPolicy) {
+export function sanitizeWorkbenchTabs(value: unknown, policy: WorkbenchPolicy, testsSummary?: unknown) {
   const sanitizer = new Sanitizer(policy);
   let omittedOutsideProjectCount = 0;
   const tabs: LocalMcpWorkbenchListedTab[] = [];
@@ -536,10 +933,12 @@ export function sanitizeWorkbenchTabs(value: unknown, policy: WorkbenchPolicy) {
       tabs.push(summary);
     }
   }
+  const tests = testsSummary !== undefined ? sanitizer.testsSummary(testsSummary) : undefined;
   const truncated = Array.isArray(value) && value.length > MAX_TABS;
   return {
     schemaVersion: 1 as const,
     tabs,
+    ...(tests ? { tests } : {}),
     truncated,
     ...(truncated ? { truncatedFields: ['tabs'] as const } : {}),
     ...(omittedOutsideProjectCount > 0 ? { omittedOutsideProjectCount } : {}),
@@ -559,6 +958,8 @@ export function sanitizeWorkbenchTab(
   const untrusted: string[] = [];
   if ('debug' in tab && tab.debug) untrusted.push('tab.debug');
   if ('run' in tab && tab.run) untrusted.push('tab.run');
+  if ('timeline' in tab && tab.timeline) untrusted.push('tab.timeline');
+  if ('workspace' in tab && tab.workspace) untrusted.push('tab.workspace');
   if ('input' in tab && tab.input) untrusted.push('tab.input');
   if ('content' in tab && tab.content !== undefined) untrusted.push('tab.content');
   if ('notebookCells' in tab && tab.notebookCells) untrusted.push('tab.notebookCells');
@@ -566,6 +967,29 @@ export function sanitizeWorkbenchTab(
   return {
     schemaVersion: 1 as const,
     tab,
+    redaction: { version: REDACTION_VERSION, count: sanitizer.redactions },
+    redactions: sanitizer.redactions,
+    truncated: truncatedFields.length > 0,
+    ...(truncatedFields.length > 0 ? { truncatedFields } : {}),
+    untrusted,
+  };
+}
+
+/** Bounds and redacts project test runner results collected from the owner window. */
+export function sanitizeWorkbenchTests(
+  value: unknown,
+  policy: WorkbenchPolicy,
+  options?: SanitizeWorkbenchTestsOptions
+) {
+  const sanitizer = new Sanitizer(policy);
+  const tests = sanitizer.testsDetail(value, options);
+  const truncatedFields = [...sanitizer.truncatedFields];
+  const untrusted: string[] = [];
+  if (tests.cases.length > 0 || tests.focusedFailure) untrusted.push('tests.cases');
+  if (tests.output) untrusted.push('tests.output');
+  return {
+    schemaVersion: 1 as const,
+    tests,
     redaction: { version: REDACTION_VERSION, count: sanitizer.redactions },
     redactions: sanitizer.redactions,
     truncated: truncatedFields.length > 0,

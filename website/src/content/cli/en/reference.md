@@ -22,6 +22,8 @@ This reference follows the same structured catalog used to generate `lingua --he
 | `lingua run <file-or-directory>` | Execute a source file or conventional project root. |
 | `lingua list utilities` | Print the live utility registry. |
 | `lingua completion [bash\|zsh\|fish\|install]` | Detect and install completions, or generate one shell script. |
+| `lingua capabilities [--json] [--quiet]` | Report detected local runtimes, CLI commands, and Desktop MCP availability. |
+| `lingua mcp [--session-file <path>]` | Bridge stdio MCP clients to the active Lingua Desktop Local MCP session. |
 | `lingua --version` | Print the build-time CLI version. |
 | `lingua --help` | Print terminal help. |
 
@@ -31,6 +33,7 @@ This reference follows the same structured catalog used to generate `lingua --he
 | --- | --- | --- |
 | `--input <file>` | `utility` | Read utility input from a file instead of stdin. |
 | `--option key=value` | `utility` | Repeat to pass adapter-specific options. |
+| `--session-file <path>` | `mcp` | Override the Desktop Local MCP session descriptor path. |
 | `--stdin <file>` | `run` | Forward file contents as program stdin. |
 | `--timeout <ms>` | `run`, `capsule replay`, `capsule verify` | Stop after 100–300000 ms. |
 | `--env NAME=value` | `run`, `capsule replay`, `capsule verify` | Repeat to add an explicit environment value. |

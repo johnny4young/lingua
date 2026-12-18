@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { WebContents } from 'electron';
+import { resolveLocalMcpSessionPath } from '../../cli/runtime/localMcpSessionFile';
 import type { RootId } from '../../shared/fs/brandedIds';
 import type {
   LocalMcpAcknowledgement,
@@ -108,6 +109,7 @@ export function registerLocalMcpHandlers(getAppVersion: () => string): void {
         acknowledged: acknowledgement?.readOnlySourceAccess === true,
         isOwnerAlive: () => !sender.isDestroyed(),
         onStateChanged: state => sendState(sender, state),
+        sessionFilePath: resolveLocalMcpSessionPath(),
         ...(acknowledgement?.shareWorkbench === true
           ? { queryWorkbench: (request: LocalMcpWorkbenchRequest) => queryOwnerWorkbench(sender, request) }
           : {}),

@@ -217,5 +217,11 @@ describe('LocalMcpSection', () => {
         ' set "LINGUA_MCP_TOKEN=tok-123" & codex mcp remove lingua >nul 2>&1 & codex mcp add lingua --url http://127.0.0.1:41234/mcp --bearer-token-env-var LINGUA_MCP_TOKEN'
       );
     });
+
+    it('copies the stdio bridge command', async () => {
+      const { user, writeText } = await mountWindows();
+      await user.click(screen.getByRole('button', { name: 'Copy Stdio' }));
+      expect(writeText).toHaveBeenLastCalledWith('lingua mcp');
+    });
   });
 });

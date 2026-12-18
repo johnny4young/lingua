@@ -4,9 +4,11 @@ const BEGIN = String.raw`-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`;
 const END = String.raw`-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`;
 // RFC 1421 encrypted keys put Proc-Type/DEK-Info fields and a blank line before the body.
 const HEADER_FIELDS = String.raw`(?:[ \t]*[A-Za-z][\w-]*:[^\n]*\r?\n)*(?:[ \t]*\r?\n)?`;
-const BODY_LINES = String.raw`[ \t]*[A-Za-z0-9+/=]{16,}[ \t]*(?:\r?\n|$)(?:[ \t]*[A-Za-z0-9+/=]+[ \t]*(?:\r?\n|$))*`;
-// Text before a header that marks it as code or a comment quoting it, not a key being printed.
-const QUOTING_PREFIX = /\/\/|\/\*|#|--|\*|['"`]/;
+// A key pasted into a comment keeps the comment token on every body line.
+const LINE_LEAD = String.raw`[ \t]*(?:(?:\/\/|#|--|\*|;)+[ \t]+)?`;
+const BODY_LINES = String.raw`${LINE_LEAD}[A-Za-z0-9+/=]{16,}[ \t]*(?:\r?\n|$)(?:${LINE_LEAD}[A-Za-z0-9+/=]+[ \t]*(?:\r?\n|$))*`;
+// A leading comment token marks a header as a quote of it rather than a key being printed.
+const QUOTING_PREFIX = /^[ \t]*(?:\/\/|\/\*|#|--|\*)/;
 
 /**
  * A key through its END line; with no END, only the base64 body lines that follow the header,
@@ -23,7 +25,7 @@ const lastEndByTexts = new WeakMap<readonly string[], number>();
 
 /**
  * Whether the text from `texts[index]` on is inside a key afterwards. A header ending a line opens a
- * key (fail closed) unless a comment or string quotes it on the same line; a quoted header opens one
+ * key (fail closed) unless the line opens with a comment token; a commented header opens one
  * only when base64 body lines follow or an END line comes later. `texts` are the consecutive lines or
  * entries, `texts[index]` being `raw`.
  */
