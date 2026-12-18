@@ -68,4 +68,5 @@ Open the interactive **Keyboard Shortcuts** overlay anytime from the Command Pal
 
 - **Global Quick Launcher (Desktop, opt-in):** Turn on under **Settings → Shortcuts** and pick `Cmd/Ctrl+Shift+Space`, `Cmd/Ctrl+Alt+L`, or `Cmd/Ctrl+Shift+L` to focus Lingua and open the Command Palette from any app. On macOS it reopens the window if closed while Lingua is still running.
 - **Vim mode (opt-in):** Enable under **Settings → Editor**. Vim keybindings attach automatically across code tabs, reloads, and workspace switches.
+- **Project terminal scrollback search:** Press `Cmd+F` (macOS) or `Ctrl+F` (Windows/Linux) inside the integrated terminal to search terminal output with regex, case-sensitivity, and `Enter`/`Shift+Enter` match navigation (`Esc` closes search and restores focus).
 - **Project terminal focus escape:** Press `Shift+Esc` inside the integrated terminal to move keyboard focus back to the app shell without stopping the running shell.
