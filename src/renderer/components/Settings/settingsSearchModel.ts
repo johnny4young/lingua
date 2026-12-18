@@ -1,4 +1,5 @@
 import '../../i18n/settingsPrivacyCatalog';
+import type { TranslateFn } from '../../../shared/i18n/languages';
 import type { TabId } from './settingsRailModel';
 import {
   currentShortcutDisplayPlatform,
@@ -24,7 +25,7 @@ export interface SettingsSearchResult extends SettingsSearchEntry {
   tabLabel: string;
 }
 
-type Translate = (key: string, options?: Record<string, string>) => string;
+type Translate = TranslateFn<Record<string, string>>;
 
 const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   {
@@ -239,6 +240,13 @@ const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     keywords: ['rust', 'edition', 'rustc', '2021', '2024', 'edicion'],
   },
   {
+    id: 'ruby-wasm-version',
+    tab: 'languages',
+    labelKey: 'settings.languages.rubyWasmVersion.label',
+    targetId: 'languages-ruby-wasm-version',
+    keywords: ['ruby', 'wasm', 'webassembly', '4.0', '3.4', 'version'],
+  },
+  {
     id: 'environment',
     tab: 'environment',
     labelKey: 'envVars.title',
@@ -423,9 +431,13 @@ export function searchSettings(
 
   return SETTINGS_SEARCH_ENTRIES.flatMap((entry, index) => {
     const label = t(entry.labelKey);
-    const description = entry.descriptionKey
-      ? t(entry.descriptionKey, entry.descriptionValues?.())
-      : null;
+    let description: string | null = null;
+    if (entry.descriptionKey) {
+      const descriptionValues = entry.descriptionValues?.();
+      description = descriptionValues
+        ? t(entry.descriptionKey, descriptionValues)
+        : t(entry.descriptionKey);
+    }
     const tabLabel = t(`settings.tabs.${entry.tab}`);
     const normalizedLabel = normalizeSearchText(label);
     const normalizedKeywords = entry.keywords.map(normalizeSearchText);

@@ -134,9 +134,11 @@ jobs:
           }
 
           duckdb_version="$(read_pkg_version node_modules/@duckdb/duckdb-wasm/package.json)"
-          ruby_version="$(read_pkg_version node_modules/@ruby/3.4-wasm-wasi/package.json)"
+          ruby40_version="$(read_pkg_version node_modules/@ruby/4.0-wasm-wasi/package.json)"
+          ruby34_version="$(read_pkg_version node_modules/@ruby/3.4-wasm-wasi/package.json)"
           duckdb_src="node_modules/@duckdb/duckdb-wasm/dist/duckdb-eh.wasm"
-          ruby_src="node_modules/@ruby/3.4-wasm-wasi/dist/ruby+stdlib.wasm"
+          ruby40_src="node_modules/@ruby/4.0-wasm-wasi/dist/ruby+stdlib.wasm"
+          ruby34_src="node_modules/@ruby/3.4-wasm-wasi/dist/ruby+stdlib.wasm"
 
           upload_runtime_asset() {
             local src="$1"
@@ -174,15 +176,22 @@ jobs:
             "web-runtime/duckdb/${duckdb_version}/duckdb-eh.wasm" \
             "${runtime_base}/duckdb/${duckdb_version}/duckdb-eh.wasm"
           upload_runtime_asset \
-            "${ruby_src}" \
-            "web-runtime/ruby/${ruby_version}/ruby+stdlib.wasm" \
-            "${runtime_base}/ruby/${ruby_version}/ruby+stdlib.wasm"
+            "${ruby40_src}" \
+            "web-runtime/ruby-4.0/${ruby40_version}/ruby+stdlib.wasm" \
+            "${runtime_base}/ruby-4.0/${ruby40_version}/ruby+stdlib.wasm"
+          # Keep the existing immutable R2 key `ruby/<ver>/` pinned to 3.4 so
+          # previously deployed web builds keep matching their SHA-256; 4.0 uses `ruby-4.0/`.
+          upload_runtime_asset \
+            "${ruby34_src}" \
+            "web-runtime/ruby/${ruby34_version}/ruby+stdlib.wasm" \
+            "${runtime_base}/ruby/${ruby34_version}/ruby+stdlib.wasm"
 
           # Verify public bytes, not just CORS headers. A missing or tampered
           # object can answer with a valid ACAO header but must never be
           # promoted behind a Pages build that references it.
           node scripts/verify-web-runtime-mirror.mjs "${duckdb_src}" "${runtime_base}/duckdb/${duckdb_version}/duckdb-eh.wasm"
-          node scripts/verify-web-runtime-mirror.mjs "${ruby_src}" "${runtime_base}/ruby/${ruby_version}/ruby+stdlib.wasm"
+          node scripts/verify-web-runtime-mirror.mjs "${ruby40_src}" "${runtime_base}/ruby-4.0/${ruby40_version}/ruby+stdlib.wasm"
+          node scripts/verify-web-runtime-mirror.mjs "${ruby34_src}" "${runtime_base}/ruby/${ruby34_version}/ruby+stdlib.wasm"
 
           find dist/web -type f -size +25M -print > output/cloudflare-deploy-validation/oversized-pages-assets.txt
           if [[ -s output/cloudflare-deploy-validation/oversized-pages-assets.txt ]]; then
@@ -194,7 +203,8 @@ jobs:
           {
             echo
             echo "- DuckDB WASM: ${runtime_base}/duckdb/${duckdb_version}/duckdb-eh.wasm"
-            echo "- Ruby WASM: ${runtime_base}/ruby/${ruby_version}/ruby+stdlib.wasm"
+            echo "- Ruby 4.0 WASM: ${runtime_base}/ruby-4.0/${ruby40_version}/ruby+stdlib.wasm"
+            echo "- Ruby 3.4 WASM: ${runtime_base}/ruby/${ruby34_version}/ruby+stdlib.wasm"
           } >> output/cloudflare-deploy-validation/README.md
 
       - name: Deploy to Cloudflare Pages

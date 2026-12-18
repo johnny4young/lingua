@@ -101,6 +101,8 @@ jobs:
           PUBLIC_POLAR_CHECKOUT_PRO: ${{ vars.PUBLIC_POLAR_CHECKOUT_PRO }}
           PUBLIC_POLAR_CHECKOUT_PRO_LIFETIME: ${{ vars.PUBLIC_POLAR_CHECKOUT_PRO_LIFETIME }}
           PUBLIC_POLAR_CHECKOUT_TEAM: ${{ vars.PUBLIC_POLAR_CHECKOUT_TEAM }}
+          # Public Cloudflare Turnstile site key for the release-updates signup form.
+          PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.PUBLIC_TURNSTILE_SITE_KEY }}
         run: npm run build
 
       - name: Deploy to Cloudflare Pages

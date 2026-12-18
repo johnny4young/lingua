@@ -78,6 +78,7 @@ export function settingsPartialize(state: SettingsState) {
     showTimeoutCountdown: state.showTimeoutCountdown,
     showLineTiming: state.showLineTiming,
     rubyRuntimePreference: state.rubyRuntimePreference,
+    rubyWasmVersion: state.rubyWasmVersion,
     rustEdition: state.rustEdition,
     firstWorkflowModeSwitchAcknowledged:
       state.firstWorkflowModeSwitchAcknowledged,

@@ -12,6 +12,7 @@ import { DEFAULT_BROWSER_PREVIEW_REFRESH_INTERVAL } from '../../shared/browserPr
 import { DEFAULT_RUN_POLICY_BY_GROUP } from '../../shared/runPolicy';
 import { DEFAULT_GLOBAL_QUICK_LAUNCHER_SHORTCUT } from '../../shared/globalQuickLauncher';
 import { DEFAULT_NETWORK_POLICY } from '../../shared/networkPolicy';
+import { DEFAULT_RUBY_WASM_VERSION } from '../../shared/rubyWasmVersion';
 import { isStorageEphemeral } from '../utils/ephemeralStorage';
 
 /**
@@ -208,6 +209,7 @@ export function createInitialSettingsState() {
     // Sanitization in the rehydrate handler maps tampered values
     // back to this seed.
     rubyRuntimePreference: 'auto',
+    rubyWasmVersion: DEFAULT_RUBY_WASM_VERSION,
     rustEdition: 'auto',
     // Node first-run trust notice flag.
     // Defaults `false`; flipped to `true` after the first

@@ -14,10 +14,10 @@ import { accessSync, constants, realpathSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir, totalmem } from 'node:os';
 import path from 'node:path';
-import type { DuckDBConnection, DuckDBInstance } from '@duckdb/node-api';
+import type { DuckDBConnection, DuckDBInstance, DuckDBResult } from '@duckdb/node-api';
 import { duckdbExplainRowEstimate, introspectDuckdb } from '../../shared/sqlCatalog/duckdb';
 import { editDeadline, expectOneRow, wholeRows, type DriverRows, type DriverSession } from '../../shared/sqlDriver';
-import { isEstimableSqlStatement } from '../../shared/sqlStatements';
+import { isEstimableSqlStatement, isReadOnlySqlStatement } from '../../shared/sqlStatements';
 import { cellConverter, chunkRows, columnsOf, type PointerReader } from '../sqlLocal/cells';
 import type { HostSessionConfig } from './protocol';
 
@@ -27,8 +27,19 @@ type DuckDbApi = Pick<typeof import('@duckdb/node-api'), 'DuckDBInstance'> & {
 
 const RETURN_CHANGED_ROWS = 1;
 const RETURN_NOTHING = 2;
+const NAME_CONTEXT_SQL = `SELECT current_database() AS db, current_setting('search_path') AS path,
+  EXISTS (SELECT 1 FROM duckdb_tables() WHERE temporary) OR EXISTS (SELECT 1 FROM duckdb_views() WHERE temporary AND NOT internal) AS temp`;
 
 const literal = (value: string) => `'${value.replaceAll("'", "''")}'`;
+
+const closeResult = (result: DuckDBResult | null | undefined): void => {
+  if (!result) return;
+  try {
+    result.closeSync();
+  } catch {
+    /* already closed or invalidated with its connection */
+  }
+};
 
 const realOrSelf = (target: string): string => {
   try {
@@ -56,6 +67,8 @@ interface PooledDuckDb {
   readOnly: boolean;
   tempDir: string;
   instance: DuckDBInstance;
+  /** Baseline nameContext on a fresh locked connection with no temporary objects. */
+  defaultNameContext: string;
   clients: Set<PoolClientHandle>;
   disposed: boolean;
   lifting: boolean;
@@ -64,7 +77,12 @@ interface PooledDuckDb {
   liftQueue: Promise<unknown>;
 }
 
-async function createLockedInstance(api: DuckDbApi, filePath: string, readOnly: boolean, tempDir: string): Promise<DuckDBInstance> {
+async function createLockedInstance(
+  api: DuckDbApi,
+  filePath: string,
+  readOnly: boolean,
+  tempDir: string
+): Promise<{ instance: DuckDBInstance; defaultNameContext: string }> {
   const instance = await api.DuckDBInstance.create(filePath, {
     ...(readOnly ? { access_mode: 'READ_ONLY' } : {}),
     autoinstall_known_extensions: 'false',
@@ -75,6 +93,7 @@ async function createLockedInstance(api: DuckDbApi, filePath: string, readOnly: 
     max_temp_directory_size: '8GiB',
   });
   const setup = await instance.connect();
+  let defaultNameContext = '';
   try {
     const realFile = realOrSelf(filePath);
     const allowedFiles = [
@@ -92,13 +111,15 @@ async function createLockedInstance(api: DuckDbApi, filePath: string, readOnly: 
     await setup.run(`SET allowed_directories=[${allowedDirs.map(literal).join(', ')}]`);
     await setup.run('SET enable_external_access=false');
     await setup.run('SET lock_configuration=true');
+    const ctxReader = await setup.runAndReadAll(NAME_CONTEXT_SQL);
+    defaultNameContext = JSON.stringify(ctxReader.getRowObjects());
   } catch (err) {
     instance.closeSync();
     throw err;
   } finally {
     setup.closeSync();
   }
-  return instance;
+  return { instance, defaultNameContext };
 }
 
 export function createDuckdbDriver(load: () => Promise<DuckDbApi> = loadDefaultDuckDbApi) {
@@ -120,13 +141,14 @@ export function createDuckdbDriver(load: () => Promise<DuckDbApi> = loadDefaultD
         pending = (async () => {
           const tempDir = await mkdtemp(path.join(tmpdir(), 'lingua-sqlhost-duckdb-'));
           try {
-            const instance = await createLockedInstance(api, filePath, readOnly, tempDir);
+            const { instance, defaultNameContext } = await createLockedInstance(api, filePath, readOnly, tempDir);
             return {
               key,
               filePath,
               readOnly,
               tempDir,
               instance,
+              defaultNameContext,
               clients: new Set(),
               disposed: false,
               lifting: false,
@@ -148,10 +170,10 @@ export function createDuckdbDriver(load: () => Promise<DuckDbApi> = loadDefaultD
         if (pools.get(key) === pending) pools.delete(key);
         continue;
       }
-      if (pool.activeLift) {
+      while (pool.activeLift) {
         await pool.activeLift;
-        if (pool.disposed) continue;
       }
+      if (pool.disposed) continue;
       // Register and start `connect()` synchronously so neither `releasePoolIfIdle` nor `runOneShotReadWrite` races it.
       pool.clients.add(clientHandle);
       try {
@@ -189,10 +211,29 @@ export function createDuckdbDriver(load: () => Promise<DuckDbApi> = loadDefaultD
     const readPointer = api.readUint8ArrayFromPointer;
 
     let connection: DuckDBConnection | null = null;
+    let activeResult: DuckDBResult | null = null;
+    let releaseActiveStream: ((preempted?: boolean) => void) | null = null;
+    let activeLiftConn: DuckDBConnection | null = null;
+    let activeLiftPromise: Promise<unknown> | null = null;
+    let cancelActiveLift: (() => void) | null = null;
+    let mayHaveTempObjects = false;
+    let cachedNameContext: string | null = null;
     let connecting: Promise<void> | null = null;
     let sessionQueue: Promise<unknown> = Promise.resolve();
     let inFlight: Promise<unknown> | null = null;
     let closed = false;
+
+    const closeActiveResult = (preempted = false): void => {
+      if (releaseActiveStream) {
+        const release = releaseActiveStream;
+        releaseActiveStream = null;
+        release(preempted);
+        return;
+      }
+      const current = activeResult;
+      activeResult = null;
+      closeResult(current);
+    };
 
     const clientHandle: PoolClientHandle = {
       async waitIdle() {
@@ -202,14 +243,28 @@ export function createDuckdbDriver(load: () => Promise<DuckDbApi> = loadDefaultD
         }
       },
       detachForLift() {
+        closeActiveResult(true);
         try {
           connection?.closeSync();
         } catch {
           /* already closed */
         }
+        connection = null;
       },
       async reconnect(nextInstance: DuckDBInstance) {
-        if (!closed) connection = await nextInstance.connect();
+        if (closed || pool.disposed) return;
+        const nextConn = await nextInstance.connect();
+        if (closed || pool.disposed) {
+          try {
+            nextConn.closeSync();
+          } catch {
+            /* already closed */
+          }
+          return;
+        }
+        connection = nextConn;
+        mayHaveTempObjects = false;
+        cachedNameContext = null;
       },
     };
 
@@ -245,66 +300,124 @@ export function createDuckdbDriver(load: () => Promise<DuckDbApi> = loadDefaultD
     }
 
     async function queryObjects(conn: DuckDBConnection, sql: string, params: unknown[] = []): Promise<Array<Record<string, unknown>>> {
+      if (conn === connection) closeActiveResult(true);
       const stmt = await conn.prepare(sql);
-      for (let i = 0; i < params.length; i += 1) {
-        const val = params[i];
-        if (val === null || val === undefined) stmt.bindNull(i + 1);
-        else if (typeof val === 'number' && Number.isInteger(val)) stmt.bindInteger(i + 1, val);
-        else stmt.bindVarchar(i + 1, String(val));
+      try {
+        for (let i = 0; i < params.length; i += 1) {
+          const val = params[i];
+          if (val === null || val === undefined) stmt.bindNull(i + 1);
+          else if (typeof val === 'number' && Number.isInteger(val)) stmt.bindInteger(i + 1, val);
+          else stmt.bindVarchar(i + 1, String(val));
+        }
+        const result = await stmt.run();
+        try {
+          const names = result.columnNames();
+          const types = result.columnTypes();
+          const converters = types.map(cellConverter);
+          const out: Array<Record<string, unknown>> = [];
+          for (let chunk = await result.fetchChunk(); chunk && chunk.rowCount > 0; chunk = await result.fetchChunk()) {
+            const rows = chunkRows(chunk, names, types, converters, readPointer);
+            for (let r = 0; r < rows.rowCount; r += 1) out.push(rows.row(r));
+          }
+          return out;
+        } finally {
+          closeResult(result);
+        }
+      } finally {
+        try {
+          stmt.destroySync();
+        } catch {
+          /* already destroyed */
+        }
       }
-      const result = await stmt.run();
-      const names = result.columnNames();
-      const types = result.columnTypes();
-      const converters = types.map(cellConverter);
-      const out: Array<Record<string, unknown>> = [];
-      for (let chunk = await result.fetchChunk(); chunk && chunk.rowCount > 0; chunk = await result.fetchChunk()) {
-        const rows = chunkRows(chunk, names, types, converters, readPointer);
-        for (let r = 0; r < rows.rowCount; r += 1) out.push(rows.row(r));
-      }
-      return out;
     }
 
     async function streamRowsOn(conn: DuckDBConnection, sql: string, bufferedAll: boolean): Promise<DriverRows> {
+      // On DuckDB 2.0, an undrained streaming result blocks its connection until `closeSync()`.
+      if (!bufferedAll) closeActiveResult();
       const result = await conn.stream(sql);
+      if (!bufferedAll && (result.returnType === RETURN_CHANGED_ROWS || result.returnType === RETURN_NOTHING || !isReadOnlySqlStatement(sql))) {
+        mayHaveTempObjects = true;
+        cachedNameContext = null;
+      }
       if (result.returnType === RETURN_CHANGED_ROWS || result.returnType === RETURN_NOTHING) {
-        for (let chunk = await result.fetchChunk(); chunk && chunk.rowCount > 0; chunk = await result.fetchChunk()) {
-          /* status chunk */
+        try {
+          for (let chunk = await result.fetchChunk(); chunk && chunk.rowCount > 0; chunk = await result.fetchChunk()) {
+            /* status chunk */
+          }
+          return {
+            columns: [],
+            ...(result.returnType === RETURN_CHANGED_ROWS ? { affectedRows: Number(result.rowsChanged) } : {}),
+            next: async () => ({ rows: [], done: true }),
+            close: async () => undefined,
+          };
+        } finally {
+          closeResult(result);
         }
-        return {
-          columns: [],
-          ...(result.returnType === RETURN_CHANGED_ROWS ? { affectedRows: Number(result.rowsChanged) } : {}),
-          next: async () => ({ rows: [], done: true }),
-          close: async () => undefined,
-        };
       }
 
-      const names = result.columnNames();
-      const types = result.columnTypes();
-      const columns = columnsOf(names, types);
-      const converters = types.map(cellConverter);
+      let names: string[];
+      let types: ReturnType<DuckDBResult['columnTypes']>;
+      let columns: ReturnType<typeof columnsOf>;
+      let converters: Array<ReturnType<typeof cellConverter>>;
+      try {
+        names = result.columnNames();
+        types = result.columnTypes();
+        columns = columnsOf(names, types);
+        converters = types.map(cellConverter);
+      } catch (err) {
+        closeResult(result);
+        throw err;
+      }
 
       if (bufferedAll) {
         const all: Array<Record<string, unknown>> = [];
-        for (let chunk = await result.fetchChunk(); chunk && chunk.rowCount > 0; chunk = await result.fetchChunk()) {
-          const rows = chunkRows(chunk, names, types, converters, readPointer);
-          for (let index = 0; index < rows.rowCount; index += 1) all.push(rows.row(index));
+        try {
+          for (let chunk = await result.fetchChunk(); chunk && chunk.rowCount > 0; chunk = await result.fetchChunk()) {
+            const rows = chunkRows(chunk, names, types, converters, readPointer);
+            for (let index = 0; index < rows.rowCount; index += 1) all.push(rows.row(index));
+          }
+        } finally {
+          closeResult(result);
         }
         return wholeRows(columns, all);
       }
 
+      activeResult = result;
       let active: { rows: ReturnType<typeof chunkRows>; index: number } | null = null;
       let done = false;
+      let preempted = false;
+      let resultClosed = false;
+      const releaseResult = (wasPreempted = false): void => {
+        if (wasPreempted && !done) preempted = true;
+        done = true;
+        active = null;
+        if (resultClosed) return;
+        resultClosed = true;
+        closeResult(result);
+        if (activeResult === result) activeResult = null;
+        if (releaseActiveStream === releaseResult) releaseActiveStream = null;
+      };
+      releaseActiveStream = releaseResult;
       return {
         columns,
         next: (limit) =>
           track(async () => {
+            if (preempted) {
+              throw new Error('This result was closed by another operation on the same DuckDB connection.');
+            }
             const out: Array<Record<string, unknown>> = [];
             while (out.length < limit && !done) {
               if (!active || active.index >= active.rows.rowCount) {
-                const chunk = await result.fetchChunk();
+                let chunk;
+                try {
+                  chunk = await result.fetchChunk();
+                } catch (err) {
+                  releaseResult();
+                  throw err;
+                }
                 if (!chunk || chunk.rowCount === 0) {
-                  done = true;
-                  active = null;
+                  releaseResult();
                   break;
                 }
                 active = { rows: chunkRows(chunk, names, types, converters, readPointer), index: 0 };
@@ -317,12 +430,30 @@ export function createDuckdbDriver(load: () => Promise<DuckDbApi> = loadDefaultD
         async close() {
           done = true;
           active = null;
+          if (resultClosed) return;
+          if (closed) {
+            await sessionQueue.catch(() => undefined);
+            releaseResult();
+            return;
+          }
+          await track(async () => {
+            releaseResult();
+          });
         },
       };
     }
 
     async function runOneShotReadWrite(sql: string): Promise<DriverRows> {
+      let liftCancelled = false;
+      const onCancelLift = (): void => {
+        liftCancelled = true;
+      };
+      cancelActiveLift = onCancelLift;
       const executeLift = async (): Promise<DriverRows> => {
+        if (closed || liftCancelled) {
+          if (cancelActiveLift === onCancelLift) cancelActiveLift = null;
+          throw new Error('The DuckDB query was cancelled.');
+        }
         let resolveLift!: () => void;
         pool.lifting = true;
         pool.activeLift = new Promise<void>((resolve) => {
@@ -331,6 +462,9 @@ export function createDuckdbDriver(load: () => Promise<DuckDbApi> = loadDefaultD
         try {
           // Wait for every sibling client's active query/chunk to settle before detaching handles.
           await Promise.all([...pool.clients].map((client) => client.waitIdle()));
+          if (closed || liftCancelled) {
+            throw new Error('The DuckDB query was cancelled.');
+          }
           for (const client of pool.clients) client.detachForLift();
           try {
             pool.instance.closeSync();
@@ -342,11 +476,20 @@ export function createDuckdbDriver(load: () => Promise<DuckDbApi> = loadDefaultD
           let rows: DriverRows | null = null;
           let reopenFailure: unknown = null;
           try {
-            rwInstance = await createLockedInstance(api, filePath, false, rwTempDir);
+            if (closed || liftCancelled) {
+              throw new Error('The DuckDB query was cancelled.');
+            }
+            const openedRw = await createLockedInstance(api, filePath, false, rwTempDir);
+            rwInstance = openedRw.instance;
             const rwConn = await rwInstance.connect();
+            activeLiftConn = rwConn;
             try {
+              if (closed || liftCancelled) {
+                throw new Error('The DuckDB query was cancelled.');
+              }
               rows = await streamRowsOn(rwConn, sql, true);
             } finally {
+              if (activeLiftConn === rwConn) activeLiftConn = null;
               rwConn.closeSync();
             }
           } finally {
@@ -360,7 +503,9 @@ export function createDuckdbDriver(load: () => Promise<DuckDbApi> = loadDefaultD
               await disposePoolNow(pool);
             } else {
               try {
-                pool.instance = await createLockedInstance(api, filePath, true, pool.tempDir);
+                const reopened = await createLockedInstance(api, filePath, true, pool.tempDir);
+                pool.instance = reopened.instance;
+                pool.defaultNameContext = reopened.defaultNameContext;
                 await Promise.all([...pool.clients].map((client) => client.reconnect(pool.instance)));
               } catch (reopenErr) {
                 await disposePoolNow(pool);
@@ -371,13 +516,20 @@ export function createDuckdbDriver(load: () => Promise<DuckDbApi> = loadDefaultD
           if (reopenFailure !== null) throw reopenFailure;
           return rows!;
         } finally {
+          if (cancelActiveLift === onCancelLift) cancelActiveLift = null;
           pool.lifting = false;
           pool.activeLift = null;
           resolveLift();
+          await releasePoolIfIdle(pool);
         }
       };
       const next = pool.liftQueue.then(executeLift, executeLift);
-      pool.liftQueue = next.catch(() => undefined);
+      const settled = next.catch(() => undefined);
+      pool.liftQueue = settled;
+      activeLiftPromise = settled;
+      void settled.finally(() => {
+        if (activeLiftPromise === settled) activeLiftPromise = null;
+      });
       return next;
     }
 
@@ -398,12 +550,21 @@ export function createDuckdbDriver(load: () => Promise<DuckDbApi> = loadDefaultD
       },
 
       async cancel() {
-        try {
-          connection?.interrupt();
-          return true;
-        } catch {
-          return false;
+        let interrupted = false;
+        if (cancelActiveLift) {
+          cancelActiveLift();
+          interrupted = true;
         }
+        for (const target of [activeLiftConn, connection]) {
+          if (!target) continue;
+          try {
+            target.interrupt();
+            interrupted = true;
+          } catch {
+            /* ignore */
+          }
+        }
+        return interrupted;
       },
 
       async estimateRows(sql) {
@@ -419,33 +580,43 @@ export function createDuckdbDriver(load: () => Promise<DuckDbApi> = loadDefaultD
       },
 
       async nameContext() {
-        return track(async () =>
-          JSON.stringify(
-            await queryObjects(
-              activeConnection(),
-              `SELECT current_database() AS db, current_setting('search_path') AS path,
-                EXISTS (SELECT 1 FROM duckdb_tables() WHERE temporary) OR EXISTS (SELECT 1 FROM duckdb_views() WHERE temporary AND NOT internal) AS temp`
-            )
-          )
-        );
+        return track(async () => {
+          if (activeResult !== null) {
+            if (cachedNameContext !== null) return cachedNameContext;
+            if (!mayHaveTempObjects) return pool.defaultNameContext;
+            throw new Error('The DuckDB connection has an open result.');
+          }
+          const value = JSON.stringify(await queryObjects(activeConnection(), NAME_CONTEXT_SQL));
+          cachedNameContext = value;
+          return value;
+        });
       },
 
       async applyEdits(statements) {
         return track(async () => {
           const conn = activeConnection();
+          closeActiveResult(true);
           const checkDeadline = editDeadline();
           await conn.run('BEGIN TRANSACTION');
           try {
             for (const [index, statement] of statements.entries()) {
               checkDeadline();
               const prepared = await conn.prepare(statement.sql);
-              for (let p = 0; p < statement.params.length; p += 1) {
-                const param = statement.params[p];
-                if (param === null || param === undefined) prepared.bindNull(p + 1);
-                else prepared.bindVarchar(p + 1, param);
+              try {
+                for (let p = 0; p < statement.params.length; p += 1) {
+                  const param = statement.params[p];
+                  if (param === null || param === undefined) prepared.bindNull(p + 1);
+                  else prepared.bindVarchar(p + 1, param);
+                }
+                const res = await prepared.runAndReadAll();
+                expectOneRow(index, Number(res.rowsChanged));
+              } finally {
+                try {
+                  prepared.destroySync();
+                } catch {
+                  /* already destroyed */
+                }
               }
-              const res = await prepared.runAndReadAll();
-              expectOneRow(index, Number(res.rowsChanged));
             }
             checkDeadline();
             await conn.run('COMMIT');
@@ -463,17 +634,21 @@ export function createDuckdbDriver(load: () => Promise<DuckDbApi> = loadDefaultD
         if (closed) return;
         closed = true;
         pool.clients.delete(clientHandle);
+        cancelActiveLift?.();
         try {
+          activeLiftConn?.interrupt();
           connection?.interrupt();
         } catch {
           /* nothing running */
         }
-        await sessionQueue.catch(() => undefined);
+        await Promise.all([sessionQueue.catch(() => undefined), activeLiftPromise?.catch(() => undefined)]);
+        closeActiveResult();
         try {
           connection?.closeSync();
         } catch {
           /* already closed */
         }
+        connection = null;
         await releasePoolIfIdle(pool);
       },
     };

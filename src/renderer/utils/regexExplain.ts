@@ -3,6 +3,7 @@
  * parser: no network and no dependency. It explains the top level of the
  * pattern; groups summarize their contents. Callers translate each part.
  */
+import type { TranslateFn } from '../../shared/i18n/languages';
 
 type RegexPart =
   | { kind: 'literal'; text: string }
@@ -289,7 +290,7 @@ function parseQuantifier(source: string, state: ParseState): RegexQuantifier | u
   return quantifier;
 }
 
-type Translate = (key: string, options?: Record<string, unknown>) => string;
+type Translate = TranslateFn;
 
 const K = 'utilities.tool.regex.explain';
 

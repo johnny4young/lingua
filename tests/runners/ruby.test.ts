@@ -777,3 +777,93 @@ describe('RubyRunner — worker crash during a run', () => {
     expect(workers).toHaveLength(2);
   });
 });
+
+describe('RubyRunner — WASM version switching (4.0 / 3.4)', () => {
+  let originalWorker: typeof globalThis.Worker;
+  let workers: VersionedWorker[];
+
+  class VersionedWorker {
+    private listeners = new Map<string, (event: Event) => void>();
+    initVersions: string[] = [];
+    terminated = false;
+
+    constructor(_url: URL | string, _options?: WorkerOptions) {
+      workers.push(this);
+    }
+
+    addEventListener(type: string, handler: (event: Event) => void): void {
+      this.listeners.set(type, handler);
+    }
+
+    removeEventListener(type: string, handler: (event: Event) => void): void {
+      if (this.listeners.get(type) === handler) {
+        this.listeners.delete(type);
+      }
+    }
+
+    postMessage(msg: Record<string, unknown>): void {
+      const handler = this.listeners.get('message');
+      if (msg.type === 'init') {
+        this.initVersions.push(String(msg.wasmVersion));
+        handler?.({ data: { type: 'ready' } } as MessageEvent);
+      } else if (msg.type === 'execute') {
+        const runId = msg.runId as string;
+        handler?.({
+          data: { type: 'console', runId, method: 'log', args: [`ruby-${String(msg.wasmVersion)}`] },
+        } as MessageEvent);
+        handler?.({ data: { type: 'done', runId, executionTime: 2 } } as MessageEvent);
+      }
+    }
+
+    terminate(): void {
+      this.terminated = true;
+    }
+  }
+
+  beforeEach(() => {
+    workers = [];
+    originalWorker = globalThis.Worker;
+    Object.defineProperty(globalThis, 'Worker', {
+      value: VersionedWorker,
+      writable: true,
+      configurable: true,
+    });
+  });
+
+  afterEach(async () => {
+    Object.defineProperty(globalThis, 'Worker', {
+      value: originalWorker,
+      writable: true,
+      configurable: true,
+    });
+    const { useSettingsStore } = await import('../../src/renderer/stores/settingsStore');
+    useSettingsStore.setState({ rubyWasmVersion: '4.0' });
+  });
+
+  it('defaults to 4.0, reuses the worker on the same version, and restarts when switched to 3.4', async () => {
+    const { useSettingsStore } = await import('../../src/renderer/stores/settingsStore');
+    useSettingsStore.setState({ rubyWasmVersion: '4.0' });
+
+    const runner = new RubyRunner();
+    await runner.init();
+
+    const first = await runner.execute('puts RUBY_VERSION');
+    expect(first.kind).toBe('success');
+    expect(first.stdout[0]?.args[0]).toBe('ruby-4.0');
+    expect(workers).toHaveLength(1);
+    expect(workers[0]?.initVersions).toEqual(['4.0']);
+
+    const second = await runner.execute('puts RUBY_VERSION');
+    expect(second.kind).toBe('success');
+    expect(workers).toHaveLength(1);
+    expect(workers[0]?.terminated).toBe(false);
+
+    useSettingsStore.setState({ rubyWasmVersion: '3.4' });
+    const third = await runner.execute('puts RUBY_VERSION');
+    expect(third.kind).toBe('success');
+    expect(third.stdout[0]?.args[0]).toBe('ruby-3.4');
+    expect(workers[0]?.terminated).toBe(true);
+    expect(workers).toHaveLength(2);
+    expect(workers[1]?.initVersions).toEqual(['3.4']);
+  });
+});

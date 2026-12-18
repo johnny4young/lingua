@@ -1,6 +1,7 @@
 ---
 import { Icon } from 'astro-icon/components';
 import BrandLink from './BrandLink.astro';
+import NewsletterForm from './NewsletterForm.astro';
 import { FOOTER_NAV, SITE } from '~/lib/site';
 import { type Locale, isExternalPath, localizePath, t } from '~/lib/i18n';
 
@@ -53,11 +54,21 @@ function hrefFor(href: string): string {
     </div>
   </div>
 
+  <div class="container">
+    <NewsletterForm locale={locale} />
+  </div>
+
   <div class="container footer-bottom">
     <p>&copy; {year} {copy.footer.copyright}</p>
-    <a href={SITE.social.githubUrl} class="footer-icon" aria-label={copy.common.github} rel="external noopener">
-      <Icon name="lucide:github" />
-    </a>
+    <div class="footer-bottom-links">
+      <a href="/rss.xml" class="footer-rss" aria-label={copy.footer.rssAria}>
+        <Icon name="lucide:rss" aria-hidden="true" />
+        <span>{copy.footer.rssLabel}</span>
+      </a>
+      <a href={SITE.social.githubUrl} class="footer-icon" aria-label={copy.common.github} rel="external noopener">
+        <Icon name="lucide:github" />
+      </a>
+    </div>
   </div>
 </footer>
 
@@ -144,13 +155,36 @@ function hrefFor(href: string): string {
     border-top: 1px solid var(--color-border);
     padding-block: 1.5rem;
     display: flex;
+    flex-wrap: wrap;
     justify-content: space-between;
     align-items: center;
+    gap: 0.75rem 1.25rem;
     font-size: var(--text-xs);
     color: var(--color-text-subtle);
   }
   .footer-bottom p {
     margin: 0;
+  }
+  .footer-bottom-links {
+    display: inline-flex;
+    align-items: center;
+    gap: 1rem;
+  }
+  .footer-rss {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    color: var(--color-text-subtle);
+    font-family: var(--font-mono);
+    font-variation-settings: "MONO" 1;
+    transition: color var(--duration-fast) var(--ease-out);
+  }
+  .footer-rss:hover {
+    color: var(--color-accent);
+  }
+  .footer-rss svg {
+    width: 14px;
+    height: 14px;
   }
   .footer-icon {
     color: var(--color-text-subtle);
