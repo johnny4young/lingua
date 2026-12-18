@@ -17,6 +17,7 @@ const xterm = vi.hoisted(() => ({
   instances: [] as Array<{
     cols: number;
     rows: number;
+    buffer: { active: { type: 'normal' | 'alternate' } };
     write: ReturnType<typeof vi.fn>;
     clear: ReturnType<typeof vi.fn>;
     focus: ReturnType<typeof vi.fn>;
@@ -28,12 +29,18 @@ const xterm = vi.hoisted(() => ({
   measured: true,
   webglFail: false,
   webglContextLoss: null as (() => void) | null,
+  searchFindNext: vi.fn(() => true),
+  searchFindPrevious: vi.fn(() => true),
+  searchClearDecorations: vi.fn(),
+  searchClearActiveDecoration: vi.fn(),
+  searchResultsHandler: null as ((event: { resultIndex: number; resultCount: number }) => void) | null,
 }));
 
 vi.mock('@xterm/xterm', () => ({
   Terminal: class {
     cols = 100;
     rows = 30;
+    buffer = { active: { type: 'normal' as 'normal' | 'alternate' } };
     write = vi.fn((_data: string, callback?: () => void) => {
       callback?.();
     });
@@ -81,6 +88,22 @@ vi.mock('@xterm/addon-webgl', () => ({
       return { dispose: vi.fn() };
     });
     clearTextureAtlas = vi.fn();
+    dispose = vi.fn();
+  },
+}));
+
+vi.mock('@xterm/addon-search', () => ({
+  SearchAddon: class {
+    onDidChangeResults = vi.fn(
+      (handler: (event: { resultIndex: number; resultCount: number }) => void) => {
+        xterm.searchResultsHandler = handler;
+        return { dispose: vi.fn() };
+      }
+    );
+    findNext = xterm.searchFindNext;
+    findPrevious = xterm.searchFindPrevious;
+    clearDecorations = xterm.searchClearDecorations;
+    clearActiveDecoration = xterm.searchClearActiveDecoration;
     dispose = vi.fn();
   },
 }));
@@ -163,13 +186,19 @@ beforeEach(async () => {
   xterm.measured = true;
   xterm.webglFail = false;
   xterm.webglContextLoss = null;
+  xterm.searchFindNext.mockReset().mockReturnValue(true);
+  xterm.searchFindPrevious.mockReset().mockReturnValue(true);
+  xterm.searchClearDecorations.mockReset();
+  xterm.searchClearActiveDecoration.mockReset();
+  xterm.searchResultsHandler = null;
   resizeObservers.length = 0;
   _resetProjectTerminalListenersForTests();
   start = vi.fn().mockResolvedValue({ ok: true, sessionId: 'session-a', shellName: 'zsh' });
   resize = vi.fn().mockResolvedValue({ resized: true });
   ack = vi.fn();
   window.lingua = {
-    ...(window.lingua ?? ({ platform: 'darwin' } as LinguaAPI)),
+    ...(window.lingua ?? ({} as LinguaAPI)),
+    platform: 'darwin',
     projectTerminal: {
       start,
       write: vi.fn().mockResolvedValue({ written: true }),
@@ -500,6 +529,8 @@ describe('ProjectTerminalPanel', () => {
 
     expect(macHandler!(new KeyboardEvent('keydown', { key: 'p', metaKey: true }))).toBe(false);
     expect(macHandler!(new KeyboardEvent('keydown', { key: 'p', ctrlKey: true }))).toBe(true);
+    expect(macHandler!(new KeyboardEvent('keydown', { key: 'f', metaKey: true, shiftKey: true }))).toBe(false);
+    expect(screen.queryByTestId('project-terminal-search-bar')).toBeNull();
     unmount();
 
     window.lingua = { ...window.lingua, platform: 'linux' } as LinguaAPI;
@@ -508,8 +539,131 @@ describe('ProjectTerminalPanel', () => {
     const linuxHandler = xterm.instances.at(-1)?.keyHandler;
     expect(linuxHandler!(new KeyboardEvent('keydown', { key: 'p', ctrlKey: true }))).toBe(true);
     expect(linuxHandler!(new KeyboardEvent('keydown', { key: 'P', ctrlKey: true, shiftKey: true }))).toBe(false);
+    expect(linuxHandler!(new KeyboardEvent('keydown', { key: 'F', ctrlKey: true, shiftKey: true }))).toBe(false);
     expect(linuxHandler!(new KeyboardEvent('keydown', { key: ',', ctrlKey: true }))).toBe(false);
     expect(linuxHandler!(new KeyboardEvent('keydown', { key: 'a' }))).toBe(true);
+  });
+
+  it('opens scrollback search on Cmd/Ctrl+F, navigates matches, handles invalid regex, and restores focus on Escape', async () => {
+    const user = userEvent.setup();
+    useProjectTerminalStore.setState({ status: 'running', sessionId: 'session-a', shellName: 'zsh' });
+    render(<ProjectTerminalPanel binding={binding} />);
+    await screen.findByTestId('project-terminal-xterm');
+
+    const macHandler = xterm.instances.at(-1)!.keyHandler!;
+    act(() => {
+      expect(
+        macHandler(new KeyboardEvent('keydown', { key: 'f', metaKey: true, cancelable: true }))
+      ).toBe(false);
+    });
+
+    const input = await screen.findByTestId('project-terminal-search-input');
+    expect(document.activeElement).toBe(input);
+
+    await user.type(input, 'pass');
+    expect(xterm.searchFindNext).toHaveBeenLastCalledWith(
+      'pass',
+      expect.objectContaining({ caseSensitive: false, regex: false, incremental: true })
+    );
+
+    act(() => xterm.searchResultsHandler?.({ resultIndex: 0, resultCount: 2 }));
+    expect(screen.getByTestId('project-terminal-search-count').textContent).toBe('1 / 2');
+
+    await user.keyboard('{Enter}');
+    expect(xterm.searchFindNext).toHaveBeenLastCalledWith(
+      'pass',
+      expect.not.objectContaining({ incremental: true })
+    );
+    await user.keyboard('{Shift>}{Enter}{/Shift}');
+    expect(xterm.searchFindPrevious).toHaveBeenLastCalledWith(
+      'pass',
+      expect.objectContaining({ caseSensitive: false, regex: false })
+    );
+
+    await user.click(screen.getByTestId('project-terminal-search-case'));
+    expect(screen.getByTestId('project-terminal-search-case').getAttribute('aria-pressed')).toBe('true');
+    expect(xterm.searchFindNext).toHaveBeenLastCalledWith(
+      'pass',
+      expect.objectContaining({ caseSensitive: true, regex: false })
+    );
+
+    await user.click(screen.getByTestId('project-terminal-search-regex'));
+    await user.clear(input);
+    await user.type(input, '[[');
+    const countNode = screen.getByTestId('project-terminal-search-count');
+    expect(countNode.textContent).toBe('Invalid regex');
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(input.getAttribute('aria-describedby')).toBe(countNode.id);
+
+    // Overflow formatting respects the highlight cap.
+    await user.clear(input);
+    await user.type(input, 'a');
+    act(() => xterm.searchResultsHandler?.({ resultIndex: -1, resultCount: 1000 }));
+    expect(countNode.textContent).toBe('1000+');
+    act(() => xterm.searchResultsHandler?.({ resultIndex: 0, resultCount: 1000 }));
+    expect(countNode.textContent).toBe('1 / 1000+');
+
+    // Escape closes search even when focus is on a toolbar button inside the search bar.
+    const nextButton = screen.getByTestId('project-terminal-search-next');
+    nextButton.focus();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByTestId('project-terminal-search-bar')).toBeNull();
+    expect(xterm.searchClearDecorations).toHaveBeenCalled();
+    expect(xterm.instances.at(-1)!.focus).toHaveBeenCalled();
+  });
+
+  it('opens scrollback search on Ctrl+F on non-macOS, passes through in alternate screen, and works after Shift+Escape', async () => {
+    const user = userEvent.setup();
+    window.lingua = { ...window.lingua, platform: 'linux' } as LinguaAPI;
+    useProjectTerminalStore.setState({ status: 'running', sessionId: 'session-a', shellName: 'zsh' });
+    const { rerender } = render(<ProjectTerminalPanel binding={binding} />);
+    await screen.findByTestId('project-terminal-xterm');
+
+    const terminal = xterm.instances.at(-1)!;
+    const linuxHandler = terminal.keyHandler!;
+
+    // Full-screen alternate-buffer TUIs (vim, less) keep Ctrl+F on non-macOS.
+    terminal.buffer.active.type = 'alternate';
+    act(() => {
+      expect(
+        linuxHandler(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, cancelable: true }))
+      ).toBe(true);
+    });
+    expect(screen.queryByTestId('project-terminal-search-bar')).toBeNull();
+
+    // Normal buffer opens search on Ctrl+F.
+    terminal.buffer.active.type = 'normal';
+    act(() => {
+      expect(
+        linuxHandler(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, cancelable: true }))
+      ).toBe(false);
+    });
+    const input = await screen.findByTestId('project-terminal-search-input');
+    expect(screen.getByTestId('project-terminal-search-trigger').getAttribute('aria-expanded')).toBe(
+      'true'
+    );
+
+    // Hiding and revealing the dock while search is open refocuses the search input.
+    rerender(<ProjectTerminalPanel binding={binding} visible={false} />);
+    (document.activeElement as HTMLElement | null)?.blur();
+    rerender(<ProjectTerminalPanel binding={binding} visible />);
+    expect(document.activeElement).toBe(input);
+
+    // Closing search, escaping to panel with Shift+Esc, and pressing Ctrl+F reopens search.
+    await user.keyboard('{Escape}');
+    expect(screen.queryByTestId('project-terminal-search-bar')).toBeNull();
+    const panel = screen.getByTestId('project-terminal-panel');
+    panel.focus();
+    await user.keyboard('{Control>}f{/Control}');
+    expect(await screen.findByTestId('project-terminal-search-bar')).toBeTruthy();
+
+    // Tearing down the terminal resets search state so a future session starts closed.
+    act(() => useProjectTerminalStore.setState({ status: 'idle', sessionId: null }));
+    act(() =>
+      useProjectTerminalStore.setState({ status: 'running', sessionId: 'session-b', shellName: 'zsh' })
+    );
+    await screen.findByTestId('project-terminal-xterm');
+    expect(screen.queryByTestId('project-terminal-search-bar')).toBeNull();
   });
 
   it('marks WebGL rendering active and falls back to DOM on context loss or unavailable WebGL2', async () => {

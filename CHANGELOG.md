@@ -7,6 +7,7 @@ The format follows Keep a Changelog and groups changes by release.
 ## [Unreleased]
 
 ### Added
+- Integrated project terminal scrollback search (`@xterm/addon-search`): press `Cmd+F` (macOS) or `Ctrl+F` (Windows/Linux), or use the terminal header Search icon, to search terminal output with live match highlighting, match counts, case-sensitivity and regex toggles, `Enter`/`Shift+Enter` navigation, and `Esc` focus restoration without blocking `Cmd/Ctrl+Shift+F` project search.
 - Agent workflows in `lingua-cli`: added `lingua project check [<dir>] [--json]` to validate committed `.lingua/http/*.json` and `.lingua/sql/*.sql` files (reporting invalid, degraded, and literal-secret warnings), `lingua http run <file.json>` to execute committed HTTP contracts with exported `--env` files, `--var-from-env` secrets, loopback-by-default SSRF policy, assertions, masked captures, and `--max-body` caps, plus updated `lingua-verify` skill guidance.
 ### Changed
 - Adopted Oxfmt (`0.82.0`) for repository formatting (`format` / `format:check` via `.oxfmtrc.json`) and upgraded Oxlint to `1.97.0` while keeping Prettier bundled for the in-app code formatter.
