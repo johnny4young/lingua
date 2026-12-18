@@ -20,12 +20,27 @@ function claudeCodeCommand(state: LocalMcpRunningState): string {
   return ` claude mcp remove lingua --scope local; claude mcp add --scope local --transport http lingua ${state.endpoint} --header "Authorization: Bearer ${state.accessToken}"`;
 }
 
+type CopyKind = 'endpoint' | 'token' | 'config' | 'claude' | 'stdio' | CodexShell;
+type CodexShell = 'posix' | 'powershell' | 'cmd';
+
+const CODEX_SHELLS: Record<
+  CodexShell,
+  { setToken: (token: string) => string; quiet: string; separator: string }
+> = {
+  posix: { setToken: token => `export LINGUA_MCP_TOKEN="${token}"`, quiet: '>/dev/null 2>&1', separator: '; ' },
+  powershell: { setToken: token => `$env:LINGUA_MCP_TOKEN="${token}"`, quiet: '*> $null', separator: '; ' },
+  // The quoted set form keeps trailing spaces out of the value; & runs the add even if remove fails.
+  cmd: { setToken: token => `set "LINGUA_MCP_TOKEN=${token}"`, quiet: '>nul 2>&1', separator: ' & ' },
+};
+
 // The token lives in an environment variable of the pasted shell, so Codex must start from that shell.
-function codexCommand(state: LocalMcpRunningState, platform: string | undefined): string {
-  if (platform === 'win32') {
-    return ` $env:LINGUA_MCP_TOKEN="${state.accessToken}"; codex mcp remove lingua *> $null; codex mcp add lingua --url ${state.endpoint} --bearer-token-env-var LINGUA_MCP_TOKEN`;
-  }
-  return ` export LINGUA_MCP_TOKEN="${state.accessToken}"; codex mcp remove lingua >/dev/null 2>&1; codex mcp add lingua --url ${state.endpoint} --bearer-token-env-var LINGUA_MCP_TOKEN`;
+function codexCommand(state: LocalMcpRunningState, shell: CodexShell): string {
+  const { setToken, quiet, separator } = CODEX_SHELLS[shell];
+  return [
+    ` ${setToken(state.accessToken)}`,
+    `codex mcp remove lingua ${quiet}`,
+    `codex mcp add lingua --url ${state.endpoint} --bearer-token-env-var LINGUA_MCP_TOKEN`,
+  ].join(separator);
 }
 
 function connectionConfig(state: LocalMcpRunningState): string {
@@ -50,7 +65,7 @@ export function LocalMcpSection() {
   const [shareWorkbench, setShareWorkbench] = useState(false);
   const [busy, setBusy] = useState(false);
   const [revealed, setRevealed] = useState(false);
-  const [copied, setCopied] = useState<'endpoint' | 'token' | 'config' | 'claude' | 'codex' | 'stdio' | null>(null);
+  const [copied, setCopied] = useState<CopyKind | null>(null);
   const [errorKey, setErrorKey] = useState<string | null>(null);
   const consentId = useId();
   const consentHintId = useId();
@@ -83,7 +98,15 @@ export function LocalMcpSection() {
     [serverState]
   );
 
-  const copy = async (kind: 'endpoint' | 'token' | 'config' | 'claude' | 'codex' | 'stdio', value: string) => {
+  const codexVariants: { shell: CodexShell; labelKey: string }[] =
+    window.lingua?.platform === 'win32'
+      ? [
+          { shell: 'powershell', labelKey: 'settings.localMcp.connection.copyCodexPowerShellCommand' },
+          { shell: 'cmd', labelKey: 'settings.localMcp.connection.copyCodexCmdCommand' },
+        ]
+      : [{ shell: 'posix', labelKey: 'settings.localMcp.connection.copyCodexCommand' }];
+
+  const copy = async (kind: CopyKind, value: string) => {
     try {
       await navigator.clipboard.writeText(value);
       setCopied(kind);
@@ -240,16 +263,17 @@ export function LocalMcpSection() {
                     ? t('settings.localMcp.connection.copied')
                     : t('settings.localMcp.connection.copyClaudeCommand')}
                 </button>
-                <button
-                  type="button"
-                  className="button-secondary"
-                  onClick={() => void copy('codex', codexCommand(serverState, window.lingua?.platform))}
-                >
-                  {copied === 'codex' ? <Check size={12} aria-hidden /> : <Copy size={12} aria-hidden />}
-                  {copied === 'codex'
-                    ? t('settings.localMcp.connection.copied')
-                    : t('settings.localMcp.connection.copyCodexCommand')}
-                </button>
+                {codexVariants.map(({ shell, labelKey }) => (
+                  <button
+                    key={shell}
+                    type="button"
+                    className="button-secondary"
+                    onClick={() => void copy(shell, codexCommand(serverState, shell))}
+                  >
+                    {copied === shell ? <Check size={12} aria-hidden /> : <Copy size={12} aria-hidden />}
+                    {copied === shell ? t('settings.localMcp.connection.copied') : t(labelKey)}
+                  </button>
+                ))}
                 <button
                   type="button"
                   className="button-secondary"

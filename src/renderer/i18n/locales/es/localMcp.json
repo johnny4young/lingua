@@ -32,6 +32,8 @@
   "settings.localMcp.connection.copyConfig": "Copiar JSON de conexión",
   "settings.localMcp.connection.copyClaudeCommand": "Copiar comando de Claude Code",
   "settings.localMcp.connection.copyCodexCommand": "Copiar comando de Codex",
+  "settings.localMcp.connection.copyCodexPowerShellCommand": "Copiar comando de Codex (PowerShell)",
+  "settings.localMcp.connection.copyCodexCmdCommand": "Copiar comando de Codex (cmd.exe)",
   "settings.localMcp.connection.copied": "Copiado",
   "settings.localMcp.connection.copiedAnnouncement": "Copiado al portapapeles",
   "settings.localMcp.activity": "Solicitudes: {{requests}} · Herramientas: {{tools}}",
