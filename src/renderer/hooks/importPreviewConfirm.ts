@@ -6,7 +6,9 @@ import type { CurlImporterResult } from '../../shared/importers/curlImporter';
 import type { IpynbImporterResult } from '../../shared/importers/ipynbImporter';
 import type { LinguanbImporterResult } from '../../shared/importers/linguanbImporter';
 import type { CollectionImporterResult } from '../../shared/importers/collectionTypes';
+import type { ValTownImporterResult } from '../../shared/importers/valTownImporter';
 import { getImporter } from '../../shared/importers/registry';
+import { isRuntimeModeSupportedInShell } from '../../shared/runtimeModes';
 import { bucketCapsuleSize } from '../../shared/runCapsule';
 import { openHttpWorkspaceTab } from '../runtime/openWorkspaceTab';
 import { createDefaultTab, useEditorStore } from '../stores/editorStore';
@@ -138,6 +140,52 @@ export function confirmImportPreview(
     return completed({
       kind: state.importerId,
       requestCount: requests.length,
+    });
+  }
+
+  if (state.importerId === 'val-town' && state.preview.kind === 'val-town') {
+    const result = adapter.import(state.preview) as ValTownImporterResult;
+    if (result.vals.length === 0) return completed(null);
+
+    const isWebShell =
+      typeof window === 'undefined' ||
+      !(window as Window & { lingua?: unknown }).lingua;
+    const runtimeMode = isRuntimeModeSupportedInShell('deno', isWebShell)
+      ? ('deno' as const)
+      : ('worker' as const);
+
+    const editor = useEditorStore.getState();
+    let createdCount = 0;
+    let firstTabId: string | undefined;
+
+    for (const val of result.vals) {
+      const tab = {
+        ...createDefaultTab(val.language),
+        name: val.filename,
+        content: val.code,
+        runtimeMode,
+      };
+      editor.addTab(tab);
+      const exists = useEditorStore
+        .getState()
+        .tabs.some((entry) => entry.id === tab.id);
+      if (!exists) break;
+      if (!firstTabId) firstTabId = tab.id;
+      createdCount += 1;
+    }
+
+    if (createdCount === 0) {
+      trackApplied(state, 'val-town', 'cancelled');
+      return completed(null);
+    }
+    if (firstTabId) {
+      useEditorStore.getState().setActiveTab(firstTabId);
+    }
+    trackApplied(state, 'val-town', 'ok');
+    return completed({
+      kind: 'val-town',
+      tabCount: createdCount,
+      editorTabId: firstTabId,
     });
   }
 

@@ -70,6 +70,8 @@ function formatLabelKeyForImporter(importerId: ImportFlowId): string {
       return 'importPreview.format.postman';
     case 'bruno-collection':
       return 'importPreview.format.bruno';
+    case 'val-town':
+      return 'importPreview.format.valTown';
     case 'playground-url':
       return 'importPreview.format.playground';
   }
@@ -325,6 +327,12 @@ export function ImportPreviewOverlay({ onClose }: ImportPreviewOverlayProps) {
           messageKey: 'importPreview.success.collectionImported',
           values: { count: created.requestCount ?? 0 },
         });
+      } else if (created.kind === 'val-town') {
+        pushStatusNotice({
+          tone: 'success',
+          messageKey: 'importPreview.success.valTownImported',
+          values: { count: created.tabCount ?? 1 },
+        });
       } else if (created.kind === 'playground-url') {
         pushStatusNotice({
           tone: 'success',
@@ -352,6 +360,8 @@ export function ImportPreviewOverlay({ onClose }: ImportPreviewOverlayProps) {
     importerId === 'postman-collection' || importerId === 'bruno-collection';
   const collectionCount =
     previewed && previewed.kind === 'http-collection' ? previewed.counts.total : 0;
+  const valTownCount =
+    previewed && previewed.kind === 'val-town' ? previewed.vals.length : 0;
   // Confirm label per importer kind.
   const confirmLabel =
     importerId === 'ipynb-notebook' || importerId === 'linguanb-notebook'
@@ -360,9 +370,11 @@ export function ImportPreviewOverlay({ onClose }: ImportPreviewOverlayProps) {
         ? t('importPreview.action.confirm.playground')
         : importerId === 'curl-http'
           ? t('importPreview.action.confirm.curl')
-          : isCollection
-            ? t('importPreview.action.confirm.collection', { count: collectionCount })
-            : t('importPreview.action.confirm');
+          : importerId === 'val-town'
+            ? t('importPreview.action.confirm.valTown', { count: valTownCount })
+            : isCollection
+              ? t('importPreview.action.confirm.collection', { count: collectionCount })
+              : t('importPreview.action.confirm');
   // Footer-left hint — the detected source format, mirroring the
   // design prototype's "Detected: …" legend. Only shown once a preview
   // resolves (so `importerId` is known); reuses the existing

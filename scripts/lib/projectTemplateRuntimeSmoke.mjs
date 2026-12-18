@@ -6,6 +6,7 @@ import process from 'node:process';
 
 export const PROJECT_TEMPLATE_SMOKE_IDS = Object.freeze([
   'express-api-hello',
+  'deno-http-val',
   'fastapi-hello',
   'node-cli-argparse',
   'react-component-sandbox',
@@ -415,8 +416,104 @@ async function smokePythonData(root, context) {
   return 'Pandas loaded the CSV and produced the expected row count, mean, and records';
 }
 
+async function smokeDenoHttpVal(root, context) {
+  const denoConfigRaw = await readFile(path.join(root, 'deno.jsonc'), 'utf8');
+  if (!denoConfigRaw.includes('"start":') || !denoConfigRaw.includes('src/main.ts')) {
+    throw new Error('deno.jsonc is missing the start task for src/main.ts');
+  }
+
+  const denoCheck = spawnSync(commandName('deno'), ['--version'], {
+    cwd: root,
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+
+  if (denoCheck.status === 0) {
+    const port = await reserveLoopbackPort();
+    const server = spawnCaptured(commandName('deno'), ['task', 'start'], {
+      cwd: root,
+      env: { ...process.env, PORT: String(port) },
+    });
+    const startedAt = performance.now();
+    try {
+      await waitForResponse(`http://127.0.0.1:${port}/health`, server, async response => {
+        const body = await response.json();
+        if (body?.status !== 'ok' || body?.runtime !== 'deno') {
+          throw new Error(`Unexpected Deno /health response: ${JSON.stringify(body)}`);
+        }
+      });
+      const greetingRes = await fetch(`http://127.0.0.1:${port}/?name=ValTown`, {
+        signal: AbortSignal.timeout(SERVER_TIMEOUT_MS),
+      });
+      if (!greetingRes.ok) {
+        throw new Error(`Unexpected Deno greeting status: HTTP ${greetingRes.status}`);
+      }
+      const greeting = await greetingRes.json();
+      if (greeting?.message !== 'Hello, ValTown, from a local HTTP val!') {
+        throw new Error(`Unexpected Deno greeting response: ${JSON.stringify(greeting)}`);
+      }
+    } finally {
+      await terminateProcessTree(server.child);
+      context.steps.push({
+        command: 'deno task start -> GET /health & /',
+        durationMs: Math.round(performance.now() - startedAt),
+        exitCode: server.child.exitCode,
+        signal: server.child.signalCode,
+        ...server.output(),
+      });
+    }
+    return 'deno task start served /health and the JSON greeting route';
+  }
+
+  // Fallback when Deno is not installed on the CI host: transpile with esbuild
+  // and execute the exported Fetch handler directly in Node.
+  const startedAt = performance.now();
+  const { build } = await import('esbuild');
+  const mainSource = await readFile(path.join(root, 'src', 'main.ts'), 'utf8');
+  if (!mainSource.includes('Deno.serve(')) {
+    throw new Error('The Deno HTTP val template is missing Deno.serve(...)');
+  }
+  const compiled = await build({
+    entryPoints: [path.join(root, 'src', 'main.ts')],
+    bundle: true,
+    format: 'esm',
+    platform: 'neutral',
+    write: false,
+    logLevel: 'silent',
+  });
+  const output = compiled.outputFiles?.[0]?.text;
+  if (!output) {
+    throw new Error('esbuild did not produce output for src/main.ts');
+  }
+  const encoded = Buffer.from(output).toString('base64');
+  const mod = await import(`data:text/javascript;base64,${encoded}`);
+  if (typeof mod.handleRequest !== 'function') {
+    throw new Error('The Deno HTTP val template did not export handleRequest');
+  }
+  const health = await mod.handleRequest(new Request('http://127.0.0.1:8000/health')).json();
+  if (health?.status !== 'ok' || health?.runtime !== 'deno') {
+    throw new Error(`Unexpected /health response: ${JSON.stringify(health)}`);
+  }
+  const greeting = await mod
+    .handleRequest(new Request('http://127.0.0.1:8000/?name=ValTown'))
+    .json();
+  if (greeting?.message !== 'Hello, ValTown, from a local HTTP val!') {
+    throw new Error(`Unexpected greeting response: ${JSON.stringify(greeting)}`);
+  }
+  context.steps.push({
+    command: 'esbuild transpile + handleRequest contract check (deno binary not on PATH)',
+    durationMs: Math.round(performance.now() - startedAt),
+    exitCode: 0,
+    signal: null,
+    stdout: JSON.stringify({ health, greeting }),
+    stderr: '',
+  });
+  return 'TypeScript compiled cleanly and handleRequest returned the curated /health and greeting JSON';
+}
+
 const SMOKE_RUNNERS = Object.freeze({
   'express-api-hello': smokeExpress,
+  'deno-http-val': smokeDenoHttpVal,
   'fastapi-hello': smokeFastApi,
   'node-cli-argparse': smokeNodeCli,
   'react-component-sandbox': smokeReact,
