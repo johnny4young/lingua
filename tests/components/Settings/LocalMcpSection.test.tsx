@@ -166,35 +166,56 @@ describe('LocalMcpSection', () => {
     expect(shareAfter.getAttribute('aria-describedby')).toBeTruthy();
   });
 
-  it('copies a PowerShell Codex command on Windows', async () => {
-    const user = userEvent.setup();
-    const writeText = vi.fn(async () => undefined);
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
-    window.lingua = {
-      ...(window.lingua ?? {}),
-      platform: 'win32',
-      localMcp: {
-        getState: async () => ({
-          status: 'running',
-          endpoint: 'http://127.0.0.1:41234/mcp',
-          accessToken: 'tok-123',
-          projectName: 'demo-project',
-          startedAt: '2026-08-01T12:00:00.000Z',
-          requestCount: 0,
-          toolCallCount: 0,
-          tools: ['lingua_project_info'],
-        }),
-        onStateChanged: () => () => undefined,
-        start: vi.fn(),
-        stop: vi.fn(),
-      },
-    } as unknown as LinguaAPI;
+  describe('Codex command on Windows', () => {
+    const mountWindows = async () => {
+      const user = userEvent.setup();
+      const writeText = vi.fn(async () => undefined);
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+      window.lingua = {
+        ...(window.lingua ?? {}),
+        platform: 'win32',
+        localMcp: {
+          getState: async () => ({
+            status: 'running',
+            endpoint: 'http://127.0.0.1:41234/mcp',
+            accessToken: 'tok-123',
+            projectName: 'demo-project',
+            startedAt: '2026-08-01T12:00:00.000Z',
+            requestCount: 0,
+            toolCallCount: 0,
+            tools: ['lingua_project_info'],
+          }),
+          onStateChanged: () => () => undefined,
+          start: vi.fn(),
+          stop: vi.fn(),
+        },
+      } as unknown as LinguaAPI;
+      render(<LocalMcpSection />);
+      await screen.findByText('Connection ready');
+      return { user, writeText };
+    };
 
-    render(<LocalMcpSection />);
-    await user.click(await screen.findByRole('button', { name: 'Copy Codex command' }));
-    const copied = writeText.mock.calls[0]?.[0] as unknown as string;
-    expect(copied).toContain('$env:LINGUA_MCP_TOKEN="tok-123"');
-    expect(copied).not.toContain('/dev/null');
-    expect(copied).not.toContain('export ');
+    it('offers PowerShell and cmd.exe copies instead of the POSIX one', async () => {
+      await mountWindows();
+      expect(screen.getByRole('button', { name: 'Copy Codex command (PowerShell)' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Copy Codex command (cmd.exe)' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Copy Codex command' })).toBeNull();
+    });
+
+    it('copies the exact PowerShell command', async () => {
+      const { user, writeText } = await mountWindows();
+      await user.click(screen.getByRole('button', { name: 'Copy Codex command (PowerShell)' }));
+      expect(writeText).toHaveBeenCalledWith(
+        ' $env:LINGUA_MCP_TOKEN="tok-123"; codex mcp remove lingua *> $null; codex mcp add lingua --url http://127.0.0.1:41234/mcp --bearer-token-env-var LINGUA_MCP_TOKEN'
+      );
+    });
+
+    it('copies the exact cmd.exe command', async () => {
+      const { user, writeText } = await mountWindows();
+      await user.click(screen.getByRole('button', { name: 'Copy Codex command (cmd.exe)' }));
+      expect(writeText).toHaveBeenCalledWith(
+        ' set "LINGUA_MCP_TOKEN=tok-123" & codex mcp remove lingua >nul 2>&1 & codex mcp add lingua --url http://127.0.0.1:41234/mcp --bearer-token-env-var LINGUA_MCP_TOKEN'
+      );
+    });
   });
 });
