@@ -2,7 +2,8 @@
 title: From a snippet to reproducible evidence
 description: Run a local JavaScript example, recover from an error, and hand a reviewed Run Capsule to the CLI without conflating validation with execution.
 order: 2
-section: guide
+section: start
+keywords: [run capsule, replay, validate, cli, evidence, reproducible, mcp]
 ---
 
 This walkthrough uses a JavaScript scratchpad and needs no network request or

@@ -22,7 +22,7 @@ describe('CLI distribution packaging', () => {
       name: CLI_PACKAGE_NAME,
       version: '1.2.3',
       description: 'Headless offline CLI for Lingua utilities, local runners, and Run Capsules',
-      license: 'SEE LICENSE IN LICENSE',
+      license: 'FSL-1.1-MIT',
       homepage: 'https://linguacode.dev',
       repository: {
         type: 'git',
