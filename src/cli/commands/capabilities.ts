@@ -1,4 +1,6 @@
 import { execFile } from 'node:child_process';
+import { constants as fsConstants } from 'node:fs';
+import { access, stat } from 'node:fs/promises';
 import { isSea } from 'node:sea';
 import { CLI_TOP_LEVEL_COMMANDS, type CliColorMode } from '../commandModel';
 import { CLI_EXIT_CODES, type CliExitCode } from '../exit-codes';
@@ -43,6 +45,19 @@ async function probeExecutableRuntime(
   return version ? { available: true, version } : { available: false };
 }
 
+async function verifyExplicitExecutable(commandPath: string): Promise<string | null> {
+  try {
+    const info = await stat(commandPath);
+    if (!info.isFile()) return null;
+    if (process.platform !== 'win32') {
+      await access(commandPath, fsConstants.X_OK);
+    }
+    return commandPath;
+  } catch {
+    return null;
+  }
+}
+
 async function probePythonRuntime(): Promise<RuntimeCapabilityEntry> {
   const resolved = await resolvePythonInterpreter(
     { startDirectory: process.cwd(), platform: process.platform, env: process.env, walkUp: true, respectPythonEnv: true },
@@ -50,7 +65,10 @@ async function probePythonRuntime(): Promise<RuntimeCapabilityEntry> {
       if (candidate.source === 'path') {
         return await findExecutableOnPath(candidate.command);
       }
-      return candidate.command;
+      if (!candidate.command.includes('/') && !candidate.command.includes('\\')) {
+        return await findExecutableOnPath(candidate.command);
+      }
+      return await verifyExplicitExecutable(candidate.command);
     }
   );
   if (!resolved) return { available: false };

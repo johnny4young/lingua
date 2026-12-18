@@ -229,7 +229,7 @@ function workspaceOf(kind: LocalMcpTabKind): LocalMcpWorkspaceSummary | undefine
               ...(latest.columns.length > 0
                 ? { columns: latest.columns.map(col => ({ name: col.name, type: col.type })) }
                 : {}),
-              ...(latest.errorMessage ? { errorMessage: latest.errorMessage } : {}),
+              ...(!isRemote && latest.errorMessage ? { errorMessage: latest.errorMessage } : {}),
             },
           }
         : {}),
@@ -266,6 +266,11 @@ function workspaceOf(kind: LocalMcpTabKind): LocalMcpWorkspaceSummary | undefine
   return undefined;
 }
 
+function effectiveTestStatus(entry: ProjectTestDisplayCase): LocalMcpProjectTestCase['status'] {
+  if (isProjectTestRunFailure(entry)) return 'failed';
+  return entry.status;
+}
+
 function testsSummaryOf(): (LocalMcpProjectTestsSummary & { readonly rootId?: string }) | undefined {
   const testState = useProjectTestStore.getState();
   const rawCases = testState.cases ?? testState.result?.cases ?? [];
@@ -274,23 +279,23 @@ function testsSummaryOf(): (LocalMcpProjectTestsSummary & { readonly rootId?: st
   let failed = 0;
   let skipped = 0;
   for (const entry of rawCases) {
-    if (isProjectTestRunFailure(entry)) {
-      failed += 1;
-      continue;
-    }
-    if (entry.status === 'passed') passed += 1;
-    else if (entry.status === 'failed') failed += 1;
+    const status = effectiveTestStatus(entry);
+    if (status === 'passed') passed += 1;
+    else if (status === 'failed') failed += 1;
     else skipped += 1;
   }
+  const isRunning = testState.status === 'running';
   return {
     ...(testState.rootId ? { rootId: testState.rootId } : {}),
     status: testState.status,
     framework: testState.selectedFramework ?? testState.result?.framework ?? null,
-    ...(testState.result?.kind ? { kind: testState.result.kind } : {}),
+    ...(!isRunning && testState.result?.kind ? { kind: testState.result.kind } : {}),
     passed,
     failed,
     skipped,
-    ...(testState.result?.executionTime !== undefined ? { durationMs: testState.result.executionTime } : {}),
+    ...(!isRunning && testState.result?.executionTime !== undefined
+      ? { durationMs: testState.result.executionTime }
+      : {}),
   };
 }
 
@@ -302,14 +307,14 @@ function testsOf(): LocalMcpProjectTestsSnapshot & { readonly rootId?: string } 
   let skipped = 0;
   const cases: LocalMcpProjectTestCase[] = [];
   for (const entry of rawCases) {
-    const isRunFailure = isProjectTestRunFailure(entry);
-    if (entry.status === 'passed') passed += 1;
-    else if (entry.status === 'failed' || isRunFailure) failed += 1;
+    const status = effectiveTestStatus(entry);
+    if (status === 'passed') passed += 1;
+    else if (status === 'failed') failed += 1;
     else skipped += 1;
     cases.push({
       file: entry.file,
       path: [...entry.path],
-      status: entry.status,
+      status,
       ...(entry.stale ? { stale: true as const } : {}),
       ...(entry.durationMs !== undefined ? { durationMs: entry.durationMs } : {}),
       ...(entry.declarationLine !== undefined ? { declarationLine: entry.declarationLine } : {}),
@@ -320,17 +325,19 @@ function testsOf(): LocalMcpProjectTestsSnapshot & { readonly rootId?: string } 
       ...(entry.received !== undefined ? { received: entry.received } : {}),
     });
   }
-  const output =
-    testState.status === 'running'
-      ? [testState.liveOutput.stdout, testState.liveOutput.stderr].filter(Boolean).join('\n')
-      : (testState.result?.orderedOutput ||
-          [testState.result?.stdout, testState.result?.stderr].filter(Boolean).join('\n'));
+  const isRunning = testState.status === 'running';
+  const output = isRunning
+    ? [testState.liveOutput.stdout, testState.liveOutput.stderr].filter(Boolean).join('\n')
+    : (testState.result?.orderedOutput ||
+        [testState.result?.stdout, testState.result?.stderr].filter(Boolean).join('\n'));
   return {
     ...(testState.rootId ? { rootId: testState.rootId } : {}),
     status: testState.status,
     framework: testState.selectedFramework ?? testState.result?.framework ?? null,
-    ...(testState.result?.kind ? { kind: testState.result.kind } : {}),
-    ...(testState.result?.executionTime !== undefined ? { durationMs: testState.result.executionTime } : {}),
+    ...(!isRunning && testState.result?.kind ? { kind: testState.result.kind } : {}),
+    ...(!isRunning && testState.result?.executionTime !== undefined
+      ? { durationMs: testState.result.executionTime }
+      : {}),
     summary: { passed, failed, skipped },
     ...(testState.focusedFailure
       ? { focusedFailure: { file: testState.focusedFailure.file, path: [...testState.focusedFailure.path] } }

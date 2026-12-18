@@ -45,6 +45,7 @@ const MAX_TIMELINE_VARS = 30;
 const MAX_TIMELINE_VAR_CHARS = 300;
 const MAX_WORKSPACE_SQL_CHARS = 8 * 1024;
 const MAX_WORKSPACE_COLUMNS = 50;
+const MAX_URL_TARGET_CHARS = 500;
 const MAX_TEST_CASES_CAP = 200;
 const DEFAULT_MAX_TEST_CASES = 50;
 const MAX_TEST_PATH_PARTS = 16;
@@ -438,6 +439,7 @@ class Sanitizer {
     if (index === undefined || line === undefined) return null;
     const end = posInt(value.end);
     const rawFrames = Array.isArray(value.frames) ? value.frames : [];
+    if (rawFrames.length > MAX_TIMELINE_FRAMES) this.truncatedFields.add('timeline.frames');
     const frames = rawFrames.slice(-MAX_TIMELINE_FRAMES).flatMap(frame => {
       if (!isRecord(frame)) return [];
       const frameLine = int(frame.line);
@@ -487,8 +489,11 @@ class Sanitizer {
     const currentIndex = int(value.currentIndex);
     const totalSteps = int(value.totalSteps);
     const recordedSteps = int(value.recordedSteps);
+    if (currentIndex === undefined || totalSteps === undefined || recordedSteps === undefined) {
+      return undefined;
+    }
     const currentStep = this.timelineStep(value.currentStep);
-    if (currentIndex === undefined || totalSteps === undefined || recordedSteps === undefined || !currentStep) {
+    if (!currentStep) {
       return undefined;
     }
     const rawWindow = Array.isArray(value.window) ? value.window : [];
@@ -537,16 +542,20 @@ class Sanitizer {
           if (Array.isArray(r.columns)) {
             if (r.columns.length > MAX_WORKSPACE_COLUMNS) this.truncatedFields.add('workspace.columns');
             columns = r.columns.slice(0, MAX_WORKSPACE_COLUMNS).flatMap(col => {
-              if (!isRecord(col)) return [];
-              const name = str(col.name, 120);
+              if (!isRecord(col) || typeof col.name !== 'string') return [];
+              const preMaskedName = redactSqlSecretsOnAnyEngine(col.name);
+              if (preMaskedName !== col.name) this.redactions += 1;
+              const name = this.output(preMaskedName, 120, 'workspace.columns');
               const type = str(col.type, 80);
               return name && type ? [{ name, type }] : [];
             });
           }
-          const errorMessage =
-            typeof r.errorMessage === 'string'
-              ? this.output(r.errorMessage, MAX_CONSOLE_LINE_CHARS, 'workspace.errorMessage')
-              : undefined;
+          let errorMessage: string | undefined;
+          if (engine !== 'remote' && typeof r.errorMessage === 'string') {
+            const preMaskedErr = redactSqlSecretsOnAnyEngine(r.errorMessage);
+            if (preMaskedErr !== r.errorMessage) this.redactions += 1;
+            errorMessage = this.output(preMaskedErr, MAX_CONSOLE_LINE_CHARS, 'workspace.errorMessage');
+          }
           lastResponse = {
             status,
             durationMs,
@@ -580,7 +589,9 @@ class Sanitizer {
         typeof value.activeRequestName === 'string'
           ? this.output(value.activeRequestName, MAX_TITLE_CHARS, 'workspace.name')
           : undefined;
-      const urlTarget = sanitizeSafeOriginPath(value.urlTarget);
+      const rawUrlTarget = sanitizeSafeOriginPath(value.urlTarget);
+      const urlTarget =
+        rawUrlTarget !== undefined ? this.output(rawUrlTarget, MAX_URL_TARGET_CHARS, 'workspace.urlTarget') : undefined;
       let lastResponse: Extract<LocalMcpWorkspaceSummary, { kind: 'http' }>['lastResponse'];
       if (isRecord(value.lastResponse) && typeof value.lastResponse.kind === 'string') {
         const r = value.lastResponse;
@@ -591,7 +602,11 @@ class Sanitizer {
         if (kind && status !== undefined && sizeBytes !== undefined && durationMs !== undefined) {
           const errorMessage =
             typeof r.errorMessage === 'string'
-              ? this.output(r.errorMessage, MAX_CONSOLE_LINE_CHARS, 'workspace.errorMessage')
+              ? this.output(
+                  r.errorMessage.replace(/\b(?:https?|wss?):\/\/[^\s'"<>]+/giu, match => sanitizeSafeOriginPath(match) ?? REDACTED),
+                  MAX_CONSOLE_LINE_CHARS,
+                  'workspace.errorMessage'
+                )
               : undefined;
           lastResponse = {
             kind,
@@ -654,15 +669,19 @@ class Sanitizer {
     const fileFilter = options?.file;
     const rawCases = Array.isArray(value.cases) ? value.cases : [];
 
+    const cap = Math.min(MAX_TEST_CASES_CAP, Math.max(1, options?.maxCases ?? DEFAULT_MAX_TEST_CASES));
     let passed = 0;
     let failed = 0;
     let skipped = 0;
-    const filtered: LocalMcpProjectTestCase[] = [];
+    let casesCapped = false;
+    const cases: LocalMcpProjectTestCase[] = [];
 
     for (const raw of rawCases) {
       if (!isRecord(raw)) continue;
-      const file = typeof raw.file === 'string' ? raw.file : '';
-      const failureFile = typeof raw.failureFile === 'string' ? raw.failureFile : undefined;
+      const rawFile = typeof raw.file === 'string' ? raw.file : '';
+      const file = rawFile.trim().length > 0 ? rawFile : '';
+      const failureFile =
+        typeof raw.failureFile === 'string' && raw.failureFile.trim().length > 0 ? raw.failureFile : undefined;
       if (
         !file ||
         this.policy.isSensitivePath(file) ||
@@ -681,13 +700,18 @@ class Sanitizer {
       if (statusFilter !== 'all' && caseStatus !== statusFilter) continue;
       if (fileFilter !== undefined && file !== fileFilter) continue;
 
+      if (cases.length >= cap) {
+        casesCapped = true;
+        continue;
+      }
+
       const rawPath = Array.isArray(raw.path) ? raw.path : [];
       const pathParts = rawPath
         .slice(0, MAX_TEST_PATH_PARTS)
         .filter((part): part is string => typeof part === 'string')
         .map(part => this.output(part, 200, 'tests.cases') ?? '');
 
-      filtered.push({
+      cases.push({
         file: str(file, 500) ?? file,
         path: pathParts,
         status: caseStatus,
@@ -708,17 +732,17 @@ class Sanitizer {
       });
     }
 
-    const cap = Math.min(MAX_TEST_CASES_CAP, Math.max(1, options?.maxCases ?? DEFAULT_MAX_TEST_CASES));
-    if (filtered.length > cap || value.casesTruncated === true) {
+    if (casesCapped || value.casesTruncated === true) {
       this.truncatedFields.add('tests.cases');
     }
-    const cases = filtered.slice(0, cap);
 
     let focusedFailure: LocalMcpProjectTestsSnapshot['focusedFailure'];
     if (
       isRecord(value.focusedFailure) &&
       typeof value.focusedFailure.file === 'string' &&
-      !this.policy.isSensitivePath(value.focusedFailure.file)
+      value.focusedFailure.file.trim().length > 0 &&
+      !this.policy.isSensitivePath(value.focusedFailure.file) &&
+      this.policy.isOutsideProject?.(value.focusedFailure.file) !== true
     ) {
       const fPath = Array.isArray(value.focusedFailure.path)
         ? value.focusedFailure.path
@@ -731,7 +755,7 @@ class Sanitizer {
 
     const shouldIncludeOutput =
       options?.includeOutput === true ||
-      (cases.length === 0 && (kind === 'failed' || kind === 'timed-out' || status === 'running'));
+      (rawCases.length === 0 && (kind === 'failed' || kind === 'timed-out' || status === 'running'));
     const output =
       shouldIncludeOutput && typeof value.output === 'string'
         ? this.output(value.output, MAX_TEST_OUTPUT_CHARS, 'tests.output')
@@ -745,7 +769,7 @@ class Sanitizer {
       summary: { passed, failed, skipped },
       ...(focusedFailure ? { focusedFailure } : {}),
       cases,
-      ...(value.casesTruncated === true || filtered.length > cap ? { casesTruncated: true } : {}),
+      ...(value.casesTruncated === true || casesCapped ? { casesTruncated: true } : {}),
       ...(output ? { output } : {}),
     };
   }

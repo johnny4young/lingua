@@ -157,9 +157,7 @@ _lingua() {
       COMPREPLY=( $(compgen -W "${CLI_COMMAND_FLAGS.capabilities.join(' ')}" -- "$cur") )
       ;;
     mcp)
-      if [[ "$cur" == -* ]]; then
-        COMPREPLY=( $(compgen -W "${CLI_COMMAND_FLAGS.mcp.join(' ')}" -- "$cur") )
-      fi
+      COMPREPLY=( $(compgen -W "${CLI_COMMAND_FLAGS.mcp.join(' ')}" -- "$cur") )
       ;;
   esac
 }

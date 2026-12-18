@@ -356,6 +356,14 @@ async function startActiveServer(options: StartLocalMcpOptions): Promise<LocalMc
       candidate.sessionFilePath
     ).catch(() => false);
   }
+  if (!options.isOwnerAlive() || activeServer !== candidate) {
+    if (activeServer === candidate) activeServer = null;
+    if (candidate.sessionFilePath) {
+      await removeLocalMcpSessionFile(candidate.accessToken, candidate.sessionFilePath).catch(() => undefined);
+    }
+    await closeHttpServer(candidate);
+    return { ok: false, reason: 'owner-destroyed' };
+  }
   const state = runningState(candidate);
   emitRunningState(candidate);
   return { ok: true, state };

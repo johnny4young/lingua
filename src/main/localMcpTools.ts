@@ -391,13 +391,20 @@ export function registerLocalMcpTools(server: McpServer, context: LocalMcpToolCo
       { from: root.rootPath, to: '<project>' },
       ...(root.absolutePath !== root.rootPath ? [{ from: root.absolutePath, to: '<project>' }] : []),
     ];
-    // Any tab claiming a project file is verified against resolveReadablePath; non-sensitive rejections fail closed as outside-project.
+    // Any tab or test case claiming a project file is verified against resolveReadablePath; non-sensitive rejections fail closed as outside-project.
     const sensitiveFiles = new Set<string>();
     const outsideFiles = new Set<string>();
+    const seenCandidates = new Set<string>();
     const candidates = Array.isArray(tabsOrTab) ? tabsOrTab : tabsOrTab ? [tabsOrTab] : [];
     for (const candidate of candidates) {
       const wire = candidate as { file?: unknown; rootId?: unknown } | undefined;
       if (typeof wire?.file === 'string' && wire.rootId === context.rootId) {
+        if (seenCandidates.has(wire.file)) continue;
+        seenCandidates.add(wire.file);
+        if (path.isAbsolute(wire.file) || /^[a-zA-Z]:/.test(wire.file)) {
+          outsideFiles.add(wire.file);
+          continue;
+        }
         try {
           await resolveReadablePath(context.rootId, wire.file);
         } catch (error) {
@@ -498,7 +505,31 @@ export function registerLocalMcpTools(server: McpServer, context: LocalMcpToolCo
       const answer = await queryWorkbench({ kind: 'tests' });
       if (context.isServerActive && !context.isServerActive()) return errorResult(unavailable);
       if (!answer.ok || !('tests' in answer)) return errorResult(unavailable);
-      const policy = await workbenchPolicy();
+      const testPathCandidates: Array<{ file: string; rootId: string }> = [];
+      const rawTests = answer.tests as {
+        rootId?: unknown;
+        cases?: unknown;
+        focusedFailure?: unknown;
+      };
+      if (rawTests && typeof rawTests === 'object' && rawTests.rootId === context.rootId) {
+        if (Array.isArray(rawTests.cases)) {
+          for (const rawCase of rawTests.cases) {
+            if (!rawCase || typeof rawCase !== 'object') continue;
+            const c = rawCase as { file?: unknown; failureFile?: unknown };
+            if (typeof c.file === 'string' && c.file.trim().length > 0) {
+              testPathCandidates.push({ file: c.file, rootId: context.rootId });
+            }
+            if (typeof c.failureFile === 'string' && c.failureFile.trim().length > 0) {
+              testPathCandidates.push({ file: c.failureFile, rootId: context.rootId });
+            }
+          }
+        }
+        const focused = rawTests.focusedFailure as { file?: unknown } | undefined;
+        if (focused && typeof focused === 'object' && typeof focused.file === 'string' && focused.file.trim().length > 0) {
+          testPathCandidates.push({ file: focused.file, rootId: context.rootId });
+        }
+      }
+      const policy = await workbenchPolicy(testPathCandidates);
       if (!policy) return errorResult(revoked);
       return textResult(
         sanitizeWorkbenchTests(answer.tests, policy, {

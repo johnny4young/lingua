@@ -25,9 +25,9 @@ running, Desktop writes an atomic user-only (`0600`) ephemeral session
 descriptor (`~/.lingua/local-mcp-session.json` or
 `LINGUA_LOCAL_MCP_SESSION_FILE`) so the zero-privilege `lingua mcp` stdio
 bridge can reconnect automatically across restarts without keeping stale
-credentials in AI client configs. Stopping, revoking the project, or quitting
-removes the file only when its token still matches, and copies it into telemetry
-never occur. Both **Copy Claude Code command** and **Copy Codex command**
+credentials in AI client configs. Lingua never logs the token or sends it in
+telemetry, and stopping, revoking the project, or quitting removes the session
+file only when its token still matches. Both **Copy Claude Code command** and **Copy Codex command**
 prefix a leading space so shells ignoring space-prefixed lines leave the secret
 out of history. Stopping the server revokes every such copy.
 

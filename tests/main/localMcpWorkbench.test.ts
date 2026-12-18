@@ -609,6 +609,101 @@ describe('workbench answer sanitizing', () => {
     const mismatched = sanitizeWorkbenchTests({ ...rawTests, rootId: 'other-root' }, policy);
     expect(mismatched.tests.cases).toEqual([]);
     expect(mismatched.tests.status).toBe('idle');
+
+    // Empty filter match must not trigger raw suite-wide output fallback when cases exist.
+    const emptyFilterMatch = sanitizeWorkbenchTests(rawTests, policy, { status: 'failed', file: 'tests/ok.test.ts' });
+    expect(emptyFilterMatch.tests.cases).toEqual([]);
+    expect(emptyFilterMatch.tests.output).toBeUndefined();
+
+    // Outside-project focusedFailure and cases are both excluded; cases beyond maxCases do not inflate redactions.
+    const outsidePolicy = {
+      ...policy,
+      isOutsideProject: (p: string) => p.includes('escape'),
+    };
+    const outsideFiltered = sanitizeWorkbenchTests(
+      {
+        ...rawTests,
+        focusedFailure: { file: 'escape.test.ts', path: ['outside'] },
+        cases: [
+          { file: 'escape.test.ts', path: ['outside'], status: 'failed', failureMessage: 'secret' },
+          { file: 'tests/a.test.ts', path: ['a'], status: 'failed', failureMessage: 'plain failure' },
+          {
+            file: 'tests/b.test.ts',
+            path: ['b'],
+            status: 'failed',
+            failureMessage: 'Bearer sk-live-0123456789abcdefghijklmnop',
+          },
+        ],
+      },
+      outsidePolicy,
+      { status: 'failed', maxCases: 1 }
+    );
+    expect(outsideFiltered.tests.focusedFailure).toBeUndefined();
+    expect(outsideFiltered.tests.cases).toHaveLength(1);
+    expect(outsideFiltered.tests.casesTruncated).toBe(true);
+    expect(outsideFiltered.redactions).toBe(0);
+  });
+
+  it('enforces outside-project containment on lingua_tests over MCP', async () => {
+    const outsideDir = await mkdtemp(path.join(os.tmpdir(), 'lingua-mcp-tests-outside-'));
+    try {
+      await writeFile(path.join(outsideDir, 'leak.test.ts'), 'expect(1).toBe(2)\n', 'utf8');
+      await symlink(path.join(outsideDir, 'leak.test.ts'), path.join(projectRoot, 'escape.test.ts'));
+      await writeFile(path.join(projectRoot, 'ok.test.ts'), 'expect(1).toBe(1)\n', 'utf8');
+
+      let issuedRootId = '';
+      const queryWorkbench = vi.fn(async (request: LocalMcpWorkbenchRequest): Promise<LocalMcpWorkbenchAnswer> => {
+        if (request.kind !== 'tests') return { ok: false, reason: 'unavailable' };
+        return {
+          ok: true,
+          tests: {
+            rootId: issuedRootId,
+            status: 'ready',
+            framework: 'vitest',
+            kind: 'failed',
+            summary: { passed: 0, failed: 2, skipped: 0 },
+            focusedFailure: { file: 'escape.test.ts', path: ['leaked'] },
+            cases: [
+              { file: 'escape.test.ts', path: ['leaked'], status: 'failed', failureMessage: 'SECRET_OUTSIDE' },
+              { file: 'ok.test.ts', path: ['local'], status: 'failed', failureMessage: 'expected 1 to be 2' },
+            ],
+          } as never,
+        };
+      });
+
+      const { rootId } = mintRootCapability(projectRoot);
+      issuedRootId = rootId;
+      const started = await startLocalMcpServer({
+        rootId,
+        ownerId: 12,
+        appVersion: '0.15.0-test',
+        acknowledged: true,
+        isOwnerAlive: () => true,
+        onStateChanged: vi.fn(),
+        queryWorkbench,
+      });
+      if (!started.ok) throw new Error(started.reason);
+      const client = new Client({ name: 'lingua-test', version: '1.0.0' });
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL(started.state.endpoint), {
+          authProvider: { token: async () => started.state.accessToken },
+        })
+      );
+      try {
+        const res = await client.callTool({ name: 'lingua_tests', arguments: { status: 'failed' } });
+        const body = JSON.parse((res.content as Array<{ text: string }>)[0]!.text) as {
+          tests: { cases: Array<{ file: string }>; focusedFailure?: { file: string } };
+        };
+        expect(JSON.stringify(body)).not.toContain('escape.test.ts');
+        expect(JSON.stringify(body)).not.toContain('SECRET_OUTSIDE');
+        expect(body.tests.focusedFailure).toBeUndefined();
+        expect(body.tests.cases.map(c => c.file)).toEqual(['ok.test.ts']);
+      } finally {
+        await client.close();
+      }
+    } finally {
+      await rm(outsideDir, { recursive: true, force: true });
+    }
   });
 
   it('sanitizes timeline steps and safe SQL/HTTP workspace summaries without leaking rows, headers, or bodies', () => {
@@ -730,5 +825,92 @@ describe('workbench answer sanitizing', () => {
       urlTarget: 'https://api.example.com/v1/login',
       lastResponse: { status: 401 },
     });
+
+    // SQL column expressions & local error messages are redacted; remote SQL omits errorMessage; HTTP urlTarget & errorMessage strip secrets/queries.
+    const sqlLocalRedacted = sanitizeWorkbenchTab(
+      {
+        id: 'sql-3',
+        title: 'SQL Local Err',
+        kind: 'sql',
+        language: 'sql',
+        unsaved: false,
+        active: false,
+        workspace: {
+          kind: 'sql',
+          engine: 'local-duckdb',
+          storageMode: 'memory',
+          openQueryCount: 1,
+          lastResponse: {
+            status: 'error',
+            durationMs: 5,
+            rowCount: 0,
+            columns: [{ name: "SELECT 'sk-live-0123456789abcdefghijklmnop'", type: 'VARCHAR' }],
+            errorMessage: "Parser Error near CREATE SECRET s (TYPE S3, SECRET 'my-s3-secret-err')",
+          },
+        },
+      },
+      policy
+    );
+    expect(JSON.stringify(sqlLocalRedacted)).not.toContain('sk-live-0123456789');
+    expect(JSON.stringify(sqlLocalRedacted)).not.toContain('my-s3-secret-err');
+    expect(sqlLocalRedacted?.redactions).toBeGreaterThanOrEqual(2);
+
+    const sqlRemoteErr = sanitizeWorkbenchTab(
+      {
+        id: 'sql-4',
+        title: 'SQL Remote Err',
+        kind: 'sql',
+        language: 'sql',
+        unsaved: false,
+        active: false,
+        workspace: {
+          kind: 'sql',
+          engine: 'remote',
+          storageMode: 'memory',
+          openQueryCount: 1,
+          lastResponse: {
+            status: 'error',
+            durationMs: 5,
+            rowCount: 0,
+            errorMessage: 'DETAIL: Key (email)=(alice@corp.example) already exists',
+          },
+        },
+      },
+      policy
+    );
+    expect(JSON.stringify(sqlRemoteErr)).not.toContain('alice@corp.example');
+    expect((asDetail(sqlRemoteErr).workspace as { lastResponse?: { errorMessage?: string } })?.lastResponse?.errorMessage).toBeUndefined();
+
+    const httpRedacted = sanitizeWorkbenchTab(
+      {
+        id: 'http-2',
+        title: 'Webhook',
+        kind: 'http',
+        language: 'http',
+        unsaved: false,
+        active: false,
+        workspace: {
+          kind: 'http',
+          method: 'POST',
+          transport: 'http',
+          urlTarget: `https://api.example.com/hooks/sk-live-0123456789abcdefghijklmnop/${'a'.repeat(600)}`,
+          requestCount: 1,
+          executing: false,
+          lastResponse: {
+            kind: 'network-error',
+            status: 0,
+            statusText: '',
+            sizeBytes: 0,
+            durationMs: 10,
+            errorMessage: 'fetch failed for https://user:pass@api.example.com/v1?api_key=leak',
+          },
+        },
+      },
+      policy
+    );
+    expect(JSON.stringify(httpRedacted)).not.toContain('sk-live-0123456789');
+    expect(JSON.stringify(httpRedacted)).not.toContain('api_key=leak');
+    expect(JSON.stringify(httpRedacted)).not.toContain('user:pass');
+    expect(httpRedacted?.truncatedFields).toContain('workspace.urlTarget');
   });
 });

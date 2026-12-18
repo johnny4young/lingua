@@ -22,6 +22,8 @@ Esta referencia sigue el mismo catálogo estructurado que genera `lingua --help`
 | `lingua run <file-or-directory>` | Ejecuta un archivo o proyecto convencional. |
 | `lingua list utilities` | Imprime el registro actual de utilidades. |
 | `lingua completion [bash\|zsh\|fish\|install]` | Detecta e instala autocompletado o genera el script de un shell. |
+| `lingua capabilities [--json] [--quiet]` | Reporta los runtimes locales detectados, los comandos del CLI y la disponibilidad de MCP en Desktop. |
+| `lingua mcp [--session-file <path>]` | Conecta clientes MCP por stdio con la sesión activa de Local MCP de Lingua Desktop. |
 | `lingua --version` | Imprime la versión del CLI integrada en el build. |
 | `lingua --help` | Imprime la ayuda de terminal. |
 
@@ -31,6 +33,7 @@ Esta referencia sigue el mismo catálogo estructurado que genera `lingua --help`
 | --- | --- | --- |
 | `--input <file>` | `utility` | Lee la entrada de la utilidad desde un archivo. |
 | `--option key=value` | `utility` | Repítela para pasar opciones del adaptador. |
+| `--session-file <path>` | `mcp` | Reemplaza la ruta del descriptor de sesión de Local MCP en Desktop. |
 | `--stdin <file>` | `run` | Envía el contenido del archivo como stdin. |
 | `--timeout <ms>` | `run`, `capsule replay`, `capsule verify` | Detiene después de 100–300000 ms. |
 | `--env NAME=value` | `run`, `capsule replay`, `capsule verify` | Repítela para agregar una variable explícita. |

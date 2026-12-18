@@ -30,6 +30,16 @@ interface JsonRpcMessage {
   readonly params?: unknown;
 }
 
+function compactJsonRpcMessage(candidate: string): string | null {
+  try {
+    const parsed = JSON.parse(candidate) as unknown;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return JSON.stringify(parsed);
+  } catch {
+    return null;
+  }
+}
+
 export function extractJsonRpcMessagesFromHttpResponse(
   contentType: string,
   body: string
@@ -37,27 +47,29 @@ export function extractJsonRpcMessagesFromHttpResponse(
   const trimmed = body.trim();
   if (!trimmed) return [];
   if (!contentType.toLowerCase().includes('text/event-stream')) {
-    return [trimmed];
+    const compacted = compactJsonRpcMessage(trimmed);
+    return compacted ? [compacted] : [];
   }
   const messages: string[] = [];
   let dataLines: string[] = [];
+  const flush = () => {
+    if (dataLines.length === 0) return;
+    const joined = dataLines.join('\n').trim();
+    dataLines = [];
+    if (!joined) return;
+    const compacted = compactJsonRpcMessage(joined);
+    if (compacted) messages.push(compacted);
+  };
   for (const rawLine of body.split(/\r?\n/u)) {
     if (rawLine === '') {
-      if (dataLines.length > 0) {
-        const joined = dataLines.join('\n').trim();
-        if (joined) messages.push(joined);
-        dataLines = [];
-      }
+      flush();
       continue;
     }
     if (rawLine.startsWith('data:')) {
-      dataLines.push(rawLine.slice('data:'.length).trimStart());
+      dataLines.push(rawLine.startsWith('data: ') ? rawLine.slice(6) : rawLine.slice(5));
     }
   }
-  if (dataLines.length > 0) {
-    const joined = dataLines.join('\n').trim();
-    if (joined) messages.push(joined);
-  }
+  flush();
   return messages;
 }
 
@@ -155,6 +167,7 @@ async function postToSession(
         accept: 'application/json, text/event-stream',
       },
       body: rawLine,
+      redirect: 'error',
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     if (response.status === 401 || response.status === 404 || response.status === 503) {
@@ -240,6 +253,10 @@ export async function runMcpBridgeCommand(
           (cachedSession.endpoint !== prevEndpoint || cachedSession.token !== prevToken)
         ) {
           posted = await postToSession(cachedSession, rawLine);
+          if (!posted || posted.status === 401 || posted.status === 404 || posted.status === 503) {
+            cachedSession = null;
+            posted = null;
+          }
         } else {
           cachedSession = null;
           posted = null;
@@ -247,13 +264,31 @@ export async function runMcpBridgeCommand(
       }
     }
 
-    if (!hasId) {
+    if (!hasId || method === '') {
       return null;
     }
 
-    if (posted && posted.messages.length > 0 && cachedSession) {
+    if (posted && cachedSession) {
+      if (posted.status === 202) {
+        return null;
+      }
+      if (posted.messages.length > 0) {
+        return {
+          messages: posted.messages,
+          sessionKey: `${cachedSession.endpoint}|${String(cachedSession.sharesWorkbench)}`,
+        };
+      }
       return {
-        messages: posted.messages,
+        messages: [
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: parsed.id,
+            error: {
+              code: -32603,
+              message: `Lingua Desktop Local MCP returned HTTP ${posted.status} without a JSON-RPC payload.`,
+            },
+          }),
+        ],
         sessionKey: `${cachedSession.endpoint}|${String(cachedSession.sharesWorkbench)}`,
       };
     }
@@ -271,16 +306,21 @@ export async function runMcpBridgeCommand(
     const trimmed = rawLine.trim();
     if (!trimmed) return;
     queue = queue.then(async () => {
-      const outcome = await forwardLine(trimmed);
-      if (!outcome) return;
-      for (const msg of outcome.messages) {
-        const line = msg.endsWith('\n') ? msg : `${msg}\n`;
-        io.writeStdout(line);
+      try {
+        const outcome = await forwardLine(trimmed);
+        if (!outcome) return;
+        for (const msg of outcome.messages) {
+          const line = msg.endsWith('\n') ? msg : `${msg}\n`;
+          io.writeStdout(line);
+        }
+        if (lastSessionKey !== null && lastSessionKey !== outcome.sessionKey) {
+          io.writeStdout(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })}\n`);
+        }
+        lastSessionKey = outcome.sessionKey;
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        io.writeStderr(`lingua mcp: error forwarding message: ${detail}\n`);
       }
-      if (lastSessionKey !== null && lastSessionKey !== outcome.sessionKey) {
-        io.writeStdout(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })}\n`);
-      }
-      lastSessionKey = outcome.sessionKey;
     });
   });
 

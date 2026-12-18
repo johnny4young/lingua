@@ -76,18 +76,18 @@ function collectIo() {
 }
 
 describe('lingua mcp stdio bridge', () => {
-  it('parses SSE and plain JSON HTTP payloads cleanly', () => {
+  it('parses SSE and plain JSON HTTP payloads cleanly as single-line NDJSON', () => {
     expect(
       extractJsonRpcMessagesFromHttpResponse(
         'text/event-stream',
-        'event: message\ndata: {"jsonrpc":"2.0","id":1,\ndata: "result":{}}\n\nevent: message\ndata: {"jsonrpc":"2.0","id":2,"result":{}}\n\n'
+        'event: message\ndata: {"jsonrpc":"2.0","id":1,\ndata: "result":{"text":"  keep"}}\n\nevent: message\ndata: {"jsonrpc":"2.0","id":2,"result":{}}\n\n'
       )
     ).toEqual([
-      '{"jsonrpc":"2.0","id":1,\n"result":{}}',
+      '{"jsonrpc":"2.0","id":1,"result":{"text":"  keep"}}',
       '{"jsonrpc":"2.0","id":2,"result":{}}',
     ]);
     expect(
-      extractJsonRpcMessagesFromHttpResponse('application/json', '{"jsonrpc":"2.0","id":1}')
+      extractJsonRpcMessagesFromHttpResponse('application/json', '{\n  "jsonrpc": "2.0",\n  "id": 1\n}')
     ).toEqual(['{"jsonrpc":"2.0","id":1}']);
     expect(extractJsonRpcMessagesFromHttpResponse('application/json', '   ')).toEqual([]);
   });
