@@ -94,7 +94,7 @@ export function agentCommand({ agent, condition, prompt, workDir, skillsDir, mod
       if (/^[\w-]+$/u.test(name)) args.push('-c', `mcp_servers.${name}.enabled=false`);
     }
     if (model) args.push('--model', model);
-    args.push(prompt);
+    args.push('--', prompt);
     return { command: 'codex', args };
   }
   throw new Error(`Unknown agent ${agent}`);
@@ -187,7 +187,7 @@ function median(values) {
   return sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle];
 }
 
-/** One row per agent × condition: success rate and medians over finished runs. */
+/** One row per agent × condition: success rate and medians across recorded runs. */
 export function summarize(records) {
   const groups = new Map();
   for (const record of records) {

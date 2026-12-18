@@ -74,16 +74,17 @@ function stage(target, folders) {
   return target;
 }
 
-function verify(item, workDir) {
+function verify(item, workDir, goCache) {
   cpSync(path.join(item.dir, 'verify'), workDir, { recursive: true });
   const [command, ...args] = item.verify;
   const result = spawnSync(command, args, {
     cwd: workDir,
     encoding: 'utf8',
     timeout: VERIFY_TIMEOUT_MS,
-    env: { ...process.env, GOFLAGS: '-mod=mod' },
+    env: { ...process.env, ...(goCache ? { GOCACHE: goCache } : {}), GOFLAGS: '-mod=mod' },
   });
-  return { exitCode: result.status ?? -1, output: excerpt(`${result.stdout ?? ''}${result.stderr ?? ''}`) };
+  const errorLine = result.error ? `${result.error.message}\n` : '';
+  return { exitCode: result.status ?? -1, output: excerpt(`${errorLine}${result.stdout ?? ''}${result.stderr ?? ''}`) };
 }
 
 function runCheck(cases) {
@@ -123,6 +124,10 @@ function git(workDir, args) {
   });
 }
 
+function shellSingleQuote(value) {
+  return `'${value.replace(/'/gu, `'\\''`)}'`;
+}
+
 /** PATH entry with the repo's CLI as `lingua`, or a stub so a Homebrew install stays out of the shell condition. */
 function writeLinguaShim(binDir, condition) {
   mkdirSync(binDir, { recursive: true });
@@ -130,7 +135,7 @@ function writeLinguaShim(binDir, condition) {
   writeFileSync(
     shim,
     condition === 'lingua'
-      ? `#!/bin/sh\nexec node ${JSON.stringify(cliBundle)} "$@"\n`
+      ? `#!/bin/sh\nexec ${shellSingleQuote(process.execPath)} ${shellSingleQuote(cliBundle)} "$@"\n`
       : '#!/bin/sh\necho "lingua: command not found" >&2\nexit 127\n'
   );
   chmodSync(shim, 0o755);
@@ -143,26 +148,38 @@ function runAgent({ command, args, cwd, env, timeoutMs }) {
     let stdout = '';
     let stderr = '';
     let timedOut = false;
+    let killTimer = null;
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
     child.stdout.on('data', chunk => (stdout += chunk));
     child.stderr.on('data', chunk => (stderr += chunk));
     const kill = signal => {
+      if (child.pid === undefined) return;
       try {
         process.kill(-child.pid, signal);
       } catch {
         // Already gone.
       }
     };
+    const cleanupTimers = () => {
+      clearTimeout(timer);
+      if (killTimer !== null) {
+        clearTimeout(killTimer);
+        killTimer = null;
+      }
+    };
     const timer = setTimeout(() => {
       timedOut = true;
       kill('SIGTERM');
-      setTimeout(() => kill('SIGKILL'), 5_000).unref();
+      killTimer = setTimeout(() => kill('SIGKILL'), 5_000);
+      killTimer.unref();
     }, timeoutMs);
     child.on('error', error => {
-      clearTimeout(timer);
+      cleanupTimers();
       resolve({ exitCode: -1, stdout, stderr: `${stderr}${error.message}`, timedOut, durationMs: Date.now() - started });
     });
     child.on('close', code => {
-      clearTimeout(timer);
+      cleanupTimers();
       resolve({ exitCode: code ?? -1, stdout, stderr, timedOut, durationMs: Date.now() - started });
     });
   });
@@ -176,79 +193,85 @@ async function runMatrix(runs, options) {
   }
   const runId = new Date().toISOString().replace(/[:.]/gu, '-');
   // Outside the repository, so agents do not pick up Lingua's own CLAUDE.md or AGENTS.md.
-  const runRoot = path.join(process.env.XDG_CACHE_HOME ?? path.join(os.homedir(), '.cache'), 'lingua-bench', runId);
+  const cacheHome = process.env.XDG_CACHE_HOME?.trim() || path.join(os.homedir(), '.cache');
+  const benchCacheRoot = path.resolve(cacheHome, 'lingua-bench');
+  const runRoot = path.join(benchCacheRoot, runId);
   const outFile = path.resolve(options.out ?? path.join(repoRoot, 'output/bench', `${runId}.jsonl`));
-  const eventsDir = outFile.replace(/\.jsonl$/u, '.events');
+  const eventsDir = outFile.endsWith('.jsonl') ? `${outFile.slice(0, -6)}.events` : `${outFile}.events`;
+  mkdirSync(path.dirname(outFile), { recursive: true });
   mkdirSync(eventsDir, { recursive: true });
-  const goCache = path.join(os.tmpdir(), 'lingua-bench-go-cache');
+  const goCache = path.join(benchCacheRoot, 'go-cache');
   const bare = Boolean(process.env.ANTHROPIC_API_KEY);
   console.log(`run ${runId}: ${runs.length} run(s) → ${path.relative(repoRoot, outFile)}`);
 
-  for (const [index, run] of runs.entries()) {
-    const name = `${run.case.id}-${run.agent}-${run.condition}-${run.rep}`;
-    const workDir = stage(path.join(runRoot, name, 'work'), [path.join(run.case.dir, 'project')]);
-    const binDir = path.join(runRoot, name, 'bin');
-    writeLinguaShim(binDir, run.condition);
-    if (run.agent === 'codex' && run.condition === 'lingua') {
-      cpSync(path.join(skillsDir, 'lingua-verify'), path.join(workDir, '.agents/skills/lingua-verify'), {
-        recursive: true,
-      });
-    }
-    writeFileSync(path.join(workDir, '.gitignore'), '.agents/\n');
-    git(workDir, ['init', '-q']);
-    git(workDir, ['add', '-A']);
-    git(workDir, ['commit', '-q', '-m', 'case']);
+  try {
+    for (const [index, run] of runs.entries()) {
+      const name = `${run.case.id}-${run.agent}-${run.condition}-${run.rep}`;
+      const workDir = stage(path.join(runRoot, name, 'work'), [path.join(run.case.dir, 'project')]);
+      const binDir = path.join(runRoot, name, 'bin');
+      writeLinguaShim(binDir, run.condition);
+      if (run.agent === 'codex' && run.condition === 'lingua') {
+        cpSync(path.join(skillsDir, 'lingua-verify'), path.join(workDir, '.agents/skills/lingua-verify'), {
+          recursive: true,
+        });
+      }
+      git(workDir, ['init', '-q']);
+      appendFileSync(path.join(workDir, '.git/info/exclude'), '\n.agents/\n');
+      git(workDir, ['add', '-A']);
+      git(workDir, ['commit', '-q', '-m', 'case']);
 
-    const { command, args } = agentCommand({
-      agent: run.agent,
-      condition: run.condition,
-      prompt: run.case.prompt,
-      workDir,
-      skillsDir,
-      model: options.model,
-      bare,
-      codexMcpServers: run.agent === 'codex' ? codexMcpServers() : [],
-    });
-    const env = {
-      ...process.env,
-      PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
-      GOCACHE: goCache,
-      GOFLAGS: '-mod=mod',
-    };
-    const result = await runAgent({ command, args, cwd: workDir, env, timeoutMs: options.timeoutMs });
-    writeFileSync(path.join(eventsDir, `${name}.jsonl`), result.stdout);
-    const metrics = run.agent === 'claude' ? claudeMetrics(result.stdout) : codexMetrics(result.stdout);
-    const changed = git(workDir, ['status', '--porcelain']).stdout.split('\n').filter(Boolean).length;
-    const verdict = verify(run.case, workDir);
-    const record = {
-      runId,
-      case: run.case.id,
-      suite: run.case.suite,
-      language: run.case.language,
-      agent: run.agent,
-      condition: run.condition,
-      rep: run.rep,
-      success: verdict.exitCode === 0,
-      verifyExitCode: verdict.exitCode,
-      verifyOutput: verdict.output,
-      durationMs: result.durationMs,
-      timedOut: result.timedOut,
-      agentExitCode: result.exitCode,
-      filesChanged: changed,
-      ...metrics,
-      model: metrics.model ?? options.model ?? null,
-      stderr: excerpt(result.stderr),
-    };
-    appendFileSync(outFile, `${JSON.stringify(record)}\n`);
-    console.log(
-      `[${index + 1}/${runs.length}] ${name}: ${record.success ? 'pass' : 'fail'} · ${record.toolCalls} tool calls · ` +
-        `${record.inputTokens}/${record.outputTokens} tokens · ${(record.durationMs / 1000).toFixed(0)} s` +
-        (record.linguaCalls > 0 ? ` · lingua ×${record.linguaCalls}` : '') +
-        (record.timedOut ? ' · TIMEOUT' : '')
-    );
+      const { command, args } = agentCommand({
+        agent: run.agent,
+        condition: run.condition,
+        prompt: run.case.prompt,
+        workDir,
+        skillsDir,
+        model: options.model,
+        bare,
+        codexMcpServers: run.agent === 'codex' ? codexMcpServers() : [],
+      });
+      const env = {
+        ...process.env,
+        PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
+        GOCACHE: goCache,
+        GOFLAGS: '-mod=mod',
+      };
+      const result = await runAgent({ command, args, cwd: workDir, env, timeoutMs: options.timeoutMs });
+      writeFileSync(path.join(eventsDir, `${name}.jsonl`), result.stdout);
+      const metrics = run.agent === 'claude' ? claudeMetrics(result.stdout) : codexMetrics(result.stdout);
+      const changed = git(workDir, ['status', '--porcelain']).stdout.split('\n').filter(Boolean).length;
+      const verdict = verify(run.case, workDir, goCache);
+      const record = {
+        runId,
+        case: run.case.id,
+        suite: run.case.suite,
+        language: run.case.language,
+        agent: run.agent,
+        condition: run.condition,
+        rep: run.rep,
+        success: verdict.exitCode === 0,
+        verifyExitCode: verdict.exitCode,
+        verifyOutput: verdict.output,
+        durationMs: result.durationMs,
+        timedOut: result.timedOut,
+        agentExitCode: result.exitCode,
+        filesChanged: changed,
+        ...metrics,
+        model: metrics.model ?? options.model ?? null,
+        stderr: excerpt(result.stderr),
+      };
+      appendFileSync(outFile, `${JSON.stringify(record)}\n`);
+      console.log(
+        `[${index + 1}/${runs.length}] ${name}: ${record.success ? 'pass' : 'fail'} · ${record.toolCalls} tool calls · ` +
+          `${record.inputTokens}/${record.outputTokens} tokens · ${(record.durationMs / 1000).toFixed(0)} s` +
+          (record.linguaCalls > 0 ? ` · lingua ×${record.linguaCalls}` : '') +
+          (record.timedOut ? ' · TIMEOUT' : '')
+      );
+    }
+    report([outFile]);
+  } finally {
+    if (!options.keep) rmSync(runRoot, { recursive: true, force: true });
   }
-  if (!options.keep) rmSync(runRoot, { recursive: true, force: true });
-  report([outFile]);
 }
 
 function report(files) {
@@ -298,7 +321,9 @@ if (subcommand === 'report') {
   const reps = Number(values.reps);
   const timeoutMinutes = Number(values['timeout-min']);
   if (!Number.isInteger(reps) || reps < 1) fail('--reps must be a positive integer');
-  if (!(timeoutMinutes > 0)) fail('--timeout-min must be positive');
+  if (!Number.isFinite(timeoutMinutes) || timeoutMinutes <= 0 || timeoutMinutes * 60_000 > 2_147_483_647) {
+    fail('--timeout-min must be a positive finite number within timer limits');
+  }
   const matrix = buildMatrix(loadCases(casesDir), {
     agents: list(values.agent, AGENTS, 'agent'),
     conditions: list(values.condition, CONDITIONS, 'condition'),

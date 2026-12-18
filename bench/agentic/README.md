@@ -40,10 +40,11 @@ the solution. Results go to `output/bench/<run>.jsonl`, one line per run.
   and MCP servers stay out. With `ANTHROPIC_API_KEY` set it also passes `--bare`,
   which skips the user's `CLAUDE.md`; without it, the user-level `CLAUDE.md` still
   loads in both conditions.
-- Codex: `codex exec --sandbox workspace-write`. The user's `config.toml`
-  (instructions file, MCP servers, memories) applies to both conditions. The
-  skill is a repo-scoped copy in the work tree, so Codex can also read it as a
-  plain file; that reading shows up as extra input tokens in the `lingua`
+- Codex: `codex exec --sandbox workspace-write`. User-configured Codex MCP
+  servers are disabled via `-c mcp_servers.<name>.enabled=false`, while other
+  `config.toml` settings (instructions file, memories) apply to both conditions.
+  The skill is a repo-scoped copy in the work tree, so Codex can also read it as
+  a plain file; that reading shows up as extra input tokens in the `lingua`
   condition.
 
 Apart from that skill read, these leftovers affect both conditions equally, so

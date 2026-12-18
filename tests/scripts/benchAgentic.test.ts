@@ -99,11 +99,21 @@ describe('agentic benchmark commands', () => {
     expect(args.at(-1)).toBe('Fix it');
   });
 
-  it('turns off the user\'s Codex MCP servers', () => {
-    const { args } = agentCommand({ ...base, agent: 'codex', condition: 'shell', codexMcpServers: ['engram', 'code-memory', 'bad name'] });
-    expect(args).toEqual(expect.arrayContaining(['-c', 'mcp_servers.engram.enabled=false', '-c', 'mcp_servers.code-memory.enabled=false']));
+  it('turns off the user\'s Codex MCP servers with adjacent -c pairs and terminates options before prompt', () => {
+    const { args } = agentCommand({
+      ...base,
+      prompt: '- Fix leading dash prompt',
+      agent: 'codex',
+      condition: 'shell',
+      codexMcpServers: ['engram', 'code-memory', 'bad name'],
+    });
+    const configPairs: string[] = [];
+    for (let i = 0; i < args.length - 1; i += 1) {
+      if (args[i] === '-c') configPairs.push(args[i + 1]!);
+    }
+    expect(configPairs).toEqual(['mcp_servers.engram.enabled=false', 'mcp_servers.code-memory.enabled=false']);
     expect(args.join(' ')).not.toContain('bad name');
-    expect(args.at(-1)).toBe('Fix it');
+    expect(args.slice(-2)).toEqual(['--', '- Fix leading dash prompt']);
   });
 });
 
@@ -142,21 +152,22 @@ describe('agentic benchmark metrics', () => {
     });
   });
 
-  it('reads commands, file changes and per-turn tokens from Codex JSON events', () => {
+  it('reads commands, file changes and sums per-turn tokens from Codex JSON events', () => {
     const stdout = jsonl(
       { type: 'thread.started' },
       { type: 'item.completed', item: { type: 'command_execution', command: "bash -lc 'lingua run main.py'" } },
       { type: 'item.completed', item: { type: 'command_execution', command: 'python3 main.py' } },
       { type: 'item.completed', item: { type: 'file_change' } },
       { type: 'item.completed', item: { type: 'agent_message', text: 'done' } },
-      { type: 'turn.completed', usage: { input_tokens: 900, cached_input_tokens: 400, output_tokens: 70 } }
+      { type: 'turn.completed', usage: { input_tokens: 900, cached_input_tokens: 400, output_tokens: 70 } },
+      { type: 'turn.completed', usage: { input_tokens: 300, cached_input_tokens: 100, output_tokens: 30 } }
     );
     expect(codexMetrics(stdout)).toMatchObject({
       toolCalls: 3,
       linguaCalls: 1,
-      inputTokens: 900,
-      outputTokens: 70,
-      agentTurns: 1,
+      inputTokens: 1200,
+      outputTokens: 100,
+      agentTurns: 2,
       agentError: false,
     });
   });
@@ -211,6 +222,14 @@ describe('agentic benchmark CLI', () => {
     const result = spawnSync(process.execPath, [script, 'report', empty], { encoding: 'utf8' });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('no records to report');
+  });
+
+  it('rejects non-finite or overflowing --timeout-min values', () => {
+    for (const bad of ['Infinity', '999999']) {
+      const result = spawnSync(process.execPath, [script, 'run', '--dry-run', '--timeout-min', bad], { encoding: 'utf8' });
+      expect(result.status, bad).toBe(1);
+      expect(result.stderr, bad).toContain('--timeout-min');
+    }
   });
 
   it('prints the dry-run matrix for the committed cases', () => {
