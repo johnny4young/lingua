@@ -7,6 +7,7 @@ The format follows Keep a Changelog and groups changes by release.
 ## [Unreleased]
 
 ### Changed
+- Upgraded `i18next` to `^27.2.12` and `react-i18next` to `^18.0.3`.
 - Upgraded native DuckDB (`@duckdb/node-api`) to `2.0.1-r.1`, closing streaming results explicitly via `result.closeSync()` across Local SQL and `.duckdb` file connections, adding DuckDB 2.0 `EXPLAIN (ANALYZE, FORMAT JSON)`, `json_serialize_sql`, tuple/variant/`TIMESTAMPTZ_NS` compatibility, and canonicalizing `filesDir` error scrubbing for realpath resolution.
 - Upgraded Pyodide from `0.29.4` to maintenance release `0.29.5`, refreshed `runtime-assets.lock.json` integrity hashes, and bumped the service worker cache version to `v8` so web clients drop cached `0.29.4` runtime files.
 
