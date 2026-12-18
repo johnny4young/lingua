@@ -1,0 +1,7 @@
+{
+  "id": "go-batch-split",
+  "suite": "debug",
+  "language": "go",
+  "prompt": "`go run .` prints the priority batch and the remaining queue, but the remaining queue contains an item that was never queued. Find the bug and fix it.",
+  "verify": ["go", "test", "./..."]
+}

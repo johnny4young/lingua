@@ -47,6 +47,7 @@
     "performance:activation": "node ./scripts/measure-activation.mjs",
     "performance:baseline": "node ./scripts/performance-report.mjs --write-baseline",
     "check:performance": "node ./scripts/performance-report.mjs --check",
+    "bench:agentic": "node ./scripts/bench-agentic.mjs",
     "changelog:draft": "node ./scripts/changelog-draft.mjs",
     "changelog:check": "node ./scripts/changelog-check.mjs",
     "preflight": "node ./scripts/preflight.mjs",

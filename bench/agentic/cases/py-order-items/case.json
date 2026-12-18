@@ -1,0 +1,7 @@
+{
+  "id": "py-order-items",
+  "suite": "debug",
+  "language": "python",
+  "prompt": "`python3 main.py` packs two orders. The first one is right, but items go missing from the second order. Find the bug and fix it.",
+  "verify": ["python3", "verify_inventory.py"]
+}

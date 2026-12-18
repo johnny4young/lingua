@@ -248,3 +248,9 @@ The repository gates pin the portable contract:
 
 Run the root and website gates from [`DEVELOPMENT.md`](./DEVELOPMENT.md) before
 publishing a change to the plugin or CLI contract.
+
+Whether the skill actually helps agents is measured separately:
+[`bench/agentic/`](../bench/agentic/README.md) runs Claude Code and Codex
+headless on seeded-bug cases with and without the CLI and skill, and records
+success, tool calls, tokens and time. Run it before shipping a new
+agent-facing command.

@@ -1,0 +1,7 @@
+{
+  "id": "js-weekly-report",
+  "suite": "debug",
+  "language": "javascript",
+  "prompt": "The weekly report printed by `node report.js` is missing the most recent week. Find the bug and fix it. Do not change report.js.",
+  "verify": ["node", "verify_stats.mjs"]
+}
