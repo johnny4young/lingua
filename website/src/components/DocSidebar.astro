@@ -1,0 +1,111 @@
+---
+import type { CollectionEntry } from 'astro:content';
+import { DOC_GROUPS, docHref, docSlugFor, sortDocs } from '~/lib/docs';
+import { type Locale, localizePath, t } from '~/lib/i18n';
+
+interface Props {
+  entries: CollectionEntry<'docs'>[];
+  activeSlug: string;
+  locale: Locale;
+}
+
+const { entries, activeSlug, locale } = Astro.props;
+const copy = t(locale).docs;
+const sorted = sortDocs(entries);
+---
+
+<nav class="doc-nav-groups" aria-label={copy.navLabel}>
+  {
+    DOC_GROUPS.map((group) => {
+      const docs = sorted.filter((entry) => entry.data.section === group);
+      if (docs.length === 0) return null;
+      return (
+        <section>
+          <h2>{copy.groups[group]}</h2>
+          <ul>
+            {docs.map((entry) => {
+              const slug = docSlugFor(entry.id);
+              return (
+                <li>
+                  <a href={docHref(locale, slug)} aria-current={slug === activeSlug ? 'page' : undefined}>
+                    {entry.data.title}
+                  </a>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      );
+    })
+  }
+  <div class="cli-crosslink">
+    <p>{copy.cliCallout}</p>
+    <a href={localizePath(locale, '/cli')}>{copy.cliCalloutLink} →</a>
+  </div>
+</nav>
+
+<style>
+  .doc-nav-groups {
+    display: flex;
+    flex-direction: column;
+    gap: 1.15rem;
+  }
+  section h2 {
+    margin: 0 0 0.35rem;
+    color: var(--color-text-subtle);
+    font-family: var(--font-mono);
+    font-variation-settings: "MONO" 1;
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  ul {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  li a {
+    display: block;
+    padding: 0.46rem 0.65rem;
+    border-radius: var(--radius-sm);
+    color: var(--color-text-muted);
+    font-size: var(--text-small);
+    transition: color var(--duration-fast) var(--ease-out),
+      background var(--duration-fast) var(--ease-out);
+  }
+  li a:hover {
+    color: var(--color-text);
+    background: var(--color-bg-elevated);
+  }
+  li a[aria-current='page'] {
+    color: var(--color-accent);
+    font-weight: 600;
+    background: color-mix(in srgb, var(--color-accent-muted) 34%, transparent);
+  }
+  .cli-crosslink {
+    margin-top: 0.35rem;
+    padding: 0.85rem;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius);
+    background: color-mix(in srgb, var(--color-bg-sunken) 85%, transparent);
+  }
+  .cli-crosslink p {
+    margin: 0 0 0.4rem;
+    color: var(--color-text-muted);
+    font-size: var(--text-xs);
+    line-height: 1.45;
+  }
+  .cli-crosslink a {
+    color: var(--color-accent);
+    font-size: var(--text-xs);
+    font-weight: 650;
+  }
+  .cli-crosslink a:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+</style>

@@ -17,7 +17,7 @@
  * Error classification gives the operator one signal per request:
  *   - client   → bad input, user error, no oncall page
  *   - server   → bug in our code, page oncall on threshold breach
- *   - upstream → Lemon Squeezy / Resend / GitHub / D1 returned 5xx
+ *   - upstream → Polar / Resend / GitHub / D1 returned 5xx
  *   - storage  → D1 / KV failure (own infra)
  *
  * Pure module, no Hono import beyond the Context type — keeps it
@@ -59,8 +59,8 @@ const SENSITIVE_KEYS: ReadonlySet<string> = new Set(
     'auth',
     'cookie',
     'signature',
-    'lemonSqueezySignature',
-    'x-signature',
+    'polarSignature',
+    'webhook-signature',
     'jwk',
     'publicKeyJwk',
     'privateKey',
@@ -150,7 +150,7 @@ export function classifyError(err: unknown): ErrorClass {
   if (name === 'TypeError' && /fetch failed|network/i.test(message)) {
     return 'upstream';
   }
-  if (/\b(github|lemonsqueezy|lemon squeezy|resend)\b.*(5\d\d|timeout|unreachable)/i.test(message)) {
+  if (/\b(github|polar|resend)\b.*(5\d\d|timeout|unreachable)/i.test(message)) {
     return 'upstream';
   }
 
@@ -253,7 +253,7 @@ function routeNameFromPath(path: string): string {
   if (cleanPath === '/education/start') return 'education.start';
   if (cleanPath === '/education/confirm') return 'education.confirm';
   if (cleanPath === '/education/renew') return 'education.renew';
-  if (cleanPath === '/webhooks/lemonsqueezy') return 'webhooks.lemonsqueezy';
+  if (cleanPath === '/webhooks/polar') return 'webhooks.polar';
   return 'unknown';
 }
 

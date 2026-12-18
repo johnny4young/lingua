@@ -1,8 +1,9 @@
 ---
 title: Utilidades developer
 description: Los 31 paneles de formato, conversión, inspección, criptografía, visuales y tiempo incluidos en Lingua.
-order: 2
+order: 12
 section: reference
+keywords: [json, yaml, csv, sql formatter, regex, base64, jwt, hash, uuid, cron, timestamp, pipelines]
 ---
 
 Lingua incluye los paneles cotidianos que normalmente empujan un flujo de code runner hacia varias pestañas del navegador. Corren dentro de la app junto al editor y el panel de resultados.

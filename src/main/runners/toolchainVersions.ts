@@ -1,16 +1,13 @@
-import type { RustEditionPreference } from '../../shared/rustEdition';
-
 /**
- * Derives language version flags for temporary Go modules and single-file Rust
- * compiles from the detected toolchain version, with safe fallbacks when a
- * version probe is unavailable or unparseable.
+ * Derives language version flags for temporary Go modules from the detected
+ * toolchain version, with safe fallbacks when a version probe is unavailable or
+ * unparseable. The Rust edition lives in `src/shared/rustEdition.ts` so the CLI
+ * shares it.
  */
 
 const DEFAULT_GO_MOD_VERSION = '1.21';
 const GO_PROBE_TIMEOUT_MS = 5_000;
 const GO_DOWNLOAD_TIMEOUT_MS = 120_000;
-const FALLBACK_RUST_EDITION = '2021';
-const MODERN_RUST_EDITION = '2024';
 
 /**
  * Extract the `X.Y` language version from `go version` output (e.g.
@@ -53,27 +50,4 @@ export function goProbeTimeoutMs(userEnv?: Readonly<Record<string, string>>): nu
 export function userGoToolchain(userEnv?: Readonly<Record<string, string>>): string {
   const value: unknown = userEnv?.GOTOOLCHAIN;
   return typeof value === 'string' ? value.trim() : '';
-}
-
-/** The edition picked in Settings, or the one the detected `rustc` supports. */
-export function resolveRustEdition(preference: RustEditionPreference, version?: string): '2021' | '2024' {
-  return preference === 'auto' ? rustEditionFromProbe(version) : preference;
-}
-
-/**
- * Select `--edition 2024` when `rustc --version` reports 1.85 or newer
- * (when Rust 2024 stabilized), falling back to `2021` for older or unknown toolchains.
- */
-export function rustEditionFromProbe(version?: string): '2021' | '2024' {
-  if (!version) return FALLBACK_RUST_EDITION;
-  const match = /\brustc\s+(\d+)\.(\d+)/u.exec(version);
-  if (!match) return FALLBACK_RUST_EDITION;
-  const major = Number(match[1]);
-  const minor = Number(match[2]);
-  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor)) {
-    return FALLBACK_RUST_EDITION;
-  }
-  return major > 1 || (major === 1 && minor >= 85)
-    ? MODERN_RUST_EDITION
-    : FALLBACK_RUST_EDITION;
 }

@@ -26,7 +26,15 @@ const TIERS = copy.home.pricingTeaser.tiers;
             {tier.tag && <span class="tier-tag">{tier.tag}</span>}
           </div>
           <h3>{tier.name}</h3>
-          <p class="tier-price">{tier.price}</p>
+          <p class="tier-price">
+            <span>{tier.price}</span>
+            {'originalPrice' in tier && tier.originalPrice && (
+              <del class="tier-price-original">
+                <span class="sr-only">{copy.pricing.table.regularPriceLabel} </span>
+                {tier.originalPrice}
+              </del>
+            )}
+          </p>
           <p class="tier-desc">{tier.desc}</p>
         </article>
       ))
@@ -111,11 +119,21 @@ const TIERS = copy.home.pricingTeaser.tiers;
     margin: 0 0 0.45rem;
   }
   .tier-price {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.45rem;
     font-family: var(--font-mono);
     font-variation-settings: "MONO" 1;
     color: var(--color-accent);
     margin: 0 0 0.75rem;
     font-size: 1rem;
+  }
+  .tier-price-original {
+    color: var(--color-text-subtle);
+    font-size: var(--text-small);
+    text-decoration: line-through;
+    text-decoration-thickness: 1.5px;
   }
   .tier-desc {
     color: var(--color-text-muted);
