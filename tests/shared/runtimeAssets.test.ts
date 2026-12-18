@@ -62,7 +62,7 @@ describe('runtime-assets.lock.json integrity', () => {
         packageJson.version
       );
       // Source URL must mention the package version, but the format
-      // varies per CDN: Pyodide uses `/v0.29.4/`, jsdelivr's npm-mode
+      // varies per CDN: Pyodide uses `/v<version>/`, jsdelivr's npm-mode
       // URL for Ruby uses `@2.9.3-2.9.4`. Either path counts as
       // version-pinned integrity.
       expect(
@@ -141,5 +141,27 @@ describe('runtime-assets.lock.json integrity', () => {
     const allDeps = { ...pkg.dependencies, ...pkg.devDependencies };
     expect(allDeps['@ruby/3.4-wasm-wasi']).toBe(RUNTIME_ASSETS.ruby.version);
     expect(allDeps['@ruby/wasm-wasi']).toBe(RUNTIME_ASSETS.ruby.version);
+  });
+
+  it('keeps public docs and website Pyodide version callouts aligned with RUNTIME_ASSETS', async () => {
+    const expected = RUNTIME_ASSETS.pyodide.version;
+    const files = [
+      'docs/RUNTIME_ASSETS_ADR.md',
+      'website/src/pages/features.astro',
+      'website/src/pages/security.astro',
+      'website/src/pages/es/security.astro',
+      'website/src/lib/featureSnippets.ts',
+      'website/src/i18n/en.ts',
+      'website/src/i18n/es.ts',
+      'website/src/components/features/LanguageDeepDive.astro',
+    ];
+    for (const rel of files) {
+      const content = await readFile(path.join(repoRoot, rel), 'utf8');
+      const matches = [...content.matchAll(/Pyodide v(\d+\.\d+\.\d+)/g)];
+      expect(matches.length, `${rel} should mention Pyodide version`).toBeGreaterThan(0);
+      for (const match of matches) {
+        expect(match[1], `${rel} has stale Pyodide version ${match[0]}`).toBe(expected);
+      }
+    }
   });
 });
