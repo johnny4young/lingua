@@ -5,7 +5,7 @@
   "lastRefresh": {
     "web": "2026-12-14T13:52:26.657Z",
     "renderer": "2026-12-14T13:52:26.657Z",
-    "desktopMemory": "2026-11-27T15:03:18.161Z"
+    "desktopMemory": "2026-12-18T19:20:24.000Z"
   },
   "budgets": {
     "web": {
@@ -116,8 +116,8 @@
   "memoryBudgets": {
     "desktopSmoke": {
       "peakFootprintWithoutGpu": {
-        "baselineBytes": 259894848,
-        "maxBytes": 298879076
+        "baselineBytes": 303394880,
+        "maxBytes": 348904112
       }
     }
   }

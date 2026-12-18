@@ -6,6 +6,8 @@ The format follows Keep a Changelog and groups changes by release.
 
 ## [Unreleased]
 
+### Changed
+- Upgraded Electron to `45.7.0` (and raised the `node-abi` floor to `^4.43.0` for desktop packaging).
 ### Added
 - Desktop builds now let you detach any Developer Utility into a compact standalone pop-out window (from the Utilities workspace tab header, the quick modal footer, or individual tool rows) with an optional always-on-top toggle, live theme and locale synchronization, persistence across main-window closes, and clean `?utility-popout=<id>` standalone route support on web.
 - Integrated project terminal scrollback search (`@xterm/addon-search`): press `Cmd+F` (macOS) or `Ctrl+F` (Windows/Linux), or use the terminal header Search icon, to search terminal output with live match highlighting, match counts, case-sensitivity and regex toggles, `Enter`/`Shift+Enter` navigation, and `Esc` focus restoration without blocking `Cmd/Ctrl+Shift+F` project search.
