@@ -12,18 +12,35 @@
     turnstileLoader = new Promise((resolve, reject) => {
       const existing = document.querySelector(`script[src="${TURNSTILE_SRC}"]`);
       if (existing) {
-        existing.addEventListener(
-          'load',
-          () => {
-            if (window.turnstile) resolve(window.turnstile);
-            else reject(new Error('Turnstile API unavailable'));
-          },
-          { once: true }
-        );
-        existing.addEventListener('error', () => reject(new Error('Turnstile script failed to load')), {
-          once: true,
-        });
-        return;
+        if (existing.dataset.turnstileState === 'error') {
+          existing.remove();
+        } else {
+          existing.addEventListener(
+            'load',
+            () => {
+              if (window.turnstile && typeof window.turnstile.render === 'function') {
+                resolve(window.turnstile);
+              } else {
+                existing.dataset.turnstileState = 'error';
+                existing.remove();
+                turnstileLoader = null;
+                reject(new Error('Turnstile API unavailable'));
+              }
+            },
+            { once: true }
+          );
+          existing.addEventListener(
+            'error',
+            () => {
+              existing.dataset.turnstileState = 'error';
+              existing.remove();
+              turnstileLoader = null;
+              reject(new Error('Turnstile script failed to load'));
+            },
+            { once: true }
+          );
+          return;
+        }
       }
 
       const script = document.createElement('script');
@@ -34,8 +51,11 @@
         'load',
         () => {
           if (window.turnstile && typeof window.turnstile.render === 'function') {
+            script.dataset.turnstileState = 'loaded';
             resolve(window.turnstile);
           } else {
+            script.dataset.turnstileState = 'error';
+            script.remove();
             turnstileLoader = null;
             reject(new Error('Turnstile API unavailable'));
           }
@@ -45,6 +65,8 @@
       script.addEventListener(
         'error',
         () => {
+          script.dataset.turnstileState = 'error';
+          script.remove();
           turnstileLoader = null;
           reject(new Error('Turnstile script failed to load'));
         },
@@ -56,9 +78,10 @@
     return turnstileLoader;
   }
 
-  function renderStatus(el, state, prefix, linkLabel, suffix) {
+  function renderStatus(el, state, prefix, linkLabel, suffix, reason = '') {
     if (!(el instanceof HTMLElement)) return;
     el.dataset.state = state;
+    el.dataset.reason = reason;
     el.replaceChildren();
     if (!prefix && !linkLabel && !suffix) return;
 
@@ -98,7 +121,19 @@
     let widgetId = null;
     let turnstileToken = '';
     let turnstileMounting = false;
+    let turnstileFailed = false;
     let submitting = false;
+
+    function showTurnstileError() {
+      renderStatus(
+        statusEl,
+        'error',
+        form.dataset.turnstileErrorPrefix || 'Verification failed to load. Follow releases via ',
+        rssLabel,
+        form.dataset.turnstileErrorSuffix || '.',
+        'turnstile'
+      );
+    }
 
     function currentTheme() {
       return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
@@ -112,13 +147,18 @@
       loadTurnstileScript()
         .then((turnstile) => {
           widgetSlot.hidden = false;
-          widgetId = turnstile.render(widgetSlot, {
+          const renderedId = turnstile.render(widgetSlot, {
             sitekey: siteKey,
             theme: currentTheme(),
             language: lang,
             callback(token) {
               turnstileToken = token || '';
-              if (statusEl instanceof HTMLElement && statusEl.dataset.state === 'info') {
+              if (
+                turnstileFailed ||
+                (statusEl instanceof HTMLElement &&
+                  (statusEl.dataset.state === 'info' || statusEl.dataset.reason === 'turnstile'))
+              ) {
+                turnstileFailed = false;
                 renderStatus(statusEl, 'idle', '', '', '');
               }
             },
@@ -127,25 +167,22 @@
             },
             'error-callback'() {
               turnstileToken = '';
-              renderStatus(
-                statusEl,
-                'error',
-                form.dataset.turnstileErrorPrefix || 'Verification failed to load. Follow releases via ',
-                rssLabel,
-                form.dataset.turnstileErrorSuffix || '.'
-              );
+              turnstileFailed = true;
+              showTurnstileError();
             },
           });
+          if (renderedId === undefined || renderedId === null) {
+            throw new Error('Turnstile widget failed to mount');
+          }
+          widgetId = renderedId;
+          turnstileFailed = false;
+          turnstileMounting = false;
         })
         .catch(() => {
           turnstileMounting = false;
-          renderStatus(
-            statusEl,
-            'error',
-            form.dataset.turnstileErrorPrefix || 'Verification failed to load. Follow releases via ',
-            rssLabel,
-            form.dataset.turnstileErrorSuffix || '.'
-          );
+          turnstileFailed = true;
+          if (widgetId === null) widgetSlot.hidden = true;
+          showTurnstileError();
         });
     }
 
@@ -187,6 +224,12 @@
       }
 
       if (!turnstileToken) {
+        if (turnstileFailed) {
+          if (widgetId !== null) resetTurnstile();
+          else ensureTurnstile();
+          showTurnstileError();
+          return;
+        }
         ensureTurnstile();
         renderStatus(
           statusEl,

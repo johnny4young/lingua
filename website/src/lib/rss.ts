@@ -21,9 +21,12 @@ export interface BuildRssOptions {
   language?: string;
 }
 
-const RELEASE_HEADING_RE = /^##\s+\[([^\]]+)\](?:\s*[—–-]\s*(\d{4}-\d{2}-\d{2}))?\s*$/u;
+const ANY_H2_RE = /^##\s+(.*)$/u;
+const RELEASE_HEADING_RE = /^##\s+\[([^\]]+)\](?:\s*[—–-]\s*(.+?))?\s*$/u;
 const SECTION_HEADING_RE = /^###\s+(.+?)\s*$/u;
-const BULLET_RE = /^-\s+(.*)$/u;
+const BULLET_RE = /^[-*]\s+(.*)$/u;
+const INDENTED_BULLET_RE = /^\s+[-*]\s+(.*)$/u;
+const REF_LINK_DEF_RE = /^\[[^\]]+\]:\s+\S+/u;
 const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/u;
 
 export function escapeXml(value: string): string {
@@ -100,7 +103,7 @@ function finalizeDraft(draft: DraftRelease, siteUrl: string, channelPath: string
     .join('');
 
   const looseHtml =
-    sectionHtml === '' && draft.looseLines.length > 0
+    draft.looseLines.length > 0
       ? draft.looseLines.map(line => `<p>${renderInlineHtml(line)}</p>`).join('')
       : '';
 
@@ -110,7 +113,7 @@ function finalizeDraft(draft: DraftRelease, siteUrl: string, channelPath: string
     pubDate: formatRfc822Date(draft.date),
     title: `${SITE.name} v${draft.version}`,
     link,
-    descriptionHtml: sectionHtml || looseHtml || `<p>Release v${escapeXml(draft.version)}.</p>`,
+    descriptionHtml: `${looseHtml}${sectionHtml}` || `<p>Release v${escapeXml(draft.version)}.</p>`,
   };
 }
 
@@ -125,29 +128,35 @@ export function parseChangelogForRss(
   let currentSection: { heading: string; items: string[] } | null = null;
 
   for (const line of lines) {
-    const headingMatch = line.match(RELEASE_HEADING_RE);
-    if (headingMatch) {
+    if (ANY_H2_RE.test(line)) {
       if (current) {
         items.push(finalizeDraft(current, siteUrl, channelPath));
       }
+      current = null;
+      currentSection = null;
+
+      const headingMatch = line.match(RELEASE_HEADING_RE);
+      if (!headingMatch) continue;
+
       const rawVersion = headingMatch[1]?.trim() ?? '';
-      const isoDate = headingMatch[2]?.trim() ?? '';
-      if (!rawVersion || rawVersion.toLowerCase() === 'unreleased' || !isoDate) {
-        current = null;
-        currentSection = null;
+      const rawDate = (headingMatch[2] ?? '').replace(/\s*\[YANKED\]\s*$/iu, '').trim();
+      if (!rawVersion || rawVersion.toLowerCase() === 'unreleased' || !rawDate) {
         continue;
       }
+      // Fail closed on malformed release dates instead of silently dropping or merging.
+      formatRfc822Date(rawDate);
       current = {
         version: rawVersion.replace(/^v/iu, ''),
-        date: isoDate,
+        date: rawDate,
         sections: [],
         looseLines: [],
       };
-      currentSection = null;
       continue;
     }
 
     if (!current) continue;
+
+    if (REF_LINK_DEF_RE.test(line.trim())) continue;
 
     const sectionMatch = line.match(SECTION_HEADING_RE);
     if (sectionMatch?.[1]) {
@@ -166,9 +175,23 @@ export function parseChangelogForRss(
       continue;
     }
 
+    const indentedBulletMatch = line.match(INDENTED_BULLET_RE);
+    if (indentedBulletMatch?.[1] !== undefined) {
+      if (!currentSection) {
+        currentSection = { heading: 'Changes', items: [] };
+        current.sections.push(currentSection);
+      }
+      currentSection.items.push(indentedBulletMatch[1].trim());
+      continue;
+    }
+
     const trimmed = line.trim();
     if (trimmed.length > 0) {
-      current.looseLines.push(trimmed);
+      if (/^\s+/u.test(line) && currentSection && currentSection.items.length > 0) {
+        currentSection.items[currentSection.items.length - 1] += ` ${trimmed}`;
+      } else {
+        current.looseLines.push(trimmed);
+      }
     }
   }
 
