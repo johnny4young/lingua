@@ -325,6 +325,10 @@ Replay is intentionally fail-closed:
   substituting Node. TypeScript uses Node type stripping (Node 26), so
   annotated source runs as recorded; Node picks CommonJS or ESM for
   TypeScript `node` mode, and `worker` mode stays CommonJS.
+- Rust Capsules compile with `--edition 2024` when `rustc` reports 1.85 or
+  newer and `--edition 2021` otherwise, matching `lingua run` and the desktop
+  app's Auto setting. The CLI always uses that Auto rule, so a Capsule recorded
+  on desktop with a fixed edition may replay differently.
 - A missing host runtime exits with code 3 instead of pretending the replay
   completed.
 - A successful replay may still report `comparison.matches: false`; output
@@ -374,7 +378,9 @@ browser Worker. Only replay Capsules from sources you trust.
 Executes a source file or a conventional project root through installed host
 toolchains. Commands are spawned as argument vectors without a shell. Supported
 file types are JavaScript, TypeScript (Node type stripping), Python, Go, Rust,
-Ruby, and Lua:
+Ruby, and Lua. A single Rust file compiles with `--edition 2024` when `rustc`
+reports 1.85 or newer and `--edition 2021` otherwise, the same rule as the
+desktop app's Auto setting:
 
 ```bash
 lingua run ./scripts/check.ts -- --verbose

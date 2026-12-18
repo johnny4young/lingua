@@ -131,7 +131,7 @@ async function main() {
       errors
     );
   }
-  for (const price of ['$5', '$59', '$3'])
+  for (const price of ['$5', '$59', '$7'])
     requireText(pricing, price, 'docs/press-kit/pricing-one-pager.md', errors);
   requireText(pricing, '| Team', 'docs/press-kit/pricing-one-pager.md', errors);
 

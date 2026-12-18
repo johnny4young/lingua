@@ -57,9 +57,10 @@ await build({
   format: 'cjs',
   platform: 'node',
   target: 'node26',
-  // Tree-shake aggressively; the shared adapters + capsule schema
-  // are small but no reason to ship dead code.
-  minify: false,
+  // Minified to keep room under the soft cap for new commands;
+  // keepNames keeps class and function names readable in stack traces.
+  minify: true,
+  keepNames: true,
   sourcemap: false,
   // Replace the build-time version placeholder + inject the minified
   // utility worker source for off-main-thread execution.
@@ -92,9 +93,9 @@ const stats = statSync(outFile);
 const sizeKb = (stats.size / 1024).toFixed(1);
 console.log(`[build-cli] wrote ${path.relative(repoRoot, outFile)} (${sizeKb} KiB)`);
 
-// Defensive bundle-size budget: warn loudly if the unminified artifact grows
+// Defensive bundle-size budget: warn loudly if the minified artifact grows
 // past 2.5 MiB. The command/runtime surface plus undici (for `http run`) and
-// the minified utility worker bundle is about 2.0 MiB unminified.
+// the minified utility worker bundle fits comfortably within this cap.
 const SOFT_CAP_BYTES = 2_500 * 1024;
 if (stats.size > SOFT_CAP_BYTES) {
   console.warn(
