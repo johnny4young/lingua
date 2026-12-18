@@ -1,9 +1,11 @@
 /** Playwright-only deterministic evidence surface for the project terminal. */
 
 import { useTranslation } from 'react-i18next';
+import { useAppTheme } from '../hooks/useAppTheme';
 import { BottomPanel } from '../components/Layout/BottomPanel';
 
 export function ProjectTerminalE2eFixture() {
+  useAppTheme();
   const { t } = useTranslation();
   return (
     <main className="fixed inset-0 flex min-h-0 flex-col overflow-hidden bg-background p-6">

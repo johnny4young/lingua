@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Play, Search, ShieldCheck, Square } from 'lucide-react';
 import { Terminal as XtermTerminal } from '@xterm/xterm';
@@ -10,12 +10,19 @@ import {
   isValidTerminalRegex,
   loadProjectTerminalAddons,
   type ProjectTerminalSearchHandle,
+  type ProjectTerminalWebglHandle,
 } from './terminalAddons';
+import {
+  DEFAULT_TERMINAL_FONT_SIZE,
+  resolveProjectTerminalAppearance,
+  type ProjectTerminalAppearance,
+} from './terminalTheme';
 import { TerminalSearchBar, type TerminalSearchMatchState } from './TerminalSearchBar';
 import { registerE2eProjectTerminalReader } from '../../testing/e2eHooks';
 import type { ProjectTerminalBinding } from '../../stores/projectTerminalStore';
 import { useProjectTerminalStore } from '../../stores/projectTerminalStore';
 import { projectTerminalStream } from '../../stores/projectTerminalStream';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { PROJECT_TERMINAL_FLOW_LOW_WATERMARK_CHARS } from '../../../shared/projectTerminal';
 
 interface ProjectTerminalPanelProps {
@@ -48,7 +55,8 @@ function clamp(value: number, min: number, max: number): number {
 
 function estimateInitialDimensions(
   host: HTMLElement | null,
-  includesHeaderChrome: boolean
+  includesHeaderChrome: boolean,
+  fontSize = DEFAULT_TERMINAL_FONT_SIZE
 ): { cols: number; rows: number } {
   if (!host || host.clientWidth <= 0 || host.clientHeight <= 0) {
     return { cols: INITIAL_COLUMNS, rows: INITIAL_ROWS };
@@ -61,9 +69,10 @@ function estimateInitialDimensions(
   if (usableWidth <= 0 || usableHeight <= 0) {
     return { cols: INITIAL_COLUMNS, rows: INITIAL_ROWS };
   }
+  const scale = fontSize / DEFAULT_TERMINAL_FONT_SIZE;
   return {
-    cols: clamp(Math.floor(usableWidth / APPROX_CELL_WIDTH_PX), MIN_COLUMNS, MAX_COLUMNS),
-    rows: clamp(Math.floor(usableHeight / APPROX_CELL_HEIGHT_PX), MIN_ROWS, MAX_ROWS),
+    cols: clamp(Math.floor(usableWidth / (APPROX_CELL_WIDTH_PX * scale)), MIN_COLUMNS, MAX_COLUMNS),
+    rows: clamp(Math.floor(usableHeight / (APPROX_CELL_HEIGHT_PX * scale)), MIN_ROWS, MAX_ROWS),
   };
 }
 
@@ -77,7 +86,9 @@ export function ProjectTerminalPanel({
   const panelRef = useRef<HTMLElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<XtermTerminal | null>(null);
+  const webglRef = useRef<ProjectTerminalWebglHandle | null>(null);
   const searchRef = useRef<ProjectTerminalSearchHandle | null>(null);
+  const appliedAppearanceRef = useRef<ProjectTerminalAppearance | null>(null);
   const mountedSessionRef = useRef<string | null>(null);
   const autoFocusRef = useRef(autoFocus);
   const visibleRef = useRef(visible);
@@ -90,7 +101,24 @@ export function ProjectTerminalPanel({
   const [searchMatches, setSearchMatches] = useState<TerminalSearchMatchState>(EMPTY_SEARCH_MATCHES);
   const [searchFocusTick, setSearchFocusTick] = useState(0);
   const searchOpenRef = useRef(false);
+  const searchQueryRef = useRef('');
+  const searchCaseSensitiveRef = useRef(false);
+  const searchRegexRef = useRef(false);
   const openSearchRef = useRef<() => void>(() => undefined);
+  const theme = useSettingsStore(state => state.theme);
+  const editorTheme = useSettingsStore(state => state.editorTheme);
+  const editorFontSize = useSettingsStore(state => state.fontSize);
+  const editorFontFamily = useSettingsStore(state => state.fontFamily);
+  const appearance = useMemo(
+    () =>
+      resolveProjectTerminalAppearance({
+        theme,
+        editorTheme,
+        fontFamily: editorFontFamily,
+        fontSize: editorFontSize,
+      }),
+    [editorFontFamily, editorFontSize, editorTheme, theme]
+  );
   const isMac = window.lingua?.platform === 'darwin';
   const invalidSearchRegex =
     searchRegex && searchQuery.length > 0 && !isValidTerminalRegex(searchQuery);
@@ -130,13 +158,17 @@ export function ProjectTerminalPanel({
   }, [terminalVisible]);
 
   const handleStart = useCallback(() => {
-    const { cols, rows } = estimateInitialDimensions(emptyHostRef.current, true);
+    const { cols, rows } = estimateInitialDimensions(emptyHostRef.current, true, appearance.fontSize);
     void start(binding, cols, rows);
-  }, [binding, start]);
+  }, [appearance.fontSize, binding, start]);
 
   const handleRestart = useCallback(async () => {
     const target = containerRef.current ?? panelRef.current;
-    const { cols, rows } = estimateInitialDimensions(target, target !== containerRef.current);
+    const { cols, rows } = estimateInitialDimensions(
+      target,
+      target !== containerRef.current,
+      appearance.fontSize
+    );
     searchOpenRef.current = false;
     setSearchOpen(false);
     setSearchMatches(EMPTY_SEARCH_MATCHES);
@@ -146,7 +178,7 @@ export function ProjectTerminalPanel({
     await useProjectTerminalStore
       .getState()
       .start(binding, cols, rows);
-  }, [binding, reset, stop]);
+  }, [appearance.fontSize, binding, reset, stop]);
 
   const runTerminalSearch = useCallback(
     (
@@ -185,6 +217,12 @@ export function ProjectTerminalPanel({
   useEffect(() => {
     openSearchRef.current = handleOpenSearch;
   }, [handleOpenSearch]);
+
+  useEffect(() => {
+    searchQueryRef.current = searchQuery;
+    searchCaseSensitiveRef.current = searchCaseSensitive;
+    searchRegexRef.current = searchRegex;
+  }, [searchCaseSensitive, searchQuery, searchRegex]);
 
   const handleCloseSearch = useCallback(() => {
     searchOpenRef.current = false;
@@ -233,52 +271,38 @@ export function ProjectTerminalPanel({
   useEffect(() => {
     if (!terminalVisible || !containerRef.current) return;
     const container = containerRef.current;
+    const initialAppearance = resolveProjectTerminalAppearance(useSettingsStore.getState());
     const terminal = new XtermTerminal({
       allowProposedApi: true,
       convertEol: false,
       cursorBlink: true,
       cursorStyle: 'bar',
-      fontFamily: '"JetBrains Mono", ui-monospace, SFMono-Regular, monospace',
-      fontSize: 12,
+      fontFamily: initialAppearance.fontFamily,
+      fontSize: initialAppearance.fontSize,
       lineHeight: 1.25,
+      minimumContrastRatio: 4.5,
       scrollback: 5_000,
-      theme: {
-        background: '#070a0b',
-        foreground: '#d7e0df',
-        cursor: '#5eead4',
-        cursorAccent: '#070a0b',
-        selectionBackground: '#164e63',
-        black: '#111827',
-        red: '#fb7185',
-        green: '#4ade80',
-        yellow: '#facc15',
-        blue: '#60a5fa',
-        magenta: '#c084fc',
-        cyan: '#22d3ee',
-        white: '#e5e7eb',
-        brightBlack: '#6b7280',
-        brightRed: '#fda4af',
-        brightGreen: '#86efac',
-        brightYellow: '#fde047',
-        brightBlue: '#93c5fd',
-        brightMagenta: '#d8b4fe',
-        brightCyan: '#67e8f9',
-        brightWhite: '#f9fafb',
-      },
+      theme: initialAppearance.xtermTheme,
     });
+    appliedAppearanceRef.current = initialAppearance;
     const fitAddon = new FitAddon();
     terminal.loadAddon(fitAddon);
     loadProjectTerminalAddons(terminal);
     terminal.open(container);
-    const search = attachProjectTerminalSearch(terminal, event => {
-      setSearchMatches({ resultIndex: event.resultIndex, resultCount: event.resultCount });
-    });
+    const search = attachProjectTerminalSearch(
+      terminal,
+      event => {
+        setSearchMatches({ resultIndex: event.resultIndex, resultCount: event.resultCount });
+      },
+      { decorations: initialAppearance.searchDecorations }
+    );
     searchRef.current = search;
     const webgl = attachProjectTerminalWebgl(terminal, {
       onFallback: () => {
         container.dataset.renderer = 'dom';
       },
     });
+    webglRef.current = webgl;
     container.dataset.renderer = webgl.active ? 'webgl' : 'dom';
     registerE2eProjectTerminalReader(() => {
       const active = terminal.buffer?.active;
@@ -428,7 +452,33 @@ export function ProjectTerminalPanel({
       fit();
       if (autoFocusRef.current && visibleRef.current && !searchOpenRef.current) terminal.focus();
     });
+    let fontSyncCancelled = false;
+    if (typeof document !== 'undefined' && document.fonts && document.fonts.status !== 'loaded') {
+      const targetFamily = initialAppearance.fontFamily;
+      const fontLoads =
+        typeof document.fonts.load === 'function'
+          ? [
+              document.fonts.load(`${initialAppearance.fontSize}px ${targetFamily}`),
+              document.fonts.load(`bold ${initialAppearance.fontSize}px ${targetFamily}`),
+            ]
+          : [];
+      void Promise.allSettled([...fontLoads, document.fonts.ready]).then(() => {
+        if (
+          fontSyncCancelled ||
+          disposed ||
+          appliedAppearanceRef.current?.fontFamily !== targetFamily
+        ) {
+          return;
+        }
+        // Toggle fontFamily so xterm re-measures character cell metrics once the webfont settles.
+        terminal.options.fontFamily = 'monospace';
+        terminal.options.fontFamily = targetFamily;
+        webgl.clearTextureAtlas();
+        scheduleFit();
+      });
+    }
     return () => {
+      fontSyncCancelled = true;
       if (resizeFrameId !== null) cancelAnimationFrame(resizeFrameId);
       scheduleFitRef.current = null;
       cancelPendingWrites();
@@ -446,12 +496,77 @@ export function ProjectTerminalPanel({
       search.dispose();
       searchRef.current = null;
       webgl.dispose();
+      webglRef.current = null;
+      appliedAppearanceRef.current = null;
       fitAddon.dispose();
       terminal.dispose();
       terminalRef.current = null;
       mountedSessionRef.current = null;
     };
   }, [ack, resize, terminalVisible, write]);
+
+  // Apply Lingua theme and typography changes live without restarting the PTY.
+  useEffect(() => {
+    const terminal = terminalRef.current;
+    const previous = appliedAppearanceRef.current;
+    if (!terminal || !previous) return;
+    const themeChanged = previous.id !== appearance.id;
+    const decorationsChanged = previous.searchDecorations !== appearance.searchDecorations;
+    const fontFamilyChanged = previous.fontFamily !== appearance.fontFamily;
+    const fontSizeChanged = previous.fontSize !== appearance.fontSize;
+    if (!themeChanged && !fontFamilyChanged && !fontSizeChanged) return;
+
+    if (themeChanged) {
+      terminal.options.theme = appearance.xtermTheme;
+    }
+    if (decorationsChanged) {
+      searchRef.current?.setDecorations(appearance.searchDecorations);
+      if (searchOpenRef.current && searchQueryRef.current) {
+        runTerminalSearch(
+          'next',
+          searchQueryRef.current,
+          searchCaseSensitiveRef.current,
+          searchRegexRef.current,
+          true
+        );
+      }
+    }
+    if (fontFamilyChanged) terminal.options.fontFamily = appearance.fontFamily;
+    if (fontSizeChanged) terminal.options.fontSize = appearance.fontSize;
+
+    appliedAppearanceRef.current = appearance;
+    webglRef.current?.clearTextureAtlas();
+    if (!fontFamilyChanged && !fontSizeChanged) return;
+
+    scheduleFitRef.current?.();
+    if (!fontFamilyChanged || typeof document === 'undefined' || !document.fonts) return;
+
+    let cancelled = false;
+    const targetFamily = appearance.fontFamily;
+    const fontLoads =
+      typeof document.fonts.load === 'function'
+        ? [
+            document.fonts.load(`${appearance.fontSize}px ${targetFamily}`),
+            document.fonts.load(`bold ${appearance.fontSize}px ${targetFamily}`),
+          ]
+        : [];
+    void Promise.allSettled([...fontLoads, document.fonts.ready]).then(() => {
+      if (
+        cancelled ||
+        terminalRef.current !== terminal ||
+        appliedAppearanceRef.current?.fontFamily !== targetFamily
+      ) {
+        return;
+      }
+      terminal.options.fontFamily = 'monospace';
+      terminal.options.fontFamily = targetFamily;
+      webglRef.current?.clearTextureAtlas();
+      scheduleFitRef.current?.();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [appearance, runTerminalSearch]);
 
   // If a new session replaces a running/exited one without passing through starting, reset scrollback.
   useEffect(() => {
@@ -538,6 +653,8 @@ export function ProjectTerminalPanel({
       tabIndex={-1}
       aria-label={t('projectTerminal.panelLabel')}
       data-testid="project-terminal-panel"
+      data-terminal-theme={appearance.id}
+      style={{ backgroundColor: appearance.background }}
       onKeyDown={event => {
         if (
           !terminalVisible ||
@@ -557,7 +674,7 @@ export function ProjectTerminalPanel({
           handleOpenSearch();
         }
       }}
-      className="flex h-full min-h-0 flex-col bg-[#070a0b] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-fg"
+      className="flex h-full min-h-0 flex-col focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-fg"
     >
       <div className="flex min-h-8 shrink-0 flex-wrap items-center gap-x-2.5 bg-bg-inset px-4 text-caption">
         <h3 className="min-w-0 truncate text-eyebrow font-semibold uppercase tracking-[0.09em] text-fg-subtle">

@@ -73,7 +73,24 @@ export function prepareProjectTerminalE2eFixture(): void {
     },
     nodes: [],
   });
-  useSettingsStore.setState({ nativeExecutionAcknowledged: true });
+  const params = new URLSearchParams(window.location.search);
+  const themeParam = params.get('theme');
+  const appearancePatch =
+    themeParam === 'paper'
+      ? { theme: 'light' as const, editorTheme: 'lingua-paper' }
+      : themeParam === 'light'
+        ? { theme: 'light' as const, editorTheme: 'lingua-light' }
+        : themeParam === 'dark'
+          ? { theme: 'dark' as const, editorTheme: 'lingua-dark' }
+          : { theme: 'dark' as const, editorTheme: 'lingua-ink' };
+  const fontSizeParam = Number(params.get('fontSize'));
+  useSettingsStore.setState({
+    nativeExecutionAcknowledged: true,
+    ...appearancePatch,
+    ...(Number.isFinite(fontSizeParam) && fontSizeParam >= 10 && fontSizeParam <= 32
+      ? { fontSize: fontSizeParam }
+      : {}),
+  });
   useUIStore.setState({
     activeBottomPanel: 'project-terminal',
     consoleVisible: true,

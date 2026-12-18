@@ -18,6 +18,7 @@ const xterm = vi.hoisted(() => ({
     cols: number;
     rows: number;
     buffer: { active: { type: 'normal' | 'alternate' } };
+    options: Record<string, unknown>;
     write: ReturnType<typeof vi.fn>;
     clear: ReturnType<typeof vi.fn>;
     focus: ReturnType<typeof vi.fn>;
@@ -29,6 +30,7 @@ const xterm = vi.hoisted(() => ({
   measured: true,
   webglFail: false,
   webglContextLoss: null as (() => void) | null,
+  webglClearTextureAtlas: vi.fn(),
   searchFindNext: vi.fn(() => true),
   searchFindPrevious: vi.fn(() => true),
   searchClearDecorations: vi.fn(),
@@ -57,7 +59,8 @@ vi.mock('@xterm/xterm', () => ({
       this.keyHandler = handler;
     });
 
-    constructor() {
+    constructor(initialOptions?: Record<string, unknown>) {
+      this.options = { ...(initialOptions ?? {}) };
       xterm.instances.push(this);
     }
   },
@@ -87,7 +90,7 @@ vi.mock('@xterm/addon-webgl', () => ({
       xterm.webglContextLoss = handler;
       return { dispose: vi.fn() };
     });
-    clearTextureAtlas = vi.fn();
+    clearTextureAtlas = xterm.webglClearTextureAtlas;
     dispose = vi.fn();
   },
 }));
@@ -186,6 +189,7 @@ beforeEach(async () => {
   xterm.measured = true;
   xterm.webglFail = false;
   xterm.webglContextLoss = null;
+  xterm.webglClearTextureAtlas.mockReset();
   xterm.searchFindNext.mockReset().mockReturnValue(true);
   xterm.searchFindPrevious.mockReset().mockReturnValue(true);
   xterm.searchClearDecorations.mockReset();
@@ -216,7 +220,13 @@ beforeEach(async () => {
     },
   } as LinguaAPI;
   globalThis.ResizeObserver = ResizeObserverStub as unknown as typeof ResizeObserver;
-  useSettingsStore.setState({ nativeExecutionAcknowledged: true });
+  useSettingsStore.setState({
+    nativeExecutionAcknowledged: true,
+    theme: 'dark',
+    editorTheme: 'lingua-ink',
+    fontSize: 14,
+    fontFamily: "'Recursive', 'JetBrains Mono', ui-monospace, monospace",
+  });
   resetStore();
   await i18next.changeLanguage('en');
 });
@@ -680,6 +690,71 @@ describe('ProjectTerminalPanel', () => {
     render(<ProjectTerminalPanel binding={binding} />);
     const fallbackContainer = await screen.findByTestId('project-terminal-xterm');
     expect(fallbackContainer.dataset.renderer).toBe('dom');
+  });
+
+  it('syncs theme, search decorations, and typography live without restarting the PTY', async () => {
+    const user = userEvent.setup();
+    const frames = createManualAnimationFrames();
+    try {
+      useProjectTerminalStore.setState({
+        status: 'running',
+        sessionId: 'session-a',
+        shellName: 'zsh',
+      });
+      render(<ProjectTerminalPanel binding={binding} />);
+      const panel = await screen.findByTestId('project-terminal-panel');
+      const container = screen.getByTestId('project-terminal-xterm');
+      setElementSize(container, 784, 208);
+      act(() => frames.flush());
+
+      expect(panel.getAttribute('data-terminal-theme')).toBe('ink');
+      expect(xterm.instances).toHaveLength(1);
+      const terminal = xterm.instances[0]!;
+      expect(terminal.options.fontSize).toBe(12);
+      expect(terminal.options.fontFamily).toBe("'JetBrains Mono', ui-monospace, monospace");
+
+      // Open search so theme change refreshes active search decorations too.
+      await user.click(screen.getByTestId('project-terminal-search-trigger'));
+      await user.type(screen.getByTestId('project-terminal-search-input'), 'pass');
+      xterm.webglClearTextureAtlas.mockClear();
+
+      // Switch to Lingua Paper (light) without recreating xterm or starting a new PTY.
+      act(() => {
+        useSettingsStore.setState({ theme: 'light', editorTheme: 'lingua-paper' });
+      });
+      expect(panel.getAttribute('data-terminal-theme')).toBe('paper');
+      expect((terminal.options.theme as { background?: string }).background).toBe('#ffffff');
+      expect(xterm.webglClearTextureAtlas).toHaveBeenCalledTimes(1);
+      expect(xterm.instances).toHaveLength(1);
+      expect(start).not.toHaveBeenCalled();
+      expect(xterm.searchFindNext).toHaveBeenLastCalledWith(
+        'pass',
+        expect.objectContaining({
+          incremental: true,
+          decorations: expect.objectContaining({
+            matchBackground: '#e0f2fe',
+            activeMatchBackground: '#fef08a',
+          }),
+        })
+      );
+
+      // Update editor font family and size: updates xterm live, flushes atlas, and re-fits.
+      xterm.nextFitSize = { cols: 82, rows: 14 };
+      act(() => {
+        useSettingsStore.setState({
+          fontSize: 18,
+          fontFamily: "'Fira Code', monospace",
+        });
+      });
+      expect(terminal.options.fontSize).toBe(16);
+      expect(terminal.options.fontFamily).toBe("'Fira Code', monospace");
+      expect(xterm.webglClearTextureAtlas).toHaveBeenCalledTimes(2);
+      act(() => frames.flush());
+      expect(resize).toHaveBeenCalledWith('session-a', 82, 14);
+      expect(xterm.instances).toHaveLength(1);
+    } finally {
+      frames.restore();
+    }
   });
 
   it('localizes the start surface in neutral Latin American Spanish', async () => {

@@ -95,6 +95,8 @@ export function loadProjectTerminalAddons(
 export interface ProjectTerminalWebglHandle {
   /** True when the WebGL2 renderer activated; false when falling back to DOM. */
   readonly active: boolean;
+  /** Flush cached glyphs after live theme or typography changes. */
+  readonly clearTextureAtlas: () => void;
   /** Release listeners so terminal.dispose() can tear down the active addon once. */
   readonly dispose: () => void;
 }
@@ -144,6 +146,14 @@ export function attachProjectTerminalWebgl(
     }
     return {
       active: true,
+      clearTextureAtlas: () => {
+        if (detached || !addon) return;
+        try {
+          addon.clearTextureAtlas();
+        } catch {
+          // Ignore atlas flushes racing context loss or teardown.
+        }
+      },
       dispose: () => {
         if (detached) return;
         detached = true;
@@ -163,7 +173,7 @@ export function attachProjectTerminalWebgl(
       }
     }
     options.onFallback?.();
-    return { active: false, dispose: () => undefined };
+    return { active: false, clearTextureAtlas: () => undefined, dispose: () => undefined };
   }
 }
 
@@ -176,6 +186,7 @@ interface TerminalSearchQueryOptions {
 export interface ProjectTerminalSearchHandle {
   readonly findNext: (term: string, options: TerminalSearchQueryOptions) => boolean;
   readonly findPrevious: (term: string, options: TerminalSearchQueryOptions) => boolean;
+  readonly setDecorations: (decorations: NonNullable<ISearchOptions['decorations']>) => void;
   readonly clear: () => void;
   readonly dispose: () => void;
 }
@@ -187,7 +198,7 @@ const DEFAULT_SEARCH_DECORATIONS: NonNullable<ISearchOptions['decorations']> = {
   matchBackground: '#164e63',
   matchBorder: '#22d3ee',
   matchOverviewRuler: '#22d3ee',
-  activeMatchBackground: '#0f766e',
+  activeMatchBackground: '#0f5f68',
   activeMatchBorder: '#5eead4',
   activeMatchColorOverviewRuler: '#5eead4',
 };
@@ -202,31 +213,47 @@ export function isValidTerminalRegex(pattern: string): boolean {
   }
 }
 
+export interface AttachProjectTerminalSearchOptions {
+  readonly createAddon?: () => SearchAddon;
+  readonly decorations?: NonNullable<ISearchOptions['decorations']>;
+}
+
 export function attachProjectTerminalSearch(
   terminal: Terminal,
   onResults: (event: ISearchResultChangeEvent) => void,
-  createAddon: () => SearchAddon = () =>
-    new SearchAddon({ highlightLimit: TERMINAL_SEARCH_HIGHLIGHT_LIMIT })
+  optionsOrFactory:
+    | AttachProjectTerminalSearchOptions
+    | (() => SearchAddon) = {}
 ): ProjectTerminalSearchHandle {
+  const options: AttachProjectTerminalSearchOptions =
+    typeof optionsOrFactory === 'function'
+      ? { createAddon: optionsOrFactory }
+      : optionsOrFactory;
   let disposed = false;
   let lastCaseSensitive: boolean | null = null;
   let lastRegex: boolean | null = null;
-  const addon = createAddon();
+  let activeDecorations = options.decorations ?? DEFAULT_SEARCH_DECORATIONS;
+  let decorationsDirty = false;
+  const addon = (
+    options.createAddon ??
+    (() => new SearchAddon({ highlightLimit: TERMINAL_SEARCH_HIGHLIGHT_LIMIT }))
+  )();
   const resultsListener = addon.onDidChangeResults(event => {
     if (!disposed) onResults(event);
   });
   terminal.loadAddon(addon);
 
-  const buildOptions = (options: TerminalSearchQueryOptions): ISearchOptions => ({
-    caseSensitive: options.caseSensitive,
-    regex: options.regex,
-    ...(options.incremental ? { incremental: true } : {}),
-    decorations: DEFAULT_SEARCH_DECORATIONS,
+  const buildOptions = (queryOptions: TerminalSearchQueryOptions): ISearchOptions => ({
+    caseSensitive: queryOptions.caseSensitive,
+    regex: queryOptions.regex,
+    ...(queryOptions.incremental ? { incremental: true } : {}),
+    decorations: activeDecorations,
   });
 
   const clear = (): void => {
     lastCaseSensitive = null;
     lastRegex = null;
+    decorationsDirty = false;
     if (disposed) return;
     try {
       addon.clearDecorations();
@@ -238,29 +265,31 @@ export function attachProjectTerminalSearch(
   const runSearch = (
     direction: 'next' | 'previous',
     term: string,
-    options: TerminalSearchQueryOptions
+    queryOptions: TerminalSearchQueryOptions
   ): boolean => {
     if (disposed) return false;
     if (!term) {
       clear();
       return false;
     }
-    if (options.regex && !isValidTerminalRegex(term)) {
+    if (queryOptions.regex && !isValidTerminalRegex(term)) {
       clear();
       return false;
     }
     try {
       // @xterm/addon-search 0.16 writes lastSearchOptions before checking didOptionsChange;
-      // clearing decorations when options change forces a full re-highlight for the same term.
+      // clearing decorations when options or theme decorations change forces a full re-highlight.
       if (
-        (lastCaseSensitive !== null && lastCaseSensitive !== options.caseSensitive) ||
-        (lastRegex !== null && lastRegex !== options.regex)
+        decorationsDirty ||
+        (lastCaseSensitive !== null && lastCaseSensitive !== queryOptions.caseSensitive) ||
+        (lastRegex !== null && lastRegex !== queryOptions.regex)
       ) {
         addon.clearDecorations();
+        decorationsDirty = false;
       }
-      lastCaseSensitive = options.caseSensitive;
-      lastRegex = options.regex;
-      const searchOptions = buildOptions(options);
+      lastCaseSensitive = queryOptions.caseSensitive;
+      lastRegex = queryOptions.regex;
+      const searchOptions = buildOptions(queryOptions);
       return direction === 'next'
         ? addon.findNext(term, searchOptions)
         : addon.findPrevious(term, searchOptions);
@@ -271,8 +300,13 @@ export function attachProjectTerminalSearch(
   };
 
   return {
-    findNext: (term, options) => runSearch('next', term, options),
-    findPrevious: (term, options) => runSearch('previous', term, options),
+    findNext: (term, queryOptions) => runSearch('next', term, queryOptions),
+    findPrevious: (term, queryOptions) => runSearch('previous', term, queryOptions),
+    setDecorations: nextDecorations => {
+      if (disposed || nextDecorations === activeDecorations) return;
+      activeDecorations = nextDecorations;
+      decorationsDirty = true;
+    },
     clear,
     dispose: () => {
       if (disposed) return;

@@ -250,8 +250,13 @@ describe('attachProjectTerminalWebgl', () => {
       await Promise.resolve();
       expect(spies.clearTextureAtlas).toHaveBeenCalledTimes(1);
 
+      handle.clearTextureAtlas();
+      expect(spies.clearTextureAtlas).toHaveBeenCalledTimes(2);
+
       handle.dispose();
       handle.dispose();
+      handle.clearTextureAtlas();
+      expect(spies.clearTextureAtlas).toHaveBeenCalledTimes(2);
       expect(listenerDispose).toHaveBeenCalledTimes(1);
       // Terminal teardown owns addon.dispose() so unmount does not recreate a DOM renderer.
       expect(spies.dispose).not.toHaveBeenCalled();
@@ -402,5 +407,22 @@ describe('attachProjectTerminalSearch', () => {
     // Toggling regex forces clearDecorations as well.
     handle.findPrevious('err', { caseSensitive: true, regex: true });
     expect(spies.clearDecorations).toHaveBeenCalledTimes(2);
+
+    // Updating theme decorations forces clearDecorations and applies the new tokens.
+    const lightDecorations = {
+      matchBackground: '#bae6fd',
+      matchBorder: '#0284c7',
+      matchOverviewRuler: '#0284c7',
+      activeMatchBackground: '#fde047',
+      activeMatchBorder: '#a16207',
+      activeMatchColorOverviewRuler: '#ca8a04',
+    };
+    handle.setDecorations(lightDecorations);
+    handle.findNext('err', { caseSensitive: true, regex: true });
+    expect(spies.clearDecorations).toHaveBeenCalledTimes(3);
+    expect(spies.findNext).toHaveBeenLastCalledWith(
+      'err',
+      expect.objectContaining({ decorations: lightDecorations })
+    );
   });
 });
