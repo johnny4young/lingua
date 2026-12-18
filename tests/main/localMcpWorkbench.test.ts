@@ -396,6 +396,27 @@ describe('workbench answer sanitizing', () => {
     expect(slice(closed, 6, 6).content).toBe('tail();');
   });
 
+  it('masks key bodies when a slice starts after an unterminated header with indented or encrypted bodies', () => {
+    const body = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7';
+    const sliceFrom = (lines: string[], startLine: number) =>
+      asDetail(sanitizeWorkbenchTab({ ...scratchpad, content: lines.join('\n'), run: undefined }, policy, { startLine, endLine: lines.length }));
+    const indented = ['const pem = `', `  ${keyMarker('BEGIN')}`, `  ${body}1`, `  ${body}2`, '`;'];
+    expect(sliceFrom(indented, 3).content ?? '').not.toContain(body);
+    const encrypted = [keyMarker('BEGIN'), 'Proc-Type: 4,ENCRYPTED', 'DEK-Info: AES-128-CBC,0123456789ABCDEF', '', `${body}1`, `${body}2`];
+    for (const startLine of [1, 2, 3, 4, 5]) expect(sliceFrom(encrypted, startLine).content ?? '').not.toContain(body);
+    const bare = [keyMarker('BEGIN'), 'looks like text', 'more text'];
+    expect(sliceFrom(bare, 2).content).toBe('<redacted>\n<redacted>');
+  });
+
+  it('scans many unterminated key headers in linear time', () => {
+    const lines = Array.from({ length: 20_000 }, (_, i) => (i % 2 === 0 ? `// ${keyMarker('BEGIN')}` : `const line${i} = ${i};`));
+    const started = performance.now();
+    sanitizeWorkbenchTab({ ...scratchpad, content: lines.join('\n'), run: undefined }, policy, { startLine: lines.length - 1, endLine: lines.length });
+    const consoleLines = lines.slice(0, 200).map(text => ({ type: 'log', text }));
+    sanitizeWorkbenchTab({ ...scratchpad, run: { status: 'success', console: consoleLines } }, policy);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
   it('redacts >300-char JWTs in lineValues before clipping and restricts SQL/HTTP workspace payloads', () => {
     const longJwt = `eyJhbGciOiJIUzI1NiJ9.${'a'.repeat(180)}.${'b'.repeat(160)}`;
     const jwtTab = sanitizeWorkbenchTab(

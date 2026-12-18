@@ -321,17 +321,22 @@ describe('redactSecretsFromOutput', () => {
     const begin = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
     const end = ['-----END', 'PRIVATE KEY-----'].join(' ');
     const body = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7';
-    const cases: Array<{ lines: string[]; opens: boolean }> = [
-      { lines: [begin, body, body], opens: true },
-      { lines: [begin, body, end], opens: true },
-      { lines: [begin, 'not_base64_but_terminated!', end], opens: true },
-      { lines: [`// ${begin}`, 'const parsed = parse(input);'], opens: false },
-      { lines: [begin, 'const parsed = parse(input);'], opens: false },
-      { lines: [begin], opens: false },
+    const cases: Array<{ lines: string[]; redacts: boolean; tracks: boolean }> = [
+      { lines: [begin, body, body], redacts: true, tracks: true },
+      { lines: [begin, body, end], redacts: true, tracks: true },
+      { lines: [begin, `  ${body}`, `  ${body}`], redacts: true, tracks: true },
+      { lines: [begin, 'Proc-Type: 4,ENCRYPTED', 'DEK-Info: AES-128-CBC,0123456789ABCDEF', '', body, body], redacts: true, tracks: true },
+      { lines: [begin, 'not_base64_but_terminated!', end], redacts: true, tracks: true },
+      { lines: [`// ${begin}`, 'const parsed = parse(input);'], redacts: false, tracks: false },
+      { lines: [`# ${begin}`, 'parsed = parse(input)'], redacts: false, tracks: false },
+      { lines: [`// ${begin}`, `// ${body}`, end], redacts: true, tracks: true },
+      // The redactor only masks material it can see; the tracker fails closed on a bare header.
+      { lines: [begin, 'const parsed = parse(input);'], redacts: false, tracks: true },
+      { lines: [begin], redacts: false, tracks: true },
     ];
-    for (const { lines, opens } of cases) {
-      expect(nextPrivateKeyState(lines[0]!, false, lines, 0)).toBe(opens);
-      expect(redactSecretsFromCode(lines.join('\n')).code !== lines.join('\n')).toBe(opens);
+    for (const { lines, redacts, tracks } of cases) {
+      expect(nextPrivateKeyState(lines[0]!, false, lines, 0)).toBe(tracks);
+      expect(redactSecretsFromCode(lines.join('\n')).code !== lines.join('\n')).toBe(redacts);
     }
     expect(nextPrivateKeyState(end, true, [end], 0)).toBe(false);
     expect(nextPrivateKeyState('plain', true, ['plain'], 0)).toBe(true);
