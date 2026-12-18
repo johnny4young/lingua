@@ -246,6 +246,7 @@ export async function executeAutoRun({
       language,
       result,
       tabId: activeTab.id,
+      input: runInputKey(stdinBuffer, activeTab.inputArgs),
     });
   } catch (error) {
     if (armedDeadlineAt !== null && useResultStore.getState().runDeadlineAt === armedDeadlineAt) {

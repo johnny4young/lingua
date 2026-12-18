@@ -41,6 +41,8 @@ export interface RunAnswers {
   results: LineResult[];
   /** Source text by line, for the lines that answered. */
   sources: Record<number, string>;
+  /** Fingerprint of the stdin and argv the run took; never the input itself. */
+  inputHash?: string;
 }
 
 interface TabAnswers {
@@ -193,6 +195,20 @@ export function runInputKey(stdin: string | undefined, args: readonly string[] |
   return JSON.stringify([stdin ?? '', args ?? []]);
 }
 
+/** Short non-reversible fingerprint (cyrb53) of a run input key, so kept state never holds raw stdin. */
+export function fingerprintRunInput(key: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < key.length; i += 1) {
+    const code = key.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 2654435761);
+    h2 = Math.imul(h2 ^ code, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+
 export interface ResultState {
   /** Per-line results for dynamic languages */
   lineResults: LineResult[];
@@ -304,7 +320,7 @@ export interface ResultState {
   showRunChanges: boolean;
   setShowRunChanges: (show: boolean) => void;
   /** Keeps `results` as the latest answers of `tabId`, and the latest as the previous. */
-  recordTabAnswers: (tabId: string, results: readonly LineResult[], code: string) => void;
+  recordTabAnswers: (tabId: string, results: readonly LineResult[], code: string, input?: string) => void;
 
   setLineResults: (results: LineResult[]) => void;
   setLineTimings: (timings: LineTimingEntry[]) => void;
@@ -498,7 +514,7 @@ export const useResultStore = create<ResultState>((set, get) => ({
   showRunChanges: true,
 
   setShowRunChanges: (showRunChanges) => set({ showRunChanges }),
-  recordTabAnswers: (tabId, results, code) => {
+  recordTabAnswers: (tabId, results, code, input) => {
     const number = get().tabRuns[tabId]?.count ?? 0;
     if (number === 0) return;
     const lines = code.split('\n');
@@ -510,7 +526,12 @@ export const useResultStore = create<ResultState>((set, get) => ({
       for (const stale of kept.slice(0, Math.max(0, kept.length - TAB_ANSWERS_CAP + 1))) delete others[stale];
       // A republish of the same run (a restored snapshot) replaces it instead of becoming its own previous.
       const previous = current && current.latest.number !== number ? current.latest : current?.previous;
-      const latest: RunAnswers = { number, results: [...results], sources };
+      const latest: RunAnswers = {
+        number,
+        results: [...results],
+        sources,
+        ...(input !== undefined ? { inputHash: fingerprintRunInput(input) } : {}),
+      };
       return { tabAnswers: { ...others, [tabId]: previous ? { latest, previous } : { latest } } };
     });
   },

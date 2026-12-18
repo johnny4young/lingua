@@ -7,6 +7,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { nextPrivateKeyState } from '../../src/shared/privateKeyBlock';
 import {
   answerLanguageFor,
   redactSecretsFromOutput,
@@ -314,6 +315,26 @@ describe('redactSecretsFromOutput', () => {
     expect(redactSecretsFromCode(mention).code).toBe(mention);
     const commentOnly = `// header is ${begin}\nconst parsed = parse(input);`;
     expect(redactSecretsFromCode(commentOnly).code).toBe(commentOnly);
+  });
+
+  it('agrees with the private key state the workbench slicer uses', () => {
+    const begin = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
+    const end = ['-----END', 'PRIVATE KEY-----'].join(' ');
+    const body = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7';
+    const cases: Array<{ lines: string[]; opens: boolean }> = [
+      { lines: [begin, body, body], opens: true },
+      { lines: [begin, body, end], opens: true },
+      { lines: [begin, 'not_base64_but_terminated!', end], opens: true },
+      { lines: [`// ${begin}`, 'const parsed = parse(input);'], opens: false },
+      { lines: [begin, 'const parsed = parse(input);'], opens: false },
+      { lines: [begin], opens: false },
+    ];
+    for (const { lines, opens } of cases) {
+      expect(nextPrivateKeyState(lines[0]!, false, lines, 0)).toBe(opens);
+      expect(redactSecretsFromCode(lines.join('\n')).code !== lines.join('\n')).toBe(opens);
+    }
+    expect(nextPrivateKeyState(end, true, [end], 0)).toBe(false);
+    expect(nextPrivateKeyState('plain', true, ['plain'], 0)).toBe(true);
   });
 
   it('redacts repeated --a sequences in linear time', () => {

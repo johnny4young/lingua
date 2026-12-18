@@ -19,6 +19,8 @@ interface ApplyAutoRunResultOptions {
   language: Language;
   result: ExecutionResult;
   tabId: string;
+  /** `runInputKey` of the stdin and args the run took. */
+  input?: string;
   /** The run's console rows streamed already, so only what the stream left out is added. */
   streamedConsole?: boolean;
 }
@@ -30,6 +32,7 @@ export function applyAutoRunResult({
   language,
   result: measuredResult,
   tabId,
+  input,
   streamedConsole = false,
 }: ApplyAutoRunResultOptions): void {
   const result = withE2eExecutionTime(measuredResult);
@@ -62,7 +65,7 @@ export function applyAutoRunResult({
     : presentation.lineResults;
 
   setLineResults(nextLineResults);
-  useResultStore.getState().recordTabAnswers(tabId, nextLineResults, code);
+  useResultStore.getState().recordTabAnswers(tabId, nextLineResults, code, input);
   // Publish per-statement timings alongside the line results.
   setLineTimings(result.lineTimings ?? []);
   setFullOutput(presentation.fullOutput);

@@ -1,0 +1,45 @@
+/** Single definition of when a PEM private key header counts as a key, for the redactor and the line trackers. */
+
+const BEGIN = String.raw`-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`;
+const END = String.raw`-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`;
+const HEADER_FIELDS = String.raw`(?:[A-Za-z][\w-]*:[^\n]*\r?\n)*`;
+const BODY_LINES = String.raw`(?:[A-Za-z0-9+/=]{16,}[ \t]*(?:\r?\n|$))+`;
+
+/**
+ * A key through its END line; with no END, only the base64 body lines that follow the header,
+ * so a key cut by a size cap is masked but a bare mention of the header is not.
+ */
+export const PRIVATE_KEY_PATTERN = new RegExp(`${BEGIN}(?:[\\s\\S]*?${END}|[ \\t]*\\r?\\n${HEADER_FIELDS}${BODY_LINES}[A-Za-z0-9+/=]*)`, 'g');
+
+const BEGIN_AT_LINE_END = new RegExp(`${BEGIN}(?=[ \\t]*(?:\\r?\\n|$))`, 'g');
+const END_MARKER = new RegExp(END, 'g');
+const HAS_END_MARKER = new RegExp(END);
+const BODY_AFTER_HEADER = new RegExp(`^[ \\t]*\\r?\\n${HEADER_FIELDS}${BODY_LINES}`);
+const BODY_LOOKAHEAD_LINES = 8;
+
+/**
+ * Whether the text from `texts[index]` on is inside a key afterwards. A header ending a line opens a
+ * key only when base64 body lines follow it or an END line comes later; a comment that just names the
+ * header leaves the state unchanged. `texts` are the consecutive lines or entries, `texts[index]` being `raw`.
+ */
+export function nextPrivateKeyState(raw: string, inside: boolean, texts: readonly string[] = [], index = 0): boolean {
+  const events: Array<{ at: number; begin: boolean; end: number }> = [];
+  for (const m of raw.matchAll(BEGIN_AT_LINE_END)) events.push({ at: m.index, begin: true, end: m.index + m[0].length });
+  for (const m of raw.matchAll(END_MARKER)) events.push({ at: m.index, begin: false, end: m.index + m[0].length });
+  events.sort((a, b) => b.at - a.at);
+  for (const event of events) {
+    if (!event.begin) return false;
+    if (opensKey(raw.slice(event.end), texts, index)) return true;
+  }
+  return inside;
+}
+
+function opensKey(rest: string, texts: readonly string[], index: number): boolean {
+  const tail = rest.replace(/[ \t\r\n]+$/, '');
+  const ahead = texts.slice(index + 1, index + 1 + BODY_LOOKAHEAD_LINES).join('\n');
+  if (BODY_AFTER_HEADER.test(tail === '' ? `\n${ahead}` : `${tail}\n${ahead}`)) return true;
+  for (let next = index + 1; next < texts.length; next += 1) {
+    if (HAS_END_MARKER.test(texts[next]!)) return true;
+  }
+  return false;
+}
