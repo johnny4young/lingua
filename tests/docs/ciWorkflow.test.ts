@@ -203,14 +203,11 @@ describe('CI workflow', () => {
     expect(steps[config]?.if).toBe("${{ !cancelled() && steps.bundles.outcome == 'success' }}");
   });
 
-  it('runs macOS on every push, and on a pull request whenever the path check fails', () => {
+  it('runs macOS only on manual workflow_dispatch so PRs and pushes never wait on shared macOS runners', () => {
     const macos = workflow.jobs?.['desktop-bundles-macos'];
     expect(workflow.jobs?.changes?.if).toBe("github.event_name == 'pull_request'");
-    expect(macos?.needs).toBe('changes');
-    // A job skipped by if reports success to a required check, so a broken path check must run macOS.
-    expect(macos?.if).toContain('!cancelled()');
-    expect(macos?.if).toContain("needs.changes.result != 'success'");
-    expect(macos?.if).toContain("github.event_name != 'pull_request'");
+    expect(macos?.needs).toBeUndefined();
+    expect(macos?.if).toBe("${{ !cancelled() && github.event_name == 'workflow_dispatch' }}");
   });
 
   it('keeps the macOS job setup identical to the other desktop OS jobs', () => {
