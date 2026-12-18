@@ -2,7 +2,8 @@
 title: Getting started
 description: Install Lingua, run a first snippet, and learn which languages need local toolchains.
 order: 1
-section: guide
+section: start
+keywords: [install, download, setup, first snippet, toolchains, offline, go, rust, python, ruby]
 ---
 
 Lingua is a desktop-first multi-language code runner. JavaScript, TypeScript,

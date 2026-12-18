@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 /** Resolve source files, conventional project roots, and Capsule source into execution plans. */
 
+import { execFile } from 'node:child_process';
 import { constants as fsConstants } from 'node:fs';
 import { access, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -8,6 +9,7 @@ import path from 'node:path';
 import { isSea } from 'node:sea';
 
 import { sourceRequiresModuleInput } from '../../shared/nodeSourceMode';
+import { rustEditionFromProbe } from '../../shared/rustEdition';
 import { cmdShimVerbatimArgs, isCmdShimSafeArgument } from '../../shared/windowsCmdShim';
 import {
   pythonCommandCandidates,
@@ -115,9 +117,9 @@ export async function resolveCapsuleSource(
         { inline: programArgs.length === 0 ? source => ['-e', source] : null, filename: 'main.lua' }
       );
     case 'go':
-      return stageCompiledSource(displayTarget, 'go', 'main.go', input.source, programArgs);
+      return stageCompiledSource(displayTarget, 'go', 'main.go', input.source, programArgs, env);
     case 'rust':
-      return stageCompiledSource(displayTarget, 'rust', 'main.rs', input.source, programArgs);
+      return stageCompiledSource(displayTarget, 'rust', 'main.rs', input.source, programArgs, env);
     default:
       throw new ExecutionTargetError(
         'unsupported-language',
@@ -260,6 +262,7 @@ async function planFile(
     case 'lua':
       return singleStep(displayTarget, 'lua', cwd, commandName('lua'), [absolute, ...programArgs]);
     case 'rust': {
+      const rustc = await resolveRustCompiler(env, cwd);
       const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), 'lingua-cli-rust-'));
       const binary = path.join(
         temporaryRoot,
@@ -272,8 +275,8 @@ async function planFile(
         cleanupPaths: [temporaryRoot],
         steps: [
           {
-            command: commandName('rustc'),
-            args: [absolute, '-o', binary],
+            command: rustc.command,
+            args: [...rustc.editionArgs, absolute, '-o', binary],
             kind: 'prepare',
           },
           { command: binary, args: [...programArgs], kind: 'execute' },
@@ -293,7 +296,8 @@ async function stageCompiledSource(
   language: 'go' | 'rust',
   filename: string,
   source: string,
-  programArgs: ReadonlyArray<string>
+  programArgs: ReadonlyArray<string>,
+  env: NodeJS.ProcessEnv
 ): Promise<CliExecutionPlan> {
   const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), `lingua-cli-${language}-`));
   const safeName = path.basename(filename) || (language === 'go' ? 'main.go' : 'main.rs');
@@ -319,6 +323,7 @@ async function stageCompiledSource(
       ],
     };
   }
+  const rustc = await resolveRustCompiler(env, os.tmpdir());
   const binary = path.join(temporaryRoot, process.platform === 'win32' ? 'program.exe' : 'program');
   return {
     displayTarget,
@@ -326,9 +331,45 @@ async function stageCompiledSource(
     cwd: temporaryRoot,
     cleanupPaths: [temporaryRoot],
     steps: [
-      { command: commandName('rustc'), args: [sourcePath, '-o', binary], kind: 'prepare' },
+      {
+        command: rustc.command,
+        args: [...rustc.editionArgs, sourcePath, '-o', binary],
+        kind: 'prepare',
+      },
       { command: binary, args: [...programArgs], kind: 'execute' },
     ],
+  };
+}
+
+/**
+ * Plain `rustc` compiles as Rust 2015. Probe the resolved compiler in the
+ * compile cwd and reuse its absolute path so both phases hit the same binary.
+ */
+async function resolveRustCompiler(
+  env: NodeJS.ProcessEnv,
+  cwd: string
+): Promise<{ command: string; editionArgs: string[] }> {
+  const rustc = await findExecutableOnPath('rustc', process.platform, env, {
+    absoluteOnly: true,
+    windowsExtensions: ['.exe', '.com'],
+  });
+  const version = rustc
+    ? await new Promise<string | undefined>(resolve => {
+        try {
+          execFile(
+            rustc,
+            ['--version'],
+            { cwd, timeout: 5_000, env, windowsHide: true },
+            (error, stdout) => resolve(error ? undefined : String(stdout))
+          );
+        } catch {
+          resolve(undefined);
+        }
+      })
+    : undefined;
+  return {
+    command: rustc ?? commandName('rustc'),
+    editionArgs: ['--edition', rustEditionFromProbe(version)],
   };
 }
 
@@ -517,7 +558,12 @@ async function executableIsOnPath(
 export async function findExecutableOnPath(
   executable: string,
   platform: NodeJS.Platform = process.platform,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  options?: {
+    absoluteOnly?: boolean;
+    windowsExtensions?: readonly string[];
+    fileExists?: (candidate: string) => Promise<boolean>;
+  }
 ): Promise<string | null> {
   const pathValue = env.PATH ?? env.Path ?? env.path;
   if (!pathValue) return null;
@@ -526,21 +572,25 @@ export async function findExecutableOnPath(
   const pathApi = windows ? path.win32 : path.posix;
   const delimiter = windows ? ';' : ':';
   const extensions = windows
-    ? (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
-        .split(';')
-        .filter(Boolean)
-        .map(extension => extension.toLowerCase())
+    ? (options?.windowsExtensions ??
+        (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
+          .split(';')
+          .filter(Boolean)
+          .map(extension => extension.toLowerCase()))
     : [''];
   const hasExtension = pathApi.extname(executable).length > 0;
+  const check =
+    options?.fileExists ?? ((candidate: string) => isExecutableFile(candidate, platform));
 
   for (const rawEntry of pathValue.split(delimiter)) {
     const entry = rawEntry.trim().replace(/^"|"$/gu, '');
     if (!entry) continue;
+    if (options?.absoluteOnly && !pathApi.isAbsolute(entry)) continue;
     const base = pathApi.join(entry, executable);
     const candidates =
       windows && !hasExtension ? extensions.map(extension => base + extension) : [base];
     for (const candidate of candidates) {
-      if (await isExecutableFile(candidate, platform)) return candidate;
+      if (await check(candidate)) return candidate;
     }
   }
   return null;

@@ -33,8 +33,7 @@ import { typedHandle } from './typedHandle';
 import { onOwnerReset } from '../runners/ownerReset';
 import { MAX_COMPILE_OUTPUT_BYTES } from '../../shared/runnerLimits';
 import { truncateNativeOutputUtf8 } from '../runners/nativeOutputUtf8';
-import { resolveRustEdition } from '../runners/toolchainVersions';
-import { sanitizeRustEditionPreference } from '../../shared/rustEdition';
+import { resolveRustEdition, sanitizeRustEditionPreference } from '../../shared/rustEdition';
 import { DebuggerPreparationRegistry } from './debuggerPreparation';
 import { spawnNativeRun } from '../runners/spawnNativeRun';
 

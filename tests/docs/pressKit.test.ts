@@ -102,7 +102,7 @@ describe('docs/press-kit', () => {
     // Verified prices live on the site; the press kit must not drift.
     expect(pricing).toContain('$5');
     expect(pricing).toContain('$59');
-    expect(pricing).toContain('$3');
+    expect(pricing).toContain('$7');
     // Spanish mirror — Monthly translates to Mensual and Education
     // translates to Educativa. Pro stays a product name.
     expect(pricing).toContain('Mensual');

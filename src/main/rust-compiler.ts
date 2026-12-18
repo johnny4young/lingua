@@ -45,8 +45,7 @@ import {
   type ToolchainProbe,
 } from './runners/toolchainBinary';
 import { isHostEnvOnly } from './runners/nativeEnv';
-import { resolveRustEdition } from './runners/toolchainVersions';
-import { sanitizeRustEditionPreference, type RustEditionPreference } from '../shared/rustEdition';
+import { resolveRustEdition, sanitizeRustEditionPreference, type RustEditionPreference } from '../shared/rustEdition';
 
 
 /** Wall-clock budget for the compiled user binary. */
