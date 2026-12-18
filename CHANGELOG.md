@@ -10,6 +10,10 @@ The format follows Keep a Changelog and groups changes by release.
 - Upgraded Pyodide from `0.29.4` to maintenance release `0.29.5`, refreshed `runtime-assets.lock.json` integrity hashes, and bumped the service worker cache version to `v8` so web clients drop cached `0.29.4` runtime files.
 
 ### Fixed
+- `dependencies:js:resolve` now refuses denylisted paths with `isPathBlocked`, matching `dependencies:js:install` and native installs.
+- Stopping an HTTP workspace run after switching tabs and returning now also cancels running pipelines, tag chains, and pending origin confirmations rather than only the current request.
+- Dependencies panel npm install logs now keep streaming at the store level across tab switches and panel unmounts instead of dropping output in the background.
+- Console no longer subscribes to raw editor content on every keystroke while a console error is visible.
 - `lingua run` and Capsule replay compile single Rust files with `--edition 2024` on `rustc` 1.85+ (`2021` on older toolchains) instead of `rustc`'s default edition 2015, matching the desktop app.
 
 ## [2.6.0] — 2026-12-15
