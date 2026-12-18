@@ -1,12 +1,10 @@
 import i18next from 'i18next';
-import { useBootstrapProgressStore } from '../stores/bootstrapProgressStore';
 import type {
   LanguageRunner,
   ExecutionContext,
   ExecutionResult,
   ConsoleOutput,
   ExecutionError,
-  WorkerResponse,
 } from '../types/execution';
 import { useSettingsStore } from '../stores/settingsStore';
 import { getActiveTab, useEditorStore } from '../stores/editorStore';
@@ -18,7 +16,6 @@ import {
   appendCappedConsole,
   capStderrIfOverflowing,
   runnerStoppedResult,
-  runnerTimeoutResult,
   type TranslateFn,
 } from './limits';
 import { resolveUserEnvForRunner } from './env';
@@ -26,6 +23,11 @@ import { trackEvent } from '../utils/telemetry';
 import { createNetworkMessageRouter, networkRunPolicyFor, networkTabKey } from './networkPolicyBridge';
 import { pushMissingNativeToolchainNotice } from './nativeToolchainGuidance';
 import { splitOutputLines } from './outputLines';
+import {
+  DEFAULT_WASM_IDLE_EVICT_MS,
+  DEFAULT_WASM_LOAD_TIMEOUT_MS,
+  WasmRuntimeWorkerHost,
+} from './wasmRuntimeWorkerHost';
 
 /**
  * Ruby runtime dispatcher — WASM (web) + native (desktop).
@@ -53,20 +55,11 @@ import { splitOutputLines } from './outputLines';
  * regressions.
  */
 
-const RUBY_LOAD_TIMEOUT = 90_000;
-const RUBY_LOAD_CANCELLED = '__LINGUA_RUBY_LOAD_CANCELLED__';
-/** Evict idle Ruby WASM workers after 10 minutes to release linear memory. */
-const DEFAULT_RUBY_WASM_IDLE_EVICT_MS = 10 * 60 * 1000;
+const RUBY_LOAD_TIMEOUT = DEFAULT_WASM_LOAD_TIMEOUT_MS;
+const DEFAULT_RUBY_WASM_IDLE_EVICT_MS = DEFAULT_WASM_IDLE_EVICT_MS;
 
 const t: TranslateFn = (key, options) =>
   i18next.t(key, options ?? {}) as string;
-
-function workerLoadErrorMessage(event: Event, fallback = 'Ruby worker failed to load'): string {
-  const maybeMessage = (event as { message?: unknown }).message;
-  return typeof maybeMessage === 'string' && maybeMessage.length > 0
-    ? maybeMessage
-    : fallback;
-}
 
 /**
  * Bucket the spawn-to-result latency so a
@@ -92,46 +85,27 @@ class WasmRubyRunner implements LanguageRunner {
   language = 'ruby' as const;
   extensions = ['.rb'];
 
-  private worker: Worker | null = null;
   private ready = false;
-  private rubyLoaded = false;
-  private loadingPromise: Promise<void> | null = null;
-  private loadingCancel: (() => void) | null = null;
-  private currentRunId: string | null = null;
-  private cancelInFlight: (() => void) | null = null;
-  /**
-   * Sequence number of the newest execute() call. A call still waiting for
-   * the Ruby boot has no runId or cancelInFlight yet, so the stop guard at the
-   * top of execute() cannot see it. Without this check a newer call made
-   * during the boot would post a second run once the boot resolved. The
-   * worker would run both, but the runId guard drops the older run's done
-   * reply, so that call would settle only when its kill timer fired, and the
-   * timer would terminate the worker and leave the next run to boot Ruby
-   * again.
-   */
-  private latestExecuteSeq = 0;
-  private idleEvictTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly host: WasmRuntimeWorkerHost;
 
-  constructor(private readonly idleEvictMs = DEFAULT_RUBY_WASM_IDLE_EVICT_MS) {}
-
-  private clearIdleEviction(): void {
-    if (this.idleEvictTimer !== null) {
-      clearTimeout(this.idleEvictTimer);
-      this.idleEvictTimer = null;
-    }
-  }
-
-  private scheduleIdleEviction(): void {
-    this.clearIdleEviction();
-    if (this.idleEvictMs <= 0 || !this.worker) return;
-    this.idleEvictTimer = setTimeout(() => {
-      this.idleEvictTimer = null;
-      if (this.currentRunId !== null || !this.rubyLoaded || !this.worker) return;
-      this.worker.terminate();
-      this.worker = null;
-      this.rubyLoaded = false;
-      this.loadingPromise = null;
-    }, this.idleEvictMs);
+  constructor(idleEvictMs = DEFAULT_RUBY_WASM_IDLE_EVICT_MS) {
+    this.host = new WasmRuntimeWorkerHost({
+      language: 'ruby',
+      createWorker: () =>
+        new Worker(
+          new URL('../workers/ruby-worker.ts', import.meta.url),
+          { type: 'module' }
+        ),
+      translate: t,
+      loadTimeoutMs: RUBY_LOAD_TIMEOUT,
+      idleEvictMs,
+      loadTimeoutMessage: (timeoutMs) =>
+        `Timed out loading Ruby runtime after ${timeoutMs / 1000}s`,
+      loadErrorFallback: 'Ruby worker failed to load',
+      initErrorFallback: 'Failed to load Ruby',
+      crashErrorFallback: 'Ruby worker error',
+      loadFailurePrefix: 'Failed to load Ruby runtime',
+    });
   }
 
   async init(): Promise<void> {
@@ -142,120 +116,7 @@ class WasmRubyRunner implements LanguageRunner {
     return this.ready;
   }
 
-  private async ensureRuby(): Promise<Worker> {
-    if (this.worker && this.rubyLoaded) {
-      return this.worker;
-    }
-
-    if (!this.worker) {
-      this.worker = new Worker(
-        new URL('../workers/ruby-worker.ts', import.meta.url),
-        { type: 'module' }
-      );
-    }
-    const worker = this.worker;
-
-    let loadingPromise = this.loadingPromise;
-    if (!loadingPromise) {
-      loadingPromise = new Promise<void>((resolve, reject) => {
-        let timeoutId: ReturnType<typeof globalThis.setTimeout> | null =
-          globalThis.setTimeout(() => {
-            cleanup();
-            useBootstrapProgressStore.getState().clear('ruby');
-            worker.terminate();
-            if (this.worker === worker) {
-              this.worker = null;
-            }
-            this.rubyLoaded = false;
-            this.loadingPromise = null;
-            reject(
-              new Error(
-                `Timed out loading Ruby runtime after ${RUBY_LOAD_TIMEOUT / 1000}s`
-              )
-            );
-          }, RUBY_LOAD_TIMEOUT);
-
-        const cleanup = () => {
-          worker.removeEventListener('message', handler);
-          worker.removeEventListener('error', errorHandler);
-          if (timeoutId !== null) {
-            globalThis.clearTimeout(timeoutId);
-            timeoutId = null;
-          }
-          if (this.loadingCancel === cancelLoading) {
-            this.loadingCancel = null;
-          }
-        };
-
-        const cancelLoading = () => {
-          cleanup();
-          useBootstrapProgressStore.getState().clear('ruby');
-          worker.terminate();
-          if (this.worker === worker) {
-            this.worker = null;
-          }
-          this.rubyLoaded = false;
-          this.loadingPromise = null;
-          reject(new Error(RUBY_LOAD_CANCELLED));
-        };
-
-        const handler = (event: MessageEvent) => {
-          const msg = event.data;
-          if (msg.type === 'bootstrap-progress') {
-            // Ruby WASM download progress during the init
-            // handshake; mirrors the Python runner.
-            useBootstrapProgressStore.getState().report({
-              language: 'ruby',
-              loadedBytes: msg.loadedBytes,
-              totalBytes: msg.totalBytes,
-            });
-          } else if (msg.type === 'ready') {
-            useBootstrapProgressStore.getState().clear('ruby');
-            this.rubyLoaded = true;
-            cleanup();
-            resolve();
-          } else if (msg.type === 'error') {
-            cleanup();
-            useBootstrapProgressStore.getState().clear('ruby');
-            worker.terminate();
-            if (this.worker === worker) {
-              this.worker = null;
-            }
-            this.rubyLoaded = false;
-            this.loadingPromise = null;
-            reject(new Error(msg.error?.message ?? 'Failed to load Ruby'));
-          }
-        };
-
-        const errorHandler = (event: Event) => {
-          cleanup();
-          useBootstrapProgressStore.getState().clear('ruby');
-          worker.terminate();
-          if (this.worker === worker) {
-            this.worker = null;
-          }
-          this.rubyLoaded = false;
-          this.loadingPromise = null;
-          reject(new Error(workerLoadErrorMessage(event)));
-        };
-
-        this.loadingCancel = cancelLoading;
-        worker.addEventListener('message', handler);
-        worker.addEventListener('error', errorHandler);
-      });
-      this.loadingPromise = loadingPromise;
-      worker.postMessage({ type: 'init' });
-    }
-
-    await loadingPromise;
-    if (!this.worker) {
-      throw new Error('Ruby worker failed to load');
-    }
-    return this.worker;
-  }
-
   async execute(code: string, context?: ExecutionContext): Promise<ExecutionResult> {
-    this.clearIdleEviction();
     const settingsSnapshot = useSettingsStore.getState();
     const callerOverrode = typeof context?.timeout === 'number';
     const presetForLanguage: RuntimeTimeoutPreset | undefined =
@@ -267,220 +128,99 @@ class WasmRubyRunner implements LanguageRunner {
       ? 'override'
       : presetForLanguage ?? 'normal';
 
-    const stdout: ConsoleOutput[] = [];
-    const stderr: ConsoleOutput[] = [];
-    let nextCaptureOrder = 0;
-    let error: ExecutionError | undefined;
-    let droppedStdout = 0;
-    let droppedStderr = 0;
-    let stderrByteTruncated = false;
+    return this.host.run({
+      timeout,
+      timeoutPreset,
+      prepare: (run) => {
+        const stdout: ConsoleOutput[] = [];
+        const stderr: ConsoleOutput[] = [];
+        let nextCaptureOrder = 0;
+        let error: ExecutionError | undefined;
+        let droppedStdout = 0;
+        let droppedStderr = 0;
+        let stderrByteTruncated = false;
 
-    if (this.currentRunId !== null || this.cancelInFlight !== null) {
-      this.stop();
-    }
-    const executeSeq = ++this.latestExecuteSeq;
-
-    let worker: Worker;
-    try {
-      worker = await this.ensureRuby();
-    } catch (err) {
-      if (err instanceof Error && err.message === RUBY_LOAD_CANCELLED) {
-        return runnerStoppedResult(t, { stdout, stderr });
-      }
-      return {
-        stdout: [],
-        stderr: [],
-        result: undefined,
-        executionTime: 0,
-        error: {
-          message: `Failed to load Ruby runtime: ${err instanceof Error ? err.message : String(err)}`,
-        },
-        kind: 'error',
-      };
-    }
-
-    // A newer execute() arrived while this one waited for the boot. Only the
-    // newest call may reach the worker, so this one settles as stopped, the
-    // outcome the stop guard above gives a run already in flight, and the
-    // shared boot stays in place for the newer call.
-    if (executeSeq !== this.latestExecuteSeq) {
-      return runnerStoppedResult(t, { stdout, stderr });
-    }
-
-    const runId = crypto.randomUUID();
-    this.currentRunId = runId;
-    const networkKey = networkTabKey(context ?? {});
-    const network = networkRunPolicyFor(networkKey);
-    // Ruby never asks (its eval cannot wait); only the trust-log events arrive.
-    const routeNetworkMessage = createNetworkMessageRouter({
-      tabKey: networkKey,
-      network,
-      runtime: 'ruby',
-      post: () => undefined,
-      pauseDeadline: () => undefined,
-      resumeDeadline: () => undefined,
-    });
-
-    return new Promise<ExecutionResult>((resolve) => {
-      let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
-      let resolved = false;
-
-      const finish = (value: ExecutionResult) => {
-        if (resolved) return;
-        resolved = true;
-        if (timeoutHandle !== null) {
-          clearTimeout(timeoutHandle);
-          timeoutHandle = null;
-        }
-        worker.removeEventListener('message', handler);
-        worker.removeEventListener('error', crashHandler);
-        if (this.currentRunId === runId) {
-          this.currentRunId = null;
-        }
-        if (this.cancelInFlight === cancelInFlight) {
-          this.cancelInFlight = null;
-        }
-        this.scheduleIdleEviction();
-        resolve(value);
-      };
-
-      const cancelInFlight = () => {
-        finish(runnerStoppedResult(t, { stdout, stderr }));
-      };
-      this.cancelInFlight = cancelInFlight;
-
-      // A crashed worker never posts done; without this the run would wait
-      // for the kill timer and report a timeout.
-      const crashHandler = (event: Event) => {
-        if (this.currentRunId !== runId) return;
-        useBootstrapProgressStore.getState().clear('ruby');
-        worker.terminate();
-        if (this.worker === worker) {
-          this.worker = null;
-          this.rubyLoaded = false;
-          this.loadingPromise = null;
-        }
-        finish({
-          stdout,
-          stderr,
-          result: undefined,
-          executionTime: 0,
-          error: { message: workerLoadErrorMessage(event, 'Ruby worker error') },
-          kind: 'error',
-          timeoutPreset,
-          timeoutMs: timeout,
+        const networkKey = networkTabKey(context ?? {});
+        const network = networkRunPolicyFor(networkKey);
+        // Ruby never asks (its eval cannot wait); only the trust-log events arrive.
+        const routeNetworkMessage = createNetworkMessageRouter({
+          tabKey: networkKey,
+          network,
+          runtime: 'ruby',
+          post: () => undefined,
+          pauseDeadline: () => undefined,
+          resumeDeadline: () => undefined,
         });
-      };
 
-      const handler = (event: MessageEvent<WorkerResponse>) => {
-        const msg = event.data;
-        if (!('runId' in msg) || msg.runId !== runId) return;
-        if (this.currentRunId !== runId) return;
-        if (routeNetworkMessage(msg)) return;
+        return {
+          payload: {
+            type: 'execute',
+            runId: run.runId,
+            code,
+            timeout,
+            network,
+          },
+          getStreams: () => ({ stdout, stderr }),
+          onMessage: (msg) => {
+            if (routeNetworkMessage(msg)) return;
 
-        switch (msg.type) {
-          case 'bootstrap-progress':
-            // Live runtime download progress; the
-            // initialization window in executeTabManually composes it
-            // into the loading message.
-            useBootstrapProgressStore.getState().report({
-              language: 'ruby',
-              loadedBytes: msg.loadedBytes,
-              totalBytes: msg.totalBytes,
-            });
-            break;
-          case 'console': {
-            const output: ConsoleOutput = {
-              captureOrder: nextCaptureOrder++,
-              type: msg.method,
-              args: msg.args,
-            };
-            if (typeof msg.line === 'number') output.line = msg.line;
-            if (msg.isExecutionError) output.isExecutionError = true;
-            if (msg.method === 'error' || msg.method === 'warn') {
-              if (!stderrByteTruncated) {
-                droppedStderr = appendCappedConsole(
-                  stderr,
-                  output,
-                  droppedStderr,
-                  t
-                );
-                stderrByteTruncated = capStderrIfOverflowing(stderr, t);
+            switch (msg.type) {
+              case 'bootstrap-progress':
+                run.reportBootstrapProgress(msg.loadedBytes, msg.totalBytes);
+                break;
+              case 'console': {
+                const output: ConsoleOutput = {
+                  captureOrder: nextCaptureOrder++,
+                  type: msg.method,
+                  args: msg.args,
+                };
+                if (typeof msg.line === 'number') output.line = msg.line;
+                if (msg.isExecutionError) output.isExecutionError = true;
+                if (msg.method === 'error' || msg.method === 'warn') {
+                  if (!stderrByteTruncated) {
+                    droppedStderr = appendCappedConsole(
+                      stderr,
+                      output,
+                      droppedStderr,
+                      t
+                    );
+                    stderrByteTruncated = capStderrIfOverflowing(stderr, t);
+                  }
+                } else {
+                  droppedStdout = appendCappedConsole(
+                    stdout,
+                    output,
+                    droppedStdout,
+                    t
+                  );
+                }
+                break;
               }
-            } else {
-              droppedStdout = appendCappedConsole(
-                stdout,
-                output,
-                droppedStdout,
-                t
-              );
+              case 'error':
+                error = msg.error;
+                break;
+              case 'done':
+                run.clearBootstrapProgress();
+                run.finish({
+                  stdout,
+                  stderr,
+                  result: undefined,
+                  executionTime: msg.executionTime,
+                  error,
+                  kind: error ? 'error' : 'success',
+                  timeoutPreset,
+                  timeoutMs: timeout,
+                });
+                break;
             }
-            break;
-          }
-          case 'error':
-            error = msg.error;
-            break;
-          case 'done':
-            // Boot finished (or was already warm); drop the
-            // progress line so the pill returns to its normal label.
-            useBootstrapProgressStore.getState().clear('ruby');
-            finish({
-              stdout,
-              stderr,
-              result: undefined,
-              executionTime: msg.executionTime,
-              error,
-              kind: error ? 'error' : 'success',
-              timeoutPreset,
-              timeoutMs: timeout,
-            });
-            break;
-        }
-      };
-
-      worker.addEventListener('message', handler);
-      worker.addEventListener('error', crashHandler);
-
-      timeoutHandle = setTimeout(() => {
-        worker.terminate();
-        if (this.worker === worker) {
-          this.worker = null;
-          this.rubyLoaded = false;
-          this.loadingPromise = null;
-        }
-        finish(runnerTimeoutResult(timeout, t, { stdout, stderr }, timeoutPreset));
-      }, timeout);
-
-      worker.postMessage({
-        type: 'execute',
-        runId,
-        code,
-        timeout,
-        network,
-      });
+          },
+        };
+      },
     });
   }
 
   stop(): void {
-    this.clearIdleEviction();
-    useBootstrapProgressStore.getState().clear('ruby');
-    if (this.loadingCancel) {
-      const cancelLoading = this.loadingCancel;
-      this.loadingCancel = null;
-      cancelLoading();
-    }
-    if (this.worker) {
-      this.worker.terminate();
-      this.worker = null;
-      this.rubyLoaded = false;
-      this.loadingPromise = null;
-    }
-    this.currentRunId = null;
-    if (this.cancelInFlight) {
-      const cancel = this.cancelInFlight;
-      this.cancelInFlight = null;
-      cancel();
-    }
+    this.host.stop();
   }
 }
 
