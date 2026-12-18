@@ -157,7 +157,7 @@
     "playwright": "1.63.0",
     "postject": "1.0.0-alpha.6",
     "prettier": "^3.9.6",
-    "pyodide": "^0.29.4",
+    "pyodide": "0.29.5",
     "qrcode": "^1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -182,7 +182,7 @@
   },
   "dependencies": {
     "@clickhouse/client": "1.26.0",
-    "@duckdb/node-api": "1.4.3-r.3",
+    "@duckdb/node-api": "2.0.1-r.1",
     "@modelcontextprotocol/node": "2.1.2",
     "@modelcontextprotocol/server": "2.4.0",
     "electron-updater": "^6.8.11",

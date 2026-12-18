@@ -14,9 +14,9 @@
  * force clients to refresh stale caches.
  */
 
-// v7 drops the cross-origin responses earlier versions cached from the HTTP
-// workspace and from run code. Git history has the reason for each bump.
-const CACHE_VERSION = 'v7';
+// v8 drops cached unhashed /pyodide/* runtime files from Pyodide 0.29.4.
+// Git history has the reason for each earlier bump.
+const CACHE_VERSION = 'v8';
 const CACHE_NAME = `lingua-${CACHE_VERSION}`;
 const BASE_PATH = new URL(self.registration.scope).pathname;
 

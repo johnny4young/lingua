@@ -525,6 +525,109 @@ describe('Install flow', () => {
     });
   });
 
+  it('retains streamed npm logs emitted while the panel is unmounted', async () => {
+    let activeHandler: ((event: DependencyInstallLogEvent) => void) | null = null;
+    installMockBridge({
+      installJs: vi.fn(
+        () =>
+          new Promise<DependencyInstallResult>(() => {
+            // Keep running across unmount so streamed chunks arrive in the background.
+          })
+      ),
+      onInstallLogJs: vi.fn(
+        (handler: (event: DependencyInstallLogEvent) => void) => {
+          activeHandler = handler;
+          return () => {
+            if (activeHandler === handler) activeHandler = null;
+          };
+        }
+      ),
+    });
+
+    setActiveTab({ id: 'tab-bg-log', filePath: '/p/file.js' });
+    seedDetection({
+      tabId: 'tab-bg-log',
+      rows: [{ name: 'lodash', status: 'detected' }],
+      cwdHasPackageJson: true,
+    });
+    const first = render(<DependenciesPanel />);
+
+    fireEvent.click(screen.getByTestId('dependency-install-lodash'));
+    // Unmounting flushes the coalesced batch and must keep receiving its log stream.
+    first.unmount();
+
+    await waitFor(() =>
+      expect(useDependencyDetectionStore.getState().installByTab.get('tab-bg-log')?.runId).toBeTruthy()
+    );
+    const runId = useDependencyDetectionStore.getState().installByTab.get('tab-bg-log')!.runId!;
+
+    act(() => {
+      activeHandler?.({
+        runId,
+        stream: 'stdout',
+        chunk: 'added 42 packages\n',
+      });
+    });
+
+    render(<DependenciesPanel />);
+    const out = await screen.findByTestId('dependencies-install-log-output');
+    expect(out.textContent).toMatch(/added 42 packages/u);
+  });
+
+  it('keeps streaming npm logs for tab A while switched to tab B and isolates them per tab', async () => {
+    let activeHandler: ((event: DependencyInstallLogEvent) => void) | null = null;
+    installMockBridge({
+      installJs: vi.fn(() => new Promise<DependencyInstallResult>(() => {})),
+      onInstallLogJs: vi.fn((handler: (event: DependencyInstallLogEvent) => void) => {
+        activeHandler = handler;
+        return () => {
+          if (activeHandler === handler) activeHandler = null;
+        };
+      }),
+    });
+
+    setActiveTab({ id: 'tab-a', filePath: '/p/a.js' });
+    seedDetection({ tabId: 'tab-a', rows: [{ name: 'lodash', status: 'detected' }], cwdHasPackageJson: true });
+    seedDetection({ tabId: 'tab-b', rows: [{ name: 'zod', status: 'detected' }], cwdHasPackageJson: true });
+    render(<DependenciesPanel />);
+
+    fireEvent.click(screen.getByTestId('dependency-install-lodash'));
+    act(() => setActiveTab({ id: 'tab-b', filePath: '/p/b.js' }));
+
+    await waitFor(() =>
+      expect(useDependencyDetectionStore.getState().installByTab.get('tab-a')?.runId).toBeTruthy()
+    );
+    const runId = useDependencyDetectionStore.getState().installByTab.get('tab-a')!.runId!;
+
+    act(() => {
+      activeHandler?.({ runId, stream: 'stdout', chunk: 'tab-a background output\n' });
+    });
+
+    // Tab B must not show Tab A's log output.
+    expect(screen.queryByTestId('dependencies-install-log-output')).toBeNull();
+
+    act(() => setActiveTab({ id: 'tab-a', filePath: '/p/a.js' }));
+    const out = await screen.findByTestId('dependencies-install-log-output');
+    expect(out.textContent).toMatch(/tab-a background output/u);
+  });
+
+  it('retries subscribing to onInstallLogJs if an earlier subscription call threw', async () => {
+    const { ensureJsInstallLogSubscription } = await import(
+      '../../src/renderer/stores/dependencyDetectionStore'
+    );
+    let calls = 0;
+    const onInstallLogJs = vi.fn(() => {
+      calls += 1;
+      if (calls === 1) throw new Error('preload bridge transiently unavailable');
+      return () => {};
+    });
+    installMockBridge({ onInstallLogJs });
+
+    expect(() => ensureJsInstallLogSubscription()).toThrow('preload bridge transiently unavailable');
+    expect(() => ensureJsInstallLogSubscription()).not.toThrow();
+    expect(onInstallLogJs).toHaveBeenCalledTimes(2);
+  });
+
   it('reopens a hidden log surface when the next install starts', async () => {
     let logHandler: ((event: DependencyInstallLogEvent) => void) | null = null;
     const installResolvers: Array<(value: DependencyInstallResult) => void> = [];

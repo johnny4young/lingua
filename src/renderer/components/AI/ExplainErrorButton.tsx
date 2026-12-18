@@ -3,10 +3,11 @@
  *
  * Renders nothing without the `LOCAL_AI` entitlement, so a Free user never
  * sees it. Owns the open state and mounts the consent-gated
- * `ExplainErrorDialog`, so a host surface only supplies the error text + the
- * code context. Shared by the notebook cell row, the SQL result band, the
- * editor console, and the HTTP workspace so every surface gets the identical
- * gate, focus ring, and consent flow.
+ * `ExplainErrorDialog` unless `onOpen` opens an alternate explain surface
+ * (such as the editor console's anchored panel, which may omit `code`).
+ * Shared by the notebook cell row, the SQL result band, the editor console,
+ * and the HTTP workspace so every surface gets the identical gate, focus
+ * ring, and consent flow.
  */
 
 import { useState } from 'react';
@@ -26,9 +27,8 @@ function currentPlatform(): AiPlatform {
     : 'desktop';
 }
 
-export interface ExplainErrorButtonProps {
+interface ExplainErrorButtonBaseProps {
   readonly errorMessage: string;
-  readonly code: string;
   readonly language: string;
   readonly filename?: string;
   /**
@@ -51,9 +51,18 @@ export interface ExplainErrorButtonProps {
   readonly className?: string;
   /** Test seam forwarded to the dialog so component tests never hit the network. */
   readonly runChatCompletionImpl?: typeof runChatCompletion;
-  /** Opens another explain surface (the anchored panel) instead of the modal. */
-  readonly onOpen?: () => void;
 }
+
+export type ExplainErrorButtonProps =
+  | (ExplainErrorButtonBaseProps & {
+      /** Opens another explain surface (the anchored panel) instead of the modal. */
+      readonly onOpen: () => void;
+      readonly code?: string;
+    })
+  | (ExplainErrorButtonBaseProps & {
+      readonly onOpen?: (() => void) | undefined;
+      readonly code: string;
+    });
 
 export function ExplainErrorButton({
   errorMessage,
@@ -101,7 +110,7 @@ export function ExplainErrorButton({
       {open ? (
         <ExplainErrorDialog
           errorMessage={errorMessage}
-          code={code}
+          code={code ?? ''}
           language={language}
           {...(filename ? { filename } : {})}
           {...(runtimeNote ? { runtimeNote } : {})}

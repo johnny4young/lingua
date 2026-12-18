@@ -1,8 +1,9 @@
 import type { PropsWithChildren } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HttpWorkspacePanel } from '../../../src/renderer/components/HttpWorkspace';
+import { _resetHttpRunStateForTests } from '../../../src/renderer/components/HttpWorkspace/HttpWorkspacePanel';
 import { useExecutionHistoryStore } from '../../../src/renderer/stores/executionHistoryStore';
 import {
   resetWorkspaceToolStoreForTests,
@@ -76,7 +77,12 @@ function makeResponse(overrides: Partial<HttpResponseV1> = {}): HttpResponseV1 {
 }
 
 describe('HttpWorkspacePanel', () => {
+  afterEach(() => {
+    _resetHttpRunStateForTests();
+  });
+
   beforeEach(() => {
+    _resetHttpRunStateForTests();
     localStorage.clear();
     resetWorkspaceToolStoreForTests();
     useExecutionHistoryStore.getState().clear();
@@ -384,6 +390,105 @@ describe('HttpWorkspacePanel', () => {
 
     await waitFor(() => expect(useWorkspaceToolStore.getState().executingRequestId).toBeNull());
     expect(useWorkspaceToolStore.getState().responsesByRequestId[reqId]).toBeUndefined();
+  });
+
+  it('Stop after remount cancels remaining steps of a stopOnFailure:false pipeline', async () => {
+    const user = userEvent.setup();
+    const store = useWorkspaceToolStore.getState();
+    const requests = ['step-a', 'step-b'].map((id) => ({
+      ...createBlankHttpRequest({ id, name: id }),
+      url: `https://api.example.com/${id}`,
+    }));
+    store.createRequests(requests);
+    store.createHttpPipeline({
+      version: 1,
+      id: 'pipeline-remount',
+      name: 'Remount flow',
+      steps: requests.map((request, index) => ({
+        id: `rm-step-${index}`,
+        requestId: request.id,
+        enabled: true,
+      })),
+      stopOnFailure: false,
+      createdAt: '2026-08-01T00:00:00.000Z',
+      updatedAt: '2026-08-01T00:00:00.000Z',
+    });
+
+    let resolveStep1: ((value: ReturnType<typeof makeResponse>) => void) | null = null;
+    executeHttpRequestMock
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStep1 = resolve;
+          })
+      )
+      .mockResolvedValue(makeResponse());
+
+    const first = render(<HttpWorkspacePanel />);
+    await user.click(screen.getByTestId('http-pipeline-open'));
+    await user.click(screen.getByRole('button', { name: 'Run pipeline' }));
+    await waitFor(() => expect(executeHttpRequestMock).toHaveBeenCalledTimes(1));
+
+    // Switch away (unmount) and return (remount), then stop the active run.
+    first.unmount();
+    render(<HttpWorkspacePanel />);
+    await user.click(await screen.findByTestId('http-request-editor-stop'));
+    resolveStep1?.(makeResponse());
+
+    await waitFor(() => expect(useWorkspaceToolStore.getState().executingRequestId).toBeNull());
+    // Give any stray continuation turn a chance to fire; step 2 must never run.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(executeHttpRequestMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('HttpPipelineManager still shows Stop and cancelled status after remount while a pipeline runs', async () => {
+    const user = userEvent.setup();
+    const store = useWorkspaceToolStore.getState();
+    const requests = ['pm-a', 'pm-b'].map((id) => ({
+      ...createBlankHttpRequest({ id, name: id }),
+      url: `https://api.example.com/${id}`,
+    }));
+    store.createRequests(requests);
+    store.createHttpPipeline({
+      version: 1,
+      id: 'pipeline-mgr-remount',
+      name: 'Remount manager flow',
+      steps: requests.map((request, index) => ({
+        id: `pm-step-${index}`,
+        requestId: request.id,
+        enabled: true,
+      })),
+      stopOnFailure: false,
+      createdAt: '2026-08-01T00:00:00.000Z',
+      updatedAt: '2026-08-01T00:00:00.000Z',
+    });
+
+    let resolveStep1: ((value: ReturnType<typeof makeResponse>) => void) | null = null;
+    executeHttpRequestMock
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStep1 = resolve;
+          })
+      )
+      .mockResolvedValue(makeResponse());
+
+    const first = render(<HttpWorkspacePanel />);
+    await user.click(screen.getByTestId('http-pipeline-open'));
+    await user.click(screen.getByTestId('http-pipeline-run'));
+    await waitFor(() => expect(executeHttpRequestMock).toHaveBeenCalledTimes(1));
+
+    // Switch away (unmount), return (remount), and open Pipelines again.
+    first.unmount();
+    render(<HttpWorkspacePanel />);
+    await user.click(screen.getByTestId('http-pipeline-open'));
+    await user.click(await screen.findByTestId('http-pipeline-stop'));
+    resolveStep1?.(makeResponse());
+
+    await waitFor(() => expect(useWorkspaceToolStore.getState().executingRequestId).toBeNull());
+    await waitFor(() => expect(screen.getByTestId('http-pipeline-run')).not.toBeNull());
+    expect(screen.getByTestId('http-pipeline-passed').getAttribute('data-phase')).toBe('cancelled');
+    expect(executeHttpRequestMock).toHaveBeenCalledTimes(1);
   });
 
   it('records an HTTP response capsule as the latest exportable capsule', async () => {
@@ -836,7 +941,12 @@ describe('HttpWorkspacePanel — collection workspace (rail-driven)', () => {
     });
   }
 
+  afterEach(() => {
+    _resetHttpRunStateForTests();
+  });
+
   beforeEach(() => {
+    _resetHttpRunStateForTests();
     localStorage.clear();
     resetWorkspaceToolStoreForTests();
     useEditorStore.setState({ tabs: [], activeTabId: null });
@@ -1197,7 +1307,12 @@ describe('HttpWorkspacePanel — variable scopes', () => {
     updatedAt: NOW,
   });
 
+  afterEach(() => {
+    _resetHttpRunStateForTests();
+  });
+
   beforeEach(() => {
+    _resetHttpRunStateForTests();
     localStorage.clear();
     resetWorkspaceToolStoreForTests();
     useSettingsStore.setState({ sensitiveHttpHeaders: [], httpAllowPrivateHosts: false });
@@ -1304,7 +1419,12 @@ describe('HttpWorkspacePanel — chain tags', () => {
   }
   const sentUrls = () => executeHttpRequestMock.mock.calls.map((call) => (call[0] as { url: string }).url);
 
+  afterEach(() => {
+    _resetHttpRunStateForTests();
+  });
+
   beforeEach(() => {
+    _resetHttpRunStateForTests();
     localStorage.clear();
     resetWorkspaceToolStoreForTests();
     useSettingsStore.setState({ sensitiveHttpHeaders: [], httpAllowPrivateHosts: false });
@@ -1489,6 +1609,28 @@ describe('HttpWorkspacePanel — chain tags', () => {
       expect(sentUrls()).toEqual([`${API}/users/octocat/repos`]);
     });
 
+    it('cancels a preempted confirmation with Stop after remount without dismissing an unrelated error notice', async () => {
+      seedHost();
+      const first = render(<HttpWorkspacePanel />);
+      await userEvent.click(screen.getByTestId('http-request-editor-send'));
+      await waitFor(() => expect(useUIStore.getState().statusNotice?.messageKey).toBe('httpWorkspace.chain.confirm'));
+
+      // Another urgent notice preempts the confirmation into statusNoticeQueue.
+      act(() => {
+        useUIStore.getState().pushStatusNotice({ tone: 'error', messageKey: 'other.urgent.error' });
+      });
+      expect(useUIStore.getState().statusNotice?.messageKey).toBe('other.urgent.error');
+
+      first.unmount();
+      render(<HttpWorkspacePanel />);
+      await userEvent.click(await screen.findByTestId('http-request-editor-stop'));
+
+      // The unrelated error notice must remain visible and Stop must release chainLock.
+      await waitFor(() => expect(screen.queryByTestId('http-request-editor-stop')).toBeNull());
+      expect(useUIStore.getState().statusNotice?.messageKey).toBe('other.urgent.error');
+      expect(sentUrls()).toEqual([`${API}/users/octocat/repos`]);
+    });
+
     it('asks nothing when the host was already visible', async () => {
       useWorkspaceToolStore.setState({ requests: [{ ...follow, chainRules: {} }, next], activeRequestId: 'tgt', responsesByRequestId: { src: [makeResponse({ body: JSON.stringify({ next: 'https://other.example' }) })] } });
       executeHttpRequestMock.mockResolvedValue(makeResponse());
@@ -1503,7 +1645,12 @@ describe('HttpWorkspacePanel — chain tags', () => {
 
 describe('HttpWorkspacePanel — snapshot assertions', () => {
   const NOW = '2026-10-25T00:00:00.000Z';
+  afterEach(() => {
+    _resetHttpRunStateForTests();
+  });
+
   beforeEach(() => {
+    _resetHttpRunStateForTests();
     localStorage.clear();
     resetWorkspaceToolStoreForTests();
     useSettingsStore.setState({ sensitiveHttpHeaders: [], httpAllowPrivateHosts: false });

@@ -4,7 +4,7 @@
  * builds the SQL that counts where each one is NULL or a divisor is zero.
  */
 
-import { functionName, isAstNode, type AstNode } from './sqlCtePreview';
+import { astChildren, functionName, isAstNode, type AstNode } from './sqlCtePreview';
 import { skipSqlToken } from './sqlStatements';
 
 export const BREAKDOWN_MAX_NODES = 32;
@@ -123,7 +123,7 @@ function operands(expr: AstNode, grouped: boolean): unknown[] {
     case 'FUNCTION': {
       // Under GROUP BY a function's argument may not be selectable on its own.
       if (AGGREGATE.test(functionName(expr)) || (grouped && expr['is_operator'] !== true)) return [];
-      return records(expr['children']);
+      return astChildren(expr).filter(isAstNode);
     }
     case 'OPERATOR':
     case 'CONJUNCTION':
