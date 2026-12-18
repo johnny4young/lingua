@@ -6,6 +6,9 @@ The format follows Keep a Changelog and groups changes by release.
 
 ## [Unreleased]
 
+### Changed
+- Upgraded Pyodide from `0.29.4` to maintenance release `0.29.5`, refreshed `runtime-assets.lock.json` integrity hashes, and bumped the service worker cache version to `v8` so web clients drop cached `0.29.4` runtime files.
+
 ### Fixed
 - `lingua run` and Capsule replay compile single Rust files with `--edition 2024` on `rustc` 1.85+ (`2021` on older toolchains) instead of `rustc`'s default edition 2015, matching the desktop app.
 
