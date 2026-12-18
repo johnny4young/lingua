@@ -11,6 +11,8 @@ export const CLI_COMPLETION_TARGETS = [...CLI_COMPLETION_SHELLS, 'install'] as c
 export const CLI_TOP_LEVEL_COMMANDS = [
   'utility',
   'run',
+  'project',
+  'http',
   'capsule',
   'repro',
   'list',

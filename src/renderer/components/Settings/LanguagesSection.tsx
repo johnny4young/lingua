@@ -3,6 +3,7 @@ import { SettingsSection, SpecCard } from '../ui/SpecRow';
 import { GoLanguageIntelligenceRow } from './GoLanguageIntelligenceRow';
 import { LanguageSupportScorecard } from './LanguageSupportScorecard';
 import { RubyRuntimeRow } from './RubyRuntimeRow';
+import { RubyWasmVersionRow } from './RubyWasmVersionRow';
 import { RustEditionRow } from './RustEditionRow';
 import { RustLanguageIntelligenceRow } from './RustLanguageIntelligenceRow';
 import { ScratchpadPackagesRow } from './ScratchpadPackagesRow';
@@ -42,7 +43,8 @@ export function LanguagesSection() {
           <ToolchainBinaryRow toolchain="go" />
           <ToolchainBinaryRow toolchain="rust" />
           <RustEditionRow />
-          <RubyRuntimeRow last />
+          <RubyRuntimeRow />
+          <RubyWasmVersionRow last />
         </SpecCard>
       </SettingsSection>
       <ScratchpadPackagesRow />

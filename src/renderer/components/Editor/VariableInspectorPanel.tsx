@@ -24,6 +24,7 @@
 import { ChevronDown, ChevronRight, Eye, Search } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TranslateFn } from '../../../shared/i18n/languages';
 import { useResultStore } from '../../stores/resultStore';
 import { useUIStore } from '../../stores/uiStore';
 import { EyebrowMono, MonoBadge, TypePill } from '../ui/primitives';
@@ -122,7 +123,10 @@ function isShallowEqualValue(a: ScopeValue, b: ScopeValue): boolean {
 }
 
 /** Surface label for a scope value's type tag. */
-function typeTag(value: ScopeValue, t: (key: string, opts?: Record<string, unknown>) => string): string {
+function typeTag(
+  value: ScopeValue,
+  t: TranslateFn
+): string {
   switch (value.kind) {
     case 'primitive':
       return value.type;
@@ -527,7 +531,7 @@ function CardsByDiff({
   diff: ReadonlyMap<string, DiffKind>;
   hasTopLevelTruncation: boolean;
   truncatedCount: number | undefined;
-  t: (key: string, opts?: Record<string, unknown>) => string;
+  t: TranslateFn;
 }) {
   const grouped = useMemo(() => {
     const buckets = new Map<DiffKind, ScopeVariable[]>();

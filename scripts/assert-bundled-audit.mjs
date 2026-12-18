@@ -44,6 +44,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { build as esbuild } from 'esbuild';
 
 import { stripArgSeparator } from './lib/cli-args.mjs';
 import {
@@ -59,10 +60,16 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const repoRoot = path.resolve(__dirname, '..');
 
-/** Bundled surfaces: source root plus the Vite config that builds it. */
+/** Bundled surfaces: Vite-bundled desktop roots plus esbuild CLI entry points. */
 const BUNDLED_SURFACES = Object.freeze([
   { sourceDir: 'src/main', config: 'vite.main.config.mts' },
   { sourceDir: 'src/preload', config: 'vite.preload.config.mts' },
+  { sourceDir: 'src/node', externals: [] },
+]);
+
+const CLI_ESBUILD_ENTRIES = Object.freeze([
+  'src/cli/lingua.ts',
+  'src/cli/runtime/utilityWorkerEntry.ts',
 ]);
 
 const NODE_BUILTINS = new Set(builtinModules);
@@ -130,20 +137,63 @@ function readInstalledDependencies(name) {
 }
 
 /**
- * The package closure the desktop bundles inline, scanned from source.
+ * Extract every real npm package name that esbuild actually inlines into the
+ * CLI and CLI worker bundles (including transitive `src/shared` imports like
+ * `acorn`, `js-yaml`, and `undici`) without regex false positives on strings.
+ *
+ * @returns {Promise<string[]>}
+ */
+async function scanCliEsbuildPackages() {
+  const packages = new Set();
+  for (const entry of CLI_ESBUILD_ENTRIES) {
+    const result = await esbuild({
+      entryPoints: [path.join(repoRoot, entry)],
+      bundle: true,
+      format: 'cjs',
+      platform: 'node',
+      target: 'node26',
+      write: false,
+      metafile: true,
+      external: [],
+      logLevel: 'silent',
+    });
+    for (const inputPath of Object.keys(result.metafile?.inputs ?? {})) {
+      const normalized = inputPath.replaceAll('\\', '/');
+      const marker = 'node_modules/';
+      const idx = normalized.lastIndexOf(marker);
+      if (idx === -1) continue;
+      const tail = normalized.slice(idx + marker.length);
+      const parts = tail.split('/');
+      const pkgName = parts[0]?.startsWith('@') ? `${parts[0]}/${parts[1] ?? ''}` : parts[0];
+      if (pkgName && !NODE_BUILTINS.has(pkgName)) {
+        packages.add(pkgName);
+      }
+    }
+  }
+  return [...packages];
+}
+
+/**
+ * The package closure the desktop and CLI bundles inline.
  *
  * @returns {Promise<string[]>}
  */
 export async function scanBundledClosure() {
   const roots = new Set();
   for (const surface of BUNDLED_SURFACES) {
-    const externals = await resolveExternals(surface.config);
+    const externals =
+      'config' in surface && surface.config
+        ? await resolveExternals(surface.config)
+        : surface.externals;
     const files = walkSourceFiles(path.join(repoRoot, surface.sourceDir));
     const sources = files.map((file) => readFileSync(file, 'utf8'));
     for (const name of collectBundledPackages({ sources, externals })) {
       if (NODE_BUILTINS.has(name)) continue;
       roots.add(name);
     }
+  }
+  for (const name of await scanCliEsbuildPackages()) {
+    roots.add(name);
   }
   return expandRuntimeClosure(roots, readInstalledDependencies);
 }
@@ -251,7 +301,7 @@ export async function main(argv = process.argv.slice(2)) {
   }
 
   console.log(
-    `bundled-audit: ok (${result.audited.length} bundled package(s) inlined into main/preload; 0 advisories at or above ${result.level})`
+    `bundled-audit: ok (${result.audited.length} bundled package(s) inlined into main/preload/cli; 0 advisories at or above ${result.level})`
   );
   return 0;
 }

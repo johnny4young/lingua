@@ -29,7 +29,7 @@
  * remains upstream provenance for docs, lock drift review, and version checks.
  */
 
-export type RuntimeAssetId = 'pyodide' | 'ruby' | 'duckdbExtensions';
+export type RuntimeAssetId = 'pyodide' | 'ruby' | 'ruby34' | 'duckdbExtensions';
 
 export type RuntimeAssetEntry = {
   /** Semver string. Must match the dependency pin in package.json. */
@@ -66,8 +66,8 @@ export type RuntimeAssetEntry = {
 
 export const RUNTIME_ASSETS: { readonly [K in RuntimeAssetId]: RuntimeAssetEntry } = {
   pyodide: {
-    version: '0.29.4',
-    sourceUrl: 'https://cdn.jsdelivr.net/pyodide/v0.29.4/full/',
+    version: '0.29.5',
+    sourceUrl: 'https://cdn.jsdelivr.net/pyodide/v0.29.5/full/',
     nodeModulesPath: 'node_modules/pyodide',
     servedPath: 'pyodide',
     criticalFiles: [
@@ -89,19 +89,26 @@ export const RUNTIME_ASSETS: { readonly [K in RuntimeAssetId]: RuntimeAssetEntry
       'package.json',
     ],
   },
-  // Ruby web runtime via `@ruby/wasm-wasi`. The
-  // bytecode lives in the version-specific `@ruby/3.4-wasm-wasi`
-  // package; the renderer worker resolves the URL via
-  // `new URL('../ruby/ruby+stdlib.wasm', import.meta.url)`, which the
-  // build plugin serves from `node_modules/@ruby/3.4-wasm-wasi/dist`
-  // (dev) or copies into `<outDir>/ruby/` (production).
+  // Ruby web runtimes via `@ruby/wasm-wasi`. Ruby 4.0 is the default
+  // (`@ruby/4.0-wasm-wasi`, served under `<outDir>/ruby/`); Ruby 3.4
+  // (`@ruby/3.4-wasm-wasi`, served under `<outDir>/ruby-3.4/`) stays
+  // selectable during the transition period.
   ruby: {
+    version: '2.10.1',
+    sourceUrl:
+      'https://cdn.jsdelivr.net/npm/@ruby/4.0-wasm-wasi@2.10.1/dist/ruby+stdlib.wasm',
+    nodeModulesPath: 'node_modules/@ruby/4.0-wasm-wasi/dist',
+    packageDir: 'node_modules/@ruby/4.0-wasm-wasi',
+    servedPath: 'ruby',
+    criticalFiles: ['ruby+stdlib.wasm'],
+  },
+  ruby34: {
     version: '2.10.1',
     sourceUrl:
       'https://cdn.jsdelivr.net/npm/@ruby/3.4-wasm-wasi@2.10.1/dist/ruby+stdlib.wasm',
     nodeModulesPath: 'node_modules/@ruby/3.4-wasm-wasi/dist',
     packageDir: 'node_modules/@ruby/3.4-wasm-wasi',
-    servedPath: 'ruby',
+    servedPath: 'ruby-3.4',
     criticalFiles: ['ruby+stdlib.wasm'],
   },
   // The npm package leaves these extensions out, so the signed upstream builds are

@@ -57,6 +57,7 @@ export const IMPORTER_IDS = [
   'postman-collection',
   'bruno-collection',
   'linguanb-notebook',
+  'val-town',
 ] as const;
 export type ImporterId = (typeof IMPORTER_IDS)[number];
 
@@ -152,6 +153,11 @@ const IMPORTER_LOSSY_WARNINGS = [
   'postman-formdata-file',
   'bruno-script-dropped',
   'bruno-settings-dropped',
+  'val-town-secrets-stripped',
+  'val-town-env-placeholders',
+  'val-town-cloud-binding',
+  'val-town-cron-schedule',
+  'val-town-truncated',
 ] as const;
 export type ImporterLossyWarning = (typeof IMPORTER_LOSSY_WARNINGS)[number];
 

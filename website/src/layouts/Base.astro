@@ -59,6 +59,7 @@ const cfAnalytics = import.meta.env.PUBLIC_CF_ANALYTICS_TOKEN;
     <meta http-equiv="x-ua-compatible" content="ie=edge" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="canonical" href={canonicalHref} />
+    <link rel="alternate" type="application/rss+xml" title="Lingua Releases" href="/rss.xml" />
     {alternates.map((alternate) => <link rel="alternate" hreflang={alternate.hreflang} href={alternate.href} />)}
     {noindex && <meta name="robots" content="noindex, nofollow" />}
 
@@ -109,5 +110,6 @@ const cfAnalytics = import.meta.env.PUBLIC_CF_ANALYTICS_TOKEN;
       )
     }
     <script is:inline src="/scripts/site.js" defer></script>
+    <script is:inline src="/scripts/newsletter.js" defer></script>
   </body>
 </html>

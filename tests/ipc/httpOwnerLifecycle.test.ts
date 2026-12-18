@@ -12,7 +12,7 @@ vi.mock('electron', () => ({
     },
   },
 }));
-vi.mock('../../src/main/httpProxy', () => ({ executeHttpProxyRequest: proxy.execute }));
+vi.mock('../../src/node/httpProxy', () => ({ executeHttpProxyRequest: proxy.execute }));
 vi.mock('../../src/main/httpWebSocket', () => ({ executeWebSocketProxyRequest: vi.fn() }));
 
 class FakeSender extends EventEmitter {

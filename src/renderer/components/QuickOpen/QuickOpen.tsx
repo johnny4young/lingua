@@ -2,6 +2,7 @@ import { Search } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useTranslation } from 'react-i18next';
+import type { TranslateFn } from '../../../shared/i18n/languages';
 import { useEditorStore } from '../../stores/editorStore';
 import {
   useProjectIndexStore,
@@ -38,7 +39,7 @@ interface FileResult {
 function unsavedDetail(
   lastEditedAt: number | undefined,
   now: number,
-  t: (key: string, options?: Record<string, unknown>) => string
+  t: TranslateFn
 ): string {
   if (lastEditedAt === undefined) return t('quickOpen.unsaved');
   const minutes = Math.floor(Math.max(0, now - lastEditedAt) / 60_000);
@@ -393,7 +394,7 @@ function renderQuickOpenResults(
   selectedIndex: number,
   setSelectedIndex: (index: number) => void,
   activate: (row: QuickOpenRow) => void,
-  t: (key: string, options?: Record<string, unknown>) => string,
+  t: TranslateFn,
   optionId: (index: number) => string,
   scopeTitle: string | undefined
 ) {

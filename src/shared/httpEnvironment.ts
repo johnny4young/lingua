@@ -287,6 +287,34 @@ export function toExportableEnvironment(
   };
 }
 
+/**
+ * Parse an exported HTTP environment JSON blob (`toExportableEnvironment` shape)
+ * into a validated `HttpEnvironmentV1`, stamping a fresh id and timestamps.
+ * Shared by the renderer store importer and `lingua http run --env`.
+ */
+export function parseExportedHttpEnvironment(
+  json: string,
+  idFactory: () => string = () => crypto.randomUUID(),
+  nowIso: string = new Date().toISOString()
+): HttpEnvironmentV1 | null {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  const candidate =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? {
+          ...(raw as Record<string, unknown>),
+          id: idFactory(),
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        }
+      : raw;
+  return parseHttpEnvironment(candidate);
+}
+
 // ---------------------------------------------------------------------------
 // Variable scopes.
 // ---------------------------------------------------------------------------

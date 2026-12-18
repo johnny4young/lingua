@@ -1,0 +1,432 @@
+---
+import { Icon } from 'astro-icon/components';
+import Base from '~/layouts/Base.astro';
+import { SITE } from '~/lib/site';
+import { type Locale, localizePath } from '~/lib/i18n';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+
+const copy =
+  locale === 'es'
+    ? {
+        title: '¿Vienes de Val Town? Migra tus vals a Lingua',
+        metaDescription:
+          'Val Town cierra el 10 de enero de 2027. Importa tus vals de API v2 o vt a Lingua y ejecútalos localmente en Deno o Bun, sin cuenta y 100% offline.',
+        eyebrow: 'Guía de migración · Cierre de Val Town el 10 de enero de 2027',
+        heading: 'Trae tus vals a tu máquina, sin cuenta ni nube',
+        lede:
+          'Val Town entró en modo de solo lectura el 10 de diciembre de 2026 y cierra el 10 de enero de 2027. Lingua ejecuta tus vals TypeScript y JavaScript localmente con Deno o Bun en macOS, Windows y Linux — gratis, sin cuenta y funcionando sin conexión.',
+        ctaDownload: 'Descargar Lingua gratis',
+        ctaWeb: 'Probar en el navegador',
+        stepsTitle: 'Migra en tres pasos',
+        steps: [
+          {
+            num: '01',
+            title: 'Exporta tus vals antes del cierre',
+            body:
+              'Guarda el JSON desde la API v2 de Val Town o usa tu exportación local de la CLI vt. Ningún dato sale de tu equipo al importarlo en Lingua.',
+          },
+          {
+            num: '02',
+            title: 'Impórtalos en Lingua (Mod+Alt+I)',
+            body:
+              'Pega o arrastra tu archivo JSON en el diálogo Importar. Lingua convierte cada val en una pestaña Deno, conserva las referencias de variables de entorno como placeholders y descarta cualquier secreto real automáticamente.',
+          },
+          {
+            num: '03',
+            title: 'Arranca un HTTP val local con Deno.serve',
+            body:
+              'Usa la plantilla integrada «HTTP val en Deno» para servir rutas con Deno.serve en 127.0.0.1 y pruébalas al instante con el cliente HTTP y el workspace SQL (DuckDB) integrados.',
+          },
+        ],
+        mapTitle: 'Equivalentes locales en Lingua',
+        colValTown: 'En Val Town',
+        colLingua: 'En Lingua (local)',
+        rows: [
+          {
+            vt: 'HTTP vals (Deno.serve)',
+            lingua: 'Plantilla «HTTP val en Deno» + runtime Deno o Bun en escritorio',
+          },
+          {
+            vt: 'Variables de entorno y secretos',
+            lingua: 'Panel de Entorno por pestaña/proyecto; el importador solo conserva nombres como placeholders',
+          },
+          {
+            vt: 'Cron vals y programación',
+            lingua: 'Utilidad integrada Cron Phrase + ejecución bajo demanda o CLI local',
+          },
+          {
+            vt: 'std/sqlite y datos tabulares',
+            lingua: 'Workspace SQL local con DuckDB, PostgreSQL, MySQL y SQLite',
+          },
+          {
+            vt: 'Pruebas de endpoints',
+            lingua: 'Cliente HTTP integrado con colecciones, cURL y variables de entorno',
+          },
+          {
+            vt: 'Dependencia de cuenta y nube',
+            lingua: 'Cero cuentas, 100% local y offline en macOS, Windows y Linux',
+          },
+        ],
+        snippetTitle: 'Tu HTTP val local con Deno.serve',
+        faqTitle: 'Preguntas frecuentes',
+        faqs: [
+          {
+            q: '¿Lingua sube mis vals o mis secretos a algún servidor?',
+            a: 'No. El importador de Val Town corre completamente en tu máquina sin peticiones de red y elimina cualquier valor de entorno o secreto presente en el archivo exportado, conservando únicamente los nombres como placeholders.',
+          },
+          {
+            q: '¿Necesito pagar o crear una cuenta para ejecutar mis vals?',
+            a: 'No. Lingua funciona sin cuenta. JavaScript, TypeScript, Deno, Bun, el cliente HTTP, DuckDB SQL y el importador de Val Town están disponibles localmente.',
+          },
+          {
+            q: '¿Qué pasa con los bindings de nube como std/sqlite, std/blob o std/email?',
+            a: 'El importador los detecta y te avisa en la vista previa para que puedas migrarlos a equivalentes locales como DuckDB SQL, archivos en disco o tu proveedor SMTP.',
+          },
+        ],
+        compareLink: 'Ver todas las comparativas',
+      }
+    : {
+        title: 'Coming from Val Town? Move your vals to Lingua',
+        metaDescription:
+          'Val Town shuts down on January 10, 2027. Import your API v2 or vt exports into Lingua and run Deno.serve HTTP vals locally, offline, with zero account.',
+        eyebrow: 'Migration guide · Val Town shutdown on January 10, 2027',
+        heading: 'Bring your vals home — local-first, offline, no account',
+        lede:
+          'Val Town went read-only on December 10, 2026 and shuts down on January 10, 2027. Lingua runs your TypeScript and JavaScript vals locally with Deno or Bun on macOS, Windows, and Linux — free to start, offline-ready, and without creating another cloud account.',
+        ctaDownload: 'Download Lingua free',
+        ctaWeb: 'Try in the browser',
+        stepsTitle: 'Migrate in three steps',
+        steps: [
+          {
+            num: '01',
+            title: 'Export your vals before shutdown',
+            body:
+              'Save your JSON from the Val Town API v2 or export locally with the vt CLI. Nothing leaves your machine when you bring it into Lingua.',
+          },
+          {
+            num: '02',
+            title: 'Import directly into Lingua (Mod+Alt+I)',
+            body:
+              'Paste or drop the JSON into the Import overlay. Lingua turns each val into a Deno tab, extracts referenced environment variables as safe placeholders, and strips any live secret values automatically.',
+          },
+          {
+            num: '03',
+            title: 'Run a local HTTP val with Deno.serve',
+            body:
+              'Start from the built-in "Deno HTTP val" project template on 127.0.0.1 and test endpoints side-by-side with Lingua’s built-in HTTP client and DuckDB SQL workspace.',
+          },
+        ],
+        mapTitle: 'Val Town features mapped to local Lingua equivalents',
+        colValTown: 'In Val Town',
+        colLingua: 'In Lingua (local)',
+        rows: [
+          {
+            vt: 'HTTP vals (Deno.serve)',
+            lingua: 'Built-in "Deno HTTP val" template + desktop Deno or Bun runtime',
+          },
+          {
+            vt: 'Environment variables & secrets',
+            lingua: 'Per-tab / per-project Environment panel; importer keeps placeholder names only',
+          },
+          {
+            vt: 'Cron vals & schedules',
+            lingua: 'Built-in Cron Phrase utility + local on-demand execution or CLI',
+          },
+          {
+            vt: 'std/sqlite & quick data queries',
+            lingua: 'Local SQL workspace with DuckDB, PostgreSQL, MySQL, and SQLite',
+          },
+          {
+            vt: 'Testing HTTP routes',
+            lingua: 'Built-in HTTP client with collections, cURL import, and environments',
+          },
+          {
+            vt: 'Cloud account & hosting lock-in',
+            lingua: 'No account required, offline-capable on macOS, Windows, and Linux',
+          },
+        ],
+        snippetTitle: 'Your local Deno.serve HTTP val',
+        faqTitle: 'Frequently asked questions',
+        faqs: [
+          {
+            q: 'Does Lingua upload my vals or secrets to any server?',
+            a: 'No. The Val Town importer runs entirely offline inside Lingua with zero network calls, and it strips any live secret or environment values from the export while preserving variable names as safe placeholders.',
+          },
+          {
+            q: 'Do I need an account or paid plan to run migrated vals?',
+            a: 'No. Lingua requires no account. JavaScript, TypeScript, Deno, Bun, the HTTP client, DuckDB SQL, and the Val Town importer run locally on macOS, Windows, and Linux.',
+          },
+          {
+            q: 'What happens to Val Town hosted bindings like std/sqlite, std/blob, or std/email?',
+            a: 'The importer detects those bindings and flags them in the preview so you can swap them for local equivalents such as DuckDB SQL, local files, or your own SMTP provider.',
+          },
+        ],
+        compareLink: 'Browse all comparisons',
+      };
+
+const snippet = `export function handleRequest(req: Request): Response {
+  const url = new URL(req.url);
+  if (url.pathname === '/health') {
+    return Response.json({ status: 'ok', runtime: 'deno' });
+  }
+  const name = url.searchParams.get('name') ?? 'Lingua';
+  return Response.json({ message: \`Hello, \${name}, from a local HTTP val!\` });
+}
+
+if (import.meta.main) {
+  Deno.serve({ hostname: '127.0.0.1', port: Number(Deno.env.get('PORT') ?? '8000') }, handleRequest);
+}`;
+
+const jsonLd = {
+  '@context': 'https://schema.org',
+  '@type': 'FAQPage',
+  mainEntity: copy.faqs.map(item => ({
+    '@type': 'Question',
+    name: item.q,
+    acceptedAnswer: { '@type': 'Answer', text: item.a },
+  })),
+};
+---
+
+<Base
+  title={`${copy.title} — Lingua`}
+  description={copy.metaDescription}
+  locale={locale}
+  jsonLd={jsonLd}
+>
+  <article class="container section migrate-page">
+    <header class="migrate-head">
+      <p class="eyebrow">{copy.eyebrow}</p>
+      <h1>{copy.heading}</h1>
+      <p class="lede">{copy.lede}</p>
+      <div class="migrate-cta">
+        <a class="btn btn-primary" href={localizePath(locale, '/releases')}>
+          <Icon name="lucide:download" />
+          {copy.ctaDownload}
+        </a>
+        <a class="btn btn-secondary" href={SITE.appUrl} rel="external noopener">
+          <Icon name="lucide:play" />
+          {copy.ctaWeb}
+        </a>
+      </div>
+    </header>
+
+    <section class="migrate-block" aria-labelledby="migrate-steps-heading">
+      <h2 id="migrate-steps-heading">{copy.stepsTitle}</h2>
+      <ol class="migrate-steps">
+        {
+          copy.steps.map(step => (
+            <li class="card migrate-step">
+              <span class="step-num">{step.num}</span>
+              <h3>{step.title}</h3>
+              <p>{step.body}</p>
+            </li>
+          ))
+        }
+      </ol>
+    </section>
+
+    <section class="migrate-block" aria-labelledby="migrate-map-heading">
+      <h2 id="migrate-map-heading">{copy.mapTitle}</h2>
+      <div class="table-wrap">
+        <table class="migrate-table">
+          <thead>
+            <tr>
+              <th>{copy.colValTown}</th>
+              <th>{copy.colLingua}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {
+              copy.rows.map(row => (
+                <tr>
+                  <td>{row.vt}</td>
+                  <td>{row.lingua}</td>
+                </tr>
+              ))
+            }
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="migrate-block" aria-labelledby="migrate-snippet-heading">
+      <h2 id="migrate-snippet-heading">{copy.snippetTitle}</h2>
+      <pre class="migrate-code"><code>{snippet}</code></pre>
+    </section>
+
+    <section class="migrate-block" aria-labelledby="migrate-faq-heading">
+      <h2 id="migrate-faq-heading">{copy.faqTitle}</h2>
+      <dl class="migrate-faq">
+        {
+          copy.faqs.map(item => (
+            <div class="card faq-item">
+              <dt>{item.q}</dt>
+              <dd>{item.a}</dd>
+            </div>
+          ))
+        }
+      </dl>
+    </section>
+
+    <footer class="migrate-foot">
+      <a class="migrate-back" href={localizePath(locale, '/compare')}>
+        <Icon name="lucide:arrow-right" />
+        {copy.compareLink}
+      </a>
+    </footer>
+  </article>
+</Base>
+
+<style>
+  .migrate-page {
+    max-width: var(--container-narrow);
+  }
+  .migrate-head {
+    margin-bottom: clamp(2.5rem, 6vw, 4rem);
+  }
+  .migrate-head h1 {
+    font-family: var(--font-display);
+    font-size: var(--text-h1);
+    letter-spacing: var(--tracking-display);
+    line-height: 1.06;
+    margin: 0.75rem 0 0;
+  }
+  .migrate-head .lede {
+    color: var(--color-text-muted);
+    font-size: 1.05rem;
+    line-height: 1.65;
+    margin: 1rem 0 0;
+    max-width: 64ch;
+  }
+  .migrate-cta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.85rem;
+    margin-top: 1.75rem;
+  }
+  .migrate-cta .btn svg {
+    width: 16px;
+    height: 16px;
+  }
+  .migrate-block {
+    margin-top: clamp(2.5rem, 5vw, 3.5rem);
+  }
+  .migrate-block h2 {
+    font-size: 1.45rem;
+    font-weight: 700;
+    letter-spacing: var(--tracking-tight);
+    margin: 0 0 1.25rem;
+  }
+  .migrate-steps {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 1rem;
+  }
+  @media (min-width: 720px) {
+    .migrate-steps {
+      grid-template-columns: repeat(3, 1fr);
+    }
+  }
+  .migrate-step {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+  .step-num {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--color-accent);
+    letter-spacing: var(--tracking-caps);
+  }
+  .migrate-step h3 {
+    font-size: 1.02rem;
+    font-weight: 650;
+    margin: 0;
+  }
+  .migrate-step p {
+    color: var(--color-text-muted);
+    font-size: var(--text-small);
+    line-height: 1.55;
+    margin: 0;
+  }
+  .table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+  }
+  .migrate-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--text-small);
+  }
+  .migrate-table th,
+  .migrate-table td {
+    padding: 0.85rem 1rem;
+    text-align: left;
+    border-bottom: 1px solid var(--color-border);
+    vertical-align: top;
+  }
+  .migrate-table tr:last-child td {
+    border-bottom: none;
+  }
+  .migrate-table th {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    text-transform: uppercase;
+    letter-spacing: var(--tracking-caps);
+    color: var(--color-text-subtle);
+    background: var(--color-surface);
+  }
+  .migrate-code {
+    margin: 0;
+    padding: 1.25rem;
+    overflow-x: auto;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    background: var(--color-surface);
+    font-family: var(--font-mono);
+    font-size: 0.86rem;
+    line-height: 1.6;
+  }
+  .migrate-faq {
+    margin: 0;
+    display: grid;
+    gap: 0.85rem;
+  }
+  .faq-item dt {
+    font-weight: 650;
+    margin-bottom: 0.35rem;
+  }
+  .faq-item dd {
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: var(--text-small);
+    line-height: 1.6;
+  }
+  .migrate-foot {
+    margin-top: 2.5rem;
+    padding-top: 1.5rem;
+    border-top: 1px solid var(--color-border);
+  }
+  .migrate-back {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    color: var(--color-accent);
+    font-size: var(--text-small);
+    font-weight: 600;
+  }
+  .migrate-back svg {
+    width: 15px;
+    height: 15px;
+  }
+</style>
