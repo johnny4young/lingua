@@ -6,6 +6,8 @@ The format follows Keep a Changelog and groups changes by release.
 
 ## [Unreleased]
 
+### Added
+- Agent workflows in `lingua-cli`: added `lingua project check [<dir>] [--json]` to validate committed `.lingua/http/*.json` and `.lingua/sql/*.sql` files (reporting invalid, degraded, and literal-secret warnings), `lingua http run <file.json>` to execute committed HTTP contracts with exported `--env` files, `--var-from-env` secrets, loopback-by-default SSRF policy, assertions, masked captures, and `--max-body` caps, plus updated `lingua-verify` skill guidance.
 ### Changed
 - Adopted Oxfmt (`0.82.0`) for repository formatting (`format` / `format:check` via `.oxfmtrc.json`) and upgraded Oxlint to `1.97.0` while keeping Prettier bundled for the in-app code formatter.
 - Upgraded `i18next` to `^27.2.12` and `react-i18next` to `^18.0.3`.
@@ -13,6 +15,7 @@ The format follows Keep a Changelog and groups changes by release.
 - Upgraded Pyodide from `0.29.4` to maintenance release `0.29.5`, refreshed `runtime-assets.lock.json` integrity hashes, and bumped the service worker cache version to `v8` so web clients drop cached `0.29.4` runtime files.
 
 ### Fixed
+- Importing `.lingua/http/*.json` and `.lingua/sql/*.sql` files now reports invalid and degraded files instead of dropping them silently, updates previously imported path-linked items in place on re-import, and `lingua utility` now runs adapters in a `worker_threads` worker with a stall watchdog so catastrophic regexes time out cleanly.
 - `dependencies:js:resolve` now refuses denylisted paths with `isPathBlocked`, matching `dependencies:js:install` and native installs.
 - Stopping an HTTP workspace run after switching tabs and returning now also cancels running pipelines, tag chains, and pending origin confirmations rather than only the current request.
 - Dependencies panel npm install logs now keep streaming at the store level across tab switches and panel unmounts instead of dropping output in the background.

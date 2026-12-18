@@ -61,6 +61,47 @@ export const CLI_HELP_CATALOG = {
       ],
     },
     {
+      id: 'project-check',
+      topLevel: 'project',
+      invocation: 'lingua project check [<dir>] [--json] [--quiet]',
+      summary: 'Validate committed .lingua/http/*.json and .lingua/sql/*.sql files.',
+      description:
+        'Runs the same parsers the app uses, flags invalid or degraded files with exit code 1, and warns on literal secrets.',
+      flags: ['json', 'quiet', 'color', 'help'],
+      examples: [
+        {
+          command: 'lingua project check . --json',
+          description: 'Check every committed .lingua/ HTTP and SQL artifact before handoff.',
+        },
+      ],
+    },
+    {
+      id: 'http-run',
+      topLevel: 'http',
+      invocation:
+        'lingua http run <file.json> [<file.json> ...] [--env <file>] [--var-from-env NAME ...] [--timeout <ms>] [--max-body <bytes>] [--allow-private-hosts] [--json] [--quiet]',
+      summary: 'Execute committed .lingua/http/*.json contracts and evaluate assertions.',
+      description:
+        'Interpolates non-secret exported environments plus --var-from-env secrets, enforces SSRF protections (loopback allowed by default), masks echoes and captures, and returns semantic exit codes.',
+      flags: [
+        'env',
+        'var-from-env',
+        'timeout',
+        'max-body',
+        'allow-private-hosts',
+        'json',
+        'quiet',
+        'color',
+        'help',
+      ],
+      examples: [
+        {
+          command: 'lingua http run .lingua/http/health.json --json',
+          description: 'Run a committed HTTP contract and inspect status, assertions, and captures.',
+        },
+      ],
+    },
+    {
       id: 'capsule-validate',
       topLevel: 'capsule',
       invocation: 'lingua capsule validate <file> [--json] [--quiet]',
@@ -282,14 +323,33 @@ export const CLI_HELP_CATALOG = {
     {
       id: 'timeout',
       syntax: '--timeout <ms>',
-      summary: 'Stop run or replay after 100–300000 ms.',
-      commands: ['run', 'capsule-replay', 'capsule-verify', 'capsule-verify-suite'],
+      summary: 'Stop run, replay, or HTTP execution after 100–300000 ms.',
+      commands: ['run', 'http-run', 'capsule-replay', 'capsule-verify', 'capsule-verify-suite'],
     },
     {
       id: 'env',
-      syntax: '--env NAME=value',
-      summary: 'Repeat to add an explicit child-process environment value.',
-      commands: ['run', 'capsule-replay', 'capsule-verify', 'capsule-verify-suite'],
+      syntax: '--env <NAME=value|file>',
+      summary:
+        'Repeat NAME=value for child-process runs, or pass an exported environment JSON file to http run.',
+      commands: ['run', 'http-run', 'capsule-replay', 'capsule-verify', 'capsule-verify-suite'],
+    },
+    {
+      id: 'var-from-env',
+      syntax: '--var-from-env <NAME>',
+      summary: 'Repeat to bind a secret variable from process.env without placing values in argv.',
+      commands: ['http-run'],
+    },
+    {
+      id: 'max-body',
+      syntax: '--max-body <bytes>',
+      summary: 'Cap emitted HTTP response body bytes (0–4194304; default 65536).',
+      commands: ['http-run'],
+    },
+    {
+      id: 'allow-private-hosts',
+      syntax: '--allow-private-hosts',
+      summary: 'Allow non-loopback private, link-local, or cloud metadata hosts in http run.',
+      commands: ['http-run'],
     },
     {
       id: 'option',
@@ -303,6 +363,8 @@ export const CLI_HELP_CATALOG = {
       summary: 'Emit a stable structured JSON body instead of plain text.',
       commands: [
         'utility',
+        'project-check',
+        'http-run',
         'capsule-validate',
         'capsule-replay',
         'capsule-verify',
@@ -320,6 +382,8 @@ export const CLI_HELP_CATALOG = {
       summary: 'Suppress Lingua diagnostics while preserving command output.',
       commands: [
         'utility',
+        'project-check',
+        'http-run',
         'capsule-validate',
         'capsule-replay',
         'capsule-verify',
@@ -349,6 +413,8 @@ export const CLI_HELP_CATALOG = {
       summary: 'Control diagnostic color. The default is auto.',
       commands: [
         'utility',
+        'project-check',
+        'http-run',
         'capsule-validate',
         'capsule-replay',
         'capsule-verify',
@@ -373,6 +439,8 @@ export const CLI_HELP_CATALOG = {
       summary: 'Show help.',
       commands: [
         'utility',
+        'project-check',
+        'http-run',
         'capsule-validate',
         'capsule-replay',
         'capsule-verify',
@@ -398,10 +466,14 @@ export const CLI_HELP_CATALOG = {
     {
       code: 3,
       name: 'unsupportedCapability',
-      summary: 'Runtime, mode, toolchain, or output is unsupported.',
+      summary: 'Runtime, mode, toolchain, output, or private-host target is unsupported or blocked.',
     },
     { code: 4, name: 'internal', summary: 'An unexpected exception reached the CLI boundary.' },
-    { code: 5, name: 'verificationFailed', summary: 'Strict verification detected output drift.' },
+    {
+      code: 5,
+      name: 'verificationFailed',
+      summary: 'Strict verification detected output drift or an HTTP assertion failed.',
+    },
     {
       code: 6,
       name: 'verificationInconclusive',
