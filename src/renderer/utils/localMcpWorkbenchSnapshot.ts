@@ -30,7 +30,7 @@ import { useDebuggerStore } from '../stores/debuggerStore';
 import { getActiveTab, useEditorStore } from '../stores/editorStore';
 import { useNotebookStore } from '../stores/notebookStore';
 import { isProjectTestRunFailure, useProjectTestStore, type ProjectTestDisplayCase } from '../stores/projectTestStore';
-import { runInputKey, useResultStore } from '../stores/resultStore';
+import { fingerprintRunInput, runInputKey, useResultStore } from '../stores/resultStore';
 import { useTimelineStore } from '../stores/timelineStore';
 import { useWorkspaceSqlStore } from '../stores/workspaceSqlStore';
 import { useWorkspaceToolStore } from '../stores/workspaceToolStore';
@@ -387,13 +387,15 @@ function runOf(tab: FileTab, active: boolean, lastRun: LocalMcpTabSummary['lastR
   }
   const keptAnswers = ownsVisible ? undefined : results.tabAnswers[tab.id]?.latest;
   const keptLines = keptAnswers ? tab.content.split('\n') : [];
-  // Kept answers remember the source of each line they answered; a changed line makes them stale.
+  // Kept answers remember the source of each line they answered and the input fingerprint; a change to either makes them stale.
   const keptStale =
     keptAnswers !== undefined &&
-    keptAnswers.results.some(result => {
+    (keptAnswers.results.some(result => {
       const source = keptAnswers.sources[result.line];
       return source !== undefined && source !== (keptLines[result.line - 1] ?? '');
-    });
+    }) ||
+      (keptAnswers.inputHash !== undefined &&
+        keptAnswers.inputHash !== fingerprintRunInput(runInputKey(tab.stdinBuffer, tab.inputArgs))));
   const stale =
     keptStale ||
     (ownsVisible &&

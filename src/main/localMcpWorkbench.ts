@@ -4,6 +4,7 @@ import {
   redactSecretsFromExcerpt,
   redactSecretsFromOutput,
 } from '../shared/ai/explainError';
+import { nextPrivateKeyState } from '../shared/privateKeyBlock';
 import { REDACTION_VERSION } from '../shared/redaction';
 import { redactSqlSecretsOnAnyEngine } from '../shared/sqlStatements';
 import type {
@@ -75,9 +76,6 @@ const isRecord = (value: unknown): value is Record_ => typeof value === 'object'
 const TRUNCATED = '…[truncated]';
 const str = (value: unknown, max: number): string | undefined =>
   typeof value === 'string' ? (value.length > max ? `${value.slice(0, max)}${TRUNCATED}` : value) : undefined;
-// Only a header ending its line opens a key; code that quotes the header does not.
-const PRIVATE_KEY_BEGIN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?=[ \t]*(?:\r?\n|$))/g;
-const PRIVATE_KEY_END = /-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/g;
 const SECRET_FLAG = /^--?([A-Za-z][\w-]*)$/;
 const WINDOWS_DRIVE_PATH = /^[A-Za-z]:[\\/]/;
 
@@ -141,21 +139,6 @@ function expandHostPathVariants(from: string, to: string): Array<{ from: string;
     variants.add(from.replace(/[/\\]/g, '\\\\'));
   }
   return [...variants].filter(entry => entry.length > 1).map(entry => ({ from: entry, to }));
-}
-
-function nextInsideKeyState(raw: string, currentlyInside: boolean): boolean {
-  const events: Array<{ index: number; inside: boolean }> = [];
-  PRIVATE_KEY_BEGIN.lastIndex = 0;
-  for (let m = PRIVATE_KEY_BEGIN.exec(raw); m !== null; m = PRIVATE_KEY_BEGIN.exec(raw)) {
-    events.push({ index: m.index, inside: true });
-  }
-  PRIVATE_KEY_END.lastIndex = 0;
-  for (let m = PRIVATE_KEY_END.exec(raw); m !== null; m = PRIVATE_KEY_END.exec(raw)) {
-    events.push({ index: m.index, inside: false });
-  }
-  if (events.length === 0) return currentlyInside;
-  events.sort((a, b) => a.index - b.index);
-  return events.at(-1)!.inside;
 }
 
 const int = (value: unknown): number | undefined =>
@@ -269,15 +252,16 @@ class Sanitizer {
     }
     let insideKey = false;
     for (let i = 0; i < start - 1; i += 1) {
-      insideKey = nextInsideKeyState(lines[i]!, insideKey);
+      insideKey = nextPrivateKeyState(lines[i]!, insideKey, lines, i);
     }
-    const slice = lines.slice(start - 1, end).map(line => {
+    const slice = lines.slice(start - 1, end).map((line, offset) => {
+      const index = start - 1 + offset;
       if (insideKey) {
         this.redactions += 1;
-        insideKey = nextInsideKeyState(line, true);
+        insideKey = nextPrivateKeyState(line, true, lines, index);
         return REDACTED;
       }
-      insideKey = nextInsideKeyState(line, false);
+      insideKey = nextPrivateKeyState(line, false, lines, index);
       return line;
     });
     return {
@@ -304,23 +288,25 @@ class Sanitizer {
     if (entries.length > MAX_CONSOLE_LINES) this.truncatedFields.add('run.console');
     const start = Math.max(0, entries.length - MAX_CONSOLE_LINES);
     const prefixStart = Math.max(0, start - MAX_CONSOLE_PREFIX_SCAN);
+    const lines = entries.flatMap((entry, position) =>
+      isRecord(entry) && CONSOLE_TYPES.has(entry.type as LocalMcpConsoleLine['type'])
+        ? [{ entry, position, raw: typeof entry.text === 'string' ? entry.text : '' }]
+        : []
+    );
+    const texts = lines.map(line => line.raw);
     let insideKey = false;
-    for (let i = prefixStart; i < start; i += 1) {
-      const entry = entries[i];
-      if (!isRecord(entry) || !CONSOLE_TYPES.has(entry.type as LocalMcpConsoleLine['type'])) continue;
-      const raw = typeof entry.text === 'string' ? entry.text : '';
-      insideKey = nextInsideKeyState(raw, insideKey);
-    }
-    return entries.slice(start).flatMap((entry): LocalMcpConsoleLine[] => {
-      if (!isRecord(entry) || !CONSOLE_TYPES.has(entry.type as LocalMcpConsoleLine['type'])) return [];
-      const raw = typeof entry.text === 'string' ? entry.text : '';
+    return lines.flatMap(({ entry, position, raw }, index): LocalMcpConsoleLine[] => {
+      if (position < start) {
+        if (position >= prefixStart) insideKey = nextPrivateKeyState(raw, insideKey, texts, index);
+        return [];
+      }
       let text: string;
       if (insideKey) {
         this.redactions += 1;
         text = REDACTED;
-        insideKey = nextInsideKeyState(raw, true);
+        insideKey = nextPrivateKeyState(raw, true, texts, index);
       } else {
-        insideKey = nextInsideKeyState(raw, false);
+        insideKey = nextPrivateKeyState(raw, false, texts, index);
         text = this.output(raw, MAX_CONSOLE_LINE_CHARS, 'run.console') ?? '';
       }
       return [

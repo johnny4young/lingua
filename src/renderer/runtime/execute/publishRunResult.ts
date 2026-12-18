@@ -289,7 +289,9 @@ export async function publishCompletedRun(
     recordCodeLastAnswer(activeTab.id, result, presentation);
   }
   // A region answers for part of the file, so it is not a run to compare against.
-  if (!plan.region) useResultStore.getState().recordTabAnswers(activeTab.id, presentation.lineResults, content);
+  if (!plan.region) useResultStore
+      .getState()
+      .recordTabAnswers(activeTab.id, presentation.lineResults, content, runInputKey(activeTab.stdinBuffer, activeTab.inputArgs));
   if (showsResults()) {
     setLineResults(presentation.lineResults);
     setLineTimings(result.lineTimings ?? []);
