@@ -2,6 +2,7 @@
  * One answer per tool: the numeral each Utilities panel heads its result with.
  * Pure readers so tool previews and history rows can share the same reading.
  */
+import type { TranslateFn } from '../../../shared/i18n/languages';
 import type { AnswerTone } from '../ui/answer';
 import { formatNumber } from '../../i18n/formatNumber';
 import { formatRelativeTime } from '../../utils/timeLabels';
@@ -14,7 +15,7 @@ export interface ToolAnswer {
   tone?: AnswerTone;
 }
 
-export type Translate = (key: string, options?: Record<string, unknown>) => string;
+export type Translate = TranslateFn;
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;

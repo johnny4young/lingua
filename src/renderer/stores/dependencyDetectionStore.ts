@@ -115,6 +115,42 @@ interface DependencyDetectionStateShape {
  */
 const INSTALL_LOG_CAP = 64 * 1024;
 
+let subscribedOnInstallLog:
+  | ((handler: (event: DependencyInstallLogEvent) => void) => () => void)
+  | null = null;
+let unsubscribeInstallLog: (() => void) | null = null;
+
+/**
+ * Keep one store-level subscription to main's JS install log stream so chunks
+ * still accumulate when DependenciesPanel unmounts or switches tabs mid-install.
+ */
+export function ensureJsInstallLogSubscription(): void {
+  const onLog =
+    typeof window !== 'undefined' ? window.lingua?.dependencies?.onInstallLogJs : undefined;
+  if (typeof onLog !== 'function') return;
+  if (subscribedOnInstallLog === onLog) return;
+  const prevOff = unsubscribeInstallLog;
+  unsubscribeInstallLog = null;
+  subscribedOnInstallLog = null;
+  try {
+    prevOff?.();
+  } catch {
+    // Old bridge teardown must not block re-attaching to the active bridge.
+  }
+  const off = onLog((event) => {
+    if (!event?.runId || typeof event.chunk !== 'string') return;
+    const state = useDependencyDetectionStore.getState();
+    for (const [tabId, install] of state.installByTab) {
+      if (install.runId === event.runId) {
+        state.appendInstallLog(tabId, event.chunk);
+        return;
+      }
+    }
+  });
+  subscribedOnInstallLog = onLog;
+  unsubscribeInstallLog = typeof off === 'function' ? off : null;
+}
+
 export const useDependencyDetectionStore = create<DependencyDetectionStateShape>(
   (set) => ({
     byTab: new Map(),
@@ -169,13 +205,21 @@ export const useDependencyDetectionStore = create<DependencyDetectionStateShape>
           installByTab: updatedInstall,
         };
       }),
-    clear: () =>
-      set((state) => {
-        if (state.byTab.size === 0 && state.installByTab.size === 0) {
-          return state;
-        }
-        return { byTab: new Map(), installByTab: new Map() };
-      }),
+    clear: () => {
+      const prevOff = unsubscribeInstallLog;
+      unsubscribeInstallLog = null;
+      subscribedOnInstallLog = null;
+      try {
+        prevOff?.();
+      } finally {
+        set((state) => {
+          if (state.byTab.size === 0 && state.installByTab.size === 0) {
+            return state;
+          }
+          return { byTab: new Map(), installByTab: new Map() };
+        });
+      }
+    },
     startInstall: (tabId, runId, names) =>
       set((state) => {
         const next = new Map(state.installByTab);

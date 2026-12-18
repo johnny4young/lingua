@@ -33,6 +33,9 @@ import {
   type DuckDbExecuteOutcome,
 } from '../../src/renderer/runtime/duckdbClient';
 import { copyQueryToBytes, streamQueryRows } from '../../src/renderer/runtime/duckdbExport';
+import { parseExplainRows } from '../../src/renderer/runtime/sqlExplainPlan';
+import { instantAstBlockReason } from '../../src/shared/sqlCtePreview';
+import { breakdownSource, buildBreakdownTree, computedColumns, parseSerializedSql } from '../../src/shared/sqlExprBreakdown';
 import { openNativeEngine } from '../../src/renderer/runtime/duckdbNativeEngine';
 import type { SqlLocalBridge } from '../../src/shared/sqlLocal';
 
@@ -148,9 +151,14 @@ async function onEach<T>(run: () => Promise<T>): Promise<{ wasm: T; native: T }>
   return { wasm: onWasm, native: onNative };
 }
 
-/** What the grid reads from an outcome; the time it took differs by design. */
+/** What the grid reads from an outcome; timings differ by design, and DuckDB 2.0 widens single-caret underlines to the token span. */
 // Timings differ run to run, and a sub-millisecond split is dropped on one engine and not the other.
-const seen = ({ durationMs: _durationMs, phases: _phases, cursor, ...outcome }: DuckDbExecuteOutcome) => ({ ...outcome, hasCursor: cursor !== undefined });
+const normalizeErrorCaret = (message?: string) => message?.replace(/^([ \t]*)\^+$/gm, '$1^');
+const seen = ({ durationMs: _durationMs, phases: _phases, cursor, errorMessage, ...outcome }: DuckDbExecuteOutcome) => ({
+  ...outcome,
+  ...(errorMessage !== undefined ? { errorMessage: normalizeErrorCaret(errorMessage) } : {}),
+  hasCursor: cursor !== undefined,
+});
 
 async function same(sql: string) {
   const { wasm: onWasm, native: onNative } = await onEach(() => executeQuery(sql));
@@ -170,9 +178,10 @@ afterAll(async () => {
 });
 
 describe('Local engine parity: DuckDB-WASM and native', () => {
-  it('runs DuckDB 1.4.3 on both engines', async () => {
-    const outcome = await same('SELECT version() AS v');
-    expect(outcome.rows).toEqual([{ v: 'v1.4.3' }]);
+  it('runs DuckDB-WASM 1.4.3 and native DuckDB 2.0.1', async () => {
+    const { wasm: onWasm, native: onNative } = await onEach(() => executeQuery('SELECT version() AS v'));
+    expect(onWasm.rows).toEqual([{ v: 'v1.4.3' }]);
+    expect(onNative.rows).toEqual([{ v: 'v2.0.1' }]);
   });
 
 
@@ -187,7 +196,7 @@ describe('Local engine parity: DuckDB-WASM and native', () => {
     ['time', "SELECT TIME '03:04:05.123456' a, TIME '23:59:59' b"],
     ['lists and structs', "SELECT [1,2,3] a, ['x', NULL] b, {'k': 1, 'v': 'x'} c, [[1],[2,3]] d, {'t': TIMESTAMP '2024-01-02 03:04:05', 'd': DATE '2024-01-02'} e, [1.5::DOUBLE, NULL] f, [1,2]::INTEGER[2] g, [{'a': 10::BIGINT}] h"],
     ['maps and unions', "SELECT MAP {'k': 1, 'z': 2} a, MAP {1: 'one'} b, union_value(num := 2) c"],
-    ['booleans and nulls', 'SELECT true a, false b, NULL c, NULL::BOOLEAN d'],
+    ['booleans and typed nulls', 'SELECT true a, false b, NULL::BOOLEAN d'],
     ['empty result keeps its columns', 'SELECT 1 AS a, \'x\' AS b WHERE false'],
     ['window and aggregate', 'SELECT g, count(*) n, sum(v)::BIGINT s, avg(v) a, list(v ORDER BY v) l, row_number() OVER (ORDER BY g) r FROM (SELECT range % 3 g, range v FROM range(10)) GROUP BY g ORDER BY g'],
   ])('%s', async (_name, sql) => {
@@ -212,6 +221,12 @@ describe('Local engine parity: DuckDB-WASM and native', () => {
     const infinite = await onEach(() => executeQuery("SELECT TIMESTAMP 'infinity' AS t"));
     expect(infinite.wasm.status).toBe('sql-error');
     expect(infinite.native.status).toBe('success');
+    // DuckDB 2.0 reports bare NULL as SQLNULL (`Null`), while DuckDB 1.4.3 WASM maps it to `Int32`.
+    const bareNull = await onEach(() => executeQuery('SELECT NULL AS c'));
+    expect(bareNull.wasm.columns).toEqual([{ name: 'c', type: 'Int32' }]);
+    expect(bareNull.native.columns).toEqual([{ name: 'c', type: 'Null' }]);
+    expect(bareNull.native.rows).toEqual([{ c: null }]);
+    expect(bareNull.wasm.rows).toEqual([{ c: null }]);
   });
 
   it('reports writes and DDL the same way', async () => {
@@ -265,6 +280,13 @@ describe('Local engine parity: DuckDB-WASM and native', () => {
   ])('fails a %s error with the same message', async (_name, sql) => {
     const outcome = await same(sql);
     expect(outcome.status).toBe('sql-error');
+  });
+
+  it('preserves DuckDB 2.0 multi-caret error spans on native', async () => {
+    __setDuckDbEngineFactoryForTests(async () => native);
+    const outcome = await executeQuery('SELEC 1');
+    expect(outcome.status).toBe('sql-error');
+    expect(outcome.errorMessage).toContain('^^^^^');
   });
 
   it('previews and imports a CSV file the same way', async () => {
@@ -368,6 +390,58 @@ describe('Local engine parity: DuckDB-WASM and native', () => {
         { id: '1', created_at: '2026-10-01T00:00:00.000Z', amount: '10.50', raw: '78' },
         { id: '2', created_at: '2026-10-02T12:30:00.000Z', amount: null, raw: null },
       ]);
+    });
+
+    it('reads DuckDB 2.0 tuples, variants, and nanosecond timestamptz cleanly', async () => {
+      const tuple = await onNative(() => executeQuery("SELECT (1, 'a', NULL) AS tup"));
+      expect(tuple.status).toBe('success');
+      expect(tuple.columns).toEqual([{ name: 'tup', type: 'Tuple<Int32, Utf8, Null>' }]);
+      expect(tuple.rows).toEqual([{ tup: [1, 'a', null] }]);
+
+      const variants = await onNative(() => executeQuery("SELECT 'hello'::VARIANT AS s, 42::VARIANT AS n, {'k': 1}::VARIANT AS o, NULL::VARIANT AS z"));
+      expect(variants.status).toBe('success');
+      expect(variants.rows).toEqual([{ s: 'hello', n: 42, o: { k: 1 }, z: null }]);
+
+      const ttzns = await onNative(() => executeQuery("SELECT '2024-01-02 03:04:05.123456789+00'::TIMESTAMPTZ_NS AS t"));
+      expect(ttzns.status).toBe('success');
+      expect(ttzns.columns).toEqual([{ name: 't', type: 'Timestamp<NANOSECOND, UTC>' }]);
+      expect(ttzns.rows).toEqual([{ t: '2024-01-02T03:04:05.123Z' }]);
+    });
+
+    it('parses DuckDB 2.0 EXPLAIN (ANALYZE, FORMAT JSON) and json_serialize_sql ASTs live', async () => {
+      const explained = await onNative(() => executeQuery('EXPLAIN (ANALYZE, FORMAT JSON) SELECT range FROM range(100)'));
+      expect(explained.status).toBe('success');
+      const plan = parseExplainRows(explained.rows, true);
+      expect(plan).not.toBeNull();
+      expect(plan?.analyzed).toBe(true);
+      expect(plan?.roots.length).toBeGreaterThan(0);
+      expect(plan?.roots[0]?.name).not.toBe('RESULT_COLLECTOR');
+      expect(plan?.roots[0]?.name).not.toBe('EXPLAIN_ANALYZE');
+      expect(plan?.roots[0]?.rows).toBe(100);
+      expect(plan?.totalMs).toBeGreaterThanOrEqual(0);
+
+      const serialize = async (sql: string) => {
+        const res = await onNative(() => executeQuery(`SELECT json_serialize_sql('${sql.replaceAll("'", "''")}') AS j`));
+        expect(res.status).toBe('success');
+        return parseSerializedSql(String(res.rows[0]?.j)) as { statements?: unknown };
+      };
+
+      expect(instantAstBlockReason((await serialize("SELECT * FROM read_csv('https://example.com/a.csv')")).statements)).toBe('remote');
+      expect(instantAstBlockReason((await serialize("SELECT * FROM read_csv('a.csv', header => 'https://evil.com')")).statements)).toBe('remote');
+      expect(instantAstBlockReason((await serialize("SELECT * FROM read_csv(concat('a', 'b'))")).statements)).toBe('computed-path');
+      expect(instantAstBlockReason((await serialize("SELECT * FROM read_csv('a.csv', header = true, delim => ',')")).statements)).toBeUndefined();
+      expect(instantAstBlockReason((await serialize("SELECT * FROM read_csv(['a.csv', 'b.csv'], delim => ',')")).statements)).toBeUndefined();
+
+      const breakdownAst = await serialize('SELECT * FROM (SELECT a / b AS ratio, coalesce(a, 0) AS c FROM (SELECT 10 AS a, 2 AS b)) LIMIT 10');
+      const source = breakdownSource(breakdownAst.statements);
+      expect(source).not.toBeNull();
+      const cols = computedColumns(source!, ['ratio', 'c']);
+      expect(cols.map((col) => col.column)).toEqual(['ratio', 'c']);
+      const ratioTree = buildBreakdownTree(source!, cols[0]!.expr);
+      expect(ratioTree).toHaveLength(3);
+      expect(ratioTree[2]?.zeroGives).toBe('not-finite');
+      const coalesceTree = buildBreakdownTree(source!, cols[1]!.expr);
+      expect(coalesceTree).toHaveLength(2);
     });
   });
 

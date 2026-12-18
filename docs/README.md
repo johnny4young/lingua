@@ -64,6 +64,7 @@ supersedes the old one instead of rewriting historical rationale.
 
 ## Operator runbooks
 
+- [`runbooks/cra-vulnerability-report.md`](./runbooks/cra-vulnerability-report.md) — EU Cyber Resilience Act (24h / 72h / 14d or 1m) vulnerability and severe-incident reporting procedure and templates.
 - [`runbooks/desktop-update-draft-validation.md`](./runbooks/desktop-update-draft-validation.md)
 - [`runbooks/distribution-channels.md`](./runbooks/distribution-channels.md) — Homebrew tap and winget manifests, and the gates blocking each central registry.
 - [`runbooks/electron-stagewright-desktop-validation.md`](./runbooks/electron-stagewright-desktop-validation.md)

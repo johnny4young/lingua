@@ -22,6 +22,7 @@ for (const language of ['en', 'es'] as const) {
     await expect(page.getByTestId('compare-plans-trial')).toContainText(language === 'en' ? 'Try Pro for 14 days' : 'Prueba Pro durante 14 días');
     await expect(page.getByTestId('compare-plans-pricing-cards')).toBeVisible();
     await expect(page.getByTestId('compare-plans-card-pro')).toContainText('$59');
+    await expect(page.getByTestId('compare-plans-card-pro')).toContainText(language === 'en' ? 'regular price' : 'precio regular');
 
     await page.getByTestId('compare-plans-start-trial').click();
     await expect(plans).toBeVisible();

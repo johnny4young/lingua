@@ -54,9 +54,7 @@ describe('lingua-verify Agent Skill', () => {
     expect(frontmatter.description.length).toBeLessThanOrEqual(1024);
     expect(frontmatter.compatibility).toContain(`CLI ${MINIMUM_CLI_VERSION}`);
     expect(frontmatter.compatibility).toContain('target language runtime');
-    expect(frontmatter.license).toBe(
-      'SEE LICENSE IN https://github.com/johnny4young/lingua/blob/main/LICENSE'
-    );
+    expect(frontmatter.license).toBe('FSL-1.1-MIT');
     expect(frontmatter.metadata).toEqual({
       author: 'johnny4young',
       version: packageJson.version,
