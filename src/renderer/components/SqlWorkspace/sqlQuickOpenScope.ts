@@ -8,7 +8,9 @@ import type { SqlSchemaTable } from './sqlExplorerModel';
 import type { SqlObjectTab } from './SqlObjectDetail';
 import { QUERYABLE_KINDS } from './sqlRemoteTreeModel';
 
-type Translate = (key: string, options?: Record<string, unknown>) => string;
+import type { TranslateFn } from '../../../shared/i18n/languages';
+
+type Translate = TranslateFn;
 
 /** Kinds Quick Open lists, in its order; sequences and extensions stay in the Explorer. */
 const LISTED: ReadonlyArray<SqlDbObjectKind> = ['table', 'view', 'matview', 'function', 'procedure'];

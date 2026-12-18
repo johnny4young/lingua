@@ -12,8 +12,7 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { FormatIpcResult } from '../shared/formatterTypes';
 import { buildNativeRunnerEnv, combinedAllowlist } from './runners/nativeEnv';
-import { rustEditionFromProbe } from './runners/toolchainVersions';
-import { sanitizeRustEditionPreference, type RustEditionPreference } from '../shared/rustEdition';
+import { rustEditionFromProbe, sanitizeRustEditionPreference, type RustEditionPreference } from '../shared/rustEdition';
 import { createUtf8ChunkDecoder } from './runners/utf8Chunks';
 
 const execFileAsync = promisify(execFile);

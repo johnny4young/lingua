@@ -1369,6 +1369,7 @@ describe('implementation note — allowlist parity vs src/shared/telemetry.ts', 
       'linguanb-notebook',
       'playground-url',
       'postman-collection',
+      'val-town',
     ]);
     expect([...WORKER_IMPORT_STATUSES_SET].sort()).toEqual(
       [...RENDERER_IMPORT_STATUSES_SET].sort()
@@ -1416,6 +1417,7 @@ describe('implementation note — allowlist parity vs src/shared/telemetry.ts', 
       [...RENDERER_TEMPLATE_PROJECT_IDS].sort()
     );
     expect([...WORKER_TEMPLATE_PROJECT_IDS].sort()).toEqual([
+      'deno-http-val',
       'express-api-hello',
       'fastapi-hello',
       'node-cli-argparse',

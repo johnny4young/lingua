@@ -85,6 +85,14 @@ import type {
   ScratchpadPackageMutationResult,
   ScratchpadPackagesState,
 } from './scratchpadPackages';
+import type { DeveloperUtilityId } from './developerUtilityIds';
+import type {
+  UtilityPopoutOpenOptions,
+  UtilityPopoutOpenResult,
+  UtilityPopoutPinResult,
+  UtilityPopoutState,
+  UtilityPopoutTheme,
+} from './utilityPopout';
 
 /** A failed storage copy from an older build: it retries next launch, or it gave up. */
 export type StorageMigrationNotice = 'retry' | 'final';
@@ -726,6 +734,22 @@ interface IpcInvokeContract {
   'git:reveal': { args: [repoRoot: string]; result: boolean };
   'git:watch-head': { args: [repoRoot: string]; result: { ok: boolean } };
   'git:unwatch-head': { args: [repoRoot: string]; result: { ok: boolean } };
+
+  // ----------------------------------------------------- utility pop-out
+  'utility-popout:open': {
+    args: [utilityId: DeveloperUtilityId, options?: UtilityPopoutOpenOptions];
+    result: UtilityPopoutOpenResult;
+  };
+  'utility-popout:get-state': {
+    args: [utilityId?: DeveloperUtilityId];
+    result: UtilityPopoutState | null;
+  };
+  'utility-popout:set-always-on-top': {
+    args: [alwaysOnTop: boolean];
+    result: UtilityPopoutPinResult;
+  };
+  'utility-popout:focus-main': { args: []; result: boolean };
+  'utility-popout:list-open': { args: []; result: DeveloperUtilityId[] };
 }
 
 /**
@@ -758,12 +782,17 @@ interface IpcPushContract {
   'git:on-head-changed': GitHeadChangePayload;
   'git:on-head-watcher-failed': GitHeadWatcherFailurePayload;
   'git:on-index-changed': import('./gitTypes').GitIndexChangePayload;
+  'utility-popout:state-changed': UtilityPopoutState;
+  'utility-popout:theme-changed': UtilityPopoutTheme;
+  'utility-popout:open-windows-changed': DeveloperUtilityId[];
 }
 
 /** Renderer → main fire-and-forget sends (`ipcRenderer.send`). */
 interface IpcSendContract {
   'app:deep-link-renderer-ready': [];
   'app:force-close': [];
+  'app:cancel-close': [];
+  'utility-popout:sync-theme': [theme: UtilityPopoutTheme];
   'lsp:rust:notify': [method: string, params: unknown];
   'lsp:go:notify': [method: string, params: unknown];
   'project-terminal:ack': [sessionId: string, charCount: number];
@@ -977,4 +1006,9 @@ export const IPC_INVOKE_CHANNELS = [
   'git:reveal',
   'git:watch-head',
   'git:unwatch-head',
+  'utility-popout:open',
+  'utility-popout:get-state',
+  'utility-popout:set-always-on-top',
+  'utility-popout:focus-main',
+  'utility-popout:list-open',
 ] as const satisfies readonly IpcInvokeChannel[];

@@ -13,6 +13,7 @@ import './connectAdapters';
 
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { parseUtilityPopoutSearch } from '../shared/utilityPopout';
 import { App } from '../renderer/App';
 import {
   getBrowserSystemLanguages,
@@ -199,6 +200,21 @@ async function bootstrapWeb(): Promise<void> {
     createRoot(root).render(
       <StrictMode>
         <LocalMcpE2eFixture />
+      </StrictMode>
+    );
+    markBootPhase('react-mount');
+    scheduleRecoveryMarksClear();
+    return;
+  }
+
+  const popoutUtilityId = parseUtilityPopoutSearch(window.location.search);
+  if (popoutUtilityId) {
+    const { UtilityPopoutApp } = await import(
+      '../renderer/components/DeveloperUtilities/UtilityPopoutApp'
+    );
+    createRoot(root).render(
+      <StrictMode>
+        <UtilityPopoutApp utilityId={popoutUtilityId} />
       </StrictMode>
     );
     markBootPhase('react-mount');

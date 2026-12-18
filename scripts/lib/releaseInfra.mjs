@@ -28,6 +28,8 @@ export const APP_ORIGIN = 'https://app.linguacode.dev';
  */
 export const WEB_RUNTIME_ASSETS = [
   { lib: 'duckdb', pkg: '@duckdb/duckdb-wasm', file: 'duckdb-eh.wasm' },
+  // R2 keeps `ruby/` pinned to 3.4 so immutable published URLs stay intact; 4.0 lives under `ruby-4.0/`.
+  { lib: 'ruby-4.0', pkg: '@ruby/4.0-wasm-wasi', file: 'ruby+stdlib.wasm' },
   { lib: 'ruby', pkg: '@ruby/3.4-wasm-wasi', file: 'ruby+stdlib.wasm' },
 ];
 

@@ -25,7 +25,7 @@ const testAnswersModule = 'src/renderer/components/HttpWorkspace/useHttpTestAnsw
 const requestEditorModule =
   'src/renderer/components/HttpWorkspace/HttpRequestEditor.tsx';
 const httpClientModule = 'src/renderer/runtime/httpClient.ts';
-const httpProxyModule = 'src/main/httpProxy.ts';
+const httpProxyModule = 'src/node/httpProxy.ts';
 const httpCodegenModule = 'src/shared/httpCodegen.ts';
 
 function sourceModules(directory: string): string[] {

@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
-import { hopTiming, timeConnector, type HopMarks } from '../../src/main/httpProxyTiming';
+import { hopTiming, timeConnector, type HopMarks } from '../../src/node/httpProxyTiming';
 
 function clock(...times: number[]) {
   const now = vi.fn<() => number>();

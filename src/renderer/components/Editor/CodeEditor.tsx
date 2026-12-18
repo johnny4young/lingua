@@ -602,7 +602,7 @@ export function CodeEditor() {
     void loadMonacoVim().then(mod => {
       if (cancelled || !mod) return;
       const LocalizedStatusBar = createLocalizedStatusBarClass(mod.StatusBar, (key, options) =>
-        translateRef.current(key, options)
+        options !== undefined ? translateRef.current(key, options) : translateRef.current(key)
       );
       vimAdapterRef.current = mod.initVimMode(editor, statusNode, LocalizedStatusBar);
     });

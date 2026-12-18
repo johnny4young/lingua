@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import { once } from 'node:events';
 import { afterEach, describe, expect, it } from 'vitest';
-import { executeHttpProxyRequest } from '../../src/main/httpProxy';
+import { executeHttpProxyRequest } from '../../src/node/httpProxy';
 import {
   MAX_STREAM_MESSAGES,
   createBlankHttpRequest,

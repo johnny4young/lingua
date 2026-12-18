@@ -101,6 +101,25 @@ describe('dependencies IPC — install lifecycle', () => {
     );
   });
 
+  it('refuses to resolve under denylisted, traversed, or relative paths without probing the filesystem', async () => {
+    const { registerDependencyHandlers } = await import('../../../src/main/ipc/dependencies');
+    registerDependencyHandlers();
+    const handler = mocks.handlers.get('dependencies:js:resolve') as (
+      event: unknown,
+      ...rest: unknown[]
+    ) => Promise<unknown>;
+
+    for (const badPath of [
+      path.join(os.homedir(), '.ssh', 'app.js'),
+      path.join(os.homedir(), 'tmp', '..', '.ssh', 'app.js'),
+      '   ',
+      'relative/app.js',
+    ]) {
+      const result = await handler({}, ['lodash'], badPath);
+      expect(result, badPath).toEqual({ statuses: {}, cwd: null, hasPackageJson: null });
+    }
+  });
+
   it('refuses to install under a denylisted path without spawning npm', async () => {
     const { registerDependencyHandlers } = await import('../../../src/main/ipc/dependencies');
     registerDependencyHandlers();

@@ -152,6 +152,8 @@ Results read as a run: each step's output shows as a typed answer that wraps up 
 
 A step that blocks its worker for more than 30 seconds, such as a catastrophic regex, is stopped and reported as timed out, and closing the panel stops a run in progress.
 
+On desktop builds, any developer utility can also be detached into a compact standalone pop-out window from the tool row, the quick modal footer, or the Utilities workspace tab header. Each utility opens at most one pop-out window (subsequent clicks focus the existing window), stays open even if the main workspace window is closed, synchronizes theme and language changes live with Settings, and includes an optional **Always on top** toggle plus a button to bring back or reopen the main workspace. Web builds omit desktop window controls and also support opening a standalone utility cleanly via the `?utility-popout=<id>` route.
+
 ## Saving a utility pipeline as JavaScript
 
 A pipeline's header adds

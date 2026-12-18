@@ -436,15 +436,14 @@ jobs:
       - name: Desktop bundle config
         if: ${{ !cancelled() && steps.bundles.outcome == 'success' }}
         run: pnpm exec vitest run tests/build/desktopBundleConfig.test.ts
-  # A literal name: a skipped matrix job reports its unexpanded name, which never
-  # satisfies the required check. The runner is the one scarce resource in this workflow,
-  # so a pull request uses it when it touches the packaged app; every push to main does.
+  # macOS validation runs locally and via release.yml / manual workflow_dispatch
+  # so PRs and pushes to main never block on shared macOS runners. Keeping this
+  # job definition with a literal name lets GitHub report it skipped for the
+  # ruleset check until the required check is removed from branch rules.
   desktop-bundles-macos:
     name: Desktop bundles (macos-latest)
-    needs: changes
-    # !cancelled(): a failed or skipped changes job must run macOS, not skip it into a passing check.
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.macos == 'true') }}
-    runs-on: macos-latest
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+    runs-on: ${{ vars.USE_LOCAL_MACOS_RUNNER == 'true' && 'tart-macos-26' || 'macos-latest' }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

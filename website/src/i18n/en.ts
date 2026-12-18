@@ -1,4 +1,5 @@
 import { proOffer, type ProOffer } from '../data/proPricing.ts';
+import type { ShowcaseThemeId } from '../lib/showcaseThemes.ts';
 
 /** Pro copy that changes when the Early Adopter offer ends. */
 export function proOfferCopy(offer: ProOffer) {
@@ -78,6 +79,26 @@ export const en = {
     tagline: 'Multi-language code runner for your desktop.',
     meta: 'Source-available. Telemetry off by default. Built by a solo developer.',
     copyright: 'Lingua. Source-available under FSL-1.1-MIT.',
+    rssLabel: 'RSS',
+    rssAria: 'Lingua releases RSS feed',
+    newsletter: {
+      heading: 'Release updates',
+      emailLabel: 'Email address',
+      emailPlaceholder: 'you@example.com',
+      crossPromo: 'Also notify me when new apps launch',
+      submit: 'Subscribe',
+      submitting: 'Subscribing…',
+      invalidEmail: 'Enter a valid email address.',
+      missingVerification: 'Complete the verification check first.',
+      success: 'Check your inbox to confirm your subscription.',
+      errorPrefix: 'Could not subscribe right now. Try again or follow via ',
+      errorSuffix: '.',
+      turnstileErrorPrefix: 'Verification failed to load. Follow releases via ',
+      turnstileErrorSuffix: '.',
+      disabledPrefix: 'Email signups are not enabled on this build. Follow releases via ',
+      disabledSuffix: '.',
+      rssLink: 'RSS',
+    },
     links: {
       home: 'Home',
       features: 'Features',
@@ -131,6 +152,14 @@ export const en = {
     heroCode: {
       context: 'local scratch',
       runtimeStatus: 'LOCAL RUNTIME',
+      themeSwitcherLabel: 'Showcase appearance and theme',
+      themes: {
+        dark: 'Dark',
+        light: 'Light',
+        'nord-night': 'Nord Night',
+        dracula: 'Dracula',
+        'solarized-light': 'Solarized',
+      } satisfies Record<ShowcaseThemeId, string>,
       footer: [
         { code: '01', title: 'Monaco', detail: 'Syntax + inline errors' },
         { code: '02', title: 'Offline', detail: 'Vendored Pyodide + WASM' },
@@ -149,7 +178,7 @@ export const en = {
         {
           icon: 'wifi-off',
           title: 'Python that runs without the internet',
-          body: 'Pyodide v0.29.4 ships inside the desktop binary. Open Lingua on a plane, write Python, hit run. The web build does the same after the first load.',
+          body: 'Pyodide v0.29.5 ships inside the desktop binary. Open Lingua on a plane, write Python, hit run. The web build does the same after the first load.',
         },
         {
           icon: 'terminal',
@@ -353,7 +382,7 @@ export const en = {
       notes: {
         js: 'Worker runtime',
         ts: 'esbuild-wasm → Worker',
-        py: 'Pyodide v0.29.4 vendored',
+        py: 'Pyodide v0.29.5 vendored',
         ruby: 'Ruby WASM or system Ruby',
         go: 'Local Go toolchain',
         rust: 'Local Rust toolchain',
@@ -528,15 +557,33 @@ export const en = {
   docs: {
     label: 'Docs',
     navLabel: 'Docs navigation',
+    navToggle: 'Browse docs',
     titleSuffix: 'Lingua docs',
-    comingSoon: [
-      { id: 'languages', title: 'Languages' },
-      { id: 'keyboard-shortcuts', title: 'Keyboard shortcuts' },
-      { id: 'licensing-and-pro', title: 'Licensing & Pro' },
-      { id: 'offline-mode', title: 'Offline mode' },
-      { id: 'privacy-and-telemetry', title: 'Privacy & telemetry' },
-      { id: 'troubleshooting', title: 'Troubleshooting' },
-    ],
+    onThisPage: 'On this page',
+    prevPage: 'Previous',
+    nextPage: 'Next',
+    cliCallout: 'Looking for terminal automation and Run Capsules?',
+    cliCalloutLink: 'Browse CLI docs',
+    groups: {
+      start: 'Get started',
+      workspaces: 'Workspaces',
+      guide: 'Guides',
+      reference: 'Reference',
+    },
+    search: {
+      label: 'Search documentation',
+      placeholder: 'Search guides, shortcuts, SQL, HTTP…',
+      hint: 'Press / to search',
+      noResults: 'No matching documentation.',
+      clear: 'Clear search',
+      results: 'Search results',
+    },
+    copy: {
+      label: 'Copy',
+      success: 'Copied',
+      error: 'Copy failed',
+    },
+    comingSoon: [] as Array<{ id: string; title: string }>,
   },
   cli: {
     label: 'Lingua CLI',
@@ -581,11 +628,18 @@ export const en = {
     description: (version: string, date: string) =>
       `Latest stable release of Lingua: v${version}, published ${date}. Downloads for macOS, Windows, and Linux with SHA256SUMS.txt.`,
     eyebrow: 'Releases',
+    stableBadge: 'Latest stable',
     stablePublished: 'Stable channel · published',
-    whatsNew: (version: string) => `What's new in v${version}`,
-    fullChangelog: 'Full changelog →',
+    whatsNew: (version: string) => `Highlights in v${version}`,
+    whatsNewLede: 'Key capabilities and fixes in this release, pulled from CHANGELOG.md.',
+    fullChangelog: 'Read full changelog',
+    allChanges: (version: string, count: number) => `Read all ${count} changes in v${version}`,
+    githubRelease: 'View on GitHub',
+    olderTitle: 'Previous releases',
+    olderLede: 'Earlier stable releases with their change summaries and direct changelog anchors.',
     older: (count: number) => `Older releases (${count})`,
-    viewInChangelog: (version: string) => `Read v${version} notes →`,
+    browseAllChangelog: (count: number) => `Browse all ${count} releases in the changelog`,
+    viewInChangelog: (version: string) => `Full v${version} notes`,
     zeroReleasesError:
       'Release manifest came back empty — refusing to ship an empty downloads page.',
     dates: {
@@ -593,7 +647,17 @@ export const en = {
       long: { year: 'numeric', month: 'long', day: 'numeric' } as Intl.DateTimeFormatOptions,
       short: { year: 'numeric', month: 'short', day: 'numeric' } as Intl.DateTimeFormatOptions,
     },
+    categories: {
+      added: 'Added',
+      changed: 'Changed',
+      fixed: 'Fixed',
+      security: 'Security',
+      performance: 'Performance',
+      highlights: 'Highlights',
+      other: 'Other',
+    },
     downloadMatrix: {
+      detectedBadge: 'Your OS',
       products: {
         desktop: {
           title: 'Desktop app',
@@ -605,13 +669,21 @@ export const en = {
         },
         other: { title: 'Other downloads', description: 'Check the filename and release notes before choosing.' },
       },
+      trustTitle: 'Verification & supply chain',
+      sbomLabel: 'SBOM (CycloneDX)',
+      licensesLabel: 'Third-party licenses',
       verifySummary: 'Verify your download',
       downloadAlongside: 'Download',
-      thenRun: 'alongside your binary, then run:',
+      thenRun: 'alongside your installer, then run:',
       verifyNote:
         'macOS and Linux ship with shasum. On Windows use certutil -hashfile <file> SHA256 and compare against the listing.',
       checksumsLabel: 'Checksum file',
       comingSoon: 'Coming soon',
+      copy: {
+        label: 'Copy',
+        success: 'Copied',
+        error: 'Copy failed',
+      },
       arch: {
         arm64: 'Apple Silicon / arm64',
         x64: 'Intel / x64',
@@ -634,6 +706,33 @@ export const en = {
     inProgress: 'In progress',
     brewing: 'Brewing',
     shipped: 'Shipped',
+    latestBadge: 'Latest',
+    downloadVersion: (version: string) => `Download v${version}`,
+    controls: {
+      searchLabel: 'Filter changelog',
+      searchPlaceholder: 'Search features, fixes, SQL, terminal, Go…',
+      clearSearch: 'Clear',
+      allCategories: 'All',
+      expandAll: 'Expand all releases',
+      collapseAll: 'Collapse older releases',
+      showingAll: (releases: number) => `${releases} stable releases`,
+      showingFiltered: (releases: number, items: number) =>
+        `${releases} matching ${releases === 1 ? 'release' : 'releases'} · ${items} ${items === 1 ? 'change' : 'changes'}`,
+      noMatchesTitle: 'No matching changes',
+      noMatchesBody: 'Try another keyword or clear the category filter.',
+      resetFilters: 'Reset filters',
+      showMoreItems: (count: number, section: string) => `Show ${count} more in ${section}`,
+      versionIndexTitle: 'Versions',
+      categories: {
+        added: 'Added',
+        changed: 'Changed',
+        fixed: 'Fixed',
+        security: 'Security',
+        performance: 'Performance',
+        highlights: 'Highlights',
+        other: 'Other',
+      },
+    },
     stats: {
       planned: 'planned',
       inProgress: 'in progress',
