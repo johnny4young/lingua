@@ -45,16 +45,35 @@
     });
   }
 
-  function updateOsLabels() {
+  function detectPlatformId() {
     const ua = navigator.userAgent;
+    if (/Macintosh|Mac OS X|iPhone|iPad/i.test(ua)) return 'macos';
+    if (/Windows/i.test(ua)) return 'windows';
+    if (/Linux|X11/i.test(ua)) return 'linux';
+    return null;
+  }
+
+  function updateOsLabels() {
+    const detected = detectPlatformId();
     document.querySelectorAll('[data-os-label]').forEach((label) => {
       if (!(label instanceof HTMLElement)) return;
       const os = label.dataset;
       let text = os.osGeneric || label.textContent || '';
-      if (/Macintosh|Mac OS X|iPhone|iPad/i.test(ua)) text = os.osMacos || text;
-      else if (/Windows/i.test(ua)) text = os.osWindows || text;
-      else if (/Linux|X11/i.test(ua)) text = os.osLinux || text;
+      if (detected === 'macos') text = os.osMacos || text;
+      else if (detected === 'windows') text = os.osWindows || text;
+      else if (detected === 'linux') text = os.osLinux || text;
       label.textContent = text;
+    });
+
+    if (!detected) return;
+    document.querySelectorAll('[data-download-platform]').forEach((card) => {
+      if (!(card instanceof HTMLElement)) return;
+      const matches = card.dataset.downloadPlatform === detected;
+      card.classList.toggle('is-detected', matches);
+      const badge = card.querySelector('[data-platform-detected-badge]');
+      if (badge instanceof HTMLElement) {
+        badge.hidden = !matches;
+      }
     });
   }
 
@@ -186,16 +205,16 @@
       .trim();
   }
 
-  function bindCliSearch() {
-    const roots = Array.from(document.querySelectorAll('[data-cli-search]'));
-    if (roots.length === 0) return;
+  function bindIndexedSearch(rootSelector, indexSelector, clearSelector, resultsSelector) {
+    const roots = Array.from(document.querySelectorAll(rootSelector));
+    if (roots.length === 0) return [];
 
     roots.forEach((root) => {
       if (!(root instanceof HTMLElement) || root.dataset.bound === 'true') return;
       const input = root.querySelector('input[type="search"]');
-      const clear = root.querySelector('[data-cli-search-clear]');
-      const results = root.querySelector('[data-cli-search-results]');
-      const indexNode = document.querySelector('[data-cli-search-index]');
+      const clear = root.querySelector(clearSelector);
+      const results = root.querySelector(resultsSelector);
+      const indexNode = document.querySelector(indexSelector);
       if (!(input instanceof HTMLInputElement) || !(clear instanceof HTMLButtonElement) || !(results instanceof HTMLElement) || !(indexNode instanceof HTMLTextAreaElement)) return;
 
       let items = [];
@@ -255,32 +274,96 @@
       root.dataset.bound = 'true';
     });
 
+    return roots;
+  }
+
+  function bindSiteSearches() {
+    const cliRoots = bindIndexedSearch('[data-cli-search]', '[data-cli-search-index]', '[data-cli-search-clear]', '[data-cli-search-results]');
+    const docRoots = bindIndexedSearch('[data-doc-search]', '[data-doc-search-index]', '[data-doc-search-clear]', '[data-doc-search-results]');
+    const allRoots = [...cliRoots, ...docRoots];
+    const changelogInput = document.querySelector('[data-changelog-search]');
+    if (allRoots.length === 0 && !(changelogInput instanceof HTMLInputElement)) return;
+
     document.addEventListener('keydown', (event) => {
       if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return;
       const active = document.activeElement;
-      if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) return;
-      const visibleInput = roots
-        .map((root) => root.querySelector('input[type="search"]'))
-        .find((input) => input instanceof HTMLInputElement && input.offsetParent !== null);
+      if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement) return;
+      const visibleInput =
+        allRoots
+          .map((root) => root.querySelector('input[type="search"]'))
+          .find((input) => input instanceof HTMLInputElement && input.offsetParent !== null) ||
+        (changelogInput instanceof HTMLInputElement && changelogInput.offsetParent !== null ? changelogInput : null);
       if (!(visibleInput instanceof HTMLInputElement)) return;
       event.preventDefault();
       visibleInput.focus();
     });
   }
 
-  function bindCliCodeCopy() {
+  function attachCopyButton(pre, idleLabel, successLabel, errorLabel, className) {
+    if (!(pre instanceof HTMLElement) || pre.dataset.copyBound === 'true') return;
+    const code = pre.querySelector('code');
+    if (!(code instanceof HTMLElement)) return;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = className;
+    button.textContent = idleLabel;
+    button.setAttribute('aria-label', idleLabel);
+    button.setAttribute('aria-live', 'polite');
+    let resetTimer;
+    const setLabel = (label) => {
+      button.textContent = label;
+      button.setAttribute('aria-label', label);
+    };
+    button.addEventListener('click', async () => {
+      try {
+        if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') throw new Error('clipboard unavailable');
+        await navigator.clipboard.writeText((code.textContent || '').trim());
+        setLabel(successLabel);
+      } catch {
+        setLabel(errorLabel);
+      }
+      window.clearTimeout(resetTimer);
+      resetTimer = window.setTimeout(() => {
+        setLabel(idleLabel);
+      }, 1600);
+    });
+    pre.append(button);
+    pre.dataset.copyBound = 'true';
+  }
+
+  function bindCodeCopy() {
     document.querySelectorAll('[data-cli-docs]').forEach((root) => {
       if (!(root instanceof HTMLElement)) return;
       const idleLabel = root.dataset.copyLabel || 'Copy';
       const successLabel = root.dataset.copySuccess || 'Copied';
       const errorLabel = root.dataset.copyError || 'Copy failed';
       root.querySelectorAll('.cli-prose pre').forEach((pre) => {
-        if (!(pre instanceof HTMLElement) || pre.dataset.copyBound === 'true') return;
-        const code = pre.querySelector('code');
+        attachCopyButton(pre, idleLabel, successLabel, errorLabel, 'cli-copy-button');
+      });
+    });
+
+    document.querySelectorAll('[data-docs-page]').forEach((root) => {
+      if (!(root instanceof HTMLElement)) return;
+      const idleLabel = root.dataset.copyLabel || 'Copy';
+      const successLabel = root.dataset.copySuccess || 'Copied';
+      const errorLabel = root.dataset.copyError || 'Copy failed';
+      root.querySelectorAll('.doc-prose pre').forEach((pre) => {
+        attachCopyButton(pre, idleLabel, successLabel, errorLabel, 'code-copy-button');
+      });
+    });
+
+    document.querySelectorAll('[data-copy-code]').forEach((container) => {
+      if (!(container instanceof HTMLElement)) return;
+      const idleLabel = container.dataset.copyLabel || 'Copy';
+      const successLabel = container.dataset.copySuccess || 'Copied';
+      const errorLabel = container.dataset.copyError || 'Copy failed';
+      container.querySelectorAll('.verify-cmd-box').forEach((box) => {
+        if (!(box instanceof HTMLElement) || box.dataset.copyBound === 'true') return;
+        const code = box.querySelector('pre code');
         if (!(code instanceof HTMLElement)) return;
         const button = document.createElement('button');
         button.type = 'button';
-        button.className = 'cli-copy-button';
+        button.className = 'code-copy-button';
         button.textContent = idleLabel;
         button.setAttribute('aria-label', idleLabel);
         button.setAttribute('aria-live', 'polite');
@@ -292,7 +375,7 @@
         button.addEventListener('click', async () => {
           try {
             if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') throw new Error('clipboard unavailable');
-            await navigator.clipboard.writeText(code.textContent || '');
+            await navigator.clipboard.writeText((code.textContent || '').trim());
             setLabel(successLabel);
           } catch {
             setLabel(errorLabel);
@@ -302,10 +385,241 @@
             setLabel(idleLabel);
           }, 1600);
         });
-        pre.append(button);
-        pre.dataset.copyBound = 'true';
+        box.append(button);
+        box.dataset.copyBound = 'true';
       });
     });
+  }
+
+  function bindScrollableTables() {
+    document.querySelectorAll('.prose table').forEach((table) => {
+      if (!(table instanceof HTMLElement)) return;
+      if (table.scrollWidth > table.clientWidth + 2 && !table.hasAttribute('tabindex')) {
+        table.setAttribute('tabindex', '0');
+      }
+    });
+  }
+
+  function bindChangelogControls() {
+    const root = document.querySelector('[data-changelog-root]');
+    if (!(root instanceof HTMLElement) || root.dataset.bound === 'true') return;
+    root.dataset.bound = 'true';
+
+    const searchInput = root.querySelector('[data-changelog-search]');
+    const clearBtn = root.querySelector('[data-changelog-clear]');
+    const filterButtons = Array.from(root.querySelectorAll('[data-changelog-filter]')).filter((el) => el instanceof HTMLButtonElement);
+    const toggleAllBtn = root.querySelector('[data-changelog-toggle-all]');
+    const statusEl = root.querySelector('[data-changelog-status]');
+    const emptyEl = root.querySelector('[data-changelog-empty]');
+    const resetBtn = root.querySelector('[data-changelog-reset]');
+    const releases = Array.from(root.querySelectorAll('[data-changelog-release]')).filter((el) => el instanceof HTMLElement);
+    const disclosures = releases
+      .map((rel) => rel.querySelector(':scope > .release-body > details.release-disclosure'))
+      .filter((el) => el instanceof HTMLDetailsElement);
+    const indexLinks = Array.from(root.querySelectorAll('[data-changelog-index-link]')).filter((el) => el instanceof HTMLAnchorElement);
+
+    const totalReleases = releases.length;
+    const allLabel = root.dataset.statusAll || `${totalReleases} releases`;
+    const filteredTpl = root.dataset.statusFiltered || '{releases} releases · {items} changes';
+    let activeCategory = 'all';
+
+    // Pre-cache normalized text once so filtering stays well under 50ms for INP.
+    const releaseCache = releases.map((releaseEl) => {
+      const version = normalizeSearchValue(releaseEl.dataset.version || '');
+      const date = normalizeSearchValue(releaseEl.dataset.date || '');
+      const disclosure = releaseEl.querySelector(':scope > .release-body > details.release-disclosure');
+      const sections = Array.from(releaseEl.querySelectorAll('[data-changelog-section]')).map((secEl) => {
+        const category = secEl.getAttribute('data-category') || 'other';
+        const overflow = secEl.querySelector('details.section-overflow');
+        const items = Array.from(secEl.querySelectorAll('li[data-changelog-item]')).map((li) => ({
+          el: li,
+          text: normalizeSearchValue(li.textContent || ''),
+        }));
+        return { el: secEl, category, overflow, items };
+      });
+      return {
+        el: releaseEl,
+        id: releaseEl.id,
+        version,
+        date,
+        disclosure: disclosure instanceof HTMLDetailsElement ? disclosure : null,
+        defaultOpen: disclosure instanceof HTMLDetailsElement ? disclosure.hasAttribute('open') : true,
+        sections,
+      };
+    });
+
+    function syncToggleAllState() {
+      if (!(toggleAllBtn instanceof HTMLButtonElement) || disclosures.length === 0) return;
+      const visibleDisclosures = disclosures.filter((d) => !d.closest('[data-changelog-release]')?.hidden);
+      const allOpen = visibleDisclosures.length > 0 && visibleDisclosures.every((d) => d.open);
+      toggleAllBtn.setAttribute('aria-expanded', allOpen ? 'true' : 'false');
+    }
+
+    function applyFilters() {
+      const query = searchInput instanceof HTMLInputElement ? normalizeSearchValue(searchInput.value) : '';
+      const terms = query ? query.split(/\s+/).filter(Boolean) : [];
+      const isFiltering = terms.length > 0 || activeCategory !== 'all';
+
+      if (clearBtn instanceof HTMLButtonElement) clearBtn.hidden = query.length === 0;
+
+      let matchedReleases = 0;
+      let matchedItems = 0;
+      const visibleIds = new Set();
+
+      releaseCache.forEach((rel) => {
+        const releaseHeaderMatches = terms.length > 0 && terms.every((term) => rel.version.includes(term) || rel.date.includes(term));
+        let releaseVisibleItems = 0;
+
+        rel.sections.forEach((sec) => {
+          const categoryMatches = activeCategory === 'all' || sec.category === activeCategory;
+          let sectionVisibleItems = 0;
+          let overflowHasMatch = false;
+
+          sec.items.forEach((item) => {
+            const matches =
+              categoryMatches &&
+              (terms.length === 0 || releaseHeaderMatches || terms.every((term) => item.text.includes(term)));
+            item.el.hidden = !matches;
+            if (matches) {
+              sectionVisibleItems += 1;
+              if (sec.overflow && sec.overflow.contains(item.el)) overflowHasMatch = true;
+            }
+          });
+
+          sec.el.hidden = sectionVisibleItems === 0;
+          if (sec.overflow instanceof HTMLDetailsElement) {
+            if (isFiltering && overflowHasMatch) {
+              sec.overflow.open = true;
+            } else if (!isFiltering) {
+              sec.overflow.open = false;
+            }
+            const overflowVisible = Array.from(sec.overflow.querySelectorAll('li[data-changelog-item]')).some((li) => !li.hidden);
+            sec.overflow.hidden = !overflowVisible;
+          }
+          releaseVisibleItems += sectionVisibleItems;
+        });
+
+        const showRelease = releaseVisibleItems > 0;
+        rel.el.hidden = !showRelease;
+        if (showRelease) {
+          matchedReleases += 1;
+          matchedItems += releaseVisibleItems;
+          visibleIds.add(rel.id);
+          if (rel.disclosure) {
+            rel.disclosure.open = isFiltering ? true : rel.defaultOpen;
+          }
+        }
+      });
+
+      indexLinks.forEach((link) => {
+        const targetId = (link.getAttribute('href') || '').replace(/^#/, '');
+        const li = link.closest('li');
+        if (li) li.hidden = !visibleIds.has(targetId);
+      });
+
+      if (statusEl instanceof HTMLElement) {
+        statusEl.textContent = isFiltering
+          ? filteredTpl.replace('{releases}', String(matchedReleases)).replace('{items}', String(matchedItems))
+          : allLabel;
+      }
+      if (emptyEl instanceof HTMLElement) {
+        emptyEl.hidden = matchedReleases > 0;
+      }
+      syncToggleAllState();
+    }
+
+    function openTargetHash() {
+      const hash = window.location.hash.replace(/^#/, '');
+      if (!hash) return;
+      const target = document.getElementById(hash);
+      if (!(target instanceof HTMLElement)) return;
+      const disclosure = target.querySelector('details.release-disclosure');
+      if (disclosure instanceof HTMLDetailsElement && !disclosure.open) {
+        disclosure.open = true;
+        syncToggleAllState();
+      }
+    }
+
+    if (searchInput instanceof HTMLInputElement) {
+      let frame = 0;
+      searchInput.addEventListener('input', () => {
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(applyFilters);
+      });
+      searchInput.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape') return;
+        searchInput.value = '';
+        applyFilters();
+      });
+    }
+
+    if (clearBtn instanceof HTMLButtonElement && searchInput instanceof HTMLInputElement) {
+      clearBtn.addEventListener('click', () => {
+        searchInput.value = '';
+        applyFilters();
+        searchInput.focus();
+      });
+    }
+
+    filterButtons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        activeCategory = btn.dataset.changelogFilter || 'all';
+        filterButtons.forEach((other) => {
+          other.setAttribute('aria-pressed', other === btn ? 'true' : 'false');
+        });
+        applyFilters();
+      });
+    });
+
+    if (toggleAllBtn instanceof HTMLButtonElement) {
+      toggleAllBtn.addEventListener('click', () => {
+        const expand = toggleAllBtn.getAttribute('aria-expanded') !== 'true';
+        disclosures.forEach((d) => {
+          if (!d.closest('[data-changelog-release]')?.hidden) {
+            d.open = expand;
+          }
+        });
+        syncToggleAllState();
+      });
+    }
+
+    root.addEventListener(
+      'toggle',
+      (event) => {
+        if (event.target instanceof HTMLDetailsElement && event.target.classList.contains('release-disclosure')) {
+          syncToggleAllState();
+        }
+      },
+      true
+    );
+
+    if (resetBtn instanceof HTMLButtonElement) {
+      resetBtn.addEventListener('click', () => {
+        if (searchInput instanceof HTMLInputElement) searchInput.value = '';
+        activeCategory = 'all';
+        filterButtons.forEach((btn) => {
+          btn.setAttribute('aria-pressed', btn.dataset.changelogFilter === 'all' ? 'true' : 'false');
+        });
+        applyFilters();
+        if (searchInput instanceof HTMLInputElement) searchInput.focus();
+      });
+    }
+
+    indexLinks.forEach((link) => {
+      link.addEventListener('click', () => {
+        const targetId = (link.getAttribute('href') || '').replace(/^#/, '');
+        const target = targetId ? document.getElementById(targetId) : null;
+        const disclosure = target && target.querySelector('details.release-disclosure');
+        if (disclosure instanceof HTMLDetailsElement) {
+          disclosure.open = true;
+          syncToggleAllState();
+        }
+      });
+    });
+
+    window.addEventListener('hashchange', openTargetHash);
+    openTargetHash();
+    syncToggleAllState();
   }
 
   function init() {
@@ -317,8 +631,10 @@
     bindKineticHero();
     bindHistoryLeadTips();
     bindCheckoutReference();
-    bindCliSearch();
-    bindCliCodeCopy();
+    bindSiteSearches();
+    bindCodeCopy();
+    bindScrollableTables();
+    bindChangelogControls();
   }
 
   if (document.readyState === 'loading') {

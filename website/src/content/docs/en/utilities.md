@@ -1,8 +1,9 @@
 ---
 title: Developer utilities
 description: The 31 formatter, converter, inspection, cryptography, visual, and time utilities built into Lingua.
-order: 3
+order: 12
 section: reference
+keywords: [json, yaml, csv, sql formatter, regex, base64, jwt, hash, uuid, cron, timestamp, pipelines]
 ---
 
 Lingua ships the everyday panels that usually force a code-runner workflow into browser tabs. They run inside the app, in the same window as the editor and the results dock.
