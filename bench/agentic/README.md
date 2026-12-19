@@ -98,10 +98,10 @@ Agent runs are noisy: compare medians over at least three repetitions.
 
 ```
 cases/<id>/
-  case.json       { id, suite, language, prompt, verify: [command, ...args], workbench?: true }
+  case.json       { id, suite, language, prompt, verify: [command, ...args], workbench?: true, ephemeralPort?: true }
   workbench.json  optional fixture for workbench: true ({ tabs, tabDetails, testsSummary?, tests? })
   evidence/       workbench: true only; the same evidence as files, staged for the shell condition
-  project/        what the agent sees
+  project/        what the agent sees; with ephemeralPort: true, every __BENCH_PORT__ is replaced by a free loopback port per run
   solution/       files that fix the bug, copied over project/
   verify/         hidden checks, copied into the tree after the agent exits
 ```

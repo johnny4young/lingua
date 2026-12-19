@@ -1,7 +1,8 @@
 // Helpers for the agentic benchmark: case loading, run matrix, agent command
 // lines and agy's scratch home, event-stream metrics and the summary table.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -11,6 +12,9 @@ export const DEFAULT_AGENTS = ['claude', 'codex'];
 export const AGENTS = ['claude', 'codex', 'agy', 'openai-compat'];
 export const CONDITIONS = ['shell', 'lingua'];
 const DEFAULT_AGY_MODEL = 'gemini-4-neon-medium';
+// A case that starts a local server sets "ephemeralPort": true; every run's work tree then gets
+// its own free port in place of this token, so a server left over from an earlier run never answers.
+export const BENCH_PORT_TOKEN = '__BENCH_PORT__';
 const CASE_ID = /^[a-z0-9][a-z0-9-]*$/u;
 const LINGUA_CALL = /(^|[\s;&|(`'"])lingua(\s|$)/u;
 // A name of its own, so a user's `lingua` entry (often url-based) never merges into the bench server.
@@ -53,6 +57,10 @@ function loadCase(caseDir) {
       if (!existsSync(path.join(caseDir, entry))) problems.push(entry);
     }
   }
+  if (spec.ephemeralPort !== undefined && typeof spec.ephemeralPort !== 'boolean') problems.push('ephemeralPort');
+  if (spec.ephemeralPort === true && !treeMentions(path.join(caseDir, 'project'), BENCH_PORT_TOKEN)) {
+    problems.push(`project must use ${BENCH_PORT_TOKEN}`);
+  }
   if (typeof spec.prompt === 'string') problems.push(...oneSidedPromptReferences(spec.prompt, caseDir));
   if (problems.length > 0) {
     throw new Error(`Invalid case ${caseDir}: ${problems.join(', ')}`);
@@ -82,6 +90,36 @@ export function stagedFolders(item, condition) {
   const folders = [path.join(item.dir, 'project')];
   if (item.workbench === true && condition === 'shell') folders.push(path.join(item.dir, 'evidence'));
   return folders;
+}
+
+function listFiles(dir) {
+  return readdirSync(dir, { withFileTypes: true, recursive: true })
+    .filter(entry => entry.isFile())
+    .map(entry => path.join(entry.parentPath, entry.name));
+}
+
+function treeMentions(dir, text) {
+  return existsSync(dir) && listFiles(dir).some(file => readFileSync(file, 'utf8').includes(text));
+}
+
+/** A free loopback port, found in a child process so callers stay synchronous. */
+export function freeLoopbackPort() {
+  const probe = spawnSync(
+    process.execPath,
+    ['-e', "const s=require('node:net').createServer();s.listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close()})"],
+    { encoding: 'utf8' }
+  );
+  const port = Number(probe.stdout.trim());
+  if (!Number.isInteger(port) || port <= 0) throw new Error(`could not find a free port: ${probe.stderr}`);
+  return port;
+}
+
+/** Replaces the port token in every file of a staged work tree. */
+export function injectBenchPort(workDir, port) {
+  for (const file of listFiles(workDir)) {
+    const text = readFileSync(file, 'utf8');
+    if (text.includes(BENCH_PORT_TOKEN)) writeFileSync(file, text.replaceAll(BENCH_PORT_TOKEN, String(port)));
+  }
 }
 
 function isText(value) {

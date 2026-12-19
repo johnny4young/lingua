@@ -29,6 +29,8 @@ import {
   claudeMetrics,
   codexMcpServerNames,
   codexMetrics,
+  freeLoopbackPort,
+  injectBenchPort,
   loadCases,
   openAiCompatMetrics,
   prepareAgyHome,
@@ -90,9 +92,10 @@ function excerpt(text) {
 }
 
 /** Copy one or more folders into a fresh directory, later folders overwriting earlier files. */
-function stage(target, folders) {
+function stage(target, folders, item) {
   mkdirSync(target, { recursive: true });
   for (const folder of folders) cpSync(folder, target, { recursive: true });
+  if (item.ephemeralPort === true) injectBenchPort(target, freeLoopbackPort());
   return target;
 }
 
@@ -121,10 +124,10 @@ function runCheck(cases) {
       }
       // The shell work tree is the superset: project plus any evidence files.
       const shellFolders = stagedFolders(item, 'shell');
-      const buggy = verify(item, stage(path.join(root, item.id, 'buggy'), shellFolders));
+      const buggy = verify(item, stage(path.join(root, item.id, 'buggy'), shellFolders, item));
       const fixed = verify(
         item,
-        stage(path.join(root, item.id, 'fixed'), [...shellFolders, path.join(item.dir, 'solution')])
+        stage(path.join(root, item.id, 'fixed'), [...shellFolders, path.join(item.dir, 'solution')], item)
       );
       checked += 1;
       const ok = buggy.exitCode !== 0 && fixed.exitCode === 0;
@@ -241,7 +244,7 @@ async function runMatrix(runs, options) {
   try {
     for (const [index, run] of runs.entries()) {
       const name = `${run.case.id}-${run.agent}-${run.condition}-${run.rep}`;
-      const workDir = stage(path.join(runRoot, name, 'work'), stagedFolders(run.case, run.condition));
+      const workDir = stage(path.join(runRoot, name, 'work'), stagedFolders(run.case, run.condition), run.case);
       const binDir = path.join(runRoot, name, 'bin');
       writeLinguaShim(binDir, run.condition);
       if ((run.agent === 'codex' || run.agent === 'agy') && run.condition === 'lingua') {

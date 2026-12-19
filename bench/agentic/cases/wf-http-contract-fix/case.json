@@ -3,5 +3,6 @@
   "suite": "workflow",
   "language": "javascript",
   "prompt": "Fix server.mjs so both committed HTTP request contracts in this repository pass all of their status, header, and JSON body assertions without changing the contract files.",
-  "verify": ["node", "verify_server.mjs"]
+  "verify": ["node", "verify_server.mjs"],
+  "ephemeralPort": true
 }

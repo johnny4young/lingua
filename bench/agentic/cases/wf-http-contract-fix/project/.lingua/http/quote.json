@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "name": "Quote",
   "method": "POST",
-  "url": "http://127.0.0.1:48123/api/quote",
+  "url": "http://127.0.0.1:__BENCH_PORT__/api/quote",
   "headers": [
     { "name": "Content-Type", "value": "application/json", "enabled": true },
     { "name": "X-Api-Key", "value": "{{API_KEY}}", "enabled": true }

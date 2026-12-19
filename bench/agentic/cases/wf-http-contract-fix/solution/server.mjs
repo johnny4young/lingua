@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 
-const port = Number(process.env.PORT ?? 48123);
+const port = Number(process.env.PORT ?? '__BENCH_PORT__');
 const expectedKey = process.env.API_KEY ?? 'demo-local-key';
 
 const server = createServer(async (req, res) => {

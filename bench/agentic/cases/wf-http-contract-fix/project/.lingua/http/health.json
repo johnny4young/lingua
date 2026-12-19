@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "name": "Health",
   "method": "GET",
-  "url": "http://127.0.0.1:48123/api/health",
+  "url": "http://127.0.0.1:__BENCH_PORT__/api/health",
   "headers": [],
   "assertions": [
     { "id": "h1", "source": "status", "path": "", "comparator": "equals", "expected": "200", "enabled": true },
