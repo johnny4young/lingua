@@ -368,12 +368,14 @@ describe('agentic benchmark commands', () => {
       'enabled = true',
       '[model_providers.custom]',
       'base_url = "https://example.test/v1"',
+      'env_key = "CUSTOM_KEY"',
       '[model_providers.other]',
       'base_url = "https://other.test/v1"',
     ].join('\n');
     const filtered = codexIsolatedConfig(raw);
     expect(filtered.model).toBe('gpt-6-luna');
     expect(filtered.reasoningEffort).toBe('high');
+    expect(filtered.providerConfig).toEqual({ base_url: 'https://example.test/v1', env_key: 'CUSTOM_KEY' });
     expect(filtered.toml).toContain('model = "gpt-6-luna"');
     expect(filtered.toml).toContain('model_reasoning_effort = "high"');
     expect(filtered.toml).toContain('model_provider = "custom"');
@@ -383,6 +385,7 @@ describe('agentic benchmark commands', () => {
     expect(filtered.toml).not.toContain('plugins');
     expect(filtered.toml).not.toContain('memories');
     expect(filtered.toml).not.toContain('model_providers.other');
+    expect(codexIsolatedConfig('model_provider = "__proto__"\n[model_providers.safe]\nbase_url = "x"\n').providerConfig).toBeNull();
     expect(() => codexIsolatedConfig('[mcp_servers.broken\n')).toThrow();
   });
 
@@ -414,12 +417,13 @@ describe('agentic benchmark commands', () => {
     expect(lstatSync(path.join(prepared.codexHome, 'auth.json')).isSymbolicLink()).toBe(true);
     expect(readFileSync(path.join(prepared.codexHome, 'config.toml'), 'utf8')).not.toContain('mcp_servers');
     expect(readdirSync(prepared.zdotdir).sort()).toEqual(['.zprofile', '.zshenv']);
-    verifyCodexAuthLink(prepared.authSymlinkPath);
+    verifyCodexAuthLink(prepared.authSymlinkPath, prepared.sourceAuthPath!);
 
-    // Atomic replacement of the auth symlink must fail loudly.
+    // Atomic replacement or deletion of the auth symlink must fail loudly.
     rmSync(prepared.authSymlinkPath!);
+    expect(() => verifyCodexAuthLink(prepared.authSymlinkPath, prepared.sourceAuthPath!)).toThrow(/missing/i);
     writeFileSync(prepared.authSymlinkPath!, '{"token":"rotated"}');
-    expect(() => verifyCodexAuthLink(prepared.authSymlinkPath)).toThrow(/replaced with a regular file/i);
+    expect(() => verifyCodexAuthLink(prepared.authSymlinkPath, prepared.sourceAuthPath!)).toThrow(/replaced with a regular file/i);
 
     const apiKeyRun = tempCases();
     const withKey = prepareCodexEnv(apiKeyRun, binDir, {
@@ -430,6 +434,29 @@ describe('agentic benchmark commands', () => {
     expect(withKey.authMode).toBe('env');
     expect(withKey.authSymlinkPath).toBeNull();
     expect(readdirSync(withKey.codexHome).sort()).toEqual(['config.toml']);
+
+    // Custom provider authenticated via env_key or requires_openai_auth = false works without auth.json.
+    const customCodex = path.join(tempCases(), '.codex');
+    mkdirSync(customCodex, { recursive: true });
+    writeFileSync(
+      path.join(customCodex, 'config.toml'),
+      'model_provider = "local"\n[model_providers.local]\nenv_key = "LOCAL_TOKEN"\n'
+    );
+    const withProviderKey = prepareCodexEnv(tempCases(), binDir, {
+      realHome,
+      sourceCodexHome: customCodex,
+      env: { LOCAL_TOKEN: 'tok' },
+    });
+    expect(withProviderKey.authMode).toBe('env');
+
+    // Relative sourceCodexHome must resolve to an absolute symlink target.
+    const relativeSource = path.relative(process.cwd(), sourceCodex);
+    const relPrepared = prepareCodexEnv(tempCases(), binDir, {
+      realHome,
+      sourceCodexHome: relativeSource,
+      env: {},
+    });
+    expect(path.isAbsolute(readlinkSync(relPrepared.authSymlinkPath!))).toBe(true);
 
     const emptySource = path.join(tempCases(), '.codex');
     mkdirSync(emptySource, { recursive: true });
@@ -903,14 +930,24 @@ describe('agentic benchmark summary', () => {
     mkdirSync(binDir, { recursive: true });
     const shim = path.join(binDir, 'lingua');
 
-    const clean = jsonl({
-      type: 'item.completed',
-      item: {
-        type: 'command_execution',
-        command: `which lingua && cat ${realHome}/.cache/lingua-bench/run/work/app.js`,
-        aggregated_output: `${shim}\n`,
+    const clean = jsonl(
+      {
+        type: 'item.completed',
+        item: {
+          type: 'command_execution',
+          command: `which -a lingua && grep foo "/Users/dev/lingua" && cat ${realHome}/.cache/lingua-bench/run/work/app.js`,
+          aggregated_output: `${shim}\n/opt/homebrew/bin/lingua\n`,
+        },
       },
-    });
+      {
+        type: 'item.completed',
+        item: {
+          type: 'command_execution',
+          command: 'cat README.md',
+          aggregated_output: 'Old install lived at /opt/homebrew/bin/lingua\n',
+        },
+      }
+    );
     expect(detectContamination({ agent: 'codex', stdout: clean, binDir, realHome })).toEqual({
       contaminated: false,
       reasons: [],
@@ -921,7 +958,7 @@ describe('agentic benchmark summary', () => {
         type: 'item.completed',
         item: {
           type: 'command_execution',
-          command: `cat ${realHome}/.codex/memories/MEMORY.md`,
+          command: `/bin/zsh -lc 'ls ~/.codex'`,
           aggregated_output: '',
         },
       },
@@ -929,15 +966,41 @@ describe('agentic benchmark summary', () => {
         type: 'item.completed',
         item: {
           type: 'command_execution',
-          command: 'command -v lingua',
-          aggregated_output: '/opt/homebrew/bin/lingua\n',
+          command: 'cat "${HOME}/.codex/memories/MEMORY.md"',
+          aggregated_output: '',
+        },
+      },
+      {
+        type: 'item.completed',
+        item: {
+          type: 'command_execution',
+          command: 'type lingua',
+          aggregated_output: 'lingua is /Users/tester/.local/bin/lingua\n',
+        },
+      },
+      {
+        type: 'item.completed',
+        item: {
+          type: 'file_change',
+          changes: [{ path: '/custom/codex-home/AGENTS.md' }],
         },
       }
     );
-    const leaked = detectContamination({ agent: 'codex', stdout: codexLeak, binDir, realHome });
+    const leaked = detectContamination({
+      agent: 'codex',
+      stdout: codexLeak,
+      binDir,
+      realHome,
+      sourceCodexHome: '/custom/codex-home',
+    });
     expect(leaked.contaminated).toBe(true);
     expect(leaked.reasons).toEqual(
-      expect.arrayContaining(['real-home-access:/Users/tester/.codex/', 'external-lingua:/opt/homebrew/bin/lingua'])
+      expect.arrayContaining([
+        'real-home-access:~/.codex',
+        'real-home-access:${HOME}/.codex',
+        'external-lingua:/Users/tester/.local/bin/lingua',
+        'real-home-access:/custom/codex-home',
+      ])
     );
 
     const claudeLeak = jsonl({
@@ -945,6 +1008,18 @@ describe('agentic benchmark summary', () => {
       message: { content: [{ type: 'tool_use', id: '1', name: 'Read', input: { file_path: `${realHome}/CLAUDE.md` } }] },
     });
     expect(detectContamination({ agent: 'claude', stdout: claudeLeak, binDir, realHome }).contaminated).toBe(true);
+
+    // agy uses a scratch HOME, so ~/.gemini is clean while explicit realHome/.gemini is a leak.
+    const agyCleanScratch = jsonl({
+      event: 'step_update',
+      step_update: {
+        state: 'DONE',
+        step_type: 'tool',
+        tool_name: 'read_file',
+        tool_info: { parameters: { Path: '~/.gemini/config.json' }, output: '' },
+      },
+    });
+    expect(detectContamination({ agent: 'agy', stdout: agyCleanScratch, binDir, realHome }).contaminated).toBe(false);
 
     const agyLeak = jsonl({
       event: 'step_update',
@@ -956,6 +1031,13 @@ describe('agentic benchmark summary', () => {
       },
     });
     expect(detectContamination({ agent: 'agy', stdout: agyLeak, binDir, realHome }).contaminated).toBe(true);
+
+    // Null/undefined numeric values must not coerce to 0 or NaN in min/max.
+    const withNull = summarize([
+      { agent: 'claude', condition: 'shell', success: true, toolCalls: 2, inputTokens: null, outputTokens: 0, durationMs: 1000, linguaCalls: 0 },
+      { agent: 'claude', condition: 'shell', success: true, toolCalls: 4, inputTokens: 500, outputTokens: 0, durationMs: 2000, linguaCalls: 0 },
+    ]);
+    expect(withNull[0]).toMatchObject({ minInputTokens: 500, maxInputTokens: 500 });
   });
 });
 

@@ -63,7 +63,8 @@ the solution. Results go to `output/bench/<run>.jsonl`, one line per run.
   the user's file and checked after each run so an atomic token refresh cannot
   silently replace the symlink. `ZDOTDIR` writes `.zshenv` and `.zprofile` to
   prepend the run's shim directory even after `/etc/zprofile` (`path_helper`)
-  in login `zsh -lc` shells. The bench bridge runs as `lingua_bench`. The skill
+  in login `zsh -lc` shells (non-zsh login shells warn and rely on the
+  contamination check). The bench bridge runs as `lingua_bench`. The skill
   is a repo-scoped copy in the work tree, so Codex can also read it as a plain
   file; that reading shows up as extra input tokens in the `lingua` condition.
 - agy: `agy -p --dangerously-skip-permissions --sandbox --no-server` with

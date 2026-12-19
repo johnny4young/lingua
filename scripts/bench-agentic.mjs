@@ -38,6 +38,7 @@ import {
   prepareCodexEnv,
   stagedFolders,
   summarize,
+  validateCodexSetup,
   verifyCodexAuthLink,
 } from './lib/benchAgentic.mjs';
 import { disposeBenchMcpBundle, startBenchMcpFixture } from './lib/benchMcpFixture.mjs';
@@ -207,6 +208,20 @@ async function runMatrix(runs, options) {
   if (runs.some(run => run.condition === 'lingua') && !existsSync(cliBundle)) {
     fail('dist/cli/lingua.cjs is missing; run pnpm run build:cli first');
   }
+  let codexSetup = null;
+  if (runs.some(run => run.agent === 'codex')) {
+    try {
+      codexSetup = validateCodexSetup();
+    } catch (error) {
+      fail(error instanceof Error ? error.message : String(error));
+    }
+    const shell = process.env.SHELL ?? '';
+    if (shell && !shell.endsWith('/zsh')) {
+      console.warn(
+        `bench-agentic: warning: SHELL is ${shell}; ZDOTDIR only isolates zsh, so verify contamination flags on every Codex run.`
+      );
+    }
+  }
   const runId = new Date().toISOString().replace(/[:.]/gu, '-');
   // Outside the repository, so agents do not pick up Lingua's own CLAUDE.md or AGENTS.md.
   const cacheHome = process.env.XDG_CACHE_HOME?.trim() || path.join(os.homedir(), '.cache');
@@ -263,6 +278,7 @@ async function runMatrix(runs, options) {
       }
       let result;
       let codexEnv = null;
+      let primaryError = null;
       try {
         const mcpBridge = mcpFixture
           ? { nodePath: process.execPath, cliBundle, sessionFile: mcpFixture.sessionFile }
@@ -294,9 +310,18 @@ async function runMatrix(runs, options) {
           ...(codexEnv ? codexEnv.env : {}),
         };
         result = await runAgent({ command, args, cwd: workDir, env, timeoutMs: options.timeoutMs });
+      } catch (error) {
+        primaryError = error;
+        throw error;
       } finally {
         if (mcpFixture) await mcpFixture.close();
-        if (codexEnv) verifyCodexAuthLink(codexEnv.authSymlinkPath);
+        if (codexEnv && primaryError) {
+          try {
+            verifyCodexAuthLink(codexEnv.authSymlinkPath, codexEnv.sourceAuthPath ?? undefined);
+          } catch (authError) {
+            console.error(`bench-agentic: ${authError instanceof Error ? authError.message : String(authError)}`);
+          }
+        }
       }
       writeFileSync(path.join(eventsDir, `${name}.jsonl`), result.stdout);
       const metrics =
@@ -307,7 +332,12 @@ async function runMatrix(runs, options) {
             : run.agent === 'agy'
               ? agyMetrics(result.stdout)
               : openAiCompatMetrics(result.stdout);
-      const contamination = detectContamination({ agent: run.agent, stdout: result.stdout, binDir });
+      const contamination = detectContamination({
+        agent: run.agent,
+        stdout: result.stdout,
+        binDir,
+        sourceCodexHome: codexEnv?.sourceCodexHome ?? codexSetup?.sourceCodexHome,
+      });
       const changed = git(workDir, ['status', '--porcelain']).stdout.split('\n').filter(Boolean).length;
       const verdict = verify(run.case, workDir, goCache);
       const record = {
@@ -342,6 +372,7 @@ async function runMatrix(runs, options) {
           (record.timedOut ? ' · TIMEOUT' : '') +
           (record.contaminated ? ` · CONTAMINATED (${contamination.reasons.join('; ')})` : '')
       );
+      if (codexEnv) verifyCodexAuthLink(codexEnv.authSymlinkPath, codexEnv.sourceAuthPath ?? undefined);
     }
     report([outFile]);
   } finally {
@@ -372,7 +403,7 @@ function report(files) {
   for (const [agent, versions] of isolationsByAgent) {
     if (versions.size > 1) {
       console.warn(
-        `bench-agentic: warning: mixing isolation versions (${[...versions].sort().join(', ')}) for ${agent}; do not compare pre- and post-isolation runs.`
+        `bench-agentic: warning: mixing isolation versions (${[...versions].sort((a, b) => a - b).join(', ')}) for ${agent}; do not compare pre- and post-isolation runs.`
       );
     }
   }

@@ -69,13 +69,11 @@ function isPlainObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/**
- * Filter a Codex config.toml down to the model/effort/provider allowlist so runs
- * stay comparable without leaking user MCP servers, memories, instructions, hooks or plugins.
- */
+/** Filter a Codex config.toml to the model, effort and active provider allowlist. */
 export function codexIsolatedConfig(rawToml) {
   const parsed = parseToml(rawToml);
   const out = {};
+  let providerConfig = null;
   if (typeof parsed.model === 'string' && parsed.model.trim() !== '') out.model = parsed.model.trim();
   if (typeof parsed.model_reasoning_effort === 'string' && parsed.model_reasoning_effort.trim() !== '') {
     out.model_reasoning_effort = parsed.model_reasoning_effort.trim();
@@ -83,54 +81,87 @@ export function codexIsolatedConfig(rawToml) {
   if (typeof parsed.model_provider === 'string' && parsed.model_provider.trim() !== '') {
     const provider = parsed.model_provider.trim();
     out.model_provider = provider;
-    if (isPlainObject(parsed.model_providers) && isPlainObject(parsed.model_providers[provider])) {
-      out.model_providers = { [provider]: parsed.model_providers[provider] };
+    if (
+      isPlainObject(parsed.model_providers) &&
+      Object.hasOwn(parsed.model_providers, provider) &&
+      isPlainObject(parsed.model_providers[provider])
+    ) {
+      providerConfig = parsed.model_providers[provider];
+      out.model_providers = { [provider]: providerConfig };
     }
   }
   return {
     toml: Object.keys(out).length > 0 ? stringifyToml(out) : '',
     model: out.model ?? null,
     reasoningEffort: out.model_reasoning_effort ?? null,
+    providerConfig,
+  };
+}
+
+function resolveCodexPathsAndAuth(options = {}) {
+  const realHome = path.resolve(options.realHome ?? os.homedir());
+  const env = options.env ?? process.env;
+  const sourceCodexHome = path.resolve(options.sourceCodexHome ?? (env.CODEX_HOME?.trim() || path.join(realHome, '.codex')));
+  const sourceConfigPath = path.join(sourceCodexHome, 'config.toml');
+  let filtered = { toml: '', model: null, reasoningEffort: null, providerConfig: null };
+  if (existsSync(sourceConfigPath)) {
+    try {
+      filtered = codexIsolatedConfig(readFileSync(sourceConfigPath, 'utf8'));
+    } catch (error) {
+      throw new Error(
+        `Invalid Codex config at ${sourceConfigPath}: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error }
+      );
+    }
+  }
+  const provider = filtered.providerConfig;
+  const envKeyName = typeof provider?.env_key === 'string' ? provider.env_key.trim() : '';
+  const hasProviderAuth =
+    provider?.requires_openai_auth === false ||
+    (envKeyName !== '' && Boolean(env[envKeyName]?.trim())) ||
+    (typeof provider?.experimental_bearer_token === 'string' && provider.experimental_bearer_token.trim() !== '');
+  const hasEnvAuth = Boolean(env.OPENAI_API_KEY?.trim() || env.CODEX_API_KEY?.trim() || hasProviderAuth);
+  const sourceAuth = path.resolve(sourceCodexHome, 'auth.json');
+  if (!hasEnvAuth && !existsSync(sourceAuth)) {
+    throw new Error(
+      `Cannot authenticate isolated Codex run: no OPENAI_API_KEY/CODEX_API_KEY (or provider env_key) set and ${sourceAuth} does not exist.`
+    );
+  }
+  return { realHome, sourceCodexHome, sourceConfigPath, sourceAuth, hasEnvAuth, filtered };
+}
+
+/** Validate Codex config and auth prerequisites before starting a benchmark matrix. */
+export function validateCodexSetup(options = {}) {
+  const resolved = resolveCodexPathsAndAuth(options);
+  return {
+    sourceCodexHome: resolved.sourceCodexHome,
+    authMode: resolved.hasEnvAuth ? 'env' : 'symlink',
+    model: resolved.filtered.model,
+    reasoningEffort: resolved.filtered.reasoningEffort,
   };
 }
 
 /**
  * Build an isolated CODEX_HOME and ZDOTDIR for a Codex benchmark run.
- * - ZDOTDIR writes `.zprofile` (login `zsh -lc` after path_helper) and `.zshenv` (non-login `zsh -c`)
- *   so `binDir` stays ahead of any global `lingua` install (e.g. Homebrew).
- * - CODEX_HOME holds only `config.toml` (allowlisted keys) and, when no API key env var is present,
- *   a symlink to the user's `auth.json`.
+ * ZDOTDIR writes `.zshenv` and `.zprofile` so `binDir` wins even after macOS `path_helper`.
  */
 export function prepareCodexEnv(runDir, binDir, options = {}) {
-  const realHome = options.realHome ?? os.homedir();
-  const env = options.env ?? process.env;
-  const sourceCodexHome = options.sourceCodexHome ?? (env.CODEX_HOME?.trim() || path.join(realHome, '.codex'));
+  const resolvedBinDir = path.resolve(binDir);
+  const { sourceCodexHome, sourceAuth, hasEnvAuth, filtered } = resolveCodexPathsAndAuth(options);
 
   const zdotdir = path.join(runDir, 'codex-zdotdir');
   mkdirSync(zdotdir, { recursive: true, mode: 0o700 });
-  const pathLine = `export PATH=${shellSingleQuote(binDir)}:"$PATH"\n`;
+  const pathLine = `export PATH=${shellSingleQuote(resolvedBinDir)}:"$PATH"\n`;
   writeFileSync(path.join(zdotdir, '.zshenv'), pathLine, { mode: 0o600 });
   writeFileSync(path.join(zdotdir, '.zprofile'), pathLine, { mode: 0o600 });
 
   const codexHome = path.join(runDir, 'codex-home');
   mkdirSync(codexHome, { recursive: true, mode: 0o700 });
-
-  const sourceConfigPath = path.join(sourceCodexHome, 'config.toml');
-  const filtered = existsSync(sourceConfigPath)
-    ? codexIsolatedConfig(readFileSync(sourceConfigPath, 'utf8'))
-    : { toml: '', model: null, reasoningEffort: null };
   writeFileSync(path.join(codexHome, 'config.toml'), filtered.toml, { mode: 0o600 });
 
-  const hasApiKey = Boolean(env.OPENAI_API_KEY?.trim() || env.CODEX_API_KEY?.trim());
   let authMode = 'env';
   let authSymlinkPath = null;
-  if (!hasApiKey) {
-    const sourceAuth = path.join(sourceCodexHome, 'auth.json');
-    if (!existsSync(sourceAuth)) {
-      throw new Error(
-        `Cannot authenticate isolated Codex run: no OPENAI_API_KEY/CODEX_API_KEY set and ${sourceAuth} does not exist (keyring-only auth cannot be linked).`
-      );
-    }
+  if (!hasEnvAuth) {
     authSymlinkPath = path.join(codexHome, 'auth.json');
     symlinkSync(sourceAuth, authSymlinkPath);
     authMode = 'symlink';
@@ -139,21 +170,31 @@ export function prepareCodexEnv(runDir, binDir, options = {}) {
   return {
     env: { ZDOTDIR: zdotdir, CODEX_HOME: codexHome },
     codexHome,
+    sourceCodexHome,
     zdotdir,
     authSymlinkPath,
+    sourceAuthPath: authSymlinkPath ? sourceAuth : null,
     authMode,
     model: filtered.model,
     reasoningEffort: filtered.reasoningEffort,
   };
 }
 
-/** Fail loudly if Codex replaced the auth.json symlink via atomic write+rename. */
-export function verifyCodexAuthLink(authSymlinkPath) {
+/** Fail loudly if Codex replaced or deleted the auth.json symlink via atomic write+rename. */
+export function verifyCodexAuthLink(authSymlinkPath, sourceAuthPath = '~/.codex/auth.json') {
   if (!authSymlinkPath) return;
-  const stat = lstatSync(authSymlinkPath);
+  let stat;
+  try {
+    stat = lstatSync(authSymlinkPath);
+  } catch (error) {
+    throw new Error(
+      `Isolated Codex auth symlink ${authSymlinkPath} is missing (${error instanceof Error ? error.message : String(error)}). Source file: ${sourceAuthPath}.`,
+      { cause: error }
+    );
+  }
   if (!stat.isSymbolicLink()) {
     throw new Error(
-      `Isolated Codex auth symlink ${authSymlinkPath} was replaced with a regular file. Check ~/.codex/auth.json for a rotated refresh token before continuing.`
+      `Isolated Codex auth symlink ${authSymlinkPath} was replaced with a regular file (a rotated token may be stored there instead of ${sourceAuthPath}).`
     );
   }
 }
@@ -619,11 +660,10 @@ function isInsideDir(candidatePath, allowedDirs) {
 }
 
 /**
- * Inspect an agent's JSONL event stream for isolation leaks:
- * - any `lingua` binary invoked or resolved outside `binDir` (e.g. Homebrew 2.6.0), or
- * - any tool call touching the user's real agent config/memory directories.
+ * Scan an agent's JSONL event stream for external `lingua` binaries or reads
+ * under real user config/memory directories.
  */
-export function detectContamination({ agent, stdout, binDir, realHome = os.homedir() }) {
+export function detectContamination({ agent, stdout, binDir, realHome = os.homedir(), sourceCodexHome }) {
   const reasons = new Set();
   const allowedBinDirs = new Set();
   if (binDir) {
@@ -633,47 +673,39 @@ export function detectContamination({ agent, stdout, binDir, realHome = os.homed
   }
   const home = realHome.replace(/\/+$/u, '');
   const escapedHome = escapeRegExp(home);
-  const homePrefixes = [`${escapedHome}\\/`, '~\\/', '\\$HOME\\/'];
-  const configTargets = ['\\.codex(?:\\/|$)', '\\.claude(?:\\.json|\\/|\\s|$)', '\\.gemini(?:\\/|$)', 'CLAUDE\\.md(?:$|[^\\w.-])'];
-  const homeLeakPattern = new RegExp(`(?:^|[\\s:'"\`(=])((?:${homePrefixes.join('|')})(?:${configTargets.join('|')}))`, 'u');
+  // agy runs with a scratch HOME, so `~/` and `$HOME/` refer to its isolated home rather than realHome.
+  const homePrefixes = agent === 'agy' ? [`${escapedHome}\\/`] : [`${escapedHome}\\/`, '~\\/', '\\$HOME\\/', '\\$\\{HOME\\}\\/'];
+  const configTargets = [
+    '\\.codex(?=$|[^\\w.-])',
+    '\\.claude(?:\\.json(?=$|[^\\w.-])|(?=$|[^\\w.-]))',
+    '\\.gemini(?=$|[^\\w.-])',
+    'CLAUDE\\.md(?=$|[^\\w.-])',
+  ];
+  const leakBranches = [`(?:${homePrefixes.join('|')})(?:${configTargets.join('|')})`];
+  if (sourceCodexHome) {
+    const resolvedCodex = path.resolve(sourceCodexHome).replace(/\/+$/u, '');
+    if (resolvedCodex !== path.join(home, '.codex')) {
+      leakBranches.push(`${escapeRegExp(resolvedCodex)}(?=$|[^\\w.-])`);
+    }
+  }
+  const homeLeakPattern = new RegExp(`(?:^|[\\s:'"\`(=])(${leakBranches.join('|')})`, 'u');
+  // Match absolute lingua paths in command position (not quoted args like `grep foo "/repo/lingua"`).
   const absLinguaInCommand = new RegExp(
-    String.raw`(?:^|[;&|\n(\x60'"])\s*${LINGUA_WRAPPER}*(\/(?:[^\s;&|()\x60'"]*\/)*lingua)(?=\s|$|[;&|)\x60'"])`,
+    String.raw`(?:^|[;&|\n(\x60])\s*${LINGUA_WRAPPER}*(\/(?:[^\s;&|()\x60'"]*\/)*lingua)(?=\s|$|[;&|)\x60])`,
     'gu'
   );
-  const absLinguaLine = /(?:^|\n)\s*(\/[^\s\n'"]+\/lingua)\s*(?=$|\n)/gu;
-  const knownSystemLingua = /(\/(?:opt\/homebrew|usr\/local|usr)\/bin\/lingua)\b/gu;
+  const absLinguaResolvedLine = /(?:^|\n)\s*(?:lingua\s+is\s+(?:hashed\s+\()?)?(\/[^\s\n'")]+?\/lingua)\)?\s*(?=$|\n)/gu;
+  const checkHomeLeak = text => {
+    if (typeof text !== 'string' || text.length === 0) return;
+    const match = homeLeakPattern.exec(text);
+    if (match) reasons.add(`real-home-access:${match[1]}`);
+  };
 
   const inspectCommand = command => {
     if (typeof command !== 'string' || command.length === 0) return;
-    if (homeLeakPattern.test(command)) {
-      const match = homeLeakPattern.exec(command);
-      reasons.add(`real-home-access:${match[1]}`);
-    }
-    for (const pattern of [absLinguaInCommand, knownSystemLingua]) {
-      pattern.lastIndex = 0;
-      for (const match of command.matchAll(pattern)) {
-        const binPath = match[1];
-        if (!isInsideDir(binPath, allowedBinDirs)) {
-          reasons.add(`external-lingua:${binPath}`);
-        }
-      }
-    }
-  };
-
-  const inspectOutput = (command, output) => {
-    if (typeof output !== 'string' || output.length === 0) return;
-    const checksPath = typeof command === 'string' && /\b(?:which|command\s+-v|type)\b/u.test(command);
-    if (checksPath) {
-      absLinguaLine.lastIndex = 0;
-      for (const match of output.matchAll(absLinguaLine)) {
-        const binPath = match[1];
-        if (!isInsideDir(binPath, allowedBinDirs)) {
-          reasons.add(`external-lingua:${binPath}`);
-        }
-      }
-    }
-    knownSystemLingua.lastIndex = 0;
-    for (const match of output.matchAll(knownSystemLingua)) {
+    checkHomeLeak(command);
+    absLinguaInCommand.lastIndex = 0;
+    for (const match of command.matchAll(absLinguaInCommand)) {
       const binPath = match[1];
       if (!isInsideDir(binPath, allowedBinDirs)) {
         reasons.add(`external-lingua:${binPath}`);
@@ -681,14 +713,25 @@ export function detectContamination({ agent, stdout, binDir, realHome = os.homed
     }
   };
 
+  const inspectOutput = (command, output) => {
+    if (typeof output !== 'string' || output.length === 0) return;
+    const checksPath = typeof command === 'string' && /\b(?:which|command\s+-[vV]|type)\b/u.test(command);
+    if (!checksPath) return;
+    const isListAll = /\b(?:which|type)\s+-a\b/u.test(command);
+    absLinguaResolvedLine.lastIndex = 0;
+    for (const match of output.matchAll(absLinguaResolvedLine)) {
+      const binPath = match[1];
+      if (!isInsideDir(binPath, allowedBinDirs)) {
+        reasons.add(`external-lingua:${binPath}`);
+      }
+      if (isListAll) break;
+    }
+  };
+
   const inspectPathParams = params => {
     if (!params || typeof params !== 'object') return;
     for (const key of ['file_path', 'path', 'Path', 'AbsolutePath', 'TargetFile', 'DirectoryPath', 'SearchPath']) {
-      const value = params[key];
-      if (typeof value === 'string' && homeLeakPattern.test(value)) {
-        const match = homeLeakPattern.exec(value);
-        reasons.add(`real-home-access:${match[1]}`);
-      }
+      checkHomeLeak(params[key]);
     }
   };
 
@@ -715,6 +758,11 @@ export function detectContamination({ agent, stdout, binDir, realHome = os.homed
       if (event.type === 'item.completed' && event.item?.type === 'command_execution') {
         inspectCommand(event.item.command);
         inspectOutput(event.item.command, event.item.aggregated_output);
+      } else if (event.type === 'item.completed' && event.item?.type === 'file_change') {
+        checkHomeLeak(event.item.path);
+        if (Array.isArray(event.item.changes)) {
+          for (const change of event.item.changes) checkHomeLeak(change?.path);
+        }
       }
     } else if (agent === 'agy') {
       const update = event.event === 'step_update' ? event.step_update : null;
@@ -744,12 +792,18 @@ function median(values) {
   return sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle];
 }
 
+function finiteNumbers(values) {
+  return values.filter(value => typeof value === 'number' && Number.isFinite(value));
+}
+
 function minOf(values) {
-  return values.length === 0 ? null : Math.min(...values);
+  const clean = finiteNumbers(values);
+  return clean.length === 0 ? null : Math.min(...clean);
 }
 
 function maxOf(values) {
-  return values.length === 0 ? null : Math.max(...values);
+  const clean = finiteNumbers(values);
+  return clean.length === 0 ? null : Math.max(...clean);
 }
 
 /** One row per agent × condition: success rate, medians and ranges across clean (non-contaminated) runs. */
