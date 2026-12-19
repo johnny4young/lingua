@@ -1,0 +1,64 @@
+{
+  "tabs": [
+    {
+      "id": "tab-pricing",
+      "title": "pricing.js",
+      "kind": "code",
+      "language": "javascript",
+      "file": "pricing.js",
+      "rootId": "__ROOT_ID__",
+      "unsaved": false,
+      "active": true,
+      "pausedAtLine": 5,
+      "lastRun": {
+        "status": "running",
+        "line": 5
+      }
+    }
+  ],
+  "tabDetails": [
+    {
+      "id": "tab-pricing",
+      "title": "pricing.js",
+      "kind": "code",
+      "language": "javascript",
+      "file": "pricing.js",
+      "rootId": "__ROOT_ID__",
+      "unsaved": false,
+      "active": true,
+      "pausedAtLine": 5,
+      "debug": {
+        "line": 5,
+        "reason": "user-breakpoint",
+        "runtime": "js",
+        "locals": {
+          "subtotal": "100",
+          "loyalty": "15",
+          "coupon": "20",
+          "order": "{ subtotal: 100, loyaltyRate: 0.15, coupon: { code: 'SAVE20', percent: 20, maxOff: 15, stackable: false } }"
+        },
+        "callStack": [
+          {
+            "functionName": "calculateTotal",
+            "line": 5,
+            "declarationLine": 1
+          }
+        ],
+        "watches": [
+          {
+            "expression": "order.coupon.stackable",
+            "value": "false"
+          },
+          {
+            "expression": "order.coupon.maxOff",
+            "value": "15"
+          },
+          {
+            "expression": "loyalty + coupon",
+            "value": "35"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -198,4 +198,86 @@ describe('lingua mcp stdio bridge', () => {
     input.end();
     await expect(bridgeDone).resolves.toBe(CLI_EXIT_CODES.ok);
   });
+
+  it('forwards SEP-2243 HTTP headers for MCP 2026-07-28 requests and returns -32601 on stopped server/discover', async () => {
+    const input = new PassThrough();
+    const { io, nextJson } = collectIo();
+    const bridgeDone = runMcpBridgeCommand({ sessionFile, cliVersion: '2.6.0-test' }, io, input);
+
+    const modernMeta = {
+      'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+      'io.modelcontextprotocol/clientInfo': { name: 'codex-mcp-client', version: '0.178.0' },
+      'io.modelcontextprotocol/clientCapabilities': {},
+    };
+
+    // Stopped mode returns -32601 so modern clients fall back to initialize.
+    input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'server/discover', params: { _meta: modernMeta } })}\n`);
+    await expect(nextJson()).resolves.toMatchObject({ jsonrpc: '2.0', id: 1, error: { code: -32601 } });
+
+    const cap = mintRootCapability(workspace);
+    const started = await startLocalMcpServer({
+      rootId: cap.rootId,
+      ownerId: 202,
+      appVersion: '2.6.0-test',
+      acknowledged: true,
+      isOwnerAlive: () => true,
+      onStateChanged: vi.fn(),
+      sessionFilePath: sessionFile,
+    });
+    expect(started.ok).toBe(true);
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'server/discover', params: { _meta: modernMeta } })}\n`);
+      const discover = await nextJson();
+      expect((discover.result as { supportedVersions?: string[] }).supportedVersions).toContain('2026-07-28');
+      await nextJson(); // notifications/tools/list_changed
+
+      input.write(
+        `${JSON.stringify({
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: { name: 'lingua_project_info', arguments: {}, _meta: modernMeta },
+        })}\n`
+      );
+      const info = await nextJson();
+      expect((info.result as { structuredContent: { projectName: string } }).structuredContent.projectName).toBe(
+        path.basename(workspace)
+      );
+
+      input.write(
+        `${JSON.stringify({
+          jsonrpc: '2.0',
+          id: 4,
+          method: 'tools/call',
+          params: { name: 'lingua_project_info', arguments: {} },
+        })}\n`
+      );
+      await nextJson();
+
+      const discoverHeaders = (fetchSpy.mock.calls[0]?.[1]?.headers ?? {}) as Record<string, string>;
+      expect(discoverHeaders).toMatchObject({
+        'mcp-protocol-version': '2026-07-28',
+        'mcp-method': 'server/discover',
+      });
+      expect(discoverHeaders['mcp-name']).toBeUndefined();
+
+      const modernCallHeaders = (fetchSpy.mock.calls[1]?.[1]?.headers ?? {}) as Record<string, string>;
+      expect(modernCallHeaders).toMatchObject({
+        'mcp-protocol-version': '2026-07-28',
+        'mcp-method': 'tools/call',
+        'mcp-name': 'lingua_project_info',
+      });
+
+      const legacyCallHeaders = (fetchSpy.mock.calls[2]?.[1]?.headers ?? {}) as Record<string, string>;
+      expect(legacyCallHeaders['mcp-protocol-version']).toBeUndefined();
+      expect(legacyCallHeaders['mcp-method']).toBeUndefined();
+      expect(legacyCallHeaders['mcp-name']).toBeUndefined();
+    } finally {
+      fetchSpy.mockRestore();
+      input.end();
+      await expect(bridgeDone).resolves.toBe(CLI_EXIT_CODES.ok);
+    }
+  });
 });

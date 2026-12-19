@@ -10,7 +10,7 @@ reference solution.
 | Condition | What the agent gets |
 | --- | --- |
 | `shell` | The case and the host toolchains. A `lingua` stub that exits 127 shadows any installed CLI. |
-| `lingua` | The same, plus `lingua` on `PATH` pointing at this checkout's `dist/cli/lingua.cjs`, and the skill: `--plugin-dir skills` for Claude Code, `.agents/skills/lingua-verify` in the work tree for Codex. |
+| `lingua` | The same, plus `lingua` on `PATH` pointing at this checkout's `dist/cli/lingua.cjs`, and the skill: `--plugin-dir skills` for Claude Code, `.agents/skills/lingua-verify` in the work tree for Codex. For cases with `"workbench": true`, the runner also starts the real Local MCP server with a per-run `0600` session file wired through `lingua mcp`. |
 
 The prompt is identical in both conditions. The benchmark measures whether the
 agent chooses Lingua, not whether it can be told to.
@@ -24,6 +24,11 @@ pnpm run bench:agentic run --dry-run             # print the run matrix
 pnpm run bench:agentic run --agent claude --suite debug --reps 3
 pnpm run bench:agentic report output/bench/<run>.jsonl
 ```
+
+Suites:
+- `debug`: seeded CLI/runtime bugs across JS, TS, Python, and Go.
+- `mcp`: cases whose failing input or paused debugger frame lives only in the workbench (`workbench.json`), exposed via the real Local MCP server in the `lingua` condition.
+- `control`: self-contained negative-control case runnable directly with host tools.
 
 Filters: `--agent claude,codex`, `--condition shell,lingua`, `--suite <name>`,
 `--case <id,id>`, `--reps <n>`, `--model <id>`, `--timeout-min <n>` (default 15).
@@ -57,7 +62,8 @@ they add noise, not bias.
 | `success` | The hidden verifier exits 0 after the agent finishes. |
 | `toolCalls` | Claude tool uses; Codex command executions and file changes. |
 | `inputTokens` / `outputTokens` | Claude: input includes cache reads and writes. Codex: summed per turn. |
-| `linguaCalls` | Shell commands that invoke `lingua`. |
+| `linguaCalls` | Shell commands that invoke `lingua`, plus `lingua` MCP tool calls. |
+| `mcpCalls` | Tool calls routed through the `lingua` MCP server. |
 | `durationMs` | Wall time of the agent process. |
 
 Agent runs are noisy: compare medians over at least three repetitions.
@@ -66,10 +72,11 @@ Agent runs are noisy: compare medians over at least three repetitions.
 
 ```
 cases/<id>/
-  case.json   { id, suite, language, prompt, verify: [command, ...args] }
-  project/    what the agent sees
-  solution/   files that fix the bug, copied over project/
-  verify/     hidden checks, copied into the tree after the agent exits
+  case.json       { id, suite, language, prompt, verify: [command, ...args], workbench?: true }
+  workbench.json  optional fixture for workbench: true ({ tabs, tabDetails, testsSummary?, tests? })
+  project/        what the agent sees
+  solution/       files that fix the bug, copied over project/
+  verify/         hidden checks, copied into the tree after the agent exits
 ```
 
 `check` must pass before a case is used: the verifier fails on `project/` and

@@ -32,6 +32,9 @@ function loadCase(caseDir) {
   for (const folder of ['project', 'solution', 'verify']) {
     if (!existsSync(path.join(caseDir, folder))) problems.push(`${folder}/`);
   }
+  if (spec.workbench === true && !existsSync(path.join(caseDir, 'workbench.json'))) {
+    problems.push('workbench.json');
+  }
   if (problems.length > 0) {
     throw new Error(`Invalid case ${caseDir}: ${problems.join(', ')}`);
   }
@@ -65,8 +68,21 @@ export function buildMatrix(cases, { agents, conditions, reps, suite, caseIds })
  * only the lingua condition adds the skill (Claude through --plugin-dir, Codex
  * through the work tree's .agents/skills copy made by the runner).
  */
-export function agentCommand({ agent, condition, prompt, workDir, skillsDir, model, bare, codexMcpServers = [] }) {
+export function agentCommand({
+  agent,
+  condition,
+  prompt,
+  workDir,
+  skillsDir,
+  model,
+  bare,
+  codexMcpServers = [],
+  mcpBridge,
+}) {
   if (agent === 'claude') {
+    const allowedTools = mcpBridge
+      ? 'Bash,Read,Edit,Write,Glob,Grep,mcp__lingua__*'
+      : 'Bash,Read,Edit,Write,Glob,Grep';
     const args = [
       '-p',
       prompt,
@@ -78,8 +94,22 @@ export function agentCommand({ agent, condition, prompt, workDir, skillsDir, mod
       '--setting-sources',
       'project',
       '--allowedTools',
-      'Bash,Read,Edit,Write,Glob,Grep',
+      allowedTools,
     ];
+    if (mcpBridge) {
+      args.push(
+        '--mcp-config',
+        JSON.stringify({
+          mcpServers: {
+            lingua: {
+              command: mcpBridge.nodePath,
+              args: [mcpBridge.cliBundle, 'mcp'],
+              env: { LINGUA_LOCAL_MCP_SESSION_FILE: mcpBridge.sessionFile },
+            },
+          },
+        })
+      );
+    }
     if (bare) args.push('--bare');
     if (condition === 'lingua') args.push('--plugin-dir', skillsDir);
     if (model) args.push('--model', model);
@@ -91,7 +121,18 @@ export function agentCommand({ agent, condition, prompt, workDir, skillsDir, mod
     // so runs neither use nor write to the user's own tools and memory.
     // Bare TOML keys: Codex rejects quoted ones here, and server names are already key-safe.
     for (const name of codexMcpServers) {
+      if (mcpBridge && name === 'lingua') continue;
       if (/^[\w-]+$/u.test(name)) args.push('-c', `mcp_servers.${name}.enabled=false`);
+    }
+    if (mcpBridge) {
+      args.push(
+        '-c',
+        `mcp_servers.lingua.command=${JSON.stringify(mcpBridge.nodePath)}`,
+        '-c',
+        `mcp_servers.lingua.args=${JSON.stringify([mcpBridge.cliBundle, 'mcp', '--session-file', mcpBridge.sessionFile])}`,
+        '-c',
+        'mcp_servers.lingua.enabled=true'
+      );
     }
     if (model) args.push('--model', model);
     args.push('--', prompt);
@@ -125,6 +166,10 @@ export function claudeMetrics(stdout) {
       for (const block of event.message.content) {
         if (block?.type !== 'tool_use') continue;
         metrics.toolCalls += 1;
+        if (typeof block.name === 'string' && block.name.startsWith('mcp__lingua__')) {
+          metrics.mcpCalls += 1;
+          metrics.linguaCalls += 1;
+        }
         const command = block.input?.command;
         if (typeof command === 'string' && LINGUA_CALL.test(command)) metrics.linguaCalls += 1;
       }
@@ -155,6 +200,13 @@ export function codexMetrics(stdout) {
         metrics.linguaCalls += 1;
       }
     }
+    if (event.type === 'item.completed' && event.item?.type === 'mcp_tool_call') {
+      metrics.toolCalls += 1;
+      if (event.item.server === 'lingua') {
+        metrics.mcpCalls += 1;
+        metrics.linguaCalls += 1;
+      }
+    }
     if (event.type === 'item.completed' && event.item?.type === 'file_change') metrics.toolCalls += 1;
     if (event.type === 'turn.completed') {
       turns += 1;
@@ -172,6 +224,7 @@ function emptyMetrics() {
     model: null,
     toolCalls: 0,
     linguaCalls: 0,
+    mcpCalls: 0,
     inputTokens: 0,
     outputTokens: 0,
     costUsd: null,
@@ -208,6 +261,7 @@ export function summarize(records) {
         medianOutputTokens: median(rows.map(row => row.outputTokens)),
         medianSeconds: median(rows.map(row => row.durationMs / 1000)),
         runsUsingLingua: rows.filter(row => row.linguaCalls > 0).length,
+        runsUsingMcp: rows.filter(row => (row.mcpCalls ?? 0) > 0).length,
       };
     })
     .sort((left, right) => `${left.agent}${left.condition}`.localeCompare(`${right.agent}${right.condition}`));

@@ -209,6 +209,11 @@ claude mcp add --scope user lingua -- lingua mcp
 codex mcp add lingua -- lingua mcp
 ```
 
+When the Local MCP server is running in **Settings › Integrations › Local MCP
+server**, the **Configure once (CLI)** row copies either command with one click,
+and the Desktop status bar displays a live `MCP` pill (updating to `MCP · <count>`
+after tool calls) that jumps straight back to that section.
+
 `lingua mcp` discovers the active Desktop session from the user-only `0600`
 ephemeral descriptor (`~/.lingua/local-mcp-session.json` or
 `LINGUA_LOCAL_MCP_SESSION_FILE`), rotates seamlessly when the port or bearer

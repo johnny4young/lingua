@@ -218,10 +218,14 @@ describe('LocalMcpSection', () => {
       );
     });
 
-    it('copies the stdio bridge command', async () => {
+    it('copies the stdio bridge command and one-time CLI setup commands', async () => {
       const { user, writeText } = await mountWindows();
       await user.click(screen.getByRole('button', { name: 'Copy Stdio' }));
       expect(writeText).toHaveBeenLastCalledWith('lingua mcp');
+      await user.click(screen.getByRole('button', { name: 'Claude Code (stdio)' }));
+      expect(writeText).toHaveBeenLastCalledWith('claude mcp add --scope user lingua -- lingua mcp');
+      await user.click(screen.getByRole('button', { name: 'Codex (stdio)' }));
+      expect(writeText).toHaveBeenLastCalledWith('codex mcp add lingua -- lingua mcp');
     });
   });
 });

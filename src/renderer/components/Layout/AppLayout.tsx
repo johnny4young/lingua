@@ -733,7 +733,7 @@ export function AppLayout({
       <StatusNoticeBanner />
       <UniversalDropOverlay />
       <div ref={statusBarRef} aria-hidden={isCompactDrawerOpen ? 'true' : undefined} className="contents">
-        <StatusBar />
+        <StatusBar onOpenSettings={onOpenSettings} />
       </div>
       {isCompactDrawerOpen && (
         <OverlayBackdrop

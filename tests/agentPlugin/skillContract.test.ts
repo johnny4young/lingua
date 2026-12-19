@@ -65,6 +65,7 @@ describe('lingua-verify Agent Skill', () => {
 
   it('only documents commands and flags owned by the CLI catalog', () => {
     for (const commandId of [
+      'capabilities',
       'run',
       'capsule-validate',
       'capsule-replay',

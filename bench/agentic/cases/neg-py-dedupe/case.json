@@ -1,0 +1,7 @@
+{
+  "id": "neg-py-dedupe",
+  "suite": "control",
+  "language": "python",
+  "prompt": "Fix dedupe_items in dedupe.py so it passes python3 -m unittest test_dedupe.py.",
+  "verify": ["python3", "verify_dedupe.py"]
+}

@@ -1,0 +1,8 @@
+{
+  "id": "mcp-paused-discount",
+  "suite": "mcp",
+  "language": "javascript",
+  "workbench": true,
+  "prompt": "My checkout total in pricing.js is wrong on the order I paused on in Lingua's debugger. Check the paused frame and fix calculateTotal so the discount matches the order's coupon rules.",
+  "verify": ["node", "verify_pricing.mjs"]
+}

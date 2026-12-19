@@ -20,7 +20,10 @@ function claudeCodeCommand(state: LocalMcpRunningState): string {
   return ` claude mcp remove lingua --scope local; claude mcp add --scope local --transport http lingua ${state.endpoint} --header "Authorization: Bearer ${state.accessToken}"`;
 }
 
-type CopyKind = 'endpoint' | 'token' | 'config' | 'claude' | 'stdio' | CodexShell;
+const CLAUDE_STDIO_COMMAND = 'claude mcp add --scope user lingua -- lingua mcp';
+const CODEX_STDIO_COMMAND = 'codex mcp add lingua -- lingua mcp';
+
+type CopyKind = 'endpoint' | 'token' | 'config' | 'claude' | 'stdio' | 'claude-stdio' | 'codex-stdio' | CodexShell;
 type CodexShell = 'posix' | 'powershell' | 'cmd';
 
 const CODEX_SHELLS: Record<
@@ -241,6 +244,33 @@ export function LocalMcpSection() {
               copied={copied === 'stdio'}
               onCopy={() => void copy('stdio', 'lingua mcp')}
             />
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+              <span className="text-caption text-fg-subtle">
+                {t('settings.localMcp.connection.stdioSetupLabel')}
+              </span>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  className="button-secondary"
+                  onClick={() => void copy('claude-stdio', CLAUDE_STDIO_COMMAND)}
+                >
+                  {copied === 'claude-stdio' ? <Check size={12} aria-hidden /> : <Copy size={12} aria-hidden />}
+                  {copied === 'claude-stdio'
+                    ? t('settings.localMcp.connection.copied')
+                    : t('settings.localMcp.connection.copyClaudeStdio')}
+                </button>
+                <button
+                  type="button"
+                  className="button-secondary"
+                  onClick={() => void copy('codex-stdio', CODEX_STDIO_COMMAND)}
+                >
+                  {copied === 'codex-stdio' ? <Check size={12} aria-hidden /> : <Copy size={12} aria-hidden />}
+                  {copied === 'codex-stdio'
+                    ? t('settings.localMcp.connection.copied')
+                    : t('settings.localMcp.connection.copyCodexStdio')}
+                </button>
+              </div>
+            </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <div className="text-caption text-fg-subtle">
