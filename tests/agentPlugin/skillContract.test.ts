@@ -95,6 +95,8 @@ describe('lingua-verify Agent Skill', () => {
     }
     expect(skill).toContain('comparison.matches: false');
     expect(skill).toContain('output drift');
+    expect(tableContainsCode(skill, 'lingua capsule verify <baseline> --target <file> --json')).toBe(true);
+    expect(skill).toContain('sections: ["source", "output", "timeline", "debugFrame"]');
   });
 
   it('preserves the local-execution safety boundary', () => {
