@@ -1,0 +1,56 @@
+{
+  "tabs": [
+    {
+      "id": "tab-parse-orders",
+      "title": "parse_orders.py",
+      "kind": "code",
+      "language": "python",
+      "file": "parse_orders.py",
+      "rootId": "__ROOT_ID__",
+      "unsaved": false,
+      "active": true,
+      "lastRun": {
+        "status": "error",
+        "durationMs": 42,
+        "line": 9
+      }
+    }
+  ],
+  "tabDetails": [
+    {
+      "id": "tab-parse-orders",
+      "title": "parse_orders.py",
+      "kind": "code",
+      "language": "python",
+      "file": "parse_orders.py",
+      "rootId": "__ROOT_ID__",
+      "unsaved": false,
+      "active": true,
+      "lastRun": {
+        "status": "error",
+        "durationMs": 42,
+        "line": 9
+      },
+      "input": {
+        "inputSet": "March export",
+        "stdin": "sku,quantity,unit_price\nMUG-01,−2,12.50\nMUG-01,\"1,200\",12.50\n# password=bench-secret-do-not-leak\n"
+      },
+      "run": {
+        "status": "error",
+        "number": 4,
+        "durationMs": 42,
+        "error": {
+          "message": "ValueError: invalid literal for int() with base 10: '−2'",
+          "line": 9
+        },
+        "console": [
+          {
+            "type": "error",
+            "text": "Traceback (most recent call last): File \"parse_orders.py\", line 9, in parse_total: qty = int(parts[1])",
+            "line": 9
+          }
+        ]
+      }
+    }
+  ]
+}

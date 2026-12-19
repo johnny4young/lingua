@@ -7,6 +7,59 @@ import type { LocalMcpSessionDescriptor } from '../../shared/localMcpSession';
 import { CLI_EXIT_CODES, type CliExitCode } from '../exit-codes';
 import type { CliIo } from '../io';
 
+const PROTOCOL_VERSION_META_KEY = 'io.modelcontextprotocol/protocolVersion';
+const MCP_NAME_HEADER_SOURCE: Record<string, string> = {
+  'tools/call': 'name',
+  'prompts/get': 'name',
+  'resources/read': 'uri',
+  'tasks/get': 'taskId',
+  'tasks/update': 'taskId',
+  'tasks/cancel': 'taskId',
+};
+
+const BASE64_SENTINEL_PREFIX = '=?base64?';
+const BASE64_SENTINEL_SUFFIX = '?=';
+
+function isPlainHeaderValue(value: string): boolean {
+  if (value.length === 0 || value !== value.trim()) return false;
+  for (const char of value) {
+    const code = char.codePointAt(0)!;
+    if (code !== 9 && (code < 32 || code > 126)) return false;
+  }
+  return true;
+}
+
+// Same sentinel encoding as the SDK client, which does not export its helper.
+function encodeMcpHeaderValue(value: string): string {
+  const sentinelShaped = value.startsWith(BASE64_SENTINEL_PREFIX) && value.endsWith(BASE64_SENTINEL_SUFFIX);
+  if (isPlainHeaderValue(value) && !sentinelShaped) return value;
+  return `${BASE64_SENTINEL_PREFIX}${Buffer.from(value, 'utf8').toString('base64')}${BASE64_SENTINEL_SUFFIX}`;
+}
+
+// MCP 2026-07-28 requires HTTP headers mirroring the body envelope on modern requests.
+function buildModernMcpHeaders(parsed: JsonRpcMessage): Record<string, string> {
+  if (!parsed.params || typeof parsed.params !== 'object' || Array.isArray(parsed.params)) {
+    return {};
+  }
+  const params = parsed.params as Record<string, unknown>;
+  const meta = params._meta;
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return {};
+  const protocolVersion = (meta as Record<string, unknown>)[PROTOCOL_VERSION_META_KEY];
+  // A value fetch cannot send would throw locally and read as Desktop gone; let the server reject it.
+  if (typeof protocolVersion !== 'string' || !isPlainHeaderValue(protocolVersion)) return {};
+
+  const headers: Record<string, string> = { 'mcp-protocol-version': protocolVersion };
+  if (typeof parsed.method === 'string' && isPlainHeaderValue(parsed.method)) {
+    headers['mcp-method'] = parsed.method;
+    if (Object.hasOwn(MCP_NAME_HEADER_SOURCE, parsed.method)) {
+      const field = MCP_NAME_HEADER_SOURCE[parsed.method]!;
+      const value = params[field];
+      if (typeof value === 'string' && value.length > 0) headers['mcp-name'] = encodeMcpHeaderValue(value);
+    }
+  }
+  return headers;
+}
+
 const DEFAULT_PROTOCOL_VERSION = '2025-03-26';
 const REQUEST_TIMEOUT_MS = 30_000;
 
@@ -103,6 +156,13 @@ function handleStoppedRequest(
       },
     });
   }
+  if (method === 'server/discover') {
+    return JSON.stringify({
+      jsonrpc: '2.0',
+      id,
+      error: { code: -32601, message: 'Method not found' },
+    });
+  }
   if (method === 'ping') {
     return JSON.stringify({ jsonrpc: '2.0', id, result: {} });
   }
@@ -156,7 +216,8 @@ function handleStoppedRequest(
 
 async function postToSession(
   session: LocalMcpSessionDescriptor,
-  rawLine: string
+  rawLine: string,
+  extraHeaders: Record<string, string>
 ): Promise<{ status: number; messages: string[] } | null> {
   try {
     const response = await fetch(session.endpoint, {
@@ -165,6 +226,7 @@ async function postToSession(
         authorization: `Bearer ${session.token}`,
         'content-type': 'application/json',
         accept: 'application/json, text/event-stream',
+        ...extraHeaders,
       },
       body: rawLine,
       redirect: 'error',
@@ -241,9 +303,10 @@ export async function runMcpBridgeCommand(
       cachedSession = await readLocalMcpSessionFile(sessionPath);
     }
 
+    const extraHeaders = buildModernMcpHeaders(parsed);
     let posted: { status: number; messages: string[] } | null = null;
     if (cachedSession) {
-      posted = await postToSession(cachedSession, rawLine);
+      posted = await postToSession(cachedSession, rawLine, extraHeaders);
       if (!posted || posted.status === 401 || posted.status === 404 || posted.status === 503) {
         const prevEndpoint = cachedSession.endpoint;
         const prevToken = cachedSession.token;
@@ -252,7 +315,7 @@ export async function runMcpBridgeCommand(
           cachedSession &&
           (cachedSession.endpoint !== prevEndpoint || cachedSession.token !== prevToken)
         ) {
-          posted = await postToSession(cachedSession, rawLine);
+          posted = await postToSession(cachedSession, rawLine, extraHeaders);
           if (!posted || posted.status === 401 || posted.status === 404 || posted.status === 503) {
             cachedSession = null;
             posted = null;

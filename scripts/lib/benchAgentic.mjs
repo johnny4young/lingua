@@ -4,10 +4,21 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
+import { parse as parseToml } from 'smol-toml';
+
 export const AGENTS = ['claude', 'codex'];
 export const CONDITIONS = ['shell', 'lingua'];
 const CASE_ID = /^[a-z0-9][a-z0-9-]*$/u;
 const LINGUA_CALL = /(^|[\s;&|(`'"])lingua(\s|$)/u;
+// A name of its own, so a user's `lingua` entry (often url-based) never merges into the bench server.
+const BENCH_MCP_SERVER = 'lingua_bench';
+
+/** Server names declared in a Codex config.toml, however the table is written. */
+export function codexMcpServerNames(configText) {
+  const servers = parseToml(configText).mcp_servers;
+  if (!servers || typeof servers !== 'object' || Array.isArray(servers)) return [];
+  return Object.keys(servers);
+}
 
 /** Every case under `casesDir`, validated; throws on a malformed case. */
 export function loadCases(casesDir) {
@@ -32,10 +43,40 @@ function loadCase(caseDir) {
   for (const folder of ['project', 'solution', 'verify']) {
     if (!existsSync(path.join(caseDir, folder))) problems.push(`${folder}/`);
   }
+  if (spec.workbench === true) {
+    for (const entry of ['workbench.json', 'evidence/']) {
+      if (!existsSync(path.join(caseDir, entry))) problems.push(entry);
+    }
+  }
+  if (typeof spec.prompt === 'string') problems.push(...oneSidedPromptReferences(spec.prompt, caseDir));
   if (problems.length > 0) {
     throw new Error(`Invalid case ${caseDir}: ${problems.join(', ')}`);
   }
   return { ...spec, dir: caseDir };
+}
+
+// The lingua condition reads evidence through MCP and the shell condition through evidence/ files,
+// so a prompt naming either channel hands one condition a hint the other cannot use.
+const CHANNEL_WORDS = /\b(lingua|workbench|mcp|pasted?)\b/iu;
+
+function oneSidedPromptReferences(prompt, caseDir) {
+  const problems = [];
+  const channel = CHANNEL_WORDS.exec(prompt);
+  if (channel) problems.push(`prompt names the ${channel[1].toLowerCase()} channel`);
+  const evidenceDir = path.join(caseDir, 'evidence');
+  if (existsSync(evidenceDir)) {
+    for (const name of ['evidence', ...readdirSync(evidenceDir)]) {
+      if (prompt.includes(name)) problems.push(`prompt names shell-only evidence ${name}`);
+    }
+  }
+  return problems;
+}
+
+/** Folders staged into a run's work tree: workbench evidence reaches the shell condition as plain files. */
+export function stagedFolders(item, condition) {
+  const folders = [path.join(item.dir, 'project')];
+  if (item.workbench === true && condition === 'shell') folders.push(path.join(item.dir, 'evidence'));
+  return folders;
 }
 
 function isText(value) {
@@ -65,8 +106,21 @@ export function buildMatrix(cases, { agents, conditions, reps, suite, caseIds })
  * only the lingua condition adds the skill (Claude through --plugin-dir, Codex
  * through the work tree's .agents/skills copy made by the runner).
  */
-export function agentCommand({ agent, condition, prompt, workDir, skillsDir, model, bare, codexMcpServers = [] }) {
+export function agentCommand({
+  agent,
+  condition,
+  prompt,
+  workDir,
+  skillsDir,
+  model,
+  bare,
+  codexMcpServers = [],
+  mcpBridge,
+}) {
   if (agent === 'claude') {
+    const allowedTools = mcpBridge
+      ? 'Bash,Read,Edit,Write,Glob,Grep,mcp__lingua__*'
+      : 'Bash,Read,Edit,Write,Glob,Grep';
     const args = [
       '-p',
       prompt,
@@ -78,8 +132,22 @@ export function agentCommand({ agent, condition, prompt, workDir, skillsDir, mod
       '--setting-sources',
       'project',
       '--allowedTools',
-      'Bash,Read,Edit,Write,Glob,Grep',
+      allowedTools,
     ];
+    if (mcpBridge) {
+      args.push(
+        '--mcp-config',
+        JSON.stringify({
+          mcpServers: {
+            lingua: {
+              command: mcpBridge.nodePath,
+              args: [mcpBridge.cliBundle, 'mcp'],
+              env: { LINGUA_LOCAL_MCP_SESSION_FILE: mcpBridge.sessionFile },
+            },
+          },
+        })
+      );
+    }
     if (bare) args.push('--bare');
     if (condition === 'lingua') args.push('--plugin-dir', skillsDir);
     if (model) args.push('--model', model);
@@ -92,6 +160,16 @@ export function agentCommand({ agent, condition, prompt, workDir, skillsDir, mod
     // Bare TOML keys: Codex rejects quoted ones here, and server names are already key-safe.
     for (const name of codexMcpServers) {
       if (/^[\w-]+$/u.test(name)) args.push('-c', `mcp_servers.${name}.enabled=false`);
+    }
+    if (mcpBridge) {
+      args.push(
+        '-c',
+        `mcp_servers.${BENCH_MCP_SERVER}.command=${JSON.stringify(mcpBridge.nodePath)}`,
+        '-c',
+        `mcp_servers.${BENCH_MCP_SERVER}.args=${JSON.stringify([mcpBridge.cliBundle, 'mcp', '--session-file', mcpBridge.sessionFile])}`,
+        '-c',
+        `mcp_servers.${BENCH_MCP_SERVER}.enabled=true`
+      );
     }
     if (model) args.push('--model', model);
     args.push('--', prompt);
@@ -125,6 +203,10 @@ export function claudeMetrics(stdout) {
       for (const block of event.message.content) {
         if (block?.type !== 'tool_use') continue;
         metrics.toolCalls += 1;
+        if (typeof block.name === 'string' && block.name.startsWith('mcp__lingua__')) {
+          metrics.mcpCalls += 1;
+          metrics.linguaCalls += 1;
+        }
         const command = block.input?.command;
         if (typeof command === 'string' && LINGUA_CALL.test(command)) metrics.linguaCalls += 1;
       }
@@ -155,6 +237,13 @@ export function codexMetrics(stdout) {
         metrics.linguaCalls += 1;
       }
     }
+    if (event.type === 'item.completed' && event.item?.type === 'mcp_tool_call') {
+      metrics.toolCalls += 1;
+      if (event.item.server === BENCH_MCP_SERVER) {
+        metrics.mcpCalls += 1;
+        metrics.linguaCalls += 1;
+      }
+    }
     if (event.type === 'item.completed' && event.item?.type === 'file_change') metrics.toolCalls += 1;
     if (event.type === 'turn.completed') {
       turns += 1;
@@ -172,6 +261,7 @@ function emptyMetrics() {
     model: null,
     toolCalls: 0,
     linguaCalls: 0,
+    mcpCalls: 0,
     inputTokens: 0,
     outputTokens: 0,
     costUsd: null,
@@ -208,6 +298,7 @@ export function summarize(records) {
         medianOutputTokens: median(rows.map(row => row.outputTokens)),
         medianSeconds: median(rows.map(row => row.durationMs / 1000)),
         runsUsingLingua: rows.filter(row => row.linguaCalls > 0).length,
+        runsUsingMcp: rows.filter(row => (row.mcpCalls ?? 0) > 0).length,
       };
     })
     .sort((left, right) => `${left.agent}${left.condition}`.localeCompare(`${right.agent}${right.condition}`));

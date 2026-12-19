@@ -1,0 +1,8 @@
+{
+  "id": "mcp-paused-discount",
+  "suite": "mcp",
+  "language": "javascript",
+  "workbench": true,
+  "prompt": "My checkout total in pricing.js is wrong for the order I paused on in the debugger; that paused frame is available to you. Fix calculateTotal so the discount matches the order's coupon rules.",
+  "verify": ["node", "verify_pricing.mjs"]
+}

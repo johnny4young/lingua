@@ -14,7 +14,7 @@
  * `editorAccess` module so the test never needs a live Monaco instance.
  */
 
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as monacoTypes from 'monaco-editor';
 
@@ -44,6 +44,8 @@ vi.mock('../../../src/renderer/runtime/editorAccess', () => ({
 }));
 
 import { StatusBar } from '../../../src/renderer/components/StatusBar/StatusBar';
+import { useLocalMcpStatus } from '../../../src/renderer/components/StatusBar/useLocalMcpStatus';
+import * as pendingSettingsTab from '../../../src/renderer/components/Settings/pendingSettingsTab';
 import { defaultShowStatusBar } from '../../../src/renderer/stores/settingsDefaults';
 import { useEditorStore } from '../../../src/renderer/stores/editorStore';
 import { useGitStore } from '../../../src/renderer/stores/gitStore';
@@ -110,6 +112,7 @@ describe('StatusBar', () => {
     window.navigator,
     'onLine'
   );
+  const originalLinguaDescriptor = Object.getOwnPropertyDescriptor(window, 'lingua');
 
   beforeEach(() => {
     Object.defineProperty(window.navigator, 'onLine', {
@@ -135,6 +138,11 @@ describe('StatusBar', () => {
       );
     } else {
       Reflect.deleteProperty(window.navigator, 'onLine');
+    }
+    if (originalLinguaDescriptor) {
+      Object.defineProperty(window, 'lingua', originalLinguaDescriptor);
+    } else {
+      Reflect.deleteProperty(window, 'lingua');
     }
     useSettingsStore.setState(SETTINGS_INITIAL, true);
     useEditorStore.setState(EDITOR_INITIAL, true);
@@ -318,6 +326,147 @@ describe('StatusBar', () => {
       insertSpaces: true,
       tabSize: 4,
     });
+  });
+
+  it('hides the Local MCP pill when unavailable or stopped', async () => {
+    render(<StatusBar />);
+    expect(screen.queryByTestId('status-bar-mcp')).toBeNull();
+
+    Object.defineProperty(window, 'lingua', {
+      configurable: true,
+      value: {
+        localMcp: {
+          getState: async () => ({ status: 'stopped' }),
+          onStateChanged: () => () => undefined,
+        },
+      },
+    });
+    render(<StatusBar />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId('status-bar-mcp')).toBeNull();
+  });
+
+  it('shows the live Local MCP pill, updates call count, and opens Integrations settings', async () => {
+    const onOpenSettings = vi.fn();
+    const requestSpy = vi
+      .spyOn(pendingSettingsTab, 'requestSettingsTarget')
+      .mockImplementation(() => undefined);
+    const listeners = new Set<(next: unknown) => void>();
+    const running = (toolCallCount: number) => ({
+      status: 'running',
+      endpoint: 'http://127.0.0.1:41234/mcp',
+      accessToken: 'tok-123',
+      projectName: 'demo-project',
+      startedAt: '2026-08-01T12:00:00.000Z',
+      requestCount: toolCallCount,
+      toolCallCount,
+      tools: ['lingua_project_info'],
+    });
+    Object.defineProperty(window, 'lingua', {
+      configurable: true,
+      value: {
+        localMcp: {
+          getState: async () => running(0),
+          onStateChanged: (handler: (next: unknown) => void) => {
+            listeners.add(handler);
+            return () => listeners.delete(handler);
+          },
+        },
+      },
+    });
+
+    render(<StatusBar onOpenSettings={onOpenSettings} />);
+    const pill = await screen.findByTestId('status-bar-mcp');
+    expect(pill.textContent).toBe('MCP');
+    expect(pill.getAttribute('data-mcp-calls')).toBe('0');
+    expect(pill.className).toContain('ml-auto');
+    expect(screen.getByTestId('status-bar-run').className).not.toContain('ml-auto');
+    // The call count changes on every tool call, so the status text must not be live.
+    expect(screen.getByTestId('status-bar-mcp-status').getAttribute('aria-live')).toBe('off');
+
+    act(() => {
+      for (const listener of listeners) listener(running(1));
+    });
+    expect(screen.getByTestId('status-bar-mcp').getAttribute('title')).toBe(
+      'Local MCP active for demo-project (1 tool call)'
+    );
+
+    act(() => {
+      for (const listener of listeners) listener(running(4));
+    });
+    expect(screen.getByTestId('status-bar-mcp').textContent).toBe('MCP · 4');
+    expect(screen.getByTestId('status-bar-mcp').getAttribute('data-mcp-calls')).toBe('4');
+    expect(screen.getByTestId('status-bar-mcp').getAttribute('title')).toBe(
+      'Local MCP active for demo-project (4 tool calls)'
+    );
+
+    fireEvent.click(screen.getByTestId('status-bar-mcp'));
+    expect(requestSpy).toHaveBeenCalledWith('integrations', 'section-local-mcp', onOpenSettings);
+  });
+});
+
+describe('useLocalMcpStatus', () => {
+  const running = (toolCallCount: number) => ({
+    status: 'running',
+    endpoint: 'http://127.0.0.1:41234/mcp',
+    accessToken: 'tok-123',
+    projectName: 'demo-project',
+    startedAt: '2026-08-01T12:00:00.000Z',
+    requestCount: toolCallCount,
+    toolCallCount,
+    tools: ['lingua_project_info'],
+  });
+
+  const originalLinguaDescriptor = Object.getOwnPropertyDescriptor(window, 'lingua');
+
+  afterEach(() => {
+    if (originalLinguaDescriptor) Object.defineProperty(window, 'lingua', originalLinguaDescriptor);
+    else Reflect.deleteProperty(window, 'lingua');
+  });
+
+  it('keeps a pushed state when an older getState reply lands later', async () => {
+    let resolveGetState: (value: unknown) => void = () => undefined;
+    const listeners = new Set<(next: unknown) => void>();
+    Object.defineProperty(window, 'lingua', {
+      configurable: true,
+      value: {
+        localMcp: {
+          getState: () => new Promise(resolve => (resolveGetState = resolve)),
+          onStateChanged: (handler: (next: unknown) => void) => {
+            listeners.add(handler);
+            return () => listeners.delete(handler);
+          },
+        },
+      },
+    });
+    const { result } = renderHook(() => useLocalMcpStatus());
+    act(() => {
+      for (const listener of listeners) listener(running(3));
+    });
+    await act(async () => {
+      resolveGetState({ status: 'stopped' });
+      await Promise.resolve();
+    });
+    expect(result.current?.toolCallCount).toBe(3);
+  });
+
+  it('treats a failed getState as no server instead of an unhandled rejection', async () => {
+    Object.defineProperty(window, 'lingua', {
+      configurable: true,
+      value: {
+        localMcp: {
+          getState: () => Promise.reject(new Error('ipc gone')),
+          onStateChanged: () => () => undefined,
+        },
+      },
+    });
+    const { result } = renderHook(() => useLocalMcpStatus());
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(result.current).toBeNull();
   });
 });
 

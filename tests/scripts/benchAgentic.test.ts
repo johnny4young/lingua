@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -8,8 +8,10 @@ import {
   agentCommand,
   buildMatrix,
   claudeMetrics,
+  codexMcpServerNames,
   codexMetrics,
   loadCases,
+  stagedFolders,
   summarize,
 } from '../../scripts/lib/benchAgentic.mjs';
 
@@ -35,6 +37,9 @@ describe('agentic benchmark cases', () => {
     expect(cases.map(item => item.id)).toEqual([
       'go-batch-split',
       'js-weekly-report',
+      'mcp-march-orders',
+      'mcp-paused-discount',
+      'neg-py-dedupe',
       'py-order-items',
       'ts-csv-totals',
     ]);
@@ -53,6 +58,68 @@ describe('agentic benchmark cases', () => {
       JSON.stringify({ id: 'wrong-name', suite: 'debug', language: 'js', prompt: 'fix it', verify: ['node', 'v.mjs'] })
     );
     expect(() => loadCases(root)).toThrow(/id must match the folder name/u);
+  });
+
+  it('rejects a workbench case without workbench.json', () => {
+    const root = tempCases();
+    const dir = path.join(root, 'wb-missing');
+    for (const folder of ['project', 'solution', 'verify']) mkdirSync(path.join(dir, folder), { recursive: true });
+    writeFileSync(
+      path.join(dir, 'case.json'),
+      JSON.stringify({
+        id: 'wb-missing',
+        suite: 'mcp',
+        language: 'python',
+        workbench: true,
+        prompt: 'fix it',
+        verify: ['python3', 'v.py'],
+      })
+    );
+    expect(() => loadCases(root)).toThrow(/workbench\.json/u);
+  });
+
+  it('gives the shell condition the workbench evidence as files, and only the shell condition', () => {
+    const workbenchCases = loadCases(casesDir).filter(item => item.workbench === true);
+    expect(workbenchCases.map(item => item.id)).toEqual(['mcp-march-orders', 'mcp-paused-discount']);
+    for (const item of workbenchCases) {
+      const evidence = path.join(item.dir, 'evidence');
+      expect(readdirSync(evidence).length).toBeGreaterThan(0);
+      expect(stagedFolders(item, 'shell')).toEqual([path.join(item.dir, 'project'), evidence]);
+      expect(stagedFolders(item, 'lingua')).toEqual([path.join(item.dir, 'project')]);
+    }
+    const plain = loadCases(casesDir).find(item => item.id === 'neg-py-dedupe')!;
+    expect(stagedFolders(plain, 'shell')).toEqual([path.join(plain.dir, 'project')]);
+  });
+
+  const writeWorkbenchCase = (prompt: string, evidenceFile = 'paused_frame.json') => {
+    const root = tempCases();
+    const dir = path.join(root, 'wb-case');
+    for (const folder of ['project', 'solution', 'verify', 'evidence']) {
+      mkdirSync(path.join(dir, folder), { recursive: true });
+    }
+    writeFileSync(path.join(dir, 'workbench.json'), '{}');
+    writeFileSync(path.join(dir, 'evidence', evidenceFile), '{}');
+    writeFileSync(
+      path.join(dir, 'case.json'),
+      JSON.stringify({ id: 'wb-case', suite: 'mcp', language: 'js', workbench: true, prompt, verify: ['node', 'v.mjs'] })
+    );
+    return root;
+  };
+
+  it.each([
+    ['Check the Lingua workbench and fix the total.', /lingua channel/u],
+    ['The input I pasted is wrong; fix the parser.', /pasted channel/u],
+    ['Read paused_frame.json and fix the total.', /shell-only evidence paused_frame\.json/u],
+    ['Look in evidence/ and fix the total.', /shell-only evidence evidence/u],
+  ])('rejects a prompt only one condition can act on: %s', (prompt, problem) => {
+    expect(() => loadCases(writeWorkbenchCase(prompt))).toThrow(problem);
+  });
+
+  it('rejects a workbench case without shell evidence', () => {
+    const root = writeWorkbenchCase('The paused frame is available to you; fix the total.');
+    rmSync(path.join(root, 'wb-case', 'evidence'), { recursive: true });
+    expect(() => loadCases(root)).toThrow(/evidence\//u);
+    expect(() => loadCases(writeWorkbenchCase('The paused frame is available to you; fix the total.'))).not.toThrow();
   });
 });
 
@@ -115,6 +182,62 @@ describe('agentic benchmark commands', () => {
     expect(args.join(' ')).not.toContain('bad name');
     expect(args.slice(-2)).toEqual(['--', '- Fix leading dash prompt']);
   });
+
+  it('wires the mcp bridge for Claude and Codex without re-enabling unrelated servers', () => {
+    const mcpBridge = { nodePath: '/node', cliBundle: '/cli.cjs', sessionFile: '/tmp/session.json' };
+    const claude = agentCommand({ ...base, agent: 'claude', condition: 'lingua', mcpBridge });
+    const mcpConfigIndex = claude.args.indexOf('--mcp-config');
+    expect(mcpConfigIndex).toBeGreaterThan(-1);
+    expect(JSON.parse(claude.args[mcpConfigIndex + 1]!)).toEqual({
+      mcpServers: {
+        lingua: {
+          command: '/node',
+          args: ['/cli.cjs', 'mcp'],
+          env: { LINGUA_LOCAL_MCP_SESSION_FILE: '/tmp/session.json' },
+        },
+      },
+    });
+    expect(claude.args[claude.args.indexOf('--allowedTools') + 1]).toContain('mcp__lingua__*');
+    expect(claude.args).toContain('--strict-mcp-config');
+
+    const codex = agentCommand({
+      ...base,
+      agent: 'codex',
+      condition: 'lingua',
+      codexMcpServers: ['engram', 'lingua'],
+      mcpBridge,
+    });
+    expect(codex.args).toContain('mcp_servers.engram.enabled=false');
+    // The user's own lingua entry may be url-based; overlaying command on it breaks Codex.
+    expect(codex.args).toContain('mcp_servers.lingua.enabled=false');
+    expect(codex.args.some(arg => arg.startsWith('mcp_servers.lingua.command'))).toBe(false);
+    expect(codex.args).toContain('mcp_servers.lingua_bench.command="/node"');
+    expect(codex.args).toContain(
+      'mcp_servers.lingua_bench.args=["/cli.cjs","mcp","--session-file","/tmp/session.json"]'
+    );
+    expect(codex.args).toContain('mcp_servers.lingua_bench.enabled=true');
+  });
+
+  it('finds every Codex MCP server however config.toml declares it', () => {
+    const config = [
+      'model = "gpt-5"',
+      '[mcp_servers.engram] # memory',
+      'command = "engram"',
+      '[mcp_servers."code-memory"]',
+      'command = "cm"',
+      '[mcp_servers.engram.env]',
+      'KEY = "v"',
+      '[profiles.fast]',
+      'mcp_servers = { ignored = { command = "x" } }',
+    ].join('\n');
+    expect(codexMcpServerNames(config)).toEqual(['engram', 'code-memory']);
+    expect(
+      codexMcpServerNames('mcp_servers = { lingua = { url = "http://127.0.0.1:1/mcp" }, docs = { command = "d" } }\n')
+    ).toEqual(['lingua', 'docs']);
+    expect(codexMcpServerNames('mcp_servers.notes.command = "n"\n')).toEqual(['notes']);
+    expect(codexMcpServerNames('model = "gpt-5"\n')).toEqual([]);
+    expect(() => codexMcpServerNames('[mcp_servers.broken\n')).toThrow();
+  });
 });
 
 describe('agentic benchmark metrics', () => {
@@ -144,12 +267,33 @@ describe('agentic benchmark metrics', () => {
       model: 'claude-x',
       toolCalls: 3,
       linguaCalls: 1,
+      mcpCalls: 0,
       inputTokens: 115,
       outputTokens: 50,
       costUsd: 0.12,
       agentTurns: 4,
       agentError: false,
     });
+  });
+
+  it('counts Lingua MCP tool calls for both Claude and Codex', () => {
+    const claudeStdout = jsonl({
+      type: 'assistant',
+      message: {
+        content: [
+          { type: 'tool_use', name: 'mcp__lingua__lingua_read_tab', input: {} },
+          { type: 'tool_use', name: 'mcp__other__tool', input: {} },
+        ],
+      },
+    });
+    expect(claudeMetrics(claudeStdout)).toMatchObject({ toolCalls: 2, linguaCalls: 1, mcpCalls: 1 });
+
+    const codexStdout = jsonl(
+      { type: 'item.completed', item: { type: 'mcp_tool_call', server: 'lingua_bench', tool: 'lingua_read_tab' } },
+      { type: 'item.completed', item: { type: 'mcp_tool_call', server: 'lingua', tool: 'lingua_read_tab' } },
+      { type: 'item.completed', item: { type: 'mcp_tool_call', server: 'other', tool: 'search' } }
+    );
+    expect(codexMetrics(codexStdout)).toMatchObject({ toolCalls: 3, linguaCalls: 1, mcpCalls: 1 });
   });
 
   it('reads commands, file changes and sums per-turn tokens from Codex JSON events', () => {
@@ -235,7 +379,7 @@ describe('agentic benchmark CLI', () => {
   it('prints the dry-run matrix for the committed cases', () => {
     const result = spawnSync(process.execPath, [script, 'run', '--dry-run', '--agent', 'claude'], { encoding: 'utf8' });
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain('8 run(s)');
+    expect(result.stdout).toContain('14 run(s)');
   });
 
   it.skipIf(process.platform === 'win32')('each JavaScript case fails unfixed and passes with its solution', () => {

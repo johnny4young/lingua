@@ -1,0 +1,3 @@
+Run 4 of parse_orders.py with input set March export (stdin): error after 42 ms
+Traceback (most recent call last): File "parse_orders.py", line 9, in parse_total: qty = int(parts[1])
+ValueError: invalid literal for int() with base 10: '−2'

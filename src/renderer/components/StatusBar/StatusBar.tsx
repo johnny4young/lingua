@@ -16,7 +16,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { CheckCircle2, GitBranch } from 'lucide-react';
+import { CheckCircle2, GitBranch, Server } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { LANGUAGE_PACKS } from '../../../shared/languagePacks';
 import { languageLabel } from '../../utils/languageMeta';
@@ -31,7 +31,9 @@ import { usePresenterModeStore } from '../../stores/presenterModeStore';
 import type { Language } from '../../types/language';
 import { cn } from '../../utils/cn';
 import { RunStatusPill } from '../Editor/RunStatusPill';
+import { requestSettingsTarget } from '../Settings/pendingSettingsTab';
 import { setStatusBarFocuser } from './statusBarAccess';
+import { useLocalMcpStatus } from './useLocalMcpStatus';
 import { useStatusBarModel } from './useStatusBarModel';
 
 /**
@@ -96,18 +98,19 @@ function InformativeStatus({
   );
 }
 
-export function StatusBar() {
+export function StatusBar({ onOpenSettings }: { onOpenSettings?: () => void } = {}) {
   const showStatusBar = useSettingsStore((state) => state.showStatusBar);
   // Presenter mode hides the status bar without touching the
   // user's showStatusBar preference.
   const presenterActive = usePresenterModeStore((state) => state.active);
   if (!showStatusBar || presenterActive) return null;
-  return <StatusBarContent />;
+  return <StatusBarContent onOpenSettings={onOpenSettings} />;
 }
 
-function StatusBarContent() {
+function StatusBarContent({ onOpenSettings }: { onOpenSettings?: () => void }) {
   const { t } = useTranslation();
   const model = useStatusBarModel();
+  const mcpState = useLocalMcpStatus();
   const posture = useGitStore((state) => state.posture);
   const activeTab = useActiveTabFields('id', 'language');
   const activeTabId = activeTab?.id ?? null;
@@ -345,13 +348,50 @@ function StatusBarContent() {
         </>
       ) : null}
 
+      {/* Local MCP status: click jumps straight to Settings › Integrations. */}
+      {mcpState ? (
+        <>
+          <button
+            type="button"
+            data-testid="status-bar-mcp"
+            data-mcp-calls={mcpState.toolCallCount}
+            className={cn(
+              SEGMENT_CLASS,
+              isOnline && 'ml-auto',
+              'whitespace-nowrap border-success-border bg-success-bg text-success-fg hover:text-success-fg focus-visible:text-success-fg'
+            )}
+            title={t('statusBar.mcp.tooltip', {
+              project: mcpState.projectName,
+              count: mcpState.toolCallCount,
+            })}
+            aria-labelledby="status-bar-mcp-status"
+            onClick={() =>
+              requestSettingsTarget('integrations', 'section-local-mcp', onOpenSettings)
+            }
+          >
+            <Server size={11} aria-hidden="true" />
+            <span>
+              {mcpState.toolCallCount > 0
+                ? t('statusBar.mcp.labelCalls', { count: mcpState.toolCallCount })
+                : t('statusBar.mcp.label')}
+            </span>
+          </button>
+          <InformativeStatus id="status-bar-mcp-status">
+            {t('statusBar.mcp.tooltip', {
+              project: mcpState.projectName,
+              count: mcpState.toolCallCount,
+            })}
+          </InformativeStatus>
+        </>
+      ) : null}
+
       {/* 7 — Run status: compact icon-only pill, pushed right. */}
       <button
         type="button"
         data-testid="status-bar-run"
         className={cn(
           'focus-ring flex h-full items-center border-l border-border/60 px-2 text-fg-muted focus-visible:text-fg-base',
-          isOnline && 'ml-auto'
+          isOnline && !mcpState && 'ml-auto'
         )}
         title={t('statusBar.run.tooltip')}
         aria-labelledby="status-bar-run-status"

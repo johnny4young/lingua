@@ -23,10 +23,13 @@ import {
   agentCommand,
   buildMatrix,
   claudeMetrics,
+  codexMcpServerNames,
   codexMetrics,
   loadCases,
+  stagedFolders,
   summarize,
 } from './lib/benchAgentic.mjs';
+import { disposeBenchMcpBundle, startBenchMcpFixture } from './lib/benchMcpFixture.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const casesDir = path.join(repoRoot, 'bench/agentic/cases');
@@ -35,12 +38,24 @@ const cliBundle = path.join(repoRoot, 'dist/cli/lingua.cjs');
 const VERIFY_TIMEOUT_MS = 120_000;
 
 let userCodexMcpServers;
-/** Names of the MCP servers in the user's Codex config, read once. */
+/** Names of MCP servers declared in Codex's config.toml (plugin-only servers break `-c ...enabled=false`). */
 function codexMcpServers() {
   if (!userCodexMcpServers) {
-    const result = spawnSync('codex', ['mcp', 'list', '--json'], { encoding: 'utf8' });
-    if (result.status !== 0) throw new Error(`codex mcp list failed: ${result.stderr || result.error?.message}`);
-    userCodexMcpServers = JSON.parse(result.stdout).map(server => server.name);
+    const codexHome = process.env.CODEX_HOME?.trim() || path.join(os.homedir(), '.codex');
+    const configPath = path.join(codexHome, 'config.toml');
+    if (!existsSync(configPath)) {
+      userCodexMcpServers = [];
+      return userCodexMcpServers;
+    }
+    try {
+      userCodexMcpServers = codexMcpServerNames(readFileSync(configPath, 'utf8'));
+    } catch (error) {
+      fail(`cannot read Codex MCP servers from ${configPath}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    const unaddressable = userCodexMcpServers.filter(name => !/^[\w-]+$/u.test(name));
+    if (unaddressable.length > 0) {
+      fail(`Codex MCP servers ${unaddressable.join(', ')} cannot be turned off with -c; rename them to run the bench.`);
+    }
   }
   return userCodexMcpServers;
 }
@@ -97,10 +112,12 @@ function runCheck(cases) {
         console.log(`skip  ${item.id} (${item.verify[0]} not on PATH)`);
         continue;
       }
-      const buggy = verify(item, stage(path.join(root, item.id, 'buggy'), [path.join(item.dir, 'project')]));
+      // The shell work tree is the superset: project plus any evidence files.
+      const shellFolders = stagedFolders(item, 'shell');
+      const buggy = verify(item, stage(path.join(root, item.id, 'buggy'), shellFolders));
       const fixed = verify(
         item,
-        stage(path.join(root, item.id, 'fixed'), [path.join(item.dir, 'project'), path.join(item.dir, 'solution')])
+        stage(path.join(root, item.id, 'fixed'), [...shellFolders, path.join(item.dir, 'solution')])
       );
       checked += 1;
       const ok = buggy.exitCode !== 0 && fixed.exitCode === 0;
@@ -191,6 +208,8 @@ async function runMatrix(runs, options) {
   if (runs.some(run => run.condition === 'lingua') && !existsSync(cliBundle)) {
     fail('dist/cli/lingua.cjs is missing; run pnpm run build:cli first');
   }
+  // Read the Codex config before any fixture starts, since a bad config exits the process.
+  if (runs.some(run => run.agent === 'codex')) codexMcpServers();
   const runId = new Date().toISOString().replace(/[:.]/gu, '-');
   // Outside the repository, so agents do not pick up Lingua's own CLAUDE.md or AGENTS.md.
   const cacheHome = process.env.XDG_CACHE_HOME?.trim() || path.join(os.homedir(), '.cache');
@@ -207,7 +226,7 @@ async function runMatrix(runs, options) {
   try {
     for (const [index, run] of runs.entries()) {
       const name = `${run.case.id}-${run.agent}-${run.condition}-${run.rep}`;
-      const workDir = stage(path.join(runRoot, name, 'work'), [path.join(run.case.dir, 'project')]);
+      const workDir = stage(path.join(runRoot, name, 'work'), stagedFolders(run.case, run.condition));
       const binDir = path.join(runRoot, name, 'bin');
       writeLinguaShim(binDir, run.condition);
       if (run.agent === 'codex' && run.condition === 'lingua') {
@@ -220,23 +239,43 @@ async function runMatrix(runs, options) {
       git(workDir, ['add', '-A']);
       git(workDir, ['commit', '-q', '-m', 'case']);
 
-      const { command, args } = agentCommand({
-        agent: run.agent,
-        condition: run.condition,
-        prompt: run.case.prompt,
-        workDir,
-        skillsDir,
-        model: options.model,
-        bare,
-        codexMcpServers: run.agent === 'codex' ? codexMcpServers() : [],
-      });
-      const env = {
-        ...process.env,
-        PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
-        GOCACHE: goCache,
-        GOFLAGS: '-mod=mod',
-      };
-      const result = await runAgent({ command, args, cwd: workDir, env, timeoutMs: options.timeoutMs });
+      let mcpFixture = null;
+      if (run.case.workbench === true && run.condition === 'lingua') {
+        const sessionFile = path.join(runRoot, name, 'local-mcp-session.json');
+        mcpFixture = await startBenchMcpFixture({
+          caseDir: run.case.dir,
+          workDir,
+          sessionFile,
+        });
+      }
+      let result;
+      try {
+        const mcpBridge = mcpFixture
+          ? { nodePath: process.execPath, cliBundle, sessionFile: mcpFixture.sessionFile }
+          : undefined;
+
+        const { command, args } = agentCommand({
+          agent: run.agent,
+          condition: run.condition,
+          prompt: run.case.prompt,
+          workDir,
+          skillsDir,
+          model: options.model,
+          bare,
+          codexMcpServers: run.agent === 'codex' ? codexMcpServers() : [],
+          mcpBridge,
+        });
+        const env = {
+          ...process.env,
+          PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
+          GOCACHE: goCache,
+          GOFLAGS: '-mod=mod',
+          ...(mcpFixture ? { LINGUA_LOCAL_MCP_SESSION_FILE: mcpFixture.sessionFile } : {}),
+        };
+        result = await runAgent({ command, args, cwd: workDir, env, timeoutMs: options.timeoutMs });
+      } finally {
+        if (mcpFixture) await mcpFixture.close();
+      }
       writeFileSync(path.join(eventsDir, `${name}.jsonl`), result.stdout);
       const metrics = run.agent === 'claude' ? claudeMetrics(result.stdout) : codexMetrics(result.stdout);
       const changed = git(workDir, ['status', '--porcelain']).stdout.split('\n').filter(Boolean).length;
@@ -265,11 +304,13 @@ async function runMatrix(runs, options) {
         `[${index + 1}/${runs.length}] ${name}: ${record.success ? 'pass' : 'fail'} · ${record.toolCalls} tool calls · ` +
           `${record.inputTokens}/${record.outputTokens} tokens · ${(record.durationMs / 1000).toFixed(0)} s` +
           (record.linguaCalls > 0 ? ` · lingua ×${record.linguaCalls}` : '') +
+          (record.mcpCalls > 0 ? ` · mcp ×${record.mcpCalls}` : '') +
           (record.timedOut ? ' · TIMEOUT' : '')
       );
     }
     report([outFile]);
   } finally {
+    disposeBenchMcpBundle();
     if (!options.keep) rmSync(runRoot, { recursive: true, force: true });
   }
 }
@@ -285,13 +326,13 @@ function report(files) {
   if (records.length === 0) fail('no records to report');
   const rows = summarize(records);
   const format = value => (value === null ? '—' : Number.isInteger(value) ? String(value) : value.toFixed(1));
-  console.log('\n| agent | condition | runs | success | tool calls | input tokens | output tokens | seconds | used lingua |');
-  console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+  console.log('\n| agent | condition | runs | success | tool calls | input tokens | output tokens | seconds | used lingua | used mcp |');
+  console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
   for (const row of rows) {
     console.log(
       `| ${row.agent} | ${row.condition} | ${row.runs} | ${(row.successRate * 100).toFixed(0)} % | ` +
         `${format(row.medianToolCalls)} | ${format(row.medianInputTokens)} | ${format(row.medianOutputTokens)} | ` +
-        `${format(row.medianSeconds)} | ${row.runsUsingLingua}/${row.runs} |`
+        `${format(row.medianSeconds)} | ${row.runsUsingLingua}/${row.runs} | ${row.runsUsingMcp}/${row.runs} |`
     );
   }
 }

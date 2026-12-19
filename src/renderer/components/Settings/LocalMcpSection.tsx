@@ -20,7 +20,21 @@ function claudeCodeCommand(state: LocalMcpRunningState): string {
   return ` claude mcp remove lingua --scope local; claude mcp add --scope local --transport http lingua ${state.endpoint} --header "Authorization: Bearer ${state.accessToken}"`;
 }
 
-type CopyKind = 'endpoint' | 'token' | 'config' | 'claude' | 'stdio' | CodexShell;
+// A client that spawns stdio servers without a shell cannot run npm's lingua.cmd shim on Windows.
+function stdioServer(windows: boolean): string {
+  return windows ? 'cmd /c lingua mcp' : 'lingua mcp';
+}
+
+// A local-scope entry (the HTTP command below writes one) would shadow the user-scope bridge.
+function claudeStdioCommand(windows: boolean): string {
+  return `claude mcp remove lingua --scope local; claude mcp remove lingua --scope user; claude mcp add --scope user lingua -- ${stdioServer(windows)}`;
+}
+
+function codexStdioCommand(windows: boolean): string {
+  return `codex mcp add lingua -- ${stdioServer(windows)}`;
+}
+
+type CopyKind = 'endpoint' | 'token' | 'config' | 'claude' | 'stdio' | 'claude-stdio' | 'codex-stdio' | CodexShell;
 type CodexShell = 'posix' | 'powershell' | 'cmd';
 
 const CODEX_SHELLS: Record<
@@ -98,8 +112,9 @@ export function LocalMcpSection() {
     [serverState]
   );
 
+  const windows = window.lingua?.platform === 'win32';
   const codexVariants: { shell: CodexShell; labelKey: string }[] =
-    window.lingua?.platform === 'win32'
+    windows
       ? [
           { shell: 'powershell', labelKey: 'settings.localMcp.connection.copyCodexPowerShellCommand' },
           { shell: 'cmd', labelKey: 'settings.localMcp.connection.copyCodexCmdCommand' },
@@ -241,6 +256,28 @@ export function LocalMcpSection() {
               copied={copied === 'stdio'}
               onCopy={() => void copy('stdio', 'lingua mcp')}
             />
+            <div className="flex flex-wrap justify-end gap-2 px-1">
+              <button
+                type="button"
+                className="button-secondary"
+                onClick={() => void copy('claude-stdio', claudeStdioCommand(windows))}
+              >
+                {copied === 'claude-stdio' ? <Check size={12} aria-hidden /> : <Copy size={12} aria-hidden />}
+                {copied === 'claude-stdio'
+                  ? t('settings.localMcp.connection.copied')
+                  : t('settings.localMcp.connection.copyClaudeStdio')}
+              </button>
+              <button
+                type="button"
+                className="button-secondary"
+                onClick={() => void copy('codex-stdio', codexStdioCommand(windows))}
+              >
+                {copied === 'codex-stdio' ? <Check size={12} aria-hidden /> : <Copy size={12} aria-hidden />}
+                {copied === 'codex-stdio'
+                  ? t('settings.localMcp.connection.copied')
+                  : t('settings.localMcp.connection.copyCodexStdio')}
+              </button>
+            </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <div className="text-caption text-fg-subtle">
