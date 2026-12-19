@@ -1,4 +1,5 @@
 import { sanitizeRustEditionPreference } from '../../shared/rustEdition';
+import { sanitizeRubyWasmVersion } from '../../shared/rubyWasmVersion';
 import type { SettingsState } from '../types/settings';
 import { currentEffectiveTier } from './licenseSelectors';
 import { sanitizeGlobalQuickLauncherShortcut } from '../../shared/globalQuickLauncher';
@@ -278,6 +279,7 @@ export function settingsMerge(
     showTimeoutCountdown,
     showLineTiming: typeof merged.showLineTiming === 'boolean' ? merged.showLineTiming : currentState.showLineTiming,
     rubyRuntimePreference,
+    rubyWasmVersion: sanitizeRubyWasmVersion(merged.rubyWasmVersion),
     rustEdition: sanitizeRustEditionPreference(merged.rustEdition),
     firstWorkflowModeSwitchAcknowledged,
     sensitiveHttpHeaders: sanitizedSensitiveHttpHeaders,

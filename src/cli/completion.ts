@@ -74,7 +74,7 @@ _lingua() {
       COMPREPLY=( $(compgen -f -- "$cur") )
       return
       ;;
-    --timeout|--entry|--node|--approve)
+    --timeout|--entry|--node|--approve|--max-body|--var-from-env)
       return
       ;;
     --env|--option)
@@ -99,6 +99,28 @@ _lingua() {
     run)
       if [[ "$cur" == -* ]]; then
         COMPREPLY=( $(compgen -W "${CLI_COMMAND_FLAGS.run.join(' ')}" -- "$cur") )
+      else
+        compopt -o filenames 2>/dev/null || true
+        COMPREPLY=( $(compgen -f -- "$cur") )
+      fi
+      ;;
+    project)
+      relative=$(( COMP_CWORD - command_index ))
+      if (( relative == 1 )); then
+        COMPREPLY=( $(compgen -W "check" -- "$cur") )
+      elif [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "${CLI_COMMAND_FLAGS['project-check'].join(' ')}" -- "$cur") )
+      else
+        compopt -o filenames 2>/dev/null || true
+        COMPREPLY=( $(compgen -d -- "$cur") )
+      fi
+      ;;
+    http)
+      relative=$(( COMP_CWORD - command_index ))
+      if (( relative == 1 )); then
+        COMPREPLY=( $(compgen -W "run" -- "$cur") )
+      elif [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "${CLI_COMMAND_FLAGS['http-run'].join(' ')}" -- "$cur") )
       else
         compopt -o filenames 2>/dev/null || true
         COMPREPLY=( $(compgen -f -- "$cur") )
@@ -176,6 +198,8 @@ _lingua() {
   commands=(
     'utility:Run a shared utility adapter'
     'run:Execute a source file or project root'
+    'project:Validate committed .lingua/ project artifacts'
+    'http:Run committed .lingua/http/ contracts'
     'capsule:Validate or replay a Run Capsule'
     'repro:Pack, review or run a permissioned reproduction'
     'list:List available capabilities'
@@ -243,6 +267,35 @@ _lingua() {
             '--color=[Control diagnostic color]:mode:(auto always never)' \\
             '(-h --help)'{-h,--help}'[Show help]' \\
             '*::program argument:'
+          ;;
+        project)
+          if (( CURRENT == 2 )); then
+            _values 'project action' check
+          else
+            _arguments \\
+              '2:project directory:_files -/' \\
+              '--json[Emit structured JSON]' \\
+              '--quiet[Suppress Lingua diagnostics]' \\
+              '--color=[Control diagnostic color]:mode:(auto always never)' \\
+              '(-h --help)'{-h,--help}'[Show help]'
+          fi
+          ;;
+        http)
+          if (( CURRENT == 2 )); then
+            _values 'http action' run
+          else
+            _arguments \\
+              '--env=[Exported environment JSON file]:file:_files' \\
+              '*--var-from-env=[Bind secret variable from process.env]:name:' \\
+              '--timeout=[Set request timeout in milliseconds]:milliseconds:' \\
+              '--max-body=[Cap emitted response body bytes]:bytes:' \\
+              '--allow-private-hosts[Allow non-loopback private or metadata hosts]' \\
+              '--json[Emit structured JSON]' \\
+              '--quiet[Suppress Lingua diagnostics]' \\
+              '--color=[Control diagnostic color]:mode:(auto always never)' \\
+              '(-h --help)'{-h,--help}'[Show help]' \\
+              '*:http request file:_files'
+          fi
           ;;
         capsule)
           if (( CURRENT == 2 )); then
@@ -385,6 +438,14 @@ function __fish_lingua_using_repro_action
     test "$tokens[$command_index]" = repro; and test "$tokens[$action_index]" = "$argv[1]"
 end
 
+function __fish_lingua_using_http_action
+    set -l tokens (commandline -opc)
+    set -l command_index (__fish_lingua_command_index)
+    test -n "$command_index"; or return 1
+    set -l action_index (math $command_index + 1)
+    test "$tokens[$command_index]" = http; and test "$tokens[$action_index]" = "$argv[1]"
+end
+
 function __fish_lingua_needs_first_argument
     set -l tokens (commandline -opc)
     set -l command_index (__fish_lingua_command_index)
@@ -399,9 +460,9 @@ function __fish_lingua_needs_first_argument
             continue
         end
         switch $token
-            case --color --input --option --stdin --timeout --env
+            case --color --input --option --stdin --timeout --env --var-from-env --max-body
                 set skip_next 1
-            case '--color=*' '--input=*' '--option=*' '--stdin=*' '--timeout=*' '--env=*' --json --quiet --help -h
+            case '--color=*' '--input=*' '--option=*' '--stdin=*' '--timeout=*' '--env=*' '--var-from-env=*' '--max-body=*' --json --quiet --help -h --allow-private-hosts
                 continue
             case '*'
                 return 1
@@ -412,6 +473,8 @@ end
 
 complete -c lingua -f -n __fish_lingua_needs_command -a 'utility' -d 'Run a shared utility adapter'
 complete -c lingua -f -n __fish_lingua_needs_command -a 'run' -d 'Execute a source file or project root'
+complete -c lingua -f -n __fish_lingua_needs_command -a 'project' -d 'Validate committed .lingua/ project artifacts'
+complete -c lingua -f -n __fish_lingua_needs_command -a 'http' -d 'Run committed .lingua/http/ contracts'
 complete -c lingua -f -n __fish_lingua_needs_command -a 'capsule' -d 'Validate or replay a Run Capsule'
 complete -c lingua -f -n __fish_lingua_needs_command -a 'repro' -d 'Pack, review or run a permissioned reproduction'
 complete -c lingua -f -n __fish_lingua_needs_command -a 'list' -d 'List available capabilities'
@@ -432,6 +495,15 @@ complete -c lingua -n '__fish_lingua_using_command utility' -l option -r -d 'Pas
 complete -c lingua -n '__fish_lingua_using_command run' -l stdin -r -F -d 'Forward a file as program stdin'
 complete -c lingua -n '__fish_lingua_using_command run' -l timeout -r -d 'Set wall-clock timeout in milliseconds'
 complete -c lingua -n '__fish_lingua_using_command run' -l env -r -d 'Add an explicit NAME=value environment entry'
+
+complete -c lingua -n '__fish_lingua_needs_first_argument project' -a 'check'
+
+complete -c lingua -n '__fish_lingua_needs_first_argument http' -a 'run'
+complete -c lingua -n '__fish_lingua_using_http_action run' -l env -r -F -d 'Exported environment JSON file'
+complete -c lingua -n '__fish_lingua_using_http_action run' -l var-from-env -r -d 'Bind secret variable from process.env'
+complete -c lingua -n '__fish_lingua_using_http_action run' -l timeout -r -d 'Set request timeout in milliseconds'
+complete -c lingua -n '__fish_lingua_using_http_action run' -l max-body -r -d 'Cap emitted response body bytes'
+complete -c lingua -n '__fish_lingua_using_http_action run' -l allow-private-hosts -d 'Allow non-loopback private or metadata hosts'
 
 complete -c lingua -n '__fish_lingua_needs_first_argument capsule' -a 'validate replay verify verify-suite'
 complete -c lingua -n '__fish_lingua_using_capsule_action verify' -l target -r -d 'Current relative source file'

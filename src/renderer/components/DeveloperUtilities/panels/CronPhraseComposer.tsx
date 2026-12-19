@@ -55,7 +55,7 @@ function NoteChips({ notes, testid }: { notes: readonly CronPhraseNote[]; testid
           key={note.key}
           className="rounded-full border border-border/60 bg-background/60 px-2 py-0.5 text-caption text-muted"
         >
-          {t(note.key, note.values)}
+          {note.values ? t(note.key, note.values) : t(note.key)}
         </li>
       ))}
     </ul>
@@ -73,7 +73,7 @@ function CaveatCards({ caveats }: { caveats: readonly CronPhraseNote[] }) {
           className="flex items-start gap-2 rounded-xl border border-warning-fg/30 bg-warning-fg/5 px-3 py-2 text-caption leading-5 text-foreground"
         >
           <TriangleAlert size={14} className="mt-0.5 shrink-0 text-warning-fg" aria-hidden />
-          <span>{t(caveat.key, caveat.values)}</span>
+          <span>{caveat.values ? t(caveat.key, caveat.values) : t(caveat.key)}</span>
         </p>
       ))}
     </div>
@@ -250,7 +250,13 @@ export function CronPhraseComposer({ onExpression }: CronPhraseComposerProps) {
 
       {result !== null && !result.ok && result.reason === 'unsupported' ? (
         <StatusMessage
-          message={result.detail ? t(result.detail.key, result.detail.values) : ''}
+          message={
+            result.detail
+              ? result.detail.values
+                ? t(result.detail.key, result.detail.values)
+                : t(result.detail.key)
+              : ''
+          }
           tone="error"
         />
       ) : null}

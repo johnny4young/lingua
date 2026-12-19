@@ -2,8 +2,24 @@
 
 The CLI is the part of Lingua you use when an interactive experiment needs to
 become a repeatable terminal command. It is a thin, headless surface over the
-same shared utility adapters and Capsule schema the desktop app uses. It runs
-offline and does not load Electron, React, or renderer-only code.
+same shared utility adapters, `.lingua/` artifact parsers, SSRF-guarded Node HTTP
+proxy, and Capsule schema the desktop app uses. It runs offline and does not
+load Electron, React, or renderer-only code. Utility adapters execute off the
+main thread in a `worker_threads` worker with a parent watchdog so catastrophic
+regexes time out cleanly.
+
+### Project checks and HTTP contracts
+
+- `lingua project check [<dir>] [--json]` validates `.lingua/http/*.json` and
+  `.lingua/sql/*.sql` using the same parsers as the app. It exits `0` when every
+  file is `ok` (including `secret-literal` warnings) and `1` when any file is
+  `invalid` or `degraded` (optional HTTP blocks that would be dropped on import).
+- `lingua http run <file.json> [...] [--env <exported-env.json>] [--var-from-env NAME ...] [--timeout <ms>] [--max-body <bytes>] [--allow-private-hosts] [--json]`
+  interpolates exported environments and `process.env` secrets (never argv values),
+  refuses unresolved `{{variables}}` with exit `1` before any network call, allows
+  loopback by default while blocking private/metadata hosts with exit `3` unless
+  `--allow-private-hosts` is set, runs assertions (exit `5` on failure) and captures
+  with secret masking, and caps emitted bodies to `--max-body` (default 64 KiB).
 
 Start with the task-based, searchable guide at
 [`linguacode.dev/cli`](https://linguacode.dev/cli) if you are learning the CLI.

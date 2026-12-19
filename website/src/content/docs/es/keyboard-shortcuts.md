@@ -68,4 +68,5 @@ Abre el panel interactivo de **Atajos de teclado** en cualquier momento desde la
 
 - **Global Quick Launcher (Desktop, opcional):** Actívalo en **Ajustes → Atajos** y elige `Cmd/Ctrl+Shift+Space`, `Cmd/Ctrl+Alt+L` o `Cmd/Ctrl+Shift+L` para traer Lingua al frente y abrir la Paleta de Comandos desde cualquier app. En macOS reabre la ventana si la cerraste dejando la app activa.
 - **Modo Vim (opcional):** Actívalo en **Ajustes → Editor**. Los atajos de Vim se conectan automáticamente al recargar o volver desde SQL, HTTP o Utilidades.
+- **Búsqueda en la terminal de proyecto:** Presiona `Cmd+F` (macOS) o `Ctrl+F` (Windows/Linux) dentro de la terminal integrada para buscar en el historial con regex, coincidencia de mayúsculas y navegación con `Enter`/`Shift+Enter` (`Esc` cierra la búsqueda y devuelve el foco).
 - **Salir del foco en terminal integrada:** Presiona `Shift+Esc` dentro de la terminal de proyecto para devolver el foco de teclado a la app sin detener tu shell.

@@ -570,6 +570,7 @@ interface LinguaAPI {
   confirmCloseTab: (fileName: string, language?: string) => Promise<number>;
   onBeforeClose: (callback: () => void) => () => void;
   forceClose: () => void;
+  cancelClose?: () => void;
 
   go: {
     detect: (userEnv?: Record<string, string>) => Promise<GoDetectResult>;
@@ -1047,6 +1048,7 @@ interface LinguaAPI {
     ) => () => void;
     onIndexChanged?: (handler: (payload: import('./shared/gitTypes').GitIndexChangePayload) => void) => () => void;
   };
+  utilityPopout?: import('./shared/utilityPopout').UtilityPopoutBridge;
 }
 // Augment Window with Lingua API
 interface Window {
@@ -1067,6 +1069,7 @@ declare const __LINGUA_LICENSE_PUBLIC_KEY_JWK__: string | undefined;
 declare const __LINGUA_LICENSE_SERVER_URL__: string | undefined;
 declare const __LINGUA_DUCKDB_WASM_URL__: string | null | undefined;
 declare const __LINGUA_RUBY_WASM_URL__: string | null | undefined;
+declare const __LINGUA_RUBY_34_WASM_URL__: string | null | undefined;
 /**
  * Expected sha256 (hex) of the R2-mirrored WASM payloads, computed at
  * build time from the pnpm-lock-verified node_modules files. Non-null
@@ -1075,5 +1078,6 @@ declare const __LINGUA_RUBY_WASM_URL__: string | null | undefined;
  */
 declare const __LINGUA_DUCKDB_WASM_SHA256__: string | null | undefined;
 declare const __LINGUA_RUBY_WASM_SHA256__: string | null | undefined;
+declare const __LINGUA_RUBY_34_WASM_SHA256__: string | null | undefined;
 declare const __LINGUA_PYODIDE_INDEX_URL__: string | null | undefined;
 declare const __LINGUA_E2E_HOOKS__: boolean | undefined;

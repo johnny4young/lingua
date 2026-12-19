@@ -16,6 +16,32 @@ The format follows Keep a Changelog and groups changes by release.
 
 ### Fixed
 - `lingua mcp` forwards SEP-2243 HTTP headers (`MCP-Protocol-Version`, `Mcp-Method`, and `Mcp-Name`) for MCP `2026-07-28` requests (and returns `-32601` for `server/discover` when Desktop sharing is stopped), fixing interoperability with Codex CLI `0.178+`.
+
+## [2.7.0] — 2026-12-18
+
+### Added
+- Settings › Languages › Ruby WebAssembly version: bundles CRuby 4.0 (`@ruby/4.0-wasm-wasi`) as the default WebAssembly runtime while keeping Ruby 3.4 (`@ruby/3.4-wasm-wasi`) selectable during the transition period.
+- Desktop builds now let you detach any Developer Utility into a compact standalone pop-out window (from the Utilities workspace tab header, the quick modal footer, or individual tool rows) with an optional always-on-top toggle, live theme and locale synchronization, persistence across main-window closes, and clean `?utility-popout=<id>` standalone route support on web.
+- Integrated project terminal scrollback search (`@xterm/addon-search`): press `Cmd+F` (macOS) or `Ctrl+F` (Windows/Linux), or use the terminal header Search icon, to search terminal output with live match highlighting, match counts, case-sensitivity and regex toggles, `Enter`/`Shift+Enter` navigation, and `Esc` focus restoration without blocking `Cmd/Ctrl+Shift+F` project search.
+- Project terminal theme and typography synchronization: the terminal canvas, 16-color ANSI palette, cursor, selection, and search highlight decorations now follow Lingua's active shell theme (`Lingua Ink`, `Lingua Dark`, `Lingua Paper`, `Lingua Light`) with high-contrast palettes and xterm `minimumContrastRatio` enforcement, and editor font family/size changes update live without restarting the PTY.
+- Multi-session project terminal tabs: run up to 4 concurrent local shells per project inside the results dock with isolated non-reactive output streams, zero-remount tab switching, keyboard-accessible tab strip (`+`, per-tab close/stop/restart), and live active-shell count indicators in the dock tab and file tree footer.
+- Agent workflows in `lingua-cli`: added `lingua project check [<dir>] [--json]` to validate committed `.lingua/http/*.json` and `.lingua/sql/*.sql` files (reporting invalid, degraded, and literal-secret warnings), `lingua http run <file.json>` to execute committed HTTP contracts with exported `--env` files, `--var-from-env` secrets, loopback-by-default SSRF policy, assertions, masked captures, and `--max-body` caps, plus updated `lingua-verify` skill guidance.
+- Val Town importer, Deno HTTP val project template (`deno-http-val`), and bilingual `/migrate/val-town` migration guide.
+- Website release-updates newsletter signup form (EN/ES), `/rss.xml` feed, and an interactive appearance and theme switcher on the landing page.
+
+### Changed
+- Upgraded Electron to `45.7.0` (and raised the `node-abi` floor to `^4.43.0` for desktop packaging).
+- Upgraded native DuckDB (`@duckdb/node-api`) to `2.0.1-r.1`, closing streaming results explicitly via `result.closeSync()` across Local SQL and `.duckdb` file connections, adding DuckDB 2.0 `EXPLAIN (ANALYZE, FORMAT JSON)`, `json_serialize_sql`, tuple/variant/`TIMESTAMPTZ_NS` compatibility, and canonicalizing `filesDir` error scrubbing for realpath resolution.
+- Upgraded Pyodide from `0.29.4` to maintenance release `0.29.5`, refreshed `runtime-assets.lock.json` integrity hashes, and bumped the service worker cache version to `v8` so web clients drop cached `0.29.4` runtime files.
+- Upgraded `i18next` to `^27.2.12` and `react-i18next` to `^18.0.3`, and adopted Oxfmt (`0.82.0`) alongside Oxlint `1.97.0` for repository tooling while keeping Prettier bundled for the in-app code formatter.
+- Improved website releases, changelog, and bilingual documentation navigation, polished the paid license email template and `/thanks` pages, and documented EU Cyber Resilience Act (CRA) vulnerability reporting.
+
+### Fixed
+- Importing `.lingua/http/*.json` and `.lingua/sql/*.sql` files now reports invalid and degraded files instead of dropping them silently, updates previously imported path-linked items in place on re-import, and `lingua utility` now runs adapters in a `worker_threads` worker with a stall watchdog so catastrophic regexes time out cleanly.
+- `dependencies:js:resolve` now refuses denylisted paths with `isPathBlocked`, matching `dependencies:js:install` and native installs.
+- Stopping an HTTP workspace run after switching tabs and returning now also cancels running pipelines, tag chains, and pending origin confirmations rather than only the current request.
+- Dependencies panel npm install logs now keep streaming at the store level across tab switches and panel unmounts instead of dropping output in the background.
+- Console no longer subscribes to raw editor content on every keystroke while a console error is visible.
 - `lingua run` and Capsule replay compile single Rust files with `--edition 2024` on `rustc` 1.85+ (`2021` on older toolchains) instead of `rustc`'s default edition 2015, matching the desktop app.
 
 ## [2.6.0] — 2026-12-15

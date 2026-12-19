@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { executeHttpProxyRequest, type LookupImpl } from '../../src/main/httpProxy';
+import { executeHttpProxyRequest, type LookupImpl } from '../../src/node/httpProxy';
 import { createBlankHttpRequest, type HttpRequestV1 } from '../../src/shared/httpWorkspace';
 
 const publicLookup: LookupImpl = async () => [{ address: '93.184.216.34', family: 4 }];

@@ -13,6 +13,8 @@ This reference follows the same structured catalog used to generate `lingua --he
 | Command | Purpose |
 | --- | --- |
 | `lingua utility <utility-id>` | Run one shared developer-utility adapter. |
+| `lingua project check [<dir>]` | Validate committed `.lingua/http/*.json` and `.lingua/sql/*.sql` files. |
+| `lingua http run <file.json>` | Execute committed `.lingua/http/*.json` contracts and evaluate assertions. |
 | `lingua capsule validate <file>` | Validate a `RunCapsuleV1` without execution. |
 | `lingua capsule replay <file>` | Verify and replay a trusted single-source Capsule. |
 | `lingua capsule verify <file>` | Strict captured-source comparison against the recorded capsule result. |
@@ -35,8 +37,11 @@ This reference follows the same structured catalog used to generate `lingua --he
 | `--option key=value` | `utility` | Repeat to pass adapter-specific options. |
 | `--session-file <path>` | `mcp` | Override the Desktop Local MCP session descriptor path. |
 | `--stdin <file>` | `run` | Forward file contents as program stdin. |
-| `--timeout <ms>` | `run`, `capsule replay`, `capsule verify` | Stop after 100–300000 ms. |
-| `--env NAME=value` | `run`, `capsule replay`, `capsule verify` | Repeat to add an explicit environment value. |
+| `--timeout <ms>` | `run`, `http run`, `capsule replay`, `capsule verify` | Stop after 100–300000 ms. |
+| `--env <NAME=value\|file>` | `run`, `http run`, `capsule replay`, `capsule verify` | Repeat `NAME=value` for child-process runs, or pass an exported environment JSON file to `http run`. |
+| `--var-from-env <NAME>` | `http run` | Repeat to bind a secret variable from `process.env` without placing values in argv. |
+| `--max-body <bytes>` | `http run` | Cap emitted HTTP response body bytes (0–4194304; default 65536). |
+| `--allow-private-hosts` | `http run` | Allow non-loopback private, link-local, or cloud metadata hosts in `http run`. |
 | `--entry <path>` | `repro pack` | Relative `.mjs` or `.cjs` path the capsule source is staged at. |
 | `--file <path>` | `repro pack` | Repeat to add a supplemental file, relative to `--root`. |
 | `--node <major>` | `repro pack` | Node.js major the reproduction requests. |
@@ -57,9 +62,9 @@ This reference follows the same structured catalog used to generate `lingua --he
 | 0 | `ok` | Command completed successfully. |
 | 1 | `userInputError` | Arguments, input, file, or shape are invalid. |
 | 2 | `runtimeError` | Execution failed, timed out, stopped, or exited non-zero. |
-| 3 | `unsupportedCapability` | Runtime, mode, toolchain, or output is unsupported. |
+| 3 | `unsupportedCapability` | Runtime, mode, toolchain, output, or private-host target is unsupported or blocked. |
 | 4 | `internal` | An unexpected exception reached the CLI boundary. |
-| 5 | `verificationFailed` | Strict verification detected drift. |
+| 5 | `verificationFailed` | Strict verification detected drift or an HTTP assertion failed. |
 | 6 | `verificationInconclusive` | Evidence cannot establish a strict pass. |
 
 ## Output contract

@@ -101,6 +101,11 @@ export const PACKAGED_EXTERNAL_RUNTIME_COMPONENTS = [
     artifactPath: 'extraResources/ripgrep',
   },
   {
+    name: 'acorn',
+    packageJsonPath: 'node_modules/acorn/package.json',
+    artifactPath: 'dist/cli/lingua.cjs',
+  },
+  {
     name: 'undici',
     packageJsonPath: 'node_modules/undici/package.json',
     artifactPath: '.vite/build/main.js',

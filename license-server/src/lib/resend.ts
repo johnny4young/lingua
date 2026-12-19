@@ -26,6 +26,7 @@
 // content. Both sides agree on the file path with NO `?raw` suffix —
 // the suffix is a Vite-only convention that esbuild does not parse.
 import layoutCss from '../emails/_layout.css';
+import paidLicenseTemplate from '../emails/paidLicense.html';
 import trialTemplate from '../emails/trial.html';
 import educationConfirmationTemplate from '../emails/educationConfirmation.html';
 import educationTokenTemplate from '../emails/educationToken.html';
@@ -137,6 +138,7 @@ function formatExpiresOn(epochSeconds: number): string {
     year: 'numeric',
     month: 'long',
     day: 'numeric',
+    timeZone: 'UTC',
   });
 }
 
@@ -158,13 +160,19 @@ export interface SendLicenseEmailInput {
    * feature access.
    */
   supportWindowEndsAt: number | null;
+  /** End of the current billing period for renewable subscriptions, or null for lifetime. */
+  expiresAt?: number | null;
+  /** Per-surface device cap (desktops and browsers each allow up to this count). */
+  deviceLimit?: number;
+  /** Optional deep link override; defaults to `lingua://license?token=...`. */
+  deepLink?: string;
   fetchImpl?: typeof fetch;
 }
 
 const TIER_HUMAN: Record<SendLicenseEmailInput['tier'], string> = {
   pro: 'Lingua Monthly',
   pro_lifetime: 'Lingua Pro',
-  team: 'Lingua Pro',
+  team: 'Lingua Team',
   trial: 'Lingua Trial',
   education: 'Lingua Education',
 };
@@ -181,74 +189,109 @@ function lifetimeUpdateTerms(supportWindowEndsAt: number | null): string {
   ].join(' ');
 }
 
-function buildPaidHtmlBody(
-  token: string,
-  productLabel: string,
+function paidUpdatesSummary(
   tier: SendLicenseEmailInput['tier'],
   supportWindowEndsAt: number | null,
+  expiresAt: number | null | undefined,
 ): string {
-  const safeToken = escapeHtml(token);
-  const safeLabel = escapeHtml(productLabel);
-  const lifetimeTerms =
-    tier === 'pro_lifetime'
-      ? `<p style="margin:16px 0 0 0;font-size:13px;color:#6b6b76;">${escapeHtml(lifetimeUpdateTerms(supportWindowEndsAt))}</p>`
-      : '';
-  return [
-    '<!DOCTYPE html><html><body style="font-family:-apple-system,Segoe UI,sans-serif;color:#0a0a0f;background:#f7f7f9;padding:24px;">',
-    `<h1 style="font-size:18px;margin:0 0 16px 0;">Welcome to ${safeLabel}.</h1>`,
-    '<p style="margin:0 0 16px 0;">Your Lingua license is ready. Paste the token below into the app under <strong>Settings → License → Paste a license token</strong>.</p>',
-    `<pre style="background:#0a0a0f;color:#e7e7ec;padding:16px;border-radius:8px;overflow:auto;font-size:12px;white-space:pre-wrap;word-break:break-all;">${safeToken}</pre>`,
-    lifetimeTerms,
-    '<p style="margin:16px 0 0 0;font-size:13px;color:#6b6b76;">Tokens are tied to your email and a max of 3 desktops + 3 browsers per license. Manage devices any time from <strong>Settings → License</strong>.</p>',
-    '<p style="margin:16px 0 0 0;font-size:13px;color:#6b6b76;">Lost this email? Re-request the token from <strong>Settings → License → Lost your license?</strong> any time.</p>',
-    '</body></html>',
-  ].join('');
+  if (tier === 'pro_lifetime') {
+    if (supportWindowEndsAt === null) {
+      return 'Features stay unlocked forever (optional renewal for future updates)';
+    }
+    return `Through ${formatExpiresOn(supportWindowEndsAt)} (features stay unlocked forever)`;
+  }
+  if (tier === 'pro' || tier === 'team') {
+    if (typeof expiresAt === 'number' && Number.isFinite(expiresAt)) {
+      return `Included while active (current period through ${formatExpiresOn(expiresAt)})`;
+    }
+    return 'Included while your subscription stays active';
+  }
+  return 'Included during your active plan';
 }
 
-function buildPaidTextBody(
-  token: string,
-  productLabel: string,
-  tier: SendLicenseEmailInput['tier'],
-  supportWindowEndsAt: number | null,
-): string {
-  const lifetimeTerms = tier === 'pro_lifetime' ? lifetimeUpdateTerms(supportWindowEndsAt) : null;
+function paidDevicesSummary(deviceLimit: number | undefined): string {
+  const limit =
+    typeof deviceLimit === 'number' && Number.isSafeInteger(deviceLimit) && deviceLimit >= 1
+      ? deviceLimit
+      : 3;
+  return limit === 1 ? 'Up to 1 desktop + 1 browser' : `Up to ${limit} desktops + ${limit} browsers`;
+}
+
+function buildPaidHtmlBody(args: {
+  issuedTo: string;
+  token: string;
+  productLabel: string;
+  deepLink: string;
+  updatesSummary: string;
+  devicesSummary: string;
+}): string {
+  return renderTemplate(paidLicenseTemplate, {
+    planLabel: escapeHtml(args.productLabel),
+    issuedTo: escapeHtml(args.issuedTo),
+    deepLink: escapeHtml(args.deepLink),
+    token: escapeHtml(args.token),
+    updatesSummary: escapeHtml(args.updatesSummary),
+    devicesSummary: escapeHtml(args.devicesSummary),
+  });
+}
+
+function buildPaidTextBody(args: {
+  issuedTo: string;
+  token: string;
+  productLabel: string;
+  deepLink: string;
+  updatesSummary: string;
+  devicesSummary: string;
+}): string {
   return [
-    `Welcome to ${productLabel}.`,
+    `Welcome to ${args.productLabel}`,
     '',
-    'Your Lingua license is ready. Paste the token below into the app under',
-    'Settings → License → Paste a license token.',
+    `Hi ${args.issuedTo},`,
     '',
-    token,
-    ...(lifetimeTerms ? ['', lifetimeTerms] : []),
+    'Thanks for supporting Lingua. Your license is ready.',
     '',
-    'Tokens are tied to your email and a max of 3 desktops + 3 browsers per',
-    'license. Manage devices any time from Settings → License.',
+    `Activate in Lingua: ${args.deepLink}`,
     '',
-    'Lost this email? Re-request the token from Settings → License → Lost',
-    'your license? any time.',
+    'Or paste this token manually under Settings → Account → License → Paste a license token:',
+    '',
+    args.token,
+    '',
+    'License summary',
+    `- Plan: ${args.productLabel}`,
+    `- Updates & Support: ${args.updatesSummary}`,
+    `- Devices: ${args.devicesSummary}`,
+    '',
+    'Manage devices or re-request this token any time from Settings → Account → License → Recover your license.',
+    'Need help? Email hello@linguacode.dev.',
   ].join('\n');
 }
 
 export async function sendLicenseEmail(input: SendLicenseEmailInput): Promise<ResendResult> {
   const productLabel = TIER_HUMAN[input.tier];
+  const deepLink =
+    input.deepLink ?? `lingua://license?token=${encodeURIComponent(input.licenseToken)}`;
+  const updatesSummary = paidUpdatesSummary(
+    input.tier,
+    input.supportWindowEndsAt,
+    input.expiresAt,
+  );
+  const devicesSummary = paidDevicesSummary(input.deviceLimit);
+  const templateArgs = {
+    issuedTo: input.to,
+    token: input.licenseToken,
+    productLabel,
+    deepLink,
+    updatesSummary,
+    devicesSummary,
+  };
   return postToResend({
     to: input.to,
     fromEmail: input.fromEmail,
     fromName: input.fromName,
     apiKey: input.apiKey,
     subject: `Your ${productLabel} license`,
-    html: buildPaidHtmlBody(
-      input.licenseToken,
-      productLabel,
-      input.tier,
-      input.supportWindowEndsAt,
-    ),
-    text: buildPaidTextBody(
-      input.licenseToken,
-      productLabel,
-      input.tier,
-      input.supportWindowEndsAt,
-    ),
+    html: buildPaidHtmlBody(templateArgs),
+    text: buildPaidTextBody(templateArgs),
     fetchImpl: input.fetchImpl,
   });
 }

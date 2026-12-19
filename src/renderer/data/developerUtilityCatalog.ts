@@ -1,4 +1,9 @@
 
+import {
+  DEFAULT_DEVELOPER_UTILITY_ID,
+  type DeveloperUtilityId,
+} from '../../shared/developerUtilityIds';
+
 /**
  * Startup-safe identity and authorization data for developer utilities.
  *
@@ -6,45 +11,13 @@
  * module. Those belong to the reference catalog that loads with the Command
  * Palette or Utilities workspace.
  */
-export type DeveloperUtilityId =
-  | 'json'
-  | 'base64'
-  | 'url'
-  | 'url-parser'
-  | 'uuid'
-  | 'hash'
-  | 'timestamp'
-  | 'jwt'
-  | 'regex'
-  | 'color'
-  | 'diff'
-  | 'number-base'
-  | 'beautify-minify'
-  | 'string-case'
-  | 'html-entity'
-  | 'string-inspector'
-  | 'qr-code'
-  | 'backslash-escape'
-  | 'random-string'
-  | 'mock-data'
-  | 'base64-image'
-  | 'lorem-ipsum'
-  | 'svg-to-css'
-  | 'cron-parser'
-  | 'html-to-jsx'
-  | 'curl-to-code'
-  | 'yaml-json'
-  | 'json-csv'
-  | 'markdown-preview'
-  | 'sql-formatter'
-  | 'utility-pipelines';
+export type { DeveloperUtilityId };
+export { DEFAULT_DEVELOPER_UTILITY_ID };
 
 export interface DeveloperUtilityCatalogEntry {
   readonly id: DeveloperUtilityId;
   readonly titleKey: string;
 }
-
-export const DEFAULT_DEVELOPER_UTILITY_ID: DeveloperUtilityId = 'json';
 
 export const DEVELOPER_UTILITY_CATALOG = [
   {

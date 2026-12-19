@@ -43,6 +43,23 @@ const comparisons = allComparisons();
           </li>
         ))
       }
+      <li>
+        <a class="card compare-card" href={localizePath(locale, '/migrate/val-town')}>
+          <div class="compare-card-top">
+            <span class="vs">{locale === 'es' ? 'Migrar desde' : 'Migrate from'}</span>
+            <h2>Val Town</h2>
+          </div>
+          <p>
+            {locale === 'es'
+              ? 'Guía para exportar tus vals antes del cierre del 10 de enero de 2027 y ejecutarlos localmente en Deno sin cuenta.'
+              : 'Move your vals ahead of the January 10, 2027 shutdown and run Deno.serve HTTP vals locally with zero account.'}
+          </p>
+          <span class="compare-card-cta">
+            {locale === 'es' ? 'Ver guía de migración' : 'Read migration guide'}
+            <Icon name="lucide:arrow-right" />
+          </span>
+        </a>
+      </li>
     </ul>
   </article>
 </Base>

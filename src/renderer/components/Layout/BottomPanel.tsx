@@ -44,7 +44,10 @@ import { useConsoleStore } from '../../stores/consoleStore';
 import { useDebuggerStore } from '../../stores/debuggerStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { isCurrentFailure, useProjectTestStore } from '../../stores/projectTestStore';
-import { useProjectTerminalStore } from '../../stores/projectTerminalStore';
+import {
+  selectProjectTerminalSummary,
+  useProjectTerminalStore,
+} from '../../stores/projectTerminalStore';
 import { cn } from '../../utils/cn';
 import { formatShortcutLabel, type ShortcutId } from '../../data/keyboardShortcuts';
 import {
@@ -220,21 +223,19 @@ export function BottomPanel({
   const setConsoleVisible = useUIStore(state => state.setConsoleVisible);
   const dockCombo = useShortcutLabel('view-toggle-console');
   const currentProject = useProjectStore(state => state.currentProject);
-  // The live shell's name, so the Terminal tab can say it is running; null otherwise.
-  const terminalShell = useProjectTerminalStore(state =>
-    state.status === 'running' && state.rootId !== null && state.rootId === currentProject?.rootId
-      ? (state.shellName ?? '')
-      : null
+  const terminalRunningCount = useProjectTerminalStore(
+    state => selectProjectTerminalSummary(state, currentProject?.rootId ?? null).runningCount
   );
-  // Keep a running or exited terminal mounted across tab switches and dock folds so xterm
+  const terminalPrimaryShell = useProjectTerminalStore(
+    state => selectProjectTerminalSummary(state, currentProject?.rootId ?? null).primaryShell
+  );
+  // Keep running or exited terminals mounted across tab switches and dock folds so xterm
   // preserves alternate-screen state and avoids teardown/replay on every switch.
   const keepTerminalMounted = useProjectTerminalStore(
     state =>
       keepsTerminal &&
       currentProject !== null &&
-      state.rootId !== null &&
-      state.rootId === currentProject.rootId &&
-      (state.status === 'running' || state.status === 'exited')
+      selectProjectTerminalSummary(state, currentProject.rootId).mountedCount > 0
   );
   const terminalBinding = useMemo(
     () =>
@@ -348,6 +349,7 @@ export function BottomPanel({
     debugger: allBreakpoints,
     // While Tests is on screen its meter carries the failures.
     tests: testsOnScreen ? 0 : failedTests,
+    'project-terminal': terminalRunningCount > 1 ? terminalRunningCount : 0,
   };
   const hintValues = {
     combo: formatShortcutLabel('run-toggle-variable-inspector', shortcutOverrides) ?? '',
@@ -361,12 +363,16 @@ export function BottomPanel({
     const count = counts[id] ?? 0;
     return (
       <>
-        {id === 'project-terminal' && terminalShell !== null ? (
+        {id === 'project-terminal' && terminalRunningCount > 0 ? (
           <span
             data-testid={`${prefix}-project-terminal-live`}
             className="h-1.5 w-1.5 rounded-full bg-success-fg"
             role="img"
-            aria-label={t('projectTerminal.status.running', { shell: terminalShell })}
+            aria-label={
+              terminalRunningCount > 1
+                ? t('projectTerminal.status.runningCount', { count: terminalRunningCount })
+                : t('projectTerminal.status.running', { shell: terminalPrimaryShell ?? '' })
+            }
           />
         ) : null}
         {count > 0 ? (

@@ -194,6 +194,8 @@ async function emitLicenseAndEmail(c: WebhookContext, args: EmitArgs): Promise<R
     tier: tierForProduct(args.productId),
     productId: args.productId,
     supportWindowEndsAt: args.supportWindowEndsAt,
+    expiresAt: args.expiresAt,
+    deviceLimit: args.deviceLimit,
   });
 
   return jsonNoStore(c, {

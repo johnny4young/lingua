@@ -28,10 +28,11 @@ import { parseProjectTemplate } from '../../../src/shared/projectTemplate';
 import { TEMPLATE_PROJECT_IDS } from '../../../src/shared/telemetry';
 
 describe('PROJECT_TEMPLATES — structural invariants', () => {
-  it('ships exactly 5 templates in deterministic order', () => {
-    expect(PROJECT_TEMPLATES).toHaveLength(5);
+  it('ships exactly 6 templates in deterministic order', () => {
+    expect(PROJECT_TEMPLATES).toHaveLength(6);
     expect(PROJECT_TEMPLATE_IDS).toEqual([
       'express-api-hello',
+      'deno-http-val',
       'fastapi-hello',
       'node-cli-argparse',
       'react-component-sandbox',

@@ -1,18 +1,25 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Play, ShieldCheck, Square } from 'lucide-react';
-import { Terminal as XtermTerminal } from '@xterm/xterm';
-import { FitAddon } from '@xterm/addon-fit';
-import '@xterm/xterm/css/xterm.css';
+import { Play, Search, ShieldCheck, Square } from 'lucide-react';
 import {
-  attachProjectTerminalWebgl,
-  loadProjectTerminalAddons,
-} from './terminalAddons';
-import { registerE2eProjectTerminalReader } from '../../testing/e2eHooks';
-import type { ProjectTerminalBinding } from '../../stores/projectTerminalStore';
-import { useProjectTerminalStore } from '../../stores/projectTerminalStore';
-import { projectTerminalStream } from '../../stores/projectTerminalStream';
-import { PROJECT_TERMINAL_FLOW_LOW_WATERMARK_CHARS } from '../../../shared/projectTerminal';
+  DEFAULT_TERMINAL_FONT_SIZE,
+  resolveProjectTerminalAppearance,
+} from './terminalTheme';
+import {
+  TerminalSessionPane,
+  type TerminalSessionPaneHandle,
+} from './TerminalSessionPane';
+import {
+  TerminalTabStrip,
+  type TerminalTabStripHandle,
+} from './TerminalTabStrip';
+import {
+  useProjectTerminalStore,
+  type ProjectTerminalBinding,
+  type ProjectTerminalSession,
+} from '../../stores/projectTerminalStore';
+import { DEFAULT_TERMINAL_STREAM_KEY } from '../../stores/projectTerminalStream';
+import { useSettingsStore } from '../../stores/settingsStore';
 
 interface ProjectTerminalPanelProps {
   readonly binding: ProjectTerminalBinding;
@@ -34,8 +41,6 @@ const APPROX_CELL_HEIGHT_PX = 15;
 const HEADER_CHROME_HEIGHT_PX = 32;
 const CONTAINER_PADDING_X_PX = 16;
 const CONTAINER_PADDING_Y_PX = 12;
-// rAF pauses in a hidden window, so output is handed to xterm before main would stay paused.
-const MAX_PENDING_WRITE_CHARS = PROJECT_TERMINAL_FLOW_LOW_WATERMARK_CHARS;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -43,7 +48,8 @@ function clamp(value: number, min: number, max: number): number {
 
 function estimateInitialDimensions(
   host: HTMLElement | null,
-  includesHeaderChrome: boolean
+  includesHeaderChrome: boolean,
+  fontSize = DEFAULT_TERMINAL_FONT_SIZE
 ): { cols: number; rows: number } {
   if (!host || host.clientWidth <= 0 || host.clientHeight <= 0) {
     return { cols: INITIAL_COLUMNS, rows: INITIAL_ROWS };
@@ -56,9 +62,10 @@ function estimateInitialDimensions(
   if (usableWidth <= 0 || usableHeight <= 0) {
     return { cols: INITIAL_COLUMNS, rows: INITIAL_ROWS };
   }
+  const scale = fontSize / DEFAULT_TERMINAL_FONT_SIZE;
   return {
-    cols: clamp(Math.floor(usableWidth / APPROX_CELL_WIDTH_PX), MIN_COLUMNS, MAX_COLUMNS),
-    rows: clamp(Math.floor(usableHeight / APPROX_CELL_HEIGHT_PX), MIN_ROWS, MAX_ROWS),
+    cols: clamp(Math.floor(usableWidth / (APPROX_CELL_WIDTH_PX * scale)), MIN_COLUMNS, MAX_COLUMNS),
+    rows: clamp(Math.floor(usableHeight / (APPROX_CELL_HEIGHT_PX * scale)), MIN_ROWS, MAX_ROWS),
   };
 }
 
@@ -68,271 +75,169 @@ export function ProjectTerminalPanel({
   visible = true,
 }: ProjectTerminalPanelProps) {
   const { t } = useTranslation();
+  const idPrefix = useId();
   const emptyHostRef = useRef<HTMLDivElement>(null);
+  const startButtonRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLElement>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const terminalRef = useRef<XtermTerminal | null>(null);
-  const mountedSessionRef = useRef<string | null>(null);
-  const autoFocusRef = useRef(autoFocus);
-  const visibleRef = useRef(visible);
-  const scheduleFitRef = useRef<(() => void) | null>(null);
-  const cancelPendingWritesRef = useRef<(() => void) | null>(null);
+  const tabStripRef = useRef<TerminalTabStripHandle>(null);
+  const suppressPaneFocusRef = useRef(false);
+  const paneHandlesRef = useRef<Map<string, TerminalSessionPaneHandle>>(new Map());
+  const [activeSearchOpen, setActiveSearchOpen] = useState(false);
+
+  const isMac = window.lingua?.platform === 'darwin';
+  const theme = useSettingsStore(state => state.theme);
+  const editorTheme = useSettingsStore(state => state.editorTheme);
+  const editorFontSize = useSettingsStore(state => state.fontSize);
+  const editorFontFamily = useSettingsStore(state => state.fontFamily);
+  const appearance = useMemo(
+    () =>
+      resolveProjectTerminalAppearance({
+        theme,
+        editorTheme,
+        fontFamily: editorFontFamily,
+        fontSize: editorFontSize,
+      }),
+    [editorFontFamily, editorFontSize, editorTheme, theme]
+  );
+
+  const rootId = useProjectTerminalStore(state => state.rootId);
+  const sessions = useProjectTerminalStore(state => state.sessions);
+  const activeSessionId = useProjectTerminalStore(state => state.activeSessionId);
   const status = useProjectTerminalStore(state => state.status);
   const sessionId = useProjectTerminalStore(state => state.sessionId);
-  const terminalVisible = status === 'running' || status === 'exited';
-  const rootId = useProjectTerminalStore(state => state.rootId);
   const shellName = useProjectTerminalStore(state => state.shellName);
   const exit = useProjectTerminalStore(state => state.exit);
   const error = useProjectTerminalStore(state => state.error);
   const start = useProjectTerminalStore(state => state.start);
-  const write = useProjectTerminalStore(state => state.write);
-  const resize = useProjectTerminalStore(state => state.resize);
-  const ack = useProjectTerminalStore(state => state.ack);
+  const createSession = useProjectTerminalStore(state => state.createSession);
+  const selectSession = useProjectTerminalStore(state => state.selectSession);
   const stop = useProjectTerminalStore(state => state.stop);
-  const clearBuffer = useProjectTerminalStore(state => state.clearBuffer);
+  const closeSession = useProjectTerminalStore(state => state.closeSession);
+  const restartSession = useProjectTerminalStore(state => state.restartSession);
   const reset = useProjectTerminalStore(state => state.reset);
 
   useEffect(() => {
     if (rootId !== binding.rootId) reset(binding);
   }, [binding, reset, rootId]);
 
-  const handleStart = useCallback(() => {
-    const { cols, rows } = estimateInitialDimensions(emptyHostRef.current, true);
-    void start(binding, cols, rows);
-  }, [binding, start]);
-
-  const handleRestart = useCallback(async () => {
-    const target = containerRef.current ?? panelRef.current;
-    const { cols, rows } = estimateInitialDimensions(target, target !== containerRef.current);
-    await stop();
-    reset(binding);
-    await useProjectTerminalStore
-      .getState()
-      .start(binding, cols, rows);
-  }, [binding, reset, stop]);
-
-  const handleClear = useCallback(() => {
-    cancelPendingWritesRef.current?.();
-    terminalRef.current?.clear();
-    clearBuffer();
-  }, [clearBuffer]);
-
-  useEffect(() => {
-    if (!terminalVisible || !containerRef.current) return;
-    const container = containerRef.current;
-    const terminal = new XtermTerminal({
-      allowProposedApi: true,
-      convertEol: false,
-      cursorBlink: true,
-      cursorStyle: 'bar',
-      fontFamily: '"JetBrains Mono", ui-monospace, SFMono-Regular, monospace',
-      fontSize: 12,
-      lineHeight: 1.25,
-      scrollback: 5_000,
-      theme: {
-        background: '#070a0b',
-        foreground: '#d7e0df',
-        cursor: '#5eead4',
-        cursorAccent: '#070a0b',
-        selectionBackground: '#164e63',
-        black: '#111827',
-        red: '#fb7185',
-        green: '#4ade80',
-        yellow: '#facc15',
-        blue: '#60a5fa',
-        magenta: '#c084fc',
-        cyan: '#22d3ee',
-        white: '#e5e7eb',
-        brightBlack: '#6b7280',
-        brightRed: '#fda4af',
-        brightGreen: '#86efac',
-        brightYellow: '#fde047',
-        brightBlue: '#93c5fd',
-        brightMagenta: '#d8b4fe',
-        brightCyan: '#67e8f9',
-        brightWhite: '#f9fafb',
-      },
-    });
-    const fitAddon = new FitAddon();
-    terminal.loadAddon(fitAddon);
-    loadProjectTerminalAddons(terminal);
-    terminal.open(container);
-    const webgl = attachProjectTerminalWebgl(terminal, {
-      onFallback: () => {
-        container.dataset.renderer = 'dom';
-      },
-    });
-    container.dataset.renderer = webgl.active ? 'webgl' : 'dom';
-    registerE2eProjectTerminalReader(() => {
-      const active = terminal.buffer?.active;
-      if (!active) return '';
-      const lines: string[] = [];
-      for (let i = 0; i < active.length; i += 1) {
-        const line = active.getLine(i);
-        if (line) lines.push(line.translateToString(true));
-      }
-      return lines.join('\n');
-    });
-    terminalRef.current = terminal;
-    mountedSessionRef.current = useProjectTerminalStore.getState().sessionId;
-    // Allow Shift+Escape to leave the terminal for keyboard users and let core app shortcuts bubble.
-    // On non-macOS, keep plain Ctrl+P inside the PTY for readline previous-history.
-    const isMac = window.lingua?.platform === 'darwin';
-    terminal.attachCustomKeyEventHandler?.(event => {
-      if (event.type !== 'keydown') return true;
-      if (event.key === 'Escape' && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
-        event.preventDefault();
-        // The panel, not its first button: that is Stop while the shell runs, one Enter from killing it.
-        panelRef.current?.focus();
-        return false;
-      }
-      const lower = event.key.toLowerCase();
-      if (isMac) {
-        if (event.metaKey && !event.ctrlKey && !event.altKey && (lower === 'p' || lower === ',')) {
-          return false;
-        }
-      } else if (event.ctrlKey && !event.metaKey && !event.altKey) {
-        if ((lower === 'p' && event.shiftKey) || lower === ',') return false;
-      }
-      return true;
-    });
-
-    // Coalesce high-frequency PTY chunks into one xterm.write() per painted frame
-    // and acknowledge processed characters so main-process flow control can resume.
-    let pendingWrites: string[] = [];
-    let pendingChars = 0;
-    // Written but not yet parsed; xterm drops these callbacks when it is disposed.
-    let inFlightChars = 0;
-    let disposed = false;
-    let writeFrameId: number | null = null;
-    const cancelPendingWrites = () => {
-      if (writeFrameId !== null) {
-        cancelAnimationFrame(writeFrameId);
-        writeFrameId = null;
-      }
-      if (pendingWrites.length > 0) {
-        let droppedChars = 0;
-        for (const chunk of pendingWrites) droppedChars += chunk.length;
-        pendingWrites = [];
-        if (droppedChars > 0) ack(droppedChars);
-      }
-      pendingChars = 0;
-    };
-    const flushWrites = () => {
-      writeFrameId = null;
-      if (pendingWrites.length === 0) return;
-      const batch = pendingWrites.length === 1 ? pendingWrites[0]! : pendingWrites.join('');
-      pendingWrites = [];
-      pendingChars = 0;
-      const batchLength = batch.length;
-      inFlightChars += batchLength;
-      terminal.write(batch, () => {
-        if (disposed) return;
-        inFlightChars -= batchLength;
-        ack(batchLength);
-      });
-    };
-    const enqueueWrite = (data: string) => {
-      pendingWrites.push(data);
-      pendingChars += data.length;
-      if (pendingChars >= MAX_PENDING_WRITE_CHARS) {
-        if (writeFrameId !== null) cancelAnimationFrame(writeFrameId);
-        flushWrites();
-        return;
-      }
-      if (writeFrameId === null) {
-        writeFrameId = requestAnimationFrame(flushWrites);
-      }
-    };
-    cancelPendingWritesRef.current = cancelPendingWrites;
-
-    // Replayed output was acknowledged when it first arrived.
-    const snapshot = projectTerminalStream.readSnapshot();
-    if (snapshot) terminal.write(snapshot);
-    const unsubscribeStream = projectTerminalStream.subscribe(enqueueWrite, cancelPendingWrites);
-
-    const input = terminal.onData(data => {
-      if (useProjectTerminalStore.getState().status === 'running') write(data);
-    });
-
-    const fit = () => {
-      if (
-        !visibleRef.current ||
-        !container.isConnected ||
-        container.clientWidth === 0 ||
-        container.clientHeight === 0
-      ) {
-        return;
-      }
-      try {
-        // A terminal opened while hidden has no cell size until xterm measures it on reveal.
-        if (!fitAddon.proposeDimensions()) return;
-        fitAddon.fit();
-        resize(terminal.cols, terminal.rows);
-      } catch {
-        // The drawer can be between layout frames while it is resized.
-      }
-    };
-    let resizeFrameId: number | null = null;
-    const scheduleFit = () => {
-      if (resizeFrameId !== null) cancelAnimationFrame(resizeFrameId);
-      resizeFrameId = requestAnimationFrame(() => {
-        resizeFrameId = null;
-        fit();
-      });
-    };
-    scheduleFitRef.current = scheduleFit;
-
-    const observer = new ResizeObserver(scheduleFit);
-    observer.observe(container);
-    resizeFrameId = requestAnimationFrame(() => {
-      resizeFrameId = null;
-      fit();
-      if (autoFocusRef.current && visibleRef.current) terminal.focus();
-    });
-    return () => {
-      if (resizeFrameId !== null) cancelAnimationFrame(resizeFrameId);
-      scheduleFitRef.current = null;
-      cancelPendingWrites();
-      cancelPendingWritesRef.current = null;
-      disposed = true;
-      if (inFlightChars > 0) ack(inFlightChars);
-      unsubscribeStream();
-      observer.disconnect();
-      input.dispose();
-      registerE2eProjectTerminalReader(null);
-      delete container.dataset.renderer;
-      webgl.dispose();
-      fitAddon.dispose();
-      terminal.dispose();
-      terminalRef.current = null;
-      mountedSessionRef.current = null;
-    };
-  }, [ack, resize, terminalVisible, write]);
-
-  // If a new session replaces a running/exited one without passing through starting, reset scrollback.
-  useEffect(() => {
-    if (!sessionId || !terminalRef.current) return;
-    if (mountedSessionRef.current !== null && mountedSessionRef.current !== sessionId) {
-      cancelPendingWritesRef.current?.();
-      terminalRef.current.reset?.();
+  // Support legacy single-session test fixtures that seed status/sessionId without sessions[].
+  const effectiveSessions: readonly ProjectTerminalSession[] = useMemo(() => {
+    if (sessions.length > 0) return sessions;
+    if (status === 'starting' || status === 'running' || status === 'exited') {
+      return [
+        {
+          id: DEFAULT_TERMINAL_STREAM_KEY,
+          number: 1,
+          status,
+          sessionId,
+          shellName,
+          exit,
+          error,
+        },
+      ];
     }
-    mountedSessionRef.current = sessionId;
-  }, [sessionId]);
+    return [];
+  }, [error, exit, sessionId, sessions, shellName, status]);
 
-  useEffect(() => {
-    visibleRef.current = visible;
-    if (!visible) return;
-    scheduleFitRef.current?.();
-    if (autoFocusRef.current) terminalRef.current?.focus();
-  }, [visible]);
+  const activeSession =
+    effectiveSessions.find(entry => entry.id === activeSessionId) ??
+    effectiveSessions[0] ??
+    null;
 
-  useEffect(() => {
-    autoFocusRef.current = autoFocus;
-    if (autoFocus && visibleRef.current) terminalRef.current?.focus();
-  }, [autoFocus]);
+  const activeTerminalVisible =
+    activeSession !== null &&
+    (activeSession.status === 'running' || activeSession.status === 'exited');
 
-  if (status === 'idle' || status === 'unavailable' || status === 'error') {
+  const measureCurrentDimensions = useCallback(() => {
+    const activeHost = activeSession
+      ? (paneHandlesRef.current.get(activeSession.id)?.getHostElement() ?? null)
+      : null;
+    const target = activeHost ?? panelRef.current ?? emptyHostRef.current;
+    return estimateInitialDimensions(target, target !== activeHost, appearance.fontSize);
+  }, [activeSession, appearance.fontSize]);
+
+  const handleStart = useCallback(() => {
+    const { cols, rows } = estimateInitialDimensions(emptyHostRef.current, true, appearance.fontSize);
+    void start(binding, cols, rows);
+  }, [appearance.fontSize, binding, start]);
+
+  const handleSelectSession = useCallback(
+    (tabId: string, viaKeyboard: boolean) => {
+      suppressPaneFocusRef.current = viaKeyboard;
+      selectSession(tabId);
+      if (viaKeyboard) {
+        requestAnimationFrame(() => {
+          suppressPaneFocusRef.current = false;
+        });
+      }
+    },
+    [selectSession]
+  );
+
+  const handleCreateSession = useCallback(() => {
+    suppressPaneFocusRef.current = false;
+    const { cols, rows } = measureCurrentDimensions();
+    void createSession(binding, cols, rows);
+  }, [binding, createSession, measureCurrentDimensions]);
+
+  const handleRestartActive = useCallback(() => {
+    if (!activeSession) return;
+    suppressPaneFocusRef.current = false;
+    const { cols, rows } = measureCurrentDimensions();
+    setActiveSearchOpen(false);
+    void restartSession(activeSession.id, binding, cols, rows);
+  }, [activeSession, binding, measureCurrentDimensions, restartSession]);
+
+  const handleCloseTab = useCallback(
+    (tabId: string) => {
+      if (sessions.length === 0) {
+        void stop().then(() => {
+          reset(binding);
+          requestAnimationFrame(() => startButtonRef.current?.focus());
+        });
+        return;
+      }
+      const closingFromTabStrip = tabStripRef.current?.contains(document.activeElement) ?? false;
+      const index = sessions.findIndex(entry => entry.id === tabId);
+      const remaining = sessions.filter(entry => entry.id !== tabId);
+      const survivingId =
+        remaining.length > 0
+          ? remaining[Math.min(Math.max(index, 0), remaining.length - 1)]!.id
+          : null;
+      suppressPaneFocusRef.current = closingFromTabStrip;
+      void closeSession(tabId).then(() => {
+        requestAnimationFrame(() => {
+          if (survivingId) {
+            if (closingFromTabStrip) tabStripRef.current?.focusTab(survivingId);
+            suppressPaneFocusRef.current = false;
+          } else {
+            suppressPaneFocusRef.current = false;
+            startButtonRef.current?.focus();
+          }
+        });
+      });
+    },
+    [binding, closeSession, reset, sessions, stop]
+  );
+
+  const handleOpenSearch = useCallback(() => {
+    if (!activeSession || !activeTerminalVisible) return;
+    paneHandlesRef.current.get(activeSession.id)?.openSearch();
+  }, [activeSession, activeTerminalVisible]);
+
+  const handleClearActive = useCallback(() => {
+    if (!activeSession) return;
+    paneHandlesRef.current.get(activeSession.id)?.clear();
+  }, [activeSession]);
+
+  // Single failed first-start session still shows the full trust-boundary empty screen with its error.
+  const showEmptySurface =
+    effectiveSessions.length === 0 ||
+    (effectiveSessions.length === 1 && effectiveSessions[0]!.status === 'error');
+
+  if (showEmptySurface) {
+    const emptyError = effectiveSessions[0]?.error ?? error;
+    const emptyStatus = effectiveSessions[0]?.status ?? status;
     return (
       <div
         ref={emptyHostRef}
@@ -357,19 +262,20 @@ export function ProjectTerminalPanel({
               <p className="mt-3 rounded-lg border border-warning-border/60 bg-warning-bg px-3 py-2 text-caption leading-5 text-warning-fg">
                 {t('projectTerminal.trustBoundary')}
               </p>
-              {status === 'unavailable' ? (
+              {emptyStatus === 'unavailable' ? (
                 <p className="mt-3 text-caption text-muted">
                   {t('projectTerminal.unavailable')}
                 </p>
-              ) : status === 'error' && error ? (
+              ) : emptyStatus === 'error' && emptyError ? (
                 <p role="alert" className="mt-3 text-caption text-danger">
-                  {t(`projectTerminal.errors.${error}`)}
+                  {t(`projectTerminal.errors.${emptyError}`)}
                 </p>
               ) : null}
               <button
+                ref={startButtonRef}
                 type="button"
                 onClick={handleStart}
-                disabled={status === 'unavailable'}
+                disabled={emptyStatus === 'unavailable'}
                 data-testid="project-terminal-start"
                 className="button-primary mt-4 inline-flex items-center gap-2"
               >
@@ -389,29 +295,75 @@ export function ProjectTerminalPanel({
       tabIndex={-1}
       aria-label={t('projectTerminal.panelLabel')}
       data-testid="project-terminal-panel"
-      className="flex h-full min-h-0 flex-col bg-[#070a0b] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-fg"
+      data-terminal-theme={appearance.id}
+      style={{ backgroundColor: appearance.background }}
+      onKeyDown={event => {
+        if (
+          !activeTerminalVisible ||
+          !activeSession ||
+          event.nativeEvent.isComposing ||
+          event.keyCode === 229
+        ) {
+          return;
+        }
+        const activeHost = paneHandlesRef.current.get(activeSession.id)?.getHostElement();
+        if (activeHost?.contains(event.target as Node)) return;
+        const lower = event.key.toLowerCase();
+        const isTerminalFind = isMac
+          ? event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && lower === 'f'
+          : event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && lower === 'f';
+        if (isTerminalFind) {
+          event.preventDefault();
+          event.stopPropagation();
+          handleOpenSearch();
+        }
+      }}
+      className="flex h-full min-h-0 flex-col focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-fg"
     >
-      <div className="flex min-h-8 shrink-0 flex-wrap items-center gap-x-2.5 bg-bg-inset px-4 text-caption">
-        <h3 className="min-w-0 truncate text-eyebrow font-semibold uppercase tracking-[0.09em] text-fg-subtle">
-          {t('projectTerminal.title', { project: binding.projectName })}
-        </h3>
+      <div className="flex min-h-8 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 bg-bg-inset px-3 text-caption">
+        <TerminalTabStrip
+          ref={tabStripRef}
+          sessions={effectiveSessions}
+          activeSessionId={activeSession!.id}
+          canCreate={Boolean(window.lingua?.projectTerminal)}
+          idPrefix={idPrefix}
+          onSelect={handleSelectSession}
+          onCreate={handleCreateSession}
+          onClose={handleCloseTab}
+        />
         <span
+          role="status"
+          aria-live="polite"
           data-testid="project-terminal-status"
-          className={`shrink-0 ${status === 'running' ? 'text-success-fg' : 'text-fg-muted'}`}
+          className={`shrink-0 ${activeSession!.status === 'running' ? 'text-success-fg' : 'text-fg-muted'}`}
         >
-          {status === 'starting'
+          {activeSession!.status === 'starting'
             ? t('projectTerminal.status.starting')
-            : status === 'running'
-              ? t('projectTerminal.status.running', { shell: shellName ?? '' })
-              : t('projectTerminal.status.exited', {
-                  code: exit?.exitCode ?? '—',
-                })}
+            : activeSession!.status === 'running'
+              ? t('projectTerminal.status.running', { shell: activeSession!.shellName ?? '' })
+              : activeSession!.status === 'error'
+                ? t(`projectTerminal.errors.${activeSession!.error ?? 'spawn-failed'}`)
+                : t('projectTerminal.status.exited', {
+                    code: activeSession!.exit?.exitCode ?? '—',
+                  })}
         </span>
         <div className="ml-auto flex shrink-0 items-center gap-0.5 text-fg-muted">
-          {status === 'running' ? (
+          <button
+            type="button"
+            onClick={handleOpenSearch}
+            disabled={!activeTerminalVisible}
+            aria-expanded={activeSearchOpen}
+            aria-label={t('projectTerminal.search.open')}
+            title={t('projectTerminal.search.open')}
+            className="focus-ring inline-flex h-6 w-6 items-center justify-center rounded hover:bg-bg-panel-alt hover:text-fg-base disabled:opacity-50"
+            data-testid="project-terminal-search-trigger"
+          >
+            <Search size={12} aria-hidden="true" />
+          </button>
+          {activeSession!.status === 'running' ? (
             <button
               type="button"
-              onClick={() => void stop()}
+              onClick={() => void stop(activeSession!.id)}
               aria-label={t('projectTerminal.stop')}
               title={t('projectTerminal.stop')}
               className="focus-ring inline-flex h-6 w-6 items-center justify-center rounded hover:bg-bg-panel-alt hover:text-error-fg"
@@ -422,8 +374,8 @@ export function ProjectTerminalPanel({
           ) : null}
           <button
             type="button"
-            onClick={() => void handleRestart()}
-            disabled={status === 'starting'}
+            onClick={handleRestartActive}
+            disabled={activeSession!.status === 'starting'}
             className="focus-ring h-6 rounded px-1.5 hover:bg-bg-panel-alt hover:text-fg-base disabled:opacity-50"
             data-testid="project-terminal-restart"
           >
@@ -431,20 +383,50 @@ export function ProjectTerminalPanel({
           </button>
           <button
             type="button"
-            onClick={handleClear}
-            className="focus-ring h-6 rounded px-1.5 hover:bg-bg-panel-alt hover:text-fg-base"
+            onClick={handleClearActive}
+            disabled={!activeTerminalVisible}
+            className="focus-ring h-6 rounded px-1.5 hover:bg-bg-panel-alt hover:text-fg-base disabled:opacity-50"
             data-testid="project-terminal-clear"
           >
             {t('projectTerminal.clear')}
           </button>
         </div>
       </div>
-      <div
-        ref={containerRef}
-        aria-keyshortcuts="Shift+Escape"
-        data-testid="project-terminal-xterm"
-        className="min-h-0 flex-1 overflow-hidden px-2 py-1.5"
-      />
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        {effectiveSessions.map(entry => {
+          const isActive = entry.id === activeSession!.id;
+          return (
+            <div
+              key={entry.id}
+              id={`${idPrefix}-panel-${entry.id}`}
+              role="tabpanel"
+              aria-labelledby={`${idPrefix}-tab-${entry.id}`}
+              hidden={!isActive}
+              className={isActive ? 'flex min-h-0 flex-1 overflow-hidden' : 'hidden'}
+            >
+              <TerminalSessionPane
+                ref={handle => {
+                  if (handle) paneHandlesRef.current.set(entry.id, handle);
+                  else paneHandlesRef.current.delete(entry.id);
+                }}
+                session={entry}
+                appearance={appearance}
+                active={isActive}
+                visible={visible}
+                autoFocus={autoFocus}
+                isMac={isMac}
+                panelRef={panelRef}
+                suppressFocusRef={suppressPaneFocusRef}
+                onSearchOpenChange={isActive ? setActiveSearchOpen : undefined}
+                onRestart={() => {
+                  const { cols, rows } = measureCurrentDimensions();
+                  void restartSession(entry.id, binding, cols, rows);
+                }}
+              />
+            </div>
+          );
+        })}
+      </div>
     </section>
   );
 }

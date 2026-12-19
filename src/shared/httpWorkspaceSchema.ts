@@ -325,6 +325,12 @@ export interface HttpRequestV1 {
   chainRules?: Partial<Record<string, HttpChainRule>>;
   /** The response later ones are compared to; absent when Snapshot is off. */
   snapshot?: HttpResponseSnapshot;
+  /** Relative `.lingua/http/*.json` source path when synced with a project; updates re-sync in place. */
+  projectSourcePath?: string;
+  /** Project root identifier owning `projectSourcePath`, so separate projects never collide. */
+  projectSourceRoot?: string;
+  /** Deterministic fingerprint of the last synced secret-blanked disk file for 3-way re-import checks. */
+  projectSourceHash?: string;
   /** ISO timestamp (millisecond precision). */
   createdAt: string;
   updatedAt: string;
