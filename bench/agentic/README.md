@@ -10,7 +10,7 @@ reference solution.
 | Condition | What the agent gets |
 | --- | --- |
 | `shell` | The case and the host toolchains. A `lingua` stub that exits 127 shadows any installed CLI. |
-| `lingua` | The same, plus `lingua` on `PATH` pointing at this checkout's `dist/cli/lingua.cjs`, and the skill: `--plugin-dir skills` for Claude Code, `.agents/skills/lingua-verify` in the work tree for Codex. For cases with `"workbench": true`, the runner also starts the real Local MCP server with a per-run `0600` session file wired through `lingua mcp`. |
+| `lingua` | The same, plus `lingua` on `PATH` pointing at this checkout's `dist/cli/lingua.cjs`, and the skill: `--plugin-dir skills` for Claude Code, `.agents/skills/lingua-verify` in the work tree for Codex and `agy`, or `--skill-file` for `openai-compat`. For cases with `"workbench": true`, the runner also starts the real Local MCP server with a per-run `0600` session file wired through `lingua mcp`. |
 
 The prompt is identical in both conditions. The benchmark measures whether the
 agent chooses Lingua, not whether it can be told to.
@@ -30,9 +30,16 @@ Suites:
 - `mcp`: cases whose failing input or paused debugger frame lives in the workbench (`workbench.json`), exposed via the real Local MCP server in the `lingua` condition. The `shell` condition gets the same evidence as plain files from `evidence/`, so both conditions can pass; prompts may not name either channel (`check` rejects them).
 - `control`: self-contained negative-control case runnable directly with host tools.
 
-Filters: `--agent claude,codex`, `--condition shell,lingua`, `--suite <name>`,
-`--case <id,id>`, `--reps <n>`, `--model <id>`, `--timeout-min <n>` (default 15).
+Filters: `--agent claude,codex,agy,openai-compat` (defaults to `claude,codex`), `--condition shell,lingua`, `--suite <name>`,
+`--case <id,id>`, `--reps <n>`, `--model <id>`, `--base-url <url>` (default `http://127.0.0.1:11434/v1` for `openai-compat`),
+`--api-key-env <name>` (default `OPENAI_API_KEY`), `--timeout-min <n>` (default 15).
 `--keep` leaves the work trees under `~/.cache/lingua-bench/<run>` for inspection.
+
+Open-weight example (Ollama or any OpenAI-compatible server):
+
+```bash
+pnpm run bench:agentic run --agent openai-compat --model qwen3-coder:30b --base-url http://127.0.0.1:11434/v1 --suite mcp --reps 3
+```
 
 Each run copies the case into a fresh git repository outside this checkout, so
 the agent never sees Lingua's own `CLAUDE.md` or `AGENTS.md`, the verifier or

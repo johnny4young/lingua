@@ -6,8 +6,10 @@ import path from 'node:path';
 
 import { parse as parseToml } from 'smol-toml';
 
-export const AGENTS = ['claude', 'codex'];
+export const DEFAULT_AGENTS = ['claude', 'codex'];
+export const AGENTS = ['claude', 'codex', 'agy', 'openai-compat'];
 export const CONDITIONS = ['shell', 'lingua'];
+const DEFAULT_AGY_MODEL = 'gemini-4-neon-medium';
 const CASE_ID = /^[a-z0-9][a-z0-9-]*$/u;
 const LINGUA_CALL = /(^|[\s;&|(`'"])lingua(\s|$)/u;
 // A name of its own, so a user's `lingua` entry (often url-based) never merges into the bench server.
@@ -102,9 +104,9 @@ export function buildMatrix(cases, { agents, conditions, reps, suite, caseIds })
 }
 
 /**
- * Command line for one headless agent run. Both agents get the same prompt;
- * only the lingua condition adds the skill (Claude through --plugin-dir, Codex
- * through the work tree's .agents/skills copy made by the runner).
+ * Command line for one headless agent run. All agents get the same prompt;
+ * only the lingua condition adds the skill (Claude through --plugin-dir,
+ * Codex and agy through work-tree .agents/ copies, openai-compat via --skill-file).
  */
 export function agentCommand({
   agent,
@@ -116,6 +118,9 @@ export function agentCommand({
   bare,
   codexMcpServers = [],
   mcpBridge,
+  baseUrl,
+  apiKeyEnv,
+  openAiAgentScript,
 }) {
   if (agent === 'claude') {
     const allowedTools = mcpBridge
@@ -174,6 +179,44 @@ export function agentCommand({
     if (model) args.push('--model', model);
     args.push('--', prompt);
     return { command: 'codex', args };
+  }
+  if (agent === 'agy') {
+    const args = [
+      '-p',
+      prompt,
+      '--model',
+      model || DEFAULT_AGY_MODEL,
+      '--output-format',
+      'stream-json',
+      '--no-server',
+      '--dangerously-skip-permissions',
+    ];
+    return { command: 'agy', args };
+  }
+  if (agent === 'openai-compat') {
+    const args = [
+      openAiAgentScript,
+      '--model',
+      model || '',
+      '--cwd',
+      workDir,
+      '--prompt',
+      prompt,
+      ...(baseUrl ? ['--base-url', baseUrl] : []),
+      ...(apiKeyEnv ? ['--api-key-env', apiKeyEnv] : []),
+      ...(condition === 'lingua' ? ['--skill-file', path.join(skillsDir, 'lingua-verify/SKILL.md')] : []),
+      ...(mcpBridge
+        ? [
+            '--mcp-node',
+            mcpBridge.nodePath,
+            '--mcp-cli',
+            mcpBridge.cliBundle,
+            '--mcp-session-file',
+            mcpBridge.sessionFile,
+          ]
+        : []),
+    ];
+    return { command: process.execPath, args };
   }
   throw new Error(`Unknown agent ${agent}`);
 }
@@ -253,6 +296,58 @@ export function codexMetrics(stdout) {
     if (event.type === 'turn.failed' || event.type === 'error') metrics.agentError = true;
   }
   metrics.agentTurns = turns;
+  return metrics;
+}
+
+/** Tool calls, lingua calls, mcp calls and tokens from `agy -p --output-format stream-json`. */
+export function agyMetrics(stdout) {
+  const metrics = emptyMetrics();
+  for (const event of parseLines(stdout)) {
+    if (event.event === 'init' && typeof event.init?.model === 'string') {
+      metrics.model = event.init.model;
+    }
+    const update = event.event === 'step_update' ? event.step_update : null;
+    if (update?.state === 'DONE' && update.step_type === 'tool') {
+      metrics.toolCalls += 1;
+      const params = update.tool_info?.parameters ?? {};
+      if (update.tool_name === 'call_mcp_tool') {
+        const server = typeof params.ServerName === 'string' ? params.ServerName : '';
+        if (server === 'lingua' || server.endsWith('_lingua')) {
+          metrics.mcpCalls += 1;
+          metrics.linguaCalls += 1;
+        }
+      } else if (update.tool_name === 'run_command') {
+        const command = params.CommandLine ?? params.command;
+        if (typeof command === 'string' && LINGUA_CALL.test(command)) metrics.linguaCalls += 1;
+      }
+    }
+    if (event.event === 'result' && event.result) {
+      const usage = event.result.usage ?? {};
+      metrics.inputTokens = (usage.input_tokens ?? 0) + (usage.cache_read_tokens ?? 0);
+      metrics.outputTokens = usage.output_tokens ?? 0;
+      metrics.agentTurns = typeof event.result.num_turns === 'number' ? event.result.num_turns : null;
+      metrics.agentError = event.result.status !== 'SUCCESS';
+    }
+  }
+  return metrics;
+}
+
+/** Summary metrics emitted by `scripts/lib/benchOpenAiAgent.mjs`. */
+export function openAiCompatMetrics(stdout) {
+  const metrics = emptyMetrics();
+  for (const event of parseLines(stdout)) {
+    if (event.event === 'init' && typeof event.model === 'string') metrics.model = event.model;
+    if (event.event === 'result') {
+      if (typeof event.model === 'string') metrics.model = event.model;
+      metrics.toolCalls = event.toolCalls ?? 0;
+      metrics.linguaCalls = event.linguaCalls ?? 0;
+      metrics.mcpCalls = event.mcpCalls ?? 0;
+      metrics.inputTokens = event.inputTokens ?? 0;
+      metrics.outputTokens = event.outputTokens ?? 0;
+      metrics.agentTurns = typeof event.agentTurns === 'number' ? event.agentTurns : null;
+      metrics.agentError = event.agentError === true;
+    }
+  }
   return metrics;
 }
 

@@ -199,10 +199,10 @@ describe('lingua mcp stdio bridge', () => {
     await expect(bridgeDone).resolves.toBe(CLI_EXIT_CODES.ok);
   });
 
-  it('forwards SEP-2243 HTTP headers for MCP 2026-07-28 requests and returns -32601 on stopped server/discover', async () => {
+  it('serves native MCP 2026-07-28 stopped discovery and forwards SEP-2243 HTTP headers when live', async () => {
     const input = new PassThrough();
     const { io, nextJson } = collectIo();
-    const bridgeDone = runMcpBridgeCommand({ sessionFile, cliVersion: '2.6.0-test' }, io, input);
+    const bridgeDone = runMcpBridgeCommand({ sessionFile, cliVersion: '2.7.0-test' }, io, input);
 
     const modernMeta = {
       'io.modelcontextprotocol/protocolVersion': '2026-07-28',
@@ -210,9 +210,34 @@ describe('lingua mcp stdio bridge', () => {
       'io.modelcontextprotocol/clientCapabilities': {},
     };
 
-    // Stopped mode returns -32601 so modern clients fall back to initialize.
+    // Stopped mode answers server/discover natively and stamps _meta on modern responses.
     input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'server/discover', params: { _meta: modernMeta } })}\n`);
-    await expect(nextJson()).resolves.toMatchObject({ jsonrpc: '2.0', id: 1, error: { code: -32601 } });
+    await expect(nextJson()).resolves.toMatchObject({
+      jsonrpc: '2.0',
+      id: 1,
+      result: {
+        supportedVersions: ['2026-07-28'],
+        capabilities: { tools: { listChanged: true } },
+        resultType: 'complete',
+        ttlMs: 0,
+        cacheScope: 'private',
+        _meta: {
+          'io.modelcontextprotocol/serverInfo': { name: 'lingua-mcp-bridge', version: '2.7.0-test' },
+        },
+      },
+    });
+
+    input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'tools/list', params: { _meta: modernMeta } })}\n`);
+    await expect(nextJson()).resolves.toMatchObject({
+      jsonrpc: '2.0',
+      id: 10,
+      result: {
+        tools: [{ name: 'lingua_status' }],
+        _meta: {
+          'io.modelcontextprotocol/serverInfo': { name: 'lingua-mcp-bridge', version: '2.7.0-test' },
+        },
+      },
+    });
 
     const cap = mintRootCapability(workspace);
     const started = await startLocalMcpServer({

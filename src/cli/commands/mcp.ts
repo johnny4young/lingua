@@ -133,6 +133,26 @@ function stoppedErrorResult(message: string) {
   };
 }
 
+const STOPPED_INSTRUCTIONS =
+  'Lingua Desktop Local MCP server is currently stopped. Start it in Lingua Desktop under Settings > Integrations > Local MCP server, then retry tool calls (no bridge restart needed).';
+
+function isModernProtocolRequest(params: unknown): boolean {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return false;
+  const meta = (params as Record<string, unknown>)._meta;
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return false;
+  const version = (meta as Record<string, unknown>)[PROTOCOL_VERSION_META_KEY];
+  return typeof version === 'string' && version.length > 0;
+}
+
+function stoppedMeta(params: unknown, cliVersion: string): Record<string, unknown> {
+  if (!isModernProtocolRequest(params)) return {};
+  return {
+    _meta: {
+      'io.modelcontextprotocol/serverInfo': { name: 'lingua-mcp-bridge', version: cliVersion },
+    },
+  };
+}
+
 function handleStoppedRequest(
   id: unknown,
   method: string,
@@ -151,8 +171,7 @@ function handleStoppedRequest(
         protocolVersion: requestedVersion,
         capabilities: { tools: { listChanged: true } },
         serverInfo: { name: 'lingua-mcp-bridge', version: cliVersion },
-        instructions:
-          'Lingua Desktop Local MCP server is currently stopped. Start it in Lingua Desktop under Settings > Integrations > Local MCP server, then retry tool calls (no bridge restart needed).',
+        instructions: STOPPED_INSTRUCTIONS,
       },
     });
   }
@@ -160,17 +179,27 @@ function handleStoppedRequest(
     return JSON.stringify({
       jsonrpc: '2.0',
       id,
-      error: { code: -32601, message: 'Method not found' },
+      result: {
+        supportedVersions: ['2026-07-28'],
+        capabilities: { tools: { listChanged: true } },
+        instructions: STOPPED_INSTRUCTIONS,
+        resultType: 'complete',
+        ttlMs: 0,
+        cacheScope: 'private',
+        _meta: {
+          'io.modelcontextprotocol/serverInfo': { name: 'lingua-mcp-bridge', version: cliVersion },
+        },
+      },
     });
   }
   if (method === 'ping') {
-    return JSON.stringify({ jsonrpc: '2.0', id, result: {} });
+    return JSON.stringify({ jsonrpc: '2.0', id, result: { ...stoppedMeta(params, cliVersion) } });
   }
   if (method === 'tools/list') {
     return JSON.stringify({
       jsonrpc: '2.0',
       id,
-      result: { tools: [LINGUA_STATUS_TOOL] },
+      result: { tools: [LINGUA_STATUS_TOOL], ...stoppedMeta(params, cliVersion) },
     });
   }
   if (method === 'tools/call') {
@@ -193,15 +222,19 @@ function handleStoppedRequest(
               }),
             },
           ],
+          ...stoppedMeta(params, cliVersion),
         },
       });
     }
     return JSON.stringify({
       jsonrpc: '2.0',
       id,
-      result: stoppedErrorResult(
-        'Lingua Desktop Local MCP server is not running. Start it in Settings > Integrations > Local MCP server and try again.'
-      ),
+      result: {
+        ...stoppedErrorResult(
+          'Lingua Desktop Local MCP server is not running. Start it in Settings > Integrations > Local MCP server and try again.'
+        ),
+        ...stoppedMeta(params, cliVersion),
+      },
     });
   }
   return JSON.stringify({
