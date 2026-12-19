@@ -7,6 +7,8 @@ The format follows Keep a Changelog and groups changes by release.
 ## [Unreleased]
 
 ### Added
+- `lingua mcp` answers MCP `2026-07-28` `server/discover` natively while Desktop sharing is stopped and gives modern stopped responses the `resultType`, list cache hint and `_meta` server info that `2026-07-28` clients require, so they stay on `2026-07-28` without downgrading.
+- `bench:agentic` adds model-agnostic drivers for Antigravity CLI (`--agent agy`, defaulting to `gemini-4-neon-medium`) and OpenAI-compatible endpoints such as Ollama/vLLM (`--agent openai-compat --model <id> --base-url <url>`).
 - Settings › Integrations › Local MCP server adds one-click `Claude Code (stdio)` and `Codex (stdio)` copy buttons for zero-reconfig `lingua mcp` setup, and the Desktop status bar shows a live `MCP` / `MCP · <count>` pill while the local server is running (clicking opens Settings › Integrations › Local MCP server).
 - `lingua-verify` Agent Skill documents `lingua capabilities --json` and Desktop MCP workbench tool preference (`lingua_workbench`, `lingua_read_tab`, `lingua_tests`).
 - `bench:agentic` adds live Local MCP workbench fixture cases (`mcp-march-orders`, `mcp-paused-discount`) and a negative-control case (`neg-py-dedupe`), plus `mcpCalls` reporting.
@@ -15,7 +17,8 @@ The format follows Keep a Changelog and groups changes by release.
 - Settings › Integrations › Local MCP server can also share your open tabs and their latest runs (a separate opt-in): `lingua_workbench` lists tabs, and `lingua_read_tab` returns a tab's paused debugger frame, unsaved buffer (with optional `sections` and `startLine`/`endLine` slicing), notebook cells, and its last run's `stale` flag, diagnostics, stdin, arguments, error, console and inline values, wrapped in a redacted read-only evidence envelope. Copy Claude Code and Copy Codex command buttons configure those clients against the local session endpoint.
 
 ### Fixed
-- `lingua mcp` forwards SEP-2243 HTTP headers (`MCP-Protocol-Version`, `Mcp-Method`, and `Mcp-Name`) for MCP `2026-07-28` requests (and returns `-32601` for `server/discover` when Desktop sharing is stopped), fixing interoperability with Codex CLI `0.178+`.
+- `lingua mcp` forwards SEP-2243 HTTP headers (`MCP-Protocol-Version`, `Mcp-Method`, and `Mcp-Name`) for MCP `2026-07-28` requests, fixing interoperability with Codex CLI `0.178+`.
+- `lingua mcp` answers MCP `2026-07-28` `subscriptions/listen` itself and sends tool list changes on that subscription, instead of forwarding it to Desktop, where the open stream stalled the bridge for 30 seconds and marked Desktop as stopped.
 
 ## [2.7.0] — 2026-12-18
 

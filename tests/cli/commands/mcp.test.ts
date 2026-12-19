@@ -199,10 +199,10 @@ describe('lingua mcp stdio bridge', () => {
     await expect(bridgeDone).resolves.toBe(CLI_EXIT_CODES.ok);
   });
 
-  it('forwards SEP-2243 HTTP headers for MCP 2026-07-28 requests and returns -32601 on stopped server/discover', async () => {
+  it('serves native MCP 2026-07-28 stopped discovery and forwards SEP-2243 HTTP headers when live', async () => {
     const input = new PassThrough();
     const { io, nextJson } = collectIo();
-    const bridgeDone = runMcpBridgeCommand({ sessionFile, cliVersion: '2.6.0-test' }, io, input);
+    const bridgeDone = runMcpBridgeCommand({ sessionFile, cliVersion: '2.7.0-test' }, io, input);
 
     const modernMeta = {
       'io.modelcontextprotocol/protocolVersion': '2026-07-28',
@@ -210,9 +210,37 @@ describe('lingua mcp stdio bridge', () => {
       'io.modelcontextprotocol/clientCapabilities': {},
     };
 
-    // Stopped mode returns -32601 so modern clients fall back to initialize.
+    // Stopped mode answers server/discover natively and stamps _meta on modern responses.
     input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'server/discover', params: { _meta: modernMeta } })}\n`);
-    await expect(nextJson()).resolves.toMatchObject({ jsonrpc: '2.0', id: 1, error: { code: -32601 } });
+    await expect(nextJson()).resolves.toMatchObject({
+      jsonrpc: '2.0',
+      id: 1,
+      result: {
+        supportedVersions: ['2026-07-28'],
+        capabilities: { tools: { listChanged: true } },
+        resultType: 'complete',
+        ttlMs: 0,
+        cacheScope: 'private',
+        _meta: {
+          'io.modelcontextprotocol/serverInfo': { name: 'lingua-mcp-bridge', version: '2.7.0-test' },
+        },
+      },
+    });
+
+    input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'tools/list', params: { _meta: modernMeta } })}\n`);
+    await expect(nextJson()).resolves.toMatchObject({
+      jsonrpc: '2.0',
+      id: 10,
+      result: {
+        tools: [{ name: 'lingua_status' }],
+        resultType: 'complete',
+        ttlMs: 0,
+        cacheScope: 'private',
+        _meta: {
+          'io.modelcontextprotocol/serverInfo': { name: 'lingua-mcp-bridge', version: '2.7.0-test' },
+        },
+      },
+    });
 
     const cap = mintRootCapability(workspace);
     const started = await startLocalMcpServer({
@@ -274,6 +302,57 @@ describe('lingua mcp stdio bridge', () => {
       expect(legacyCallHeaders['mcp-protocol-version']).toBeUndefined();
       expect(legacyCallHeaders['mcp-method']).toBeUndefined();
       expect(legacyCallHeaders['mcp-name']).toBeUndefined();
+    } finally {
+      fetchSpy.mockRestore();
+      input.end();
+      await expect(bridgeDone).resolves.toBe(CLI_EXIT_CODES.ok);
+    }
+  });
+
+  it('holds subscriptions/listen in the bridge and stamps list_changed when Desktop starts', async () => {
+    const input = new PassThrough();
+    const { io, nextJson } = collectIo();
+    const bridgeDone = runMcpBridgeCommand({ sessionFile, cliVersion: '2.7.0-test' }, io, input);
+    const _meta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' };
+    const send = (message: Record<string, unknown>) => input.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+    const subscriptionMeta = (id: number) => ({ 'io.modelcontextprotocol/subscriptionId': id });
+
+    send({ id: 1, method: 'subscriptions/listen', params: { notifications: { toolsListChanged: true }, _meta } });
+    await expect(nextJson()).resolves.toEqual({
+      jsonrpc: '2.0',
+      method: 'notifications/subscriptions/acknowledged',
+      params: { notifications: { toolsListChanged: true }, _meta: subscriptionMeta(1) },
+    });
+    send({ id: 2, method: 'tools/list', params: { _meta } });
+    await expect(nextJson()).resolves.toMatchObject({ id: 2, result: { tools: [{ name: 'lingua_status' }] } });
+
+    const cap = mintRootCapability(workspace);
+    const started = await startLocalMcpServer({
+      rootId: cap.rootId,
+      ownerId: 203,
+      appVersion: '2.7.0-test',
+      acknowledged: true,
+      isOwnerAlive: () => true,
+      onStateChanged: vi.fn(),
+      sessionFilePath: sessionFile,
+    });
+    expect(started.ok).toBe(true);
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      send({ id: 3, method: 'tools/list', params: { _meta } });
+      await expect(nextJson()).resolves.toMatchObject({ id: 3 });
+      await expect(nextJson()).resolves.toEqual({
+        jsonrpc: '2.0',
+        method: 'notifications/tools/list_changed',
+        params: { _meta: subscriptionMeta(1) },
+      });
+
+      // A second listen while Desktop runs is answered locally, never held open over HTTP.
+      send({ id: 4, method: 'subscriptions/listen', params: { notifications: { promptsListChanged: true }, _meta } });
+      await expect(nextJson()).resolves.toMatchObject({ method: 'notifications/subscriptions/acknowledged', params: { notifications: {} } });
+      await expect(nextJson()).resolves.toMatchObject({ id: 4, result: { resultType: 'complete', _meta: subscriptionMeta(4) } });
+      expect(fetchSpy.mock.calls.some(([, init]) => String(init?.body).includes('subscriptions/listen'))).toBe(false);
     } finally {
       fetchSpy.mockRestore();
       input.end();

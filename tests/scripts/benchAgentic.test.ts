@@ -1,19 +1,36 @@
+import { spawn } from 'node:child_process';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { createServer } from 'node:http';
+import { createServer as createNetServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   agentCommand,
+  agyMetrics,
   buildMatrix,
   claudeMetrics,
   codexMcpServerNames,
   codexMetrics,
   loadCases,
+  openAiCompatMetrics,
+  prepareAgyHome,
   stagedFolders,
   summarize,
 } from '../../scripts/lib/benchAgentic.mjs';
+import { disposeBenchMcpBundle, startBenchMcpFixture } from '../../scripts/lib/benchMcpFixture.mjs';
+import { runWorkspaceTool } from '../../scripts/lib/benchWorkspaceTools.mjs';
 
 const repoRoot = path.resolve(__dirname, '../..');
 const casesDir = path.join(repoRoot, 'bench/agentic/cases');
@@ -218,6 +235,49 @@ describe('agentic benchmark commands', () => {
     expect(codex.args).toContain('mcp_servers.lingua_bench.enabled=true');
   });
 
+  it('builds agy and openai-compat commands with model defaults and skill/MCP wiring', () => {
+    const agy = agentCommand({ ...base, agent: 'agy', condition: 'lingua' });
+    expect(agy.command).toBe('agy');
+    expect(agy.args).toEqual(
+      expect.arrayContaining(['-p', 'Fix it', '--model', 'gemini-4-neon-medium', '--output-format', 'stream-json', '--no-server', '--sandbox'])
+    );
+
+    const openAi = agentCommand({
+      ...base,
+      agent: 'openai-compat',
+      condition: 'lingua',
+      model: 'qwen3-coder',
+      baseUrl: 'http://127.0.0.1:11434/v1',
+      openAiAgentScript: '/repo/scripts/lib/benchOpenAiAgent.mjs',
+      mcpBridge: { nodePath: '/node', cliBundle: '/cli.cjs', sessionFile: '/tmp/s.json' },
+    });
+    expect(openAi.command).toBe(process.execPath);
+    expect(openAi.args).toEqual(
+      expect.arrayContaining([
+        '/repo/scripts/lib/benchOpenAiAgent.mjs',
+        '--model',
+        'qwen3-coder',
+        '--base-url',
+        'http://127.0.0.1:11434/v1',
+        '--skill-file',
+        '/repo/skills/lingua-verify/SKILL.md',
+        '--mcp-session-file',
+        '/tmp/s.json',
+      ])
+    );
+  });
+
+  it('gives agy a scratch HOME so user MCP servers, memory and conversations stay out of runs', () => {
+    const runDir = tempCases();
+    const realHome = tempCases();
+    const env = prepareAgyHome(runDir, realHome);
+    expect(env).toEqual({ HOME: path.join(runDir, 'agy-home') });
+    expect(readdirSync(env.HOME)).toEqual(['Library']);
+    // Only the keychain is shared, so the stored sign-in still works.
+    expect(readdirSync(path.join(env.HOME, 'Library'))).toEqual(['Keychains']);
+    expect(readlinkSync(path.join(env.HOME, 'Library/Keychains'))).toBe(path.join(realHome, 'Library/Keychains'));
+  });
+
   it('finds every Codex MCP server however config.toml declares it', () => {
     const config = [
       'model = "gpt-5"',
@@ -316,6 +376,113 @@ describe('agentic benchmark metrics', () => {
     });
   });
 
+  it('reads tool calls, mcp calls and tokens from agy stream-json and openai-compat summaries', () => {
+    const agyStdout = jsonl(
+      { event: 'init', init: { model: 'gemini-4-neon-medium' } },
+      {
+        event: 'step_update',
+        step_update: {
+          state: 'DONE',
+          step_type: 'tool',
+          tool_name: 'call_mcp_tool',
+          tool_info: { parameters: { ServerName: 'lingua-bench_lingua_bench', ToolName: 'lingua_read_tab' } },
+        },
+      },
+      {
+        event: 'step_update',
+        step_update: {
+          state: 'DONE',
+          step_type: 'tool',
+          tool_name: 'run_command',
+          tool_info: { parameters: { CommandLine: 'lingua capabilities --json' } },
+        },
+      },
+      {
+        event: 'step_update',
+        step_update: {
+          state: 'DONE',
+          step_type: 'tool',
+          tool_name: 'call_mcp_tool',
+          tool_info: { parameters: { ServerName: 'lingua', ToolName: 'lingua_read_tab' } },
+        },
+      },
+      {
+        event: 'result',
+        result: {
+          status: 'SUCCESS',
+          num_turns: 2,
+          usage: { input_tokens: 1000, cache_read_tokens: 400, output_tokens: 120 },
+        },
+      }
+    );
+    expect(agyMetrics(agyStdout)).toEqual({
+      model: 'gemini-4-neon-medium',
+      toolCalls: 3,
+      linguaCalls: 2,
+      mcpCalls: 1,
+      inputTokens: 1400,
+      outputTokens: 120,
+      costUsd: null,
+      agentTurns: 2,
+      agentError: false,
+    });
+
+    const openAiStdout = jsonl(
+      { event: 'init', model: 'qwen3-coder' },
+      {
+        event: 'result',
+        model: 'qwen3-coder',
+        toolCalls: 4,
+        linguaCalls: 2,
+        mcpCalls: 1,
+        inputTokens: 900,
+        outputTokens: 80,
+        agentTurns: 3,
+        agentError: false,
+      }
+    );
+    expect(openAiCompatMetrics(openAiStdout)).toMatchObject({
+      model: 'qwen3-coder',
+      toolCalls: 4,
+      linguaCalls: 2,
+      mcpCalls: 1,
+      inputTokens: 900,
+      outputTokens: 80,
+      agentTurns: 3,
+      agentError: false,
+    });
+
+    // A run that dies before its result event is a failure, not a clean tool-free attempt.
+    const crashed = jsonl(
+      { event: 'init', model: 'qwen3-coder' },
+      { event: 'turn', turn: 1, promptTokens: 100, completionTokens: 20 },
+      { event: 'tool_call', name: 'lingua_read_tab', isMcp: true, isLingua: true }
+    );
+    expect(openAiCompatMetrics(crashed)).toMatchObject({
+      toolCalls: 1,
+      linguaCalls: 1,
+      mcpCalls: 1,
+      inputTokens: 100,
+      outputTokens: 20,
+      agentTurns: 1,
+      agentError: true,
+    });
+    expect(agyMetrics(jsonl({ event: 'init', init: { model: 'gemini-4-neon-medium' } })).agentError).toBe(true);
+    const userServerOnly = jsonl(
+      {
+        event: 'step_update',
+        step_update: {
+          state: 'DONE',
+          step_type: 'tool',
+          tool_name: 'call_mcp_tool',
+          tool_info: { parameters: { ServerName: 'lingua', ToolName: 'lingua_read_tab' } },
+        },
+      },
+      { event: 'result', result: { status: 'SUCCESS', usage: {} } }
+    );
+    expect(agyMetrics(userServerOnly)).toMatchObject({ toolCalls: 1, mcpCalls: 0, linguaCalls: 0 });
+  });
+
   it('does not count a path or word that only contains lingua', () => {
     const stdout = jsonl({
       type: 'item.completed',
@@ -323,6 +490,84 @@ describe('agentic benchmark metrics', () => {
     });
     expect(codexMetrics(stdout).linguaCalls).toBe(0);
   });
+});
+
+describe('openai-compat workspace tools', () => {
+  // Under the repo, not the OS temp dir, which run_command may write like Codex's workspace-write.
+  function sandboxRoots(): { work: string; outside: string } {
+    const base = mkdtempSync(path.join(repoRoot, '.tmp-bench-tools-'));
+    temps.push(base);
+    const work = path.join(base, 'work');
+    const outside = path.join(base, 'outside');
+    mkdirSync(work);
+    mkdirSync(outside);
+    writeFileSync(path.join(outside, 'secret.txt'), 'secret', 'utf8');
+    return { work, outside };
+  }
+
+  it.skipIf(process.platform === 'win32')('keeps file tools inside the workspace through relative, absolute, symlinked and special paths', async () => {
+    const { work, outside } = sandboxRoots();
+    symlinkSync(path.join(outside, 'secret.txt'), path.join(work, 'link.txt'));
+    symlinkSync(outside, path.join(work, 'linkdir'));
+    symlinkSync(path.join(outside, 'planted.txt'), path.join(work, 'dangling.txt'));
+
+    for (const [name, args] of [
+      ['read_file', { path: '../outside/secret.txt' }],
+      ['read_file', { path: path.join(outside, 'secret.txt') }],
+      ['read_file', { path: 'link.txt' }],
+      ['list_files', { dir: 'linkdir' }],
+      ['write_file', { path: 'linkdir/planted.txt', content: 'x' }],
+      ['write_file', { path: 'linkdir/nested/planted.txt', content: 'x' }],
+      ['write_file', { path: 'dangling.txt', content: 'x' }],
+    ] as const) {
+      await expect(runWorkspaceTool(work, name, args), `${name} ${JSON.stringify(args)}`).rejects.toThrow(/escapes workspace/u);
+    }
+    expect(readdirSync(outside)).toEqual(['secret.txt']);
+
+    spawnSync('mkfifo', [path.join(work, 'pipe')]);
+    await expect(runWorkspaceTool(work, 'read_file', { path: 'pipe' })).rejects.toThrow(/Not a regular file/u);
+    rmSync(path.join(work, 'pipe'));
+
+    await expect(runWorkspaceTool(work, 'write_file', { path: 'src/ok.txt', content: 'fine' })).resolves.toBe('Wrote src/ok.txt');
+    await expect(runWorkspaceTool(work, 'read_file', { path: 'src/ok.txt' })).resolves.toBe('fine');
+    await expect(runWorkspaceTool(work, 'list_files', {})).resolves.toBe('src/ok.txt');
+  });
+
+  it.skipIf(process.platform !== 'darwin')(
+    'confines run_command reads, writes, env, sockets and background children to the work tree',
+    async () => {
+      const { work, outside } = sandboxRoots();
+      const socketPath = path.join(mkdtempSync(path.join(os.tmpdir(), 'bench-sock-')), 's');
+      temps.push(path.dirname(socketPath));
+      const server = createNetServer(socket => socket.end('reached\n'));
+      await new Promise<void>(resolve => server.listen(socketPath, resolve));
+      vi.stubEnv('BENCH_TEST_TOKEN', 'ghp-test');
+      try {
+        const started = Date.now();
+        const output = await runWorkspaceTool(work, 'run_command', {
+          command: [
+            'touch inside.txt',
+            'echo "token=$BENCH_TEST_TOKEN"',
+            'cat ../outside/secret.txt',
+            'touch ../outside/escaped.txt',
+            `nc -U ${socketPath} </dev/null`,
+            '(sleep 1; touch late.txt) &',
+          ].join('; '),
+        });
+        expect(Date.now() - started).toBeLessThan(900);
+        expect(output).toContain('token=\n');
+        expect(output).not.toContain('secret\n');
+        expect(output).not.toContain('reached');
+      } finally {
+        vi.unstubAllEnvs();
+        server.close();
+      }
+      await new Promise(resolve => setTimeout(resolve, 1_500));
+      expect(existsSync(path.join(work, 'inside.txt'))).toBe(true);
+      expect(existsSync(path.join(work, 'late.txt'))).toBe(false);
+      expect(readdirSync(outside)).toEqual(['secret.txt']);
+    }
+  );
 });
 
 describe('agentic benchmark summary', () => {
@@ -360,6 +605,16 @@ describe('agentic benchmark CLI', () => {
     expect(result.stderr).toContain('no case matches the filters');
   });
 
+  it('refuses to share one --model between openai-compat and other agents', () => {
+    const result = spawnSync(
+      process.execPath,
+      [script, 'run', '--agent', 'claude,openai-compat', '--model', 'qwen3-coder:30b', '--dry-run'],
+      { encoding: 'utf8' }
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('run openai-compat on its own');
+  });
+
   it('fails when a report has no records', () => {
     const empty = path.join(tempCases(), 'empty.jsonl');
     writeFileSync(empty, '');
@@ -381,6 +636,131 @@ describe('agentic benchmark CLI', () => {
     expect(result.status).toBe(0);
     expect(result.stdout).toContain('14 run(s)');
   });
+
+  it('reports a failed openai-compat run when the lingua mcp child cannot start', () => {
+    const work = tempCases();
+    const result = spawnSync(
+      process.execPath,
+      [
+        path.join(repoRoot, 'scripts/lib/benchOpenAiAgent.mjs'),
+        ...['--model', 'm', '--cwd', work, '--prompt', 'p', '--base-url', 'http://127.0.0.1:9/v1'],
+        ...['--mcp-node', path.join(work, 'missing-node'), '--mcp-cli', 'cli.cjs'],
+      ],
+      { encoding: 'utf8', timeout: 10_000 }
+    );
+    expect(result.status).toBe(1);
+    expect(openAiCompatMetrics(result.stdout)).toMatchObject({ agentError: true, toolCalls: 0 });
+    expect(result.stdout).toContain('"event":"result"');
+  });
+
+  it.skipIf(process.platform === 'win32' || !existsSync(path.join(repoRoot, 'dist/cli/lingua.cjs')))(
+    'runs openai-compat end-to-end against a mock server and live lingua mcp fixture',
+    async () => {
+      const workDir = mkdtempSync(path.join(repoRoot, '.tmp-bench-openai-'));
+      temps.push(workDir);
+      const sessionFile = path.join(tempCases(), 'session.json');
+      writeFileSync(path.join(workDir, 'parse_orders.py'), 'print("stub")\n', 'utf8');
+      const seenTools: string[] = [];
+      let step = 0;
+      const server = createServer(async (req, res) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(chunk as Buffer);
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+          tools?: Array<{ function?: { name?: string } }>;
+          messages?: Array<{ role?: string; content?: string }>;
+        };
+        if (seenTools.length === 0) {
+          seenTools.push(...(body.tools ?? []).map(t => t.function?.name ?? ''));
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        if (step === 0) {
+          step += 1;
+          res.end(
+            JSON.stringify({
+              usage: { prompt_tokens: 100, completion_tokens: 20 },
+              choices: [
+                {
+                  message: {
+                    role: 'assistant',
+                    tool_calls: [
+                      {
+                        id: 'call_1',
+                        type: 'function',
+                        function: { name: 'lingua_read_tab', arguments: JSON.stringify({ sections: ['input'] }) },
+                      },
+                    ],
+                  },
+                },
+              ],
+            })
+          );
+          return;
+        }
+        const toolMsg = body.messages?.at(-1)?.content ?? '';
+        expect(toolMsg).toContain('March export');
+        res.end(
+          JSON.stringify({
+            usage: { prompt_tokens: 150, completion_tokens: 10 },
+            choices: [{ message: { role: 'assistant', content: 'done' } }],
+          })
+        );
+      });
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const addr = server.address() as { port: number };
+      const fixture = await startBenchMcpFixture({
+        caseDir: path.join(repoRoot, 'bench/agentic/cases/mcp-march-orders'),
+        workDir,
+        sessionFile,
+      });
+      try {
+        const stdout = await new Promise<string>((resolve, reject) => {
+          const child = spawn(
+            process.execPath,
+            [
+              path.join(repoRoot, 'scripts/lib/benchOpenAiAgent.mjs'),
+              '--model',
+              'mock-open-weight',
+              '--base-url',
+              `http://127.0.0.1:${addr.port}/v1`,
+              '--cwd',
+              workDir,
+              '--prompt',
+              'Inspect the input.',
+              '--mcp-node',
+              process.execPath,
+              '--mcp-cli',
+              path.join(repoRoot, 'dist/cli/lingua.cjs'),
+              '--mcp-session-file',
+              sessionFile,
+            ],
+            { stdio: ['ignore', 'pipe', 'pipe'] }
+          );
+          let out = '';
+          let err = '';
+          child.stdout.setEncoding('utf8');
+          child.stderr.setEncoding('utf8');
+          child.stdout.on('data', chunk => (out += chunk));
+          child.stderr.on('data', chunk => (err += chunk));
+          child.on('close', code => (code === 0 ? resolve(out) : reject(new Error(err || `exit ${code}`))));
+        });
+        expect(seenTools).toEqual(expect.arrayContaining(['list_files', 'read_file', 'write_file', 'run_command', 'lingua_read_tab']));
+        expect(openAiCompatMetrics(stdout)).toMatchObject({
+          model: 'mock-open-weight',
+          toolCalls: 1,
+          linguaCalls: 1,
+          mcpCalls: 1,
+          inputTokens: 250,
+          outputTokens: 30,
+          agentTurns: 2,
+          agentError: false,
+        });
+      } finally {
+        await fixture.close();
+        disposeBenchMcpBundle();
+        server.close();
+      }
+    }
+  );
 
   it.skipIf(process.platform === 'win32')('each JavaScript case fails unfixed and passes with its solution', () => {
     const result = spawnSync(process.execPath, [script, 'check', '--case', 'js-weekly-report,ts-csv-totals'], {

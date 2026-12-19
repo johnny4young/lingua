@@ -8,6 +8,7 @@ import { CLI_EXIT_CODES, type CliExitCode } from '../exit-codes';
 import type { CliIo } from '../io';
 
 const PROTOCOL_VERSION_META_KEY = 'io.modelcontextprotocol/protocolVersion';
+const SUBSCRIPTION_ID_META_KEY = 'io.modelcontextprotocol/subscriptionId';
 const MCP_NAME_HEADER_SOURCE: Record<string, string> = {
   'tools/call': 'name',
   'prompts/get': 'name',
@@ -133,6 +134,53 @@ function stoppedErrorResult(message: string) {
   };
 }
 
+const STOPPED_INSTRUCTIONS =
+  'Lingua Desktop Local MCP server is currently stopped. Start it in Lingua Desktop under Settings > Integrations > Local MCP server, then retry tool calls (no bridge restart needed).';
+
+function isModernProtocolRequest(params: unknown): boolean {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return false;
+  const meta = (params as Record<string, unknown>)._meta;
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return false;
+  const version = (meta as Record<string, unknown>)[PROTOCOL_VERSION_META_KEY];
+  return typeof version === 'string' && version.length > 0;
+}
+
+// 2026-07-28 results must carry resultType, and list results a cache hint, or SDK clients reject them.
+function modernResult(cliVersion: string, cacheable = false, meta: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    resultType: 'complete',
+    ...(cacheable && { ttlMs: 0, cacheScope: 'private' }),
+    _meta: {
+      'io.modelcontextprotocol/serverInfo': { name: 'lingua-mcp-bridge', version: cliVersion },
+      ...meta,
+    },
+  };
+}
+
+function stoppedMeta(params: unknown, cliVersion: string, cacheable = false): Record<string, unknown> {
+  return isModernProtocolRequest(params) ? modernResult(cliVersion, cacheable) : {};
+}
+
+// The bridge owns listen streams: Desktop's would hold the forwarding queue open, and it restarts.
+function handleListenRequest(id: unknown, params: unknown, cliVersion: string, open: Set<unknown>): string[] {
+  const filter = params && typeof params === 'object' ? (params as Record<string, unknown>).notifications : undefined;
+  if (!filter || typeof filter !== 'object' || Array.isArray(filter)) {
+    return [JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params: notifications is required' } })];
+  }
+  const honored = (filter as Record<string, unknown>).toolsListChanged === true ? { toolsListChanged: true } : {};
+  const ack = JSON.stringify({
+    jsonrpc: '2.0',
+    method: 'notifications/subscriptions/acknowledged',
+    params: { notifications: honored, _meta: { [SUBSCRIPTION_ID_META_KEY]: id } },
+  });
+  if (!honored.toolsListChanged) {
+    const result = modernResult(cliVersion, false, { [SUBSCRIPTION_ID_META_KEY]: id });
+    return [ack, JSON.stringify({ jsonrpc: '2.0', id, result })];
+  }
+  open.add(id);
+  return [ack];
+}
+
 function handleStoppedRequest(
   id: unknown,
   method: string,
@@ -151,8 +199,7 @@ function handleStoppedRequest(
         protocolVersion: requestedVersion,
         capabilities: { tools: { listChanged: true } },
         serverInfo: { name: 'lingua-mcp-bridge', version: cliVersion },
-        instructions:
-          'Lingua Desktop Local MCP server is currently stopped. Start it in Lingua Desktop under Settings > Integrations > Local MCP server, then retry tool calls (no bridge restart needed).',
+        instructions: STOPPED_INSTRUCTIONS,
       },
     });
   }
@@ -160,17 +207,22 @@ function handleStoppedRequest(
     return JSON.stringify({
       jsonrpc: '2.0',
       id,
-      error: { code: -32601, message: 'Method not found' },
+      result: {
+        supportedVersions: ['2026-07-28'],
+        capabilities: { tools: { listChanged: true } },
+        instructions: STOPPED_INSTRUCTIONS,
+        ...modernResult(cliVersion, true),
+      },
     });
   }
   if (method === 'ping') {
-    return JSON.stringify({ jsonrpc: '2.0', id, result: {} });
+    return JSON.stringify({ jsonrpc: '2.0', id, result: { ...stoppedMeta(params, cliVersion) } });
   }
   if (method === 'tools/list') {
     return JSON.stringify({
       jsonrpc: '2.0',
       id,
-      result: { tools: [LINGUA_STATUS_TOOL] },
+      result: { tools: [LINGUA_STATUS_TOOL], ...stoppedMeta(params, cliVersion, true) },
     });
   }
   if (method === 'tools/call') {
@@ -193,15 +245,19 @@ function handleStoppedRequest(
               }),
             },
           ],
+          ...stoppedMeta(params, cliVersion),
         },
       });
     }
     return JSON.stringify({
       jsonrpc: '2.0',
       id,
-      result: stoppedErrorResult(
-        'Lingua Desktop Local MCP server is not running. Start it in Settings > Integrations > Local MCP server and try again.'
-      ),
+      result: {
+        ...stoppedErrorResult(
+          'Lingua Desktop Local MCP server is not running. Start it in Settings > Integrations > Local MCP server and try again.'
+        ),
+        ...stoppedMeta(params, cliVersion),
+      },
     });
   }
   return JSON.stringify({
@@ -262,10 +318,12 @@ export async function runMcpBridgeCommand(
   const sessionPath = options.sessionFile ?? resolveLocalMcpSessionPath();
   let cachedSession: LocalMcpSessionDescriptor | null = null;
   let lastSessionKey: string | null = null;
+  const listenSubscriptions = new Set<unknown>();
 
+  // A null sessionKey leaves the Desktop transition state untouched.
   async function forwardLine(rawLine: string): Promise<{
     messages: string[];
-    sessionKey: string;
+    sessionKey: string | null;
   } | null> {
     let parsed: JsonRpcMessage;
     try {
@@ -298,6 +356,17 @@ export async function runMcpBridgeCommand(
 
     const hasId = Object.hasOwn(parsed, 'id') && parsed.id !== undefined;
     const method = typeof parsed.method === 'string' ? parsed.method : '';
+
+    if (method === 'subscriptions/listen' && hasId) {
+      return {
+        messages: handleListenRequest(parsed.id, parsed.params, options.cliVersion, listenSubscriptions),
+        sessionKey: null,
+      };
+    }
+    if (method === 'notifications/cancelled') {
+      const requestId = (parsed.params as Record<string, unknown> | undefined)?.requestId;
+      if (listenSubscriptions.delete(requestId)) return null;
+    }
 
     if (!cachedSession) {
       cachedSession = await readLocalMcpSessionFile(sessionPath);
@@ -376,8 +445,17 @@ export async function runMcpBridgeCommand(
           const line = msg.endsWith('\n') ? msg : `${msg}\n`;
           io.writeStdout(line);
         }
+        if (outcome.sessionKey === null) return;
         if (lastSessionKey !== null && lastSessionKey !== outcome.sessionKey) {
-          io.writeStdout(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })}\n`);
+          const notices =
+            listenSubscriptions.size === 0
+              ? [{ jsonrpc: '2.0', method: 'notifications/tools/list_changed' }]
+              : [...listenSubscriptions].map(id => ({
+                  jsonrpc: '2.0',
+                  method: 'notifications/tools/list_changed',
+                  params: { _meta: { [SUBSCRIPTION_ID_META_KEY]: id } },
+                }));
+          for (const notice of notices) io.writeStdout(`${JSON.stringify(notice)}\n`);
         }
         lastSessionKey = outcome.sessionKey;
       } catch (error) {

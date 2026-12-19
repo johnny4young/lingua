@@ -221,6 +221,21 @@ HTTP URL:
 ```bash
 claude mcp remove lingua --scope local; claude mcp remove lingua --scope user; claude mcp add --scope user lingua -- lingua mcp
 codex mcp add lingua -- lingua mcp
+agy mcp add lingua -- lingua mcp
+```
+
+For any other MCP-compatible client (including open-weight agent harnesses),
+register a stdio entry pointing at `lingua mcp`:
+
+```json
+{
+  "mcpServers": {
+    "lingua": {
+      "command": "lingua",
+      "args": ["mcp"]
+    }
+  }
+}
 ```
 
 The Claude Code line first removes any earlier `lingua` entry: a local-scope

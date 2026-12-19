@@ -10,7 +10,7 @@ reference solution.
 | Condition | What the agent gets |
 | --- | --- |
 | `shell` | The case and the host toolchains. A `lingua` stub that exits 127 shadows any installed CLI. |
-| `lingua` | The same, plus `lingua` on `PATH` pointing at this checkout's `dist/cli/lingua.cjs`, and the skill: `--plugin-dir skills` for Claude Code, `.agents/skills/lingua-verify` in the work tree for Codex. For cases with `"workbench": true`, the runner also starts the real Local MCP server with a per-run `0600` session file wired through `lingua mcp`. |
+| `lingua` | The same, plus `lingua` on `PATH` pointing at this checkout's `dist/cli/lingua.cjs`, and the skill: `--plugin-dir skills` for Claude Code, `.agents/skills/lingua-verify` in the work tree for Codex and `agy`, or `--skill-file` for `openai-compat`. For cases with `"workbench": true`, the runner also starts the real Local MCP server with a per-run `0600` session file wired through `lingua mcp`. |
 
 The prompt is identical in both conditions. The benchmark measures whether the
 agent chooses Lingua, not whether it can be told to.
@@ -30,9 +30,16 @@ Suites:
 - `mcp`: cases whose failing input or paused debugger frame lives in the workbench (`workbench.json`), exposed via the real Local MCP server in the `lingua` condition. The `shell` condition gets the same evidence as plain files from `evidence/`, so both conditions can pass; prompts may not name either channel (`check` rejects them).
 - `control`: self-contained negative-control case runnable directly with host tools.
 
-Filters: `--agent claude,codex`, `--condition shell,lingua`, `--suite <name>`,
-`--case <id,id>`, `--reps <n>`, `--model <id>`, `--timeout-min <n>` (default 15).
+Filters: `--agent claude,codex,agy` or `--agent openai-compat` (defaults to `claude,codex`), `--condition shell,lingua`, `--suite <name>`,
+`--case <id,id>`, `--reps <n>`, `--model <id>`, `--base-url <url>` (default `http://127.0.0.1:11434/v1` for `openai-compat`),
+`--api-key-env <name>` (default `OPENAI_API_KEY`), `--timeout-min <n>` (default 15).
 `--keep` leaves the work trees under `~/.cache/lingua-bench/<run>` for inspection.
+
+Open-weight example (Ollama or any OpenAI-compatible server):
+
+```bash
+pnpm run bench:agentic run --agent openai-compat --model qwen3-coder:30b --base-url http://127.0.0.1:11434/v1 --suite mcp --reps 3
+```
 
 Each run copies the case into a fresh git repository outside this checkout, so
 the agent never sees Lingua's own `CLAUDE.md` or `AGENTS.md`, the verifier or
@@ -53,6 +60,22 @@ the solution. Results go to `output/bench/<run>.jsonl`, one line per run.
   The skill is a repo-scoped copy in the work tree, so Codex can also read it as
   a plain file; that reading shows up as extra input tokens in the `lingua`
   condition.
+- agy: `agy -p --dangerously-skip-permissions --sandbox --no-server` with
+  `HOME` set to a scratch directory inside the run, so the user's agy config,
+  MCP servers (memory servers included), conversations and schema cache stay
+  out of every run. Only `~/Library/Keychains` is linked into that home,
+  because macOS finds the login keychain through `HOME` and agy keeps its
+  sign-in there. The bench server is a work-tree plugin
+  (`.agents/plugins/lingua-bench`, server `lingua_bench`).
+- openai-compat: file tools resolve symlinks and refuse any path outside the
+  work tree or that is not a regular file. `run_command` runs under macOS
+  `sandbox-exec` in its own process group, killed when the shell exits: writes
+  go only to the work tree, temp directories and the Go cache, files under the
+  user's home are unreadable outside the work tree, `PATH` and the `lingua`
+  bundle, network is limited to localhost, and the environment is reduced to
+  `PATH`, locale, `TMPDIR` and Go settings with a scratch `HOME`. On other
+  platforms it returns an error instead of running. `--model` goes to every
+  agent, so openai-compat runs on its own.
 
 Apart from that skill read, these leftovers affect both conditions equally, so
 they add noise, not bias.
