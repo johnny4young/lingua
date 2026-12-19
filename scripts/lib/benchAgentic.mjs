@@ -1,7 +1,8 @@
-// Pure helpers for the agentic benchmark: case loading, run matrix, agent
-// command lines, event-stream metrics and the summary table.
+// Helpers for the agentic benchmark: case loading, run matrix, agent command
+// lines and agy's scratch home, event-stream metrics and the summary table.
 
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import { parse as parseToml } from 'smol-toml';
@@ -103,6 +104,18 @@ export function buildMatrix(cases, { agents, conditions, reps, suite, caseIds })
     }
   }
   return runs;
+}
+
+/**
+ * A per-run HOME for agy, which keeps its config, MCP servers, memory and
+ * conversations under ~/.gemini. Only the keychain is linked in, because macOS
+ * finds the login keychain through HOME and agy's sign-in lives there.
+ */
+export function prepareAgyHome(runDir, realHome = os.homedir()) {
+  const home = path.join(runDir, 'agy-home');
+  mkdirSync(path.join(home, 'Library'), { recursive: true });
+  symlinkSync(path.join(realHome, 'Library/Keychains'), path.join(home, 'Library/Keychains'));
+  return { HOME: home };
 }
 
 /**

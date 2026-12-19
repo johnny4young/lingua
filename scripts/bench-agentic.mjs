@@ -31,6 +31,7 @@ import {
   codexMetrics,
   loadCases,
   openAiCompatMetrics,
+  prepareAgyHome,
   stagedFolders,
   summarize,
 } from './lib/benchAgentic.mjs';
@@ -304,6 +305,7 @@ async function runMatrix(runs, options) {
           GOCACHE: goCache,
           GOFLAGS: '-mod=mod',
           ...(mcpFixture ? { LINGUA_LOCAL_MCP_SESSION_FILE: mcpFixture.sessionFile } : {}),
+          ...(run.agent === 'agy' ? prepareAgyHome(path.join(runRoot, name)) : {}),
         };
         result = await runAgent({ command, args, cwd: workDir, env, timeoutMs: options.timeoutMs });
       } finally {

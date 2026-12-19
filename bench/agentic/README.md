@@ -60,12 +60,13 @@ the solution. Results go to `output/bench/<run>.jsonl`, one line per run.
   The skill is a repo-scoped copy in the work tree, so Codex can also read it as
   a plain file; that reading shows up as extra input tokens in the `lingua`
   condition.
-- agy: `agy -p --dangerously-skip-permissions --sandbox --no-server`. The bench
-  server is a work-tree plugin (`.agents/plugins/lingua-bench`, server
-  `lingua_bench`), so no user config is edited, but agy has no per-run switch
-  to turn off the user's own MCP servers. A memory server among them can carry
-  state from one rep to the next, and agy caches the plugin's tool schemas and
-  conversations under its home directory.
+- agy: `agy -p --dangerously-skip-permissions --sandbox --no-server` with
+  `HOME` set to a scratch directory inside the run, so the user's agy config,
+  MCP servers (memory servers included), conversations and schema cache stay
+  out of every run. Only `~/Library/Keychains` is linked into that home,
+  because macOS finds the login keychain through `HOME` and agy keeps its
+  sign-in there. The bench server is a work-tree plugin
+  (`.agents/plugins/lingua-bench`, server `lingua_bench`).
 - openai-compat: file tools resolve symlinks and refuse any path outside the
   work tree or that is not a regular file. `run_command` runs under macOS
   `sandbox-exec` in its own process group, killed when the shell exits: writes

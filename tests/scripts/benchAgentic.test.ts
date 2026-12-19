@@ -1,6 +1,15 @@
 import { spawn } from 'node:child_process';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
 import os from 'node:os';
@@ -16,6 +25,7 @@ import {
   codexMetrics,
   loadCases,
   openAiCompatMetrics,
+  prepareAgyHome,
   stagedFolders,
   summarize,
 } from '../../scripts/lib/benchAgentic.mjs';
@@ -255,6 +265,17 @@ describe('agentic benchmark commands', () => {
         '/tmp/s.json',
       ])
     );
+  });
+
+  it('gives agy a scratch HOME so user MCP servers, memory and conversations stay out of runs', () => {
+    const runDir = tempCases();
+    const realHome = tempCases();
+    const env = prepareAgyHome(runDir, realHome);
+    expect(env).toEqual({ HOME: path.join(runDir, 'agy-home') });
+    expect(readdirSync(env.HOME)).toEqual(['Library']);
+    // Only the keychain is shared, so the stored sign-in still works.
+    expect(readdirSync(path.join(env.HOME, 'Library'))).toEqual(['Keychains']);
+    expect(readlinkSync(path.join(env.HOME, 'Library/Keychains'))).toBe(path.join(realHome, 'Library/Keychains'));
   });
 
   it('finds every Codex MCP server however config.toml declares it', () => {
