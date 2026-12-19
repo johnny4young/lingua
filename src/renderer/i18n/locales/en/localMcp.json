@@ -26,7 +26,6 @@
   "settings.localMcp.connection.endpoint": "Endpoint",
   "settings.localMcp.connection.token": "Token",
   "settings.localMcp.connection.stdio": "Stdio",
-  "settings.localMcp.connection.stdioSetupLabel": "Configure once (CLI)",
   "settings.localMcp.connection.copyClaudeStdio": "Claude Code (stdio)",
   "settings.localMcp.connection.copyCodexStdio": "Codex (stdio)",
   "settings.localMcp.connection.revealToken": "Reveal access token",

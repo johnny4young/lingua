@@ -8,6 +8,7 @@ import {
   agentCommand,
   buildMatrix,
   claudeMetrics,
+  codexMcpServerNames,
   codexMetrics,
   loadCases,
   summarize,
@@ -162,10 +163,35 @@ describe('agentic benchmark commands', () => {
       mcpBridge,
     });
     expect(codex.args).toContain('mcp_servers.engram.enabled=false');
-    expect(codex.args).not.toContain('mcp_servers.lingua.enabled=false');
-    expect(codex.args).toContain('mcp_servers.lingua.command="/node"');
-    expect(codex.args).toContain('mcp_servers.lingua.args=["/cli.cjs","mcp","--session-file","/tmp/session.json"]');
-    expect(codex.args).toContain('mcp_servers.lingua.enabled=true');
+    // The user's own lingua entry may be url-based; overlaying command on it breaks Codex.
+    expect(codex.args).toContain('mcp_servers.lingua.enabled=false');
+    expect(codex.args.some(arg => arg.startsWith('mcp_servers.lingua.command'))).toBe(false);
+    expect(codex.args).toContain('mcp_servers.lingua_bench.command="/node"');
+    expect(codex.args).toContain(
+      'mcp_servers.lingua_bench.args=["/cli.cjs","mcp","--session-file","/tmp/session.json"]'
+    );
+    expect(codex.args).toContain('mcp_servers.lingua_bench.enabled=true');
+  });
+
+  it('finds every Codex MCP server however config.toml declares it', () => {
+    const config = [
+      'model = "gpt-5"',
+      '[mcp_servers.engram] # memory',
+      'command = "engram"',
+      '[mcp_servers."code-memory"]',
+      'command = "cm"',
+      '[mcp_servers.engram.env]',
+      'KEY = "v"',
+      '[profiles.fast]',
+      'mcp_servers = { ignored = { command = "x" } }',
+    ].join('\n');
+    expect(codexMcpServerNames(config)).toEqual(['engram', 'code-memory']);
+    expect(
+      codexMcpServerNames('mcp_servers = { lingua = { url = "http://127.0.0.1:1/mcp" }, docs = { command = "d" } }\n')
+    ).toEqual(['lingua', 'docs']);
+    expect(codexMcpServerNames('mcp_servers.notes.command = "n"\n')).toEqual(['notes']);
+    expect(codexMcpServerNames('model = "gpt-5"\n')).toEqual([]);
+    expect(() => codexMcpServerNames('[mcp_servers.broken\n')).toThrow();
   });
 });
 
@@ -218,10 +244,11 @@ describe('agentic benchmark metrics', () => {
     expect(claudeMetrics(claudeStdout)).toMatchObject({ toolCalls: 2, linguaCalls: 1, mcpCalls: 1 });
 
     const codexStdout = jsonl(
+      { type: 'item.completed', item: { type: 'mcp_tool_call', server: 'lingua_bench', tool: 'lingua_read_tab' } },
       { type: 'item.completed', item: { type: 'mcp_tool_call', server: 'lingua', tool: 'lingua_read_tab' } },
       { type: 'item.completed', item: { type: 'mcp_tool_call', server: 'other', tool: 'search' } }
     );
-    expect(codexMetrics(codexStdout)).toMatchObject({ toolCalls: 2, linguaCalls: 1, mcpCalls: 1 });
+    expect(codexMetrics(codexStdout)).toMatchObject({ toolCalls: 3, linguaCalls: 1, mcpCalls: 1 });
   });
 
   it('reads commands, file changes and sums per-turn tokens from Codex JSON events', () => {

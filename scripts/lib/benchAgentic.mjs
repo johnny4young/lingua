@@ -4,10 +4,21 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
+import { parse as parseToml } from 'smol-toml';
+
 export const AGENTS = ['claude', 'codex'];
 export const CONDITIONS = ['shell', 'lingua'];
 const CASE_ID = /^[a-z0-9][a-z0-9-]*$/u;
 const LINGUA_CALL = /(^|[\s;&|(`'"])lingua(\s|$)/u;
+// A name of its own, so a user's `lingua` entry (often url-based) never merges into the bench server.
+const BENCH_MCP_SERVER = 'lingua_bench';
+
+/** Server names declared in a Codex config.toml, however the table is written. */
+export function codexMcpServerNames(configText) {
+  const servers = parseToml(configText).mcp_servers;
+  if (!servers || typeof servers !== 'object' || Array.isArray(servers)) return [];
+  return Object.keys(servers);
+}
 
 /** Every case under `casesDir`, validated; throws on a malformed case. */
 export function loadCases(casesDir) {
@@ -121,17 +132,16 @@ export function agentCommand({
     // so runs neither use nor write to the user's own tools and memory.
     // Bare TOML keys: Codex rejects quoted ones here, and server names are already key-safe.
     for (const name of codexMcpServers) {
-      if (mcpBridge && name === 'lingua') continue;
       if (/^[\w-]+$/u.test(name)) args.push('-c', `mcp_servers.${name}.enabled=false`);
     }
     if (mcpBridge) {
       args.push(
         '-c',
-        `mcp_servers.lingua.command=${JSON.stringify(mcpBridge.nodePath)}`,
+        `mcp_servers.${BENCH_MCP_SERVER}.command=${JSON.stringify(mcpBridge.nodePath)}`,
         '-c',
-        `mcp_servers.lingua.args=${JSON.stringify([mcpBridge.cliBundle, 'mcp', '--session-file', mcpBridge.sessionFile])}`,
+        `mcp_servers.${BENCH_MCP_SERVER}.args=${JSON.stringify([mcpBridge.cliBundle, 'mcp', '--session-file', mcpBridge.sessionFile])}`,
         '-c',
-        'mcp_servers.lingua.enabled=true'
+        `mcp_servers.${BENCH_MCP_SERVER}.enabled=true`
       );
     }
     if (model) args.push('--model', model);
@@ -202,7 +212,7 @@ export function codexMetrics(stdout) {
     }
     if (event.type === 'item.completed' && event.item?.type === 'mcp_tool_call') {
       metrics.toolCalls += 1;
-      if (event.item.server === 'lingua') {
+      if (event.item.server === BENCH_MCP_SERVER) {
         metrics.mcpCalls += 1;
         metrics.linguaCalls += 1;
       }

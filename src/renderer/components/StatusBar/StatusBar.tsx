@@ -376,7 +376,7 @@ function StatusBarContent({ onOpenSettings }: { onOpenSettings?: () => void }) {
                 : t('statusBar.mcp.label')}
             </span>
           </button>
-          <InformativeStatus id="status-bar-mcp-status" live="polite">
+          <InformativeStatus id="status-bar-mcp-status">
             {t('statusBar.mcp.tooltip', {
               project: mcpState.projectName,
               count: mcpState.toolCallCount,

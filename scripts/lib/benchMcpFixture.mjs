@@ -2,7 +2,7 @@
 // work tree, backed by a static workbench.json fixture.
 
 import { build } from 'esbuild';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -99,14 +99,17 @@ export async function startBenchMcpFixture({ caseDir, workDir, sessionFile }) {
     throw new Error(`Failed to start bench MCP fixture: ${result.reason}`);
   }
 
-  return {
-    sessionFile,
-    endpoint: result.state.endpoint,
-    close: async () => {
-      await mod.stopLocalMcpServer(ownerId).catch(() => undefined);
-      mod.clearRegistryForTests();
-    },
+  const close = async () => {
+    await mod.stopLocalMcpServer(ownerId).catch(() => undefined);
+    mod.clearRegistryForTests();
   };
+  // Without the descriptor the bridge answers in stopped mode and the run measures nothing.
+  if (!existsSync(sessionFile)) {
+    await close();
+    throw new Error(`Bench MCP fixture did not write its session file at ${sessionFile}`);
+  }
+
+  return { sessionFile, endpoint: result.state.endpoint, close };
 }
 
 export function disposeBenchMcpBundle() {

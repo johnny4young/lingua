@@ -280,4 +280,59 @@ describe('lingua mcp stdio bridge', () => {
       await expect(bridgeDone).resolves.toBe(CLI_EXIT_CODES.ok);
     }
   });
+
+  it('encodes non-ASCII and space-padded Mcp-Name values instead of dropping the session', async () => {
+    const cap = mintRootCapability(workspace);
+    const started = await startLocalMcpServer({
+      rootId: cap.rootId,
+      ownerId: 203,
+      appVersion: '2.6.0-test',
+      acknowledged: true,
+      isOwnerAlive: () => true,
+      onStateChanged: vi.fn(),
+      sessionFilePath: sessionFile,
+    });
+    expect(started.ok).toBe(true);
+
+    const input = new PassThrough();
+    const { io, nextJson } = collectIo();
+    const bridgeDone = runMcpBridgeCommand({ sessionFile, cliVersion: '2.6.0-test' }, io, input);
+    const modernMeta = {
+      'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+      'io.modelcontextprotocol/clientInfo': { name: 'codex-mcp-client', version: '0.178.0' },
+      'io.modelcontextprotocol/clientCapabilities': {},
+    };
+    const send = (id: number, method: string, params: Record<string, unknown>) =>
+      input.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params: { ...params, _meta: modernMeta } })}\n`);
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      send(1, 'tools/call', { name: '项目_tool', arguments: {} });
+      const nonAscii = await nextJson();
+      expect(nonAscii).toMatchObject({ id: 1, error: { code: -32602 } });
+
+      send(2, 'tools/call', { name: ' lingua_project_info ', arguments: {} });
+      const padded = await nextJson();
+      expect(padded).toMatchObject({ id: 2, error: { code: -32602 } });
+
+      send(3, 'tools/call', { name: 'lingua_project_info', arguments: {} });
+      // A dropped session would surface here as notifications/tools/list_changed.
+      const info = await nextJson();
+      expect(info.id).toBe(3);
+      expect((info.result as { structuredContent: { projectName: string } }).structuredContent.projectName).toBe(
+        path.basename(workspace)
+      );
+
+      const headerOf = (call: number) =>
+        ((fetchSpy.mock.calls[call]?.[1]?.headers ?? {}) as Record<string, string>)['mcp-name'];
+      expect(fetchSpy).toHaveBeenCalledTimes(3);
+      expect(headerOf(0)).toBe(`=?base64?${Buffer.from('项目_tool').toString('base64')}?=`);
+      expect(headerOf(1)).toBe(`=?base64?${Buffer.from(' lingua_project_info ').toString('base64')}?=`);
+      expect(headerOf(2)).toBe('lingua_project_info');
+    } finally {
+      fetchSpy.mockRestore();
+      input.end();
+      await expect(bridgeDone).resolves.toBe(CLI_EXIT_CODES.ok);
+    }
+  });
 });

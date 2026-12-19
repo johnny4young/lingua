@@ -23,6 +23,7 @@ import {
   agentCommand,
   buildMatrix,
   claudeMetrics,
+  codexMcpServerNames,
   codexMetrics,
   loadCases,
   summarize,
@@ -45,8 +46,15 @@ function codexMcpServers() {
       userCodexMcpServers = [];
       return userCodexMcpServers;
     }
-    const text = readFileSync(configPath, 'utf8');
-    userCodexMcpServers = [...new Set([...text.matchAll(/^\[mcp_servers\.([\w-]+)\]\s*$/gmu)].map(match => match[1]))];
+    try {
+      userCodexMcpServers = codexMcpServerNames(readFileSync(configPath, 'utf8'));
+    } catch (error) {
+      fail(`cannot read Codex MCP servers from ${configPath}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    const unaddressable = userCodexMcpServers.filter(name => !/^[\w-]+$/u.test(name));
+    if (unaddressable.length > 0) {
+      fail(`Codex MCP servers ${unaddressable.join(', ')} cannot be turned off with -c; rename them to run the bench.`);
+    }
   }
   return userCodexMcpServers;
 }
@@ -197,6 +205,8 @@ async function runMatrix(runs, options) {
   if (runs.some(run => run.condition === 'lingua') && !existsSync(cliBundle)) {
     fail('dist/cli/lingua.cjs is missing; run pnpm run build:cli first');
   }
+  // Read the Codex config before any fixture starts, since a bad config exits the process.
+  if (runs.some(run => run.agent === 'codex')) codexMcpServers();
   const runId = new Date().toISOString().replace(/[:.]/gu, '-');
   // Outside the repository, so agents do not pick up Lingua's own CLAUDE.md or AGENTS.md.
   const cacheHome = process.env.XDG_CACHE_HOME?.trim() || path.join(os.homedir(), '.cache');
@@ -235,30 +245,30 @@ async function runMatrix(runs, options) {
           sessionFile,
         });
       }
-      const mcpBridge = mcpFixture
-        ? { nodePath: process.execPath, cliBundle, sessionFile: mcpFixture.sessionFile }
-        : undefined;
-
-      const { command, args } = agentCommand({
-        agent: run.agent,
-        condition: run.condition,
-        prompt: run.case.prompt,
-        workDir,
-        skillsDir,
-        model: options.model,
-        bare,
-        codexMcpServers: run.agent === 'codex' ? codexMcpServers() : [],
-        mcpBridge,
-      });
-      const env = {
-        ...process.env,
-        PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
-        GOCACHE: goCache,
-        GOFLAGS: '-mod=mod',
-        ...(mcpFixture ? { LINGUA_LOCAL_MCP_SESSION_FILE: mcpFixture.sessionFile } : {}),
-      };
       let result;
       try {
+        const mcpBridge = mcpFixture
+          ? { nodePath: process.execPath, cliBundle, sessionFile: mcpFixture.sessionFile }
+          : undefined;
+
+        const { command, args } = agentCommand({
+          agent: run.agent,
+          condition: run.condition,
+          prompt: run.case.prompt,
+          workDir,
+          skillsDir,
+          model: options.model,
+          bare,
+          codexMcpServers: run.agent === 'codex' ? codexMcpServers() : [],
+          mcpBridge,
+        });
+        const env = {
+          ...process.env,
+          PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
+          GOCACHE: goCache,
+          GOFLAGS: '-mod=mod',
+          ...(mcpFixture ? { LINGUA_LOCAL_MCP_SESSION_FILE: mcpFixture.sessionFile } : {}),
+        };
         result = await runAgent({ command, args, cwd: workDir, env, timeoutMs: options.timeoutMs });
       } finally {
         if (mcpFixture) await mcpFixture.close();

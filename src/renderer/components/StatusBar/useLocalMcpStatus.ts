@@ -12,14 +12,22 @@ export function useLocalMcpStatus(): LocalMcpRunningState | null {
       return;
     }
     let active = true;
+    // A pushed state is newer than any getState reply still in flight.
+    let pushed = false;
     const unsubscribe = bridge.onStateChanged(next => {
       if (!active) return;
+      pushed = true;
       setState(next.status === 'running' ? next : null);
     });
-    void bridge.getState().then(next => {
-      if (!active) return;
-      setState(next.status === 'running' ? next : null);
-    });
+    bridge.getState().then(
+      next => {
+        if (!active || pushed) return;
+        setState(next.status === 'running' ? next : null);
+      },
+      () => {
+        if (active && !pushed) setState(null);
+      }
+    );
     return () => {
       active = false;
       unsubscribe();

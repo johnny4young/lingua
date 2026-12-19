@@ -205,14 +205,19 @@ restart, register the CLI stdio bridge (`lingua mcp`) instead of the ephemeral
 HTTP URL:
 
 ```bash
-claude mcp add --scope user lingua -- lingua mcp
+claude mcp remove lingua --scope local; claude mcp remove lingua --scope user; claude mcp add --scope user lingua -- lingua mcp
 codex mcp add lingua -- lingua mcp
 ```
 
+The Claude Code line first removes any earlier `lingua` entry: a local-scope
+one (what the direct HTTP command below writes) would otherwise shadow the
+user-scope bridge, and `claude mcp add` refuses a name that already exists.
+
 When the Local MCP server is running in **Settings › Integrations › Local MCP
-server**, the **Configure once (CLI)** row copies either command with one click,
-and the Desktop status bar displays a live `MCP` pill (updating to `MCP · <count>`
-after tool calls) that jumps straight back to that section.
+server**, the **Claude Code (stdio)** and **Codex (stdio)** buttons copy either
+command with one click, and the Desktop status bar displays a live `MCP` pill
+(updating to `MCP · <count>` after tool calls) that jumps straight back to that
+section.
 
 `lingua mcp` discovers the active Desktop session from the user-only `0600`
 ephemeral descriptor (`~/.lingua/local-mcp-session.json` or
