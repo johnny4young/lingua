@@ -1,10 +1,10 @@
 import { spawn } from 'node:child_process';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   agentCommand,
@@ -19,6 +19,7 @@ import {
   summarize,
 } from '../../scripts/lib/benchAgentic.mjs';
 import { disposeBenchMcpBundle, startBenchMcpFixture } from '../../scripts/lib/benchMcpFixture.mjs';
+import { runWorkspaceTool } from '../../scripts/lib/benchWorkspaceTools.mjs';
 
 const repoRoot = path.resolve(__dirname, '../..');
 const casesDir = path.join(repoRoot, 'bench/agentic/cases');
@@ -436,6 +437,60 @@ describe('agentic benchmark metrics', () => {
       item: { type: 'command_execution', command: 'cat ~/linguafile && ls lingua-notes' },
     });
     expect(codexMetrics(stdout).linguaCalls).toBe(0);
+  });
+});
+
+describe('openai-compat workspace tools', () => {
+  // Under the repo, not the OS temp dir, which run_command may write like Codex's workspace-write.
+  function sandboxRoots(): { work: string; outside: string } {
+    const base = mkdtempSync(path.join(repoRoot, '.tmp-bench-tools-'));
+    temps.push(base);
+    const work = path.join(base, 'work');
+    const outside = path.join(base, 'outside');
+    mkdirSync(work);
+    mkdirSync(outside);
+    writeFileSync(path.join(outside, 'secret.txt'), 'secret', 'utf8');
+    return { work, outside };
+  }
+
+  it('keeps file tools inside the workspace through relative, absolute and symlinked paths', () => {
+    const { work, outside } = sandboxRoots();
+    symlinkSync(path.join(outside, 'secret.txt'), path.join(work, 'link.txt'));
+    symlinkSync(outside, path.join(work, 'linkdir'));
+    symlinkSync(path.join(outside, 'planted.txt'), path.join(work, 'dangling.txt'));
+
+    for (const [name, args] of [
+      ['read_file', { path: '../outside/secret.txt' }],
+      ['read_file', { path: path.join(outside, 'secret.txt') }],
+      ['read_file', { path: 'link.txt' }],
+      ['list_files', { dir: 'linkdir' }],
+      ['write_file', { path: 'linkdir/planted.txt', content: 'x' }],
+      ['write_file', { path: 'linkdir/nested/planted.txt', content: 'x' }],
+      ['write_file', { path: 'dangling.txt', content: 'x' }],
+    ] as const) {
+      expect(() => runWorkspaceTool(work, name, args), `${name} ${JSON.stringify(args)}`).toThrow(/escapes workspace/u);
+    }
+    expect(readdirSync(outside)).toEqual(['secret.txt']);
+
+    expect(runWorkspaceTool(work, 'write_file', { path: 'src/ok.txt', content: 'fine' })).toBe('Wrote src/ok.txt');
+    expect(runWorkspaceTool(work, 'read_file', { path: 'src/ok.txt' })).toBe('fine');
+    expect(runWorkspaceTool(work, 'list_files', {})).toBe('src/ok.txt');
+  });
+
+  it.skipIf(process.platform !== 'darwin')('confines run_command writes and hides the API key', () => {
+    const { work, outside } = sandboxRoots();
+    vi.stubEnv('BENCH_TEST_KEY', 'sk-test');
+    const output = runWorkspaceTool(
+      work,
+      'run_command',
+      { command: 'touch inside.txt; echo "key=$BENCH_TEST_KEY"; touch ../outside/escaped.txt' },
+      { secretEnv: 'BENCH_TEST_KEY' }
+    );
+    vi.unstubAllEnvs();
+    expect(output).toContain('key=\n');
+    expect(existsSync(path.join(work, 'inside.txt'))).toBe(true);
+    expect(existsSync(path.join(outside, 'escaped.txt'))).toBe(false);
+    expect(readFileSync(path.join(outside, 'secret.txt'), 'utf8')).toBe('secret');
   });
 });
 

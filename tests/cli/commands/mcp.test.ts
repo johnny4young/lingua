@@ -233,6 +233,9 @@ describe('lingua mcp stdio bridge', () => {
       id: 10,
       result: {
         tools: [{ name: 'lingua_status' }],
+        resultType: 'complete',
+        ttlMs: 0,
+        cacheScope: 'private',
         _meta: {
           'io.modelcontextprotocol/serverInfo': { name: 'lingua-mcp-bridge', version: '2.7.0-test' },
         },

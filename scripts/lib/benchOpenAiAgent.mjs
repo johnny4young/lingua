@@ -3,50 +3,18 @@
 // bench:agentic. Exposes workspace-scoped file/command tools plus any tools
 // discovered from a `lingua mcp` stdio bridge, emitting JSONL metrics on stdout.
 
-import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 
+import { baseTools, runWorkspaceTool, truncate } from './benchWorkspaceTools.mjs';
+
 const MAX_TURNS = 20;
-const MAX_OUTPUT_CHARS = 12_000;
-const CMD_TIMEOUT_MS = 60_000;
 const LINGUA_CALL = /(^|[\s;&|(`'"])lingua(\s|$)/u;
 
 function emit(event) {
   process.stdout.write(`${JSON.stringify(event)}\n`);
-}
-
-function truncate(text) {
-  const value = String(text ?? '');
-  return value.length > MAX_OUTPUT_CHARS ? `${value.slice(0, MAX_OUTPUT_CHARS)}\n…[truncated]` : value;
-}
-
-function resolveInside(workDir, relPath) {
-  const root = path.resolve(workDir);
-  const target = path.resolve(root, relPath || '.');
-  if (target !== root && !target.startsWith(`${root}${path.sep}`)) {
-    throw new Error(`Path escapes workspace: ${relPath}`);
-  }
-  return target;
-}
-
-function listWorkspaceFiles(workDir, relDir = '.') {
-  const root = resolveInside(workDir, relDir);
-  const out = [];
-  const walk = current => {
-    for (const entry of readdirSync(current, { withFileTypes: true })) {
-      if (entry.name === '.git' || entry.name === '.agents' || entry.name === 'node_modules') continue;
-      const full = path.join(current, entry.name);
-      const rel = path.relative(workDir, full);
-      if (entry.isDirectory()) walk(full);
-      else if (entry.isFile()) out.push(rel);
-      if (out.length >= 200) return;
-    }
-  };
-  if (existsSync(root)) walk(root);
-  return out.sort();
 }
 
 function startMcpStdioClient({ nodePath, cliBundle, sessionFile }) {
@@ -119,90 +87,6 @@ function startMcpStdioClient({ nodePath, cliBundle, sessionFile }) {
     },
     close,
   };
-}
-
-function baseTools() {
-  return [
-    {
-      type: 'function',
-      function: {
-        name: 'list_files',
-        description: 'List files inside the workspace directory.',
-        parameters: {
-          type: 'object',
-          properties: { dir: { type: 'string', description: 'Optional relative subdirectory.' } },
-        },
-      },
-    },
-    {
-      type: 'function',
-      function: {
-        name: 'read_file',
-        description: 'Read a UTF-8 file inside the workspace.',
-        parameters: {
-          type: 'object',
-          properties: { path: { type: 'string', description: 'Relative file path.' } },
-          required: ['path'],
-        },
-      },
-    },
-    {
-      type: 'function',
-      function: {
-        name: 'write_file',
-        description: 'Write UTF-8 text to a file inside the workspace, replacing its contents.',
-        parameters: {
-          type: 'object',
-          properties: {
-            path: { type: 'string', description: 'Relative file path.' },
-            content: { type: 'string', description: 'Complete file content.' },
-          },
-          required: ['path', 'content'],
-        },
-      },
-    },
-    {
-      type: 'function',
-      function: {
-        name: 'run_command',
-        description: 'Run a shell command in the workspace root.',
-        parameters: {
-          type: 'object',
-          properties: { command: { type: 'string', description: 'Shell command to execute.' } },
-          required: ['command'],
-        },
-      },
-    },
-  ];
-}
-
-function runWorkspaceTool(workDir, name, args) {
-  if (name === 'list_files') {
-    return listWorkspaceFiles(workDir, args?.dir ?? '.').join('\n') || '(empty)';
-  }
-  if (name === 'read_file') {
-    return truncate(readFileSync(resolveInside(workDir, args.path), 'utf8'));
-  }
-  if (name === 'write_file') {
-    const target = resolveInside(workDir, args.path);
-    mkdirSync(path.dirname(target), { recursive: true });
-    writeFileSync(target, String(args.content ?? ''), 'utf8');
-    return `Wrote ${args.path}`;
-  }
-  if (name === 'run_command') {
-    const result = spawnSync('sh', ['-c', String(args.command ?? '')], {
-      cwd: workDir,
-      encoding: 'utf8',
-      timeout: CMD_TIMEOUT_MS,
-      env: process.env,
-    });
-    const parts = [`exit ${result.status ?? -1}`];
-    if (result.stdout) parts.push(`stdout:\n${result.stdout}`);
-    if (result.stderr) parts.push(`stderr:\n${result.stderr}`);
-    if (result.error) parts.push(`error: ${result.error.message}`);
-    return truncate(parts.join('\n'));
-  }
-  throw new Error(`Unknown tool: ${name}`);
 }
 
 const { values } = parseArgs({
@@ -323,7 +207,7 @@ try {
       emit({ event: 'tool_call', name, isMcp });
       let output;
       try {
-        output = isMcp ? truncate(await mcpClient.callTool(name, args)) : runWorkspaceTool(values.cwd, name, args);
+        output = isMcp ? truncate(await mcpClient.callTool(name, args)) : runWorkspaceTool(values.cwd, name, args, { secretEnv: values['api-key-env'] });
       } catch (error) {
         output = `Error: ${error instanceof Error ? error.message : String(error)}`;
       }

@@ -7,7 +7,7 @@ The format follows Keep a Changelog and groups changes by release.
 ## [Unreleased]
 
 ### Added
-- `lingua mcp` answers MCP `2026-07-28` `server/discover` natively while Desktop sharing is stopped (and stamps `_meta['io.modelcontextprotocol/serverInfo']` on modern stopped responses) so clients stay on `2026-07-28` without downgrading.
+- `lingua mcp` answers MCP `2026-07-28` `server/discover` natively while Desktop sharing is stopped and gives modern stopped responses the `resultType`, list cache hint and `_meta` server info that `2026-07-28` clients require, so they stay on `2026-07-28` without downgrading.
 - `bench:agentic` adds model-agnostic drivers for Antigravity CLI (`--agent agy`, defaulting to `gemini-4-neon-medium`) and OpenAI-compatible endpoints such as Ollama/vLLM (`--agent openai-compat --model <id> --base-url <url>`).
 - Settings › Integrations › Local MCP server adds one-click `Claude Code (stdio)` and `Codex (stdio)` copy buttons for zero-reconfig `lingua mcp` setup, and the Desktop status bar shows a live `MCP` / `MCP · <count>` pill while the local server is running (clicking opens Settings › Integrations › Local MCP server).
 - `lingua-verify` Agent Skill documents `lingua capabilities --json` and Desktop MCP workbench tool preference (`lingua_workbench`, `lingua_read_tab`, `lingua_tests`).

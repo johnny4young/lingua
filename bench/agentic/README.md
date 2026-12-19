@@ -60,6 +60,15 @@ the solution. Results go to `output/bench/<run>.jsonl`, one line per run.
   The skill is a repo-scoped copy in the work tree, so Codex can also read it as
   a plain file; that reading shows up as extra input tokens in the `lingua`
   condition.
+- agy: `agy -p --dangerously-skip-permissions --no-server`. The bench server is a
+  work-tree plugin (`.agents/plugins/lingua-bench`), so no user config is
+  edited, but agy has no per-run switch to turn off the user's own MCP servers,
+  and it caches the plugin's tool schemas under its home directory.
+- openai-compat: file tools resolve symlinks and refuse any path outside the
+  work tree. `run_command` runs under macOS `sandbox-exec`: writes are limited
+  to the work tree, temp directories and the Go cache, remote network is
+  denied, and the `--api-key-env` variable is removed. On other platforms it
+  returns an error instead of running.
 
 Apart from that skill read, these leftovers affect both conditions equally, so
 they add noise, not bias.

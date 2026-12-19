@@ -144,13 +144,19 @@ function isModernProtocolRequest(params: unknown): boolean {
   return typeof version === 'string' && version.length > 0;
 }
 
-function stoppedMeta(params: unknown, cliVersion: string): Record<string, unknown> {
-  if (!isModernProtocolRequest(params)) return {};
+// 2026-07-28 results must carry resultType, and list results a cache hint, or SDK clients reject them.
+function modernResult(cliVersion: string, cacheable = false): Record<string, unknown> {
   return {
+    resultType: 'complete',
+    ...(cacheable && { ttlMs: 0, cacheScope: 'private' }),
     _meta: {
       'io.modelcontextprotocol/serverInfo': { name: 'lingua-mcp-bridge', version: cliVersion },
     },
   };
+}
+
+function stoppedMeta(params: unknown, cliVersion: string, cacheable = false): Record<string, unknown> {
+  return isModernProtocolRequest(params) ? modernResult(cliVersion, cacheable) : {};
 }
 
 function handleStoppedRequest(
@@ -183,12 +189,7 @@ function handleStoppedRequest(
         supportedVersions: ['2026-07-28'],
         capabilities: { tools: { listChanged: true } },
         instructions: STOPPED_INSTRUCTIONS,
-        resultType: 'complete',
-        ttlMs: 0,
-        cacheScope: 'private',
-        _meta: {
-          'io.modelcontextprotocol/serverInfo': { name: 'lingua-mcp-bridge', version: cliVersion },
-        },
+        ...modernResult(cliVersion, true),
       },
     });
   }
@@ -199,7 +200,7 @@ function handleStoppedRequest(
     return JSON.stringify({
       jsonrpc: '2.0',
       id,
-      result: { tools: [LINGUA_STATUS_TOOL], ...stoppedMeta(params, cliVersion) },
+      result: { tools: [LINGUA_STATUS_TOOL], ...stoppedMeta(params, cliVersion, true) },
     });
   }
   if (method === 'tools/call') {
