@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "capsuleId": "00000000-0000-4000-8000-000000000701",
+  "createdAt": "2026-12-19T00:00:00.000Z",
+  "appVersion": "2.7.0",
+  "tab": {
+    "name": "normalize.cjs",
+    "language": "javascript",
+    "runtimeMode": "worker",
+    "workflowMode": "run"
+  },
+  "source": {
+    "content": "const { readFileSync } = require(\"node:fs\");\nconst currency = (process.argv.find(a => a.startsWith(\"--currency=\")) ?? \"--currency=USD\").slice(11);\nconst raw = readFileSync(0, \"utf8\").split(/\r?\n/);\nlet total = 0;\nlet skipped = 0;\nfor (let i = 1; i < raw.length; i++) {\n  const line = raw[i].trim();\n  if (!line) { if (i < raw.length - 1) skipped++; continue; }\n  console.log(line);\n  total += Number(line.split(\",\")[1]);\n}\nconsole.log(\"SUMMARY \" + currency + \" \" + total.toFixed(2));\nif (skipped > 0) console.error(\"WARN skipped \" + skipped + \" blank row\" + (skipped === 1 ? \"\" : \"s\"));\n",
+    "contentHash": "7a26c454a4536285ffc1daebba9bff18b860e18abcd8b5c7837a8c212cebe3b8"
+  },
+  "input": {
+    "stdin": "item,amount\nA,12.50\n\nB,-2.00\nC,4.50\n",
+    "args": [
+      "--currency=EUR"
+    ]
+  },
+  "result": {
+    "status": "success",
+    "durationMs": 8,
+    "stdout": "A,12.50\nB,-2.00\nC,4.50\nSUMMARY EUR 15.00\n",
+    "stderr": "WARN skipped 1 blank row\n"
+  },
+  "environment": {
+    "platform": "web",
+    "runner": "javascript"
+  },
+  "privacy": {
+    "redactionVersion": "2026-05-21",
+    "omittedFields": []
+  }
+}

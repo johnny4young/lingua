@@ -1,0 +1,14 @@
+{
+  "kind": "lingua-http-request",
+  "schemaVersion": 1,
+  "name": "Health",
+  "method": "GET",
+  "url": "{{baseUrl}}/health",
+  "headers": [
+    {
+      "name": "Authorization",
+      "value": "Bearer sk-live-9876543210abcdef",
+      "enabled": true
+    }
+  ]
+}

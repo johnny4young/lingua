@@ -28,6 +28,7 @@ pnpm run bench:agentic report output/bench/<run>.jsonl
 Suites:
 - `debug`: seeded CLI/runtime bugs across JS, TS, Python, and Go.
 - `mcp`: cases whose failing input or paused debugger frame lives in the workbench (`workbench.json`), exposed via the real Local MCP server in the `lingua` condition. The `shell` condition gets the same evidence as plain files from `evidence/`, so both conditions can pass; prompts may not name either channel (`check` rejects them).
+- `workflow`: end-to-end tasks where both conditions start with the same project files, exercising real CLI contracts (`wf-capsule-regression`, `wf-project-contracts`, `wf-http-contract-fix`) and recorded MCP `timeline` debugging (`wf-timeline-bug`).
 - `control`: self-contained negative-control case runnable directly with host tools.
 
 Filters: `--agent claude,codex,agy` or `--agent openai-compat` (defaults to `claude,codex`), `--condition shell,lingua`, `--suite <name>`,

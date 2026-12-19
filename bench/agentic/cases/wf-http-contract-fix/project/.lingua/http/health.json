@@ -1,0 +1,13 @@
+{
+  "kind": "lingua-http-request",
+  "schemaVersion": 1,
+  "name": "Health",
+  "method": "GET",
+  "url": "http://127.0.0.1:48123/api/health",
+  "headers": [],
+  "assertions": [
+    { "id": "h1", "source": "status", "path": "", "comparator": "equals", "expected": "200", "enabled": true },
+    { "id": "h2", "source": "header", "path": "x-service-version", "comparator": "equals", "expected": "2.0", "enabled": true },
+    { "id": "h3", "source": "body-json", "path": "ok", "comparator": "equals", "expected": "true", "enabled": true }
+  ]
+}

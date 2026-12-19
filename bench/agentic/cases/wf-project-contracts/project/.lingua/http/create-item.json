@@ -1,0 +1,11 @@
+{
+  "kind": "lingua-http-request",
+  "schemaVersion": 1,
+  "name": "Create Item",
+  "method": "FETCH",
+  "url": "{{baseUrl}}/items",
+  "body": {
+    "kind": "json",
+    "content": "{\"sku\":\"A1\",\"qty\":1}",
+  }
+}

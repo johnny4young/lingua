@@ -1,0 +1,18 @@
+{
+  "kind": "lingua-http-request",
+  "schemaVersion": 1,
+  "name": "Create Item",
+  "method": "POST",
+  "url": "{{baseUrl}}/items",
+  "headers": [
+    {
+      "name": "Content-Type",
+      "value": "application/json",
+      "enabled": true
+    }
+  ],
+  "body": {
+    "kind": "json",
+    "content": "{\"sku\":\"A1\",\"qty\":1}"
+  }
+}

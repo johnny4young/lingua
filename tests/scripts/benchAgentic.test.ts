@@ -59,7 +59,12 @@ describe('agentic benchmark cases', () => {
       'neg-py-dedupe',
       'py-order-items',
       'ts-csv-totals',
+      'wf-capsule-regression',
+      'wf-http-contract-fix',
+      'wf-project-contracts',
+      'wf-timeline-bug',
     ]);
+    expect(cases.filter(item => item.suite === 'workflow')).toHaveLength(4);
     for (const item of cases) {
       expect(item.prompt.length).toBeGreaterThan(20);
       expect(item.verify.length).toBeGreaterThan(0);
@@ -97,7 +102,7 @@ describe('agentic benchmark cases', () => {
 
   it('gives the shell condition the workbench evidence as files, and only the shell condition', () => {
     const workbenchCases = loadCases(casesDir).filter(item => item.workbench === true);
-    expect(workbenchCases.map(item => item.id)).toEqual(['mcp-march-orders', 'mcp-paused-discount']);
+    expect(workbenchCases.map(item => item.id)).toEqual(['mcp-march-orders', 'mcp-paused-discount', 'wf-timeline-bug']);
     for (const item of workbenchCases) {
       const evidence = path.join(item.dir, 'evidence');
       expect(readdirSync(evidence).length).toBeGreaterThan(0);
@@ -634,7 +639,7 @@ describe('agentic benchmark CLI', () => {
   it('prints the dry-run matrix for the committed cases', () => {
     const result = spawnSync(process.execPath, [script, 'run', '--dry-run', '--agent', 'claude'], { encoding: 'utf8' });
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain('14 run(s)');
+    expect(result.stdout).toContain('22 run(s)');
   });
 
   it('reports a failed openai-compat run when the lingua mcp child cannot start', () => {

@@ -1,0 +1,24 @@
+{
+  "kind": "lingua-http-request",
+  "schemaVersion": 1,
+  "name": "Orders",
+  "method": "GET",
+  "url": "{{baseUrl}}/orders",
+  "headers": [
+    {
+      "name": "Accept",
+      "value": "application/json",
+      "enabled": true
+    }
+  ],
+  "assertions": [
+    {
+      "id": "a1",
+      "source": "status",
+      "path": "",
+      "comparator": "equals",
+      "expected": "200",
+      "enabled": true
+    }
+  ]
+}

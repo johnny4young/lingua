@@ -1,0 +1,77 @@
+{
+  "tabs": [
+    {
+      "id": "tab-ledger",
+      "title": "ledger.mjs",
+      "kind": "code",
+      "language": "javascript",
+      "file": "ledger.mjs",
+      "rootId": "__ROOT_ID__",
+      "unsaved": false,
+      "active": true,
+      "timelineSteps": 5,
+      "lastRun": {
+        "status": "success",
+        "durationMs": 14
+      }
+    }
+  ],
+  "tabDetails": [
+    {
+      "id": "tab-ledger",
+      "title": "ledger.mjs",
+      "kind": "code",
+      "language": "javascript",
+      "file": "ledger.mjs",
+      "rootId": "__ROOT_ID__",
+      "unsaved": false,
+      "active": true,
+      "timelineSteps": 5,
+      "timeline": {
+        "currentIndex": 4,
+        "totalSteps": 5,
+        "recordedSteps": 5,
+        "truncated": false,
+        "ms": 14,
+        "currentStep": {
+          "index": 4,
+          "line": 39,
+          "frames": [{ "name": "reconcile", "line": 39 }],
+          "vars": { "available": "280", "pending": "0" }
+        },
+        "window": [
+          {
+            "index": 0,
+            "line": 6,
+            "frames": [{ "name": "applyHold", "line": 6 }],
+            "vars": { "available": "200", "pending": "100", "event.id": "h1" }
+          },
+          {
+            "index": 1,
+            "line": 12,
+            "frames": [{ "name": "applyFee", "line": 12 }],
+            "vars": { "fee": "15", "available": "185", "pending": "85" }
+          },
+          {
+            "index": 2,
+            "line": 16,
+            "frames": [{ "name": "applyRefund", "line": 16 }],
+            "vars": { "available": "195", "pending": "85" }
+          },
+          {
+            "index": 3,
+            "line": 24,
+            "frames": [{ "name": "releaseHold", "line": 24 }],
+            "vars": { "held": "100", "released": "85", "available": "280", "pending": "0" }
+          },
+          {
+            "index": 4,
+            "line": 39,
+            "frames": [{ "name": "reconcile", "line": 39 }],
+            "vars": { "available": "280", "pending": "0" }
+          }
+        ]
+      }
+    }
+  ]
+}

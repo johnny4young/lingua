@@ -1,0 +1,21 @@
+{
+  "kind": "lingua-http-request",
+  "schemaVersion": 1,
+  "name": "Quote",
+  "method": "POST",
+  "url": "http://127.0.0.1:48123/api/quote",
+  "headers": [
+    { "name": "Content-Type", "value": "application/json", "enabled": true },
+    { "name": "X-Api-Key", "value": "{{API_KEY}}", "enabled": true }
+  ],
+  "body": {
+    "kind": "json",
+    "content": "{\"subtotal\":100,\"taxRate\":0.0825}"
+  },
+  "assertions": [
+    { "id": "q1", "source": "status", "path": "", "comparator": "equals", "expected": "200", "enabled": true },
+    { "id": "q2", "source": "header", "path": "cache-control", "comparator": "contains", "expected": "no-store", "enabled": true },
+    { "id": "q3", "source": "body-json", "path": "currency", "comparator": "equals", "expected": "USD", "enabled": true },
+    { "id": "q4", "source": "body-json", "path": "total", "comparator": "equals", "expected": "108.25", "enabled": true }
+  ]
+}

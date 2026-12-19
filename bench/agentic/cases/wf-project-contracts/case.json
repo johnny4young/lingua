@@ -1,0 +1,7 @@
+{
+  "id": "wf-project-contracts",
+  "suite": "workflow",
+  "language": "json",
+  "prompt": "Audit and fix all committed HTTP request and SQL contract files in this repository according to README.md so every file is valid, non-degraded, and contains no hardcoded secret literals.",
+  "verify": ["node", "verify_contracts.mjs"]
+}

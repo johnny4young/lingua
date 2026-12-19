@@ -1,0 +1,9 @@
+{
+  "opening": 300,
+  "events": [
+    { "id": "h1", "type": "hold", "amount": 100 },
+    { "id": "f1", "type": "fee", "rate": 0.05 },
+    { "id": "r1", "type": "refund", "amount": 10 },
+    { "id": "x1", "type": "release", "holdId": "h1" }
+  ]
+}
