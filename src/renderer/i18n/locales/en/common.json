@@ -3723,6 +3723,7 @@
   "sqlWorkspace.response.rowCount_other": "{{formatted}} rows",
   "sqlWorkspace.profile.title": "Column profile",
   "sqlWorkspace.profile.loading": "Profiling columns…",
+  "sqlWorkspace.profile.cancelled": "Column profile cancelled.",
   "sqlWorkspace.profile.error": "Could not profile this query.",
   "sqlWorkspace.profile.retry": "Try again",
   "sqlWorkspace.profile.empty": "This result has no columns to profile.",

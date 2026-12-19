@@ -550,7 +550,10 @@ describe('SqlResultPreview', () => {
 
       await user.click(screen.getByRole('button', { name: 'Profile' }));
       expect(screen.getByTestId('sql-column-profile-loading')).toBeTruthy();
-      expect(onProfileQuery).toHaveBeenCalledWith('SELECT score FROM metrics');
+      expect(onProfileQuery).toHaveBeenCalledWith(
+        'SELECT score FROM metrics',
+        expect.any(AbortSignal)
+      );
 
       resolveProfile?.(successfulProfile);
       await waitFor(() => {
@@ -636,9 +639,13 @@ describe('SqlResultPreview', () => {
 
       await user.click(screen.getByRole('button', { name: 'Profile' }));
 
-      expect(onProfileQuery).toHaveBeenCalledWith('SELECT score FROM metrics');
+      expect(onProfileQuery).toHaveBeenCalledWith(
+        'SELECT score FROM metrics',
+        expect.any(AbortSignal)
+      );
       expect(onProfileQuery).not.toHaveBeenCalledWith(
-        'SELECT changed_draft FROM metrics'
+        'SELECT changed_draft FROM metrics',
+        expect.anything()
       );
     });
 
@@ -690,6 +697,81 @@ describe('SqlResultPreview', () => {
         .querySelectorAll<HTMLElement>('span[style*="width"]');
       expect(bars[0]!.style.width).toBe('12.5%');
       expect(bars[1]!.style.width).toBe('100%');
+    });
+
+    it('cancels an in-flight profile via the Cancel button, tab switch, or newer response', async () => {
+      const user = userEvent.setup();
+      const signals: AbortSignal[] = [];
+      const onProfileQuery = vi.fn((_sql: string, signal?: AbortSignal) => {
+        if (signal) signals.push(signal);
+        return new Promise<SqlColumnProfileOutcome>((resolve) => {
+          signal?.addEventListener('abort', () => resolve({ status: 'cancelled' }), { once: true });
+        });
+      });
+
+      const { rerender } = render(
+        <SqlResultPreview
+          response={response()}
+          isExecuting={false}
+          rowDisplayLimit={1000}
+          profileQuerySource="SELECT score FROM metrics"
+          onProfileQuery={onProfileQuery}
+        />
+      );
+
+      // 1. Clicking Cancel while loading aborts the signal and shows the calm cancelled state
+      await user.click(screen.getByRole('button', { name: 'Profile' }));
+      expect(signals).toHaveLength(1);
+      expect(signals[0]!.aborted).toBe(false);
+      await user.click(screen.getByTestId('sql-column-profile-cancel'));
+      expect(signals[0]!.aborted).toBe(true);
+      expect(screen.getByTestId('sql-column-profile-cancelled')).toBeTruthy();
+      expect(screen.queryByTestId('sql-column-profile-error')).toBeNull();
+
+      // 2. Retrying and switching back to Table while still loading aborts the signal
+      await user.click(screen.getByTestId('sql-column-profile-retry'));
+      expect(signals).toHaveLength(2);
+      expect(signals[1]!.aborted).toBe(false);
+      await user.click(screen.getByRole('button', { name: 'Table' }));
+      expect(signals[1]!.aborted).toBe(true);
+
+      // 3. Re-opening Profile and receiving a newer response aborts the old response's profile
+      // and clears its loading/cancelled state if the user switches back to the first response.
+      const firstResponse = response();
+      rerender(
+        <SqlResultPreview
+          response={firstResponse}
+          isExecuting={false}
+          rowDisplayLimit={1000}
+          profileQuerySource="SELECT score FROM metrics"
+          onProfileQuery={onProfileQuery}
+        />
+      );
+      await user.click(screen.getByRole('button', { name: 'Profile' }));
+      expect(signals).toHaveLength(3);
+      expect(signals[2]!.aborted).toBe(false);
+      rerender(
+        <SqlResultPreview
+          response={response({ recordedAt: '2026-12-19T15:00:00.000Z' })}
+          isExecuting={false}
+          rowDisplayLimit={1000}
+          profileQuerySource="SELECT score FROM metrics"
+          onProfileQuery={onProfileQuery}
+        />
+      );
+      expect(signals[2]!.aborted).toBe(true);
+      rerender(
+        <SqlResultPreview
+          response={firstResponse}
+          isExecuting={false}
+          rowDisplayLimit={1000}
+          profileQuerySource="SELECT score FROM metrics"
+          onProfileQuery={onProfileQuery}
+        />
+      );
+      expect(screen.queryByTestId('sql-column-profile-loading')).toBeNull();
+      expect(screen.queryByTestId('sql-column-profile-cancelled')).toBeNull();
+      expect(screen.getByTestId('sql-result-preview-table')).toBeTruthy();
     });
   });
 });

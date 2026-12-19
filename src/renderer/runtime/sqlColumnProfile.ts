@@ -61,7 +61,7 @@ export function profileableReadSql(query: string): string | null {
   return trimSqlComments(trimmed.replace(/;$/, ''));
 }
 
-const STDDEV_OUT_OF_RANGE = /STDDEV_SAMP is out of range/i;
+const SUMMARIZE_NUMERIC_OVERFLOW = /STDDEV_SAMP is out of range|Overflow in HUGEINT\b/i;
 const FLOAT_SQL_TYPE = /^(?:FLOAT|REAL|DOUBLE|FLOAT4|FLOAT8)$/i;
 const TEMPORAL_AVG_SQL_TYPE =
   /^(?:DATE|TIMESTAMP(?:_[SMNU]?S|\s+WITH(?:OUT)?\s+TIME\s+ZONE)?|TIMESTAMPTZ|TIME(?:\s+WITH(?:OUT)?\s+TIME\s+ZONE)?|TIMETZ)$/i;
@@ -137,17 +137,21 @@ function buildFallbackProfileSelect(
   return utf8ByteLength(fallbackSql) <= MAX_QUERY_BYTES ? fallbackSql : null;
 }
 
-async function profileWithNonFiniteFallback(
+async function profileWithNumericOverflowFallback(
   localBaseSql: string,
   options: ExecuteQueryOptions,
-  deadlineMs: number | null
+  fallbackDeadlineMs: number | null
 ): Promise<SqlColumnProfileOutcome | null> {
+  if (options.signal?.aborted) return { status: 'cancelled' };
   const describeSql = `DESCRIBE ${localBaseSql}`;
   if (utf8ByteLength(describeSql) > MAX_QUERY_BYTES) return null;
   const descOutcome = await executeQuery(
     describeSql,
-    remainingOptions(options, deadlineMs)
+    remainingOptions(options, fallbackDeadlineMs)
   );
+  if (options.signal?.aborted || descOutcome.status === 'cancelled') {
+    return { status: 'cancelled' };
+  }
   if (descOutcome.status !== 'success' && descOutcome.status !== 'too-large') {
     return {
       status: descOutcome.status,
@@ -165,8 +169,11 @@ async function profileWithNonFiniteFallback(
   if (fallbackSql === null) return null;
   const aggOutcome = await executeQuery(
     fallbackSql,
-    remainingOptions(options, deadlineMs)
+    remainingOptions(options, fallbackDeadlineMs)
   );
+  if (options.signal?.aborted || aggOutcome.status === 'cancelled') {
+    return { status: 'cancelled' };
+  }
   if (aggOutcome.status !== 'success' && aggOutcome.status !== 'too-large') {
     return {
       status: aggOutcome.status,
@@ -204,11 +211,15 @@ export async function profileSqlQuery(
   if (baseSql === null || buildColumnProfileQuery(query) === null) {
     return { status: 'not-profileable' };
   }
+  if (options.signal?.aborted) {
+    return { status: 'cancelled' };
+  }
 
   const deadlineMs =
     typeof options.timeoutMs === 'number' ? performance.now() + options.timeoutMs : null;
   const prepared = await prepareCrossSourceStatement(baseSql, options);
   if (prepared.kind === 'failure') {
+    if (options.signal?.aborted) return { status: 'cancelled' };
     const status =
       prepared.outcome.status === 'success' || prepared.outcome.status === 'too-large'
         ? 'sql-error'
@@ -229,21 +240,28 @@ export async function profileSqlQuery(
   }
 
   try {
+    if (options.signal?.aborted) return { status: 'cancelled' };
     const runOpts =
       prepared.kind === 'staged'
         ? { ...options, timeoutMs: prepared.remainingTimeoutMs() }
         : remainingOptions(options, deadlineMs);
     const outcome = await executeQuery(localProfileQuery, runOpts);
+    if (options.signal?.aborted || outcome.status === 'cancelled') {
+      return { status: 'cancelled' };
+    }
     if (outcome.status !== 'success' && outcome.status !== 'too-large') {
-      if (outcome.status === 'sql-error' && STDDEV_OUT_OF_RANGE.test(outcome.errorMessage ?? '')) {
-        const effectiveDeadline =
-          prepared.kind === 'staged'
-            ? performance.now() + prepared.remainingTimeoutMs()
-            : deadlineMs;
-        const fallback = await profileWithNonFiniteFallback(
+      if (
+        outcome.status === 'sql-error' &&
+        SUMMARIZE_NUMERIC_OVERFLOW.test(outcome.errorMessage ?? '')
+      ) {
+        // Give the fallback its own execution budget so a late SUMMARIZE overflow
+        // does not starve DESCRIBE + the single-scan aggregate into a false timeout.
+        const fallbackDeadlineMs =
+          typeof options.timeoutMs === 'number' ? performance.now() + options.timeoutMs : null;
+        const fallback = await profileWithNumericOverflowFallback(
           localBaseSql,
           options,
-          effectiveDeadline
+          fallbackDeadlineMs
         );
         if (fallback !== null) return fallback;
       }

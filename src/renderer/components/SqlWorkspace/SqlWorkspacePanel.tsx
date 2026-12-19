@@ -260,9 +260,12 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
 
   // A profile is secondary exploration, not a run: no response, history or ledger entry.
   const handleProfileQuery = useCallback(
-    async (query: string) => {
+    async (query: string, signal?: AbortSignal) => {
       trackSqlProfileOpened();
-      return profileSqlQuery(query, { timeoutMs: queryTimeoutMs });
+      return profileSqlQuery(query, {
+        timeoutMs: queryTimeoutMs,
+        ...(signal ? { signal } : {}),
+      });
     },
     [queryTimeoutMs]
   );

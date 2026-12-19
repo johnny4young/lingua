@@ -354,4 +354,211 @@ describe('profileSqlQuery', () => {
       instance.closeSync();
     }
   });
+
+  it('falls back cleanly on real DuckDB DECIMAL(38) and HUGEINT SUMMARIZE addition overflows', async () => {
+    const duckdb = await import('@duckdb/node-api');
+    const instance = await duckdb.DuckDBInstance.create(':memory:');
+    try {
+      __setDuckDbEngineFactoryForTests(async () => ({
+        connect: async (): Promise<DuckDbConnection> => {
+          const conn = await instance.connect();
+          return {
+            query: async (sql: string) => {
+              const reader = await conn.runAndReadAll(sql);
+              const colNames = reader.columnNames();
+              const rawRows = reader.getRowObjects();
+              const rows = rawRows.map((row) => {
+                const out: Record<string, unknown> = {};
+                for (const [k, v] of Object.entries(row)) {
+                  out[k] = typeof v === 'bigint' ? v.toString() : v;
+                }
+                return out;
+              });
+              return {
+                columns: colNames.map((name) => ({ name, type: 'VARCHAR' })),
+                rows,
+                rowCount: rows.length,
+                tooLarge: false,
+              };
+            },
+            close: async () => {
+              conn.closeSync();
+            },
+          };
+        },
+        terminate: async () => undefined,
+      }));
+
+      const query = `
+        SELECT * FROM (
+          VALUES
+            (CAST('99999999999999999999999999999999999999' AS DECIMAL(38,0)), CAST('170141183460469231731687303715884105727' AS HUGEINT)),
+            (CAST('99999999999999999999999999999999999999' AS DECIMAL(38,0)), CAST('170141183460469231731687303715884105727' AS HUGEINT))
+        ) AS t(big_dec, big_huge)
+      `;
+      const outcome = await profileSqlQuery(query);
+      expect(outcome.status).toBe('success');
+      if (outcome.status === 'success') {
+        expect(outcome.profiles).toEqual([
+          {
+            columnName: 'big_dec',
+            columnType: 'DECIMAL(38,0)',
+            min: '99999999999999999999999999999999999999',
+            max: '99999999999999999999999999999999999999',
+            approximateUnique: '1',
+            average: '1e+38',
+            standardDeviation: '0.0',
+            nullPercentage: '0',
+          },
+          {
+            columnName: 'big_huge',
+            columnType: 'HUGEINT',
+            min: '170141183460469231731687303715884105727',
+            max: '170141183460469231731687303715884105727',
+            approximateUnique: '1',
+            average: '1.7014118346046923e+38',
+            standardDeviation: '0.0',
+            nullPercentage: '0',
+          },
+        ]);
+      }
+    } finally {
+      instance.closeSync();
+    }
+  });
+
+  it('grants the fallback a fresh timeout budget when SUMMARIZE fails near its deadline', async () => {
+    let now = 1_000;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    try {
+      __setDuckDbEngineFactoryForTests(async () =>
+        profileEngine(async (sql) => {
+          if (/\bSUMMARIZE\b/i.test(sql)) {
+            // Simulate SUMMARIZE consuming 4,995 ms of a 5,000 ms budget before overflowing.
+            now += 4_995;
+            throw new Error('Out of Range Error: STDDEV_SAMP is out of range');
+          }
+          if (/^DESCRIBE\b/i.test(sql)) {
+            now += 50;
+            return {
+              columns: [],
+              rows: [{ column_name: 'x', column_type: 'DOUBLE' }],
+              rowCount: 1,
+              tooLarge: false,
+            };
+          }
+          // Fallback aggregate takes 2,500 ms: exceeds the 5 ms leftover from SUMMARIZE,
+          // but fits cleanly inside a fresh 5,000 ms fallback budget.
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          now += 2_500;
+          return {
+            columns: [],
+            rows: [
+              {
+                min_0: '1.0',
+                max_0: 'inf',
+                uniq_0: '2',
+                avg_0: 'inf',
+                std_0: null,
+                null_0: 0,
+              },
+            ],
+            rowCount: 1,
+            tooLarge: false,
+          };
+        })
+      );
+
+      const outcome = await profileSqlQuery('SELECT x FROM metrics', { timeoutMs: 5_000 });
+      expect(outcome).toEqual({
+        status: 'success',
+        tooLarge: false,
+        profiles: [
+          {
+            columnName: 'x',
+            columnType: 'DOUBLE',
+            min: '1.0',
+            max: 'inf',
+            approximateUnique: '2',
+            average: 'inf',
+            standardDeviation: null,
+            nullPercentage: '0',
+          },
+        ],
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('honors AbortSignal cancellation before and during SUMMARIZE and fallback queries', async () => {
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const factory = vi.fn();
+    __setDuckDbEngineFactoryForTests(factory);
+    await expect(
+      profileSqlQuery('SELECT score FROM metrics', { signal: preAborted.signal })
+    ).resolves.toEqual({ status: 'cancelled' });
+    expect(factory).not.toHaveBeenCalled();
+
+    // 1. Abort mid-SUMMARIZE
+    const sumController = new AbortController();
+    let markSummarizeStarted!: () => void;
+    const summarizeStarted = new Promise<void>((resolve) => {
+      markSummarizeStarted = resolve;
+    });
+    const sumCancelSpy = vi.fn(async () => true);
+    __setDuckDbEngineFactoryForTests(async () => ({
+      connect: async (): Promise<DuckDbConnection> => ({
+        query: async () => {
+          markSummarizeStarted();
+          await new Promise<void>((resolve) => {
+            sumController.signal.addEventListener('abort', () => resolve(), { once: true });
+          });
+          return { columns: [], rows: [], rowCount: 0, tooLarge: false };
+        },
+        cancel: sumCancelSpy,
+        close: async () => undefined,
+      }),
+      terminate: async () => undefined,
+    }));
+    const pendingSum = profileSqlQuery('SELECT score FROM metrics', {
+      signal: sumController.signal,
+    });
+    await summarizeStarted;
+    sumController.abort();
+    await expect(pendingSum).resolves.toEqual({ status: 'cancelled' });
+    expect(sumCancelSpy).toHaveBeenCalledTimes(1);
+
+    // 2. Abort mid-fallback DESCRIBE after SUMMARIZE overflow
+    const midController = new AbortController();
+    let markDescribeStarted!: () => void;
+    const describeStarted = new Promise<void>((resolve) => {
+      markDescribeStarted = resolve;
+    });
+    const cancelSpy = vi.fn(async () => true);
+    __setDuckDbEngineFactoryForTests(async () => ({
+      connect: async (): Promise<DuckDbConnection> => ({
+        query: async (sql) => {
+          if (/\bSUMMARIZE\b/i.test(sql)) {
+            throw new Error('Out of Range Error: Overflow in HUGEINT addition');
+          }
+          markDescribeStarted();
+          await new Promise<void>((resolve) => {
+            midController.signal.addEventListener('abort', () => resolve(), { once: true });
+          });
+          return { columns: [], rows: [], rowCount: 0, tooLarge: false };
+        },
+        cancel: cancelSpy,
+        close: async () => undefined,
+      }),
+      terminate: async () => undefined,
+    }));
+
+    const pending = profileSqlQuery('SELECT big_dec FROM metrics', { signal: midController.signal });
+    await describeStarted;
+    midController.abort();
+    await expect(pending).resolves.toEqual({ status: 'cancelled' });
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+  });
 });

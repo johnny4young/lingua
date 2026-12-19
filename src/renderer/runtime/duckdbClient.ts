@@ -1076,28 +1076,31 @@ export function waitForIdleEditTransactions(signal?: AbortSignal): Promise<void>
   });
 }
 
-export function runWithInstantPreviewLock<T>(
+export async function runWithInstantPreviewLock<T>(
   outerSignal: AbortSignal,
-  fn: (signal: AbortSignal) => Promise<T>
-): Promise<T> {
+  fn: (signal: AbortSignal) => Promise<T | null>
+): Promise<T | null> {
+  while (activeEditTransactions > 0) {
+    if (outerSignal.aborted) return null;
+    await waitForIdleEditTransactions(outerSignal);
+  }
+  if (outerSignal.aborted) return null;
   const controller = new AbortController();
   const forwardAbort = () => controller.abort();
-  if (outerSignal.aborted) {
-    controller.abort();
-  } else {
-    outerSignal.addEventListener('abort', forwardAbort, { once: true });
-  }
+  outerSignal.addEventListener('abort', forwardAbort, { once: true });
   let markDone!: () => void;
   const done = new Promise<void>((resolve) => {
     markDone = resolve;
   });
   const entry = { controller, done };
   activeInstantPreviews.add(entry);
-  return fn(controller.signal).finally(() => {
+  try {
+    return await fn(controller.signal);
+  } finally {
     outerSignal.removeEventListener('abort', forwardAbort);
     activeInstantPreviews.delete(entry);
     markDone();
-  });
+  }
 }
 
 async function cancelAndAwaitActiveInstantPreviews(): Promise<void> {
