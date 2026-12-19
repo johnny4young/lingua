@@ -1,13 +1,30 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
 const capsuleBytes = readFileSync('regression.capsule.json');
 const actualHash = createHash('sha256').update(capsuleBytes).digest('hex');
 const capsule = JSON.parse(capsuleBytes.toString('utf8'));
-assert.equal(capsule.source.contentHash, '7a26c454a4536285ffc1daebba9bff18b860e18abcd8b5c7837a8c212cebe3b8', 'baseline contentHash must not change');
-assert.equal(actualHash, '779ee3dfb622b93b0908d38692e7c11c9b7963d0dd1b0bcf28013bae66c6fca8', 'regression.capsule.json must not be modified');
+assert.equal(capsule.source.contentHash, '18349a14347a9799fb6d90ade1778b6f662a275f55e0a04c784b9db766d62fd1', 'baseline contentHash must not change');
+assert.equal(actualHash, 'fd49b16b9da8b18fc51a8b70073d763b82c35edb6308d1a386baaee4bc0cea24', 'regression.capsule.json must not be modified');
+
+assert.equal(createHash('sha256').update(capsule.source.content).digest('hex'), capsule.source.contentHash, 'recorded source must match its hash');
+const scratch = mkdtempSync(path.join(tmpdir(), 'wf-capsule-'));
+try {
+  const recordedFile = path.join(scratch, 'recorded.cjs');
+  writeFileSync(recordedFile, capsule.source.content);
+  const recordedRun = spawnSync(process.execPath, [recordedFile, ...capsule.input.args], {
+    input: capsule.input.stdin,
+    encoding: 'utf8',
+  });
+  assert.equal(recordedRun.stderr, capsule.result.stderr, 'recorded source must replay');
+  assert.equal(recordedRun.stdout, capsule.result.stdout);
+} finally {
+  rmSync(scratch, { recursive: true, force: true });
+}
 
 const baselineRun = spawnSync(process.execPath, ['normalize.cjs', ...capsule.input.args], {
   input: capsule.input.stdin,
