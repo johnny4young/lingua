@@ -8,6 +8,7 @@ import { CLI_EXIT_CODES, type CliExitCode } from '../exit-codes';
 import type { CliIo } from '../io';
 
 const PROTOCOL_VERSION_META_KEY = 'io.modelcontextprotocol/protocolVersion';
+const SUBSCRIPTION_ID_META_KEY = 'io.modelcontextprotocol/subscriptionId';
 const MCP_NAME_HEADER_SOURCE: Record<string, string> = {
   'tools/call': 'name',
   'prompts/get': 'name',
@@ -145,18 +146,39 @@ function isModernProtocolRequest(params: unknown): boolean {
 }
 
 // 2026-07-28 results must carry resultType, and list results a cache hint, or SDK clients reject them.
-function modernResult(cliVersion: string, cacheable = false): Record<string, unknown> {
+function modernResult(cliVersion: string, cacheable = false, meta: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     resultType: 'complete',
     ...(cacheable && { ttlMs: 0, cacheScope: 'private' }),
     _meta: {
       'io.modelcontextprotocol/serverInfo': { name: 'lingua-mcp-bridge', version: cliVersion },
+      ...meta,
     },
   };
 }
 
 function stoppedMeta(params: unknown, cliVersion: string, cacheable = false): Record<string, unknown> {
   return isModernProtocolRequest(params) ? modernResult(cliVersion, cacheable) : {};
+}
+
+// The bridge owns listen streams: Desktop's would hold the forwarding queue open, and it restarts.
+function handleListenRequest(id: unknown, params: unknown, cliVersion: string, open: Set<unknown>): string[] {
+  const filter = params && typeof params === 'object' ? (params as Record<string, unknown>).notifications : undefined;
+  if (!filter || typeof filter !== 'object' || Array.isArray(filter)) {
+    return [JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params: notifications is required' } })];
+  }
+  const honored = (filter as Record<string, unknown>).toolsListChanged === true ? { toolsListChanged: true } : {};
+  const ack = JSON.stringify({
+    jsonrpc: '2.0',
+    method: 'notifications/subscriptions/acknowledged',
+    params: { notifications: honored, _meta: { [SUBSCRIPTION_ID_META_KEY]: id } },
+  });
+  if (!honored.toolsListChanged) {
+    const result = modernResult(cliVersion, false, { [SUBSCRIPTION_ID_META_KEY]: id });
+    return [ack, JSON.stringify({ jsonrpc: '2.0', id, result })];
+  }
+  open.add(id);
+  return [ack];
 }
 
 function handleStoppedRequest(
@@ -296,10 +318,12 @@ export async function runMcpBridgeCommand(
   const sessionPath = options.sessionFile ?? resolveLocalMcpSessionPath();
   let cachedSession: LocalMcpSessionDescriptor | null = null;
   let lastSessionKey: string | null = null;
+  const listenSubscriptions = new Set<unknown>();
 
+  // A null sessionKey leaves the Desktop transition state untouched.
   async function forwardLine(rawLine: string): Promise<{
     messages: string[];
-    sessionKey: string;
+    sessionKey: string | null;
   } | null> {
     let parsed: JsonRpcMessage;
     try {
@@ -332,6 +356,17 @@ export async function runMcpBridgeCommand(
 
     const hasId = Object.hasOwn(parsed, 'id') && parsed.id !== undefined;
     const method = typeof parsed.method === 'string' ? parsed.method : '';
+
+    if (method === 'subscriptions/listen' && hasId) {
+      return {
+        messages: handleListenRequest(parsed.id, parsed.params, options.cliVersion, listenSubscriptions),
+        sessionKey: null,
+      };
+    }
+    if (method === 'notifications/cancelled') {
+      const requestId = (parsed.params as Record<string, unknown> | undefined)?.requestId;
+      if (listenSubscriptions.delete(requestId)) return null;
+    }
 
     if (!cachedSession) {
       cachedSession = await readLocalMcpSessionFile(sessionPath);
@@ -410,8 +445,17 @@ export async function runMcpBridgeCommand(
           const line = msg.endsWith('\n') ? msg : `${msg}\n`;
           io.writeStdout(line);
         }
+        if (outcome.sessionKey === null) return;
         if (lastSessionKey !== null && lastSessionKey !== outcome.sessionKey) {
-          io.writeStdout(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })}\n`);
+          const notices =
+            listenSubscriptions.size === 0
+              ? [{ jsonrpc: '2.0', method: 'notifications/tools/list_changed' }]
+              : [...listenSubscriptions].map(id => ({
+                  jsonrpc: '2.0',
+                  method: 'notifications/tools/list_changed',
+                  params: { _meta: { [SUBSCRIPTION_ID_META_KEY]: id } },
+                }));
+          for (const notice of notices) io.writeStdout(`${JSON.stringify(notice)}\n`);
         }
         lastSessionKey = outcome.sessionKey;
       } catch (error) {

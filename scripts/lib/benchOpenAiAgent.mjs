@@ -8,7 +8,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 
-import { baseTools, runWorkspaceTool, truncate } from './benchWorkspaceTools.mjs';
+import { baseTools, disposeWorkspaceTools, runWorkspaceTool, truncate } from './benchWorkspaceTools.mjs';
 
 const MAX_TURNS = 20;
 const LINGUA_CALL = /(^|[\s;&|(`'"])lingua(\s|$)/u;
@@ -19,9 +19,18 @@ function emit(event) {
 
 function startMcpStdioClient({ nodePath, cliBundle, sessionFile }) {
   const args = [cliBundle, 'mcp', ...(sessionFile ? ['--session-file', sessionFile] : [])];
-  const child = spawn(nodePath, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(nodePath, args, { stdio: ['pipe', 'pipe', 'inherit'] });
   const pending = new Map();
   let nextId = 1;
+  let failure = null;
+  const failAll = error => {
+    failure ??= error;
+    for (const { reject } of pending.values()) reject(failure);
+    pending.clear();
+  };
+  child.on('error', failAll);
+  child.on('exit', code => failAll(new Error(`lingua mcp exited with code ${code}`)));
+  child.stdin.on('error', failAll);
   const rl = createInterface({ input: child.stdout, crlfDelay: Infinity });
   rl.on('line', line => {
     const trimmed = line.trim();
@@ -41,6 +50,10 @@ function startMcpStdioClient({ nodePath, cliBundle, sessionFile }) {
   });
   const request = (method, params = {}) =>
     new Promise((resolve, reject) => {
+      if (failure) {
+        reject(failure);
+        return;
+      }
       const id = nextId++;
       const timer = setTimeout(() => {
         pending.delete(id);
@@ -60,7 +73,7 @@ function startMcpStdioClient({ nodePath, cliBundle, sessionFile }) {
       child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
     });
   const notify = (method, params = {}) => {
-    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`);
+    if (!failure) child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`);
   };
   const close = () => {
     rl.close();
@@ -127,6 +140,13 @@ let turns = 0;
 let agentError = false;
 
 emit({ event: 'init', model: values.model, baseUrl: values['base-url'] });
+// The bench timeout sends SIGTERM; report the partial run as failed rather than as a clean zero.
+process.once('SIGTERM', () => {
+  disposeWorkspaceTools();
+  agentError = true;
+  emitResult();
+  process.exit(1);
+});
 
 try {
   if (values['mcp-node'] && values['mcp-cli']) {
@@ -198,16 +218,13 @@ try {
       }
       toolCalls += 1;
       const isMcp = mcpToolNames.has(name);
-      if (isMcp) {
-        mcpCalls += 1;
-        linguaCalls += 1;
-      } else if (name === 'run_command' && LINGUA_CALL.test(String(args.command ?? ''))) {
-        linguaCalls += 1;
-      }
-      emit({ event: 'tool_call', name, isMcp });
+      const isLingua = isMcp || (name === 'run_command' && LINGUA_CALL.test(String(args.command ?? '')));
+      if (isMcp) mcpCalls += 1;
+      if (isLingua) linguaCalls += 1;
+      emit({ event: 'tool_call', name, isMcp, isLingua });
       let output;
       try {
-        output = isMcp ? truncate(await mcpClient.callTool(name, args)) : runWorkspaceTool(values.cwd, name, args, { secretEnv: values['api-key-env'] });
+        output = isMcp ? truncate(await mcpClient.callTool(name, args)) : await runWorkspaceTool(values.cwd, name, args);
       } catch (error) {
         output = `Error: ${error instanceof Error ? error.message : String(error)}`;
       }
@@ -219,17 +236,22 @@ try {
   process.stderr.write(`benchOpenAiAgent: ${error instanceof Error ? error.message : String(error)}\n`);
 } finally {
   mcpClient?.close();
+  disposeWorkspaceTools();
 }
 
-emit({
-  event: 'result',
-  model: values.model,
-  toolCalls,
-  linguaCalls,
-  mcpCalls,
-  inputTokens,
-  outputTokens,
-  agentTurns: turns,
-  agentError,
-});
+emitResult();
 process.exit(agentError ? 1 : 0);
+
+function emitResult() {
+  emit({
+    event: 'result',
+    model: values.model,
+    toolCalls,
+    linguaCalls,
+    mcpCalls,
+    inputTokens,
+    outputTokens,
+    agentTurns: turns,
+    agentError,
+  });
+}

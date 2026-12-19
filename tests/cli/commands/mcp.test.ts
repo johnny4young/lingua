@@ -309,6 +309,57 @@ describe('lingua mcp stdio bridge', () => {
     }
   });
 
+  it('holds subscriptions/listen in the bridge and stamps list_changed when Desktop starts', async () => {
+    const input = new PassThrough();
+    const { io, nextJson } = collectIo();
+    const bridgeDone = runMcpBridgeCommand({ sessionFile, cliVersion: '2.7.0-test' }, io, input);
+    const _meta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' };
+    const send = (message: Record<string, unknown>) => input.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+    const subscriptionMeta = (id: number) => ({ 'io.modelcontextprotocol/subscriptionId': id });
+
+    send({ id: 1, method: 'subscriptions/listen', params: { notifications: { toolsListChanged: true }, _meta } });
+    await expect(nextJson()).resolves.toEqual({
+      jsonrpc: '2.0',
+      method: 'notifications/subscriptions/acknowledged',
+      params: { notifications: { toolsListChanged: true }, _meta: subscriptionMeta(1) },
+    });
+    send({ id: 2, method: 'tools/list', params: { _meta } });
+    await expect(nextJson()).resolves.toMatchObject({ id: 2, result: { tools: [{ name: 'lingua_status' }] } });
+
+    const cap = mintRootCapability(workspace);
+    const started = await startLocalMcpServer({
+      rootId: cap.rootId,
+      ownerId: 203,
+      appVersion: '2.7.0-test',
+      acknowledged: true,
+      isOwnerAlive: () => true,
+      onStateChanged: vi.fn(),
+      sessionFilePath: sessionFile,
+    });
+    expect(started.ok).toBe(true);
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      send({ id: 3, method: 'tools/list', params: { _meta } });
+      await expect(nextJson()).resolves.toMatchObject({ id: 3 });
+      await expect(nextJson()).resolves.toEqual({
+        jsonrpc: '2.0',
+        method: 'notifications/tools/list_changed',
+        params: { _meta: subscriptionMeta(1) },
+      });
+
+      // A second listen while Desktop runs is answered locally, never held open over HTTP.
+      send({ id: 4, method: 'subscriptions/listen', params: { notifications: { promptsListChanged: true }, _meta } });
+      await expect(nextJson()).resolves.toMatchObject({ method: 'notifications/subscriptions/acknowledged', params: { notifications: {} } });
+      await expect(nextJson()).resolves.toMatchObject({ id: 4, result: { resultType: 'complete', _meta: subscriptionMeta(4) } });
+      expect(fetchSpy.mock.calls.some(([, init]) => String(init?.body).includes('subscriptions/listen'))).toBe(false);
+    } finally {
+      fetchSpy.mockRestore();
+      input.end();
+      await expect(bridgeDone).resolves.toBe(CLI_EXIT_CODES.ok);
+    }
+  });
+
   it('encodes non-ASCII and space-padded Mcp-Name values instead of dropping the session', async () => {
     const cap = mintRootCapability(workspace);
     const started = await startLocalMcpServer({

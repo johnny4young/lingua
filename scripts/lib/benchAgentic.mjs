@@ -13,7 +13,9 @@ const DEFAULT_AGY_MODEL = 'gemini-4-neon-medium';
 const CASE_ID = /^[a-z0-9][a-z0-9-]*$/u;
 const LINGUA_CALL = /(^|[\s;&|(`'"])lingua(\s|$)/u;
 // A name of its own, so a user's `lingua` entry (often url-based) never merges into the bench server.
-const BENCH_MCP_SERVER = 'lingua_bench';
+export const BENCH_MCP_SERVER = 'lingua_bench';
+// agy names a plugin's MCP server <plugin>_<server> in tool events.
+export const AGY_BENCH_PLUGIN = 'lingua-bench';
 
 /** Server names declared in a Codex config.toml, however the table is written. */
 export function codexMcpServerNames(configText) {
@@ -190,6 +192,7 @@ export function agentCommand({
       'stream-json',
       '--no-server',
       '--dangerously-skip-permissions',
+      '--sandbox',
     ];
     return { command: 'agy', args };
   }
@@ -302,6 +305,7 @@ export function codexMetrics(stdout) {
 /** Tool calls, lingua calls, mcp calls and tokens from `agy -p --output-format stream-json`. */
 export function agyMetrics(stdout) {
   const metrics = emptyMetrics();
+  let sawResult = false;
   for (const event of parseLines(stdout)) {
     if (event.event === 'init' && typeof event.init?.model === 'string') {
       metrics.model = event.init.model;
@@ -311,8 +315,7 @@ export function agyMetrics(stdout) {
       metrics.toolCalls += 1;
       const params = update.tool_info?.parameters ?? {};
       if (update.tool_name === 'call_mcp_tool') {
-        const server = typeof params.ServerName === 'string' ? params.ServerName : '';
-        if (server === 'lingua' || server.endsWith('_lingua')) {
+        if (params.ServerName === `${AGY_BENCH_PLUGIN}_${BENCH_MCP_SERVER}`) {
           metrics.mcpCalls += 1;
           metrics.linguaCalls += 1;
         }
@@ -327,17 +330,34 @@ export function agyMetrics(stdout) {
       metrics.outputTokens = usage.output_tokens ?? 0;
       metrics.agentTurns = typeof event.result.num_turns === 'number' ? event.result.num_turns : null;
       metrics.agentError = event.result.status !== 'SUCCESS';
+      sawResult = true;
     }
   }
+  if (!sawResult) metrics.agentError = true;
   return metrics;
 }
 
-/** Summary metrics emitted by `scripts/lib/benchOpenAiAgent.mjs`. */
+/**
+ * Summary metrics emitted by `scripts/lib/benchOpenAiAgent.mjs`. Without a final
+ * `result` event the run died early: count its turn and tool events and mark it failed.
+ */
 export function openAiCompatMetrics(stdout) {
   const metrics = emptyMetrics();
+  let sawResult = false;
   for (const event of parseLines(stdout)) {
     if (event.event === 'init' && typeof event.model === 'string') metrics.model = event.model;
+    if (event.event === 'turn') {
+      metrics.inputTokens += event.promptTokens ?? 0;
+      metrics.outputTokens += event.completionTokens ?? 0;
+      metrics.agentTurns = event.turn ?? metrics.agentTurns;
+    }
+    if (event.event === 'tool_call') {
+      metrics.toolCalls += 1;
+      if (event.isMcp === true) metrics.mcpCalls += 1;
+      if (event.isLingua === true) metrics.linguaCalls += 1;
+    }
     if (event.event === 'result') {
+      sawResult = true;
       if (typeof event.model === 'string') metrics.model = event.model;
       metrics.toolCalls = event.toolCalls ?? 0;
       metrics.linguaCalls = event.linguaCalls ?? 0;
@@ -348,6 +368,7 @@ export function openAiCompatMetrics(stdout) {
       metrics.agentError = event.agentError === true;
     }
   }
+  if (!sawResult) metrics.agentError = true;
   return metrics;
 }
 

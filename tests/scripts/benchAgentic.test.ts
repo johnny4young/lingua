@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { createServer as createNetServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -228,7 +229,7 @@ describe('agentic benchmark commands', () => {
     const agy = agentCommand({ ...base, agent: 'agy', condition: 'lingua' });
     expect(agy.command).toBe('agy');
     expect(agy.args).toEqual(
-      expect.arrayContaining(['-p', 'Fix it', '--model', 'gemini-4-neon-medium', '--output-format', 'stream-json', '--no-server'])
+      expect.arrayContaining(['-p', 'Fix it', '--model', 'gemini-4-neon-medium', '--output-format', 'stream-json', '--no-server', '--sandbox'])
     );
 
     const openAi = agentCommand({
@@ -363,7 +364,7 @@ describe('agentic benchmark metrics', () => {
           state: 'DONE',
           step_type: 'tool',
           tool_name: 'call_mcp_tool',
-          tool_info: { parameters: { ServerName: 'lingua-bench_lingua', ToolName: 'lingua_read_tab' } },
+          tool_info: { parameters: { ServerName: 'lingua-bench_lingua_bench', ToolName: 'lingua_read_tab' } },
         },
       },
       {
@@ -381,7 +382,7 @@ describe('agentic benchmark metrics', () => {
           state: 'DONE',
           step_type: 'tool',
           tool_name: 'call_mcp_tool',
-          tool_info: { parameters: { ServerName: 'other_server', ToolName: 'noop' } },
+          tool_info: { parameters: { ServerName: 'lingua', ToolName: 'lingua_read_tab' } },
         },
       },
       {
@@ -429,6 +430,36 @@ describe('agentic benchmark metrics', () => {
       agentTurns: 3,
       agentError: false,
     });
+
+    // A run that dies before its result event is a failure, not a clean tool-free attempt.
+    const crashed = jsonl(
+      { event: 'init', model: 'qwen3-coder' },
+      { event: 'turn', turn: 1, promptTokens: 100, completionTokens: 20 },
+      { event: 'tool_call', name: 'lingua_read_tab', isMcp: true, isLingua: true }
+    );
+    expect(openAiCompatMetrics(crashed)).toMatchObject({
+      toolCalls: 1,
+      linguaCalls: 1,
+      mcpCalls: 1,
+      inputTokens: 100,
+      outputTokens: 20,
+      agentTurns: 1,
+      agentError: true,
+    });
+    expect(agyMetrics(jsonl({ event: 'init', init: { model: 'gemini-4-neon-medium' } })).agentError).toBe(true);
+    const userServerOnly = jsonl(
+      {
+        event: 'step_update',
+        step_update: {
+          state: 'DONE',
+          step_type: 'tool',
+          tool_name: 'call_mcp_tool',
+          tool_info: { parameters: { ServerName: 'lingua', ToolName: 'lingua_read_tab' } },
+        },
+      },
+      { event: 'result', result: { status: 'SUCCESS', usage: {} } }
+    );
+    expect(agyMetrics(userServerOnly)).toMatchObject({ toolCalls: 1, mcpCalls: 0, linguaCalls: 0 });
   });
 
   it('does not count a path or word that only contains lingua', () => {
@@ -453,7 +484,7 @@ describe('openai-compat workspace tools', () => {
     return { work, outside };
   }
 
-  it('keeps file tools inside the workspace through relative, absolute and symlinked paths', () => {
+  it.skipIf(process.platform === 'win32')('keeps file tools inside the workspace through relative, absolute, symlinked and special paths', async () => {
     const { work, outside } = sandboxRoots();
     symlinkSync(path.join(outside, 'secret.txt'), path.join(work, 'link.txt'));
     symlinkSync(outside, path.join(work, 'linkdir'));
@@ -468,30 +499,54 @@ describe('openai-compat workspace tools', () => {
       ['write_file', { path: 'linkdir/nested/planted.txt', content: 'x' }],
       ['write_file', { path: 'dangling.txt', content: 'x' }],
     ] as const) {
-      expect(() => runWorkspaceTool(work, name, args), `${name} ${JSON.stringify(args)}`).toThrow(/escapes workspace/u);
+      await expect(runWorkspaceTool(work, name, args), `${name} ${JSON.stringify(args)}`).rejects.toThrow(/escapes workspace/u);
     }
     expect(readdirSync(outside)).toEqual(['secret.txt']);
 
-    expect(runWorkspaceTool(work, 'write_file', { path: 'src/ok.txt', content: 'fine' })).toBe('Wrote src/ok.txt');
-    expect(runWorkspaceTool(work, 'read_file', { path: 'src/ok.txt' })).toBe('fine');
-    expect(runWorkspaceTool(work, 'list_files', {})).toBe('src/ok.txt');
+    spawnSync('mkfifo', [path.join(work, 'pipe')]);
+    await expect(runWorkspaceTool(work, 'read_file', { path: 'pipe' })).rejects.toThrow(/Not a regular file/u);
+    rmSync(path.join(work, 'pipe'));
+
+    await expect(runWorkspaceTool(work, 'write_file', { path: 'src/ok.txt', content: 'fine' })).resolves.toBe('Wrote src/ok.txt');
+    await expect(runWorkspaceTool(work, 'read_file', { path: 'src/ok.txt' })).resolves.toBe('fine');
+    await expect(runWorkspaceTool(work, 'list_files', {})).resolves.toBe('src/ok.txt');
   });
 
-  it.skipIf(process.platform !== 'darwin')('confines run_command writes and hides the API key', () => {
-    const { work, outside } = sandboxRoots();
-    vi.stubEnv('BENCH_TEST_KEY', 'sk-test');
-    const output = runWorkspaceTool(
-      work,
-      'run_command',
-      { command: 'touch inside.txt; echo "key=$BENCH_TEST_KEY"; touch ../outside/escaped.txt' },
-      { secretEnv: 'BENCH_TEST_KEY' }
-    );
-    vi.unstubAllEnvs();
-    expect(output).toContain('key=\n');
-    expect(existsSync(path.join(work, 'inside.txt'))).toBe(true);
-    expect(existsSync(path.join(outside, 'escaped.txt'))).toBe(false);
-    expect(readFileSync(path.join(outside, 'secret.txt'), 'utf8')).toBe('secret');
-  });
+  it.skipIf(process.platform !== 'darwin')(
+    'confines run_command reads, writes, env, sockets and background children to the work tree',
+    async () => {
+      const { work, outside } = sandboxRoots();
+      const socketPath = path.join(mkdtempSync(path.join(os.tmpdir(), 'bench-sock-')), 's');
+      temps.push(path.dirname(socketPath));
+      const server = createNetServer(socket => socket.end('reached\n'));
+      await new Promise<void>(resolve => server.listen(socketPath, resolve));
+      vi.stubEnv('BENCH_TEST_TOKEN', 'ghp-test');
+      try {
+        const started = Date.now();
+        const output = await runWorkspaceTool(work, 'run_command', {
+          command: [
+            'touch inside.txt',
+            'echo "token=$BENCH_TEST_TOKEN"',
+            'cat ../outside/secret.txt',
+            'touch ../outside/escaped.txt',
+            `nc -U ${socketPath} </dev/null`,
+            '(sleep 1; touch late.txt) &',
+          ].join('; '),
+        });
+        expect(Date.now() - started).toBeLessThan(900);
+        expect(output).toContain('token=\n');
+        expect(output).not.toContain('secret\n');
+        expect(output).not.toContain('reached');
+      } finally {
+        vi.unstubAllEnvs();
+        server.close();
+      }
+      await new Promise(resolve => setTimeout(resolve, 1_500));
+      expect(existsSync(path.join(work, 'inside.txt'))).toBe(true);
+      expect(existsSync(path.join(work, 'late.txt'))).toBe(false);
+      expect(readdirSync(outside)).toEqual(['secret.txt']);
+    }
+  );
 });
 
 describe('agentic benchmark summary', () => {
@@ -529,6 +584,16 @@ describe('agentic benchmark CLI', () => {
     expect(result.stderr).toContain('no case matches the filters');
   });
 
+  it('refuses to share one --model between openai-compat and other agents', () => {
+    const result = spawnSync(
+      process.execPath,
+      [script, 'run', '--agent', 'claude,openai-compat', '--model', 'qwen3-coder:30b', '--dry-run'],
+      { encoding: 'utf8' }
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('run openai-compat on its own');
+  });
+
   it('fails when a report has no records', () => {
     const empty = path.join(tempCases(), 'empty.jsonl');
     writeFileSync(empty, '');
@@ -549,6 +614,22 @@ describe('agentic benchmark CLI', () => {
     const result = spawnSync(process.execPath, [script, 'run', '--dry-run', '--agent', 'claude'], { encoding: 'utf8' });
     expect(result.status).toBe(0);
     expect(result.stdout).toContain('14 run(s)');
+  });
+
+  it('reports a failed openai-compat run when the lingua mcp child cannot start', () => {
+    const work = tempCases();
+    const result = spawnSync(
+      process.execPath,
+      [
+        path.join(repoRoot, 'scripts/lib/benchOpenAiAgent.mjs'),
+        ...['--model', 'm', '--cwd', work, '--prompt', 'p', '--base-url', 'http://127.0.0.1:9/v1'],
+        ...['--mcp-node', path.join(work, 'missing-node'), '--mcp-cli', 'cli.cjs'],
+      ],
+      { encoding: 'utf8', timeout: 10_000 }
+    );
+    expect(result.status).toBe(1);
+    expect(openAiCompatMetrics(result.stdout)).toMatchObject({ agentError: true, toolCalls: 0 });
+    expect(result.stdout).toContain('"event":"result"');
   });
 
   it.skipIf(process.platform === 'win32' || !existsSync(path.join(repoRoot, 'dist/cli/lingua.cjs')))(

@@ -30,7 +30,7 @@ Suites:
 - `mcp`: cases whose failing input or paused debugger frame lives in the workbench (`workbench.json`), exposed via the real Local MCP server in the `lingua` condition. The `shell` condition gets the same evidence as plain files from `evidence/`, so both conditions can pass; prompts may not name either channel (`check` rejects them).
 - `control`: self-contained negative-control case runnable directly with host tools.
 
-Filters: `--agent claude,codex,agy,openai-compat` (defaults to `claude,codex`), `--condition shell,lingua`, `--suite <name>`,
+Filters: `--agent claude,codex,agy` or `--agent openai-compat` (defaults to `claude,codex`), `--condition shell,lingua`, `--suite <name>`,
 `--case <id,id>`, `--reps <n>`, `--model <id>`, `--base-url <url>` (default `http://127.0.0.1:11434/v1` for `openai-compat`),
 `--api-key-env <name>` (default `OPENAI_API_KEY`), `--timeout-min <n>` (default 15).
 `--keep` leaves the work trees under `~/.cache/lingua-bench/<run>` for inspection.
@@ -60,15 +60,21 @@ the solution. Results go to `output/bench/<run>.jsonl`, one line per run.
   The skill is a repo-scoped copy in the work tree, so Codex can also read it as
   a plain file; that reading shows up as extra input tokens in the `lingua`
   condition.
-- agy: `agy -p --dangerously-skip-permissions --no-server`. The bench server is a
-  work-tree plugin (`.agents/plugins/lingua-bench`), so no user config is
-  edited, but agy has no per-run switch to turn off the user's own MCP servers,
-  and it caches the plugin's tool schemas under its home directory.
+- agy: `agy -p --dangerously-skip-permissions --sandbox --no-server`. The bench
+  server is a work-tree plugin (`.agents/plugins/lingua-bench`, server
+  `lingua_bench`), so no user config is edited, but agy has no per-run switch
+  to turn off the user's own MCP servers. A memory server among them can carry
+  state from one rep to the next, and agy caches the plugin's tool schemas and
+  conversations under its home directory.
 - openai-compat: file tools resolve symlinks and refuse any path outside the
-  work tree. `run_command` runs under macOS `sandbox-exec`: writes are limited
-  to the work tree, temp directories and the Go cache, remote network is
-  denied, and the `--api-key-env` variable is removed. On other platforms it
-  returns an error instead of running.
+  work tree or that is not a regular file. `run_command` runs under macOS
+  `sandbox-exec` in its own process group, killed when the shell exits: writes
+  go only to the work tree, temp directories and the Go cache, files under the
+  user's home are unreadable outside the work tree, `PATH` and the `lingua`
+  bundle, network is limited to localhost, and the environment is reduced to
+  `PATH`, locale, `TMPDIR` and Go settings with a scratch `HOME`. On other
+  platforms it returns an error instead of running. `--model` goes to every
+  agent, so openai-compat runs on its own.
 
 Apart from that skill read, these leftovers affect both conditions equally, so
 they add noise, not bias.

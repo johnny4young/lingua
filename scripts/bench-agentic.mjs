@@ -19,6 +19,8 @@ import { parseArgs } from 'node:util';
 import { stripArgSeparator } from './lib/cli-args.mjs';
 import {
   AGENTS,
+  AGY_BENCH_PLUGIN,
+  BENCH_MCP_SERVER,
   CONDITIONS,
   DEFAULT_AGENTS,
   agentCommand,
@@ -199,6 +201,9 @@ function runAgent({ command, args, cwd, env, timeoutMs }) {
       cleanupTimers();
       resolve({ exitCode: -1, stdout, stderr: `${stderr}${error.message}`, timedOut, durationMs: Date.now() - started });
     });
+    // Background children of the agent must not outlive it into verify() or the next run,
+    // nor hold its pipes open.
+    child.on('exit', () => kill('SIGKILL'));
     child.on('close', code => {
       cleanupTimers();
       resolve({ exitCode: code ?? -1, stdout, stderr, timedOut, durationMs: Date.now() - started });
@@ -258,14 +263,14 @@ async function runMatrix(runs, options) {
         });
       }
       if (run.agent === 'agy' && run.condition === 'lingua' && mcpFixture) {
-        const pluginDir = path.join(workDir, '.agents/plugins/lingua-bench');
+        const pluginDir = path.join(workDir, '.agents/plugins', AGY_BENCH_PLUGIN);
         mkdirSync(pluginDir, { recursive: true });
-        writeFileSync(path.join(pluginDir, 'plugin.json'), JSON.stringify({ name: 'lingua-bench' }));
+        writeFileSync(path.join(pluginDir, 'plugin.json'), JSON.stringify({ name: AGY_BENCH_PLUGIN }));
         writeFileSync(
           path.join(pluginDir, 'mcp_config.json'),
           JSON.stringify({
             mcpServers: {
-              lingua: {
+              [BENCH_MCP_SERVER]: {
                 command: process.execPath,
                 args: [cliBundle, 'mcp', '--session-file', mcpFixture.sessionFile],
               },
@@ -402,8 +407,11 @@ if (subcommand === 'report') {
   if (!Number.isFinite(timeoutMinutes) || timeoutMinutes <= 0 || timeoutMinutes * 60_000 > 2_147_483_647) {
     fail('--timeout-min must be a positive finite number within timer limits');
   }
+  const agents = values.agent === undefined ? DEFAULT_AGENTS : list(values.agent, AGENTS, 'agent');
+  // --model goes to every agent, and an openai-compat model id means nothing to the others.
+  if (agents.includes('openai-compat') && agents.length > 1) fail('--model is shared by every agent; run openai-compat on its own');
   const matrix = buildMatrix(loadCases(casesDir), {
-    agents: values.agent === undefined ? DEFAULT_AGENTS : list(values.agent, AGENTS, 'agent'),
+    agents,
     conditions: list(values.condition, CONDITIONS, 'condition'),
     reps: subcommand === 'check' ? 1 : reps,
     suite: values.suite,
@@ -418,7 +426,7 @@ if (subcommand === 'report') {
   } else {
     await runMatrix(matrix, {
       model: values.model,
-      baseUrl: values['base-url'] ?? process.env.OPENAI_BASE_URL ?? 'http://127.0.0.1:11434/v1',
+      baseUrl: values['base-url'] ?? 'http://127.0.0.1:11434/v1',
       apiKeyEnv: values['api-key-env'],
       timeoutMs: timeoutMinutes * 60_000,
       out: values.out,

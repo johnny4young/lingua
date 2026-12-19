@@ -1,7 +1,18 @@
 // Workspace file and command tools for the openai-compat bench agent.
 
-import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -114,45 +125,101 @@ export function baseTools() {
   ];
 }
 
-// Writes stay in the work tree and temp dirs, and remote network is denied, as Codex's workspace-write sandbox does.
+const repoCli = path.resolve(import.meta.dirname, '../../dist/cli');
+const ENV_ALLOWLIST = ['PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM', 'TMPDIR', 'GOCACHE', 'GOFLAGS'];
+let scratchHome = null;
+let activeGroup = null;
+
+const realDirs = dirs => [...new Set(dirs.filter(dir => dir && existsSync(dir)).map(dir => realpathSync(dir)))];
+const subpaths = dirs => dirs.map(dir => `(subpath ${JSON.stringify(dir)})`).join(' ');
+
+// Like Codex's workspace-write, plus no reads of the user's home outside the work tree and toolchains,
+// since command output goes back to the model endpoint.
 function commandProfile(workDir) {
   if (process.env.GOCACHE) mkdirSync(process.env.GOCACHE, { recursive: true });
-  const writable = [workDir, os.tmpdir(), '/private/tmp', process.env.GOCACHE].filter(Boolean).map(dir => realpathSync(dir));
+  const writable = realDirs([workDir, os.tmpdir(), '/private/tmp', process.env.GOCACHE]);
+  const nodeRoot = path.dirname(path.dirname(realpathSync(process.execPath)));
+  const readable = realDirs([...writable, repoCli, nodeRoot, ...(process.env.PATH ?? '').split(path.delimiter)]);
   return [
     '(version 1)',
     '(allow default)',
+    `(deny file-read-data (subpath ${JSON.stringify(realpathSync(os.homedir()))}))`,
+    `(allow file-read-data ${subpaths(readable)})`,
     '(deny file-write*)',
-    `(allow file-write* (subpath "/dev") ${writable.map(dir => `(subpath ${JSON.stringify(dir)})`).join(' ')})`,
-    '(deny network-outbound (remote ip))',
+    `(allow file-write* (subpath "/dev") ${subpaths(writable)})`,
+    '(deny network-outbound)',
     '(allow network-outbound (remote ip "localhost:*"))',
   ].join('\n');
 }
 
-function runCommand(workDir, command, secretEnv) {
+function commandEnv() {
+  scratchHome ??= mkdtempSync(path.join(os.tmpdir(), 'bench-home-'));
+  const env = { HOME: scratchHome };
+  for (const name of ENV_ALLOWLIST) if (process.env[name] !== undefined) env[name] = process.env[name];
+  return env;
+}
+
+// Runs in its own process group, killed once the shell exits, so nothing outlives the call.
+function runCommand(workDir, command) {
   if (process.platform !== 'darwin' || !existsSync(SANDBOX_EXEC)) {
     return 'Error: run_command needs macOS sandbox-exec to keep the command inside the workspace.';
   }
-  const env = { ...process.env };
-  if (secretEnv) delete env[secretEnv];
-  const result = spawnSync(SANDBOX_EXEC, ['-p', commandProfile(workDir), 'sh', '-c', command], {
-    cwd: workDir,
-    encoding: 'utf8',
-    timeout: CMD_TIMEOUT_MS,
-    env,
+  return new Promise(resolve => {
+    const child = spawn(SANDBOX_EXEC, ['-p', commandProfile(workDir), 'sh', '-c', command], {
+      cwd: workDir,
+      env: commandEnv(),
+      detached: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    let status = null;
+    child.stdout.setEncoding('utf8').on('data', chunk => (stdout += chunk));
+    child.stderr.setEncoding('utf8').on('data', chunk => (stderr += chunk));
+    activeGroup = child.pid;
+    const killGroup = () => {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        // Already gone.
+      }
+    };
+    let done = false;
+    const finish = error => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      killGroup();
+      activeGroup = null;
+      child.stdout.destroy();
+      child.stderr.destroy();
+      const parts = [`exit ${status ?? -1}`];
+      if (stdout) parts.push(`stdout:\n${stdout}`);
+      if (stderr) parts.push(`stderr:\n${stderr}`);
+      if (error) parts.push(`error: ${error}`);
+      resolve(truncate(parts.join('\n')));
+    };
+    let timer = setTimeout(() => finish(`timed out after ${CMD_TIMEOUT_MS} ms`), CMD_TIMEOUT_MS);
+    child.on('error', error => finish(error.message));
+    child.on('close', () => finish());
+    child.on('exit', code => {
+      status = code;
+      // Killing the group closes pipes held by background children; a setsid escapee gets a short drain.
+      killGroup();
+      clearTimeout(timer);
+      timer = setTimeout(() => finish(), 500);
+    });
   });
-  const parts = [`exit ${result.status ?? -1}`];
-  if (result.stdout) parts.push(`stdout:\n${result.stdout}`);
-  if (result.stderr) parts.push(`stderr:\n${result.stderr}`);
-  if (result.error) parts.push(`error: ${result.error.message}`);
-  return truncate(parts.join('\n'));
 }
 
-export function runWorkspaceTool(workDir, name, args, { secretEnv } = {}) {
+export async function runWorkspaceTool(workDir, name, args) {
   if (name === 'list_files') {
     return listWorkspaceFiles(workDir, args?.dir ?? '.').join('\n') || '(empty)';
   }
   if (name === 'read_file') {
-    return truncate(readFileSync(resolveInside(workDir, args.path), 'utf8'));
+    const target = resolveInside(workDir, args.path);
+    if (!statSync(target).isFile()) throw new Error(`Not a regular file: ${args.path}`);
+    return truncate(readFileSync(target, 'utf8'));
   }
   if (name === 'write_file') {
     const target = resolveInside(workDir, args.path);
@@ -160,6 +227,18 @@ export function runWorkspaceTool(workDir, name, args, { secretEnv } = {}) {
     writeFileSync(target, String(args.content ?? ''), 'utf8');
     return `Wrote ${args.path}`;
   }
-  if (name === 'run_command') return runCommand(workDir, String(args.command ?? ''), secretEnv);
+  if (name === 'run_command') return runCommand(workDir, String(args.command ?? ''));
   throw new Error(`Unknown tool: ${name}`);
+}
+
+export function disposeWorkspaceTools() {
+  if (activeGroup) {
+    try {
+      process.kill(-activeGroup, 'SIGKILL');
+    } catch {
+      // Already gone.
+    }
+  }
+  if (scratchHome) rmSync(scratchHome, { recursive: true, force: true });
+  scratchHome = null;
 }
