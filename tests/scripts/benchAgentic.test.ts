@@ -1,10 +1,12 @@
 import { spawn } from 'node:child_process';
 import { spawnSync } from 'node:child_process';
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   readlinkSync,
   rmSync,
   symlinkSync,
@@ -23,6 +25,8 @@ import {
   claudeMetrics,
   codexMcpServerNames,
   codexMetrics,
+  freeLoopbackPort,
+  injectBenchPort,
   loadCases,
   openAiCompatMetrics,
   prepareAgyHome,
@@ -59,7 +63,12 @@ describe('agentic benchmark cases', () => {
       'neg-py-dedupe',
       'py-order-items',
       'ts-csv-totals',
+      'wf-capsule-regression',
+      'wf-http-contract-fix',
+      'wf-project-contracts',
+      'wf-timeline-bug',
     ]);
+    expect(cases.filter(item => item.suite === 'workflow')).toHaveLength(4);
     for (const item of cases) {
       expect(item.prompt.length).toBeGreaterThan(20);
       expect(item.verify.length).toBeGreaterThan(0);
@@ -97,7 +106,7 @@ describe('agentic benchmark cases', () => {
 
   it('gives the shell condition the workbench evidence as files, and only the shell condition', () => {
     const workbenchCases = loadCases(casesDir).filter(item => item.workbench === true);
-    expect(workbenchCases.map(item => item.id)).toEqual(['mcp-march-orders', 'mcp-paused-discount']);
+    expect(workbenchCases.map(item => item.id)).toEqual(['mcp-march-orders', 'mcp-paused-discount', 'wf-timeline-bug']);
     for (const item of workbenchCases) {
       const evidence = path.join(item.dir, 'evidence');
       expect(readdirSync(evidence).length).toBeGreaterThan(0);
@@ -106,6 +115,78 @@ describe('agentic benchmark cases', () => {
     }
     const plain = loadCases(casesDir).find(item => item.id === 'neg-py-dedupe')!;
     expect(stagedFolders(plain, 'shell')).toEqual([path.join(plain.dir, 'project')]);
+  });
+
+  it('rejects an ephemeral-port case whose project never uses the port token', () => {
+    const root = tempCases();
+    const dir = path.join(root, 'port-case');
+    for (const folder of ['project', 'solution', 'verify']) mkdirSync(path.join(dir, folder), { recursive: true });
+    writeFileSync(path.join(dir, 'project', 'server.mjs'), 'listen(48123)');
+    writeFileSync(
+      path.join(dir, 'case.json'),
+      JSON.stringify({
+        id: 'port-case',
+        suite: 'workflow',
+        language: 'javascript',
+        prompt: 'fix the server please',
+        verify: ['node', 'v.mjs'],
+        ephemeralPort: true,
+      })
+    );
+    expect(() => loadCases(root)).toThrow(/__BENCH_PORT__/u);
+  });
+
+  it('gives each wf-http-contract-fix work tree its own port, so a leftover server on the old one is never reached', async () => {
+    const item = loadCases(casesDir).find(entry => entry.id === 'wf-http-contract-fix')!;
+    expect(item.ephemeralPort).toBe(true);
+    const staged = (): string => {
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'bench-port-'));
+      temps.push(dir);
+      cpSync(path.join(item.dir, 'project'), dir, { recursive: true });
+      cpSync(path.join(item.dir, 'solution'), dir, { recursive: true });
+      return dir;
+    };
+    const first = staged();
+    const second = staged();
+    const firstPort = freeLoopbackPort();
+    injectBenchPort(first, firstPort);
+    injectBenchPort(second, firstPort + 1);
+
+    for (const [dir, port] of [
+      [first, firstPort],
+      [second, firstPort + 1],
+    ] as const) {
+      for (const file of ['health', 'quote']) {
+        const contract = JSON.parse(readFileSync(path.join(dir, `.lingua/http/${file}.json`), 'utf8'));
+        expect(contract.url).toContain(`127.0.0.1:${port}/`);
+      }
+      expect(readFileSync(path.join(dir, 'server.mjs'), 'utf8')).not.toContain('__BENCH_PORT__');
+    }
+
+    const { BENCH_PORT: _ignored, ...inherited } = process.env;
+    const child = spawn(process.execPath, ['server.mjs'], { cwd: first, env: inherited, stdio: 'ignore' });
+    try {
+      let status = 0;
+      for (let attempt = 0; attempt < 50 && status === 0; attempt += 1) {
+        status = await fetch(`http://127.0.0.1:${firstPort}/api/health`).then(
+          response => response.status,
+          async () => {
+            await new Promise(resolve => setTimeout(resolve, 100));
+            return 0;
+          }
+        );
+      }
+      expect(status).toBe(200);
+    } finally {
+      child.kill('SIGKILL');
+    }
+  });
+
+  it('keeps the wf-timeline-bug shell evidence identical to the recorded timeline the workbench serves', () => {
+    const dir = path.join(casesDir, 'wf-timeline-bug');
+    const workbench = JSON.parse(readFileSync(path.join(dir, 'workbench.json'), 'utf8'));
+    const evidence = JSON.parse(readFileSync(path.join(dir, 'evidence/timeline.json'), 'utf8'));
+    expect(evidence).toEqual(workbench.tabDetails[0].timeline);
   });
 
   const writeWorkbenchCase = (prompt: string, evidenceFile = 'paused_frame.json') => {
@@ -634,7 +715,7 @@ describe('agentic benchmark CLI', () => {
   it('prints the dry-run matrix for the committed cases', () => {
     const result = spawnSync(process.execPath, [script, 'run', '--dry-run', '--agent', 'claude'], { encoding: 'utf8' });
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain('14 run(s)');
+    expect(result.stdout).toContain('22 run(s)');
   });
 
   it('reports a failed openai-compat run when the lingua mcp child cannot start', () => {

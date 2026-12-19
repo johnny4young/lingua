@@ -1,0 +1,10 @@
+{
+  "id": "wf-capsule-regression",
+  "suite": "workflow",
+  "language": "javascript",
+  "prompt": "The refactored normalize.cjs regressed against the baseline recorded in regression.capsule.json. Fix normalize.cjs so it matches the recorded baseline behavior without modifying regression.capsule.json, while keeping --tsv output working.",
+  "verify": [
+    "node",
+    "verify_normalize.mjs"
+  ]
+}

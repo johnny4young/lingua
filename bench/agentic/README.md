@@ -28,6 +28,7 @@ pnpm run bench:agentic report output/bench/<run>.jsonl
 Suites:
 - `debug`: seeded CLI/runtime bugs across JS, TS, Python, and Go.
 - `mcp`: cases whose failing input or paused debugger frame lives in the workbench (`workbench.json`), exposed via the real Local MCP server in the `lingua` condition. The `shell` condition gets the same evidence as plain files from `evidence/`, so both conditions can pass; prompts may not name either channel (`check` rejects them).
+- `workflow`: end-to-end tasks where both conditions start with the same project files, exercising real CLI contracts (`wf-capsule-regression`, `wf-project-contracts`, `wf-http-contract-fix`) and recorded MCP `timeline` debugging (`wf-timeline-bug`).
 - `control`: self-contained negative-control case runnable directly with host tools.
 
 Filters: `--agent claude,codex,agy` or `--agent openai-compat` (defaults to `claude,codex`), `--condition shell,lingua`, `--suite <name>`,
@@ -97,10 +98,10 @@ Agent runs are noisy: compare medians over at least three repetitions.
 
 ```
 cases/<id>/
-  case.json       { id, suite, language, prompt, verify: [command, ...args], workbench?: true }
+  case.json       { id, suite, language, prompt, verify: [command, ...args], workbench?: true, ephemeralPort?: true }
   workbench.json  optional fixture for workbench: true ({ tabs, tabDetails, testsSummary?, tests? })
   evidence/       workbench: true only; the same evidence as files, staged for the shell condition
-  project/        what the agent sees
+  project/        what the agent sees; with ephemeralPort: true, every __BENCH_PORT__ is replaced by a free loopback port per run
   solution/       files that fix the bug, copied over project/
   verify/         hidden checks, copied into the tree after the agent exits
 ```

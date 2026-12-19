@@ -1,0 +1,8 @@
+{
+  "id": "wf-timeline-bug",
+  "suite": "workflow",
+  "language": "javascript",
+  "workbench": true,
+  "prompt": "The account reconciliation in ledger.mjs produces the wrong final balance for batch.json (expected 300.00). Find which pipeline stage introduces the error and fix ledger.mjs without breaking valid holds, refunds, or fees.",
+  "verify": ["node", "verify_ledger.mjs"]
+}

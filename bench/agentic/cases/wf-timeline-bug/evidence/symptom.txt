@@ -1,0 +1,2 @@
+Expected final reconciled balance on batch.json: 300.00
+Actual output on batch.json: BALANCE 280.00
