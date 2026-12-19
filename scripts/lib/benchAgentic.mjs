@@ -16,14 +16,15 @@ const DEFAULT_AGY_MODEL = 'gemini-4-neon-medium';
 // its own free port in place of this token, so a server left over from an earlier run never answers.
 export const BENCH_PORT_TOKEN = '__BENCH_PORT__';
 const CASE_ID = /^[a-z0-9][a-z0-9-]*$/u;
-const LINGUA_COMMAND =
-  /(?:^|[;&|\n(`'"])\s*(?:env\s+(?:[A-Za-z_]\w*=\S+\s+)*|(?:[A-Za-z_]\w*=\S+\s+)*)(?:[\w./-]*\/)?lingua(?:\s|$)/u;
-const LINGUA_MISSING_OUTPUT = [
-  /(?:^|\n)exit 127\b/u,
-  /Command exited with code 127\b/u,
-  /Exit code 127\b/iu,
-  /\blingua:\s*command not found\b/iu,
-];
+// Wrappers that still run `lingua` itself; anything else (`which`, `echo`) does not count.
+const LINGUA_WRAPPER =
+  String.raw`(?:!\s*|if\s+!?\s*|then\s+|time\s+|exec\s+|sudo\s+(?:-\S+\s+)*|npx\s+(?:-\S+\s+)*|env\s+(?:-\S+\s+)*|timeout\s+(?:-\S+\s+(?:\d+\s+)?)*\d+[smhd]?\s+|[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S*)\s+)`;
+const LINGUA_COMMAND = new RegExp(
+  String.raw`(?:^|[;&|\n(\x60'"])\s*${LINGUA_WRAPPER}*(?:[\w./-]*\/)?lingua(?:\s|$)`,
+  'u'
+);
+// Only the stub's own message counts; a run whose output merely says "exit 127" is a real run.
+const LINGUA_MISSING_OUTPUT = [/\blingua:\s*(?:command )?not found\b/iu, /\bcommand not found:\s*lingua\b/iu];
 
 /** True when `command` invokes `lingua` in command position (not `which lingua` or `.lingua/`). */
 export function isLinguaCommand(command) {
@@ -458,6 +459,7 @@ export function openAiCompatMetrics(stdout) {
       if (event.isMcp === true) metrics.mcpCalls += 1;
       if (event.isLingua === true) metrics.linguaCalls += 1;
     }
+    if (event.event === 'tool_call_retracted') metrics.linguaCalls = Math.max(0, metrics.linguaCalls - 1);
     if (event.event === 'result') {
       sawResult = true;
       if (typeof event.model === 'string') metrics.model = event.model;

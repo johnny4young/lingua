@@ -18,7 +18,7 @@ The format follows Keep a Changelog and groups changes by release.
 - Settings › Integrations › Local MCP server can also share your open tabs and their latest runs (a separate opt-in): `lingua_workbench` lists tabs, and `lingua_read_tab` returns a tab's paused debugger frame, unsaved buffer (with optional `sections` and `startLine`/`endLine` slicing), notebook cells, and its last run's `stale` flag, diagnostics, stdin, arguments, error, console and inline values, wrapped in a redacted read-only evidence envelope. Copy Claude Code and Copy Codex command buttons configure those clients against the local session endpoint.
 
 ### Changed
-- `lingua-verify` Agent Skill now lists `lingua capsule verify <baseline> --target <file> --json` and `lingua capsule verify-suite` in its command table, documents `lingua_read_tab` `sections: ["source", "output", "timeline", "debugFrame"]`, and `bench:agentic` excludes exit-127 stub probes and non-command references (`which lingua`, `find .lingua`) from `used lingua`.
+- `lingua-verify` Agent Skill now lists `lingua capsule verify <baseline> --target <file> --json` and `lingua capsule verify-suite` in its command table, documents `lingua_read_tab` `sections: ["content", "run", "timeline", "debug"]`, marks those two commands as CLI 1.6.0 and later,, and `bench:agentic` excludes exit-127 stub probes and non-command references (`which lingua`, `find .lingua`) from `used lingua`.
 
 ### Fixed
 - `lingua mcp` forwards SEP-2243 HTTP headers (`MCP-Protocol-Version`, `Mcp-Method`, and `Mcp-Name`) for MCP `2026-07-28` requests, fixing interoperability with Codex CLI `0.178+`.

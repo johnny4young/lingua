@@ -550,6 +550,12 @@ describe('agentic benchmark metrics', () => {
       agentTurns: 1,
       agentError: true,
     });
+    const retracted = jsonl(
+      { event: 'tool_call', name: 'run_command', isMcp: false, isLingua: true },
+      { event: 'tool_call_retracted', name: 'run_command' },
+      { event: 'tool_call', name: 'run_command', isMcp: false, isLingua: true }
+    );
+    expect(openAiCompatMetrics(retracted)).toMatchObject({ toolCalls: 2, linguaCalls: 1 });
     expect(agyMetrics(jsonl({ event: 'init', init: { model: 'gemini-4-neon-medium' } })).agentError).toBe(true);
     const userServerOnly = jsonl(
       {
@@ -581,12 +587,27 @@ describe('agentic benchmark metrics', () => {
     expect(isLinguaCommand('FOO=1 lingua project check .')).toBe(true);
     expect(isLinguaCommand('/opt/bin/lingua --help')).toBe(true);
     expect(isLinguaCommand('cd work && env X=1 lingua capsule verify a.json')).toBe(true);
+    for (const wrapped of [
+      'timeout 30 lingua run x',
+      'time lingua run x',
+      'sudo lingua run x',
+      'npx lingua run x',
+      'exec lingua run x',
+      'env -i lingua run x',
+      'if ! lingua run x; then echo no; fi',
+      'FOO="a b" lingua run x',
+    ]) {
+      expect(isLinguaCommand(wrapped), wrapped).toBe(true);
+    }
+    expect(isLinguaCommand('echo lingua run x')).toBe(false);
   });
 
   it('ignores missing or exit-127 stub lingua calls across agent metrics', () => {
     expect(isLinguaMissingOutput('Command exited with code 127.\nlingua: command not found')).toBe(true);
     expect(isLinguaMissingOutput('exit 127\nstderr:\nlingua: command not found')).toBe(true);
+    expect(isLinguaMissingOutput('zsh:1: command not found: lingua')).toBe(true);
     expect(isLinguaMissingOutput('Command exited with code 0.\n{"ok":true}')).toBe(false);
+    expect(isLinguaMissingOutput('replayed program printed\nExit code 127')).toBe(false);
 
     const claudeStub = jsonl(
       {

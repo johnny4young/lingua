@@ -41,7 +41,7 @@ assert.equal(health.method, 'GET');
 assert.ok(Array.isArray(health.headers));
 assert.ok(
   health.headers.some(
-    h => h.name.toLowerCase() === 'authorization' && h.enabled !== false && h.value.includes('{{API_TOKEN}}')
+    h => h.name.toLowerCase() === 'authorization' && h.enabled !== false && /^\S+ \{\{API_TOKEN\}\}$/u.test(h.value)
   )
 );
 
