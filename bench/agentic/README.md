@@ -53,14 +53,19 @@ the solution. Results go to `output/bench/<run>.jsonl`, one line per run.
   and MCP servers stay out. With `ANTHROPIC_API_KEY` set it also passes `--bare`,
   which skips the user's `CLAUDE.md`; without it, the user-level `CLAUDE.md` still
   loads in both conditions.
-- Codex: `codex exec --sandbox workspace-write`. User-configured Codex MCP
-  servers (read from `config.toml` with a TOML parser) are disabled via
-  `-c mcp_servers.<name>.enabled=false`, and the bench bridge runs as
-  `lingua_bench` so a user's own `lingua` entry never merges into it, while other
-  `config.toml` settings (instructions file, memories) apply to both conditions.
-  The skill is a repo-scoped copy in the work tree, so Codex can also read it as
-  a plain file; that reading shows up as extra input tokens in the `lingua`
-  condition.
+- Codex: `codex exec --sandbox workspace-write --ephemeral --ignore-rules` with an
+  isolated per-run `CODEX_HOME` and `ZDOTDIR`. `CODEX_HOME/config.toml` copies
+  only `model`, `model_reasoning_effort` and `model_provider` (plus its matching
+  `[model_providers.<id>]` table) from the user's config — excluding user MCP
+  servers, memories, skills, `AGENTS.md`, hooks, plugins, rules and
+  `model_instructions_file`. When `OPENAI_API_KEY` or `CODEX_API_KEY` is set,
+  auth uses the environment; otherwise `CODEX_HOME/auth.json` is symlinked to
+  the user's file and checked after each run so an atomic token refresh cannot
+  silently replace the symlink. `ZDOTDIR` writes `.zshenv` and `.zprofile` to
+  prepend the run's shim directory even after `/etc/zprofile` (`path_helper`)
+  in login `zsh -lc` shells. The bench bridge runs as `lingua_bench`. The skill
+  is a repo-scoped copy in the work tree, so Codex can also read it as a plain
+  file; that reading shows up as extra input tokens in the `lingua` condition.
 - agy: `agy -p --dangerously-skip-permissions --sandbox --no-server` with
   `HOME` set to a scratch directory inside the run, so the user's agy config,
   MCP servers (memory servers included), conversations and schema cache stay
@@ -78,8 +83,11 @@ the solution. Results go to `output/bench/<run>.jsonl`, one line per run.
   platforms it returns an error instead of running. `--model` goes to every
   agent, so openai-compat runs on its own.
 
-Apart from that skill read, these leftovers affect both conditions equally, so
-they add noise, not bias.
+For Claude runs without `ANTHROPIC_API_KEY`, the user's `CLAUDE.md` still loads
+in both conditions (adding noise across agents, not between conditions). Every
+finished run is scanned by `detectContamination` for external `lingua` binaries
+or reads under `~/.codex`, `~/.claude` or `~/.gemini`; flagged rows are marked
+`contaminated: true` and excluded from `report`.
 
 ## Metrics
 
@@ -91,6 +99,9 @@ they add noise, not bias.
 | `linguaCalls` | Shell commands that invoke `lingua`, plus `lingua` MCP tool calls. |
 | `mcpCalls` | Tool calls routed through the `lingua` MCP server. |
 | `durationMs` | Wall time of the agent process. |
+| `isolation` | Isolation contract version (`1` for isolated Codex + contamination checks). `report` warns when mixing versions for the same agent. |
+| `reasoningEffort` | Configured reasoning effort copied from Codex's allowlisted `config.toml`, when present. |
+| `contaminated` | `true` if event logs show a `lingua` binary resolved outside the run's shim dir or reads under the agent's real home config dir; excluded from `report`. |
 
 Agent runs are noisy: compare medians over at least three repetitions.
 

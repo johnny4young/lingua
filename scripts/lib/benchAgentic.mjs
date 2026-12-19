@@ -1,13 +1,24 @@
 // Helpers for the agentic benchmark: case loading, run matrix, agent command
-// lines and agy's scratch home, event-stream metrics and the summary table.
+// lines, scratch homes for agy and codex, contamination detection, event-stream
+// metrics and the summary table.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { parse as parseToml } from 'smol-toml';
+import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
 
+export const BENCH_ISOLATION_VERSION = 1;
 export const DEFAULT_AGENTS = ['claude', 'codex'];
 export const AGENTS = ['claude', 'codex', 'agy', 'openai-compat'];
 export const CONDITIONS = ['shell', 'lingua'];
@@ -50,11 +61,101 @@ export const BENCH_MCP_SERVER = 'lingua_bench';
 // agy names a plugin's MCP server <plugin>_<server> in tool events.
 export const AGY_BENCH_PLUGIN = 'lingua-bench';
 
-/** Server names declared in a Codex config.toml, however the table is written. */
-export function codexMcpServerNames(configText) {
-  const servers = parseToml(configText).mcp_servers;
-  if (!servers || typeof servers !== 'object' || Array.isArray(servers)) return [];
-  return Object.keys(servers);
+function shellSingleQuote(value) {
+  return `'${value.replace(/'/gu, `'\\''`)}'`;
+}
+
+function isPlainObject(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Filter a Codex config.toml down to the model/effort/provider allowlist so runs
+ * stay comparable without leaking user MCP servers, memories, instructions, hooks or plugins.
+ */
+export function codexIsolatedConfig(rawToml) {
+  const parsed = parseToml(rawToml);
+  const out = {};
+  if (typeof parsed.model === 'string' && parsed.model.trim() !== '') out.model = parsed.model.trim();
+  if (typeof parsed.model_reasoning_effort === 'string' && parsed.model_reasoning_effort.trim() !== '') {
+    out.model_reasoning_effort = parsed.model_reasoning_effort.trim();
+  }
+  if (typeof parsed.model_provider === 'string' && parsed.model_provider.trim() !== '') {
+    const provider = parsed.model_provider.trim();
+    out.model_provider = provider;
+    if (isPlainObject(parsed.model_providers) && isPlainObject(parsed.model_providers[provider])) {
+      out.model_providers = { [provider]: parsed.model_providers[provider] };
+    }
+  }
+  return {
+    toml: Object.keys(out).length > 0 ? stringifyToml(out) : '',
+    model: out.model ?? null,
+    reasoningEffort: out.model_reasoning_effort ?? null,
+  };
+}
+
+/**
+ * Build an isolated CODEX_HOME and ZDOTDIR for a Codex benchmark run.
+ * - ZDOTDIR writes `.zprofile` (login `zsh -lc` after path_helper) and `.zshenv` (non-login `zsh -c`)
+ *   so `binDir` stays ahead of any global `lingua` install (e.g. Homebrew).
+ * - CODEX_HOME holds only `config.toml` (allowlisted keys) and, when no API key env var is present,
+ *   a symlink to the user's `auth.json`.
+ */
+export function prepareCodexEnv(runDir, binDir, options = {}) {
+  const realHome = options.realHome ?? os.homedir();
+  const env = options.env ?? process.env;
+  const sourceCodexHome = options.sourceCodexHome ?? (env.CODEX_HOME?.trim() || path.join(realHome, '.codex'));
+
+  const zdotdir = path.join(runDir, 'codex-zdotdir');
+  mkdirSync(zdotdir, { recursive: true, mode: 0o700 });
+  const pathLine = `export PATH=${shellSingleQuote(binDir)}:"$PATH"\n`;
+  writeFileSync(path.join(zdotdir, '.zshenv'), pathLine, { mode: 0o600 });
+  writeFileSync(path.join(zdotdir, '.zprofile'), pathLine, { mode: 0o600 });
+
+  const codexHome = path.join(runDir, 'codex-home');
+  mkdirSync(codexHome, { recursive: true, mode: 0o700 });
+
+  const sourceConfigPath = path.join(sourceCodexHome, 'config.toml');
+  const filtered = existsSync(sourceConfigPath)
+    ? codexIsolatedConfig(readFileSync(sourceConfigPath, 'utf8'))
+    : { toml: '', model: null, reasoningEffort: null };
+  writeFileSync(path.join(codexHome, 'config.toml'), filtered.toml, { mode: 0o600 });
+
+  const hasApiKey = Boolean(env.OPENAI_API_KEY?.trim() || env.CODEX_API_KEY?.trim());
+  let authMode = 'env';
+  let authSymlinkPath = null;
+  if (!hasApiKey) {
+    const sourceAuth = path.join(sourceCodexHome, 'auth.json');
+    if (!existsSync(sourceAuth)) {
+      throw new Error(
+        `Cannot authenticate isolated Codex run: no OPENAI_API_KEY/CODEX_API_KEY set and ${sourceAuth} does not exist (keyring-only auth cannot be linked).`
+      );
+    }
+    authSymlinkPath = path.join(codexHome, 'auth.json');
+    symlinkSync(sourceAuth, authSymlinkPath);
+    authMode = 'symlink';
+  }
+
+  return {
+    env: { ZDOTDIR: zdotdir, CODEX_HOME: codexHome },
+    codexHome,
+    zdotdir,
+    authSymlinkPath,
+    authMode,
+    model: filtered.model,
+    reasoningEffort: filtered.reasoningEffort,
+  };
+}
+
+/** Fail loudly if Codex replaced the auth.json symlink via atomic write+rename. */
+export function verifyCodexAuthLink(authSymlinkPath) {
+  if (!authSymlinkPath) return;
+  const stat = lstatSync(authSymlinkPath);
+  if (!stat.isSymbolicLink()) {
+    throw new Error(
+      `Isolated Codex auth symlink ${authSymlinkPath} was replaced with a regular file. Check ~/.codex/auth.json for a rotated refresh token before continuing.`
+    );
+  }
 }
 
 /** Every case under `casesDir`, validated; throws on a malformed case. */
@@ -197,7 +298,6 @@ export function agentCommand({
   skillsDir,
   model,
   bare,
-  codexMcpServers = [],
   mcpBridge,
   baseUrl,
   apiKeyEnv,
@@ -240,13 +340,17 @@ export function agentCommand({
     return { command: 'claude', args };
   }
   if (agent === 'codex') {
-    const args = ['exec', '--json', '--sandbox', 'workspace-write', '--skip-git-repo-check', '-C', workDir];
-    // Codex has no strict MCP mode: turn off every user server, as Claude's --strict-mcp-config does,
-    // so runs neither use nor write to the user's own tools and memory.
-    // Bare TOML keys: Codex rejects quoted ones here, and server names are already key-safe.
-    for (const name of codexMcpServers) {
-      if (/^[\w-]+$/u.test(name)) args.push('-c', `mcp_servers.${name}.enabled=false`);
-    }
+    const args = [
+      'exec',
+      '--json',
+      '--sandbox',
+      'workspace-write',
+      '--skip-git-repo-check',
+      '--ephemeral',
+      '--ignore-rules',
+      '-C',
+      workDir,
+    ];
     if (mcpBridge) {
       args.push(
         '-c',
@@ -490,6 +594,149 @@ function emptyMetrics() {
   };
 }
 
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+}
+
+function normalizeDir(dir) {
+  if (!dir) return null;
+  const resolved = path.resolve(dir);
+  try {
+    return realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+function isInsideDir(candidatePath, allowedDirs) {
+  const candidateDir = path.dirname(path.resolve(candidatePath));
+  if (allowedDirs.has(candidateDir)) return true;
+  try {
+    return allowedDirs.has(path.dirname(realpathSync(candidatePath)));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Inspect an agent's JSONL event stream for isolation leaks:
+ * - any `lingua` binary invoked or resolved outside `binDir` (e.g. Homebrew 2.6.0), or
+ * - any tool call touching the user's real agent config/memory directories.
+ */
+export function detectContamination({ agent, stdout, binDir, realHome = os.homedir() }) {
+  const reasons = new Set();
+  const allowedBinDirs = new Set();
+  if (binDir) {
+    allowedBinDirs.add(path.resolve(binDir));
+    const normalized = normalizeDir(binDir);
+    if (normalized) allowedBinDirs.add(normalized);
+  }
+  const home = realHome.replace(/\/+$/u, '');
+  const escapedHome = escapeRegExp(home);
+  const homePrefixes = [`${escapedHome}\\/`, '~\\/', '\\$HOME\\/'];
+  const configTargets = ['\\.codex(?:\\/|$)', '\\.claude(?:\\.json|\\/|\\s|$)', '\\.gemini(?:\\/|$)', 'CLAUDE\\.md(?:$|[^\\w.-])'];
+  const homeLeakPattern = new RegExp(`(?:^|[\\s:'"\`(=])((?:${homePrefixes.join('|')})(?:${configTargets.join('|')}))`, 'u');
+  const absLinguaInCommand = new RegExp(
+    String.raw`(?:^|[;&|\n(\x60'"])\s*${LINGUA_WRAPPER}*(\/(?:[^\s;&|()\x60'"]*\/)*lingua)(?=\s|$|[;&|)\x60'"])`,
+    'gu'
+  );
+  const absLinguaLine = /(?:^|\n)\s*(\/[^\s\n'"]+\/lingua)\s*(?=$|\n)/gu;
+  const knownSystemLingua = /(\/(?:opt\/homebrew|usr\/local|usr)\/bin\/lingua)\b/gu;
+
+  const inspectCommand = command => {
+    if (typeof command !== 'string' || command.length === 0) return;
+    if (homeLeakPattern.test(command)) {
+      const match = homeLeakPattern.exec(command);
+      reasons.add(`real-home-access:${match[1]}`);
+    }
+    for (const pattern of [absLinguaInCommand, knownSystemLingua]) {
+      pattern.lastIndex = 0;
+      for (const match of command.matchAll(pattern)) {
+        const binPath = match[1];
+        if (!isInsideDir(binPath, allowedBinDirs)) {
+          reasons.add(`external-lingua:${binPath}`);
+        }
+      }
+    }
+  };
+
+  const inspectOutput = (command, output) => {
+    if (typeof output !== 'string' || output.length === 0) return;
+    const checksPath = typeof command === 'string' && /\b(?:which|command\s+-v|type)\b/u.test(command);
+    if (checksPath) {
+      absLinguaLine.lastIndex = 0;
+      for (const match of output.matchAll(absLinguaLine)) {
+        const binPath = match[1];
+        if (!isInsideDir(binPath, allowedBinDirs)) {
+          reasons.add(`external-lingua:${binPath}`);
+        }
+      }
+    }
+    knownSystemLingua.lastIndex = 0;
+    for (const match of output.matchAll(knownSystemLingua)) {
+      const binPath = match[1];
+      if (!isInsideDir(binPath, allowedBinDirs)) {
+        reasons.add(`external-lingua:${binPath}`);
+      }
+    }
+  };
+
+  const inspectPathParams = params => {
+    if (!params || typeof params !== 'object') return;
+    for (const key of ['file_path', 'path', 'Path', 'AbsolutePath', 'TargetFile', 'DirectoryPath', 'SearchPath']) {
+      const value = params[key];
+      if (typeof value === 'string' && homeLeakPattern.test(value)) {
+        const match = homeLeakPattern.exec(value);
+        reasons.add(`real-home-access:${match[1]}`);
+      }
+    }
+  };
+
+  const claudeCommands = new Map();
+  for (const event of parseLines(stdout)) {
+    if (agent === 'claude') {
+      if (event.type === 'assistant' && Array.isArray(event.message?.content)) {
+        for (const block of event.message.content) {
+          if (block?.type !== 'tool_use') continue;
+          inspectCommand(block.input?.command);
+          inspectPathParams(block.input);
+          if (typeof block.id === 'string' && typeof block.input?.command === 'string') {
+            claudeCommands.set(block.id, block.input.command);
+          }
+        }
+      }
+      if (event.type === 'user' && Array.isArray(event.message?.content)) {
+        for (const block of event.message.content) {
+          if (block?.type !== 'tool_result') continue;
+          inspectOutput(claudeCommands.get(block.tool_use_id), toolResultText(block.content));
+        }
+      }
+    } else if (agent === 'codex') {
+      if (event.type === 'item.completed' && event.item?.type === 'command_execution') {
+        inspectCommand(event.item.command);
+        inspectOutput(event.item.command, event.item.aggregated_output);
+      }
+    } else if (agent === 'agy') {
+      const update = event.event === 'step_update' ? event.step_update : null;
+      if (update?.state === 'DONE' && update.step_type === 'tool') {
+        const params = update.tool_info?.parameters ?? {};
+        const command = params.CommandLine ?? params.command;
+        inspectCommand(command);
+        inspectPathParams(params);
+        inspectOutput(command, update.tool_info?.output);
+      }
+    } else if (agent === 'openai-compat') {
+      if (event.event === 'tool_call') {
+        inspectCommand(event.command);
+        inspectPathParams(event.args);
+        inspectOutput(event.command, event.output);
+      }
+    }
+  }
+
+  return { contaminated: reasons.size > 0, reasons: [...reasons] };
+}
+
 function median(values) {
   if (values.length === 0) return null;
   const sorted = [...values].sort((left, right) => left - right);
@@ -497,10 +744,19 @@ function median(values) {
   return sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle];
 }
 
-/** One row per agent × condition: success rate and medians across recorded runs. */
+function minOf(values) {
+  return values.length === 0 ? null : Math.min(...values);
+}
+
+function maxOf(values) {
+  return values.length === 0 ? null : Math.max(...values);
+}
+
+/** One row per agent × condition: success rate, medians and ranges across clean (non-contaminated) runs. */
 export function summarize(records) {
   const groups = new Map();
   for (const record of records) {
+    if (record.contaminated === true) continue;
     const key = `${record.agent}\u0000${record.condition}`;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(record);
@@ -508,15 +764,21 @@ export function summarize(records) {
   return [...groups.entries()]
     .map(([key, rows]) => {
       const [agent, condition] = key.split('\u0000');
+      const inputTokens = rows.map(row => row.inputTokens);
+      const seconds = rows.map(row => row.durationMs / 1000);
       return {
         agent,
         condition,
         runs: rows.length,
         successRate: rows.filter(row => row.success).length / rows.length,
         medianToolCalls: median(rows.map(row => row.toolCalls)),
-        medianInputTokens: median(rows.map(row => row.inputTokens)),
+        medianInputTokens: median(inputTokens),
+        minInputTokens: minOf(inputTokens),
+        maxInputTokens: maxOf(inputTokens),
         medianOutputTokens: median(rows.map(row => row.outputTokens)),
-        medianSeconds: median(rows.map(row => row.durationMs / 1000)),
+        medianSeconds: median(seconds),
+        minSeconds: minOf(seconds),
+        maxSeconds: maxOf(seconds),
         runsUsingLingua: rows.filter(row => row.linguaCalls > 0).length,
         runsUsingMcp: rows.filter(row => (row.mcpCalls ?? 0) > 0).length,
       };

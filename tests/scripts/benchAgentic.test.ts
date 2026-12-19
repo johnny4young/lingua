@@ -1,8 +1,10 @@
 import { spawn } from 'node:child_process';
 import { spawnSync } from 'node:child_process';
 import {
+  chmodSync,
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -23,8 +25,9 @@ import {
   agyMetrics,
   buildMatrix,
   claudeMetrics,
-  codexMcpServerNames,
+  codexIsolatedConfig,
   codexMetrics,
+  detectContamination,
   freeLoopbackPort,
   injectBenchPort,
   isLinguaCommand,
@@ -32,8 +35,10 @@ import {
   loadCases,
   openAiCompatMetrics,
   prepareAgyHome,
+  prepareCodexEnv,
   stagedFolders,
   summarize,
+  verifyCodexAuthLink,
 } from '../../scripts/lib/benchAgentic.mjs';
 import { disposeBenchMcpBundle, startBenchMcpFixture } from '../../scripts/lib/benchMcpFixture.mjs';
 import { runWorkspaceTool } from '../../scripts/lib/benchWorkspaceTools.mjs';
@@ -259,27 +264,19 @@ describe('agentic benchmark commands', () => {
     expect(agentCommand({ ...base, agent: 'claude', condition: 'shell', bare: true }).args).toContain('--bare');
   });
 
-  it('runs Codex in the workspace-write sandbox with the prompt last', () => {
-    const { command, args } = agentCommand({ ...base, agent: 'codex', condition: 'lingua', model: 'm' });
-    expect(command).toBe('codex');
-    expect(args).toEqual(expect.arrayContaining(['--sandbox', 'workspace-write', '-C', '/w', '--model', 'm']));
-    expect(args.at(-1)).toBe('Fix it');
-  });
-
-  it('turns off the user\'s Codex MCP servers with adjacent -c pairs and terminates options before prompt', () => {
-    const { args } = agentCommand({
+  it('runs Codex isolated with ephemeral/ignore-rules flags and prompt last', () => {
+    const { command, args } = agentCommand({
       ...base,
       prompt: '- Fix leading dash prompt',
       agent: 'codex',
-      condition: 'shell',
-      codexMcpServers: ['engram', 'code-memory', 'bad name'],
+      condition: 'lingua',
+      model: 'm',
     });
-    const configPairs: string[] = [];
-    for (let i = 0; i < args.length - 1; i += 1) {
-      if (args[i] === '-c') configPairs.push(args[i + 1]!);
-    }
-    expect(configPairs).toEqual(['mcp_servers.engram.enabled=false', 'mcp_servers.code-memory.enabled=false']);
-    expect(args.join(' ')).not.toContain('bad name');
+    expect(command).toBe('codex');
+    expect(args).toEqual(
+      expect.arrayContaining(['exec', '--json', '--sandbox', 'workspace-write', '--ephemeral', '--ignore-rules', '-C', '/w', '--model', 'm'])
+    );
+    expect(args.some(arg => arg.includes('.enabled=false'))).toBe(false);
     expect(args.slice(-2)).toEqual(['--', '- Fix leading dash prompt']);
   });
 
@@ -304,12 +301,9 @@ describe('agentic benchmark commands', () => {
       ...base,
       agent: 'codex',
       condition: 'lingua',
-      codexMcpServers: ['engram', 'lingua'],
       mcpBridge,
     });
-    expect(codex.args).toContain('mcp_servers.engram.enabled=false');
-    // The user's own lingua entry may be url-based; overlaying command on it breaks Codex.
-    expect(codex.args).toContain('mcp_servers.lingua.enabled=false');
+    expect(codex.args.some(arg => arg.includes('.enabled=false'))).toBe(false);
     expect(codex.args.some(arg => arg.startsWith('mcp_servers.lingua.command'))).toBe(false);
     expect(codex.args).toContain('mcp_servers.lingua_bench.command="/node"');
     expect(codex.args).toContain(
@@ -361,25 +355,111 @@ describe('agentic benchmark commands', () => {
     expect(readlinkSync(path.join(env.HOME, 'Library/Keychains'))).toBe(path.join(realHome, 'Library/Keychains'));
   });
 
-  it('finds every Codex MCP server however config.toml declares it', () => {
-    const config = [
-      'model = "gpt-5"',
-      '[mcp_servers.engram] # memory',
+  it('filters Codex config.toml to the model, effort and active provider allowlist', () => {
+    const raw = [
+      'model = "gpt-6-luna"',
+      'model_reasoning_effort = "high"',
+      'model_provider = "custom"',
+      'model_instructions_file = "/Users/x/.codex/engram-instructions.md"',
+      'memories = true',
+      '[mcp_servers.engram]',
       'command = "engram"',
-      '[mcp_servers."code-memory"]',
-      'command = "cm"',
-      '[mcp_servers.engram.env]',
-      'KEY = "v"',
-      '[profiles.fast]',
-      'mcp_servers = { ignored = { command = "x" } }',
+      '[plugins.demo]',
+      'enabled = true',
+      '[model_providers.custom]',
+      'base_url = "https://example.test/v1"',
+      '[model_providers.other]',
+      'base_url = "https://other.test/v1"',
     ].join('\n');
-    expect(codexMcpServerNames(config)).toEqual(['engram', 'code-memory']);
-    expect(
-      codexMcpServerNames('mcp_servers = { lingua = { url = "http://127.0.0.1:1/mcp" }, docs = { command = "d" } }\n')
-    ).toEqual(['lingua', 'docs']);
-    expect(codexMcpServerNames('mcp_servers.notes.command = "n"\n')).toEqual(['notes']);
-    expect(codexMcpServerNames('model = "gpt-5"\n')).toEqual([]);
-    expect(() => codexMcpServerNames('[mcp_servers.broken\n')).toThrow();
+    const filtered = codexIsolatedConfig(raw);
+    expect(filtered.model).toBe('gpt-6-luna');
+    expect(filtered.reasoningEffort).toBe('high');
+    expect(filtered.toml).toContain('model = "gpt-6-luna"');
+    expect(filtered.toml).toContain('model_reasoning_effort = "high"');
+    expect(filtered.toml).toContain('model_provider = "custom"');
+    expect(filtered.toml).toContain('[model_providers.custom]');
+    expect(filtered.toml).not.toContain('mcp_servers');
+    expect(filtered.toml).not.toContain('model_instructions_file');
+    expect(filtered.toml).not.toContain('plugins');
+    expect(filtered.toml).not.toContain('memories');
+    expect(filtered.toml).not.toContain('model_providers.other');
+    expect(() => codexIsolatedConfig('[mcp_servers.broken\n')).toThrow();
+  });
+
+  it('builds an isolated CODEX_HOME and ZDOTDIR allowlist without copying user memories or mcp servers', () => {
+    const runDir = tempCases();
+    const realHome = tempCases();
+    const sourceCodex = path.join(realHome, '.codex');
+    mkdirSync(path.join(sourceCodex, 'memories'), { recursive: true });
+    mkdirSync(path.join(sourceCodex, 'skills'), { recursive: true });
+    mkdirSync(path.join(sourceCodex, 'plugins'), { recursive: true });
+    mkdirSync(path.join(sourceCodex, 'rules'), { recursive: true });
+    mkdirSync(path.join(sourceCodex, 'shell_snapshots'), { recursive: true });
+    writeFileSync(path.join(sourceCodex, 'AGENTS.md'), 'private');
+    writeFileSync(path.join(sourceCodex, 'hooks.json'), '{}');
+    writeFileSync(path.join(sourceCodex, 'state.sqlite'), 'db');
+    writeFileSync(path.join(sourceCodex, 'auth.json'), '{"token":"demo"}');
+    writeFileSync(
+      path.join(sourceCodex, 'config.toml'),
+      'model = "gpt-6-luna"\nmodel_reasoning_effort = "high"\n[mcp_servers.engram]\ncommand = "engram"\n'
+    );
+    const binDir = path.join(runDir, 'bin');
+    mkdirSync(binDir, { recursive: true });
+
+    const prepared = prepareCodexEnv(runDir, binDir, { realHome, sourceCodexHome: sourceCodex, env: {} });
+    expect(prepared.authMode).toBe('symlink');
+    expect(prepared.model).toBe('gpt-6-luna');
+    expect(prepared.reasoningEffort).toBe('high');
+    expect(readdirSync(prepared.codexHome).sort()).toEqual(['auth.json', 'config.toml']);
+    expect(lstatSync(path.join(prepared.codexHome, 'auth.json')).isSymbolicLink()).toBe(true);
+    expect(readFileSync(path.join(prepared.codexHome, 'config.toml'), 'utf8')).not.toContain('mcp_servers');
+    expect(readdirSync(prepared.zdotdir).sort()).toEqual(['.zprofile', '.zshenv']);
+    verifyCodexAuthLink(prepared.authSymlinkPath);
+
+    // Atomic replacement of the auth symlink must fail loudly.
+    rmSync(prepared.authSymlinkPath!);
+    writeFileSync(prepared.authSymlinkPath!, '{"token":"rotated"}');
+    expect(() => verifyCodexAuthLink(prepared.authSymlinkPath)).toThrow(/replaced with a regular file/i);
+
+    const apiKeyRun = tempCases();
+    const withKey = prepareCodexEnv(apiKeyRun, binDir, {
+      realHome,
+      sourceCodexHome: sourceCodex,
+      env: { OPENAI_API_KEY: 'sk-test' },
+    });
+    expect(withKey.authMode).toBe('env');
+    expect(withKey.authSymlinkPath).toBeNull();
+    expect(readdirSync(withKey.codexHome).sort()).toEqual(['config.toml']);
+
+    const emptySource = path.join(tempCases(), '.codex');
+    mkdirSync(emptySource, { recursive: true });
+    expect(() => prepareCodexEnv(tempCases(), binDir, { realHome, sourceCodexHome: emptySource, env: {} })).toThrow(
+      /no OPENAI_API_KEY\/CODEX_API_KEY/i
+    );
+  });
+
+  it.skipIf(!existsSync('/bin/zsh'))('keeps the bench lingua shim first inside login zsh -lc', () => {
+    const root = tempCases();
+    const conflictBin = path.join(root, 'conflict-bin');
+    const benchBin = path.join(root, 'bench-bin');
+    mkdirSync(conflictBin, { recursive: true });
+    mkdirSync(benchBin, { recursive: true });
+    writeFileSync(path.join(conflictBin, 'lingua'), '#!/bin/sh\necho CONFLICT\n');
+    writeFileSync(path.join(benchBin, 'lingua'), '#!/bin/sh\necho BENCH\n');
+    chmodSync(path.join(conflictBin, 'lingua'), 0o755);
+    chmodSync(path.join(benchBin, 'lingua'), 0o755);
+
+    const prepared = prepareCodexEnv(root, benchBin, {
+      realHome: root,
+      sourceCodexHome: path.join(root, 'missing-codex'),
+      env: { OPENAI_API_KEY: 'sk-test' },
+    });
+    const probe = spawnSync('/bin/zsh', ['-lc', 'which lingua && lingua'], {
+      env: { ...process.env, ZDOTDIR: prepared.zdotdir, PATH: `${conflictBin}${path.delimiter}${process.env.PATH ?? ''}` },
+      encoding: 'utf8',
+    });
+    expect(probe.status).toBe(0);
+    expect(probe.stdout.trim()).toBe(`${path.join(benchBin, 'lingua')}\nBENCH`);
   });
 });
 
@@ -775,8 +855,8 @@ describe('openai-compat workspace tools', () => {
 });
 
 describe('agentic benchmark summary', () => {
-  it('reports success rate and medians per agent and condition', () => {
-    const record = (condition: string, success: boolean, toolCalls: number, linguaCalls = 0) => ({
+  it('reports success rate and medians per agent and condition while excluding contaminated runs', () => {
+    const record = (condition: string, success: boolean, toolCalls: number, linguaCalls = 0, contaminated = false) => ({
       agent: 'claude',
       condition,
       success,
@@ -785,18 +865,97 @@ describe('agentic benchmark summary', () => {
       outputTokens: toolCalls * 10,
       durationMs: toolCalls * 1000,
       linguaCalls,
+      contaminated,
     });
     const rows = summarize([
       record('shell', true, 4),
       record('shell', false, 8),
+      record('shell', false, 99, 1, true),
       record('lingua', true, 3, 1),
       record('lingua', true, 5),
       record('lingua', true, 7, 2),
     ]);
     expect(rows).toEqual([
-      expect.objectContaining({ condition: 'lingua', runs: 3, successRate: 1, medianToolCalls: 5, runsUsingLingua: 2 }),
-      expect.objectContaining({ condition: 'shell', runs: 2, successRate: 0.5, medianToolCalls: 6, medianSeconds: 6 }),
+      expect.objectContaining({
+        condition: 'lingua',
+        runs: 3,
+        successRate: 1,
+        medianToolCalls: 5,
+        minInputTokens: 300,
+        maxInputTokens: 700,
+        runsUsingLingua: 2,
+      }),
+      expect.objectContaining({
+        condition: 'shell',
+        runs: 2,
+        successRate: 0.5,
+        medianToolCalls: 6,
+        medianSeconds: 6,
+        minSeconds: 4,
+        maxSeconds: 8,
+      }),
     ]);
+  });
+
+  it('flags external lingua binaries and real home config reads as contaminated', () => {
+    const realHome = '/Users/tester';
+    const binDir = path.join(tempCases(), 'bin');
+    mkdirSync(binDir, { recursive: true });
+    const shim = path.join(binDir, 'lingua');
+
+    const clean = jsonl({
+      type: 'item.completed',
+      item: {
+        type: 'command_execution',
+        command: `which lingua && cat ${realHome}/.cache/lingua-bench/run/work/app.js`,
+        aggregated_output: `${shim}\n`,
+      },
+    });
+    expect(detectContamination({ agent: 'codex', stdout: clean, binDir, realHome })).toEqual({
+      contaminated: false,
+      reasons: [],
+    });
+
+    const codexLeak = jsonl(
+      {
+        type: 'item.completed',
+        item: {
+          type: 'command_execution',
+          command: `cat ${realHome}/.codex/memories/MEMORY.md`,
+          aggregated_output: '',
+        },
+      },
+      {
+        type: 'item.completed',
+        item: {
+          type: 'command_execution',
+          command: 'command -v lingua',
+          aggregated_output: '/opt/homebrew/bin/lingua\n',
+        },
+      }
+    );
+    const leaked = detectContamination({ agent: 'codex', stdout: codexLeak, binDir, realHome });
+    expect(leaked.contaminated).toBe(true);
+    expect(leaked.reasons).toEqual(
+      expect.arrayContaining(['real-home-access:/Users/tester/.codex/', 'external-lingua:/opt/homebrew/bin/lingua'])
+    );
+
+    const claudeLeak = jsonl({
+      type: 'assistant',
+      message: { content: [{ type: 'tool_use', id: '1', name: 'Read', input: { file_path: `${realHome}/CLAUDE.md` } }] },
+    });
+    expect(detectContamination({ agent: 'claude', stdout: claudeLeak, binDir, realHome }).contaminated).toBe(true);
+
+    const agyLeak = jsonl({
+      event: 'step_update',
+      step_update: {
+        state: 'DONE',
+        step_type: 'tool',
+        tool_name: 'read_file',
+        tool_info: { parameters: { Path: `${realHome}/.gemini/config.json` }, output: '' },
+      },
+    });
+    expect(detectContamination({ agent: 'agy', stdout: agyLeak, binDir, realHome }).contaminated).toBe(true);
   });
 });
 
