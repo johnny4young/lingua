@@ -212,6 +212,10 @@ codex mcp add lingua -- lingua mcp
 The Claude Code line first removes any earlier `lingua` entry: a local-scope
 one (what the direct HTTP command below writes) would otherwise shadow the
 user-scope bridge, and `claude mcp add` refuses a name that already exists.
+On native Windows, a client that starts stdio servers without a shell cannot
+run npm's `lingua.cmd` shim, so end either command with `-- cmd /c lingua mcp`
+instead (the Settings buttons do this on Windows). The Claude Code line chains
+with `;`, so paste it into PowerShell.
 
 When the Local MCP server is running in **Settings › Integrations › Local MCP
 server**, the **Claude Code (stdio)** and **Codex (stdio)** buttons copy either

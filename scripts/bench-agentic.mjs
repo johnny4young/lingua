@@ -26,6 +26,7 @@ import {
   codexMcpServerNames,
   codexMetrics,
   loadCases,
+  stagedFolders,
   summarize,
 } from './lib/benchAgentic.mjs';
 import { disposeBenchMcpBundle, startBenchMcpFixture } from './lib/benchMcpFixture.mjs';
@@ -111,10 +112,12 @@ function runCheck(cases) {
         console.log(`skip  ${item.id} (${item.verify[0]} not on PATH)`);
         continue;
       }
-      const buggy = verify(item, stage(path.join(root, item.id, 'buggy'), [path.join(item.dir, 'project')]));
+      // The shell work tree is the superset: project plus any evidence files.
+      const shellFolders = stagedFolders(item, 'shell');
+      const buggy = verify(item, stage(path.join(root, item.id, 'buggy'), shellFolders));
       const fixed = verify(
         item,
-        stage(path.join(root, item.id, 'fixed'), [path.join(item.dir, 'project'), path.join(item.dir, 'solution')])
+        stage(path.join(root, item.id, 'fixed'), [...shellFolders, path.join(item.dir, 'solution')])
       );
       checked += 1;
       const ok = buggy.exitCode !== 0 && fixed.exitCode === 0;
@@ -223,7 +226,7 @@ async function runMatrix(runs, options) {
   try {
     for (const [index, run] of runs.entries()) {
       const name = `${run.case.id}-${run.agent}-${run.condition}-${run.rep}`;
-      const workDir = stage(path.join(runRoot, name, 'work'), [path.join(run.case.dir, 'project')]);
+      const workDir = stage(path.join(runRoot, name, 'work'), stagedFolders(run.case, run.condition));
       const binDir = path.join(runRoot, name, 'bin');
       writeLinguaShim(binDir, run.condition);
       if (run.agent === 'codex' && run.condition === 'lingua') {

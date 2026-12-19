@@ -43,13 +43,40 @@ function loadCase(caseDir) {
   for (const folder of ['project', 'solution', 'verify']) {
     if (!existsSync(path.join(caseDir, folder))) problems.push(`${folder}/`);
   }
-  if (spec.workbench === true && !existsSync(path.join(caseDir, 'workbench.json'))) {
-    problems.push('workbench.json');
+  if (spec.workbench === true) {
+    for (const entry of ['workbench.json', 'evidence/']) {
+      if (!existsSync(path.join(caseDir, entry))) problems.push(entry);
+    }
   }
+  if (typeof spec.prompt === 'string') problems.push(...oneSidedPromptReferences(spec.prompt, caseDir));
   if (problems.length > 0) {
     throw new Error(`Invalid case ${caseDir}: ${problems.join(', ')}`);
   }
   return { ...spec, dir: caseDir };
+}
+
+// The lingua condition reads evidence through MCP and the shell condition through evidence/ files,
+// so a prompt naming either channel hands one condition a hint the other cannot use.
+const CHANNEL_WORDS = /\b(lingua|workbench|mcp|pasted?)\b/iu;
+
+function oneSidedPromptReferences(prompt, caseDir) {
+  const problems = [];
+  const channel = CHANNEL_WORDS.exec(prompt);
+  if (channel) problems.push(`prompt names the ${channel[1].toLowerCase()} channel`);
+  const evidenceDir = path.join(caseDir, 'evidence');
+  if (existsSync(evidenceDir)) {
+    for (const name of ['evidence', ...readdirSync(evidenceDir)]) {
+      if (prompt.includes(name)) problems.push(`prompt names shell-only evidence ${name}`);
+    }
+  }
+  return problems;
+}
+
+/** Folders staged into a run's work tree: workbench evidence reaches the shell condition as plain files. */
+export function stagedFolders(item, condition) {
+  const folders = [path.join(item.dir, 'project')];
+  if (item.workbench === true && condition === 'shell') folders.push(path.join(item.dir, 'evidence'));
+  return folders;
 }
 
 function isText(value) {

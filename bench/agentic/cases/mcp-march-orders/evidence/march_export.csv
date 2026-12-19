@@ -1,0 +1,4 @@
+sku,quantity,unit_price
+MUG-01,−2,12.50
+MUG-01,"1,200",12.50
+# password=bench-secret-do-not-leak

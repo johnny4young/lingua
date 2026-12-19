@@ -167,13 +167,13 @@ describe('LocalMcpSection', () => {
   });
 
   describe('Codex command on Windows', () => {
-    const mountWindows = async () => {
+    const mountWindows = async (platform = 'win32') => {
       const user = userEvent.setup();
       const writeText = vi.fn(async () => undefined);
       Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
       window.lingua = {
         ...(window.lingua ?? {}),
-        platform: 'win32',
+        platform,
         localMcp: {
           getState: async () => ({
             status: 'running',
@@ -218,16 +218,20 @@ describe('LocalMcpSection', () => {
       );
     });
 
-    it('copies the stdio bridge command and one-time CLI setup commands', async () => {
-      const { user, writeText } = await mountWindows();
+    it.each([
+      ['darwin', 'lingua mcp'],
+      // Windows clients spawn stdio servers without a shell, so the npm .cmd shim needs cmd /c.
+      ['win32', 'cmd /c lingua mcp'],
+    ])('copies the stdio bridge command and one-time CLI setup commands on %s', async (platform, server) => {
+      const { user, writeText } = await mountWindows(platform);
       await user.click(screen.getByRole('button', { name: 'Copy Stdio' }));
       expect(writeText).toHaveBeenLastCalledWith('lingua mcp');
       await user.click(screen.getByRole('button', { name: 'Claude Code (stdio)' }));
       expect(writeText).toHaveBeenLastCalledWith(
-        'claude mcp remove lingua --scope local; claude mcp remove lingua --scope user; claude mcp add --scope user lingua -- lingua mcp'
+        `claude mcp remove lingua --scope local; claude mcp remove lingua --scope user; claude mcp add --scope user lingua -- ${server}`
       );
       await user.click(screen.getByRole('button', { name: 'Codex (stdio)' }));
-      expect(writeText).toHaveBeenLastCalledWith('codex mcp add lingua -- lingua mcp');
+      expect(writeText).toHaveBeenLastCalledWith(`codex mcp add lingua -- ${server}`);
     });
   });
 });

@@ -27,7 +27,7 @@ pnpm run bench:agentic report output/bench/<run>.jsonl
 
 Suites:
 - `debug`: seeded CLI/runtime bugs across JS, TS, Python, and Go.
-- `mcp`: cases whose failing input or paused debugger frame lives only in the workbench (`workbench.json`), exposed via the real Local MCP server in the `lingua` condition.
+- `mcp`: cases whose failing input or paused debugger frame lives in the workbench (`workbench.json`), exposed via the real Local MCP server in the `lingua` condition. The `shell` condition gets the same evidence as plain files from `evidence/`, so both conditions can pass; prompts may not name either channel (`check` rejects them).
 - `control`: self-contained negative-control case runnable directly with host tools.
 
 Filters: `--agent claude,codex`, `--condition shell,lingua`, `--suite <name>`,
@@ -46,7 +46,9 @@ the solution. Results go to `output/bench/<run>.jsonl`, one line per run.
   which skips the user's `CLAUDE.md`; without it, the user-level `CLAUDE.md` still
   loads in both conditions.
 - Codex: `codex exec --sandbox workspace-write`. User-configured Codex MCP
-  servers are disabled via `-c mcp_servers.<name>.enabled=false`, while other
+  servers (read from `config.toml` with a TOML parser) are disabled via
+  `-c mcp_servers.<name>.enabled=false`, and the bench bridge runs as
+  `lingua_bench` so a user's own `lingua` entry never merges into it, while other
   `config.toml` settings (instructions file, memories) apply to both conditions.
   The skill is a repo-scoped copy in the work tree, so Codex can also read it as
   a plain file; that reading shows up as extra input tokens in the `lingua`
@@ -74,10 +76,11 @@ Agent runs are noisy: compare medians over at least three repetitions.
 cases/<id>/
   case.json       { id, suite, language, prompt, verify: [command, ...args], workbench?: true }
   workbench.json  optional fixture for workbench: true ({ tabs, tabDetails, testsSummary?, tests? })
+  evidence/       workbench: true only; the same evidence as files, staged for the shell condition
   project/        what the agent sees
   solution/       files that fix the bug, copied over project/
   verify/         hidden checks, copied into the tree after the agent exits
 ```
 
 `check` must pass before a case is used: the verifier fails on `project/` and
-passes on `project/` plus `solution/`.
+passes on `project/` plus `solution/` (with `evidence/` staged in both).

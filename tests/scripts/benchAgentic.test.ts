@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -11,6 +11,7 @@ import {
   codexMcpServerNames,
   codexMetrics,
   loadCases,
+  stagedFolders,
   summarize,
 } from '../../scripts/lib/benchAgentic.mjs';
 
@@ -75,6 +76,50 @@ describe('agentic benchmark cases', () => {
       })
     );
     expect(() => loadCases(root)).toThrow(/workbench\.json/u);
+  });
+
+  it('gives the shell condition the workbench evidence as files, and only the shell condition', () => {
+    const workbenchCases = loadCases(casesDir).filter(item => item.workbench === true);
+    expect(workbenchCases.map(item => item.id)).toEqual(['mcp-march-orders', 'mcp-paused-discount']);
+    for (const item of workbenchCases) {
+      const evidence = path.join(item.dir, 'evidence');
+      expect(readdirSync(evidence).length).toBeGreaterThan(0);
+      expect(stagedFolders(item, 'shell')).toEqual([path.join(item.dir, 'project'), evidence]);
+      expect(stagedFolders(item, 'lingua')).toEqual([path.join(item.dir, 'project')]);
+    }
+    const plain = loadCases(casesDir).find(item => item.id === 'neg-py-dedupe')!;
+    expect(stagedFolders(plain, 'shell')).toEqual([path.join(plain.dir, 'project')]);
+  });
+
+  const writeWorkbenchCase = (prompt: string, evidenceFile = 'paused_frame.json') => {
+    const root = tempCases();
+    const dir = path.join(root, 'wb-case');
+    for (const folder of ['project', 'solution', 'verify', 'evidence']) {
+      mkdirSync(path.join(dir, folder), { recursive: true });
+    }
+    writeFileSync(path.join(dir, 'workbench.json'), '{}');
+    writeFileSync(path.join(dir, 'evidence', evidenceFile), '{}');
+    writeFileSync(
+      path.join(dir, 'case.json'),
+      JSON.stringify({ id: 'wb-case', suite: 'mcp', language: 'js', workbench: true, prompt, verify: ['node', 'v.mjs'] })
+    );
+    return root;
+  };
+
+  it.each([
+    ['Check the Lingua workbench and fix the total.', /lingua channel/u],
+    ['The input I pasted is wrong; fix the parser.', /pasted channel/u],
+    ['Read paused_frame.json and fix the total.', /shell-only evidence paused_frame\.json/u],
+    ['Look in evidence/ and fix the total.', /shell-only evidence evidence/u],
+  ])('rejects a prompt only one condition can act on: %s', (prompt, problem) => {
+    expect(() => loadCases(writeWorkbenchCase(prompt))).toThrow(problem);
+  });
+
+  it('rejects a workbench case without shell evidence', () => {
+    const root = writeWorkbenchCase('The paused frame is available to you; fix the total.');
+    rmSync(path.join(root, 'wb-case', 'evidence'), { recursive: true });
+    expect(() => loadCases(root)).toThrow(/evidence\//u);
+    expect(() => loadCases(writeWorkbenchCase('The paused frame is available to you; fix the total.'))).not.toThrow();
   });
 });
 

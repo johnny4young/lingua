@@ -20,10 +20,19 @@ function claudeCodeCommand(state: LocalMcpRunningState): string {
   return ` claude mcp remove lingua --scope local; claude mcp add --scope local --transport http lingua ${state.endpoint} --header "Authorization: Bearer ${state.accessToken}"`;
 }
 
+// A client that spawns stdio servers without a shell cannot run npm's lingua.cmd shim on Windows.
+function stdioServer(windows: boolean): string {
+  return windows ? 'cmd /c lingua mcp' : 'lingua mcp';
+}
+
 // A local-scope entry (the HTTP command below writes one) would shadow the user-scope bridge.
-const CLAUDE_STDIO_COMMAND =
-  'claude mcp remove lingua --scope local; claude mcp remove lingua --scope user; claude mcp add --scope user lingua -- lingua mcp';
-const CODEX_STDIO_COMMAND = 'codex mcp add lingua -- lingua mcp';
+function claudeStdioCommand(windows: boolean): string {
+  return `claude mcp remove lingua --scope local; claude mcp remove lingua --scope user; claude mcp add --scope user lingua -- ${stdioServer(windows)}`;
+}
+
+function codexStdioCommand(windows: boolean): string {
+  return `codex mcp add lingua -- ${stdioServer(windows)}`;
+}
 
 type CopyKind = 'endpoint' | 'token' | 'config' | 'claude' | 'stdio' | 'claude-stdio' | 'codex-stdio' | CodexShell;
 type CodexShell = 'posix' | 'powershell' | 'cmd';
@@ -103,8 +112,9 @@ export function LocalMcpSection() {
     [serverState]
   );
 
+  const windows = window.lingua?.platform === 'win32';
   const codexVariants: { shell: CodexShell; labelKey: string }[] =
-    window.lingua?.platform === 'win32'
+    windows
       ? [
           { shell: 'powershell', labelKey: 'settings.localMcp.connection.copyCodexPowerShellCommand' },
           { shell: 'cmd', labelKey: 'settings.localMcp.connection.copyCodexCmdCommand' },
@@ -250,7 +260,7 @@ export function LocalMcpSection() {
               <button
                 type="button"
                 className="button-secondary"
-                onClick={() => void copy('claude-stdio', CLAUDE_STDIO_COMMAND)}
+                onClick={() => void copy('claude-stdio', claudeStdioCommand(windows))}
               >
                 {copied === 'claude-stdio' ? <Check size={12} aria-hidden /> : <Copy size={12} aria-hidden />}
                 {copied === 'claude-stdio'
@@ -260,7 +270,7 @@ export function LocalMcpSection() {
               <button
                 type="button"
                 className="button-secondary"
-                onClick={() => void copy('codex-stdio', CODEX_STDIO_COMMAND)}
+                onClick={() => void copy('codex-stdio', codexStdioCommand(windows))}
               >
                 {copied === 'codex-stdio' ? <Check size={12} aria-hidden /> : <Copy size={12} aria-hidden />}
                 {copied === 'codex-stdio'
