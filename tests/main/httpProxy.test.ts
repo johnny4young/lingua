@@ -15,7 +15,7 @@ import {
   executeHttpProxyRequest,
   isPrivateAddress,
   type LookupImpl,
-} from '../../src/main/httpProxy';
+} from '../../src/node/httpProxy';
 import {
   createBlankHttpRequest,
   type HttpRequestV1,
@@ -553,5 +553,19 @@ describe('executeHttpProxyRequest — redirects', () => {
     expect(res.kind).toBe('success');
     expect(calls[0]).toEqual({ method: 'POST', body: 'payload' });
     expect(calls[1]).toEqual({ method: 'POST', body: 'payload' });
+  });
+
+  it('blocks a public URL from redirecting into loopback even when allowLoopback is true', async () => {
+    const fetchImpl = (async () =>
+      new Response('', {
+        status: 302,
+        headers: new Headers({ location: 'http://127.0.0.1:9200/_search' }),
+      })) as typeof fetch;
+    const res = await executeHttpProxyRequest(
+      makeRequest({ url: 'https://api.example.com/start' }),
+      { fetchImpl, lookupImpl: publicLookup, allowLoopback: true }
+    );
+    expect(res.kind).toBe('network-error');
+    expect(res.errorMessage).toContain('Blocked request to private address 127.0.0.1');
   });
 });

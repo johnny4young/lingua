@@ -49,6 +49,9 @@ const T = {
   BIGNUM: 35,
   SQLNULL: 36,
   TIME_NS: 39,
+  GEOMETRY: 40,
+  VARIANT: 41,
+  TIMESTAMP_TZ_NS: 42,
 } as const;
 
 /** The zone DuckDB-WASM's Arrow schema names for TIMESTAMPTZ, whatever the session's TimeZone. */
@@ -117,6 +120,8 @@ function arrowTypeName(type: DuckDBType): string {
       return 'Timestamp<NANOSECOND>';
     case T.TIMESTAMP_TZ:
       return `Timestamp<MICROSECOND, ${ARROW_TIME_ZONE}>`;
+    case T.TIMESTAMP_TZ_NS:
+      return `Timestamp<NANOSECOND, ${ARROW_TIME_ZONE}>`;
     case T.INTERVAL:
       return 'Interval<MONTH_DAY_NANO>';
     case T.ENUM: {
@@ -130,6 +135,9 @@ function arrowTypeName(type: DuckDBType): string {
     case T.STRUCT: {
       const names = typed.entryNames as readonly string[];
       const types = typed.entryTypes as readonly DuckDBType[];
+      if (typed.isTuple === true) {
+        return `Tuple<${types.map(arrowTypeName).join(', ')}>`;
+      }
       return `Struct<{${names.map((name, index) => `${name}:${arrowTypeName(types[index]!)}`).join(', ')}}>`;
     }
     case T.MAP:
@@ -160,6 +168,7 @@ function epochMs(typeId: number): ((value: Record<string, bigint | number>) => n
     case T.TIMESTAMP_MS:
       return value => Number(value.millis);
     case T.TIMESTAMP_NS:
+    case T.TIMESTAMP_TZ_NS:
       return value => Number(value.nanos) / 1_000_000;
     default:
       return null;
@@ -220,14 +229,31 @@ function composite(type: DuckDBType, child: (type: DuckDBType) => Convert): Conv
     case T.STRUCT: {
       const names = typed.entryNames as readonly string[];
       const fields = (typed.entryTypes as readonly DuckDBType[]).map(child);
+      if (typed.isTuple === true) {
+        return value =>
+          (value as unknown as { items: readonly DuckDBValue[] }).items.map((entry, index) =>
+            entry === null || entry === undefined ? null : fields[index]!(entry)
+          );
+      }
       return value => {
-        const entries = (value as unknown as { entries: Record<string, DuckDBValue> }).entries;
+        const structValue = value as unknown as { entries?: Record<string, DuckDBValue>; items?: readonly DuckDBValue[] };
+        if (!structValue.entries && Array.isArray(structValue.items)) {
+          return structValue.items.map((entry, index) => (entry === null || entry === undefined ? null : fields[index]!(entry)));
+        }
+        const entries = structValue.entries!;
         const out: Record<string, unknown> = {};
         names.forEach((name, index) => {
           const entry = entries[name];
           out[name] = entry === null || entry === undefined ? null : fields[index]!(entry);
         });
         return out;
+      };
+    }
+    case T.VARIANT: {
+      return value => {
+        const variant = value as unknown as { value: DuckDBValue; type?: DuckDBType };
+        if (variant.value === null || variant.value === undefined) return null;
+        return variant.type ? child(variant.type)(variant.value) : text(variant.value);
       };
     }
     case T.MAP: {
@@ -259,7 +285,7 @@ function composite(type: DuckDBType, child: (type: DuckDBType) => Convert): Conv
 function nested(type: DuckDBType): Convert {
   const millis = epochMs(type.typeId);
   if (millis) return value => millis(value as unknown as Record<string, bigint | number>);
-  return scalar(type) ?? composite(type, nested) ?? text;
+  return scalar(type) ?? composite(type, type.typeId === T.VARIANT ? cellConverter : nested) ?? text;
 }
 
 /** A top-level cell: dates and timestamps become the same text the WASM preview shows. */
@@ -269,7 +295,7 @@ export function cellConverter(type: DuckDBType): Convert {
     const format = temporalFormatter(arrowTypeName(type))!;
     return value => format(millis(value as unknown as Record<string, bigint | number>));
   }
-  return scalar(type) ?? composite(type, nested) ?? text;
+  return scalar(type) ?? composite(type, type.typeId === T.VARIANT ? cellConverter : nested) ?? text;
 }
 
 export function columnsOf(names: readonly string[], types: readonly DuckDBType[]): SqlColumnMetadata[] {
@@ -322,7 +348,7 @@ export function chunkRows(
   types: readonly DuckDBType[],
   converters: readonly Convert[],
   read?: PointerReader
-): { rowCount: number; row(index: number): Record<string, unknown> } {
+): { rowCount: number; chunk: DuckDBDataChunk; row(index: number): Record<string, unknown> } {
   const cells = names.map((_, column): ((row: number) => unknown) => {
     const vector = chunk.getColumnVector(column);
     const typeId = types[column]!.typeId;
@@ -358,8 +384,10 @@ export function chunkRows(
       return value === null || value === undefined ? null : convert(value);
     };
   });
+  // Return `chunk` on the handle so minification cannot strip the strong reference keeping column vector memory alive across async batches.
   return {
     rowCount: chunk.rowCount,
+    chunk,
     row(index) {
       const out: Record<string, unknown> = {};
       for (let column = 0; column < names.length; column += 1) out[names[column]!] = cells[column]!(index);

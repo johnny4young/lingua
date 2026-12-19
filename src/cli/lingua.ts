@@ -37,6 +37,8 @@ import { runVerifyCapsuleSuiteCommand } from './commands/capsuleSuite';
 import { runVerifyCapsuleCommand } from './commands/capsuleVerify';
 import { runReplayCapsuleCommand, runValidateCapsuleCommand } from './commands/capsule';
 import { runCompletionInstallCommand } from './commands/completionInstall';
+import { runHttpRunCommand } from './commands/httpRun';
+import { runProjectCheckCommand } from './commands/projectCheck';
 import { runReproPackCommand, runReproReviewCommand, runReproRunCommand } from './commands/repro';
 import { runCapabilitiesCommand } from './commands/capabilities';
 import { runMcpBridgeCommand } from './commands/mcp';
@@ -213,6 +215,45 @@ async function dispatchParsed(
         ...(parsed.flags.timeoutMs !== undefined ? { timeoutMs: parsed.flags.timeoutMs } : {}),
         env: parsed.flags.env,
         programArgs: parsed.flags.programArgs,
+        json: parsed.flags.json,
+        quiet: parsed.flags.quiet,
+        color: parsed.flags.color,
+      },
+      io
+    );
+  }
+
+  if (parsed.command === 'project-check') {
+    return runProjectCheckCommand(
+      {
+        ...(parsed.positionals[0] !== undefined ? { directory: parsed.positionals[0] } : {}),
+        json: parsed.flags.json,
+        quiet: parsed.flags.quiet,
+        color: parsed.flags.color,
+      },
+      io
+    );
+  }
+
+  if (parsed.command === 'http-run') {
+    if (parsed.positionals.length === 0) {
+      emitCliFailure(io, parsed.flags, {
+        label: 'lingua http run',
+        reason: 'missing-file',
+        detail: 'Expected at least one <file.json> positional.',
+      });
+      return CLI_EXIT_CODES.userInputError;
+    }
+    return runHttpRunCommand(
+      {
+        files: parsed.positionals,
+        ...(parsed.flags.envFile !== undefined ? { envFile: parsed.flags.envFile } : {}),
+        varFromEnv: parsed.flags.varFromEnv,
+        ...(parsed.flags.timeoutMs !== undefined ? { timeoutMs: parsed.flags.timeoutMs } : {}),
+        ...(parsed.flags.maxBodyBytes !== undefined
+          ? { maxBodyBytes: parsed.flags.maxBodyBytes }
+          : {}),
+        allowPrivateHosts: parsed.flags.allowPrivateHosts,
         json: parsed.flags.json,
         quiet: parsed.flags.quiet,
         color: parsed.flags.color,

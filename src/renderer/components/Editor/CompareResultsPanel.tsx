@@ -25,6 +25,7 @@
 import { useMemo, useState } from 'react';
 import { GitCompare, Pin, PinOff } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import type { TranslateFn } from '../../../shared/i18n/languages';
 import { useResultStore } from '../../stores/resultStore';
 import {
   diffSnapshot,
@@ -42,7 +43,7 @@ export interface CompareResultsPanelProps {
 function formatRelativeMs(
   now: number,
   capturedAt: number,
-  t: (key: string, opts?: Record<string, unknown>) => string
+  t: TranslateFn
 ): string {
   const deltaMs = Math.max(0, now - capturedAt);
   const seconds = Math.floor(deltaMs / 1000);

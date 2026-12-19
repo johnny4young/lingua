@@ -1,4 +1,3 @@
-import { flushNotebookDocumentDrafts } from './stores/notebookDocumentDrafts';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AppLayout } from './components/Layout';
@@ -20,8 +19,6 @@ import { isFactoryMode, isSafeMode } from './utils/safeBoot';
 import { setGlobalErrorTelemetryReporter } from './utils/globalErrorListeners';
 import { WebUpdateBanner } from './components/WebUpdateBanner';
 import type { DeveloperUtilityId } from './data/developerUtilityCatalog';
-import { getActiveAppLanguage, translateAppCommon } from './i18n';
-import { stagedRowEdits } from './runtime/sqlStagedEdits';
 import { useAppInfo } from './hooks/useAppInfo';
 import { useRunner } from './hooks/useRunner';
 import { useDesktopSmoke } from './hooks/useDesktopSmoke';
@@ -51,6 +48,7 @@ import { useProjectWatchSync } from './hooks/useProjectWatchSync';
 import { useEphemeralStorageNotice } from './hooks/useEphemeralStorageNotice';
 import { useWatcherDiagnosticsSync } from './hooks/useWatcherDiagnosticsSync';
 import { useAppTheme } from './hooks/useAppTheme';
+import { useWindowCloseGuard } from './hooks/useWindowCloseGuard';
 import { useBootCompletionMarkers } from './hooks/useBootCompletionMarkers';
 import { useLicenseSettingsNavigation } from './hooks/useLicenseSettingsNavigation';
 import { useCommandListener } from './hooks/useCommandListener';
@@ -261,44 +259,9 @@ function AppChrome({
   useProjectWatchSync();
   useProjectIndexSync();
   useWatcherDiagnosticsSync();
-  useAppTheme();
+  useAppTheme({ syncPopouts: true });
   useDesktopSmoke(smokeEnabled);
-
-  // Dirty-close handler: check for unsaved tabs before app close
-  useEffect(() => {
-    if (!window.lingua?.onBeforeClose) {
-      return;
-    }
-
-    return window.lingua.onBeforeClose(() => {
-      const staged = stagedRowEdits();
-      if (staged && !window.confirm(translateAppCommon('sqlWorkspace.edits.leaveConfirm', { count: staged.count }))) return;
-      for (const tab of useEditorStore.getState().tabs) flushNotebookDocumentDrafts(tab.id);
-      const { tabs } = useEditorStore.getState();
-      const dirtyTabs = tabs.filter(tab => tab.isDirty);
-
-      if (dirtyTabs.length === 0) {
-        window.lingua.forceClose();
-        return;
-      }
-
-      void (async () => {
-        const response = await window.lingua.confirmClose(
-          dirtyTabs.map(tab => tab.name),
-          getActiveAppLanguage()
-        );
-
-        if (response === 0) {
-          const { saveTabsBeforeQuit } = await import('./stores/saveTabsBeforeQuit');
-          if (await saveTabsBeforeQuit(dirtyTabs.map(tab => tab.id))) window.lingua.forceClose();
-        } else if (response === 1) {
-          const { discardDirtyFileDraftsBeforeQuit } = await import('./stores/saveTabsBeforeQuit');
-          discardDirtyFileDraftsBeforeQuit(dirtyTabs.map(tab => tab.id));
-          window.lingua.forceClose();
-        }
-      })();
-    });
-  }, []);
+  useWindowCloseGuard();
 
   const handleOpenDeveloperUtility = (utilityId?: DeveloperUtilityId) => {
     openUtilitiesWorkspaceTab(utilityId);

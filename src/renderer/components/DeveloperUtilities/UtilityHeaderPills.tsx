@@ -3,7 +3,9 @@ import { useTranslation } from 'react-i18next';
 import { formatShortcutLabel } from '../../data/keyboardShortcuts';
 import { Kbd } from '../ui/chrome';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { useUtilityWorkspaceStore } from '../../stores/utilityWorkspaceStore';
 import { cn } from '../../utils/cn';
+import { PopoutUtilityButton } from './PopoutUtilityButton';
 
 /**
  * The compact status pill of the Utilities workspace — the copy-output
@@ -48,8 +50,16 @@ export function UtilityCopyShortcutHint({ className }: { className?: string }) {
 }
 
 export function UtilityHeaderPills() {
+  const activeUtilityId = useUtilityWorkspaceStore(state => state.activeUtilityId);
   // The tool count lives in the tool list footer.
   return (
-    <UtilityCopyShortcutHint className="rounded-full border border-border-subtle bg-bg-panel-alt/70 px-2.5 py-1" />
+    <div className="flex items-center gap-2">
+      <UtilityCopyShortcutHint className="rounded-full border border-border-subtle bg-bg-panel-alt/70 px-2.5 py-1" />
+      <PopoutUtilityButton
+        utilityId={activeUtilityId}
+        variant="pill"
+        testId="utility-header-popout"
+      />
+    </div>
   );
 }

@@ -5,5 +5,6 @@
   "explorer.searchInFiles": "Search in files",
   "explorer.testTally_one": "{{passed}} of {{count}} test passed",
   "explorer.testTally_other": "{{passed}} of {{count}} tests passed",
-  "explorer.terminalActive": "active"
+  "explorer.terminalActive": "active",
+  "explorer.terminalsActive": "{{count}} active"
 }

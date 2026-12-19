@@ -236,6 +236,63 @@
     },
     {
       "files": [
+        "src/node/**/*.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "react",
+                "message": "React must not reach the Node-only layer."
+              },
+              {
+                "name": "react-dom",
+                "message": "React DOM must not reach the Node-only layer."
+              },
+              {
+                "name": "react-i18next",
+                "message": "i18n is renderer-only."
+              },
+              {
+                "name": "electron",
+                "message": "The Node-only layer must stay Electron-free so both main and lingua-cli can import it."
+              },
+              {
+                "name": "zustand",
+                "message": "Zustand stores are renderer-only."
+              }
+            ],
+            "patterns": [
+              {
+                "group": [
+                  "*/renderer/*",
+                  "**/renderer/**"
+                ],
+                "message": "The Node-only layer must not import renderer code."
+              },
+              {
+                "group": [
+                  "*/main/*",
+                  "**/main/**"
+                ],
+                "message": "The Node-only layer must not depend on Electron main-process modules."
+              },
+              {
+                "group": [
+                  "*/preload/*",
+                  "**/preload/**"
+                ],
+                "message": "The Node-only layer must not depend on Electron preload modules."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
         "src/web/**/*.ts",
         "src/web/**/*.tsx"
       ],

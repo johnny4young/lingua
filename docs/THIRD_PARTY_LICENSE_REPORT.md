@@ -3,7 +3,7 @@
 Generated from `pnpm licenses list` across the installed dependency tree plus explicitly packaged external runtime components.
 
 Scope: production dependencies plus explicitly packaged external runtime components.
-Packages reviewed: 134.
+Packages reviewed: 139.
 Policy result: pass.
 
 ## License Summary
@@ -11,11 +11,11 @@ Policy result: pass.
 | License expression | Packages |
 | --- | ---: |
 | `0BSD` | 1 |
-| `Apache-2.0` | 6 |
+| `Apache-2.0` | 7 |
 | `BlueOak-1.0.0` | 1 |
 | `BSD-3-Clause` | 3 |
 | `ISC` | 6 |
-| `MIT` | 115 |
+| `MIT` | 119 |
 | `Python-2.0` | 1 |
 | `Unlicense` | 1 |
 
@@ -63,13 +63,16 @@ Any missing, unreviewed, AGPL/GPL/LGPL/SSPL, commercial, or proprietary license 
 | `@azure/msal-common` | `16.14.3` | `MIT` | `node_modules/@azure/msal-common` |
 | `@azure/msal-node` | `7.1.1` | `MIT` | `node_modules/@azure/msal-node` |
 | `@clickhouse/client` | `1.26.0` | `Apache-2.0` | `node_modules/@clickhouse/client` |
-| `@duckdb/node-api` | `1.4.3-r.3` | `MIT` | `node_modules/@duckdb/node-api` |
-| `@duckdb/node-bindings` | `1.4.3-r.3` | `MIT` | `node_modules/@duckdb/node-bindings` |
-| `@duckdb/node-bindings-darwin-arm64` | `1.4.3-r.3` | `MIT` | `node_modules/@duckdb/node-bindings-darwin-arm64` |
-| `@duckdb/node-bindings-darwin-x64` | `1.4.3-r.3` | `MIT` | `node_modules/@duckdb/node-bindings-darwin-x64` |
-| `@duckdb/node-bindings-linux-arm64` | `1.4.3-r.3` | `MIT` | `node_modules/@duckdb/node-bindings-linux-arm64` |
-| `@duckdb/node-bindings-linux-x64` | `1.4.3-r.3` | `MIT` | `node_modules/@duckdb/node-bindings-linux-x64` |
-| `@duckdb/node-bindings-win32-x64` | `1.4.3-r.3` | `MIT` | `node_modules/@duckdb/node-bindings-win32-x64` |
+| `@duckdb/node-api` | `2.0.1-r.1` | `MIT` | `node_modules/@duckdb/node-api` |
+| `@duckdb/node-bindings` | `2.0.1-r.1` | `MIT` | `node_modules/@duckdb/node-bindings` |
+| `@duckdb/node-bindings-darwin-arm64` | `2.0.1-r.1` | `MIT` | `node_modules/@duckdb/node-bindings-darwin-arm64` |
+| `@duckdb/node-bindings-darwin-x64` | `2.0.1-r.1` | `MIT` | `node_modules/@duckdb/node-bindings-darwin-x64` |
+| `@duckdb/node-bindings-linux-arm64` | `2.0.1-r.1` | `MIT` | `node_modules/@duckdb/node-bindings-linux-arm64` |
+| `@duckdb/node-bindings-linux-arm64-musl` | `2.0.1-r.1` | `MIT` | `node_modules/@duckdb/node-bindings-linux-arm64-musl` |
+| `@duckdb/node-bindings-linux-x64` | `2.0.1-r.1` | `MIT` | `node_modules/@duckdb/node-bindings-linux-x64` |
+| `@duckdb/node-bindings-linux-x64-musl` | `2.0.1-r.1` | `MIT` | `node_modules/@duckdb/node-bindings-linux-x64-musl` |
+| `@duckdb/node-bindings-win32-arm64` | `2.0.1-r.1` | `MIT` | `node_modules/@duckdb/node-bindings-win32-arm64` |
+| `@duckdb/node-bindings-win32-x64` | `2.0.1-r.1` | `MIT` | `node_modules/@duckdb/node-bindings-win32-x64` |
 | `@electron-stagewright/host-supervisor` | `0.2.0` | `MIT` | `.vite/build/main.js` |
 | `@electron-stagewright/origin-migration` | `0.2.0` | `MIT` | `.vite/build/main.js` |
 | `@hono/node-server` | `2.1.6` | `MIT` | `node_modules/@hono/node-server` |
@@ -82,6 +85,7 @@ Any missing, unreviewed, AGPL/GPL/LGPL/SSPL, commercial, or proprietary license 
 | `@typespec/ts-http-runtime` | `0.3.9` | `MIT` | `node_modules/@typespec/ts-http-runtime` |
 | `@vscode/ripgrep` | `1.18.0` | `MIT` | `extraResources/ripgrep` |
 | `abort-controller` | `3.0.0` | `MIT` | `node_modules/abort-controller` |
+| `acorn` | `8.19.2` | `MIT` | `dist/cli/lingua.cjs` |
 | `agent-base` | `7.1.4` | `MIT` | `node_modules/agent-base` |
 | `argparse` | `2.0.1` | `Python-2.0` | `node_modules/argparse` |
 | `asn1` | `0.2.6` | `MIT` | `node_modules/asn1` |
@@ -97,6 +101,7 @@ Any missing, unreviewed, AGPL/GPL/LGPL/SSPL, commercial, or proprietary license 
 | `default-browser` | `5.5.1` | `MIT` | `node_modules/default-browser` |
 | `default-browser-id` | `5.0.1` | `MIT` | `node_modules/default-browser-id` |
 | `define-lazy-prop` | `3.0.0` | `MIT` | `node_modules/define-lazy-prop` |
+| `detect-libc` | `2.1.2` | `Apache-2.0` | `node_modules/detect-libc` |
 | `ecdsa-sig-formatter` | `1.0.11` | `Apache-2.0` | `node_modules/ecdsa-sig-formatter` |
 | `electron-updater` | `6.8.11` | `MIT` | `node_modules/electron-updater` |
 | `event-target-shim` | `5.0.1` | `MIT` | `node_modules/event-target-shim` |

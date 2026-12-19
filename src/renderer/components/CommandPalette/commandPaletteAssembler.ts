@@ -34,7 +34,7 @@ export const COMMAND_PALETTE_REGISTRIES = {
 export function assembleCommandPaletteModel(args: BuildCommandPaletteModelArgs): CommandEntry[] {
   const translate = args.t
     ? (key: string, options?: Record<string, unknown>) =>
-        args.t?.(key, options) as unknown as string
+        (options !== undefined ? args.t?.(key, options) : args.t?.(key)) as unknown as string
     : (key: string) => identityTranslate(key);
 
   return COMMAND_PALETTE_DOMAIN_ORDER.flatMap(domain =>

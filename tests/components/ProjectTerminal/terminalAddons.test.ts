@@ -5,12 +5,15 @@ import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import {
   MAX_TERMINAL_CLIPBOARD_CHARS,
+  attachProjectTerminalSearch,
   attachProjectTerminalWebgl,
   createLinkOpener,
   createWriteOnlyClipboardProvider,
   isLinkActivation,
+  isValidTerminalRegex,
   loadProjectTerminalAddons,
 } from '../../../src/renderer/components/ProjectTerminal/terminalAddons';
+import type { ISearchResultChangeEvent, SearchAddon } from '@xterm/addon-search';
 import type { WebglAddon } from '@xterm/addon-webgl';
 
 const SYSTEM = 'c' as Parameters<ReturnType<typeof createWriteOnlyClipboardProvider>['readText']>[0];
@@ -247,8 +250,13 @@ describe('attachProjectTerminalWebgl', () => {
       await Promise.resolve();
       expect(spies.clearTextureAtlas).toHaveBeenCalledTimes(1);
 
+      handle.clearTextureAtlas();
+      expect(spies.clearTextureAtlas).toHaveBeenCalledTimes(2);
+
       handle.dispose();
       handle.dispose();
+      handle.clearTextureAtlas();
+      expect(spies.clearTextureAtlas).toHaveBeenCalledTimes(2);
       expect(listenerDispose).toHaveBeenCalledTimes(1);
       // Terminal teardown owns addon.dispose() so unmount does not recreate a DOM renderer.
       expect(spies.dispose).not.toHaveBeenCalled();
@@ -301,5 +309,120 @@ describe('attachProjectTerminalWebgl', () => {
     expect(spies.dispose).toHaveBeenCalledTimes(1);
     expect(onFallback).toHaveBeenCalledTimes(1);
     expect(() => handle.dispose()).not.toThrow();
+  });
+});
+
+describe('attachProjectTerminalSearch', () => {
+  function fakeSearchAddon() {
+    let resultsHandler: ((event: ISearchResultChangeEvent) => void) | null = null;
+    const listenerDispose = vi.fn();
+    const addon = {
+      onDidChangeResults: vi.fn((handler: (event: ISearchResultChangeEvent) => void) => {
+        resultsHandler = handler;
+        return { dispose: listenerDispose };
+      }),
+      findNext: vi.fn(() => true),
+      findPrevious: vi.fn(() => true),
+      clearDecorations: vi.fn(),
+      clearActiveDecoration: vi.fn(),
+      dispose: vi.fn(),
+    };
+    return {
+      addon: addon as unknown as SearchAddon,
+      spies: addon,
+      listenerDispose,
+      emitResults: (event: ISearchResultChangeEvent) => resultsHandler?.(event),
+    };
+  }
+
+  it('validates regular expressions safely', () => {
+    expect(isValidTerminalRegex('foo.*bar')).toBe(true);
+    expect(isValidTerminalRegex('[unclosed')).toBe(false);
+  });
+
+  it('forwards valid searches with decorations, blocks invalid regex, and disposes cleanly', () => {
+    const loadAddon = vi.fn();
+    const terminal = { loadAddon } as unknown as Terminal;
+    const onResults = vi.fn();
+    const { addon, spies, listenerDispose, emitResults } = fakeSearchAddon();
+
+    const handle = attachProjectTerminalSearch(terminal, onResults, () => addon);
+    expect(loadAddon).toHaveBeenCalledWith(addon);
+
+    expect(
+      handle.findNext('passed', { caseSensitive: true, regex: false, incremental: true })
+    ).toBe(true);
+    expect(spies.findNext).toHaveBeenCalledWith(
+      'passed',
+      expect.objectContaining({
+        caseSensitive: true,
+        regex: false,
+        incremental: true,
+        decorations: expect.objectContaining({
+          matchBackground: expect.stringMatching(/^#[0-9a-f]{6}$/i),
+          activeMatchBackground: expect.stringMatching(/^#[0-9a-f]{6}$/i),
+        }),
+      })
+    );
+
+    emitResults({ resultIndex: 1, resultCount: 3 });
+    expect(onResults).toHaveBeenCalledWith({ resultIndex: 1, resultCount: 3 });
+
+    // Invalid regex clears decorations instead of invoking SearchAddon.
+    expect(handle.findNext('[unclosed', { caseSensitive: false, regex: true })).toBe(false);
+    expect(spies.findNext).toHaveBeenCalledTimes(1);
+    expect(spies.clearDecorations).toHaveBeenCalledTimes(1);
+
+    // Empty search clears decorations.
+    expect(handle.findPrevious('', { caseSensitive: false, regex: false })).toBe(false);
+    expect(spies.findPrevious).not.toHaveBeenCalled();
+
+    handle.dispose();
+    handle.dispose();
+    expect(listenerDispose).toHaveBeenCalledTimes(1);
+
+    // Calls and events after dispose are ignored safely.
+    expect(handle.findNext('passed', { caseSensitive: false, regex: false })).toBe(false);
+    handle.clear();
+    emitResults({ resultIndex: 0, resultCount: 1 });
+    expect(onResults).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears decorations before searching when caseSensitive or regex options change', () => {
+    const terminal = { loadAddon: vi.fn() } as unknown as Terminal;
+    const { addon, spies } = fakeSearchAddon();
+    const handle = attachProjectTerminalSearch(terminal, vi.fn(), () => addon);
+
+    handle.findNext('err', { caseSensitive: false, regex: false });
+    expect(spies.clearDecorations).toHaveBeenCalledTimes(0);
+
+    // Same options do not force an extra clear.
+    handle.findNext('err', { caseSensitive: false, regex: false });
+    expect(spies.clearDecorations).toHaveBeenCalledTimes(0);
+
+    // Toggling caseSensitive forces clearDecorations before findNext to refresh highlights.
+    handle.findNext('err', { caseSensitive: true, regex: false });
+    expect(spies.clearDecorations).toHaveBeenCalledTimes(1);
+
+    // Toggling regex forces clearDecorations as well.
+    handle.findPrevious('err', { caseSensitive: true, regex: true });
+    expect(spies.clearDecorations).toHaveBeenCalledTimes(2);
+
+    // Updating theme decorations forces clearDecorations and applies the new tokens.
+    const lightDecorations = {
+      matchBackground: '#bae6fd',
+      matchBorder: '#0284c7',
+      matchOverviewRuler: '#0284c7',
+      activeMatchBackground: '#fde047',
+      activeMatchBorder: '#a16207',
+      activeMatchColorOverviewRuler: '#ca8a04',
+    };
+    handle.setDecorations(lightDecorations);
+    handle.findNext('err', { caseSensitive: true, regex: true });
+    expect(spies.clearDecorations).toHaveBeenCalledTimes(3);
+    expect(spies.findNext).toHaveBeenLastCalledWith(
+      'err',
+      expect.objectContaining({ decorations: lightDecorations })
+    );
   });
 });

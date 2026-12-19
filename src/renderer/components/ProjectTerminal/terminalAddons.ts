@@ -1,5 +1,10 @@
 import type { Terminal } from '@xterm/xterm';
 import { ClipboardAddon, type IClipboardProvider } from '@xterm/addon-clipboard';
+import {
+  SearchAddon,
+  type ISearchOptions,
+  type ISearchResultChangeEvent,
+} from '@xterm/addon-search';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
@@ -90,6 +95,8 @@ export function loadProjectTerminalAddons(
 export interface ProjectTerminalWebglHandle {
   /** True when the WebGL2 renderer activated; false when falling back to DOM. */
   readonly active: boolean;
+  /** Flush cached glyphs after live theme or typography changes. */
+  readonly clearTextureAtlas: () => void;
   /** Release listeners so terminal.dispose() can tear down the active addon once. */
   readonly dispose: () => void;
 }
@@ -139,6 +146,14 @@ export function attachProjectTerminalWebgl(
     }
     return {
       active: true,
+      clearTextureAtlas: () => {
+        if (detached || !addon) return;
+        try {
+          addon.clearTextureAtlas();
+        } catch {
+          // Ignore atlas flushes racing context loss or teardown.
+        }
+      },
       dispose: () => {
         if (detached) return;
         detached = true;
@@ -158,6 +173,145 @@ export function attachProjectTerminalWebgl(
       }
     }
     options.onFallback?.();
-    return { active: false, dispose: () => undefined };
+    return { active: false, clearTextureAtlas: () => undefined, dispose: () => undefined };
   }
+}
+
+interface TerminalSearchQueryOptions {
+  readonly caseSensitive: boolean;
+  readonly regex: boolean;
+  readonly incremental?: boolean;
+}
+
+export interface ProjectTerminalSearchHandle {
+  readonly findNext: (term: string, options: TerminalSearchQueryOptions) => boolean;
+  readonly findPrevious: (term: string, options: TerminalSearchQueryOptions) => boolean;
+  readonly setDecorations: (decorations: NonNullable<ISearchOptions['decorations']>) => void;
+  readonly clear: () => void;
+  readonly dispose: () => void;
+}
+
+export const TERMINAL_SEARCH_HIGHLIGHT_LIMIT = 1_000;
+
+/** High-contrast #RRGGBB highlight tokens required by @xterm/addon-search decorations. */
+const DEFAULT_SEARCH_DECORATIONS: NonNullable<ISearchOptions['decorations']> = {
+  matchBackground: '#164e63',
+  matchBorder: '#22d3ee',
+  matchOverviewRuler: '#22d3ee',
+  activeMatchBackground: '#0f5f68',
+  activeMatchBorder: '#5eead4',
+  activeMatchColorOverviewRuler: '#5eead4',
+};
+
+export function isValidTerminalRegex(pattern: string): boolean {
+  try {
+    // Validate user regex before forwarding to SearchAddon so partial patterns never throw.
+    new RegExp(pattern);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export interface AttachProjectTerminalSearchOptions {
+  readonly createAddon?: () => SearchAddon;
+  readonly decorations?: NonNullable<ISearchOptions['decorations']>;
+}
+
+export function attachProjectTerminalSearch(
+  terminal: Terminal,
+  onResults: (event: ISearchResultChangeEvent) => void,
+  optionsOrFactory:
+    | AttachProjectTerminalSearchOptions
+    | (() => SearchAddon) = {}
+): ProjectTerminalSearchHandle {
+  const options: AttachProjectTerminalSearchOptions =
+    typeof optionsOrFactory === 'function'
+      ? { createAddon: optionsOrFactory }
+      : optionsOrFactory;
+  let disposed = false;
+  let lastCaseSensitive: boolean | null = null;
+  let lastRegex: boolean | null = null;
+  let activeDecorations = options.decorations ?? DEFAULT_SEARCH_DECORATIONS;
+  let decorationsDirty = false;
+  const addon = (
+    options.createAddon ??
+    (() => new SearchAddon({ highlightLimit: TERMINAL_SEARCH_HIGHLIGHT_LIMIT }))
+  )();
+  const resultsListener = addon.onDidChangeResults(event => {
+    if (!disposed) onResults(event);
+  });
+  terminal.loadAddon(addon);
+
+  const buildOptions = (queryOptions: TerminalSearchQueryOptions): ISearchOptions => ({
+    caseSensitive: queryOptions.caseSensitive,
+    regex: queryOptions.regex,
+    ...(queryOptions.incremental ? { incremental: true } : {}),
+    decorations: activeDecorations,
+  });
+
+  const clear = (): void => {
+    lastCaseSensitive = null;
+    lastRegex = null;
+    decorationsDirty = false;
+    if (disposed) return;
+    try {
+      addon.clearDecorations();
+    } catch {
+      // Ignore clear calls after terminal teardown.
+    }
+  };
+
+  const runSearch = (
+    direction: 'next' | 'previous',
+    term: string,
+    queryOptions: TerminalSearchQueryOptions
+  ): boolean => {
+    if (disposed) return false;
+    if (!term) {
+      clear();
+      return false;
+    }
+    if (queryOptions.regex && !isValidTerminalRegex(term)) {
+      clear();
+      return false;
+    }
+    try {
+      // @xterm/addon-search 0.16 writes lastSearchOptions before checking didOptionsChange;
+      // clearing decorations when options or theme decorations change forces a full re-highlight.
+      if (
+        decorationsDirty ||
+        (lastCaseSensitive !== null && lastCaseSensitive !== queryOptions.caseSensitive) ||
+        (lastRegex !== null && lastRegex !== queryOptions.regex)
+      ) {
+        addon.clearDecorations();
+        decorationsDirty = false;
+      }
+      lastCaseSensitive = queryOptions.caseSensitive;
+      lastRegex = queryOptions.regex;
+      const searchOptions = buildOptions(queryOptions);
+      return direction === 'next'
+        ? addon.findNext(term, searchOptions)
+        : addon.findPrevious(term, searchOptions);
+    } catch {
+      clear();
+      return false;
+    }
+  };
+
+  return {
+    findNext: (term, queryOptions) => runSearch('next', term, queryOptions),
+    findPrevious: (term, queryOptions) => runSearch('previous', term, queryOptions),
+    setDecorations: nextDecorations => {
+      if (disposed || nextDecorations === activeDecorations) return;
+      activeDecorations = nextDecorations;
+      decorationsDirty = true;
+    },
+    clear,
+    dispose: () => {
+      if (disposed) return;
+      disposed = true;
+      resultsListener.dispose();
+    },
+  };
 }

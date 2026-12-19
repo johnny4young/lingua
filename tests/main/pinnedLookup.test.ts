@@ -1,6 +1,6 @@
 /** @vitest-environment node */
 import { describe, expect, it, vi } from 'vitest';
-import { createPinnedLookup } from '../../src/main/pinnedLookup';
+import { createPinnedLookup } from '../../src/node/pinnedLookup';
 
 const V4 = { address: '93.184.216.34', family: 4 };
 const V6 = { address: '2606:2800:220:1::1', family: 6 };

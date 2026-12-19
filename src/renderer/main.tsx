@@ -3,6 +3,7 @@
 import { markBootPhase } from './utils/bootTimings';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { parseUtilityPopoutSearch } from '../shared/utilityPopout';
 import { App } from './App';
 import { initI18n, resolveSystemLanguage } from './i18n';
 import { useSettingsStore } from './stores/settingsStore';
@@ -63,6 +64,25 @@ async function bootstrap() {
         <RecipeShowcase />
       </StrictMode>
     );
+    scheduleRecoveryMarksClear();
+    return;
+  }
+
+  const popoutUtilityId =
+    typeof window !== 'undefined'
+      ? parseUtilityPopoutSearch(window.location.search)
+      : null;
+
+  if (popoutUtilityId) {
+    const { UtilityPopoutApp } = await import(
+      './components/DeveloperUtilities/UtilityPopoutApp'
+    );
+    createRoot(root).render(
+      <StrictMode>
+        <UtilityPopoutApp utilityId={popoutUtilityId} />
+      </StrictMode>
+    );
+    markBootPhase('react-mount');
     scheduleRecoveryMarksClear();
     return;
   }

@@ -1,4 +1,5 @@
 import { proOffer, type ProOffer } from '../data/proPricing.ts';
+import type { ShowcaseThemeId } from '../lib/showcaseThemes.ts';
 
 /** Pro copy that changes when the Early Adopter offer ends. */
 export function proOfferCopy(offer: ProOffer) {
@@ -78,6 +79,26 @@ export const es = {
     tagline: 'Runner multi-lenguaje para tu escritorio.',
     meta: 'Source-available. Telemetría desactivada por defecto. Creado por un desarrollador independiente.',
     copyright: 'Lingua. Source-available bajo FSL-1.1-MIT.',
+    rssLabel: 'RSS',
+    rssAria: 'Feed RSS de versiones de Lingua',
+    newsletter: {
+      heading: 'Novedades de versiones',
+      emailLabel: 'Correo electrónico',
+      emailPlaceholder: 'tu@correo.com',
+      crossPromo: 'También avísame cuando lance nuevas apps',
+      submit: 'Suscribirme',
+      submitting: 'Suscribiendo…',
+      invalidEmail: 'Ingresa un correo electrónico válido.',
+      missingVerification: 'Completa la verificación primero.',
+      success: 'Revisa tu correo para confirmar tu suscripción.',
+      errorPrefix: 'No se pudo completar la suscripción. Intenta de nuevo o sigue el feed ',
+      errorSuffix: '.',
+      turnstileErrorPrefix: 'No se pudo cargar la verificación. Sigue las versiones por ',
+      turnstileErrorSuffix: '.',
+      disabledPrefix: 'Las suscripciones por correo no están activas en esta compilación. Sigue las versiones por ',
+      disabledSuffix: '.',
+      rssLink: 'RSS',
+    },
     links: {
       home: 'Inicio',
       features: 'Funciones',
@@ -131,6 +152,14 @@ export const es = {
     heroCode: {
       context: 'scratch local',
       runtimeStatus: 'RUNTIME LOCAL',
+      themeSwitcherLabel: 'Apariencia y tema de la vista previa',
+      themes: {
+        dark: 'Oscuro',
+        light: 'Claro',
+        'nord-night': 'Nord Night',
+        dracula: 'Dracula',
+        'solarized-light': 'Solarized',
+      } satisfies Record<ShowcaseThemeId, string>,
       footer: [
         { code: '01', title: 'Monaco', detail: 'Sintaxis y errores en línea' },
         { code: '02', title: 'Offline', detail: 'Pyodide y WASM incluidos' },
@@ -149,7 +178,7 @@ export const es = {
         {
           icon: 'wifi-off',
           title: 'Python sin internet',
-          body: 'Pyodide v0.29.4 viene dentro del binario desktop. Abre Lingua en un avión, escribe Python y ejecuta. La versión web hace lo mismo después de la primera carga.',
+          body: 'Pyodide v0.29.5 viene dentro del binario desktop. Abre Lingua en un avión, escribe Python y ejecuta. La versión web hace lo mismo después de la primera carga.',
         },
         {
           icon: 'terminal',
@@ -353,7 +382,7 @@ export const es = {
       notes: {
         js: 'Runtime en Worker',
         ts: 'esbuild-wasm → Worker',
-        py: 'Pyodide v0.29.4 incluido',
+        py: 'Pyodide v0.29.5 incluido',
         ruby: 'Ruby WASM o Ruby del sistema',
         go: 'Toolchain local de Go',
         rust: 'Toolchain local de Rust',

@@ -515,4 +515,65 @@ describe('POST /webhooks/polar', () => {
     });
     expect(env.__db.licenses.get(mintedBody.licenseId)!.device_limit).toBe(18);
   });
+
+  it('delivers the paid license email with deep link, plan summary, and scaled devices on order.paid', async () => {
+    const fetchMock = vi.fn(
+      async (_input: Parameters<typeof fetch>[0], _init?: Parameters<typeof fetch>[1]) =>
+        new Response(JSON.stringify({ id: 'em_webhook_1' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const keys = await generateEd25519Keypair();
+      const env = createMockEnv({
+        polarWebhookSecret: WEBHOOK_SECRET,
+        polarOrganizationId: 'org_johnny',
+        polarTeamDeviceLimit: '3',
+        privateKeyJwk: keys.privateKeyJwk,
+        publicKeyJwk: keys.publicKeyJwk,
+        resendApiKey: 're_test_key',
+      });
+
+      const res = await postPolar(env, {
+        type: 'order.paid',
+        data: {
+          id: 'ord_team_email_1',
+          subscription_id: 'sub_team_email',
+          seats: 2,
+          customer: { email: 'team-buyer@example.com', organization_id: 'org_johnny' },
+          product: { id: 'prod-team-333', organization_id: 'org_johnny' },
+          subscription: { id: 'sub_team_email', current_period_end: '2027-02-20T00:00:00Z' },
+        },
+      });
+      const body = (await res.json()) as {
+        ok: boolean;
+        licenseId: string;
+        emailDelivered: boolean;
+      };
+      expect(body.ok).toBe(true);
+      expect(body.emailDelivered).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      const sent = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as {
+        subject: string;
+        html: string;
+        text: string;
+      };
+      const row = env.__db.licenses.get(body.licenseId)!;
+      expect(sent.subject).toBe('Your Lingua Team license');
+      expect(sent.html).toContain('Welcome to Lingua Team');
+      expect(sent.html).toContain(
+        `href="lingua://license?token=${encodeURIComponent(row.token)}"`
+      );
+      expect(sent.html).toContain(
+        'Included while active (current period through February 20, 2027)'
+      );
+      expect(sent.html).toContain('Up to 6 desktops + 6 browsers');
+      expect(sent.text).toContain(row.token);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

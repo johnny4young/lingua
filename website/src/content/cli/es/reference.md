@@ -13,6 +13,8 @@ Esta referencia sigue el mismo catálogo estructurado que genera `lingua --help`
 | Comando | Propósito |
 | --- | --- |
 | `lingua utility <utility-id>` | Ejecuta un adaptador de utilidad compartido. |
+| `lingua project check [<dir>]` | Valida archivos versionados `.lingua/http/*.json` y `.lingua/sql/*.sql`. |
+| `lingua http run <file.json>` | Ejecuta contratos HTTP versionados en `.lingua/http/*.json` y evalúa aserciones. |
 | `lingua capsule validate <file>` | Valida una `RunCapsuleV1` sin ejecutarla. |
 | `lingua capsule replay <file>` | Verifica y repite una Capsule confiable de una sola fuente. |
 | `lingua capsule verify <file>` | Comparación estricta del source capturado contra el resultado registrado de la Capsule. |
@@ -35,8 +37,11 @@ Esta referencia sigue el mismo catálogo estructurado que genera `lingua --help`
 | `--option key=value` | `utility` | Repítela para pasar opciones del adaptador. |
 | `--session-file <path>` | `mcp` | Reemplaza la ruta del descriptor de sesión de Local MCP en Desktop. |
 | `--stdin <file>` | `run` | Envía el contenido del archivo como stdin. |
-| `--timeout <ms>` | `run`, `capsule replay`, `capsule verify` | Detiene después de 100–300000 ms. |
-| `--env NAME=value` | `run`, `capsule replay`, `capsule verify` | Repítela para agregar una variable explícita. |
+| `--timeout <ms>` | `run`, `http run`, `capsule replay`, `capsule verify` | Detiene después de 100–300000 ms. |
+| `--env <NAME=value\|file>` | `run`, `http run`, `capsule replay`, `capsule verify` | Repite `NAME=value` en ejecuciones de subprocesos o pasa un archivo de entorno exportado a `http run`. |
+| `--var-from-env <NAME>` | `http run` | Repite para vincular una variable secreta desde `process.env` sin exponer valores en argv. |
+| `--max-body <bytes>` | `http run` | Limita los bytes emitidos del cuerpo de respuesta HTTP (0–4194304; 65536 por defecto). |
+| `--allow-private-hosts` | `http run` | Permite hosts privados, link-local o de metadatos fuera de loopback en `http run`. |
 | `--entry <path>` | `repro pack` | Ruta relativa `.mjs` o `.cjs` donde queda el código de la Capsule. |
 | `--file <path>` | `repro pack` | Repítela para agregar un archivo, relativo a `--root`. |
 | `--node <major>` | `repro pack` | Versión mayor de Node.js que pide la reproducción. |
@@ -57,9 +62,9 @@ Esta referencia sigue el mismo catálogo estructurado que genera `lingua --help`
 | 0 | `ok` | El comando terminó correctamente. |
 | 1 | `userInputError` | Los argumentos, la entrada, el archivo o la forma son inválidos. |
 | 2 | `runtimeError` | La ejecución falló, agotó el tiempo, se detuvo o devolvió un código no cero. |
-| 3 | `unsupportedCapability` | El runtime, modo, toolchain o salida no es compatible. |
+| 3 | `unsupportedCapability` | El runtime, modo, toolchain, salida o destino privado no es compatible o fue bloqueado. |
 | 4 | `internal` | Una excepción inesperada llegó al límite del CLI. |
-| 5 | `verificationFailed` | La verificación estricta detectó diferencias. |
+| 5 | `verificationFailed` | La verificación estricta detectó diferencias o falló una aserción HTTP. |
 | 6 | `verificationInconclusive` | La evidencia no permite establecer un pass estricto. |
 
 ## Contrato de salida

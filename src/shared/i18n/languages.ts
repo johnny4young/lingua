@@ -33,3 +33,14 @@ export function resolveSystemLanguage(
 
   return 'en';
 }
+
+/**
+ * Overloaded translator signature accepted by helpers: works with i18next's `t`
+ * as well as `(key, options?) => string` test doubles.
+ */
+export interface TranslateFn<
+  TOptions extends Record<string, unknown> = Record<string, unknown>,
+> {
+  (key: string): string;
+  (key: string, options: TOptions): string;
+}

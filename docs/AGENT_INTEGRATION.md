@@ -44,6 +44,20 @@ Other operating systems and architectures should use npm.
 The skill requires Lingua CLI 1.3.0 or later. It never installs the CLI on the
 user's behalf.
 
+### Shared `.lingua/` workflows
+
+External coding agents and humans share artifacts through Git-tracked files under
+`.lingua/http/*.json` and `.lingua/sql/*.sql` while private environments, database
+connections, and credentials stay inside the app:
+
+- **Agent → human:** write `.lingua/http/*.json` and `.lingua/sql/*.sql` with
+  `{{variables}}` (never literal secrets), run `lingua project check . --json` to
+  confirm zero invalid or degraded files, and ask the user to click **Import .lingua/**
+  in Lingua (which updates linked files in place and reports invalid or degraded files).
+- **Human → agent:** run `lingua http run .lingua/http/<name>.json --env <exported-env.json> --var-from-env <NAME> --json`
+  to execute committed HTTP contracts and assertions with semantic exit codes (`0` pass,
+  `1` invalid/unresolved, `2` transport/timeout, `3` private host blocked, `5` assertion failed).
+
 ### Check the agent client
 
 | Client                   | Required before installing the skill                                                                 |

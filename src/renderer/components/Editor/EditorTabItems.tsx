@@ -2,6 +2,7 @@ import { BookOpen, ChevronDown, Database, Globe, Loader2, Wrench, X } from 'luci
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent as ReactMouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TranslateFn } from '../../../shared/i18n/languages';
 import { languageBadgeTone, languageShortLabel } from '../../utils/languageMeta';
 import { cn } from '../../utils/cn';
 import { Kbd, Tooltip } from '../ui/chrome';
@@ -322,7 +323,7 @@ function stateDotClasses(state: TabExecutionState, isDirty: boolean): string {
  * user knows what failed without opening the console. Falls back to
  * the filename otherwise.
  */
-type TFn = (key: string, opts?: Record<string, unknown>) => string;
+type TFn = TranslateFn;
 
 function resolveTabTooltip(tab: EditorTabSummary, t: TFn): string {
   if (tab.executionState === 'error' && tab.parseError) {

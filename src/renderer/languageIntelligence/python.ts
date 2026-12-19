@@ -86,7 +86,7 @@ interface PythonFunctionSignature {
 }
 
 function t(key: string, options?: Record<string, unknown>): string {
-  return i18next.t(key, options);
+  return options !== undefined ? i18next.t(key, options) : i18next.t(key);
 }
 
 function blankRange(line: string, from: number, to: number): string {
