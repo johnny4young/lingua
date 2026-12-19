@@ -163,7 +163,8 @@ describe('agentic benchmark cases', () => {
       expect(readFileSync(path.join(dir, 'server.mjs'), 'utf8')).not.toContain('__BENCH_PORT__');
     }
 
-    const child = spawn(process.execPath, ['server.mjs'], { cwd: first, stdio: 'ignore' });
+    const { BENCH_PORT: _ignored, ...inherited } = process.env;
+    const child = spawn(process.execPath, ['server.mjs'], { cwd: first, env: inherited, stdio: 'ignore' });
     try {
       let status = 0;
       for (let attempt = 0; attempt < 50 && status === 0; attempt += 1) {
@@ -179,6 +180,13 @@ describe('agentic benchmark cases', () => {
     } finally {
       child.kill('SIGKILL');
     }
+  });
+
+  it('keeps the wf-timeline-bug shell evidence identical to the recorded timeline the workbench serves', () => {
+    const dir = path.join(casesDir, 'wf-timeline-bug');
+    const workbench = JSON.parse(readFileSync(path.join(dir, 'workbench.json'), 'utf8'));
+    const evidence = JSON.parse(readFileSync(path.join(dir, 'evidence/timeline.json'), 'utf8'));
+    expect(evidence).toEqual(workbench.tabDetails[0].timeline);
   });
 
   const writeWorkbenchCase = (prompt: string, evidenceFile = 'paused_frame.json') => {

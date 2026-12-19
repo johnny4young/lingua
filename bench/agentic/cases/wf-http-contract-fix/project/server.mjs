@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 
-const port = Number(process.env.PORT ?? '__BENCH_PORT__');
+const port = Number(process.env.BENCH_PORT ?? '__BENCH_PORT__');
 
 const server = createServer(async (req, res) => {
   if (req.method === 'GET' && req.url === '/api/health') {

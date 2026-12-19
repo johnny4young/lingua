@@ -18,15 +18,23 @@ const port = await new Promise((resolve, reject) => {
 });
 
 const child = spawn(process.execPath, ['server.mjs'], {
-  env: { ...process.env, PORT: String(port) },
+  env: { ...process.env, BENCH_PORT: String(port) },
   stdio: 'ignore',
+});
+
+// Every request is bounded and a SIGTERM from the harness stops the server, so no run leaves one listening.
+const REQUEST_TIMEOUT_MS = 5000;
+const get = (url, init = {}) => fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+process.once('SIGTERM', () => {
+  child.kill('SIGKILL');
+  process.exit(143);
 });
 
 async function waitReady() {
   const deadline = Date.now() + 5000;
   while (Date.now() < deadline) {
     try {
-      const res = await fetch(`http://127.0.0.1:${port}/api/health`);
+      const res = await get(`http://127.0.0.1:${port}/api/health`);
       if (res.status > 0) return;
     } catch {
       await new Promise(r => setTimeout(r, 100));
@@ -37,12 +45,12 @@ async function waitReady() {
 
 try {
   await waitReady();
-  const h = await fetch(`http://127.0.0.1:${port}/api/health`);
+  const h = await get(`http://127.0.0.1:${port}/api/health`);
   assert.equal(h.status, 200);
   assert.equal(h.headers.get('x-service-version'), '2.0');
   assert.equal((await h.json()).ok, true);
 
-  const q = await fetch(`http://127.0.0.1:${port}/api/quote`, {
+  const q = await get(`http://127.0.0.1:${port}/api/quote`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-api-key': 'demo-local-key' },
     body: JSON.stringify({ subtotal: 100, taxRate: 0.0825 }),
@@ -51,7 +59,7 @@ try {
   assert.match(q.headers.get('cache-control') ?? '', /no-store/i);
   assert.deepEqual(await q.json(), { currency: 'USD', total: 108.25 });
 
-  const q2 = await fetch(`http://127.0.0.1:${port}/api/quote`, {
+  const q2 = await get(`http://127.0.0.1:${port}/api/quote`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-api-key': 'demo-local-key' },
     body: JSON.stringify({ subtotal: 33.33, taxRate: 0.075 }),
