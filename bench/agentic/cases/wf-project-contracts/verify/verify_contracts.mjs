@@ -34,14 +34,14 @@ for (const file of readdirSync('.lingua/http')) {
 }
 
 const healthRaw = readFileSync('.lingua/http/health.json', 'utf8');
-assert.ok(!healthRaw.includes('sk-live-'), 'literal secret must be removed');
+assert.ok(!healthRaw.includes('hardcoded-local-demo'), 'literal secret must be removed');
 const health = JSON.parse(healthRaw);
 assert.equal(health.kind, 'lingua-http-request');
 assert.equal(health.method, 'GET');
 assert.ok(Array.isArray(health.headers));
 assert.ok(
   health.headers.some(
-    h => h.name.toLowerCase() === 'authorization' && h.enabled !== false && h.value.includes('{{API_TOKEN}}')
+    h => h.name.toLowerCase() === 'authorization' && h.enabled !== false && /^\S+ \{\{API_TOKEN\}\}$/u.test(h.value)
   )
 );
 

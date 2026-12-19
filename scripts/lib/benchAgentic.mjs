@@ -16,7 +16,35 @@ const DEFAULT_AGY_MODEL = 'gemini-4-neon-medium';
 // its own free port in place of this token, so a server left over from an earlier run never answers.
 export const BENCH_PORT_TOKEN = '__BENCH_PORT__';
 const CASE_ID = /^[a-z0-9][a-z0-9-]*$/u;
-const LINGUA_CALL = /(^|[\s;&|(`'"])lingua(\s|$)/u;
+// Wrappers that still run `lingua` itself; anything else (`which`, `echo`) does not count.
+const LINGUA_WRAPPER =
+  String.raw`(?:!\s*|if\s+!?\s*|then\s+|time\s+|exec\s+|sudo\s+(?:-\S+\s+)*|npx\s+(?:-\S+\s+)*|env\s+(?:-\S+\s+)*|timeout\s+(?:-\S+\s+(?:\d+\s+)?)*\d+[smhd]?\s+|[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S*)\s+)`;
+const LINGUA_COMMAND = new RegExp(
+  String.raw`(?:^|[;&|\n(\x60'"])\s*${LINGUA_WRAPPER}*(?:[\w./-]*\/)?lingua(?:\s|$)`,
+  'u'
+);
+// Only the stub's own message counts; a run whose output merely says "exit 127" is a real run.
+const LINGUA_MISSING_OUTPUT = [/\blingua:\s*(?:command )?not found\b/iu, /\bcommand not found:\s*lingua\b/iu];
+
+/** True when `command` invokes `lingua` in command position (not `which lingua` or `.lingua/`). */
+export function isLinguaCommand(command) {
+  return typeof command === 'string' && LINGUA_COMMAND.test(command);
+}
+
+/** True when shell output indicates the stub or missing `lingua` binary (exit 127). */
+export function isLinguaMissingOutput(output) {
+  return typeof output === 'string' && LINGUA_MISSING_OUTPUT.some(pattern => pattern.test(output));
+}
+
+function toolResultText(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map(part => (typeof part === 'string' ? part : typeof part?.text === 'string' ? part.text : ''))
+      .join('\n');
+  }
+  return '';
+}
 // A name of its own, so a user's `lingua` entry (often url-based) never merges into the bench server.
 export const BENCH_MCP_SERVER = 'lingua_bench';
 // agy names a plugin's MCP server <plugin>_<server> in tool events.
@@ -292,6 +320,7 @@ function parseLines(stdout) {
 /** Tool calls, lingua calls, tokens and cost from `claude -p --output-format stream-json`. */
 export function claudeMetrics(stdout) {
   const metrics = emptyMetrics();
+  const pendingLinguaIds = new Map();
   for (const event of parseLines(stdout)) {
     if (event.type === 'system' && event.subtype === 'init' && typeof event.model === 'string') {
       metrics.model = event.model;
@@ -305,7 +334,21 @@ export function claudeMetrics(stdout) {
           metrics.linguaCalls += 1;
         }
         const command = block.input?.command;
-        if (typeof command === 'string' && LINGUA_CALL.test(command)) metrics.linguaCalls += 1;
+        if (isLinguaCommand(command)) {
+          if (typeof block.id === 'string' && block.id.length > 0) {
+            pendingLinguaIds.set(block.id, true);
+          } else {
+            metrics.linguaCalls += 1;
+          }
+        }
+      }
+    }
+    if (event.type === 'user' && Array.isArray(event.message?.content)) {
+      for (const block of event.message.content) {
+        if (block?.type !== 'tool_result' || !pendingLinguaIds.has(block.tool_use_id)) continue;
+        if (isLinguaMissingOutput(toolResultText(block.content))) {
+          pendingLinguaIds.set(block.tool_use_id, false);
+        }
       }
     }
     if (event.type === 'result') {
@@ -320,6 +363,9 @@ export function claudeMetrics(stdout) {
       metrics.agentError = event.is_error === true;
     }
   }
+  for (const counted of pendingLinguaIds.values()) {
+    if (counted) metrics.linguaCalls += 1;
+  }
   return metrics;
 }
 
@@ -330,7 +376,11 @@ export function codexMetrics(stdout) {
   for (const event of parseLines(stdout)) {
     if (event.type === 'item.completed' && event.item?.type === 'command_execution') {
       metrics.toolCalls += 1;
-      if (typeof event.item.command === 'string' && LINGUA_CALL.test(event.item.command)) {
+      if (
+        isLinguaCommand(event.item.command) &&
+        event.item.exit_code !== 127 &&
+        !isLinguaMissingOutput(event.item.aggregated_output)
+      ) {
         metrics.linguaCalls += 1;
       }
     }
@@ -372,7 +422,9 @@ export function agyMetrics(stdout) {
         }
       } else if (update.tool_name === 'run_command') {
         const command = params.CommandLine ?? params.command;
-        if (typeof command === 'string' && LINGUA_CALL.test(command)) metrics.linguaCalls += 1;
+        if (isLinguaCommand(command) && !isLinguaMissingOutput(update.tool_info?.output)) {
+          metrics.linguaCalls += 1;
+        }
       }
     }
     if (event.event === 'result' && event.result) {
@@ -407,6 +459,7 @@ export function openAiCompatMetrics(stdout) {
       if (event.isMcp === true) metrics.mcpCalls += 1;
       if (event.isLingua === true) metrics.linguaCalls += 1;
     }
+    if (event.event === 'tool_call_retracted') metrics.linguaCalls = Math.max(0, metrics.linguaCalls - 1);
     if (event.event === 'result') {
       sawResult = true;
       if (typeof event.model === 'string') metrics.model = event.model;

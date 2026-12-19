@@ -27,6 +27,8 @@ import {
   codexMetrics,
   freeLoopbackPort,
   injectBenchPort,
+  isLinguaCommand,
+  isLinguaMissingOutput,
   loadCases,
   openAiCompatMetrics,
   prepareAgyHome,
@@ -548,6 +550,12 @@ describe('agentic benchmark metrics', () => {
       agentTurns: 1,
       agentError: true,
     });
+    const retracted = jsonl(
+      { event: 'tool_call', name: 'run_command', isMcp: false, isLingua: true },
+      { event: 'tool_call_retracted', name: 'run_command' },
+      { event: 'tool_call', name: 'run_command', isMcp: false, isLingua: true }
+    );
+    expect(openAiCompatMetrics(retracted)).toMatchObject({ toolCalls: 2, linguaCalls: 1 });
     expect(agyMetrics(jsonl({ event: 'init', init: { model: 'gemini-4-neon-medium' } })).agentError).toBe(true);
     const userServerOnly = jsonl(
       {
@@ -570,6 +578,121 @@ describe('agentic benchmark metrics', () => {
       item: { type: 'command_execution', command: 'cat ~/linguafile && ls lingua-notes' },
     });
     expect(codexMetrics(stdout).linguaCalls).toBe(0);
+    expect(isLinguaCommand('which lingua')).toBe(false);
+    expect(isLinguaCommand('command -v lingua')).toBe(false);
+    expect(isLinguaCommand('type lingua')).toBe(false);
+    expect(isLinguaCommand('find .lingua -maxdepth 4')).toBe(false);
+    expect(isLinguaCommand('lingua run main.py')).toBe(true);
+    expect(isLinguaCommand("bash -lc 'lingua run main.py'")).toBe(true);
+    expect(isLinguaCommand('FOO=1 lingua project check .')).toBe(true);
+    expect(isLinguaCommand('/opt/bin/lingua --help')).toBe(true);
+    expect(isLinguaCommand('cd work && env X=1 lingua capsule verify a.json')).toBe(true);
+    for (const wrapped of [
+      'timeout 30 lingua run x',
+      'time lingua run x',
+      'sudo lingua run x',
+      'npx lingua run x',
+      'exec lingua run x',
+      'env -i lingua run x',
+      'if ! lingua run x; then echo no; fi',
+      'FOO="a b" lingua run x',
+    ]) {
+      expect(isLinguaCommand(wrapped), wrapped).toBe(true);
+    }
+    expect(isLinguaCommand('echo lingua run x')).toBe(false);
+  });
+
+  it('ignores missing or exit-127 stub lingua calls across agent metrics', () => {
+    expect(isLinguaMissingOutput('Command exited with code 127.\nlingua: command not found')).toBe(true);
+    expect(isLinguaMissingOutput('exit 127\nstderr:\nlingua: command not found')).toBe(true);
+    expect(isLinguaMissingOutput('zsh:1: command not found: lingua')).toBe(true);
+    expect(isLinguaMissingOutput('Command exited with code 0.\n{"ok":true}')).toBe(false);
+    expect(isLinguaMissingOutput('replayed program printed\nExit code 127')).toBe(false);
+
+    const claudeStub = jsonl(
+      {
+        type: 'assistant',
+        message: {
+          content: [
+            { type: 'tool_use', id: 'tu-miss', name: 'Bash', input: { command: 'lingua --help' } },
+            { type: 'tool_use', id: 'tu-hit', name: 'Bash', input: { command: 'lingua project check . --json' } },
+          ],
+        },
+      },
+      {
+        type: 'user',
+        message: {
+          content: [
+            { type: 'tool_result', tool_use_id: 'tu-miss', content: 'Exit code 127\nlingua: command not found' },
+            { type: 'tool_result', tool_use_id: 'tu-hit', content: [{ type: 'text', text: '{"ok":true}' }] },
+          ],
+        },
+      }
+    );
+    expect(claudeMetrics(claudeStub)).toMatchObject({ toolCalls: 2, linguaCalls: 1 });
+
+    const codexStub = jsonl(
+      {
+        type: 'item.completed',
+        item: { type: 'command_execution', command: 'which lingua', exit_code: 0, aggregated_output: '/bin/lingua' },
+      },
+      {
+        type: 'item.completed',
+        item: { type: 'command_execution', command: 'lingua --help', exit_code: 127, aggregated_output: '' },
+      },
+      {
+        type: 'item.completed',
+        item: {
+          type: 'command_execution',
+          command: 'lingua --help',
+          exit_code: 1,
+          aggregated_output: 'lingua: command not found',
+        },
+      },
+      {
+        type: 'item.completed',
+        item: { type: 'command_execution', command: 'lingua project check .', exit_code: 0, aggregated_output: '{}' },
+      }
+    );
+    expect(codexMetrics(codexStub)).toMatchObject({ toolCalls: 4, linguaCalls: 1 });
+
+    const agyStub = jsonl(
+      {
+        event: 'step_update',
+        step_update: {
+          state: 'DONE',
+          step_type: 'tool',
+          tool_name: 'run_command',
+          tool_info: { parameters: { CommandLine: 'which lingua || true' }, output: 'Command exited with code 0.' },
+        },
+      },
+      {
+        event: 'step_update',
+        step_update: {
+          state: 'DONE',
+          step_type: 'tool',
+          tool_name: 'run_command',
+          tool_info: {
+            parameters: { CommandLine: 'lingua --help' },
+            output: 'Command exited with code 127.\nCommand output:\nlingua: command not found',
+          },
+        },
+      },
+      {
+        event: 'step_update',
+        step_update: {
+          state: 'DONE',
+          step_type: 'tool',
+          tool_name: 'run_command',
+          tool_info: {
+            parameters: { CommandLine: 'lingua capsule verify a.capsule.json --target a.cjs' },
+            output: 'Command exited with code 0.\n{"ok":true}',
+          },
+        },
+      },
+      { event: 'result', result: { status: 'SUCCESS', usage: {} } }
+    );
+    expect(agyMetrics(agyStub)).toMatchObject({ toolCalls: 3, linguaCalls: 1 });
   });
 });
 

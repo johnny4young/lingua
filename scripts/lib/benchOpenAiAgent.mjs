@@ -8,10 +8,10 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 
+import { isLinguaCommand, isLinguaMissingOutput } from './benchAgentic.mjs';
 import { baseTools, disposeWorkspaceTools, runWorkspaceTool, truncate } from './benchWorkspaceTools.mjs';
 
 const MAX_TURNS = 20;
-const LINGUA_CALL = /(^|[\s;&|(`'"])lingua(\s|$)/u;
 
 function emit(event) {
   process.stdout.write(`${JSON.stringify(event)}\n`);
@@ -218,8 +218,9 @@ try {
       }
       toolCalls += 1;
       const isMcp = mcpToolNames.has(name);
-      const isLingua = isMcp || (name === 'run_command' && LINGUA_CALL.test(String(args.command ?? '')));
       if (isMcp) mcpCalls += 1;
+      // Emit before the call so a run killed mid-command still counts; a stub probe is retracted after.
+      const isLingua = isMcp || (name === 'run_command' && isLinguaCommand(String(args.command ?? '')));
       if (isLingua) linguaCalls += 1;
       emit({ event: 'tool_call', name, isMcp, isLingua });
       let output;
@@ -227,6 +228,10 @@ try {
         output = isMcp ? truncate(await mcpClient.callTool(name, args)) : await runWorkspaceTool(values.cwd, name, args);
       } catch (error) {
         output = `Error: ${error instanceof Error ? error.message : String(error)}`;
+      }
+      if (isLingua && !isMcp && isLinguaMissingOutput(output)) {
+        linguaCalls -= 1;
+        emit({ event: 'tool_call_retracted', name });
       }
       messages.push({ role: 'tool', tool_call_id: call.id, content: output });
     }

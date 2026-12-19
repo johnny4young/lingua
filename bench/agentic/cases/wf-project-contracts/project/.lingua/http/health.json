@@ -7,7 +7,7 @@
   "headers": [
     {
       "name": "Authorization",
-      "value": "Bearer sk-live-9876543210abcdef",
+      "value": "Token hardcoded-local-demo",
       "enabled": true
     }
   ]
