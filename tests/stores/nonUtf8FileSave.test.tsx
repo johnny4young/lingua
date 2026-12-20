@@ -193,4 +193,21 @@ describe('non-UTF-8 file open, restore, and first-save hash parity', () => {
       await computeBytesHash(LATIN1_CAFE_BYTES)
     );
   });
+
+  it('falls back to fs.read when a partial fs override leaves readBytes rejecting for synthetic roots', async () => {
+    window.lingua.fs.readBytes = vi.fn(async () => {
+      throw new Error('Unknown capability rootId');
+    });
+    window.lingua.fs.read = vi.fn(async () => 'export const sum = (a: number, b: number) => a + b;\n');
+
+    await useEditorStore
+      .getState()
+      .openFile(asRootId('synthetic-e2e'), asRelativePath('src/math.ts'), 'math.ts', 'typescript');
+
+    const tab = useEditorStore.getState().tabs[0];
+    expect(tab?.content).toContain('export const sum');
+    expect(tab?.diskHash).toBe(
+      await computeContentHash('export const sum = (a: number, b: number) => a + b;\n')
+    );
+  });
 });

@@ -11,16 +11,20 @@ export async function readTextAndDiskHash(
   relativePath: RelativePath
 ): Promise<{ content: string; diskHash: string }> {
   if (typeof window !== 'undefined' && typeof window.lingua?.fs?.readBytes === 'function') {
-    const raw: unknown = await window.lingua.fs.readBytes(rootId, relativePath);
-    if (ArrayBuffer.isView(raw)) {
-      const view =
-        raw instanceof Uint8Array
-          ? raw
-          : new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
-      return {
-        content: new TextDecoder('utf-8', { ignoreBOM: true }).decode(view),
-        diskHash: await computeBytesHash(view),
-      };
+    try {
+      const raw: unknown = await window.lingua.fs.readBytes(rootId, relativePath);
+      if (ArrayBuffer.isView(raw)) {
+        const view =
+          raw instanceof Uint8Array
+            ? raw
+            : new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+        return {
+          content: new TextDecoder('utf-8', { ignoreBOM: true }).decode(view),
+          diskHash: await computeBytesHash(view),
+        };
+      }
+    } catch {
+      // Fall back to fs.read so partial fs overrides still resolve synthetic roots.
     }
   }
   const content = await window.lingua.fs.read(rootId, relativePath);
