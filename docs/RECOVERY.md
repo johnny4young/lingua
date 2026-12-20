@@ -51,19 +51,28 @@ Under safe mode the renderer skips:
   skipped").
 
 Settings, snippets, env vars, and the license are all still loaded —
-safe mode is a partial bypass, not a wipe.
+safe mode is a partial bypass, not a wipe. On startup, the prior
+`lingua-session` snapshot is quarantined in `lingua-session-quarantine`
+and session autosave is paused so scratch edits in safe mode cannot
+overwrite your previous tabs. The **Safe mode active** banner offers
+**Restore previous session** (when saved tabs exist) and **Exit safe
+mode** (which asks for confirmation before reloading if you have unsaved
+tabs or staged SQL row edits).
 
 The active mode is mirrored on `<html data-recovery-state="...">` for
 e2e tests and Playwright smokes (`normal`, `safe`, `factory`).
 
 ## Boot-loop counter and factory mode
 
-If three crashes occur within 60 seconds, the renderer escalates to
-**factory mode**: the data attribute flips to `factory`, the app boots
-with risky restore paths skipped, and the user is shown a recovery
-notice. Nothing is cleared automatically; Settings › Recovery › "Reset
-everything" does the wipe. Reload normally
-once you finish recovering — clean renders auto-clear the factory flag.
+If three crashes occur within 60 seconds, the renderer escalates the
+next startup to **factory mode**: `<html data-recovery-state>` flips to
+`factory`, risky restore paths are skipped, `lingua-session` is
+quarantined against autosave overwrites just like safe mode, and the
+**Factory recovery active** notice offers **Restore previous session**
+and **Exit recovery** (with the same unsaved-work confirmation). Nothing
+is wiped automatically; Settings › Recovery › "Reset everything"
+performs an explicit wipe, and clean renders auto-clear the next-boot
+factory marker so a subsequent normal reload starts cleanly.
 
 Factory mode is the last line of defense. If you reach it
 intentionally (e.g. clicking "Reset everything" in Recovery) your

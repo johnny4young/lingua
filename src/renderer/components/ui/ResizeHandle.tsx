@@ -7,14 +7,17 @@ import { Separator } from 'react-resizable-panels';
 export function ResizeHandle({
   orientation = 'vertical',
   disabled = false,
+  id,
 }: {
   orientation?: 'vertical' | 'horizontal';
   disabled?: boolean;
+  id?: string;
 }) {
   const isVertical = orientation === 'vertical';
   return (
     <Separator
       disabled={disabled}
+      id={id}
       className={`group relative flex items-center justify-center transition-colors ${disabled ? 'pointer-events-none ' : ''}${
         isVertical
           ? '-mx-1 w-3 cursor-col-resize hover:bg-accent/5'

@@ -149,10 +149,10 @@ describe('SqlExplorer', () => {
       children: <div data-testid="queries-slot">Saved queries</div>,
     });
 
-    // Default Split shows both independent panes
+    // Default Split shows both independent panes and gives each a non-zero height floor
     expect(screen.getByTestId('sql-explorer-tab-all').getAttribute('aria-selected')).toBe('true');
-    expect(screen.getByTestId('sql-explorer-schema-pane')).toBeTruthy();
-    expect(screen.getByTestId('sql-explorer-queries-pane')).toBeTruthy();
+    expect(screen.getByTestId('sql-explorer-schema-pane').className).toContain('min-h-24');
+    expect(screen.getByTestId('sql-explorer-queries-pane').className).toContain('min-h-14');
 
     // Schema hides Queries
     await user.click(screen.getByTestId('sql-explorer-tab-schema'));
