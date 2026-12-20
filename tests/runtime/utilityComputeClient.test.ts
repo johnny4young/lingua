@@ -80,6 +80,28 @@ describe('utility compute worker client', () => {
       expect(worker.terminate).toHaveBeenCalledOnce();
       expect(onStepSettled).not.toHaveBeenCalled();
     });
+
+    it('preserves resumed prefix results when a tail step stalls in the worker', async () => {
+      vi.useFakeTimers();
+      const worker = new FakeWorker();
+      const onStepSettled = vi.fn();
+      const prefix = [{ ...ok, input: 'seed' }];
+      const promise = runPipelineOffThread({
+        pipeline,
+        input: 'i',
+        resume: { prefixResults: prefix, chainedInput: 'x' },
+        stepTimeoutMs: 100,
+        onStepSettled,
+        workerFactory: () => worker as unknown as Worker,
+      });
+      expect(worker.posted?.type === 'pipeline' && worker.posted.resume?.chainedInput).toBe('x');
+      await vi.advanceTimersByTimeAsync(1100);
+      const outcome = await promise;
+      expect(worker.terminate).toHaveBeenCalledOnce();
+      expect(outcome?.results.map((r) => r.status)).toEqual(['ok', 'timeout', 'skipped']);
+      expect(outcome?.results[0]?.input).toBeUndefined();
+      expect(onStepSettled.mock.calls.map(([r]) => r.stepId)).toEqual(['b', 'c']);
+    });
   });
 
   it('routes heavy diff payloads through the worker protocol', async () => {

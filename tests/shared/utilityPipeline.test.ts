@@ -327,6 +327,52 @@ describe('runPipeline', () => {
     expect(outcome.status).toBe('partial');
   });
 
+  it('fails the first step before running its adapter when initial input exceeds the byte cap', async () => {
+    const pipeline = createBlankPipeline({ id: 'p1' });
+    pipeline.steps.push(createBlankStep({ id: 's1', utilityId: 'url-encode' }));
+    pipeline.steps.push(createBlankStep({ id: 's2', utilityId: 'url-decode' }));
+    const outcome = await runPipeline(
+      pipeline,
+      'a'.repeat(STEP_VALUE_BYTE_CAP + 1),
+      { skipYield: true }
+    );
+    expect(outcome.status).toBe('all-failed');
+    expect(outcome.results[0]?.status).toBe('error');
+    expect(outcome.results[0]?.output).toBeUndefined();
+    expect(outcome.results[0]?.errorMessage).toContain('Input exceeded');
+    expect(outcome.results[1]?.status).toBe('skipped');
+  });
+
+  it('resumes past a settled prefix without re-running prior generator steps', async () => {
+    const pipeline = createBlankPipeline({ id: 'p1' });
+    pipeline.steps.push(createBlankStep({ id: 's1', utilityId: 'uuid' }));
+    pipeline.steps.push({
+      ...createBlankStep({ id: 's2', utilityId: 'url-encode' }),
+      breakpoint: true,
+    });
+    pipeline.steps.push(createBlankStep({ id: 's3', utilityId: 'base64-encode' }));
+
+    const first = await runPipeline(pipeline, '', { skipYield: true });
+    const generatedUuid = first.results[0]?.output;
+    expect(typeof generatedUuid).toBe('string');
+    expect(first.results.map((r) => r.status)).toEqual(['ok', 'ok', 'paused']);
+
+    const streamedTail: string[] = [];
+    const resumed = await runPipeline(pipeline, '', {
+      skipYield: true,
+      resume: {
+        prefixResults: first.results.slice(0, 2),
+        chainedInput: first.results[1]!.output!,
+      },
+      onStepSettled: (r) => streamedTail.push(r.stepId),
+    });
+    expect(streamedTail).toEqual(['s3']);
+    expect(resumed.status).toBe('all-ok');
+    expect(resumed.results[0]?.output).toBe(generatedUuid);
+    expect(resumed.results[1]?.input).toBeUndefined();
+    expect(resumed.results[2]?.output).toBe(btoa(encodeURIComponent(generatedUuid!)));
+  });
+
   it('fails a step when the produced output exceeds the byte cap', async () => {
     const pipeline = createBlankPipeline({ id: 'p1' });
     pipeline.steps.push(createBlankStep({ id: 's1', utilityId: 'base64-encode' }));
@@ -428,6 +474,50 @@ describe('step controls', () => {
   it('shows the passed-through value at a breakpoint after a disabled step', async () => {
     const steps = [step('a', 'url-encode', { disabled: true }), step('b', 'url-encode', { breakpoint: true })];
     expect((await summary(steps, 'a b')).results[1]).toEqual(['b', 'ok', 'a%20b', 'a b']);
+  });
+
+  it('reports Input exceeded rather than Upstream output exceeded when leading steps are disabled', async () => {
+    const pipeline = createBlankPipeline({ id: 'p-disabled-cap' });
+    pipeline.steps = [
+      step('a', 'url-encode', { disabled: true }),
+      step('b', 'url-encode'),
+    ];
+    const outcome = await runPipeline(pipeline, 'x'.repeat(STEP_VALUE_BYTE_CAP + 8), {
+      skipYield: true,
+    });
+    expect(outcome.results[0]?.status).toBe('disabled');
+    expect(outcome.results[1]?.status).toBe('error');
+    expect(outcome.results[1]?.errorMessage).toBe(`Input exceeded ${STEP_VALUE_BYTE_CAP} bytes`);
+  });
+
+  it('preserves prior step durations on resumed runs and ignores out-of-bounds resume prefixes', async () => {
+    const pipeline = createBlankPipeline({ id: 'p-resume-duration' });
+    pipeline.steps = [step('a', 'url-encode'), step('b', 'base64-encode')];
+    const resumed = await runPipeline(pipeline, 'a b', {
+      skipYield: true,
+      resume: {
+        prefixResults: [
+          { stepId: 'a', utilityId: 'url-encode', status: 'ok', output: 'a%20b', durationMs: 42 },
+        ],
+        chainedInput: 'a%20b',
+      },
+    });
+    expect(resumed.durationMs).toBeGreaterThanOrEqual(42);
+    expect(resumed.results[1]?.output).toBe(btoa('a%20b'));
+
+    const overlong = await runPipeline(pipeline, 'hi', {
+      skipYield: true,
+      resume: {
+        prefixResults: [
+          { stepId: 'a', utilityId: 'url-encode', status: 'ok', output: 'x', durationMs: 1 },
+          { stepId: 'b', utilityId: 'base64-encode', status: 'ok', output: 'y', durationMs: 1 },
+          { stepId: 'c', utilityId: 'url-decode', status: 'ok', output: 'z', durationMs: 1 },
+        ],
+        chainedInput: 'z',
+      },
+    });
+    expect(overlong.results).toHaveLength(2);
+    expect(overlong.results[1]?.output).toBe(btoa('hi'));
   });
 
   it('keeps the controls through a parse, only when they are exactly true', () => {

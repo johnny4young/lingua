@@ -58,6 +58,7 @@ import { useTelemetry } from '../../hooks/useTelemetry';
 import {
   PIPELINE_MAX_STEPS,
   createBlankStep,
+  type PipelineResumeState,
   type PipelineRunOutcome,
   type PipelineStepV1,
   type UtilityPipelineV1,
@@ -101,6 +102,21 @@ function clonePipelineSteps(steps: readonly PipelineStepV1[]): PipelineStepV1[] 
   }));
 }
 
+function sameStepExecution(a: PipelineStepV1 | undefined, b: PipelineStepV1 | undefined): boolean {
+  if (!a || !b) return false;
+  if (a.id !== b.id || a.utilityId !== b.utilityId || Boolean(a.disabled) !== Boolean(b.disabled)) {
+    return false;
+  }
+  const aKeys = Object.keys(a.options);
+  const bKeys = Object.keys(b.options);
+  if (aKeys.length !== bKeys.length) return false;
+  return aKeys.every(
+    (key) =>
+      Object.prototype.hasOwnProperty.call(b.options, key) &&
+      JSON.stringify(a.options[key]) === JSON.stringify(b.options[key])
+  );
+}
+
 export function UtilityPipelinePanel() {
   const entitled = useEntitlement('DEV_UTILITIES');
   // The columns follow the panel's width: the tool list beside it can take 300px.
@@ -141,8 +157,22 @@ function UtilityPipelinePanelUnlocked({ stepLimit }: { stepLimit: number }) {
   // Reset run state when active pipeline changes so we don't render
   // step results against a different pipeline's step rows.
   useEffect(() => {
+    executeSeqRef.current += 1;
+    inFlightKindRef.current = null;
+    pausedOriginRef.current = null;
+    lastRunRef.current = { steps: null, input: null };
+    useUtilityPipelineStore.getState().setIsExecutingActive(false);
     resetRun();
   }, [activePipelineId, resetRun]);
+
+  useEffect(
+    () => () => {
+      executeSeqRef.current += 1;
+      inFlightKindRef.current = null;
+      useUtilityPipelineStore.getState().setIsExecutingActive(false);
+    },
+    []
+  );
 
   // Instantiate a gallery template into a fresh
   // pipeline, select it, seed the sample input, and record the
@@ -252,18 +282,42 @@ function UtilityPipelinePanelUnlocked({ stepLimit }: { stepLimit: number }) {
 
   // The last input and steps a run started from, so auto-bake repeats neither while mounted.
   const lastRunRef = useRef<{ steps: PipelineStepV1[] | null; input: string | null }>({ steps: null, input: null });
+  const executeSeqRef = useRef(0);
+  const inFlightKindRef = useRef<'manual' | 'auto' | null>(null);
+  const pausedOriginRef = useRef<{
+    pipelineId: string;
+    input: string;
+    steps: PipelineStepV1[];
+  } | null>(null);
 
   // `steps` may differ from the saved ones when Continue runs past a breakpoint.
   const execute = useCallback(
-    async (manual: boolean, steps = activePipeline?.steps ?? []) => {
+    async (
+      manual: boolean,
+      steps = activePipeline?.steps ?? [],
+      resume?: PipelineResumeState
+    ) => {
       if (!activePipeline) return;
       if (steps.length === 0) return;
-      if (useUtilityPipelineStore.getState().isExecutingActive) return;
+      if (
+        useUtilityPipelineStore.getState().isExecutingActive &&
+        inFlightKindRef.current !== 'auto'
+      ) {
+        return;
+      }
       const ranSteps = steps.slice(0, stepLimit);
       if (ranSteps.every((step) => step.disabled === true)) {
+        executeSeqRef.current += 1;
+        inFlightKindRef.current = null;
+        pausedOriginRef.current = null;
+        lastRunRef.current = { steps: null, input: null };
+        useUtilityPipelineStore.getState().setIsExecutingActive(false);
         resetRun();
         return;
       }
+      executeSeqRef.current += 1;
+      const seq = executeSeqRef.current;
+      inFlightKindRef.current = manual ? 'manual' : 'auto';
       useUtilityPipelineStore.getState().setIsExecutingActive(true);
       lastRunRef.current = { steps: activePipeline.steps, input: activeInput };
       const runInput = activeInput;
@@ -271,7 +325,8 @@ function UtilityPipelinePanelUnlocked({ stepLimit }: { stepLimit: number }) {
       const runPipelineName = activePipeline.name;
       setCapsuleRunSnapshot(null);
       try {
-        const outcome = await run({ ...activePipeline, steps: ranSteps }, runInput);
+        const outcome = await run({ ...activePipeline, steps: ranSteps }, runInput, resume);
+        if (seq !== executeSeqRef.current) return;
         if (outcome) {
           if (manual) {
             trackUtilityPipelineExecuted(outcome);
@@ -285,8 +340,15 @@ function UtilityPipelinePanelUnlocked({ stepLimit }: { stepLimit: number }) {
               })
             );
           }
-          // A paused run has no result to keep yet.
-          if (!outcome.results.some((result) => result.status === 'paused')) {
+          // A paused run remembers its prefix so Continue need not re-run prior generators.
+          if (outcome.results.some((result) => result.status === 'paused')) {
+            pausedOriginRef.current = {
+              pipelineId: runPipelineId,
+              input: runInput,
+              steps: clonePipelineSteps(ranSteps),
+            };
+          } else {
+            pausedOriginRef.current = null;
             setCapsuleRunSnapshot({
               pipelineId: runPipelineId,
               pipelineName: runPipelineName,
@@ -296,9 +358,15 @@ function UtilityPipelinePanelUnlocked({ stepLimit }: { stepLimit: number }) {
               outcome: { ...outcome, results: outcome.results.filter((result) => result.status !== 'disabled') },
             });
           }
+        } else {
+          pausedOriginRef.current = null;
+          lastRunRef.current = { steps: null, input: null };
         }
       } finally {
-        useUtilityPipelineStore.getState().setIsExecutingActive(false);
+        if (seq === executeSeqRef.current) {
+          inFlightKindRef.current = null;
+          useUtilityPipelineStore.getState().setIsExecutingActive(false);
+        }
       }
     },
     [activePipeline, activeInput, run, resetRun, t, announce, stepLimit]
@@ -309,10 +377,21 @@ function UtilityPipelinePanelUnlocked({ stepLimit }: { stepLimit: number }) {
   const autoBake = activePipeline?.autoBake === true;
   const activeSteps = activePipeline?.steps;
   useEffect(() => {
-    if (!autoBake || isExecuting || !activeSteps) return;
+    if (!autoBake || !activeSteps) return;
+    if (isExecuting && inFlightKindRef.current !== 'auto') return;
     if (lastRunRef.current.steps === activeSteps && lastRunRef.current.input === activeInput) return;
+    // New input or edited steps supersede a hung auto-bake worker immediately.
+    if (inFlightKindRef.current === 'auto') {
+      executeSeqRef.current += 1;
+      inFlightKindRef.current = null;
+      pausedOriginRef.current = null;
+      lastRunRef.current = { steps: null, input: null };
+      resetRun();
+      useUtilityPipelineStore.getState().setIsExecutingActive(false);
+    }
     if (activeInput === '') {
       lastRunRef.current = { steps: activeSteps, input: activeInput };
+      pausedOriginRef.current = null;
       resetRun();
       return;
     }
@@ -347,26 +426,62 @@ function UtilityPipelinePanelUnlocked({ stepLimit }: { stepLimit: number }) {
 
   const handleToggleAutoBake = useCallback(() => {
     if (!activePipeline) return;
+    if (activePipeline.autoBake && inFlightKindRef.current === 'auto') {
+      executeSeqRef.current += 1;
+      inFlightKindRef.current = null;
+      pausedOriginRef.current = null;
+      lastRunRef.current = { steps: null, input: null };
+      resetRun();
+      useUtilityPipelineStore.getState().setIsExecutingActive(false);
+    }
     useUtilityPipelineStore
       .getState()
       .updatePipeline(activePipeline.id, { autoBake: activePipeline.autoBake ? undefined : true });
-  }, [activePipeline]);
+  }, [activePipeline, resetRun]);
 
   const handleContinue = useCallback(
     (stepId: string) => {
       if (!activePipeline) return;
-      const index = activePipeline.steps.findIndex((step) => step.id === stepId);
+      const plannedSteps = activePipeline.steps.slice(0, stepLimit);
+      const index = plannedSteps.findIndex((step) => step.id === stepId);
+      if (index < 0) return;
+      const origin = pausedOriginRef.current;
+      const heldResult = index >= 0 ? runState.stepResults[index] : undefined;
+      const heldOutput = heldResult?.output;
+      const canResumeFromSaved =
+        index >= 0 &&
+        runState.phase === 'settled' &&
+        origin !== null &&
+        origin.pipelineId === activePipeline.id &&
+        origin.input === activeInput &&
+        heldResult?.stepId === stepId &&
+        heldResult.status === 'ok' &&
+        typeof heldOutput === 'string' &&
+        plannedSteps
+          .slice(0, index + 1)
+          .every(
+            (step, pos) =>
+              sameStepExecution(origin.steps[pos], step) &&
+              runState.stepResults[pos]?.stepId === step.id
+          );
+      const continuedSteps = activePipeline.steps.map((step, position) => {
+        if (position > index) return step;
+        const rest = { ...step };
+        delete rest.breakpoint;
+        return rest;
+      });
       void execute(
         true,
-        activePipeline.steps.map((step, position) => {
-          if (position > index) return step;
-          const rest = { ...step };
-          delete rest.breakpoint;
-          return rest;
-        })
+        continuedSteps,
+        canResumeFromSaved && typeof heldOutput === 'string'
+          ? {
+              prefixResults: runState.stepResults.slice(0, index + 1),
+              chainedInput: heldOutput,
+            }
+          : undefined
       );
     },
-    [activePipeline, execute]
+    [activePipeline, activeInput, execute, runState, stepLimit]
   );
 
   // An imported recipe can name a source but arrives without the input it describes.

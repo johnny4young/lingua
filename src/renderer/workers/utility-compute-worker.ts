@@ -36,6 +36,7 @@ ctx.addEventListener(
           ...(request.stepTimeoutMs === undefined
             ? {}
             : { stepTimeoutMs: request.stepTimeoutMs }),
+          ...(request.resume === undefined ? {} : { resume: request.resume }),
           skipYield: true,
           onStepSettled: (result) => {
             reply({

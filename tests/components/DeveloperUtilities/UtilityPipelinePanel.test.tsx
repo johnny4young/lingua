@@ -298,6 +298,35 @@ describe('UtilityPipelinePanel, step controls', () => {
     expect(stored().steps.filter((step) => step.breakpoint)).toHaveLength(2);
   });
 
+  it('resumes Continue from saved output without re-running prior generator steps, unless upstream steps changed', async () => {
+    seed([['uuid'], ['url-encode', { breakpoint: true }], ['base64-encode']], '');
+    const user = userEvent.setup();
+    render(<UtilityPipelinePanel />);
+
+    await user.click(screen.getByTestId('utility-pipeline-editor-run'));
+    await waitFor(() => expect(statuses()).toEqual(['ok', 'ok', 'paused']));
+    const outputsBefore = screen.getAllByTestId('utility-pipeline-result-output');
+    const firstUuid = outputsBefore[0]!.textContent!;
+    expect(firstUuid.length).toBeGreaterThan(10);
+
+    await user.click(screen.getByTestId('utility-pipeline-continue'));
+    await waitFor(() => expect(statuses()).toEqual(['ok', 'ok', 'ok']));
+    const outputsAfter = screen.getAllByTestId('utility-pipeline-result-output');
+    expect(outputsAfter[0]!.textContent).toBe(firstUuid);
+    expect(outputsAfter[2]!.textContent).toBe(btoa(encodeURIComponent(firstUuid)));
+
+    // Re-pause and edit step 1 upstream -> Continue must re-evaluate from start instead of serving stale output.
+    await user.click(screen.getByTestId('utility-pipeline-editor-run'));
+    await waitFor(() => expect(statuses()).toEqual(['ok', 'ok', 'paused']));
+    await user.selectOptions(screen.getAllByTestId('utility-pipeline-step-utility')[0]!, 'url-encode');
+    useUtilityPipelineStore.getState().setPipelineInput('p1', 'fresh val');
+    await user.click(screen.getByTestId('utility-pipeline-continue'));
+    await waitFor(() => expect(statuses()).toEqual(['ok', 'ok', 'ok']));
+    const outputsReevaluated = screen.getAllByTestId('utility-pipeline-result-output');
+    expect(outputsReevaluated[0]!.textContent).toBe('fresh%20val');
+    expect(outputsReevaluated[2]!.textContent).toBe(btoa('fresh%2520val'));
+  });
+
   it('turns the verb into Continue while a breakpoint holds, with Run from the start in its menu', async () => {
     seed([['url-encode', { breakpoint: true }], ['url-decode']]);
     const user = userEvent.setup();
@@ -453,6 +482,56 @@ describe('UtilityPipelinePanel, step controls', () => {
     expect(screen.getByTestId('utility-pipeline-result-output').textContent).toBe(btoa('a b'));
     act(() => useUtilityPipelineStore.getState().setIsExecutingActive(false));
     await waitFor(() => expect(screen.getByTestId('utility-pipeline-result-output').textContent).toBe(btoa('later')));
+  });
+
+  it('auto-bake interrupts a hung worker immediately when new input arrives and runs the new input', async () => {
+    const runnerMod = await import('../../../src/renderer/runtime/utilityPipelineRunner');
+    const realRun = runnerMod.runUtilityPipeline;
+    const hungSignals: AbortSignal[] = [];
+    const spy = vi.spyOn(runnerMod, 'runUtilityPipeline').mockImplementation(async (opts) => {
+      if (opts.input === 'hang-me') {
+        if (opts.signal) hungSignals.push(opts.signal);
+        return await new Promise((resolve) => {
+          opts.signal?.addEventListener(
+            'abort',
+            () =>
+              resolve({
+                status: 'all-failed',
+                results: [
+                  {
+                    stepId: 's0',
+                    utilityId: 'url-encode',
+                    status: 'timeout',
+                    durationMs: 0,
+                  },
+                ],
+                durationMs: 0,
+              }),
+            { once: true }
+          );
+        });
+      }
+      return realRun(opts);
+    });
+
+    try {
+      seed([['url-encode']], 'hang-me', { autoBake: true });
+      render(<UtilityPipelinePanel />);
+      await waitFor(() => expect(hungSignals).toHaveLength(1));
+      expect(hungSignals[0]!.aborted).toBe(false);
+
+      fireEvent.change(screen.getByTestId('utility-pipeline-editor-input'), {
+        target: { value: 'rescued value' },
+      });
+      await waitFor(() => expect(hungSignals[0]!.aborted).toBe(true));
+      await waitFor(() =>
+        expect(screen.getByTestId('utility-pipeline-result-output').textContent).toBe(
+          'rescued%20value'
+        )
+      );
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('auto-bake runs once per change, not in a loop', async () => {
@@ -619,6 +698,59 @@ describe('UtilityPipelinePanel, step controls', () => {
     await waitFor(() => expect(statuses()).toEqual(['ok']));
     expect(useUtilityPipelineStore.getState().pendingRunPipelineId).toBeNull();
     expect(mockTrackEvent.mock.calls.filter(([name]) => name === 'utility.pipeline_executed')).toHaveLength(1);
+  });
+
+  it('clears isExecutingActive when switching pipelines mid-run and re-runs auto-bake after toggle cancel', async () => {
+    const runnerMod = await import('../../../src/renderer/runtime/utilityPipelineRunner');
+    const originalRun = runnerMod.runUtilityPipeline;
+    let shouldHang = true;
+    let hungRequests = 0;
+    const spy = vi.spyOn(runnerMod, 'runUtilityPipeline').mockImplementation(async (opts) => {
+      if (opts.input === 'hang-me' && shouldHang) {
+        hungRequests += 1;
+        return await new Promise((resolve) => {
+          opts.signal?.addEventListener(
+            'abort',
+            () => resolve({ status: 'all-failed', results: [], durationMs: 0 }),
+            { once: true }
+          );
+        });
+      }
+      return originalRun(opts);
+    });
+    try {
+      seed([['url-encode']], 'hang-me', { autoBake: true });
+      const p2 = createBlankPipeline({ id: 'p2', name: 'Second' });
+      p2.steps.push(createBlankStep({ id: 'p2-s1', utilityId: 'url-encode' }));
+      useUtilityPipelineStore.getState().createPipeline(p2);
+      useUtilityPipelineStore.getState().setPipelineInput('p2', 'ok value');
+      useUtilityPipelineStore.getState().setActivePipeline('p1');
+
+      const user = userEvent.setup();
+      render(<UtilityPipelinePanel />);
+      await waitFor(() => expect(hungRequests).toBe(1));
+      expect(useUtilityPipelineStore.getState().isExecutingActive).toBe(true);
+
+      // Toggling auto-bake off cancels the hung auto run; toggling it back on must re-run (not stall on lastRunRef).
+      await user.click(screen.getByTestId('utility-pipeline-auto-bake'));
+      expect(useUtilityPipelineStore.getState().isExecutingActive).toBe(false);
+      shouldHang = false;
+      await user.click(screen.getByTestId('utility-pipeline-auto-bake'));
+      await waitFor(() => expect(statuses()).toEqual(['ok']));
+
+      // Switching activePipelineId mid-execution must also release isExecutingActive.
+      await user.click(screen.getByTestId('utility-pipeline-auto-bake'));
+      shouldHang = true;
+      await user.click(screen.getByTestId('utility-pipeline-editor-run'));
+      await waitFor(() => expect(useUtilityPipelineStore.getState().isExecutingActive).toBe(true));
+
+      useUtilityPipelineStore.getState().setActivePipeline('p2');
+      await waitFor(() => expect(useUtilityPipelineStore.getState().isExecutingActive).toBe(false));
+      await user.click(screen.getByTestId('utility-pipeline-editor-run'));
+      await waitFor(() => expect(statuses()).toEqual(['ok']));
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 
