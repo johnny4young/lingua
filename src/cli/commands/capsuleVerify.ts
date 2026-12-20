@@ -88,7 +88,7 @@ const refusalDetails: Record<string, { detail: string; exitCode: CliExitCode }> 
   },
 };
 
-function verificationGate(capsule: RunCapsuleV1): CapsulePreflightRefusal | null {
+export function capsuleVerificationGate(capsule: RunCapsuleV1): CapsulePreflightRefusal | null {
   const reason = capsuleStrictVerificationRefusal(capsule);
   if (!reason) return null;
   return {
@@ -107,7 +107,7 @@ export async function verifyCapsuleBaseline(
 ): Promise<CliExitCode> {
   const { targetPath } = args;
   const prepared = await prepareLoadedCapsuleExecution(capsule, args, io, label, preflightFields, {
-    gate: verificationGate,
+    gate: capsuleVerificationGate,
     ...(targetPath !== undefined
       ? {
           resolvePlan: async (recorded, env) =>

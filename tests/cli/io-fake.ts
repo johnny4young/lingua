@@ -13,6 +13,7 @@ export interface FakeIoState {
   stdout: string;
   stderr: string;
   prompts: string[];
+  writtenFiles: Record<string, string>;
 }
 
 export interface FakeIoOptions {
@@ -24,6 +25,8 @@ export interface FakeIoOptions {
   realPaths?: Record<string, string>;
   /** Throws on readFile to exercise ENOENT etc. */
   readFileError?: NodeJS.ErrnoException;
+  /** Throws on writeFile to exercise ELOOP/EACCES etc. */
+  writeFileError?: NodeJS.ErrnoException;
   stdoutSupportsColor?: boolean;
   stderrSupportsColor?: boolean;
   environment?: Readonly<Record<string, string | undefined>>;
@@ -31,7 +34,7 @@ export interface FakeIoOptions {
 }
 
 export function createFakeIo(options: FakeIoOptions = {}): { io: CliIo; state: FakeIoState } {
-  const state: FakeIoState = { stdout: '', stderr: '', prompts: [] };
+  const state: FakeIoState = { stdout: '', stderr: '', prompts: [], writtenFiles: {} };
   const io: CliIo = {
     stdoutSupportsColor: options.stdoutSupportsColor ?? false,
     stderrSupportsColor: options.stderrSupportsColor ?? false,
@@ -66,6 +69,10 @@ export function createFakeIo(options: FakeIoOptions = {}): { io: CliIo; state: F
       const bytes = options.bytes?.[path];
       if (bytes) return bytes;
       return new TextEncoder().encode(await io.readFile(path));
+    },
+    async writeFile(path, content) {
+      if (options.writeFileError) throw options.writeFileError;
+      state.writtenFiles[path] = content;
     },
     async realPath(path) {
       return options.realPaths?.[path] ?? path;

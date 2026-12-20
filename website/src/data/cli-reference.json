@@ -163,6 +163,29 @@
       ]
     },
     {
+      "id": "capsule-diff",
+      "topLevel": "capsule",
+      "invocation": "lingua capsule diff <baseline> [<candidate> | --target <file>] [--max-bytes <bytes>] [--timeout <ms>] [--env NAME=value ...] [--json] [--quiet]",
+      "summary": "Show a redacted, byte-bounded unified diff against a baseline Capsule.",
+      "description": "Compares two validated Run Capsules without executing, or runs --target against the baseline. Matching exits 0, drift exits 5, and incomplete evidence exits 6.",
+      "flags": [
+        "target",
+        "max-bytes",
+        "timeout",
+        "env",
+        "json",
+        "quiet",
+        "color",
+        "help"
+      ],
+      "examples": [
+        {
+          "command": "lingua capsule diff ./baseline.capsule.json --target ./main.js --json",
+          "description": "Locate the first diverging line and bounded hunks."
+        }
+      ]
+    },
+    {
       "id": "repro-pack",
       "topLevel": "repro",
       "invocation": "lingua repro pack <capsule> --entry <path> [--file <path> ...] [--root <directory>] [--node <major>]",
@@ -227,13 +250,14 @@
     {
       "id": "run",
       "topLevel": "run",
-      "invocation": "lingua run <file-or-directory> [--stdin <file>] [--timeout <ms>] [--env NAME=value ...] [--json] [--quiet] [-- args...]",
+      "invocation": "lingua run <file-or-directory> [--stdin <file>] [--timeout <ms>] [--env NAME=value ...] [--save-capsule <file>] [--json] [--quiet] [-- args...]",
       "summary": "Run a source file or conventional project root.",
       "description": "Executes trusted code with installed host toolchains, bounded output, a parent-owned timeout, and no shell interpolation.",
       "flags": [
         "stdin",
         "timeout",
         "env",
+        "save-capsule",
         "json",
         "quiet",
         "color",
@@ -336,7 +360,24 @@
       "syntax": "--target <file>",
       "summary": "Execute an explicit current relative file instead of captured source.",
       "commands": [
-        "capsule-verify"
+        "capsule-verify",
+        "capsule-diff"
+      ]
+    },
+    {
+      "id": "save-capsule",
+      "syntax": "--save-capsule <file>",
+      "summary": "Save the completed single-file run as a redacted Run Capsule JSON baseline.",
+      "commands": [
+        "run"
+      ]
+    },
+    {
+      "id": "max-bytes",
+      "syntax": "--max-bytes <bytes>",
+      "summary": "Cap emitted capsule diff hunk bytes (256–1048576; default 16384).",
+      "commands": [
+        "capsule-diff"
       ]
     },
     {
@@ -405,7 +446,8 @@
         "http-run",
         "capsule-replay",
         "capsule-verify",
-        "capsule-verify-suite"
+        "capsule-verify-suite",
+        "capsule-diff"
       ]
     },
     {
@@ -417,7 +459,8 @@
         "http-run",
         "capsule-replay",
         "capsule-verify",
-        "capsule-verify-suite"
+        "capsule-verify-suite",
+        "capsule-diff"
       ]
     },
     {
@@ -472,6 +515,7 @@
         "capsule-replay",
         "capsule-verify",
         "capsule-verify-suite",
+        "capsule-diff",
         "repro-pack",
         "repro-review",
         "repro-run",
@@ -492,6 +536,7 @@
         "capsule-replay",
         "capsule-verify",
         "capsule-verify-suite",
+        "capsule-diff",
         "repro-pack",
         "repro-review",
         "repro-run",
@@ -528,6 +573,7 @@
         "capsule-replay",
         "capsule-verify",
         "capsule-verify-suite",
+        "capsule-diff",
         "repro-pack",
         "repro-review",
         "repro-run",
@@ -557,6 +603,7 @@
         "capsule-replay",
         "capsule-verify",
         "capsule-verify-suite",
+        "capsule-diff",
         "repro-pack",
         "repro-review",
         "repro-run",

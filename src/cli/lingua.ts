@@ -33,6 +33,7 @@
  * portable across install locations.
  */
 
+import { runDiffCapsuleCommand } from './commands/capsuleDiff';
 import { runVerifyCapsuleSuiteCommand } from './commands/capsuleSuite';
 import { runVerifyCapsuleCommand } from './commands/capsuleVerify';
 import { runReplayCapsuleCommand, runValidateCapsuleCommand } from './commands/capsule';
@@ -213,6 +214,9 @@ async function dispatchParsed(
         target,
         ...(parsed.flags.stdin !== undefined ? { stdinPath: parsed.flags.stdin } : {}),
         ...(parsed.flags.timeoutMs !== undefined ? { timeoutMs: parsed.flags.timeoutMs } : {}),
+        ...(parsed.flags.saveCapsule !== undefined
+          ? { saveCapsulePath: parsed.flags.saveCapsule, cliVersion: resolveCliVersion() }
+          : {}),
         env: parsed.flags.env,
         programArgs: parsed.flags.programArgs,
         json: parsed.flags.json,
@@ -275,6 +279,32 @@ async function dispatchParsed(
     return runValidateCapsuleCommand(
       {
         filePath,
+        json: parsed.flags.json,
+        quiet: parsed.flags.quiet,
+        color: parsed.flags.color,
+      },
+      io
+    );
+  }
+
+  if (parsed.command === 'capsule-diff') {
+    const baselinePath = parsed.positionals[0];
+    if (baselinePath === undefined) {
+      emitCliFailure(io, parsed.flags, {
+        label: 'lingua capsule diff',
+        reason: 'missing-file',
+        detail: 'Expected a <baseline> capsule positional.',
+      });
+      return CLI_EXIT_CODES.userInputError;
+    }
+    return runDiffCapsuleCommand(
+      {
+        baselinePath,
+        ...(parsed.positionals[1] !== undefined ? { candidatePath: parsed.positionals[1] } : {}),
+        ...(parsed.flags.target !== undefined ? { targetPath: parsed.flags.target } : {}),
+        ...(parsed.flags.maxBytes !== undefined ? { maxBytes: parsed.flags.maxBytes } : {}),
+        ...(parsed.flags.timeoutMs !== undefined ? { timeoutMs: parsed.flags.timeoutMs } : {}),
+        env: parsed.flags.env,
         json: parsed.flags.json,
         quiet: parsed.flags.quiet,
         color: parsed.flags.color,

@@ -76,6 +76,28 @@ describe('parseArgs', () => {
     expect(() => parseArgs(['--color=always', '--color=never', '--help'])).toThrow(CliUsageError);
   });
 
+  it('parses run --save-capsule and capsule diff modes', () => {
+    const runSaved = parseArgs(['run', 'main.js', '--save-capsule', 'base.capsule.json', '--json']);
+    expect(runSaved.command).toBe('run');
+    expect(runSaved.flags.saveCapsule).toBe('base.capsule.json');
+    expect(() => parseArgs(['run', 'main.js', '--save-capsule', 'a', '--save-capsule=b'])).toThrow(CliUsageError);
+
+    const pairDiff = parseArgs(['capsule', 'diff', 'a.json', 'b.json', '--max-bytes', '2048', '--json']);
+    expect(pairDiff.command).toBe('capsule-diff');
+    expect(pairDiff.positionals).toEqual(['a.json', 'b.json']);
+    expect(pairDiff.flags.maxBytes).toBe(2048);
+
+    const liveDiff = parseArgs(['capsule', 'diff', 'a.json', '--target', 'main.js', '--timeout=5000']);
+    expect(liveDiff.command).toBe('capsule-diff');
+    expect(liveDiff.positionals).toEqual(['a.json']);
+    expect(liveDiff.flags.target).toBe('main.js');
+    expect(liveDiff.flags.timeoutMs).toBe(5000);
+
+    expect(() => parseArgs(['capsule', 'diff', 'a.json', 'b.json', '--target', 'main.js'])).toThrow(CliUsageError);
+    expect(() => parseArgs(['capsule', 'diff', 'a.json', 'b.json', '--timeout', '1000'])).toThrow(CliUsageError);
+    expect(() => parseArgs(['capsule', 'diff', 'a.json', 'b.json', '--max-bytes', '10'])).toThrow(CliUsageError);
+  });
+
   describe('utility', () => {
     it('requires a positional utility id', () => {
       expect(() => parseArgs(['utility'])).toThrow(CliUsageError);

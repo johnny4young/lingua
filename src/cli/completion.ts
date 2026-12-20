@@ -69,12 +69,12 @@ _lingua() {
       COMPREPLY=( $(compgen -W "${colorWords}" -- "$cur") )
       return
       ;;
-    --input|--stdin|--target|--root|--file|--session-file)
+    --input|--stdin|--target|--root|--file|--session-file|--save-capsule)
       compopt -o filenames 2>/dev/null || true
       COMPREPLY=( $(compgen -f -- "$cur") )
       return
       ;;
-    --timeout|--entry|--node|--approve|--max-body|--var-from-env)
+    --timeout|--entry|--node|--approve|--max-body|--max-bytes|--var-from-env)
       return
       ;;
     --env|--option)
@@ -129,13 +129,14 @@ _lingua() {
     capsule)
       relative=$(( COMP_CWORD - command_index ))
       if (( relative == 1 )); then
-        COMPREPLY=( $(compgen -W "validate replay verify verify-suite" -- "$cur") )
+        COMPREPLY=( $(compgen -W "validate replay verify verify-suite diff" -- "$cur") )
       elif [[ "$cur" == -* ]]; then
         local flags="${CLI_COMMAND_FLAGS['capsule-validate'].join(' ')}"
         case "\${COMP_WORDS[command_index+1]}" in
           replay) flags="${CLI_COMMAND_FLAGS['capsule-replay'].join(' ')}" ;;
           verify) flags="${CLI_COMMAND_FLAGS['capsule-verify'].join(' ')}" ;;
           verify-suite) flags="${CLI_COMMAND_FLAGS['capsule-verify-suite'].join(' ')}" ;;
+          diff) flags="${CLI_COMMAND_FLAGS['capsule-diff'].join(' ')}" ;;
         esac
         COMPREPLY=( $(compgen -W "$flags" -- "$cur") )
       else
@@ -260,6 +261,7 @@ _lingua() {
           _arguments \\
             '1:source file or project:_files' \\
             '--stdin=[Forward a file as program stdin]:file:_files' \\
+            '--save-capsule=[Save the run as a redacted Run Capsule JSON file]:file:_files' \\
             '--timeout=[Set wall-clock timeout in milliseconds]:milliseconds:' \\
             '*--env=[Add an explicit NAME=value environment entry]:environment:' \\
             '--json[Emit structured JSON]' \\
@@ -299,7 +301,7 @@ _lingua() {
           ;;
         capsule)
           if (( CURRENT == 2 )); then
-            _values 'capsule action' validate replay verify verify-suite
+            _values 'capsule action' validate replay verify verify-suite diff
           else
             capsule_flags=()
             case "\${words[2]}" in
@@ -315,6 +317,12 @@ _lingua() {
               verify-suite) capsule_flags=(
                 '--root=[Suite target root]:directory:_files -/'
                 '--timeout=[Set per-case execution timeout in milliseconds]:milliseconds:'
+                '*--env=[Add an explicit NAME=value environment entry]:environment:'
+              ) ;;
+              diff) capsule_flags=(
+                '--target=[Current relative source file]:file:_files'
+                '--max-bytes=[Cap emitted diff hunk bytes]:bytes:'
+                '--timeout=[Set execution timeout in milliseconds]:milliseconds:'
                 '*--env=[Add an explicit NAME=value environment entry]:environment:'
               ) ;;
             esac
@@ -460,9 +468,9 @@ function __fish_lingua_needs_first_argument
             continue
         end
         switch $token
-            case --color --input --option --stdin --timeout --env --var-from-env --max-body
+            case --color --input --option --stdin --save-capsule --timeout --env --var-from-env --max-body --max-bytes
                 set skip_next 1
-            case '--color=*' '--input=*' '--option=*' '--stdin=*' '--timeout=*' '--env=*' '--var-from-env=*' '--max-body=*' --json --quiet --help -h --allow-private-hosts
+            case '--color=*' '--input=*' '--option=*' '--stdin=*' '--save-capsule=*' '--timeout=*' '--env=*' '--var-from-env=*' '--max-body=*' '--max-bytes=*' --json --quiet --help -h --allow-private-hosts
                 continue
             case '*'
                 return 1
@@ -493,6 +501,7 @@ complete -c lingua -n '__fish_lingua_using_command utility' -l input -r -F -d 'R
 complete -c lingua -n '__fish_lingua_using_command utility' -l option -r -d 'Pass an adapter key=value option'
 
 complete -c lingua -n '__fish_lingua_using_command run' -l stdin -r -F -d 'Forward a file as program stdin'
+complete -c lingua -n '__fish_lingua_using_command run' -l save-capsule -r -F -d 'Save the run as a redacted Run Capsule JSON file'
 complete -c lingua -n '__fish_lingua_using_command run' -l timeout -r -d 'Set wall-clock timeout in milliseconds'
 complete -c lingua -n '__fish_lingua_using_command run' -l env -r -d 'Add an explicit NAME=value environment entry'
 
@@ -505,11 +514,12 @@ complete -c lingua -n '__fish_lingua_using_http_action run' -l timeout -r -d 'Se
 complete -c lingua -n '__fish_lingua_using_http_action run' -l max-body -r -d 'Cap emitted response body bytes'
 complete -c lingua -n '__fish_lingua_using_http_action run' -l allow-private-hosts -d 'Allow non-loopback private or metadata hosts'
 
-complete -c lingua -n '__fish_lingua_needs_first_argument capsule' -a 'validate replay verify verify-suite'
-complete -c lingua -n '__fish_lingua_using_capsule_action verify' -l target -r -d 'Current relative source file'
+complete -c lingua -n '__fish_lingua_needs_first_argument capsule' -a 'validate replay verify verify-suite diff'
+complete -c lingua -n '__fish_lingua_using_capsule_action verify; or __fish_lingua_using_capsule_action diff' -l target -r -d 'Current relative source file'
+complete -c lingua -n '__fish_lingua_using_capsule_action diff' -l max-bytes -r -d 'Cap emitted diff hunk bytes'
 complete -c lingua -n '__fish_lingua_using_capsule_action verify-suite' -l root -r -d 'Suite target root'
-complete -c lingua -n '__fish_lingua_using_capsule_action replay; or __fish_lingua_using_capsule_action verify; or __fish_lingua_using_capsule_action verify-suite' -l timeout -r -d 'Set per-case execution timeout in milliseconds'
-complete -c lingua -n '__fish_lingua_using_capsule_action replay; or __fish_lingua_using_capsule_action verify; or __fish_lingua_using_capsule_action verify-suite' -l env -r -d 'Add an explicit NAME=value environment entry'
+complete -c lingua -n '__fish_lingua_using_capsule_action replay; or __fish_lingua_using_capsule_action verify; or __fish_lingua_using_capsule_action verify-suite; or __fish_lingua_using_capsule_action diff' -l timeout -r -d 'Set per-case execution timeout in milliseconds'
+complete -c lingua -n '__fish_lingua_using_capsule_action replay; or __fish_lingua_using_capsule_action verify; or __fish_lingua_using_capsule_action verify-suite; or __fish_lingua_using_capsule_action diff' -l env -r -d 'Add an explicit NAME=value environment entry'
 
 complete -c lingua -n '__fish_lingua_needs_first_argument repro' -a 'pack review run'
 complete -c lingua -n '__fish_lingua_using_repro_action pack' -l entry -r -d 'Relative .mjs or .cjs entry path'

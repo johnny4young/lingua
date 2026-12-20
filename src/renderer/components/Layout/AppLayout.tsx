@@ -327,6 +327,7 @@ interface MainContentProps {
 }
 
 const DOCK_ROW_PX = 34;
+const DOCK_SEPARATOR_ID = 'dock-separator';
 // Start scrolls, so below it the dock keeps the height its Tests list needs and Start takes the rest.
 const MIN_HEIGHT = { editor: 260, start: 160, dock: 160, dockBesideStart: TESTS_DOCK_HEIGHT } as const;
 const DEFAULT_SPLIT = {
@@ -362,7 +363,38 @@ function MainContent({ dockShown, dockExpanded, layoutPreset }: MainContentProps
   const dockPanelRef = useRef<PanelImperativeHandle | null>(null);
   const previousRef = useRef({ vertical, startShown });
   const programmaticRef = useRef(false);
+  const pointerHeldRef = useRef(false);
+  const dockDragRef = useRef(false);
+  const forcedCollapseRef = useRef(false);
+  const dockExpandedRef = useRef(dockExpanded);
+  dockExpandedRef.current = dockExpanded;
   const collapsedSize = vertical || !dockShown ? 0 : DOCK_ROW_PX;
+
+  useEffect(() => {
+    const press = () => {
+      pointerHeldRef.current = true;
+    };
+    const release = () => {
+      pointerHeldRef.current = false;
+      dockDragRef.current = false;
+    };
+    window.addEventListener('pointerdown', press, true);
+    window.addEventListener('pointerup', release, true);
+    window.addEventListener('pointercancel', release, true);
+    return () => {
+      window.removeEventListener('pointerdown', press, true);
+      window.removeEventListener('pointerup', release, true);
+      window.removeEventListener('pointercancel', release, true);
+    };
+  }, []);
+  // The panels library starts a drag anywhere in the separator's widened hit region and focuses
+  // it; the focus drops once a drag shut disables it, so the drag is latched until release.
+  const draggingDock = () => {
+    if (pointerHeldRef.current && document.activeElement?.id === DOCK_SEPARATOR_ID) {
+      dockDragRef.current = true;
+    }
+    return dockDragRef.current;
+  };
 
   useLayoutEffect(() => {
     // Restore the saved sizes without replacing the Group: its editor subtree owns the open
@@ -391,17 +423,34 @@ function MainContent({ dockShown, dockExpanded, layoutPreset }: MainContentProps
     if (!panel) return;
     programmaticRef.current = true;
     if (dockExpanded) {
+      if (forcedCollapseRef.current) {
+        forcedCollapseRef.current = false;
+        groupRef.current?.setLayout(layout.defaultLayout ?? defaultSplit);
+      }
       if (panel.isCollapsed()) panel.expand();
     } else if (!panel.isCollapsed()) {
       panel.collapse();
     }
     programmaticRef.current = false;
-  }, [dockExpanded, collapsedSize, vertical]);
+  }, [dockExpanded, collapsedSize, vertical, startShown, layout.defaultLayout, defaultSplit]);
 
   // Dragging the dock shut or open is the same choice as the hide button.
+  // Outside an active pointer drag, any non-collapsed resize while `!dockExpanded`
+  // comes from deferred initial measurement or constraint re-registration.
   const handleDockResize = () => {
     const panel = dockPanelRef.current;
-    if (!panel || programmaticRef.current || !dockShown) return;
+    if (!panel || programmaticRef.current) return;
+    const userDrag = draggingDock();
+    if (!dockExpandedRef.current && !userDrag) {
+      if (!panel.isCollapsed()) {
+        forcedCollapseRef.current = true;
+        programmaticRef.current = true;
+        panel.collapse();
+        programmaticRef.current = false;
+      }
+      return;
+    }
+    if (!dockShown) return;
     const collapsed = panel.isCollapsed();
     const visible = useUIStore.getState().consoleVisible;
     if (collapsed && visible) useUIStore.getState().setConsoleVisible(false);
@@ -409,6 +458,7 @@ function MainContent({ dockShown, dockExpanded, layoutPreset }: MainContentProps
   };
 
   const handleLayoutChanged = (next: Layout, meta: LayoutChangedMeta) => {
+    if (meta.isUserInteraction && !dockExpandedRef.current && !draggingDock()) return;
     if (meta.isUserInteraction && !vertical) writePersisted(DOCK_RESIZED_KEY, 'true');
     layout.onLayoutChanged(next, meta);
   };
@@ -433,7 +483,11 @@ function MainContent({ dockShown, dockExpanded, layoutPreset }: MainContentProps
           >
             <EditorArea />
           </Panel>
-          <ResizeHandle orientation={vertical ? 'vertical' : 'horizontal'} disabled={!dockExpanded} />
+          <ResizeHandle
+            id={DOCK_SEPARATOR_ID}
+            orientation={vertical ? 'vertical' : 'horizontal'}
+            disabled={!dockExpanded}
+          />
           <Panel
             id="console-panel"
             panelRef={dockPanelRef}

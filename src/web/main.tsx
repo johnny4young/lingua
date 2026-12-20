@@ -41,7 +41,7 @@ import { markBootPhase } from '../renderer/utils/bootTimings';
 // global error listeners synchronously before createRoot.
 const bootRecoveryState = resolveRecoveryState();
 applyRecoveryStateAttr(bootRecoveryState);
-if (bootRecoveryState === 'safe') {
+if (bootRecoveryState !== 'normal') {
   quarantineSessionSnapshot();
 }
 installGlobalErrorListeners();

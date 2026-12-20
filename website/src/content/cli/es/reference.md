@@ -18,6 +18,7 @@ Esta referencia sigue el mismo catálogo estructurado que genera `lingua --help`
 | `lingua capsule validate <file>` | Valida una `RunCapsuleV1` sin ejecutarla. |
 | `lingua capsule replay <file>` | Verifica y repite una Capsule confiable de una sola fuente. |
 | `lingua capsule verify <file>` | Comparación estricta del source capturado contra el resultado registrado de la Capsule. |
+| `lingua capsule diff <baseline>` | Muestra un diff unificado con redacción y límite de bytes contra una Capsule baseline (compara una Capsule candidata o `--target <file>`). |
 | `lingua repro pack <capsule> --entry <path>` | Empaqueta una Capsule de JavaScript y los archivos que elijas en un sobre de reproducción; experimental. |
 | `lingua repro review <envelope>` | Muestra lo que pide una reproducción y su token de aprobación; no ejecuta nada. |
 | `lingua repro run <envelope> --approve <token>` | Ejecuta una reproducción aprobada dentro de un backend de contención, o la rechaza; experimental. |
@@ -37,8 +38,10 @@ Esta referencia sigue el mismo catálogo estructurado que genera `lingua --help`
 | `--option key=value` | `utility` | Repítela para pasar opciones del adaptador. |
 | `--session-file <path>` | `mcp` | Reemplaza la ruta del descriptor de sesión de Local MCP en Desktop. |
 | `--stdin <file>` | `run` | Envía el contenido del archivo como stdin. |
-| `--timeout <ms>` | `run`, `http run`, `capsule replay`, `capsule verify` | Detiene después de 100–300000 ms. |
-| `--env <NAME=value\|file>` | `run`, `http run`, `capsule replay`, `capsule verify` | Repite `NAME=value` en ejecuciones de subprocesos o pasa un archivo de entorno exportado a `http run`. |
+| `--save-capsule <file>` | `run` | Guarda la ejecución completada de un solo archivo como un baseline JSON de Run Capsule con redacción. |
+| `--timeout <ms>` | `run`, `http run`, `capsule replay`, `capsule verify`, `capsule diff` | Detiene después de 100–300000 ms. |
+| `--env <NAME=value\|file>` | `run`, `http run`, `capsule replay`, `capsule verify`, `capsule diff` | Repite `NAME=value` en ejecuciones de subprocesos o pasa un archivo de entorno exportado a `http run`. |
+| `--max-bytes <bytes>` | `capsule diff` | Limita los bytes emitidos de los hunks del diff de la Capsule (256–1048576; 16384 por defecto). |
 | `--var-from-env <NAME>` | `http run` | Repite para vincular una variable secreta desde `process.env` sin exponer valores en argv. |
 | `--max-body <bytes>` | `http run` | Limita los bytes emitidos del cuerpo de respuesta HTTP (0–4194304; 65536 por defecto). |
 | `--allow-private-hosts` | `http run` | Permite hosts privados, link-local o de metadatos fuera de loopback en `http run`. |

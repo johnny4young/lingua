@@ -1,7 +1,10 @@
 // @vitest-environment node
+import { link, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
-import { readStreamBounded } from '../../src/cli/io';
+import { createDefaultIo, readStreamBounded } from '../../src/cli/io';
 
 describe('readStreamBounded', () => {
   it('succeeds when payload equals maxBytes exactly', async () => {
@@ -41,5 +44,44 @@ describe('readStreamBounded', () => {
     setTimeout(() => stream.write('world'), 45);
     setTimeout(() => stream.end('!'), 70);
     await expect(reading).resolves.toBe('hello world!');
+  });
+});
+
+describe('createDefaultIo().writeFile', () => {
+  it('replaces the destination atomically without writing through hard links', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'lingua-cli-io-'));
+    try {
+      const original = path.join(root, 'original.json');
+      const destination = path.join(root, 'out.json');
+      await writeFile(original, 'old', 'utf8');
+      await link(original, destination);
+      await createDefaultIo().writeFile(destination, 'new');
+      expect(await readFile(destination, 'utf8')).toBe('new');
+      expect(await readFile(original, 'utf8')).toBe('old');
+      if (process.platform !== 'win32') {
+        expect((await stat(destination)).mode & 0o777).toBe(0o600);
+      }
+      expect((await readdir(root)).sort()).toEqual(['original.json', 'out.json']);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses symlink and directory destinations and leaves no temp file behind', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'lingua-cli-io-'));
+    try {
+      const real = path.join(root, 'real.json');
+      const linked = path.join(root, 'link.json');
+      const dir = path.join(root, 'dir');
+      await writeFile(real, 'keep', 'utf8');
+      await symlink(real, linked);
+      await mkdir(dir);
+      await expect(createDefaultIo().writeFile(linked, 'new')).rejects.toMatchObject({ code: 'ELOOP' });
+      await expect(createDefaultIo().writeFile(dir, 'new')).rejects.toMatchObject({ code: 'EISDIR' });
+      expect(await readFile(real, 'utf8')).toBe('keep');
+      expect((await readdir(root)).sort()).toEqual(['dir', 'link.json', 'real.json']);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

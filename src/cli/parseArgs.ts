@@ -52,6 +52,7 @@ export type CliCommandName =
   | 'capsule-replay'
   | 'capsule-verify'
   | 'capsule-verify-suite'
+  | 'capsule-diff'
   | 'repro-pack'
   | 'repro-review'
   | 'repro-run'
@@ -81,6 +82,10 @@ export interface ParsedArgs {
     input?: string;
     /** `--stdin <path>`. Only used by `run`. */
     stdin?: string;
+    /** `--save-capsule <path>`. Only used by `run`. */
+    saveCapsule?: string;
+    /** `--max-bytes <n>`. Only used by `capsule diff`. */
+    maxBytes?: number;
     /** Parent-owned execution timeout in milliseconds. */
     timeoutMs?: number;
     target?: string;
@@ -124,6 +129,8 @@ interface InProgressFlags {
   color: CliColorMode;
   input?: string;
   stdin?: string;
+  saveCapsule?: string;
+  maxBytes?: number;
   timeoutMs?: number;
   target?: string;
   root?: string;
@@ -233,6 +240,8 @@ function finalize(
       color: flags.color,
       ...(flags.input !== undefined ? { input: flags.input } : {}),
       ...(flags.stdin !== undefined ? { stdin: flags.stdin } : {}),
+      ...(flags.saveCapsule !== undefined ? { saveCapsule: flags.saveCapsule } : {}),
+      ...(flags.maxBytes !== undefined ? { maxBytes: flags.maxBytes } : {}),
       ...(flags.timeoutMs !== undefined ? { timeoutMs: flags.timeoutMs } : {}),
       ...(flags.target !== undefined ? { target: flags.target } : {}),
       ...(flags.root !== undefined ? { root: flags.root } : {}),
@@ -290,6 +299,16 @@ function parseRun(rest: ReadonlyArray<string>, color: CliColorMode): ParsedArgs 
     }
     if (arg.startsWith('--env=')) {
       flags.env.push(parseEnvironmentKv(nonEmptyInlineValue(arg, '--env')));
+      continue;
+    }
+    if (arg === '--save-capsule' || arg.startsWith('--save-capsule=')) {
+      if (flags.saveCapsule !== undefined) {
+        throw new CliUsageError('--save-capsule may be supplied once.');
+      }
+      flags.saveCapsule =
+        arg === '--save-capsule'
+          ? requireFlagValue(commandArgs, index++, '--save-capsule')
+          : nonEmptyInlineValue(arg, '--save-capsule');
       continue;
     }
     if (arg.startsWith('-')) {
@@ -470,12 +489,15 @@ function parseUtility(rest: ReadonlyArray<string>, color: CliColorMode): ParsedA
 function parseCapsule(rest: ReadonlyArray<string>, color: CliColorMode): ParsedArgs {
   if (rest.length === 0) {
     throw new CliUsageError(
-      'lingua capsule requires a subcommand. Available: validate <file>, replay <file>, verify <file>, verify-suite <suite>'
+      'lingua capsule requires a subcommand. Available: validate <file>, replay <file>, verify <file>, verify-suite <suite>, diff <baseline> [<candidate> | --target <file>]'
     );
   }
   const sub = rest[0]!;
   if (sub === '--help' || sub === '-h') {
     return finalize('capsule-validate', [], { ...freshFlags(color), help: true });
+  }
+  if (sub === 'diff') {
+    return parseCapsuleDiff(rest.slice(1), color);
   }
   if (sub === 'verify-suite')
     return parseCapsuleReplay(rest.slice(1), color, 'capsule-verify-suite');
@@ -487,7 +509,7 @@ function parseCapsule(rest: ReadonlyArray<string>, color: CliColorMode): ParsedA
   }
   if (sub !== 'validate') {
     throw new CliUsageError(
-      `Unknown capsule subcommand "${sub}". Available: validate <file>, replay <file>, verify <file>, verify-suite <suite>`
+      `Unknown capsule subcommand "${sub}". Available: validate <file>, replay <file>, verify <file>, verify-suite <suite>, diff <baseline> [<candidate> | --target <file>]`
     );
   }
   const flags = freshFlags(color);
@@ -566,6 +588,86 @@ function parseCapsuleReplay(
   }
   assertSingleTarget(`lingua capsule ${command.slice(8)}`, positionals, flags.help, '<file>');
   return finalize(command, positionals, flags);
+}
+
+function parseMaxDiffBytes(raw: string): number {
+  if (!/^\d+$/u.test(raw)) {
+    throw new CliUsageError(`--max-bytes expects integer bytes; got "${raw}"`);
+  }
+  const bytes = Number(raw);
+  if (bytes < 256 || bytes > 1_048_576) {
+    throw new CliUsageError('--max-bytes must be between 256 and 1048576 bytes');
+  }
+  return bytes;
+}
+
+function parseCapsuleDiff(rest: ReadonlyArray<string>, color: CliColorMode): ParsedArgs {
+  const flags = freshFlags(color);
+  const positionals: string[] = [];
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index]!;
+    if (parseGlobalFlag(arg, flags)) continue;
+    if (arg === '--target' || arg.startsWith('--target=')) {
+      if (flags.target !== undefined) throw new CliUsageError('--target may be supplied once.');
+      flags.target =
+        arg === '--target'
+          ? requireFlagValue(rest, index++, '--target')
+          : nonEmptyInlineValue(arg, '--target');
+      continue;
+    }
+    if (arg === '--max-bytes' || arg.startsWith('--max-bytes=')) {
+      if (flags.maxBytes !== undefined) throw new CliUsageError('--max-bytes may be supplied once.');
+      flags.maxBytes = parseMaxDiffBytes(
+        arg === '--max-bytes'
+          ? requireFlagValue(rest, index++, '--max-bytes')
+          : nonEmptyInlineValue(arg, '--max-bytes')
+      );
+      continue;
+    }
+    if (arg === '--timeout') {
+      flags.timeoutMs = parseTimeout(requireFlagValue(rest, index++, '--timeout'));
+      continue;
+    }
+    if (arg.startsWith('--timeout=')) {
+      flags.timeoutMs = parseTimeout(nonEmptyInlineValue(arg, '--timeout'));
+      continue;
+    }
+    if (arg === '--env') {
+      flags.env.push(parseEnvironmentKv(requireFlagValue(rest, index++, '--env')));
+      continue;
+    }
+    if (arg.startsWith('--env=')) {
+      flags.env.push(parseEnvironmentKv(nonEmptyInlineValue(arg, '--env')));
+      continue;
+    }
+    if (arg.startsWith('-')) {
+      throw new CliUsageError(
+        `Unknown flag "${arg}" for "lingua capsule diff". Allowed: ${allowedFlagsText('capsule-diff')}`
+      );
+    }
+    positionals.push(arg);
+  }
+  if (!flags.help) {
+    if (flags.target !== undefined) {
+      if (positionals.length !== 1) {
+        throw new CliUsageError(
+          'lingua capsule diff with --target accepts exactly one <baseline> capsule positional.'
+        );
+      }
+    } else {
+      if (positionals.length !== 2) {
+        throw new CliUsageError(
+          'lingua capsule diff expects <baseline> <candidate>, or <baseline> --target <file>.'
+        );
+      }
+      if (flags.timeoutMs !== undefined || flags.env.length > 0) {
+        throw new CliUsageError(
+          '--timeout and --env apply only when diffing against a live --target <file>.'
+        );
+      }
+    }
+  }
+  return finalize('capsule-diff', positionals, flags);
 }
 
 const REPRO_SUBCOMMANDS = 'pack <capsule>, review <envelope>, run <envelope>';

@@ -4,6 +4,7 @@ import {
   redactSecretsFromExcerpt,
   redactSecretsFromOutput,
 } from '../shared/ai/explainError';
+import { createHostPathScrubber, type HostPathMapping } from '../shared/hostPaths';
 import { nextPrivateKeyState } from '../shared/privateKeyBlock';
 import { REDACTION_VERSION } from '../shared/redaction';
 import { redactSqlSecretsOnAnyEngine } from '../shared/sqlStatements';
@@ -77,7 +78,6 @@ const TRUNCATED = '…[truncated]';
 const str = (value: unknown, max: number): string | undefined =>
   typeof value === 'string' ? (value.length > max ? `${value.slice(0, max)}${TRUNCATED}` : value) : undefined;
 const SECRET_FLAG = /^--?([A-Za-z][\w-]*)$/;
-const WINDOWS_DRIVE_PATH = /^[A-Za-z]:[\\/]/;
 
 export interface WorkbenchPolicy {
   /** The approved project; file tabs of any other root are withheld. */
@@ -85,7 +85,7 @@ export interface WorkbenchPolicy {
   readonly isSensitivePath: (relativePath: string) => boolean;
   readonly isOutsideProject?: (relativePath: string) => boolean;
   /** Host path prefixes rewritten in output, such as the project root and the home folder. */
-  readonly hostPaths?: ReadonlyArray<{ readonly from: string; readonly to: string }>;
+  readonly hostPaths?: readonly HostPathMapping[];
   /** Override case-insensitive host path matching in tests; defaults to win32/darwin. */
   readonly caseInsensitiveHostPaths?: boolean;
 }
@@ -101,44 +101,6 @@ export interface SanitizeWorkbenchTestsOptions {
   readonly file?: string;
   readonly includeOutput?: boolean;
   readonly maxCases?: number;
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function encodeFileUrlPath(posixPath: string): string {
-  return posixPath
-    .split('/')
-    .map(segment => encodeURIComponent(segment))
-    .join('/');
-}
-
-function expandHostPathVariants(from: string, to: string): Array<{ from: string; to: string }> {
-  const variants = new Set<string>([from]);
-  if (WINDOWS_DRIVE_PATH.test(from)) {
-    const posix = from.replace(/\\/g, '/');
-    const backslash = from.replace(/\//g, '\\');
-    const escapedBackslash = from.replace(/[/\\]/g, '\\\\');
-    const encoded = encodeFileUrlPath(posix).replace(/^([A-Za-z])%3A/, '$1:');
-    variants.add(posix);
-    variants.add(backslash);
-    variants.add(escapedBackslash);
-    variants.add(`file:///${posix}`);
-    variants.add(`file:///${encoded}`);
-    variants.add(`/${posix}`);
-    variants.add(`/${encoded}`);
-  } else if (from.startsWith('/')) {
-    const encoded = encodeFileUrlPath(from);
-    variants.add(encoded);
-    variants.add(`file://${from}`);
-    variants.add(`file://${encoded}`);
-  } else {
-    variants.add(from.replace(/\\/g, '/'));
-    variants.add(from.replace(/\//g, '\\'));
-    variants.add(from.replace(/[/\\]/g, '\\\\'));
-  }
-  return [...variants].filter(entry => entry.length > 1).map(entry => ({ from: entry, to }));
 }
 
 const int = (value: unknown): number | undefined =>
@@ -169,25 +131,13 @@ class Sanitizer {
   redactions = 0;
   readonly truncatedFields = new Set<string>();
 
-  private readonly hostPaths: ReadonlyArray<{ readonly pattern: RegExp; readonly to: string }>;
+  private readonly hostPathScrubber: { scrub(text: string): string };
 
   constructor(private readonly policy: WorkbenchPolicy) {
-    const flags =
-      (policy.caseInsensitiveHostPaths ?? (process.platform === 'win32' || process.platform === 'darwin'))
-        ? 'gi'
-        : 'g';
-    // Longest first, so the project root and file:// URLs win over the home folder that contains them.
-    const expanded = (policy.hostPaths ?? []).flatMap(entry => expandHostPathVariants(entry.from, entry.to));
-    const seen = new Set<string>();
-    this.hostPaths = expanded
-      .sort((a, b) => b.from.length - a.from.length)
-      .filter(entry => {
-        const key = `${entry.from}\0${entry.to}`;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      })
-      .map(entry => ({ pattern: new RegExp(escapeRegExp(entry.from), flags), to: entry.to }));
+    this.hostPathScrubber = createHostPathScrubber(policy.hostPaths ?? [], {
+      caseInsensitive:
+        policy.caseInsensitiveHostPaths ?? (process.platform === 'win32' || process.platform === 'darwin'),
+    });
   }
 
   /**
@@ -229,7 +179,7 @@ class Sanitizer {
   }
 
   private scrubHostPaths(text: string): string {
-    return this.hostPaths.reduce((result, entry) => result.replace(entry.pattern, entry.to), text);
+    return this.hostPathScrubber.scrub(text);
   }
 
   /** Slice 1-indexed inclusive lines while still masking any PEM key opened before `startLine`. */
