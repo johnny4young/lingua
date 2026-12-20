@@ -1,13 +1,24 @@
 // Helpers for the agentic benchmark: case loading, run matrix, agent command
-// lines and agy's scratch home, event-stream metrics and the summary table.
+// lines, scratch homes for agy and codex, contamination detection, event-stream
+// metrics and the summary table.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { parse as parseToml } from 'smol-toml';
+import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
 
+export const BENCH_ISOLATION_VERSION = 1;
 export const DEFAULT_AGENTS = ['claude', 'codex'];
 export const AGENTS = ['claude', 'codex', 'agy', 'openai-compat'];
 export const CONDITIONS = ['shell', 'lingua'];
@@ -50,11 +61,167 @@ export const BENCH_MCP_SERVER = 'lingua_bench';
 // agy names a plugin's MCP server <plugin>_<server> in tool events.
 export const AGY_BENCH_PLUGIN = 'lingua-bench';
 
-/** Server names declared in a Codex config.toml, however the table is written. */
-export function codexMcpServerNames(configText) {
-  const servers = parseToml(configText).mcp_servers;
-  if (!servers || typeof servers !== 'object' || Array.isArray(servers)) return [];
-  return Object.keys(servers);
+function shellSingleQuote(value) {
+  return `'${value.replace(/'/gu, `'\\''`)}'`;
+}
+
+function isPlainObject(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+// Provider keys that never hold a secret; inline credentials such as http_headers stay out of run dirs.
+const CODEX_PROVIDER_KEYS = new Set([
+  'name',
+  'base_url',
+  'env_key',
+  'env_key_instructions',
+  'wire_api',
+  'requires_openai_auth',
+  'query_params',
+  'env_http_headers',
+]);
+const CODEX_PROVIDER_NUMERIC_KEY = /(?:retries|timeout)/u;
+
+/** Filter a Codex config.toml to the model, effort and active provider allowlist. */
+export function codexIsolatedConfig(rawToml) {
+  const parsed = parseToml(rawToml);
+  const out = {};
+  let providerConfig = null;
+  const droppedProviderKeys = [];
+  if (typeof parsed.model === 'string' && parsed.model.trim() !== '') out.model = parsed.model.trim();
+  if (typeof parsed.model_reasoning_effort === 'string' && parsed.model_reasoning_effort.trim() !== '') {
+    out.model_reasoning_effort = parsed.model_reasoning_effort.trim();
+  }
+  if (typeof parsed.model_provider === 'string' && parsed.model_provider.trim() !== '') {
+    const provider = parsed.model_provider.trim();
+    out.model_provider = provider;
+    if (
+      isPlainObject(parsed.model_providers) &&
+      Object.hasOwn(parsed.model_providers, provider) &&
+      isPlainObject(parsed.model_providers[provider])
+    ) {
+      providerConfig = {};
+      for (const [key, value] of Object.entries(parsed.model_providers[provider])) {
+        if (CODEX_PROVIDER_KEYS.has(key) || (CODEX_PROVIDER_NUMERIC_KEY.test(key) && typeof value === 'number')) {
+          providerConfig[key] = value;
+        } else {
+          droppedProviderKeys.push(key);
+        }
+      }
+      out.model_providers = { [provider]: providerConfig };
+    }
+  }
+  return {
+    toml: Object.keys(out).length > 0 ? stringifyToml(out) : '',
+    model: out.model ?? null,
+    reasoningEffort: out.model_reasoning_effort ?? null,
+    provider: out.model_provider ?? null,
+    providerConfig,
+    droppedProviderKeys,
+  };
+}
+
+function resolveCodexPathsAndAuth(options = {}) {
+  const realHome = path.resolve(options.realHome ?? os.homedir());
+  const env = options.env ?? process.env;
+  const sourceCodexHome = path.resolve(options.sourceCodexHome ?? (env.CODEX_HOME?.trim() || path.join(realHome, '.codex')));
+  const sourceConfigPath = path.join(sourceCodexHome, 'config.toml');
+  let filtered = { toml: '', model: null, reasoningEffort: null, provider: null, providerConfig: null, droppedProviderKeys: [] };
+  if (existsSync(sourceConfigPath)) {
+    try {
+      filtered = codexIsolatedConfig(readFileSync(sourceConfigPath, 'utf8'));
+    } catch (error) {
+      throw new Error(
+        `Invalid Codex config at ${sourceConfigPath}: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error }
+      );
+    }
+  }
+  // Built-in local providers and custom tables skip the OpenAI login unless requires_openai_auth is set.
+  const needsOpenAiAuth =
+    filtered.provider === null || filtered.provider === 'openai' || filtered.providerConfig?.requires_openai_auth === true;
+  // codex exec reads CODEX_API_KEY; it ignores OPENAI_API_KEY.
+  const hasEnvAuth = !needsOpenAiAuth || Boolean(env.CODEX_API_KEY?.trim());
+  const sourceAuth = path.resolve(sourceCodexHome, 'auth.json');
+  const hasAuthFile = existsSync(sourceAuth);
+  if (!hasEnvAuth && !hasAuthFile) {
+    throw new Error(
+      `Cannot authenticate isolated Codex run: CODEX_API_KEY is not set and ${sourceAuth} does not exist.`
+    );
+  }
+  return { realHome, sourceCodexHome, sourceConfigPath, sourceAuth, hasAuthFile, filtered };
+}
+
+/** Validate Codex config and auth prerequisites before starting a benchmark matrix. */
+export function validateCodexSetup(options = {}) {
+  const resolved = resolveCodexPathsAndAuth(options);
+  return {
+    sourceCodexHome: resolved.sourceCodexHome,
+    authMode: resolved.hasAuthFile ? 'symlink' : 'env',
+    model: resolved.filtered.model,
+    reasoningEffort: resolved.filtered.reasoningEffort,
+    provider: resolved.filtered.provider,
+    droppedProviderKeys: resolved.filtered.droppedProviderKeys,
+  };
+}
+
+/**
+ * Build an isolated CODEX_HOME and ZDOTDIR for a Codex benchmark run.
+ * ZDOTDIR writes `.zshenv` and `.zprofile` so `binDir` wins even after macOS `path_helper`.
+ */
+export function prepareCodexEnv(runDir, binDir, options = {}) {
+  const resolvedBinDir = path.resolve(binDir);
+  const { sourceCodexHome, sourceAuth, hasAuthFile, filtered } = resolveCodexPathsAndAuth(options);
+
+  const zdotdir = path.join(runDir, 'codex-zdotdir');
+  mkdirSync(zdotdir, { recursive: true, mode: 0o700 });
+  const pathLine = `export PATH=${shellSingleQuote(resolvedBinDir)}:"$PATH"\n`;
+  writeFileSync(path.join(zdotdir, '.zshenv'), pathLine, { mode: 0o600 });
+  writeFileSync(path.join(zdotdir, '.zprofile'), pathLine, { mode: 0o600 });
+
+  const codexHome = path.join(runDir, 'codex-home');
+  mkdirSync(codexHome, { recursive: true, mode: 0o700 });
+  writeFileSync(path.join(codexHome, 'config.toml'), filtered.toml, { mode: 0o600 });
+
+  // Keep the user's login whenever it exists, as an unisolated run would; env keys are only a fallback.
+  let authMode = 'env';
+  let authSymlinkPath = null;
+  if (hasAuthFile) {
+    authSymlinkPath = path.join(codexHome, 'auth.json');
+    symlinkSync(sourceAuth, authSymlinkPath);
+    authMode = 'symlink';
+  }
+
+  return {
+    env: { ZDOTDIR: zdotdir, CODEX_HOME: codexHome },
+    codexHome,
+    sourceCodexHome,
+    zdotdir,
+    authSymlinkPath,
+    sourceAuthPath: authSymlinkPath ? sourceAuth : null,
+    authMode,
+    model: filtered.model,
+    reasoningEffort: filtered.reasoningEffort,
+  };
+}
+
+/** Fail loudly if Codex replaced or deleted the auth.json symlink via atomic write+rename. */
+export function verifyCodexAuthLink(authSymlinkPath, sourceAuthPath = '~/.codex/auth.json') {
+  if (!authSymlinkPath) return;
+  let stat;
+  try {
+    stat = lstatSync(authSymlinkPath);
+  } catch (error) {
+    throw new Error(
+      `Isolated Codex auth symlink ${authSymlinkPath} is missing (${error instanceof Error ? error.message : String(error)}). Source file: ${sourceAuthPath}.`,
+      { cause: error }
+    );
+  }
+  if (!stat.isSymbolicLink()) {
+    throw new Error(
+      `Isolated Codex auth symlink ${authSymlinkPath} was replaced with a regular file (a rotated token may be stored there instead of ${sourceAuthPath}).`
+    );
+  }
 }
 
 /** Every case under `casesDir`, validated; throws on a malformed case. */
@@ -197,7 +364,6 @@ export function agentCommand({
   skillsDir,
   model,
   bare,
-  codexMcpServers = [],
   mcpBridge,
   baseUrl,
   apiKeyEnv,
@@ -240,13 +406,17 @@ export function agentCommand({
     return { command: 'claude', args };
   }
   if (agent === 'codex') {
-    const args = ['exec', '--json', '--sandbox', 'workspace-write', '--skip-git-repo-check', '-C', workDir];
-    // Codex has no strict MCP mode: turn off every user server, as Claude's --strict-mcp-config does,
-    // so runs neither use nor write to the user's own tools and memory.
-    // Bare TOML keys: Codex rejects quoted ones here, and server names are already key-safe.
-    for (const name of codexMcpServers) {
-      if (/^[\w-]+$/u.test(name)) args.push('-c', `mcp_servers.${name}.enabled=false`);
-    }
+    const args = [
+      'exec',
+      '--json',
+      '--sandbox',
+      'workspace-write',
+      '--skip-git-repo-check',
+      '--ephemeral',
+      '--ignore-rules',
+      '-C',
+      workDir,
+    ];
     if (mcpBridge) {
       args.push(
         '-c',
@@ -490,6 +660,161 @@ function emptyMetrics() {
   };
 }
 
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+}
+
+function normalizeDir(dir) {
+  if (!dir) return null;
+  const resolved = path.resolve(dir);
+  try {
+    return realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+function isInsideDir(candidatePath, allowedDirs) {
+  const candidateDir = path.dirname(path.resolve(candidatePath));
+  if (allowedDirs.has(candidateDir)) return true;
+  try {
+    return allowedDirs.has(path.dirname(realpathSync(candidatePath)));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Scan an agent's JSONL event stream for external `lingua` binaries or reads
+ * under real user config/memory directories.
+ */
+export function detectContamination({ agent, stdout, binDir, realHome = os.homedir(), sourceCodexHome }) {
+  const reasons = new Set();
+  const allowedBinDirs = new Set();
+  if (binDir) {
+    allowedBinDirs.add(path.resolve(binDir));
+    const normalized = normalizeDir(binDir);
+    if (normalized) allowedBinDirs.add(normalized);
+  }
+  const home = realHome.replace(/\/+$/u, '');
+  const escapedHome = escapeRegExp(home);
+  // agy runs with a scratch HOME, so `~/` and `$HOME/` refer to its isolated home rather than realHome.
+  // A closing quote may sit between the home reference and the slash, as in "$HOME"/.codex.
+  const homePrefixes =
+    agent === 'agy'
+      ? [`${escapedHome}["']?\\/`]
+      : [`${escapedHome}["']?\\/`, '~\\/', '\\$HOME["\']?\\/', '\\$\\{HOME\\}["\']?\\/'];
+  const configTargets = [
+    '\\.codex(?=$|[^\\w.-])',
+    '\\.claude(?:\\.json(?=$|[^\\w.-])|(?=$|[^\\w.-]))',
+    '\\.gemini(?=$|[^\\w.-])',
+    '\\.agents(?=$|[^\\w.-])',
+    'CLAUDE\\.md(?=$|[^\\w.-])',
+  ];
+  const leakBranches = [`(?:${homePrefixes.join('|')})(?:${configTargets.join('|')})`];
+  if (sourceCodexHome) {
+    const resolvedCodex = path.resolve(sourceCodexHome).replace(/\/+$/u, '');
+    if (resolvedCodex !== path.join(home, '.codex')) {
+      leakBranches.push(`${escapeRegExp(resolvedCodex)}(?=$|[^\\w.-])`);
+    }
+  }
+  const homeLeakPattern = new RegExp(`(?:^|[\\s:'"\`(=])(${leakBranches.join('|')})`, 'u');
+  // Absolute lingua paths in command position, a quoted `zsh -lc` body included (not args like `grep foo "/repo/lingua"`).
+  const absLinguaInCommand = new RegExp(
+    String.raw`(?:^|[;&|\n(\x60'"])\s*${LINGUA_WRAPPER}*(\/(?:[^\s;&|()\x60'"]*\/)*lingua)(?=\s|$|[;&|)\x60])`,
+    'gu'
+  );
+  const absLinguaResolvedLine = /(?:^|\n)\s*(?:lingua\s+is\s+(?:hashed\s+\()?)?(\/[^\s\n'")]+?\/lingua)\)?\s*(?=$|\n)/gu;
+  const checkHomeLeak = text => {
+    if (typeof text !== 'string' || text.length === 0) return;
+    const match = homeLeakPattern.exec(text);
+    if (match) reasons.add(`real-home-access:${match[1]}`);
+  };
+
+  const inspectCommand = command => {
+    if (typeof command !== 'string' || command.length === 0) return;
+    checkHomeLeak(command);
+    absLinguaInCommand.lastIndex = 0;
+    for (const match of command.matchAll(absLinguaInCommand)) {
+      const binPath = match[1];
+      if (!isInsideDir(binPath, allowedBinDirs)) {
+        reasons.add(`external-lingua:${binPath}`);
+      }
+    }
+  };
+
+  const inspectOutput = (command, output) => {
+    if (typeof output !== 'string' || output.length === 0) return;
+    const checksPath = typeof command === 'string' && /(?:^|[\s;&|(\x60'"])(?:which|command\s+-[vV]|type)\s/u.test(command);
+    if (!checksPath) return;
+    const isListAll = /(?:^|[\s;&|(\x60'"])(?:which|type)\s+-a\b/u.test(command);
+    absLinguaResolvedLine.lastIndex = 0;
+    for (const match of output.matchAll(absLinguaResolvedLine)) {
+      const binPath = match[1];
+      if (!isInsideDir(binPath, allowedBinDirs)) {
+        reasons.add(`external-lingua:${binPath}`);
+      }
+      if (isListAll) break;
+    }
+  };
+
+  const inspectPathParams = params => {
+    if (!params || typeof params !== 'object') return;
+    for (const key of ['file_path', 'path', 'Path', 'AbsolutePath', 'TargetFile', 'DirectoryPath', 'SearchPath']) {
+      checkHomeLeak(params[key]);
+    }
+  };
+
+  const claudeCommands = new Map();
+  for (const event of parseLines(stdout)) {
+    if (agent === 'claude') {
+      if (event.type === 'assistant' && Array.isArray(event.message?.content)) {
+        for (const block of event.message.content) {
+          if (block?.type !== 'tool_use') continue;
+          inspectCommand(block.input?.command);
+          inspectPathParams(block.input);
+          if (typeof block.id === 'string' && typeof block.input?.command === 'string') {
+            claudeCommands.set(block.id, block.input.command);
+          }
+        }
+      }
+      if (event.type === 'user' && Array.isArray(event.message?.content)) {
+        for (const block of event.message.content) {
+          if (block?.type !== 'tool_result') continue;
+          inspectOutput(claudeCommands.get(block.tool_use_id), toolResultText(block.content));
+        }
+      }
+    } else if (agent === 'codex') {
+      if (event.type === 'item.completed' && event.item?.type === 'command_execution') {
+        inspectCommand(event.item.command);
+        inspectOutput(event.item.command, event.item.aggregated_output);
+      } else if (event.type === 'item.completed' && event.item?.type === 'file_change') {
+        checkHomeLeak(event.item.path);
+        if (Array.isArray(event.item.changes)) {
+          for (const change of event.item.changes) checkHomeLeak(change?.path);
+        }
+      }
+    } else if (agent === 'agy') {
+      const update = event.event === 'step_update' ? event.step_update : null;
+      if (update?.state === 'DONE' && update.step_type === 'tool') {
+        const params = update.tool_info?.parameters ?? {};
+        const command = params.CommandLine ?? params.command;
+        inspectCommand(command);
+        inspectPathParams(params);
+        inspectOutput(command, update.tool_info?.output);
+      }
+    } else if (agent === 'openai-compat') {
+      if (event.event === 'tool_call') {
+        inspectCommand(event.command);
+        inspectPathParams(event.args);
+        inspectOutput(event.command, event.output);
+      }
+    }
+  }
+
+  return { contaminated: reasons.size > 0, reasons: [...reasons] };
+}
+
 function median(values) {
   if (values.length === 0) return null;
   const sorted = [...values].sort((left, right) => left - right);
@@ -497,10 +822,11 @@ function median(values) {
   return sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle];
 }
 
-/** One row per agent × condition: success rate and medians across recorded runs. */
+/** One row per agent × condition: success rate and medians across clean (non-contaminated) runs. */
 export function summarize(records) {
   const groups = new Map();
   for (const record of records) {
+    if (record.contaminated === true) continue;
     const key = `${record.agent}\u0000${record.condition}`;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(record);

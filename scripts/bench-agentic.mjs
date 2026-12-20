@@ -20,6 +20,7 @@ import { stripArgSeparator } from './lib/cli-args.mjs';
 import {
   AGENTS,
   AGY_BENCH_PLUGIN,
+  BENCH_ISOLATION_VERSION,
   BENCH_MCP_SERVER,
   CONDITIONS,
   DEFAULT_AGENTS,
@@ -27,15 +28,18 @@ import {
   agyMetrics,
   buildMatrix,
   claudeMetrics,
-  codexMcpServerNames,
   codexMetrics,
+  detectContamination,
   freeLoopbackPort,
   injectBenchPort,
   loadCases,
   openAiCompatMetrics,
   prepareAgyHome,
+  prepareCodexEnv,
   stagedFolders,
   summarize,
+  validateCodexSetup,
+  verifyCodexAuthLink,
 } from './lib/benchAgentic.mjs';
 import { disposeBenchMcpBundle, startBenchMcpFixture } from './lib/benchMcpFixture.mjs';
 
@@ -46,28 +50,6 @@ const cliBundle = path.join(repoRoot, 'dist/cli/lingua.cjs');
 const openAiAgentScript = path.join(repoRoot, 'scripts/lib/benchOpenAiAgent.mjs');
 const VERIFY_TIMEOUT_MS = 120_000;
 
-let userCodexMcpServers;
-/** Names of MCP servers declared in Codex's config.toml (plugin-only servers break `-c ...enabled=false`). */
-function codexMcpServers() {
-  if (!userCodexMcpServers) {
-    const codexHome = process.env.CODEX_HOME?.trim() || path.join(os.homedir(), '.codex');
-    const configPath = path.join(codexHome, 'config.toml');
-    if (!existsSync(configPath)) {
-      userCodexMcpServers = [];
-      return userCodexMcpServers;
-    }
-    try {
-      userCodexMcpServers = codexMcpServerNames(readFileSync(configPath, 'utf8'));
-    } catch (error) {
-      fail(`cannot read Codex MCP servers from ${configPath}: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    const unaddressable = userCodexMcpServers.filter(name => !/^[\w-]+$/u.test(name));
-    if (unaddressable.length > 0) {
-      fail(`Codex MCP servers ${unaddressable.join(', ')} cannot be turned off with -c; rename them to run the bench.`);
-    }
-  }
-  return userCodexMcpServers;
-}
 const OUTPUT_EXCERPT_BYTES = 2_000;
 
 function fail(message) {
@@ -226,8 +208,25 @@ async function runMatrix(runs, options) {
   if (runs.some(run => run.condition === 'lingua') && !existsSync(cliBundle)) {
     fail('dist/cli/lingua.cjs is missing; run pnpm run build:cli first');
   }
-  // Read the Codex config before any fixture starts, since a bad config exits the process.
-  if (runs.some(run => run.agent === 'codex')) codexMcpServers();
+  let codexSetup = null;
+  if (runs.some(run => run.agent === 'codex')) {
+    try {
+      codexSetup = validateCodexSetup();
+    } catch (error) {
+      fail(error instanceof Error ? error.message : String(error));
+    }
+    for (const key of codexSetup.droppedProviderKeys) {
+      console.warn(
+        `bench-agentic: warning: dropped model_providers.${codexSetup.provider}.${key} from the isolated Codex config; move any secret it holds to env_key or env_http_headers.`
+      );
+    }
+    const shell = process.env.SHELL ?? '';
+    if (shell && !shell.endsWith('/zsh')) {
+      console.warn(
+        `bench-agentic: warning: SHELL is ${shell}; ZDOTDIR only isolates zsh, so verify contamination flags on every Codex run.`
+      );
+    }
+  }
   const runId = new Date().toISOString().replace(/[:.]/gu, '-');
   // Outside the repository, so agents do not pick up Lingua's own CLAUDE.md or AGENTS.md.
   const cacheHome = process.env.XDG_CACHE_HOME?.trim() || path.join(os.homedir(), '.cache');
@@ -240,6 +239,7 @@ async function runMatrix(runs, options) {
   const goCache = path.join(benchCacheRoot, 'go-cache');
   const bare = Boolean(process.env.ANTHROPIC_API_KEY);
   console.log(`run ${runId}: ${runs.length} run(s) → ${path.relative(repoRoot, outFile)}`);
+  const codexAuthLinks = [];
 
   try {
     for (const [index, run] of runs.entries()) {
@@ -283,10 +283,15 @@ async function runMatrix(runs, options) {
         );
       }
       let result;
+      let codexEnv = null;
       try {
         const mcpBridge = mcpFixture
           ? { nodePath: process.execPath, cliBundle, sessionFile: mcpFixture.sessionFile }
           : undefined;
+        if (run.agent === 'codex') {
+          codexEnv = prepareCodexEnv(path.join(runRoot, name), binDir);
+          if (codexEnv.authSymlinkPath) codexAuthLinks.push(codexEnv);
+        }
 
         const { command, args } = agentCommand({
           agent: run.agent,
@@ -296,7 +301,6 @@ async function runMatrix(runs, options) {
           skillsDir,
           model: options.model,
           bare,
-          codexMcpServers: run.agent === 'codex' ? codexMcpServers() : [],
           mcpBridge,
           baseUrl: options.baseUrl,
           apiKeyEnv: options.apiKeyEnv,
@@ -309,6 +313,7 @@ async function runMatrix(runs, options) {
           GOFLAGS: '-mod=mod',
           ...(mcpFixture ? { LINGUA_LOCAL_MCP_SESSION_FILE: mcpFixture.sessionFile } : {}),
           ...(run.agent === 'agy' ? prepareAgyHome(path.join(runRoot, name)) : {}),
+          ...(codexEnv ? codexEnv.env : {}),
         };
         result = await runAgent({ command, args, cwd: workDir, env, timeoutMs: options.timeoutMs });
       } finally {
@@ -323,6 +328,12 @@ async function runMatrix(runs, options) {
             : run.agent === 'agy'
               ? agyMetrics(result.stdout)
               : openAiCompatMetrics(result.stdout);
+      const contamination = detectContamination({
+        agent: run.agent,
+        stdout: result.stdout,
+        binDir,
+        sourceCodexHome: codexEnv?.sourceCodexHome ?? codexSetup?.sourceCodexHome,
+      });
       const changed = git(workDir, ['status', '--porcelain']).stdout.split('\n').filter(Boolean).length;
       const verdict = verify(run.case, workDir, goCache);
       const record = {
@@ -333,6 +344,7 @@ async function runMatrix(runs, options) {
         agent: run.agent,
         condition: run.condition,
         rep: run.rep,
+        isolation: BENCH_ISOLATION_VERSION,
         success: verdict.exitCode === 0,
         verifyExitCode: verdict.exitCode,
         verifyOutput: verdict.output,
@@ -341,7 +353,10 @@ async function runMatrix(runs, options) {
         agentExitCode: result.exitCode,
         filesChanged: changed,
         ...metrics,
-        model: metrics.model ?? options.model ?? null,
+        model: metrics.model ?? options.model ?? codexEnv?.model ?? null,
+        reasoningEffort: codexEnv?.reasoningEffort ?? null,
+        contaminated: contamination.contaminated,
+        ...(contamination.reasons.length > 0 ? { contaminationReasons: contamination.reasons } : {}),
         stderr: excerpt(result.stderr),
       };
       appendFileSync(outFile, `${JSON.stringify(record)}\n`);
@@ -350,14 +365,34 @@ async function runMatrix(runs, options) {
           `${record.inputTokens}/${record.outputTokens} tokens · ${(record.durationMs / 1000).toFixed(0)} s` +
           (record.linguaCalls > 0 ? ` · lingua ×${record.linguaCalls}` : '') +
           (record.mcpCalls > 0 ? ` · mcp ×${record.mcpCalls}` : '') +
-          (record.timedOut ? ' · TIMEOUT' : '')
+          (record.timedOut ? ' · TIMEOUT' : '') +
+          (record.contaminated ? ` · CONTAMINATED (${contamination.reasons.join('; ')})` : '')
       );
+      if (codexEnv) verifyCodexAuthLink(codexEnv.authSymlinkPath, codexEnv.sourceAuthPath ?? undefined);
     }
-    report([outFile]);
   } finally {
     disposeBenchMcpBundle();
-    if (!options.keep) rmSync(runRoot, { recursive: true, force: true });
+    // A replaced auth.json may hold the only copy of a rotated token, so its run directory must survive.
+    const replacedAuth = codexAuthLinks.filter(link => {
+      try {
+        verifyCodexAuthLink(link.authSymlinkPath, link.sourceAuthPath);
+        return false;
+      } catch {
+        return true;
+      }
+    });
+    for (const link of replacedAuth) {
+      console.error(
+        `bench-agentic: kept ${runRoot} because Codex replaced ${link.authSymlinkPath}` +
+          (existsSync(link.authSymlinkPath)
+            ? `; if it holds a newer token, restore it with: cp ${shellSingleQuote(link.authSymlinkPath)} ${shellSingleQuote(link.sourceAuthPath)}`
+            : '')
+      );
+    }
+    if (!options.keep && replacedAuth.length === 0) rmSync(runRoot, { recursive: true, force: true });
   }
+  // After cleanup: report exits the process when every record is contaminated.
+  report([outFile]);
 }
 
 function report(files) {
@@ -369,7 +404,26 @@ function report(files) {
       .map(line => JSON.parse(line))
   );
   if (records.length === 0) fail('no records to report');
+  const contaminatedCount = records.filter(record => record.contaminated === true).length;
   const rows = summarize(records);
+  if (rows.length === 0) fail(`all ${records.length} record(s) were excluded as contaminated`);
+  const isolationsByAgent = new Map();
+  for (const record of records) {
+    if (record.contaminated === true) continue;
+    const key = record.agent;
+    if (!isolationsByAgent.has(key)) isolationsByAgent.set(key, new Set());
+    isolationsByAgent.get(key).add(record.isolation ?? 0);
+  }
+  for (const [agent, versions] of isolationsByAgent) {
+    if (versions.size > 1) {
+      console.warn(
+        `bench-agentic: warning: mixing isolation versions (${[...versions].sort((a, b) => a - b).join(', ')}) for ${agent}; do not compare pre- and post-isolation runs.`
+      );
+    }
+  }
+  if (contaminatedCount > 0) {
+    console.warn(`bench-agentic: excluded ${contaminatedCount} contaminated run(s) from summary.`);
+  }
   const format = value => (value === null ? '—' : Number.isInteger(value) ? String(value) : value.toFixed(1));
   console.log('\n| agent | condition | runs | success | tool calls | input tokens | output tokens | seconds | used lingua | used mcp |');
   console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');

@@ -53,14 +53,29 @@ the solution. Results go to `output/bench/<run>.jsonl`, one line per run.
   and MCP servers stay out. With `ANTHROPIC_API_KEY` set it also passes `--bare`,
   which skips the user's `CLAUDE.md`; without it, the user-level `CLAUDE.md` still
   loads in both conditions.
-- Codex: `codex exec --sandbox workspace-write`. User-configured Codex MCP
-  servers (read from `config.toml` with a TOML parser) are disabled via
-  `-c mcp_servers.<name>.enabled=false`, and the bench bridge runs as
-  `lingua_bench` so a user's own `lingua` entry never merges into it, while other
-  `config.toml` settings (instructions file, memories) apply to both conditions.
-  The skill is a repo-scoped copy in the work tree, so Codex can also read it as
-  a plain file; that reading shows up as extra input tokens in the `lingua`
-  condition.
+- Codex: `codex exec --sandbox workspace-write --ephemeral --ignore-rules` with an
+  isolated per-run `CODEX_HOME` and `ZDOTDIR`. `CODEX_HOME/config.toml` copies
+  only `model`, `model_reasoning_effort` and `model_provider` from the user's
+  config, plus the non-secret keys of its `[model_providers.<id>]` table (`name`,
+  `base_url`, `env_key`, `env_key_instructions`, `wire_api`,
+  `requires_openai_auth`, `query_params`, `env_http_headers` and numeric retry or
+  timeout keys). Inline secrets such as `experimental_bearer_token` and
+  `http_headers` are dropped with a warning that names the key; move them to
+  `env_key` or `env_http_headers`. The copy excludes user MCP
+  servers, memories, `CODEX_HOME` skills, `AGENTS.md`, hooks, plugins, rules
+  and `model_instructions_file`. `HOME` is not isolated, so skills under
+  `~/.agents/skills` still reach the prompt by name. `CODEX_HOME/auth.json` is
+  symlinked to the user's file when it exists and checked after each run, so an
+  atomic token refresh cannot silently replace the symlink; a replaced link
+  fails the run, keeps its directory and prints the `cp` command that restores
+  the token. Without that file, `CODEX_API_KEY` must be set (`codex exec`
+  ignores `OPENAI_API_KEY`), unless `model_provider` is a built-in local
+  provider or a custom one without `requires_openai_auth = true`. `ZDOTDIR` writes `.zshenv` and `.zprofile` to
+  prepend the run's shim directory even after `/etc/zprofile` (`path_helper`)
+  in login `zsh -lc` shells (non-zsh login shells warn and rely on the
+  contamination check). The bench bridge runs as `lingua_bench`. The skill
+  is a repo-scoped copy in the work tree, so Codex can also read it as a plain
+  file; that reading shows up as extra input tokens in the `lingua` condition.
 - agy: `agy -p --dangerously-skip-permissions --sandbox --no-server` with
   `HOME` set to a scratch directory inside the run, so the user's agy config,
   MCP servers (memory servers included), conversations and schema cache stay
@@ -78,8 +93,11 @@ the solution. Results go to `output/bench/<run>.jsonl`, one line per run.
   platforms it returns an error instead of running. `--model` goes to every
   agent, so openai-compat runs on its own.
 
-Apart from that skill read, these leftovers affect both conditions equally, so
-they add noise, not bias.
+For Claude runs without `ANTHROPIC_API_KEY`, the user's `CLAUDE.md` still loads
+in both conditions (adding noise across agents, not between conditions). Every
+finished run is scanned by `detectContamination` for external `lingua` binaries
+or reads under `~/.codex`, `~/.claude`, `~/.gemini` or `~/.agents`; flagged rows are marked
+`contaminated: true` and excluded from `report`.
 
 ## Metrics
 
@@ -91,6 +109,9 @@ they add noise, not bias.
 | `linguaCalls` | Shell commands that invoke `lingua`, plus `lingua` MCP tool calls. |
 | `mcpCalls` | Tool calls routed through the `lingua` MCP server. |
 | `durationMs` | Wall time of the agent process. |
+| `isolation` | Isolation contract version (`1` for isolated Codex + contamination checks). `report` warns when mixing versions for the same agent. |
+| `reasoningEffort` | Configured reasoning effort copied from Codex's allowlisted `config.toml`, when present. |
+| `contaminated` | `true` if event logs show a `lingua` binary resolved outside the run's shim dir or reads under the agent's real home config dir; excluded from `report`. |
 
 Agent runs are noisy: compare medians over at least three repetitions.
 
