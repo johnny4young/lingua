@@ -1,32 +1,43 @@
-import { useLicenseStore } from '../stores/licenseStore';
+import { useSyncExternalStore } from 'react';
+import { useLicenseStore, type LicenseStatus } from '../stores/licenseStore';
+import {
+  currentEffectiveTier,
+  getLicenseClockSnapshot,
+  resolveLiveLicenseStatus,
+  subscribeLicenseClock,
+} from '../stores/licenseSelectors';
 import {
   type Entitlement,
   isEntitled,
 } from '../../shared/entitlements';
-import { entitledTier, type LicenseTier } from '../../shared/license';
+import type { LicenseTier } from '../../shared/license';
 
 /**
- * Resolve the current effective tier from the license store. Invalid
- * licenses collapse to `free` so a tampered token cannot accidentally grant
- * paid entitlements.
+ * Live license status re-evaluated against `Date.now()` whenever the active
+ * support window or offline grace deadline passes while the app remains open.
  */
-export function useEffectiveTier(): LicenseTier {
+export function useLiveLicenseStatus(): LicenseStatus {
   const status = useLicenseStore((state) => state.status);
-  return entitledTier(status);
+  useSyncExternalStore(subscribeLicenseClock, getLicenseClockSnapshot, getLicenseClockSnapshot);
+  return resolveLiveLicenseStatus(status);
 }
 
 /**
- * Re-export of the non-hook tier reader. The implementation lives with the
- * stores (`stores/licenseSelectors.ts`) so store modules never import from
- * the hooks layer; imperative component/hook code can keep using this path.
+ * Resolve the current effective tier from the license store against the live
+ * clock. Invalid or grace-expired licenses collapse to `free`.
  */
-export { currentEffectiveTier } from '../stores/licenseSelectors';
+export function useEffectiveTier(): LicenseTier {
+  const live = useLiveLicenseStatus();
+  if (live.kind === 'active' || live.kind === 'grace') {
+    return live.verification.payload.tier;
+  }
+  return 'free';
+}
+
+export { currentEffectiveTier };
 
 /**
  * Return whether the current license tier grants a given entitlement.
- * Components should prefer this over asking the store directly so gating
- * decisions go through the single `isEntitled` policy in
- * `src/shared/entitlements.ts`.
  */
 export function useEntitlement(entitlement: Entitlement): boolean {
   const tier = useEffectiveTier();

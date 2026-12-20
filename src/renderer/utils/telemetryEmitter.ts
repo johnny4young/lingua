@@ -5,6 +5,7 @@ import {
   type TelemetryEvent,
   type TelemetryEventName,
 } from '../../shared/telemetry';
+import { resolveLiveLicenseStatus } from '../stores/licenseSelectors';
 import { useLicenseStore } from '../stores/licenseStore';
 import { recordTrustEventBestEffort } from '../stores/trustEventStore';
 import { isTelemetryEnabled, resolveTelemetryEndpoint } from './telemetryPolicy';
@@ -126,7 +127,7 @@ export function resolveTelemetryBase(): Pick<
   // inspected because it's fingerprint-heavy.
   const osBucket = bucketOs(platform.split(' ')[0] ?? 'unknown', '0');
 
-  const licenseStatus = useLicenseStore.getState().status.kind;
+  const licenseStatus = resolveLiveLicenseStatus(useLicenseStore.getState().status).kind;
 
   return {
     appVersion: import.meta.env?.VITE_LINGUA_APP_VERSION ?? '0.0.0',
