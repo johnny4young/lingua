@@ -394,6 +394,35 @@ describe('SQL run modes', () => {
     await waitFor(() => expect(terminate).toHaveBeenCalled());
     await waitFor(() => expect(screen.queryByTestId('sql-stuck-band')).toBeNull());
   });
+
+  it('offers the engine restart when a cancelled profile keeps DuckDB running', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const base = scriptEngine(ran);
+    __setDuckDbEngineFactoryForTests(() =>
+      Promise.resolve({
+        ...base,
+        connect: async () => {
+          const connection = await base.connect();
+          return {
+            ...connection,
+            query: (sql: string) => (sql.includes('SUMMARIZE') ? new Promise<never>(() => {}) : connection.query(sql)),
+            cancel: async () => true,
+          };
+        },
+      })
+    );
+    openQuery('SELECT a FROM t');
+    render(<SqlWorkspacePanel />);
+    act(() => pressSqlChord('statement'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Profile' }));
+    fireEvent.click(await screen.findByTestId('sql-column-profile-cancel'));
+    expect(screen.queryByTestId('sql-stuck-band')).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CANCEL_SETTLE_MS);
+    });
+    expect(await screen.findByTestId('sql-stuck-band')).toBeTruthy();
+    expect(screen.getByTestId('sql-column-profile-cancelled')).toBeTruthy();
+  });
 });
 
 describe('SQL history section', () => {

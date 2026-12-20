@@ -259,12 +259,18 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
   );
 
   // A profile is secondary exploration, not a run: no response, history or ledger entry.
+  const markEngineStuck = runner.markStuck;
   const handleProfileQuery = useCallback(
-    async (query: string) => {
+    async (query: string, signal?: AbortSignal) => {
       trackSqlProfileOpened();
-      return profileSqlQuery(query, { timeoutMs: queryTimeoutMs });
+      const outcome = await profileSqlQuery(query, {
+        timeoutMs: queryTimeoutMs,
+        ...(signal ? { signal } : {}),
+      });
+      if ('stillRunning' in outcome && outcome.stillRunning) markEngineStuck();
+      return outcome;
     },
-    [queryTimeoutMs]
+    [markEngineStuck, queryTimeoutMs]
   );
 
   // Apply-&-re-run: run the fresh store object, not the closed-over query.
