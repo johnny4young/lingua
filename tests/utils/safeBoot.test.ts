@@ -17,6 +17,7 @@ import {
   exitSafeModeSession,
   hasQuarantinedSession,
   isFactoryMode,
+  isFactoryModeSessionActive,
   isIgnorableGlobalError,
   isSafeMode,
   isSafeModeSessionActive,
@@ -363,5 +364,33 @@ describe('safeBoot — session quarantine and global error filtering', () => {
     expect(withoutSafeModeQuery('http://localhost:4173/?safe-mode=1')).toBe(
       'http://localhost:4173/'
     );
+  });
+
+  it('quarantines lingua-session and locks autosave during factory recovery boots too', () => {
+    const original = '{"state":{"savedTabs":[{"name":"keep.ts","content":"42"}]},"version":2}';
+    localStorage.setItem(SESSION_STORAGE_KEY, original);
+    recordCrash(1_000, 'a');
+    recordCrash(2_000, 'b');
+    expect(recordCrash(3_000, 'c')).toBe('factory');
+
+    // Simulate next boot starting in factory recovery (`currentBootSawCrash = false`).
+    _resetCrashFingerprintsForTests();
+    expect(resolveRecoveryState()).toBe('factory');
+    expect(quarantineSessionSnapshot()).toBe(true);
+    expect(localStorage.getItem(SESSION_QUARANTINE_KEY)).toBe(original);
+    expect(isSafeModeSessionActive()).toBe(true);
+    expect(isFactoryModeSessionActive()).toBe(true);
+
+    // Clean boot timer clears `lingua-factory-mode` for next reload without dropping quarantine or latch.
+    expect(clearRecoveryMarksIfCurrentBootClean()).toBe(true);
+    expect(isFactoryMode()).toBe(false);
+    expect(isSafeModeSessionActive()).toBe(true);
+    expect(isFactoryModeSessionActive()).toBe(true);
+    expect(localStorage.getItem(SESSION_QUARANTINE_KEY)).toBe(original);
+
+    exitSafeModeSession();
+    expect(isSafeModeSessionActive()).toBe(false);
+    expect(isFactoryModeSessionActive()).toBe(false);
+    expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBe(original);
   });
 });

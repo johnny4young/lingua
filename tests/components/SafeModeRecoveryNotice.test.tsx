@@ -4,7 +4,11 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { SafeModeRecoveryNotice } from '@/components/SafeModeRecoveryNotice';
+import {
+  FactoryRecoveryNotice,
+  SafeModeRecoveryNotice,
+} from '@/components/SafeModeRecoveryNotice';
+import { setStagedRowEdits, stagedRowEdits } from '@/runtime/sqlStagedEdits';
 import { useEditorStore } from '@/stores/editorStore';
 import { clearPendingSessionRestoreSnapshot, useSessionStore } from '@/stores/sessionStore';
 import {
@@ -59,6 +63,7 @@ describe('SafeModeRecoveryNotice', () => {
   });
 
   afterEach(() => {
+    setStagedRowEdits(null);
     localStorage.clear();
     _resetCrashFingerprintsForTests();
     clearPendingSessionRestoreSnapshot();
@@ -75,8 +80,16 @@ describe('SafeModeRecoveryNotice', () => {
     recordCrash(1_000, 'a');
     recordCrash(2_000, 'b');
     recordCrash(3_000, 'c');
-    render(<SafeModeRecoveryNotice />);
+    render(
+      <>
+        <SafeModeRecoveryNotice />
+        <FactoryRecoveryNotice />
+      </>
+    );
     expect(screen.queryByTestId('safe-mode-recovery-notice')).toBeNull();
+    // Hitting 3 crashes mid-session arms `lingua-factory-mode` for the NEXT boot
+    // without popping up FactoryRecoveryNotice over the running session.
+    expect(screen.queryByTestId('factory-recovery-notice')).toBeNull();
   });
 
   it('renders in safe mode and restores quarantined untitled tab content on click', async () => {
@@ -146,5 +159,83 @@ describe('SafeModeRecoveryNotice', () => {
 
     expect(localStorage.getItem('lingua-safe-mode')).toBeNull();
     expect(loc.getHref()).toBe('http://localhost/?foo=bar');
+  });
+
+  it('asks for confirmation before exiting safe mode when unsaved tabs are open', () => {
+    const loc = setLocationUrl('http://localhost/?safe-mode=1');
+    markCrashOnNextBoot();
+    quarantineSessionSnapshot();
+    useEditorStore.getState().addTab({
+      id: 'tab-dirty-1',
+      name: 'scratch.ts',
+      language: 'typescript',
+      content: 'const x = 1;',
+    });
+    useEditorStore.getState().updateContent('tab-dirty-1', 'const x = 2;');
+    expect(useEditorStore.getState().tabs.some(tab => tab.isDirty)).toBe(true);
+
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValueOnce(false);
+    render(<SafeModeRecoveryNotice />);
+    fireEvent.click(screen.getByTestId('safe-mode-exit'));
+
+    expect(confirmSpy).toHaveBeenCalledWith('recovery.safeModeNotice.exitUnsavedConfirm');
+    expect(isSafeModeSessionActive()).toBe(true);
+    expect(loc.getHref()).toBe('http://localhost/?safe-mode=1');
+
+    confirmSpy.mockReturnValueOnce(true);
+    setStagedRowEdits({
+      preview: {} as never,
+      edits: {} as never,
+      count: 2,
+    });
+    confirmSpy.mockReturnValueOnce(true);
+    fireEvent.click(screen.getByTestId('safe-mode-exit'));
+    expect(stagedRowEdits()).toBeNull();
+    expect(useEditorStore.getState().tabs.some(tab => tab.isDirty)).toBe(false);
+    expect(isSafeModeSessionActive()).toBe(false);
+    expect(loc.getHref()).toBe('http://localhost/');
+    confirmSpy.mockRestore();
+  });
+
+  it('protects the previous session from autosave in factory recovery and restores it on demand', async () => {
+    const savedPayload = JSON.stringify({
+      state: {
+        savedTabs: [
+          {
+            name: 'prior.ts',
+            language: 'typescript',
+            content: 'const recovered = true;',
+          },
+        ],
+        savedActiveIndex: 0,
+      },
+      version: 2,
+    });
+    localStorage.setItem(SESSION_STORAGE_KEY, savedPayload);
+    recordCrash(1_000, 'a');
+    recordCrash(2_000, 'b');
+    recordCrash(3_000, 'c');
+    expect(quarantineSessionSnapshot()).toBe(true);
+
+    // Editing a tab during factory recovery must NOT overwrite lingua-session.
+    useEditorStore.getState().addTab({
+      name: 'temp.ts',
+      language: 'typescript',
+      content: 'temporary',
+    });
+    useSessionStore.getState().saveSession();
+    expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBe(savedPayload);
+
+    render(<FactoryRecoveryNotice />);
+    expect(screen.getByTestId('factory-recovery-notice')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('factory-mode-restore-session'));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('factory-recovery-notice')).toBeNull();
+    });
+    expect(
+      useEditorStore.getState().tabs.some(tab => tab.content === 'const recovered = true;')
+    ).toBe(true);
+    expect(localStorage.getItem('lingua-factory-mode')).toBeNull();
   });
 });

@@ -268,10 +268,15 @@ vi.mock('../../src/renderer/stores/updateStore', () => ({
 }));
 
 import { App } from '../../src/renderer/App';
+import {
+  _resetCrashFingerprintsForTests,
+  quarantineSessionSnapshot,
+} from '../../src/renderer/utils/safeBoot';
 
 describe('App', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    _resetCrashFingerprintsForTests();
     beforeCloseHandler = undefined;
     smokeEnabled = false;
     mockSettingsState.restoreSessionMode = 'always';
@@ -606,6 +611,7 @@ describe('App', () => {
 
   it('shows the factory recovery notice when the boot-loop marker is active', async () => {
     localStorage.setItem('lingua-factory-mode', '1');
+    quarantineSessionSnapshot();
 
     render(<App />);
 

@@ -19,7 +19,7 @@ import './index.css';
 async function bootstrap() {
   const recoveryState = resolveRecoveryState();
   applyRecoveryStateAttr(recoveryState);
-  if (recoveryState === 'safe') {
+  if (recoveryState !== 'normal') {
     quarantineSessionSnapshot();
   }
 

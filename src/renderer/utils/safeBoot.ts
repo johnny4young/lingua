@@ -42,6 +42,7 @@ type CrashLogEntry = number | RegionalCrashLogEntry;
 
 let currentBootSawCrash = false;
 let safeModeSessionActive = false;
+let factoryModeSessionActive = false;
 
 function getStorage(): Storage | null {
   try {
@@ -148,16 +149,27 @@ export function _resetCrashFingerprintsForTests(): void {
   RECENT_CRASH_FINGERPRINTS.clear();
   currentBootSawCrash = false;
   safeModeSessionActive = false;
+  factoryModeSessionActive = false;
 }
 
 /**
- * True only while the current boot entered safe mode (latched via
+ * True only while the current boot entered safe or factory recovery (latched via
  * `quarantineSessionSnapshot()` at startup) and has not yet been exited or
  * restored. Separate from the next-boot `lingua-safe-mode` marker so a later
  * crash mark during a normal session does not silently disable autosave.
  */
 export function isSafeModeSessionActive(): boolean {
   return safeModeSessionActive;
+}
+
+/**
+ * True while the current boot entered factory recovery (latched via
+ * `quarantineSessionSnapshot()` at startup) and has not yet exited or restored.
+ * Never reads live `localStorage` so a `recordCrash` threshold hit mid-session
+ * does not mount `FactoryRecoveryNotice` before the next boot.
+ */
+export function isFactoryModeSessionActive(): boolean {
+  return factoryModeSessionActive;
 }
 
 const safeModeSessionListeners = new Set<() => void>();
@@ -169,13 +181,17 @@ export function subscribeSafeModeSession(listener: () => void): () => void {
 
 /**
  * Copy `lingua-session` to `lingua-session-quarantine` before any store write
- * can touch it during safe mode, and latch `safeModeSessionActive` for this
- * boot. Never overwrites an existing quarantine copy, so a second reload in
- * safe mode preserves the original snapshot.
+ * can touch it during safe or factory recovery, and latch `safeModeSessionActive`
+ * for this boot. Never overwrites an existing quarantine copy, so a second reload
+ * in recovery preserves the original snapshot.
  */
 export function quarantineSessionSnapshot(): boolean {
-  if (resolveRecoveryState() !== 'safe') return false;
+  const recoveryState = resolveRecoveryState();
+  if (recoveryState === 'normal') return false;
   safeModeSessionActive = true;
+  if (recoveryState === 'factory') {
+    factoryModeSessionActive = true;
+  }
   const storage = getStorage();
   if (!storage) return false;
   try {
@@ -219,7 +235,9 @@ export function completeSafeModeSessionRestore(restoredRaw?: string | null): voi
   }
   safeRemove(SESSION_QUARANTINE_KEY);
   safeRemove(SAFE_MODE_KEY);
+  safeRemove(FACTORY_MODE_KEY);
   safeModeSessionActive = false;
+  factoryModeSessionActive = false;
   try {
     const cleanUrl = withoutSafeModeQuery(window.location.href);
     if (cleanUrl !== window.location.href) window.history.replaceState(null, '', cleanUrl);
@@ -231,9 +249,10 @@ export function completeSafeModeSessionRestore(restoredRaw?: string | null): voi
 }
 
 /**
- * Exit safe mode without restoring tabs right now. If `lingua-session` is
- * missing or empty while a quarantine backup exists, copy the backup back into
- * `lingua-session` so the next normal boot does not lose the protected snapshot.
+ * Exit safe or factory recovery without restoring tabs right now. If
+ * `lingua-session` is missing or empty while a quarantine backup exists, copy
+ * the backup back into `lingua-session` so the next normal boot does not lose
+ * the protected snapshot.
  */
 export function exitSafeModeSession(): void {
   const storage = getStorage();
@@ -249,8 +268,11 @@ export function exitSafeModeSession(): void {
     }
   }
   safeModeSessionActive = false;
+  factoryModeSessionActive = false;
   safeRemove(SAFE_MODE_KEY);
+  safeRemove(FACTORY_MODE_KEY);
   safeRemove(SESSION_QUARANTINE_KEY);
+  for (const listener of safeModeSessionListeners) listener();
 }
 
 /**

@@ -414,7 +414,7 @@ export function SqlExplorer({
     <section
       data-testid="sql-explorer"
       aria-label={t('sqlWorkspace.explorer.label')}
-      className="flex h-full min-h-0 flex-col bg-bg-panel"
+      className="flex h-full min-h-0 flex-col overflow-y-auto bg-bg-panel"
       {...dropHandlers}
     >
       <header className="flex h-[30px] shrink-0 items-center gap-0.5 border-b border-border-subtle pl-2.5 pr-1">
@@ -711,8 +711,8 @@ export function SqlExplorer({
         <div
           data-testid="sql-explorer-queries-pane"
           className={cn(
-            'min-h-0 overflow-y-auto',
-            activeSection === 'queries' ? 'flex-1' : 'max-h-[38%] shrink'
+            'overflow-y-auto',
+            activeSection === 'queries' ? 'min-h-0 flex-1' : 'min-h-14 max-h-[38%] shrink'
           )}
         >
           {children}

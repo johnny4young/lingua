@@ -362,7 +362,23 @@ function MainContent({ dockShown, dockExpanded, layoutPreset }: MainContentProps
   const dockPanelRef = useRef<PanelImperativeHandle | null>(null);
   const previousRef = useRef({ vertical, startShown });
   const programmaticRef = useRef(false);
+  const pointerDraggingRef = useRef(false);
+  const forcedCollapseRef = useRef(false);
+  const dockExpandedRef = useRef(dockExpanded);
+  dockExpandedRef.current = dockExpanded;
   const collapsedSize = vertical || !dockShown ? 0 : DOCK_ROW_PX;
+
+  useEffect(() => {
+    const endPointerDrag = () => {
+      pointerDraggingRef.current = false;
+    };
+    window.addEventListener('pointerup', endPointerDrag);
+    window.addEventListener('pointercancel', endPointerDrag);
+    return () => {
+      window.removeEventListener('pointerup', endPointerDrag);
+      window.removeEventListener('pointercancel', endPointerDrag);
+    };
+  }, []);
 
   useLayoutEffect(() => {
     // Restore the saved sizes without replacing the Group: its editor subtree owns the open
@@ -391,17 +407,33 @@ function MainContent({ dockShown, dockExpanded, layoutPreset }: MainContentProps
     if (!panel) return;
     programmaticRef.current = true;
     if (dockExpanded) {
+      if (forcedCollapseRef.current) {
+        forcedCollapseRef.current = false;
+        groupRef.current?.setLayout(layout.defaultLayout ?? defaultSplit);
+      }
       if (panel.isCollapsed()) panel.expand();
     } else if (!panel.isCollapsed()) {
       panel.collapse();
     }
     programmaticRef.current = false;
-  }, [dockExpanded, collapsedSize, vertical]);
+  }, [dockExpanded, collapsedSize, vertical, startShown, layout.defaultLayout, defaultSplit]);
 
   // Dragging the dock shut or open is the same choice as the hide button.
+  // Outside an active pointer drag, any non-collapsed resize while `!dockExpanded`
+  // comes from deferred initial measurement or constraint re-registration.
   const handleDockResize = () => {
     const panel = dockPanelRef.current;
-    if (!panel || programmaticRef.current || !dockShown) return;
+    if (!panel || programmaticRef.current) return;
+    if (!dockExpandedRef.current && !pointerDraggingRef.current) {
+      if (!panel.isCollapsed()) {
+        forcedCollapseRef.current = true;
+        programmaticRef.current = true;
+        panel.collapse();
+        programmaticRef.current = false;
+      }
+      return;
+    }
+    if (!dockShown) return;
     const collapsed = panel.isCollapsed();
     const visible = useUIStore.getState().consoleVisible;
     if (collapsed && visible) useUIStore.getState().setConsoleVisible(false);
@@ -409,6 +441,7 @@ function MainContent({ dockShown, dockExpanded, layoutPreset }: MainContentProps
   };
 
   const handleLayoutChanged = (next: Layout, meta: LayoutChangedMeta) => {
+    if (meta.isUserInteraction && !dockExpandedRef.current && !pointerDraggingRef.current) return;
     if (meta.isUserInteraction && !vertical) writePersisted(DOCK_RESIZED_KEY, 'true');
     layout.onLayoutChanged(next, meta);
   };
@@ -433,7 +466,13 @@ function MainContent({ dockShown, dockExpanded, layoutPreset }: MainContentProps
           >
             <EditorArea />
           </Panel>
-          <ResizeHandle orientation={vertical ? 'vertical' : 'horizontal'} disabled={!dockExpanded} />
+          <ResizeHandle
+            orientation={vertical ? 'vertical' : 'horizontal'}
+            disabled={!dockExpanded}
+            onPointerDownCapture={() => {
+              pointerDraggingRef.current = true;
+            }}
+          />
           <Panel
             id="console-panel"
             panelRef={dockPanelRef}
