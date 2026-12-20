@@ -72,6 +72,8 @@ interface CapabilityEntry {
    *  filesystem paths so we fabricate one for tooltips / display. */
   rootPath: string;
   rootHandle: FileSystemDirectoryHandle;
+  /** True for single-file picker grants (`selectFile` / `saveDialog`) that have no parent directory handle. */
+  singleFile?: boolean;
 }
 
 const REGISTRY = new Map<string, CapabilityEntry>();
@@ -79,7 +81,8 @@ const REGISTRY = new Map<string, CapabilityEntry>();
 function mintCapability(
   rootHandle: FileSystemDirectoryHandle,
   displayName: string,
-  rootPathOverride?: string
+  rootPathOverride?: string,
+  singleFile = false
 ): { rootId: RootId; rootPath: string } {
   // Web mint authority: the FSA adapter is the web-side equivalent of
   // main's capability registry, so branding the generated token here is
@@ -90,7 +93,7 @@ function mintCapability(
       : `web-cap-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
   );
   const rootPath = rootPathOverride ?? `/${displayName}`;
-  REGISTRY.set(rootId, { rootHandle, rootPath });
+  REGISTRY.set(rootId, { rootHandle, rootPath, singleFile });
   return { rootId, rootPath };
 }
 
@@ -144,6 +147,59 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function isNotFoundError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return error.name === 'NotFoundError' || error.message === 'NotFoundError';
+}
+
+function isMissingOrTypeMismatchError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return (
+    isNotFoundError(error) ||
+    error.name === 'TypeMismatchError' ||
+    error.message === 'TypeMismatchError'
+  );
+}
+
+async function readCommittedWebFile(
+  entry: CapabilityEntry,
+  handle: FileSystemFileHandle | FileSystemDirectoryHandle | null
+): Promise<{ fileHandle: FileSystemFileHandle | null; actualHash: string | null }> {
+  // A single-file grant has no parent directory handle, so a deleted file
+  // cannot be recreated in place; report it instead of offering Overwrite.
+  const missing = () => {
+    if (entry.singleFile) throw new Error('Document capability unavailable.');
+    return { fileHandle: null, actualHash: null };
+  };
+  if (!handle) return missing();
+  if (handle.kind !== 'file') throw new Error('Document capability unavailable.');
+  const fileHandle = handle as FileSystemFileHandle;
+  let committed: File;
+  try {
+    committed = await fileHandle.getFile();
+  } catch (error) {
+    if (isNotFoundError(error)) return missing();
+    throw error;
+  }
+  if (committed.size > MAX_BUNDLE_ENTRY_BYTES) {
+    throw new Error('Existing document exceeds its size limit.');
+  }
+  return {
+    fileHandle,
+    actualHash: await computeContentHash(await committed.text()),
+  };
+}
+
+/** Removes a file this save created only while it is still empty, so another writer's bytes survive. */
+async function removeEmptyPlaceholder(target: { dir: FileSystemDirectoryHandle; basename: string }) {
+  try {
+    const file = await (await target.dir.getFileHandle(target.basename)).getFile();
+    if (file.size === 0) await target.dir.removeEntry(target.basename);
+  } catch {
+    // Already gone or unreadable: leave it.
+  }
+}
+
 function coercePositiveLimit(
   value: unknown,
   fallback: number,
@@ -184,15 +240,19 @@ async function resolveHandle(
         try {
           const fh = await current.getFileHandle(part);
           return { entry, handle: fh };
-        } catch {
+        } catch (fileError) {
+          if (!isMissingOrTypeMismatchError(fileError)) throw fileError;
           const dh = await current.getDirectoryHandle(part);
           return { entry, handle: dh };
         }
       } else {
         current = await current.getDirectoryHandle(part);
       }
-    } catch {
-      return { entry, handle: null };
+    } catch (error) {
+      if (isMissingOrTypeMismatchError(error)) {
+        return { entry, handle: null };
+      }
+      throw error;
     }
   }
   return { entry, handle: current };
@@ -478,7 +538,7 @@ export const webFsAdapter: LinguaAPI['fs'] & DocumentWriteBridge = {
           return null;
         },
       } as unknown as FileSystemDirectoryHandle;
-      const { rootId, rootPath } = mintCapability(proxyDir, fileName, '/');
+      const { rootId, rootPath } = mintCapability(proxyDir, fileName, '/', true);
       return {
         canceled: false,
         rootId,
@@ -514,7 +574,7 @@ export const webFsAdapter: LinguaAPI['fs'] & DocumentWriteBridge = {
           return null;
         },
       } as unknown as FileSystemDirectoryHandle;
-      const { rootId, rootPath } = mintCapability(proxyDir, fileName, '/');
+      const { rootId, rootPath } = mintCapability(proxyDir, fileName, '/', true);
       return {
         canceled: false,
         rootId,
@@ -770,32 +830,49 @@ export const webFsAdapter: LinguaAPI['fs'] & DocumentWriteBridge = {
     if (utf8ByteLength(content) > MAX_BUNDLE_ENTRY_BYTES) throw new Error('Document exceeds its size limit.');
     if (expectedHash !== null && !/^[a-f0-9]{64}$/.test(expectedHash)) throw new Error('Invalid document hash.');
     return withDocumentWriteLock('web-document-commit', async () => {
-      const { handle } = await resolveHandle(rootId, relativePath);
-      if (!handle || handle.kind !== 'file') throw new Error('Document capability unavailable.');
-      const fileHandle = handle as FileSystemFileHandle;
-      const committed = await fileHandle.getFile();
-      if (committed.size > MAX_BUNDLE_ENTRY_BYTES) throw new Error('Existing document exceeds its size limit.');
-      const actualHash = await computeContentHash(await committed.text());
+      const { entry, handle } = await resolveHandle(rootId, relativePath);
+      const initial = await readCommittedWebFile(entry, handle);
       // A newly selected FSA file already exists as an empty file, unlike a
-      // desktop destination. The renderer reads that file before its first save.
-      if (actualHash !== expectedHash) return { status: 'conflict' as const, actualHash };
-      const writable = await fileHandle.createWritable();
+      // desktop destination. When an opened project file was removed outside
+      // the app, `actualHash` is `null`: the first save surfaces the
+      // deleted-file conflict (`expectedHash !== null`), and confirming
+      // Overwrite (`expectedHash === null`) recreates the file below.
+      if (initial.actualHash !== expectedHash) {
+        return { status: 'conflict' as const, actualHash: initial.actualHash };
+      }
+      let fileHandle = initial.fileHandle;
+      let placeholder: { dir: FileSystemDirectoryHandle; basename: string } | null = null;
+      if (!fileHandle) {
+        placeholder = await ensureParentDir(entry, relativePath, true);
+        if (!placeholder) throw new Error('Document capability unavailable.');
+        try {
+          fileHandle = await placeholder.dir.getFileHandle(placeholder.basename, { create: true });
+        } catch {
+          throw new Error('Document capability unavailable.');
+        }
+      }
+      // FSA creates the recreated file empty, so the commit check expects that placeholder.
+      const committedHash = placeholder ? await computeContentHash('') : expectedHash;
+      const savedHash = await computeContentHash(content);
+      let writable: FileSystemWritableFileStream | null = null;
       try {
+        writable = await fileHandle.createWritable();
         await writable.write(content);
         // FSA stages bytes until close. Check the still-committed file and grant
         // again before committing; abort discards our staged write on conflict.
         const again = await resolveHandle(rootId, relativePath);
-        if (!again.handle || again.handle.kind !== 'file') throw new Error('Document capability unavailable.');
-        const latest = await fileHandle.getFile();
-        if (latest.size > MAX_BUNDLE_ENTRY_BYTES) throw new Error('Existing document exceeds its size limit.');
-        const beforeCommit = await computeContentHash(await latest.text());
-        if (beforeCommit !== expectedHash) {
+        const latest = await readCommittedWebFile(again.entry, again.handle);
+        if (latest.actualHash !== committedHash) {
           await writable.abort();
-          return { status: 'conflict' as const, actualHash: beforeCommit };
+          return { status: 'conflict' as const, actualHash: latest.actualHash };
         }
         await writable.close();
-        return { status: 'saved' as const, hash: await computeContentHash(content) };
-      } catch (error) { await writable.abort().catch(() => {}); throw error; }
+        return { status: 'saved' as const, hash: savedHash };
+      } catch (error) {
+        await writable?.abort().catch(() => {});
+        if (placeholder) await removeEmptyPlaceholder(placeholder);
+        throw error;
+      }
     });
   },
 
@@ -902,8 +979,8 @@ export const webFsAdapter: LinguaAPI['fs'] & DocumentWriteBridge = {
       // An existing entry is left untouched and reported as not created.
       if (handle) return false;
     } catch {
-      // resolveHandle throws on traversal; fall through to write so the
-      // user-facing failure is consistent (write returns false).
+      // Traversal or a failed lookup: writing here could truncate a file that exists.
+      return false;
     }
     return webFsAdapter.write(rootId, relativePath, '');
   },

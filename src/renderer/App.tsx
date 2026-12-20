@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { useTranslation } from 'react-i18next';
 import { AppLayout } from './components/Layout';
 import { AppOverlays } from './components/AppOverlays';
 import { AiExplainCodeHost } from './components/AI/AiExplainCodeHost';
@@ -14,8 +13,8 @@ import { NetworkAskDialog } from './components/NetworkAsk/NetworkAskDialog';
 import { LiveAnnouncer } from './components/a11y/LiveAnnouncer';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FileSaveConflictHost } from './components/Editor/FileSaveConflictHost';
-import { SafeModeRecoveryNotice } from './components/SafeModeRecoveryNotice';
-import { isFactoryMode, isSafeMode } from './utils/safeBoot';
+import { FactoryRecoveryNotice, SafeModeRecoveryNotice } from './components/SafeModeRecoveryNotice';
+import { isSafeMode } from './utils/safeBoot';
 import { setGlobalErrorTelemetryReporter } from './utils/globalErrorListeners';
 import { WebUpdateBanner } from './components/WebUpdateBanner';
 import type { DeveloperUtilityId } from './data/developerUtilityCatalog';
@@ -61,24 +60,6 @@ import { useUIStore } from './stores/uiStore';
 import { useUpdateStore } from './stores/updateStore';
 import { desktopSmokeEnabled } from './utils/desktopSmoke';
 import { toggleExplorerOrToolList } from './utils/explorerToggle';
-
-function FactoryRecoveryNotice() {
-  const { t } = useTranslation();
-  const [visible] = useState(() => isFactoryMode());
-
-  if (!visible) return null;
-
-  return (
-    <aside
-      role="status"
-      data-testid="factory-recovery-notice"
-      className="fixed left-1/2 top-4 z-[70] w-[min(42rem,calc(100vw-2rem))] -translate-x-1/2 rounded-2xl border border-warning/60 bg-background-elevated px-4 py-3 shadow-e3 shadow-black/30"
-    >
-      <p className="text-body font-semibold text-foreground">{t('recovery.factoryNotice.title')}</p>
-      <p className="mt-1 text-body leading-6 text-muted">{t('recovery.factoryNotice.body')}</p>
-    </aside>
-  );
-}
 
 function AppChrome({
   overlay,

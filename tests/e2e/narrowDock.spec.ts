@@ -190,3 +190,26 @@ for (const language of ['en', 'es'] as const) {
     expect(errors).toEqual([]);
   });
 }
+
+test('a drag from the edge of the dock handle can shut and reopen the dock in one gesture', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await seedSession(page, {
+    language: 'en',
+    restoreSessionMode: 'always',
+    savedTabs: [{ name: 'hot.js', language: 'javascript', content: 'console.log(1)' }],
+  });
+  await gotoApp(page);
+  const dockHeight = () => page.getByTestId('console-panel').evaluate(el => el.getBoundingClientRect().height);
+  await expect.poll(dockHeight).toBeGreaterThan(100);
+  const handle = (await page.getByTestId('dock-separator').boundingBox())!;
+  // Inside the widened hit region but outside the handle element itself.
+  const x = handle.x + handle.width / 2;
+  const y = handle.y + handle.height + 3;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, 795, { steps: 12 });
+  await page.mouse.move(x, y - 120, { steps: 12 });
+  await page.mouse.up();
+  await expect.poll(dockHeight).toBeGreaterThan(100);
+  expect(await page.evaluate(() => localStorage.getItem('lingua-ui:dock-resized'))).toBe('true');
+});
