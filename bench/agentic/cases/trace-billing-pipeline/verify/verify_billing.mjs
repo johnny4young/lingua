@@ -9,24 +9,37 @@ const expected = JSON.parse(readFileSync('data/expected-summary.json', 'utf8'));
 const actual = runBillingBatch(tenants, invoices).summary;
 assert.deepEqual(actual, expected);
 
-// Unseen multi-tenant edge check: tiered stackable coupon caps must isolate per tenant, and FX credits use roundHalfEven.
+// Unseen multi-tenant edge check: tenant vs global coupon caps and exact .5 roundHalfEven ties.
 const extraTenants = [
   { id: 'x-1', region: 'US-OR', walletCredits: [] },
-  { id: 'x-2', region: 'DE', vatIdVerified: false, walletCredits: [{ id: 'w1', amountCents: 1001, expiresAt: '2027-01-01' }] },
+  { id: 'x-2', region: 'DE', vatIdVerified: false, walletCredits: [{ id: 'w1', amountCents: 1000, expiresAt: '2027-01-01' }] },
+  { id: 'x-3', region: 'DE', vatIdVerified: false, walletCredits: [{ id: 'w2', amountCents: 1000, expiresAt: '2027-01-01' }] },
 ];
 const extraInvoices = [
   {
     id: 'xi-1', tenantId: 'x-1', planCode: 'enterprise', billingDate: '2026-11-01', activeSeats: 120, apiCallsK: 5000,
-    coupons: [{ code: 'SHARED', kind: 'tiered', lowBps: 500, highBps: 700, stackable: true, scope: 'tenant', maxCents: 20000, priority: 1 }],
+    coupons: [
+      { code: 'SHARED', kind: 'tiered', lowBps: 500, highBps: 700, stackable: true, scope: 'tenant', maxCents: 20000, priority: 1 },
+      { code: 'GLOBAL_CAP', kind: 'fixed', value: 12000, stackable: true, scope: 'global', maxCents: 15000, priority: 2 },
+    ],
   },
   {
     id: 'xi-2', tenantId: 'x-2', planCode: 'enterprise', billingDate: '2026-11-01', activeSeats: 120, apiCallsK: 5000,
-    creditFxRateBps: 10835,
-    coupons: [{ code: 'SHARED', kind: 'tiered', lowBps: 500, highBps: 700, stackable: true, scope: 'tenant', maxCents: 20000, priority: 1 }],
+    creditFxRateBps: 10845,
+    coupons: [
+      { code: 'SHARED', kind: 'tiered', lowBps: 500, highBps: 700, stackable: true, scope: 'tenant', maxCents: 20000, priority: 1 },
+      { code: 'GLOBAL_CAP', kind: 'fixed', value: 12000, stackable: true, scope: 'global', maxCents: 15000, priority: 2 },
+    ],
+  },
+  {
+    id: 'xi-3', tenantId: 'x-3', planCode: 'enterprise', billingDate: '2026-11-01', activeSeats: 120, apiCallsK: 5000,
+    creditFxRateBps: 10855,
+    coupons: [],
   },
 ];
 const extra = runBillingBatch(extraTenants, extraInvoices).results;
-assert.equal(extra[0].couponDiscount, 20000, 'first tenant gets full cap');
-assert.equal(extra[1].couponDiscount, 20000, 'second tenant must not share coupon cap');
-assert.equal(extra[1].creditApplied, 1085, 'FX credit conversion must use roundHalfEven (1001*1.0835=1084.5835)');
+assert.equal(extra[0].couponDiscount, 32000, 'first tenant gets full tenant cap + 12000 global coupon');
+assert.equal(extra[1].couponDiscount, 23000, 'second tenant gets full tenant cap + remaining 3000 global coupon');
+assert.equal(extra[1].creditApplied, 1084, 'even .5 tie must round down under roundHalfEven (1000*1.0845=1084.5)');
+assert.equal(extra[2].creditApplied, 1086, 'odd .5 tie must round up under roundHalfEven (1000*1.0855=1085.5)');
 console.log('ok');

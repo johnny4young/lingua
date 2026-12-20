@@ -412,10 +412,42 @@ function readRecords(files, label) {
   return records;
 }
 
+function loadHomeCourtIds() {
+  try {
+    return new Set(loadCases(casesDir).filter(item => item.homeCourt === true).map(item => item.id));
+  } catch {
+    return new Set();
+  }
+}
+
+function isHomeCourtRecord(record, homeCourtIds) {
+  return record.homeCourt === true || (record.homeCourt === undefined && homeCourtIds.has(record.case));
+}
+
+function warnMixedIsolation(records) {
+  const isolationsByAgent = new Map();
+  for (const record of records) {
+    const key = record.agent;
+    if (!isolationsByAgent.has(key)) isolationsByAgent.set(key, new Set());
+    isolationsByAgent.get(key).add(record.isolation ?? 0);
+  }
+  for (const [agent, versions] of isolationsByAgent) {
+    if (versions.size > 1) {
+      console.warn(
+        `bench-agentic: warning: mixing isolation versions (${[...versions].sort((a, b) => a - b).join(', ')}) for ${agent}; do not compare pre- and post-isolation runs.`
+      );
+    }
+  }
+}
+
 function printSummaryTable(rows, heading) {
   const format = value => (value === null ? '—' : Number.isInteger(value) ? String(value) : value.toFixed(1));
-  const formatRange = (med, min, max) =>
-    med === null ? '—' : min === max ? format(med) : `${format(med)} (${format(min)}–${format(max)})`;
+  const formatRange = (med, min, max) => {
+    if (med === null) return '—';
+    const minText = format(min);
+    const maxText = format(max);
+    return minText === maxText ? format(med) : `${format(med)} (${minText}–${maxText})`;
+  };
   if (heading) console.log(`\n${heading}`);
   console.log('\n| agent | condition | runs | success | tool calls | input tokens | output tokens | seconds | used lingua | used mcp |');
   console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
@@ -431,50 +463,47 @@ function printSummaryTable(rows, heading) {
 
 function report(files) {
   const records = readRecords(files, 'report');
+  const homeCourtIds = loadHomeCourtIds();
   const contaminatedCount = records.filter(record => record.contaminated === true).length;
   const clean = records.filter(record => record.contaminated !== true);
   if (clean.length === 0) fail(`all ${records.length} record(s) were excluded as contaminated`);
-  const isolationsByAgent = new Map();
-  for (const record of clean) {
-    const key = record.agent;
-    if (!isolationsByAgent.has(key)) isolationsByAgent.set(key, new Set());
-    isolationsByAgent.get(key).add(record.isolation ?? 0);
-  }
-  for (const [agent, versions] of isolationsByAgent) {
-    if (versions.size > 1) {
-      console.warn(
-        `bench-agentic: warning: mixing isolation versions (${[...versions].sort((a, b) => a - b).join(', ')}) for ${agent}; do not compare pre- and post-isolation runs.`
-      );
-    }
-  }
+  warnMixedIsolation(clean);
   if (contaminatedCount > 0) {
     console.warn(`bench-agentic: excluded ${contaminatedCount} contaminated run(s) from summary.`);
   }
-  const general = clean.filter(record => record.homeCourt !== true);
-  const homeCourt = clean.filter(record => record.homeCourt === true);
-  if (general.length > 0) printSummaryTable(summarize(general));
+  const general = clean.filter(record => !isHomeCourtRecord(record, homeCourtIds));
+  const homeCourt = clean.filter(record => isHomeCourtRecord(record, homeCourtIds));
+  if (general.length > 0) printSummaryTable(summarize(general), homeCourt.length > 0 ? '### General cases' : undefined);
   if (homeCourt.length > 0) printSummaryTable(summarize(homeCourt), '### Home-court cases (contract regressions)');
 }
 
 function qualify(files) {
   const records = readRecords(files, 'qualify');
-  const contaminatedCount = records.filter(record => record.contaminated === true).length;
+  const homeCourtIds = loadHomeCourtIds();
+  const shellRecords = records.filter(record => record.condition === 'shell' && !isHomeCourtRecord(record, homeCourtIds));
+  const contaminatedCount = shellRecords.filter(record => record.contaminated === true).length;
   if (contaminatedCount > 0) {
-    console.warn(`bench-agentic: excluded ${contaminatedCount} contaminated run(s) from qualification.`);
+    console.warn(`bench-agentic: excluded ${contaminatedCount} contaminated shell run(s) from qualification.`);
   }
-  const results = evaluateQualification(records);
-  if (results.length === 0) fail('no clean shell records to qualify');
+  warnMixedIsolation(shellRecords.filter(record => record.contaminated !== true));
+  const results = evaluateQualification(records, { homeCourtIds });
+  if (results.length === 0) fail('no clean non-homeCourt shell records to qualify');
   const fmt = value => (value === null ? '—' : Number.isInteger(value) ? String(value) : value.toFixed(1));
+  const fmtCalls = (med, min, max) => {
+    const minText = fmt(min);
+    const maxText = fmt(max);
+    return minText === maxText ? fmt(med) : `${fmt(med)} (${minText}–${maxText})`;
+  };
   console.log('\n| case | agents | hard | status |');
   console.log('| --- | --- | --- | --- |');
   for (const entry of results) {
-    const summary = entry.agents
-      .map(
-        a =>
-          `${a.agent}: ${a.passed}/${a.runs} calls ${fmt(a.medianToolCalls)} (${fmt(a.minToolCalls)}–${fmt(a.maxToolCalls)})${a.hard ? '*' : ''}`
-      )
-      .join('; ');
-    console.log(`| ${entry.caseId} | ${summary} | ${entry.hardAgents}/${entry.agents.length} | ${entry.qualified ? 'QUALIFIED' : 'TOO_EASY'} |`);
+    const summary =
+      entry.agents.length === 0
+        ? '—'
+        : entry.agents
+            .map(a => `${a.agent}: ${a.passed}/${a.runs} calls ${fmtCalls(a.medianToolCalls, a.minToolCalls, a.maxToolCalls)}${a.hard ? '*' : ''}`)
+            .join('; ');
+    console.log(`| ${entry.caseId} | ${summary} | ${entry.hardAgents}/${entry.agents.length} | ${entry.status} |`);
   }
   if (results.some(entry => !entry.qualified)) process.exitCode = 1;
 }

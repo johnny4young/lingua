@@ -25,7 +25,7 @@ export const DEFAULT_CONDITIONS = ['shell', 'lingua'];
 export const CONDITIONS = ['shell', 'lingua', 'lingua-forced'];
 export const FORCED_HINT =
   ' Before changing code, use the Lingua CLI (the lingua-verify skill; for JavaScript or TypeScript, `lingua trace <entry> --json`) to see what the program actually does.';
-export const withLingua = condition => condition !== 'shell';
+export const withLingua = condition => condition === 'lingua' || condition === 'lingua-forced';
 const DEFAULT_AGY_MODEL = 'gemini-4-neon-medium';
 // A case that starts a local server sets "ephemeralPort": true; every run's work tree then gets
 // its own free port in place of this token, so a server left over from an earlier run never answers.
@@ -821,8 +821,9 @@ export function detectContamination({ agent, stdout, binDir, realHome = os.homed
 }
 
 function median(values) {
-  if (values.length === 0) return null;
-  const sorted = [...values].sort((left, right) => left - right);
+  const clean = values.filter(value => typeof value === 'number' && Number.isFinite(value));
+  if (clean.length === 0) return null;
+  const sorted = clean.sort((left, right) => left - right);
   const middle = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle];
 }
@@ -846,7 +847,7 @@ export function summarize(records) {
     .map(([key, rows]) => {
       const [agent, condition] = key.split('\u0000');
       const inputTokens = rows.map(row => row.inputTokens);
-      const seconds = rows.map(row => row.durationMs / 1000);
+      const seconds = rows.map(row => (typeof row.durationMs === 'number' ? row.durationMs / 1000 : null));
       const tokenRange = finiteRange(inputTokens);
       const secondRange = finiteRange(seconds);
       return {
@@ -870,18 +871,22 @@ export function summarize(records) {
 }
 
 /**
- * Qualification gate: a case qualifies for a decision suite when, on clean `shell` runs,
- * at least `minAgents` agents score `<= maxSuccessRate` or have median tool calls `>= minMedianToolCalls`.
+ * Qualification gate: a case qualifies for a decision suite when, on clean non-error `shell`
+ * runs, at least `minAgents` agents with `>= minRuns` runs score `<= maxSuccessRate` or have
+ * median tool calls `>= minMedianToolCalls`.
  */
 export function evaluateQualification(
   records,
-  { minAgents = 2, maxSuccessRate = 2 / 3, minMedianToolCalls = 8 } = {}
+  { minAgents = 2, minRuns = 3, maxSuccessRate = 2 / 3, minMedianToolCalls = 8, homeCourtIds = new Set() } = {}
 ) {
+  const isHomeCourt = record =>
+    record.homeCourt === true || (record.homeCourt === undefined && homeCourtIds.has(record.case));
   const byCase = new Map();
   for (const record of records) {
-    if (record.contaminated === true || record.condition !== 'shell' || record.homeCourt === true) continue;
+    if (record.condition !== 'shell' || isHomeCourt(record)) continue;
     const caseId = record.case;
     if (!byCase.has(caseId)) byCase.set(caseId, new Map());
+    if (record.contaminated === true || record.agentError === true || record.timedOut === true) continue;
     const byAgent = byCase.get(caseId);
     if (!byAgent.has(record.agent)) byAgent.set(record.agent, []);
     byAgent.get(record.agent).push(record);
@@ -897,7 +902,10 @@ export function evaluateQualification(
           const toolCalls = rows.map(row => row.toolCalls);
           const medianToolCalls = median(toolCalls);
           const range = finiteRange(toolCalls);
-          const hard = successRate <= maxSuccessRate || (medianToolCalls ?? 0) >= minMedianToolCalls;
+          const hasMinRuns = rows.length >= minRuns;
+          const hard =
+            hasMinRuns &&
+            (successRate <= maxSuccessRate || (medianToolCalls !== null && medianToolCalls >= minMedianToolCalls));
           return {
             agent,
             runs: rows.length,
@@ -910,6 +918,18 @@ export function evaluateQualification(
           };
         });
       const hardAgents = agents.filter(entry => entry.hard).length;
-      return { caseId, agents, hardAgents, qualified: hardAgents >= minAgents };
+      const enoughRunAgents = agents.filter(entry => entry.runs >= minRuns).length;
+      const qualified = hardAgents >= minAgents;
+      const status =
+        agents.length === 0
+          ? 'NO_CLEAN_RUNS'
+          : qualified
+            ? 'QUALIFIED'
+            : agents.length < minAgents
+              ? 'NEEDS_AGENTS'
+              : enoughRunAgents < minAgents
+                ? 'INSUFFICIENT_DATA'
+                : 'TOO_EASY';
+      return { caseId, agents, hardAgents, qualified, status };
     });
 }

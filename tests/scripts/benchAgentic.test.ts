@@ -1205,6 +1205,8 @@ describe('agentic benchmark CLI', () => {
     expect(withLingua('shell')).toBe(false);
     expect(withLingua('lingua')).toBe(true);
     expect(withLingua('lingua-forced')).toBe(true);
+    expect(withLingua('unknown-condition')).toBe(false);
+    expect(withLingua(undefined)).toBe(false);
 
     const claudeForced = agentCommand({
       agent: 'claude',
@@ -1215,6 +1217,33 @@ describe('agentic benchmark CLI', () => {
       bare: false,
     });
     expect(claudeForced.args).toContain('--plugin-dir');
+
+    const openAiForced = agentCommand({
+      agent: 'openai-compat',
+      condition: 'lingua-forced',
+      prompt: 'Fix it',
+      workDir: '/w',
+      skillsDir: '/skills',
+      model: 'local',
+      baseUrl: 'http://127.0.0.1:8000/v1',
+      apiKeyEnv: 'OPENAI_API_KEY',
+      openAiAgentScript: '/agent.mjs',
+    });
+    expect(openAiForced.args).toContain('--skill-file');
+
+    const wbCase = loadCases(path.join(repoRoot, 'bench/agentic/cases')).find(item => item.workbench === true)!;
+    expect(stagedFolders(wbCase, 'shell').some(folder => folder.endsWith('evidence'))).toBe(true);
+    expect(stagedFolders(wbCase, 'lingua-forced').some(folder => folder.endsWith('evidence'))).toBe(false);
+
+    const nullDurationSummary = summarize([
+      { agent: 'codex', condition: 'shell', success: true, toolCalls: 4, inputTokens: 100, outputTokens: 10, durationMs: null, linguaCalls: 0, mcpCalls: 0 },
+      { agent: 'codex', condition: 'shell', success: true, toolCalls: 6, inputTokens: 300, outputTokens: 20, durationMs: 4000, linguaCalls: 0, mcpCalls: 0 },
+    ])[0]!;
+    expect(nullDurationSummary.minInputTokens).toBe(100);
+    expect(nullDurationSummary.maxInputTokens).toBe(300);
+    expect(nullDurationSummary.minSeconds).toBe(4);
+    expect(nullDurationSummary.maxSeconds).toBe(4);
+    expect(nullDurationSummary.medianSeconds).toBe(4);
 
     const root = tempCases();
     const badCaseDir = path.join(root, 'bad-hc');
@@ -1241,34 +1270,98 @@ describe('agentic benchmark CLI', () => {
     const qual = evaluateQualification([
       row('hard-a', 'claude', 'shell', false, 6),
       row('hard-a', 'claude', 'shell', true, 6),
+      row('hard-a', 'claude', 'shell', true, 6),
+      row('hard-a', 'codex', 'shell', true, 8),
+      row('hard-a', 'codex', 'shell', true, 8),
       row('hard-a', 'codex', 'shell', true, 9),
-      row('hard-a', 'codex', 'shell', true, 10),
+      row('easy-b', 'claude', 'shell', true, 3),
+      row('easy-b', 'claude', 'shell', true, 3),
       row('easy-b', 'claude', 'shell', true, 3),
       row('easy-b', 'codex', 'shell', true, 4),
+      row('easy-b', 'codex', 'shell', true, 4),
+      row('easy-b', 'codex', 'shell', true, 4),
       row('easy-b', 'codex', 'shell', false, 20, { contaminated: true }),
-    ]);
-    expect(qual.find(entry => entry.caseId === 'hard-a')?.qualified).toBe(true);
-    expect(qual.find(entry => entry.caseId === 'easy-b')?.qualified).toBe(false);
+      row('all-cont', 'claude', 'shell', false, 10, { contaminated: true }),
+      row('low-reps', 'claude', 'shell', false, 0),
+      row('low-reps', 'codex', 'shell', false, 0),
+      row('err-case', 'claude', 'shell', false, 0, { agentError: true }),
+      row('legacy-hc', 'claude', 'shell', false, 2),
+      row('legacy-hc', 'codex', 'shell', false, 2),
+    ], { homeCourtIds: new Set(['legacy-hc']) });
+    expect(qual.find(entry => entry.caseId === 'hard-a')?.status).toBe('QUALIFIED');
+    expect(qual.find(entry => entry.caseId === 'easy-b')?.status).toBe('TOO_EASY');
+    expect(qual.find(entry => entry.caseId === 'all-cont')).toMatchObject({ qualified: false, status: 'NO_CLEAN_RUNS', agents: [] });
+    expect(qual.find(entry => entry.caseId === 'low-reps')).toMatchObject({ qualified: false, status: 'INSUFFICIENT_DATA', hardAgents: 0 });
+    expect(qual.find(entry => entry.caseId === 'err-case')).toMatchObject({ qualified: false, status: 'NO_CLEAN_RUNS' });
+    expect(qual.find(entry => entry.caseId === 'legacy-hc')).toBeUndefined();
+
+    const nullMedian = evaluateQualification(
+      [
+        row('null-calls', 'claude', 'shell', true, 0, { toolCalls: null }),
+        row('null-calls', 'claude', 'shell', true, 0, { toolCalls: null }),
+        row('null-calls', 'claude', 'shell', true, 0, { toolCalls: null }),
+      ],
+      { minAgents: 1, minMedianToolCalls: 0 }
+    );
+    expect(nullMedian[0]?.qualified).toBe(false);
 
     const hardFile = path.join(root, 'hard.jsonl');
     writeFileSync(
       hardFile,
       jsonl(
         row('hard-a', 'claude', 'shell', false, 5),
+        row('hard-a', 'claude', 'shell', true, 6),
+        row('hard-a', 'claude', 'shell', true, 7),
+        row('hard-a', 'codex', 'shell', true, 8),
+        row('hard-a', 'codex', 'shell', true, 8),
         row('hard-a', 'codex', 'shell', true, 9),
-        row('hc-a', 'claude', 'shell', false, 3, { homeCourt: true })
+        row('hc-a', 'claude', 'shell', false, 3, { homeCourt: true }),
+        row('hard-a', 'claude', 'lingua', false, 3, { contaminated: true })
       )
     );
     const qualOk = spawnSync(process.execPath, [script, 'qualify', hardFile], { encoding: 'utf8' });
     expect(qualOk.status).toBe(0);
     expect(qualOk.stdout).toContain('QUALIFIED');
+    expect(qualOk.stdout).not.toContain('hc-a');
+    expect(qualOk.stderr).not.toContain('contaminated');
 
     const rep = spawnSync(process.execPath, [script, 'report', hardFile], { encoding: 'utf8' });
     expect(rep.status).toBe(0);
+    expect(rep.stdout).toContain('### General cases');
     expect(rep.stdout).toContain('### Home-court cases (contract regressions)');
+    expect(rep.stdout).toContain('600 (500–700)');
+
+    const oneAgentFile = path.join(root, 'one-agent.jsonl');
+    writeFileSync(
+      oneAgentFile,
+      jsonl(
+        row('hard-a', 'claude', 'shell', false, 10),
+        row('hard-a', 'claude', 'shell', false, 10),
+        row('hard-a', 'claude', 'shell', false, 10)
+      )
+    );
+    const qualOne = spawnSync(process.execPath, [script, 'qualify', oneAgentFile], { encoding: 'utf8' });
+    expect(qualOne.status).toBe(1);
+    expect(qualOne.stdout).toContain('NEEDS_AGENTS');
+
+    const hcOnlyFile = path.join(root, 'hc-only.jsonl');
+    writeFileSync(hcOnlyFile, jsonl(row('hc-a', 'claude', 'shell', false, 3, { homeCourt: true })));
+    const qualHcOnly = spawnSync(process.execPath, [script, 'qualify', hcOnlyFile], { encoding: 'utf8' });
+    expect(qualHcOnly.status).toBe(1);
+    expect(qualHcOnly.stderr).toContain('no clean non-homeCourt shell records to qualify');
 
     const easyFile = path.join(root, 'easy.jsonl');
-    writeFileSync(easyFile, jsonl(row('easy-b', 'claude', 'shell', true, 3), row('easy-b', 'codex', 'shell', true, 4)));
+    writeFileSync(
+      easyFile,
+      jsonl(
+        row('easy-b', 'claude', 'shell', true, 3),
+        row('easy-b', 'claude', 'shell', true, 3),
+        row('easy-b', 'claude', 'shell', true, 3),
+        row('easy-b', 'codex', 'shell', true, 4),
+        row('easy-b', 'codex', 'shell', true, 4),
+        row('easy-b', 'codex', 'shell', true, 4)
+      )
+    );
     const qualFail = spawnSync(process.execPath, [script, 'qualify', easyFile], { encoding: 'utf8' });
     expect(qualFail.status).toBe(1);
     expect(qualFail.stdout).toContain('TOO_EASY');

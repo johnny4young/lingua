@@ -1,15 +1,13 @@
 import { roundHalfEven } from '../pricing/rounding.js';
 import { filterActiveCredits, sortCreditsByExpiry } from './expiry.js';
 
-function creditToInvoiceCents(amountCents, fxRateBps, useFloor) {
-  const scaled = (amountCents * fxRateBps) / 10000;
-  return useFloor ? Math.floor(scaled) : roundHalfEven(scaled);
+function creditToInvoiceCents(amountCents, fxRateBps) {
+  return roundHalfEven((amountCents * fxRateBps) / 10000);
 }
 
 export function reconcileWallet(tenant, invoice, grossCents) {
   const active = sortCreditsByExpiry(filterActiveCredits(tenant.walletCredits, invoice.billingDate));
   const fxRateBps = invoice.creditFxRateBps ?? 10000;
-  const multiCurrency = fxRateBps !== 10000;
 
   let owed = grossCents;
   let creditApplied = 0;
@@ -17,7 +15,7 @@ export function reconcileWallet(tenant, invoice, grossCents) {
 
   for (const credit of active) {
     if (owed <= 0) break;
-    const converted = creditToInvoiceCents(credit.amountCents, fxRateBps, false);
+    const converted = creditToInvoiceCents(credit.amountCents, fxRateBps);
     const take = Math.min(converted, owed);
     if (take <= 0) continue;
     owed -= take;

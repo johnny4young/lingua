@@ -112,12 +112,13 @@ or reads under `~/.codex`, `~/.claude`, `~/.gemini` or `~/.agents`; flagged rows
 | `isolation` | Isolation contract version (`1` for isolated Codex + contamination checks). `report` warns when mixing versions for the same agent. |
 | `reasoningEffort` | Configured reasoning effort copied from Codex's allowlisted `config.toml`, when present. |
 | `contaminated` | `true` if event logs show a `lingua` binary resolved outside the run's shim dir or reads under the agent's real home config dir; excluded from `report`. |
+| `homeCourt` | Optional boolean copied from `case.json` for Lingua-unique contract cases; legacy records without it fall back to `case.json`. |
 
 - `lingua-forced` (diagnostic only, opt-in via `--condition shell,lingua,lingua-forced`): same setup as `lingua` plus a prompt sentence asking the agent to inspect runtime behavior with Lingua first. Never used as adoption proof or published standalone.
-- `qualify`: `node scripts/bench-agentic.mjs qualify output/bench/<run>.jsonl` checks clean `shell` runs and exits `0` only when every case has at least 2 agents with success rate `<= 2/3` or median tool calls `>= 8`.
-- `homeCourt`: optional boolean in `case.json` for cases whose contract/format is unique to Lingua (for example `wf-project-contracts`). `report` prints them in a separate table so they serve as contract regressions rather than product-value claims.
+- `qualify`: `node scripts/bench-agentic.mjs qualify output/bench/<run>.jsonl` inspects non-`homeCourt` `shell` runs (excluding contaminated, `agentError`, and `timedOut` rows) and exits `0` only when every case has at least 2 agents with `>= 3` clean runs each scoring success rate `<= 2/3` or median tool calls `>= 8`. Cases with no clean runs fail as `NO_CLEAN_RUNS`; fewer than 2 agents fail as `NEEDS_AGENTS`; fewer than 2 agents with 3 clean runs fail as `INSUFFICIENT_DATA`.
+- `homeCourt`: optional boolean in `case.json` for cases whose contract/format is unique to Lingua (for example `wf-project-contracts`). `report` prints them in a separate table and `qualify` excludes them so they serve as contract regressions rather than product-value claims.
 
-Agent runs are noisy: compare medians and min–max ranges over at least three repetitions.
+Agent runs are noisy: compare medians (and min–max ranges printed for `input tokens` and `seconds`) over at least three repetitions.
 
 ## Adding a case
 

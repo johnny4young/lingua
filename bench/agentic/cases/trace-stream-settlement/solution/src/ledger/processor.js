@@ -2,6 +2,28 @@ import { toSettlementCents, setFxRate } from '../fx/converter.js';
 import { reserveHoldCents, releaseAllowed } from '../reserve/policy.js';
 import { captureFeeCents, chargebackFeeCents } from '../fees/schedule.js';
 
+const pendingBooks = new WeakMap();
+
+function getPendingBook(merchant) {
+  let book = pendingBooks.get(merchant);
+  if (!book) {
+    book = { fixedCents: 0, floatingByCurrency: new Map() };
+    pendingBooks.set(merchant, book);
+  }
+  return book;
+}
+
+function recomputePendingRefundCents(merchant, fxBook) {
+  const book = pendingBooks.get(merchant);
+  if (!book) return;
+  let total = book.fixedCents;
+  for (const [currency, originalCents] of book.floatingByCurrency) {
+    const rate = fxBook[currency] ?? 10000;
+    total += Math.round((originalCents * rate) / 10000);
+  }
+  merchant.pendingRefundCents = total;
+}
+
 export function initMerchantState(id, tier, reserveBps) {
   return {
     id,
@@ -14,19 +36,16 @@ export function initMerchantState(id, tier, reserveBps) {
     reserveCents: 0,
     payoutCents: 0,
     pendingRefundCents: 0,
-    lastFxRateBps: 10000,
   };
 }
 
 export function applyEvent(event, merchants, fxBook, captures) {
   if (event.type === 'fx_adjust') {
-    const oldRate = fxBook[event.currency] ?? 10000;
     setFxRate(fxBook, event.currency, event.rateBps);
-    if (oldRate > 0) {
-      for (const m of merchants.values()) {
-        if (m.pendingRefundCents > 0) {
-          m.pendingRefundCents = Math.round((m.pendingRefundCents * event.rateBps) / oldRate);
-        }
+    for (const m of merchants.values()) {
+      const book = pendingBooks.get(m);
+      if (book && book.floatingByCurrency.has(event.currency)) {
+        recomputePendingRefundCents(m, fxBook);
       }
     }
     return;
@@ -64,7 +83,13 @@ export function applyEvent(event, merchants, fxBook, captures) {
     cap.refundedCents += refundSettled;
     m.refundCents += refundSettled;
     if (event.deferred) {
-      m.pendingRefundCents += refundSettled;
+      const book = getPendingBook(m);
+      if (event.settleAtCaptureRate) {
+        book.fixedCents += refundSettled;
+      } else {
+        book.floatingByCurrency.set(cap.currency, (book.floatingByCurrency.get(cap.currency) ?? 0) + event.amountCents);
+      }
+      recomputePendingRefundCents(m, fxBook);
       if (m.reserveCents >= Math.round(refundSettled / 2)) {
         m.reserveCents -= Math.round(refundSettled / 2);
       }
