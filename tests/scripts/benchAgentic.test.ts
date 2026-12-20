@@ -38,6 +38,7 @@ import {
   prepareCodexEnv,
   stagedFolders,
   summarize,
+  validateCodexSetup,
   verifyCodexAuthLink,
 } from '../../scripts/lib/benchAgentic.mjs';
 import { disposeBenchMcpBundle, startBenchMcpFixture } from '../../scripts/lib/benchMcpFixture.mjs';
@@ -429,7 +430,7 @@ describe('agentic benchmark commands', () => {
     const withKeyAndLogin = prepareCodexEnv(tempCases(), binDir, {
       realHome,
       sourceCodexHome: sourceCodex,
-      env: { OPENAI_API_KEY: 'sk-test' },
+      env: { CODEX_API_KEY: 'sk-test' },
     });
     expect(withKeyAndLogin.authMode).toBe('symlink');
     const keyOnlySource = path.join(tempCases(), '.codex');
@@ -437,7 +438,7 @@ describe('agentic benchmark commands', () => {
     const withKey = prepareCodexEnv(tempCases(), binDir, {
       realHome,
       sourceCodexHome: keyOnlySource,
-      env: { OPENAI_API_KEY: 'sk-test' },
+      env: { CODEX_API_KEY: 'sk-test' },
     });
     expect(withKey.authMode).toBe('env');
     expect(withKey.authSymlinkPath).toBeNull();
@@ -469,7 +470,23 @@ describe('agentic benchmark commands', () => {
     const emptySource = path.join(tempCases(), '.codex');
     mkdirSync(emptySource, { recursive: true });
     expect(() => prepareCodexEnv(tempCases(), binDir, { realHome, sourceCodexHome: emptySource, env: {} })).toThrow(
-      /no OPENAI_API_KEY\/CODEX_API_KEY/i
+      /CODEX_API_KEY is not set/i
+    );
+    // codex exec ignores OPENAI_API_KEY, so it cannot stand in for a login.
+    expect(() => validateCodexSetup({ realHome, sourceCodexHome: emptySource, env: { OPENAI_API_KEY: 'sk-test' } })).toThrow(
+      /CODEX_API_KEY is not set/i
+    );
+    const providerSetup = (toml: string) => {
+      const source = path.join(tempCases(), '.codex');
+      mkdirSync(source, { recursive: true });
+      writeFileSync(path.join(source, 'config.toml'), toml);
+      return () => validateCodexSetup({ realHome, sourceCodexHome: source, env: {} });
+    };
+    // Built-in local providers have no table, and custom tables default to no OpenAI login.
+    expect(providerSetup('model_provider = "ollama"\n')().authMode).toBe('env');
+    expect(providerSetup('model_provider = "local"\n[model_providers.local]\nbase_url = "http://127.0.0.1:1/v1"\n')().authMode).toBe('env');
+    expect(providerSetup('model_provider = "corp"\n[model_providers.corp]\nrequires_openai_auth = true\n')).toThrow(
+      /CODEX_API_KEY is not set/i
     );
   });
 
@@ -487,7 +504,7 @@ describe('agentic benchmark commands', () => {
     const prepared = prepareCodexEnv(root, benchBin, {
       realHome: root,
       sourceCodexHome: path.join(root, 'missing-codex'),
-      env: { OPENAI_API_KEY: 'sk-test' },
+      env: { CODEX_API_KEY: 'sk-test' },
     });
     const probe = spawnSync('/bin/zsh', ['-lc', 'which lingua && lingua'], {
       env: { ...process.env, ZDOTDIR: prepared.zdotdir, PATH: `${conflictBin}${path.delimiter}${process.env.PATH ?? ''}` },
@@ -957,6 +974,19 @@ describe('agentic benchmark summary', () => {
       reasons: [],
     });
 
+    // Codex wraps every command in a quoted login-shell body.
+    const codexReasons = (command: string, aggregated_output = '') =>
+      detectContamination({
+        agent: 'codex',
+        stdout: jsonl({ type: 'item.completed', item: { type: 'command_execution', command, aggregated_output } }),
+        binDir,
+        realHome,
+      }).reasons;
+    expect(codexReasons("/bin/zsh -lc '/opt/homebrew/bin/lingua verify'")).toEqual(['external-lingua:/opt/homebrew/bin/lingua']);
+    expect(codexReasons(`/bin/zsh -lc 'cat "$HOME"/.codex/config.toml'`)).toEqual(['real-home-access:$HOME"/.codex']);
+    expect(codexReasons("/bin/zsh -lc 'ls ~/.agents/skills'")).toEqual(['real-home-access:~/.agents']);
+    expect(codexReasons('find /opt/homebrew -type f -name lingua', '/opt/homebrew/bin/lingua\n')).toEqual([]);
+
     const codexLeak = jsonl(
       {
         type: 'item.completed',
@@ -1057,23 +1087,21 @@ describe('agentic benchmark CLI', () => {
     expect(result.stderr).toContain('run openai-compat on its own');
   });
 
-  it.skipIf(process.platform === 'win32')('keeps the run directory when Codex replaces the auth.json symlink', () => {
+  // Runs one Codex case through the CLI with `codexBody` as the fake codex script.
+  const runFakeCodex = (codexBody: string) => {
     const root = tempCases();
     const fakeBin = path.join(root, 'bin');
     const codexHome = path.join(root, 'home/.codex');
     mkdirSync(fakeBin, { recursive: true });
     mkdirSync(codexHome, { recursive: true });
     writeFileSync(path.join(codexHome, 'auth.json'), '{"token":"original"}');
-    // Stands in for a Codex that rotates its token with write-and-rename.
-    writeFileSync(
-      path.join(fakeBin, 'codex'),
-      '#!/bin/sh\nrm -f "$CODEX_HOME/auth.json"\nprintf rotated > "$CODEX_HOME/auth.json"\n'
-    );
+    writeFileSync(path.join(fakeBin, 'codex'), `#!/bin/sh\n${codexBody}\n`);
     chmodSync(path.join(fakeBin, 'codex'), 0o755);
-    const { OPENAI_API_KEY: _openAi, CODEX_API_KEY: _codex, ...env } = process.env;
+    const { CODEX_API_KEY: _codex, ...env } = process.env;
+    const out = path.join(root, 'out.jsonl');
     const result = spawnSync(
       process.execPath,
-      [script, 'run', '--agent', 'codex', '--case', 'js-weekly-report', '--condition', 'shell', '--out', path.join(root, 'out.jsonl')],
+      [script, 'run', '--agent', 'codex', '--case', 'js-weekly-report', '--condition', 'shell', '--out', out],
       {
         encoding: 'utf8',
         env: {
@@ -1085,11 +1113,38 @@ describe('agentic benchmark CLI', () => {
         },
       }
     );
+    const runDirs = readdirSync(path.join(root, 'cache/lingua-bench')).filter(entry => entry !== 'go-cache');
+    return { result, root, runDirs };
+  };
+  // Stands in for a Codex that rotates its token with write-and-rename.
+  const rotateAuth = 'rm -f "$CODEX_HOME/auth.json"\nprintf rotated > "$CODEX_HOME/auth.json"';
+
+  it.skipIf(process.platform === 'win32')('keeps the run directory when Codex replaces the auth.json symlink', () => {
+    const { result, root, runDirs } = runFakeCodex(rotateAuth);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain('replaced with a regular file');
-    const [runId] = readdirSync(path.join(root, 'cache/lingua-bench')).filter(entry => entry !== 'go-cache');
-    const kept = path.join(root, 'cache/lingua-bench', runId!, 'js-weekly-report-codex-shell-1/codex-home/auth.json');
+    const kept = path.join(root, 'cache/lingua-bench', runDirs[0]!, 'js-weekly-report-codex-shell-1/codex-home/auth.json');
     expect(readFileSync(kept, 'utf8')).toBe('rotated');
+    expect(result.stderr).toContain(`cp '${kept}' '${path.join(root, 'home/.codex/auth.json')}'`);
+  });
+
+  it.skipIf(process.platform === 'win32')('keeps a replaced auth.json even when the run fails before its check', () => {
+    // Deleting the events directory makes the next artifact write throw.
+    const { result, runDirs } = runFakeCodex(`${rotateAuth}\nrm -rf "$(dirname "$CODEX_HOME")/../../../../out.events"`);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('ENOENT');
+    expect(runDirs).toHaveLength(1);
+  });
+
+  it.skipIf(process.platform === 'win32')('cleans up the run directory when every record is contaminated', () => {
+    const event = JSON.stringify({
+      type: 'item.completed',
+      item: { type: 'command_execution', command: 'cat ~/.codex/config.toml', aggregated_output: '' },
+    });
+    const { result, runDirs } = runFakeCodex(`printf '%s\\n' '${event}'`);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('excluded as contaminated');
+    expect(runDirs).toEqual([]);
   });
 
   it('fails when a report has no records', () => {

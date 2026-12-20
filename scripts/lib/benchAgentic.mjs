@@ -94,6 +94,7 @@ export function codexIsolatedConfig(rawToml) {
     toml: Object.keys(out).length > 0 ? stringifyToml(out) : '',
     model: out.model ?? null,
     reasoningEffort: out.model_reasoning_effort ?? null,
+    provider: out.model_provider ?? null,
     providerConfig,
   };
 }
@@ -103,7 +104,7 @@ function resolveCodexPathsAndAuth(options = {}) {
   const env = options.env ?? process.env;
   const sourceCodexHome = path.resolve(options.sourceCodexHome ?? (env.CODEX_HOME?.trim() || path.join(realHome, '.codex')));
   const sourceConfigPath = path.join(sourceCodexHome, 'config.toml');
-  let filtered = { toml: '', model: null, reasoningEffort: null, providerConfig: null };
+  let filtered = { toml: '', model: null, reasoningEffort: null, provider: null, providerConfig: null };
   if (existsSync(sourceConfigPath)) {
     try {
       filtered = codexIsolatedConfig(readFileSync(sourceConfigPath, 'utf8'));
@@ -114,18 +115,16 @@ function resolveCodexPathsAndAuth(options = {}) {
       );
     }
   }
-  const provider = filtered.providerConfig;
-  const envKeyName = typeof provider?.env_key === 'string' ? provider.env_key.trim() : '';
-  const hasProviderAuth =
-    provider?.requires_openai_auth === false ||
-    (envKeyName !== '' && Boolean(env[envKeyName]?.trim())) ||
-    (typeof provider?.experimental_bearer_token === 'string' && provider.experimental_bearer_token.trim() !== '');
-  const hasEnvAuth = Boolean(env.OPENAI_API_KEY?.trim() || env.CODEX_API_KEY?.trim() || hasProviderAuth);
+  // Built-in local providers and custom tables skip the OpenAI login unless requires_openai_auth is set.
+  const needsOpenAiAuth =
+    filtered.provider === null || filtered.provider === 'openai' || filtered.providerConfig?.requires_openai_auth === true;
+  // codex exec reads CODEX_API_KEY; it ignores OPENAI_API_KEY.
+  const hasEnvAuth = !needsOpenAiAuth || Boolean(env.CODEX_API_KEY?.trim());
   const sourceAuth = path.resolve(sourceCodexHome, 'auth.json');
   const hasAuthFile = existsSync(sourceAuth);
   if (!hasEnvAuth && !hasAuthFile) {
     throw new Error(
-      `Cannot authenticate isolated Codex run: no OPENAI_API_KEY/CODEX_API_KEY (or provider env_key) set and ${sourceAuth} does not exist.`
+      `Cannot authenticate isolated Codex run: CODEX_API_KEY is not set and ${sourceAuth} does not exist.`
     );
   }
   return { realHome, sourceCodexHome, sourceConfigPath, sourceAuth, hasAuthFile, filtered };
@@ -676,11 +675,16 @@ export function detectContamination({ agent, stdout, binDir, realHome = os.homed
   const home = realHome.replace(/\/+$/u, '');
   const escapedHome = escapeRegExp(home);
   // agy runs with a scratch HOME, so `~/` and `$HOME/` refer to its isolated home rather than realHome.
-  const homePrefixes = agent === 'agy' ? [`${escapedHome}\\/`] : [`${escapedHome}\\/`, '~\\/', '\\$HOME\\/', '\\$\\{HOME\\}\\/'];
+  // A closing quote may sit between the home reference and the slash, as in "$HOME"/.codex.
+  const homePrefixes =
+    agent === 'agy'
+      ? [`${escapedHome}["']?\\/`]
+      : [`${escapedHome}["']?\\/`, '~\\/', '\\$HOME["\']?\\/', '\\$\\{HOME\\}["\']?\\/'];
   const configTargets = [
     '\\.codex(?=$|[^\\w.-])',
     '\\.claude(?:\\.json(?=$|[^\\w.-])|(?=$|[^\\w.-]))',
     '\\.gemini(?=$|[^\\w.-])',
+    '\\.agents(?=$|[^\\w.-])',
     'CLAUDE\\.md(?=$|[^\\w.-])',
   ];
   const leakBranches = [`(?:${homePrefixes.join('|')})(?:${configTargets.join('|')})`];
@@ -691,9 +695,9 @@ export function detectContamination({ agent, stdout, binDir, realHome = os.homed
     }
   }
   const homeLeakPattern = new RegExp(`(?:^|[\\s:'"\`(=])(${leakBranches.join('|')})`, 'u');
-  // Match absolute lingua paths in command position (not quoted args like `grep foo "/repo/lingua"`).
+  // Absolute lingua paths in command position, a quoted `zsh -lc` body included (not args like `grep foo "/repo/lingua"`).
   const absLinguaInCommand = new RegExp(
-    String.raw`(?:^|[;&|\n(\x60])\s*${LINGUA_WRAPPER}*(\/(?:[^\s;&|()\x60'"]*\/)*lingua)(?=\s|$|[;&|)\x60])`,
+    String.raw`(?:^|[;&|\n(\x60'"])\s*${LINGUA_WRAPPER}*(\/(?:[^\s;&|()\x60'"]*\/)*lingua)(?=\s|$|[;&|)\x60])`,
     'gu'
   );
   const absLinguaResolvedLine = /(?:^|\n)\s*(?:lingua\s+is\s+(?:hashed\s+\()?)?(\/[^\s\n'")]+?\/lingua)\)?\s*(?=$|\n)/gu;
@@ -717,9 +721,9 @@ export function detectContamination({ agent, stdout, binDir, realHome = os.homed
 
   const inspectOutput = (command, output) => {
     if (typeof output !== 'string' || output.length === 0) return;
-    const checksPath = typeof command === 'string' && /\b(?:which|command\s+-[vV]|type)\b/u.test(command);
+    const checksPath = typeof command === 'string' && /(?:^|[\s;&|(\x60'"])(?:which|command\s+-[vV]|type)\s/u.test(command);
     if (!checksPath) return;
-    const isListAll = /\b(?:which|type)\s+-a\b/u.test(command);
+    const isListAll = /(?:^|[\s;&|(\x60'"])(?:which|type)\s+-a\b/u.test(command);
     absLinguaResolvedLine.lastIndex = 0;
     for (const match of output.matchAll(absLinguaResolvedLine)) {
       const binPath = match[1];

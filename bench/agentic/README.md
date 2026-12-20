@@ -57,12 +57,15 @@ the solution. Results go to `output/bench/<run>.jsonl`, one line per run.
   isolated per-run `CODEX_HOME` and `ZDOTDIR`. `CODEX_HOME/config.toml` copies
   only `model`, `model_reasoning_effort` and `model_provider` (plus its matching
   `[model_providers.<id>]` table) from the user's config — excluding user MCP
-  servers, memories, skills, `AGENTS.md`, hooks, plugins, rules and
-  `model_instructions_file`. `CODEX_HOME/auth.json` is symlinked to the user's
-  file when it exists and checked after each run, so an atomic token refresh
-  cannot silently replace the symlink; a replaced link fails the run and keeps
-  its directory. Without that file, `OPENAI_API_KEY`, `CODEX_API_KEY` or the
-  provider's `env_key` must be set. `ZDOTDIR` writes `.zshenv` and `.zprofile` to
+  servers, memories, `CODEX_HOME` skills, `AGENTS.md`, hooks, plugins, rules
+  and `model_instructions_file`. `HOME` is not isolated, so skills under
+  `~/.agents/skills` still reach the prompt by name. `CODEX_HOME/auth.json` is
+  symlinked to the user's file when it exists and checked after each run, so an
+  atomic token refresh cannot silently replace the symlink; a replaced link
+  fails the run, keeps its directory and prints the `cp` command that restores
+  the token. Without that file, `CODEX_API_KEY` must be set (`codex exec`
+  ignores `OPENAI_API_KEY`), unless `model_provider` is a built-in local
+  provider or a custom one without `requires_openai_auth = true`. `ZDOTDIR` writes `.zshenv` and `.zprofile` to
   prepend the run's shim directory even after `/etc/zprofile` (`path_helper`)
   in login `zsh -lc` shells (non-zsh login shells warn and rely on the
   contamination check). The bench bridge runs as `lingua_bench`. The skill
@@ -88,7 +91,7 @@ the solution. Results go to `output/bench/<run>.jsonl`, one line per run.
 For Claude runs without `ANTHROPIC_API_KEY`, the user's `CLAUDE.md` still loads
 in both conditions (adding noise across agents, not between conditions). Every
 finished run is scanned by `detectContamination` for external `lingua` binaries
-or reads under `~/.codex`, `~/.claude` or `~/.gemini`; flagged rows are marked
+or reads under `~/.codex`, `~/.claude`, `~/.gemini` or `~/.agents`; flagged rows are marked
 `contaminated: true` and excluded from `report`.
 
 ## Metrics
