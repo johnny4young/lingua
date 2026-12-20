@@ -18,6 +18,7 @@ This reference follows the same structured catalog used to generate `lingua --he
 | `lingua capsule validate <file>` | Validate a `RunCapsuleV1` without execution. |
 | `lingua capsule replay <file>` | Verify and replay a trusted single-source Capsule. |
 | `lingua capsule verify <file>` | Strict captured-source comparison against the recorded capsule result. |
+| `lingua capsule diff <baseline>` | Show a redacted, byte-bounded unified diff against a baseline Capsule (compare a candidate Capsule or `--target <file>`). |
 | `lingua repro pack <capsule> --entry <path>` | Wrap a JavaScript Capsule and chosen files into a reproduction envelope; experimental. |
 | `lingua repro review <envelope>` | Show what a reproduction asks for and its approval token; executes nothing. |
 | `lingua repro run <envelope> --approve <token>` | Run an approved reproduction in a containment backend, or refuse; experimental. |
@@ -37,8 +38,10 @@ This reference follows the same structured catalog used to generate `lingua --he
 | `--option key=value` | `utility` | Repeat to pass adapter-specific options. |
 | `--session-file <path>` | `mcp` | Override the Desktop Local MCP session descriptor path. |
 | `--stdin <file>` | `run` | Forward file contents as program stdin. |
-| `--timeout <ms>` | `run`, `http run`, `capsule replay`, `capsule verify` | Stop after 100–300000 ms. |
-| `--env <NAME=value\|file>` | `run`, `http run`, `capsule replay`, `capsule verify` | Repeat `NAME=value` for child-process runs, or pass an exported environment JSON file to `http run`. |
+| `--save-capsule <file>` | `run` | Save the completed single-file run as a redacted Run Capsule JSON baseline. |
+| `--timeout <ms>` | `run`, `http run`, `capsule replay`, `capsule verify`, `capsule diff` | Stop after 100–300000 ms. |
+| `--env <NAME=value\|file>` | `run`, `http run`, `capsule replay`, `capsule verify`, `capsule diff` | Repeat `NAME=value` for child-process runs, or pass an exported environment JSON file to `http run`. |
+| `--max-bytes <bytes>` | `capsule diff` | Cap emitted capsule diff hunk bytes (256–1048576; default 16384). |
 | `--var-from-env <NAME>` | `http run` | Repeat to bind a secret variable from `process.env` without placing values in argv. |
 | `--max-body <bytes>` | `http run` | Cap emitted HTTP response body bytes (0–4194304; default 65536). |
 | `--allow-private-hosts` | `http run` | Allow non-loopback private, link-local, or cloud metadata hosts in `http run`. |
