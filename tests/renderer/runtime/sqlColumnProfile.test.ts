@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  CANCEL_SETTLE_MS,
   __setDuckDbEngineFactoryForTests,
   type DuckDbConnection,
   type DuckDbEngineHandle,
@@ -447,10 +448,10 @@ describe('profileSqlQuery', () => {
               tooLarge: false,
             };
           }
-          // Fallback aggregate takes 2,500 ms: exceeds the 5 ms leftover from SUMMARIZE,
-          // but fits cleanly inside a fresh 5,000 ms fallback budget.
+          // Fallback aggregate takes 2,000 ms: exceeds the 5 ms leftover from SUMMARIZE,
+          // but fits inside the 2,505 ms left before the capped fallback deadline.
           await new Promise((resolve) => setTimeout(resolve, 15));
-          now += 2_500;
+          now += 2_000;
           return {
             columns: [],
             rows: [
@@ -527,7 +528,7 @@ describe('profileSqlQuery', () => {
     });
     await summarizeStarted;
     sumController.abort();
-    await expect(pendingSum).resolves.toEqual({ status: 'cancelled' });
+    await expect(pendingSum).resolves.toEqual({ status: 'cancelled', errorMessage: 'Query cancelled' });
     expect(sumCancelSpy).toHaveBeenCalledTimes(1);
 
     // 2. Abort mid-fallback DESCRIBE after SUMMARIZE overflow
@@ -558,7 +559,63 @@ describe('profileSqlQuery', () => {
     const pending = profileSqlQuery('SELECT big_dec FROM metrics', { signal: midController.signal });
     await describeStarted;
     midController.abort();
-    await expect(pending).resolves.toEqual({ status: 'cancelled' });
+    await expect(pending).resolves.toEqual({ status: 'cancelled', errorMessage: 'Query cancelled' });
     expect(cancelSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('caps the fallback at half a timeout past the original deadline', async () => {
+    let now = 1_000;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    try {
+      __setDuckDbEngineFactoryForTests(async () =>
+        profileEngine(async (sql) => {
+          if (/\bSUMMARIZE\b/i.test(sql)) {
+            now += 4_995;
+            throw new Error('Out of Range Error: Overflow in HUGEINT addition');
+          }
+          if (/^DESCRIBE\b/i.test(sql)) {
+            // Past the cap (deadline + 2,500 ms), though a fresh 5,000 ms budget would remain.
+            now += 2_600;
+            return { columns: [], rows: [{ column_name: 'x', column_type: 'HUGEINT' }], rowCount: 1, tooLarge: false };
+          }
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          return { columns: [], rows: [{ min_0: '1' }], rowCount: 1, tooLarge: false };
+        })
+      );
+      await expect(profileSqlQuery('SELECT x FROM metrics', { timeoutMs: 5_000 })).resolves.toMatchObject({
+        status: 'timeout',
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('keeps stillRunning when DuckDB ignores a cancelled profile', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const controller = new AbortController();
+      let markStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        markStarted = resolve;
+      });
+      __setDuckDbEngineFactoryForTests(async () => ({
+        connect: async (): Promise<DuckDbConnection> => ({
+          query: () => {
+            markStarted();
+            return new Promise(() => {});
+          },
+          cancel: async () => true,
+          close: async () => undefined,
+        }),
+        terminate: async () => undefined,
+      }));
+      const pending = profileSqlQuery('SELECT score FROM metrics', { signal: controller.signal });
+      await started;
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(CANCEL_SETTLE_MS);
+      await expect(pending).resolves.toMatchObject({ status: 'cancelled', stillRunning: true });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

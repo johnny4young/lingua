@@ -7,6 +7,7 @@
  */
 
 import {
+  type DuckDbExecuteOutcome,
   type ExecuteQueryOptions,
   countSqlStatements,
   executeQuery,
@@ -36,6 +37,8 @@ export type SqlColumnProfileOutcome =
   | {
       status: 'not-profileable' | Exclude<SqlQueryStatus, 'success' | 'too-large'>;
       errorMessage?: string;
+      /** DuckDB ignored the stop and still runs; only an engine restart ends it. */
+      stillRunning?: boolean;
     };
 
 const PROFILEABLE_QUERY_START = /^(?:select|with)\b/i;
@@ -137,26 +140,30 @@ function buildFallbackProfileSelect(
   return utf8ByteLength(fallbackSql) <= MAX_QUERY_BYTES ? fallbackSql : null;
 }
 
+function failedProfile(
+  outcome: Pick<DuckDbExecuteOutcome, 'status' | 'errorMessage' | 'stillRunning'>
+): SqlColumnProfileOutcome {
+  return {
+    status:
+      outcome.status === 'success' || outcome.status === 'too-large' ? 'sql-error' : outcome.status,
+    ...(outcome.errorMessage !== undefined ? { errorMessage: outcome.errorMessage } : {}),
+    ...(outcome.stillRunning ? { stillRunning: true } : {}),
+  };
+}
+
 async function profileWithNumericOverflowFallback(
   localBaseSql: string,
   options: ExecuteQueryOptions,
   fallbackDeadlineMs: number | null
 ): Promise<SqlColumnProfileOutcome | null> {
-  if (options.signal?.aborted) return { status: 'cancelled' };
   const describeSql = `DESCRIBE ${localBaseSql}`;
   if (utf8ByteLength(describeSql) > MAX_QUERY_BYTES) return null;
   const descOutcome = await executeQuery(
     describeSql,
     remainingOptions(options, fallbackDeadlineMs)
   );
-  if (options.signal?.aborted || descOutcome.status === 'cancelled') {
-    return { status: 'cancelled' };
-  }
   if (descOutcome.status !== 'success' && descOutcome.status !== 'too-large') {
-    return {
-      status: descOutcome.status,
-      ...(descOutcome.errorMessage !== undefined ? { errorMessage: descOutcome.errorMessage } : {}),
-    };
+    return failedProfile(descOutcome);
   }
   const describedColumns = descOutcome.rows.map((row) => ({
     name: valueToText(row.column_name) ?? '',
@@ -171,14 +178,8 @@ async function profileWithNumericOverflowFallback(
     fallbackSql,
     remainingOptions(options, fallbackDeadlineMs)
   );
-  if (options.signal?.aborted || aggOutcome.status === 'cancelled') {
-    return { status: 'cancelled' };
-  }
   if (aggOutcome.status !== 'success' && aggOutcome.status !== 'too-large') {
-    return {
-      status: aggOutcome.status,
-      ...(aggOutcome.errorMessage !== undefined ? { errorMessage: aggOutcome.errorMessage } : {}),
-    };
+    return failedProfile(aggOutcome);
   }
   const aggRow = aggOutcome.rows[0] ?? {};
   const profiles: SqlColumnProfile[] = describedColumns.map((col, index) => ({
@@ -200,8 +201,9 @@ async function profileWithNumericOverflowFallback(
 
 /**
  * Profile a read query through the same capped, time-bounded DuckDB client as
- * ordinary SQL execution. The caller owns the UI state and decides whether to
- * retry; this helper never persists the derived result.
+ * ordinary SQL execution; a numeric-overflow fallback may run up to half a
+ * timeout past the deadline. The caller owns the UI state and decides whether
+ * to retry; this helper never persists the derived result.
  */
 export async function profileSqlQuery(
   query: string,
@@ -211,26 +213,13 @@ export async function profileSqlQuery(
   if (baseSql === null || buildColumnProfileQuery(query) === null) {
     return { status: 'not-profileable' };
   }
-  if (options.signal?.aborted) {
-    return { status: 'cancelled' };
-  }
+  // Skips the engine load for a profile cancelled before it starts.
+  if (options.signal?.aborted) return { status: 'cancelled' };
 
   const deadlineMs =
     typeof options.timeoutMs === 'number' ? performance.now() + options.timeoutMs : null;
   const prepared = await prepareCrossSourceStatement(baseSql, options);
-  if (prepared.kind === 'failure') {
-    if (options.signal?.aborted) return { status: 'cancelled' };
-    const status =
-      prepared.outcome.status === 'success' || prepared.outcome.status === 'too-large'
-        ? 'sql-error'
-        : prepared.outcome.status;
-    return {
-      status,
-      ...(prepared.outcome.errorMessage !== undefined
-        ? { errorMessage: prepared.outcome.errorMessage }
-        : {}),
-    };
-  }
+  if (prepared.kind === 'failure') return failedProfile(prepared.outcome);
 
   const localBaseSql = prepared.kind === 'staged' ? prepared.rewrittenSql : prepared.sql;
   const localProfileQuery = wrapSummarizeSql(localBaseSql);
@@ -240,24 +229,22 @@ export async function profileSqlQuery(
   }
 
   try {
-    if (options.signal?.aborted) return { status: 'cancelled' };
     const runOpts =
       prepared.kind === 'staged'
         ? { ...options, timeoutMs: prepared.remainingTimeoutMs() }
         : remainingOptions(options, deadlineMs);
     const outcome = await executeQuery(localProfileQuery, runOpts);
-    if (options.signal?.aborted || outcome.status === 'cancelled') {
-      return { status: 'cancelled' };
-    }
     if (outcome.status !== 'success' && outcome.status !== 'too-large') {
       if (
         outcome.status === 'sql-error' &&
         SUMMARIZE_NUMERIC_OVERFLOW.test(outcome.errorMessage ?? '')
       ) {
-        // Give the fallback its own execution budget so a late SUMMARIZE overflow
-        // does not starve DESCRIBE + the single-scan aggregate into a false timeout.
+        // A late overflow must not starve the fallback into a false timeout, yet the
+        // whole profile stays within half a timeout past the original deadline.
         const fallbackDeadlineMs =
-          typeof options.timeoutMs === 'number' ? performance.now() + options.timeoutMs : null;
+          deadlineMs !== null && typeof options.timeoutMs === 'number'
+            ? Math.min(performance.now() + options.timeoutMs, deadlineMs + options.timeoutMs / 2)
+            : null;
         const fallback = await profileWithNumericOverflowFallback(
           localBaseSql,
           options,
@@ -265,12 +252,7 @@ export async function profileSqlQuery(
         );
         if (fallback !== null) return fallback;
       }
-      return {
-        status: outcome.status,
-        ...(outcome.errorMessage !== undefined
-          ? { errorMessage: outcome.errorMessage }
-          : {}),
-      };
+      return failedProfile(outcome);
     }
 
     return {
