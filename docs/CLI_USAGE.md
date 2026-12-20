@@ -10,6 +10,14 @@ regexes time out cleanly.
 
 ### Project checks and HTTP contracts
 
+- `lingua run <file> --save-capsule <out.capsule.json> [--json]` saves a completed
+  single-file execution as a redacted, host-path-scrubbed `RunCapsuleV1` JSON baseline
+  (`0600`, refusing directories and symlinks).
+- `lingua capsule diff <baseline> [<candidate> | --target <file>] [--max-bytes <bytes>] [--timeout <ms>] [--env NAME=value ...] [--json]`
+  compares two validated Capsules without executing, or runs `--target` against the
+  baseline, returning a redacted byte-bounded unified diff envelope (`schemaVersion`,
+  `redaction`, `truncated`, `untrusted`, `budget`, `diff.stdout`/`diff.stderr` with
+  `firstDiffLine` and hunks). Exits `0` (`same`), `5` (`changed`), or `6` (`inconclusive`).
 - `lingua project check [<dir>] [--json]` validates `.lingua/http/*.json` and
   `.lingua/sql/*.sql` using the same parsers as the app. It exits `0` when every
   file is `ok` (including `secret-literal` warnings) and `1` when any file is

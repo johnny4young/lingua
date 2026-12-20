@@ -22,6 +22,9 @@ function createFakeIo(): { io: CliIo; stdout: string; stderr: string } {
     async readFileBytes() {
       throw new Error('unused');
     },
+    async writeFile() {
+      throw new Error('unused');
+    },
     async realPath(p) {
       return p;
     },

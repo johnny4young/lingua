@@ -59,6 +59,7 @@ function collectIo() {
     writeStderr() {},
     readFile: async () => '',
     readFileBytes: async () => new Uint8Array(),
+    writeFile: async () => {},
     realPath: async p => p,
     readStdin: async () => '',
     getEnvironmentValue: () => undefined,

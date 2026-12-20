@@ -1,0 +1,44 @@
+import { describe, expect, it } from 'vitest';
+
+import { createHostPathScrubber, expandHostPathVariants } from '../../src/shared/hostPaths';
+
+describe('hostPaths', () => {
+  it('expands POSIX, Windows drive, escaped backslash, and file:// variants', () => {
+    const posix = expandHostPathVariants('/Users/alice/my app', '<workspace>').map(v => v.from);
+    expect(posix).toContain('/Users/alice/my app');
+    expect(posix).toContain('/Users/alice/my%20app');
+    expect(posix).toContain('file:///Users/alice/my app');
+    expect(posix).toContain('file:///Users/alice/my%20app');
+
+    const win = expandHostPathVariants('C:\\Users\\alice\\my app', '<workspace>').map(v => v.from);
+    expect(win).toContain('C:/Users/alice/my app');
+    expect(win).toContain('C:\\Users\\alice\\my app');
+    expect(win).toContain('C:\\\\Users\\\\alice\\\\my app');
+    expect(win).toContain('file:///C:/Users/alice/my app');
+    expect(win).toContain('file:///C:/Users/alice/my%20app');
+  });
+
+  it('applies longest-first precedence so project root wins over parent home dir', () => {
+    const scrubber = createHostPathScrubber([
+      { from: '/Users/alice', to: '<home>' },
+      { from: '/Users/alice/repo', to: '<workspace>' },
+    ]);
+    expect(scrubber.scrub('at file:///Users/alice/repo/src/a.js and /Users/alice/.config')).toBe(
+      'at <workspace>/src/a.js and <home>/.config'
+    );
+  });
+
+  it('respects caseInsensitive option', () => {
+    const insensitive = createHostPathScrubber(
+      [{ from: '/Users/Alice/Repo', to: '<workspace>' }],
+      { caseInsensitive: true }
+    );
+    expect(insensitive.scrub('/users/alice/repo/main.ts')).toBe('<workspace>/main.ts');
+
+    const sensitive = createHostPathScrubber(
+      [{ from: '/Users/Alice/Repo', to: '<workspace>' }],
+      { caseInsensitive: false }
+    );
+    expect(sensitive.scrub('/users/alice/repo/main.ts')).toBe('/users/alice/repo/main.ts');
+  });
+});

@@ -57,6 +57,9 @@ connections, and credentials stay inside the app:
 - **Human → agent:** run `lingua http run .lingua/http/<name>.json --env <exported-env.json> --var-from-env <NAME> --json`
   to execute committed HTTP contracts and assertions with semantic exit codes (`0` pass,
   `1` invalid/unresolved, `2` transport/timeout, `3` private host blocked, `5` assertion failed).
+- **Differential debugging:** save a single-file baseline with `lingua run <file> --save-capsule baseline.capsule.json --json`
+  and compare either two recorded Capsules or a live target via `lingua capsule diff baseline.capsule.json --target <file> --json`
+  (returns a redacted, byte-bounded unified diff sharing the Desktop MCP evidence envelope keys).
 
 ### Check the agent client
 

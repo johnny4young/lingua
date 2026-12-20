@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -202,5 +202,70 @@ describe('lingua run command', () => {
       ok: false,
       reason: 'blocked-environment-variable',
     });
+  });
+
+  it('saves a redacted, host-path-scrubbed Run Capsule with --save-capsule', async () => {
+    const fakeToken = ['sk', 'test', '1234567890abcdef1234567890'].join('_');
+    const script = await writeScript(
+      `console.log(${JSON.stringify(`${os.homedir()}/secret token=${fakeToken}`)});`
+    );
+    const outPath = path.join(path.dirname(script), 'saved.capsule.json');
+    const { io, state } = createFakeIo();
+    const code = await runTargetCommand(
+      {
+        target: script,
+        saveCapsulePath: outPath,
+        cliVersion: '2.7.0',
+        env: [],
+        programArgs: [],
+        json: true,
+        quiet: false,
+      },
+      io
+    );
+    expect(code).toBe(CLI_EXIT_CODES.ok);
+    const parsed = JSON.parse(state.stdout);
+    expect(parsed.savedCapsule).toMatchObject({ path: outPath });
+    expect(parsed.savedCapsule.redaction.count).toBeGreaterThan(0);
+    const written = state.writtenFiles[outPath]!;
+    expect(written).toBeDefined();
+    const capsule = JSON.parse(written);
+    expect(capsule.result.stdout).toBe('<home>/secret token=<redacted>\n');
+    expect(capsule.result.stdout).not.toContain(fakeToken);
+    expect(capsule.result.stdout).not.toContain(os.homedir());
+    expect(capsule).toMatchObject({
+      version: 1,
+      tab: { language: 'javascript', runtimeMode: 'node', workflowMode: 'run' },
+      environment: { platform: 'desktop', runner: 'node', runtime: 'node' },
+      result: { status: 'success' },
+    });
+  });
+
+  it('refuses --save-capsule on directories and symlink destinations', async () => {
+    const script = await writeScript('console.log("ok")');
+    const dir = path.dirname(script);
+    const dirResult = createFakeIo();
+    expect(
+      await runTargetCommand(
+        { target: dir, saveCapsulePath: path.join(dir, 'out.json'), env: [], programArgs: [], json: true, quiet: false },
+        dirResult.io
+      )
+    ).toBe(CLI_EXIT_CODES.userInputError);
+    expect(JSON.parse(dirResult.state.stdout)).toMatchObject({ ok: false, reason: 'save-capsule-requires-file' });
+
+    const realOut = path.join(dir, 'real.json');
+    const linkOut = path.join(dir, 'link.json');
+    await writeFile(realOut, '{}', 'utf8');
+    await symlink(realOut, linkOut);
+    expect((await lstat(linkOut)).isSymbolicLink()).toBe(true);
+    const linkResult = createFakeIo();
+    expect(
+      await runTargetCommand(
+        { target: script, saveCapsulePath: linkOut, env: [], programArgs: [], json: true, quiet: false },
+        linkResult.io
+      )
+    ).toBe(CLI_EXIT_CODES.userInputError);
+    expect(JSON.parse(linkResult.state.stdout)).toMatchObject({ ok: false, reason: 'capsule-write-refused' });
+    expect(await readFile(realOut, 'utf8')).toBe('{}');
   });
 });

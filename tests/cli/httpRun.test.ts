@@ -27,6 +27,9 @@ function createFakeIo(envVars: Record<string, string | undefined> = {}): {
     async readFileBytes(filePath) {
       return readFile(filePath);
     },
+    async writeFile() {
+      throw new Error('unused');
+    },
     async realPath(filePath) {
       return filePath;
     },

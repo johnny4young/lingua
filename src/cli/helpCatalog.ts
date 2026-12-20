@@ -170,6 +170,22 @@ export const CLI_HELP_CATALOG = {
       ],
     },
     {
+      id: 'capsule-diff',
+      topLevel: 'capsule',
+      invocation:
+        'lingua capsule diff <baseline> [<candidate> | --target <file>] [--max-bytes <bytes>] [--timeout <ms>] [--env NAME=value ...] [--json] [--quiet]',
+      summary: 'Show a redacted, byte-bounded unified diff against a baseline Capsule.',
+      description:
+        'Compares two validated Run Capsules without executing, or runs --target against the baseline. Matching exits 0, drift exits 5, and incomplete evidence exits 6.',
+      flags: ['target', 'max-bytes', 'timeout', 'env', 'json', 'quiet', 'color', 'help'],
+      examples: [
+        {
+          command: 'lingua capsule diff ./baseline.capsule.json --target ./main.js --json',
+          description: 'Locate the first diverging line and bounded hunks.',
+        },
+      ],
+    },
+    {
       id: 'repro-pack',
       topLevel: 'repro',
       invocation:
@@ -220,11 +236,11 @@ export const CLI_HELP_CATALOG = {
       id: 'run',
       topLevel: 'run',
       invocation:
-        'lingua run <file-or-directory> [--stdin <file>] [--timeout <ms>] [--env NAME=value ...] [--json] [--quiet] [-- args...]',
+        'lingua run <file-or-directory> [--stdin <file>] [--timeout <ms>] [--env NAME=value ...] [--save-capsule <file>] [--json] [--quiet] [-- args...]',
       summary: 'Run a source file or conventional project root.',
       description:
         'Executes trusted code with installed host toolchains, bounded output, a parent-owned timeout, and no shell interpolation.',
-      flags: ['stdin', 'timeout', 'env', 'json', 'quiet', 'color', 'separator', 'help'],
+      flags: ['stdin', 'timeout', 'env', 'save-capsule', 'json', 'quiet', 'color', 'separator', 'help'],
       examples: [
         {
           command: 'lingua run ./script.py --stdin input.txt -- --verbose',
@@ -306,7 +322,19 @@ export const CLI_HELP_CATALOG = {
       id: 'target',
       syntax: '--target <file>',
       summary: 'Execute an explicit current relative file instead of captured source.',
-      commands: ['capsule-verify'],
+      commands: ['capsule-verify', 'capsule-diff'],
+    },
+    {
+      id: 'save-capsule',
+      syntax: '--save-capsule <file>',
+      summary: 'Save the completed single-file run as a redacted Run Capsule JSON baseline.',
+      commands: ['run'],
+    },
+    {
+      id: 'max-bytes',
+      syntax: '--max-bytes <bytes>',
+      summary: 'Cap emitted capsule diff hunk bytes (256–1048576; default 16384).',
+      commands: ['capsule-diff'],
     },
     {
       id: 'root',
@@ -354,14 +382,14 @@ export const CLI_HELP_CATALOG = {
       id: 'timeout',
       syntax: '--timeout <ms>',
       summary: 'Stop run, replay, or HTTP execution after 100–300000 ms.',
-      commands: ['run', 'http-run', 'capsule-replay', 'capsule-verify', 'capsule-verify-suite'],
+      commands: ['run', 'http-run', 'capsule-replay', 'capsule-verify', 'capsule-verify-suite', 'capsule-diff'],
     },
     {
       id: 'env',
       syntax: '--env <NAME=value|file>',
       summary:
         'Repeat NAME=value for child-process runs, or pass an exported environment JSON file to http run.',
-      commands: ['run', 'http-run', 'capsule-replay', 'capsule-verify', 'capsule-verify-suite'],
+      commands: ['run', 'http-run', 'capsule-replay', 'capsule-verify', 'capsule-verify-suite', 'capsule-diff'],
     },
     {
       id: 'var-from-env',
@@ -405,6 +433,7 @@ export const CLI_HELP_CATALOG = {
         'capsule-replay',
         'capsule-verify',
         'capsule-verify-suite',
+        'capsule-diff',
         'repro-pack',
         'repro-review',
         'repro-run',
@@ -425,6 +454,7 @@ export const CLI_HELP_CATALOG = {
         'capsule-replay',
         'capsule-verify',
         'capsule-verify-suite',
+        'capsule-diff',
         'repro-pack',
         'repro-review',
         'repro-run',
@@ -457,6 +487,7 @@ export const CLI_HELP_CATALOG = {
         'capsule-replay',
         'capsule-verify',
         'capsule-verify-suite',
+        'capsule-diff',
         'repro-pack',
         'repro-review',
         'repro-run',
@@ -484,6 +515,7 @@ export const CLI_HELP_CATALOG = {
         'capsule-replay',
         'capsule-verify',
         'capsule-verify-suite',
+        'capsule-diff',
         'repro-pack',
         'repro-review',
         'repro-run',

@@ -26,6 +26,52 @@ export interface CliFailure {
   extra?: Readonly<Record<string, unknown>>;
 }
 
+export interface CliEvidenceRedaction {
+  readonly version: string;
+  readonly count: number;
+}
+
+export interface CliEvidenceBudget {
+  readonly maxBytes: number;
+  readonly usedBytes: number;
+  readonly truncated: boolean;
+}
+
+export interface CliEvidenceEnvelopeInput<T extends Record<string, unknown>> {
+  readonly kind: string;
+  readonly ok: boolean;
+  readonly status: string;
+  readonly redaction: CliEvidenceRedaction;
+  readonly truncated: boolean;
+  readonly truncatedFields?: readonly string[];
+  readonly untrusted: readonly string[];
+  readonly budget?: CliEvidenceBudget;
+  readonly data: T;
+}
+
+/**
+ * Shared read-only evidence envelope matching Desktop MCP keys
+ * (`schemaVersion`, `redaction`, `truncated`, `truncatedFields`, `untrusted`).
+ */
+export function buildEvidenceEnvelope<T extends Record<string, unknown>>(
+  input: CliEvidenceEnvelopeInput<T>
+) {
+  return {
+    schemaVersion: 1 as const,
+    kind: input.kind,
+    ok: input.ok,
+    status: input.status,
+    redaction: { version: input.redaction.version, count: input.redaction.count },
+    truncated: input.truncated,
+    ...(input.truncatedFields && input.truncatedFields.length > 0
+      ? { truncatedFields: [...input.truncatedFields] }
+      : {}),
+    untrusted: [...input.untrusted],
+    ...(input.budget ? { budget: input.budget } : {}),
+    ...input.data,
+  };
+}
+
 type CliOutputStream = 'stdout' | 'stderr';
 type CliStyle = keyof Omit<typeof ANSI, 'reset'>;
 

@@ -11,7 +11,7 @@
  * into a usage error rather than hanging forever waiting on input.
  */
 
-import { readFile, realpath } from 'node:fs/promises';
+import { lstat, readFile, realpath, writeFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline/promises';
 
 /** Default ceiling on piped stdin reads so an unbounded stream cannot exhaust memory. */
@@ -104,6 +104,8 @@ export interface CliIo {
   readFile(path: string): Promise<string>;
   /** Read a file's exact bytes, for callers that must reject invalid UTF-8. */
   readFileBytes(path: string): Promise<Uint8Array>;
+  /** Write UTF-8 content to a file with restricted permissions, refusing symlinks. */
+  writeFile(path: string, content: string): Promise<void>;
   /** Canonical absolute path with every symlink resolved. */
   realPath(path: string): Promise<string>;
   /**
@@ -162,6 +164,21 @@ export function createDefaultIo(): CliIo {
     },
     async readFileBytes(path) {
       return readFile(path);
+    },
+    async writeFile(targetPath, content) {
+      try {
+        const existing = await lstat(targetPath);
+        if (existing.isSymbolicLink()) {
+          const err = new Error(`Refusing to overwrite symlink: ${targetPath}`) as NodeJS.ErrnoException;
+          err.code = 'ELOOP';
+          throw err;
+        }
+      } catch (error) {
+        if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) {
+          throw error;
+        }
+      }
+      await writeFile(targetPath, content, { encoding: 'utf8', mode: 0o600 });
     },
     async realPath(path) {
       return realpath(path);
