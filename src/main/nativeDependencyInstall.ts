@@ -107,16 +107,29 @@ export async function installNativeDependencies(
     });
   }
 
+  const platform = options.platform ?? process.platform;
   const env = buildNativeRunnerEnv(
-    combinedAllowlist(TOOLCHAIN_KEYS_BY_LANGUAGE[options.language]),
+    combinedAllowlist(TOOLCHAIN_KEYS_BY_LANGUAGE[options.language], platform),
     options.userEnv
   );
+  if (platform === 'win32') {
+    env.NoDefaultCurrentDirectoryInExePath = '1';
+  }
   const spawnFn = options.spawnImpl ?? spawn;
-  // Windows searches the project cwd before PATH for a bare name.
-  const launch =
-    (options.platform ?? process.platform) === 'win32'
-      ? await resolveWindowsLaunch(command.binary, command.args, env)
-      : { command: command.binary, args: [...command.args] };
+  // Windows searches the project cwd before PATH for a bare name; escape .cmd/.bat shims verbatim.
+  let launch: { command: string; args: string[]; windowsVerbatimArguments?: boolean } | null;
+  try {
+    launch =
+      platform === 'win32'
+        ? await resolveWindowsLaunch(command.binary, command.args, env, {
+            escapeShimArgs: true,
+          })
+        : { command: command.binary, args: [...command.args] };
+  } catch (err) {
+    return result('error', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
   if (launch === null) {
     return result('missing-binary', { error: `${command.binary} was not found on PATH.` });
   }
@@ -141,6 +154,9 @@ export async function installNativeDependencies(
         cwd: options.cwd,
         env,
         stdio: ['ignore', 'pipe', 'pipe'],
+        ...(launch.windowsVerbatimArguments
+          ? { windowsVerbatimArguments: true }
+          : {}),
         ...detachedSpawnOptions(),
       });
     } catch (err) {

@@ -17,6 +17,15 @@ async function isHostFile(candidate: string, executable: boolean): Promise<boole
  * relative entries resolve against the untrusted project cwd, and Windows also
  * searches the spawn cwd before PATH for bare names, so both allow binary planting.
  */
+function readEnvPath(env: NodeJS.ProcessEnv): string {
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toUpperCase() === 'PATH' && typeof value === 'string' && value.length > 0) {
+      return value;
+    }
+  }
+  return '';
+}
+
 export async function resolveHostExecutable(
   names: readonly string[],
   env: NodeJS.ProcessEnv,
@@ -24,7 +33,7 @@ export async function resolveHostExecutable(
 ): Promise<string | null> {
   // A copied Windows env keeps the native `Path` spelling, which loses
   // process.env's case-insensitive lookup.
-  const rawPath = [env.PATH, env.Path, env.path].find(value => typeof value === 'string') ?? '';
+  const rawPath = readEnvPath(env);
   const windowsExtensions =
     platform === 'win32'
       ? (typeof env.PATHEXT === 'string' ? env.PATHEXT : '.EXE;.CMD;.BAT;.COM')

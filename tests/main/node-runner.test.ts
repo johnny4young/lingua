@@ -147,6 +147,21 @@ describe('main node runner', () => {
     );
   });
 
+  it('anchors cwd at the nearest package.json even without node_modules or with an outer stray node_modules', async () => {
+    const outer = path.join(tempRoot, 'outer');
+    const project = path.join(outer, 'fresh-clone');
+    const src = path.join(project, 'src', 'nested');
+    await mkdir(path.join(outer, 'node_modules'), { recursive: true });
+    await mkdir(src, { recursive: true });
+    await writeFile(path.join(project, 'package.json'), '{"name":"fresh"}', 'utf-8');
+
+    const { resolveNodeCwd } = await import('../../src/main/node-runner');
+
+    await expect(resolveNodeCwd(path.join(src, 'index.ts'))).resolves.toBe(
+      project
+    );
+  });
+
   it('falls back to Electron temp for unsaved Scratchpad runs', async () => {
     const { resolveNodeCwd } = await import('../../src/main/node-runner');
 
@@ -752,5 +767,84 @@ describe('main node runner', () => {
     await expect(stop({ sender: owner }, 'run-owned')).resolves.toEqual({ stopped: true });
     child.emit('close', null);
     await expect(promise).resolves.toMatchObject({ kind: 'stopped' });
+  });
+
+  it('skips dialect-only package.json markers in favor of parent project root and stops before stray HOME manifests', async () => {
+    const fakeHome = path.join(tempRoot, 'fake-home');
+    process.env.HOME = fakeHome;
+    await mkdir(fakeHome, { recursive: true });
+    await writeFile(path.join(fakeHome, 'package.json'), '{"name":"stray-home"}', 'utf-8');
+
+    // Standalone file under ~/Desktop must not climb into ~/package.json.
+    const desktop = path.join(fakeHome, 'Desktop');
+    await mkdir(desktop, { recursive: true });
+    // Directory named package.json and file named node_modules must be ignored.
+    await mkdir(path.join(desktop, 'package.json'), { recursive: true });
+    await writeFile(path.join(desktop, 'node_modules'), 'not-a-dir', 'utf-8');
+
+    const { resolveNodeCwd } = await import('../../src/main/node-runner');
+    await expect(resolveNodeCwd(path.join(desktop, 'demo.js'))).resolves.toBe(desktop);
+
+    // Subdirectory {"type":"module"} climbs to parent project root when one exists, or anchors standalone when none exists.
+    const repo = path.join(fakeHome, 'repo');
+    const esmSub = path.join(repo, 'esm');
+    await mkdir(esmSub, { recursive: true });
+    await writeFile(path.join(repo, 'package.json'), '{"name":"app","version":"1.0.0"}', 'utf-8');
+    await writeFile(path.join(esmSub, 'package.json'), '{"type":"module"}', 'utf-8');
+    await expect(resolveNodeCwd(path.join(esmSub, 'run.js'))).resolves.toBe(repo);
+
+    const standaloneEsm = path.join(fakeHome, 'standalone-esm');
+    await mkdir(standaloneEsm, { recursive: true });
+    await writeFile(path.join(standaloneEsm, 'package.json'), '{"type":"module"}', 'utf-8');
+    await expect(resolveNodeCwd(path.join(standaloneEsm, 'run.js'))).resolves.toBe(standaloneEsm);
+  });
+
+  it('requires both node and npm in the candidate directory and handles Windows Path formatting', async () => {
+    const fakeHome = path.join(tempRoot, 'volta-test');
+    const unrelatedNpmDir = path.join(tempRoot, 'only-npm');
+    const nodeOnlyVoltaBin = path.join(fakeHome, '.volta', 'bin');
+    const fullNvmBin = path.join(fakeHome, '.nvm', 'versions', 'node', 'v22.14.0', 'bin');
+    await mkdir(unrelatedNpmDir, { recursive: true });
+    await mkdir(nodeOnlyVoltaBin, { recursive: true });
+    await mkdir(fullNvmBin, { recursive: true });
+
+    const { chmod } = await import('node:fs/promises');
+    const makeExec = async (target: string) => {
+      await writeFile(target, '#!/bin/sh\nexit 0\n', 'utf-8');
+      await chmod(target, 0o755);
+    };
+    await makeExec(path.join(unrelatedNpmDir, 'npm'));
+    await makeExec(path.join(nodeOnlyVoltaBin, 'node'));
+    await makeExec(path.join(fullNvmBin, 'node'));
+    await makeExec(path.join(fullNvmBin, 'npm'));
+
+    const { resolveNodeBinaryForNpm, withDetectedNodeOnPath } = await import(
+      '../../src/main/node-runner'
+    );
+
+    // Runner env has an unrelated npm without node; hostEnv has full PATH. Must still pick fullNvmBin, not nodeOnlyVoltaBin or null!
+    const chosen = await resolveNodeBinaryForNpm({
+      env: { PATH: unrelatedNpmDir, HOME: fakeHome },
+      hostEnv: {
+        PATH: `${fullNvmBin}${path.delimiter}/usr/bin`,
+        HOME: fakeHome,
+        VOLTA_HOME: path.join(fakeHome, '.volta'),
+        NVM_DIR: path.join(fakeHome, '.nvm'),
+      },
+    });
+    expect(chosen).toBe(path.join(fullNvmBin, 'node'));
+
+    // Windows drive paths preserve `;`, deduplicate case-insensitive Path/PATH keys, and reject relative paths.
+    const winEnv = withDetectedNodeOnPath(
+      { PATH: '', Path: 'C:\\Windows\\System32' },
+      'C:\\Program Files\\nodejs\\node.exe',
+      'win32'
+    );
+    expect(winEnv).toEqual({
+      Path: 'C:\\Program Files\\nodejs;C:\\Windows\\System32',
+    });
+    expect(
+      withDetectedNodeOnPath({ Path: 'C:\\Windows' }, '.volta\\bin\\node.exe', 'win32')
+    ).toEqual({ Path: 'C:\\Windows' });
   });
 });

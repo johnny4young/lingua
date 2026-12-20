@@ -183,6 +183,43 @@ describe('installJsDependencyBatch', () => {
     expect(result.statuses['@scope/pkg']).toBe('installed');
   });
 
+  it('installs from nested source files when package.json exists without node_modules and prepends detected Node dir onto PATH', async () => {
+    const nested = path.join(workdir, 'src', 'features');
+    const nodeBinDir = path.join(workdir, 'fnm-node-bin');
+    await mkdir(nested, { recursive: true });
+    await mkdir(nodeBinDir, { recursive: true });
+    await writeFile(path.join(workdir, 'package.json'), '{"name":"fresh-app"}');
+    const detectedNode = path.join(nodeBinDir, 'node');
+    await writeFile(detectedNode, '', { mode: 0o755 });
+    await writeFile(path.join(nodeBinDir, 'npm'), '', { mode: 0o755 });
+    vi.stubEnv('PATH', '/usr/bin');
+
+    const child = createChild();
+    const spawnSpy = spawnSpyReturning(child);
+    const { installJsDependencyBatch } = await import(
+      '../../src/main/dependencies'
+    );
+    const promise = installJsDependencyBatch({
+      runId: 'r-fresh-fnm',
+      filePath: path.join(nested, 'entry.ts'),
+      specifiers: ['zod'],
+      nodeBinary: detectedNode,
+      spawnImpl: spawnSpy as never,
+      platform: 'darwin',
+    });
+    await vi.waitFor(() => expect(spawnSpy).toHaveBeenCalledTimes(1));
+    const [, , opts] = spawnSpy.mock.calls[0]!;
+    expect(opts.cwd).toBe(workdir);
+    expect((opts.env as NodeJS.ProcessEnv).PATH?.split(path.delimiter)[0]).toBe(
+      nodeBinDir
+    );
+
+    child.emit('close', 0);
+    const result = await promise;
+    expect(result.outcome).toBe('success');
+    expect(result.cwd).toBe(workdir);
+  });
+
   it('spawns npm.cmd through an explicit command interpreter on Windows', async () => {
     await writeFile(path.join(workdir, 'package.json'), '{}');
     // A trusted launcher directory on PATH — the launcher must resolve to an

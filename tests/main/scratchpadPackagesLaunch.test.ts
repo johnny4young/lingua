@@ -175,6 +175,30 @@ describe('scratchpad npm failure reasons', () => {
     });
   });
 
+  it('finds npm in the detected Node manager directory when base PATH lacks npm', async () => {
+    const userDataDir = tempUserData();
+    const fakeHome = path.join(userDataDir, 'home');
+    const voltaBin = path.join(fakeHome, '.volta', 'bin');
+    await mkdir(voltaBin, { recursive: true });
+    await writeFile(path.join(voltaBin, 'node'), '', { mode: 0o755 });
+    await writeFile(path.join(voltaBin, 'npm'), '', { mode: 0o755 });
+    const calls: SpawnCall[] = [];
+
+    const result = await installScratchpadPackages(['dayjs'], {
+      userDataDir,
+      platform: 'darwin',
+      hostEnv: { PATH: '/nonexistent-sys-bin', HOME: fakeHome },
+      spawnImpl: fakeSpawn(calls),
+    });
+
+    expect(result.ok).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.command).toBe(path.join(voltaBin, 'npm'));
+    expect((calls[0]!.options.env as NodeJS.ProcessEnv).PATH?.split(path.delimiter)[0]).toBe(
+      voltaBin
+    );
+  });
+
   it('accepts legacy mixed-case names the dependency detector also accepts', () => {
     expect(isValidScratchpadPackageName('JSONStream')).toBe(true);
     expect(isValidScratchpadPackageSpec('JSONStream@1.3.5')).toBe(true);

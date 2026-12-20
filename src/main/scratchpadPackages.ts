@@ -19,6 +19,7 @@ import {
 } from './runners/nativeEnv';
 import { detachedSpawnOptions, killProcessTree } from './runners/processTree';
 import { trackNativeRunProcess } from './runners/nativeRunLifecycle';
+import { resolveNodeBinaryForNpm, withDetectedNodeOnPath } from './node-runner';
 import { resolveHostExecutable, resolveWindowsLaunch } from './runners/hostExecutable';
 
 const SCRATCHPAD_DIR_NAME = 'scratchpad-packages';
@@ -206,7 +207,12 @@ async function resolveNpmCommand(
   platform: NodeJS.Platform
 ): Promise<NpmLaunch | null> {
   if (platform === 'win32') {
-    const launch = await resolveWindowsLaunch('npm', args, env, { escapeShimArgs: true });
+    let launch: Awaited<ReturnType<typeof resolveWindowsLaunch>>;
+    try {
+      launch = await resolveWindowsLaunch('npm', args, env, { escapeShimArgs: true });
+    } catch {
+      return null;
+    }
     if (!launch) return null;
     return {
       binary: launch.command,
@@ -229,12 +235,24 @@ async function runNpmInCache(
   options: ScratchpadNpmCommandOptions
 ): Promise<NpmRunResult> {
   const platform = options.platform ?? process.platform;
-  const env = buildNativeRunnerEnv(
+  let env = buildNativeRunnerEnv(
     combinedAllowlist(NODE_TOOLCHAIN_KEYS, platform),
     undefined,
     {},
     options.hostEnv
   );
+  const detectedNode = await resolveNodeBinaryForNpm({
+    env,
+    platform,
+    ...(options.hostEnv !== undefined
+      ? { hostEnv: options.hostEnv }
+      : platform === process.platform
+        ? { hostEnv: process.env }
+        : {}),
+  });
+  if (detectedNode) {
+    env = withDetectedNodeOnPath(env, detectedNode, platform);
+  }
   if (platform === 'win32') {
     // npm's own children must not resolve bare names against the cache cwd.
     env.NoDefaultCurrentDirectoryInExePath = '1';

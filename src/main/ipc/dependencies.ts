@@ -27,6 +27,12 @@ import {
   type DependencyResolveResult,
 } from '../dependencies';
 import { installNativeDependencies } from '../nativeDependencyInstall';
+import { resolveNodeBinaryForNpm } from '../node-runner';
+import {
+  NODE_TOOLCHAIN_KEYS,
+  buildNativeRunnerEnv,
+  combinedAllowlist,
+} from '../runners/nativeEnv';
 import {
   clearScratchpadPackagesCache,
   installScratchpadPackages,
@@ -87,10 +93,19 @@ export function registerDependencyHandlers(): void {
         return { statuses: {}, outcome: 'failed', failureReason: 'unknown', cwd: null, exitCode: -1 };
       }
       const sender = event.sender;
+      const runnerEnv = buildNativeRunnerEnv(
+        combinedAllowlist(NODE_TOOLCHAIN_KEYS),
+        undefined
+      );
+      const nodeBinary = await resolveNodeBinaryForNpm({
+        env: runnerEnv,
+        hostEnv: process.env,
+      });
       return installJsDependencyBatch({
         runId,
         filePath,
         specifiers,
+        ...(nodeBinary ? { nodeBinary } : {}),
         onLog: (stream: DependencyInstallLogStream, chunk: string) => {
           if (sender.isDestroyed()) return;
           try {
