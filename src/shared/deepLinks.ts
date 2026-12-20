@@ -2,10 +2,37 @@ const LINGUA_DEEP_LINK_SCHEME = 'lingua';
 
 export type DeepLinkTarget =
   | { kind: 'open-file'; filePath: string; rawUrl: string }
+  | { kind: 'open-capsule'; filePath: string; rawUrl: string }
+  | { kind: 'open-project'; projectPath: string; rawUrl: string }
   | { kind: 'open-snippet'; snippetId: string; rawUrl: string }
   | { kind: 'new-file'; language: string; rawUrl: string }
   // No rawUrl: the URL embeds the token, and targets show up in renderer logs.
   | { kind: 'license-token'; token: string };
+
+export type LinguaOpenDeepLinkKind = 'open-file' | 'open-capsule' | 'open-project';
+
+/** Bound path-carrying deep links and block control delimiters before IPC. */
+const MAX_DEEP_LINK_PATH_LENGTH = 4096;
+const DISALLOWED_PATH_CHARS_RE = /[\0\r\n]/u;
+
+function parseSafeDeepLinkPath(value: string | null): string | null {
+  const trimmed = value?.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > MAX_DEEP_LINK_PATH_LENGTH) return null;
+  if (DISALLOWED_PATH_CHARS_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
+export function buildLinguaOpenDeepLink(kind: LinguaOpenDeepLinkKind, targetPath: string): string {
+  const safePath = parseSafeDeepLinkPath(targetPath);
+  if (!safePath) {
+    throw new Error('Invalid deep-link target path.');
+  }
+  const encoded = encodeURIComponent(safePath);
+  if (kind === 'open-capsule') return `${LINGUA_DEEP_LINK_SCHEME}://capsule?file=${encoded}`;
+  if (kind === 'open-project') return `${LINGUA_DEEP_LINK_SCHEME}://project?path=${encoded}`;
+  return `${LINGUA_DEEP_LINK_SCHEME}://open?file=${encoded}`;
+}
 
 /** Signed tokens are a few hundred bytes; the cap keeps a hostile URL from flooding IPC. */
 const MAX_LICENSE_TOKEN_LENGTH = 8192;
@@ -70,7 +97,7 @@ export function parseLinguaDeepLink(rawUrl: string): DeepLinkTarget | null {
 
     const action = normalizeDeepLinkAction(url);
     if (action === 'open') {
-      const filePath = url.searchParams.get('file')?.trim();
+      const filePath = parseSafeDeepLinkPath(url.searchParams.get('file'));
       if (!filePath) {
         return null;
       }
@@ -78,6 +105,32 @@ export function parseLinguaDeepLink(rawUrl: string): DeepLinkTarget | null {
       return {
         kind: 'open-file',
         filePath,
+        rawUrl,
+      };
+    }
+
+    if (action === 'capsule') {
+      const filePath = parseSafeDeepLinkPath(url.searchParams.get('file'));
+      if (!filePath) {
+        return null;
+      }
+
+      return {
+        kind: 'open-capsule',
+        filePath,
+        rawUrl,
+      };
+    }
+
+    if (action === 'project') {
+      const projectPath = parseSafeDeepLinkPath(url.searchParams.get('path'));
+      if (!projectPath) {
+        return null;
+      }
+
+      return {
+        kind: 'open-project',
+        projectPath,
         rawUrl,
       };
     }

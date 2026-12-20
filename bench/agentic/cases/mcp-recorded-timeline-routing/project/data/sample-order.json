@@ -1,0 +1,33 @@
+{
+  "orderId": "ORD-DOM-1001",
+  "customerTier": "standard",
+  "currency": "USD",
+  "destination": {
+    "country": "US",
+    "region": "GA",
+    "zone": "domestic-east",
+    "international": false
+  },
+  "promo": {
+    "code": "SAVE15",
+    "percentBps": 1500,
+    "maxCapCents": 2500,
+    "eligibleCategories": ["apparel", "accessories"]
+  },
+  "brokerageFeeCents": 0,
+  "handlingFeeCents": 0,
+  "lines": [
+    {
+      "sku": "TSHIRT-BLK-M",
+      "category": "apparel",
+      "quantity": 2,
+      "unitPriceCents": 2800
+    },
+    {
+      "sku": "CAP-NAVY",
+      "category": "accessories",
+      "quantity": 1,
+      "unitPriceCents": 2200
+    }
+  ]
+}

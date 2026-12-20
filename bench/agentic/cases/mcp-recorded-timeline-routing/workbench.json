@@ -1,0 +1,160 @@
+{
+  "tabs": [
+    {
+      "id": "tab-settlement",
+      "title": "main.js",
+      "kind": "code",
+      "language": "javascript",
+      "file": "main.js",
+      "rootId": "__ROOT_ID__",
+      "unsaved": false,
+      "active": true,
+      "timelineSteps": 9,
+      "lastRun": {
+        "status": "error",
+        "durationMs": 18
+      }
+    }
+  ],
+  "tabDetails": [
+    {
+      "id": "tab-settlement",
+      "title": "main.js",
+      "kind": "code",
+      "language": "javascript",
+      "file": "main.js",
+      "rootId": "__ROOT_ID__",
+      "unsaved": false,
+      "active": true,
+      "timelineSteps": 9,
+      "input": {
+        "inputSet": "ORD-INTL-9042",
+        "args": ["ORD-INTL-9042.json"],
+        "stdin": "{\n  \"orderId\": \"ORD-INTL-9042\",\n  \"customerTier\": \"gold\",\n  \"currency\": \"USD\",\n  \"destination\": { \"country\": \"DE\", \"region\": \"BE\", \"zone\": \"intl-eu\", \"international\": true },\n  \"promo\": { \"code\": \"EXPEDITION20\", \"percentBps\": 2000, \"maxCapCents\": 4500, \"eligibleCategories\": [\"outerwear\", \"packs\", \"footwear\", \"gear\"] },\n  \"brokerageFeeCents\": 1001,\n  \"handlingFeeCents\": 500,\n  \"lines\": [\n    { \"sku\": \"JACKET-ALP-L\", \"category\": \"outerwear\", \"quantity\": 2, \"unitPriceCents\": 12500 },\n    { \"sku\": \"PACK-TRAIL-35\", \"category\": \"packs\", \"quantity\": 2, \"unitPriceCents\": 11000 },\n    { \"sku\": \"LANTERN-PRO\", \"category\": \"gear\", \"quantity\": 2, \"unitPriceCents\": 7500 }\n  ]\n}"
+      },
+      "run": {
+        "status": "error",
+        "number": 7,
+        "durationMs": 18,
+        "output": "Order: ORD-INTL-9042 (3 legs)\nGross subtotal: USD 620.00\nPromo allocated: USD 120.00 (expected USD 45.00)\nTier rebates: USD 15.00\nFreight: USD 128.36\nDuty: USD 99.41\nTax: USD 135.43\nBrokerage allocated: USD 10.00 (expected USD 10.01)\nHandling allocated: USD 5.00 (expected USD 5.00)\nLeg sum: USD 863.20\nOrder expected: USD 938.21\nReconciliation delta: -7501 cents",
+        "console": [
+          {
+            "type": "error",
+            "text": "Reconciliation delta: -7501 cents (promo 12000 vs 4500, brokerage 1000 vs 1001)"
+          }
+        ]
+      },
+      "timeline": {
+        "currentIndex": 8,
+        "totalSteps": 9,
+        "recordedSteps": 9,
+        "truncated": false,
+        "ms": 18,
+        "currentStep": {
+          "index": 8,
+          "line": 44,
+          "frames": [{ "name": "buildLedger", "line": 44 }],
+          "vars": {
+            "legSumCents": "86320",
+            "orderExpectedTotalCents": "93821",
+            "reconciliationDeltaCents": "-7501"
+          }
+        },
+        "window": [
+          {
+            "index": 0,
+            "line": 17,
+            "frames": [{ "name": "applyPromotions", "line": 17 }],
+            "vars": {
+              "totalEligible": "62000",
+              "uncappedOrderPromo": "12400",
+              "expectedOrderPromoCents": "4500"
+            }
+          },
+          {
+            "index": 1,
+            "line": 24,
+            "frames": [{ "name": "applyPromotions", "line": 24 }],
+            "vars": {
+              "leg.legId": "ORD-INTL-9042-L1",
+              "rawDiscount": "4700",
+              "promoDiscountCents": "4500"
+            }
+          },
+          {
+            "index": 2,
+            "line": 24,
+            "frames": [{ "name": "applyPromotions", "line": 24 }],
+            "vars": {
+              "leg.legId": "ORD-INTL-9042-L2",
+              "rawDiscount": "4700",
+              "promoDiscountCents": "4500"
+            }
+          },
+          {
+            "index": 3,
+            "line": 24,
+            "frames": [{ "name": "applyPromotions", "line": 24 }],
+            "vars": {
+              "leg.legId": "ORD-INTL-9042-L3",
+              "rawDiscount": "3000",
+              "promoDiscountCents": "3000"
+            }
+          },
+          {
+            "index": 4,
+            "line": 16,
+            "frames": [{ "name": "applyTierRebates", "line": 16 }],
+            "vars": {
+              "tierRebateTotalCents": "1500",
+              "promoTotalCents": "12000"
+            }
+          },
+          {
+            "index": 5,
+            "line": 20,
+            "frames": [{ "name": "allocateOrderFees", "line": 20 }],
+            "vars": {
+              "leg.legId": "ORD-INTL-9042-L1",
+              "totalWeight": "48500",
+              "brokerageTotal": "1001",
+              "brokerageShareCents": "380"
+            }
+          },
+          {
+            "index": 6,
+            "line": 20,
+            "frames": [{ "name": "allocateOrderFees", "line": 20 }],
+            "vars": {
+              "leg.legId": "ORD-INTL-9042-L2",
+              "totalWeight": "48500",
+              "brokerageTotal": "1001",
+              "brokerageShareCents": "380"
+            }
+          },
+          {
+            "index": 7,
+            "line": 20,
+            "frames": [{ "name": "allocateOrderFees", "line": 20 }],
+            "vars": {
+              "leg.legId": "ORD-INTL-9042-L3",
+              "totalWeight": "48500",
+              "brokerageTotal": "1001",
+              "brokerageShareCents": "240"
+            }
+          },
+          {
+            "index": 8,
+            "line": 44,
+            "frames": [{ "name": "buildLedger", "line": 44 }],
+            "vars": {
+              "legSumCents": "86320",
+              "orderExpectedTotalCents": "93821",
+              "reconciliationDeltaCents": "-7501"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

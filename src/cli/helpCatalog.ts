@@ -316,6 +316,21 @@ export const CLI_HELP_CATALOG = {
         },
       ],
     },
+    {
+      id: 'open',
+      topLevel: 'open',
+      invocation: 'lingua open <path> [--dry-run] [--json] [--quiet]',
+      summary: 'Hand a local file, directory, or Run Capsule off to Lingua Desktop.',
+      description:
+        'Classifies the target without executing it and opens a lingua:// deep link. Desktop still enforces its own approval list for files and projects.',
+      flags: ['dry-run', 'json', 'quiet', 'color', 'help'],
+      examples: [
+        {
+          command: 'lingua open ./baseline.capsule.json --dry-run --json',
+          description: 'Preview the Desktop handoff classification without launching the app.',
+        },
+      ],
+    },
   ] satisfies ReadonlyArray<CliHelpCommand>,
   flags: [
     {
@@ -440,6 +455,7 @@ export const CLI_HELP_CATALOG = {
         'run',
         'list-utilities',
         'capabilities',
+        'open',
       ],
     },
     {
@@ -461,6 +477,7 @@ export const CLI_HELP_CATALOG = {
         'run',
         'list-utilities',
         'capabilities',
+        'open',
       ],
     },
     {
@@ -472,8 +489,8 @@ export const CLI_HELP_CATALOG = {
     {
       id: 'dry-run',
       syntax: '--dry-run',
-      summary: 'Show detected shells and target files without writing.',
-      commands: ['completion'],
+      summary: 'Show the planned action without writing files or launching Lingua Desktop.',
+      commands: ['completion', 'open'],
     },
     {
       id: 'color',
@@ -495,6 +512,7 @@ export const CLI_HELP_CATALOG = {
         'list-utilities',
         'completion',
         'capabilities',
+        'open',
       ],
     },
     {
@@ -524,6 +542,7 @@ export const CLI_HELP_CATALOG = {
         'completion',
         'capabilities',
         'mcp',
+        'open',
       ],
     },
     { id: 'version', syntax: '--version, -v', summary: 'Print the CLI version.', commands: [] },

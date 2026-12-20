@@ -2,9 +2,15 @@ import { act, render, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useDeepLinks } from '@/hooks/useDeepLinks';
 import { useEditorStore } from '@/stores/editorStore';
+import { useProjectStore } from '@/stores/projectStore';
 import { useSnippetsStore } from '@/stores/snippetsStore';
+import { takePendingCapsuleImport } from '@/clipboard/pendingCapsuleImport';
 
-function Harness({ openOverlay }: { openOverlay: (overlay: 'snippets') => void }) {
+function Harness({
+  openOverlay,
+}: {
+  openOverlay: (overlay: 'snippets' | 'capsule-import' | 'settings') => void;
+}) {
   useDeepLinks({ openOverlay });
   return null;
 }
@@ -21,6 +27,7 @@ describe('useDeepLinks', () => {
 
     useEditorStore.setState({ tabs: [], activeTabId: null });
     useSnippetsStore.setState({ snippets: [], pendingLinkedSnippetId: null });
+    takePendingCapsuleImport();
 
     Object.defineProperty(window, 'lingua', {
       value: {
@@ -130,6 +137,70 @@ describe('useDeepLinks', () => {
     expect(peekPendingLicenseToken()).toBe('payload.signature');
     subscribeLicenseTokenPrefill(() => {}).unsubscribe();
     clearPendingSettingsTab();
+  });
+
+  it('stages a capsule deep link for confirm-first import and revokes its capability', async () => {
+    const capsuleText = '{"schemaVersion":1,"kind":"run-capsule"}';
+    window.lingua.fs.reopenFile = vi.fn().mockResolvedValue({
+      ok: true,
+      rootId: 'root-cap',
+      rootPath: '/tmp',
+      fileRelativePath: 'run.capsule.json',
+    });
+    window.lingua.fs.read = vi.fn().mockResolvedValue(capsuleText);
+    consumePending.mockResolvedValue({
+      kind: 'open-capsule',
+      filePath: '/tmp/run.capsule.json',
+      rawUrl: 'lingua://capsule?file=%2Ftmp%2Frun.capsule.json',
+    });
+
+    render(<Harness openOverlay={openOverlay} />);
+
+    await waitFor(() => {
+      expect(openOverlay).toHaveBeenCalledWith('capsule-import');
+      expect(window.lingua.fs.revokeRoot).toHaveBeenCalledWith('root-cap');
+    });
+    expect(window.lingua.fs.reopenFile).toHaveBeenCalledWith('/tmp/run.capsule.json');
+    expect(takePendingCapsuleImport()).toEqual({ text: capsuleText });
+  });
+
+  it.each(['not-approved', 'blocked'] as const)(
+    'does not open capsule import when reopenFile rejects with %s',
+    async error => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      window.lingua.fs.reopenFile = vi.fn().mockResolvedValue({ ok: false, error });
+      consumePending.mockResolvedValue({
+        kind: 'open-capsule',
+        filePath: '/tmp/denied.capsule.json',
+        rawUrl: 'lingua://capsule?file=%2Ftmp%2Fdenied.capsule.json',
+      });
+
+      render(<Harness openOverlay={openOverlay} />);
+
+      await waitFor(() => {
+        expect(window.lingua.fs.reopenFile).toHaveBeenCalledWith('/tmp/denied.capsule.json');
+        expect(warn).toHaveBeenCalled();
+      });
+      expect(openOverlay).not.toHaveBeenCalled();
+      expect(takePendingCapsuleImport()).toBeNull();
+      warn.mockRestore();
+    }
+  );
+
+  it('routes open-project deep links through useProjectStore.openProject', async () => {
+    const openProject = vi.spyOn(useProjectStore.getState(), 'openProject').mockResolvedValue();
+    consumePending.mockResolvedValue({
+      kind: 'open-project',
+      projectPath: '/tmp/demo-project',
+      rawUrl: 'lingua://project?path=%2Ftmp%2Fdemo-project',
+    });
+
+    render(<Harness openOverlay={openOverlay} />);
+
+    await waitFor(() => {
+      expect(openProject).toHaveBeenCalledWith('/tmp/demo-project');
+    });
+    openProject.mockRestore();
   });
 
   it('swallows file-open failures without leaving unhandled deep-link state', async () => {

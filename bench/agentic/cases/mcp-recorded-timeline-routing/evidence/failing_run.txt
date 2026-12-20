@@ -1,0 +1,12 @@
+Order: ORD-INTL-9042 (3 legs)
+Gross subtotal: USD 620.00
+Promo allocated: USD 120.00 (expected USD 45.00)
+Tier rebates: USD 15.00
+Freight: USD 128.36
+Duty: USD 99.41
+Tax: USD 135.43
+Brokerage allocated: USD 10.00 (expected USD 10.01)
+Handling allocated: USD 5.00 (expected USD 5.00)
+Leg sum: USD 863.20
+Order expected: USD 938.21
+Reconciliation delta: -7501 cents

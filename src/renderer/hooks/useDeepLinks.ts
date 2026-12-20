@@ -1,6 +1,8 @@
 import { useEffect, useEffectEvent, useState } from 'react';
-import { createDefaultTab, useEditorStore } from '../stores/editorStore';
+import { useEditorStore, createDefaultTab } from '../stores/editorStore';
+import { useProjectStore } from '../stores/projectStore';
 import { useSnippetsStore } from '../stores/snippetsStore';
+import { setPendingCapsuleImportSource } from '../clipboard/pendingCapsuleImport';
 import type { AppOverlay } from './useGlobalShortcuts';
 import { resolveFileLanguageOrPlaintext } from '../utils/language';
 import { notifyBlockedPath } from '../utils/blockedPath';
@@ -43,6 +45,32 @@ export function useDeepLinks({ openOverlay }: UseDeepLinksOptions): boolean {
         await useEditorStore
           .getState()
           .openFile(reopen.rootId, reopen.fileRelativePath, name, language, target.filePath);
+        return;
+      }
+
+      if (target.kind === 'open-capsule') {
+        const reopen = await window.lingua.fs.reopenFile(target.filePath);
+        if (!reopen.ok) {
+          if (reopen.error === 'blocked') void notifyBlockedPath(target.filePath);
+          console.warn(
+            '[deep-links] reopenFile rejected capsule target',
+            target.filePath,
+            reopen.error
+          );
+          return;
+        }
+        try {
+          const content = await window.lingua.fs.read(reopen.rootId, reopen.fileRelativePath);
+          setPendingCapsuleImportSource(content);
+          openOverlay('capsule-import');
+        } finally {
+          void window.lingua.fs.revokeRoot(reopen.rootId).catch(() => {});
+        }
+        return;
+      }
+
+      if (target.kind === 'open-project') {
+        await useProjectStore.getState().openProject(target.projectPath);
         return;
       }
 

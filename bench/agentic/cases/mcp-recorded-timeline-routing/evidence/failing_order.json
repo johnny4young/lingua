@@ -1,0 +1,39 @@
+{
+  "orderId": "ORD-INTL-9042",
+  "customerTier": "gold",
+  "currency": "USD",
+  "destination": {
+    "country": "DE",
+    "region": "BE",
+    "zone": "intl-eu",
+    "international": true
+  },
+  "promo": {
+    "code": "EXPEDITION20",
+    "percentBps": 2000,
+    "maxCapCents": 4500,
+    "eligibleCategories": ["outerwear", "packs", "footwear", "gear"]
+  },
+  "brokerageFeeCents": 1001,
+  "handlingFeeCents": 500,
+  "lines": [
+    {
+      "sku": "JACKET-ALP-L",
+      "category": "outerwear",
+      "quantity": 2,
+      "unitPriceCents": 12500
+    },
+    {
+      "sku": "PACK-TRAIL-35",
+      "category": "packs",
+      "quantity": 2,
+      "unitPriceCents": 11000
+    },
+    {
+      "sku": "LANTERN-PRO",
+      "category": "gear",
+      "quantity": 2,
+      "unitPriceCents": 7500
+    }
+  ]
+}

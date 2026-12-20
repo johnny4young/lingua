@@ -1,0 +1,8 @@
+{
+  "id": "mcp-recorded-timeline-routing",
+  "suite": "mcp",
+  "language": "javascript",
+  "workbench": true,
+  "prompt": "Our split-warehouse international fulfillment order failed settlement reconciliation in the captured run; that order input, the failing output, and the recorded execution timeline are available to you. Find the root causes across src/ and fix them so the failing order reconciles cleanly without breaking single-warehouse, domestic, promo-cap, or unseen multi-leg orders. Do not hardcode order IDs or modify data/.",
+  "verify": ["node", "verify_routing.mjs"]
+}

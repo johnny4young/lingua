@@ -70,6 +70,7 @@ describe('agentic benchmark cases', () => {
       'js-weekly-report',
       'mcp-march-orders',
       'mcp-paused-discount',
+      'mcp-recorded-timeline-routing',
       'neg-py-dedupe',
       'py-order-items',
       'trace-async-shard-race',
@@ -122,7 +123,12 @@ describe('agentic benchmark cases', () => {
 
   it('gives the shell condition the workbench evidence as files, and only the shell condition', () => {
     const workbenchCases = loadCases(casesDir).filter(item => item.workbench === true);
-    expect(workbenchCases.map(item => item.id)).toEqual(['mcp-march-orders', 'mcp-paused-discount', 'wf-timeline-bug']);
+    expect(workbenchCases.map(item => item.id)).toEqual([
+      'mcp-march-orders',
+      'mcp-paused-discount',
+      'mcp-recorded-timeline-routing',
+      'wf-timeline-bug',
+    ]);
     for (const item of workbenchCases) {
       const evidence = path.join(item.dir, 'evidence');
       expect(readdirSync(evidence).length).toBeGreaterThan(0);
@@ -1198,7 +1204,7 @@ describe('agentic benchmark CLI', () => {
   it('prints the dry-run matrix for the committed cases', () => {
     const result = spawnSync(process.execPath, [script, 'run', '--dry-run', '--agent', 'claude'], { encoding: 'utf8' });
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain('30 run(s)');
+    expect(result.stdout).toContain('32 run(s)');
   });
 
   it('supports lingua-forced wiring, homeCourt separation and qualify exit codes', () => {

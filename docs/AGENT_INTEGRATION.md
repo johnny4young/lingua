@@ -60,6 +60,11 @@ connections, and credentials stay inside the app:
 - **Differential debugging:** save a single-file baseline with `lingua run <file> --save-capsule baseline.capsule.json --json`
   and compare either two recorded Capsules or a live target via `lingua capsule diff baseline.capsule.json --target <file> --json`
   (returns a redacted, byte-bounded unified diff sharing the Desktop MCP evidence envelope keys).
+- **CLI → Desktop handoff:** run `lingua open <path> [--dry-run] --json` to classify a local
+  file, directory, or Run Capsule without executing it and open it via `lingua://` in Lingua
+  Desktop (`lingua://open?file=...`, `lingua://capsule?file=...`, `lingua://project?path=...`).
+  Desktop keeps its existing approval list (`fs:reopen-file` / `fs:reopen-root`) and stages
+  Capsules in confirm-first preview.
 
 ### Check the agent client
 

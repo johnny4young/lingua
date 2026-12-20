@@ -62,6 +62,7 @@ export type CliCommandName =
   | 'completion-install'
   | 'capabilities'
   | 'mcp'
+  | 'open'
   | 'help'
   | 'version';
 
@@ -204,6 +205,9 @@ export function parseArgs(argv: ReadonlyArray<string>): ParsedArgs {
   }
   if (first === 'mcp') {
     return parseMcp(args.slice(1), extracted.color);
+  }
+  if (first === 'open') {
+    return parseOpen(args.slice(1), extracted.color);
   }
 
   throw new CliUsageError(`Unknown command "${first}". Run "lingua --help" for usage.`);
@@ -856,6 +860,26 @@ function parseMcp(rest: ReadonlyArray<string>, color: CliColorMode): ParsedArgs 
     );
   }
   return finalize('mcp', [], flags);
+}
+
+function parseOpen(rest: ReadonlyArray<string>, color: CliColorMode): ParsedArgs {
+  const flags = freshFlags(color);
+  const positionals: string[] = [];
+  for (const arg of rest) {
+    if (parseGlobalFlag(arg, flags)) continue;
+    if (arg === '--dry-run') {
+      flags.dryRun = true;
+      continue;
+    }
+    if (arg.startsWith('-')) {
+      throw new CliUsageError(
+        `Unknown flag "${arg}" for "lingua open". Allowed: ${allowedFlagsText('open')}`
+      );
+    }
+    positionals.push(arg);
+  }
+  assertSingleTarget('lingua open', positionals, flags.help, '<path>');
+  return finalize('open', positionals, flags);
 }
 
 interface ExtractedColorFlag {
