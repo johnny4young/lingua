@@ -78,10 +78,13 @@ const MAX_ADHOC = 20;
 
 interface OpenRun {
   owner: number;
+  hostKey: string;
   connectionId: string;
   graceMs: number;
+  /** Set once `execute` yields its first page with `hasMore: true`. */
+  ready?: boolean;
   abort?: AbortController;
-  /** A newer run on the same connection started while this one was in flight. */
+  /** A newer run on the same connection or runId started while this one was in flight. */
   superseded?: boolean;
 }
 
@@ -161,8 +164,17 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
   /** Secrets asked for a keychain connection that had none, kept there once they sign in. */
   const keepOnSuccess = new Set<string>();
   const adhoc = new Map<string, SqlConnectionV1>();
-  /** Open runs; `abort` cancels the call in flight on one, if any. */
+  /** Open runs by `${owner}:${runId}`; `liveRuns` also tracks superseded runs replaced on the same runId. */
   const runs = new Map<string, OpenRun>();
+  const liveRuns = new Set<OpenRun>();
+  const activeHostKeys = new Set<string>();
+  let hostKeySeq = 0;
+
+  const retireRun = (key: string, run: OpenRun, keepHostKey = false) => {
+    if (runs.get(key) === run) runs.delete(key);
+    liveRuns.delete(run);
+    if (!keepHostKey) activeHostKeys.delete(run.hostKey);
+  };
 
   const hostRunId = (owner: number, runId: string) => `${owner}:${runId}`;
 
@@ -593,39 +605,85 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
 
     async execute(owner: number, runId: string, connectionId: string, sql: string, options: SqlDbRunOptions): Promise<SqlDbRunResult> {
       const started = performance.now();
+      let entry: SqlConnectionV1 | null = null;
       const fail = (status: SqlDbRunResult['status'], message: string, fix?: SqlDbRunResult['fix']) =>
         failedRun(entry?.engine ?? 'postgres', Math.round(performance.now() - started), status, message, fix);
-      const entry = await connection(connectionId);
-      if (!entry) return fail('connection-failed', 'Unknown connection.');
-      const effectiveEntry =
-        options.forceReadOnly && !entry.readOnly && entry.engine !== 'duckdb'
-          ? { ...entry, readOnly: true }
-          : entry;
-      const { writes, refusal } = runGuard(effectiveEntry, sql, options.forceReadOnly ? { timeoutMs: options.timeoutMs } : options);
-      if (refusal) return fail('sql-error', refusal, 'confirm-needed');
-      // A forced read-only run gets its own session, so it never closes the editor's cursor on this connection.
-      const sessionId = options.forceReadOnly ? `${entry.id}#xro` : entry.id;
-      const hostReadWrite = !options.forceReadOnly && Boolean(options.readWrite) && writes;
       const key = hostRunId(owner, runId);
-      // Drop settled cursors on the same connection, but keep still-in-flight runs reachable by cancel().
-      for (const [other, prior] of runs) {
-        if (prior.owner !== owner || prior.connectionId !== sessionId) continue;
-        if (prior.abort) prior.superseded = true;
-        else runs.delete(other);
+      const deferredHostCloses: string[] = [];
+      const priorSameKey = runs.get(key);
+      if (priorSameKey) {
+        priorSameKey.superseded = true;
+        runs.delete(key);
+        if (priorSameKey.abort) {
+          priorSameKey.abort.abort();
+        } else {
+          liveRuns.delete(priorSameKey);
+          deferredHostCloses.push(priorSameKey.hostKey);
+        }
       }
+      const hostKey = activeHostKeys.has(key) ? `${key}#${++hostKeySeq}` : key;
+      activeHostKeys.add(hostKey);
       const abort = new AbortController();
-      const run: OpenRun = { owner, connectionId: sessionId, graceMs: cancelGraceMs(entry.engine), abort };
+      const provisionalSessionId = options.forceReadOnly ? `${connectionId}#xro` : connectionId;
+      const run: OpenRun = { owner, hostKey, connectionId: provisionalSessionId, graceMs: CANCEL_ANSWER_MS, abort };
       runs.set(key, run);
+      liveRuns.add(run);
       let timedOut = false;
+      let releasedEarly = false;
       try {
+        entry = await connection(connectionId);
+        if (abort.signal.aborted) {
+          throw new SqlHostError<HostError>({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
+        }
+        if (!entry) throw new GuardError('connection-failed', undefined, 'Unknown connection.');
+        const effectiveEntry =
+          options.forceReadOnly && !entry.readOnly && entry.engine !== 'duckdb'
+            ? { ...entry, readOnly: true }
+            : entry;
+        const { writes, refusal } = runGuard(effectiveEntry, sql, options.forceReadOnly ? { timeoutMs: options.timeoutMs } : options);
+        if (refusal) throw new GuardError('sql-error', 'confirm-needed', refusal);
+        // A forced read-only run gets its own session, so it never closes the editor's cursor on this connection.
+        const sessionId = options.forceReadOnly ? `${entry.id}#xro` : entry.id;
+        run.connectionId = sessionId;
+        run.graceMs = cancelGraceMs(entry.engine);
+        if (priorSameKey && !priorSameKey.abort && priorSameKey.connectionId !== sessionId) {
+          const idx = deferredHostCloses.indexOf(priorSameKey.hostKey);
+          if (idx >= 0) deferredHostCloses.splice(idx, 1);
+          void ask('closeRun', [priorSameKey.hostKey])
+            .catch(() => undefined)
+            .finally(() => activeHostKeys.delete(priorSameKey.hostKey));
+        }
+        const hostReadWrite = !options.forceReadOnly && Boolean(options.readWrite) && writes;
+        // Drop settled cursors on the same connection, but keep still-in-flight runs reachable by cancel().
+        for (const [other, prior] of runs) {
+          if (prior === run || prior.owner !== owner || prior.connectionId !== sessionId) continue;
+          if (prior.abort) {
+            prior.superseded = true;
+          } else {
+            retireRun(other, prior, true);
+            deferredHostCloses.push(prior.hostKey);
+          }
+        }
         const { config: baseConfig } = await configFor(effectiveEntry);
+        if (abort.signal.aborted) {
+          throw new SqlHostError<HostError>({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
+        }
         const config = sessionId === entry.id ? baseConfig : { ...baseConfig, connectionId: sessionId };
         const window = { maxRows: MAX_RESULT_ROWS, maxBytes: MAX_RESULT_PREVIEW_BYTES };
-        const request = ask('execute', [config, key, sql, hostReadWrite, window], {
+        let requestSettled = false;
+        const request = ask('execute', [config, hostKey, sql, hostReadWrite, window], {
           timeoutMs: options.timeoutMs + run.graceMs + 5_000,
           signal: abort.signal,
           abortGraceMs: run.graceMs,
         });
+        void request.then(
+          () => {
+            requestSettled = true;
+          },
+          () => {
+            requestSettled = true;
+          }
+        );
         // Aborts its own call, even once a newer run on the connection has taken its place in `runs`.
         const timer = setTimeout(() => {
           timedOut = true;
@@ -635,18 +693,35 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
         try {
           result = await answerOrRelease(request, abort.signal, run.graceMs);
         } catch (err) {
-          // Released before the server stopped: a result it still returns is closed on the host.
-          void request.then((late) => late.hasMore && ask('closeRun', [key]), () => undefined).catch(() => undefined);
+          releasedEarly = !requestSettled;
+          if (releasedEarly) {
+            // Released before the server stopped: keep hostKey reserved until the late reply closes on the host.
+            void request
+              .then(
+                (late) => (late.hasMore ? ask('closeRun', [hostKey]) : undefined),
+                () => undefined
+              )
+              .catch(() => undefined)
+              .finally(() => {
+                activeHostKeys.delete(hostKey);
+              });
+          }
           throw err;
         } finally {
           clearTimeout(timer);
-          delete run.abort;
+          if (run.abort === abort) delete run.abort;
         }
-        if (!result.hasMore) runs.delete(key);
-        // Cancelled or replaced as it finished: nothing will page or close this run on the host.
-        else if (run.superseded || runs.get(key) !== run) {
-          if (runs.get(key) === run) runs.delete(key);
-          void ask('closeRun', [key]).catch(() => undefined);
+        for (const oldHostKey of deferredHostCloses) activeHostKeys.delete(oldHostKey);
+        if (!result.hasMore) {
+          retireRun(key, run);
+        } else if (run.superseded || runs.get(key) !== run) {
+          // Cancelled or replaced as it finished: nothing will page or close this run on the host.
+          retireRun(key, run, true);
+          void ask('closeRun', [hostKey])
+            .catch(() => undefined)
+            .finally(() => activeHostKeys.delete(hostKey));
+        } else {
+          run.ready = true;
         }
         await keepAsked(entry, config);
         return {
@@ -663,14 +738,24 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
           ...(result.affectedRows !== undefined ? { affectedRows: result.affectedRows } : {}),
         };
       } catch (err) {
-        runs.delete(key);
+        retireRun(key, run, releasedEarly);
+        const restarted = err instanceof SqlHostError && Boolean((err.detail as HostError).restart);
+        if (!restarted) {
+          for (const oldHostKey of deferredHostCloses) {
+            void ask('closeRun', [oldHostKey])
+              .catch(() => undefined)
+              .finally(() => activeHostKeys.delete(oldHostKey));
+          }
+        } else {
+          for (const oldHostKey of deferredHostCloses) activeHostKeys.delete(oldHostKey);
+        }
         if (err instanceof GuardError) return fail(err.status, err.message, err.fix);
         if (timedOut) return fail('timeout', 'Query exceeded timeout');
         const detail: HostError = err instanceof SqlHostError ? err.detail : { message: String(err) };
         if (detail.cancelled || /cancel|interrupt|query execution was interrupted/i.test(detail.message)) return fail('cancelled', detail.message);
-        const sshFix = sshFailure(entry, detail);
+        const sshFix = entry ? sshFailure(entry, detail) : undefined;
         if (sshFix) return fail('connection-failed', detail.message, sshFix);
-        if (passwordRefused(entry, detail)) return fail('connection-failed', detail.message, 'password-needed');
+        if (entry && passwordRefused(entry, detail)) return fail('connection-failed', detail.message, 'password-needed');
         return fail(detail.step ? 'connection-failed' : 'sql-error', detail.message, detail.fix);
       }
     },
@@ -678,19 +763,53 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
     async fetch(owner: number, runId: string, limit: number, maxBytes: number): Promise<SqlDbFetchResult> {
       const key = hostRunId(owner, runId);
       const run = runs.get(key);
-      if (!run) return closedSqlResult();
+      if (!run || !run.ready || run.abort || run.superseded) return closedSqlResult();
       const abort = new AbortController();
       run.abort = abort;
+      let releasedEarly = false;
       try {
-        const request = ask('fetch', [key, limit, maxBytes], { signal: abort.signal, abortGraceMs: run.graceMs });
+        let requestSettled = false;
+        const request = ask('fetch', [run.hostKey, limit, maxBytes], { signal: abort.signal, abortGraceMs: run.graceMs });
+        void request.then(
+          () => {
+            requestSettled = true;
+          },
+          () => {
+            requestSettled = true;
+          }
+        );
         const page = await answerOrRelease(request, abort.signal, run.graceMs).catch((err: unknown) => {
-          void request.then((late) => !late.done && ask('closeRun', [key]), () => undefined).catch(() => undefined);
+          releasedEarly = !requestSettled;
+          if (releasedEarly) {
+            void request
+              .then(
+                (late) => (!late.done ? ask('closeRun', [run.hostKey]) : undefined),
+                (lateErr: unknown) => {
+                  const restarted = lateErr instanceof SqlHostError && Boolean((lateErr.detail as HostError).restart);
+                  return !restarted ? ask('closeRun', [run.hostKey]) : undefined;
+                }
+              )
+              .catch(() => undefined)
+              .finally(() => {
+                activeHostKeys.delete(run.hostKey);
+              });
+          }
           throw err;
         });
-        if (page.done) runs.delete(key);
+        if (page.done) {
+          retireRun(key, run);
+        } else if (run.superseded || runs.get(key) !== run) {
+          retireRun(key, run);
+          void ask('closeRun', [run.hostKey]).catch(() => undefined);
+          return closedSqlResult();
+        }
         return page;
       } catch (err) {
-        runs.delete(key);
+        retireRun(key, run, releasedEarly);
+        const restarted = err instanceof SqlHostError && Boolean((err.detail as HostError).restart);
+        if (!releasedEarly && !restarted) {
+          void ask('closeRun', [run.hostKey]).catch(() => undefined);
+        }
         return { rows: [], done: true, bytes: 0, errorMessage: err instanceof Error ? err.message : String(err) };
       } finally {
         if (run.abort === abort) delete run.abort;
@@ -702,16 +821,31 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
       const run = runs.get(key);
       if (!run) return { cancelled: false };
       runs.delete(key);
+      run.superseded = true;
       // The call settles with the engine's answer, or as cancelled while the host waits out the grace.
-      if (run.abort) run.abort.abort();
-      else await ask('closeRun', [key], { timeoutMs: CANCEL_ANSWER_MS }).catch(() => undefined);
+      if (run.abort) {
+        run.abort.abort();
+      } else {
+        liveRuns.delete(run);
+        activeHostKeys.delete(run.hostKey);
+        await ask('closeRun', [run.hostKey], { timeoutMs: CANCEL_ANSWER_MS }).catch(() => undefined);
+      }
       return { cancelled: true };
     },
 
     async closeRun(owner: number, runId: string): Promise<void> {
       const key = hostRunId(owner, runId);
-      if (!runs.delete(key)) return;
-      await ask('closeRun', [key]).catch(() => undefined);
+      const run = runs.get(key);
+      if (!run) return;
+      runs.delete(key);
+      run.superseded = true;
+      if (run.abort) {
+        run.abort.abort();
+      } else {
+        liveRuns.delete(run);
+        activeHostKeys.delete(run.hostKey);
+        await ask('closeRun', [run.hostKey]).catch(() => undefined);
+      }
     },
 
     async estimate(connectionId: string, sql: string): Promise<number | null> {
@@ -777,10 +911,18 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
     /** Drops and aborts the in-flight runs of a renderer that went away. */
     releaseOwner(owner: number): void {
       for (const [key, run] of runs) {
+        if (run.owner === owner) runs.delete(key);
+      }
+      for (const run of [...liveRuns]) {
         if (run.owner !== owner) continue;
-        runs.delete(key);
-        run.abort?.abort();
-        void ask('closeRun', [key]).catch(() => undefined);
+        run.superseded = true;
+        liveRuns.delete(run);
+        if (run.abort) {
+          run.abort.abort();
+        } else {
+          activeHostKeys.delete(run.hostKey);
+          void ask('closeRun', [run.hostKey]).catch(() => undefined);
+        }
       }
     },
   };

@@ -1136,6 +1136,93 @@ describe('editorStore', () => {
       expect(useRecipeStore.getState().getBindingForTab(tab.id)).toBeUndefined();
       expect(useRecipeStore.getState().getRunResultsForTab(tab.id)).toHaveLength(0);
     });
+
+    it('detaches disk-backed code tabs on rename so the next save prompts Save As with the new filename', async () => {
+      const saveDialog = vi.fn().mockResolvedValue({
+        canceled: false,
+        rootId: 'root-new',
+        rootPath: '/tmp',
+        fileRelativePath: 'renamed.py',
+      });
+      const revokeRoot = vi.fn().mockResolvedValue(true);
+      const writeDocument = vi
+        .fn()
+        .mockResolvedValue({ status: 'saved', hash: 'b'.repeat(64) });
+      window.lingua.fs.saveDialog = saveDialog;
+      window.lingua.fs.revokeRoot = revokeRoot;
+      window.lingua.fs.writeDocument = writeDocument;
+      (window.lingua.fs.read as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+        new Error('ENOENT')
+      );
+
+      const tab = {
+        ...createDefaultTab('javascript'),
+        name: 'original.js',
+        content: 'print(42)\n',
+        filePath: '/tmp/original.js',
+        rootId: 'root-old-private',
+        relativePath: 'original.js',
+        diskHash: 'a'.repeat(64),
+      };
+      useEditorStore.getState().addTab(tab);
+
+      useEditorStore.getState().renameTab(tab.id, 'renamed.py');
+
+      const afterRename = useEditorStore.getState().tabs[0]!;
+      expect(afterRename.name).toBe('renamed.py');
+      expect(afterRename.language).toBe('python');
+      expect(afterRename.isDirty).toBe(true);
+      expect(afterRename.filePath).toBeUndefined();
+      expect(afterRename.rootId).toBeUndefined();
+      expect(afterRename.relativePath).toBeUndefined();
+      expect(afterRename.diskHash).toBeUndefined();
+      await vi.waitFor(() => expect(revokeRoot).toHaveBeenCalledWith('root-old-private'));
+
+      await expect(useEditorStore.getState().saveTabById(tab.id)).resolves.toBe(true);
+      expect(saveDialog).toHaveBeenCalledWith('renamed.py');
+      expect(writeDocument).toHaveBeenCalledWith('root-new', 'renamed.py', 'print(42)\n', null);
+      const afterSave = useEditorStore.getState().tabs[0]!;
+      expect(afterSave.name).toBe('renamed.py');
+      expect(afterSave.filePath).toBe('/tmp/renamed.py');
+      expect(afterSave.isDirty).toBe(false);
+    });
+
+    it('preserves a concurrent renameTab that detaches a tab while saveTabById is in flight', async () => {
+      let resolveWrite!: (value: { status: 'saved'; hash: string }) => void;
+      window.lingua.fs.writeDocument = vi.fn(
+        () =>
+          new Promise(resolve => {
+            resolveWrite = resolve;
+          })
+      );
+      window.lingua.fs.revokeRoot = vi.fn().mockResolvedValue(true);
+
+      const tab = {
+        ...createDefaultTab('javascript'),
+        name: 'in-flight.js',
+        content: 'const a = 1;\n',
+        filePath: '/tmp/in-flight.js',
+        rootId: 'root-inflight-private',
+        relativePath: 'in-flight.js',
+        diskHash: 'a'.repeat(64),
+      };
+      useEditorStore.getState().addTab(tab);
+
+      const pendingSave = useEditorStore.getState().saveTabById(tab.id);
+      await vi.waitFor(() => expect(window.lingua.fs.writeDocument).toHaveBeenCalledOnce());
+
+      useEditorStore.getState().renameTab(tab.id, 'detached.py');
+      resolveWrite({ status: 'saved', hash: 'b'.repeat(64) });
+
+      await expect(pendingSave).resolves.toBe(false);
+      const surviving = useEditorStore.getState().tabs[0]!;
+      expect(surviving.name).toBe('detached.py');
+      expect(surviving.language).toBe('python');
+      expect(surviving.isDirty).toBe(true);
+      expect(surviving.filePath).toBeUndefined();
+      expect(surviving.rootId).toBeUndefined();
+      expect(surviving.relativePath).toBeUndefined();
+    });
   });
 
   describe('clearRecipeBinding', () => {

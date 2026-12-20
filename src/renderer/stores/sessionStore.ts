@@ -140,6 +140,8 @@ export interface PendingSessionRestoreSnapshot {
   savedActiveIndex: number;
   /** Some tabs were already reopened, so restoring the rest must keep the open tabs. */
   partial?: boolean;
+  /** Tab ids already opened from earlier `{ only }` picks of this snapshot. */
+  restoredTabIds?: string[];
 }
 
 let pendingSessionRestoreSnapshot: PendingSessionRestoreSnapshot | null = null;

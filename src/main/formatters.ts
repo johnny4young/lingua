@@ -9,18 +9,32 @@
 
 import { typedHandle } from './ipc/typedHandle';
 import { execFile, spawn } from 'node:child_process';
+import path from 'node:path';
 import { promisify } from 'node:util';
 import type { FormatIpcResult } from '../shared/formatterTypes';
-import { buildNativeRunnerEnv, combinedAllowlist } from './runners/nativeEnv';
+import {
+  RUST_TOOLCHAIN_KEYS,
+  buildNativeRunnerEnv,
+  combinedAllowlist,
+} from './runners/nativeEnv';
+import {
+  toolchainCandidates,
+  withBinaryDirOnPath,
+} from './runners/toolchainBinary';
 import { rustEditionFromProbe, sanitizeRustEditionPreference, type RustEditionPreference } from '../shared/rustEdition';
 import { createUtf8ChunkDecoder } from './runners/utf8Chunks';
 
 const execFileAsync = promisify(execFile);
 const FORMATTER_TOOLCHAIN_KEYS = combinedAllowlist([]);
+const RUST_FORMATTER_TOOLCHAIN_KEYS = combinedAllowlist(RUST_TOOLCHAIN_KEYS);
 const MAX_FORMATTER_OUTPUT_BYTES = 1024 * 1024;
 
 function resolveFormatterEnv(): NodeJS.ProcessEnv {
   return buildNativeRunnerEnv(FORMATTER_TOOLCHAIN_KEYS, undefined);
+}
+
+function resolveRustFormatterEnv(): NodeJS.ProcessEnv {
+  return buildNativeRunnerEnv(RUST_FORMATTER_TOOLCHAIN_KEYS, undefined);
 }
 
 /**
@@ -31,34 +45,60 @@ function resolveFormatterEnv(): NodeJS.ProcessEnv {
  */
 const PROBE_TTL_MS = 30_000;
 
+let cacheGeneration = 0;
 const availabilityCache = new Map<
   string,
   { available: boolean; probedAt: number }
 >();
-let rustcVersionCache: { version: string | undefined; probedAt: number } | null = null;
+let rustcVersionCache: {
+  version: string | undefined;
+  command: string | undefined;
+  probedAt: number;
+} | null = null;
 
-// Probe `rustc` in the exact same env `rustfmt` runs in so edition selection
-// never drifts from the `rustfmt` binary on PATH.
-async function resolveRustfmtEdition(): Promise<'2021' | '2024'> {
+// Probe the configured Rust toolchain (chosen Settings binary -> PATH -> standard
+// cargo/brew directories) so Auto edition matches `rust:run` instead of drifting
+// to an older `rustc` on PATH.
+async function resolveRustfmtEdition(
+  candidates: readonly string[],
+  baseEnv: NodeJS.ProcessEnv
+): Promise<{
+  edition: '2021' | '2024';
+  rustcCommand?: string;
+}> {
   if (rustcVersionCache && Date.now() - rustcVersionCache.probedAt < PROBE_TTL_MS) {
-    return rustEditionFromProbe(rustcVersionCache.version);
+    return {
+      edition: rustEditionFromProbe(rustcVersionCache.version),
+      rustcCommand: rustcVersionCache.command,
+    };
   }
-  try {
-    const output = await execFileAsync('rustc', ['--version'], {
-      env: resolveFormatterEnv(),
-      timeout: 5_000,
-    });
-    const stdout = typeof output === 'string' ? output : (output?.stdout ?? '');
-    const version = stdout.trim() || undefined;
-    rustcVersionCache = { version, probedAt: Date.now() };
-    return rustEditionFromProbe(version);
-  } catch {
-    rustcVersionCache = { version: undefined, probedAt: Date.now() };
-    return rustEditionFromProbe(undefined);
+  const gen = cacheGeneration;
+  for (const candidate of candidates) {
+    try {
+      const output = await execFileAsync(candidate, ['--version'], {
+        env: withBinaryDirOnPath(baseEnv, candidate),
+        timeout: 5_000,
+      });
+      const stdout = typeof output === 'string' ? output : (output?.stdout ?? '');
+      const version = stdout.trim() || undefined;
+      if (cacheGeneration === gen) {
+        rustcVersionCache = { version, command: candidate, probedAt: Date.now() };
+      }
+      return { edition: rustEditionFromProbe(version), rustcCommand: candidate };
+    } catch {
+      // Try next configured candidate.
+    }
   }
+  if (cacheGeneration === gen) {
+    rustcVersionCache = { version: undefined, command: undefined, probedAt: Date.now() };
+  }
+  return { edition: rustEditionFromProbe(undefined) };
 }
 
-async function isBinaryAvailable(binary: string): Promise<boolean> {
+async function isBinaryAvailable(
+  binary: string,
+  env: NodeJS.ProcessEnv = resolveFormatterEnv()
+): Promise<boolean> {
   const cached = availabilityCache.get(binary);
   if (cached !== undefined) {
     if (cached.available) return true;
@@ -66,17 +106,22 @@ async function isBinaryAvailable(binary: string): Promise<boolean> {
     // Negative entry expired — fall through and re-probe.
   }
 
+  const gen = cacheGeneration;
   try {
     await execFileAsync(binary, ['--version'], {
-      env: resolveFormatterEnv(),
+      env,
       // A hung PATH shim must not wedge format-on-save forever. Matches
       // the LSP launchers' 5s probe convention.
       timeout: 5_000,
     });
-    availabilityCache.set(binary, { available: true, probedAt: Date.now() });
+    if (cacheGeneration === gen) {
+      availabilityCache.set(binary, { available: true, probedAt: Date.now() });
+    }
     return true;
   } catch {
-    availabilityCache.set(binary, { available: false, probedAt: Date.now() });
+    if (cacheGeneration === gen) {
+      availabilityCache.set(binary, { available: false, probedAt: Date.now() });
+    }
     return false;
   }
 }
@@ -122,13 +167,14 @@ function formatFailureText(
 function runFormatter(
   binary: string,
   args: readonly string[],
-  source: string
+  source: string,
+  env: NodeJS.ProcessEnv = resolveFormatterEnv()
 ): Promise<FormatIpcResult> {
   return new Promise((resolve) => {
     const child = spawn(binary, args, {
       stdio: ['pipe', 'pipe', 'pipe'],
       timeout: 15_000,
-      env: resolveFormatterEnv(),
+      env,
     });
 
     const stdout = createCapture();
@@ -142,6 +188,7 @@ function runFormatter(
     });
 
     child.on('error', (err) => {
+      availabilityCache.delete(binary);
       resolve({
         available: true,
         success: false,
@@ -193,11 +240,46 @@ async function formatWithGofmt(source: string): Promise<FormatIpcResult> {
   return runFormatter('gofmt', [], source);
 }
 
+async function resolveRustfmtCommand(
+  rustcCandidates: readonly string[],
+  preferredRustc: string | undefined,
+  baseEnv: NodeJS.ProcessEnv
+): Promise<string | null> {
+  const exeName = process.platform === 'win32' ? 'rustfmt.exe' : 'rustfmt';
+  const siblingOf = (rustcPath: string) => path.join(path.dirname(rustcPath), exeName);
+  const firstRustc = rustcCandidates[0];
+  const candidates = [
+    ...new Set([
+      ...(preferredRustc && path.isAbsolute(preferredRustc) ? [siblingOf(preferredRustc)] : []),
+      ...(firstRustc && path.isAbsolute(firstRustc) ? [siblingOf(firstRustc)] : []),
+      'rustfmt',
+      ...rustcCandidates.filter(c => path.isAbsolute(c)).map(siblingOf),
+    ]),
+  ];
+  for (const candidate of candidates) {
+    if (await isBinaryAvailable(candidate, withBinaryDirOnPath(baseEnv, candidate))) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 async function formatWithRustfmt(
   source: string,
   preference: RustEditionPreference
 ): Promise<FormatIpcResult> {
-  if (!(await isBinaryAvailable('rustfmt'))) {
+  const baseEnv = resolveRustFormatterEnv();
+  const rustcCandidates = await toolchainCandidates('rust');
+  const resolved =
+    preference === 'auto'
+      ? await resolveRustfmtEdition(rustcCandidates, baseEnv)
+      : { edition: preference, rustcCommand: rustcCandidates[0] };
+  const rustfmtCommand = await resolveRustfmtCommand(
+    rustcCandidates,
+    resolved.rustcCommand,
+    baseEnv
+  );
+  if (!rustfmtCommand) {
     return {
       available: false,
       reason: 'binary-missing',
@@ -205,11 +287,15 @@ async function formatWithRustfmt(
         'rustfmt is not available on PATH. Install it via `rustup component add rustfmt` to enable Rust formatting.',
     };
   }
-  const edition = preference === 'auto' ? await resolveRustfmtEdition() : preference;
+  const spawnEnv = withBinaryDirOnPath(
+    withBinaryDirOnPath(baseEnv, resolved.rustcCommand ?? rustfmtCommand),
+    rustfmtCommand
+  );
   return runFormatter(
-    'rustfmt',
-    ['--emit', 'stdout', '--edition', edition],
-    source
+    rustfmtCommand,
+    ['--emit', 'stdout', '--edition', resolved.edition],
+    source,
+    spawnEnv
   );
 }
 
@@ -235,6 +321,7 @@ async function formatWithPython(source: string): Promise<FormatIpcResult> {
 
 /** Primarily for tests — lets suites reset the cached binary probe between cases. */
 export function resetFormatterAvailabilityCache(): void {
+  cacheGeneration += 1;
   availabilityCache.clear();
   rustcVersionCache = null;
 }

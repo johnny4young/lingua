@@ -385,7 +385,7 @@ Most file operations use `invoke/handle` because they are command-like and need 
 | `readdir(rootId, relativePath)`             | `fs:readdir`          | list entries, filter hidden items, sort dirs first                                 |
 | `stat(rootId, relativePath)`                | `fs:stat`             | return metadata                                                                    |
 | `read(rootId, relativePath)`                | `fs:read`             | safe read inside the approved root                                                 |
-| `readBytes(rootId, relativePath)`           | `fs:read-bytes`       | binary-safe read inside the approved root for archive/export flows                 |
+| `readBytes(rootId, relativePath)`           | `fs:read-bytes`       | binary-safe read inside the approved root for raw-byte disk hashing and archive/export flows |
 | `write(rootId, relativePath, content)`      | `fs:write`            | safe write inside the approved root                                                |
 | `writeDocument(rootId, relativePath, content, expectedHash)` | `fs:write-document` | optimistic write that reports a conflict when the file's hash changed |
 | `delete(rootId, relativePath, isDirectory?, language?)` | `fs:delete` | guarded delete with a confirmation dialog in the UI language |

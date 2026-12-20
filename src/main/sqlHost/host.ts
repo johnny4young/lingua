@@ -10,7 +10,7 @@ import type { CallContext, Handlers } from '@electron-stagewright/host-superviso
 import { isFileSqlEngine, type SqlRemoteEngine } from '../../shared/sqlConnections';
 import type { SqlDbIntrospect, SqlDbIntrospectResult } from '../../shared/sqlDb';
 import type { RowEditStatement } from '../../shared/sqlRowEdits';
-import { classifyConnectError, EditFailedError, readRowPage, runClock, type DriverRows, type DriverSession, type RowPager } from '../../shared/sqlDriver';
+import { classifyConnectError, EditFailedError, readRowPage, runClock, type DriverSession, type RowPager } from '../../shared/sqlDriver';
 import { toJsonCell, type DriverFactory } from './driver';
 import { SqlHostError } from './hostError';
 import { createTunnelPool, TunnelError, type Tunnel, type TunnelPool } from './tunnel';
@@ -99,10 +99,19 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
   /** Statements still waiting for their first page, so Cancel can reach them. */
   const inflight = new Map<string, DriverSession>();
 
-  async function dropSession(connectionId: string): Promise<void> {
+  async function dropSession(connectionId: string, expected?: Session): Promise<void> {
     const session = sessions.get(connectionId);
+    if (expected && session !== expected) return;
     sessions.delete(connectionId);
-    for (const [runId, run] of runs) if (run.connectionId === connectionId) runs.delete(runId);
+    const openRuns: Run[] = [];
+    for (const [runId, run] of runs) {
+      if (run.connectionId === connectionId) {
+        runs.delete(runId);
+        openRuns.push(run);
+      }
+    }
+    if (session) await session.queue.catch(() => undefined);
+    await Promise.all(openRuns.map(run => run.rows.close().catch(() => undefined)));
     if (session) {
       await session.ready.then((s) => s.close()).catch(() => undefined);
       await session.release();
@@ -124,7 +133,7 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
     const fingerprint = fingerprintOf(config);
     const current = sessions.get(config.connectionId);
     if (current && current.fingerprint === fingerprint) return current;
-    if (current) void dropSession(config.connectionId);
+    if (current) void dropSession(config.connectionId, current);
     let tunnel: Tunnel | undefined;
     const ready = config.ssh
       ? throughTunnel(config).then((opened) => {
@@ -142,7 +151,7 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
     void ready.then(
       (driver) =>
         driver.onLost?.(() => {
-          if (sessions.get(config.connectionId) === session) void dropSession(config.connectionId);
+          if (sessions.get(config.connectionId) === session) void dropSession(config.connectionId, session);
         }),
       () => undefined
     );
@@ -168,7 +177,6 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
   async function execute(request: Extract<HostRequest, { type: 'execute' }>, signal?: AbortSignal): Promise<HostExecuteResult> {
     if (signal?.aborted) throw fail({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
     const { config, runId, sql, readWrite, window } = request;
-    for (const [id, run] of runs) if (run.connectionId === config.connectionId) await closeRun(id);
     const session = sessionFor(config);
     return serialize(session, async () => {
       let driver: DriverSession;
@@ -178,24 +186,42 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
         // A failed connect names its step, so the renderer can tell it from a SQL error.
         throw fail(connectError(config, err));
       }
-      // Cancelled while it waited for its connection: the statement never runs.
-      if (signal?.aborted) throw fail({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
-      inflight.set(runId, driver);
-      let rows: DriverRows;
-      const clock = runClock();
-      try {
-        rows = await driver.run(sql, { readWrite });
-      } finally {
-        inflight.delete(runId);
+      // Cancelled while waiting for its connection or turn: keep any prior open cursor intact.
+      if (signal?.aborted || sessions.get(config.connectionId) !== session) {
+        throw fail({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
       }
-      clock.ran();
-      const run: Run = { connectionId: config.connectionId, session: driver, rows, pending: [], done: false };
-      runs.set(runId, run);
+      for (const [id, prior] of runs) {
+        if (prior.connectionId === config.connectionId) await closeRun(id);
+      }
+      if (signal?.aborted || sessions.get(config.connectionId) !== session) {
+        throw fail({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
+      }
+      inflight.set(runId, driver);
+      const clock = runClock();
+      let rowsClosed = false;
       try {
+        const rows = await driver.run(sql, { readWrite });
+        if (signal?.aborted || sessions.get(config.connectionId) !== session) {
+          rowsClosed = true;
+          await rows.close().catch(() => undefined);
+          throw fail({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
+        }
+        clock.ran();
+        const run: Run = { connectionId: config.connectionId, session: driver, rows, pending: [], done: false };
+        runs.set(runId, run);
         const page = await readPage(run, window.maxRows, window.maxBytes);
+        inflight.delete(runId);
+        if (signal?.aborted || sessions.get(config.connectionId) !== session) {
+          rowsClosed = true;
+          await closeRun(runId);
+          throw fail({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
+        }
         const phases = clock.phases(rows);
         const hasMore = !page.done;
-        if (!hasMore) await closeRun(runId);
+        if (!hasMore) {
+          rowsClosed = true;
+          await closeRun(runId);
+        }
         return {
           columns: rows.columns,
           rows: page.rows,
@@ -207,19 +233,40 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
           ...(phases ? { phases } : {}),
         };
       } catch (err) {
-        await closeRun(runId);
+        inflight.delete(runId);
+        if (!rowsClosed && runs.has(runId)) await closeRun(runId);
         throw err;
+      } finally {
+        inflight.delete(runId);
       }
     });
   }
 
-  async function fetch(request: Extract<HostRequest, { type: 'fetch' }>): Promise<HostFetchResult> {
-    const run = runs.get(request.runId);
+  async function fetch(request: Extract<HostRequest, { type: 'fetch' }>, signal?: AbortSignal): Promise<HostFetchResult> {
+    if (signal?.aborted) throw fail({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
+    const initial = runs.get(request.runId);
     // A newer run on the connection closed it; an empty page would pass for the end of the result.
-    if (!run) throw fail({ message: 'This result was closed by a newer run on the same connection.' });
-    const page = await readPage(run, request.limit, request.maxBytes);
-    if (page.done) await closeRun(request.runId);
-    return page;
+    if (!initial) throw fail({ message: 'This result was closed by a newer run on the same connection.' });
+    const readNextPage = async (): Promise<HostFetchResult> => {
+      const run = runs.get(request.runId);
+      if (!run) throw fail({ message: 'This result was closed by a newer run on the same connection.' });
+      if (signal?.aborted) throw fail({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
+      inflight.set(request.runId, run.session);
+      try {
+        const page = await readPage(run, request.limit, request.maxBytes);
+        inflight.delete(request.runId);
+        if (page.done) await closeRun(request.runId);
+        return page;
+      } catch (err) {
+        inflight.delete(request.runId);
+        await closeRun(request.runId);
+        throw err;
+      } finally {
+        inflight.delete(request.runId);
+      }
+    };
+    const session = sessions.get(initial.connectionId);
+    return session ? serialize(session, readNextPage) : readNextPage();
   }
 
   /**
@@ -232,8 +279,8 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
     const refused = new Promise<never>((_, reject) => {
       const stuck = () => reject(fail({ message: 'The query was cancelled, but the engine could not stop it.', cancelled: true, restart: true }));
       onAbort = () => {
-        const target = inflight.get(runId) ?? runs.get(runId)?.session;
-        // Nothing runs yet: the statement is still waiting for its connection.
+        const target = inflight.get(runId);
+        // Nothing runs on the driver for this runId yet (queued, or already idle): never cancel another run's shared session.
         if (!target) return reject(fail({ message: QUERY_CANCELLED_MESSAGE, cancelled: true }));
         void target.cancel().then(cancelled => cancelled || stuck(), stuck);
       };
@@ -359,10 +406,14 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
       case 'execute':
         return untilAborted(request.runId, signal, () => execute(request, signal));
       case 'fetch':
-        return untilAborted(request.runId, signal, () => fetch(request));
-      case 'close-run':
-        await closeRun(request.runId);
+        return untilAborted(request.runId, signal, () => fetch(request, signal));
+      case 'close-run': {
+        const target = runs.get(request.runId);
+        const ownerSession = target ? sessions.get(target.connectionId) : undefined;
+        if (ownerSession) await serialize(ownerSession, () => closeRun(request.runId));
+        else await closeRun(request.runId);
         return null;
+      }
       case 'estimate':
         return estimate(request.config, request.sql);
       case 'introspect':
@@ -379,7 +430,7 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
   }
 
   async function dispose(): Promise<void> {
-    await Promise.all([...sessions.keys()].map(dropSession));
+    await Promise.all([...sessions.keys()].map(id => dropSession(id)));
     tunnels.dispose();
   }
 

@@ -9,12 +9,13 @@ export async function restoreNotebookDocument(
   id: string,
   saved: { filePath?: string; content: string; notebookDocumentHash?: string | null },
   hasRoot: boolean,
-  content: string
+  content: string,
+  rawDiskHash?: string
 ) {
   let notebookDocumentHash = saved.notebookDocumentHash;
   const local = notebookDocumentSnapshot(id);
   if (saved.filePath && hasRoot) {
-    const disk = await prepareNotebookDocument(content);
+    const disk = await prepareNotebookDocument(content, rawDiskHash);
     if (disk && (local === null || local === saved.content || local === disk.content)) {
       useNotebookStore
         .getState()

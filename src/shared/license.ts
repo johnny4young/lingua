@@ -120,8 +120,38 @@ export type DecodedLicense =
   | { ok: false; reason: Extract<LicenseFailureReason, 'malformed' | 'unsupported-tier'>; message?: string };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const DEFAULT_GRACE_PERIOD_MS = 14 * DAY_MS;
+export const DEFAULT_GRACE_PERIOD_MS = 14 * DAY_MS;
 const DEFAULT_CLOCK_SKEW_MS = DAY_MS;
+
+/**
+ * Next epoch millisecond at which a cached time-bound license status changes
+ * (`active` -> `grace` past `supportWindowEndsAt`, or `grace` -> `expired` past
+ * `supportWindowEndsAt + DEFAULT_GRACE_PERIOD_MS`). Returns `null` for Free,
+ * invalid, verifying, `pro_lifetime`, or already-expired statuses.
+ */
+export function nextLicenseClockTransitionAt(
+  status: {
+    kind: string;
+    verification?: { payload: { tier: LicenseTier }; supportWindowEndsAt: number };
+  },
+  now = Date.now()
+): number | null {
+  if ((status.kind !== 'active' && status.kind !== 'grace') || !status.verification) {
+    return null;
+  }
+  const { payload, supportWindowEndsAt } = status.verification;
+  if (
+    payload.tier === 'pro_lifetime' ||
+    !Number.isFinite(supportWindowEndsAt) ||
+    !Number.isFinite(now)
+  ) {
+    return null;
+  }
+  if (now <= supportWindowEndsAt) return supportWindowEndsAt + 1;
+  const graceEndsAt = supportWindowEndsAt + DEFAULT_GRACE_PERIOD_MS;
+  if (now <= graceEndsAt) return graceEndsAt + 1;
+  return null;
+}
 
 /**
  * The tier a cached license status grants at `now`. Verification ran when the

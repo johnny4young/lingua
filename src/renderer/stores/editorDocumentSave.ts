@@ -51,6 +51,18 @@ export function createDocumentSaveAction(set: EditorSet, get: EditorGet) {
     const previousPath = tab.filePath;
     const previousRootId = tab.rootId;
     const previousLanguage = tab.language;
+    const stillMatchesTarget = () => {
+      const live = get().tabs.find(t => t.id === id);
+      if (!live) return false;
+      if (forceSaveAs || Boolean(options?.targetOverride) || !tab.rootId || !tab.relativePath) {
+        return true;
+      }
+      return (
+        live.rootId === tab.rootId &&
+        live.relativePath === tab.relativePath &&
+        live.filePath === tab.filePath
+      );
+    };
     const savedTab =
       tab.kind === 'notebook'
         ? await (
@@ -61,14 +73,15 @@ export function createDocumentSaveAction(set: EditorSet, get: EditorGet) {
             () => get().tabs.some(t => t.id === id),
             notebookSnapshot
           )
-        : await persistTab(tab, forceSaveAs, options).catch((error: unknown) => {
+        : await persistTab(tab, forceSaveAs, options, stillMatchesTarget).catch((error: unknown) => {
             notifySaveFailed(tab.name, error);
             return null;
           });
     if (!savedTab) return false;
-    if (!get().tabs.some(t => t.id === id)) {
+    if (!stillMatchesTarget()) {
       if (
         savedTab.rootId &&
+        savedTab.rootId !== previousRootId &&
         savedTab.rootId !== useProjectStore.getState().currentProject?.rootId &&
         !get().tabs.some(t => t.rootId === savedTab.rootId)
       ) {

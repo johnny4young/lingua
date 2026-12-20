@@ -1,5 +1,6 @@
 /** Core picker, capability, dialog, and file-operation IPC handlers. */
 
+import { createHash } from 'node:crypto';
 import { BrowserWindow, dialog, shell } from 'electron';
 import {
   lstat,
@@ -113,9 +114,9 @@ export function registerFileOperationHandlers(): void {
       revokeRoot(rootId);
       throw new CapabilityError(resolution.error);
     }
-    let content: string;
+    let rawBytes: Buffer;
     try {
-      content = await readFile(resolution.absolutePath, 'utf-8');
+      rawBytes = await readFile(resolution.absolutePath);
     } catch (error) {
       revokeRoot(rootId);
       throw error;
@@ -126,7 +127,8 @@ export function registerFileOperationHandlers(): void {
       rootId,
       rootPath,
       fileRelativePath,
-      content,
+      content: rawBytes.toString('utf-8'),
+      diskHash: createHash('sha256').update(rawBytes).digest('hex'),
       fileName: fileRelativePath,
     } as const;
   });

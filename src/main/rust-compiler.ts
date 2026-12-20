@@ -45,6 +45,7 @@ import {
   type ToolchainProbe,
 } from './runners/toolchainBinary';
 import { isHostEnvOnly } from './runners/nativeEnv';
+import { resetFormatterAvailabilityCache } from './formatters';
 import { resolveRustEdition, sanitizeRustEditionPreference, type RustEditionPreference } from '../shared/rustEdition';
 
 
@@ -254,12 +255,12 @@ export function registerRustHandlers(): void {
   });
   typedHandle('rust:choose-binary', async (event) => {
     try { return await chooseToolchainBinary('rust', event.sender, verifyChosenRust); }
-    finally { cachedRustDetect = null; detectGeneration += 1; }
+    finally { cachedRustDetect = null; detectGeneration += 1; resetFormatterAvailabilityCache(); }
   });
   typedHandle('rust:chosen-binary', async () => ({ path: await chosenToolchainDisplayPath('rust') }));
   typedHandle('rust:clear-binary', async () => {
     try { return { cleared: await clearChosenToolchainBinary('rust') }; }
-    finally { cachedRustDetect = null; detectGeneration += 1; }
+    finally { cachedRustDetect = null; detectGeneration += 1; resetFormatterAvailabilityCache(); }
   });
   typedHandle('rust:run', async (event, source: unknown, userEnv?: unknown, messages?: unknown, runId?: unknown, edition?: unknown) => {
     if (typeof source !== 'string' || (userEnv !== undefined && !isStringRecord(userEnv))

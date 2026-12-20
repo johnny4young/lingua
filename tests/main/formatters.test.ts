@@ -333,4 +333,103 @@ describe('main/formatters', () => {
     );
     vi.useRealTimers();
   });
+
+  it('probes the Settings-configured rustc binary and sibling rustfmt when Auto edition is active', async () => {
+    const pathMod = await import('node:path');
+    const binDir =
+      process.platform === 'win32' ? 'C:\\opt\\rust-1.86\\bin' : '/opt/rust-1.86/bin';
+    const rustcBin = pathMod.join(
+      binDir,
+      process.platform === 'win32' ? 'rustc.exe' : 'rustc'
+    );
+    const rustfmtBin = pathMod.join(
+      binDir,
+      process.platform === 'win32' ? 'rustfmt.exe' : 'rustfmt'
+    );
+
+    const toolchainMod = await import('../../src/main/runners/toolchainBinary');
+    const candidatesSpy = vi
+      .spyOn(toolchainMod, 'toolchainCandidates')
+      .mockResolvedValue([rustcBin, 'rustc']);
+    execFileMock.mockImplementation(
+      (
+        binary: string,
+        _args: readonly string[],
+        _options: unknown,
+        callback: (error: Error | null, stdout?: string) => void
+      ) => {
+        if (binary === rustcBin) {
+          callback(null, 'rustc 1.86.0 (05f9846f8 2025-03-31)\n');
+          return;
+        }
+        if (binary === 'rustc') {
+          callback(null, 'rustc 1.78.0\n');
+          return;
+        }
+        if (binary === rustfmtBin) {
+          callback(null, 'rustfmt 1.8.0-stable\n');
+          return;
+        }
+        callback(new Error('not found'));
+      }
+    );
+    spawnMock.mockImplementation(() => createSpawnProcess({ stdout: 'fn main() {}\n' }));
+
+    const { registerFormatterHandlers, resetFormatterAvailabilityCache } = await import(
+      '../../src/main/formatters'
+    );
+    registerFormatterHandlers();
+    const rustfmtHandler = ipcHandlers.get('format:rustfmt') as
+      | ((event: unknown, source: string, edition?: string) => Promise<FormatIpcResult>)
+      | undefined;
+
+    const result = await rustfmtHandler?.({}, 'fn main(){}', 'auto');
+    expect(result).toEqual({
+      available: true,
+      success: true,
+      formatted: 'fn main() {}\n',
+    });
+    expect(spawnMock).toHaveBeenLastCalledWith(
+      rustfmtBin,
+      ['--emit', 'stdout', '--edition', '2024'],
+      expect.objectContaining({
+        env: expect.objectContaining({
+          PATH: expect.stringContaining(binDir),
+        }),
+      })
+    );
+
+    // GUI launch fallback: no chosen binary, `rustc` absent from PATH, fallback rustcBin wins ->
+    // prefers sibling rustfmtBin over an older standalone `rustfmt` on PATH after cache reset.
+    resetFormatterAvailabilityCache();
+    candidatesSpy.mockResolvedValue(['rustc', rustcBin]);
+    execFileMock.mockImplementation(
+      (
+        binary: string,
+        _args: readonly string[],
+        _options: unknown,
+        callback: (error: Error | null, stdout?: string) => void
+      ) => {
+        if (binary === 'rustc') {
+          callback(new Error('ENOENT'));
+          return;
+        }
+        if (binary === rustcBin) {
+          callback(null, 'rustc 1.86.0\n');
+          return;
+        }
+        if (binary === rustfmtBin || binary === 'rustfmt') {
+          callback(null, 'rustfmt 1.8.0-stable\n');
+          return;
+        }
+        callback(new Error('not found'));
+      }
+    );
+    await rustfmtHandler?.({}, 'fn main(){}', 'auto');
+    expect(spawnMock).toHaveBeenLastCalledWith(
+      rustfmtBin,
+      ['--emit', 'stdout', '--edition', '2024'],
+      expect.any(Object)
+    );
+  });
 });
