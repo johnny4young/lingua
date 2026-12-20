@@ -122,12 +122,13 @@ function resolveCodexPathsAndAuth(options = {}) {
     (typeof provider?.experimental_bearer_token === 'string' && provider.experimental_bearer_token.trim() !== '');
   const hasEnvAuth = Boolean(env.OPENAI_API_KEY?.trim() || env.CODEX_API_KEY?.trim() || hasProviderAuth);
   const sourceAuth = path.resolve(sourceCodexHome, 'auth.json');
-  if (!hasEnvAuth && !existsSync(sourceAuth)) {
+  const hasAuthFile = existsSync(sourceAuth);
+  if (!hasEnvAuth && !hasAuthFile) {
     throw new Error(
       `Cannot authenticate isolated Codex run: no OPENAI_API_KEY/CODEX_API_KEY (or provider env_key) set and ${sourceAuth} does not exist.`
     );
   }
-  return { realHome, sourceCodexHome, sourceConfigPath, sourceAuth, hasEnvAuth, filtered };
+  return { realHome, sourceCodexHome, sourceConfigPath, sourceAuth, hasAuthFile, filtered };
 }
 
 /** Validate Codex config and auth prerequisites before starting a benchmark matrix. */
@@ -135,7 +136,7 @@ export function validateCodexSetup(options = {}) {
   const resolved = resolveCodexPathsAndAuth(options);
   return {
     sourceCodexHome: resolved.sourceCodexHome,
-    authMode: resolved.hasEnvAuth ? 'env' : 'symlink',
+    authMode: resolved.hasAuthFile ? 'symlink' : 'env',
     model: resolved.filtered.model,
     reasoningEffort: resolved.filtered.reasoningEffort,
   };
@@ -147,7 +148,7 @@ export function validateCodexSetup(options = {}) {
  */
 export function prepareCodexEnv(runDir, binDir, options = {}) {
   const resolvedBinDir = path.resolve(binDir);
-  const { sourceCodexHome, sourceAuth, hasEnvAuth, filtered } = resolveCodexPathsAndAuth(options);
+  const { sourceCodexHome, sourceAuth, hasAuthFile, filtered } = resolveCodexPathsAndAuth(options);
 
   const zdotdir = path.join(runDir, 'codex-zdotdir');
   mkdirSync(zdotdir, { recursive: true, mode: 0o700 });
@@ -159,9 +160,10 @@ export function prepareCodexEnv(runDir, binDir, options = {}) {
   mkdirSync(codexHome, { recursive: true, mode: 0o700 });
   writeFileSync(path.join(codexHome, 'config.toml'), filtered.toml, { mode: 0o600 });
 
+  // Keep the user's login whenever it exists, as an unisolated run would; env keys are only a fallback.
   let authMode = 'env';
   let authSymlinkPath = null;
-  if (!hasEnvAuth) {
+  if (hasAuthFile) {
     authSymlinkPath = path.join(codexHome, 'auth.json');
     symlinkSync(sourceAuth, authSymlinkPath);
     authMode = 'symlink';
@@ -792,21 +794,7 @@ function median(values) {
   return sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle];
 }
 
-function finiteNumbers(values) {
-  return values.filter(value => typeof value === 'number' && Number.isFinite(value));
-}
-
-function minOf(values) {
-  const clean = finiteNumbers(values);
-  return clean.length === 0 ? null : Math.min(...clean);
-}
-
-function maxOf(values) {
-  const clean = finiteNumbers(values);
-  return clean.length === 0 ? null : Math.max(...clean);
-}
-
-/** One row per agent × condition: success rate, medians and ranges across clean (non-contaminated) runs. */
+/** One row per agent × condition: success rate and medians across clean (non-contaminated) runs. */
 export function summarize(records) {
   const groups = new Map();
   for (const record of records) {
@@ -818,21 +806,15 @@ export function summarize(records) {
   return [...groups.entries()]
     .map(([key, rows]) => {
       const [agent, condition] = key.split('\u0000');
-      const inputTokens = rows.map(row => row.inputTokens);
-      const seconds = rows.map(row => row.durationMs / 1000);
       return {
         agent,
         condition,
         runs: rows.length,
         successRate: rows.filter(row => row.success).length / rows.length,
         medianToolCalls: median(rows.map(row => row.toolCalls)),
-        medianInputTokens: median(inputTokens),
-        minInputTokens: minOf(inputTokens),
-        maxInputTokens: maxOf(inputTokens),
+        medianInputTokens: median(rows.map(row => row.inputTokens)),
         medianOutputTokens: median(rows.map(row => row.outputTokens)),
-        medianSeconds: median(seconds),
-        minSeconds: minOf(seconds),
-        maxSeconds: maxOf(seconds),
+        medianSeconds: median(rows.map(row => row.durationMs / 1000)),
         runsUsingLingua: rows.filter(row => row.linguaCalls > 0).length,
         runsUsingMcp: rows.filter(row => (row.mcpCalls ?? 0) > 0).length,
       };

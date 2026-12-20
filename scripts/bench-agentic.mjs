@@ -234,6 +234,16 @@ async function runMatrix(runs, options) {
   const goCache = path.join(benchCacheRoot, 'go-cache');
   const bare = Boolean(process.env.ANTHROPIC_API_KEY);
   console.log(`run ${runId}: ${runs.length} run(s) → ${path.relative(repoRoot, outFile)}`);
+  let keepRunRoot = options.keep;
+  // A replaced auth.json may hold the only copy of a rotated token, so its run directory must survive cleanup.
+  const checkCodexAuth = codexEnv => {
+    try {
+      verifyCodexAuthLink(codexEnv.authSymlinkPath, codexEnv.sourceAuthPath ?? undefined);
+    } catch (error) {
+      keepRunRoot = true;
+      throw error;
+    }
+  };
 
   try {
     for (const [index, run] of runs.entries()) {
@@ -317,7 +327,7 @@ async function runMatrix(runs, options) {
         if (mcpFixture) await mcpFixture.close();
         if (codexEnv && primaryError) {
           try {
-            verifyCodexAuthLink(codexEnv.authSymlinkPath, codexEnv.sourceAuthPath ?? undefined);
+            checkCodexAuth(codexEnv);
           } catch (authError) {
             console.error(`bench-agentic: ${authError instanceof Error ? authError.message : String(authError)}`);
           }
@@ -372,12 +382,12 @@ async function runMatrix(runs, options) {
           (record.timedOut ? ' · TIMEOUT' : '') +
           (record.contaminated ? ` · CONTAMINATED (${contamination.reasons.join('; ')})` : '')
       );
-      if (codexEnv) verifyCodexAuthLink(codexEnv.authSymlinkPath, codexEnv.sourceAuthPath ?? undefined);
+      if (codexEnv) checkCodexAuth(codexEnv);
     }
     report([outFile]);
   } finally {
     disposeBenchMcpBundle();
-    if (!options.keep) rmSync(runRoot, { recursive: true, force: true });
+    if (!keepRunRoot) rmSync(runRoot, { recursive: true, force: true });
   }
 }
 

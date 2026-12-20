@@ -425,10 +425,18 @@ describe('agentic benchmark commands', () => {
     writeFileSync(prepared.authSymlinkPath!, '{"token":"rotated"}');
     expect(() => verifyCodexAuthLink(prepared.authSymlinkPath, prepared.sourceAuthPath!)).toThrow(/replaced with a regular file/i);
 
-    const apiKeyRun = tempCases();
-    const withKey = prepareCodexEnv(apiKeyRun, binDir, {
+    // An exported API key must not switch a logged-in user off their own login.
+    const withKeyAndLogin = prepareCodexEnv(tempCases(), binDir, {
       realHome,
       sourceCodexHome: sourceCodex,
+      env: { OPENAI_API_KEY: 'sk-test' },
+    });
+    expect(withKeyAndLogin.authMode).toBe('symlink');
+    const keyOnlySource = path.join(tempCases(), '.codex');
+    mkdirSync(keyOnlySource, { recursive: true });
+    const withKey = prepareCodexEnv(tempCases(), binDir, {
+      realHome,
+      sourceCodexHome: keyOnlySource,
       env: { OPENAI_API_KEY: 'sk-test' },
     });
     expect(withKey.authMode).toBe('env');
@@ -908,8 +916,6 @@ describe('agentic benchmark summary', () => {
         runs: 3,
         successRate: 1,
         medianToolCalls: 5,
-        minInputTokens: 300,
-        maxInputTokens: 700,
         runsUsingLingua: 2,
       }),
       expect.objectContaining({
@@ -918,8 +924,6 @@ describe('agentic benchmark summary', () => {
         successRate: 0.5,
         medianToolCalls: 6,
         medianSeconds: 6,
-        minSeconds: 4,
-        maxSeconds: 8,
       }),
     ]);
   });
@@ -1031,13 +1035,6 @@ describe('agentic benchmark summary', () => {
       },
     });
     expect(detectContamination({ agent: 'agy', stdout: agyLeak, binDir, realHome }).contaminated).toBe(true);
-
-    // Null/undefined numeric values must not coerce to 0 or NaN in min/max.
-    const withNull = summarize([
-      { agent: 'claude', condition: 'shell', success: true, toolCalls: 2, inputTokens: null, outputTokens: 0, durationMs: 1000, linguaCalls: 0 },
-      { agent: 'claude', condition: 'shell', success: true, toolCalls: 4, inputTokens: 500, outputTokens: 0, durationMs: 2000, linguaCalls: 0 },
-    ]);
-    expect(withNull[0]).toMatchObject({ minInputTokens: 500, maxInputTokens: 500 });
   });
 });
 
@@ -1058,6 +1055,41 @@ describe('agentic benchmark CLI', () => {
     );
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('run openai-compat on its own');
+  });
+
+  it.skipIf(process.platform === 'win32')('keeps the run directory when Codex replaces the auth.json symlink', () => {
+    const root = tempCases();
+    const fakeBin = path.join(root, 'bin');
+    const codexHome = path.join(root, 'home/.codex');
+    mkdirSync(fakeBin, { recursive: true });
+    mkdirSync(codexHome, { recursive: true });
+    writeFileSync(path.join(codexHome, 'auth.json'), '{"token":"original"}');
+    // Stands in for a Codex that rotates its token with write-and-rename.
+    writeFileSync(
+      path.join(fakeBin, 'codex'),
+      '#!/bin/sh\nrm -f "$CODEX_HOME/auth.json"\nprintf rotated > "$CODEX_HOME/auth.json"\n'
+    );
+    chmodSync(path.join(fakeBin, 'codex'), 0o755);
+    const { OPENAI_API_KEY: _openAi, CODEX_API_KEY: _codex, ...env } = process.env;
+    const result = spawnSync(
+      process.execPath,
+      [script, 'run', '--agent', 'codex', '--case', 'js-weekly-report', '--condition', 'shell', '--out', path.join(root, 'out.jsonl')],
+      {
+        encoding: 'utf8',
+        env: {
+          ...env,
+          HOME: path.join(root, 'home'),
+          CODEX_HOME: codexHome,
+          XDG_CACHE_HOME: path.join(root, 'cache'),
+          PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ''}`,
+        },
+      }
+    );
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('replaced with a regular file');
+    const [runId] = readdirSync(path.join(root, 'cache/lingua-bench')).filter(entry => entry !== 'go-cache');
+    const kept = path.join(root, 'cache/lingua-bench', runId!, 'js-weekly-report-codex-shell-1/codex-home/auth.json');
+    expect(readFileSync(kept, 'utf8')).toBe('rotated');
   });
 
   it('fails when a report has no records', () => {
