@@ -465,6 +465,7 @@ interface IpcInvokeContract {
           fileRelativePath: RelativePath;
           fileName: string;
           content: string;
+          diskHash?: string;
         }
       | { canceled: true; blockedFamily?: FsBlockedPathFamily };
   };

@@ -4,7 +4,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { computeContentHash } from '../../src/shared/contentHash';
+import { computeBytesHash, computeContentHash } from '../../src/shared/contentHash';
 import { asRelativePath, type RootId } from '../../src/shared/fs/brandedIds';
 import { webFsAdapter } from '../../src/web/fs-adapter';
 
@@ -381,5 +381,36 @@ describe('webFsAdapter.writeDocument on externally deleted files', () => {
       webFsAdapter.writeDocument(picked.rootId, asRelativePath('recreate.ts'), 'hello', null)
     ).rejects.toThrow('disk full');
     expect(root.files.map((entry) => decode(entry.bytes))).toEqual(expected);
+  });
+
+  it('hashes raw file bytes for non-UTF-8 files across selectFile and writeDocument without a false conflict', async () => {
+    const latin1Bytes = new Uint8Array([0x63, 0x61, 0x66, 0xe9, 0x0a]);
+    const root: MemDir = { name: 'p', files: [{ name: 'latin1.txt', bytes: latin1Bytes }], dirs: [] };
+    const singleFileWindow = window as Window & {
+      showOpenFilePicker?: () => Promise<FileSystemFileHandle[]>;
+    };
+    singleFileWindow.showOpenFilePicker = vi
+      .fn()
+      .mockResolvedValue([fileHandle(root.files[0]!, root, {})]);
+    try {
+      const picked = await webFsAdapter.selectFile();
+      if (picked.canceled !== false) throw new Error('picker canceled');
+      const rawHash = await computeBytesHash(latin1Bytes);
+      expect(picked.diskHash).toBe(rawHash);
+      expect(picked.diskHash).not.toBe(await computeContentHash(picked.content));
+
+      const saved = await webFsAdapter.writeDocument(
+        picked.rootId,
+        picked.fileRelativePath,
+        'café\n',
+        picked.diskHash!
+      );
+      expect(saved).toEqual({
+        status: 'saved',
+        hash: await computeContentHash('café\n'),
+      });
+    } finally {
+      delete singleFileWindow.showOpenFilePicker;
+    }
   });
 });

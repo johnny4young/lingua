@@ -24,6 +24,7 @@ import {
 } from './editorTabUtils';
 import { getActiveTab } from './editorSelectors';
 import { asRootId } from '../../shared/fs/brandedIds';
+import { sameDisplayFilePath } from '../utils/filePath';
 
 /**
  * tab-lifecycle action factory for the editor store.
@@ -143,28 +144,63 @@ export function createTabActions(
     restoreTabs: (tabs, activeTabId, options) =>
       set(state => {
         const kept = options?.append ? state.tabs : [];
-        const restored = tabs.filter(tab => !kept.some(open => open.id === tab.id)).map(tab =>
-          dropStdinIfUnsupported(
-            dropAutoLogIfUnsupported({
-              ...tab,
-              isDirty:
-                tab.kind === 'notebook'
-                  ? notebookDocumentSnapshot(tab.id) !== tab.content
-                  : Boolean(tab.isDirty),
-              // Backfill missing runtime modes for JS/TS
-              // tabs restored from a legacy session. Non-JS/TS tabs
-              // never carry the field.
-              runtimeMode: runtimeModeForRestoredTab(tab.language, tab.runtimeMode),
-              // Legacy sessions carry no mode: use the same per-language
-              // default a new tab gets. Persisted values are coerced.
-              workflowMode:
-                tab.workflowMode === undefined
-                  ? workflowModeForNewTab(tab.language)
-                  : workflowModeForRestoredTab(tab.language, tab.workflowMode),
-            })
-          )
-        );
-        return { tabs: [...kept, ...restored], activeTabId: activeTabId ?? null };
+        let nextActiveId = activeTabId ?? null;
+        const droppedRootIds: string[] = [];
+        const droppedNotebookIds: string[] = [];
+        const restored = tabs
+          .filter(tab => {
+            const duplicate = kept.find(
+              open =>
+                open.id === tab.id ||
+                sameDisplayFilePath(open.filePath, tab.filePath)
+            );
+            if (!duplicate) return true;
+            if (nextActiveId === tab.id) nextActiveId = duplicate.id;
+            if (tab.rootId) droppedRootIds.push(tab.rootId);
+            if (tab.kind === 'notebook') droppedNotebookIds.push(tab.id);
+            return false;
+          })
+          .map(tab =>
+            dropStdinIfUnsupported(
+              dropAutoLogIfUnsupported({
+                ...tab,
+                isDirty:
+                  tab.kind === 'notebook'
+                    ? notebookDocumentSnapshot(tab.id) !== tab.content
+                    : Boolean(tab.isDirty),
+                runtimeMode: runtimeModeForRestoredTab(tab.language, tab.runtimeMode),
+                workflowMode:
+                  tab.workflowMode === undefined
+                    ? workflowModeForNewTab(tab.language)
+                    : workflowModeForRestoredTab(tab.language, tab.workflowMode),
+              })
+            )
+          );
+        const merged = [...kept, ...restored];
+        if (nextActiveId !== null && !merged.some(t => t.id === nextActiveId)) {
+          nextActiveId = null;
+        }
+        if (options?.append && nextActiveId === null) {
+          const validPriorActive =
+            state.activeTabId && merged.some(t => t.id === state.activeTabId)
+              ? state.activeTabId
+              : null;
+          nextActiveId = validPriorActive ?? merged[0]?.id ?? null;
+        }
+        for (const notebookId of droppedNotebookIds) {
+          if (!merged.some(t => t.id === notebookId)) {
+            useNotebookStore.getState().disposeNotebookForTab(notebookId);
+          }
+        }
+        if (droppedRootIds.length > 0) {
+          const projectRootId = useProjectStore.getState().currentProject?.rootId;
+          for (const rootId of new Set(droppedRootIds)) {
+            if (rootId !== projectRootId && !merged.some(t => t.rootId === rootId)) {
+              void window.lingua?.fs?.revokeRoot?.(asRootId(rootId)).catch(() => {});
+            }
+          }
+        }
+        return { tabs: merged, activeTabId: nextActiveId };
       }),
 
     removeTab: id =>
@@ -173,12 +209,7 @@ export function createTabActions(
         const tabs = state.tabs.filter(t => t.id !== id);
         const activeTabId =
           state.activeTabId === id ? (tabs[tabs.length - 1]?.id ?? null) : state.activeTabId;
-        // Revoke a tab-private capability when the last tab
-        // using it goes away. Project-tree opens share the active
-        // project's `rootId` (revoked centrally by `closeProject`), so
-        // we leave that one alone; single-file picker / deep-link /
-        // session-restore mints are unique per tab and would otherwise
-        // accumulate in main's registry until app shutdown.
+        // Revoke tab-private roots once unused; project roots stay owned by closeProject.
         if (target?.rootId) {
           const stillUsed = tabs.some(t => t.rootId === target.rootId);
           const projectRootId = useProjectStore.getState().currentProject?.rootId;
@@ -186,41 +217,15 @@ export function createTabActions(
             void window.lingua.fs.revokeRoot(asRootId(target.rootId)).catch(() => {});
           }
         }
-        // Evict the per-tab detection cache so the
-        // dependency panel cannot surface stale rows for a closed
-        // tab id that is later reused by a fresh `addTab()`.
         useDependencyDetectionStore.getState().evictTab(id);
-        // Unbind any recipe + drop in-flight
-        // run-result entries so the bottom-panel 'recipe' tab cannot
-        // resurface for a recycled tab id, and so `passedCount()` on
-        // the FloatingActionPill badge stays accurate. Mirrors the
-        // dependency-cache eviction above; the recipeStore is
-        // non-persisted but the entries would otherwise leak per
-        // tab close until full page reload.
         useRecipeStore.getState().unbindRecipe(id);
-        // Dispose the notebook session + drop the
-        // companion notebookStore entry so a recycled tab id can't
-        // resurface the previous notebook. The session is per-tab
-        // sandbox state held in memory; the notebookStore is persisted
-        // but keyed by tabId, so an orphan entry would survive across
-        // reloads without this hook.
-        // Lazy import — see header comment. Scratchpad/workspace tabs never
-        // own notebook runner state, so do not load the full runner graph just
-        // to close them. Keep import failures contained during app shutdown.
+        // Lazy-load notebookSession only when closing a notebook tab.
         if (target?.kind === 'notebook') {
           void import('../runtime/notebookSession')
             .then(mod => mod.disposeNotebookSession(id))
             .catch(() => {});
         }
         useNotebookStore.getState().disposeNotebookForTab(id);
-        // SQL/HTTP MODEL rework — closing a SQL / HTTP / Utilities workspace tab does
-        // NOT delete the collection. The queries/requests live in
-        // `useWorkspaceSqlStore` / `useWorkspaceToolStore`, persisted on
-        // their own localStorage keys; reopening the workspace (Mod+Alt+S
-        // / Mod+Shift+K / palette) re-creates the single stable tab and
-        // the rail rehydrates every saved query/request. Only the tab is
-        // dropped here. (Individual query/request deletion is the rail's
-        // job via `deleteQuery` / `deleteRequest`, not tab close.)
         return { tabs, activeTabId };
       }),
 

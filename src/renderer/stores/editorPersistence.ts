@@ -15,7 +15,7 @@ import {
   VARIABLE_INSPECTOR_SUPPORTED_LANGUAGES,
 } from './editorTabUtils';
 import { asRelativePath, asRootId } from '../../shared/fs/brandedIds';
-import { computeContentHash } from '../../shared/contentHash';
+import { readTextAndDiskHash } from '../utils/fileDiskRead';
 import { isRecipeRunnableLanguage } from '../../shared/recipeLanguages';
 import { notifyBlockedFamily } from '../utils/blockedPath';
 import { useSaveConflictStore } from './saveConflictStore';
@@ -90,7 +90,8 @@ export class FileWriteRejectedError extends Error {}
 export async function persistTab(
   tab: FileTab,
   forceSaveAs = false,
-  options?: SaveTabOptions
+  options?: SaveTabOptions,
+  stillTarget?: () => boolean
 ): Promise<
   | (FileTab & { filePath: string; rootId: string; relativePath: string })
   | null
@@ -122,9 +123,9 @@ export async function persistTab(
     // Match the destination file's current hash if it already exists, or null for a new file.
     expectedHash = null;
     try {
-      const existing = await window.lingua.fs.read(asRootId(rootId), asRelativePath(relativePath));
-      if (typeof existing === 'string') {
-        expectedHash = await computeContentHash(existing);
+      const existing = await readTextAndDiskHash(asRootId(rootId), asRelativePath(relativePath));
+      if (typeof existing.content === 'string') {
+        expectedHash = existing.diskHash;
       }
     } catch {
       expectedHash = null;
@@ -228,18 +229,28 @@ export async function persistTab(
   let committedHash: string;
   try {
     content = await resolveFormattedContent(nextTab);
+    if (stillTarget && !stillTarget()) {
+      if (mintedRootId)
+        await window.lingua.fs.revokeRoot(asRootId(mintedRootId)).catch(() => {});
+      return null;
+    }
     const result = await window.lingua.fs.writeDocument(
       asRootId(rootId),
       asRelativePath(relativePath),
       content,
       expectedHash
     );
+    if (stillTarget && !stillTarget()) {
+      if (mintedRootId)
+        await window.lingua.fs.revokeRoot(asRootId(mintedRootId)).catch(() => {});
+      return null;
+    }
     if (result.status === 'conflict') {
       let diskContent: string | null = null;
       if (result.actualHash !== null) {
         try {
-          const read = await window.lingua.fs.read(asRootId(rootId), asRelativePath(relativePath));
-          if (typeof read === 'string') diskContent = read;
+          const read = await readTextAndDiskHash(asRootId(rootId), asRelativePath(relativePath));
+          if (typeof read.content === 'string') diskContent = read.content;
         } catch {
           diskContent = null;
         }

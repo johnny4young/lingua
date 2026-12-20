@@ -1,5 +1,5 @@
 import { withDocumentWriteLock } from '../shared/documentWrite';
-import { computeContentHash } from '../shared/contentHash';
+import { computeBytesHash, computeContentHash } from '../shared/contentHash';
 import type { DocumentWriteBridge } from '../shared/documentWrite';
 import { MAX_BUNDLE_ENTRY_BYTES } from '../shared/projectBundleLimits';
 import { utf8ByteLength } from '../shared/utf8';
@@ -184,9 +184,13 @@ async function readCommittedWebFile(
   if (committed.size > MAX_BUNDLE_ENTRY_BYTES) {
     throw new Error('Existing document exceeds its size limit.');
   }
+  const actualHash =
+    typeof committed.arrayBuffer === 'function'
+      ? await computeBytesHash(await committed.arrayBuffer())
+      : await computeContentHash(await committed.text());
   return {
     fileHandle,
-    actualHash: await computeContentHash(await committed.text()),
+    actualHash,
   };
 }
 
@@ -519,7 +523,13 @@ export const webFsAdapter: LinguaAPI['fs'] & DocumentWriteBridge = {
       // file" semantics through the same `{ rootId, relativePath }`
       // contract.
       const file = await fh.getFile();
-      const content = await file.text();
+      const rawBytes = typeof file.arrayBuffer === 'function' ? await file.arrayBuffer() : null;
+      const content = rawBytes
+        ? new TextDecoder('utf-8', { ignoreBOM: true }).decode(rawBytes)
+        : await file.text();
+      const diskHash = rawBytes
+        ? await computeBytesHash(rawBytes)
+        : await computeContentHash(content);
       const fileName = fh.name;
       const proxyDir: FileSystemDirectoryHandle = {
         kind: 'directory',
@@ -546,6 +556,7 @@ export const webFsAdapter: LinguaAPI['fs'] & DocumentWriteBridge = {
         fileRelativePath: asRelativePath(fileName),
         fileName,
         content,
+        diskHash,
       } as const;
     } catch {
       return { canceled: true } as const;
@@ -791,6 +802,9 @@ export const webFsAdapter: LinguaAPI['fs'] & DocumentWriteBridge = {
       throw new Error(`Cannot read: ${relativePath}`);
     }
     const file = await (handle as FileSystemFileHandle).getFile();
+    if (typeof file.arrayBuffer === 'function') {
+      return new TextDecoder('utf-8', { ignoreBOM: true }).decode(await file.arrayBuffer());
+    }
     return file.text();
   },
 
