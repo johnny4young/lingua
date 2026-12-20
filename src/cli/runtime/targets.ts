@@ -3,7 +3,7 @@
 
 import { execFile } from 'node:child_process';
 import { constants as fsConstants } from 'node:fs';
-import { access, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { isSea } from 'node:sea';
@@ -399,9 +399,6 @@ export const INLINE_SOURCE_MAX_BYTES = process.platform === 'win32' ? 8 * 1024 :
 /** Drops the staged entry path so a staged run sees the same argv as `node -e`. */
 const NODE_ARGV_SHIM = 'process.argv.splice(1, 1);\n';
 
-/** Fills `process.argv[1]` for inline runs so arguments start at index 2, as in `node file`. */
-const NODE_INLINE_SCRIPT_NAME = '[eval]';
-
 interface ScriptStepTarget {
   displayTarget: string;
   runtime: string;
@@ -427,7 +424,9 @@ async function planScriptSource(
       ...programArgs,
     ]);
   }
-  const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), 'lingua-cli-source-'));
+  // Resolve symlinks (macOS /var) so import.meta.url matches process.argv[1] in the staged entry.
+  const tmpBase = await realpath(os.tmpdir()).catch(() => os.tmpdir());
+  const temporaryRoot = await mkdtemp(path.join(tmpBase, 'lingua-cli-source-'));
   const entry = path.join(temporaryRoot, options.filename);
   try {
     await writeFile(entry, source, 'utf8');
@@ -494,14 +493,10 @@ function planJavaScriptCapsule(
       source,
       programArgs,
       {
-        inline: inlineSource => [
-          ...flags,
-          ...inputType,
-          '-e',
-          inlineSource,
-          '--',
-          ...(fileArgv ? [NODE_INLINE_SCRIPT_NAME] : []),
-        ],
+        // File-style argv always stages: argv[1] must be a real script path for main-module guards.
+        inline: fileArgv
+          ? null
+          : inlineSource => [...flags, ...inputType, '-e', inlineSource, '--'],
         filename: `entry${extension}`,
         stagedArgs: fileArgv
           ? entry => [...flags, entry]

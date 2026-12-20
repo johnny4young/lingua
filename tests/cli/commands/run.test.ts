@@ -268,6 +268,28 @@ describe('lingua run command', () => {
     expect(JSON.parse(verify.state.stdout)).toMatchObject({ verdict: 'pass' });
   });
 
+  it('verifies a small saved capsule guarded by require.main', async () => {
+    const script = await writeScript(
+      'if (require.main === module) console.log(JSON.stringify(process.argv.slice(2)));'
+    );
+    const outPath = path.join(path.dirname(script), 'main.capsule.json');
+    const save = createFakeIo();
+    await runTargetCommand(
+      { target: script, saveCapsulePath: outPath, env: [], programArgs: ['a'], json: true, quiet: false },
+      save.io
+    );
+    const written = save.state.writtenFiles[outPath]!;
+    expect(JSON.parse(written).result.stdout).toBe('["a"]\n');
+    const verify = createFakeIo({ files: { [outPath]: written } });
+    expect(
+      await runVerifyCapsuleCommand(
+        { filePath: outPath, json: true, quiet: false, env: [], timeoutMs: 10_000 },
+        verify.io
+      )
+    ).toBe(CLI_EXIT_CODES.ok);
+    expect(JSON.parse(verify.state.stdout)).toMatchObject({ verdict: 'pass' });
+  });
+
   it('records only the inputs that saving actually redacted', async () => {
     const script = await writeScript('process.stdin.pipe(process.stdout)');
     const outPath = path.join(path.dirname(script), 'stdin.capsule.json');

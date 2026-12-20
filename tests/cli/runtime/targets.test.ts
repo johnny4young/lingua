@@ -439,6 +439,27 @@ describe('CLI execution target resolution', () => {
   );
 
   it.each([
+    ['javascript', 'node', 'if (require.main === module) console.log("main", process.argv.length);'],
+    [
+      'javascript',
+      'node',
+      'import { pathToFileURL } from "node:url";\nif (import.meta.url === pathToFileURL(process.argv[1]).href) console.log("main", process.argv.length);',
+    ],
+    [
+      'typescript',
+      'node',
+      'import { pathToFileURL } from "node:url";\nconst n: number = process.argv.length;\nif (import.meta.url === pathToFileURL(process.argv[1]).href) console.log("main", n);',
+    ],
+  ])(
+    'runs a small %s %s Capsule with the file convention as the main module (%#)',
+    async (language, mode, source) => {
+      const { plan, result } = await replay(language, mode, source, ['x'], 'file');
+      expect(plan.cleanupPaths).toHaveLength(1);
+      expect(result).toMatchObject({ status: 'success', stdout: 'main 3\n' });
+    }
+  );
+
+  it.each([
     ['javascript', 'worker', ''],
     ['javascript', 'node', ''],
     ['typescript', 'node', '\nexport {};'],
