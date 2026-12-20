@@ -190,7 +190,10 @@ async function startContext<L extends LspLanguage>(
     if (intent === startIntents[language]) { stopLauncher(language); contexts[language] = undefined; }
     return { kind: 'startup-failed', error } as StatusFor<L>;
   };
-  if (contexts[language] !== rootId) stopLauncher(language);
+  if (contexts[language] !== rootId) {
+    stopLauncher(language);
+    contexts[language] = undefined;
+  }
   let roots: WorkspaceRoots | undefined;
   if (rootId !== undefined) {
     const resolved =
@@ -207,7 +210,10 @@ async function startContext<L extends LspLanguage>(
   if (intent !== startIntents[language])
     return { kind: 'startup-failed', error: 'Project context changed.' } as StatusFor<L>;
   // Checked again: a start for another project may have installed its launcher during the awaits.
-  if (contexts[language] !== rootId) stopLauncher(language);
+  if (contexts[language] !== rootId) {
+    stopLauncher(language);
+    contexts[language] = undefined;
+  }
   contexts[language] = rootId;
   const launcher = ensureLauncher(language, roots?.rootPath);
   if (roots) workspaceRoots[language] = roots;
@@ -215,11 +221,38 @@ async function startContext<L extends LspLanguage>(
   return launcher.start() as Promise<StatusFor<L>>;
 }
 
+export function disposeLspForRoot(rootId: RootId): void {
+  for (const language of ['rust', 'go'] as const) {
+    const ownsActive = contexts[language] === rootId;
+    const ownsRequested = requestedContexts[language] === rootId;
+    if (!ownsActive && !ownsRequested) continue;
+    if (ownsRequested) {
+      startIntents[language] += 1;
+      delete requestedContexts[language];
+    }
+    if (ownsActive) {
+      if (!ownsRequested && requestedContexts[language] === undefined) {
+        startIntents[language] += 1;
+      }
+      const hadLauncher = launchers[language] !== null;
+      stopLauncher(language);
+      contexts[language] = undefined;
+      if (hadLauncher) {
+        broadcastNotification(`lsp:${language}:status`, { kind: 'stopped' });
+      }
+    }
+  }
+}
+
 export function disposeLspBridge(): void {
   startIntents.rust += 1;
   startIntents.go += 1;
   stopLauncher('rust');
   stopLauncher('go');
+  contexts.rust = undefined;
+  contexts.go = undefined;
+  delete requestedContexts.rust;
+  delete requestedContexts.go;
 }
 
 interface LanguageHandlers<L extends LspLanguage> {

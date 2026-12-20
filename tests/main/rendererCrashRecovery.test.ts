@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { RenderProcessGoneDetails } from 'electron';
-import { createRendererCrashRecovery } from '../../src/main/rendererCrashRecovery';
+import {
+  crashLoopDialogMessage,
+  createRendererCrashRecovery,
+} from '../../src/main/rendererCrashRecovery';
+import { RENDERER_ENTRY_URL } from '../../src/main/rendererProtocol';
+import { isAllowedNavigationTarget } from '../../src/main/security';
+import { hasSafeModeQuery, withSafeModeQuery } from '../../src/shared/safeMode';
 import { installDirtyCloseGuard } from '../../src/main/windowCloseGuard';
 
 type Listener = (...args: unknown[]) => void;
@@ -138,5 +144,49 @@ describe('createRendererCrashRecovery', () => {
     mock.emitWeb('render-process-gone', {}, { reason: 'crashed', exitCode: 11 } as RenderProcessGoneDetails);
     expect(onRendererGone).toHaveBeenCalledTimes(1);
     expect(mock.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers localized Safe Mode recovery on crash loops and resets the crash budget on Safe Mode restart', () => {
+    expect(crashLoopDialogMessage(['en-US']).buttons).toEqual([
+      'Restart in Safe Mode',
+      'Reload',
+      'Quit',
+    ]);
+    expect(crashLoopDialogMessage(['es-CO']).buttons).toEqual([
+      'Reiniciar en modo seguro',
+      'Recargar',
+      'Salir',
+    ]);
+    expect(
+      isAllowedNavigationTarget(withSafeModeQuery(RENDERER_ENTRY_URL), RENDERER_ENTRY_URL)
+    ).toBe(true);
+    expect(hasSafeModeQuery(RENDERER_ENTRY_URL)).toBe(false);
+    expect(hasSafeModeQuery(withSafeModeQuery(RENDERER_ENTRY_URL))).toBe(true);
+
+    let clock = 1_000;
+    const onCrashLoop = vi.fn();
+    const mock = createMockWindow();
+    const recovery = createRendererCrashRecovery({
+      now: () => clock,
+      maxAutoReloads: 3,
+      windowMs: 60_000,
+      onCrashLoop,
+      onLog: vi.fn(),
+    });
+    recovery.attach(mock.window as never);
+    const details = { reason: 'oom', exitCode: 137 } as RenderProcessGoneDetails;
+
+    for (let i = 0; i < 4; i += 1) {
+      clock += 1_000;
+      mock.emitWeb('render-process-gone', {}, details);
+    }
+    expect(onCrashLoop).toHaveBeenCalledTimes(1);
+    expect(mock.reload).toHaveBeenCalledTimes(3);
+
+    recovery.reset();
+    expect(recovery.consumePendingNotice()).toBeNull();
+    clock += 1_000;
+    mock.emitWeb('render-process-gone', {}, details);
+    expect(mock.reload).toHaveBeenCalledTimes(4);
   });
 });

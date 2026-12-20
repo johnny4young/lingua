@@ -19,6 +19,7 @@ import { asRelativePath } from '../../../shared/fs/brandedIds';
 import { loadDialogTranslator } from '../../dialogTranslator';
 import { disposeProjectTerminalSessionsForRoot } from '../../projectTerminal';
 import { disposeLocalMcpServerForRootIfLoaded } from '../localMcp';
+import { disposeLspForRoot } from '../lsp';
 import { stopWatchersForRoot } from './fsWatchers';
 import { blockedPathFamily, isPathBlocked, isSafeEntryName } from '../permissions';
 import {
@@ -243,6 +244,7 @@ export function registerFileOperationHandlers(): void {
   validatedHandle('fs:revoke-root', (args) => fsArgs.rootOnly('fs:revoke-root', args), (_event, rootId: RootId) => {
     stopWatchersForRoot(rootId);
     disposeProjectTerminalSessionsForRoot(rootId);
+    disposeLspForRoot(rootId);
     void disposeLocalMcpServerForRootIfLoaded(rootId);
     return revokeRoot(rootId);
   });

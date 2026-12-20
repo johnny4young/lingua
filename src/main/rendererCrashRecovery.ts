@@ -1,4 +1,5 @@
 import type { BrowserWindow, RenderProcessGoneDetails } from 'electron';
+import { resolveSystemLanguage } from '../shared/i18n/languages';
 import type { RendererRecoveryNotice } from '../shared/ipcContract';
 
 const RENDERER_CRASH_WINDOW_MS = 60_000;
@@ -29,6 +30,32 @@ interface RendererCrashRecoveryController<
 > {
   attach: (window: TWindow, attachOptions?: RendererCrashRecoveryAttachOptions) => void;
   consumePendingNotice: () => RendererRecoveryNotice | null;
+  reset: () => void;
+}
+
+interface CrashLoopDialogCopy {
+  readonly buttons: readonly [string, string, string];
+  readonly title: string;
+  readonly message: string;
+  readonly detail: string;
+}
+
+export function crashLoopDialogMessage(languages: readonly string[]): CrashLoopDialogCopy {
+  return resolveSystemLanguage(languages) === 'es'
+    ? {
+        buttons: ['Reiniciar en modo seguro', 'Recargar', 'Salir'],
+        title: 'Lingua',
+        message: 'La ventana del editor se detuvo inesperadamente varias veces.',
+        detail:
+          'Elige Reiniciar en modo seguro para abrir Lingua sin restaurar pestañas ni ejecutar código automáticamente, Recargar para intentarlo de nuevo o Salir para cerrar Lingua.',
+      }
+    : {
+        buttons: ['Restart in Safe Mode', 'Reload', 'Quit'],
+        title: 'Lingua',
+        message: 'The editor window stopped unexpectedly multiple times.',
+        detail:
+          'Choose Restart in Safe Mode to open Lingua without restoring tabs or running code automatically, Reload to try again, or Quit to close Lingua.',
+      };
 }
 
 /**
@@ -79,6 +106,11 @@ export function createRendererCrashRecovery<
       const notice = pendingNotice;
       pendingNotice = null;
       return notice;
+    },
+
+    reset() {
+      recentCrashes = [];
+      pendingNotice = null;
     },
   };
 }
