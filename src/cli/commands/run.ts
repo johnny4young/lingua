@@ -14,6 +14,7 @@ import {
   buildRunCapsule,
   sanitizeRunCapsule,
   utf8ByteLength,
+  type RunCapsuleRedactableInput,
 } from '../../shared/runCapsule';
 import { CLI_EXIT_CODES, type CliExitCode } from '../exit-codes';
 import type { CliIo } from '../io';
@@ -334,11 +335,16 @@ export async function runTargetCommand(args: RunTargetArgs, io: CliIo): Promise<
       ...(result.truncated?.stdout ? ['result.stdout'] : []),
       ...(result.truncated?.stderr ? ['result.stderr'] : []),
     ];
+    const redactedInputs: RunCapsuleRedactableInput[] = [
+      ...(scrubbedArgs.some((entry, index) => entry.code !== args.programArgs[index]) ? ['args' as const] : []),
+      ...(scrubbedStdin !== undefined && scrubbedStdin.code !== stdin ? ['stdin' as const] : []),
+    ];
     const capsule = sanitizeRunCapsule({
       ...built,
       privacy: {
         ...built.privacy,
         omittedFields: [...new Set([...built.privacy.omittedFields, ...truncatedOmitted])],
+        ...(redactedInputs.length > 0 ? { redactedInputs } : {}),
       },
     });
     const serialized = `${JSON.stringify(capsule, null, 2)}\n`;
@@ -362,13 +368,16 @@ export async function runTargetCommand(args: RunTargetArgs, io: CliIo): Promise<
         path: args.saveCapsulePath,
         capsuleId: capsule.capsuleId,
         redaction: { version: REDACTION_VERSION, count: redactionCount },
+        ...(redactedInputs.length > 0 ? { redactedInputs } : {}),
       };
       if (!args.json && !args.quiet) {
         io.writeStderr(
           `${renderCliNotice(
             io,
             args.color,
-            `lingua run: saved capsule ${args.saveCapsulePath} (${capsule.capsuleId}, redactions=${redactionCount})`,
+            `lingua run: saved capsule ${args.saveCapsulePath} (${capsule.capsuleId}, redactions=${redactionCount}${
+            redactedInputs.length > 0 ? `, redacted inputs=${redactedInputs.join(',')}` : ''
+          })`,
             'success'
           )}\n`
         );

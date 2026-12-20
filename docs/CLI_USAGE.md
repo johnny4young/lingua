@@ -14,7 +14,10 @@ regexes time out cleanly.
   single-file execution as a redacted, host-path-scrubbed `RunCapsuleV1` JSON baseline
   (`0600`, written atomically, refusing directories, symlinks, and the source file being
   run). A failed save exits `2` with `capsule-write-failed`; a run that never launches
-  saves nothing and reports `saveCapsuleSkipped`.
+  saves nothing and reports `saveCapsuleSkipped`. When redaction or host-path scrubbing
+  rewrites argv or stdin, the capsule lists them in `privacy.redactedInputs` and
+  `capsule verify` / `capsule diff --target` refuse it as `inconclusive` (`redacted-inputs`,
+  exit `6`) instead of replaying the altered inputs.
 - `lingua capsule diff <baseline> [<candidate> | --target <file>] [--max-bytes <bytes>] [--timeout <ms>] [--env NAME=value ...] [--json]`
   compares two validated Capsules without executing, or runs `--target` against the
   baseline, returning a redacted byte-bounded unified diff envelope (`schemaVersion`,
@@ -554,7 +557,9 @@ without an omission flag means an empty stream. Non-success baselines, omitted
 required evidence, rich outputs, and per-line results cannot supply this
 initial verifier's complete oracle. Recordings that ran on Pyodide, Go
 WebAssembly or Ruby WASM come from a different engine than the CLI runtime, so
-they are refused as `inconclusive` before execution. The verifier reads the
+they are refused as `inconclusive` before execution, as are capsules whose
+`privacy.redactedInputs` says the saved argv or stdin were rewritten by redaction
+(`redacted-inputs`). The verifier reads the
 runtime the capsule records and refuses one it does not know; a capsule
 without one counts every Python and Go recording and a web Ruby recording as
 divergent.

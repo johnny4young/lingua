@@ -83,7 +83,7 @@ it as a substitute for a repository's documented lint, typecheck, or test gates.
 | `3`  | Unsupported capability, blocked private host, or missing runtime | Report the boundary; do not substitute another runtime silently. |
 | `4`  | Unclassified internal failure                                    | Preserve details and recommend a focused retry or issue report.  |
 | `5`  | Strict Capsule verification drift or failed HTTP assertion       | Report drift or assertion failures; never claim a pass.          |
-| `6`  | Strict Capsule verification has incomplete evidence              | Report inconclusive; never claim a pass.                         |
+| `6`  | Strict Capsule verification has incomplete evidence (including `redacted-inputs`) | Report inconclusive; never claim a pass.                         |
 
 ## Strict Capsule verification
 

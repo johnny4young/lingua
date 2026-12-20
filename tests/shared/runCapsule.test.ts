@@ -631,3 +631,28 @@ describe('summarizeRunCapsule', () => {
     expect(summarizeRunCapsule(oddCapsule)).toContain(' · 0ms · ');
   });
 });
+
+describe('parseRunCapsule — privacy.redactedInputs', () => {
+  it('accepts capsules with or without the field and keeps it through sanitizing', () => {
+    expect(parseRunCapsule(JSON.stringify(FIXTURE_MINIMAL_JS)).ok).toBe(true);
+    const withField = {
+      ...FIXTURE_MINIMAL_JS,
+      privacy: { ...FIXTURE_MINIMAL_JS.privacy, redactedInputs: ['args', 'stdin'] },
+    };
+    const parsed = parseRunCapsule(JSON.stringify(withField));
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(sanitizeRunCapsule(parsed.value).privacy.redactedInputs).toEqual(['args', 'stdin']);
+    }
+    expect(sanitizeRunCapsule(FIXTURE_MINIMAL_JS).privacy.redactedInputs).toBeUndefined();
+  });
+
+  it('rejects a non-string-array redactedInputs', () => {
+    for (const redactedInputs of ['args', [1]]) {
+      const parsed = parseRunCapsule(
+        JSON.stringify({ ...FIXTURE_MINIMAL_JS, privacy: { ...FIXTURE_MINIMAL_JS.privacy, redactedInputs } })
+      );
+      expect(parsed).toMatchObject({ ok: false, reason: 'invalid-field-type', detail: 'privacy fields' });
+    }
+  });
+});

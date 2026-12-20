@@ -6,6 +6,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { runDiffCapsuleCommand } from '../../../src/cli/commands/capsuleDiff';
+import { runVerifyCapsuleCommand } from '../../../src/cli/commands/capsuleVerify';
 import { runTargetCommand } from '../../../src/cli/commands/run';
 import { CLI_EXIT_CODES } from '../../../src/cli/exit-codes';
 import { buildEvidenceEnvelope } from '../../../src/cli/presentation';
@@ -291,5 +292,60 @@ describe('lingua capsule diff command', () => {
     expect(sliced.truncated).toBe(true);
     expect(sliced.diff.stdout.hunks.length).toBe(1);
     expect(sliced.budget.usedBytes).toBeLessThanOrEqual(256);
+  });
+
+  async function saveEchoCapsule(programArgs: string[]) {
+    const dir = await makeTempDir();
+    const script = path.join(dir, 'echo.js');
+    await writeFile(script, 'console.log(process.argv[process.argv.length - 1]);\n', 'utf8');
+    const capPath = path.join(dir, 'echo.capsule.json');
+    const saveIo = createFakeIo();
+    expect(
+      await runTargetCommand(
+        { target: script, saveCapsulePath: capPath, env: [], programArgs, json: true, quiet: false },
+        saveIo.io
+      )
+    ).toBe(CLI_EXIT_CODES.ok);
+    return { dir, capPath, saved: saveIo.state.writtenFiles[capPath]!, envelope: JSON.parse(saveIo.state.stdout) };
+  }
+
+  it('returns inconclusive from diff --target and verify when saving redacted an argument', async () => {
+    const { dir, capPath, saved, envelope } = await saveEchoCapsule([`${os.homedir()}/notes.txt`]);
+    expect(JSON.parse(saved).privacy.redactedInputs).toEqual(['args']);
+    expect(envelope.savedCapsule.redactedInputs).toEqual(['args']);
+
+    const diffIo = createFakeIo({ files: { [capPath]: saved } });
+    expect(
+      await runDiffCapsuleCommand(
+        { baselinePath: capPath, targetPath: 'echo.js', rootDirectory: dir, env: [], json: true, quiet: false },
+        diffIo.io
+      )
+    ).toBe(CLI_EXIT_CODES.verificationInconclusive);
+    const diffParsed = JSON.parse(diffIo.state.stdout);
+    expect(diffParsed).toMatchObject({ ok: false, reason: 'redacted-inputs' });
+    expect(diffParsed.detail).toContain('args');
+
+    const verifyIo = createFakeIo({ files: { [capPath]: saved } });
+    expect(
+      await runVerifyCapsuleCommand({ filePath: capPath, env: [], json: true, quiet: false }, verifyIo.io)
+    ).toBe(CLI_EXIT_CODES.verificationInconclusive);
+    expect(JSON.parse(verifyIo.state.stdout)).toMatchObject({ ok: false, reason: 'redacted-inputs' });
+  });
+
+  it('keeps replaying faithful inputs when saving changed nothing', async () => {
+    const { dir, capPath, saved } = await saveEchoCapsule(['plain']);
+    expect(JSON.parse(saved).privacy.redactedInputs).toBeUndefined();
+
+    const diffIo = createFakeIo({ files: { [capPath]: saved } });
+    expect(
+      await runDiffCapsuleCommand(
+        { baselinePath: capPath, targetPath: 'echo.js', rootDirectory: dir, env: [], json: true, quiet: false },
+        diffIo.io
+      )
+    ).toBe(CLI_EXIT_CODES.ok);
+    const verifyIo = createFakeIo({ files: { [capPath]: saved } });
+    expect(
+      await runVerifyCapsuleCommand({ filePath: capPath, env: [], json: true, quiet: false }, verifyIo.io)
+    ).toBe(CLI_EXIT_CODES.ok);
   });
 });

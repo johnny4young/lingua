@@ -108,6 +108,12 @@ interface RunCapsulePrivacy {
   redactionVersion: string;
   /** Field paths that were dropped or truncated. May be empty. */
   omittedFields: string[];
+  /**
+   * Inputs whose saved value was rewritten by redaction or host-path scrubbing,
+   * so replaying them is not the original run. Absent when nothing changed;
+   * known values are `RUN_CAPSULE_REDACTABLE_INPUTS`.
+   */
+  redactedInputs?: string[];
 }
 
 interface RunCapsuleInput {
@@ -149,6 +155,10 @@ export const MAX_STREAM_BYTES = 1_048_576;
 
 /** Hard cap on the whole serialised capsule JSON. 4 MiB. */
 export const MAX_CAPSULE_BYTES = 4_194_304;
+
+/** Capsule inputs that a save can record in `privacy.redactedInputs`. */
+export const RUN_CAPSULE_REDACTABLE_INPUTS = ['args', 'stdin'] as const;
+export type RunCapsuleRedactableInput = (typeof RUN_CAPSULE_REDACTABLE_INPUTS)[number];
 
 export type CapsuleSizeBucket = '<10kb' | '<100kb' | '<1mb' | '<4mb' | '>=4mb';
 
@@ -311,6 +321,9 @@ export function sanitizeRunCapsule(capsule: RunCapsuleV1): RunCapsuleV1 {
       omittedFields: [
         ...new Set([...capsule.privacy.omittedFields, ...omittedFields]),
       ],
+      ...(capsule.privacy.redactedInputs?.length
+        ? { redactedInputs: [...new Set(capsule.privacy.redactedInputs)] }
+        : {}),
     },
   };
 }
@@ -659,7 +672,10 @@ export function parseRunCapsule(json: string): ParseRunCapsuleResult {
   if (
     typeof privacy.redactionVersion !== 'string' ||
     !Array.isArray(privacy.omittedFields) ||
-    privacy.omittedFields.some((field) => typeof field !== 'string')
+    privacy.omittedFields.some((field) => typeof field !== 'string') ||
+    (privacy.redactedInputs !== undefined &&
+      (!Array.isArray(privacy.redactedInputs) ||
+        privacy.redactedInputs.some((field) => typeof field !== 'string')))
   ) {
     return {
       ok: false,

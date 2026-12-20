@@ -67,6 +67,7 @@ export function capsuleStrictVerificationRefusal(capsule: RunCapsuleV1): string 
   return (
     capsuleEngineDivergence(capsule) ??
     capsuleVerificationBlocker(capsule, CLI_OUTPUT_PAYLOAD_BYTES) ??
+    (capsule.privacy.redactedInputs?.length ? 'redacted-inputs' : null) ??
     (capsule.tab.runtimeMode === 'browser-preview' ? 'unsupported-runtime-mode' : null)
   );
 }

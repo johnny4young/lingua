@@ -91,6 +91,14 @@ const refusalDetails: Record<string, { detail: string; exitCode: CliExitCode }> 
 export function capsuleVerificationGate(capsule: RunCapsuleV1): CapsulePreflightRefusal | null {
   const reason = capsuleStrictVerificationRefusal(capsule);
   if (!reason) return null;
+  if (reason === 'redacted-inputs') {
+    const inputs = capsule.privacy.redactedInputs?.join(', ') ?? '';
+    return {
+      reason,
+      detail: `The capsule saved redacted ${inputs}, so replaying them would not reproduce the recorded run.`,
+      exitCode: CLI_EXIT_CODES.verificationInconclusive,
+    };
+  }
   return {
     reason,
     ...(refusalDetails[reason] ?? {
