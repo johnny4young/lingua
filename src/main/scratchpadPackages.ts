@@ -19,7 +19,7 @@ import {
 } from './runners/nativeEnv';
 import { detachedSpawnOptions, killProcessTree } from './runners/processTree';
 import { trackNativeRunProcess } from './runners/nativeRunLifecycle';
-import { resolveNodeBinaryForNpm, withDetectedNodeOnPath } from './node-runner';
+import { resolveNodeBinaryForNpm, withDetectedNodeOnPath } from './runners/nodeToolchain';
 import { resolveHostExecutable, resolveWindowsLaunch } from './runners/hostExecutable';
 
 const SCRATCHPAD_DIR_NAME = 'scratchpad-packages';

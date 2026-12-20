@@ -819,7 +819,7 @@ describe('main node runner', () => {
     await makeExec(path.join(fullNvmBin, 'npm'));
 
     const { resolveNodeBinaryForNpm, withDetectedNodeOnPath } = await import(
-      '../../src/main/node-runner'
+      '../../src/main/runners/nodeToolchain'
     );
 
     // Runner env has an unrelated npm without node; hostEnv has full PATH. Must still pick fullNvmBin, not nodeOnlyVoltaBin or null!

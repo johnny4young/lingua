@@ -56,11 +56,11 @@ import {
   detachedSpawnOptions,
   killProcessTree,
 } from './runners/processTree';
+import { resolveNodeCwd } from './node-runner';
 import {
   getCachedDetectedNodeBinary,
-  resolveNodeCwd,
   withDetectedNodeOnPath,
-} from './node-runner';
+} from './runners/nodeToolchain';
 import { hasInstalledScratchpadPackage } from './scratchpadPackages';
 import { SAFE_NPM_PACKAGE_NAME_RE } from '../shared/scratchpadPackages';
 import { trackNativeRunProcess } from './runners/nativeRunLifecycle';

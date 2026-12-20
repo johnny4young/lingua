@@ -27,7 +27,7 @@ import {
   type DependencyResolveResult,
 } from '../dependencies';
 import { installNativeDependencies } from '../nativeDependencyInstall';
-import { resolveNodeBinaryForNpm } from '../node-runner';
+import { resolveNodeBinaryForNpm } from '../runners/nodeToolchain';
 import {
   NODE_TOOLCHAIN_KEYS,
   buildNativeRunnerEnv,
