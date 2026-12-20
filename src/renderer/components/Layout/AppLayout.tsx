@@ -327,6 +327,7 @@ interface MainContentProps {
 }
 
 const DOCK_ROW_PX = 34;
+const DOCK_SEPARATOR_ID = 'dock-separator';
 // Start scrolls, so below it the dock keeps the height its Tests list needs and Start takes the rest.
 const MIN_HEIGHT = { editor: 260, start: 160, dock: 160, dockBesideStart: TESTS_DOCK_HEIGHT } as const;
 const DEFAULT_SPLIT = {
@@ -362,23 +363,38 @@ function MainContent({ dockShown, dockExpanded, layoutPreset }: MainContentProps
   const dockPanelRef = useRef<PanelImperativeHandle | null>(null);
   const previousRef = useRef({ vertical, startShown });
   const programmaticRef = useRef(false);
-  const pointerDraggingRef = useRef(false);
+  const pointerHeldRef = useRef(false);
+  const dockDragRef = useRef(false);
   const forcedCollapseRef = useRef(false);
   const dockExpandedRef = useRef(dockExpanded);
   dockExpandedRef.current = dockExpanded;
   const collapsedSize = vertical || !dockShown ? 0 : DOCK_ROW_PX;
 
   useEffect(() => {
-    const endPointerDrag = () => {
-      pointerDraggingRef.current = false;
+    const press = () => {
+      pointerHeldRef.current = true;
     };
-    window.addEventListener('pointerup', endPointerDrag);
-    window.addEventListener('pointercancel', endPointerDrag);
+    const release = () => {
+      pointerHeldRef.current = false;
+      dockDragRef.current = false;
+    };
+    window.addEventListener('pointerdown', press, true);
+    window.addEventListener('pointerup', release, true);
+    window.addEventListener('pointercancel', release, true);
     return () => {
-      window.removeEventListener('pointerup', endPointerDrag);
-      window.removeEventListener('pointercancel', endPointerDrag);
+      window.removeEventListener('pointerdown', press, true);
+      window.removeEventListener('pointerup', release, true);
+      window.removeEventListener('pointercancel', release, true);
     };
   }, []);
+  // The panels library starts a drag anywhere in the separator's widened hit region and focuses
+  // it; the focus drops once a drag shut disables it, so the drag is latched until release.
+  const draggingDock = () => {
+    if (pointerHeldRef.current && document.activeElement?.id === DOCK_SEPARATOR_ID) {
+      dockDragRef.current = true;
+    }
+    return dockDragRef.current;
+  };
 
   useLayoutEffect(() => {
     // Restore the saved sizes without replacing the Group: its editor subtree owns the open
@@ -424,7 +440,8 @@ function MainContent({ dockShown, dockExpanded, layoutPreset }: MainContentProps
   const handleDockResize = () => {
     const panel = dockPanelRef.current;
     if (!panel || programmaticRef.current) return;
-    if (!dockExpandedRef.current && !pointerDraggingRef.current) {
+    const userDrag = draggingDock();
+    if (!dockExpandedRef.current && !userDrag) {
       if (!panel.isCollapsed()) {
         forcedCollapseRef.current = true;
         programmaticRef.current = true;
@@ -441,7 +458,7 @@ function MainContent({ dockShown, dockExpanded, layoutPreset }: MainContentProps
   };
 
   const handleLayoutChanged = (next: Layout, meta: LayoutChangedMeta) => {
-    if (meta.isUserInteraction && !dockExpandedRef.current && !pointerDraggingRef.current) return;
+    if (meta.isUserInteraction && !dockExpandedRef.current && !draggingDock()) return;
     if (meta.isUserInteraction && !vertical) writePersisted(DOCK_RESIZED_KEY, 'true');
     layout.onLayoutChanged(next, meta);
   };
@@ -467,11 +484,9 @@ function MainContent({ dockShown, dockExpanded, layoutPreset }: MainContentProps
             <EditorArea />
           </Panel>
           <ResizeHandle
+            id={DOCK_SEPARATOR_ID}
             orientation={vertical ? 'vertical' : 'horizontal'}
             disabled={!dockExpanded}
-            onPointerDownCapture={() => {
-              pointerDraggingRef.current = true;
-            }}
           />
           <Panel
             id="console-panel"

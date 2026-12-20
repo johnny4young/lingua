@@ -3005,7 +3005,7 @@
   "recovery.safeMode.hint": "Open the app with session restore and plugin discovery skipped. Use when a corrupted state blocks normal boot.",
   "recovery.safeMode.button": "Reload in safe mode",
   "recovery.factoryNotice.title": "Factory recovery active",
-  "recovery.factoryNotice.body": "Lingua detected three crashes within a minute and started with risky restore paths skipped. Your license is intact. Reload normally once you finish recovering.",
+  "recovery.factoryNotice.body": "Lingua detected three crashes within a minute and started with risky restore paths skipped. Your license is intact. Autosave is paused until you restore your previous session or exit recovery.",
   "recovery.factoryNotice.exit": "Exit recovery",
   "recovery.safeModeNotice.title": "Safe mode active",
   "recovery.safeModeNotice.body": "Session restore and plugin discovery were skipped for this startup. Your previous session snapshot is protected from autosave while safe mode stays active.",

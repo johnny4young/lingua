@@ -162,16 +162,23 @@ function isMissingOrTypeMismatchError(error: unknown): boolean {
 }
 
 async function readCommittedWebFile(
+  entry: CapabilityEntry,
   handle: FileSystemFileHandle | FileSystemDirectoryHandle | null
 ): Promise<{ fileHandle: FileSystemFileHandle | null; actualHash: string | null }> {
-  if (!handle) return { fileHandle: null, actualHash: null };
+  // A single-file grant has no parent directory handle, so a deleted file
+  // cannot be recreated in place; report it instead of offering Overwrite.
+  const missing = () => {
+    if (entry.singleFile) throw new Error('Document capability unavailable.');
+    return { fileHandle: null, actualHash: null };
+  };
+  if (!handle) return missing();
   if (handle.kind !== 'file') throw new Error('Document capability unavailable.');
   const fileHandle = handle as FileSystemFileHandle;
   let committed: File;
   try {
     committed = await fileHandle.getFile();
   } catch (error) {
-    if (isNotFoundError(error)) return { fileHandle: null, actualHash: null };
+    if (isNotFoundError(error)) return missing();
     throw error;
   }
   if (committed.size > MAX_BUNDLE_ENTRY_BYTES) {
@@ -824,12 +831,7 @@ export const webFsAdapter: LinguaAPI['fs'] & DocumentWriteBridge = {
     if (expectedHash !== null && !/^[a-f0-9]{64}$/.test(expectedHash)) throw new Error('Invalid document hash.');
     return withDocumentWriteLock('web-document-commit', async () => {
       const { entry, handle } = await resolveHandle(rootId, relativePath);
-      const initial = await readCommittedWebFile(handle);
-      // Single-file picker grants have no parent directory handle, so a file
-      // deleted outside the browser cannot be recreated in place without Save As.
-      if (initial.fileHandle === null && entry.singleFile) {
-        throw new Error('Document capability unavailable.');
-      }
+      const initial = await readCommittedWebFile(entry, handle);
       // A newly selected FSA file already exists as an empty file, unlike a
       // desktop destination. When an opened project file was removed outside
       // the app, `actualHash` is `null`: the first save surfaces the
@@ -859,7 +861,7 @@ export const webFsAdapter: LinguaAPI['fs'] & DocumentWriteBridge = {
         // FSA stages bytes until close. Check the still-committed file and grant
         // again before committing; abort discards our staged write on conflict.
         const again = await resolveHandle(rootId, relativePath);
-        const latest = await readCommittedWebFile(again.handle);
+        const latest = await readCommittedWebFile(again.entry, again.handle);
         if (latest.actualHash !== committedHash) {
           await writable.abort();
           return { status: 'conflict' as const, actualHash: latest.actualHash };
@@ -977,8 +979,8 @@ export const webFsAdapter: LinguaAPI['fs'] & DocumentWriteBridge = {
       // An existing entry is left untouched and reported as not created.
       if (handle) return false;
     } catch {
-      // resolveHandle throws on traversal; fall through to write so the
-      // user-facing failure is consistent (write returns false).
+      // Traversal or a failed lookup: writing here could truncate a file that exists.
+      return false;
     }
     return webFsAdapter.write(rootId, relativePath, '');
   },

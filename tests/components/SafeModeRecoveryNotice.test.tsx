@@ -10,6 +10,7 @@ import {
 } from '@/components/SafeModeRecoveryNotice';
 import { setStagedRowEdits, stagedRowEdits } from '@/runtime/sqlStagedEdits';
 import { useEditorStore } from '@/stores/editorStore';
+import { useSessionAutoSave } from '@/hooks/useSessionAutoSave';
 import { clearPendingSessionRestoreSnapshot, useSessionStore } from '@/stores/sessionStore';
 import {
   _resetCrashFingerprintsForTests,
@@ -161,6 +162,27 @@ describe('SafeModeRecoveryNotice', () => {
     expect(loc.getHref()).toBe('http://localhost/?foo=bar');
   });
 
+  it('keeps the protected snapshot when the workspace changes after Exit and before the reload', () => {
+    setLocationUrl('http://localhost/?safe-mode=1');
+    const original = '{"state":{"savedTabs":[{"name":"keep.ts","content":"42"}]},"version":2}';
+    localStorage.setItem(SESSION_STORAGE_KEY, original);
+    markCrashOnNextBoot();
+    quarantineSessionSnapshot();
+    useEditorStore.getState().addTab({ id: 'tab-late', name: 'late.ts', language: 'typescript', content: '1' });
+    function AutoSaveHarness() {
+      useSessionAutoSave(false);
+      return <SafeModeRecoveryNotice />;
+    }
+
+    render(<AutoSaveHarness />);
+    fireEvent.click(screen.getByTestId('safe-mode-exit'));
+    act(() => useEditorStore.getState().updateContent('tab-late', '2'));
+    window.dispatchEvent(new Event('pagehide'));
+
+    expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBe(original);
+    expect(localStorage.getItem('lingua-safe-mode')).toBeNull();
+  });
+
   it('asks for confirmation before exiting safe mode when unsaved tabs are open', () => {
     const loc = setLocationUrl('http://localhost/?safe-mode=1');
     markCrashOnNextBoot();
@@ -192,7 +214,7 @@ describe('SafeModeRecoveryNotice', () => {
     fireEvent.click(screen.getByTestId('safe-mode-exit'));
     expect(stagedRowEdits()).toBeNull();
     expect(useEditorStore.getState().tabs.some(tab => tab.isDirty)).toBe(false);
-    expect(isSafeModeSessionActive()).toBe(false);
+    expect(localStorage.getItem('lingua-safe-mode')).toBeNull();
     expect(loc.getHref()).toBe('http://localhost/');
     confirmSpy.mockRestore();
   });

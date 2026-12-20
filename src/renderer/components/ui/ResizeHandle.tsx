@@ -1,4 +1,3 @@
-import type { PointerEventHandler } from 'react';
 import { Separator } from 'react-resizable-panels';
 
 /**
@@ -8,17 +7,17 @@ import { Separator } from 'react-resizable-panels';
 export function ResizeHandle({
   orientation = 'vertical',
   disabled = false,
-  onPointerDownCapture,
+  id,
 }: {
   orientation?: 'vertical' | 'horizontal';
   disabled?: boolean;
-  onPointerDownCapture?: PointerEventHandler<HTMLElement>;
+  id?: string;
 }) {
   const isVertical = orientation === 'vertical';
   return (
     <Separator
       disabled={disabled}
-      onPointerDownCapture={onPointerDownCapture}
+      id={id}
       className={`group relative flex items-center justify-center transition-colors ${disabled ? 'pointer-events-none ' : ''}${
         isVertical
           ? '-mx-1 w-3 cursor-col-resize hover:bg-accent/5'

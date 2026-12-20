@@ -322,7 +322,7 @@ describe('safeBoot — session quarantine and global error filtering', () => {
     expect(isSafeModeSessionActive()).toBe(false);
   });
 
-  it('keeps isSafeModeSessionActive true after clean boot mark clear until exitSafeModeSession', () => {
+  it('keeps isSafeModeSessionActive true after clean boot mark clear and through the exit reload', () => {
     localStorage.setItem('lingua-safe-mode', '1');
     quarantineSessionSnapshot();
     expect(clearRecoveryMarksIfCurrentBootClean()).toBe(true);
@@ -330,7 +330,7 @@ describe('safeBoot — session quarantine and global error filtering', () => {
     expect(isSafeModeSessionActive()).toBe(true);
 
     exitSafeModeSession();
-    expect(isSafeModeSessionActive()).toBe(false);
+    expect(isSafeModeSessionActive()).toBe(true);
   });
 
   it('clears an orphaned quarantine on the next clean normal boot', () => {
@@ -388,9 +388,11 @@ describe('safeBoot — session quarantine and global error filtering', () => {
     expect(isFactoryModeSessionActive()).toBe(true);
     expect(localStorage.getItem(SESSION_QUARANTINE_KEY)).toBe(original);
 
+    // Exit clears only the next-boot marker; the latch holds until the reload.
+    localStorage.setItem('lingua-factory-mode', '1');
     exitSafeModeSession();
-    expect(isSafeModeSessionActive()).toBe(false);
-    expect(isFactoryModeSessionActive()).toBe(false);
+    expect(isFactoryMode()).toBe(false);
+    expect(isFactoryModeSessionActive()).toBe(true);
     expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBe(original);
   });
 });

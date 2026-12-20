@@ -209,6 +209,29 @@ describe('webFsAdapter.touch', () => {
       ['b.ts', ''],
     ]);
   });
+  it('keeps an existing file when its lookup fails for a reason other than missing', async () => {
+    const root: MemDir = { name: 'p', files: [{ name: 'a.ts', bytes: encode('A') }], dirs: [] };
+    const base = dirHandle(root, null, {});
+    let denyOnce = true;
+    const flakyDir = {
+      ...(base as unknown as Record<string, unknown>),
+      async getFileHandle(name: string, opts?: { create?: boolean }) {
+        if (denyOnce) {
+          denyOnce = false;
+          const err = new Error('Permission prompt pending');
+          err.name = 'NotAllowedError';
+          throw err;
+        }
+        return base.getFileHandle(name, opts);
+      },
+    } as unknown as FileSystemDirectoryHandle;
+    pickerWindow.showDirectoryPicker = vi.fn().mockResolvedValue(flakyDir);
+    const picked = await webFsAdapter.selectDirectory();
+    if (picked.canceled !== false) throw new Error('picker canceled');
+
+    await expect(webFsAdapter.touch(picked.rootId, asRelativePath('a.ts'))).resolves.toBe(false);
+    expect(decode(root.files[0]!.bytes)).toBe('A');
+  });
 });
 
 describe('webFsAdapter.searchInFiles columns', () => {
@@ -283,7 +306,7 @@ describe('webFsAdapter.writeDocument on externally deleted files', () => {
     ).rejects.toThrow('Permission revoked');
   });
 
-  it('rejects deleted single-file grants cleanly instead of offering an unrecoverable Overwrite', async () => {
+  it.each(['before', 'during'] as const)('rejects a single-file grant deleted %s the save instead of offering an unrecoverable Overwrite', async (when) => {
     let deleted = false;
     const singleFileWindow = window as Window & {
       showOpenFilePicker?: () => Promise<FileSystemFileHandle[]>;
@@ -300,14 +323,22 @@ describe('webFsAdapter.writeDocument on externally deleted files', () => {
         return new File([encode('solo')], 'solo.ts');
       },
       async createWritable() {
-        throw new Error('should not be reached');
+        return {
+          async write() {
+            deleted = true;
+          },
+          async close() {
+            throw new Error('should not commit');
+          },
+          async abort() {},
+        };
       },
     } as unknown as FileSystemFileHandle;
     singleFileWindow.showOpenFilePicker = vi.fn().mockResolvedValue([fh]);
     try {
       const picked = await webFsAdapter.selectFile();
       if (picked.canceled !== false) throw new Error('picker canceled');
-      deleted = true;
+      deleted = when === 'before';
       const hash = await computeContentHash('solo');
       await expect(
         webFsAdapter.writeDocument(picked.rootId, picked.fileRelativePath, 'updated', hash)

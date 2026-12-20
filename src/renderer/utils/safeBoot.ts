@@ -249,10 +249,11 @@ export function completeSafeModeSessionRestore(restoredRaw?: string | null): voi
 }
 
 /**
- * Exit safe or factory recovery without restoring tabs right now. If
- * `lingua-session` is missing or empty while a quarantine backup exists, copy
- * the backup back into `lingua-session` so the next normal boot does not lose
- * the protected snapshot.
+ * Prepare the reload that exits safe or factory recovery without restoring tabs.
+ * Only the next-boot markers are cleared: the autosave latch and the quarantine
+ * stay until the reload, so a late autosave flush cannot replace the protected
+ * snapshot, and the next clean boot drops the orphaned quarantine. If
+ * `lingua-session` is missing or empty, the backup is copied back first.
  */
 export function exitSafeModeSession(): void {
   const storage = getStorage();
@@ -267,12 +268,8 @@ export function exitSafeModeSession(): void {
       // Ignore storage access/quota failures.
     }
   }
-  safeModeSessionActive = false;
-  factoryModeSessionActive = false;
   safeRemove(SAFE_MODE_KEY);
   safeRemove(FACTORY_MODE_KEY);
-  safeRemove(SESSION_QUARANTINE_KEY);
-  for (const listener of safeModeSessionListeners) listener();
 }
 
 /**
