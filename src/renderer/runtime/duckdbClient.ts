@@ -1056,10 +1056,6 @@ let activeEditTransactions = 0;
 const editTransactionWaiters = new Set<() => void>();
 const activeInstantPreviews = new Set<{ controller: AbortController; done: Promise<void> }>();
 
-export function isEditTransactionRunning(): boolean {
-  return activeEditTransactions > 0;
-}
-
 export function waitForIdleEditTransactions(signal?: AbortSignal): Promise<void> {
   if (activeEditTransactions === 0 || signal?.aborted) return Promise.resolve();
   return new Promise<void>((resolve) => {
@@ -1076,28 +1072,39 @@ export function waitForIdleEditTransactions(signal?: AbortSignal): Promise<void>
   });
 }
 
-export function runWithInstantPreviewLock<T>(
+/**
+ * Runs `fn` as a preview a row-edit Commit can preempt; the idle check and the
+ * registration share one synchronous step, and a preempted run reruns after it.
+ */
+export async function runWithInstantPreviewLock<T>(
   outerSignal: AbortSignal,
-  fn: (signal: AbortSignal) => Promise<T>
-): Promise<T> {
-  const controller = new AbortController();
-  const forwardAbort = () => controller.abort();
-  if (outerSignal.aborted) {
-    controller.abort();
-  } else {
+  fn: (signal: AbortSignal) => Promise<T | null>
+): Promise<T | null> {
+  for (;;) {
+    while (activeEditTransactions > 0) {
+      if (outerSignal.aborted) return null;
+      await waitForIdleEditTransactions(outerSignal);
+    }
+    if (outerSignal.aborted) return null;
+    const controller = new AbortController();
+    const forwardAbort = () => controller.abort();
     outerSignal.addEventListener('abort', forwardAbort, { once: true });
+    let markDone!: () => void;
+    const done = new Promise<void>((resolve) => {
+      markDone = resolve;
+    });
+    const entry = { controller, done };
+    activeInstantPreviews.add(entry);
+    let result: T | null;
+    try {
+      result = await fn(controller.signal);
+    } finally {
+      outerSignal.removeEventListener('abort', forwardAbort);
+      activeInstantPreviews.delete(entry);
+      markDone();
+    }
+    if (result !== null || outerSignal.aborted || activeEditTransactions === 0) return result;
   }
-  let markDone!: () => void;
-  const done = new Promise<void>((resolve) => {
-    markDone = resolve;
-  });
-  const entry = { controller, done };
-  activeInstantPreviews.add(entry);
-  return fn(controller.signal).finally(() => {
-    outerSignal.removeEventListener('abort', forwardAbort);
-    activeInstantPreviews.delete(entry);
-    markDone();
-  });
 }
 
 async function cancelAndAwaitActiveInstantPreviews(): Promise<void> {

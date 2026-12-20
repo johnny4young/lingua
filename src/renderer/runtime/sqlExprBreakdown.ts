@@ -8,7 +8,7 @@ import {
   buildBreakdownTree,
   type BreakdownNode,
 } from '../../shared/sqlExprBreakdown';
-import { executeQuery } from './duckdbClient';
+import { executeQuery, runWithInstantPreviewLock } from './duckdbClient';
 import { INSTANT_TIMEOUT_MS, runInstantPreview, type InstantPreviewResult } from './sqlInstantPreview';
 
 export interface ExprBreakdownNode {
@@ -44,8 +44,12 @@ export async function runExprBreakdown(source: AstNode, expr: AstNode, column: s
 }
 
 async function countTree(source: AstNode, tree: BreakdownNode[], column: string, signal: AbortSignal): Promise<ExprBreakdownResult | null> {
-  const rebuilt = await executeQuery(buildBreakdownRebuildSql(source, tree), { timeoutMs: INSTANT_TIMEOUT_MS, signal });
-  if (signal.aborted || rebuilt.status === 'cancelled') return null;
+  // Under the preview lock a row-edit Commit preempts the rebuild instead of racing it.
+  const rebuilt = await runWithInstantPreviewLock(signal, async (inner) => {
+    const outcome = await executeQuery(buildBreakdownRebuildSql(source, tree), { timeoutMs: INSTANT_TIMEOUT_MS, signal: inner });
+    return inner.aborted || outcome.status === 'cancelled' ? null : outcome;
+  });
+  if (rebuilt === null || signal.aborted) return null;
   if (rebuilt.status === 'timeout') return { kind: 'timeout', ...(rebuilt.stillRunning ? { stuck: true } : {}) };
   const row = rebuilt.rows[0];
   const innerSql = row?.['inner_sql'];

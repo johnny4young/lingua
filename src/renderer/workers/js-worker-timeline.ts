@@ -17,7 +17,35 @@ const LOG_WEIGHT: Record<ConsoleMethod, number> = { info: 1, log: 2, warn: 3, er
 const MAX_DEPTH = 2;
 
 function clip(text: string): string {
-  return text.length > TIMELINE_VALUE_MAX_CHARS ? `${text.slice(0, TIMELINE_VALUE_MAX_CHARS - 1)}…` : text;
+  if (text.length <= TIMELINE_VALUE_MAX_CHARS) return text;
+  let end = TIMELINE_VALUE_MAX_CHARS - 1;
+  const last = text.charCodeAt(end - 1);
+  const next = text.charCodeAt(end);
+  if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end -= 1;
+  // Never cut inside a JSON escape such as \u00 or half of a \\ pair.
+  const escape = /(\\+)(?:u[0-9a-fA-F]{0,3})?$/.exec(text.slice(0, end));
+  if (escape && escape[1]!.length % 2 === 1) end = escape.index + escape[1]!.length - 1;
+  return `${text.slice(0, end)}…`;
+}
+
+function readErrorField(error: Error, key: 'name' | 'message', fallback: string): string {
+  let cursor: object | null = error;
+  while (cursor !== null) {
+    const desc = Object.getOwnPropertyDescriptor(cursor, key);
+    if (desc) {
+      if ('value' in desc) {
+        const val = desc.value;
+        if (typeof val === 'function') return '[Function]';
+        if (val !== null && typeof val === 'object') return '[Object]';
+        return String(val).slice(0, TIMELINE_VALUE_MAX_CHARS);
+      }
+      // Only the platform's own accessors are safe to run; user-defined ones are not.
+      const native = typeof DOMException !== 'undefined' && cursor === DOMException.prototype;
+      return native && desc.get ? String(Reflect.apply(desc.get, error, [])).slice(0, TIMELINE_VALUE_MAX_CHARS) : '[Getter]';
+    }
+    cursor = Object.getPrototypeOf(cursor);
+  }
+  return fallback;
 }
 
 /**
@@ -29,7 +57,7 @@ export function previewTimelineValue(value: unknown, depth = 0): string {
     if (value === null) return 'null';
     switch (typeof value) {
       case 'string':
-        return clip(JSON.stringify(value));
+        return clip(JSON.stringify(value.slice(0, TIMELINE_VALUE_MAX_CHARS)));
       case 'undefined':
         return 'undefined';
       case 'function':
@@ -40,7 +68,10 @@ export function previewTimelineValue(value: unknown, depth = 0): string {
         return clip(String(value));
     }
     if (value instanceof Date) return Number.isNaN(value.getTime()) ? 'Invalid Date' : value.toISOString();
-    if (value instanceof Error) return clip(`${value.name}: ${value.message}`);
+    if (value instanceof Error) {
+      const name = readErrorField(value, 'name', 'Error');
+      return name.length >= TIMELINE_VALUE_MAX_CHARS ? clip(name) : clip(`${name}: ${readErrorField(value, 'message', '')}`);
+    }
     if (value instanceof Map) return `Map(${value.size})`;
     if (value instanceof Set) return `Set(${value.size})`;
     const isArray = Array.isArray(value);
@@ -55,7 +86,13 @@ export function previewTimelineValue(value: unknown, depth = 0): string {
       }
       const descriptor = Object.getOwnPropertyDescriptor(value, key);
       const shown = !descriptor ? 'undefined' : 'value' in descriptor ? previewTimelineValue(descriptor.value, depth + 1) : '[Getter]';
-      const part = isArray ? shown : `${/^[A-Za-z_$][\w$]*$/.test(key) ? key : JSON.stringify(key)}: ${shown}`;
+      const part = isArray
+        ? shown
+        : `${
+            key.length <= TIMELINE_VALUE_MAX_CHARS && /^[A-Za-z_$][\w$]*$/.test(key)
+              ? key
+              : JSON.stringify(key.slice(0, TIMELINE_VALUE_MAX_CHARS))
+          }: ${shown}`;
       parts.push(part);
       length += part.length + 2;
     }

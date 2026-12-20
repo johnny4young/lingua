@@ -10,6 +10,7 @@ interface SqlColumnProfilePanelProps {
   outcome: SqlColumnProfileOutcome | null;
   isLoading: boolean;
   onRetry: () => void;
+  onCancel?: () => void;
 }
 
 /** Long float aggregates (average, std. deviation, null %) read better at up to 4 decimals. */
@@ -35,10 +36,13 @@ export function SqlColumnProfilePanel({
   outcome,
   isLoading,
   onRetry,
+  onCancel,
 }: SqlColumnProfilePanelProps) {
   const { t } = useTranslation();
+  const cancelled = outcome?.status === 'cancelled';
   const failed =
     outcome !== null &&
+    !cancelled &&
     outcome.status !== 'success' &&
     outcome.status !== 'too-large';
   const failureMessage =
@@ -69,10 +73,39 @@ export function SqlColumnProfilePanel({
           data-testid="sql-column-profile-loading"
           className="grid flex-1 place-items-center px-5 py-16 text-center text-body-sm text-fg-subtle"
         >
-          <span className="inline-flex items-center gap-2">
-            <Loader2 size={15} aria-hidden="true" className="animate-spin" />
-            {t('sqlWorkspace.profile.loading')}
-          </span>
+          <div className="flex flex-col items-center gap-3">
+            <span className="inline-flex items-center gap-2">
+              <Loader2 size={15} aria-hidden="true" className="animate-spin" />
+              {t('sqlWorkspace.profile.loading')}
+            </span>
+            {onCancel ? (
+              <button
+                type="button"
+                onClick={onCancel}
+                data-testid="sql-column-profile-cancel"
+                className="inline-flex items-center rounded-md border border-border-default bg-bg-panel px-2.5 py-1 text-caption font-medium text-fg-muted transition-colors hover:border-border-strong hover:bg-bg-panel-alt hover:text-fg-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+              >
+                {t('sqlWorkspace.run.cancel')}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : cancelled ? (
+        <div className="grid flex-1 place-items-center px-5 py-16 text-center">
+          <div role="status" data-testid="sql-column-profile-cancelled" className="max-w-sm">
+            <p className="text-body-sm text-fg-muted">
+              {t('sqlWorkspace.profile.cancelled')}
+            </p>
+            <button
+              type="button"
+              onClick={onRetry}
+              data-testid="sql-column-profile-retry"
+              className="mt-3 inline-flex items-center gap-1.5 rounded-md border border-border-default bg-bg-panel px-2.5 py-1.5 text-caption font-medium text-fg-base transition-colors hover:border-border-strong hover:bg-bg-panel-alt focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+            >
+              <RotateCcw size={12} aria-hidden="true" />
+              {t('sqlWorkspace.profile.retry')}
+            </button>
+          </div>
         </div>
       ) : failed ? (
         <div className="grid flex-1 place-items-center px-5 py-16 text-center">

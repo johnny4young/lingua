@@ -229,6 +229,116 @@ describe('timeline value preview', () => {
     expect(previewTimelineValue('hi')).toBe('"hi"');
   });
 
+  it('slices huge strings, error messages, and object keys before serialization without splitting surrogates', () => {
+    const isWellFormed = (text: string) =>
+      !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(text);
+
+    const huge = 'x'.repeat(2_000_000);
+    const previews: string[] = [];
+    const started = performance.now();
+    for (let i = 0; i < 200; i += 1) previews.push(previewTimelineValue(huge));
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(previews.every(p => p.length === 120 && p.startsWith('"') && p.endsWith('…'))).toBe(true);
+
+    expect(previewTimelineValue('a'.repeat(118))).toBe(`"${'a'.repeat(118)}"`);
+    expect(previewTimelineValue('a'.repeat(118))).toHaveLength(120);
+    const over = previewTimelineValue('a'.repeat(119));
+    expect(over).toHaveLength(120);
+    expect(over.endsWith('…')).toBe(true);
+
+    // Odd prefix before emoji forces clip() to step back rather than leaving a lone high surrogate.
+    const oddEmoji = previewTimelineValue(`a${'😀'.repeat(100)}`);
+    expect(oddEmoji).toHaveLength(119);
+    expect(oddEmoji.endsWith('…')).toBe(true);
+    expect(isWellFormed(oddEmoji)).toBe(true);
+
+    const boundary120 = previewTimelineValue(`${'a'.repeat(117)}😀x`);
+    expect(boundary120).toHaveLength(119);
+    expect(isWellFormed(boundary120)).toBe(true);
+
+    const loneBeforePair = previewTimelineValue(`${'a'.repeat(119)}\uD83D😀`);
+    expect(loneBeforePair.length).toBeLessThanOrEqual(120);
+    expect(loneBeforePair.endsWith('…')).toBe(true);
+
+    const escaped = previewTimelineValue('\u0000'.repeat(2_000_000));
+    expect(escaped.length).toBeLessThanOrEqual(120);
+    expect(escaped.startsWith('"\\u0000')).toBe(true);
+    expect(escaped.endsWith('\\u0000…')).toBe(true);
+
+    const errPreview = previewTimelineValue(new Error('e'.repeat(2_000_000)));
+    expect(errPreview).toHaveLength(120);
+    expect(errPreview.startsWith('Error: e')).toBe(true);
+
+    const errEmoji = previewTimelineValue(new Error(`${'e'.repeat(101)}${'😀'.repeat(20)}`));
+    expect(errEmoji.length).toBeLessThanOrEqual(120);
+    expect(isWellFormed(errEmoji)).toBe(true);
+
+    const errGetter = vi.fn(() => 'secret');
+    const customToString = vi.fn(() => 'boom');
+    const getterErr = new Error('ok');
+    Object.defineProperty(getterErr, 'message', { get: errGetter });
+    expect(previewTimelineValue(getterErr)).toBe('Error: [Getter]');
+    expect(errGetter).not.toHaveBeenCalled();
+
+    const objMsgErr = new Error('ok');
+    Object.defineProperty(objMsgErr, 'message', { value: { toString: customToString } });
+    expect(previewTimelineValue(objMsgErr)).toBe('Error: [Object]');
+    expect(customToString).not.toHaveBeenCalled();
+
+    const hugeNameErr = new Error('ignored');
+    hugeNameErr.name = 'N'.repeat(2_000_000);
+    const hugeNamePreview = previewTimelineValue(hugeNameErr);
+    expect(hugeNamePreview).toHaveLength(120);
+    expect(hugeNamePreview.startsWith('NNN')).toBe(true);
+
+    const keyPreview = previewTimelineValue({ ['k'.repeat(2_000_000)]: 1 });
+    expect(keyPreview).toHaveLength(120);
+    expect(keyPreview.startsWith('{ "kkk')).toBe(true);
+
+    const keyEmoji = previewTimelineValue({ [`${'a'.repeat(116)}😀`]: 1 });
+    expect(keyEmoji.length).toBeLessThanOrEqual(120);
+    expect(isWellFormed(keyEmoji)).toBe(true);
+
+    const timeline = createJsWorkerTimeline();
+    const largeLocal = 'z'.repeat(1_500_000);
+    const recStarted = performance.now();
+    for (let i = 0; i < 500; i += 1) timeline.rec(1, () => ({ text: largeLocal }));
+    expect(performance.now() - recStarted).toBeLessThan(500);
+    expect(timeline.snapshot().steps[0]!.vars[0]![1]).toHaveLength(120);
+  });
+
+  it('hands JSON.stringify at most the preview length, whatever the value size', () => {
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const big = 'q'.repeat(1_000_000);
+    previewTimelineValue(big);
+    previewTimelineValue({ [big]: big });
+    const longest = Math.max(...stringify.mock.calls.map(([arg]) => (typeof arg === 'string' ? arg.length : 0)));
+    stringify.mockRestore();
+    expect(longest).toBeLessThanOrEqual(120);
+  });
+
+  it('never cuts a preview inside a JSON escape', () => {
+    const backslashes = previewTimelineValue('\\'.repeat(500));
+    expect(backslashes.endsWith('…')).toBe(true);
+    expect(backslashes.slice(0, -1).match(/\\+$/)![0].length % 2).toBe(0);
+    for (const pad of [112, 113, 114, 115, 116]) {
+      const cut = previewTimelineValue(`${'a'.repeat(pad)}${'\u0001'.repeat(50)}`);
+      expect(cut.slice(0, -1)).not.toMatch(/\\u[0-9a-f]{0,3}$/);
+    }
+  });
+
+  it('previews a DOMException by its name and message but not a user accessor', () => {
+    expect(previewTimelineValue(new DOMException('The operation was aborted', 'AbortError'))).toBe('AbortError: The operation was aborted');
+    const accessor = vi.fn(() => 'secret');
+    class Odd extends Error {
+      get name() {
+        return accessor();
+      }
+    }
+    expect(previewTimelineValue(new Odd('x'))).toBe('[Getter]: x');
+    expect(accessor).not.toHaveBeenCalled();
+  });
+
   it('never throws into user code, whatever the recorder is called with', () => {
     const timeline = createJsWorkerTimeline();
     expect(() => timeline.rec(() => 1, 'not a function')).not.toThrow();
