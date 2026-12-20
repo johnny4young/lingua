@@ -131,3 +131,24 @@ export function lspModelPathForTab(tab: {
   const name = tab.name.endsWith(extension) ? tab.name : `${tab.name}${extension}`;
   return pathToFileUri(`/__lingua_unsaved__/${tab.id}/${name}`);
 }
+
+/** Compares non-empty display paths, normalizing Windows slashes and drive-letter case. */
+export function sameDisplayFilePath(
+  a: string | undefined,
+  b: string | undefined
+): boolean {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length === 0 || b.length === 0) {
+    return false;
+  }
+  if (a === b) return true;
+  const isWin =
+    typeof window !== 'undefined' && window.lingua?.platform === 'win32';
+  if (!isWin && !/^[A-Za-z]:[\\/]/.test(a) && !/^[A-Za-z]:[\\/]/.test(b)) {
+    return false;
+  }
+  const norm = (value: string) =>
+    value
+      .replace(/\\/g, '/')
+      .replace(/^([A-Z]):/, (_m, drive: string) => `${drive.toLowerCase()}:`);
+  return norm(a) === norm(b);
+}

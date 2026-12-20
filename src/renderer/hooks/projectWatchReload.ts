@@ -1,9 +1,9 @@
 import i18next from 'i18next';
 import { asRelativePath, asRootId } from '../../shared/fs/brandedIds';
-import { computeContentHash } from '../../shared/contentHash';
 import { useEditorStore } from '../stores/editorStore';
 import { useUIStore } from '../stores/uiStore';
 import type { FileTab } from '../types/editor';
+import { readTextAndDiskHash } from '../utils/fileDiskRead';
 import { trackGitExternalModificationReload } from './gitTelemetry';
 
 const RELOAD_NOTICE_DEBOUNCE_MS = 500;
@@ -78,20 +78,25 @@ async function readReloadCandidate(
   if (!tab || !tab.rootId || !tab.relativePath) return null;
 
   let rawDiskContent: string | null;
+  let diskHash: string | undefined;
   try {
-    const result = await window.lingua.fs.read(
-      asRootId(tab.rootId),
-      asRelativePath(tab.relativePath)
-    );
-    rawDiskContent = typeof result === 'string' ? result : null;
+    if (forReload && tab.kind !== 'notebook') {
+      const diskRead = await readTextAndDiskHash(
+        asRootId(tab.rootId),
+        asRelativePath(tab.relativePath)
+      );
+      rawDiskContent = typeof diskRead.content === 'string' ? diskRead.content : null;
+      diskHash = diskRead.diskHash;
+    } else {
+      const result = await window.lingua.fs.read(
+        asRootId(tab.rootId),
+        asRelativePath(tab.relativePath)
+      );
+      rawDiskContent = typeof result === 'string' ? result : null;
+    }
   } catch {
     return null;
   }
-  // Hash before applying, so an edit right after the reload keeps its baseline.
-  const diskHash =
-    forReload && rawDiskContent !== null && tab.kind !== 'notebook'
-      ? await computeContentHash(rawDiskContent).catch(() => undefined)
-      : undefined;
   const latestTab = useEditorStore.getState().tabs.find(candidate => candidate.id === tabId);
   if (!latestTab || latestTab.rootId !== tab.rootId || latestTab.relativePath !== tab.relativePath)
     return null;

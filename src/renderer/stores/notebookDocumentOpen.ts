@@ -5,7 +5,7 @@ import { useNotebookStore } from './notebookStore';
 import { notebookDocumentNotice } from './notebookDocumentPersistence';
 
 /** Document parsing and installation are lazy; opening remains inert. */
-export async function prepareNotebookDocument(source: string) {
+export async function prepareNotebookDocument(source: string, rawDiskHash?: string) {
   const parsed = parseNotebookDocument(source);
   if (!parsed.ok) {
     notebookDocumentNotice('invalid');
@@ -16,7 +16,7 @@ export async function prepareNotebookDocument(source: string) {
     content: serializeNotebookDocument(parsed.document.notebook, {
       executionOrder: parsed.document.executionOrder,
     }),
-    hash: await computeContentHash(source),
+    hash: rawDiskHash ?? (await computeContentHash(source)),
   };
 }
 type PreparedDocument = NonNullable<Awaited<ReturnType<typeof prepareNotebookDocument>>>;

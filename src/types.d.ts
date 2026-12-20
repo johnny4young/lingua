@@ -723,6 +723,7 @@ interface LinguaAPI {
           fileRelativePath: RelativePath;
           fileName: string;
           content: string;
+          diskHash?: string;
         }
       | { canceled: true; blockedFamily?: FsBlockedPathFamily }
     >;
@@ -822,7 +823,7 @@ interface LinguaAPI {
     ) => Promise<FsApplyReplaceResult>;
     stat: (rootId: RootId, relativePath: RelativePath) => Promise<FsStatResult>;
     read: (rootId: RootId, relativePath: RelativePath) => Promise<string>;
-    /** Binary-safe read used by archive/export paths. */
+    /** Binary-safe read used for raw-byte disk hashing and archive/export paths. */
     readBytes: (
       rootId: RootId,
       relativePath: RelativePath

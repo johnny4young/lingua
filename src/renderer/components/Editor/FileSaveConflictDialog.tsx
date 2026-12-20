@@ -66,9 +66,20 @@ export function FileSaveConflictDialog({ conflict }: { conflict: FileSaveConflic
 
   const handleReloadFromDisk = async () => {
     if (busy || conflict.diskContent === null) return;
+    const liveTab = useEditorStore.getState().tabs.find(tab => tab.id === conflict.tabId);
+    if (
+      !liveTab ||
+      liveTab.rootId !== conflict.rootId ||
+      liveTab.relativePath !== conflict.relativePath
+    ) {
+      closeConflict(true);
+      return;
+    }
     setBusy(true);
     try {
-      const hash = await computeContentHash(conflict.diskContent).catch(() => conflict.actualHash);
+      const hash =
+        conflict.actualHash ??
+        (await computeContentHash(conflict.diskContent).catch(() => conflict.actualHash));
       useEditorStore
         .getState()
         .setTabContentFromDisk(conflict.tabId, conflict.diskContent, hash);

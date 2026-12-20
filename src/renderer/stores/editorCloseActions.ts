@@ -1,4 +1,5 @@
 import { flushNotebookDocumentDrafts } from './notebookDocumentDrafts';
+import { withDocumentWriteLock } from '../../shared/documentWrite';
 import type { EditorState } from '../types/editor';
 import type { Language } from '../types/language';
 import { getActiveAppLanguage } from '../i18n';
@@ -7,6 +8,8 @@ import { useResultStore } from './resultStore';
 import { useDependencyDetectionStore } from './dependencyDetectionStore';
 import { useRecipeStore } from './recipeStore';
 import { useNotebookStore } from './notebookStore';
+import { useProjectStore } from './projectStore';
+import { asRootId } from '../../shared/fs/brandedIds';
 import { trackEvent } from '../utils/telemetry';
 import { defaultWorkflowMode, type WorkflowMode } from '../../shared/workflowMode';
 import type { EditorGet, EditorSet } from './editorStoreContext';
@@ -92,37 +95,31 @@ export function createCloseActions(
       // request name (those are renamed in the rail). Refuse a tab rename
       // so an inline F2 / double-click can't drift the workspace label.
       if (existingTab && isWorkspaceTab(existingTab)) return;
+      const revokeDetachedRootIfUnused = (detachedRootId: string | undefined) => {
+        if (!detachedRootId) return;
+        const stillUsed = get().tabs.some(tab => tab.rootId === detachedRootId);
+        const projectRootId = useProjectStore.getState().currentProject?.rootId;
+        if (!stillUsed && detachedRootId !== projectRootId) {
+          void window.lingua?.fs?.revokeRoot?.(asRootId(detachedRootId)).catch(() => {});
+        }
+      };
       if (existingTab?.kind === 'notebook') {
         const title = normalizeNotebookTitle(trimmed);
         const name = notebookFileNameForTitle(title);
         set(state => ({
-          tabs: state.tabs.map(tab => {
-            if (tab.id !== id) return tab;
-            if (tab.name === name) return tab;
-            return {
-              ...tab,
-              name,
-              language: tab.language,
-              isDirty: tab.isDirty,
-            };
-          }),
+          tabs: state.tabs.map(tab =>
+            tab.id === id ? { ...tab, name, language: tab.language } : tab
+          ),
         }));
         useNotebookStore.getState().renameNotebookForTab(id, title);
         return;
       }
-      // When a rename auto-corrects the
-      // workflow mode (e.g. JS Debug → Rust forces Run because Rust
-      // has no debugger adapter), emit telemetry with
-      // `trigger: 'language_change'` so the audit trail covers the
-      // implicit transition, not just toolbar gestures.
+      // Emit workflow_mode_changed when a language rename coerces an unsupported mode.
       const correctionsToEmit: Array<{
         language: Language;
         from: WorkflowMode;
         to: WorkflowMode;
       }> = [];
-      // Track whether the rename flipped the active
-      // tab's language so we can drop the result-store comparator
-      // snapshot below.
       let activeTabLanguageChanged = false;
       let tabLanguageChanged = false;
       set(state => {
@@ -147,13 +144,20 @@ export function createCloseActions(
           if (previousLanguage !== language) {
             tabLanguageChanged = true;
           }
-          // When the new language is not
-          // JS / TS, clear any persisted per-tab auto-log override so a
-          // stale flag from before the rename does not influence the
-          // resolved gate. The per-language Settings default is the
-          // only owner of the value for the new language.
+          // Detach disk binding so the next save prompts Save As with the renamed filename.
+          const {
+            filePath: _oldFilePath,
+            rootId: _oldRootId,
+            relativePath: _oldRelativePath,
+            diskHash: _oldDiskHash,
+            ...tabWithoutDiskBinding
+          } = tab;
+          void _oldFilePath;
+          void _oldRootId;
+          void _oldRelativePath;
+          void _oldDiskHash;
           const renamed = {
-            ...tab,
+            ...tabWithoutDiskBinding,
             name: trimmed,
             language,
             runtimeMode,
@@ -161,12 +165,6 @@ export function createCloseActions(
             isDirty: true,
           };
           if (languageSupportsAutoLog(language)) {
-            // The per-tab one-shot extended timeout
-            // override is always scoped to the code the user was
-            // looking at when they armed it. A rename to ANY new
-            // language clears the override, even if the new language
-            // still supports auto-log. The user can re-arm via the
-            // palette if they want to.
             return dropRecipeBindingIfLanguageChanged(
               dropVariableInspectorIfLanguageChanged(
                 dropNextRunTimeoutOverride({
@@ -190,6 +188,12 @@ export function createCloseActions(
         });
         return { tabs: next };
       });
+      if (existingTab && existingTab.name !== trimmed && existingTab.rootId) {
+        const detachedRootId = existingTab.rootId;
+        void withDocumentWriteLock(`code-tab:${id}`, async () => {
+          revokeDetachedRootIfUnused(detachedRootId);
+        });
+      }
       // same-tab language change invalidates the
       // result-store snapshot ring (it was captured for the previous
       // language and would surface as a stale comparator). Tab
