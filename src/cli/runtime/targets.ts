@@ -3,12 +3,13 @@
 
 import { execFile } from 'node:child_process';
 import { constants as fsConstants } from 'node:fs';
-import { access, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { isSea } from 'node:sea';
 
 import { sourceRequiresModuleInput } from '../../shared/nodeSourceMode';
+import type { RunCapsuleArgvConvention } from '../../shared/runCapsule';
 import { rustEditionFromProbe } from '../../shared/rustEdition';
 import { cmdShimVerbatimArgs, isCmdShimSafeArgument } from '../../shared/windowsCmdShim';
 import {
@@ -74,6 +75,7 @@ export async function resolveCapsuleSource(
     runtimeMode: string;
     source: string;
     capsuleId: string;
+    argvConvention?: RunCapsuleArgvConvention | undefined;
   },
   programArgs: ReadonlyArray<string>,
   env: NodeJS.ProcessEnv = process.env
@@ -422,7 +424,9 @@ async function planScriptSource(
       ...programArgs,
     ]);
   }
-  const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), 'lingua-cli-source-'));
+  // Resolve symlinks (macOS /var) so import.meta.url matches process.argv[1] in the staged entry.
+  const tmpBase = await realpath(os.tmpdir()).catch(() => os.tmpdir());
+  const temporaryRoot = await mkdtemp(path.join(tmpBase, 'lingua-cli-source-'));
   const entry = path.join(temporaryRoot, options.filename);
   try {
     await writeFile(entry, source, 'utf8');
@@ -451,7 +455,7 @@ async function planScriptSource(
 function planJavaScriptCapsule(
   displayTarget: string,
   cwd: string,
-  input: { runtimeMode: string; source: string },
+  input: { runtimeMode: string; source: string; argvConvention?: RunCapsuleArgvConvention | undefined },
   programArgs: ReadonlyArray<string>,
   typescript: boolean
 ): Promise<CliExecutionPlan> {
@@ -478,6 +482,7 @@ function planJavaScriptCapsule(
       ? '.ts'
       : `.${module ? 'm' : 'c'}${typescript ? 'ts' : 'js'}`;
     const flags = typescript ? ['--experimental-strip-types'] : [];
+    const fileArgv = input.argvConvention === 'file';
     return planScriptSource(
       {
         displayTarget,
@@ -488,15 +493,15 @@ function planJavaScriptCapsule(
       source,
       programArgs,
       {
-        inline: inlineSource => [...flags, ...inputType, '-e', inlineSource, '--'],
+        // File-style argv always stages: argv[1] must be a real script path for main-module guards.
+        inline: fileArgv
+          ? null
+          : inlineSource => [...flags, ...inputType, '-e', inlineSource, '--'],
         filename: `entry${extension}`,
-        stagedArgs: (entry, root) => [
-          ...flags,
-          '--require',
-          path.join(root, 'argv-shim.cjs'),
-          entry,
-        ],
-        extraFiles: { 'argv-shim.cjs': NODE_ARGV_SHIM },
+        stagedArgs: fileArgv
+          ? entry => [...flags, entry]
+          : (entry, root) => [...flags, '--require', path.join(root, 'argv-shim.cjs'), entry],
+        extraFiles: fileArgv ? {} : { 'argv-shim.cjs': NODE_ARGV_SHIM },
       }
     );
   }

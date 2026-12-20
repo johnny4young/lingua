@@ -283,6 +283,24 @@ describe('sanitizeRunCapsule — stream truncation', () => {
 // Dimension 5: parser version gating
 // ---------------------------------------------------------------------------
 
+describe('parseRunCapsule — argv convention', () => {
+  const withConvention = (value: unknown) =>
+    JSON.stringify({ ...FIXTURE_MINIMAL_JS, input: { args: ['a'], argvConvention: value } });
+
+  it('accepts and preserves the file convention through sanitize', () => {
+    const parsed = parseRunCapsule(withConvention('file'));
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) expect(sanitizeRunCapsule(parsed.value).input.argvConvention).toBe('file');
+  });
+
+  it.each(['posix', 1, null, ''])('rejects the invalid value %j', value => {
+    expect(parseRunCapsule(withConvention(value))).toMatchObject({
+      ok: false,
+      reason: 'invalid-field-type',
+    });
+  });
+});
+
 describe('parseRunCapsule — version gating', () => {
   it('accepts the version this build writes', () => {
     expect(CURRENT_RUN_CAPSULE_VERSION).toBe(1);

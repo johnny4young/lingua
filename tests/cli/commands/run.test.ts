@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { runVerifyCapsuleCommand } from '../../../src/cli/commands/capsuleVerify';
 import { runTargetCommand } from '../../../src/cli/commands/run';
 import { CLI_EXIT_CODES } from '../../../src/cli/exit-codes';
 import { createFakeIo } from '../io-fake';
@@ -239,6 +240,54 @@ describe('lingua run command', () => {
       environment: { platform: 'desktop', runner: 'node', runtime: 'node' },
       result: { status: 'success' },
     });
+  });
+
+  it.each([
+    ['inline', ''],
+    ['staged', `// ${'x'.repeat(1_200_000)}\n`],
+  ])('verifies a saved capsule that reads process.argv.slice(2) (%s)', async (_mode, padding) => {
+    const script = await writeScript(`${padding}console.log(JSON.stringify(process.argv.slice(2)));`);
+    const outPath = path.join(path.dirname(script), 'argv.capsule.json');
+    const save = createFakeIo();
+    expect(
+      await runTargetCommand(
+        { target: script, saveCapsulePath: outPath, env: [], programArgs: ['one', '--two'], json: true, quiet: false },
+        save.io
+      )
+    ).toBe(CLI_EXIT_CODES.ok);
+    const written = save.state.writtenFiles[outPath]!;
+    expect(JSON.parse(written).input).toMatchObject({ args: ['one', '--two'], argvConvention: 'file' });
+    expect(JSON.parse(written).result.stdout).toBe('["one","--two"]\n');
+
+    const verify = createFakeIo({ files: { [outPath]: written } });
+    const exit = await runVerifyCapsuleCommand(
+      { filePath: outPath, json: true, quiet: false, env: [], timeoutMs: 10_000 },
+      verify.io
+    );
+    expect(exit).toBe(CLI_EXIT_CODES.ok);
+    expect(JSON.parse(verify.state.stdout)).toMatchObject({ verdict: 'pass' });
+  });
+
+  it('verifies a small saved capsule guarded by require.main', async () => {
+    const script = await writeScript(
+      'if (require.main === module) console.log(JSON.stringify(process.argv.slice(2)));'
+    );
+    const outPath = path.join(path.dirname(script), 'main.capsule.json');
+    const save = createFakeIo();
+    await runTargetCommand(
+      { target: script, saveCapsulePath: outPath, env: [], programArgs: ['a'], json: true, quiet: false },
+      save.io
+    );
+    const written = save.state.writtenFiles[outPath]!;
+    expect(JSON.parse(written).result.stdout).toBe('["a"]\n');
+    const verify = createFakeIo({ files: { [outPath]: written } });
+    expect(
+      await runVerifyCapsuleCommand(
+        { filePath: outPath, json: true, quiet: false, env: [], timeoutMs: 10_000 },
+        verify.io
+      )
+    ).toBe(CLI_EXIT_CODES.ok);
+    expect(JSON.parse(verify.state.stdout)).toMatchObject({ verdict: 'pass' });
   });
 
   it('records only the inputs that saving actually redacted', async () => {

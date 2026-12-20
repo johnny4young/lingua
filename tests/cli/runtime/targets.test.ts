@@ -368,10 +368,11 @@ describe('CLI execution target resolution', () => {
     language: string,
     runtimeMode: string,
     source: string,
-    args: string[] = []
+    args: string[] = [],
+    argvConvention?: 'file'
   ) {
     const plan = await resolveCapsuleSource(
-      { language, runtimeMode, source, capsuleId: 'capsule-exec' },
+      { language, runtimeMode, source, capsuleId: 'capsule-exec', argvConvention },
       args
     );
     const result = await executeCliPlan(plan, {
@@ -416,6 +417,62 @@ describe('CLI execution target resolution', () => {
     async () => {
       const { result } = await replay('ruby', 'worker', 'p ARGV', ['--flag', 'v']);
       expect(result).toMatchObject({ status: 'success', stdout: '["--flag", "v"]\n' });
+    }
+  );
+
+  it.each([
+    ['javascript', 'worker', ''],
+    ['javascript', 'node', ''],
+    ['typescript', 'node', '\nexport {};'],
+  ])(
+    'gives %s %s Capsules recorded with the file argv convention file-style argv',
+    async (language, mode, suffix) => {
+      const { result } = await replay(
+        language,
+        mode,
+        `console.log(JSON.stringify(process.argv.slice(2)));${suffix}`,
+        ['--flag', 'b'],
+        'file'
+      );
+      expect(result).toMatchObject({ status: 'success', stdout: '["--flag","b"]\n' });
+    }
+  );
+
+  it.each([
+    ['javascript', 'node', 'if (require.main === module) console.log("main", process.argv.length);'],
+    [
+      'javascript',
+      'node',
+      'import { pathToFileURL } from "node:url";\nif (import.meta.url === pathToFileURL(process.argv[1]).href) console.log("main", process.argv.length);',
+    ],
+    [
+      'typescript',
+      'node',
+      'import { pathToFileURL } from "node:url";\nconst n: number = process.argv.length;\nif (import.meta.url === pathToFileURL(process.argv[1]).href) console.log("main", n);',
+    ],
+  ])(
+    'runs a small %s %s Capsule with the file convention as the main module (%#)',
+    async (language, mode, source) => {
+      const { plan, result } = await replay(language, mode, source, ['x'], 'file');
+      expect(plan.cleanupPaths).toHaveLength(1);
+      expect(result).toMatchObject({ status: 'success', stdout: 'main 3\n' });
+    }
+  );
+
+  it.each([
+    ['javascript', 'worker', ''],
+    ['javascript', 'node', ''],
+    ['typescript', 'node', '\nexport {};'],
+  ])(
+    'stages a %s %s source above the argv limit with file-style argv under the file convention',
+    async (language, mode, suffix) => {
+      const padding = `// ${'x'.repeat(1_200_000)}\n`;
+      const source = `${padding}console.log(JSON.stringify(process.argv.slice(2)));${suffix}`;
+      const { plan, result } = await replay(language, mode, source, ['-a', 'b'], 'file');
+      expect(result).toMatchObject({ status: 'success', stdout: '["-a","b"]\n' });
+      for (const cleanup of plan.cleanupPaths ?? []) {
+        await expect(access(cleanup)).rejects.toMatchObject({ code: 'ENOENT' });
+      }
     }
   );
 

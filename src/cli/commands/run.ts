@@ -317,6 +317,7 @@ export async function runTargetCommand(args: RunTargetArgs, io: CliIo): Promise<
       input: {
         ...(scrubbedStdin !== undefined ? { stdin: scrubbedStdin.code } : {}),
         ...(scrubbedArgs.length > 0 ? { args: scrubbedArgs.map(entry => entry.code) } : {}),
+        ...(isJavaScriptFamily(saveCapsuleTarget.language) ? { argvConvention: 'file' as const } : {}),
       },
       result: {
         status: result.status,
