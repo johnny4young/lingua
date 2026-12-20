@@ -130,6 +130,7 @@ export async function verifyCapsuleBaseline(
                   MAX_REGRESSION_SUITE_BYTES
                 ),
                 capsuleId: recorded.capsuleId,
+                argvConvention: recorded.input.argvConvention,
               },
               recorded.input.args ?? [],
               env

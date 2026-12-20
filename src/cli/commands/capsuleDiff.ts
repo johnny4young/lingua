@@ -464,6 +464,7 @@ export async function runDiffCapsuleCommand(
             runtimeMode: recorded.tab.runtimeMode,
             source,
             capsuleId: recorded.capsuleId,
+            argvConvention: recorded.input.argvConvention,
           },
           recorded.input.args ?? [],
           env

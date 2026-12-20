@@ -360,7 +360,10 @@ that omitted the final console newline remain valid but may report output drift.
 
 Recorded argv reaches the program verbatim, including values that start with
 `-`. Captured JavaScript/TypeScript source runs through `node -e`, so
-`process.argv[1]` is the first recorded argument; Python sees `sys.argv[0]` as
+`process.argv[1]` is the first recorded argument, except for capsules saved by
+`lingua run --save-capsule`, which record `input.argvConvention: "file"` and
+replay with `process.argv[1]` as the script and arguments from `process.argv[2]`,
+exactly like `lingua run file.js`; Python sees `sys.argv[0]` as
 `-c`. Sources above 64 KiB (8 KiB on Windows) exceed what one command-line
 argument can carry, so they run from a private temporary file that is removed
 afterwards. Node keeps the same `process.argv`, but relative `require`/`import`

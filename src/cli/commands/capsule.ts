@@ -209,6 +209,7 @@ export async function prepareLoadedCapsuleExecution(
             runtimeMode: capsule.tab.runtimeMode,
             source: capsule.source.content,
             capsuleId: capsule.capsuleId,
+            argvConvention: capsule.input.argvConvention,
           },
           capsule.input.args ?? [],
           env

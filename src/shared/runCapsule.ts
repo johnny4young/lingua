@@ -112,6 +112,14 @@ interface RunCapsulePrivacy {
   redactedInputs?: string[];
 }
 
+/**
+ * How a Node-launched program sees `process.argv`. Absent means the app
+ * contract (`argv[1]` is the first argument); `file` means `lingua run file.js`
+ * parity (`argv[1]` is the script, arguments start at `argv[2]`).
+ */
+const RUN_CAPSULE_ARGV_CONVENTIONS = ['file'] as const;
+export type RunCapsuleArgvConvention = (typeof RUN_CAPSULE_ARGV_CONVENTIONS)[number];
+
 interface RunCapsuleInput {
   /** Optional pre-set stdin buffer . May be empty. */
   stdin?: string;
@@ -119,6 +127,8 @@ interface RunCapsuleInput {
   setName?: string;
   /** Optional argv snapshot, one array item per argument. */
   args?: string[];
+  /** Optional argv convention the recorded run used; see `RunCapsuleArgvConvention`. */
+  argvConvention?: RunCapsuleArgvConvention;
 }
 
 export interface RunCapsuleV1 {
@@ -652,6 +662,10 @@ export function parseRunCapsule(json: string): ParseRunCapsuleResult {
   }
   if (
     (input.setName !== undefined && typeof input.setName !== 'string') ||
+    (input.argvConvention !== undefined &&
+      !(RUN_CAPSULE_ARGV_CONVENTIONS as readonly unknown[]).includes(
+        input.argvConvention
+      )) ||
     (input.args !== undefined &&
       (!Array.isArray(input.args) ||
         input.args.some((arg) => typeof arg !== 'string')))

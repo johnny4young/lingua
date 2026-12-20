@@ -9,6 +9,7 @@ import path from 'node:path';
 import { isSea } from 'node:sea';
 
 import { sourceRequiresModuleInput } from '../../shared/nodeSourceMode';
+import type { RunCapsuleArgvConvention } from '../../shared/runCapsule';
 import { rustEditionFromProbe } from '../../shared/rustEdition';
 import { cmdShimVerbatimArgs, isCmdShimSafeArgument } from '../../shared/windowsCmdShim';
 import {
@@ -74,6 +75,7 @@ export async function resolveCapsuleSource(
     runtimeMode: string;
     source: string;
     capsuleId: string;
+    argvConvention?: RunCapsuleArgvConvention | undefined;
   },
   programArgs: ReadonlyArray<string>,
   env: NodeJS.ProcessEnv = process.env
@@ -397,6 +399,9 @@ export const INLINE_SOURCE_MAX_BYTES = process.platform === 'win32' ? 8 * 1024 :
 /** Drops the staged entry path so a staged run sees the same argv as `node -e`. */
 const NODE_ARGV_SHIM = 'process.argv.splice(1, 1);\n';
 
+/** Fills `process.argv[1]` for inline runs so arguments start at index 2, as in `node file`. */
+const NODE_INLINE_SCRIPT_NAME = '[eval]';
+
 interface ScriptStepTarget {
   displayTarget: string;
   runtime: string;
@@ -451,7 +456,7 @@ async function planScriptSource(
 function planJavaScriptCapsule(
   displayTarget: string,
   cwd: string,
-  input: { runtimeMode: string; source: string },
+  input: { runtimeMode: string; source: string; argvConvention?: RunCapsuleArgvConvention | undefined },
   programArgs: ReadonlyArray<string>,
   typescript: boolean
 ): Promise<CliExecutionPlan> {
@@ -478,6 +483,7 @@ function planJavaScriptCapsule(
       ? '.ts'
       : `.${module ? 'm' : 'c'}${typescript ? 'ts' : 'js'}`;
     const flags = typescript ? ['--experimental-strip-types'] : [];
+    const fileArgv = input.argvConvention === 'file';
     return planScriptSource(
       {
         displayTarget,
@@ -488,15 +494,19 @@ function planJavaScriptCapsule(
       source,
       programArgs,
       {
-        inline: inlineSource => [...flags, ...inputType, '-e', inlineSource, '--'],
-        filename: `entry${extension}`,
-        stagedArgs: (entry, root) => [
+        inline: inlineSource => [
           ...flags,
-          '--require',
-          path.join(root, 'argv-shim.cjs'),
-          entry,
+          ...inputType,
+          '-e',
+          inlineSource,
+          '--',
+          ...(fileArgv ? [NODE_INLINE_SCRIPT_NAME] : []),
         ],
-        extraFiles: { 'argv-shim.cjs': NODE_ARGV_SHIM },
+        filename: `entry${extension}`,
+        stagedArgs: fileArgv
+          ? entry => [...flags, entry]
+          : (entry, root) => [...flags, '--require', path.join(root, 'argv-shim.cjs'), entry],
+        extraFiles: fileArgv ? {} : { 'argv-shim.cjs': NODE_ARGV_SHIM },
       }
     );
   }
