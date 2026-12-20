@@ -1,0 +1,10 @@
+{
+  "id": "trace-billing-pipeline",
+  "suite": "trace",
+  "language": "javascript",
+  "prompt": "`node main.js` computes SaaS tenant invoices and compares the batch summary against data/expected-summary.json. Some enterprise tenants drift by a few cents or more and exit 1. Find the root causes and fix src/ without modifying data/. Your fix must also pass unseen multi-tenant billing inputs.",
+  "verify": [
+    "node",
+    "verify_billing.mjs"
+  ]
+}

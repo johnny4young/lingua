@@ -24,12 +24,15 @@ import {
   BENCH_MCP_SERVER,
   CONDITIONS,
   DEFAULT_AGENTS,
+  DEFAULT_CONDITIONS,
+  FORCED_HINT,
   agentCommand,
   agyMetrics,
   buildMatrix,
   claudeMetrics,
   codexMetrics,
   detectContamination,
+  evaluateQualification,
   freeLoopbackPort,
   injectBenchPort,
   loadCases,
@@ -40,6 +43,7 @@ import {
   summarize,
   validateCodexSetup,
   verifyCodexAuthLink,
+  withLingua,
 } from './lib/benchAgentic.mjs';
 import { disposeBenchMcpBundle, startBenchMcpFixture } from './lib/benchMcpFixture.mjs';
 
@@ -143,7 +147,7 @@ function writeLinguaShim(binDir, condition) {
   const shim = path.join(binDir, 'lingua');
   writeFileSync(
     shim,
-    condition === 'lingua'
+    withLingua(condition)
       ? `#!/bin/sh\nexec ${shellSingleQuote(process.execPath)} ${shellSingleQuote(cliBundle)} "$@"\n`
       : '#!/bin/sh\necho "lingua: command not found" >&2\nexit 127\n'
   );
@@ -205,7 +209,7 @@ async function runMatrix(runs, options) {
   if (runs.some(run => run.agent === 'openai-compat') && !options.model) {
     fail('--model is required when using --agent openai-compat');
   }
-  if (runs.some(run => run.condition === 'lingua') && !existsSync(cliBundle)) {
+  if (runs.some(run => withLingua(run.condition)) && !existsSync(cliBundle)) {
     fail('dist/cli/lingua.cjs is missing; run pnpm run build:cli first');
   }
   let codexSetup = null;
@@ -247,7 +251,7 @@ async function runMatrix(runs, options) {
       const workDir = stage(path.join(runRoot, name, 'work'), stagedFolders(run.case, run.condition), run.case);
       const binDir = path.join(runRoot, name, 'bin');
       writeLinguaShim(binDir, run.condition);
-      if ((run.agent === 'codex' || run.agent === 'agy') && run.condition === 'lingua') {
+      if ((run.agent === 'codex' || run.agent === 'agy') && withLingua(run.condition)) {
         cpSync(path.join(skillsDir, 'lingua-verify'), path.join(workDir, '.agents/skills/lingua-verify'), {
           recursive: true,
         });
@@ -258,7 +262,7 @@ async function runMatrix(runs, options) {
       git(workDir, ['commit', '-q', '-m', 'case']);
 
       let mcpFixture = null;
-      if (run.case.workbench === true && run.condition === 'lingua') {
+      if (run.case.workbench === true && withLingua(run.condition)) {
         const sessionFile = path.join(runRoot, name, 'local-mcp-session.json');
         mcpFixture = await startBenchMcpFixture({
           caseDir: run.case.dir,
@@ -266,7 +270,7 @@ async function runMatrix(runs, options) {
           sessionFile,
         });
       }
-      if (run.agent === 'agy' && run.condition === 'lingua' && mcpFixture) {
+      if (run.agent === 'agy' && withLingua(run.condition) && mcpFixture) {
         const pluginDir = path.join(workDir, '.agents/plugins', AGY_BENCH_PLUGIN);
         mkdirSync(pluginDir, { recursive: true });
         writeFileSync(path.join(pluginDir, 'plugin.json'), JSON.stringify({ name: AGY_BENCH_PLUGIN }));
@@ -296,7 +300,7 @@ async function runMatrix(runs, options) {
         const { command, args } = agentCommand({
           agent: run.agent,
           condition: run.condition,
-          prompt: run.case.prompt,
+          prompt: run.condition === 'lingua-forced' ? `${run.case.prompt}${FORCED_HINT}` : run.case.prompt,
           workDir,
           skillsDir,
           model: options.model,
@@ -341,6 +345,7 @@ async function runMatrix(runs, options) {
         case: run.case.id,
         suite: run.case.suite,
         language: run.case.language,
+        homeCourt: run.case.homeCourt === true,
         agent: run.agent,
         condition: run.condition,
         rep: run.rep,
@@ -395,21 +400,33 @@ async function runMatrix(runs, options) {
   report([outFile]);
 }
 
-function report(files) {
-  if (files.length === 0) fail('report needs at least one .jsonl file');
+function readRecords(files, label) {
+  if (files.length === 0) fail(`${label} needs at least one .jsonl file`);
   const records = files.flatMap(file =>
     readFileSync(file, 'utf8')
       .split('\n')
       .filter(line => line.trim() !== '')
       .map(line => JSON.parse(line))
   );
-  if (records.length === 0) fail('no records to report');
-  const contaminatedCount = records.filter(record => record.contaminated === true).length;
-  const rows = summarize(records);
-  if (rows.length === 0) fail(`all ${records.length} record(s) were excluded as contaminated`);
+  if (records.length === 0) fail(`no records to ${label}`);
+  return records;
+}
+
+function loadHomeCourtIds() {
+  try {
+    return new Set(loadCases(casesDir).filter(item => item.homeCourt === true).map(item => item.id));
+  } catch {
+    return new Set();
+  }
+}
+
+function isHomeCourtRecord(record, homeCourtIds) {
+  return record.homeCourt === true || (record.homeCourt === undefined && homeCourtIds.has(record.case));
+}
+
+function warnMixedIsolation(records) {
   const isolationsByAgent = new Map();
   for (const record of records) {
-    if (record.contaminated === true) continue;
     const key = record.agent;
     if (!isolationsByAgent.has(key)) isolationsByAgent.set(key, new Set());
     isolationsByAgent.get(key).add(record.isolation ?? 0);
@@ -421,19 +438,74 @@ function report(files) {
       );
     }
   }
-  if (contaminatedCount > 0) {
-    console.warn(`bench-agentic: excluded ${contaminatedCount} contaminated run(s) from summary.`);
-  }
+}
+
+function printSummaryTable(rows, heading) {
   const format = value => (value === null ? '—' : Number.isInteger(value) ? String(value) : value.toFixed(1));
+  const formatRange = (med, min, max) => {
+    if (med === null) return '—';
+    const minText = format(min);
+    const maxText = format(max);
+    return minText === maxText ? format(med) : `${format(med)} (${minText}–${maxText})`;
+  };
+  if (heading) console.log(`\n${heading}`);
   console.log('\n| agent | condition | runs | success | tool calls | input tokens | output tokens | seconds | used lingua | used mcp |');
   console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
   for (const row of rows) {
     console.log(
       `| ${row.agent} | ${row.condition} | ${row.runs} | ${(row.successRate * 100).toFixed(0)} % | ` +
-        `${format(row.medianToolCalls)} | ${format(row.medianInputTokens)} | ${format(row.medianOutputTokens)} | ` +
-        `${format(row.medianSeconds)} | ${row.runsUsingLingua}/${row.runs} | ${row.runsUsingMcp}/${row.runs} |`
+        `${format(row.medianToolCalls)} | ${formatRange(row.medianInputTokens, row.minInputTokens, row.maxInputTokens)} | ` +
+        `${format(row.medianOutputTokens)} | ${formatRange(row.medianSeconds, row.minSeconds, row.maxSeconds)} | ` +
+        `${row.runsUsingLingua}/${row.runs} | ${row.runsUsingMcp}/${row.runs} |`
     );
   }
+}
+
+function report(files) {
+  const records = readRecords(files, 'report');
+  const homeCourtIds = loadHomeCourtIds();
+  const contaminatedCount = records.filter(record => record.contaminated === true).length;
+  const clean = records.filter(record => record.contaminated !== true);
+  if (clean.length === 0) fail(`all ${records.length} record(s) were excluded as contaminated`);
+  warnMixedIsolation(clean);
+  if (contaminatedCount > 0) {
+    console.warn(`bench-agentic: excluded ${contaminatedCount} contaminated run(s) from summary.`);
+  }
+  const general = clean.filter(record => !isHomeCourtRecord(record, homeCourtIds));
+  const homeCourt = clean.filter(record => isHomeCourtRecord(record, homeCourtIds));
+  if (general.length > 0) printSummaryTable(summarize(general), homeCourt.length > 0 ? '### General cases' : undefined);
+  if (homeCourt.length > 0) printSummaryTable(summarize(homeCourt), '### Home-court cases (contract regressions)');
+}
+
+function qualify(files) {
+  const records = readRecords(files, 'qualify');
+  const homeCourtIds = loadHomeCourtIds();
+  const shellRecords = records.filter(record => record.condition === 'shell' && !isHomeCourtRecord(record, homeCourtIds));
+  const contaminatedCount = shellRecords.filter(record => record.contaminated === true).length;
+  if (contaminatedCount > 0) {
+    console.warn(`bench-agentic: excluded ${contaminatedCount} contaminated shell run(s) from qualification.`);
+  }
+  warnMixedIsolation(shellRecords.filter(record => record.contaminated !== true));
+  const results = evaluateQualification(records, { homeCourtIds });
+  if (results.length === 0) fail('no clean non-homeCourt shell records to qualify');
+  const fmt = value => (value === null ? '—' : Number.isInteger(value) ? String(value) : value.toFixed(1));
+  const fmtCalls = (med, min, max) => {
+    const minText = fmt(min);
+    const maxText = fmt(max);
+    return minText === maxText ? fmt(med) : `${fmt(med)} (${minText}–${maxText})`;
+  };
+  console.log('\n| case | agents | hard | status |');
+  console.log('| --- | --- | --- | --- |');
+  for (const entry of results) {
+    const summary =
+      entry.agents.length === 0
+        ? '—'
+        : entry.agents
+            .map(a => `${a.agent}: ${a.passed}/${a.runs} calls ${fmtCalls(a.medianToolCalls, a.minToolCalls, a.maxToolCalls)}${a.hard ? '*' : ''}`)
+            .join('; ');
+    console.log(`| ${entry.caseId} | ${summary} | ${entry.hardAgents}/${entry.agents.length} | ${entry.status} |`);
+  }
+  if (results.some(entry => !entry.qualified)) process.exitCode = 1;
 }
 
 const { values, positionals } = parseArgs({
@@ -458,6 +530,8 @@ const { values, positionals } = parseArgs({
 const [subcommand, ...rest] = positionals;
 if (subcommand === 'report') {
   report(rest);
+} else if (subcommand === 'qualify') {
+  qualify(rest);
 } else if (subcommand === 'check' || subcommand === 'run') {
   const caseIds = values.case?.split(',').map(item => item.trim()).filter(Boolean);
   const reps = Number(values.reps);
@@ -469,9 +543,10 @@ if (subcommand === 'report') {
   const agents = values.agent === undefined ? DEFAULT_AGENTS : list(values.agent, AGENTS, 'agent');
   // --model goes to every agent, and an openai-compat model id means nothing to the others.
   if (agents.includes('openai-compat') && agents.length > 1) fail('--model is shared by every agent; run openai-compat on its own');
+  const conditions = values.condition === undefined ? DEFAULT_CONDITIONS : list(values.condition, CONDITIONS, 'condition');
   const matrix = buildMatrix(loadCases(casesDir), {
     agents,
-    conditions: list(values.condition, CONDITIONS, 'condition'),
+    conditions,
     reps: subcommand === 'check' ? 1 : reps,
     suite: values.suite,
     caseIds,
@@ -493,5 +568,5 @@ if (subcommand === 'report') {
     });
   }
 } else {
-  fail('usage: bench-agentic.mjs <check|run|report> [options]; see bench/agentic/README.md');
+  fail('usage: bench-agentic.mjs <check|run|report|qualify> [options]; see bench/agentic/README.md');
 }

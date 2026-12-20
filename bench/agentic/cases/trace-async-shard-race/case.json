@@ -1,0 +1,10 @@
+{
+  "id": "trace-async-shard-race",
+  "suite": "trace",
+  "language": "javascript",
+  "prompt": "`node main.js` ingests 8 concurrent data shards and compares group totals against data/expected-report.json. Results intermittently disagree across runs. Find all root causes and fix src/ without editing data/ or src/remote/shards.js.",
+  "verify": [
+    "node",
+    "verify_shards.mjs"
+  ]
+}

@@ -1,0 +1,722 @@
+{
+  "m-001": {
+    "netAvailable": 0,
+    "pendingRefundCents": 0,
+    "reserveCents": 36175,
+    "payoutCents": 678338
+  },
+  "m-002": {
+    "netAvailable": -543,
+    "pendingRefundCents": 0,
+    "reserveCents": 41743,
+    "payoutCents": 765244
+  },
+  "m-003": {
+    "netAvailable": 68146,
+    "pendingRefundCents": 0,
+    "reserveCents": 30772,
+    "payoutCents": 504463
+  },
+  "m-004": {
+    "netAvailable": 154184,
+    "pendingRefundCents": 0,
+    "reserveCents": 37290,
+    "payoutCents": 515508
+  },
+  "m-005": {
+    "netAvailable": 479347,
+    "pendingRefundCents": 0,
+    "reserveCents": 43471,
+    "payoutCents": 341831
+  },
+  "m-006": {
+    "netAvailable": 13808,
+    "pendingRefundCents": 0,
+    "reserveCents": 31495,
+    "payoutCents": 583403
+  },
+  "m-007": {
+    "netAvailable": 46576,
+    "pendingRefundCents": 0,
+    "reserveCents": 31773,
+    "payoutCents": 540895
+  },
+  "m-008": {
+    "netAvailable": 114351,
+    "pendingRefundCents": 0,
+    "reserveCents": 32033,
+    "payoutCents": 512164
+  },
+  "m-009": {
+    "netAvailable": 60868,
+    "pendingRefundCents": 0,
+    "reserveCents": 35407,
+    "payoutCents": 585181
+  },
+  "m-010": {
+    "netAvailable": 620802,
+    "pendingRefundCents": 0,
+    "reserveCents": 37086,
+    "payoutCents": 73174
+  },
+  "m-011": {
+    "netAvailable": 267346,
+    "pendingRefundCents": 13344,
+    "reserveCents": 40078,
+    "payoutCents": 565530
+  },
+  "m-012": {
+    "netAvailable": 12338,
+    "pendingRefundCents": 0,
+    "reserveCents": 25424,
+    "payoutCents": 466760
+  },
+  "m-013": {
+    "netAvailable": 130717,
+    "pendingRefundCents": 0,
+    "reserveCents": 39516,
+    "payoutCents": 586955
+  },
+  "m-014": {
+    "netAvailable": 175744,
+    "pendingRefundCents": 0,
+    "reserveCents": 39298,
+    "payoutCents": 555003
+  },
+  "m-015": {
+    "netAvailable": 129504,
+    "pendingRefundCents": 0,
+    "reserveCents": 39885,
+    "payoutCents": 587125
+  },
+  "m-016": {
+    "netAvailable": 223870,
+    "pendingRefundCents": 0,
+    "reserveCents": 31688,
+    "payoutCents": 369694
+  },
+  "m-017": {
+    "netAvailable": 17215,
+    "pendingRefundCents": 0,
+    "reserveCents": 43807,
+    "payoutCents": 778745
+  },
+  "m-018": {
+    "netAvailable": 0,
+    "pendingRefundCents": 0,
+    "reserveCents": 31839,
+    "payoutCents": 577302
+  },
+  "m-019": {
+    "netAvailable": 10011,
+    "pendingRefundCents": 0,
+    "reserveCents": 36695,
+    "payoutCents": 650742
+  },
+  "m-020": {
+    "netAvailable": 366803,
+    "pendingRefundCents": 0,
+    "reserveCents": 32529,
+    "payoutCents": 242448
+  },
+  "m-021": {
+    "netAvailable": 341616,
+    "pendingRefundCents": 0,
+    "reserveCents": 35738,
+    "payoutCents": 322301
+  },
+  "m-022": {
+    "netAvailable": 54617,
+    "pendingRefundCents": 0,
+    "reserveCents": 31079,
+    "payoutCents": 559409
+  },
+  "m-023": {
+    "netAvailable": 49766,
+    "pendingRefundCents": 0,
+    "reserveCents": 44109,
+    "payoutCents": 805031
+  },
+  "m-024": {
+    "netAvailable": 58447,
+    "pendingRefundCents": 0,
+    "reserveCents": 36456,
+    "payoutCents": 582627
+  },
+  "m-025": {
+    "netAvailable": 228477,
+    "pendingRefundCents": 0,
+    "reserveCents": 37897,
+    "payoutCents": 488334
+  },
+  "m-026": {
+    "netAvailable": 144444,
+    "pendingRefundCents": 0,
+    "reserveCents": 36384,
+    "payoutCents": 556161
+  },
+  "m-027": {
+    "netAvailable": 143469,
+    "pendingRefundCents": 0,
+    "reserveCents": 29588,
+    "payoutCents": 439854
+  },
+  "m-028": {
+    "netAvailable": 67553,
+    "pendingRefundCents": 0,
+    "reserveCents": 37183,
+    "payoutCents": 644631
+  },
+  "m-029": {
+    "netAvailable": 497325,
+    "pendingRefundCents": 13344,
+    "reserveCents": 32675,
+    "payoutCents": 228910
+  },
+  "m-030": {
+    "netAvailable": 23689,
+    "pendingRefundCents": 0,
+    "reserveCents": 28823,
+    "payoutCents": 529987
+  },
+  "m-031": {
+    "netAvailable": 240274,
+    "pendingRefundCents": 0,
+    "reserveCents": 39068,
+    "payoutCents": 495151
+  },
+  "m-032": {
+    "netAvailable": 8736,
+    "pendingRefundCents": 0,
+    "reserveCents": 38765,
+    "payoutCents": 726592
+  },
+  "m-033": {
+    "netAvailable": 150956,
+    "pendingRefundCents": 0,
+    "reserveCents": 28032,
+    "payoutCents": 364688
+  },
+  "m-034": {
+    "netAvailable": 101253,
+    "pendingRefundCents": 0,
+    "reserveCents": 32934,
+    "payoutCents": 518181
+  },
+  "m-035": {
+    "netAvailable": 259920,
+    "pendingRefundCents": 0,
+    "reserveCents": 40903,
+    "payoutCents": 496681
+  },
+  "m-036": {
+    "netAvailable": 0,
+    "pendingRefundCents": 0,
+    "reserveCents": 30265,
+    "payoutCents": 532614
+  },
+  "m-037": {
+    "netAvailable": 17614,
+    "pendingRefundCents": 0,
+    "reserveCents": 32841,
+    "payoutCents": 604699
+  },
+  "m-038": {
+    "netAvailable": 94208,
+    "pendingRefundCents": 0,
+    "reserveCents": 35264,
+    "payoutCents": 580590
+  },
+  "m-039": {
+    "netAvailable": 585965,
+    "pendingRefundCents": 0,
+    "reserveCents": 32367,
+    "payoutCents": 1117
+  },
+  "m-040": {
+    "netAvailable": 314744,
+    "pendingRefundCents": 13344,
+    "reserveCents": 27636,
+    "payoutCents": 351294
+  },
+  "m-041": {
+    "netAvailable": 30572,
+    "pendingRefundCents": 0,
+    "reserveCents": 36360,
+    "payoutCents": 652956
+  },
+  "m-042": {
+    "netAvailable": 22305,
+    "pendingRefundCents": 0,
+    "reserveCents": 30794,
+    "payoutCents": 526240
+  },
+  "m-043": {
+    "netAvailable": 153544,
+    "pendingRefundCents": 0,
+    "reserveCents": 29895,
+    "payoutCents": 387798
+  },
+  "m-044": {
+    "netAvailable": 74110,
+    "pendingRefundCents": 0,
+    "reserveCents": 29899,
+    "payoutCents": 526177
+  },
+  "m-045": {
+    "netAvailable": 0,
+    "pendingRefundCents": 0,
+    "reserveCents": 32403,
+    "payoutCents": 597523
+  },
+  "m-046": {
+    "netAvailable": 89292,
+    "pendingRefundCents": 0,
+    "reserveCents": 39148,
+    "payoutCents": 630601
+  },
+  "m-047": {
+    "netAvailable": 72267,
+    "pendingRefundCents": 0,
+    "reserveCents": 42110,
+    "payoutCents": 718407
+  },
+  "m-048": {
+    "netAvailable": 65930,
+    "pendingRefundCents": 0,
+    "reserveCents": 30310,
+    "payoutCents": 458926
+  },
+  "m-049": {
+    "netAvailable": 28584,
+    "pendingRefundCents": 0,
+    "reserveCents": 30516,
+    "payoutCents": 516069
+  },
+  "m-050": {
+    "netAvailable": 15590,
+    "pendingRefundCents": 0,
+    "reserveCents": 36646,
+    "payoutCents": 642768
+  },
+  "m-051": {
+    "netAvailable": 207200,
+    "pendingRefundCents": 0,
+    "reserveCents": 36843,
+    "payoutCents": 482724
+  },
+  "m-052": {
+    "netAvailable": 132238,
+    "pendingRefundCents": 0,
+    "reserveCents": 34104,
+    "payoutCents": 505096
+  },
+  "m-053": {
+    "netAvailable": 21947,
+    "pendingRefundCents": 0,
+    "reserveCents": 36832,
+    "payoutCents": 693171
+  },
+  "m-054": {
+    "netAvailable": 59082,
+    "pendingRefundCents": 0,
+    "reserveCents": 23557,
+    "payoutCents": 409200
+  },
+  "m-055": {
+    "netAvailable": 70544,
+    "pendingRefundCents": 0,
+    "reserveCents": 28873,
+    "payoutCents": 479196
+  },
+  "m-056": {
+    "netAvailable": 256371,
+    "pendingRefundCents": 0,
+    "reserveCents": 29775,
+    "payoutCents": 302101
+  },
+  "m-057": {
+    "netAvailable": 396676,
+    "pendingRefundCents": 0,
+    "reserveCents": 33305,
+    "payoutCents": 237609
+  },
+  "m-058": {
+    "netAvailable": 108894,
+    "pendingRefundCents": 0,
+    "reserveCents": 33764,
+    "payoutCents": 528082
+  },
+  "m-059": {
+    "netAvailable": 344131,
+    "pendingRefundCents": 0,
+    "reserveCents": 36297,
+    "payoutCents": 311612
+  },
+  "m-060": {
+    "netAvailable": 128761,
+    "pendingRefundCents": 0,
+    "reserveCents": 35753,
+    "payoutCents": 544773
+  },
+  "m-061": {
+    "netAvailable": 18145,
+    "pendingRefundCents": 0,
+    "reserveCents": 32971,
+    "payoutCents": 589796
+  },
+  "m-062": {
+    "netAvailable": 157238,
+    "pendingRefundCents": 0,
+    "reserveCents": 40895,
+    "payoutCents": 629363
+  },
+  "m-063": {
+    "netAvailable": 99225,
+    "pendingRefundCents": 0,
+    "reserveCents": 29859,
+    "payoutCents": 447260
+  },
+  "m-064": {
+    "netAvailable": 521174,
+    "pendingRefundCents": 0,
+    "reserveCents": 30115,
+    "payoutCents": 50935
+  },
+  "m-065": {
+    "netAvailable": 8946,
+    "pendingRefundCents": 0,
+    "reserveCents": 36106,
+    "payoutCents": 666237
+  },
+  "m-066": {
+    "netAvailable": 53410,
+    "pendingRefundCents": 0,
+    "reserveCents": 29733,
+    "payoutCents": 519191
+  },
+  "m-067": {
+    "netAvailable": 571863,
+    "pendingRefundCents": 0,
+    "reserveCents": 41022,
+    "payoutCents": 193727
+  },
+  "m-068": {
+    "netAvailable": 3053,
+    "pendingRefundCents": 0,
+    "reserveCents": 30930,
+    "payoutCents": 569767
+  },
+  "m-069": {
+    "netAvailable": 25781,
+    "pendingRefundCents": 0,
+    "reserveCents": 27609,
+    "payoutCents": 482910
+  },
+  "m-070": {
+    "netAvailable": 53312,
+    "pendingRefundCents": 0,
+    "reserveCents": 33231,
+    "payoutCents": 549124
+  },
+  "m-071": {
+    "netAvailable": 36882,
+    "pendingRefundCents": 0,
+    "reserveCents": 39111,
+    "payoutCents": 699609
+  },
+  "m-072": {
+    "netAvailable": 55949,
+    "pendingRefundCents": 0,
+    "reserveCents": 37975,
+    "payoutCents": 634194
+  },
+  "m-073": {
+    "netAvailable": 164035,
+    "pendingRefundCents": 0,
+    "reserveCents": 36155,
+    "payoutCents": 504509
+  },
+  "m-074": {
+    "netAvailable": 70796,
+    "pendingRefundCents": 0,
+    "reserveCents": 48680,
+    "payoutCents": 824956
+  },
+  "m-075": {
+    "netAvailable": 101071,
+    "pendingRefundCents": 0,
+    "reserveCents": 34026,
+    "payoutCents": 543122
+  },
+  "m-076": {
+    "netAvailable": 99410,
+    "pendingRefundCents": 0,
+    "reserveCents": 35574,
+    "payoutCents": 573428
+  },
+  "m-077": {
+    "netAvailable": 14745,
+    "pendingRefundCents": 0,
+    "reserveCents": 40339,
+    "payoutCents": 735599
+  },
+  "m-078": {
+    "netAvailable": 106673,
+    "pendingRefundCents": 0,
+    "reserveCents": 36283,
+    "payoutCents": 542958
+  },
+  "m-079": {
+    "netAvailable": 45467,
+    "pendingRefundCents": 0,
+    "reserveCents": 37531,
+    "payoutCents": 672821
+  },
+  "m-080": {
+    "netAvailable": 57258,
+    "pendingRefundCents": 0,
+    "reserveCents": 32662,
+    "payoutCents": 532652
+  },
+  "m-081": {
+    "netAvailable": 19328,
+    "pendingRefundCents": 0,
+    "reserveCents": 33025,
+    "payoutCents": 598764
+  },
+  "m-082": {
+    "netAvailable": 103403,
+    "pendingRefundCents": 0,
+    "reserveCents": 35267,
+    "payoutCents": 545761
+  },
+  "m-083": {
+    "netAvailable": 41415,
+    "pendingRefundCents": 0,
+    "reserveCents": 38880,
+    "payoutCents": 707263
+  },
+  "m-084": {
+    "netAvailable": 154080,
+    "pendingRefundCents": 0,
+    "reserveCents": 37756,
+    "payoutCents": 548440
+  },
+  "m-085": {
+    "netAvailable": 68254,
+    "pendingRefundCents": 0,
+    "reserveCents": 35438,
+    "payoutCents": 583637
+  },
+  "m-086": {
+    "netAvailable": 129803,
+    "pendingRefundCents": 0,
+    "reserveCents": 39788,
+    "payoutCents": 606444
+  },
+  "m-087": {
+    "netAvailable": 47901,
+    "pendingRefundCents": 0,
+    "reserveCents": 34715,
+    "payoutCents": 563210
+  },
+  "m-088": {
+    "netAvailable": 0,
+    "pendingRefundCents": 0,
+    "reserveCents": 31917,
+    "payoutCents": 603569
+  },
+  "m-089": {
+    "netAvailable": 76680,
+    "pendingRefundCents": 0,
+    "reserveCents": 40244,
+    "payoutCents": 689142
+  },
+  "m-090": {
+    "netAvailable": -543,
+    "pendingRefundCents": 0,
+    "reserveCents": 24774,
+    "payoutCents": 440953
+  },
+  "m-091": {
+    "netAvailable": 0,
+    "pendingRefundCents": 0,
+    "reserveCents": 32312,
+    "payoutCents": 576531
+  },
+  "m-092": {
+    "netAvailable": 127499,
+    "pendingRefundCents": 0,
+    "reserveCents": 30831,
+    "payoutCents": 493212
+  },
+  "m-093": {
+    "netAvailable": 30947,
+    "pendingRefundCents": 0,
+    "reserveCents": 25455,
+    "payoutCents": 457296
+  },
+  "m-094": {
+    "netAvailable": 250264,
+    "pendingRefundCents": 0,
+    "reserveCents": 30983,
+    "payoutCents": 310058
+  },
+  "m-095": {
+    "netAvailable": 84928,
+    "pendingRefundCents": 0,
+    "reserveCents": 36755,
+    "payoutCents": 575416
+  },
+  "m-096": {
+    "netAvailable": 117159,
+    "pendingRefundCents": 0,
+    "reserveCents": 32346,
+    "payoutCents": 468230
+  },
+  "m-097": {
+    "netAvailable": 372321,
+    "pendingRefundCents": 0,
+    "reserveCents": 32571,
+    "payoutCents": 231362
+  },
+  "m-098": {
+    "netAvailable": 64312,
+    "pendingRefundCents": 0,
+    "reserveCents": 42718,
+    "payoutCents": 699374
+  },
+  "m-099": {
+    "netAvailable": 66926,
+    "pendingRefundCents": 0,
+    "reserveCents": 32272,
+    "payoutCents": 537478
+  },
+  "m-100": {
+    "netAvailable": 19681,
+    "pendingRefundCents": 0,
+    "reserveCents": 29806,
+    "payoutCents": 554298
+  },
+  "m-101": {
+    "netAvailable": 736022,
+    "pendingRefundCents": 0,
+    "reserveCents": 37257,
+    "payoutCents": 3200
+  },
+  "m-102": {
+    "netAvailable": 46216,
+    "pendingRefundCents": 0,
+    "reserveCents": 24490,
+    "payoutCents": 469721
+  },
+  "m-103": {
+    "netAvailable": 65804,
+    "pendingRefundCents": 0,
+    "reserveCents": 30183,
+    "payoutCents": 496179
+  },
+  "m-104": {
+    "netAvailable": 14994,
+    "pendingRefundCents": 0,
+    "reserveCents": 32428,
+    "payoutCents": 611825
+  },
+  "m-105": {
+    "netAvailable": 203930,
+    "pendingRefundCents": 0,
+    "reserveCents": 35391,
+    "payoutCents": 462451
+  },
+  "m-106": {
+    "netAvailable": 34006,
+    "pendingRefundCents": 0,
+    "reserveCents": 33875,
+    "payoutCents": 633103
+  },
+  "m-107": {
+    "netAvailable": 361651,
+    "pendingRefundCents": 0,
+    "reserveCents": 43234,
+    "payoutCents": 443518
+  },
+  "m-108": {
+    "netAvailable": 494520,
+    "pendingRefundCents": 0,
+    "reserveCents": 33847,
+    "payoutCents": 149924
+  },
+  "m-109": {
+    "netAvailable": 60406,
+    "pendingRefundCents": 0,
+    "reserveCents": 30420,
+    "payoutCents": 528856
+  },
+  "m-110": {
+    "netAvailable": 35513,
+    "pendingRefundCents": 0,
+    "reserveCents": 38244,
+    "payoutCents": 683518
+  },
+  "m-111": {
+    "netAvailable": 52481,
+    "pendingRefundCents": 0,
+    "reserveCents": 31887,
+    "payoutCents": 579605
+  },
+  "m-112": {
+    "netAvailable": 57915,
+    "pendingRefundCents": 0,
+    "reserveCents": 33282,
+    "payoutCents": 552817
+  },
+  "m-113": {
+    "netAvailable": 65907,
+    "pendingRefundCents": 0,
+    "reserveCents": 46711,
+    "payoutCents": 799338
+  },
+  "m-114": {
+    "netAvailable": 147869,
+    "pendingRefundCents": 0,
+    "reserveCents": 30343,
+    "payoutCents": 448363
+  },
+  "m-115": {
+    "netAvailable": 261202,
+    "pendingRefundCents": 0,
+    "reserveCents": 34163,
+    "payoutCents": 343184
+  },
+  "m-116": {
+    "netAvailable": 30250,
+    "pendingRefundCents": 0,
+    "reserveCents": 33813,
+    "payoutCents": 553528
+  },
+  "m-117": {
+    "netAvailable": 12176,
+    "pendingRefundCents": 0,
+    "reserveCents": 27735,
+    "payoutCents": 485165
+  },
+  "m-118": {
+    "netAvailable": 232800,
+    "pendingRefundCents": 0,
+    "reserveCents": 25495,
+    "payoutCents": 229923
+  },
+  "m-119": {
+    "netAvailable": 272142,
+    "pendingRefundCents": 0,
+    "reserveCents": 37279,
+    "payoutCents": 407222
+  },
+  "m-120": {
+    "netAvailable": 229362,
+    "pendingRefundCents": 0,
+    "reserveCents": 33163,
+    "payoutCents": 417773
+  }
+}

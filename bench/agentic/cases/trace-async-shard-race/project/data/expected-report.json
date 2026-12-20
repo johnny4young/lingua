@@ -1,0 +1,24 @@
+{
+  "watermark": 817,
+  "count": 95,
+  "totals": {
+    "alpha": 210,
+    "beta": 167,
+    "gamma": 187,
+    "delta": 138,
+    "epsilon": 176,
+    "zeta": 156,
+    "eta": 136,
+    "theta": 174
+  },
+  "firstSeenOrder": [
+    "alpha",
+    "beta",
+    "gamma",
+    "delta",
+    "epsilon",
+    "zeta",
+    "eta",
+    "theta"
+  ]
+}
