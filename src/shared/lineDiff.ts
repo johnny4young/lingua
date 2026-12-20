@@ -165,8 +165,8 @@ function coalesceHunks(
       candCount += 1;
     }
 
-    const baselineStart = baseCount === 0 ? 0 : firstOp.baseIndex - actualLead + 1;
-    const candidateStart = candCount === 0 ? 0 : firstOp.candIndex - actualLead + 1;
+    const baselineStart = baseCount === 0 ? firstOp.baseIndex : firstOp.baseIndex - actualLead + 1;
+    const candidateStart = candCount === 0 ? firstOp.candIndex : firstOp.candIndex - actualLead + 1;
     return { baselineStart, baselineCount: baseCount, candidateStart, candidateCount: candCount, lines };
   });
 }
@@ -211,7 +211,7 @@ export function computeLineDiff(
   const firstDiffLine = prefix + 1;
 
   const middleOps: DiffOp[] =
-    midBase.length * midCand.length <= MAX_LCS_CELLS
+    midBase.length > 0 && midCand.length > 0 && (midBase.length + 1) * (midCand.length + 1) <= MAX_LCS_CELLS
       ? buildLcsOps(midBase, midCand, prefix, prefix)
       : [
           ...midBase.map((line, i) => ({ kind: 'delete' as const, line, baseIndex: prefix + i, candIndex: prefix })),

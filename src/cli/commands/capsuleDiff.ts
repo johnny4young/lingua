@@ -5,15 +5,11 @@
  * baseline Run Capsule and a fresh execution of a local source file.
  */
 
-import os from 'node:os';
-
 import { redactSecretsFromOutput } from '../../shared/ai/explainError';
-import { MAX_REGRESSION_SUITE_BYTES } from '../../shared/capsuleRegressionSuite';
-import { createHostPathScrubber } from '../../shared/hostPaths';
 import { computeLineDiff, type LineDiffHunk, type StreamLineDiff } from '../../shared/lineDiff';
 import { REDACTION_VERSION } from '../../shared/redaction';
-import { computeContentHash, type RunCapsuleV1 } from '../../shared/runCapsule';
-import { utf8ByteLength } from '../../shared/utf8';
+import { MAX_CAPSULE_BYTES, computeContentHash, type RunCapsuleV1 } from '../../shared/runCapsule';
+import { truncateUtf8, utf8ByteLength } from '../../shared/utf8';
 import type { CliColorMode } from '../commandModel';
 import { CLI_EXIT_CODES, type CliExitCode } from '../exit-codes';
 import type { CliIo } from '../io';
@@ -23,12 +19,12 @@ import {
   renderCliNotice,
   renderCliSuccess,
 } from '../presentation';
-import { DEFAULT_CLI_RUN_TIMEOUT_MS, executeCliPlan } from '../runtime/execution';
+import { clampCliRunTimeout, executeCliPlan } from '../runtime/execution';
 import { RegressionTargetError, readRegressionTarget } from '../runtime/regressionTargets';
 import { resolveCapsuleSource } from '../runtime/targets';
 import { loadCapsule, prepareLoadedCapsuleExecution } from './capsule';
 import { capsuleVerificationGate, strictCapsuleVerdict } from './capsuleVerify';
-import { emitPreflightError } from './run';
+import { buildCliHostPathScrubber, emitPreflightError } from './run';
 
 export const DEFAULT_CAPSULE_DIFF_MAX_BYTES = 16_384;
 export const MIN_CAPSULE_DIFF_MAX_BYTES = 256;
@@ -56,34 +52,22 @@ interface ScannedStreamDiff {
   readonly omittedHunks: number;
   readonly truncated: boolean;
   readonly usedBytes: number;
-  readonly redactions: number;
 }
 
 type DiffVerdict = 'same' | 'changed' | 'inconclusive';
 
 const label = 'lingua capsule diff';
 
-function scrubHunk(
-  hunk: LineDiffHunk,
-  scrubber: { scrub(text: string): string }
-): { hunk: LineDiffHunk; redactions: number; bytes: number } {
-  let redactions = 0;
-  const lines = hunk.lines.map(line => {
-    const prefix = line.slice(0, 2);
-    const body = line.slice(2);
-    const redacted = redactSecretsFromOutput(scrubber.scrub(body));
-    redactions += redacted.redactedCount;
-    return `${prefix}${redacted.code}`;
-  });
-  const scrubbed: LineDiffHunk = { ...hunk, lines };
-  return { hunk: scrubbed, redactions, bytes: utf8ByteLength(JSON.stringify(scrubbed)) };
+function clampMaxBytes(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value)) return DEFAULT_CAPSULE_DIFF_MAX_BYTES;
+  return Math.min(MAX_CAPSULE_DIFF_MAX_BYTES, Math.max(MIN_CAPSULE_DIFF_MAX_BYTES, Math.floor(value)));
 }
 
-function packStreamDiff(
-  diff: StreamLineDiff,
-  maxBytes: number,
-  scrubber: { scrub(text: string): string }
-): ScannedStreamDiff {
+function emptyDiff(matches: boolean): StreamLineDiff {
+  return { matches, firstDiffLine: null, baselineLines: 0, candidateLines: 0, hunks: [] };
+}
+
+function packStreamDiff(diff: StreamLineDiff, maxBytes: number): ScannedStreamDiff {
   if (diff.matches) {
     return {
       matches: true,
@@ -94,23 +78,57 @@ function packStreamDiff(
       omittedHunks: 0,
       truncated: false,
       usedBytes: 0,
-      redactions: 0,
     };
   }
   const hunks: LineDiffHunk[] = [];
   let usedBytes = 0;
-  let redactions = 0;
   let omittedHunks = 0;
+  let truncated = false;
   for (let i = 0; i < diff.hunks.length; i += 1) {
-    const scrubbed = scrubHunk(diff.hunks[i]!, scrubber);
-    redactions += scrubbed.redactions;
-    if (usedBytes + scrubbed.bytes <= maxBytes) {
-      hunks.push(scrubbed.hunk);
-      usedBytes += scrubbed.bytes;
-    } else {
-      omittedHunks = diff.hunks.length - i;
-      break;
+    const hunk = diff.hunks[i]!;
+    const sep = hunks.length > 0 ? 1 : 0;
+    const size = utf8ByteLength(JSON.stringify(hunk)) + sep;
+    if (usedBytes + size <= maxBytes) {
+      hunks.push(hunk);
+      usedBytes += size;
+      continue;
     }
+    // Slice lines within the first oversized hunk so callers still get diverging context.
+    if (hunks.length === 0) {
+      const keptLines: string[] = [];
+      for (const line of hunk.lines) {
+        const candidateHunk: LineDiffHunk = { ...hunk, lines: [...keptLines, line] };
+        const candidateSize = utf8ByteLength(JSON.stringify(candidateHunk));
+        if (candidateSize <= maxBytes) {
+          keptLines.push(line);
+        } else {
+          break;
+        }
+      }
+      if (keptLines.length === 0 && hunk.lines.length > 0) {
+        const budgetForLine = Math.max(
+          0,
+          maxBytes - utf8ByteLength(JSON.stringify({ ...hunk, lines: [] })) - 8
+        );
+        if (budgetForLine > 0) {
+          keptLines.push(`${truncateUtf8(hunk.lines[0]!, budgetForLine)}…`);
+        }
+      }
+      if (keptLines.length > 0) {
+        const clipped: LineDiffHunk = { ...hunk, lines: keptLines };
+        const clippedSize = utf8ByteLength(JSON.stringify(clipped));
+        if (clippedSize <= maxBytes) {
+          hunks.push(clipped);
+          usedBytes += clippedSize;
+          omittedHunks = diff.hunks.length - i - 1;
+          truncated = true;
+          break;
+        }
+      }
+    }
+    omittedHunks = diff.hunks.length - i;
+    truncated = true;
+    break;
   }
   return {
     matches: false,
@@ -119,9 +137,8 @@ function packStreamDiff(
     candidateLines: diff.candidateLines,
     hunks,
     omittedHunks,
-    truncated: omittedHunks > 0,
+    truncated,
     usedBytes,
-    redactions,
   };
 }
 
@@ -143,6 +160,11 @@ function formatHunksText(streamName: 'stdout' | 'stderr', stream: ScannedStreamD
   return lines;
 }
 
+function streamOmittedInCapsule(capsule: RunCapsuleV1, stream: 'stdout' | 'stderr'): boolean {
+  const key = `result.${stream}`;
+  return capsule.privacy.omittedFields.some(field => field === key || field.startsWith(`${key}.`));
+}
+
 function emitDiffResult(
   args: DiffCapsuleArgs,
   io: CliIo,
@@ -154,29 +176,23 @@ function emitDiffResult(
     comparison: { status: boolean; stdout: boolean; stderr: boolean; matches: boolean };
     stdoutDiff: StreamLineDiff;
     stderrDiff: StreamLineDiff;
+    redactionCount: number;
+    extraTruncatedFields?: readonly string[];
     exitCodeOverride?: CliExitCode;
     reason?: string;
     detail?: string;
   }
 ): CliExitCode {
-  const maxBytes = args.maxBytes ?? DEFAULT_CAPSULE_DIFF_MAX_BYTES;
-  const scrubber = createHostPathScrubber(
-    [
-      { from: process.cwd(), to: '<workspace>' },
-      { from: os.homedir(), to: '<home>' },
-    ],
-    { caseInsensitive: process.platform === 'win32' || process.platform === 'darwin' }
-  );
-
+  const maxBytes = clampMaxBytes(args.maxBytes);
   // Reserve up to 25% of the budget for stderr when both streams differ.
   const bothDiffer = !payload.stdoutDiff.matches && !payload.stderrDiff.matches;
   const stdoutCap = bothDiffer ? Math.floor(maxBytes * 0.75) : maxBytes;
-  const stdoutPack = packStreamDiff(payload.stdoutDiff, stdoutCap, scrubber);
+  const stdoutPack = packStreamDiff(payload.stdoutDiff, stdoutCap);
   const stderrRemaining = Math.max(0, maxBytes - stdoutPack.usedBytes);
-  const stderrPack = packStreamDiff(payload.stderrDiff, stderrRemaining, scrubber);
+  const stderrPack = packStreamDiff(payload.stderrDiff, stderrRemaining);
   const usedBytes = stdoutPack.usedBytes + stderrPack.usedBytes;
-  const redactionCount = stdoutPack.redactions + stderrPack.redactions;
   const truncatedFields = [
+    ...(payload.extraTruncatedFields ?? []),
     ...(stdoutPack.truncated ? ['diff.stdout'] : []),
     ...(stderrPack.truncated ? ['diff.stderr'] : []),
   ];
@@ -184,6 +200,7 @@ function emitDiffResult(
   const untrusted = [
     ...(!payload.stdoutDiff.matches ? ['diff.stdout'] : []),
     ...(!payload.stderrDiff.matches ? ['diff.stderr'] : []),
+    ...(payload.detail ? ['detail'] : []),
   ];
 
   const sourceMatches = payload.baseline.sourceHash === payload.candidate.sourceHash;
@@ -191,7 +208,7 @@ function emitDiffResult(
     kind: 'capsule-diff',
     ok: payload.verdict === 'same',
     status: payload.verdict,
-    redaction: { version: REDACTION_VERSION, count: redactionCount },
+    redaction: { version: REDACTION_VERSION, count: payload.redactionCount },
     truncated,
     truncatedFields,
     untrusted,
@@ -244,7 +261,11 @@ function emitDiffResult(
         ...formatHunksText('stderr', stderrPack),
       ];
       if (body.length > 0) io.writeStdout(`${body.join('\n')}\n`);
-      if (payload.detail) io.writeStderr(`${renderCliNotice(io, args.color, payload.detail, 'warning')}\n`);
+      if (payload.detail) {
+        io.writeStderr(
+          `${renderCliNotice(io, args.color, neutralizeControlCharacters(payload.detail), 'warning')}\n`
+        );
+      }
       if (truncated) {
         io.writeStderr(
           `${renderCliNotice(io, args.color, `${label}: diff truncated at ${maxBytes} bytes (${truncatedFields.join(', ')})`, 'warning')}\n`
@@ -263,11 +284,39 @@ async function verifyCapsuleHash(capsule: RunCapsuleV1): Promise<boolean> {
   return (await computeContentHash(capsule.source.content)) === capsule.source.contentHash;
 }
 
+function scrubStream(
+  text: string,
+  scrubber: { scrub(value: string): string }
+): { text: string; redactions: number } {
+  const result = redactSecretsFromOutput(scrubber.scrub(text));
+  return { text: result.code, redactions: result.redactedCount };
+}
+
 export async function runDiffCapsuleCommand(
   args: DiffCapsuleArgs,
   io: CliIo
 ): Promise<CliExitCode> {
-  const preflight = { command: 'capsule-diff', verdict: 'inconclusive' };
+  const preflight = {
+    schemaVersion: 1 as const,
+    kind: 'capsule-diff',
+    status: 'inconclusive',
+    command: 'capsule-diff',
+    verdict: 'inconclusive',
+  };
+  const hasCandidate = args.candidatePath !== undefined;
+  const hasTarget = args.targetPath !== undefined;
+  if (hasCandidate === hasTarget) {
+    return emitPreflightError(
+      args,
+      io,
+      'invalid-arguments',
+      'Expected either <candidate> capsule or --target <file>, not both or neither.',
+      CLI_EXIT_CODES.userInputError,
+      preflight,
+      label
+    );
+  }
+
   const baseLoaded = await loadCapsule(args.baselinePath, io);
   if (!baseLoaded.ok) {
     return emitPreflightError(
@@ -282,7 +331,7 @@ export async function runDiffCapsuleCommand(
   }
   const baseline = baseLoaded.value;
 
-  if (args.targetPath === undefined) {
+  if (!hasTarget) {
     if (!(await verifyCapsuleHash(baseline))) {
       return emitPreflightError(
         args,
@@ -318,17 +367,43 @@ export async function runDiffCapsuleCommand(
         label
       );
     }
+
+    const scrubber = await buildCliHostPathScrubber([process.cwd(), args.rootDirectory]);
+    // Redact full streams before line diffing so multi-line PEM secrets never leak across hunk boundaries.
+    const baseOut = scrubStream(baseline.result.stdout ?? '', scrubber);
+    const candOut = scrubStream(candidate.result.stdout ?? '', scrubber);
+    const baseErr = scrubStream(baseline.result.stderr ?? '', scrubber);
+    const candErr = scrubStream(candidate.result.stderr ?? '', scrubber);
+    const redactionCount = baseOut.redactions + candOut.redactions + baseErr.redactions + candErr.redactions;
+
+    const stdoutIncomplete =
+      streamOmittedInCapsule(baseline, 'stdout') || streamOmittedInCapsule(candidate, 'stdout');
+    const stderrIncomplete =
+      streamOmittedInCapsule(baseline, 'stderr') || streamOmittedInCapsule(candidate, 'stderr');
+    const statusNonDeterministic =
+      baseline.result.status === 'timeout' ||
+      baseline.result.status === 'stopped' ||
+      candidate.result.status === 'timeout' ||
+      candidate.result.status === 'stopped';
     const statusMatch = baseline.result.status === candidate.result.status;
-    const baseOut = baseline.result.stdout ?? '';
-    const candOut = candidate.result.stdout ?? '';
-    const baseErr = baseline.result.stderr ?? '';
-    const candErr = candidate.result.stderr ?? '';
-    const stdoutMatch = baseOut === candOut;
-    const stderrMatch = baseErr === candErr;
-    const matches = statusMatch && stdoutMatch && stderrMatch;
+    const errorMessageMatch =
+      statusMatch && baseline.result.status !== 'success'
+        ? (baseline.result.errorMessage ?? '') === (candidate.result.errorMessage ?? '')
+        : true;
+    const stdoutMatch = (baseline.result.stdout ?? '') === (candidate.result.stdout ?? '');
+    const stderrMatch = (baseline.result.stderr ?? '') === (candidate.result.stderr ?? '');
+    const matches = statusMatch && errorMessageMatch && stdoutMatch && stderrMatch;
+    const inconclusive = stdoutIncomplete || stderrIncomplete || statusNonDeterministic;
+    const verdict: DiffVerdict = inconclusive ? 'inconclusive' : matches ? 'same' : 'changed';
+
+    const truncatedFields = [
+      ...(stdoutIncomplete ? ['diff.stdout'] : []),
+      ...(stderrIncomplete ? ['diff.stderr'] : []),
+    ];
+
     return emitDiffResult(args, io, {
       mode: 'capsule-pair',
-      verdict: matches ? 'same' : 'changed',
+      verdict,
       baseline: {
         capsuleId: baseline.capsuleId,
         status: baseline.result.status,
@@ -340,8 +415,18 @@ export async function runDiffCapsuleCommand(
         sourceHash: candidate.source.contentHash,
       },
       comparison: { matches, status: statusMatch, stdout: stdoutMatch, stderr: stderrMatch },
-      stdoutDiff: computeLineDiff(baseOut, candOut),
-      stderrDiff: computeLineDiff(baseErr, candErr),
+      stdoutDiff: computeLineDiff(baseOut.text, candOut.text),
+      stderrDiff: computeLineDiff(baseErr.text, candErr.text),
+      redactionCount,
+      extraTruncatedFields: truncatedFields,
+      ...(inconclusive
+        ? {
+            reason: statusNonDeterministic ? 'non-deterministic-status' : 'incomplete-baseline',
+            detail: statusNonDeterministic
+              ? 'One or both capsules ended in timeout or stopped status.'
+              : 'One or both capsules omitted or truncated stdout/stderr.',
+          }
+        : {}),
     });
   }
 
@@ -366,7 +451,7 @@ export async function runDiffCapsuleCommand(
           args.rootDirectory ?? process.cwd(),
           args.targetPath!,
           recorded.tab.language,
-          MAX_REGRESSION_SUITE_BYTES
+          MAX_CAPSULE_BYTES
         );
         candidateSourceHash = await computeContentHash(source);
         return resolveCapsuleSource(
@@ -394,21 +479,64 @@ export async function runDiffCapsuleCommand(
 
   const result = await executeCliPlan(prepared.plan, {
     ...(baseline.input.stdin !== undefined ? { stdin: baseline.input.stdin } : {}),
-    timeoutMs: args.timeoutMs ?? DEFAULT_CLI_RUN_TIMEOUT_MS,
+    timeoutMs: clampCliRunTimeout(args.timeoutMs),
     env: prepared.env,
   });
-  const { comparison, verdict } = strictCapsuleVerdict(baseline, result);
+
+  const scrubber = await buildCliHostPathScrubber([
+    process.cwd(),
+    args.rootDirectory,
+    prepared.plan.cwd,
+  ]);
+  const launchFailed =
+    result.reason === 'missing-runtime' ||
+    result.reason === 'spawn-failed' ||
+    result.reason === 'prepare-failed';
+
+  // Redact full streams before diffing and comparing so baselines from `run --save-capsule` match cleanly.
+  const baseOut = scrubStream(baseline.result.stdout ?? '', scrubber);
+  const baseErr = scrubStream(baseline.result.stderr ?? '', scrubber);
+  const candOut = scrubStream(result.stdout, scrubber);
+  const candErr = scrubStream(result.stderr, scrubber);
+  const scrubbedTarget = scrubber.scrub(args.targetPath!);
+  const detailScrubbed = result.detail ? scrubStream(result.detail, scrubber) : undefined;
+  const maxBytes = clampMaxBytes(args.maxBytes);
+  const boundedDetail =
+    detailScrubbed && utf8ByteLength(detailScrubbed.text) > maxBytes
+      ? `${truncateUtf8(detailScrubbed.text, maxBytes)}…`
+      : detailScrubbed?.text;
+  const detailTruncated = Boolean(detailScrubbed && boundedDetail !== detailScrubbed.text);
+  const redactionCount =
+    baseOut.redactions +
+    baseErr.redactions +
+    candOut.redactions +
+    candErr.redactions +
+    (detailScrubbed?.redactions ?? 0);
+
+  const normalizedRun = { ...result, stdout: candOut.text, stderr: candErr.text };
+  const normalizedBaseline: RunCapsuleV1 = {
+    ...baseline,
+    result: { ...baseline.result, stdout: baseOut.text, stderr: baseErr.text },
+  };
+  const { comparison, verdict } = strictCapsuleVerdict(normalizedBaseline, normalizedRun);
   const mappedVerdict: DiffVerdict =
     verdict === 'pass' ? 'same' : verdict === 'fail' ? 'changed' : 'inconclusive';
   const exitCodeOverride: CliExitCode | undefined =
-    result.reason === 'missing-runtime'
-      ? CLI_EXIT_CODES.unsupportedCapability
-      : result.status === 'timeout' ||
-          result.status === 'stopped' ||
-          result.reason === 'spawn-failed' ||
-          result.reason === 'prepare-failed'
-        ? CLI_EXIT_CODES.runtimeError
-        : undefined;
+    verdict === 'pass'
+      ? undefined
+      : result.reason === 'missing-runtime'
+        ? CLI_EXIT_CODES.unsupportedCapability
+        : result.status === 'timeout' ||
+            result.status === 'stopped' ||
+            result.reason === 'spawn-failed' ||
+            result.reason === 'prepare-failed'
+          ? CLI_EXIT_CODES.runtimeError
+          : undefined;
+  const extraTruncatedFields = [
+    ...(result.truncated?.stdout ? ['candidate.stdout'] : []),
+    ...(result.truncated?.stderr ? ['candidate.stderr'] : []),
+    ...(detailTruncated ? ['detail'] : []),
+  ];
 
   return emitDiffResult(args, io, {
     mode: 'target',
@@ -419,16 +547,18 @@ export async function runDiffCapsuleCommand(
       sourceHash: baseline.source.contentHash,
     },
     candidate: {
-      target: args.targetPath,
+      target: scrubbedTarget,
       status: result.status,
       sourceHash: candidateSourceHash,
       runtime: result.runtime,
     },
     comparison,
-    stdoutDiff: computeLineDiff(baseline.result.stdout ?? '', result.stdout),
-    stderrDiff: computeLineDiff(baseline.result.stderr ?? '', result.stderr),
+    stdoutDiff: launchFailed ? emptyDiff(false) : computeLineDiff(baseOut.text, candOut.text),
+    stderrDiff: launchFailed ? emptyDiff(false) : computeLineDiff(baseErr.text, candErr.text),
+    redactionCount,
+    extraTruncatedFields,
     ...(exitCodeOverride !== undefined ? { exitCodeOverride } : {}),
     ...(result.reason ? { reason: result.reason } : {}),
-    ...(result.detail ? { detail: result.detail } : {}),
+    ...(boundedDetail ? { detail: boundedDetail } : {}),
   });
 }

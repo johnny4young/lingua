@@ -62,5 +62,13 @@ describe('computeLineDiff', () => {
     expect(fallback.hunks).toHaveLength(1);
     expect(fallback.hunks[0]?.baselineCount).toBe(600);
     expect(fallback.hunks[0]?.candidateCount).toBe(600);
+
+    const pureInsert = computeLineDiff('a\nb\nc', 'a\nb\nX\nc', { contextLines: 0 });
+    expect(pureInsert.hunks[0]).toMatchObject({
+      baselineStart: 2,
+      baselineCount: 0,
+      candidateStart: 3,
+      candidateCount: 1,
+    });
   });
 });

@@ -57,6 +57,7 @@ export function buildEvidenceEnvelope<T extends Record<string, unknown>>(
   input: CliEvidenceEnvelopeInput<T>
 ) {
   return {
+    ...input.data,
     schemaVersion: 1 as const,
     kind: input.kind,
     ok: input.ok,
@@ -68,7 +69,6 @@ export function buildEvidenceEnvelope<T extends Record<string, unknown>>(
       : {}),
     untrusted: [...input.untrusted],
     ...(input.budget ? { budget: input.budget } : {}),
-    ...input.data,
   };
 }
 

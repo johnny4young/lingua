@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 /** `lingua run <file-or-directory>` command. */
 
-import { lstat, readFile, stat } from 'node:fs/promises';
+import { lstat, readFile, realpath, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
 import { redactSecretsFromOutput } from '../../shared/ai/explainError';
-import { createHostPathScrubber } from '../../shared/hostPaths';
+import { createHostPathScrubber, type HostPathMapping } from '../../shared/hostPaths';
 import { isJavaScriptFamily } from '../../shared/languageFamilies';
 import { REDACTION_VERSION } from '../../shared/redaction';
 import {
@@ -36,6 +36,37 @@ export interface RunTargetArgs {
   color?: CliColorMode;
 }
 
+function safeHomedir(): string | undefined {
+  try {
+    return os.homedir();
+  } catch {
+    return undefined;
+  }
+}
+
+/** Build a host-path scrubber covering provided dirs, tmpdir, homedir, and realpath variants. */
+export async function buildCliHostPathScrubber(
+  workspaceDirs: ReadonlyArray<string | undefined>
+): Promise<{ scrub(text: string): string }> {
+  const mappings: HostPathMapping[] = [];
+  const addDir = async (dir: string | undefined, token: string) => {
+    if (!dir) return;
+    mappings.push({ from: dir, to: token });
+    try {
+      const resolved = await realpath(dir);
+      if (resolved !== dir) mappings.push({ from: resolved, to: token });
+    } catch {
+      // Directory may not exist; raw path mapping still applies.
+    }
+  };
+  for (const dir of workspaceDirs) await addDir(dir, '<workspace>');
+  await addDir(os.tmpdir(), '<tmp>');
+  await addDir(safeHomedir(), '<home>');
+  return createHostPathScrubber(mappings, {
+    caseInsensitive: process.platform === 'win32' || process.platform === 'darwin',
+  });
+}
+
 function languageForFile(filePath: string): string | null {
   const extension = path.extname(filePath).toLowerCase();
   return (
@@ -50,6 +81,15 @@ export async function runTargetCommand(args: RunTargetArgs, io: CliIo): Promise<
   const timeoutMs = clampCliRunTimeout(args.timeoutMs);
   let saveCapsuleTarget: { absoluteTarget: string; language: string; sourceContent: string } | undefined;
   if (args.saveCapsulePath !== undefined) {
+    if (args.saveCapsulePath.trim().length === 0) {
+      return emitPreflightError(
+        args,
+        io,
+        'capsule-write-refused',
+        '--save-capsule requires a non-empty file path.',
+        CLI_EXIT_CODES.userInputError
+      );
+    }
     const absoluteTarget = path.resolve(args.target);
     let targetStat;
     try {
@@ -84,12 +124,12 @@ export async function runTargetCommand(args: RunTargetArgs, io: CliIo): Promise<
     }
     try {
       const existing = await lstat(args.saveCapsulePath);
-      if (existing.isSymbolicLink()) {
+      if (!existing.isFile()) {
         return emitPreflightError(
           args,
           io,
           'capsule-write-refused',
-          `Refusing to overwrite symlink: ${args.saveCapsulePath}`,
+          `Refusing to overwrite non-regular file: ${args.saveCapsulePath}`,
           CLI_EXIT_CODES.userInputError
         );
       }
@@ -104,24 +144,34 @@ export async function runTargetCommand(args: RunTargetArgs, io: CliIo): Promise<
         );
       }
     }
-    let sourceContent: string;
-    try {
-      sourceContent = await readFile(absoluteTarget, 'utf8');
-    } catch (error) {
-      return emitPreflightError(
-        args,
-        io,
-        'target-read-failed',
-        `Could not read source file ${args.target}: ${errorMessage(error)}`,
-        CLI_EXIT_CODES.userInputError
-      );
-    }
-    if (utf8ByteLength(sourceContent) > MAX_CAPSULE_BYTES) {
+    if (targetStat.size > MAX_CAPSULE_BYTES) {
       return emitPreflightError(
         args,
         io,
         'capsule-source-too-large',
         `Source file exceeds the ${MAX_CAPSULE_BYTES}-byte Run Capsule limit.`,
+        CLI_EXIT_CODES.userInputError
+      );
+    }
+    let sourceContent: string;
+    try {
+      const bytes = await readFile(absoluteTarget);
+      if (bytes.byteLength > MAX_CAPSULE_BYTES) {
+        return emitPreflightError(
+          args,
+          io,
+          'capsule-source-too-large',
+          `Source file exceeds the ${MAX_CAPSULE_BYTES}-byte Run Capsule limit.`,
+          CLI_EXIT_CODES.userInputError
+        );
+      }
+      sourceContent = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch (error) {
+      return emitPreflightError(
+        args,
+        io,
+        'target-read-failed',
+        `Could not read UTF-8 source file ${args.target}: ${errorMessage(error)}`,
         CLI_EXIT_CODES.userInputError
       );
     }
@@ -209,25 +259,30 @@ export async function runTargetCommand(args: RunTargetArgs, io: CliIo): Promise<
   });
 
   const extra: Record<string, unknown> = {};
-  if (saveCapsuleTarget && args.saveCapsulePath !== undefined) {
-    const scrubber = createHostPathScrubber(
-      [
-        { from: path.dirname(saveCapsuleTarget.absoluteTarget), to: '<workspace>' },
-        { from: plan.cwd, to: '<workspace>' },
-        { from: os.homedir(), to: '<home>' },
-      ],
-      { caseInsensitive: process.platform === 'win32' || process.platform === 'darwin' }
-    );
+  const launchFailed =
+    result.reason === 'missing-runtime' ||
+    result.reason === 'spawn-failed' ||
+    result.reason === 'prepare-failed';
+  if (saveCapsuleTarget && args.saveCapsulePath !== undefined && !launchFailed) {
+    const scrubber = await buildCliHostPathScrubber([
+      path.dirname(saveCapsuleTarget.absoluteTarget),
+      plan.cwd,
+    ]);
     const scrubbedStdout = redactSecretsFromOutput(scrubber.scrub(result.stdout));
     const scrubbedStderr = redactSecretsFromOutput(scrubber.scrub(result.stderr));
     const scrubbedDetail =
       result.status !== 'success' && result.detail
         ? redactSecretsFromOutput(scrubber.scrub(result.detail))
         : undefined;
+    const scrubbedStdin =
+      stdin !== undefined ? redactSecretsFromOutput(scrubber.scrub(stdin)) : undefined;
+    const scrubbedArgs = args.programArgs.map(arg => redactSecretsFromOutput(scrubber.scrub(arg)));
     const redactionCount =
       scrubbedStdout.redactedCount +
       scrubbedStderr.redactedCount +
-      (scrubbedDetail?.redactedCount ?? 0);
+      (scrubbedDetail?.redactedCount ?? 0) +
+      (scrubbedStdin?.redactedCount ?? 0) +
+      scrubbedArgs.reduce((sum, entry) => sum + entry.redactedCount, 0);
 
     const built = await buildRunCapsule({
       appVersion: args.cliVersion ?? '0.0.0-dev',
@@ -239,8 +294,8 @@ export async function runTargetCommand(args: RunTargetArgs, io: CliIo): Promise<
       },
       source: { content: saveCapsuleTarget.sourceContent },
       input: {
-        ...(stdin !== undefined ? { stdin } : {}),
-        ...(args.programArgs.length > 0 ? { args: [...args.programArgs] } : {}),
+        ...(scrubbedStdin !== undefined ? { stdin: scrubbedStdin.code } : {}),
+        ...(scrubbedArgs.length > 0 ? { args: scrubbedArgs.map(entry => entry.code) } : {}),
       },
       result: {
         status: result.status,
@@ -268,24 +323,24 @@ export async function runTargetCommand(args: RunTargetArgs, io: CliIo): Promise<
     });
     const serialized = `${JSON.stringify(capsule, null, 2)}\n`;
     if (utf8ByteLength(serialized) > MAX_CAPSULE_BYTES) {
-      return emitPreflightError(
-        args,
-        io,
-        'capsule-write-failed',
-        `Serialized Run Capsule exceeds the ${MAX_CAPSULE_BYTES}-byte limit.`,
-        CLI_EXIT_CODES.userInputError
-      );
+      const detail = `Serialized Run Capsule exceeds the ${MAX_CAPSULE_BYTES}-byte limit.`;
+      extra.saveCapsuleError = { reason: 'capsule-write-failed', detail };
+      emitExecution(args, io, result, extra, 'lingua run', !args.json);
+      if (!args.json && !args.quiet) {
+        io.writeStderr(`${renderCliNotice(io, args.color, `lingua run: ${detail}`, 'warning')}\n`);
+      }
+      return CLI_EXIT_CODES.userInputError;
     }
     try {
       await io.writeFile(args.saveCapsulePath, serialized);
     } catch (error) {
-      return emitPreflightError(
-        args,
-        io,
-        'capsule-write-failed',
-        `Could not write --save-capsule ${args.saveCapsulePath}: ${errorMessage(error)}`,
-        CLI_EXIT_CODES.userInputError
-      );
+      const detail = `Could not write --save-capsule ${args.saveCapsulePath}: ${errorMessage(error)}`;
+      extra.saveCapsuleError = { reason: 'capsule-write-failed', detail };
+      emitExecution(args, io, result, extra, 'lingua run', !args.json);
+      if (!args.json && !args.quiet) {
+        io.writeStderr(`${renderCliNotice(io, args.color, `lingua run: ${detail}`, 'warning')}\n`);
+      }
+      return CLI_EXIT_CODES.runtimeError;
     }
     extra.savedCapsule = {
       path: args.saveCapsulePath,

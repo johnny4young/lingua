@@ -11,7 +11,8 @@
  * into a usage error rather than hanging forever waiting on input.
  */
 
-import { lstat, readFile, realpath, writeFile } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { lstat, open, readFile, realpath } from 'node:fs/promises';
 import { createInterface } from 'node:readline/promises';
 
 /** Default ceiling on piped stdin reads so an unbounded stream cannot exhaust memory. */
@@ -166,19 +167,40 @@ export function createDefaultIo(): CliIo {
       return readFile(path);
     },
     async writeFile(targetPath, content) {
-      try {
-        const existing = await lstat(targetPath);
-        if (existing.isSymbolicLink()) {
-          const err = new Error(`Refusing to overwrite symlink: ${targetPath}`) as NodeJS.ErrnoException;
-          err.code = 'ELOOP';
-          throw err;
-        }
-      } catch (error) {
-        if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) {
-          throw error;
+      const noFollow = fsConstants.O_NOFOLLOW ?? 0;
+      if (noFollow === 0) {
+        try {
+          const existing = await lstat(targetPath);
+          if (!existing.isFile()) {
+            const err = new Error(`Refusing to overwrite non-regular file: ${targetPath}`) as NodeJS.ErrnoException;
+            err.code = existing.isSymbolicLink() ? 'ELOOP' : 'EISDIR';
+            throw err;
+          }
+        } catch (error) {
+          if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) {
+            throw error;
+          }
         }
       }
-      await writeFile(targetPath, content, { encoding: 'utf8', mode: 0o600 });
+      const handle = await open(
+        targetPath,
+        fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | noFollow,
+        0o600
+      );
+      try {
+        const info = await handle.stat();
+        if (!info.isFile()) {
+          const err = new Error(`Refusing to write non-regular file: ${targetPath}`) as NodeJS.ErrnoException;
+          err.code = 'EISDIR';
+          throw err;
+        }
+        if (process.platform !== 'win32') {
+          await handle.chmod(0o600);
+        }
+        await handle.writeFile(content, 'utf8');
+      } finally {
+        await handle.close();
+      }
     },
     async realPath(path) {
       return realpath(path);

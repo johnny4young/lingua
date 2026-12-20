@@ -6,6 +6,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { runDiffCapsuleCommand } from '../../../src/cli/commands/capsuleDiff';
+import { runTargetCommand } from '../../../src/cli/commands/run';
 import { CLI_EXIT_CODES } from '../../../src/cli/exit-codes';
 import { buildEvidenceEnvelope } from '../../../src/cli/presentation';
 import { sanitizeWorkbenchTab, sanitizeWorkbenchTests } from '../../../src/main/localMcpWorkbench';
@@ -78,6 +79,20 @@ describe('evidence envelope contract', () => {
       expect(mcpTests).toHaveProperty(key);
     }
     expect(cli.redaction.version).toBe(REDACTION_VERSION);
+
+    const clobbered = buildEvidenceEnvelope({
+      kind: 'capsule-diff',
+      ok: false,
+      status: 'changed',
+      redaction: { version: REDACTION_VERSION, count: 2 },
+      truncated: true,
+      untrusted: ['diff.stdout'],
+      data: { schemaVersion: 99, ok: true, status: 'same', redaction: { version: 'x', count: 0 } },
+    });
+    expect(clobbered.schemaVersion).toBe(1);
+    expect(clobbered.ok).toBe(false);
+    expect(clobbered.status).toBe('changed');
+    expect(clobbered.redaction).toEqual({ version: REDACTION_VERSION, count: 2 });
   });
 });
 
@@ -180,5 +195,76 @@ describe('lingua capsule diff command', () => {
     );
     expect(code).toBe(CLI_EXIT_CODES.userInputError);
     expect(JSON.parse(state.stdout)).toMatchObject({ ok: false, reason: 'content-hash-mismatch' });
+  });
+
+  it('redacts multi-line PEM private keys before diffing and returns inconclusive on omitted streams', async () => {
+    const pemHeader = ['-----BEGIN', 'PRIVATE', 'KEY-----'].join(' ');
+    const pemFooter = ['-----END', 'PRIVATE', 'KEY-----'].join(' ');
+    const keyBody = 'MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSk';
+    const baseOut = `before\n${pemHeader}\n${keyBody}\n${pemFooter}\nafter\n`;
+    const candOut = `before\n${pemHeader}\n${keyBody}ZZ\n${pemFooter}\nafter\n`;
+    const base = await makeCapsuleJson({ capsuleId: 'pem-a', stdout: baseOut });
+    const cand = await makeCapsuleJson({ capsuleId: 'pem-b', stdout: candOut });
+    const pemIo = createFakeIo({ files: { '/a.json': base, '/b.json': cand } });
+    const pemCode = await runDiffCapsuleCommand(
+      { baselinePath: '/a.json', candidatePath: '/b.json', env: [], json: true, quiet: false },
+      pemIo.io
+    );
+    expect(pemCode).toBe(CLI_EXIT_CODES.verificationFailed);
+    expect(pemIo.state.stdout).not.toContain(keyBody);
+
+    const omittedA = JSON.parse(await makeCapsuleJson({ capsuleId: 'om-a', stdout: 'same' }));
+    omittedA.privacy.omittedFields = ['result.stdout'];
+    const omittedB = JSON.parse(await makeCapsuleJson({ capsuleId: 'om-b', stdout: 'same' }));
+    const omIo = createFakeIo({
+      files: { '/oa.json': JSON.stringify(omittedA), '/ob.json': JSON.stringify(omittedB) },
+    });
+    const omCode = await runDiffCapsuleCommand(
+      { baselinePath: '/oa.json', candidatePath: '/ob.json', env: [], json: true, quiet: false },
+      omIo.io
+    );
+    expect(omCode).toBe(CLI_EXIT_CODES.verificationInconclusive);
+    expect(JSON.parse(omIo.state.stdout)).toMatchObject({ ok: false, status: 'inconclusive' });
+
+    const xorIo = createFakeIo();
+    expect(
+      await runDiffCapsuleCommand({ baselinePath: '/a.json', env: [], json: true, quiet: false }, xorIo.io)
+    ).toBe(CLI_EXIT_CODES.userInputError);
+  });
+
+  it('matches a run --save-capsule baseline against the same script printing cwd and a secret, and slices oversized hunks', async () => {
+    const dir = await makeTempDir();
+    const fakeToken = ['sk', 'test', '9876543210fedcba9876543210'].join('_');
+    const script = path.join(dir, 'emit.js');
+    await writeFile(script, `console.log(process.cwd()); console.log(${JSON.stringify(`token=${fakeToken}`)});\n`, 'utf8');
+    const capPath = path.join(dir, 'base.capsule.json');
+    const saveIo = createFakeIo();
+    const saveCode = await runTargetCommand(
+      { target: script, saveCapsulePath: capPath, env: [], programArgs: [], json: true, quiet: false },
+      saveIo.io
+    );
+    expect(saveCode).toBe(CLI_EXIT_CODES.ok);
+
+    const diffIo = createFakeIo({ files: { [capPath]: saveIo.state.writtenFiles[capPath]! } });
+    const diffCode = await runDiffCapsuleCommand(
+      { baselinePath: capPath, targetPath: 'emit.js', rootDirectory: dir, env: [], json: true, quiet: false },
+      diffIo.io
+    );
+    expect(diffCode).toBe(CLI_EXIT_CODES.ok);
+    expect(JSON.parse(diffIo.state.stdout)).toMatchObject({ ok: true, status: 'same' });
+
+    const bigLine = `line-${'x'.repeat(800)}`;
+    const a = await makeCapsuleJson({ capsuleId: 'big-a', stdout: 'a\n' });
+    const b = await makeCapsuleJson({ capsuleId: 'big-b', stdout: `${bigLine}\n` });
+    const sliceIo = createFakeIo({ files: { '/a.json': a, '/b.json': b } });
+    const sliceCode = await runDiffCapsuleCommand(
+      { baselinePath: '/a.json', candidatePath: '/b.json', maxBytes: 256, env: [], json: true, quiet: false },
+      sliceIo.io
+    );
+    expect(sliceCode).toBe(CLI_EXIT_CODES.verificationFailed);
+    const sliced = JSON.parse(sliceIo.state.stdout);
+    expect(sliced.truncated).toBe(true);
+    expect(sliced.diff.stdout.hunks.length).toBe(1);
+    expect(sliced.budget.usedBytes).toBeLessThanOrEqual(256);
   });
 });

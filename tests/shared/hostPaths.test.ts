@@ -16,6 +16,15 @@ describe('hostPaths', () => {
     expect(win).toContain('C:\\\\Users\\\\alice\\\\my app');
     expect(win).toContain('file:///C:/Users/alice/my app');
     expect(win).toContain('file:///C:/Users/alice/my%20app');
+    expect(win).toContain('file:///C%3A/Users/alice/my%20app');
+
+    expect(expandHostPathVariants('/', '<workspace>')).toEqual([]);
+    expect(expandHostPathVariants('', '<workspace>')).toEqual([]);
+    const trailing = createHostPathScrubber([{ from: '/Users/alice/', to: '<home>' }]);
+    expect(trailing.scrub('cat /Users/alice')).toBe('cat <home>');
+
+    const dollar = createHostPathScrubber([{ from: '/Users/alice', to: '$&<home>' }]);
+    expect(dollar.scrub('/Users/alice/x')).toBe('$&<home>/x');
   });
 
   it('applies longest-first precedence so project root wins over parent home dir', () => {
