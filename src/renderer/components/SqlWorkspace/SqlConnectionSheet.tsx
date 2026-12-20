@@ -134,17 +134,50 @@ export function SqlConnectionSheet({ mode, onClose, onDone }: Props) {
     setTest(null);
   };
 
+  const isBulkUrlInput = (prev: string, next: string, inputType?: string) => {
+    if (
+      inputType === 'insertFromPaste' ||
+      inputType === 'insertFromDrop' ||
+      inputType === 'insertFromYank' ||
+      inputType === 'insertReplacementText'
+    ) {
+      return true;
+    }
+    if (inputType?.startsWith('deleteContent')) return false;
+    let prefix = 0;
+    const minLen = Math.min(prev.length, next.length);
+    while (prefix < minLen && prev.charCodeAt(prefix) === next.charCodeAt(prefix)) {
+      prefix += 1;
+    }
+    let suffix = 0;
+    while (
+      suffix < minLen - prefix &&
+      prev.charCodeAt(prev.length - 1 - suffix) === next.charCodeAt(next.length - 1 - suffix)
+    ) {
+      suffix += 1;
+    }
+    const inserted = next.length - (prefix + suffix);
+    if (inputType === 'insertText') return inserted > 1;
+    return true;
+  };
+
   const applyUrl = (raw: string, final = false) => {
     const taken = takeUrlPassword(raw, final);
     const value = taken.url;
     setUrl(value);
-    if (taken.password !== undefined) setPassword(taken.password);
     if (value.trim().length === 0) {
       setUrlError(null);
       return;
     }
-    const parsed = parseConnectionUrl(value);
+    // Preserve unclosed SQL Server `{` syntax errors even after `takeUrlPassword` strips the secret tail.
+    const rawSqlServerBroken =
+      /^\s*(sqlserver|mssql):\/\/[^/?#]*;/i.test(raw) && 'error' in parseConnectionUrl(raw);
+    const parsed = rawSqlServerBroken ? parseConnectionUrl(raw) : parseConnectionUrl(value);
     if ('error' in parsed) {
+      if (final) {
+        const scrubbed = withoutUrlPassword(value);
+        if (scrubbed !== value) setUrl(scrubbed);
+      }
       setUrlError(t(`sqlWorkspace.connection.urlError.${parsed.error}`));
       setUrlFilled(false);
       return;
@@ -152,28 +185,38 @@ export function SqlConnectionSheet({ mode, onClose, onDone }: Props) {
     // A Neon connection string fills the Neon form when Neon is chosen, and always in the browser.
     const filled = (draft.engine === 'neon' || sessionOnly ? asNeonDraft(parsed.draft) : null) ?? parsed.draft;
     if (!engines.includes(filled.engine)) {
+      if (final) {
+        const scrubbed = withoutUrlPassword(value);
+        if (scrubbed !== value) setUrl(scrubbed);
+      }
       setUrlError(t('sqlWorkspace.connection.urlError.desktop-only'));
       setUrlFilled(false);
       return;
     }
     // The browser reaches only HTTPS, so a local server over plain HTTP needs Desktop.
     if (sessionOnly && filled.ssl?.mode === 'disable') {
+      if (final) {
+        const scrubbed = withoutUrlPassword(value);
+        if (scrubbed !== value) setUrl(scrubbed);
+      }
       setUrlError(t('sqlWorkspace.connection.urlError.https-only'));
       setUrlFilled(false);
       return;
     }
     setUrlError(null);
     setUrlFilled(true);
-    const hasPassword = taken.password !== undefined || password.length > 0;
+    const extractedPassword = parsed.password ?? taken.password;
+    if (extractedPassword !== undefined) setPassword(extractedPassword);
+    const hasPassword = extractedPassword !== undefined || password.length > 0;
     setDraft((current) => ({
       ...filled,
       ...(hasPassword && !isFileSqlEngine(filled.engine) ? { passwordMode: 'keychain' as const } : {}),
       ...(current.env ? { env: current.env } : {}),
       readOnly: current.readOnly,
     }));
-    if (parsed.password !== undefined) {
-      setPassword(parsed.password);
-      setUrl(withoutUrlPassword(value));
+    if (final) {
+      const cleaned = withoutUrlPassword(value);
+      if (cleaned !== value) setUrl(cleaned);
     }
     setTest(null);
   };
@@ -203,14 +246,22 @@ export function SqlConnectionSheet({ mode, onClose, onDone }: Props) {
     else patch({ ssl: { ...(draft.ssl ?? { mode: 'verify-full' }), [`${kind === 'ca' ? 'ca' : kind}Path`]: picked.path } as NonNullable<SqlConnectionDraft['ssl']> });
   };
 
+  const flushUrlSecret = (): string | undefined => {
+    const taken = takeUrlPassword(url, true);
+    if (taken.url !== url) setUrl(taken.url);
+    if (taken.password && !password) setPassword(taken.password);
+    return secret ?? taken.password;
+  };
+
   const runTest = async () => {
     const db = sqlDbBridge();
     if (!db || !valid) return;
+    const effectiveSecret = flushUrlSecret();
     setTest('running');
     // A saved connection tests with what main keeps, unless something was typed or changed.
-    const kept = editing && !secret && !sshSecret && JSON.stringify(parseConnectionDraft(editing)) === JSON.stringify(parseConnectionDraft(named));
+    const kept = editing && !effectiveSecret && !sshSecret && JSON.stringify(parseConnectionDraft(editing)) === JSON.stringify(parseConnectionDraft(named));
     const result = await db.test(
-      kept ? { connectionId: editing.id } : { draft: named, ...(secret ? { password: secret } : {}), ...(sshSecret ? { sshPassword: sshSecret } : {}) }
+      kept ? { connectionId: editing.id } : { draft: named, ...(effectiveSecret ? { password: effectiveSecret } : {}), ...(sshSecret ? { sshPassword: sshSecret } : {}) }
     );
     setTest(result);
     track('sql.connection_tested', sqlConnectionTestedPayload(named.engine, result));
@@ -218,12 +269,13 @@ export function SqlConnectionSheet({ mode, onClose, onDone }: Props) {
 
   const save = async () => {
     if (!valid) return;
+    const effectiveSecret = flushUrlSecret();
     setBusy(true);
     setError(null);
     const result =
       mode.kind === 'url' || sessionOnly || (atLimit && !editing)
-        ? await useSqlConnectionsStore.getState().openAdhoc(named, secret, sshSecret)
-        : await useSqlConnectionsStore.getState().save(named, editing?.id, secret, sshSecret);
+        ? await useSqlConnectionsStore.getState().openAdhoc(named, effectiveSecret, sshSecret)
+        : await useSqlConnectionsStore.getState().save(named, editing?.id, effectiveSecret, sshSecret);
     setBusy(false);
     if (!result.ok) {
       setError(t(`sqlWorkspace.connection.saveError.${result.reason}`));
@@ -426,7 +478,10 @@ export function SqlConnectionSheet({ mode, onClose, onDone }: Props) {
           <span className={LABEL}>{t('sqlWorkspace.connection.url')}</span>
           <input
             value={url}
-            onChange={(event) => applyUrl(event.target.value, (event.nativeEvent as InputEvent).inputType === 'insertFromPaste')}
+            onChange={(event) => {
+              const inputType = (event.nativeEvent as InputEvent | undefined)?.inputType;
+              applyUrl(event.target.value, isBulkUrlInput(url, event.target.value, inputType));
+            }}
             onBlur={() => {
               // Only a password left in the field: applying again would undo edits to the form.
               if (takeUrlPassword(url, true).url !== url) applyUrl(url, true);

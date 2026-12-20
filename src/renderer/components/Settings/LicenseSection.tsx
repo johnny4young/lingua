@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { computeLicenseJwkThumbprint } from '../../../shared/license';
+import { useLiveLicenseStatus } from '../../hooks/useEntitlement';
 import { useLicenseStore, type LicenseStatus } from '../../stores/licenseStore';
 import { PUBLIC_KEY_JWK } from '../../stores/licenseWebVerify';
 import { useUIStore } from '../../stores/uiStore';
@@ -188,7 +189,7 @@ export function LicenseSection() {
     };
   }, []);
 
-  const status = useLicenseStore(state => state.status);
+  const status = useLiveLicenseStatus();
   const token = useLicenseStore(state => state.token);
   const serverSync = useLicenseStore(state => state.serverSync);
   const devices = useLicenseStore(state => state.devices);
