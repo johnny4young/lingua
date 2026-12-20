@@ -69,11 +69,25 @@ function isPlainObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+// Provider keys that never hold a secret; inline credentials such as http_headers stay out of run dirs.
+const CODEX_PROVIDER_KEYS = new Set([
+  'name',
+  'base_url',
+  'env_key',
+  'env_key_instructions',
+  'wire_api',
+  'requires_openai_auth',
+  'query_params',
+  'env_http_headers',
+]);
+const CODEX_PROVIDER_NUMERIC_KEY = /(?:retries|timeout)/u;
+
 /** Filter a Codex config.toml to the model, effort and active provider allowlist. */
 export function codexIsolatedConfig(rawToml) {
   const parsed = parseToml(rawToml);
   const out = {};
   let providerConfig = null;
+  const droppedProviderKeys = [];
   if (typeof parsed.model === 'string' && parsed.model.trim() !== '') out.model = parsed.model.trim();
   if (typeof parsed.model_reasoning_effort === 'string' && parsed.model_reasoning_effort.trim() !== '') {
     out.model_reasoning_effort = parsed.model_reasoning_effort.trim();
@@ -86,7 +100,14 @@ export function codexIsolatedConfig(rawToml) {
       Object.hasOwn(parsed.model_providers, provider) &&
       isPlainObject(parsed.model_providers[provider])
     ) {
-      providerConfig = parsed.model_providers[provider];
+      providerConfig = {};
+      for (const [key, value] of Object.entries(parsed.model_providers[provider])) {
+        if (CODEX_PROVIDER_KEYS.has(key) || (CODEX_PROVIDER_NUMERIC_KEY.test(key) && typeof value === 'number')) {
+          providerConfig[key] = value;
+        } else {
+          droppedProviderKeys.push(key);
+        }
+      }
       out.model_providers = { [provider]: providerConfig };
     }
   }
@@ -96,6 +117,7 @@ export function codexIsolatedConfig(rawToml) {
     reasoningEffort: out.model_reasoning_effort ?? null,
     provider: out.model_provider ?? null,
     providerConfig,
+    droppedProviderKeys,
   };
 }
 
@@ -104,7 +126,7 @@ function resolveCodexPathsAndAuth(options = {}) {
   const env = options.env ?? process.env;
   const sourceCodexHome = path.resolve(options.sourceCodexHome ?? (env.CODEX_HOME?.trim() || path.join(realHome, '.codex')));
   const sourceConfigPath = path.join(sourceCodexHome, 'config.toml');
-  let filtered = { toml: '', model: null, reasoningEffort: null, provider: null, providerConfig: null };
+  let filtered = { toml: '', model: null, reasoningEffort: null, provider: null, providerConfig: null, droppedProviderKeys: [] };
   if (existsSync(sourceConfigPath)) {
     try {
       filtered = codexIsolatedConfig(readFileSync(sourceConfigPath, 'utf8'));
@@ -138,6 +160,8 @@ export function validateCodexSetup(options = {}) {
     authMode: resolved.hasAuthFile ? 'symlink' : 'env',
     model: resolved.filtered.model,
     reasoningEffort: resolved.filtered.reasoningEffort,
+    provider: resolved.filtered.provider,
+    droppedProviderKeys: resolved.filtered.droppedProviderKeys,
   };
 }
 

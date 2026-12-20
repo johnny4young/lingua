@@ -370,13 +370,24 @@ describe('agentic benchmark commands', () => {
       '[model_providers.custom]',
       'base_url = "https://example.test/v1"',
       'env_key = "CUSTOM_KEY"',
+      'experimental_bearer_token = "sk-inline-secret"',
+      'stream_max_retries = 3',
+      'http_headers = { Authorization = "Bearer sk-header-secret" }',
+      'env_http_headers = { "X-Key" = "HEADER_KEY" }',
       '[model_providers.other]',
       'base_url = "https://other.test/v1"',
     ].join('\n');
     const filtered = codexIsolatedConfig(raw);
     expect(filtered.model).toBe('gpt-6-luna');
     expect(filtered.reasoningEffort).toBe('high');
-    expect(filtered.providerConfig).toEqual({ base_url: 'https://example.test/v1', env_key: 'CUSTOM_KEY' });
+    expect(filtered.providerConfig).toEqual({
+      base_url: 'https://example.test/v1',
+      env_key: 'CUSTOM_KEY',
+      stream_max_retries: 3,
+      env_http_headers: { 'X-Key': 'HEADER_KEY' },
+    });
+    expect(filtered.droppedProviderKeys).toEqual(['experimental_bearer_token', 'http_headers']);
+    expect(filtered.toml).not.toMatch(/secret/u);
     expect(filtered.toml).toContain('model = "gpt-6-luna"');
     expect(filtered.toml).toContain('model_reasoning_effort = "high"');
     expect(filtered.toml).toContain('model_provider = "custom"');
@@ -1088,13 +1099,14 @@ describe('agentic benchmark CLI', () => {
   });
 
   // Runs one Codex case through the CLI with `codexBody` as the fake codex script.
-  const runFakeCodex = (codexBody: string) => {
+  const runFakeCodex = (codexBody: string, config?: string) => {
     const root = tempCases();
     const fakeBin = path.join(root, 'bin');
     const codexHome = path.join(root, 'home/.codex');
     mkdirSync(fakeBin, { recursive: true });
     mkdirSync(codexHome, { recursive: true });
     writeFileSync(path.join(codexHome, 'auth.json'), '{"token":"original"}');
+    if (config) writeFileSync(path.join(codexHome, 'config.toml'), config);
     writeFileSync(path.join(fakeBin, 'codex'), `#!/bin/sh\n${codexBody}\n`);
     chmodSync(path.join(fakeBin, 'codex'), 0o755);
     const { CODEX_API_KEY: _codex, ...env } = process.env;
@@ -1134,6 +1146,18 @@ describe('agentic benchmark CLI', () => {
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain('ENOENT');
     expect(runDirs).toHaveLength(1);
+  });
+
+  it.skipIf(process.platform === 'win32')('warns by key name when an inline provider secret is dropped', () => {
+    // The fake agent echoes its isolated config to stderr, which the run record keeps.
+    const { result, root } = runFakeCodex(
+      'cat "$CODEX_HOME/config.toml" >&2',
+      'model_provider = "corp"\n[model_providers.corp]\nbase_url = "http://127.0.0.1:1/v1"\nexperimental_bearer_token = "sk-inline-secret"\n'
+    );
+    expect(result.stderr).toContain('dropped model_providers.corp.experimental_bearer_token');
+    const record = readFileSync(path.join(root, 'out.jsonl'), 'utf8');
+    expect(record).toContain('base_url');
+    expect(record + result.stderr + result.stdout).not.toContain('sk-inline-secret');
   });
 
   it.skipIf(process.platform === 'win32')('cleans up the run directory when every record is contaminated', () => {

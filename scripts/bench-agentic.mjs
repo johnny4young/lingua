@@ -215,6 +215,11 @@ async function runMatrix(runs, options) {
     } catch (error) {
       fail(error instanceof Error ? error.message : String(error));
     }
+    for (const key of codexSetup.droppedProviderKeys) {
+      console.warn(
+        `bench-agentic: warning: dropped model_providers.${codexSetup.provider}.${key} from the isolated Codex config; move any secret it holds to env_key or env_http_headers.`
+      );
+    }
     const shell = process.env.SHELL ?? '';
     if (shell && !shell.endsWith('/zsh')) {
       console.warn(

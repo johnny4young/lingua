@@ -55,8 +55,13 @@ the solution. Results go to `output/bench/<run>.jsonl`, one line per run.
   loads in both conditions.
 - Codex: `codex exec --sandbox workspace-write --ephemeral --ignore-rules` with an
   isolated per-run `CODEX_HOME` and `ZDOTDIR`. `CODEX_HOME/config.toml` copies
-  only `model`, `model_reasoning_effort` and `model_provider` (plus its matching
-  `[model_providers.<id>]` table) from the user's config — excluding user MCP
+  only `model`, `model_reasoning_effort` and `model_provider` from the user's
+  config, plus the non-secret keys of its `[model_providers.<id>]` table (`name`,
+  `base_url`, `env_key`, `env_key_instructions`, `wire_api`,
+  `requires_openai_auth`, `query_params`, `env_http_headers` and numeric retry or
+  timeout keys). Inline secrets such as `experimental_bearer_token` and
+  `http_headers` are dropped with a warning that names the key; move them to
+  `env_key` or `env_http_headers`. The copy excludes user MCP
   servers, memories, `CODEX_HOME` skills, `AGENTS.md`, hooks, plugins, rules
   and `model_instructions_file`. `HOME` is not isolated, so skills under
   `~/.agents/skills` still reach the prompt by name. `CODEX_HOME/auth.json` is
