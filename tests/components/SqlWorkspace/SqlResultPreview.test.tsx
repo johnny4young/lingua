@@ -699,6 +699,28 @@ describe('SqlResultPreview', () => {
       expect(bars[1]!.style.width).toBe('100%');
     });
 
+    it('stops an in-flight profile as soon as a new run starts', async () => {
+      const user = userEvent.setup();
+      let signal: AbortSignal | undefined;
+      const onProfileQuery = vi.fn((_sql: string, received?: AbortSignal) => {
+        signal = received;
+        return new Promise<SqlColumnProfileOutcome>(() => {});
+      });
+      const props = {
+        response: response(),
+        rowDisplayLimit: 1000,
+        profileQuerySource: 'SELECT score FROM metrics',
+        onProfileQuery,
+      };
+      const { rerender } = render(<SqlResultPreview {...props} isExecuting={false} />);
+      await user.click(screen.getByRole('button', { name: 'Profile' }));
+      expect(signal?.aborted).toBe(false);
+
+      rerender(<SqlResultPreview {...props} isExecuting />);
+      expect(signal?.aborted).toBe(true);
+      expect(screen.queryByTestId('sql-column-profile-loading')).toBeNull();
+    });
+
     it('cancels an in-flight profile via the Cancel button, tab switch, or newer response', async () => {
       const user = userEvent.setup();
       const signals: AbortSignal[] = [];

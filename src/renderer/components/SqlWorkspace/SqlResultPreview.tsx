@@ -175,6 +175,7 @@ export function SqlResultPreview({
   } = useSqlColumnProfileState({
     response,
     responseKey,
+    isExecuting,
     selectedResponseIndex,
     onProfileQuery,
     profileQuerySource,

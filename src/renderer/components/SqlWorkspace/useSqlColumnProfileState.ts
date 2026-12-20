@@ -8,6 +8,8 @@ import {
 export interface UseSqlColumnProfileStateOptions {
   response: SqlResponseV1 | null;
   responseKey: string | null;
+  /** A new run started: the profile stops so it does not compete with it for DuckDB. */
+  isExecuting: boolean;
   selectedResponseIndex: number;
   onProfileQuery: ((query: string, signal?: AbortSignal) => Promise<SqlColumnProfileOutcome>) | undefined;
   profileQuerySource: string | undefined;
@@ -26,6 +28,7 @@ export interface SqlVisibleColumnProfile {
 export function useSqlColumnProfileState({
   response,
   responseKey,
+  isExecuting,
   selectedResponseIndex,
   onProfileQuery,
   profileQuerySource,
@@ -60,7 +63,8 @@ export function useSqlColumnProfileState({
     const active = profileAbortRef.current;
     if (
       active &&
-      (active.responseKey !== responseKey ||
+      (isExecuting ||
+        active.responseKey !== responseKey ||
         !canProfile ||
         active.querySource !== profileQuerySource)
     ) {
@@ -70,7 +74,7 @@ export function useSqlColumnProfileState({
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setProfileState((prev) => (prev?.responseKey === active.responseKey ? null : prev));
     }
-  }, [canProfile, profileQuerySource, responseKey]);
+  }, [canProfile, isExecuting, profileQuerySource, responseKey]);
 
   useEffect(
     () => () => {
