@@ -50,6 +50,14 @@ describe('hostPaths', () => {
     );
   });
 
+  it('still scrubs a path followed by an encoded separator, space, quote, colon, query or fragment', () => {
+    const scrubber = createHostPathScrubber([{ from: '/Users/me', to: '<home>' }]);
+    for (const escape of ['%2F', '%2f', '%5C', '%20', '%09', '%22', '%27', '%3A', '%3F', '%23']) {
+      expect(scrubber.scrub(`file:///Users/me${escape}secret`)).toBe(`<home>${escape}secret`);
+    }
+    expect(scrubber.scrub('/Users/me%41x /Users/me%C3%A9')).toBe('/Users/me%41x /Users/me%C3%A9');
+  });
+
   it('respects caseInsensitive option', () => {
     const insensitive = createHostPathScrubber(
       [{ from: '/Users/Alice/Repo', to: '<workspace>' }],

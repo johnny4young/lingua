@@ -13,7 +13,9 @@ export interface HostPathScrubberOptions {
 }
 
 // A match must end a path segment, so `/Users/me` never rewrites part of `/Users/meghan`.
-const SEGMENT_BOUNDARY = '(?![\\p{L}\\p{N}_~-]|\\.[\\p{L}\\p{N}_-]|%[0-9A-Fa-f]{2})';
+// Only escapes of name characters (alphanumerics, `-`, `_`, `~`, non-ASCII bytes) continue a segment.
+const ENCODED_NAME_CHAR = '%(?:2[Dd]|3[0-9]|[46][1-9A-Fa-f]|[57][0-9Aa]|5[Ff]|7[Ee]|[89A-Fa-f][0-9A-Fa-f])';
+const SEGMENT_BOUNDARY = `(?![\\p{L}\\p{N}_~-]|\\.[\\p{L}\\p{N}_-]|${ENCODED_NAME_CHAR})`;
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
