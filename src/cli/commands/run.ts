@@ -133,6 +133,19 @@ export async function runTargetCommand(args: RunTargetArgs, io: CliIo): Promise<
           CLI_EXIT_CODES.userInputError
         );
       }
+      // Same inode covers the same path, a symlinked target, and hard links to the source.
+      if (
+        path.resolve(args.saveCapsulePath) === absoluteTarget ||
+        (existing.ino !== 0 && existing.dev === targetStat.dev && existing.ino === targetStat.ino)
+      ) {
+        return emitPreflightError(
+          args,
+          io,
+          'capsule-write-refused',
+          `Refusing to overwrite the source file being run: ${args.saveCapsulePath}`,
+          CLI_EXIT_CODES.userInputError
+        );
+      }
     } catch (error) {
       if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) {
         return emitPreflightError(
@@ -259,11 +272,18 @@ export async function runTargetCommand(args: RunTargetArgs, io: CliIo): Promise<
   });
 
   const extra: Record<string, unknown> = {};
+  let saveError: string | undefined;
   const launchFailed =
     result.reason === 'missing-runtime' ||
     result.reason === 'spawn-failed' ||
     result.reason === 'prepare-failed';
-  if (saveCapsuleTarget && args.saveCapsulePath !== undefined && !launchFailed) {
+  if (saveCapsuleTarget && args.saveCapsulePath !== undefined && launchFailed) {
+    const detail = `No capsule was saved because the run did not start (${result.reason}).`;
+    extra.saveCapsuleSkipped = { reason: 'launch-failed', detail };
+    if (!args.json && !args.quiet) {
+      io.writeStderr(`${renderCliNotice(io, args.color, `lingua run: ${detail}`, 'warning')}\n`);
+    }
+  } else if (saveCapsuleTarget && args.saveCapsulePath !== undefined) {
     const scrubber = await buildCliHostPathScrubber([
       path.dirname(saveCapsuleTarget.absoluteTarget),
       plan.cwd,
@@ -323,43 +343,46 @@ export async function runTargetCommand(args: RunTargetArgs, io: CliIo): Promise<
     });
     const serialized = `${JSON.stringify(capsule, null, 2)}\n`;
     if (utf8ByteLength(serialized) > MAX_CAPSULE_BYTES) {
-      const detail = `Serialized Run Capsule exceeds the ${MAX_CAPSULE_BYTES}-byte limit.`;
-      extra.saveCapsuleError = { reason: 'capsule-write-failed', detail };
-      emitExecution(args, io, result, extra, 'lingua run', !args.json);
-      if (!args.json && !args.quiet) {
-        io.writeStderr(`${renderCliNotice(io, args.color, `lingua run: ${detail}`, 'warning')}\n`);
+      saveError = `Serialized Run Capsule exceeds the ${MAX_CAPSULE_BYTES}-byte limit.`;
+    } else {
+      try {
+        await io.writeFile(args.saveCapsulePath, serialized);
+      } catch (error) {
+        saveError = `Could not write --save-capsule ${args.saveCapsulePath}: ${errorMessage(error)}`;
       }
-      return CLI_EXIT_CODES.userInputError;
     }
-    try {
-      await io.writeFile(args.saveCapsulePath, serialized);
-    } catch (error) {
-      const detail = `Could not write --save-capsule ${args.saveCapsulePath}: ${errorMessage(error)}`;
-      extra.saveCapsuleError = { reason: 'capsule-write-failed', detail };
-      emitExecution(args, io, result, extra, 'lingua run', !args.json);
-      if (!args.json && !args.quiet) {
-        io.writeStderr(`${renderCliNotice(io, args.color, `lingua run: ${detail}`, 'warning')}\n`);
+    if (saveError !== undefined) {
+      extra.saveCapsuleError = { reason: 'capsule-write-failed', detail: saveError };
+      // A failed save fails the command even when the program itself succeeded.
+      if (result.status === 'success') {
+        Object.assign(extra, { ok: false, reason: 'capsule-write-failed', detail: saveError });
       }
-      return CLI_EXIT_CODES.runtimeError;
-    }
-    extra.savedCapsule = {
-      path: args.saveCapsulePath,
-      capsuleId: capsule.capsuleId,
-      redaction: { version: REDACTION_VERSION, count: redactionCount },
-    };
-    if (!args.json && !args.quiet) {
-      io.writeStderr(
-        `${renderCliNotice(
-          io,
-          args.color,
-          `lingua run: saved capsule ${args.saveCapsulePath} (${capsule.capsuleId}, redactions=${redactionCount})`,
-          'success'
-        )}\n`
-      );
+    } else {
+      extra.savedCapsule = {
+        path: args.saveCapsulePath,
+        capsuleId: capsule.capsuleId,
+        redaction: { version: REDACTION_VERSION, count: redactionCount },
+      };
+      if (!args.json && !args.quiet) {
+        io.writeStderr(
+          `${renderCliNotice(
+            io,
+            args.color,
+            `lingua run: saved capsule ${args.saveCapsulePath} (${capsule.capsuleId}, redactions=${redactionCount})`,
+            'success'
+          )}\n`
+        );
+      }
     }
   }
 
   emitExecution(args, io, result, extra, 'lingua run', !args.json);
+  if (saveError !== undefined) {
+    if (!args.json) {
+      emitCliFailure(io, args, { label: 'lingua run', reason: 'capsule-write-failed', detail: saveError });
+    }
+    return CLI_EXIT_CODES.runtimeError;
+  }
   if (result.status === 'success') return CLI_EXIT_CODES.ok;
   if (result.reason === 'missing-runtime') return CLI_EXIT_CODES.unsupportedCapability;
   return CLI_EXIT_CODES.runtimeError;

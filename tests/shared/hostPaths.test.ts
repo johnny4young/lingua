@@ -37,6 +37,19 @@ describe('hostPaths', () => {
     );
   });
 
+  it('only scrubs whole path segments', () => {
+    const scrubber = createHostPathScrubber([
+      { from: '/Users/me', to: '<home>' },
+      { from: 'C:\\Users\\me', to: '<home>' },
+    ]);
+    expect(scrubber.scrub('/Users/meghan/x /Users/me.bak /Users/me/y /Users/me. /Users/me')).toBe(
+      '/Users/meghan/x /Users/me.bak <home>/y <home>. <home>'
+    );
+    expect(scrubber.scrub('C:\\Users\\meghan C:\\Users\\me\\a C:\\\\Users\\\\me\\\\a')).toBe(
+      'C:\\Users\\meghan <home>\\a <home>\\\\a'
+    );
+  });
+
   it('respects caseInsensitive option', () => {
     const insensitive = createHostPathScrubber(
       [{ from: '/Users/Alice/Repo', to: '<workspace>' }],

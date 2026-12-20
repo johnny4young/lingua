@@ -178,6 +178,8 @@ function emitDiffResult(
     stderrDiff: StreamLineDiff;
     redactionCount: number;
     extraTruncatedFields?: readonly string[];
+    /** Capsule streams that were omitted or truncated when recorded, distinct from diff budget truncation. */
+    incompleteFields?: readonly string[];
     exitCodeOverride?: CliExitCode;
     reason?: string;
     detail?: string;
@@ -241,6 +243,9 @@ function emitDiffResult(
           omittedHunks: stderrPack.omittedHunks,
         },
       },
+      ...(payload.incompleteFields && payload.incompleteFields.length > 0
+        ? { incompleteFields: [...payload.incompleteFields] }
+        : {}),
       ...(payload.reason ? { reason: payload.reason } : {}),
       ...(payload.detail ? { detail: payload.detail } : {}),
     },
@@ -376,30 +381,29 @@ export async function runDiffCapsuleCommand(
     const candErr = scrubStream(candidate.result.stderr ?? '', scrubber);
     const redactionCount = baseOut.redactions + candOut.redactions + baseErr.redactions + candErr.redactions;
 
-    const stdoutIncomplete =
-      streamOmittedInCapsule(baseline, 'stdout') || streamOmittedInCapsule(candidate, 'stdout');
-    const stderrIncomplete =
-      streamOmittedInCapsule(baseline, 'stderr') || streamOmittedInCapsule(candidate, 'stderr');
+    const incompleteFields = [
+      ...(streamOmittedInCapsule(baseline, 'stdout') ? ['baseline.stdout'] : []),
+      ...(streamOmittedInCapsule(baseline, 'stderr') ? ['baseline.stderr'] : []),
+      ...(streamOmittedInCapsule(candidate, 'stdout') ? ['candidate.stdout'] : []),
+      ...(streamOmittedInCapsule(candidate, 'stderr') ? ['candidate.stderr'] : []),
+    ];
     const statusNonDeterministic =
       baseline.result.status === 'timeout' ||
       baseline.result.status === 'stopped' ||
       candidate.result.status === 'timeout' ||
       candidate.result.status === 'stopped';
     const statusMatch = baseline.result.status === candidate.result.status;
+    // Compare the scrubbed streams, like --target mode, so host-path or secret-only differences match.
     const errorMessageMatch =
       statusMatch && baseline.result.status !== 'success'
-        ? (baseline.result.errorMessage ?? '') === (candidate.result.errorMessage ?? '')
+        ? scrubStream(baseline.result.errorMessage ?? '', scrubber).text ===
+          scrubStream(candidate.result.errorMessage ?? '', scrubber).text
         : true;
-    const stdoutMatch = (baseline.result.stdout ?? '') === (candidate.result.stdout ?? '');
-    const stderrMatch = (baseline.result.stderr ?? '') === (candidate.result.stderr ?? '');
+    const stdoutMatch = baseOut.text === candOut.text;
+    const stderrMatch = baseErr.text === candErr.text;
     const matches = statusMatch && errorMessageMatch && stdoutMatch && stderrMatch;
-    const inconclusive = stdoutIncomplete || stderrIncomplete || statusNonDeterministic;
+    const inconclusive = incompleteFields.length > 0 || statusNonDeterministic;
     const verdict: DiffVerdict = inconclusive ? 'inconclusive' : matches ? 'same' : 'changed';
-
-    const truncatedFields = [
-      ...(stdoutIncomplete ? ['diff.stdout'] : []),
-      ...(stderrIncomplete ? ['diff.stderr'] : []),
-    ];
 
     return emitDiffResult(args, io, {
       mode: 'capsule-pair',
@@ -418,7 +422,7 @@ export async function runDiffCapsuleCommand(
       stdoutDiff: computeLineDiff(baseOut.text, candOut.text),
       stderrDiff: computeLineDiff(baseErr.text, candErr.text),
       redactionCount,
-      extraTruncatedFields: truncatedFields,
+      incompleteFields,
       ...(inconclusive
         ? {
             reason: statusNonDeterministic ? 'non-deterministic-status' : 'incomplete-baseline',

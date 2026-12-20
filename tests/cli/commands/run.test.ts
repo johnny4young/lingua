@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-import { lstat, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -267,5 +267,68 @@ describe('lingua run command', () => {
     ).toBe(CLI_EXIT_CODES.userInputError);
     expect(JSON.parse(linkResult.state.stdout)).toMatchObject({ ok: false, reason: 'capsule-write-refused' });
     expect(await readFile(realOut, 'utf8')).toBe('{}');
+  });
+
+  it('refuses --save-capsule onto the source file itself or a hard link to it', async () => {
+    const source = 'console.log("keep me")';
+    const script = await writeScript(source);
+    const hardLink = path.join(path.dirname(script), 'alias.js');
+    await link(script, hardLink);
+    for (const destination of [script, hardLink]) {
+      const { io, state } = createFakeIo();
+      expect(
+        await runTargetCommand(
+          { target: script, saveCapsulePath: destination, env: [], programArgs: [], json: true, quiet: false },
+          io
+        )
+      ).toBe(CLI_EXIT_CODES.userInputError);
+      expect(JSON.parse(state.stdout)).toMatchObject({ ok: false, reason: 'capsule-write-refused' });
+      expect(state.writtenFiles[destination]).toBeUndefined();
+    }
+    expect(await readFile(script, 'utf8')).toBe(source);
+  });
+
+  it('fails the envelope and exits 2 when a successful run cannot save its capsule', async () => {
+    const script = await writeScript('console.log("ok")');
+    const outPath = path.join(path.dirname(script), 'out.capsule.json');
+    const writeFileError = Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+    const { io, state } = createFakeIo({ writeFileError });
+    const code = await runTargetCommand(
+      { target: script, saveCapsulePath: outPath, env: [], programArgs: [], json: true, quiet: false },
+      io
+    );
+    expect(code).toBe(CLI_EXIT_CODES.runtimeError);
+    const parsed = JSON.parse(state.stdout);
+    expect(parsed).toMatchObject({
+      ok: false,
+      reason: 'capsule-write-failed',
+      saveCapsuleError: { reason: 'capsule-write-failed' },
+      run: { status: 'success' },
+    });
+    expect(parsed.savedCapsule).toBeUndefined();
+  });
+
+  it('reports a skipped capsule save when the runtime never launches', async () => {
+    const script = await writeScript('print("hello")', 'lua');
+    const outPath = path.join(path.dirname(script), 'out.capsule.json');
+    const { io, state } = createFakeIo();
+    const originalPath = process.env.PATH;
+    process.env.PATH = '/nonexistent-lingua-path';
+    let code;
+    try {
+      code = await runTargetCommand(
+        { target: script, saveCapsulePath: outPath, env: [], programArgs: [], json: true, quiet: false },
+        io
+      );
+    } finally {
+      process.env.PATH = originalPath;
+    }
+    expect(code).toBe(CLI_EXIT_CODES.unsupportedCapability);
+    expect(JSON.parse(state.stdout)).toMatchObject({
+      ok: false,
+      reason: 'missing-runtime',
+      saveCapsuleSkipped: { reason: 'launch-failed' },
+    });
+    expect(state.writtenFiles[outPath]).toBeUndefined();
   });
 });

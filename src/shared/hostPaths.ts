@@ -12,6 +12,9 @@ export interface HostPathScrubberOptions {
   readonly caseInsensitive?: boolean;
 }
 
+// A match must end a path segment, so `/Users/me` never rewrites part of `/Users/meghan`.
+const SEGMENT_BOUNDARY = '(?![\\p{L}\\p{N}_~-]|\\.[\\p{L}\\p{N}_-]|%[0-9A-Fa-f]{2})';
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -61,12 +64,12 @@ export function expandHostPathVariants(from: string, to: string): Array<{ from: 
   return [...variants].filter(entry => entry.length > 1).map(entry => ({ from: entry, to }));
 }
 
-/** Build a longest-first host-path scrubber so project roots win over parent directories. */
+/** Build a longest-first host-path scrubber (whole path segments only) so project roots win over parent directories. */
 export function createHostPathScrubber(
   mappings: readonly HostPathMapping[],
   options: HostPathScrubberOptions = {}
 ): { scrub(text: string): string } {
-  const flags = options.caseInsensitive ? 'gi' : 'g';
+  const flags = options.caseInsensitive ? 'giu' : 'gu';
   const expanded = mappings.flatMap(entry => expandHostPathVariants(entry.from, entry.to));
   const seen = new Set<string>();
   const compiled = expanded
@@ -77,7 +80,13 @@ export function createHostPathScrubber(
       seen.add(key);
       return true;
     })
-    .map(entry => ({ pattern: new RegExp(escapeRegExp(entry.from), flags), to: entry.to }));
+    .map(entry => ({
+      pattern: new RegExp(
+        `${escapeRegExp(entry.from)}${/[/\\]$/u.test(entry.from) ? '' : SEGMENT_BOUNDARY}`,
+        flags
+      ),
+      to: entry.to,
+    }));
   return {
     scrub(text: string): string {
       return compiled.reduce((result, entry) => result.replace(entry.pattern, () => entry.to), text);

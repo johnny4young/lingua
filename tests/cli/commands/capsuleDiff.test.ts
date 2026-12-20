@@ -197,6 +197,22 @@ describe('lingua capsule diff command', () => {
     expect(JSON.parse(state.stdout)).toMatchObject({ ok: false, reason: 'content-hash-mismatch' });
   });
 
+  it('treats capsule-pair streams that differ only by host path as the same', async () => {
+    const base = await makeCapsuleJson({ capsuleId: 'hp-a', stdout: `${os.homedir()}/project/out.txt\n` });
+    const cand = await makeCapsuleJson({ capsuleId: 'hp-b', stdout: '<home>/project/out.txt\n' });
+    const { io, state } = createFakeIo({ files: { '/hp-a.json': base, '/hp-b.json': cand } });
+    const code = await runDiffCapsuleCommand(
+      { baselinePath: '/hp-a.json', candidatePath: '/hp-b.json', env: [], json: true, quiet: false },
+      io
+    );
+    expect(code).toBe(CLI_EXIT_CODES.ok);
+    expect(JSON.parse(state.stdout)).toMatchObject({
+      status: 'same',
+      comparison: { matches: true, stdout: true },
+      diff: { stdout: { matches: true, hunks: [] } },
+    });
+  });
+
   it('redacts multi-line PEM private keys before diffing and returns inconclusive on omitted streams', async () => {
     const pemHeader = ['-----BEGIN', 'PRIVATE', 'KEY-----'].join(' ');
     const pemFooter = ['-----END', 'PRIVATE', 'KEY-----'].join(' ');
@@ -210,7 +226,8 @@ describe('lingua capsule diff command', () => {
       { baselinePath: '/a.json', candidatePath: '/b.json', env: [], json: true, quiet: false },
       pemIo.io
     );
-    expect(pemCode).toBe(CLI_EXIT_CODES.verificationFailed);
+    // Both keys redact to the same placeholder, so a secret-only difference is not drift.
+    expect(pemCode).toBe(CLI_EXIT_CODES.ok);
     expect(pemIo.state.stdout).not.toContain(keyBody);
 
     const omittedA = JSON.parse(await makeCapsuleJson({ capsuleId: 'om-a', stdout: 'same' }));
@@ -224,7 +241,15 @@ describe('lingua capsule diff command', () => {
       omIo.io
     );
     expect(omCode).toBe(CLI_EXIT_CODES.verificationInconclusive);
-    expect(JSON.parse(omIo.state.stdout)).toMatchObject({ ok: false, status: 'inconclusive' });
+    const omParsed = JSON.parse(omIo.state.stdout);
+    expect(omParsed).toMatchObject({
+      ok: false,
+      status: 'inconclusive',
+      truncated: false,
+      incompleteFields: ['baseline.stdout'],
+      budget: { truncated: false },
+    });
+    expect(omParsed.truncatedFields).toBeUndefined();
 
     const xorIo = createFakeIo();
     expect(
