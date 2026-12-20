@@ -56,6 +56,7 @@ interface Engine {
   /** Canonical path of `paths.files` so error scrubbing strips DuckDB 2.0 realpath-resolved prefixes too. */
   realFilesDir: string;
   connections: Map<string, Connection>;
+  pendingConnects: Set<Promise<unknown>>;
   /** Bytes of each registered file, against the engine's quota. */
   files: Map<string, number>;
 }
@@ -238,6 +239,8 @@ export function createSqlLocalEngine(load: () => Promise<NodeApi>, readPointer?:
   const filesDirOf = (connection: Connection) => filesDirsFor(engines.get(connection.engineId));
   // Opens, terminations and releases run one at a time, so two opens never both claim the database file.
   let lifecycle: Promise<unknown> = Promise.resolve();
+  let disposed = false;
+  let disposing: Promise<void> | null = null;
   const serially = <T>(work: () => Promise<T>): Promise<T> => {
     const next = lifecycle.then(work, work);
     lifecycle = next.catch(() => undefined);
@@ -304,6 +307,9 @@ export function createSqlLocalEngine(load: () => Promise<NodeApi>, readPointer?:
 
   async function closeEngine(engine: Engine): Promise<void> {
     if (!engines.delete(engine.id)) return;
+    if (engine.pendingConnects.size > 0) {
+      await Promise.allSettled([...engine.pendingConnects]);
+    }
     await Promise.all([...engine.connections.values()].map(closeConnection));
     try {
       engine.instance.closeSync();
@@ -318,10 +324,12 @@ export function createSqlLocalEngine(load: () => Promise<NodeApi>, readPointer?:
   }
 
   async function open(owner: number, persist: boolean, paths: LocalPaths): Promise<SqlLocalOpened> {
+    if (disposed) throw gone();
     await releaseOwner(owner);
     const { DuckDBInstance } = await load();
     await Promise.all([freshFolder(paths.files), freshFolder(paths.temp)]);
     const realFilesDir = await realpath(paths.files).catch(() => paths.files);
+    if (disposed) throw gone();
     const config = {
       autoinstall_known_extensions: 'false',
       autoload_known_extensions: 'false',
@@ -366,7 +374,17 @@ export function createSqlLocalEngine(load: () => Promise<NodeApi>, readPointer?:
     } finally {
       setup.closeSync();
     }
-    const engine: Engine = { id: randomUUID(), owner, instance, persistent: storageMode === 'opfs', paths, realFilesDir, connections: new Map(), files: new Map() };
+    const engine: Engine = {
+      id: randomUUID(),
+      owner,
+      instance,
+      persistent: storageMode === 'opfs',
+      paths,
+      realFilesDir,
+      connections: new Map(),
+      pendingConnects: new Set(),
+      files: new Map(),
+    };
     engines.set(engine.id, engine);
     return {
       engineId: engine.id,
@@ -378,11 +396,20 @@ export function createSqlLocalEngine(load: () => Promise<NodeApi>, readPointer?:
   }
 
   async function connect(owner: number, engineId: string): Promise<string> {
+    if (disposed) throw gone();
     const engine = engineFor(owner, engineId);
     if (engine.connections.size >= SQL_LOCAL_MAX_CONNECTIONS) throw new LocalError('Too many open SQL connections.');
-    const entry: Connection = { id: randomUUID(), engineId, connection: await engine.instance.connect(), stream: null, queue: Promise.resolve() };
+    const connecting = engine.instance.connect();
+    engine.pendingConnects.add(connecting);
+    let rawConnection: DuckDBConnection;
+    try {
+      rawConnection = await connecting;
+    } finally {
+      engine.pendingConnects.delete(connecting);
+    }
+    const entry: Connection = { id: randomUUID(), engineId, connection: rawConnection, stream: null, queue: Promise.resolve() };
     // The engine may have closed while DuckDB connected.
-    if (!engines.has(engineId)) {
+    if (disposed || !engines.has(engineId)) {
       entry.connection.closeSync();
       throw gone();
     }
@@ -584,11 +611,13 @@ export function createSqlLocalEngine(load: () => Promise<NodeApi>, readPointer?:
         await serially(() => releaseOwner(request.owner));
         return null;
       case 'dispose':
-        await serially(() => dispose());
+        await dispose();
         return null;
       case 'clear-database':
-        if ([...engines.values()].some(engine => engine.persistent)) throw new LocalError('The SQL database is in use.');
-        await Promise.all([unlink(request.database), unlink(`${request.database}.wal`)].map(removal => removal.catch(() => undefined)));
+        await serially(async () => {
+          if ([...engines.values()].some(engine => engine.persistent)) throw new LocalError('The SQL database is in use.');
+          await Promise.all([unlink(request.database), unlink(`${request.database}.wal`)].map(removal => removal.catch(() => undefined)));
+        });
         return null;
       case 'database-bytes':
         try {
@@ -599,8 +628,12 @@ export function createSqlLocalEngine(load: () => Promise<NodeApi>, readPointer?:
     }
   }
 
-  async function dispose(): Promise<void> {
-    await Promise.all([...engines.values()].map(closeEngine));
+  function dispose(): Promise<void> {
+    disposed = true;
+    disposing ??= serially(async () => {
+      await Promise.all([...engines.values()].map(closeEngine));
+    });
+    return disposing;
   }
 
   /** One operation as data; a failure throws `SqlHostError` with the folders taken out of its message. */

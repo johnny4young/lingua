@@ -78,11 +78,41 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
   const streams = new Map<string, OpenStream>();
   /** Maps `${owner}\0${connectionId}` to its owning `engineId` so terminate closes only that engine's streams. */
   const connectionEngines = new Map<string, string>();
+  const connectionGenerations = new Map<string, number>();
+  const ownerGenerations = new Map<number, number>();
+  const pendingOwnerOps = new Map<number, number>();
+  const pendingConnStreams = new Map<string, number>();
+  let disposed = false;
   const connectionKey = (owner: number, connectionId: string) => `${owner}\0${connectionId}`;
+  const bumpConnectionGen = (key: string): number => {
+    const next = (connectionGenerations.get(key) ?? 0) + 1;
+    connectionGenerations.set(key, next);
+    return next;
+  };
+  const trackOwnerOp = (owner: number, delta: 1 | -1) => {
+    const next = (pendingOwnerOps.get(owner) ?? 0) + delta;
+    if (next <= 0) {
+      pendingOwnerOps.delete(owner);
+      if (!hosts.has(owner) && !stopping.has(owner)) ownerGenerations.delete(owner);
+    } else {
+      pendingOwnerOps.set(owner, next);
+    }
+  };
+  const trackConnStream = (connKey: string, delta: 1 | -1) => {
+    const next = (pendingConnStreams.get(connKey) ?? 0) + delta;
+    if (next <= 0) {
+      pendingConnStreams.delete(connKey);
+      if (!connectionEngines.has(connKey)) connectionGenerations.delete(connKey);
+    } else {
+      pendingConnStreams.set(connKey, next);
+    }
+  };
   /** The window whose engine holds the database file; one at a time, as a second WASM tab. */
   let persistentOwner: number | null = null;
   /** Set while that window's open is in flight, before its process runs. */
   let claiming: number | null = null;
+  /** Set while the persistent owner's engine/process is closing its database checkpoint. */
+  let persistentReleasing: Promise<void> | null = null;
 
   /** Optional read-only folder approved by main for each window's zero-copy Local SQL scans. */
   const mountedFolders = new Map<number, { path: string; realPath: string; name: string }>();
@@ -122,12 +152,20 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
 
   async function call<T>(owner: number, ask: (host: SqlLocalHost) => Promise<T>): Promise<SqlLocalReply<T>> {
     if (!deps.available()) return unavailable;
+    if (disposed) return failure(new SqlHostError(engineGone()));
+    const startOwnerGen = ownerGenerations.get(owner) ?? 0;
+    trackOwnerOp(owner, 1);
     try {
       await swept;
       await stopping.get(owner);
+      if (disposed || (ownerGenerations.get(owner) ?? 0) !== startOwnerGen) {
+        return failure(new SqlHostError(engineGone()));
+      }
       return { ok: true, value: await settle(ask(hostFor(owner)), () => engineGone()) };
     } catch (error) {
       return failure(error);
+    } finally {
+      trackOwnerOp(owner, -1);
     }
   }
 
@@ -155,23 +193,39 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
   }
 
   function forget(owner: number): void {
+    if (pendingOwnerOps.has(owner)) {
+      ownerGenerations.set(owner, (ownerGenerations.get(owner) ?? 0) + 1);
+    } else {
+      ownerGenerations.delete(owner);
+    }
     closeStreamsOf(owner);
     const prefix = `${owner}\0`;
     for (const key of connectionEngines.keys()) if (key.startsWith(prefix)) connectionEngines.delete(key);
+    for (const key of connectionGenerations.keys()) {
+      if (key.startsWith(prefix) && !pendingConnStreams.has(key)) connectionGenerations.delete(key);
+    }
     for (const [engineId, holder] of owners) if (holder === owner) owners.delete(engineId);
     if (persistentOwner === owner) persistentOwner = null;
     if (claiming === owner) claiming = null;
   }
 
   function release(owner: number): Promise<void> {
+    const heldFile = persistentOwner === owner;
     forget(owner);
     const host = hosts.get(owner);
     if (!host) return stopping.get(owner) ?? Promise.resolve();
     hosts.delete(owner);
     const done = (stopping.get(owner) ?? Promise.resolve()).then(() => shutdown(owner, host));
     stopping.set(owner, done);
+    if (heldFile) {
+      const waitFile = done.catch(() => undefined).finally(() => {
+        if (persistentReleasing === waitFile) persistentReleasing = null;
+      });
+      persistentReleasing = waitFile;
+    }
     void done.finally(() => {
       if (stopping.get(owner) === done) stopping.delete(owner);
+      if (!pendingOwnerOps.has(owner) && !hosts.has(owner)) ownerGenerations.delete(owner);
     });
     return done;
   }
@@ -180,12 +234,23 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
     status: (): SqlLocalStatus => ({ available: deps.available(), ...(version ? { version } : {}) }),
 
     async open(owner: number, persist: boolean): Promise<SqlLocalReply<SqlLocalOpened>> {
+      const heldBySelf = persistentOwner === owner && hosts.has(owner);
+      if (heldBySelf) {
+        // Re-opening the same owner: its existing persistent engine is released inside `engine.open(releaseOwner)`.
+        persistentOwner = null;
+      }
       forget(owner);
+      const startOwnerGen = ownerGenerations.get(owner) ?? 0;
+      if (persist && persistentReleasing) await persistentReleasing;
       // Claimed before the await, so two windows opening at once never both ask for the file.
       const claims = persist && holder() === null;
       if (claims) persistentOwner = claiming = owner;
       const reply = await call<SqlLocalOpened>(owner, host => host.call('open', [owner, claims, pathsFor(owner)]));
       if (claims && claiming === owner) claiming = null;
+      if (disposed || (ownerGenerations.get(owner) ?? 0) !== startOwnerGen) {
+        if (claims && persistentOwner === owner) persistentOwner = null;
+        return failure(new SqlHostError(engineGone()));
+      }
       if (claims && persistentOwner === owner && !(reply.ok && reply.value.storageMode === 'opfs')) persistentOwner = null;
       if (reply.ok) {
         version = reply.value.version;
@@ -194,29 +259,80 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
       return reply;
     },
     async connect(owner: number, engineId: string): Promise<SqlLocalReply<string>> {
+      const startOwnerGen = ownerGenerations.get(owner) ?? 0;
       const reply = await call<string>(owner, host => host.call('connect', [owner, engineId]));
-      if (reply.ok) connectionEngines.set(connectionKey(owner, reply.value), engineId);
+      if (reply.ok) {
+        if (disposed || (ownerGenerations.get(owner) ?? 0) !== startOwnerGen || owners.get(engineId) !== owner) {
+          const liveHost = hosts.get(owner);
+          if (liveHost && isRunning(liveHost)) {
+            void liveHost.call('closeConnection', [owner, reply.value]).catch(() => undefined);
+          }
+          return failure(new SqlHostError(engineGone()));
+        }
+        connectionEngines.set(connectionKey(owner, reply.value), engineId);
+      }
       return reply;
     },
     query(owner: number, connectionId: string, sql: string): Promise<SqlLocalReply<SqlLocalQueryResult>> {
       // A new statement ends the connection's open result, as it does in DuckDB.
+      const connKey = connectionKey(owner, connectionId);
+      if (pendingConnStreams.has(connKey)) bumpConnectionGen(connKey);
       closeStreamsOf(owner, { connectionId });
       return call(owner, host => host.call('query', [owner, connectionId, sql]));
     },
 
     async stream(owner: number, connectionId: string, sql: string): Promise<SqlLocalReply<SqlLocalStreamOpened>> {
+      const connKey = connectionKey(owner, connectionId);
+      const streamGen = bumpConnectionGen(connKey);
+      const startOwnerGen = ownerGenerations.get(owner) ?? 0;
+      const startEngineId = connectionEngines.get(connKey);
       closeStreamsOf(owner, { connectionId });
       if (!deps.available()) return unavailable;
+      if (disposed) return failure(new SqlHostError(engineGone()));
+      trackOwnerOp(owner, 1);
+      trackConnStream(connKey, 1);
       let items: AsyncIterator<LocalStreamItem> | undefined;
       try {
         await swept;
         await stopping.get(owner);
-        items = hostFor(owner).stream('rows', [owner, connectionId, sql])[Symbol.asyncIterator]();
+        if (
+          disposed ||
+          (ownerGenerations.get(owner) ?? 0) !== startOwnerGen ||
+          connectionGenerations.get(connKey) !== streamGen ||
+          (startEngineId !== undefined &&
+            (owners.get(startEngineId) !== owner || connectionEngines.get(connKey) !== startEngineId))
+        ) {
+          return {
+            ok: false,
+            error: !disposed && isRunning(hosts.get(owner)) ? { message: RESULT_CLOSED_MESSAGE } : engineGone(),
+          };
+        }
+        const host = hostFor(owner);
+        items = host.stream('rows', [owner, connectionId, sql])[Symbol.asyncIterator]();
         const first = await items.next();
+        const invalidated =
+          disposed ||
+          (ownerGenerations.get(owner) ?? 0) !== startOwnerGen ||
+          connectionGenerations.get(connKey) !== streamGen ||
+          hosts.get(owner) !== host ||
+          !isRunning(host) ||
+          (startEngineId !== undefined &&
+            (owners.get(startEngineId) !== owner || connectionEngines.get(connKey) !== startEngineId));
+        if (invalidated) {
+          void items.return?.().catch(() => undefined);
+          return {
+            ok: false,
+            error: !disposed && isRunning(hosts.get(owner)) ? { message: RESULT_CLOSED_MESSAGE } : engineGone(),
+          };
+        }
         if (!first.done && 'columns' in first.value) {
           const streamId = randomUUID();
-          const engineId = connectionEngines.get(connectionKey(owner, connectionId));
-          streams.set(streamId, { owner, connectionId, ...(engineId ? { engineId } : {}), items });
+          streams.set(streamId, {
+            owner,
+            connectionId,
+            ...(startEngineId !== undefined ? { engineId: startEngineId } : {}),
+            items,
+          });
           return { ok: true, value: { streamId, columns: first.value.columns } };
         }
         // An unread failure keeps the stream pending in the supervisor and the host.
@@ -226,6 +342,9 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
       } catch (error) {
         void items?.return?.().catch(() => undefined);
         return failure(isHostError(error) ? new SqlHostError(engineGone()) : error);
+      } finally {
+        trackConnStream(connKey, -1);
+        trackOwnerOp(owner, -1);
       }
     },
 
@@ -253,8 +372,11 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
 
     cancel: (owner: number, connectionId: string) => call<boolean>(owner, host => host.call('cancel', [owner, connectionId])),
     closeConnection(owner: number, connectionId: string): Promise<SqlLocalReply<null>> {
+      const connKey = connectionKey(owner, connectionId);
       closeStreamsOf(owner, { connectionId });
-      connectionEngines.delete(connectionKey(owner, connectionId));
+      connectionEngines.delete(connKey);
+      if (pendingConnStreams.has(connKey)) bumpConnectionGen(connKey);
+      else connectionGenerations.delete(connKey);
       return call(owner, host => host.call('closeConnection', [owner, connectionId]));
     },
     registerFile: (owner: number, engineId: string, name: string, bytes: Uint8Array) =>
@@ -268,19 +390,37 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
       if (owners.get(engineId) !== owner) return { ok: true, value: null };
       owners.delete(engineId);
       for (const [key, mappedEngineId] of connectionEngines) {
-        if (mappedEngineId === engineId && key.startsWith(`${owner}\0`)) connectionEngines.delete(key);
+        if (mappedEngineId === engineId && key.startsWith(`${owner}\0`)) {
+          connectionEngines.delete(key);
+          if (pendingConnStreams.has(key)) bumpConnectionGen(key);
+          else connectionGenerations.delete(key);
+        }
       }
-      if (persistentOwner === owner) persistentOwner = null;
+      const heldFile = persistentOwner === owner;
+      if (heldFile) persistentOwner = null;
       const host = hosts.get(owner);
       if (!host || !isRunning(host)) return { ok: true, value: null };
       // A statement that ignored Cancel holds a DuckDB thread; only a new process frees it.
       if (force) {
         closeStreamsOf(owner);
-        void host.kill();
+        const killed = host.kill().catch(() => undefined);
+        if (heldFile) {
+          const waitFile = killed.finally(() => {
+            if (persistentReleasing === waitFile) persistentReleasing = null;
+          });
+          persistentReleasing = waitFile;
+        }
         return { ok: true, value: null };
       }
       closeStreamsOf(owner, { engineId });
-      return call<null>(owner, host => host.call('terminate', [owner, engineId]));
+      const terminated = call<null>(owner, host => host.call('terminate', [owner, engineId]));
+      if (heldFile) {
+        const waitFile = terminated.then(() => undefined, () => undefined).finally(() => {
+          if (persistentReleasing === waitFile) persistentReleasing = null;
+        });
+        persistentReleasing = waitFile;
+      }
+      return terminated;
     },
 
     /** The renderer reloaded, navigated or closed: its process, engine and files go with it. */
@@ -310,6 +450,7 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
     },
 
     async clearDatabase(): Promise<SqlLocalReply<null>> {
+      if (persistentReleasing) await persistentReleasing;
       // The process holding the file answers, refusing while its engine is open.
       const owner = holder();
       if (owner !== null) return call<null>(owner, host => host.call('clearDatabase', [database]));
@@ -331,7 +472,9 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
     },
 
     async dispose(): Promise<void> {
-      await Promise.all([...hosts.keys()].map(release));
+      disposed = true;
+      const toStop = new Set([...hosts.keys(), ...stopping.keys()]);
+      await Promise.all([...toStop].map(release));
     },
   };
 }
