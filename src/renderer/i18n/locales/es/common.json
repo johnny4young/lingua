@@ -3751,6 +3751,7 @@
   "sqlWorkspace.response.rowCount_other": "{{formatted}} filas",
   "sqlWorkspace.profile.title": "Perfil de columnas",
   "sqlWorkspace.profile.loading": "Analizando columnas…",
+  "sqlWorkspace.profile.cancelled": "Análisis de columnas cancelado.",
   "sqlWorkspace.profile.error": "No se pudo analizar esta consulta.",
   "sqlWorkspace.profile.retry": "Intentar de nuevo",
   "sqlWorkspace.profile.empty": "Este resultado no tiene columnas para analizar.",

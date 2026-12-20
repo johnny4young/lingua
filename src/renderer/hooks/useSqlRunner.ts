@@ -459,6 +459,8 @@ export function useSqlRunner({ timeoutMs, onBeforeRun, canStartRun, onSchemaChan
       setRunState({ isRestarting: false });
     }
   }, [onSchemaChanged]);
+  /** For side queries such as Profile whose stop DuckDB ignored: shows the same restart offer. */
+  const markStuck = useCallback(() => setRunState({ stuck: true }), []);
   const setView = useCallback((next: SqlResultView | null) => setRunState({ view: next }), []);
 
   // Reads the next rows of the open stream; the window already read counts toward the session cap.
@@ -531,6 +533,7 @@ export function useSqlRunner({ timeoutMs, onBeforeRun, canStartRun, onSchemaChan
     },
     dismissPassword: () => setRunState({ passwordPrompt: null }),
     stuck,
+    markStuck,
     isRestarting,
     restartEngine,
   };

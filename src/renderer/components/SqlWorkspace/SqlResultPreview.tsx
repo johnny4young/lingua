@@ -8,10 +8,7 @@
 import { AlertTriangle, ArrowLeft, Bookmark, Hash, Loader2 } from 'lucide-react';
 import { useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  buildColumnProfileQuery,
-  type SqlColumnProfileOutcome,
-} from '../../runtime/sqlColumnProfile';
+import type { SqlColumnProfileOutcome } from '../../runtime/sqlColumnProfile';
 import type { SqlResponseV1 } from '../../../shared/sqlWorkspace';
 import type { SqlStatementPosition } from './SqlQueryEditor';
 import { arrowTypeToDuckDb } from '../../../shared/sqlTypeNames';
@@ -38,6 +35,7 @@ import { resultInstruments } from './sqlColumnInstruments';
 import { SqlResultHeader } from './SqlResultHeader';
 import { SqlValueViewer } from './SqlValueViewer';
 import { DEFAULT_EXPORT_OPTIONS, serializeRows } from './sqlResultExport';
+import { useSqlColumnProfileState } from './useSqlColumnProfileState';
 import { useSqlResultPaneLayout } from './useSqlResultPaneLayout';
 
 /** Where the rows on screen came from: an editor run, or a table opened from the Explorer. */
@@ -84,7 +82,7 @@ export interface SqlResultPreviewProps {
   /** The name a snippet of the grid's SQL takes. */
   snippetLabel?: string;
   /** Runs the source as a DuckDB column profile for the Profile tab. */
-  onProfileQuery?: (query: string) => Promise<SqlColumnProfileOutcome>;
+  onProfileQuery?: (query: string, signal?: AbortSignal) => Promise<SqlColumnProfileOutcome>;
   /**
    * The exact SQL behind the newest response in this session. A profile
    * must describe the rows on screen, never a later editor draft.
@@ -165,16 +163,23 @@ export function SqlResultPreview({
   const [filterOpen, setFilterOpen] = useState(filterShown);
   const filterInputRef = useRef<HTMLInputElement | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
-  const profileRequestIdRef = useRef(0);
-  const [profileState, setProfileState] = useState<{
-    responseKey: string;
-    outcome: SqlColumnProfileOutcome | null;
-  } | null>(null);
 
   // A profile belongs to one exact response; the key keeps a late answer off a newer result.
   const responseKey = response ? `${response.recordedAt}:${selectedResponseIndex}` : null;
-  const visibleProfile =
-    responseKey !== null && profileState?.responseKey === responseKey ? profileState : null;
+  const {
+    canProfile,
+    visibleProfile,
+    runProfile: handleProfile,
+    cancelProfile: handleCancelProfile,
+    dismissActiveProfile,
+  } = useSqlColumnProfileState({
+    response,
+    responseKey,
+    isExecuting,
+    selectedResponseIndex,
+    onProfileQuery,
+    profileQuerySource,
+  });
 
   // A selection belongs to one view of one response; a new run, filter or sort clears it.
   const selectionKey = `${responseKey}|${filter}|${JSON.stringify(conditions)}|${sort.column}:${sort.direction}`;
@@ -194,39 +199,6 @@ export function SqlResultPreview({
     showFilterBar();
     setSort((current) => nextSortState(current, column));
   }, [showFilterBar]);
-
-  // Memoized: stripping literals and comments walks the whole source on every keystroke otherwise.
-  const isProfileableSource = useMemo(
-    () => profileQuerySource !== undefined && buildColumnProfileQuery(profileQuerySource) !== null,
-    [profileQuerySource]
-  );
-  // The profile re-runs the source on Local DuckDB, so a saved connection's result has none.
-  const canProfile =
-    response !== null &&
-    response.status === 'success' &&
-    response.engine === undefined &&
-    selectedResponseIndex === 0 &&
-    onProfileQuery !== undefined &&
-    isProfileableSource;
-
-  const handleProfile = useCallback(async () => {
-    if (!canProfile || profileQuerySource === undefined || !onProfileQuery || responseKey === null) {
-      return;
-    }
-    const requestId = profileRequestIdRef.current + 1;
-    profileRequestIdRef.current = requestId;
-    setProfileState({ responseKey, outcome: null });
-    let outcome: SqlColumnProfileOutcome;
-    try {
-      outcome = await onProfileQuery(profileQuerySource);
-    } catch (error) {
-      outcome = {
-        status: 'sql-error',
-        errorMessage: error instanceof Error ? error.message : String(error),
-      };
-    }
-    if (profileRequestIdRef.current === requestId) setProfileState({ responseKey, outcome });
-  }, [canProfile, onProfileQuery, profileQuerySource, responseKey]);
 
   // Profile shows only once requested for this response; Chart requires rows.
   const activeTab: ResultBodyTab =
@@ -479,8 +451,11 @@ export function SqlResultPreview({
           tabs={tabs}
           activeTab={activeTab}
           onTabChange={(id) => {
+            if (id !== 'profile') dismissActiveProfile();
             setBodyTab(id as ResultBodyTab);
-            if (id === 'profile' && visibleProfile === null) void handleProfile();
+            if (id === 'profile' && (visibleProfile === null || visibleProfile.outcome?.status === 'cancelled')) {
+              void handleProfile();
+            }
           }}
           grid={
             showGridChrome && response.rows.length > 0
@@ -636,6 +611,7 @@ export function SqlResultPreview({
             outcome={visibleProfile?.outcome ?? null}
             isLoading={visibleProfile === null || visibleProfile.outcome === null}
             onRetry={() => void handleProfile()}
+            onCancel={handleCancelProfile}
           />
         </div>
       ) : activeTab === 'chart' ? (

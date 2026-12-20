@@ -23,6 +23,7 @@ The format follows Keep a Changelog and groups changes by release.
 ### Fixed
 - `lingua mcp` forwards SEP-2243 HTTP headers (`MCP-Protocol-Version`, `Mcp-Method`, and `Mcp-Name`) for MCP `2026-07-28` requests, fixing interoperability with Codex CLI `0.178+`.
 - `lingua mcp` answers MCP `2026-07-28` `subscriptions/listen` itself and sends tool list changes on that subscription, instead of forwarding it to Desktop, where the open stream stalled the bridge for 30 seconds and marked Desktop as stopped.
+- SQL Column Profile overflow resilience, cancellation, and Instant SQL Breakdown locking: `Profile` (`SUMMARIZE`) now falls back to single-scan `DOUBLE`-cast aggregates when `DECIMAL(38)` or `HUGEINT` columns overflow `HUGEINT` addition, gives the fallback a fresh query timeout budget, capped at half a timeout past the original deadline, when `SUMMARIZE` fails near its deadline instead of reporting a false timeout, and wires `AbortSignal` cancellation (with an inline `Cancel` control, calm cancelled state, automatic abort on tab switch or new query runs, and the engine restart offer when DuckDB keeps running after the stop); and Instant SQL Expression Breakdown (`runExprBreakdown`) now acquires the row-edit transaction lock during its AST rebuild query so `Commit` and breakdown previews cannot overlap.
 
 ## [2.7.0] — 2026-12-18
 
