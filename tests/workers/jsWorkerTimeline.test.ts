@@ -229,6 +229,46 @@ describe('timeline value preview', () => {
     expect(previewTimelineValue('hi')).toBe('"hi"');
   });
 
+  it('slices huge strings, error messages, and object keys before JSON serialization without splitting surrogates', () => {
+    const huge = 'x'.repeat(2_000_000);
+    const started = performance.now();
+    for (let i = 0; i < 200; i += 1) {
+      const shown = previewTimelineValue(huge);
+      expect(shown).toHaveLength(120);
+      expect(shown.startsWith('"')).toBe(true);
+      expect(shown.endsWith('…')).toBe(true);
+    }
+    expect(performance.now() - started).toBeLessThan(100);
+
+    expect(previewTimelineValue('a'.repeat(118))).toBe(`"${'a'.repeat(118)}"`);
+    expect(previewTimelineValue('a'.repeat(118))).toHaveLength(120);
+    const over = previewTimelineValue('a'.repeat(119));
+    expect(over).toHaveLength(120);
+    expect(over.endsWith('…')).toBe(true);
+
+    const emoji = previewTimelineValue(`a${'😀'.repeat(100)}`);
+    expect(emoji).toHaveLength(120);
+    expect(emoji.toLowerCase()).not.toContain('\\ud83d');
+
+    const errStarted = performance.now();
+    const errPreview = previewTimelineValue(new Error('e'.repeat(2_000_000)));
+    expect(performance.now() - errStarted).toBeLessThan(50);
+    expect(errPreview.length).toBeLessThanOrEqual(120);
+
+    const keyObj = { [`k`.repeat(2_000_000)]: 1 };
+    const keyStarted = performance.now();
+    const keyPreview = previewTimelineValue(keyObj);
+    expect(performance.now() - keyStarted).toBeLessThan(50);
+    expect(keyPreview.length).toBeLessThanOrEqual(120);
+
+    const timeline = createJsWorkerTimeline();
+    const largeLocal = 'z'.repeat(1_500_000);
+    const recStarted = performance.now();
+    for (let i = 0; i < 500; i += 1) timeline.rec(1, () => ({ text: largeLocal }));
+    expect(performance.now() - recStarted).toBeLessThan(100);
+    expect(timeline.snapshot().steps[0]!.vars[0]![1]).toHaveLength(120);
+  });
+
   it('never throws into user code, whatever the recorder is called with', () => {
     const timeline = createJsWorkerTimeline();
     expect(() => timeline.rec(() => 1, 'not a function')).not.toThrow();

@@ -20,6 +20,13 @@ function clip(text: string): string {
   return text.length > TIMELINE_VALUE_MAX_CHARS ? `${text.slice(0, TIMELINE_VALUE_MAX_CHARS - 1)}…` : text;
 }
 
+function slicePreviewString(value: string): string {
+  if (value.length <= TIMELINE_VALUE_MAX_CHARS) return value;
+  const end = value.charCodeAt(TIMELINE_VALUE_MAX_CHARS - 1);
+  const cut = end >= 0xd800 && end <= 0xdbff ? TIMELINE_VALUE_MAX_CHARS + 1 : TIMELINE_VALUE_MAX_CHARS;
+  return value.slice(0, cut);
+}
+
 /**
  * A short preview that stops once it has enough characters and never calls
  * getters or `toJSON`, so user code does not run inside the recorder.
@@ -29,7 +36,7 @@ export function previewTimelineValue(value: unknown, depth = 0): string {
     if (value === null) return 'null';
     switch (typeof value) {
       case 'string':
-        return clip(JSON.stringify(value));
+        return clip(JSON.stringify(slicePreviewString(value)));
       case 'undefined':
         return 'undefined';
       case 'function':
@@ -40,7 +47,7 @@ export function previewTimelineValue(value: unknown, depth = 0): string {
         return clip(String(value));
     }
     if (value instanceof Date) return Number.isNaN(value.getTime()) ? 'Invalid Date' : value.toISOString();
-    if (value instanceof Error) return clip(`${value.name}: ${value.message}`);
+    if (value instanceof Error) return clip(`${slicePreviewString(String(value.name))}: ${slicePreviewString(String(value.message))}`);
     if (value instanceof Map) return `Map(${value.size})`;
     if (value instanceof Set) return `Set(${value.size})`;
     const isArray = Array.isArray(value);
@@ -55,7 +62,11 @@ export function previewTimelineValue(value: unknown, depth = 0): string {
       }
       const descriptor = Object.getOwnPropertyDescriptor(value, key);
       const shown = !descriptor ? 'undefined' : 'value' in descriptor ? previewTimelineValue(descriptor.value, depth + 1) : '[Getter]';
-      const part = isArray ? shown : `${/^[A-Za-z_$][\w$]*$/.test(key) ? key : JSON.stringify(key)}: ${shown}`;
+      const keyText =
+        key.length <= TIMELINE_VALUE_MAX_CHARS && /^[A-Za-z_$][\w$]*$/.test(key)
+          ? key
+          : JSON.stringify(slicePreviewString(key));
+      const part = isArray ? shown : `${keyText}: ${shown}`;
       parts.push(part);
       length += part.length + 2;
     }
