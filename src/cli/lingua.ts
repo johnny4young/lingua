@@ -356,15 +356,7 @@ async function dispatchParsed(
   }
 
   if (parsed.command === 'open') {
-    const targetPath = parsed.positionals[0];
-    if (targetPath === undefined) {
-      emitCliFailure(io, parsed.flags, {
-        label: 'lingua open',
-        reason: 'missing-target',
-        detail: 'Expected a <path> positional.',
-      });
-      return CLI_EXIT_CODES.userInputError;
-    }
+    const targetPath = parsed.positionals[0] ?? '';
     return runOpenCommand(
       {
         targetPath,

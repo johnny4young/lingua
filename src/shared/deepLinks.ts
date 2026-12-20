@@ -16,11 +16,11 @@ const MAX_DEEP_LINK_PATH_LENGTH = 4096;
 const DISALLOWED_PATH_CHARS_RE = /[\0\r\n]/u;
 
 function parseSafeDeepLinkPath(value: string | null): string | null {
-  const trimmed = value?.trim();
-  if (!trimmed) return null;
-  if (trimmed.length > MAX_DEEP_LINK_PATH_LENGTH) return null;
-  if (DISALLOWED_PATH_CHARS_RE.test(trimmed)) return null;
-  return trimmed;
+  if (typeof value !== 'string') return null;
+  if (value.length === 0 || value.trim().length === 0) return null;
+  if (value.length > MAX_DEEP_LINK_PATH_LENGTH) return null;
+  if (DISALLOWED_PATH_CHARS_RE.test(value)) return null;
+  return value;
 }
 
 export function buildLinguaOpenDeepLink(kind: LinguaOpenDeepLinkKind, targetPath: string): string {

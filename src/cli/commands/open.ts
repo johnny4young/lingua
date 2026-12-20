@@ -4,8 +4,9 @@
  * Lingua Desktop via the `lingua://` deep-link contract.
  */
 
-import { execFile } from 'node:child_process';
-import { lstat } from 'node:fs/promises';
+import { execFile, spawn } from 'node:child_process';
+import { constants as fsConstants } from 'node:fs';
+import { lstat, open } from 'node:fs/promises';
 import path from 'node:path';
 
 import { redactSecretsFromOutput } from '../../shared/ai/explainError';
@@ -32,9 +33,16 @@ import {
 import { buildCliHostPathScrubber } from './run';
 
 const LAUNCH_TIMEOUT_MS = 10_000;
+const WIN32_MAX_DEEP_LINK_URL_LENGTH = 2_048;
 const LABEL = 'lingua open';
 const APPROVAL_NOTE =
   'Desktop opens only files or projects already approved in Lingua Desktop.';
+const LINGUA_URL_IN_TEXT_RE = /lingua:\/\/\S+/giu;
+
+/** Replace raw deep-link URLs (which carry percent-encoded host paths) before logging. */
+export function sanitizeLauncherDetail(text: string, action: OpenAction): string {
+  return text.replace(LINGUA_URL_IN_TEXT_RE, `lingua://${action}`);
+}
 
 export interface OpenCommandArgs {
   targetPath: string;
@@ -57,12 +65,18 @@ interface OpenCapsuleInfo {
   readonly summary: string;
 }
 
+type OpenLauncherReason =
+  | 'unsupported-platform'
+  | 'desktop-unavailable'
+  | 'invalid-target'
+  | 'open-failed';
+
 class OpenLauncherError extends Error {
-  readonly reason: 'unsupported-platform' | 'desktop-unavailable' | 'open-failed';
+  readonly reason: OpenLauncherReason;
   readonly exitCode: CliExitCode;
 
   constructor(
-    reason: 'unsupported-platform' | 'desktop-unavailable' | 'open-failed',
+    reason: OpenLauncherReason,
     message: string,
     exitCode: CliExitCode,
     options?: { cause?: unknown }
@@ -84,12 +98,22 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function execLauncher(command: string, args: ReadonlyArray<string>, windowsHide = false): Promise<void> {
+function execLauncher(
+  command: string,
+  args: ReadonlyArray<string>,
+  action: OpenAction,
+  options?: { windowsHide?: boolean; env?: NodeJS.ProcessEnv }
+): Promise<void> {
   return new Promise((resolve, reject) => {
     execFile(
       command,
       [...args],
-      { timeout: LAUNCH_TIMEOUT_MS, encoding: 'utf8', windowsHide },
+      {
+        timeout: LAUNCH_TIMEOUT_MS,
+        encoding: 'utf8',
+        windowsHide: options?.windowsHide ?? false,
+        ...(options?.env ? { env: options.env } : {}),
+      },
       (error, _stdout, stderr) => {
         if (!error) {
           resolve();
@@ -100,15 +124,22 @@ function execLauncher(command: string, args: ReadonlyArray<string>, windowsHide 
           reject(
             new OpenLauncherError(
               'desktop-unavailable',
-              `Could not find "${command}" to open the lingua:// link. ${APPROVAL_NOTE}`,
+              `Could not find "${command}" to open the lingua://${action} link. ${APPROVAL_NOTE}`,
               CLI_EXIT_CODES.unsupportedCapability,
               { cause: error }
             )
           );
           return;
         }
-        const stderrText = typeof stderr === 'string' ? stderr.trim() : '';
-        const detail = stderrText ? `${error.message}: ${stderrText}` : error.message;
+        const statusParts: string[] = [];
+        if (error.killed) statusParts.push('timed out');
+        if (typeof error.code === 'number') statusParts.push(`exit ${error.code}`);
+        else if (typeof code === 'string' && code.length > 0) statusParts.push(`code ${code}`);
+        if (error.signal) statusParts.push(`signal ${error.signal}`);
+        const status = statusParts.length > 0 ? statusParts.join(', ') : 'non-zero exit';
+        const stderrText =
+          typeof stderr === 'string' ? sanitizeLauncherDetail(stderr.trim(), action) : '';
+        const detail = stderrText ? `${command} ${status}: ${stderrText}` : `${command} ${status}`;
         reject(
           new OpenLauncherError(
             'open-failed',
@@ -122,7 +153,86 @@ function execLauncher(command: string, args: ReadonlyArray<string>, windowsHide 
   });
 }
 
-async function launchDeepLinkUrl(url: string, platform: NodeJS.Platform): Promise<void> {
+function spawnDetachedLauncher(command: string, args: ReadonlyArray<string>, action: OpenAction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const child = spawn(command, [...args], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill('SIGTERM');
+      reject(
+        new OpenLauncherError(
+          'open-failed',
+          `Failed to launch Lingua Desktop (${command} timed out). ${APPROVAL_NOTE}`,
+          CLI_EXIT_CODES.runtimeError
+        )
+      );
+    }, LAUNCH_TIMEOUT_MS);
+    timer.unref?.();
+
+    const finish = (cb: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.unref();
+      cb();
+    };
+
+    child.once('error', error => {
+      const code = errorCode(error);
+      if (code === 'ENOENT') {
+        finish(() =>
+          reject(
+            new OpenLauncherError(
+              'desktop-unavailable',
+              `Could not find "${command}" to open the lingua://${action} link. ${APPROVAL_NOTE}`,
+              CLI_EXIT_CODES.unsupportedCapability,
+              { cause: error }
+            )
+          )
+        );
+        return;
+      }
+      finish(() =>
+        reject(
+          new OpenLauncherError(
+            'open-failed',
+            `Failed to launch Lingua Desktop (${command} failed${code ? `: ${code}` : ''}). ${APPROVAL_NOTE}`,
+            CLI_EXIT_CODES.runtimeError,
+            { cause: error }
+          )
+        )
+      );
+    });
+
+    child.once('exit', (exitCode, signal) => {
+      if (exitCode === 0) {
+        finish(resolve);
+        return;
+      }
+      const status = signal ? `signal ${signal}` : `exit ${exitCode ?? 'unknown'}`;
+      finish(() =>
+        reject(
+          new OpenLauncherError(
+            'open-failed',
+            `Failed to launch Lingua Desktop (${command} ${status}). ${APPROVAL_NOTE}`,
+            CLI_EXIT_CODES.runtimeError
+          )
+        )
+      );
+    });
+  });
+}
+
+async function launchDeepLinkUrl(
+  url: string,
+  platform: NodeJS.Platform,
+  action: OpenAction
+): Promise<void> {
   if (!url.startsWith('lingua://') || /[\0\r\n]/u.test(url)) {
     throw new OpenLauncherError(
       'open-failed',
@@ -130,16 +240,30 @@ async function launchDeepLinkUrl(url: string, platform: NodeJS.Platform): Promis
       CLI_EXIT_CODES.runtimeError
     );
   }
+  if (platform === 'win32' && url.length > WIN32_MAX_DEEP_LINK_URL_LENGTH) {
+    throw new OpenLauncherError(
+      'invalid-target',
+      `Deep-link URL exceeds the Windows ${WIN32_MAX_DEEP_LINK_URL_LENGTH}-character limit.`,
+      CLI_EXIT_CODES.userInputError
+    );
+  }
   if (platform === 'darwin') {
-    await execLauncher('open', [url]);
+    await execLauncher('open', [url], action);
     return;
   }
   if (platform === 'linux') {
-    await execLauncher('xdg-open', [url]);
+    // Avoid execFile hanging on inherited stdio pipes when xdg-open starts Electron cold.
+    await spawnDetachedLauncher('xdg-open', [url], action);
     return;
   }
   if (platform === 'win32') {
-    await execLauncher('rundll32.exe', ['url.dll,FileProtocolHandler', url], true);
+    // Pass the URL via env so PowerShell never parses characters in the target path.
+    await execLauncher(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', 'Start-Process -FilePath $env:LINGUA_OPEN_URL -ErrorAction Stop'],
+      action,
+      { windowsHide: true, env: { ...process.env, LINGUA_OPEN_URL: url } }
+    );
     return;
   }
   throw new OpenLauncherError(
@@ -147,6 +271,25 @@ async function launchDeepLinkUrl(url: string, platform: NodeJS.Platform): Promis
     `Opening lingua:// links is not supported on platform "${platform}".`,
     CLI_EXIT_CODES.unsupportedCapability
   );
+}
+
+async function readBoundedRegularFile(filePath: string, maxBytes: number): Promise<Uint8Array | null> {
+  const handle = await open(filePath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.size <= 0 || info.size > maxBytes) return null;
+    const buffer = Buffer.alloc(maxBytes + 1);
+    let offset = 0;
+    while (offset < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    if (offset <= 0 || offset > maxBytes) return null;
+    return buffer.subarray(0, offset);
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
 }
 
 function scrubAndRedact(
@@ -177,7 +320,7 @@ function emitOpenFailure(
       status: 'error',
       redaction: { version: REDACTION_VERSION, count: detail.count },
       truncated: false,
-      untrusted: [],
+      untrusted: ['detail'],
       data: {
         command: 'open',
         reason,
@@ -200,9 +343,9 @@ export async function runOpenCommand(
   io: CliIo,
   deps: OpenCommandDeps = {}
 ): Promise<CliExitCode> {
-  const trimmedTarget = args.targetPath.trim();
+  const rawTarget = args.targetPath;
   const baseScrubber = await buildCliHostPathScrubber([process.cwd()]);
-  if (trimmedTarget.length === 0) {
+  if (rawTarget.trim().length === 0) {
     return emitOpenFailure(
       args,
       io,
@@ -213,7 +356,7 @@ export async function runOpenCommand(
     );
   }
 
-  const resolved = path.resolve(trimmedTarget);
+  const resolved = path.resolve(rawTarget);
   let initialStat;
   try {
     initialStat = await lstat(resolved);
@@ -222,8 +365,8 @@ export async function runOpenCommand(
     const reason = code === 'ENOENT' ? 'target-not-found' : 'target-unreadable';
     const detail =
       code === 'ENOENT'
-        ? `Target was not found: ${trimmedTarget}`
-        : `Could not inspect target "${trimmedTarget}": ${errorMessage(error)}`;
+        ? `Target was not found: ${rawTarget}`
+        : `Could not inspect target "${rawTarget}": ${errorMessage(error)}`;
     return emitOpenFailure(args, io, reason, detail, baseScrubber, CLI_EXIT_CODES.userInputError);
   }
 
@@ -256,7 +399,7 @@ export async function runOpenCommand(
       args,
       io,
       'target-unreadable',
-      `Could not resolve target "${trimmedTarget}": ${errorMessage(error)}`,
+      `Could not resolve target "${rawTarget}": ${errorMessage(error)}`,
       baseScrubber,
       CLI_EXIT_CODES.userInputError
     );
@@ -302,23 +445,25 @@ export async function runOpenCommand(
     canonicalStat.size <= MAX_CAPSULE_BYTES
   ) {
     try {
-      const bytes = await io.readFileBytes(canonicalPath);
-      const raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-      const parsed = parseRunCapsule(raw);
-      if (parsed.ok) {
-        const cleanId = scrubAndRedact(parsed.value.capsuleId, scrubber);
-        const cleanSummary = scrubAndRedact(summarizeRunCapsule(parsed.value), scrubber);
-        redactionCount += cleanId.count + cleanSummary.count;
-        targetKind = 'capsule';
-        deepLinkKind = 'open-capsule';
-        action = 'capsule';
-        capsule = {
-          id: cleanId.text,
-          summary: cleanSummary.text,
-        };
+      const bytes = await readBoundedRegularFile(canonicalPath, MAX_CAPSULE_BYTES);
+      if (bytes !== null) {
+        const raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        const parsed = parseRunCapsule(raw);
+        if (parsed.ok) {
+          const cleanId = scrubAndRedact(parsed.value.capsuleId, scrubber);
+          const cleanSummary = scrubAndRedact(summarizeRunCapsule(parsed.value), scrubber);
+          redactionCount += cleanId.count + cleanSummary.count;
+          targetKind = 'capsule';
+          deepLinkKind = 'open-capsule';
+          action = 'capsule';
+          capsule = {
+            id: cleanId.text,
+            summary: cleanSummary.text,
+          };
+        }
       }
     } catch {
-      // Non-UTF-8 or unreadable JSON falls back to opening as a regular file.
+      // Non-UTF-8, symlink race, or unreadable JSON falls back to opening as a regular file.
     }
   }
 
@@ -350,18 +495,25 @@ export async function runOpenCommand(
         }
         await deps.openUrl(deepLinkUrl);
       } else {
-        await launchDeepLinkUrl(deepLinkUrl, platform);
+        await launchDeepLinkUrl(deepLinkUrl, platform, action);
       }
       launched = true;
     } catch (error) {
       if (error instanceof OpenLauncherError) {
-        return emitOpenFailure(args, io, error.reason, error.message, scrubber, error.exitCode);
+        return emitOpenFailure(
+          args,
+          io,
+          error.reason,
+          sanitizeLauncherDetail(error.message, action),
+          scrubber,
+          error.exitCode
+        );
       }
       return emitOpenFailure(
         args,
         io,
         'open-failed',
-        `Failed to launch Lingua Desktop (${errorMessage(error)}). ${APPROVAL_NOTE}`,
+        `Failed to launch Lingua Desktop (${sanitizeLauncherDetail(errorMessage(error), action)}). ${APPROVAL_NOTE}`,
         scrubber,
         CLI_EXIT_CODES.runtimeError
       );
@@ -378,7 +530,7 @@ export async function runOpenCommand(
       status: args.dryRun ? 'dry-run' : 'launched',
       redaction: { version: REDACTION_VERSION, count: redactionCount },
       truncated: false,
-      untrusted: ['target', ...(capsule ? ['capsule.summary'] : [])],
+      untrusted: ['target', ...(capsule ? ['capsule.id', 'capsule.summary'] : [])],
       data: {
         command: 'open',
         targetKind,

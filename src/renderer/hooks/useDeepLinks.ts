@@ -1,8 +1,9 @@
-import { useEffect, useEffectEvent, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { useEditorStore, createDefaultTab } from '../stores/editorStore';
 import { useProjectStore } from '../stores/projectStore';
 import { useSnippetsStore } from '../stores/snippetsStore';
 import { setPendingCapsuleImportSource } from '../clipboard/pendingCapsuleImport';
+import { MAX_CAPSULE_BYTES, utf8ByteLength } from '../../shared/runCapsule';
 import type { AppOverlay } from './useGlobalShortcuts';
 import { resolveFileLanguageOrPlaintext } from '../utils/language';
 import { notifyBlockedPath } from '../utils/blockedPath';
@@ -20,6 +21,7 @@ interface UseDeepLinksOptions {
 
 export function useDeepLinks({ openOverlay }: UseDeepLinksOptions): boolean {
   const [hasHandledDeepLink, setHasHandledDeepLink] = useState(false);
+  const capsuleRequestIdRef = useRef(0);
 
   const applyDeepLink = useEffectEvent(async (target: DeepLinkTarget) => {
     setHasHandledDeepLink(true);
@@ -49,18 +51,27 @@ export function useDeepLinks({ openOverlay }: UseDeepLinksOptions): boolean {
       }
 
       if (target.kind === 'open-capsule') {
+        const requestId = ++capsuleRequestIdRef.current;
         const reopen = await window.lingua.fs.reopenFile(target.filePath);
         if (!reopen.ok) {
           if (reopen.error === 'blocked') void notifyBlockedPath(target.filePath);
-          console.warn(
-            '[deep-links] reopenFile rejected capsule target',
-            target.filePath,
-            reopen.error
-          );
+          console.warn('[deep-links] reopenFile rejected capsule target', reopen.error);
           return;
         }
         try {
+          if (typeof window.lingua.fs.stat === 'function') {
+            const info = await window.lingua.fs.stat(reopen.rootId, reopen.fileRelativePath);
+            if (info.size > MAX_CAPSULE_BYTES) {
+              console.warn('[deep-links] capsule target exceeds size limit');
+              return;
+            }
+          }
           const content = await window.lingua.fs.read(reopen.rootId, reopen.fileRelativePath);
+          if (requestId !== capsuleRequestIdRef.current) return;
+          if (utf8ByteLength(content) > MAX_CAPSULE_BYTES) {
+            console.warn('[deep-links] capsule target exceeds size limit');
+            return;
+          }
           setPendingCapsuleImportSource(content);
           openOverlay('capsule-import');
         } finally {

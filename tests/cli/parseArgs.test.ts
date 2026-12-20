@@ -105,6 +105,10 @@ describe('parseArgs', () => {
     expect(parsed.flags.dryRun).toBe(true);
     expect(parsed.flags.json).toBe(true);
 
+    const dashed = parseArgs(['open', '--', '-draft.capsule.json']);
+    expect(dashed.command).toBe('open');
+    expect(dashed.positionals).toEqual(['-draft.capsule.json']);
+
     expect(() => parseArgs(['open'])).toThrow(CliUsageError);
     expect(() => parseArgs(['open', 'a.js', 'b.js'])).toThrow(CliUsageError);
     expect(() => parseArgs(['open', 'a.js', '--unknown'])).toThrow(CliUsageError);

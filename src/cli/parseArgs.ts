@@ -865,13 +865,18 @@ function parseMcp(rest: ReadonlyArray<string>, color: CliColorMode): ParsedArgs 
 function parseOpen(rest: ReadonlyArray<string>, color: CliColorMode): ParsedArgs {
   const flags = freshFlags(color);
   const positionals: string[] = [];
+  let endOfOptions = false;
   for (const arg of rest) {
-    if (parseGlobalFlag(arg, flags)) continue;
-    if (arg === '--dry-run') {
+    if (!endOfOptions && arg === '--') {
+      endOfOptions = true;
+      continue;
+    }
+    if (!endOfOptions && parseGlobalFlag(arg, flags)) continue;
+    if (!endOfOptions && arg === '--dry-run') {
       flags.dryRun = true;
       continue;
     }
-    if (arg.startsWith('-')) {
+    if (!endOfOptions && arg.startsWith('-')) {
       throw new CliUsageError(
         `Unknown flag "${arg}" for "lingua open". Allowed: ${allowedFlagsText('open')}`
       );

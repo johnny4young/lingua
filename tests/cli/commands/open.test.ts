@@ -4,7 +4,7 @@ import { mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { runOpenCommand } from '../../../src/cli/commands/open';
+import { runOpenCommand, sanitizeLauncherDetail } from '../../../src/cli/commands/open';
 import { CLI_EXIT_CODES } from '../../../src/cli/exit-codes';
 import { buildRunCapsule } from '../../../src/shared/runCapsule';
 import { REDACTION_VERSION } from '../../../src/shared/redaction';
@@ -89,7 +89,7 @@ describe('lingua open', () => {
       launched: true,
       truncated: false,
       redaction: { version: REDACTION_VERSION, count: 0 },
-      untrusted: ['target', 'capsule.summary'],
+      untrusted: ['target', 'capsule.id', 'capsule.summary'],
       capsule: { id: 'cap-open-123' },
     });
     expect(parsed.target).not.toContain(dir);
@@ -187,6 +187,7 @@ describe('lingua open', () => {
       ok: false,
       status: 'error',
       reason: 'symlink-not-allowed',
+      untrusted: ['detail'],
     });
 
     const missingIo = createFakeIo();
@@ -253,5 +254,80 @@ describe('lingua open', () => {
     expect(parsed.redaction.count).toBeGreaterThan(0);
     expect(state.stdout).not.toContain(fakeToken);
     expect(state.stderr).toBe('');
+  });
+
+  it('strips percent-encoded lingua URLs from launcher error details', async () => {
+    const raw =
+      'Command failed: open lingua://open?file=%2FUsers%2Falice%2Fsecret.js: no application';
+    expect(sanitizeLauncherDetail(raw, 'open')).toBe(
+      'Command failed: open lingua://open no application'
+    );
+
+    const dir = await makeTempDir();
+    const filePath = path.join(dir, 'secret.js');
+    await writeFile(filePath, 'console.log(1);\n', 'utf8');
+    const realFile = await realpath(filePath);
+    const { io, state } = createFakeIo({ realPaths: { [filePath]: realFile } });
+    const code = await runOpenCommand(
+      { targetPath: filePath, dryRun: false, json: true, quiet: false },
+      io,
+      {
+        openUrl: vi.fn().mockRejectedValue(
+          new Error(`Command failed: open lingua://open?file=${encodeURIComponent(realFile)}`)
+        ),
+      }
+    );
+    expect(code).toBe(CLI_EXIT_CODES.runtimeError);
+    expect(state.stdout).not.toContain(encodeURIComponent(realFile));
+    expect(state.stdout).not.toContain(realFile);
+    expect(JSON.parse(state.stdout)).toMatchObject({
+      ok: false,
+      reason: 'open-failed',
+      untrusted: ['detail'],
+    });
+  });
+
+  it('emits human-readable output when json is false and respects quiet mode', async () => {
+    const dir = await makeTempDir();
+    const filePath = path.join(dir, 'note.js');
+    await writeFile(filePath, '1\n', 'utf8');
+    const realFile = await realpath(filePath);
+
+    const verboseIo = createFakeIo({ realPaths: { [filePath]: realFile } });
+    expect(
+      await runOpenCommand(
+        { targetPath: filePath, dryRun: true, json: false, quiet: false },
+        verboseIo.io
+      )
+    ).toBe(CLI_EXIT_CODES.ok);
+    expect(verboseIo.state.stdout).toContain('lingua open: would open file');
+    expect(verboseIo.state.stderr).toContain('already approved');
+
+    const quietIo = createFakeIo({ realPaths: { [filePath]: realFile } });
+    expect(
+      await runOpenCommand(
+        { targetPath: filePath, dryRun: true, json: false, quiet: true },
+        quietIo.io
+      )
+    ).toBe(CLI_EXIT_CODES.ok);
+    expect(quietIo.state.stdout).toBe('');
+    expect(quietIo.state.stderr).toBe('');
+  });
+
+  it('preserves trailing spaces in target paths', async () => {
+    const dir = await makeTempDir();
+    const spacedPath = path.join(dir, 'notes.js ');
+    await writeFile(spacedPath, 'console.log(1);\n', 'utf8');
+    const realSpaced = await realpath(spacedPath);
+    const openUrl = vi.fn().mockResolvedValue(undefined);
+    const { io } = createFakeIo({ realPaths: { [spacedPath]: realSpaced } });
+
+    const code = await runOpenCommand(
+      { targetPath: spacedPath, dryRun: false, json: true, quiet: false },
+      io,
+      { openUrl }
+    );
+    expect(code).toBe(CLI_EXIT_CODES.ok);
+    expect(openUrl).toHaveBeenCalledWith(`lingua://open?file=${encodeURIComponent(realSpaced)}`);
   });
 });
