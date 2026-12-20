@@ -112,11 +112,7 @@ interface RunCapsulePrivacy {
   redactedInputs?: string[];
 }
 
-/**
- * How a Node-launched program sees `process.argv`. Absent means the app
- * contract (`argv[1]` is the first argument); `file` means `lingua run file.js`
- * parity (`argv[1]` is the script, arguments start at `argv[2]`).
- */
+/** Absent: `argv[1]` is the first argument. `file`: `argv[1]` is the script, as in `lingua run file.js`. */
 const RUN_CAPSULE_ARGV_CONVENTIONS = ['file'] as const;
 export type RunCapsuleArgvConvention = (typeof RUN_CAPSULE_ARGV_CONVENTIONS)[number];
 
