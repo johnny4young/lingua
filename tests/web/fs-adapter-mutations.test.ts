@@ -317,37 +317,38 @@ describe('webFsAdapter.writeDocument on externally deleted files', () => {
     }
   });
 
-  it('removes the newly created 0-byte placeholder if writing fails during recreation', async () => {
+  it.each([
+    ['removes its empty placeholder', null, []],
+    ['keeps bytes another writer put in the placeholder', 'external', ['external']],
+  ] as const)('%s when recreation fails before commit', async (_label, external, expected) => {
     const root: MemDir = { name: 'p', files: [], dirs: [] };
-    let failWrite = true;
-    const customDir: FileSystemDirectoryHandle = {
-      ...(dirHandle(root, null, {}) as unknown as Record<string, unknown>),
+    const base = dirHandle(root, null, {});
+    const failingDir = {
+      ...(base as unknown as Record<string, unknown>),
       async getFileHandle(name: string, opts?: { create?: boolean }) {
-        let file = root.files.find((entry) => entry.name === name);
-        if (!file && opts?.create) {
-          file = { name, bytes: new Uint8Array() };
-          root.files.push(file);
-        }
-        if (!file) throw new Error('NotFoundError');
-        const base = fileHandle(file, root, {});
-        if (!failWrite) return base;
+        const handle = await base.getFileHandle(name, opts);
         return {
-          ...(base as unknown as Record<string, unknown>),
+          ...(handle as unknown as Record<string, unknown>),
           async createWritable() {
-            throw new Error('disk full');
+            return {
+              async write() {
+                const placeholder = root.files.find((entry) => entry.name === name);
+                if (external !== null && placeholder) placeholder.bytes = encode(external);
+                throw new Error('disk full');
+              },
+              async abort() {},
+            };
           },
-        } as unknown as FileSystemFileHandle;
+        };
       },
     } as unknown as FileSystemDirectoryHandle;
-
-    pickerWindow.showDirectoryPicker = vi.fn().mockResolvedValue(customDir);
+    pickerWindow.showDirectoryPicker = vi.fn().mockResolvedValue(failingDir);
     const picked = await webFsAdapter.selectDirectory();
     if (picked.canceled !== false) throw new Error('picker canceled');
 
     await expect(
       webFsAdapter.writeDocument(picked.rootId, asRelativePath('recreate.ts'), 'hello', null)
     ).rejects.toThrow('disk full');
-    expect(root.files).toEqual([]);
-    failWrite = false;
+    expect(root.files.map((entry) => decode(entry.bytes))).toEqual(expected);
   });
 });

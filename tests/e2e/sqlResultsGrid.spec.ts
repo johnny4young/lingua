@@ -257,6 +257,22 @@ test.describe('SQL result grid', () => {
     expect(errors).toEqual([]);
   });
 
+  test('a hidden dock leaves no band under the SQL workspace on a short window', async ({ page }) => {
+    const errors = collectConsoleErrors(page);
+    await page.setViewportSize({ width: 1100, height: 460 });
+    await seedSession(page, {
+      language: 'en',
+      restoreSessionMode: 'always',
+      savedTabs: [{ name: 'hot.js', language: 'javascript', content: 'console.log(1)' }],
+    });
+    await gotoApp(page);
+    const dockHeight = () => page.getByTestId('console-panel').evaluate(el => el.getBoundingClientRect().height);
+    await expect.poll(dockHeight).toBeGreaterThan(34);
+    await openSqlScratch(page);
+    expect(await dockHeight()).toBe(0);
+    expect(errors).toEqual([]);
+  });
+
   for (const language of ['en', 'es'] as const) {
     test(`keeps the grid and its controls in reach on a short window (${language})`, async ({ page }) => {
       const errors = collectConsoleErrors(page);

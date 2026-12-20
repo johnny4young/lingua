@@ -183,6 +183,16 @@ async function readCommittedWebFile(
   };
 }
 
+/** Removes a file this save created only while it is still empty, so another writer's bytes survive. */
+async function removeEmptyPlaceholder(target: { dir: FileSystemDirectoryHandle; basename: string }) {
+  try {
+    const file = await (await target.dir.getFileHandle(target.basename)).getFile();
+    if (file.size === 0) await target.dir.removeEntry(target.basename);
+  } catch {
+    // Already gone or unreadable: leave it.
+  }
+}
+
 function coercePositiveLimit(
   value: unknown,
   fallback: number,
@@ -829,22 +839,20 @@ export const webFsAdapter: LinguaAPI['fs'] & DocumentWriteBridge = {
         return { status: 'conflict' as const, actualHash: initial.actualHash };
       }
       let fileHandle = initial.fileHandle;
-      let createdParent: { dir: FileSystemDirectoryHandle; basename: string } | null = null;
-      const recreatingMissing = fileHandle === null;
+      let placeholder: { dir: FileSystemDirectoryHandle; basename: string } | null = null;
       if (!fileHandle) {
-        createdParent = await ensureParentDir(entry, relativePath, true);
-        if (!createdParent) throw new Error('Document capability unavailable.');
+        placeholder = await ensureParentDir(entry, relativePath, true);
+        if (!placeholder) throw new Error('Document capability unavailable.');
         try {
-          fileHandle = await createdParent.dir.getFileHandle(createdParent.basename, {
-            create: true,
-          });
+          fileHandle = await placeholder.dir.getFileHandle(placeholder.basename, { create: true });
         } catch {
           throw new Error('Document capability unavailable.');
         }
       }
-      const emptyHash = recreatingMissing ? await computeContentHash('') : null;
+      // FSA creates the recreated file empty, so the commit check expects that placeholder.
+      const committedHash = placeholder ? await computeContentHash('') : expectedHash;
+      const savedHash = await computeContentHash(content);
       let writable: FileSystemWritableFileStream | null = null;
-      let committedClose = false;
       try {
         writable = await fileHandle.createWritable();
         await writable.write(content);
@@ -852,26 +860,15 @@ export const webFsAdapter: LinguaAPI['fs'] & DocumentWriteBridge = {
         // again before committing; abort discards our staged write on conflict.
         const again = await resolveHandle(rootId, relativePath);
         const latest = await readCommittedWebFile(again.handle);
-        if (recreatingMissing) {
-          if (latest.actualHash !== emptyHash) {
-            await writable.abort();
-            if (latest.actualHash === null && createdParent) {
-              await createdParent.dir.removeEntry(createdParent.basename).catch(() => {});
-            }
-            return { status: 'conflict' as const, actualHash: latest.actualHash };
-          }
-        } else if (latest.actualHash !== expectedHash) {
+        if (latest.actualHash !== committedHash) {
           await writable.abort();
           return { status: 'conflict' as const, actualHash: latest.actualHash };
         }
         await writable.close();
-        committedClose = true;
-        return { status: 'saved' as const, hash: await computeContentHash(content) };
+        return { status: 'saved' as const, hash: savedHash };
       } catch (error) {
         await writable?.abort().catch(() => {});
-        if (recreatingMissing && !committedClose && createdParent) {
-          await createdParent.dir.removeEntry(createdParent.basename).catch(() => {});
-        }
+        if (placeholder) await removeEmptyPlaceholder(placeholder);
         throw error;
       }
     });
