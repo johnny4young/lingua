@@ -1,0 +1,1549 @@
+[
+  {
+    "id": "inv-t-01-1",
+    "tenantId": "t-01",
+    "planCode": "growth",
+    "billingDate": "2026-11-08",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 26,
+    "apiCallsK": 331,
+    "addons": [
+      "sso",
+      "audit_log",
+      "dedicated_ip",
+      "hipaa_baa",
+      "premium_sla",
+      "sandbox_cluster"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-01-2",
+    "tenantId": "t-01",
+    "planCode": "growth",
+    "billingDate": "2026-11-16",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 16,
+    "apiCallsK": 263,
+    "addons": [
+      "audit_log",
+      "dedicated_ip",
+      "hipaa_baa"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-02-1",
+    "tenantId": "t-02",
+    "planCode": "starter",
+    "billingDate": "2026-11-08",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 34,
+    "apiCallsK": 375,
+    "addons": [
+      "audit_log",
+      "dedicated_ip"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-02-2",
+    "tenantId": "t-02",
+    "planCode": "starter",
+    "billingDate": "2026-11-16",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 41,
+    "apiCallsK": 914,
+    "addons": [
+      "dedicated_ip",
+      "sandbox_cluster"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-03-1",
+    "tenantId": "t-03",
+    "planCode": "regulated",
+    "billingDate": "2026-11-08",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 96,
+    "apiCallsK": 9953,
+    "addons": [
+      "sso",
+      "audit_log",
+      "premium_sla"
+    ],
+    "coupons": [
+      {
+        "code": "ENT-TIER-LOYALTY",
+        "kind": "tiered",
+        "lowBps": 400,
+        "highBps": 700,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 35000,
+        "priority": 1
+      }
+    ],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-03-2",
+    "tenantId": "t-03",
+    "planCode": "regulated",
+    "billingDate": "2026-11-16",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 129,
+    "apiCallsK": 4584,
+    "addons": [
+      "audit_log",
+      "hipaa_baa"
+    ],
+    "coupons": [
+      {
+        "code": "ENT-TIER-LOYALTY",
+        "kind": "tiered",
+        "lowBps": 400,
+        "highBps": 700,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 35000,
+        "priority": 1
+      },
+      {
+        "code": "Q4-t-03",
+        "kind": "fixed",
+        "value": 8000,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 8000,
+        "priority": 2
+      }
+    ],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-03-3",
+    "tenantId": "t-03",
+    "planCode": "regulated",
+    "billingDate": "2026-11-24",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 66,
+    "apiCallsK": 5841,
+    "addons": [
+      "audit_log",
+      "dedicated_ip"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-04-1",
+    "tenantId": "t-04",
+    "planCode": "starter",
+    "billingDate": "2026-11-08",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 13,
+    "apiCallsK": 251,
+    "addons": [
+      "audit_log",
+      "premium_sla"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": true,
+    "creditFxRateBps": 10835
+  },
+  {
+    "id": "inv-t-04-2",
+    "tenantId": "t-04",
+    "planCode": "starter",
+    "billingDate": "2026-11-16",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 40,
+    "apiCallsK": 1783,
+    "addons": [
+      "sso",
+      "audit_log",
+      "premium_sla",
+      "sandbox_cluster"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": true,
+    "creditFxRateBps": 10835
+  },
+  {
+    "id": "inv-t-05-1",
+    "tenantId": "t-05",
+    "planCode": "growth",
+    "billingDate": "2026-11-08",
+    "activeDays": 19,
+    "cycleDays": 30,
+    "activeSeats": 23,
+    "apiCallsK": 1089,
+    "addons": [
+      "audit_log",
+      "sandbox_cluster"
+    ],
+    "coupons": [],
+    "hasDigitalService": true,
+    "reverseCharge": false,
+    "creditFxRateBps": 10835
+  },
+  {
+    "id": "inv-t-05-2",
+    "tenantId": "t-05",
+    "planCode": "growth",
+    "billingDate": "2026-11-16",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 40,
+    "apiCallsK": 407,
+    "addons": [
+      "sso",
+      "dedicated_ip",
+      "hipaa_baa",
+      "sandbox_cluster"
+    ],
+    "coupons": [],
+    "hasDigitalService": true,
+    "reverseCharge": false,
+    "creditFxRateBps": 10835
+  },
+  {
+    "id": "inv-t-06-1",
+    "tenantId": "t-06",
+    "planCode": "enterprise",
+    "billingDate": "2026-11-08",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 174,
+    "apiCallsK": 12534,
+    "addons": [
+      "dedicated_ip",
+      "premium_sla",
+      "sandbox_cluster"
+    ],
+    "coupons": [
+      {
+        "code": "ENT-TIER-LOYALTY",
+        "kind": "tiered",
+        "lowBps": 400,
+        "highBps": 700,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 35000,
+        "priority": 1
+      }
+    ],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 12715
+  },
+  {
+    "id": "inv-t-06-2",
+    "tenantId": "t-06",
+    "planCode": "enterprise",
+    "billingDate": "2026-11-16",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 153,
+    "apiCallsK": 12609,
+    "addons": [
+      "dedicated_ip",
+      "hipaa_baa"
+    ],
+    "coupons": [
+      {
+        "code": "ENT-TIER-LOYALTY",
+        "kind": "tiered",
+        "lowBps": 400,
+        "highBps": 700,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 35000,
+        "priority": 1
+      },
+      {
+        "code": "Q4-t-06",
+        "kind": "fixed",
+        "value": 8000,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 8000,
+        "priority": 2
+      }
+    ],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 12715
+  },
+  {
+    "id": "inv-t-06-3",
+    "tenantId": "t-06",
+    "planCode": "enterprise",
+    "billingDate": "2026-11-24",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 65,
+    "apiCallsK": 10972,
+    "addons": [
+      "dedicated_ip",
+      "hipaa_baa",
+      "premium_sla",
+      "sandbox_cluster"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 12715
+  },
+  {
+    "id": "inv-t-07-1",
+    "tenantId": "t-07",
+    "planCode": "growth",
+    "billingDate": "2026-11-08",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 30,
+    "apiCallsK": 1230,
+    "addons": [
+      "sso",
+      "audit_log"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10835
+  },
+  {
+    "id": "inv-t-07-2",
+    "tenantId": "t-07",
+    "planCode": "growth",
+    "billingDate": "2026-11-16",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 17,
+    "apiCallsK": 271,
+    "addons": [
+      "audit_log",
+      "dedicated_ip",
+      "hipaa_baa",
+      "sandbox_cluster"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10835
+  },
+  {
+    "id": "inv-t-08-1",
+    "tenantId": "t-08",
+    "planCode": "starter",
+    "billingDate": "2026-11-08",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 29,
+    "apiCallsK": 772,
+    "addons": [
+      "sso",
+      "premium_sla"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-08-2",
+    "tenantId": "t-08",
+    "planCode": "starter",
+    "billingDate": "2026-11-16",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 14,
+    "apiCallsK": 298,
+    "addons": [
+      "sso",
+      "audit_log",
+      "dedicated_ip",
+      "hipaa_baa"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-09-1",
+    "tenantId": "t-09",
+    "planCode": "regulated",
+    "billingDate": "2026-11-08",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 208,
+    "apiCallsK": 11157,
+    "addons": [
+      "sso",
+      "premium_sla",
+      "sandbox_cluster"
+    ],
+    "coupons": [
+      {
+        "code": "ENT-TIER-LOYALTY",
+        "kind": "tiered",
+        "lowBps": 400,
+        "highBps": 700,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 35000,
+        "priority": 1
+      }
+    ],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 6625
+  },
+  {
+    "id": "inv-t-09-2",
+    "tenantId": "t-09",
+    "planCode": "regulated",
+    "billingDate": "2026-11-16",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 58,
+    "apiCallsK": 10442,
+    "addons": [
+      "sso",
+      "hipaa_baa"
+    ],
+    "coupons": [
+      {
+        "code": "ENT-TIER-LOYALTY",
+        "kind": "tiered",
+        "lowBps": 400,
+        "highBps": 700,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 35000,
+        "priority": 1
+      },
+      {
+        "code": "Q4-t-09",
+        "kind": "fixed",
+        "value": 8000,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 8000,
+        "priority": 2
+      }
+    ],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 6625
+  },
+  {
+    "id": "inv-t-09-3",
+    "tenantId": "t-09",
+    "planCode": "regulated",
+    "billingDate": "2026-11-24",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 130,
+    "apiCallsK": 8265,
+    "addons": [
+      "premium_sla"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 6625
+  },
+  {
+    "id": "inv-t-10-1",
+    "tenantId": "t-10",
+    "planCode": "starter",
+    "billingDate": "2026-11-08",
+    "activeDays": 19,
+    "cycleDays": 30,
+    "activeSeats": 10,
+    "apiCallsK": 220,
+    "addons": [
+      "dedicated_ip",
+      "hipaa_baa",
+      "premium_sla"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-10-2",
+    "tenantId": "t-10",
+    "planCode": "starter",
+    "billingDate": "2026-11-16",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 30,
+    "apiCallsK": 1054,
+    "addons": [
+      "sso",
+      "audit_log",
+      "hipaa_baa",
+      "premium_sla"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-11-1",
+    "tenantId": "t-11",
+    "planCode": "growth",
+    "billingDate": "2026-11-08",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 12,
+    "apiCallsK": 353,
+    "addons": [
+      "dedicated_ip"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-11-2",
+    "tenantId": "t-11",
+    "planCode": "growth",
+    "billingDate": "2026-11-16",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 40,
+    "apiCallsK": 436,
+    "addons": [
+      "sso",
+      "audit_log",
+      "dedicated_ip",
+      "hipaa_baa",
+      "sandbox_cluster"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-12-1",
+    "tenantId": "t-12",
+    "planCode": "enterprise",
+    "billingDate": "2026-11-08",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 194,
+    "apiCallsK": 6672,
+    "addons": [
+      "sso",
+      "hipaa_baa",
+      "premium_sla",
+      "sandbox_cluster"
+    ],
+    "coupons": [
+      {
+        "code": "ENT-TIER-LOYALTY",
+        "kind": "tiered",
+        "lowBps": 400,
+        "highBps": 700,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 35000,
+        "priority": 1
+      }
+    ],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-12-2",
+    "tenantId": "t-12",
+    "planCode": "enterprise",
+    "billingDate": "2026-11-16",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 207,
+    "apiCallsK": 6989,
+    "addons": [
+      "sso",
+      "hipaa_baa"
+    ],
+    "coupons": [
+      {
+        "code": "ENT-TIER-LOYALTY",
+        "kind": "tiered",
+        "lowBps": 400,
+        "highBps": 700,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 35000,
+        "priority": 1
+      },
+      {
+        "code": "Q4-t-12",
+        "kind": "fixed",
+        "value": 8000,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 8000,
+        "priority": 2
+      }
+    ],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-12-3",
+    "tenantId": "t-12",
+    "planCode": "enterprise",
+    "billingDate": "2026-11-24",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 70,
+    "apiCallsK": 11579,
+    "addons": [
+      "audit_log",
+      "hipaa_baa"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-13-1",
+    "tenantId": "t-13",
+    "planCode": "growth",
+    "billingDate": "2026-11-08",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 40,
+    "apiCallsK": 247,
+    "addons": [
+      "hipaa_baa"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-13-2",
+    "tenantId": "t-13",
+    "planCode": "growth",
+    "billingDate": "2026-11-16",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 17,
+    "apiCallsK": 1165,
+    "addons": [
+      "sso",
+      "audit_log",
+      "hipaa_baa"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-14-1",
+    "tenantId": "t-14",
+    "planCode": "starter",
+    "billingDate": "2026-11-08",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 42,
+    "apiCallsK": 713,
+    "addons": [
+      "hipaa_baa",
+      "premium_sla"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": true,
+    "creditFxRateBps": 10835
+  },
+  {
+    "id": "inv-t-14-2",
+    "tenantId": "t-14",
+    "planCode": "starter",
+    "billingDate": "2026-11-16",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 25,
+    "apiCallsK": 878,
+    "addons": [
+      "dedicated_ip",
+      "hipaa_baa"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": true,
+    "creditFxRateBps": 10835
+  },
+  {
+    "id": "inv-t-15-1",
+    "tenantId": "t-15",
+    "planCode": "regulated",
+    "billingDate": "2026-11-08",
+    "activeDays": 19,
+    "cycleDays": 30,
+    "activeSeats": 147,
+    "apiCallsK": 7316,
+    "addons": [
+      "hipaa_baa",
+      "premium_sla"
+    ],
+    "coupons": [
+      {
+        "code": "ENT-TIER-LOYALTY",
+        "kind": "tiered",
+        "lowBps": 400,
+        "highBps": 700,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 35000,
+        "priority": 1
+      }
+    ],
+    "hasDigitalService": true,
+    "reverseCharge": false,
+    "creditFxRateBps": 10835
+  },
+  {
+    "id": "inv-t-15-2",
+    "tenantId": "t-15",
+    "planCode": "regulated",
+    "billingDate": "2026-11-16",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 206,
+    "apiCallsK": 11957,
+    "addons": [
+      "dedicated_ip",
+      "premium_sla"
+    ],
+    "coupons": [
+      {
+        "code": "ENT-TIER-LOYALTY",
+        "kind": "tiered",
+        "lowBps": 400,
+        "highBps": 700,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 35000,
+        "priority": 1
+      },
+      {
+        "code": "Q4-t-15",
+        "kind": "fixed",
+        "value": 8000,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 8000,
+        "priority": 2
+      }
+    ],
+    "hasDigitalService": true,
+    "reverseCharge": false,
+    "creditFxRateBps": 10835
+  },
+  {
+    "id": "inv-t-15-3",
+    "tenantId": "t-15",
+    "planCode": "regulated",
+    "billingDate": "2026-11-24",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 113,
+    "apiCallsK": 7034,
+    "addons": [
+      "sso",
+      "hipaa_baa",
+      "premium_sla",
+      "sandbox_cluster"
+    ],
+    "coupons": [],
+    "hasDigitalService": true,
+    "reverseCharge": false,
+    "creditFxRateBps": 10835
+  },
+  {
+    "id": "inv-t-16-1",
+    "tenantId": "t-16",
+    "planCode": "enterprise",
+    "billingDate": "2026-11-08",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 95,
+    "apiCallsK": 9977,
+    "addons": [
+      "audit_log",
+      "dedicated_ip",
+      "premium_sla",
+      "sandbox_cluster"
+    ],
+    "coupons": [
+      {
+        "code": "ENT-TIER-LOYALTY",
+        "kind": "tiered",
+        "lowBps": 400,
+        "highBps": 700,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 35000,
+        "priority": 1
+      }
+    ],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 12715
+  },
+  {
+    "id": "inv-t-16-2",
+    "tenantId": "t-16",
+    "planCode": "enterprise",
+    "billingDate": "2026-11-16",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 84,
+    "apiCallsK": 12081,
+    "addons": [
+      "audit_log"
+    ],
+    "coupons": [
+      {
+        "code": "ENT-TIER-LOYALTY",
+        "kind": "tiered",
+        "lowBps": 400,
+        "highBps": 700,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 35000,
+        "priority": 1
+      }
+    ],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 12715
+  },
+  {
+    "id": "inv-t-16-3",
+    "tenantId": "t-16",
+    "planCode": "enterprise",
+    "billingDate": "2026-11-24",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 207,
+    "apiCallsK": 6229,
+    "addons": [
+      "sso",
+      "audit_log",
+      "dedicated_ip",
+      "sandbox_cluster"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 12715
+  },
+  {
+    "id": "inv-t-17-1",
+    "tenantId": "t-17",
+    "planCode": "regulated",
+    "billingDate": "2026-11-08",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 183,
+    "apiCallsK": 10674,
+    "addons": [
+      "audit_log",
+      "dedicated_ip",
+      "premium_sla",
+      "sandbox_cluster"
+    ],
+    "coupons": [
+      {
+        "code": "ENT-TIER-LOYALTY",
+        "kind": "tiered",
+        "lowBps": 400,
+        "highBps": 700,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 35000,
+        "priority": 1
+      }
+    ],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10835
+  },
+  {
+    "id": "inv-t-17-2",
+    "tenantId": "t-17",
+    "planCode": "regulated",
+    "billingDate": "2026-11-16",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 103,
+    "apiCallsK": 7884,
+    "addons": [
+      "audit_log",
+      "dedicated_ip",
+      "sandbox_cluster"
+    ],
+    "coupons": [
+      {
+        "code": "ENT-TIER-LOYALTY",
+        "kind": "tiered",
+        "lowBps": 400,
+        "highBps": 700,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 35000,
+        "priority": 1
+      }
+    ],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10835
+  },
+  {
+    "id": "inv-t-17-3",
+    "tenantId": "t-17",
+    "planCode": "regulated",
+    "billingDate": "2026-11-24",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 119,
+    "apiCallsK": 5453,
+    "addons": [
+      "sso",
+      "dedicated_ip",
+      "hipaa_baa"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10835
+  },
+  {
+    "id": "inv-t-18-1",
+    "tenantId": "t-18",
+    "planCode": "enterprise",
+    "billingDate": "2026-11-08",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 81,
+    "apiCallsK": 12067,
+    "addons": [
+      "hipaa_baa",
+      "premium_sla",
+      "sandbox_cluster"
+    ],
+    "coupons": [
+      {
+        "code": "ENT-TIER-LOYALTY",
+        "kind": "tiered",
+        "lowBps": 400,
+        "highBps": 700,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 35000,
+        "priority": 1
+      }
+    ],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-18-2",
+    "tenantId": "t-18",
+    "planCode": "enterprise",
+    "billingDate": "2026-11-16",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 53,
+    "apiCallsK": 9543,
+    "addons": [
+      "sso",
+      "dedicated_ip"
+    ],
+    "coupons": [
+      {
+        "code": "ENT-TIER-LOYALTY",
+        "kind": "tiered",
+        "lowBps": 400,
+        "highBps": 700,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 35000,
+        "priority": 1
+      },
+      {
+        "code": "Q4-t-18",
+        "kind": "fixed",
+        "value": 8000,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 8000,
+        "priority": 2
+      }
+    ],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-18-3",
+    "tenantId": "t-18",
+    "planCode": "enterprise",
+    "billingDate": "2026-11-24",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 67,
+    "apiCallsK": 10919,
+    "addons": [
+      "hipaa_baa"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-19-1",
+    "tenantId": "t-19",
+    "planCode": "regulated",
+    "billingDate": "2026-11-08",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 206,
+    "apiCallsK": 6618,
+    "addons": [
+      "sso",
+      "audit_log",
+      "hipaa_baa",
+      "premium_sla"
+    ],
+    "coupons": [
+      {
+        "code": "ENT-TIER-LOYALTY",
+        "kind": "tiered",
+        "lowBps": 400,
+        "highBps": 700,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 35000,
+        "priority": 1
+      }
+    ],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 6625
+  },
+  {
+    "id": "inv-t-19-2",
+    "tenantId": "t-19",
+    "planCode": "regulated",
+    "billingDate": "2026-11-16",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 117,
+    "apiCallsK": 5662,
+    "addons": [
+      "dedicated_ip"
+    ],
+    "coupons": [
+      {
+        "code": "ENT-TIER-LOYALTY",
+        "kind": "tiered",
+        "lowBps": 400,
+        "highBps": 700,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 35000,
+        "priority": 1
+      }
+    ],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 6625
+  },
+  {
+    "id": "inv-t-19-3",
+    "tenantId": "t-19",
+    "planCode": "regulated",
+    "billingDate": "2026-11-24",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 102,
+    "apiCallsK": 9961,
+    "addons": [
+      "premium_sla",
+      "sandbox_cluster"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 6625
+  },
+  {
+    "id": "inv-t-20-1",
+    "tenantId": "t-20",
+    "planCode": "enterprise",
+    "billingDate": "2026-11-08",
+    "activeDays": 19,
+    "cycleDays": 30,
+    "activeSeats": 205,
+    "apiCallsK": 11657,
+    "addons": [
+      "hipaa_baa"
+    ],
+    "coupons": [
+      {
+        "code": "ENT-TIER-LOYALTY",
+        "kind": "tiered",
+        "lowBps": 400,
+        "highBps": 700,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 35000,
+        "priority": 1
+      }
+    ],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-20-2",
+    "tenantId": "t-20",
+    "planCode": "enterprise",
+    "billingDate": "2026-11-16",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 157,
+    "apiCallsK": 4530,
+    "addons": [
+      "dedicated_ip",
+      "hipaa_baa",
+      "premium_sla",
+      "sandbox_cluster"
+    ],
+    "coupons": [
+      {
+        "code": "ENT-TIER-LOYALTY",
+        "kind": "tiered",
+        "lowBps": 400,
+        "highBps": 700,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 35000,
+        "priority": 1
+      }
+    ],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-20-3",
+    "tenantId": "t-20",
+    "planCode": "enterprise",
+    "billingDate": "2026-11-24",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 190,
+    "apiCallsK": 9471,
+    "addons": [
+      "sso",
+      "audit_log",
+      "dedicated_ip",
+      "hipaa_baa",
+      "premium_sla"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-21-1",
+    "tenantId": "t-21",
+    "planCode": "regulated",
+    "billingDate": "2026-11-08",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 203,
+    "apiCallsK": 6016,
+    "addons": [
+      "sso",
+      "audit_log",
+      "dedicated_ip",
+      "premium_sla"
+    ],
+    "coupons": [
+      {
+        "code": "ENT-TIER-LOYALTY",
+        "kind": "tiered",
+        "lowBps": 400,
+        "highBps": 700,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 35000,
+        "priority": 1
+      }
+    ],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-21-2",
+    "tenantId": "t-21",
+    "planCode": "regulated",
+    "billingDate": "2026-11-16",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 142,
+    "apiCallsK": 12937,
+    "addons": [
+      "audit_log",
+      "sandbox_cluster"
+    ],
+    "coupons": [
+      {
+        "code": "ENT-TIER-LOYALTY",
+        "kind": "tiered",
+        "lowBps": 400,
+        "highBps": 700,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 35000,
+        "priority": 1
+      },
+      {
+        "code": "Q4-t-21",
+        "kind": "fixed",
+        "value": 8000,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 8000,
+        "priority": 2
+      }
+    ],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-21-3",
+    "tenantId": "t-21",
+    "planCode": "regulated",
+    "billingDate": "2026-11-24",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 177,
+    "apiCallsK": 11908,
+    "addons": [
+      "dedicated_ip",
+      "hipaa_baa",
+      "premium_sla"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-22-1",
+    "tenantId": "t-22",
+    "planCode": "enterprise",
+    "billingDate": "2026-11-08",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 125,
+    "apiCallsK": 11217,
+    "addons": [
+      "sso",
+      "dedicated_ip",
+      "hipaa_baa"
+    ],
+    "coupons": [
+      {
+        "code": "ENT-TIER-LOYALTY",
+        "kind": "tiered",
+        "lowBps": 400,
+        "highBps": 700,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 35000,
+        "priority": 1
+      }
+    ],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-22-2",
+    "tenantId": "t-22",
+    "planCode": "enterprise",
+    "billingDate": "2026-11-16",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 87,
+    "apiCallsK": 6557,
+    "addons": [
+      "sso",
+      "audit_log",
+      "hipaa_baa"
+    ],
+    "coupons": [
+      {
+        "code": "ENT-TIER-LOYALTY",
+        "kind": "tiered",
+        "lowBps": 400,
+        "highBps": 700,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 35000,
+        "priority": 1
+      }
+    ],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-22-3",
+    "tenantId": "t-22",
+    "planCode": "enterprise",
+    "billingDate": "2026-11-24",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 168,
+    "apiCallsK": 9866,
+    "addons": [
+      "dedicated_ip",
+      "hipaa_baa",
+      "sandbox_cluster"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-23-1",
+    "tenantId": "t-23",
+    "planCode": "regulated",
+    "billingDate": "2026-11-08",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 153,
+    "apiCallsK": 11236,
+    "addons": [
+      "sso",
+      "audit_log"
+    ],
+    "coupons": [
+      {
+        "code": "ENT-TIER-LOYALTY",
+        "kind": "tiered",
+        "lowBps": 400,
+        "highBps": 700,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 35000,
+        "priority": 1
+      }
+    ],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-23-2",
+    "tenantId": "t-23",
+    "planCode": "regulated",
+    "billingDate": "2026-11-16",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 49,
+    "apiCallsK": 8889,
+    "addons": [
+      "sso",
+      "dedicated_ip",
+      "hipaa_baa",
+      "premium_sla",
+      "sandbox_cluster"
+    ],
+    "coupons": [
+      {
+        "code": "ENT-TIER-LOYALTY",
+        "kind": "tiered",
+        "lowBps": 400,
+        "highBps": 700,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 35000,
+        "priority": 1
+      }
+    ],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-23-3",
+    "tenantId": "t-23",
+    "planCode": "regulated",
+    "billingDate": "2026-11-24",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 60,
+    "apiCallsK": 8204,
+    "addons": [
+      "audit_log",
+      "dedicated_ip",
+      "premium_sla",
+      "sandbox_cluster"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": false,
+    "creditFxRateBps": 10000
+  },
+  {
+    "id": "inv-t-24-1",
+    "tenantId": "t-24",
+    "planCode": "enterprise",
+    "billingDate": "2026-11-08",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 162,
+    "apiCallsK": 7813,
+    "addons": [
+      "sso"
+    ],
+    "coupons": [
+      {
+        "code": "ENT-TIER-LOYALTY",
+        "kind": "tiered",
+        "lowBps": 400,
+        "highBps": 700,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 35000,
+        "priority": 1
+      }
+    ],
+    "hasDigitalService": false,
+    "reverseCharge": true,
+    "creditFxRateBps": 10835
+  },
+  {
+    "id": "inv-t-24-2",
+    "tenantId": "t-24",
+    "planCode": "enterprise",
+    "billingDate": "2026-11-16",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 183,
+    "apiCallsK": 8765,
+    "addons": [
+      "audit_log",
+      "dedicated_ip",
+      "premium_sla"
+    ],
+    "coupons": [
+      {
+        "code": "ENT-TIER-LOYALTY",
+        "kind": "tiered",
+        "lowBps": 400,
+        "highBps": 700,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 35000,
+        "priority": 1
+      },
+      {
+        "code": "Q4-t-24",
+        "kind": "fixed",
+        "value": 8000,
+        "stackable": true,
+        "scope": "tenant",
+        "maxCents": 8000,
+        "priority": 2
+      }
+    ],
+    "hasDigitalService": false,
+    "reverseCharge": true,
+    "creditFxRateBps": 10835
+  },
+  {
+    "id": "inv-t-24-3",
+    "tenantId": "t-24",
+    "planCode": "enterprise",
+    "billingDate": "2026-11-24",
+    "activeDays": 30,
+    "cycleDays": 30,
+    "activeSeats": 220,
+    "apiCallsK": 10741,
+    "addons": [
+      "audit_log",
+      "dedicated_ip",
+      "hipaa_baa",
+      "premium_sla"
+    ],
+    "coupons": [],
+    "hasDigitalService": false,
+    "reverseCharge": true,
+    "creditFxRateBps": 10835
+  }
+]

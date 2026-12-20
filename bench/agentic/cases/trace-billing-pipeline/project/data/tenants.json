@@ -1,0 +1,325 @@
+[
+  {
+    "id": "t-01",
+    "name": "Tenant 1",
+    "region": "US-NY",
+    "taxExemptCertValid": false,
+    "vatIdVerified": false,
+    "partialExemptionBps": 0,
+    "walletCredits": []
+  },
+  {
+    "id": "t-02",
+    "name": "Tenant 2",
+    "region": "US-TX",
+    "taxExemptCertValid": false,
+    "vatIdVerified": false,
+    "partialExemptionBps": 0,
+    "walletCredits": [
+      {
+        "id": "t-02-c1",
+        "amountCents": 1763,
+        "expiresAt": "2027-06-30"
+      }
+    ]
+  },
+  {
+    "id": "t-03",
+    "name": "Tenant 3",
+    "region": "US-OR",
+    "taxExemptCertValid": false,
+    "vatIdVerified": false,
+    "partialExemptionBps": 0,
+    "walletCredits": []
+  },
+  {
+    "id": "t-04",
+    "name": "Tenant 4",
+    "region": "DE",
+    "taxExemptCertValid": false,
+    "vatIdVerified": true,
+    "partialExemptionBps": 0,
+    "walletCredits": [
+      {
+        "id": "t-04-c1",
+        "amountCents": 2189,
+        "expiresAt": "2027-06-30"
+      }
+    ]
+  },
+  {
+    "id": "t-05",
+    "name": "Tenant 5",
+    "region": "FR",
+    "taxExemptCertValid": false,
+    "vatIdVerified": true,
+    "partialExemptionBps": 0,
+    "walletCredits": []
+  },
+  {
+    "id": "t-06",
+    "name": "Tenant 6",
+    "region": "GB",
+    "taxExemptCertValid": false,
+    "vatIdVerified": false,
+    "partialExemptionBps": 0,
+    "walletCredits": [
+      {
+        "id": "t-06-c1",
+        "amountCents": 2615,
+        "expiresAt": "2026-10-01"
+      },
+      {
+        "id": "t-06-c2",
+        "amountCents": 1323,
+        "expiresAt": "2027-02-15"
+      }
+    ]
+  },
+  {
+    "id": "t-07",
+    "name": "Tenant 7",
+    "region": "NL",
+    "taxExemptCertValid": true,
+    "vatIdVerified": true,
+    "partialExemptionBps": 0,
+    "walletCredits": []
+  },
+  {
+    "id": "t-08",
+    "name": "Tenant 8",
+    "region": "CA-ON",
+    "taxExemptCertValid": false,
+    "vatIdVerified": false,
+    "partialExemptionBps": 0,
+    "walletCredits": [
+      {
+        "id": "t-08-c1",
+        "amountCents": 3041,
+        "expiresAt": "2027-06-30"
+      }
+    ]
+  },
+  {
+    "id": "t-09",
+    "name": "Tenant 9",
+    "region": "AU",
+    "taxExemptCertValid": false,
+    "vatIdVerified": false,
+    "partialExemptionBps": 0,
+    "walletCredits": []
+  },
+  {
+    "id": "t-10",
+    "name": "Tenant 10",
+    "region": "US-CA",
+    "taxExemptCertValid": false,
+    "vatIdVerified": false,
+    "partialExemptionBps": 0,
+    "walletCredits": [
+      {
+        "id": "t-10-c1",
+        "amountCents": 3467,
+        "expiresAt": "2027-06-30"
+      }
+    ]
+  },
+  {
+    "id": "t-11",
+    "name": "Tenant 11",
+    "region": "US-NY",
+    "taxExemptCertValid": false,
+    "vatIdVerified": false,
+    "partialExemptionBps": 2500,
+    "walletCredits": []
+  },
+  {
+    "id": "t-12",
+    "name": "Tenant 12",
+    "region": "US-TX",
+    "taxExemptCertValid": false,
+    "vatIdVerified": false,
+    "partialExemptionBps": 0,
+    "walletCredits": [
+      {
+        "id": "t-12-c1",
+        "amountCents": 3893,
+        "expiresAt": "2026-10-01"
+      },
+      {
+        "id": "t-12-c2",
+        "amountCents": 1869,
+        "expiresAt": "2027-02-15"
+      }
+    ]
+  },
+  {
+    "id": "t-13",
+    "name": "Tenant 13",
+    "region": "US-OR",
+    "taxExemptCertValid": false,
+    "vatIdVerified": false,
+    "partialExemptionBps": 0,
+    "walletCredits": []
+  },
+  {
+    "id": "t-14",
+    "name": "Tenant 14",
+    "region": "DE",
+    "taxExemptCertValid": false,
+    "vatIdVerified": true,
+    "partialExemptionBps": 0,
+    "walletCredits": [
+      {
+        "id": "t-14-c1",
+        "amountCents": 4319,
+        "expiresAt": "2027-06-30"
+      }
+    ]
+  },
+  {
+    "id": "t-15",
+    "name": "Tenant 15",
+    "region": "FR",
+    "taxExemptCertValid": false,
+    "vatIdVerified": true,
+    "partialExemptionBps": 0,
+    "walletCredits": []
+  },
+  {
+    "id": "t-16",
+    "name": "Tenant 16",
+    "region": "GB",
+    "taxExemptCertValid": false,
+    "vatIdVerified": false,
+    "partialExemptionBps": 0,
+    "walletCredits": [
+      {
+        "id": "t-16-c1",
+        "amountCents": 4745,
+        "expiresAt": "2027-06-30"
+      },
+      {
+        "id": "t-16-c2",
+        "amountCents": 2233,
+        "expiresAt": "2027-02-15"
+      }
+    ]
+  },
+  {
+    "id": "t-17",
+    "name": "Tenant 17",
+    "region": "NL",
+    "taxExemptCertValid": false,
+    "vatIdVerified": true,
+    "partialExemptionBps": 0,
+    "walletCredits": []
+  },
+  {
+    "id": "t-18",
+    "name": "Tenant 18",
+    "region": "CA-ON",
+    "taxExemptCertValid": false,
+    "vatIdVerified": false,
+    "partialExemptionBps": 0,
+    "walletCredits": [
+      {
+        "id": "t-18-c1",
+        "amountCents": 5171,
+        "expiresAt": "2026-10-01"
+      },
+      {
+        "id": "t-18-c2",
+        "amountCents": 2415,
+        "expiresAt": "2027-02-15"
+      }
+    ]
+  },
+  {
+    "id": "t-19",
+    "name": "Tenant 19",
+    "region": "AU",
+    "taxExemptCertValid": true,
+    "vatIdVerified": false,
+    "partialExemptionBps": 0,
+    "walletCredits": []
+  },
+  {
+    "id": "t-20",
+    "name": "Tenant 20",
+    "region": "US-CA",
+    "taxExemptCertValid": false,
+    "vatIdVerified": false,
+    "partialExemptionBps": 0,
+    "walletCredits": [
+      {
+        "id": "t-20-c1",
+        "amountCents": 5597,
+        "expiresAt": "2027-06-30"
+      },
+      {
+        "id": "t-20-c2",
+        "amountCents": 2597,
+        "expiresAt": "2027-02-15"
+      }
+    ]
+  },
+  {
+    "id": "t-21",
+    "name": "Tenant 21",
+    "region": "US-NY",
+    "taxExemptCertValid": false,
+    "vatIdVerified": false,
+    "partialExemptionBps": 0,
+    "walletCredits": []
+  },
+  {
+    "id": "t-22",
+    "name": "Tenant 22",
+    "region": "US-TX",
+    "taxExemptCertValid": false,
+    "vatIdVerified": false,
+    "partialExemptionBps": 0,
+    "walletCredits": [
+      {
+        "id": "t-22-c1",
+        "amountCents": 6023,
+        "expiresAt": "2027-06-30"
+      },
+      {
+        "id": "t-22-c2",
+        "amountCents": 2779,
+        "expiresAt": "2027-02-15"
+      }
+    ]
+  },
+  {
+    "id": "t-23",
+    "name": "Tenant 23",
+    "region": "US-OR",
+    "taxExemptCertValid": false,
+    "vatIdVerified": false,
+    "partialExemptionBps": 0,
+    "walletCredits": []
+  },
+  {
+    "id": "t-24",
+    "name": "Tenant 24",
+    "region": "DE",
+    "taxExemptCertValid": false,
+    "vatIdVerified": true,
+    "partialExemptionBps": 0,
+    "walletCredits": [
+      {
+        "id": "t-24-c1",
+        "amountCents": 6449,
+        "expiresAt": "2026-10-01"
+      },
+      {
+        "id": "t-24-c2",
+        "amountCents": 2961,
+        "expiresAt": "2027-02-15"
+      }
+    ]
+  }
+]

@@ -1,0 +1,11 @@
+{
+  "id": "trace-ts-audit-pipeline",
+  "suite": "trace",
+  "language": "typescript",
+  "prompt": "`node --experimental-strip-types main.ts` hashes 360 audit blocks and flags rolling anomalies, comparing output against data/expected-anomalies.json. The flagged block IDs are wrong. Find and fix the bug in src/ without modifying data/ or removing block hashing.",
+  "verify": [
+    "node",
+    "--experimental-strip-types",
+    "verify_audit.ts"
+  ]
+}

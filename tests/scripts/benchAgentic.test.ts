@@ -28,6 +28,7 @@ import {
   codexIsolatedConfig,
   codexMetrics,
   detectContamination,
+  evaluateQualification,
   freeLoopbackPort,
   injectBenchPort,
   isLinguaCommand,
@@ -40,6 +41,7 @@ import {
   summarize,
   validateCodexSetup,
   verifyCodexAuthLink,
+  withLingua,
 } from '../../scripts/lib/benchAgentic.mjs';
 import { disposeBenchMcpBundle, startBenchMcpFixture } from '../../scripts/lib/benchMcpFixture.mjs';
 import { runWorkspaceTool } from '../../scripts/lib/benchWorkspaceTools.mjs';
@@ -70,6 +72,10 @@ describe('agentic benchmark cases', () => {
       'mcp-paused-discount',
       'neg-py-dedupe',
       'py-order-items',
+      'trace-async-shard-race',
+      'trace-billing-pipeline',
+      'trace-stream-settlement',
+      'trace-ts-audit-pipeline',
       'ts-csv-totals',
       'wf-capsule-regression',
       'wf-http-contract-fix',
@@ -77,6 +83,8 @@ describe('agentic benchmark cases', () => {
       'wf-timeline-bug',
     ]);
     expect(cases.filter(item => item.suite === 'workflow')).toHaveLength(4);
+    expect(cases.filter(item => item.suite === 'trace')).toHaveLength(4);
+    expect(cases.find(item => item.id === 'wf-project-contracts')?.homeCourt).toBe(true);
     for (const item of cases) {
       expect(item.prompt.length).toBeGreaterThan(20);
       expect(item.verify.length).toBeGreaterThan(0);
@@ -1190,7 +1198,80 @@ describe('agentic benchmark CLI', () => {
   it('prints the dry-run matrix for the committed cases', () => {
     const result = spawnSync(process.execPath, [script, 'run', '--dry-run', '--agent', 'claude'], { encoding: 'utf8' });
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain('22 run(s)');
+    expect(result.stdout).toContain('30 run(s)');
+  });
+
+  it('supports lingua-forced wiring, homeCourt separation and qualify exit codes', () => {
+    expect(withLingua('shell')).toBe(false);
+    expect(withLingua('lingua')).toBe(true);
+    expect(withLingua('lingua-forced')).toBe(true);
+
+    const claudeForced = agentCommand({
+      agent: 'claude',
+      condition: 'lingua-forced',
+      prompt: 'Fix it',
+      workDir: '/w',
+      skillsDir: '/skills',
+      bare: false,
+    });
+    expect(claudeForced.args).toContain('--plugin-dir');
+
+    const root = tempCases();
+    const badCaseDir = path.join(root, 'bad-hc');
+    for (const folder of ['project', 'solution', 'verify']) mkdirSync(path.join(badCaseDir, folder), { recursive: true });
+    writeFileSync(
+      path.join(badCaseDir, 'case.json'),
+      JSON.stringify({ id: 'bad-hc', suite: 'debug', language: 'js', homeCourt: 'yes', prompt: 'Fix this bug in the project.', verify: ['node', 'v.mjs'] })
+    );
+    expect(() => loadCases(root)).toThrow(/homeCourt/u);
+
+    const row = (caseId: string, agent: string, condition: string, success: boolean, toolCalls: number, extra = {}) => ({
+      case: caseId,
+      agent,
+      condition,
+      success,
+      toolCalls,
+      inputTokens: toolCalls * 100,
+      outputTokens: toolCalls * 10,
+      durationMs: toolCalls * 1000,
+      linguaCalls: 0,
+      mcpCalls: 0,
+      ...extra,
+    });
+    const qual = evaluateQualification([
+      row('hard-a', 'claude', 'shell', false, 6),
+      row('hard-a', 'claude', 'shell', true, 6),
+      row('hard-a', 'codex', 'shell', true, 9),
+      row('hard-a', 'codex', 'shell', true, 10),
+      row('easy-b', 'claude', 'shell', true, 3),
+      row('easy-b', 'codex', 'shell', true, 4),
+      row('easy-b', 'codex', 'shell', false, 20, { contaminated: true }),
+    ]);
+    expect(qual.find(entry => entry.caseId === 'hard-a')?.qualified).toBe(true);
+    expect(qual.find(entry => entry.caseId === 'easy-b')?.qualified).toBe(false);
+
+    const hardFile = path.join(root, 'hard.jsonl');
+    writeFileSync(
+      hardFile,
+      jsonl(
+        row('hard-a', 'claude', 'shell', false, 5),
+        row('hard-a', 'codex', 'shell', true, 9),
+        row('hc-a', 'claude', 'shell', false, 3, { homeCourt: true })
+      )
+    );
+    const qualOk = spawnSync(process.execPath, [script, 'qualify', hardFile], { encoding: 'utf8' });
+    expect(qualOk.status).toBe(0);
+    expect(qualOk.stdout).toContain('QUALIFIED');
+
+    const rep = spawnSync(process.execPath, [script, 'report', hardFile], { encoding: 'utf8' });
+    expect(rep.status).toBe(0);
+    expect(rep.stdout).toContain('### Home-court cases (contract regressions)');
+
+    const easyFile = path.join(root, 'easy.jsonl');
+    writeFileSync(easyFile, jsonl(row('easy-b', 'claude', 'shell', true, 3), row('easy-b', 'codex', 'shell', true, 4)));
+    const qualFail = spawnSync(process.execPath, [script, 'qualify', easyFile], { encoding: 'utf8' });
+    expect(qualFail.status).toBe(1);
+    expect(qualFail.stdout).toContain('TOO_EASY');
   });
 
   it('reports a failed openai-compat run when the lingua mcp child cannot start', () => {

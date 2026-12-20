@@ -113,13 +113,17 @@ or reads under `~/.codex`, `~/.claude`, `~/.gemini` or `~/.agents`; flagged rows
 | `reasoningEffort` | Configured reasoning effort copied from Codex's allowlisted `config.toml`, when present. |
 | `contaminated` | `true` if event logs show a `lingua` binary resolved outside the run's shim dir or reads under the agent's real home config dir; excluded from `report`. |
 
-Agent runs are noisy: compare medians over at least three repetitions.
+- `lingua-forced` (diagnostic only, opt-in via `--condition shell,lingua,lingua-forced`): same setup as `lingua` plus a prompt sentence asking the agent to inspect runtime behavior with Lingua first. Never used as adoption proof or published standalone.
+- `qualify`: `node scripts/bench-agentic.mjs qualify output/bench/<run>.jsonl` checks clean `shell` runs and exits `0` only when every case has at least 2 agents with success rate `<= 2/3` or median tool calls `>= 8`.
+- `homeCourt`: optional boolean in `case.json` for cases whose contract/format is unique to Lingua (for example `wf-project-contracts`). `report` prints them in a separate table so they serve as contract regressions rather than product-value claims.
+
+Agent runs are noisy: compare medians and min–max ranges over at least three repetitions.
 
 ## Adding a case
 
 ```
 cases/<id>/
-  case.json       { id, suite, language, prompt, verify: [command, ...args], workbench?: true, ephemeralPort?: true }
+  case.json       { id, suite, language, prompt, verify: [command, ...args], workbench?: true, ephemeralPort?: true, homeCourt?: true }
   workbench.json  optional fixture for workbench: true ({ tabs, tabDetails, testsSummary?, tests? })
   evidence/       workbench: true only; the same evidence as files, staged for the shell condition
   project/        what the agent sees; with ephemeralPort: true, every __BENCH_PORT__ is replaced by a free loopback port per run

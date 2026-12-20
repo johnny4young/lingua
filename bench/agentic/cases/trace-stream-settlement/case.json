@@ -1,0 +1,10 @@
+{
+  "id": "trace-stream-settlement",
+  "suite": "trace",
+  "language": "javascript",
+  "prompt": "`node main.js` processes payment events in data/events.ndjson and compares per-merchant balances against data/expected-merchants.json. A few merchants drift and the script exits 1. Find the bug and fix src/ without modifying data/. Your fix must also pass unseen event streams.",
+  "verify": [
+    "node",
+    "verify_settlement.mjs"
+  ]
+}

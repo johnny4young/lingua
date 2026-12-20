@@ -21,7 +21,11 @@ import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
 export const BENCH_ISOLATION_VERSION = 1;
 export const DEFAULT_AGENTS = ['claude', 'codex'];
 export const AGENTS = ['claude', 'codex', 'agy', 'openai-compat'];
-export const CONDITIONS = ['shell', 'lingua'];
+export const DEFAULT_CONDITIONS = ['shell', 'lingua'];
+export const CONDITIONS = ['shell', 'lingua', 'lingua-forced'];
+export const FORCED_HINT =
+  ' Before changing code, use the Lingua CLI (the lingua-verify skill; for JavaScript or TypeScript, `lingua trace <entry> --json`) to see what the program actually does.';
+export const withLingua = condition => condition !== 'shell';
 const DEFAULT_AGY_MODEL = 'gemini-4-neon-medium';
 // A case that starts a local server sets "ephemeralPort": true; every run's work tree then gets
 // its own free port in place of this token, so a server left over from an earlier run never answers.
@@ -253,6 +257,7 @@ function loadCase(caseDir) {
     }
   }
   if (spec.ephemeralPort !== undefined && typeof spec.ephemeralPort !== 'boolean') problems.push('ephemeralPort');
+  if (spec.homeCourt !== undefined && typeof spec.homeCourt !== 'boolean') problems.push('homeCourt');
   if (spec.ephemeralPort === true && !treeMentions(path.join(caseDir, 'project'), BENCH_PORT_TOKEN)) {
     problems.push(`project must use ${BENCH_PORT_TOKEN}`);
   }
@@ -401,7 +406,7 @@ export function agentCommand({
       );
     }
     if (bare) args.push('--bare');
-    if (condition === 'lingua') args.push('--plugin-dir', skillsDir);
+    if (withLingua(condition)) args.push('--plugin-dir', skillsDir);
     if (model) args.push('--model', model);
     return { command: 'claude', args };
   }
@@ -456,7 +461,7 @@ export function agentCommand({
       prompt,
       ...(baseUrl ? ['--base-url', baseUrl] : []),
       ...(apiKeyEnv ? ['--api-key-env', apiKeyEnv] : []),
-      ...(condition === 'lingua' ? ['--skill-file', path.join(skillsDir, 'lingua-verify/SKILL.md')] : []),
+      ...(withLingua(condition) ? ['--skill-file', path.join(skillsDir, 'lingua-verify/SKILL.md')] : []),
       ...(mcpBridge
         ? [
             '--mcp-node',
@@ -822,7 +827,13 @@ function median(values) {
   return sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle];
 }
 
-/** One row per agent × condition: success rate and medians across clean (non-contaminated) runs. */
+function finiteRange(values) {
+  const clean = values.filter(value => typeof value === 'number' && Number.isFinite(value));
+  if (clean.length === 0) return { min: null, max: null };
+  return { min: Math.min(...clean), max: Math.max(...clean) };
+}
+
+/** One row per agent × condition: success rate, medians and ranges across clean (non-contaminated) runs. */
 export function summarize(records) {
   const groups = new Map();
   for (const record of records) {
@@ -834,18 +845,71 @@ export function summarize(records) {
   return [...groups.entries()]
     .map(([key, rows]) => {
       const [agent, condition] = key.split('\u0000');
+      const inputTokens = rows.map(row => row.inputTokens);
+      const seconds = rows.map(row => row.durationMs / 1000);
+      const tokenRange = finiteRange(inputTokens);
+      const secondRange = finiteRange(seconds);
       return {
         agent,
         condition,
         runs: rows.length,
         successRate: rows.filter(row => row.success).length / rows.length,
         medianToolCalls: median(rows.map(row => row.toolCalls)),
-        medianInputTokens: median(rows.map(row => row.inputTokens)),
+        medianInputTokens: median(inputTokens),
+        minInputTokens: tokenRange.min,
+        maxInputTokens: tokenRange.max,
         medianOutputTokens: median(rows.map(row => row.outputTokens)),
-        medianSeconds: median(rows.map(row => row.durationMs / 1000)),
+        medianSeconds: median(seconds),
+        minSeconds: secondRange.min,
+        maxSeconds: secondRange.max,
         runsUsingLingua: rows.filter(row => row.linguaCalls > 0).length,
         runsUsingMcp: rows.filter(row => (row.mcpCalls ?? 0) > 0).length,
       };
     })
     .sort((left, right) => `${left.agent}${left.condition}`.localeCompare(`${right.agent}${right.condition}`));
+}
+
+/**
+ * Qualification gate: a case qualifies for a decision suite when, on clean `shell` runs,
+ * at least `minAgents` agents score `<= maxSuccessRate` or have median tool calls `>= minMedianToolCalls`.
+ */
+export function evaluateQualification(
+  records,
+  { minAgents = 2, maxSuccessRate = 2 / 3, minMedianToolCalls = 8 } = {}
+) {
+  const byCase = new Map();
+  for (const record of records) {
+    if (record.contaminated === true || record.condition !== 'shell' || record.homeCourt === true) continue;
+    const caseId = record.case;
+    if (!byCase.has(caseId)) byCase.set(caseId, new Map());
+    const byAgent = byCase.get(caseId);
+    if (!byAgent.has(record.agent)) byAgent.set(record.agent, []);
+    byAgent.get(record.agent).push(record);
+  }
+  return [...byCase.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([caseId, byAgent]) => {
+      const agents = [...byAgent.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([agent, rows]) => {
+          const passed = rows.filter(row => row.success).length;
+          const successRate = passed / rows.length;
+          const toolCalls = rows.map(row => row.toolCalls);
+          const medianToolCalls = median(toolCalls);
+          const range = finiteRange(toolCalls);
+          const hard = successRate <= maxSuccessRate || (medianToolCalls ?? 0) >= minMedianToolCalls;
+          return {
+            agent,
+            runs: rows.length,
+            passed,
+            successRate,
+            medianToolCalls,
+            minToolCalls: range.min,
+            maxToolCalls: range.max,
+            hard,
+          };
+        });
+      const hardAgents = agents.filter(entry => entry.hard).length;
+      return { caseId, agents, hardAgents, qualified: hardAgents >= minAgents };
+    });
 }
