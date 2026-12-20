@@ -8,13 +8,7 @@ import {
   buildBreakdownTree,
   type BreakdownNode,
 } from '../../shared/sqlExprBreakdown';
-import {
-  type DuckDbExecuteOutcome,
-  isEditTransactionRunning,
-  runWithInstantPreviewLock,
-  waitForIdleEditTransactions,
-  withDuckDbReadSession,
-} from './duckdbClient';
+import { executeQuery, runWithInstantPreviewLock } from './duckdbClient';
 import { INSTANT_TIMEOUT_MS, runInstantPreview, type InstantPreviewResult } from './sqlInstantPreview';
 
 export interface ExprBreakdownNode {
@@ -49,50 +43,20 @@ export async function runExprBreakdown(source: AstNode, expr: AstNode, column: s
   return result?.kind === 'error' && tree.length > 1 ? countTree(source, tree.slice(0, 1), column, signal) : result;
 }
 
-async function runLockedRebuild(
-  rebuildSql: string,
-  outerSignal: AbortSignal
-): Promise<{ ok: true; value: DuckDbExecuteOutcome } | { ok: false; failure: DuckDbExecuteOutcome } | null> {
-  for (;;) {
-    await waitForIdleEditTransactions(outerSignal);
-    if (outerSignal.aborted) return null;
-    const result = await runWithInstantPreviewLock(outerSignal, async (signal) => {
-      if (signal.aborted) return null;
-      const session = await withDuckDbReadSession((readSession) =>
-        readSession.query(rebuildSql, {
-          timeoutMs: INSTANT_TIMEOUT_MS,
-          signal,
-        })
-      );
-      if (signal.aborted || (session.ok && session.value.status === 'cancelled')) {
-        return null;
-      }
-      return session;
-    });
-    if (result !== null || outerSignal.aborted || !isEditTransactionRunning()) {
-      return result;
-    }
-  }
-}
-
-async function countTree(source: AstNode, tree: BreakdownNode[], column: string, outerSignal: AbortSignal): Promise<ExprBreakdownResult | null> {
-  const rebuiltSession = await runLockedRebuild(buildBreakdownRebuildSql(source, tree), outerSignal);
-  if (rebuiltSession === null || outerSignal.aborted) return null;
-  if (!rebuiltSession.ok) {
-    return {
-      kind: 'error',
-      message: rebuiltSession.failure.errorMessage ?? rebuiltSession.failure.status,
-    };
-  }
-  const rebuilt = rebuiltSession.value;
-  if (rebuilt.status === 'cancelled') return null;
+async function countTree(source: AstNode, tree: BreakdownNode[], column: string, signal: AbortSignal): Promise<ExprBreakdownResult | null> {
+  // Under the preview lock a row-edit Commit preempts the rebuild instead of racing it.
+  const rebuilt = await runWithInstantPreviewLock(signal, async (inner) => {
+    const outcome = await executeQuery(buildBreakdownRebuildSql(source, tree), { timeoutMs: INSTANT_TIMEOUT_MS, signal: inner });
+    return inner.aborted || outcome.status === 'cancelled' ? null : outcome;
+  });
+  if (rebuilt === null || signal.aborted) return null;
   if (rebuilt.status === 'timeout') return { kind: 'timeout', ...(rebuilt.stillRunning ? { stuck: true } : {}) };
   const row = rebuilt.rows[0];
   const innerSql = row?.['inner_sql'];
   if (rebuilt.status !== 'success' || typeof innerSql !== 'string') {
     return { kind: 'error', message: rebuilt.errorMessage ?? rebuilt.status };
   }
-  const counted = await runInstantPreview(buildBreakdownCountsSql(innerSql, tree, INSTANT_SAMPLE_ROWS), outerSignal);
+  const counted = await runInstantPreview(buildBreakdownCountsSql(innerSql, tree, INSTANT_SAMPLE_ROWS), signal);
   if (!counted || counted.kind !== 'rows') return counted;
   const counts = counted.rows[0] ?? {};
   const labelOf = (index: number) => breakdownLabel(String(row?.[`label_${index}`] ?? ''));

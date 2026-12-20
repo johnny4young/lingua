@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   __setDuckDbEngineFactoryForTests,
   runEditTransaction,
+  runWithInstantPreviewLock,
   type DuckDbConnection,
   type DuckDbEngineHandle,
 } from '../../../src/renderer/runtime/duckdbClient';
@@ -105,11 +106,15 @@ describe('runInstantPreview DuckDB session & edit-transaction mutual exclusion',
     expect(await abortedPreview).toBeNull();
 
     const previewPromise = runInstantPreview('SELECT 7 AS v', new AbortController().signal);
+    const lockedRun = vi.fn(async () => 'ran');
+    const lockedPromise = runWithInstantPreviewLock(new AbortController().signal, lockedRun);
     await new Promise((resolve) => setTimeout(resolve, 25));
     expect(events.some((entry) => entry.includes('json_serialize_sql'))).toBe(false);
+    expect(lockedRun).not.toHaveBeenCalled();
 
     releaseCommit();
     await expect(txPromise).resolves.toEqual({ applied: 1 });
+    await expect(lockedPromise).resolves.toBe('ran');
     await expect(previewPromise).resolves.toMatchObject({ kind: 'rows', rows: [{ v: 7 }] });
     expect(events.indexOf('COMMIT_RELEASED')).toBeGreaterThan(-1);
     expect(events.indexOf('COMMIT_RELEASED')).toBeLessThan(

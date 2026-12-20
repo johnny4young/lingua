@@ -1,36 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DuckDbExecuteOutcome } from '../../../src/renderer/runtime/duckdbClient';
 
-const {
-  sessionQuery: executeQuery,
-  isEditTransactionRunning,
-  runWithInstantPreviewLock,
-  waitForIdleEditTransactions,
-  withDuckDbReadSession,
-} = vi.hoisted(() => {
-  const sessionQuery = vi.fn();
-  return {
-    sessionQuery,
-    isEditTransactionRunning: vi.fn(() => false),
-    runWithInstantPreviewLock: vi.fn(
-      async (signal: AbortSignal, fn: (innerSignal: AbortSignal) => Promise<unknown>) => fn(signal)
-    ),
-    waitForIdleEditTransactions: vi.fn(async () => undefined),
-    withDuckDbReadSession: vi.fn(
-      async (fn: (session: { query: typeof sessionQuery }) => Promise<unknown>) => ({
-        ok: true as const,
-        value: await fn({ query: sessionQuery }),
-      })
-    ),
-  };
-});
+const executeQuery = vi.hoisted(() => vi.fn());
 const runInstantPreview = vi.hoisted(() => vi.fn());
 vi.mock('../../../src/renderer/runtime/duckdbClient', () => ({
+  executeQuery,
   getDuckDbEngine: async () => ({}),
-  isEditTransactionRunning,
-  runWithInstantPreviewLock,
-  waitForIdleEditTransactions,
-  withDuckDbReadSession,
+  runWithInstantPreviewLock: (signal: AbortSignal, fn: (inner: AbortSignal) => Promise<unknown>) => fn(signal),
 }));
 vi.mock('../../../src/renderer/runtime/sqlInstantPreview', () => ({ INSTANT_TIMEOUT_MS: 3000, runInstantPreview }));
 
@@ -56,17 +32,6 @@ describe('runExprBreakdown', () => {
   beforeEach(() => {
     executeQuery.mockReset();
     runInstantPreview.mockReset();
-    isEditTransactionRunning.mockReset();
-    isEditTransactionRunning.mockReturnValue(false);
-    waitForIdleEditTransactions.mockReset();
-    waitForIdleEditTransactions.mockResolvedValue(undefined);
-    runWithInstantPreviewLock.mockReset();
-    runWithInstantPreviewLock.mockImplementation(async (signal, fn) => fn(signal));
-    withDuckDbReadSession.mockReset();
-    withDuckDbReadSession.mockImplementation(async (fn) => ({
-      ok: true as const,
-      value: await fn({ query: executeQuery }),
-    }));
   });
 
   it('counts each node through the preview gate', async () => {
