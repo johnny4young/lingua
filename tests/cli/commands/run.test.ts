@@ -241,6 +241,23 @@ describe('lingua run command', () => {
     });
   });
 
+  it('records only the inputs that saving actually redacted', async () => {
+    const script = await writeScript('process.stdin.pipe(process.stdout)');
+    const outPath = path.join(path.dirname(script), 'stdin.capsule.json');
+    const { io, state } = createFakeIo({ stdin: `${os.homedir()}/notes.txt\n` });
+    expect(
+      await runTargetCommand(
+        { target: script, saveCapsulePath: outPath, env: [], programArgs: ['plain'], json: true, quiet: false },
+        io
+      )
+    ).toBe(CLI_EXIT_CODES.ok);
+    const privacy = JSON.parse(state.writtenFiles[outPath]!).privacy;
+    expect(privacy.redactedInputs).toEqual(['stdin']);
+    // Older verifiers ignore redactedInputs but fail closed on input.* omissions.
+    expect(privacy.omittedFields).toContain('input.stdin');
+    expect(privacy.omittedFields).not.toContain('input.args');
+  });
+
   it('refuses --save-capsule on directories and symlink destinations', async () => {
     const script = await writeScript('console.log("ok")');
     const dir = path.dirname(script);

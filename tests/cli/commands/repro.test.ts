@@ -87,9 +87,12 @@ function backend(
   };
 }
 
-async function envelopeJson(): Promise<string> {
+async function envelopeJson(redactedInputs?: string[]): Promise<string> {
+  const capsule = redactedInputs
+    ? { ...FIXTURE_MINIMAL_JS, privacy: { ...FIXTURE_MINIMAL_JS.privacy, redactedInputs } }
+    : FIXTURE_MINIMAL_JS;
   const built = await buildReproEnvelope({
-    capsule: FIXTURE_MINIMAL_JS,
+    capsule,
     entry: 'main.mjs',
     runtime: { name: 'node', major: 24 },
     files: [{ path: 'lib/sum.mjs', language: 'javascript', content: HELPER }],
@@ -688,6 +691,31 @@ describe('lingua repro run', () => {
         host: { backend: { id: 'fake-backend', version: '1' } },
       },
     });
+  });
+
+  it('refuses before launch with a redacted-inputs receipt when the capsule inputs were rewritten', async () => {
+    const json = await envelopeJson(['args']);
+    const token = await reviewToken(json);
+    const fake = backend();
+    const { io, state } = createFakeIo({ files: { '/work/repro.json': json } });
+    const code = await runReproRunCommand(runArgs({ approve: token, backends: [fake] }), io);
+
+    expect(code).toBe(CLI_EXIT_CODES.verificationInconclusive);
+    const body = JSON.parse(state.stdout) as { reason: string; detail: string; receipt: unknown };
+    expect(body.reason).toBe('redacted-inputs');
+    expect(body.detail).toContain('args');
+    expect(fake.launches).toEqual([]);
+    expect(parseReproReceipt(JSON.stringify(body.receipt))).toMatchObject({
+      ok: true,
+      value: { launch: 'refused', refusalReason: 'redacted-inputs', missingControls: [] },
+    });
+
+    const review = createFakeIo({ files: { '/work/repro.json': json } });
+    await runReproReviewCommand(
+      { ...JSON_OUTPUT, envelopePath: '/work/repro.json', backends: [], resolveNode: async () => NODE_24 },
+      review.io
+    );
+    expect(JSON.parse(review.state.stdout)).toMatchObject({ redactedInputs: ['args'] });
   });
 
   it('refuses before staging when the host Node major differs from the request', async () => {

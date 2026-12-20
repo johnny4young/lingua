@@ -38,6 +38,7 @@ const REFUSAL_REASONS = [
   'unenforceable',
   'approval-invalid',
   'runtime-unavailable',
+  'redacted-inputs',
 ] as const;
 const RUN_STATUSES = ['success', 'error', 'timeout', 'stopped'] as const;
 const COMPARISON_VERDICTS = ['pass', 'fail', 'inconclusive'] as const;

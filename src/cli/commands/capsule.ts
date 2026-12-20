@@ -17,6 +17,7 @@
 import { CLI_EXIT_CODES, type CliExitCode } from '../exit-codes';
 import { compareCapsuleStreams } from '../../shared/capsuleVerification';
 import {
+  capsuleRedactedInputs,
   computeContentHash,
   parseRunCapsule,
   summarizeRunCapsule,
@@ -79,6 +80,7 @@ export async function runReplayCapsuleCommand(
     ...(!args.json ? { onStdout: io.writeStdout, onStderr: io.writeStderr } : {}),
   });
   const comparison = compareCapsuleStreams(capsule, result);
+  const redactedInputs = capsuleRedactedInputs(capsule);
   emitExecution(
     args,
     io,
@@ -88,10 +90,16 @@ export async function runReplayCapsuleCommand(
       capsuleId: capsule.capsuleId,
       recordedStatus: capsule.result.status,
       comparison,
+      ...(redactedInputs.length > 0 ? { redactedInputs: [...redactedInputs] } : {}),
     },
     label,
     !args.json
   );
+  if (!args.json && !args.quiet && redactedInputs.length > 0) {
+    io.writeStderr(
+      `${renderCliNotice(io, args.color, `${label}: replayed redacted ${redactedInputs.join(', ')}; the comparison is not evidence of the recorded run`)}\n`
+    );
+  }
   if (!args.json && !args.quiet) {
     const comparisonNotice =
       `${label}: ${comparison.matches ? 'recorded output matches' : 'recorded output differs'} ` +

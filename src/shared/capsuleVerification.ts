@@ -1,6 +1,6 @@
 /** Exact stream verification, not a security or hermetic-reproduction claim. */
 import { capsuleRuntimeOf, type CapsuleRuntime } from './capsuleRuntime';
-import { MAX_STREAM_BYTES, type RunCapsuleV1 } from './runCapsule';
+import { MAX_STREAM_BYTES, capsuleRedactedInputs, type RunCapsuleV1 } from './runCapsule';
 import { MAX_NATIVE_STDERR_BYTES } from './runnerLimits';
 import { utf8ByteLength } from './utf8';
 
@@ -66,6 +66,8 @@ export function compareCapsuleStreams(
 export function capsuleStrictVerificationRefusal(capsule: RunCapsuleV1): string | null {
   return (
     capsuleEngineDivergence(capsule) ??
+    // Checked before the blocker, which also sees the matching input.* omissions older readers rely on.
+    (capsuleRedactedInputs(capsule).length > 0 ? 'redacted-inputs' : null) ??
     capsuleVerificationBlocker(capsule, CLI_OUTPUT_PAYLOAD_BYTES) ??
     (capsule.tab.runtimeMode === 'browser-preview' ? 'unsupported-runtime-mode' : null)
   );

@@ -123,6 +123,8 @@ in through `src/cli/runtime/containment.ts`; a probe that throws counts as no
 backend. On macOS the Seatbelt backend launches; elsewhere `run` refuses with
 a receipt. `run` also refuses (`runtime-unavailable`) when the host Node.js
 major differs from the one the envelope requests, and `review` says so first.
+It refuses (`redacted-inputs`) when the capsule's argv or stdin were rewritten by
+redaction before saving, which `review` also lists.
 Review also shows the effective controls (support and required/optional status)
 and the backend's ambient host grants before its approval hint. JSON exposes
 `effectivePolicy`, or null when required controls are missing or no backend is
