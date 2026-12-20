@@ -22,15 +22,10 @@ function clip(text: string): string {
   const last = text.charCodeAt(end - 1);
   const next = text.charCodeAt(end);
   if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end -= 1;
+  // Never cut inside a JSON escape such as \u00 or half of a \\ pair.
+  const escape = /(\\+)(?:u[0-9a-fA-F]{0,3})?$/.exec(text.slice(0, end));
+  if (escape && escape[1]!.length % 2 === 1) end = escape.index + escape[1]!.length - 1;
   return `${text.slice(0, end)}…`;
-}
-
-function slicePreviewString(value: string): string {
-  if (value.length <= TIMELINE_VALUE_MAX_CHARS) return value;
-  const end = value.charCodeAt(TIMELINE_VALUE_MAX_CHARS - 1);
-  const next = value.charCodeAt(TIMELINE_VALUE_MAX_CHARS);
-  const cut = end >= 0xd800 && end <= 0xdbff && next >= 0xdc00 && next <= 0xdfff ? TIMELINE_VALUE_MAX_CHARS + 1 : TIMELINE_VALUE_MAX_CHARS;
-  return value.slice(0, cut);
 }
 
 function readErrorField(error: Error, key: 'name' | 'message', fallback: string): string {
@@ -38,12 +33,15 @@ function readErrorField(error: Error, key: 'name' | 'message', fallback: string)
   while (cursor !== null) {
     const desc = Object.getOwnPropertyDescriptor(cursor, key);
     if (desc) {
-      if (!('value' in desc)) return '[Getter]';
-      const val = desc.value;
-      if (typeof val === 'string') return slicePreviewString(val);
-      if (typeof val === 'function') return '[Function]';
-      if (val !== null && typeof val === 'object') return '[Object]';
-      return slicePreviewString(String(val));
+      if ('value' in desc) {
+        const val = desc.value;
+        if (typeof val === 'function') return '[Function]';
+        if (val !== null && typeof val === 'object') return '[Object]';
+        return String(val).slice(0, TIMELINE_VALUE_MAX_CHARS);
+      }
+      // Only the platform's own accessors are safe to run; user-defined ones are not.
+      const native = typeof DOMException !== 'undefined' && cursor === DOMException.prototype;
+      return native && desc.get ? String(Reflect.apply(desc.get, error, [])).slice(0, TIMELINE_VALUE_MAX_CHARS) : '[Getter]';
     }
     cursor = Object.getPrototypeOf(cursor);
   }
@@ -59,7 +57,7 @@ export function previewTimelineValue(value: unknown, depth = 0): string {
     if (value === null) return 'null';
     switch (typeof value) {
       case 'string':
-        return clip(JSON.stringify(slicePreviewString(value)));
+        return clip(JSON.stringify(value.slice(0, TIMELINE_VALUE_MAX_CHARS)));
       case 'undefined':
         return 'undefined';
       case 'function':
@@ -93,7 +91,7 @@ export function previewTimelineValue(value: unknown, depth = 0): string {
         : `${
             key.length <= TIMELINE_VALUE_MAX_CHARS && /^[A-Za-z_$][\w$]*$/.test(key)
               ? key
-              : JSON.stringify(slicePreviewString(key))
+              : JSON.stringify(key.slice(0, TIMELINE_VALUE_MAX_CHARS))
           }: ${shown}`;
       parts.push(part);
       length += part.length + 2;

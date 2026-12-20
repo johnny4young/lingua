@@ -261,8 +261,9 @@ describe('timeline value preview', () => {
     expect(loneBeforePair.endsWith('…')).toBe(true);
 
     const escaped = previewTimelineValue('\u0000'.repeat(2_000_000));
-    expect(escaped).toHaveLength(120);
+    expect(escaped.length).toBeLessThanOrEqual(120);
     expect(escaped.startsWith('"\\u0000')).toBe(true);
+    expect(escaped.endsWith('\\u0000…')).toBe(true);
 
     const errPreview = previewTimelineValue(new Error('e'.repeat(2_000_000)));
     expect(errPreview).toHaveLength(120);
@@ -304,6 +305,38 @@ describe('timeline value preview', () => {
     for (let i = 0; i < 500; i += 1) timeline.rec(1, () => ({ text: largeLocal }));
     expect(performance.now() - recStarted).toBeLessThan(500);
     expect(timeline.snapshot().steps[0]!.vars[0]![1]).toHaveLength(120);
+  });
+
+  it('hands JSON.stringify at most the preview length, whatever the value size', () => {
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const big = 'q'.repeat(1_000_000);
+    previewTimelineValue(big);
+    previewTimelineValue({ [big]: big });
+    const longest = Math.max(...stringify.mock.calls.map(([arg]) => (typeof arg === 'string' ? arg.length : 0)));
+    stringify.mockRestore();
+    expect(longest).toBeLessThanOrEqual(120);
+  });
+
+  it('never cuts a preview inside a JSON escape', () => {
+    const backslashes = previewTimelineValue('\\'.repeat(500));
+    expect(backslashes.endsWith('…')).toBe(true);
+    expect(backslashes.slice(0, -1).match(/\\+$/)![0].length % 2).toBe(0);
+    for (const pad of [112, 113, 114, 115, 116]) {
+      const cut = previewTimelineValue(`${'a'.repeat(pad)}${'\u0001'.repeat(50)}`);
+      expect(cut.slice(0, -1)).not.toMatch(/\\u[0-9a-f]{0,3}$/);
+    }
+  });
+
+  it('previews a DOMException by its name and message but not a user accessor', () => {
+    expect(previewTimelineValue(new DOMException('The operation was aborted', 'AbortError'))).toBe('AbortError: The operation was aborted');
+    const accessor = vi.fn(() => 'secret');
+    class Odd extends Error {
+      get name() {
+        return accessor();
+      }
+    }
+    expect(previewTimelineValue(new Odd('x'))).toBe('[Getter]: x');
+    expect(accessor).not.toHaveBeenCalled();
   });
 
   it('never throws into user code, whatever the recorder is called with', () => {
