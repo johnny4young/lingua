@@ -198,6 +198,21 @@ describe('lingua capsule diff command', () => {
     expect(JSON.parse(state.stdout)).toMatchObject({ ok: false, reason: 'content-hash-mismatch' });
   });
 
+  it('keeps capsule-pair verdicts on streams when a capsule omitted redacted inputs', async () => {
+    const a = JSON.parse(await makeCapsuleJson({ capsuleId: 'in-a', stdout: 'same\n' }));
+    a.privacy.omittedFields = ['input.args'];
+    a.privacy.redactedInputs = ['args'];
+    const b = await makeCapsuleJson({ capsuleId: 'in-b', stdout: 'same\n' });
+    const { io, state } = createFakeIo({ files: { '/in-a.json': JSON.stringify(a), '/in-b.json': b } });
+    expect(
+      await runDiffCapsuleCommand(
+        { baselinePath: '/in-a.json', candidatePath: '/in-b.json', env: [], json: true, quiet: false },
+        io
+      )
+    ).toBe(CLI_EXIT_CODES.ok);
+    expect(JSON.parse(state.stdout)).toMatchObject({ status: 'same' });
+  });
+
   it('treats capsule-pair streams that differ only by host path as the same', async () => {
     const base = await makeCapsuleJson({ capsuleId: 'hp-a', stdout: `${os.homedir()}/project/out.txt\n` });
     const cand = await makeCapsuleJson({ capsuleId: 'hp-b', stdout: '<home>/project/out.txt\n' });
@@ -311,7 +326,7 @@ describe('lingua capsule diff command', () => {
 
   it('returns inconclusive from diff --target and verify when saving redacted an argument', async () => {
     const { dir, capPath, saved, envelope } = await saveEchoCapsule([`${os.homedir()}/notes.txt`]);
-    expect(JSON.parse(saved).privacy.redactedInputs).toEqual(['args']);
+    expect(JSON.parse(saved).privacy).toMatchObject({ redactedInputs: ['args'], omittedFields: ['input.args'] });
     expect(envelope.savedCapsule.redactedInputs).toEqual(['args']);
 
     const diffIo = createFakeIo({ files: { [capPath]: saved } });

@@ -130,6 +130,21 @@ describe('runValidateCapsuleCommand', () => {
 });
 
 describe('runReplayCapsuleCommand', () => {
+  it('warns that a replay of redacted inputs is not evidence, without changing the exit code', async () => {
+    const redacted = JSON.stringify({
+      ...FIXTURE_MINIMAL_JS,
+      privacy: { ...FIXTURE_MINIMAL_JS.privacy, redactedInputs: ['stdin'] },
+    });
+    const jsonRun = createFakeIo({ files: { '/tmp/run.json': redacted } });
+    const replayArgs = { filePath: '/tmp/run.json', timeoutMs: 2_000, env: [], quiet: false };
+    expect(await runReplayCapsuleCommand({ ...replayArgs, json: true }, jsonRun.io)).toBe(CLI_EXIT_CODES.ok);
+    expect(JSON.parse(jsonRun.state.stdout)).toMatchObject({ ok: true, redactedInputs: ['stdin'] });
+
+    const textRun = createFakeIo({ files: { '/tmp/run.json': redacted } });
+    expect(await runReplayCapsuleCommand({ ...replayArgs, json: false }, textRun.io)).toBe(CLI_EXIT_CODES.ok);
+    expect(textRun.state.stderr).toContain('replayed redacted stdin');
+  });
+
   it('replays validated source and reports an exact recorded-output match', async () => {
     const { io, state } = createFakeIo({ files: { '/tmp/run.json': VALID_JSON } });
     const code = await runReplayCapsuleCommand(

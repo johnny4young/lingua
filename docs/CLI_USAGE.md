@@ -15,9 +15,11 @@ regexes time out cleanly.
   (`0600`, written atomically, refusing directories, symlinks, and the source file being
   run). A failed save exits `2` with `capsule-write-failed`; a run that never launches
   saves nothing and reports `saveCapsuleSkipped`. When redaction or host-path scrubbing
-  rewrites argv or stdin, the capsule lists them in `privacy.redactedInputs` and
+  rewrites argv or stdin, the capsule lists them in `privacy.redactedInputs` (and as
+  `input.*` entries in `privacy.omittedFields`, so older verifiers fail closed too).
   `capsule verify` / `capsule diff --target` refuse it as `inconclusive` (`redacted-inputs`,
-  exit `6`) instead of replaying the altered inputs.
+  exit `6`), `repro run` refuses before launch with a `redacted-inputs` receipt, and
+  `capsule replay` still runs but warns (`redactedInputs` in `--json`).
 - `lingua capsule diff <baseline> [<candidate> | --target <file>] [--max-bytes <bytes>] [--timeout <ms>] [--env NAME=value ...] [--json]`
   compares two validated Capsules without executing, or runs `--target` against the
   baseline, returning a redacted byte-bounded unified diff envelope (`schemaVersion`,

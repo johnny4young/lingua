@@ -108,11 +108,7 @@ interface RunCapsulePrivacy {
   redactionVersion: string;
   /** Field paths that were dropped or truncated. May be empty. */
   omittedFields: string[];
-  /**
-   * Inputs whose saved value was rewritten by redaction or host-path scrubbing,
-   * so replaying them is not the original run. Absent when nothing changed;
-   * known values are `RUN_CAPSULE_REDACTABLE_INPUTS`.
-   */
+  /** Inputs (`RUN_CAPSULE_REDACTABLE_INPUTS`) rewritten by redaction; absent when none were. */
   redactedInputs?: string[];
 }
 
@@ -159,6 +155,11 @@ export const MAX_CAPSULE_BYTES = 4_194_304;
 /** Capsule inputs that a save can record in `privacy.redactedInputs`. */
 export const RUN_CAPSULE_REDACTABLE_INPUTS = ['args', 'stdin'] as const;
 export type RunCapsuleRedactableInput = (typeof RUN_CAPSULE_REDACTABLE_INPUTS)[number];
+
+/** Inputs a capsule says were rewritten before saving, so replaying them is not the recorded run. */
+export function capsuleRedactedInputs(capsule: RunCapsuleV1): readonly string[] {
+  return capsule.privacy.redactedInputs ?? [];
+}
 
 export type CapsuleSizeBucket = '<10kb' | '<100kb' | '<1mb' | '<4mb' | '>=4mb';
 

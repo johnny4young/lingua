@@ -251,7 +251,11 @@ describe('lingua run command', () => {
         io
       )
     ).toBe(CLI_EXIT_CODES.ok);
-    expect(JSON.parse(state.writtenFiles[outPath]!).privacy.redactedInputs).toEqual(['stdin']);
+    const privacy = JSON.parse(state.writtenFiles[outPath]!).privacy;
+    expect(privacy.redactedInputs).toEqual(['stdin']);
+    // Older verifiers ignore redactedInputs but fail closed on input.* omissions.
+    expect(privacy.omittedFields).toContain('input.stdin');
+    expect(privacy.omittedFields).not.toContain('input.args');
   });
 
   it('refuses --save-capsule on directories and symlink destinations', async () => {

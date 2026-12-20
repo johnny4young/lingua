@@ -6,7 +6,7 @@ import {
   type CapsuleVerdict,
 } from '../../shared/capsuleVerification';
 import { MAX_REGRESSION_SUITE_BYTES } from '../../shared/capsuleRegressionSuite';
-import type { RunCapsuleV1 } from '../../shared/runCapsule';
+import { capsuleRedactedInputs, type RunCapsuleV1 } from '../../shared/runCapsule';
 import { CLI_EXIT_CODES, type CliExitCode } from '../exit-codes';
 import type { CliIo } from '../io';
 import {
@@ -92,7 +92,7 @@ export function capsuleVerificationGate(capsule: RunCapsuleV1): CapsulePreflight
   const reason = capsuleStrictVerificationRefusal(capsule);
   if (!reason) return null;
   if (reason === 'redacted-inputs') {
-    const inputs = capsule.privacy.redactedInputs?.join(', ') ?? '';
+    const inputs = capsuleRedactedInputs(capsule).join(', ');
     return {
       reason,
       detail: `The capsule saved redacted ${inputs}, so replaying them would not reproduce the recorded run.`,

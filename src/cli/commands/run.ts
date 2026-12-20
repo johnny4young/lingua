@@ -343,7 +343,14 @@ export async function runTargetCommand(args: RunTargetArgs, io: CliIo): Promise<
       ...built,
       privacy: {
         ...built.privacy,
-        omittedFields: [...new Set([...built.privacy.omittedFields, ...truncatedOmitted])],
+        // input.* omissions make older verifiers fail closed too.
+        omittedFields: [
+          ...new Set([
+            ...built.privacy.omittedFields,
+            ...truncatedOmitted,
+            ...redactedInputs.map(name => `input.${name}`),
+          ]),
+        ],
         ...(redactedInputs.length > 0 ? { redactedInputs } : {}),
       },
     });

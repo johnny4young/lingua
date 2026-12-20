@@ -12,6 +12,7 @@ import { release } from 'node:os';
 import path from 'node:path';
 
 import { capsuleStrictVerificationRefusal } from '../../shared/capsuleVerification';
+import { capsuleRedactedInputs } from '../../shared/runCapsule';
 import { normalizeCapsuleWorkspacePath } from '../../shared/capsuleWorkspace';
 import {
   approveReproEnvelope,
@@ -344,6 +345,7 @@ export async function runReproReviewCommand(
           contentHash,
         })),
         obviousSecretsDetected: envelope.privacy.obviousSecretsDetected,
+        redactedInputs: [...capsuleRedactedInputs(envelope.capsule)],
         request: envelope.request,
         approvedPolicy: review.approved,
         requiredControls: requiredReproControls(review.approved),
@@ -370,6 +372,9 @@ export async function runReproReviewCommand(
       `${file.path} ${file.contentHash.slice(0, 12)}`,
     ]),
     ['secrets', String(envelope.privacy.obviousSecretsDetected)],
+    ...(capsuleRedactedInputs(envelope.capsule).length > 0
+      ? [['inputs', `redacted ${capsuleRedactedInputs(envelope.capsule).join(', ')}; run refuses before launch`] as [string, string]]
+      : []),
     ['runtime', describeRuntime(review)],
     ['network', review.approved.network],
     ['writes', describeWrites(review.approved)],
@@ -539,6 +544,10 @@ export async function runReproRunCommand(args: ReproRunArgs, io: CliIo): Promise
     receipt = refusedReceipt(review, 'approval-invalid', args);
     detail = `The approval does not match this envelope and policy. Review it again with lingua repro review ${shellQuote(args.envelopePath)}.`;
     exitCode = CLI_EXIT_CODES.userInputError;
+  } else if (capsuleRedactedInputs(review.envelope.capsule).length > 0) {
+    receipt = refusedReceipt(review, 'redacted-inputs', args);
+    detail = `The capsule saved redacted ${capsuleRedactedInputs(review.envelope.capsule).join(', ')}, so a reproduction would not run the recorded inputs; nothing was run.`;
+    exitCode = CLI_EXIT_CODES.verificationInconclusive;
   } else if (!backend) {
     receipt = refusedReceipt(review, 'backend-unavailable', args);
     detail = `No containment backend is available on ${hostLabel()}; nothing was run.`;
