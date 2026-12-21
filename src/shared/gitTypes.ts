@@ -26,6 +26,8 @@ export interface GitFileStatus {
   insertions?: number;
   /** Lines removed; absent for untracked files. */
   deletions?: number;
+  /** Canonical file path (parent symlink resolved) for matching watcher events. */
+  canonicalPath?: string;
 }
 
 /** A changed path relative to the queried folder; untracked folders end in `/`, and `''` is the folder itself. */

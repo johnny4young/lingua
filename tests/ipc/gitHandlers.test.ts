@@ -12,6 +12,9 @@
  * gate is isolated.
  */
 
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -213,6 +216,53 @@ describe('git IPC approved-scope gate', () => {
       status({}, REPO_TOPLEVEL, `${REPO_TOPLEVEL}/secrets.json`)
     ).resolves.toEqual({ status: 'unknown' });
     expect(mocks.getFileStatus).not.toHaveBeenCalled();
+  });
+
+  it('git:status refuses a symlink inside an approved root when its realpath is denylisted', async () => {
+    const base = await mkdtemp(path.join(tmpdir(), 'lingua-git-ipc-deny-'));
+    try {
+      const target = path.join(base, 'blocked.env');
+      const link = path.join(base, 'safe-name.ts');
+      await writeFile(target, 'SECRET=1\n');
+      await symlink(target, link, 'file');
+      const realTarget = await realpath(target);
+
+      mocks.pathIntersectsApprovedScope.mockResolvedValue(true);
+      mocks.pathInsideApprovedScope.mockResolvedValue(true);
+      mocks.isPathBlocked.mockImplementation(
+        (candidate: string) => candidate === realTarget
+      );
+
+      const status = handlerFor('git:status');
+      await expect(status({}, base, link)).resolves.toEqual({ status: 'unknown' });
+      expect(mocks.isPathBlocked).toHaveBeenCalledWith(link, 'read');
+      expect(mocks.isPathBlocked).toHaveBeenCalledWith(realTarget, 'read');
+      expect(mocks.getFileStatus).not.toHaveBeenCalled();
+
+      // Deleted file inside a symlinked denylisted directory is also blocked via ancestor realpath.
+      const secretDir = path.join(base, 'secret-dir');
+      const aliasDir = path.join(base, 'alias-dir');
+      await mkdir(secretDir, { recursive: true });
+      await symlink(secretDir, aliasDir, 'dir');
+      const realSecretDir = await realpath(secretDir);
+      mocks.isPathBlocked.mockImplementation(
+        (candidate: string) =>
+          candidate === realSecretDir || candidate.startsWith(`${realSecretDir}${path.sep}`)
+      );
+
+      await expect(status({}, base, path.join(aliasDir, 'deleted_key'))).resolves.toEqual({
+        status: 'unknown',
+      });
+      expect(mocks.getFileStatus).not.toHaveBeenCalled();
+
+      // Scope gate also rejects a symlink pointing at a denylisted directory.
+      const detect = handlerFor('git:detect');
+      mocks.detectGit.mockResolvedValue({ installed: true });
+      await detect({}, aliasDir);
+      expect(mocks.detectGit).toHaveBeenCalledWith(undefined);
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
   });
 
   it('git:diff refuses a denylisted file even inside the approved root', async () => {

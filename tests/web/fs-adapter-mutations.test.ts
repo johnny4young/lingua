@@ -459,4 +459,47 @@ describe('webFsAdapter.delete on single-file grants', () => {
       delete singleFileWindow.showSaveFilePicker;
     }
   });
+
+  it('rejects webFsAdapter.rename on selectFile and saveDialog grants with NotSupportedError while keeping same-name no-op', async () => {
+    const root: MemDir = {
+      name: 'p',
+      files: [
+        { name: 'picked.ts', bytes: encode('picked') },
+        { name: 'saved.ts', bytes: encode('saved') },
+      ],
+      dirs: [],
+    };
+    const singleFileWindow = window as Window & {
+      showOpenFilePicker?: () => Promise<FileSystemFileHandle[]>;
+      showSaveFilePicker?: () => Promise<FileSystemFileHandle>;
+    };
+    singleFileWindow.showOpenFilePicker = vi
+      .fn()
+      .mockResolvedValue([fileHandle(root.files[0]!, root, {})]);
+    singleFileWindow.showSaveFilePicker = vi
+      .fn()
+      .mockResolvedValue(fileHandle(root.files[1]!, root, {}));
+    try {
+      const picked = await webFsAdapter.selectFile();
+      if (picked.canceled !== false) throw new Error('picker canceled');
+      await expect(
+        webFsAdapter.rename(picked.rootId, picked.fileRelativePath, 'picked.ts')
+      ).resolves.toBe(picked.fileRelativePath);
+      await expect(
+        webFsAdapter.rename(picked.rootId, picked.fileRelativePath, 'renamed.ts')
+      ).rejects.toMatchObject({ name: 'NotSupportedError' });
+
+      const saved = await webFsAdapter.saveDialog('saved.ts');
+      if (saved.canceled !== false) throw new Error('save dialog canceled');
+      await expect(
+        webFsAdapter.rename(saved.rootId, saved.fileRelativePath, 'saved.ts')
+      ).resolves.toBe(saved.fileRelativePath);
+      await expect(
+        webFsAdapter.rename(saved.rootId, saved.fileRelativePath, 'other.ts')
+      ).rejects.toMatchObject({ name: 'NotSupportedError' });
+    } finally {
+      delete singleFileWindow.showOpenFilePicker;
+      delete singleFileWindow.showSaveFilePicker;
+    }
+  });
 });

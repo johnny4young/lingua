@@ -14,11 +14,11 @@ import {
   buildWatcherDiagnostic,
   type WatcherDiagnostic,
 } from '../../../shared/fs/watcherDiagnostic';
-import type { RootId } from '../projectCapabilities';
+import { lookupRoot, type RootId } from '../projectCapabilities';
 import { registerOwnerCleanup } from '../../runners/ownerReset';
 import { validatedHandle } from '../typedHandle';
 import { fsArgs } from './fsArgs';
-import { joinRelative, resolveOrThrow } from './fsShared';
+import { CapabilityError, joinRelative, resolveOrThrow } from './fsShared';
 
 /**
  * Active file system watchers keyed by an opaque watchId. Only main
@@ -229,6 +229,22 @@ export function registerWatcherHandlers(): void {
         relativePath,
         'read'
       );
+      if (!lookupRoot(rootId)) {
+        throw new CapabilityError('unknown-root');
+      }
+      if (event.sender.isDestroyed()) {
+        return {
+          ok: false,
+          diagnostic: buildWatcherDiagnostic(
+            new Error('Watcher owner destroyed before registration.'),
+            rootId,
+            relativePath
+          ),
+        } as const;
+      }
+      // `resolveOrThrow` already returns the realpath-resolved target; reuse it
+      // synchronously before dedup so callbacks emit canonical paths with zero syscalls.
+      const realWatchedPath = absolutePath;
       // NUL is a delimiter the registry already rejects inside both
       // `rootId` and absolute paths, so concatenating with `\0` gives
       // a collision-free dedup key without any escaping ceremony.
@@ -287,6 +303,7 @@ export function registerWatcherHandlers(): void {
               relativePath: eventRelative,
               eventType,
               filename: fileName,
+              canonicalPath: path.join(realWatchedPath, fileName),
             });
           }
         );
