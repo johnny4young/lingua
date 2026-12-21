@@ -146,17 +146,13 @@ describe('createRendererCrashRecovery', () => {
     expect(mock.reload).toHaveBeenCalledTimes(1);
   });
 
-  it('offers localized Safe Mode recovery on crash loops and resets the crash budget on Safe Mode restart', () => {
-    expect(crashLoopDialogMessage(['en-US']).buttons).toEqual([
-      'Restart in Safe Mode',
-      'Reload',
-      'Quit',
-    ]);
-    expect(crashLoopDialogMessage(['es-CO']).buttons).toEqual([
-      'Reiniciar en modo seguro',
-      'Recargar',
-      'Salir',
-    ]);
+  it('offers localized safe mode recovery on crash loops and resets the crash budget on Safe Mode restart', () => {
+    const en = crashLoopDialogMessage(['en-US']);
+    const es = crashLoopDialogMessage(['es-CO']);
+    expect(en.buttons).toEqual(['Reload in safe mode', 'Reload', 'Quit']);
+    expect(es.buttons).toEqual(['Recargar en modo seguro', 'Recargar', 'Salir']);
+    expect(en.detail).toContain('reopening the last project');
+    expect(es.detail).toContain('sin reabrir el último proyecto');
     expect(
       isAllowedNavigationTarget(withSafeModeQuery(RENDERER_ENTRY_URL), RENDERER_ENTRY_URL)
     ).toBe(true);

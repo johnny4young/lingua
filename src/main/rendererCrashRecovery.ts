@@ -43,18 +43,18 @@ interface CrashLoopDialogCopy {
 export function crashLoopDialogMessage(languages: readonly string[]): CrashLoopDialogCopy {
   return resolveSystemLanguage(languages) === 'es'
     ? {
-        buttons: ['Reiniciar en modo seguro', 'Recargar', 'Salir'],
+        buttons: ['Recargar en modo seguro', 'Recargar', 'Salir'],
         title: 'Lingua',
         message: 'La ventana del editor se detuvo inesperadamente varias veces.',
         detail:
-          'Elige Reiniciar en modo seguro para abrir Lingua sin restaurar pestañas ni ejecutar código automáticamente, Recargar para intentarlo de nuevo o Salir para cerrar Lingua.',
+          'Elige Recargar en modo seguro para abrir Lingua sin restaurar la sesión, sin descubrir plugins y sin reabrir el último proyecto. Elige Recargar para intentarlo de nuevo o Salir para cerrar Lingua.',
       }
     : {
-        buttons: ['Restart in Safe Mode', 'Reload', 'Quit'],
+        buttons: ['Reload in safe mode', 'Reload', 'Quit'],
         title: 'Lingua',
         message: 'The editor window stopped unexpectedly multiple times.',
         detail:
-          'Choose Restart in Safe Mode to open Lingua without restoring tabs or running code automatically, Reload to try again, or Quit to close Lingua.',
+          'Choose Reload in safe mode to open Lingua without restoring the session, discovering plugins, or reopening the last project. Choose Reload to try again, or Quit to close Lingua.',
       };
 }
 

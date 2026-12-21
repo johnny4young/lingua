@@ -101,24 +101,27 @@ async function isApprovedGitFile(
  *
  * Lifecycle:
  *   - `git:watch-head` adds a watcher, broadcasts to the sender.
- *   - `git:unwatch-head` (or a `webContents.destroyed` event) disposes
- *     it.
- *   - Window close is covered by the sender `destroyed` event.
+ *   - `git:unwatch-head`, or the sender's reload, navigation, crash or
+ *     destroy, disposes it.
  */
 type WatcherKey = string;
 const headWatchers = new Map<WatcherKey, GitHeadWatcher>();
 const watchersBySender = new Map<number, Set<WatcherKey>>();
-const senderCleanupDisposers = new Map<number, () => void>();
+const senderCleanups = new Map<number, () => void>();
+// Bumped on teardown so a watch still awaiting its setup can tell it lost the race.
 const senderEpochs = new Map<number, number>();
-const inFlightBySender = new Map<number, number>();
 const keyEpochs = new Map<WatcherKey, number>();
+
+function bump<K>(epochs: Map<K, number>, id: K): void {
+  epochs.set(id, (epochs.get(id) ?? 0) + 1);
+}
 
 function watcherKey(senderId: number, repoRoot: string): WatcherKey {
   return `${senderId}::${repoRoot}`;
 }
 
 function disposeWatcher(key: WatcherKey): void {
-  keyEpochs.set(key, (keyEpochs.get(key) ?? 0) + 1);
+  bump(keyEpochs, key);
   const existing = headWatchers.get(key);
   if (existing) {
     existing.dispose();
@@ -138,61 +141,21 @@ function rememberWatcherForSender(
   keys.add(key);
 }
 
-function detachSenderCleanup(senderId: number): void {
-  const dispose = senderCleanupDisposers.get(senderId);
-  if (dispose) {
-    senderCleanupDisposers.delete(senderId);
-    dispose();
-  }
-}
-
-function hasPendingWatches(senderId: number): boolean {
-  return (inFlightBySender.get(senderId) ?? 0) > 0;
-}
-
-function maybeReleaseSenderBookkeeping(
-  sender: { isDestroyed: () => boolean },
-  senderId: number
-): void {
-  if (watchersBySender.has(senderId) || hasPendingWatches(senderId)) return;
-  detachSenderCleanup(senderId);
-  if (sender.isDestroyed()) {
-    senderEpochs.delete(senderId);
-  }
-}
-
 function forgetWatcherForSender(senderId: number, key: WatcherKey): void {
   const keys = watchersBySender.get(senderId);
-  if (!keys) {
-    if (!hasPendingWatches(senderId)) detachSenderCleanup(senderId);
-    return;
-  }
+  if (!keys) return;
   keys.delete(key);
-  if (keys.size === 0) {
-    watchersBySender.delete(senderId);
-    if (!hasPendingWatches(senderId)) {
-      detachSenderCleanup(senderId);
-    }
-  }
+  if (keys.size === 0) watchersBySender.delete(senderId);
 }
 
-/**
- * Tear down all watchers a webContents owns on destroy, reload/navigation, or
- * renderer crash so stale `fs.watch` handles never outlive the document.
- */
+/** Tears down every watcher a document owned; a reload keeps the same sender id. */
 function disposeAllForSender(senderId: number): void {
-  senderEpochs.set(senderId, (senderEpochs.get(senderId) ?? 0) + 1);
-  const keys = watchersBySender.get(senderId);
-  if (keys) {
-    for (const key of keys) {
-      disposeWatcher(key);
-      keyEpochs.delete(key);
-    }
-    watchersBySender.delete(senderId);
-  }
-  if (!hasPendingWatches(senderId)) {
-    detachSenderCleanup(senderId);
-  }
+  bump(senderEpochs, senderId);
+  for (const key of watchersBySender.get(senderId) ?? []) disposeWatcher(key);
+  watchersBySender.delete(senderId);
+  // The sender epoch already invalidates its pending setups, so their key epochs can go.
+  const prefix = watcherKey(senderId, '');
+  for (const key of keyEpochs.keys()) if (key.startsWith(prefix)) keyEpochs.delete(key);
 }
 
 export function registerGitHandlers(): void {
@@ -317,20 +280,16 @@ export function registerGitHandlers(): void {
         return { ok: true };
       }
       const sender = event.sender;
-      if (sender.isDestroyed()) {
-        return { ok: false };
-      }
-      // Register owner cleanup before awaiting watch setup so a reload or crash
-      // mid-await bumps the sender epoch and disposes the late handle immediately.
-      registerOwnerCleanup(sender, senderCleanupDisposers, disposeAllForSender);
-      const startEpoch = senderEpochs.get(senderId) ?? 0;
-      const startKeyEpoch = keyEpochs.get(key) ?? 0;
-      const isStaleWatch = (): boolean =>
+      if (sender.isDestroyed()) return { ok: false };
+      registerOwnerCleanup(sender, senderCleanups, disposeAllForSender);
+      const senderEpoch = senderEpochs.get(senderId) ?? 0;
+      const keyEpoch = keyEpochs.get(key) ?? 0;
+      const isStale = (): boolean =>
         sender.isDestroyed() ||
-        (senderEpochs.get(senderId) ?? 0) !== startEpoch ||
-        (keyEpochs.get(key) ?? 0) !== startKeyEpoch;
+        (senderEpochs.get(senderId) ?? 0) !== senderEpoch ||
+        (keyEpochs.get(key) ?? 0) !== keyEpoch;
       const sendChange = (payload: GitHeadChangePayload): void => {
-        if (isStaleWatch()) return;
+        if (isStale()) return;
         try {
           sender.send('git:on-head-changed', payload);
         } catch {
@@ -338,7 +297,7 @@ export function registerGitHandlers(): void {
         }
       };
       const sendIndexChange = (payload: GitIndexChangePayload): void => {
-        if (isStaleWatch()) return;
+        if (isStale()) return;
         try {
           sender.send('git:on-index-changed', payload);
         } catch {
@@ -346,7 +305,7 @@ export function registerGitHandlers(): void {
         }
       };
       const sendDiagnostic = (diag: GitHeadWatcherDiagnostic): void => {
-        if (isStaleWatch()) return;
+        if (isStale()) return;
         try {
           sender.send('git:on-head-watcher-failed', diag);
         } catch {
@@ -354,8 +313,7 @@ export function registerGitHandlers(): void {
         }
       };
 
-      inFlightBySender.set(senderId, (inFlightBySender.get(senderId) ?? 0) + 1);
-      let handle: GitHeadWatcher | null = null;
+      let handle: GitHeadWatcher;
       try {
         handle = await watchRepoHead(repoRoot, {
           onChange: sendChange,
@@ -363,22 +321,11 @@ export function registerGitHandlers(): void {
           onIndexChange: sendIndexChange,
         });
       } catch {
-        handle = null;
-      } finally {
-        const remaining = (inFlightBySender.get(senderId) ?? 1) - 1;
-        if (remaining <= 0) {
-          inFlightBySender.delete(senderId);
-        } else {
-          inFlightBySender.set(senderId, remaining);
-        }
-      }
-      if (!handle) {
-        maybeReleaseSenderBookkeeping(sender, senderId);
         return { ok: false };
       }
-      if (isStaleWatch()) {
+      // Unwatched, reloaded or destroyed while the setup awaited.
+      if (isStale()) {
         handle.dispose();
-        maybeReleaseSenderBookkeeping(sender, senderId);
         return { ok: false };
       }
       // Re-check the registry AFTER the awaits above: two rapid calls
@@ -389,12 +336,11 @@ export function registerGitHandlers(): void {
       // dispose it.
       if (headWatchers.has(key)) {
         handle.dispose();
-        maybeReleaseSenderBookkeeping(sender, senderId);
         return { ok: true };
       }
       headWatchers.set(key, handle);
       rememberWatcherForSender(senderId, key);
-      registerOwnerCleanup(sender, senderCleanupDisposers, disposeAllForSender);
+
       return { ok: true };
     }
   );
@@ -411,12 +357,6 @@ export function registerGitHandlers(): void {
       const key = watcherKey(senderId, rawRepoRoot);
       disposeWatcher(key);
       forgetWatcherForSender(senderId, key);
-      if (!hasPendingWatches(senderId)) {
-        keyEpochs.delete(key);
-      }
-      if (event.sender.isDestroyed()) {
-        maybeReleaseSenderBookkeeping(event.sender, senderId);
-      }
       return { ok: true };
     }
   );
@@ -430,15 +370,8 @@ export function _resetGitHeadWatchersForTests(): void {
   for (const [key] of headWatchers) disposeWatcher(key);
   headWatchers.clear();
   watchersBySender.clear();
-  for (const dispose of senderCleanupDisposers.values()) {
-    try {
-      dispose();
-    } catch {
-      /* ignore */
-    }
-  }
-  senderCleanupDisposers.clear();
+  for (const unsubscribe of senderCleanups.values()) unsubscribe();
+  senderCleanups.clear();
   senderEpochs.clear();
-  inFlightBySender.clear();
   keyEpochs.clear();
 }
