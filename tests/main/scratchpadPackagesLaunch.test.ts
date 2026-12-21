@@ -175,6 +175,43 @@ describe('scratchpad npm failure reasons', () => {
     });
   });
 
+  it('puts the first version-manager folder whose node runs and has npm beside it on PATH', async () => {
+    const userDataDir = tempUserData();
+    const fakeHome = path.join(userDataDir, 'home');
+    const npmOnlyBin = path.join(userDataDir, 'npm-only');
+    const nodeOnlyVoltaBin = path.join(fakeHome, '.volta', 'bin');
+    const staleFnmBin = path.join(fakeHome, '.local', 'share', 'fnm', 'aliases', 'default', 'bin');
+    const asdfShims = path.join(fakeHome, '.asdf', 'shims');
+    const working = '#!/bin/sh\necho v24.1.0\n';
+    const stale = '#!/bin/sh\nexit 1\n';
+    for (const [dir, files] of [
+      [npmOnlyBin, { npm: '' }],
+      [nodeOnlyVoltaBin, { node: working }],
+      [staleFnmBin, { node: stale, npm: '' }],
+      [asdfShims, { node: working, npm: '' }],
+    ] as const) {
+      await mkdir(dir, { recursive: true });
+      for (const [name, body] of Object.entries(files)) {
+        await writeFile(path.join(dir, name), body, { mode: 0o755 });
+      }
+    }
+    const calls: SpawnCall[] = [];
+
+    const result = await installScratchpadPackages(['dayjs'], {
+      userDataDir,
+      platform: 'darwin',
+      hostEnv: { PATH: npmOnlyBin, HOME: fakeHome },
+      spawnImpl: fakeSpawn(calls),
+    });
+
+    expect(result.ok).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.command).toBe(path.join(asdfShims, 'npm'));
+    expect((calls[0]!.options.env as NodeJS.ProcessEnv).PATH?.split(path.delimiter)[0]).toBe(
+      asdfShims
+    );
+  });
+
   it('accepts legacy mixed-case names the dependency detector also accepts', () => {
     expect(isValidScratchpadPackageName('JSONStream')).toBe(true);
     expect(isValidScratchpadPackageSpec('JSONStream@1.3.5')).toBe(true);

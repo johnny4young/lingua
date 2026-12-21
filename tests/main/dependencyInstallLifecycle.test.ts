@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cmdShimVerbatimArgs } from '../../src/shared/windowsCmdShim';
 
 vi.mock('electron', () => ({
   app: { getPath: () => os.tmpdir() },
@@ -92,16 +93,18 @@ describe('native dependency install lifecycle', () => {
     const comspec = path.join(workdir, 'cmd.exe');
     const userEnv = { PATH: workdir, PATHEXT: '.COM;.EXE;.BAT;.CMD', COMSPEC: comspec };
 
-    for (const [language, specifier, expected] of [
+    for (const [language, specifier, expected, verbatim] of [
       [
         'go',
         'github.com/gin-gonic/gin',
         [path.join(workdir, 'go.exe'), ['get', '--', 'github.com/gin-gonic/gin']],
+        undefined,
       ],
       [
         'ruby',
         'rails',
-        [comspec, ['/d', '/c', path.join(workdir, 'bundle.bat'), 'add', '--', 'rails']],
+        [comspec, cmdShimVerbatimArgs(path.join(workdir, 'bundle.bat'), ['add', '--', 'rails'])],
+        true,
       ],
     ] as const) {
       const child = createChild();
@@ -116,7 +119,11 @@ describe('native dependency install lifecycle', () => {
         platform: 'win32',
       });
       await vi.waitFor(() => expect(spawnImpl).toHaveBeenCalledTimes(1));
-      expect((spawnImpl.mock.calls[0] as unknown[]).slice(0, 2)).toEqual(expected);
+      const call = spawnImpl.mock.calls[0] as unknown[];
+      expect(call.slice(0, 2)).toEqual(expected);
+      expect((call[2] as { windowsVerbatimArguments?: boolean }).windowsVerbatimArguments).toBe(
+        verbatim
+      );
       child.emit('close', 0);
       await pending;
     }

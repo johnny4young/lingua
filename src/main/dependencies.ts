@@ -57,6 +57,7 @@ import {
   killProcessTree,
 } from './runners/processTree';
 import { resolveNodeCwd } from './node-runner';
+import { withNodeToolchainOnPath } from './runners/nodeToolchain';
 import { hasInstalledScratchpadPackage } from './scratchpadPackages';
 import { SAFE_NPM_PACKAGE_NAME_RE } from '../shared/scratchpadPackages';
 import { trackNativeRunProcess } from './runners/nativeRunLifecycle';
@@ -370,9 +371,9 @@ export async function installJsDependencyBatch(
     };
   }
 
-  const env = buildNativeRunnerEnv(
-    combinedAllowlist(NODE_TOOLCHAIN_KEYS, platform),
-    undefined
+  const env = await withNodeToolchainOnPath(
+    buildNativeRunnerEnv(combinedAllowlist(NODE_TOOLCHAIN_KEYS, platform), undefined),
+    { platform }
   );
   if (platform === 'win32') {
     // Defense in depth alongside the absolute-path launcher resolution:

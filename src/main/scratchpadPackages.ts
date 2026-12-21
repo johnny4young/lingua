@@ -19,6 +19,7 @@ import {
 } from './runners/nativeEnv';
 import { detachedSpawnOptions, killProcessTree } from './runners/processTree';
 import { trackNativeRunProcess } from './runners/nativeRunLifecycle';
+import { withNodeToolchainOnPath } from './runners/nodeToolchain';
 import { resolveHostExecutable, resolveWindowsLaunch } from './runners/hostExecutable';
 
 const SCRATCHPAD_DIR_NAME = 'scratchpad-packages';
@@ -229,11 +230,14 @@ async function runNpmInCache(
   options: ScratchpadNpmCommandOptions
 ): Promise<NpmRunResult> {
   const platform = options.platform ?? process.platform;
-  const env = buildNativeRunnerEnv(
-    combinedAllowlist(NODE_TOOLCHAIN_KEYS, platform),
-    undefined,
-    {},
-    options.hostEnv
+  const env = await withNodeToolchainOnPath(
+    buildNativeRunnerEnv(
+      combinedAllowlist(NODE_TOOLCHAIN_KEYS, platform),
+      undefined,
+      {},
+      options.hostEnv
+    ),
+    { platform, ...(options.hostEnv ? { hostEnv: options.hostEnv } : {}) }
   );
   if (platform === 'win32') {
     // npm's own children must not resolve bare names against the cache cwd.

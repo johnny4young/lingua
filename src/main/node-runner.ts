@@ -46,8 +46,8 @@ import { app } from 'electron';
 import type { WebContents } from 'electron';
 import { createNativeRunLifecycle } from './runners/nativeRunLifecycle';
 import { typedHandle, typedSendTo } from './ipc/typedHandle';
-import { access, readdir, readFile, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { access, readFile, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { cleanupNativeRunTempDir, stageNativeRunTempDir } from './runners/nativeRunTempDirs';
 import path from 'node:path';
 import {
@@ -65,6 +65,10 @@ import {
 } from './runners/spawnNativeRun';
 import { detectNativeRuntimeVersion } from './runners/nativeRuntimeDetection';
 import { resolveHostExecutable } from './runners/hostExecutable';
+import {
+  homeDirForNodeCandidates,
+  nodeBinaryCandidates,
+} from './runners/nodeToolchain';
 import type {
   NodeDetectResult,
   NodeRunKind,
@@ -103,29 +107,6 @@ const KILL_ESCALATION_DELAY_MS = 200;
  * defends with a sensible default if the IPC was malformed.
  */
 const DEFAULT_NODE_TIMEOUT_MS = 30_000;
-
-/**
- * Packaged GUI launches can inherit a narrower PATH than the user's terminal:
- * macOS apps opened through Finder/LaunchServices are the common failure case,
- * but Linux desktop files and Windows shortcuts can also miss shell-managed
- * version managers. Keep the first probe as plain `node` for normal PATH-aware
- * launches, then walk common absolute install locations without evaluating
- * shell startup files.
- */
-const DARWIN_SYSTEM_NODE_FALLBACK_PATHS = [
-  '/opt/homebrew/bin/node',
-  '/usr/local/bin/node',
-  '/opt/local/bin/node',
-  '/usr/bin/node',
-] as const;
-const LINUX_SYSTEM_NODE_FALLBACK_PATHS = [
-  '/usr/local/bin/node',
-  '/usr/bin/node',
-  '/bin/node',
-  '/snap/bin/node',
-  '/opt/node/bin/node',
-  '/opt/nodejs/bin/node',
-] as const;
 
 const RUNTIME_STDOUT_TRUNCATION_MARKER = '\n[stdout truncated]';
 const RUNTIME_STDERR_TRUNCATION_MARKER = '\n[stderr truncated]';
@@ -191,21 +172,6 @@ function ownsNodeRun(runId: string, ownerId: number | undefined): boolean {
   return nodeRunOwners.has(runId) && nodeRunOwners.get(runId) === ownerId;
 }
 
-function envValue(
-  key: string,
-  userEnv?: Record<string, string>
-): string | undefined {
-  return userEnv?.[key] || process.env[key];
-}
-
-function homeDirForNodeCandidates(userEnv?: Record<string, string>): string {
-  return (
-    envValue('HOME', userEnv) ||
-    envValue('USERPROFILE', userEnv) ||
-    homedir()
-  );
-}
-
 async function pathExists(candidate: string): Promise<boolean> {
   try {
     await access(candidate);
@@ -213,218 +179,6 @@ async function pathExists(candidate: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-function normalizeVersionLabel(label: string): [number, number, number] | null {
-  const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(label);
-  if (!match) return null;
-  return [
-    Number.parseInt(match[1] ?? '0', 10),
-    Number.parseInt(match[2] ?? '0', 10),
-    Number.parseInt(match[3] ?? '0', 10),
-  ];
-}
-
-function compareVersionLabels(a: string, b: string): number {
-  const parsedA = normalizeVersionLabel(a);
-  const parsedB = normalizeVersionLabel(b);
-  if (!parsedA && !parsedB) return a.localeCompare(b);
-  if (!parsedA) return -1;
-  if (!parsedB) return 1;
-  const [majorA, minorA, patchA] = parsedA;
-  const [majorB, minorB, patchB] = parsedB;
-  for (const [left, right] of [
-    [majorA, majorB],
-    [minorA, minorB],
-    [patchA, patchB],
-  ] as const) {
-    const delta = left - right;
-    if (delta !== 0) return delta;
-  }
-  return 0;
-}
-
-async function installedNodeVersionCandidates(
-  root: string,
-  nodePathFromVersion: (version: string) => string
-): Promise<string[]> {
-  try {
-    return (await readdir(root))
-      .filter((entry) => normalizeVersionLabel(entry) !== null)
-      .sort((a, b) => compareVersionLabels(b, a))
-      .map(nodePathFromVersion);
-  } catch {
-    return [];
-  }
-}
-
-async function nvmDefaultNodeCandidate(root: string): Promise<string | null> {
-  const aliasPath = path.join(root, 'alias', 'default');
-  try {
-    const alias = (await readFile(aliasPath, 'utf-8')).trim();
-    if (!alias || alias === 'node' || alias === 'stable') return null;
-    const version = alias.startsWith('v') ? alias : `v${alias}`;
-    return path.join(root, 'versions', 'node', version, 'bin', 'node');
-  } catch {
-    return null;
-  }
-}
-
-function appendNodeExecutable(directory: string | undefined): string | null {
-  if (!directory) return null;
-  return path.join(
-    directory,
-    process.platform === 'win32' ? 'node.exe' : 'node'
-  );
-}
-
-async function posixNodeBinaryCandidates(
-  userEnv?: Record<string, string>
-): Promise<Array<string | null>> {
-  const home = homeDirForNodeCandidates(userEnv);
-  const nvmRoot = envValue('NVM_DIR', userEnv) || path.join(home, '.nvm');
-  const xdgDataHome = envValue('XDG_DATA_HOME', userEnv) || path.join(home, '.local', 'share');
-  const fnmRoots = [
-    envValue('FNM_DIR', userEnv),
-    path.join(xdgDataHome, 'fnm'),
-    path.join(home, '.local', 'share', 'fnm'),
-    path.join(home, 'Library', 'Application Support', 'fnm'),
-    path.join(home, '.fnm'),
-  ].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0);
-  const nodenvRoot = envValue('NODENV_ROOT', userEnv) || path.join(home, '.nodenv');
-  const [nvmDefault, fnmInstalled, nvmInstalled, nodenvInstalled] =
-    await Promise.all([
-      nvmDefaultNodeCandidate(nvmRoot),
-      Promise.all(
-        fnmRoots.map((root) =>
-          installedNodeVersionCandidates(
-            path.join(root, 'node-versions'),
-            (version) =>
-              path.join(
-                root,
-                'node-versions',
-                version,
-                'installation',
-                'bin',
-                'node'
-              )
-          )
-        )
-      ),
-      installedNodeVersionCandidates(
-        path.join(nvmRoot, 'versions', 'node'),
-        (version) => path.join(nvmRoot, 'versions', 'node', version, 'bin', 'node')
-      ),
-      installedNodeVersionCandidates(
-        path.join(nodenvRoot, 'versions'),
-        (version) => path.join(nodenvRoot, 'versions', version, 'bin', 'node')
-      ),
-    ]);
-
-  return [
-    path.join(home, '.volta', 'bin', 'node'),
-    ...fnmRoots.map((root) => path.join(root, 'aliases', 'default', 'bin', 'node')),
-    nvmDefault,
-    path.join(home, '.asdf', 'shims', 'node'),
-    path.join(home, '.local', 'share', 'mise', 'shims', 'node'),
-    path.join(nodenvRoot, 'shims', 'node'),
-    path.join(home, '.nodebrew', 'current', 'bin', 'node'),
-    path.join(home, '.local', 'bin', 'node'),
-    ...(process.platform === 'darwin' ? DARWIN_SYSTEM_NODE_FALLBACK_PATHS : []),
-    ...(process.platform === 'linux' ? LINUX_SYSTEM_NODE_FALLBACK_PATHS : []),
-    ...fnmInstalled.flat(),
-    ...nvmInstalled,
-    ...nodenvInstalled,
-  ];
-}
-
-async function windowsNodeBinaryCandidates(
-  userEnv?: Record<string, string>
-): Promise<Array<string | null>> {
-  const home = homeDirForNodeCandidates(userEnv);
-  const appData = envValue('APPDATA', userEnv);
-  const localAppData = envValue('LOCALAPPDATA', userEnv);
-  const programFiles = envValue('ProgramFiles', userEnv);
-  const programFilesX86 = envValue('ProgramFiles(x86)', userEnv);
-  const programData = envValue('ProgramData', userEnv) || 'C:\\ProgramData';
-  const chocolateyInstall = envValue('ChocolateyInstall', userEnv);
-  const nvmHome = envValue('NVM_HOME', userEnv) || (appData ? path.join(appData, 'nvm') : undefined);
-  const nvmSymlink = envValue('NVM_SYMLINK', userEnv);
-  const fnmRoots = [
-    envValue('FNM_DIR', userEnv),
-    localAppData ? path.join(localAppData, 'fnm') : undefined,
-    appData ? path.join(appData, 'fnm') : undefined,
-  ].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0);
-  const [fnmInstalled, nvmInstalled] = await Promise.all([
-    Promise.all(
-      fnmRoots.map(async (root) => [
-        path.join(root, 'aliases', 'default', 'node.exe'),
-        path.join(root, 'aliases', 'default', 'bin', 'node.exe'),
-        ...(await installedNodeVersionCandidates(
-          path.join(root, 'node-versions'),
-          (version) =>
-            path.join(root, 'node-versions', version, 'installation', 'node.exe')
-        )),
-        ...(await installedNodeVersionCandidates(
-          path.join(root, 'node-versions'),
-          (version) =>
-            path.join(
-              root,
-              'node-versions',
-              version,
-              'installation',
-              'bin',
-              'node.exe'
-            )
-        )),
-      ])
-    ),
-    nvmHome
-      ? installedNodeVersionCandidates(
-          nvmHome,
-          (version) => path.join(nvmHome, version, 'node.exe')
-        )
-      : Promise.resolve([]),
-  ]);
-
-  return [
-    appendNodeExecutable(nvmSymlink),
-    appendNodeExecutable(localAppData ? path.join(localAppData, 'Volta', 'bin') : undefined),
-    appendNodeExecutable(programFiles ? path.join(programFiles, 'nodejs') : undefined),
-    appendNodeExecutable(programFilesX86 ? path.join(programFilesX86, 'nodejs') : undefined),
-    appendNodeExecutable(localAppData ? path.join(localAppData, 'Programs', 'nodejs') : undefined),
-    appendNodeExecutable(chocolateyInstall ? path.join(chocolateyInstall, 'bin') : undefined),
-    appendNodeExecutable(path.join(programData, 'chocolatey', 'bin')),
-    appendNodeExecutable(path.join(home, 'scoop', 'shims')),
-    appendNodeExecutable(path.join(programData, 'scoop', 'shims')),
-    appendNodeExecutable(localAppData ? path.join(localAppData, 'mise', 'shims') : undefined),
-    appendNodeExecutable(path.join(home, '.asdf', 'shims')),
-    appendNodeExecutable(localAppData ? path.join(localAppData, 'Nodist', 'bin') : undefined),
-    appendNodeExecutable(programFiles ? path.join(programFiles, 'Nodist', 'bin') : undefined),
-    ...fnmInstalled.flat(),
-    ...nvmInstalled,
-  ];
-}
-
-async function nodeBinaryCandidates(
-  userEnv?: Record<string, string>,
-  signal?: AbortSignal
-): Promise<string[]> {
-  if (signal?.aborted) return [];
-  const candidates =
-    process.platform === 'win32'
-      ? await windowsNodeBinaryCandidates(userEnv)
-      : await posixNodeBinaryCandidates(userEnv);
-  const seen = new Set<string>();
-  const unique = candidates.filter((candidate): candidate is string => {
-    if (typeof candidate !== 'string' || candidate.length === 0) return false;
-    if (seen.has(candidate)) return false;
-    seen.add(candidate);
-    return true;
-  });
-  const existing = await Promise.all(unique.map(pathExists));
-  if (signal?.aborted) return [];
-  return unique.filter((_candidate, index) => existing[index] === true);
 }
 
 async function probeNodeBinary(
@@ -557,24 +311,84 @@ function invalidNodeRunResult(message: string): NodeRunResult {
   };
 }
 
+async function isDirectoryPath(candidate: string): Promise<boolean> {
+  try {
+    return (await stat(candidate)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+async function classifyPackageJson(
+  candidate: string
+): Promise<'project' | 'dialect-only' | 'none'> {
+  let info;
+  try {
+    info = await stat(candidate);
+  } catch {
+    return 'none';
+  }
+  if (!info.isFile()) return 'none';
+  if (info.size > 64 * 1024) return 'project';
+  try {
+    const raw = await readFile(candidate, 'utf-8');
+    const parsed: unknown = JSON.parse(raw);
+    if (isRecord(parsed)) {
+      const keys = Object.keys(parsed);
+      if (keys.length === 1 && keys[0] === 'type') {
+        return 'dialect-only';
+      }
+    }
+    return 'project';
+  } catch {
+    return 'project';
+  }
+}
+
+function nodeCwdStopBoundaries(): Set<string> {
+  const boundaries = new Set<string>();
+  const home = homeDirForNodeCandidates();
+  if (home) boundaries.add(path.resolve(home));
+  const osTmp = tmpdir();
+  if (osTmp) boundaries.add(path.resolve(osTmp));
+  try {
+    const appTmp = app.getPath('temp');
+    if (appTmp) boundaries.add(path.resolve(appTmp));
+  } catch {
+    /* Running outside initialized Electron app. */
+  }
+  return boundaries;
+}
+
 /**
- * Pick the subprocess cwd. Walks from the
- * saved tab's directory looking for a `node_modules` neighbor; if
- * found, that directory is the cwd so `require('lodash')` resolves
- * naturally. Falls back to `path.dirname(filePath)` for saved
- * tabs and `app.getPath('temp')` for unsaved Scratchpad tabs.
+ * Pick the subprocess cwd: the nearest `node_modules` folder, unless a closer
+ * manifest exists, which then wins over any ancestor `node_modules` that lacks
+ * its own manifest. Hoisted workspaces keep their root; a fresh clone anchors
+ * at its manifest instead of a nested `src/` folder or a stray parent.
  */
 export async function resolveNodeCwd(filePath?: string): Promise<string> {
   if (filePath) {
-    const startDir = path.dirname(filePath);
+    const startDir = path.resolve(path.dirname(filePath));
+    const stopBoundaries = nodeCwdStopBoundaries();
     let dir = startDir;
+    let manifestDir: string | null = null;
+    let dialectFallbackDir: string | null = null;
     for (let depth = 0; depth < 8; depth += 1) {
-      if (await pathExists(path.join(dir, 'node_modules'))) return dir;
+      if (dir !== startDir && stopBoundaries.has(dir)) break;
+      const [pkgKind, hasNodeModules] = await Promise.all([
+        classifyPackageJson(path.join(dir, 'package.json')),
+        isDirectoryPath(path.join(dir, 'node_modules')),
+      ]);
+      if (hasNodeModules && (manifestDir === null || pkgKind === 'project')) return dir;
+      if (pkgKind === 'project' && manifestDir === null) manifestDir = dir;
+      if (pkgKind === 'dialect-only' && dialectFallbackDir === null) {
+        dialectFallbackDir = dir;
+      }
       const parent = path.dirname(dir);
       if (parent === dir) break;
       dir = parent;
     }
-    return startDir;
+    return manifestDir ?? dialectFallbackDir ?? startDir;
   }
   return app.getPath('temp');
 }

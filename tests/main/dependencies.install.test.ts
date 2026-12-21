@@ -183,6 +183,43 @@ describe('installJsDependencyBatch', () => {
     expect(result.statuses['@scope/pkg']).toBe('installed');
   });
 
+  it('installs from nested source files when package.json exists without node_modules and prepends detected Node dir onto PATH', async () => {
+    const nested = path.join(workdir, 'src', 'features');
+    const fakeHome = path.join(workdir, 'home');
+    const nodeBinDir = path.join(fakeHome, '.volta', 'bin');
+    await mkdir(nested, { recursive: true });
+    await mkdir(nodeBinDir, { recursive: true });
+    await writeFile(path.join(workdir, 'package.json'), '{"name":"fresh-app"}');
+    await writeFile(path.join(nodeBinDir, 'node'), '#!/bin/sh\necho v24.1.0\n', { mode: 0o755 });
+    await writeFile(path.join(nodeBinDir, 'npm'), '', { mode: 0o755 });
+    vi.stubEnv('PATH', path.join(workdir, 'no-such-bin'));
+    vi.stubEnv('HOME', fakeHome);
+    vi.stubEnv('VOLTA_HOME', '');
+
+    const child = createChild();
+    const spawnSpy = spawnSpyReturning(child);
+    const { installJsDependencyBatch } = await import(
+      '../../src/main/dependencies'
+    );
+    const promise = installJsDependencyBatch({
+      runId: 'r-fresh-fnm',
+      filePath: path.join(nested, 'entry.ts'),
+      specifiers: ['zod'],
+      spawnImpl: spawnSpy as never,
+    });
+    await vi.waitFor(() => expect(spawnSpy).toHaveBeenCalledTimes(1));
+    const [, , opts] = spawnSpy.mock.calls[0]!;
+    expect(opts.cwd).toBe(workdir);
+    expect((opts.env as NodeJS.ProcessEnv).PATH?.split(path.delimiter)[0]).toBe(
+      nodeBinDir
+    );
+
+    child.emit('close', 0);
+    const result = await promise;
+    expect(result.outcome).toBe('success');
+    expect(result.cwd).toBe(workdir);
+  });
+
   it('spawns npm.cmd through an explicit command interpreter on Windows', async () => {
     await writeFile(path.join(workdir, 'package.json'), '{}');
     // A trusted launcher directory on PATH — the launcher must resolve to an

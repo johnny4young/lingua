@@ -147,6 +147,38 @@ describe('main node runner', () => {
     );
   });
 
+  it('anchors cwd at the nearest package.json even without node_modules or with an outer stray node_modules', async () => {
+    const outer = path.join(tempRoot, 'outer');
+    const project = path.join(outer, 'fresh-clone');
+    const src = path.join(project, 'src', 'nested');
+    await mkdir(path.join(outer, 'node_modules'), { recursive: true });
+    await mkdir(src, { recursive: true });
+    await writeFile(path.join(project, 'package.json'), '{"name":"fresh"}', 'utf-8');
+
+    const { resolveNodeCwd } = await import('../../src/main/node-runner');
+
+    await expect(resolveNodeCwd(path.join(src, 'index.ts'))).resolves.toBe(
+      project
+    );
+  });
+
+  it('keeps a hoisted workspace root whose node_modules sits above the nearest manifest', async () => {
+    const root = path.join(tempRoot, 'workspace');
+    const pkgSrc = path.join(root, 'packages', 'foo', 'src');
+    const buildToolSrc = path.join(root, 'app', 'src');
+    await mkdir(path.join(root, 'node_modules'), { recursive: true });
+    await mkdir(pkgSrc, { recursive: true });
+    await mkdir(buildToolSrc, { recursive: true });
+    await writeFile(path.join(root, 'package.json'), '{"name":"ws","workspaces":["packages/*"]}', 'utf-8');
+    await writeFile(path.join(root, 'packages', 'foo', 'package.json'), '{"name":"foo"}', 'utf-8');
+    await writeFile(path.join(buildToolSrc, 'package.json'), '{"sideEffects":false}', 'utf-8');
+
+    const { resolveNodeCwd } = await import('../../src/main/node-runner');
+
+    await expect(resolveNodeCwd(path.join(pkgSrc, 'a.ts'))).resolves.toBe(root);
+    await expect(resolveNodeCwd(path.join(buildToolSrc, 'b.ts'))).resolves.toBe(root);
+  });
+
   it('falls back to Electron temp for unsaved Scratchpad runs', async () => {
     const { resolveNodeCwd } = await import('../../src/main/node-runner');
 
@@ -213,6 +245,34 @@ describe('main node runner', () => {
     );
     expect(child.stdin.write).toHaveBeenCalledWith('hello\n');
     expect(child.stdin.end).toHaveBeenCalled();
+  });
+
+  it('exposes the Scratchpad npm cache only when no project package.json owns the run', async () => {
+    const userData = path.join(tempRoot, 'user-data');
+    const cache = path.join(userData, 'scratchpad-packages', 'node_modules');
+    const freshSrc = path.join(tempRoot, 'fresh-clone', 'src');
+    const loose = path.join(tempRoot, 'loose');
+    await mkdir(cache, { recursive: true });
+    await mkdir(freshSrc, { recursive: true });
+    await mkdir(loose, { recursive: true });
+    await writeFile(path.join(tempRoot, 'fresh-clone', 'package.json'), '{"name":"fresh"}', 'utf-8');
+    mocks.getPath.mockReturnValue(userData);
+
+    const { registerNodeJSHandlers } = await import('../../src/main/node-runner');
+    registerNodeJSHandlers();
+    const run = handlerFor<NodeRunHandler>('node:run');
+    const nodePathFor = async (filePath: string, runId: string) => {
+      const child = createChildProcess();
+      mocks.spawn.mockReset().mockReturnValue(child);
+      const promise = run({}, 'require("dayjs")', { runId, filePath, timeoutMs: 5_000 });
+      await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledTimes(1));
+      child.emit('close', 0);
+      await promise;
+      return (mocks.spawn.mock.calls[0]![2] as { env: NodeJS.ProcessEnv }).env.NODE_PATH;
+    };
+
+    await expect(nodePathFor(path.join(loose, 'a.js'), 'run-loose')).resolves.toBe(cache);
+    await expect(nodePathFor(path.join(freshSrc, 'a.js'), 'run-fresh')).resolves.toBeUndefined();
   });
 
   it('spawns node.exe from an absolute PATH entry on Windows, never the project cwd', async () => {
@@ -752,5 +812,35 @@ describe('main node runner', () => {
     await expect(stop({ sender: owner }, 'run-owned')).resolves.toEqual({ stopped: true });
     child.emit('close', null);
     await expect(promise).resolves.toMatchObject({ kind: 'stopped' });
+  });
+
+  it('skips dialect-only package.json markers in favor of parent project root and stops before stray HOME manifests', async () => {
+    const fakeHome = path.join(tempRoot, 'fake-home');
+    process.env.HOME = fakeHome;
+    await mkdir(fakeHome, { recursive: true });
+    await writeFile(path.join(fakeHome, 'package.json'), '{"name":"stray-home"}', 'utf-8');
+
+    // Standalone file under ~/Desktop must not climb into ~/package.json.
+    const desktop = path.join(fakeHome, 'Desktop');
+    await mkdir(desktop, { recursive: true });
+    // Directory named package.json and file named node_modules must be ignored.
+    await mkdir(path.join(desktop, 'package.json'), { recursive: true });
+    await writeFile(path.join(desktop, 'node_modules'), 'not-a-dir', 'utf-8');
+
+    const { resolveNodeCwd } = await import('../../src/main/node-runner');
+    await expect(resolveNodeCwd(path.join(desktop, 'demo.js'))).resolves.toBe(desktop);
+
+    // Subdirectory {"type":"module"} climbs to parent project root when one exists, or anchors standalone when none exists.
+    const repo = path.join(fakeHome, 'repo');
+    const esmSub = path.join(repo, 'esm');
+    await mkdir(esmSub, { recursive: true });
+    await writeFile(path.join(repo, 'package.json'), '{"name":"app","version":"1.0.0"}', 'utf-8');
+    await writeFile(path.join(esmSub, 'package.json'), '{"type":"module"}', 'utf-8');
+    await expect(resolveNodeCwd(path.join(esmSub, 'run.js'))).resolves.toBe(repo);
+
+    const standaloneEsm = path.join(fakeHome, 'standalone-esm');
+    await mkdir(standaloneEsm, { recursive: true });
+    await writeFile(path.join(standaloneEsm, 'package.json'), '{"type":"module"}', 'utf-8');
+    await expect(resolveNodeCwd(path.join(standaloneEsm, 'run.js'))).resolves.toBe(standaloneEsm);
   });
 });
