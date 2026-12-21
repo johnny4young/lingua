@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { RenderProcessGoneDetails } from 'electron';
 import {
+  crashLoopAction,
   crashLoopDialogMessage,
   createRendererCrashRecovery,
 } from '../../src/main/rendererCrashRecovery';
@@ -184,5 +185,14 @@ describe('createRendererCrashRecovery', () => {
     clock += 1_000;
     mock.emitWeb('render-process-gone', {}, details);
     expect(mock.reload).toHaveBeenCalledTimes(4);
+  });
+
+  it('quits on Quit even when the window is gone, and skips reloads for a gone window', () => {
+    expect(crashLoopAction(0, true)).toBe('safe-mode');
+    expect(crashLoopAction(1, true)).toBe('reload');
+    expect(crashLoopAction(2, true)).toBe('quit');
+    expect(crashLoopAction(2, false)).toBe('quit');
+    expect(crashLoopAction(0, false)).toBe('none');
+    expect(crashLoopAction(1, false)).toBe('none');
   });
 });

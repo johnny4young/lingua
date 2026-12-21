@@ -300,7 +300,7 @@ describe('git IPC approved-scope gate', () => {
     expect(disposeInFlight).toHaveBeenCalledTimes(1);
   });
 
-  it('git:watch-head keeps owner cleanup attached across concurrent unwatch and cancels unwatched in-flight setup', async () => {
+  it('git:watch-head keeps owner cleanup attached across concurrent unwatch and lets a pending watch outlive an earlier unwatch', async () => {
     const watch = handlerFor('git:watch-head');
     const unwatch = handlerFor('git:unwatch-head');
     const client = fakeSender(42);
@@ -334,21 +334,27 @@ describe('git IPC approved-scope gate', () => {
     await expect(pendingB).resolves.toEqual({ ok: false });
     expect(disposeB).toHaveBeenCalledTimes(1);
 
-    // Unwatching repo C while its own watchRepoHead is still awaiting must dispose it on settle.
-    let finishC!: (handle: { dispose: () => void }) => void;
-    mocks.watchRepoHead.mockImplementationOnce(
+    // The renderer unwatches only after its own watch resolves, so that unwatch must not
+    // cancel a second watch for the same repo that is still awaiting.
+    const finishC: Array<(handle: { dispose: () => void }) => void> = [];
+    mocks.watchRepoHead.mockImplementation(
       () =>
         new Promise((resolve) => {
-          finishC = resolve;
+          finishC.push(resolve);
         })
     );
-    const pendingC = watch(client, repoC);
-    await vi.waitFor(() => expect(mocks.watchRepoHead).toHaveBeenCalledTimes(3));
+    const firstC = watch(client, repoC);
+    const secondC = watch(client, repoC);
+    await vi.waitFor(() => expect(finishC).toHaveLength(2));
+    const disposeFirstC = vi.fn();
+    const disposeSecondC = vi.fn();
+    finishC[0]({ dispose: disposeFirstC });
+    await expect(firstC).resolves.toEqual({ ok: true });
     await expect(unwatch(client, repoC)).resolves.toEqual({ ok: true });
-    const disposeC = vi.fn();
-    finishC({ dispose: disposeC });
-    await expect(pendingC).resolves.toEqual({ ok: false });
-    expect(disposeC).toHaveBeenCalledTimes(1);
+    expect(disposeFirstC).toHaveBeenCalledTimes(1);
+    finishC[1]({ dispose: disposeSecondC });
+    await expect(secondC).resolves.toEqual({ ok: true });
+    expect(disposeSecondC).not.toHaveBeenCalled();
   });
 
   it('git:detect degrades an unapproved folderPath to binary-only detection', async () => {

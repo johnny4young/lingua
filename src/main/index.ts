@@ -75,6 +75,7 @@ import { registerLicenseHandlers } from './ipc/license';
 import { installOfflineSmokeFilter, isOfflineSmokeRequested } from './offlineSmoke';
 import { installDirtyCloseGuard } from './windowCloseGuard';
 import {
+  crashLoopAction,
   crashLoopDialogMessage,
   createRendererCrashRecovery,
 } from './rendererCrashRecovery';
@@ -132,17 +133,20 @@ const rendererCrashRecovery = createRendererCrashRecovery({
           detail: copy.detail,
         })
         .then(({ response }) => {
-          if (win.isDestroyed() || win.webContents.isDestroyed()) return;
-          if (response === 0) {
+          const action = crashLoopAction(
+            response,
+            !win.isDestroyed() && !win.webContents.isDestroyed()
+          );
+          if (action === 'safe-mode') {
             if (!alreadyInSafeMode) {
               rendererCrashRecovery.reset();
             }
             void win
               .loadURL(withSafeModeQuery(resolveRendererDocumentUrl()))
               .catch(() => {});
-          } else if (response === 1) {
+          } else if (action === 'reload') {
             win.webContents.reload();
-          } else if (response === 2) {
+          } else if (action === 'quit') {
             forceQuit = true;
             app.quit();
           }

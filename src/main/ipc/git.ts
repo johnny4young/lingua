@@ -108,20 +108,14 @@ type WatcherKey = string;
 const headWatchers = new Map<WatcherKey, GitHeadWatcher>();
 const watchersBySender = new Map<number, Set<WatcherKey>>();
 const senderCleanups = new Map<number, () => void>();
-// Bumped on teardown so a watch still awaiting its setup can tell it lost the race.
+// Bumped on sender reset so a watch still awaiting its setup can tell its document is gone.
 const senderEpochs = new Map<number, number>();
-const keyEpochs = new Map<WatcherKey, number>();
-
-function bump<K>(epochs: Map<K, number>, id: K): void {
-  epochs.set(id, (epochs.get(id) ?? 0) + 1);
-}
 
 function watcherKey(senderId: number, repoRoot: string): WatcherKey {
   return `${senderId}::${repoRoot}`;
 }
 
 function disposeWatcher(key: WatcherKey): void {
-  bump(keyEpochs, key);
   const existing = headWatchers.get(key);
   if (existing) {
     existing.dispose();
@@ -150,12 +144,9 @@ function forgetWatcherForSender(senderId: number, key: WatcherKey): void {
 
 /** Tears down every watcher a document owned; a reload keeps the same sender id. */
 function disposeAllForSender(senderId: number): void {
-  bump(senderEpochs, senderId);
+  senderEpochs.set(senderId, (senderEpochs.get(senderId) ?? 0) + 1);
   for (const key of watchersBySender.get(senderId) ?? []) disposeWatcher(key);
   watchersBySender.delete(senderId);
-  // The sender epoch already invalidates its pending setups, so their key epochs can go.
-  const prefix = watcherKey(senderId, '');
-  for (const key of keyEpochs.keys()) if (key.startsWith(prefix)) keyEpochs.delete(key);
 }
 
 export function registerGitHandlers(): void {
@@ -283,11 +274,9 @@ export function registerGitHandlers(): void {
       if (sender.isDestroyed()) return { ok: false };
       registerOwnerCleanup(sender, senderCleanups, disposeAllForSender);
       const senderEpoch = senderEpochs.get(senderId) ?? 0;
-      const keyEpoch = keyEpochs.get(key) ?? 0;
       const isStale = (): boolean =>
         sender.isDestroyed() ||
-        (senderEpochs.get(senderId) ?? 0) !== senderEpoch ||
-        (keyEpochs.get(key) ?? 0) !== keyEpoch;
+        (senderEpochs.get(senderId) ?? 0) !== senderEpoch;
       const sendChange = (payload: GitHeadChangePayload): void => {
         if (isStale()) return;
         try {
@@ -323,7 +312,7 @@ export function registerGitHandlers(): void {
       } catch {
         return { ok: false };
       }
-      // Unwatched, reloaded or destroyed while the setup awaited.
+      // Reloaded, crashed or destroyed while the setup awaited.
       if (isStale()) {
         handle.dispose();
         return { ok: false };
@@ -373,5 +362,4 @@ export function _resetGitHeadWatchersForTests(): void {
   for (const unsubscribe of senderCleanups.values()) unsubscribe();
   senderCleanups.clear();
   senderEpochs.clear();
-  keyEpochs.clear();
 }

@@ -58,6 +58,16 @@ export function crashLoopDialogMessage(languages: readonly string[]): CrashLoopD
       };
 }
 
+/** Maps a crash-loop dialog answer to an action; Quit must still quit after the window is gone. */
+export function crashLoopAction(
+  response: number,
+  windowAlive: boolean
+): 'safe-mode' | 'reload' | 'quit' | 'none' {
+  if (response !== 0 && response !== 1) return 'quit';
+  if (!windowAlive) return 'none';
+  return response === 0 ? 'safe-mode' : 'reload';
+}
+
 /**
  * Reloads a window when its renderer dies unexpectedly, with a crash-loop cap
  * and a one-shot notice for the reloaded renderer.
