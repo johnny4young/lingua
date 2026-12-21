@@ -256,10 +256,9 @@ describe('Myers linear-space invariants and budget', () => {
 
     const segments = diffLines(leftText, rightText);
     const summary = summarizeDiff(segments);
-    const leftLines = leftText.split('\n');
-    const rightLines = rightText.split('\n');
 
-    expect(summary.add + summary.remove).toBe(exactEditDistance(leftLines, rightLines));
+    // No edited line appears on the other side, so each needs a remove and an add.
+    expect(summary.add + summary.remove).toBe(3000);
     assertExactReconstruction(segments, leftText, rightText, '\n');
   });
 

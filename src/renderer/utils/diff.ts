@@ -191,6 +191,17 @@ function myersSegments(
   ];
 }
 
+function fullRewrite(
+  left: readonly string[],
+  right: readonly string[],
+  toText: (token: string) => string
+): DiffSegment[] {
+  return [
+    ...left.map((token) => ({ kind: 'remove', text: toText(token) } as const)),
+    ...right.map((token) => ({ kind: 'add', text: toText(token) } as const)),
+  ];
+}
+
 /**
  * Standard O((N+M)·D) forward Myers diff with path reconstruction. Each D
  * keeps only the d+1 diagonals it reached, so the trace is O(D²) and the
@@ -208,6 +219,21 @@ function searchSegments(
   if (n === 0 && m === 0) return [];
   if (n === 0) return right.map((token) => ({ kind: 'add', text: toText(token) } as const));
   if (m === 0) return left.map((token) => ({ kind: 'remove', text: toText(token) } as const));
+
+  // Shared tokens bound the LCS, so D is at least minD; reaching round D visits
+  // D(D+1)/2 diagonals, so skip a search the budget could never finish.
+  const counts = new Map<string, number>();
+  for (const token of left) counts.set(token, (counts.get(token) ?? 0) + 1);
+  let shared = 0;
+  for (const token of right) {
+    const count = counts.get(token);
+    if (count) {
+      counts.set(token, count - 1);
+      shared += 1;
+    }
+  }
+  const minD = n + m - 2 * shared;
+  if ((minD * (minD + 1)) / 2 >= DIFF_MAX_SEARCH_STEPS) return fullRewrite(left, right, toText);
 
   const max = n + m;
   const vSize = 2 * max + 1;
@@ -245,13 +271,8 @@ function searchSegments(
     }
   }
 
-  if (foundD < 0) {
-    // Search budget exhausted: treat the middle as a full rewrite.
-    return [
-      ...left.map((token) => ({ kind: 'remove', text: toText(token) } as const)),
-      ...right.map((token) => ({ kind: 'add', text: toText(token) } as const)),
-    ];
-  }
+  // Search budget exhausted: treat the middle as a full rewrite.
+  if (foundD < 0) return fullRewrite(left, right, toText);
 
   // Trace back from (n, m) to (0, 0).
   const path: { x: number; y: number }[] = [];
