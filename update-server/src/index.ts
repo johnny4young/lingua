@@ -1,5 +1,6 @@
 import {
   getLatestRelease,
+  lookupLatestRelease,
   getAssetDownloadURL,
   getAssetContent,
   type Release,
@@ -148,7 +149,10 @@ async function handleUpdate(
 
   const release = await getLatestRelease(env.GITHUB_TOKEN, releaseChannel);
   if (!release) {
-    return new Response(null, { status: 204 });
+    return new Response(null, {
+      status: 204,
+      headers: { 'Cache-Control': 'no-store' },
+    });
   }
 
   if (!isNewer(release.tag_name, currentVersion)) {
@@ -156,11 +160,9 @@ async function handleUpdate(
     // v0.4.0 release: a 204 cached while the release was still in
     // draft kept being served from the edge for 5+ minutes after the
     // release was promoted, blocking post-publish probes even though
-    // the underlying GitHub state had updated. The `getLatestRelease`
-    // fetch already has a 60s cf.cacheTtl ceiling, so the cost of
-    // not caching the 204 here is at most one GitHub API call per
-    // minute per colo. Worth the predictability for the
-    // post-promote validation window.
+    // the underlying GitHub state had updated. `getLatestRelease`
+    // caches only 2xx listings in `caches.default` for 60s (never 4xx/5xx),
+    // so not caching the 204 here keeps post-promote probes predictable.
     return new Response(null, {
       status: 204,
       headers: { 'Cache-Control': 'no-store' },
@@ -299,7 +301,17 @@ async function handleWebVersion(request: Request, env: Env): Promise<Response> {
     if (cached) return cached;
   }
 
-  const release = await getLatestRelease(env.GITHUB_TOKEN, releaseChannel);
+  const lookup = await lookupLatestRelease(env.GITHUB_TOKEN, releaseChannel);
+  if (!lookup.ok) {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        ...WEB_VERSION_CORS_HEADERS,
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+  const release = lookup.release;
   if (!release) {
     const empty = new Response(null, {
       status: 204,

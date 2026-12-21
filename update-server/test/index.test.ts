@@ -14,6 +14,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { getLatestRelease, lookupLatestRelease } from '../src/github';
 import worker, { type Env } from '../src/index';
 import { isNewer, parseVersion } from '../src/version';
 
@@ -306,6 +307,57 @@ describe('GET /web/version', () => {
     expect(response.headers.get('Access-Control-Allow-Methods')).toBe('GET, OPTIONS');
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it('returns an uncached no-store 204 when GitHub fails upstream', async () => {
+    const { mockCache, store } = createMockCacheStorage();
+    vi.stubGlobal('caches', { default: mockCache });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(new Response('upstream down', { status: 503 })) as FetchMock
+    );
+
+    const response = await worker.fetch(
+      new Request('https://updates.linguacode.dev/web/version'),
+      createEnv()
+    );
+
+    expect(response.status).toBe(204);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(store.size).toBe(0);
+  });
+});
+
+describe('GitHub release listing cache', () => {
+  it('caches a 2xx stable listing so the next lookup skips GitHub', async () => {
+    const { mockCache } = createMockCacheStorage();
+    vi.stubGlobal('caches', { default: mockCache });
+    const fetchMock = vi.fn(async () => createGitHubReleaseResponse('v2.7.0')) as FetchMock;
+    vi.stubGlobal('fetch', fetchMock);
+
+    expect((await getLatestRelease('gh_test_token'))?.tag_name).toBe('v2.7.0');
+    expect((await getLatestRelease('gh_test_token'))?.tag_name).toBe('v2.7.0');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('never caches a 4xx/5xx listing and retries GitHub on the next lookup', async () => {
+    const { mockCache, store } = createMockCacheStorage();
+    vi.stubGlobal('caches', { default: mockCache });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('rate limited', { status: 403 }))
+      .mockResolvedValueOnce(new Response('upstream error', { status: 502 }))
+      .mockResolvedValueOnce(createGitHubReleaseResponse('v2.7.1')) as FetchMock;
+    vi.stubGlobal('fetch', fetchMock);
+
+    expect(await lookupLatestRelease('gh_test_token')).toEqual({ ok: false });
+    expect(await lookupLatestRelease('gh_test_token')).toEqual({ ok: false });
+    expect(store.size).toBe(0);
+    expect(await lookupLatestRelease('gh_test_token')).toMatchObject({
+      ok: true,
+      release: { tag_name: 'v2.7.1' },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe('GET /update/:platform/:version ', () => {
@@ -588,10 +640,10 @@ describe('GET /update/:platform/:version ', () => {
 
     const stableResponse = await callUpdate('darwin', '0.3.0');
     expect(stableResponse.status).toBe(204);
-    // Post-v0.4.0: 204s are no-store, so the stable response never
-    // enters the edge cache. This is the property that makes the
-    // draft-channel switch below safe in the first place.
-    expect(store.size).toBe(0);
+    // Post-v0.4.0: 204s are no-store, so the stable /update/ response never
+    // enters the edge cache (only the 60s stable GitHub listing may be cached).
+    expect([...store.keys()].filter(key => key.includes('/update/'))).toEqual([]);
+    const sizeAfterStable = store.size;
 
     vi.stubGlobal(
       'fetch',
@@ -621,12 +673,10 @@ describe('GET /update/:platform/:version ', () => {
     const body = (await draftResponse.json()) as { url: string; name: string };
     expect(body.url).toBe('https://signed.example/draft-zip');
     expect(body.name).toBe('Release v0.4.0');
-    // The draft channel sets `canUseCache = false`, so the 200 is
-    // returned without a cache.put. Combined with the no-store 204
-    // from the stable call above, the edge cache stays empty for the
-    // whole flow — which is what makes promoting a draft visible
-    // immediately to operators running post-publish probes.
-    expect(store.size).toBe(0);
+    // The draft channel bypasses both route and GitHub listing caches, so no
+    // new cache entries are added and stable entries never hide draft releases.
+    expect([...store.keys()].filter(key => key.includes('/update/'))).toEqual([]);
+    expect(store.size).toBe(sizeAfterStable);
   });
 
   it('returns 204 for darwin when the new release has no .zip darwin asset (missing-asset branch)', async () => {

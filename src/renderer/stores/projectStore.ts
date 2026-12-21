@@ -169,6 +169,21 @@ function basenameOf(absolutePath: string): string {
  */
 const DEPTH_LIMIT_NOTICE_DEBOUNCE_MS = 1500;
 let lastDepthLimitNoticeAt = 0;
+let lifecycleIntentSeq = 0;
+let activeLifecycleIntent = 0;
+let refreshTreeGen = 0;
+let expandSeq = 0;
+// Latest in-flight expand per folder; a collapse or newer expand of the same folder supersedes it.
+const pendingExpands = new Map<string, number>();
+
+function retireRootBestEffort(watchId: WatchId | null, rootId: RootId | null): void {
+  if (watchId) {
+    void window.lingua.fs.watchStop(watchId).catch(() => {});
+  }
+  if (rootId) {
+    void window.lingua.fs.revokeRoot(rootId).catch(() => {});
+  }
+}
 
 function pushDepthLimitNoticeOnce(): void {
   const now = Date.now();
@@ -231,11 +246,17 @@ export const useProjectStore = create<ProjectState>()(
       // --------------------------------------------------------- lifecycle
 
       createProject: async () => {
+        const intent = ++lifecycleIntentSeq;
         const result = await window.lingua.fs.selectDirectory();
         if (result.canceled) {
           notifyBlockedFamily(result.blockedFamily);
           return;
         }
+        if (intent < activeLifecycleIntent) {
+          retireRootBestEffort(null, result.rootId);
+          return;
+        }
+        activeLifecycleIntent = intent;
 
         let newWatchId: WatchId | null = null;
         let nodes: FileTreeNode[];
@@ -247,10 +268,18 @@ export const useProjectStore = create<ProjectState>()(
             result.rootId,
             asRelativePath(''),
           );
+          if (activeLifecycleIntent !== intent) {
+            retireRootBestEffort(null, result.rootId);
+            return;
+          }
           nodes = entriesToNodes(entries);
           newWatchId = unwrapWatchStart(
             await window.lingua.fs.watchStart(result.rootId, asRelativePath('')),
           );
+          if (activeLifecycleIntent !== intent) {
+            retireRootBestEffort(newWatchId, result.rootId);
+            return;
+          }
         } catch (error) {
           if (newWatchId) {
             await window.lingua.fs.watchStop(newWatchId).catch(() => {});
@@ -259,20 +288,7 @@ export const useProjectStore = create<ProjectState>()(
           throw error;
         }
 
-        const { watchId, currentProject: previous } = get();
-        // The new root is ready; now retire the old watcher/capability. This
-        // ordering prevents a transient gap where editor tabs still point at
-        // a revoked root if `readdir` or `watchStart` failed above.
-        // Retirement is best-effort: a rejected watchStop/revokeRoot for the
-        // OLD project must not abort the open mid-flight (the new project is
-        // already live at this point).
-        if (watchId) {
-          await window.lingua.fs.watchStop(watchId).catch(() => {});
-        }
-        if (previous && previous.rootId !== result.rootId) {
-          await window.lingua.fs.revokeRoot(previous.rootId).catch(() => {});
-        }
-
+        const { watchId: previousWatchId, currentProject: previous } = get();
         const name = basenameOf(result.rootPath);
         const project: ActiveProject = {
           id: result.rootPath,
@@ -293,9 +309,15 @@ export const useProjectStore = create<ProjectState>()(
             ...withNodeIndex(nodes),
           };
         });
+        // Commit synchronously first so no await sits between the generation check and set().
+        retireRootBestEffort(
+          previousWatchId,
+          previous && previous.rootId !== result.rootId ? previous.rootId : null,
+        );
       },
 
       openProject: async (rootPath?: string) => {
+        const intent = ++lifecycleIntentSeq;
         let activeRootId: RootId;
         let activeRootPath: string;
 
@@ -322,6 +344,11 @@ export const useProjectStore = create<ProjectState>()(
           activeRootPath = picked.rootPath;
         }
 
+        if (intent < activeLifecycleIntent) {
+          retireRootBestEffort(null, activeRootId);
+          return;
+        }
+        activeLifecycleIntent = intent;
         const name = basenameOf(activeRootPath);
 
         const project: ActiveProject = {
@@ -341,10 +368,18 @@ export const useProjectStore = create<ProjectState>()(
             activeRootId,
             asRelativePath(''),
           );
+          if (activeLifecycleIntent !== intent) {
+            retireRootBestEffort(null, activeRootId);
+            return;
+          }
           nodes = entriesToNodes(entries);
           newWatchId = unwrapWatchStart(
             await window.lingua.fs.watchStart(activeRootId, asRelativePath('')),
           );
+          if (activeLifecycleIntent !== intent) {
+            retireRootBestEffort(newWatchId, activeRootId);
+            return;
+          }
         } catch (error) {
           if (newWatchId) {
             await window.lingua.fs.watchStop(newWatchId).catch(() => {});
@@ -353,15 +388,7 @@ export const useProjectStore = create<ProjectState>()(
           throw error;
         }
 
-        const { watchId, currentProject: previous } = get();
-        // Best-effort retirement — same rationale as openProject above.
-        if (watchId) {
-          await window.lingua.fs.watchStop(watchId).catch(() => {});
-        }
-        if (previous && previous.rootId !== activeRootId) {
-          await window.lingua.fs.revokeRoot(previous.rootId).catch(() => {});
-        }
-
+        const { watchId: previousWatchId, currentProject: previous } = get();
         set((s) => {
           const persistedRecent = recentEntryFor(project, s.recentProjects);
           return {
@@ -374,6 +401,10 @@ export const useProjectStore = create<ProjectState>()(
             ...withNodeIndex(nodes),
           };
         });
+        retireRootBestEffort(
+          previousWatchId,
+          previous && previous.rootId !== activeRootId ? previous.rootId : null,
+        );
       },
 
       setRecentTestRunner: (projectId, framework) =>
@@ -391,29 +422,34 @@ export const useProjectStore = create<ProjectState>()(
         })),
 
       closeProject: () => {
+        activeLifecycleIntent = ++lifecycleIntentSeq;
         const { watchId, currentProject } = get();
-        if (watchId) {
-          window.lingua.fs.watchStop(watchId).catch(() => {});
-        }
-        if (currentProject) {
-          window.lingua.fs.revokeRoot(currentProject.rootId).catch(() => {});
-        }
         set({ currentProject: null, watchId: null, ...withNodeIndex([]) });
+        retireRootBestEffort(watchId, currentProject?.rootId ?? null);
       },
 
       refreshTree: async () => {
         const { currentProject, nodes } = get();
         if (!currentProject) return;
+        const rootId = currentProject.rootId;
+        const gen = ++refreshTreeGen;
         // Preserve expansion by relative path, then rebuild those subtrees from
         // disk. The store deliberately reuses rootId, never absolute paths.
         // This is the full-walk path kept for boot / manual refresh / restart;
         // the watcher hot path uses applyWatchChanges.
         const expandedPaths = new Set(collectExpandedPaths(nodes));
-        const nextNodes = await loadNodesForDirectory(
-          currentProject.rootId,
-          asRelativePath(''),
-          expandedPaths
-        );
+        let nextNodes: FileTreeNode[];
+        try {
+          nextNodes = await loadNodesForDirectory(
+            rootId,
+            asRelativePath(''),
+            expandedPaths
+          );
+        } catch (error) {
+          if (get().currentProject?.rootId !== rootId) return;
+          throw error;
+        }
+        if (refreshTreeGen !== gen || get().currentProject?.rootId !== rootId) return;
         set(withNodeIndex(nextNodes));
       },
 
@@ -482,6 +518,7 @@ export const useProjectStore = create<ProjectState>()(
       expandDirectory: async (relativePath: string) => {
         const { currentProject } = get();
         if (!currentProject) return;
+        const rootId = currentProject.rootId;
         // Depth cap. Refusing the expand here (rather
         // than letting `readdir` recurse) keeps a pathological tree
         // (symlink loop, vendored deps) from freezing the renderer.
@@ -492,19 +529,35 @@ export const useProjectStore = create<ProjectState>()(
           pushDepthLimitNoticeOnce();
           return;
         }
-        const entries = await window.lingua.fs.readdir(
-          currentProject.rootId,
-          asRelativePath(relativePath)
-        );
+        const seq = ++expandSeq;
+        pendingExpands.set(relativePath, seq);
+        const settle = (): boolean => {
+          const latest = pendingExpands.get(relativePath) === seq;
+          if (latest) pendingExpands.delete(relativePath);
+          return latest && get().currentProject?.rootId === rootId;
+        };
+        let entries: FsDirEntry[];
+        try {
+          entries = await window.lingua.fs.readdir(
+            rootId,
+            asRelativePath(relativePath)
+          );
+        } catch (error) {
+          if (!settle()) return;
+          throw error;
+        }
+        if (!settle()) return;
         const children = entriesToNodes(entries);
         set((s) => withNodeIndex(setNodeChildren(s.nodes, relativePath, children, true)));
       },
 
       collapseDirectory: (relativePath: string) => {
+        pendingExpands.delete(relativePath);
         set((s) => withNodeIndex(toggleExpanded(s.nodes, relativePath, false)));
       },
 
       collapseAllDirectories: () => {
+        pendingExpands.clear();
         set((s) => withNodeIndex(collapseAll(s.nodes)));
       },
 
@@ -513,6 +566,7 @@ export const useProjectStore = create<ProjectState>()(
       createFile: async (parentRelativePath: string, name: string) => {
         const { currentProject } = get();
         if (!currentProject) return null;
+        const rootId = currentProject.rootId;
         const fileRelativePath = joinPath(parentRelativePath, name);
         if (get().nodeIndex.has(asRelativePath(fileRelativePath))) {
           pushEntryExistsNotice(name);
@@ -520,9 +574,10 @@ export const useProjectStore = create<ProjectState>()(
         }
         // `false` means the entry already exists on disk (or the web write failed).
         const created = await window.lingua.fs.touch(
-          currentProject.rootId,
+          rootId,
           asRelativePath(fileRelativePath)
         );
+        if (get().currentProject?.rootId !== rootId) return null;
         if (!created) {
           pushEntryExistsNotice(name);
           return null;
@@ -543,16 +598,17 @@ export const useProjectStore = create<ProjectState>()(
       createDirectory: async (parentRelativePath: string, name: string) => {
         const { currentProject } = get();
         if (!currentProject) return;
+        const rootId = currentProject.rootId;
         const dirRelativePath = joinPath(parentRelativePath, name);
         if (get().nodeIndex.has(asRelativePath(dirRelativePath))) {
           pushEntryExistsNotice(name);
           return;
         }
         const created = await window.lingua.fs.mkdir(
-          currentProject.rootId,
+          rootId,
           asRelativePath(dirRelativePath)
         );
-        if (!created) return;
+        if (get().currentProject?.rootId !== rootId || !created) return;
 
         const node: FileTreeNode = {
           name,
@@ -568,12 +624,14 @@ export const useProjectStore = create<ProjectState>()(
       deleteEntry: async (relativePath: string, isDirectory: boolean) => {
         const { currentProject } = get();
         if (!currentProject) return false;
+        const rootId = currentProject.rootId;
         const deleted = await window.lingua.fs.delete(
-          currentProject.rootId,
+          rootId,
           asRelativePath(relativePath),
           isDirectory,
           getActiveAppLanguage()
         );
+        if (get().currentProject?.rootId !== rootId) return false;
         if (deleted) {
           set((s) => withNodeIndex(removeNode(s.nodes, relativePath)));
         }
@@ -583,11 +641,13 @@ export const useProjectStore = create<ProjectState>()(
       renameEntry: async (oldRelativePath: string, newName: string) => {
         const { currentProject } = get();
         if (!currentProject) return null;
+        const rootId = currentProject.rootId;
         const newRelativePath = await window.lingua.fs.rename(
-          currentProject.rootId,
+          rootId,
           asRelativePath(oldRelativePath),
           newName
         );
+        if (get().currentProject?.rootId !== rootId) return null;
         set((s) =>
           withNodeIndex(
             renameNode(s.nodes, oldRelativePath, newRelativePath, newName)

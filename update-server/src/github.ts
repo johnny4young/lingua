@@ -33,38 +33,84 @@ function pickLatestRelease(
   return releases.find(r => !r.draft && !r.prerelease) ?? null;
 }
 
-/** Fetch the latest release for the requested update channel.
- *
- * `cf.cacheTtl` caps the Cloudflare Workers edge cache for this
- * specific fetch at 60 seconds, regardless of what `Cache-Control`
- * GitHub sends back. Without this cap, Cloudflare honours GitHub's
- * own caching hints + its own heuristics, which observed in practice
- * means a release that flipped from draft to published can stay
- * invisible to the worker for tens of minutes (the symptom that
- * required the v0.4.0 asset rename + cache purge). 60 seconds is
- * the conservative ceiling: aligned with GitHub's typical
- * `Cache-Control: private, max-age=60` on the listing endpoint and
- * fast enough that a new release surfaces within the next post-
- * promote validation poll. The shorter cap also reduces
- * the chance of post-publish smoke seeing the stale snapshot.
+export type LatestReleaseLookup =
+  | { ok: true; release: Release | null }
+  | { ok: false };
+
+const RELEASES_CACHE_TTL_SECONDS = 60;
+const RELEASES_CACHE_URL = `${GITHUB_API}/repos/${OWNER}/${REPO}/releases`;
+
+function getDefaultCache(): Cache | null {
+  return typeof caches !== 'undefined' && caches?.default ? caches.default : null;
+}
+
+/**
+ * Fetch the latest release for the requested update channel. Only 2xx stable
+ * listings are cached, for 60 seconds in `caches.default`, so an upstream
+ * 4xx/5xx is never pinned at the edge and a new release surfaces within a minute.
  */
+export async function lookupLatestRelease(
+  token: string,
+  channel: ReleaseChannel = 'stable'
+): Promise<LatestReleaseLookup> {
+  // Draft/staging probes bypass edge caching so newly published or updated
+  // drafts surface immediately without being masked by the 60s stable listing.
+  const cache = channel === 'stable' ? getDefaultCache() : null;
+  const cacheKey = new Request(`${RELEASES_CACHE_URL}?lingua_releases_cache=1`, { method: 'GET' });
+
+  if (cache) {
+    const cached = await cache.match(cacheKey);
+    if (cached && cached.ok) {
+      const releases: Release[] = await cached.json();
+      return { ok: true, release: pickLatestRelease(releases, channel) };
+    }
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(RELEASES_CACHE_URL, {
+      headers: {
+        Authorization: `token ${token}`,
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'lingua-update-server/1.0',
+      },
+    });
+  } catch {
+    return { ok: false };
+  }
+
+  if (!res.ok) return { ok: false };
+
+  const body = await res.text();
+  let releases: Release[];
+  try {
+    releases = JSON.parse(body) as Release[];
+  } catch {
+    return { ok: false };
+  }
+
+  if (cache) {
+    await cache.put(
+      cacheKey,
+      new Response(body, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': `public, max-age=${RELEASES_CACHE_TTL_SECONDS}`,
+        },
+      })
+    );
+  }
+
+  return { ok: true, release: pickLatestRelease(releases, channel) };
+}
+
 export async function getLatestRelease(
   token: string,
   channel: ReleaseChannel = 'stable'
 ): Promise<Release | null> {
-  const res = await fetch(`${GITHUB_API}/repos/${OWNER}/${REPO}/releases`, {
-    headers: {
-      Authorization: `token ${token}`,
-      Accept: 'application/vnd.github+json',
-      'User-Agent': 'lingua-update-server/1.0',
-    },
-    cf: { cacheTtl: 60, cacheEverything: true },
-  });
-
-  if (!res.ok) return null;
-
-  const releases: Release[] = await res.json();
-  return pickLatestRelease(releases, channel);
+  const result = await lookupLatestRelease(token, channel);
+  return result.ok ? result.release : null;
 }
 
 /**
