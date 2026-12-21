@@ -33,6 +33,9 @@ import {
 import { buildCliHostPathScrubber } from './run';
 
 const LAUNCH_TIMEOUT_MS = 10_000;
+// Generic xdg-open runs the handler in the foreground on a cold start, so a launcher
+// still alive after this window has handed off rather than failed.
+const LINUX_LAUNCH_SETTLE_MS = 2_000;
 const WIN32_MAX_DEEP_LINK_URL_LENGTH = 2_048;
 const LABEL = 'lingua open';
 const APPROVAL_NOTE =
@@ -114,7 +117,7 @@ function execLauncher(
         windowsHide: options?.windowsHide ?? false,
         ...(options?.env ? { env: options.env } : {}),
       },
-      (error, _stdout, stderr) => {
+      error => {
         if (!error) {
           resolve();
           return;
@@ -137,9 +140,8 @@ function execLauncher(
         else if (typeof code === 'string' && code.length > 0) statusParts.push(`code ${code}`);
         if (error.signal) statusParts.push(`signal ${error.signal}`);
         const status = statusParts.length > 0 ? statusParts.join(', ') : 'non-zero exit';
-        const stderrText =
-          typeof stderr === 'string' ? sanitizeLauncherDetail(stderr.trim(), action) : '';
-        const detail = stderrText ? `${command} ${status}: ${stderrText}` : `${command} ${status}`;
+        // Launcher stderr can wrap the percent-encoded target path across lines, so it is never echoed.
+        const detail = `${command} ${status}`;
         reject(
           new OpenLauncherError(
             'open-failed',
@@ -160,20 +162,6 @@ function spawnDetachedLauncher(command: string, args: ReadonlyArray<string>, act
       detached: true,
       stdio: 'ignore',
     });
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      child.kill('SIGTERM');
-      reject(
-        new OpenLauncherError(
-          'open-failed',
-          `Failed to launch Lingua Desktop (${command} timed out). ${APPROVAL_NOTE}`,
-          CLI_EXIT_CODES.runtimeError
-        )
-      );
-    }, LAUNCH_TIMEOUT_MS);
-    timer.unref?.();
-
     const finish = (cb: () => void) => {
       if (settled) return;
       settled = true;
@@ -181,6 +169,7 @@ function spawnDetachedLauncher(command: string, args: ReadonlyArray<string>, act
       child.unref();
       cb();
     };
+    const timer = setTimeout(() => finish(resolve), LINUX_LAUNCH_SETTLE_MS);
 
     child.once('error', error => {
       const code = errorCode(error);
@@ -344,7 +333,8 @@ export async function runOpenCommand(
   deps: OpenCommandDeps = {}
 ): Promise<CliExitCode> {
   const rawTarget = args.targetPath;
-  const baseScrubber = await buildCliHostPathScrubber([process.cwd()]);
+  const resolved = path.resolve(rawTarget);
+  const baseScrubber = await buildCliHostPathScrubber([path.dirname(resolved), process.cwd()]);
   if (rawTarget.trim().length === 0) {
     return emitOpenFailure(
       args,
@@ -356,7 +346,6 @@ export async function runOpenCommand(
     );
   }
 
-  const resolved = path.resolve(rawTarget);
   let initialStat;
   try {
     initialStat = await lstat(resolved);
@@ -365,8 +354,8 @@ export async function runOpenCommand(
     const reason = code === 'ENOENT' ? 'target-not-found' : 'target-unreadable';
     const detail =
       code === 'ENOENT'
-        ? `Target was not found: ${rawTarget}`
-        : `Could not inspect target "${rawTarget}": ${errorMessage(error)}`;
+        ? `Target was not found: ${resolved}`
+        : `Could not inspect target "${resolved}": ${errorMessage(error)}`;
     return emitOpenFailure(args, io, reason, detail, baseScrubber, CLI_EXIT_CODES.userInputError);
   }
 
@@ -399,7 +388,7 @@ export async function runOpenCommand(
       args,
       io,
       'target-unreadable',
-      `Could not resolve target "${rawTarget}": ${errorMessage(error)}`,
+      `Could not resolve target "${resolved}": ${errorMessage(error)}`,
       baseScrubber,
       CLI_EXIT_CODES.userInputError
     );

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-import { mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -45,7 +45,16 @@ async function sampleCapsuleJson(overrides?: { name?: string; capsuleId?: string
   return JSON.stringify(capsule, null, 2);
 }
 
+async function installFakeLauncher(name: string, body: string): Promise<void> {
+  const binDir = await makeTempDir();
+  const bin = path.join(binDir, name);
+  await writeFile(bin, `#!/bin/sh\n${body}\n`, 'utf8');
+  await chmod(bin, 0o755);
+  vi.stubEnv('PATH', `${binDir}${path.delimiter}${process.env.PATH ?? ''}`);
+}
+
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(tempDirs.splice(0).map(dir => rm(dir, { recursive: true, force: true })));
 });
 
@@ -329,5 +338,74 @@ describe('lingua open', () => {
     );
     expect(code).toBe(CLI_EXIT_CODES.ok);
     expect(openUrl).toHaveBeenCalledWith(`lingua://open?file=${encodeURIComponent(realSpaced)}`);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'treats a Linux launcher still running after the settle window as launched',
+    async () => {
+      const dir = await makeTempDir();
+      const filePath = path.join(dir, 'main.js');
+      await writeFile(filePath, '1\n', 'utf8');
+      const realFile = await realpath(filePath);
+
+      await installFakeLauncher('xdg-open', 'sleep 12');
+      const { io, state } = createFakeIo({ realPaths: { [filePath]: realFile } });
+      const code = await runOpenCommand(
+        { targetPath: filePath, dryRun: false, json: true, quiet: false },
+        io,
+        { platform: 'linux' }
+      );
+      expect(code).toBe(CLI_EXIT_CODES.ok);
+      expect(JSON.parse(state.stdout)).toMatchObject({ ok: true, launched: true });
+
+      await installFakeLauncher('xdg-open', 'exit 4');
+      const failedIo = createFakeIo({ realPaths: { [filePath]: realFile } });
+      expect(
+        await runOpenCommand(
+          { targetPath: filePath, dryRun: false, json: true, quiet: false },
+          failedIo.io,
+          { platform: 'linux' }
+        )
+      ).toBe(CLI_EXIT_CODES.runtimeError);
+      expect(JSON.parse(failedIo.state.stdout).reason).toBe('open-failed');
+    },
+    20_000
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'never echoes launcher stderr that wraps the encoded target path',
+    async () => {
+      const dir = await makeTempDir();
+      const filePath = path.join(dir, 'secret.js');
+      await writeFile(filePath, '1\n', 'utf8');
+      const realFile = await realpath(filePath);
+
+      await installFakeLauncher(
+        'powershell.exe',
+        'printf \'Start-Process : cannot open\\n%s\\n\' "${LINGUA_OPEN_URL#lingua://open?file=}" >&2; exit 1'
+      );
+      const { io, state } = createFakeIo({ realPaths: { [filePath]: realFile } });
+      const code = await runOpenCommand(
+        { targetPath: filePath, dryRun: false, json: true, quiet: false },
+        io,
+        { platform: 'win32' }
+      );
+      expect(code).toBe(CLI_EXIT_CODES.runtimeError);
+      expect(JSON.parse(state.stdout).reason).toBe('open-failed');
+      expect(state.stdout).not.toContain(encodeURIComponent(realFile));
+    }
+  );
+
+  it('scrubs the target parent from failures outside known roots', async () => {
+    const missing = path.resolve('/nonexistent-lingua-open-root/acme/secret.ts');
+    const { io, state } = createFakeIo();
+    const code = await runOpenCommand(
+      { targetPath: missing, dryRun: false, json: true, quiet: false },
+      io,
+      { openUrl: vi.fn() }
+    );
+    expect(code).toBe(CLI_EXIT_CODES.userInputError);
+    expect(JSON.parse(state.stdout).reason).toBe('target-not-found');
+    expect(state.stdout).not.toContain('nonexistent-lingua-open-root');
   });
 });
