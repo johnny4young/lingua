@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -261,7 +261,10 @@ describe('scripts/assert-bundled-audit.mjs (CLI)', () => {
     return fixturePath;
   }
 
-  function runCli(args: string[]): { status: number; stdout: string; stderr: string } {
+  function runCli(
+    args: string[],
+    env: NodeJS.ProcessEnv = process.env
+  ): { status: number; stdout: string; stderr: string } {
     const result = spawnSync(
       process.execPath,
       [
@@ -270,10 +273,30 @@ describe('scripts/assert-bundled-audit.mjs (CLI)', () => {
         'scripts/assert-bundled-audit.mjs',
         ...args,
       ],
-      { encoding: 'utf8' }
+      { encoding: 'utf8', env }
     );
     return { status: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
   }
+
+  it.skipIf(process.platform === 'win32')(
+    'audits the full graph, since inlined devDependencies are outside --prod',
+    async () => {
+      const bin = await mkdtemp(path.join(os.tmpdir(), 'lingua-bundled-pnpm-'));
+      tempDirs.push(bin);
+      const argvFile = path.join(bin, 'argv.txt');
+      await writeFile(
+        path.join(bin, 'pnpm'),
+        `#!/bin/sh\nprintf '%s' "$*" > '${argvFile}'\necho '${JSON.stringify(CLEAN_AUDIT)}'\n`,
+        { mode: 0o755 }
+      );
+      const result = runCli(['--packages', 'undici'], {
+        ...process.env,
+        PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`,
+      });
+      expect(result.status).toBe(0);
+      expect(await readFile(argvFile, 'utf8')).toBe('audit --json');
+    }
+  );
 
   it('AC: a synthetic high advisory on a bundled package exits 1 with a hint', async () => {
     const fixture = await writeFixture(

@@ -235,6 +235,7 @@ describe('scripts/assert-prod-audit.mjs (CLI)', () => {
       output.includes('Could not run pnpm audit') || // bounded network timeout
       output.includes('cannot verify the production graph'); // malformed payload
     expect(ranThroughOurCode, `unexpected CLI output: ${output}`).toBe(true);
+    expect(output).not.toMatch(/ENOENT|is not recognized/u);
     // Exit is binary and deterministic: 0 (clean) or 1 (fail-closed). Never a
     // crash signal (null) or anything else.
     expect([0, 1]).toContain(result.status);

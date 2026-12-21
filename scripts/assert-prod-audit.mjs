@@ -26,7 +26,6 @@
  * docs/RELEASE_SECURITY.md for the prod-vs-full split rationale.
  */
 
-import { spawnSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
@@ -35,6 +34,7 @@ import { parseArgs } from 'node:util';
 
 import { stripArgSeparator } from './lib/cli-args.mjs';
 import { isDirectInvocation } from './lib/isDirectInvocation.mjs';
+import { spawnPnpmAudit } from './lib/pnpm-audit-spawn.mjs';
 import {
   DEFAULT_AUDIT_LEVEL,
   evaluateProdAudit,
@@ -59,22 +59,11 @@ function runPnpmAudit() {
   const timeout = Number.isFinite(configuredTimeout) && configuredTimeout > 0
     ? configuredTimeout
     : 60_000;
-  const result = spawnSync('pnpm', ['audit', '--prod', '--json'], {
+  return spawnPnpmAudit({
+    prod: true,
     cwd: repoRoot,
-    encoding: 'utf8',
-    maxBuffer: 32 * 1024 * 1024,
     timeout,
   });
-  if (result.error) {
-    throw new Error(`Could not run pnpm audit: ${result.error.message}`);
-  }
-  if (!result.stdout || result.stdout.trim().length === 0) {
-    const stderr = (result.stderr ?? '').trim();
-    throw new Error(
-      `pnpm audit produced no JSON output (exit ${result.status}).${stderr ? ` stderr: ${stderr}` : ''}`
-    );
-  }
-  return result.stdout;
 }
 
 function printHelp() {

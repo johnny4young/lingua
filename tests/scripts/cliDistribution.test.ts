@@ -116,4 +116,11 @@ describe('CLI distribution packaging', () => {
       })
     ).toThrow(/inside the output directory/iu);
   });
+
+  it('strips non-leading pnpm -- separators before valid flags while rejecting unexpected positionals', async () => {
+    await expect(main(['--package-only', '--', '--help'])).resolves.toBe(0);
+    await expect(main(['--help', '--', 'unexpected'])).rejects.toMatchObject({
+      code: 'ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL',
+    });
+  });
 });

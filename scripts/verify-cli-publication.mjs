@@ -14,6 +14,7 @@ import process from 'node:process';
 import { spawnSync } from 'node:child_process';
 import { pipeline } from 'node:stream/promises';
 import { parseArgs } from 'node:util';
+import { stripArgSeparator } from './lib/cli-args.mjs';
 import {
   assertCliPackageManifest,
   assertNpmPackContents,
@@ -155,9 +156,8 @@ Options:
 }
 
 export async function main(argv = process.argv.slice(2)) {
-  const args = argv[0] === '--' ? argv.slice(1) : argv;
   const { values } = parseArgs({
-    args,
+    args: stripArgSeparator(argv),
     options: {
       'release-tag': { type: 'string' },
       artifact: { type: 'string' },

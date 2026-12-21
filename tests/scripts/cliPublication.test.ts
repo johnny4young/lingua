@@ -11,6 +11,7 @@ import {
   stableVersionFromReleaseTag,
 } from '../../scripts/cli-package-contract.mjs';
 import {
+  main,
   normalizeNpmArchiveEntries,
   parseChecksumManifest,
   regularNpmArchiveEntriesFromVerboseList,
@@ -156,5 +157,13 @@ describe('CLI npm publication verification', () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it('strips pnpm -- separators anywhere before valid flags while rejecting unexpected positionals', async () => {
+    await expect(main(['--', '--help'])).resolves.toBe(0);
+    await expect(main(['--release-tag', 'v1.0.0', '--', '--help'])).resolves.toBe(0);
+    await expect(main(['--help', '--', 'unexpected'])).rejects.toMatchObject({
+      code: 'ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL',
+    });
   });
 });

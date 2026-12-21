@@ -11,6 +11,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { parseArgs } from 'node:util';
 
+import { stripArgSeparator } from './lib/cli-args.mjs';
 import { isDirectInvocation } from './lib/isDirectInvocation.mjs';
 
 export const WINDOWS_SIGNING_REPOSITORY = 'johnny4young/lingua';
@@ -374,9 +375,8 @@ Options:
 }
 
 export async function main(argv = process.argv.slice(2)) {
-  const args = argv[0] === '--' ? argv.slice(1) : argv;
   const { values } = parseArgs({
-    args,
+    args: stripArgSeparator(argv),
     options: {
       format: { type: 'string', default: 'markdown' },
       locale: { type: 'string', default: 'en' },
