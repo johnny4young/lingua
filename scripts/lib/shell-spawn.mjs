@@ -1,6 +1,6 @@
 import process from 'node:process';
 
-const SAFE_TOKEN = /^[\w@%+=:,./-]+$/u;
+const SAFE_TOKEN = /^[\w@+=:,./-]+$/u;
 
 /**
  * Spread into spawn/spawnSync. win32 gets one command string (shell: true with

@@ -25,7 +25,7 @@ describe('scripts/lib/shell-spawn.mjs', () => {
   });
 
   it('refuses tokens cmd.exe would interpret instead of passing them through', () => {
-    for (const token of ['a b', 'x&calc', '"q"', '%PATH%x|y', '']) {
+    for (const token of ['a b', 'x&calc', '"q"', '%PATH%', '']) {
       expect(() => shellSpawnArgs('pnpm', [token], {}, 'win32')).toThrow(/Windows shell/u);
     }
     expect(shellSpawnArgs('pnpm', ['a b'], {}, 'linux')[1]).toEqual(['a b']);
@@ -36,7 +36,7 @@ describe('shellSpawnArgs on the host platform', () => {
   // Real spawn: only the hosted Windows job proves cmd.exe resolves pnpm.cmd.
   it('resolves the pnpm launcher without a spawn error', () => {
     const result = realSpawnSync(
-      ...(shellSpawnArgs('pnpm', ['--version'], { encoding: 'utf8', timeout: 60_000 }) as [
+      ...(shellSpawnArgs('pnpm', ['--version'], { encoding: 'utf8', timeout: 15_000 }) as [
         string,
         string[],
         object,
@@ -45,7 +45,7 @@ describe('shellSpawnArgs on the host platform', () => {
     expect(result.error).toBeUndefined();
     expect(result.status).toBe(0);
     expect(result.stdout.trim()).toMatch(/^\d+\.\d+\.\d+/u);
-  });
+  }, 20_000);
 });
 
 describe('scripts/lib/website-audit-spawn.mjs', () => {
