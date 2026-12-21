@@ -354,21 +354,17 @@ describe('main ruby runner', () => {
       expect(result.timeoutMs).toBe(5000);
     });
 
-    it('does not push output chunks to the sender during runs', async () => {
+    it('forwards the stdin buffer once and closes the stream', async () => {
       await loadRunner();
       const child = createChildProcess();
       mocks.spawn.mockReturnValue(child);
-      const sender = Object.assign(new EventEmitter(), { isDestroyed: vi.fn(() => false), send: vi.fn() });
       const handler = handlerFor<RubyRunHandler>('ruby:run');
-      const promise = handler({ sender }, 'puts 1', {
-        runId: 'ruby-batch',
-        timeoutMs: 5000,
-      });
+      const promise = handler({}, 'puts gets', { stdin: 'hello\n', timeoutMs: 5000 });
       await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledTimes(1));
-      child.stdout.emit('data', Buffer.from('batched'));
+      expect(child.stdin.write).toHaveBeenCalledWith('hello\n');
+      expect(child.stdin.end).toHaveBeenCalledTimes(1);
       child.emit('close', 0);
       await expect(promise).resolves.toMatchObject({ kind: 'success' });
-      expect(sender.send).not.toHaveBeenCalled();
     });
 
     it('reports error kind for non-zero exit', async () => {

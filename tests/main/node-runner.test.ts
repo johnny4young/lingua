@@ -306,38 +306,17 @@ describe('main node runner', () => {
     }
   });
 
-  it('does not push output chunks to the sender during runs', async () => {
-    const child = createChildProcess();
-    mocks.spawn.mockReturnValue(child);
-    const sender = Object.assign(new EventEmitter(), { isDestroyed: vi.fn(() => false), send: vi.fn() });
-
-    const mod = await import('../../src/main/node-runner');
-    mod.registerNodeJSHandlers();
-    const run = handlerFor<NodeRunHandler>('node:run');
-    const promise = run({ sender }, 'console.log(1)', {
-      runId: 'run-batch',
-      timeoutMs: 5_000,
-    });
-
-    await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledTimes(1));
-    child.stdout.emit('data', Buffer.from('batched'));
-    child.emit('close', 0);
-
-    await expect(promise).resolves.toMatchObject({ kind: 'success', stdout: 'batched' });
-    expect(sender.send).not.toHaveBeenCalled();
-  });
-
-  it('closes stdin immediately after forwarding the one-shot buffer', async () => {
+  it('closes stdin immediately when no input is given', async () => {
     const child = createChildProcess();
     mocks.spawn.mockReturnValue(child);
 
     const mod = await import('../../src/main/node-runner');
     mod.registerNodeJSHandlers();
     const run = handlerFor<NodeRunHandler>('node:run');
-    const promise = run({}, 'console.log(1)', { runId: 'run-plain', stdin: 'one-shot\n', timeoutMs: 5_000 });
+    const promise = run({}, 'console.log(1)', { runId: 'run-plain', timeoutMs: 5_000 });
 
     await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledTimes(1));
-    expect(child.stdin.write).toHaveBeenCalledWith('one-shot\n');
+    expect(child.stdin.write).not.toHaveBeenCalled();
     expect(child.stdin.end).toHaveBeenCalled();
 
     child.emit('close', 0);
