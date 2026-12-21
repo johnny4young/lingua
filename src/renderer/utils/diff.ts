@@ -1,16 +1,9 @@
 /**
  * Diff viewer helper.
  *
- * Pure, offline, renderer-side. Ships Myers O((N+M)·D) diff over three
- * tokenization strategies: lines, word-aware segments, and characters
- * (grapheme clusters). Every emitter returns a `DiffSegment[]` where
- * adjacent same-kind segments are merged so consumers render runs, not
- * a firehose of single-token edits.
- *
- * Myers-diff reference: "An O(ND) Difference Algorithm and Its Variations"
- * Eugene W. Myers, 1986. We use the forward D-path variant with explicit
- * path reconstruction (the straightforward one, not the divide-and-conquer
- * refinement) — enough for the inputs this panel realistically handles.
+ * Pure, offline, renderer-side. Ships linear-space O(N+M) Myers divide-and-conquer
+ * diff with an explicit search-step budget over three tokenization strategies:
+ * lines, word-aware segments, and characters (grapheme clusters).
  */
 
 type DiffKind = 'equal' | 'add' | 'remove';
@@ -147,17 +140,32 @@ function identity(token: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// Myers diff
+// Myers linear-space divide-and-conquer diff
 // ---------------------------------------------------------------------------
 
+/** Total diagonal evaluations allowed before falling back to a replace hunk. */
+const DIFF_MAX_SEARCH_STEPS = 2_000_000;
+
+interface MyersWorkspace {
+  vf: Int32Array;
+  vb: Int32Array;
+  remainingSteps: number;
+}
+
+interface MiddleSplit {
+  midStartX: number;
+  midStartY: number;
+  midEndX: number;
+  midEndY: number;
+  editSide: 'before' | 'after';
+  editX: number;
+  editY: number;
+}
+
 /**
- * Standard O((N+M)·D) forward Myers diff with path reconstruction. Returns
- * a flat list of one-token DiffSegments; `mergeRuns` collapses adjacent
- * same-kind segments afterwards.
- *
- * We record every (k, x) visited per D so the traceback can reconstruct
- * the path. This keeps the code straightforward at the cost of O(N·D)
- * memory — fine for the clamped inputs this module accepts.
+ * Linear-space O(N+M) Myers divide-and-conquer diff with a bounded search
+ * budget. Emits one DiffSegment per token; callers that want merged runs
+ * pass the result through `mergeRuns`.
  */
 function myersSegments(
   left: readonly string[],
@@ -167,117 +175,315 @@ function myersSegments(
   const n = left.length;
   const m = right.length;
 
-  // Fast paths — Myers is overkill for these cases.
   if (n === 0 && m === 0) return [];
   if (n === 0) return right.map((token) => ({ kind: 'add', text: toText(token) } as const));
   if (m === 0) return left.map((token) => ({ kind: 'remove', text: toText(token) } as const));
 
-  const max = n + m;
-  const vSize = 2 * max + 1;
-  const offset = max;
-  const v = new Int32Array(vSize);
-  const trace: Int32Array[] = [];
+  // Trim matching edges before allocating search buffers.
+  let prefix = 0;
+  while (prefix < n && prefix < m && left[prefix] === right[prefix]) {
+    prefix += 1;
+  }
+  let suffix = 0;
+  while (
+    suffix < n - prefix &&
+    suffix < m - prefix &&
+    left[n - 1 - suffix] === right[m - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
 
-  let foundD = -1;
-  outer: for (let d = 0; d <= max; d += 1) {
-    for (let k = -d; k <= d; k += 2) {
-      const kIndex = k + offset;
-      let x: number;
-      if (k === -d || (k !== d && v[kIndex - 1]! < v[kIndex + 1]!)) {
-        x = v[kIndex + 1]!;
-      } else {
-        x = v[kIndex - 1]! + 1;
+  const out: DiffSegment[] = [];
+  for (let i = 0; i < prefix; i += 1) {
+    out.push({ kind: 'equal', text: toText(left[i]!) });
+  }
+
+  const a0 = prefix;
+  const a1 = n - suffix;
+  const b0 = prefix;
+  const b1 = m - suffix;
+
+  if (a0 === a1) {
+    for (let j = b0; j < b1; j += 1) {
+      out.push({ kind: 'add', text: toText(right[j]!) });
+    }
+  } else if (b0 === b1) {
+    for (let i = a0; i < a1; i += 1) {
+      out.push({ kind: 'remove', text: toText(left[i]!) });
+    }
+  } else {
+    const maxD = Math.ceil((a1 - a0 + (b1 - b0)) / 2);
+    const span = 2 * maxD + 3;
+    const workspace: MyersWorkspace = {
+      vf: new Int32Array(span),
+      vb: new Int32Array(span),
+      remainingSteps: DIFF_MAX_SEARCH_STEPS,
+    };
+    diffRange(left, a0, a1, right, b0, b1, toText, workspace, out);
+  }
+
+  for (let i = n - suffix; i < n; i += 1) {
+    out.push({ kind: 'equal', text: toText(left[i]!) });
+  }
+
+  return canonicalizeHunks(out);
+}
+
+function diffRange(
+  left: readonly string[],
+  startA: number,
+  endA: number,
+  right: readonly string[],
+  startB: number,
+  endB: number,
+  toText: (token: string) => string,
+  ws: MyersWorkspace,
+  out: DiffSegment[]
+): void {
+  let a0 = startA;
+  let a1 = endA;
+  let b0 = startB;
+  let b1 = endB;
+
+  while (a0 < a1 && b0 < b1 && left[a0] === right[b0]) {
+    out.push({ kind: 'equal', text: toText(left[a0]!) });
+    a0 += 1;
+    b0 += 1;
+  }
+
+  let suffixCount = 0;
+  while (a0 < a1 && b0 < b1 && left[a1 - 1] === right[b1 - 1]) {
+    a1 -= 1;
+    b1 -= 1;
+    suffixCount += 1;
+  }
+
+  const n = a1 - a0;
+  const m = b1 - b0;
+
+  if (n === 0) {
+    for (let j = b0; j < b1; j += 1) {
+      out.push({ kind: 'add', text: toText(right[j]!) });
+    }
+  } else if (m === 0) {
+    for (let i = a0; i < a1; i += 1) {
+      out.push({ kind: 'remove', text: toText(left[i]!) });
+    }
+  } else {
+    const split = findMiddleSnake(left, a0, n, right, b0, m, ws);
+    if (!split) {
+      // Search budget exhausted: emit a deterministic replace hunk for the remainder.
+      for (let i = a0; i < a1; i += 1) {
+        out.push({ kind: 'remove', text: toText(left[i]!) });
       }
-      let y = x - k;
-      while (x < n && y < m && left[x] === right[y]) {
+      for (let j = b0; j < b1; j += 1) {
+        out.push({ kind: 'add', text: toText(right[j]!) });
+      }
+    } else if (split.editSide === 'before') {
+      diffRange(left, a0, a0 + split.editX, right, b0, b0 + split.editY, toText, ws, out);
+      if (split.midStartX > split.editX) {
+        out.push({ kind: 'remove', text: toText(left[a0 + split.editX]!) });
+      } else {
+        out.push({ kind: 'add', text: toText(right[b0 + split.editY]!) });
+      }
+      for (let x = split.midStartX; x < split.midEndX; x += 1) {
+        out.push({ kind: 'equal', text: toText(left[a0 + x]!) });
+      }
+      diffRange(left, a0 + split.midEndX, a1, right, b0 + split.midEndY, b1, toText, ws, out);
+    } else {
+      diffRange(left, a0, a0 + split.midStartX, right, b0, b0 + split.midStartY, toText, ws, out);
+      for (let x = split.midStartX; x < split.midEndX; x += 1) {
+        out.push({ kind: 'equal', text: toText(left[a0 + x]!) });
+      }
+      if (split.editX > split.midEndX) {
+        out.push({ kind: 'remove', text: toText(left[a0 + split.midEndX]!) });
+      } else {
+        out.push({ kind: 'add', text: toText(right[b0 + split.midEndY]!) });
+      }
+      diffRange(left, a0 + split.editX, a1, right, b0 + split.editY, b1, toText, ws, out);
+    }
+  }
+
+  for (let s = 0; s < suffixCount; s += 1) {
+    out.push({ kind: 'equal', text: toText(left[a1 + s]!) });
+  }
+}
+
+function findMiddleSnake(
+  left: readonly string[],
+  a0: number,
+  n: number,
+  right: readonly string[],
+  b0: number,
+  m: number,
+  ws: MyersWorkspace
+): MiddleSplit | null {
+  if (ws.remainingSteps <= 0) return null;
+
+  const delta = n - m;
+  const odd = (delta & 1) !== 0;
+  const maxD = Math.ceil((n + m) / 2);
+  const offset = maxD + 1;
+  const span = 2 * maxD + 3;
+  const { vf, vb } = ws;
+
+  vf.fill(-1, 0, span);
+  vb.fill(n + 1, 0, span);
+
+  // d = 0: endpoints differ after edge trimming, so snakes stay at (0,0) and (n,m).
+  vf[offset] = 0;
+  vb[offset] = n;
+
+  for (let d = 1; d <= maxD; d += 1) {
+    let kMin = Math.max(-d, -m);
+    if (((kMin ^ d) & 1) !== 0) kMin += 1;
+    const kMax = Math.min(d, n);
+
+    for (let k = kMin; k <= kMax; k += 2) {
+      if (ws.remainingSteps <= 0) return null;
+      ws.remainingSteps -= 1;
+
+      const ki = offset + k;
+      const leftX = k > -d ? vf[ki - 1]! : -1;
+      const upX = k < d ? vf[ki + 1]! : -1;
+      const canRight = leftX >= 0 && leftX < n;
+      const canDown = upX >= 0 && upX - k <= m;
+      if (!canRight && !canDown) {
+        vf[ki] = -1;
+        continue;
+      }
+
+      let px: number;
+      let py: number;
+      let sx: number;
+      let sy: number;
+      if (!canRight || (canDown && upX > leftX)) {
+        px = upX;
+        py = upX - (k + 1);
+        sx = upX;
+        sy = upX - k;
+      } else {
+        px = leftX;
+        py = leftX - (k - 1);
+        sx = leftX + 1;
+        sy = py;
+      }
+
+      let x = sx;
+      let y = sy;
+      while (x < n && y < m && left[a0 + x] === right[b0 + y]) {
         x += 1;
         y += 1;
       }
-      v[kIndex] = x;
-      if (x >= n && y >= m) {
-        trace.push(v.slice());
-        foundD = d;
-        break outer;
+      vf[ki] = x;
+
+      if (odd) {
+        const c = k - delta;
+        if (c >= -(d - 1) && c <= d - 1) {
+          const backU = vb[offset + c]!;
+          if (backU <= n && x >= backU) {
+            return {
+              midStartX: sx,
+              midStartY: sy,
+              midEndX: x,
+              midEndY: y,
+              editSide: 'before',
+              editX: px,
+              editY: py,
+            };
+          }
+        }
       }
     }
-    trace.push(v.slice());
+
+    let cMin = Math.max(-d, -n);
+    if (((cMin ^ d) & 1) !== 0) cMin += 1;
+    const cMax = Math.min(d, m);
+
+    for (let c = cMin; c <= cMax; c += 2) {
+      if (ws.remainingSteps <= 0) return null;
+      ws.remainingSteps -= 1;
+
+      const ci = offset + c;
+      const k = delta + c;
+      const rightU = c < d ? vb[ci + 1]! : n + 1;
+      const downU = c > -d ? vb[ci - 1]! : n + 1;
+      const canLeft = rightU <= n && rightU > 0;
+      const canUp = downU <= n && downU - k >= 0;
+      if (!canLeft && !canUp) {
+        vb[ci] = n + 1;
+        continue;
+      }
+
+      let endX: number;
+      let endY: number;
+      let nextX: number;
+      let nextY: number;
+      if (!canLeft || (canUp && downU < rightU)) {
+        endX = downU;
+        endY = downU - k;
+        nextX = endX;
+        nextY = endY + 1;
+      } else {
+        endX = rightU - 1;
+        endY = endX - k;
+        nextX = rightU;
+        nextY = endY;
+      }
+
+      let u = endX;
+      let v = endY;
+      while (u > 0 && v > 0 && left[a0 + u - 1] === right[b0 + v - 1]) {
+        u -= 1;
+        v -= 1;
+      }
+      vb[ci] = u;
+
+      if (!odd && k >= -d && k <= d) {
+        const fwdX = vf[offset + k]!;
+        if (fwdX >= 0 && fwdX >= u) {
+          return {
+            midStartX: u,
+            midStartY: v,
+            midEndX: endX,
+            midEndY: endY,
+            editSide: 'after',
+            editX: nextX,
+            editY: nextY,
+          };
+        }
+      }
+    }
   }
 
-  if (foundD < 0) {
-    // Defensive fallback: treat as full rewrite. Should be unreachable —
-    // Myers always terminates within `max` D-iterations.
-    return [
-      ...left.map((token) => ({ kind: 'remove', text: toText(token) } as const)),
-      ...right.map((token) => ({ kind: 'add', text: toText(token) } as const)),
-    ];
-  }
+  return null;
+}
 
-  // Trace back from (n, m) to (0, 0).
-  const path: { x: number; y: number }[] = [];
-  let x = n;
-  let y = m;
-  for (let d = foundD; d > 0; d -= 1) {
-    const vPrev = trace[d - 1]!;
-    const k = x - y;
-    let prevK: number;
-    if (k === -d || (k !== d && vPrev[k - 1 + offset]! < vPrev[k + 1 + offset]!)) {
-      prevK = k + 1;
+/** Order removals before additions inside each contiguous non-equal hunk. */
+function canonicalizeHunks(segments: readonly DiffSegment[]): DiffSegment[] {
+  const result: DiffSegment[] = [];
+  const removes: DiffSegment[] = [];
+  const adds: DiffSegment[] = [];
+
+  const flush = () => {
+    for (const seg of removes) result.push(seg);
+    for (const seg of adds) result.push(seg);
+    removes.length = 0;
+    adds.length = 0;
+  };
+
+  for (const seg of segments) {
+    if (seg.kind === 'equal') {
+      flush();
+      result.push(seg);
+    } else if (seg.kind === 'remove') {
+      removes.push(seg);
     } else {
-      prevK = k - 1;
-    }
-    const prevX = vPrev[prevK + offset]!;
-    const prevY = prevX - prevK;
-    while (x > prevX && y > prevY) {
-      path.push({ x: x - 1, y: y - 1 });
-      x -= 1;
-      y -= 1;
-    }
-    if (d > 0) {
-      path.push({ x: prevX, y: prevY });
-      x = prevX;
-      y = prevY;
+      adds.push(seg);
     }
   }
-  while (x > 0 && y > 0) {
-    path.push({ x: x - 1, y: y - 1 });
-    x -= 1;
-    y -= 1;
-  }
-
-  // Walk from the start, emitting equal/remove/add segments.
-  const segments: DiffSegment[] = [];
-  let i = 0;
-  let j = 0;
-  const steps = path.slice().reverse();
-  for (const step of steps) {
-    while (i < step.x && j < step.y && left[i] !== right[j]) {
-      // should not happen with valid Myers path
-      break;
-    }
-    while (i < step.x) {
-      segments.push({ kind: 'remove', text: toText(left[i]!) });
-      i += 1;
-    }
-    while (j < step.y) {
-      segments.push({ kind: 'add', text: toText(right[j]!) });
-      j += 1;
-    }
-    if (i === step.x && j === step.y && i < n && j < m && left[i] === right[j]) {
-      segments.push({ kind: 'equal', text: toText(left[i]!) });
-      i += 1;
-      j += 1;
-    }
-  }
-  while (i < n) {
-    segments.push({ kind: 'remove', text: toText(left[i]!) });
-    i += 1;
-  }
-  while (j < m) {
-    segments.push({ kind: 'add', text: toText(right[j]!) });
-    j += 1;
-  }
-
-  return segments;
+  flush();
+  return result;
 }
 
 /**

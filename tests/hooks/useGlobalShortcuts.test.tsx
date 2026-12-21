@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import i18next from 'i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -418,5 +419,174 @@ describe('useClipboardOnFocus', () => {
     unmount();
 
     expect(takePendingClipboardApply()).toBeNull();
+  });
+
+  it('re-evaluates the clipboard when utilityId changes', async () => {
+    const readText = vi
+      .fn<() => Promise<string>>()
+      .mockResolvedValueOnce('{"a":1}')
+      .mockResolvedValueOnce('aGVsbG8=');
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { readText },
+    });
+    const apply = vi.fn();
+
+    const { rerender } = renderHook(
+      ({ utilityId }: { utilityId: 'json' | 'base64' }) =>
+        useClipboardOnFocus(utilityId, () => true, apply),
+      { initialProps: { utilityId: 'json' as const } }
+    );
+
+    await waitFor(() => expect(readText).toHaveBeenCalledTimes(1));
+    expect(takePendingClipboardApply()?.utilityId).toBe('json');
+
+    rerender({ utilityId: 'base64' });
+
+    await waitFor(() => expect(readText).toHaveBeenCalledTimes(2));
+    const pending = takePendingClipboardApply();
+    expect(pending).toMatchObject({
+      utilityId: 'base64',
+      value: 'aGVsbG8=',
+    });
+    expect(Object.keys(pending!).sort()).toEqual(['applyClipboardValue', 'utilityId', 'value']);
+  });
+
+  it('re-arms after enabled toggles true -> false -> true', async () => {
+    const readText = mockClipboardRead('{"a":1}');
+    const apply = vi.fn();
+
+    const { rerender } = renderHook(
+      ({ enabled }: { enabled: boolean }) =>
+        useClipboardOnFocus('json', value => value.startsWith('{'), apply, { enabled }),
+      { initialProps: { enabled: true } }
+    );
+
+    await waitFor(() => expect(readText).toHaveBeenCalledTimes(1));
+    expect(takePendingClipboardApply()?.value).toBe('{"a":1}');
+
+    rerender({ enabled: false });
+    rerender({ enabled: true });
+
+    await waitFor(() => expect(readText).toHaveBeenCalledTimes(2));
+    expect(takePendingClipboardApply()?.value).toBe('{"a":1}');
+  });
+
+  it('does not re-trigger or cancel when inline detect/apply callbacks change identity', async () => {
+    const readText = mockClipboardRead('{"a":1}');
+    const apply1 = vi.fn();
+    const apply2 = vi.fn();
+
+    const { rerender } = renderHook(
+      ({ apply }: { apply: (v: string) => void }) =>
+        useClipboardOnFocus('json', value => value.startsWith('{'), apply),
+      { initialProps: { apply: apply1 } }
+    );
+
+    await waitFor(() => expect(readText).toHaveBeenCalledTimes(1));
+    rerender({ apply: apply2 });
+
+    await Promise.resolve();
+    expect(readText).toHaveBeenCalledTimes(1);
+    const pending = takePendingClipboardApply();
+    expect(pending).not.toBeNull();
+    pending?.applyClipboardValue(pending.value);
+    expect(apply2).toHaveBeenCalledWith('{"a":1}');
+    expect(apply1).not.toHaveBeenCalled();
+  });
+
+  it('recovers when StrictMode cleans up before readFromClipboard resolves', async () => {
+    let resolveFirst!: (value: string) => void;
+    const readText = vi
+      .fn<() => Promise<string>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>(resolve => {
+            resolveFirst = resolve;
+          })
+      )
+      .mockResolvedValueOnce('{"fresh":true}');
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { readText },
+    });
+    const apply = vi.fn();
+
+    const { rerender } = renderHook(
+      ({ enabled }: { enabled: boolean }) =>
+        useClipboardOnFocus('json', value => value.startsWith('{'), apply, { enabled }),
+      { initialProps: { enabled: true } }
+    );
+
+    expect(readText).toHaveBeenCalledTimes(1);
+    // Simulate cleanup before the first promise settles, then remount.
+    rerender({ enabled: false });
+    rerender({ enabled: true });
+    resolveFirst('{"stale":true}');
+
+    await waitFor(() => expect(readText).toHaveBeenCalledTimes(2));
+    await waitFor(() => {
+      expect(takePendingClipboardApply()).toMatchObject({
+        utilityId: 'json',
+        value: '{"fresh":true}',
+      });
+    });
+  });
+
+  it('reads cleanly under React StrictMode double-mount when first read settles after cleanup', async () => {
+    let resolveFirst!: (value: string) => void;
+    const readText = vi
+      .fn<() => Promise<string>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>(resolve => {
+            resolveFirst = resolve;
+          })
+      )
+      .mockResolvedValueOnce('{"strict":true}');
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { readText },
+    });
+
+    renderHook(() => useClipboardOnFocus('json', value => value.startsWith('{'), vi.fn()), {
+      wrapper: StrictMode,
+    });
+
+    resolveFirst('{"discarded":true}');
+
+    await waitFor(() => expect(readText).toHaveBeenCalledTimes(2));
+    await waitFor(() => {
+      expect(takePendingClipboardApply()).toMatchObject({
+        utilityId: 'json',
+        value: '{"strict":true}',
+      });
+    });
+  });
+
+  it('re-reads when returning to a previous utilityId after consent was temporarily revoked', async () => {
+    const readText = mockClipboardRead('{"regranted":true}');
+
+    const { rerender } = renderHook(
+      ({ utilityId }: { utilityId: 'json' | 'base64' }) =>
+        useClipboardOnFocus(utilityId, () => true, vi.fn()),
+      { initialProps: { utilityId: 'json' as const } }
+    );
+    await waitFor(() => expect(readText).toHaveBeenCalledTimes(1));
+    takePendingClipboardApply();
+
+    // Revoke consent and switch away, then re-grant and switch back.
+    useSettingsStore.setState({ utilitiesClipboardOnFocusConsent: 'declined' }, false);
+    rerender({ utilityId: 'base64' });
+    await Promise.resolve();
+    expect(readText).toHaveBeenCalledTimes(1);
+
+    useSettingsStore.setState({ utilitiesClipboardOnFocusConsent: 'granted' }, false);
+    rerender({ utilityId: 'json' });
+    await waitFor(() => expect(readText).toHaveBeenCalledTimes(2));
+    expect(takePendingClipboardApply()).toMatchObject({
+      utilityId: 'json',
+      value: '{"regranted":true}',
+    });
   });
 });

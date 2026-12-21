@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import i18next from 'i18next';
 import { formatShortcutLabel } from '../data/keyboardShortcuts';
 import {
@@ -49,22 +49,26 @@ export function useClipboardOnFocus(
   applyClipboardValue: (value: string) => void,
   options: { enabled?: boolean } = {}
 ): void {
-  const hasFiredForFocusRef = useRef(false);
+  const detectRef = useRef(detect);
+  const applyRef = useRef(applyClipboardValue);
+  useLayoutEffect(() => {
+    detectRef.current = detect;
+    applyRef.current = applyClipboardValue;
+  });
   const enabled = options.enabled ?? true;
 
   useEffect(() => {
     if (!enabled) return;
     const consent = useSettingsStore.getState().utilitiesClipboardOnFocusConsent;
     if (!clipboardAutomationAllowed(currentEffectiveTier(), consent)) return;
-    if (hasFiredForFocusRef.current) return;
 
     let cancelled = false;
-    hasFiredForFocusRef.current = true;
+    const ownerToken = Symbol('clipboard-on-focus');
 
     void (async () => {
       const value = await readFromClipboard();
       if (cancelled || value === null || value.length === 0) return;
-      if (!detect(value)) return;
+      if (!detectRef.current(value)) return;
 
       const definition = findDeveloperUtilityCatalogEntry(utilityId);
       const toolName = i18next.t(definition.titleKey);
@@ -76,25 +80,21 @@ export function useClipboardOnFocus(
         values: { toolName, shortcut },
       });
 
-      // Stash the value on a module-level singleton so the global
-      // Mod+Shift+A handler can fold it into the next apply. The
-      // store-based handoff keeps the hook's surface narrow — no need
-      // to thread the clipboard value through every panel.
       pendingClipboardApplyRef.value = {
-        utilityId,
-        value,
-        applyClipboardValue,
+        ownerToken,
+        pending: {
+          utilityId,
+          value,
+          applyClipboardValue: (nextValue: string) => applyRef.current(nextValue),
+        },
       };
     })();
 
     return () => {
       cancelled = true;
-      clearPendingClipboardApply(utilityId, applyClipboardValue);
+      clearPendingClipboardApply(ownerToken);
     };
-    // Re-fire whenever the panel id changes — the modal mounts a
-    // single panel at a time, so a switch from JSON to Base64 should
-    // re-read the clipboard against the new detect.
-  }, [enabled, utilityId, detect, applyClipboardValue]);
+  }, [enabled, utilityId]);
 }
 
 interface PendingClipboardApply {
@@ -103,20 +103,17 @@ interface PendingClipboardApply {
   applyClipboardValue: (value: string) => void;
 }
 
-const pendingClipboardApplyRef: { value: PendingClipboardApply | null } = {
+interface PendingClipboardSlot {
+  ownerToken: symbol;
+  pending: PendingClipboardApply;
+}
+
+const pendingClipboardApplyRef: { value: PendingClipboardSlot | null } = {
   value: null,
 };
 
-function clearPendingClipboardApply(
-  utilityId: DeveloperUtilityId,
-  applyClipboardValue: (value: string) => void
-): void {
-  const current = pendingClipboardApplyRef.value;
-  if (
-    current &&
-    current.utilityId === utilityId &&
-    current.applyClipboardValue === applyClipboardValue
-  ) {
+function clearPendingClipboardApply(ownerToken: symbol): void {
+  if (pendingClipboardApplyRef.value?.ownerToken === ownerToken) {
     pendingClipboardApplyRef.value = null;
   }
 }
@@ -125,7 +122,7 @@ function clearPendingClipboardApply(
 export function takePendingClipboardApply(): PendingClipboardApply | null {
   const current = pendingClipboardApplyRef.value;
   pendingClipboardApplyRef.value = null;
-  return current;
+  return current?.pending ?? null;
 }
 
 function resolveApplyShortcut(): string {

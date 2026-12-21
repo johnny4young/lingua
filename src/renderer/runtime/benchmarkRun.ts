@@ -45,7 +45,7 @@ export interface BenchmarkStats {
 
 export type BenchmarkResult =
   | { ok: true; stats: BenchmarkStats; samples: readonly number[] }
-  | { ok: false; reason: 'no-samples' | 'run-error'; message?: string };
+  | { ok: false; reason: 'no-samples' | 'run-error' | 'aborted'; message?: string };
 
 export interface RunBenchmarkArgs {
   code: string;
@@ -57,6 +57,8 @@ export interface RunBenchmarkArgs {
   timeout?: number;
   /** Fired after each timed run so the UI can show progress. */
   onProgress?: (completed: number, total: number) => void;
+  /** Cancels the benchmark loop before, during, or between iterations. */
+  signal?: AbortSignal;
 }
 
 /** Clamp iterations to the supported window. */
@@ -106,45 +108,137 @@ export function computeBenchmarkStats(samples: readonly number[]): BenchmarkStat
 
 /**
  * Execute `code` `iterations` times (after `warmup` discarded runs) and
- * return aggregate stats. Aborts on the first run that errors.
+ * return aggregate stats. Aborts on the first run that errors or when
+ * `args.signal` fires.
  */
 export async function runBenchmark(args: RunBenchmarkArgs): Promise<BenchmarkResult> {
+  if (args.signal?.aborted) {
+    return { ok: false, reason: 'aborted' };
+  }
+
   const iterations = clampIterations(args.iterations);
-  const warmup = Math.max(0, Math.min(20, Math.floor(args.warmup ?? BENCHMARK_DEFAULT_WARMUP)));
+  const warmup = Number.isFinite(args.warmup)
+    ? Math.max(0, Math.min(20, Math.floor(args.warmup!)))
+    : BENCHMARK_DEFAULT_WARMUP;
 
-  const execute = () =>
-    runnerManager.execute(
-      args.language,
-      args.code,
-      {
-        language: args.language,
-        ...(args.timeout !== undefined ? { timeout: args.timeout } : {}),
-      },
-      args.runtimeMode
-    );
-
-  // Warmup — discard results, but a warmup error still aborts because it
-  // means the code cannot run at all.
-  for (let i = 0; i < warmup; i += 1) {
-    const result = await execute();
-    if (result.error) {
-      return { ok: false, reason: 'run-error', message: result.error.message };
+  // Resolve and initialize the runner before arming the abort listener so an
+  // abort during async runner init cannot fire stop() early and leak a run.
+  let runner;
+  try {
+    runner = await runnerManager.getRunner(args.language, args.runtimeMode);
+  } catch (error) {
+    if (args.signal?.aborted) {
+      return { ok: false, reason: 'aborted' };
     }
+    return {
+      ok: false,
+      reason: 'run-error',
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+  if (args.signal?.aborted) {
+    return { ok: false, reason: 'aborted' };
+  }
+  if (!runner) {
+    return {
+      ok: false,
+      reason: 'run-error',
+      message: `No runner available for ${args.language}. It will be added in a future update.`,
+    };
   }
 
-  const samples: number[] = [];
-  for (let i = 0; i < iterations; i += 1) {
-    const result = await execute();
-    if (result.error) {
-      return { ok: false, reason: 'run-error', message: result.error.message };
+  let inFlight = false;
+  const onAbort = () => {
+    // Stopping PythonRunner clears shared Pyodide notebook scopes, so let
+    // the active Python iteration settle within its timeout instead.
+    if (inFlight && args.language !== 'python') {
+      runner.stop();
     }
-    samples.push(result.executionTime);
-    args.onProgress?.(i + 1, iterations);
-  }
+  };
+  args.signal?.addEventListener('abort', onAbort, { once: true });
 
-  const stats = computeBenchmarkStats(samples);
-  if (!stats) {
-    return { ok: false, reason: 'no-samples' };
+  const executionContext = {
+    language: args.language,
+    ...(args.timeout !== undefined ? { timeout: args.timeout } : {}),
+  };
+
+  const execute = async () => {
+    inFlight = true;
+    try {
+      return await runner.execute(args.code, executionContext);
+    } finally {
+      inFlight = false;
+    }
+  };
+
+  try {
+    // Warmup — discard results, but a warmup error still aborts because it
+    // means the code cannot run at all.
+    for (let i = 0; i < warmup; i += 1) {
+      if (args.signal?.aborted) {
+        return { ok: false, reason: 'aborted' };
+      }
+      let result;
+      try {
+        result = await execute();
+      } catch (error) {
+        if (args.signal?.aborted) {
+          return { ok: false, reason: 'aborted' };
+        }
+        return {
+          ok: false,
+          reason: 'run-error',
+          message: error instanceof Error ? error.message : String(error),
+        };
+      }
+      if (args.signal?.aborted) {
+        return { ok: false, reason: 'aborted' };
+      }
+      if (result.error) {
+        return { ok: false, reason: 'run-error', message: result.error.message };
+      }
+    }
+
+    const samples: number[] = [];
+    for (let i = 0; i < iterations; i += 1) {
+      if (args.signal?.aborted) {
+        return { ok: false, reason: 'aborted' };
+      }
+      let result;
+      try {
+        result = await execute();
+      } catch (error) {
+        if (args.signal?.aborted) {
+          return { ok: false, reason: 'aborted' };
+        }
+        return {
+          ok: false,
+          reason: 'run-error',
+          message: error instanceof Error ? error.message : String(error),
+        };
+      }
+      if (args.signal?.aborted) {
+        return { ok: false, reason: 'aborted' };
+      }
+      if (result.error) {
+        return { ok: false, reason: 'run-error', message: result.error.message };
+      }
+      if (Number.isFinite(result.executionTime) && result.executionTime >= 0) {
+        samples.push(result.executionTime);
+      }
+      args.onProgress?.(i + 1, iterations);
+    }
+
+    if (args.signal?.aborted) {
+      return { ok: false, reason: 'aborted' };
+    }
+
+    const stats = computeBenchmarkStats(samples);
+    if (!stats) {
+      return { ok: false, reason: 'no-samples' };
+    }
+    return { ok: true, stats, samples };
+  } finally {
+    args.signal?.removeEventListener('abort', onAbort);
   }
-  return { ok: true, stats, samples };
 }

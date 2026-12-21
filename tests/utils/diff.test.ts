@@ -150,3 +150,135 @@ describe('summarizeDiff', () => {
     expect(summarizeDiff([])).toEqual({ add: 0, remove: 0, equal: 0 });
   });
 });
+
+/** Exact O(N*M) LCS/edit-distance reference oracle for property testing. */
+function exactEditDistance(left: readonly string[], right: readonly string[]): number {
+  const n = left.length;
+  const m = right.length;
+  const dp = new Int32Array(m + 1);
+  for (let j = 0; j <= m; j += 1) dp[j] = j;
+  for (let i = 1; i <= n; i += 1) {
+    let prevDiag = dp[0]!;
+    dp[0] = i;
+    for (let j = 1; j <= m; j += 1) {
+      const saved = dp[j]!;
+      if (left[i - 1] === right[j - 1]) {
+        dp[j] = prevDiag;
+      } else {
+        dp[j] = 1 + Math.min(dp[j]!, dp[j - 1]!);
+      }
+      prevDiag = saved;
+    }
+  }
+  return dp[m]!;
+}
+
+function assertExactReconstruction(
+  segments: readonly DiffSegment[],
+  expectedLeft: string,
+  expectedRight: string,
+  joiner = ''
+): void {
+  const left = segments
+    .filter((s) => s.kind !== 'add')
+    .map((s) => s.text)
+    .join(joiner);
+  const right = segments
+    .filter((s) => s.kind !== 'remove')
+    .map((s) => s.text)
+    .join(joiner);
+  expect(left).toBe(expectedLeft);
+  expect(right).toBe(expectedRight);
+}
+
+function assertRemoveBeforeAdd(segments: readonly DiffSegment[]): void {
+  let seenAddInHunk = false;
+  for (const seg of segments) {
+    if (seg.kind === 'equal') {
+      seenAddInHunk = false;
+    } else if (seg.kind === 'add') {
+      seenAddInHunk = true;
+    } else {
+      expect(seenAddInHunk).toBe(false);
+    }
+  }
+}
+
+describe('Myers linear-space invariants and budget', () => {
+  it('matches exact minimum edit distance and remove-before-add order across random pairs', () => {
+    // Deterministic PRNG (Mulberry32) so failures are 100% reproducible.
+    let seed = 0x51a7f31d;
+    const nextInt = (max: number) => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) % max;
+    };
+
+    const alphabet = ['a', 'b', 'c', 'd', 'e', 'f'];
+    const sizes: Array<[number, number]> = [
+      [0, 5],
+      [5, 0],
+      [1, 35],
+      [35, 1],
+      [2, 2],
+      [12, 13],
+      [40, 40],
+      [80, 120],
+      [120, 80],
+    ];
+    for (let trial = 0; trial < 60; trial += 1) {
+      sizes.push([nextInt(60), nextInt(60)]);
+    }
+
+    for (const [n, m] of sizes) {
+      const leftLines = Array.from({ length: n }, () => alphabet[nextInt(alphabet.length)]!);
+      const rightLines = Array.from({ length: m }, () => alphabet[nextInt(alphabet.length)]!);
+      const leftText = leftLines.join('\n');
+      const rightText = rightLines.join('\n');
+
+      const segments = diffLines(leftText, rightText);
+      const summary = summarizeDiff(segments);
+      const expectedDist = exactEditDistance(leftLines, rightLines);
+
+      expect(summary.add + summary.remove).toBe(expectedDist);
+      assertExactReconstruction(segments, leftText, rightText, '\n');
+      assertRemoveBeforeAdd(segments);
+    }
+  });
+
+  it('handles 40,000-char completely dissimilar inputs within a bounded time and memory budget', () => {
+    const left = 'a'.repeat(40_000);
+    const right = 'b'.repeat(40_000);
+    const startedAt = performance.now();
+    const segments = diffChars(left, right);
+    const elapsedMs = performance.now() - startedAt;
+
+    expect(elapsedMs).toBeLessThan(1000);
+    assertExactReconstruction(segments, left, right);
+    assertRemoveBeforeAdd(segments);
+    expect(segments).toEqual([
+      { kind: 'remove', text: left },
+      { kind: 'add', text: right },
+    ]);
+  });
+
+  it('handles 40,000-char dissimilar inputs with matching prefix and suffix cleanly', () => {
+    const prefix = 'HEAD_';
+    const suffix = '_TAIL';
+    const leftMid = 'x'.repeat(39_990);
+    const rightMid = 'y'.repeat(39_990);
+    const left = `${prefix}${leftMid}${suffix}`;
+    const right = `${prefix}${rightMid}${suffix}`;
+
+    const startedAt = performance.now();
+    const segments = diffChars(left, right);
+    const elapsedMs = performance.now() - startedAt;
+
+    expect(elapsedMs).toBeLessThan(1000);
+    assertExactReconstruction(segments, left, right);
+    assertRemoveBeforeAdd(segments);
+    expect(segments[0]).toEqual({ kind: 'equal', text: prefix });
+    expect(segments[segments.length - 1]).toEqual({ kind: 'equal', text: suffix });
+  });
+});
