@@ -51,7 +51,7 @@ const run = (config: HostSessionConfig, sql: string) => ok<HostExecuteResult>({ 
 
 /** The renderer's bridge over the host, as main serves it: small windows so paging is exercised. */
 function bridgeFor(configs: Record<string, HostSessionConfig>): SqlDbBridge {
-  const partial = {
+  return {
     async execute(runId, connectionId, sql) {
       const config = configs[connectionId]!;
       const result = await ok<HostExecuteResult>({ type: 'execute', config, runId, sql, readWrite: false, window: { maxRows: 700, maxBytes: 256 * 1024 } });
@@ -63,8 +63,7 @@ function bridgeFor(configs: Record<string, HostSessionConfig>): SqlDbBridge {
       return { ok: true as const };
     },
     cancel: async () => ({ cancelled: true }),
-  } satisfies Pick<SqlDbBridge, 'execute' | 'fetch' | 'closeRun' | 'cancel'>;
-  return partial as unknown as SqlDbBridge;
+  } satisfies Pick<SqlDbBridge, 'execute' | 'fetch' | 'closeRun' | 'cancel'> as unknown as SqlDbBridge;
 }
 
 type Blocking = {
