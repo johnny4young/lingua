@@ -49,12 +49,11 @@ import type {
   ExecutionResult,
   LanguageRunner,
 } from '../types/execution';
-import { resolveTimeoutMs, type RuntimeTimeoutPreset } from '../../shared/runtimeTimeoutPresets';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useUIStore } from '../stores/uiStore';
 import { resolveUserEnvForRunner } from './env';
 import { trackEvent } from '../utils/telemetry';
-import { runnerStoppedResult, type TranslateFn } from './limits';
+import { resolveRunnerTimeout, runnerStoppedResult, type TranslateFn } from './limits';
 import { esbuildErrorLocation, loadEsbuild } from './esbuildLoader';
 import { pushMissingNativeToolchainNotice } from './nativeToolchainGuidance';
 import { splitOutputLines } from './outputLines';
@@ -132,15 +131,11 @@ export class NodeRunner implements LanguageRunner {
     // `// @timeout` magic-comment) wins when present.
     const settings = useSettingsStore.getState();
     const language = executionLanguage(context);
-    const callerOverrode = typeof context?.timeout === 'number';
-    const presetForLanguage: RuntimeTimeoutPreset | undefined =
-      settings.runtimeTimeoutPresetByLanguage?.[language];
-    const timeoutMs = callerOverrode
-      ? (context!.timeout as number)
-      : resolveTimeoutMs(language, presetForLanguage);
-    const timeoutPreset: RuntimeTimeoutPreset | 'override' = callerOverrode
-      ? 'override'
-      : (presetForLanguage ?? 'normal');
+    const { timeoutMs, timeoutPreset } = resolveRunnerTimeout(
+      language,
+      context?.timeout,
+      settings.runtimeTimeoutPresetByLanguage
+    );
 
     const stoppedResult = () => {
       void trackEvent('runtime.node_runner_used', { language, status: 'stopped' });

@@ -18,10 +18,6 @@ import { buildMagicLineMaps, markAutoLogLines } from './magicLineMap';
 import { WorkerRunnerShell } from './workerRunnerShell';
 import { injectJSLoopProtection } from '../utils/loopProtection';
 import { useSettingsStore } from '../stores/settingsStore';
-import {
-  resolveTimeoutMs,
-  type RuntimeTimeoutPreset,
-} from '../../shared/runtimeTimeoutPresets';
 import { useDebuggerStore } from '../stores/debuggerStore';
 import { instrumentForDebugger } from '../runtime/debuggerInstrument';
 import { instrumentForTimeline } from '../runtime/timelineInstrument';
@@ -31,7 +27,7 @@ import {
   appendScopeCapture,
   collectTopLevelScopeNames,
 } from '../utils/scopeCapture';
-import { runnerStoppedResult, type TranslateFn } from './limits';
+import { resolveRunnerTimeout, runnerStoppedResult, type TranslateFn } from './limits';
 import { esbuildErrorLocation, loadEsbuild } from './esbuildLoader';
 
 // The literal DEFAULT_TIMEOUT is gone; the runner
@@ -148,15 +144,11 @@ export class TypeScriptRunner implements LanguageRunner {
     const settings = useSettingsStore.getState();
     // Resolve timeout from the per-language preset
     // unless the caller passed an explicit override.
-    const callerOverrode = typeof context?.timeout === 'number';
-    const presetForLanguage: RuntimeTimeoutPreset | undefined =
-      settings.runtimeTimeoutPresetByLanguage?.['typescript'];
-    const timeout = callerOverrode
-      ? (context!.timeout as number)
-      : resolveTimeoutMs('typescript', presetForLanguage);
-    const timeoutPreset: RuntimeTimeoutPreset | 'override' = callerOverrode
-      ? 'override'
-      : presetForLanguage ?? 'normal';
+    const { timeoutMs: timeout, timeoutPreset } = resolveRunnerTimeout(
+      'typescript',
+      context?.timeout,
+      settings.runtimeTimeoutPresetByLanguage
+    );
     const debugStore = useDebuggerStore.getState();
     const tabBreakpoints = context?.tabId
       ? debugStore.breakpointsForTab(context.tabId).filter((bp) => bp.enabled)

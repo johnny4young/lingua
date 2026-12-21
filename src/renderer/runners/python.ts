@@ -26,10 +26,6 @@ import {
   type RichOutputPayload,
 } from '../../shared/richOutput';
 import { richKindBucket } from '../components/Console/richConsoleFormat';
-import {
-  resolveTimeoutMs,
-  type RuntimeTimeoutPreset,
-} from '../../shared/runtimeTimeoutPresets';
 import { resolveUserEnvForRunner } from './env';
 import {
   cancelNetworkQuestions,
@@ -39,7 +35,7 @@ import {
 } from './networkPolicyBridge';
 import { BLOCK_ALL_NETWORK } from '../../shared/networkPolicy';
 import {
-  appendCappedOutput, createConsoleCapState, replaceProgressOutput, sanitizeProgressOutput,
+  appendCappedOutput, createConsoleCapState, replaceProgressOutput, resolveRunnerTimeout, sanitizeProgressOutput,
   type TranslateFn,
 } from './limits';
 import { sanitizeStdinRequest } from '../utils/stdinRequest';
@@ -170,15 +166,11 @@ export class PythonRunner implements LanguageRunner {
     // PYODIDE_LOAD_TIMEOUT above) — only the post-bootstrap run is
     // bounded by this value.
     const settingsSnapshot = useSettingsStore.getState();
-    const callerOverrode = typeof context?.timeout === 'number';
-    const presetForLanguage: RuntimeTimeoutPreset | undefined =
-      settingsSnapshot.runtimeTimeoutPresetByLanguage?.['python'];
-    const timeout = callerOverrode
-      ? (context!.timeout as number)
-      : resolveTimeoutMs('python', presetForLanguage);
-    const timeoutPreset: RuntimeTimeoutPreset | 'override' = callerOverrode
-      ? 'override'
-      : presetForLanguage ?? 'long';
+    const { timeoutMs: timeout, timeoutPreset } = resolveRunnerTimeout(
+      'python',
+      context?.timeout,
+      settingsSnapshot.runtimeTimeoutPresetByLanguage
+    );
 
     return this.host.run({
       timeout,

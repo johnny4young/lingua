@@ -26,14 +26,10 @@ import type {
   ExecutionResult,
   LanguageRunner,
 } from '../types/execution';
-import {
-  resolveTimeoutMs,
-  type RuntimeTimeoutPreset,
-} from '../../shared/runtimeTimeoutPresets';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useUIStore } from '../stores/uiStore';
 import { resolveUserEnvForNativeProbe, resolveUserEnvForRunner } from './env';
-import { runnerStoppedResult, type TranslateFn } from './limits';
+import { resolveRunnerTimeout, runnerStoppedResult, type TranslateFn } from './limits';
 import { pushMissingNativeToolchainNotice } from './nativeToolchainGuidance';
 import { nativeDetectStatus } from '../utils/nativeJsRuntimeStatus';
 
@@ -83,15 +79,11 @@ export class AltJsRunner implements LanguageRunner {
 
     const settings = useSettingsStore.getState();
     const language = executionLanguage(context);
-    const callerOverrode = typeof context?.timeout === 'number';
-    const presetForLanguage: RuntimeTimeoutPreset | undefined =
-      settings.runtimeTimeoutPresetByLanguage?.[language];
-    const timeoutMs = callerOverrode
-      ? (context!.timeout as number)
-      : resolveTimeoutMs(language, presetForLanguage);
-    const timeoutPreset: RuntimeTimeoutPreset | 'override' = callerOverrode
-      ? 'override'
-      : presetForLanguage ?? 'normal';
+    const { timeoutMs, timeoutPreset } = resolveRunnerTimeout(
+      language,
+      context?.timeout,
+      settings.runtimeTimeoutPresetByLanguage
+    );
 
     return new Promise<ExecutionResult>((resolve) => {
       let resolved = false;

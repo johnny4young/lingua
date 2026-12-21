@@ -28,6 +28,7 @@ import {
   appendCappedOutput,
   capStderrIfOverflowing,
   createConsoleCapState,
+  resolveRunnerTimeout,
   runnerStoppedResult,
   runnerTimeoutResult,
   truncateSerialized,
@@ -261,5 +262,83 @@ describe('progress outputs', () => {
     expect(sanitizeProgressOutput(odd, 'run').payload).toEqual([{ kind: 'progress', id: 'run:1', label: '[object Object]', value: 1, text: '3' }]);
     const plain = { type: 'log' as const, args: ['p'] };
     expect(sanitizeProgressOutput(plain, 'run')).toBe(plain);
+  });
+});
+
+describe('resolveRunnerTimeout', () => {
+  it('honors finite non-negative numeric overrides, normalizes -0, and caps above 32-bit setTimeout limit', () => {
+    expect(resolveRunnerTimeout('javascript', 45_000, { javascript: 'quick' })).toEqual({
+      timeoutMs: 45_000,
+      timeoutPreset: 'override',
+    });
+    const zeroResult = resolveRunnerTimeout('python', -0, { python: 'extended' });
+    expect(zeroResult).toEqual({ timeoutMs: 0, timeoutPreset: 'override' });
+    expect(Object.is(zeroResult.timeoutMs, 0)).toBe(true);
+
+    expect(resolveRunnerTimeout('javascript', 2_147_483_648, undefined)).toEqual({
+      timeoutMs: 2_147_483_647,
+      timeoutPreset: 'override',
+    });
+    expect(resolveRunnerTimeout('javascript', Number.MAX_SAFE_INTEGER, undefined)).toEqual({
+      timeoutMs: 2_147_483_647,
+      timeoutPreset: 'override',
+    });
+  });
+
+  it('rejects malformed non-finite, negative, or non-numeric overrides and falls back to the language preset', () => {
+    for (const bad of [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      -1,
+      null as unknown as number,
+      '5000' as unknown as number,
+    ]) {
+      expect(resolveRunnerTimeout('javascript', bad, { javascript: 'quick' })).toEqual({
+        timeoutMs: 5_000,
+        timeoutPreset: 'quick',
+      });
+      expect(resolveRunnerTimeout('python', bad, undefined)).toEqual({
+        timeoutMs: 120_000,
+        timeoutPreset: 'long',
+      });
+    }
+  });
+
+  it('resolves explicit presets, partial maps, unknown/prototype languages, and invalid persisted values', () => {
+    expect(resolveRunnerTimeout('javascript', undefined, { javascript: 'quick' })).toEqual({
+      timeoutMs: 5_000,
+      timeoutPreset: 'quick',
+    });
+    expect(resolveRunnerTimeout('typescript', undefined, { typescript: 'extended' })).toEqual({
+      timeoutMs: 300_000,
+      timeoutPreset: 'extended',
+    });
+    expect(resolveRunnerTimeout('python', undefined, { javascript: 'quick' })).toEqual({
+      timeoutMs: 120_000,
+      timeoutPreset: 'long',
+    });
+    expect(resolveRunnerTimeout('javascript', undefined, { javascript: undefined })).toEqual({
+      timeoutMs: 30_000,
+      timeoutPreset: 'normal',
+    });
+    for (const language of ['javascript', 'typescript', 'go', 'ruby', 'rust', 'unknown', 'toString']) {
+      expect(resolveRunnerTimeout(language, undefined, {})).toEqual({
+        timeoutMs: 30_000,
+        timeoutPreset: 'normal',
+      });
+    }
+    const corrupt = { python: 'corrupt-preset', go: 'bogus' } as unknown as Record<
+      string,
+      'quick' | 'normal' | 'long' | 'extended' | undefined
+    >;
+    expect(resolveRunnerTimeout('python', undefined, corrupt)).toEqual({
+      timeoutMs: 120_000,
+      timeoutPreset: 'long',
+    });
+    expect(resolveRunnerTimeout('go', undefined, corrupt)).toEqual({
+      timeoutMs: 30_000,
+      timeoutPreset: 'normal',
+    });
   });
 });

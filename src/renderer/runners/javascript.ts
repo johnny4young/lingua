@@ -15,10 +15,7 @@ import { buildMagicLineMaps, markAutoLogLines } from './magicLineMap';
 import { WorkerRunnerShell } from './workerRunnerShell';
 import { injectJSLoopProtection } from '../utils/loopProtection';
 import { useSettingsStore } from '../stores/settingsStore';
-import {
-  resolveTimeoutMs,
-  type RuntimeTimeoutPreset,
-} from '../../shared/runtimeTimeoutPresets';
+import { resolveRunnerTimeout } from './limits';
 import { useDebuggerStore } from '../stores/debuggerStore';
 import { instrumentForDebugger } from '../runtime/debuggerInstrument';
 import { instrumentForTimeline } from '../runtime/timelineInstrument';
@@ -77,15 +74,11 @@ export class JavaScriptRunner implements LanguageRunner {
     // magic-comment `// @timeout`) keep the original number and
     // the pill tooltip drops the preset name via the `'override'`
     // sentinel.
-    const callerOverrode = typeof context?.timeout === 'number';
-    const presetForLanguage: RuntimeTimeoutPreset | undefined =
-      settings.runtimeTimeoutPresetByLanguage?.['javascript'];
-    const timeout = callerOverrode
-      ? (context!.timeout as number)
-      : resolveTimeoutMs('javascript', presetForLanguage);
-    const timeoutPreset: RuntimeTimeoutPreset | 'override' = callerOverrode
-      ? 'override'
-      : presetForLanguage ?? 'normal';
+    const { timeoutMs: timeout, timeoutPreset } = resolveRunnerTimeout(
+      'javascript',
+      context?.timeout,
+      settings.runtimeTimeoutPresetByLanguage
+    );
     // Debugger is baseline; the Settings master toggle is gone.
     const debuggerSettings = true;
     const debugStore = useDebuggerStore.getState();
