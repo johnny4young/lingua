@@ -163,11 +163,7 @@ export interface UseListWindowOptions {
   estimate?: number;
   /** Overscan margin above/below the viewport (CSS px). Default 600. */
   overscanPx?: number;
-  /**
-   * Viewport assumed before the container is measured. Default 0 mounts the
-   * whole list on the first commit; a list that opens on thousands of rows
-   * passes its expected height so the first commit is already windowed.
-   */
+  /** Viewport assumed before measuring; 0 (default) mounts every row on the first commit. */
   initialViewportHeight?: number;
 }
 
