@@ -45,15 +45,12 @@
 import { app } from 'electron';
 import type { WebContents } from 'electron';
 import { createNativeRunLifecycle } from './runners/nativeRunLifecycle';
-import { typedHandle, typedSendTo } from './ipc/typedHandle';
+import { typedHandle } from './ipc/typedHandle';
 import { access, readFile, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { cleanupNativeRunTempDir, stageNativeRunTempDir } from './runners/nativeRunTempDirs';
 import path from 'node:path';
-import {
-  MAX_NATIVE_STDERR_BYTES,
-  MAX_STDIN_WRITE_BYTES,
-} from '../shared/runnerLimits';
+import { MAX_NATIVE_STDERR_BYTES } from '../shared/runnerLimits';
 import {
   NODE_TOOLCHAIN_KEYS,
   buildNativeRunnerEnv,
@@ -136,36 +133,13 @@ interface NodeRunOptions {
   userEnv?: Record<string, string>;
   /** Stdin buffer. Empty or undefined closes stdin. */
   stdin?: string;
-  /**
-   * Interactive stdin. When `true` the child's stdin stays open
-   * after the initial `stdin` buffer is written, so the renderer can
-   * stream further lines via `node:stdin-write` (keyed by `runId`) and
-   * close it with `node:stdin-close`. Requires a `runId`; ignored
-   * otherwise. Default (`false`/undefined) keeps the request/response
-   * behavior: the buffer is written and stdin is closed immediately.
-   */
-  interactive?: boolean;
-  /**
-   * Main-internal live-output sink. Set by the IPC handler (never
-   * from the serialized IPC payload) to stream stdout/stderr chunks to the
-   * renderer as they arrive during an interactive run. Only invoked when
-   * `interactive` is true.
-   */
-  onOutput?: (stream: 'stdout' | 'stderr', chunk: string) => void;
   /** I18n-keyed truncation markers. */
   messages?: NativeRunnerMessages;
 }
 
 let cachedDetect: NodeDetectResult | null = null;
 const activeNodeRuns = new Map<string, () => void>();
-/**
- * Open stdin streams for in-flight interactive runs, keyed by
- * `runId`. Populated only when a run is started with `interactive: true`;
- * cleared when the child exits. `node:stdin-write` / `node:stdin-close`
- * look the stream up here.
- */
-const activeNodeStdins = new Map<string, NodeJS.WritableStream>();
-// Stop and stdin follow the run's owner: another window must not drive it.
+// Stop follows the run's owner: another window must not cancel it.
 const nodeRunOwners = new Map<string, number | undefined>();
 
 function ownsNodeRun(runId: string, ownerId: number | undefined): boolean {
@@ -294,7 +268,6 @@ function normalizeNodeRunOptions(value: unknown): NodeRunOptions {
     filePath: typeof value.filePath === 'string' ? value.filePath : undefined,
     userEnv: normalizeStringMap(value.userEnv),
     stdin: typeof value.stdin === 'string' ? value.stdin : undefined,
-    interactive: value.interactive === true,
     messages: normalizeNativeMessages(value.messages),
   };
 }
@@ -534,12 +507,6 @@ async function spawnNode(
     }
   }
 
-  // Interactive mode keeps stdin open so the renderer can stream further
-  // input via `node:stdin-write`. Requires a runId to key the stream registry;
-  // without one there is no way to route later writes, so it falls back to the
-  // request/response close-immediately posture.
-  const interactive = options.interactive === true && Boolean(options.runId);
-
   try {
     const run = await spawnNativeRun({
       command: nodeCommand,
@@ -552,25 +519,10 @@ async function spawnNode(
       stdoutTruncationMarker: markers.stdout,
       stderrTruncationMarker: markers.stderr,
       // Stdin forwarding — write when non-empty, then close so
-      // `process.stdin` reads hit EOF. Interactive runs instead keep stdin
-      // open and register the stream so a later `node:stdin-write` can reach it.
+      // `process.stdin` reads hit EOF.
       stdin: {
         data: options.stdin,
-        keepOpen: interactive,
-        onStream:
-          interactive && options.runId
-            ? (stdin) => activeNodeStdins.set(options.runId!, stdin)
-            : undefined,
       },
-      // Stream live output to the renderer before buffering/truncation.
-      onStdout:
-        interactive && options.onOutput
-          ? (chunk) => options.onOutput?.('stdout', chunk)
-          : undefined,
-      onStderr:
-        interactive && options.onOutput
-          ? (chunk) => options.onOutput?.('stderr', chunk)
-          : undefined,
       signal,
     });
 
@@ -662,7 +614,7 @@ async function runNodeCode(
   owner?: WebContents
 ): Promise<NodeRunResult> {
   // Reserve the identity synchronously, before detection, cwd lookup or staging.
-  // Reusing a live identity must never replace another child's Stop/stdin owner.
+  // Reusing a live identity must never replace another child's Stop owner.
   if (options.runId && activeNodeRuns.has(options.runId)) {
     return invalidNodeRunResult('A Node run with this identity is already active.');
   }
@@ -692,7 +644,6 @@ async function runNodeCode(
     release();
     if (options.runId && activeNodeRuns.get(options.runId) === stop) {
       activeNodeRuns.delete(options.runId);
-      activeNodeStdins.delete(options.runId);
       nodeRunOwners.delete(options.runId);
     }
   }
@@ -705,48 +656,6 @@ function stopNodeRun(runId: unknown, ownerId?: number): { stopped: boolean } {
   if (!stop || !ownsNodeRun(normalizedRunId, ownerId)) return { stopped: false };
   stop();
   return { stopped: true };
-}
-
-/**
- * Write a chunk to an interactive run's stdin. Returns
- * `{ written: false }` when the runId is unknown (run already finished,
- * or was not started interactively) so the renderer can drop the input
- * quietly instead of throwing.
- */
-export function writeNodeStdin(
-  runId: unknown,
-  data: unknown,
-  ownerId?: number
-): { written: boolean } {
-  const normalizedRunId = normalizeRunId(runId);
-  if (!normalizedRunId || typeof data !== 'string') return { written: false };
-  // Bound a single write so a renderer bug cannot balloon the child's stdin
-  // buffer in main-process memory if the child never reads it.
-  if (data.length > MAX_STDIN_WRITE_BYTES) return { written: false };
-  const stream = activeNodeStdins.get(normalizedRunId);
-  if (!stream || !ownsNodeRun(normalizedRunId, ownerId)) return { written: false };
-  try {
-    stream.write(data);
-    return { written: true };
-  } catch {
-    // EPIPE / destroyed — the child exited between the lookup and write.
-    return { written: false };
-  }
-}
-
-/** Close an interactive run's stdin (sends EOF to the child). */
-export function closeNodeStdin(runId: unknown, ownerId?: number): { closed: boolean } {
-  const normalizedRunId = normalizeRunId(runId);
-  if (!normalizedRunId) return { closed: false };
-  const stream = activeNodeStdins.get(normalizedRunId);
-  if (!stream || !ownsNodeRun(normalizedRunId, ownerId)) return { closed: false };
-  try {
-    stream.end();
-  } catch {
-    // Already closed — treat as success.
-  }
-  activeNodeStdins.delete(normalizedRunId);
-  return { closed: true };
 }
 
 /** Register all Node-related IPC handlers. */
@@ -762,36 +671,12 @@ export function registerNodeJSHandlers(): void {
       if (typeof source !== 'string') {
         return invalidNodeRunResult('Node runner received invalid source.');
       }
-      const normalized = normalizeNodeRunOptions(options);
-      // Stream live output to the renderer for interactive runs.
-      if (normalized.interactive && normalized.runId) {
-        const runId = normalized.runId;
-        const sender = event.sender;
-        normalized.onOutput = (stream, chunk) => {
-          if (sender.isDestroyed()) return;
-          try {
-            typedSendTo(sender, 'runtime:output-chunk', { runId, stream, chunk });
-          } catch {
-            /* sender gone */
-          }
-        };
-      }
-      return runNodeCode(source, normalized, event.sender);
+      return runNodeCode(source, normalizeNodeRunOptions(options), event.sender);
     }
   );
   typedHandle(
     'node:stop',
     async (event, runId?: unknown) =>
       stopNodeRun(runId, event.sender?.id)
-  );
-  typedHandle(
-    'node:stdin-write',
-    async (event, runId: string, data: string) =>
-      writeNodeStdin(runId, data, event.sender?.id)
-  );
-  typedHandle(
-    'node:stdin-close',
-    async (event, runId: string) =>
-      closeNodeStdin(runId, event.sender?.id)
   );
 }

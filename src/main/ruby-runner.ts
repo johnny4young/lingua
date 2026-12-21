@@ -46,14 +46,11 @@
 import { app } from 'electron';
 import type { WebContents } from 'electron';
 import { createNativeRunLifecycle } from './runners/nativeRunLifecycle';
-import { typedHandle, typedSendTo } from './ipc/typedHandle';
+import { typedHandle } from './ipc/typedHandle';
 import { readFile, writeFile } from 'node:fs/promises';
 import { cleanupNativeRunTempDir, stageNativeRunTempDir } from './runners/nativeRunTempDirs';
 import path from 'node:path';
-import {
-  MAX_NATIVE_STDERR_BYTES,
-  MAX_STDIN_WRITE_BYTES,
-} from '../shared/runnerLimits';
+import { MAX_NATIVE_STDERR_BYTES } from '../shared/runnerLimits';
 import {
   spawnNativeRun,
   type SpawnNativeRunResult,
@@ -112,29 +109,13 @@ interface RubyRunOptions {
   userEnv?: Record<string, string>;
   /** Stdin buffer. Empty / undefined closes stdin immediately. */
   stdin?: string;
-  /**
-   * Interactive stdin. When `true` (and a `runId` is present) the
-   * child's stdin stays open after the initial buffer so the renderer can
-   * stream input via `ruby:stdin-write` and close it with
-   * `ruby:stdin-close`. Default closes stdin immediately.
-   */
-  interactive?: boolean;
-  /**
-   * Main-internal live-output sink. Set by the IPC handler (never
-   * from the serialized IPC payload) to stream stdout/stderr chunks to the
-   * renderer as they arrive during an interactive run. Only invoked when
-   * `interactive` is true.
-   */
-  onOutput?: (stream: 'stdout' | 'stderr', chunk: string) => void;
   /** I18n-keyed truncation markers. */
   messages?: NativeRunnerMessages;
 }
 
 let cachedDetect: RubyDetectResult | null = null;
 const activeRubyRuns = new Map<string, () => void>();
-/** Open stdin streams for in-flight interactive Ruby runs. */
-const activeRubyStdins = new Map<string, NodeJS.WritableStream>();
-// Stop and stdin follow the run's owner: another window must not drive it.
+// Stop follows the run's owner: another window must not cancel it.
 const rubyRunOwners = new Map<string, number | undefined>();
 
 function ownsRubyRun(runId: string, ownerId: number | undefined): boolean {
@@ -262,7 +243,6 @@ function normalizeRubyRunOptions(value: unknown): RubyRunOptions {
     filePath: typeof value.filePath === 'string' ? value.filePath : undefined,
     userEnv: normalizeStringMap(value.userEnv),
     stdin: typeof value.stdin === 'string' ? value.stdin : undefined,
-    interactive: value.interactive === true,
     messages: normalizeNativeMessages(value.messages),
   };
 }
@@ -379,12 +359,6 @@ async function spawnRuby(source: string, options: RubyRunOptions, signal: AbortS
   }
   const args = [tempFile];
 
-  // Interactive mode keeps stdin open so the renderer can stream further
-  // input via `ruby:stdin-write`. Requires a runId to key the stream registry;
-  // without one there is no way to route later writes, so it falls back to the
-  // request/response close-immediately posture.
-  const interactive = options.interactive === true && Boolean(options.runId);
-
   try {
     const run = await spawnNativeRun({
       command: rubyCommand,
@@ -397,25 +371,10 @@ async function spawnRuby(source: string, options: RubyRunOptions, signal: AbortS
       stdoutTruncationMarker: markers.stdout,
       stderrTruncationMarker: markers.stderr,
       // Forward the pre-set stdin buffer. Empty or undefined closes
-      // immediately so `gets` hits EOF on first read. Interactive runs keep
-      // stdin open and register the stream for a later `ruby:stdin-write`.
+      // immediately so `gets` hits EOF on first read.
       stdin: {
         data: options.stdin,
-        keepOpen: interactive,
-        onStream:
-          interactive && options.runId
-            ? (stdin) => activeRubyStdins.set(options.runId!, stdin)
-            : undefined,
       },
-      // Stream live output to the renderer before buffering/truncation.
-      onStdout:
-        interactive && options.onOutput
-          ? (chunk) => options.onOutput?.('stdout', chunk)
-          : undefined,
-      onStderr:
-        interactive && options.onOutput
-          ? (chunk) => options.onOutput?.('stderr', chunk)
-          : undefined,
       signal,
     });
 
@@ -531,7 +490,6 @@ async function runRubyCode(
     release();
     if (options.runId && activeRubyRuns.get(options.runId) === stop) {
       activeRubyRuns.delete(options.runId);
-      activeRubyStdins.delete(options.runId);
       rubyRunOwners.delete(options.runId);
     }
   }
@@ -544,38 +502,6 @@ function stopRubyRun(runId: unknown, ownerId?: number): { stopped: boolean } {
   if (!stop || !ownsRubyRun(normalizedRunId, ownerId)) return { stopped: false };
   stop();
   return { stopped: true };
-}
-
-/** Write a chunk to an interactive Ruby run's stdin. */
-function writeRubyStdin(runId: unknown, data: unknown, ownerId?: number): { written: boolean } {
-  const normalizedRunId = normalizeRunId(runId);
-  if (!normalizedRunId || typeof data !== 'string') return { written: false };
-  // Bound a single write so a renderer bug cannot balloon the child's stdin
-  // buffer in main-process memory if the child never reads it.
-  if (data.length > MAX_STDIN_WRITE_BYTES) return { written: false };
-  const stream = activeRubyStdins.get(normalizedRunId);
-  if (!stream || !ownsRubyRun(normalizedRunId, ownerId)) return { written: false };
-  try {
-    stream.write(data);
-    return { written: true };
-  } catch {
-    return { written: false };
-  }
-}
-
-/** Close an interactive Ruby run's stdin (EOF). */
-function closeRubyStdin(runId: unknown, ownerId?: number): { closed: boolean } {
-  const normalizedRunId = normalizeRunId(runId);
-  if (!normalizedRunId) return { closed: false };
-  const stream = activeRubyStdins.get(normalizedRunId);
-  if (!stream || !ownsRubyRun(normalizedRunId, ownerId)) return { closed: false };
-  try {
-    stream.end();
-  } catch {
-    // Already closed — success.
-  }
-  activeRubyStdins.delete(normalizedRunId);
-  return { closed: true };
 }
 
 /** Register all Ruby-related IPC handlers. */
@@ -591,31 +517,11 @@ export function registerRubyHandlers(): void {
       if (typeof source !== 'string') {
         return invalidRubyRunResult('Ruby runner received invalid source.');
       }
-      const normalized = normalizeRubyRunOptions(options);
-      // Stream live output to the renderer for interactive runs.
-      if (normalized.interactive && normalized.runId) {
-        const runId = normalized.runId;
-        const sender = event.sender;
-        normalized.onOutput = (stream, chunk) => {
-          if (sender.isDestroyed()) return;
-          try {
-            typedSendTo(sender, 'runtime:output-chunk', { runId, stream, chunk });
-          } catch {
-            /* sender gone */
-          }
-        };
-      }
-      return runRubyCode(source, normalized, event.sender);
+      return runRubyCode(source, normalizeRubyRunOptions(options), event.sender);
     }
   );
   typedHandle('ruby:stop', async (event, runId?: unknown) =>
     stopRubyRun(runId, event.sender?.id)
-  );
-  typedHandle('ruby:stdin-write', async (event, runId: string, data: string) =>
-    writeRubyStdin(runId, data, event.sender?.id)
-  );
-  typedHandle('ruby:stdin-close', async (event, runId: string) =>
-    closeRubyStdin(runId, event.sender?.id)
   );
 }
 

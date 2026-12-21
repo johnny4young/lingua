@@ -354,49 +354,17 @@ describe('main ruby runner', () => {
       expect(result.timeoutMs).toBe(5000);
     });
 
-    it('streams live stdout/stderr chunks to the sender during interactive runs', async () => {
+    it('forwards the stdin buffer once and closes the stream', async () => {
       await loadRunner();
       const child = createChildProcess();
       mocks.spawn.mockReturnValue(child);
-      const sender = Object.assign(new EventEmitter(), { isDestroyed: vi.fn(() => false), send: vi.fn() });
       const handler = handlerFor<RubyRunHandler>('ruby:run');
-      const promise = handler({ sender }, 'STDIN.gets', {
-        runId: 'ruby-stream',
-        timeoutMs: 5000,
-        interactive: true,
-      });
+      const promise = handler({}, 'puts gets', { stdin: 'hello\n', timeoutMs: 5000 });
       await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledTimes(1));
-      child.stdout.emit('data', Buffer.from('live-out'));
-      child.stderr.emit('data', Buffer.from('live-err'));
-      expect(sender.send).toHaveBeenCalledWith('runtime:output-chunk', {
-        runId: 'ruby-stream',
-        stream: 'stdout',
-        chunk: 'live-out',
-      });
-      expect(sender.send).toHaveBeenCalledWith('runtime:output-chunk', {
-        runId: 'ruby-stream',
-        stream: 'stderr',
-        chunk: 'live-err',
-      });
+      expect(child.stdin.write).toHaveBeenCalledWith('hello\n');
+      expect(child.stdin.end).toHaveBeenCalledTimes(1);
       child.emit('close', 0);
       await expect(promise).resolves.toMatchObject({ kind: 'success' });
-    });
-
-    it('does not stream chunks for non-interactive runs', async () => {
-      await loadRunner();
-      const child = createChildProcess();
-      mocks.spawn.mockReturnValue(child);
-      const sender = Object.assign(new EventEmitter(), { isDestroyed: vi.fn(() => false), send: vi.fn() });
-      const handler = handlerFor<RubyRunHandler>('ruby:run');
-      const promise = handler({ sender }, 'puts 1', {
-        runId: 'ruby-batch',
-        timeoutMs: 5000,
-      });
-      await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledTimes(1));
-      child.stdout.emit('data', Buffer.from('batched'));
-      child.emit('close', 0);
-      await expect(promise).resolves.toMatchObject({ kind: 'success' });
-      expect(sender.send).not.toHaveBeenCalled();
     });
 
     it('reports error kind for non-zero exit', async () => {
@@ -478,7 +446,7 @@ describe('main ruby runner', () => {
       expect(mocks.spawn).not.toHaveBeenCalled();
     });
 
-    it('ignores Stop and stdin from a window that does not own the run', async () => {
+    it('ignores Stop from a window that does not own the run', async () => {
       await loadRunner();
       const child = createChildProcess();
       mocks.spawn.mockReturnValue(child);
@@ -486,17 +454,12 @@ describe('main ruby runner', () => {
       const other = { id: 2 };
       const runPromise = handlerFor<RubyRunHandler>('ruby:run')({ sender: owner }, 'sleep 10', {
         runId: 'run-owned',
-        interactive: true,
         timeoutMs: 30_000,
       });
       await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledTimes(1));
       const stop = handlerFor<RubyStopHandler>('ruby:stop');
-      const write = handlerFor<(event: unknown, runId: string, data: string) => Promise<unknown>>('ruby:stdin-write');
-      const close = handlerFor<(event: unknown, runId: string) => Promise<unknown>>('ruby:stdin-close');
 
       await expect(stop({ sender: other }, 'run-owned')).resolves.toEqual({ stopped: false });
-      await expect(write({ sender: other }, 'run-owned', 'x')).resolves.toEqual({ written: false });
-      await expect(close({ sender: other }, 'run-owned')).resolves.toEqual({ closed: false });
       expect(child.kill).not.toHaveBeenCalled();
 
       await expect(stop({ sender: owner }, 'run-owned')).resolves.toEqual({ stopped: true });

@@ -108,8 +108,6 @@ interface NodeRunInvokeOptions {
   filePath?: string;
   userEnv?: Record<string, string>;
   stdin?: string;
-  /** Keep stdin open for `node.writeStdin` streaming. */
-  interactive?: boolean;
   messages?: NativeRunnerMessages;
 }
 
@@ -130,8 +128,6 @@ interface RubyRunInvokeOptions {
   filePath?: string;
   userEnv?: Record<string, string>;
   stdin?: string;
-  /** Keep stdin open for `ruby.writeStdin` streaming. */
-  interactive?: boolean;
   messages?: NativeRunnerMessages;
 }
 
@@ -162,13 +158,6 @@ type AltJsRunResult = import('./shared/nativeRuntimeTypes').AltJsRunResult;
 type NativePackageLanguage = import('./shared/dependencies/nativeDependencies').NativePackageLanguage;
 type NativeInstallStatus = import('./shared/dependencies/nativeDependencies').NativeInstallStatus;
 type NativeInstallResult = import('./shared/dependencies/nativeDependencies').NativeInstallResult;
-
-// A live output chunk from an interactive run (REPL streaming).
-interface RuntimeOutputChunk {
-  runId: string;
-  stream: 'stdout' | 'stderr';
-  chunk: string;
-}
 
 // Desktop LSP launcher status surface.
 // `RustAnalyzerStatus` and `GoplsStatus` share the same discriminated
@@ -624,12 +613,6 @@ interface LinguaAPI {
       options?: NodeRunInvokeOptions
     ) => Promise<NodeRunResult>;
     stop: (runId: string) => Promise<{ stopped: boolean }>;
-    // Interactive stdin.
-    writeStdin: (runId: string, data: string) => Promise<{ written: boolean }>;
-    closeStdin: (runId: string) => Promise<{ closed: boolean }>;
-    // Live stdout/stderr chunks from an interactive run. Returns an
-    // unsubscribe fn. Consumers filter by `runId`.
-    onOutput: (handler: (event: RuntimeOutputChunk) => void) => () => void;
   };
 
   // Desktop Deno / Bun child-spawn IPC. Optional; web adapter omits
@@ -660,12 +643,6 @@ interface LinguaAPI {
       options?: RubyRunInvokeOptions
     ) => Promise<RubyRunResult>;
     stop: (runId: string) => Promise<{ stopped: boolean }>;
-    // Interactive stdin.
-    writeStdin: (runId: string, data: string) => Promise<{ written: boolean }>;
-    closeStdin: (runId: string) => Promise<{ closed: boolean }>;
-    // Live stdout/stderr chunks from an interactive run. Returns an
-    // unsubscribe fn. Consumers filter by `runId`.
-    onOutput: (handler: (event: RuntimeOutputChunk) => void) => () => void;
   };
 
   format: {

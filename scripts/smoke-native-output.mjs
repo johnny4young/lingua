@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // Ordinary app smoke: real bundled Electron/main/preload and native Node IPC.
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { _electron } from 'playwright';
+import { _electron, expect } from '@playwright/test';
 import { assertUnicodeCapture, unicodeFixture } from './lib/nativeOutputSmoke.mjs';
 import { isolatedCredentialStoreArgs } from './lib/electronLaunchArgs.mjs';
 
@@ -41,38 +42,32 @@ try {
   const captured = await page.evaluate(source => window.lingua.node.run(source, {
     runId: 'unicode-capture', timeoutMs: 15_000,
     messages: { stdoutTruncated: '[stdout truncated]', stderrTruncated: '[stderr truncated]' },
-  }), unicodeFixture(false));
+  }), unicodeFixture());
   assert.equal(captured.kind, 'success');
   assertUnicodeCapture(captured);
   results.push({ scenario: 'unicode-both-pipes', kind: captured.kind,
     stdoutBytes: Buffer.byteLength(captured.stdout), stderrBytes: Buffer.byteLength(captured.stderr) });
 
-  // A readiness message on the independent stderr pipe proves that the child
-  // remains alive after stdout crosses its capture cap. Stop uses normal IPC.
-  await page.evaluate(source => {
-    globalThis.__outputSmokeReady = false;
-    globalThis.__outputSmokeUnsubscribe = window.lingua.node.onOutput(event => {
-      if (event.runId === 'unicode-stop' && event.stream === 'stderr' && event.chunk.includes('READY')) {
-        globalThis.__outputSmokeReady = true;
-      }
-    });
-    globalThis.__outputSmokePending = window.lingua.node.run(source, {
-      runId: 'unicode-stop', interactive: true, timeoutMs: 15_000,
-      messages: { stdoutTruncated: '[stdout truncated]', stderrTruncated: '[stderr truncated]' },
-    });
-  }, unicodeFixture(true));
-  await page.waitForFunction(() => globalThis.__outputSmokeReady, null, { timeout: 10_000 });
-  const stopped = await page.evaluate(async () => {
-    const response = await window.lingua.node.stop('unicode-stop');
-    const result = await globalThis.__outputSmokePending;
-    globalThis.__outputSmokeUnsubscribe();
-    return { response, result };
-  });
-  assert.equal(stopped.response.stopped, true);
-  assert.equal(stopped.result.kind, 'stopped');
-  assertUnicodeCapture(stopped.result, ['stdout']);
-  assert.equal(stopped.result.stderr, 'READY\n');
-  results.push({ scenario: 'stop-after-stdout-cap', kind: stopped.result.kind });
+  // The child writes the sentinel once its stdout is flushed, which needs main
+  // to have read past the capture cap. It then idles until Stop, over normal IPC.
+  const readyPath = path.join(profile, 'unicode-stop-ready');
+  const stopRun = page.evaluate(source => window.lingua.node.run(source, {
+    runId: 'unicode-stop', timeoutMs: 15_000,
+    messages: { stdoutTruncated: '[stdout truncated]', stderrTruncated: '[stderr truncated]' },
+  }), unicodeFixture(readyPath));
+  await Promise.race([
+    expect.poll(() => existsSync(readyPath), { timeout: 10_000 }).toBe(true),
+    stopRun.then(({ kind, error }) => {
+      throw new Error(`unicode-stop settled as ${kind} before it was ready: ${error ?? ''}`);
+    }),
+  ]);
+  const stopResponse = await page.evaluate(() => window.lingua.node.stop('unicode-stop'));
+  const stopResult = await stopRun;
+  assert.equal(stopResponse.stopped, true);
+  assert.equal(stopResult.kind, 'stopped');
+  assertUnicodeCapture(stopResult, ['stdout']);
+  assert.equal(stopResult.stderr, 'READY\n');
+  results.push({ scenario: 'stop-after-stdout-cap', kind: stopResult.kind });
 
   const recovered = await page.evaluate(() => window.lingua.node.run(
     'process.stdout.write("Recovered é漢😀");', { runId: 'unicode-recovery', timeoutMs: 10_000 }

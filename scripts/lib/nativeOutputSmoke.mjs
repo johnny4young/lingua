@@ -2,15 +2,16 @@ import assert from 'node:assert/strict';
 
 export const nativeOutputCap = 1024 * 1024;
 const unit = '漢😀';
-const copies = Math.ceil(nativeOutputCap / Buffer.byteLength(unit)) + 1;
+// Twice the cap: the excess outgrows any pipe buffer, so a flushed write was read past the cap.
+const copies = Math.ceil((2 * nativeOutputCap) / Buffer.byteLength(unit));
 
-/** Finite harmless output; the Stop fixture then waits without extra output. */
-export function unicodeFixture(waitForStop) {
+/** Finite harmless output; with `readyPath` the child signals readiness there and waits for Stop. */
+export function unicodeFixture(readyPath) {
   return `
 const text = ${JSON.stringify(unit)}.repeat(${copies});
 process.stdout.write(text, () => {
-  ${waitForStop
-    ? 'process.stderr.write("READY\\n"); setInterval(() => {}, 1000);'
+  ${readyPath
+    ? `process.stderr.write("READY\\n", () => require("node:fs").writeFileSync(${JSON.stringify(readyPath)}, "")); setInterval(() => {}, 1000);`
     : 'process.stderr.write(text);'}
 });`;
 }

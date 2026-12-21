@@ -186,9 +186,6 @@ interface IpcInvokeContract {
     result: RubyRunResult;
   };
   'ruby:stop': { args: [runId: string]; result: { stopped: boolean } };
-  // Interactive stdin for a live Ruby run.
-  'ruby:stdin-write': { args: [runId: string, data: string]; result: { written: boolean } };
-  'ruby:stdin-close': { args: [runId: string]; result: { closed: boolean } };
 
   // ----------------------------------------------------------- node runner
   'node:detect': {
@@ -200,9 +197,6 @@ interface IpcInvokeContract {
     result: NodeRunResult;
   };
   'node:stop': { args: [runId: string]; result: { stopped: boolean } };
-  // Interactive stdin for a live Node run.
-  'node:stdin-write': { args: [runId: string, data: string]; result: { written: boolean } };
-  'node:stdin-close': { args: [runId: string]; result: { closed: boolean } };
 
   // ------------------------------------------------- Deno / Bun runners
   'deno:detect': {
@@ -771,10 +765,6 @@ interface IpcPushContract {
   'fs:watcher-degraded': WatcherDiagnostic;
   'updates:state-changed': UpdateState;
   'dependencies:js:install:log': DependencyInstallLogEvent;
-  // Live stdout/stderr chunks from an interactive Node/Ruby run,
-  // streamed as they arrive (keyed by runId) so the console REPL can echo
-  // output before the process exits.
-  'runtime:output-chunk': RuntimeOutputChunk;
   'project-tests:output': ProjectTestOutputEvent;
   'project-terminal:data': ProjectTerminalDataEvent;
   'project-terminal:exit': ProjectTerminalExitEvent;
@@ -842,13 +832,9 @@ export const IPC_INVOKE_CHANNELS = [
   'ruby:detect',
   'ruby:run',
   'ruby:stop',
-  'ruby:stdin-write',
-  'ruby:stdin-close',
   'node:detect',
   'node:run',
   'node:stop',
-  'node:stdin-write',
-  'node:stdin-close',
   'deno:detect',
   'deno:run',
   'deno:stop',

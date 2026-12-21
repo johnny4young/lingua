@@ -34,10 +34,15 @@ describe('native output app smoke assertions', () => {
     expect(() => assertUnicodeCapture({ ...valid, stderr: 'READY\n' }, ['stdout'])).not.toThrow();
   });
   it('keeps fixture output finite and readiness behind the stdout write callback', () => {
-    expect(unicodeFixture(false)).toContain('process.stderr.write(text)');
-    expect(unicodeFixture(false)).not.toContain('setInterval');
-    expect(unicodeFixture(true)).toContain('process.stdout.write(text, () => {');
-    expect(unicodeFixture(true)).toContain('process.stderr.write("READY\\n")');
+    expect(unicodeFixture()).toContain('process.stderr.write(text)');
+    expect(unicodeFixture()).not.toContain('setInterval');
+    const stopFixture = unicodeFixture('/tmp/ready');
+    expect(stopFixture).toContain('process.stdout.write(text, () => {');
+    expect(stopFixture).toContain('process.stderr.write("READY\\n", () => require("node:fs").writeFileSync("/tmp/ready", ""))');
+  });
+  it('overshoots the cap by more than a pipe buffer so readiness implies clipping', () => {
+    const copies = Number(/\.repeat\((\d+)\)/u.exec(unicodeFixture('/tmp/ready'))?.[1]);
+    expect(copies * Buffer.byteLength('漢😀')).toBeGreaterThanOrEqual(2 * nativeOutputCap);
   });
   it('uses the product budget instead of allowing a stale smoke-only cap', () => {
     const source = readFileSync(resolve(__dirname, '../../src/shared/runnerLimits.ts'), 'utf8');

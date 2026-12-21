@@ -15,13 +15,11 @@
  */
 
 import { ipcMain } from 'electron';
-import type { IpcMainInvokeEvent, WebContents } from 'electron';
+import type { IpcMainInvokeEvent } from 'electron';
 import type {
   IpcInvokeArgs,
   IpcInvokeChannel,
   IpcInvokeResult,
-  IpcPushChannel,
-  IpcPushPayload,
 } from '../../shared/ipcContract';
 
 export type TypedIpcHandler<C extends IpcInvokeChannel> = (
@@ -62,17 +60,4 @@ export function validatedHandle<C extends IpcInvokeChannel>(
   handler: ValidatedIpcHandler<C>
 ): void {
   ipcMain.handle(channel, (event, ...args: unknown[]) => handler(event, ...parseArgs(args)));
-}
-
-/**
- * Send a typed payload down a main → renderer push channel. Keeps the
- * channel name + payload type bound to `IpcPushContract` so a drifted
- * broadcast is a compile error at the main call site.
- */
-export function typedSendTo<C extends IpcPushChannel>(
-  contents: WebContents,
-  channel: C,
-  payload: IpcPushPayload<C>
-): void {
-  contents.send(channel, payload);
 }
