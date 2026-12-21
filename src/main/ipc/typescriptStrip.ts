@@ -1,4 +1,5 @@
 import { Worker } from 'node:worker_threads';
+import { registerOwnerCleanup } from '../runners/ownerReset';
 import { typedHandle } from './typedHandle';
 
 const MAX_STRIP_SOURCE_LENGTH = 200_000;
@@ -56,13 +57,14 @@ interface Running {
 /**
  * Erasable TypeScript as worker-ready JavaScript with every line and column
  * unchanged, or null when esbuild has to transform it. One request runs at a
- * time on a thread main can kill; a newer request replaces one still waiting.
+ * time on a thread main can kill; each window keeps at most one waiting
+ * request, so a newer one replaces only that window's own.
  */
 export class TypeScriptStripper {
   private worker: Worker | null = null;
   private online = false;
   private running: Running | null = null;
-  private waiting: Waiting | null = null;
+  private readonly waiting = new Map<number, Waiting>();
   private nextId = 0;
 
   constructor(
@@ -70,27 +72,41 @@ export class TypeScriptStripper {
     private readonly createWorker = () => new Worker(WORKER_SOURCE, { eval: true })
   ) {}
 
-  strip(code: unknown): Promise<string | null> {
+  strip(code: unknown, ownerId = 0): Promise<string | null> {
     if (typeof code !== 'string' || code.length > MAX_STRIP_SOURCE_LENGTH) {
       return Promise.resolve(null);
     }
     return new Promise(resolve => {
-      this.waiting?.resolve(null);
-      this.waiting = { code, resolve };
+      this.cancelOwner(ownerId);
+      this.waiting.set(ownerId, { code, resolve });
       this.pump();
     });
   }
 
+  cancelOwner(ownerId: number): void {
+    const pending = this.waiting.get(ownerId);
+    if (!pending) return;
+    this.waiting.delete(ownerId);
+    pending.resolve(null);
+  }
+
   dispose(): void {
-    this.waiting?.resolve(null);
-    this.waiting = null;
+    this.drainWaiting();
     this.replaceWorker();
   }
 
+  private drainWaiting(): void {
+    const entries = [...this.waiting.values()];
+    this.waiting.clear();
+    for (const entry of entries) entry.resolve(null);
+  }
+
   private pump(): void {
-    if (this.running || !this.waiting) return;
-    const { code, resolve } = this.waiting;
-    this.waiting = null;
+    if (this.running) return;
+    const next = this.waiting.entries().next();
+    if (next.done) return;
+    const [ownerId, { code, resolve }] = next.value;
+    this.waiting.delete(ownerId);
     const id = ++this.nextId;
     const timer = this.startTimer(this.online ? this.timeoutMs : STARTUP_TIMEOUT_MS);
     this.running = { id, resolve, timer };
@@ -155,5 +171,10 @@ export class TypeScriptStripper {
 
 export function registerTypeScriptHandlers(): void {
   const stripper = new TypeScriptStripper();
-  typedHandle('typescript:strip', (_event, code: unknown) => stripper.strip(code));
+  const owners = new Map<number, () => void>();
+  typedHandle('typescript:strip', (event, code: unknown) => {
+    if (event.sender.isDestroyed()) return null;
+    const ownerId = registerOwnerCleanup(event.sender, owners, id => stripper.cancelOwner(id));
+    return stripper.strip(code, ownerId);
+  });
 }

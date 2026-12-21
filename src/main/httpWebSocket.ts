@@ -32,6 +32,7 @@ export interface WebSocketProxyOptions extends NetworkTargetOptions {
     sizeBytes: number;
     messageCount: number;
     opened: boolean;
+    appended?: string;
   }) => void;
   webSocketFactory?: typeof WebSocket;
 }
@@ -151,7 +152,8 @@ export async function executeWebSocketProxyRequest(
       socket?: WebSocket;
       timer?: ReturnType<typeof setTimeout>;
     } = {};
-    const messages: string[] = [];
+    let body = '';
+    const decoder = new TextDecoder('utf-8', { fatal: false });
     const finish = (response: HttpResponseV1): void => {
       if (settled) return;
       settled = true;
@@ -159,13 +161,13 @@ export async function executeWebSocketProxyRequest(
       options.signal?.removeEventListener('abort', abort);
       resolve(response);
     };
-    const snapshotBody = (): string => messages.join('\n');
-    const emit = (): void => {
+    const emit = (appended?: string): void => {
       options.onProgress?.({
-        body: snapshotBody(),
+        body,
         sizeBytes: totalBytes,
         messageCount,
         opened,
+        ...(appended !== undefined ? { appended } : {}),
       });
     };
     const abort = (): void => {
@@ -205,7 +207,7 @@ export async function executeWebSocketProxyRequest(
           'timeout',
           'Request timed out',
           startedAt,
-          snapshotBody(),
+          body,
           totalBytes,
           messageCount
         )
@@ -216,11 +218,13 @@ export async function executeWebSocketProxyRequest(
     else options.signal?.addEventListener('abort', abort, { once: true });
 
     socket.once('open', () => {
+      if (settled) return;
       opened = true;
       emit();
       if (openingMessage.length > 0) socket.send(openingMessage);
     });
     socket.on('message', (data, isBinary) => {
+      if (settled) return;
       const bytes = rawDataBytes(data);
       totalBytes += bytes.byteLength;
       messageCount += 1;
@@ -234,19 +238,19 @@ export async function executeWebSocketProxyRequest(
               ? `Stream exceeds ${MAX_STREAM_MESSAGES} message cap`
               : 'Stream exceeds 4 MiB cap',
             startedAt,
-            snapshotBody(),
+            body,
             totalBytes,
             messageCount
           )
         );
         return;
       }
-      messages.push(
-        isBinary
-          ? `[binary message: ${bytes.byteLength} bytes]`
-          : new TextDecoder('utf-8', { fatal: false }).decode(bytes)
-      );
-      emit();
+      const frame = isBinary
+        ? `[binary message: ${bytes.byteLength} bytes]`
+        : decoder.decode(bytes);
+      const appended = messageCount > 1 ? `\n${frame}` : frame;
+      body += appended;
+      emit(appended);
     });
     socket.once('error', (error) => {
       finish(failure(request, 'network-error', error.message, startedAt));
@@ -278,7 +282,7 @@ export async function executeWebSocketProxyRequest(
         url: request.url,
         finalUrl: request.url,
         headers: [],
-        body: snapshotBody(),
+        body,
         contentType: 'application/websocket',
         sizeBytes: totalBytes,
         durationMs: Math.max(0, Date.now() - startedAt),
