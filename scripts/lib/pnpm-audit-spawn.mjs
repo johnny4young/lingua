@@ -1,10 +1,11 @@
 import { spawnSync } from 'node:child_process';
 import process from 'node:process';
 
+import { shellSpawnArgs } from './shell-spawn.mjs';
+
 /**
  * Run `pnpm audit --json` (optionally `--prod`) and return its stdout.
- * Windows needs a shell to resolve the `pnpm.cmd` shim; the command is one
- * string of fixed tokens, so nothing needs escaping and Node DEP0190 stays quiet.
+ * Windows resolves the `pnpm.cmd` shim through shellSpawnArgs.
  * On timeout spawnSync closes its pipes, so a pnpm the shell leaves behind cannot hang it.
  *
  * @param {{
@@ -30,10 +31,7 @@ export function spawnPnpmAudit({
     maxBuffer: 32 * 1024 * 1024,
     timeout,
   };
-  const result =
-    platform === 'win32'
-      ? spawnImpl(`pnpm ${args.join(' ')}`, { ...options, shell: true })
-      : spawnImpl('pnpm', args, options);
+  const result = spawnImpl(...shellSpawnArgs('pnpm', args, options, platform));
 
   if (result.error) {
     throw new Error(`Could not run pnpm audit: ${result.error.message}`);
