@@ -43,6 +43,7 @@ import {
 import { MAX_CONSOLE_ENTRIES } from '@/runners/limits';
 import { collectBrowserPreviewSiblingSources } from '@/runtime/browserPreviewSiblings';
 import { useEditorStore } from '@/stores/editorStore';
+import { useSettingsStore } from '@/stores/settingsStore';
 import type { ConsoleOutput, FileTab } from '@/types';
 
 describe('BrowserPreviewRunner — metadata', () => {
@@ -374,6 +375,7 @@ function resetBody(): void {
 
 describe('BrowserPreviewRunner — execute()', () => {
   const initialEditor = useEditorStore.getState();
+  const initialSettings = useSettingsStore.getState();
 
   beforeEach(() => {
     _resetBrowserPreviewBridgeForTesting();
@@ -384,6 +386,7 @@ describe('BrowserPreviewRunner — execute()', () => {
     _resetBrowserPreviewBridgeForTesting();
     resetBody();
     useEditorStore.setState(initialEditor, true);
+    useSettingsStore.setState(initialSettings, true);
     vi.useRealTimers();
   });
 
@@ -993,6 +996,55 @@ describe('BrowserPreviewRunner — execute()', () => {
     const result = await promise;
     expect(getSandboxDocument(iframe)).toBe('');
     expect(result.error?.message).toMatch(/timed out/i);
+  });
+
+  it('uses the TypeScript timeout preset on TypeScript tabs without an explicit override', async () => {
+    vi.useFakeTimers();
+    useSettingsStore.setState({
+      runtimeTimeoutPresetByLanguage: {
+        ...initialSettings.runtimeTimeoutPresetByLanguage,
+        javascript: 'extended',
+        typescript: 'quick',
+      },
+    });
+    const runner = new BrowserPreviewRunner();
+    await runner.init();
+    const iframe = createFakeIframe();
+    setActiveBrowserPreviewIframe(iframe);
+
+    const promise = runner.execute('while(true){}', { language: 'typescript' });
+    await Promise.resolve();
+
+    vi.advanceTimersByTime(5_000);
+    const result = await promise;
+    expect(result.kind).toBe('timeout');
+    expect(result.timeoutMs).toBe(5_000);
+    expect(result.timeoutPreset).toBe('quick');
+
+    // A JavaScript / default tab still uses the JavaScript preset when TS differs.
+    useSettingsStore.setState({
+      runtimeTimeoutPresetByLanguage: {
+        ...initialSettings.runtimeTimeoutPresetByLanguage,
+        javascript: 'quick',
+        typescript: 'extended',
+      },
+    });
+    const jsPromise = runner.execute('while(true){}', { language: 'javascript' });
+    await Promise.resolve();
+    vi.advanceTimersByTime(5_000);
+    const jsResult = await jsPromise;
+    expect(jsResult.kind).toBe('timeout');
+    expect(jsResult.timeoutMs).toBe(5_000);
+    expect(jsResult.timeoutPreset).toBe('quick');
+
+    // Explicit timeout override still wins over the TypeScript preset on TS tabs.
+    const overridePromise = runner.execute('while(true){}', { language: 'typescript', timeout: 750 });
+    await Promise.resolve();
+    vi.advanceTimersByTime(750);
+    const overrideResult = await overridePromise;
+    expect(overrideResult.kind).toBe('timeout');
+    expect(overrideResult.timeoutMs).toBe(750);
+    expect(overrideResult.timeoutPreset).toBe('override');
   });
 
   it('restores the last successful DOM when a silent refresh times out', async () => {

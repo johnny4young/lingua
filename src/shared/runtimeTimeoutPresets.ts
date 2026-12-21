@@ -111,17 +111,56 @@ export function defaultRuntimeTimeoutPreset(
   return 'normal';
 }
 
+/** Max 32-bit signed delay accepted by setTimeout before Chromium/Node clamp to 1ms. */
+const MAX_SETTIMEOUT_MS = 2_147_483_647;
+
+export interface ResolvedRunnerTimeout {
+  timeoutMs: number;
+  timeoutPreset: RuntimeTimeoutPreset | 'override';
+}
+
+function isValidTimeoutOverride(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+/** Return the first finite non-negative timeout override in priority order. */
+export function firstValidTimeoutOverride(
+  ...candidates: ReadonlyArray<unknown>
+): number | undefined {
+  for (const candidate of candidates) {
+    if (isValidTimeoutOverride(candidate)) return candidate;
+  }
+  return undefined;
+}
+
 /**
- * Resolve `(language, preset)` to milliseconds. Unknown preset or
- * language falls back to the language default (or `normal` for
- * unsupported languages).
+ * Resolve a runner deadline from an explicit finite non-negative override or
+ * the per-language Settings preset, normalizing unknown values to the default.
  */
-export function resolveTimeoutMs(
+export function resolveRunnerTimeout(
   language: string,
-  preset: RuntimeTimeoutPreset | undefined | null
-): number {
-  if (isRuntimeTimeoutPreset(preset)) return PRESET_MS[preset];
-  return PRESET_MS[defaultRuntimeTimeoutPreset(language)];
+  contextTimeout: number | undefined,
+  presetByLanguage: Readonly<Record<string, RuntimeTimeoutPreset | undefined>> | undefined
+): ResolvedRunnerTimeout {
+  if (isValidTimeoutOverride(contextTimeout)) {
+    return {
+      timeoutMs: Math.min(contextTimeout === 0 ? 0 : contextTimeout, MAX_SETTIMEOUT_MS),
+      timeoutPreset: 'override',
+    };
+  }
+  const configured =
+    presetByLanguage !== null &&
+    typeof presetByLanguage === 'object' &&
+    Object.hasOwn(presetByLanguage, language)
+      ? presetByLanguage[language]
+      : undefined;
+  const effectivePreset = isRuntimeTimeoutPreset(configured)
+    ? configured
+    : defaultRuntimeTimeoutPreset(language);
+  return {
+    timeoutMs: PRESET_MS[effectivePreset],
+    timeoutPreset: effectivePreset,
+  };
 }
 
 /**

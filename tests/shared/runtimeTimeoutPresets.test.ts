@@ -2,10 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   defaultRuntimeTimeoutPreset,
   defaultRuntimeTimeoutPresetSeed,
+  firstValidTimeoutOverride,
   isRuntimeTimeoutPreset,
   isRuntimeTimeoutSupportedLanguage,
   presetToMs,
-  resolveTimeoutMs,
+  resolveRunnerTimeout,
   RUNTIME_TIMEOUT_PRESETS,
   RUNTIME_TIMEOUT_PRESET_VALUES,
   RUNTIME_TIMEOUT_SUPPORTED_LANGUAGES,
@@ -72,23 +73,78 @@ describe('runtimeTimeoutPresets', () => {
     expect(presetToMs('extended')).toBe(300_000);
   });
 
-  it('resolveTimeoutMs picks the preset value when present', () => {
-    expect(resolveTimeoutMs('javascript', 'quick')).toBe(5_000);
-    expect(resolveTimeoutMs('typescript', 'normal')).toBe(30_000);
-    expect(resolveTimeoutMs('python', 'long')).toBe(120_000);
-    expect(resolveTimeoutMs('go', 'extended')).toBe(300_000);
+  it('resolveRunnerTimeout picks the preset value when present', () => {
+    expect(resolveRunnerTimeout('javascript', undefined, { javascript: 'quick' })).toEqual({
+      timeoutMs: 5_000,
+      timeoutPreset: 'quick',
+    });
+    expect(resolveRunnerTimeout('typescript', undefined, { typescript: 'normal' })).toEqual({
+      timeoutMs: 30_000,
+      timeoutPreset: 'normal',
+    });
+    expect(resolveRunnerTimeout('python', undefined, { python: 'long' })).toEqual({
+      timeoutMs: 120_000,
+      timeoutPreset: 'long',
+    });
+    expect(resolveRunnerTimeout('go', undefined, { go: 'extended' })).toEqual({
+      timeoutMs: 300_000,
+      timeoutPreset: 'extended',
+    });
   });
 
-  it('resolveTimeoutMs falls back to the language default when preset is missing', () => {
-    expect(resolveTimeoutMs('javascript', undefined)).toBe(30_000);
-    expect(resolveTimeoutMs('python', undefined)).toBe(120_000);
-    expect(resolveTimeoutMs('typescript', null)).toBe(30_000);
-    expect(resolveTimeoutMs('go', undefined)).toBe(30_000);
+  it('resolveRunnerTimeout falls back to the language default when preset is missing or invalid', () => {
+    expect(resolveRunnerTimeout('javascript', undefined, undefined)).toEqual({
+      timeoutMs: 30_000,
+      timeoutPreset: 'normal',
+    });
+    expect(resolveRunnerTimeout('python', undefined, {})).toEqual({
+      timeoutMs: 120_000,
+      timeoutPreset: 'long',
+    });
+    expect(
+      resolveRunnerTimeout('typescript', undefined, {
+        typescript: 'bogus' as never,
+      })
+    ).toEqual({
+      timeoutMs: 30_000,
+      timeoutPreset: 'normal',
+    });
+    expect(resolveRunnerTimeout('toString', undefined, {})).toEqual({
+      timeoutMs: 30_000,
+      timeoutPreset: 'normal',
+    });
   });
 
-  it('resolveTimeoutMs falls back to normal for unsupported language', () => {
-    expect(resolveTimeoutMs('rust', undefined)).toBe(30_000);
-    expect(resolveTimeoutMs('made-up', undefined)).toBe(30_000);
+  it('resolveRunnerTimeout falls back to normal for unsupported languages and normalizes overrides', () => {
+    expect(resolveRunnerTimeout('rust', undefined, undefined)).toEqual({
+      timeoutMs: 30_000,
+      timeoutPreset: 'normal',
+    });
+    expect(resolveRunnerTimeout('made-up', undefined, undefined)).toEqual({
+      timeoutMs: 30_000,
+      timeoutPreset: 'normal',
+    });
+    const zero = resolveRunnerTimeout('javascript', -0, { javascript: 'extended' });
+    expect(zero).toEqual({ timeoutMs: 0, timeoutPreset: 'override' });
+    expect(Object.is(zero.timeoutMs, 0)).toBe(true);
+    expect(resolveRunnerTimeout('javascript', 3_000_000_000, { javascript: 'quick' })).toEqual({
+      timeoutMs: 2_147_483_647,
+      timeoutPreset: 'override',
+    });
+    expect(resolveRunnerTimeout('javascript', -500, { javascript: 'quick' })).toEqual({
+      timeoutMs: 5_000,
+      timeoutPreset: 'quick',
+    });
+    expect(resolveRunnerTimeout('javascript', Number.NaN, { javascript: 'quick' })).toEqual({
+      timeoutMs: 5_000,
+      timeoutPreset: 'quick',
+    });
+  });
+
+  it('firstValidTimeoutOverride skips malformed higher-priority candidates', () => {
+    expect(firstValidTimeoutOverride(-10, Number.NaN, 7_000, 9_000)).toBe(7_000);
+    expect(firstValidTimeoutOverride('5000', null, undefined, 0)).toBe(0);
+    expect(firstValidTimeoutOverride(Number.POSITIVE_INFINITY, -1, undefined)).toBeUndefined();
   });
 
   it('defaultRuntimeTimeoutPresetSeed returns a fresh object each call', () => {

@@ -19,9 +19,7 @@
  */
 import { truncateUtf8WithMarker } from '../../shared/utf8';
 import {
-  defaultRuntimeTimeoutPreset,
-  isRuntimeTimeoutPreset,
-  presetToMs,
+  resolveRunnerTimeout,
   type RuntimeTimeoutPreset,
 } from '../../shared/runtimeTimeoutPresets';
 import type { ConsoleOutput, ExecutionError, ExecutionResult } from '../types/execution';
@@ -189,47 +187,7 @@ export function truncateSerialized(value: string, marker: string): string {
   return truncateUtf8WithMarker(value, MAX_RESULT_BYTES, marker);
 }
 
-/** Max 32-bit signed delay accepted by setTimeout before Chromium/Node clamp to 1ms. */
-const MAX_SETTIMEOUT_MS = 2_147_483_647;
-
-export interface ResolvedRunnerTimeout {
-  timeoutMs: number;
-  timeoutPreset: RuntimeTimeoutPreset | 'override';
-}
-
-/**
- * Resolve a runner deadline from an explicit finite non-negative override or
- * the per-language Settings preset, normalizing unknown values to the default.
- */
-export function resolveRunnerTimeout(
-  language: string,
-  contextTimeout: number | undefined,
-  presetByLanguage: Readonly<Record<string, RuntimeTimeoutPreset | undefined>> | undefined
-): ResolvedRunnerTimeout {
-  if (
-    typeof contextTimeout === 'number' &&
-    Number.isFinite(contextTimeout) &&
-    contextTimeout >= 0
-  ) {
-    return {
-      timeoutMs: Math.min(contextTimeout === 0 ? 0 : contextTimeout, MAX_SETTIMEOUT_MS),
-      timeoutPreset: 'override',
-    };
-  }
-  const configured =
-    presetByLanguage !== null &&
-    typeof presetByLanguage === 'object' &&
-    Object.hasOwn(presetByLanguage, language)
-      ? presetByLanguage[language]
-      : undefined;
-  const effectivePreset = isRuntimeTimeoutPreset(configured)
-    ? configured
-    : defaultRuntimeTimeoutPreset(language);
-  return {
-    timeoutMs: presetToMs(effectivePreset),
-    timeoutPreset: effectivePreset,
-  };
-}
+export { resolveRunnerTimeout };
 
 /**
  * Build the canonical "execution timed out" result the parent
