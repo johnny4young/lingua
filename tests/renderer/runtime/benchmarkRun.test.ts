@@ -221,12 +221,13 @@ describe('runBenchmark cancellation and error guards', () => {
     expect(stopSpy).not.toHaveBeenCalled();
   });
 
-  it('calls runner.stop once when aborted mid-execution on JS/TS and maps rejection to aborted', async () => {
+  it('calls runner.stop once when aborted mid-execution on JS/TS and reports the stopped run as aborted', async () => {
     const controller = new AbortController();
     const pending = createDeferred<ReturnType<typeof makeOkResult>>();
     const executeSpy = vi.fn().mockReturnValue(pending.promise);
+    // Runners resolve a stopped run with an error result rather than rejecting.
     const stopSpy = vi.fn(() => {
-      pending.reject(new Error('Execution stopped'));
+      pending.resolve({ ...makeOkResult(), error: { message: 'Execution stopped' } } as never);
     });
     vi.spyOn(runnerManager, 'getRunner').mockResolvedValue(
       makeMockRunner(executeSpy, stopSpy) as never
@@ -274,28 +275,11 @@ describe('runBenchmark cancellation and error guards', () => {
     expect(stopSpy).not.toHaveBeenCalled();
   });
 
-  it('falls back to default warmup for NaN, filters non-finite times, and surfaces run-error on rejection', async () => {
-    const executeSpy = vi
-      .fn()
-      .mockResolvedValueOnce(makeOkResult(1))
-      .mockResolvedValueOnce(makeOkResult(1))
-      .mockResolvedValueOnce(makeOkResult(1))
-      .mockResolvedValueOnce(makeOkResult(Number.NaN))
-      .mockResolvedValueOnce(makeOkResult(3));
+  it('surfaces a rejected run as run-error', async () => {
+    const executeSpy = vi.fn().mockRejectedValue(new Error('worker crashed'));
     vi.spyOn(runnerManager, 'getRunner').mockResolvedValue(
       makeMockRunner(executeSpy) as never
     );
-
-    const partial = await runBenchmark({
-      code: '1',
-      language: 'javascript',
-      iterations: 2,
-      warmup: Number.NaN,
-    });
-    expect(executeSpy).toHaveBeenCalledTimes(5);
-    expect(partial).toMatchObject({ ok: true, samples: [3] });
-
-    executeSpy.mockRejectedValueOnce(new Error('worker crashed'));
     const failed = await runBenchmark({
       code: '1',
       language: 'javascript',

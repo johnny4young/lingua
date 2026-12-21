@@ -8,7 +8,7 @@
  *
  * Pure-ish and dependency-light: the stats helper (`computeBenchmarkStats`)
  * is a pure function unit-tested in isolation; `runBenchmark` is the thin
- * async loop that drives `runnerManager.execute` and aggregates the
+ * async loop that drives the resolved runner and aggregates the
  * samples. The first run that errors aborts the batch and surfaces the
  * runner's error message so the user is not shown stats for code that
  * never actually ran.
@@ -112,33 +112,29 @@ export function computeBenchmarkStats(samples: readonly number[]): BenchmarkStat
  * `args.signal` fires.
  */
 export async function runBenchmark(args: RunBenchmarkArgs): Promise<BenchmarkResult> {
-  if (args.signal?.aborted) {
-    return { ok: false, reason: 'aborted' };
-  }
+  const aborted: BenchmarkResult = { ok: false, reason: 'aborted' };
+  const runError = (error: unknown): BenchmarkResult =>
+    args.signal?.aborted
+      ? aborted
+      : {
+          ok: false,
+          reason: 'run-error',
+          message: error instanceof Error ? error.message : String(error),
+        };
+  if (args.signal?.aborted) return aborted;
 
   const iterations = clampIterations(args.iterations);
-  const warmup = Number.isFinite(args.warmup)
-    ? Math.max(0, Math.min(20, Math.floor(args.warmup!)))
-    : BENCHMARK_DEFAULT_WARMUP;
+  const warmup = Math.max(0, Math.min(20, Math.floor(args.warmup ?? BENCHMARK_DEFAULT_WARMUP)));
 
-  // Resolve and initialize the runner before arming the abort listener so an
-  // abort during async runner init cannot fire stop() early and leak a run.
+  // Resolve the runner before arming the abort listener so an abort during
+  // async runner init cannot fire stop() before any run started.
   let runner;
   try {
     runner = await runnerManager.getRunner(args.language, args.runtimeMode);
   } catch (error) {
-    if (args.signal?.aborted) {
-      return { ok: false, reason: 'aborted' };
-    }
-    return {
-      ok: false,
-      reason: 'run-error',
-      message: error instanceof Error ? error.message : String(error),
-    };
+    return runError(error);
   }
-  if (args.signal?.aborted) {
-    return { ok: false, reason: 'aborted' };
-  }
+  if (args.signal?.aborted) return aborted;
   if (!runner) {
     return {
       ok: false,
@@ -151,94 +147,47 @@ export async function runBenchmark(args: RunBenchmarkArgs): Promise<BenchmarkRes
   const onAbort = () => {
     // Stopping PythonRunner clears shared Pyodide notebook scopes, so let
     // the active Python iteration settle within its timeout instead.
-    if (inFlight && args.language !== 'python') {
-      runner.stop();
-    }
+    if (inFlight && args.language !== 'python') runner.stop();
   };
   args.signal?.addEventListener('abort', onAbort, { once: true });
 
-  const executionContext = {
+  const context = {
     language: args.language,
     ...(args.timeout !== undefined ? { timeout: args.timeout } : {}),
   };
 
-  const execute = async () => {
-    inFlight = true;
-    try {
-      return await runner.execute(args.code, executionContext);
-    } finally {
-      inFlight = false;
-    }
-  };
-
+  const samples: number[] = [];
   try {
-    // Warmup — discard results, but a warmup error still aborts because it
+    // Warmup runs are discarded, but a warmup error still aborts because it
     // means the code cannot run at all.
-    for (let i = 0; i < warmup; i += 1) {
-      if (args.signal?.aborted) {
-        return { ok: false, reason: 'aborted' };
-      }
+    for (let i = 0; i < warmup + iterations; i += 1) {
+      if (args.signal?.aborted) return aborted;
       let result;
+      inFlight = true;
       try {
-        result = await execute();
+        result = await runner.execute(args.code, context);
       } catch (error) {
-        if (args.signal?.aborted) {
-          return { ok: false, reason: 'aborted' };
-        }
-        return {
-          ok: false,
-          reason: 'run-error',
-          message: error instanceof Error ? error.message : String(error),
-        };
+        return runError(error);
+      } finally {
+        inFlight = false;
       }
-      if (args.signal?.aborted) {
-        return { ok: false, reason: 'aborted' };
-      }
+      if (args.signal?.aborted) return aborted;
       if (result.error) {
         return { ok: false, reason: 'run-error', message: result.error.message };
       }
-    }
-
-    const samples: number[] = [];
-    for (let i = 0; i < iterations; i += 1) {
-      if (args.signal?.aborted) {
-        return { ok: false, reason: 'aborted' };
-      }
-      let result;
-      try {
-        result = await execute();
-      } catch (error) {
-        if (args.signal?.aborted) {
-          return { ok: false, reason: 'aborted' };
-        }
-        return {
-          ok: false,
-          reason: 'run-error',
-          message: error instanceof Error ? error.message : String(error),
-        };
-      }
-      if (args.signal?.aborted) {
-        return { ok: false, reason: 'aborted' };
-      }
-      if (result.error) {
-        return { ok: false, reason: 'run-error', message: result.error.message };
-      }
-      if (Number.isFinite(result.executionTime) && result.executionTime >= 0) {
+      if (i >= warmup) {
         samples.push(result.executionTime);
+        args.onProgress?.(i - warmup + 1, iterations);
       }
-      args.onProgress?.(i + 1, iterations);
     }
-
-    if (args.signal?.aborted) {
-      return { ok: false, reason: 'aborted' };
-    }
-
-    const stats = computeBenchmarkStats(samples);
-    if (!stats) {
-      return { ok: false, reason: 'no-samples' };
-    }
-    return { ok: true, stats, samples };
   } finally {
     args.signal?.removeEventListener('abort', onAbort);
   }
+  if (args.signal?.aborted) return aborted;
+
+  const stats = computeBenchmarkStats(samples);
+  if (!stats) {
+    return { ok: false, reason: 'no-samples' };
+  }
+  return { ok: true, stats, samples };
 }
