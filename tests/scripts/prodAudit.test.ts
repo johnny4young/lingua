@@ -239,5 +239,5 @@ describe('scripts/assert-prod-audit.mjs (CLI)', () => {
     // Exit is binary and deterministic: 0 (clean) or 1 (fail-closed). Never a
     // crash signal (null) or anything else.
     expect([0, 1]).toContain(result.status);
-  });
+  }, 20_000);
 });

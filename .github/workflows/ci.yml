@@ -744,7 +744,9 @@ jobs:
       # `vitest run -- <file>`, and Vitest treats the path after `--` as a
       # positional arg to ignore, accidentally running the full suite on the
       # Windows-only runner. Keep this job narrowly scoped to platform-boundary
-      # coverage: path permissions plus the live cmd.exe -> npm.cmd handoff.
+      # coverage: path permissions plus the live cmd.exe -> npm.cmd and pnpm.cmd
+      # handoffs (prodAudit.test.ts also reaches the pnpm registry, tolerating
+      # network failure).
       - name: Windows path and npm launcher guards
         run: >-
           pnpm exec vitest run
@@ -763,6 +765,9 @@ jobs:
           tests/cli/capsuleRegressionBundle.test.ts
           tests/cli/commands/capsuleSuiteBudget.test.ts
           tests/scripts/isDirectInvocation.test.ts
+          tests/scripts/shellSpawn.test.ts
+          tests/scripts/pnpmAuditSpawn.test.ts
+          tests/scripts/prodAudit.test.ts
       # Build the real standalone archive on win32. Unit tests can prove path
       # normalization, but only GNU tar on the hosted Windows runner catches
       # drive-letter operands being mistaken for remote archive destinations.

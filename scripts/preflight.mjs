@@ -10,6 +10,7 @@ import { parseArgs } from 'node:util';
 
 import { stripArgSeparator } from './lib/cli-args.mjs';
 import { isDirectInvocation } from './lib/isDirectInvocation.mjs';
+import { shellSpawnArgs } from './lib/shell-spawn.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -58,14 +59,24 @@ export function missingRequirements(gate, root = repoRoot) {
   return (gate.requires ?? []).filter((entry) => !existsSync(path.join(root, entry)));
 }
 
-function runStep(step, { cwd, env }) {
+export function runStep(
+  step,
+  { cwd, env },
+  { platform = process.platform, spawnImpl = spawn } = {}
+) {
   return new Promise((resolve) => {
-    const child = spawn(step[0], step.slice(1), {
-      cwd,
-      env: { ...process.env, ...env, FORCE_COLOR: '0' },
-      shell: process.platform === 'win32',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    const child = spawnImpl(
+      ...shellSpawnArgs(
+        step[0],
+        step.slice(1),
+        {
+          cwd,
+          env: { ...process.env, ...env, FORCE_COLOR: '0' },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        },
+        platform
+      )
+    );
     let output = '';
     child.stdout.on('data', (chunk) => (output += chunk));
     child.stderr.on('data', (chunk) => (output += chunk));

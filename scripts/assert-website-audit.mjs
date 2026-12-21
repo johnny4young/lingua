@@ -9,7 +9,6 @@
  *   node scripts/assert-website-audit.mjs --fixture <f>   # saved payload
  */
 
-import { spawnSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
@@ -17,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { stripArgSeparator } from './lib/cli-args.mjs';
+import { spawnWebsiteAudit } from './lib/website-audit-spawn.mjs';
 import { evaluateWebsiteAudit } from './lib/websiteAudit.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -36,25 +36,7 @@ const { values } = parseArgs({
 
 function readAudit() {
   if (values.fixture) return readFile(values.fixture, 'utf8');
-  const result = spawnSync(
-    'npm',
-    ['--prefix', 'website', 'audit', '--package-lock-only', '--omit=dev', '--json'],
-    {
-      cwd: repoRoot,
-      encoding: 'utf8',
-      maxBuffer: 64 * 1024 * 1024,
-      shell: process.platform === 'win32',
-    }
-  );
-  if (result.error) throw result.error;
-  // npm uses 1 for a completed audit containing vulnerabilities. Other exits
-  // (including signals) do not prove that the returned graph is complete.
-  if (result.status !== 0 && result.status !== 1) {
-    throw new Error(
-      `npm audit did not complete (status ${result.status}, signal ${result.signal ?? 'none'})`
-    );
-  }
-  return result.stdout;
+  return spawnWebsiteAudit({ cwd: repoRoot });
 }
 
 let audit;
