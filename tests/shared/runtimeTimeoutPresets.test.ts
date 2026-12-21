@@ -5,7 +5,6 @@ import {
   isRuntimeTimeoutPreset,
   isRuntimeTimeoutSupportedLanguage,
   presetToMs,
-  resolveTimeoutMs,
   RUNTIME_TIMEOUT_PRESETS,
   RUNTIME_TIMEOUT_PRESET_VALUES,
   RUNTIME_TIMEOUT_SUPPORTED_LANGUAGES,
@@ -70,25 +69,6 @@ describe('runtimeTimeoutPresets', () => {
     expect(presetToMs('normal')).toBe(30_000);
     expect(presetToMs('long')).toBe(120_000);
     expect(presetToMs('extended')).toBe(300_000);
-  });
-
-  it('resolveTimeoutMs picks the preset value when present', () => {
-    expect(resolveTimeoutMs('javascript', 'quick')).toBe(5_000);
-    expect(resolveTimeoutMs('typescript', 'normal')).toBe(30_000);
-    expect(resolveTimeoutMs('python', 'long')).toBe(120_000);
-    expect(resolveTimeoutMs('go', 'extended')).toBe(300_000);
-  });
-
-  it('resolveTimeoutMs falls back to the language default when preset is missing', () => {
-    expect(resolveTimeoutMs('javascript', undefined)).toBe(30_000);
-    expect(resolveTimeoutMs('python', undefined)).toBe(120_000);
-    expect(resolveTimeoutMs('typescript', null)).toBe(30_000);
-    expect(resolveTimeoutMs('go', undefined)).toBe(30_000);
-  });
-
-  it('resolveTimeoutMs falls back to normal for unsupported language', () => {
-    expect(resolveTimeoutMs('rust', undefined)).toBe(30_000);
-    expect(resolveTimeoutMs('made-up', undefined)).toBe(30_000);
   });
 
   it('defaultRuntimeTimeoutPresetSeed returns a fresh object each call', () => {

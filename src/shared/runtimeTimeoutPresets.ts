@@ -112,19 +112,6 @@ export function defaultRuntimeTimeoutPreset(
 }
 
 /**
- * Resolve `(language, preset)` to milliseconds. Unknown preset or
- * language falls back to the language default (or `normal` for
- * unsupported languages).
- */
-export function resolveTimeoutMs(
-  language: string,
-  preset: RuntimeTimeoutPreset | undefined | null
-): number {
-  if (isRuntimeTimeoutPreset(preset)) return PRESET_MS[preset];
-  return PRESET_MS[defaultRuntimeTimeoutPreset(language)];
-}
-
-/**
  * Pure ms lookup for a preset, ignoring the language. Used by
  * Settings copy + tooltip strings ("hit the quick limit (5s)").
  */

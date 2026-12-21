@@ -6,8 +6,8 @@ import { isLanguageAllowed } from '../../shared/entitlements';
 import { isNativeToolchainMissing } from '../stores/nativeToolchainStore';
 import { isLikelyComplete } from '../../shared/autoRunGating';
 import { isWorkerRunnerLanguage } from '../../shared/languageFamilies';
-import { defaultRuntimeTimeoutPreset, presetToMs } from '../../shared/runtimeTimeoutPresets';
 import { runnerManager } from '../runners';
+import { resolveRunDeadlineMs } from '../runners/limits';
 import { useEditorStore } from '../stores/editorStore';
 import { runInputKey, useResultStore } from '../stores/resultStore';
 import { holdVisibleResults } from '../stores/holdVisibleResults';
@@ -165,12 +165,14 @@ export async function executeAutoRun({
       typeof activeTab.nextRunTimeoutOverrideMs === 'number'
         ? activeTab.nextRunTimeoutOverrideMs
         : null;
-    const overrideMs = oneShotOverrideMs ?? magicTimeoutMs ?? null;
+    const overrideMs = oneShotOverrideMs ?? magicTimeoutMs ?? undefined;
     const settings = useSettingsStore.getState();
-    const timeoutPreset =
-      settings.runtimeTimeoutPresetByLanguage?.[language] ??
-      defaultRuntimeTimeoutPreset(language);
-    const deadlineAt = Date.now() + (overrideMs ?? presetToMs(timeoutPreset));
+    const deadlineMs = resolveRunDeadlineMs(
+      language,
+      overrideMs,
+      settings.runtimeTimeoutPresetByLanguage
+    );
+    const deadlineAt = deadlineMs === undefined ? null : Date.now() + deadlineMs;
     setRunDeadlineAt(deadlineAt);
     armedDeadlineAt = deadlineAt;
 
@@ -207,7 +209,7 @@ export async function executeAutoRun({
       ...(activeTab.inputArgs && activeTab.inputArgs.length > 0
         ? { args: activeTab.inputArgs }
         : {}),
-      ...(overrideMs !== null ? { timeout: overrideMs } : {}),
+      ...(overrideMs !== undefined ? { timeout: overrideMs } : {}),
       ...(runtimeMode === 'browser-preview'
         ? { preserveBrowserPreviewOnFailure: true }
         : {}),

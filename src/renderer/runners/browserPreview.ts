@@ -75,12 +75,6 @@ import {
   type TranslateFn,
 } from './limits';
 
-// The literal DEFAULT_TIMEOUT is gone; the browser
-// preview runner inherits the host tab's JS / TS preset on every
-// call to `execute()`. The JS host is canonical: when the user
-// renames the tab to TS or HTML/CSS, the runner is dispatched per
-// language and the JS preset is the right reference.
-
 const t: TranslateFn = (key, options) =>
   i18next.t(key, options ?? {}) as string;
 
@@ -146,13 +140,10 @@ export class BrowserPreviewRunner implements LanguageRunner {
   }
 
   async execute(code: string, context?: ExecutionContext): Promise<ExecutionResult> {
-    // Browser preview inherits the JS preset (the
-    // canonical host language for the iframe). When the host tab is
-    // TS, the preset under `'typescript'` wins because the runner is
-    // already dispatched per language.
+    // One runner serves JS and TS tabs, so the tab's language picks the preset.
     const settingsSnapshot = useSettingsStore.getState();
     const { timeoutMs: timeout, timeoutPreset } = resolveRunnerTimeout(
-      'javascript',
+      context?.language === 'typescript' ? 'typescript' : 'javascript',
       context?.timeout,
       settingsSnapshot.runtimeTimeoutPresetByLanguage
     );

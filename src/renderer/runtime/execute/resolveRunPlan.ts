@@ -8,10 +8,7 @@
  */
 
 import { canRecordTimeline } from '../../../shared/timeline';
-import {
-  isRuntimeTimeoutSupportedLanguage,
-  resolveTimeoutMs,
-} from '../../../shared/runtimeTimeoutPresets';
+import { resolveRunDeadlineMs } from '../../runners/limits';
 import type { FileTab } from '../../types/editor';
 import type { ExecutionContext } from '../../types/execution';
 import type { SettingsState } from '../../types/settings';
@@ -95,10 +92,6 @@ export function resolveRunExecution(
   const hasMaskedStdin = plan.region !== null && (lifecycle.maskedStdin?.length ?? 0) > 0;
   const wantsScopeCapture = VARIABLE_INSPECTOR_LANGUAGES.has(language) && !plan.debugRequested && !plan.recordRequested && !hasMaskedStdin;
   const scopeDepth = settings.variableInspectorScopeDepth;
-  const settingsTimeoutMs =
-    !plan.usesNativeDebugger && isRuntimeTimeoutSupportedLanguage(language)
-      ? resolveTimeoutMs(language, settings.runtimeTimeoutPresetByLanguage?.[language])
-      : undefined;
 
   return {
     context: {
@@ -123,8 +116,11 @@ export function resolveRunExecution(
       ...(wantsScopeCapture && typeof scopeDepth === 'number' ? { scopeDepth } : {}),
     },
     // The countdown pill shows either the explicit
-    // override or the active Settings preset for the language.
-    deadlineTimeoutMs: resolvedTimeoutMs ?? settingsTimeoutMs,
+    // override or the active Settings preset for the language. Native
+    // debuggers enforce neither.
+    deadlineTimeoutMs: plan.usesNativeDebugger
+      ? undefined
+      : resolveRunDeadlineMs(language, resolvedTimeoutMs, settings.runtimeTimeoutPresetByLanguage),
     clearsTimeoutOverride: tab.nextRunTimeoutOverrideMs !== undefined,
   };
 }

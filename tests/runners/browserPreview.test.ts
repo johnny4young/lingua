@@ -43,6 +43,7 @@ import {
 import { MAX_CONSOLE_ENTRIES } from '@/runners/limits';
 import { collectBrowserPreviewSiblingSources } from '@/runtime/browserPreviewSiblings';
 import { useEditorStore } from '@/stores/editorStore';
+import { useSettingsStore } from '@/stores/settingsStore';
 import type { ConsoleOutput, FileTab } from '@/types';
 
 describe('BrowserPreviewRunner — metadata', () => {
@@ -374,6 +375,7 @@ function resetBody(): void {
 
 describe('BrowserPreviewRunner — execute()', () => {
   const initialEditor = useEditorStore.getState();
+  const initialSettings = useSettingsStore.getState();
 
   beforeEach(() => {
     _resetBrowserPreviewBridgeForTesting();
@@ -384,6 +386,7 @@ describe('BrowserPreviewRunner — execute()', () => {
     _resetBrowserPreviewBridgeForTesting();
     resetBody();
     useEditorStore.setState(initialEditor, true);
+    useSettingsStore.setState(initialSettings, true);
     vi.useRealTimers();
   });
 
@@ -993,6 +996,24 @@ describe('BrowserPreviewRunner — execute()', () => {
     const result = await promise;
     expect(getSandboxDocument(iframe)).toBe('');
     expect(result.error?.message).toMatch(/timed out/i);
+  });
+
+  it.each([
+    ['typescript', 'quick', 5_000],
+    ['javascript', 'long', 120_000],
+  ])('times out a %s tab on its own preset', async (language, timeoutPreset, timeoutMs) => {
+    vi.useFakeTimers();
+    useSettingsStore.setState({
+      runtimeTimeoutPresetByLanguage: { javascript: 'long', typescript: 'quick' },
+    });
+    const runner = new BrowserPreviewRunner();
+    await runner.init();
+    setActiveBrowserPreviewIframe(createFakeIframe());
+
+    const promise = runner.execute('while(true){}', { language });
+    await Promise.resolve();
+    vi.advanceTimersByTime(120_000);
+    await expect(promise).resolves.toMatchObject({ kind: 'timeout', timeoutPreset, timeoutMs });
   });
 
   it('restores the last successful DOM when a silent refresh times out', async () => {

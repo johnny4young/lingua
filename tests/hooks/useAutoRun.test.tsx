@@ -1498,5 +1498,29 @@ describe('useAutoRun', () => {
       expect(useResultStore.getState().runDeadlineAt).toBe(manualDeadline);
       expect(useResultStore.getState().runTermination).toBeNull();
     });
+
+    it('shows no countdown for a language without a timeout preset', async () => {
+      Object.defineProperty(window, 'lingua', {
+        configurable: true,
+        writable: true,
+        value: { platform: 'darwin' },
+      });
+      const run = deferredRunner();
+      useSettingsStore.setState({
+        runPolicyByGroup: { ...DEFAULT_RUN_POLICY_BY_GROUP, goRust: 'keystroke' },
+        nativeExecutionAcknowledged: true,
+      });
+      useEditorStore.setState({
+        tabs: [{ ...scratchpadTab('rust', 'fn main() {}'), name: 'main.rs', language: 'rust' }],
+        activeTabId: 'rust',
+      });
+      renderHook(() => useAutoRun());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AUTO_RUN_DEBOUNCE_MS + 50);
+      });
+
+      expect(run.execute).toHaveBeenCalledOnce();
+      expect(useResultStore.getState().runDeadlineAt).toBeNull();
+    });
   });
 });

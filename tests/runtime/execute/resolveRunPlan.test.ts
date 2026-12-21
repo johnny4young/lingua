@@ -11,7 +11,7 @@ import {
   resolveRunPlan,
   type RunPlan,
 } from '../../../src/renderer/runtime/execute/resolveRunPlan';
-import { resolveTimeoutMs } from '../../../src/shared/runtimeTimeoutPresets';
+import { presetToMs } from '../../../src/shared/runtimeTimeoutPresets';
 import type { FileTab } from '../../../src/renderer/types/editor';
 
 function tab(overrides: Partial<FileTab> = {}): FileTab {
@@ -110,14 +110,14 @@ describe('resolveRunExecution — timeout precedence', () => {
   it('leaves the runner timeout to the Settings preset and shows it on the deadline', () => {
     const execution = resolveRunExecution(tab(), runPlan(), {}, settings);
     expect(execution.context).not.toHaveProperty('timeout');
-    expect(execution.deadlineTimeoutMs).toBe(resolveTimeoutMs('javascript', 'quick'));
+    expect(execution.deadlineTimeoutMs).toBe(presetToMs('quick'));
     expect(execution.clearsTimeoutOverride).toBe(false);
   });
 
   it('shows no deadline for a native debugger session or a language without presets', () => {
     expect(
       resolveRunExecution(
-        tab({ language: 'python', name: 'main.py' }),
+        tab({ language: 'python', name: 'main.py', content: '# @timeout 7s\nprint(1)' }),
         runPlan({ debugRequested: true, usesNativeDebugger: true }),
         {},
         settings
@@ -137,7 +137,7 @@ describe('resolveRunExecution — timeout precedence', () => {
       settings
     );
     expect(execution.context).not.toHaveProperty('timeout');
-    expect(execution.deadlineTimeoutMs).toBe(resolveTimeoutMs('go', 'normal'));
+    expect(execution.deadlineTimeoutMs).toBe(presetToMs('normal'));
   });
 });
 

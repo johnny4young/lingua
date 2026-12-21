@@ -21,6 +21,7 @@ import { truncateUtf8WithMarker } from '../../shared/utf8';
 import {
   defaultRuntimeTimeoutPreset,
   isRuntimeTimeoutPreset,
+  isRuntimeTimeoutSupportedLanguage,
   presetToMs,
   type RuntimeTimeoutPreset,
 } from '../../shared/runtimeTimeoutPresets';
@@ -229,6 +230,19 @@ export function resolveRunnerTimeout(
     timeoutMs: presetToMs(effectivePreset),
     timeoutPreset: effectivePreset,
   };
+}
+
+/**
+ * Countdown for a run, resolved the way its runner does. Undefined when neither
+ * an override nor a Settings preset bounds the language.
+ */
+export function resolveRunDeadlineMs(
+  language: string,
+  overrideMs: number | undefined,
+  presetByLanguage: Readonly<Record<string, RuntimeTimeoutPreset | undefined>> | undefined
+): number | undefined {
+  if (overrideMs === undefined && !isRuntimeTimeoutSupportedLanguage(language)) return undefined;
+  return resolveRunnerTimeout(language, overrideMs, presetByLanguage).timeoutMs;
 }
 
 /**
