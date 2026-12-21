@@ -10,7 +10,8 @@
  * Myers-diff reference: "An O(ND) Difference Algorithm and Its Variations"
  * Eugene W. Myers, 1986. We use the forward D-path variant with explicit
  * path reconstruction (the straightforward one, not the divide-and-conquer
- * refinement) — enough for the inputs this panel realistically handles.
+ * refinement), with a search budget so large dissimilar inputs end in a
+ * replace hunk instead of freezing the panel.
  */
 
 type DiffKind = 'equal' | 'add' | 'remove';
@@ -151,15 +152,62 @@ function identity(token: string): string {
 // ---------------------------------------------------------------------------
 
 /**
- * Standard O((N+M)·D) forward Myers diff with path reconstruction. Returns
- * a flat list of one-token DiffSegments; `mergeRuns` collapses adjacent
- * same-kind segments afterwards.
- *
- * We record every (k, x) visited per D so the traceback can reconstruct
- * the path. This keeps the code straightforward at the cost of O(N·D)
- * memory — fine for the clamped inputs this module accepts.
+ * Diagonals the search may visit before the changed middle falls back to one
+ * replace hunk: exact up to about 5,600 edits, with the trace capped near 64 MB.
+ */
+const DIFF_MAX_SEARCH_STEPS = 16_000_000;
+
+/**
+ * Myers diff over the tokens left after trimming the shared prefix and
+ * suffix. Returns a flat list of one-token DiffSegments; `mergeRuns`
+ * collapses adjacent same-kind segments afterwards.
  */
 function myersSegments(
+  left: readonly string[],
+  right: readonly string[],
+  toText: (token: string) => string
+): DiffSegment[] {
+  let prefix = 0;
+  while (prefix < left.length && prefix < right.length && left[prefix] === right[prefix]) {
+    prefix += 1;
+  }
+  let suffix = 0;
+  while (
+    suffix < left.length - prefix &&
+    suffix < right.length - prefix &&
+    left[left.length - 1 - suffix] === right[right.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+  const equal = (token: string) => ({ kind: 'equal', text: toText(token) } as const);
+  return [
+    ...left.slice(0, prefix).map(equal),
+    ...searchSegments(
+      left.slice(prefix, left.length - suffix),
+      right.slice(prefix, right.length - suffix),
+      toText
+    ),
+    ...left.slice(left.length - suffix).map(equal),
+  ];
+}
+
+function fullRewrite(
+  left: readonly string[],
+  right: readonly string[],
+  toText: (token: string) => string
+): DiffSegment[] {
+  return [
+    ...left.map((token) => ({ kind: 'remove', text: toText(token) } as const)),
+    ...right.map((token) => ({ kind: 'add', text: toText(token) } as const)),
+  ];
+}
+
+/**
+ * Standard O((N+M)·D) forward Myers diff with path reconstruction. Each D
+ * keeps only the d+1 diagonals it reached, so the trace is O(D²) and the
+ * step budget bounds it.
+ */
+function searchSegments(
   left: readonly string[],
   right: readonly string[],
   toText: (token: string) => string
@@ -172,15 +220,36 @@ function myersSegments(
   if (n === 0) return right.map((token) => ({ kind: 'add', text: toText(token) } as const));
   if (m === 0) return left.map((token) => ({ kind: 'remove', text: toText(token) } as const));
 
+  // Shared tokens bound the LCS, so D is at least minD; reaching round D visits
+  // D(D+1)/2 diagonals, so skip a search the budget could never finish.
+  const counts = new Map<string, number>();
+  for (const token of left) counts.set(token, (counts.get(token) ?? 0) + 1);
+  let shared = 0;
+  for (const token of right) {
+    const count = counts.get(token);
+    if (count) {
+      counts.set(token, count - 1);
+      shared += 1;
+    }
+  }
+  const minD = n + m - 2 * shared;
+  if ((minD * (minD + 1)) / 2 >= DIFF_MAX_SEARCH_STEPS) return fullRewrite(left, right, toText);
+
   const max = n + m;
   const vSize = 2 * max + 1;
   const offset = max;
   const v = new Int32Array(vSize);
   const trace: Int32Array[] = [];
 
+  let searched = 0;
   let foundD = -1;
   outer: for (let d = 0; d <= max; d += 1) {
+    // Row d holds x for k = -d, -d+2, ..., d at index (k + d) / 2.
+    const row = new Int32Array(d + 1);
+    trace.push(row);
     for (let k = -d; k <= d; k += 2) {
+      searched += 1;
+      if (searched > DIFF_MAX_SEARCH_STEPS) break outer;
       const kIndex = k + offset;
       let x: number;
       if (k === -d || (k !== d && v[kIndex - 1]! < v[kIndex + 1]!)) {
@@ -194,23 +263,16 @@ function myersSegments(
         y += 1;
       }
       v[kIndex] = x;
+      row[(k + d) >> 1] = x;
       if (x >= n && y >= m) {
-        trace.push(v.slice());
         foundD = d;
         break outer;
       }
     }
-    trace.push(v.slice());
   }
 
-  if (foundD < 0) {
-    // Defensive fallback: treat as full rewrite. Should be unreachable —
-    // Myers always terminates within `max` D-iterations.
-    return [
-      ...left.map((token) => ({ kind: 'remove', text: toText(token) } as const)),
-      ...right.map((token) => ({ kind: 'add', text: toText(token) } as const)),
-    ];
-  }
+  // Search budget exhausted: treat the middle as a full rewrite.
+  if (foundD < 0) return fullRewrite(left, right, toText);
 
   // Trace back from (n, m) to (0, 0).
   const path: { x: number; y: number }[] = [];
@@ -218,14 +280,15 @@ function myersSegments(
   let y = m;
   for (let d = foundD; d > 0; d -= 1) {
     const vPrev = trace[d - 1]!;
+    const prevAt = (prevK: number) => vPrev[(prevK + d - 1) >> 1]!;
     const k = x - y;
     let prevK: number;
-    if (k === -d || (k !== d && vPrev[k - 1 + offset]! < vPrev[k + 1 + offset]!)) {
+    if (k === -d || (k !== d && prevAt(k - 1) < prevAt(k + 1))) {
       prevK = k + 1;
     } else {
       prevK = k - 1;
     }
-    const prevX = vPrev[prevK + offset]!;
+    const prevX = prevAt(prevK);
     const prevY = prevX - prevK;
     while (x > prevX && y > prevY) {
       path.push({ x: x - 1, y: y - 1 });

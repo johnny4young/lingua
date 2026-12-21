@@ -1660,6 +1660,7 @@
   "benchmark.console.report": "Benchmark · {{runs}} runs\nmean {{mean}} · median {{median}}\nmin {{min}} · max {{max}} · p95 {{p95}}\nstdev {{stdev}}",
   "benchmark.console.runError": "Benchmark aborted — the code errored: {{message}}",
   "benchmark.console.noSamples": "Benchmark produced no samples.",
+  "benchmark.console.cancelled": "Benchmark of {{name}} cancelled — a newer run replaced it.",
   "command.focusStatusBar": "Focus status bar",
   "quickOpen.placeholder": "Go to file...",
   "quickOpen.empty.noProject": "No files open. Open a project to browse files.",

@@ -8,7 +8,7 @@
  *
  * Pure-ish and dependency-light: the stats helper (`computeBenchmarkStats`)
  * is a pure function unit-tested in isolation; `runBenchmark` is the thin
- * async loop that drives `runnerManager.execute` and aggregates the
+ * async loop that drives the resolved runner and aggregates the
  * samples. The first run that errors aborts the batch and surfaces the
  * runner's error message so the user is not shown stats for code that
  * never actually ran.
@@ -45,7 +45,7 @@ export interface BenchmarkStats {
 
 export type BenchmarkResult =
   | { ok: true; stats: BenchmarkStats; samples: readonly number[] }
-  | { ok: false; reason: 'no-samples' | 'run-error'; message?: string };
+  | { ok: false; reason: 'no-samples' | 'run-error' | 'aborted'; message?: string };
 
 export interface RunBenchmarkArgs {
   code: string;
@@ -57,6 +57,8 @@ export interface RunBenchmarkArgs {
   timeout?: number;
   /** Fired after each timed run so the UI can show progress. */
   onProgress?: (completed: number, total: number) => void;
+  /** Cancels the benchmark loop before, during, or between iterations. */
+  signal?: AbortSignal;
 }
 
 /** Clamp iterations to the supported window. */
@@ -106,41 +108,82 @@ export function computeBenchmarkStats(samples: readonly number[]): BenchmarkStat
 
 /**
  * Execute `code` `iterations` times (after `warmup` discarded runs) and
- * return aggregate stats. Aborts on the first run that errors.
+ * return aggregate stats. Aborts on the first run that errors or when
+ * `args.signal` fires.
  */
 export async function runBenchmark(args: RunBenchmarkArgs): Promise<BenchmarkResult> {
+  const aborted: BenchmarkResult = { ok: false, reason: 'aborted' };
+  const runError = (error: unknown): BenchmarkResult =>
+    args.signal?.aborted
+      ? aborted
+      : {
+          ok: false,
+          reason: 'run-error',
+          message: error instanceof Error ? error.message : String(error),
+        };
+  if (args.signal?.aborted) return aborted;
+
   const iterations = clampIterations(args.iterations);
   const warmup = Math.max(0, Math.min(20, Math.floor(args.warmup ?? BENCHMARK_DEFAULT_WARMUP)));
 
-  const execute = () =>
-    runnerManager.execute(
-      args.language,
-      args.code,
-      {
-        language: args.language,
-        ...(args.timeout !== undefined ? { timeout: args.timeout } : {}),
-      },
-      args.runtimeMode
-    );
-
-  // Warmup — discard results, but a warmup error still aborts because it
-  // means the code cannot run at all.
-  for (let i = 0; i < warmup; i += 1) {
-    const result = await execute();
-    if (result.error) {
-      return { ok: false, reason: 'run-error', message: result.error.message };
-    }
+  // Resolve the runner before arming the abort listener so an abort during
+  // async runner init cannot fire stop() before any run started.
+  let runner;
+  try {
+    runner = await runnerManager.getRunner(args.language, args.runtimeMode);
+  } catch (error) {
+    return runError(error);
   }
+  if (args.signal?.aborted) return aborted;
+  if (!runner) {
+    return {
+      ok: false,
+      reason: 'run-error',
+      message: `No runner available for ${args.language}. It will be added in a future update.`,
+    };
+  }
+
+  let inFlight = false;
+  const onAbort = () => {
+    // Stopping PythonRunner clears shared Pyodide notebook scopes, so let
+    // the active Python iteration settle within its timeout instead.
+    if (inFlight && args.language !== 'python') runner.stop();
+  };
+  args.signal?.addEventListener('abort', onAbort, { once: true });
+
+  const context = {
+    language: args.language,
+    ...(args.timeout !== undefined ? { timeout: args.timeout } : {}),
+  };
 
   const samples: number[] = [];
-  for (let i = 0; i < iterations; i += 1) {
-    const result = await execute();
-    if (result.error) {
-      return { ok: false, reason: 'run-error', message: result.error.message };
+  try {
+    // Warmup runs are discarded, but a warmup error still aborts because it
+    // means the code cannot run at all.
+    for (let i = 0; i < warmup + iterations; i += 1) {
+      if (args.signal?.aborted) return aborted;
+      let result;
+      inFlight = true;
+      try {
+        result = await runner.execute(args.code, context);
+      } catch (error) {
+        return runError(error);
+      } finally {
+        inFlight = false;
+      }
+      if (args.signal?.aborted) return aborted;
+      if (result.error) {
+        return { ok: false, reason: 'run-error', message: result.error.message };
+      }
+      if (i >= warmup) {
+        samples.push(result.executionTime);
+        args.onProgress?.(i - warmup + 1, iterations);
+      }
     }
-    samples.push(result.executionTime);
-    args.onProgress?.(i + 1, iterations);
+  } finally {
+    args.signal?.removeEventListener('abort', onAbort);
   }
+  if (args.signal?.aborted) return aborted;
 
   const stats = computeBenchmarkStats(samples);
   if (!stats) {

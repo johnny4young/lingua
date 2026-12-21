@@ -468,6 +468,33 @@ async function walkFiles(
   return results;
 }
 
+/** Synthetic single-file directory root used for file-picker grants without a parent directory handle. */
+export function createSingleFileProxyDir(
+  fh: FileSystemFileHandle
+): FileSystemDirectoryHandle {
+  const fileName = fh.name;
+  return {
+    kind: 'directory',
+    name: '_lingua_single_file_root',
+    async getFileHandle(name: string) {
+      if (name === fileName) return fh;
+      throw new Error('NotFoundError');
+    },
+    async getDirectoryHandle() {
+      throw new Error('NotFoundError');
+    },
+    async removeEntry() {
+      throw new DOMException(
+        'Deleting a single-file handle is not supported',
+        'NotSupportedError'
+      );
+    },
+    async resolve() {
+      return null;
+    },
+  } as unknown as FileSystemDirectoryHandle;
+}
+
 export const webFsAdapter: LinguaAPI['fs'] & DocumentWriteBridge = {
   selectDirectory: async () => {
     const picker = window as unknown as FileSystemPickerWindow;
@@ -531,23 +558,7 @@ export const webFsAdapter: LinguaAPI['fs'] & DocumentWriteBridge = {
         ? await computeBytesHash(rawBytes)
         : await computeContentHash(content);
       const fileName = fh.name;
-      const proxyDir: FileSystemDirectoryHandle = {
-        kind: 'directory',
-        name: '_lingua_single_file_root',
-        async getFileHandle(name: string) {
-          if (name === fileName) return fh;
-          throw new Error('NotFoundError');
-        },
-        async getDirectoryHandle() {
-          throw new Error('NotFoundError');
-        },
-        async removeEntry() {
-          /* no-op */
-        },
-        async resolve() {
-          return null;
-        },
-      } as unknown as FileSystemDirectoryHandle;
+      const proxyDir = createSingleFileProxyDir(fh);
       const { rootId, rootPath } = mintCapability(proxyDir, fileName, '/', true);
       return {
         canceled: false,
@@ -568,23 +579,7 @@ export const webFsAdapter: LinguaAPI['fs'] & DocumentWriteBridge = {
       const picker = window as unknown as FileSystemPickerWindow;
       const fh = await picker.showSaveFilePicker({ suggestedName: defaultName });
       const fileName = fh.name;
-      const proxyDir: FileSystemDirectoryHandle = {
-        kind: 'directory',
-        name: '_lingua_single_file_root',
-        async getFileHandle(name: string) {
-          if (name === fileName) return fh;
-          throw new Error('NotFoundError');
-        },
-        async getDirectoryHandle() {
-          throw new Error('NotFoundError');
-        },
-        async removeEntry() {
-          /* no-op */
-        },
-        async resolve() {
-          return null;
-        },
-      } as unknown as FileSystemDirectoryHandle;
+      const proxyDir = createSingleFileProxyDir(fh);
       const { rootId, rootPath } = mintCapability(proxyDir, fileName, '/', true);
       return {
         canceled: false,
@@ -896,7 +891,7 @@ export const webFsAdapter: LinguaAPI['fs'] & DocumentWriteBridge = {
     isDirectory = false
   ): Promise<boolean> => {
     const entry = lookupCapability(rootId);
-    if (!entry) return false;
+    if (!entry || entry.singleFile) return false;
     const ensure = await ensureParentDir(entry, relativePath, false);
     if (!ensure) return false;
     try {

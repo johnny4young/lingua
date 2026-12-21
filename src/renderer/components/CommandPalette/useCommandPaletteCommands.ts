@@ -1,6 +1,7 @@
 import { useShallow } from 'zustand/react/shallow';
 import { useMemo } from 'react';
 import { usePresenterModeStore } from '../../stores/presenterModeStore';
+import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { BUILT_IN_TEMPLATES } from '../../data/templates';
 import { useEditorStore, createDefaultTab } from '../../stores/editorStore';
@@ -8,7 +9,7 @@ import { useActiveTab } from '../../hooks/useActiveTab';
 import { useNativeJsRuntimeAvailability } from '../../hooks/useNativeJsRuntimeAvailability';
 import { useNativeLanguageToolchainAvailability } from '../../hooks/useNativeLanguageToolchainAvailability';
 import { useStatusNotice } from '../../hooks/useStatusNotice';
-import { languageHasRuntimeModes } from '../../../shared/runtimeModes';
+import { languageHasRuntimeModes, type RuntimeMode } from '../../../shared/runtimeModes';
 import { isWorkerRunnerLanguage } from '../../../shared/languageFamilies';
 import { isRuntimeTimeoutSupportedLanguage } from '../../../shared/runtimeTimeoutPresets';
 import { defaultWorkflowMode } from '../../../shared/workflowMode';
@@ -63,6 +64,90 @@ import { copyBootTimingsToClipboard } from '../../utils/bootTimings';
 import { executionModeForLanguage } from '../../utils/languageMeta';
 import { copyEditorSelectionWithNotice, hasExplicitSelection } from '../../utils/selectionTransfer';
 import type { CommandPaletteProps } from './commandPaletteTypes';
+
+interface ActiveBenchmarkRun {
+  controller: AbortController;
+  done: Promise<void>;
+}
+
+// Module-scoped so overlapping triggers serialize even after CommandPalette unmounts.
+let activeBenchmark: ActiveBenchmarkRun | null = null;
+
+function startSerializedBenchmark(
+  tab: { name: string; content: string; language: string },
+  runtimeMode: RuntimeMode | undefined,
+  t: TFunction
+): void {
+  const previous = activeBenchmark;
+  const controller = new AbortController();
+  previous?.controller.abort();
+
+  // Announce at once: a superseded Python iteration can take its whole timeout to settle.
+  useUIStore.getState().openBottomPanel('console');
+  useConsoleStore.getState().addEntry({
+    type: 'info',
+    content: t('benchmark.console.start', {
+      count: BENCHMARK_DEFAULT_ITERATIONS,
+      name: tab.name,
+    }),
+  });
+
+  const done = (async () => {
+    if (previous) {
+      await previous.done.catch(() => {});
+    }
+
+    const result = await runBenchmark({
+      code: tab.content,
+      language: tab.language,
+      runtimeMode,
+      iterations: BENCHMARK_DEFAULT_ITERATIONS,
+      signal: controller.signal,
+    });
+
+    const store = useConsoleStore.getState();
+    if (!result.ok) {
+      if (result.reason === 'aborted') {
+        store.addEntry({
+          type: 'info',
+          content: t('benchmark.console.cancelled', { name: tab.name }),
+        });
+        return;
+      }
+      store.addEntry({
+        type: 'error',
+        content:
+          result.reason === 'run-error'
+            ? t('benchmark.console.runError', {
+                message: result.message ?? '',
+              })
+            : t('benchmark.console.noSamples'),
+      });
+      return;
+    }
+
+    const { stats } = result;
+    const fmt = (value: number) => `${value.toFixed(2)}ms`;
+    store.addEntry({
+      type: 'result',
+      content: t('benchmark.console.report', {
+        runs: stats.runs,
+        mean: fmt(stats.mean),
+        median: fmt(stats.median),
+        min: fmt(stats.min),
+        max: fmt(stats.max),
+        p95: fmt(stats.p95),
+        stdev: fmt(stats.stdev),
+      }),
+    });
+  })().finally(() => {
+    if (activeBenchmark?.controller === controller) {
+      activeBenchmark = null;
+    }
+  });
+
+  activeBenchmark = { controller, done };
+}
 
 export function useCommandPaletteCommands({
   onClose,
@@ -268,51 +353,11 @@ export function useCommandPaletteCommands({
         isWorkerRunnerLanguage(activeTab.language) &&
         activeTab.content.trim().length > 0
           ? () => {
-              const tab = activeTab;
-              const console = useConsoleStore.getState();
-              const ui = useUIStore.getState();
-              ui.openBottomPanel('console');
-              console.addEntry({
-                type: 'info',
-                content: t('benchmark.console.start', {
-                  count: BENCHMARK_DEFAULT_ITERATIONS,
-                  name: tab.name,
-                }),
-              });
-              void runBenchmark({
-                code: tab.content,
-                language: tab.language,
-                runtimeMode: activeRuntimeMode ?? undefined,
-                iterations: BENCHMARK_DEFAULT_ITERATIONS,
-              }).then(result => {
-                const store = useConsoleStore.getState();
-                if (!result.ok) {
-                  store.addEntry({
-                    type: 'error',
-                    content:
-                      result.reason === 'run-error'
-                        ? t('benchmark.console.runError', {
-                            message: result.message ?? '',
-                          })
-                        : t('benchmark.console.noSamples'),
-                  });
-                  return;
-                }
-                const { stats } = result;
-                const fmt = (value: number) => `${value.toFixed(2)}ms`;
-                store.addEntry({
-                  type: 'result',
-                  content: t('benchmark.console.report', {
-                    runs: stats.runs,
-                    mean: fmt(stats.mean),
-                    median: fmt(stats.median),
-                    min: fmt(stats.min),
-                    max: fmt(stats.max),
-                    p95: fmt(stats.p95),
-                    stdev: fmt(stats.stdev),
-                  }),
-                });
-              });
+              startSerializedBenchmark(
+                activeTab,
+                activeRuntimeMode ?? undefined,
+                t
+              );
             }
           : undefined,
       // Explain the last run error via the offline explainer; visible with PRO badge on Free.

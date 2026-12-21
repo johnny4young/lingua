@@ -6,7 +6,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { computeBytesHash, computeContentHash } from '../../src/shared/contentHash';
 import { asRelativePath, type RootId } from '../../src/shared/fs/brandedIds';
-import { webFsAdapter } from '../../src/web/fs-adapter';
+import { createSingleFileProxyDir, webFsAdapter } from '../../src/web/fs-adapter';
 
 interface MemFile {
   name: string;
@@ -411,6 +411,52 @@ describe('webFsAdapter.writeDocument on externally deleted files', () => {
       });
     } finally {
       delete singleFileWindow.showOpenFilePicker;
+    }
+  });
+});
+
+describe('webFsAdapter.delete on single-file grants', () => {
+  it('rejects removeEntry on createSingleFileProxyDir with NotSupportedError', async () => {
+    const root: MemDir = { name: 'p', files: [{ name: 'solo.ts', bytes: encode('x') }], dirs: [] };
+    const proxyDir = createSingleFileProxyDir(fileHandle(root.files[0]!, root, {}));
+
+    await expect(proxyDir.removeEntry('solo.ts')).rejects.toMatchObject({
+      name: 'NotSupportedError',
+    });
+  });
+
+  it('returns false for webFsAdapter.delete on selectFile and saveDialog capabilities', async () => {
+    const root: MemDir = {
+      name: 'p',
+      files: [
+        { name: 'picked.ts', bytes: encode('picked') },
+        { name: 'saved.ts', bytes: encode('saved') },
+      ],
+      dirs: [],
+    };
+    const singleFileWindow = window as Window & {
+      showOpenFilePicker?: () => Promise<FileSystemFileHandle[]>;
+      showSaveFilePicker?: () => Promise<FileSystemFileHandle>;
+    };
+    singleFileWindow.showOpenFilePicker = vi
+      .fn()
+      .mockResolvedValue([fileHandle(root.files[0]!, root, {})]);
+    singleFileWindow.showSaveFilePicker = vi
+      .fn()
+      .mockResolvedValue(fileHandle(root.files[1]!, root, {}));
+    try {
+      const picked = await webFsAdapter.selectFile();
+      if (picked.canceled !== false) throw new Error('picker canceled');
+      await expect(webFsAdapter.delete(picked.rootId, picked.fileRelativePath)).resolves.toBe(
+        false
+      );
+
+      const saved = await webFsAdapter.saveDialog('saved.ts');
+      if (saved.canceled !== false) throw new Error('save dialog canceled');
+      await expect(webFsAdapter.delete(saved.rootId, saved.fileRelativePath)).resolves.toBe(false);
+    } finally {
+      delete singleFileWindow.showOpenFilePicker;
+      delete singleFileWindow.showSaveFilePicker;
     }
   });
 });
