@@ -294,16 +294,12 @@ describe('GitDiffPanel', () => {
 
     render(<GitDiffPanel />);
     await screen.findByText('b');
-    let disposeListener: (() => void) | undefined;
     let firstDisposed = false;
     const firstEditor = {
       getOriginalEditor: () => transfer.original,
       getModifiedEditor: () => {
         if (firstDisposed) throw new Error('disposed editor');
         return transfer.modified;
-      },
-      onDidDispose: (cb: () => void) => {
-        disposeListener = cb;
       },
     };
     act(() => transfer.onMount?.(firstEditor, {}));
@@ -315,7 +311,6 @@ describe('GitDiffPanel', () => {
     });
     await screen.findByText('No changes since HEAD.');
     firstDisposed = true;
-    act(() => disposeListener?.());
     expect(transfer.unmounts).toBe(1);
 
     // Re-editing the same file mounts a fresh DiffEditor without touching the disposed instance.
@@ -329,7 +324,6 @@ describe('GitDiffPanel', () => {
     const secondEditor = {
       getOriginalEditor: () => transfer.original,
       getModifiedEditor: () => transfer.modified,
-      onDidDispose: vi.fn(),
     };
     act(() => transfer.onMount?.(secondEditor, {}));
     expect(transfer.register).toHaveBeenCalledTimes(2);
@@ -354,37 +348,6 @@ describe('GitDiffPanel', () => {
 
     await screen.findByText(/Couldn't load the diff\./);
     expect(screen.queryByTestId('mock-diff-editor')).toBeNull();
-  });
-
-  it('clears mountedDiff and disposes selection actions when onDidDispose fires while active', async () => {
-    const diff = vi.fn().mockResolvedValue({
-      originalContent: 'old',
-      modifiedContent: 'new',
-      truncated: false,
-    });
-    (window as unknown as { lingua: unknown }).lingua = {
-      platform: 'desktop',
-      git: { diff },
-    };
-
-    render(<GitDiffPanel />);
-    await screen.findByText('new');
-    let disposeListener: (() => void) | undefined;
-    const editor = {
-      getOriginalEditor: () => transfer.original,
-      getModifiedEditor: () => transfer.modified,
-      onDidDispose: (cb: () => void) => {
-        disposeListener = cb;
-      },
-    };
-    act(() => transfer.onMount?.(editor, {}));
-    expect(transfer.register).toHaveBeenCalledTimes(1);
-    const disposeAction = transfer.register.mock.results[0]?.value;
-    expect(disposeAction).not.toHaveBeenCalled();
-
-    // Firing onDidDispose while the panel still shows the diff disposes actions immediately.
-    act(() => disposeListener?.());
-    expect(disposeAction).toHaveBeenCalledOnce();
   });
 
   it('shows loading and remounts DiffEditor when posture.repoRoot changes', async () => {

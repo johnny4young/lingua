@@ -22,7 +22,7 @@
  */
 
 import { useEffect, useRef } from 'react';
-import type { KeyboardEvent, ReactNode } from 'react';
+import type { KeyboardEvent, ReactNode, Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
 import { cn } from '../../utils/cn';
@@ -54,6 +54,8 @@ interface ModalShellBaseProps {
    * shell does not double-pad the two-column layout.
    */
   bodyClassName?: string;
+  /** The scrolling body element, for lists that window their rows to it. */
+  bodyRef?: Ref<HTMLDivElement>;
   /** Caps the scrolling body; long forms can ask for more of a tall window. */
   bodyMaxHeightClassName?: string;
   /**
@@ -137,6 +139,7 @@ export function ModalShell({
   headerClose = 'esc',
   closeLabel,
   bodyClassName,
+  bodyRef,
   bodyMaxHeightClassName = 'max-h-[min(60vh,420px)]',
   scrim = 'blur',
 }: ModalShellProps) {
@@ -254,6 +257,7 @@ export function ModalShell({
             unreachable by keyboard scrolling (axe
             scrollable-region-focusable). */}
         <div
+          ref={bodyRef}
           data-modal-scroll-region
           role="region"
           aria-labelledby={labelledById}

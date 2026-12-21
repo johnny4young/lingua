@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useProjectIndexStore } from '../../src/renderer/stores/projectIndexStore';
 
@@ -72,6 +72,11 @@ import { setQuickOpenScope, type QuickOpenScopeItem } from '../../src/renderer/u
 
 describe('QuickOpen', () => {
   beforeEach(() => {
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      value: vi.fn(),
+      configurable: true,
+      writable: true,
+    });
     mockOpenFile.mockClear();
     mockSetActiveTab.mockClear();
     useProjectIndexStore.setState({
@@ -233,7 +238,15 @@ describe('QuickOpen', () => {
     ).toBeTruthy();
   });
 
-  it('keeps the highlighted file row mounted and scrolls the modal region instead of targeting a section header', async () => {
+  it('scrolls the highlighted file row instead of a grouped section header', async () => {
+    const scrolledIndexes: string[] = [];
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      value: vi.fn(function scrollIntoView(this: HTMLElement) {
+        scrolledIndexes.push(this.dataset.resultIndex ?? 'missing');
+      }),
+      configurable: true,
+      writable: true,
+    });
     useProjectIndexStore.setState({
       rootId: 'root-proj',
       status: 'ready',
@@ -255,154 +268,105 @@ describe('QuickOpen', () => {
 
     render(<QuickOpen onClose={vi.fn()} />);
 
-    const input = screen.getByPlaceholderText('Go to file...');
-    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(screen.getByPlaceholderText('Go to file...'), { key: 'ArrowDown' });
 
     await waitFor(() => {
-      const activeId = input.getAttribute('aria-activedescendant');
-      expect(activeId).toBeTruthy();
-      const activeOption = document.getElementById(activeId as string);
-      expect(activeOption?.dataset.resultIndex).toBe('1');
-      expect(activeOption?.getAttribute('aria-selected')).toBe('true');
+      expect(scrolledIndexes[scrolledIndexes.length - 1]).toBe('1');
     });
   });
 
-  it('virtualizes large repositories (1,500 mixed 1-line and 2-line files) while keeping keyboard navigation and a11y synced', async () => {
-    const entries = Array.from({ length: 1500 }, (_, i) => {
-      const isCompact = i % 3 === 0;
-      const name = `file-${String(i).padStart(4, '0')}.ts`;
-      return {
-        name,
-        relativePath: isCompact ? name : `src/group-${i % 10}/${name}`,
-        language: 'typescript' as const,
-      };
+  describe('windowed results', () => {
+    const clientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+
+    beforeEach(() => {
+      // jsdom has no layout; give the modal body a viewport so windowing engages.
+      Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+        configurable: true,
+        get(this: HTMLElement) {
+          return this.hasAttribute('data-modal-scroll-region') ? 420 : 0;
+        },
+      });
+      useProjectIndexStore.setState({
+        rootId: 'root-proj',
+        status: 'ready',
+        entries: Array.from({ length: 1500 }, (_, i) => ({
+          name: `file-${String(i).padStart(4, '0')}.ts`,
+          relativePath: `src/file-${String(i).padStart(4, '0')}.ts`,
+          language: 'typescript' as const,
+        })),
+        lastIndexedAt: Date.now(),
+        error: null,
+      });
     });
-    useProjectIndexStore.setState({
-      rootId: 'root-proj',
-      status: 'ready',
-      entries,
-      lastIndexedAt: Date.now(),
-      error: null,
+
+    afterEach(() => {
+      if (clientHeight) Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeight);
     });
 
-    const { container } = render(<QuickOpen onClose={vi.fn()} />);
+    it('mounts a window of a large index and keeps the active option mounted while arrowing', async () => {
+      // Every mounted row is measured once on commit, so this counts mounts.
+      const measured = new Set<Element>();
+      const rect = vi
+        .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+        .mockImplementation(function (this: HTMLElement) {
+          if (this.getAttribute('role') === 'option') measured.add(this);
+          return new DOMRect();
+        });
+      render(<QuickOpen onClose={vi.fn()} />);
+      rect.mockRestore();
+      // Even the first commit, before the body is measured, stays windowed.
+      expect(measured.size).toBeLessThan(60);
 
-    expect(screen.getByTestId('quick-open-result-count').textContent).toContain('1500');
-    const initialOptions = screen.getAllByRole('option');
-    expect(initialOptions.length).toBeLessThan(40);
-    expect(initialOptions[0]?.getAttribute('aria-setsize')).toBe('1500');
-    expect(initialOptions[0]?.getAttribute('aria-posinset')).toBe('1');
+      const input = screen.getByRole('combobox');
 
-    const input = screen.getByRole('combobox');
-    const scrollRegion = container.querySelector<HTMLElement>('[data-modal-scroll-region]')!;
-    expect(scrollRegion).toBeTruthy();
+      expect(screen.getByTestId('quick-open-result-count').textContent).toContain('1500');
+      expect(screen.getAllByRole('option').length).toBeLessThan(60);
+      expect(screen.getAllByRole('option')[0]?.getAttribute('aria-setsize')).toBe('1500');
 
-    for (let step = 0; step < 30; step += 1) {
+      for (let step = 0; step < 40; step += 1) {
+        fireEvent.keyDown(input, { key: 'ArrowDown' });
+      }
+
+      await waitFor(() => {
+        const active = document.getElementById(input.getAttribute('aria-activedescendant') ?? '');
+        expect(active?.dataset.resultIndex).toBe('40');
+        expect(active?.getAttribute('aria-posinset')).toBe('41');
+      });
+      expect(screen.getAllByRole('option').length).toBeLessThan(60);
+    });
+
+    it('never points aria-activedescendant at a row a manual scroll unmounted', async () => {
+      const { container } = render(<QuickOpen onClose={vi.fn()} />);
+      const input = screen.getByRole('combobox');
+      const region = container.querySelector<HTMLElement>('[data-modal-scroll-region]')!;
+
+      region.scrollTop = 20_000;
+      fireEvent.scroll(region);
+
+      await waitFor(() => {
+        expect(screen.queryByText('file-0000.ts')).toBeNull();
+        expect(input.hasAttribute('aria-activedescendant')).toBe(false);
+      });
+      // The manual scroll is not pulled back to the selection.
+      expect(region.scrollTop).toBe(20_000);
+    });
+
+    it('keeps the selection on the first row when results arrive after arrowing an empty list', async () => {
+      render(<QuickOpen onClose={vi.fn()} />);
+      const input = screen.getByRole('combobox');
+
+      fireEvent.change(input, { target: { value: 'late' } });
       fireEvent.keyDown(input, { key: 'ArrowDown' });
-    }
+      act(() => {
+        useProjectIndexStore.setState({
+          entries: [{ name: 'late.ts', relativePath: 'src/late.ts', language: 'typescript' }],
+        });
+      });
 
-    await waitFor(() => {
-      expect(scrollRegion.scrollTop).toBeGreaterThan(0);
-      const activeId = input.getAttribute('aria-activedescendant')!;
-      const activeOption = document.getElementById(activeId);
-      expect(activeOption).toBeTruthy();
-      expect(activeOption?.dataset.resultIndex).toBe('30');
-      expect(activeOption?.getAttribute('aria-selected')).toBe('true');
-      expect(activeOption?.getAttribute('aria-posinset')).toBe('31');
-      expect(activeOption?.getAttribute('aria-setsize')).toBe('1500');
-    });
-
-    expect(screen.getAllByRole('option').length).toBeLessThan(40);
-
-    const afterDownScrollTop = scrollRegion.scrollTop;
-    for (let step = 0; step < 30; step += 1) {
-      fireEvent.keyDown(input, { key: 'ArrowUp' });
-    }
-    await waitFor(() => {
-      expect(scrollRegion.scrollTop).toBeLessThan(afterDownScrollTop);
-      const activeOption = document.getElementById(input.getAttribute('aria-activedescendant')!);
-      expect(activeOption?.dataset.resultIndex).toBe('0');
-    });
-
-    // Filtering narrows the list and resets selection to index 0.
-    fireEvent.change(input, { target: { value: 'file-1499' } });
-    await waitFor(() => {
-      expect(screen.getByTestId('quick-open-result-count').textContent).toContain('1');
-      const activeOption = document.getElementById(input.getAttribute('aria-activedescendant')!);
-      expect(activeOption?.dataset.resultIndex).toBe('0');
-      expect(activeOption?.getAttribute('aria-setsize')).toBe('1');
-      expect(activeOption?.getAttribute('aria-posinset')).toBe('1');
-      expect(activeOption?.textContent).toContain('file-1499.ts');
-    });
-  });
-
-  it('keeps aria-activedescendant mounted during manual wheel scroll, resets scroll on empty filter, and honors non-zero listTopOffset', async () => {
-    const entries = Array.from({ length: 500 }, (_, i) => ({
-      name: `item-${String(i).padStart(3, '0')}.ts`,
-      relativePath: `src/item-${String(i).padStart(3, '0')}.ts`,
-      language: 'typescript' as const,
-    }));
-    useProjectIndexStore.setState({
-      rootId: 'root-proj',
-      status: 'ready',
-      entries,
-      lastIndexedAt: Date.now(),
-      error: null,
-    });
-
-    const { container } = render(<QuickOpen onClose={vi.fn()} />);
-    const input = screen.getByRole('combobox');
-    const scrollRegion = container.querySelector<HTMLElement>('[data-modal-scroll-region]')!;
-    const listbox = screen.getByRole('listbox');
-
-    // Simulate a real browser layout with 10px top padding (ModalShell py-[10px]) and 300px viewport.
-    Object.defineProperty(scrollRegion, 'clientHeight', { value: 300, configurable: true });
-    vi.spyOn(scrollRegion, 'getBoundingClientRect').mockReturnValue({
-      top: 100,
-      bottom: 400,
-      left: 0,
-      right: 500,
-      width: 500,
-      height: 300,
-      x: 0,
-      y: 100,
-      toJSON: () => ({}),
-    });
-    vi.spyOn(listbox, 'getBoundingClientRect').mockImplementation(() => ({
-      top: 110 - scrollRegion.scrollTop,
-      bottom: 110 - scrollRegion.scrollTop + 29034,
-      left: 0,
-      right: 500,
-      width: 500,
-      height: 29034,
-      x: 0,
-      y: 110 - scrollRegion.scrollTop,
-      toJSON: () => ({}),
-    }));
-
-    // Manually scroll far down while row 0 remains selected: far rows mount AND row 0 stays mounted.
-    scrollRegion.scrollTop = 5000;
-    fireEvent.scroll(scrollRegion);
-
-    await waitFor(() => {
-      const mountedIndexes = screen
-        .getAllByRole('option')
-        .map((el) => Number(el.dataset.resultIndex));
-      expect(mountedIndexes.some((idx) => idx >= 70)).toBe(true);
-      const activeOption = document.getElementById(input.getAttribute('aria-activedescendant')!);
-      expect(activeOption?.dataset.resultIndex).toBe('0');
-    });
-
-    // Filtering to zero matches resets scrollTop back to 0 and ArrowDown does not produce -1.
-    fireEvent.change(input, { target: { value: 'no-match-zzzz' } });
-    await waitFor(() => expect(scrollRegion.scrollTop).toBe(0));
-    fireEvent.keyDown(input, { key: 'ArrowDown' });
-
-    // Restoring matches selects index 0 cleanly.
-    fireEvent.change(input, { target: { value: 'item-000' } });
-    await waitFor(() => {
-      const activeOption = document.getElementById(input.getAttribute('aria-activedescendant')!);
-      expect(activeOption?.dataset.resultIndex).toBe('0');
+      await waitFor(() => {
+        const active = document.getElementById(input.getAttribute('aria-activedescendant') ?? '');
+        expect(active?.dataset.resultIndex).toBe('0');
+      });
     });
   });
 

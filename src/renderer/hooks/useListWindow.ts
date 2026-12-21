@@ -163,6 +163,12 @@ export interface UseListWindowOptions {
   estimate?: number;
   /** Overscan margin above/below the viewport (CSS px). Default 600. */
   overscanPx?: number;
+  /**
+   * Viewport assumed before the container is measured. Default 0 mounts the
+   * whole list on the first commit; a list that opens on thousands of rows
+   * passes its expected height so the first commit is already windowed.
+   */
+  initialViewportHeight?: number;
 }
 
 /** Return value of {@link useListWindow}. */
@@ -205,9 +211,10 @@ export function useListWindow({
   keys,
   estimate = DEFAULT_ESTIMATE,
   overscanPx = DEFAULT_OVERSCAN_PX,
+  initialViewportHeight = 0,
 }: UseListWindowOptions): UseListWindowResult {
   const [scrollTop, setScrollTop] = useState(0);
-  const [viewportHeight, setViewportHeight] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(initialViewportHeight);
   // Bumped whenever a measurement actually changes, to force a recompute.
   const [measureVersion, setMeasureVersion] = useState(0);
 

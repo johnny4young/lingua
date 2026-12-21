@@ -118,16 +118,8 @@ export function GitDiffPanel() {
     diff.status === 'loaded' &&
     (diff.originalContent.length > 0 || diff.modifiedContent.length > 0);
 
-  // Drop cached diff when leaving a file (switch to another file or untitled tab)
-  // while preserving stale-while-revalidate across same-file saves and HEAD updates.
-  useEffect(() => {
-    if (!fileIdentityKey) return;
-    return () => {
-      setResolvedDiff(null);
-    };
-  }, [fileIdentityKey]);
-
-  // Clear mounted editor reference whenever the DiffEditor wrapper unmounts.
+  // Monaco disposes the editor with this wrapper; drop the reference so a same-file
+  // remount never registers actions on the disposed instance.
   const diffEditorContainerRef = useCallback((node: HTMLDivElement | null) => {
     if (!node) setMountedDiff(null);
   }, []);
@@ -310,9 +302,6 @@ export function GitDiffPanel() {
           onMount={(editor) => {
             if (!fileIdentityKey) return;
             setMountedDiff({ editor, fileIdentityKey });
-            editor.onDidDispose?.(() => {
-              setMountedDiff((prev) => (prev?.editor === editor ? null : prev));
-            });
           }}
           height="100%"
           original={diff.originalContent}
