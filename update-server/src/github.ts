@@ -45,10 +45,9 @@ function getDefaultCache(): Cache | null {
 }
 
 /**
- * Fetch the latest release for the requested update channel, caching only
- * successful 2xx GitHub listings for 60 seconds in `caches.default` (works on
- * all Cloudflare plans without Enterprise-only `cf.cacheTtlByStatus` and never
- * pins 4xx/5xx upstream failures at the edge).
+ * Fetch the latest release for the requested update channel. Only 2xx stable
+ * listings are cached, for 60 seconds in `caches.default`, so an upstream
+ * 4xx/5xx is never pinned at the edge and a new release surfaces within a minute.
  */
 export async function lookupLatestRelease(
   token: string,

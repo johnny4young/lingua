@@ -14,6 +14,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { getLatestRelease, lookupLatestRelease } from '../src/github';
 import worker, { type Env } from '../src/index';
 import { isNewer, parseVersion } from '../src/version';
 
@@ -305,6 +306,57 @@ describe('GET /web/version', () => {
     expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
     expect(response.headers.get('Access-Control-Allow-Methods')).toBe('GET, OPTIONS');
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('returns an uncached no-store 204 when GitHub fails upstream', async () => {
+    const { mockCache, store } = createMockCacheStorage();
+    vi.stubGlobal('caches', { default: mockCache });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(new Response('upstream down', { status: 503 })) as FetchMock
+    );
+
+    const response = await worker.fetch(
+      new Request('https://updates.linguacode.dev/web/version'),
+      createEnv()
+    );
+
+    expect(response.status).toBe(204);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(store.size).toBe(0);
+  });
+});
+
+describe('GitHub release listing cache', () => {
+  it('caches a 2xx stable listing so the next lookup skips GitHub', async () => {
+    const { mockCache } = createMockCacheStorage();
+    vi.stubGlobal('caches', { default: mockCache });
+    const fetchMock = vi.fn(async () => createGitHubReleaseResponse('v2.7.0')) as FetchMock;
+    vi.stubGlobal('fetch', fetchMock);
+
+    expect((await getLatestRelease('gh_test_token'))?.tag_name).toBe('v2.7.0');
+    expect((await getLatestRelease('gh_test_token'))?.tag_name).toBe('v2.7.0');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('never caches a 4xx/5xx listing and retries GitHub on the next lookup', async () => {
+    const { mockCache, store } = createMockCacheStorage();
+    vi.stubGlobal('caches', { default: mockCache });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('rate limited', { status: 403 }))
+      .mockResolvedValueOnce(new Response('upstream error', { status: 502 }))
+      .mockResolvedValueOnce(createGitHubReleaseResponse('v2.7.1')) as FetchMock;
+    vi.stubGlobal('fetch', fetchMock);
+
+    expect(await lookupLatestRelease('gh_test_token')).toEqual({ ok: false });
+    expect(await lookupLatestRelease('gh_test_token')).toEqual({ ok: false });
+    expect(store.size).toBe(0);
+    expect(await lookupLatestRelease('gh_test_token')).toMatchObject({
+      ok: true,
+      release: { tag_name: 'v2.7.1' },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 });
 
