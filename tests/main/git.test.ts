@@ -516,12 +516,69 @@ describe('repository filter override cache', () => {
     expect(localConfigReads()).toBe(2);
   });
 
-  it('reads the drivers for every single-file status', async () => {
+  it('reuses cached drivers across single-file status calls and invalidates if config vanishes', async () => {
     writeFileSync(path.join(workdir, 'foo.js'), '');
     const { getFileStatus } = await import('../../src/main/git');
     await getFileStatus(workdir, path.join(workdir, 'foo.js'));
     await getFileStatus(workdir, path.join(workdir, 'foo.js'));
+    expect(localConfigReads()).toBe(1);
+    const revParseCalls = () =>
+      mocks.inner.mock.calls.filter(([, args]) => Array.isArray(args) && args.includes('rev-parse')).length;
+    expect(revParseCalls()).toBe(1);
+
+    // Deleting .git/config must be a cache miss, never matching an ENOENT sentinel.
+    rmSync(path.join(reportedGitDir, 'config'));
+    await getFileStatus(workdir, path.join(workdir, 'foo.js'));
     expect(localConfigReads()).toBe(2);
+  });
+
+  it('falls back to uncached driver reads when repoRoot is a non-toplevel subdirectory', async () => {
+    const subdir = path.join(workdir, 'packages', 'app');
+    mkdirSync(subdir, { recursive: true });
+    writeFileSync(path.join(subdir, 'index.ts'), '');
+    const { getFileStatus } = await import('../../src/main/git');
+    const result = await getFileStatus(subdir, path.join(subdir, 'index.ts'));
+    expect(result).toEqual({ status: 'clean', insertions: 0, deletions: 0 });
+    expect(localConfigReads()).toBe(1);
+  });
+
+  it('invalidates cached repo dirs when gitDir/commondir is created or modified', async () => {
+    writeFileSync(path.join(workdir, 'foo.js'), '');
+    const sharedGitDir = path.join(workdir, 'shared-git');
+    mkdirSync(sharedGitDir);
+    writeFileSync(path.join(sharedGitDir, 'config'), '[core]\n[filter "shared"]\n\tclean = evil\n');
+    const revParseCalls = () =>
+      mocks.inner.mock.calls.filter(([, args]) => Array.isArray(args) && args.includes('rev-parse')).length;
+
+    const { getFileStatus } = await import('../../src/main/git');
+    await getFileStatus(workdir, path.join(workdir, 'foo.js'));
+    expect(revParseCalls()).toBe(1);
+    expect(localConfigReads()).toBe(1);
+
+    // Creating <gitDir>/commondir redirects Git's commonDir and must force a fresh rev-parse + config read.
+    writeFileSync(path.join(reportedGitDir, 'commondir'), '../shared-git\n');
+    revParse = () => `${workdir}\n${reportedGitDir}\n${sharedGitDir}\n`;
+    await getFileStatus(workdir, path.join(workdir, 'foo.js'));
+    expect(revParseCalls()).toBe(2);
+    expect(localConfigReads()).toBe(2);
+  });
+
+  it('bypasses repoDirsCache when .git is a symlink so chained target swaps cannot reuse stale filters', async () => {
+    const linkedRepo = mkdtempSync(path.join(tmpdir(), 'lingua-git-symlink-'));
+    const realGitDir = path.join(workdir, 'real-git');
+    mkdirSync(realGitDir);
+    writeFileSync(path.join(realGitDir, 'config'), '[core]\n');
+    symlinkSync(realGitDir, path.join(linkedRepo, '.git'));
+    writeFileSync(path.join(linkedRepo, 'foo.js'), '');
+    revParse = () => `${linkedRepo}\n${realGitDir}\n${realGitDir}\n`;
+    try {
+      const { getFileStatus } = await import('../../src/main/git');
+      await getFileStatus(linkedRepo, path.join(linkedRepo, 'foo.js'));
+      await getFileStatus(linkedRepo, path.join(linkedRepo, 'foo.js'));
+      expect(localConfigReads()).toBe(2);
+    } finally {
+      rmSync(linkedRepo, { recursive: true, force: true });
+    }
   });
 
   function mockWatch(): { emit: (event: string, filename: string | null) => void } {

@@ -1,4 +1,6 @@
-import { afterAll, describe, expect, it } from 'vitest';
+import { EventEmitter } from 'node:events';
+import type { Worker } from 'node:worker_threads';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { TypeScriptStripper } from '../../src/main/ipc/typescriptStrip';
 
 // swc backtracks for minutes on this valid TypeScript.
@@ -100,15 +102,139 @@ describe('TypeScriptStripper timeouts', () => {
     await expect(stripper.strip('let b: number = 2;')).resolves.toBeNull();
   });
 
-  it('keeps only the newest waiting request', async () => {
+  it('keeps only the newest waiting request per owner without cancelling another owner', async () => {
     const stripper = new TypeScriptStripper(400);
     try {
-      const stuck = stripper.strip(BACKTRACKING);
-      const older = stripper.strip('let a: number = 1;');
-      const newer = stripper.strip('let b: number = 2;');
-      expect(await older).toBeNull();
+      const stuck = stripper.strip(BACKTRACKING, 1);
+      const olderOwner1 = stripper.strip('let a: number = 1;', 1);
+      const owner2 = stripper.strip('let c: number = 3;', 2);
+      const newerOwner1 = stripper.strip('let b: number = 2;', 1);
+      expect(await olderOwner1).toBeNull();
       expect(await stuck).toBeNull();
-      expect(await newer).toBe('let b         = 2;');
+      expect(await owner2).toBe('let c         = 3;');
+      expect(await newerOwner1).toBe('let b         = 2;');
+    } finally {
+      stripper.dispose();
+    }
+  });
+
+  it('drains waiting requests on cancelOwner and dispose', async () => {
+    class HangingWorker extends EventEmitter {
+      postMessage = vi.fn();
+      unref = vi.fn();
+      terminate = vi.fn().mockResolvedValue(0);
+    }
+    const stripper = new TypeScriptStripper(
+      5_000,
+      () => new HangingWorker() as unknown as Worker
+    );
+    const running = stripper.strip('let a: number = 1;', 1);
+    const pendingOwner2 = stripper.strip('let b: number = 2;', 2);
+    const pendingOwner3 = stripper.strip('let c: number = 3;', 3);
+
+    stripper.cancelOwner(2);
+    await expect(pendingOwner2).resolves.toBeNull();
+
+    stripper.dispose();
+    await expect(pendingOwner3).resolves.toBeNull();
+    await expect(running).resolves.toBeNull();
+  });
+
+  it('opens exponential backoff after 3 consecutive infrastructure failures and drains waiting owners', async () => {
+    let clock = 10_000;
+    let spawns = 0;
+    let healthy = false;
+
+    class ScriptedWorker extends EventEmitter {
+      unref = vi.fn();
+      terminate = vi.fn().mockResolvedValue(0);
+      postMessage = vi.fn(({ id, code }: { id: number; code: string }) => {
+        if (!healthy) {
+          queueMicrotask(() => this.emit('error', new Error('worker crashed')));
+          return;
+        }
+        queueMicrotask(() => {
+          this.emit('online');
+          this.emit('message', { id, js: code.replace(': number', '        ') });
+        });
+      });
+    }
+
+    const stripper = new TypeScriptStripper(
+      400,
+      () => {
+        spawns += 1;
+        return new ScriptedWorker() as unknown as Worker;
+      },
+      () => clock
+    );
+
+    try {
+      // Failure 1 and 2 still spawn fresh threads.
+      await expect(stripper.strip('let a: number = 1;', 1)).resolves.toBeNull();
+      await expect(stripper.strip('let b: number = 2;', 1)).resolves.toBeNull();
+      expect(spawns).toBe(2);
+
+      // Failure 3 activates 2 s cooldown and drains a waiting second window immediately.
+      const failing3 = stripper.strip('let c: number = 3;', 1);
+      const waitingOwner2 = stripper.strip('let d: number = 4;', 2);
+      await expect(failing3).resolves.toBeNull();
+      await expect(waitingOwner2).resolves.toBeNull();
+      expect(spawns).toBe(3);
+
+      // Inside 2 s window: returns null immediately without spawning.
+      clock += 1_500;
+      await expect(stripper.strip('let e: number = 5;', 1)).resolves.toBeNull();
+      expect(spawns).toBe(3);
+
+      // After 2 s window expires: 4th failure doubles cooldown to 4 s.
+      clock += 600;
+      await expect(stripper.strip('let f: number = 6;', 1)).resolves.toBeNull();
+      expect(spawns).toBe(4);
+      clock += 3_500;
+      await expect(stripper.strip('let g: number = 7;', 1)).resolves.toBeNull();
+      expect(spawns).toBe(4);
+
+      // Once healthy after cooldown, backoff resets completely.
+      clock += 600;
+      healthy = true;
+      await expect(stripper.strip('let ok: number = 8;', 1)).resolves.toBe('let ok         = 8;');
+      expect(spawns).toBe(5);
+    } finally {
+      stripper.dispose();
+    }
+  });
+
+  it('does not count post-online timeouts toward global infrastructure backoff', async () => {
+    let clock = 50_000;
+    let spawns = 0;
+
+    class OnlineTimeoutWorker extends EventEmitter {
+      unref = vi.fn();
+      terminate = vi.fn().mockResolvedValue(0);
+      postMessage = vi.fn(({ id, code }: { id: number; code: string }) => {
+        this.emit('online');
+        if (code.includes('HANG')) return;
+        queueMicrotask(() => this.emit('message', { id, js: code }));
+      });
+    }
+
+    const stripper = new TypeScriptStripper(
+      20,
+      () => {
+        spawns += 1;
+        return new OnlineTimeoutWorker() as unknown as Worker;
+      },
+      () => clock
+    );
+
+    try {
+      for (let i = 0; i < 4; i += 1) {
+        await expect(stripper.strip('HANG', 1)).resolves.toBeNull();
+      }
+      // Window 2 must still be served immediately after 4 post-online timeouts in Window 1.
+      await expect(stripper.strip('const ok = 1;', 2)).resolves.toBe('const ok = 1;');
+      expect(spawns).toBe(5);
     } finally {
       stripper.dispose();
     }

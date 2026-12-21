@@ -145,4 +145,60 @@ describe('desktop WebSocket proxy', () => {
     expect(response.kind).toBe('network-error');
     expect(response.errorMessage).toMatch(/HTTP 302/);
   });
+
+  it('preserves leading empty messages and emits exact incremental appended deltas', async () => {
+    const server = createServer();
+    const webSocketServer = new WebSocketServer({ server });
+    webSocketServer.on('connection', (socket) => {
+      socket.send('');
+      socket.send('second');
+      socket.send(Buffer.from([1, 2, 3]), { binary: true });
+      socket.close(1000, 'done');
+    });
+    const port = await listen(server);
+    const appended: Array<string | undefined> = [];
+    const response = await executeWebSocketProxyRequest(
+      { ...request(`ws://127.0.0.1:${port}/socket`), body: { kind: 'text', content: '' } },
+      {
+        allowPrivateHosts: true,
+        onProgress: (next) => appended.push(next.appended),
+      }
+    );
+    webSocketServer.close();
+
+    expect(response.kind).toBe('success');
+    expect(response.body).toBe('\nsecond\n[binary message: 3 bytes]');
+    expect(response.messageCount).toBe(3);
+    expect(appended).toEqual([undefined, '', '\nsecond', '\n[binary message: 3 bytes]']);
+  });
+
+  it('streams hundreds of frames incrementally with intact final body and delta sums', async () => {
+    const server = createServer();
+    const webSocketServer = new WebSocketServer({ server });
+    const frameCount = 300;
+    webSocketServer.on('connection', (socket) => {
+      for (let i = 0; i < frameCount; i += 1) {
+        socket.send(`msg-${i}`);
+      }
+      socket.close(1000, 'done');
+    });
+    const port = await listen(server);
+    let deltaConcat = '';
+    const response = await executeWebSocketProxyRequest(
+      { ...request(`ws://127.0.0.1:${port}/socket`), body: { kind: 'text', content: '' } },
+      {
+        allowPrivateHosts: true,
+        onProgress: (next) => {
+          if (next.appended !== undefined) deltaConcat += next.appended;
+        },
+      }
+    );
+    webSocketServer.close();
+
+    const expected = Array.from({ length: frameCount }, (_, i) => `msg-${i}`).join('\n');
+    expect(response.kind).toBe('success');
+    expect(response.messageCount).toBe(frameCount);
+    expect(response.body).toBe(expected);
+    expect(deltaConcat).toBe(expected);
+  });
 });

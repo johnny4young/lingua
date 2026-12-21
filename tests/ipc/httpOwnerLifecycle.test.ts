@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createBlankHttpRequest } from '../../src/shared/httpWorkspace';
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
-const proxy = vi.hoisted(() => ({ execute: vi.fn() }));
+const proxy = vi.hoisted(() => ({ execute: vi.fn(), executeWs: vi.fn() }));
 
 vi.mock('electron', () => ({
   ipcMain: {
@@ -13,7 +13,7 @@ vi.mock('electron', () => ({
   },
 }));
 vi.mock('../../src/node/httpProxy', () => ({ executeHttpProxyRequest: proxy.execute }));
-vi.mock('../../src/main/httpWebSocket', () => ({ executeWebSocketProxyRequest: vi.fn() }));
+vi.mock('../../src/main/httpWebSocket', () => ({ executeWebSocketProxyRequest: proxy.executeWs }));
 
 class FakeSender extends EventEmitter {
   readonly id = 9;
@@ -34,6 +34,7 @@ beforeEach(async () => {
   vi.resetModules();
   handlers.clear();
   proxy.execute.mockReset();
+  proxy.executeWs.mockReset();
   const { registerHttpHandlers } = await import('../../src/main/ipc/http');
   registerHttpHandlers();
 });
@@ -125,5 +126,76 @@ describe('HTTP IPC owner lifecycle', () => {
       Promise.resolve().then(() => execute?.({ sender }, 'run-8', sseRequest, { ...options, progress: 'full' }))
     ).rejects.toThrow('Invalid progress mode');
     expect(proxy.execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses websocket appended deltas without slicing full body or leaking appended over IPC', async () => {
+    const sender = new FakeSender();
+    const wsRequest = {
+      ...createBlankHttpRequest({ id: 'ws-req', now: '2026-05-26T00:00:00.000Z' }),
+      url: 'wss://api.example.com/socket',
+      transport: 'websocket',
+    };
+    let sliceCalls = 0;
+    const origSlice = String.prototype.slice;
+    const sliceSpy = vi.spyOn(String.prototype, 'slice').mockImplementation(function (this: string, ...args) {
+      sliceCalls += 1;
+      return origSlice.apply(this, args);
+    });
+    try {
+      proxy.executeWs.mockImplementation(async (_request, proxyOptions: {
+        onProgress: (progress: {
+          body: string;
+          sizeBytes: number;
+          messageCount: number;
+          opened: boolean;
+          appended?: string;
+        }) => void;
+      }) => {
+        proxyOptions.onProgress({ body: '', sizeBytes: 0, messageCount: 0, opened: true });
+        let body = '';
+        for (let index = 1; index <= 200; index += 1) {
+          const appended = index > 1 ? `\nframe-${index}` : `frame-${index}`;
+          body += appended;
+          proxyOptions.onProgress({ body, sizeBytes: body.length, messageCount: index, opened: true, appended });
+        }
+        return { kind: 'success' };
+      });
+      await handlers.get('http:execute')?.({ sender }, 'run-ws', wsRequest, { ...options, progress: 'delta' });
+    } finally {
+      sliceSpy.mockRestore();
+    }
+
+    expect(sliceCalls).toBe(0);
+    const payloads = sender.send.mock.calls.map(([, progress]) => progress as Record<string, unknown>);
+    expect(payloads.every(payload => !('appended' in payload))).toBe(true);
+    const expected = Array.from({ length: 200 }, (_, i) => `frame-${i + 1}`).join('\n');
+    expect(payloads.map(payload => payload.body as string).join('')).toBe(expected);
+  });
+
+  it('ignores late onProgress emissions after http:execute settles', async () => {
+    const sender = new FakeSender();
+    let capturedProgress: ((progress: {
+      body: string;
+      sizeBytes: number;
+      messageCount: number;
+      opened: boolean;
+      appended?: string;
+    }) => void) | null = null;
+    proxy.executeWs.mockImplementation(async (_request, proxyOptions: {
+      onProgress: typeof capturedProgress;
+    }) => {
+      capturedProgress = proxyOptions.onProgress;
+      return { kind: 'network-error', errorMessage: 'Request cancelled' };
+    });
+    const wsRequest = {
+      ...createBlankHttpRequest({ id: 'ws-late', now: '2026-05-26T00:00:00.000Z' }),
+      url: 'wss://api.example.com/socket',
+      transport: 'websocket',
+    };
+    await handlers.get('http:execute')?.({ sender }, 'run-late', wsRequest, { ...options, progress: 'delta' });
+    const countBefore = sender.send.mock.calls.length;
+
+    capturedProgress?.({ body: 'late', sizeBytes: 4, messageCount: 1, opened: true, appended: 'late' });
+    expect(sender.send.mock.calls.length).toBe(countBefore);
   });
 });

@@ -91,6 +91,7 @@ export function registerHttpHandlers(): void {
       // response stays authoritative. Delta runs send each appended span once.
       const deltas = options.progress === 'delta';
       let queuedLength = 0;
+      let completed = false;
       let pending: HttpStreamProgress | null = null;
       let throttle: NodeJS.Timeout | null = null;
       const flushProgress = (): void => {
@@ -104,17 +105,29 @@ export function registerHttpHandlers(): void {
         }
       };
       const onProgress = (
-        progress: Omit<HttpStreamProgress, 'runId' | 'requestId' | 'transport'>
+        progress: Omit<HttpStreamProgress, 'runId' | 'requestId' | 'transport'> & {
+          appended?: string;
+        }
       ): void => {
-        let body = progress.body;
+        if (completed) return;
+        const { appended, ...wireProgress } = progress;
+        let body = wireProgress.body;
         if (deltas) {
-          // A body cut back to its message cap ends the run; the shorter text adds nothing.
-          const added = progress.body.length > queuedLength ? progress.body.slice(queuedLength) : '';
-          queuedLength = Math.max(queuedLength, progress.body.length);
-          body = (pending?.body ?? '') + added;
+          if (appended !== undefined) {
+            queuedLength += appended.length;
+            body = (pending?.body ?? '') + appended;
+          } else {
+            // A body cut back to its message cap ends the run; the shorter text adds nothing.
+            const added =
+              wireProgress.body.length > queuedLength
+                ? wireProgress.body.slice(queuedLength)
+                : '';
+            queuedLength = Math.max(queuedLength, wireProgress.body.length);
+            body = (pending?.body ?? '') + added;
+          }
         }
         pending = {
-          ...progress,
+          ...wireProgress,
           body,
           runId,
           requestId: request.id,
@@ -155,7 +168,9 @@ export function registerHttpHandlers(): void {
           ...(request.transport === 'sse' ? { onProgress } : {}),
         });
       } finally {
+        completed = true;
         if (throttle !== null) clearInterval(throttle);
+        throttle = null;
         flushProgress();
         if (activeRuns.get(key) === controller) activeRuns.delete(key);
         stopObservingOwner();
