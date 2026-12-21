@@ -63,7 +63,7 @@ function bridgeFor(configs: Record<string, HostSessionConfig>): SqlDbBridge {
       return { ok: true as const };
     },
     cancel: async () => ({ cancelled: true }),
-  } as unknown as SqlDbBridge;
+  } satisfies Pick<SqlDbBridge, 'execute' | 'fetch' | 'closeRun' | 'cancel'> as unknown as SqlDbBridge;
 }
 
 type Blocking = {
