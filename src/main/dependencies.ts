@@ -57,10 +57,7 @@ import {
   killProcessTree,
 } from './runners/processTree';
 import { resolveNodeCwd } from './node-runner';
-import {
-  getCachedDetectedNodeBinary,
-  withDetectedNodeOnPath,
-} from './runners/nodeToolchain';
+import { withNodeToolchainOnPath } from './runners/nodeToolchain';
 import { hasInstalledScratchpadPackage } from './scratchpadPackages';
 import { SAFE_NPM_PACKAGE_NAME_RE } from '../shared/scratchpadPackages';
 import { trackNativeRunProcess } from './runners/nativeRunLifecycle';
@@ -224,8 +221,6 @@ export interface DependencyInstallBatchInternalOptions
   readonly spawnImpl?: typeof spawn;
   /** Test seam — production always uses `process.platform`. */
   readonly platform?: NodeJS.Platform;
-  /** Optional detected `node` binary whose directory should precede `PATH`. */
-  readonly nodeBinary?: string;
 }
 
 interface NpmInstallSpawnCommand {
@@ -245,13 +240,7 @@ async function resolveFromPath(
   binary: string,
   env: NodeJS.ProcessEnv
 ): Promise<string | null> {
-  let rawPath = '';
-  for (const [key, value] of Object.entries(env)) {
-    if (key.toUpperCase() === 'PATH' && typeof value === 'string' && value.length > 0) {
-      rawPath = value;
-      break;
-    }
-  }
+  const rawPath = typeof env.PATH === 'string' ? env.PATH : '';
   for (const dir of rawPath.split(path.delimiter)) {
     // Empty and relative PATH entries are cwd-relative command lookup in
     // disguise. Only fully-qualified directories can establish that the
@@ -382,16 +371,10 @@ export async function installJsDependencyBatch(
     };
   }
 
-  let env = buildNativeRunnerEnv(
-    combinedAllowlist(NODE_TOOLCHAIN_KEYS, platform),
-    undefined
+  const env = await withNodeToolchainOnPath(
+    buildNativeRunnerEnv(combinedAllowlist(NODE_TOOLCHAIN_KEYS, platform), undefined),
+    { platform }
   );
-  const detectedNode =
-    options.nodeBinary ??
-    (options.platform === undefined ? getCachedDetectedNodeBinary() ?? undefined : undefined);
-  if (detectedNode) {
-    env = withDetectedNodeOnPath(env, detectedNode, platform);
-  }
   if (platform === 'win32') {
     // Defense in depth alongside the absolute-path launcher resolution:
     // tell cmd.exe itself to skip the current directory when resolving

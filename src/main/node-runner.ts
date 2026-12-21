@@ -68,7 +68,6 @@ import { resolveHostExecutable } from './runners/hostExecutable';
 import {
   homeDirForNodeCandidates,
   nodeBinaryCandidates,
-  setCachedDetectedNodeBinary,
 } from './runners/nodeToolchain';
 import type {
   NodeDetectResult,
@@ -244,7 +243,6 @@ export async function detectNode(
   // A failed check is not an answer: drop any earlier one so the next call probes.
   if (cacheable && !signal?.aborted) {
     cachedDetect = result.reason === 'check-failed' ? null : result;
-    setCachedDetectedNodeBinary(cachedDetect?.installed ? cachedDetect.binary : null);
   }
   return result;
 }

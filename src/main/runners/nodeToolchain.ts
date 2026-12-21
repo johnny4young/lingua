@@ -2,6 +2,7 @@ import { access, readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { resolveHostExecutable } from './hostExecutable';
+import { withBinaryDirOnPath } from './toolchainBinary';
 
 const DARWIN_SYSTEM_NODE_FALLBACK_PATHS = [
   '/opt/homebrew/bin/node',
@@ -18,10 +19,6 @@ const LINUX_SYSTEM_NODE_FALLBACK_PATHS = [
   '/opt/node/bin/node',
   '/opt/nodejs/bin/node',
 ] as const;
-
-const WINDOWS_DRIVE_OR_UNC_RE = /^[A-Za-z]:[\\/]|^\\\\/;
-
-let cachedDetectedNodeBinary: string | null = null;
 
 function envValue(
   key: string,
@@ -295,141 +292,44 @@ export async function nodeBinaryCandidates(
   return unique.filter((_candidate, index) => existing[index] === true);
 }
 
-function isQualifiedNodeBinaryForPlatform(
-  candidate: string,
-  platform: NodeJS.Platform
-): boolean {
-  if (!candidate) return false;
-  if (platform === 'win32') {
-    return (
-      WINDOWS_DRIVE_OR_UNC_RE.test(candidate) ||
-      (process.platform !== 'win32' && path.posix.isAbsolute(candidate))
-    );
-  }
-  return path.posix.isAbsolute(candidate);
-}
-
-export function setCachedDetectedNodeBinary(binary: string | null | undefined): void {
-  cachedDetectedNodeBinary =
-    typeof binary === 'string' && isQualifiedNodeBinaryForPlatform(binary, process.platform)
-      ? binary
-      : null;
-}
-
-export function getCachedDetectedNodeBinary(): string | null {
-  return cachedDetectedNodeBinary;
-}
-
-/**
- * Prepend the directory of a detected `node` binary onto `env`'s `PATH`/`Path`
- * without introducing duplicate case-insensitive `PATH` keys or relative entries.
- */
-export function withDetectedNodeOnPath(
-  env: NodeJS.ProcessEnv,
-  nodeBinary: string,
-  platform: NodeJS.Platform = process.platform
-): NodeJS.ProcessEnv {
-  if (!isQualifiedNodeBinaryForPlatform(nodeBinary, platform)) return env;
-  const isWinPath = WINDOWS_DRIVE_OR_UNC_RE.test(nodeBinary);
-  const pathMod = isWinPath ? path.win32 : path.posix;
-  const dir = pathMod.dirname(nodeBinary);
-  if (isWinPath ? !WINDOWS_DRIVE_OR_UNC_RE.test(dir) : !path.posix.isAbsolute(dir)) {
-    return env;
-  }
-  const delimiter = isWinPath ? ';' : path.delimiter;
-  const pathKeys = Object.keys(env).filter((name) => name.toUpperCase() === 'PATH');
-  const primaryKey =
-    platform === 'win32'
-      ? (pathKeys.find((name) => typeof env[name] === 'string' && env[name]!.length > 0) ??
-        pathKeys[0] ??
-        'PATH')
-      : 'PATH';
-  const raw =
-    platform === 'win32'
-      ? (env[primaryKey] ?? '')
-      : (env.PATH ?? '');
-  const parts = raw.split(delimiter).filter(Boolean);
-  const hasDir =
-    platform === 'win32'
-      ? parts.some((part) => part.toLowerCase() === dir.toLowerCase())
-      : parts.includes(dir);
-  const nextValue = hasDir ? parts.join(delimiter) : [dir, ...parts].join(delimiter);
-  const nextEnv: NodeJS.ProcessEnv = { ...env };
-  if (platform === 'win32') {
-    for (const key of pathKeys) {
-      if (key !== primaryKey) delete nextEnv[key];
-    }
-  }
-  nextEnv[primaryKey] = nextValue;
-  return nextEnv;
-}
-
-async function hasNodeAndNpmInBinaryDir(
+async function hasNodeAndNpmBeside(
   nodeBinary: string,
   platform: NodeJS.Platform,
-  pathext?: string
+  pathext: string | undefined
 ): Promise<boolean> {
-  if (!isQualifiedNodeBinaryForPlatform(nodeBinary, platform)) return false;
-  const isWinPath = WINDOWS_DRIVE_OR_UNC_RE.test(nodeBinary);
-  const dir = (isWinPath ? path.win32 : path.posix).dirname(nodeBinary);
-  const isolatedEnv: NodeJS.ProcessEnv = {
-    PATH: dir,
-    ...(typeof pathext === 'string' ? { PATHEXT: pathext } : {}),
-  };
-  const [hasNode, hasNpm] = await Promise.all([
+  const dir = (platform === 'win32' ? path.win32 : path.posix).dirname(nodeBinary);
+  const isolatedEnv: NodeJS.ProcessEnv = { PATH: dir, ...(pathext ? { PATHEXT: pathext } : {}) };
+  const [node, npm] = await Promise.all([
     resolveHostExecutable(['node'], isolatedEnv, platform),
     resolveHostExecutable(['npm'], isolatedEnv, platform),
   ]);
-  return hasNode !== null && hasNpm !== null;
+  return node !== null && npm !== null;
 }
 
 /**
- * Locate the detected Node binary so `npm install` can prepend its sibling
- * toolchain directory onto `PATH` without spawning a version probe child.
+ * A GUI launch can miss the version manager's PATH, and npm's launcher needs
+ * `node` beside it, so prepend the first install folder holding both.
  */
-export async function resolveNodeBinaryForNpm(options: {
-  env: NodeJS.ProcessEnv;
-  platform?: NodeJS.Platform;
-  hostEnv?: NodeJS.ProcessEnv;
-}): Promise<string | null> {
+export async function withNodeToolchainOnPath(
+  env: NodeJS.ProcessEnv,
+  options: { platform?: NodeJS.Platform; hostEnv?: NodeJS.ProcessEnv } = {}
+): Promise<NodeJS.ProcessEnv> {
   const platform = options.platform ?? process.platform;
-  const explicitHostEnv = options.hostEnv !== undefined;
-  if (
-    (await resolveHostExecutable(['npm'], options.env, platform)) &&
-    (await resolveHostExecutable(['node'], options.env, platform))
-  ) {
-    return null;
-  }
-  const pathext =
-    typeof options.env.PATHEXT === 'string'
-      ? options.env.PATHEXT
-      : typeof options.hostEnv?.PATHEXT === 'string'
-        ? options.hostEnv.PATHEXT
-        : undefined;
-  if (!explicitHostEnv && platform === process.platform) {
-    const cached = getCachedDetectedNodeBinary();
-    if (cached && (await hasNodeAndNpmInBinaryDir(cached, platform, pathext))) {
-      return cached;
-    }
-  }
-  const mergedLookupSource = options.hostEnv
-    ? { ...options.env, ...options.hostEnv }
-    : options.env;
+  const [npm, node] = await Promise.all([
+    resolveHostExecutable(['npm'], env, platform),
+    resolveHostExecutable(['node'], env, platform),
+  ]);
+  if (npm !== null && node !== null) return env;
   const lookupEnv: Record<string, string> = {};
-  for (const [key, value] of Object.entries(mergedLookupSource)) {
+  for (const [key, value] of Object.entries({ ...env, ...options.hostEnv })) {
     if (typeof value === 'string') lookupEnv[key] = value;
   }
-  const fallbackToHost = !explicitHostEnv && platform === process.platform;
-  const candidates = await nodeBinaryCandidates(
-    lookupEnv,
-    undefined,
-    platform,
-    fallbackToHost
-  );
-  for (const candidate of candidates) {
-    if (await hasNodeAndNpmInBinaryDir(candidate, platform, pathext)) {
-      return candidate;
+  const fallbackToHost = options.hostEnv === undefined && platform === process.platform;
+  const pathext = lookupEnv.PATHEXT;
+  for (const candidate of await nodeBinaryCandidates(lookupEnv, undefined, platform, fallbackToHost)) {
+    if (await hasNodeAndNpmBeside(candidate, platform, pathext)) {
+      return withBinaryDirOnPath(env, candidate, platform);
     }
   }
-  return null;
+  return env;
 }

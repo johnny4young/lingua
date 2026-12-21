@@ -175,27 +175,34 @@ describe('scratchpad npm failure reasons', () => {
     });
   });
 
-  it('finds npm in the detected Node manager directory when base PATH lacks npm', async () => {
+  it('puts the first version-manager folder holding both node and npm on PATH', async () => {
     const userDataDir = tempUserData();
     const fakeHome = path.join(userDataDir, 'home');
-    const voltaBin = path.join(fakeHome, '.volta', 'bin');
-    await mkdir(voltaBin, { recursive: true });
-    await writeFile(path.join(voltaBin, 'node'), '', { mode: 0o755 });
-    await writeFile(path.join(voltaBin, 'npm'), '', { mode: 0o755 });
+    const npmOnlyBin = path.join(userDataDir, 'npm-only');
+    const nodeOnlyVoltaBin = path.join(fakeHome, '.volta', 'bin');
+    const fnmBin = path.join(fakeHome, '.local', 'share', 'fnm', 'aliases', 'default', 'bin');
+    for (const [dir, names] of [
+      [npmOnlyBin, ['npm']],
+      [nodeOnlyVoltaBin, ['node']],
+      [fnmBin, ['node', 'npm']],
+    ] as const) {
+      await mkdir(dir, { recursive: true });
+      for (const name of names) await writeFile(path.join(dir, name), '', { mode: 0o755 });
+    }
     const calls: SpawnCall[] = [];
 
     const result = await installScratchpadPackages(['dayjs'], {
       userDataDir,
       platform: 'darwin',
-      hostEnv: { PATH: '/nonexistent-sys-bin', HOME: fakeHome },
+      hostEnv: { PATH: npmOnlyBin, HOME: fakeHome },
       spawnImpl: fakeSpawn(calls),
     });
 
     expect(result.ok).toBe(true);
     expect(calls).toHaveLength(1);
-    expect(calls[0]!.command).toBe(path.join(voltaBin, 'npm'));
+    expect(calls[0]!.command).toBe(path.join(fnmBin, 'npm'));
     expect((calls[0]!.options.env as NodeJS.ProcessEnv).PATH?.split(path.delimiter)[0]).toBe(
-      voltaBin
+      fnmBin
     );
   });
 

@@ -185,14 +185,16 @@ describe('installJsDependencyBatch', () => {
 
   it('installs from nested source files when package.json exists without node_modules and prepends detected Node dir onto PATH', async () => {
     const nested = path.join(workdir, 'src', 'features');
-    const nodeBinDir = path.join(workdir, 'fnm-node-bin');
+    const fakeHome = path.join(workdir, 'home');
+    const nodeBinDir = path.join(fakeHome, '.volta', 'bin');
     await mkdir(nested, { recursive: true });
     await mkdir(nodeBinDir, { recursive: true });
     await writeFile(path.join(workdir, 'package.json'), '{"name":"fresh-app"}');
-    const detectedNode = path.join(nodeBinDir, 'node');
-    await writeFile(detectedNode, '', { mode: 0o755 });
+    await writeFile(path.join(nodeBinDir, 'node'), '', { mode: 0o755 });
     await writeFile(path.join(nodeBinDir, 'npm'), '', { mode: 0o755 });
-    vi.stubEnv('PATH', '/usr/bin');
+    vi.stubEnv('PATH', path.join(workdir, 'no-such-bin'));
+    vi.stubEnv('HOME', fakeHome);
+    vi.stubEnv('VOLTA_HOME', '');
 
     const child = createChild();
     const spawnSpy = spawnSpyReturning(child);
@@ -203,9 +205,7 @@ describe('installJsDependencyBatch', () => {
       runId: 'r-fresh-fnm',
       filePath: path.join(nested, 'entry.ts'),
       specifiers: ['zod'],
-      nodeBinary: detectedNode,
       spawnImpl: spawnSpy as never,
-      platform: 'darwin',
     });
     await vi.waitFor(() => expect(spawnSpy).toHaveBeenCalledTimes(1));
     const [, , opts] = spawnSpy.mock.calls[0]!;
