@@ -175,6 +175,8 @@ remove it to get the pipeline's answer.
 Released desktop builds register the `lingua://` protocol and handle these entry points:
 
 - `lingua://open?file=/absolute/path/to/file.ts`
+- `lingua://capsule?file=/absolute/path/to/run.capsule.json`
+- `lingua://project?path=/absolute/path/to/project`
 - `lingua://new?lang=python`
 - `lingua://snippet?id=snippet-123`
 - `lingua://license?token=<license token>`
@@ -182,6 +184,9 @@ Released desktop builds register the `lingua://` protocol and handle these entry
 Notes:
 
 - `open` reuses an already-open tab when the target file is open, otherwise it opens the file from disk.
+- `capsule` loads the Run Capsule into the confirm-first import preview; nothing is imported until you confirm.
+- `project` opens the folder as the active project.
+- `open`, `capsule` and `project` only reach files and folders Lingua Desktop has already approved; other paths are ignored. `lingua open <path>` in the CLI builds these links.
 - `new` creates a fresh tab using the same starter content as the language tiles under **New** on Start.
 - `snippet` opens the Snippet Library and focuses the matching saved snippet when that id exists locally.
 - `license` is the button in trial, education, and recovery emails. It opens Settings → Account with the token already in the paste field; nothing is applied until you click **Apply**. Links whose token is not a two-part base64url value are ignored.
