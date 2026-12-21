@@ -48,8 +48,8 @@ try {
   results.push({ scenario: 'unicode-both-pipes', kind: captured.kind,
     stdoutBytes: Buffer.byteLength(captured.stdout), stderrBytes: Buffer.byteLength(captured.stderr) });
 
-  // The sentinel is written after stdout crosses its capture cap, so its
-  // presence proves the child is still alive. Stop uses normal IPC.
+  // The child writes the sentinel once its stdout is flushed, which needs main
+  // to have read past the capture cap. It then idles until Stop, over normal IPC.
   const readyPath = path.join(profile, 'unicode-stop-ready');
   const stopRun = page.evaluate(source => window.lingua.node.run(source, {
     runId: 'unicode-stop', timeoutMs: 15_000,

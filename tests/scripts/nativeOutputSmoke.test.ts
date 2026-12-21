@@ -40,6 +40,10 @@ describe('native output app smoke assertions', () => {
     expect(stopFixture).toContain('process.stdout.write(text, () => {');
     expect(stopFixture).toContain('process.stderr.write("READY\\n", () => require("node:fs").writeFileSync("/tmp/ready", ""))');
   });
+  it('overshoots the cap by more than a pipe buffer so readiness implies clipping', () => {
+    const copies = Number(/\.repeat\((\d+)\)/u.exec(unicodeFixture('/tmp/ready'))?.[1]);
+    expect(copies * Buffer.byteLength('漢😀')).toBeGreaterThanOrEqual(2 * nativeOutputCap);
+  });
   it('uses the product budget instead of allowing a stale smoke-only cap', () => {
     const source = readFileSync(resolve(__dirname, '../../src/shared/runnerLimits.ts'), 'utf8');
     expect(source).toContain('MAX_NATIVE_STDERR_BYTES = 1024 * 1024');
