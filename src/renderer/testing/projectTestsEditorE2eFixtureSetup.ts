@@ -127,6 +127,12 @@ export function prepareProjectTestsEditorE2eFixture(): void {
         if (!file) throw new Error('ENOENT');
         return file.now;
       },
+      readBytes: async (id: RootId, relativePath: RelativePath) => {
+        if (!ours(id)) return original.fs.readBytes(id, relativePath);
+        const file = FILES[relativePath];
+        if (!file) throw new Error('ENOENT');
+        return new TextEncoder().encode(file.now);
+      },
     },
     git: {
       detect: async () => ({ installed: true, repoRoot: rootPath, branch: 'main' }),

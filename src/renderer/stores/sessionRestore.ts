@@ -15,7 +15,11 @@ import { resolveFileLanguageOrPlaintext } from '../utils/language';
 import { coerceRuntimeMode } from '../../shared/runtimeModes';
 import { isWorkerRunnerLanguage } from '../../shared/languageFamilies';
 import type { RelativePath, RootId } from '../../shared/fs/brandedIds';
-import { computeContentHash } from '../../shared/contentHash';
+import { asRootId } from '../../shared/fs/brandedIds';
+import type { FileTab } from '../types/editor';
+import { readTextAndDiskHash } from '../utils/fileDiskRead';
+import { sameDisplayFilePath } from '../utils/filePath';
+import { workflowModeForNewTab, workflowModeForRestoredTab } from './editorModeHelpers';
 import { MAX_INPUT_ARGS_PER_SET, sanitizeInputSets } from './editorTabUtils';
 import { loadLastAnswer } from './tabLastAnswer';
 import {
@@ -79,6 +83,26 @@ export async function restoreSavedSession(options: { only?: number }): Promise<v
   // (so an active legacy duplicate still focuses the right tab).
   const savedIndexToRestoredId: Array<string | null> = [];
 
+  const isAppend = () =>
+    only !== undefined ||
+    pendingSnapshot?.partial === true ||
+    useEditorStore.getState().tabs.length > 0;
+  const claimedOpenTabIds = new Set<string>(pendingSnapshot?.restoredTabIds ?? []);
+  const claimOpenTab = (predicate: (tab: FileTab) => boolean): FileTab | undefined => {
+    if (!isAppend()) return undefined;
+    const match = useEditorStore
+      .getState()
+      .tabs.find(tab => !claimedOpenTabIds.has(tab.id) && predicate(tab));
+    if (match) claimedOpenTabIds.add(match.id);
+    return match;
+  };
+  const matchesNotebook = (tab: FileTab, saved: (typeof savedTabs)[number]) =>
+    tab.kind === 'notebook' &&
+    ((typeof saved.notebookTabId === 'string' &&
+      saved.notebookTabId.length > 0 &&
+      tab.id === saved.notebookTabId) ||
+      sameDisplayFilePath(tab.filePath, saved.filePath));
+
   for (let savedIdx = 0; savedIdx < savedTabs.length; savedIdx += 1) {
     const saved = savedTabs[savedIdx]!;
     let content = saved.content;
@@ -86,30 +110,77 @@ export async function restoreSavedSession(options: { only?: number }): Promise<v
     let rootId: RootId | undefined;
     let relativePath: RelativePath | undefined;
     let diskHash: string | null | undefined;
+    let rawNotebookDiskHash: string | undefined;
+    let restoredFilePath = saved.filePath;
     const restoredLastAnswer = sanitizeLastAnswer(saved.lastAnswer);
     const lastAnswerField = restoredLastAnswer ? { lastAnswer: restoredLastAnswer } : {};
 
-    if (saved.filePath) {
+    if (saved.kind === 'notebook') {
+      const openNotebook = claimOpenTab(tab => matchesNotebook(tab, saved));
+      if (openNotebook) {
+        savedIndexToRestoredId.push(openNotebook.id);
+        continue;
+      }
+    } else if (saved.filePath) {
+      const openDiskTab = claimOpenTab(
+        tab => tab.kind !== 'notebook' && sameDisplayFilePath(tab.filePath, saved.filePath)
+      );
+      if (openDiskTab) {
+        if (typeof saved.dirtyContent !== 'string' || openDiskTab.content === saved.dirtyContent) {
+          savedIndexToRestoredId.push(openDiskTab.id);
+          continue;
+        }
+        // Preserve unsaved crash/quit drafts when the user opened the clean file first.
+        if (!openDiskTab.isDirty && window.lingua?.platform !== 'web') {
+          const recoveredDiskHash =
+            typeof saved.diskHash === 'string' ? saved.diskHash : undefined;
+          useEditorStore.setState(state => ({
+            tabs: state.tabs.map(tab =>
+              tab.id === openDiskTab.id
+                ? {
+                    ...tab,
+                    content: saved.dirtyContent!,
+                    isDirty: true,
+                    diskHash: recoveredDiskHash,
+                  }
+                : tab
+            ),
+          }));
+          savedIndexToRestoredId.push(openDiskTab.id);
+          continue;
+        }
+        // Live tab already carries different unsaved edits (or web synthetic '/name'):
+        // detach the recovered draft into its own dirty tab so neither draft is lost.
+        restoredFilePath = undefined;
+        content = saved.dirtyContent;
+        restoredIsDirty = true;
+      }
+    }
+
+    if (restoredFilePath) {
       // re-mint a single-file capability for the
       // persisted tab. If the mint fails (path no longer exists,
       // denied, or not approved), fall through with empty content
       // so the user does not lose the tab outright.
       let diskContent: string | null = null;
       try {
-        const reopen = await window.lingua.fs.reopenFile(saved.filePath);
+        const reopen = await window.lingua.fs.reopenFile(restoredFilePath);
         if (reopen.ok) {
           rootId = reopen.rootId;
           relativePath = reopen.fileRelativePath;
-          diskContent = await window.lingua.fs.read(rootId, relativePath);
+          const diskRead = await readTextAndDiskHash(rootId, relativePath);
+          diskContent = diskRead.content;
           content = diskContent;
-          if (saved.kind !== 'notebook') {
-            diskHash = await computeContentHash(diskContent);
+          if (saved.kind === 'notebook') {
+            rawNotebookDiskHash = diskRead.diskHash;
+          } else {
+            diskHash = diskRead.diskHash;
           }
         } else {
           // Name the denylist refusal so a restored tab whose
           // file now sits in a protected family explains itself.
           if (reopen.error === 'blocked') {
-            void notifyBlockedPath(saved.filePath);
+            void notifyBlockedPath(restoredFilePath);
           }
           content = `// File not found: ${saved.name}\n`;
         }
@@ -129,8 +200,8 @@ export async function restoreSavedSession(options: { only?: number }): Promise<v
     const language =
       saved.kind === 'notebook'
         ? saved.language
-        : saved.filePath
-          ? resolveFileLanguageOrPlaintext(saved.filePath)
+        : restoredFilePath
+          ? resolveFileLanguageOrPlaintext(restoredFilePath)
           : saved.language;
 
     // Restore the runtime mode for JS/TS
@@ -264,15 +335,56 @@ export async function restoreSavedSession(options: { only?: number }): Promise<v
       continue;
     }
 
+    if (!restoredFilePath && !restoredAsNotebook) {
+      const expectedWorkflowMode =
+        saved.workflowMode === undefined
+          ? workflowModeForNewTab(language)
+          : workflowModeForRestoredTab(language, saved.workflowMode);
+      const openScratchTab = claimOpenTab(tab => {
+        if (tab.filePath || tab.kind || tab.name !== saved.name || tab.language !== language) {
+          return false;
+        }
+        if (tab.content !== content) return false;
+        if ((tab.recipeBindingId ?? undefined) !== restoredRecipeBindingId) return false;
+        if ((tab.stdinBuffer ?? undefined) !== restoredStdinBuffer) return false;
+        if ((tab.activeInputSetId ?? undefined) !== restoredActiveInputSetId) return false;
+        if (coerceRuntimeMode(tab.runtimeMode, language) !== restoredRuntimeMode) return false;
+        if ((tab.workflowMode ?? workflowModeForNewTab(language)) !== expectedWorkflowMode) {
+          return false;
+        }
+        if (JSON.stringify(tab.inputSets ?? []) !== JSON.stringify(restoredInputSets)) {
+          return false;
+        }
+        if (JSON.stringify(tab.inputArgs ?? []) !== JSON.stringify(restoredInputArgs)) {
+          return false;
+        }
+        if (JSON.stringify(tab.lastAnswer ?? null) !== JSON.stringify(restoredLastAnswer ?? null)) {
+          return false;
+        }
+        return true;
+      });
+      if (openScratchTab) {
+        savedIndexToRestoredId.push(openScratchTab.id);
+        continue;
+      }
+    }
+
     const restoredId = restoredAsNotebook ? saved.notebookTabId! : crypto.randomUUID();
     let notebookDocumentHash = saved.notebookDocumentHash;
     if (restoredAsNotebook) {
       const { restoreNotebookDocument } = await import('./notebookDocumentRecovery');
+      const lateOpenNotebook = claimOpenTab(tab => matchesNotebook(tab, saved));
+      if (lateOpenNotebook) {
+        if (rootId) void window.lingua?.fs?.revokeRoot?.(asRootId(rootId)).catch(() => {});
+        savedIndexToRestoredId.push(lateOpenNotebook.id);
+        continue;
+      }
       const recovered = await restoreNotebookDocument(
         restoredId,
         saved,
         Boolean(rootId),
-        content
+        content,
+        rawNotebookDiskHash
       );
       content = recovered.content;
       notebookDocumentHash = recovered.notebookDocumentHash;
@@ -283,7 +395,7 @@ export async function restoreSavedSession(options: { only?: number }): Promise<v
       name: saved.name,
       language,
       content,
-      filePath: saved.filePath,
+      filePath: restoredFilePath,
       rootId,
       relativePath,
       ...(restoredRuntimeMode !== null ? { runtimeMode: restoredRuntimeMode } : {}),
@@ -318,15 +430,19 @@ export async function restoreSavedSession(options: { only?: number }): Promise<v
       : null;
   dropRestorePrompt();
   // The prompt can show after a tab opened, so a full restore keeps open tabs too.
-  const append = only !== undefined || pendingSnapshot?.partial === true || useEditorStore.getState().tabs.length > 0;
-  useEditorStore.getState().restoreTabs(restored, activeId, { append });
+  const shouldAppend = isAppend();
+  useEditorStore.getState().restoreTabs(restored, activeId, { append: shouldAppend });
+  const survivingIds = new Set(useEditorStore.getState().tabs.map(tab => tab.id));
   const recipeStore = useRecipeStore.getState();
   for (const tab of restored) {
-    if (tab.recipeBindingId !== undefined) {
+    if (tab.recipeBindingId !== undefined && survivingIds.has(tab.id)) {
       recipeStore.bindRecipeToTab(tab.id, tab.recipeBindingId);
     }
   }
-  const activeRestoredTab = restored.find(tab => tab.id === activeId);
+  const resolvedActiveId = useEditorStore.getState().activeTabId;
+  const activeRestoredTab = restored.find(
+    tab => tab.id === resolvedActiveId && survivingIds.has(tab.id)
+  );
   if (activeRestoredTab?.recipeBindingId !== undefined) {
     useUIStore.getState().openBottomPanel('recipe');
   }
@@ -336,7 +452,15 @@ export async function restoreSavedSession(options: { only?: number }): Promise<v
     const rest = pendingSnapshot.savedTabs.filter((_, index) => index !== only);
     const active = pendingSnapshot.savedActiveIndex;
     const restActive = active === only ? Math.min(only, rest.length - 1) : active > only ? active - 1 : active;
-    setPendingSessionRestoreSnapshot(rest.length > 0 ? { savedTabs: rest, savedActiveIndex: restActive, partial: true } : null);
+    const restoredTabIds = [
+      ...(pendingSnapshot.restoredTabIds ?? []),
+      ...savedIndexToRestoredId.filter((id): id is string => id !== null && survivingIds.has(id)),
+    ];
+    setPendingSessionRestoreSnapshot(
+      rest.length > 0
+        ? { savedTabs: rest, savedActiveIndex: restActive, partial: true, restoredTabIds }
+        : null
+    );
   } else if (pendingSnapshot) {
     clearPendingSessionRestoreSnapshot();
   }

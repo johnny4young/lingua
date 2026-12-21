@@ -1,5 +1,6 @@
 /** Core picker, capability, dialog, and file-operation IPC handlers. */
 
+import { createHash } from 'node:crypto';
 import { BrowserWindow, dialog, shell } from 'electron';
 import {
   lstat,
@@ -29,8 +30,8 @@ import {
 } from '../projectCapabilities';
 import { validatedHandle } from '../typedHandle';
 import {
-  hasApprovedFile,
-  hasApprovedRoot,
+  approvedFileRealParent,
+  approvedRootRealPath,
   rememberApprovedFile,
   rememberApprovedRoot,
 } from './fsApprovals';
@@ -113,9 +114,9 @@ export function registerFileOperationHandlers(): void {
       revokeRoot(rootId);
       throw new CapabilityError(resolution.error);
     }
-    let content: string;
+    let rawBytes: Buffer;
     try {
-      content = await readFile(resolution.absolutePath, 'utf-8');
+      rawBytes = await readFile(resolution.absolutePath);
     } catch (error) {
       revokeRoot(rootId);
       throw error;
@@ -126,7 +127,8 @@ export function registerFileOperationHandlers(): void {
       rootId,
       rootPath,
       fileRelativePath,
-      content,
+      content: rawBytes.toString('utf-8'),
+      diskHash: createHash('sha256').update(rawBytes).digest('hex'),
       fileName: fileRelativePath,
     } as const;
   });
@@ -175,7 +177,8 @@ export function registerFileOperationHandlers(): void {
     if (isPathBlocked(absolutePath, 'read')) {
       return { ok: false, error: 'blocked' } as const;
     }
-    if (!(await hasApprovedRoot(absolutePath))) {
+    const realRootPath = await approvedRootRealPath(absolutePath);
+    if (!realRootPath) {
       return { ok: false, error: 'not-approved' } as const;
     }
     // `stat` already throws ENOENT / ENOTDIR on missing paths, so a
@@ -190,7 +193,8 @@ export function registerFileOperationHandlers(): void {
     if (!info.isDirectory()) {
       return { ok: false, error: 'not-a-directory' } as const;
     }
-    const { rootId, rootPath } = mintRootCapability(absolutePath);
+    // Pin the real root the approval check resolved, so a symlink swapped after it cannot move the grant.
+    const { rootId, rootPath } = mintRootCapability(absolutePath, realRootPath);
     const verification = await resolveCapabilityPath(rootId, '', 'read');
     if (!verification.ok) {
       revokeRoot(rootId);
@@ -212,7 +216,8 @@ export function registerFileOperationHandlers(): void {
     if (isPathBlocked(absolutePath, 'read')) {
       return { ok: false, error: 'blocked' } as const;
     }
-    if (!(await hasApprovedFile(absolutePath))) {
+    const realParentPath = await approvedFileRealParent(absolutePath);
+    if (!realParentPath) {
       return { ok: false, error: 'not-approved' } as const;
     }
 
@@ -226,7 +231,7 @@ export function registerFileOperationHandlers(): void {
       return { ok: false, error: 'not-a-file' } as const;
     }
 
-    const { rootId, rootPath, fileRelativePath } = mintFileCapability(absolutePath);
+    const { rootId, rootPath, fileRelativePath } = mintFileCapability(absolutePath, realParentPath);
     const verification = await resolveCapabilityPath(rootId, fileRelativePath, 'read');
     if (!verification.ok) {
       revokeRoot(rootId);

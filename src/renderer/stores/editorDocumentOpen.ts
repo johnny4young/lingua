@@ -11,7 +11,7 @@ import type { EditorGet, EditorSet } from './editorStoreContext';
 import { runtimeModeForNewTab, workflowModeForNewTab } from './editorModeHelpers';
 import { budgetedTabCount } from './editorTabUtils';
 import { asRelativePath, asRootId } from '../../shared/fs/brandedIds';
-import { computeContentHash } from '../../shared/contentHash';
+import { readTextAndDiskHash } from '../utils/fileDiskRead';
 import { notifyBlockedFamily } from '../utils/blockedPath';
 
 /** Capability-backed file opens load only on explicit user or navigation gestures. */
@@ -52,13 +52,18 @@ export function createDocumentOpenActions(
         });
         return;
       }
-      const content = await window.lingua.fs.read(asRootId(rootId), asRelativePath(relativePath));
+      const { content, diskHash: rawDiskHash } = await readTextAndDiskHash(
+        asRootId(rootId),
+        asRelativePath(relativePath)
+      );
       if (stillCurrent && !stillCurrent()) return;
       const documents = isNotebook ? await import('./notebookDocumentOpen') : null;
-      const prepared = documents ? await documents.prepareNotebookDocument(content) : null;
+      const prepared = documents
+        ? await documents.prepareNotebookDocument(content, rawDiskHash)
+        : null;
       if (stillCurrent && !stillCurrent()) return;
       if (isNotebook && !prepared) return;
-      const diskHash = isNotebook ? undefined : await computeContentHash(content);
+      const diskHash = isNotebook ? undefined : rawDiskHash;
       if (stillCurrent && !stillCurrent()) return;
       const filePath = displayPath ?? relativePath;
 
@@ -113,7 +118,9 @@ export function createDocumentOpenActions(
       }
       const isNotebook = result.fileName.toLowerCase().endsWith('.linguanb');
       const documents = isNotebook ? await import('./notebookDocumentOpen') : null;
-      const prepared = documents ? await documents.prepareNotebookDocument(result.content) : null;
+      const prepared = documents
+        ? await documents.prepareNotebookDocument(result.content, result.diskHash)
+        : null;
       if (isNotebook && (!prepared || !isEntitled(currentEffectiveTier(), 'NOTEBOOK_MODE'))) {
         await window.lingua.fs.revokeRoot(result.rootId).catch(() => {});
         if (prepared)
@@ -151,7 +158,20 @@ export function createDocumentOpenActions(
         return;
       }
 
-      const diskHash = isNotebook ? undefined : await computeContentHash(result.content);
+      const diskHash = isNotebook
+        ? undefined
+        : (result.diskHash ??
+          (
+            await readTextAndDiskHash(
+              result.rootId,
+              result.fileRelativePath
+            ).catch(async () => ({
+              content: result.content,
+              diskHash: await (await import('../../shared/contentHash')).computeContentHash(
+                result.content
+              ),
+            }))
+          ).diskHash);
       const tabsAfterHash = get().tabs;
       const existingAfterHash = tabsAfterHash.find(
         t =>

@@ -577,6 +577,286 @@ describe('sessionStore', () => {
     expect(useEditorStore.getState().tabs.map(tab => tab.name)).toEqual(['only.js']);
   });
 
+  it('reuses already-open disk, notebook, workspace, and matching scratch tabs on append restore without duplicating them', async () => {
+    const { useNotebookStore } = await import('@/stores/notebookStore');
+    useNotebookStore.getState().createNotebookForTab('nb-open', 'Open Notebook', 'javascript');
+    useEditorStore.setState({
+      tabs: [
+        {
+          id: 'disk-open',
+          name: 'hello.js',
+          language: 'javascript',
+          content: 'console.log("live")',
+          isDirty: false,
+          filePath: '/path/hello.js',
+          rootId: 'root-open',
+          relativePath: 'hello.js',
+        },
+        {
+          id: 'nb-open',
+          kind: 'notebook',
+          name: 'Open Notebook.linguanb',
+          language: 'javascript',
+          content: '{}',
+          isDirty: false,
+          filePath: '/path/open.linguanb',
+        },
+        {
+          id: SQL_WORKSPACE_TAB_ID,
+          kind: 'sql',
+          name: 'SQL',
+          language: 'sql',
+          content: '',
+          isDirty: false,
+        },
+        {
+          id: 'scratch-open',
+          name: 'untitled.js',
+          language: 'javascript',
+          content: 'const x = 1;',
+          isDirty: true,
+        },
+      ],
+      activeTabId: 'disk-open',
+    });
+
+    useSessionStore.setState({
+      savedTabs: [
+        {
+          name: 'hello.js',
+          language: 'javascript',
+          content: '',
+          filePath: '/path/hello.js',
+        },
+        {
+          kind: 'notebook',
+          notebookTabId: 'nb-open',
+          name: 'Open Notebook.linguanb',
+          language: 'javascript',
+          content: '{}',
+          filePath: '/path/open.linguanb',
+        },
+        {
+          kind: 'sql',
+          workspaceTabId: SQL_WORKSPACE_TAB_ID,
+          name: 'SQL',
+          language: 'sql',
+          content: '',
+        },
+        {
+          name: 'untitled.js',
+          language: 'javascript',
+          content: 'const x = 1;',
+        },
+        {
+          name: 'untitled.js',
+          language: 'javascript',
+          content: 'const x = 1;',
+        },
+        {
+          name: 'fresh.py',
+          language: 'python',
+          content: 'print(2)',
+        },
+      ],
+      savedActiveIndex: 3,
+    });
+
+    await useSessionStore.getState().restoreSession();
+
+    const { tabs, activeTabId } = useEditorStore.getState();
+    expect(window.lingua.fs.reopenFile).not.toHaveBeenCalled();
+    expect(tabs.map(tab => tab.name)).toEqual([
+      'hello.js',
+      'Open Notebook.linguanb',
+      'SQL',
+      'untitled.js',
+      'untitled.js',
+      'fresh.py',
+    ]);
+    // Active index 3 pointed to the first matching scratch tab, which remaps to scratch-open.
+    expect(activeTabId).toBe('scratch-open');
+    useNotebookStore.getState().disposeNotebookForTab('nb-open');
+  });
+
+  it('revokes a race-dropped private rootId in restoreTabs and preserves activeTabId when activeId is null on append', async () => {
+    const { useProjectStore } = await import('@/stores/projectStore');
+    const prevProject = useProjectStore.getState().currentProject;
+    useProjectStore.setState({
+      currentProject: {
+        name: 'proj',
+        path: '/proj',
+        rootId: 'project-root' as never,
+      },
+    });
+    try {
+      useEditorStore.setState({
+        tabs: [
+          {
+            id: 'existing-disk',
+            name: 'hello.js',
+            language: 'javascript',
+            content: '1',
+            isDirty: false,
+            filePath: '/path/hello.js',
+            rootId: 'root-existing',
+            relativePath: 'hello.js',
+          },
+        ],
+        activeTabId: 'existing-disk',
+      });
+
+      useEditorStore.getState().restoreTabs(
+        [
+          {
+            id: 'race-dup-private',
+            name: 'hello.js',
+            language: 'javascript',
+            content: '1',
+            filePath: '/path/hello.js',
+            rootId: 'root-race-private',
+            relativePath: 'hello.js',
+          },
+          {
+            id: 'race-dup-project',
+            name: 'hello.js',
+            language: 'javascript',
+            content: '1',
+            filePath: '/path/hello.js',
+            rootId: 'project-root',
+            relativePath: 'hello.js',
+          },
+        ],
+        null,
+        { append: true }
+      );
+
+      expect(useEditorStore.getState().tabs).toHaveLength(1);
+      expect(useEditorStore.getState().activeTabId).toBe('existing-disk');
+      expect(window.lingua.fs.revokeRoot).toHaveBeenCalledTimes(1);
+      expect(window.lingua.fs.revokeRoot).toHaveBeenCalledWith('root-race-private');
+    } finally {
+      useProjectStore.setState({ currentProject: prevProject });
+    }
+  });
+
+  it('recovers saved dirtyContent onto a clean open disk tab and preserves both drafts when the open tab is already dirty', async () => {
+    useEditorStore.setState({
+      tabs: [
+        {
+          id: 'clean-open',
+          name: 'app.ts',
+          language: 'typescript',
+          content: 'const disk = 1;',
+          isDirty: false,
+          filePath: '/proj/app.ts',
+          rootId: 'root-clean',
+          relativePath: 'app.ts',
+          diskHash: 'a'.repeat(64),
+        },
+        {
+          id: 'dirty-open',
+          name: 'other.ts',
+          language: 'typescript',
+          content: 'const liveEdit = 2;',
+          isDirty: true,
+          filePath: '/proj/other.ts',
+          rootId: 'root-dirty',
+          relativePath: 'other.ts',
+          diskHash: 'b'.repeat(64),
+        },
+      ],
+      activeTabId: 'clean-open',
+    });
+
+    useSessionStore.setState({
+      savedTabs: [
+        {
+          name: 'app.ts',
+          language: 'typescript',
+          content: '',
+          filePath: '/proj/app.ts',
+          dirtyContent: 'const crashedDraft = 99;',
+          diskHash: 'c'.repeat(64),
+        },
+        {
+          name: 'other.ts',
+          language: 'typescript',
+          content: '',
+          filePath: '/proj/other.ts',
+          dirtyContent: 'const olderCrashDraft = 88;',
+        },
+      ],
+      savedActiveIndex: 0,
+    });
+
+    await useSessionStore.getState().restoreSession();
+
+    const { tabs } = useEditorStore.getState();
+    expect(tabs).toHaveLength(3);
+    expect(tabs[0]).toMatchObject({
+      id: 'clean-open',
+      content: 'const crashedDraft = 99;',
+      isDirty: true,
+      diskHash: 'c'.repeat(64),
+    });
+    expect(tabs[1]).toMatchObject({
+      id: 'dirty-open',
+      content: 'const liveEdit = 2;',
+      isDirty: true,
+      filePath: '/proj/other.ts',
+    });
+    expect(tabs[2]).toMatchObject({
+      name: 'other.ts',
+      content: 'const olderCrashDraft = 88;',
+      isDirty: true,
+    });
+    expect(tabs[2]?.filePath).toBeUndefined();
+  });
+
+  it('keeps remaining identical scratch tabs across partial { only } restore and preserves scratch metadata', async () => {
+    useSessionStore.setState({
+      savedTabs: [
+        { name: 'untitled.js', language: 'javascript', content: 'const x = 1;' },
+        { name: 'untitled.js', language: 'javascript', content: 'const x = 1;' },
+        {
+          name: 'untitled.js',
+          language: 'javascript',
+          content: '',
+          recipeBindingId: 'js-sort-objects',
+          stdinBuffer: 'Ada',
+        },
+      ],
+      savedActiveIndex: 2,
+    });
+    // Also open a blank plain untitled.js before restoring so metadata mismatch is exercised.
+    useEditorStore.setState({
+      tabs: [
+        {
+          id: 'blank-open',
+          name: 'untitled.js',
+          language: 'javascript',
+          content: '',
+          isDirty: false,
+          runtimeMode: 'worker',
+          workflowMode: 'scratchpad',
+        },
+      ],
+      activeTabId: 'blank-open',
+    });
+
+    await useSessionStore.getState().restoreSession({ only: 0 });
+    expect(useEditorStore.getState().tabs).toHaveLength(2);
+
+    await useSessionStore.getState().restoreSession();
+    const { tabs } = useEditorStore.getState();
+    // blank-open + both 'const x = 1;' tabs + the recipe/stdin 'untitled.js' tab = 4 tabs
+    expect(tabs).toHaveLength(4);
+    const recipeTab = tabs.find(t => t.recipeBindingId === 'js-sort-objects');
+    expect(recipeTab).toBeDefined();
+    expect(recipeTab?.stdinBuffer).toBe('Ada');
+  });
+
   it('restores the Recipe panel when the active restored tab has a recipe binding', async () => {
     useSessionStore.setState({
       savedTabs: [

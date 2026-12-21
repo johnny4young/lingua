@@ -385,7 +385,7 @@ Most file operations use `invoke/handle` because they are command-like and need 
 | `readdir(rootId, relativePath)`             | `fs:readdir`          | list entries, filter hidden items, sort dirs first                                 |
 | `stat(rootId, relativePath)`                | `fs:stat`             | return metadata                                                                    |
 | `read(rootId, relativePath)`                | `fs:read`             | safe read inside the approved root                                                 |
-| `readBytes(rootId, relativePath)`           | `fs:read-bytes`       | binary-safe read inside the approved root for archive/export flows                 |
+| `readBytes(rootId, relativePath)`           | `fs:read-bytes`       | binary-safe read inside the approved root for raw-byte disk hashing and archive/export flows |
 | `write(rootId, relativePath, content)`      | `fs:write`            | safe write inside the approved root                                                |
 | `writeDocument(rootId, relativePath, content, expectedHash)` | `fs:write-document` | optimistic write that reports a conflict when the file's hash changed |
 | `delete(rootId, relativePath, isDirectory?, language?)` | `fs:delete` | guarded delete with a confirmation dialog in the UI language |
@@ -414,6 +414,23 @@ there: `fs:reopen-file` compares the file's `realpath` with the root's
 `realpath` before minting. Single-file capabilities are rooted at the file's
 parent, so without that check a symlinked directory inside the project would
 move the grant outside it.
+
+Approvals are stored as lexical paths. When the lexical lookup misses, both
+reopen checks compare `realpath`s instead, so a root or file reached through a
+symlinked ancestor (or its real path, when the alias was approved) still
+matches. This never adds an approval: a root must resolve to the same real
+directory as an approved root, a file's real parent plus its name must equal an
+approved file's or sit inside an approved root's real directory (a link on the
+file itself never matches another file), and a path that fails to resolve never
+matches. Outside approved roots, network, device and automount paths
+(`\\host\share`, `\\?\`, `/net`, `/Network`, `/misc`) and paths on a volume with
+no approval are never resolved, so a deep link cannot make main reach a remote
+host. Resolved real paths of approved entries are cached until the approval list
+changes; unresolvable entries are retried, and a cached match is confirmed
+against the live link, which refreshes the cache. The check
+returns the real directory it matched, and the minted capability pins it as its
+real root, so a symlink swapped between the check and the first read cannot
+move the grant.
 
 Regex-mode replace (`fs:replaceInFiles` and `fs:applyReplaceInFile`) runs the
 user's pattern in a short-lived worker thread. Each file gets a hard deadline;

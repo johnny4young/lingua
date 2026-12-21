@@ -1,10 +1,10 @@
 import { MAX_LINGUANB_BYTES } from '../../shared/notebookDocumentFormat';
-import { computeContentHash } from '../../shared/contentHash';
 import { utf8ByteLength } from '../../shared/utf8';
 import { asRootId, asRelativePath } from '../../shared/fs/brandedIds';
 import type { FileTab } from '../types/editor';
 import { useProjectStore } from './projectStore';
 import { joinAbsolute } from '../utils/filePath';
+import { readTextAndDiskHash } from '../utils/fileDiskRead';
 import { notifyBlockedFamily } from '../utils/blockedPath';
 import { notebookDocumentNotice } from './notebookDocumentPersistence';
 import { notebookConflictActions } from './notebookConflictActions';
@@ -52,9 +52,9 @@ export async function persistNotebookDocument(
           notebookDocumentNotice('invalid');
           return null;
         }
-        expectedHash = await computeContentHash(
-          await window.lingua.fs.read(pick.rootId, pick.fileRelativePath)
-        );
+        expectedHash = (
+          await readTextAndDiskHash(pick.rootId, pick.fileRelativePath)
+        ).diskHash;
       } catch {
         /* A new desktop destination does not exist yet; the writer still checks null. */
       }

@@ -31,6 +31,7 @@ export const CLI_COMMAND_FLAGS = {
   completion: ['--yes', '--dry-run', '--color', '--help'],
   capabilities: [...CLI_GLOBAL_FLAGS],
   mcp: ['--session-file', '--help'],
+  open: ['--dry-run', ...CLI_GLOBAL_FLAGS],
 } as const;
 
 export type CliSpecCommand = keyof typeof CLI_COMMAND_FLAGS;

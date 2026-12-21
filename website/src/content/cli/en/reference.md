@@ -27,6 +27,7 @@ This reference follows the same structured catalog used to generate `lingua --he
 | `lingua completion [bash\|zsh\|fish\|install]` | Detect and install completions, or generate one shell script. |
 | `lingua capabilities [--json] [--quiet]` | Report detected local runtimes, CLI commands, and Desktop MCP availability. |
 | `lingua mcp [--session-file <path>]` | Bridge stdio MCP clients to the active Lingua Desktop Local MCP session. |
+| `lingua open <path>` | Hand a local file, directory, or Run Capsule off to Lingua Desktop via `lingua://`. |
 | `lingua --version` | Print the build-time CLI version. |
 | `lingua --help` | Print terminal help. |
 
@@ -52,7 +53,7 @@ This reference follows the same structured catalog used to generate `lingua --he
 | `--json` | data-producing commands | Emit one structured JSON document. |
 | `--quiet` | data-producing commands | Suppress Lingua diagnostics, not command output. |
 | `--yes` | `completion` | Approve detected completion changes without prompting. |
-| `--dry-run` | `completion` | Show detected shells and target files without writing. |
+| `--dry-run` | `completion`, `open` | Show the planned action without writing files or launching Lingua Desktop. |
 | `--color <auto\|always\|never>` | all commands | Control human diagnostic styling. |
 | `--` | `run` | Forward every remaining token to the program. |
 | `--help`, `-h` | all commands | Show help. |

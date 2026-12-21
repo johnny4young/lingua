@@ -182,6 +182,14 @@ _lingua() {
     mcp)
       COMPREPLY=( $(compgen -W "${CLI_COMMAND_FLAGS.mcp.join(' ')}" -- "$cur") )
       ;;
+    open)
+      if [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "${CLI_COMMAND_FLAGS.open.join(' ')}" -- "$cur") )
+      else
+        compopt -o filenames 2>/dev/null || true
+        COMPREPLY=( $(compgen -f -- "$cur") )
+      fi
+      ;;
   esac
 }
 complete -F _lingua lingua
@@ -207,6 +215,7 @@ _lingua() {
     'completion:Generate a shell completion script'
     'capabilities:Report detected local runtimes and Desktop MCP status'
     'mcp:Bridge stdio MCP clients to Lingua Desktop'
+    'open:Hand a file, directory, or Run Capsule to Lingua Desktop'
   )
   utilities=(${utilityWords})
   color_modes=(${colorWords})
@@ -381,6 +390,15 @@ _lingua() {
             '--session-file=[Override the Desktop Local MCP session descriptor path]:file:_files' \
             '(-h --help)'{-h,--help}'[Show help]'
           ;;
+        open)
+          _arguments \
+            '1:path:_files' \
+            '--dry-run[Show the planned handoff without launching Lingua Desktop]' \
+            '--json[Emit structured JSON]' \
+            '--quiet[Suppress Lingua diagnostics]' \
+            '--color=[Control diagnostic color]:mode:(auto always never)' \
+            '(-h --help)'{-h,--help}'[Show help]'
+          ;;
       esac
       ;;
   esac
@@ -489,6 +507,7 @@ complete -c lingua -f -n __fish_lingua_needs_command -a 'list' -d 'List availabl
 complete -c lingua -f -n __fish_lingua_needs_command -a 'completion' -d 'Generate a shell completion script'
 complete -c lingua -f -n __fish_lingua_needs_command -a 'capabilities' -d 'Report local runtimes and Desktop MCP status'
 complete -c lingua -f -n __fish_lingua_needs_command -a 'mcp' -d 'Bridge stdio MCP clients to Lingua Desktop'
+complete -c lingua -f -n __fish_lingua_needs_command -a 'open' -d 'Hand a file, directory, or Run Capsule to Lingua Desktop'
 
 complete -c lingua -l help -s h -d 'Show help'
 complete -c lingua -l version -s v -d 'Print the CLI version'
@@ -534,5 +553,6 @@ complete -c lingua -n '__fish_lingua_using_command completion' -l yes -d 'Instal
 complete -c lingua -n '__fish_lingua_using_command completion' -l dry-run -d 'Show the install plan without writing files'
 
 complete -c lingua -n '__fish_lingua_using_command mcp' -l session-file -r -F -d 'Override the Desktop Local MCP session file'
+complete -c lingua -n '__fish_lingua_using_command open' -l dry-run -d 'Show the planned handoff without launching Lingua Desktop'
 `;
 }

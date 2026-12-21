@@ -27,6 +27,13 @@ regexes time out cleanly.
   `firstDiffLine` and hunks). Both modes compare the redacted, host-path-scrubbed
   streams; streams a capsule omitted are listed in `incompleteFields` (not `truncatedFields`)
   and make the verdict `inconclusive`. Exits `0` (`same`), `5` (`changed`), or `6` (`inconclusive`).
+- `lingua open <path> [--dry-run] [--json] [--quiet]` classifies a local file, directory,
+  or Run Capsule (`*.json` passing `parseRunCapsule`) without executing it, refuses symlinks,
+  and opens a `lingua://` deep link (`open`, `capsule`, or `project`). `--dry-run` skips
+  launching the OS protocol handler. `--json` uses the shared evidence envelope with
+  host-path-scrubbed `target` and never echoes raw absolute paths. Desktop continues to
+  enforce its own approval list (`fs:reopen-file` / `fs:reopen-root`) and stages Capsules
+  in confirm-first import preview.
 - `lingua project check [<dir>] [--json]` validates `.lingua/http/*.json` and
   `.lingua/sql/*.sql` using the same parsers as the app. It exits `0` when every
   file is `ok` (including `secret-literal` warnings) and `1` when any file is

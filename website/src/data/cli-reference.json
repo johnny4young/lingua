@@ -352,6 +352,26 @@
           "description": "Start the stdio MCP adapter for Claude Code, Codex, Cursor, or Antigravity."
         }
       ]
+    },
+    {
+      "id": "open",
+      "topLevel": "open",
+      "invocation": "lingua open <path> [--dry-run] [--json] [--quiet]",
+      "summary": "Hand a local file, directory, or Run Capsule off to Lingua Desktop.",
+      "description": "Classifies the target without executing it and opens a lingua:// deep link. Desktop still enforces its own approval list for files and projects.",
+      "flags": [
+        "dry-run",
+        "json",
+        "quiet",
+        "color",
+        "help"
+      ],
+      "examples": [
+        {
+          "command": "lingua open ./baseline.capsule.json --dry-run --json",
+          "description": "Preview the Desktop handoff classification without launching the app."
+        }
+      ]
     }
   ],
   "flags": [
@@ -521,7 +541,8 @@
         "repro-run",
         "run",
         "list-utilities",
-        "capabilities"
+        "capabilities",
+        "open"
       ]
     },
     {
@@ -542,7 +563,8 @@
         "repro-run",
         "run",
         "list-utilities",
-        "capabilities"
+        "capabilities",
+        "open"
       ]
     },
     {
@@ -556,9 +578,10 @@
     {
       "id": "dry-run",
       "syntax": "--dry-run",
-      "summary": "Show detected shells and target files without writing.",
+      "summary": "Show the planned action without writing files or launching Lingua Desktop.",
       "commands": [
-        "completion"
+        "completion",
+        "open"
       ]
     },
     {
@@ -580,7 +603,8 @@
         "run",
         "list-utilities",
         "completion",
-        "capabilities"
+        "capabilities",
+        "open"
       ]
     },
     {
@@ -611,7 +635,8 @@
         "list-utilities",
         "completion",
         "capabilities",
-        "mcp"
+        "mcp",
+        "open"
       ]
     },
     {

@@ -10,7 +10,8 @@ import { constants } from 'node:fs';
 import { access, chmod, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { BrowserWindow, dialog, type WebContents } from 'electron';
+import * as electron from 'electron';
+import type { WebContents } from 'electron';
 import type { ToolchainChooseResult } from '../../shared/toolchainBinary';
 import { blockedPathFamily } from '../ipc/permissions';
 
@@ -248,12 +249,14 @@ export async function chooseToolchainBinary(
   sender: WebContents,
   verify: (binary: string) => Promise<string | null>
 ): Promise<ToolchainChooseResult> {
-  const window = BrowserWindow.fromWebContents(sender);
+  const window = electron.BrowserWindow.fromWebContents(sender);
   const options: Electron.OpenDialogOptions = {
     properties: ['openFile', 'showHiddenFiles'],
     defaultPath: (await chosenToolchainBinaries.get(id)) ?? os.homedir(),
   };
-  const picked = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
+  const picked = window
+    ? await electron.dialog.showOpenDialog(window, options)
+    : await electron.dialog.showOpenDialog(options);
   const chosen = picked.filePaths[0];
   if (picked.canceled || !chosen) return { status: 'canceled' };
   const result = await validateToolchainBinary(id, chosen, verify);

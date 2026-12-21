@@ -309,8 +309,22 @@ const SSL_PARAM: Readonly<Record<string, SqlSslMode>> = {
   verify_identity: 'verify-full',
 };
 
-/** A password or auth token in a query or `;key=value` list; a separator after it marks a finished value. */
-const URL_PASSWORD_PARAM = /([?&;])(?:password|passwd|pwd|authToken|auth_token)=([^&;#]*)([&;]?)/i;
+const PASSWORD_KEYS: ReadonlySet<string> = new Set(['password', 'passwd', 'pwd', 'authtoken', 'auth_token']);
+const isPasswordKey = (key: string): boolean => PASSWORD_KEYS.has(decode(key).trim().toLowerCase());
+const URL_QUERY_PARAM_RE = /([?&;])([^=&;#]+)=([^&;#]*)([&;]?)/g;
+const SQL_SERVER_PROPS_RE = /^\s*(sqlserver|mssql):\/\/[^/?#]*;/i;
+
+function stripMalformedAuthorityPassword(raw: string): { url: string; password?: string } {
+  const metaIdx = raw.search(/[?#;]/);
+  const head = metaIdx < 0 ? raw : raw.slice(0, metaIdx);
+  const tail = metaIdx < 0 ? '' : raw.slice(metaIdx);
+  const match = /^(\s*[a-z][a-z0-9+.-]*:\/\/[^:/@\s]*):(.*)@/i.exec(head);
+  if (!match) return { url: raw };
+  return {
+    url: `${match[1]}@${head.slice(match[0].length)}${tail}`,
+    password: decode(match[2] ?? ''),
+  };
+}
 
 /**
  * Takes the password out of a connection URL, even one that does not parse, so
@@ -327,16 +341,56 @@ export function takeUrlPassword(raw: string, final: boolean): { url: string; pas
       url = parsed.toString();
     }
   } catch {
-    const match = /^(\s*[a-z][a-z0-9+.-]*:\/\/[^:/@\s]*):(.*)@/i.exec(raw);
-    if (match) {
-      password = decode(match[2] ?? '');
-      url = `${match[1]}@${raw.slice(match[0].length)}`;
+    const stripped = stripMalformedAuthorityPassword(raw);
+    url = stripped.url;
+    password = stripped.password;
+  }
+
+  if (SQL_SERVER_PROPS_RE.test(url)) {
+    const schemeEnd = url.indexOf('://') + 3;
+    const head = url.slice(0, schemeEnd);
+    const rest = url.slice(schemeEnd);
+    const qIdx = rest.search(/[?#]/);
+    const propsPart = qIdx < 0 ? rest : rest.slice(0, qIdx);
+    const suffixPart = qIdx < 0 ? '' : rest.slice(qIdx);
+    const split = splitSqlServerProperties(propsPart);
+    if (!split) {
+      if (!final) return { url, ...(password !== undefined ? { password } : {}) };
+      url = `${head}${propsPart.split(';')[0]}${suffixPart}`;
+    } else {
+      const kept: string[] = [];
+      for (const pair of split.pairs) {
+        if (isPasswordKey(pair.key)) {
+          if (!final && !pair.hasTrailingSemi) {
+            kept.push(pair.raw);
+          } else {
+            password ??= pair.value;
+          }
+        } else {
+          kept.push(pair.raw);
+        }
+      }
+      const trailingSemi = !final && propsPart.endsWith(';') && kept.length === 0 ? ';' : '';
+      url = `${head}${[split.authority, ...kept].join(';')}${trailingSemi}${suffixPart}`;
     }
   }
-  const param = URL_PASSWORD_PARAM.exec(url);
-  if (param && (final || param[3])) {
-    password ??= decode(param[2] ?? '');
-    url = url.slice(0, param.index) + (param[3] ? param[1] : '') + url.slice(param.index + param[0].length);
+
+  URL_QUERY_PARAM_RE.lastIndex = 0;
+  for (;;) {
+    const param = URL_QUERY_PARAM_RE.exec(url);
+    if (!param) break;
+    const sep = param[1] ?? '';
+    const key = param[2] ?? '';
+    const val = param[3] ?? '';
+    const nextSep = param[4] ?? '';
+    if (!isPasswordKey(key)) {
+      URL_QUERY_PARAM_RE.lastIndex = param.index + param[0].length - nextSep.length;
+      continue;
+    }
+    if (!final && !nextSep) break;
+    password ??= decode(val);
+    url = url.slice(0, param.index) + (nextSep ? sep : '') + url.slice(param.index + param[0].length);
+    URL_QUERY_PARAM_RE.lastIndex = 0;
   }
   return { url, ...(password !== undefined ? { password } : {}) };
 }
@@ -347,26 +401,7 @@ export function takeUrlPassword(raw: string, final: boolean): { url: string; pas
  * agree on where the password ends.
  */
 export function withoutUrlPassword(raw: string): string {
-  // SQL Server's `;password=` properties are not part of a URL's user info.
-  if (/^\s*(sqlserver|mssql):\/\/[^;]*;/i.test(raw)) {
-    const split = splitSqlServerProperties(raw.slice(raw.indexOf('://') + 3));
-    const head = raw.slice(0, raw.indexOf('://') + 3);
-    // A value that never closes cannot be told apart from the password, so nothing after the host is kept.
-    if (!split) return `${head}${raw.slice(raw.indexOf('://') + 3).split(';')[0]}`;
-    const kept = split.pairs.filter(({ key }) => !PASSWORD_KEYS.has(key)).map(({ raw: text }) => text);
-    return `${head}${[split.authority, ...kept].join(';')}`;
-  }
-  try {
-    const url = new URL(raw.trim());
-    // A libSQL URL carries its token as a query parameter.
-    const token = /^libsql:$/i.test(url.protocol) && url.searchParams.has('authToken');
-    if (!url.password && !token) return raw;
-    url.password = '';
-    if (token) url.searchParams.delete('authToken');
-    return url.toString();
-  } catch {
-    return raw;
-  }
+  return takeUrlPassword(raw, true).url;
 }
 
 const URL_ENGINES: Readonly<Record<string, Exclude<SqlRemoteEngine, SqlFileEngine>>> = {
@@ -384,17 +419,21 @@ function sqlServerSsl(encrypt: string | undefined, trust: string | undefined): S
   return trust === 'true' || trust === 'yes' ? 'require' : 'verify-full';
 }
 
-/** `sqlserver://host:port;database=db;user=u;password=p;encrypt=true`, the form Prisma and many .env files use. */
-const PASSWORD_KEYS: ReadonlySet<string> = new Set(['password', 'pwd']);
+interface SqlServerPropertyPair {
+  key: string;
+  value: string;
+  raw: string;
+  hasTrailingSemi: boolean;
+}
 
 /**
  * `host:port;key=value;…` with Prisma's `{…}` values, where a brace keeps `;`
  * inside and `}}` stands for `}`; null when a brace never closes.
  */
-function splitSqlServerProperties(rest: string): { authority: string; pairs: Array<{ key: string; value: string; raw: string }> } | null {
+function splitSqlServerProperties(rest: string): { authority: string; pairs: SqlServerPropertyPair[] } | null {
   const first = rest.indexOf(';');
   const authority = first < 0 ? rest : rest.slice(0, first);
-  const pairs: Array<{ key: string; value: string; raw: string }> = [];
+  const pairs: SqlServerPropertyPair[] = [];
   let i = first < 0 ? rest.length : first + 1;
   while (i < rest.length) {
     const start = i;
@@ -424,12 +463,12 @@ function splitSqlServerProperties(rest: string): { authority: string; pairs: Arr
       }
       const end = rest.indexOf(';', j);
       i = end < 0 ? rest.length : end + 1;
-      pairs.push({ key, value, raw: rest.slice(start, end < 0 ? rest.length : end) });
+      pairs.push({ key, value, raw: rest.slice(start, end < 0 ? rest.length : end), hasTrailingSemi: end >= 0 });
     } else {
       const end = rest.indexOf(';', j);
       value = rest.slice(j, end < 0 ? rest.length : end).trim();
       i = end < 0 ? rest.length : end + 1;
-      pairs.push({ key, value, raw: rest.slice(start, end < 0 ? rest.length : end) });
+      pairs.push({ key, value, raw: rest.slice(start, end < 0 ? rest.length : end), hasTrailingSemi: end >= 0 });
     }
   }
   return { authority, pairs };
@@ -445,7 +484,7 @@ function parseSqlServerProperties(input: string): ParsedConnectionUrl | { error:
   const host = match[1]!.replace(/^\[|\]$/g, '');
   const database = props.get('database') ?? props.get('initial catalog');
   const user = props.get('user') ?? props.get('username') ?? props.get('user id') ?? props.get('uid');
-  const password = props.get('password') ?? props.get('pwd');
+  const password = props.get('password') ?? props.get('pwd') ?? props.get('passwd');
   const draft: SqlConnectionDraft = {
     name: database || host,
     engine: 'sqlserver',

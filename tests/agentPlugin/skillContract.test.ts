@@ -98,6 +98,7 @@ describe('lingua-verify Agent Skill', () => {
     expect(tableContainsCode(skill, 'lingua capsule verify <baseline> --target <file> --json')).toBe(true);
     expect(tableContainsCode(skill, 'lingua capsule diff <baseline> --target <file> --json')).toBe(true);
     expect(tableContainsCode(skill, 'lingua run <file> --save-capsule <out.json> --json')).toBe(true);
+    expect(tableContainsCode(skill, 'lingua open <path> --json')).toBe(true);
     expect(skill).toContain('sections: ["content", "run", "timeline", "debug"]');
     expect(skill).toContain('`verify-suite` need 1.6.0 or later');
   });

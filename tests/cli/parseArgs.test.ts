@@ -98,6 +98,22 @@ describe('parseArgs', () => {
     expect(() => parseArgs(['capsule', 'diff', 'a.json', 'b.json', '--max-bytes', '10'])).toThrow(CliUsageError);
   });
 
+  it('parses open command and enforces single target and closed flags', () => {
+    const parsed = parseArgs(['open', './run.capsule.json', '--dry-run', '--json']);
+    expect(parsed.command).toBe('open');
+    expect(parsed.positionals).toEqual(['./run.capsule.json']);
+    expect(parsed.flags.dryRun).toBe(true);
+    expect(parsed.flags.json).toBe(true);
+
+    const dashed = parseArgs(['open', '--', '-draft.capsule.json']);
+    expect(dashed.command).toBe('open');
+    expect(dashed.positionals).toEqual(['-draft.capsule.json']);
+
+    expect(() => parseArgs(['open'])).toThrow(CliUsageError);
+    expect(() => parseArgs(['open', 'a.js', 'b.js'])).toThrow(CliUsageError);
+    expect(() => parseArgs(['open', 'a.js', '--unknown'])).toThrow(CliUsageError);
+  });
+
   describe('utility', () => {
     it('requires a positional utility id', () => {
       expect(() => parseArgs(['utility'])).toThrow(CliUsageError);

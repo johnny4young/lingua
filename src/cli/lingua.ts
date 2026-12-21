@@ -43,6 +43,7 @@ import { runProjectCheckCommand } from './commands/projectCheck';
 import { runReproPackCommand, runReproReviewCommand, runReproRunCommand } from './commands/repro';
 import { runCapabilitiesCommand } from './commands/capabilities';
 import { runMcpBridgeCommand } from './commands/mcp';
+import { runOpenCommand } from './commands/open';
 import { runTargetCommand } from './commands/run';
 import { runListUtilitiesCommand, runUtilityCommand } from './commands/utility';
 import { isCliColorMode, type CliColorMode } from './commandModel';
@@ -346,6 +347,20 @@ async function dispatchParsed(
         ...(parsed.flags.root !== undefined ? { rootDirectory: parsed.flags.root } : {}),
         ...(parsed.flags.timeoutMs !== undefined ? { timeoutMs: parsed.flags.timeoutMs } : {}),
         env: parsed.flags.env,
+        json: parsed.flags.json,
+        quiet: parsed.flags.quiet,
+        color: parsed.flags.color,
+      },
+      io
+    );
+  }
+
+  if (parsed.command === 'open') {
+    const targetPath = parsed.positionals[0] ?? '';
+    return runOpenCommand(
+      {
+        targetPath,
+        dryRun: parsed.flags.dryRun,
         json: parsed.flags.json,
         quiet: parsed.flags.quiet,
         color: parsed.flags.color,

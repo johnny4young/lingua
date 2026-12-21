@@ -48,6 +48,7 @@ contracts over prose, preserve the user's arguments exactly, and report failures
 | Run committed `.lingua/http/` contracts                    | `lingua http run <file.json> --json`                      |
 | Validate a Capsule without executing it                    | `lingua capsule validate <file> --json`                   |
 | Diff a Capsule against another or a live target file       | `lingua capsule diff <baseline> --target <file> --json`   |
+| Hand a file, project, or Capsule off to Lingua Desktop     | `lingua open <path> --json`                               |
 | Verify a modified file against a baseline Capsule (1.6.0+) | `lingua capsule verify <baseline> --target <file> --json` |
 | Verify a regression suite v1 against a workspace (1.6.0+)  | `lingua capsule verify-suite <suite> --root <dir> --json` |
 | Reproduce a trusted Capsule                                | `lingua capsule replay <file> --json --timeout 30000`     |
@@ -93,6 +94,7 @@ When a workspace contains a recorded `*.capsule.json` baseline, run `lingua caps
 - With `--target <relative-file>`, `lingua capsule verify <baseline> --target <relative-file> --json` runs the current saved file's bytes like captured source and keeps the baseline unchanged.
 - `lingua capsule diff <baseline> <candidate> --json` compares two recorded Capsules without executing; `lingua capsule diff <baseline> --target <relative-file> [--max-bytes N] --json` runs the target file and emits redacted, byte-bounded unified hunks (`firstDiffLine`, `hunks`, `budget`) using exit `0` (`same`), `5` (`changed`), or `6` (`inconclusive`).
 - `lingua run <file> --save-capsule <out.capsule.json> --json` saves a completed single-file run as a host-path-scrubbed, secret-redacted Run Capsule baseline (refuses directories and symlinks).
+- `lingua open <path> [--dry-run] --json` classifies a local file, directory, or Run Capsule without executing it and hands off a `lingua://` deep link to Lingua Desktop (Desktop still enforces its own approval list; `--dry-run` previews without launching).
 - `lingua capsule verify-suite <suite> --root <workspace> --json` verifies regression suite v1 serially (limits: 20 cases, 4 MiB, 5 minutes total). Inputs, argv, and expectations come only from each complete embedded baseline; never generate, normalize, or overwrite an oracle.
 - Treat missing, skipped, invalid, mismatched, and inconclusive cases as non-passing; a suite with any drift is `fail`. Require both process exit `0` and `ok: true`, `verdict: pass`, no skipped cases, and all case verdicts pass.
 - Importing or previewing a suite is inert; executing it requires the same explicit local trust. Only `verdict: pass` with `ok: true` is matching evidence. This does not certify security, hermetic execution, or equivalence between runtime engines. Python, Go, and web Ruby recordings are always inconclusive because the app used a different engine.

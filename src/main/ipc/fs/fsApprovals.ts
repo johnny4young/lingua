@@ -19,6 +19,8 @@ const FILESYSTEM_APPROVALS_FILENAME = 'filesystem-approvals.json';
 let filesystemApprovalsLoaded = false;
 let approvedRoots = new Set<string>();
 let approvedFiles = new Set<string>();
+// Real paths of approved entries, so a lexical miss does not re-resolve every approval.
+let realApprovalCache = new Map<string, Promise<string | null>>();
 
 function normalizeApprovalPath(absolutePath: string): string {
   return path.normalize(path.resolve(absolutePath));
@@ -53,6 +55,7 @@ async function loadFilesystemApprovals(): Promise<void> {
         .filter((entry): entry is string => typeof entry === 'string')
         .map(normalizeApprovalPath)
     );
+    realApprovalCache = new Map();
   } catch {
     // Missing or corrupt approval state should degrade to prompting the
     // user again, not to reopening arbitrary paths.
@@ -79,31 +82,167 @@ async function persistFilesystemApprovals(): Promise<void> {
 export async function rememberApprovedRoot(absolutePath: string): Promise<void> {
   await loadFilesystemApprovals();
   approvedRoots.add(normalizeApprovalPath(absolutePath));
+  realApprovalCache = new Map();
   await persistFilesystemApprovals();
 }
 
 export async function rememberApprovedFile(absolutePath: string): Promise<void> {
   await loadFilesystemApprovals();
   approvedFiles.add(normalizeApprovalPath(absolutePath));
+  realApprovalCache = new Map();
   await persistFilesystemApprovals();
 }
 
-export async function hasApprovedRoot(absolutePath: string): Promise<boolean> {
-  await loadFilesystemApprovals();
-  return approvedRoots.has(normalizeApprovalPath(absolutePath));
-}
-
-export async function hasApprovedFile(absolutePath: string): Promise<boolean> {
+/**
+ * Real directory to pin on a reopened root capability, or null when the path is
+ * not approved. A lexical miss still matches a symlink alias whose real path
+ * equals an approved root's real path; it never matches a new location.
+ */
+export async function approvedRootRealPath(absolutePath: string): Promise<string | null> {
   await loadFilesystemApprovals();
   const normalized = normalizeApprovalPath(absolutePath);
-  if (approvedFiles.has(normalized)) return true;
-  // Files under an approved project root can be reopened individually for
-  // recent-file/session restore flows without approving every child file.
-  for (const root of approvedRoots) {
-    if (!isPathWithinProject(normalized, root)) continue;
-    if (await realPathStaysInside(normalized, root)) return true;
+  if (approvedRoots.has(normalized)) return (await realPathOrNull(normalized)) ?? normalized;
+  const roots = [...approvedRoots];
+  const realRoots = await Promise.all(roots.map(realApprovedRoot));
+  const realCandidate = await resolveAliasCandidate(
+    absolutePath,
+    normalized,
+    roots,
+    [...roots, ...realRoots],
+    realPathOrNull
+  );
+  if (!realCandidate) return null;
+  for (const [index, root] of roots.entries()) {
+    const cached = realRoots[index];
+    if (!cached || !isSamePath(realCandidate, cached)) continue;
+    // The cache only narrows the search; the match is confirmed against the live link.
+    const live = refreshCachedRealPath(`root:${root}`, await realPathOrNull(root));
+    if (live && isSamePath(realCandidate, live)) return realCandidate;
   }
-  return false;
+  return null;
+}
+
+/**
+ * Real parent directory to pin on a reopened file capability, or null when the
+ * file is not approved. Only ancestors resolve: a link on the file itself must
+ * be approved under its own path, and a file under an approved root must also
+ * resolve inside it.
+ */
+export async function approvedFileRealParent(absolutePath: string): Promise<string | null> {
+  await loadFilesystemApprovals();
+  const normalized = normalizeApprovalPath(absolutePath);
+  if (approvedFiles.has(normalized)) return (await realParentOf(normalized)) ?? path.dirname(normalized);
+  const files = [...approvedFiles];
+  const roots = [...approvedRoots];
+  const [realFiles, realRoots] = await Promise.all([
+    Promise.all(files.map(realApprovedFile)),
+    Promise.all(roots.map(realApprovedRoot)),
+  ]);
+  const realParent = await resolveAliasCandidate(
+    absolutePath,
+    normalized,
+    roots,
+    [...files, ...roots, ...realFiles, ...realRoots],
+    realParentOf
+  );
+  if (!realParent) return null;
+  const candidate = path.join(realParent, path.basename(normalized));
+  for (const [index, file] of files.entries()) {
+    const cached = realFiles[index];
+    if (!cached || !isSamePath(candidate, cached)) continue;
+    const live = refreshCachedRealPath(`file:${file}`, await resolveApprovedFile(file));
+    if (live && isSamePath(candidate, live)) return realParent;
+  }
+  for (const [index, root] of roots.entries()) {
+    const cached = realRoots[index];
+    if (!cached || !isPathWithinProject(candidate, cached)) continue;
+    const [resolvedRoot, realFile] = await Promise.all([realPathOrNull(root), realPathOrNull(candidate)]);
+    const liveRoot = refreshCachedRealPath(`root:${root}`, resolvedRoot);
+    if (liveRoot && realFile && isPathWithinProject(candidate, liveRoot) && isPathWithinProject(realFile, liveRoot)) {
+      return realParent;
+    }
+  }
+  return null;
+}
+
+// Outside approved roots, network, device and automount paths stay lexical-only:
+// resolving \\host\share or /net/host would reach a remote host before any approval matched.
+const NETWORK_OR_DEVICE_PATH = /^[\\/]{2}/u;
+const AUTOMOUNT_PATH = /^[\\/](?:net|network|misc)(?:[\\/]|$)/iu;
+
+/**
+ * Resolve a lexical miss only when it sits inside an approved root, or is a
+ * local path on the volume of some approval.
+ */
+async function resolveAliasCandidate(
+  rawPath: string,
+  normalized: string,
+  roots: ReadonlyArray<string>,
+  anchors: ReadonlyArray<string | null>,
+  resolve: (candidate: string) => Promise<string | null>
+): Promise<string | null> {
+  if (!roots.some(root => isPathWithinProject(normalized, root))) {
+    if ([rawPath, normalized].some(value => NETWORK_OR_DEVICE_PATH.test(value) || AUTOMOUNT_PATH.test(value))) {
+      return null;
+    }
+    const volume = volumeOf(normalized);
+    if (!anchors.some(anchor => anchor !== null && volumeOf(anchor) === volume)) return null;
+  }
+  return resolve(normalized);
+}
+
+function volumeOf(absolutePath: string): string {
+  const root = path.parse(absolutePath).root;
+  return process.platform === 'win32' ? root.toLowerCase() : root;
+}
+
+// Unresolvable entries are not cached, so an approval that was unmounted at first lookup recovers.
+function cachedRealPath(key: string, resolve: () => Promise<string | null>): Promise<string | null> {
+  const cache = realApprovalCache;
+  const existing = cache.get(key);
+  if (existing) return existing;
+  const pending: Promise<string | null> = resolve().then(resolved => {
+    if (resolved === null && cache.get(key) === pending) cache.delete(key);
+    return resolved;
+  });
+  cache.set(key, pending);
+  return pending;
+}
+
+function refreshCachedRealPath(key: string, live: string | null): string | null {
+  if (live === null) realApprovalCache.delete(key);
+  else realApprovalCache.set(key, Promise.resolve(live));
+  return live;
+}
+
+function realApprovedRoot(root: string): Promise<string | null> {
+  return cachedRealPath(`root:${root}`, () => realPathOrNull(root));
+}
+
+function realApprovedFile(file: string): Promise<string | null> {
+  return cachedRealPath(`file:${file}`, () => resolveApprovedFile(file));
+}
+
+async function resolveApprovedFile(file: string): Promise<string | null> {
+  const realParent = await realParentOf(file);
+  return realParent ? path.join(realParent, path.basename(file)) : null;
+}
+
+async function realParentOf(filePath: string): Promise<string | null> {
+  return realPathOrNull(path.dirname(filePath));
+}
+
+// A path that cannot be resolved (missing, unreadable, looping) never matches.
+async function realPathOrNull(absolutePath: string): Promise<string | null> {
+  try {
+    return path.normalize(await realpath(absolutePath));
+  } catch {
+    return null;
+  }
+}
+
+function isSamePath(a: string, b: string): boolean {
+  return isPathWithinProject(a, b) && isPathWithinProject(b, a);
 }
 
 // A file capability is rooted at the file's own parent, so a symlinked
@@ -191,4 +330,5 @@ export function _resetFilesystemApprovalsForTests(): void {
   filesystemApprovalsLoaded = false;
   approvedRoots = new Set();
   approvedFiles = new Set();
+  realApprovalCache = new Map();
 }

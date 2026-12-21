@@ -27,6 +27,7 @@ Esta referencia sigue el mismo catálogo estructurado que genera `lingua --help`
 | `lingua completion [bash\|zsh\|fish\|install]` | Detecta e instala autocompletado o genera el script de un shell. |
 | `lingua capabilities [--json] [--quiet]` | Reporta los runtimes locales detectados, los comandos del CLI y la disponibilidad de MCP en Desktop. |
 | `lingua mcp [--session-file <path>]` | Conecta clientes MCP por stdio con la sesión activa de Local MCP de Lingua Desktop. |
+| `lingua open <path>` | Envía un archivo, directorio o Run Capsule local a Lingua Desktop mediante `lingua://`. |
 | `lingua --version` | Imprime la versión del CLI integrada en el build. |
 | `lingua --help` | Imprime la ayuda de terminal. |
 
@@ -52,7 +53,7 @@ Esta referencia sigue el mismo catálogo estructurado que genera `lingua --help`
 | `--json` | comandos con datos | Emite un documento JSON estructurado. |
 | `--quiet` | comandos con datos | Oculta diagnósticos de Lingua, no la salida del comando. |
 | `--yes` | `completion` | Aprueba los cambios detectados sin pedir confirmación. |
-| `--dry-run` | `completion` | Muestra shells y archivos de destino sin escribir. |
+| `--dry-run` | `completion`, `open` | Muestra la acción planeada sin escribir archivos ni abrir Lingua Desktop. |
 | `--color <auto\|always\|never>` | todos | Controla los estilos de diagnósticos humanos. |
 | `--` | `run` | Envía cada token restante al programa. |
 | `--help`, `-h` | todos | Muestra ayuda. |
