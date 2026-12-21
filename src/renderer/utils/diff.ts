@@ -153,9 +153,9 @@ function identity(token: string): string {
 
 /**
  * Diagonals the search may visit before the changed middle falls back to one
- * replace hunk. Caps time and the trace at about 8 MB for dissimilar inputs.
+ * replace hunk: exact up to about 5,600 edits, with the trace capped near 64 MB.
  */
-const DIFF_MAX_SEARCH_STEPS = 2_000_000;
+const DIFF_MAX_SEARCH_STEPS = 16_000_000;
 
 /**
  * Myers diff over the tokens left after trimming the shared prefix and

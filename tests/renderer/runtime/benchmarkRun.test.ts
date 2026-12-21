@@ -319,7 +319,7 @@ describe('useCommandPaletteCommands serialized benchmarks', () => {
     vi.restoreAllMocks();
   });
 
-  it('serializes overlapping triggers across unmount without parallel runner calls, duplicate starts, or false errors', async () => {
+  it('serializes overlapping triggers across unmount without parallel runner calls or false errors, closing every start line', async () => {
     let inFlightCount = 0;
     let maxConcurrent = 0;
     const firstPending = createDeferred<ReturnType<typeof makeOkResult>>();
@@ -374,6 +374,8 @@ describe('useCommandPaletteCommands serialized benchmarks', () => {
       benchCmd2!.action();
     });
     secondMount.unmount();
+    // Queued runs announce themselves before the superseded run settles.
+    expect(useConsoleStore.getState().entries.filter(e => e.type === 'info')).toHaveLength(3);
 
     await waitFor(() => {
       const entries = useConsoleStore.getState().entries;
@@ -384,8 +386,10 @@ describe('useCommandPaletteCommands serialized benchmarks', () => {
     expect(maxConcurrent).toBe(1);
     expect(stopSpy).toHaveBeenCalledTimes(1);
     expect(entries.filter(e => e.type === 'error')).toHaveLength(0);
-    // Run 1 printed start, Run 2 was superseded before starting, Run 3 printed start + result.
-    expect(entries.filter(e => e.type === 'info')).toHaveLength(2);
+    // Every start line is closed: runs 1 and 2 by a cancel line, run 3 by its result.
+    const cancelled = entries.filter(e => String(e.content).includes('cancelled'));
+    expect(entries.filter(e => e.type === 'info')).toHaveLength(5);
+    expect(cancelled).toHaveLength(2);
     expect(entries.filter(e => e.type === 'result')).toHaveLength(1);
   });
 });

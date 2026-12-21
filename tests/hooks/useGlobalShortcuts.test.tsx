@@ -564,6 +564,16 @@ describe('useClipboardOnFocus', () => {
     });
   });
 
+  it('drops a pending value when consent is revoked before Apply', async () => {
+    const readText = mockClipboardRead('{"revoked":true}');
+    renderHook(() => useClipboardOnFocus('json', () => true, vi.fn()));
+    await waitFor(() => expect(readText).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(useUIStore.getState().statusNotice).not.toBeNull());
+
+    useSettingsStore.setState({ utilitiesClipboardOnFocusConsent: 'declined' }, false);
+    expect(takePendingClipboardApply()).toBeNull();
+  });
+
   it('re-reads when returning to a previous utilityId after consent was temporarily revoked', async () => {
     const readText = mockClipboardRead('{"regranted":true}');
 

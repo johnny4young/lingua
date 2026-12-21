@@ -82,20 +82,20 @@ function startSerializedBenchmark(
   const controller = new AbortController();
   previous?.controller.abort();
 
+  // Announce at once: a superseded Python iteration can take its whole timeout to settle.
+  useUIStore.getState().openBottomPanel('console');
+  useConsoleStore.getState().addEntry({
+    type: 'info',
+    content: t('benchmark.console.start', {
+      count: BENCHMARK_DEFAULT_ITERATIONS,
+      name: tab.name,
+    }),
+  });
+
   const done = (async () => {
     if (previous) {
       await previous.done.catch(() => {});
     }
-    if (controller.signal.aborted) return;
-
-    useUIStore.getState().openBottomPanel('console');
-    useConsoleStore.getState().addEntry({
-      type: 'info',
-      content: t('benchmark.console.start', {
-        count: BENCHMARK_DEFAULT_ITERATIONS,
-        name: tab.name,
-      }),
-    });
 
     const result = await runBenchmark({
       code: tab.content,
@@ -105,10 +105,15 @@ function startSerializedBenchmark(
       signal: controller.signal,
     });
 
-    if (controller.signal.aborted) return;
     const store = useConsoleStore.getState();
     if (!result.ok) {
-      if (result.reason === 'aborted') return;
+      if (result.reason === 'aborted') {
+        store.addEntry({
+          type: 'info',
+          content: t('benchmark.console.cancelled', { name: tab.name }),
+        });
+        return;
+      }
       store.addEntry({
         type: 'error',
         content:

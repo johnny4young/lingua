@@ -122,6 +122,9 @@ function clearPendingClipboardApply(ownerToken: symbol): void {
 export function takePendingClipboardApply(): PendingClipboardApply | null {
   const current = pendingClipboardApplyRef.value;
   pendingClipboardApplyRef.value = null;
+  // Consent or Pro can lapse after the read, so check the gate again before applying.
+  const consent = useSettingsStore.getState().utilitiesClipboardOnFocusConsent;
+  if (!clipboardAutomationAllowed(currentEffectiveTier(), consent)) return null;
   return current?.pending ?? null;
 }
 

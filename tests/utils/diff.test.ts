@@ -247,6 +247,22 @@ describe('Myers linear-space invariants and budget', () => {
     }
   });
 
+  it('stays exact for a 3,000-line file with every other line edited', () => {
+    // Short lines keep both sides under DIFF_MAX_INPUT_CHARS.
+    const base = Array.from({ length: 3000 }, (_, i) => `l${i}`);
+    const changed = base.map((line, i) => (i % 2 === 0 ? `${line}*` : line));
+    const leftText = base.join('\n');
+    const rightText = changed.join('\n');
+
+    const segments = diffLines(leftText, rightText);
+    const summary = summarizeDiff(segments);
+    const leftLines = leftText.split('\n');
+    const rightLines = rightText.split('\n');
+
+    expect(summary.add + summary.remove).toBe(exactEditDistance(leftLines, rightLines));
+    assertExactReconstruction(segments, leftText, rightText, '\n');
+  });
+
   it('handles 40,000-char completely dissimilar inputs within a bounded time and memory budget', () => {
     const left = 'a'.repeat(40_000);
     const right = 'b'.repeat(40_000);
