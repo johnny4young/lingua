@@ -723,6 +723,49 @@ describe('UtilityPipelinePanel, step controls', () => {
       spy.mockRestore();
     }
   });
+
+  it('keeps a newer auto-bake run cancellable when an older run settles late', async () => {
+    const runnerMod = await import('../../../src/renderer/runtime/utilityPipelineRunner');
+    let settleStale: (() => void) | undefined;
+    const hungSignals: AbortSignal[] = [];
+    const spy = vi.spyOn(runnerMod, 'runUtilityPipeline').mockImplementation(async (opts) => {
+      if (opts.input === 'ignores-abort') {
+        // Like the inline fallback, this run settles only when it finishes, not on abort.
+        return await new Promise((resolve) => {
+          settleStale = () => resolve({ status: 'all-failed', results: [], durationMs: 0 });
+        });
+      }
+      if (opts.signal) hungSignals.push(opts.signal);
+      return await new Promise((resolve) => {
+        opts.signal?.addEventListener(
+          'abort',
+          () => resolve({ status: 'all-failed', results: [], durationMs: 0 }),
+          { once: true }
+        );
+      });
+    });
+    try {
+      seed([['url-encode']], 'ignores-abort', { autoBake: true });
+      const p2 = { ...createBlankPipeline({ id: 'p2', name: 'Second' }), autoBake: true as const };
+      p2.steps.push(createBlankStep({ id: 'p2-s1', utilityId: 'url-encode' }));
+      useUtilityPipelineStore.getState().createPipeline(p2);
+      useUtilityPipelineStore.getState().setPipelineInput('p2', 'hang-me');
+      useUtilityPipelineStore.getState().setActivePipeline('p1');
+
+      render(<UtilityPipelinePanel />);
+      await waitFor(() => expect(settleStale).toBeDefined());
+      act(() => useUtilityPipelineStore.getState().setActivePipeline('p2'));
+      await waitFor(() => expect(hungSignals).toHaveLength(1));
+
+      await act(async () => settleStale?.());
+      expect(useUtilityPipelineStore.getState().isExecutingActive).toBe(true);
+
+      fireEvent.click(screen.getByTestId('utility-pipeline-auto-bake'));
+      expect(hungSignals[0]!.aborted).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
 
 describe('UtilityPipelinePanel', () => {

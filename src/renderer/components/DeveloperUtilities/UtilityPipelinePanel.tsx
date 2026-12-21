@@ -252,10 +252,11 @@ function UtilityPipelinePanelUnlocked({ stepLimit }: { stepLimit: number }) {
 
   // The last input and steps a run started from, so auto-bake repeats neither while mounted.
   const lastRunRef = useRef<{ steps: PipelineStepV1[] | null; input: string | null }>({ steps: null, input: null });
-  const autoRunInFlightRef = useRef(false);
+  // The run in flight, so a late-settling older run cannot release a newer one.
+  const runOwnerRef = useRef<{ auto: boolean } | null>(null);
   // A superseded auto-bake run is aborted rather than waited out, so a hung step cannot hold the next one.
   const cancelAutoRun = useCallback(() => {
-    if (!autoRunInFlightRef.current) return;
+    if (!runOwnerRef.current?.auto) return;
     lastRunRef.current = { steps: null, input: null };
     resetRun();
   }, [resetRun]);
@@ -272,7 +273,8 @@ function UtilityPipelinePanelUnlocked({ stepLimit }: { stepLimit: number }) {
         return;
       }
       useUtilityPipelineStore.getState().setIsExecutingActive(true);
-      autoRunInFlightRef.current = !manual;
+      const owner = { auto: !manual };
+      runOwnerRef.current = owner;
       lastRunRef.current = { steps: activePipeline.steps, input: activeInput };
       const runInput = activeInput;
       const runPipelineId = activePipeline.id;
@@ -306,8 +308,10 @@ function UtilityPipelinePanelUnlocked({ stepLimit }: { stepLimit: number }) {
           }
         }
       } finally {
-        autoRunInFlightRef.current = false;
-        useUtilityPipelineStore.getState().setIsExecutingActive(false);
+        if (runOwnerRef.current === owner) {
+          runOwnerRef.current = null;
+          useUtilityPipelineStore.getState().setIsExecutingActive(false);
+        }
       }
     },
     [activePipeline, activeInput, run, resetRun, t, announce, stepLimit]
