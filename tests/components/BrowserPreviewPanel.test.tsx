@@ -178,27 +178,87 @@ describe('BrowserPreviewPanel', () => {
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   });
 
-  it('opens a new window when the inspect button is clicked', async () => {
+  it('opens a sandboxed about:blank popup using lingua-sandbox handshake when the inspect button is clicked', async () => {
     seedActiveTab();
     render(<BrowserPreviewPanel />);
     const iframe = screen.getByTestId('browser-preview-iframe') as HTMLIFrameElement;
-    // Seed the iframe srcdoc so the inspect path has something to
-    // serialize as an opaque-origin data URL.
     setSandboxDocument(iframe, '<!DOCTYPE html><html><body><h1>hi</h1></body></html>');
 
-    const openSpy = vi
-      .spyOn(window, 'open')
-      .mockReturnValue({ closed: false } as unknown as Window);
+    const popupDoc = document.implementation.createHTMLDocument('');
+    // document.open() would rewrite the popup URL to the app's, so a reload boots the shell.
+    const docOpen = vi.spyOn(popupDoc, 'open');
+
+    const popupListeners = new Map<string, Set<EventListener>>();
+    const fakeWin = {
+      closed: false,
+      opener: window,
+      document: popupDoc,
+      addEventListener: vi.fn((type: string, cb: EventListener) => {
+        if (!popupListeners.has(type)) popupListeners.set(type, new Set());
+        popupListeners.get(type)!.add(cb);
+      }),
+      removeEventListener: vi.fn((type: string, cb: EventListener) => {
+        popupListeners.get(type)?.delete(cb);
+      }),
+    } as unknown as Window;
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(fakeWin);
 
     await userEvent.click(screen.getByTestId('browser-preview-inspect-button'));
-    const [url, target, features] = openSpy.mock.calls[0] ?? [];
-    expect(url).toMatch(/^data:text\/html;charset=utf-8,/u);
+    expect(openSpy).toHaveBeenCalledWith('about:blank', '_blank');
+    expect(fakeWin.opener).toBeNull();
+    expect(docOpen).not.toHaveBeenCalled();
     expect(
-      decodeURIComponent(String(url).replace(/^data:text\/html;charset=utf-8,/u, ''))
-    ).toContain('<h1>hi</h1>');
-    expect(target).toBe('_blank');
-    expect(features).toBe('noopener,noreferrer');
+      popupDoc.head.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content')
+    ).toBe("default-src 'none'; frame-src 'self'");
+    const mountedIframe = popupDoc.body.querySelector('iframe');
+    expect(mountedIframe).not.toBeNull();
+    expect(mountedIframe?.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(mountedIframe?.getAttribute('srcdoc')).toBeNull();
+    const srcUrl = new URL(mountedIframe?.src ?? '');
+    const token = srcUrl.searchParams.get('load');
+    expect(token).toBeTruthy();
+
+    // Simulate the sandboxed iframe completing its ready handshake with the popup window.
+    const contentWindow = {};
+    Object.defineProperty(mountedIframe!, 'contentWindow', { configurable: true, value: contentWindow });
+    const port = { postMessage: vi.fn() };
+    const messageListeners = [...(popupListeners.get('message') ?? [])];
+    expect(messageListeners).toHaveLength(1);
+    messageListeners[0]!({
+      source: contentWindow,
+      origin: 'null',
+      data: { type: 'lingua-sandbox-ready', token },
+      ports: [port],
+    } as unknown as Event);
+    expect(port.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'lingua-sandbox-document',
+        token,
+        html: expect.stringContaining('<h1>hi</h1>'),
+      })
+    );
     expect(screen.queryByTestId('browser-preview-inspect-error')).toBeNull();
+  });
+
+  it('shows the inspect button on web and hides it in the Electron desktop shell', () => {
+    seedActiveTab();
+    const originalLingua = (window as { lingua?: unknown }).lingua;
+    try {
+      (window as { lingua?: unknown }).lingua = { platform: 'web' };
+      const { unmount } = render(<BrowserPreviewPanel />);
+      expect(screen.queryByTestId('browser-preview-inspect-button')).not.toBeNull();
+      unmount();
+
+      (window as { lingua?: unknown }).lingua = { platform: 'darwin' };
+      render(<BrowserPreviewPanel />);
+      expect(screen.queryByTestId('browser-preview-inspect-button')).toBeNull();
+    } finally {
+      if (originalLingua === undefined) {
+        delete (window as { lingua?: unknown }).lingua;
+      } else {
+        (window as { lingua?: unknown }).lingua = originalLingua;
+      }
+    }
   });
 
   it('surfaces the blocked-popup error when window.open returns null', async () => {

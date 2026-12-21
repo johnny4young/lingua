@@ -23,7 +23,11 @@ export function clearSandboxDocument(iframe: HTMLIFrameElement): void {
  * has a fresh token so a late ready event cannot receive a replacement run.
  * The returned cleanup only owns this document, never a subsequent one.
  */
-export function setSandboxDocument(iframe: HTMLIFrameElement, html: string): () => void {
+export function setSandboxDocument(
+  iframe: HTMLIFrameElement,
+  html: string,
+  hostWindow: Window = window
+): () => void {
   // Navigate directly to the replacement. An intermediate about:blank load
   // creates a second transient document and can race the new frame context.
   documents.get(iframe)?.cancel();
@@ -44,12 +48,15 @@ export function setSandboxDocument(iframe: HTMLIFrameElement, html: string): () 
       message.token !== token
     )
       return;
-    window.removeEventListener('message', receive);
-    iframe.contentWindow?.postMessage({ type: 'lingua-sandbox-document', token, html }, '*');
+    // The frame's own port is the only channel it loads from.
+    const port = event.ports[0];
+    if (!port) return;
+    hostWindow.removeEventListener('message', receive);
+    port.postMessage({ type: 'lingua-sandbox-document', token, html });
   };
-  const state = { html, cancel: () => window.removeEventListener('message', receive) };
+  const state = { html, cancel: () => hostWindow.removeEventListener('message', receive) };
   documents.set(iframe, state);
-  window.addEventListener('message', receive);
+  hostWindow.addEventListener('message', receive);
   try {
     iframe.src = url.href;
   } catch (error) {

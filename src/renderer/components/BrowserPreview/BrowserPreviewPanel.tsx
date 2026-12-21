@@ -1,4 +1,8 @@
-import { clearSandboxDocument, getSandboxDocument } from '../../runtime/sandboxDocument';
+import {
+  clearSandboxDocument,
+  getSandboxDocument,
+  setSandboxDocument,
+} from '../../runtime/sandboxDocument';
 import { Eye, ExternalLink, Loader2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -11,6 +15,7 @@ import { isJavaScriptFamily } from '../../../shared/languageFamilies';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useUIStore } from '../../stores/uiStore';
 import { resolveBrowserPreviewRefreshInterval } from '../../../shared/browserPreviewRefresh';
+import { appPlatform } from '../../utils/appPlatform';
 
 /**
  * bottom-panel surface for the Browser preview
@@ -74,6 +79,7 @@ export function BrowserPreviewPanel() {
     };
   }, []);
 
+  const showInspectButton = appPlatform() === 'web';
   const [inspectFailed, setInspectFailed] = useState(false);
   const handleInspect = useCallback(() => {
     try {
@@ -83,22 +89,33 @@ export function BrowserPreviewPanel() {
         setInspectFailed(true);
         return;
       }
-      // Open as a top-level data URL rather than a Blob URL.
-      // Blob URLs inherit the app origin in Chromium, which would
-      // give user preview code access to Lingua's localStorage in
-      // the new window. A data URL gets an opaque origin and keeps
-      // the inspect surface aligned with the sandboxed iframe.
-      const url = `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
-      const win = window.open(url, '_blank', 'noopener,noreferrer');
+      // Without 'noopener' window.open returns the popup; the opener is severed right after.
+      // DOM APIs, not document.open(), so the popup keeps its about:blank URL, and the
+      // sandboxed frame loads lingua-sandbox.htm under its own CSP, not the shell's.
+      const win = window.open('about:blank', '_blank');
       if (!win) {
         setInspectFailed(true);
-      } else {
-        setInspectFailed(false);
+        return;
       }
+      win.opener = null;
+      const doc = win.document;
+      const csp = doc.createElement('meta');
+      csp.httpEquiv = 'Content-Security-Policy';
+      csp.content = "default-src 'none'; frame-src 'self'";
+      doc.head.append(csp);
+      doc.title = t('browserPreview.title');
+      doc.body.style.cssText = 'margin:0;height:100vh;overflow:hidden';
+      const previewFrame = doc.createElement('iframe');
+      previewFrame.setAttribute('sandbox', 'allow-scripts');
+      previewFrame.setAttribute('title', t('browserPreview.iframeTitle'));
+      previewFrame.style.cssText = 'display:block;width:100%;height:100%;border:0';
+      doc.body.append(previewFrame);
+      setSandboxDocument(previewFrame, html, win);
+      setInspectFailed(false);
     } catch {
       setInspectFailed(true);
     }
-  }, []);
+  }, [t]);
 
   const handleViewConsole = useCallback(() => {
     openBottomPanel('console');
@@ -118,18 +135,20 @@ export function BrowserPreviewPanel() {
           {isManualRunning || isAutoRunning ? (
             <Loader2 size={13} className="animate-spin text-primary" />
           ) : null}
-          <Tooltip content={t('browserPreview.inspect.tooltip')} side="left">
-            <button
-              type="button"
-              onClick={handleInspect}
-              data-testid="browser-preview-inspect-button"
-              aria-label={t('browserPreview.inspect.tooltip')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border/70 bg-surface-strong/72 px-2.5 py-1 text-caption font-semibold text-foreground transition-colors hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70 focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-            >
-              <ExternalLink size={11} />
-              {t('browserPreview.inspect.label')}
-            </button>
-          </Tooltip>
+          {showInspectButton ? (
+            <Tooltip content={t('browserPreview.inspect.tooltip')} side="left">
+              <button
+                type="button"
+                onClick={handleInspect}
+                data-testid="browser-preview-inspect-button"
+                aria-label={t('browserPreview.inspect.tooltip')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border/70 bg-surface-strong/72 px-2.5 py-1 text-caption font-semibold text-foreground transition-colors hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70 focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+              >
+                <ExternalLink size={11} />
+                {t('browserPreview.inspect.label')}
+              </button>
+            </Tooltip>
+          ) : null}
         </div>
       </div>
       <div className="relative flex-1 overflow-hidden">

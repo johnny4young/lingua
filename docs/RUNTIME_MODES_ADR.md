@@ -351,12 +351,15 @@ this is not a claim of a fully strict CSP. Development keeps its HMR policy.
 Both Browser preview and rich HTML use `runtime/sandboxDocument.ts` to load a
 fingerprinted `lingua-sandbox-*.htm` asset with its own policy. `srcdoc`, `data:`
 and `blob:` inherit the parent policy and would disable legitimate user scripts.
-The static bootstrap accepts HTML only while in an opaque child frame, from its
-parent, with a matching per-navigation token, once. It replaces its document
-without relaxing its policy. Parent listeners also check the frame source;
-execution messages retain their separate run identity. Teardown cancels pending
-handshakes and cannot clear a replacement run. Inspect retains the original
-serialized document rather than reading the cross-origin frame.
+The static bootstrap accepts HTML only while in an opaque child frame, over a
+`MessagePort` it transfers to its parent with the ready message, with a matching
+per-navigation token, once. Window messages never load it, so only listeners on
+the parent window can answer; this also lets the web Inspect pop-out, whose
+blank window has no script of its own, answer from the app. It replaces its
+document without relaxing its policy. Parent listeners also check the frame
+source; execution messages retain their separate run identity. Teardown cancels
+pending handshakes and cannot clear a replacement run. Inspect retains the
+original serialized document rather than reading the cross-origin frame.
 
 The asset is intentionally not inlined or passed through Vite's HTML/HMR
 transforms. Its content hash changes with its bootstrap/policy, including offline

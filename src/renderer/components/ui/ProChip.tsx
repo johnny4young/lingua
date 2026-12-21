@@ -11,11 +11,20 @@ export function ProMark() {
 }
 
 /** The PRO mark beside a limited feature; it opens Compare plans. */
-export function ProChip({ children }: { children?: ReactNode }) {
+export function ProChip({
+  children,
+  onActivate,
+}: {
+  children?: ReactNode;
+  onActivate?: () => void;
+}) {
   return (
     <button
       type="button"
-      onClick={() => emitCommand('plans.compare')}
+      onClick={() => {
+        onActivate?.();
+        emitCommand('plans.compare');
+      }}
       data-testid="pro-chip"
       className="focus-ring inline-flex items-center gap-1.5 rounded-sm text-left hover:text-fg-base"
     >
