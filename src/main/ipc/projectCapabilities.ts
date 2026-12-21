@@ -102,13 +102,16 @@ async function getRealRootPath(entry: CapabilityEntry): Promise<string> {
  * picker-time denylist hit must be enforced where the dialog returns,
  * not here.
  */
-export function mintRootCapability(absoluteRootPath: string): {
+export function mintRootCapability(
+  absoluteRootPath: string,
+  realRootPath?: string
+): {
   rootId: RootId;
   rootPath: string;
 } {
   const rootPath = path.normalize(path.resolve(absoluteRootPath));
   const rootId = asRootId(randomUUID());
-  REGISTRY.set(rootId, { rootPath, realRootPath: '' });
+  REGISTRY.set(rootId, { rootPath, realRootPath: realRootPath ? path.normalize(realRootPath) : '' });
   return { rootId, rootPath };
 }
 
@@ -117,7 +120,10 @@ export function mintRootCapability(absoluteRootPath: string): {
  * directory, but `resolveCapabilityPath` will only authorize the exact
  * basename this function records.
  */
-export function mintFileCapability(absoluteFilePath: string): {
+export function mintFileCapability(
+  absoluteFilePath: string,
+  realRootPath?: string
+): {
   rootId: RootId;
   rootPath: string;
   fileRelativePath: RelativePath;
@@ -128,7 +134,7 @@ export function mintFileCapability(absoluteFilePath: string): {
   const rootId = asRootId(randomUUID());
   REGISTRY.set(rootId, {
     rootPath,
-    realRootPath: '',
+    realRootPath: realRootPath ? path.normalize(realRootPath) : '',
     allowedRelativePath: fileRelativePath,
   });
   return { rootId, rootPath, fileRelativePath };

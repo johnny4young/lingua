@@ -46,6 +46,12 @@ const {
   })
 );
 
+// Pass-through spies so tests can count realpath calls and interpose on stat.
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, realpath: vi.fn(actual.realpath), stat: vi.fn(actual.stat) };
+});
+
 vi.mock('electron', () => ({
   ipcMain: {
     handle: (channel: string, handler: (...args: unknown[]) => unknown) => {
@@ -78,6 +84,7 @@ import {
   mintRootCapability,
 } from '../../src/main/ipc/projectCapabilities';
 import { toWatchRelativeName } from '../../src/main/ipc/fs/fsWatchers';
+import { rememberApprovedFile } from '../../src/main/ipc/fs/fsApprovals';
 
 let tmpRoot: string;
 
@@ -790,6 +797,64 @@ describe('symlink aliases of approved paths', () => {
       ok: false,
       error: 'not-approved',
     });
+  });
+
+  runIfPosix('pins the checked real root when the alias is swapped before minting', async () => {
+    const { realProject, aliasProject } = await aliasedProject();
+    const otherProject = path.join(tmpRoot, 'other', 'proj');
+    await mkdir(otherProject, { recursive: true });
+    await writeFile(path.join(otherProject, 'secret.ts'), 'secret', 'utf-8');
+    await approveRoot(realProject);
+
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    vi.mocked(stat).mockImplementationOnce(async (target, options) => {
+      await rm(path.join(tmpRoot, 'alias'));
+      await actual.symlink(path.join(tmpRoot, 'other'), path.join(tmpRoot, 'alias'));
+      return actual.stat(target, options);
+    });
+    expect(await invoke('fs:reopen-root', aliasProject)).toEqual({ ok: false, error: 'not-found' });
+  });
+
+  runIfPosix('refuses a link on the file itself to an approved file', async () => {
+    const approvedDir = path.join(tmpRoot, 'x');
+    const linkDir = path.join(tmpRoot, 'y');
+    await mkdir(approvedDir, { recursive: true });
+    await mkdir(linkDir, { recursive: true });
+    const approved = path.join(approvedDir, 'a.txt');
+    await writeFile(approved, 'a', 'utf-8');
+    await symlink(approved, path.join(linkDir, 'link'));
+    await rememberApprovedFile(approved);
+
+    expect(await invoke('fs:reopen-file', path.join(linkDir, 'link'))).toEqual({
+      ok: false,
+      error: 'not-approved',
+    });
+  });
+
+  it('resolves approvals once across repeated misses', async () => {
+    const dir = path.join(tmpRoot, 'many');
+    await mkdir(dir, { recursive: true });
+    for (let index = 0; index < 500; index += 1) {
+      await rememberApprovedFile(path.join(dir, `f${index}.ts`));
+    }
+    const miss = path.join(tmpRoot, 'miss.ts');
+    await writeFile(miss, 'x', 'utf-8');
+    expect(await invoke('fs:reopen-file', miss)).toEqual({ ok: false, error: 'not-approved' });
+
+    vi.mocked(realpath).mockClear();
+    expect(await invoke('fs:reopen-file', miss)).toEqual({ ok: false, error: 'not-approved' });
+    expect(vi.mocked(realpath).mock.calls.length).toBeLessThanOrEqual(2);
+  });
+
+  it('never resolves network or device candidates before an approval matches', async () => {
+    await approveRoot();
+    vi.mocked(realpath).mockClear();
+    for (const candidate of ['\\\\attacker\\share\\x.ts', '//attacker/share/x.ts', '\\\\?\\UNC\\attacker\\share']) {
+      expect(await invoke('fs:reopen-file', candidate)).toEqual({ ok: false, error: 'not-approved' });
+      expect(await invoke('fs:reopen-root', candidate)).toEqual({ ok: false, error: 'not-approved' });
+    }
+    const probed = vi.mocked(realpath).mock.calls.map(([target]) => String(target));
+    expect(probed.filter((target) => target.includes('attacker'))).toEqual([]);
   });
 });
 
