@@ -1003,3 +1003,247 @@ describe('projectStore create actions only add nodes the filesystem created', ()
     expect(useProjectStore.getState().nodes.map((node) => node.path)).toEqual(['src']);
   });
 });
+
+describe('projectStore lifecycle and tree concurrency guards', () => {
+  type Deferred<T> = {
+    promise: Promise<T>;
+    resolve: (value: T) => void;
+    reject: (reason?: unknown) => void;
+  };
+
+  function deferred<T>(): Deferred<T> {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  it('aborts an in-flight openProject and revokes its root/watch when closeProject runs mid-readdir or mid-watchStart', async () => {
+    const fs = window.lingua.fs as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    const readdirGate = deferred<Array<{ name: string; relativePath: string; isDirectory: boolean }>>();
+    fs.reopenRoot.mockResolvedValue({ ok: true, rootId: 'root-a', rootPath: '/proj-a' });
+    fs.readdir.mockReturnValueOnce(readdirGate.promise);
+
+    const openPromise = useProjectStore.getState().openProject('/proj-a');
+    await vi.waitFor(() => expect(fs.readdir).toHaveBeenCalledTimes(1));
+
+    useProjectStore.getState().closeProject();
+    readdirGate.resolve([{ name: 'a.ts', relativePath: 'a.ts', isDirectory: false }]);
+    await openPromise;
+
+    expect(useProjectStore.getState().currentProject).toBeNull();
+    expect(fs.watchStart).not.toHaveBeenCalled();
+    expect(fs.revokeRoot).toHaveBeenCalledWith('root-a');
+
+    // Now test closeProject mid-watchStart.
+    fs.revokeRoot.mockClear();
+    fs.watchStop.mockClear();
+    const watchGate = deferred<string>();
+    fs.reopenRoot.mockResolvedValue({ ok: true, rootId: 'root-b', rootPath: '/proj-b' });
+    fs.readdir.mockResolvedValueOnce([{ name: 'b.ts', relativePath: 'b.ts', isDirectory: false }]);
+    fs.watchStart.mockReturnValueOnce(watchGate.promise);
+
+    const openB = useProjectStore.getState().openProject('/proj-b');
+    await vi.waitFor(() => expect(fs.watchStart).toHaveBeenCalledTimes(1));
+
+    useProjectStore.getState().closeProject();
+    watchGate.resolve('watch-b');
+    await openB;
+
+    expect(useProjectStore.getState().currentProject).toBeNull();
+    expect(fs.watchStop).toHaveBeenCalledWith('watch-b');
+    expect(fs.revokeRoot).toHaveBeenCalledWith('root-b');
+  });
+
+  it('keeps the newer project active when a slow openProject(A) finishes after a fast openProject(B)', async () => {
+    const fs = window.lingua.fs as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    const readdirA = deferred<Array<{ name: string; relativePath: string; isDirectory: boolean }>>();
+    fs.reopenRoot.mockImplementation(async (rootPath: string) =>
+      rootPath === '/proj-a'
+        ? { ok: true, rootId: 'root-a', rootPath: '/proj-a' }
+        : { ok: true, rootId: 'root-b', rootPath: '/proj-b' }
+    );
+    fs.readdir.mockImplementation((rootId: string) => {
+      if (rootId === 'root-a') return readdirA.promise;
+      return Promise.resolve([{ name: 'b.ts', relativePath: 'b.ts', isDirectory: false }]);
+    });
+    fs.watchStart.mockImplementation(async (rootId: string) => `watch-${rootId}`);
+
+    const openA = useProjectStore.getState().openProject('/proj-a');
+    await vi.waitFor(() => expect(fs.readdir).toHaveBeenCalledWith('root-a', ''));
+
+    await useProjectStore.getState().openProject('/proj-b');
+    expect(useProjectStore.getState().currentProject?.rootId).toBe('root-b');
+
+    readdirA.resolve([{ name: 'a.ts', relativePath: 'a.ts', isDirectory: false }]);
+    await openA;
+
+    expect(useProjectStore.getState().currentProject?.rootId).toBe('root-b');
+    expect(useProjectStore.getState().nodes.map((n) => n.path)).toEqual(['b.ts']);
+    expect(fs.revokeRoot).toHaveBeenCalledWith('root-a');
+    expect(fs.revokeRoot).not.toHaveBeenCalledWith('root-b');
+  });
+
+  it('commits synchronously before retiring the previous watcher so an immediate closeProject is never overwritten', async () => {
+    const fs = window.lingua.fs as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    const stopOldWatch = deferred<boolean>();
+    useProjectStore.setState({
+      currentProject: { id: '/old', name: 'old', rootPath: '/old', rootId: 'root-old' as never, openedAt: 1 },
+      watchId: 'watch-old' as never,
+      nodes: [],
+      nodeIndex: new Map(),
+    });
+    fs.reopenRoot.mockResolvedValue({ ok: true, rootId: 'root-new', rootPath: '/new' });
+    fs.readdir.mockResolvedValue([{ name: 'n.ts', relativePath: 'n.ts', isDirectory: false }]);
+    fs.watchStart.mockResolvedValue('watch-new');
+    fs.watchStop.mockImplementation((id: string) => (id === 'watch-old' ? stopOldWatch.promise : Promise.resolve(true)));
+
+    await useProjectStore.getState().openProject('/new');
+    expect(useProjectStore.getState().currentProject?.rootId).toBe('root-new');
+    expect(fs.watchStop).toHaveBeenCalledWith('watch-old');
+
+    useProjectStore.getState().closeProject();
+    stopOldWatch.resolve(true);
+    await Promise.resolve();
+    expect(useProjectStore.getState().currentProject).toBeNull();
+  });
+
+  it('does not abort an in-flight openProject when a directory picker in openProject or createProject is cancelled', async () => {
+    const fs = window.lingua.fs as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    const readdirA = deferred<Array<{ name: string; relativePath: string; isDirectory: boolean }>>();
+    fs.reopenRoot.mockResolvedValue({ ok: true, rootId: 'root-a', rootPath: '/proj-a' });
+    fs.readdir.mockReturnValueOnce(readdirA.promise);
+    fs.watchStart.mockResolvedValue('watch-a');
+    fs.selectDirectory.mockResolvedValue({ canceled: true });
+
+    const openA = useProjectStore.getState().openProject('/proj-a');
+    await vi.waitFor(() => expect(fs.readdir).toHaveBeenCalledTimes(1));
+
+    await useProjectStore.getState().openProject();
+    await useProjectStore.getState().createProject();
+
+    readdirA.resolve([{ name: 'a.ts', relativePath: 'a.ts', isDirectory: false }]);
+    await openA;
+
+    expect(useProjectStore.getState().currentProject?.rootId).toBe('root-a');
+    expect(useProjectStore.getState().nodes.map((n) => n.path)).toEqual(['a.ts']);
+  });
+
+  it('discards stale refreshTree and expandDirectory results after a project closes or switches', async () => {
+    const fs = window.lingua.fs as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    const refreshGate = deferred<Array<{ name: string; relativePath: string; isDirectory: boolean }>>();
+    const expandGate = deferred<Array<{ name: string; relativePath: string; isDirectory: boolean }>>();
+
+    useProjectStore.setState({
+      currentProject: { id: '/a', name: 'a', rootPath: '/a', rootId: 'root-a' as never, openedAt: 1 },
+      nodes: [makeDir('src', 'src')],
+      nodeIndex: buildNodeIndex([makeDir('src', 'src')]),
+      watchId: null,
+    });
+
+    fs.readdir.mockImplementation((_rootId: string, rel: string) =>
+      rel === '' ? refreshGate.promise : expandGate.promise
+    );
+
+    const refreshPromise = useProjectStore.getState().refreshTree();
+    const expandPromise = useProjectStore.getState().expandDirectory('src');
+    await vi.waitFor(() => expect(fs.readdir).toHaveBeenCalledTimes(2));
+
+    // Switch to project B before either read settles.
+    useProjectStore.setState({
+      currentProject: { id: '/b', name: 'b', rootPath: '/b', rootId: 'root-b' as never, openedAt: 2 },
+      nodes: [makeFile('only-b.ts', 'only-b.ts')],
+      nodeIndex: buildNodeIndex([makeFile('only-b.ts', 'only-b.ts')]),
+      watchId: null,
+    });
+
+    refreshGate.resolve([{ name: 'stale-a.ts', relativePath: 'stale-a.ts', isDirectory: false }]);
+    expandGate.resolve([{ name: 'nested-a.ts', relativePath: 'src/nested-a.ts', isDirectory: false }]);
+    await Promise.all([refreshPromise, expandPromise]);
+
+    expect(useProjectStore.getState().currentProject?.rootId).toBe('root-b');
+    expect(useProjectStore.getState().nodes.map((n) => n.path)).toEqual(['only-b.ts']);
+  });
+
+  it('aborts a slow reopenRoot(A) if closeProject or openProject(B) completed before reopenRoot(A) resolved', async () => {
+    const fs = window.lingua.fs as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    const reopenA = deferred<{ ok: true; rootId: string; rootPath: string }>();
+    fs.reopenRoot.mockImplementation((rootPath: string) =>
+      rootPath === '/proj-a'
+        ? reopenA.promise
+        : Promise.resolve({ ok: true, rootId: 'root-b', rootPath: '/proj-b' })
+    );
+    fs.readdir.mockResolvedValue([{ name: 'b.ts', relativePath: 'b.ts', isDirectory: false }]);
+    fs.watchStart.mockResolvedValue('watch-b');
+
+    const openA = useProjectStore.getState().openProject('/proj-a');
+    await useProjectStore.getState().openProject('/proj-b');
+    expect(useProjectStore.getState().currentProject?.rootId).toBe('root-b');
+
+    reopenA.resolve({ ok: true, rootId: 'root-a', rootPath: '/proj-a' });
+    await openA;
+
+    expect(useProjectStore.getState().currentProject?.rootId).toBe('root-b');
+    expect(fs.revokeRoot).toHaveBeenCalledWith('root-a');
+    expect(fs.revokeRoot).not.toHaveBeenCalledWith('root-b');
+  });
+
+  it('drops out-of-order refreshTree, collapse-raced expandDirectory, and switched-project CRUD mutations', async () => {
+    const fs = window.lingua.fs as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    const firstRefresh = deferred<Array<{ name: string; relativePath: string; isDirectory: boolean }>>();
+    const expandGate = deferred<Array<{ name: string; relativePath: string; isDirectory: boolean }>>();
+    const touchGate = deferred<boolean>();
+    fs.touch = vi.fn().mockReturnValue(touchGate.promise);
+
+    useProjectStore.setState({
+      currentProject: { id: '/a', name: 'a', rootPath: '/a', rootId: 'root-a' as never, openedAt: 1 },
+      nodes: [makeDir('src', 'src')],
+      nodeIndex: buildNodeIndex([makeDir('src', 'src')]),
+      watchId: null,
+    });
+
+    let refreshCall = 0;
+    fs.readdir.mockImplementation((_rootId: string, rel: string) => {
+      if (rel === '') {
+        refreshCall += 1;
+        return refreshCall === 1
+          ? firstRefresh.promise
+          : Promise.resolve([{ name: 'fresh.ts', relativePath: 'fresh.ts', isDirectory: false }]);
+      }
+      return expandGate.promise;
+    });
+
+    const slowRefresh = useProjectStore.getState().refreshTree();
+    await useProjectStore.getState().refreshTree();
+    expect(useProjectStore.getState().nodes.map((n) => n.path)).toEqual(['fresh.ts']);
+
+    firstRefresh.resolve([{ name: 'stale.ts', relativePath: 'stale.ts', isDirectory: false }]);
+    await slowRefresh;
+    expect(useProjectStore.getState().nodes.map((n) => n.path)).toEqual(['fresh.ts']);
+
+    // Collapse mid-expandDirectory must not force isExpanded back to true.
+    useProjectStore.setState({
+      nodes: [makeDir('src', 'src')],
+      nodeIndex: buildNodeIndex([makeDir('src', 'src')]),
+    });
+    const expandPromise = useProjectStore.getState().expandDirectory('src');
+    useProjectStore.getState().collapseDirectory('src');
+    expandGate.resolve([{ name: 'child.ts', relativePath: 'src/child.ts', isDirectory: false }]);
+    await expandPromise;
+    expect(useProjectStore.getState().nodes[0]?.isExpanded).toBe(false);
+
+    // Switching projects mid-createFile must not mutate the new project's tree.
+    const createPromise = useProjectStore.getState().createFile('', 'new.ts');
+    useProjectStore.setState({
+      currentProject: { id: '/b', name: 'b', rootPath: '/b', rootId: 'root-b' as never, openedAt: 2 },
+      nodes: [makeFile('b.ts', 'b.ts')],
+      nodeIndex: buildNodeIndex([makeFile('b.ts', 'b.ts')]),
+    });
+    touchGate.resolve(true);
+    expect(await createPromise).toBeNull();
+    expect(useProjectStore.getState().nodes.map((n) => n.path)).toEqual(['b.ts']);
+  });
+});

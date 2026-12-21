@@ -588,10 +588,10 @@ describe('GET /update/:platform/:version ', () => {
 
     const stableResponse = await callUpdate('darwin', '0.3.0');
     expect(stableResponse.status).toBe(204);
-    // Post-v0.4.0: 204s are no-store, so the stable response never
-    // enters the edge cache. This is the property that makes the
-    // draft-channel switch below safe in the first place.
-    expect(store.size).toBe(0);
+    // Post-v0.4.0: 204s are no-store, so the stable /update/ response never
+    // enters the edge cache (only the 60s stable GitHub listing may be cached).
+    expect([...store.keys()].filter(key => key.includes('/update/'))).toEqual([]);
+    const sizeAfterStable = store.size;
 
     vi.stubGlobal(
       'fetch',
@@ -621,12 +621,10 @@ describe('GET /update/:platform/:version ', () => {
     const body = (await draftResponse.json()) as { url: string; name: string };
     expect(body.url).toBe('https://signed.example/draft-zip');
     expect(body.name).toBe('Release v0.4.0');
-    // The draft channel sets `canUseCache = false`, so the 200 is
-    // returned without a cache.put. Combined with the no-store 204
-    // from the stable call above, the edge cache stays empty for the
-    // whole flow — which is what makes promoting a draft visible
-    // immediately to operators running post-publish probes.
-    expect(store.size).toBe(0);
+    // The draft channel bypasses both route and GitHub listing caches, so no
+    // new cache entries are added and stable entries never hide draft releases.
+    expect([...store.keys()].filter(key => key.includes('/update/'))).toEqual([]);
+    expect(store.size).toBe(sizeAfterStable);
   });
 
   it('returns 204 for darwin when the new release has no .zip darwin asset (missing-asset branch)', async () => {
