@@ -218,6 +218,23 @@ describe('git IPC approved-scope gate', () => {
     expect(mocks.getFileStatus).not.toHaveBeenCalled();
   });
 
+  it('git:status lets a dangling in-repo leaf symlink through the denylist check', async () => {
+    const base = await mkdtemp(path.join(tmpdir(), 'lingua-git-ipc-dangling-'));
+    try {
+      const link = path.join(base, 'dangling.ts');
+      await symlink(path.join(base, 'gone.ts'), link, 'file');
+      mocks.pathIntersectsApprovedScope.mockResolvedValue(true);
+      mocks.pathInsideApprovedScope.mockResolvedValue(true);
+      mocks.isPathBlocked.mockReturnValue(false);
+      mocks.getFileStatus.mockResolvedValue({ status: 'modified' });
+
+      await expect(handlerFor('git:status')({}, base, link)).resolves.toEqual({ status: 'modified' });
+      expect(mocks.getFileStatus).toHaveBeenCalledWith(base, link);
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
   it('git:status refuses a symlink inside an approved root when its realpath is denylisted', async () => {
     const base = await mkdtemp(path.join(tmpdir(), 'lingua-git-ipc-deny-'));
     try {

@@ -698,6 +698,24 @@ describe('getFileDiff', () => {
     expect(result.truncated).toBe(false);
   });
 
+  it('reads the diff of a file opened through a symlinked alias of the repo root', async () => {
+    const realRepo = path.join(workdir, 'real-repo');
+    const linkRepo = path.join(workdir, 'link-repo');
+    mkdirSync(realRepo);
+    symlinkSync(realRepo, linkRepo, 'dir');
+    const canonicalRepo = realpathSync(realRepo);
+    writeFileSync(path.join(realRepo, 'Main.ts'), 'new\n');
+    mocks.inner.mockResolvedValueOnce({ stdout: 'git version 2.45.2\n', stderr: '' });
+    mocks.inner.mockResolvedValueOnce({ stdout: `${canonicalRepo}\n`, stderr: '' });
+    mocks.inner.mockResolvedValueOnce({ stdout: 'old\n', stderr: '' });
+    const { getFileDiff } = await import('../../src/main/git');
+    await expect(getFileDiff(canonicalRepo, path.join(linkRepo, 'Main.ts'))).resolves.toEqual({
+      originalContent: 'old\n',
+      modifiedContent: 'new\n',
+      truncated: false,
+    });
+  });
+
   it('returns no text for a file that is binary in HEAD', async () => {
     mocks.inner.mockResolvedValueOnce({ stdout: 'git version 2.45.2\n', stderr: '' });
     mocks.inner.mockResolvedValueOnce({ stdout: `${workdir}\n`, stderr: '' });

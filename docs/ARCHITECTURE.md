@@ -603,7 +603,7 @@ The push-style filesystem channels in this architecture are:
 Flow:
 
 1. The main process listens with `fs.watch(...)`.
-2. When Node emits an event, the main process sends `fs:changed` back to the originating renderer with `{ rootId, relativePath, eventType, filename }`.
+2. When Node emits an event, the main process sends `fs:changed` back to the originating renderer with `{ rootId, relativePath, eventType, filename, canonicalPath? }`. `canonicalPath` is the native absolute path under the realpath of the watched directory, present when `filename` is known; `useGitStatus` matches it against the path `git:status` resolved for each tab so symlinked roots and case variants still refresh.
 3. If watcher registration fails, the main process sends `fs:watcher-failed` with a typed diagnostic.
 4. If the watcher reports sustained null-filename bursts, the main process sends `fs:watcher-degraded`.
 5. The preload bridge exposes these as `window.lingua.fs.onChanged(callback)`, `onWatcherFailed(callback)`, and `onWatcherDegraded(callback)`.
@@ -655,7 +655,8 @@ The desktop watch flow is:
 2. The main process stores a stop function in a `Map`.
 3. Node's `fs.watch` emits coarse change events.
 4. The main process forwards them as `fs:changed`, rewriting Windows `\`
-   separators to `/` so event paths match the renderer's tree and tab keys.
+   separators to `/` in `relativePath` so event paths match the renderer's
+   tree and tab keys; `canonicalPath` keeps native separators.
 5. `useProjectWatchSync()` debounces the burst and collects the touched
    relative paths.
 6. Content `change` events that identify an open tab schedule a reload-from-disk notice.

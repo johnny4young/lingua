@@ -16,7 +16,7 @@ import {
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { shell } from 'electron';
-import { realPathOrAncestor } from './realPathOrAncestor';
+import { realParentPath } from './realPathOrAncestor';
 import { buildNativeRunnerEnv, combinedAllowlist } from './runners/nativeEnv';
 import type {
   GitChangedPath,
@@ -486,6 +486,24 @@ async function realpathOrResolved(targetPath: string): Promise<string> {
   }
 }
 
+// Real root plus real parent dir, not the leaf, so deleted files and in-repo
+// symlinks keep their name under a symlinked root.
+async function resolveRepoFile(
+  repoRoot: string,
+  filePath: string
+): Promise<{ realRoot: string; resolvedFile: string; relative: string } | null> {
+  if (typeof repoRoot !== 'string' || typeof filePath !== 'string' || !repoRoot || !filePath) {
+    return null;
+  }
+  const [realRoot, resolvedFile] = await Promise.all([
+    realpathOrResolved(repoRoot),
+    realParentPath(path.resolve(repoRoot, filePath)),
+  ]);
+  if (!resolvedFile) return null;
+  const relative = validateRepoRelativePath(realRoot, resolvedFile);
+  return relative ? { realRoot, resolvedFile, relative } : null;
+}
+
 async function validateGitRepoRoot(
   binary: string,
   repoRoot: string
@@ -537,20 +555,9 @@ export async function getFileStatus(
 ): Promise<GitFileStatus> {
   const binary = await getGitBinary();
   if (!binary) return { status: 'unknown' };
-  if (typeof repoRoot !== 'string' || typeof filePath !== 'string' || !repoRoot || !filePath) {
-    return { status: 'unknown' };
-  }
-  // Resolve the root and the parent dir, not the leaf, so deleted files and
-  // in-repo symlinks keep their name under a symlinked root.
-  const absFile = path.resolve(repoRoot, filePath);
-  const [realRoot, realParent] = await Promise.all([
-    realpathOrResolved(repoRoot),
-    realPathOrAncestor(path.dirname(absFile)),
-  ]);
-  if (!realParent) return { status: 'unknown' };
-  const resolvedFile = path.join(realParent, path.basename(absFile));
-  const relative = validateRepoRelativePath(realRoot, resolvedFile);
-  if (!relative) return { status: 'unknown' };
+  const target = await resolveRepoFile(repoRoot, filePath);
+  if (!target) return { status: 'unknown' };
+  const { realRoot, resolvedFile, relative } = target;
   try {
     const filters = await repositoryFilterOverrides(binary, realRoot);
     if (!filters) return { status: 'unknown' };
@@ -686,7 +693,7 @@ export async function getFileDiff(
   if (!binary) {
     return { originalContent: '', modifiedContent: '', truncated: false };
   }
-  const relative = validateRepoRelativePath(repoRoot, filePath);
+  const relative = (await resolveRepoFile(repoRoot, filePath))?.relative;
   if (!relative) {
     return { originalContent: '', modifiedContent: '', truncated: false };
   }

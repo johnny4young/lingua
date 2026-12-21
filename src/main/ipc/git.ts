@@ -24,7 +24,7 @@
  */
 
 import path from 'node:path';
-import { realPathOrAncestor } from '../realPathOrAncestor';
+import { realParentPath, realPathOrAncestor } from '../realPathOrAncestor';
 import { registerOwnerCleanup } from '../runners/ownerReset';
 import { typedHandle } from './typedHandle';
 import {
@@ -50,11 +50,14 @@ import {
 } from './fileSystem';
 import { isPathBlocked } from './permissions';
 
-// A symlink must not reach a denylisted target; a dangling one fails closed.
+// A symlink must not reach a denylisted target. An unresolvable parent fails
+// closed; a dangling leaf link is only ever read as its link text.
 async function isBlockedLexicalOrReal(absolutePath: string): Promise<boolean> {
   if (isPathBlocked(absolutePath, 'read')) return true;
-  const realPath = await realPathOrAncestor(absolutePath);
-  return !realPath || isPathBlocked(realPath, 'read');
+  const named = await realParentPath(absolutePath);
+  if (!named || isPathBlocked(named, 'read')) return true;
+  const target = await realPathOrAncestor(absolutePath);
+  return target !== null && isPathBlocked(target, 'read');
 }
 
 /**

@@ -3,7 +3,7 @@
 import { app } from 'electron';
 import { mkdir as mkdirFs, readFile, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { realPathOrAncestor } from '../../realPathOrAncestor';
+import { realParentPath, realPathOrAncestor } from '../../realPathOrAncestor';
 import { isPathWithinProject } from '../permissions';
 
 interface FilesystemApprovalsFile {
@@ -118,26 +118,46 @@ async function realPathStaysInside(filePath: string, root: string): Promise<bool
   }
 }
 
-// Real-path containment, so a symlink alias of an approved root matches it and
-// a link inside one cannot reach outside every approved root.
-async function realPathMatchesApprovedScope(
-  absolutePath: string,
+async function someRealRootMatches(
+  roots: readonly string[],
+  realCandidate: string,
   allowAncestor: boolean
 ): Promise<boolean> {
-  const realCandidate = await realPathOrAncestor(absolutePath);
+  const realRoots = await Promise.all(roots.map((root) => realPathOrAncestor(root)));
+  return realRoots.some(
+    (realRoot) =>
+      realRoot !== null &&
+      (isPathWithinProject(realCandidate, realRoot) ||
+        (allowAncestor && isPathWithinProject(realRoot, realCandidate)))
+  );
+}
+
+// Real-path containment, so a symlink alias of an approved root matches it and
+// a symlinked directory cannot reach outside every approved root. Lexically
+// related roots go first so the common case never touches the others.
+async function realPathMatchesApprovedScope(
+  normalized: string,
+  realCandidate: string | null,
+  allowAncestor: boolean
+): Promise<boolean> {
   if (!realCandidate) return false;
-  for (const root of approvedRoots) {
-    const realRoot = await realPathOrAncestor(root);
-    if (!realRoot) continue;
-    if (isPathWithinProject(realCandidate, realRoot)) return true;
-    if (allowAncestor && isPathWithinProject(realRoot, realCandidate)) return true;
-  }
-  for (const file of approvedFiles) {
-    const realFile = await realPathOrAncestor(file);
-    if (!realFile) continue;
-    if (isPathWithinProject(realCandidate, realFile) && isPathWithinProject(realFile, realCandidate)) return true;
-  }
-  return false;
+  const related = (root: string) =>
+    isPathWithinProject(normalized, root) ||
+    (allowAncestor && isPathWithinProject(root, normalized));
+  const roots = [...approvedRoots];
+  if (await someRealRootMatches(roots.filter(related), realCandidate, allowAncestor)) return true;
+  const others = roots.filter((root) => !related(root));
+  if (await someRealRootMatches(others, realCandidate, allowAncestor)) return true;
+  // Both sides keep the leaf name, so only same-named approved files can match.
+  const leaf = path.basename(realCandidate).toLowerCase();
+  const sameName = [...approvedFiles].filter((file) => path.basename(file).toLowerCase() === leaf);
+  const realFiles = await Promise.all(sameName.map((file) => realParentPath(file)));
+  return realFiles.some(
+    (realFile) =>
+      realFile !== null &&
+      isPathWithinProject(realCandidate, realFile) &&
+      isPathWithinProject(realFile, realCandidate)
+  );
 }
 
 /**
@@ -165,7 +185,7 @@ export async function pathIntersectsApprovedScope(
   // Inside an approved root, or an ancestor of one. Intentionally NOT
   // widened to ancestors of approved single files: the git layer only
   // ever operates on project roots, and narrower is safer.
-  return realPathMatchesApprovedScope(normalized, true);
+  return realPathMatchesApprovedScope(normalized, await realPathOrAncestor(normalized), true);
 }
 
 /**
@@ -185,7 +205,8 @@ export async function pathInsideApprovedScope(
   if (approvedRoots.has(normalized) || approvedFiles.has(normalized)) {
     return true;
   }
-  return realPathMatchesApprovedScope(normalized, false);
+  // The leaf keeps its own name: git reports and diffs a symlink as the link.
+  return realPathMatchesApprovedScope(normalized, await realParentPath(normalized), false);
 }
 
 /**

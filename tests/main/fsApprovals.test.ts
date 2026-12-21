@@ -63,18 +63,20 @@ describe('fsApprovals symlink & canonical path handling', () => {
     await expect(pathInsideApprovedScope(path.join(linkRepo, 'deleted.ts'))).resolves.toBe(true);
   });
 
-  it('rejects escaping symlinks and dangling symlinks fail-closed', async () => {
+  it('keeps leaf symlinks by name but rejects escaping or dangling symlinked directories', async () => {
     await rememberApprovedRoot(linkRepo);
     const canonicalRepo = await realpath(realRepo);
-    const escapingLink = path.join(realRepo, 'escape.ts');
-    const danglingLink = path.join(realRepo, 'dangling.ts');
-    await symlink(path.join(siblingDir, 'secret.ts'), escapingLink, 'file');
-    await symlink(path.join(siblingDir, 'does-not-exist.ts'), danglingLink, 'file');
+    await symlink(path.join(siblingDir, 'secret.ts'), path.join(realRepo, 'escape.ts'), 'file');
+    await symlink(path.join(siblingDir, 'gone.ts'), path.join(realRepo, 'dangling.ts'), 'file');
+    await symlink(siblingDir, path.join(realRepo, 'escape-dir'), 'dir');
+    await symlink(path.join(baseDir, 'gone-dir'), path.join(realRepo, 'dangling-dir'), 'dir');
 
-    await expect(pathInsideApprovedScope(path.join(linkRepo, 'escape.ts'))).resolves.toBe(false);
-    await expect(pathInsideApprovedScope(path.join(canonicalRepo, 'escape.ts'))).resolves.toBe(false);
-    await expect(pathInsideApprovedScope(path.join(linkRepo, 'dangling.ts'))).resolves.toBe(false);
-    await expect(pathInsideApprovedScope(path.join(canonicalRepo, 'dangling.ts'))).resolves.toBe(false);
+    // Git status and diff treat a leaf symlink as the link itself.
+    await expect(pathInsideApprovedScope(path.join(linkRepo, 'escape.ts'))).resolves.toBe(true);
+    await expect(pathInsideApprovedScope(path.join(canonicalRepo, 'dangling.ts'))).resolves.toBe(true);
+
+    await expect(pathInsideApprovedScope(path.join(linkRepo, 'escape-dir', 'secret.ts'))).resolves.toBe(false);
+    await expect(pathInsideApprovedScope(path.join(canonicalRepo, 'dangling-dir', 'a.ts'))).resolves.toBe(false);
     await expect(pathInsideApprovedScope(path.join(siblingDir, 'secret.ts'))).resolves.toBe(false);
   });
 
