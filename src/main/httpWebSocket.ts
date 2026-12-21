@@ -159,8 +159,6 @@ export async function executeWebSocketProxyRequest(
       settled = true;
       if (session.timer) clearTimeout(session.timer);
       options.signal?.removeEventListener('abort', abort);
-      session.socket?.removeAllListeners('open');
-      session.socket?.removeAllListeners('message');
       resolve(response);
     };
     const emit = (appended?: string): void => {

@@ -187,78 +187,17 @@ interface GitRepoDirs {
   readonly commonDir: string;
 }
 
-interface RepoDirsCacheEntry {
-  readonly dirs: GitRepoDirs;
-  readonly dotGitFingerprint: string;
-  readonly commondirFingerprint: string;
-}
-
-const repoDirsCache = new Map<string, RepoDirsCacheEntry>();
-
-/** Identity of `<repoRoot>/.git`; symlinks fall back to uncached reads to prevent target swaps. */
-async function dotGitFingerprint(repoRoot: string): Promise<string | null> {
-  const dotGitPath = path.join(repoRoot, '.git');
-  try {
-    const stat = await fsAsync.lstat(dotGitPath, { bigint: true });
-    if (stat.isDirectory()) {
-      // Omit mtimeNs/ctimeNs because git status touches index.lock inside .git/.
-      return `dir:${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
-    }
-    if (stat.isFile()) {
-      return `file:${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-async function commondirFingerprint(gitDir: string): Promise<string | null> {
-  return fsAsync.stat(path.join(gitDir, 'commondir'), { bigint: true }).then(
-    stat => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`,
-    (error: { code?: unknown }) => (error.code === 'ENOENT' ? '-' : null)
-  );
-}
-
-async function cacheRepoDirs(
-  repoRoot: string,
-  dirs: GitRepoDirs,
-  expectedDotGitFp?: string | null
-): Promise<void> {
-  const key = path.resolve(repoRoot);
-  const currentDotGitFp = await dotGitFingerprint(key);
-  if (!currentDotGitFp || (expectedDotGitFp !== undefined && currentDotGitFp !== expectedDotGitFp)) {
-    repoDirsCache.delete(key);
-    return;
-  }
-  const commonFp = await commondirFingerprint(dirs.gitDir);
-  if (!commonFp) {
-    repoDirsCache.delete(key);
-    return;
-  }
-  if (repoDirsCache.size >= MAX_FILTER_OVERRIDE_ENTRIES && !repoDirsCache.has(key)) {
-    repoDirsCache.delete(repoDirsCache.keys().next().value as string);
-  }
-  repoDirsCache.set(key, {
-    dirs,
-    dotGitFingerprint: currentDotGitFp,
-    commondirFingerprint: commonFp,
-  });
-}
-
-/** Identity of the repository config files; null when the main config cannot be read. */
+/** Identity of the repository config files; null when they cannot be read. */
 async function configFingerprint({ gitDir, commonDir }: GitRepoDirs): Promise<string | null> {
-  const [commonConfig, worktreeConfig] = await Promise.all([
-    fsAsync.stat(path.join(commonDir, 'config'), { bigint: true }).then(
-      stat => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`,
-      () => null
-    ),
-    fsAsync.stat(path.join(gitDir, 'config.worktree'), { bigint: true }).then(
-      stat => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`,
-      (error: { code?: unknown }) => (error.code === 'ENOENT' ? '-' : null)
-    ),
-  ]);
-  return commonConfig && worktreeConfig ? `${commonConfig}|${worktreeConfig}` : null;
+  const parts = await Promise.all(
+    [path.join(commonDir, 'config'), path.join(gitDir, 'config.worktree')].map(file =>
+      fsAsync.stat(file, { bigint: true }).then(
+        stat => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`,
+        (error: { code?: unknown }) => (error.code === 'ENOENT' ? '-' : null)
+      )
+    )
+  );
+  return parts.includes(null) ? null : parts.join('|');
 }
 
 /**
@@ -281,7 +220,6 @@ async function repositoryFilterOverrides(
   // No fingerprint means nothing proves the config is unchanged, and a stale
   // override would let a filter driver run: read again and forget the entry.
   filterOverrideCache.delete(key);
-  if (dirs && !fingerprint) forgetFilterOverrides([dirs.gitDir, dirs.commonDir]);
   const read = await readFilterOverrides(binary, cwd);
   if (!read) return null;
   if (dirs && fingerprint && !read.includes) {
@@ -298,14 +236,6 @@ function forgetFilterOverrides(gitDirs: readonly string[]): void {
   const watched = gitDirs.map(dir => path.resolve(dir));
   for (const [key, entry] of filterOverrideCache) {
     if (watched.includes(path.resolve(entry.gitDir))) filterOverrideCache.delete(key);
-  }
-  for (const [key, entry] of repoDirsCache) {
-    if (
-      watched.includes(path.resolve(entry.dirs.gitDir)) ||
-      watched.includes(path.resolve(entry.dirs.commonDir))
-    ) {
-      repoDirsCache.delete(key);
-    }
   }
 }
 
@@ -561,7 +491,6 @@ async function validateGitRepoRoot(
 ): Promise<{ root: string; dirs: GitRepoDirs | null } | null> {
   if (typeof repoRoot !== 'string' || repoRoot.length === 0) return null;
   const claimedRoot = path.resolve(repoRoot);
-  const fingerprintBeforeProbe = await dotGitFingerprint(claimedRoot);
   const resolved = await resolveRepoRoot(binary, claimedRoot);
   if (!resolved) return null;
   const [claimedReal, resolvedReal] = await Promise.all([
@@ -569,31 +498,7 @@ async function validateGitRepoRoot(
     realpathOrResolved(resolved.toplevel),
   ]);
   if (claimedReal !== resolvedReal) return null;
-  if (resolved.dirs) await cacheRepoDirs(claimedRoot, resolved.dirs, fingerprintBeforeProbe);
   return { root: claimedRoot, dirs: resolved.dirs };
-}
-
-async function resolveCachedRepoDirs(
-  binary: string,
-  repoRoot: string
-): Promise<GitRepoDirs | null> {
-  const key = path.resolve(repoRoot);
-  const fingerprint = await dotGitFingerprint(key);
-  const cached = repoDirsCache.get(key);
-  if (fingerprint && cached && cached.dotGitFingerprint === fingerprint) {
-    const commonFp = await commondirFingerprint(cached.dirs.gitDir);
-    if (commonFp && commonFp === cached.commondirFingerprint) {
-      return cached.dirs;
-    }
-  }
-  repoDirsCache.delete(key);
-  if (!fingerprint) return null;
-  const validated = await validateGitRepoRoot(binary, key);
-  if (!validated?.dirs) {
-    repoDirsCache.delete(key);
-    return null;
-  }
-  return validated.dirs;
 }
 
 /**
@@ -634,8 +539,7 @@ export async function getFileStatus(
   const relative = validateRepoRelativePath(repoRoot, filePath);
   if (!relative) return { status: 'unknown' };
   try {
-    const dirs = await resolveCachedRepoDirs(binary, repoRoot);
-    const filters = await repositoryFilterOverrides(binary, repoRoot, dirs);
+    const filters = await repositoryFilterOverrides(binary, repoRoot);
     if (!filters) return { status: 'unknown' };
     // `--porcelain=v1` is the stable, parser-friendly format; `-z`
     // would use NUL separators but the single-file query already
@@ -923,7 +827,6 @@ export function resetGitProbeCacheForTests(): void {
   forwardedUserConfig = [];
   probeInFlight = null;
   filterOverrideCache.clear();
-  repoDirsCache.clear();
 }
 
 // ---------------------------------------------------------------------------

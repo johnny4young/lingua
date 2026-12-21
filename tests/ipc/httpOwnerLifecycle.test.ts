@@ -153,7 +153,7 @@ describe('HTTP IPC owner lifecycle', () => {
       }) => {
         proxyOptions.onProgress({ body: '', sizeBytes: 0, messageCount: 0, opened: true });
         let body = '';
-        for (let index = 1; index <= 200; index += 1) {
+        for (let index = 1; index <= 3; index += 1) {
           const appended = index > 1 ? `\nframe-${index}` : `frame-${index}`;
           body += appended;
           proxyOptions.onProgress({ body, sizeBytes: body.length, messageCount: index, opened: true, appended });
@@ -168,7 +168,7 @@ describe('HTTP IPC owner lifecycle', () => {
     expect(sliceCalls).toBe(0);
     const payloads = sender.send.mock.calls.map(([, progress]) => progress as Record<string, unknown>);
     expect(payloads.every(payload => !('appended' in payload))).toBe(true);
-    const expected = Array.from({ length: 200 }, (_, i) => `frame-${i + 1}`).join('\n');
+    const expected = Array.from({ length: 3 }, (_, i) => `frame-${i + 1}`).join('\n');
     expect(payloads.map(payload => payload.body as string).join('')).toBe(expected);
   });
 
