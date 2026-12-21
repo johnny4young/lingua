@@ -247,6 +247,34 @@ describe('main node runner', () => {
     expect(child.stdin.end).toHaveBeenCalled();
   });
 
+  it('exposes the Scratchpad npm cache only when no project package.json owns the run', async () => {
+    const userData = path.join(tempRoot, 'user-data');
+    const cache = path.join(userData, 'scratchpad-packages', 'node_modules');
+    const freshSrc = path.join(tempRoot, 'fresh-clone', 'src');
+    const loose = path.join(tempRoot, 'loose');
+    await mkdir(cache, { recursive: true });
+    await mkdir(freshSrc, { recursive: true });
+    await mkdir(loose, { recursive: true });
+    await writeFile(path.join(tempRoot, 'fresh-clone', 'package.json'), '{"name":"fresh"}', 'utf-8');
+    mocks.getPath.mockReturnValue(userData);
+
+    const { registerNodeJSHandlers } = await import('../../src/main/node-runner');
+    registerNodeJSHandlers();
+    const run = handlerFor<NodeRunHandler>('node:run');
+    const nodePathFor = async (filePath: string, runId: string) => {
+      const child = createChildProcess();
+      mocks.spawn.mockReset().mockReturnValue(child);
+      const promise = run({}, 'require("dayjs")', { runId, filePath, timeoutMs: 5_000 });
+      await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledTimes(1));
+      child.emit('close', 0);
+      await promise;
+      return (mocks.spawn.mock.calls[0]![2] as { env: NodeJS.ProcessEnv }).env.NODE_PATH;
+    };
+
+    await expect(nodePathFor(path.join(loose, 'a.js'), 'run-loose')).resolves.toBe(cache);
+    await expect(nodePathFor(path.join(freshSrc, 'a.js'), 'run-fresh')).resolves.toBeUndefined();
+  });
+
   it('spawns node.exe from an absolute PATH entry on Windows, never the project cwd', async () => {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
     const toolDir = path.join(tempRoot, 'node-bin');
