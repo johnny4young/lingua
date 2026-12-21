@@ -3,10 +3,8 @@ import process from 'node:process';
 const SAFE_TOKEN = /^[\w@%+=:,./-]+$/u;
 
 /**
- * Arguments for `spawn`/`spawnSync` that resolve a `.cmd` shim on Windows.
- * win32 needs a shell, and Node DEP0190 rejects `shell: true` with an args
- * array, so the command becomes one string of fixed tokens. Elsewhere the
- * args array goes through untouched. Spread the result into the spawn call.
+ * Spread into spawn/spawnSync. win32 gets one command string (shell: true with
+ * an args array triggers DEP0190); other platforms keep the args array.
  *
  * @param {string} command
  * @param {readonly string[]} args
