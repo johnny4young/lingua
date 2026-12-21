@@ -30,9 +30,15 @@ export function RecentRunsPopover({ entries, onClose, sliceOf, focusId }: Recent
     const focusAt = focusId ? entries.findIndex(entry => entry.id === focusId) : -1;
     return entries.slice(0, Math.max(MAX_VISIBLE_ENTRIES, focusAt + 1));
   }, [entries, focusId]);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const focusRef = useRef<HTMLLIElement | null>(null);
   useEffect(() => {
     focusRef.current?.scrollIntoView?.({ block: 'nearest' });
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const rowControl = focusRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)');
+    const firstControl = dialog.querySelector<HTMLButtonElement>('button:not(:disabled)');
+    (rowControl ?? firstControl ?? dialog).focus();
   }, [focusId]);
 
   useEffect(() => {
@@ -58,10 +64,12 @@ export function RecentRunsPopover({ entries, onClose, sliceOf, focusId }: Recent
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
+      tabIndex={-1}
       aria-label={t('executionHistory.tabPill.popoverTitle')}
       data-testid="recent-runs-popover"
-      className="surface-panel-strong w-80 p-2"
+      className="surface-panel-strong w-80 p-2 focus:outline-none"
     >
       <header className="flex items-center justify-between gap-2 px-1 pb-2">
         <span className="text-caption font-semibold uppercase tracking-[0.08em] text-muted">
@@ -158,7 +166,7 @@ export function RecentRunsPopover({ entries, onClose, sliceOf, focusId }: Recent
       </ul>
       {slice ? (
         <div className="px-1 pt-2 text-caption text-fg-muted" data-testid="recent-runs-free-slice">
-          <ProChip>
+          <ProChip onActivate={onClose}>
             {sliceOf > entries.length
               ? t('executionHistory.tabPill.freeSlice', { count: entries.length, total: sliceOf })
               : t('executionHistory.tabPill.freeSliceReplay')}

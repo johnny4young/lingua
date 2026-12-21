@@ -8,9 +8,13 @@
   if (parent === window || window.origin !== 'null') return;
   var token = new URL(location.href).searchParams.get('load');
   if (!token) return;
+  var allowedOrigin = new URL(location.href).origin;
   function receive(event) {
     var message = event.data;
-    if (event.source !== parent || !message || message.type !== 'lingua-sandbox-document'
+    var trustedSource =
+      event.source === parent ||
+      (allowedOrigin !== 'null' && event.origin === allowedOrigin);
+    if (!trustedSource || !message || message.type !== 'lingua-sandbox-document'
         || message.token !== token || typeof message.html !== 'string') return;
     window.removeEventListener('message', receive);
     document.open();

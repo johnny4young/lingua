@@ -61,6 +61,8 @@ describe('independent sandbox bootstrap', () => {
     const data = { type: 'lingua-sandbox-document', token: 'current', html: '<p>user content</p>' };
     for (const event of [
       { source: {}, data },
+      { source: {}, origin: 'https://evil.test', data },
+      { source: {}, origin: 'null', data },
       { source: parent, data: null },
       { source: parent, data: { ...data, type: 'other' } },
       { source: parent, data: { ...data, token: 'stale' } },
@@ -72,6 +74,14 @@ describe('independent sandbox bootstrap', () => {
     expect(document.open).toHaveBeenCalledOnce();
     expect(document.write).toHaveBeenCalledExactlyOnceWith(data.html);
     expect(document.close).toHaveBeenCalledOnce();
+    expect(listeners.size).toBe(0);
+  });
+
+  it('also accepts a same-origin opener window with the exact single-use token for pop-out previews', () => {
+    const { document, listeners } = bootstrap();
+    const data = { type: 'lingua-sandbox-document', token: 'current', html: '<h1>popout</h1>' };
+    listeners.get('message')!({ source: {}, origin: 'https://app.test', data });
+    expect(document.write).toHaveBeenCalledExactlyOnceWith('<h1>popout</h1>');
     expect(listeners.size).toBe(0);
   });
 });

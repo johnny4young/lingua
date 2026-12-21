@@ -53,6 +53,49 @@ function shouldQueryFor(tab: FileTab): boolean {
   return true;
 }
 
+function isWindowsPathContext(a: string, b?: string | null): boolean {
+  return (
+    (typeof window !== 'undefined' && window.lingua?.platform === 'win32') ||
+    /^[A-Za-z]:[\\/]/u.test(a) ||
+    Boolean(b && /^[A-Za-z]:[\\/]/u.test(b))
+  );
+}
+
+function normalizePath(value: string, foldCase = false): string {
+  const normalized = value.replace(/\\/gu, '/').replace(/\/+/gu, '/').replace(/\/+$/u, '');
+  return foldCase ? normalized.toLowerCase() : normalized;
+}
+
+function normalizeRelative(value: string, foldCase = false): string {
+  return normalizePath(value, foldCase).replace(/^(?:\.\/|\/)+/u, '');
+}
+
+function matchesTabChangedEvent(
+  tab: FileTab,
+  event: { rootId?: string; relativePath?: string },
+  projectRootPath?: string | null
+): boolean {
+  if (!event.relativePath || !tab.filePath) return false;
+  const foldCase = isWindowsPathContext(tab.filePath, projectRootPath);
+  const normalizedRel = normalizeRelative(event.relativePath, foldCase);
+  if (!normalizedRel) return false;
+
+  if (tab.rootId && event.rootId && tab.relativePath) {
+    if (tab.rootId === event.rootId) {
+      return normalizeRelative(tab.relativePath, foldCase) === normalizedRel;
+    }
+  }
+
+  const normalizedFile = normalizePath(tab.filePath, foldCase);
+  if (projectRootPath) {
+    const normalizedRoot = normalizePath(projectRootPath, foldCase);
+    if (normalizedRoot) {
+      return normalizedFile === `${normalizedRoot}/${normalizedRel}`;
+    }
+  }
+  return normalizedFile === normalizedRel || normalizedFile.endsWith(`/${normalizedRel}`);
+}
+
 export function useGitStatus(): void {
   // Fold to a primitive: subscribing to `state.tabs` re-renders this
   // hook's host (AppChrome) AND tears down / re-subscribes the watcher
@@ -69,24 +112,18 @@ export function useGitStatus(): void {
   );
 
   // Per-file debounce + in-flight tracking. Keyed by absolute
-  // filePath; survives the hook lifetime via a ref so the
-  // `useEffect` dep array can rebuild without losing timers.
+  // filePath; survives tab-list changes so opening/closing another tab
+  // never drops pending refreshes for files in the same repo.
   const pendingRef = useRef<Map<string, PendingQuery>>(new Map());
+  const repoEpochRef = useRef(0);
+  const enqueueRef = useRef<((filePath: string) => void) | null>(null);
 
-  // Resolved repo root — pulled from posture so the IPC layer can
-  // path-validate against the same root the renderer trusts. When
-  // posture flips, the previous map is cleared by `setPosture` in
-  // the store; we mirror that here by cancelling any in-flight
-  // timers (preventing a stale status from landing on the new
-  // repo's pill).
+  // Advance repoEpoch and clear pending timers whenever the repo/project
+  // boundary changes (or on unmount), not on tab additions/removals.
   useEffect(() => {
-    // Copy the ref value once on mount so the cleanup function
-    // closes over a stable target. The ref itself never re-binds
-    // (it's a useRef), but ESLint's react-hooks/exhaustive-deps
-    // flags the late-read pattern defensively — the copy makes the
-    // intent explicit.
     const pending = pendingRef.current;
     return () => {
+      repoEpochRef.current += 1;
       for (const entry of pending.values()) {
         if (entry.timer !== null) {
           window.clearTimeout(entry.timer);
@@ -94,7 +131,7 @@ export function useGitStatus(): void {
       }
       pending.clear();
     };
-  }, []);
+  }, [posture?.available, posture?.repoRoot, currentProjectRootId]);
 
   useEffect(() => {
     const bridge = window.lingua?.git;
@@ -120,8 +157,12 @@ export function useGitStatus(): void {
       if (entry.inFlight) {
         entry.needsRefresh = true;
       }
+      const scheduledEpoch = repoEpochRef.current;
       entry.timer = window.setTimeout(async () => {
         entry.timer = null;
+        if (repoEpochRef.current !== scheduledEpoch || pendingRef.current.get(filePath) !== entry) {
+          return;
+        }
         if (entry.inFlight) {
           // Another tick is already executing for this file. Keep a
           // sticky refresh marker on the SAME entry object so the
@@ -130,8 +171,12 @@ export function useGitStatus(): void {
           return;
         }
         entry.inFlight = true;
+        const runEpoch = repoEpochRef.current;
         try {
           const status = await bridge.status(repoRoot, filePath);
+          if (repoEpochRef.current !== runEpoch || pendingRef.current.get(filePath) !== entry) {
+            return;
+          }
           setFileStatus(filePath, {
             status: status.status,
             ...(typeof status.insertions === 'number'
@@ -143,6 +188,9 @@ export function useGitStatus(): void {
             updatedAt: Date.now(),
           });
         } catch {
+          if (repoEpochRef.current !== runEpoch || pendingRef.current.get(filePath) !== entry) {
+            return;
+          }
           // Soft-fail to `unknown` — better than a stale state.
           setFileStatus(filePath, {
             status: 'unknown',
@@ -152,17 +200,22 @@ export function useGitStatus(): void {
           entry.inFlight = false;
           if (entry.needsRefresh) {
             entry.needsRefresh = false;
-            enqueue(filePath);
+            if (repoEpochRef.current === runEpoch && pendingRef.current.get(filePath) === entry) {
+              enqueueRef.current?.(filePath);
+            }
           }
         }
       }, GIT_STATUS_DEBOUNCE_MS);
     };
+    enqueueRef.current = enqueue;
 
-    // On posture change, prime the cache for every currently-open
-    // tab whose filePath is under the new repoRoot.
+    // Prime only open tabs not already cached or queued for this repo epoch.
+    const cachedByFile = useGitStore.getState().byFile;
     for (const tab of useEditorStore.getState().tabs) {
       if (!shouldQueryFor(tab)) continue;
-      enqueue(tab.filePath as string);
+      const filePath = tab.filePath as string;
+      if (pendingRef.current.has(filePath) || cachedByFile.has(filePath)) continue;
+      enqueue(filePath);
     }
 
     // Watcher subscription. Debounced per file; only fires for
@@ -170,29 +223,23 @@ export function useGitStatus(): void {
     // background files the user isn't looking at.
     const unsubscribe = window.lingua.fs.onChanged((event) => {
       if (currentProjectRootId && event.rootId !== currentProjectRootId) return;
-      // Resolve the event's relativePath against the project root
-      // to compare with the open tab list. The tab's `filePath` is
-      // an absolute path; we match via `endsWith(relativePath)` for
-      // safety (the project root may differ slightly in normalization).
-      // Read the live tab list at event time so the content-based
-      // suppression check sees the current buffer.
+      const projectRootPath = useProjectStore.getState().currentProject?.rootPath ?? null;
       for (const tab of useEditorStore.getState().tabs) {
         if (!shouldQueryFor(tab)) continue;
-        const filePath = tab.filePath as string;
-        if (event.relativePath && filePath.endsWith(event.relativePath)) {
-          enqueue(filePath);
+        if (matchesTabChangedEvent(tab, event, projectRootPath)) {
+          enqueue(tab.filePath as string);
         }
       }
     });
 
     return () => {
       unsubscribe();
+      if (enqueueRef.current === enqueue) enqueueRef.current = null;
     };
   }, [posture?.available, posture?.repoRoot, tabFilePathsKey, currentProjectRootId]);
 
-  // Evict cached status entries for closed tabs so the byFile map
-  // stays bounded. Re-runs when the set of open paths changes; the
-  // `evictFile` action is a no-op when the key is absent.
+  // Evict cached status entries and cancel pending queries for closed tabs
+  // so stale in-flight IPC cannot re-insert closed files into byFile.
   useEffect(() => {
     const openPaths = new Set(
       useEditorStore
@@ -200,6 +247,17 @@ export function useGitStatus(): void {
         .tabs.map((tab) => tab.filePath)
         .filter((p): p is string => Boolean(p))
     );
+    const pending = pendingRef.current;
+    for (const [filePath, entry] of pending.entries()) {
+      if (!openPaths.has(filePath)) {
+        if (entry.timer !== null) {
+          window.clearTimeout(entry.timer);
+          entry.timer = null;
+        }
+        entry.needsRefresh = false;
+        pending.delete(filePath);
+      }
+    }
     const { byFile, evictFile } = useGitStore.getState();
     for (const filePath of byFile.keys()) {
       if (!openPaths.has(filePath)) {
