@@ -54,15 +54,29 @@ function shouldQueryFor(tab: FileTab): boolean {
   return true;
 }
 
+function sameCanonicalPath(
+  a: string | undefined,
+  b: string | undefined
+): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const platform = window.lingua?.platform;
+  if (platform !== 'darwin' && platform !== 'win32') return false;
+  return a.replace(/\\/g, '/').toLowerCase() === b.replace(/\\/g, '/').toLowerCase();
+}
+
 /** Watcher paths are posix and project-relative; a tab picked outside the tree carries its own rootId. */
 function isChangedTab(
   tab: FileTab,
-  event: { rootId: string; relativePath: string },
-  projectRootPath: string | null
+  event: { rootId: string; relativePath: string; canonicalPath?: string },
+  projectRootPath: string | null,
+  canonicalPathByFile: ReadonlyMap<string, string>
 ): boolean {
   if (!event.relativePath || !tab.filePath) return false;
-  if (tab.rootId === event.rootId) return tab.relativePath === event.relativePath;
-  if (!projectRootPath) return false;
+  if (tab.rootId === event.rootId && tab.relativePath === event.relativePath) return true;
+  // Symlinked roots and case variants only line up after main resolves both paths.
+  if (sameCanonicalPath(canonicalPathByFile.get(tab.filePath), event.canonicalPath)) return true;
+  if (tab.rootId === event.rootId || !projectRootPath) return false;
   return sameDisplayFilePath(tab.filePath, joinAbsolute(projectRootPath, event.relativePath));
 }
 
@@ -85,6 +99,7 @@ export function useGitStatus(): void {
   // filePath; survives tab-list changes so opening/closing another tab
   // never drops pending refreshes for files in the same repo.
   const pendingRef = useRef<Map<string, PendingQuery>>(new Map());
+  const canonicalPathByFileRef = useRef<Map<string, string>>(new Map());
   const repoEpochRef = useRef(0);
   const enqueueRef = useRef<((filePath: string) => void) | null>(null);
 
@@ -92,6 +107,7 @@ export function useGitStatus(): void {
   // boundary changes (or on unmount), not on tab additions/removals.
   useEffect(() => {
     const pending = pendingRef.current;
+    const canonicalPaths = canonicalPathByFileRef.current;
     return () => {
       repoEpochRef.current += 1;
       for (const entry of pending.values()) {
@@ -100,6 +116,7 @@ export function useGitStatus(): void {
         }
       }
       pending.clear();
+      canonicalPaths.clear();
     };
   }, [posture?.available, posture?.repoRoot, currentProjectRootId]);
 
@@ -146,6 +163,9 @@ export function useGitStatus(): void {
           const status = await bridge.status(repoRoot, filePath);
           if (repoEpochRef.current !== runEpoch || pendingRef.current.get(filePath) !== entry) {
             return;
+          }
+          if (status.canonicalPath) {
+            canonicalPathByFileRef.current.set(filePath, status.canonicalPath);
           }
           setFileStatus(filePath, {
             status: status.status,
@@ -194,7 +214,7 @@ export function useGitStatus(): void {
       const projectRootPath = useProjectStore.getState().currentProject?.rootPath ?? null;
       for (const tab of useEditorStore.getState().tabs) {
         if (!shouldQueryFor(tab)) continue;
-        if (isChangedTab(tab, event, projectRootPath)) {
+        if (isChangedTab(tab, event, projectRootPath, canonicalPathByFileRef.current)) {
           enqueue(tab.filePath as string);
         }
       }
@@ -224,6 +244,12 @@ export function useGitStatus(): void {
         }
         entry.needsRefresh = false;
         pending.delete(filePath);
+      }
+    }
+    const canonicalPaths = canonicalPathByFileRef.current;
+    for (const filePath of canonicalPaths.keys()) {
+      if (!openPaths.has(filePath)) {
+        canonicalPaths.delete(filePath);
       }
     }
     const { byFile, evictFile } = useGitStore.getState();

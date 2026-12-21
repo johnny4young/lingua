@@ -61,11 +61,18 @@ describe('decompressUriComponentBounded', () => {
     });
   });
 
-  it('returns invalid for empty, non-positive cap, unknown alphabet chars, and truncated streams', () => {
+  it('returns invalid for empty, non-positive or non-finite cap, unknown alphabet chars, and truncated streams', () => {
     const valid = compressToEncodedURIComponent('hello world');
     expect(decompressUriComponentBounded('', 100)).toEqual({ status: 'invalid' });
     expect(decompressUriComponentBounded(valid, 0)).toEqual({ status: 'invalid' });
     expect(decompressUriComponentBounded(valid, -5)).toEqual({ status: 'invalid' });
+    expect(decompressUriComponentBounded(valid, Number.NaN)).toEqual({ status: 'invalid' });
+    expect(decompressUriComponentBounded(valid, Number.POSITIVE_INFINITY)).toEqual({
+      status: 'invalid',
+    });
+    expect(decompressUriComponentBounded(valid, Number.NEGATIVE_INFINITY)).toEqual({
+      status: 'invalid',
+    });
     expect(decompressUriComponentBounded('!@#invalid', 100)).toEqual({ status: 'invalid' });
     expect(decompressUriComponentBounded(valid.slice(0, Math.max(1, valid.length - 2)), 100)).toEqual(
       { status: 'invalid' }

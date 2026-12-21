@@ -920,6 +920,12 @@ export const webFsAdapter: LinguaAPI['fs'] & DocumentWriteBridge = {
     const oldName = normalizedOld.slice(lastSlash + 1);
     const newRelative = asRelativePath(joinRelative(dir, newName));
     if (newName === oldName) return newRelative;
+    if (entry.singleFile) {
+      throw new DOMException(
+        'Renaming a single-file handle is not supported',
+        'NotSupportedError'
+      );
+    }
 
     const parent = await ensureParentDir(entry, newRelative, false);
     if (!parent) {

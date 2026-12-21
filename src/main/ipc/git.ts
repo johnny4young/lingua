@@ -24,6 +24,7 @@
  */
 
 import path from 'node:path';
+import { realParentPath, realPathOrAncestor } from '../realPathOrAncestor';
 import { registerOwnerCleanup } from '../runners/ownerReset';
 import { typedHandle } from './typedHandle';
 import {
@@ -49,6 +50,16 @@ import {
 } from './fileSystem';
 import { isPathBlocked } from './permissions';
 
+// A symlink must not reach a denylisted target. An unresolvable parent fails
+// closed; a dangling leaf link is only ever read as its link text.
+async function isBlockedLexicalOrReal(absolutePath: string): Promise<boolean> {
+  if (isPathBlocked(absolutePath, 'read')) return true;
+  const named = await realParentPath(absolutePath);
+  if (!named || isPathBlocked(named, 'read')) return true;
+  const target = await realPathOrAncestor(absolutePath);
+  return target !== null && isPathBlocked(target, 'read');
+}
+
 /**
  * Gate for the git read-only layer. The git handlers are
  * the one IPC surface that receives raw absolute paths (the repo toplevel
@@ -60,7 +71,7 @@ import { isPathBlocked } from './permissions';
  * one, or be an ancestor of one — the monorepo case).
  */
 async function isApprovedGitScope(absolutePath: string): Promise<boolean> {
-  if (isPathBlocked(absolutePath, 'read')) return false;
+  if (await isBlockedLexicalOrReal(absolutePath)) return false;
   return pathIntersectsApprovedScope(absolutePath);
 }
 
@@ -87,7 +98,7 @@ async function isApprovedGitFile(
   } catch {
     return false;
   }
-  if (isPathBlocked(absoluteFile, 'read')) return false;
+  if (await isBlockedLexicalOrReal(absoluteFile)) return false;
   return pathInsideApprovedScope(absoluteFile);
 }
 

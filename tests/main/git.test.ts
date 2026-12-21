@@ -21,7 +21,7 @@
  */
 
 import path from 'node:path';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import {
   afterEach,
@@ -417,6 +417,87 @@ describe('getFileStatus', () => {
       GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
     });
   });
+
+  it('resolves symlinked repo roots and returns canonicalPath for existing, deleted, and in-repo symlink files', async () => {
+    const realRepo = path.join(workdir, 'real-repo');
+    const linkRepo = path.join(workdir, 'link-repo');
+    mkdirSync(realRepo);
+    symlinkSync(realRepo, linkRepo, 'dir');
+    const canonicalRepo = realpathSync(realRepo);
+
+    const existingFile = path.join(realRepo, 'app.ts');
+    writeFileSync(existingFile, 'export const a = 1;\n');
+    const targetFile = path.join(realRepo, 'target.ts');
+    writeFileSync(targetFile, 'export const t = 1;\n');
+    const inRepoLink = path.join(realRepo, 'alias.ts');
+    symlinkSync(targetFile, inRepoLink, 'file');
+
+    const { getFileStatus } = await import('../../src/main/git');
+
+    // Existing file queried through symlink alias against canonical repoRoot.
+    mocks.inner.mockResolvedValueOnce({ stdout: 'git version 2.45.2\n', stderr: '' });
+    mocks.inner.mockResolvedValueOnce({ stdout: ' M app.ts\n', stderr: '' });
+    mocks.inner.mockResolvedValueOnce({ stdout: '2\t1\tapp.ts\n', stderr: '' });
+    await expect(getFileStatus(canonicalRepo, path.join(linkRepo, 'app.ts'))).resolves.toEqual({
+      status: 'modified',
+      insertions: 2,
+      deletions: 1,
+      canonicalPath: path.join(canonicalRepo, 'app.ts'),
+    });
+
+    // Deleted tracked file inside a deleted nested directory under symlinked repo resolves via ancestor walk.
+    mocks.inner.mockResolvedValueOnce({ stdout: ' D nested/removed.ts\n', stderr: '' });
+    mocks.inner.mockResolvedValueOnce({ stdout: '0\t4\tnested/removed.ts\n', stderr: '' });
+    await expect(
+      getFileStatus(canonicalRepo, path.join(linkRepo, 'nested', 'removed.ts'))
+    ).resolves.toEqual({
+      status: 'modified',
+      insertions: 0,
+      deletions: 4,
+      canonicalPath: path.join(canonicalRepo, 'nested', 'removed.ts'),
+    });
+
+    // Relative filePath resolves against repoRoot (not process.cwd()).
+    mocks.inner.mockResolvedValueOnce({ stdout: '', stderr: '' });
+    await expect(getFileStatus(linkRepo, 'app.ts')).resolves.toEqual({
+      status: 'clean',
+      insertions: 0,
+      deletions: 0,
+      canonicalPath: path.join(canonicalRepo, 'app.ts'),
+    });
+
+    // In-repo symlink keeps the link's own name for git status and canonicalPath.
+    mocks.inner.mockResolvedValueOnce({ stdout: '?? alias.ts\n', stderr: '' });
+    await expect(getFileStatus(canonicalRepo, path.join(linkRepo, 'alias.ts'))).resolves.toEqual({
+      status: 'untracked',
+      canonicalPath: path.join(canonicalRepo, 'alias.ts'),
+    });
+    const lastStatusArgs = mocks.inner.mock.calls.at(-1)?.[1] as string[];
+    expect(lastStatusArgs).toEqual(expect.arrayContaining(['--', 'alias.ts']));
+  });
+
+  it('refuses a symlinked or dangling parent directory pointing outside the repository even for missing children', async () => {
+    const realRepo = path.join(workdir, 'real-repo');
+    const outsideDir = path.join(workdir, 'outside');
+    mkdirSync(realRepo);
+    mkdirSync(outsideDir);
+    writeFileSync(path.join(outsideDir, 'secret.ts'), 'export const s = 1;\n');
+    symlinkSync(outsideDir, path.join(realRepo, 'escape-dir'), 'dir');
+    symlinkSync(path.join(outsideDir, 'missing-target'), path.join(realRepo, 'dangling-dir'), 'dir');
+
+    mocks.inner.mockResolvedValueOnce({ stdout: 'git version 2.45.2\n', stderr: '' });
+    const { getFileStatus } = await import('../../src/main/git');
+    await expect(
+      getFileStatus(realRepo, path.join(realRepo, 'escape-dir', 'secret.ts'))
+    ).resolves.toEqual({ status: 'unknown' });
+    await expect(
+      getFileStatus(realRepo, path.join(realRepo, 'escape-dir', 'missing-sub', 'secret.ts'))
+    ).resolves.toEqual({ status: 'unknown' });
+    await expect(
+      getFileStatus(realRepo, path.join(realRepo, 'dangling-dir', 'missing-sub', 'a.ts'))
+    ).resolves.toEqual({ status: 'unknown' });
+    expect(mocks.inner).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('repository filter override cache', () => {
@@ -615,6 +696,24 @@ describe('getFileDiff', () => {
     expect(result.originalContent).toBe('console.log("old")\n');
     expect(result.modifiedContent).toBe('console.log("new")\n');
     expect(result.truncated).toBe(false);
+  });
+
+  it('reads the diff of a file opened through a symlinked alias of the repo root', async () => {
+    const realRepo = path.join(workdir, 'real-repo');
+    const linkRepo = path.join(workdir, 'link-repo');
+    mkdirSync(realRepo);
+    symlinkSync(realRepo, linkRepo, 'dir');
+    const canonicalRepo = realpathSync(realRepo);
+    writeFileSync(path.join(realRepo, 'Main.ts'), 'new\n');
+    mocks.inner.mockResolvedValueOnce({ stdout: 'git version 2.45.2\n', stderr: '' });
+    mocks.inner.mockResolvedValueOnce({ stdout: `${canonicalRepo}\n`, stderr: '' });
+    mocks.inner.mockResolvedValueOnce({ stdout: 'old\n', stderr: '' });
+    const { getFileDiff } = await import('../../src/main/git');
+    await expect(getFileDiff(canonicalRepo, path.join(linkRepo, 'Main.ts'))).resolves.toEqual({
+      originalContent: 'old\n',
+      modifiedContent: 'new\n',
+      truncated: false,
+    });
   });
 
   it('returns no text for a file that is binary in HEAD', async () => {

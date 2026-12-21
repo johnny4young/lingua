@@ -287,6 +287,7 @@ export function registerWatcherHandlers(): void {
               relativePath: eventRelative,
               eventType,
               filename: fileName,
+              canonicalPath: path.join(absolutePath, fileName),
             });
           }
         );

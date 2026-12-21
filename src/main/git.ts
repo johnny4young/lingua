@@ -16,6 +16,7 @@ import {
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { shell } from 'electron';
+import { realParentPath } from './realPathOrAncestor';
 import { buildNativeRunnerEnv, combinedAllowlist } from './runners/nativeEnv';
 import type {
   GitChangedPath,
@@ -485,6 +486,24 @@ async function realpathOrResolved(targetPath: string): Promise<string> {
   }
 }
 
+// Real root plus real parent dir, not the leaf, so deleted files and in-repo
+// symlinks keep their name under a symlinked root.
+async function resolveRepoFile(
+  repoRoot: string,
+  filePath: string
+): Promise<{ realRoot: string; resolvedFile: string; relative: string } | null> {
+  if (typeof repoRoot !== 'string' || typeof filePath !== 'string' || !repoRoot || !filePath) {
+    return null;
+  }
+  const [realRoot, resolvedFile] = await Promise.all([
+    realpathOrResolved(repoRoot),
+    realParentPath(path.resolve(repoRoot, filePath)),
+  ]);
+  if (!resolvedFile) return null;
+  const relative = validateRepoRelativePath(realRoot, resolvedFile);
+  return relative ? { realRoot, resolvedFile, relative } : null;
+}
+
 async function validateGitRepoRoot(
   binary: string,
   repoRoot: string
@@ -536,10 +555,11 @@ export async function getFileStatus(
 ): Promise<GitFileStatus> {
   const binary = await getGitBinary();
   if (!binary) return { status: 'unknown' };
-  const relative = validateRepoRelativePath(repoRoot, filePath);
-  if (!relative) return { status: 'unknown' };
+  const target = await resolveRepoFile(repoRoot, filePath);
+  if (!target) return { status: 'unknown' };
+  const { realRoot, resolvedFile, relative } = target;
   try {
-    const filters = await repositoryFilterOverrides(binary, repoRoot);
+    const filters = await repositoryFilterOverrides(binary, realRoot);
     if (!filters) return { status: 'unknown' };
     // `--porcelain=v1` is the stable, parser-friendly format; `-z`
     // would use NUL separators but the single-file query already
@@ -549,25 +569,25 @@ export async function getFileStatus(
       binary,
       ['status', '--porcelain=v1', '--ignore-submodules=all', '--', relative],
       {
-        cwd: repoRoot,
+        cwd: realRoot,
         config: filters,
       }
     );
     const trimmed = stdout.trim();
     if (trimmed.length === 0) {
-      return { status: 'clean', insertions: 0, deletions: 0 };
+      return { status: 'clean', insertions: 0, deletions: 0, canonicalPath: resolvedFile };
     }
     // First two characters: X = staged status, Y = worktree status.
     // `??` is the universal untracked marker.
     const prefix = trimmed.slice(0, 2);
     if (prefix === '??') {
-      return { status: 'untracked' };
+      return { status: 'untracked', canonicalPath: resolvedFile };
     }
     // Anything else with a porcelain line means "tracked + changed
     // in some way (modified, deleted, renamed, added)". Bucket all
     // of these as `modified` for now — a later change can split them.
-    const counts = await getNumstatForFile(binary, repoRoot, relative, filters);
-    return { status: 'modified', ...counts };
+    const counts = await getNumstatForFile(binary, realRoot, relative, filters);
+    return { status: 'modified', ...counts, canonicalPath: resolvedFile };
   } catch {
     return { status: 'unknown' };
   }
@@ -673,7 +693,7 @@ export async function getFileDiff(
   if (!binary) {
     return { originalContent: '', modifiedContent: '', truncated: false };
   }
-  const relative = validateRepoRelativePath(repoRoot, filePath);
+  const relative = (await resolveRepoFile(repoRoot, filePath))?.relative;
   if (!relative) {
     return { originalContent: '', modifiedContent: '', truncated: false };
   }

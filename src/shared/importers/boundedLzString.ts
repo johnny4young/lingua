@@ -21,7 +21,9 @@ export function decompressUriComponentBounded(
   compressed: string,
   maxOutputCodeUnits: number
 ): BoundedDecompressionResult {
-  if (compressed.length === 0 || maxOutputCodeUnits < 1) return { status: 'invalid' };
+  if (compressed.length === 0 || !Number.isFinite(maxOutputCodeUnits) || maxOutputCodeUnits < 1) {
+    return { status: 'invalid' };
+  }
   const input = compressed.replace(/ /gu, '+');
   const values = [...input].map(character => URI_SAFE_VALUE.get(character));
   if (values.some(value => value === undefined)) return { status: 'invalid' };

@@ -15,7 +15,7 @@ const initialEditor = useEditorStore.getState();
 const initialGit = useGitStore.getState();
 const initialProject = useProjectStore.getState();
 
-type FsChangeEvent = { rootId: string; relativePath: string };
+type FsChangeEvent = { rootId: string; relativePath: string; canonicalPath?: string };
 
 describe('useGitStatus', () => {
   let changeListener: ((event: FsChangeEvent) => void) | null = null;
@@ -340,5 +340,211 @@ describe('useGitStatus', () => {
     expect(statusMock).toHaveBeenCalledTimes(2);
     expect(statusMock).toHaveBeenCalledWith('C:\\Repo', 'c:\\Repo\\src\\App.ts');
     expect(statusMock).toHaveBeenCalledWith('C:\\Repo', 'C:\\Repo\\src\\util.ts');
+  });
+
+  it('refreshes tabs across symlinked roots and case variants using canonicalPath, respects Linux case sensitivity, and evicts cache on close and repo switch', async () => {
+    const rootId = asRootId('root-real');
+    const rootB = asRootId('root-other');
+    const tabRootId = asRootId('root-link');
+    statusMock.mockImplementation(async (_repoRoot: string, filePath: string) => ({
+      status: 'modified',
+      insertions: 1,
+      deletions: 0,
+      canonicalPath:
+        filePath === '/tmp/repo/Main.ts'
+          ? '/private/tmp/repo/Main.ts'
+          : '/private/tmp/repo/App.ts',
+    }));
+    useProjectStore.setState({
+      currentProject: {
+        id: '/private/tmp/repo',
+        name: 'repo',
+        rootPath: '/private/tmp/repo',
+        openedAt: 1,
+        rootId,
+      },
+    });
+    useEditorStore.setState({
+      tabs: [
+        {
+          id: 't-link',
+          name: 'Main.ts',
+          language: 'typescript',
+          content: '',
+          isDirty: false,
+          filePath: '/tmp/repo/Main.ts',
+          rootId: tabRootId,
+          relativePath: 'Main.ts',
+        },
+        {
+          id: 't-case',
+          name: 'App.ts',
+          language: 'typescript',
+          content: '',
+          isDirty: false,
+          filePath: '/private/tmp/repo/App.ts',
+          rootId,
+          relativePath: 'App.ts',
+        },
+      ],
+      activeTabId: 't-link',
+    });
+    useGitStore.setState({
+      posture: { available: true, repoRoot: '/private/tmp/repo', branch: 'main' },
+      byFile: new Map(),
+    });
+
+    render(<Harness />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    statusMock.mockClear();
+
+    // Symlinked tab with casing difference (`Main.ts` vs `main.ts`) matches via case-insensitive canonicalPath on darwin.
+    act(() => {
+      changeListener?.({
+        rootId,
+        relativePath: 'main.ts',
+        canonicalPath: '/private/tmp/repo/main.ts',
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(statusMock).toHaveBeenCalledTimes(1);
+    expect(statusMock).toHaveBeenCalledWith('/private/tmp/repo', '/tmp/repo/Main.ts');
+    statusMock.mockClear();
+
+    // Same-root tab with casing difference still matches on darwin.
+    act(() => {
+      changeListener?.({
+        rootId,
+        relativePath: 'app.ts',
+        canonicalPath: '/private/tmp/repo/app.ts',
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(statusMock).toHaveBeenCalledTimes(1);
+    expect(statusMock).toHaveBeenCalledWith('/private/tmp/repo', '/private/tmp/repo/App.ts');
+    statusMock.mockClear();
+
+    // On Linux (case-sensitive), casing mismatch must NOT trigger a refresh.
+    ((window as { lingua?: { platform?: string } }).lingua!).platform = 'linux';
+    act(() => {
+      changeListener?.({
+        rootId,
+        relativePath: 'app.ts',
+        canonicalPath: '/private/tmp/repo/app.ts',
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(statusMock).not.toHaveBeenCalled();
+    ((window as { lingua?: { platform?: string } }).lingua!).platform = 'darwin';
+
+    // Repo switch A -> B -> A with tab still open evicts canonicalPathByFileRef.
+    statusMock.mockResolvedValue({ status: 'clean', insertions: 0, deletions: 0 });
+    act(() => {
+      useProjectStore.setState({
+        currentProject: { id: '/other', name: 'other', rootPath: '/other', openedAt: 2, rootId: rootB },
+      });
+      useGitStore.setState({
+        posture: { available: true, repoRoot: '/other', branch: 'main' },
+        byFile: new Map(),
+      });
+    });
+    act(() => {
+      useProjectStore.setState({
+        currentProject: { id: '/private/tmp/repo', name: 'repo', rootPath: '/private/tmp/repo', openedAt: 3, rootId },
+      });
+      useGitStore.setState({
+        posture: { available: true, repoRoot: '/private/tmp/repo', branch: 'main' },
+        byFile: new Map(),
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    statusMock.mockClear();
+
+    act(() => {
+      changeListener?.({
+        rootId,
+        relativePath: 'main.ts',
+        canonicalPath: '/private/tmp/repo/main.ts',
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(statusMock).not.toHaveBeenCalled();
+
+    // Re-seed cache, then close and reopen the tab to confirm tab-close eviction too.
+    statusMock.mockResolvedValueOnce({
+      status: 'modified',
+      insertions: 1,
+      deletions: 0,
+      canonicalPath: '/private/tmp/repo/Main.ts',
+    });
+    act(() => {
+      useEditorStore.setState({
+        tabs: [
+          {
+            id: 't-link',
+            name: 'Main.ts',
+            language: 'typescript',
+            content: '',
+            isDirty: false,
+            filePath: '/tmp/repo/Main.ts',
+            rootId: tabRootId,
+            relativePath: 'Main.ts',
+          },
+        ],
+        activeTabId: 't-link',
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    statusMock.mockResolvedValue({ status: 'clean', insertions: 0, deletions: 0 });
+    act(() => {
+      useEditorStore.setState({ tabs: [], activeTabId: null });
+    });
+    act(() => {
+      useEditorStore.setState({
+        tabs: [
+          {
+            id: 't-link-2',
+            name: 'Main.ts',
+            language: 'typescript',
+            content: '',
+            isDirty: false,
+            filePath: '/tmp/repo/Main.ts',
+            rootId: tabRootId,
+            relativePath: 'Main.ts',
+          },
+        ],
+        activeTabId: 't-link-2',
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    statusMock.mockClear();
+
+    act(() => {
+      changeListener?.({
+        rootId,
+        relativePath: 'main.ts',
+        canonicalPath: '/private/tmp/repo/main.ts',
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(statusMock).not.toHaveBeenCalled();
   });
 });

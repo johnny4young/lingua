@@ -19,7 +19,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
 import path from 'node:path';
 
 interface FakeWatcher {
@@ -484,6 +484,40 @@ describe('will-quit cleanup', () => {
 
     expect(nth(fakeWatcherInstances, 0, 'watcher A').close).toHaveBeenCalledTimes(1);
     expect(nth(fakeWatcherInstances, 1, 'watcher B').close).toHaveBeenCalledTimes(0);
+  });
+
+  it('emits canonicalPath for symlinked roots, subdirectory watchers, and deleted files without duplicating prefixes', async () => {
+    const subDir = path.join(tmpRoot, 'nested');
+    const linkDir = path.join(altRoot, 'linked-root');
+    await mkdir(subDir, { recursive: true });
+    await symlink(tmpRoot, linkDir, 'dir');
+
+    const realRoot = await realpath(tmpRoot);
+    const realSub = await realpath(subDir);
+
+    const { rootId } = mintFor(linkDir);
+    const sender = makeSender();
+    await invoke('fs:watch-start', sender, rootId, '');
+    const rootCb = nth(watchCallbacks, 0, 'root watcher callback');
+    rootCb('change', 'deleted.ts');
+    expect(sender.send).toHaveBeenLastCalledWith('fs:changed', {
+      rootId,
+      relativePath: 'deleted.ts',
+      eventType: 'change',
+      filename: 'deleted.ts',
+      canonicalPath: path.join(realRoot, 'deleted.ts'),
+    });
+
+    await invoke('fs:watch-start', sender, rootId, 'nested');
+    const subCb = nth(watchCallbacks, 1, 'subdir watcher callback');
+    subCb('change', 'file.ts');
+    expect(sender.send).toHaveBeenLastCalledWith('fs:changed', {
+      rootId,
+      relativePath: 'nested/file.ts',
+      eventType: 'change',
+      filename: 'file.ts',
+      canonicalPath: path.join(realSub, 'file.ts'),
+    });
   });
 
   it('tolerates a watcher that throws on close', async () => {

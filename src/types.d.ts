@@ -300,6 +300,8 @@ interface FsChangedEvent {
   relativePath: RelativePath;
   eventType: string;
   filename: string | null;
+  /** Canonical OS path under the resolved watched directory, when filename is known. */
+  canonicalPath?: string;
 }
 
 // ------------------------------------------------------------ Updater types
