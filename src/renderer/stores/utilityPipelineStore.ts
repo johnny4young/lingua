@@ -69,13 +69,6 @@ interface UtilityPipelineState {
   pendingRunPipelineId: string | null;
   setPendingRunPipelineId: (id: string | null) => void;
 
-  // -------- selectors -----------------------------------------------------
-
-  /** Find a pipeline by id; returns undefined when missing. */
-  getPipeline: (id: string) => UtilityPipelineV1 | undefined;
-  /** Returns the transient last-run input for a pipeline (defaults to ''). */
-  getPipelineInput: (id: string) => string;
-
   // -------- import / export -----------------------------------------------
 
   /** Decode a pasted JSON; on success, append to the library. */
@@ -218,9 +211,6 @@ export const useUtilityPipelineStore = create<UtilityPipelineState>()(
         set((state) =>
           state.isExecutingActive === value ? state : { isExecutingActive: value }
         ),
-
-      getPipeline: (id) => get().pipelines.find((p) => p.id === id),
-      getPipelineInput: (id) => get().inputsByPipelineId[id] ?? '',
 
       importPipelineJson: (json) => {
         const state = get();

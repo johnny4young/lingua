@@ -1,6 +1,6 @@
 /**
  * Store plumbing tests. Pins the tier model, the
- * accept/reject contract on writes, the clear-scope semantics, the
+ * accept/reject contract on writes, the
  * `localStorage` rehydrate sanitization, and the `resolveEffectiveEnv`
  * helper's composition with the merger.
  */
@@ -65,7 +65,7 @@ describe('envVarsStore — per-tier writes', () => {
   });
 });
 
-describe('envVarsStore — removal + clearScope', () => {
+describe('envVarsStore — removal', () => {
   it('removeGlobalVar drops only the targeted key', () => {
     const store = useEnvVarsStore.getState();
     store.setGlobalVar('A', '1');
@@ -87,24 +87,6 @@ describe('envVarsStore — removal + clearScope', () => {
     store.setTabVar('t1', 'B', '2');
     store.removeTabVar('t1', 'A');
     expect(useEnvVarsStore.getState().tab.t1).toEqual({ B: '2' });
-  });
-
-  it('clearScope clears a single tier or a single scopeKey within a tier', () => {
-    const store = useEnvVarsStore.getState();
-    store.setGlobalVar('A', '1');
-    store.setProjectVar('p1', 'A', '1');
-    store.setProjectVar('p2', 'A', '1');
-    store.setTabVar('t1', 'A', '1');
-
-    store.clearScope('project', 'p1');
-    expect('p1' in useEnvVarsStore.getState().project).toBe(false);
-    expect(useEnvVarsStore.getState().project.p2).toBeDefined();
-
-    store.clearScope('tab');
-    expect(useEnvVarsStore.getState().tab).toEqual({});
-
-    store.clearScope('global');
-    expect(useEnvVarsStore.getState().global).toEqual({});
   });
 });
 

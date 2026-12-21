@@ -10,7 +10,7 @@
  *
  * Shape parity with `utilityPipelineStore` + `workspaceToolStore`:
  *
- *   - CRUD via `recordOpened` / `recordRun` / `markSkipped`.
+ *   - CRUD via `recordOpened` / `recordRun`.
  *   - LRU cap (`LESSON_PROGRESS_CAP = 200`) bounds storage growth.
  *   - Sanitize-on-rehydrate drops invalid entries silently so a
  *     hand-edited localStorage cannot brick the badge or the
@@ -61,8 +61,6 @@ export interface LessonProgressState {
     recipeId: string,
     summary: { readonly passed: number; readonly total: number }
   ) => void;
-  /** User explicitly skips a recipe — sticky `'skipped'` (doesn't decay). */
-  markSkipped: (recipeId: string) => void;
   /** Wipe the whole progress map. Used by Settings → Reset recipe progress. */
   resetAll: () => void;
 
@@ -195,23 +193,6 @@ export const useLessonProgressStore = create<LessonProgressState>()(
             lastSeenAt: now,
             attemptCount: (prior?.attemptCount ?? 0) + 1,
             lastResult: { passed: summary.passed, total: summary.total },
-          };
-          return { entries: enforceCap({ ...state.entries, [recipeId]: entry }) };
-        });
-      },
-
-      markSkipped: (recipeId) => {
-        if (typeof recipeId !== 'string' || recipeId.length === 0) return;
-        set((state) => {
-          const now = new Date().toISOString();
-          const prior = state.entries[recipeId];
-          if (prior?.status === 'passed') return state; // Don't downgrade.
-          const entry: LessonProgressEntryV1 = {
-            recipeId,
-            status: 'skipped',
-            lastSeenAt: now,
-            attemptCount: prior?.attemptCount ?? 0,
-            ...(prior?.lastResult ? { lastResult: prior.lastResult } : {}),
           };
           return { entries: enforceCap({ ...state.entries, [recipeId]: entry }) };
         });

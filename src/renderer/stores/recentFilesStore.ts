@@ -18,7 +18,6 @@ interface RecentFilesState {
   recentFiles: RecentFile[];
   addRecentFile: (file: Omit<RecentFile, 'openedAt'>) => void;
   removeRecentFile: (filePath: string) => void;
-  clearRecentFiles: () => void;
 }
 
 export const useRecentFilesStore = create<RecentFilesState>()(
@@ -43,8 +42,6 @@ export const useRecentFilesStore = create<RecentFilesState>()(
         set((state) => ({
           recentFiles: state.recentFiles.filter((f) => f.filePath !== filePath),
         })),
-
-      clearRecentFiles: () => set({ recentFiles: [] }),
     }),
     {
       name: 'lingua-recent-files',

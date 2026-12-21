@@ -85,8 +85,6 @@ export interface EnvVarsStoreState {
   setTabVar: (tabId: string, key: string, value: string) => boolean;
   removeTabVar: (tabId: string, key: string) => void;
 
-  clearScope: (tier: 'global' | 'project' | 'tab', scopeKey?: string) => void;
-
   /**
    * Resolve the merged env for a given runtime context. The caller supplies
    * the `processEnv` tier; the merger intentionally keeps host env out of the
@@ -193,36 +191,6 @@ export const useEnvVarsStore = create<EnvVarsStoreState>()(
           }
           return { tab: nextTab };
         });
-      },
-
-      clearScope: (tier, scopeKey) => {
-        if (tier === 'global') {
-          set({ global: {} });
-          return;
-        }
-        if (tier === 'project') {
-          if (scopeKey) {
-            set((state) => {
-              const next = { ...state.project };
-              delete next[scopeKey];
-              return { project: next };
-            });
-          } else {
-            set({ project: {} });
-          }
-          return;
-        }
-        if (tier === 'tab') {
-          if (scopeKey) {
-            set((state) => {
-              const next = { ...state.tab };
-              delete next[scopeKey];
-              return { tab: next };
-            });
-          } else {
-            set({ tab: {} });
-          }
-        }
       },
 
       resolveEffectiveEnv: (processEnv, projectId, tabId) => {

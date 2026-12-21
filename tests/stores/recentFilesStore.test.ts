@@ -71,13 +71,4 @@ describe('recentFilesStore', () => {
     expect(recentFiles).toHaveLength(1);
     expect(recentFiles[0].filePath).toBe('/keep.js');
   });
-
-  it('should clear all recent files', () => {
-    const { addRecentFile } = useRecentFilesStore.getState();
-    addRecentFile({ filePath: '/a.js', name: 'a.js', language: 'javascript' });
-    addRecentFile({ filePath: '/b.js', name: 'b.js', language: 'javascript' });
-
-    useRecentFilesStore.getState().clearRecentFiles();
-    expect(useRecentFilesStore.getState().recentFiles).toHaveLength(0);
-  });
 });

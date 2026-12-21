@@ -93,7 +93,7 @@ describe('uiStore', () => {
     useUIStore.setState({ variablesCardCollapsed: false });
     useUIStore.getState().toggleVariablesCardCollapsed();
     expect(useUIStore.getState().variablesCardCollapsed).toBe(true);
-    useUIStore.getState().setVariablesCardCollapsed(false);
+    useUIStore.getState().toggleVariablesCardCollapsed();
     expect(useUIStore.getState().variablesCardCollapsed).toBe(false);
   });
 

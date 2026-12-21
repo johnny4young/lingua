@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useEditorStore } from '@/stores/editorStore';
 import { recordTabLastAnswer } from '@/stores/tabLastAnswer';
-import { selectTabLastAnswer } from '@/stores/lastAnswerSelectors';
 import type { FileTab } from '@/types/editor';
 import type { LastAnswer } from '@/utils/lastAnswer';
 
@@ -17,14 +16,18 @@ describe('recordTabLastAnswer', () => {
     const before = useEditorStore.getState().tabs;
     await recordTabLastAnswer('a', () => answer(30));
     const after = useEditorStore.getState().tabs;
-    expect(selectTabLastAnswer('a')(useEditorStore.getState())).toEqual(answer(30));
+    expect(after.find(entry => entry.id === 'a')?.lastAnswer).toEqual(answer(30));
     expect(after[1]).toBe(before[1]);
   });
 
   it('replaces the previous answer and records the duration change', async () => {
     await recordTabLastAnswer('a', () => answer(30));
     await recordTabLastAnswer('a', () => ({ ...answer(18), numeral: '2' }));
-    expect(selectTabLastAnswer('a')(useEditorStore.getState())).toEqual({ ...answer(18), numeral: '2', deltaMs: -12 });
+    expect(useEditorStore.getState().tabs.find(entry => entry.id === 'a')?.lastAnswer).toEqual({
+      ...answer(18),
+      numeral: '2',
+      deltaMs: -12,
+    });
   });
 
   it('skips a repeat answer within a minute so the tabs and session stay untouched', async () => {
@@ -33,7 +36,10 @@ describe('recordTabLastAnswer', () => {
     await recordTabLastAnswer('a', () => ({ ...answer(31), ranAt: answer(0).ranAt + 30_000 }));
     expect(useEditorStore.getState().tabs).toBe(before);
     await recordTabLastAnswer('a', () => ({ ...answer(31), ranAt: answer(0).ranAt + 60_000 }));
-    expect(selectTabLastAnswer('a')(useEditorStore.getState())).toMatchObject({ durationMs: 31, deltaMs: 1 });
+    expect(useEditorStore.getState().tabs.find(entry => entry.id === 'a')?.lastAnswer).toMatchObject({
+      durationMs: 31,
+      deltaMs: 1,
+    });
   });
 
   it('ignores a tab that closed before the run finished', async () => {

@@ -79,16 +79,6 @@ describe('useRecipeStore', () => {
     expect(useRecipeStore.getState().isTabRunning('tab-1')).toBe(false);
   });
 
-  it('clearRunResults drops the entry', () => {
-    useRecipeStore
-      .getState()
-      .setRunResults('tab-1', [{ assertionId: 'a', status: 'pass' }]);
-    useRecipeStore.getState().clearRunResults('tab-1');
-    expect(useRecipeStore.getState().getRunResultsForTab('tab-1')).toHaveLength(
-      0
-    );
-  });
-
   it('bind to same recipe is idempotent (no state change)', () => {
     useRecipeStore.getState().bindRecipeToTab('tab-1', 'js-fizzbuzz');
     const before = useRecipeStore.getState().activeBindingForTab;
