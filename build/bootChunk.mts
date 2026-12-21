@@ -8,6 +8,8 @@
  */
 export const BOOT_SMALL_MODULES = [
   'src/renderer/data/developerUtilityCatalog.ts',
+  'src/renderer/components/ui/focusTrap.ts',
+  'src/renderer/components/ui/iconScale.ts',
   'src/renderer/languageIntelligence/createActivationScopedAdapterLoader.ts',
   'src/renderer/stores/announcerStore.ts',
   'src/renderer/stores/commandBus.ts',
