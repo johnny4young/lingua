@@ -415,6 +415,13 @@ there: `fs:reopen-file` compares the file's `realpath` with the root's
 parent, so without that check a symlinked directory inside the project would
 move the grant outside it.
 
+Approvals are stored as lexical paths. When the lexical lookup misses, both
+reopen checks compare `realpath`s instead, so a root or file reached through a
+symlinked ancestor (or its real path, when the alias was approved) still
+matches. This never adds an approval: a root must resolve to the same real
+directory as an approved root, a file to an approved file or inside an approved
+root's real directory, and a path that fails to resolve never matches.
+
 Regex-mode replace (`fs:replaceInFiles` and `fs:applyReplaceInFile`) runs the
 user's pattern in a short-lived worker thread. Each file gets a hard deadline;
 on expiry main terminates the worker, reports that file as `regexTimedOut` and

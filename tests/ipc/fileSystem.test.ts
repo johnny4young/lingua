@@ -16,6 +16,7 @@ import {
   mkdtemp,
   mkdir,
   readFile,
+  realpath,
   rm,
   stat,
   symlink,
@@ -710,6 +711,86 @@ describe('symlinked approved roots', () => {
       }
     }
   );
+});
+
+describe('symlink aliases of approved paths', () => {
+  const runIfPosix = it.runIf(process.platform !== 'win32');
+
+  async function aliasedProject(): Promise<{ realProject: string; aliasProject: string }> {
+    const realProject = path.join(tmpRoot, 'real', 'proj');
+    await mkdir(path.join(realProject, 'src'), { recursive: true });
+    await writeFile(path.join(realProject, 'src', 'a.ts'), 'ok', 'utf-8');
+    await symlink(path.join(tmpRoot, 'real'), path.join(tmpRoot, 'alias'));
+    return {
+      realProject: await realpath(realProject),
+      aliasProject: path.join(tmpRoot, 'alias', 'proj'),
+    };
+  }
+
+  runIfPosix('matches an approved root and its files through a symlinked ancestor', async () => {
+    const { realProject, aliasProject } = await aliasedProject();
+    await approveRoot(aliasProject);
+    expect(await invoke('fs:reopen-root', realProject)).toMatchObject({ ok: true });
+    expect(
+      await invoke('fs:reopen-file', path.join(realProject, 'src', 'a.ts'))
+    ).toMatchObject({ ok: true, fileRelativePath: 'a.ts' });
+
+    _resetFilesystemApprovalsForTests();
+    await approveRoot(realProject);
+    expect(await invoke('fs:reopen-root', aliasProject)).toMatchObject({ ok: true });
+  });
+
+  runIfPosix('refuses a link inside an approved root that points outside it', async () => {
+    const project = path.join(tmpRoot, 'proj');
+    const outside = path.join(tmpRoot, 'outside');
+    await mkdir(project, { recursive: true });
+    await mkdir(outside, { recursive: true });
+    await writeFile(path.join(outside, 'secret.ts'), 'secret', 'utf-8');
+    await symlink(outside, path.join(project, 'escape'));
+    await approveRoot(project);
+
+    expect(
+      await invoke('fs:reopen-file', path.join(project, 'escape', 'secret.ts'))
+    ).toEqual({ ok: false, error: 'not-approved' });
+    expect(await invoke('fs:reopen-root', path.join(project, 'escape'))).toEqual({
+      ok: false,
+      error: 'not-approved',
+    });
+  });
+
+  runIfPosix('falls back to not-approved when either side cannot be resolved', async () => {
+    const { realProject, aliasProject } = await aliasedProject();
+    await approveRoot(aliasProject);
+    const loopA = path.join(tmpRoot, 'loop-a');
+    const loopB = path.join(tmpRoot, 'loop-b');
+    await symlink(loopB, loopA);
+    await symlink(loopA, loopB);
+
+    expect(await invoke('fs:reopen-root', loopA)).toEqual({ ok: false, error: 'not-approved' });
+    expect(
+      await invoke('fs:reopen-file', path.join(realProject, 'src', 'missing.ts'))
+    ).toEqual({ ok: false, error: 'not-approved' });
+
+    await rm(path.join(tmpRoot, 'alias'));
+    expect(await invoke('fs:reopen-root', realProject)).toEqual({
+      ok: false,
+      error: 'not-approved',
+    });
+  });
+
+  runIfPosix('refuses siblings that share the approved root name as a prefix', async () => {
+    const { realProject, aliasProject } = await aliasedProject();
+    await approveRoot(aliasProject);
+    const sibling = `${realProject}x`;
+    await mkdir(sibling, { recursive: true });
+    await writeFile(path.join(sibling, 'secret.ts'), 'secret', 'utf-8');
+
+    expect(await invoke('fs:reopen-root', sibling)).toEqual({ ok: false, error: 'not-approved' });
+    expect(await invoke('fs:reopen-file', path.join(sibling, 'secret.ts'))).toEqual({
+      ok: false,
+      error: 'not-approved',
+    });
+  });
 });
 
 describe('fs:rename', () => {

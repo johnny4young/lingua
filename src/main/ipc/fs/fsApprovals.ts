@@ -90,7 +90,16 @@ export async function rememberApprovedFile(absolutePath: string): Promise<void> 
 
 export async function hasApprovedRoot(absolutePath: string): Promise<boolean> {
   await loadFilesystemApprovals();
-  return approvedRoots.has(normalizeApprovalPath(absolutePath));
+  const normalized = normalizeApprovalPath(absolutePath);
+  if (approvedRoots.has(normalized)) return true;
+  // Symlink aliases of an approved root match only after both sides resolve.
+  const realCandidate = approvedRoots.size > 0 ? await realPathOrNull(normalized) : null;
+  if (!realCandidate) return false;
+  for (const root of approvedRoots) {
+    const realRoot = await realPathOrNull(root);
+    if (realRoot && isSamePath(realCandidate, realRoot)) return true;
+  }
+  return false;
 }
 
 export async function hasApprovedFile(absolutePath: string): Promise<boolean> {
@@ -99,11 +108,33 @@ export async function hasApprovedFile(absolutePath: string): Promise<boolean> {
   if (approvedFiles.has(normalized)) return true;
   // Files under an approved project root can be reopened individually for
   // recent-file/session restore flows without approving every child file.
+  // Both sides resolve first, so a symlinked ancestor still matches and a link
+  // inside the root cannot reach outside it.
+  const realCandidate =
+    approvedFiles.size + approvedRoots.size > 0 ? await realPathOrNull(normalized) : null;
+  if (!realCandidate) return false;
+  for (const file of approvedFiles) {
+    const realFile = await realPathOrNull(file);
+    if (realFile && isSamePath(realCandidate, realFile)) return true;
+  }
   for (const root of approvedRoots) {
-    if (!isPathWithinProject(normalized, root)) continue;
-    if (await realPathStaysInside(normalized, root)) return true;
+    const realRoot = await realPathOrNull(root);
+    if (realRoot && isPathWithinProject(realCandidate, realRoot)) return true;
   }
   return false;
+}
+
+// A path that cannot be resolved (missing, unreadable, looping) never matches.
+async function realPathOrNull(absolutePath: string): Promise<string | null> {
+  try {
+    return await realpath(absolutePath);
+  } catch {
+    return null;
+  }
+}
+
+function isSamePath(a: string, b: string): boolean {
+  return isPathWithinProject(a, b) && isPathWithinProject(b, a);
 }
 
 // A file capability is rooted at the file's own parent, so a symlinked
