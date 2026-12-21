@@ -162,6 +162,23 @@ describe('main node runner', () => {
     );
   });
 
+  it('keeps a hoisted workspace root whose node_modules sits above the nearest manifest', async () => {
+    const root = path.join(tempRoot, 'workspace');
+    const pkgSrc = path.join(root, 'packages', 'foo', 'src');
+    const buildToolSrc = path.join(root, 'app', 'src');
+    await mkdir(path.join(root, 'node_modules'), { recursive: true });
+    await mkdir(pkgSrc, { recursive: true });
+    await mkdir(buildToolSrc, { recursive: true });
+    await writeFile(path.join(root, 'package.json'), '{"name":"ws","workspaces":["packages/*"]}', 'utf-8');
+    await writeFile(path.join(root, 'packages', 'foo', 'package.json'), '{"name":"foo"}', 'utf-8');
+    await writeFile(path.join(buildToolSrc, 'package.json'), '{"sideEffects":false}', 'utf-8');
+
+    const { resolveNodeCwd } = await import('../../src/main/node-runner');
+
+    await expect(resolveNodeCwd(path.join(pkgSrc, 'a.ts'))).resolves.toBe(root);
+    await expect(resolveNodeCwd(path.join(buildToolSrc, 'b.ts'))).resolves.toBe(root);
+  });
+
   it('falls back to Electron temp for unsaved Scratchpad runs', async () => {
     const { resolveNodeCwd } = await import('../../src/main/node-runner');
 

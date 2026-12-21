@@ -190,7 +190,7 @@ describe('installJsDependencyBatch', () => {
     await mkdir(nested, { recursive: true });
     await mkdir(nodeBinDir, { recursive: true });
     await writeFile(path.join(workdir, 'package.json'), '{"name":"fresh-app"}');
-    await writeFile(path.join(nodeBinDir, 'node'), '', { mode: 0o755 });
+    await writeFile(path.join(nodeBinDir, 'node'), '#!/bin/sh\necho v24.1.0\n', { mode: 0o755 });
     await writeFile(path.join(nodeBinDir, 'npm'), '', { mode: 0o755 });
     vi.stubEnv('PATH', path.join(workdir, 'no-such-bin'));
     vi.stubEnv('HOME', fakeHome);

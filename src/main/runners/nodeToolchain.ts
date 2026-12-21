@@ -2,6 +2,7 @@ import { access, readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { resolveHostExecutable } from './hostExecutable';
+import { detectNativeRuntimeVersion } from './nativeRuntimeDetection';
 import { withBinaryDirOnPath } from './toolchainBinary';
 
 const DARWIN_SYSTEM_NODE_FALLBACK_PATHS = [
@@ -308,7 +309,8 @@ async function hasNodeAndNpmBeside(
 
 /**
  * A GUI launch can miss the version manager's PATH, and npm's launcher needs
- * `node` beside it, so prepend the first install folder holding both.
+ * `node` beside it, so prepend the first install folder holding both whose
+ * `node` answers `--version` (stale version-manager shims exist but fail).
  */
 export async function withNodeToolchainOnPath(
   env: NodeJS.ProcessEnv,
@@ -327,9 +329,14 @@ export async function withNodeToolchainOnPath(
   const fallbackToHost = options.hostEnv === undefined && platform === process.platform;
   const pathext = lookupEnv.PATHEXT;
   for (const candidate of await nodeBinaryCandidates(lookupEnv, undefined, platform, fallbackToHost)) {
-    if (await hasNodeAndNpmBeside(candidate, platform, pathext)) {
-      return withBinaryDirOnPath(env, candidate, platform);
-    }
+    if (!(await hasNodeAndNpmBeside(candidate, platform, pathext))) continue;
+    const candidateEnv = withBinaryDirOnPath(env, candidate, platform);
+    const probe = await detectNativeRuntimeVersion({
+      command: candidate,
+      env: candidateEnv,
+      killEscalationMs: 200,
+    });
+    if (probe.version !== null) return candidateEnv;
   }
   return env;
 }

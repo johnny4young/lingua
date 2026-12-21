@@ -361,16 +361,17 @@ function nodeCwdStopBoundaries(): Set<string> {
 }
 
 /**
- * Pick the subprocess cwd. Walks from the saved tab's directory looking for
- * the nearest `package.json` or `node_modules` boundary so fresh projects
- * without `node_modules` still anchor at their manifest root instead of
- * falling back to a nested `src/` folder or climbing to an unrelated parent.
+ * Pick the subprocess cwd: the nearest `node_modules` folder, unless a closer
+ * manifest exists, which then wins over any ancestor `node_modules` that lacks
+ * its own manifest. Hoisted workspaces keep their root; a fresh clone anchors
+ * at its manifest instead of a nested `src/` folder or a stray parent.
  */
 export async function resolveNodeCwd(filePath?: string): Promise<string> {
   if (filePath) {
     const startDir = path.resolve(path.dirname(filePath));
     const stopBoundaries = nodeCwdStopBoundaries();
     let dir = startDir;
+    let manifestDir: string | null = null;
     let dialectFallbackDir: string | null = null;
     for (let depth = 0; depth < 8; depth += 1) {
       if (dir !== startDir && stopBoundaries.has(dir)) break;
@@ -378,7 +379,8 @@ export async function resolveNodeCwd(filePath?: string): Promise<string> {
         classifyPackageJson(path.join(dir, 'package.json')),
         isDirectoryPath(path.join(dir, 'node_modules')),
       ]);
-      if (hasNodeModules || pkgKind === 'project') return dir;
+      if (hasNodeModules && (manifestDir === null || pkgKind === 'project')) return dir;
+      if (pkgKind === 'project' && manifestDir === null) manifestDir = dir;
       if (pkgKind === 'dialect-only' && dialectFallbackDir === null) {
         dialectFallbackDir = dir;
       }
@@ -386,7 +388,7 @@ export async function resolveNodeCwd(filePath?: string): Promise<string> {
       if (parent === dir) break;
       dir = parent;
     }
-    return dialectFallbackDir ?? startDir;
+    return manifestDir ?? dialectFallbackDir ?? startDir;
   }
   return app.getPath('temp');
 }
