@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useLayoutEffect } from 'react';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -42,7 +42,8 @@ vi.mock('@monaco-editor/react', () => ({
     theme?: string;
   }) => {
     transfer.onMount = onMount ?? null;
-    useEffect(() => {
+    // Layout effects run inside the commit, so counts match the DOM that findByText sees.
+    useLayoutEffect(() => {
       transfer.mounts += 1;
       return () => {
         transfer.unmounts += 1;
