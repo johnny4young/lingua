@@ -5,6 +5,7 @@ import process from 'node:process';
  * Run `pnpm audit --json` (optionally `--prod`) and return its stdout.
  * Windows needs a shell to resolve the `pnpm.cmd` shim; the command is one
  * string of fixed tokens, so nothing needs escaping and Node DEP0190 stays quiet.
+ * On timeout spawnSync closes its pipes, so a pnpm the shell leaves behind cannot hang it.
  *
  * @param {{
  *   prod: boolean;
