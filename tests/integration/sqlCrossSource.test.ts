@@ -4,7 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { DuckDBInstance } from '@duckdb/node-api';
 import { createHost, inProcessTransport } from '@electron-stagewright/host-supervisor';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi, type Mock } from 'vitest';
 import { createConnectionCatalog } from '../../src/main/sqlConnectionCatalog';
 import { createCrossSourceStager } from '../../src/main/sqlCrossSource';
 import { createSqlDbService } from '../../src/main/sqlDbService';
@@ -26,7 +26,7 @@ import {
 } from '../../src/renderer/runtime/sqlCrossSourceClient';
 import { buildSqlResponseCapsule } from '../../src/renderer/runtime/sqlResponseCapsule';
 import { useSqlConnectionsStore } from '../../src/renderer/stores/sqlConnectionsStore';
-import type { SqlDbBridge } from '../../src/shared/sqlDb';
+import type { SqlDbBridge, SqlDbStageRemoteRequest, SqlDbStageRemoteResult } from '../../src/shared/sqlDb';
 import type { SqlLocalBridge } from '../../src/shared/sqlLocal';
 import { isRemoteSqlResponse } from '../../src/shared/sqlWorkspace';
 
@@ -43,7 +43,7 @@ describe('Cross-source SQL queries (remote(connection, query) across SQLite + .d
   let disposeAll: () => Promise<void> = async () => undefined;
 
   let dbBridge!: SqlDbBridge;
-  let stageSpy!: ReturnType<typeof vi.fn>;
+  let stageSpy!: Mock<(request: SqlDbStageRemoteRequest) => Promise<SqlDbStageRemoteResult>>;
 
   beforeAll(async () => {
     root = mkdtempSync(path.join(tmpdir(), 'lingua-cross-source-int-'));
@@ -107,15 +107,14 @@ describe('Cross-source SQL queries (remote(connection, query) across SQLite + .d
     const dbService = createSqlDbService({
       catalog: createConnectionCatalog(path.join(root, 'connections.json')),
       secrets: {
-        status: () => ({ mode: 'safeStorage' }),
+        status: () => ({ mode: 'session' }),
         get: async (id) => secretsMap.get(id) ?? null,
+        has: async (id) => secretsMap.has(id),
         set: async (id, val) => {
           secretsMap.set(id, val);
-          return { ok: true };
+          return { ok: true, mode: 'session' };
         },
-        delete: async (id) => {
-          secretsMap.delete(id);
-        },
+        delete: async (id) => secretsMap.delete(id),
         list: async () => [...secretsMap.keys()],
       },
       host: sqlHostSupervisor,
@@ -162,7 +161,9 @@ describe('Cross-source SQL queries (remote(connection, query) across SQLite + .d
       dbService,
       getLocalService: () => localService,
     });
-    stageSpy = vi.fn((req) => stager.stageRemote(owner, req));
+    stageSpy = vi.fn<(request: SqlDbStageRemoteRequest) => Promise<SqlDbStageRemoteResult>>((req) =>
+      stager.stageRemote(owner, req)
+    );
 
     const localBridge: SqlLocalBridge = {
       status: async () => localService.status(),

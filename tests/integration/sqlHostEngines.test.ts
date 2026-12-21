@@ -14,7 +14,7 @@ import { openDuckdb } from '../../src/main/sqlHost/duckdb';
 import { openSqlite } from '../../src/main/sqlHost/sqlite';
 import type { SqlDbIntrospectResult } from '../../src/shared/sqlDb';
 import { cellText } from '../../src/renderer/components/SqlWorkspace/sqlRowEditModel';
-import { rowEditOriginal, rowEditRefusal, rowEditStatements, rowEditTableFrom, type RowEditTable } from '../../src/shared/sqlRowEdits';
+import { rowEditOriginal, rowEditRefusal, rowEditStatements, rowEditTableFrom, type RowEditTable, type RowEditValue } from '../../src/shared/sqlRowEdits';
 import { startBastion, type Bastion } from './sshBastion';
 
 const host = withReplies(createSqlHost({ postgres: openPostgres, mysql: openMysql, sqlite: openSqlite, duckdb: openDuckdb } as never));
@@ -385,7 +385,8 @@ for (const [engine, url] of [
       await run("SET GLOBAL sql_mode = ''");
       try {
         const loose = configFrom(url, engine, 'mysql-loose')!;
-        for (const values of [{ n: '12abc' }, { v: 'too long' }]) {
+        const invalidEdits: Array<Record<string, RowEditValue>> = [{ n: '12abc' }, { v: 'too long' }];
+        for (const values of invalidEdits) {
           const statements = rowEditStatements(table, { updates: [{ key: { id: '1' }, values }], deletes: [], inserts: [] }, false);
           expect(await send({ type: 'apply-edits', config: loose, statements })).toMatchObject({ ok: false });
         }
