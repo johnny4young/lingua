@@ -422,10 +422,12 @@ matches. This never adds an approval: a root must resolve to the same real
 directory as an approved root, a file's real parent plus its name must equal an
 approved file's or sit inside an approved root's real directory (a link on the
 file itself never matches another file), and a path that fails to resolve never
-matches. Network and device paths (`\\host\share`, `\\?\`) and paths on a
-volume with no approval are never resolved, so a deep link cannot make main open
-a remote share. Real paths of approved entries are cached until the approval
-list changes, and a cached match is confirmed against the live link. The check
+matches. Outside approved roots, network, device and automount paths
+(`\\host\share`, `\\?\`, `/net`, `/Network`, `/misc`) and paths on a volume with
+no approval are never resolved, so a deep link cannot make main reach a remote
+host. Resolved real paths of approved entries are cached until the approval list
+changes; unresolvable entries are retried, and a cached match is confirmed
+against the live link, which refreshes the cache. The check
 returns the real directory it matched, and the minted capability pins it as its
 real root, so a symlink swapped between the check and the first read cannot
 move the grant.

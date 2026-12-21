@@ -84,7 +84,7 @@ import {
   mintRootCapability,
 } from '../../src/main/ipc/projectCapabilities';
 import { toWatchRelativeName } from '../../src/main/ipc/fs/fsWatchers';
-import { rememberApprovedFile } from '../../src/main/ipc/fs/fsApprovals';
+import { rememberApprovedFile, rememberApprovedRoot } from '../../src/main/ipc/fs/fsApprovals';
 
 let tmpRoot: string;
 
@@ -815,6 +815,35 @@ describe('symlink aliases of approved paths', () => {
     expect(await invoke('fs:reopen-root', aliasProject)).toEqual({ ok: false, error: 'not-found' });
   });
 
+  runIfPosix('pins the checked real parent when a file alias is swapped before minting', async () => {
+    const { realProject, aliasProject } = await aliasedProject();
+    const otherSrc = path.join(tmpRoot, 'other', 'proj', 'src');
+    await mkdir(otherSrc, { recursive: true });
+    await writeFile(path.join(otherSrc, 'a.ts'), 'secret', 'utf-8');
+    await approveRoot(realProject);
+
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    vi.mocked(stat).mockImplementationOnce(async (target, options) => {
+      await rm(path.join(tmpRoot, 'alias'));
+      await actual.symlink(path.join(tmpRoot, 'other'), path.join(tmpRoot, 'alias'));
+      return actual.stat(target, options);
+    });
+    expect(await invoke('fs:reopen-file', path.join(aliasProject, 'src', 'a.ts'))).toEqual({
+      ok: false,
+      error: 'not-found',
+    });
+  });
+
+  runIfPosix('re-resolves an approval that could not be resolved at first lookup', async () => {
+    const realProject = path.join(tmpRoot, 'real', 'proj');
+    await mkdir(realProject, { recursive: true });
+    await rememberApprovedRoot(path.join(tmpRoot, 'alias', 'proj'));
+    expect(await invoke('fs:reopen-root', realProject)).toEqual({ ok: false, error: 'not-approved' });
+
+    await symlink(path.join(tmpRoot, 'real'), path.join(tmpRoot, 'alias'));
+    expect(await invoke('fs:reopen-root', realProject)).toMatchObject({ ok: true });
+  });
+
   runIfPosix('refuses a link on the file itself to an approved file', async () => {
     const approvedDir = path.join(tmpRoot, 'x');
     const linkDir = path.join(tmpRoot, 'y');
@@ -855,6 +884,25 @@ describe('symlink aliases of approved paths', () => {
     }
     const probed = vi.mocked(realpath).mock.calls.map(([target]) => String(target));
     expect(probed.filter((target) => target.includes('attacker'))).toEqual([]);
+  });
+
+  it('never resolves automount candidates outside approved roots', async () => {
+    await approveRoot();
+    vi.mocked(realpath).mockClear();
+    for (const candidate of ['/net/attacker/x.ts', '/Network/attacker/x.ts', '/misc/attacker/x.ts']) {
+      expect(await invoke('fs:reopen-file', candidate)).toEqual({ ok: false, error: 'not-approved' });
+      expect(await invoke('fs:reopen-root', candidate)).toEqual({ ok: false, error: 'not-approved' });
+    }
+    const probed = vi.mocked(realpath).mock.calls.map(([target]) => String(target));
+    expect(probed.filter((target) => target.includes('attacker'))).toEqual([]);
+  });
+
+  runIfPosix('still reopens files inside an approved root through a double-slash spelling', async () => {
+    const filePath = path.join(tmpRoot, 'src', 'main.ts');
+    await mkdir(path.dirname(filePath), { recursive: true });
+    await writeFile(filePath, 'export {};\n', 'utf-8');
+    await approveRoot();
+    expect(await invoke('fs:reopen-file', `/${filePath}`)).toMatchObject({ ok: true });
   });
 });
 

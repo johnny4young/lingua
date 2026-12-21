@@ -104,13 +104,19 @@ export async function approvedRootRealPath(absolutePath: string): Promise<string
   if (approvedRoots.has(normalized)) return (await realPathOrNull(normalized)) ?? normalized;
   const roots = [...approvedRoots];
   const realRoots = await Promise.all(roots.map(realApprovedRoot));
-  const realCandidate = await resolveAliasCandidate(absolutePath, normalized, [...roots, ...realRoots], realPathOrNull);
+  const realCandidate = await resolveAliasCandidate(
+    absolutePath,
+    normalized,
+    roots,
+    [...roots, ...realRoots],
+    realPathOrNull
+  );
   if (!realCandidate) return null;
   for (const [index, root] of roots.entries()) {
     const cached = realRoots[index];
     if (!cached || !isSamePath(realCandidate, cached)) continue;
     // The cache only narrows the search; the match is confirmed against the live link.
-    const live = await realPathOrNull(root);
+    const live = refreshCachedRealPath(`root:${root}`, await realPathOrNull(root));
     if (live && isSamePath(realCandidate, live)) return realCandidate;
   }
   return null;
@@ -135,6 +141,7 @@ export async function approvedFileRealParent(absolutePath: string): Promise<stri
   const realParent = await resolveAliasCandidate(
     absolutePath,
     normalized,
+    roots,
     [...files, ...roots, ...realFiles, ...realRoots],
     realParentOf
   );
@@ -143,13 +150,14 @@ export async function approvedFileRealParent(absolutePath: string): Promise<stri
   for (const [index, file] of files.entries()) {
     const cached = realFiles[index];
     if (!cached || !isSamePath(candidate, cached)) continue;
-    const live = await resolveApprovedFile(file);
+    const live = refreshCachedRealPath(`file:${file}`, await resolveApprovedFile(file));
     if (live && isSamePath(candidate, live)) return realParent;
   }
   for (const [index, root] of roots.entries()) {
     const cached = realRoots[index];
     if (!cached || !isPathWithinProject(candidate, cached)) continue;
-    const [liveRoot, realFile] = await Promise.all([realPathOrNull(root), realPathOrNull(candidate)]);
+    const [resolvedRoot, realFile] = await Promise.all([realPathOrNull(root), realPathOrNull(candidate)]);
+    const liveRoot = refreshCachedRealPath(`root:${root}`, resolvedRoot);
     if (liveRoot && realFile && isPathWithinProject(candidate, liveRoot) && isPathWithinProject(realFile, liveRoot)) {
       return realParent;
     }
@@ -157,20 +165,29 @@ export async function approvedFileRealParent(absolutePath: string): Promise<stri
   return null;
 }
 
-// Network and device paths stay lexical-only: resolving \\host\share would open
-// a remote session before any approval matched.
+// Outside approved roots, network, device and automount paths stay lexical-only:
+// resolving \\host\share or /net/host would reach a remote host before any approval matched.
 const NETWORK_OR_DEVICE_PATH = /^[\\/]{2}/u;
+const AUTOMOUNT_PATH = /^[\\/](?:net|network|misc)(?:[\\/]|$)/iu;
 
-/** Resolve a lexical miss only when it is a local path on the volume of some approval. */
+/**
+ * Resolve a lexical miss only when it sits inside an approved root, or is a
+ * local path on the volume of some approval.
+ */
 async function resolveAliasCandidate(
   rawPath: string,
   normalized: string,
+  roots: ReadonlyArray<string>,
   anchors: ReadonlyArray<string | null>,
   resolve: (candidate: string) => Promise<string | null>
 ): Promise<string | null> {
-  if (NETWORK_OR_DEVICE_PATH.test(rawPath) || NETWORK_OR_DEVICE_PATH.test(normalized)) return null;
-  const volume = volumeOf(normalized);
-  if (!anchors.some(anchor => anchor !== null && volumeOf(anchor) === volume)) return null;
+  if (!roots.some(root => isPathWithinProject(normalized, root))) {
+    if ([rawPath, normalized].some(value => NETWORK_OR_DEVICE_PATH.test(value) || AUTOMOUNT_PATH.test(value))) {
+      return null;
+    }
+    const volume = volumeOf(normalized);
+    if (!anchors.some(anchor => anchor !== null && volumeOf(anchor) === volume)) return null;
+  }
   return resolve(normalized);
 }
 
@@ -179,13 +196,23 @@ function volumeOf(absolutePath: string): string {
   return process.platform === 'win32' ? root.toLowerCase() : root;
 }
 
+// Unresolvable entries are not cached, so an approval that was unmounted at first lookup recovers.
 function cachedRealPath(key: string, resolve: () => Promise<string | null>): Promise<string | null> {
-  let cached = realApprovalCache.get(key);
-  if (!cached) {
-    cached = resolve();
-    realApprovalCache.set(key, cached);
-  }
-  return cached;
+  const cache = realApprovalCache;
+  const existing = cache.get(key);
+  if (existing) return existing;
+  const pending: Promise<string | null> = resolve().then(resolved => {
+    if (resolved === null && cache.get(key) === pending) cache.delete(key);
+    return resolved;
+  });
+  cache.set(key, pending);
+  return pending;
+}
+
+function refreshCachedRealPath(key: string, live: string | null): string | null {
+  if (live === null) realApprovalCache.delete(key);
+  else realApprovalCache.set(key, Promise.resolve(live));
+  return live;
 }
 
 function realApprovedRoot(root: string): Promise<string | null> {
