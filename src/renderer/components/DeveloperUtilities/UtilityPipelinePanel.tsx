@@ -252,6 +252,14 @@ function UtilityPipelinePanelUnlocked({ stepLimit }: { stepLimit: number }) {
 
   // The last input and steps a run started from, so auto-bake repeats neither while mounted.
   const lastRunRef = useRef<{ steps: PipelineStepV1[] | null; input: string | null }>({ steps: null, input: null });
+  // The run in flight, so a late-settling older run cannot release a newer one.
+  const runOwnerRef = useRef<{ auto: boolean } | null>(null);
+  // A superseded auto-bake run is aborted rather than waited out, so a hung step cannot hold the next one.
+  const cancelAutoRun = useCallback(() => {
+    if (!runOwnerRef.current?.auto) return;
+    lastRunRef.current = { steps: null, input: null };
+    resetRun();
+  }, [resetRun]);
 
   // `steps` may differ from the saved ones when Continue runs past a breakpoint.
   const execute = useCallback(
@@ -265,6 +273,8 @@ function UtilityPipelinePanelUnlocked({ stepLimit }: { stepLimit: number }) {
         return;
       }
       useUtilityPipelineStore.getState().setIsExecutingActive(true);
+      const owner = { auto: !manual };
+      runOwnerRef.current = owner;
       lastRunRef.current = { steps: activePipeline.steps, input: activeInput };
       const runInput = activeInput;
       const runPipelineId = activePipeline.id;
@@ -298,7 +308,10 @@ function UtilityPipelinePanelUnlocked({ stepLimit }: { stepLimit: number }) {
           }
         }
       } finally {
-        useUtilityPipelineStore.getState().setIsExecutingActive(false);
+        if (runOwnerRef.current === owner) {
+          runOwnerRef.current = null;
+          useUtilityPipelineStore.getState().setIsExecutingActive(false);
+        }
       }
     },
     [activePipeline, activeInput, run, resetRun, t, announce, stepLimit]
@@ -309,8 +322,12 @@ function UtilityPipelinePanelUnlocked({ stepLimit }: { stepLimit: number }) {
   const autoBake = activePipeline?.autoBake === true;
   const activeSteps = activePipeline?.steps;
   useEffect(() => {
-    if (!autoBake || isExecuting || !activeSteps) return;
+    if (!autoBake || !activeSteps) return;
     if (lastRunRef.current.steps === activeSteps && lastRunRef.current.input === activeInput) return;
+    if (isExecuting) {
+      cancelAutoRun();
+      return;
+    }
     if (activeInput === '') {
       lastRunRef.current = { steps: activeSteps, input: activeInput };
       resetRun();
@@ -318,7 +335,7 @@ function UtilityPipelinePanelUnlocked({ stepLimit }: { stepLimit: number }) {
     }
     const timer = setTimeout(() => void execute(false), AUTO_BAKE_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [autoBake, isExecuting, activeSteps, activeInput, execute, resetRun]);
+  }, [autoBake, isExecuting, activeSteps, activeInput, execute, resetRun, cancelAutoRun]);
 
   // A Send asks for one run once this pipeline is the one on screen. Deferred, so a
   // StrictMode remount, which aborts the run it started, cancels it with the request still pending.
@@ -347,10 +364,11 @@ function UtilityPipelinePanelUnlocked({ stepLimit }: { stepLimit: number }) {
 
   const handleToggleAutoBake = useCallback(() => {
     if (!activePipeline) return;
+    if (activePipeline.autoBake) cancelAutoRun();
     useUtilityPipelineStore
       .getState()
       .updatePipeline(activePipeline.id, { autoBake: activePipeline.autoBake ? undefined : true });
-  }, [activePipeline]);
+  }, [activePipeline, cancelAutoRun]);
 
   const handleContinue = useCallback(
     (stepId: string) => {
