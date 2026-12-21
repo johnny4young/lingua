@@ -1246,4 +1246,41 @@ describe('projectStore lifecycle and tree concurrency guards', () => {
     expect(await createPromise).toBeNull();
     expect(useProjectStore.getState().nodes.map((n) => n.path)).toEqual(['b.ts']);
   });
+
+  it('scopes expand/collapse races to the folder they touch', async () => {
+    const fs = window.lingua.fs as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    const tree = [makeDir('docs', 'docs', [makeFile('a.md', 'docs/a.md')]), makeDir('src', 'src')];
+    tree[0] = { ...tree[0]!, isExpanded: true };
+    useProjectStore.setState({
+      currentProject: { id: '/a', name: 'a', rootPath: '/a', rootId: 'root-a' as never, openedAt: 1 },
+      nodes: tree,
+      nodeIndex: buildNodeIndex(tree),
+      watchId: null,
+    });
+    const isExpanded = (path: string) =>
+      useProjectStore.getState().nodes.find((n) => n.path === path)?.isExpanded;
+    const child = [{ name: 'main.ts', relativePath: 'src/main.ts', isDirectory: false }];
+
+    // Collapsing another folder while src loads must not drop the src expand.
+    const slow = deferred<typeof child>();
+    fs.readdir.mockReturnValueOnce(slow.promise);
+    const expandSrc = useProjectStore.getState().expandDirectory('src');
+    useProjectStore.getState().collapseDirectory('docs');
+    slow.resolve(child);
+    await expandSrc;
+    expect(isExpanded('src')).toBe(true);
+    expect(isExpanded('docs')).toBe(false);
+
+    // A slow expand that resolves after collapse + a newer expand must not collapse src.
+    useProjectStore.getState().collapseDirectory('src');
+    const stale = deferred<typeof child>();
+    fs.readdir.mockReturnValueOnce(stale.promise).mockResolvedValueOnce(child);
+    const staleExpand = useProjectStore.getState().expandDirectory('src');
+    useProjectStore.getState().collapseDirectory('src');
+    await useProjectStore.getState().expandDirectory('src');
+    expect(isExpanded('src')).toBe(true);
+    stale.resolve(child);
+    await staleExpand;
+    expect(isExpanded('src')).toBe(true);
+  });
 });

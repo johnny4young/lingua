@@ -172,7 +172,9 @@ let lastDepthLimitNoticeAt = 0;
 let lifecycleIntentSeq = 0;
 let activeLifecycleIntent = 0;
 let refreshTreeGen = 0;
-let treeCollapseGen = 0;
+let expandSeq = 0;
+// Latest in-flight expand per folder; a collapse or newer expand of the same folder supersedes it.
+const pendingExpands = new Map<string, number>();
 
 function retireRootBestEffort(watchId: WatchId | null, rootId: RootId | null): void {
   if (watchId) {
@@ -517,7 +519,6 @@ export const useProjectStore = create<ProjectState>()(
         const { currentProject } = get();
         if (!currentProject) return;
         const rootId = currentProject.rootId;
-        const collapseEpoch = treeCollapseGen;
         // Depth cap. Refusing the expand here (rather
         // than letting `readdir` recurse) keeps a pathological tree
         // (symlink loop, vendored deps) from freezing the renderer.
@@ -528,6 +529,13 @@ export const useProjectStore = create<ProjectState>()(
           pushDepthLimitNoticeOnce();
           return;
         }
+        const seq = ++expandSeq;
+        pendingExpands.set(relativePath, seq);
+        const settle = (): boolean => {
+          const latest = pendingExpands.get(relativePath) === seq;
+          if (latest) pendingExpands.delete(relativePath);
+          return latest && get().currentProject?.rootId === rootId;
+        };
         let entries: FsDirEntry[];
         try {
           entries = await window.lingua.fs.readdir(
@@ -535,22 +543,21 @@ export const useProjectStore = create<ProjectState>()(
             asRelativePath(relativePath)
           );
         } catch (error) {
-          if (get().currentProject?.rootId !== rootId) return;
+          if (!settle()) return;
           throw error;
         }
-        if (get().currentProject?.rootId !== rootId) return;
+        if (!settle()) return;
         const children = entriesToNodes(entries);
-        const keepExpanded = treeCollapseGen === collapseEpoch;
-        set((s) => withNodeIndex(setNodeChildren(s.nodes, relativePath, children, keepExpanded)));
+        set((s) => withNodeIndex(setNodeChildren(s.nodes, relativePath, children, true)));
       },
 
       collapseDirectory: (relativePath: string) => {
-        treeCollapseGen += 1;
+        pendingExpands.delete(relativePath);
         set((s) => withNodeIndex(toggleExpanded(s.nodes, relativePath, false)));
       },
 
       collapseAllDirectories: () => {
-        treeCollapseGen += 1;
+        pendingExpands.clear();
         set((s) => withNodeIndex(collapseAll(s.nodes)));
       },
 

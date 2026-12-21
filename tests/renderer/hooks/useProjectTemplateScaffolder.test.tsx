@@ -232,6 +232,26 @@ describe('useProjectTemplateScaffolder', () => {
     expect(fs.write).toHaveBeenCalled();
   });
 
+  it('does not open the entry file in another project that won the open race', async () => {
+    const fs = makeFsMock();
+    fs.selectDirectory.mockResolvedValue({ canceled: false, rootId: 'hold-id', rootPath: '/tmp/dest' });
+    fs.readdir.mockResolvedValue([]);
+    fs.mkdir.mockResolvedValue(undefined);
+    fs.write.mockResolvedValue(true);
+    installLingua(fs);
+    getStateMock.mockReturnValue({ currentProject: { rootId: 'other-id', rootPath: '/tmp/other' } });
+
+    const { result } = renderHook(() => useProjectTemplateScaffolder());
+    let outcome: ScaffoldResult | null = null;
+    await act(async () => {
+      outcome = await result.current.scaffold(expressApiHelloTemplate);
+    });
+
+    expect(outcome).toMatchObject({ kind: 'error' });
+    expect(openFileMock).not.toHaveBeenCalled();
+    expect(trackTemplateProjectAppliedMock).not.toHaveBeenCalled();
+  });
+
   it('returns `canceled` when the picker is dismissed', async () => {
     const fs = makeFsMock();
     fs.selectDirectory.mockResolvedValue({ canceled: true });

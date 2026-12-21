@@ -194,16 +194,10 @@ export function useProjectTemplateScaffolder(): UseProjectTemplateScaffolderApi 
           ),
         };
       }
-      // `useProjectStore.getState()` reads the current Zustand
-      // snapshot synchronously. Zustand's `set()` is synchronous
-      // (NOT React-batched), so `await openProject(rootPath)`
-      // guarantees `currentProject` is populated by the time the
-      // promise resolves. The null check below is a defensive
-      // belt-and-braces guard for the failure path where
-      // `openProject` rejects via a try-no-throw branch that leaves
-      // `currentProject` untouched.
+      // A newer open or close can supersede this one, so only trust
+      // `currentProject` when it is the folder just scaffolded.
       const cp = useProjectStore.getState().currentProject;
-      if (!cp) {
+      if (!cp || cp.rootPath !== rootPath) {
         return {
           kind: 'error',
           message: t('emptyState.projectTemplates.error.openProject'),
