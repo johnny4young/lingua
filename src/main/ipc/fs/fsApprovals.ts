@@ -1,8 +1,9 @@
 /** User-approved filesystem scope persistence and read-only scope checks. */
 
 import { app } from 'electron';
-import { lstat, mkdir as mkdirFs, readFile, realpath, writeFile } from 'node:fs/promises';
+import { mkdir as mkdirFs, readFile, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { realPathOrAncestor } from '../../realPathOrAncestor';
 import { isPathWithinProject } from '../permissions';
 
 interface FilesystemApprovalsFile {
@@ -117,6 +118,28 @@ async function realPathStaysInside(filePath: string, root: string): Promise<bool
   }
 }
 
+// Real-path containment, so a symlink alias of an approved root matches it and
+// a link inside one cannot reach outside every approved root.
+async function realPathMatchesApprovedScope(
+  absolutePath: string,
+  allowAncestor: boolean
+): Promise<boolean> {
+  const realCandidate = await realPathOrAncestor(absolutePath);
+  if (!realCandidate) return false;
+  for (const root of approvedRoots) {
+    const realRoot = await realPathOrAncestor(root);
+    if (!realRoot) continue;
+    if (isPathWithinProject(realCandidate, realRoot)) return true;
+    if (allowAncestor && isPathWithinProject(realRoot, realCandidate)) return true;
+  }
+  for (const file of approvedFiles) {
+    const realFile = await realPathOrAncestor(file);
+    if (!realFile) continue;
+    if (isPathWithinProject(realCandidate, realFile) && isPathWithinProject(realFile, realCandidate)) return true;
+  }
+  return false;
+}
+
 /**
  * True when `absolutePath` intersects the user-approved filesystem scope:
  * it IS an approved root (or exactly an approved file), lives INSIDE an
@@ -131,66 +154,6 @@ async function realPathStaysInside(filePath: string, root: string): Promise<bool
  * accepted raw absolute paths with no approval check, and aligning git
  * with the defense-in-depth posture.
  */
-// Resolves symlinked ancestors even when the leaf was deleted; dangling symlinks fail closed.
-async function resolveRealPathOrAncestor(absolutePath: string): Promise<string | null> {
-  try {
-    return await realpath(absolutePath);
-  } catch {
-    const entryStat = await lstat(absolutePath).catch(() => null);
-    if (entryStat?.isSymbolicLink()) return null;
-    const suffix: string[] = [];
-    let current = absolutePath;
-    while (true) {
-      const parent = path.dirname(current);
-      if (parent === current) return null;
-      suffix.push(path.basename(current));
-      current = parent;
-      const realAncestor = await realpath(current).catch(() => null);
-      if (realAncestor) {
-        return path.join(realAncestor, ...suffix.reverse());
-      }
-      const ancestorStat = await lstat(current).catch(() => null);
-      if (ancestorStat?.isSymbolicLink()) return null;
-    }
-  }
-}
-
-function sameCanonicalPathEqual(a: string, b: string): boolean {
-  return isPathWithinProject(a, b) && isPathWithinProject(b, a);
-}
-
-async function resolveRootStatus(
-  root: string
-): Promise<{ kind: 'real'; realPath: string } | { kind: 'missing-virtual' } | { kind: 'blocked' }> {
-  try {
-    return { kind: 'real', realPath: await realpath(root) };
-  } catch (error) {
-    const stat = await lstat(root).catch(() => null);
-    if (stat?.isSymbolicLink()) return { kind: 'blocked' };
-    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT' && stat === null) {
-      return { kind: 'missing-virtual' };
-    }
-    return { kind: 'blocked' };
-  }
-}
-
-async function matchesApprovedRootOrFileRealPath(
-  realCandidate: string,
-  allowAncestor: boolean
-): Promise<boolean> {
-  for (const root of approvedRoots) {
-    const realRoot = await realpath(root).catch(() => null);
-    if (!realRoot) continue;
-    if (isPathWithinProject(realCandidate, realRoot)) return true;
-    if (allowAncestor && isPathWithinProject(realRoot, realCandidate)) return true;
-  }
-  for (const file of approvedFiles) {
-    const realFile = await resolveRealPathOrAncestor(file);
-    if (realFile && sameCanonicalPathEqual(realCandidate, realFile)) return true;
-  }
-  return false;
-}
-
 export async function pathIntersectsApprovedScope(
   absolutePath: string
 ): Promise<boolean> {
@@ -199,27 +162,10 @@ export async function pathIntersectsApprovedScope(
   if (approvedRoots.has(normalized) || approvedFiles.has(normalized)) {
     return true;
   }
-  for (const root of approvedRoots) {
-    // Inside an approved root, or an ancestor of one. Intentionally NOT
-    // widened to ancestors of approved single files: the git layer only
-    // ever operates on project roots, and narrower is safer.
-    if (isPathWithinProject(normalized, root)) {
-      const rootStatus = await resolveRootStatus(root);
-      if (rootStatus.kind === 'blocked') continue;
-      if (rootStatus.kind === 'missing-virtual') {
-        const entryStat = await lstat(normalized).catch(() => null);
-        if (!entryStat?.isSymbolicLink()) return true;
-        continue;
-      }
-      const realCandidate = await resolveRealPathOrAncestor(normalized);
-      if (realCandidate && isPathWithinProject(realCandidate, rootStatus.realPath)) return true;
-      continue;
-    }
-    if (isPathWithinProject(root, normalized)) return true;
-  }
-  const realCandidate = await resolveRealPathOrAncestor(normalized);
-  if (!realCandidate) return false;
-  return matchesApprovedRootOrFileRealPath(realCandidate, true);
+  // Inside an approved root, or an ancestor of one. Intentionally NOT
+  // widened to ancestors of approved single files: the git layer only
+  // ever operates on project roots, and narrower is safer.
+  return realPathMatchesApprovedScope(normalized, true);
 }
 
 /**
@@ -239,21 +185,7 @@ export async function pathInsideApprovedScope(
   if (approvedRoots.has(normalized) || approvedFiles.has(normalized)) {
     return true;
   }
-  for (const root of approvedRoots) {
-    if (!isPathWithinProject(normalized, root)) continue;
-    const rootStatus = await resolveRootStatus(root);
-    if (rootStatus.kind === 'blocked') continue;
-    if (rootStatus.kind === 'missing-virtual') {
-      const entryStat = await lstat(normalized).catch(() => null);
-      if (!entryStat?.isSymbolicLink()) return true;
-      continue;
-    }
-    const realCandidate = await resolveRealPathOrAncestor(normalized);
-    if (realCandidate && isPathWithinProject(realCandidate, rootStatus.realPath)) return true;
-  }
-  const realCandidate = await resolveRealPathOrAncestor(normalized);
-  if (!realCandidate) return false;
-  return matchesApprovedRootOrFileRealPath(realCandidate, false);
+  return realPathMatchesApprovedScope(normalized, false);
 }
 
 /**

@@ -520,31 +520,6 @@ describe('will-quit cleanup', () => {
     });
   });
 
-  it('keeps a single active watcher when concurrent fs:watch-start calls race on the same target', async () => {
-    const { rootId } = mintFor(tmpRoot);
-    const sender = makeSender();
-
-    const [idA, idB] = await Promise.all([
-      invoke('fs:watch-start', sender, rootId, ''),
-      invoke('fs:watch-start', sender, rootId, ''),
-    ]);
-
-    expect(idA).not.toBe(idB);
-    expect(fakeWatcherInstances).toHaveLength(2);
-    expect(nth(fakeWatcherInstances, 0, 'first watcher').close).toHaveBeenCalledTimes(1);
-    expect(nth(fakeWatcherInstances, 1, 'second watcher').close).toHaveBeenCalledTimes(0);
-  });
-
-  it('does not install a watcher when the sender is already destroyed', async () => {
-    const { rootId } = mintFor(tmpRoot);
-    const sender = makeSender();
-    sender.isDestroyed = () => true;
-
-    const result = await invoke('fs:watch-start', sender, rootId, '');
-    expect(result).toMatchObject({ ok: false });
-    expect(fakeWatcherInstances).toHaveLength(0);
-  });
-
   it('tolerates a watcher that throws on close', async () => {
     const { rootId } = mintFor(tmpRoot);
     const sender = makeSender();

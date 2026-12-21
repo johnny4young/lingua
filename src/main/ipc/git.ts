@@ -23,8 +23,8 @@
  * explicit feature gate.
  */
 
-import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
+import { realPathOrAncestor } from '../realPathOrAncestor';
 import { registerOwnerCleanup } from '../runners/ownerReset';
 import { typedHandle } from './typedHandle';
 import {
@@ -50,6 +50,13 @@ import {
 } from './fileSystem';
 import { isPathBlocked } from './permissions';
 
+// A symlink must not reach a denylisted target; a dangling one fails closed.
+async function isBlockedLexicalOrReal(absolutePath: string): Promise<boolean> {
+  if (isPathBlocked(absolutePath, 'read')) return true;
+  const realPath = await realPathOrAncestor(absolutePath);
+  return !realPath || isPathBlocked(realPath, 'read');
+}
+
 /**
  * Gate for the git read-only layer. The git handlers are
  * the one IPC surface that receives raw absolute paths (the repo toplevel
@@ -60,50 +67,6 @@ import { isPathBlocked } from './permissions';
  * (b) intersect the user-approved scope (be an approved root, live inside
  * one, or be an ancestor of one — the monorepo case).
  */
-// Resolves symlinks (and missing leaves under existing repo roots) so denylisted
-// targets or symlinked blocked dirs cannot bypass `isPathBlocked`.
-async function resolveRealPathForBlockCheck(
-  targetPath: string,
-  walkUnderExistingRoot?: string
-): Promise<{ ok: true; realPath: string | null } | { ok: false }> {
-  try {
-    return { ok: true, realPath: await realpath(targetPath) };
-  } catch {
-    const entryStat = await lstat(targetPath).catch(() => null);
-    if (entryStat?.isSymbolicLink()) return { ok: false };
-    if (!walkUnderExistingRoot) return { ok: true, realPath: null };
-    const rootExists = await realpath(walkUnderExistingRoot).catch(() => null);
-    if (!rootExists) return { ok: true, realPath: null };
-    const suffix: string[] = [];
-    let current = targetPath;
-    while (true) {
-      const parent = path.dirname(current);
-      if (parent === current) return { ok: true, realPath: null };
-      suffix.push(path.basename(current));
-      current = parent;
-      const realAncestor = await realpath(current).catch(() => null);
-      if (realAncestor) {
-        return { ok: true, realPath: path.join(realAncestor, ...suffix.reverse()) };
-      }
-      const ancestorStat = await lstat(current).catch(() => null);
-      if (ancestorStat?.isSymbolicLink()) return { ok: false };
-    }
-  }
-}
-
-async function isBlockedLexicalOrReal(
-  absolutePath: string,
-  walkUnderExistingRoot?: string
-): Promise<boolean> {
-  if (isPathBlocked(absolutePath, 'read')) return true;
-  const resolved = await resolveRealPathForBlockCheck(
-    absolutePath,
-    walkUnderExistingRoot
-  );
-  if (!resolved.ok) return true;
-  return Boolean(resolved.realPath && isPathBlocked(resolved.realPath, 'read'));
-}
-
 async function isApprovedGitScope(absolutePath: string): Promise<boolean> {
   if (await isBlockedLexicalOrReal(absolutePath)) return false;
   return pathIntersectsApprovedScope(absolutePath);
@@ -132,7 +95,7 @@ async function isApprovedGitFile(
   } catch {
     return false;
   }
-  if (await isBlockedLexicalOrReal(absoluteFile, repoRoot)) return false;
+  if (await isBlockedLexicalOrReal(absoluteFile)) return false;
   return pathInsideApprovedScope(absoluteFile);
 }
 

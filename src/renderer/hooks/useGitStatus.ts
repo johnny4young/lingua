@@ -73,20 +73,11 @@ function isChangedTab(
   canonicalPathByFile: ReadonlyMap<string, string>
 ): boolean {
   if (!event.relativePath || !tab.filePath) return false;
-  if (tab.rootId === event.rootId && tab.relativePath === event.relativePath) {
-    return true;
-  }
-  const tabCanonical = canonicalPathByFile.get(tab.filePath);
-  if (event.canonicalPath && tabCanonical && sameCanonicalPath(tabCanonical, event.canonicalPath)) {
-    return true;
-  }
-  if (tab.rootId === event.rootId && sameCanonicalPath(tab.relativePath, event.relativePath)) {
-    return true;
-  }
-  if (projectRootPath && sameDisplayFilePath(tab.filePath, joinAbsolute(projectRootPath, event.relativePath))) {
-    return true;
-  }
-  return Boolean(event.canonicalPath && sameCanonicalPath(tab.filePath, event.canonicalPath));
+  if (tab.rootId === event.rootId && tab.relativePath === event.relativePath) return true;
+  // Symlinked roots and case variants only line up after main resolves both paths.
+  if (sameCanonicalPath(canonicalPathByFile.get(tab.filePath), event.canonicalPath)) return true;
+  if (tab.rootId === event.rootId || !projectRootPath) return false;
+  return sameDisplayFilePath(tab.filePath, joinAbsolute(projectRootPath, event.relativePath));
 }
 
 export function useGitStatus(): void {

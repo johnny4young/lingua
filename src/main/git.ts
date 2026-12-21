@@ -16,6 +16,7 @@ import {
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { shell } from 'electron';
+import { realPathOrAncestor } from './realPathOrAncestor';
 import { buildNativeRunnerEnv, combinedAllowlist } from './runners/nativeEnv';
 import type {
   GitChangedPath,
@@ -530,54 +531,21 @@ function parseNumstat(stdout: string): {
  * Resolve the porcelain status for `filePath`. Used by the renderer's
  * watcher-driven hook to flip the chip color.
  */
-async function resolveRealParentDir(dirPath: string): Promise<string | null> {
-  const resolved = path.resolve(dirPath);
-  try {
-    return await fsAsync.realpath(resolved);
-  } catch {
-    const entryStat = await fsAsync.lstat(resolved).catch(() => null);
-    if (entryStat?.isSymbolicLink()) return null;
-    const suffix: string[] = [];
-    let current = resolved;
-    while (true) {
-      const parent = path.dirname(current);
-      if (parent === current) return null;
-      suffix.push(path.basename(current));
-      current = parent;
-      const realAncestor = await fsAsync.realpath(current).catch(() => null);
-      if (realAncestor) {
-        return path.join(realAncestor, ...suffix.reverse());
-      }
-      const ancestorStat = await fsAsync.lstat(current).catch(() => null);
-      if (ancestorStat?.isSymbolicLink()) return null;
-    }
-  }
-}
-
 export async function getFileStatus(
   repoRoot: string,
   filePath: string
 ): Promise<GitFileStatus> {
   const binary = await getGitBinary();
   if (!binary) return { status: 'unknown' };
-  if (typeof repoRoot !== 'string' || repoRoot.length === 0) {
+  if (typeof repoRoot !== 'string' || typeof filePath !== 'string' || !repoRoot || !filePath) {
     return { status: 'unknown' };
   }
-  if (typeof filePath !== 'string' || filePath.length === 0) {
-    return { status: 'unknown' };
-  }
-  let absFile: string;
-  try {
-    absFile = path.resolve(repoRoot, filePath);
-  } catch {
-    return { status: 'unknown' };
-  }
-  // Resolve only repoRoot and the file's parent dir (walking up deleted dirs,
-  // failing closed on dangling symlinks) so deleted tracked files and in-repo
-  // symlinks keep their link name under symlinked roots.
+  // Resolve the root and the parent dir, not the leaf, so deleted files and
+  // in-repo symlinks keep their name under a symlinked root.
+  const absFile = path.resolve(repoRoot, filePath);
   const [realRoot, realParent] = await Promise.all([
     realpathOrResolved(repoRoot),
-    resolveRealParentDir(path.dirname(absFile)),
+    realPathOrAncestor(path.dirname(absFile)),
   ]);
   if (!realParent) return { status: 'unknown' };
   const resolvedFile = path.join(realParent, path.basename(absFile));
@@ -586,6 +554,10 @@ export async function getFileStatus(
   try {
     const filters = await repositoryFilterOverrides(binary, realRoot);
     if (!filters) return { status: 'unknown' };
+    // `--porcelain=v1` is the stable, parser-friendly format; `-z`
+    // would use NUL separators but the single-file query already
+    // returns at most one record, so the standard newline output is
+    // simpler to consume.
     const { stdout } = await runGit(
       binary,
       ['status', '--porcelain=v1', '--ignore-submodules=all', '--', relative],
@@ -596,17 +568,17 @@ export async function getFileStatus(
     );
     const trimmed = stdout.trim();
     if (trimmed.length === 0) {
-      return {
-        status: 'clean',
-        insertions: 0,
-        deletions: 0,
-        canonicalPath: resolvedFile,
-      };
+      return { status: 'clean', insertions: 0, deletions: 0, canonicalPath: resolvedFile };
     }
+    // First two characters: X = staged status, Y = worktree status.
+    // `??` is the universal untracked marker.
     const prefix = trimmed.slice(0, 2);
     if (prefix === '??') {
       return { status: 'untracked', canonicalPath: resolvedFile };
     }
+    // Anything else with a porcelain line means "tracked + changed
+    // in some way (modified, deleted, renamed, added)". Bucket all
+    // of these as `modified` for now — a later change can split them.
     const counts = await getNumstatForFile(binary, realRoot, relative, filters);
     return { status: 'modified', ...counts, canonicalPath: resolvedFile };
   } catch {
