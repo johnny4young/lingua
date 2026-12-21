@@ -69,13 +69,34 @@ function handlerFor(channel: string): (...args: unknown[]) => unknown {
   return handler;
 }
 
-function fakeSender() {
+function fakeSender(id = 7) {
+  const listeners = new Map<string, Array<() => void>>();
+  let destroyed = false;
+  const sender = {
+    id,
+    isDestroyed: () => destroyed,
+    send: vi.fn(),
+    once: vi.fn((event: string, cb: () => void) => {
+      const list = listeners.get(event) ?? [];
+      list.push(cb);
+      listeners.set(event, list);
+    }),
+    removeListener: vi.fn((event: string, cb: () => void) => {
+      const list = listeners.get(event);
+      if (!list) return;
+      listeners.set(
+        event,
+        list.filter((entry) => entry !== cb)
+      );
+    }),
+  };
   return {
-    sender: {
-      id: 7,
-      isDestroyed: () => false,
-      send: vi.fn(),
-      once: vi.fn(),
+    sender,
+    emit(event: 'destroyed' | 'did-navigate' | 'render-process-gone') {
+      if (event === 'destroyed') destroyed = true;
+      const list = listeners.get(event) ?? [];
+      listeners.delete(event);
+      for (const cb of list) cb();
     },
   };
 }
@@ -241,6 +262,99 @@ describe('git IPC approved-scope gate', () => {
     const watch = handlerFor('git:watch-head');
     await expect(watch(fakeSender(), APPROVED)).resolves.toEqual({ ok: true });
     expect(mocks.watchRepoHead).toHaveBeenCalledTimes(1);
+  });
+
+  it('git:watch-head disposes watchers on window reload/navigation and renderer crash, including mid-await', async () => {
+    const disposeFirst = vi.fn();
+    const disposeSecond = vi.fn();
+    const disposeInFlight = vi.fn();
+    mocks.watchRepoHead
+      .mockResolvedValueOnce({ dispose: disposeFirst })
+      .mockResolvedValueOnce({ dispose: disposeSecond });
+
+    const watch = handlerFor('git:watch-head');
+    const client = fakeSender(41);
+
+    await expect(watch(client, APPROVED)).resolves.toEqual({ ok: true });
+    client.emit('did-navigate');
+    expect(disposeFirst).toHaveBeenCalledTimes(1);
+
+    // Same WebContents id after reload can register a fresh watcher and clean up on crash.
+    await expect(watch(client, APPROVED)).resolves.toEqual({ ok: true });
+    client.emit('render-process-gone');
+    expect(disposeSecond).toHaveBeenCalledTimes(1);
+
+    // Navigation while watchRepoHead is still awaiting must dispose the late handle immediately.
+    let finishWatch!: (handle: { dispose: () => void }) => void;
+    mocks.watchRepoHead.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishWatch = resolve;
+        })
+    );
+    const inFlight = watch(client, APPROVED);
+    await vi.waitFor(() => expect(mocks.watchRepoHead).toHaveBeenCalledTimes(3));
+    client.emit('did-navigate');
+    finishWatch({ dispose: disposeInFlight });
+    await expect(inFlight).resolves.toEqual({ ok: false });
+    expect(disposeInFlight).toHaveBeenCalledTimes(1);
+  });
+
+  it('git:watch-head keeps owner cleanup attached across concurrent unwatch and lets a pending watch outlive an earlier unwatch', async () => {
+    const watch = handlerFor('git:watch-head');
+    const unwatch = handlerFor('git:unwatch-head');
+    const client = fakeSender(42);
+    const repoB = `${APPROVED}/sub-b`;
+    const repoC = `${APPROVED}/sub-c`;
+    mocks.pathIntersectsApprovedScope.mockImplementation(
+      async (p: string) => p === APPROVED || p.startsWith(`${APPROVED}/`)
+    );
+
+    const disposeA = vi.fn();
+    mocks.watchRepoHead.mockResolvedValueOnce({ dispose: disposeA });
+    await expect(watch(client, APPROVED)).resolves.toEqual({ ok: true });
+
+    let finishB!: (handle: { dispose: () => void }) => void;
+    mocks.watchRepoHead.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishB = resolve;
+        })
+    );
+    const pendingB = watch(client, repoB);
+    await vi.waitFor(() => expect(mocks.watchRepoHead).toHaveBeenCalledTimes(2));
+
+    // Unwatching repo A while repo B is still awaiting must not detach did-navigate cleanup.
+    await expect(unwatch(client, APPROVED)).resolves.toEqual({ ok: true });
+    expect(disposeA).toHaveBeenCalledTimes(1);
+    client.emit('did-navigate');
+
+    const disposeB = vi.fn();
+    finishB({ dispose: disposeB });
+    await expect(pendingB).resolves.toEqual({ ok: false });
+    expect(disposeB).toHaveBeenCalledTimes(1);
+
+    // The renderer unwatches only after its own watch resolves, so that unwatch must not
+    // cancel a second watch for the same repo that is still awaiting.
+    const finishC: Array<(handle: { dispose: () => void }) => void> = [];
+    mocks.watchRepoHead.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishC.push(resolve);
+        })
+    );
+    const firstC = watch(client, repoC);
+    const secondC = watch(client, repoC);
+    await vi.waitFor(() => expect(finishC).toHaveLength(2));
+    const disposeFirstC = vi.fn();
+    const disposeSecondC = vi.fn();
+    finishC[0]({ dispose: disposeFirstC });
+    await expect(firstC).resolves.toEqual({ ok: true });
+    await expect(unwatch(client, repoC)).resolves.toEqual({ ok: true });
+    expect(disposeFirstC).toHaveBeenCalledTimes(1);
+    finishC[1]({ dispose: disposeSecondC });
+    await expect(secondC).resolves.toEqual({ ok: true });
+    expect(disposeSecondC).not.toHaveBeenCalled();
   });
 
   it('git:detect degrades an unapproved folderPath to binary-only detection', async () => {

@@ -103,4 +103,32 @@ describe.each(['go', 'rust'])('authorized %s project lifecycle', language => {
     mocks.startGate = null; await invoke(language, 'start', 'a');
     expect(mocks.roots).toEqual(['/project/a', '/project/a']);
   });
+  it('disposes active and pending servers when their project root is revoked without touching another root', async () => {
+    await invoke(language, 'start', 'a');
+    bridge.disposeLspForRoot('b' as never);
+    expect(mocks.dispose).not.toHaveBeenCalled();
+
+    bridge.disposeLspForRoot('a' as never);
+    expect(mocks.dispose).toHaveBeenCalledTimes(1);
+    expect(mocks.sent).toHaveBeenCalledWith(`lsp:${language}:status`, { kind: 'stopped' });
+    expect(await invoke(language, 'status')).toEqual({ kind: 'unknown' });
+
+    let finish!: (value: unknown) => void;
+    mocks.resolve.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const pending = invoke(language, 'start', 'a');
+    bridge.disposeLspForRoot('a' as never);
+    finish(authorized('a'));
+    expect(await pending).toMatchObject({ kind: 'startup-failed' });
+    expect(mocks.roots).toEqual(['/project/a']);
+
+    // Switching from project 'a' to 'b' and revoking 'a' while 'b' is still resolving must not abort 'b'.
+    await invoke(language, 'start', 'a');
+    let finishB!: (value: unknown) => void;
+    mocks.resolve.mockImplementationOnce(() => new Promise(resolve => { finishB = resolve; }));
+    const pendingB = invoke(language, 'start', 'b');
+    bridge.disposeLspForRoot('a' as never);
+    finishB(authorized('b'));
+    expect(await pendingB).toMatchObject({ kind: 'running' });
+    expect(mocks.roots.at(-1)).toBe('/project/b');
+  });
 });

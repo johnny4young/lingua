@@ -215,6 +215,20 @@ async function startContext<L extends LspLanguage>(
   return launcher.start() as Promise<StatusFor<L>>;
 }
 
+export function disposeLspForRoot(rootId: RootId): void {
+  for (const language of ['rust', 'go'] as const) {
+    if (requestedContexts[language] === rootId) {
+      startIntents[language] += 1;
+      delete requestedContexts[language];
+    }
+    if (contexts[language] !== rootId) continue;
+    const hadLauncher = launchers[language] !== null;
+    stopLauncher(language);
+    contexts[language] = undefined;
+    if (hadLauncher) broadcastNotification(`lsp:${language}:status`, { kind: 'stopped' });
+  }
+}
+
 export function disposeLspBridge(): void {
   startIntents.rust += 1;
   startIntents.go += 1;

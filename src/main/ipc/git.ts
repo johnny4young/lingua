@@ -24,6 +24,7 @@
  */
 
 import path from 'node:path';
+import { registerOwnerCleanup } from '../runners/ownerReset';
 import { typedHandle } from './typedHandle';
 import {
   detectGit,
@@ -100,21 +101,15 @@ async function isApprovedGitFile(
  *
  * Lifecycle:
  *   - `git:watch-head` adds a watcher, broadcasts to the sender.
- *   - `git:unwatch-head` (or a `webContents.destroyed` event) disposes
- *     it.
- *   - Window close is covered by the sender `destroyed` event.
+ *   - `git:unwatch-head`, or the sender's reload, navigation, crash or
+ *     destroy, disposes it.
  */
 type WatcherKey = string;
 const headWatchers = new Map<WatcherKey, GitHeadWatcher>();
 const watchersBySender = new Map<number, Set<WatcherKey>>();
-// Reviewer pass — track which sender ids already have a `destroyed`
-// listener installed. Without this, every `git:watch-head` for a
-// new repoRoot on the same sender would register an additional
-// `once('destroyed', ...)`, and a project switch followed by a few
-// re-watches would accumulate listeners. The listener itself is
-// idempotent (`disposeAllForSender` is a no-op on an empty Set) but
-// the registration count is unbounded.
-const destroyedListenerInstalled = new Set<number>();
+const senderCleanups = new Map<number, () => void>();
+// Bumped on sender reset so a watch still awaiting its setup can tell its document is gone.
+const senderEpochs = new Map<number, number>();
 
 function watcherKey(senderId: number, repoRoot: string): WatcherKey {
   return `${senderId}::${repoRoot}`;
@@ -147,17 +142,10 @@ function forgetWatcherForSender(senderId: number, key: WatcherKey): void {
   if (keys.size === 0) watchersBySender.delete(senderId);
 }
 
-/**
- * Tear down all watchers a webContents owns. Wired to the
- * `destroyed` lifecycle event so a navigation / window close does
- * not leak `fs.watch` handles into the next session.
- */
+/** Tears down every watcher a document owned; a reload keeps the same sender id. */
 function disposeAllForSender(senderId: number): void {
-  const keys = watchersBySender.get(senderId);
-  if (!keys) return;
-  for (const key of keys) {
-    disposeWatcher(key);
-  }
+  senderEpochs.set(senderId, (senderEpochs.get(senderId) ?? 0) + 1);
+  for (const key of watchersBySender.get(senderId) ?? []) disposeWatcher(key);
   watchersBySender.delete(senderId);
 }
 
@@ -283,8 +271,14 @@ export function registerGitHandlers(): void {
         return { ok: true };
       }
       const sender = event.sender;
+      if (sender.isDestroyed()) return { ok: false };
+      registerOwnerCleanup(sender, senderCleanups, disposeAllForSender);
+      const senderEpoch = senderEpochs.get(senderId) ?? 0;
+      const isStale = (): boolean =>
+        sender.isDestroyed() ||
+        (senderEpochs.get(senderId) ?? 0) !== senderEpoch;
       const sendChange = (payload: GitHeadChangePayload): void => {
-        if (sender.isDestroyed()) return;
+        if (isStale()) return;
         try {
           sender.send('git:on-head-changed', payload);
         } catch {
@@ -292,7 +286,7 @@ export function registerGitHandlers(): void {
         }
       };
       const sendIndexChange = (payload: GitIndexChangePayload): void => {
-        if (sender.isDestroyed()) return;
+        if (isStale()) return;
         try {
           sender.send('git:on-index-changed', payload);
         } catch {
@@ -300,7 +294,7 @@ export function registerGitHandlers(): void {
         }
       };
       const sendDiagnostic = (diag: GitHeadWatcherDiagnostic): void => {
-        if (sender.isDestroyed()) return;
+        if (isStale()) return;
         try {
           sender.send('git:on-head-watcher-failed', diag);
         } catch {
@@ -318,6 +312,11 @@ export function registerGitHandlers(): void {
       } catch {
         return { ok: false };
       }
+      // Reloaded, crashed or destroyed while the setup awaited.
+      if (isStale()) {
+        handle.dispose();
+        return { ok: false };
+      }
       // Re-check the registry AFTER the awaits above: two rapid calls
       // (React StrictMode double-effect, fast re-renders) both pass the
       // `has()` check at the top, and without this the second `set()`
@@ -331,19 +330,6 @@ export function registerGitHandlers(): void {
       headWatchers.set(key, handle);
       rememberWatcherForSender(senderId, key);
 
-      // Tie lifecycle to the sender so a window-close cleans up.
-      // Electron's `destroyed` event fires synchronously during
-      // close, so we don't need an additional `before-quit` hook.
-      // Install the listener AT MOST ONCE per sender id (reviewer
-      // pass — previously every `watch-head` call on a different
-      // repoRoot would queue another listener).
-      if (!destroyedListenerInstalled.has(senderId)) {
-        destroyedListenerInstalled.add(senderId);
-        sender.once('destroyed', () => {
-          destroyedListenerInstalled.delete(senderId);
-          disposeAllForSender(senderId);
-        });
-      }
       return { ok: true };
     }
   );
@@ -373,5 +359,7 @@ export function _resetGitHeadWatchersForTests(): void {
   for (const [key] of headWatchers) disposeWatcher(key);
   headWatchers.clear();
   watchersBySender.clear();
-  destroyedListenerInstalled.clear();
+  for (const unsubscribe of senderCleanups.values()) unsubscribe();
+  senderCleanups.clear();
+  senderEpochs.clear();
 }

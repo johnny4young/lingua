@@ -39,3 +39,13 @@ export function hasSafeModeSearchParam(search: string): boolean {
     return false;
   }
 }
+
+/** True when a full or relative URL already carries `safe-mode=1`. */
+export function hasSafeModeQuery(rawUrl: string): boolean {
+  if (!rawUrl) return false;
+  try {
+    return hasSafeModeSearchParam(new URL(rawUrl, 'https://lingua.local').search);
+  } catch {
+    return false;
+  }
+}

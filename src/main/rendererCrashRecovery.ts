@@ -1,4 +1,5 @@
 import type { BrowserWindow, RenderProcessGoneDetails } from 'electron';
+import { resolveSystemLanguage } from '../shared/i18n/languages';
 import type { RendererRecoveryNotice } from '../shared/ipcContract';
 
 const RENDERER_CRASH_WINDOW_MS = 60_000;
@@ -29,6 +30,42 @@ interface RendererCrashRecoveryController<
 > {
   attach: (window: TWindow, attachOptions?: RendererCrashRecoveryAttachOptions) => void;
   consumePendingNotice: () => RendererRecoveryNotice | null;
+  reset: () => void;
+}
+
+interface CrashLoopDialogCopy {
+  readonly buttons: readonly [string, string, string];
+  readonly title: string;
+  readonly message: string;
+  readonly detail: string;
+}
+
+export function crashLoopDialogMessage(languages: readonly string[]): CrashLoopDialogCopy {
+  return resolveSystemLanguage(languages) === 'es'
+    ? {
+        buttons: ['Recargar en modo seguro', 'Recargar', 'Salir'],
+        title: 'Lingua',
+        message: 'La ventana del editor se detuvo inesperadamente varias veces.',
+        detail:
+          'Elige Recargar en modo seguro para abrir Lingua sin restaurar la sesión, sin descubrir plugins y sin reabrir el último proyecto. Elige Recargar para intentarlo de nuevo o Salir para cerrar Lingua.',
+      }
+    : {
+        buttons: ['Reload in safe mode', 'Reload', 'Quit'],
+        title: 'Lingua',
+        message: 'The editor window stopped unexpectedly multiple times.',
+        detail:
+          'Choose Reload in safe mode to open Lingua without restoring the session, discovering plugins, or reopening the last project. Choose Reload to try again, or Quit to close Lingua.',
+      };
+}
+
+/** Maps a crash-loop dialog answer to an action; Quit must still quit after the window is gone. */
+export function crashLoopAction(
+  response: number,
+  windowAlive: boolean
+): 'safe-mode' | 'reload' | 'quit' | 'none' {
+  if (response !== 0 && response !== 1) return 'quit';
+  if (!windowAlive) return 'none';
+  return response === 0 ? 'safe-mode' : 'reload';
 }
 
 /**
@@ -79,6 +116,11 @@ export function createRendererCrashRecovery<
       const notice = pendingNotice;
       pendingNotice = null;
       return notice;
+    },
+
+    reset() {
+      recentCrashes = [];
+      pendingNotice = null;
     },
   };
 }

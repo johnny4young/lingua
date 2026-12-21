@@ -74,7 +74,12 @@ import { createLicenseRuntime, parseEmbeddedPublicKey } from './license';
 import { registerLicenseHandlers } from './ipc/license';
 import { installOfflineSmokeFilter, isOfflineSmokeRequested } from './offlineSmoke';
 import { installDirtyCloseGuard } from './windowCloseGuard';
-import { createRendererCrashRecovery } from './rendererCrashRecovery';
+import {
+  crashLoopAction,
+  crashLoopDialogMessage,
+  createRendererCrashRecovery,
+} from './rendererCrashRecovery';
+import { hasSafeModeQuery, withSafeModeQuery } from '../shared/safeMode';
 import {
   installRendererProtocol,
   registerRendererScheme,
@@ -98,28 +103,61 @@ let mainWindowCloseApproved = false;
 let mainWindow: BrowserWindow | null = null;
 let rendererStorageMigration: Promise<void> | null = null;
 let storageMigrationNotice: StorageMigrationNotice | null = null;
+const crashLoopPromptsInFlight = new WeakSet<BrowserWindow>();
 const rendererCrashRecovery = createRendererCrashRecovery({
   onCrashLoop: (_details, win) => {
-    if (win.isDestroyed()) return;
-    void dialog
-      .showMessageBox(win, {
-        type: 'error',
-        buttons: ['Reload', 'Quit'],
-        defaultId: 0,
-        cancelId: 1,
-        title: 'Lingua',
-        message: 'The editor window stopped unexpectedly multiple times.',
-        detail: 'Choose Reload to try again or Quit to close Lingua.',
-      })
-      .then(({ response }) => {
-        if (response === 0 && !win.isDestroyed()) {
-          win.webContents.reload();
-        } else {
-          forceQuit = true;
-          app.quit();
-        }
-      })
-      .catch(() => {});
+    if (win.isDestroyed() || crashLoopPromptsInFlight.has(win)) return;
+    crashLoopPromptsInFlight.add(win);
+    let languages: string[] = [];
+    try {
+      languages = app.getPreferredSystemLanguages();
+    } catch {
+      /* English fallback before readiness. */
+    }
+    let alreadyInSafeMode = false;
+    try {
+      alreadyInSafeMode = !win.webContents.isDestroyed() && hasSafeModeQuery(win.webContents.getURL());
+    } catch {
+      alreadyInSafeMode = false;
+    }
+    const copy = crashLoopDialogMessage(languages);
+    try {
+      void dialog
+        .showMessageBox(win, {
+          type: 'error',
+          buttons: [...copy.buttons],
+          defaultId: alreadyInSafeMode ? 2 : 0,
+          cancelId: 2,
+          title: copy.title,
+          message: copy.message,
+          detail: copy.detail,
+        })
+        .then(({ response }) => {
+          const action = crashLoopAction(
+            response,
+            !win.isDestroyed() && !win.webContents.isDestroyed()
+          );
+          if (action === 'safe-mode') {
+            if (!alreadyInSafeMode) {
+              rendererCrashRecovery.reset();
+            }
+            void win
+              .loadURL(withSafeModeQuery(resolveRendererDocumentUrl()))
+              .catch(() => {});
+          } else if (action === 'reload') {
+            win.webContents.reload();
+          } else if (action === 'quit') {
+            forceQuit = true;
+            app.quit();
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          crashLoopPromptsInFlight.delete(win);
+        });
+    } catch {
+      crashLoopPromptsInFlight.delete(win);
+    }
   },
 });
 // Generous for a large SQL database, but a launch never waits on the copy forever.
