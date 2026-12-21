@@ -27,7 +27,7 @@
 import { DiffEditor } from '@monaco-editor/react';
 import { defineCustomThemes } from './editorThemes';
 import type * as monaco from 'monaco-editor';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { trackGitDiffPanelOpened } from '../../hooks/gitTelemetry';
 import { useActiveTab } from '../../hooks/useActiveTab';
@@ -45,6 +45,7 @@ interface DiffState {
 }
 
 interface ResolvedDiffState {
+  fileIdentityKey: string;
   requestKey: string;
   diff: DiffState;
 }
@@ -60,7 +61,7 @@ export function GitDiffPanel() {
   const { t, i18n } = useTranslation();
   const [mountedDiff, setMountedDiff] = useState<{
     editor: monaco.editor.IStandaloneDiffEditor;
-    requestKey: string;
+    fileIdentityKey: string;
   } | null>(null);
   const activeTab = useActiveTab();
   const posture = useGitStore((state) => state.posture);
@@ -82,28 +83,51 @@ export function GitDiffPanel() {
 
   const [resolvedDiff, setResolvedDiff] = useState<ResolvedDiffState | null>(null);
   const gitBridge = window.lingua?.git;
-  const diffRequestKey =
+  const fileIdentityKey =
     gitBridge && posture?.available && posture.repoRoot && activeTab?.filePath
-      ? JSON.stringify([
-          posture.repoRoot,
-          activeTab.filePath,
-          fileEntry?.updatedAt ?? null,
-          postureCommit ?? null,
-        ])
+      ? JSON.stringify([posture.repoRoot, activeTab.filePath])
       : null;
-  const diff =
+  const diffRequestKey = fileIdentityKey
+    ? JSON.stringify([
+        posture!.repoRoot,
+        activeTab!.filePath,
+        fileEntry?.updatedAt ?? null,
+        postureCommit ?? null,
+      ])
+    : null;
+  const hasCurrentResponse =
+    diffRequestKey !== null && resolvedDiff?.requestKey === diffRequestKey;
+  const canKeepPreviousDiff =
+    diffRequestKey !== null &&
+    !hasCurrentResponse &&
+    resolvedDiff !== null &&
+    resolvedDiff.fileIdentityKey === fileIdentityKey &&
+    resolvedDiff.diff.status === 'loaded' &&
+    (resolvedDiff.diff.originalContent.length > 0 ||
+      resolvedDiff.diff.modifiedContent.length > 0);
+  const isRefreshing = canKeepPreviousDiff;
+  const diff: DiffState =
     diffRequestKey === null
       ? EMPTY_DIFF
-      : resolvedDiff?.requestKey === diffRequestKey
+      : hasCurrentResponse
         ? resolvedDiff.diff
-        : { ...EMPTY_DIFF, status: 'loading' as const };
+        : canKeepPreviousDiff
+          ? resolvedDiff.diff
+          : { ...EMPTY_DIFF, status: 'loading' as const };
+  const hasDiffContent =
+    diff.status === 'loaded' &&
+    (diff.originalContent.length > 0 || diff.modifiedContent.length > 0);
+
+  // Monaco disposes the editor with this wrapper; drop the reference so a same-file
+  // remount never registers actions on the disposed instance.
+  const diffEditorContainerRef = useCallback((node: HTMLDivElement | null) => {
+    if (!node) setMountedDiff(null);
+  }, []);
 
   useEffect(() => {
-    if (
-      !mountedDiff || mountedDiff.requestKey !== diffRequestKey ||
-      diff.status !== 'loaded' ||
-      (diff.originalContent.length === 0 && diff.modifiedContent.length === 0)
-    ) return;
+    if (!mountedDiff || mountedDiff.fileIdentityKey !== fileIdentityKey || !hasDiffContent) {
+      return;
+    }
     // The original/HEAD side is intentionally excluded: transfer only the
     // modified editor's explicit selection, never hidden source from HEAD.
     return registerSelectionTransferActions(
@@ -114,7 +138,7 @@ export function GitDiffPanel() {
         context: t('editor.selectionTransfer.context.label'),
       }
     );
-  }, [mountedDiff, diffRequestKey, diff.status, diff.originalContent, diff.modifiedContent, i18n.language, t]);
+  }, [mountedDiff, fileIdentityKey, hasDiffContent, i18n.language, t]);
 
   // Fire the panel-opened telemetry once per mount lifecycle when the
   // panel is actually visible. Using `panelIsActive` as the gate
@@ -132,7 +156,9 @@ export function GitDiffPanel() {
   // fileEntry dep means a status flip (modified → clean → modified)
   // re-fetches automatically.
   useEffect(() => {
-    if (!gitBridge || !posture?.repoRoot || !activeTab?.filePath || !diffRequestKey) return;
+    if (!gitBridge || !posture?.repoRoot || !activeTab?.filePath || !diffRequestKey || !fileIdentityKey) {
+      return;
+    }
     const repoRoot = posture.repoRoot;
     const filePath = activeTab.filePath;
     let cancelled = false;
@@ -141,6 +167,7 @@ export function GitDiffPanel() {
       .then((result) => {
         if (cancelled) return;
         setResolvedDiff({
+          fileIdentityKey,
           requestKey: diffRequestKey,
           diff: {
             status: 'loaded',
@@ -153,6 +180,7 @@ export function GitDiffPanel() {
       .catch(() => {
         if (cancelled) return;
         setResolvedDiff({
+          fileIdentityKey,
           requestKey: diffRequestKey,
           diff: {
             status: 'error',
@@ -171,6 +199,7 @@ export function GitDiffPanel() {
     // tree-wide subscription on the whole posture object.
   }, [
     diffRequestKey,
+    fileIdentityKey,
     gitBridge,
     posture?.repoRoot,
     activeTab?.filePath,
@@ -251,6 +280,7 @@ export function GitDiffPanel() {
   return (
     <div
       data-testid="git-diff-panel"
+      aria-busy={isRefreshing || undefined}
       className="flex h-full flex-col overflow-hidden"
     >
       <header className="flex items-center justify-between gap-2 border-b border-border px-3 py-1.5 text-body-sm">
@@ -266,10 +296,12 @@ export function GitDiffPanel() {
           </span>
         ) : null}
       </header>
-      <div className="flex-1 min-h-0">
+      <div ref={diffEditorContainerRef} className="flex-1 min-h-0">
         <DiffEditor
+          key={fileIdentityKey ?? undefined}
           onMount={(editor) => {
-            if (diffRequestKey) setMountedDiff({ editor, requestKey: diffRequestKey });
+            if (!fileIdentityKey) return;
+            setMountedDiff({ editor, fileIdentityKey });
           }}
           height="100%"
           original={diff.originalContent}

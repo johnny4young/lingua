@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useProjectIndexStore } from '../../src/renderer/stores/projectIndexStore';
 
@@ -272,6 +272,101 @@ describe('QuickOpen', () => {
 
     await waitFor(() => {
       expect(scrolledIndexes[scrolledIndexes.length - 1]).toBe('1');
+    });
+  });
+
+  describe('windowed results', () => {
+    const clientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+
+    beforeEach(() => {
+      // jsdom has no layout; give the modal body a viewport so windowing engages.
+      Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+        configurable: true,
+        get(this: HTMLElement) {
+          return this.hasAttribute('data-modal-scroll-region') ? 420 : 0;
+        },
+      });
+      useProjectIndexStore.setState({
+        rootId: 'root-proj',
+        status: 'ready',
+        entries: Array.from({ length: 1500 }, (_, i) => ({
+          name: `file-${String(i).padStart(4, '0')}.ts`,
+          relativePath: `src/file-${String(i).padStart(4, '0')}.ts`,
+          language: 'typescript' as const,
+        })),
+        lastIndexedAt: Date.now(),
+        error: null,
+      });
+    });
+
+    afterEach(() => {
+      if (clientHeight) Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeight);
+    });
+
+    it('mounts a window of a large index and keeps the active option mounted while arrowing', async () => {
+      // Every mounted row is measured once on commit, so this counts mounts.
+      const measured = new Set<Element>();
+      const rect = vi
+        .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+        .mockImplementation(function (this: HTMLElement) {
+          if (this.getAttribute('role') === 'option') measured.add(this);
+          return new DOMRect();
+        });
+      render(<QuickOpen onClose={vi.fn()} />);
+      rect.mockRestore();
+      // Even the first commit, before the body is measured, stays windowed.
+      expect(measured.size).toBeLessThan(60);
+
+      const input = screen.getByRole('combobox');
+
+      expect(screen.getByTestId('quick-open-result-count').textContent).toContain('1500');
+      expect(screen.getAllByRole('option').length).toBeLessThan(60);
+      expect(screen.getAllByRole('option')[0]?.getAttribute('aria-setsize')).toBe('1500');
+
+      for (let step = 0; step < 40; step += 1) {
+        fireEvent.keyDown(input, { key: 'ArrowDown' });
+      }
+
+      await waitFor(() => {
+        const active = document.getElementById(input.getAttribute('aria-activedescendant') ?? '');
+        expect(active?.dataset.resultIndex).toBe('40');
+        expect(active?.getAttribute('aria-posinset')).toBe('41');
+      });
+      expect(screen.getAllByRole('option').length).toBeLessThan(60);
+    });
+
+    it('never points aria-activedescendant at a row a manual scroll unmounted', async () => {
+      const { container } = render(<QuickOpen onClose={vi.fn()} />);
+      const input = screen.getByRole('combobox');
+      const region = container.querySelector<HTMLElement>('[data-modal-scroll-region]')!;
+
+      region.scrollTop = 20_000;
+      fireEvent.scroll(region);
+
+      await waitFor(() => {
+        expect(screen.queryByText('file-0000.ts')).toBeNull();
+        expect(input.hasAttribute('aria-activedescendant')).toBe(false);
+      });
+      // The manual scroll is not pulled back to the selection.
+      expect(region.scrollTop).toBe(20_000);
+    });
+
+    it('keeps the selection on the first row when results arrive after arrowing an empty list', async () => {
+      render(<QuickOpen onClose={vi.fn()} />);
+      const input = screen.getByRole('combobox');
+
+      fireEvent.change(input, { target: { value: 'late' } });
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
+      act(() => {
+        useProjectIndexStore.setState({
+          entries: [{ name: 'late.ts', relativePath: 'src/late.ts', language: 'typescript' }],
+        });
+      });
+
+      await waitFor(() => {
+        const active = document.getElementById(input.getAttribute('aria-activedescendant') ?? '');
+        expect(active?.dataset.resultIndex).toBe('0');
+      });
     });
   });
 
