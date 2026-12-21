@@ -306,75 +306,7 @@ describe('main node runner', () => {
     }
   });
 
-  it('keeps stdin open in interactive mode and streams writes by runId', async () => {
-    const child = createChildProcess();
-    mocks.spawn.mockReturnValue(child);
-
-    const mod = await import('../../src/main/node-runner');
-    mod.registerNodeJSHandlers();
-    const run = handlerFor<NodeRunHandler>('node:run');
-    const promise = run({}, 'process.stdin.resume()', {
-      runId: 'run-int',
-      timeoutMs: 5_000,
-      stdin: 'first\n',
-      interactive: true,
-    });
-
-    await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledTimes(1));
-    // Initial buffer written, but stdin is NOT closed while interactive.
-    expect(child.stdin.write).toHaveBeenCalledWith('first\n');
-    expect(child.stdin.end).not.toHaveBeenCalled();
-
-    // A later write routes to the same child by runId.
-    expect(mod.writeNodeStdin('run-int', 'second\n')).toEqual({ written: true });
-    expect(child.stdin.write).toHaveBeenCalledWith('second\n');
-
-    // Unknown runId is a quiet no-op.
-    expect(mod.writeNodeStdin('nope', 'x')).toEqual({ written: false });
-
-    // Closing ends the stream and deregisters it.
-    expect(mod.closeNodeStdin('run-int')).toEqual({ closed: true });
-    expect(child.stdin.end).toHaveBeenCalled();
-    expect(mod.writeNodeStdin('run-int', 'after')).toEqual({ written: false });
-
-    child.emit('close', 0);
-    await expect(promise).resolves.toMatchObject({ kind: 'success' });
-  });
-
-  it('streams live stdout/stderr chunks to the sender during interactive runs', async () => {
-    const child = createChildProcess();
-    mocks.spawn.mockReturnValue(child);
-    const sender = Object.assign(new EventEmitter(), { isDestroyed: vi.fn(() => false), send: vi.fn() });
-
-    const mod = await import('../../src/main/node-runner');
-    mod.registerNodeJSHandlers();
-    const run = handlerFor<NodeRunHandler>('node:run');
-    const promise = run({ sender }, 'process.stdin.resume()', {
-      runId: 'run-stream',
-      timeoutMs: 5_000,
-      interactive: true,
-    });
-
-    await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledTimes(1));
-    child.stdout.emit('data', Buffer.from('live-out'));
-    child.stderr.emit('data', Buffer.from('live-err'));
-
-    expect(sender.send).toHaveBeenCalledWith('runtime:output-chunk', {
-      runId: 'run-stream',
-      stream: 'stdout',
-      chunk: 'live-out',
-    });
-    expect(sender.send).toHaveBeenCalledWith('runtime:output-chunk', {
-      runId: 'run-stream',
-      stream: 'stderr',
-      chunk: 'live-err',
-    });
-
-    child.emit('close', 0);
-    await expect(promise).resolves.toMatchObject({ kind: 'success' });
-  });
-
-  it('does not stream chunks for non-interactive runs', async () => {
+  it('does not push output chunks to the sender during runs', async () => {
     const child = createChildProcess();
     mocks.spawn.mockReturnValue(child);
     const sender = Object.assign(new EventEmitter(), { isDestroyed: vi.fn(() => false), send: vi.fn() });
@@ -395,18 +327,18 @@ describe('main node runner', () => {
     expect(sender.send).not.toHaveBeenCalled();
   });
 
-  it('non-interactive runs close stdin immediately and reject stream writes', async () => {
+  it('closes stdin immediately after forwarding the one-shot buffer', async () => {
     const child = createChildProcess();
     mocks.spawn.mockReturnValue(child);
 
     const mod = await import('../../src/main/node-runner');
     mod.registerNodeJSHandlers();
     const run = handlerFor<NodeRunHandler>('node:run');
-    const promise = run({}, 'console.log(1)', { runId: 'run-plain', timeoutMs: 5_000 });
+    const promise = run({}, 'console.log(1)', { runId: 'run-plain', stdin: 'one-shot\n', timeoutMs: 5_000 });
 
     await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledTimes(1));
+    expect(child.stdin.write).toHaveBeenCalledWith('one-shot\n');
     expect(child.stdin.end).toHaveBeenCalled();
-    expect(mod.writeNodeStdin('run-plain', 'x')).toEqual({ written: false });
 
     child.emit('close', 0);
     await expect(promise).resolves.toMatchObject({ kind: 'success' });
@@ -786,7 +718,7 @@ describe('main node runner', () => {
     });
   });
 
-  it('ignores Stop and stdin from a window that does not own the run', async () => {
+  it('ignores Stop from a window that does not own the run', async () => {
     const child = createChildProcess();
     mocks.spawn.mockReturnValue(child);
     const { registerNodeJSHandlers } = await import('../../src/main/node-runner');
@@ -795,20 +727,14 @@ describe('main node runner', () => {
     const other = { id: 2 };
     const promise = handlerFor<NodeRunHandler>('node:run')({ sender: owner }, 'setInterval(() => {}, 1000)', {
       runId: 'run-owned',
-      interactive: true,
       timeoutMs: 30_000,
     });
     await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledTimes(1));
 
     const stop = handlerFor<NodeStopHandler>('node:stop');
-    const write = mocks.handlers.get('node:stdin-write') as (event: unknown, runId: string, data: string) => Promise<unknown>;
-    const close = mocks.handlers.get('node:stdin-close') as (event: unknown, runId: string) => Promise<unknown>;
     await expect(stop({ sender: other }, 'run-owned')).resolves.toEqual({ stopped: false });
-    await expect(write({ sender: other }, 'run-owned', 'x')).resolves.toEqual({ written: false });
-    await expect(close({ sender: other }, 'run-owned')).resolves.toEqual({ closed: false });
     expect(child.kill).not.toHaveBeenCalled();
 
-    await expect(write({ sender: owner }, 'run-owned', 'x')).resolves.toEqual({ written: true });
     await expect(stop({ sender: owner }, 'run-owned')).resolves.toEqual({ stopped: true });
     child.emit('close', null);
     await expect(promise).resolves.toMatchObject({ kind: 'stopped' });

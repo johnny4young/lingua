@@ -38,6 +38,9 @@ describe('native output app smoke assertions', () => {
     expect(unicodeFixture(false)).not.toContain('setInterval');
     expect(unicodeFixture(true)).toContain('process.stdout.write(text, () => {');
     expect(unicodeFixture(true)).toContain('process.stderr.write("READY\\n")');
+    const withSentinel = unicodeFixture(true, '/tmp/ready-sentinel');
+    expect(withSentinel).toContain('process.stderr.write("READY\\n", () => {');
+    expect(withSentinel).toContain('writeFileSync("/tmp/ready-sentinel", "ready")');
   });
   it('uses the product budget instead of allowing a stale smoke-only cap', () => {
     const source = readFileSync(resolve(__dirname, '../../src/shared/runnerLimits.ts'), 'utf8');

@@ -1917,7 +1917,7 @@ would still allow the cancelled code's filesystem/network side effects.
 
 The main Node, Ruby, Deno and Bun backends reserve run identities before runtime
 detection, version-file selection, cwd resolution or staging. A duplicate live identity is rejected rather than replacing
-its Stop/stdin owner. Cancellation during preparation returns `stopped`; the shared
+its Stop owner. Cancellation during preparation returns `stopped`; the shared
 native spawn boundary refuses already-aborted signals before creating a child.
 Their version probes use that same boundary with the preparation signal, a five-second
 parent-owned timeout, bounded output and process-group termination. Stop, owner loss
@@ -2010,7 +2010,7 @@ Per-window ownership ends with the document, not only the `WebContents`: a reloa
 (the default View menu) or a renderer crash keeps the same `WebContents`, so native
 runs, project tests, debugger sessions, project terminals and HTTP streams also
 dispose on a committed main-frame navigation and on `render-process-gone`
-(`src/main/runners/ownerReset.ts`). Node and Ruby Stop and stdin requests are
+(`src/main/runners/ownerReset.ts`). Node and Ruby Stop requests are
 accepted only from the window that started the run.
 
 On Windows a bare command name is resolved against the spawn cwd before `PATH`,

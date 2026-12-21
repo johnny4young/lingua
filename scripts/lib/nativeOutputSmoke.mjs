@@ -5,13 +5,14 @@ const unit = '漢😀';
 const copies = Math.ceil(nativeOutputCap / Buffer.byteLength(unit)) + 1;
 
 /** Finite harmless output; the Stop fixture then waits without extra output. */
-export function unicodeFixture(waitForStop) {
+export function unicodeFixture(waitForStop, readyFilePath) {
+  const readyAction = readyFilePath
+    ? `process.stderr.write("READY\\n", () => { require("node:fs").writeFileSync(${JSON.stringify(readyFilePath)}, "ready"); }); setInterval(() => {}, 1000);`
+    : 'process.stderr.write("READY\\n"); setInterval(() => {}, 1000);';
   return `
 const text = ${JSON.stringify(unit)}.repeat(${copies});
 process.stdout.write(text, () => {
-  ${waitForStop
-    ? 'process.stderr.write("READY\\n"); setInterval(() => {}, 1000);'
-    : 'process.stderr.write(text);'}
+  ${waitForStop ? readyAction : 'process.stderr.write(text);'}
 });`;
 }
 

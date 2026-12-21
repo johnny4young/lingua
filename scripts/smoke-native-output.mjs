@@ -2,7 +2,7 @@
 // Ordinary app smoke: real bundled Electron/main/preload and native Node IPC.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { _electron } from 'playwright';
 import { assertUnicodeCapture, unicodeFixture } from './lib/nativeOutputSmoke.mjs';
@@ -47,25 +47,49 @@ try {
   results.push({ scenario: 'unicode-both-pipes', kind: captured.kind,
     stdoutBytes: Buffer.byteLength(captured.stdout), stderrBytes: Buffer.byteLength(captured.stderr) });
 
-  // A readiness message on the independent stderr pipe proves that the child
-  // remains alive after stdout crosses its capture cap. Stop uses normal IPC.
+  // A readiness sentinel written from the stderr write callback proves that the
+  // child remains alive after stdout crosses its capture cap. Stop uses normal IPC.
+  const readyPath = path.join(profile, 'unicode-stop-ready');
   await page.evaluate(source => {
-    globalThis.__outputSmokeReady = false;
-    globalThis.__outputSmokeUnsubscribe = window.lingua.node.onOutput(event => {
-      if (event.runId === 'unicode-stop' && event.stream === 'stderr' && event.chunk.includes('READY')) {
-        globalThis.__outputSmokeReady = true;
-      }
-    });
+    globalThis.__outputSmokeSettled = null;
     globalThis.__outputSmokePending = window.lingua.node.run(source, {
-      runId: 'unicode-stop', interactive: true, timeoutMs: 15_000,
+      runId: 'unicode-stop', timeoutMs: 15_000,
       messages: { stdoutTruncated: '[stdout truncated]', stderrTruncated: '[stderr truncated]' },
-    });
-  }, unicodeFixture(true));
-  await page.waitForFunction(() => globalThis.__outputSmokeReady, null, { timeout: 10_000 });
+    }).then(
+      result => {
+        globalThis.__outputSmokeSettled = { result };
+        return result;
+      },
+      error => {
+        globalThis.__outputSmokeSettled = { error: String(error) };
+        throw error;
+      }
+    );
+    // Prevent an unhandled rejection if the run fails before we await it.
+    globalThis.__outputSmokePending.catch(() => undefined);
+  }, unicodeFixture(true, readyPath));
+  const readyDeadline = Date.now() + 10_000;
+  while (true) {
+    try {
+      await access(readyPath);
+      break;
+    } catch (error) {
+      if (error && typeof error === 'object' && 'code' in error && error.code !== 'ENOENT') {
+        throw error;
+      }
+      const settled = await page.evaluate(() => globalThis.__outputSmokeSettled);
+      if (settled !== null) {
+        throw new Error(`unicode-stop settled before readiness sentinel: ${JSON.stringify(settled)}`, { cause: error });
+      }
+      if (Date.now() >= readyDeadline) {
+        throw new Error(`Timed out waiting for readiness sentinel: ${readyPath}`, { cause: error });
+      }
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+  }
   const stopped = await page.evaluate(async () => {
     const response = await window.lingua.node.stop('unicode-stop');
     const result = await globalThis.__outputSmokePending;
-    globalThis.__outputSmokeUnsubscribe();
     return { response, result };
   });
   assert.equal(stopped.response.stopped, true);

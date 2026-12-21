@@ -226,13 +226,6 @@ contextBridge.exposeInMainWorld('lingua', {
     run: (source: string, options?: RubyRunInvokeOptions) =>
       typedInvoke('ruby:run', source, options),
     stop: (runId: string) => typedInvoke('ruby:stop', runId),
-    // Interactive stdin: stream input to a live run + close it.
-    writeStdin: (runId: string, data: string) =>
-      typedInvoke('ruby:stdin-write', runId, data),
-    closeStdin: (runId: string) => typedInvoke('ruby:stdin-close', runId),
-    // Live output stream (consumers filter by runId).
-    onOutput: (handler: (event: RuntimeOutputChunk) => void) =>
-      typedOn('runtime:output-chunk', handler),
   },
 
   // Desktop Node child-spawn IPC. Distinct from the
@@ -246,13 +239,6 @@ contextBridge.exposeInMainWorld('lingua', {
     run: (source: string, options?: NodeRunInvokeOptions) =>
       typedInvoke('node:run', source, options),
     stop: (runId: string) => typedInvoke('node:stop', runId),
-    // Interactive stdin: stream input to a live run + close it.
-    writeStdin: (runId: string, data: string) =>
-      typedInvoke('node:stdin-write', runId, data),
-    closeStdin: (runId: string) => typedInvoke('node:stdin-close', runId),
-    // Live output stream (consumers filter by runId).
-    onOutput: (handler: (event: RuntimeOutputChunk) => void) =>
-      typedOn('runtime:output-chunk', handler),
   },
 
   // Desktop Deno child-spawn IPC. Runs TS/JS directly; sandboxed

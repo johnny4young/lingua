@@ -25,7 +25,6 @@ describe('spawnNativeRun', () => {
     mocks.spawn.mockImplementation(() => { throw new Error('Unexpected child spawn'); });
     const controller = new AbortController();
     controller.abort();
-    const onStream = vi.fn();
     const onStdout = vi.fn();
     const { spawnNativeRun } = await import('../../src/main/runners/spawnNativeRun');
     const result = await spawnNativeRun({
@@ -38,11 +37,10 @@ describe('spawnNativeRun', () => {
       stdoutTruncationMarker: '',
       stderrTruncationMarker: '',
       signal: controller.signal,
-      stdin: { data: 'private input', keepOpen: true, onStream },
+      stdin: { data: 'private input' },
       onStdout,
     });
     expect(mocks.spawn).not.toHaveBeenCalled();
-    expect(onStream).not.toHaveBeenCalled();
     expect(onStdout).not.toHaveBeenCalled();
     expect(result).toEqual({
       stdout: '', stderr: '', exitCode: -1, executionTime: 0,
