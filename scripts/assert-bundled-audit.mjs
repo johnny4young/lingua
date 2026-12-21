@@ -36,7 +36,6 @@
  * 1 with a named error. A gate that cannot see the graph never reports success.
  */
 
-import { spawnSync } from 'node:child_process';
 import { builtinModules } from 'node:module';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -55,6 +54,7 @@ import {
   formatBundledAuditFailure,
 } from './lib/bundledAudit.mjs';
 import { isDirectInvocation } from './lib/isDirectInvocation.mjs';
+import { runPnpmAuditCommand } from './lib/pnpm-audit-spawn.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -208,22 +208,11 @@ function runPnpmAudit() {
   const configuredTimeout = Number(process.env.LINGUA_BUNDLED_AUDIT_TIMEOUT_MS);
   const timeout =
     Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? configuredTimeout : 120_000;
-  const result = spawnSync('pnpm', ['audit', '--json'], {
+  return runPnpmAuditCommand({
+    args: ['audit', '--json'],
     cwd: repoRoot,
-    encoding: 'utf8',
-    maxBuffer: 32 * 1024 * 1024,
     timeout,
   });
-  if (result.error) {
-    throw new Error(`Could not run pnpm audit: ${result.error.message}`);
-  }
-  if (!result.stdout || result.stdout.trim().length === 0) {
-    const stderr = (result.stderr ?? '').trim();
-    throw new Error(
-      `pnpm audit produced no JSON output (exit ${result.status}).${stderr ? ` stderr: ${stderr}` : ''}`
-    );
-  }
-  return result.stdout;
 }
 
 function printHelp() {

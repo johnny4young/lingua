@@ -184,4 +184,12 @@ describe('CLI publication prerequisites', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it('strips pnpm -- separators anywhere before valid flags while rejecting unexpected positionals', async () => {
+    await expect(main(['--', '--help'])).resolves.toBe(0);
+    await expect(main(['--format', 'json', '--', '--help'])).resolves.toBe(0);
+    await expect(main(['--help', '--', 'unexpected'])).rejects.toMatchObject({
+      code: 'ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL',
+    });
+  });
 });

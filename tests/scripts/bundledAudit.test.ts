@@ -2,7 +2,8 @@ import { spawnSync } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { runPnpmAuditCommand } from '../../scripts/lib/pnpm-audit-spawn.mjs';
 
 import {
   DEFAULT_AUDIT_LEVEL,
@@ -321,5 +322,45 @@ describe('scripts/assert-bundled-audit.mjs (CLI)', () => {
     expect(scanned).not.toContain('sharp');
     // The JSDoc `require('lodash')` in src/main/node-runner.ts is not an import.
     expect(scanned).not.toContain('lodash');
+  });
+
+  it('invokes pnpm audit --json via a single shell command on win32 without DEP0190 args array', () => {
+    const spawnImpl = vi.fn(() => ({
+      status: 0,
+      stdout: JSON.stringify(CLEAN_AUDIT),
+      stderr: '',
+      error: undefined,
+    }));
+
+    const output = runPnpmAuditCommand({
+      args: ['audit', '--json'],
+      cwd: '/repo',
+      timeout: 120_000,
+      platform: 'win32',
+      spawnImpl: spawnImpl as unknown as typeof spawnSync,
+    });
+    expect(JSON.parse(output)).toEqual(CLEAN_AUDIT);
+    expect(spawnImpl).toHaveBeenCalledWith('pnpm audit --json', {
+      cwd: '/repo',
+      encoding: 'utf8',
+      maxBuffer: 32 * 1024 * 1024,
+      timeout: 120_000,
+      shell: true,
+    });
+
+    spawnImpl.mockClear();
+    runPnpmAuditCommand({
+      args: ['audit', '--json'],
+      cwd: '/repo',
+      timeout: 120_000,
+      platform: 'linux',
+      spawnImpl: spawnImpl as unknown as typeof spawnSync,
+    });
+    expect(spawnImpl).toHaveBeenCalledWith('pnpm', ['audit', '--json'], {
+      cwd: '/repo',
+      encoding: 'utf8',
+      maxBuffer: 32 * 1024 * 1024,
+      timeout: 120_000,
+    });
   });
 });
