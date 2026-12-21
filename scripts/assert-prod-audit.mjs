@@ -34,7 +34,7 @@ import { parseArgs } from 'node:util';
 
 import { stripArgSeparator } from './lib/cli-args.mjs';
 import { isDirectInvocation } from './lib/isDirectInvocation.mjs';
-import { runPnpmAuditCommand } from './lib/pnpm-audit-spawn.mjs';
+import { spawnPnpmAudit } from './lib/pnpm-audit-spawn.mjs';
 import {
   DEFAULT_AUDIT_LEVEL,
   evaluateProdAudit,
@@ -59,8 +59,8 @@ function runPnpmAudit() {
   const timeout = Number.isFinite(configuredTimeout) && configuredTimeout > 0
     ? configuredTimeout
     : 60_000;
-  return runPnpmAuditCommand({
-    args: ['audit', '--prod', '--json'],
+  return spawnPnpmAudit({
+    prod: true,
     cwd: repoRoot,
     timeout,
   });

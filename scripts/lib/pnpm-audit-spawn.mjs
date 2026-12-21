@@ -1,29 +1,13 @@
 import { spawnSync } from 'node:child_process';
 import process from 'node:process';
 
-const ALLOWED_AUDIT_ARGS = [
-  ['audit', '--json'],
-  ['audit', '--prod', '--json'],
-];
-
-function matchAllowedAuditArgs(args) {
-  if (!Array.isArray(args)) return null;
-  return (
-    ALLOWED_AUDIT_ARGS.find(
-      (allowed) =>
-        allowed.length === args.length &&
-        allowed.every((token, index) => args[index] === token)
-    ) ?? null
-  );
-}
-
 /**
- * Run `pnpm audit` safely across POSIX and Windows.
- * On Windows, invoke a single allowlisted command string with `shell: true`
- * (without a separate args array) so `.cmd` shims resolve without Node DEP0190.
+ * Run `pnpm audit --json` (optionally `--prod`) and return its stdout.
+ * Windows needs a shell to resolve the `pnpm.cmd` shim; the command is one
+ * string of fixed tokens, so nothing needs escaping and Node DEP0190 stays quiet.
  *
  * @param {{
- *   args: readonly string[];
+ *   prod: boolean;
  *   cwd: string;
  *   timeout: number;
  *   platform?: NodeJS.Platform;
@@ -31,29 +15,24 @@ function matchAllowedAuditArgs(args) {
  * }} options
  * @returns {string}
  */
-export function runPnpmAuditCommand({
-  args,
+export function spawnPnpmAudit({
+  prod,
   cwd,
   timeout,
   platform = process.platform,
   spawnImpl = spawnSync,
 }) {
-  const matched = matchAllowedAuditArgs(args);
-  if (!matched) {
-    throw new Error(`Unsupported pnpm audit arguments: ${Array.isArray(args) ? args.join(' ') : String(args)}`);
-  }
-
-  const baseOptions = {
+  const args = prod ? ['audit', '--prod', '--json'] : ['audit', '--json'];
+  const options = {
     cwd,
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,
     timeout,
   };
-
   const result =
     platform === 'win32'
-      ? spawnImpl(`pnpm ${matched.join(' ')}`, { ...baseOptions, shell: true })
-      : spawnImpl('pnpm', [...matched], baseOptions);
+      ? spawnImpl(`pnpm ${args.join(' ')}`, { ...options, shell: true })
+      : spawnImpl('pnpm', args, options);
 
   if (result.error) {
     throw new Error(`Could not run pnpm audit: ${result.error.message}`);

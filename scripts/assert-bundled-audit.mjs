@@ -54,7 +54,7 @@ import {
   formatBundledAuditFailure,
 } from './lib/bundledAudit.mjs';
 import { isDirectInvocation } from './lib/isDirectInvocation.mjs';
-import { runPnpmAuditCommand } from './lib/pnpm-audit-spawn.mjs';
+import { spawnPnpmAudit } from './lib/pnpm-audit-spawn.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -208,8 +208,8 @@ function runPnpmAudit() {
   const configuredTimeout = Number(process.env.LINGUA_BUNDLED_AUDIT_TIMEOUT_MS);
   const timeout =
     Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? configuredTimeout : 120_000;
-  return runPnpmAuditCommand({
-    args: ['audit', '--json'],
+  return spawnPnpmAudit({
+    prod: false,
     cwd: repoRoot,
     timeout,
   });
