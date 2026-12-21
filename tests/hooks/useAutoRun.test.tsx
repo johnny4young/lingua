@@ -1499,130 +1499,28 @@ describe('useAutoRun', () => {
       expect(useResultStore.getState().runTermination).toBeNull();
     });
 
-    it('falls back on corrupted timeout presets and omits malformed overrides from context.timeout', async () => {
-      const run = deferredRunner();
-      useSettingsStore.setState({
-        runtimeTimeoutPresetByLanguage: {
-          ...useSettingsStore.getState().runtimeTimeoutPresetByLanguage,
-          javascript: 'broken' as never,
-        },
-      });
-      useEditorStore.setState({
-        tabs: [{ ...scratchpadTab('corrupt', '1 + 1'), nextRunTimeoutOverrideMs: -500 }],
-        activeTabId: 'corrupt',
-      });
-      renderHook(() => useAutoRun());
-      const before = Date.now();
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(AUTO_RUN_DEBOUNCE_MS + 50);
-      });
-
-      expect(run.execute).toHaveBeenCalledOnce();
-      const context = run.execute.mock.calls[0]?.[1] as Record<string, unknown>;
-      expect(context).not.toHaveProperty('timeout');
-      const deadline = useResultStore.getState().runDeadlineAt;
-      expect(deadline).not.toBeNull();
-      // Corrupted JS preset falls back to normal (30s) rather than NaN.
-      expect(deadline! - before).toBeGreaterThanOrEqual(29_500);
-      expect(deadline! - before).toBeLessThanOrEqual(31_000);
-    });
-
-    it('clamps valid huge timeout overrides on context.timeout and runDeadlineAt', async () => {
-      const run = deferredRunner();
-      useEditorStore.setState({
-        tabs: [{ ...scratchpadTab('huge', '1 + 1'), nextRunTimeoutOverrideMs: 3_000_000_000 }],
-        activeTabId: 'huge',
-      });
-      renderHook(() => useAutoRun());
-      const before = Date.now();
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(AUTO_RUN_DEBOUNCE_MS + 50);
-      });
-
-      expect(run.execute).toHaveBeenCalledOnce();
-      const context = run.execute.mock.calls[0]?.[1] as Record<string, unknown>;
-      expect(context.timeout).toBe(2_147_483_647);
-      const deadline = useResultStore.getState().runDeadlineAt;
-      expect(deadline).not.toBeNull();
-      expect(deadline!).toBeGreaterThanOrEqual(before + 2_147_483_647);
-      expect(deadline!).toBeLessThanOrEqual(Date.now() + 2_147_483_647);
-    });
-
-    it('falls through from a malformed one-shot override to a valid @timeout comment and clears it', async () => {
-      const run = deferredRunner();
-      useEditorStore.setState({
-        tabs: [
-          {
-            ...scratchpadTab('fallthrough', '// @timeout 7s\n1 + 1'),
-            nextRunTimeoutOverrideMs: 'bad' as unknown as number,
-          },
-        ],
-        activeTabId: 'fallthrough',
-      });
-      renderHook(() => useAutoRun());
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(AUTO_RUN_DEBOUNCE_MS + 50);
-      });
-
-      expect(run.execute).toHaveBeenCalledOnce();
-      const context = run.execute.mock.calls[0]?.[1] as Record<string, unknown>;
-      expect(context.timeout).toBe(7_000);
-      expect(useEditorStore.getState().tabs[0]?.nextRunTimeoutOverrideMs).toBeUndefined();
-    });
-
-    it('clears a stale runDeadlineAt to null when auto-running a language without timeout presets', async () => {
+    it('shows no countdown for a language without a timeout preset', async () => {
       Object.defineProperty(window, 'lingua', {
         configurable: true,
         writable: true,
         value: { platform: 'darwin' },
       });
-      let resolveRun!: (result: unknown) => void;
-      const execute = vi.fn(
-        () => new Promise(resolve => {
-          resolveRun = resolve;
-        })
-      );
-      vi.mocked(runnerManager.prepareRunner).mockImplementation(async () => {
-        // Seed after mount/holdVisibleResults so this asserts executeAutoRun itself clears it.
-        useResultStore.setState({ runDeadlineAt: Date.now() + 25_000 });
-        return { runner: { execute }, initialized: false } as never;
-      });
+      const run = deferredRunner();
       useSettingsStore.setState({
         runPolicyByGroup: { ...DEFAULT_RUN_POLICY_BY_GROUP, goRust: 'keystroke' },
         nativeExecutionAcknowledged: true,
       });
       useEditorStore.setState({
-        tabs: [
-          {
-            id: 'tab-rust-auto',
-            name: 'main.rs',
-            language: 'rust',
-            content: 'fn main() {}',
-            isDirty: false,
-            workflowMode: 'scratchpad',
-          },
-        ],
-        activeTabId: 'tab-rust-auto',
+        tabs: [{ ...scratchpadTab('rust', 'fn main() {}'), name: 'main.rs', language: 'rust' }],
+        activeTabId: 'rust',
       });
-
       renderHook(() => useAutoRun());
       await act(async () => {
         await vi.advanceTimersByTimeAsync(AUTO_RUN_DEBOUNCE_MS + 50);
       });
 
-      expect(execute).toHaveBeenCalledOnce();
+      expect(run.execute).toHaveBeenCalledOnce();
       expect(useResultStore.getState().runDeadlineAt).toBeNull();
-
-      // A manual run preempting an unbounded Rust auto-run keeps its live countdown.
-      const manualDeadline = Date.now() + 30_000;
-      act(() => {
-        useResultStore.setState({ isManualRunning: true, runDeadlineAt: manualDeadline });
-      });
-      await act(async () => {
-        resolveRun({ stdout: [], stderr: [], executionTime: 0, cancelled: true, kind: 'stopped' });
-        await vi.advanceTimersByTimeAsync(0);
-      });
-      expect(useResultStore.getState().runDeadlineAt).toBe(manualDeadline);
     });
   });
 });

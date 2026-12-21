@@ -75,9 +75,6 @@ import {
   type TranslateFn,
 } from './limits';
 
-// Browser preview resolves its timeout from `context?.language` on every
-// call to `execute()` ('typescript' for TS tabs, 'javascript' otherwise).
-
 const t: TranslateFn = (key, options) =>
   i18next.t(key, options ?? {}) as string;
 
@@ -143,11 +140,10 @@ export class BrowserPreviewRunner implements LanguageRunner {
   }
 
   async execute(code: string, context?: ExecutionContext): Promise<ExecutionResult> {
-    // Browser preview serves both JS and TS tabs; pick the preset for the tab's language.
+    // One runner serves JS and TS tabs, so the tab's language picks the preset.
     const settingsSnapshot = useSettingsStore.getState();
-    const language = context?.language === 'typescript' ? 'typescript' : 'javascript';
     const { timeoutMs: timeout, timeoutPreset } = resolveRunnerTimeout(
-      language,
+      context?.language === 'typescript' ? 'typescript' : 'javascript',
       context?.timeout,
       settingsSnapshot.runtimeTimeoutPresetByLanguage
     );

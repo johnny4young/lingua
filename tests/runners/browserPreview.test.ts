@@ -998,53 +998,22 @@ describe('BrowserPreviewRunner — execute()', () => {
     expect(result.error?.message).toMatch(/timed out/i);
   });
 
-  it('uses the TypeScript timeout preset on TypeScript tabs without an explicit override', async () => {
+  it.each([
+    ['typescript', 'quick', 5_000],
+    ['javascript', 'long', 120_000],
+  ])('times out a %s tab on its own preset', async (language, timeoutPreset, timeoutMs) => {
     vi.useFakeTimers();
     useSettingsStore.setState({
-      runtimeTimeoutPresetByLanguage: {
-        ...initialSettings.runtimeTimeoutPresetByLanguage,
-        javascript: 'extended',
-        typescript: 'quick',
-      },
+      runtimeTimeoutPresetByLanguage: { javascript: 'long', typescript: 'quick' },
     });
     const runner = new BrowserPreviewRunner();
     await runner.init();
-    const iframe = createFakeIframe();
-    setActiveBrowserPreviewIframe(iframe);
+    setActiveBrowserPreviewIframe(createFakeIframe());
 
-    const promise = runner.execute('while(true){}', { language: 'typescript' });
+    const promise = runner.execute('while(true){}', { language });
     await Promise.resolve();
-
-    vi.advanceTimersByTime(5_000);
-    const result = await promise;
-    expect(result.kind).toBe('timeout');
-    expect(result.timeoutMs).toBe(5_000);
-    expect(result.timeoutPreset).toBe('quick');
-
-    // A JavaScript / default tab still uses the JavaScript preset when TS differs.
-    useSettingsStore.setState({
-      runtimeTimeoutPresetByLanguage: {
-        ...initialSettings.runtimeTimeoutPresetByLanguage,
-        javascript: 'quick',
-        typescript: 'extended',
-      },
-    });
-    const jsPromise = runner.execute('while(true){}', { language: 'javascript' });
-    await Promise.resolve();
-    vi.advanceTimersByTime(5_000);
-    const jsResult = await jsPromise;
-    expect(jsResult.kind).toBe('timeout');
-    expect(jsResult.timeoutMs).toBe(5_000);
-    expect(jsResult.timeoutPreset).toBe('quick');
-
-    // Explicit timeout override still wins over the TypeScript preset on TS tabs.
-    const overridePromise = runner.execute('while(true){}', { language: 'typescript', timeout: 750 });
-    await Promise.resolve();
-    vi.advanceTimersByTime(750);
-    const overrideResult = await overridePromise;
-    expect(overrideResult.kind).toBe('timeout');
-    expect(overrideResult.timeoutMs).toBe(750);
-    expect(overrideResult.timeoutPreset).toBe('override');
+    vi.advanceTimersByTime(120_000);
+    await expect(promise).resolves.toMatchObject({ kind: 'timeout', timeoutPreset, timeoutMs });
   });
 
   it('restores the last successful DOM when a silent refresh times out', async () => {

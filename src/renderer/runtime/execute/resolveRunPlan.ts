@@ -8,11 +8,7 @@
  */
 
 import { canRecordTimeline } from '../../../shared/timeline';
-import {
-  firstValidTimeoutOverride,
-  isRuntimeTimeoutSupportedLanguage,
-  resolveRunnerTimeout,
-} from '../../../shared/runtimeTimeoutPresets';
+import { resolveRunDeadlineMs } from '../../runners/limits';
 import type { FileTab } from '../../types/editor';
 import type { ExecutionContext } from '../../types/execution';
 import type { SettingsState } from '../../types/settings';
@@ -89,16 +85,8 @@ export function resolveRunExecution(
   // (palette "Run with extended timeout") → magic comment `// @timeout 60s`
   // → undefined, which lets the runner read the Settings preset.
   const magicTimeoutMs = extractTimeoutMagicComment(language, tab.content);
-  const rawOverrideMs = firstValidTimeoutOverride(
-    lifecycle.executionTimeoutMs,
-    tab.nextRunTimeoutOverrideMs,
-    magicTimeoutMs
-  );
-  const resolved = resolveRunnerTimeout(
-    language,
-    rawOverrideMs,
-    settings.runtimeTimeoutPresetByLanguage
-  );
+  const resolvedTimeoutMs =
+    lifecycle.executionTimeoutMs ?? tab.nextRunTimeoutOverrideMs ?? magicTimeoutMs ?? undefined;
   const stdin = plan.region ? mergeRegionStdin(tab.stdinBuffer, lifecycle.maskedStdin) : tab.stdinBuffer;
   // A run fed masked answers keeps them out of the Variables panel.
   const hasMaskedStdin = plan.region !== null && (lifecycle.maskedStdin?.length ?? 0) > 0;
@@ -109,7 +97,7 @@ export function resolveRunExecution(
     context: {
       language,
       ...(tab.filePath ? { filePath: tab.filePath } : {}),
-      ...(resolved.timeoutPreset === 'override' ? { timeout: resolved.timeoutMs } : {}),
+      ...(resolvedTimeoutMs !== undefined ? { timeout: resolvedTimeoutMs } : {}),
       tabId: tab.id,
       ...(plan.debugRequested ? { debug: true } : {}),
       ...(plan.recordRequested ? { record: true } : {}),
@@ -128,12 +116,11 @@ export function resolveRunExecution(
       ...(wantsScopeCapture && typeof scopeDepth === 'number' ? { scopeDepth } : {}),
     },
     // The countdown pill shows either the explicit
-    // override or the active Settings preset for the language.
-    deadlineTimeoutMs:
-      !plan.usesNativeDebugger &&
-      (resolved.timeoutPreset === 'override' || isRuntimeTimeoutSupportedLanguage(language))
-        ? resolved.timeoutMs
-        : undefined,
+    // override or the active Settings preset for the language. Native
+    // debuggers enforce neither.
+    deadlineTimeoutMs: plan.usesNativeDebugger
+      ? undefined
+      : resolveRunDeadlineMs(language, resolvedTimeoutMs, settings.runtimeTimeoutPresetByLanguage),
     clearsTimeoutOverride: tab.nextRunTimeoutOverrideMs !== undefined,
   };
 }

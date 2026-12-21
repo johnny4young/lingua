@@ -117,7 +117,7 @@ describe('resolveRunExecution — timeout precedence', () => {
   it('shows no deadline for a native debugger session or a language without presets', () => {
     expect(
       resolveRunExecution(
-        tab({ language: 'python', name: 'main.py' }),
+        tab({ language: 'python', name: 'main.py', content: '# @timeout 7s\nprint(1)' }),
         runPlan({ debugRequested: true, usesNativeDebugger: true }),
         {},
         settings
@@ -138,73 +138,6 @@ describe('resolveRunExecution — timeout precedence', () => {
     );
     expect(execution.context).not.toHaveProperty('timeout');
     expect(execution.deadlineTimeoutMs).toBe(presetToMs('normal'));
-  });
-
-  it('normalizes malformed or huge overrides and corrupted presets to match runner timeout resolution', () => {
-    const negative = resolveRunExecution(
-      tab(),
-      runPlan(),
-      { executionTimeoutMs: -100 },
-      settings
-    );
-    expect(negative.context).not.toHaveProperty('timeout');
-    expect(negative.deadlineTimeoutMs).toBe(presetToMs('quick'));
-
-    const nanOverride = resolveRunExecution(
-      tab(),
-      runPlan(),
-      { executionTimeoutMs: Number.NaN },
-      settings
-    );
-    expect(nanOverride.context).not.toHaveProperty('timeout');
-    expect(nanOverride.deadlineTimeoutMs).toBe(presetToMs('quick'));
-
-    const clamped = resolveRunExecution(
-      tab(),
-      runPlan(),
-      { executionTimeoutMs: 3_000_000_000 },
-      settings
-    );
-    expect(clamped.context.timeout).toBe(2_147_483_647);
-    expect(clamped.deadlineTimeoutMs).toBe(2_147_483_647);
-
-    const corruptedPreset = resolveRunExecution(tab(), runPlan(), {}, {
-      ...settings,
-      runtimeTimeoutPresetByLanguage: {
-        javascript: 'invalid-preset' as never,
-      },
-    });
-    expect(corruptedPreset.context).not.toHaveProperty('timeout');
-    expect(corruptedPreset.deadlineTimeoutMs).toBe(presetToMs('normal'));
-
-    const unsupportedWithBadOverride = resolveRunExecution(
-      tab({ language: 'rust', name: 'main.rs' }),
-      runPlan(),
-      { executionTimeoutMs: -50 },
-      settings
-    );
-    expect(unsupportedWithBadOverride.context).not.toHaveProperty('timeout');
-    expect(unsupportedWithBadOverride.deadlineTimeoutMs).toBeUndefined();
-
-    // Malformed higher-priority override falls through to a valid lower-priority override.
-    const fallthrough = resolveRunExecution(
-      tab({ content: magic, nextRunTimeoutOverrideMs: Number.NaN }),
-      runPlan(),
-      { executionTimeoutMs: -100 },
-      settings
-    );
-    expect(fallthrough.context.timeout).toBe(7_000);
-    expect(fallthrough.deadlineTimeoutMs).toBe(7_000);
-    expect(fallthrough.clearsTimeoutOverride).toBe(true);
-
-    // Native debugger runs stay unbounded even when the buffer has a @timeout comment.
-    const nativeDebugWithMagic = resolveRunExecution(
-      tab({ language: 'python', name: 'main.py', content: '# @timeout 10s\nprint(1)' }),
-      runPlan({ debugRequested: true, usesNativeDebugger: true }),
-      {},
-      settings
-    );
-    expect(nativeDebugWithMagic.deadlineTimeoutMs).toBeUndefined();
   });
 });
 

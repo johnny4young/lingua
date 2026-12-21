@@ -6,12 +6,8 @@ import { isLanguageAllowed } from '../../shared/entitlements';
 import { isNativeToolchainMissing } from '../stores/nativeToolchainStore';
 import { isLikelyComplete } from '../../shared/autoRunGating';
 import { isWorkerRunnerLanguage } from '../../shared/languageFamilies';
-import {
-  firstValidTimeoutOverride,
-  isRuntimeTimeoutSupportedLanguage,
-  resolveRunnerTimeout,
-} from '../../shared/runtimeTimeoutPresets';
 import { runnerManager } from '../runners';
+import { resolveRunDeadlineMs } from '../runners/limits';
 import { useEditorStore } from '../stores/editorStore';
 import { runInputKey, useResultStore } from '../stores/resultStore';
 import { holdVisibleResults } from '../stores/holdVisibleResults';
@@ -165,24 +161,22 @@ export async function executeAutoRun({
     }
 
     const magicTimeoutMs = extractTimeoutMagicComment(language, code);
-    const overrideMs = firstValidTimeoutOverride(
-      activeTab.nextRunTimeoutOverrideMs,
-      magicTimeoutMs
-    );
+    const oneShotOverrideMs =
+      typeof activeTab.nextRunTimeoutOverrideMs === 'number'
+        ? activeTab.nextRunTimeoutOverrideMs
+        : null;
+    const overrideMs = oneShotOverrideMs ?? magicTimeoutMs ?? undefined;
     const settings = useSettingsStore.getState();
-    const resolved = resolveRunnerTimeout(
+    const deadlineMs = resolveRunDeadlineMs(
       language,
       overrideMs,
       settings.runtimeTimeoutPresetByLanguage
     );
-    const deadlineAt =
-      resolved.timeoutPreset === 'override' || isRuntimeTimeoutSupportedLanguage(language)
-        ? Date.now() + resolved.timeoutMs
-        : null;
+    const deadlineAt = deadlineMs === undefined ? null : Date.now() + deadlineMs;
     setRunDeadlineAt(deadlineAt);
     armedDeadlineAt = deadlineAt;
 
-    if (activeTab.nextRunTimeoutOverrideMs !== undefined && activeTabId) {
+    if (oneShotOverrideMs !== null && activeTabId) {
       useEditorStore
         .getState()
         .setTabNextRunTimeoutOverride(activeTabId, null);
@@ -215,7 +209,7 @@ export async function executeAutoRun({
       ...(activeTab.inputArgs && activeTab.inputArgs.length > 0
         ? { args: activeTab.inputArgs }
         : {}),
-      ...(resolved.timeoutPreset === 'override' ? { timeout: resolved.timeoutMs } : {}),
+      ...(overrideMs !== undefined ? { timeout: overrideMs } : {}),
       ...(runtimeMode === 'browser-preview'
         ? { preserveBrowserPreviewOnFailure: true }
         : {}),
@@ -229,7 +223,7 @@ export async function executeAutoRun({
 
     if (shouldDiscard()) {
       // A newer run owns the pill now; only retract the countdown this run armed.
-      if (deadlineAt !== null && useResultStore.getState().runDeadlineAt === deadlineAt) setRunDeadlineAt(null);
+      if (useResultStore.getState().runDeadlineAt === deadlineAt) setRunDeadlineAt(null);
       finish();
       return;
     }
