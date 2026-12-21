@@ -10,12 +10,9 @@ import { sanitizeRubyWasmVersion, type RubyWasmVersion } from '../../shared/ruby
 import { useSettingsStore } from '../stores/settingsStore';
 import { getActiveTab, useEditorStore } from '../stores/editorStore';
 import {
-  resolveTimeoutMs,
-  type RuntimeTimeoutPreset,
-} from '../../shared/runtimeTimeoutPresets';
-import {
   appendCappedConsole,
   capStderrIfOverflowing,
+  resolveRunnerTimeout,
   runnerStoppedResult,
   type TranslateFn,
 } from './limits';
@@ -122,15 +119,11 @@ class WasmRubyRunner implements LanguageRunner {
 
   async execute(code: string, context?: ExecutionContext): Promise<ExecutionResult> {
     const settingsSnapshot = useSettingsStore.getState();
-    const callerOverrode = typeof context?.timeout === 'number';
-    const presetForLanguage: RuntimeTimeoutPreset | undefined =
-      settingsSnapshot.runtimeTimeoutPresetByLanguage?.['ruby'];
-    const timeout = callerOverrode
-      ? (context!.timeout as number)
-      : resolveTimeoutMs('ruby', presetForLanguage);
-    const timeoutPreset: RuntimeTimeoutPreset | 'override' = callerOverrode
-      ? 'override'
-      : presetForLanguage ?? 'normal';
+    const { timeoutMs: timeout, timeoutPreset } = resolveRunnerTimeout(
+      'ruby',
+      context?.timeout,
+      settingsSnapshot.runtimeTimeoutPresetByLanguage
+    );
 
     const wasmVersion = sanitizeRubyWasmVersion(settingsSnapshot.rubyWasmVersion);
     if (this.loadedWasmVersion !== null && this.loadedWasmVersion !== wasmVersion) {
@@ -291,15 +284,11 @@ class DesktopRubySubprocessRunner implements LanguageRunner {
     }
 
     const settingsSnapshot = useSettingsStore.getState();
-    const callerOverrode = typeof context?.timeout === 'number';
-    const presetForLanguage: RuntimeTimeoutPreset | undefined =
-      settingsSnapshot.runtimeTimeoutPresetByLanguage?.['ruby'];
-    const timeout = callerOverrode
-      ? (context!.timeout as number)
-      : resolveTimeoutMs('ruby', presetForLanguage);
-    const timeoutPreset: RuntimeTimeoutPreset | 'override' = callerOverrode
-      ? 'override'
-      : presetForLanguage ?? 'normal';
+    const { timeoutMs: timeout, timeoutPreset } = resolveRunnerTimeout(
+      'ruby',
+      context?.timeout,
+      settingsSnapshot.runtimeTimeoutPresetByLanguage
+    );
 
     const runId = crypto.randomUUID();
     this.currentRunId = runId;

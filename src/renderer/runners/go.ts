@@ -10,12 +10,9 @@ import { parseGoExecutionError } from '../utils/executionDiagnostics';
 import { enrichConsoleOutputLine } from './originSplitter';
 import { useSettingsStore } from '../stores/settingsStore';
 import {
-  resolveTimeoutMs,
-  type RuntimeTimeoutPreset,
-} from '../../shared/runtimeTimeoutPresets';
-import {
   appendCappedConsole,
   capStderrIfOverflowing,
+  resolveRunnerTimeout,
   runnerStoppedResult,
   runnerTimeoutResult,
   type TranslateFn,
@@ -82,15 +79,11 @@ export class GoRunner implements LanguageRunner {
     this.stop();
     // Resolve deadline from the per-language preset.
     const settingsSnapshot = useSettingsStore.getState();
-    const callerOverrode = typeof context?.timeout === 'number';
-    const presetForLanguage: RuntimeTimeoutPreset | undefined =
-      settingsSnapshot.runtimeTimeoutPresetByLanguage?.['go'];
-    const timeout = callerOverrode
-      ? (context!.timeout as number)
-      : resolveTimeoutMs('go', presetForLanguage);
-    const timeoutPreset: RuntimeTimeoutPreset | 'override' = callerOverrode
-      ? 'override'
-      : presetForLanguage ?? 'normal';
+    const { timeoutMs: timeout, timeoutPreset } = resolveRunnerTimeout(
+      'go',
+      context?.timeout,
+      settingsSnapshot.runtimeTimeoutPresetByLanguage
+    );
 
     // Choose binary or a fresh install may have fixed it since the last check.
     if (!this.goInstalled) this.applyDetection(await window.lingua.go.detect(resolveUserEnvForRunner()));

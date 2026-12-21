@@ -67,12 +67,9 @@ import {
 import { useEditorStore } from '../stores/editorStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import {
-  resolveTimeoutMs,
-  type RuntimeTimeoutPreset,
-} from '../../shared/runtimeTimeoutPresets';
-import {
   appendCappedOutput,
   createConsoleCapState,
+  resolveRunnerTimeout,
   runnerStoppedResult,
   runnerTimeoutResult,
   type TranslateFn,
@@ -154,15 +151,11 @@ export class BrowserPreviewRunner implements LanguageRunner {
     // TS, the preset under `'typescript'` wins because the runner is
     // already dispatched per language.
     const settingsSnapshot = useSettingsStore.getState();
-    const callerOverrode = typeof context?.timeout === 'number';
-    const presetForLanguage: RuntimeTimeoutPreset | undefined =
-      settingsSnapshot.runtimeTimeoutPresetByLanguage?.['javascript'];
-    const timeout = callerOverrode
-      ? (context!.timeout as number)
-      : resolveTimeoutMs('javascript', presetForLanguage);
-    const timeoutPreset: RuntimeTimeoutPreset | 'override' = callerOverrode
-      ? 'override'
-      : presetForLanguage ?? 'normal';
+    const { timeoutMs: timeout, timeoutPreset } = resolveRunnerTimeout(
+      'javascript',
+      context?.timeout,
+      settingsSnapshot.runtimeTimeoutPresetByLanguage
+    );
     const stdout: ConsoleOutput[] = [];
     const stderr: ConsoleOutput[] = [];
     let nextCaptureOrder = 0;
