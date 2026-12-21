@@ -83,14 +83,12 @@ async function checkSandbox(page, label) {
           function receive(event) {
             if (event.source !== frame.contentWindow || event.origin !== 'null') return;
             if (event.data?.type === 'lingua-sandbox-ready' && event.data.token === token) {
-              frame.contentWindow.postMessage(
-                {
-                  type: 'lingua-sandbox-document',
-                  token,
-                  html: `<script>let blocked = false; try { parent.document.body.dataset.breached = 'yes'; } catch { blocked = true; } parent.postMessage({ type: 'smoke-result', token: ${JSON.stringify(token)}, blocked, origin: window.origin }, '*');</script>`,
-                },
-                '*'
-              );
+              // The bootstrap loads only over the port it hands over with ready.
+              event.ports[0].postMessage({
+                type: 'lingua-sandbox-document',
+                token,
+                html: `<script>let blocked = false; try { parent.document.body.dataset.breached = 'yes'; } catch { blocked = true; } parent.postMessage({ type: 'smoke-result', token: ${JSON.stringify(token)}, blocked, origin: window.origin }, '*');</script>`,
+              });
             } else if (event.data?.type === 'smoke-result' && event.data.token === token) {
               clearTimeout(timer);
               window.removeEventListener('message', receive);

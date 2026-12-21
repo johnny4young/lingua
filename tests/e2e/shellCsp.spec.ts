@@ -65,7 +65,8 @@ test('emitted shell rejects inline injection while user sandbox executes without
         )
           return;
         if (event.data.type === 'lingua-sandbox-ready') {
-          iframe.contentWindow!.postMessage(
+          // The bootstrap loads only over the port it hands over with ready.
+          event.ports[0]!.postMessage(
             {
               type: 'lingua-sandbox-document',
               token,
@@ -76,8 +77,7 @@ test('emitted shell rejects inline injection while user sandbox executes without
               parent.postMessage({ type: 'probe-result', token: ${JSON.stringify(token)}, executed: true, isolated, fetchBlocked }, '*');
             });
           </script>`,
-            },
-            '*'
+            }
           );
         } else if (event.data.type === 'probe-result') {
           clearTimeout(timer);
