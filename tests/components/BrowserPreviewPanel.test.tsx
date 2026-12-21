@@ -219,25 +219,23 @@ describe('BrowserPreviewPanel', () => {
     expect(token).toBeTruthy();
 
     // Simulate the sandboxed iframe completing its ready handshake with the popup window.
-    const postMessage = vi.fn();
-    Object.defineProperty(mountedIframe!, 'contentWindow', {
-      configurable: true,
-      value: { postMessage },
-    });
+    const contentWindow = {};
+    Object.defineProperty(mountedIframe!, 'contentWindow', { configurable: true, value: contentWindow });
+    const port = { postMessage: vi.fn() };
     const messageListeners = [...(popupListeners.get('message') ?? [])];
     expect(messageListeners).toHaveLength(1);
     messageListeners[0]!({
-      source: mountedIframe!.contentWindow,
+      source: contentWindow,
       origin: 'null',
       data: { type: 'lingua-sandbox-ready', token },
+      ports: [port],
     } as unknown as Event);
-    expect(postMessage).toHaveBeenCalledWith(
+    expect(port.postMessage).toHaveBeenCalledWith(
       expect.objectContaining({
         type: 'lingua-sandbox-document',
         token,
         html: expect.stringContaining('<h1>hi</h1>'),
-      }),
-      '*'
+      })
     );
     expect(screen.queryByTestId('browser-preview-inspect-error')).toBeNull();
   });

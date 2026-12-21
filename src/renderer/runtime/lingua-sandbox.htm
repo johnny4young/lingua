@@ -8,20 +8,18 @@
   if (parent === window || window.origin !== 'null') return;
   var token = new URL(location.href).searchParams.get('load');
   if (!token) return;
-  var allowedOrigin = new URL(location.href).origin;
-  function receive(event) {
+  // The document only arrives over a port this frame hands to its parent, so no
+  // other window can load it, token or not.
+  var channel = new MessageChannel();
+  channel.port1.onmessage = function (event) {
     var message = event.data;
-    var trustedSource =
-      event.source === parent ||
-      (allowedOrigin !== 'null' && event.origin === allowedOrigin);
-    if (!trustedSource || !message || message.type !== 'lingua-sandbox-document'
+    if (!message || message.type !== 'lingua-sandbox-document'
         || message.token !== token || typeof message.html !== 'string') return;
-    window.removeEventListener('message', receive);
+    channel.port1.close();
     document.open();
     document.write(message.html);
     document.close();
-  }
-  window.addEventListener('message', receive);
-  parent.postMessage({ type: 'lingua-sandbox-ready', token: token }, '*');
+  };
+  parent.postMessage({ type: 'lingua-sandbox-ready', token: token }, '*', [channel.port2]);
 })();
 </script></body></html>

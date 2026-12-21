@@ -48,8 +48,11 @@ export function setSandboxDocument(
       message.token !== token
     )
       return;
+    // The frame's own port is the only channel it loads from.
+    const port = event.ports[0];
+    if (!port) return;
     hostWindow.removeEventListener('message', receive);
-    iframe.contentWindow?.postMessage({ type: 'lingua-sandbox-document', token, html }, '*');
+    port.postMessage({ type: 'lingua-sandbox-document', token, html });
   };
   const state = { html, cancel: () => hostWindow.removeEventListener('message', receive) };
   documents.set(iframe, state);

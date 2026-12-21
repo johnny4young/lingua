@@ -14,6 +14,8 @@ function bootstrap({ top = false, origin = 'null', token = 'current' } = {}) {
   const listeners = new Map<string, (event: unknown) => void>();
   const parent = { postMessage: vi.fn() };
   const document = { open: vi.fn(), write: vi.fn(), close: vi.fn() };
+  const port1 = { onmessage: null as ((event: { data: unknown }) => void) | null, close: vi.fn() };
+  const port2 = {};
   const window = {
     origin,
     addEventListener: (name: string, handler: (event: unknown) => void) =>
@@ -25,9 +27,12 @@ function bootstrap({ top = false, origin = 'null', token = 'current' } = {}) {
     parent: top ? window : parent,
     document,
     URL,
+    MessageChannel: function MessageChannel() {
+      return { port1, port2 };
+    },
     location: { href: `https://app.test/assets/lingua-sandbox-hash.htm?load=${token}` },
   });
-  return { parent, document, listeners };
+  return { parent, document, listeners, port1, port2 };
 }
 
 describe('independent sandbox bootstrap', () => {
@@ -52,36 +57,35 @@ describe('independent sandbox bootstrap', () => {
       expect(listeners.size).toBe(0);
     }
   );
-  it('accepts only its parent, exact token and a string document, once', () => {
-    const { parent, document, listeners } = bootstrap();
+  it('hands its parent the only port it loads from, and loads the exact token once', () => {
+    const { parent, document, listeners, port1, port2 } = bootstrap();
     expect(parent.postMessage).toHaveBeenCalledExactlyOnceWith(
       { type: 'lingua-sandbox-ready', token: 'current' },
-      '*'
+      '*',
+      [port2]
     );
     const data = { type: 'lingua-sandbox-document', token: 'current', html: '<p>user content</p>' };
-    for (const event of [
-      { source: {}, data },
-      { source: {}, origin: 'https://evil.test', data },
-      { source: {}, origin: 'null', data },
-      { source: parent, data: null },
-      { source: parent, data: { ...data, type: 'other' } },
-      { source: parent, data: { ...data, token: 'stale' } },
-      { source: parent, data: { ...data, html: {} } },
+    for (const message of [
+      null,
+      { ...data, type: 'other' },
+      { ...data, token: 'stale' },
+      { ...data, html: {} },
     ])
-      listeners.get('message')!(event);
+      port1.onmessage!({ data: message });
     expect(document.write).not.toHaveBeenCalled();
-    listeners.get('message')!({ source: parent, data });
+    port1.onmessage!({ data });
     expect(document.open).toHaveBeenCalledOnce();
     expect(document.write).toHaveBeenCalledExactlyOnceWith(data.html);
     expect(document.close).toHaveBeenCalledOnce();
+    expect(port1.close).toHaveBeenCalledOnce();
     expect(listeners.size).toBe(0);
   });
 
-  it('also accepts a same-origin opener window with the exact single-use token for pop-out previews', () => {
-    const { document, listeners } = bootstrap();
-    const data = { type: 'lingua-sandbox-document', token: 'current', html: '<h1>popout</h1>' };
-    listeners.get('message')!({ source: {}, origin: 'https://app.test', data });
-    expect(document.write).toHaveBeenCalledExactlyOnceWith('<h1>popout</h1>');
-    expect(listeners.size).toBe(0);
+  it('rejects a window message carrying the valid token, from a same-origin window or its parent', () => {
+    const { parent, document, listeners } = bootstrap();
+    const data = { type: 'lingua-sandbox-document', token: 'current', html: '<h1>injected</h1>' };
+    listeners.get('message')?.({ source: {}, origin: 'https://app.test', data });
+    listeners.get('message')?.({ source: parent, origin: 'https://app.test', data });
+    expect(document.write).not.toHaveBeenCalled();
   });
 });
