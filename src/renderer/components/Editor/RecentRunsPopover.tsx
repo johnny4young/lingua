@@ -13,6 +13,7 @@ import { cn } from '../../utils/cn';
 import type { RecentRunsPopoverProps } from './recentRunsPopoverLoader';
 import { formatRunAge, formatRunDuration } from '../../utils/timeLabels';
 import { ProChip } from '../ui/ProChip';
+import { getFocusableElements, restoreFocus } from '../ui/focusTrap';
 
 const MAX_VISIBLE_ENTRIES = 8;
 
@@ -32,13 +33,20 @@ export function RecentRunsPopover({ entries, onClose, sliceOf, focusId }: Recent
   }, [entries, focusId]);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const focusRef = useRef<HTMLLIElement | null>(null);
+  // The bar or shortcut target that opened the list gets focus back on every close path.
+  const [returnFocus] = useState(() =>
+    document.activeElement instanceof HTMLElement ? document.activeElement : null
+  );
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    return () => restoreFocus(returnFocus, dialog);
+  }, [returnFocus]);
   useEffect(() => {
     focusRef.current?.scrollIntoView?.({ block: 'nearest' });
     const dialog = dialogRef.current;
     if (!dialog) return;
-    const rowControl = focusRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)');
-    const firstControl = dialog.querySelector<HTMLButtonElement>('button:not(:disabled)');
-    (rowControl ?? firstControl ?? dialog).focus();
+    const rowControl = focusRef.current ? getFocusableElements(focusRef.current)[0] : undefined;
+    (rowControl ?? getFocusableElements(dialog)[0] ?? dialog).focus({ preventScroll: true });
   }, [focusId]);
 
   useEffect(() => {

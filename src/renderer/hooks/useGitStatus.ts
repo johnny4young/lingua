@@ -53,47 +53,18 @@ function shouldQueryFor(tab: FileTab): boolean {
   return true;
 }
 
-function isWindowsPathContext(a: string, b?: string | null): boolean {
-  return (
-    (typeof window !== 'undefined' && window.lingua?.platform === 'win32') ||
-    /^[A-Za-z]:[\\/]/u.test(a) ||
-    Boolean(b && /^[A-Za-z]:[\\/]/u.test(b))
-  );
-}
+const toPosix = (path: string) => path.replace(/\\/gu, '/');
 
-function normalizePath(value: string, foldCase = false): string {
-  const normalized = value.replace(/\\/gu, '/').replace(/\/+/gu, '/').replace(/\/+$/u, '');
-  return foldCase ? normalized.toLowerCase() : normalized;
-}
-
-function normalizeRelative(value: string, foldCase = false): string {
-  return normalizePath(value, foldCase).replace(/^(?:\.\/|\/)+/u, '');
-}
-
-function matchesTabChangedEvent(
+/** Watcher paths are posix and project-relative; a tab picked outside the tree carries its own rootId. */
+function isChangedTab(
   tab: FileTab,
-  event: { rootId?: string; relativePath?: string },
-  projectRootPath?: string | null
+  event: { rootId: string; relativePath: string },
+  projectRootPath: string | null
 ): boolean {
   if (!event.relativePath || !tab.filePath) return false;
-  const foldCase = isWindowsPathContext(tab.filePath, projectRootPath);
-  const normalizedRel = normalizeRelative(event.relativePath, foldCase);
-  if (!normalizedRel) return false;
-
-  if (tab.rootId && event.rootId && tab.relativePath) {
-    if (tab.rootId === event.rootId) {
-      return normalizeRelative(tab.relativePath, foldCase) === normalizedRel;
-    }
-  }
-
-  const normalizedFile = normalizePath(tab.filePath, foldCase);
-  if (projectRootPath) {
-    const normalizedRoot = normalizePath(projectRootPath, foldCase);
-    if (normalizedRoot) {
-      return normalizedFile === `${normalizedRoot}/${normalizedRel}`;
-    }
-  }
-  return normalizedFile === normalizedRel || normalizedFile.endsWith(`/${normalizedRel}`);
+  if (tab.rootId === event.rootId) return tab.relativePath === event.relativePath;
+  if (!projectRootPath) return false;
+  return toPosix(tab.filePath) === `${toPosix(projectRootPath).replace(/\/+$/u, '')}/${event.relativePath}`;
 }
 
 export function useGitStatus(): void {
@@ -209,13 +180,11 @@ export function useGitStatus(): void {
     };
     enqueueRef.current = enqueue;
 
-    // Prime only open tabs not already cached or queued for this repo epoch.
-    const cachedByFile = useGitStore.getState().byFile;
+    // On posture change, prime the cache for every currently-open
+    // tab whose filePath is under the new repoRoot.
     for (const tab of useEditorStore.getState().tabs) {
       if (!shouldQueryFor(tab)) continue;
-      const filePath = tab.filePath as string;
-      if (pendingRef.current.has(filePath) || cachedByFile.has(filePath)) continue;
-      enqueue(filePath);
+      enqueue(tab.filePath as string);
     }
 
     // Watcher subscription. Debounced per file; only fires for
@@ -226,7 +195,7 @@ export function useGitStatus(): void {
       const projectRootPath = useProjectStore.getState().currentProject?.rootPath ?? null;
       for (const tab of useEditorStore.getState().tabs) {
         if (!shouldQueryFor(tab)) continue;
-        if (matchesTabChangedEvent(tab, event, projectRootPath)) {
+        if (isChangedTab(tab, event, projectRootPath)) {
           enqueue(tab.filePath as string);
         }
       }

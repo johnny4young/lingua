@@ -36,10 +36,6 @@ export function setSandboxDocument(
   const token = crypto.randomUUID();
   const url = new URL(sandboxUrl, window.location.href);
   url.searchParams.set('load', token);
-  const cleanup = () => {
-    hostWindow.removeEventListener('message', receive);
-    hostWindow.removeEventListener('pagehide', cleanup);
-  };
   const receive = (event: MessageEvent<unknown>) => {
     if (event.source !== iframe.contentWindow || event.origin !== 'null') return;
     const message = event.data;
@@ -52,13 +48,12 @@ export function setSandboxDocument(
       message.token !== token
     )
       return;
-    cleanup();
+    hostWindow.removeEventListener('message', receive);
     iframe.contentWindow?.postMessage({ type: 'lingua-sandbox-document', token, html }, '*');
   };
-  const state = { html, cancel: cleanup };
+  const state = { html, cancel: () => hostWindow.removeEventListener('message', receive) };
   documents.set(iframe, state);
   hostWindow.addEventListener('message', receive);
-  hostWindow.addEventListener('pagehide', cleanup, { once: true });
   try {
     iframe.src = url.href;
   } catch (error) {

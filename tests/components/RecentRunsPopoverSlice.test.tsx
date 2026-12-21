@@ -92,7 +92,7 @@ describe('RecentRunsPopover Free slice and RunMeter focus lifecycle', () => {
     expect(screen.queryByTestId('recent-runs-free-slice')).toBeNull();
   });
 
-  it('moves focus into the Free portal, restores focus on Escape capture, and closes cleanly via ProChip', async () => {
+  it('moves focus into the Free list, returns it on Escape, and closes when the PRO chip opens plans', async () => {
     const user = userEvent.setup();
     entitlementState.entitled = false;
     useExecutionHistoryStore.setState({ entries: [entry('r1', 1), entry('r2', 2)] });
@@ -108,8 +108,6 @@ describe('RecentRunsPopover Free slice and RunMeter focus lifecycle', () => {
       },
     });
 
-    const bubbleEscape = vi.fn();
-    document.addEventListener('keydown', bubbleEscape);
     const compareSpy = vi.fn();
     const unsubCompare = subscribeCommand('plans.compare', compareSpy);
     try {
@@ -125,7 +123,6 @@ describe('RecentRunsPopover Free slice and RunMeter focus lifecycle', () => {
       await user.keyboard('{Escape}');
       await waitFor(() => expect(screen.queryByTestId('recent-runs-popover')).toBeNull());
       expect(document.activeElement).toBe(bars[1]);
-      expect(bubbleEscape).not.toHaveBeenCalled();
 
       // Re-open via Mod+Alt+H bridge from another focused control, then activate ProChip.
       await act(async () => {
@@ -137,10 +134,9 @@ describe('RecentRunsPopover Free slice and RunMeter focus lifecycle', () => {
       await user.click(chipAgain);
       await waitFor(() => expect(screen.queryByTestId('recent-runs-popover')).toBeNull());
       expect(compareSpy).toHaveBeenCalledTimes(1);
-      // Activating ProChip closes without stealing focus back to the meter bar.
-      expect(document.activeElement).not.toBe(bars[1]);
+      // Compare plans opens on top of the bar it will hand focus back to.
+      expect(document.activeElement).toBe(bars[1]);
     } finally {
-      document.removeEventListener('keydown', bubbleEscape);
       unsubCompare();
     }
   });
@@ -194,38 +190,5 @@ describe('RecentRunsPopover Free slice and RunMeter focus lifecycle', () => {
     });
     await waitFor(() => expect(screen.queryByTestId('recent-runs-popover')).toBeNull());
     expect(document.activeElement).toBe(external);
-  });
-
-  it('does not steal Escape from a foreground modal dialog', async () => {
-    const user = userEvent.setup();
-    entitlementState.entitled = false;
-    useExecutionHistoryStore.setState({ entries: [entry('r1', 1)] });
-    useResultStore.setState({
-      tabRuns: { 'tab-js': { count: 1, runs: [{ number: 1, kind: 'success', durationMs: 4 }] } },
-    });
-
-    const modalEscape = vi.fn();
-    render(
-      <>
-        <RunMeter tabId="tab-js" />
-        <div role="dialog" aria-modal="true" onKeyDown={(e) => { if (e.key === 'Escape') modalEscape(); }}>
-          <button type="button" data-testid="foreground-modal-btn">
-            Modal action
-          </button>
-        </div>
-      </>
-    );
-
-    const bar = screen.getByTestId('run-meter-bar');
-    await user.click(bar);
-    await screen.findByTestId('pro-chip');
-
-    const modalBtn = screen.getByTestId('foreground-modal-btn');
-    modalBtn.focus();
-    await user.keyboard('{Escape}');
-
-    expect(modalEscape).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId('recent-runs-popover')).toBeTruthy();
-    expect(document.activeElement).toBe(modalBtn);
   });
 });

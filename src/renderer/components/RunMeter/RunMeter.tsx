@@ -137,60 +137,22 @@ export function RunMeter({ tabId, onCompare }: RunMeterProps) {
   const [popover, setPopover] = useState<PopoverState>(null);
   const [anchor, setAnchor] = useState<{ bottom: number; left: number } | null>(null);
   const meterRef = useRef<HTMLElement | null>(null);
-  const barsRef = useRef<HTMLDivElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
   const canOpen = tabEntries.length > 0;
-  // Keyed by tab, so switching tabs closes the list without an effect.
-  const open = popover?.tabId === tabId && canOpen;
-  const openRef = useRef(open);
-  useEffect(() => {
-    openRef.current = open;
-  }, [open]);
-
   function measure() {
     const rect = meterRef.current?.getBoundingClientRect();
     if (rect) setAnchor({ bottom: window.innerHeight - rect.top + 8, left: rect.left + 12 });
   }
-  const captureTriggerFocus = () => {
-    if (openRef.current) return;
-    const active = document.activeElement;
-    previousFocusRef.current =
-      active instanceof HTMLElement &&
-      active !== document.body &&
-      !popoverRef.current?.contains(active)
-        ? active
-        : null;
-  };
-  const restoreTriggerFocus = () => {
-    const target = previousFocusRef.current;
-    previousFocusRef.current = null;
-    if (target && target.isConnected && target !== document.body) {
-      target.focus();
-      return;
-    }
-    meterRef.current
-      ?.querySelector<HTMLElement>('button[aria-haspopup="dialog"]:not(:disabled)')
-      ?.focus();
-  };
   const toggle = (focusId?: string) => {
-    captureTriggerFocus();
     measure();
     setPopover(current => nextPopover(current, tabId, focusId));
   };
+  // Keyed by tab, so switching tabs closes the list without an effect.
+  const open = popover?.tabId === tabId && canOpen;
 
   useEffect(() => {
     if (!canOpen) return;
     setRecentRunsPopoverOpener(() => {
-      if (openRef.current) {
-        const focusWasInside = Boolean(
-          document.activeElement && popoverRef.current?.contains(document.activeElement)
-        );
-        setPopover(null);
-        if (focusWasInside) restoreTriggerFocus();
-        return;
-      }
-      captureTriggerFocus();
       measure();
       setPopover(current => nextPopover(current, tabId));
     });
@@ -198,33 +160,21 @@ export function RunMeter({ tabId, onCompare }: RunMeterProps) {
   }, [canOpen, tabId]);
 
   useEffect(() => {
-    if (!open) {
-      previousFocusRef.current = null;
-      return;
-    }
+    if (!open) return;
     const handlePointer = (event: PointerEvent) => {
       const target = event.target as Node | null;
-      if (target && (barsRef.current?.contains(target) || popoverRef.current?.contains(target))) return;
+      if (target && (meterRef.current?.contains(target) || popoverRef.current?.contains(target))) return;
       setPopover(null);
-    };
-    const isInForeignDialog = (node: EventTarget | null): boolean => {
-      if (!(node instanceof Element)) return false;
-      const dialog = node.closest('[aria-modal="true"], [role="dialog"]');
-      return Boolean(dialog && !popoverRef.current?.contains(dialog));
     };
     const handleKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      if (isInForeignDialog(event.target) || isInForeignDialog(document.activeElement)) return;
-      event.stopPropagation();
-      setPopover(null);
-      restoreTriggerFocus();
+      if (event.key === 'Escape') setPopover(null);
     };
     document.addEventListener('pointerdown', handlePointer);
-    document.addEventListener('keydown', handleKey, true);
+    document.addEventListener('keydown', handleKey);
     window.addEventListener('resize', measure);
     return () => {
       document.removeEventListener('pointerdown', handlePointer);
-      document.removeEventListener('keydown', handleKey, true);
+      document.removeEventListener('keydown', handleKey);
       window.removeEventListener('resize', measure);
     };
   }, [open]);
@@ -302,13 +252,7 @@ export function RunMeter({ tabId, onCompare }: RunMeterProps) {
       </div>
       )}
       {!paused && bars.length > 0 ? (
-        <div
-          ref={barsRef}
-          className="run-meter-bars"
-          role="group"
-          aria-label={t('runMeter.bars')}
-          data-testid="run-meter-bars"
-        >
+        <div className="run-meter-bars" role="group" aria-label={t('runMeter.bars')} data-testid="run-meter-bars">
           {bars.map(bar => {
             const label = barLabel(bar);
             const entry = entryByRun.get(bar.number);

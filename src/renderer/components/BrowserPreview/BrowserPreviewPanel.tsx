@@ -15,7 +15,7 @@ import { isJavaScriptFamily } from '../../../shared/languageFamilies';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useUIStore } from '../../stores/uiStore';
 import { resolveBrowserPreviewRefreshInterval } from '../../../shared/browserPreviewRefresh';
-import { isDesktopRuntimeShell } from '../../utils/runtimeModeSupport';
+import { appPlatform } from '../../utils/appPlatform';
 
 /**
  * bottom-panel surface for the Browser preview
@@ -79,7 +79,7 @@ export function BrowserPreviewPanel() {
     };
   }, []);
 
-  const showInspectButton = !isDesktopRuntimeShell();
+  const showInspectButton = appPlatform() === 'web';
   const [inspectFailed, setInspectFailed] = useState(false);
   const handleInspect = useCallback(() => {
     try {
