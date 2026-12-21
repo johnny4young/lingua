@@ -89,9 +89,9 @@ export function BrowserPreviewPanel() {
         setInspectFailed(true);
         return;
       }
-      // Open about:blank without 'noopener' (which forces window.open to return null),
-      // sever opener immediately, and navigate a sandboxed iframe to lingua-sandbox.htm
-      // so the pop-out gets its own CSP independent of the web shell's hash-only script-src.
+      // Without 'noopener' window.open returns the popup; the opener is severed right after.
+      // DOM APIs, not document.open(), so the popup keeps its about:blank URL, and the
+      // sandboxed frame loads lingua-sandbox.htm under its own CSP, not the shell's.
       const win = window.open('about:blank', '_blank');
       if (!win) {
         setInspectFailed(true);
@@ -99,16 +99,17 @@ export function BrowserPreviewPanel() {
       }
       win.opener = null;
       const doc = win.document;
-      doc.open();
-      doc.write(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; frame-src 'self'\"><style>html,body,iframe{margin:0;padding:0;width:100%;height:100%;border:0;overflow:hidden;display:block;}</style></head><body></body></html>"
-      );
-      doc.close();
+      const csp = doc.createElement('meta');
+      csp.httpEquiv = 'Content-Security-Policy';
+      csp.content = "default-src 'none'; frame-src 'self'";
+      doc.head.append(csp);
       doc.title = t('browserPreview.title');
+      doc.body.style.cssText = 'margin:0;height:100vh;overflow:hidden';
       const previewFrame = doc.createElement('iframe');
       previewFrame.setAttribute('sandbox', 'allow-scripts');
       previewFrame.setAttribute('title', t('browserPreview.iframeTitle'));
-      doc.body.appendChild(previewFrame);
+      previewFrame.style.cssText = 'display:block;width:100%;height:100%;border:0';
+      doc.body.append(previewFrame);
       setSandboxDocument(previewFrame, html, win);
       setInspectFailed(false);
     } catch {

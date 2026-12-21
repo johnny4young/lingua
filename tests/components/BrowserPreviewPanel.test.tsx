@@ -185,12 +185,8 @@ describe('BrowserPreviewPanel', () => {
     setSandboxDocument(iframe, '<!DOCTYPE html><html><body><h1>hi</h1></body></html>');
 
     const popupDoc = document.implementation.createHTMLDocument('');
-    const written: string[] = [];
-    vi.spyOn(popupDoc, 'open').mockImplementation(() => popupDoc);
-    vi.spyOn(popupDoc, 'write').mockImplementation((markup: string) => {
-      written.push(markup);
-    });
-    vi.spyOn(popupDoc, 'close').mockImplementation(() => {});
+    // document.open() would rewrite the popup URL to the app's, so a reload boots the shell.
+    const docOpen = vi.spyOn(popupDoc, 'open');
 
     const popupListeners = new Map<string, Set<EventListener>>();
     const fakeWin = {
@@ -210,7 +206,10 @@ describe('BrowserPreviewPanel', () => {
     await userEvent.click(screen.getByTestId('browser-preview-inspect-button'));
     expect(openSpy).toHaveBeenCalledWith('about:blank', '_blank');
     expect(fakeWin.opener).toBeNull();
-    expect(written.join('')).toContain("default-src 'none'; style-src 'unsafe-inline'; frame-src 'self'");
+    expect(docOpen).not.toHaveBeenCalled();
+    expect(
+      popupDoc.head.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content')
+    ).toBe("default-src 'none'; frame-src 'self'");
     const mountedIframe = popupDoc.body.querySelector('iframe');
     expect(mountedIframe).not.toBeNull();
     expect(mountedIframe?.getAttribute('sandbox')).toBe('allow-scripts');

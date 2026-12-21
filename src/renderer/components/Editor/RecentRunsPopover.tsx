@@ -13,7 +13,7 @@ import { cn } from '../../utils/cn';
 import type { RecentRunsPopoverProps } from './recentRunsPopoverLoader';
 import { formatRunAge, formatRunDuration } from '../../utils/timeLabels';
 import { ProChip } from '../ui/ProChip';
-import { getFocusableElements, restoreFocus } from '../ui/focusTrap';
+import { getFocusableElements, restoreFocus, trapTab } from '../ui/focusTrap';
 
 const MAX_VISIBLE_ENTRIES = 8;
 
@@ -75,6 +75,7 @@ export function RecentRunsPopover({ entries, onClose, sliceOf, focusId }: Recent
       ref={dialogRef}
       role="dialog"
       tabIndex={-1}
+      onKeyDown={event => trapTab(event, event.currentTarget)}
       aria-label={t('executionHistory.tabPill.popoverTitle')}
       data-testid="recent-runs-popover"
       className="surface-panel-strong w-80 p-2 focus:outline-none"

@@ -92,6 +92,22 @@ describe('RecentRunsPopover Free slice and RunMeter focus lifecycle', () => {
     expect(screen.queryByTestId('recent-runs-free-slice')).toBeNull();
   });
 
+  it('keeps Tab inside the list instead of leaving it open behind focus', async () => {
+    const user = userEvent.setup();
+    render(
+      <>
+        <RecentRunsPopover entries={[entry('a'), entry('b')]} onClose={vi.fn()} />
+        <button type="button">after</button>
+      </>
+    );
+    const popover = screen.getByTestId('recent-runs-popover');
+    await waitFor(() => expect(popover.contains(document.activeElement)).toBe(true));
+    const controls = popover.querySelectorAll<HTMLElement>('button:not([disabled])');
+    controls[controls.length - 1]!.focus();
+    await user.tab();
+    expect(document.activeElement).toBe(controls[0]);
+  });
+
   it('moves focus into the Free list, returns it on Escape, and closes when the PRO chip opens plans', async () => {
     const user = userEvent.setup();
     entitlementState.entitled = false;

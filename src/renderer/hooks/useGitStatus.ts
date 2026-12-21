@@ -28,6 +28,7 @@
 
 import { useEffect, useRef } from 'react';
 import { gitStatusSuppressedByMagicComment } from '../utils/gitMagicCommentPolicy';
+import { joinAbsolute, sameDisplayFilePath } from '../utils/filePath';
 import { useEditorStore } from '../stores/editorStore';
 import { useGitStore } from '../stores/gitStore';
 import { useProjectStore } from '../stores/projectStore';
@@ -53,8 +54,6 @@ function shouldQueryFor(tab: FileTab): boolean {
   return true;
 }
 
-const toPosix = (path: string) => path.replace(/\\/gu, '/');
-
 /** Watcher paths are posix and project-relative; a tab picked outside the tree carries its own rootId. */
 function isChangedTab(
   tab: FileTab,
@@ -64,7 +63,7 @@ function isChangedTab(
   if (!event.relativePath || !tab.filePath) return false;
   if (tab.rootId === event.rootId) return tab.relativePath === event.relativePath;
   if (!projectRootPath) return false;
-  return toPosix(tab.filePath) === `${toPosix(projectRootPath).replace(/\/+$/u, '')}/${event.relativePath}`;
+  return sameDisplayFilePath(tab.filePath, joinAbsolute(projectRootPath, event.relativePath));
 }
 
 export function useGitStatus(): void {

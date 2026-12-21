@@ -298,14 +298,14 @@ describe('useGitStatus', () => {
     expect(statusMock).toHaveBeenCalledTimes(1);
   });
 
-  it('matches Windows tab paths and project-bound tabs against posix watcher paths', async () => {
+  it('matches Windows tab paths, drive-letter case included, and project-bound tabs against posix watcher paths', async () => {
     const rootId = asRootId('root-win');
     useProjectStore.setState({
       currentProject: { id: 'C:\\Repo', name: 'Repo', rootPath: 'C:\\Repo', openedAt: 1, rootId },
     });
     useEditorStore.setState({
       tabs: [
-        { id: 'picked', name: 'App.ts', language: 'typescript', content: '', isDirty: false, filePath: 'C:\\Repo\\src\\App.ts' },
+        { id: 'picked', name: 'App.ts', language: 'typescript', content: '', isDirty: false, filePath: 'c:\\Repo\\src\\App.ts' },
         {
           id: 'bound',
           name: 'util.ts',
@@ -338,7 +338,7 @@ describe('useGitStatus', () => {
       await vi.advanceTimersByTimeAsync(300);
     });
     expect(statusMock).toHaveBeenCalledTimes(2);
-    expect(statusMock).toHaveBeenCalledWith('C:\\Repo', 'C:\\Repo\\src\\App.ts');
+    expect(statusMock).toHaveBeenCalledWith('C:\\Repo', 'c:\\Repo\\src\\App.ts');
     expect(statusMock).toHaveBeenCalledWith('C:\\Repo', 'C:\\Repo\\src\\util.ts');
   });
 });
