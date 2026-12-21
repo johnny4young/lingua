@@ -857,9 +857,9 @@ describe('UtilityPipelinePanel', () => {
     fireEvent.change(textarea, { target: { value: JSON.stringify(incoming) } });
     await user.click(screen.getByTestId('utility-pipeline-import-confirm'));
     expect(screen.queryByTestId('utility-pipeline-import-panel')).toBeNull();
-    expect(useUtilityPipelineStore.getState().getPipeline('incoming')?.steps).toEqual(
-      incoming.steps
-    );
+    expect(
+      useUtilityPipelineStore.getState().pipelines.find((entry) => entry.id === 'incoming')?.steps
+    ).toEqual(incoming.steps);
     expect(useUtilityPipelineStore.getState().activePipelineId).toBe('incoming');
   });
 
@@ -892,7 +892,7 @@ describe('UtilityPipelinePanel', () => {
       lowercase: true,
     });
     // The sample input is seeded so the pipeline is runnable.
-    expect(state.getPipelineInput(created.id)).toBe('Hello World Example');
+    expect(state.inputsByPipelineId[created.id] ?? '').toBe('Hello World Example');
     // Adoption telemetry with the curated template id.
     expect(mockTrackEvent).toHaveBeenCalledWith('utility.pipeline_template_used', {
       templateId: 'slugify',

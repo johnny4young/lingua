@@ -6,7 +6,6 @@
  *   - recordOpened seeds `'opened'` status + sticky promotion.
  *   - recordRun promotes to `'passed'` when all assertions pass.
  *   - Sticky `'passed'` survives a follow-up failed run (lastResult updates).
- *   - markSkipped sets status, no downgrade from `'passed'`.
  *   - resetAll wipes every entry.
  *   - LRU cap drops the oldest entry.
  *   - Sanitize-on-rehydrate drops tampered values silently.
@@ -69,23 +68,26 @@ describe('useLessonProgressStore', () => {
     });
   });
 
-  it('recordOpened does NOT demote attempted / passed entries', () => {
+  it('recordOpened does NOT demote attempted / passed / legacy skipped entries', () => {
     useLessonProgressStore.getState().recordRun('js-y', { passed: 1, total: 2 });
     useLessonProgressStore.getState().recordOpened('js-y');
     expect(useLessonProgressStore.getState().getEntry('js-y')?.status).toBe(
       'attempted'
     );
-  });
 
-  it('markSkipped sets `skipped`, never demotes `passed`', () => {
-    useLessonProgressStore.getState().markSkipped('js-skip');
-    expect(useLessonProgressStore.getState().getEntry('js-skip')?.status).toBe(
+    useLessonProgressStore.setState({
+      entries: {
+        'js-legacy-skipped': {
+          recipeId: 'js-legacy-skipped',
+          status: 'skipped',
+          lastSeenAt: '2026-05-01T00:00:00.000Z',
+          attemptCount: 0,
+        },
+      },
+    });
+    useLessonProgressStore.getState().recordOpened('js-legacy-skipped');
+    expect(useLessonProgressStore.getState().getEntry('js-legacy-skipped')?.status).toBe(
       'skipped'
-    );
-    useLessonProgressStore.getState().recordRun('js-locked', { passed: 2, total: 2 });
-    useLessonProgressStore.getState().markSkipped('js-locked');
-    expect(useLessonProgressStore.getState().getEntry('js-locked')?.status).toBe(
-      'passed'
     );
   });
 

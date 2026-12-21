@@ -51,7 +51,6 @@ export interface RecipeState {
     tabId: string,
     results: ReadonlyArray<AssertionRunResult>
   ) => void;
-  clearRunResults: (tabId: string) => void;
   setRunning: (tabId: string, value: boolean) => void;
 
   // -------- selectors -------------------------------------------------------
@@ -114,14 +113,6 @@ export const useRecipeStore = create<RecipeState>()((set, get) => ({
     set((state) => {
       const next = new Map(state.lastRunResults);
       next.set(tabId, results);
-      return { lastRunResults: next };
-    }),
-
-  clearRunResults: (tabId) =>
-    set((state) => {
-      if (!state.lastRunResults.has(tabId)) return state;
-      const next = new Map(state.lastRunResults);
-      next.delete(tabId);
       return { lastRunResults: next };
     }),
 

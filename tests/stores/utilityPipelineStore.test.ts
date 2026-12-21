@@ -55,7 +55,9 @@ describe('useUtilityPipelineStore', () => {
     });
     useUtilityPipelineStore.getState().createPipeline(p);
     useUtilityPipelineStore.getState().updatePipeline('a', { name: 'renamed' });
-    const updated = useUtilityPipelineStore.getState().getPipeline('a');
+    const updated = useUtilityPipelineStore
+      .getState()
+      .pipelines.find((entry) => entry.id === 'a');
     expect(updated?.name).toBe('renamed');
     expect(updated?.updatedAt).not.toBe('2026-05-26T00:00:00.000Z');
   });
@@ -66,7 +68,9 @@ describe('useUtilityPipelineStore', () => {
     useUtilityPipelineStore
       .getState()
       .updatePipeline('a', { id: 'evil', version: 99 as 1 });
-    const got = useUtilityPipelineStore.getState().getPipeline('a');
+    const got = useUtilityPipelineStore
+      .getState()
+      .pipelines.find((entry) => entry.id === 'a');
     expect(got?.id).toBe('a');
     expect(got?.version).toBe(1);
   });
@@ -87,7 +91,9 @@ describe('useUtilityPipelineStore', () => {
       .getState()
       .duplicatePipeline('a', 'a-copy', '(copy)');
     expect(newId).toBe('a-copy');
-    const cloned = useUtilityPipelineStore.getState().getPipeline('a-copy');
+    const cloned = useUtilityPipelineStore
+      .getState()
+      .pipelines.find((entry) => entry.id === 'a-copy');
     expect(cloned?.name).toBe('source (copy)');
     expect(useUtilityPipelineStore.getState().pipelines).toHaveLength(2);
   });
@@ -124,7 +130,7 @@ describe('useUtilityPipelineStore', () => {
     const p = createBlankPipeline({ id: 'a' });
     useUtilityPipelineStore.getState().createPipeline(p);
     useUtilityPipelineStore.getState().setPipelineInput('a', 'eyJhIjoxfQ==');
-    expect(useUtilityPipelineStore.getState().getPipelineInput('a')).toBe('eyJhIjoxfQ==');
+    expect(useUtilityPipelineStore.getState().inputsByPipelineId['a'] ?? '').toBe('eyJhIjoxfQ==');
   });
 
   it('importPipelineJson reports the closed reject reason on malformed JSON', () => {

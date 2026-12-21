@@ -3,16 +3,11 @@
  * Import it from lazy surfaces only: it pulls the summary module in statically.
  */
 
-import type { EditorState } from '../types/editor';
 import type { Language } from '../types/language';
 import { sanitizeLastAnswer, type LastAnswer } from '../utils/lastAnswer';
 import { useEditorStore } from './editorStore';
 import type { RecentProject } from './projectStore';
 import { useSessionStore, getPendingSessionRestoreSnapshot } from './sessionStore';
-
-export function selectTabLastAnswer(tabId: string): (state: Pick<EditorState, 'tabs'>) => LastAnswer | undefined {
-  return state => state.tabs.find(tab => tab.id === tabId)?.lastAnswer;
-}
 
 export interface SessionTabAnswer {
   /** Position in the saved session, the key `restoreSession({ only })` takes. */

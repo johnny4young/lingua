@@ -232,7 +232,6 @@ interface UIState {
   setActionPillPosition: (pos: UIPosition | null) => void;
   setCommandBarDocked: (docked: boolean) => void;
   setVariablesCardPosition: (pos: UIPosition | null) => void;
-  setVariablesCardCollapsed: (collapsed: boolean) => void;
   toggleVariablesCardCollapsed: () => void;
   setVariablesBottomViewMode: (mode: VariablesViewMode) => void;
   resetFloatingPositions: () => void;
@@ -310,10 +309,6 @@ export const useUIStore = create<UIState>((set) => ({
   setVariablesCardPosition: (pos) => {
     writePersisted(VARIABLES_CARD_POSITION_KEY, pos);
     set({ variablesCardPosition: pos });
-  },
-  setVariablesCardCollapsed: (collapsed) => {
-    writePersisted(VARIABLES_CARD_COLLAPSED_KEY, collapsed ? 'true' : 'false');
-    set({ variablesCardCollapsed: collapsed });
   },
   toggleVariablesCardCollapsed: () =>
     set((s) => {
