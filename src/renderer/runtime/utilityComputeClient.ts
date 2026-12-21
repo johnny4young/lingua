@@ -1,9 +1,6 @@
 import {
-  normalizeResumePrefix,
   outcomeOfStalledRun,
-  resolveValidResume,
   STEP_TIMEOUT_MS,
-  type PipelineResumeState,
   type PipelineRunOutcome,
   type PipelineStepResult,
   type UtilityPipelineV1,
@@ -92,7 +89,6 @@ export interface RunPipelineOffThreadOptions {
   readonly workerFactory?: UtilityComputeWorkerFactory;
   /** Aborting terminates the worker and settles with what it had reported. */
   readonly signal?: AbortSignal;
-  readonly resume?: PipelineResumeState;
 }
 
 export async function runPipelineOffThread(
@@ -108,18 +104,9 @@ export async function runPipelineOffThread(
   if (!worker) return null;
 
   const id = requestId('pipeline');
-  const validResume = resolveValidResume(options.pipeline.steps.length, options.resume);
-  const priorDurationMs = validResume
-    ? validResume.prefixResults.reduce(
-        (sum, entry) => sum + (Number.isFinite(entry.durationMs) ? entry.durationMs : 0),
-        0
-      )
-    : 0;
   return await new Promise<PipelineRunOutcome>((resolve, reject) => {
     let settled = false;
-    const reported: PipelineStepResult[] = validResume
-      ? normalizeResumePrefix(validResume.prefixResults)
-      : [];
+    const reported: PipelineStepResult[] = [];
     const stepTimeoutMs = options.stepTimeoutMs ?? STEP_TIMEOUT_MS;
     const startedAt = Date.now();
     let stallTimer: ReturnType<typeof setTimeout> | undefined;
@@ -139,12 +126,7 @@ export async function runPipelineOffThread(
       if (settled) return;
       settled = true;
       cleanup();
-      const outcome = outcomeOfStalledRun(
-        options.pipeline,
-        reported,
-        stepTimeoutMs,
-        priorDurationMs + (Date.now() - startedAt)
-      );
+      const outcome = outcomeOfStalledRun(options.pipeline, reported, stepTimeoutMs, Date.now() - startedAt);
       if (notify) outcome.results.slice(reported.length).forEach((result) => options.onStepSettled?.(result));
       resolve(outcome);
     };
@@ -182,7 +164,6 @@ export async function runPipelineOffThread(
       ...(options.stepTimeoutMs === undefined
         ? {}
         : { stepTimeoutMs: options.stepTimeoutMs }),
-      ...(validResume === undefined ? {} : { resume: validResume }),
     };
     watchForStall();
     worker.postMessage(request);

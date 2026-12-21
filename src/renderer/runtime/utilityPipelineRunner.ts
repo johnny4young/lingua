@@ -14,7 +14,6 @@
 
 import {
   runPipeline,
-  type PipelineResumeState,
   type PipelineRunOutcome,
   type PipelineStepResult,
   type RunPipelineOptions,
@@ -35,8 +34,6 @@ export interface PipelineRunnerOptions {
   workerFactory?: UtilityComputeWorkerFactory;
   /** Aborting stops the worker; the outcome then only holds what it had reported. */
   signal?: AbortSignal;
-  /** Resume past a settled prefix without re-running prior steps. */
-  resume?: PipelineResumeState;
 }
 
 /**
@@ -70,7 +67,6 @@ export async function runUtilityPipeline(
         : { stepTimeoutMs: options.stepTimeoutMs }),
       ...(options.workerFactory ? { workerFactory: options.workerFactory } : {}),
       ...(options.signal ? { signal: options.signal } : {}),
-      ...(options.resume ? { resume: options.resume } : {}),
     });
   } catch {
     // Worker crash or protocol error — the pipeline contract is that this
@@ -91,9 +87,6 @@ export async function runUtilityPipeline(
   }
   if (options.stepTimeoutMs !== undefined) {
     runOptions.stepTimeoutMs = options.stepTimeoutMs;
-  }
-  if (options.resume !== undefined) {
-    runOptions.resume = options.resume;
   }
   return runPipeline(options.pipeline, options.input, runOptions);
 }

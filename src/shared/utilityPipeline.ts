@@ -343,20 +343,6 @@ export function tryImportPipelineJson(
 // Engine.
 // ---------------------------------------------------------------------------
 
-export interface PipelineResumeState {
-  /** Settled prefix (`0 .. prefixResults.length - 1`) preserved across Continue. */
-  readonly prefixResults: ReadonlyArray<PipelineStepResult>;
-  /** Saved output of the held step that feeds `pipeline.steps[prefixResults.length]`. */
-  readonly chainedInput: string;
-}
-
-export function normalizeResumePrefix(
-  prefixResults: ReadonlyArray<PipelineStepResult>
-): PipelineStepResult[] {
-  // Strip prior breakpoint `input` markers so only a downstream breakpoint owns the hold.
-  return prefixResults.map(({ input: _heldInput, ...settled }) => ({ ...settled }));
-}
-
 export interface RunPipelineOptions {
   /**
    * Streaming callback fired as each step settles. The panel uses
@@ -368,8 +354,6 @@ export interface RunPipelineOptions {
   stepTimeoutMs?: number;
   /** Test seam — skip the `requestIdleCallback` yield. */
   skipYield?: boolean;
-  /** Resume past a settled prefix without re-executing earlier steps. */
-  resume?: PipelineResumeState;
 }
 
 interface TimeoutSentinel {
@@ -460,32 +444,12 @@ export async function runPipeline(
   const stepTimeoutMs = options.stepTimeoutMs ?? STEP_TIMEOUT_MS;
   const skipYield = options.skipYield ?? false;
 
-  const validResume = resolveValidResume(pipeline.steps.length, options.resume);
-  const priorDurationMs = validResume
-    ? validResume.prefixResults.reduce(
-        (sum, entry) => sum + (Number.isFinite(entry.durationMs) ? entry.durationMs : 0),
-        0
-      )
-    : 0;
-  if (validResume) {
-    results.push(...normalizeResumePrefix(validResume.prefixResults));
-  }
-
-  let chainedInput = validResume ? validResume.chainedInput : input;
-  let upstreamFailed = results.some(
-    (r) => r.status === 'error' || r.status === 'timeout' || r.status === 'incompatible'
-  );
+  let chainedInput = input;
+  let upstreamFailed = false;
   let paused = false;
   let lastOutputKind: UtilityValueKind = 'text';
-  for (let k = results.length - 1; k >= 0; k -= 1) {
-    const prior = results[k];
-    if (prior?.status === 'ok') {
-      lastOutputKind = getAdapter(prior.utilityId)?.outputKind ?? 'text';
-      break;
-    }
-  }
 
-  for (let i = results.length; i < pipeline.steps.length; i += 1) {
+  for (let i = 0; i < pipeline.steps.length; i += 1) {
     const step = pipeline.steps[i];
     if (step === undefined) continue;
 
@@ -535,16 +499,15 @@ export async function runPipeline(
       continue;
     }
 
-    // Enforce the byte cap on initial input as well as chained intermediate outputs.
-    if (utf8ByteLength(chainedInput) > STEP_VALUE_BYTE_CAP) {
-      const hasUpstreamOutput = results.some((r) => r.status === 'ok');
+    // Defensive UTF-8 byte cap on the chained value. A pathological
+    // adapter that grows the value past the cap is surfaced as an
+    // error rather than feeding the next step a 1 MiB input.
+    if (i > 0 && utf8ByteLength(chainedInput) > STEP_VALUE_BYTE_CAP) {
       const tooLarge: PipelineStepResult = {
         stepId: step.id,
         utilityId: step.utilityId,
         status: 'error',
-        errorMessage: hasUpstreamOutput
-          ? `Upstream output exceeded ${STEP_VALUE_BYTE_CAP} bytes`
-          : `Input exceeded ${STEP_VALUE_BYTE_CAP} bytes`,
+        errorMessage: `Upstream output exceeded ${STEP_VALUE_BYTE_CAP} bytes`,
         durationMs: 0,
       };
       results.push(tooLarge);
@@ -636,23 +599,8 @@ export async function runPipeline(
   return {
     status: aggregateStatus(results),
     results,
-    durationMs: priorDurationMs + Math.round(performance.now() - start),
+    durationMs: Math.round(performance.now() - start),
   };
-}
-
-/** Validate that a resume payload holds a non-empty prefix within the pipeline step count. */
-export function resolveValidResume(
-  stepCount: number,
-  resume?: PipelineResumeState
-): PipelineResumeState | undefined {
-  if (
-    resume === undefined ||
-    resume.prefixResults.length === 0 ||
-    resume.prefixResults.length > stepCount
-  ) {
-    return undefined;
-  }
-  return resume;
 }
 
 // ---------------------------------------------------------------------------

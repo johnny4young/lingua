@@ -298,35 +298,6 @@ describe('UtilityPipelinePanel, step controls', () => {
     expect(stored().steps.filter((step) => step.breakpoint)).toHaveLength(2);
   });
 
-  it('resumes Continue from saved output without re-running prior generator steps, unless upstream steps changed', async () => {
-    seed([['uuid'], ['url-encode', { breakpoint: true }], ['base64-encode']], '');
-    const user = userEvent.setup();
-    render(<UtilityPipelinePanel />);
-
-    await user.click(screen.getByTestId('utility-pipeline-editor-run'));
-    await waitFor(() => expect(statuses()).toEqual(['ok', 'ok', 'paused']));
-    const outputsBefore = screen.getAllByTestId('utility-pipeline-result-output');
-    const firstUuid = outputsBefore[0]!.textContent!;
-    expect(firstUuid.length).toBeGreaterThan(10);
-
-    await user.click(screen.getByTestId('utility-pipeline-continue'));
-    await waitFor(() => expect(statuses()).toEqual(['ok', 'ok', 'ok']));
-    const outputsAfter = screen.getAllByTestId('utility-pipeline-result-output');
-    expect(outputsAfter[0]!.textContent).toBe(firstUuid);
-    expect(outputsAfter[2]!.textContent).toBe(btoa(encodeURIComponent(firstUuid)));
-
-    // Re-pause and edit step 1 upstream -> Continue must re-evaluate from start instead of serving stale output.
-    await user.click(screen.getByTestId('utility-pipeline-editor-run'));
-    await waitFor(() => expect(statuses()).toEqual(['ok', 'ok', 'paused']));
-    await user.selectOptions(screen.getAllByTestId('utility-pipeline-step-utility')[0]!, 'url-encode');
-    useUtilityPipelineStore.getState().setPipelineInput('p1', 'fresh val');
-    await user.click(screen.getByTestId('utility-pipeline-continue'));
-    await waitFor(() => expect(statuses()).toEqual(['ok', 'ok', 'ok']));
-    const outputsReevaluated = screen.getAllByTestId('utility-pipeline-result-output');
-    expect(outputsReevaluated[0]!.textContent).toBe('fresh%20val');
-    expect(outputsReevaluated[2]!.textContent).toBe(btoa('fresh%2520val'));
-  });
-
   it('turns the verb into Continue while a breakpoint holds, with Run from the start in its menu', async () => {
     seed([['url-encode', { breakpoint: true }], ['url-decode']]);
     const user = userEvent.setup();

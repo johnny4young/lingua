@@ -1,5 +1,4 @@
 import type {
-  PipelineResumeState,
   PipelineRunOutcome,
   PipelineStepResult,
   UtilityPipelineV1,
@@ -20,7 +19,6 @@ export type UtilityComputeRequest =
       readonly pipeline: UtilityPipelineV1;
       readonly input: string;
       readonly stepTimeoutMs?: number;
-      readonly resume?: PipelineResumeState;
     };
 
 export type UtilityComputeResponse =

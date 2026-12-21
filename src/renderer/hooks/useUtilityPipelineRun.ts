@@ -12,9 +12,6 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  normalizeResumePrefix,
-  resolveValidResume,
-  type PipelineResumeState,
   type PipelineRunOutcome,
   type PipelineStepResult,
   type UtilityPipelineV1,
@@ -44,11 +41,7 @@ export function heldStepId(state: PipelineRunState): string | undefined {
 
 export interface UseUtilityPipelineRunResult {
   state: PipelineRunState;
-  run: (
-    pipeline: UtilityPipelineV1,
-    input: string,
-    resume?: PipelineResumeState
-  ) => Promise<PipelineRunOutcome | null>;
+  run: (pipeline: UtilityPipelineV1, input: string) => Promise<PipelineRunOutcome | null>;
   reset: () => void;
 }
 
@@ -64,22 +57,18 @@ export function useUtilityPipelineRun(): UseUtilityPipelineRunResult {
   const abortRef = useRef<AbortController | null>(null);
 
   const run = useCallback(
-    async (pipeline: UtilityPipelineV1, input: string, resume?: PipelineResumeState) => {
+    async (pipeline: UtilityPipelineV1, input: string) => {
       runIdRef.current += 1;
       const runId = runIdRef.current;
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
-      const validResume = resolveValidResume(pipeline.steps.length, resume);
-      const streamed: PipelineStepResult[] = validResume
-        ? normalizeResumePrefix(validResume.prefixResults)
-        : [];
-      setState({ phase: 'running', stepResults: streamed.slice(), outcome: null });
+      const streamed: PipelineStepResult[] = [];
+      setState({ phase: 'running', stepResults: [], outcome: null });
       try {
         const outcome = await runUtilityPipeline({
           pipeline,
           input,
-          ...(validResume ? { resume: validResume } : {}),
           signal: controller.signal,
           onStepSettled: (result) => {
             if (runId !== runIdRef.current) return;
