@@ -420,6 +420,8 @@ describe('mayCreateMysqlTemporaryTable', () => {
     '/*M!100100 CREATE TEMPORARY TABLE tmp (id INT) */',
     "SET @x = '\\'; CALL seed_temp_table(); -- '",
     'SET @x = "\\"; EXECUTE prepared_stmt; -- "',
+    "CALL seed_temp_table() -- note\rit's done",
+    'CREATE -- x\r /*\n TEMPORARY TABLE tmp (id INT) -- */',
   ])('flags %j', (sql) => {
     expect(mayCreateMysqlTemporaryTable(sql)).toBe(true);
   });
@@ -429,6 +431,8 @@ describe('mayCreateMysqlTemporaryTable', () => {
     'SELECT `call`, `execute` FROM `temporary_logs`',
     "SELECT 'it\\'s fine' AS note",
     "SELECT 'it\\'s temporary' AS note",
+    "SET @note = 'it\\'s temporary'",
+    "INSERT INTO notes VALUES ('Don\\'t call, it\\'s late')",
     'UPDATE orders SET note = "don\\"t call" WHERE id = 1',
     "SELECT 'unterminated",
     'SELECT 1 -- temporary call execute',
