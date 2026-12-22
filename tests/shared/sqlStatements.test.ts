@@ -486,3 +486,69 @@ describe('redactSqlSecrets on long and nested text', () => {
     expect(masked).toContain("x = 'kept'");
   });
 });
+
+describe('redactSqlSecrets behind other quoting, lists and prefixes', () => {
+  it('judges each MySQL reading of the quotes on its own', () => {
+    const sql = "SELECT * FROM t WHERE name = 'it\\'s' AND session_id = 'hunter2'";
+    expect(redactSqlSecrets(sql, 'mysql')).not.toContain('hunter2');
+  });
+
+  it.each([
+    "SELECT $$don't$$ FROM t WHERE password = 'hunter2'",
+    "SELECT 'it\\'s' FROM t WHERE session_id = 'hunter2'",
+  ])('reads %j from the original text for every engine', (sql) => {
+    expect(redactSqlSecretsOnAnyEngine(sql)).not.toContain('hunter2');
+  });
+
+  it('still masks a value that shows only once an earlier mask removes a comment opener', () => {
+    expect(redactSqlSecretsOnAnyEngine("password = -- 'hunter2'#")).not.toContain('hunter2');
+  });
+
+  it.each(['mysql', 'clickhouse', 'sqlserver', 'postgres'] as const)('masks every item of a long list on %s', (engine) => {
+    for (const prefix of ['', 'N']) {
+      const items = Array.from({ length: 200 }, (_, i) => `${prefix}'hunter${i}x'`).join(',\n  ');
+      expect(redactSqlSecrets(`SELECT * FROM t WHERE session_id IN (${items}) AND name = 'kept'`, engine)).not.toContain('hunter');
+    }
+  });
+
+  it.each([
+    "password NOT IN ('hunter2')",
+    "password NOT IN ('a', 'hunter2')",
+    "password NOT LIKE 'hunter2'",
+    "password not\n ilike 'hunter2'",
+  ])('reads past NOT in %j', (condition) => {
+    expect(redactSqlSecrets(`SELECT * FROM t WHERE ${condition}`)).not.toContain('hunter2');
+  });
+
+  it.each([
+    ['sqlserver', "session_id = N'hunter2'"],
+    ['sqlserver', "jwt IN (N'hunter2')"],
+    ['sqlserver', "jwt NOT IN (N'a', N'hunter2')"],
+    ['sqlserver', "password LIKE N'hunter2'"],
+    ['mysql', "session_id = N'hunter2'"],
+    ['mysql', "session_id = X'hunter2'"],
+    ['mysql', "session_id = b'hunter2'"],
+    ['mysql', "password = _utf8'hunter2'"],
+    ['mysql', "password IN (_utf8mb4 'a', _utf8mb4 'hunter2')"],
+    ['postgres', "session_id = N'hunter2'"],
+    ['clickhouse', "session_id = x'hunter2'"],
+  ] as const)('reads past a string prefix on %s: %j', (engine, condition) => {
+    const sql = `SELECT * FROM t WHERE ${condition}`;
+    expect(redactSqlSecrets(sql, engine)).not.toContain('hunter2');
+    expect(redactSqlSecretsOnAnyEngine(sql)).not.toContain('hunter2');
+  });
+
+  it('keeps prefixed and listed values on ordinary columns', () => {
+    const list = Array.from({ length: 40 }, (_, i) => `N'v${i}'`).join(', ');
+    for (const sql of [
+      `SELECT * FROM t WHERE name IN (${list}) AND author NOT LIKE _utf8'ada' AND code = X'0f'`,
+      "SELECT password FROM t WHERE name NOT IN (N'ada')",
+      "SELECT $$don't$$ FROM t WHERE name = 'ada'",
+      "SELECT 'it\\'s' FROM t WHERE name = 'ada'",
+    ]) {
+      for (const engine of ['mysql', 'sqlserver', 'clickhouse', 'postgres'] as const) {
+        expect(redactSqlSecrets(sql, engine), `${engine}: ${sql}`).toBe(sql);
+      }
+    }
+  });
+});
