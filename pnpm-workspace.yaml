@@ -150,6 +150,11 @@ overrides:
   # (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh); packaging and the MCP client
   # spawn through it.
   "cross-spawn@7": "^7.1.2"
+  # semver range parsing is open to ReDoS (GHSA-rfgr-cjwv-66j6), fixed once per
+  # major. semver 7 ships to users through electron-updater.
+  "semver@5": "^5.7.3"
+  "semver@6": "^6.3.2"
+  "semver@7": "^7.8.6"
   # ws <8.23.0 is vulnerable to memory exhaustion via unbounded pong responses
   # (GHSA-37g9-w4hg-h9qr); ws is bundled into main/preload via devDependencies.
   "ws": "^8.23.1"

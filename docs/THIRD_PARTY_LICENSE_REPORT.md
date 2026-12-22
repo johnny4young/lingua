@@ -3,7 +3,7 @@
 Generated from `pnpm licenses list` across the installed dependency tree plus explicitly packaged external runtime components.
 
 Scope: production dependencies plus explicitly packaged external runtime components.
-Packages reviewed: 139.
+Packages reviewed: 138.
 Policy result: pass.
 
 ## License Summary
@@ -14,7 +14,7 @@ Policy result: pass.
 | `Apache-2.0` | 7 |
 | `BlueOak-1.0.0` | 1 |
 | `BSD-3-Clause` | 3 |
-| `ISC` | 6 |
+| `ISC` | 5 |
 | `MIT` | 119 |
 | `Python-2.0` | 1 |
 | `Unlicense` | 1 |
@@ -166,8 +166,7 @@ Any missing, unreviewed, AGPL/GPL/LGPL/SSPL, commercial, or proprietary license 
 | `safe-buffer` | `5.2.1` | `MIT` | `node_modules/safe-buffer` |
 | `safer-buffer` | `2.1.2` | `MIT` | `node_modules/safer-buffer` |
 | `sax` | `1.6.0` | `BlueOak-1.0.0` | `node_modules/sax` |
-| `semver` | `7.7.4` | `ISC` | `node_modules/semver` |
-| `semver` | `7.8.5` | `ISC` | `node_modules/semver` |
+| `semver` | `7.8.6` | `ISC` | `node_modules/semver` |
 | `split2` | `4.2.0` | `ISC` | `node_modules/split2` |
 | `sql-escaper` | `1.10.3` | `MIT` | `node_modules/sql-escaper` |
 | `ssh2` | `1.17.0` | `MIT` | `node_modules/ssh2` |
