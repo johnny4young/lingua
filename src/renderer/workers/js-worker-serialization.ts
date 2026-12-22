@@ -16,7 +16,8 @@ import {
   serializeRichValue,
 } from '../../shared/richOutput';
 
-const ctx = self as unknown as Worker;
+const workerGlobal = typeof self !== 'undefined' ? self : globalThis;
+const ctx = workerGlobal as unknown as Worker;
 
 /**
  * Snapshot of the worker's globals BEFORE any user
@@ -27,7 +28,7 @@ const ctx = self as unknown as Worker;
  * caught by the static `INTERNAL_JS_SYMBOLS` list defined in
  * `src/shared/scopeSnapshot.ts`.
  */
-const BOOT_TIME_GLOBALS: ReadonlySet<string> = new Set(Object.getOwnPropertyNames(self));
+const BOOT_TIME_GLOBALS: ReadonlySet<string> = new Set(Object.getOwnPropertyNames(workerGlobal));
 
 /** Override console methods to capture output and send to main thread */
 const originalConsole = {
@@ -67,14 +68,14 @@ export function captureJsScope(
   scopeDepth: number | undefined,
   marker: string
 ): ScopeSnapshot {
-  const names = Object.getOwnPropertyNames(self);
+  const names = Object.getOwnPropertyNames(workerGlobal);
   const variables: ScopeVariable[] = [];
   for (const name of names) {
     if (BOOT_TIME_GLOBALS.has(name)) continue;
     if (INTERNAL_JS_SYMBOLS.has(name)) continue;
     let value: unknown;
     try {
-      value = (self as unknown as Record<string, unknown>)[name];
+      value = (workerGlobal as unknown as Record<string, unknown>)[name];
     } catch (err) {
       variables.push({
         name,
@@ -151,73 +152,274 @@ export function serializeJsWorkerValues(args: unknown[], marker: string): string
   });
 }
 
-function toJsonStructuredValue(value: unknown, seen: WeakSet<object> = new WeakSet()): unknown {
-  if (value === null) return null;
-  if (typeof value === 'string' || typeof value === 'boolean') {
+const DROP_LEAF = Symbol('drop-leaf');
+const ABORT_VALUE = Symbol('abort-value');
+const MAX_STRUCTURED_FALLBACK_DEPTH = 64;
+const MAX_STRUCTURED_FALLBACK_NODES = 100_000;
+
+function isPlainObject(value: object): boolean {
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === null || proto === Object.prototype;
+  } catch {
+    return false;
+  }
+}
+
+function setSafeOwnProperty(target: Record<string, unknown>, key: string, value: unknown): void {
+  if (key === '__proto__') {
+    Object.defineProperty(target, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  } else {
+    target[key] = value;
+  }
+}
+
+function cloneStandardTypedArray(
+  value: ArrayBufferView,
+  state: { nodes: number }
+): ArrayBufferView | typeof DROP_LEAF | typeof ABORT_VALUE {
+  try {
+    const typed =
+      value instanceof Uint8Array ||
+      value instanceof Int8Array ||
+      value instanceof Uint8ClampedArray ||
+      value instanceof Uint16Array ||
+      value instanceof Int16Array ||
+      value instanceof Uint32Array ||
+      value instanceof Int32Array ||
+      value instanceof Float32Array ||
+      value instanceof Float64Array ||
+      value instanceof BigInt64Array ||
+      value instanceof BigUint64Array
+        ? value
+        : null;
+    if (typed === null) return DROP_LEAF;
+    const len = typed.length;
+    if (len > MAX_STRUCTURED_FALLBACK_NODES - state.nodes) return ABORT_VALUE;
+    state.nodes += len;
+    if (typed instanceof Uint8Array) return new Uint8Array(typed);
+    if (typed instanceof Int8Array) return new Int8Array(typed);
+    if (typed instanceof Uint8ClampedArray) return new Uint8ClampedArray(typed);
+    if (typed instanceof Uint16Array) return new Uint16Array(typed);
+    if (typed instanceof Int16Array) return new Int16Array(typed);
+    if (typed instanceof Uint32Array) return new Uint32Array(typed);
+    if (typed instanceof Int32Array) return new Int32Array(typed);
+    if (typed instanceof Float32Array) return new Float32Array(typed);
+    if (typed instanceof Float64Array) return new Float64Array(typed);
+    if (typed instanceof BigInt64Array) return new BigInt64Array(typed);
+    return new BigUint64Array(typed);
+  } catch {
+    return DROP_LEAF;
+  }
+}
+
+function cloneStructuredFallback(
+  value: unknown,
+  depth: number,
+  state: { seen: WeakSet<object>; nodes: number }
+): unknown {
+  state.nodes += 1;
+  if (state.nodes > MAX_STRUCTURED_FALLBACK_NODES) return ABORT_VALUE;
+
+  if (value === null || value === undefined) return value;
+  const kind = typeof value;
+  if (kind === 'string' || kind === 'boolean' || kind === 'number' || kind === 'bigint') {
     return value;
   }
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? value : null;
-  }
-  if (
-    value === undefined ||
-    typeof value === 'function' ||
-    typeof value === 'symbol' ||
-    typeof value === 'bigint'
-  ) {
-    return undefined;
-  }
-  if (typeof value !== 'object') return undefined;
-  if (value instanceof Date) {
-    return Number.isNaN(value.getTime()) ? null : value.toISOString();
-  }
-  if (seen.has(value)) return undefined;
-  seen.add(value);
-  try {
-    if (Array.isArray(value)) {
-      return value.map(item => {
-        const next = toJsonStructuredValue(item, seen);
-        return next === undefined ? null : next;
-      });
+  if (kind !== 'object') return DROP_LEAF;
+  if (depth > MAX_STRUCTURED_FALLBACK_DEPTH) return ABORT_VALUE;
+
+  const obj = value as object;
+  if (obj instanceof Date) {
+    try {
+      return new Date(obj.getTime());
+    } catch {
+      return DROP_LEAF;
     }
+  }
+  if (obj instanceof RegExp) {
+    try {
+      return new RegExp(obj.source, obj.flags);
+    } catch {
+      return DROP_LEAF;
+    }
+  }
+  if (obj instanceof ArrayBuffer) {
+    try {
+      const len = obj.byteLength;
+      if (len > MAX_STRUCTURED_FALLBACK_NODES - state.nodes) return ABORT_VALUE;
+      state.nodes += len;
+      return obj.slice(0);
+    } catch {
+      return DROP_LEAF;
+    }
+  }
+  if (ArrayBuffer.isView(obj)) {
+    return cloneStandardTypedArray(obj, state);
+  }
+
+  if (state.seen.has(obj)) return ABORT_VALUE;
+  state.seen.add(obj);
+  try {
+    if (Array.isArray(obj)) {
+      let len: number;
+      try {
+        len = obj.length;
+      } catch {
+        return DROP_LEAF;
+      }
+      if (len > MAX_STRUCTURED_FALLBACK_NODES - state.nodes) return ABORT_VALUE;
+      const out: unknown[] = new Array(len);
+      for (let i = 0; i < len; i += 1) {
+        let item: unknown;
+        try {
+          item = obj[i];
+        } catch {
+          return ABORT_VALUE;
+        }
+        const next = cloneStructuredFallback(item, depth + 1, state);
+        // Abort whole array on uncloneable elements instead of shifting indices.
+        if (next === ABORT_VALUE || next === DROP_LEAF) return ABORT_VALUE;
+        out[i] = next;
+      }
+      return out;
+    }
+    if (obj instanceof Map) {
+      let size: number;
+      let entries: IterableIterator<[unknown, unknown]>;
+      try {
+        size = obj.size;
+        if (size > MAX_STRUCTURED_FALLBACK_NODES - state.nodes) return ABORT_VALUE;
+        entries = obj.entries();
+      } catch {
+        return DROP_LEAF;
+      }
+      const out = new Map<unknown, unknown>();
+      for (const [k, v] of entries) {
+        const nextKey = cloneStructuredFallback(k, depth + 1, state);
+        if (nextKey === ABORT_VALUE) return ABORT_VALUE;
+        if (nextKey === DROP_LEAF) continue;
+        const nextVal = cloneStructuredFallback(v, depth + 1, state);
+        if (nextVal === ABORT_VALUE) return ABORT_VALUE;
+        if (nextVal === DROP_LEAF) continue;
+        out.set(nextKey, nextVal);
+      }
+      return out;
+    }
+    if (obj instanceof Set) {
+      let size: number;
+      let values: IterableIterator<unknown>;
+      try {
+        size = obj.size;
+        if (size > MAX_STRUCTURED_FALLBACK_NODES - state.nodes) return ABORT_VALUE;
+        values = obj.values();
+      } catch {
+        return DROP_LEAF;
+      }
+      const out = new Set<unknown>();
+      for (const item of values) {
+        const next = cloneStructuredFallback(item, depth + 1, state);
+        if (next === ABORT_VALUE) return ABORT_VALUE;
+        if (next !== DROP_LEAF) out.add(next);
+      }
+      return out;
+    }
+    if (!isPlainObject(obj)) return DROP_LEAF;
+
+    let keys: string[];
+    try {
+      keys = Object.keys(obj);
+    } catch {
+      return DROP_LEAF;
+    }
+    if (keys.length > MAX_STRUCTURED_FALLBACK_NODES - state.nodes) return ABORT_VALUE;
     const out: Record<string, unknown> = {};
-    for (const [key, item] of Object.entries(value)) {
-      const next = toJsonStructuredValue(item, seen);
-      if (next !== undefined) out[key] = next;
+    for (const key of keys) {
+      let item: unknown;
+      try {
+        item = (obj as Record<string, unknown>)[key];
+      } catch {
+        continue;
+      }
+      const next = cloneStructuredFallback(item, depth + 1, state);
+      if (next === ABORT_VALUE) return ABORT_VALUE;
+      if (next === DROP_LEAF) continue;
+      setSafeOwnProperty(out, key, next);
     }
     return out;
   } finally {
-    seen.delete(value);
+    state.seen.delete(obj);
   }
 }
 
 /**
- * Resilient structured snapshot for the
- * `captureStructuredResult` channel. `structuredClone` is lossless (Map /
- * Set / Date survive) but ALL-OR-NOTHING: a single non-cloneable leaf (a
- * function / symbol / DOM node) throws `DataCloneError` and would drop the
- * whole payload. The notebook rewriter captures top-level functions /
- * classes into `_sessionDelta`, so a cell that declares a helper function
- * beside serializable data hits this routinely. On a clone failure we fall
- * back to a per-leaf JSON-compatible cascade, which silently drops the
- * non-serializable leaves but keeps every serializable sibling — exactly the
- * JSON-sandbox semantics the renderer's `extractSerializableDelta` enforces,
- * minus the 64 KB display truncation. Circular / BigInt-only values that
- * defeat both tiers degrade to `undefined`, and the caller leaves `structured`
- * unset (string-only result; the renderer falls back to an empty delta).
+ * Isolate cycle tracking and node budgets per top-level property (and per
+ * `sessionDelta` entry) so one oversized or cyclic user binding cannot starve
+ * control metadata or sibling bindings.
  */
+function clonePlainObjectEntriesIsolated(
+  obj: object,
+  ancestors: ReadonlyArray<object>,
+  isolateSessionDelta: boolean
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const keys = Object.keys(obj);
+  for (const key of keys) {
+    let item: unknown;
+    try {
+      item = (obj as Record<string, unknown>)[key];
+    } catch {
+      continue;
+    }
+    if (
+      isolateSessionDelta &&
+      key === 'sessionDelta' &&
+      item !== null &&
+      typeof item === 'object' &&
+      !Array.isArray(item) &&
+      isPlainObject(item)
+    ) {
+      try {
+        setSafeOwnProperty(
+          out,
+          key,
+          clonePlainObjectEntriesIsolated(item, [...ancestors, item], false)
+        );
+      } catch {
+        continue;
+      }
+      continue;
+    }
+    const next = cloneStructuredFallback(item, 1, {
+      seen: new WeakSet<object>(ancestors),
+      nodes: 0,
+    });
+    if (next === DROP_LEAF || next === ABORT_VALUE) continue;
+    setSafeOwnProperty(out, key, next);
+  }
+  return out;
+}
+
+/** Snapshot a worker result with `structuredClone`, falling back per leaf on `DataCloneError`. */
 export function safeJsWorkerStructuredResult(value: unknown): unknown {
   try {
     return structuredClone(value);
   } catch {
-    // The JSON fallback walks user-controlled values, and `Object.entries`
-    // invokes getters — a throwing getter or exotic proxy must NOT break an
-    // otherwise-clean run (the sibling scope-snapshot capture guards the same
-    // way: "capture failures must not break the run"). Degrade to `undefined`
-    // so the result stays string-only and the renderer falls back to an empty
-    // delta, exactly as for a value that defeats both tiers.
+    // Guard getter/proxy throws so capture failures never break an otherwise-clean run.
     try {
-      return toJsonStructuredValue(value);
+      const cloned =
+        value !== null && typeof value === 'object' && !Array.isArray(value) && isPlainObject(value)
+          ? clonePlainObjectEntriesIsolated(value, [value], true)
+          : cloneStructuredFallback(value, 0, { seen: new WeakSet(), nodes: 0 });
+      if (cloned === DROP_LEAF || cloned === ABORT_VALUE) return undefined;
+      // Validate postMessage cloneability while returning the current-realm copy.
+      structuredClone(cloned);
+      return cloned;
     } catch {
       return undefined;
     }

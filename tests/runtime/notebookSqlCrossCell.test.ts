@@ -258,7 +258,7 @@ describe('Notebook SQL cross-cell variables', () => {
     });
     expect(getNotebookSessionSnapshotForTests('tab-rename')).toEqual({ old_rows: [{ n: 7 }] });
 
-    // JS cell receives `const old_rows = [{"n":7}];` in its composed program
+    // JS cell receives `let old_rows = [{"n":7}];` in its composed program
     mockRunnerExecute.mockResolvedValue({
       structuredResult: {
         stdout: ['7'],
@@ -277,7 +277,7 @@ describe('Notebook SQL cross-cell variables', () => {
       source: 'console.log(old_rows[0].n);',
     });
     expect(jsRes.ok).toBe(true);
-    expect(mockRunnerExecute.mock.calls[0]?.[1]).toContain('const old_rows = [{"n":7}];');
+    expect(mockRunnerExecute.mock.calls[0]?.[1]).toContain('let old_rows = [{"n":7}];');
 
     // Renaming outputVar to `new_rows` evicts `old_rows` from JS sandbox and queues `del old_rows` in Python
     await runNotebookCell({

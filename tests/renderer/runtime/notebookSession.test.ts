@@ -61,6 +61,7 @@ import {
   transpileTypescriptCell,
 } from '../../../src/renderer/runtime/notebookSession';
 import { runnerManager } from '../../../src/renderer/runners';
+import { safeJsWorkerStructuredResult } from '../../../src/renderer/workers/js-worker-serialization';
 import { JS_WORKER_USER_SOURCE } from '../../../src/shared/sourcePosition';
 import {
   claimNotebookRunner,
@@ -272,11 +273,17 @@ describe('rewriteTopLevelDeclarationsForSession', () => {
 });
 
 describe('composeNotebookCellSource', () => {
-  it('emits pull-in `const KEY = <JSON>;` lines for every sandbox key', async () => {
-    const composed = await composeNotebookCellSource('console.log(x);', {
+  it('emits pull-in `let` by default and `const` for keys in constKeys', async () => {
+    const composedLet = await composeNotebookCellSource('console.log(x);', {
       x: 21,
     });
-    expect(composed).toContain('const x = 21;');
+    expect(composedLet).toContain('let x = 21;');
+    const composedConst = await composeNotebookCellSource(
+      'console.log(x);',
+      { x: 21 },
+      new Set(['x'])
+    );
+    expect(composedConst).toContain('const x = 21;');
   });
 
   it('skips sandbox keys that are not valid identifiers', async () => {
@@ -284,14 +291,15 @@ describe('composeNotebookCellSource', () => {
       'not valid': 1,
       ok: 2,
     });
-    expect(composed).toContain('const ok = 2;');
+    expect(composed).toContain('let ok = 2;');
     expect(composed).not.toContain("'not valid'");
   });
 
   it('wraps the user source in an async IIFE that returns sessionDelta', async () => {
     const composed = await composeNotebookCellSource('const x = 1;', {});
     expect(composed).toContain('(async () =>');
-    expect(composed).toContain('return { stdout');
+    expect(composed).toContain('return { thrown:');
+    expect(composed).toContain('stdout: __notebook_console_buffer_stdout');
     expect(composed).toContain('sessionDelta: _sessionDelta');
   });
 
@@ -301,17 +309,16 @@ describe('composeNotebookCellSource', () => {
       sandbox[`k${i}`] = i;
     }
     const composed = await composeNotebookCellSource('void 0;', sandbox);
-    expect(composed).not.toContain(`const k${MAX_NOTEBOOK_SANDBOX_KEYS + 1} =`);
+    expect(composed).not.toContain(`let k${MAX_NOTEBOOK_SANDBOX_KEYS + 1} =`);
   });
 
   it('re-running a cell that re-declares a sandbox key does not throw (regression)', async () => {
     // First run put `x` in the sandbox; the second run of the SAME cell
-    // must not inject `const x = 1;` next to the user's `let x = 1` —
-    // that was a guaranteed `Identifier 'x' has already been declared`
-    // on every second Run.
+    // must not inject a pull-in next to the user's `let x = 1`.
     const source = 'let x = 1;';
     const composed = await composeNotebookCellSource(source, { x: 1 });
-    expect(composed).not.toContain('const x = 1;');
+    expect(composed).not.toContain('  let x = 1;');
+    expect(composed).not.toContain('  const x = 1;');
     const AsyncFunction = Object.getPrototypeOf(async function () {})
       .constructor as new (body: string) => () => Promise<{
       sessionDelta: Record<string, unknown>;
@@ -326,8 +333,8 @@ describe('composeNotebookCellSource', () => {
       z: 3,
     });
     // `y` is declared by the cell → no pull-in; `z` still flows in.
-    expect(composed).not.toContain('const y = 1;');
-    expect(composed).toContain('const z = 3;');
+    expect(composed).not.toContain('let y = 1;');
+    expect(composed).toContain('let z = 3;');
     const AsyncFunction = Object.getPrototypeOf(async function () {})
       .constructor as new (body: string) => () => Promise<{
       sessionDelta: Record<string, unknown>;
@@ -351,12 +358,23 @@ describe('composeNotebookCellSource', () => {
       pending: 'stale',
       keep: 'fresh',
     });
-    expect(composed).not.toContain('const fn = "stale";');
-    expect(composed).not.toContain('const Klass = "stale";');
-    expect(composed).not.toContain('const a = "stale";');
-    expect(composed).not.toContain('const rest = "stale";');
-    expect(composed).not.toContain('const pending = "stale";');
-    expect(composed).toContain('const keep = "fresh";');
+    expect(composed).not.toContain('let fn = "stale";');
+    expect(composed).not.toContain('let Klass = "stale";');
+    expect(composed).not.toContain('let a = "stale";');
+    expect(composed).not.toContain('let rest = "stale";');
+    expect(composed).not.toContain('let pending = "stale";');
+    expect(composed).toContain('let keep = "fresh";');
+  });
+
+  it('skips cyclic sandbox values cleanly without overflowing the stack', async () => {
+    const cyclic: Record<string, unknown> = { a: 1 };
+    cyclic.self = cyclic;
+    const composed = await composeNotebookCellSource('console.log(ok);', {
+      cyclic,
+      ok: 42,
+    });
+    expect(composed).not.toContain('let cyclic =');
+    expect(composed).toContain('let ok = 42;');
   });
 });
 
@@ -849,9 +867,9 @@ describe('runNotebookCell + session manager', () => {
       [3, 'output', 'before'],
       [5, 'error', 'TypeError'],
     ]);
-    // A cell that threw declares nothing for the cells below.
+    // A cell that threw reports no success chips, while preserving bindings created before the throw.
     expect(result.outcome.producedKeys).toEqual([]);
-    expect(getNotebookSessionKeys('tab-throw')).toEqual([]);
+    expect(getNotebookSessionKeys('tab-throw')).toEqual(['prices', 'gone']);
   });
 
   it('settles to an error outcome if runner execution rejects', async () => {
@@ -1193,10 +1211,10 @@ describe('per-line answers', () => {
     const cell = 'const a = 1\nlet b = 2; // note\nfunction f() {}\nvar later;';
     const program = await composeNotebookCellProgram(cell, { prior: 3 });
     const lines = program.source.split('\n');
-    expect(lines[program.userStartLine - 1]).toMatch(/^const a = 1;try \{ _sessionDelta\.a = a;/);
-    expect(lines[program.userStartLine]).toMatch(/^let b = 2;;try .*\/\/ note$/);
-    expect(lines[program.userStartLine + 2]).toBe('var later;');
-    expect(lines[program.userStartLine - 2]).toBe('  const prior = 3;');
+    expect(lines[program.userStartLine - 1]).toMatch(/^const a = 1;__notebook_capture_fns\.push\(/);
+    expect(lines[program.userStartLine]).toMatch(/^let b = 2;;__notebook_capture_fns\.push\(.*\/\/ note$/);
+    expect(lines[program.userStartLine + 2]).toMatch(/^var later;;__notebook_capture_fns\.push\(/);
+    expect(lines[program.userStartLine - 2]).toMatch(/^ {2}let prior = 3; __notebook_inherited_fns\.push\(/);
   });
 
   it('runs a JavaScript cell and answers expressions and console lines on their lines', async () => {
@@ -1386,5 +1404,433 @@ describe('per-line answers', () => {
     expect(result.outcome.answers).toEqual([
       { line: 2, kind: 'error', text: 'Parser Error: syntax error at "FRM"' },
     ]);
+  });
+});
+
+describe('live shared-state capture, constKeys lifecycle, and structured types', () => {
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
+    body: string
+  ) => () => Promise<unknown>;
+
+  function wireLiveJsWorker() {
+    mockExecute.mockImplementation(async (_language: string, code: string) => ({
+      kind: 'ok',
+      stdout: [],
+      stderr: [],
+      executionTime: 1,
+      structuredResult: safeJsWorkerStructuredResult(
+        await new AsyncFunction(`${code}\n//# sourceURL=${JS_WORKER_USER_SOURCE}`)()
+      ),
+    }));
+  }
+
+  beforeEach(() => {
+    resetNotebookSessionsForTests();
+    mockExecute.mockReset();
+    mockExecuteQuery.mockReset();
+  });
+
+  afterEach(() => {
+    resetNotebookSessionsForTests();
+  });
+
+  it('captures post-loop accumulators and same-cell reassignments', async () => {
+    wireLiveJsWorker();
+    const cell1 = await runNotebookCell({
+      tabId: 'tab-accum',
+      language: 'javascript',
+      source: [
+        'let total = 0;',
+        'for (const x of [1, 2, 3]) { total += x; }',
+        'let name = "alice";',
+        'name = name.toUpperCase();',
+      ].join('\n'),
+    });
+    expect(cell1.ok && cell1.outcome.status).toBe('ok');
+    expect(cell1.ok && cell1.outcome.producedKeys).toEqual(['total', 'name']);
+
+    const cell2 = await runNotebookCell({
+      tabId: 'tab-accum',
+      language: 'javascript',
+      source: 'console.log(total, name);',
+    });
+    expect(cell2.ok && cell2.outcome.status).toBe('ok');
+    expect(cell2.ok && cell2.outcome.stdout).toEqual(['6 ALICE']);
+    expect(cell2.ok && cell2.outcome.producedKeys).toEqual([]);
+  });
+
+  it('persists cross-cell mutation of inherited const array and reassignment of inherited let', async () => {
+    wireLiveJsWorker();
+    await runNotebookCell({
+      tabId: 'tab-mutate',
+      language: 'javascript',
+      source: 'const arr = [1];\nlet n = 0;',
+    });
+
+    const cell2 = await runNotebookCell({
+      tabId: 'tab-mutate',
+      language: 'javascript',
+      source: 'arr.push(2);\nn += 1;',
+    });
+    expect(cell2.ok && cell2.outcome.status).toBe('ok');
+    expect(cell2.ok && cell2.outcome.producedKeys).toEqual(['arr', 'n']);
+
+    const cell3 = await runNotebookCell({
+      tabId: 'tab-mutate',
+      language: 'javascript',
+      source: 'console.log(JSON.stringify(arr), n);',
+    });
+    expect(cell3.ok && cell3.outcome.status).toBe('ok');
+    expect(cell3.ok && cell3.outcome.stdout).toEqual(['[1,2] 1']);
+    expect(cell3.ok && cell3.outcome.producedKeys).toEqual([]);
+  });
+
+  it('preserves const immutability, clears constKeys on let redeclaration or SQL outputVar, and never freezes on pre-declaration throw', async () => {
+    wireLiveJsWorker();
+    await runNotebookCell({
+      tabId: 'tab-const-life',
+      language: 'javascript',
+      source: 'const c = 1;\nlet x = 10;',
+    });
+
+    // Reassigning an inherited `const` preserves TypeError.
+    const reassignConst = await runNotebookCell({
+      tabId: 'tab-const-life',
+      language: 'javascript',
+      source: 'c = 2;',
+    });
+    expect(reassignConst.ok && reassignConst.outcome.status).toBe('error');
+    expect(reassignConst.ok && reassignConst.outcome.errorMessage).toMatch(/constant/i);
+
+    // Redeclaring with `let` clears constKeys so subsequent cells can reassign `c`.
+    const redeclLet = await runNotebookCell({
+      tabId: 'tab-const-life',
+      language: 'javascript',
+      source: 'let c = 2;',
+    });
+    expect(redeclLet.ok && redeclLet.outcome.status).toBe('ok');
+    const reassignAfterLet = await runNotebookCell({
+      tabId: 'tab-const-life',
+      language: 'javascript',
+      source: 'c = 3;',
+    });
+    expect(reassignAfterLet.ok && reassignAfterLet.outcome.status).toBe('ok');
+    expect(getNotebookSessionSnapshotForTests('tab-const-life')?.c).toBe(3);
+
+    // Throwing before `const x = 9` must NOT freeze inherited `let x`.
+    const throwBeforeConst = await runNotebookCell({
+      tabId: 'tab-const-life',
+      language: 'javascript',
+      source: 'throw new Error("stop");\nconst x = 9;',
+    });
+    expect(throwBeforeConst.ok && throwBeforeConst.outcome.status).toBe('error');
+    const stillMutable = await runNotebookCell({
+      tabId: 'tab-const-life',
+      language: 'javascript',
+      source: 'x += 5;',
+    });
+    expect(stillMutable.ok && stillMutable.outcome.status).toBe('ok');
+    expect(getNotebookSessionSnapshotForTests('tab-const-life')?.x).toBe(15);
+
+    // SQL outputVar binding over a previously `const` key clears constKeys.
+    await runNotebookCell({
+      tabId: 'tab-const-life',
+      language: 'javascript',
+      source: 'const rows = [1];',
+    });
+    mockExecuteQuery.mockResolvedValueOnce(sqlOutcome({ rows: [{ id: 1 }], rowCount: 1 }));
+    await runNotebookCell({
+      tabId: 'tab-const-life',
+      cellId: 'sql-1',
+      language: 'sql',
+      source: 'SELECT 1 AS id;',
+      outputVar: 'rows',
+    });
+    const mutateSqlRows = await runNotebookCell({
+      tabId: 'tab-const-life',
+      language: 'javascript',
+      source: 'rows = [{ id: 2 }];',
+    });
+    expect(mutateSqlRows.ok && mutateSqlRows.outcome.status).toBe('ok');
+    expect(getNotebookSessionSnapshotForTests('tab-const-life')?.rows).toEqual([{ id: 2 }]);
+  });
+
+  it('persists mutations made before a throw while keeping status error and empty producedKeys', async () => {
+    wireLiveJsWorker();
+    const cell1 = await runNotebookCell({
+      tabId: 'tab-err-mut',
+      language: 'javascript',
+      source: 'let x = 1;\nx = 2;\nthrow new Error("boom");',
+    });
+    expect(cell1.ok).toBe(true);
+    if (!cell1.ok) return;
+    expect(cell1.outcome.status).toBe('error');
+    expect(cell1.outcome.producedKeys).toEqual([]);
+    expect(cell1.outcome.sandboxKeyCount).toBe(1);
+    expect(cell1.outcome.answers).toEqual([
+      { line: 2, kind: 'value', text: '2', type: 'number' },
+      expect.objectContaining({ line: 3, kind: 'error', text: 'Error: boom' }),
+    ]);
+
+    const cell2 = await runNotebookCell({
+      tabId: 'tab-err-mut',
+      language: 'javascript',
+      source: 'console.log(x);',
+    });
+    expect(cell2.ok && cell2.outcome.status).toBe('ok');
+    expect(cell2.ok && cell2.outcome.stdout).toEqual(['2']);
+  });
+
+  it('round-trips Date, Invalid Date, Map, Set, NaN, Infinity, -0, undefined, BigInt, RegExp, TypedArrays, and ArrayBuffer across cells even alongside helper functions', async () => {
+    wireLiveJsWorker();
+    const cell1 = await runNotebookCell({
+      tabId: 'tab-rich',
+      language: 'javascript',
+      source: [
+        'function helper(v) { return v * 2; }',
+        'const d = new Date("2026-06-15T12:00:00.000Z");',
+        'const badDate = new Date(NaN);',
+        'const m = new Map([["a", 1], ["b", 2]]);',
+        'const s = new Set([10, 20]);',
+        'const nanVal = NaN;',
+        'const posInf = Infinity;',
+        'const negInf = -Infinity;',
+        'const negZero = -0;',
+        'let undefVal;',
+        'const big = 9007199254740993123n;',
+        'const re = /foo\\d+/gi;',
+        'const u8 = new Uint8Array([1, 2, 3]);',
+        'const f64 = new Float64Array([1.5, NaN, -0, Infinity]);',
+        'const bi64 = new BigInt64Array([-5n, 9n]);',
+        'const buf = new Uint8Array([4, 5, 6]).buffer;',
+      ].join('\n'),
+    });
+    expect(cell1.ok && cell1.outcome.status).toBe('ok');
+    expect(cell1.ok && cell1.outcome.producedKeys).not.toContain('helper');
+
+    // Cell 2 reads all rich values without touching them — none should appear in producedKeys.
+    const cell2 = await runNotebookCell({
+      tabId: 'tab-rich',
+      language: 'javascript',
+      source: [
+        'const ok = [',
+        '  d instanceof Date && d.toISOString() === "2026-06-15T12:00:00.000Z",',
+        '  badDate instanceof Date && Number.isNaN(badDate.getTime()),',
+        '  m instanceof Map && m.get("a") === 1 && m.get("b") === 2,',
+        '  s instanceof Set && s.has(10) && s.has(20),',
+        '  Number.isNaN(nanVal),',
+        '  posInf === Infinity && negInf === -Infinity,',
+        '  Object.is(negZero, -0),',
+        '  undefVal === undefined,',
+        '  big === 9007199254740993123n,',
+        '  re instanceof RegExp && re.source === "foo\\\\d+" && re.flags === "gi",',
+        '  u8 instanceof Uint8Array && u8[2] === 3,',
+        '  f64 instanceof Float64Array && f64[0] === 1.5 && Number.isNaN(f64[1]) && Object.is(f64[2], -0) && f64[3] === Infinity,',
+        '  bi64 instanceof BigInt64Array && bi64[0] === -5n && bi64[1] === 9n,',
+        '  buf instanceof ArrayBuffer && new Uint8Array(buf)[1] === 5,',
+        '].every(Boolean);',
+        'console.log(String(ok));',
+      ].join('\n'),
+    });
+    expect(cell2.ok && cell2.outcome.status).toBe('ok');
+    expect(cell2.ok && cell2.outcome.stdout).toEqual(['true']);
+    expect(cell2.ok && cell2.outcome.producedKeys).toEqual(['ok']);
+  });
+
+  it('handles 128 inherited keys + 1 new declaration without evicting the new key or marking untouched keys produced', async () => {
+    wireLiveJsWorker();
+    const decls = Array.from({ length: MAX_NOTEBOOK_SANDBOX_KEYS }, (_, i) => `const k${i} = ${i};`).join('\n');
+    const cell1 = await runNotebookCell({
+      tabId: 'tab-cap',
+      language: 'javascript',
+      source: decls,
+    });
+    expect(cell1.ok && cell1.outcome.sandboxKeyCount).toBe(MAX_NOTEBOOK_SANDBOX_KEYS);
+
+    const cell2 = await runNotebookCell({
+      tabId: 'tab-cap',
+      language: 'javascript',
+      source: 'const fresh = 999;',
+    });
+    expect(cell2.ok).toBe(true);
+    if (!cell2.ok) return;
+    expect(cell2.outcome.status).toBe('ok');
+    expect(cell2.outcome.producedKeys).toEqual(['fresh']);
+    expect(cell2.outcome.sandboxKeyCount).toBe(MAX_NOTEBOOK_SANDBOX_KEYS);
+    const snapshot = getNotebookSessionSnapshotForTests('tab-cap');
+    expect(snapshot?.fresh).toBe(999);
+    expect('k0' in (snapshot ?? {})).toBe(false);
+
+    // k0 was evicted from constKeys as well; re-declaring/binding or verifying remaining keys works cleanly.
+    const cell3 = await runNotebookCell({
+      tabId: 'tab-cap',
+      language: 'javascript',
+      source: 'console.log(fresh, k127);',
+    });
+    expect(cell3.ok && cell3.outcome.stdout).toEqual(['999 127']);
+  });
+
+  it('avoids TDZ on user shadowing of Map and Number, supports semicolon-less declarations, and preserves own __proto__ properties', async () => {
+    wireLiveJsWorker();
+    await runNotebookCell({
+      tabId: 'tab-edge',
+      language: 'javascript',
+      source: [
+        'const inheritedMap = new Map([["x", 42]])',
+        'const inheritedNan = NaN',
+        'const protoObj = Object.defineProperty({}, "__proto__", { value: { safe: true }, enumerable: true, writable: true, configurable: true })',
+      ].join('\n'),
+    });
+
+    const cell2 = await runNotebookCell({
+      tabId: 'tab-edge',
+      language: 'javascript',
+      source: [
+        'class Map { tag() { return "user"; } }',
+        'class Number { tag() { return "user"; } }',
+        'const a = 1',
+        'console.log(inheritedMap.get("x"), Object.is(inheritedNan, NaN), Object.prototype.hasOwnProperty.call(protoObj, "__proto__"), protoObj["__proto__"].safe, new Map().tag(), a)',
+      ].join('\n'),
+    });
+    expect(cell2.ok && cell2.outcome.status).toBe('ok');
+    expect(cell2.ok && cell2.outcome.stdout).toEqual(['42 true true true user 1']);
+  });
+
+  it('captures TypeScript enum/namespace cross-cell, allows re-running cells without Identifier errors, and keeps exact error line numbers', async () => {
+    wireLiveJsWorker();
+    const tsCell = await runNotebookCell({
+      tabId: 'tab-ts-live',
+      language: 'typescript',
+      source: 'enum Status { Ready = 1, Done = 2 }\nnamespace Config { export const retries = 3; }',
+    });
+    expect(tsCell.ok && tsCell.outcome.status).toBe('ok');
+
+    // Re-run the exact same TS cell — must not throw Identifier already declared.
+    const rerun = await runNotebookCell({
+      tabId: 'tab-ts-live',
+      language: 'typescript',
+      source: 'enum Status { Ready = 1, Done = 2 }\nnamespace Config { export const retries = 3; }',
+    });
+    expect(rerun.ok && rerun.outcome.status).toBe('ok');
+
+    const readCell = await runNotebookCell({
+      tabId: 'tab-ts-live',
+      language: 'javascript',
+      source: 'const x = 1\nconsole.log(Status.Done, Config.retries)\nthrow new Error("line3")',
+    });
+    expect(readCell.ok).toBe(true);
+    if (!readCell.ok) return;
+    expect(readCell.outcome.status).toBe('error');
+    expect(readCell.outcome.stdout).toEqual(['2 3']);
+    expect(readCell.outcome.answers).toEqual([
+      { line: 2, kind: 'output', text: '2 3' },
+      expect.objectContaining({ line: 3, kind: 'error', text: 'Error: line3' }),
+    ]);
+  });
+
+  it('drops cyclic and exotic values cleanly in extractSerializableDelta', () => {
+    const cyclic: Record<string, unknown> = { a: 1 };
+    cyclic.self = cyclic;
+    class Custom {
+      x = 1;
+    }
+    const safe = extractSerializableDelta({
+      keep: new Date(1000),
+      cyclic,
+      custom: new Custom(),
+      dv: new DataView(new ArrayBuffer(4)),
+      promise: Promise.resolve(1),
+    });
+    expect(Object.keys(safe)).toEqual(['keep']);
+    expect(safe.keep).toBeInstanceOf(Date);
+    expect((safe.keep as Date).getTime()).toBe(1000);
+  });
+
+  it('drops cyclic, oversized sparse arrays, fake builtins, and uncloneable-element arrays whole without losing sibling bindings or thrown errors', async () => {
+    wireLiveJsWorker();
+    const cell1 = await runNotebookCell({
+      tabId: 'tab-hardening',
+      language: 'javascript',
+      source: [
+        'function helper() { return 1; }',
+        'const cyclic = { a: 1 };',
+        'cyclic.self = cyclic;',
+        'const huge = new Array(10_000_000);',
+        'const fakeDate = Object.create(Date.prototype);',
+        'const fakeMap = Object.create(Map.prototype);',
+        'const fakeSet = Object.create(Set.prototype);',
+        'const fakeRe = Object.create(RegExp.prototype);',
+        'const fakeBuf = Object.create(ArrayBuffer.prototype);',
+        'const fakeU8 = Object.create(Uint8Array.prototype);',
+        'const badArr = [() => 1, "second", "third"];',
+        'const withUndef = [1, undefined, 3];',
+        'const ok = 42;',
+        'throw new Error("after-capture");',
+      ].join('\n'),
+    });
+    expect(cell1.ok).toBe(true);
+    if (!cell1.ok) return;
+    expect(cell1.outcome.status).toBe('error');
+    expect(cell1.outcome.errorMessage).toBe('after-capture');
+    expect(cell1.outcome.producedKeys).toEqual([]);
+
+    const snapshot = getNotebookSessionSnapshotForTests('tab-hardening');
+    expect(snapshot).toEqual({ withUndef: [1, undefined, 3], ok: 42 });
+
+    const cell2 = await runNotebookCell({
+      tabId: 'tab-hardening',
+      language: 'javascript',
+      source: 'console.log(ok, withUndef.length, withUndef[1] === undefined, withUndef[2]);',
+    });
+    expect(cell2.ok && cell2.outcome.status).toBe('ok');
+    expect(cell2.ok && cell2.outcome.stdout).toEqual(['42 3 true 3']);
+  });
+
+  it('survives hoisted var Map, TS enum Map, const __nb_Map, and __notebook_pullins collisions on rich pull-ins', async () => {
+    wireLiveJsWorker();
+    await runNotebookCell({
+      tabId: 'tab-shadow-hoist',
+      language: 'javascript',
+      source: 'const m = new Map([["k", 7]]);',
+    });
+
+    const jsShadow = await runNotebookCell({
+      tabId: 'tab-shadow-hoist',
+      language: 'javascript',
+      source: [
+        'var Map = 123;',
+        'const __nb_Map = 99;',
+        'const __notebook_pullins = 5;',
+        'console.log(m.get("k"), Map, __nb_Map, __notebook_pullins);',
+      ].join('\n'),
+    });
+    expect(jsShadow.ok && jsShadow.outcome.status).toBe('ok');
+    expect(jsShadow.ok && jsShadow.outcome.stdout).toEqual(['7 123 99 5']);
+
+    const tsEnumShadow = await runNotebookCell({
+      tabId: 'tab-shadow-hoist',
+      language: 'typescript',
+      source: 'enum Map { A = 1 }\nconsole.log(m.get("k"), Map.A);',
+    });
+    expect(tsEnumShadow.ok && tsEnumShadow.outcome.status).toBe('ok');
+    expect(tsEnumShadow.ok && tsEnumShadow.outcome.stdout).toEqual(['7 1']);
+  });
+
+  it('prevents top-level const __proto__ from mutating _sessionDelta prototype and treats using declarations as const', async () => {
+    wireLiveJsWorker();
+    const protoCell = await runNotebookCell({
+      tabId: 'tab-proto-decl',
+      language: 'javascript',
+      source: 'const __proto__ = { polluted: true };\nconst safe = 7;',
+    });
+    expect(protoCell.ok && protoCell.outcome.status).toBe('ok');
+    expect(protoCell.ok && protoCell.outcome.producedKeys).toEqual(['safe']);
+    const snapshot = getNotebookSessionSnapshotForTests('tab-proto-decl');
+    expect(snapshot).toEqual({ safe: 7 });
+    expect((snapshot as Record<string, unknown> & { polluted?: unknown })?.polluted).toBeUndefined();
+
+    // `using` declarations are treated as const in the rewriter.
+    const rewrittenUsing = await rewriteTopLevelDeclarationsForSession('using res = makeRes();');
+    expect(rewrittenUsing).toContain('__notebook_declared_const.push("res")');
   });
 });
