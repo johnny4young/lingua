@@ -2081,6 +2081,56 @@ describe('HttpWorkspacePanel — held reads beside a run', () => {
     expect(useWorkspaceToolStore.getState().responsesByRequestId.first).toHaveLength(1);
   });
 
+  it('readies a held write at once while a held read waits for a stream', async () => {
+    seed(row('stream', { transport: 'sse', url: 'http://localhost:3000/events' }), row('write', { method: 'POST' }));
+    render(<HttpWorkspacePanel />);
+    await userEvent.click(screen.getByTestId('http-request-editor-send'));
+    await waitFor(() => expect(finish).toHaveLength(1));
+    await act(async () => useHttpOfflineQueue.getState().enqueue('held'));
+    // The replay is already waiting when the write arrives behind it.
+    await act(async () => useHttpOfflineQueue.getState().enqueue('write'));
+    await settle();
+    expect(queued()).toEqual({ held: { ready: false }, write: { ready: true } });
+    expect(useUIStore.getState().statusNotice).toMatchObject({ messageKey: 'httpWorkspace.offline.waiting', values: { count: 1 } });
+    expect(sentUrls()).toEqual(['http://localhost:3000/events']);
+  });
+
+  it.each(['GET', 'POST'] as const)('keeps a held %s when Send is pressed while a chain runs', async (method) => {
+    seed(
+      row('follow', { url: `${API}/{{next}}`, chainRules: { next: 'source-first' } }),
+      row('source', { captures: [{ id: 'cap', source: 'body-json', path: 'next', targetVariable: 'next', enabled: true }] })
+    );
+    useWorkspaceToolStore.getState().updateRequest('held', { method });
+    render(<HttpWorkspacePanel />);
+    await userEvent.click(screen.getByTestId('http-request-editor-send'));
+    await waitFor(() => expect(finish).toHaveLength(1));
+    await act(async () => useHttpOfflineQueue.getState().enqueue('held'));
+    await act(async () => useWorkspaceToolStore.getState().setActiveRequest('held'));
+    fireEvent.keyDown(screen.getByTestId('http-request-editor-url'), { key: 'Enter', metaKey: true, ctrlKey: true });
+    await settle();
+    expect(queued()).toEqual({ held: { ready: method === 'POST' } });
+    expect(sentUrls()).toEqual([`${API}/source`]);
+  });
+
+  it('puts a replayed read back when another send interrupts it, and sends it once after that', async () => {
+    seed(row('other'));
+    useHttpOfflineQueue.getState().enqueue('held');
+    render(<HttpWorkspacePanel />);
+    await waitFor(() => expect(sentUrls()).toEqual([`${API}/held`]));
+    await userEvent.click(screen.getByTestId('http-request-editor-send'));
+    await waitFor(() => expect(finish).toHaveLength(2));
+    await act(async () => finish[0]!(makeResponse({ kind: 'network-error', status: 0 })));
+    await settle();
+    expect(queued()).toEqual({ held: { ready: false } });
+    expect(sentUrls()).toEqual([`${API}/held`, `${API}/other`]);
+    await act(async () => finish[1]!(makeResponse()));
+    await waitFor(() => expect(finish).toHaveLength(3));
+    await act(async () => finish[2]!(makeResponse()));
+    await settle();
+    expect(sentUrls()).toEqual([`${API}/held`, `${API}/other`, `${API}/held`]);
+    expect(queued()).toEqual({});
+  });
+
   it('leaves the read for Send now when Stop ends the wait', async () => {
     seed(row('stream', { transport: 'sse', url: 'http://localhost:3000/events' }));
     render(<HttpWorkspacePanel />);

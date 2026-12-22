@@ -226,7 +226,7 @@ async function confirmOrigin(request: HttpRequestV1, fresh: ReadonlySet<string>)
 // and stops on a cycle or on any response outside 2xx.
 async function sendChain(
   target: HttpRequestV1,
-  force: boolean
+  options: HttpSendOptions | undefined
 ): Promise<ReadonlySet<string> | null> {
   const requests = useWorkspaceToolStore
     .getState()
@@ -241,6 +241,7 @@ async function sendChain(
   const { order, cycle, tooLong } = chainOrder(target.id, requests);
   if (cycle) return stop('httpWorkspace.chain.cycle', { name: requestLabel(target) });
   if (tooLong) return stop('httpWorkspace.chain.tooLong', { name: requestLabel(target) });
+  const force = options?.forceChain === true;
   const environmentId = useWorkspaceToolStore.getState().activeEnvironmentId;
   const latest = (id: string) =>
     latestFor(useWorkspaceToolStore.getState().responsesByRequestId, id, environmentId);
@@ -263,7 +264,7 @@ async function sendChain(
       return stop('httpWorkspace.chain.liveSource', { name: requestLabel(source) });
     }
     if (!(await confirmOrigin(source, fresh))) return null;
-    const response = (await sendHttpRequest(source, { skipChain: true }))?.response;
+    const response = (await sendHttpRequest(source, { ...options, skipChain: true }))?.response;
     // No response, or Stop while it was being recorded, means the user stopped the chain.
     if (!response || httpRunState.chainCancelled) {
       return stop(
@@ -309,7 +310,7 @@ export async function sendHttpRequest(
     httpRunState.chainCancelled = false;
     useHttpRunStore.setState({ chainRunningFor: requestToSend.id });
     try {
-      const fresh = await sendChain(requestToSend, options?.forceChain === true);
+      const fresh = await sendChain(requestToSend, options);
       if (httpRunState.runEpoch !== epoch || !fresh) return null;
       if (!(await confirmOrigin(requestToSend, fresh))) return null;
       if (httpRunState.runEpoch !== epoch || httpRunState.chainCancelled) return null;
@@ -426,6 +427,7 @@ export async function sendHttpRequest(
     });
     // Stopped or superseded: keep the previous response and record nothing.
     if (controller.signal.aborted) {
+      if (controller.signal.reason === 'superseded') options?.onSuperseded?.();
       return null;
     }
 

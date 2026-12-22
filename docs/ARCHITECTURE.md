@@ -1010,7 +1010,9 @@ held reads (GET, HEAD, OPTIONS) send one at a time and writes wait for Send now.
 The drain picks each next entry from the live queue, so one queued while a send
 is pending is not stranded. A held read stays queued while a request, chain,
 pipeline or stream is running, because its send would abort that run or be
-refused; Stop ends the wait and leaves the read for Send now.
+refused; Stop ends the wait and leaves the read for Send now. Held writes are
+ready for Send now as soon as the app is online, and a replayed read that
+another send aborts goes back in the queue.
 
 Variables resolve from three scopes:
 collection (`collectionVariables` in the workspace store), the active
