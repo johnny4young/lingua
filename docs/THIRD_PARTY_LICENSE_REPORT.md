@@ -109,7 +109,7 @@ Any missing, unreviewed, AGPL/GPL/LGPL/SSPL, commercial, or proprietary license 
 | `fs-extra` | `10.1.0` | `MIT` | `node_modules/fs-extra` |
 | `generate-function` | `2.3.1` | `MIT` | `node_modules/generate-function` |
 | `graceful-fs` | `4.2.11` | `ISC` | `node_modules/graceful-fs` |
-| `hono` | `4.13.23` | `MIT` | `node_modules/hono` |
+| `hono` | `4.13.27` | `MIT` | `node_modules/hono` |
 | `http-proxy-agent` | `7.0.2` | `MIT` | `node_modules/http-proxy-agent` |
 | `https-proxy-agent` | `7.0.6` | `MIT` | `node_modules/https-proxy-agent` |
 | `iconv-lite` | `0.7.3` | `MIT` | `node_modules/iconv-lite` |
