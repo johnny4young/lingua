@@ -254,6 +254,42 @@ for (const [engine, url] of [
       }
     });
 
+    it.runIf(engine === 'mysql')('gives no write estimate after CALL or EXECUTE creates a shadowing temporary table', async () => {
+      const scoped = { ...config, connectionId: 'mysql-temp-indirect' };
+      const run = (sql: string) => ok({ type: 'execute', config: scoped, runId: 'scoped-indirect', sql, readWrite: false, window });
+      const estimate = (name: string) => ok<number | null>({ type: 'estimate', config: scoped, sql: `DELETE FROM ${name}` });
+      const name = `${table}_indirect_shadow`;
+      const proc = `${table}_make_temp`;
+      const prep = `${table}_prep_temp`;
+      await run(`DROP PROCEDURE IF EXISTS ${proc}`);
+      await run(`DROP TABLE IF EXISTS ${name}`);
+      await run(`CREATE TABLE ${name} (id INT)`);
+      await run(`INSERT INTO ${name} VALUES (1), (2), (3)`);
+      await run(`CREATE PROCEDURE ${proc}() CREATE TEMPORARY TABLE ${name} (id INT)`);
+      try {
+        // Disconnect after CREATE PROCEDURE because its body contains TEMPORARY.
+        await ok({ type: 'disconnect', connectionId: scoped.connectionId });
+        await run('SELECT 1');
+        expect(await estimate(name)).not.toBeNull();
+        await run(`CALL ${proc}()`);
+        expect(await estimate(name)).toBeNull();
+
+        // A clean session verifies PREPARE (literal string) stays estimable until EXECUTE runs.
+        await ok({ type: 'disconnect', connectionId: scoped.connectionId });
+        await run('SELECT 1');
+        expect(await estimate(name)).not.toBeNull();
+        await run(`PREPARE ${prep} FROM 'CREATE TEMPORARY TABLE ${name} (id INT)'`);
+        expect(await estimate(name)).not.toBeNull();
+        await run(`EXECUTE ${prep}`);
+        expect(await estimate(name)).toBeNull();
+      } finally {
+        await ok({ type: 'disconnect', connectionId: scoped.connectionId });
+        await run(`DROP PROCEDURE IF EXISTS ${proc}`);
+        await run(`DROP TABLE IF EXISTS ${name}`);
+        await ok({ type: 'disconnect', connectionId: scoped.connectionId });
+      }
+    });
+
     it.runIf(engine === 'postgres')('returns null quickly instead of deadlocking when the user transaction holds an exclusive table lock', async () => {
       const parent = `${table}_parent`;
       await ok({ type: 'execute', config, runId: 'lock-begin', sql: 'BEGIN', readWrite: false, window });

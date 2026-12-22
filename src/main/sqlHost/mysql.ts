@@ -7,6 +7,7 @@ import mysql from 'mysql2';
 import type { Connection, ConnectionOptions, FieldPacket, Query } from 'mysql2';
 import type { SqlColumnMetadata } from '../../shared/sqlWorkspace';
 import { EDIT_LOCK_WAIT_S, editDeadline, expectOneRow, wholeRows, type DriverRows, type DriverSession } from '../../shared/sqlDriver';
+import { mayCreateMysqlTemporaryTable } from '../../shared/sqlStatements';
 import { introspectMysql } from './mysqlCatalog';
 import type { HostSessionConfig } from './protocol';
 
@@ -218,7 +219,7 @@ export async function openMysql(config: HostSessionConfig, socket?: () => Duplex
     },
 
     async run(sql, { readWrite }) {
-      madeTemporary ||= /\btemporary\b/i.test(sql);
+      madeTemporary ||= mayCreateMysqlTemporaryTable(sql);
       if (readWrite && config.readOnly) {
         await query(connection, 'SET SESSION TRANSACTION READ WRITE');
         try {
