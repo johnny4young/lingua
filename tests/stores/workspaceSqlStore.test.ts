@@ -441,4 +441,23 @@ describe('useWorkspaceSqlStore', () => {
       expect(state.history).toEqual([]);
     });
   });
+
+  it('breaks lines where the editor shows them, however a query arrives', async () => {
+    const raw = '-- note\rDELETE FROM t\r\n';
+    const shown = '-- note\nDELETE FROM t\r\n';
+    const store = () => useWorkspaceSqlStore.getState();
+    const text = () => store().queries[0]?.query;
+    store().createQuery(createBlankSqlQuery({ id: 'cr', name: 'cr', query: raw }));
+    expect(text()).toBe(shown);
+    store().updateQuery('cr', { name: 'renamed' });
+    store().updateQuery('cr', { query: raw });
+    expect(text()).toBe(shown);
+
+    localStorage.setItem(
+      'lingua-workspace-sql-state',
+      JSON.stringify({ state: { queries: [createBlankSqlQuery({ id: 'cr', name: 'cr', query: raw })] }, version: 1 })
+    );
+    await useWorkspaceSqlStore.persist.rehydrate();
+    expect(text()).toBe(shown);
+  });
 });

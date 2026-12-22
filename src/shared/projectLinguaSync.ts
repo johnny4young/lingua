@@ -769,7 +769,7 @@ export function parseProjectSqlQuery(
   rawSql: string,
   fallbackName: string
 ): ParsedProjectSqlFile | null {
-  const normalized = rawSql.replace(/\r\n/g, '\n');
+  const normalized = rawSql.replace(/\r\n?/g, '\n');
   const lines = normalized.split('\n');
   let index = 0;
   let name = fallbackName;

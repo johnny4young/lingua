@@ -344,6 +344,9 @@ describe('Git-friendly .lingua/ project sync', () => {
       sql: 'SELECT month, SUM(amount) FROM orders GROUP BY 1;',
     });
 
+    // Monaco draws a lone \r as a break, so the text that runs has to break there too.
+    expect(parseProjectSqlQuery('-- report\rSELECT 1;\r\nSELECT 2;\r', 'fallback')?.sql).toBe('-- report\nSELECT 1;\nSELECT 2;');
+
     const used = new Set<string>();
     expect(allocateProjectFileSlug('Monthly Revenue', 'query', used)).toBe('monthly-revenue');
     expect(allocateProjectFileSlug('Monthly Revenue', 'query', used)).toBe('monthly-revenue-2');

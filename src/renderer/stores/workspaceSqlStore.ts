@@ -272,6 +272,9 @@ function findByTableKey<T>(record: Readonly<Record<string, T>>, targetName: stri
   return undefined;
 }
 
+/** Monaco draws a lone `\r` as a line break, so stored text breaks there too, and runs as shown. */
+const asShown = (sql: string): string => sql.replace(/\r(?!\n)/g, '\n');
+
 const maskedQueries = new WeakMap<SqlQueryV1, SqlQueryV1>();
 
 function maskForConnection(sql: string, connectionId: string): string {
@@ -305,7 +308,7 @@ export const useWorkspaceSqlStore = create<WorkspaceSqlState>()(
 
       createQuery: (query) =>
         set((state) => ({
-          queries: [query, ...state.queries],
+          queries: [{ ...query, query: asShown(query.query) }, ...state.queries],
           activeQueryId: query.id,
           openQueryIds: [...state.openQueryIds.filter((id) => id !== query.id), query.id],
         })),
@@ -349,6 +352,7 @@ export const useWorkspaceSqlStore = create<WorkspaceSqlState>()(
             id: existing.id,
             updatedAt: new Date().toISOString(),
           };
+          if (patch.query !== undefined) updated.query = asShown(patch.query);
           // Local text is stored as typed, so a connection's secrets do not come along.
           if (existing.connectionId && !updated.connectionId) {
             updated.query = maskForConnection(updated.query, existing.connectionId);
@@ -635,7 +639,7 @@ export const useWorkspaceSqlStore = create<WorkspaceSqlState>()(
             const safeQueries: SqlQueryV1[] = [];
             for (const raw of p.queries) {
               const parsed = parseSqlQuery(raw);
-              if (parsed !== null) safeQueries.push(parsed);
+              if (parsed !== null) safeQueries.push({ ...parsed, query: asShown(parsed.query) });
             }
             merged.queries = safeQueries;
           }

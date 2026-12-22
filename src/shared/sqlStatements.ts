@@ -35,19 +35,14 @@ interface Dialect {
   clickhouse: boolean;
   /** SQL Server and SQLite read `[name]` as a name, and `#` starts no comment there. */
   brackets?: boolean;
-  /** MySQL ends a line comment at \n only; the others here also end it at \r. */
-  lineFeedOnly?: boolean;
 }
 
 // MySQL's sql_mode decides how quotes end (ANSI_QUOTES, NO_BACKSLASH_ESCAPES), so every reading is checked.
 const MYSQL_DIALECTS: readonly Dialect[] = [
-  { escapes: `'"`, strings: `'"`, dashNeedsSpace: true, clickhouse: false, lineFeedOnly: true },
-  { escapes: "'", strings: `'"`, dashNeedsSpace: true, clickhouse: false, lineFeedOnly: true },
-  { escapes: '', strings: `'"`, dashNeedsSpace: true, clickhouse: false, lineFeedOnly: true },
+  { escapes: `'"`, strings: `'"`, dashNeedsSpace: true, clickhouse: false },
+  { escapes: "'", strings: `'"`, dashNeedsSpace: true, clickhouse: false },
+  { escapes: '', strings: `'"`, dashNeedsSpace: true, clickhouse: false },
 ];
-// Write checks and redaction also end comments at \r, so neither catches less than it did.
-const MYSQL_CR_DIALECTS: readonly Dialect[] = MYSQL_DIALECTS.map((dialect) => ({ ...dialect, lineFeedOnly: false }));
-const MYSQL_WRITE_DIALECTS: readonly Dialect[] = [...MYSQL_DIALECTS, ...MYSQL_CR_DIALECTS];
 const BRACKET_DIALECTS: readonly Dialect[] = [{ escapes: '', strings: "'", dashNeedsSpace: false, clickhouse: false, brackets: true }];
 const CLICKHOUSE_DIALECTS: readonly Dialect[] = [{ escapes: `'"\``, strings: "'", dashNeedsSpace: false, clickhouse: true }];
 
@@ -71,7 +66,7 @@ function dialectToken(sql: string, i: number, dialect: Dialect): DialectToken | 
   }
   if ((ch === '#' && !dialect.brackets) || (ch === '-' && next === '-' && (!dialect.dashNeedsSpace || after === undefined || after <= ' ' || after === '\x7f'))) {
     let end = i + 1;
-    while (end < sql.length && sql[end] !== '\n' && (dialect.lineFeedOnly || sql[end] !== '\r')) end += 1;
+    while (end < sql.length && sql[end] !== '\n' && sql[end] !== '\r') end += 1;
     return { end, closed: true, kind: 'comment' };
   }
   if (ch === '/' && next === '*') {
@@ -108,6 +103,14 @@ function dialectToken(sql: string, i: number, dialect: Dialect): DialectToken | 
   }
   return null;
 }
+
+/** Engines whose servers end a line comment at `\n` only; the rest also end one at a lone `\r`. */
+const LF_ONLY_COMMENTS: ReadonlySet<SqlEngineKind> = new Set(['mysql', 'clickhouse', 'sqlite', 'libsql', 'd1']);
+
+const LONE_CR = /\r(?!\n)/g;
+/** `sql` with each lone `\r` rewritten so a scanner ends line comments where `engine` does. Offsets stay. */
+const asServerReads = (sql: string, engine: SqlEngineKind | undefined): string =>
+  sql.replace(LONE_CR, engine && LF_ONLY_COMMENTS.has(engine) ? ' ' : '\n');
 
 /** Offset where the token that starts at `index` ends, or -1 when it is not a quoted or comment token. */
 export function skipSqlToken(sql: string, index: number, engine?: SqlEngineKind): number {
@@ -210,12 +213,13 @@ function hasCode(sql: string, from: number, to: number, engine?: SqlEngineKind):
 /** Statements in source order; comment-only and empty pieces are dropped. */
 export function splitSqlStatements(sql: string, engine?: SqlEngineKind): SqlStatement[] {
   const statements: SqlStatement[] = [];
+  const read = asServerReads(sql, engine);
   let pieceStart = 0;
   // Lines are counted forward from the previous statement, keeping the split linear.
   let line = 1;
   let lineOffset = 0;
   const close = (pieceEnd: number, end: number) => {
-    if (!hasCode(sql, pieceStart, pieceEnd, engine)) return;
+    if (!hasCode(read, pieceStart, pieceEnd, engine)) return;
     const raw = sql.slice(pieceStart, pieceEnd);
     const leading = raw.length - raw.trimStart().length;
     const start = pieceStart + leading;
@@ -224,7 +228,7 @@ export function splitSqlStatements(sql: string, engine?: SqlEngineKind): SqlStat
   };
   let i = 0;
   while (i < sql.length) {
-    const skipped = skipSqlToken(sql, i, engine);
+    const skipped = skipSqlToken(read, i, engine);
     if (skipped !== -1) {
       i = skipped;
       continue;
@@ -467,7 +471,7 @@ interface DialectScan {
   literals: Array<[number, number]>;
 }
 
-/** MySQL or ClickHouse text as `dialect` reads it, with strings, names and comments blanked. */
+/** MySQL or ClickHouse text under `dialect`, with strings, names and comments blanked. Line comments end at either line break. */
 function dialectScan(sql: string, dialect: Dialect): DialectScan {
   let code = '';
   let statements = 0;
@@ -540,8 +544,9 @@ const MYSQL_ROW_STATEMENT = /^(?:select|with|insert|update|delete|replace)\b/i;
  */
 export function mayCreateMysqlTemporaryTable(sql: string): boolean {
   if (/\/\*M?!/.test(sql)) return true;
+  const text = asServerReads(sql, 'mysql');
   return MYSQL_DIALECTS.some((dialect) => {
-    const { code, unclosed } = dialectScan(sql, dialect);
+    const { code, unclosed } = dialectScan(text, dialect);
     // A row statement cannot run CALL or EXECUTE; another quote reading only exposes its strings.
     return !unclosed && !MYSQL_ROW_STATEMENT.test(code) && MYSQL_TEMP_TABLE_WORD.test(code);
   });
@@ -550,12 +555,18 @@ export function mayCreateMysqlTemporaryTable(sql: string): boolean {
 /** Engines with no read-only session of their own: a read-only connection there runs only statements proven to read. */
 export const provesReadsOnly = (engine: SqlEngineKind | undefined): boolean => engine === 'sqlserver' || engine === 'd1';
 
-/** Whether a statement may write on `engine`: SQL Server, the SQLite family, MySQL and ClickHouse get their own fail-closed checks; Explain on SQL Server plans without running. */
+/** Whether a statement may write on `engine`, read as typed and as the server ends its line comments, so neither hides a write. */
 export function isWriteSqlStatementOn(engine: SqlEngineKind | undefined, statement: string): boolean {
+  const read = asServerReads(statement, engine);
+  return writesAsRead(engine, statement) || (read !== statement && writesAsRead(engine, read));
+}
+
+/** SQL Server, the SQLite family, MySQL and ClickHouse get their own fail-closed checks; Explain on SQL Server plans without running. */
+function writesAsRead(engine: SqlEngineKind | undefined, statement: string): boolean {
   if (engine === 'sqlserver') return !/^\s*explain\s/i.test(statement) && !isSqlServerReadBatch(statement);
   if (engine === 'd1') return isSqliteWrite(statement, true);
   if (engine === 'sqlite' || engine === 'libsql') return isSqliteWrite(statement);
-  const dialects = engine === 'mysql' ? MYSQL_WRITE_DIALECTS : dialectsFor(engine);
+  const dialects = dialectsFor(engine);
   if (dialects) return isDialectWrite(statement, dialects, engine === 'mysql');
   return isWriteSqlStatement(statement);
 }
@@ -586,8 +597,11 @@ const SECRET_LITERAL =
 const COMPARED_COLUMN = /(?:"([^"]+)"|`([^`]+)`|\[([^\]]+)\]|([\w$-]+))\s*(?:=|<>|!=|\blike\s|\bilike\s|\bin\s*\((?:\s*'•••'\s*,)*)\s*$/i;
 const SECRET_COLUMN = /(?:^|_)(password|passwd|pwd|secret|token|apikey|api_key|jwt|bearer|credential|credentials|session|cookie|auth)(?:_|$)/;
 
+/** How far back a literal looks for its column name. */
+const SECRET_LOOKBACK = 200;
+
 function followsSecretColumn(sqlBefore: string): boolean {
-  const match = COMPARED_COLUMN.exec(sqlBefore.slice(-200));
+  const match = COMPARED_COLUMN.exec(sqlBefore.slice(-SECRET_LOOKBACK));
   const name = match?.[1] ?? match?.[2] ?? match?.[3] ?? match?.[4];
   if (!name) return false;
   const column = name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[\s.-]+/g, '_').toLowerCase();
@@ -615,50 +629,81 @@ function maskSecretFragments(text: string): string {
 export const hasMaskedSqlSecret = (sql: string): boolean => sql.includes('•••');
 
 export function redactSqlSecrets(sql: string, engine?: SqlEngineKind): string {
-  // Two passes, one per comment ending: the second can only mask more.
-  if (engine === 'mysql') return maskSecretFragments(redactDialectSecrets(redactDialectSecrets(sql, MYSQL_CR_DIALECTS), MYSQL_DIALECTS));
-  const dialects = engine === 'sqlserver' || engine === 'sqlite' ? BRACKET_DIALECTS : dialectsFor(engine);
-  if (dialects) return maskSecretFragments(redactDialectSecrets(sql, dialects));
-  const secretStatement = SECRET_STATEMENT.test(sqlCodeOnly(sql));
+  const family = engine === 'sqlite' || engine === 'libsql' || engine === 'd1';
+  const dialects = family || engine === 'sqlserver' ? BRACKET_DIALECTS : dialectsFor(engine);
+  // Each ending of a line comment is judged on the original text: a second pass would read the first one's mask.
+  const spans = [...new Set([sql, sql.replace(LONE_CR, ' ')])].flatMap((text) => [
+    ...(dialects ? dialectSecretSpans(text, dialects) : lexerSecretSpans(text)),
+    // libSQL and D1 also keep what the generic lexer finds.
+    ...(engine === 'libsql' || engine === 'd1' ? lexerSecretSpans(text) : []),
+  ]);
+  const merged: Span[] = [];
+  for (const [start, end] of spans.sort((a, b) => a[0] - b[0])) {
+    const open = merged.at(-1);
+    if (open && start < open[1]) open[1] = Math.max(open[1], end);
+    else merged.push([start, end]);
+  }
   let out = '';
+  let at = 0;
+  for (const [start, end] of merged) {
+    out += `${sql.slice(at, start)}'•••'`;
+    at = end;
+  }
+  return maskSecretFragments(out + sql.slice(at));
+}
+
+type Span = [start: number, end: number];
+
+/** The literals to mask, each judged by the masked text before it. */
+function secretSpans(sql: string, literals: readonly Span[], secretStatement: boolean): Span[] {
+  // Only the end of that text is read; keeping all of it made this quadratic.
+  let before = '';
+  let last = 0;
+  return literals.filter(([start, end]) => {
+    before = (before + sql.slice(Math.max(last, start - SECRET_LOOKBACK), start)).slice(-SECRET_LOOKBACK);
+    const token = sql.slice(start, end);
+    const masked = secretStatement || SECRET_LITERAL.test(token) || followsSecretColumn(before);
+    before = (before + (masked ? "'•••'" : token.slice(-SECRET_LOOKBACK))).slice(-SECRET_LOOKBACK);
+    last = end;
+    return masked;
+  });
+}
+
+/** Literals as the generic lexer finds them. */
+function lexerSecretSpans(sql: string): Span[] {
+  const literals: Span[] = [];
   let i = 0;
   while (i < sql.length) {
     const end = skipSqlToken(sql, i);
     if (end === -1) {
-      out += sql[i];
       i += 1;
       continue;
     }
-    const token = sql.slice(i, end);
     const ch = sql[i];
-    const isLiteral = ch === "'" || ch === '$' || ((ch === 'E' || ch === 'e') && sql[i + 1] === "'");
-    out += isLiteral && (secretStatement || SECRET_LITERAL.test(token) || followsSecretColumn(out)) ? "'•••'" : token;
+    if (ch === "'" || ch === '$' || ((ch === 'E' || ch === 'e') && sql[i + 1] === "'")) literals.push([i, end]);
     i = end;
   }
-  return maskSecretFragments(out);
+  return secretSpans(sql, literals, SECRET_STATEMENT.test(sqlCodeOnly(sql)));
 }
 
-/** Masks every span that is a string under any reading of the quotes; an unclosed one masks the rest of the text. */
-function redactDialectSecrets(sql: string, dialects: readonly Dialect[]): string {
+/** Every span that is a string under any reading of the quotes; an unclosed one runs to the end. */
+function dialectSecretSpans(sql: string, dialects: readonly Dialect[]): Span[] {
   const scans = dialects.map((dialect) => dialectScan(sql, dialect));
-  const secretStatement = scans.some((scan) => SECRET_STATEMENT.test(scan.code));
   const inLiteral = new Uint8Array(sql.length);
   for (const scan of scans) for (const [start, end] of scan.literals) inLiteral.fill(1, start, end);
-  let out = '';
+  const literals: Span[] = [];
   let i = 0;
   while (i < sql.length) {
     if (!inLiteral[i]) {
-      out += sql[i];
       i += 1;
       continue;
     }
     let end = i;
     while (end < sql.length && inLiteral[end]) end += 1;
-    const token = sql.slice(i, end);
-    out += secretStatement || SECRET_LITERAL.test(token) || followsSecretColumn(out) ? "'•••'" : token;
+    literals.push([i, end]);
     i = end;
   }
-  return out;
+  return secretSpans(sql, literals, scans.some((scan) => SECRET_STATEMENT.test(scan.code)));
 }
 
 /** `redactSqlSecrets` under every server's quoting rules, for text whose connection is unknown. */
