@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HttpWorkspacePanel } from '../../../src/renderer/components/HttpWorkspace';
-import { _resetHttpRunStateForTests } from '../../../src/renderer/components/HttpWorkspace/HttpWorkspacePanel';
+import { _resetHttpRunStateForTests } from '../../../src/renderer/components/HttpWorkspace/httpWorkspaceRunner';
 import { useExecutionHistoryStore } from '../../../src/renderer/stores/executionHistoryStore';
 import {
   resetWorkspaceToolStoreForTests,
@@ -489,6 +489,117 @@ describe('HttpWorkspacePanel', () => {
     await waitFor(() => expect(screen.getByTestId('http-pipeline-run')).not.toBeNull());
     expect(screen.getByTestId('http-pipeline-passed').getAttribute('data-phase')).toBe('cancelled');
     expect(executeHttpRequestMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('applies settings changed while the panel is unmounted to the next pipeline step', async () => {
+    useSettingsStore.setState({ sensitiveHttpHeaders: ['x-old'], httpAllowPrivateHosts: false });
+    const user = userEvent.setup();
+    const store = useWorkspaceToolStore.getState();
+    const requests = ['set-a', 'set-b'].map((id) => ({
+      ...createBlankHttpRequest({ id, name: id }),
+      url: `https://api.example.com/${id}`,
+    }));
+    store.createRequests(requests);
+    store.createHttpPipeline({
+      version: 1,
+      id: 'pipeline-settings',
+      name: 'Settings flow',
+      steps: requests.map((request) => ({ id: `${request.id}-step`, requestId: request.id, enabled: true })),
+      stopOnFailure: true,
+      createdAt: '2026-08-01T00:00:00.000Z',
+      updatedAt: '2026-08-01T00:00:00.000Z',
+    });
+    let resolveStep1!: (value: HttpResponseV1) => void;
+    executeHttpRequestMock.mockImplementationOnce(() => new Promise((resolve) => { resolveStep1 = resolve; }));
+
+    const first = render(<HttpWorkspacePanel />);
+    await user.click(screen.getByTestId('http-pipeline-open'));
+    await user.click(screen.getByTestId('http-pipeline-run'));
+    await waitFor(() => expect(executeHttpRequestMock).toHaveBeenCalledTimes(1));
+    first.unmount();
+    useSettingsStore.setState({ sensitiveHttpHeaders: ['x-new'], httpAllowPrivateHosts: true });
+    render(<HttpWorkspacePanel />);
+    await act(async () => resolveStep1(makeResponse()));
+
+    await waitFor(() => expect(executeHttpRequestMock).toHaveBeenCalledTimes(2));
+    const sentWith = executeHttpRequestMock.mock.calls.map(([, options]) => options);
+    expect(sentWith[0]).toMatchObject({ userSensitiveHeaders: ['x-old'], allowPrivateHosts: false });
+    expect(sentWith[1]).toMatchObject({ userSensitiveHeaders: ['x-new'], allowPrivateHosts: true });
+  });
+
+  it('shows live stream progress after a remount and ignores a superseded stream', async () => {
+    const user = userEvent.setup();
+    const streams = ['sse-a', 'sse-b'].map((id) => ({
+      ...createBlankHttpRequest({ id, name: id }),
+      transport: 'sse' as const,
+      url: `https://api.example.com/${id}`,
+    }));
+    useWorkspaceToolStore.getState().createRequests(streams);
+    useWorkspaceToolStore.getState().setActiveRequest('sse-a');
+    executeHttpRequestMock.mockImplementation(() => new Promise(() => {}));
+    const emit = (call: number, body: string) =>
+      act(() => executeHttpRequestMock.mock.calls[call]![1].onProgress({ body, sizeBytes: body.length, messageCount: 1, opened: true }));
+
+    const first = render(<HttpWorkspacePanel />);
+    await user.click(screen.getByTestId('http-request-editor-send'));
+    await waitFor(() => expect(executeHttpRequestMock).toHaveBeenCalledTimes(1));
+    first.unmount();
+    render(<HttpWorkspacePanel />);
+    emit(0, 'data: after-remount\n\n');
+    expect(screen.getByText('data: after-remount', { exact: false })).toBeTruthy();
+
+    act(() => useWorkspaceToolStore.getState().setActiveRequest('sse-b'));
+    await user.click(await screen.findByTestId('http-request-editor-send'));
+    await waitFor(() => expect(executeHttpRequestMock).toHaveBeenCalledTimes(2));
+    emit(1, 'data: current\n\n');
+    emit(0, 'data: superseded\n\n');
+    expect(screen.getByText('data: current', { exact: false })).toBeTruthy();
+  });
+
+  it('redacts the settled response and capsule by headers marked sensitive before or during the send', async () => {
+    useSettingsStore.setState({ sensitiveHttpHeaders: ['x-before'] });
+    const user = userEvent.setup();
+    useWorkspaceToolStore.getState().createRequest({
+      ...createBlankHttpRequest({ id: 'redact', name: 'redact' }),
+      url: 'https://api.example.com/redact',
+      headers: [
+        { name: 'x-before', value: 'before-value', enabled: true },
+        { name: 'x-during', value: 'during-value', enabled: true },
+      ],
+    });
+    let settle!: (value: HttpResponseV1) => void;
+    executeHttpRequestMock.mockImplementationOnce(() => new Promise((resolve) => { settle = resolve; }));
+    render(<HttpWorkspacePanel />);
+    await user.click(screen.getByTestId('http-request-editor-send'));
+    await waitFor(() => expect(executeHttpRequestMock).toHaveBeenCalledTimes(1));
+    act(() => useSettingsStore.setState({ sensitiveHttpHeaders: ['x-during'] }));
+    // The client already redacted the headers that were sensitive when the request went out.
+    await act(async () =>
+      settle(makeResponse({
+        headers: [
+          { name: 'x-before', value: '<redacted>', redacted: true },
+          { name: 'X-During', value: 'returned-value', redacted: false },
+          { name: 'x-plain', value: 'plain-value', redacted: false },
+        ],
+        redactedHeaders: ['x-before'],
+      }))
+    );
+
+    await waitFor(() => expect(useExecutionHistoryStore.getState().latestCapsule()).toBeTruthy());
+    expect(useWorkspaceToolStore.getState().responsesByRequestId.redact?.[0]).toMatchObject({
+      headers: [
+        { name: 'x-before', value: '<redacted>', redacted: true },
+        { name: 'X-During', value: '<redacted>', redacted: true },
+        { name: 'x-plain', value: 'plain-value', redacted: false },
+      ],
+      redactedHeaders: ['x-before', 'x-during'],
+    });
+    const stored = localStorage.getItem('lingua-workspace-tool-state');
+    expect(stored).toContain('plain-value');
+    expect(stored).not.toContain('returned-value');
+    const capsule = JSON.stringify(useExecutionHistoryStore.getState().latestCapsule());
+    expect(capsule).toContain('x-during');
+    expect(capsule).not.toMatch(/before-value|during-value/);
   });
 
   it('records an HTTP response capsule as the latest exportable capsule', async () => {
@@ -1392,6 +1503,41 @@ describe('HttpWorkspacePanel — variable scopes', () => {
     expect(JSON.stringify(useWorkspaceToolStore.getState().environments.find((env) => env.id === 'prod'))).not.toContain('stg-secret');
     await waitFor(() => expect(document.activeElement?.getAttribute('type')).toBe('password'));
     expect(screen.getByTestId('http-environment-manager')).toBeTruthy();
+  });
+
+  it('opens the variable to fill in from a notice clicked while unmounted, then moves to the next one', async () => {
+    twoEnvironments();
+    useWorkspaceToolStore.getState().createRequest({
+      ...createBlankHttpRequest({ id: 'h1', now: NOW }),
+      url: 'https://api.example.com/repos',
+      headers: [{ name: 'Authorization', value: 'Bearer {{token}}', enabled: true }],
+    });
+    useWorkspaceToolStore.setState((state) => ({ environments: [...state.environments, envOf('qa', 'qa', [])] }));
+    const addFromNotice = async (env: string) => {
+      await waitFor(() => expect(useUIStore.getState().statusNotice?.actions?.[0]?.labelValues).toEqual({ env }));
+      return useUIStore.getState().statusNotice!.actions![0]!.onClick;
+    };
+    const user = userEvent.setup();
+    const first = render(<HttpWorkspacePanel />);
+    await user.click(screen.getByTestId('http-request-editor-send'));
+    const addToProd = await addFromNotice('prod');
+    first.unmount();
+    addToProd();
+    const second = render(<HttpWorkspacePanel />);
+    expect(await screen.findByDisplayValue('prod')).toBeTruthy();
+    await waitFor(() => expect(document.activeElement?.getAttribute('type')).toBe('password'));
+
+    // The notice row sits above the open manager, so its action can point it at another environment.
+    act(() => useWorkspaceToolStore.getState().setActiveEnvironment('qa'));
+    fireEvent.click(screen.getByTestId('http-request-editor-send'));
+    const addToQa = await addFromNotice('qa');
+    act(() => addToQa());
+    expect(await screen.findByDisplayValue('qa')).toBeTruthy();
+
+    // A handled request must not reopen the manager on the next mount.
+    second.unmount();
+    render(<HttpWorkspacePanel />);
+    expect(screen.queryByTestId('http-environment-manager')).toBeNull();
   });
 });
 

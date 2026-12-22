@@ -7,7 +7,7 @@
  */
 
 import { isBaselineSensitiveHttpHeader } from './httpSensitiveHeaders';
-import type { HttpRequestAuth, HttpRequestV1 } from './httpWorkspaceSchema';
+import type { HttpRequestAuth, HttpRequestV1, HttpResponseV1 } from './httpWorkspaceSchema';
 
 /**
  * Decide whether a header name is sensitive. Matching is case-insensitive and
@@ -27,6 +27,22 @@ export function isHeaderSensitive(
     if (allow.toLowerCase().trim() === normalizedName) return true;
   }
   return false;
+}
+
+/** Replaces the values of sensitive response headers; rows already redacted stay so. */
+export function redactResponseHeaders(
+  headers: HttpResponseV1['headers'],
+  userAllowlist: readonly string[]
+): Pick<HttpResponseV1, 'headers' | 'redactedHeaders'> {
+  const redacted = headers.map((header) =>
+    header.redacted || isHeaderSensitive(header.name, userAllowlist)
+      ? { ...header, value: '<redacted>', redacted: true }
+      : header
+  );
+  return {
+    headers: redacted,
+    redactedHeaders: redacted.filter((header) => header.redacted).map((header) => header.name.toLowerCase()),
+  };
 }
 
 /** UTF-8-safe base64 for Basic auth; `btoa` alone only accepts Latin-1. */
