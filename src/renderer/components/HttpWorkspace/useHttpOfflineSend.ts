@@ -8,6 +8,7 @@ import { useWorkspaceToolStore } from '../../stores/workspaceToolStore';
 import { isLocalNetworkHostname } from '../../utils/loopbackHost';
 import type { HttpSendQueue } from './HttpSendButton';
 import { scopedEnvironmentFor, type HttpSendOptions } from './httpScopes';
+import { isHttpRunActive, nextHttpRunEnd } from './httpWorkspaceRunner';
 
 /** Whether an HTTP request needs the internet: false for local and private hosts, which answer offline too. */
 function needsInternet(request: HttpRequestV1): boolean {
@@ -85,6 +86,11 @@ export function useHttpOfflineSend(send: (request: HttpRequestV1, options?: Http
           if (!request) {
             queue.remove(requestId);
           } else if (sendsByItselfOnline(request.method)) {
+            // A send now would abort the run in flight or be refused by a chain; the entry stays queued until it can go out.
+            if (isHttpRunActive()) {
+              await nextHttpRunEnd();
+              continue;
+            }
             const forceChain = queue.queued[requestId]?.forceChain === true;
             queue.remove(requestId);
             // One at a time: a new send aborts the one in flight.

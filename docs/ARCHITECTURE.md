@@ -1008,7 +1008,9 @@ transports and pipelines never queue. Whenever the app is online with held
 entries, including when the HTTP tab opens after the connection came back,
 held reads (GET, HEAD, OPTIONS) send one at a time and writes wait for Send now.
 The drain picks each next entry from the live queue, so one queued while a send
-is pending is not stranded.
+is pending is not stranded. A held read stays queued while a request, chain,
+pipeline or stream is running, because its send would abort that run or be
+refused; Stop ends the wait and leaves the read for Send now.
 
 Variables resolve from three scopes:
 collection (`collectionVariables` in the workspace store), the active

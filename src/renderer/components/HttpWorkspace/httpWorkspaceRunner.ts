@@ -97,6 +97,24 @@ const httpRunState: {
   confirm: null,
 };
 
+export function isHttpRunActive(): boolean {
+  return httpRunState.abort !== null || httpRunState.chainLock || httpRunState.pipelineRunning;
+}
+
+const runWaiters = new Set<() => void>();
+
+/** Resolves when a request, chain or pipeline ends, or Stop is pressed. Another may be running by then, so check again. */
+export function nextHttpRunEnd(): Promise<void> {
+  return new Promise((resolve) => {
+    runWaiters.add(resolve);
+  });
+}
+
+function wakeRunWaiters(): void {
+  for (const wake of runWaiters) wake();
+  runWaiters.clear();
+}
+
 // Upserts captures into the active environment, read live so a switch during the send never writes to a stale one.
 // A variable that looks like a credential is created secret.
 function applyCapturesToActiveEnvironment(
@@ -278,6 +296,7 @@ export async function sendHttpRequest(
       if (httpRunState.runEpoch === epoch) {
         httpRunState.chainLock = false;
         useHttpRunStore.setState({ chainRunningFor: null });
+        wakeRunWaiters();
       }
     }
     // Something else may have started this request while its sources went out.
@@ -489,6 +508,7 @@ export async function sendHttpRequest(
     if (httpRunState.abort === controller) {
       httpRunState.abort = null;
       useWorkspaceToolStore.getState().setExecutingRequestId(null);
+      wakeRunWaiters();
     }
   }
 }
@@ -514,6 +534,7 @@ export function stopHttpExecution(): void {
   }
   httpRunState.abort?.abort('cancelled');
   useHttpRunStore.setState({ livePreview: null });
+  wakeRunWaiters();
 }
 
 export async function runHttpPipeline(pipeline: HttpPipelineV1): Promise<void> {
@@ -624,6 +645,7 @@ export async function runHttpPipeline(pipeline: HttpPipelineV1): Promise<void> {
   } finally {
     if (httpRunState.runEpoch === epoch) {
       httpRunState.pipelineRunning = false;
+      wakeRunWaiters();
     }
   }
 }
@@ -641,4 +663,5 @@ export function _resetHttpRunStateForTests(): void {
   httpRunState.pipelineRunning = false;
   httpRunState.chainLock = false;
   useHttpRunStore.setState(IDLE_VIEW);
+  wakeRunWaiters();
 }

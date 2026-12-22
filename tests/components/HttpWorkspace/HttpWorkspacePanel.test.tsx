@@ -14,6 +14,7 @@ import { useLicenseStore } from '../../../src/renderer/stores/licenseStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../src/renderer/stores/settingsStore';
 import { useAnnouncerStore } from '../../../src/renderer/stores/announcerStore';
+import { useHttpOfflineQueue } from '../../../src/renderer/stores/httpOfflineQueueStore';
 import { useUIStore } from '../../../src/renderer/stores/uiStore';
 import {
   createBlankHttpRequest,
@@ -1865,6 +1866,124 @@ describe('HttpWorkspacePanel — chain tags', () => {
     });
   });
 
+});
+
+describe('HttpWorkspacePanel — held reads beside a run', () => {
+  const NOW = '2026-10-25T00:00:00.000Z';
+  const API = 'https://api.example.com';
+  const row = (id: string, overrides: Partial<ReturnType<typeof createBlankHttpRequest>> = {}) => ({
+    ...createBlankHttpRequest({ id, now: NOW }),
+    name: id,
+    url: `${API}/${id}`,
+    ...overrides,
+  });
+  const sentUrls = () => executeHttpRequestMock.mock.calls.map((call) => (call[0] as { url: string }).url);
+  const queued = () => useHttpOfflineQueue.getState().queued;
+  const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  let finish: Array<(response: HttpResponseV1) => void>;
+
+  beforeEach(() => {
+    _resetHttpRunStateForTests();
+    localStorage.clear();
+    resetWorkspaceToolStoreForTests();
+    useHttpOfflineQueue.setState({ queued: {} });
+    useUIStore.setState({ statusNotice: null });
+    finish = [];
+    executeHttpRequestMock.mockReset();
+    executeHttpRequestMock.mockImplementation(() => new Promise((resolve) => { finish.push(resolve); }));
+  });
+
+  afterEach(() => {
+    _resetHttpRunStateForTests();
+    useHttpOfflineQueue.setState({ queued: {} });
+  });
+
+  function seed(active: ReturnType<typeof row>, ...others: Array<ReturnType<typeof row>>) {
+    useWorkspaceToolStore.setState({ requests: [active, ...others, row('held')], activeRequestId: active.id });
+  }
+  /** Holds a read while something runs: it must stay queued and leave the run alone, then go out once the run ends. */
+  async function waitsFor(end: () => void | Promise<void>, before: string[], after: string[] = []) {
+    await act(async () => useHttpOfflineQueue.getState().enqueue('held'));
+    await settle();
+    expect(sentUrls()).toEqual(before);
+    expect(queued()).toEqual({ held: { ready: false } });
+    expect(executeHttpRequestMock.mock.calls.at(-1)![1].signal.aborted).toBe(false);
+    await act(async () => { await end(); });
+    await settle();
+    expect(sentUrls()).toEqual([...before, ...after, `${API}/held`]);
+    expect(queued()).toEqual({});
+  }
+
+  it('waits for a localhost stream', async () => {
+    seed(row('stream', { transport: 'sse', url: 'http://localhost:3000/events' }));
+    render(<HttpWorkspacePanel />);
+    await userEvent.click(screen.getByTestId('http-request-editor-send'));
+    await waitFor(() => expect(finish).toHaveLength(1));
+    await waitsFor(() => finish[0]!(makeResponse({ transport: 'sse' })), ['http://localhost:3000/events']);
+  });
+
+  it('waits for every step of a pipeline', async () => {
+    seed(row('one'), row('two'));
+    useWorkspaceToolStore.getState().createHttpPipeline({
+      version: 1,
+      id: 'pipe',
+      name: 'Pipe',
+      steps: ['one', 'two'].map((id) => ({ id: `${id}-step`, requestId: id, enabled: true })),
+      stopOnFailure: true,
+      createdAt: NOW,
+      updatedAt: NOW,
+    });
+    render(<HttpWorkspacePanel />);
+    await userEvent.click(screen.getByTestId('http-pipeline-open'));
+    await userEvent.click(screen.getByTestId('http-pipeline-run'));
+    await waitFor(() => expect(finish).toHaveLength(1));
+    await waitsFor(
+      async () => {
+        finish[0]!(makeResponse());
+        await waitFor(() => expect(finish).toHaveLength(2));
+        finish[1]!(makeResponse());
+      },
+      [`${API}/one`],
+      [`${API}/two`]
+    );
+  });
+
+  it('waits for a chain that asks about its host', async () => {
+    seed(
+      row('follow', { url: '{{nextBase}}/items', chainRules: { nextBase: 'source-first' } }),
+      row('source', { captures: [{ id: 'cap', source: 'body-json', path: 'next', targetVariable: 'nextBase', enabled: true }] })
+    );
+    render(<HttpWorkspacePanel />);
+    await userEvent.click(screen.getByTestId('http-request-editor-send'));
+    await waitFor(() => expect(finish).toHaveLength(1));
+    finish[0]!(makeResponse({ body: JSON.stringify({ next: 'https://other.example' }) }));
+    await waitFor(() => expect(useUIStore.getState().statusNotice?.messageKey).toBe('httpWorkspace.chain.confirm'));
+    await waitsFor(() => useUIStore.getState().dismissStatusNotice('manual'), [`${API}/source`]);
+  });
+
+  it('waits for the read a replay was sending before a tab switch', async () => {
+    seed(row('first'));
+    useHttpOfflineQueue.getState().enqueue('first');
+    const before = render(<HttpWorkspacePanel />);
+    await waitFor(() => expect(finish).toHaveLength(1));
+    before.unmount();
+    render(<HttpWorkspacePanel />);
+    await waitsFor(() => finish[0]!(makeResponse()), [`${API}/first`]);
+    expect(useWorkspaceToolStore.getState().responsesByRequestId.first).toHaveLength(1);
+  });
+
+  it('leaves the read for Send now when Stop ends the wait', async () => {
+    seed(row('stream', { transport: 'sse', url: 'http://localhost:3000/events' }));
+    render(<HttpWorkspacePanel />);
+    await userEvent.click(screen.getByTestId('http-request-editor-send'));
+    await waitFor(() => expect(finish).toHaveLength(1));
+    await act(async () => useHttpOfflineQueue.getState().enqueue('held'));
+    // The stream never settles here, so only Stop can end the wait.
+    await userEvent.click(screen.getByTestId('http-request-editor-stop'));
+    await waitFor(() => expect(queued()).toEqual({ held: { ready: true } }));
+    expect(sentUrls()).toEqual(['http://localhost:3000/events']);
+    expect(useUIStore.getState().statusNotice).toMatchObject({ messageKey: 'httpWorkspace.offline.waiting', values: { count: 1 } });
+  });
 });
 
 describe('HttpWorkspacePanel — snapshot assertions', () => {
