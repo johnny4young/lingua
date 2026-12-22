@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
 const mockShowMessageBox = vi.fn(async () => ({ response: 1 }));
-const mockFromWebContents = vi.fn(() => ({ id: 1 }));
+const mockFromWebContents = vi.fn<() => { id: number } | null>(() => ({ id: 1 }));
 
 vi.mock('electron', () => ({
   ipcMain: {

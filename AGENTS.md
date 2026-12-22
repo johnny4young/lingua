@@ -152,9 +152,9 @@ and any blocked validation rather than claiming an unavailable tool ran.
   `pnpm run typecheck:tests` (`tsc --noEmit -p tsconfig.test.json`, also a
   CI step). Prove the lock by temporarily breaking the type and confirming
   the gate goes red. Do not widen `tsconfig.test.json` to all of `tests/**`
-  — most test files were never type-checked and carry pre-existing
-  strictness errors; add only files that are meant to be compile gates and
-  already type-check clean. The first such guard lives in
+  at once — widen it one directory per change, fixing strictness errors
+  rather than silencing them (see the header comment in `tsconfig.test.json`
+  for the current directory list and rules). The first compile guard lives in
   `tests/main/projectCapabilitiesBrand.test.ts`; `pnpm test` alone does
   not enforce it, which is why `typecheck:tests` is on the list above.
 - Web builds: `pnpm run build:web`. Desktop dev: `pnpm run dev:desktop`.

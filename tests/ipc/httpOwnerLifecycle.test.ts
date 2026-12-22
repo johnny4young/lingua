@@ -174,17 +174,18 @@ describe('HTTP IPC owner lifecycle', () => {
 
   it('ignores late onProgress emissions after http:execute settles', async () => {
     const sender = new FakeSender();
-    let capturedProgress: ((progress: {
+    type ProgressHandler = (progress: {
       body: string;
       sizeBytes: number;
       messageCount: number;
       opened: boolean;
       appended?: string;
-    }) => void) | null = null;
+    }) => void;
+    const captured: { progress: ProgressHandler | null } = { progress: null };
     proxy.executeWs.mockImplementation(async (_request, proxyOptions: {
-      onProgress: typeof capturedProgress;
+      onProgress: ProgressHandler | null;
     }) => {
-      capturedProgress = proxyOptions.onProgress;
+      captured.progress = proxyOptions.onProgress;
       return { kind: 'network-error', errorMessage: 'Request cancelled' };
     });
     const wsRequest = {
@@ -195,7 +196,10 @@ describe('HTTP IPC owner lifecycle', () => {
     await handlers.get('http:execute')?.({ sender }, 'run-late', wsRequest, { ...options, progress: 'delta' });
     const countBefore = sender.send.mock.calls.length;
 
-    capturedProgress?.({ body: 'late', sizeBytes: 4, messageCount: 1, opened: true, appended: 'late' });
+    if (typeof captured.progress !== 'function') {
+      throw new Error('Expected http:execute to pass an onProgress callback');
+    }
+    captured.progress({ body: 'late', sizeBytes: 4, messageCount: 1, opened: true, appended: 'late' });
     expect(sender.send.mock.calls.length).toBe(countBefore);
   });
 });

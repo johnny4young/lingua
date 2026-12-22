@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   resolveCapabilityPath: vi.fn(),
-  resolveDelveBinary: vi.fn(async () => null),
+  resolveDelveBinary: vi.fn<() => Promise<{ command: string; version: string } | null>>(async () => null),
   resolveRustCompiler: vi.fn(async () => null),
   resolveLldbDapBinary: vi.fn(async () => null),
   goSession: vi.fn(),

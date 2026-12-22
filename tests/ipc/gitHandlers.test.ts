@@ -413,13 +413,17 @@ describe('git IPC approved-scope gate', () => {
     const firstC = watch(client, repoC);
     const secondC = watch(client, repoC);
     await vi.waitFor(() => expect(finishC).toHaveLength(2));
+    const [resolveFirst, resolveSecond] = finishC;
+    if (!resolveFirst || !resolveSecond) {
+      throw new Error('Expected two pending watch resolvers');
+    }
     const disposeFirstC = vi.fn();
     const disposeSecondC = vi.fn();
-    finishC[0]({ dispose: disposeFirstC });
+    resolveFirst({ dispose: disposeFirstC });
     await expect(firstC).resolves.toEqual({ ok: true });
     await expect(unwatch(client, repoC)).resolves.toEqual({ ok: true });
     expect(disposeFirstC).toHaveBeenCalledTimes(1);
-    finishC[1]({ dispose: disposeSecondC });
+    resolveSecond({ dispose: disposeSecondC });
     await expect(secondC).resolves.toEqual({ ok: true });
     expect(disposeSecondC).not.toHaveBeenCalled();
   });
