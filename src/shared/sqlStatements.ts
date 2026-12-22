@@ -35,14 +35,19 @@ interface Dialect {
   clickhouse: boolean;
   /** SQL Server and SQLite read `[name]` as a name, and `#` starts no comment there. */
   brackets?: boolean;
+  /** MySQL ends a line comment at \n only; the others here also end it at \r. */
+  lineFeedOnly?: boolean;
 }
 
 // MySQL's sql_mode decides how quotes end (ANSI_QUOTES, NO_BACKSLASH_ESCAPES), so every reading is checked.
 const MYSQL_DIALECTS: readonly Dialect[] = [
-  { escapes: `'"`, strings: `'"`, dashNeedsSpace: true, clickhouse: false },
-  { escapes: "'", strings: `'"`, dashNeedsSpace: true, clickhouse: false },
-  { escapes: '', strings: `'"`, dashNeedsSpace: true, clickhouse: false },
+  { escapes: `'"`, strings: `'"`, dashNeedsSpace: true, clickhouse: false, lineFeedOnly: true },
+  { escapes: "'", strings: `'"`, dashNeedsSpace: true, clickhouse: false, lineFeedOnly: true },
+  { escapes: '', strings: `'"`, dashNeedsSpace: true, clickhouse: false, lineFeedOnly: true },
 ];
+// Write checks and redaction also end comments at \r, so neither catches less than it did.
+const MYSQL_CR_DIALECTS: readonly Dialect[] = MYSQL_DIALECTS.map((dialect) => ({ ...dialect, lineFeedOnly: false }));
+const MYSQL_WRITE_DIALECTS: readonly Dialect[] = [...MYSQL_DIALECTS, ...MYSQL_CR_DIALECTS];
 const BRACKET_DIALECTS: readonly Dialect[] = [{ escapes: '', strings: "'", dashNeedsSpace: false, clickhouse: false, brackets: true }];
 const CLICKHOUSE_DIALECTS: readonly Dialect[] = [{ escapes: `'"\``, strings: "'", dashNeedsSpace: false, clickhouse: true }];
 
@@ -66,7 +71,7 @@ function dialectToken(sql: string, i: number, dialect: Dialect): DialectToken | 
   }
   if ((ch === '#' && !dialect.brackets) || (ch === '-' && next === '-' && (!dialect.dashNeedsSpace || after === undefined || after <= ' ' || after === '\x7f'))) {
     let end = i + 1;
-    while (end < sql.length && sql[end] !== '\n' && sql[end] !== '\r') end += 1;
+    while (end < sql.length && sql[end] !== '\n' && (dialect.lineFeedOnly || sql[end] !== '\r')) end += 1;
     return { end, closed: true, kind: 'comment' };
   }
   if (ch === '/' && next === '*') {
@@ -462,7 +467,7 @@ interface DialectScan {
   literals: Array<[number, number]>;
 }
 
-/** MySQL or ClickHouse text as that server reads it, with strings, names and comments blanked. Line comments end at either line break, which shows more code, never less. */
+/** MySQL or ClickHouse text as `dialect` reads it, with strings, names and comments blanked. */
 function dialectScan(sql: string, dialect: Dialect): DialectScan {
   let code = '';
   let statements = 0;
@@ -535,10 +540,8 @@ const MYSQL_ROW_STATEMENT = /^(?:select|with|insert|update|delete|replace)\b/i;
  */
 export function mayCreateMysqlTemporaryTable(sql: string): boolean {
   if (/\/\*M?!/.test(sql)) return true;
-  // MySQL ends a line comment at \n only, so a lone \r must not expose the quotes after it.
-  const text = sql.replace(/\r/g, ' ');
   return MYSQL_DIALECTS.some((dialect) => {
-    const { code, unclosed } = dialectScan(text, dialect);
+    const { code, unclosed } = dialectScan(sql, dialect);
     // A row statement cannot run CALL or EXECUTE; another quote reading only exposes its strings.
     return !unclosed && !MYSQL_ROW_STATEMENT.test(code) && MYSQL_TEMP_TABLE_WORD.test(code);
   });
@@ -552,7 +555,7 @@ export function isWriteSqlStatementOn(engine: SqlEngineKind | undefined, stateme
   if (engine === 'sqlserver') return !/^\s*explain\s/i.test(statement) && !isSqlServerReadBatch(statement);
   if (engine === 'd1') return isSqliteWrite(statement, true);
   if (engine === 'sqlite' || engine === 'libsql') return isSqliteWrite(statement);
-  const dialects = dialectsFor(engine);
+  const dialects = engine === 'mysql' ? MYSQL_WRITE_DIALECTS : dialectsFor(engine);
   if (dialects) return isDialectWrite(statement, dialects, engine === 'mysql');
   return isWriteSqlStatement(statement);
 }
@@ -612,6 +615,8 @@ function maskSecretFragments(text: string): string {
 export const hasMaskedSqlSecret = (sql: string): boolean => sql.includes('•••');
 
 export function redactSqlSecrets(sql: string, engine?: SqlEngineKind): string {
+  // Two passes, one per comment ending: the second can only mask more.
+  if (engine === 'mysql') return maskSecretFragments(redactDialectSecrets(redactDialectSecrets(sql, MYSQL_CR_DIALECTS), MYSQL_DIALECTS));
   const dialects = engine === 'sqlserver' || engine === 'sqlite' ? BRACKET_DIALECTS : dialectsFor(engine);
   if (dialects) return maskSecretFragments(redactDialectSecrets(sql, dialects));
   const secretStatement = SECRET_STATEMENT.test(sqlCodeOnly(sql));

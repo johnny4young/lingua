@@ -441,3 +441,27 @@ describe('mayCreateMysqlTemporaryTable', () => {
     expect(mayCreateMysqlTemporaryTable(sql)).toBe(false);
   });
 });
+
+describe('a lone carriage return in a MySQL line comment', () => {
+  it.each([
+    "SELECT 1 -- x\r/*\n INTO OUTFILE '/tmp/x' -- */",
+    'WITH x AS (SELECT 1) # \r/*\n DELETE FROM t -- */',
+    'SELECT 1 -- x\rDELETE FROM t',
+  ])('asks to confirm the write in %j', (sql) => {
+    expect(isWriteSqlStatementOn('mysql', sql)).toBe(true);
+  });
+
+  it('splits where the server does, and leaves other engines alone', () => {
+    const texts = (sql: string, engine: 'mysql' | 'postgres') => splitSqlStatements(sql, engine).map((s) => s.text);
+    expect(texts('SELECT 1 -- a\r; DELETE FROM t', 'mysql')).toEqual(['SELECT 1 -- a\r; DELETE FROM t']);
+    expect(texts('SELECT 1 -- a\r/*\n; DELETE FROM t -- */', 'mysql')).toHaveLength(2);
+    expect(texts('SELECT 1 -- a\r; DELETE FROM t', 'postgres')).toEqual(['SELECT 1 -- a', 'DELETE FROM t']);
+  });
+
+  it.each([
+    "CREATE USER u -- x\r /*\n IDENTIFIED BY 'hunter2' -- */",
+    "SELECT 1 -- x\r WHERE password = 'hunter2'",
+  ])('masks the secret in %j under either ending', (sql) => {
+    expect(redactSqlSecrets(sql, 'mysql')).not.toContain('hunter2');
+  });
+});
