@@ -23,7 +23,7 @@
 
 import {
   composeRequestHeaders,
-  isHeaderSensitive,
+  redactResponseHeaders,
 } from '../../shared/httpWorkspaceHeaders';
 import {
   DEFAULT_REQUEST_TIMEOUT_MS,
@@ -273,16 +273,10 @@ function buildRedactedHeaders(
   userAllowlist: readonly string[]
 ): { headers: HttpResponseHeader[]; redactedHeaders: string[] } {
   const headers: HttpResponseHeader[] = [];
-  const redactedHeaders: string[] = [];
   rawHeaders.forEach((value, name) => {
-    if (isHeaderSensitive(name, userAllowlist)) {
-      headers.push({ name, value: '<redacted>', redacted: true });
-      redactedHeaders.push(name.toLowerCase());
-    } else {
-      headers.push({ name, value, redacted: false });
-    }
+    headers.push({ name, value, redacted: false });
   });
-  return { headers, redactedHeaders };
+  return redactResponseHeaders(headers, userAllowlist);
 }
 
 /**

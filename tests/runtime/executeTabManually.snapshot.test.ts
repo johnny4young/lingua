@@ -23,7 +23,7 @@ const {
   mockTrackEvent: vi.fn().mockResolvedValue(undefined),
   mockRunnerManagerPrepare: vi.fn(),
   mockRunnerExecute: vi.fn(),
-  mockCurrentEffectiveTier: vi.fn<[], 'free' | 'pro'>(() => 'free'),
+  mockCurrentEffectiveTier: vi.fn<() => 'free' | 'pro'>(() => 'free'),
 }));
 
 vi.mock('../../src/renderer/utils/telemetry', () => ({

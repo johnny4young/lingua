@@ -54,9 +54,17 @@ describe('streamed progress', () => {
   });
 
   it('asks for no steps when the run does not record', async () => {
-    const runner = { execute: vi.fn(async () => ({ stdout: [], stderr: [], executionTime: 1 })) };
+    const runner = {
+      execute: vi.fn(async (_code: string, _context?: ExecutionContext) => ({
+        stdout: [],
+        stderr: [],
+        executionTime: 1,
+      })),
+    };
     const runConsole = { add: vi.fn(), flush: vi.fn(), count: () => 0 };
     await runAndCollect(runner, { id: 't', name: 'a.js', language: 'javascript', content: 'x', isDirty: false }, { context: { language: 'javascript' }, deadlineTimeoutMs: undefined, clearsTimeoutOverride: false }, runConsole as never);
-    expect(runner.execute.mock.calls[0]![1]).not.toHaveProperty('onTimeline');
+    const firstCall = runner.execute.mock.calls[0];
+    expect(firstCall).toBeDefined();
+    expect(firstCall?.[1]).not.toHaveProperty('onTimeline');
   });
 });
