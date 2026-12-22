@@ -28,14 +28,12 @@ import { resolveCapabilityPath } from './projectCapabilities';
 import { typedHandle } from './typedHandle';
 import { onOwnerReset } from '../runners/ownerReset';
 import { DebuggerPreparationRegistry } from './debuggerPreparation';
+import { normalizeBoundedEnvMap } from '../runners/nativeRunRequest';
 import { spawnNativeRun } from '../runners/spawnNativeRun';
 
 const PYTHON_PROBE_TIMEOUT_MS = 5_000;
 const MAX_INSPECTED_LOCALS = 100;
 const MAX_WATCH_RESULT_LENGTH = 4_096;
-const MAX_USER_ENV_VARS = 100;
-const MAX_USER_ENV_KEY_LENGTH = 128;
-const MAX_USER_ENV_VALUE_LENGTH = 32_768;
 
 interface PythonDebuggerRecord {
   readonly id: string;
@@ -94,26 +92,6 @@ function normalizeWatches(value: unknown): string[] {
     if (watches.length >= MAX_PYTHON_DEBUG_WATCHES) break;
   }
   return watches;
-}
-
-function normalizeStringMap(value: unknown): Record<string, string> | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const result: Record<string, string> = Object.create(null) as Record<string, string>;
-  let acceptedCount = 0;
-  for (const [key, candidate] of Object.entries(value as Record<string, unknown>)) {
-    if (acceptedCount >= MAX_USER_ENV_VARS) break;
-    if (
-      typeof candidate !== 'string' ||
-      key.length === 0 ||
-      key.length > MAX_USER_ENV_KEY_LENGTH ||
-      !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(key)
-    ) {
-      continue;
-    }
-    result[key] = candidate.slice(0, MAX_USER_ENV_VALUE_LENGTH);
-    acceptedCount += 1;
-  }
-  return acceptedCount > 0 ? result : undefined;
 }
 
 function normalizeProgramArgs(value: unknown): string[] {
@@ -396,7 +374,7 @@ async function startSession(owner: WebContents, rawRequest: unknown): Promise<Py
     const scriptPath = await realpath(target);
     signal.throwIfAborted();
     const cwd = approved.cwd || tempDir;
-    const userEnv = normalizeStringMap(request.userEnv);
+    const userEnv = normalizeBoundedEnvMap(request.userEnv);
     const env = buildNativeRunnerEnv(combinedAllowlist([]), userEnv, {
       PYTHONUNBUFFERED: '1',
       ...(cwd !== tempDir

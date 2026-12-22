@@ -32,6 +32,11 @@
 
 import type { WebContents } from 'electron';
 import { createNativeRunLifecycle } from './runners/nativeRunLifecycle';
+import {
+  clampNativeTimeout,
+  isRecord,
+  normalizeStringMap,
+} from './runners/nativeRunRequest';
 import { typedHandle } from './ipc/typedHandle';
 import { writeFile } from 'node:fs/promises';
 import { cleanupNativeRunTempDir, stageNativeRunTempDir } from './runners/nativeRunTempDirs';
@@ -143,13 +148,6 @@ async function detectAltRuntime(
   return result;
 }
 
-function clampTimeout(timeoutMs: number | undefined): number {
-  if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs)) return DEFAULT_TIMEOUT_MS;
-  if (timeoutMs < 100) return 100;
-  if (timeoutMs > 5 * 60 * 1000) return 5 * 60 * 1000;
-  return Math.floor(timeoutMs);
-}
-
 async function spawnAltRuntime(
   id: AltJsRuntimeId,
   source: string,
@@ -157,7 +155,7 @@ async function spawnAltRuntime(
   signal: AbortSignal
 ): Promise<AltJsRunResult> {
   const config = CONFIGS[id];
-  const timeoutMs = clampTimeout(options.timeoutMs);
+  const timeoutMs = clampNativeTimeout(options.timeoutMs, DEFAULT_TIMEOUT_MS);
   const env = resolveEnv(id, options.userEnv);
   let tempDir: string | undefined;
   let entryFile: string;
@@ -240,7 +238,7 @@ function mapAltRunResult(
 function stoppedAltRunResult(options: AltJsRunOptions): AltJsRunResult {
   return {
     kind: 'stopped', stdout: '', stderr: '', exitCode: -1, executionTime: 0,
-    timeoutMs: clampTimeout(options.timeoutMs),
+    timeoutMs: clampNativeTimeout(options.timeoutMs, DEFAULT_TIMEOUT_MS),
   };
 }
 
@@ -254,7 +252,7 @@ async function runAltRuntime(
     return {
       kind: 'error', stdout: '', stderr: '', exitCode: -1, executionTime: 0,
       error: 'A native JavaScript run with this identity is already active.',
-      timeoutMs: clampTimeout(options.timeoutMs),
+      timeoutMs: clampNativeTimeout(options.timeoutMs, DEFAULT_TIMEOUT_MS),
     };
   }
   const { controller, release } = createNativeRunLifecycle(owner);
@@ -275,7 +273,7 @@ async function runAltRuntime(
         exitCode: -1,
         executionTime: 0,
         error: detect.error,
-        timeoutMs: clampTimeout(options.timeoutMs),
+        timeoutMs: clampNativeTimeout(options.timeoutMs, DEFAULT_TIMEOUT_MS),
       };
     }
     return await spawnAltRuntime(id, source, options, controller.signal);
@@ -295,19 +293,6 @@ export function stopAltRun(runId: unknown, ownerId?: number): { stopped: boolean
   if (ownerId !== undefined && runOwners.get(runId) !== ownerId) return { stopped: false };
   stop();
   return { stopped: true };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function normalizeStringMap(value: unknown): Record<string, string> | undefined {
-  if (!isRecord(value)) return undefined;
-  const out: Record<string, string> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (typeof entry === 'string') out[key] = entry;
-  }
-  return out;
 }
 
 function normalizeAltRunOptions(value: unknown): AltJsRunOptions {

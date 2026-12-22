@@ -27,15 +27,12 @@ import {
   combinedAllowlist,
 } from '../runners/nativeEnv';
 import { spawnNativeRun } from '../runners/spawnNativeRun';
+import { normalizeBoundedEnvMap } from '../runners/nativeRunRequest';
 import { buildTempGoMod, goProbeTimeoutMs, goToolchainFailure, goToolchainOverride } from '../runners/toolchainVersions';
 import { resolveCapabilityPath } from './projectCapabilities';
 import { typedHandle } from './typedHandle';
 import { onOwnerReset } from '../runners/ownerReset';
 import { DebuggerPreparationRegistry } from './debuggerPreparation';
-
-const MAX_USER_ENV_VARS = 100;
-const MAX_USER_ENV_KEY_LENGTH = 128;
-const MAX_USER_ENV_VALUE_LENGTH = 32_768;
 
 interface GoDebuggerRecord {
   readonly id: string;
@@ -95,26 +92,6 @@ function normalizeWatches(value: unknown): string[] {
     if (watches.length >= MAX_GO_DEBUG_WATCHES) break;
   }
   return watches;
-}
-
-function normalizeStringMap(value: unknown): Record<string, string> | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const result: Record<string, string> = Object.create(null) as Record<string, string>;
-  let accepted = 0;
-  for (const [key, candidate] of Object.entries(value as Record<string, unknown>)) {
-    if (accepted >= MAX_USER_ENV_VARS) break;
-    if (
-      typeof candidate !== 'string' ||
-      key.length === 0 ||
-      key.length > MAX_USER_ENV_KEY_LENGTH ||
-      !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(key)
-    ) {
-      continue;
-    }
-    result[key] = candidate.slice(0, MAX_USER_ENV_VALUE_LENGTH);
-    accepted += 1;
-  }
-  return accepted > 0 ? result : undefined;
 }
 
 function normalizeProgramArgs(value: unknown): string[] {
@@ -302,7 +279,7 @@ async function startSession(owner: WebContents, rawRequest: unknown): Promise<Go
     await writeFile(scriptPath, request.source, { encoding: 'utf8', mode: 0o600, signal });
     signal.throwIfAborted();
 
-    const userEnv = normalizeStringMap(request.userEnv);
+    const userEnv = normalizeBoundedEnvMap(request.userEnv);
     const env = buildNativeRunnerEnv(
       combinedAllowlist(GO_TOOLCHAIN_KEYS),
       userEnv,
