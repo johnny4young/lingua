@@ -86,6 +86,7 @@ function seedDetection(args: {
       | 'needs-desktop';
   }>;
   cwdHasPackageJson?: boolean | null;
+  installBlockedBy?: 'unopened-folder' | 'outside-link';
 }): void {
   act(() => {
     useDependencyDetectionStore.getState().setDetection(args.tabId, {
@@ -99,6 +100,7 @@ function seedDetection(args: {
       })),
       classifiedAt: 1,
       cwdHasPackageJson: args.cwdHasPackageJson ?? true,
+      installBlockedBy: args.installBlockedBy ?? null,
     });
   });
 }
@@ -160,6 +162,39 @@ describe('Install button enable matrix', () => {
     ) as HTMLButtonElement;
     expect(btn.disabled).toBe(true);
     expect(btn.title).toMatch(/package\.json/u);
+  });
+
+  it.each([
+    [
+      'unopened-folder',
+      "Open the project's root folder to install.",
+      'Abre la carpeta raíz del proyecto para instalar.',
+    ],
+    [
+      'outside-link',
+      'A link in this project leads outside the opened folder.',
+      'Un enlace de este proyecto apunta fuera de la carpeta abierta.',
+    ],
+  ] as const)('disables Install and says why when blocked by %s', async (blockedBy, en, es) => {
+    // The scratchpad cache must not take over a project install.
+    installMockBridge({
+      scratchpad: { list: vi.fn(), install: vi.fn(), remove: vi.fn(), clear: vi.fn() },
+    });
+    setActiveTab({ id: 'tab-blocked', filePath: '/mono/packages/web/index.js' });
+    seedDetection({
+      tabId: 'tab-blocked',
+      rows: [{ name: 'lodash', status: 'detected' }],
+      installBlockedBy: blockedBy,
+    });
+    render(<DependenciesPanel />);
+    const button = () => screen.getByTestId('dependency-install-lodash') as HTMLButtonElement;
+    expect(button().disabled).toBe(true);
+    expect(button().title).toBe(en);
+
+    await act(async () => {
+      await i18next.changeLanguage('es');
+    });
+    expect(button().title).toBe(es);
   });
 
   it('enables Install in the healthy desktop case', () => {
@@ -304,6 +339,28 @@ describe('Install flow', () => {
       const pill = screen.getByTestId('dependency-status-lodash');
       expect(pill.textContent).toMatch(/Not installed/u);
     });
+  });
+
+  it('says why main refused an install it could only check at the last moment', async () => {
+    installMockBridge({
+      installJs: vi.fn(async () => ({
+        statuses: { lodash: 'failed' },
+        outcome: 'failed',
+        failureReason: 'unknown',
+        cwd: null,
+        exitCode: -1,
+        installBlockedBy: 'outside-link',
+      })),
+    });
+    setActiveTab({ id: 'tab-refused', filePath: '/p/file.js' });
+    seedDetection({ tabId: 'tab-refused', rows: [{ name: 'lodash', status: 'detected' }] });
+    render(<DependenciesPanel />);
+    fireEvent.click(screen.getByTestId('dependency-install-lodash'));
+
+    expect((await screen.findByTestId('dependencies-install-log-output')).textContent).toContain(
+      'A link in this project leads outside the opened folder.'
+    );
+    expect(screen.getByTestId('dependency-status-lodash').textContent).toMatch(/failed/iu);
   });
 
   it('coalesces multiple rapid clicks into a single batched install', async () => {

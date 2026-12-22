@@ -36,8 +36,7 @@ import {
   GO_TOOLCHAIN_KEYS,
   RUBY_TOOLCHAIN_KEYS,
   RUST_TOOLCHAIN_KEYS,
-  buildNativeRunnerEnv,
-  combinedAllowlist,
+  buildNativeInstallEnv,
 } from './runners/nativeEnv';
 import { detachedSpawnOptions, killProcessTree } from './runners/processTree';
 import { resolveWindowsLaunch } from './runners/hostExecutable';
@@ -108,13 +107,11 @@ export async function installNativeDependencies(
   }
 
   const platform = options.platform ?? process.platform;
-  const env = buildNativeRunnerEnv(
-    combinedAllowlist(TOOLCHAIN_KEYS_BY_LANGUAGE[options.language], platform),
+  const env = buildNativeInstallEnv(
+    TOOLCHAIN_KEYS_BY_LANGUAGE[options.language],
+    platform,
     options.userEnv
   );
-  if (platform === 'win32') {
-    env.NoDefaultCurrentDirectoryInExePath = '1';
-  }
   const spawnFn = options.spawnImpl ?? spawn;
   // Windows searches the project cwd before PATH for a bare name; escape .cmd/.bat shims verbatim.
   let launch: { command: string; args: string[]; windowsVerbatimArguments?: boolean } | null;

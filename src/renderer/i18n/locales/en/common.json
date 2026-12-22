@@ -3141,6 +3141,8 @@
   "dependencies.install.webUnavailableTooltip": "Open Lingua Desktop to install packages.",
   "dependencies.install.unsavedTabTooltip": "Save this tab before installing dependencies.",
   "dependencies.install.noPackageJsonTooltip": "Open a project with a package.json to install dependencies.",
+  "dependencies.install.unopenedFolderTooltip": "Open the project's root folder to install.",
+  "dependencies.install.outsideLinkTooltip": "A link in this project leads outside the opened folder.",
   "dependencies.install.pythonWebReadyTooltip": "Install via Pyodide micropip",
   "dependencies.install.pythonUnsupportedTooltip": "Pyodide has no compatible wheel for this package",
   "dependencies.install.allButton_one": "Install {{count}} package",

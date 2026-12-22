@@ -36,11 +36,13 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import type { ClassifiedDependency } from '../../stores/dependencyDetectionStore';
 import type {
   DependencyAdapterLanguage,
+  DependencyInstallBlock,
   DependencyInstallFailureReason,
   DependencyInstallOutcome,
   DependencyStatus,
 } from '../../../shared/dependencies/types';
 import { bucketDependencyCount } from '../../../shared/dependencies/types';
+import { INSTALL_BLOCK_MESSAGE_KEYS } from '../../utils/dependencyInstallBlock';
 import type { ScratchpadPackageFailureReason } from '../../../shared/scratchpadPackages';
 import { useTelemetry, type TelemetryTrack } from '../../hooks/useTelemetry';
 import { StatusBadge, type StatusBadgeTone } from '../ui/StatusBadge';
@@ -131,6 +133,7 @@ function buildPanelContext(args: {
   readonly isWeb: boolean;
   readonly hasFilePath: boolean;
   readonly cwdHasPackageJson: boolean | null;
+  readonly installBlockedBy: DependencyInstallBlock | null;
   readonly language: DependencyAdapterLanguage | null;
   readonly hasScratchpadCache: boolean;
 }): PanelContext {
@@ -156,6 +159,16 @@ function buildPanelContext(args: {
     return {
       canInstall: false,
       disabledReasonKey: 'dependencies.install.webUnavailableTooltip',
+      enabledHintKey: null,
+      unsupportedTooltipKey: null,
+      isPythonWeb: false,
+      useScratchpadCache: false,
+    };
+  }
+  if (args.hasFilePath && args.installBlockedBy && args.cwdHasPackageJson !== false) {
+    return {
+      canInstall: false,
+      disabledReasonKey: INSTALL_BLOCK_MESSAGE_KEYS[args.installBlockedBy],
       enabledHintKey: null,
       unsupportedTooltipKey: null,
       isPythonWeb: false,
@@ -254,6 +267,7 @@ export function DependenciesPanel() {
 
   const hasFilePath = Boolean(activeTab?.filePath);
   const cwdHasPackageJson = detection?.cwdHasPackageJson ?? null;
+  const installBlockedBy = detection?.installBlockedBy ?? null;
   const detectionLanguage = detection?.language ?? null;
   const hasScratchpadCache = Boolean(
     typeof window !== 'undefined' && window.lingua?.dependencies?.scratchpad
@@ -264,10 +278,11 @@ export function DependenciesPanel() {
         isWeb,
         hasFilePath,
         cwdHasPackageJson,
+        installBlockedBy,
         language: detectionLanguage,
         hasScratchpadCache,
       }),
-    [isWeb, hasFilePath, cwdHasPackageJson, detectionLanguage, hasScratchpadCache]
+    [isWeb, hasFilePath, cwdHasPackageJson, installBlockedBy, detectionLanguage, hasScratchpadCache]
   );
 
   const isInstalling = (installState?.installing.size ?? 0) > 0;
@@ -365,6 +380,9 @@ export function DependenciesPanel() {
           const result = await bridge.installJs(runId, names, filePath ?? '');
           outcome = result.outcome;
           failureReason = result.failureReason;
+          if (result.installBlockedBy) {
+            appendInstallLog(tabId, `${t(INSTALL_BLOCK_MESSAGE_KEYS[result.installBlockedBy])}\n`);
+          }
           for (const [name, status] of Object.entries(result.statuses)) {
             perNameStatus[name] = mapInstallStatusToDependencyStatus(status);
           }

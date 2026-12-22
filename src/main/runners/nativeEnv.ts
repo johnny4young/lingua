@@ -157,6 +157,18 @@ export function combinedAllowlist(
   return [...COMMON_TOOLCHAIN_KEYS, ...platformKeys, ...languageKeys];
 }
 
+/** Env for a package tool that runs inside the user's project folder. */
+export function buildNativeInstallEnv(
+  languageKeys: readonly string[],
+  platform: NodeJS.Platform,
+  userEnv?: Record<string, string>
+): NodeJS.ProcessEnv {
+  const env = buildNativeRunnerEnv(combinedAllowlist(languageKeys, platform), userEnv);
+  // Windows would otherwise run an executable the project ships before the one on PATH.
+  if (platform === 'win32') env.NoDefaultCurrentDirectoryInExePath = '1';
+  return env;
+}
+
 /**
  * True when a run adds nothing to the host environment, so a toolchain probe
  * can be cached. The renderer always sends an object, usually an empty one.

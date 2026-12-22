@@ -29,11 +29,16 @@ export type DependencyStatus =
 
 export type DependencyResolveStatus = 'installed' | 'detected' | 'invalid';
 
+/** `unopened-folder`: opening the project root fixes it. `outside-link`: a link leaves the scope. */
+export type DependencyInstallBlock = 'unopened-folder' | 'outside-link';
+
 export interface DependencyResolveResult {
   readonly statuses: Record<string, DependencyResolveStatus>;
   readonly cwd: string | null;
   /** `null` means no project cwd could be resolved. */
   readonly hasPackageJson: boolean | null;
+  /** Set when installing for this file could write outside the opened folder. */
+  readonly installBlockedBy?: DependencyInstallBlock | null;
 }
 
 /**
@@ -168,6 +173,8 @@ export interface DependencyInstallResult {
   readonly failureReason: DependencyInstallFailureReason | null;
   readonly cwd: string | null;
   readonly exitCode: number;
+  /** Set when the install was refused because it could write outside the opened folder. */
+  readonly installBlockedBy?: DependencyInstallBlock;
 }
 
 export type DependencyInstallLogStream = 'stdout' | 'stderr';

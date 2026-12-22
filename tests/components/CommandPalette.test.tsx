@@ -582,6 +582,56 @@ describe('CommandPalette', () => {
     }
   });
 
+  it.each([
+    ['en', "Install failed: Open the project's root folder to install."],
+    ['es', 'Falló la instalación: Abre la carpeta raíz del proyecto para instalar.'],
+  ])('explains a blocked native install in %s', async (language, message) => {
+    const originalLingua = window.lingua;
+    const installNative = vi.fn(async () => ({
+      status: 'error',
+      stdout: '',
+      stderr: '',
+      exitCode: -1,
+      installBlockedBy: 'unopened-folder',
+    }));
+    Object.defineProperty(window, 'lingua', {
+      configurable: true,
+      value: { platform: 'darwin', dependencies: { installNative } },
+    });
+    try {
+      await i18next.changeLanguage(language);
+      editorState.tabs = [
+        {
+          id: 'crate',
+          language: 'rust',
+          content: 'use serde::Serialize;',
+          filePath: '/ws/app/src/main.rs',
+        },
+      ];
+      editorState.activeTabId = 'crate';
+      render(
+        <CommandPalette
+          onClose={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onOpenWhatsNew={vi.fn()}
+          onStartGuidedTour={vi.fn()}
+          onOpenSnippets={vi.fn()}
+        />
+      );
+      const input = screen.getByRole('combobox');
+      fireEvent.change(input, {
+        target: { value: i18next.t('command.installNativeDeps') },
+      });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await waitFor(() =>
+        expect(useConsoleStore.getState().entries.at(-1)?.content).toBe(message)
+      );
+    } finally {
+      await i18next.changeLanguage('en');
+      Object.defineProperty(window, 'lingua', { configurable: true, value: originalLingua });
+    }
+  });
+
   it('keeps filtered results under their group eyebrows and counts shown of total', () => {
     render(
       <CommandPalette

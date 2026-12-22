@@ -40,6 +40,7 @@ import {
 } from '../../runtime/editorAccess';
 import { openExplainCodeForEditor } from '../../stores/aiExplainCodeStore';
 import { openEditSelectionForEditor } from '../../stores/aiEditSelectionStore';
+import { INSTALL_BLOCK_MESSAGE_KEYS } from '../../utils/dependencyInstallBlock';
 import { pushLocalAiUpsell } from '../../utils/upsellNotice';
 import { appendWatchAtLine, isAppendWatchSupported } from '../../utils/appendWatch';
 import { trackEvent } from '../../utils/telemetry';
@@ -448,7 +449,9 @@ export function useCommandPaletteCommands({
                   console.addEntry({
                     type: 'error',
                     content: t('command.installNativeDeps.failure', {
-                      reason: result.error ?? result.status,
+                      reason: result.installBlockedBy
+                        ? t(INSTALL_BLOCK_MESSAGE_KEYS[result.installBlockedBy])
+                        : (result.error ?? result.status),
                     }),
                   });
                 }

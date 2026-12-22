@@ -1,6 +1,7 @@
 import { loadDependencyAdapter } from '../../shared/dependencies/registry';
 import type {
   DependencyAdapterLanguage,
+  DependencyInstallBlock,
   DependencyStatus,
   DetectedDependency,
 } from '../../shared/dependencies/types';
@@ -9,6 +10,7 @@ import type { ClassifiedDependency } from '../stores/dependencyDetectionStore';
 export interface DependencyClassificationResult {
   readonly classified: ClassifiedDependency[];
   readonly cwdHasPackageJson: boolean | null;
+  readonly installBlockedBy?: DependencyInstallBlock | null;
 }
 
 export interface DependencyClassificationRequest {
@@ -93,6 +95,7 @@ async function classifyOnDesktop(
         return { ...dependency, status };
       }),
       cwdHasPackageJson: result.hasPackageJson ?? null,
+      installBlockedBy: result.installBlockedBy ?? null,
     };
   } catch {
     return {
