@@ -8,9 +8,12 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  buildHttpRequestFromCurl,
   curlImporterAdapter,
+  tryParseCurl,
   type CurlImporterPreview,
 } from '../../../src/shared/importers/curlImporter';
+import { SHARED_CURL_PARITY_CASES } from '../../__fixtures__/curlCases';
 
 function expectPreview(
   source: string
@@ -253,5 +256,222 @@ describe('adapter contract surface', () => {
     expect(curlImporterAdapter.descriptionKey).toBe(
       'importPreview.importer.curlHttp.description'
     );
+  });
+});
+
+describe('unified cURL parity & HTTP mapper contracts', () => {
+  it.each(SHARED_CURL_PARITY_CASES)('$label', (testCase) => {
+    const built = buildHttpRequestFromCurl(testCase.input);
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+
+    expect(built.request.url).toBe(testCase.expectedUrl);
+    expect(built.request.method).toBe(testCase.expectedMethod);
+    expect(built.request.body?.content ?? null).toBe(testCase.expectedBody);
+
+    if (testCase.expectedHttpContentType) {
+      const ct = built.request.headers.find(
+        (h) => h.name.toLowerCase() === 'content-type'
+      );
+      expect(ct?.value).toBe(testCase.expectedHttpContentType);
+    }
+    if (testCase.expectedUserAgent) {
+      const ua = built.request.headers.find(
+        (h) => h.name.toLowerCase() === 'user-agent'
+      );
+      expect(ua?.value).toBe(testCase.expectedUserAgent);
+    }
+    if (testCase.expectedDroppedFlags) {
+      expect(built.droppedFlags).toEqual(
+        expect.arrayContaining([...testCase.expectedDroppedFlags])
+      );
+    } else {
+      expect(built.droppedFlags).toEqual([]);
+    }
+
+    const preview = expectPreview(testCase.input).preview;
+    expect(preview.original.url).toBe(testCase.expectedUrl);
+    expect(preview.original.method).toBe(testCase.expectedMethod);
+  });
+
+  it('returns preview ok: true with POST, empty body, and curl-data-binary-file for -d @body.json', () => {
+    const { preview } = expectPreview('curl -d @body.json https://api.example.com/items');
+    expect(preview.original.method).toBe('POST');
+    expect(preview.original.url).toBe('https://api.example.com/items');
+    expect(preview.original.body).toBeUndefined();
+    expect(preview.warnings).toContain('curl-data-binary-file');
+
+    const built = buildHttpRequestFromCurl('curl -d @body.json https://api.example.com/items');
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    expect(built.fileBodyRejected).toBe(true);
+    expect(built.droppedFlags).toEqual(['-d']);
+    expect(tryParseCurl('curl -d @body.json https://api.example.com/items')).toBeNull();
+  });
+
+  it('sets POST and curl-data-binary-file without fileBodyRejected for --data-binary @payload.bin', () => {
+    const { preview } = expectPreview('curl --data-binary @payload.bin https://api.example.com');
+    expect(preview.original.method).toBe('POST');
+    expect(preview.original.body).toBeUndefined();
+    expect(preview.warnings).toContain('curl-data-binary-file');
+
+    const built = buildHttpRequestFromCurl(
+      'curl --data-binary @payload.bin https://api.example.com'
+    );
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    expect(built.fileBodyRejected).toBe(false);
+    expect(built.droppedFlags).toEqual(['--data-binary']);
+  });
+
+  it('falls back to HEAD/POST/GET for non-standard -X methods while keeping valid HTTP_METHODS', () => {
+    const bare = buildHttpRequestFromCurl('curl -X PROPFIND https://api.example.com/dav');
+    expect(bare.ok).toBe(true);
+    if (bare.ok) expect(bare.request.method).toBe('GET');
+
+    const withBody = buildHttpRequestFromCurl(
+      "curl -X PROPFIND -d 'a=1' https://api.example.com/dav"
+    );
+    expect(withBody.ok).toBe(true);
+    if (withBody.ok) expect(withBody.request.method).toBe('POST');
+
+    const withHead = buildHttpRequestFromCurl('curl -I -X PROPFIND https://api.example.com/dav');
+    expect(withHead.ok).toBe(true);
+    if (withHead.ok) expect(withHead.request.method).toBe('HEAD');
+  });
+
+  it('preserves repeated -H headers and sets Accept: application/json for --json', () => {
+    const built = buildHttpRequestFromCurl(
+      `curl --json '{"a":1}' -H 'X-Tag: one' -H 'X-Tag: two' https://api.example.com`
+    );
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    expect(built.request.headers.filter((h) => h.name === 'X-Tag').map((h) => h.value)).toEqual([
+      'one',
+      'two',
+    ]);
+    expect(
+      built.request.headers.find((h) => h.name.toLowerCase() === 'accept')?.value
+    ).toBe('application/json');
+  });
+
+  it('sanitizes droppedFlags so attached secrets and option values never leak', () => {
+    const built = buildHttpRequestFromCurl(
+      'curl --oauth2-bearer=SUPER_SECRET -u alice:hunter2 -b session=tok -o/tmp/out -Ffile=@a https://api.example.com'
+    );
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    expect(built.request.url).toBe('https://api.example.com');
+    expect(built.droppedFlags).toEqual([
+      '--oauth2-bearer',
+      '-o',
+      '-F',
+      '-u',
+      '-b',
+    ]);
+    const joined = built.droppedFlags.join(' ');
+    expect(joined).not.toContain('SUPER_SECRET');
+    expect(joined).not.toContain('hunter2');
+    expect(joined).not.toContain('session=tok');
+  });
+
+  it('accepts cURL commands larger than 50 KB without a 50 KB cap', () => {
+    const bigBody = 'x'.repeat(60 * 1024);
+    const parsed = tryParseCurl(`curl -d '${bigBody}' https://api.example.com/large`);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.body?.content).toBe(bigBody);
+    expect(parsed?.url).toBe('https://api.example.com/large');
+  });
+
+  it('places -G query data before #fragment, handles trailing ?/& and empty -d, and preserves explicit -X', () => {
+    const withHash = buildHttpRequestFromCurl('curl -G https://a.b#results -d q=hola');
+    expect(withHash.ok && withHash.request.url).toBe('https://a.b?q=hola#results');
+    expect(withHash.ok && withHash.request.body).toBeUndefined();
+
+    const withQueryAndHash = buildHttpRequestFromCurl(
+      "curl -G 'https://a.b?page=1#top' -d q=hola"
+    );
+    expect(withQueryAndHash.ok && withQueryAndHash.request.url).toBe(
+      'https://a.b?page=1&q=hola#top'
+    );
+
+    const trailingQ = buildHttpRequestFromCurl("curl -G 'https://a.b?' -d q=hola");
+    expect(trailingQ.ok && trailingQ.request.url).toBe('https://a.b?q=hola');
+
+    const trailingAmp = buildHttpRequestFromCurl("curl -G 'https://a.b?a=1&' -d q=hola");
+    expect(trailingAmp.ok && trailingAmp.request.url).toBe('https://a.b?a=1&q=hola');
+
+    const emptyData = buildHttpRequestFromCurl("curl -G https://a.b -d ''");
+    expect(emptyData.ok && emptyData.request.url).toBe('https://a.b');
+    expect(emptyData.ok && emptyData.request.method).toBe('GET');
+    expect(emptyData.ok && emptyData.request.body).toBeUndefined();
+
+    const explicitDelete = buildHttpRequestFromCurl('curl -G -X DELETE -d id=42 https://a.b');
+    expect(explicitDelete.ok && explicitDelete.request.method).toBe('DELETE');
+    expect(explicitDelete.ok && explicitDelete.request.url).toBe('https://a.b?id=42');
+    expect(explicitDelete.ok && explicitDelete.request.body).toBeUndefined();
+  });
+
+  it.each([
+    {
+      label: '--pass secret passphrase',
+      cmd: 'curl --pass my.cert.pass https://a.b',
+      expectedUrl: 'https://a.b',
+      expectedFlag: '--pass',
+      secret: 'my.cert.pass',
+    },
+    {
+      label: '--proxy-header bearer token',
+      cmd: "curl --proxy-header 'Proxy-Authorization: Bearer eyJ.eyJ.sig' https://a.b",
+      expectedUrl: 'https://a.b',
+      expectedFlag: '--proxy-header',
+      secret: 'eyJ.eyJ.sig',
+    },
+    {
+      label: '-D dump-header file',
+      cmd: 'curl -D headers.txt https://a.b',
+      expectedUrl: 'https://a.b',
+      expectedFlag: '-D',
+      secret: 'headers.txt',
+    },
+    {
+      label: '--unix-socket path',
+      cmd: 'curl --unix-socket /var/run/docker.sock http://localhost/info',
+      expectedUrl: 'http://localhost/info',
+      expectedFlag: '--unix-socket',
+      secret: 'docker.sock',
+    },
+    {
+      label: '--socks5 proxy host',
+      cmd: 'curl --socks5 127.0.0.1:1080 https://a.b',
+      expectedUrl: 'https://a.b',
+      expectedFlag: '--socks5',
+      secret: '127.0.0.1:1080',
+    },
+  ])(
+    'skips secret-bearing and common value flag $label without hijacking URL or leaking secrets',
+    ({ cmd, expectedUrl, expectedFlag, secret }) => {
+      const built = buildHttpRequestFromCurl(cmd);
+      expect(built.ok).toBe(true);
+      if (!built.ok) return;
+      expect(built.request.url).toBe(expectedUrl);
+      expect(built.request.url).not.toContain(secret);
+      expect(built.droppedFlags).toContain(expectedFlag);
+      expect(built.droppedFlags.join(' ')).not.toContain(secret);
+    }
+  );
+
+  it('decodes non-zero ANSI-C octal escapes and ignores empty -X / --request=', () => {
+    const octal = buildHttpRequestFromCurl("curl -d $'\\101\\102\\12' https://a.b");
+    expect(octal.ok).toBe(true);
+    if (octal.ok) expect(octal.request.body?.content).toBe('AB\n');
+
+    const emptyX = buildHttpRequestFromCurl("curl -X '' https://a.b");
+    expect(emptyX.ok).toBe(true);
+    if (emptyX.ok) expect(emptyX.request.method).toBe('GET');
+
+    const emptyReq = buildHttpRequestFromCurl("curl --request= -d 'a=1' https://a.b");
+    expect(emptyReq.ok).toBe(true);
+    if (emptyReq.ok) expect(emptyReq.request.method).toBe('POST');
   });
 });

@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IRange } from 'monaco-editor';
+import i18next from 'i18next';
 import { applyPasteIntent, type ApplyPasteContext } from '@/clipboard/applyPasteIntent';
+import { initI18n } from '@/i18n';
+import { useUIStore } from '@/stores/uiStore';
 import { FIXTURE_MINIMAL_JS } from '../../shared/runCapsule.fixtures';
+import { SHARED_CURL_PARITY_CASES } from '../../__fixtures__/curlCases';
 import { _resetCommandBusForTesting, subscribeCommand } from '@/stores/commandBus';
 
 /**
@@ -90,6 +94,7 @@ beforeEach(() => {
 
 afterEach(() => {
   _resetCommandBusForTesting();
+  useUIStore.setState({ statusNotice: null, statusNoticeQueue: [] });
   vi.clearAllMocks();
 });
 
@@ -216,4 +221,133 @@ describe('applyPasteIntent', () => {
     );
     expect(pushEditOperations).toHaveBeenCalledTimes(1);
   });
+
+  it.each(SHARED_CURL_PARITY_CASES)('cURL parity: $label', async (testCase) => {
+    const { ctx } = makeCtx();
+    const ok = await applyPasteIntent({ kind: 'curl', source: testCase.input }, ctx);
+    expect(ok).toBe(true);
+    const created = spies.createRequest.mock.calls[0]?.[0] as {
+      method: string;
+      url: string;
+      headers: Array<{ name: string; value: string }>;
+      body?: { kind: string; content?: string };
+    };
+    expect(created.url).toBe(testCase.expectedUrl);
+    expect(created.method).toBe(testCase.expectedMethod);
+    expect(created.body?.kind === 'none' ? null : (created.body?.content ?? null)).toBe(
+      testCase.expectedBody
+    );
+    if (testCase.expectedHttpContentType) {
+      expect(
+        created.headers.find((h) => h.name.toLowerCase() === 'content-type')?.value
+      ).toBe(testCase.expectedHttpContentType);
+    }
+    if (testCase.expectedUserAgent) {
+      expect(
+        created.headers.find((h) => h.name.toLowerCase() === 'user-agent')?.value
+      ).toBe(testCase.expectedUserAgent);
+    }
+    if (testCase.expectedDroppedFlags && testCase.expectedDroppedFlags.length > 0) {
+      const notice = useUIStore.getState().statusNotice;
+      expect(notice?.messageKey).toBe('httpWorkspace.curlImport.droppedFlagsNotice');
+      for (const flag of testCase.expectedDroppedFlags) {
+        expect(String(notice?.values?.flags ?? '')).toContain(flag);
+      }
+    } else {
+      expect(useUIStore.getState().statusNotice).toBeNull();
+    }
+  });
+
+  it('validates non-standard -X methods against HTTP_METHODS and accepts >50 KB cURL', async () => {
+    const { ctx } = makeCtx();
+    const okPropfind = await applyPasteIntent(
+      { kind: 'curl', source: 'curl -X PROPFIND https://api.example.com/dav' },
+      ctx
+    );
+    expect(okPropfind).toBe(true);
+    expect(spies.createRequest).toHaveBeenLastCalledWith(
+      expect.objectContaining({ method: 'GET', url: 'https://api.example.com/dav' })
+    );
+
+    const bigBody = 'y'.repeat(60 * 1024);
+    const okLarge = await applyPasteIntent(
+      { kind: 'curl', source: `curl -d '${bigBody}' https://api.example.com/large` },
+      ctx
+    );
+    expect(okLarge).toBe(true);
+    expect(spies.createRequest).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: 'POST',
+        body: { kind: 'text', content: bigBody },
+      })
+    );
+  });
+
+  it('rejects -d @body.json with fileBodyUnsupported notice without creating a request or stripping text', async () => {
+    const { ctx, pushEditOperations } = makeCtx();
+    const ok = await applyPasteIntent(
+      { kind: 'curl', source: 'curl -d @body.json https://api.example.com/items' },
+      ctx
+    );
+    expect(ok).toBe(false);
+    expect(spies.createRequest).not.toHaveBeenCalled();
+    expect(spies.openHttp).not.toHaveBeenCalled();
+    expect(pushEditOperations).not.toHaveBeenCalled();
+    expect(useUIStore.getState().statusNotice).toMatchObject({
+      tone: 'warning',
+      messageKey: 'httpWorkspace.curlImport.fileBodyUnsupported',
+    });
+  });
+
+  it.each([
+    {
+      label: '-u basic auth',
+      source: 'curl -u user:pass https://api.example.com',
+      expectedFlag: '-u',
+      secret: 'user:pass',
+    },
+    {
+      label: '-b cookie',
+      source: 'curl -b a=1 https://api.example.com',
+      expectedFlag: '-b',
+      secret: 'a=1',
+    },
+    {
+      label: '--data-binary @payload.bin',
+      source: 'curl --data-binary @payload.bin https://api.example.com',
+      expectedFlag: '--data-binary',
+      secret: 'payload.bin',
+    },
+    {
+      label: '--oauth2-bearer=SECRET',
+      source: 'curl --oauth2-bearer=SECRET https://api.example.com',
+      expectedFlag: '--oauth2-bearer',
+      secret: 'SECRET',
+    },
+  ])(
+    'emits translated dropped-flag notice without leaking values for $label (EN & ES)',
+    async ({ source, expectedFlag, secret }) => {
+      initI18n('en');
+      const { ctx } = makeCtx();
+      const ok = await applyPasteIntent({ kind: 'curl', source }, ctx);
+      expect(ok).toBe(true);
+      const notice = useUIStore.getState().statusNotice;
+      expect(notice).toMatchObject({
+        tone: 'warning',
+        messageKey: 'httpWorkspace.curlImport.droppedFlagsNotice',
+      });
+      const flags = String(notice?.values?.flags ?? '');
+      expect(flags).toContain(expectedFlag);
+      expect(flags).not.toContain(secret);
+
+      for (const locale of ['en', 'es'] as const) {
+        await i18next.changeLanguage(locale);
+        const rendered = i18next.t(notice!.messageKey, notice!.values);
+        expect(rendered).toContain(expectedFlag);
+        expect(rendered).not.toContain(secret);
+        expect(rendered).not.toBe(notice!.messageKey);
+      }
+      await i18next.changeLanguage('en');
+    }
+  );
 });

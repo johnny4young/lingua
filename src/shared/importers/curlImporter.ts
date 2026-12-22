@@ -1,39 +1,12 @@
 /**
- * cURL → HTTP request importer adapter.
+ * cURL → HTTP request importer adapter and shared HTTP request mapper.
  *
- * Wraps the shared successor to the original "paste in URL
- * field" auto-detect parser (`tryParseCurl` below) and adds three
- * layers on top:
- *
- *   1. The `ImporterAdapter` shape from `./types.ts` so the
- *      registry can iterate uniformly with future importers.
- *   2. A `preview` phase that surfaces lossy cURL flags as
- *      `warnings: ImporterLossyWarning[]` — the UI maps each code
- *      to a localized hint band.
- *   3. Sensitive-header redaction in the preview shape (case-
- *      insensitive exact-match against `BASELINE_SENSITIVE_HEADERS`).
- *      The redacted values DO NOT round-trip — `import(preview)`
- *      writes the originals back into the `HttpRequestV1`, which is
- *      the whole point of importing.
- *
- * The parser intentionally stays at "80% case" coverage (same scope
- * as the original inline parser):
- *
- *   Supported: `-X` / `--request`, `-H` / `--header`, `-d` /
- *              `--data` / `--data-raw`, `--data-urlencode`,
- *              `--json`, single + double quotes, backslash-newline
- *              continuations.
- *   Surfaced-but-dropped (warnings): `--data-binary @file`,
- *              `-F` / `--form`, `-u` / `--user`, `-b` / `--cookie`,
- *              `-c` / `--cookie-jar`, `-o` / `--output`.
- *   Silent-skip: `--compressed`, `--insecure`, redirect flags
- *              (irrelevant to the request shape).
- *
- * `tryParseCurl` is re-exported from
- * `src/renderer/components/HttpWorkspace/curlImport.ts` so the
- * inline editor surface keeps working byte-identically.
+ * Delegates shell tokenization and flag parsing to `src/shared/curlParser.ts`
+ * so HTTP Workspace URL paste, Import Preview, and Smart Paste produce
+ * identical requests, warnings, and sanitized dropped-flag lists.
  */
 
+import { parseCurlCore } from '../curlParser';
 import { isBaselineSensitiveHttpHeader } from '../httpSensitiveHeaders';
 import {
   HTTP_METHODS,
@@ -77,338 +50,187 @@ export interface CurlImporterResult {
   readonly body?: HttpRequestBody;
 }
 
+export type HttpCurlBuildResult =
+  | {
+      readonly ok: true;
+      readonly request: ParsedCurl;
+      readonly droppedFlags: readonly string[];
+      readonly lossyWarnings: readonly ImporterLossyWarning[];
+      readonly fileBodyRejected: boolean;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: 'empty-input' | 'unrecognized-format' | 'malformed';
+    };
+
 const REDACTED_PLACEHOLDER = '<redacted>';
 
-/**
- * Closed-enum mapping of unsupported cURL flags to their lossy-warning
- * codes. The parser walks the argv; any time it sees one of these
- * flags it records the matching code and drops the flag's effect.
- */
-const LOSSY_FLAG_CODES: Readonly<Record<string, ImporterLossyWarning>> = {
-  '--data-binary': 'curl-data-binary-file',
-  '-F': 'curl-multipart-form',
-  '--form': 'curl-multipart-form',
-  '-u': 'curl-basic-auth',
-  '--user': 'curl-basic-auth',
-  '-b': 'curl-cookie-jar',
-  '--cookie': 'curl-cookie-jar',
-  '-c': 'curl-cookie-write',
-  '--cookie-jar': 'curl-cookie-write',
-  '-o': 'curl-output-file',
-  '--output': 'curl-output-file',
-};
-
-/**
- * Closed list of unsupported cURL flags that DO consume the next
- * argv token (and would otherwise leave it dangling as a positional,
- * which the parser would then misinterpret as the URL). The parser
- * skips both the flag AND its value when it sees one of these, so
- * the real URL is still correctly identified.
- *
- * The supported flags (`-X`, `-H`, `-d`, `--data`, `--data-raw`,
- * `--data-urlencode`, `--json`) are handled by name in the main
- * loop. This set covers only the LOSSY ones — bare booleans like
- * `--compressed` / `--insecure` / `-k` / `-L` do NOT consume an arg
- * and must NOT appear here.
- */
-const UNSUPPORTED_FLAGS_WITH_ARG: ReadonlySet<string> = new Set([
-  '-u',
-  '--user',
-  '-F',
-  '--form',
-  '-b',
-  '--cookie',
-  '-c',
-  '--cookie-jar',
-  '-o',
-  '--output',
-  '--data-binary',
+const FILE_BODY_REJECT_FLAGS = new Set([
+  '-d',
+  '--data',
+  '--data-ascii',
+  '--data-urlencode',
+  '--json',
 ]);
-
-// ---------------------------------------------------------------------------
-// Tokenizer — byte-identical to the original parser (single + double quotes,
-// backslash-newline continuations).
-// ---------------------------------------------------------------------------
-
-function tokenize(source: string): string[] {
-  const collapsed = source.replace(/\\\r?\n/g, ' ').trim();
-  const tokens: string[] = [];
-  let i = 0;
-  while (i < collapsed.length) {
-    const ch = collapsed[i] ?? '';
-    if (/\s/.test(ch)) {
-      i += 1;
-      continue;
-    }
-    let token = '';
-    let quote: '"' | "'" | null = null;
-    while (i < collapsed.length) {
-      const c = collapsed[i];
-      if (c === undefined) break;
-      if (quote) {
-        if (c === quote) {
-          quote = null;
-          i += 1;
-          continue;
-        }
-        if (quote === '"' && c === '\\') {
-          const next = collapsed[i + 1];
-          if (next === '"' || next === '\\' || next === '`') {
-            token += next;
-            i += 2;
-            continue;
-          }
-        }
-        token += c;
-        i += 1;
-        continue;
-      }
-      if (c === '"' || c === "'") {
-        quote = c;
-        i += 1;
-        continue;
-      }
-      if (/\s/.test(c)) break;
-      token += c;
-      i += 1;
-    }
-    tokens.push(token);
-  }
-  return tokens;
-}
 
 function isHttpMethod(value: string): value is HttpMethod {
   return (HTTP_METHODS as readonly string[]).includes(value.toUpperCase());
 }
 
+function findHeaderValue(
+  headers: readonly HttpRequestHeader[],
+  name: string
+): string | undefined {
+  const lower = name.toLowerCase();
+  return headers.find((header) => header.name.toLowerCase() === lower)?.value;
+}
+
+function looksLikeJsonBody(content: string): boolean {
+  const trimmed = content.trim();
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+    return false;
+  }
+  try {
+    JSON.parse(trimmed);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Parse a cURL command string. Returns `null` on shape mismatch.
- *
- * This function is shared by the inline "paste cURL into URL
- * field" auto-detect and the global import overlay via the
- * renderer-side re-export shim. If you change the parser shape, run
- * the existing `tests/components/HttpWorkspace/curlImport.test.ts`
- * suite first and update it deliberately.
+ * Parse a cURL command into a validated HTTP Workspace request along with
+ * normalized dropped-flag names and lossy-warning codes.
  */
-export function tryParseCurl(source: string): ParsedCurl | null {
-  if (typeof source !== 'string') return null;
-  const trimmed = source.trim();
-  if (!/^curl\b/i.test(trimmed)) return null;
-  const tokens = tokenize(trimmed);
-  if (tokens.length < 2) return null;
-  if (tokens[0]?.toLowerCase() !== 'curl') return null;
-  const args = tokens.slice(1);
-
-  let method: HttpMethod | null = null;
-  let url: string | null = null;
-  const headers: HttpRequestHeader[] = [];
-  let bodyContent: string | null = null;
-  let bodyKindOverride: 'json' | 'text' | 'form' | null = null;
-
-  for (let i = 0; i < args.length; i += 1) {
-    const a = args[i] ?? '';
-    const { flagName, inlineValue } = splitFlagToken(a);
-    const readFlagValue = (): string | undefined =>
-      inlineValue ?? args[i + 1];
-    const consumeSeparateValue = () => {
-      if (inlineValue === undefined) i += 1;
-    };
-
-    if (flagName === '-X' || flagName === '--request') {
-      const next = readFlagValue();
-      if (next && isHttpMethod(next)) {
-        method = next.toUpperCase() as HttpMethod;
-      }
-      consumeSeparateValue();
-      continue;
+export function buildHttpRequestFromCurl(source: string): HttpCurlBuildResult {
+  const parsed = parseCurlCore(source, { requireLeadingCurl: true });
+  if (!parsed.ok) {
+    if (parsed.error === 'empty') return { ok: false, reason: 'empty-input' };
+    if (parsed.error === 'notCurl') {
+      return { ok: false, reason: 'unrecognized-format' };
     }
-    if (flagName === '-H' || flagName === '--header') {
-      const next = readFlagValue();
-      if (next) {
-        const idx = next.indexOf(':');
-        if (idx > 0) {
-          const name = next.slice(0, idx).trim();
-          const value = next.slice(idx + 1).trim();
-          if (name.length > 0) {
-            headers.push({ name, value, enabled: true });
-          }
-        }
-      }
-      consumeSeparateValue();
-      continue;
-    }
-    if (flagName === '-d' || flagName === '--data' || flagName === '--data-raw') {
-      const next = readFlagValue();
-      if (next !== undefined) {
-        bodyContent = next;
-        bodyKindOverride = 'text';
-      }
-      consumeSeparateValue();
-      continue;
-    }
-    if (flagName === '--data-binary') {
-      const next = readFlagValue();
-      if (next !== undefined && !next.startsWith('@')) {
-        bodyContent = next;
-        bodyKindOverride = 'text';
-      }
-      consumeSeparateValue();
-      continue;
-    }
-    if (flagName === '--data-urlencode') {
-      const next = readFlagValue();
-      if (next !== undefined) {
-        bodyContent = next;
-        bodyKindOverride = 'form';
-      }
-      consumeSeparateValue();
-      continue;
-    }
-    if (flagName === '--json') {
-      const next = readFlagValue();
-      if (next !== undefined) {
-        bodyContent = next;
-        bodyKindOverride = 'json';
-        if (!method) method = 'POST';
-        if (!headers.some((h) => h.name.toLowerCase() === 'content-type')) {
-          headers.push({
-            name: 'Content-Type',
-            value: 'application/json',
-            enabled: true,
-          });
-        }
-      }
-      consumeSeparateValue();
-      continue;
-    }
-    // Skip flags we don't model (anything starting with `-`).
-    // Supported flags (`-X`, `-H`, `-d`, `--data`, `--data-raw`,
-    // `--data-urlencode`, `--json`) are handled by name above.
-    // Unsupported lossy flags that consume an argument
-    // (`-u`/`--user`, `-F`/`--form`, `-b`/`--cookie`, `-c`/`--cookie-jar`,
-    // `-o`/`--output`, `--data-binary`) must skip their argument too —
-    // otherwise the next positional token gets misread as the URL.
-    // The warning scanner runs in parallel and still emits the
-    // appropriate code via `scanLossyWarnings`.
-    if (a.startsWith('-')) {
-      // Long forms with inline `=value` carry the value with the
-      // flag itself; nothing extra to consume.
-      if (UNSUPPORTED_FLAGS_WITH_ARG.has(flagName) && inlineValue === undefined) {
-        i += 1;
-      }
-      continue;
-    }
-    // First non-flag positional token is the URL.
-    if (url === null && a.length > 0) {
-      url = a;
-    }
+    return { ok: false, reason: 'malformed' };
   }
 
-  if (url === null) return null;
-  if (bodyContent !== null && bodyKindOverride === 'text') {
-    try {
-      JSON.parse(bodyContent);
-      bodyKindOverride = 'json';
-      if (!headers.some((h) => h.name.toLowerCase() === 'content-type')) {
+  const { command } = parsed;
+  const headers: HttpRequestHeader[] = command.headerList.map(({ name, value }) => ({
+    name,
+    value,
+    enabled: true,
+  }));
+
+  if (
+    command.userAgent !== null &&
+    findHeaderValue(headers, 'user-agent') === undefined
+  ) {
+    headers.push({
+      name: 'User-Agent',
+      value: command.userAgent,
+      enabled: true,
+    });
+  }
+
+  let body: HttpRequestBody | undefined;
+  if (command.body !== null) {
+    const explicitContentType = findHeaderValue(headers, 'content-type');
+    const explicitIsJson =
+      explicitContentType?.toLowerCase().includes('json') ?? false;
+
+    if (command.bodySource === 'json' || explicitIsJson) {
+      body = { kind: 'json', content: command.body };
+    } else if (looksLikeJsonBody(command.body)) {
+      body = { kind: 'json', content: command.body };
+      if (explicitContentType === undefined) {
         headers.push({
           name: 'Content-Type',
           value: 'application/json',
           enabled: true,
         });
       }
-    } catch {
-      // Not JSON; keep as text.
+    } else {
+      body = { kind: 'text', content: command.body };
+      // Match cURL's default media type for inline data flags so the client does not send text/plain.
+      if (explicitContentType === undefined) {
+        headers.push({
+          name: 'Content-Type',
+          value: 'application/x-www-form-urlencoded',
+          enabled: true,
+        });
+      }
     }
   }
 
-  const finalMethod: HttpMethod =
-    method ?? (bodyContent !== null ? 'POST' : 'GET');
+  const method: HttpMethod = isHttpMethod(command.method)
+    ? (command.method.toUpperCase() as HttpMethod)
+    : command.isHeadRequest
+      ? 'HEAD'
+      : command.body !== null || command.hasDataFlag
+        ? 'POST'
+        : 'GET';
 
-  const body: HttpRequestBody | undefined =
-    bodyContent !== null
-      ? { kind: bodyKindOverride ?? 'text', content: bodyContent }
-      : undefined;
+  const droppedFlags: string[] = [];
+  const seenDropped = new Set<string>();
+  for (const flag of [
+    ...command.ignoredFlags,
+    ...command.basicAuthFlags,
+    ...command.cookieFlags,
+    ...command.fileBodyFlags,
+  ]) {
+    if (!seenDropped.has(flag)) {
+      seenDropped.add(flag);
+      droppedFlags.push(flag);
+    }
+  }
 
-  return {
-    method: finalMethod,
-    url,
+  const fileBodyRejected = command.fileBodyFlags.some((flag) =>
+    FILE_BODY_REJECT_FLAGS.has(flag)
+  );
+
+  const request: ParsedCurl = {
+    method,
+    url: command.url,
     headers,
     ...(body ? { body } : {}),
   };
+
+  return {
+    ok: true,
+    request,
+    droppedFlags: Object.freeze(droppedFlags),
+    lossyWarnings: command.lossyWarnings,
+    fileBodyRejected,
+  };
 }
 
-// ---------------------------------------------------------------------------
-// Lossy-warning scanner — runs in parallel with the parser to surface
-// every dropped feature.
-// ---------------------------------------------------------------------------
-
-function scanLossyWarnings(source: string): ImporterLossyWarning[] {
-  const codes = new Set<ImporterLossyWarning>();
-  const tokens = tokenize(source.replace(/\\\r?\n/g, ' ').trim());
-  for (let i = 0; i < tokens.length; i += 1) {
-    const t = tokens[i] ?? '';
-    const { flagName, inlineValue } = splitFlagToken(t);
-    const code = LOSSY_FLAG_CODES[flagName];
-    if (code !== undefined) {
-      // `--data-binary` only counts as `curl-data-binary-file` when
-      // its value starts with `@` (otherwise it's just text data,
-      // which we DO support via the regular `--data` semantics).
-      if (flagName === '--data-binary') {
-        const next = inlineValue ?? tokens[i + 1] ?? '';
-        if (!next.startsWith('@')) continue;
-      }
-      codes.add(code);
-    }
-  }
-  return [...codes];
-}
-
-function splitFlagToken(token: string): {
-  flagName: string;
-  inlineValue?: string;
-} {
-  if (token.startsWith('--')) {
-    const eq = token.indexOf('=');
-    if (eq > 0) {
-      return { flagName: token.slice(0, eq), inlineValue: token.slice(eq + 1) };
-    }
-  }
-  return { flagName: token };
-}
-
-// ---------------------------------------------------------------------------
-// Redaction — case-insensitive exact-match against the same baseline
-// the HTTP workspace uses for response-side redaction.
-// ---------------------------------------------------------------------------
-
-function isSensitiveHeader(name: string): boolean {
-  return isBaselineSensitiveHttpHeader(name);
+/**
+ * Parse a cURL command string into a `ParsedCurl`, returning `null` on
+ * shape mismatch or unsupported `@file` data flags.
+ */
+export function tryParseCurl(source: string): ParsedCurl | null {
+  const result = buildHttpRequestFromCurl(source);
+  if (!result.ok || result.fileBodyRejected) return null;
+  return result.request;
 }
 
 function redactHeaders(
   headers: ReadonlyArray<HttpRequestHeader>
 ): HttpRequestHeader[] {
   return headers.map((h) =>
-    isSensitiveHeader(h.name) ? { ...h, value: REDACTED_PLACEHOLDER } : { ...h }
+    isBaselineSensitiveHttpHeader(h.name)
+      ? { ...h, value: REDACTED_PLACEHOLDER }
+      : { ...h }
   );
 }
 
-// ---------------------------------------------------------------------------
-// Adapter export.
-// ---------------------------------------------------------------------------
-
-function previewCurl(source: string): ImporterPreviewOutcome<CurlImporterPreview> {
-  if (typeof source !== 'string' || source.trim().length === 0) {
-    return { ok: false, reason: 'empty-input' };
+function previewCurl(
+  source: string
+): ImporterPreviewOutcome<CurlImporterPreview> {
+  const result = buildHttpRequestFromCurl(source);
+  if (!result.ok) {
+    return { ok: false, reason: result.reason };
   }
-  if (!/^curl\b/i.test(source.trim())) {
-    return { ok: false, reason: 'unrecognized-format' };
-  }
-  const parsed = tryParseCurl(source);
-  if (parsed === null) {
-    return { ok: false, reason: 'malformed' };
-  }
-  const warnings = scanLossyWarnings(source);
+  const parsed = result.request;
+  const warnings = [...result.lossyWarnings];
   const original: ParsedCurl = {
     method: parsed.method,
     url: parsed.url,
@@ -433,13 +255,10 @@ export const curlImporterAdapter: ImporterAdapter<
   descriptionKey: 'importPreview.importer.curlHttp.description',
   detect: (source) => {
     if (typeof source !== 'string') return false;
-    return /^curl\b/i.test(source.trim());
+    return /^curl(?:\s|\\|$)/i.test(source.trim());
   },
   preview: previewCurl,
   import: (preview) => {
-    // Round-trip the ORIGINAL (un-redacted) shape — the whole point
-    // of importing is to land the user's actual values in the
-    // persisted `HttpRequestV1`.
     const { original } = preview;
     return {
       method: original.method,

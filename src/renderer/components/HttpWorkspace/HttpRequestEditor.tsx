@@ -60,7 +60,7 @@ import {
 import { writeToClipboard } from '../../utils/clipboard';
 import { useUIStore } from '../../stores/uiStore';
 import { useWorkspaceToolStore } from '../../stores/workspaceToolStore';
-import { tryParseCurl } from './curlImport';
+import { buildHttpRequestFromCurl } from './curlImport';
 import { HttpEnvironmentPreview } from './HttpEnvironmentPreview';
 import { HttpRequestBuilderTabs, type HttpRequestBuilderTab } from './HttpRequestBuilderTabs';
 import { HttpTransportSelect } from './HttpTransportSelect';
@@ -568,10 +568,18 @@ export function HttpRequestEditor({
   const handleUrlPaste = useCallback(
     (event: React.ClipboardEvent<HTMLInputElement>) => {
       const pasted = event.clipboardData.getData('text');
-      if (!pasted || !/^\s*curl\s/i.test(pasted)) return;
-      const parsed = tryParseCurl(pasted);
-      if (!parsed) return;
+      if (!pasted || !/^\s*curl(?:\s|\\)/i.test(pasted)) return;
+      const result = buildHttpRequestFromCurl(pasted);
+      if (!result.ok) return;
       event.preventDefault();
+      if (result.fileBodyRejected) {
+        useUIStore.getState().pushStatusNotice({
+          tone: 'warning',
+          messageKey: 'httpWorkspace.curlImport.fileBodyUnsupported',
+        });
+        return;
+      }
+      const parsed = result.request;
       const parsedBody = parsed.body?.content ?? '';
       if (parsedBody.length > 0 && bodyExceedsCap(parsedBody)) {
         pushBodyTooLargeNotice();
@@ -579,9 +587,13 @@ export function HttpRequestEditor({
       }
       // Offer the import via a one-shot notice so the user can
       // confirm. The action populates the editor + auto-saves.
+      const hasWarnings = result.droppedFlags.length > 0;
       useUIStore.getState().pushStatusNotice({
-        tone: 'info',
-        messageKey: 'httpWorkspace.curlImport.offer',
+        tone: hasWarnings ? 'warning' : 'info',
+        messageKey: hasWarnings
+          ? 'httpWorkspace.curlImport.offerWithWarnings'
+          : 'httpWorkspace.curlImport.offer',
+        ...(hasWarnings ? { values: { flags: result.droppedFlags.join(', ') } } : {}),
         actions: [
           {
             labelKey: 'httpWorkspace.curlImport.accept',

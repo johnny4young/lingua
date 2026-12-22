@@ -21,5 +21,6 @@
  */
 
 export {
+  buildHttpRequestFromCurl,
   tryParseCurl,
 } from '../../../shared/importers/curlImporter';
