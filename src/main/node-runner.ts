@@ -303,14 +303,12 @@ function nodeCwdStopBoundaries(): Set<string> {
  */
 export async function resolveNodeCwd(
   filePath?: string,
-  options?: {
-    readonly canInspectEntry?: (entryPath: string, dir: string) => Promise<boolean>;
-  }
+  options?: { readonly canInspectEntry?: (entryPath: string) => Promise<boolean> }
 ): Promise<string> {
   if (filePath) {
     const startDir = path.resolve(path.dirname(filePath));
     const stopBoundaries = nodeCwdStopBoundaries();
-    const canInspect = options?.canInspectEntry;
+    const canInspect = options?.canInspectEntry ?? (async () => true);
     let dir = startDir;
     let manifestDir: string | null = null;
     let dialectFallbackDir: string | null = null;
@@ -319,14 +317,8 @@ export async function resolveNodeCwd(
       const pkgPath = path.join(dir, 'package.json');
       const nmPath = path.join(dir, 'node_modules');
       const [pkgKind, hasNodeModules] = await Promise.all([
-        canInspect
-          ? canInspect(pkgPath, dir).then((ok) =>
-              ok ? classifyPackageJson(pkgPath) : ('none' as const)
-            )
-          : classifyPackageJson(pkgPath),
-        canInspect
-          ? canInspect(nmPath, dir).then((ok) => (ok ? isDirectoryPath(nmPath) : false))
-          : isDirectoryPath(nmPath),
+        canInspect(pkgPath).then((ok) => (ok ? classifyPackageJson(pkgPath) : 'none')),
+        canInspect(nmPath).then((ok) => ok && isDirectoryPath(nmPath)),
       ]);
       if (hasNodeModules && (manifestDir === null || pkgKind === 'project')) return dir;
       if (pkgKind === 'project' && manifestDir === null) manifestDir = dir;

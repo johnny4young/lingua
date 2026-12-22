@@ -61,19 +61,16 @@ userData; the registration also catches the Linux `~/.config/<app>` location and
    rejected after resolution (covered by the symlink cases in
    `tests/ipc/fileSystem.test.ts`).
 3. **Dependency IPC handlers** (`dependencies:js:resolve`, `dependencies:js:install`,
-   `dependencies:native:install` in `src/main/ipc/dependencies.ts`) require an
-   absolute file path inside the user-approved scope (rejecting approved root
-   directories passed directly as `filePath` and leaf symlinks escaping scope),
-   resolve symlinks on `filePath`, the derived `cwd`, `<cwd>/node_modules`,
-   `<cwd>/package.json`, `<cwd>/package-lock.json`, and native manifests and
-   lockfiles (`go.mod`/`go.sum`, `Cargo.toml`/`Cargo.lock`,
-   `Gemfile`/`Gemfile.lock`) while requiring each target to stay inside `cwd`
-   and failing closed on broken symlinks. Read-only `js:resolve` permits
-   unblocked ancestor `cwd`s that intersect an approved root (hoisted
-   monorepos) and reports `installAllowed: false`; mutating `js:install`
-   requires `cwd` to stay inside the approved scope (or the approved standalone
-   file's own directory) and passes that validated `cwd` straight to the
-   installer.
+   `dependencies:native:install` in `src/main/ipc/dependencies.ts`) take a raw
+   file path, so they check it themselves. The file must be absolute and inside
+   the user-approved scope after symlinks, and the project entries they read or
+   write (`node_modules`, `package.json`, `package-lock.json`, native manifests
+   and lockfiles) must resolve inside their own folder or the approved scope. A
+   denylisted target or a broken link is refused. macOS temp folders keep
+   working: their `/private` firmlink is undone before the denylist check.
+   Resolving may read a hoisted workspace root above the approved folder and
+   then reports `installAllowed: false`. Installing needs a working directory
+   inside the approved scope, or the folder of an approved standalone file.
 
 ### Matching is lexical in `isPathBlocked`, by design
 

@@ -57,54 +57,46 @@ const LOCKFILES_BY_NATIVE_LANGUAGE: Record<NativePackageLanguage, string> = {
 
 export const INSTALL_LOG_CHANNEL = 'dependencies:js:install:log';
 
-function isWithinPrefix(candidate: string, prefix: string): boolean {
-  return candidate === prefix || candidate.startsWith(`${prefix}/`);
-}
+// macOS firmlinks these temp roots into the denylisted /private.
+const MACOS_TEMP_ROOTS = ['/var/folders', '/tmp'];
 
-// On macOS, /var/folders and /tmp firmlink into /private; strip /private only
-// when the lexical path itself starts under that same temp root, then re-check.
-function isResolvedPathBlocked(lexicalNormalized: string, resolvedPath: string): boolean {
-  const resolvedNormalized = path.normalize(path.resolve(resolvedPath));
-  if (process.platform === 'darwin') {
-    const matchesVarFolders =
-      isWithinPrefix(lexicalNormalized, '/var/folders') &&
-      isWithinPrefix(resolvedNormalized, '/private/var/folders');
-    const matchesTmp =
-      isWithinPrefix(lexicalNormalized, '/tmp') &&
-      isWithinPrefix(resolvedNormalized, '/private/tmp');
-    if (matchesVarFolders || matchesTmp) {
-      return isPathBlocked(resolvedNormalized.slice('/private'.length), 'read');
-    }
-  }
-  return isPathBlocked(resolvedNormalized, 'read');
+function isResolvedPathBlocked(lexicalPath: string, resolvedPath: string): boolean {
+  const viaTempFirmlink =
+    process.platform === 'darwin' &&
+    MACOS_TEMP_ROOTS.some(
+      (root) =>
+        isPathWithinProject(lexicalPath, root) &&
+        isPathWithinProject(resolvedPath, `/private${root}`)
+    );
+  return isPathBlocked(
+    viaTempFirmlink ? resolvedPath.slice('/private'.length) : resolvedPath,
+    'read'
+  );
 }
 
 async function isBlockedAfterSymlinks(lexicalPath: string): Promise<boolean> {
   if (isPathBlocked(lexicalPath, 'read')) return true;
-  const lexicalNormalized = path.normalize(path.resolve(lexicalPath));
-  const [named, target] = await Promise.all([
+  const resolved = await Promise.all([
     realParentPath(lexicalPath),
     realPathOrAncestor(lexicalPath),
   ]);
-  if (named === null || target === null) return true;
-  return (
-    isResolvedPathBlocked(lexicalNormalized, named) ||
-    isResolvedPathBlocked(lexicalNormalized, target)
-  );
+  return resolved.some((real) => real === null || isResolvedPathBlocked(lexicalPath, real));
 }
 
-async function isExistingEntrySafeInCwd(
-  candidatePath: string,
-  realCwd: string
-): Promise<boolean> {
+/** A missing entry is safe; a link must land in its own folder or the approved scope. */
+async function isEntryContained(entryPath: string): Promise<boolean> {
   try {
-    await lstat(candidatePath);
+    await lstat(entryPath);
   } catch (err) {
     return (err as NodeJS.ErrnoException | null)?.code === 'ENOENT';
   }
-  if (await isBlockedAfterSymlinks(candidatePath)) return false;
-  const realEntry = await realPathOrAncestor(candidatePath);
-  return realEntry !== null && isPathWithinProject(realEntry, realCwd);
+  if (await isBlockedAfterSymlinks(entryPath)) return false;
+  const [realEntry, realDir] = await Promise.all([
+    realPathOrAncestor(entryPath),
+    realPathOrAncestor(path.dirname(entryPath)),
+  ]);
+  if (realEntry === null || realDir === null) return false;
+  return isPathWithinProject(realEntry, realDir) || pathInsideApprovedScope(realEntry);
 }
 
 async function isExistingDirectory(filePath: string): Promise<boolean> {
@@ -126,47 +118,27 @@ async function isApprovedFileTarget(filePath: string): Promise<boolean> {
   return !(await isExistingDirectory(filePath));
 }
 
-async function validateApprovedJsCwd(
-  filePath: string,
-  mode: 'resolve' | 'install'
+async function resolveApprovedJsCwd(
+  filePath: string
 ): Promise<{ cwd: string; installAllowed: boolean } | null> {
   if (!(await isApprovedFileTarget(filePath))) return null;
-  let blockedDuringWalk = false;
+  let refusedEntry = false;
   const cwd = await resolveNodeCwd(filePath, {
-    canInspectEntry: async (entryPath, dir) => {
-      try {
-        await lstat(entryPath);
-      } catch (err) {
-        return (err as NodeJS.ErrnoException | null)?.code === 'ENOENT';
-      }
-      const realDir = await realPathOrAncestor(dir);
-      if (realDir === null || !(await isExistingEntrySafeInCwd(entryPath, realDir))) {
-        blockedDuringWalk = true;
-        return false;
-      }
-      return true;
+    canInspectEntry: async (entryPath) => {
+      const contained = await isEntryContained(entryPath);
+      if (!contained) refusedEntry = true;
+      return contained;
     },
   });
-  if (blockedDuringWalk) return null;
-  const fileDir = path.resolve(path.dirname(filePath));
-  if (await isBlockedAfterSymlinks(cwd)) return null;
+  if (refusedEntry || (await isBlockedAfterSymlinks(cwd))) return null;
   const realCwd = await realPathOrAncestor(cwd);
   if (realCwd === null) return null;
-  const inInstallScope = (await pathInsideApprovedScope(cwd)) || cwd === fileDir;
-  if (mode === 'install') {
-    if (!inInstallScope) return null;
-  } else if (!inInstallScope && !(await pathIntersectsApprovedScope(cwd))) {
-    return null;
-  }
-  if (!(await isExistingEntrySafeInCwd(path.join(cwd, 'node_modules'), realCwd))) return null;
-  if (!(await isExistingEntrySafeInCwd(path.join(cwd, 'package.json'), realCwd))) return null;
-  if (
-    mode === 'install' &&
-    !(await isExistingEntrySafeInCwd(path.join(cwd, 'package-lock.json'), realCwd))
-  ) {
-    return null;
-  }
-  return { cwd, installAllowed: inInstallScope };
+  // An approved standalone file may install next to itself.
+  const installAllowed =
+    cwd === path.resolve(path.dirname(filePath)) || (await pathInsideApprovedScope(realCwd));
+  // Reading may climb to a hoisted workspace root above the approved folder.
+  if (!installAllowed && !(await pathIntersectsApprovedScope(cwd))) return null;
+  return { cwd, installAllowed };
 }
 
 export function registerDependencyHandlers(): void {
@@ -184,7 +156,7 @@ export function registerDependencyHandlers(): void {
       if (typeof rawFilePath !== 'string') {
         return { statuses: {}, cwd: null, hasPackageJson: null, installAllowed: false };
       }
-      const validated = await validateApprovedJsCwd(rawFilePath, 'resolve');
+      const validated = await resolveApprovedJsCwd(rawFilePath);
       if (!validated) {
         return { statuses: {}, cwd: null, hasPackageJson: null, installAllowed: false };
       }
@@ -219,8 +191,11 @@ export function registerDependencyHandlers(): void {
           exitCode: -1,
         };
       }
-      const validated = await validateApprovedJsCwd(filePath, 'install');
-      if (!validated) {
+      const validated = await resolveApprovedJsCwd(filePath);
+      if (
+        !validated?.installAllowed ||
+        !(await isEntryContained(path.join(validated.cwd, 'package-lock.json')))
+      ) {
         return { statuses: {}, outcome: 'failed', failureReason: 'unknown', cwd: null, exitCode: -1 };
       }
       const sender = event.sender;
@@ -279,21 +254,11 @@ export function registerDependencyHandlers(): void {
           error: 'Save the file inside a project before installing.',
         };
       }
-      if (!(await isApprovedFileTarget(filePath))) {
-        return { status: 'error', stdout: '', stderr: '', exitCode: -1, error: 'Path not permitted.' };
-      }
       const cwd = path.resolve(path.dirname(filePath));
-      if (await isBlockedAfterSymlinks(cwd)) {
-        return { status: 'error', stdout: '', stderr: '', exitCode: -1, error: 'Path not permitted.' };
-      }
-      const realCwd = await realPathOrAncestor(cwd);
       if (
-        realCwd === null ||
-        !(await isExistingEntrySafeInCwd(path.join(cwd, MANIFEST_BY_LANGUAGE[language]), realCwd)) ||
-        !(await isExistingEntrySafeInCwd(
-          path.join(cwd, LOCKFILES_BY_NATIVE_LANGUAGE[language]),
-          realCwd
-        ))
+        !(await isApprovedFileTarget(filePath)) ||
+        !(await isEntryContained(path.join(cwd, MANIFEST_BY_LANGUAGE[language]))) ||
+        !(await isEntryContained(path.join(cwd, LOCKFILES_BY_NATIVE_LANGUAGE[language])))
       ) {
         return { status: 'error', stdout: '', stderr: '', exitCode: -1, error: 'Path not permitted.' };
       }

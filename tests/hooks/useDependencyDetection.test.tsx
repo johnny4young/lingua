@@ -7,6 +7,7 @@ import {
 } from '../../src/renderer/hooks/useDependencyDetection';
 import { useDependencyDetectionStore } from '../../src/renderer/stores/dependencyDetectionStore';
 import { useEditorStore } from '../../src/renderer/stores/editorStore';
+import { useProjectStore } from '../../src/renderer/stores/projectStore';
 import { useSettingsStore } from '../../src/renderer/stores/settingsStore';
 import { useUIStore } from '../../src/renderer/stores/uiStore';
 import { loadDependencyAdapter } from '../../src/shared/dependencies/registry';
@@ -264,6 +265,36 @@ describe('useDependencyDetection', () => {
       useDependencyDetectionStore.getState().byTab.get('active-tab')
         ?.cwdHasPackageJson
     ).toBe(true);
+  });
+
+  it('reclassifies a saved file when the opened folder changes', async () => {
+    let installAllowed = false;
+    const resolveJs = vi.fn(async () => ({
+      statuses: { lodash: 'detected' as const },
+      cwd: '/mono',
+      hasPackageJson: true,
+      installAllowed,
+    }));
+    (window as unknown as { lingua: unknown }).lingua = {
+      platform: 'electron',
+      dependencies: { resolveJs },
+    };
+    useEditorStore.setState({
+      tabs: [{ ...useEditorStore.getState().tabs[0]!, filePath: '/mono/packages/web/active.js' }],
+    });
+    const cached = () => useDependencyDetectionStore.getState().byTab.get('active-tab');
+
+    renderHook(() => useDependencyDetection());
+    await waitFor(() => expect(cached()?.installAllowed).toBe(false));
+
+    installAllowed = true;
+    act(() => {
+      useProjectStore.setState({
+        currentProject: { rootId: 'root-mono', rootPath: '/mono', name: 'mono' } as never,
+      });
+    });
+    await waitFor(() => expect(cached()?.installAllowed).toBe(true));
+    act(() => useProjectStore.setState({ currentProject: null }));
   });
 
   it('surfaces localized recovery and retries after the runtime cannot load', async () => {
