@@ -11,7 +11,7 @@ class FakeWorker extends EventEmitter {
   posted: UtilityComputeRequest | null = null;
   terminate = vi.fn();
 
-  addEventListener(type: string, listener: (...args: never[]) => void) {
+  addEventListener(type: string, listener: (...args: unknown[]) => void) {
     this.on(type, listener);
   }
 
