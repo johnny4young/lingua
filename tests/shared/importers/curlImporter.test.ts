@@ -474,4 +474,10 @@ describe('unified cURL parity & HTTP mapper contracts', () => {
     expect(emptyReq.ok).toBe(true);
     if (emptyReq.ok) expect(emptyReq.request.method).toBe('POST');
   });
+
+  it('recognizes --basic as a boolean auth flag without emitting curl-other-flag', () => {
+    const { preview } = expectPreview('curl -u user:pass --basic https://a.b');
+    expect(preview.original.url).toBe('https://a.b');
+    expect(preview.warnings).toEqual(['curl-basic-auth']);
+  });
 });

@@ -109,6 +109,7 @@ const LONG_BOOLEAN_FLAGS = new Set([
   '--tlsv1',
   '--tlsv1.2',
   '--tlsv1.3',
+  '--basic',
 ]);
 
 const SHORT_SUPPORTED_VALUE_FLAGS = new Set(['X', 'H', 'd', 'u', 'A', 'b']);
@@ -648,6 +649,9 @@ export function parseCurlCore(
       convertBodyToQuery = true;
     } else if (flag === '-I' || flag === '--head') {
       isHeadRequest = true;
+    } else if (flag === '--basic') {
+      addUnique(basicAuthFlags, basicAuthFlagSet, flag);
+      addUnique(lossyWarnings, lossyWarningSet, 'curl-basic-auth');
     }
   };
 
