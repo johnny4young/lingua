@@ -5,6 +5,7 @@ import {
   isSqlServerReadBatch,
   isWriteSqlStatement,
   isWriteSqlStatementOn,
+  mayCreateMysqlTemporaryTable,
   provesReadsOnly,
   redactSqlSecrets,
   redactSqlSecretsOnAnyEngine,
@@ -407,5 +408,36 @@ describe('redactSqlSecrets on MySQL and ClickHouse', () => {
   it('keeps ordinary strings and names', () => {
     expect(redactSqlSecrets('SELECT \'plain\', "also", `name` FROM t', 'mysql')).toBe('SELECT \'plain\', "also", `name` FROM t');
     expect(redactSqlSecrets('SELECT "col" FROM t WHERE x = \'y\'', 'clickhouse')).toBe('SELECT "col" FROM t WHERE x = \'y\'');
+  });
+});
+
+describe('mayCreateMysqlTemporaryTable', () => {
+  it.each([
+    'CREATE TEMPORARY TABLE tmp (id INT)',
+    'CALL seed_temp_table()',
+    'EXECUTE prepared_stmt',
+    '/*!50000 CREATE TEMPORARY TABLE tmp (id INT) */',
+    '/*M!100100 CREATE TEMPORARY TABLE tmp (id INT) */',
+    "SET @x = '\\'; CALL seed_temp_table(); -- '",
+    'SET @x = "\\"; EXECUTE prepared_stmt; -- "',
+    "CALL seed_temp_table() -- note\rit's done",
+    'CREATE -- x\r /*\n TEMPORARY TABLE tmp (id INT) -- */',
+  ])('flags %j', (sql) => {
+    expect(mayCreateMysqlTemporaryTable(sql)).toBe(true);
+  });
+
+  it.each([
+    "SELECT 'CALL foo()' /* temporary */ # execute",
+    'SELECT `call`, `execute` FROM `temporary_logs`',
+    "SELECT 'it\\'s fine' AS note",
+    "SELECT 'it\\'s temporary' AS note",
+    "SET @note = 'it\\'s temporary'",
+    "INSERT INTO notes VALUES ('Don\\'t call, it\\'s late')",
+    'UPDATE orders SET note = "don\\"t call" WHERE id = 1',
+    "SELECT 'unterminated",
+    'SELECT 1 -- temporary call execute',
+    'UPDATE orders SET status = "call" WHERE id = 1',
+  ])('does not flag benign %j', (sql) => {
+    expect(mayCreateMysqlTemporaryTable(sql)).toBe(false);
   });
 });

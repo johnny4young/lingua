@@ -525,6 +525,25 @@ function isDialectWrite(statement: string, dialects: readonly Dialect[], mysql: 
   });
 }
 
+const MYSQL_TEMP_TABLE_WORD = /\b(?:temporary|call|execute)\b/i;
+const MYSQL_ROW_STATEMENT = /^(?:select|with|insert|update|delete|replace)\b/i;
+
+/**
+ * Whether a MySQL or MariaDB statement may create a session temporary table, itself, through a
+ * routine or prepared statement, or in an executable comment. Unclosed quote readings are skipped:
+ * that SQL does not parse, and counting them would flag every `'it\'s temporary'`.
+ */
+export function mayCreateMysqlTemporaryTable(sql: string): boolean {
+  if (/\/\*M?!/.test(sql)) return true;
+  // MySQL ends a line comment at \n only, so a lone \r must not expose the quotes after it.
+  const text = sql.replace(/\r/g, ' ');
+  return MYSQL_DIALECTS.some((dialect) => {
+    const { code, unclosed } = dialectScan(text, dialect);
+    // A row statement cannot run CALL or EXECUTE; another quote reading only exposes its strings.
+    return !unclosed && !MYSQL_ROW_STATEMENT.test(code) && MYSQL_TEMP_TABLE_WORD.test(code);
+  });
+}
+
 /** Engines with no read-only session of their own: a read-only connection there runs only statements proven to read. */
 export const provesReadsOnly = (engine: SqlEngineKind | undefined): boolean => engine === 'sqlserver' || engine === 'd1';
 
