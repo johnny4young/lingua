@@ -7,6 +7,7 @@ import { useProjectStore } from '@/stores/projectStore';
 import { useWorkspaceSqlStore } from '@/stores/workspaceSqlStore';
 import { useWorkspaceToolStore } from '@/stores/workspaceToolStore';
 import { createBlankHttpRequest } from '../../../src/shared/httpWorkspaceSchema';
+import { createBlankSqlQuery } from '../../../src/shared/sqlWorkspace';
 import { projectSqlFingerprint, serializeProjectHttpRequest } from '../../../src/shared/projectLinguaSync';
 
 const notices = vi.hoisted(() => ({
@@ -360,5 +361,146 @@ describe('.lingua/ project import', () => {
     );
     expect(await importHttpFromProjectLingua()).toEqual({ ok: true, count: 1 });
     expect(useWorkspaceToolStore.getState().requests).toHaveLength(2);
+  });
+});
+
+describe('.lingua/ SQL links recorded before a value was masked', () => {
+  const BEFORE = "SELECT * FROM t WHERE jwt NOT IN ('abc')";
+  const AFTER = `${BEFORE} AND id > 1`;
+  // Fingerprint the previous release recorded for BEFORE, which it left unmasked.
+  const RECORDED = '86c6fd125a407b85';
+
+  function link(query: string, projectSourceHash = RECORDED) {
+    useWorkspaceSqlStore.getState().createQuery({
+      ...createBlankSqlQuery({ id: 'q-report', name: 'Report' }),
+      query,
+      projectSourcePath: '.lingua/sql/report.sql',
+      projectSourceRoot: '/proj',
+      projectSourceHash,
+    });
+  }
+  function onDisk(sql: string) {
+    fs.readdir.mockResolvedValue([file('report.sql')]);
+    fs.read.mockResolvedValue(`-- lingua-sql-v1\n-- name: Report\n${sql}\n`);
+  }
+  const local = () => useWorkspaceSqlStore.getState().queries.map((q) => q.query);
+
+  it('updates an unedited query when its file changes', async () => {
+    link(BEFORE);
+    onDisk(AFTER);
+    await importSqlFromProjectLingua();
+    expect(local()).toEqual([AFTER]);
+  });
+
+  it('keeps local edits, without a conflict, while the file is unchanged', async () => {
+    const edited = `${BEFORE} LIMIT 5`;
+    link(edited);
+    onDisk(BEFORE);
+    await importSqlFromProjectLingua();
+    expect(local()).toEqual([edited]);
+    expect(notices.warning).not.toHaveBeenCalled();
+  });
+
+  it.each([`${BEFORE} LIMIT 5`, BEFORE.replace('abc', 'xyz')])('reports a conflict and keeps the edited query %j', async (edited) => {
+    link(edited);
+    onDisk(AFTER);
+    await importSqlFromProjectLingua();
+    expect(local()).toEqual([edited]);
+    expect(notices.warning).toHaveBeenCalled();
+  });
+
+  it.each([
+    [BEFORE, '86c6fd125a407b85'],
+    ["SELECT * FROM t WHERE password = 'a' AND jwt NOT IN ('abc')", '334cf9ab1c019594'],
+  ])('never replaces a change to a masked value of %j, even after an import of the unchanged file', async (query, recorded) => {
+    const edited = query.replace('abc', 'xyz');
+    link(edited, recorded);
+    onDisk(query);
+    await importSqlFromProjectLingua();
+    onDisk(`${query} AND id > 1`);
+    await importSqlFromProjectLingua();
+    expect(local()).toEqual([edited]);
+  });
+
+  it('follows the query through the line-break rewrite', async () => {
+    link("SELECT 1 -- a\rFROM t WHERE jwt NOT IN ('abc')", '70a71aa56c701cba');
+    onDisk(AFTER);
+    await importSqlFromProjectLingua();
+    expect(local()).toEqual([AFTER]);
+  });
+
+  it('avoids that conflict after one import while the file is unchanged', async () => {
+    const partial = "SELECT * FROM t WHERE password = 'a' AND jwt NOT IN ('abc')";
+    link(partial, '334cf9ab1c019594');
+    onDisk(partial);
+    await importSqlFromProjectLingua();
+    onDisk(`${partial} AND id > 1`);
+    await importSqlFromProjectLingua();
+    expect(local()).toEqual([`${partial} AND id > 1`]);
+  });
+
+  // The old masking of the password cannot be rebuilt from the text as written.
+  it('reports a conflict when part of the query was already masked, until it is deleted and imported again', async () => {
+    const partial = "SELECT * FROM t WHERE password = 'a' AND jwt NOT IN ('abc')";
+    link(partial, '334cf9ab1c019594');
+    onDisk(`${partial} AND id > 1`);
+    await importSqlFromProjectLingua();
+    expect(local()).toEqual([partial]);
+    expect(notices.warning).toHaveBeenCalled();
+
+    useWorkspaceSqlStore.getState().deleteQuery('q-report');
+    await importSqlFromProjectLingua();
+    expect(local()).toEqual([`${partial} AND id > 1`]);
+  });
+});
+
+describe('.lingua/ SQL links on a connection across reloads', () => {
+  const STORAGE = 'lingua-workspace-sql-state';
+  const BEFORE = "SELECT * FROM t WHERE jwt NOT IN ('abc')";
+  const AFTER = `${BEFORE} AND id > 1`;
+
+  // Memory goes, what was saved is read back.
+  async function reload() {
+    const saved = localStorage.getItem(STORAGE)!;
+    useWorkspaceSqlStore.setState({ queries: [] });
+    localStorage.setItem(STORAGE, saved);
+    await useWorkspaceSqlStore.persist.rehydrate();
+  }
+  /** Opens what the previous release saved, with its fingerprint of BEFORE, writes once and reloads. */
+  async function upgrade(query: string) {
+    const linked = {
+      ...createBlankSqlQuery({ id: 'q-report', name: 'Report' }),
+      query,
+      connectionId: 'c1',
+      projectSourcePath: '.lingua/sql/report.sql',
+      projectSourceRoot: '/proj',
+      projectSourceHash: '86c6fd125a407b85',
+    };
+    localStorage.setItem(STORAGE, JSON.stringify({ state: { queries: [linked] }, version: 1 }));
+    await useWorkspaceSqlStore.persist.rehydrate();
+    useWorkspaceSqlStore.getState().setActiveQuery('q-report');
+    expect(localStorage.getItem(STORAGE)).not.toContain('abc');
+    await reload();
+  }
+  async function importFile(sql: string) {
+    fs.readdir.mockResolvedValue([file('report.sql')]);
+    fs.read.mockResolvedValue(`-- lingua-sql-v1\n-- name: Report\n${sql}\n`);
+    await importSqlFromProjectLingua();
+  }
+  const local = () => useWorkspaceSqlStore.getState().queries[0]?.query;
+
+  it('takes a later file change into an unedited query', async () => {
+    await upgrade(BEFORE);
+    await importFile(BEFORE);
+    await importFile(AFTER);
+    expect(local()).toBe(AFTER);
+    expect(notices.warning).not.toHaveBeenCalled();
+  });
+
+  it('keeps an edited query and reports the conflict', async () => {
+    await upgrade(`${BEFORE} LIMIT 5`);
+    await importFile(AFTER);
+    expect(local()).toBe("SELECT * FROM t WHERE jwt NOT IN ('•••') LIMIT 5");
+    expect(notices.warning).toHaveBeenCalled();
   });
 });

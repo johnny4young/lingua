@@ -464,6 +464,17 @@ export function projectSqlFingerprint(query: {
 }
 
 /**
+ * True when `query` still reads as it did when `hash` was recorded. Masking covers more over
+ * time, so a hash recorded for text that was then left as written still matches.
+ */
+export function matchesProjectSqlFingerprint(
+  query: { name: string; query: string; folder?: string },
+  hash: string
+): boolean {
+  return hash === projectSqlFingerprint(query) || hash === fnv64Hex(projectSqlFile(query, query.query));
+}
+
+/**
  * Preserve locally entered secret values when updating a linked HTTP request
  * from a secret-blanked `.lingua/http/*.json` file.
  */
@@ -756,13 +767,16 @@ export function detectProjectSqlSecretLiterals(sql: string): ReadonlyArray<strin
  * Strips inline SQL secrets and omits remote connection credentials/IDs.
  */
 export function serializeProjectSqlQuery(query: Pick<SqlQueryV1, 'name' | 'query' | 'folder'>): string {
+  return projectSqlFile(query, redactSqlSecretsOnAnyEngine(query.query));
+}
+
+function projectSqlFile(query: Pick<SqlQueryV1, 'name' | 'folder'>, sql: string): string {
   const safeName = query.name.replace(/[\r\n]+/g, ' ').trim() || 'Untitled query';
   const lines = ['-- lingua-sql-v1', `-- name: ${safeName}`];
   if (typeof query.folder === 'string' && query.folder.trim().length > 0) {
     lines.push(`-- folder: ${query.folder.replace(/[\r\n]+/g, ' ').trim()}`);
   }
-  const safeSql = redactSqlSecretsOnAnyEngine(query.query).trimEnd();
-  return `${lines.join('\n')}\n${safeSql}\n`;
+  return `${lines.join('\n')}\n${sql.trimEnd()}\n`;
 }
 
 export function parseProjectSqlQuery(

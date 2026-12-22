@@ -29,7 +29,7 @@
 
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
-import { projectSqlFingerprint } from '../../shared/projectLinguaSync';
+import { matchesProjectSqlFingerprint, projectSqlFingerprint } from '../../shared/projectLinguaSync';
 import { redactSqlSecrets, redactSqlSecretsOnAnyEngine } from '../../shared/sqlStatements';
 import { attachCrossTabSync } from './persistence/crossTabSync';
 import { keepLatestTransient } from './persistence/keepLatestTransient';
@@ -276,11 +276,12 @@ function findByTableKey<T>(record: Readonly<Record<string, T>>, targetName: stri
 /** Monaco draws a lone `\r` as a line break, so stored text breaks there too, and runs as shown. */
 function asShown(query: SqlQueryV1): SqlQueryV1 {
   const text = query.query.replace(/\r(?!\n)/g, '\n');
-  if (text === query.query) return query;
-  const shown = { ...query, query: text };
-  // New breaks are not an edit: a query that matched its project file still does.
-  if (query.projectSourceHash === projectSqlFingerprint(query)) shown.projectSourceHash = projectSqlFingerprint(shown);
-  return shown;
+  const shown = text === query.query ? query : { ...query, query: text };
+  const recorded = query.projectSourceHash;
+  if (!recorded || !matchesProjectSqlFingerprint(query, recorded)) return shown;
+  // Record a matching query as it reads now: saving it masked, or new breaks, is not an edit.
+  const hash = projectSqlFingerprint(shown);
+  return hash === recorded ? shown : { ...shown, projectSourceHash: hash };
 }
 
 const maskedQueries = new WeakMap<SqlQueryV1, SqlQueryV1>();
