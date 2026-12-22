@@ -8,7 +8,12 @@ import { useWorkspaceSqlStore } from '@/stores/workspaceSqlStore';
 import { useWorkspaceToolStore } from '@/stores/workspaceToolStore';
 import { createBlankHttpRequest } from '../../../src/shared/httpWorkspaceSchema';
 import { createBlankSqlQuery } from '../../../src/shared/sqlWorkspace';
-import { projectSqlFingerprint, serializeProjectHttpRequest } from '../../../src/shared/projectLinguaSync';
+import {
+  detectProjectSqlSecretLiterals,
+  projectSqlFingerprint,
+  serializeProjectHttpRequest,
+  serializeProjectSqlQuery,
+} from '../../../src/shared/projectLinguaSync';
 
 const notices = vi.hoisted(() => ({
   info: vi.fn(),
@@ -502,5 +507,43 @@ describe('.lingua/ SQL links on a connection across reloads', () => {
     await importFile(AFTER);
     expect(local()).toBe("SELECT * FROM t WHERE jwt NOT IN ('•••') LIMIT 5");
     expect(notices.warning).toHaveBeenCalled();
+  });
+});
+
+describe('.lingua/sql export/import round-trip with non-secret SQL code', () => {
+  it('preserves valid SQL queries intact and masks literal secrets inside calls', async () => {
+    const joinSql = [
+      'SELECT * FROM sessions s JOIN tokens t ON s.token = t.token WHERE s.token = $1;',
+      'SELECT * FROM "s" JOIN "t" ON "s"."token" = "t"."token";',
+    ].join('\n');
+    const updateSql = 'UPDATE users SET password = NULL, api_key = gen_random_uuid() WHERE id = 1;';
+    const mixedSql = "UPDATE users SET api_key = md5('super-secret'), name = 'alice' WHERE token = excluded.token;";
+
+    expect(detectProjectSqlSecretLiterals(joinSql)).toEqual([]);
+    expect(detectProjectSqlSecretLiterals(updateSql)).toEqual([]);
+    expect(detectProjectSqlSecretLiterals(mixedSql)).toHaveLength(1);
+
+    const exportedJoin = serializeProjectSqlQuery({ name: 'Valid Join', query: joinSql });
+    const exportedUpdate = serializeProjectSqlQuery({ name: 'Reset Credentials', query: updateSql });
+    const exportedMixed = serializeProjectSqlQuery({ name: 'Rotate Key', query: mixedSql });
+    expect(exportedMixed).not.toContain('super-secret');
+    expect(exportedMixed).toContain("md5('•••')");
+    expect(exportedMixed).toContain("name = 'alice'");
+
+    fs.readdir.mockResolvedValue([file('valid-join.sql'), file('reset-credentials.sql'), file('rotate-key.sql')]);
+    fs.read.mockImplementation(async (_root: string, rel: string) => {
+      if (rel.endsWith('valid-join.sql')) return exportedJoin;
+      if (rel.endsWith('reset-credentials.sql')) return exportedUpdate;
+      return exportedMixed;
+    });
+
+    const imported = await importSqlFromProjectLingua();
+    expect(imported).toEqual({ ok: true, count: 3 });
+    const byName = new Map(useWorkspaceSqlStore.getState().queries.map((q) => [q.name, q.query]));
+    expect(byName.get('Valid Join')).toBe(joinSql);
+    expect(byName.get('Reset Credentials')).toBe(updateSql);
+    expect(byName.get('Rotate Key')).toBe(
+      "UPDATE users SET api_key = md5('•••'), name = 'alice' WHERE token = excluded.token;"
+    );
   });
 });

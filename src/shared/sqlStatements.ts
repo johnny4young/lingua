@@ -35,6 +35,8 @@ interface Dialect {
   clickhouse: boolean;
   /** SQL Server and SQLite read `[name]` as a name, and `#` starts no comment there. */
   brackets?: boolean;
+  /** SQL Server nests block comments without ClickHouse heredocs. */
+  nestedComments?: boolean;
 }
 
 // MySQL's sql_mode decides how quotes end (ANSI_QUOTES, NO_BACKSLASH_ESCAPES), so every reading is checked.
@@ -44,6 +46,15 @@ const MYSQL_DIALECTS: readonly Dialect[] = [
   { escapes: '', strings: `'"`, dashNeedsSpace: true, clickhouse: false },
 ];
 const BRACKET_DIALECTS: readonly Dialect[] = [{ escapes: '', strings: "'", dashNeedsSpace: false, clickhouse: false, brackets: true }];
+const SQLSERVER_NESTED_DIALECT: Dialect = {
+  escapes: '',
+  strings: "'",
+  dashNeedsSpace: false,
+  clickhouse: false,
+  brackets: true,
+  nestedComments: true,
+};
+const SQLSERVER_DIALECTS: readonly Dialect[] = [BRACKET_DIALECTS[0]!, SQLSERVER_NESTED_DIALECT];
 const CLICKHOUSE_DIALECTS: readonly Dialect[] = [{ escapes: `'"\``, strings: "'", dashNeedsSpace: false, clickhouse: true }];
 
 const dialectsFor = (engine: SqlEngineKind | undefined) => (engine === 'mysql' ? MYSQL_DIALECTS : engine === 'clickhouse' ? CLICKHOUSE_DIALECTS : null);
@@ -73,7 +84,7 @@ function dialectToken(sql: string, i: number, dialect: Dialect): DialectToken | 
     let depth = 1;
     let j = i + 2;
     while (j < sql.length && depth > 0) {
-      if (dialect.clickhouse && sql[j] === '/' && sql[j + 1] === '*') {
+      if ((dialect.clickhouse || dialect.nestedComments) && sql[j] === '/' && sql[j + 1] === '*') {
         depth += 1;
         j += 2;
       } else if (sql[j] === '*' && sql[j + 1] === '/') {
@@ -112,18 +123,15 @@ const LONE_CR = /\r(?!\n)/g;
 const asServerReads = (sql: string, engine: SqlEngineKind | undefined): string =>
   sql.replace(LONE_CR, engine && LF_ONLY_COMMENTS.has(engine) ? ' ' : '\n');
 
-/** Offset where the token that starts at `index` ends, or -1 when it is not a quoted or comment token. */
-export function skipSqlToken(sql: string, index: number, engine?: SqlEngineKind): number {
-  // MySQL and ClickHouse read quotes and comments by their own rules (backslash escapes, `#`, no `$tag$` on MySQL).
-  const dialect = dialectsFor(engine)?.[0];
-  if (dialect) return dialectToken(sql, index, dialect)?.end ?? -1;
+/** The comment, string or quoted name that starts at `index` under standard SQL / Postgres / DuckDB rules. */
+function genericSqlToken(sql: string, index: number): DialectToken | null {
   const ch = sql[index];
   const next = sql[index + 1];
   if (ch === '-' && next === '-') {
     // End a line comment at either line break character.
     let end = index + 2;
     while (end < sql.length && sql[end] !== '\n' && sql[end] !== '\r') end += 1;
-    return end;
+    return { end, closed: true, kind: 'comment' };
   }
   if (ch === '/' && next === '*') {
     let depth = 1;
@@ -139,7 +147,7 @@ export function skipSqlToken(sql: string, index: number, engine?: SqlEngineKind)
         i += 1;
       }
     }
-    return i;
+    return { end: Math.min(i, sql.length), closed: depth === 0, kind: 'comment' };
   }
   if (ch === "'" || ((ch === 'E' || ch === 'e') && next === "'" && !IDENTIFIER_CHAR.test(sql[index - 1] ?? ''))) {
     const backslash = ch !== "'";
@@ -154,36 +162,44 @@ export function skipSqlToken(sql: string, index: number, engine?: SqlEngineKind)
           i += 2;
           continue;
         }
-        return i + 1;
+        return { end: i + 1, closed: true, kind: 'string' };
       }
       i += 1;
     }
-    return sql.length;
+    return { end: sql.length, closed: false, kind: 'string' };
   }
   if (ch === '"') {
-    const quote = ch;
     let i = index + 1;
     while (i < sql.length) {
-      if (sql[i] === quote) {
-        if (sql[i + 1] === quote) {
+      if (sql[i] === '"') {
+        if (sql[i + 1] === '"') {
           i += 2;
           continue;
         }
-        return i + 1;
+        return { end: i + 1, closed: true, kind: 'name' };
       }
       i += 1;
     }
-    return sql.length;
+    return { end: sql.length, closed: false, kind: 'name' };
   }
   if (ch === '$' && !IDENTIFIER_CHAR.test(sql[index - 1] ?? '')) {
     DOLLAR_TAG.lastIndex = index;
     const tag = DOLLAR_TAG.exec(sql)?.[0];
     if (tag) {
       const close = sql.indexOf(tag, index + tag.length);
-      return close === -1 ? sql.length : close + tag.length;
+      return close === -1
+        ? { end: sql.length, closed: false, kind: 'string' }
+        : { end: close + tag.length, closed: true, kind: 'string' };
     }
   }
-  return -1;
+  return null;
+}
+
+/** Offset where the token that starts at `index` ends, or -1 when it is not a quoted or comment token. */
+export function skipSqlToken(sql: string, index: number, engine?: SqlEngineKind): number {
+  // MySQL and ClickHouse read quotes and comments by their own rules (backslash escapes, `#`, no `$tag$` on MySQL).
+  const dialect = dialectsFor(engine)?.[0];
+  return (dialect ? dialectToken(sql, index, dialect) : genericSqlToken(sql, index))?.end ?? -1;
 }
 
 function isCommentAt(sql: string, i: number, engine?: SqlEngineKind): boolean {
@@ -472,7 +488,7 @@ interface DialectScan {
 }
 
 /** MySQL or ClickHouse text under `dialect`, with strings, names and comments blanked. Line comments end at either line break. */
-function dialectScan(sql: string, dialect: Dialect): DialectScan {
+function dialectScan(sql: string, dialect: Dialect, exemptQualifiedDoubleQuotes = false): DialectScan {
   let code = '';
   let statements = 0;
   let pieceHasCode = false;
@@ -488,7 +504,12 @@ function dialectScan(sql: string, dialect: Dialect): DialectScan {
     const token = dialectToken(sql, i, dialect);
     if (token) {
       if (!token.closed) unclosed = true;
-      if (token.kind === 'string') literals.push([i, token.end]);
+      if (
+        token.kind === 'string' &&
+        !(exemptQualifiedDoubleQuotes && token.closed && ch === '"' && isQualifiedDoubleQuotedIdentifier(sql, i, token.end))
+      ) {
+        literals.push([i, token.end]);
+      }
       if (token.kind !== 'comment') pieceHasCode = true;
       skipTo(token.end);
     } else if (ch === ';') {
@@ -603,6 +624,8 @@ const SECRET_LOOKBACK = 200;
 const STRING_PREFIX = /(?<![\w$])(?:[nxb]|_[a-z0-9]+\s*)$/i;
 // Listed values count as one, so a long list cannot push its column out of the lookback.
 const MASKED_LIST_ITEM = /'•••'\s*,\s*$/;
+const CALL_SEG = '(?:"[^"]+"|`[^`]+`|\\[[^\\]]+\\]|[a-z_][a-z0-9_]*)';
+const CALL_NAME_SUFFIX = new RegExp(`(?:${CALL_SEG}\\s*\\.\\s*){0,2}${CALL_SEG}\\s*$`, 'i');
 
 function followsSecretColumn(sqlBefore: string): boolean {
   const match = COMPARED_COLUMN.exec(sqlBefore.slice(-SECRET_LOOKBACK));
@@ -612,28 +635,503 @@ function followsSecretColumn(sqlBefore: string): boolean {
   return SECRET_COLUMN.test(column);
 }
 
+function followsSecretColumnCall(sqlBeforeParen: string): boolean {
+  return followsSecretColumn(sqlBeforeParen.replace(CALL_NAME_SUFFIX, ''));
+}
+
 // Whatever the lexer made of the text, comments, quoted names and desynced strings included.
 const URL_CREDENTIALS = /:\/\/[^\s'"`/]*@/g;
 const SECRET_PAIR =
   /((?:^|[^a-z0-9])(?:password|passwd|pwd|secret|client_secret|api[_-]?key|apikey|auth[_-]?token|access[_-]?token|token)\s*=\s*|[?&;](?:key|sig|signature|accountkey|sharedaccesssignature|x-amz-[a-z-]+)=)(?!\s*')[^\s;&'"`,)*]+/gi;
 
-function maskSecretFragments(text: string): string {
-  return text.replace(URL_CREDENTIALS, '://•••@').replace(SECRET_PAIR, '$1•••');
+const SQL_SAFE_VALUE_KEYWORDS: ReadonlySet<string> = new Set([
+  'null',
+  'true',
+  'false',
+  'default',
+  'current_timestamp',
+  'current_date',
+  'current_user',
+]);
+const SQL_BIND_PARAM = /^(?:[$:?]\d+|[:@][a-z_][a-z0-9_]*|\?)$/i;
+const SECRET_SEGMENT_PREFIX_CI = /^(?:sk_|gh[pousr]_|xox|akia|asia)/i;
+const SECRET_SEGMENT_PREFIX_CS = /^(?:eyJ|SG(?:$|_))/;
+const ALTERNATING_CASE = /[a-z][A-Z][a-z][A-Z]|[A-Z][a-z][A-Z][a-z]/;
+const QUALIFIER_SEGMENT = /^[a-z_][a-z_]*\d{0,2}$/i;
+const COLUMN_SEGMENT = /^[a-z_][a-z_]*$/i;
+const FUNCTION_SEGMENT = /^[a-z_][a-z0-9_]*$/i;
+const PG_TYPE_CAST = /(?:::[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?(?:\[\])?)+$/i;
+
+type TokenScanner = (text: string, i: number) => DialectToken | null;
+const ALL_REDACT_ENGINES: readonly (SqlEngineKind | undefined)[] = ['mysql', 'clickhouse', 'sqlserver', undefined];
+
+const hasSecretSegmentPrefix = (segment: string): boolean =>
+  SECRET_SEGMENT_PREFIX_CI.test(segment) || SECRET_SEGMENT_PREFIX_CS.test(segment);
+
+function isHighEntropySegment(segment: string): boolean {
+  if (segment.length > 63 || ALTERNATING_CASE.test(segment)) return true;
+  return (segment.match(/[a-z][A-Z]/g)?.length ?? 0) >= 3;
+}
+
+function isSafeQualifierSegment(segment: string): boolean {
+  return QUALIFIER_SEGMENT.test(segment) && !hasSecretSegmentPrefix(segment) && !isHighEntropySegment(segment);
+}
+
+function isSafeColumnSegment(segment: string): boolean {
+  return COLUMN_SEGMENT.test(segment) && !hasSecretSegmentPrefix(segment) && !isHighEntropySegment(segment);
+}
+
+function isSafeFunctionSegment(segment: string): boolean {
+  return FUNCTION_SEGMENT.test(segment) && !hasSecretSegmentPrefix(segment) && !isHighEntropySegment(segment);
+}
+
+function isSafeFunctionName(name: string): boolean {
+  const parts = name.split('.');
+  if (parts.length < 1 || parts.length > 3) return false;
+  return parts.every(isSafeFunctionSegment);
+}
+
+function isSafeFunctionCallName(name: string, start: number, flags: Uint8Array): boolean {
+  const parts = name.split('.');
+  if (parts.length < 1 || parts.length > 3) return false;
+  let offset = start;
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]!;
+    if (part.startsWith('[') && part.endsWith(']')) {
+      if (!isSafeFunctionSegment(part.slice(1, -1)) || (flags[offset]! & 1) !== 0) return false;
+    } else {
+      if (!isSafeFunctionSegment(part)) return false;
+      for (let k = offset; k < offset + part.length; k += 1) {
+        if (flags[k] !== 0) return false;
+      }
+    }
+    offset += part.length;
+    if (i < parts.length - 1) {
+      if (flags[offset] !== 0) return false;
+      offset += 1;
+    }
+  }
+  return true;
+}
+
+function isSafeQualifiedIdentifier(rhs: string): boolean {
+  const parts = rhs.split('.');
+  if (parts.length < 2 || parts.length > 3) return false;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    if (!isSafeQualifierSegment(parts[i]!)) return false;
+  }
+  return isSafeColumnSegment(parts[parts.length - 1]!);
+}
+
+function stripSafeTypeCast(token: string): string | null {
+  const match = PG_TYPE_CAST.exec(token);
+  if (!match) return token;
+  const castParts = match[0].slice(2).split('::');
+  for (const part of castParts) {
+    const clean = part.endsWith('[]') ? part.slice(0, -2) : part;
+    if (!isSafeFunctionName(clean)) return null;
+  }
+  return token.slice(0, match.index);
+}
+
+function isSafePlainRhsValue(token: string): boolean {
+  const base = stripSafeTypeCast(token);
+  if (!base) return false;
+  return SQL_BIND_PARAM.test(base) || SQL_SAFE_VALUE_KEYWORDS.has(base.toLowerCase()) || isSafeQualifiedIdentifier(base);
+}
+
+const hasValidTrailingDelimiter = (text: string, end: number): boolean => end >= text.length || /[\s,;)*]/.test(text[end]!);
+const hasValidCallCloseDelimiter = (text: string, closeParen: number): boolean =>
+  closeParen + 1 >= text.length || /[\s,;.)*!=<>+\-/:|]/.test(text[closeParen + 1]!);
+
+function isValidChainNextSegment(sql: string, dotIndex: number, remaining: number): boolean {
+  const afterDot = sql.slice(dotIndex + 1, dotIndex + 72);
+  const quoted = /^"([a-z_][a-z0-9_]*)"/i.exec(afterDot);
+  if (quoted) {
+    const nextEnd = dotIndex + 1 + quoted[0].length;
+    const nextAfter = sql[nextEnd];
+    const name = quoted[1]!;
+    if (nextAfter === '.') return remaining > 1 && isSafeQualifierSegment(name) && isValidChainNextSegment(sql, nextEnd, remaining - 1);
+    if (nextAfter === '(') return isSafeFunctionSegment(name);
+    return isSafeColumnSegment(name) && (nextAfter === undefined || /[\s,;.)*!=<>+-]/.test(nextAfter));
+  }
+  const plain = /^([a-z_][a-z0-9_]*)/i.exec(afterDot);
+  if (plain) {
+    const nextEnd = dotIndex + 1 + plain[0].length;
+    const nextAfter = sql[nextEnd];
+    const name = plain[1]!;
+    if (nextAfter === '.') return remaining > 1 && isSafeQualifierSegment(name) && isValidChainNextSegment(sql, nextEnd, remaining - 1);
+    if (nextAfter === '(') return isSafeFunctionSegment(name);
+    return isSafeColumnSegment(name) && (nextAfter === undefined || /[\s,;.)*!=<>+-]/.test(nextAfter));
+  }
+  return false;
+}
+
+/** True when a closed `"ident"` token in MySQL belongs to a qualified chain like `"s"."token"`. */
+function isQualifiedDoubleQuotedIdentifier(sql: string, start: number, end: number): boolean {
+  if (end - start < 3 || sql[start] !== '"' || sql[end - 1] !== '"') return false;
+  const inner = sql.slice(start + 1, end - 1);
+  if (!isSafeQualifierSegment(inner) && !isSafeColumnSegment(inner) && !isSafeFunctionSegment(inner)) return false;
+  const beforeChar = sql[start - 1];
+  const afterChar = sql[end];
+  // Preceded by `"qual".` or `qual.` as the column, function, or middle segment of a chain.
+  if (beforeChar === '.') {
+    const beforeDot = sql.slice(Math.max(0, start - 72), start - 1);
+    const quotedPrev = /"([a-z_][a-z0-9_]*)"$/i.exec(beforeDot);
+    let prevName: string | undefined;
+    if (quotedPrev) {
+      const prevOpen = start - 1 - quotedPrev[0].length;
+      if (prevOpen === 0 || /[\s.(,=<>!+*%|-]/.test(sql[prevOpen - 1]!)) prevName = quotedPrev[1];
+    } else {
+      const plainPrev = /([a-z_][a-z_]*\d{0,2})$/i.exec(beforeDot);
+      if (plainPrev) {
+        const prevStart = start - 1 - plainPrev[0].length;
+        if (prevStart === 0 || /[\s.(,=<>!+*%|-]/.test(sql[prevStart - 1]!)) prevName = plainPrev[1];
+      }
+    }
+    if (prevName && isSafeQualifierSegment(prevName)) {
+      if (afterChar === '.') return isSafeQualifierSegment(inner) && isValidChainNextSegment(sql, end, 1);
+      if (afterChar === '(') return isSafeFunctionSegment(inner);
+      if (afterChar === undefined || /[\s,;.)*!=<>+-]/.test(afterChar)) return isSafeColumnSegment(inner);
+    }
+  }
+  // Followed by `."col"` or `.col` as the qualifier segment of a chain.
+  if (afterChar === '.' && isSafeQualifierSegment(inner) && (beforeChar === undefined || /[\s.(,=<>!+*%|-]/.test(beforeChar))) {
+    return isValidChainNextSegment(sql, end, 2);
+  }
+  return false;
+}
+
+function scannersForEngines(engines: readonly (SqlEngineKind | undefined)[]): TokenScanner[] {
+  const dialects = new Set<Dialect>();
+  let includeGeneric = false;
+  for (const engine of engines) {
+    if (engine === 'mysql') {
+      for (const d of MYSQL_DIALECTS) dialects.add(d);
+    } else if (engine === 'clickhouse') {
+      for (const d of CLICKHOUSE_DIALECTS) dialects.add(d);
+    } else if (engine === 'sqlserver') {
+      for (const d of SQLSERVER_DIALECTS) dialects.add(d);
+    } else if (engine === 'sqlite') {
+      dialects.add(BRACKET_DIALECTS[0]!);
+    } else if (engine === 'libsql' || engine === 'd1') {
+      dialects.add(BRACKET_DIALECTS[0]!);
+      includeGeneric = true;
+    } else {
+      includeGeneric = true;
+    }
+  }
+  const scanners: TokenScanner[] = [];
+  for (const dialect of dialects) scanners.push((text, i) => dialectToken(text, i, dialect));
+  if (includeGeneric) scanners.push(genericSqlToken);
+  return scanners;
 }
 
 /**
- * Masks credentials before SQL is kept in the run History or a snippet: every
- * literal of a SECRET, ATTACH, SET, RESET, PRAGMA or login statement, a literal with
- * URL credentials, a token-like parameter or a token shape, a value compared to
- * a column named like a credential, and those same patterns anywhere else in
- * the text. On MySQL, ClickHouse, SQL Server and SQLite, literals are found by
- * that server's quoting rules.
+ * Bitmask per offset across all applicable readings: bit 1 = comment, string, unclosed tail,
+ * or interior of a quoted name (hard opaque); bit 2 = opening delimiter of a closed quoted name.
  */
+function buildOpaqueFlags(text: string, engines: readonly (SqlEngineKind | undefined)[]): Uint8Array {
+  const flags = new Uint8Array(text.length);
+  const scanners = scannersForEngines(engines);
+  const readings = [...new Set([text, text.replace(LONE_CR, ' ')])];
+  for (const reading of readings) {
+    for (const scan of scanners) {
+      let i = 0;
+      while (i < reading.length) {
+        const token = scan(reading, i);
+        if (!token) {
+          i += 1;
+          continue;
+        }
+        if (token.closed && token.kind === 'name') {
+          flags[i]! |= 2;
+          for (let k = i + 1; k < token.end; k += 1) flags[k]! |= 1;
+          i = token.end;
+        } else {
+          const end = token.closed ? token.end : reading.length;
+          for (let k = i; k < end; k += 1) flags[k]! |= 1;
+          i = end;
+        }
+      }
+    }
+  }
+  return flags;
+}
+
+/** Single-pass O(n) map from each closed-code `(` offset to its matching `)` offset, or -1. */
+function buildMatchingParens(text: string, flags: Uint8Array): Int32Array {
+  const match = new Int32Array(text.length);
+  match.fill(-1);
+  const stack: number[] = [];
+  for (let i = 0; i < text.length; i += 1) {
+    if (flags[i] !== 0) continue;
+    const ch = text[i];
+    if (ch === '(') stack.push(i);
+    else if (ch === ')' && stack.length > 0) match[stack.pop()!] = i;
+  }
+  return match;
+}
+
+function nextOpenParenAfter(text: string, from: number, flags: Uint8Array): number {
+  let p = from;
+  while (p < text.length && /\s/.test(text[p]!)) p += 1;
+  return text[p] === '(' && flags[p] === 0 ? p : -1;
+}
+
+function isSafeBracketedIdentifierChain(rhs: string, rhsStart: number, flags: Uint8Array): boolean {
+  const base = stripSafeTypeCast(rhs);
+  if (!base) return false;
+  if (base.length < rhs.length) {
+    for (let k = rhsStart + base.length; k < rhsStart + rhs.length; k += 1) {
+      if (flags[k] !== 0) return false;
+    }
+  }
+  const parts = base.split('.');
+  if (parts.length < 1 || parts.length > 3) return false;
+  let offset = rhsStart;
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]!;
+    const isLast = i === parts.length - 1;
+    if (part.startsWith('[') && part.endsWith(']')) {
+      const inner = part.slice(1, -1);
+      const valid = isLast ? isSafeColumnSegment(inner) : isSafeQualifierSegment(inner);
+      if (!valid || (flags[offset]! & 1) !== 0) return false;
+    } else {
+      if (parts.length === 1) return false;
+      const valid = isLast ? isSafeColumnSegment(part) : isSafeQualifierSegment(part);
+      if (!valid) return false;
+      for (let k = offset; k < offset + part.length; k += 1) {
+        if (flags[k] !== 0) return false;
+      }
+    }
+    offset += part.length;
+    if (!isLast) {
+      if (flags[offset] !== 0) return false;
+      offset += 1;
+    }
+  }
+  return true;
+}
+
+function matchMixedChainAfterDot(
+  text: string,
+  start: number,
+  existingSegments: number,
+  flags: Uint8Array
+): { end: number; lastInner: string } | null {
+  let pos = start;
+  let count = existingSegments;
+  while (pos < text.length && count < 3) {
+    const ch = text[pos];
+    let inner: string;
+    if (ch === '"' || ch === '`') {
+      const close = text.indexOf(ch, pos + 1);
+      if (close === -1) return null;
+      inner = text.slice(pos + 1, close);
+      pos = close + 1;
+    } else if (ch === '[') {
+      const close = text.indexOf(']', pos + 1);
+      if (close === -1 || (flags[pos]! & 1) !== 0) return null;
+      inner = text.slice(pos + 1, close);
+      pos = close + 1;
+    } else {
+      const plain = /^[a-z_][a-z0-9_]*/i.exec(text.slice(pos, pos + 66));
+      if (!plain) return null;
+      inner = plain[0];
+      for (let k = pos; k < pos + inner.length; k += 1) {
+        if (flags[k] !== 0) return null;
+      }
+      pos += inner.length;
+    }
+    count += 1;
+    if (text[pos] === '.') {
+      if (!isSafeQualifierSegment(inner) || flags[pos] !== 0) return null;
+      pos += 1;
+      continue;
+    }
+    return { end: pos, lastInner: inner };
+  }
+  return null;
+}
+
+function secretPairExemptAdvance(
+  text: string,
+  matchStart: number,
+  prefix: string,
+  rhsStart: number,
+  rhsEnd: number,
+  flags: Uint8Array,
+  getCloseParen: (openParen: number) => number
+): number {
+  const hasLeadingDelim = !/^[a-z]/i.test(prefix);
+  let keyStart = hasLeadingDelim ? matchStart + 1 : matchStart;
+  if (hasLeadingDelim) {
+    const lead = prefix[0]!;
+    if (lead === '_') {
+      // Expand snake_case identifiers like `refresh_token` back to their true boundary.
+      let identStart = matchStart;
+      while (identStart > 0 && /[a-z0-9_]/i.test(text[identStart - 1]!)) identStart -= 1;
+      if (identStart > 0 && !/[\s.(,]/.test(text[identStart - 1]!)) return -1;
+      keyStart = identStart;
+    } else if (!/[\s.(,]/.test(lead)) {
+      return -1;
+    }
+  }
+  for (let k = keyStart; k < rhsStart; k += 1) {
+    if (flags[k] !== 0) return -1;
+  }
+  if ((flags[rhsStart]! & 1) !== 0) return -1;
+
+  const rhs = text.slice(rhsStart, rhsEnd);
+  const openParenOffset = rhs.indexOf('(');
+  if (openParenOffset > 0) {
+    const openParen = rhsStart + openParenOffset;
+    if (flags[openParen] !== 0) return -1;
+    const fnName = rhs.slice(0, openParenOffset);
+    if (!isSafeFunctionCallName(fnName, rhsStart, flags)) return -1;
+    const closeParen = getCloseParen(openParen);
+    if (closeParen !== -1 && hasValidCallCloseDelimiter(text, closeParen)) {
+      // Resume at `(` so `SECRET_PAIR` can still match an inner `(password=secret)` argument.
+      return openParen;
+    }
+    return -1;
+  }
+
+  let rhsAllPlain = true;
+  for (let k = rhsStart; k < rhsEnd; k += 1) {
+    if (flags[k] !== 0) {
+      rhsAllPlain = false;
+      break;
+    }
+  }
+
+  // Handle function calls with whitespace before `(` (e.g. `gen_random_uuid ()`, `[md5] ('x')`).
+  const spacedOpenParen = nextOpenParenAfter(text, rhsEnd, flags);
+  if (spacedOpenParen !== -1) {
+    if (!isSafeFunctionCallName(rhs, rhsStart, flags)) return -1;
+    const closeParen = getCloseParen(spacedOpenParen);
+    return closeParen !== -1 && hasValidCallCloseDelimiter(text, closeParen) ? spacedOpenParen : -1;
+  }
+
+  if (rhsAllPlain) {
+    const concatIdx = rhs.indexOf('||');
+    if (concatIdx > 0) {
+      const parts = rhs.split('||');
+      const endsWithConcat = parts[parts.length - 1] === '';
+      const values = endsWithConcat ? parts.slice(0, -1) : parts;
+      if (values.length > 0 && values.every(isSafePlainRhsValue)) {
+        const after = text[rhsEnd];
+        const delimOk = endsWithConcat
+          ? after === "'" || after === '"' || after === '`' || hasValidTrailingDelimiter(text, rhsEnd)
+          : hasValidTrailingDelimiter(text, rhsEnd);
+        if (delimOk) return rhsEnd;
+      }
+      return -1;
+    }
+    if (hasValidTrailingDelimiter(text, rhsEnd) && isSafePlainRhsValue(rhs)) {
+      return rhsEnd;
+    }
+  }
+
+  if (rhs.includes('[') && hasValidTrailingDelimiter(text, rhsEnd) && isSafeBracketedIdentifierChain(rhs, rhsStart, flags)) {
+    return rhsEnd;
+  }
+
+  if (rhsAllPlain && rhs.endsWith('.') && (text[rhsEnd] === '"' || text[rhsEnd] === '`')) {
+    const qualifiers = rhs.slice(0, -1).split('.');
+    if (qualifiers.length >= 1 && qualifiers.length <= 2 && qualifiers.every(isSafeQualifierSegment)) {
+      const chain = matchMixedChainAfterDot(text, rhsEnd, qualifiers.length, flags);
+      if (chain) {
+        const callParen = nextOpenParenAfter(text, chain.end, flags);
+        if (callParen !== -1) {
+          if (!isSafeFunctionSegment(chain.lastInner)) return -1;
+          const closeParen = getCloseParen(callParen);
+          return closeParen !== -1 && hasValidCallCloseDelimiter(text, closeParen) ? callParen : -1;
+        }
+        if (isSafeColumnSegment(chain.lastInner)) {
+          let end = chain.end;
+          const tailCast = /^((?:::[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?(?:\[\])?)+)/i.exec(text.slice(end, end + 80));
+          if (tailCast && stripSafeTypeCast(`x${tailCast[1]}`) === 'x') {
+            let castPlain = true;
+            for (let k = end; k < end + tailCast[1]!.length; k += 1) {
+              if (flags[k] !== 0) {
+                castPlain = false;
+                break;
+              }
+            }
+            if (castPlain) end += tailCast[1]!.length;
+          }
+          if (text.startsWith('||', end) && flags[end] === 0 && flags[end + 1] === 0) return end + 2;
+          if (hasValidTrailingDelimiter(text, end)) return end;
+        }
+      }
+    }
+  }
+
+  return -1;
+}
+
+function secretPairSpans(text: string, engines: readonly (SqlEngineKind | undefined)[]): Span[] {
+  const re = new RegExp(SECRET_PAIR.source, SECRET_PAIR.flags);
+  let match = re.exec(text);
+  if (!match) return [];
+  const flags = buildOpaqueFlags(text, engines);
+  let matchingParens: Int32Array | null = null;
+  const getCloseParen = (openParen: number): number => {
+    matchingParens ??= buildMatchingParens(text, flags);
+    return matchingParens[openParen] ?? -1;
+  };
+  const spans: Span[] = [];
+  while (match) {
+    const matchStart = match.index;
+    const prefix = match[1]!;
+    const rhsStart = matchStart + prefix.length;
+    const rhsEnd = matchStart + match[0].length;
+    const advance = secretPairExemptAdvance(text, matchStart, prefix, rhsStart, rhsEnd, flags, getCloseParen);
+    if (advance !== -1) {
+      re.lastIndex = advance;
+    } else {
+      // If an unquoted value contains `(...)` glued to trailing chars like `p(ass)w0rd`, mask through the glued tail.
+      let maskEnd = rhsEnd;
+      const openIdx = text.slice(rhsStart, rhsEnd).indexOf('(');
+      if (openIdx > 0) {
+        const closeParen = getCloseParen(rhsStart + openIdx);
+        if (closeParen !== -1 && !hasValidCallCloseDelimiter(text, closeParen)) {
+          let tail = closeParen + 1;
+          while (tail < text.length && !/[\s;&'"`,)*]/.test(text[tail]!)) tail += 1;
+          if (tail > maskEnd) {
+            maskEnd = tail;
+            re.lastIndex = maskEnd;
+          }
+        }
+      }
+      spans.push([rhsStart, maskEnd, '•••']);
+    }
+    match = re.exec(text);
+  }
+  return spans;
+}
+
+function maskSecretFragments(text: string, engines: readonly (SqlEngineKind | undefined)[]): string {
+  const urlMasked = text.replace(URL_CREDENTIALS, '://•••@');
+  const spans = secretPairSpans(urlMasked, engines);
+  if (spans.length === 0) return urlMasked;
+  let out = '';
+  let at = 0;
+  for (const [start, end] of spans) {
+    out += urlMasked.slice(at, start) + '•••';
+    at = end;
+  }
+  return out + urlMasked.slice(at);
+}
+
 /** True when text still holds what `redactSqlSecrets` left in place of a value. */
 export const hasMaskedSqlSecret = (sql: string): boolean => sql.includes('•••');
 
+/** Masks credentials before SQL is stored in History, snippets, or `.lingua/sql` exports. */
 export function redactSqlSecrets(sql: string, engine?: SqlEngineKind): string {
-  return maskSpans(sql, secretSpansOn(sql, engine));
+  return maskSpans(sql, secretSpansOn(sql, engine), [engine]);
 }
 
 /** A range to replace with `mask`, or with `'•••'` when it has none. */
@@ -642,7 +1140,7 @@ type Span = [start: number, end: number, mask?: string];
 /** What `engine` would mask in `sql`; spans may overlap. */
 function secretSpansOn(sql: string, engine: SqlEngineKind | undefined): Span[] {
   const family = engine === 'sqlite' || engine === 'libsql' || engine === 'd1';
-  const dialects = family || engine === 'sqlserver' ? BRACKET_DIALECTS : dialectsFor(engine);
+  const dialects = engine === 'sqlserver' ? SQLSERVER_DIALECTS : family ? BRACKET_DIALECTS : dialectsFor(engine);
   // Each ending of a line comment is judged on the original text: a second pass would read the first one's mask.
   return [...new Set([sql, sql.replace(LONE_CR, ' ')])].flatMap((text) => [
     ...(dialects ? dialectSecretSpans(text, dialects) : lexerSecretSpans(text)),
@@ -651,7 +1149,7 @@ function secretSpansOn(sql: string, engine: SqlEngineKind | undefined): Span[] {
   ]);
 }
 
-function maskSpans(sql: string, spans: Span[]): string {
+function maskSpans(sql: string, spans: Span[], engines: readonly (SqlEngineKind | undefined)[]): string {
   const merged: Span[] = [];
   for (const [start, end, mask] of spans.sort((a, b) => a[0] - b[0])) {
     const open = merged.at(-1);
@@ -667,20 +1165,62 @@ function maskSpans(sql: string, spans: Span[]): string {
     out += sql.slice(at, start) + mask;
     at = end;
   }
-  return maskSecretFragments(out + sql.slice(at));
+  return maskSecretFragments(out + sql.slice(at), engines);
 }
 
 /** The literals to mask, each judged by the masked text before it. */
-function secretSpans(sql: string, literals: readonly Span[], secretStatement: boolean): Span[] {
+function secretSpans(sql: string, literals: readonly Span[], secretStatement: boolean, nextToken: TokenScanner): Span[] {
   // Only the end of that text is read; keeping all of it made this quadratic.
   let before = '';
   let last = 0;
+  let secretCallDepth = 0;
+  const appendBefore = (chunk: string) => {
+    before = (chunk.length >= SECRET_LOOKBACK ? chunk.slice(-SECRET_LOOKBACK) : before + chunk).slice(-SECRET_LOOKBACK);
+  };
   return literals.filter(([start, end]) => {
-    const gap = sql.slice(Math.max(last, start - SECRET_LOOKBACK), start).replace(STRING_PREFIX, '');
-    before = (before + gap).slice(-SECRET_LOOKBACK);
+    let pos = last;
+    let plainStart = pos;
+    const flushPlain = (to: number) => {
+      if (to > plainStart) appendBefore(sql.slice(Math.max(plainStart, to - SECRET_LOOKBACK), to));
+      plainStart = to;
+    };
+    while (pos < start) {
+      const tok = nextToken(sql, pos);
+      if (tok && (tok.kind === 'comment' || tok.kind === 'name')) {
+        flushPlain(pos);
+        const nextPos = Math.min(tok.end, start);
+        appendBefore(tok.kind === 'comment' ? ' ' : sql.slice(Math.max(pos, nextPos - SECRET_LOOKBACK), nextPos));
+        pos = nextPos;
+        plainStart = pos;
+        continue;
+      }
+      const ch = sql[pos];
+      if (ch === '(') {
+        flushPlain(pos);
+        if (secretCallDepth > 0) secretCallDepth += 1;
+        else if (followsSecretColumnCall(before)) secretCallDepth = 1;
+        appendBefore('(');
+        pos += 1;
+        plainStart = pos;
+        continue;
+      }
+      if (ch === ')') {
+        flushPlain(pos);
+        if (secretCallDepth > 0) secretCallDepth -= 1;
+        appendBefore(')');
+        pos += 1;
+        plainStart = pos;
+        continue;
+      }
+      pos += 1;
+    }
+    flushPlain(start);
+    const beforeLiteral = before.replace(STRING_PREFIX, '');
     const token = sql.slice(start, end);
-    const masked = secretStatement || SECRET_LITERAL.test(token) || followsSecretColumn(before);
-    before = (masked ? `${before.replace(MASKED_LIST_ITEM, '')}'•••'` : before + token.slice(-SECRET_LOOKBACK)).slice(-SECRET_LOOKBACK);
+    const masked = secretStatement || secretCallDepth > 0 || SECRET_LITERAL.test(token) || followsSecretColumn(beforeLiteral);
+    before = (masked ? `${beforeLiteral.replace(MASKED_LIST_ITEM, '')}'•••'` : beforeLiteral + token.slice(-SECRET_LOOKBACK)).slice(
+      -SECRET_LOOKBACK
+    );
     last = end;
     return masked;
   });
@@ -691,16 +1231,15 @@ function lexerSecretSpans(sql: string): Span[] {
   const literals: Span[] = [];
   let i = 0;
   while (i < sql.length) {
-    const end = skipSqlToken(sql, i);
-    if (end === -1) {
+    const token = genericSqlToken(sql, i);
+    if (!token) {
       i += 1;
       continue;
     }
-    const ch = sql[i];
-    if (ch === "'" || ch === '$' || ((ch === 'E' || ch === 'e') && sql[i + 1] === "'")) literals.push([i, end]);
-    i = end;
+    if (token.kind === 'string') literals.push([i, token.end]);
+    i = token.end;
   }
-  return secretSpans(sql, literals, SECRET_STATEMENT.test(sqlCodeOnly(sql)));
+  return secretSpans(sql, literals, SECRET_STATEMENT.test(sqlCodeOnly(sql)), genericSqlToken);
 }
 
 const sameSpans = (a: readonly Span[], b: readonly Span[]): boolean =>
@@ -708,9 +1247,9 @@ const sameSpans = (a: readonly Span[], b: readonly Span[]): boolean =>
 
 /** Every span that is a string under any reading of the quotes; an unclosed one runs to the end. */
 function dialectSecretSpans(sql: string, dialects: readonly Dialect[]): Span[] {
-  const scans = dialects.map((dialect) => dialectScan(sql, dialect));
+  const scans = dialects.map((dialect) => ({ dialect, scan: dialectScan(sql, dialect, true) }));
   const inLiteral = new Uint8Array(sql.length);
-  for (const scan of scans) for (const [start, end] of scan.literals) inLiteral.fill(1, start, end);
+  for (const { scan } of scans) for (const [start, end] of scan.literals) inLiteral.fill(1, start, end);
   const literals: Span[] = [];
   let i = 0;
   while (i < sql.length) {
@@ -723,16 +1262,20 @@ function dialectSecretSpans(sql: string, dialects: readonly Dialect[]): Span[] {
     literals.push([i, end]);
     i = end;
   }
-  const secretStatement = scans.some((scan) => SECRET_STATEMENT.test(scan.code));
-  // The merged strings, then each reading that differs, so one reading's quotes cannot hide another's column.
-  const readings = scans.map((scan) => scan.literals).filter((found) => !sameSpans(found, literals));
-  return [literals, ...readings].flatMap((found) => secretSpans(sql, found, secretStatement));
+  const secretStatement = scans.some(({ scan }) => SECRET_STATEMENT.test(scan.code));
+  // Run every dialect with its own comment/token scanner even when literal spans match (e.g. nested vs flat comments).
+  const perDialect = scans.flatMap(({ dialect, scan }) =>
+    secretSpans(sql, scan.literals, secretStatement, (text, pos) => dialectToken(text, pos, dialect))
+  );
+  if (scans.length <= 1 || scans.some(({ scan }) => sameSpans(scan.literals, literals))) return perDialect;
+  const defaultScanner: TokenScanner = (text, pos) => dialectToken(text, pos, dialects[0]!);
+  return [...secretSpans(sql, literals, secretStatement, defaultScanner), ...perDialect];
 }
 
 /** The unquoted values `maskSecretFragments` replaces, found before any literal's mask can cut one short. */
-function unquotedSecretSpans(sql: string): Span[] {
+function unquotedSecretSpans(sql: string, engines: readonly (SqlEngineKind | undefined)[]): Span[] {
   return [
-    ...Array.from(sql.matchAll(SECRET_PAIR), (m): Span => [m.index + m[1]!.length, m.index + m[0].length, '•••']),
+    ...secretPairSpans(sql, engines),
     ...Array.from(sql.matchAll(URL_CREDENTIALS), (m): Span => [m.index + '://'.length, m.index + m[0].length - 1, '•••']),
   ];
 }
@@ -745,8 +1288,7 @@ function dollarQuoteCloses(sql: string, start: number): boolean {
 
 /** `redactSqlSecrets` under every server's quoting rules, for text whose connection is unknown. */
 export function redactSqlSecretsOnAnyEngine(sql: string): string {
-  const engines = ['mysql', 'clickhouse', 'sqlserver', undefined] as const;
-  const values = unquotedSecretSpans(sql);
+  const values = unquotedSecretSpans(sql, ALL_REDACT_ENGINES);
   // 1 marks where a value starts, 2 the rest of it.
   const inValue = new Uint8Array(sql.length);
   for (const [from, to] of values) {
@@ -763,9 +1305,9 @@ export function redactSqlSecretsOnAnyEngine(sql: string): string {
     (inValue[start] === 2 || (inValue[start] === 1 && end === sql.length && !dollarQuoteCloses(sql, start)));
   // Every engine reads the original text first, since one engine's mask changes what the next one reads.
   // Masking in turn afterwards reaches values that show only once a quote or comment opener is gone.
-  const literals = engines.flatMap((engine) => secretSpansOn(sql, engine)).filter((span) => !opensNoQuote(span));
-  const masked = maskSpans(sql, [...literals, ...values]);
-  return masked === sql ? sql : engines.reduce((text, engine) => redactSqlSecrets(text, engine), masked);
+  const literals = ALL_REDACT_ENGINES.flatMap((engine) => secretSpansOn(sql, engine)).filter((span) => !opensNoQuote(span));
+  const masked = maskSpans(sql, [...literals, ...values], ALL_REDACT_ENGINES);
+  return masked === sql ? sql : ALL_REDACT_ENGINES.reduce((text, engine) => redactSqlSecrets(text, engine), masked);
 }
 
 /** True when the code (outside strings and comments) already has a WHERE clause. */

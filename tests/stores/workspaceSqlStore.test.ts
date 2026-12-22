@@ -301,6 +301,26 @@ describe('useWorkspaceSqlStore', () => {
       expect(useWorkspaceSqlStore.getState().getQuery(query.id)?.query).toContain('hunter2');
       expect(useWorkspaceSqlStore.getState().getLatestResponse(query.id)?.rows).toHaveLength(1);
     });
+
+    it('preserves valid non-secret SQL code across disk persistence and rehydration while masking literal secrets', async () => {
+      const joinSql = [
+        'SELECT * FROM sessions s JOIN tokens t ON s.token = t.token WHERE s.token = $1;',
+        'SELECT * FROM "s" JOIN "t" ON "s"."token" = "t"."token";',
+      ].join('\n');
+      const updateSql = 'UPDATE users SET password = NULL, api_key = gen_random_uuid() WHERE id = 1;';
+      const mixedSql = "UPDATE users SET api_key = md5('super-secret'), name = 'alice' WHERE token = t2.token;";
+      const qJoin = { ...createBlankSqlQuery({ id: 'join-conn' }), connectionId: 'conn-1', query: joinSql };
+      const qUpdate = { ...createBlankSqlQuery({ id: 'update-conn' }), connectionId: 'conn-1', query: updateSql };
+      const qMixed = { ...createBlankSqlQuery({ id: 'mixed-conn' }), connectionId: 'conn-1', query: mixedSql };
+      useWorkspaceSqlStore.setState({ queries: [qJoin, qUpdate, qMixed] });
+
+      const booted = await bootStore();
+      expect(booted.getState().getQuery('join-conn')?.query).toBe(joinSql);
+      expect(booted.getState().getQuery('update-conn')?.query).toBe(updateSql);
+      expect(booted.getState().getQuery('mixed-conn')?.query).toBe(
+        "UPDATE users SET api_key = md5('•••'), name = 'alice' WHERE token = t2.token;"
+      );
+    });
   });
 
   describe('query tabs, saving and history', () => {
