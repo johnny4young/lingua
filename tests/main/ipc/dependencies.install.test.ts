@@ -371,6 +371,8 @@ describe('dependencies IPC — install lifecycle', () => {
       ['a folder between the root and the member', ['packages/*/*'], 'packages/group', '.'],
       ['the folder a recursive pattern starts in', ['packages/**'], 'packages', '.'],
       ['a folder reached through braces', ['{packages,x}/*'], 'packages', '.'],
+      // macOS and Windows also accept `Package.json` as the manifest.
+      ['node_modules without an exact package.json', ['packages/*'], 'packages/foo/node_modules', '.'],
     ])('refuses an npm install at a root where %s links outside', async (...row) => {
       const [, workspaces, link, target] = row;
       const { installJs, approvals } = await setupHandlers();

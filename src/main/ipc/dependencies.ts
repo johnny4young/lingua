@@ -157,12 +157,11 @@ async function findInstallBlock(
  */
 async function hasOutsideLink(folder: string, seen = new Set<string>()): Promise<boolean> {
   const entries = await readdir(folder, { withFileTypes: true }).catch(() => []);
-  const isPackage = entries.some((entry) => entry.name === 'package.json');
   for (const entry of entries) {
     const entryPath = path.join(folder, entry.name);
     if (entry.name === '.git') continue;
     if (entry.name === 'node_modules') {
-      if (isPackage && !(await isEntryContained(entryPath))) return true;
+      if (!(await isEntryContained(entryPath))) return true;
       continue;
     }
     if (entry.isSymbolicLink()) {
