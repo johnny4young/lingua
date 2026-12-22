@@ -1712,6 +1712,95 @@ describe('HttpWorkspacePanel — chain tags', () => {
     await waitFor(() => expect(useWorkspaceToolStore.getState().responsesByRequestId.tgt?.[0]?.environmentId).toBe('prod'));
   });
 
+  describe('an environment switched during a run', () => {
+    const login = {
+      ...source,
+      name: 'Login',
+      captures: [{ id: 'tok', source: 'body-json' as const, path: 'token', targetVariable: 'token', enabled: true }],
+    };
+    const use = {
+      ...target,
+      url: '{{base}}/me',
+      headers: [{ name: 'Authorization', value: 'Bearer {{token}}', enabled: true }],
+      chainRules: { token: 'source-first' as const },
+    };
+    const envOf = (id: string) => ({
+      version: 1 as const,
+      id,
+      name: id,
+      variables: [
+        { id: `${id}-base`, key: 'base', value: `https://${id}.example`, secret: false },
+        { id: `${id}-token`, key: 'token', value: `${id}-token`, secret: true },
+      ],
+      createdAt: NOW,
+      updatedAt: NOW,
+    });
+    const tokenIn = (id: string) =>
+      useWorkspaceToolStore.getState().environments.find((env) => env.id === id)!.variables.find((variable) => variable.key === 'token')!.value;
+    let answer!: () => void;
+
+    beforeEach(() => {
+      useWorkspaceToolStore.setState({
+        requests: [use, login],
+        activeRequestId: 'tgt',
+        environments: [envOf('staging'), envOf('production')],
+        activeEnvironmentId: 'staging',
+      });
+      executeHttpRequestMock.mockImplementationOnce(
+        () => new Promise((resolve) => { answer = () => resolve(makeResponse({ body: JSON.stringify({ token: 'captured' }) })); })
+      );
+      executeHttpRequestMock.mockResolvedValue(makeResponse());
+    });
+
+    async function switchAndAnswer() {
+      await waitFor(() => expect(executeHttpRequestMock).toHaveBeenCalledTimes(1));
+      act(() => useWorkspaceToolStore.getState().setActiveEnvironment('production'));
+      await act(async () => answer());
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+      expect(tokenIn('production')).toBe('production-token');
+      expect(tokenIn('staging')).toBe('staging-token');
+      expect(executeHttpRequestMock).toHaveBeenCalledTimes(1);
+    }
+
+    it('stops a chain without saving the capture or sending the target', async () => {
+      render(<HttpWorkspacePanel />);
+      await userEvent.click(screen.getByTestId('http-request-editor-send'));
+      await switchAndAnswer();
+      expect(useUIStore.getState().statusNotice).toMatchObject({
+        messageKey: 'httpWorkspace.chain.stopped',
+        values: { name: 'Login', status: 'the environment or one of its values changed' },
+      });
+    });
+
+    it('stops a pipeline before its next step', async () => {
+      useWorkspaceToolStore.getState().createHttpPipeline({
+        version: 1,
+        id: 'pipe',
+        name: 'Pipe',
+        steps: ['src', 'tgt'].map((id) => ({ id: `${id}-step`, requestId: id, enabled: true })),
+        stopOnFailure: false,
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+      render(<HttpWorkspacePanel />);
+      await userEvent.click(screen.getByTestId('http-pipeline-open'));
+      await userEvent.click(screen.getByTestId('http-pipeline-run'));
+      await switchAndAnswer();
+      expect(screen.getByTestId('http-pipeline-passed').getAttribute('data-phase')).toBe('cancelled');
+      const { statusNotice, statusNoticeQueue } = useUIStore.getState();
+      expect([statusNotice, ...statusNoticeQueue].map((notice) => notice?.messageKey)).toContain('httpWorkspace.pipeline.environmentChanged');
+    });
+
+    it('drops the capture of a single send and says so', async () => {
+      useWorkspaceToolStore.getState().setActiveRequest('src');
+      render(<HttpWorkspacePanel />);
+      await userEvent.click(screen.getByTestId('http-request-editor-send'));
+      await switchAndAnswer();
+      expect(useUIStore.getState().statusNotice?.messageKey).toBe('httpWorkspace.capture.environmentChanged');
+      expect(useWorkspaceToolStore.getState().responsesByRequestId.src?.[0]?.environmentId).toBe('staging');
+    });
+  });
+
   describe('a host that comes from the chain', () => {
     const next = { ...source, captures: [{ id: 'cap', source: 'body-json' as const, path: 'next', targetVariable: 'nextBase', enabled: true }] };
     const follow = { ...target, url: '{{nextBase}}/items', chainRules: { nextBase: 'source-first' as const } };
@@ -1771,7 +1860,7 @@ describe('HttpWorkspacePanel — chain tags', () => {
         expect(useUIStore.getState().statusNotice).toMatchObject({
           tone: 'error',
           messageKey: 'httpWorkspace.chain.stopped',
-          values: { name, status: 'its values changed before you approved' },
+          values: { name, status: 'the environment or one of its values changed' },
         })
       );
 
@@ -1791,6 +1880,26 @@ describe('HttpWorkspacePanel — chain tags', () => {
       await approveAfter(change);
       await discarded('Get repo');
       expect(sentUrls()).toEqual([`${API}/users/octocat/repos`]);
+    });
+
+    it('keeps an approval when only what the send leaves out changed', async () => {
+      seedHost();
+      useWorkspaceToolStore.setState({
+        requests: [
+          {
+            ...follow,
+            headers: [{ name: 'X-Off', value: '{{token}}', enabled: false }],
+            body: { kind: 'text' as const, content: '{{token}}' },
+          },
+          next,
+        ],
+        environments: [envOf('A', [['token', 'tok-a']])],
+        activeEnvironmentId: 'A',
+      });
+      render(<HttpWorkspacePanel />);
+      await userEvent.click(screen.getByTestId('http-request-editor-send'));
+      await approveAfter(changes[2]![1]);
+      await waitFor(() => expect(sentUrls()).toEqual([`${API}/users/octocat/repos`, 'https://other.example/items']));
     });
 
     it('discards the approval of a chain source the same way', async () => {

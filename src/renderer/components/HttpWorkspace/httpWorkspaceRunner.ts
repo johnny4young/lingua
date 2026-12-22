@@ -37,7 +37,7 @@ import type {
   HttpPipelineV1,
 } from '../../../shared/httpPipeline';
 import { applyCaptureRules } from '../../../shared/httpWorkspaceCaptures';
-import { redactResponseHeaders } from '../../../shared/httpWorkspaceHeaders';
+import { composeRequestHeaders, redactResponseHeaders } from '../../../shared/httpWorkspaceHeaders';
 import type { HttpRequestV1, HttpResponseV1 } from '../../../shared/httpWorkspaceSchema';
 import { trackHttpRequestExecuted } from '../../hooks/httpWorkspaceTelemetry';
 import { executeHttpRequest } from '../../runtime/httpClient';
@@ -45,6 +45,7 @@ import { buildHttpResponseCapsule } from '../../runtime/httpResponseCapsule';
 import { announce } from '../../stores/announcerStore';
 import { HTTP_WORKSPACE_TAB_ID } from '../../stores/editorTabUtils';
 import { useExecutionHistoryStore } from '../../stores/executionHistoryStore';
+import { sendsByItselfOnline } from '../../stores/httpOfflineQueueStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { recordTabLastAnswer } from '../../stores/tabLastAnswer';
 import { useUIStore } from '../../stores/uiStore';
@@ -115,16 +116,26 @@ function wakeRunWaiters(): void {
   runWaiters.clear();
 }
 
-// Upserts captures into the active environment, read live so a switch during the send never writes to a stale one.
+// Upserts captures into the environment the request was sent with, and drops them when another one is active by now.
 // A variable that looks like a credential is created secret.
 function applyCapturesToActiveEnvironment(
   writes: ReadonlyArray<{ targetVariable: string; value: string }>,
+  sentWith: string | null,
   // A chain reads its tags from the response, so its sources need neither notice.
   quiet = false
 ): void {
   if (writes.length === 0) return;
   const store = useWorkspaceToolStore.getState();
   const envId = store.activeEnvironmentId;
+  if (envId !== sentWith) {
+    // A chain stops here and says so itself.
+    if (httpRunState.chainLock) return;
+    useUIStore.getState().pushStatusNotice({
+      tone: 'warning',
+      messageKey: 'httpWorkspace.capture.environmentChanged',
+    });
+    return;
+  }
   if (envId === null) {
     if (quiet) return;
     useUIStore.getState().pushStatusNotice({
@@ -163,7 +174,10 @@ function applyCapturesToActiveEnvironment(
 function resolveForSend(request: HttpRequestV1) {
   const active = useWorkspaceToolStore.getState().getActiveEnvironment() ?? null;
   const env = scopedEnvironmentFor(request, active);
-  return { env, key: JSON.stringify([active?.id, interpolateRequest(request, env)]) };
+  const sent = interpolateRequest(request, env);
+  // Only what goes out counts: a disabled header or a GET body can change without changing the send.
+  const body = request.transport === 'websocket' || !sendsByItselfOnline(request.method) ? sent.body : undefined;
+  return { env, key: JSON.stringify([active?.id, sent.url, composeRequestHeaders(sent), body]) };
 }
 
 // Pauses a send whose scheme or host comes from a value the chain just captured, until the user confirms the host.
@@ -257,6 +271,13 @@ async function sendChain(
         { name: requestLabel(source), status: i18next.t('httpWorkspace.chain.cancelled') },
         'info'
       );
+    }
+    // The next request would go out with another environment's values and credentials.
+    if (useWorkspaceToolStore.getState().activeEnvironmentId !== environmentId) {
+      return stop('httpWorkspace.chain.stopped', {
+        name: requestLabel(source),
+        status: i18next.t('httpWorkspace.chain.changed'),
+      });
     }
     const status = String(response.status || response.kind);
     if (!chainPasses(response)) {
@@ -421,7 +442,7 @@ export async function sendHttpRequest(
     // From `raw`: a value captured for the first time is not a known secret yet, and the environment needs it unmasked.
     const captures = applyCaptureRules(raw, requestToSend.captures ?? []);
     if (response.kind === 'success') {
-      applyCapturesToActiveEnvironment(captures, options?.skipChain === true);
+      applyCapturesToActiveEnvironment(captures, activeEnv?.id ?? null, options?.skipChain === true);
     }
     const resolvedCount = findResolvedVariables(requestToSend, env).length;
     trackHttpRequestExecuted(requestToSend.method, response, resolvedCount);
@@ -544,6 +565,7 @@ export async function runHttpPipeline(pipeline: HttpPipelineV1): Promise<void> {
   httpRunState.pipelineRunning = true;
   httpRunState.pipelineCancelled = false;
   const startedAt = new Date().toISOString();
+  const environmentId = useWorkspaceToolStore.getState().activeEnvironmentId;
   const enabledSteps = pipeline.steps.filter((step) => step.enabled);
   const results: HttpPipelineStepResult[] = [];
   const publish = (phase: HttpPipelineRunSnapshot['phase'], activeStepId?: string): void => {
@@ -563,7 +585,14 @@ export async function runHttpPipeline(pipeline: HttpPipelineV1): Promise<void> {
     publish('running', enabledSteps[0]?.id);
     for (const [index, step] of enabledSteps.entries()) {
       if (httpRunState.runEpoch !== epoch) return;
-      if (httpRunState.pipelineCancelled) {
+      const environmentChanged = useWorkspaceToolStore.getState().activeEnvironmentId !== environmentId;
+      if (environmentChanged && !httpRunState.pipelineCancelled) {
+        useUIStore.getState().pushStatusNotice({
+          tone: 'error',
+          messageKey: 'httpWorkspace.pipeline.environmentChanged',
+        });
+      }
+      if (httpRunState.pipelineCancelled || environmentChanged) {
         for (const remaining of enabledSteps.slice(index)) {
           results.push({
             stepId: remaining.id,
