@@ -83,7 +83,6 @@ import {
   useExecutionHistoryStore,
 } from '../../src/renderer/stores/executionHistoryStore';
 import { useGitStore } from '../../src/renderer/stores/gitStore';
-import { useSettingsStore } from '../../src/renderer/stores/settingsStore';
 
 describe('executeTabManually — capsule attach ', () => {
   const initialResultState = useResultStore.getState();
@@ -102,7 +101,6 @@ describe('executeTabManually — capsule attach ', () => {
     mockToResultDiagnostics.mockReturnValue([]);
     useExecutionHistoryStore.setState({ entries: [] });
     useGitStore.getState().clear();
-    useSettingsStore.setState({ outputSourceMappingEnabled: true });
   });
 
   afterEach(() => {

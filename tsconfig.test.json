@@ -9,7 +9,7 @@
 // Whole directories follow, cheapest first. Measured with a scratch config
 // per directory at 6f0ddc1c (2026-09-18), so re-measure before trusting these
 // for scope. Already in: cli, docs, runners, main, shared, build, i18n,
-// workers, web, services, integration, ipc. Measured remaining subset:
+// workers, web, services, integration, ipc, runtime. Measured remaining subset:
 // scripts 62 errors, hooks 80, components 94, stores 212 (plus other
 // unmeasured directories under tests/ and root tests/*.test.*). Adding a
 // directory that imports the root `.mts` configs or `scripts/**/*.mjs`
@@ -82,7 +82,9 @@
     "tests/integration/**/*.ts",
     "tests/integration/**/*.tsx",
     "tests/ipc/**/*.ts",
-    "tests/ipc/**/*.tsx"
+    "tests/ipc/**/*.tsx",
+    "tests/runtime/**/*.ts",
+    "tests/runtime/**/*.tsx"
   ],
   "exclude": ["node_modules", "out", ".vite", "dist"]
 }

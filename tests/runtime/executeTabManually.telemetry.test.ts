@@ -406,10 +406,13 @@ describe('executeTabManually — runner.executed telemetry', () => {
       mockTrackEvent.mockImplementation(async (event: string) => {
         order.push(event);
       });
+      const historyStore = useExecutionHistoryStore.getState();
+      const origRecord = historyStore.record.bind(historyStore);
       const record = vi
-        .spyOn(useExecutionHistoryStore.getState(), 'record')
-        .mockImplementation(() => {
+        .spyOn(historyStore, 'record')
+        .mockImplementation((input) => {
           order.push('history');
+          return origRecord(input);
         });
       mockRunnerManagerPrepare.mockRejectedValue(new Error('boot failed'));
 
