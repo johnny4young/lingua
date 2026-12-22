@@ -262,12 +262,7 @@ describe('desktop smoke IPC handlers', () => {
     expect(mockReadProcessFootprints).toHaveBeenCalledWith([123]);
     expect(mockCollectRendererGarbage).toHaveBeenCalledWith(smokeSender);
     // Garbage is collected before the footprint is read, or the read counts it.
-    const gcOrder = mockCollectRendererGarbage.mock.invocationCallOrder[0];
-    const footprintOrder = mockReadProcessFootprints.mock.invocationCallOrder[0];
-    if (gcOrder === undefined || footprintOrder === undefined) {
-      throw new Error('Expected both garbage collection and footprint read to be invoked');
-    }
-    expect(gcOrder).toBeLessThan(footprintOrder);
+    expect(mockCollectRendererGarbage).toHaveBeenCalledBefore(mockReadProcessFootprints);
   });
 
   it('still reports memory when the renderer could not be collected', async () => {

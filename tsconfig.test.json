@@ -11,9 +11,10 @@
 // for scope. Already in: cli, docs, runners, main, shared, build, i18n,
 // workers, web, services, integration, ipc. Measured remaining subset:
 // scripts 62 errors, hooks 80, components 94, stores 212 (plus other
-// unmeasured directories under tests/ and root tests/*.test.*). Adding a directory that imports the root `.mts` configs or
-// `scripts/**/*.mjs` pulls those files into the program too; type them at
-// the source (JSDoc for the scripts) rather than casting in the tests.
+// unmeasured directories under tests/ and root tests/*.test.*). Adding a
+// directory that imports the root `.mts` configs or `scripts/**/*.mjs`
+// pulls those files into the program too; type them at the source (JSDoc for
+// the scripts) rather than casting in the tests.
 //
 // Rules for widening:
 //  - one directory per change, with its errors fixed rather than silenced:
