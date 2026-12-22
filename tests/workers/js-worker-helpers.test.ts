@@ -233,15 +233,15 @@ describe('js-worker module', () => {
     expect(resultMessage?.structured?.sessionDelta).toMatchObject({
       data: [4, 5, 6],
       keep: 'yes',
+      counter: 1n,
     });
     expect(resultMessage?.structured?.sessionDelta).not.toHaveProperty('helper');
-    expect(resultMessage?.structured?.sessionDelta).not.toHaveProperty('counter');
   });
 
   it('does not break a clean run when a structured value has a throwing getter', async () => {
-    // A session variable with a throwing getter defeats structuredClone AND
-    // the JSON fallback (Object.entries invokes the getter). The snapshot must
-    // degrade to string-only — the run still reports a result, never an error.
+    // A session variable with a throwing getter defeats structuredClone, and the
+    // isolated per-leaf fallback drops only the offending binding while keeping
+    // the clean result envelope without surfacing a run error.
     const messages = await executeJsWorkerCode(
       `
         const trap = {};
@@ -254,13 +254,15 @@ describe('js-worker module', () => {
       { captureStructuredResult: true }
     );
 
-    // The run settles as a result (not an error), just without a structured
-    // payload — exactly the graceful degradation the renderer falls back on.
     const resultMessage = messages.find((message) => message.type === 'result') as
-      | { structured?: unknown }
+      | { structured?: { stdout?: unknown[]; stderr?: unknown[]; sessionDelta?: Record<string, unknown> } }
       | undefined;
     expect(resultMessage).toBeDefined();
-    expect(resultMessage?.structured).toBeUndefined();
+    expect(resultMessage?.structured).toMatchObject({
+      stdout: [],
+      stderr: [],
+    });
+    expect(resultMessage?.structured?.sessionDelta).not.toHaveProperty('trap');
     expect(messages.some((message) => message.type === 'error')).toBe(false);
   });
 

@@ -870,7 +870,7 @@ function cloneSandboxValue(
       try {
         item = (obj as Record<string, unknown>)[key];
       } catch {
-        continue;
+        return ABORT_VALUE;
       }
       const next = cloneSandboxValue(item, depth + 1, state);
       if (next === ABORT_VALUE) return ABORT_VALUE;
