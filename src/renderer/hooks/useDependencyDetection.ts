@@ -243,7 +243,7 @@ export function useDependencyDetection(): void {
         return;
       }
       if (cancelled) return;
-      const { classified, cwdHasPackageJson, installAllowed } = result;
+      const { classified, cwdHasPackageJson, installBlockedBy } = result;
       const next: TabDetectionState = {
         tabId,
         language: adapterLanguage,
@@ -251,7 +251,7 @@ export function useDependencyDetection(): void {
         dependencies: classified,
         classifiedAt: Date.now(),
         cwdHasPackageJson,
-        ...(installAllowed !== undefined ? { installAllowed } : {}),
+        installBlockedBy: installBlockedBy ?? null,
       };
       setDetection(tabId, next);
       fireDetectedTelemetry(track, adapterLanguage, classified);

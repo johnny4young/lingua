@@ -75,7 +75,7 @@ const JS_RESOLVE_REFUSED = {
   statuses: {},
   cwd: null,
   hasPackageJson: null,
-  installAllowed: false,
+  installBlockedBy: expect.any(String),
 };
 const JS_INSTALL_REFUSED = { outcome: 'failed', failureReason: 'unknown', cwd: null };
 const NATIVE_INSTALL_REFUSED = { status: 'error', error: 'Path not permitted.' };
@@ -126,12 +126,17 @@ describe('dependencies IPC — install lifecycle', () => {
         statuses: Record<string, string>;
         cwd: string | null;
         hasPackageJson: boolean | null;
-        installAllowed?: boolean;
+        installBlockedBy?: string | null;
       }>,
       installJs: mocks.handlers.get('dependencies:js:install') as (
         event: { sender: ReturnType<typeof makeSender> },
         ...rest: unknown[]
-      ) => Promise<{ outcome: string; failureReason: string | null; cwd: string | null }>,
+      ) => Promise<{
+        statuses: Record<string, string>;
+        outcome: string;
+        failureReason: string | null;
+        cwd: string | null;
+      }>,
       installNative: mocks.handlers.get('dependencies:native:install') as (
         event: unknown,
         ...rest: unknown[]
@@ -302,36 +307,76 @@ describe('dependencies IPC — install lifecycle', () => {
       );
 
       const file = path.join(workdir, 'app.js');
-      expect(await resolveJs({}, ['lodash'], file)).toEqual(JS_RESOLVE_REFUSED);
+      expect(await resolveJs({}, ['lodash'], file)).toEqual({
+        ...JS_RESOLVE_REFUSED,
+        installBlockedBy: 'outside-link',
+      });
       expect(
         await installJs({ sender: makeSender() }, 'run-entry', ['lodash'], file)
       ).toMatchObject(JS_INSTALL_REFUSED);
       expect(mocks.spawn).not.toHaveBeenCalled();
     });
 
-    it('refuses installs when a lockfile or native manifest links out of the approved root', async () => {
-      const { installJs, installNative, approvals } = await setupHandlers();
+    it.each([
+      'package-lock.json',
+      'npm-shrinkwrap.json',
+      'yarn.lock',
+      'node_modules/.package-lock.json',
+    ])('blocks a JS install that would write through a linked %s', async (lockfile) => {
+      const { resolveJs, installJs, approvals } = await setupHandlers();
       await approvals.rememberApprovedRoot(workdir);
       await writeFile(path.join(workdir, 'package.json'), '{}');
-      await symlink(path.join(outside, 'package.json'), path.join(workdir, 'package-lock.json'));
-      expect(
-        await installJs(
-          { sender: makeSender() },
-          'run-lock',
-          ['lodash'],
-          path.join(workdir, 'app.js')
-        )
-      ).toMatchObject(JS_INSTALL_REFUSED);
+      await mkdir(path.join(workdir, 'node_modules', 'zod'), { recursive: true });
+      await symlink(path.join(outside, 'package.json'), path.join(workdir, lockfile));
 
-      const goInstall = () =>
-        installNative({}, 'go', ['github.com/pkg/errors'], path.join(workdir, 'main.go'));
-      await symlink('/etc/hosts', path.join(workdir, 'go.mod'));
-      expect(await goInstall()).toMatchObject(NATIVE_INSTALL_REFUSED);
-      await rm(path.join(workdir, 'go.mod'));
-      await writeFile(path.join(workdir, 'go.mod'), 'module example.com/local\n');
-      await symlink(path.join(outside, 'package.json'), path.join(workdir, 'go.sum'));
-      expect(await goInstall()).toMatchObject(NATIVE_INSTALL_REFUSED);
+      const file = path.join(workdir, 'app.js');
+      expect(await resolveJs({}, ['zod', 'lodash'], file)).toEqual({
+        statuses: { zod: 'installed', lodash: 'detected' },
+        cwd: workdir,
+        hasPackageJson: true,
+        installBlockedBy: 'outside-link',
+      });
+      expect(await installJs({ sender: makeSender() }, 'run-lock', ['lodash'], file)).toMatchObject({
+        ...JS_INSTALL_REFUSED,
+        statuses: { lodash: 'failed' },
+      });
       expect(mocks.spawn).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['go', 'main.go', 'go.mod', 'go.sum', 'github.com/pkg/errors'],
+      ['rust', 'main.rs', 'Cargo.toml', 'Cargo.lock', 'serde'],
+      ['ruby', 'main.rb', 'Gemfile', 'Gemfile.lock', 'rack'],
+    ])('blocks a %s install through a linked manifest or lockfile', async (...row) => {
+      const [language, source, manifest, lockfile, specifier] = row;
+      const { installNative, approvals } = await setupHandlers();
+      await approvals.rememberApprovedRoot(workdir);
+      const install = () =>
+        installNative({}, language, [specifier], path.join(workdir, source));
+
+      await symlink(path.join(outside, 'package.json'), path.join(workdir, manifest));
+      expect(await install()).toMatchObject(NATIVE_INSTALL_REFUSED);
+      await rm(path.join(workdir, manifest));
+      await writeFile(path.join(workdir, manifest), '');
+      await symlink(path.join(outside, 'package.json'), path.join(workdir, lockfile));
+      expect(await install()).toMatchObject(NATIVE_INSTALL_REFUSED);
+      expect(mocks.spawn).not.toHaveBeenCalled();
+    });
+
+    it('ignores a broken node_modules link above the project folder', async () => {
+      const { resolveJs, approvals } = await setupHandlers();
+      const web = path.join(workdir, 'packages', 'web');
+      await mkdir(web, { recursive: true });
+      await writeFile(path.join(web, 'package.json'), '{}');
+      await symlink('missing-target', path.join(workdir, 'node_modules'));
+      await approvals.rememberApprovedRoot(web);
+
+      expect(await resolveJs({}, ['lodash'], path.join(web, 'app.js'))).toEqual({
+        statuses: { lodash: 'detected' },
+        cwd: web,
+        hasPackageJson: true,
+        installBlockedBy: null,
+      });
     });
 
     it('accepts a node_modules link that stays inside the approved scope', async () => {
@@ -347,7 +392,7 @@ describe('dependencies IPC — install lifecycle', () => {
         statuses: { lodash: 'installed' },
         cwd: app,
         hasPackageJson: true,
-        installAllowed: true,
+        installBlockedBy: null,
       });
     });
 
@@ -381,7 +426,7 @@ describe('dependencies IPC — install lifecycle', () => {
 
       expect(await resolveJs({}, ['lodash'], path.join(alias, 'app.js'))).toMatchObject({
         statuses: { lodash: 'installed' },
-        installAllowed: true,
+        installBlockedBy: null,
       });
       // The real folder behind an approved alias is still a root, not a file in it.
       expect(await resolveJs({}, ['lodash'], realRoot)).toEqual(JS_RESOLVE_REFUSED);
@@ -391,7 +436,7 @@ describe('dependencies IPC — install lifecycle', () => {
     });
   });
 
-  it('allows read-only resolve in hoisted monorepos with installAllowed=false and refuses ancestor js:install', async () => {
+  it('allows read-only resolve in hoisted monorepos but blocks the install and refuses ancestor js:install', async () => {
     const { resolveJs, installJs, approvals } = await setupHandlers();
     const monoRoot = path.join(workdir, 'monorepo');
     const pkgNoManifest = path.join(monoRoot, 'packages', 'bare');
@@ -413,7 +458,7 @@ describe('dependencies IPC — install lifecycle', () => {
         statuses: { lodash: 'installed', zod: 'detected' },
         cwd: monoRoot,
         hasPackageJson: true,
-        installAllowed: false,
+        installBlockedBy: 'unopened-folder',
       });
 
       const installed = await installJs({ sender: makeSender() }, 'r-mono', ['zod'], file);
@@ -437,7 +482,7 @@ describe('dependencies IPC — install lifecycle', () => {
       statuses: { zod: 'detected' },
       cwd: soloDir,
       hasPackageJson: true,
-      installAllowed: true,
+      installBlockedBy: null,
     });
 
     const child = createChild();
@@ -448,5 +493,80 @@ describe('dependencies IPC — install lifecycle', () => {
     child.emit('close', 0);
     const installResult = await promise;
     expect(installResult.outcome).toBe('success');
+  });
+
+  it('reads the project above an approved single file but blocks the install', async () => {
+    const { resolveJs, installJs, approvals } = await setupHandlers();
+    const file = path.join(workdir, 'src', 'index.js');
+    await mkdir(path.dirname(file));
+    await mkdir(path.join(workdir, 'node_modules', 'lodash'), { recursive: true });
+    await writeFile(path.join(workdir, 'package.json'), '{}');
+    await writeFile(file, '');
+    await approvals.rememberApprovedFile(file);
+
+    expect(await resolveJs({}, ['lodash'], file)).toEqual({
+      statuses: { lodash: 'installed' },
+      cwd: workdir,
+      hasPackageJson: true,
+      installBlockedBy: 'unopened-folder',
+    });
+    expect(
+      await installJs({ sender: makeSender() }, 'run-above', ['zod'], file)
+    ).toMatchObject(JS_INSTALL_REFUSED);
+    expect(mocks.spawn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [['packages/*'], 'unopened-folder'],
+    [{ packages: ['./packages/**/'] }, 'unopened-folder'],
+    [['apps/*'], null],
+  ])('checks the npm workspace root that claims the folder: %j', async (workspaces, blocked) => {
+    const { resolveJs, installJs, approvals } = await setupHandlers();
+    const web = path.join(workdir, 'packages', 'web');
+    const file = path.join(web, 'index.js');
+    await mkdir(web, { recursive: true });
+    await writeFile(path.join(workdir, 'package.json'), JSON.stringify({ workspaces }));
+    await writeFile(path.join(web, 'package.json'), '{}');
+    await approvals.rememberApprovedRoot(web);
+
+    expect(await resolveJs({}, ['zod'], file)).toMatchObject({
+      cwd: web,
+      installBlockedBy: blocked,
+    });
+    if (blocked === null) return;
+    expect(
+      await installJs({ sender: makeSender() }, 'run-member', ['zod'], file)
+    ).toMatchObject(JS_INSTALL_REFUSED);
+    expect(mocks.spawn).not.toHaveBeenCalled();
+
+    await approvals.rememberApprovedRoot(workdir);
+    expect(await resolveJs({}, ['zod'], file)).toMatchObject({ installBlockedBy: null });
+  });
+
+  it('checks the Cargo workspace root that owns the lockfile', async () => {
+    const { installNative, approvals } = await setupHandlers();
+    const member = path.join(workdir, 'crates', 'app');
+    const writeMember = (manifest: string) =>
+      writeFile(path.join(member, 'Cargo.toml'), manifest);
+    const install = () => installNative({}, 'rust', ['serde'], path.join(member, 'main.rs'));
+    const refused = { status: 'error', error: expect.stringContaining('workspace root') };
+    await mkdir(member, { recursive: true });
+    await approvals.rememberApprovedRoot(member);
+
+    await writeMember('[package]\nname = "app"\nworkspace = "../../../elsewhere"\n');
+    expect(await install()).toMatchObject(refused);
+    await writeFile(path.join(workdir, 'Cargo.toml'), '[workspace]\nmembers = ["crates/*"]\n');
+    await writeMember('[package]\nname = "app"\n');
+    expect(await install()).toMatchObject(refused);
+    expect(mocks.spawn).not.toHaveBeenCalled();
+
+    // Its own table makes the crate a root, so nothing above it is written.
+    const child = createChild();
+    mocks.spawn.mockReturnValue(child);
+    await writeMember('[package]\nname = "app"\n\n[workspace]\n');
+    const promise = install();
+    await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledTimes(1));
+    child.emit('close', 0);
+    expect(await promise).toMatchObject({ status: 'success' });
   });
 });

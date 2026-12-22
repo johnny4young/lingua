@@ -36,6 +36,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import type { ClassifiedDependency } from '../../stores/dependencyDetectionStore';
 import type {
   DependencyAdapterLanguage,
+  DependencyInstallBlock,
   DependencyInstallFailureReason,
   DependencyInstallOutcome,
   DependencyStatus,
@@ -127,11 +128,16 @@ interface PanelContext {
   readonly useScratchpadCache: boolean;
 }
 
+const INSTALL_BLOCK_TOOLTIPS: Record<DependencyInstallBlock, string> = {
+  'unopened-folder': 'dependencies.install.unopenedFolderTooltip',
+  'outside-link': 'dependencies.install.outsideLinkTooltip',
+};
+
 function buildPanelContext(args: {
   readonly isWeb: boolean;
   readonly hasFilePath: boolean;
   readonly cwdHasPackageJson: boolean | null;
-  readonly installAllowed: boolean;
+  readonly installBlockedBy: DependencyInstallBlock | null;
   readonly language: DependencyAdapterLanguage | null;
   readonly hasScratchpadCache: boolean;
 }): PanelContext {
@@ -163,10 +169,10 @@ function buildPanelContext(args: {
       useScratchpadCache: false,
     };
   }
-  if (args.hasFilePath && !args.installAllowed && args.cwdHasPackageJson !== false) {
+  if (args.hasFilePath && args.installBlockedBy && args.cwdHasPackageJson !== false) {
     return {
       canInstall: false,
-      disabledReasonKey: 'dependencies.install.outsideProjectScopeTooltip',
+      disabledReasonKey: INSTALL_BLOCK_TOOLTIPS[args.installBlockedBy],
       enabledHintKey: null,
       unsupportedTooltipKey: null,
       isPythonWeb: false,
@@ -265,7 +271,7 @@ export function DependenciesPanel() {
 
   const hasFilePath = Boolean(activeTab?.filePath);
   const cwdHasPackageJson = detection?.cwdHasPackageJson ?? null;
-  const installAllowed = detection?.installAllowed ?? true;
+  const installBlockedBy = detection?.installBlockedBy ?? null;
   const detectionLanguage = detection?.language ?? null;
   const hasScratchpadCache = Boolean(
     typeof window !== 'undefined' && window.lingua?.dependencies?.scratchpad
@@ -276,11 +282,11 @@ export function DependenciesPanel() {
         isWeb,
         hasFilePath,
         cwdHasPackageJson,
-        installAllowed,
+        installBlockedBy,
         language: detectionLanguage,
         hasScratchpadCache,
       }),
-    [isWeb, hasFilePath, cwdHasPackageJson, installAllowed, detectionLanguage, hasScratchpadCache]
+    [isWeb, hasFilePath, cwdHasPackageJson, installBlockedBy, detectionLanguage, hasScratchpadCache]
   );
 
   const isInstalling = (installState?.installing.size ?? 0) > 0;

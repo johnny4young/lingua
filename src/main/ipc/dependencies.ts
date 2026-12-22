@@ -27,11 +27,8 @@ import {
   type DependencyInstallResult,
   type DependencyResolveResult,
 } from '../dependencies';
-import {
-  MANIFEST_BY_LANGUAGE,
-  installNativeDependencies,
-  type NativeInstallResult,
-} from '../nativeDependencyInstall';
+import { findInstallWorkspaceRoot, type InstallTool } from '../installWorkspaceRoot';
+import { installNativeDependencies, type NativeInstallResult } from '../nativeDependencyInstall';
 import { resolveNodeCwd } from '../node-runner';
 import { realParentPath, realPathOrAncestor } from '../realPathOrAncestor';
 import {
@@ -41,18 +38,24 @@ import {
   removeScratchpadPackage,
 } from '../scratchpadPackages';
 import type { NativePackageLanguage } from '../../shared/dependencies/nativeDependencies';
-import {
-  hasApprovedRoot,
-  pathInsideApprovedScope,
-  pathIntersectsApprovedScope,
-} from './fs/fsApprovals';
+import type { DependencyInstallBlock } from '../../shared/dependencies/types';
+import { hasApprovedRoot, pathInsideApprovedScope } from './fs/fsApprovals';
 import { isPathBlocked, isPathWithinProject } from './permissions';
 
 const NATIVE_INSTALL_LANGUAGES: ReadonlySet<string> = new Set(['go', 'rust', 'ruby']);
-const LOCKFILES_BY_NATIVE_LANGUAGE: Record<NativePackageLanguage, string> = {
-  go: 'go.sum',
-  rust: 'Cargo.lock',
-  ruby: 'Gemfile.lock',
+// Files an install writes in place, following a link if one is there.
+const INSTALL_FILES: Record<InstallTool, readonly string[]> = {
+  npm: [
+    'package.json',
+    'package-lock.json',
+    'npm-shrinkwrap.json',
+    'yarn.lock',
+    'node_modules',
+    'node_modules/.package-lock.json',
+  ],
+  go: ['go.mod', 'go.sum'],
+  rust: ['Cargo.toml', 'Cargo.lock'],
+  ruby: ['Gemfile', 'Gemfile.lock'],
 };
 
 export const INSTALL_LOG_CHANNEL = 'dependencies:js:install:log';
@@ -60,18 +63,11 @@ export const INSTALL_LOG_CHANNEL = 'dependencies:js:install:log';
 // macOS firmlinks these temp roots into the denylisted /private.
 const MACOS_TEMP_ROOTS = ['/var/folders', '/tmp'];
 
-function isResolvedPathBlocked(lexicalPath: string, resolvedPath: string): boolean {
-  const viaTempFirmlink =
+function withoutTempFirmlink(realPath: string): string {
+  const viaFirmlink =
     process.platform === 'darwin' &&
-    MACOS_TEMP_ROOTS.some(
-      (root) =>
-        isPathWithinProject(lexicalPath, root) &&
-        isPathWithinProject(resolvedPath, `/private${root}`)
-    );
-  return isPathBlocked(
-    viaTempFirmlink ? resolvedPath.slice('/private'.length) : resolvedPath,
-    'read'
-  );
+    MACOS_TEMP_ROOTS.some((root) => isPathWithinProject(realPath, `/private${root}`));
+  return viaFirmlink ? realPath.slice('/private'.length) : realPath;
 }
 
 async function isBlockedAfterSymlinks(lexicalPath: string): Promise<boolean> {
@@ -80,7 +76,9 @@ async function isBlockedAfterSymlinks(lexicalPath: string): Promise<boolean> {
     realParentPath(lexicalPath),
     realPathOrAncestor(lexicalPath),
   ]);
-  return resolved.some((real) => real === null || isResolvedPathBlocked(lexicalPath, real));
+  return resolved.some(
+    (real) => real === null || isPathBlocked(withoutTempFirmlink(real), 'read')
+  );
 }
 
 /** A missing entry is safe; a link must land in its own folder or the approved scope. */
@@ -118,27 +116,64 @@ async function isApprovedFileTarget(filePath: string): Promise<boolean> {
   return !(await isExistingDirectory(filePath));
 }
 
+/** Why an install in `cwd` could write outside the approved scope, or null when it cannot. */
+async function findInstallBlock(
+  tool: InstallTool,
+  cwd: string
+): Promise<DependencyInstallBlock | null> {
+  const realCwd = await realPathOrAncestor(cwd);
+  if (realCwd === null) return 'outside-link';
+  const root = await findInstallWorkspaceRoot(tool, withoutTempFirmlink(realCwd));
+  if (root !== null) {
+    const realRoot = await realPathOrAncestor(root);
+    if (realRoot === null || !(await pathInsideApprovedScope(realRoot))) return 'unopened-folder';
+  }
+  for (const dir of root === null ? [cwd] : [cwd, root]) {
+    for (const file of INSTALL_FILES[tool]) {
+      if (!(await isEntryContained(path.join(dir, file)))) return 'outside-link';
+    }
+  }
+  return null;
+}
+
+/** `cwd` is null when the project must not even be read. */
 async function resolveApprovedJsCwd(
   filePath: string
-): Promise<{ cwd: string; installAllowed: boolean } | null> {
-  if (!(await isApprovedFileTarget(filePath))) return null;
-  let refusedEntry = false;
+): Promise<{ cwd: string | null; installBlockedBy: DependencyInstallBlock | null }> {
+  if (!(await isApprovedFileTarget(filePath))) {
+    const linked = await pathInsideApprovedScope(filePath);
+    return { cwd: null, installBlockedBy: linked ? 'outside-link' : 'unopened-folder' };
+  }
+  const fileDir = path.resolve(path.dirname(filePath));
+  const refusedDirs: string[] = [];
   const cwd = await resolveNodeCwd(filePath, {
     canInspectEntry: async (entryPath) => {
       const contained = await isEntryContained(entryPath);
-      if (!contained) refusedEntry = true;
+      if (!contained) refusedDirs.push(path.dirname(entryPath));
       return contained;
     },
   });
-  if (refusedEntry || (await isBlockedAfterSymlinks(cwd))) return null;
-  const realCwd = await realPathOrAncestor(cwd);
-  if (realCwd === null) return null;
-  // An approved standalone file may install next to itself.
-  const installAllowed =
-    cwd === path.resolve(path.dirname(filePath)) || (await pathInsideApprovedScope(realCwd));
-  // Reading may climb to a hoisted workspace root above the approved folder.
-  if (!installAllowed && !(await pathIntersectsApprovedScope(cwd))) return null;
-  return { cwd, installAllowed };
+  const [realCwd, realFileDir] = await Promise.all([
+    realPathOrAncestor(cwd),
+    realPathOrAncestor(fileDir),
+  ]);
+  if (
+    realCwd === null ||
+    realFileDir === null ||
+    // A link that loops back in can put an unrelated folder between the two.
+    !isPathWithinProject(realFileDir, realCwd) ||
+    (await isBlockedAfterSymlinks(cwd)) ||
+    // A refused entry further up did not affect the choice of `cwd`.
+    refusedDirs.some((dir) => isPathWithinProject(dir, cwd))
+  ) {
+    return { cwd: null, installBlockedBy: 'outside-link' };
+  }
+  // Reading may climb above the approved folder or file; installing may not.
+  const canWrite = cwd === fileDir || (await pathInsideApprovedScope(realCwd));
+  return {
+    cwd,
+    installBlockedBy: canWrite ? await findInstallBlock('npm', cwd) : 'unopened-folder',
+  };
 }
 
 export function registerDependencyHandlers(): void {
@@ -153,17 +188,14 @@ export function registerDependencyHandlers(): void {
       if (rawFilePath === undefined || rawFilePath === null) {
         return resolveJsDependencyBatch(specifiers, undefined);
       }
-      if (typeof rawFilePath !== 'string') {
-        return { statuses: {}, cwd: null, hasPackageJson: null, installAllowed: false };
+      const { cwd, installBlockedBy } = await resolveApprovedJsCwd(
+        typeof rawFilePath === 'string' ? rawFilePath : ''
+      );
+      if (cwd === null) {
+        return { statuses: {}, cwd: null, hasPackageJson: null, installBlockedBy };
       }
-      const validated = await resolveApprovedJsCwd(rawFilePath);
-      if (!validated) {
-        return { statuses: {}, cwd: null, hasPackageJson: null, installAllowed: false };
-      }
-      const resolved = await resolveJsDependencyBatch(specifiers, rawFilePath, {
-        cwd: validated.cwd,
-      });
-      return { ...resolved, installAllowed: validated.installAllowed };
+      const resolved = await resolveJsDependencyBatch(specifiers, rawFilePath as string, { cwd });
+      return { ...resolved, installBlockedBy };
     }
   );
 
@@ -191,18 +223,21 @@ export function registerDependencyHandlers(): void {
           exitCode: -1,
         };
       }
-      const validated = await resolveApprovedJsCwd(filePath);
-      if (
-        !validated?.installAllowed ||
-        !(await isEntryContained(path.join(validated.cwd, 'package-lock.json')))
-      ) {
-        return { statuses: {}, outcome: 'failed', failureReason: 'unknown', cwd: null, exitCode: -1 };
+      const { cwd, installBlockedBy } = await resolveApprovedJsCwd(filePath);
+      if (cwd === null || installBlockedBy !== null) {
+        return {
+          statuses: Object.fromEntries(specifiers.map((name) => [name, 'failed' as const])),
+          outcome: 'failed',
+          failureReason: 'unknown',
+          cwd: null,
+          exitCode: -1,
+        };
       }
       const sender = event.sender;
       return installJsDependencyBatch({
         runId,
         filePath,
-        cwd: validated.cwd,
+        cwd,
         specifiers,
         onLog: (stream: DependencyInstallLogStream, chunk: string) => {
           if (sender.isDestroyed()) return;
@@ -255,12 +290,20 @@ export function registerDependencyHandlers(): void {
         };
       }
       const cwd = path.resolve(path.dirname(filePath));
-      if (
-        !(await isApprovedFileTarget(filePath)) ||
-        !(await isEntryContained(path.join(cwd, MANIFEST_BY_LANGUAGE[language]))) ||
-        !(await isEntryContained(path.join(cwd, LOCKFILES_BY_NATIVE_LANGUAGE[language])))
-      ) {
-        return { status: 'error', stdout: '', stderr: '', exitCode: -1, error: 'Path not permitted.' };
+      const installBlockedBy = (await isApprovedFileTarget(filePath))
+        ? await findInstallBlock(language, cwd)
+        : 'outside-link';
+      if (installBlockedBy !== null) {
+        return {
+          status: 'error',
+          stdout: '',
+          stderr: '',
+          exitCode: -1,
+          error:
+            installBlockedBy === 'unopened-folder'
+              ? 'Open the workspace root folder before installing.'
+              : 'Path not permitted.',
+        };
       }
       return installNativeDependencies({
         language,

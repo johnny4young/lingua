@@ -268,12 +268,12 @@ describe('useDependencyDetection', () => {
   });
 
   it('reclassifies a saved file when the opened folder changes', async () => {
-    let installAllowed = false;
+    let installBlockedBy: 'unopened-folder' | null = 'unopened-folder';
     const resolveJs = vi.fn(async () => ({
       statuses: { lodash: 'detected' as const },
       cwd: '/mono',
       hasPackageJson: true,
-      installAllowed,
+      installBlockedBy,
     }));
     (window as unknown as { lingua: unknown }).lingua = {
       platform: 'electron',
@@ -285,15 +285,15 @@ describe('useDependencyDetection', () => {
     const cached = () => useDependencyDetectionStore.getState().byTab.get('active-tab');
 
     renderHook(() => useDependencyDetection());
-    await waitFor(() => expect(cached()?.installAllowed).toBe(false));
+    await waitFor(() => expect(cached()?.installBlockedBy).toBe('unopened-folder'));
 
-    installAllowed = true;
+    installBlockedBy = null;
     act(() => {
       useProjectStore.setState({
         currentProject: { rootId: 'root-mono', rootPath: '/mono', name: 'mono' } as never,
       });
     });
-    await waitFor(() => expect(cached()?.installAllowed).toBe(true));
+    await waitFor(() => expect(cached()?.installBlockedBy).toBeNull());
     act(() => useProjectStore.setState({ currentProject: null }));
   });
 

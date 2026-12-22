@@ -51,7 +51,7 @@ const KILL_ESCALATION_DELAY_MS = 200;
 // full install deadline.
 const EXIT_DRAIN_MS = 2_000;
 
-export const MANIFEST_BY_LANGUAGE: Record<NativePackageLanguage, string> = {
+const MANIFEST_BY_LANGUAGE: Record<NativePackageLanguage, string> = {
   go: 'go.mod',
   rust: 'Cargo.toml',
   ruby: 'Gemfile',

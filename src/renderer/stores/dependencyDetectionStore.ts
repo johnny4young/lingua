@@ -20,6 +20,7 @@
 import { create } from 'zustand';
 import type {
   DependencyAdapterLanguage,
+  DependencyInstallBlock,
   DependencyInstallOutcome,
   DependencyStatus,
   DetectedDependency,
@@ -48,8 +49,8 @@ export interface TabDetectionState {
    * no cwd was discoverable (web stub, unsaved tab).
    */
   readonly cwdHasPackageJson?: boolean | null;
-  /** `false` when the resolved cwd sits outside the approved writable folder. */
-  readonly installAllowed?: boolean;
+  /** Why main refuses to install for this file, when it does. */
+  readonly installBlockedBy?: DependencyInstallBlock | null;
 }
 
 /**

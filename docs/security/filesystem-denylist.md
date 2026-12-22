@@ -63,14 +63,19 @@ userData; the registration also catches the Linux `~/.config/<app>` location and
 3. **Dependency IPC handlers** (`dependencies:js:resolve`, `dependencies:js:install`,
    `dependencies:native:install` in `src/main/ipc/dependencies.ts`) take a raw
    file path, so they check it themselves. The file must be absolute and inside
-   the user-approved scope after symlinks, and the project entries they read or
-   write (`node_modules`, `package.json`, `package-lock.json`, native manifests
-   and lockfiles) must resolve inside their own folder or the approved scope. A
-   denylisted target or a broken link is refused. macOS temp folders keep
-   working: their `/private` firmlink is undone before the denylist check.
-   Resolving may read a hoisted workspace root above the approved folder and
-   then reports `installAllowed: false`. Installing needs a working directory
-   inside the approved scope, or the folder of an approved standalone file.
+   the user-approved scope after symlinks. A denylisted target or a broken link
+   is refused. macOS temp folders keep working: their `/private` firmlink is
+   undone before the denylist check.
+   - **Reading** (`js:resolve`) may climb above the approved folder or file, as
+     in a hoisted workspace, and then reports why installing is blocked in
+     `installBlockedBy`.
+   - **Installing** needs a working directory inside the approved scope, or the
+     folder of an approved standalone file. Every manifest, lockfile and
+     `node_modules` the tool writes in place (`INSTALL_FILES`) must resolve
+     inside its own folder or the approved scope. npm and Cargo also write to
+     the workspace root above a member, so `src/main/installWorkspaceRoot.ts`
+     finds that root and it gets the same checks. A root that is
+     not opened blocks the install.
 
 ### Matching is lexical in `isPathBlocked`, by design
 
