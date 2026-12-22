@@ -17,7 +17,12 @@
 import { typedHandle } from './ipc/typedHandle';
 import type { WebContents } from 'electron';
 import { createNativeRunLifecycle } from './runners/nativeRunLifecycle';
-import { isNativeRunId, isStringRecord } from './runners/nativeRunRequest';
+import {
+  DEFAULT_COMPILE_TRUNCATION_MARKER,
+  isNativeRunId,
+  isStringRecord,
+  nativeTruncationMarkers,
+} from './runners/nativeRunRequest';
 import { spawnNativeRun } from './runners/spawnNativeRun';
 import { writeFile, readFile, stat } from 'node:fs/promises';
 import { cleanupNativeRunTempDir, stageNativeRunTempDir } from './runners/nativeRunTempDirs';
@@ -51,14 +56,6 @@ const WASM_EXEC_RELATIVE_PATHS = [
   ['lib', 'wasm', 'wasm_exec.js'],
   ['misc', 'wasm', 'wasm_exec.js'],
 ] as const;
-
-const COMPILE_TRUNCATION_MARKER = '\n[Compile output truncated]';
-
-function compileTruncationMarker(messages?: NativeRunnerMessages): string {
-  return messages?.compileOutputTruncated
-    ? `\n${messages.compileOutputTruncated}`
-    : COMPILE_TRUNCATION_MARKER;
-}
 
 export function getWasmExecCandidatePaths(goRoot: string): string[] {
   return WASM_EXEC_RELATIVE_PATHS.map((segments) => path.join(goRoot, ...segments));
@@ -134,8 +131,8 @@ async function probeGo(
     const probe = await spawnNativeRun({
       command, args, env: withBinaryDirOnPath(env, command), signal, timeoutMs, killEscalationMs: 200,
       maxOutputBytes: MAX_COMPILE_OUTPUT_BYTES,
-      stdoutTruncationMarker: COMPILE_TRUNCATION_MARKER,
-      stderrTruncationMarker: COMPILE_TRUNCATION_MARKER,
+      stdoutTruncationMarker: DEFAULT_COMPILE_TRUNCATION_MARKER,
+      stderrTruncationMarker: DEFAULT_COMPILE_TRUNCATION_MARKER,
     });
     if (signal?.aborted || probe.killed) return { kind: 'failed' };
     if (probe.spawnError || probe.timedOut || probe.exitCode !== 0) {
@@ -237,8 +234,8 @@ async function compileGoToWasm(
         command, args: ['build', '-o', wasmFile, '.'], cwd: path.dirname(goMod),
         env: withBinaryDirOnPath(resolveGoCompileEnv(userEnv), command), signal, timeoutMs: 30_000, killEscalationMs: 200,
         maxOutputBytes: MAX_COMPILE_OUTPUT_BYTES,
-        stdoutTruncationMarker: compileTruncationMarker(messages),
-        stderrTruncationMarker: compileTruncationMarker(messages),
+        stdoutTruncationMarker: nativeTruncationMarkers(messages).compile,
+        stderrTruncationMarker: nativeTruncationMarkers(messages).compile,
       });
     };
     let goRoot = goInfo.goRoot;
@@ -277,7 +274,7 @@ async function compileGoToWasm(
   } catch (error) {
     if (signal.aborted) return stopped();
     const message = error instanceof Error ? error.message : String(error);
-    return { ...failed(truncateNativeOutputUtf8(message, MAX_COMPILE_OUTPUT_BYTES, compileTruncationMarker(messages))), goVersion };
+    return { ...failed(truncateNativeOutputUtf8(message, MAX_COMPILE_OUTPUT_BYTES, nativeTruncationMarkers(messages).compile)), goVersion };
   } finally {
     if (tempDir) await cleanupNativeRunTempDir(tempDir);
     if (runId && activeCompiles.get(runId) === active) activeCompiles.delete(runId);

@@ -18,7 +18,12 @@
 import { typedHandle } from './ipc/typedHandle';
 import type { WebContents } from 'electron';
 import { createNativeRunLifecycle } from './runners/nativeRunLifecycle';
-import { isNativeRunId, isStringRecord } from './runners/nativeRunRequest';
+import {
+  DEFAULT_COMPILE_TRUNCATION_MARKER,
+  isNativeRunId,
+  isStringRecord,
+  nativeTruncationMarkers,
+} from './runners/nativeRunRequest';
 import { writeFile } from 'node:fs/promises';
 import { cleanupNativeRunTempDir, stageNativeRunTempDir } from './runners/nativeRunTempDirs';
 import path from 'node:path';
@@ -58,24 +63,6 @@ const RUST_RUN_TIMEOUT_MS = 30_000;
  * matches the Node runner's 200 ms convention.
  */
 const KILL_ESCALATION_DELAY_MS = 200;
-
-const COMPILE_TRUNCATION_MARKER = '\n[Compile output truncated]';
-const RUNTIME_STDOUT_TRUNCATION_MARKER = '\n[stdout truncated]';
-const RUNTIME_STDERR_TRUNCATION_MARKER = '\n[stderr truncated]';
-
-function truncationMarkers(messages?: NativeRunnerMessages) {
-  return {
-    compile: messages?.compileOutputTruncated
-      ? `\n${messages.compileOutputTruncated}`
-      : COMPILE_TRUNCATION_MARKER,
-    stdout: messages?.stdoutTruncated
-      ? `\n${messages.stdoutTruncated}`
-      : RUNTIME_STDOUT_TRUNCATION_MARKER,
-    stderr: messages?.stderrTruncated
-      ? `\n${messages.stderrTruncated}`
-      : RUNTIME_STDERR_TRUNCATION_MARKER,
-  };
-}
 
 /**
  * Build the env passed to `rustc` and the compiled binary.
@@ -119,8 +106,8 @@ async function probeRust(
     command, args: ['--version'], env: withBinaryDirOnPath(env, command),
     timeoutMs: 5_000, killEscalationMs: KILL_ESCALATION_DELAY_MS,
     maxOutputBytes: MAX_COMPILE_OUTPUT_BYTES,
-    stdoutTruncationMarker: COMPILE_TRUNCATION_MARKER,
-    stderrTruncationMarker: COMPILE_TRUNCATION_MARKER, signal,
+    stdoutTruncationMarker: DEFAULT_COMPILE_TRUNCATION_MARKER,
+    stderrTruncationMarker: DEFAULT_COMPILE_TRUNCATION_MARKER, signal,
   });
   if (signal?.aborted || probe.killed) return { kind: 'failed' };
   if (probe.spawnError || probe.timedOut || probe.exitCode !== 0) {
@@ -200,7 +187,7 @@ async function runRustCode(
     const binaryFile = path.join(tempDir, process.platform === 'win32' ? 'main.exe' : 'main');
     await writeFile(sourceFile, sourceCode, 'utf-8');
     if (signal.aborted) return stopped();
-    const markers = truncationMarkers(messages);
+    const markers = nativeTruncationMarkers(messages);
     let command = rustInfo.command;
     const compile = (version: string | undefined) => spawnNativeRun({
       command, args: ['--edition', resolveRustEdition(edition, version), sourceFile, '-o', binaryFile],

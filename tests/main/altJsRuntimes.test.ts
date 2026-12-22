@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import * as fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MAX_NATIVE_STDERR_BYTES } from '../../src/shared/runnerLimits';
 
 const mocks = vi.hoisted(() => {
   const handlers = new Map<string, unknown>();
@@ -334,6 +335,22 @@ describe('Deno & Bun runtimes', () => {
     child.emit('close', null);
     await expect(promise).resolves.toMatchObject({ kind: 'stopped' });
     expect(stopAltRun('stop-me')).toEqual({ stopped: false });
+  });
+
+  it('matches run ids verbatim and marks truncated stdout', async () => {
+    mocks.execFileAsync.mockResolvedValue({ stdout: 'deno 2\n', stderr: '' });
+    const child = createChild();
+    Object.assign(child.stdout, { resume: vi.fn() });
+    mocks.spawn.mockReturnValue(child);
+    const { registerAltJsRuntimeHandlers, stopAltRun } = await import('../../src/main/altJsRuntimes');
+    registerAltJsRuntimeHandlers();
+    const promise = handlerFor<RunHandler>('deno:run')({}, 'loop()', { runId: ' padded ' });
+    await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledTimes(1));
+    child.stdout.emit('data', Buffer.alloc(MAX_NATIVE_STDERR_BYTES + 1, 'x'));
+    expect(stopAltRun('padded')).toEqual({ stopped: false });
+    expect(stopAltRun(' padded ')).toEqual({ stopped: true });
+    child.emit('close', null);
+    expect((await promise).stdout.endsWith('\n[stdout truncated]')).toBe(true);
   });
 
   it.each(['deno', 'bun'])('%s:detect handles null and non-record userEnv without throwing', async id => {

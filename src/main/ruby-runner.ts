@@ -46,6 +46,14 @@
 import { app } from 'electron';
 import type { WebContents } from 'electron';
 import { createNativeRunLifecycle } from './runners/nativeRunLifecycle';
+import {
+  clampNativeTimeout,
+  isRecord,
+  nativeTruncationMarkers,
+  normalizeNativeMessages,
+  normalizeRunId,
+  normalizeStringMap,
+} from './runners/nativeRunRequest';
 import { typedHandle } from './ipc/typedHandle';
 import { readFile, writeFile } from 'node:fs/promises';
 import { cleanupNativeRunTempDir, stageNativeRunTempDir } from './runners/nativeRunTempDirs';
@@ -83,20 +91,6 @@ const KILL_ESCALATION_DELAY_MS = 1500;
 
 /** Default parent-owned timeout for a single Ruby run. */
 const DEFAULT_RUBY_TIMEOUT_MS = 30_000;
-
-const RUNTIME_STDOUT_TRUNCATION_MARKER = '\n[stdout truncated]';
-const RUNTIME_STDERR_TRUNCATION_MARKER = '\n[stderr truncated]';
-
-function truncationMarkers(messages?: NativeRunnerMessages) {
-  return {
-    stdout: messages?.stdoutTruncated
-      ? `\n${messages.stdoutTruncated}`
-      : RUNTIME_STDOUT_TRUNCATION_MARKER,
-    stderr: messages?.stderrTruncated
-      ? `\n${messages.stderrTruncated}`
-      : RUNTIME_STDERR_TRUNCATION_MARKER,
-  };
-}
 
 interface RubyRunOptions {
   /** Renderer-minted correlation id. Lets `ruby:stop` terminate the exact child. */
@@ -202,38 +196,6 @@ function resolveRubyRunEnv(
   );
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function normalizeStringMap(value: unknown): Record<string, string> | undefined {
-  if (!isRecord(value)) return undefined;
-  const out: Record<string, string> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (typeof entry === 'string') out[key] = entry;
-  }
-  return out;
-}
-
-function normalizeNativeMessages(value: unknown): NativeRunnerMessages | undefined {
-  if (!isRecord(value)) return undefined;
-  return {
-    ...(typeof value.stdoutTruncated === 'string'
-      ? { stdoutTruncated: value.stdoutTruncated }
-      : {}),
-    ...(typeof value.stderrTruncated === 'string'
-      ? { stderrTruncated: value.stderrTruncated }
-      : {}),
-  };
-}
-
-function normalizeRunId(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  if (trimmed.length === 0 || trimmed.length > 128) return undefined;
-  return trimmed;
-}
-
 function normalizeRubyRunOptions(value: unknown): RubyRunOptions {
   if (!isRecord(value)) return {};
   return {
@@ -304,7 +266,7 @@ function resolveRubyCwd(filePath?: string): string {
 }
 
 async function spawnRuby(source: string, options: RubyRunOptions, signal: AbortSignal): Promise<RubyRunResult> {
-  const timeoutMs = clampTimeout(options.timeoutMs);
+  const timeoutMs = clampNativeTimeout(options.timeoutMs, DEFAULT_RUBY_TIMEOUT_MS);
   const cwd = resolveRubyCwd(options.filePath);
 
   // Thread the discovered .ruby-version through RBENV_VERSION
@@ -317,7 +279,7 @@ async function spawnRuby(source: string, options: RubyRunOptions, signal: AbortS
     options.userEnv,
     rubyVersionPin ? { RBENV_VERSION: rubyVersionPin, ASDF_RUBY_VERSION: rubyVersionPin } : {}
   );
-  const markers = truncationMarkers(options.messages);
+  const markers = nativeTruncationMarkers(options.messages);
   // Windows searches the spawn cwd (the user's project) before PATH for a bare name.
   const rubyCommand =
     process.platform === 'win32' ? await resolveHostExecutable(['ruby.exe'], env, 'win32') : 'ruby';
@@ -438,20 +400,10 @@ function mapRubyRunResult(
   };
 }
 
-function clampTimeout(timeoutMs: number | undefined): number {
-  if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs)) {
-    return DEFAULT_RUBY_TIMEOUT_MS;
-  }
-  if (timeoutMs < 100) return 100;
-  // Hard ceiling matches the runtimeTimeoutPresets `extended` (5 min).
-  if (timeoutMs > 5 * 60 * 1000) return 5 * 60 * 1000;
-  return Math.floor(timeoutMs);
-}
-
 function stoppedRubyRunResult(options: RubyRunOptions): RubyRunResult {
   return {
     kind: 'stopped', stdout: '', stderr: '', exitCode: -1, executionTime: 0,
-    timeoutMs: clampTimeout(options.timeoutMs),
+    timeoutMs: clampNativeTimeout(options.timeoutMs, DEFAULT_RUBY_TIMEOUT_MS),
   };
 }
 
@@ -482,7 +434,7 @@ async function runRubyCode(
         exitCode: -1,
         executionTime: 0,
         error: detect.error,
-        timeoutMs: clampTimeout(options.timeoutMs),
+        timeoutMs: clampNativeTimeout(options.timeoutMs, DEFAULT_RUBY_TIMEOUT_MS),
       };
     }
     return await spawnRuby(source, options, controller.signal);
