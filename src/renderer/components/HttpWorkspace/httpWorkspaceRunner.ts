@@ -37,6 +37,7 @@ import type {
   HttpPipelineV1,
 } from '../../../shared/httpPipeline';
 import { applyCaptureRules } from '../../../shared/httpWorkspaceCaptures';
+import { redactResponseHeaders } from '../../../shared/httpWorkspaceHeaders';
 import type { HttpRequestV1, HttpResponseV1 } from '../../../shared/httpWorkspaceSchema';
 import { trackHttpRequestExecuted } from '../../hooks/httpWorkspaceTelemetry';
 import { executeHttpRequest } from '../../runtime/httpClient';
@@ -341,7 +342,7 @@ export async function sendHttpRequest(
       sensitiveHttpHeaders: sendSensitiveHeaders,
       httpAllowPrivateHosts: allowPrivateHosts,
     } = useSettingsStore.getState();
-    const raw = await executeHttpRequest(outbound, {
+    const received = await executeHttpRequest(outbound, {
       userSensitiveHeaders: sendSensitiveHeaders,
       allowPrivateHosts,
       signal: controller.signal,
@@ -387,6 +388,11 @@ export async function sendHttpRequest(
       return null;
     }
 
+    // Names marked sensitive during the send count too; names removed during it still do.
+    const sensitiveHeaders = [
+      ...new Set([...sendSensitiveHeaders, ...useSettingsStore.getState().sensitiveHttpHeaders]),
+    ];
+    const raw = { ...received, ...redactResponseHeaders(received.headers, sensitiveHeaders) };
     const masked = maskSecretValuesInResponse(raw, secretValues);
     const response = activeEnv ? { ...masked, environmentId: activeEnv.id } : masked;
     useHttpRunStore.setState({ livePreview: null });
@@ -426,20 +432,13 @@ export async function sendHttpRequest(
       const appInfo = getBundledAppInfo();
       const platform = appPlatform();
       const capsuleSafe = maskSecretsForCapsule(requestToSend, env);
-      // Union send-time and current sensitive headers so removing one mid-flight never weakens redaction.
-      const capsuleSensitiveHeaders = Array.from(
-        new Set([
-          ...sendSensitiveHeaders,
-          ...useSettingsStore.getState().sensitiveHttpHeaders,
-        ])
-      );
       capsule = await buildHttpResponseCapsule({
         appVersion: appInfo.version,
         requestName: requestToSend.name,
         request: capsuleSafe,
         response: answered,
         platform,
-        userSensitiveHeaders: capsuleSensitiveHeaders,
+        userSensitiveHeaders: sensitiveHeaders,
       });
     } catch {
       capsule = undefined;

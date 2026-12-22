@@ -556,7 +556,7 @@ describe('HttpWorkspacePanel', () => {
     expect(screen.getByText('data: current', { exact: false })).toBeTruthy();
   });
 
-  it('keeps the settled capsule redacted by headers marked sensitive before or during the send', async () => {
+  it('redacts the settled response and capsule by headers marked sensitive before or during the send', async () => {
     useSettingsStore.setState({ sensitiveHttpHeaders: ['x-before'] });
     const user = userEvent.setup();
     useWorkspaceToolStore.getState().createRequest({
@@ -573,9 +573,30 @@ describe('HttpWorkspacePanel', () => {
     await user.click(screen.getByTestId('http-request-editor-send'));
     await waitFor(() => expect(executeHttpRequestMock).toHaveBeenCalledTimes(1));
     act(() => useSettingsStore.setState({ sensitiveHttpHeaders: ['x-during'] }));
-    await act(async () => settle(makeResponse()));
+    // The client already redacted the headers that were sensitive when the request went out.
+    await act(async () =>
+      settle(makeResponse({
+        headers: [
+          { name: 'x-before', value: '<redacted>', redacted: true },
+          { name: 'X-During', value: 'returned-value', redacted: false },
+          { name: 'x-plain', value: 'plain-value', redacted: false },
+        ],
+        redactedHeaders: ['x-before'],
+      }))
+    );
 
     await waitFor(() => expect(useExecutionHistoryStore.getState().latestCapsule()).toBeTruthy());
+    expect(useWorkspaceToolStore.getState().responsesByRequestId.redact?.[0]).toMatchObject({
+      headers: [
+        { name: 'x-before', value: '<redacted>', redacted: true },
+        { name: 'X-During', value: '<redacted>', redacted: true },
+        { name: 'x-plain', value: 'plain-value', redacted: false },
+      ],
+      redactedHeaders: ['x-before', 'x-during'],
+    });
+    const stored = localStorage.getItem('lingua-workspace-tool-state');
+    expect(stored).toContain('plain-value');
+    expect(stored).not.toContain('returned-value');
     const capsule = JSON.stringify(useExecutionHistoryStore.getState().latestCapsule());
     expect(capsule).toContain('x-during');
     expect(capsule).not.toMatch(/before-value|during-value/);
