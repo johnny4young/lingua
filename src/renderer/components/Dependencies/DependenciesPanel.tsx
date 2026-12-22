@@ -380,6 +380,9 @@ export function DependenciesPanel() {
           const result = await bridge.installJs(runId, names, filePath ?? '');
           outcome = result.outcome;
           failureReason = result.failureReason;
+          if (result.installBlockedBy) {
+            appendInstallLog(tabId, `${t(INSTALL_BLOCK_MESSAGE_KEYS[result.installBlockedBy])}\n`);
+          }
           for (const [name, status] of Object.entries(result.statuses)) {
             perNameStatus[name] = mapInstallStatusToDependencyStatus(status);
           }

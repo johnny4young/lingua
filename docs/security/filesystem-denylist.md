@@ -75,8 +75,12 @@ userData; the registration also catches the Linux `~/.config/<app>` location and
      approved scope. npm and Cargo also write to the workspace root above a
      member, so that root must be opened and gets the same checks
      (`src/main/installWorkspaceRoot.ts`; Cargo itself is asked for its root).
-     npm can add `node_modules` to any member, so each member of the root must
-     be in scope too. A refusal is returned in `installBlockedBy`.
+     A refusal is returned in `installBlockedBy`.
+   - **npm workspace members** can get their own `node_modules`, and npm finds
+     members through linked folders. Before an install, but not on resolve, the
+     workspace folders inside the root are walked and any linked folder that
+     leaves the approved scope refuses the install. Patterns that climb above
+     the root (`../**`) are never followed: npm does not write there.
    - **Not covered:** scripts that an installed package runs, and a link swapped
      between the check and the install.
 

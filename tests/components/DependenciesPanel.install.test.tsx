@@ -341,6 +341,28 @@ describe('Install flow', () => {
     });
   });
 
+  it('says why main refused an install it could only check at the last moment', async () => {
+    installMockBridge({
+      installJs: vi.fn(async () => ({
+        statuses: { lodash: 'failed' },
+        outcome: 'failed',
+        failureReason: 'unknown',
+        cwd: null,
+        exitCode: -1,
+        installBlockedBy: 'outside-link',
+      })),
+    });
+    setActiveTab({ id: 'tab-refused', filePath: '/p/file.js' });
+    seedDetection({ tabId: 'tab-refused', rows: [{ name: 'lodash', status: 'detected' }] });
+    render(<DependenciesPanel />);
+    fireEvent.click(screen.getByTestId('dependency-install-lodash'));
+
+    expect((await screen.findByTestId('dependencies-install-log-output')).textContent).toContain(
+      'A link in this project leads outside the opened folder.'
+    );
+    expect(screen.getByTestId('dependency-status-lodash').textContent).toMatch(/failed/iu);
+  });
+
   it('coalesces multiple rapid clicks into a single batched install', async () => {
     const bridge = installMockBridge({
       installJs: vi.fn(async () => ({

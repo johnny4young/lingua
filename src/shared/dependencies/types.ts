@@ -173,6 +173,8 @@ export interface DependencyInstallResult {
   readonly failureReason: DependencyInstallFailureReason | null;
   readonly cwd: string | null;
   readonly exitCode: number;
+  /** Set when the install was refused because it could write outside the opened folder. */
+  readonly installBlockedBy?: DependencyInstallBlock;
 }
 
 export type DependencyInstallLogStream = 'stdout' | 'stderr';

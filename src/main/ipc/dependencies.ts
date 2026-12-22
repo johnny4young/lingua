@@ -16,7 +16,7 @@
  *     `runId`.
  */
 
-import { lstat, stat } from 'node:fs/promises';
+import { lstat, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { typedHandle } from './typedHandle';
 import {
@@ -30,7 +30,7 @@ import {
 import {
   findCargoWorkspaceRoot,
   findNpmWorkspaceRoot,
-  listNpmWorkspaceMembers,
+  listNpmWorkspaceFolders,
 } from '../installWorkspaceRoot';
 import { installNativeDependencies, type NativeInstallResult } from '../nativeDependencyInstall';
 import { resolveNodeCwd } from '../node-runner';
@@ -87,17 +87,7 @@ async function isBlockedAfterSymlinks(lexicalPath: string): Promise<boolean> {
   );
 }
 
-/** A link must land in `dir`, the folder that holds it, or in the approved scope. */
-async function landsInside(target: string, dir: string): Promise<boolean> {
-  const [realTarget, realDir] = await Promise.all([
-    realPathOrAncestor(target),
-    realPathOrAncestor(dir),
-  ]);
-  if (realTarget === null || realDir === null) return false;
-  return isPathWithinProject(realTarget, realDir) || pathInsideApprovedScope(realTarget);
-}
-
-/** A missing entry is safe. */
+/** A missing entry is safe; a link must land in its own folder or the approved scope. */
 async function isEntryContained(entryPath: string): Promise<boolean> {
   try {
     await lstat(entryPath);
@@ -105,7 +95,12 @@ async function isEntryContained(entryPath: string): Promise<boolean> {
     return (err as NodeJS.ErrnoException | null)?.code === 'ENOENT';
   }
   if (await isBlockedAfterSymlinks(entryPath)) return false;
-  return landsInside(entryPath, path.dirname(entryPath));
+  const [realEntry, realDir] = await Promise.all([
+    realPathOrAncestor(entryPath),
+    realPathOrAncestor(path.dirname(entryPath)),
+  ]);
+  if (realEntry === null || realDir === null) return false;
+  return isPathWithinProject(realEntry, realDir) || pathInsideApprovedScope(realEntry);
 }
 
 async function isExistingDirectory(filePath: string): Promise<boolean> {
@@ -127,34 +122,71 @@ async function isApprovedFileTarget(filePath: string): Promise<boolean> {
   return !(await isExistingDirectory(filePath));
 }
 
+/** The folder whose lockfile an install in `cwd` updates, or null when it cannot be resolved. */
+async function findInstallRoot(tool: InstallTool, cwd: string): Promise<string | null> {
+  const realCwd = await realPathOrAncestor(cwd);
+  if (realCwd === null) return null;
+  let foundRoot: string | null = null;
+  if (tool === 'npm') foundRoot = await findNpmWorkspaceRoot(realCwd);
+  if (tool === 'rust') foundRoot = await findCargoWorkspaceRoot(cwd);
+  const realRoot = foundRoot === null ? realCwd : await realPathOrAncestor(foundRoot);
+  if (realRoot === null) return null;
+  return realRoot === realCwd ? cwd : withoutTempFirmlink(realRoot);
+}
+
 /** Why an install in `cwd` could write outside the approved scope, or null when it cannot. */
 async function findInstallBlock(
   tool: InstallTool,
   cwd: string
 ): Promise<DependencyInstallBlock | null> {
-  const realCwd = await realPathOrAncestor(cwd);
-  if (realCwd === null) return 'outside-link';
-  let foundRoot: string | null = null;
-  if (tool === 'npm') foundRoot = await findNpmWorkspaceRoot(realCwd);
-  if (tool === 'rust') foundRoot = await findCargoWorkspaceRoot(cwd);
-  const realRoot = foundRoot === null ? realCwd : await realPathOrAncestor(foundRoot);
-  if (realRoot === null) return 'outside-link';
-  const root = realRoot === realCwd ? cwd : withoutTempFirmlink(realRoot);
-  if (root !== cwd && !(await pathInsideApprovedScope(realRoot))) return 'unopened-folder';
-
-  const written = [...new Set([cwd, root])].flatMap((dir) =>
-    INSTALL_FILES[tool].map((file) => path.join(dir, file))
-  );
-  if (tool === 'npm') {
-    for (const member of await listNpmWorkspaceMembers(root)) {
-      if (!(await landsInside(member, root))) return 'outside-link';
-      written.push(path.join(member, 'node_modules'));
+  const root = await findInstallRoot(tool, cwd);
+  if (root === null) return 'outside-link';
+  if (root !== cwd && !(await pathInsideApprovedScope(root))) return 'unopened-folder';
+  for (const dir of new Set([cwd, root])) {
+    for (const file of INSTALL_FILES[tool]) {
+      if (!(await isEntryContained(path.join(dir, file)))) return 'outside-link';
     }
   }
-  for (const entry of written) {
-    if (!(await isEntryContained(entry))) return 'outside-link';
-  }
   return null;
+}
+
+/**
+ * npm adds `node_modules` to workspace members and finds members through linked
+ * folders, so any link below `folder` that leaves the scope counts. Never walks
+ * outside the scope.
+ */
+async function hasOutsideLink(folder: string, seen = new Set<string>()): Promise<boolean> {
+  const entries = await readdir(folder, { withFileTypes: true }).catch(() => []);
+  const isPackage = entries.some((entry) => entry.name === 'package.json');
+  for (const entry of entries) {
+    const entryPath = path.join(folder, entry.name);
+    if (entry.name === '.git') continue;
+    if (entry.name === 'node_modules') {
+      if (isPackage && !(await isEntryContained(entryPath))) return true;
+      continue;
+    }
+    if (entry.isSymbolicLink()) {
+      if (!(await isExistingDirectory(entryPath))) continue;
+      if (!(await isEntryContained(entryPath))) return true;
+      const target = (await realPathOrAncestor(entryPath)) ?? entryPath;
+      if (seen.has(target)) continue;
+      seen.add(target);
+    } else if (!entry.isDirectory()) {
+      continue;
+    }
+    if (await hasOutsideLink(entryPath, seen)) return true;
+  }
+  return false;
+}
+
+/** Walks the workspace folders, so it runs before an install and not on every resolve. */
+async function hasOutsideNpmMember(cwd: string): Promise<boolean> {
+  const root = await findInstallRoot('npm', cwd);
+  if (root === null) return true;
+  for (const folder of await listNpmWorkspaceFolders(root)) {
+    if (!(await isEntryContained(folder)) || (await hasOutsideLink(folder))) return true;
+  }
+  return false;
 }
 
 /** For a file `isApprovedFileTarget` refused: a link, or a folder that was never opened. */
@@ -249,8 +281,9 @@ export function registerDependencyHandlers(): void {
         };
       }
       const { cwd, installBlockedBy } = await resolveApprovedJsCwd(filePath);
-      if (cwd === null || installBlockedBy !== null) {
+      if (cwd === null || installBlockedBy !== null || (await hasOutsideNpmMember(cwd))) {
         return {
+          installBlockedBy: installBlockedBy ?? 'outside-link',
           statuses: Object.fromEntries(specifiers.map((name) => [name, 'failed' as const])),
           outcome: 'failed',
           failureReason: 'unknown',

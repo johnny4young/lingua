@@ -1,12 +1,12 @@
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   findCargoWorkspaceRoot,
   findNpmWorkspaceRoot,
-  listNpmWorkspaceMembers,
+  listNpmWorkspaceFolders,
 } from '../../src/main/installWorkspaceRoot';
 
 let root = '';
@@ -39,20 +39,21 @@ describe('npm workspaces', () => {
     );
   });
 
-  it.skipIf(process.platform === 'win32')('lists linked and sibling members', async () => {
-    await write('repo/package.json', '{"workspaces":["packages/**","../sibling"]}');
-    await write('repo/packages/web/package.json', '{}');
-    await write('repo/packages/web/node_modules/dep/package.json', '{}');
-    await write('repo/packages/notes/readme.md', '');
-    await write('sibling/package.json', '{}');
-    await symlink('../../sibling', path.join(root, 'repo', 'packages', 'linked'));
-
-    const members = await listNpmWorkspaceMembers(path.join(root, 'repo'));
-    expect(members.map((member) => path.relative(root, member)).sort()).toEqual([
-      'repo/packages/linked',
-      'repo/packages/web',
-      'sibling',
-    ]);
+  it.each([
+    [['packages/*', './packages/**', '!packages/old'], ['packages']],
+    [
+      ['packages/*', '@acme/*'],
+      ['packages', '@acme'],
+    ],
+    [['packages/*', '**'], ['.']],
+    [['../../../**'], ['.']],
+    [['packages/../../*'], ['.']],
+    [['.{x,.}/*'], ['.']],
+  ])('keeps %j to folders inside the root', async (workspaces, expected) => {
+    await write('package.json', JSON.stringify({ workspaces }));
+    expect(await listNpmWorkspaceFolders(root)).toEqual(
+      expected.map((folder) => path.join(root, folder))
+    );
   });
 });
 

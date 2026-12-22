@@ -6,11 +6,11 @@
  */
 
 import { execFile } from 'node:child_process';
-import { access, glob, readFile, stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { resolveWindowsLaunch } from './runners/hostExecutable';
-import { RUST_TOOLCHAIN_KEYS, buildNativeRunnerEnv, combinedAllowlist } from './runners/nativeEnv';
+import { RUST_TOOLCHAIN_KEYS, buildNativeInstallEnv } from './runners/nativeEnv';
 
 const execFileAsync = promisify(execFile);
 // rustup may fetch the toolchain a project pins before cargo answers.
@@ -56,39 +56,32 @@ export async function findNpmWorkspaceRoot(realCwd: string): Promise<string | nu
   return null;
 }
 
-export async function listNpmWorkspaceMembers(root: string): Promise<string[]> {
-  const members: string[] = [];
-  for (const pattern of await readNpmWorkspacePatterns(root)) {
-    const matches = glob(pattern, {
-      cwd: root,
-      withFileTypes: true,
-      exclude: (entry) => entry.name === 'node_modules',
-    });
-    for await (const entry of matches) {
-      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
-      const member = path.join(entry.parentPath, entry.name);
-      const isPackage = await access(path.join(member, 'package.json')).then(
-        () => true,
-        () => false
-      );
-      if (isPackage) members.push(member);
-    }
-  }
-  return members;
+/**
+ * Folders directly in `root`, or `root` itself, that hold every member npm can
+ * write to. npm links a member above `root` but never writes in it.
+ */
+export async function listNpmWorkspaceFolders(root: string): Promise<string[]> {
+  const folders = (await readNpmWorkspacePatterns(root)).map((pattern) => {
+    const first = pattern.split('/')[0]!;
+    // Braces can spell `..`, so neither is trusted to stay in the first folder.
+    const isPlain = /^[^*?[\]()!+]+$/u.test(first) && !/\.\.|\{/u.test(pattern);
+    return isPlain ? path.join(root, first) : root;
+  });
+  return folders.includes(root) ? [root] : [...new Set(folders)];
 }
 
 /**
  * Asks cargo, so its own TOML, `exclude` and `package.workspace` rules apply.
  * Null when cargo is not installed; rejects with cargo's message when it fails.
  */
-export async function findCargoWorkspaceRoot(cwd: string): Promise<string | null> {
-  const env = buildNativeRunnerEnv(
-    combinedAllowlist(RUST_TOOLCHAIN_KEYS, process.platform),
-    undefined
-  );
+export async function findCargoWorkspaceRoot(
+  cwd: string,
+  platform: NodeJS.Platform = process.platform
+): Promise<string | null> {
+  const env = buildNativeInstallEnv(RUST_TOOLCHAIN_KEYS, platform);
   const args = ['locate-project', '--workspace', '--message-format', 'plain'];
   const launch =
-    process.platform === 'win32'
+    platform === 'win32'
       ? await resolveWindowsLaunch('cargo', args, env, { escapeShimArgs: true })
       : { command: 'cargo', args };
   if (launch === null) return null;

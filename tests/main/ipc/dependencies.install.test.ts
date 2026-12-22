@@ -366,25 +366,51 @@ describe('dependencies IPC — install lifecycle', () => {
     });
 
     it.each([
-      ['a member', 'packages/foo', ''],
-      ["a member's node_modules", 'packages/foo/node_modules', 'node_modules'],
-    ])('blocks an npm install at a root where %s links outside', async (_label, link, target) => {
-      const { resolveJs, installJs, approvals } = await setupHandlers();
+      ['a member', ['packages/*'], 'packages/foo', '.'],
+      ["a member's node_modules", ['packages/*'], 'packages/foo/node_modules', 'node_modules'],
+      ['a folder between the root and the member', ['packages/*/*'], 'packages/group', '.'],
+      ['the folder a recursive pattern starts in', ['packages/**'], 'packages', '.'],
+      ['a folder reached through braces', ['{packages,x}/*'], 'packages', '.'],
+    ])('refuses an npm install at a root where %s links outside', async (...row) => {
+      const [, workspaces, link, target] = row;
+      const { installJs, approvals } = await setupHandlers();
       await approvals.rememberApprovedRoot(workdir);
-      await writeFile(path.join(workdir, 'package.json'), '{"workspaces":["packages/*"]}');
+      await writeFile(path.join(workdir, 'package.json'), JSON.stringify({ workspaces }));
       await mkdir(path.join(workdir, path.dirname(link)), { recursive: true });
-      if (target) await writeFile(path.join(workdir, 'packages/foo/package.json'), '{}');
+      if (target !== '.') await writeFile(path.join(workdir, 'packages/foo/package.json'), '{}');
       await symlink(path.join(outside, target), path.join(workdir, link));
 
       const file = path.join(workdir, 'app.js');
-      expect(await resolveJs({}, ['zod'], file)).toMatchObject({
-        cwd: workdir,
-        installBlockedBy: 'outside-link',
-      });
       expect(
         await installJs({ sender: makeSender() }, 'run-members', ['zod'], file)
-      ).toMatchObject(JS_INSTALL_REFUSED);
+      ).toMatchObject({ ...JS_INSTALL_REFUSED, installBlockedBy: 'outside-link' });
       expect(mocks.spawn).not.toHaveBeenCalled();
+    });
+
+    it('installs at a root whose patterns climb out or whose links loop, reading only inside', async () => {
+      const { installJs, approvals } = await setupHandlers();
+      const repo = path.join(workdir, 'repo');
+      await mkdir(path.join(repo, 'packages', 'a'), { recursive: true });
+      await writeFile(
+        path.join(repo, 'package.json'),
+        '{"workspaces":["../../../**","packages/../../*",".{x,.}/*","packages/**"]}'
+      );
+      await symlink('..', path.join(repo, 'packages', 'a', 'loop'));
+      // Would be refused if the walk ever left the root.
+      await symlink(outside, path.join(workdir, 'outside-link'));
+      await approvals.rememberApprovedRoot(repo);
+
+      const child = createChild();
+      mocks.spawn.mockReturnValue(child);
+      const promise = installJs(
+        { sender: makeSender() },
+        'run-climb',
+        ['zod'],
+        path.join(repo, 'app.js')
+      );
+      await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledTimes(1));
+      child.emit('close', 0);
+      expect(await promise).toMatchObject({ outcome: 'success' });
     });
 
     it('ignores a broken node_modules link above the project folder', async () => {
@@ -594,5 +620,31 @@ describe('dependencies IPC — install lifecycle', () => {
     await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledTimes(1));
     child.emit('close', 0);
     expect(await promise).toMatchObject({ status: 'success' });
+  });
+
+  it('asks cargo for the root without letting Windows run a cargo the project ships', async () => {
+    const { findCargoWorkspaceRoot } = await import('../../../src/main/installWorkspaceRoot');
+    const bin = path.join(workdir, 'bin');
+    const project = path.join(workdir, 'project');
+    await mkdir(bin);
+    await mkdir(project);
+    await writeFile(path.join(bin, 'cargo.exe'), '');
+    await writeFile(path.join(project, 'cargo.exe'), '');
+    vi.stubEnv('PATH', bin);
+    vi.stubEnv('PATHEXT', '.EXE');
+    mocks.execFileAsync.mockResolvedValue({ stdout: path.join(project, 'Cargo.toml') });
+    try {
+      expect(await findCargoWorkspaceRoot(project, 'win32')).toBe(project);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(mocks.execFileAsync).toHaveBeenCalledWith(
+      path.join(bin, 'cargo.exe'),
+      expect.arrayContaining(['locate-project', '--workspace']),
+      expect.objectContaining({
+        cwd: project,
+        env: expect.objectContaining({ NoDefaultCurrentDirectoryInExePath: '1' }),
+      })
+    );
   });
 });
