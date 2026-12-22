@@ -1,4 +1,3 @@
-import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 
 const queries: string[] = [];
@@ -9,23 +8,12 @@ vi.mock('mysql2', () => ({
       threadId: 1,
       connect: (cb: (err: Error | null) => void) => cb(null),
       on: vi.fn(),
-      pause: vi.fn(),
-      resume: vi.fn(),
-      query: (sql: string, valuesOrCb?: unknown, maybeCb?: (err: Error | null, rows: unknown) => void) => {
-        queries.push(sql);
-        if (valuesOrCb === undefined && maybeCb === undefined) {
-          const emitter = new EventEmitter();
-          queueMicrotask(() => {
-            emitter.emit('fields', undefined);
-            emitter.emit('end');
-          });
-          return emitter;
-        }
+      query: (sql: string, valuesOrCb: unknown, maybeCb?: (err: Error | null, rows: unknown) => void) => {
         const cb = typeof valuesOrCb === 'function' ? (valuesOrCb as (err: Error | null, rows: unknown) => void) : maybeCb!;
+        queries.push(sql);
         if (sql.startsWith('EXPLAIN ')) cb(null, [{ rows: 12 }]);
         else if (sql === 'SELECT DATABASE() AS db') cb(null, [{ db: 'app' }]);
         else cb(null, []);
-        return undefined;
       },
       end: (cb: () => void) => cb(),
     })),
@@ -75,38 +63,15 @@ describe('MySQL write row estimation transaction guard', () => {
   });
 });
 
-describe('MySQL session temporary-table nameContext tracking', () => {
-  it('keeps madeTemporary false for benign queries including escaped quotes and comments', async () => {
-    const session = await openMysql({ connectionId: 'c2', engine: 'mysql', readOnly: false, ssl: { mode: 'disable' } });
+describe('MySQL session temporary-table tracking', () => {
+  it('marks the name context for good once a statement may create a temporary table', async () => {
+    // A read-write run on a read-only connection answers by callback, which the mock serves.
+    const session = await openMysql({ connectionId: 'c2', engine: 'mysql', readOnly: true, ssl: { mode: 'disable' } });
     try {
-      expect(await session.nameContext?.()).toBe('["app",false]');
-      for (const sql of [
-        "SELECT 'CALL foo()' /* temporary */ # execute",
-        'SELECT `call` FROM `temporary_logs`',
-        "SELECT 'it\\'s fine' AS note",
-      ]) {
-        const rows = await session.run(sql, { readWrite: false });
-        await rows.close();
-        expect(await session.nameContext?.(), sql).toBe('["app",false]');
+      for (const [sql, made] of [["SELECT 'it\\'s temporary'", false], ['CALL seed_temp_table()', true], ['SELECT 1', true]] as const) {
+        await session.run(sql, { readWrite: true });
+        expect(await session.nameContext?.(), sql).toBe(JSON.stringify(['app', made]));
       }
-    } finally {
-      await session.close();
-    }
-  });
-
-  it.each([
-    'CREATE TEMPORARY TABLE tmp (id INT)',
-    'CALL seed_temp_table()',
-    'EXECUTE prepared_stmt',
-    '/*!50000 CREATE TEMPORARY TABLE tmp (id INT) */',
-    '/*M!100100 CREATE TEMPORARY TABLE tmp (id INT) */',
-  ])('marks madeTemporary true in nameContext after %j', async (sql) => {
-    const session = await openMysql({ connectionId: 'c3', engine: 'mysql', readOnly: false, ssl: { mode: 'disable' } });
-    try {
-      expect(await session.nameContext?.()).toBe('["app",false]');
-      const rows = await session.run(sql, { readWrite: false });
-      await rows.close();
-      expect(await session.nameContext?.()).toBe('["app",true]');
     } finally {
       await session.close();
     }

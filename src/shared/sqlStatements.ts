@@ -526,21 +526,17 @@ function isDialectWrite(statement: string, dialects: readonly Dialect[], mysql: 
 }
 
 const MYSQL_TEMP_TABLE_WORD = /\b(?:temporary|call|execute)\b/i;
-const MYSQL_ANONYMOUS_BLOCK = /^(?:declare\b[\s\S]*?)?\bbegin\b[\s\S]*\bend\b/i;
 
 /**
- * True when a MySQL or MariaDB statement could create a session temporary table
- * (directly, through a stored procedure, prepared statement, MariaDB anonymous
- * block, or inside an executable comment). Checks every closed MySQL sql_mode
- * quote reading; ignores unclosed readings because `multipleStatements` is off,
- * so genuinely unclosed SQL fails with a syntax error while valid `\'` strings
- * containing keywords stay benign under NO_BACKSLASH_ESCAPES.
+ * Whether a MySQL or MariaDB statement may create a session temporary table, itself, through a
+ * routine or prepared statement, or in an executable comment. Unclosed quote readings are skipped:
+ * that SQL does not parse, and counting them would flag every `'it\'s temporary'`.
  */
 export function mayCreateMysqlTemporaryTable(sql: string): boolean {
   if (/\/\*M?!/.test(sql)) return true;
   return MYSQL_DIALECTS.some((dialect) => {
     const { code, unclosed } = dialectScan(sql, dialect);
-    return !unclosed && (MYSQL_TEMP_TABLE_WORD.test(code) || MYSQL_ANONYMOUS_BLOCK.test(code));
+    return !unclosed && MYSQL_TEMP_TABLE_WORD.test(code);
   });
 }
 
