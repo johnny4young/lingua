@@ -108,6 +108,14 @@ export function HttpEnvironmentManager({
   const [selectedId, setSelectedId] = useState<string | null>(
     focus?.environmentId ?? environments[0]?.id ?? (scopes ? HTTP_COLLECTION_SCOPE_ID : null)
   );
+  // Keep selection synced when a fresh focus request arrives while the modal is already open.
+  const [prevFocus, setPrevFocus] = useState<HttpEnvironmentFocus | null | undefined>(focus);
+  if (focus !== prevFocus) {
+    setPrevFocus(focus);
+    if (focus?.environmentId) {
+      setSelectedId(focus.environmentId);
+    }
+  }
   const collectionSelected = scopes !== undefined && (selectedId === HTTP_COLLECTION_SCOPE_ID || environments.length === 0);
   const selected = collectionSelected
     ? null
