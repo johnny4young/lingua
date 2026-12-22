@@ -3,9 +3,9 @@
  * Request list beside the editor; the response sits under the editor, or in a
  * third column once the workspace is wide enough to give it 560 px.
  *
- * Wires the store actions, the runtime execution path, the capsule
- * builder, and the telemetry emit. Each sub-component stays
- * purely presentational; the orchestration lives here.
+ * Wires the store actions to the sub-components, which stay purely
+ * presentational. Sends, chains and pipelines run in `httpWorkspaceRunner`,
+ * so they outlive this panel when another tab takes the editor area.
  */
 
 import { Group, Panel, useDefaultLayout, type GroupImperativeHandle } from 'react-resizable-panels';
@@ -37,19 +37,7 @@ import { HttpEnvironmentSelector } from './HttpEnvironmentSelector';
 import { ENVIRONMENT_TINTS } from './httpScopeColors';
 import { CommandBarSlot } from '../Chrome/CommandBarSlot';
 import { HttpPipelineManager } from './HttpPipelineManager';
-import {
-  consumePendingManagerRequest,
-  registerOfflineDrainStopper,
-  runHttpPipeline,
-  sendHttpRequest,
-  stopHttpExecution,
-  useHttpChainRunningFor,
-  useHttpLivePreview,
-  useHttpManagerRequest,
-  useHttpPipelineRun,
-} from './httpWorkspaceRunner';
-
-export { _resetHttpRunStateForTests } from './httpWorkspaceRunner';
+import { runHttpPipeline, sendHttpRequest, stopHttpExecution, useHttpRunStore } from './httpWorkspaceRunner';
 
 export interface HttpWorkspacePanelProps {
   /**
@@ -64,6 +52,10 @@ export interface HttpWorkspacePanelProps {
   tabId?: string;
 }
 
+/**
+ * Up to 600 px the request list sits above the editor; from 1760 px a 560 px response column still
+ * leaves the editor room for test answers. In between, the response sits under the editor.
+ */
 const WIDTH_TIERS = [601, 1760] as const;
 const RESIZE_TARGET = { coarse: 24, fine: 24 };
 const SIDEBAR_PANELS = ['http-request-list', 'http-request-main'];
@@ -105,7 +97,8 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
   const pipelineCount = useWorkspaceToolStore(state => state.httpPipelines.length);
   const activeRequestId = useWorkspaceToolStore(state => state.activeRequestId);
   const executingRequestId = useWorkspaceToolStore(state => state.executingRequestId);
-  const chainRunningFor = useHttpChainRunningFor();
+  // A request counts as running while its chain sends the sources, so Send turns into Stop.
+  const chainRunningFor = useHttpRunStore(state => state.chainRunningFor);
   const isExecuting =
     activeRequestId !== null && (executingRequestId === activeRequestId || chainRunningFor === activeRequestId);
   const responsesByRequestId = useWorkspaceToolStore(state => state.responsesByRequestId);
@@ -119,20 +112,19 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
   const [isManagerOpen, setIsManagerOpen] = useState<boolean>(false);
   const [managerFocus, setManagerFocus] = useState<HttpEnvironmentFocus | null>(null);
   const [isPipelineManagerOpen, setIsPipelineManagerOpen] = useState(false);
-  const pipelineRun = useHttpPipelineRun();
-  const livePreview = useHttpLivePreview();
-  const pendingManagerRequest = useHttpManagerRequest();
-  const [handledManagerNonce, setHandledManagerNonce] = useState<number>(0);
-  if (pendingManagerRequest && pendingManagerRequest.nonce !== handledManagerNonce) {
-    setHandledManagerNonce(pendingManagerRequest.nonce);
-    setManagerFocus(pendingManagerRequest.focus);
+  const pipelineRun = useHttpRunStore(state => state.pipelineRun);
+  const livePreview = useHttpRunStore(state => state.livePreview);
+  // The runner asks for the manager from a notice, which can be clicked while another tab is open.
+  const requestedFocus = useHttpRunStore(state => state.managerFocus);
+  const [handledFocus, setHandledFocus] = useState<HttpEnvironmentFocus | null>(null);
+  if (requestedFocus && requestedFocus !== handledFocus) {
+    setHandledFocus(requestedFocus);
+    setManagerFocus(requestedFocus);
     setIsManagerOpen(true);
   }
   useEffect(() => {
-    if (pendingManagerRequest) {
-      consumePendingManagerRequest(pendingManagerRequest.nonce);
-    }
-  }, [pendingManagerRequest]);
+    if (requestedFocus) useHttpRunStore.setState({ managerFocus: null });
+  }, [requestedFocus]);
   // Which response in the active request's history the preview shows.
   // 0 = newest (the default, which the live preview lands on). Reset to
   // newest whenever the active request changes or a new run records.
@@ -281,11 +273,11 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
   };
 
   const { sendFromEditor, queueFor, stopDrain } = useHttpOfflineSend(sendHttpRequest);
-  useEffect(() => registerOfflineDrainStopper(stopDrain), [stopDrain]);
 
   const handleStop = useCallback(() => {
     stopHttpExecution();
-  }, []);
+    stopDrain();
+  }, [stopDrain]);
 
   const handleSelectEnvironment = useCallback((id: string | null) => {
     useWorkspaceToolStore.getState().setActiveEnvironment(id);
@@ -427,10 +419,7 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
       {isManagerOpen ? (
         <HttpEnvironmentManager
           environments={environments}
-          onClose={() => {
-            setIsManagerOpen(false);
-            setManagerFocus(null);
-          }}
+          onClose={() => setIsManagerOpen(false)}
           focus={managerFocus}
           onCreate={env => useWorkspaceToolStore.getState().createEnvironment(env)}
           onUpdate={(id, patch) => useWorkspaceToolStore.getState().updateEnvironment(id, patch)}

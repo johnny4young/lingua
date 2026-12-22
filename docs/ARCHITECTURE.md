@@ -1030,7 +1030,7 @@ per-tag sending rule (`chainRules`). Tag values form a `chain` layer between
 the environment and the request in `layeredEnvironment`, read from the
 source's latest response when it is 2xx (the first capturer in list order wins), so masking and scrubbing apply as for any scope;
 a tag whose key is secret elsewhere, or looks like a credential, stays secret.
-Before a send, `HttpWorkspacePanel` sends the sources the rules ask for in
+Before a send, `httpWorkspaceRunner` sends the sources the rules ask for in
 dependency order (`chainOrder`), each with chains skipped, one chain at a
 time, and stops on any response outside 2xx; a cycle, a chain deeper than 20
 or a stream source is refused before sending. When a value the chain just
