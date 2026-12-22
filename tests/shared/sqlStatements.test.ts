@@ -441,3 +441,48 @@ describe('mayCreateMysqlTemporaryTable', () => {
     expect(mayCreateMysqlTemporaryTable(sql)).toBe(false);
   });
 });
+
+describe('a lone carriage return in a line comment', () => {
+  const engines = ['mysql', 'clickhouse', 'sqlserver', 'sqlite', 'libsql', 'd1', 'postgres', 'duckdb'] as const;
+
+  it.each([
+    ['mysql', "SELECT 1 -- x\r/*\n INTO OUTFILE '/tmp/x' -- */"],
+    ['mysql', 'WITH x AS (SELECT 1) # \r/*\n DELETE FROM t -- */'],
+    ['mysql', 'SELECT 1 -- x\rDELETE FROM t'],
+    ['clickhouse', '-- x\r SELECT 1 /*\nDROP TABLE t -- */'],
+    ['sqlserver', 'SELECT 1 -- x\rDELETE FROM t'],
+  ] as const)('asks %s to confirm the write in %j', (engine, sql) => {
+    expect(isWriteSqlStatementOn(engine, sql)).toBe(true);
+  });
+
+  it.each(engines)('splits where %s does', (engine) => {
+    const texts = splitSqlStatements('SELECT 1 -- a\r; DELETE FROM t', engine).map((s) => s.text);
+    const endsAtCr = engine === 'sqlserver' || engine === 'postgres' || engine === 'duckdb';
+    expect(texts).toEqual(endsAtCr ? ['SELECT 1 -- a', 'DELETE FROM t'] : ['SELECT 1 -- a\r; DELETE FROM t']);
+  });
+
+  it.each([
+    "CREATE USER u -- x\r /*\n IDENTIFIED BY 'hunter2' -- */",
+    "CREATE USER u -- \r '\n IDENTIFIED BY 'hunter2'",
+    "SELECT * FROM t -- note\rdon't \n WHERE password = 'hunter2'",
+    "SELECT 1 -- don\r't\n FROM t WHERE jwt = 'hunter2'",
+    "SELECT 1 -- a\r\"\n , 2 FROM t WHERE jwt = 'hunter2' -- \"",
+    "SELECT 1 -- x\r WHERE password = 'hunter2'",
+  ])('masks the secret in %j under either ending', (sql) => {
+    for (const engine of engines) expect(redactSqlSecrets(sql, engine), engine).not.toContain('hunter2');
+    expect(redactSqlSecretsOnAnyEngine(sql)).not.toContain('hunter2');
+  });
+});
+
+describe('redactSqlSecrets on long and nested text', () => {
+  it.each(['libsql', 'd1', 'sqlite'] as const)('reads block comments as %s does, without nesting', (engine) => {
+    expect(redactSqlSecrets("/* a /* b */ SELECT * FROM t WHERE password = 'hunter2'", engine)).not.toContain('hunter2');
+  });
+
+  it.each(['mysql', 'postgres'] as const)('still finds the column name after many literals on %s', (engine) => {
+    const sql = `SELECT ${"'a', ".repeat(500)}'${'b'.repeat(300)}' FROM t WHERE session_id IN ('one', 'hunter2') AND x = 'kept'`;
+    const masked = redactSqlSecrets(sql, engine);
+    expect(masked).not.toContain('hunter2');
+    expect(masked).toContain("x = 'kept'");
+  });
+});

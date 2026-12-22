@@ -29,6 +29,7 @@
 
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
+import { projectSqlFingerprint } from '../../shared/projectLinguaSync';
 import { redactSqlSecrets, redactSqlSecretsOnAnyEngine } from '../../shared/sqlStatements';
 import { attachCrossTabSync } from './persistence/crossTabSync';
 import { keepLatestTransient } from './persistence/keepLatestTransient';
@@ -272,6 +273,16 @@ function findByTableKey<T>(record: Readonly<Record<string, T>>, targetName: stri
   return undefined;
 }
 
+/** Monaco draws a lone `\r` as a line break, so stored text breaks there too, and runs as shown. */
+function asShown(query: SqlQueryV1): SqlQueryV1 {
+  const text = query.query.replace(/\r(?!\n)/g, '\n');
+  if (text === query.query) return query;
+  const shown = { ...query, query: text };
+  // New breaks are not an edit: a query that matched its project file still does.
+  if (query.projectSourceHash === projectSqlFingerprint(query)) shown.projectSourceHash = projectSqlFingerprint(shown);
+  return shown;
+}
+
 const maskedQueries = new WeakMap<SqlQueryV1, SqlQueryV1>();
 
 function maskForConnection(sql: string, connectionId: string): string {
@@ -305,7 +316,7 @@ export const useWorkspaceSqlStore = create<WorkspaceSqlState>()(
 
       createQuery: (query) =>
         set((state) => ({
-          queries: [query, ...state.queries],
+          queries: [asShown(query), ...state.queries],
           activeQueryId: query.id,
           openQueryIds: [...state.openQueryIds.filter((id) => id !== query.id), query.id],
         })),
@@ -341,14 +352,14 @@ export const useWorkspaceSqlStore = create<WorkspaceSqlState>()(
           if (idx === -1) return state;
           const existing = state.queries[idx];
           if (!existing) return state;
-          const updated: SqlQueryV1 = {
+          const updated: SqlQueryV1 = asShown({
             ...existing,
             ...patch,
             // Always preserve the version + id pin.
             version: 1,
             id: existing.id,
             updatedAt: new Date().toISOString(),
-          };
+          });
           // Local text is stored as typed, so a connection's secrets do not come along.
           if (existing.connectionId && !updated.connectionId) {
             updated.query = maskForConnection(updated.query, existing.connectionId);
@@ -635,7 +646,7 @@ export const useWorkspaceSqlStore = create<WorkspaceSqlState>()(
             const safeQueries: SqlQueryV1[] = [];
             for (const raw of p.queries) {
               const parsed = parseSqlQuery(raw);
-              if (parsed !== null) safeQueries.push(parsed);
+              if (parsed !== null) safeQueries.push(asShown(parsed));
             }
             merged.queries = safeQueries;
           }

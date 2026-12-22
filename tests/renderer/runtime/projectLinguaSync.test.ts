@@ -7,7 +7,7 @@ import { useProjectStore } from '@/stores/projectStore';
 import { useWorkspaceSqlStore } from '@/stores/workspaceSqlStore';
 import { useWorkspaceToolStore } from '@/stores/workspaceToolStore';
 import { createBlankHttpRequest } from '../../../src/shared/httpWorkspaceSchema';
-import { serializeProjectHttpRequest } from '../../../src/shared/projectLinguaSync';
+import { projectSqlFingerprint, serializeProjectHttpRequest } from '../../../src/shared/projectLinguaSync';
 
 const notices = vi.hoisted(() => ({
   info: vi.fn(),
@@ -151,6 +151,27 @@ describe('.lingua/ project import', () => {
     expect(notices.warning).toHaveBeenCalledWith('projectLingua.http.importDegraded', {
       values: { count: 1, degraded: 1 },
     });
+  });
+
+  it.each([
+    ['unedited', '-- note\rSELECT 1', { updatedCount: 1 }, 'SELECT 2;'],
+    ['locally edited', '-- note\rSELECT 10', { conflictCount: 1 }, '-- note\nSELECT 10'],
+  ])('keeps the link of an %s query stored with lone CR breaks', async (_, stored, outcome, text) => {
+    fs.readdir.mockResolvedValue([file('note.sql')]);
+    fs.read.mockResolvedValue('-- lingua-sql-v1\n-- name: Note\nSELECT 1;\n');
+    await importSqlFromProjectLingua();
+    // As an older version left it: the text and the fingerprint of the file both with a lone CR.
+    const linked = useWorkspaceSqlStore.getState().queries[0]!;
+    const projectSourceHash = projectSqlFingerprint({ name: 'Note', query: '-- note\rSELECT 1' });
+    localStorage.setItem(
+      'lingua-workspace-sql-state',
+      JSON.stringify({ state: { queries: [{ ...linked, query: stored, projectSourceHash }] }, version: 1 })
+    );
+    await useWorkspaceSqlStore.persist.rehydrate();
+
+    fs.read.mockResolvedValue('-- lingua-sql-v1\n-- name: Note\nSELECT 2;\n');
+    expect(await importSqlFromProjectLingua()).toEqual({ ok: true, count: 0, ...outcome });
+    expect(useWorkspaceSqlStore.getState().queries[0]?.query).toBe(text);
   });
 
   it('links imported HTTP requests and SQL queries by path and updates them on re-import', async () => {
