@@ -552,3 +552,29 @@ describe('redactSqlSecrets behind other quoting, lists and prefixes', () => {
     }
   });
 });
+
+describe('redactSqlSecrets around brackets and unquoted credential values', () => {
+  it.each([
+    "SELECT '[' FROM t WHERE \"token\" NOT LIKE ']' AND [jwt] = 'S3CR'",
+    "SELECT * FROM t WHERE x LIKE '%[%' AND [jwt] = 'S3CR'",
+  ])('finds the bracketed column after a stray bracket in %j', (sql) => {
+    for (const engine of ['sqlserver', 'sqlite'] as const) expect(redactSqlSecrets(sql, engine), engine).not.toContain('S3CR');
+    expect(redactSqlSecretsOnAnyEngine(sql)).not.toContain('S3CR');
+  });
+
+  it.each([
+    ['# password = p@$$w0rd$$2024\nSELECT 1', '# password = •••\nSELECT 1'],
+    ['# password = p@$$w0rd\nSELECT 1', '# password = •••\nSELECT 1'],
+    ['# token=$$x$$hunter2', "# token='•••'"],
+    ['# password = x url https://u:p@$$w0rd@h/x\nSELECT 2', '# password = ••• url https://•••@h/x\nSELECT 2'],
+    ['# password = $$w0rd\nSELECT 1', '# password = •••\nSELECT 1'],
+  ])('masks the whole unquoted value in %j and keeps the rest', (sql, masked) => {
+    expect(redactSqlSecretsOnAnyEngine(sql)).toBe(masked);
+  });
+
+  it('still masks a dollar-quoted value through its closing tag', () => {
+    expect(redactSqlSecretsOnAnyEngine('SELECT * FROM t WHERE password = $$correct horse$$')).toBe(
+      "SELECT * FROM t WHERE password = '•••'"
+    );
+  });
+});

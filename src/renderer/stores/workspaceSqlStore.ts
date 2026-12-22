@@ -29,7 +29,7 @@
 
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
-import { projectSqlFingerprint } from '../../shared/projectLinguaSync';
+import { matchesProjectSqlFingerprint, projectSqlFingerprint } from '../../shared/projectLinguaSync';
 import { redactSqlSecrets, redactSqlSecretsOnAnyEngine } from '../../shared/sqlStatements';
 import { attachCrossTabSync } from './persistence/crossTabSync';
 import { keepLatestTransient } from './persistence/keepLatestTransient';
@@ -279,7 +279,9 @@ function asShown(query: SqlQueryV1): SqlQueryV1 {
   if (text === query.query) return query;
   const shown = { ...query, query: text };
   // New breaks are not an edit: a query that matched its project file still does.
-  if (query.projectSourceHash === projectSqlFingerprint(query)) shown.projectSourceHash = projectSqlFingerprint(shown);
+  if (query.projectSourceHash && matchesProjectSqlFingerprint(query, query.projectSourceHash)) {
+    shown.projectSourceHash = projectSqlFingerprint(shown);
+  }
   return shown;
 }
 

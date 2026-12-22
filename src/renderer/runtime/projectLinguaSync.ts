@@ -10,6 +10,7 @@ import {
   projectSqlFingerprint,
   redactUrlSecretsForShare,
   serializeProjectHttpRequest,
+  matchesProjectSqlFingerprint,
   serializeProjectSqlQuery,
 } from '../../shared/projectLinguaSync';
 import { createBlankSqlQuery } from '../../shared/sqlWorkspace';
@@ -472,29 +473,30 @@ export async function importSqlFromProjectLingua(): Promise<ProjectLinguaSyncRes
       continue;
     }
 
-    const diskHash = projectSqlFingerprint({
+    const onDisk = {
       name: parsed.name,
       query: parsed.sql,
       ...(parsed.folder ? { folder: parsed.folder } : {}),
-    });
+    };
+    const diskHash = projectSqlFingerprint(onDisk);
 
     const linked = existingByPath.get(relPath);
     if (linked) {
       const localHash = projectSqlFingerprint(linked);
+      const recorded = linked.projectSourceHash;
+      // An unchanged file keeps its record, so a local edit that masking hides stays an edit.
+      if (recorded && matchesProjectSqlFingerprint(onDisk, recorded)) {
+        continue;
+      }
+      const unedited = !recorded || matchesProjectSqlFingerprint(linked, recorded);
       if (diskHash === localHash) {
-        if (linked.projectSourceHash !== diskHash) {
+        // Equal only once masked is not enough to record an edited query as current.
+        if (recorded !== diskHash && (unedited || linked.query.trim() === parsed.sql.trim())) {
           store.updateQuery(linked.id, { projectSourceHash: diskHash });
         }
         continue;
       }
-      if (linked.projectSourceHash && diskHash === linked.projectSourceHash) {
-        continue;
-      }
-      if (
-        linked.projectSourceHash &&
-        localHash !== linked.projectSourceHash &&
-        diskHash !== linked.projectSourceHash
-      ) {
+      if (!unedited) {
         conflictCount += 1;
         continue;
       }

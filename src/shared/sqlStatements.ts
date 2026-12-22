@@ -594,7 +594,7 @@ const SECRET_LITERAL =
   /:\/\/[^\s'"/]*@|[?&;](token|key|sig|signature|password|access_token|accountkey|sharedaccesssignature|x-amz-[a-z-]+)=|(?:^|[^a-z0-9])(password|passwd|pwd|secret|client_secret|api[_-]?key|apikey|auth[_-]?token|access[_-]?token)\s*=|\bbearer\s+\S|\beyJ[\w-]+\.[\w-]+\./i
 
 // A value on a column named like a credential, as a grid's filter writes it.
-const COMPARED_COLUMN = /(?:"([^"]+)"|`([^`]+)`|\[([^\]]+)\]|([\w$-]+))\s*(?:=|<>|!=|(?:\bnot\s+)?(?:\blike\s|\bilike\s|\bin\s*\((?:\s*'•••'\s*,)*))\s*$/i;
+const COMPARED_COLUMN = /(?:"([^"]+)"|`([^`]+)`|\[([^[\]]+)\]|([\w$-]+))\s*(?:=|<>|!=|(?:\bnot\s+)?(?:\blike\s|\bilike\s|\bin\s*\((?:\s*'•••'\s*,)*))\s*$/i;
 const SECRET_COLUMN = /(?:^|_)(password|passwd|pwd|secret|token|apikey|api_key|jwt|bearer|credential|credentials|session|cookie|auth)(?:_|$)/;
 
 /** How far back a literal looks for its column name. */
@@ -636,7 +636,8 @@ export function redactSqlSecrets(sql: string, engine?: SqlEngineKind): string {
   return maskSpans(sql, secretSpansOn(sql, engine));
 }
 
-type Span = [start: number, end: number];
+/** A range to replace with `mask`, or with `'•••'` when it has none. */
+type Span = [start: number, end: number, mask?: string];
 
 /** What `engine` would mask in `sql`; spans may overlap. */
 function secretSpansOn(sql: string, engine: SqlEngineKind | undefined): Span[] {
@@ -652,15 +653,18 @@ function secretSpansOn(sql: string, engine: SqlEngineKind | undefined): Span[] {
 
 function maskSpans(sql: string, spans: Span[]): string {
   const merged: Span[] = [];
-  for (const [start, end] of spans.sort((a, b) => a[0] - b[0])) {
+  for (const [start, end, mask] of spans.sort((a, b) => a[0] - b[0])) {
     const open = merged.at(-1);
-    if (open && start < open[1]) open[1] = Math.max(open[1], end);
-    else merged.push([start, end]);
+    if (open && start < open[1]) {
+      open[1] = Math.max(open[1], end);
+      // A range that takes in a literal is quoted.
+      open[2] &&= mask;
+    } else merged.push([start, end, mask]);
   }
   let out = '';
   let at = 0;
-  for (const [start, end] of merged) {
-    out += `${sql.slice(at, start)}'•••'`;
+  for (const [start, end, mask = "'•••'"] of merged) {
+    out += sql.slice(at, start) + mask;
     at = end;
   }
   return maskSecretFragments(out + sql.slice(at));
@@ -725,12 +729,39 @@ function dialectSecretSpans(sql: string, dialects: readonly Dialect[]): Span[] {
   return [literals, ...readings].flatMap((found) => secretSpans(sql, found, secretStatement));
 }
 
+/** The unquoted values `maskSecretFragments` replaces, found before any literal's mask can cut one short. */
+function unquotedSecretSpans(sql: string): Span[] {
+  return [
+    ...Array.from(sql.matchAll(SECRET_PAIR), (m): Span => [m.index + m[1]!.length, m.index + m[0].length, '•••']),
+    ...Array.from(sql.matchAll(URL_CREDENTIALS), (m): Span => [m.index + '://'.length, m.index + m[0].length - 1, '•••']),
+  ];
+}
+
+function dollarQuoteCloses(sql: string, start: number): boolean {
+  DOLLAR_TAG.lastIndex = start;
+  const tag = DOLLAR_TAG.exec(sql)?.[0];
+  return tag !== undefined && sql.indexOf(tag, start + tag.length) !== -1;
+}
+
 /** `redactSqlSecrets` under every server's quoting rules, for text whose connection is unknown. */
 export function redactSqlSecretsOnAnyEngine(sql: string): string {
   const engines = ['mysql', 'clickhouse', 'sqlserver', undefined] as const;
+  const values = unquotedSecretSpans(sql);
+  // 1 marks where a value starts, 2 the rest of it.
+  const inValue = new Uint8Array(sql.length);
+  for (const [from, to] of values) {
+    if (from === to) continue;
+    inValue[from] ||= 1;
+    inValue.fill(2, from + 1, to);
+  }
+  // `$$` inside an unquoted value, as in `p@$$w0rd`, is part of it, not a dollar quote; so is one that
+  // starts a value and never closes. Reading them as quotes would mask the rest of the text.
+  const opensNoQuote = ([start, end]: Span) =>
+    sql[start] === '$' && (inValue[start] === 2 || (inValue[start] === 1 && end === sql.length && !dollarQuoteCloses(sql, start)));
   // Every engine reads the original text first, since one engine's mask changes what the next one reads.
   // Masking in turn afterwards reaches values that show only once a quote or comment opener is gone.
-  const masked = maskSpans(sql, engines.flatMap((engine) => secretSpansOn(sql, engine)));
+  const literals = engines.flatMap((engine) => secretSpansOn(sql, engine)).filter((span) => !opensNoQuote(span));
+  const masked = maskSpans(sql, [...literals, ...values]);
   return masked === sql ? sql : engines.reduce((text, engine) => redactSqlSecrets(text, engine), masked);
 }
 
