@@ -453,3 +453,54 @@ describe('.lingua/ SQL links recorded before a value was masked', () => {
     expect(local()).toEqual([`${partial} AND id > 1`]);
   });
 });
+
+describe('.lingua/ SQL links on a connection across reloads', () => {
+  const STORAGE = 'lingua-workspace-sql-state';
+  const BEFORE = "SELECT * FROM t WHERE jwt NOT IN ('abc')";
+  const AFTER = `${BEFORE} AND id > 1`;
+
+  // Memory goes, what was saved is read back.
+  async function reload() {
+    const saved = localStorage.getItem(STORAGE)!;
+    useWorkspaceSqlStore.setState({ queries: [] });
+    localStorage.setItem(STORAGE, saved);
+    await useWorkspaceSqlStore.persist.rehydrate();
+  }
+  /** Opens what the previous release saved, with its fingerprint of BEFORE, writes once and reloads. */
+  async function upgrade(query: string) {
+    const linked = {
+      ...createBlankSqlQuery({ id: 'q-report', name: 'Report' }),
+      query,
+      connectionId: 'c1',
+      projectSourcePath: '.lingua/sql/report.sql',
+      projectSourceRoot: '/proj',
+      projectSourceHash: '86c6fd125a407b85',
+    };
+    localStorage.setItem(STORAGE, JSON.stringify({ state: { queries: [linked] }, version: 1 }));
+    await useWorkspaceSqlStore.persist.rehydrate();
+    useWorkspaceSqlStore.getState().setActiveQuery('q-report');
+    expect(localStorage.getItem(STORAGE)).not.toContain('abc');
+    await reload();
+  }
+  async function importFile(sql: string) {
+    fs.readdir.mockResolvedValue([file('report.sql')]);
+    fs.read.mockResolvedValue(`-- lingua-sql-v1\n-- name: Report\n${sql}\n`);
+    await importSqlFromProjectLingua();
+  }
+  const local = () => useWorkspaceSqlStore.getState().queries[0]?.query;
+
+  it('takes a later file change into an unedited query', async () => {
+    await upgrade(BEFORE);
+    await importFile(BEFORE);
+    await importFile(AFTER);
+    expect(local()).toBe(AFTER);
+    expect(notices.warning).not.toHaveBeenCalled();
+  });
+
+  it('keeps an edited query and reports the conflict', async () => {
+    await upgrade(`${BEFORE} LIMIT 5`);
+    await importFile(AFTER);
+    expect(local()).toBe("SELECT * FROM t WHERE jwt NOT IN ('•••') LIMIT 5");
+    expect(notices.warning).toHaveBeenCalled();
+  });
+});

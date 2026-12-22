@@ -578,3 +578,13 @@ describe('redactSqlSecrets around brackets and unquoted credential values', () =
     );
   });
 });
+
+describe('redactSqlSecretsOnAnyEngine on a dollar quote inside an expression', () => {
+  it.each([
+    "UPDATE t SET password = crypt($$my S3CR$$, gen_salt('bf'))",
+    'UPDATE t SET password = lower($q$my S3CR$q$)',
+    'UPDATE t SET password = name||$$my S3CR$$',
+  ])('masks the whole quote in %j', (sql) => {
+    expect(redactSqlSecretsOnAnyEngine(sql)).not.toContain('S3CR');
+  });
+});

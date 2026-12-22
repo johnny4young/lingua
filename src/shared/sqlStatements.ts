@@ -755,9 +755,12 @@ export function redactSqlSecretsOnAnyEngine(sql: string): string {
     inValue.fill(2, from + 1, to);
   }
   // `$$` inside an unquoted value, as in `p@$$w0rd`, is part of it, not a dollar quote; so is one that
-  // starts a value and never closes. Reading them as quotes would mask the rest of the text.
+  // starts a value and never closes. Reading them as quotes would mask the rest of the text. After `(`
+  // or `|` it opens an argument or an operand, as in `crypt($$…$$)`.
   const opensNoQuote = ([start, end]: Span) =>
-    sql[start] === '$' && (inValue[start] === 2 || (inValue[start] === 1 && end === sql.length && !dollarQuoteCloses(sql, start)));
+    sql[start] === '$' &&
+    !'(|'.includes(sql[start - 1]!) &&
+    (inValue[start] === 2 || (inValue[start] === 1 && end === sql.length && !dollarQuoteCloses(sql, start)));
   // Every engine reads the original text first, since one engine's mask changes what the next one reads.
   // Masking in turn afterwards reaches values that show only once a quote or comment opener is gone.
   const literals = engines.flatMap((engine) => secretSpansOn(sql, engine)).filter((span) => !opensNoQuote(span));
