@@ -8,6 +8,7 @@ import { useWorkspaceToolStore } from '../../stores/workspaceToolStore';
 import { isLocalNetworkHostname } from '../../utils/loopbackHost';
 import type { HttpSendQueue } from './HttpSendButton';
 import { scopedEnvironmentFor, type HttpSendOptions } from './httpScopes';
+import { isHttpRunActive, nextHttpRunEnd, useHttpRunStore } from './httpWorkspaceRunner';
 
 /** Whether an HTTP request needs the internet: false for local and private hosts, which answer offline too. */
 function needsInternet(request: HttpRequestV1): boolean {
@@ -18,6 +19,22 @@ function needsInternet(request: HttpRequestV1): boolean {
   } catch {
     return false;
   }
+}
+
+/** Leaves held entries for Send now: every one, or only the writes. */
+function readyHeld(which: 'all' | 'writes'): void {
+  const { queued, markReady } = useHttpOfflineQueue.getState();
+  const { requests } = useWorkspaceToolStore.getState();
+  const ids = Object.keys(queued).filter((id) => {
+    if (queued[id]!.ready) return false;
+    if (which === 'all') return true;
+    const request = requests.find((candidate) => candidate.id === id);
+    return request !== undefined && !sendsByItselfOnline(request.method);
+  });
+  if (ids.length === 0) return;
+  for (const id of ids) markReady(id);
+  const count = Object.values(useHttpOfflineQueue.getState().queued).filter((entry) => entry.ready).length;
+  useUIStore.getState().pushStatusNotice({ tone: 'info', messageKey: 'httpWorkspace.offline.waiting', values: { count } });
 }
 
 /**
@@ -35,6 +52,8 @@ export function useHttpOfflineSend(send: (request: HttpRequestV1, options?: Http
       const queue = useHttpOfflineQueue.getState();
       if (queue.queued[request.id]?.ready === false && !online) return;
       if (!willQueue(request)) {
+        // A running chain refuses other sends, so a held entry keeps its place.
+        if (request.id in queue.queued && useHttpRunStore.getState().chainRunningFor !== null) return;
         queue.remove(request.id);
         void (options ? send(request, options) : send(request));
         return;
@@ -61,22 +80,23 @@ export function useHttpOfflineSend(send: (request: HttpRequestV1, options?: Http
       mounted.current = false;
     };
   }, []);
+  // Writes never wait for a run: Send now is the user's to press.
+  useEffect(() => {
+    if (online) readyHeld('writes');
+  }, [online, queued]);
   useEffect(() => {
     if (!online || !held || flushing.current) return;
     flushing.current = true;
     stopped.current = false;
     void (async () => {
-      let waiting = 0;
       try {
         while (navigator.onLine && mounted.current) {
           if (stopped.current) {
-            const queue = useHttpOfflineQueue.getState();
-            for (const id of Object.keys(queue.queued).filter((key) => !queue.queued[key]!.ready)) {
-              queue.markReady(id);
-              waiting += 1;
-            }
+            readyHeld('all');
             break;
           }
+          // A held read can have become a write while this waited.
+          readyHeld('writes');
           // Read the live queue each pass: entries can be queued or removed while a send is pending.
           const queue = useHttpOfflineQueue.getState();
           const requestId = Object.keys(queue.queued).find((id) => !queue.queued[id]!.ready);
@@ -84,25 +104,28 @@ export function useHttpOfflineSend(send: (request: HttpRequestV1, options?: Http
           const request = useWorkspaceToolStore.getState().requests.find((candidate) => candidate.id === requestId);
           if (!request) {
             queue.remove(requestId);
-          } else if (sendsByItselfOnline(request.method)) {
+          } else {
+            // A send now would abort the run in flight or be refused by a chain; the entry stays queued until it can go out.
+            if (isHttpRunActive()) {
+              await nextHttpRunEnd();
+              continue;
+            }
             const forceChain = queue.queued[requestId]?.forceChain === true;
             queue.remove(requestId);
             // One at a time: a new send aborts the one in flight.
             try {
-              await (forceChain ? send(request, { forceChain }) : send(request));
+              // Whatever the user started instead goes first; the read takes its turn again after it.
+              await send(request, {
+                ...(forceChain ? { forceChain } : {}),
+                onSuperseded: () => useHttpOfflineQueue.getState().enqueue(requestId, forceChain),
+              });
             } catch {
               // A failed send must not strand the entries behind it.
             }
-          } else {
-            queue.markReady(requestId);
-            waiting += 1;
           }
         }
       } finally {
         flushing.current = false;
-      }
-      if (waiting > 0) {
-        useUIStore.getState().pushStatusNotice({ tone: 'info', messageKey: 'httpWorkspace.offline.waiting', values: { count: waiting } });
       }
     })();
   }, [online, held, send]);

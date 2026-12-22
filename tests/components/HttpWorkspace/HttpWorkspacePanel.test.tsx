@@ -14,6 +14,7 @@ import { useLicenseStore } from '../../../src/renderer/stores/licenseStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../src/renderer/stores/settingsStore';
 import { useAnnouncerStore } from '../../../src/renderer/stores/announcerStore';
+import { useHttpOfflineQueue } from '../../../src/renderer/stores/httpOfflineQueueStore';
 import { useUIStore } from '../../../src/renderer/stores/uiStore';
 import {
   createBlankHttpRequest,
@@ -1711,6 +1712,95 @@ describe('HttpWorkspacePanel — chain tags', () => {
     await waitFor(() => expect(useWorkspaceToolStore.getState().responsesByRequestId.tgt?.[0]?.environmentId).toBe('prod'));
   });
 
+  describe('an environment switched during a run', () => {
+    const login = {
+      ...source,
+      name: 'Login',
+      captures: [{ id: 'tok', source: 'body-json' as const, path: 'token', targetVariable: 'token', enabled: true }],
+    };
+    const use = {
+      ...target,
+      url: '{{base}}/me',
+      headers: [{ name: 'Authorization', value: 'Bearer {{token}}', enabled: true }],
+      chainRules: { token: 'source-first' as const },
+    };
+    const envOf = (id: string) => ({
+      version: 1 as const,
+      id,
+      name: id,
+      variables: [
+        { id: `${id}-base`, key: 'base', value: `https://${id}.example`, secret: false },
+        { id: `${id}-token`, key: 'token', value: `${id}-token`, secret: true },
+      ],
+      createdAt: NOW,
+      updatedAt: NOW,
+    });
+    const tokenIn = (id: string) =>
+      useWorkspaceToolStore.getState().environments.find((env) => env.id === id)!.variables.find((variable) => variable.key === 'token')!.value;
+    let answer!: () => void;
+
+    beforeEach(() => {
+      useWorkspaceToolStore.setState({
+        requests: [use, login],
+        activeRequestId: 'tgt',
+        environments: [envOf('staging'), envOf('production')],
+        activeEnvironmentId: 'staging',
+      });
+      executeHttpRequestMock.mockImplementationOnce(
+        () => new Promise((resolve) => { answer = () => resolve(makeResponse({ body: JSON.stringify({ token: 'captured' }) })); })
+      );
+      executeHttpRequestMock.mockResolvedValue(makeResponse());
+    });
+
+    async function switchAndAnswer() {
+      await waitFor(() => expect(executeHttpRequestMock).toHaveBeenCalledTimes(1));
+      act(() => useWorkspaceToolStore.getState().setActiveEnvironment('production'));
+      await act(async () => answer());
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+      expect(tokenIn('production')).toBe('production-token');
+      expect(tokenIn('staging')).toBe('staging-token');
+      expect(executeHttpRequestMock).toHaveBeenCalledTimes(1);
+    }
+
+    it('stops a chain without saving the capture or sending the target', async () => {
+      render(<HttpWorkspacePanel />);
+      await userEvent.click(screen.getByTestId('http-request-editor-send'));
+      await switchAndAnswer();
+      expect(useUIStore.getState().statusNotice).toMatchObject({
+        messageKey: 'httpWorkspace.chain.stopped',
+        values: { name: 'Login', status: 'the environment or one of its values changed' },
+      });
+    });
+
+    it('stops a pipeline before its next step', async () => {
+      useWorkspaceToolStore.getState().createHttpPipeline({
+        version: 1,
+        id: 'pipe',
+        name: 'Pipe',
+        steps: ['src', 'tgt'].map((id) => ({ id: `${id}-step`, requestId: id, enabled: true })),
+        stopOnFailure: false,
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+      render(<HttpWorkspacePanel />);
+      await userEvent.click(screen.getByTestId('http-pipeline-open'));
+      await userEvent.click(screen.getByTestId('http-pipeline-run'));
+      await switchAndAnswer();
+      expect(screen.getByTestId('http-pipeline-passed').getAttribute('data-phase')).toBe('cancelled');
+      const { statusNotice, statusNoticeQueue } = useUIStore.getState();
+      expect([statusNotice, ...statusNoticeQueue].map((notice) => notice?.messageKey)).toContain('httpWorkspace.pipeline.environmentChanged');
+    });
+
+    it('drops the capture of a single send and says so', async () => {
+      useWorkspaceToolStore.getState().setActiveRequest('src');
+      render(<HttpWorkspacePanel />);
+      await userEvent.click(screen.getByTestId('http-request-editor-send'));
+      await switchAndAnswer();
+      expect(useUIStore.getState().statusNotice?.messageKey).toBe('httpWorkspace.capture.environmentChanged');
+      expect(useWorkspaceToolStore.getState().responsesByRequestId.src?.[0]?.environmentId).toBe('staging');
+    });
+  });
+
   describe('a host that comes from the chain', () => {
     const next = { ...source, captures: [{ id: 'cap', source: 'body-json' as const, path: 'next', targetVariable: 'nextBase', enabled: true }] };
     const follow = { ...target, url: '{{nextBase}}/items', chainRules: { nextBase: 'source-first' as const } };
@@ -1733,6 +1823,104 @@ describe('HttpWorkspacePanel — chain tags', () => {
       useUIStore.getState().dismissStatusNotice('cta');
       action.onClick();
       await waitFor(() => expect(sentUrls()).toEqual([`${API}/users/octocat/repos`, 'https://other.example/items']));
+    });
+
+    // Everything the send resolves, not only its host, is what the user approved.
+    const envOf = (id: string, rows: Array<[string, string]>) => ({
+      version: 1 as const,
+      id,
+      name: id,
+      variables: rows.map(([key, value]) => ({ id: `${id}-${key}`, key, value, secret: key === 'token' })),
+      createdAt: NOW,
+      updatedAt: NOW,
+    });
+    const bearer = { headers: [{ name: 'Authorization', value: 'Bearer {{token}}', enabled: true }] };
+    const changes: Array<[string, () => void]> = [
+      ['the active environment', () => useWorkspaceToolStore.getState().setActiveEnvironment('B')],
+      ['the active environment, to one with the same values,', () => useWorkspaceToolStore.getState().setActiveEnvironment('C')],
+      [
+        'a variable of the active environment',
+        () =>
+          useWorkspaceToolStore
+            .getState()
+            .updateEnvironmentVariables('A', (rows) => rows.map((row) => (row.key === 'token' ? { ...row, value: 'edited' } : row))),
+      ],
+    ];
+    async function approveAfter(change: () => void) {
+      await waitFor(() =>
+        expect(useUIStore.getState().statusNotice).toMatchObject({ messageKey: 'httpWorkspace.chain.confirm', values: { origin: 'https://other.example' } })
+      );
+      const action = useUIStore.getState().statusNotice!.actions![0]!;
+      act(change);
+      useUIStore.getState().dismissStatusNotice('cta');
+      action.onClick();
+    }
+    const discarded = (name: string) =>
+      waitFor(() =>
+        expect(useUIStore.getState().statusNotice).toMatchObject({
+          tone: 'error',
+          messageKey: 'httpWorkspace.chain.stopped',
+          values: { name, status: 'the environment or one of its values changed' },
+        })
+      );
+
+    it.each(changes)('discards an approval given after %s changed', async (_what, change) => {
+      seedHost();
+      useWorkspaceToolStore.setState({
+        requests: [{ ...follow, ...bearer }, next],
+        environments: [
+          envOf('A', [['token', 'tok-a']]),
+          envOf('B', [['token', 'tok-b'], ['nextBase', 'https://b.example']]),
+          envOf('C', [['token', 'tok-a'], ['nextBase', 'https://other.example']]),
+        ],
+        activeEnvironmentId: 'A',
+      });
+      render(<HttpWorkspacePanel />);
+      await userEvent.click(screen.getByTestId('http-request-editor-send'));
+      await approveAfter(change);
+      await discarded('Get repo');
+      expect(sentUrls()).toEqual([`${API}/users/octocat/repos`]);
+    });
+
+    it('keeps an approval when only what the send leaves out changed', async () => {
+      seedHost();
+      useWorkspaceToolStore.setState({
+        requests: [
+          {
+            ...follow,
+            headers: [{ name: 'X-Off', value: '{{token}}', enabled: false }],
+            body: { kind: 'text' as const, content: '{{token}}' },
+          },
+          next,
+        ],
+        environments: [envOf('A', [['token', 'tok-a']])],
+        activeEnvironmentId: 'A',
+      });
+      render(<HttpWorkspacePanel />);
+      await userEvent.click(screen.getByTestId('http-request-editor-send'));
+      await approveAfter(changes[2]![1]);
+      await waitFor(() => expect(sentUrls()).toEqual([`${API}/users/octocat/repos`, 'https://other.example/items']));
+    });
+
+    it('discards the approval of a chain source the same way', async () => {
+      seedHost();
+      const middle = {
+        ...follow,
+        ...bearer,
+        id: 'mid',
+        name: 'Middle',
+        captures: [{ id: 'mid-cap', source: 'body-json' as const, path: 'id', targetVariable: 'itemId', enabled: true }],
+      };
+      useWorkspaceToolStore.setState({
+        requests: [{ ...target, url: `${API}/items/{{itemId}}`, chainRules: { itemId: 'source-first' as const } }, middle, next],
+        environments: [envOf('A', [['token', 'tok-a']]), envOf('B', [['token', 'tok-b']])],
+        activeEnvironmentId: 'A',
+      });
+      render(<HttpWorkspacePanel />);
+      await userEvent.click(screen.getByTestId('http-request-editor-send'));
+      await approveAfter(changes[2]![1]);
+      await discarded('Middle');
+      expect(sentUrls()).toEqual([`${API}/users/octocat/repos`]);
     });
 
     it('does not send when the confirmation is dismissed', async () => {
@@ -1787,6 +1975,174 @@ describe('HttpWorkspacePanel — chain tags', () => {
     });
   });
 
+});
+
+describe('HttpWorkspacePanel — held reads beside a run', () => {
+  const NOW = '2026-10-25T00:00:00.000Z';
+  const API = 'https://api.example.com';
+  const row = (id: string, overrides: Partial<ReturnType<typeof createBlankHttpRequest>> = {}) => ({
+    ...createBlankHttpRequest({ id, now: NOW }),
+    name: id,
+    url: `${API}/${id}`,
+    ...overrides,
+  });
+  const sentUrls = () => executeHttpRequestMock.mock.calls.map((call) => (call[0] as { url: string }).url);
+  const queued = () => useHttpOfflineQueue.getState().queued;
+  const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  let finish: Array<(response: HttpResponseV1) => void>;
+
+  beforeEach(() => {
+    _resetHttpRunStateForTests();
+    localStorage.clear();
+    resetWorkspaceToolStoreForTests();
+    useHttpOfflineQueue.setState({ queued: {} });
+    useUIStore.setState({ statusNotice: null });
+    finish = [];
+    executeHttpRequestMock.mockReset();
+    executeHttpRequestMock.mockImplementation(() => new Promise((resolve) => { finish.push(resolve); }));
+  });
+
+  afterEach(() => {
+    _resetHttpRunStateForTests();
+    useHttpOfflineQueue.setState({ queued: {} });
+  });
+
+  function seed(active: ReturnType<typeof row>, ...others: Array<ReturnType<typeof row>>) {
+    useWorkspaceToolStore.setState({ requests: [active, ...others, row('held')], activeRequestId: active.id });
+  }
+  /** Holds a read while something runs: it must stay queued and leave the run alone, then go out once the run ends. */
+  async function waitsFor(end: () => void | Promise<void>, before: string[], after: string[] = []) {
+    await act(async () => useHttpOfflineQueue.getState().enqueue('held'));
+    await settle();
+    expect(sentUrls()).toEqual(before);
+    expect(queued()).toEqual({ held: { ready: false } });
+    expect(executeHttpRequestMock.mock.calls.at(-1)![1].signal.aborted).toBe(false);
+    await act(async () => { await end(); });
+    await settle();
+    expect(sentUrls()).toEqual([...before, ...after, `${API}/held`]);
+    expect(queued()).toEqual({});
+  }
+
+  it('waits for a localhost stream', async () => {
+    seed(row('stream', { transport: 'sse', url: 'http://localhost:3000/events' }));
+    render(<HttpWorkspacePanel />);
+    await userEvent.click(screen.getByTestId('http-request-editor-send'));
+    await waitFor(() => expect(finish).toHaveLength(1));
+    await waitsFor(() => finish[0]!(makeResponse({ transport: 'sse' })), ['http://localhost:3000/events']);
+  });
+
+  it('waits for every step of a pipeline', async () => {
+    seed(row('one'), row('two'));
+    useWorkspaceToolStore.getState().createHttpPipeline({
+      version: 1,
+      id: 'pipe',
+      name: 'Pipe',
+      steps: ['one', 'two'].map((id) => ({ id: `${id}-step`, requestId: id, enabled: true })),
+      stopOnFailure: true,
+      createdAt: NOW,
+      updatedAt: NOW,
+    });
+    render(<HttpWorkspacePanel />);
+    await userEvent.click(screen.getByTestId('http-pipeline-open'));
+    await userEvent.click(screen.getByTestId('http-pipeline-run'));
+    await waitFor(() => expect(finish).toHaveLength(1));
+    await waitsFor(
+      async () => {
+        finish[0]!(makeResponse());
+        await waitFor(() => expect(finish).toHaveLength(2));
+        finish[1]!(makeResponse());
+      },
+      [`${API}/one`],
+      [`${API}/two`]
+    );
+  });
+
+  it('waits for a chain that asks about its host', async () => {
+    seed(
+      row('follow', { url: '{{nextBase}}/items', chainRules: { nextBase: 'source-first' } }),
+      row('source', { captures: [{ id: 'cap', source: 'body-json', path: 'next', targetVariable: 'nextBase', enabled: true }] })
+    );
+    render(<HttpWorkspacePanel />);
+    await userEvent.click(screen.getByTestId('http-request-editor-send'));
+    await waitFor(() => expect(finish).toHaveLength(1));
+    finish[0]!(makeResponse({ body: JSON.stringify({ next: 'https://other.example' }) }));
+    await waitFor(() => expect(useUIStore.getState().statusNotice?.messageKey).toBe('httpWorkspace.chain.confirm'));
+    await waitsFor(() => useUIStore.getState().dismissStatusNotice('manual'), [`${API}/source`]);
+  });
+
+  it('waits for the read a replay was sending before a tab switch', async () => {
+    seed(row('first'));
+    useHttpOfflineQueue.getState().enqueue('first');
+    const before = render(<HttpWorkspacePanel />);
+    await waitFor(() => expect(finish).toHaveLength(1));
+    before.unmount();
+    render(<HttpWorkspacePanel />);
+    await waitsFor(() => finish[0]!(makeResponse()), [`${API}/first`]);
+    expect(useWorkspaceToolStore.getState().responsesByRequestId.first).toHaveLength(1);
+  });
+
+  it('readies a held write at once while a held read waits for a stream', async () => {
+    seed(row('stream', { transport: 'sse', url: 'http://localhost:3000/events' }), row('write', { method: 'POST' }));
+    render(<HttpWorkspacePanel />);
+    await userEvent.click(screen.getByTestId('http-request-editor-send'));
+    await waitFor(() => expect(finish).toHaveLength(1));
+    await act(async () => useHttpOfflineQueue.getState().enqueue('held'));
+    // The replay is already waiting when the write arrives behind it.
+    await act(async () => useHttpOfflineQueue.getState().enqueue('write'));
+    await settle();
+    expect(queued()).toEqual({ held: { ready: false }, write: { ready: true } });
+    expect(useUIStore.getState().statusNotice).toMatchObject({ messageKey: 'httpWorkspace.offline.waiting', values: { count: 1 } });
+    expect(sentUrls()).toEqual(['http://localhost:3000/events']);
+  });
+
+  it.each(['GET', 'POST'] as const)('keeps a held %s when Send is pressed while a chain runs', async (method) => {
+    seed(
+      row('follow', { url: `${API}/{{next}}`, chainRules: { next: 'source-first' } }),
+      row('source', { captures: [{ id: 'cap', source: 'body-json', path: 'next', targetVariable: 'next', enabled: true }] })
+    );
+    useWorkspaceToolStore.getState().updateRequest('held', { method });
+    render(<HttpWorkspacePanel />);
+    await userEvent.click(screen.getByTestId('http-request-editor-send'));
+    await waitFor(() => expect(finish).toHaveLength(1));
+    await act(async () => useHttpOfflineQueue.getState().enqueue('held'));
+    await act(async () => useWorkspaceToolStore.getState().setActiveRequest('held'));
+    fireEvent.keyDown(screen.getByTestId('http-request-editor-url'), { key: 'Enter', metaKey: true, ctrlKey: true });
+    await settle();
+    expect(queued()).toEqual({ held: { ready: method === 'POST' } });
+    expect(sentUrls()).toEqual([`${API}/source`]);
+  });
+
+  it('puts a replayed read back when another send interrupts it, and sends it once after that', async () => {
+    seed(row('other'));
+    useHttpOfflineQueue.getState().enqueue('held');
+    render(<HttpWorkspacePanel />);
+    await waitFor(() => expect(sentUrls()).toEqual([`${API}/held`]));
+    await userEvent.click(screen.getByTestId('http-request-editor-send'));
+    await waitFor(() => expect(finish).toHaveLength(2));
+    await act(async () => finish[0]!(makeResponse({ kind: 'network-error', status: 0 })));
+    await settle();
+    expect(queued()).toEqual({ held: { ready: false } });
+    expect(sentUrls()).toEqual([`${API}/held`, `${API}/other`]);
+    await act(async () => finish[1]!(makeResponse()));
+    await waitFor(() => expect(finish).toHaveLength(3));
+    await act(async () => finish[2]!(makeResponse()));
+    await settle();
+    expect(sentUrls()).toEqual([`${API}/held`, `${API}/other`, `${API}/held`]);
+    expect(queued()).toEqual({});
+  });
+
+  it('leaves the read for Send now when Stop ends the wait', async () => {
+    seed(row('stream', { transport: 'sse', url: 'http://localhost:3000/events' }));
+    render(<HttpWorkspacePanel />);
+    await userEvent.click(screen.getByTestId('http-request-editor-send'));
+    await waitFor(() => expect(finish).toHaveLength(1));
+    await act(async () => useHttpOfflineQueue.getState().enqueue('held'));
+    // The stream never settles here, so only Stop can end the wait.
+    await userEvent.click(screen.getByTestId('http-request-editor-stop'));
+    await waitFor(() => expect(queued()).toEqual({ held: { ready: true } }));
+    expect(sentUrls()).toEqual(['http://localhost:3000/events']);
+    expect(useUIStore.getState().statusNotice).toMatchObject({ messageKey: 'httpWorkspace.offline.waiting', values: { count: 1 } });
+  });
 });
 
 describe('HttpWorkspacePanel — snapshot assertions', () => {

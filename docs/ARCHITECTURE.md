@@ -1008,7 +1008,11 @@ transports and pipelines never queue. Whenever the app is online with held
 entries, including when the HTTP tab opens after the connection came back,
 held reads (GET, HEAD, OPTIONS) send one at a time and writes wait for Send now.
 The drain picks each next entry from the live queue, so one queued while a send
-is pending is not stranded.
+is pending is not stranded. A held read stays queued while a request, chain,
+pipeline or stream is running, because its send would abort that run or be
+refused; Stop ends the wait and leaves the read for Send now. Held writes are
+ready for Send now as soon as the app is online, and a replayed read that
+another send aborts goes back in the queue.
 
 Variables resolve from three scopes:
 collection (`collectionVariables` in the workspace store), the active
@@ -1035,7 +1039,8 @@ dependency order (`chainOrder`), each with chains skipped, one chain at a
 time, and stops on any response outside 2xx; a cycle, a chain deeper than 20
 or a stream source is refused before sending. When a value the chain just
 captured sets a request's scheme or host (`chainedOrigin`), that send waits for
-the user to confirm the resolved origin. Explicit pipelines also skip chains.
+the user to confirm the resolved origin; the approval is discarded if what the
+request sends resolves to anything else by then. Explicit pipelines also skip chains.
 
 A request can keep a snapshot
 (`HttpRequestV1.snapshot`): the status and the recorded body, already masked
@@ -1045,9 +1050,12 @@ by JSON path (by line otherwise); a non-empty diff counts as a failed check in
 the response strip and fails a pipeline step.
 
 Named request pipelines are renderer orchestration, not a second transport.
-They run no more than 20 enabled ordinary-HTTP steps in order, resolve the
-active environment fresh for each step, and stop after transport, HTTP, assertion or snapshot
-failure unless the saved pipeline says to continue. SSE and WebSocket
+They run no more than 20 enabled ordinary-HTTP steps in order, read the
+active environment's current values for each step, and stop after transport, HTTP, assertion or snapshot
+failure unless the saved pipeline says to continue. A chain or pipeline belongs
+to the environment it started in: it stops before the next send when another one
+becomes active, and no send writes its captures into an environment it was not
+sent with. SSE and WebSocket
 sessions are intentionally excluded because a long-lived connection has no
 deterministic next-step boundary. Each settled step keeps a report in the run
 snapshot, in memory only: its time, status text, the first failing check (or

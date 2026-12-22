@@ -77,7 +77,7 @@ describe('useHttpOfflineSend', () => {
     await act(async () => {
       renderHook(() => useHttpOfflineSend(send));
     });
-    expect(send).toHaveBeenCalledWith(get);
+    expect(send).toHaveBeenCalledWith(get, expect.anything());
     expect(useHttpOfflineQueue.getState().queued).toEqual({});
   });
 
@@ -95,7 +95,7 @@ describe('useHttpOfflineSend', () => {
     expect(useUIStore.getState().statusNotice).toMatchObject({ messageKey: 'httpWorkspace.offline.queuedWrite' });
     await act(async () => setOnline(true));
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenCalledWith(get);
+    expect(send).toHaveBeenCalledWith(get, expect.anything());
     expect(useHttpOfflineQueue.getState().queued).toEqual({ post: { ready: true } });
     expect(useUIStore.getState().statusNotice).toMatchObject({ messageKey: 'httpWorkspace.offline.waiting', values: { count: 1 } });
     act(() => result.current.sendFromEditor(post));
@@ -117,7 +117,7 @@ describe('useHttpOfflineSend', () => {
       renderHook(() => useHttpOfflineSend(send));
     });
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenCalledWith(first);
+    expect(send).toHaveBeenCalledWith(first, expect.anything());
   });
 
   it('keeps Run chain on a queued send', async () => {
@@ -129,7 +129,7 @@ describe('useHttpOfflineSend', () => {
     act(() => result.current.sendFromEditor(get, { forceChain: true }));
     expect(useHttpOfflineQueue.getState().queued).toEqual({ get: { ready: false, forceChain: true } });
     await act(async () => setOnline(true));
-    expect(send).toHaveBeenCalledWith(get, { forceChain: true });
+    expect(send).toHaveBeenCalledWith(get, expect.objectContaining({ forceChain: true }));
   });
 
   it('drops a queued entry whose request was deleted', async () => {

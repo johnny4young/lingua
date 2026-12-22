@@ -18,6 +18,8 @@ type ScopedRequest = HttpRequestV1 | null | undefined;
 export interface HttpSendOptions {
   readonly forceChain?: boolean;
   readonly skipChain?: boolean;
+  /** Called when another send aborted this one before its response was recorded. */
+  readonly onSuperseded?: () => void;
 }
 type ResponsesById = Readonly<Record<string, ReadonlyArray<HttpResponseV1>>>;
 
