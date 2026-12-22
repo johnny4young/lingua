@@ -35,12 +35,14 @@ import { MAX_COMPILE_OUTPUT_BYTES } from '../../shared/runnerLimits';
 import { truncateNativeOutputUtf8 } from '../runners/nativeOutputUtf8';
 import { resolveRustEdition, sanitizeRustEditionPreference } from '../../shared/rustEdition';
 import { DebuggerPreparationRegistry } from './debuggerPreparation';
-import { normalizeBoundedEnvMap } from '../runners/nativeRunRequest';
+import {
+  DEFAULT_COMPILE_TRUNCATION_MARKER,
+  normalizeBoundedEnvMap,
+} from '../runners/nativeRunRequest';
 import { spawnNativeRun } from '../runners/spawnNativeRun';
 
 const RUST_COMPILE_TIMEOUT_MS = 60_000;
 const RUST_COMPILE_KILL_ESCALATION_MS = 200;
-const RUST_COMPILE_TRUNCATION_MARKER = '\n[Compile output truncated]';
 
 interface RustDebuggerRecord {
   readonly id: string;
@@ -301,8 +303,8 @@ async function startSession(owner: WebContents, rawRequest: unknown): Promise<Ru
       timeoutMs: RUST_COMPILE_TIMEOUT_MS,
       killEscalationMs: RUST_COMPILE_KILL_ESCALATION_MS,
       maxOutputBytes: MAX_COMPILE_OUTPUT_BYTES,
-      stdoutTruncationMarker: RUST_COMPILE_TRUNCATION_MARKER,
-      stderrTruncationMarker: RUST_COMPILE_TRUNCATION_MARKER,
+      stdoutTruncationMarker: DEFAULT_COMPILE_TRUNCATION_MARKER,
+      stderrTruncationMarker: DEFAULT_COMPILE_TRUNCATION_MARKER,
     });
     signal.throwIfAborted();
     if (compiled.spawnError || compiled.timedOut || compiled.exitCode !== 0) {
@@ -317,11 +319,11 @@ async function startSession(owner: WebContents, rawRequest: unknown): Promise<Ru
         .filter((value): value is string => typeof value === 'string' && value.length > 0)
         .join('\n');
       const outputTruncated =
-        raw.includes(RUST_COMPILE_TRUNCATION_MARKER) ||
+        raw.includes(DEFAULT_COMPILE_TRUNCATION_MARKER) ||
         Buffer.byteLength(raw, 'utf8') > MAX_COMPILE_OUTPUT_BYTES;
       // stderr and stdout are each capped upstream, so their join can reach
       // twice the budget; bound the combined diagnostics in UTF-8 bytes too.
-      const output = truncateNativeOutputUtf8(raw, MAX_COMPILE_OUTPUT_BYTES, RUST_COMPILE_TRUNCATION_MARKER);
+      const output = truncateNativeOutputUtf8(raw, MAX_COMPILE_OUTPUT_BYTES, DEFAULT_COMPILE_TRUNCATION_MARKER);
       await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
       return errorResponse('compile-failed', undefined, { output, outputTruncated });
     }

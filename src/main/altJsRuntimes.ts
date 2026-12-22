@@ -35,6 +35,7 @@ import { createNativeRunLifecycle } from './runners/nativeRunLifecycle';
 import {
   clampNativeTimeout,
   isRecord,
+  nativeTruncationMarkers,
   normalizeStringMap,
 } from './runners/nativeRunRequest';
 import { typedHandle } from './ipc/typedHandle';
@@ -54,8 +55,6 @@ import { isHostEnvOnly } from './runners/nativeEnv';
 
 const KILL_ESCALATION_DELAY_MS = 200;
 const DEFAULT_TIMEOUT_MS = 30_000;
-const STDOUT_TRUNCATION_MARKER = '\n[stdout truncated]';
-const STDERR_TRUNCATION_MARKER = '\n[stderr truncated]';
 
 type AltJsRuntimeId = 'deno' | 'bun';
 
@@ -157,6 +156,7 @@ async function spawnAltRuntime(
   const config = CONFIGS[id];
   const timeoutMs = clampNativeTimeout(options.timeoutMs, DEFAULT_TIMEOUT_MS);
   const env = resolveEnv(id, options.userEnv);
+  const markers = nativeTruncationMarkers();
   let tempDir: string | undefined;
   let entryFile: string;
   try {
@@ -191,8 +191,8 @@ async function spawnAltRuntime(
       timeoutMs,
       killEscalationMs: KILL_ESCALATION_DELAY_MS,
       maxOutputBytes: MAX_NATIVE_STDERR_BYTES,
-      stdoutTruncationMarker: STDOUT_TRUNCATION_MARKER,
-      stderrTruncationMarker: STDERR_TRUNCATION_MARKER,
+      stdoutTruncationMarker: markers.stdout,
+      stderrTruncationMarker: markers.stderr,
       stdin: {},
       signal,
     });

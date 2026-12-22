@@ -17,6 +17,10 @@ export const DEFAULT_COMPILE_TRUNCATION_MARKER = '\n[Compile output truncated]';
 const DEFAULT_STDOUT_TRUNCATION_MARKER = '\n[stdout truncated]';
 const DEFAULT_STDERR_TRUNCATION_MARKER = '\n[stderr truncated]';
 
+const MIN_NATIVE_TIMEOUT_MS = 100;
+/** Matches the `extended` runtime timeout preset. */
+const MAX_NATIVE_TIMEOUT_MS = 5 * 60 * 1000;
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -85,19 +89,9 @@ export function normalizeRunId(value: unknown): string | undefined {
   return trimmed;
 }
 
-export function clampNativeTimeout(
-  timeoutMs: number | undefined,
-  defaultMs: number,
-  maxMs = 5 * 60 * 1000,
-  minMs = 100
-): number {
-  if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs)) {
-    return defaultMs;
-  }
-  const floored = Math.floor(timeoutMs);
-  if (floored < minMs) return minMs;
-  if (floored > maxMs) return maxMs;
-  return floored;
+export function clampNativeTimeout(timeoutMs: number | undefined, defaultMs: number): number {
+  if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs)) return defaultMs;
+  return Math.min(Math.max(Math.floor(timeoutMs), MIN_NATIVE_TIMEOUT_MS), MAX_NATIVE_TIMEOUT_MS);
 }
 
 export function nativeTruncationMarkers(messages?: NativeRunnerMessages): {

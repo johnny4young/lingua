@@ -143,9 +143,8 @@ describe('clampNativeTimeout', () => {
     expect(clampNativeTimeout(0, 30_000)).toBe(100);
     expect(clampNativeTimeout(999_999, 30_000)).toBe(5 * 60 * 1000);
     expect(clampNativeTimeout(1234.9, 30_000)).toBe(1234);
-    expect(clampNativeTimeout(100.6, 30_000, 1000, 100.5)).toBe(100.5);
-    expect(clampNativeTimeout(250, 30_000, 1000, 500)).toBe(500);
-    expect(clampNativeTimeout(2000, 30_000, 1000, 500)).toBe(1000);
+    expect(clampNativeTimeout(99.9, 30_000)).toBe(100);
+    expect(clampNativeTimeout(300_000.5, 30_000)).toBe(300_000);
   });
 });
 

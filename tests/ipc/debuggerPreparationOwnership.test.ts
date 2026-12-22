@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   goSession: vi.fn(),
   rustSession: vi.fn(),
   pythonSession: vi.fn(),
+  buildNativeRunnerEnv: vi.fn(() => ({})),
 }));
 
 vi.mock('../../src/main/ipc/typedHandle', () => ({
@@ -26,6 +27,10 @@ vi.mock('../../src/main/goDebugger', () => ({
 // The Go handler probes `go version`; a real process outlasts waitFor on a busy runner.
 vi.mock('../../src/main/runners/spawnNativeRun', () => ({
   spawnNativeRun: async () => ({ exitCode: 0, stdout: 'go version go1.25.0 test/test' }),
+}));
+vi.mock('../../src/main/runners/nativeEnv', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../src/main/runners/nativeEnv')>()),
+  buildNativeRunnerEnv: mocks.buildNativeRunnerEnv,
 }));
 vi.mock('../../src/main/rustDebugger', () => ({
   RustDebugSession: mocks.rustSession,
@@ -269,4 +274,17 @@ describe('native debugger preparation ownership', () => {
     });
     expect(replacementSession.terminate).toHaveBeenCalled();
   });
+});
+
+it.each(['python', 'go', 'rust'] as const)('%s debugger bounds the user env', async runtime => {
+  // Ends the start right after the env is assembled.
+  mocks.buildNativeRunnerEnv.mockImplementationOnce(() => { throw new Error('halt'); });
+  mocks.resolveCapabilityPath.mockResolvedValue(approve(runtime));
+  await mocks.handlers.get(`debugger:${runtime}:start`)?.(
+    { sender: sender(71) },
+    { ...requests[runtime], userEnv: { GOOD: 'v'.repeat(40_000), 'bad-key': 'x', COUNT: 1 } }
+  );
+  expect(mocks.buildNativeRunnerEnv).toHaveBeenCalled();
+  const [, userEnv] = mocks.buildNativeRunnerEnv.mock.calls[0] as unknown as [unknown, object];
+  expect({ ...userEnv }).toEqual({ GOOD: 'v'.repeat(32_768) });
 });
