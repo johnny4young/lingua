@@ -27,7 +27,11 @@ import {
   type DependencyInstallResult,
   type DependencyResolveResult,
 } from '../dependencies';
-import { findInstallWorkspaceRoot, type InstallTool } from '../installWorkspaceRoot';
+import {
+  findCargoWorkspaceRoot,
+  findNpmWorkspaceRoot,
+  listNpmWorkspaceMembers,
+} from '../installWorkspaceRoot';
 import { installNativeDependencies, type NativeInstallResult } from '../nativeDependencyInstall';
 import { resolveNodeCwd } from '../node-runner';
 import { realParentPath, realPathOrAncestor } from '../realPathOrAncestor';
@@ -43,6 +47,8 @@ import { hasApprovedRoot, pathInsideApprovedScope } from './fs/fsApprovals';
 import { isPathBlocked, isPathWithinProject } from './permissions';
 
 const NATIVE_INSTALL_LANGUAGES: ReadonlySet<string> = new Set(['go', 'rust', 'ruby']);
+type InstallTool = 'npm' | NativePackageLanguage;
+
 // Files an install writes in place, following a link if one is there.
 const INSTALL_FILES: Record<InstallTool, readonly string[]> = {
   npm: [
@@ -81,7 +87,17 @@ async function isBlockedAfterSymlinks(lexicalPath: string): Promise<boolean> {
   );
 }
 
-/** A missing entry is safe; a link must land in its own folder or the approved scope. */
+/** A link must land in `dir`, the folder that holds it, or in the approved scope. */
+async function landsInside(target: string, dir: string): Promise<boolean> {
+  const [realTarget, realDir] = await Promise.all([
+    realPathOrAncestor(target),
+    realPathOrAncestor(dir),
+  ]);
+  if (realTarget === null || realDir === null) return false;
+  return isPathWithinProject(realTarget, realDir) || pathInsideApprovedScope(realTarget);
+}
+
+/** A missing entry is safe. */
 async function isEntryContained(entryPath: string): Promise<boolean> {
   try {
     await lstat(entryPath);
@@ -89,12 +105,7 @@ async function isEntryContained(entryPath: string): Promise<boolean> {
     return (err as NodeJS.ErrnoException | null)?.code === 'ENOENT';
   }
   if (await isBlockedAfterSymlinks(entryPath)) return false;
-  const [realEntry, realDir] = await Promise.all([
-    realPathOrAncestor(entryPath),
-    realPathOrAncestor(path.dirname(entryPath)),
-  ]);
-  if (realEntry === null || realDir === null) return false;
-  return isPathWithinProject(realEntry, realDir) || pathInsideApprovedScope(realEntry);
+  return landsInside(entryPath, path.dirname(entryPath));
 }
 
 async function isExistingDirectory(filePath: string): Promise<boolean> {
@@ -123,17 +134,32 @@ async function findInstallBlock(
 ): Promise<DependencyInstallBlock | null> {
   const realCwd = await realPathOrAncestor(cwd);
   if (realCwd === null) return 'outside-link';
-  const root = await findInstallWorkspaceRoot(tool, withoutTempFirmlink(realCwd));
-  if (root !== null) {
-    const realRoot = await realPathOrAncestor(root);
-    if (realRoot === null || !(await pathInsideApprovedScope(realRoot))) return 'unopened-folder';
-  }
-  for (const dir of root === null ? [cwd] : [cwd, root]) {
-    for (const file of INSTALL_FILES[tool]) {
-      if (!(await isEntryContained(path.join(dir, file)))) return 'outside-link';
+  let foundRoot: string | null = null;
+  if (tool === 'npm') foundRoot = await findNpmWorkspaceRoot(realCwd);
+  if (tool === 'rust') foundRoot = await findCargoWorkspaceRoot(cwd);
+  const realRoot = foundRoot === null ? realCwd : await realPathOrAncestor(foundRoot);
+  if (realRoot === null) return 'outside-link';
+  const root = realRoot === realCwd ? cwd : withoutTempFirmlink(realRoot);
+  if (root !== cwd && !(await pathInsideApprovedScope(realRoot))) return 'unopened-folder';
+
+  const written = [...new Set([cwd, root])].flatMap((dir) =>
+    INSTALL_FILES[tool].map((file) => path.join(dir, file))
+  );
+  if (tool === 'npm') {
+    for (const member of await listNpmWorkspaceMembers(root)) {
+      if (!(await landsInside(member, root))) return 'outside-link';
+      written.push(path.join(member, 'node_modules'));
     }
   }
+  for (const entry of written) {
+    if (!(await isEntryContained(entry))) return 'outside-link';
+  }
   return null;
+}
+
+/** For a file `isApprovedFileTarget` refused: a link, or a folder that was never opened. */
+async function refusedFileBlock(filePath: string): Promise<DependencyInstallBlock> {
+  return (await pathInsideApprovedScope(filePath)) ? 'outside-link' : 'unopened-folder';
 }
 
 /** `cwd` is null when the project must not even be read. */
@@ -141,8 +167,7 @@ async function resolveApprovedJsCwd(
   filePath: string
 ): Promise<{ cwd: string | null; installBlockedBy: DependencyInstallBlock | null }> {
   if (!(await isApprovedFileTarget(filePath))) {
-    const linked = await pathInsideApprovedScope(filePath);
-    return { cwd: null, installBlockedBy: linked ? 'outside-link' : 'unopened-folder' };
+    return { cwd: null, installBlockedBy: await refusedFileBlock(filePath) };
   }
   const fileDir = path.resolve(path.dirname(filePath));
   const refusedDirs: string[] = [];
@@ -290,20 +315,14 @@ export function registerDependencyHandlers(): void {
         };
       }
       const cwd = path.resolve(path.dirname(filePath));
-      const installBlockedBy = (await isApprovedFileTarget(filePath))
-        ? await findInstallBlock(language, cwd)
-        : 'outside-link';
-      if (installBlockedBy !== null) {
-        return {
-          status: 'error',
-          stdout: '',
-          stderr: '',
-          exitCode: -1,
-          error:
-            installBlockedBy === 'unopened-folder'
-              ? 'Open the workspace root folder before installing.'
-              : 'Path not permitted.',
-        };
+      const failed = { status: 'error', stdout: '', stderr: '', exitCode: -1 } as const;
+      try {
+        const installBlockedBy = (await isApprovedFileTarget(filePath))
+          ? await findInstallBlock(language, cwd)
+          : await refusedFileBlock(filePath);
+        if (installBlockedBy !== null) return { ...failed, installBlockedBy };
+      } catch (err) {
+        return { ...failed, error: err instanceof Error ? err.message : String(err) };
       }
       return installNativeDependencies({
         language,

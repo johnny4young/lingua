@@ -42,6 +42,7 @@ import type {
   DependencyStatus,
 } from '../../../shared/dependencies/types';
 import { bucketDependencyCount } from '../../../shared/dependencies/types';
+import { INSTALL_BLOCK_MESSAGE_KEYS } from '../../utils/dependencyInstallBlock';
 import type { ScratchpadPackageFailureReason } from '../../../shared/scratchpadPackages';
 import { useTelemetry, type TelemetryTrack } from '../../hooks/useTelemetry';
 import { StatusBadge, type StatusBadgeTone } from '../ui/StatusBadge';
@@ -128,11 +129,6 @@ interface PanelContext {
   readonly useScratchpadCache: boolean;
 }
 
-const INSTALL_BLOCK_TOOLTIPS: Record<DependencyInstallBlock, string> = {
-  'unopened-folder': 'dependencies.install.unopenedFolderTooltip',
-  'outside-link': 'dependencies.install.outsideLinkTooltip',
-};
-
 function buildPanelContext(args: {
   readonly isWeb: boolean;
   readonly hasFilePath: boolean;
@@ -172,7 +168,7 @@ function buildPanelContext(args: {
   if (args.hasFilePath && args.installBlockedBy && args.cwdHasPackageJson !== false) {
     return {
       canInstall: false,
-      disabledReasonKey: INSTALL_BLOCK_TOOLTIPS[args.installBlockedBy],
+      disabledReasonKey: INSTALL_BLOCK_MESSAGE_KEYS[args.installBlockedBy],
       enabledHintKey: null,
       unsupportedTooltipKey: null,
       isPythonWeb: false,

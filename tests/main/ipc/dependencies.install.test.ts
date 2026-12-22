@@ -11,7 +11,7 @@
  */
 
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -78,7 +78,7 @@ const JS_RESOLVE_REFUSED = {
   installBlockedBy: expect.any(String),
 };
 const JS_INSTALL_REFUSED = { outcome: 'failed', failureReason: 'unknown', cwd: null };
-const NATIVE_INSTALL_REFUSED = { status: 'error', error: 'Path not permitted.' };
+const NATIVE_INSTALL_REFUSED = { status: 'error', installBlockedBy: expect.any(String) };
 
 describe('dependencies IPC — install lifecycle', () => {
   let workdir = '';
@@ -88,6 +88,8 @@ describe('dependencies IPC — install lifecycle', () => {
     vi.resetModules();
     mocks.handlers.clear();
     mocks.spawn.mockReset();
+    // Cargo is asked for its workspace root; by default it is not installed.
+    mocks.execFileAsync.mockReset().mockRejectedValue({ code: 'ENOENT' });
     workdir = await mkdtemp(path.join(os.tmpdir(), 'lingua-ipc-install-'));
     userDataDir = await mkdtemp(path.join(os.tmpdir(), 'lingua-ipc-userdata-'));
     mocks.setUserDataDir(userDataDir);
@@ -140,7 +142,7 @@ describe('dependencies IPC — install lifecycle', () => {
       installNative: mocks.handlers.get('dependencies:native:install') as (
         event: unknown,
         ...rest: unknown[]
-      ) => Promise<{ status: string; error?: string }>,
+      ) => Promise<{ status: string; error?: string; installBlockedBy?: string }>,
     };
   }
 
@@ -363,6 +365,28 @@ describe('dependencies IPC — install lifecycle', () => {
       expect(mocks.spawn).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['a member', 'packages/foo', ''],
+      ["a member's node_modules", 'packages/foo/node_modules', 'node_modules'],
+    ])('blocks an npm install at a root where %s links outside', async (_label, link, target) => {
+      const { resolveJs, installJs, approvals } = await setupHandlers();
+      await approvals.rememberApprovedRoot(workdir);
+      await writeFile(path.join(workdir, 'package.json'), '{"workspaces":["packages/*"]}');
+      await mkdir(path.join(workdir, path.dirname(link)), { recursive: true });
+      if (target) await writeFile(path.join(workdir, 'packages/foo/package.json'), '{}');
+      await symlink(path.join(outside, target), path.join(workdir, link));
+
+      const file = path.join(workdir, 'app.js');
+      expect(await resolveJs({}, ['zod'], file)).toMatchObject({
+        cwd: workdir,
+        installBlockedBy: 'outside-link',
+      });
+      expect(
+        await installJs({ sender: makeSender() }, 'run-members', ['zod'], file)
+      ).toMatchObject(JS_INSTALL_REFUSED);
+      expect(mocks.spawn).not.toHaveBeenCalled();
+    });
+
     it('ignores a broken node_modules link above the project folder', async () => {
       const { resolveJs, approvals } = await setupHandlers();
       const web = path.join(workdir, 'packages', 'web');
@@ -543,27 +567,29 @@ describe('dependencies IPC — install lifecycle', () => {
     expect(await resolveJs({}, ['zod'], file)).toMatchObject({ installBlockedBy: null });
   });
 
-  it('checks the Cargo workspace root that owns the lockfile', async () => {
+  it.skipIf(process.platform === 'win32')('blocks a cargo install unless the workspace root cargo reports is open', async () => {
     const { installNative, approvals } = await setupHandlers();
     const member = path.join(workdir, 'crates', 'app');
-    const writeMember = (manifest: string) =>
-      writeFile(path.join(member, 'Cargo.toml'), manifest);
     const install = () => installNative({}, 'rust', ['serde'], path.join(member, 'main.rs'));
-    const refused = { status: 'error', error: expect.stringContaining('workspace root') };
-    await mkdir(member, { recursive: true });
-    await approvals.rememberApprovedRoot(member);
+    const reportRoot = (dir: string) =>
+      mocks.execFileAsync.mockResolvedValue({ stdout: `${path.join(dir, 'Cargo.toml')}\n` });
+    // The user opened the crate through a link, while cargo reports physical paths.
+    await mkdir(path.join(workdir, 'crates'));
+    await mkdir(path.join(workdir, 'real-app'));
+    await symlink('../real-app', member);
+    await writeFile(path.join(member, 'Cargo.toml'), '');
+    await approvals.rememberApprovedFile(path.join(member, 'main.rs'));
 
-    await writeMember('[package]\nname = "app"\nworkspace = "../../../elsewhere"\n');
-    expect(await install()).toMatchObject(refused);
-    await writeFile(path.join(workdir, 'Cargo.toml'), '[workspace]\nmembers = ["crates/*"]\n');
-    await writeMember('[package]\nname = "app"\n');
-    expect(await install()).toMatchObject(refused);
+    reportRoot(workdir);
+    expect(await install()).toMatchObject({ installBlockedBy: 'unopened-folder' });
+    mocks.execFileAsync.mockRejectedValue({ code: 101, stderr: 'error: invalid manifest\n' });
+    expect(await install()).toMatchObject({ status: 'error', error: 'error: invalid manifest' });
     expect(mocks.spawn).not.toHaveBeenCalled();
 
-    // Its own table makes the crate a root, so nothing above it is written.
+    // The crate is its own root.
+    reportRoot(await realpath(member));
     const child = createChild();
     mocks.spawn.mockReturnValue(child);
-    await writeMember('[package]\nname = "app"\n\n[workspace]\n');
     const promise = install();
     await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledTimes(1));
     child.emit('close', 0);

@@ -20,6 +20,8 @@
  * this module is the toolchain-independent, unit-tested foundation.
  */
 
+import type { DependencyInstallBlock } from './types';
+
 export type NativePackageLanguage = 'go' | 'rust' | 'ruby';
 
 export type NativeInstallStatus =
@@ -36,6 +38,8 @@ export interface NativeInstallResult {
   stderr: string;
   exitCode: number;
   error?: string;
+  /** Set when the install was refused because it could write outside the opened folder. */
+  installBlockedBy?: DependencyInstallBlock;
 }
 
 /** Dedupe preserving first-seen order. */

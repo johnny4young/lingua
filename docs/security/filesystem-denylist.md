@@ -71,11 +71,14 @@ userData; the registration also catches the Linux `~/.config/<app>` location and
      `installBlockedBy`.
    - **Installing** needs a working directory inside the approved scope, or the
      folder of an approved standalone file. Every manifest, lockfile and
-     `node_modules` the tool writes in place (`INSTALL_FILES`) must resolve
-     inside its own folder or the approved scope. npm and Cargo also write to
-     the workspace root above a member, so `src/main/installWorkspaceRoot.ts`
-     finds that root and it gets the same checks. A root that is
-     not opened blocks the install.
+     `node_modules` in `INSTALL_FILES` must resolve inside its own folder or the
+     approved scope. npm and Cargo also write to the workspace root above a
+     member, so that root must be opened and gets the same checks
+     (`src/main/installWorkspaceRoot.ts`; Cargo itself is asked for its root).
+     npm can add `node_modules` to any member, so each member of the root must
+     be in scope too. A refusal is returned in `installBlockedBy`.
+   - **Not covered:** scripts that an installed package runs, and a link swapped
+     between the check and the install.
 
 ### Matching is lexical in `isPathBlocked`, by design
 
