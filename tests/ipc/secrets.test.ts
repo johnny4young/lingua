@@ -22,6 +22,7 @@ function memoryStore(): SecretStore {
       return { ok: true as const, mode: 'encrypted' as const };
     }),
     get: async (id: string) => values.get(id) ?? null,
+    has: async (id: string) => values.has(id),
     delete: async (id: string) => values.delete(id),
     list: async (prefix: string) => [...values.keys()].filter((id) => id.startsWith(prefix)),
   };

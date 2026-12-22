@@ -198,7 +198,7 @@ describe('debugger IPC session lifecycle', () => {
     const rustCompileCall = spawnNativeRunMock.mock.calls.find(
       (call) => Array.isArray(call[0]?.args) && call[0].args.includes('--crate-name')
     );
-    expect(rustCompileCall?.[0].args.slice(0, 2)).toEqual(['--edition', '2024']);
+    expect(rustCompileCall?.[0]?.args?.slice(0, 2)).toEqual(['--edition', '2024']);
     await handlers.get('debugger:rust:stop')?.({ sender: rustOwner }, 'rust-ver');
   });
 
@@ -216,7 +216,14 @@ describe('debugger IPC session lifecycle', () => {
     await handlers.get('debugger:go:stop')?.({ sender: owner }, 'go-pick');
 
     lastGoSessionOptions = null;
-    spawnNativeRunMock.mockResolvedValueOnce({ stdout: '', stderr: 'toolchain not available', exitCode: 1 });
+    spawnNativeRunMock.mockResolvedValueOnce({
+      stdout: '',
+      stderr: 'toolchain not available',
+      exitCode: 1,
+      executionTime: 0,
+      timedOut: false,
+      killed: false,
+    });
     await expect(
       handlers.get('debugger:go:start')?.(
         { sender: owner },
@@ -229,8 +236,8 @@ describe('debugger IPC session lifecycle', () => {
       { sender: owner },
       { sessionId: 'rust-pick', tabId: 'tab', fileName: 'main.rs', source: 'fn main() {}\n', breakpoints: [1], edition: '2021' }
     );
-    const compile = spawnNativeRunMock.mock.calls.find((call) => call[0]?.args.includes('--crate-name'));
-    expect(compile?.[0].args.slice(0, 2)).toEqual(['--edition', '2021']);
+    const compile = spawnNativeRunMock.mock.calls.find((call) => call[0]?.args?.includes('--crate-name'));
+    expect(compile?.[0]?.args?.slice(0, 2)).toEqual(['--edition', '2021']);
     await handlers.get('debugger:rust:stop')?.({ sender: owner }, 'rust-pick');
   });
 });

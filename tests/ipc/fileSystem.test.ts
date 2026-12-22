@@ -1702,7 +1702,9 @@ describe('optimistic document commits', () => {
     const commits = await Promise.all(['first', 'second'].map(content => invoke('fs:write-document', rootId, 'notebook.linguanb', content, before)));
     // Capability resolution precedes the file-keyed lock and may complete
     // out of IPC arrival order. The commit invariant is one winner, not FIFO.
-    const winner = commits.findIndex(result => result.status === 'saved');
+    const winner = commits.findIndex(
+      (result) => typeof result === 'object' && result !== null && 'status' in result && result.status === 'saved'
+    );
     expect(winner === 0 || winner === 1).toBe(true);
     const winningContent = ['first', 'second'][winner]!;
     const winningHash = await hash(winningContent);
