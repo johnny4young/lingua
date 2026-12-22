@@ -1035,7 +1035,8 @@ dependency order (`chainOrder`), each with chains skipped, one chain at a
 time, and stops on any response outside 2xx; a cycle, a chain deeper than 20
 or a stream source is refused before sending. When a value the chain just
 captured sets a request's scheme or host (`chainedOrigin`), that send waits for
-the user to confirm the resolved origin. Explicit pipelines also skip chains.
+the user to confirm the resolved origin; the approval is discarded if the
+request resolves to anything else by then. Explicit pipelines also skip chains.
 
 A request can keep a snapshot
 (`HttpRequestV1.snapshot`): the status and the recorded body, already masked

@@ -1735,6 +1735,84 @@ describe('HttpWorkspacePanel — chain tags', () => {
       await waitFor(() => expect(sentUrls()).toEqual([`${API}/users/octocat/repos`, 'https://other.example/items']));
     });
 
+    // Everything the send resolves, not only its host, is what the user approved.
+    const envOf = (id: string, rows: Array<[string, string]>) => ({
+      version: 1 as const,
+      id,
+      name: id,
+      variables: rows.map(([key, value]) => ({ id: `${id}-${key}`, key, value, secret: key === 'token' })),
+      createdAt: NOW,
+      updatedAt: NOW,
+    });
+    const bearer = { headers: [{ name: 'Authorization', value: 'Bearer {{token}}', enabled: true }] };
+    const changes: Array<[string, () => void]> = [
+      ['the active environment', () => useWorkspaceToolStore.getState().setActiveEnvironment('B')],
+      ['the active environment, to one with the same values,', () => useWorkspaceToolStore.getState().setActiveEnvironment('C')],
+      [
+        'a variable of the active environment',
+        () =>
+          useWorkspaceToolStore
+            .getState()
+            .updateEnvironmentVariables('A', (rows) => rows.map((row) => (row.key === 'token' ? { ...row, value: 'edited' } : row))),
+      ],
+    ];
+    async function approveAfter(change: () => void) {
+      await waitFor(() =>
+        expect(useUIStore.getState().statusNotice).toMatchObject({ messageKey: 'httpWorkspace.chain.confirm', values: { origin: 'https://other.example' } })
+      );
+      const action = useUIStore.getState().statusNotice!.actions![0]!;
+      act(change);
+      useUIStore.getState().dismissStatusNotice('cta');
+      action.onClick();
+    }
+    const discarded = (name: string) =>
+      waitFor(() =>
+        expect(useUIStore.getState().statusNotice).toMatchObject({
+          tone: 'error',
+          messageKey: 'httpWorkspace.chain.stopped',
+          values: { name, status: 'its values changed before you approved' },
+        })
+      );
+
+    it.each(changes)('discards an approval given after %s changed', async (_what, change) => {
+      seedHost();
+      useWorkspaceToolStore.setState({
+        requests: [{ ...follow, ...bearer }, next],
+        environments: [
+          envOf('A', [['token', 'tok-a']]),
+          envOf('B', [['token', 'tok-b'], ['nextBase', 'https://b.example']]),
+          envOf('C', [['token', 'tok-a'], ['nextBase', 'https://other.example']]),
+        ],
+        activeEnvironmentId: 'A',
+      });
+      render(<HttpWorkspacePanel />);
+      await userEvent.click(screen.getByTestId('http-request-editor-send'));
+      await approveAfter(change);
+      await discarded('Get repo');
+      expect(sentUrls()).toEqual([`${API}/users/octocat/repos`]);
+    });
+
+    it('discards the approval of a chain source the same way', async () => {
+      seedHost();
+      const middle = {
+        ...follow,
+        ...bearer,
+        id: 'mid',
+        name: 'Middle',
+        captures: [{ id: 'mid-cap', source: 'body-json' as const, path: 'id', targetVariable: 'itemId', enabled: true }],
+      };
+      useWorkspaceToolStore.setState({
+        requests: [{ ...target, url: `${API}/items/{{itemId}}`, chainRules: { itemId: 'source-first' as const } }, middle, next],
+        environments: [envOf('A', [['token', 'tok-a']]), envOf('B', [['token', 'tok-b']])],
+        activeEnvironmentId: 'A',
+      });
+      render(<HttpWorkspacePanel />);
+      await userEvent.click(screen.getByTestId('http-request-editor-send'));
+      await approveAfter(changes[2]![1]);
+      await discarded('Middle');
+      expect(sentUrls()).toEqual([`${API}/users/octocat/repos`]);
+    });
+
     it('does not send when the confirmation is dismissed', async () => {
       seedHost();
       render(<HttpWorkspacePanel />);

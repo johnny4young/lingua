@@ -141,15 +141,21 @@ function applyCapturesToActiveEnvironment(
   });
 }
 
+/** What a request resolves to right now, and a key that changes when anything it would send does. */
+function resolveForSend(request: HttpRequestV1) {
+  const active = useWorkspaceToolStore.getState().getActiveEnvironment() ?? null;
+  const env = scopedEnvironmentFor(request, active);
+  return { env, key: JSON.stringify([active?.id, interpolateRequest(request, env)]) };
+}
+
 // Pauses a send whose scheme or host comes from a value the chain just captured, until the user confirms the host.
-function confirmOrigin(request: HttpRequestV1, fresh: ReadonlySet<string>): Promise<boolean> {
-  const env = scopedEnvironmentFor(
-    request,
-    useWorkspaceToolStore.getState().getActiveEnvironment() ?? null
-  );
-  const origin = chainedOrigin(request.url, env, fresh);
-  if (origin === null) return Promise.resolve(true);
-  return new Promise((resolve) => {
+// Says why when the send does not go ahead.
+async function confirmOrigin(request: HttpRequestV1, fresh: ReadonlySet<string>): Promise<boolean> {
+  const epoch = httpRunState.runEpoch;
+  const asked = resolveForSend(request);
+  const origin = chainedOrigin(request.url, asked.env, fresh);
+  if (origin === null) return true;
+  const approved = await new Promise<boolean>((resolve) => {
     let settled = false;
     const settle = (send: boolean) => {
       if (settled) return;
@@ -170,6 +176,18 @@ function confirmOrigin(request: HttpRequestV1, fresh: ReadonlySet<string>): Prom
       },
     });
   });
+  if (httpRunState.runEpoch !== epoch) return false;
+  // The send resolves the request again, so an approval holds only while that gives what the notice was about.
+  if (approved && resolveForSend(request).key === asked.key) return true;
+  useUIStore.getState().pushStatusNotice({
+    tone: approved ? 'error' : 'info',
+    messageKey: 'httpWorkspace.chain.stopped',
+    values: {
+      name: requestLabel(request),
+      status: i18next.t(approved ? 'httpWorkspace.chain.changed' : 'httpWorkspace.chain.cancelled'),
+    },
+  });
+  return false;
 }
 
 // Sends the sources a request's chain tags need first, in dependency order,
@@ -212,13 +230,7 @@ async function sendChain(
     if ((source.transport ?? 'http') !== 'http') {
       return stop('httpWorkspace.chain.liveSource', { name: requestLabel(source) });
     }
-    if (!(await confirmOrigin(source, fresh))) {
-      return stop(
-        'httpWorkspace.chain.stopped',
-        { name: requestLabel(source), status: i18next.t('httpWorkspace.chain.cancelled') },
-        'info'
-      );
-    }
+    if (!(await confirmOrigin(source, fresh))) return null;
     const response = (await sendHttpRequest(source, { skipChain: true }))?.response;
     // No response, or Stop while it was being recorded, means the user stopped the chain.
     if (!response || httpRunState.chainCancelled) {
@@ -260,18 +272,7 @@ export async function sendHttpRequest(
     try {
       const fresh = await sendChain(requestToSend, options?.forceChain === true);
       if (httpRunState.runEpoch !== epoch || !fresh) return null;
-      if (!(await confirmOrigin(requestToSend, fresh))) {
-        if (httpRunState.runEpoch !== epoch) return null;
-        useUIStore.getState().pushStatusNotice({
-          tone: 'info',
-          messageKey: 'httpWorkspace.chain.stopped',
-          values: {
-            name: requestLabel(requestToSend),
-            status: i18next.t('httpWorkspace.chain.cancelled'),
-          },
-        });
-        return null;
-      }
+      if (!(await confirmOrigin(requestToSend, fresh))) return null;
       if (httpRunState.runEpoch !== epoch || httpRunState.chainCancelled) return null;
     } finally {
       if (httpRunState.runEpoch === epoch) {

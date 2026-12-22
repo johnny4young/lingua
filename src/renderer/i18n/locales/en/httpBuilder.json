@@ -70,6 +70,7 @@
   "httpWorkspace.chain.stopped": "The chain stopped at {{name}}: {{status}}.",
   "httpWorkspace.chain.liveSource": "{{name}} is a stream or WebSocket, which a chain cannot send.",
   "httpWorkspace.chain.cancelled": "cancelled",
+  "httpWorkspace.chain.changed": "its values changed before you approved",
   "httpWorkspace.chain.tag.open": "Open chain tag {{name}}",
   "httpWorkspace.chain.tag.title": "Chain tag {{name}}",
   "httpWorkspace.chain.tag.close": "Close tag",
