@@ -86,6 +86,7 @@ function seedDetection(args: {
       | 'needs-desktop';
   }>;
   cwdHasPackageJson?: boolean | null;
+  installAllowed?: boolean;
 }): void {
   act(() => {
     useDependencyDetectionStore.getState().setDetection(args.tabId, {
@@ -99,6 +100,7 @@ function seedDetection(args: {
       })),
       classifiedAt: 1,
       cwdHasPackageJson: args.cwdHasPackageJson ?? true,
+      ...(args.installAllowed !== undefined ? { installAllowed: args.installAllowed } : {}),
     });
   });
 }
@@ -160,6 +162,36 @@ describe('Install button enable matrix', () => {
     ) as HTMLButtonElement;
     expect(btn.disabled).toBe(true);
     expect(btn.title).toMatch(/package\.json/u);
+  });
+
+  it('disables Install with localized tooltip when installAllowed is false without falling back to scratchpad cache', async () => {
+    installMockBridge({
+      scratchpad: {
+        list: vi.fn(),
+        install: vi.fn(),
+        remove: vi.fn(),
+        clear: vi.fn(),
+      },
+    });
+    setActiveTab({ id: 'tab-hoisted', filePath: '/mono/packages/web/index.js' });
+    seedDetection({
+      tabId: 'tab-hoisted',
+      rows: [{ name: 'lodash', status: 'detected' }],
+      cwdHasPackageJson: true,
+      installAllowed: false,
+    });
+    const { rerender } = render(<DependenciesPanel />);
+    const btn = screen.getByTestId('dependency-install-lodash') as HTMLButtonElement;
+    expect(btn.disabled).toBe(true);
+    expect(btn.title).toBe('Open the folder that contains package.json to install.');
+
+    await act(async () => {
+      await i18next.changeLanguage('es');
+    });
+    rerender(<DependenciesPanel />);
+    expect((screen.getByTestId('dependency-install-lodash') as HTMLButtonElement).title).toBe(
+      'Abre la carpeta que contiene package.json para instalar.'
+    );
   });
 
   it('enables Install in the healthy desktop case', () => {

@@ -48,6 +48,8 @@ export interface TabDetectionState {
    * no cwd was discoverable (web stub, unsaved tab).
    */
   readonly cwdHasPackageJson?: boolean | null;
+  /** `false` when the resolved cwd sits outside the approved writable folder. */
+  readonly installAllowed?: boolean;
 }
 
 /**

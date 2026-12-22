@@ -60,6 +60,20 @@ userData; the registration also catches the Linux `~/.config/<app>` location and
    symlink inside an allowed dir that points at a blocked/outside target is
    rejected after resolution (covered by the symlink cases in
    `tests/ipc/fileSystem.test.ts`).
+3. **Dependency IPC handlers** (`dependencies:js:resolve`, `dependencies:js:install`,
+   `dependencies:native:install` in `src/main/ipc/dependencies.ts`) require an
+   absolute file path inside the user-approved scope (rejecting approved root
+   directories passed directly as `filePath` and leaf symlinks escaping scope),
+   resolve symlinks on `filePath`, the derived `cwd`, `<cwd>/node_modules`,
+   `<cwd>/package.json`, `<cwd>/package-lock.json`, and native manifests and
+   lockfiles (`go.mod`/`go.sum`, `Cargo.toml`/`Cargo.lock`,
+   `Gemfile`/`Gemfile.lock`) while requiring each target to stay inside `cwd`
+   and failing closed on broken symlinks. Read-only `js:resolve` permits
+   unblocked ancestor `cwd`s that intersect an approved root (hoisted
+   monorepos) and reports `installAllowed: false`; mutating `js:install`
+   requires `cwd` to stay inside the approved scope (or the approved standalone
+   file's own directory) and passes that validated `cwd` straight to the
+   installer.
 
 ### Matching is lexical in `isPathBlocked`, by design
 

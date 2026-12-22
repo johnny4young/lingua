@@ -19,6 +19,7 @@
 
 import { useEffect } from 'react';
 import { getActiveTab, useEditorStore } from '../stores/editorStore';
+import { useProjectStore } from '../stores/projectStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import {
   useDependencyDetectionStore,
@@ -154,6 +155,7 @@ export function useDependencyDetection(): void {
   const { track } = useTelemetry();
   const enabled = useSettingsStore((s) => s.dependencyDetectionEnabled);
   const activeTab = useEditorStore((state) => getActiveTab(state));
+  const currentProjectRoot = useProjectStore((state) => state.currentProject?.rootPath ?? '');
   const setDetection = useDependencyDetectionStore((s) => s.setDetection);
   const clearDetections = useDependencyDetectionStore((s) => s.clear);
   const evictTab = useDependencyDetectionStore((s) => s.evictTab);
@@ -186,7 +188,7 @@ export function useDependencyDetection(): void {
       const detectionHash = computeDetectionHash(
         adapterLanguage,
         content,
-        filePath ?? ''
+        filePath ? `${currentProjectRoot}|${filePath}` : ''
       );
       const existing = useDependencyDetectionStore
         .getState()
@@ -241,7 +243,7 @@ export function useDependencyDetection(): void {
         return;
       }
       if (cancelled) return;
-      const { classified, cwdHasPackageJson } = result;
+      const { classified, cwdHasPackageJson, installAllowed } = result;
       const next: TabDetectionState = {
         tabId,
         language: adapterLanguage,
@@ -249,6 +251,7 @@ export function useDependencyDetection(): void {
         dependencies: classified,
         classifiedAt: Date.now(),
         cwdHasPackageJson,
+        ...(installAllowed !== undefined ? { installAllowed } : {}),
       };
       setDetection(tabId, next);
       fireDetectedTelemetry(track, adapterLanguage, classified);
@@ -274,6 +277,7 @@ export function useDependencyDetection(): void {
     adapterLanguage,
     content,
     filePath,
+    currentProjectRoot,
     setDetection,
     clearDetections,
     evictTab,

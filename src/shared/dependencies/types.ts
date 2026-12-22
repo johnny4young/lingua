@@ -34,6 +34,8 @@ export interface DependencyResolveResult {
   readonly cwd: string | null;
   /** `null` means no project cwd could be resolved. */
   readonly hasPackageJson: boolean | null;
+  /** `false` when `cwd` resolved outside the writable approved scope (e.g. hoisted monorepo root). */
+  readonly installAllowed?: boolean;
 }
 
 /**

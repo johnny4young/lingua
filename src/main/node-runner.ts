@@ -301,18 +301,32 @@ function nodeCwdStopBoundaries(): Set<string> {
  * its own manifest. Hoisted workspaces keep their root; a fresh clone anchors
  * at its manifest instead of a nested `src/` folder or a stray parent.
  */
-export async function resolveNodeCwd(filePath?: string): Promise<string> {
+export async function resolveNodeCwd(
+  filePath?: string,
+  options?: {
+    readonly canInspectEntry?: (entryPath: string, dir: string) => Promise<boolean>;
+  }
+): Promise<string> {
   if (filePath) {
     const startDir = path.resolve(path.dirname(filePath));
     const stopBoundaries = nodeCwdStopBoundaries();
+    const canInspect = options?.canInspectEntry;
     let dir = startDir;
     let manifestDir: string | null = null;
     let dialectFallbackDir: string | null = null;
     for (let depth = 0; depth < 8; depth += 1) {
       if (dir !== startDir && stopBoundaries.has(dir)) break;
+      const pkgPath = path.join(dir, 'package.json');
+      const nmPath = path.join(dir, 'node_modules');
       const [pkgKind, hasNodeModules] = await Promise.all([
-        classifyPackageJson(path.join(dir, 'package.json')),
-        isDirectoryPath(path.join(dir, 'node_modules')),
+        canInspect
+          ? canInspect(pkgPath, dir).then((ok) =>
+              ok ? classifyPackageJson(pkgPath) : ('none' as const)
+            )
+          : classifyPackageJson(pkgPath),
+        canInspect
+          ? canInspect(nmPath, dir).then((ok) => (ok ? isDirectoryPath(nmPath) : false))
+          : isDirectoryPath(nmPath),
       ]);
       if (hasNodeModules && (manifestDir === null || pkgKind === 'project')) return dir;
       if (pkgKind === 'project' && manifestDir === null) manifestDir = dir;

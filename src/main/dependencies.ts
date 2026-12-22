@@ -106,10 +106,11 @@ async function pathExists(candidate: string): Promise<boolean> {
  */
 export async function resolveJsDependencyBatch(
   specifiers: readonly unknown[],
-  filePath?: string
+  filePath?: string,
+  options?: { readonly cwd?: string }
 ): Promise<DependencyResolveResult> {
   const hasFilePath = typeof filePath === 'string' && filePath.length > 0;
-  const cwd = await resolveNodeCwd(hasFilePath ? filePath : undefined);
+  const cwd = options?.cwd ?? (await resolveNodeCwd(hasFilePath ? filePath : undefined));
   const statuses: Record<string, DependencyResolveStatus> = {};
   const hasPackageJson = hasFilePath ? await packageJsonExistsIn(cwd) : null;
   for (const raw of specifiers) {
@@ -163,6 +164,8 @@ type DependencyInstallLogHandler = (
 interface DependencyInstallBatchOptions {
   readonly runId: string;
   readonly filePath: string;
+  /** Pre-validated working directory; avoids re-walking after IPC checks. */
+  readonly cwd?: string;
   readonly specifiers: readonly string[];
   readonly onLog?: DependencyInstallLogHandler;
 }
@@ -338,7 +341,7 @@ export async function installJsDependencyBatch(
     };
   }
 
-  const cwd = await resolveNodeCwd(filePath);
+  const cwd = options.cwd ?? (await resolveNodeCwd(filePath));
   if (!(await packageJsonExistsIn(cwd))) {
     for (const name of safeNames) statuses[name] = 'failed';
     return {
@@ -352,7 +355,7 @@ export async function installJsDependencyBatch(
 
   // pre-flight integrity check. Skip names that already
   // resolve as `installed`; we never invoke npm for a no-op.
-  const preflight = await resolveJsDependencyBatch(safeNames, filePath);
+  const preflight = await resolveJsDependencyBatch(safeNames, filePath, { cwd });
   const toInstall: string[] = [];
   for (const name of safeNames) {
     if (preflight.statuses[name] === 'installed') {

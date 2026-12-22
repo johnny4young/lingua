@@ -131,6 +131,7 @@ function buildPanelContext(args: {
   readonly isWeb: boolean;
   readonly hasFilePath: boolean;
   readonly cwdHasPackageJson: boolean | null;
+  readonly installAllowed: boolean;
   readonly language: DependencyAdapterLanguage | null;
   readonly hasScratchpadCache: boolean;
 }): PanelContext {
@@ -156,6 +157,16 @@ function buildPanelContext(args: {
     return {
       canInstall: false,
       disabledReasonKey: 'dependencies.install.webUnavailableTooltip',
+      enabledHintKey: null,
+      unsupportedTooltipKey: null,
+      isPythonWeb: false,
+      useScratchpadCache: false,
+    };
+  }
+  if (args.hasFilePath && !args.installAllowed && args.cwdHasPackageJson !== false) {
+    return {
+      canInstall: false,
+      disabledReasonKey: 'dependencies.install.outsideProjectScopeTooltip',
       enabledHintKey: null,
       unsupportedTooltipKey: null,
       isPythonWeb: false,
@@ -254,6 +265,7 @@ export function DependenciesPanel() {
 
   const hasFilePath = Boolean(activeTab?.filePath);
   const cwdHasPackageJson = detection?.cwdHasPackageJson ?? null;
+  const installAllowed = detection?.installAllowed ?? true;
   const detectionLanguage = detection?.language ?? null;
   const hasScratchpadCache = Boolean(
     typeof window !== 'undefined' && window.lingua?.dependencies?.scratchpad
@@ -264,10 +276,11 @@ export function DependenciesPanel() {
         isWeb,
         hasFilePath,
         cwdHasPackageJson,
+        installAllowed,
         language: detectionLanguage,
         hasScratchpadCache,
       }),
-    [isWeb, hasFilePath, cwdHasPackageJson, detectionLanguage, hasScratchpadCache]
+    [isWeb, hasFilePath, cwdHasPackageJson, installAllowed, detectionLanguage, hasScratchpadCache]
   );
 
   const isInstalling = (installState?.installing.size ?? 0) > 0;
