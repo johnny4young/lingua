@@ -54,234 +54,66 @@ interface ParseCurlCoreOptions {
   readonly requireLeadingCurl?: boolean;
 }
 
-const SHORT_BOOLEAN_FLAGS = new Set([
-  'i',
-  'v',
-  's',
-  'S',
-  'L',
-  'f',
-  'k',
-  'I',
-  'G',
-  'N',
-  'g',
-  '4',
-  '6',
-  'q',
-  'R',
-  'J',
-  'O',
-  'n',
-]);
+const flagSet = (names: string): ReadonlySet<string> => new Set(names.trim().split(/\s+/));
 
-const LONG_BOOLEAN_FLAGS = new Set([
-  '--include',
-  '--verbose',
-  '--silent',
-  '--show-error',
-  '--location',
-  '--location-trusted',
-  '--fail',
-  '--fail-with-body',
-  '--insecure',
-  '--head',
-  '--get',
-  '--compressed',
-  '--no-buffer',
-  '--globoff',
-  '--ipv4',
-  '--ipv6',
-  '--http1.1',
-  '--http2',
-  '--http3',
-  '--disable',
-  '--remote-time',
-  '--remote-header-name',
-  '--remote-name',
-  '--netrc',
-  '--raw',
-  '--tr-encoding',
-  '--tcp-nodelay',
-  '--no-keepalive',
-  '--ssl',
-  '--ssl-reqd',
-  '--tlsv1',
-  '--tlsv1.2',
-  '--tlsv1.3',
-  '--basic',
-]);
+// The four tables cover every option of curl 8.7.1 `--help all`, plus later additions.
 
-const SHORT_SUPPORTED_VALUE_FLAGS = new Set(['X', 'H', 'd', 'u', 'A', 'b']);
+const SUPPORTED_VALUE_FLAGS = flagSet(`
+  -X --request -H --header -d --data --data-ascii --data-raw --data-binary --data-urlencode --json
+  -u --user -A --user-agent -b --cookie --url
+`);
 
-const SHORT_IGNORED_VALUE_FLAGS = new Set([
-  'x',
-  'e',
-  'm',
-  'o',
-  'F',
-  'c',
-  'w',
-  'E',
-  'T',
-  'U',
-  'D',
-  'K',
-  'C',
-  'r',
-  'z',
-  'P',
-  'Q',
-  't',
-  'y',
-  'Y',
-]);
+/** Honored, or without effect on the request Lingua builds, so not reported. */
+const QUIET_BOOLEAN_FLAGS = flagSet(`
+  -# --progress-bar --no-progress-meter -s --silent -S --show-error -v --verbose --styled-output
+  -i --include --show-headers -N --no-buffer -f --fail --fail-with-body --fail-early -g --globoff
+  -q --disable --compressed --trace-ids --trace-time
+  -L --location --follow -I --head -G --get --basic
+`);
 
-const LONG_SUPPORTED_VALUE_FLAGS = new Set([
-  '--request',
-  '--header',
-  '--data',
-  '--data-ascii',
-  '--data-raw',
-  '--data-binary',
-  '--data-urlencode',
-  '--json',
-  '--user',
-  '--user-agent',
-  '--cookie',
-  '--url',
-]);
+const IGNORED_BOOLEAN_FLAGS = flagSet(`
+  -0 --http1.0 -1 --tlsv1 -2 --sslv2 -3 --sslv3 -4 --ipv4 -6 --ipv6 -a --append -B --use-ascii
+  -j --junk-session-cookies -J --remote-header-name -k --insecure -l --list-only -M --manual
+  -n --netrc -O --remote-name -p --proxytunnel -R --remote-time -V --version -Z --parallel
+  --anyauth --ca-native --cert-status --compressed-ssh --create-dirs --crlf --digest --disable-eprt
+  --disable-epsv --disallow-username-in-url --doh-cert-status --doh-insecure --false-start
+  --form-escape --ftp-create-dirs --ftp-pasv --ftp-pret --ftp-skip-pasv-ip --ftp-ssl
+  --ftp-ssl-ccc --ftp-ssl-control --ftp-ssl-reqd --haproxy-protocol --http0.9 --http1.1 --http2
+  --http2-prior-knowledge --http3 --http3-only --ignore-content-length --location-trusted
+  --mail-rcpt-allowfails --metalink --mptcp --negotiate --netrc-optional --ntlm --ntlm-wb --out-null
+  --parallel-immediate --path-as-is --post301 --post302 --post303 --proxy-anyauth --proxy-basic
+  --proxy-ca-native --proxy-digest --proxy-http2 --proxy-insecure --proxy-negotiate --proxy-ntlm
+  --proxy-ssl-allow-beast --proxy-ssl-auto-client-cert --proxy-tlsv1 --raw --remote-name-all
+  --remove-on-error --retry-all-errors --retry-connrefused --sasl-ir --skip-existing
+  --socks5-basic --socks5-gssapi --socks5-gssapi-nec --ssl --ssl-allow-beast --ssl-auto-client-cert
+  --ssl-no-revoke --ssl-reqd --ssl-revoke-best-effort --suppress-connect-headers --tcp-fastopen
+  --tcp-nodelay --tftp-no-options --tls-earlydata --tlsv1.0 --tlsv1.1 --tlsv1.2 --tlsv1.3
+  --tr-encoding --xattr
+`);
 
-const LONG_IGNORED_VALUE_FLAGS = new Set([
-  '--proxy',
-  '--referer',
-  '--max-time',
-  '--connect-timeout',
-  '--retry',
-  '--retry-delay',
-  '--output',
-  '--form',
-  '--form-string',
-  '--cookie-jar',
-  '--write-out',
-  '--cacert',
-  '--cert',
-  '--key',
-  '--resolve',
-  '--interface',
-  '--limit-rate',
-  '--upload-file',
-  '--proxy-user',
-  '--oauth2-bearer',
-  '--dump-header',
-  '--config',
-  '--unix-socket',
-  '--abstract-unix-socket',
-  '--pass',
-  '--proxy-pass',
-  '--proxy-header',
-  '--socks4',
-  '--socks4a',
-  '--socks5',
-  '--socks5-hostname',
-  '--noproxy',
-  '--connect-to',
-  '--doh-url',
-  '--netrc-file',
-  '--trace',
-  '--trace-ascii',
-  '--proxy-cacert',
-  '--proxy-cert',
-  '--proxy-key',
-  '--pinnedpubkey',
-  '--max-redirs',
-  '--retry-max-time',
-  '--aws-sigv4',
-  '--alt-svc',
-  '--capath',
-  '--cert-type',
-  '--ciphers',
-  '--continue-at',
-  '--create-file-mode',
-  '--crlfile',
-  '--curves',
-  '--delegation',
-  '--dns-interface',
-  '--dns-ipv4-addr',
-  '--dns-ipv6-addr',
-  '--dns-servers',
-  '--ech',
-  '--egd-file',
-  '--engine',
-  '--etag-compare',
-  '--etag-save',
-  '--expect100-timeout',
-  '--ftp-account',
-  '--ftp-alternative-to-user',
-  '--ftp-method',
-  '--ftp-port',
-  '--ftp-ssl-ccc-mode',
-  '--happy-eyeballs-timeout-ms',
-  '--haproxy-clientip',
-  '--hostpubmd5',
-  '--hostpubsha256',
-  '--hsts',
-  '--ip-tos',
-  '--ipfs-gateway',
-  '--keepalive-cnt',
-  '--keepalive-time',
-  '--key-type',
-  '--krb',
-  '--libcurl',
-  '--local-port',
-  '--login-options',
-  '--mail-auth',
-  '--mail-from',
-  '--mail-rcpt',
-  '--max-filesize',
-  '--output-dir',
-  '--parallel-max',
-  '--preproxy',
-  '--proto',
-  '--proto-default',
-  '--proto-redir',
-  '--proxy-capath',
-  '--proxy-cert-type',
-  '--proxy-ciphers',
-  '--proxy-crlfile',
-  '--proxy-key-type',
-  '--proxy-pinnedpubkey',
-  '--proxy-service-name',
-  '--proxy-tls13-ciphers',
-  '--proxy-tlsauthtype',
-  '--proxy-tlspassword',
-  '--proxy-tlsuser',
-  '--proxy1.0',
-  '--pubkey',
-  '--quote',
-  '--random-file',
-  '--range',
-  '--rate',
-  '--request-target',
-  '--sasl-authzid',
-  '--service-name',
-  '--socks5-gssapi-service',
-  '--speed-limit',
-  '--speed-time',
-  '--stderr',
-  '--telnet-option',
-  '--tftp-blksize',
-  '--time-cond',
-  '--tls-max',
-  '--tls13-ciphers',
-  '--tlsauthtype',
-  '--tlspassword',
-  '--tlsuser',
-  '--trace-config',
-  '--url-query',
-  '--variable',
-  '--vlan-priority',
-]);
+const IGNORED_VALUE_FLAGS = flagSet(`
+  -c --cookie-jar -C --continue-at -D --dump-header -e --referer -E --cert -F --form --form-string
+  -h --help -K --config -m --max-time -o --output -P --ftp-port -Q --quote -r --range
+  -t --telnet-option -T --upload-file -U --proxy-user -w --write-out -x --proxy -y --speed-time
+  -Y --speed-limit -z --time-cond
+  --abstract-unix-socket --alt-svc --aws-sigv4 --cacert --capath --cert-type --ciphers
+  --connect-timeout --connect-to --create-file-mode --crlfile --curves --delegation --dns-interface
+  --dns-ipv4-addr --dns-ipv6-addr --dns-servers --doh-url --ech --egd-file --engine --etag-compare
+  --etag-save --expect100-timeout --ftp-account --ftp-alternative-to-user --ftp-method
+  --ftp-ssl-ccc-mode --happy-eyeballs-timeout-ms --haproxy-clientip --hostpubmd5 --hostpubsha256
+  --hsts --interface --ip-tos --ipfs-gateway --keepalive-cnt --keepalive-time --key --key-type
+  --knownhosts --krb --libcurl --limit-rate --local-port --login-options --mail-auth --mail-from
+  --mail-rcpt --max-filesize --max-redirs --netrc-file --noproxy --oauth2-bearer --output-dir
+  --parallel-max --parallel-max-host --pass --pinnedpubkey --preproxy --proto --proto-default
+  --proto-redir --proxy-cacert --proxy-capath --proxy-cert --proxy-cert-type --proxy-ciphers
+  --proxy-crlfile --proxy-header --proxy-key --proxy-key-type --proxy-pass --proxy-pinnedpubkey
+  --proxy-service-name --proxy-tls13-ciphers --proxy-tlsauthtype --proxy-tlspassword
+  --proxy-tlsuser --proxy1.0 --pubkey --random-file --rate --request-target --resolve --retry
+  --retry-delay --retry-max-time --sasl-authzid --service-name --sigalgs --socks4 --socks4a
+  --socks5 --socks5-gssapi-service --socks5-hostname --ssl-sessions --stderr --tftp-blksize
+  --tls-max --tls13-ciphers --tlsauthtype --tlspassword --tlsuser --trace --trace-ascii
+  --trace-config --unix-socket --upload-flags --url-query --variable --vlan-priority
+`);
 
 const LOSSY_WARNING_BY_FLAG: Readonly<Record<string, ImporterLossyWarning>> = {
   '-F': 'curl-multipart-form',
@@ -291,6 +123,8 @@ const LOSSY_WARNING_BY_FLAG: Readonly<Record<string, ImporterLossyWarning>> = {
   '--cookie-jar': 'curl-cookie-write',
   '-o': 'curl-output-file',
   '--output': 'curl-output-file',
+  '-O': 'curl-output-file',
+  '--remote-name': 'curl-output-file',
 };
 
 function addUnique<T>(list: T[], seen: Set<T>, item: T): void {
@@ -305,27 +139,28 @@ function hasHeader(list: readonly CurlHeaderEntry[], name: string): boolean {
   return list.some((entry) => entry.name.toLowerCase() === lower);
 }
 
+const SURE_URL = /^(?:https?:\/\/|\{\{|\$)/i;
+
+/** Scheme, `{{variable}}`, `$VAR`, localhost, dotted host, host:port or host/path. */
 function looksLikeUrl(token: string): boolean {
-  if (token.length === 0 || /\s/.test(token)) return false;
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(token)) return true;
-  if (token.startsWith('/') || token.startsWith('.')) return false;
-  if (/^localhost(?::\d+)?(?:\/|$)/i.test(token)) return true;
-  return /^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?:[/?#].*)?$/i.test(token);
+  return (
+    !/\s/.test(token) &&
+    /^(?:[a-z][a-z0-9+.-]*:\/\/|\{\{|\$|localhost$|[\w-]+(?:\.[\w-]+)+(?:[:/?#]|$)|[\w.-]+(?::\d+(?:[/?#]|$)|\/))/i.test(
+      token
+    )
+  );
 }
 
 /**
  * Percent-encode a `--data-urlencode` argument per cURL's rules:
- * `name=value` encodes only value; `=value` keeps leading `=`; bare encodes all.
+ * `name=value` encodes only value; `=value` drops the `=`; bare encodes all.
  */
 function urlEncodeDataPiece(piece: string): string {
-  if (piece.startsWith('=')) {
-    return `=${encodeURIComponent(piece.slice(1))}`;
-  }
-  const eq = piece.indexOf('=');
-  if (eq > 0) {
-    return `${piece.slice(0, eq)}=${encodeURIComponent(piece.slice(eq + 1))}`;
-  }
-  return encodeURIComponent(piece);
+  // `encodeURIComponent` throws on lone surrogates.
+  const wellFormed = piece.replace(/\p{Surrogate}/gu, '\uFFFD');
+  const eq = wellFormed.indexOf('=');
+  const name = eq > 0 ? wellFormed.slice(0, eq + 1) : '';
+  return name + encodeURIComponent(wellFormed.slice(eq + 1));
 }
 
 function skipLineContinuation(input: string, index: number): number {
@@ -336,6 +171,8 @@ function skipLineContinuation(input: string, index: number): number {
   }
   return index + 2;
 }
+
+const BYTE_ESCAPE = /\\(?:x([0-9a-fA-F]{1,2})|([0-7]{1,3}))/y;
 
 function decodeAnsiCEscape(
   input: string,
@@ -369,6 +206,7 @@ function decodeAnsiCEscape(
       return { text: '\f', nextIndex: backslashIndex + 2 };
     case 'v':
       return { text: '\v', nextIndex: backslashIndex + 2 };
+    case 'x':
     case '0':
     case '1':
     case '2':
@@ -377,20 +215,20 @@ function decodeAnsiCEscape(
     case '5':
     case '6':
     case '7': {
-      const match = /^[0-7]{1,3}/.exec(input.slice(backslashIndex + 1));
-      const octal = match?.[0] ?? esc;
-      return {
-        text: String.fromCharCode(Number.parseInt(octal, 8) & 0xff),
-        nextIndex: backslashIndex + 1 + octal.length,
-      };
-    }
-    case 'x': {
-      const match = /^[0-9a-fA-F]{1,2}/.exec(input.slice(backslashIndex + 2));
-      if (!match) return { text: '\\x', nextIndex: backslashIndex + 2 };
-      return {
-        text: String.fromCharCode(Number.parseInt(match[0], 16)),
-        nextIndex: backslashIndex + 2 + match[0].length,
-      };
+      // Consecutive byte escapes form one UTF-8 sequence.
+      const bytes: number[] = [];
+      BYTE_ESCAPE.lastIndex = backslashIndex;
+      let nextIndex = backslashIndex;
+      for (let match = BYTE_ESCAPE.exec(input); match; match = BYTE_ESCAPE.exec(input)) {
+        bytes.push(
+          match[1] !== undefined
+            ? Number.parseInt(match[1], 16)
+            : Number.parseInt(match[2] ?? '0', 8) & 0xff
+        );
+        nextIndex = BYTE_ESCAPE.lastIndex;
+      }
+      if (bytes.length === 0) return { text: '\\x', nextIndex: backslashIndex + 2 };
+      return { text: new TextDecoder().decode(new Uint8Array(bytes)), nextIndex };
     }
     case 'u': {
       const match = /^[0-9a-fA-F]{1,4}/.exec(input.slice(backslashIndex + 2));
@@ -417,17 +255,32 @@ function decodeAnsiCEscape(
   }
 }
 
+/** `>out`, `2>&1`, `< in`: the operator and the word after it belong to the shell. */
+const SHELL_REDIRECT = /(?:&|\d)?>>?[&|]?|<<<|<(?=\s)/y;
+/** Ends the command at the start of a word: pipe, list, background or heredoc. */
+const SHELL_END_AT_WORD = /[|;&]|<<-?\s*(['"]?)\w+\1[ \t]*(?:[\r\n]|$)/y;
+/** The same glued to the previous word, only before a space so URLs keep `;` and `&`. */
+const SHELL_END_AFTER_WORD = /(?:;|\|\|?|&&)(?=\s|$)/y;
+
+function matchAt(pattern: RegExp, input: string, index: number): number {
+  pattern.lastIndex = index;
+  return pattern.exec(input)?.[0].length ?? 0;
+}
+
+/** Split the first command of `input` into words, leaving out what only the shell reads. */
 function tokenizeCurl(input: string): string[] {
   const tokens: string[] = [];
   let current = '';
   let currentHasToken = false;
+  let skipWord = false;
   let quote: '"' | "'" | "$'" | null = null;
   let i = 0;
   const len = input.length;
 
   const flush = () => {
     if (currentHasToken) {
-      tokens.push(current);
+      if (!skipWord) tokens.push(current);
+      skipWord = false;
       current = '';
       currentHasToken = false;
     }
@@ -463,6 +316,19 @@ function tokenizeCurl(input: string): string[] {
         i += 1;
         continue;
       }
+      if (!currentHasToken) {
+        if (char === '#') {
+          while (i < len && input[i] !== '\n') i += 1;
+          continue;
+        }
+        const redirect = matchAt(SHELL_REDIRECT, input, i);
+        if (redirect > 0) {
+          skipWord = true;
+          i += redirect;
+          continue;
+        }
+      }
+      if (matchAt(currentHasToken ? SHELL_END_AFTER_WORD : SHELL_END_AT_WORD, input, i) > 0) break;
       current += char;
       currentHasToken = true;
       i += 1;
@@ -598,6 +464,8 @@ export function parseCurlCore(
 
   let explicitMethod: string | null = null;
   let url: string | null = null;
+  /** Word after an unknown flag: its value, or the URL when nothing else is. */
+  let uncertainUrl: string | null = null;
   let basicAuth: CurlBasicAuth | null = null;
   let followRedirects = false;
   let userAgent: string | null = null;
@@ -605,11 +473,15 @@ export function parseCurlCore(
   let isHeadRequest = false;
   let convertBodyToQuery = false;
   let hasDataFlag = false;
+  let hasFormFlag = false;
+  let hasUploadFlag = false;
   let usedJsonFlag = false;
   let usedNonJsonDataFlag = false;
   let afterDoubleDash = false;
 
   const recordIgnoredFlag = (flagName: string) => {
+    if (flagName === '-T' || flagName === '--upload-file') hasUploadFlag = true;
+    if (LOSSY_WARNING_BY_FLAG[flagName] === 'curl-multipart-form') hasFormFlag = true;
     addUnique(ignoredFlags, ignoredFlagSet, flagName);
     warnings.push(`Unknown flag ignored: ${flagName}`);
     const lossy = LOSSY_WARNING_BY_FLAG[flagName] ?? 'curl-other-flag';
@@ -621,9 +493,11 @@ export function parseCurlCore(
     addUnique(lossyWarnings, lossyWarningSet, 'curl-data-binary-file');
   };
 
-  const addHeader = (raw: string) => {
+  const addHeader = (flagName: string, raw: string) => {
     const colon = raw.indexOf(':');
     if (colon <= 0) {
+      addUnique(ignoredFlags, ignoredFlagSet, flagName);
+      addUnique(lossyWarnings, lossyWarningSet, 'curl-other-flag');
       warnings.push(`Header without colon: ${raw}`);
       return;
     }
@@ -651,7 +525,9 @@ export function parseCurlCore(
     if (url === null) {
       url = candidate;
     } else {
-      warnings.push(`Additional URL ignored: ${candidate}`);
+      addUnique(ignoredFlags, ignoredFlagSet, '--url');
+      addUnique(lossyWarnings, lossyWarningSet, 'curl-other-flag');
+      warnings.push('Additional URL ignored');
     }
   };
 
@@ -664,7 +540,7 @@ export function parseCurlCore(
       return true;
     }
     if (flag === '-H' || flag === '--header') {
-      addHeader(value);
+      addHeader(flag, value);
       return true;
     }
     if (flag === '-d' || flag === '--data' || flag === '--data-ascii') {
@@ -695,8 +571,8 @@ export function parseCurlCore(
     }
     if (flag === '--data-urlencode') {
       hasDataFlag = true;
-      // `@file` and `name@file` read a file; an `@` after `=` is plain data.
-      if (/^[^=]*@/.test(value)) {
+      // `@file` and `name@file` read a file, but any `=` makes it plain data.
+      if (value.includes('@') && !value.includes('=')) {
         recordFileBodyFlag(flag);
       } else {
         usedNonJsonDataFlag = true;
@@ -736,7 +612,13 @@ export function parseCurlCore(
   };
 
   const applyBooleanFlag = (flag: string): void => {
-    if (flag === '-L' || flag === '--location') {
+    if (IGNORED_BOOLEAN_FLAGS.has(flag)) recordIgnoredFlag(flag);
+    if (
+      flag === '-L' ||
+      flag === '--location' ||
+      flag === '--location-trusted' ||
+      flag === '--follow'
+    ) {
       followRedirects = true;
     } else if (flag === '-G' || flag === '--get') {
       convertBodyToQuery = true;
@@ -762,88 +644,64 @@ export function parseCurlCore(
       continue;
     }
 
-    if (token.startsWith('--')) {
-      const eq = token.indexOf('=');
-      const flagName = eq > 2 ? token.slice(0, eq) : token;
-      const inlineValue = eq > 2 ? token.slice(eq + 1) : undefined;
+    if (token === '-') continue;
 
-      if (LONG_SUPPORTED_VALUE_FLAGS.has(flagName)) {
-        const value = inlineValue !== undefined ? inlineValue : tokens[++i];
-        if (value !== undefined) {
-          applySupportedValueFlag(flagName, value);
-        }
-        continue;
-      }
-
-      if (LONG_IGNORED_VALUE_FLAGS.has(flagName)) {
-        if (inlineValue === undefined && i + 1 < tokens.length) {
-          i += 1;
-        }
-        recordIgnoredFlag(flagName);
-        continue;
-      }
-
-      if (LONG_BOOLEAN_FLAGS.has(flagName)) {
-        applyBooleanFlag(flagName);
-        continue;
-      }
-
-      // Unknown long flag: record only the flag name (never an inline secret value).
-      recordIgnoredFlag(flagName);
-      if (inlineValue === undefined) {
-        const next = tokens[i + 1];
-        if (next !== undefined && !next.startsWith('-') && !looksLikeUrl(next)) {
-          i += 1;
-        }
-      }
+    if (!token.startsWith('-')) {
+      setUrl(token);
       continue;
     }
 
-    if (token.startsWith('-') && token.length >= 2) {
-      const cluster = token.slice(1);
-      for (let j = 0; j < cluster.length; j += 1) {
-        const ch = cluster[j]!;
-        const shortFlag = `-${ch}`;
+    const isLong = token.startsWith('--');
+    const eq = isLong ? token.indexOf('=') : -1;
+    const longName = eq > 2 ? token.slice(0, eq) : token;
 
-        if (SHORT_BOOLEAN_FLAGS.has(ch)) {
-          applyBooleanFlag(shortFlag);
-          continue;
-        }
+    // `--next` starts a second request.
+    if (longName === '--next') {
+      recordIgnoredFlag(longName);
+      break;
+    }
 
-        if (SHORT_SUPPORTED_VALUE_FLAGS.has(ch)) {
-          const rest = cluster.slice(j + 1);
-          const value = rest.length > 0 ? rest : tokens[++i];
-          if (value !== undefined) {
-            applySupportedValueFlag(shortFlag, value);
-          }
-          break;
-        }
-
-        if (SHORT_IGNORED_VALUE_FLAGS.has(ch)) {
-          const rest = cluster.slice(j + 1);
-          if (rest.length === 0 && i + 1 < tokens.length) {
-            i += 1;
-          }
-          recordIgnoredFlag(shortFlag);
-          break;
-        }
-
-        recordIgnoredFlag(shortFlag);
-        if (j === cluster.length - 1) {
-          const next = tokens[i + 1];
-          if (next !== undefined && !next.startsWith('-') && !looksLikeUrl(next)) {
-            i += 1;
-          }
-        }
+    const names = isLong ? [longName] : Array.from(token.slice(1), (letter) => `-${letter}`);
+    let consumed = 1;
+    for (const flag of names) {
+      consumed += isLong ? 0 : flag.length - 1;
+      if (flag === '-:') {
+        recordIgnoredFlag(flag);
+        i = tokens.length;
         break;
       }
-      continue;
-    }
+      if (QUIET_BOOLEAN_FLAGS.has(flag) || IGNORED_BOOLEAN_FLAGS.has(flag)) {
+        applyBooleanFlag(flag);
+        continue;
+      }
+      const attached = isLong
+        ? eq > 2
+          ? token.slice(eq + 1)
+          : undefined
+        : token.slice(consumed) || undefined;
 
-    setUrl(token);
+      if (SUPPORTED_VALUE_FLAGS.has(flag) || IGNORED_VALUE_FLAGS.has(flag)) {
+        const value = attached ?? tokens[++i];
+        if (IGNORED_VALUE_FLAGS.has(flag)) recordIgnoredFlag(flag);
+        else if (value !== undefined) applySupportedValueFlag(flag, value);
+        break;
+      }
+
+      // Anything not shaped like an option may be a secret, so it is not named.
+      if (/^--?[a-z0-9][a-z0-9.-]*$/i.test(flag)) recordIgnoredFlag(flag);
+      const next = tokens[i + 1];
+      const takesNoValue = eq > 2 || flag.startsWith('--no-');
+      if (!takesNoValue && next !== undefined && !next.startsWith('-')) {
+        const better =
+          uncertainUrl === null || (SURE_URL.test(next) && !SURE_URL.test(uncertainUrl));
+        if (better && looksLikeUrl(next)) uncertainUrl = next;
+        i += 1;
+      }
+      break;
+    }
   }
 
-  const resolvedUrl = url as string | null;
+  const resolvedUrl = (url ?? uncertainUrl) as string | null;
   if (resolvedUrl === null) {
     return {
       ok: false,
@@ -870,7 +728,8 @@ export function parseCurlCore(
   }
 
   let body: string | null = null;
-  if (bodyPieces.length > 0) {
+  // Inline pieces next to a file body would be an incomplete payload.
+  if (bodyPieces.length > 0 && fileBodyFlags.length === 0) {
     body = bodyPieces[0]!.value;
     for (let idx = 1; idx < bodyPieces.length; idx += 1) {
       const piece = bodyPieces[idx]!;
@@ -883,9 +742,13 @@ export function parseCurlCore(
 
   const impliedMethod = isHeadRequest
     ? 'HEAD'
-    : hasDataFlag && !convertBodyToQuery
-      ? 'POST'
-      : 'GET';
+    : convertBodyToQuery
+      ? 'GET'
+      : hasUploadFlag
+        ? 'PUT'
+        : hasDataFlag || hasFormFlag
+          ? 'POST'
+          : 'GET';
   const method = explicitMethod ?? impliedMethod;
 
   let effectiveUrl: string = resolvedUrl;

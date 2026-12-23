@@ -48,6 +48,12 @@ describe('detectPasteIntent — positive detection', () => {
     expect(detectPasteIntent('curl --data-binary @a.bin https://api.example.com/up')).toBeNull();
   });
 
+  it('leaves prose and bodies over the stored-request cap as text', () => {
+    expect(detectPasteIntent('Curl is great for testing')?.kind).not.toBe('curl');
+    const oversized = `curl -d '${'x y '.repeat(300_000)}' https://a.b`;
+    expect(detectPasteIntent(oversized)?.kind).not.toBe('curl');
+  });
+
   it('detects a stack trace and parses the first frame', () => {
     const intent = detectPasteIntent(STACK_TRACE);
     expect(intent?.kind).toBe('stack-trace');

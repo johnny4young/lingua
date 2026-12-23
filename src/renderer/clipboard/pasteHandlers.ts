@@ -156,13 +156,17 @@ function detectCapsule(text: string): CapsuleIntent | null {
 
 /**
  * cURL: must START with `curl` + whitespace/continuation (case-insensitive)
- * AND parse cleanly without a rejected `@file` body via `buildHttpRequestFromCurl`.
+ * AND parse cleanly without a rejected `@file` or oversized body via `buildHttpRequestFromCurl`.
  */
 function detectCurl(text: string): CurlIntent | null {
   const trimmed = text.trim();
   if (!/^curl(?:\s|\\)/iu.test(trimmed)) return null;
+  // Prose such as "Curl is great" would otherwise parse with `is` as the URL.
+  if (/^curl[ \t]+[a-z']+[ \t]+[a-z']/iu.test(trimmed)) return null;
   const parsed = buildHttpRequestFromCurl(trimmed);
-  return parsed.ok && !parsed.fileBodyRejected ? { kind: 'curl', source: trimmed } : null;
+  return parsed.ok && !parsed.fileBodyRejected && !parsed.bodyTooLarge
+    ? { kind: 'curl', source: trimmed }
+    : null;
 }
 
 /**

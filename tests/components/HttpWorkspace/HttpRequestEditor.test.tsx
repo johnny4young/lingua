@@ -936,6 +936,18 @@ describe('HttpRequestEditor', () => {
     });
 
     it.each([
+      ['has no URL', "curl -H 'Authorization: Bearer sekret'"],
+      ['has an open quote', "curl -H 'Authorization: Bearer sekret https://a.b"],
+    ])('never types a command that %s into the URL field', (_label, command) => {
+      const { event, onPatch } = pasteIntoUrl(command);
+      expect(event.defaultPrevented).toBe(true);
+      expect(onPatch).not.toHaveBeenCalled();
+      expect(useUIStore.getState().statusNotice).toMatchObject({
+        messageKey: 'importPreview.reject.malformed',
+      });
+    });
+
+    it.each([
       {
         label: '-u user:pass',
         cmd: 'curl -u user:pass https://api.example.com/me',

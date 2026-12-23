@@ -36,6 +36,7 @@ import { openHttpWorkspaceTab, openUtilitiesWorkspaceTab } from '../runtime/open
 import { setPendingCapsuleImportSource } from './pendingCapsuleImport';
 import { createDefaultTab } from '../stores/editorTabUtils';
 import { useEditorStore } from '../stores/editorStore';
+import { safeLocalStorage } from '../stores/persistence/safeLocalStorage';
 import { useUIStore } from '../stores/uiStore';
 import { useUtilityWorkspaceStore } from '../stores/utilityWorkspaceStore';
 import type { Language } from '../types/language';
@@ -112,7 +113,7 @@ function applyCapsule(source: string, ctx: ApplyPasteContext): boolean {
 
 async function applyCurl(source: string, ctx: ApplyPasteContext): Promise<boolean> {
   const parsed = buildHttpRequestFromCurl(source);
-  if (!parsed.ok || parsed.fileBodyRejected) return false;
+  if (!parsed.ok || parsed.fileBodyRejected || parsed.bodyTooLarge) return false;
   const { request: parsedRequest, droppedFlags } = parsed;
   const id = crypto.randomUUID();
   const request: HttpRequestV1 = {
@@ -128,7 +129,9 @@ async function applyCurl(source: string, ctx: ApplyPasteContext): Promise<boolea
   const { useWorkspaceToolStore } = await import('../stores/workspaceToolStore');
   useWorkspaceToolStore.getState().createRequest(request);
   openHttpWorkspaceTab();
-  removePastedText(ctx);
+  // The storage adapter swallows quota errors, so keep the text when the write was lost.
+  const storageKey = useWorkspaceToolStore.persist.getOptions().name ?? '';
+  if (String(safeLocalStorage.getItem(storageKey)).includes(id)) removePastedText(ctx);
   if (droppedFlags.length > 0) {
     useUIStore.getState().pushStatusNotice({
       tone: 'warning',

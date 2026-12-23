@@ -13,7 +13,6 @@ import type { StatusNotice } from '../../stores/uiStore';
 export { tryParseCurl };
 
 interface CurlPasteNoticeOptions {
-  readonly bodyExceedsCap: (content: string) => boolean;
   readonly onAccept: (parsed: ParsedCurl) => void;
 }
 
@@ -24,7 +23,10 @@ export function buildCurlPasteNotice(
 ): Omit<StatusNotice, 'id'> | null {
   if (!pasted || !/^\s*curl(?:\s|\\)/i.test(pasted)) return null;
   const result = buildHttpRequestFromCurl(pasted);
-  if (!result.ok) return null;
+  if (!result.ok) {
+    // Pasting it as text would store its credentials as the request URL.
+    return { tone: 'warning', messageKey: 'importPreview.reject.malformed' };
+  }
   if (result.fileBodyRejected) {
     return {
       tone: 'warning',
@@ -32,8 +34,7 @@ export function buildCurlPasteNotice(
     };
   }
   const parsed = result.request;
-  const parsedBody = parsed.body?.content ?? '';
-  if (parsedBody.length > 0 && options.bodyExceedsCap(parsedBody)) {
+  if (result.bodyTooLarge) {
     return {
       tone: 'warning',
       messageKey: 'httpWorkspace.editor.body.tooLarge',

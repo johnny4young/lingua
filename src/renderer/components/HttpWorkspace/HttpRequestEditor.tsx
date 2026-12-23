@@ -568,7 +568,6 @@ export function HttpRequestEditor({
   const handleUrlPaste = useCallback(
     (event: React.ClipboardEvent<HTMLInputElement>) => {
       const notice = buildCurlPasteNotice(event.clipboardData.getData('text'), {
-        bodyExceedsCap,
         onAccept: (parsed) => {
           const importedParams = urlToParams(parsed.url);
           setMethod(parsed.method);
@@ -589,7 +588,7 @@ export function HttpRequestEditor({
       event.preventDefault();
       useUIStore.getState().pushStatusNotice(notice);
     },
-    [bodyExceedsCap, onPatch, request.id]
+    [onPatch, request.id]
   );
 
   const handleAddHeader = useCallback(() => {

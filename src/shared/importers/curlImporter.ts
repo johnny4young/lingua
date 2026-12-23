@@ -10,9 +10,11 @@ import { parseCurlCore } from '../curlParser';
 import { isBaselineSensitiveHttpHeader } from '../httpSensitiveHeaders';
 import {
   HTTP_METHODS,
+  MAX_REQUEST_BODY_BYTES,
   type HttpMethod,
   type HttpRequestBody,
   type HttpRequestHeader,
+  utf8ByteLength,
 } from '../httpWorkspaceSchema';
 import type {
   ImporterAdapter,
@@ -57,6 +59,8 @@ export type HttpCurlBuildResult =
       readonly droppedFlags: readonly string[];
       readonly lossyWarnings: readonly ImporterLossyWarning[];
       readonly fileBodyRejected: boolean;
+      /** Over the cap a stored request is dropped on reload. */
+      readonly bodyTooLarge: boolean;
     }
   | {
       readonly ok: false;
@@ -64,10 +68,6 @@ export type HttpCurlBuildResult =
     };
 
 const REDACTED_PLACEHOLDER = '<redacted>';
-
-function isHttpMethod(value: string): value is HttpMethod {
-  return (HTTP_METHODS as readonly string[]).includes(value);
-}
 
 function findHeaderValue(
   headers: readonly HttpRequestHeader[],
@@ -90,9 +90,10 @@ function looksLikeJsonBody(content: string): boolean {
   }
 }
 
-/** `name=value` pairs, as opposed to raw text or XML sent with a `-d` flag. */
+/** One `name=value` pair is enough: a stray `&` or bare name must not hide a secret. */
 function looksLikeFormBody(content: string): boolean {
-  return content.split('&').every((pair) => /^[^\s=<>{}"']+=/.test(pair));
+  if (content.trimStart().startsWith('<')) return false;
+  return content.split('&').some((pair) => /^\s*[^\s=<>{}"']+=/.test(pair));
 }
 
 /**
@@ -161,11 +162,11 @@ export function buildHttpRequestFromCurl(source: string): HttpCurlBuildResult {
     }
   }
 
-  const method: HttpMethod = isHttpMethod(command.method)
-    ? command.method
-    : (command.impliedMethod as HttpMethod);
+  const methodSupported = (HTTP_METHODS as readonly string[]).includes(command.method);
+  const method = (methodSupported ? command.method : command.impliedMethod) as HttpMethod;
 
   const droppedFlags = [
+    ...(methodSupported ? [] : ['-X']),
     ...command.ignoredFlags,
     ...command.basicAuthFlags,
     ...command.cookieFlags,
@@ -182,8 +183,11 @@ export function buildHttpRequestFromCurl(source: string): HttpCurlBuildResult {
     ok: true,
     request,
     droppedFlags,
-    lossyWarnings: command.lossyWarnings,
+    lossyWarnings: methodSupported
+      ? command.lossyWarnings
+      : [...new Set<ImporterLossyWarning>([...command.lossyWarnings, 'curl-other-flag'])],
     fileBodyRejected: command.fileBodyFlags.length > 0,
+    bodyTooLarge: utf8ByteLength(command.body ?? '') > MAX_REQUEST_BODY_BYTES,
   };
 }
 

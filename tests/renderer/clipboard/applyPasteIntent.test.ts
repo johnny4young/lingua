@@ -18,6 +18,7 @@ const spies = vi.hoisted(() => ({
   tabs: [] as unknown[],
   addTab: vi.fn(),
   createRequest: vi.fn(),
+  storage: { full: false },
   setPendingCapsule: vi.fn(),
   openHttp: vi.fn(),
   openUtilities: vi.fn(),
@@ -29,7 +30,16 @@ vi.mock('@/stores/editorStore', () => ({
   useEditorStore: { getState: () => ({ tabs: spies.tabs, addTab: spies.addTab }) },
 }));
 vi.mock('@/stores/workspaceToolStore', () => ({
-  useWorkspaceToolStore: { getState: () => ({ createRequest: spies.createRequest }) },
+  useWorkspaceToolStore: {
+    getState: () => ({
+      createRequest: (request: unknown) => {
+        spies.createRequest(request);
+        if (spies.storage.full) return;
+        localStorage.setItem('http-requests', JSON.stringify(request));
+      },
+    }),
+    persist: { getOptions: () => ({ name: 'http-requests' }) },
+  },
 }));
 vi.mock('@/clipboard/pendingCapsuleImport', () => ({
   setPendingCapsuleImportSource: spies.setPendingCapsule,
@@ -283,10 +293,23 @@ describe('applyPasteIntent', () => {
     );
   });
 
-  it('leaves the pasted text alone when the body comes from a file', async () => {
+  it('keeps the pasted text when storage did not take the request', async () => {
+    spies.storage.full = true;
+    const { ctx, pushEditOperations } = makeCtx();
+    const ok = await applyPasteIntent({ kind: 'curl', source: 'curl https://a.b' }, ctx);
+    spies.storage.full = false;
+    expect(ok).toBe(true);
+    expect(spies.createRequest).toHaveBeenCalledTimes(1);
+    expect(pushEditOperations).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['comes from a file', 'curl -d @body.json https://api.example.com/items'],
+    ['is over the stored-request cap', `curl -d '${'x'.repeat(1_048_577)}' https://a.b`],
+  ])('leaves the pasted text alone when the body %s', async (_label, source) => {
     const { ctx, pushEditOperations } = makeCtx();
     const ok = await applyPasteIntent(
-      { kind: 'curl', source: 'curl -d @body.json https://api.example.com/items' },
+      { kind: 'curl', source },
       ctx
     );
     expect(ok).toBe(false);

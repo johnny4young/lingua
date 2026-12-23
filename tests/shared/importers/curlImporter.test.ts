@@ -319,14 +319,16 @@ describe('unified cURL parity & HTTP mapper contracts', () => {
     ["-H 'Content-Type: application/x-www-form-urlencoded' -d token", 'form'],
     ["-H 'Content-Type: text/plain' -d a=1", 'text'],
     ["-d '<a b=\"1\"/>'", 'text'],
-    ["-d 'a=1&raw'", 'text'],
+    ["-d 'client_secret=zzz&'", 'form'],
+    ["-d 'remember&client_secret=zzz'", 'form'],
+    ["-d 'plain words'", 'text'],
   ])('maps %s to a %s body', (flags, kind) => {
     expect(tryParseCurl(`curl ${flags} https://a.b`)?.body?.kind).toBe(kind);
   });
 
   it('redacts a pasted client_secret when the request is written to the project', () => {
-    const parsed = tryParseCurl('curl -d grant_type=cc -d client_secret=zzz https://a.b/token');
-    expect(redactHttpBodyForShare(parsed!.body!)?.content).toBe('grant_type=cc&client_secret=');
+    const parsed = tryParseCurl("curl -d 'client_secret=zzz&&remember&' https://a.b/token");
+    expect(redactHttpBodyForShare(parsed!.body!)?.content).toBe('client_secret=&remember=');
   });
 
   it.each([
@@ -341,6 +343,42 @@ describe('unified cURL parity & HTTP mapper contracts', () => {
       request: { url: 'https://a.b' },
       droppedFlags: [flag.split(' ')[0]],
     });
+  });
+
+  it.each([
+    "curl -#H 'Authorization: Bearer sekret' https://a.b",
+    'curl -jb session=sekret https://a.b',
+    'curl -pU user:sekret https://a.b',
+    'curl --new-flag eyJ.sekret.sig https://a.b',
+    "curl --new-flag '-----BEGIN sekret' https://a.b",
+    'curl -9u user:sekret https://a.b',
+    'curl --new-flag eyJ.sekret.sig --new-bool https://a.b',
+    'curl https://a.b https://user:sekret@c.d',
+  ])('keeps the credential out of the URL and the notice: %s', (source) => {
+    const built = buildHttpRequestFromCurl(source);
+    expect(built).toMatchObject({ ok: true, request: { url: 'https://a.b' } });
+    expect(JSON.stringify(built.ok && built.droppedFlags)).not.toContain('sekret');
+  });
+
+  it('takes the word after an unknown flag as the URL only when nothing else is', () => {
+    expect(tryParseCurl('curl --new-flag {{baseUrl}}/x')?.url).toBe('{{baseUrl}}/x');
+    expect(tryParseCurl('curl --new-flag sekret')).toBeNull();
+  });
+
+  it('previews no partial body next to a file body', () => {
+    const { preview } = expectPreview('curl -X DELETE -d scope=all -d @ids.txt https://a.b');
+    expect(preview.original.body).toBeUndefined();
+  });
+
+  it('names an unsupported method instead of changing it silently', () => {
+    const source = 'curl -X PURGE https://a.b';
+    expect(buildHttpRequestFromCurl(source)).toMatchObject({ droppedFlags: ['-X'] });
+    expect(expectPreview(source).preview.warnings).toContain('curl-other-flag');
+  });
+
+  it('flags a body over the stored-request cap', () => {
+    const source = `curl -d '${'x'.repeat(1_048_577)}' https://a.b`;
+    expect(buildHttpRequestFromCurl(source)).toMatchObject({ bodyTooLarge: true });
   });
 
   it('falls back to HEAD/POST/GET for non-standard -X methods while keeping valid HTTP_METHODS', () => {
