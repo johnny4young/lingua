@@ -748,6 +748,8 @@ describe('redactSqlSecrets preserves valid non-secret SQL code', () => {
     'SELECT * FROM t WHERE token = public.`t`.token',
     'SELECT * FROM t WHERE token = "db".s.token',
     'SELECT * FROM t WHERE token = public.t."token"',
+    'SELECT * FROM t WHERE token = t.md5_hash',
+    'SELECT * FROM t WHERE token = t.passwordResetTokenHash',
   ])('preserves snake_case columns, casts, concat, numbered binds, spaced calls, and mixed 3-part chains: %j', (sql) => {
     for (const engine of allEngines) {
       expect(redactSqlSecrets(sql, engine), String(engine)).toBe(sql);
@@ -765,6 +767,12 @@ describe('redactSqlSecrets preserves valid non-secret SQL code', () => {
   });
 
   it.each([
+    [`UPDATE users SET "password" = md5('super-secret')`, 'super-secret'],
+    ["SELECT * FROM t WHERE password <> md5('super-secret')", 'super-secret'],
+    ["UPDATE users SET password = ('super-secret')", 'super-secret'],
+    ["UPDATE users SET password = concat('a', 'super-secret'", 'super-secret'],
+    ['UPDATE users SET password = md5($$super-secret$$)', 'super-secret'],
+    ['UPDATE users SET token = md5(sk_live_abc)', 'sk_live_abc'],
     ['SELECT * FROM t WHERE password = p(ass)w0rd', 'w0rd'],
     ['SELECT * FROM t WHERE password = pass(word)123', '123'],
     ['SELECT * FROM t WHERE (password = p(ass)w0rd)', 'w0rd'],
