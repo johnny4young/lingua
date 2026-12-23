@@ -63,8 +63,8 @@ import {
   _resetGitHeadWatchersForTests,
 } from '../../src/main/ipc/git';
 
-// Avoid `/home/...` synthetic paths: on macOS `/home` is an autofs mountpoint
-// where `realpath` on missing entries blocks in `automountd` for 300–1500 ms.
+// Not under `/home`: macOS mounts it with autofs, so every lookup of a missing
+// path there waits on the automounter.
 const PROJECTS_ROOT = '/lingua-test-workspace/projects';
 const APPROVED = `${PROJECTS_ROOT}/app`;
 const UNAPPROVED = '/lingua-test-workspace/other-repo';
@@ -363,7 +363,7 @@ describe('git IPC approved-scope gate', () => {
         })
     );
     const inFlight = watch(client, APPROVED);
-    await vi.waitFor(() => expect(mocks.watchRepoHead).toHaveBeenCalledTimes(3), { timeout: 5_000 });
+    await vi.waitFor(() => expect(mocks.watchRepoHead).toHaveBeenCalledTimes(3));
     client.emit('did-navigate');
     finishWatch({ dispose: disposeInFlight });
     await expect(inFlight).resolves.toEqual({ ok: false });
@@ -392,7 +392,7 @@ describe('git IPC approved-scope gate', () => {
         })
     );
     const pendingB = watch(client, repoB);
-    await vi.waitFor(() => expect(mocks.watchRepoHead).toHaveBeenCalledTimes(2), { timeout: 5_000 });
+    await vi.waitFor(() => expect(mocks.watchRepoHead).toHaveBeenCalledTimes(2));
 
     // Unwatching repo A while repo B is still awaiting must not detach did-navigate cleanup.
     await expect(unwatch(client, APPROVED)).resolves.toEqual({ ok: true });
@@ -415,9 +415,9 @@ describe('git IPC approved-scope gate', () => {
     );
     // Each watch resolves real paths first, so started together they can arrive in either order.
     const firstC = watch(client, repoC);
-    await vi.waitFor(() => expect(finishC).toHaveLength(1), { timeout: 5_000 });
+    await vi.waitFor(() => expect(finishC).toHaveLength(1));
     const secondC = watch(client, repoC);
-    await vi.waitFor(() => expect(finishC).toHaveLength(2), { timeout: 5_000 });
+    await vi.waitFor(() => expect(finishC).toHaveLength(2));
     const [resolveFirst, resolveSecond] = finishC;
     if (!resolveFirst || !resolveSecond) {
       throw new Error('Expected two pending watch resolvers');

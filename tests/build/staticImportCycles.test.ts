@@ -122,26 +122,21 @@ function findCycle(graph: ReadonlyMap<string, readonly string[]>): string[] | nu
 }
 
 describe('static runtime import graph', () => {
-  // Parses every source file under src/ with oxc-parser, which exceeds the 5s default locally.
-  it(
-    'does not contain eager module cycles',
-    () => {
-      const files = sourceFiles(sourceRoot);
-      const knownFiles = new Set(files);
-      const graph = new Map(
-        files.map(filename => [
-          filename,
-          runtimeSpecifiers(filename).flatMap(specifier => {
-            const resolved = resolveSourceModule(filename, specifier, knownFiles);
-            return resolved ? [resolved] : [];
-          }),
-        ])
-      );
-      const cycle = findCycle(graph);
-      const readableCycle = cycle ? cycle.map(filename => path.relative(repoRoot, filename)) : null;
+  it('does not contain eager module cycles', () => {
+    const files = sourceFiles(sourceRoot);
+    const knownFiles = new Set(files);
+    const graph = new Map(
+      files.map(filename => [
+        filename,
+        runtimeSpecifiers(filename).flatMap(specifier => {
+          const resolved = resolveSourceModule(filename, specifier, knownFiles);
+          return resolved ? [resolved] : [];
+        }),
+      ])
+    );
+    const cycle = findCycle(graph);
+    const readableCycle = cycle ? cycle.map(filename => path.relative(repoRoot, filename)) : null;
 
-      expect(readableCycle, readableCycle?.join(' -> ')).toBeNull();
-    },
-    30_000
-  );
+    expect(readableCycle, readableCycle?.join(' -> ')).toBeNull();
+  });
 });

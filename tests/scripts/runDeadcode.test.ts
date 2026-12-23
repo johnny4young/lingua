@@ -1,67 +1,49 @@
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import {
-  findMissingDeadcodeDeps,
-  main,
-} from '../../scripts/run-deadcode.mjs';
+import { GATES } from '../../scripts/preflight.mjs';
+import { main } from '../../scripts/run-deadcode.mjs';
 
-const tempDirs: string[] = [];
+const REQUIRED: readonly string[] = GATES.find(gate => gate.name === 'deadcode')?.requires ?? [];
 
-async function createTempRoot(presentDeps: readonly string[]): Promise<string> {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'lingua-run-deadcode-'));
-  tempDirs.push(root);
-  for (const rel of presentDeps) {
-    await mkdir(path.join(root, rel), { recursive: true });
-  }
-  return root;
-}
-
-afterEach(async () => {
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()!;
-    await rm(dir, { recursive: true, force: true });
-  }
+let root: string;
+beforeEach(() => {
+  root = mkdtempSync(path.join(os.tmpdir(), 'lingua-run-deadcode-'));
+});
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true });
 });
 
+function run(installed: readonly string[], argv: string[] = [], status = 0) {
+  for (const entry of installed) mkdirSync(path.join(root, entry), { recursive: true });
+  const spawnImpl = vi.fn(() => ({ status }));
+  const stderr = { write: vi.fn() };
+  return { code: main(argv, { cwd: root, spawnImpl, stderr }), spawnImpl, stderr };
+}
+
 describe('run-deadcode', () => {
-  it('fails with exit 1 and actionable install commands without invoking Knip when any sub-project node_modules is missing', async () => {
-    const root = await createTempRoot(['license-server/node_modules']);
-    const spawnImpl = vi.fn();
-    let stderrText = '';
-    const stderr = { write: (chunk: string) => { stderrText += chunk; } };
-
-    const code = main([], { cwd: root, spawnImpl, stderr });
-
+  it('names the install command of every missing sub-project and does not start Knip', () => {
+    const { code, spawnImpl, stderr } = run([]);
     expect(code).toBe(1);
     expect(spawnImpl).not.toHaveBeenCalled();
-    expect(findMissingDeadcodeDeps(root)).toEqual([
-      'website/node_modules',
-      'update-server/node_modules',
-    ]);
-    expect(stderrText).toContain('website/node_modules');
-    expect(stderrText).toContain('npm --prefix website ci');
-    expect(stderrText).toContain('update-server/node_modules');
-    expect(stderrText).toContain('pnpm --dir update-server install --frozen-lockfile');
+    expect(REQUIRED).toHaveLength(3);
+    expect(stderr.write).toHaveBeenCalledWith(
+      [
+        'check:deadcode needs the sub-project dependencies. Run:',
+        '  npm --prefix website ci',
+        '  pnpm --dir license-server install --frozen-lockfile',
+        '  pnpm --dir update-server install --frozen-lockfile',
+        '',
+      ].join('\n')
+    );
   });
 
-  it('invokes node on knip.js with --treat-config-hints-as-errors and strips leading -- separator when all sub-project deps exist', async () => {
-    const root = await createTempRoot([
-      'website/node_modules',
-      'license-server/node_modules',
-      'update-server/node_modules',
-    ]);
-    const spawnImpl = vi.fn(() => ({ status: 0 }));
-    let stderrText = '';
-    const stderr = { write: (chunk: string) => { stderrText += chunk; } };
-
-    const code = main(['--', '--reporter', 'compact'], { cwd: root, spawnImpl, stderr });
-
-    expect(code).toBe(0);
-    expect(stderrText).toBe('');
-    expect(spawnImpl).toHaveBeenCalledTimes(1);
+  it('runs Knip with the strict flag and the extra arguments, and returns its exit code', () => {
+    const { code, spawnImpl, stderr } = run(REQUIRED, ['--', '--reporter', 'compact'], 2);
+    expect(code).toBe(2);
+    expect(stderr.write).not.toHaveBeenCalled();
     expect(spawnImpl).toHaveBeenCalledWith(
       process.execPath,
       [
@@ -70,19 +52,7 @@ describe('run-deadcode', () => {
         '--reporter',
         'compact',
       ],
-      expect.objectContaining({ cwd: root, stdio: 'inherit' })
+      { cwd: root, stdio: 'inherit' }
     );
-  });
-
-  it('propagates non-zero Knip exit codes', async () => {
-    const root = await createTempRoot([
-      'website/node_modules',
-      'license-server/node_modules',
-      'update-server/node_modules',
-    ]);
-    const spawnImpl = vi.fn(() => ({ status: 1 }));
-    const stderr = { write: () => {} };
-
-    expect(main([], { cwd: root, spawnImpl, stderr })).toBe(1);
   });
 });

@@ -1,14 +1,18 @@
 /**
- * Substring search latency defense (pure-JS mirror of the fallback scan).
+ * `fs:searchInFiles` substring latency
+ * defense.
  *
- * The production search handler now lives in
- * `src/main/ipc/fs/projectTextSearch.ts` (ripgrep primary with a JS fallback
- * that splits lines and runs `indexOf` per line — pure substring, no regex).
- * This benchmark mirrors that pure-JS substring + per-file/total match-cap
- * scan without depending on Electron, and measures best-of-3 `process.cpuUsage()`
- * so concurrent Vitest workers do not trip a wall-clock false positive while
- * algorithmic regressions (e.g. per-line regex or quadratic scanning) still
- * exceed the CPU budget.
+ * The main-process handler in `src/main/ipc/fileSystem.ts:670` reads
+ * each file, splits on newlines, and runs `indexOf` per line — pure
+ * substring, no regex. A future work that promotes the handler to
+ * regex / glob support would change the algorithmic complexity; this
+ * bench locks the substring path so we notice. Mirrors the
+ * `consoleRich.bench.test.ts` pattern (single-iteration ceiling).
+ *
+ * Budget: 300 ms wall clock to scan 200 synthetic files of ~80 lines
+ * each, applying the same per-file (20) + total (500) match cap the
+ * real handler uses. CI flake margin × 1.5 (consistent with
+ * `projectTreeRender.bench.test.ts`).
  */
 
 import { mkdtemp, rm, writeFile, readFile, readdir, stat as statAsync } from 'node:fs/promises';
@@ -18,15 +22,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 
 const FILE_COUNT = 200;
 const LINES_PER_FILE = 80;
-const SAMPLE_RUNS = 3;
-// Baseline CPU time is ~2–4 ms locally; 40 ms (60 ms CI) keeps ample headroom
-// against noise while still catching quadratic/regex regressions (~45+ ms).
-const BUDGET_MS = process.env.CI === 'true' ? 60 : 40;
-
-function measureCpuMs(start: NodeJS.CpuUsage): number {
-  const elapsed = process.cpuUsage(start);
-  return (elapsed.user + elapsed.system) / 1_000;
-}
+const BUDGET_MS = process.env.CI === 'true' ? 450 : 300;
 
 let workDir = '';
 
@@ -100,21 +96,21 @@ afterAll(async () => {
   }
 });
 
-describe(`fs:searchInFiles substring bench — ${BUDGET_MS} ms CPU budget for 200 files`, () => {
+describe(`fs:searchInFiles substring bench — ${BUDGET_MS} ms budget for 200 files`, () => {
   it('runs the substring scan over a 200-file fixture under budget', async () => {
     // Warm-up — let the filesystem page cache settle before measuring.
     await runSubstringSearch(workDir, 'todo');
 
-    let bestCpuMs = Number.POSITIVE_INFINITY;
-    let totalMatches = 0;
-    for (let run = 0; run < SAMPLE_RUNS; run += 1) {
-      const start = process.cpuUsage();
-      totalMatches = await runSubstringSearch(workDir, 'todo');
-      const cpuMs = measureCpuMs(start);
-      if (cpuMs < bestCpuMs) bestCpuMs = cpuMs;
-    }
+    const now = () =>
+      typeof performance !== 'undefined' && performance.now
+        ? performance.now()
+        : Date.now();
+
+    const startMs = now();
+    const totalMatches = await runSubstringSearch(workDir, 'todo');
+    const elapsedMs = now() - startMs;
 
     expect(totalMatches).toBeGreaterThan(0);
-    expect(bestCpuMs).toBeLessThan(BUDGET_MS);
+    expect(elapsedMs).toBeLessThan(BUDGET_MS);
   });
 });

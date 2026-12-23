@@ -3,7 +3,7 @@
  * cursor through a WITH chain, Run replaces it, and writes never auto-run.
  */
 import type { Page } from '@playwright/test';
-import { expect, gotoApp, seedSession, test, waitForOfflineShellReady } from './licenseWeb.helpers';
+import { expect, gotoApp, reloadIntoOfflineCache, seedSession, test } from './licenseWeb.helpers';
 
 const QUERY = [
   "WITH cities AS (SELECT * FROM (VALUES ('Bogota', 120, 5021.75), ('Medellin', 87, 3410.0), ('Envigado', 0, 1250.5)) t(city, orders, revenue)),",
@@ -94,10 +94,8 @@ test.describe('Instant SQL', () => {
     });
     await openQuery(page, 'en');
     await replaceQuery(page, QUERY);
-    await expect(page.getByTestId('sql-instant-target')).toHaveText('Result', { timeout: 30_000 });
-    await expect(page.getByTestId('sql-instant-preview').locator('tbody tr')).toHaveCount(3, {
-      timeout: 30_000,
-    });
+    await expect(page.getByTestId('sql-instant-target')).toHaveText('Result');
+    await expect(page.getByTestId('sql-instant-preview').locator('tbody tr')).toHaveCount(3);
   });
 
   test('previews offline from its own copy of the JSON extension', async ({ page, context }) => {
@@ -139,9 +137,7 @@ test.describe('Instant SQL', () => {
 
     test('previews after an offline reload', async ({ page, context }) => {
       await openQuery(page, 'en');
-      await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
-      await page.reload();
-      await waitForOfflineShellReady(page);
+      await reloadIntoOfflineCache(page);
       await page.keyboard.press('ControlOrMeta+Alt+S');
       await page.getByTestId('sql-query-list-create').click();
       await replaceQuery(page, 'SELECT 1 AS x');

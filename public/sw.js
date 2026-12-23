@@ -137,10 +137,8 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  const waitUntil = event.waitUntil.bind(event);
-
   if (url.origin === PACKAGE_INDEX_ORIGIN) {
-    event.respondWith(networkFirst(request, request, waitUntil));
+    event.respondWith(networkFirst(event));
     return;
   }
 
@@ -156,36 +154,41 @@ self.addEventListener('fetch', event => {
   if (url.origin === self.location.origin &&
       /^\/assets\/lingua-sandbox-[\w-]+\.htm$/.test(url.pathname.slice(BASE_PATH.length - 1))) {
     url.search = '';
-    event.respondWith(networkFirst(request, url.href, waitUntil));
+    event.respondWith(networkFirst(event, url.href));
     return;
   }
 
   if (request.mode === 'navigate') {
-    event.respondWith(networkFirst(request, request, waitUntil));
+    event.respondWith(networkFirst(event));
     return;
   }
 
-  event.respondWith(cacheFirst(request, waitUntil));
+  event.respondWith(cacheFirst(event));
 });
 
 // ------------------------------------------------------------------ Strategies
 
-async function cacheFirst(request, waitUntil) {
+// The page gets the response without waiting for the write, so the event has to
+// stay alive until the write ends. The copy is taken before the page can read
+// the body, and a failed write (storage full or blocked) never fails the request.
+function saveCopy(event, cacheKey, response) {
+  const copy = response.clone();
+  event.waitUntil(
+    caches
+      .open(CACHE_NAME)
+      .then(cache => cache.put(cacheKey, copy))
+      .catch(() => {})
+  );
+}
+
+async function cacheFirst(event) {
+  const { request } = event;
   const cached = await caches.match(request);
   if (cached) return cached;
 
   try {
     const response = await fetch(request);
-    if (response.ok) {
-      // Clone synchronously before returning so body consumption cannot break caching.
-      const clone = response.clone();
-      waitUntil(
-        caches
-          .open(CACHE_NAME)
-          .then(cache => cache.put(request, clone))
-          .catch(() => {})
-      );
-    }
+    if (response.ok) saveCopy(event, request, response);
     return response;
   } catch {
     return new Response('Offline — Lingua could not load this resource.', {
@@ -195,18 +198,11 @@ async function cacheFirst(request, waitUntil) {
   }
 }
 
-async function networkFirst(request, cacheKey = request, waitUntil) {
+async function networkFirst(event, cacheKey = event.request) {
+  const { request } = event;
   try {
     const response = await fetch(request);
-    if (response.ok) {
-      const clone = response.clone();
-      waitUntil(
-        caches
-          .open(CACHE_NAME)
-          .then(cache => cache.put(cacheKey, clone))
-          .catch(() => {})
-      );
-    }
+    if (response.ok) saveCopy(event, cacheKey, response);
     return response;
   } catch {
     const cached = await caches.match(cacheKey);

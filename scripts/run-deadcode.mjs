@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 
+// Knip reports a workspace without node_modules as unlisted binaries, which
+// reads like a dead-code finding. Name the missing install instead.
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import process from 'node:process';
@@ -17,45 +19,25 @@ const INSTALL_COMMANDS = {
   'update-server/node_modules': 'pnpm --dir update-server install --frozen-lockfile',
 };
 
-export function findMissingDeadcodeDeps(root = repoRoot) {
-  const deadcodeGate = GATES.find(gate => gate.name === 'deadcode');
-  if (!deadcodeGate) return [];
-  return missingRequirements(deadcodeGate, root);
-}
-
-export function formatMissingDepsMessage(missing) {
-  const lines = [
-    `check:deadcode: missing sub-project dependencies: ${missing.join(', ')}`,
-    'Install them before running Knip so workspace binaries and imports resolve:',
-  ];
-  for (const entry of missing) {
-    const cmd = INSTALL_COMMANDS[entry];
-    lines.push(cmd ? `  ${cmd}` : `  install ${entry}`);
-  }
-  return `${lines.join('\n')}\n`;
-}
-
 export function main(
   argv = process.argv.slice(2),
   { cwd = repoRoot, spawnImpl = spawnSync, stderr = process.stderr } = {}
 ) {
-  const missing = findMissingDeadcodeDeps(cwd);
+  const gate = GATES.find(({ name }) => name === 'deadcode');
+  const missing = missingRequirements(gate, cwd);
   if (missing.length > 0) {
-    stderr.write(formatMissingDepsMessage(missing));
+    const commands = missing.map(entry => `  ${INSTALL_COMMANDS[entry] ?? `install ${entry}`}`);
+    stderr.write(`check:deadcode needs the sub-project dependencies. Run:\n${commands.join('\n')}\n`);
     return 1;
   }
 
-  const knipEntry = path.join(cwd, 'node_modules/knip/bin/knip.js');
-  const args = [knipEntry, '--treat-config-hints-as-errors', ...stripArgSeparator(argv)];
-  const result = spawnImpl(process.execPath, args, {
-    cwd,
-    env: process.env,
-    stdio: 'inherit',
-  });
-  if (result.error) {
-    stderr.write(`check:deadcode: failed to invoke Knip: ${result.error.message}\n`);
-    return 1;
-  }
+  const knip = path.join(cwd, 'node_modules/knip/bin/knip.js');
+  const result = spawnImpl(
+    process.execPath,
+    [knip, '--treat-config-hints-as-errors', ...stripArgSeparator(argv)],
+    { cwd, stdio: 'inherit' }
+  );
+  if (result.error) throw result.error;
   return result.status ?? 1;
 }
 
