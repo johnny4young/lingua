@@ -313,6 +313,15 @@ describe('the message pump', () => {
     expect(result.structuredResult).toEqual({ real: true });
   });
 
+  it('posts structured inputs to the worker', async () => {
+    const structuredInputs = { rows: [1] };
+    const { promise, worker } = startRun({ context: { language: 'javascript', structuredInputs } });
+
+    expect(worker.posted).toMatchObject([{ type: 'execute', structuredInputs }]);
+    worker.emitForRun({ type: 'done', executionTime: 1 });
+    await promise;
+  });
+
   it('leaves structuredResult undefined for a normal run', async () => {
     const { promise, worker } = startRun();
 

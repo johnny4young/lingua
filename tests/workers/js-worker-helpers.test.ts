@@ -20,7 +20,7 @@ vi.stubGlobal('self', {
 
 async function executeJsWorkerCode(
   code: string,
-  options: { captureStructuredResult?: boolean } = {}
+  options: { captureStructuredResult?: boolean; structuredInputs?: Record<string, unknown> } = {}
 ): Promise<Array<Record<string, unknown>>> {
   vi.resetModules();
   const messages: Array<Record<string, unknown>> = [];
@@ -55,6 +55,7 @@ async function executeJsWorkerCode(
       code,
       resultTruncationMarker: '[result truncated]',
       captureStructuredResult: options.captureStructuredResult,
+      structuredInputs: options.structuredInputs,
     },
   });
 
@@ -210,7 +211,7 @@ describe('js-worker module', () => {
     ]));
   });
 
-  it('keeps structured-result serializable siblings beside function and bigint leaves', async () => {
+  it('keeps structured-result serializable siblings beside a function leaf', async () => {
     const messages = await executeJsWorkerCode(
       `
         return {
@@ -233,18 +234,15 @@ describe('js-worker module', () => {
     expect(resultMessage?.structured?.sessionDelta).toMatchObject({
       data: [4, 5, 6],
       keep: 'yes',
+      counter: 1n,
     });
     expect(resultMessage?.structured?.sessionDelta).not.toHaveProperty('helper');
-    expect(resultMessage?.structured?.sessionDelta).not.toHaveProperty('counter');
   });
 
   it('does not break a clean run when a structured value has a throwing getter', async () => {
-    // A session variable with a throwing getter defeats structuredClone AND
-    // the JSON fallback (Object.entries invokes the getter). The snapshot must
-    // degrade to string-only — the run still reports a result, never an error.
     const messages = await executeJsWorkerCode(
       `
-        const trap = {};
+        const trap = { kept: 1 };
         Object.defineProperty(trap, 'boom', {
           enumerable: true,
           get() { throw new Error('side effect'); }
@@ -254,14 +252,35 @@ describe('js-worker module', () => {
       { captureStructuredResult: true }
     );
 
-    // The run settles as a result (not an error), just without a structured
-    // payload — exactly the graceful degradation the renderer falls back on.
     const resultMessage = messages.find((message) => message.type === 'result') as
       | { structured?: unknown }
       | undefined;
-    expect(resultMessage).toBeDefined();
-    expect(resultMessage?.structured).toBeUndefined();
+    expect(resultMessage?.structured).toEqual({
+      stdout: [],
+      stderr: [],
+      sessionDelta: {},
+    });
     expect(messages.some((message) => message.type === 'error')).toBe(false);
+  });
+
+  it('fails the run when its message arrives unreadable', async () => {
+    vi.resetModules();
+    const reportError = vi.fn();
+    const postMessage = vi.fn();
+    vi.stubGlobal('self', { addEventListener: vi.fn(), postMessage });
+    vi.stubGlobal('reportError', reportError);
+    const { createJsWorkerMessageHandler } = await import('@/workers/js-worker-execution');
+    await createJsWorkerMessageHandler({ postMessage } as unknown as Worker)({ data: null } as MessageEvent);
+    expect(reportError).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/too deep/) }));
+  });
+
+  it('hands structured inputs to the source with their types', async () => {
+    const messages = await executeJsWorkerCode('return __lingua_inputs.when.getTime();', {
+      captureStructuredResult: true,
+      structuredInputs: { when: new Date(5) },
+    });
+    // No display string beside it: stringifying large shared values can take a cell past its timeout.
+    expect(messages).toContainEqual({ type: 'result', runId: 'run-1', structured: 5 });
   });
 
   // Lock the AsyncFunction trust boundary. The

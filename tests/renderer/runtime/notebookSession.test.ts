@@ -2,7 +2,7 @@
  * runner-owned session manager coverage.
  *
  * Tests the pure helpers (`composeNotebookCellSource`,
- * `rewriteTopLevelDeclarationsForSession`, `extractSerializableDelta`)
+ * `collectTopLevelDeclarations`, `extractSerializableDelta`)
  * + the manager via a stubbed `runnerManager.execute`.
  *
  * @vitest-environment node
@@ -45,6 +45,7 @@ vi.mock('../../../src/renderer/runtime/duckdbClient', () => {
 });
 
 import {
+  collectTopLevelDeclarations,
   composeNotebookCellProgram,
   composeNotebookCellSource,
   disposeNotebookSession,
@@ -55,12 +56,12 @@ import {
   MAX_NOTEBOOK_SANDBOX_KEYS,
   NOTEBOOK_CELL_STATUSES,
   resetNotebookSessionsForTests,
-  rewriteTopLevelDeclarationsForSession,
   runNotebookCell,
   stopNotebookRun,
   transpileTypescriptCell,
 } from '../../../src/renderer/runtime/notebookSession';
 import { runnerManager } from '../../../src/renderer/runners';
+import { safeJsWorkerStructuredResult } from '../../../src/renderer/workers/js-worker-shareable';
 import { JS_WORKER_USER_SOURCE } from '../../../src/shared/sourcePosition';
 import {
   claimNotebookRunner,
@@ -69,7 +70,6 @@ import {
 } from '../../../src/renderer/stores/notebookRunnerLockStore';
 import { executeQuery } from '../../../src/renderer/runtime/duckdbClient';
 import type { NotebookCellLanguage } from '../../../src/shared/notebook';
-import { parse } from 'acorn';
 
 const mockExecuteQuery = executeQuery as unknown as ReturnType<typeof vi.fn>;
 
@@ -99,30 +99,6 @@ function sqlOutcome(
 const mockExecute = runnerManager.execute as unknown as ReturnType<typeof vi.fn>;
 const mockStop = runnerManager.stop as unknown as ReturnType<typeof vi.fn>;
 
-/**
- * Whether a source string parses at all, under the same rules the composed
- * cell body runs under: it is an `AsyncFunction` body, so top-level `await`
- * and `return` are legal there. Used by the round-trip
- * guard to assert the rewriter introduces no new syntax error.
- *
- * The compiler-based version of this helper counted `parseDiagnostics`, a
- * field the TypeScript typings never exposed. acorn throws on the first
- * syntax error, which is the same signal through a public API.
- */
-function parses(source: string): boolean {
-  try {
-    parse(source, {
-      ecmaVersion: 'latest',
-      sourceType: 'script',
-      allowAwaitOutsideFunction: true,
-      allowReturnOutsideFunction: true,
-    });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 async function executeComposedNotebookSource(
   source: string
 ): Promise<{ sessionDelta: unknown }> {
@@ -148,135 +124,28 @@ describe('notebookSession closed enums', () => {
   });
 });
 
-describe('rewriteTopLevelDeclarationsForSession', () => {
-  it('captures top-level `const` assignments into _sessionDelta', async () => {
-    const out = await rewriteTopLevelDeclarationsForSession('const x = 1;');
-    expect(out).toContain('_sessionDelta.x = x');
-  });
-
-  it('captures top-level `let` assignments', async () => {
-    const out = await rewriteTopLevelDeclarationsForSession('let y = 2;');
-    expect(out).toContain('_sessionDelta.y = y');
-  });
-
-  it('captures top-level function declarations', async () => {
-    const out = await rewriteTopLevelDeclarationsForSession('function foo() { return 1; }');
-    expect(out).toContain('_sessionDelta.foo = foo');
-  });
-
-  it('captures top-level async function declarations', async () => {
-    const out = await rewriteTopLevelDeclarationsForSession('async function bar() { return 1; }');
-    expect(out).toContain('_sessionDelta.bar = bar');
-  });
-
-  it('captures top-level `var` declarations', async () => {
-    const out = await rewriteTopLevelDeclarationsForSession('var v = 3;');
-    expect(out).toContain('_sessionDelta.v = v');
-  });
-
-  it('captures multi-line declarations (previously skipped)', async () => {
-    const src = 'const obj = {\n  a: 1,\n};';
-    const out = await rewriteTopLevelDeclarationsForSession(src);
-    expect(out).toContain('_sessionDelta.obj = obj');
-    // The injection lands AFTER the full declaration, not mid-literal.
-    expect(out).not.toContain('_sessionDelta.obj = obj;\n  a:');
-  });
-
-  it('captures `class` declarations (previously skipped)', async () => {
-    const out = await rewriteTopLevelDeclarationsForSession('class Greeter { hi() { return 1; } }');
-    expect(out).toContain('_sessionDelta.Greeter = Greeter');
-  });
-
-  it('captures object destructuring incl. renamed + rest ', async () => {
-    const out = await rewriteTopLevelDeclarationsForSession(
-      'const { a, b: c, ...rest } = obj;'
-    );
-    expect(out).toContain('_sessionDelta.a = a');
-    expect(out).toContain('_sessionDelta.c = c'); // renamed binding, not `b`
-    expect(out).not.toContain('_sessionDelta.b = b');
-    expect(out).toContain('_sessionDelta.rest = rest');
-  });
-
-  it('captures array destructuring and skips holes ', async () => {
-    const out = await rewriteTopLevelDeclarationsForSession('const [x, , y] = arr;');
-    expect(out).toContain('_sessionDelta.x = x');
-    expect(out).toContain('_sessionDelta.y = y');
-  });
-
-  it('captures multiple declarators in one statement', async () => {
-    const out = await rewriteTopLevelDeclarationsForSession('let p = 1, q = 2;');
-    expect(out).toContain('_sessionDelta.p = p');
-    expect(out).toContain('_sessionDelta.q = q');
-  });
-
-  it('leaves declarations nested inside a block local', async () => {
-    // A real nested decl (inside an `if` block) is NOT a top-level
-    // statement, so it is never hoisted — unlike the regex,
-    // which used a crude column-zero proxy.
-    const out = await rewriteTopLevelDeclarationsForSession(
-      'if (true) {\n  const nested = 1;\n}'
-    );
-    expect(out).not.toContain('_sessionDelta.nested');
-  });
-
-  it('hoists an indented top-level declaration (AST, not column-zero)', async () => {
-    // Leading whitespace is trivia; this is still a top-level statement.
-    const out = await rewriteTopLevelDeclarationsForSession('  const indented = 1;');
-    expect(out).toContain('_sessionDelta.indented = indented');
-  });
-
-  it('returns the source unchanged when there are no top-level declarations', async () => {
-    const src = 'console.log(1 + 2);';
-    expect(await rewriteTopLevelDeclarationsForSession(src)).toBe(src);
-  });
-
-  it('returns parse-broken input unchanged instead of splicing into a recovery tree', async () => {
-    const src = 'const broken = {';
-    expect(await rewriteTopLevelDeclarationsForSession(src)).toBe(src);
-  });
-
-  // The injection must never corrupt the source: the rewriter
-  // introduces no NEW syntax error vs the input (re-parsed with the TS
-  // parser). Guards against a future regression that splices a broken
-  // assignment mid-expression.
-  it('introduces no new syntax errors for every shape', async () => {
-    const inputs = [
-      'const x = 1;',
-      'const { a, b: c, ...rest } = obj;',
-      'const [x, , y] = arr;',
-      'const obj = {\n  a: 1,\n};',
-      'class Greeter { hi() { return 1; } }',
-      'function foo() { return 1; }',
-      'let p = 1, q = 2;',
-      'var v = 3;',
-      'console.log(1);',
-    ];
-    for (const input of inputs) {
-      const rewritten = await rewriteTopLevelDeclarationsForSession(input);
-      expect(parses(rewritten), input).toBe(parses(input));
-    }
-  });
-
-  // A destructuring default with a side effect must run once.
-  // The hoist reads the BOUND name (`a`), never re-invokes the default,
-  // so the delta capture has no double-evaluation hazard.
-  it('hoists a destructuring default by binding name, not re-eval', async () => {
-    const out = await rewriteTopLevelDeclarationsForSession(
-      'const { a = sideEffect() } = obj;'
-    );
-    expect(out).toContain('_sessionDelta.a = a');
-    // The default expression is never duplicated into the capture.
-    expect(out).not.toContain('_sessionDelta.a = sideEffect()');
-    expect(out.match(/sideEffect\(\)/gu) ?? []).toHaveLength(1);
+describe('collectTopLevelDeclarations', () => {
+  it.each([
+    ['const x = 1;', { x: true }],
+    ['let p = 1, q;', { p: false, q: false }],
+    ['  var v = 3;', { v: false }],
+    ['using res = open();', { res: true }],
+    ['function foo() {}\nasync function bar() {}\nclass Greeter {}', { foo: false, bar: false, Greeter: false }],
+    ['const { a, b: c, d = sideEffect(), ...rest } = obj;', { a: true, c: true, d: true, rest: true }],
+    ['const [x, , y] = arr;', { x: true, y: true }],
+    ['if (true) {\n  const nested = 1;\n}\nfor (const i of []) {}', {}],
+    ['console.log(1 + 2);', {}],
+    ['const broken = {', {}],
+  ])('reads the names of %j', (source, expected) => {
+    expect(Object.fromEntries(collectTopLevelDeclarations(source))).toEqual(expected);
   });
 });
 
 describe('composeNotebookCellSource', () => {
-  it('emits pull-in `const KEY = <JSON>;` lines for every sandbox key', async () => {
-    const composed = await composeNotebookCellSource('console.log(x);', {
-      x: 21,
-    });
-    expect(composed).toContain('const x = 21;');
+  it('binds every sandbox key, constant only when it was declared so', async () => {
+    const composed = await composeNotebookCellSource('console.log(x);', { x: 21, y: 2 }, new Set(['x']));
+    expect(composed).toContain('const x = __lingua_inputs.x;');
+    expect(composed).toContain('let y = __lingua_inputs.y;');
   });
 
   it('skips sandbox keys that are not valid identifiers', async () => {
@@ -284,8 +153,8 @@ describe('composeNotebookCellSource', () => {
       'not valid': 1,
       ok: 2,
     });
-    expect(composed).toContain('const ok = 2;');
-    expect(composed).not.toContain("'not valid'");
+    expect(composed).toContain('let ok = __lingua_inputs.ok;');
+    expect(composed).not.toContain('not valid');
   });
 
   it('wraps the user source in an async IIFE that returns sessionDelta', async () => {
@@ -301,17 +170,17 @@ describe('composeNotebookCellSource', () => {
       sandbox[`k${i}`] = i;
     }
     const composed = await composeNotebookCellSource('void 0;', sandbox);
-    expect(composed).not.toContain(`const k${MAX_NOTEBOOK_SANDBOX_KEYS + 1} =`);
+    expect(composed).not.toContain(`let k${MAX_NOTEBOOK_SANDBOX_KEYS} =`);
   });
 
   it('re-running a cell that re-declares a sandbox key does not throw (regression)', async () => {
     // First run put `x` in the sandbox; the second run of the SAME cell
-    // must not inject `const x = 1;` next to the user's `let x = 1` —
+    // must not bind `x` again next to the user's `let x = 1` —
     // that was a guaranteed `Identifier 'x' has already been declared`
     // on every second Run.
     const source = 'let x = 1;';
     const composed = await composeNotebookCellSource(source, { x: 1 });
-    expect(composed).not.toContain('const x = 1;');
+    expect(composed).not.toContain('let x = __lingua_inputs');
     const AsyncFunction = Object.getPrototypeOf(async function () {})
       .constructor as new (body: string) => () => Promise<{
       sessionDelta: Record<string, unknown>;
@@ -326,14 +195,14 @@ describe('composeNotebookCellSource', () => {
       z: 3,
     });
     // `y` is declared by the cell → no pull-in; `z` still flows in.
-    expect(composed).not.toContain('const y = 1;');
-    expect(composed).toContain('const z = 3;');
+    expect(composed).not.toContain('let y = __lingua_inputs');
+    expect(composed).toContain('let z = __lingua_inputs.z;');
     const AsyncFunction = Object.getPrototypeOf(async function () {})
-      .constructor as new (body: string) => () => Promise<{
+      .constructor as new (...args: string[]) => (inputs: unknown) => Promise<{
       sessionDelta: Record<string, unknown>;
     }>;
-    const result = await new AsyncFunction(composed)();
-    expect(result.sessionDelta).toMatchObject({ y: 2 });
+    const result = await new AsyncFunction('__lingua_inputs', composed)({ y: 1, z: 3 });
+    expect(result.sessionDelta).toEqual({ y: 2 });
   });
 
   it('skips pull-ins for cell-declared functions, classes, and destructured bindings', async () => {
@@ -351,12 +220,12 @@ describe('composeNotebookCellSource', () => {
       pending: 'stale',
       keep: 'fresh',
     });
-    expect(composed).not.toContain('const fn = "stale";');
-    expect(composed).not.toContain('const Klass = "stale";');
-    expect(composed).not.toContain('const a = "stale";');
-    expect(composed).not.toContain('const rest = "stale";');
-    expect(composed).not.toContain('const pending = "stale";');
-    expect(composed).toContain('const keep = "fresh";');
+    expect(composed).not.toContain('let fn = __lingua_inputs');
+    expect(composed).not.toContain('let Klass = __lingua_inputs');
+    expect(composed).not.toContain('let a = __lingua_inputs');
+    expect(composed).not.toContain('let rest = __lingua_inputs');
+    expect(composed).not.toContain('let pending = __lingua_inputs');
+    expect(composed).toContain('let keep = __lingua_inputs.keep;');
   });
 });
 
@@ -719,8 +588,8 @@ describe('runNotebookCell + session manager', () => {
       language: 'javascript',
       source: 'console.log(secret);',
     });
-    const composedForSecond = String(mockExecute.mock.calls[1]?.[1] ?? '');
-    expect(composedForSecond).toContain('const secret = 7;');
+    expect(mockExecute.mock.calls[1]?.[1]).toContain('const secret = __lingua_inputs.secret;');
+    expect(mockExecute.mock.calls[1]?.[2]).toMatchObject({ structuredInputs: { secret: 7 } });
   });
 
   it('shares JS declarations within one notebook but not a different tab', async () => {
@@ -748,8 +617,9 @@ describe('runNotebookCell + session manager', () => {
     await runNotebookCell({ tabId: 'tab-b', language: 'javascript', source: 'const other = 1;' });
     await runNotebookCell({ tabId: 'tab-a', language: 'javascript', source: 'console.log(secret);' });
 
-    expect(String(mockExecute.mock.calls[1]?.[1])).not.toContain('const secret = 7;');
-    expect(String(mockExecute.mock.calls[2]?.[1])).toContain('const secret = 7;');
+    expect(mockExecute.mock.calls[1]?.[2]).toMatchObject({ structuredInputs: {} });
+    expect(mockExecute.mock.calls[1]?.[2].structuredInputs).not.toHaveProperty('secret');
+    expect(mockExecute.mock.calls[2]?.[2]).toMatchObject({ structuredInputs: { secret: 7 } });
     expect(getNotebookSessionKeys('tab-a')).toEqual(['secret']);
     expect(getNotebookSessionKeys('tab-b')).toEqual(['other']);
   });
@@ -849,9 +719,9 @@ describe('runNotebookCell + session manager', () => {
       [3, 'output', 'before'],
       [5, 'error', 'TypeError'],
     ]);
-    // A cell that threw declares nothing for the cells below.
+    // What the cell made before the throw is still there for the cells below.
     expect(result.outcome.producedKeys).toEqual([]);
-    expect(getNotebookSessionKeys('tab-throw')).toEqual([]);
+    expect(getNotebookSessionKeys('tab-throw')).toEqual(['prices', 'gone']);
   });
 
   it('settles to an error outcome if runner execution rejects', async () => {
@@ -1193,10 +1063,9 @@ describe('per-line answers', () => {
     const cell = 'const a = 1\nlet b = 2; // note\nfunction f() {}\nvar later;';
     const program = await composeNotebookCellProgram(cell, { prior: 3 });
     const lines = program.source.split('\n');
-    expect(lines[program.userStartLine - 1]).toMatch(/^const a = 1;try \{ _sessionDelta\.a = a;/);
-    expect(lines[program.userStartLine]).toMatch(/^let b = 2;;try .*\/\/ note$/);
-    expect(lines[program.userStartLine + 2]).toBe('var later;');
-    expect(lines[program.userStartLine - 2]).toBe('  const prior = 3;');
+    const start = program.userStartLine - 1;
+    expect(lines.slice(start, start + 4)).toEqual(cell.split('\n'));
+    expect(lines).toContain('  let prior = __lingua_inputs.prior;');
   });
 
   it('runs a JavaScript cell and answers expressions and console lines on their lines', async () => {
@@ -1386,5 +1255,155 @@ describe('per-line answers', () => {
     expect(result.outcome.answers).toEqual([
       { line: 2, kind: 'error', text: 'Parser Error: syntax error at "FRM"' },
     ]);
+  });
+});
+
+describe('shared state across JS and TS cells', () => {
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
+    ...args: string[]
+  ) => (inputs: unknown) => Promise<unknown>;
+  let failWhole = false;
+
+  beforeEach(() => {
+    failWhole = false;
+    resetNotebookSessionsForTests();
+    mockExecute.mockReset();
+    // Values cross to the worker and back by structured clone, as postMessage does.
+    mockExecute.mockImplementation(
+      async (_language: string, code: string, context: { structuredInputs?: unknown }) => ({
+        stdout: [],
+        stderr: [],
+        executionTime: 1,
+        structuredResult: failWhole
+          ? undefined
+          : safeJsWorkerStructuredResult(
+              await new AsyncFunction('__lingua_inputs', `${code}\n//# sourceURL=${JS_WORKER_USER_SOURCE}`)(
+                structuredClone(context.structuredInputs)
+              )
+            ),
+      })
+    );
+  });
+  afterEach(() => {
+    resetNotebookSessionsForTests();
+    mockExecute.mockReset();
+  });
+
+  async function run(source: string, language: NotebookCellLanguage = 'javascript') {
+    const result = await runNotebookCell({ tabId: 'tab-live', language, source });
+    if (!result.ok) throw new Error(result.reason);
+    return result.outcome;
+  }
+  const shared = () => getNotebookSessionSnapshotForTests('tab-live');
+
+  it('passes on the value a variable has when the cell ends', async () => {
+    const outcome = await run(
+      'let total = 0;\nfor (const x of [1, 2, 3]) total += x;\nconst list = [1];\nlist.push(2);'
+    );
+    expect(outcome.producedKeys).toEqual(['total', 'list']);
+    expect(shared()).toEqual({ total: 6, list: [1, 2] });
+  });
+
+  it('keeps what a later cell reassigns or mutates', async () => {
+    await run('let n = 0;\nconst list = [1];\nconst alias = list;');
+    const outcome = await run('n += 1;\nalias.push(2);');
+    expect(outcome.status).toBe('ok');
+    expect(shared()).toEqual({ n: 1, list: [1, 2], alias: [1, 2] });
+  });
+
+  it('refuses to reassign an inherited const until a cell declares it with let', async () => {
+    await run('const c = 1;');
+    expect((await run('c = 2;')).errorMessage).toMatch(/constant/i);
+    await run('let c = 2;');
+    expect((await run('c = 3;')).status).toBe('ok');
+    expect(shared()).toEqual({ c: 3 });
+  });
+
+  it('lets a cell reassign SQL rows bound over an earlier const', async () => {
+    await run('const rows = [];');
+    mockExecuteQuery.mockResolvedValueOnce(sqlOutcome({ rows: [{ id: 1 }], rowCount: 1 }));
+    await runNotebookCell({ tabId: 'tab-live', language: 'sql', source: 'SELECT 1 AS id;', outputVar: 'rows' });
+    expect((await run('rows = rows.length;')).status).toBe('ok');
+    expect(shared()).toEqual({ rows: 1 });
+  });
+
+  it('keeps the state a cell reached before it threw, and nothing after', async () => {
+    await run('let early = 1;\nlet late = 1;\nvar hoisted = 1;');
+    const outcome = await run(
+      'early = 2;\nconst made = 3;\nthrow new Error("boom");\nconst late = 9;\nvar hoisted = 9;'
+    );
+    expect(outcome).toMatchObject({ status: 'error', errorMessage: 'boom', producedKeys: [] });
+    expect(shared()).toEqual({ early: 2, made: 3, late: 1, hoisted: 1 });
+    // The `const late` that never ran does not freeze the earlier `let`.
+    expect((await run('late += 1;')).status).toBe('ok');
+  });
+
+  it('keeps a declaration the cell never reached in step with what it changed', async () => {
+    await run('let list = [1];\nconst alias = list;');
+    await run('alias.push(2);\nnull.x;\nconst list = [];');
+    expect(shared()).toEqual({ list: [1, 2], alias: [1, 2] });
+    await run('alias.push(3);\nlist = [...list, 4];');
+    expect(shared()).toEqual({ list: [1, 2, 3, 4], alias: [1, 2, 3] });
+  });
+
+  it('drops a variable that now holds something it cannot share', async () => {
+    await run('let handler = 1;\nconst rows = [1];\nconst again = 1;');
+    await run('handler = () => 2;\nconst rows = Promise.resolve([2]);');
+    expect(shared()).toEqual({ again: 1 });
+    // Even when the cell throws after making it.
+    await run('const again = () => 2;\nthrow new Error("late");');
+    expect(shared()).toEqual({});
+  });
+
+  it('keeps an array an earlier cell shared after a push it cannot copy', async () => {
+    await run('const links = [{ id: 1 }];');
+    await run('links.push(new URL("https://a.dev/"));');
+    expect(shared()).toEqual({ links: [{ id: 1 }, null] });
+  });
+
+  it('keeps what a cell changed before a top-level return', async () => {
+    await run('let n = 0;');
+    const outcome = await run('n += 1;\nconst done = true;\nif (done) return;\nn = 9;');
+    expect(outcome.producedKeys).toEqual(['done']);
+    expect(shared()).toEqual({ n: 1, done: true });
+  });
+
+  it('keeps the earlier values when a run returns no structured result', async () => {
+    await run('let n = 1;');
+    failWhole = true;
+    await run('n += 1;');
+    expect(shared()).toEqual({ n: 1 });
+  });
+
+  it('keeps Date, Map, Set, NaN and BigInt beside a class and its instance', async () => {
+    await run(
+      [
+        'class Point { constructor(x) { this.x = x; } }',
+        'const point = new Point(1);',
+        'const when = new Date(0);',
+        'const map = new Map([["k", new Set([1])]]);',
+        'const missing = NaN;',
+        'const big = 10n;',
+      ].join('\n')
+    );
+    const outcome = await run(
+      'console.log(point.x, when.getTime(), map.get("k").has(1), Number.isNaN(missing), String(big * 2n));'
+    );
+    expect(outcome.stdout).toEqual(['1 0 true true 20']);
+  });
+
+  it('shares TypeScript enums and namespaces, and re-runs the cell that made them', async () => {
+    const source = 'enum Status { Ready = 1 }\nnamespace Config { export const retries = 3; }';
+    await run(source, 'typescript');
+    expect((await run(source, 'typescript')).status).toBe('ok');
+    expect((await run('console.log(Status.Ready, Config.retries);')).stdout).toEqual(['1 3']);
+  });
+
+  it('drops the oldest name, not one the cell just set, when the sandbox is full', async () => {
+    const names = Array.from({ length: MAX_NOTEBOOK_SANDBOX_KEYS }, (_, index) => `k${index}`);
+    await run(`let ${names.map(name => `${name} = 0`).join(', ')};`);
+    await run('let k0 = 5;\nconst fresh = 1;');
+    expect(getNotebookSessionKeys('tab-live')).toEqual([...names.slice(2), 'k0', 'fresh']);
+    expect(shared()).toMatchObject({ k0: 5 });
   });
 });

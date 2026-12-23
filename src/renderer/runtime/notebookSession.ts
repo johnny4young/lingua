@@ -1,52 +1,16 @@
 /**
- * Runner-owned notebook session manager.
+ * Runner-owned notebook session manager: a per-tab sandbox lets cell N use what
+ * cells 1..N-1 made without a raw `globalThis.eval()`, which would bypass the
+ * runner's instrumentation, timeout, debugger, console and stop contracts.
  *
- * Per-tab session that keeps a long-lived sandbox object so cell N
- * can read variables declared in cells 1..N-1 WITHOUT polluting
- * the worker's `globalThis`. The 2026-05-20 research triage
- * explicitly rejected raw `globalThis.eval()`
- * because it would bypass the runner instrumentation, timeout,
- * debugger, console, and stop contracts that already exist.
- *
- * Architecture (JSON-serializable sandbox delta):
- *
- *   1. The session manager allocates one `NotebookSessionState` per
- *      `tabId`. The state holds a JSON-serializable sandbox object
- *      (string → primitive/object/array map) + in-flight flag.
- *   2. Each cell run composes a JavaScript source via
- *      `composeNotebookCellSource` that:
- *      - Wraps the user's cell code in `(async () => { ... })()`.
- *      - Pre-injects `const NAME = <JSON literal>;` for every
- *        existing sandbox key at the top of the body, so cell N
- *        reads of cell 1's declarations resolve naturally.
- *      - After the user's source, captures top-level
- *        `const`/`let`/`function` declarations into a
- *        `_sessionDelta` object (regex rewriter).
- *      - Captures `console.log` / `.error` into stdout / stderr
- *        buffers.
- *      - Resolves to `{ stdout, stderr, sessionDelta }`.
- *   3. The renderer reads `result.structuredResult.sessionDelta` and
- *      merges it into the per-tab sandbox. The run sets
- *      `captureStructuredResult` so the worker forwards the live
- *      `{ stdout, stderr, sessionDelta }` object via the postMessage
- *      structured clone — NOT `result.result`, which is a display string
- *      the worker truncates at MAX_RESULT_BYTES (that truncation silently
- *      dropped the cross-cell delta). JSON-only
- *      round-trip is still the sandbox contract: primitives + plain
- *      objects + arrays survive; functions / class instances / Promises /
- *      Maps / Sets do NOT. A later work promotes to a per-tab worker
- *      instance with a real shared `globalThis` so non-serializable
- *      values persist.
- *   4. Tab close + language change call `dispose(tabId)` which
- *      drops the sandbox object so the next session for the same
- *      tab id starts clean.
- *
- * The composed source runs through `runnerManager.execute` with the
- * existing JS / TS worker pipeline — so all timeout
- * presets + hardening apply unchanged.
+ * Sandbox values reach the worker as `__lingua_inputs` and come back in
+ * `structuredResult`, read in `finally` so a throw keeps them. Both ways are a
+ * structured clone: dates, Maps, Sets and BigInt survive, class instances
+ * become plain objects, functions and Promises do not cross. `result.result` is
+ * a display string the worker truncates, so nothing is read from it.
  */
 
-// acorn parses the cell body for the cross-cell rewriter. Static import
+// acorn reads the names a cell body declares. Static import
 // on purpose: the renderer already ships acorn for the debugger and the
 // dependency detector, so the notebook chunk reaches it for free. It
 // replaces a lazy `import('typescript')` that pulled the ~0.9 MB gzip
@@ -263,6 +227,8 @@ export function serializeRowsWithinCap(rows: Array<Record<string, unknown>>): {
 // Composed-source helpers
 // ---------------------------------------------------------------------------
 
+const SANDBOX_KEY_RE = /^[A-Za-z_$][\w$]*$/;
+
 /**
  * Parse a cell body.
  *
@@ -323,13 +289,13 @@ export type NotebookTranspileResult =
  * whose sandbox has no React runtime wants. No `format` is set, so the
  * output keeps the input's module shape the way `module: Preserve`
  * did. `enum` / `namespace` still emit a serializable runtime value
- * that the cross-cell rewriter captures — the reason strip-only
+ * that later cells can read — the reason strip-only
  * transpilers were rejected for this path.
  *
  * esbuild does NOT type-check; the reported errors are parser-level
  * syntax errors only. We surface the first one and
  * leave a clean cell unchanged. The emitted JS then flows through the
- * existing rewriter + `composeNotebookCellSource` untouched, so a TS
+ * `composeNotebookCellSource` untouched, so a TS
  * cell shares declarations cross-cell exactly like a JS cell.
  */
 export async function transpileTypescriptCell(
@@ -363,122 +329,24 @@ export async function transpileTypescriptCell(
 }
 
 /**
- * Rewrite top-level declarations to ALSO assign their
- * bindings onto the local `_sessionDelta` object so the post-run capture
- * step shares them with later cells. ONLY top-level statements are
- * rewritten — declarations nested inside `if` / `for` / functions stay
- * local + invisible to subsequent cells, exactly as before.
- *
- * This replaces the implementation column-zero regex with an AST walk,
- * which robustly handles the cases the regex could not: object/array
- * destructuring (incl. rest, renamed, defaults, holes), multi-line
- * declarations, `var`, and `class Name {}` — all now shared across
- * cells.
- *
- * The rewrite preserves source ordering and never deletes user code: it
- * splices `try { _sessionDelta.NAME = NAME; } catch {}` in after each
- * top-level declaration's end, so the original binding still resolves
- * normally inside the SAME cell. Functions / classes are not
- * JSON-serializable, so their delta assignment is dropped by
- * `extractSerializableDelta`; the in-cell binding is unaffected.
- *
- * A parse failure (invalid JS) returns the source unchanged — the run
- * pipeline surfaces the syntax error as it does today.
- *
- * Still async: the only caller (`composeNotebookCellSource`) already
- * runs inside the async `runNotebookCell` path, and keeping the
- * signature confines this change to the parser.
+ * The names a cell's TOP-LEVEL statements declare, each with whether it is
+ * constant. Declarations nested inside `if` / `for` / functions stay local to
+ * the cell. A parse failure returns no names: the run surfaces the syntax error.
  */
-export async function rewriteTopLevelDeclarationsForSession(
-  source: string
-): Promise<string> {
-  // Do not splice into broken input: the user's original syntax error is
-  // clearer than a secondary error from a best-effort insert.
-  const program = parseCellBody(source);
-  if (program === null) return source;
-  // One insertion per top-level declaration: its source end offset + the
-  // names it binds. Uninitialized top-level variables are deferred to
-  // end-of-cell because a transpiled `namespace` lowers to
-  // `var Name; ((Name) => { ... })(Name || (Name = {}));`; capturing
-  // immediately after `var Name;` would snapshot `undefined` and drop
-  // the serializable object that construct creates.
-  const inserts: Array<{ end: number; names: string[] }> = [];
-  const deferredVariableNames: string[] = [];
-  for (const statement of program.body) {
-    const names: string[] = [];
+export function collectTopLevelDeclarations(source: string): ReadonlyMap<string, boolean> {
+  const declared = new Map<string, boolean>();
+  for (const statement of parseCellBody(source)?.body ?? []) {
     if (statement.type === 'VariableDeclaration') {
+      const isConstant = statement.kind !== 'let' && statement.kind !== 'var';
       for (const declaration of statement.declarations) {
-        const declarationNames: string[] = [];
-        forEachPatternName(declaration.id, (name) => declarationNames.push(name));
-        if (declaration.init === null || declaration.init === undefined) {
-          deferredVariableNames.push(...declarationNames);
-        } else {
-          names.push(...declarationNames);
-        }
+        forEachPatternName(declaration.id, (name) => declared.set(name, isConstant));
       }
     } else if (
       (statement.type === 'FunctionDeclaration' ||
         statement.type === 'ClassDeclaration') &&
       statement.id !== null
     ) {
-      names.push(statement.id.name);
-    }
-    if (names.length > 0) {
-      inserts.push({ end: statement.end, names });
-    }
-  }
-  if (deferredVariableNames.length > 0) {
-    inserts.push({ end: source.length, names: deferredVariableNames });
-  }
-  if (inserts.length === 0) return source;
-  // Splice descending so earlier end offsets stay valid as we insert.
-  let out = source;
-  for (let i = inserts.length - 1; i >= 0; i -= 1) {
-    const insert = inserts[i]!;
-    const assignments = insert.names
-      .map(
-        (name) =>
-          `try { _sessionDelta.${name} = ${name}; } catch { /* non-serializable */ }`
-      )
-      .join(' ');
-    // On the declaration's line so the cell keeps its line numbers; the
-    // end-of-cell capture gets its own line since the cell may end in a comment.
-    out =
-      insert.end === source.length
-        ? `${out.slice(0, insert.end)}\n${assignments}${out.slice(insert.end)}`
-        : `${out.slice(0, insert.end)};${assignments}${out.slice(insert.end)}`;
-  }
-  return out;
-}
-
-/**
- * Collect the names a cell's TOP-LEVEL statements declare (variables —
- * initialized or not — plus function and class declarations). Used by
- * `composeNotebookCellSource` to skip sandbox pull-ins the cell itself
- * re-declares: the pull-in `const NAME = …;` lands in the SAME block as
- * the user's source, so without this exclusion re-running `let x = 1`
- * after `x` entered the sandbox throws
- * `SyntaxError: Identifier 'x' has already been declared` on the second
- * run of every cell. Parse failures return an empty set — the run
- * pipeline surfaces the user's syntax error on execution.
- */
-export async function collectTopLevelDeclaredNames(
-  source: string
-): Promise<ReadonlySet<string>> {
-  const declared = new Set<string>();
-  const program = parseCellBody(source);
-  if (program === null) return declared;
-  for (const statement of program.body) {
-    if (statement.type === 'VariableDeclaration') {
-      for (const declaration of statement.declarations) {
-        forEachPatternName(declaration.id, (name) => declared.add(name));
-      }
-    } else if (
-      (statement.type === 'FunctionDeclaration' ||
-        statement.type === 'ClassDeclaration') &&
-      statement.id !== null
-    ) {
-      declared.add(statement.id.name);
+      declared.set(statement.id.name, false);
     }
   }
   return declared;
@@ -489,27 +357,26 @@ export async function collectTopLevelDeclaredNames(
  * BODY of an `AsyncFunction` invoked by the JS worker
  * (`new AsyncFunction(...)(...)`).
  *
- * Cell-N reads of cell-1's declarations resolve via the pull-in
- * step at the top of the composed body: every existing sandbox key
- * is injected as `const KEY = <JSON literal>;`. Keys the cell itself
- * re-declares at top level are skipped — the user's declaration wins
- * (and injecting both would be a SyntaxError, see
- * `collectTopLevelDeclaredNames`). After the user's source runs, the
- * rewriter's `_sessionDelta` object is returned and merged into the
- * per-tab sandbox by the renderer.
+ * Every existing sandbox key is bound at the top of the composed body,
+ * except the ones the cell re-declares: both in one block would be a
+ * SyntaxError, and the user's declaration wins.
  */
 export async function composeNotebookCellSource(
   userSource: string,
-  sandbox: Readonly<Record<string, unknown>>
+  sandbox: Readonly<Record<string, unknown>>,
+  constKeys: ReadonlySet<string> = new Set()
 ): Promise<string> {
-  return (await composeNotebookCellProgram(userSource, sandbox)).source;
+  return (await composeNotebookCellProgram(userSource, sandbox, constKeys)).source;
 }
-
 
 export interface NotebookCellProgram {
   readonly source: string;
   /** 1-based line of the composed source where the cell's first line sits. */
   readonly userStartLine: number;
+  /** Top-level names the cell declares, each with whether it is constant. */
+  readonly declared: ReadonlyMap<string, boolean>;
+  /** Sandbox names bound for the cell and read back when it ends. */
+  readonly inheritedKeys: ReadonlyArray<string>;
 }
 
 /**
@@ -519,35 +386,26 @@ export interface NotebookCellProgram {
  */
 export async function composeNotebookCellProgram(
   userSource: string,
-  sandbox: Readonly<Record<string, unknown>>
+  sandbox: Readonly<Record<string, unknown>>,
+  constKeys: ReadonlySet<string> = new Set()
 ): Promise<NotebookCellProgram> {
-  const rewritten = await rewriteTopLevelDeclarationsForSession(userSource);
-  const declaredInCell = await collectTopLevelDeclaredNames(userSource);
-  // Pull-ins: emit `const KEY = <JSON literal>;` for every existing
-  // sandbox key. Each key is a `[A-Za-z_$][\w$]*` slug (rewriter only
-  // accepts these). JSON.stringify the value so primitives + plain
-  // objects + arrays round-trip cleanly.
-  const pullInLines: string[] = [];
-  const seen = new Set<string>();
-  for (const key of Object.keys(sandbox)) {
-    if (!/^[A-Za-z_$][\w$]*$/.test(key)) continue;
-    if (declaredInCell.has(key)) continue;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    if (seen.size > MAX_NOTEBOOK_SANDBOX_KEYS) break;
-    let literal: string;
-    try {
-      literal = JSON.stringify(sandbox[key]);
-    } catch {
-      continue;
-    }
-    if (literal === undefined) continue;
-    pullInLines.push(`  const ${key} = ${literal};`);
-  }
+  const declared = collectTopLevelDeclarations(userSource);
+  const inheritedKeys = Object.keys(sandbox)
+    .filter((key) => SANDBOX_KEY_RE.test(key) && !declared.has(key))
+    .slice(0, MAX_NOTEBOOK_SANDBOX_KEYS);
+  // The third entry is the earlier value, for a declaration the cell never reached.
+  const declaredReaders = [...declared.keys()].map((name) =>
+    Object.hasOwn(sandbox, name)
+      ? `["${name}", () => ${name}, () => __lingua_inputs.${name}]`
+      : `["${name}", () => ${name}]`
+  );
   const head = [
     'return (async () => {',
     '  "use strict";',
     '  const _sessionDelta = {};',
+    '  let __notebook_declared = [];',
+    '  const __notebook_read = [];',
+    '  let __notebook_inherited = () => ({});',
     '  const __notebook_console_buffer_stdout = [];',
     '  const __notebook_console_buffer_stderr = [];',
     '  const __notebook_console_lines_stdout = [];',
@@ -623,32 +481,48 @@ export async function composeNotebookCellProgram(
     '    __notebook_original_error(...args);',
     '  };',
     '  try {',
-    ...pullInLines
+    ...inheritedKeys.map(
+      (key) => `  ${constKeys.has(key) ? 'const' : 'let'} ${key} = __lingua_inputs.${key};`
+    ),
+    `  __notebook_inherited = () => ({ ${inheritedKeys.join(', ')} });`,
+    // A name the cell never reached throws (TDZ) when it is read at the end.
+    `  __notebook_declared = [${declaredReaders.join(', ')}];`
   );
   const userStartLine = head.length + 1;
   // The catch reads its own line from the stack on the line after `catch`.
-  const describeLine = userStartLine + rewritten.split('\n').length + 1;
+  const describeLine = userStartLine + userSource.split('\n').length + 1;
   const source = [
     ...head,
-    rewritten,
+    userSource,
     '  } catch (__notebook_error) {',
     `    __notebook_thrown = __notebook_describe_error(__notebook_error, new Error().stack, ${describeLine});`,
     '  } finally {',
     '    console.log = __notebook_original_log;',
     '    console.error = __notebook_original_error;',
+    '    const inherited = __notebook_inherited();',
+    '    for (const [name, read, readEarlier] of __notebook_declared) {',
+    '      let value;',
+    '      let reached = true;',
+    // Never initialized: the read throws, or a `var` the throw skipped is undefined.
+    '      try { value = read(); } catch { reached = false; }',
+    '      if (value === undefined && __notebook_thrown !== null) reached = false;',
+    '      if (reached) _sessionDelta[name] = value;',
+    '      else if (readEarlier) inherited[name] = readEarlier();',
+    '      else continue;',
+    '      __notebook_read.push(name);',
+    '    }',
+    // Inside `finally`, so a `return` in the cell cannot skip it.
+    '    return { stdout: __notebook_console_buffer_stdout, stderr: __notebook_console_buffer_stderr, stdoutLines: __notebook_console_lines_stdout, stderrLines: __notebook_console_lines_stderr, answers: __notebook_answers, inherited, sessionDelta: _sessionDelta, declaredRead: __notebook_read, thrown: __notebook_thrown };',
     '  }',
-    '  return { stdout: __notebook_console_buffer_stdout, stderr: __notebook_console_buffer_stderr, stdoutLines: __notebook_console_lines_stdout, stderrLines: __notebook_console_lines_stderr, answers: __notebook_answers, sessionDelta: _sessionDelta, thrown: __notebook_thrown };',
     '})();',
   ].join('\n');
-  return { source, userStartLine };
+  return { source, userStartLine, declared, inheritedKeys };
 }
 
 /**
- * Filter a raw sessionDelta to JSON-serializable entries only. The
- * composed source's `try { _sessionDelta.NAME = NAME; } catch` block
- * swallows the throw on non-assignable values, but a stray Function
- * or Map could still land in the delta if its property descriptors
- * happen to allow it. We post-filter here for defense in depth.
+ * Filter a raw delta to valid sandbox names, capped. The worker's structured
+ * clone already left out what cannot be shared; functions are refused again
+ * because the next run could not post them.
  */
 export function extractSerializableDelta(
   raw: unknown
@@ -656,21 +530,14 @@ export function extractSerializableDelta(
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     return {};
   }
-  const safe: Record<string, unknown> = {};
-  let count = 0;
-  for (const [key, value] of Object.entries(raw)) {
-    if (!/^[A-Za-z_$][\w$]*$/.test(key)) continue;
-    try {
-      const literal = JSON.stringify(value);
-      if (literal === undefined) continue;
-      safe[key] = JSON.parse(literal);
-      count += 1;
-      if (count >= MAX_NOTEBOOK_SANDBOX_KEYS) break;
-    } catch {
-      continue;
-    }
-  }
-  return safe;
+  return Object.fromEntries(
+    Object.entries(raw)
+      .filter(
+        ([key, value]) =>
+          SANDBOX_KEY_RE.test(key) && typeof value !== 'function' && typeof value !== 'symbol'
+      )
+      .slice(0, MAX_NOTEBOOK_SANDBOX_KEYS)
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -678,9 +545,10 @@ export function extractSerializableDelta(
 // ---------------------------------------------------------------------------
 
 interface NotebookSessionState {
-  /** JSON-serializable sandbox object. Keys are top-level declaration
-   * names captured by the rewriter; values are JSON-round-trippable. */
+  /** Top-level names earlier cells made, with structured-cloneable values. */
   sandbox: Record<string, unknown>;
+  /** Sandbox names declared constant, so reassigning one still throws. */
+  constKeys: Set<string>;
   /** SQL `outputVar` bindings queued to sync into this tab's Python `scopeId` before the next Python run. */
   pendingPythonSqlVars: Record<string, Array<Record<string, unknown>>>;
   /** Old SQL `outputVar` names queued to `del` from Python `scopeId` when renamed or cleared. */
@@ -706,6 +574,7 @@ function getOrCreateSession(tabId: string): NotebookSessionState {
   if (!state) {
     state = {
       sandbox: {},
+      constKeys: new Set(),
       pendingPythonSqlVars: {},
       pendingPythonDeletes: new Set(),
       cellSqlOutputVars: {},
@@ -729,8 +598,7 @@ export interface NotebookCellRunOutcome {
   readonly sandboxKeyCount: number;
   /**
    * The top-level declaration names this cell PRODUCED
-   * (`Object.keys(safeDelta)`), i.e. the new sandbox keys the merge
-   * added on the ok path. Surfaced as the `→ name` variable-flow chip
+   * for later cells on the ok path. Surfaced as the `→ name` variable-flow chip
    * in the cell header. Empty on stopped / error / non-producing runs.
    * Additive only — this does NOT change the kernel merge behavior.
    */
@@ -890,6 +758,7 @@ export async function runNotebookCell(
           ...session.sandbox,
           [validOutputVar]: crossCellRows,
         });
+        session.constKeys.delete(validOutputVar);
         session.pendingPythonSqlVars[validOutputVar] = crossCellRows;
         session.pendingPythonDeletes.delete(validOutputVar);
         if (request.cellId) session.cellSqlOutputVars[request.cellId] = validOutputVar;
@@ -1027,7 +896,7 @@ export async function runNotebookCell(
       };
     }
     // TypeScript cells are type-stripped to JavaScript
-    // BEFORE the rewriter + compose, then run through the identical JS
+    // BEFORE compose, then run through the identical JS
     // pipeline. A transpile (syntax) error short-circuits to an `error`
     // outcome carrying the precise compiler message; JS cells
     // skip this hop entirely.
@@ -1062,7 +931,8 @@ export async function runNotebookCell(
     }
     const program = await composeNotebookCellProgram(
       instrumentJsAnswers(runnableSource),
-      session.sandbox
+      session.sandbox,
+      session.constKeys
     );
     // Answers arrive in lines of the JavaScript that ran; map them to the cell.
     const mapLine = createCellLineMapper(request.source, runnableSource, typescriptMap);
@@ -1078,6 +948,7 @@ export async function runNotebookCell(
       // `result.result` is a display string the worker truncates at
       // MAX_RESULT_BYTES, which silently dropped the cross-cell delta.
       captureStructuredResult: true,
+      structuredInputs: session.sandbox,
       ...(request.timeoutMs !== undefined ? { timeout: request.timeoutMs } : {}),
     });
     if (!isCurrentSession()) return { ok: false, reason: 'session-disposed' };
@@ -1120,15 +991,16 @@ export async function runNotebookCell(
     // `captureStructuredResult` on the run (NOT `result.result`, which is
     // a truncated display string). Fall back to the runner's own
     // stdout/stderr arrays when the structured value is missing (defensive
-    // — e.g. a non-cloneable return, which should never happen for the
-    // JSON-clean composed object).
+    // — the worker could not copy it).
     const composedResult = result.structuredResult;
     let composedStdout: string[] = [];
     let composedStderr: string[] = [];
     let stdoutLines: unknown[] = [];
     let stderrLines: unknown[] = [];
     let captures: NotebookJsAnswerCapture[] = [];
-    let sessionDelta: unknown = {};
+    let sessionDelta: Record<string, unknown> = {};
+    let inherited: Record<string, unknown> = {};
+    let readBack: unknown[] = [];
     let thrown: NotebookJsThrown | null = null;
     if (
       composedResult !== undefined &&
@@ -1146,7 +1018,11 @@ export async function runNotebookCell(
           .filter((entry): entry is string => typeof entry === 'string')
           .slice(0, MAX_NOTEBOOK_CELL_OUTPUTS);
       }
-      sessionDelta = obj.sessionDelta;
+      sessionDelta = extractSerializableDelta(obj.sessionDelta);
+      if (Array.isArray(obj.declaredRead)) {
+        inherited = extractSerializableDelta(obj.inherited);
+        readBack = [...program.inheritedKeys, ...obj.declaredRead];
+      }
       if (Array.isArray(obj.stdoutLines)) stdoutLines = obj.stdoutLines;
       if (Array.isArray(obj.stderrLines)) stderrLines = obj.stderrLines;
       captures = readJsAnswerCaptures(obj.answers);
@@ -1165,8 +1041,16 @@ export async function runNotebookCell(
       stderr: composedStderr.map((text, index) => ({ text, line: jsLine(stderrLines[index]) })),
       mapLine,
     };
+    // Every name the cell read back leaves first: one that did not arrive cannot
+    // be shared, and missing beats stale. The newest go last, for the cap.
+    const kept = { ...session.sandbox };
+    for (const name of readBack) delete kept[String(name)];
+    session.sandbox = enforceSandboxCap({ ...kept, ...inherited, ...sessionDelta });
+    for (const key of Object.keys(sessionDelta)) {
+      if (program.declared.get(key)) session.constKeys.add(key);
+      else session.constKeys.delete(key);
+    }
     if (thrown) {
-      // A throw keeps what ran before it on screen, and nothing it declared.
       return {
         ok: true,
         outcome: {
@@ -1180,14 +1064,6 @@ export async function runNotebookCell(
         },
       };
     }
-    // Merge the new top-level declarations into the per-tab sandbox.
-    // The filter pass drops any non-serializable values defensively.
-    const safeDelta = extractSerializableDelta(sessionDelta);
-    // Capture the produced keys BEFORE the cap merge so the
-    // variable-flow chip reflects exactly what this cell declared. The
-    // cap merge below can only ever drop OLDER keys, never these.
-    const producedKeys = Object.keys(safeDelta);
-    session.sandbox = enforceSandboxCap({ ...session.sandbox, ...safeDelta });
     return {
       ok: true,
       outcome: {
@@ -1195,7 +1071,7 @@ export async function runNotebookCell(
         stdout: composedStdout,
         stderr: composedStderr,
         sandboxKeyCount: Object.keys(session.sandbox).length,
-        producedKeys,
+        producedKeys: Object.keys(sessionDelta),
         answers: jsAnswers(answerInput),
       },
     };
