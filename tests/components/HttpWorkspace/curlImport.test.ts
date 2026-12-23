@@ -7,6 +7,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { tryParseCurl } from '../../../src/renderer/components/HttpWorkspace/curlImport';
+import { SHARED_CURL_PARITY_CASES } from '../../__fixtures__/curlCases';
 
 describe('tryParseCurl', () => {
   it('returns null on non-curl input', () => {
@@ -88,7 +89,12 @@ describe('tryParseCurl', () => {
   it('defaults method to POST when a body is present and no -X given', () => {
     const parsed = tryParseCurl(`curl -d 'raw=text' https://example.com/`);
     expect(parsed?.method).toBe('POST');
-    expect(parsed?.body?.kind).toBe('text');
+    expect(parsed?.body?.kind).toBe('form');
+    expect(parsed?.headers).toContainEqual({
+      name: 'Content-Type',
+      value: 'application/x-www-form-urlencoded',
+      enabled: true,
+    });
   });
 
   it('parses --data-binary text payloads without treating them as file uploads', () => {
@@ -98,6 +104,11 @@ describe('tryParseCurl', () => {
     expect(parsed?.method).toBe('POST');
     expect(parsed?.url).toBe('https://example.com/upload');
     expect(parsed?.body).toEqual({ kind: 'text', content: 'raw payload' });
+    expect(parsed?.headers).toContainEqual({
+      name: 'Content-Type',
+      value: 'application/x-www-form-urlencoded',
+      enabled: true,
+    });
   });
 
   it('preserves explicitly empty quoted data payloads', () => {
@@ -105,5 +116,24 @@ describe('tryParseCurl', () => {
     expect(parsed?.method).toBe('POST');
     expect(parsed?.url).toBe('https://example.com/empty');
     expect(parsed?.body).toEqual({ kind: 'text', content: '' });
+  });
+
+  it.each(SHARED_CURL_PARITY_CASES)('parity: $label', (testCase) => {
+    const parsed = tryParseCurl(testCase.input);
+    expect(parsed).not.toBeNull();
+    if (!parsed) return;
+    expect(parsed.url).toBe(testCase.expectedUrl);
+    expect(parsed.method).toBe(testCase.expectedMethod);
+    expect(parsed.body?.content ?? null).toBe(testCase.expectedBody);
+    if (testCase.expectedHttpContentType) {
+      expect(
+        parsed.headers.find((h) => h.name.toLowerCase() === 'content-type')?.value
+      ).toBe(testCase.expectedHttpContentType);
+    }
+    if (testCase.expectedUserAgent) {
+      expect(
+        parsed.headers.find((h) => h.name.toLowerCase() === 'user-agent')?.value
+      ).toBe(testCase.expectedUserAgent);
+    }
   });
 });

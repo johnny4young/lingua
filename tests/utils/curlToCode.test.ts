@@ -15,6 +15,7 @@ import {
   generateCode,
   parseCurlCommand,
 } from '../../src/renderer/utils/curlToCode';
+import { SHARED_CURL_PARITY_CASES } from '../__fixtures__/curlCases';
 
 describe('parseCurlCommand', () => {
   it('rejects empty input with the empty error key', () => {
@@ -399,4 +400,100 @@ describe('convertCurlToCode — 10-invocation acceptance fixture', () => {
       }
     });
   }
+});
+
+describe('parseCurlCommand — unified parity & edge cases', () => {
+  it.each(SHARED_CURL_PARITY_CASES)('$label', (testCase) => {
+    const result = parseCurlCommand(testCase.input);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.command.url).toBe(testCase.expectedUrl);
+    expect(result.command.method).toBe(testCase.expectedMethod);
+    expect(result.command.body).toBe(testCase.expectedBody);
+    if (testCase.expectedUserAgent) {
+      expect(result.command.userAgent).toBe(testCase.expectedUserAgent);
+    }
+    if (testCase.expectedFollowRedirects !== undefined) {
+      expect(result.command.followRedirects).toBe(testCase.expectedFollowRedirects);
+    }
+    if (testCase.expectedDroppedFlags) {
+      for (const flag of testCase.expectedDroppedFlags) {
+        expect(result.command.warnings.some((w) => w.includes(flag))).toBe(true);
+      }
+    }
+  });
+
+  it('rejects -d @body.json and --json @file with fileBodyUnsupported', () => {
+    expect(parseCurlCommand('curl -d @body.json https://a.b')).toMatchObject({
+      ok: false,
+      errorKey: 'utilities.tool.curlToCode.error.fileBodyUnsupported',
+    });
+    for (const flag of ['-T report.csv', '-F a=1']) {
+      expect(parseCurlCommand(`curl ${flag} https://a.b`)).toMatchObject({
+        ok: false,
+        errorKey: 'utilities.tool.curlToCode.error.fileBodyUnsupported',
+      });
+    }
+    expect(parseCurlCommand('curl --json @body.json https://a.b')).toMatchObject({
+      ok: false,
+      errorKey: 'utilities.tool.curlToCode.error.fileBodyUnsupported',
+    });
+  });
+
+  it('preserves non-standard -X methods for codegen', () => {
+    const result = parseCurlCommand('curl -X PROPFIND https://api.example.com/dav');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.command.method).toBe('PROPFIND');
+  });
+
+  it('decodes ANSI-C hex, unicode, octal, and NUL escapes', () => {
+    const result = parseCurlCommand("curl -d $'\\x41\\u0042\\U0001F600\\0\\t\\r\\n' https://a.b");
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.command.body).toBe('AB😀\0\t\r\n');
+
+    const octal = parseCurlCommand("curl -d $'\\101\\102\\12' https://a.b");
+    expect(octal.ok).toBe(true);
+    if (octal.ok) expect(octal.command.body).toBe('AB\n');
+  });
+
+  it('handles -G with #fragments, empty data, explicit -X, empty -X, and secret-bearing ignored flags', () => {
+    const hash = parseCurlCommand("curl -G 'https://a.b?page=1#top' -d q=hola");
+    expect(hash.ok).toBe(true);
+    if (hash.ok) {
+      expect(hash.command.url).toBe('https://a.b?page=1&q=hola#top');
+      expect(hash.command.body).toBeNull();
+    }
+
+    const del = parseCurlCommand('curl -G -X DELETE -d id=42 https://a.b');
+    expect(del.ok).toBe(true);
+    if (del.ok) {
+      expect(del.command.method).toBe('DELETE');
+      expect(del.command.url).toBe('https://a.b?id=42');
+    }
+
+    const emptyX = parseCurlCommand("curl -X '' https://a.b");
+    expect(emptyX.ok).toBe(true);
+    if (emptyX.ok) expect(emptyX.command.method).toBe('GET');
+
+    const secretFlag = parseCurlCommand(
+      "curl --pass my.cert.pass --proxy-header 'Proxy-Authorization: Bearer eyJ.eyJ.sig' https://a.b"
+    );
+    expect(secretFlag.ok).toBe(true);
+    if (secretFlag.ok) {
+      expect(secretFlag.command.url).toBe('https://a.b');
+      expect(secretFlag.command.warnings.join(' ')).not.toContain('my.cert.pass');
+      expect(secretFlag.command.warnings.join(' ')).not.toContain('eyJ.eyJ.sig');
+    }
+  });
+
+  it('never leaks attached secret values in ignored-flag warnings', () => {
+    const result = parseCurlCommand('curl --oauth2-bearer=TOP_SECRET https://a.b');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.command.warnings).toContain('Unknown flag ignored: --oauth2-bearer');
+    expect(result.command.warnings.join(' ')).not.toContain('TOP_SECRET');
+  });
 });

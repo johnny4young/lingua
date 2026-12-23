@@ -36,6 +36,24 @@ describe('detectPasteIntent — positive detection', () => {
     expect(intent?.kind).toBe('curl');
   });
 
+  it('detects uppercase CURL, line-continuation, and >50 KB cURL commands', () => {
+    expect(detectPasteIntent('CURL https://api.example.com/v1/users')?.kind).toBe('curl');
+    expect(detectPasteIntent('curl\\\n https://api.example.com/v1/users')?.kind).toBe('curl');
+    const largeCurl = `curl -d '${'a'.repeat(60 * 1024)}' https://api.example.com/large`;
+    expect(detectPasteIntent(largeCurl)?.kind).toBe('curl');
+  });
+
+  it('does not suggest Smart Paste import for file-body cURL commands', () => {
+    expect(detectPasteIntent('curl -d @body.json https://api.example.com/items')).toBeNull();
+    expect(detectPasteIntent('curl --data-binary @a.bin https://api.example.com/up')).toBeNull();
+  });
+
+  it('leaves prose and bodies over the stored-request cap as text', () => {
+    expect(detectPasteIntent('Curl is great for testing')?.kind).not.toBe('curl');
+    const oversized = `curl -d '${'x y '.repeat(300_000)}' https://a.b`;
+    expect(detectPasteIntent(oversized)?.kind).not.toBe('curl');
+  });
+
   it('detects a stack trace and parses the first frame', () => {
     const intent = detectPasteIntent(STACK_TRACE);
     expect(intent?.kind).toBe('stack-trace');

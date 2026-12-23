@@ -26,15 +26,18 @@ import type { editor as MonacoEditor, IRange } from 'monaco-editor';
 import { parseRunCapsule } from '../../shared/runCapsule';
 import {
   createBlankHttpRequest,
-  type HttpRequestBody,
-  type HttpRequestHeader,
   type HttpRequestV1,
 } from '../../shared/httpWorkspaceSchema';
-import { parseCurlCommand, type CurlCommand } from '../utils/curlToCode';
+import {
+  buildHttpRequestFromCurl,
+  type ParsedCurl,
+} from '../../shared/importers/curlImporter';
 import { openHttpWorkspaceTab, openUtilitiesWorkspaceTab } from '../runtime/openWorkspaceTab';
 import { setPendingCapsuleImportSource } from './pendingCapsuleImport';
 import { createDefaultTab } from '../stores/editorTabUtils';
 import { useEditorStore } from '../stores/editorStore';
+import { safeLocalStorage } from '../stores/persistence/safeLocalStorage';
+import { useUIStore } from '../stores/uiStore';
 import { useUtilityWorkspaceStore } from '../stores/utilityWorkspaceStore';
 import type { Language } from '../types/language';
 import type { PasteIntent } from './pasteHandlers';
@@ -63,42 +66,15 @@ function removePastedText(ctx: ApplyPasteContext): void {
   ctx.model.pushEditOperations([], [{ range: ctx.pastedRange, text: '' }], () => null);
 }
 
-/** Header name lookup is case-insensitive in HTTP. */
-function headerValue(headers: Readonly<Record<string, string>>, name: string): string | null {
-  const lower = name.toLowerCase();
-  for (const [key, value] of Object.entries(headers)) {
-    if (key.toLowerCase() === lower) return value;
-  }
-  return null;
-}
-
-/** Pick the request-body kind from the cURL Content-Type / payload shape. */
-function inferBodyKind(command: CurlCommand): HttpRequestBody['kind'] {
-  const contentType = headerValue(command.headers, 'content-type')?.toLowerCase() ?? '';
-  if (contentType.includes('json')) return 'json';
-  if (contentType.includes('x-www-form-urlencoded')) return 'form';
-  const body = command.body ?? '';
-  const trimmed = body.trim();
-  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-    try {
-      JSON.parse(trimmed);
-      return 'json';
-    } catch {
-      /* fall through */
-    }
-  }
-  return 'text';
-}
-
 /** A readable request name: METHOD host, falling back to METHOD import. */
-function deriveCurlName(command: CurlCommand): string {
+function deriveCurlName(parsed: Pick<ParsedCurl, 'method' | 'url'>): string {
   try {
-    const { hostname } = new URL(command.url);
-    if (hostname) return `${command.method} ${hostname}`;
+    const { hostname } = new URL(parsed.url);
+    if (hostname) return `${parsed.method} ${hostname}`;
   } catch {
     /* not a parseable URL — fall through */
   }
-  return `${command.method} import`;
+  return `${parsed.method} import`;
 }
 
 async function applyShareLink(fragment: string, ctx: ApplyPasteContext): Promise<boolean> {
@@ -136,25 +112,16 @@ function applyCapsule(source: string, ctx: ApplyPasteContext): boolean {
 }
 
 async function applyCurl(source: string, ctx: ApplyPasteContext): Promise<boolean> {
-  const result = parseCurlCommand(source);
-  if (!result.ok) return false;
-  const command = result.command;
+  const parsed = buildHttpRequestFromCurl(source);
+  if (!parsed.ok || parsed.fileBodyRejected || parsed.bodyTooLarge) return false;
+  const { request: parsedRequest, droppedFlags } = parsed;
   const id = crypto.randomUUID();
-  const headers: HttpRequestHeader[] = Object.entries(command.headers).map(([name, value]) => ({
-    name,
-    value,
-    enabled: true,
-  }));
-  const body: HttpRequestBody | undefined =
-    command.body != null && command.body.length > 0
-      ? { kind: inferBodyKind(command), content: command.body }
-      : undefined;
   const request: HttpRequestV1 = {
-    ...createBlankHttpRequest({ id, name: deriveCurlName(command) }),
-    method: command.method as HttpRequestV1['method'],
-    url: command.url,
-    headers,
-    ...(body ? { body } : {}),
+    ...createBlankHttpRequest({ id, name: deriveCurlName(parsedRequest) }),
+    method: parsedRequest.method,
+    url: parsedRequest.url,
+    headers: parsedRequest.headers.map((header) => ({ ...header })),
+    ...(parsedRequest.body ? { body: { ...parsedRequest.body } } : {}),
   };
   // Monaco loads Smart Paste detection as soon as the editor mounts. Keep the
   // persisted HTTP collection behind the accepted cURL action rather than
@@ -162,7 +129,16 @@ async function applyCurl(source: string, ctx: ApplyPasteContext): Promise<boolea
   const { useWorkspaceToolStore } = await import('../stores/workspaceToolStore');
   useWorkspaceToolStore.getState().createRequest(request);
   openHttpWorkspaceTab();
-  removePastedText(ctx);
+  // The storage adapter swallows quota errors, so keep the text when the write was lost.
+  const storageKey = useWorkspaceToolStore.persist.getOptions().name ?? '';
+  if (String(safeLocalStorage.getItem(storageKey)).includes(id)) removePastedText(ctx);
+  if (droppedFlags.length > 0) {
+    useUIStore.getState().pushStatusNotice({
+      tone: 'warning',
+      messageKey: 'httpWorkspace.curlImport.droppedFlagsNotice',
+      values: { flags: droppedFlags.join(', ') },
+    });
+  }
   return true;
 }
 

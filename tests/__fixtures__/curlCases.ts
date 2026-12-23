@@ -1,0 +1,267 @@
+/**
+ * Shared tabular cURL fixtures executed across all three parser entry points:
+ * HTTP Workspace / Import Preview (`curlImporter`), cURL-to-Code (`curlToCode`),
+ * and Smart Paste (`applyPasteIntent`).
+ */
+
+export interface SharedCurlParityCase {
+  readonly label: string;
+  readonly input: string;
+  readonly expectedUrl: string;
+  readonly expectedMethod: string;
+  readonly expectedBody: string | null;
+  readonly expectedHttpContentType?: string;
+  readonly expectedUserAgent?: string;
+  readonly expectedDroppedFlags?: readonly string[];
+  readonly expectedFollowRedirects?: boolean;
+}
+
+export const SHARED_CURL_PARITY_CASES: readonly SharedCurlParityCase[] = [
+  {
+    label: 'multiple -d flags joined with & and default form-urlencoded Content-Type',
+    input:
+      'curl -d grant_type=cc -d client_id=abc -d client_secret=zzz https://auth.example.com/token',
+    expectedUrl: 'https://auth.example.com/token',
+    expectedMethod: 'POST',
+    expectedBody: 'grant_type=cc&client_id=abc&client_secret=zzz',
+    expectedHttpContentType: 'application/x-www-form-urlencoded',
+  },
+  {
+    label: '--data-raw inline payload gets form-urlencoded default Content-Type',
+    input: "curl --data-raw 'a=1' https://api.example.com/form",
+    expectedUrl: 'https://api.example.com/form',
+    expectedMethod: 'POST',
+    expectedBody: 'a=1',
+    expectedHttpContentType: 'application/x-www-form-urlencoded',
+  },
+  {
+    label: '--data-binary inline payload gets form-urlencoded default Content-Type',
+    input: "curl --data-binary 'a=1' https://api.example.com/bin",
+    expectedUrl: 'https://api.example.com/bin',
+    expectedMethod: 'POST',
+    expectedBody: 'a=1',
+    expectedHttpContentType: 'application/x-www-form-urlencoded',
+  },
+  {
+    label: '-A sets User-Agent without polluting the URL',
+    input: 'curl -A "Mozilla/5.0" https://a.b',
+    expectedUrl: 'https://a.b',
+    expectedMethod: 'GET',
+    expectedBody: null,
+    expectedUserAgent: 'Mozilla/5.0',
+  },
+  {
+    label: '--max-time with separate arg preserves URL and reports dropped flag',
+    input: 'curl --max-time 10 https://a.b',
+    expectedUrl: 'https://a.b',
+    expectedMethod: 'GET',
+    expectedBody: null,
+    expectedDroppedFlags: ['--max-time'],
+  },
+  {
+    label: '--max-time=10 preserves URL and reports normalized flag name only',
+    input: 'curl --max-time=10 https://a.b',
+    expectedUrl: 'https://a.b',
+    expectedMethod: 'GET',
+    expectedBody: null,
+    expectedDroppedFlags: ['--max-time'],
+  },
+  {
+    label: '-m with separate arg preserves URL and reports dropped flag',
+    input: 'curl -m 10 https://a.b',
+    expectedUrl: 'https://a.b',
+    expectedMethod: 'GET',
+    expectedBody: null,
+    expectedDroppedFlags: ['-m'],
+  },
+  {
+    label: '-m10 attached short flag preserves URL and reports normalized -m',
+    input: 'curl -m10 https://a.b',
+    expectedUrl: 'https://a.b',
+    expectedMethod: 'GET',
+    expectedBody: null,
+    expectedDroppedFlags: ['-m'],
+  },
+  {
+    label: '-G moves -d data to query string and forces GET with no body',
+    input: 'curl -G https://a.b -d q=hola',
+    expectedUrl: 'https://a.b?q=hola',
+    expectedMethod: 'GET',
+    expectedBody: null,
+  },
+  {
+    label: '-x proxy with separate arg preserves URL and reports dropped flag',
+    input: 'curl -x http://proxy:8080 https://a.b',
+    expectedUrl: 'https://a.b',
+    expectedMethod: 'GET',
+    expectedBody: null,
+    expectedDroppedFlags: ['-x'],
+  },
+  {
+    label: '-xhttp://proxy:8080 attached short flag preserves URL and reports -x',
+    input: 'curl -xhttp://proxy:8080 https://a.b',
+    expectedUrl: 'https://a.b',
+    expectedMethod: 'GET',
+    expectedBody: null,
+    expectedDroppedFlags: ['-x'],
+  },
+  {
+    label: '-e referer preserves URL and reports dropped flag',
+    input: 'curl -e https://ref.example https://a.b',
+    expectedUrl: 'https://a.b',
+    expectedMethod: 'GET',
+    expectedBody: null,
+    expectedDroppedFlags: ['-e'],
+  },
+  {
+    label: 'boolean -i never swallows following localhost URL',
+    input: 'curl -i localhost:3000/x',
+    expectedUrl: 'localhost:3000/x',
+    expectedMethod: 'GET',
+    expectedBody: null,
+  },
+  {
+    label: 'short cluster -sSLo out.json parses letter-by-letter and consumes output path',
+    input: 'curl -sSLo out.json https://a.b',
+    expectedUrl: 'https://a.b',
+    expectedMethod: 'GET',
+    expectedBody: null,
+    expectedDroppedFlags: ['-o'],
+    expectedFollowRedirects: true,
+  },
+  {
+    label: 'short cluster -sXPOST sets method POST without consuming URL',
+    input: 'curl -sXPOST https://a.b',
+    expectedUrl: 'https://a.b',
+    expectedMethod: 'POST',
+    expectedBody: null,
+  },
+  {
+    label: 'short cluster -sd a=1 consumes data value and preserves URL',
+    input: 'curl -sd a=1 https://a.b',
+    expectedUrl: 'https://a.b',
+    expectedMethod: 'POST',
+    expectedBody: 'a=1',
+    expectedHttpContentType: 'application/x-www-form-urlencoded',
+  },
+  {
+    label: "ANSI-C $'...' quoting decodes escapes",
+    input: "curl -d $'it\\'s\\nok' https://a.b",
+    expectedUrl: 'https://a.b',
+    expectedMethod: 'POST',
+    expectedBody: "it's\nok",
+    expectedHttpContentType: 'application/x-www-form-urlencoded',
+  },
+  {
+    label: "adjacent single-quote concatenation 'it'\\''s' decodes apostrophe",
+    input: "curl -d 'it'\\''s' https://a.b",
+    expectedUrl: 'https://a.b',
+    expectedMethod: 'POST',
+    expectedBody: "it's",
+    expectedHttpContentType: 'application/x-www-form-urlencoded',
+  },
+  {
+    label: 'uppercase CURL command is accepted',
+    input: 'CURL https://a.b',
+    expectedUrl: 'https://a.b',
+    expectedMethod: 'GET',
+    expectedBody: null,
+  },
+  {
+    label: 'repeated --json concatenates without & and sets application/json',
+    input: `curl --json '{"a":' --json '1}' https://a.b`,
+    expectedUrl: 'https://a.b',
+    expectedMethod: 'POST',
+    expectedBody: '{"a":1}',
+    expectedHttpContentType: 'application/json',
+  },
+  {
+    label: 'end-of-options -- treats subsequent tokens as URL',
+    input: 'curl -s -- https://a.b/after',
+    expectedUrl: 'https://a.b/after',
+    expectedMethod: 'GET',
+    expectedBody: null,
+  },
+  {
+    label: 'boolean flag before a host written as a variable',
+    input: 'curl --path-as-is {{baseUrl}}/users',
+    expectedUrl: '{{baseUrl}}/users',
+    expectedMethod: 'GET',
+    expectedBody: null,
+    expectedDroppedFlags: ['--path-as-is'],
+  },
+  {
+    label: 'progress bar opening a cluster does not hide the data flag',
+    input: 'curl -#d a=1 https://a.b',
+    expectedUrl: 'https://a.b',
+    expectedMethod: 'POST',
+    expectedBody: 'a=1',
+  },
+  {
+    label: 'flags of a piped command are not cURL flags',
+    input: 'curl -s https://a.b/ids | xargs -I{} echo -d {}',
+    expectedUrl: 'https://a.b/ids',
+    expectedMethod: 'GET',
+    expectedBody: null,
+  },
+  {
+    label: 'redirections and comments belong to the shell',
+    input: "curl > out.json https://a.b 2>&1 # don't use -X POST",
+    expectedUrl: 'https://a.b',
+    expectedMethod: 'GET',
+    expectedBody: null,
+  },
+  {
+    label: 'an unquoted query keeps & and ;',
+    input: 'curl https://a.b/x;v=1?a=1&b=2|3',
+    expectedUrl: 'https://a.b/x;v=1?a=1&b=2|3',
+    expectedMethod: 'GET',
+    expectedBody: null,
+  },
+  {
+    label: 'only the request before --next is read',
+    input: 'curl https://a.b --next -d x=1 https://c.d',
+    expectedUrl: 'https://a.b',
+    expectedMethod: 'GET',
+    expectedBody: null,
+    expectedDroppedFlags: ['--next'],
+  },
+  {
+    label: "UTF-8 bytes inside $'...' form one character",
+    input: "curl -d $'caf\\xc3\\xa9 \\303\\251' https://a.b",
+    expectedUrl: 'https://a.b',
+    expectedMethod: 'POST',
+    expectedBody: 'café é',
+  },
+  {
+    label: '--data-urlencode follows cURL for = and @',
+    input: "curl --data-urlencode '=a b' --data-urlencode 'a@b.co=1' https://a.b",
+    expectedUrl: 'https://a.b',
+    expectedMethod: 'POST',
+    expectedBody: 'a%20b&a@b.co=1',
+  },
+  {
+    label: 'a lone surrogate is replaced instead of throwing',
+    input: "curl --data-urlencode $'q=\\ud800' https://a.b",
+    expectedUrl: 'https://a.b',
+    expectedMethod: 'POST',
+    expectedBody: 'q=%EF%BF%BD',
+  },
+  {
+    label: '--location-trusted follows redirects and is reported',
+    input: 'curl --location-trusted https://a.b',
+    expectedUrl: 'https://a.b',
+    expectedMethod: 'GET',
+    expectedBody: null,
+    expectedDroppedFlags: ['--location-trusted'],
+    expectedFollowRedirects: true,
+  },
+  {
+    label: 'credentials and TLS checks taken from outside are reported',
+    input: 'curl -nk https://a.b',
+    expectedUrl: 'https://a.b',
+    expectedMethod: 'GET',
+    expectedBody: null,
+    expectedDroppedFlags: ['-n', '-k'],
+  },
+];

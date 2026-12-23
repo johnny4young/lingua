@@ -65,6 +65,11 @@ function isSensitiveQueryParamName(name: string): boolean {
   );
 }
 
+/** Body field names: wider than the URL list, which would blank ordinary ones such as `session_page`. */
+function isSecretFieldName(name: string): boolean {
+  return isSensitiveQueryParamName(name) || SENSITIVE_HEADER_PATTERN.test(name);
+}
+
 /** Strip embedded URL userinfo (`user:pass@`) and blank sensitive query parameters. */
 export function redactUrlSecretsForShare(rawUrl: string): string {
   // Strip user:pass@ in scheme://userinfo@host without breaking {{var}} URL templates.
@@ -99,30 +104,131 @@ export function redactUrlSecretsForShare(rawUrl: string): string {
   return out;
 }
 
-function redactJsonValue(value: unknown, depth = 0): unknown {
+function redactJsonValue(value: unknown, depth = 0, keepPlaceholders = false): unknown {
   if (depth > 32) return value;
   if (typeof value === 'string') {
     if (looksSecretValue(value)) return '';
     return value.replace(BEARER_OR_JWT_IN_TEXT, '');
   }
   if (Array.isArray(value)) {
-    return value.map((item) => redactJsonValue(item, depth + 1));
+    return value.map((item) => redactJsonValue(item, depth + 1, keepPlaceholders));
   }
   if (typeof value === 'object' && value !== null) {
     const out: Record<string, unknown> = {};
     for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
       if (
-        (isSensitiveQueryParamName(key) || SENSITIVE_HEADER_PATTERN.test(key)) &&
-        typeof entry === 'string'
+        isSecretFieldName(key) &&
+        typeof entry === 'string' &&
+        !(keepPlaceholders && isPlaceholderOnly(entry))
       ) {
         out[key] = '';
       } else {
-        out[key] = redactJsonValue(entry, depth + 1);
+        out[key] = redactJsonValue(entry, depth + 1, keepPlaceholders);
       }
     }
     return out;
   }
   return value;
+}
+
+/** `{{name}}`, several of them, or an auth scheme before one: nothing literal to hide. */
+function isPlaceholderOnly(value: string): boolean {
+  const literal = value.replace(/\{\{[^{}]*\}\}/g, '');
+  return (
+    literal !== value && /^\s*(?:(?:Bearer|Basic|Token|Digest)\s)?[^\p{L}\p{N}]*$/iu.test(literal)
+  );
+}
+
+function decodeFormText(raw: string, plusIsSpace = true): string {
+  if (!/[%+]/.test(raw)) return raw;
+  return new URLSearchParams(`v=${plusIsSpace ? raw : raw.replace(/\+/g, '%2B')}`).get('v') ?? '';
+}
+
+/** A server may read `+` as a space or as itself, so a token counts under either reading. */
+function hidesToken(raw: string): boolean {
+  return [raw, decodeFormText(raw), decodeFormText(raw, false)].some(
+    (text) => text.search(BEARER_OR_JWT_IN_TEXT) !== -1
+  );
+}
+
+function maskFormPiece(piece: string): string {
+  const eq = piece.indexOf('=');
+  if (eq === -1) {
+    const masked = piece.replace(BEARER_OR_JWT_IN_TEXT, '');
+    if (!hidesToken(piece)) return piece;
+    // Escapes can carry on a token past the part that matched.
+    return piece.includes('%') || hidesToken(masked) ? '' : masked;
+  }
+  const key = piece.slice(0, eq);
+  const value = piece.slice(eq + 1);
+  const text = decodeFormText(value);
+  const secret =
+    (isSecretFieldName(decodeFormText(key)) || looksSecretValue(text)) &&
+    text.trim().length > 0 &&
+    !isPlaceholderOnly(text);
+  if (!hidesToken(key) && (secret || hidesToken(value))) return `${key}=`;
+  // The token is in the name, or runs across the `=`.
+  return hidesToken(piece) ? '' : piece;
+}
+
+/** A `{` that opens JSON rather than a `{{variable}}`, or an array of values. */
+const JSON_START = /^\s*(?:\{(?!\{)|\[\s*[[{"])/;
+/** JSON holding `&` spans several pieces; the bound keeps malformed input linear. */
+const MAX_JSON_PIECES = 50;
+/** Characters a body may spend on failed parses; each one also costs a flat fee. */
+const JSON_PARSE_BUDGET = 2_000_000;
+const FAILED_PARSE_FEE = 1_000;
+
+/** Object members in valid JSON text, repeated keys included. */
+function countJsonMembers(json: string): number {
+  const strings = json.match(/"[^"\\]*(?:\\.[^"\\]*)*"(?:\s*:)?/g) ?? [];
+  return strings.filter((text) => text.endsWith(':')).length;
+}
+
+/** JSON with an unquoted `{{variable}}` does not parse; an `=` in it splits no field. */
+function isJsonTemplate(piece: string): boolean {
+  return piece.includes('{{') && /^[^=]*"\s*:/.test(piece);
+}
+
+/**
+ * Blank the secrets of a `&`-separated body in place: every other byte and every
+ * `{{variable}}` stays, so the shared file still sends the same request.
+ * With `jsonOnly` the pieces that are not JSON lose only their tokens.
+ */
+function maskBodyPieces(content: string, jsonOnly = false): string {
+  const pieces = content.split('&');
+  const closesJson = pieces.map((piece) => /[}\]]/.test(piece.trimEnd().slice(-1)));
+  const out: string[] = [];
+  let budget = JSON_PARSE_BUDGET;
+  for (let i = 0; i < pieces.length; i += 1) {
+    const piece = pieces[i] ?? '';
+    if (!JSON_START.test(piece)) {
+      out.push(jsonOnly ? piece.replace(BEARER_OR_JWT_IN_TEXT, '') : maskFormPiece(piece));
+      continue;
+    }
+    let masked: string | null = null;
+    const last = Math.min(pieces.length, i + MAX_JSON_PIECES);
+    for (let end = i + 1; end <= last && masked === null && budget > 0; end += 1) {
+      if (!closesJson[end - 1]) continue;
+      const raw = pieces.slice(i, end).join('&');
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        const text = JSON.stringify(parsed);
+        const safe = JSON.stringify(redactJsonValue(parsed, 0, true));
+        // Parsing drops all but the last of a repeated key, so the raw text may hide a secret.
+        const intact = safe === text && countJsonMembers(raw) === countJsonMembers(text);
+        masked = intact ? raw : safe;
+        i = end - 1;
+      } catch {
+        budget -= raw.length + FAILED_PARSE_FEE;
+      }
+    }
+    const tokensOnly = jsonOnly || isJsonTemplate(piece);
+    out.push(
+      masked ?? (tokensOnly ? piece.replace(BEARER_OR_JWT_IN_TEXT, '') : maskFormPiece(piece))
+    );
+  }
+  return out.join('&');
 }
 
 /** Blank secret keys and token values inside JSON, form, and plain-text HTTP bodies. */
@@ -136,22 +242,11 @@ export function redactHttpBodyForShare(body: HttpRequestBody | undefined): HttpR
       const parsed: unknown = JSON.parse(content);
       return { kind: 'json', content: JSON.stringify(redactJsonValue(parsed), null, 2) };
     } catch {
-      return { kind: 'json', content: content.replace(BEARER_OR_JWT_IN_TEXT, '') };
+      return { kind: 'json', content: maskBodyPieces(content, true) };
     }
   }
 
-  if (body.kind === 'form') {
-    const params = new URLSearchParams(content);
-    const out = new URLSearchParams();
-    for (const [key, value] of params.entries()) {
-      const secret =
-        isSensitiveQueryParamName(key) ||
-        SENSITIVE_HEADER_PATTERN.test(key) ||
-        looksSecretValue(value);
-      out.append(key, secret ? '' : value);
-    }
-    return { kind: 'form', content: out.toString() };
-  }
+  if (body.kind === 'form') return { kind: 'form', content: maskBodyPieces(content) };
 
   return { kind: 'text', content: content.replace(BEARER_OR_JWT_IN_TEXT, '') };
 }
@@ -451,6 +546,14 @@ export function projectHttpFingerprint(request: HttpRequestV1): string {
       ? { variables: request.variables.map((v) => ({ ...v, id: '' })) }
       : {}),
   };
+  // Files written before form bodies kept their encoding hold the re-encoded text.
+  const body = redactHttpBodyForShare(request.body);
+  if (body?.kind === 'form') {
+    normalized.body = {
+      kind: 'form',
+      content: new URLSearchParams(body.content ?? '').toString(),
+    };
+  }
   return fnv64Hex(serializeProjectHttpRequest(normalized));
 }
 
@@ -605,8 +708,8 @@ function safeDecodeQueryKey(raw: string): string {
 function jsonContainsLiteralSecret(value: unknown, parentKey?: string): boolean {
   if (typeof value === 'string') {
     if (!isLiteralSecretText(value)) return false;
-    if (parentKey && isSensitiveQueryParamKey(parentKey)) return true;
-    return looksSecretValue(value) || BEARER_OR_JWT_IN_TEXT.test(value);
+    if (parentKey && isSecretFieldName(parentKey)) return true;
+    return looksSecretValue(value) || value.search(BEARER_OR_JWT_IN_TEXT) !== -1;
   }
   if (Array.isArray(value)) {
     return value.some((item) => jsonContainsLiteralSecret(item));
@@ -628,25 +731,11 @@ function bodyContainsLiteralSecret(body: HttpRequestBody): boolean {
       const parsed: unknown = JSON.parse(content);
       return jsonContainsLiteralSecret(parsed);
     } catch {
-      return BEARER_OR_JWT_IN_TEXT.test(content);
+      return maskBodyPieces(content, true) !== content;
     }
   }
-  if (body.kind === 'form') {
-    for (const pair of content.split('&')) {
-      const eq = pair.indexOf('=');
-      if (eq === -1) continue;
-      const key = safeDecodeQueryKey(pair.slice(0, eq));
-      const val = safeDecodeQueryKey(pair.slice(eq + 1));
-      if (
-        isLiteralSecretText(val) &&
-        (isSensitiveQueryParamKey(key) || looksSecretValue(val))
-      ) {
-        return true;
-      }
-    }
-    return false;
-  }
-  return BEARER_OR_JWT_IN_TEXT.test(content);
+  if (body.kind === 'form') return maskBodyPieces(content) !== content;
+  return content.search(BEARER_OR_JWT_IN_TEXT) !== -1;
 }
 
 /**

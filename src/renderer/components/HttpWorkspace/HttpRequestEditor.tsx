@@ -60,7 +60,7 @@ import {
 import { writeToClipboard } from '../../utils/clipboard';
 import { useUIStore } from '../../stores/uiStore';
 import { useWorkspaceToolStore } from '../../stores/workspaceToolStore';
-import { tryParseCurl } from './curlImport';
+import { buildCurlPasteNotice } from './curlImport';
 import { HttpEnvironmentPreview } from './HttpEnvironmentPreview';
 import { HttpRequestBuilderTabs, type HttpRequestBuilderTab } from './HttpRequestBuilderTabs';
 import { HttpTransportSelect } from './HttpTransportSelect';
@@ -567,44 +567,28 @@ export function HttpRequestEditor({
   // cURL paste import. Listens on the URL input only.
   const handleUrlPaste = useCallback(
     (event: React.ClipboardEvent<HTMLInputElement>) => {
-      const pasted = event.clipboardData.getData('text');
-      if (!pasted || !/^\s*curl\s/i.test(pasted)) return;
-      const parsed = tryParseCurl(pasted);
-      if (!parsed) return;
-      event.preventDefault();
-      const parsedBody = parsed.body?.content ?? '';
-      if (parsedBody.length > 0 && bodyExceedsCap(parsedBody)) {
-        pushBodyTooLargeNotice();
-        return;
-      }
-      // Offer the import via a one-shot notice so the user can
-      // confirm. The action populates the editor + auto-saves.
-      useUIStore.getState().pushStatusNotice({
-        tone: 'info',
-        messageKey: 'httpWorkspace.curlImport.offer',
-        actions: [
-          {
-            labelKey: 'httpWorkspace.curlImport.accept',
-            onClick: () => {
-              const importedParams = urlToParams(parsed.url);
-              setMethod(parsed.method);
-              setUrl(parsed.url);
-              setParams(importedParams);
-              if (parsed.headers.length > 0) setHeaders(parsed.headers);
-              if (parsed.body) setBody(parsed.body);
-              onPatch(request.id, {
-                method: parsed.method,
-                url: parsed.url,
-                queryParams: importedParams,
-                ...(parsed.headers.length > 0 ? { headers: parsed.headers } : {}),
-                ...(parsed.body ? { body: parsed.body } : {}),
-              });
-            },
-          },
-        ],
+      const notice = buildCurlPasteNotice(event.clipboardData.getData('text'), {
+        onAccept: (parsed) => {
+          const importedParams = urlToParams(parsed.url);
+          setMethod(parsed.method);
+          setUrl(parsed.url);
+          setParams(importedParams);
+          if (parsed.headers.length > 0) setHeaders(parsed.headers);
+          if (parsed.body) setBody(parsed.body);
+          onPatch(request.id, {
+            method: parsed.method,
+            url: parsed.url,
+            queryParams: importedParams,
+            ...(parsed.headers.length > 0 ? { headers: parsed.headers } : {}),
+            ...(parsed.body ? { body: parsed.body } : {}),
+          });
+        },
       });
+      if (!notice) return;
+      event.preventDefault();
+      useUIStore.getState().pushStatusNotice(notice);
     },
-    [bodyExceedsCap, onPatch, pushBodyTooLargeNotice, request.id]
+    [onPatch, request.id]
   );
 
   const handleAddHeader = useCallback(() => {

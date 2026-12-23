@@ -26,6 +26,8 @@
  * tokenizer O(n).
  */
 
+import { parseCurlCore } from '../../shared/curlParser';
+
 export type CurlTarget = 'fetch' | 'undici' | 'requests' | 'net-http';
 
 export const CURL_TARGETS: readonly CurlTarget[] = ['fetch', 'undici', 'requests', 'net-http'];
@@ -78,267 +80,44 @@ export function parseCurlCommand(input: string): ParseCurlResult {
     return { ok: false, errorKey: 'utilities.tool.curlToCode.error.tooLarge' };
   }
 
-  let tokens: string[];
-  try {
-    tokens = tokenize(trimmed);
-  } catch (error) {
-    return {
-      ok: false,
-      errorKey: 'utilities.tool.curlToCode.error.parseFailure',
-      message: error instanceof Error ? error.message : String(error),
-    };
+  const core = parseCurlCore(trimmed);
+  if (!core.ok) {
+    if (core.error === 'empty') {
+      return { ok: false, errorKey: 'utilities.tool.curlToCode.error.empty' };
+    }
+    if (core.error === 'parseFailure') {
+      return {
+        ok: false,
+        errorKey: 'utilities.tool.curlToCode.error.parseFailure',
+        ...(core.message !== undefined ? { message: core.message } : {}),
+      };
+    }
+    if (core.fileBodyFlags && core.fileBodyFlags.length > 0) {
+      return {
+        ok: false,
+        errorKey: 'utilities.tool.curlToCode.error.fileBodyUnsupported',
+      };
+    }
+    return { ok: false, errorKey: 'utilities.tool.curlToCode.error.missingUrl' };
   }
 
-  if (tokens.length === 0) {
-    return { ok: false, errorKey: 'utilities.tool.curlToCode.error.empty' };
-  }
-
-  // Strip a leading `curl` token if the user pasted the whole command.
-  if (tokens[0] === 'curl') {
-    tokens.shift();
-  }
-
-  const headers: Record<string, string> = {};
-  const dataPieces: string[] = [];
-  const warnings: string[] = [];
-  let explicitMethod: string | null = null;
-  let url: string | null = null;
-  let basicAuth: CurlBasicAuth | null = null;
-  let followRedirects = false;
-  let userAgent: string | null = null;
-  let cookie: string | null = null;
-  let convertBodyToQuery = false;
-  let fileBodyRejected = false;
-
-  const addHeader = (value: string) => {
-    const colon = value.indexOf(':');
-    if (colon <= 0) {
-      warnings.push(`Header without colon: ${value}`);
-      return;
-    }
-    const name = value.slice(0, colon).trim();
-    const headerValue = value.slice(colon + 1).trim();
-    if (name.length > 0) headers[name] = headerValue;
-  };
-
-  const addBasicAuth = (value: string) => {
-    const sep = value.indexOf(':');
-    if (sep >= 0) {
-      basicAuth = { user: value.slice(0, sep), password: value.slice(sep + 1) };
-    } else {
-      basicAuth = { user: value, password: '' };
-    }
-  };
-
-  const setExplicitUrl = (value: string) => {
-    if (value.length === 0) return;
-    if (url === null) {
-      url = value;
-    } else {
-      warnings.push(`Additional URL ignored: ${value}`);
-    }
-  };
-
-  const applyOptionValue = (flag: string, value: string): boolean => {
-    if (flag === '-X' || flag === '--request') {
-      explicitMethod = value.toUpperCase();
-      return true;
-    }
-    if (flag === '-H' || flag === '--header') {
-      addHeader(value);
-      return true;
-    }
-    if (flag === '-d' || flag === '--data') {
-      if (value.startsWith('@')) {
-        fileBodyRejected = true;
-      } else {
-        dataPieces.push(value);
-      }
-      return true;
-    }
-    if (flag === '--data-raw') {
-      dataPieces.push(value);
-      return true;
-    }
-    if (flag === '--data-binary') {
-      if (value.startsWith('@')) {
-        fileBodyRejected = true;
-      } else {
-        dataPieces.push(value);
-      }
-      return true;
-    }
-    if (flag === '--data-urlencode') {
-      if (value.startsWith('@')) {
-        fileBodyRejected = true;
-      } else {
-        dataPieces.push(urlEncodeDataPiece(value));
-      }
-      return true;
-    }
-    if (flag === '-u' || flag === '--user') {
-      addBasicAuth(value);
-      return true;
-    }
-    if (flag === '-A' || flag === '--user-agent') {
-      userAgent = value;
-      return true;
-    }
-    if (flag === '--cookie' || flag === '-b') {
-      cookie = value;
-      return true;
-    }
-    if (flag === '--url') {
-      setExplicitUrl(value);
-      return true;
-    }
-    return false;
-  };
-
-  for (let i = 0; i < tokens.length; i += 1) {
-    const token = tokens[i];
-    if (token === undefined) continue;
-
-    const equalsIndex = token.startsWith('--') ? token.indexOf('=') : -1;
-    if (equalsIndex > 2) {
-      const flag = token.slice(0, equalsIndex);
-      const value = token.slice(equalsIndex + 1);
-      if (applyOptionValue(flag, value)) continue;
-    }
-
-    const inlineShortFlag =
-      token.length > 2 && token.startsWith('-') && !token.startsWith('--')
-        ? token.slice(0, 2)
-        : null;
-    if (inlineShortFlag !== null) {
-      const value = token.slice(2);
-      if (applyOptionValue(inlineShortFlag, value)) continue;
-    }
-
-    if (token === '-X' || token === '--request') {
-      const next = tokens[++i];
-      if (next !== undefined) applyOptionValue(token, next);
-      continue;
-    }
-    if (token === '-H' || token === '--header') {
-      const next = tokens[++i];
-      if (next === undefined) continue;
-      applyOptionValue(token, next);
-      continue;
-    }
-    if (token === '-d' || token === '--data' || token === '--data-raw') {
-      const next = tokens[++i];
-      if (next !== undefined) applyOptionValue(token, next);
-      continue;
-    }
-    if (token === '--data-binary') {
-      const next = tokens[++i];
-      if (next === undefined) continue;
-      applyOptionValue(token, next);
-      continue;
-    }
-    if (token === '--data-urlencode') {
-      const next = tokens[++i];
-      if (next === undefined) continue;
-      applyOptionValue(token, next);
-      continue;
-    }
-    if (token === '-u' || token === '--user') {
-      const next = tokens[++i];
-      if (next === undefined) continue;
-      applyOptionValue(token, next);
-      continue;
-    }
-    if (token === '-A' || token === '--user-agent') {
-      const next = tokens[++i];
-      if (next !== undefined) applyOptionValue(token, next);
-      continue;
-    }
-    if (token === '--cookie' || token === '-b') {
-      const next = tokens[++i];
-      if (next !== undefined) applyOptionValue(token, next);
-      continue;
-    }
-    if (token === '--url') {
-      const next = tokens[++i];
-      if (next !== undefined) applyOptionValue(token, next);
-      continue;
-    }
-    if (token === '-L' || token === '--location') {
-      followRedirects = true;
-      continue;
-    }
-    if (token === '-G' || token === '--get') {
-      convertBodyToQuery = true;
-      continue;
-    }
-    if (token === '-k' || token === '--insecure' || token === '-s' || token === '--silent' || token === '--compressed') {
-      // Known-but-unsupported flags (transport-level). Swallow silently.
-      continue;
-    }
-    if (token.startsWith('-')) {
-      // Long flags that take an argument (`--foo value`) vs standalone boolean
-      // (`--foo`) can't be disambiguated without a full cURL manifest. Peek
-      // at the next token; if it doesn't start with a flag prefix and isn't
-      // the URL (no scheme + no dot), treat it as a value and skip it.
-      warnings.push(`Unknown flag ignored: ${token}`);
-      const next = tokens[i + 1];
-      if (next !== undefined && !next.startsWith('-') && !looksLikeUrl(next)) {
-        i += 1;
-      }
-      continue;
-    }
-
-    // Positional argument → URL (first wins).
-    if (url === null) {
-      url = token;
-    }
-  }
-
-  if (fileBodyRejected) {
+  if (core.command.fileBodyFlags.length > 0) {
     return {
       ok: false,
       errorKey: 'utilities.tool.curlToCode.error.fileBodyUnsupported',
     };
   }
 
-  if (url === null) {
-    return { ok: false, errorKey: 'utilities.tool.curlToCode.error.missingUrl' };
-  }
-
-  // Flag the contradictory combination of `-u` and an explicit
-  // Authorization header so the user sees that one will clobber the
-  // other at the codegen stage.
-  if (basicAuth !== null && hasHeader(headers, 'Authorization')) {
-    warnings.push('Both -u and an explicit Authorization header were set; basic auth will overwrite the header.');
-  }
-
-  const body = dataPieces.length > 0 ? dataPieces.join('&') : null;
-
-  // Resolve method: explicit -X wins; otherwise default to GET unless a
-  // body is present, in which case cURL defaults to POST.
-  let method = explicitMethod ?? (body !== null ? 'POST' : 'GET');
-
-  // `-G` forces GET and moves the body into the query string.
-  let effectiveUrl = url;
-  let effectiveBody = body;
-  if (convertBodyToQuery && body !== null) {
-    const separator = url.includes('?') ? '&' : '?';
-    effectiveUrl = `${url}${separator}${body}`;
-    effectiveBody = null;
-    method = 'GET';
-  }
-
   const command: CurlCommand = {
-    url: effectiveUrl,
-    method,
-    headers: Object.freeze({ ...headers }),
-    body: effectiveBody,
-    basicAuth,
-    followRedirects,
-    userAgent,
-    cookie,
-    warnings: Object.freeze([...warnings]),
+    url: core.command.url,
+    method: core.command.method,
+    headers: core.command.headers,
+    body: core.command.body,
+    basicAuth: core.command.basicAuth,
+    followRedirects: core.command.followRedirects,
+    userAgent: core.command.userAgent,
+    cookie: core.command.cookie,
+    warnings: core.command.warnings,
   };
   return { ok: true, command };
 }
@@ -568,133 +347,4 @@ function goString(value: string): string {
 
 function sanitizeCommentText(value: string): string {
   return value.replace(/[\r\n]+/g, ' ').replace(/\*\//g, '* /');
-}
-
-function looksLikeUrl(token: string): boolean {
-  return /^[a-z][a-z0-9+.-]*:\/\//i.test(token) || token.includes('.');
-}
-
-/**
- * Percent-encode a `--data-urlencode` argument per cURL's own rules:
- * - `name=value` → `name=<encoded value>`
- * - `=value`     → `=<encoded value>` (no name prefix, leading `=` kept)
- * - `value`      → `<encoded value>`
- */
-function hasHeader(headers: Record<string, string>, name: string): boolean {
-  const lowerTarget = name.toLowerCase();
-  return Object.keys(headers).some((key) => key.toLowerCase() === lowerTarget);
-}
-
-function urlEncodeDataPiece(piece: string): string {
-  if (piece.startsWith('=')) {
-    return `=${encodeURIComponent(piece.slice(1))}`;
-  }
-  const eq = piece.indexOf('=');
-  if (eq > 0) {
-    return `${piece.slice(0, eq)}=${encodeURIComponent(piece.slice(eq + 1))}`;
-  }
-  return encodeURIComponent(piece);
-}
-
-// ---------- Tokenizer ----------
-
-function tokenize(input: string): string[] {
-  const tokens: string[] = [];
-  let current = '';
-  let currentHasToken = false;
-  let quote: '"' | "'" | null = null;
-  let i = 0;
-  const len = input.length;
-
-  const flush = () => {
-    if (currentHasToken) {
-      tokens.push(current);
-      current = '';
-      currentHasToken = false;
-    }
-  };
-
-  while (i < len) {
-    const char = input[i] ?? '';
-    if (quote === null) {
-      // Line continuation: `\` immediately before newline → skip the
-      // backslash + the full CR / LF / CRLF / LFCR sequence, do not
-      // flush. Walk past every consecutive newline byte so the tokenizer
-      // never leaks a stray `\r` into the next token on Windows-style
-      // inputs.
-      if (char === '\\' && (input[i + 1] === '\n' || input[i + 1] === '\r')) {
-        i += 1;
-        while (i < len && (input[i] === '\n' || input[i] === '\r')) {
-          i += 1;
-        }
-        continue;
-      }
-      // Backslash escape outside quotes — keep the escaped char literally.
-      if (char === '\\' && i + 1 < len) {
-        current += input[i + 1];
-        currentHasToken = true;
-        i += 2;
-        continue;
-      }
-      if (char === '"' || char === "'") {
-        currentHasToken = true;
-        quote = char;
-        i += 1;
-        continue;
-      }
-      if (/\s/.test(char)) {
-        flush();
-        i += 1;
-        continue;
-      }
-      current += char;
-      currentHasToken = true;
-      i += 1;
-      continue;
-    }
-
-    // Inside quotes.
-    if (quote === '"') {
-      if (char === '\\' && i + 1 < len) {
-        const next = input[i + 1];
-        if (next === '"' || next === '\\' || next === '$' || next === '`' || next === '\n') {
-          if (next !== '\n') current += next;
-          currentHasToken = true;
-          i += 2;
-          continue;
-        }
-        // Unknown escape inside double quotes: keep both chars.
-        current += char + (next ?? '');
-        currentHasToken = true;
-        i += 2;
-        continue;
-      }
-      if (char === '"') {
-        quote = null;
-        i += 1;
-        continue;
-      }
-      current += char;
-      currentHasToken = true;
-      i += 1;
-      continue;
-    }
-
-    // Inside single quotes: no escapes. Only `'` closes.
-    if (char === "'") {
-      quote = null;
-      i += 1;
-      continue;
-    }
-    current += char;
-    currentHasToken = true;
-    i += 1;
-  }
-
-  if (quote !== null) {
-    throw new Error(`Unclosed ${quote === '"' ? 'double' : 'single'} quote`);
-  }
-
-  flush();
-  return tokens;
 }

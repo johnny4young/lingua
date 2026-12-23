@@ -1,8 +1,10 @@
 import { createRef } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import i18next from 'i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HttpRequestEditor } from '../../../src/renderer/components/HttpWorkspace/HttpRequestEditor';
 import type { HttpCaptureTarget } from '../../../src/renderer/components/HttpWorkspace/useHttpTreeCapture';
+import { initI18n } from '../../../src/renderer/i18n';
 import { useEditorStore } from '../../../src/renderer/stores/editorStore';
 import { useSettingsStore } from '../../../src/renderer/stores/settingsStore';
 import { useUIStore } from '../../../src/renderer/stores/uiStore';
@@ -877,5 +879,155 @@ describe('HttpRequestEditor', () => {
         ],
       })
     );
+  });
+
+  describe('cURL URL paste import', () => {
+    beforeEach(() => {
+      initI18n('en');
+      useUIStore.setState({ statusNotice: null, statusNoticeQueue: [] });
+    });
+
+    afterEach(async () => {
+      useUIStore.setState({ statusNotice: null, statusNoticeQueue: [] });
+      await act(async () => {
+        await i18next.changeLanguage('en');
+      });
+    });
+
+    function pasteIntoUrl(text: string) {
+      const onPatch = vi.fn();
+      render(
+        <HttpRequestEditor
+          request={createBlankHttpRequest({ id: 'r1' })}
+          onPatch={onPatch}
+          onSend={vi.fn()}
+          isExecuting={false}
+        />
+      );
+      const input = screen.getByTestId('http-request-editor-url');
+      const event = new Event('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'clipboardData', {
+        value: { getData: () => text },
+      });
+      fireEvent(input, event);
+      return { event, onPatch };
+    }
+
+    it('blocks -d @body.json paste with preventDefault and shows translated fileBodyUnsupported notice (EN & ES)', async () => {
+      const { event, onPatch } = pasteIntoUrl('curl -d @body.json https://api.example.com/upload');
+      expect(event.defaultPrevented).toBe(true);
+      expect(onPatch).not.toHaveBeenCalled();
+
+      const notice = useUIStore.getState().statusNotice;
+      expect(notice).toMatchObject({
+        tone: 'warning',
+        messageKey: 'httpWorkspace.curlImport.fileBodyUnsupported',
+      });
+      expect(notice?.actions).toBeUndefined();
+
+      for (const locale of ['en', 'es'] as const) {
+        await act(async () => {
+          await i18next.changeLanguage(locale);
+        });
+        const rendered = i18next.t(notice!.messageKey);
+        expect(rendered).not.toBe(notice!.messageKey);
+        expect(rendered.length).toBeGreaterThan(10);
+      }
+    });
+
+    it.each([
+      ['has no URL', "curl -H 'Authorization: Bearer sekret'"],
+      ['has an open quote', "curl -H 'Authorization: Bearer sekret https://a.b"],
+    ])('never types a command that %s into the URL field', (_label, command) => {
+      const { event, onPatch } = pasteIntoUrl(command);
+      expect(event.defaultPrevented).toBe(true);
+      expect(onPatch).not.toHaveBeenCalled();
+      expect(useUIStore.getState().statusNotice).toMatchObject({
+        messageKey: 'importPreview.reject.malformed',
+      });
+    });
+
+    it.each([
+      {
+        label: '-u user:pass',
+        cmd: 'curl -u user:pass https://api.example.com/me',
+        expectedFlag: '-u',
+        secret: 'user:pass',
+      },
+      {
+        label: '-b a=1',
+        cmd: 'curl -b a=1 https://api.example.com/me',
+        expectedFlag: '-b',
+        secret: 'a=1',
+      },
+      {
+        label: '--oauth2-bearer=SECRET',
+        cmd: 'curl --oauth2-bearer=SECRET https://api.example.com/me',
+        expectedFlag: '--oauth2-bearer',
+        secret: 'SECRET',
+      },
+    ])(
+      'offers import with sanitized droppedFlags notice for $label without leaking secrets (EN & ES)',
+      async ({ cmd, expectedFlag, secret }) => {
+        const { event, onPatch } = pasteIntoUrl(cmd);
+        expect(event.defaultPrevented).toBe(true);
+
+        const notice = useUIStore.getState().statusNotice;
+        expect(notice).toMatchObject({
+          tone: 'warning',
+          messageKey: 'httpWorkspace.curlImport.offerWithWarnings',
+        });
+        const flags = String(notice?.values?.flags ?? '');
+        expect(flags).toContain(expectedFlag);
+        expect(flags).not.toContain(secret);
+
+        for (const locale of ['en', 'es'] as const) {
+          await act(async () => {
+            await i18next.changeLanguage(locale);
+          });
+          const rendered = i18next.t(notice!.messageKey, notice!.values);
+          expect(rendered).toContain(expectedFlag);
+          expect(rendered).not.toContain(secret);
+          expect(rendered).not.toBe(notice!.messageKey);
+        }
+
+        act(() => {
+          notice?.actions?.[0]?.onClick();
+        });
+        expect(onPatch).toHaveBeenCalledWith(
+          'r1',
+          expect.objectContaining({
+            url: expect.stringContaining('https://api.example.com/'),
+          })
+        );
+      }
+    );
+
+    it('imports multiple -d flags with form-urlencoded Content-Type and no warning notice', () => {
+      const { event, onPatch } = pasteIntoUrl(
+        'curl -d grant_type=cc -d client_id=abc https://auth.example.com/token'
+      );
+      expect(event.defaultPrevented).toBe(true);
+      const notice = useUIStore.getState().statusNotice;
+      expect(notice?.messageKey).toBe('httpWorkspace.curlImport.offer');
+      act(() => {
+        notice?.actions?.[0]?.onClick();
+      });
+      expect(onPatch).toHaveBeenCalledWith(
+        'r1',
+        expect.objectContaining({
+          method: 'POST',
+          url: 'https://auth.example.com/token',
+          body: { kind: 'form', content: 'grant_type=cc&client_id=abc' },
+          headers: [
+            {
+              name: 'Content-Type',
+              value: 'application/x-www-form-urlencoded',
+              enabled: true,
+            },
+          ],
+        })
+      );
+    });
   });
 });

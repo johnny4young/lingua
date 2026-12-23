@@ -6,7 +6,7 @@
  * store, ES locale render.
  */
 
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { compressToEncodedURIComponent } from 'lz-string';
@@ -189,6 +189,17 @@ describe('ImportPreviewOverlay', () => {
         /missing bruno\.json or opencollection\.yml/i
       );
     });
+  });
+
+  it('rejects a cURL body over the stored-request cap', async () => {
+    render(<ImportPreviewOverlay onClose={() => {}} />);
+    fireEvent.change(screen.getByTestId('import-preview-paste'), {
+      target: { value: `curl -d '${'x'.repeat(1_048_577)}' https://a.b` },
+    });
+    expect((await screen.findByTestId('import-preview-reject-detail')).textContent).toMatch(
+      /1 MiB/
+    );
+    expect(screen.getByTestId<HTMLButtonElement>('import-preview-confirm').disabled).toBe(true);
   });
 
   it('shows the reject band when source does not match any importer', async () => {

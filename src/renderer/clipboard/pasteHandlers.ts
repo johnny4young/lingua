@@ -6,7 +6,7 @@
  * detector is pure (string in -> intent | null out) and deliberately
  * CONSERVATIVE: when in doubt it returns null (the paste stays literal text)
  * rather than risk a false positive on the user's code. The detectors reuse
- * the already-shipped parsers (`parseRunCapsule`, `parseCurlCommand`,
+ * the already-shipped parsers (`parseRunCapsule`, `buildHttpRequestFromCurl`,
  * `decodeShareFragment` prefix) so detection and the real import path agree.
  *
  * Detection runs in priority order (most specific first): a share-link
@@ -18,7 +18,7 @@
  */
 import { parseRunCapsule } from '../../shared/runCapsule';
 import { SHARE_FRAGMENT_PREFIX } from '../../shared/shareProtocol';
-import { parseCurlCommand } from '../utils/curlToCode';
+import { buildHttpRequestFromCurl } from '../../shared/importers/curlImporter';
 import {
   decodeBase64ForDetection,
   detectsAsBase64,
@@ -155,14 +155,18 @@ function detectCapsule(text: string): CapsuleIntent | null {
 }
 
 /**
- * cURL: must START with `curl` + whitespace (so a JS string literal that
- * merely contains the word `curl` never fires) AND parse cleanly via the
- * shipped `parseCurlCommand`.
+ * cURL: must START with `curl` + whitespace/continuation (case-insensitive)
+ * AND parse cleanly without a rejected `@file` or oversized body via `buildHttpRequestFromCurl`.
  */
 function detectCurl(text: string): CurlIntent | null {
   const trimmed = text.trim();
-  if (!/^curl\s/u.test(trimmed)) return null;
-  return parseCurlCommand(trimmed).ok ? { kind: 'curl', source: trimmed } : null;
+  if (!/^curl(?:\s|\\)/iu.test(trimmed)) return null;
+  // Prose such as "Curl is great" would otherwise parse with `is` as the URL.
+  if (/^curl[ \t]+[a-z']+[ \t]+[a-z']/iu.test(trimmed)) return null;
+  const parsed = buildHttpRequestFromCurl(trimmed);
+  return parsed.ok && !parsed.fileBodyRejected && !parsed.bodyTooLarge
+    ? { kind: 'curl', source: trimmed }
+    : null;
 }
 
 /**
