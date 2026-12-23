@@ -233,6 +233,7 @@ export function HttpWorkspacePanel(_props: HttpWorkspacePanelProps = {}) {
         projectSourcePath: _dropPath,
         projectSourceRoot: _dropRoot,
         projectSourceHash: _dropHash,
+        projectSourceFileHash: _dropFileHash,
         ...sourceWithoutLink
       } = source;
       const clone: HttpRequestV1 = {
