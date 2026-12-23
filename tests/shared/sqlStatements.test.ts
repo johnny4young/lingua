@@ -610,7 +610,7 @@ describe('redactSqlSecrets preserves valid non-secret SQL code', () => {
     'UPDATE users SET api_key = gen_random_uuid()',
     'UPDATE users SET api_key = pgcrypto.gen_random_uuid()',
     'SELECT * FROM "s" JOIN "t" ON "s"."token" = "t"."token"',
-    'INSERT INTO sessions (id, token) VALUES (1, \'ok\') ON CONFLICT (id) DO UPDATE SET token = excluded.token',
+    'INSERT INTO sessions (id, token) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET token = excluded.token',
     'SELECT * FROM sessions s JOIN users u ON s.password = u.password_hash',
     'SELECT * FROM s JOIN t ON s.token = s."token"',
     'SELECT * FROM s JOIN t ON s.token = `t`.`token`',
@@ -863,5 +863,192 @@ describe('redactSqlSecrets preserves valid non-secret SQL code', () => {
     const masked = redactSqlSecrets(sql, 'postgres');
     expect(Date.now() - start).toBeLessThan(2000);
     expect(masked).not.toContain('fn(');
+  });
+});
+
+describe('redactSqlSecrets on INSERT values, declarations and credential functions', () => {
+  const engines = ['postgres', 'duckdb', 'mysql', 'clickhouse', 'sqlserver', 'sqlite', 'libsql', 'd1', undefined] as const;
+  const expectOnEveryEngine = (sql: string, expected: string) => {
+    for (const engine of engines) expect(redactSqlSecrets(sql, engine), String(engine)).toBe(expected);
+    expect(redactSqlSecretsOnAnyEngine(sql)).toBe(expected);
+  };
+
+  // `•••` marks the value to mask; the input carries `clave` there.
+  it.each([
+    "INSERT INTO users (email, password) VALUES ('a@b.c', '•••')",
+    "INSERT INTO users (email, password, role) VALUES ('a@b.c', '•••', 'admin'), ('d@e.f', '•••', 'user')",
+    "INSERT INTO sessions (id, token) VALUES (1, '•••') ON CONFLICT (id) DO UPDATE SET token = excluded.token",
+    "INSERT OR REPLACE INTO public.users (email, api_key) VALUES ('a@b.c', '•••')",
+    "INSERT IGNORE INTO users (email, password) VALUE ('a@b.c', '•••')",
+    "REPLACE INTO users (email, password) VALUES ('a@b.c', '•••')",
+    "INSERT INTO users (email, password) VALUES ROW('a@b.c', '•••'), ROW('d@e.f', '•••')",
+    "INSERT INTO users PARTITION (p0) (email, password) VALUES ('a@b.c', '•••')",
+    "INSERT TOP (1) INTO users WITH (TABLOCK) (email, password) VALUES ('a@b.c', '•••')",
+    "MERGE t USING s ON t.id = s.id WHEN NOT MATCHED THEN INSERT (email, password) VALUES ('a@b.c', '•••')",
+    "INSERT INTO users (\"email\", \"password\") VALUES ('a@b.c', '•••')",
+    "INSERT INTO users (`email`, `api_key`) VALUES ('a@b.c', '•••')",
+    "INSERT INTO users ([email], [clientSecret]) VALUES ('a@b.c', '•••')",
+    "INSERT INTO users (id, email, password) OVERRIDING SYSTEM VALUE VALUES (1, 'a@b.c', '•••')",
+    "INSERT INTO users (email, password) OUTPUT LEN(inserted.id) VALUES ('a@b.c', '•••')",
+    "INSERT INTO users (email, password) SETTINGS async_insert=1, wait_for_async_insert=1 VALUES ('a', '•••')",
+    "INSERT INTO users (email, password) FORMAT Values ('a', '•••')",
+    "INSERT INTO users (attrs, password) VALUES ({'a': 'x', 'b': 'y'}, '•••')",
+    "INSERT INTO users (tags, password) VALUES (['x', 'y'], '•••')",
+    "INSERT INTO users (id, /* a, (b */ email, password) VALUES (1, /* a, b */ 'x', '•••')",
+    "INSERT INTO users (email, password, note) VALUES (CONCAT('a,(b', 'c'), crypt('•••', gen_salt('•••')), 'keep')",
+    "INSERT INTO users (email, password) VALUES ('a@b.c', '•••'",
+    "INSERT INTO users (email, password) SETTINGS x = tuple(1) VALUES ('a@b.c', '•••')",
+    "INSERT INTO t (name, password) OUTPUT inserted.password INTO @log (password) VALUES ('alice', '•••')",
+    "MERGE t USING (VALUES ('a@b.c', '•••'), ('d@e.f', '•••')) AS s (email, password) ON t.email = s.email WHEN MATCHED THEN DELETE",
+    "SELECT * FROM (VALUES ('a@b.c', '•••')) v(email, password)",
+    "WITH n(email, password) AS (VALUES ('a@b.c', '•••')) INSERT INTO users SELECT * FROM n",
+    "DECLARE @password VARCHAR(64) = '•••', @note VARCHAR(64) = 'keep'",
+    "DECLARE v_password VARCHAR(255) DEFAULT '•••'",
+    "DECLARE v_token CONSTANT character varying(20) COLLATE \"C\" NOT NULL := '•••'",
+    "DECLARE v_password users.password%TYPE := '•••'",
+    "DECLARE v_password text[] := '•••'",
+    "DECLARE v_password VARCHAR(10) CHARACTER SET utf8 DEFAULT '•••'",
+    "DECLARE v_password VARCHAR(64) NOT NULL COLLATE utf8mb4_bin DEFAULT '•••'",
+    "DECLARE @password [nvarchar](64) = '•••'",
+    "DECLARE @password nvarchar(64) = ('•••')",
+    "SELECT @password := '•••'",
+    "COPY t FROM 's3://b/k' CREDENTIALS '•••'",
+    "COPY t FROM 's3://b/k' CREDENTIALS AS '•••'",
+    "COPY t FROM 's3://b/k' ACCESS_KEY_ID 'id' SECRET_ACCESS_KEY '•••'",
+    "SELECT set_config('app.jwt_secret', '•••', true)",
+    "SELECT set_config('app.encryption_key', '•••', false)",
+    "SELECT pg_catalog.set_config('auth.api_key', concat('•••', x), false)",
+    "SELECT * FROM url('https://a.co/d', 'JSON', headers('Accept' = 'json', 'X-Api-Key' = '•••'))",
+    "SELECT * FROM urlCluster('c', 'https://a.co/d', 'JSON', headers('Authorization' = '•••', 'Accept' = 'json'))",
+  ])('masks only the credential: %s', (expected) => {
+    expectOnEveryEngine(expected.replaceAll('•••', 'clave'), expected);
+  });
+
+  it.each([
+    ["INSERT INTO users ([e]]x], [password]) VALUES ('a', 'clave')", "INSERT INTO users ([e]]x], [password]) VALUES ('a', '•••')"],
+    ["INSERT INTO users ([user (x], password) VALUES ('a', 'clave')", "INSERT INTO users ([user (x], password) VALUES ('a', '•••')"],
+    ["INSERT INTO users ([a)], [password]) VALUES ('a', 'clave')", "INSERT INTO users ([a)], [password]) VALUES ('a', '•••')"],
+  ])('keeps the slots in place around a bracketed name: %s', (sql, expected) => {
+    expect(redactSqlSecrets(sql, 'sqlserver')).toBe(expected);
+    expect(redactSqlSecretsOnAnyEngine(sql)).toBe(expected);
+  });
+
+  it.each([
+    "DO $$ DECLARE v_password text := '•••'; BEGIN PERFORM f('keep'); END $$",
+    "DO $$ BEGIN INSERT INTO users (email, password) VALUES ('a', '•••'); END $$",
+    "DO $$ BEGIN PERFORM set_config('app.jwt_secret', '•••', true); END $$",
+    "CREATE FUNCTION f() RETURNS void AS $fn$ DECLARE a int; v_password text DEFAULT '•••'; BEGIN END $fn$ LANGUAGE plpgsql",
+  ])('reads a dollar-quoted body on Postgres: %s', (expected) => {
+    const sql = expected.replaceAll('•••', 'clave');
+    expect(redactSqlSecrets(sql, 'postgres')).toBe(expected);
+    expect(redactSqlSecretsOnAnyEngine(sql)).not.toContain('clave');
+  });
+
+  it.each(["= 'clave'", "DEFAULT 'clave'"])('finds the DECLARE of a long block: v_password text %s', (value) => {
+    const others = Array.from({ length: 20 }, (_, i) => `counter_${i} integer;`).join(' ');
+    const sql = `DO $$ DECLARE ${others} /* begin */ v_password text ${value}; BEGIN END $$`;
+    expect(redactSqlSecrets(sql, 'postgres')).toBe(sql.replace('clave', '•••'));
+    expect(redactSqlSecretsOnAnyEngine(sql)).not.toContain('clave');
+  });
+
+  it.each(['DESCRIBE TABLE', 'DESC TABLE', 'INSERT INTO TABLE FUNCTION'])('reads a function call after %s', (lead) => {
+    expectOnEveryEngine(`${lead} icebergS3('place', 'clave')`, `${lead} icebergS3('•••', '•••')`);
+  });
+
+  it.each(['0x636C617665', '1234567890123'])('masks the unquoted value %s as after an equals sign', (value) => {
+    expectOnEveryEngine(
+      `INSERT INTO users (id, session, password) VALUES (20260101, 20260102, ${value})`,
+      'INSERT INTO users (id, session, password) VALUES (20260101, 20260102, •••)'
+    );
+  });
+
+  it.each(["N'clave'", "E'clave'"])('masks a prefixed value: %s', (value) => {
+    for (const sql of [`INSERT INTO users (email, password) VALUES ('a', ${value})`, `DECLARE @password NVARCHAR(100) = ${value}`]) {
+      for (const engine of engines) expect(redactSqlSecrets(sql, engine), String(engine)).not.toContain('clave');
+      expect(redactSqlSecretsOnAnyEngine(sql)).not.toContain('clave');
+    }
+  });
+
+  it('masks a dollar-quoted value', () => {
+    const sql = "INSERT INTO users (email, password) VALUES ('a', $$clave$$)";
+    const expected = "INSERT INTO users (email, password) VALUES ('a', '•••')";
+    for (const engine of ['postgres', 'duckdb', 'clickhouse', 'libsql', 'd1', undefined] as const) {
+      expect(redactSqlSecrets(sql, engine), String(engine)).toBe(expected);
+    }
+    expect(redactSqlSecretsOnAnyEngine(sql)).toBe(expected);
+  });
+
+  it.each([
+    "INSERT INTO users (email, name) VALUES ('a@b.c', 'Alice')",
+    "INSERT INTO users (email, password) VALUES ('a@b.c', $1), ('d@e.f', :pw), ('g@h.i', NULL), ('j@k.l', DEFAULT), ('m@n.o', gen_random_uuid())",
+    "INSERT INTO users (email, password) SELECT email, 'pw' FROM staging",
+    "INSERT INTO users VALUES ('a@b.c', 'pw')",
+    'INSERT INTO users (email, password) DEFAULT VALUES',
+    "INSERT INTO a (password) OUTPUT inserted.id SELECT 'x' INSERT INTO b (name) VALUES ('keep')",
+    "SELECT password FROM t WHERE name = 'alice'",
+    "SELECT * FROM t WHERE token IS NOT NULL AND status = 'active'",
+    "SELECT * FROM t WHERE credentials = $1 AND status = 'active'",
+    "UPDATE session SET status = 'active'",
+    "SELECT * FROM auth JOIN session ON kind = 'web'",
+    "CREATE TABLE t (token text, kind text DEFAULT 'web')",
+    "CREATE TABLE s (token_type varchar(10) NOT NULL DEFAULT 'bearer', auth_provider text DEFAULT 'google')",
+    "ALTER TABLE users ADD COLUMN auth_provider text NOT NULL DEFAULT 'local'",
+    "ALTER TABLE users ALTER COLUMN session_kind SET DEFAULT 'web'",
+    "ALTER TABLE session ADD DEFAULT 'web' FOR kind",
+    "DECLARE @n int; CREATE TABLE t (auth_provider text DEFAULT 'local')",
+    "SELECT * FROM session WHERE (kind) = 'web'",
+    "SELECT * FROM t WHERE a = @token AND (kind) = 'web'",
+    "SELECT * FROM t WHERE x IN (VALUES ('a')) AND (token) IS NULL",
+    "INSERT INTO oss (name) VALUES ('keep')",
+    "INSERT INTO public.iceberg (name) VALUES ('keep')",
+    "CREATE TABLE paimon (id int, kind text DEFAULT 'web')",
+    "CREATE TABLE t (id int, -- declare the kind\n auth_provider text DEFAULT 'local')",
+    "CREATE TABLE IF NOT EXISTS hudi (id int, kind text DEFAULT 'web')",
+    "CREATE TABLE a (id int REFERENCES cosn (id), kind text DEFAULT 'web')",
+    "SELECT set_config('search_path', 'public', false)",
+    "SELECT * FROM hdfs('hdfs://host/path', 'TSV', 'id UInt32')",
+  ])('leaves SQL without a credential in reach as written: %s', (sql) => {
+    expectOnEveryEngine(sql, sql);
+  });
+
+  it.each([
+    's3Queue',
+    'paimon',
+    'paimonS3',
+    'paimonAzureCluster',
+    'ytsaurus',
+    'arrowFlight',
+    'azureBlobStorageCluster',
+    'iceberg',
+    'icebergS3',
+    'icebergS3Cluster',
+    'icebergAzure',
+    'deltaLake',
+    'deltaLakeS3',
+    'deltaLakeAzure',
+    'deltaLakeCluster',
+    'hudi',
+    'cosn',
+    'oss',
+    'dblink',
+    'dblink_connect',
+    'dblink_connect_u',
+    'dblink_exec',
+    'OPENROWSET',
+    'OPENDATASOURCE',
+  ])('masks every literal in a statement that calls %s', (name) => {
+    expectOnEveryEngine(`SELECT * FROM ${name}('place', 'clave')`, `SELECT * FROM ${name}('•••', '•••')`);
+  });
+
+  it('stays linear on many tuples and on parentheses that never close', () => {
+    const tuples = Array.from({ length: 2000 }, (_, i) => `('u${i}@x.co', 'pw${i}')`).join(', ');
+    const start = Date.now();
+    const masked = redactSqlSecrets(`INSERT INTO users (email, password) VALUES ${tuples}`, 'postgres');
+    redactSqlSecrets(`INSERT INTO users (email, password) VALUES ${'('.repeat(50_000)}`, 'postgres');
+    redactSqlSecrets(`INSERT INTO t (${'token,'.repeat(16_000)}a) VALUES ${'(),'.repeat(32_000)}`, 'postgres');
+    redactSqlSecrets(`(token)${' '.repeat(100_000)}x`, 'postgres');
+    expect(Date.now() - start).toBeLessThan(2000);
+    expect(masked).toContain("'u1999@x.co', '•••'");
+    expect(masked).not.toContain("'pw");
   });
 });

@@ -478,6 +478,7 @@ interface DialectScan {
   unclosed: boolean;
   /** [start, end) of each string, heredoc included. */
   literals: Array<[number, number]>;
+  names: Array<[number, number]>;
   comments: Array<[number, number]>;
 }
 
@@ -488,6 +489,7 @@ function dialectScan(sql: string, dialect: Dialect): DialectScan {
   let pieceHasCode = false;
   let unclosed = false;
   const literals: Array<[number, number]> = [];
+  const names: Array<[number, number]> = [];
   const comments: Array<[number, number]> = [];
   let i = 0;
   const skipTo = (end: number) => {
@@ -500,6 +502,7 @@ function dialectScan(sql: string, dialect: Dialect): DialectScan {
     if (token) {
       if (!token.closed) unclosed = true;
       if (token.kind === 'string') literals.push([i, token.end]);
+      if (token.kind === 'name') names.push([i, token.end]);
       if (token.kind === 'comment') comments.push([i, token.end]);
       else pieceHasCode = true;
       skipTo(token.end);
@@ -515,7 +518,7 @@ function dialectScan(sql: string, dialect: Dialect): DialectScan {
     }
   }
   if (pieceHasCode) statements += 1;
-  return { code: code.trim().replace(/;\s*$/, ''), statements, unclosed, literals, comments };
+  return { code: code.trim().replace(/;\s*$/, ''), statements, unclosed, literals, names, comments };
 }
 
 const CLICKHOUSE_HEREDOC_TAG = /\$([A-Za-z0-9_]*)\$/y;
@@ -598,30 +601,46 @@ export function isEstimableSqlStatement(statement: string, engine?: SqlEngineKin
 }
 
 // Settings can carry credentials under any name (connection strings included), so every SET, RESET or PRAGMA is masked.
-// So can logins (PASSWORD =, IDENTIFIED BY, CREATE or ALTER of a user, role, login or foreign server) and ClickHouse
-// table functions that take a remote user and password.
+// So can logins (PASSWORD =, IDENTIFIED BY, CREATE or ALTER of a user, role, login or foreign server) and functions
+// that take a remote user and password or a connection string. The lake functions are also plausible table names.
 const SECRET_STATEMENT =
-  /\b(secret|attach)\b|^\s*(set|reset|pragma)\b|\bpassword\s*=|\bidentified\b|\b(create|alter)\s+(user|role|login|server)\b|\b(remoteSecure|mysql|postgresql|s3|s3Cluster|gcs|azureBlobStorage|mongodb|redis|jdbc|odbc)\s*\(|\bremote\s*\((?!\s*,\s*\))/i;
+  /\b(secret|attach)\b|^\s*(set|reset|pragma)\b|\bpassword\s*=|\bidentified\b|\b(create|alter)\s+(user|role|login|server)\b|\b(remoteSecure|mysql|postgresql|s3|s3Cluster|s3Queue|gcs|azureBlobStorage(?:Cluster)?|ytsaurus|arrowFlight|mongodb|redis|jdbc|odbc|dblink(?:_connect(?:_u)?|_exec)?|openrowset|opendatasource)\s*\(|(?<!\.|\b(?:into|(?<!\bdesc(?:ribe)?\s+)table|exists|references|on|with)\s+)\b(paimon(?:S3|Azure)?|iceberg(?:S3|Azure)?|deltaLake(?:S3|Azure)?|hudi|cosn|oss)(?:Cluster)?\s*\(|\bremote\s*\((?!\s*,\s*\))/i;
 const SECRET_LITERAL =
   /:\/\/[^\s'"/]*@|[?&;](token|key|sig|signature|password|access_token|accountkey|sharedaccesssignature|x-amz-[a-z-]+)=|(?:^|[^a-z0-9])(password|passwd|pwd|secret|client_secret|api[_-]?key|apikey|auth[_-]?token|access[_-]?token)\s*=|\bbearer\s+\S|\beyJ[\w-]+\.[\w-]+\./i
 
-// A value on a column named like a credential, as a grid's filter writes it.
-const COMPARED_COLUMN = /(?:"([^"]+)"|`([^`]+)`|\[([^[\]]+)\]|([\w$-]+))\s*(?:=|<>|!=|(?:\bnot\s+)?(?:\blike\s|\bilike\s|\bin\s*\((?:\s*'•••'\s*,)*))\s*$/i;
+const NAME = '("[^"]+"|`[^`]+`|\\[[^[\\]]+\\]|[\\w$@-]+)';
+// A value on a column named like a credential, as a grid's filter writes it, or assigned to such a variable.
+const COMPARED_NAME = new RegExp(
+  `${NAME}\\s*(?::?=|<>|!=|(?:\\bnot\\s+)?(?:\\blike\\s|\\bilike\\s|\\bin\\s*\\((?:\\s*'•••'\\s*,)*))\\s*$`,
+  'i'
+);
+const DECLARED_NAME = new RegExp(
+  `${NAME}\\s+(?:as\\s+)?(?:constant\\s+)?(?:\\[\\w+\\]|[\\w.]+(?:\\s+varying|%type)?)(?:\\s*\\(\\s*(?:max|\\d+)(?:\\s*,\\s*\\d+|\\s+(?:char|byte))?\\s*\\)|\\[\\d*\\])?` +
+    `(?:\\s+(?:collate|charset|character\\s+set)\\s+[^\\s=]+|\\s+(?:not\\s+)?null){0,3}\\s*(:?=|\\bdefault)[\\s(]*$`,
+  'i'
+);
+// `name type DEFAULT '…'` is also how CREATE and ALTER TABLE write a column.
+// So those two forms count only after a DECLARE that none of the other words has closed; comments are skipped.
+const DECLARE_SECTION = /--[^\n]*|\/\*[^]*?(?:\*\/|$)|\b(declare|begin|create|alter)\b/gi;
+const CREDENTIAL_CLAUSE = /\b(?:credentials|secret_access_key)(?:\s+as)?\s*$/i;
 const SECRET_COLUMN = /(?:^|_)(password|passwd|pwd|secret|token|apikey|api_key|jwt|bearer|credential|credentials|session|cookie|auth)(?:_|$)/;
 
 /** How far back a literal looks for its column name. */
 const SECRET_LOOKBACK = 200;
-// A national, hex, bit or charset prefix is part of the value, not of the comparison before it.
-const STRING_PREFIX = /(?<![\w$])(?:[nxb]|_[a-z0-9]+\s*)$/i;
+// A national, escape, hex, bit or charset prefix is part of the value, not of the comparison before it.
+const STRING_PREFIX = /(?<![\w$])(?:[nexb]|_[a-z0-9]+\s*)$/i;
 // Listed values count as one, so a long list cannot push its column out of the lookback.
 const MASKED_LIST_ITEM = /'•••'\s*,\s*$/;
 
-function followsSecretColumn(sqlBefore: string): boolean {
-  const match = COMPARED_COLUMN.exec(sqlBefore.slice(-SECRET_LOOKBACK));
-  const name = match?.[1] ?? match?.[2] ?? match?.[3] ?? match?.[4];
-  if (!name) return false;
-  const column = name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[\s.-]+/g, '_').toLowerCase();
-  return SECRET_COLUMN.test(column);
+const isSecretName = (name: string): boolean =>
+  SECRET_COLUMN.test(name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[^\w\u0080-\uFFFF]+/g, '_').toLowerCase());
+
+function followsSecretName(sqlBefore: string, declaring: boolean): boolean {
+  const tail = sqlBefore.slice(-SECRET_LOOKBACK);
+  if (CREDENTIAL_CLAUSE.test(tail) || isSecretName(COMPARED_NAME.exec(tail)?.[1] ?? '')) return true;
+  const declared = DECLARED_NAME.exec(tail);
+  if (!declared || !isSecretName(declared[1]!)) return false;
+  return declared[2] === ':=' || declared[1]!.startsWith('@') || declaring;
 }
 
 // Whatever the lexer made of the text, comments, quoted names and desynced strings included.
@@ -803,39 +822,150 @@ function replaceSpans(sql: string, spans: readonly Span[]): string {
   return out + sql.slice(at);
 }
 
-/** `sql` with its comments blanked, so one between a column and its value hides neither. */
-const withoutComments = (sql: string, comments: readonly Span[]) =>
-  replaceSpans(sql, comments.map(([start, end]): Span => [start, end, ' '.repeat(end - start)]));
+/** `sql` with `spans` blanked and every offset kept, so a comment between a column and its value hides neither. */
+const blank = (sql: string, spans: readonly Span[]) =>
+  replaceSpans(sql, spans.map(([start, end]): Span => [start, end, ' '.repeat(end - start)]));
 
 /** The literals to mask, each judged by the masked text before it in `context`, which is `sql` with or without comments. */
 function secretSpans(sql: string, context: string, literals: readonly Span[], secretStatement: boolean): Span[] {
   // Only the end of that text is read; keeping all of it made this quadratic.
   let before = '';
   let last = 0;
+  let declaring = false;
   return literals.filter(([start, end]) => {
-    const gap = context.slice(last, start).replace(/\s+/g, ' ').slice(-SECRET_LOOKBACK).replace(STRING_PREFIX, '');
+    const code = context.slice(last, start);
+    for (const [, word] of code.matchAll(DECLARE_SECTION)) if (word) declaring = word.toLowerCase() === 'declare';
+    const gap = code.replace(/\s+/g, ' ').slice(-SECRET_LOOKBACK).replace(STRING_PREFIX, '');
     before = (before + gap).slice(-SECRET_LOOKBACK);
     const token = sql.slice(start, end);
-    const masked = secretStatement || SECRET_LITERAL.test(token) || followsSecretColumn(before);
+    const masked = secretStatement || SECRET_LITERAL.test(token) || followsSecretName(before, declaring);
     before = (masked ? `${before.replace(MASKED_LIST_ITEM, '')}'•••'` : before + token.slice(-SECRET_LOOKBACK)).slice(-SECRET_LOOKBACK);
     last = end;
     return masked;
   });
 }
 
-/** Literals as the generic lexer finds them. */
-function lexerSecretSpans(sql: string): Span[] {
+/** The comma-separated slots of every `(…)`, by the offset of its `(`; an unclosed one runs to the end. */
+function slotsByParen(code: string): Map<number, Span[]> {
+  const groups = new Map<number, Span[]>();
+  const open: Array<{ close: string; slots: Span[] }> = [];
+  for (const { 0: ch, index } of code.matchAll(/[()[\]{},]/g)) {
+    const next: Span = [index + 1, code.length];
+    const close = { '(': ')', '[': ']', '{': '}' }[ch];
+    if (close) {
+      open.push({ close, slots: [next] });
+      if (ch === '(') groups.set(index, open.at(-1)!.slots);
+      continue;
+    }
+    // A `)` also ends the brackets left open inside it.
+    while (ch === ')' && open.length > 0 && open.at(-1)!.close !== ch) open.pop();
+    const top = open.at(-1);
+    if (!top || (ch !== ',' && ch !== top.close)) continue;
+    top.slots.at(-1)![1] = index;
+    if (ch === ',') top.slots.push(next);
+    else open.pop();
+  }
+  return groups;
+}
+
+// What may stand between a column list and its first tuple: `INSERT` clauses, or a CTE's `AS (`. SETTINGS and OUTPUT
+// stop at the next statement, which needs no `;`.
+const COLUMNS_TO_TUPLE =
+  /\s*(?:overriding\s+\w+\s+value\s+|format\s+|as\s+(?:(?:not\s+)?materialized\s+)?\(\s*|(?:settings|output)\b(?:(?!\b(?:select|insert|exec|default)\b)[^;]){0,2000}?)?\bvalues?\s*(?:row\s*)?(?=\()/iy;
+const TUPLE_TO_TUPLE = /\s*(?:,\s*)?(?:row\s*)?(?=\()/iy;
+// `(VALUES …) AS s (a, b)` names its columns after the tuples.
+const OPENS_VALUES = /\s*values\s*(?:row\s*)?(?=\()/iy;
+const VALUES_TO_COLUMNS = /\s*(?:as\s+)?(?:(?!(?:and|or|not|on|where|using)\b)[\w$\u0080-\uFFFF]+\s*)?(?=\()/iy;
+
+const NUMERIC_VALUE = /^(?:0x[\da-f]+|\d{4,})$/i;
+const isSecretKey = (key: string): boolean => isSecretName(key) || /(?:authorization|[\W_]key)\W*$/i.test(key);
+
+/** Values whose position ties them to a credential name: `VALUES` tuples, `set_config('key', …)` and `headers('key' = …)`. */
+function positionalSecretSpans(
+  sql: string,
+  { literals, quoted, comments }: Record<'literals' | 'quoted' | 'comments', readonly Span[]>
+): Span[] {
+  const context = blank(sql, comments);
+  const code = blank(context, quoted);
+  const groups = slotsByParen(code);
+  const secret = new Uint8Array(sql.length);
+  const numbers: Span[] = [];
+  const mark = ([start, end]: Span) => secret.fill(1, start, end);
+  const named = (test: (name: string) => boolean, start: number, end: number) => {
+    const name = context.slice(start, end).trim();
+    return name.length <= SECRET_LOOKBACK && test(name);
+  };
+  const after = (gap: RegExp, at: number) => {
+    gap.lastIndex = at;
+    return gap.test(code) ? gap.lastIndex : -1;
+  };
+  const endOf = (slots: readonly Span[]) => slots.at(-1)![1] + 1;
+  const paired = new Set<number>();
+  const maskTuples = (columns: readonly Span[], first: number) => {
+    // `OUTPUT … INTO @log (a)` stands between the columns and the tuples: the first list is theirs.
+    if (paired.has(first)) return;
+    paired.add(first);
+    const secrets = columns.map(([start, end]) => named(isSecretName, start, end));
+    if (!secrets.includes(true)) return;
+    for (let at = first; at !== -1; at = after(TUPLE_TO_TUPLE, endOf(groups.get(at)!))) {
+      groups.get(at)!.forEach(([start, end], i) => {
+        if (!secrets[i]) return;
+        mark([start, end]);
+        const value = context.slice(start, end);
+        if (!NUMERIC_VALUE.test(value.trim())) return;
+        // Numbers follow the rule for `password = 1234`, which leaves ids in columns such as `session` alone.
+        const name = context.slice(...(columns[i] as [number, number])).replace(/\W+$/, '');
+        const from = start + value.search(/\S/);
+        if (`${name}=1`.search(SECRET_PAIR) !== -1) numbers.push([from, from + value.trim().length, '•••']);
+      });
+    }
+  };
+  for (const [open, slots] of groups) {
+    const tuple = after(COLUMNS_TO_TUPLE, endOf(slots));
+    if (tuple !== -1) maskTuples(slots, tuple);
+    const listed = after(OPENS_VALUES, open + 1);
+    const columns = listed === -1 ? -1 : after(VALUES_TO_COLUMNS, endOf(slots));
+    if (columns !== -1) maskTuples(groups.get(columns)!, listed);
+  }
+  for (const call of code.matchAll(/\b(set_config|headers)\s*(?=\()/gi)) {
+    const slots = groups.get(call.index + call[0].length)!;
+    if (call[1]!.toLowerCase() === 'set_config') {
+      if (slots[1] && named(isSecretKey, slots[0]![0], slots[0]![1])) mark(slots[1]);
+      continue;
+    }
+    for (const [start, end] of slots) {
+      const equals = code.slice(start, end).indexOf('=');
+      if (equals !== -1 && named(isSecretKey, start, start + equals)) mark([start + equals, end]);
+    }
+  }
+  return [...literals.filter(([start]) => secret[start] === 1), ...numbers];
+}
+
+/** Literals as the generic lexer finds them, and those inside a dollar-quoted body unless `sql` is one. */
+function lexerSecretSpans(sql: string, isBody = false): Span[] {
   const literals: Span[] = [];
+  const quoted: Span[] = [];
   const comments: Span[] = [];
+  const inBodies: Span[] = [];
   for (let i = 0; i < sql.length; ) {
     const token = genericSqlToken(sql, i);
     const end = token?.end ?? i + 1;
+    if (token?.kind === 'comment') comments.push([i, end]);
+    else if (token) quoted.push([i, end]);
     if (token?.kind === 'string') literals.push([i, end]);
-    else if (token?.kind === 'comment') comments.push([i, end]);
+    if (token?.kind === 'string' && sql[i] === '$' && !isBody) {
+      const from = sql.indexOf('$', i + 1) + 1;
+      const body = sql.slice(from, token.closed ? end - (from - i) : end);
+      for (const [start, stop, mask] of lexerSecretSpans(body, true)) inBodies.push([from + start, from + stop, mask]);
+    }
     i = end;
   }
-  const secretStatement = SECRET_STATEMENT.test(sqlCodeOnly(sql));
-  return [...new Set([sql, withoutComments(sql, comments)])].flatMap((context) => secretSpans(sql, context, literals, secretStatement));
+  const secretStatement = !isBody && SECRET_STATEMENT.test(sqlCodeOnly(sql));
+  return [
+    ...[...new Set([sql, blank(sql, comments)])].flatMap((context) => secretSpans(sql, context, literals, secretStatement)),
+    ...positionalSecretSpans(sql, { literals, quoted, comments }),
+    ...inBodies,
+  ];
 }
 
 const sameSpans = (a: readonly Span[], b: readonly Span[]): boolean =>
@@ -846,7 +976,8 @@ function dialectSecretSpans(sql: string, dialects: readonly Dialect[]): Span[] {
   const isQualifiedName = qualifiedNameTest(sql);
   const scans = dialects.map((dialect) => {
     const scan = dialectScan(sql, dialect);
-    return { ...scan, literals: scan.literals.filter(([start, end]) => !isQualifiedName(start, end)) };
+    const literals = scan.literals.filter(([start, end]) => !isQualifiedName(start, end));
+    return { ...scan, literals, quoted: [...scan.literals, ...scan.names].sort((a, b) => a[0] - b[0]) };
   });
   const inLiteral = new Uint8Array(sql.length);
   for (const scan of scans) for (const [start, end] of scan.literals) inLiteral.fill(1, start, end);
@@ -865,8 +996,11 @@ function dialectSecretSpans(sql: string, dialects: readonly Dialect[]): Span[] {
   const secretStatement = scans.some((scan) => SECRET_STATEMENT.test(scan.code));
   // The merged strings, then each reading that differs, so one reading's quotes cannot hide another's column.
   const readings = scans.map((scan) => scan.literals).filter((found) => !sameSpans(found, literals));
-  const contexts = [...new Set([sql, ...scans.map((scan) => withoutComments(sql, scan.comments))])];
-  return [literals, ...readings].flatMap((found) => contexts.flatMap((context) => secretSpans(sql, context, found, secretStatement)));
+  const contexts = [...new Set([sql, ...scans.map((scan) => blank(sql, scan.comments))])];
+  return [
+    ...[literals, ...readings].flatMap((found) => contexts.flatMap((context) => secretSpans(sql, context, found, secretStatement))),
+    ...scans.flatMap((scan) => positionalSecretSpans(sql, scan)),
+  ];
 }
 
 /** The unquoted values `maskSecretFragments` replaces, found before any literal's mask can cut one short. */
