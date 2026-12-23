@@ -419,7 +419,8 @@ export async function exportSqlToProjectLingua(): Promise<ProjectLinguaSyncResul
 
 /** True when `local` is `file` with some of its text replaced by `•••`, and nothing else changed. */
 function isMaskedCopy(local: string, file: string): boolean {
-  const [head = '', ...rest] = local.trim().split('•••');
+  // A masked string lost its delimiters too: `$$abc$$` became `'•••'`.
+  const [head = '', ...rest] = local.trim().split(/'?•••'?/);
   const text = file.trim();
   const tail = rest.pop();
   if (tail === undefined) return head === text;

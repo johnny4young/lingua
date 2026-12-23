@@ -457,6 +457,10 @@ describe('.lingua/ SQL links recorded before a value was masked', () => {
     ['SELECT * FROM s JOIN t ON s.token = t.token', 'SELECT * FROM s JOIN t ON s.token = •••'],
     ["SELECT * FROM s WHERE token = t.token AND jwt = '•••'", "SELECT * FROM s WHERE token = ••• AND jwt = '•••'"],
     ['SELECT * FROM s WHERE s.token = t.token AND s.secret = t.secret', 'SELECT * FROM s WHERE s.token = ••• AND s.secret = •••'],
+    ...["'abc'", '$$abc$$', '"abc"', "E'abc'"].map((literal) => [
+      `SELECT * FROM s WHERE s.token = t.token AND s.secret = t.secret AND jwt = ${literal} LIMIT 5`,
+      "SELECT * FROM s WHERE s.token = ••• AND s.secret = ••• AND jwt = '•••' LIMIT 5",
+    ]),
   ])('restores code an older mask took out of an unedited query from %j', async (fixed, broken) => {
     link(broken, projectSqlFingerprint({ name: 'Report', query: broken }));
     onDisk(fixed);
@@ -481,6 +485,7 @@ describe('.lingua/ SQL links recorded before a value was masked', () => {
     ['s.secret = ••• AND s.token = u.token', 's.secret = t.secret AND s.token = t.token'],
     ['s.secret = ••• AND s.token = u.token AND s.password = •••', 's.secret = t.secret AND s.token = t.token AND s.password = t.password'],
     ["s.token = u.token AND jwt = '•••'", "s.token = t.token AND jwt = 'abc'"],
+    ["jwt = '•••' AND s.token = u.token AND s.secret = •••", 'jwt = $$abc$$ AND s.token = t.token AND s.secret = t.secret'],
   ])('keeps an edited column next to a masked value in %j while the file is unchanged', async (edited, unchanged) => {
     const recorded = projectSqlFingerprint({ name: 'Report', query: unchanged.replace(/t\.\w+/g, '•••') });
     link(edited, recorded);
