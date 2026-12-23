@@ -350,10 +350,6 @@ describe('Git-friendly .lingua/ project sync', () => {
     const used = new Set<string>();
     expect(allocateProjectFileSlug('Monthly Revenue', 'query', used)).toBe('monthly-revenue');
     expect(allocateProjectFileSlug('Monthly Revenue', 'query', used)).toBe('monthly-revenue-2');
-
-    const mixedCaseUsed = new Set<string>(['Users']);
-    expect(allocateProjectFileSlug('users', 'request', mixedCaseUsed)).toBe('users-2');
-    expect(mixedCaseUsed.has('users-2')).toBe(true);
   });
 });
 

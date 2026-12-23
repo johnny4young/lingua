@@ -1068,6 +1068,65 @@ describe('.lingua/ project export guards', () => {
     ]);
   });
 
+  it('keeps the file of a moved project when only the local copy was edited', async () => {
+    const synced = makeHttpRequest('h1', 'Users', 'https://api.example.com/v1');
+    const files = createMemoryFs({
+      '.lingua/http/users.json': serializeProjectHttpRequest(synced),
+    });
+    useWorkspaceToolStore.setState({
+      requests: [
+        makeHttpRequest('h1', 'Users', 'https://api.example.com/v2', {
+          projectSourcePath: '.lingua/http/users.json',
+          projectSourceRoot: '/old-proj',
+          projectSourceHash: projectHttpFingerprint(synced),
+        }),
+      ],
+    });
+
+    expect(await exportHttpToProjectLingua()).toEqual({ ok: true, count: 1 });
+    expect([...files.keys()]).toEqual(['.lingua/http/users.json']);
+    expect(files.get('.lingua/http/users.json')).toContain('https://api.example.com/v2');
+  });
+
+  it('exports two linked files whose names differ only by case back to their own file', async () => {
+    const link = (path: string) => ({ projectSourcePath: path, projectSourceRoot: '/proj' });
+    const upper = makeHttpRequest(
+      'h1',
+      'Upper',
+      'https://api.example.com/1',
+      link('.lingua/http/Users.json')
+    );
+    const lower = makeHttpRequest(
+      'h2',
+      'Lower',
+      'https://api.example.com/2',
+      link('.lingua/http/users.json')
+    );
+    const files = createMemoryFs({
+      '.lingua/http/Users.json': serializeProjectHttpRequest(upper),
+      '.lingua/http/users.json': serializeProjectHttpRequest(lower),
+    });
+    const before = new Map(files);
+    useWorkspaceToolStore.setState({ requests: [upper, lower] });
+
+    expect(await exportHttpToProjectLingua()).toEqual({ ok: true, count: 2 });
+    expect(files).toEqual(before);
+  });
+
+  it('fails without writing when a linked file exists but cannot be read, and ignores an unrelated one', async () => {
+    const files = createMemoryFs({ '.lingua/http/locked.json': 'x' });
+    fs.read.mockRejectedValue(new Error('EACCES: permission denied'));
+    const request = makeHttpRequest('h1', 'Users', 'https://api.example.com/1');
+    useWorkspaceToolStore.setState({ requests: [request] });
+
+    expect(await exportHttpToProjectLingua()).toEqual({ ok: true, count: 1 });
+    expect(files.has('.lingua/http/users.json')).toBe(true);
+
+    fs.write.mockClear();
+    expect(await exportHttpToProjectLingua()).toEqual({ ok: false, count: 0, reason: 'error' });
+    expect(fs.write).not.toHaveBeenCalled();
+  });
+
   it('treats unparseable or corrupted linked files on disk as conflicts until explicitly overwritten', async () => {
     const files = createMemoryFs({
       '.lingua/http/broken.json': '{not valid json',

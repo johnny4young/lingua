@@ -252,7 +252,7 @@ export function redactHttpBodyForShare(body: HttpRequestBody | undefined): HttpR
 }
 
 /** Deterministic ASCII filename slug for Git-friendly `.lingua/` files. */
-export function slugifyProjectItemName(name: string, fallback: string): string {
+function slugifyProjectItemName(name: string, fallback: string): string {
   const cleaned = name
     .trim()
     .toLowerCase()
@@ -262,31 +262,22 @@ export function slugifyProjectItemName(name: string, fallback: string): string {
   return cleaned.length > 0 ? cleaned : fallback;
 }
 
-function hasSlugCaseInsensitive(used: ReadonlySet<string>, slug: string): boolean {
-  const lower = slug.toLowerCase();
-  if (used.has(lower)) return true;
-  for (const existing of used) {
-    if (existing.toLowerCase() === lower) return true;
-  }
-  return false;
-}
-
 export function allocateProjectFileSlug(
   name: string,
   fallback: string,
   used: Set<string>
 ): string {
   const base = slugifyProjectItemName(name, fallback);
-  if (!hasSlugCaseInsensitive(used, base)) {
-    used.add(base.toLowerCase());
+  if (!used.has(base)) {
+    used.add(base);
     return base;
   }
   let suffix = 2;
-  while (hasSlugCaseInsensitive(used, `${base}-${suffix}`)) {
+  while (used.has(`${base}-${suffix}`)) {
     suffix += 1;
   }
   const candidate = `${base}-${suffix}`;
-  used.add(candidate.toLowerCase());
+  used.add(candidate);
   return candidate;
 }
 

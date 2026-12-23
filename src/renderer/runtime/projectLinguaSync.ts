@@ -13,8 +13,8 @@ import {
   redactUrlSecretsForShare,
   serializeProjectHttpRequest,
   serializeProjectSqlQuery,
-  slugifyProjectItemName,
 } from '../../shared/projectLinguaSync';
+import type { HttpRequestV1 } from '../../shared/httpWorkspaceSchema';
 import { createBlankSqlQuery } from '../../shared/sqlWorkspace';
 import { useProjectStore } from '../stores/projectStore';
 import { useWorkspaceSqlStore } from '../stores/workspaceSqlStore';
@@ -36,11 +36,6 @@ export interface ProjectLinguaSyncResult {
   readonly reason?: 'no-project' | 'empty' | 'error';
 }
 
-export interface ProjectLinguaExportOptions {
-  readonly expectedProjectKey?: string;
-  readonly overwriteSnapshots?: ReadonlyMap<string, string>;
-}
-
 function getActiveProjectIdentity(): { rootId: ProjectRootId; projectKey: string } | null {
   const project = useProjectStore.getState().currentProject;
   if (!project?.rootId) return null;
@@ -53,10 +48,9 @@ function getActiveProjectIdentity(): { rootId: ProjectRootId; projectKey: string
 type ProjectLinguaFs = NonNullable<Window['lingua']>['fs'];
 type ProjectRootId = Parameters<ProjectLinguaFs['readdir']>[0];
 
+/** IPC drops `code`, so the errno survives only in the message. */
 function isEnoentError(error: unknown): boolean {
-  const name = error instanceof Error ? error.name : '';
-  const message = error instanceof Error ? error.message : String(error);
-  return name === 'NotFoundError' || /\bENOENT\b/.test(message);
+  return /\bENOENT\b/.test(error instanceof Error ? error.message : String(error));
 }
 
 /** A missing folder (`null`) means nothing to import; any other readdir failure is a real error. */
@@ -72,7 +66,6 @@ async function listProjectLinguaFiles(
       .filter((entry) => !entry.isDirectory && entry.name.toLowerCase().endsWith(extension))
       .sort((a, b) => a.name.localeCompare(b.name));
   } catch (error) {
-    // IPC drops `code`, so the errno survives only in the message.
     return isEnoentError(error) ? null : 'unreadable';
   }
 }
@@ -82,87 +75,69 @@ function reportUnreadableFolder(): ProjectLinguaSyncResult {
   return { ok: false, count: 0, reason: 'error' };
 }
 
-const EXPORT_NOTICE_KEYS = {
-  http: {
-    empty: 'projectLingua.http.empty',
-    exported: 'projectLingua.http.exported',
-    exportConflict: 'projectLingua.http.exportConflict',
-  },
-  sql: {
-    empty: 'projectLingua.sql.empty',
-    exported: 'projectLingua.sql.exported',
-    exportConflict: 'projectLingua.sql.exportConflict',
-  },
-} as const;
-
-function stripExtension(filename: string, extension: string): string {
-  return filename.slice(0, -extension.length);
-}
-
-function extractValidLinkedFilename(
-  sourcePath: string | undefined,
-  dir: string,
-  extension: string
-): string | null {
-  if (typeof sourcePath !== 'string') return null;
-  const prefix = `${dir}/`;
-  if (!sourcePath.startsWith(prefix)) return null;
-  const filename = sourcePath.slice(prefix.length);
-  if (
-    filename.length <= extension.length ||
-    filename.includes('/') ||
-    filename.includes('\\') ||
-    filename.includes('..') ||
-    !filename.toLowerCase().endsWith(extension.toLowerCase())
-  ) {
-    return null;
-  }
-  const stem = stripExtension(filename, extension);
-  if (stem.trim().length === 0 || stem === '.') return null;
-  return filename;
-}
-
-interface ExportableProjectItem {
-  readonly id: string;
-  readonly name: string;
+interface ProjectLink {
   readonly projectSourcePath?: string;
   readonly projectSourceRoot?: string;
   readonly projectSourceHash?: string;
 }
 
-interface ExportSurfaceAdapter<T extends ExportableProjectItem> {
-  readonly surface: keyof typeof EXPORT_NOTICE_KEYS;
+/** `Doc` is what a project file holds: an HTTP request, or a named SQL text. */
+interface ExportSurface<Doc extends { name: string }> {
   readonly dir: string;
   readonly extension: string;
   readonly fallbackSlug: string;
-  readonly getItems: () => ReadonlyArray<T>;
-  readonly serialize: (item: T) => string;
-  readonly fingerprint: (item: T) => string;
-  readonly hasDiskConflict: (
-    diskContent: string,
-    fallbackName: string,
-    localItem: T,
-    localHash: string
-  ) => boolean;
-  readonly canAdoptDiskFile: (
-    diskContent: string,
-    fallbackName: string,
-    localHash: string
-  ) => boolean;
-  readonly updateLink: (
-    item: T,
-    link: {
-      projectSourcePath: string;
-      projectSourceRoot: string;
-      projectSourceHash: string;
-    }
-  ) => void;
-  readonly retryExport: (options: ProjectLinguaExportOptions) => Promise<ProjectLinguaSyncResult>;
+  readonly noticeKeys: {
+    readonly empty: string;
+    readonly exported: string;
+    readonly conflict: string;
+  };
+  readonly getItems: () => ReadonlyArray<Doc & ProjectLink & { readonly id: string }>;
+  readonly serialize: (doc: Doc) => string;
+  /** `null` when the file is invalid or only part of it could be read. */
+  readonly parse: (content: string, fallbackName: string) => Doc | null;
+  readonly fingerprint: (doc: Doc) => string;
+  readonly matchesFingerprint: (doc: Doc, hash: string) => boolean;
+  readonly updateLink: (id: string, link: Required<ProjectLink>) => void;
 }
 
-async function exportItemsToProjectLingua<T extends ExportableProjectItem>(
-  adapter: ExportSurfaceAdapter<T>,
-  options?: ProjectLinguaExportOptions
+/** Consent to replace the conflicting files of one project, only while they still read as reviewed. */
+interface OverwriteConsent {
+  readonly projectKey: string;
+  readonly contentByName: ReadonlyMap<string, string>;
+}
+
+function linkedFilename(link: ProjectLink, dir: string, extension: string): string | null {
+  const path = link.projectSourcePath;
+  if (!path?.startsWith(`${dir}/`)) return null;
+  const name = path.slice(dir.length + 1);
+  const isPlainFile = !/[/\\]/.test(name) && name.toLowerCase().endsWith(extension);
+  return isPlainFile && name.length > extension.length ? name : null;
+}
+
+async function readProjectLinguaFiles<Doc extends { name: string }>(
+  fs: ProjectLinguaFs,
+  rootId: ProjectRootId,
+  surface: ExportSurface<Doc>,
+  entries: ReadonlyArray<{ name: string }>
+) {
+  const files = await Promise.all(
+    entries.map(async ({ name }) => {
+      try {
+        const content = await fs.read(rootId, asRelativePath(`${surface.dir}/${name}`));
+        const doc = surface.parse(content, name.slice(0, -surface.extension.length));
+        return { name, content, doc, hash: doc && surface.fingerprint(doc) };
+      } catch (error) {
+        // Deleted since it was listed, so its name is free.
+        return isEnoentError(error) ? null : { name, content: null, doc: null, hash: null };
+      }
+    })
+  );
+  return files.filter((file) => file !== null);
+}
+
+async function exportToProjectLingua<Doc extends { name: string }>(
+  surface: ExportSurface<Doc>,
+  consent?: OverwriteConsent
 ): Promise<ProjectLinguaSyncResult> {
   const active = getActiveProjectIdentity();
   const fs = window.lingua?.fs;
@@ -170,231 +145,120 @@ async function exportItemsToProjectLingua<T extends ExportableProjectItem>(
     pushInfoNotice('projectLingua.noProject');
     return { ok: false, count: 0, reason: 'no-project' };
   }
-  if (options?.expectedProjectKey && active.projectKey !== options.expectedProjectKey) {
+  if (consent && consent.projectKey !== active.projectKey) {
     pushInfoNotice('projectLingua.exportProjectChanged');
     return { ok: false, count: 0, reason: 'no-project' };
   }
-
-  const items = adapter.getItems();
-  const keys = EXPORT_NOTICE_KEYS[adapter.surface];
+  const { dir, extension, noticeKeys } = surface;
+  const items = surface.getItems();
   if (items.length === 0) {
-    pushInfoNotice(keys.empty);
+    pushInfoNotice(noticeKeys.empty);
     return { ok: false, count: 0, reason: 'empty' };
   }
-
-  const listed = await listProjectLinguaFiles(fs, active.rootId, adapter.dir, adapter.extension);
+  const listed = await listProjectLinguaFiles(fs, active.rootId, dir, extension);
   if (listed === 'unreadable') return reportUnreadableFolder();
-  const existingFiles = listed ?? [];
 
-  const diskFilesExact = new Set<string>();
-  const diskFilesByLowerName = new Map<string, string>();
-  const usedSlugs = new Set<string>();
-
-  for (const entry of existingFiles) {
-    diskFilesExact.add(entry.name);
-    const lower = entry.name.toLowerCase();
-    if (!diskFilesByLowerName.has(lower)) {
-      diskFilesByLowerName.set(lower, entry.name);
-    }
-    usedSlugs.add(stripExtension(entry.name, adapter.extension).toLowerCase());
-  }
-
-  // Reserve only active-root links so old-root paths from moved projects remain adoptable.
-  const activeLinkedFilenamesLower = new Set<string>();
-  for (const item of items) {
-    if (!matchesProjectRoot(item.projectSourceRoot, active.projectKey)) continue;
-    const linkedFilename = extractValidLinkedFilename(
-      item.projectSourcePath,
-      adapter.dir,
-      adapter.extension
-    );
-    if (!linkedFilename) continue;
-    activeLinkedFilenamesLower.add(linkedFilename.toLowerCase());
-    usedSlugs.add(stripExtension(linkedFilename, adapter.extension).toLowerCase());
-  }
-
-  const claimedPathsLower = new Set<string>();
-  let exportedCount = 0;
-  let conflictCount = 0;
-  const conflictedSnapshots = new Map<string, string>();
-
-  const failExport = (): ProjectLinguaSyncResult => {
-    pushErrorNotice('projectLingua.syncFailed');
-    return {
-      ok: false,
-      count: exportedCount,
-      ...(conflictCount > 0 ? { conflictCount } : {}),
-      reason: 'error',
-    };
-  };
-
+  let exported = 0;
+  const conflicts = new Map<string, string>();
   try {
-    const dirCreated = await fs.mkdir(active.rootId, asRelativePath(adapter.dir));
-    if (dirCreated === false) return failExport();
-
-    for (const item of items) {
-      const localHash = adapter.fingerprint(item);
-      const validLinkedName = extractValidLinkedFilename(
-        item.projectSourcePath,
-        adapter.dir,
-        adapter.extension
+    const files = await readProjectLinguaFiles(fs, active.rootId, surface, listed ?? []);
+    type ProjectFile = (typeof files)[number];
+    const fileNamed = (name: string) => files.find((file) => file.name === name);
+    /** The linked name as spelled on disk, which can differ in case. */
+    const linkedName = (item: ProjectLink) => {
+      const name = linkedFilename(item, dir, extension);
+      if (!name || fileNamed(name)) return name;
+      return files.find((file) => file.name.toLowerCase() === name.toLowerCase())?.name ?? name;
+    };
+    /** The file still reads as the item does now, or as it did at the last sync. */
+    const isUnchanged = ({ doc }: ProjectFile, item: ProjectLink, localHash: string) =>
+      doc !== null &&
+      [localHash, item.projectSourceHash].some(
+        (hash) => hash !== undefined && surface.matchesFingerprint(doc, hash)
       );
-      const isActiveLinked =
-        validLinkedName !== null && matchesProjectRoot(item.projectSourceRoot, active.projectKey);
 
-      let targetPath: string | null = null;
+    // Links to this project keep their file, so claim those before naming anything else.
+    const names = new Map<string, string>();
+    const taken = new Set<string>();
+    const stems = new Set(files.map((file) => file.name.slice(0, -extension.length).toLowerCase()));
+    for (const item of items) {
+      const name =
+        matchesProjectRoot(item.projectSourceRoot, active.projectKey) && linkedName(item);
+      if (!name) continue;
+      // Two files whose names differ only by case can both exist; a new one must not join them.
+      const claim = fileNamed(name) ? name : name.toLowerCase();
+      if (taken.has(claim)) continue;
+      taken.add(claim);
+      stems.add(name.slice(0, -extension.length).toLowerCase());
+      names.set(item.id, name);
+    }
 
-      if (isActiveLinked) {
-        const diskMatch = diskFilesExact.has(validLinkedName)
-          ? validLinkedName
-          : diskFilesByLowerName.get(validLinkedName.toLowerCase());
-        const resolvedName = diskMatch ?? validLinkedName;
-        const resolvedPath = `${adapter.dir}/${resolvedName}`;
-        const resolvedPathLower = resolvedPath.toLowerCase();
-
-        if (!claimedPathsLower.has(resolvedPathLower)) {
-          claimedPathsLower.add(resolvedPathLower);
-          if (diskMatch !== undefined) {
-            let diskContent: string | null = null;
-            try {
-              diskContent = await fs.read(active.rootId, asRelativePath(resolvedPath));
-            } catch (error) {
-              if (!isEnoentError(error)) return failExport();
-            }
-
-            if (diskContent !== null) {
-              const overwriteApproved =
-                options?.overwriteSnapshots?.get(resolvedPathLower) === diskContent;
-              if (
-                !overwriteApproved &&
-                adapter.hasDiskConflict(
-                  diskContent,
-                  stripExtension(resolvedName, adapter.extension),
-                  item,
-                  localHash
-                )
-              ) {
-                conflictedSnapshots.set(resolvedPathLower, diskContent);
-                conflictCount += 1;
-                continue;
-              }
-            }
-          }
-          targetPath = resolvedPath;
+    if ((await fs.mkdir(active.rootId, asRelativePath(dir))) === false)
+      throw new Error('mkdir failed');
+    for (const item of items) {
+      const localHash = surface.fingerprint(item);
+      let name = names.get(item.id);
+      const linkedFile = name === undefined ? undefined : fileNamed(name);
+      if (linkedFile) {
+        if (linkedFile.content === null) throw new Error('linked file is unreadable');
+        const approved = consent?.contentByName.get(linkedFile.name) === linkedFile.content;
+        if (!approved && !isUnchanged(linkedFile, item, localHash)) {
+          conflicts.set(linkedFile.name, linkedFile.content);
+          continue;
         }
       }
-
-      if (targetPath === null) {
-        const baseSlug = slugifyProjectItemName(item.name, adapter.fallbackSlug);
-        const candidateNames: string[] = [];
-        const seenCandidatesLower = new Set<string>();
-        const pushCandidate = (name: string) => {
-          const lower = name.toLowerCase();
-          if (seenCandidatesLower.has(lower)) return;
-          seenCandidatesLower.add(lower);
-          candidateNames.push(name);
-        };
-
-        if (validLinkedName !== null) {
-          pushCandidate(validLinkedName);
-        }
-        pushCandidate(`${baseSlug}${adapter.extension}`);
-
-        const suffixPrefix = `${baseSlug}-`;
-        const extLower = adapter.extension.toLowerCase();
-        const suffixed: Array<{ suffix: number; name: string }> = [];
-        for (const [lowerName, diskName] of diskFilesByLowerName) {
-          if (!lowerName.startsWith(suffixPrefix) || !lowerName.endsWith(extLower)) continue;
-          const middle = lowerName.slice(suffixPrefix.length, -extLower.length);
-          if (!/^[1-9]\d*$/.test(middle)) continue;
-          const suffix = Number(middle);
-          if (suffix >= 2) suffixed.push({ suffix, name: diskName });
-        }
-        suffixed.sort((a, b) => a.suffix - b.suffix);
-        for (const entry of suffixed) {
-          pushCandidate(entry.name);
-        }
-
-        for (const candidate of candidateNames) {
-          const onDiskName = diskFilesExact.has(candidate)
-            ? candidate
-            : diskFilesByLowerName.get(candidate.toLowerCase());
-          if (!onDiskName) continue;
-          const candidatePath = `${adapter.dir}/${onDiskName}`;
-          const candidatePathLower = candidatePath.toLowerCase();
-          if (
-            activeLinkedFilenamesLower.has(onDiskName.toLowerCase()) ||
-            claimedPathsLower.has(candidatePathLower)
-          ) {
-            continue;
-          }
-
-          let diskContent: string | null = null;
-          try {
-            diskContent = await fs.read(active.rootId, asRelativePath(candidatePath));
-          } catch (error) {
-            if (!isEnoentError(error)) return failExport();
-          }
-          if (diskContent === null) continue;
-
-          if (
-            adapter.canAdoptDiskFile(
-              diskContent,
-              stripExtension(onDiskName, adapter.extension),
-              localHash
-            )
-          ) {
-            targetPath = candidatePath;
-            claimedPathsLower.add(candidatePathLower);
-            break;
-          }
-        }
-
-        if (targetPath === null) {
-          const slug = allocateProjectFileSlug(item.name, adapter.fallbackSlug, usedSlugs);
-          targetPath = `${adapter.dir}/${slug}${adapter.extension}`;
-          claimedPathsLower.add(targetPath.toLowerCase());
-        }
+      if (name === undefined) {
+        // A moved or re-cloned project already holds this item: relink it instead of adding a copy.
+        const free = files.filter((file) => !taken.has(file.name));
+        const previousName = linkedName(item);
+        const known =
+          free.find((file) => file.name === previousName && isUnchanged(file, item, localHash)) ??
+          free.find((file) => file.hash === localHash);
+        name =
+          known?.name ??
+          `${allocateProjectFileSlug(item.name, surface.fallbackSlug, stems)}${extension}`;
+        taken.add(name);
       }
-
-      const serialized = adapter.serialize(item);
-      const wrote = await fs.write(active.rootId, asRelativePath(targetPath), serialized);
-      if (wrote === false) return failExport();
-
-      adapter.updateLink(item, {
-        projectSourcePath: targetPath,
+      const path = `${dir}/${name}`;
+      const wrote = await fs.write(active.rootId, asRelativePath(path), surface.serialize(item));
+      if (wrote === false) throw new Error('write failed');
+      surface.updateLink(item.id, {
+        projectSourcePath: path,
         projectSourceRoot: active.projectKey,
         projectSourceHash: localHash,
       });
-      exportedCount += 1;
+      exported += 1;
     }
-
-    if (conflictCount > 0) {
-      const capturedProjectKey = active.projectKey;
-      const capturedSnapshots = new Map(conflictedSnapshots);
-      pushWarningNotice(keys.exportConflict, {
-        sticky: true,
-        values: { count: exportedCount, conflicts: conflictCount },
-        actions: [
-          {
-            labelKey: 'projectLingua.exportOverwrite',
-            onClick: () => {
-              void adapter.retryExport({
-                expectedProjectKey: capturedProjectKey,
-                overwriteSnapshots: capturedSnapshots,
-              });
-            },
-          },
-        ],
-      });
-      return { ok: true, count: exportedCount, conflictCount };
-    }
-
-    pushSuccessNotice(keys.exported, { values: { count: exportedCount } });
-    return { ok: true, count: exportedCount };
   } catch {
-    return failExport();
+    pushErrorNotice('projectLingua.syncFailed');
+    return {
+      ok: false,
+      count: exported,
+      ...(conflicts.size > 0 ? { conflictCount: conflicts.size } : {}),
+      reason: 'error',
+    };
   }
+
+  if (conflicts.size === 0) {
+    pushSuccessNotice(noticeKeys.exported, { values: { count: exported } });
+    return { ok: true, count: exported };
+  }
+  pushWarningNotice(noticeKeys.conflict, {
+    sticky: true,
+    values: { count: exported, conflicts: conflicts.size },
+    actions: [
+      {
+        labelKey: 'projectLingua.exportOverwrite',
+        onClick: () => {
+          void exportToProjectLingua(surface, {
+            projectKey: active.projectKey,
+            contentByName: conflicts,
+          });
+        },
+      },
+    ],
+  });
+  return { ok: true, count: exported, conflictCount: conflicts.size };
 }
 
 const IMPORT_NOTICE_KEYS = {
@@ -504,47 +368,30 @@ function matchesProjectRoot(
 }
 
 /** Export current HTTP requests to `.lingua/http/*.json` inside the open project (zero secrets). */
-export async function exportHttpToProjectLingua(
-  options?: ProjectLinguaExportOptions
-): Promise<ProjectLinguaSyncResult> {
-  return exportItemsToProjectLingua(
-    {
-      surface: 'http',
-      dir: PROJECT_LINGUA_HTTP_DIR,
-      extension: '.json',
-      fallbackSlug: 'request',
-      getItems: () => useWorkspaceToolStore.getState().requests,
-      serialize: serializeProjectHttpRequest,
-      fingerprint: projectHttpFingerprint,
-      hasDiskConflict: (diskContent, fallbackName, localItem, localHash) => {
-        const diagnostic = parseProjectHttpRequestWithDiagnostics(
-          diskContent,
-          fallbackName,
-          () => 'export-check'
-        );
-        if (!diagnostic.request || diagnostic.dropped.length > 0) return true;
-        const diskHash = projectHttpFingerprint(diagnostic.request);
-        return (
-          diskHash !== localHash &&
-          (!localItem.projectSourceHash || diskHash !== localItem.projectSourceHash)
-        );
-      },
-      canAdoptDiskFile: (diskContent, fallbackName, localHash) => {
-        const diagnostic = parseProjectHttpRequestWithDiagnostics(
-          diskContent,
-          fallbackName,
-          () => 'export-check'
-        );
-        if (!diagnostic.request || diagnostic.dropped.length > 0) return false;
-        return projectHttpFingerprint(diagnostic.request) === localHash;
-      },
-      updateLink: (item, link) => {
-        useWorkspaceToolStore.getState().updateRequest(item.id, link);
-      },
-      retryExport: exportHttpToProjectLingua,
+export function exportHttpToProjectLingua(): Promise<ProjectLinguaSyncResult> {
+  return exportToProjectLingua<HttpRequestV1>({
+    dir: PROJECT_LINGUA_HTTP_DIR,
+    extension: '.json',
+    fallbackSlug: 'request',
+    noticeKeys: {
+      empty: 'projectLingua.http.empty',
+      exported: 'projectLingua.http.exported',
+      conflict: 'projectLingua.http.exportConflict',
     },
-    options
-  );
+    getItems: () => useWorkspaceToolStore.getState().requests,
+    serialize: serializeProjectHttpRequest,
+    parse: (content, fallbackName) => {
+      const { request, dropped } = parseProjectHttpRequestWithDiagnostics(
+        content,
+        fallbackName,
+        () => crypto.randomUUID()
+      );
+      return dropped.length > 0 ? null : request;
+    },
+    fingerprint: projectHttpFingerprint,
+    matchesFingerprint: (request, hash) => projectHttpFingerprint(request) === hash,
+    updateLink: (id, link) => useWorkspaceToolStore.getState().updateRequest(id, link),
+  });
 }
 
 /** Import Git-tracked `.lingua/http/*.json` requests from the open project into the HTTP workspace. */
@@ -693,50 +540,33 @@ export async function importHttpFromProjectLingua(): Promise<ProjectLinguaSyncRe
 }
 
 /** Export saved SQL queries to `.lingua/sql/*.sql` inside the open project (zero credentials). */
-export async function exportSqlToProjectLingua(
-  options?: ProjectLinguaExportOptions
-): Promise<ProjectLinguaSyncResult> {
-  return exportItemsToProjectLingua(
-    {
-      surface: 'sql',
-      dir: PROJECT_LINGUA_SQL_DIR,
-      extension: '.sql',
-      fallbackSlug: 'query',
-      getItems: () => useWorkspaceSqlStore.getState().queries,
-      serialize: serializeProjectSqlQuery,
-      fingerprint: projectSqlFingerprint,
-      hasDiskConflict: (diskContent, fallbackName, localItem, localHash) => {
-        const parsed = parseProjectSqlQuery(diskContent, fallbackName);
-        if (!parsed) return true;
-        const onDisk = {
-          name: parsed.name,
-          query: parsed.sql,
-          ...(parsed.folder ? { folder: parsed.folder } : {}),
-        };
-        const diskHash = projectSqlFingerprint(onDisk);
-        return (
-          diskHash !== localHash &&
-          (!localItem.projectSourceHash ||
-            !matchesProjectSqlFingerprint(onDisk, localItem.projectSourceHash))
-        );
-      },
-      canAdoptDiskFile: (diskContent, fallbackName, localHash) => {
-        const parsed = parseProjectSqlQuery(diskContent, fallbackName);
-        if (!parsed) return false;
-        const onDisk = {
-          name: parsed.name,
-          query: parsed.sql,
-          ...(parsed.folder ? { folder: parsed.folder } : {}),
-        };
-        return projectSqlFingerprint(onDisk) === localHash;
-      },
-      updateLink: (item, link) => {
-        useWorkspaceSqlStore.getState().updateQuery(item.id, link);
-      },
-      retryExport: exportSqlToProjectLingua,
+export function exportSqlToProjectLingua(): Promise<ProjectLinguaSyncResult> {
+  return exportToProjectLingua<{ name: string; query: string; folder?: string }>({
+    dir: PROJECT_LINGUA_SQL_DIR,
+    extension: '.sql',
+    fallbackSlug: 'query',
+    noticeKeys: {
+      empty: 'projectLingua.sql.empty',
+      exported: 'projectLingua.sql.exported',
+      conflict: 'projectLingua.sql.exportConflict',
     },
-    options
-  );
+    getItems: () => useWorkspaceSqlStore.getState().queries,
+    serialize: serializeProjectSqlQuery,
+    parse: (content, fallbackName) => {
+      const parsed = parseProjectSqlQuery(content, fallbackName);
+      return (
+        parsed && {
+          name: parsed.name,
+          query: parsed.sql,
+          ...(parsed.folder ? { folder: parsed.folder } : {}),
+        }
+      );
+    },
+    fingerprint: projectSqlFingerprint,
+    // Not the older-hash match that import uses: it cannot see an edit after a credential name.
+    matchesFingerprint: matchesProjectSqlFingerprint,
+    updateLink: (id, link) => useWorkspaceSqlStore.getState().updateQuery(id, link),
+  });
 }
 
 /** True when `local` is `file` with some of its text replaced by `•••`, and nothing else changed. */
