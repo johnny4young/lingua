@@ -944,6 +944,17 @@ describe('redactSqlSecrets on INSERT values, declarations and credential functio
     expect(redactSqlSecretsOnAnyEngine(sql)).not.toContain('clave');
   });
 
+  it.each(["= 'clave'", "DEFAULT 'clave'"])('finds the DECLARE of a long block: v_password text %s', (value) => {
+    const others = Array.from({ length: 20 }, (_, i) => `counter_${i} integer;`).join(' ');
+    const sql = `DO $$ DECLARE ${others} /* begin */ v_password text ${value}; BEGIN END $$`;
+    expect(redactSqlSecrets(sql, 'postgres')).toBe(sql.replace('clave', '•••'));
+    expect(redactSqlSecretsOnAnyEngine(sql)).not.toContain('clave');
+  });
+
+  it.each(['DESCRIBE TABLE', 'DESC TABLE', 'INSERT INTO TABLE FUNCTION'])('reads a function call after %s', (lead) => {
+    expectOnEveryEngine(`${lead} icebergS3('place', 'clave')`, `${lead} icebergS3('•••', '•••')`);
+  });
+
   it.each(['0x636C617665', '1234567890123'])('masks the unquoted value %s as after an equals sign', (value) => {
     expectOnEveryEngine(
       `INSERT INTO users (id, session, password) VALUES (20260101, 20260102, ${value})`,
@@ -990,6 +1001,8 @@ describe('redactSqlSecrets on INSERT values, declarations and credential functio
     "SELECT * FROM t WHERE x IN (VALUES ('a')) AND (token) IS NULL",
     "INSERT INTO oss (name) VALUES ('keep')",
     "INSERT INTO public.iceberg (name) VALUES ('keep')",
+    "CREATE TABLE paimon (id int, kind text DEFAULT 'web')",
+    "CREATE TABLE t (id int, -- declare the kind\n auth_provider text DEFAULT 'local')",
     "CREATE TABLE IF NOT EXISTS hudi (id int, kind text DEFAULT 'web')",
     "CREATE TABLE a (id int REFERENCES cosn (id), kind text DEFAULT 'web')",
     "SELECT set_config('search_path', 'public', false)",
@@ -1000,7 +1013,9 @@ describe('redactSqlSecrets on INSERT values, declarations and credential functio
 
   it.each([
     's3Queue',
+    'paimon',
     'paimonS3',
+    'paimonAzureCluster',
     'ytsaurus',
     'arrowFlight',
     'azureBlobStorageCluster',

@@ -604,7 +604,7 @@ export function isEstimableSqlStatement(statement: string, engine?: SqlEngineKin
 // So can logins (PASSWORD =, IDENTIFIED BY, CREATE or ALTER of a user, role, login or foreign server) and functions
 // that take a remote user and password or a connection string. The lake functions are also plausible table names.
 const SECRET_STATEMENT =
-  /\b(secret|attach)\b|^\s*(set|reset|pragma)\b|\bpassword\s*=|\bidentified\b|\b(create|alter)\s+(user|role|login|server)\b|\b(remoteSecure|mysql|postgresql|s3|s3Cluster|s3Queue|gcs|azureBlobStorage(?:Cluster)?|paimon(?:S3|Azure)|ytsaurus|arrowFlight|mongodb|redis|jdbc|odbc|dblink(?:_connect(?:_u)?|_exec)?|openrowset|opendatasource)\s*\(|(?<!\.|\b(?:into|table|exists|references|on|with)\s+)\b(iceberg(?:S3|Azure)?|deltaLake(?:S3|Azure)?|hudi|cosn|oss)(?:Cluster)?\s*\(|\bremote\s*\((?!\s*,\s*\))/i;
+  /\b(secret|attach)\b|^\s*(set|reset|pragma)\b|\bpassword\s*=|\bidentified\b|\b(create|alter)\s+(user|role|login|server)\b|\b(remoteSecure|mysql|postgresql|s3|s3Cluster|s3Queue|gcs|azureBlobStorage(?:Cluster)?|ytsaurus|arrowFlight|mongodb|redis|jdbc|odbc|dblink(?:_connect(?:_u)?|_exec)?|openrowset|opendatasource)\s*\(|(?<!\.|\b(?:into|(?<!\bdesc(?:ribe)?\s+)table|exists|references|on|with)\s+)\b(paimon(?:S3|Azure)?|iceberg(?:S3|Azure)?|deltaLake(?:S3|Azure)?|hudi|cosn|oss)(?:Cluster)?\s*\(|\bremote\s*\((?!\s*,\s*\))/i;
 const SECRET_LITERAL =
   /:\/\/[^\s'"/]*@|[?&;](token|key|sig|signature|password|access_token|accountkey|sharedaccesssignature|x-amz-[a-z-]+)=|(?:^|[^a-z0-9])(password|passwd|pwd|secret|client_secret|api[_-]?key|apikey|auth[_-]?token|access[_-]?token)\s*=|\bbearer\s+\S|\beyJ[\w-]+\.[\w-]+\./i
 
@@ -620,7 +620,8 @@ const DECLARED_NAME = new RegExp(
   'i'
 );
 // `name type DEFAULT '…'` is also how CREATE and ALTER TABLE write a column.
-const IN_DECLARE = /\bdeclare\b(?!.*\b(?:begin|create|alter)\b)/is;
+// So those two forms count only after a DECLARE that none of the other words has closed; comments are skipped.
+const DECLARE_SECTION = /--[^\n]*|\/\*[^]*?(?:\*\/|$)|\b(declare|begin|create|alter)\b/gi;
 const CREDENTIAL_CLAUSE = /\b(?:credentials|secret_access_key)(?:\s+as)?\s*$/i;
 const SECRET_COLUMN = /(?:^|_)(password|passwd|pwd|secret|token|apikey|api_key|jwt|bearer|credential|credentials|session|cookie|auth)(?:_|$)/;
 
@@ -634,12 +635,12 @@ const MASKED_LIST_ITEM = /'•••'\s*,\s*$/;
 const isSecretName = (name: string): boolean =>
   SECRET_COLUMN.test(name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[^\w\u0080-\uFFFF]+/g, '_').toLowerCase());
 
-function followsSecretName(sqlBefore: string): boolean {
+function followsSecretName(sqlBefore: string, declaring: boolean): boolean {
   const tail = sqlBefore.slice(-SECRET_LOOKBACK);
   if (CREDENTIAL_CLAUSE.test(tail) || isSecretName(COMPARED_NAME.exec(tail)?.[1] ?? '')) return true;
   const declared = DECLARED_NAME.exec(tail);
   if (!declared || !isSecretName(declared[1]!)) return false;
-  return declared[2] === ':=' || declared[1]!.startsWith('@') || IN_DECLARE.test(tail.slice(0, declared.index));
+  return declared[2] === ':=' || declared[1]!.startsWith('@') || declaring;
 }
 
 // Whatever the lexer made of the text, comments, quoted names and desynced strings included.
@@ -830,11 +831,14 @@ function secretSpans(sql: string, context: string, literals: readonly Span[], se
   // Only the end of that text is read; keeping all of it made this quadratic.
   let before = '';
   let last = 0;
+  let declaring = false;
   return literals.filter(([start, end]) => {
-    const gap = context.slice(last, start).replace(/\s+/g, ' ').slice(-SECRET_LOOKBACK).replace(STRING_PREFIX, '');
+    const code = context.slice(last, start);
+    for (const [, word] of code.matchAll(DECLARE_SECTION)) if (word) declaring = word.toLowerCase() === 'declare';
+    const gap = code.replace(/\s+/g, ' ').slice(-SECRET_LOOKBACK).replace(STRING_PREFIX, '');
     before = (before + gap).slice(-SECRET_LOOKBACK);
     const token = sql.slice(start, end);
-    const masked = secretStatement || SECRET_LITERAL.test(token) || followsSecretName(before);
+    const masked = secretStatement || SECRET_LITERAL.test(token) || followsSecretName(before, declaring);
     before = (masked ? `${before.replace(MASKED_LIST_ITEM, '')}'•••'` : before + token.slice(-SECRET_LOOKBACK)).slice(-SECRET_LOOKBACK);
     last = end;
     return masked;
