@@ -1109,6 +1109,93 @@ describe('.lingua/ project export guards', () => {
     expect(files.get('.lingua/http/users.json')).toContain('https://api.example.com/v2');
   });
 
+  it('reports a changed file of a moved project, and overwrites only the version reported', async () => {
+    const link = { projectSourceRoot: '/old-proj', projectSourceHash: '0'.repeat(16) };
+    const request = makeHttpRequest('h1', 'Users', 'https://api.example.com/local', {
+      ...link,
+      projectSourcePath: '.lingua/http/users.json',
+    });
+    const query = makeSqlQuery('s1', 'Report', "SELECT 'local'", {
+      ...link,
+      projectSourcePath: '.lingua/sql/report.sql',
+    });
+    const files = createMemoryFs({
+      '.lingua/http/users.json': serializeProjectHttpRequest({
+        ...request,
+        url: 'https://api.example.com/disk',
+      }),
+      '.lingua/sql/report.sql': serializeProjectSqlQuery({ ...query, query: "SELECT 'disk'" }),
+    });
+    const onDisk = new Map(files);
+    useWorkspaceToolStore.setState({ requests: [request] });
+    useWorkspaceSqlStore.setState({ queries: [query] });
+
+    for (const [path, run] of [
+      ['.lingua/http/users.json', exportHttpToProjectLingua],
+      ['.lingua/sql/report.sql', exportSqlToProjectLingua],
+    ] as const) {
+      const overwrite = () => notices.warning.mock.lastCall![1].actions[0].onClick();
+      notices.warning.mockClear();
+      notices.success.mockClear();
+      expect(await run()).toEqual({ ok: true, count: 0, conflictCount: 1 });
+      expect([...files.keys()]).toEqual([...onDisk.keys()]);
+      expect(files.get(path)).toBe(onDisk.get(path));
+
+      const newer = onDisk.get(path)!.replace('disk', 'newer');
+      files.set(path, newer);
+      overwrite();
+      await vi.waitFor(() => expect(notices.warning).toHaveBeenCalledTimes(2));
+      expect(files.get(path)).toBe(newer);
+
+      overwrite();
+      await vi.waitFor(() => expect(notices.success).toHaveBeenCalledTimes(1));
+      expect(files.get(path)).toContain('local');
+    }
+    expect(files.size).toBe(2);
+    expect(useWorkspaceToolStore.getState().requests[0]?.projectSourceRoot).toBe('/proj');
+  });
+
+  it('gives an item from another project a new name when the file there is a different item', async () => {
+    const other = serializeProjectHttpRequest(
+      makeHttpRequest('x', 'Accounts', 'https://other.example.com')
+    );
+    const files = createMemoryFs({ '.lingua/http/users.json': other });
+    useWorkspaceToolStore.setState({
+      requests: [
+        makeHttpRequest('h1', 'Users', 'https://api.example.com/v1', {
+          projectSourcePath: '.lingua/http/users.json',
+          projectSourceRoot: '/old-proj',
+        }),
+      ],
+    });
+
+    expect(await exportHttpToProjectLingua()).toEqual({ ok: true, count: 1 });
+    expect(files.get('.lingua/http/users.json')).toBe(other);
+    expect(files.get('.lingua/http/users-2.json')).toContain('/v1');
+  });
+
+  it('exports a SQL scratch only once it is saved, and leaves its older file alone', async () => {
+    const files = createMemoryFs({ '.lingua/sql/scratch-1.sql': 'older' });
+    useWorkspaceSqlStore.setState({
+      queries: [
+        makeSqlQuery('s1', 'Scratch 1', 'SELECT 1', {
+          kind: 'scratch',
+          projectSourcePath: '.lingua/sql/scratch-1.sql',
+          projectSourceRoot: '/proj',
+        }),
+        makeSqlQuery('s2', 'Scratch 2', 'SELECT 2', { kind: 'scratch' }),
+      ],
+    });
+
+    expect(await exportSqlToProjectLingua()).toEqual({ ok: false, count: 0, reason: 'empty' });
+    expect(notices.info).toHaveBeenCalledWith('projectLingua.sql.empty');
+    expect([...files]).toEqual([['.lingua/sql/scratch-1.sql', 'older']]);
+
+    useWorkspaceSqlStore.getState().saveQuery('s2', { name: 'Orders' });
+    expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 1 });
+    expect([...files.keys()]).toEqual(['.lingua/sql/scratch-1.sql', '.lingua/sql/orders.sql']);
+  });
+
   it('exports two linked files whose names differ only by case back to their own file', async () => {
     const link = (path: string) => ({ projectSourcePath: path, projectSourceRoot: '/proj' });
     const upper = makeHttpRequest(

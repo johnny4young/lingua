@@ -224,26 +224,30 @@ async function exportToProjectLingua<Doc extends { name: string }>(
       throw new Error('mkdir failed');
     for (const item of items) {
       let name = names.get(item.id);
-      const linkedFile = name === undefined ? undefined : fileNamed(name);
-      if (linkedFile) {
-        if (linkedFile.hash === null) throw new Error('linked file is unreadable');
-        const approved = consent?.hashByName.get(linkedFile.name) === linkedFile.hash;
-        if (!approved && !isUnchanged(linkedFile, item)) {
-          conflicts.set(linkedFile.name, linkedFile.hash);
-          continue;
-        }
-      }
       if (name === undefined) {
         // A moved or re-cloned project already holds this item: relink it instead of adding a copy.
         const free = files.filter((file) => !taken.has(file.name));
         const previousName = linkedName(item);
+        const previous = free.find((file) => file.name === previousName);
         const known =
-          free.find((file) => file.name === previousName && isUnchanged(file, item)) ??
-          free.find((file) => holdsItem(file, item));
+          previous && isUnchanged(previous, item)
+            ? previous
+            : (free.find((file) => holdsItem(file, item)) ??
+              // Changed, but still the same item by name. Any other file may belong to another project.
+              (previous?.doc?.name === item.name.trim() ? previous : undefined));
         name =
           known?.name ??
           `${allocateProjectFileSlug(item.name, surface.fallbackSlug, stems)}${extension}`;
         taken.add(name);
+      }
+      const file = fileNamed(name);
+      if (file) {
+        if (file.hash === null) throw new Error('linked file is unreadable');
+        const approved = consent?.hashByName.get(name) === file.hash;
+        if (!approved && !isUnchanged(file, item)) {
+          conflicts.set(name, file.hash);
+          continue;
+        }
       }
       const path = `${dir}/${name}`;
       const content = surface.serialize(item);
@@ -252,7 +256,7 @@ async function exportToProjectLingua<Doc extends { name: string }>(
         active.rootId,
         asRelativePath(path),
         content,
-        fileNamed(name)?.hash ?? null
+        file?.hash ?? null
       );
       if (saved.status === 'conflict') {
         conflicts.set(name, saved.actualHash);
@@ -597,7 +601,8 @@ export function exportSqlToProjectLingua(): Promise<ProjectLinguaSyncResult> {
       exported: 'projectLingua.sql.exported',
       conflict: 'projectLingua.sql.exportConflict',
     },
-    getItems: () => useWorkspaceSqlStore.getState().queries,
+    getItems: () =>
+      useWorkspaceSqlStore.getState().queries.filter((query) => query.kind !== 'scratch'),
     serialize: serializeProjectSqlQuery,
     parse: (content, fallbackName) => {
       const parsed = parseProjectSqlQuery(content, fallbackName);
