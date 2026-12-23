@@ -598,20 +598,24 @@ export function isEstimableSqlStatement(statement: string, engine?: SqlEngineKin
 }
 
 // Settings can carry credentials under any name (connection strings included), so every SET, RESET or PRAGMA is masked.
-// So can logins (PASSWORD =, IDENTIFIED BY, CREATE or ALTER of a user, role, login or foreign server) and remote or
-// table functions that take credentials in their arguments.
+// So can logins (PASSWORD =, IDENTIFIED BY, CREATE or ALTER of a user, role, login or foreign server) and functions
+// that take a remote user and password or a connection string.
 const SECRET_STATEMENT =
-  /\b(secret|attach)\b|^\s*(set|reset|pragma)\b|\bpassword\s*=|\bidentified\b|\b(create|alter)\s+(user|role|login|server)\b|\b(remoteSecure|mysql|postgresql|s3|s3Cluster|gcs|azureBlobStorage|azureBlobStorageCluster|hdfs|hdfsCluster|iceberg|icebergS3|icebergAzure|deltaLake|deltaLakeS3|deltaLakeAzure|hudi|cosn|oss|mongodb|redis|jdbc|odbc|dblink|dblink_connect|dblink_exec|openrowset|opendatasource)\s*\(|\bremote\s*\((?!\s*,\s*\))/i;
+  /\b(secret|attach)\b|^\s*(set|reset|pragma)\b|\bpassword\s*=|\bidentified\b|\b(create|alter)\s+(user|role|login|server)\b|\b(remoteSecure|mysql|postgresql|(?:s3|gcs|azureBlobStorage|iceberg(?:S3|Azure)?|deltaLake(?:S3|Azure)?|hudi|cosn|oss)(?:Cluster)?|mongodb|redis|jdbc|odbc|dblink(?:_connect(?:_u)?|_exec)?|openrowset|opendatasource)\s*\(|\bremote\s*\((?!\s*,\s*\))/i;
 const SECRET_LITERAL =
   /:\/\/[^\s'"/]*@|[?&;](token|key|sig|signature|password|access_token|accountkey|sharedaccesssignature|x-amz-[a-z-]+)=|(?:^|[^a-z0-9])(password|passwd|pwd|secret|client_secret|api[_-]?key|apikey|auth[_-]?token|access[_-]?token)\s*=|\bbearer\s+\S|\beyJ[\w-]+\.[\w-]+\./i
 
-// A value on a column named like a credential, as a grid's filter writes it.
-const COMPARED_COLUMN =
-  /(?:"([^"]+)"|`([^`]+)`|\[([^[\]]+)\]|((?:@{1,2})?[\w$-]+))\s*(?::?=|<>|!=|(?:\bnot\s+)?(?:\blike\s|\bilike\s|\bin\s*\((?:\s*'•••'\s*,)*))\s*$/i;
-// Closed SQL type allowlist prevents queries like `SELECT password FROM t WHERE name = 'alice'` from matching.
-const DECLARED_SECRET_VAR =
-  /(?:^|[\s,(;])(?:"([^"]+)"|`([^`]+)`|\[([^[\]]+)\]|((?:@{1,2}|\$)?[\w$-]+))(?:\s+as)?\s+(?:n?varchar2|n?var(?:char|binary)|character(?:\s+varying)?|n?char|text|citext|string|n?clob|blob|bytea|binary|jsonb?|xml|uuid|uniqueidentifier|sysname)\b(?:\s*\([^),;=]+\))?(?:(?:\s+not)?\s+null|\s+collate\s+(?:"[^"]+"|`[^`]+`|\[[^[\]]+\]|[\w.-]+)){0,2}\s*(?::?=|\bdefault)\s*$/i;
-const CREDENTIALS_CLAUSE = /\bcredentials\s*$/i;
+const NAME = '("[^"]+"|`[^`]+`|\\[[^[\\]]+\\]|[\\w$-]+)';
+const SECRET_CONTEXTS = [
+  // A value on a column named like a credential, as a grid's filter writes it, or assigned to such a variable.
+  new RegExp(`${NAME}\\s*(?::?=|<>|!=|(?:\\bnot\\s+)?(?:\\blike\\s|\\bilike\\s|\\bin\\s*\\((?:\\s*'•••'\\s*,)*))\\s*$`, 'i'),
+  // A declaration: name, type, then the value. Apart from the first, which would read `WHERE password = '…'` as one.
+  new RegExp(
+    `${NAME}\\s+(?:as\\s+)?(?:constant\\s+)?[\\w.]+(?:\\s+varying)?(?:\\s*\\([^()]*\\))?(?:\\s+collate\\s+[^\\s=]+)?(?:\\s+(?:not\\s+)?null)?\\s*(?::?=|\\bdefault)\\s*$`,
+    'i'
+  ),
+  /\b(credentials)(?:\s+as)?\s*$/i,
+];
 const SECRET_COLUMN = /(?:^|_)(password|passwd|pwd|secret|token|apikey|api_key|jwt|bearer|credential|credentials|session|cookie|auth)(?:_|$)/;
 
 /** How far back a literal looks for its column name. */
@@ -621,30 +625,12 @@ const STRING_PREFIX = /(?<![\w$])(?:[nexb]|_[a-z0-9]+\s*)$/i;
 // Listed values count as one, so a long list cannot push its column out of the lookback.
 const MASKED_LIST_ITEM = /'•••'\s*,\s*$/;
 
-function normalizeIdentifier(raw: string): string {
-  return raw.replace(/^[@$]+/, '').replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[\s.-]+/g, '_').toLowerCase();
-}
+const isSecretName = (name: string): boolean =>
+  SECRET_COLUMN.test(name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[^\w\u0080-\uFFFF]+/g, '_').toLowerCase());
 
-function isSecretColumnName(raw: string): boolean {
-  return SECRET_COLUMN.test(normalizeIdentifier(raw));
-}
-
-function isSecretHeaderName(raw: string): boolean {
-  const normalized = normalizeIdentifier(raw);
-  return SECRET_COLUMN.test(normalized) || /(?:^|_)authorization(?:_|$)/.test(normalized);
-}
-
-function matchedIdentifier(match: RegExpExecArray | null): string | undefined {
-  return match?.[1] ?? match?.[2] ?? match?.[3] ?? match?.[4];
-}
-
-function followsSecretColumn(sqlBefore: string): boolean {
+function followsSecretName(sqlBefore: string): boolean {
   const tail = sqlBefore.slice(-SECRET_LOOKBACK);
-  if (CREDENTIALS_CLAUSE.test(tail)) return true;
-  const compared = matchedIdentifier(COMPARED_COLUMN.exec(tail));
-  if (compared !== undefined && isSecretColumnName(compared)) return true;
-  const declared = matchedIdentifier(DECLARED_SECRET_VAR.exec(tail));
-  return declared !== undefined && isSecretColumnName(declared);
+  return SECRET_CONTEXTS.some((context) => isSecretName(context.exec(tail)?.[1] ?? ''));
 }
 
 // Whatever the lexer made of the text, comments, quoted names and desynced strings included.
@@ -826,9 +812,9 @@ function replaceSpans(sql: string, spans: readonly Span[]): string {
   return out + sql.slice(at);
 }
 
-/** `sql` with its comments blanked, so one between a column and its value hides neither. */
-const withoutComments = (sql: string, comments: readonly Span[]) =>
-  replaceSpans(sql, comments.map(([start, end]): Span => [start, end, ' '.repeat(end - start)]));
+/** `sql` with `spans` blanked and every offset kept, so a comment between a column and its value hides neither. */
+const blank = (sql: string, spans: readonly Span[]) =>
+  replaceSpans(sql, spans.map(([start, end]): Span => [start, end, ' '.repeat(end - start)]));
 
 /** The literals to mask, each judged by the masked text before it in `context`, which is `sql` with or without comments. */
 function secretSpans(sql: string, context: string, literals: readonly Span[], secretStatement: boolean): Span[] {
@@ -839,541 +825,74 @@ function secretSpans(sql: string, context: string, literals: readonly Span[], se
     const gap = context.slice(last, start).replace(/\s+/g, ' ').slice(-SECRET_LOOKBACK).replace(STRING_PREFIX, '');
     before = (before + gap).slice(-SECRET_LOOKBACK);
     const token = sql.slice(start, end);
-    const masked = secretStatement || SECRET_LITERAL.test(token) || followsSecretColumn(before);
+    const masked = secretStatement || SECRET_LITERAL.test(token) || followsSecretName(before);
     before = (masked ? `${before.replace(MASKED_LIST_ITEM, '')}'•••'` : before + token.slice(-SECRET_LOOKBACK)).slice(-SECRET_LOOKBACK);
     last = end;
     return masked;
   });
 }
 
-function skipWs(text: string, i: number): number {
-  while (i < text.length && /\s/.test(text[i]!)) i += 1;
-  return i;
-}
-
-function readSqlWord(text: string, i: number): { lower: string; start: number; end: number } | null {
-  const start = skipWs(text, i);
-  if (start >= text.length || !/[A-Za-z_]/.test(text[start]!)) return null;
-  let end = start + 1;
-  while (end < text.length && /[A-Za-z0-9_$]/.test(text[end]!)) end += 1;
-  return { lower: text.slice(start, end).toLowerCase(), start, end };
-}
-
-function readSqlIdentifier(text: string, i: number): { raw: string; end: number } | null {
-  const start = skipWs(text, i);
-  if (start >= text.length) return null;
-  const ch = text[start]!;
-  if (ch === '"' || ch === '`' || ch === '[') {
-    const close = ch === '[' ? ']' : ch;
-    let raw = '';
-    let j = start + 1;
-    while (j < text.length) {
-      if (text[j] === close) {
-        if (text[j + 1] === close) {
-          raw += close;
-          j += 2;
-          continue;
-        }
-        return { raw, end: j + 1 };
-      }
-      raw += text[j]!;
-      j += 1;
-    }
-    return null;
-  }
-  if (!/[A-Za-z_@$\u0080-\uFFFF]/.test(ch)) return null;
-  let end = start + 1;
-  while (end < text.length && IDENTIFIER_CHAR.test(text[end]!)) end += 1;
-  return { raw: text.slice(start, end), end };
-}
-
-function skipQuotedIdent(text: string, start: number): number {
-  const ch = text[start]!;
-  let j = start + 1;
-  while (j < text.length) {
-    if (text[j] === ch) {
-      if (text[j + 1] === ch) {
-        j += 2;
-        continue;
-      }
-      return j + 1;
-    }
-    j += 1;
-  }
-  return text.length;
-}
-
-const OUTPUT_STOP_WORDS = new Set([
-  'select', 'default', 'table', 'insert', 'replace', 'update', 'delete', 'with', 'create', 'drop', 'alter', 'declare',
-]);
-
-function skipInsertOutput(
-  ctx: string,
-  start: number,
-  literals: readonly Span[],
-  litIdx: number
-): { pos: number; litIdx: number; foundValues: boolean } {
-  let p = start;
-  let depth = 0;
-  while (p < ctx.length) {
-    while (litIdx < literals.length && literals[litIdx]![1] <= p) litIdx += 1;
-    if (litIdx < literals.length && literals[litIdx]![0] === p) {
-      p = literals[litIdx]![1];
-      litIdx += 1;
+/** The comma-separated slots of every `(…)`, by the offset of its `(`; an unclosed one runs to the end. */
+function slotsByParen(code: string): Map<number, Span[]> {
+  const groups = new Map<number, Span[]>();
+  const open: Span[][] = [];
+  for (const { 0: ch, index } of code.matchAll(/[()[\]{},]/g)) {
+    const next: Span = [index + 1, code.length];
+    if ('([{'.includes(ch)) {
+      open.push([next]);
+      if (ch === '(') groups.set(index, open.at(-1)!);
       continue;
     }
-    const ch = ctx[p]!;
-    if (ch === '(') {
-      depth += 1;
-      p += 1;
-    } else if (ch === ')') {
-      if (depth === 0) return { pos: p, litIdx, foundValues: false };
-      depth -= 1;
-      p += 1;
-    } else if (ch === '"' || ch === '`') {
-      p = skipQuotedIdent(ctx, p);
-    } else if (ch === '[') {
-      let j = p + 1;
-      while (j < ctx.length && (ctx[j] !== ']' || ctx[j + 1] === ']')) j += ctx[j] === ']' ? 2 : 1;
-      p = Math.min(j + 1, ctx.length);
-    } else if (depth === 0 && ch === ';') {
-      return { pos: p, litIdx, foundValues: false };
-    } else if (depth === 0 && /[A-Za-z_]/.test(ch) && !IDENTIFIER_CHAR.test(ctx[p - 1] ?? '') && ctx[p - 1] !== '.') {
-      let end = p + 1;
-      while (end < ctx.length && /[A-Za-z0-9_$]/.test(ctx[end]!)) end += 1;
-      const word = ctx.slice(p, end).toLowerCase();
-      if (word === 'values' || word === 'value') return { pos: p, litIdx, foundValues: true };
-      if (OUTPUT_STOP_WORDS.has(word)) return { pos: p, litIdx, foundValues: false };
-      p = end;
-    } else {
-      p += 1;
+    const slots = open.at(-1);
+    if (!slots) continue;
+    slots.at(-1)![1] = index;
+    if (ch === ',') slots.push(next);
+    else open.pop();
+  }
+  return groups;
+}
+
+// What may stand between a column list and its first tuple. OUTPUT stops at the next statement, which needs no `;`.
+const COLUMNS_TO_TUPLE =
+  /\s*(?:overriding\s+\w+\s+value\s+|settings\b[^();]*?|format\s+|output\b(?:(?!\b(?:select|insert|exec|default)\b)[^;]){0,2000}?)?\bvalues?\s*(?:row\s*)?(?=\()/iy;
+const TUPLE_TO_TUPLE = /\s*(?:,\s*)?(?:row\s*)?(?=\()/iy;
+
+/** Literals whose position ties them to a credential name: `VALUES` tuples, `set_config('key', …)` and `headers('key' = …)`. */
+function positionalSecretSpans(sql: string, { literals, comments }: { literals: readonly Span[]; comments: readonly Span[] }): Span[] {
+  const context = blank(sql, comments);
+  const code = blank(context, literals).replace(/"[^"]*"|`[^`]*`/g, (name) => ' '.repeat(name.length));
+  const groups = slotsByParen(code);
+  const secret = new Uint8Array(sql.length);
+  const mark = (slot: Span | undefined) => slot && secret.fill(1, slot[0], slot[1]);
+  const names = (test: (name: string) => boolean, start: number, end: number) => {
+    const name = context.slice(start, end).trim();
+    return name.length <= SECRET_LOOKBACK && test(name);
+  };
+  for (const columns of groups.values()) {
+    let gap = COLUMNS_TO_TUPLE;
+    gap.lastIndex = columns.at(-1)![1] + 1;
+    if (!gap.test(code)) continue;
+    const at = columns.flatMap(([start, end], i) => (names(isSecretName, start, end) ? [i] : []));
+    if (at.length === 0) continue;
+    do {
+      const tuple = groups.get(gap.lastIndex)!;
+      for (const i of at) mark(tuple[i]);
+      gap = TUPLE_TO_TUPLE;
+      gap.lastIndex = tuple.at(-1)![1] + 1;
+    } while (gap.test(code));
+  }
+  for (const call of code.matchAll(/\b(set_config|headers)\s*(?=\()/gi)) {
+    const slots = groups.get(call.index + call[0].length)!;
+    if (call[1]!.toLowerCase() === 'set_config') {
+      if (names(isSecretName, slots[0]![0], slots[0]![1])) mark(slots[1]);
+      continue;
+    }
+    for (const [start, end] of slots) {
+      const equals = code.slice(start, end).indexOf('=');
+      if (equals !== -1 && names((name) => isSecretName(name) || /authorization/i.test(name), start, start + equals)) mark([start + equals, end]);
     }
   }
-  return { pos: p, litIdx, foundValues: false };
-}
-
-function skipInsertSettings(
-  ctx: string,
-  start: number,
-  literals: readonly Span[],
-  litIdx: number
-): { pos: number; litIdx: number } {
-  let p = start;
-  while (p < ctx.length) {
-    const name = readSqlIdentifier(ctx, p);
-    if (!name) break;
-    const eqPos = skipWs(ctx, name.end);
-    if (ctx[eqPos] !== '=') break;
-    p = skipWs(ctx, eqPos + 1);
-    while (litIdx < literals.length && literals[litIdx]![1] <= p) litIdx += 1;
-    if (litIdx < literals.length && literals[litIdx]![0] === p) {
-      p = literals[litIdx]![1];
-      litIdx += 1;
-    } else {
-      let depth = 0;
-      while (p < ctx.length) {
-        while (litIdx < literals.length && literals[litIdx]![1] <= p) litIdx += 1;
-        if (litIdx < literals.length && literals[litIdx]![0] === p) {
-          p = literals[litIdx]![1];
-          litIdx += 1;
-          continue;
-        }
-        const ch = ctx[p]!;
-        if (ch === '(' || ch === '[') {
-          depth += 1;
-          p += 1;
-        } else if (ch === ')' || ch === ']') {
-          if (depth === 0) break;
-          depth -= 1;
-          p += 1;
-        } else if (depth === 0 && (/\s/.test(ch) || ch === ',' || ch === ';')) {
-          break;
-        } else {
-          p += 1;
-        }
-      }
-    }
-    const next = skipWs(ctx, p);
-    if (ctx[next] === ',') {
-      p = next + 1;
-      continue;
-    }
-    p = next;
-    break;
-  }
-  return { pos: p, litIdx };
-}
-
-const INSERT_PRIORITY = new Set(['low_priority', 'delayed', 'high_priority']);
-const REPLACE_PRIORITY = new Set(['low_priority', 'delayed']);
-const SQLITE_CONFLICT = new Set(['abort', 'fail', 'ignore', 'replace', 'rollback']);
-
-/** Literals in positional `INSERT`/`REPLACE … VALUES` slots whose column name looks like a credential. */
-function insertValueSecretSpans(ctx: string, literals: readonly Span[]): Span[] {
-  const spans: Span[] = [];
-  let i = 0;
-  let litIdx = 0;
-  while (i < ctx.length) {
-    while (litIdx < literals.length && literals[litIdx]![1] <= i) litIdx += 1;
-    if (litIdx < literals.length && literals[litIdx]![0] === i) {
-      i = literals[litIdx]![1];
-      litIdx += 1;
-      continue;
-    }
-    const ch = ctx[i]!;
-    if (ch === '"' || ch === '`') {
-      i = skipQuotedIdent(ctx, i);
-      continue;
-    }
-    if (!/[A-Za-z_]/.test(ch)) {
-      i += 1;
-      continue;
-    }
-    const prev = ctx[i - 1] ?? '';
-    let kwEnd = i + 1;
-    while (kwEnd < ctx.length && /[A-Za-z0-9_$]/.test(ctx[kwEnd]!)) kwEnd += 1;
-    if (IDENTIFIER_CHAR.test(prev) || prev === '.' || prev === '[') {
-      i = kwEnd;
-      continue;
-    }
-    const kw = ctx.slice(i, kwEnd).toLowerCase();
-    if (kw !== 'insert' && kw !== 'replace') {
-      i = kwEnd;
-      continue;
-    }
-
-    let p = kwEnd;
-    let w = readSqlWord(ctx, p);
-    if (kw === 'insert') {
-      if (w && INSERT_PRIORITY.has(w.lower)) {
-        p = w.end;
-        w = readSqlWord(ctx, p);
-      }
-      if (w && w.lower === 'ignore') {
-        p = w.end;
-        w = readSqlWord(ctx, p);
-      }
-      if (w && w.lower === 'or') {
-        const action = readSqlWord(ctx, w.end);
-        if (action && SQLITE_CONFLICT.has(action.lower)) {
-          p = action.end;
-          w = readSqlWord(ctx, p);
-        }
-      }
-    } else if (w && REPLACE_PRIORITY.has(w.lower)) {
-      p = w.end;
-      w = readSqlWord(ctx, p);
-    }
-    if (w && w.lower === 'into') p = w.end;
-
-    // Parse 1..3 dot-separated table identifiers directly from ctx so MySQL double-quoted names still parse.
-    const tablePart = readSqlIdentifier(ctx, p);
-    if (!tablePart) {
-      i = kwEnd;
-      continue;
-    }
-    p = tablePart.end;
-    let validTable = true;
-    for (let part = 1; part < 3; part += 1) {
-      const dot = skipWs(ctx, p);
-      if (ctx[dot] !== '.') break;
-      const nextPart = readSqlIdentifier(ctx, dot + 1);
-      if (!nextPart) {
-        validTable = false;
-        break;
-      }
-      p = nextPart.end;
-    }
-    if (!validTable) {
-      i = kwEnd;
-      continue;
-    }
-
-    const aliasKw = readSqlWord(ctx, p);
-    if (aliasKw && aliasKw.lower === 'as') {
-      const alias = readSqlIdentifier(ctx, aliasKw.end);
-      if (alias) p = alias.end;
-    }
-
-    p = skipWs(ctx, p);
-    if (ctx[p] !== '(') {
-      i = kwEnd;
-      continue;
-    }
-    p += 1;
-
-    // Parse column names directly from ctx, ignoring `literals` so MySQL `"password"` counts as a column name.
-    const secretIndices = new Set<number>();
-    let colCount = 0;
-    let closedCols = false;
-    while (p < ctx.length) {
-      const col = readSqlIdentifier(ctx, p);
-      if (!col) break;
-      if (isSecretColumnName(col.raw)) secretIndices.add(colCount);
-      colCount += 1;
-      p = skipWs(ctx, col.end);
-      if (ctx[p] === ',') {
-        p += 1;
-        continue;
-      }
-      if (ctx[p] === ')') {
-        p += 1;
-        closedCols = true;
-        break;
-      }
-      break;
-    }
-    if (!closedCols || secretIndices.size === 0) {
-      i = closedCols ? p : kwEnd;
-      continue;
-    }
-
-    // Optional Postgres OVERRIDING, T-SQL OUTPUT, and ClickHouse SETTINGS clauses before VALUES.
-    let bailedAt = -1;
-    for (let clause = 0; clause < 3; clause += 1) {
-      const cw = readSqlWord(ctx, p);
-      if (!cw) break;
-      if (cw.lower === 'overriding') {
-        const kind = readSqlWord(ctx, cw.end);
-        const valKw = kind && (kind.lower === 'system' || kind.lower === 'user') ? readSqlWord(ctx, kind.end) : null;
-        if (valKw && valKw.lower === 'value') {
-          p = valKw.end;
-          continue;
-        }
-        break;
-      }
-      if (cw.lower === 'settings') {
-        const res = skipInsertSettings(ctx, cw.end, literals, litIdx);
-        p = res.pos;
-        litIdx = res.litIdx;
-        continue;
-      }
-      if (cw.lower === 'output') {
-        const res = skipInsertOutput(ctx, cw.end, literals, litIdx);
-        p = res.pos;
-        litIdx = res.litIdx;
-        if (!res.foundValues) bailedAt = p;
-        break;
-      }
-      break;
-    }
-    if (bailedAt !== -1) {
-      i = Math.max(kwEnd, bailedAt);
-      continue;
-    }
-
-    const valuesKw = readSqlWord(ctx, p);
-    if (!valuesKw || (valuesKw.lower !== 'values' && valuesKw.lower !== 'value')) {
-      i = Math.max(kwEnd, p);
-      continue;
-    }
-    p = skipWs(ctx, valuesKw.end);
-    while (p < ctx.length && ctx[p] === '(') {
-      p += 1;
-      let parenDepth = 0;
-      let bracketDepth = 0;
-      let slot = 0;
-      while (litIdx < literals.length && literals[litIdx]![1] <= p) litIdx += 1;
-      while (p < ctx.length) {
-        while (litIdx < literals.length && literals[litIdx]![1] <= p) litIdx += 1;
-        if (litIdx < literals.length && literals[litIdx]![0] === p) {
-          if (secretIndices.has(slot)) spans.push(literals[litIdx]!);
-          p = literals[litIdx]![1];
-          litIdx += 1;
-          continue;
-        }
-        const tc = ctx[p]!;
-        if (tc === '(') {
-          parenDepth += 1;
-          p += 1;
-        } else if (tc === ')') {
-          if (parenDepth > 0) {
-            parenDepth -= 1;
-            p += 1;
-          } else {
-            p += 1;
-            break;
-          }
-        } else if (tc === '[') {
-          bracketDepth += 1;
-          p += 1;
-        } else if (tc === ']') {
-          if (bracketDepth > 0) bracketDepth -= 1;
-          p += 1;
-        } else if (tc === ',' && parenDepth === 0 && bracketDepth === 0) {
-          slot += 1;
-          p += 1;
-        } else if (tc === '"' || tc === '`') {
-          p = skipQuotedIdent(ctx, p);
-        } else {
-          p += 1;
-        }
-      }
-      p = skipWs(ctx, p);
-      if (ctx[p] !== ',') break;
-      p = skipWs(ctx, p + 1);
-    }
-    i = Math.max(kwEnd, p);
-  }
-  return spans;
-}
-
-function unquoteSqlLiteral(token: string): string {
-  if (token.length >= 3 && (token[0] === 'E' || token[0] === 'e') && token[1] === "'" && token.endsWith("'")) {
-    return token.slice(2, -1).replace(/''/g, "'").replace(/\\(.)/g, '$1');
-  }
-  if (token.length >= 2 && (token[0] === "'" || token[0] === '"') && token.endsWith(token[0]!)) {
-    const q = token[0]!;
-    return token.slice(1, -1).replaceAll(q + q, q);
-  }
-  if (token.startsWith('$')) {
-    DOLLAR_TAG.lastIndex = 0;
-    const tag = DOLLAR_TAG.exec(token)?.[0];
-    if (tag && token.length >= tag.length * 2 && token.endsWith(tag)) {
-      return token.slice(tag.length, -tag.length);
-    }
-  }
-  return token;
-}
-
-function singleLiteralIn(ctx: string, start: number, end: number, found: readonly Span[]): Span | null {
-  if (found.length !== 1) return null;
-  const lit = found[0]!;
-  const before = ctx.slice(start, lit[0]).trim();
-  const after = ctx.slice(lit[1], end).trim();
-  if (after.length > 0) return null;
-  if (before.length > 0 && !/^(?:[nexb]|_[a-z0-9]+)$/i.test(before)) return null;
-  return lit;
-}
-
-interface CallArg {
-  start: number;
-  end: number;
-  literals: Span[];
-  eqPos: number;
-}
-
-/** Literals in Postgres `set_config` and ClickHouse `headers` calls whose key names a secret. */
-function secretFunctionArgSpans(sql: string, ctx: string, literals: readonly Span[]): Span[] {
-  const spans: Span[] = [];
-  let i = 0;
-  let litIdx = 0;
-  while (i < ctx.length) {
-    while (litIdx < literals.length && literals[litIdx]![1] <= i) litIdx += 1;
-    if (litIdx < literals.length && literals[litIdx]![0] === i) {
-      i = literals[litIdx]![1];
-      litIdx += 1;
-      continue;
-    }
-    const ch = ctx[i]!;
-    if (ch === '"' || ch === '`') {
-      i = skipQuotedIdent(ctx, i);
-      continue;
-    }
-    if (!/[A-Za-z_]/.test(ch)) {
-      i += 1;
-      continue;
-    }
-    const prev = ctx[i - 1] ?? '';
-    let kwEnd = i + 1;
-    while (kwEnd < ctx.length && /[A-Za-z0-9_$]/.test(ctx[kwEnd]!)) kwEnd += 1;
-    if (IDENTIFIER_CHAR.test(prev)) {
-      i = kwEnd;
-      continue;
-    }
-    const fn = ctx.slice(i, kwEnd).toLowerCase();
-    if (fn !== 'set_config' && fn !== 'headers') {
-      i = kwEnd;
-      continue;
-    }
-    const open = skipWs(ctx, kwEnd);
-    if (ctx[open] !== '(') {
-      i = kwEnd;
-      continue;
-    }
-
-    const args: CallArg[] = [];
-    let p = open + 1;
-    let argStart = p;
-    let argLiterals: Span[] = [];
-    let argEq = -1;
-    let parenDepth = 0;
-    let bracketDepth = 0;
-    while (litIdx < literals.length && literals[litIdx]![1] <= p) litIdx += 1;
-    while (p < ctx.length) {
-      while (litIdx < literals.length && literals[litIdx]![1] <= p) litIdx += 1;
-      if (litIdx < literals.length && literals[litIdx]![0] === p) {
-        argLiterals.push(literals[litIdx]!);
-        p = literals[litIdx]![1];
-        litIdx += 1;
-        continue;
-      }
-      const tc = ctx[p]!;
-      if (tc === '(') {
-        parenDepth += 1;
-        p += 1;
-      } else if (tc === ')') {
-        if (parenDepth > 0) {
-          parenDepth -= 1;
-          p += 1;
-        } else {
-          args.push({ start: argStart, end: p, literals: argLiterals, eqPos: argEq });
-          p += 1;
-          break;
-        }
-      } else if (tc === '[') {
-        bracketDepth += 1;
-        p += 1;
-      } else if (tc === ']') {
-        if (bracketDepth > 0) bracketDepth -= 1;
-        p += 1;
-      } else if (tc === '=' && parenDepth === 0 && bracketDepth === 0 && argEq === -1) {
-        argEq = p;
-        p += 1;
-      } else if (tc === ',' && parenDepth === 0 && bracketDepth === 0) {
-        args.push({ start: argStart, end: p, literals: argLiterals, eqPos: argEq });
-        p += 1;
-        argStart = p;
-        argLiterals = [];
-        argEq = -1;
-      } else if (tc === '"' || tc === '`') {
-        p = skipQuotedIdent(ctx, p);
-      } else {
-        p += 1;
-      }
-    }
-    if (p >= ctx.length && (argStart < p || argLiterals.length > 0)) {
-      args.push({ start: argStart, end: p, literals: argLiterals, eqPos: argEq });
-    }
-
-    if (fn === 'set_config' && args.length >= 2) {
-      const keyLit = singleLiteralIn(ctx, args[0]!.start, args[0]!.end, args[0]!.literals);
-      if (keyLit && isSecretColumnName(unquoteSqlLiteral(sql.slice(keyLit[0], keyLit[1])))) {
-        spans.push(...args[1]!.literals);
-      }
-    } else if (fn === 'headers') {
-      for (let k = 0; k < args.length; ) {
-        const arg = args[k]!;
-        if (arg.eqPos !== -1) {
-          const leftLits = arg.literals.filter(([, end]) => end <= arg.eqPos);
-          const rightLits = arg.literals.filter(([start]) => start > arg.eqPos);
-          const keyLit = singleLiteralIn(ctx, arg.start, arg.eqPos, leftLits);
-          if (keyLit && isSecretHeaderName(unquoteSqlLiteral(sql.slice(keyLit[0], keyLit[1])))) {
-            spans.push(...rightLits);
-          }
-          k += 1;
-        } else {
-          const keyLit = singleLiteralIn(ctx, arg.start, arg.end, arg.literals);
-          if (k + 1 < args.length && keyLit && isSecretHeaderName(unquoteSqlLiteral(sql.slice(keyLit[0], keyLit[1])))) {
-            spans.push(...args[k + 1]!.literals);
-          }
-          k += 2;
-        }
-      }
-    }
-    i = p;
-  }
-  return spans;
+  return literals.filter(([start]) => secret[start] === 1);
 }
 
 /** Literals as the generic lexer finds them. */
@@ -1388,11 +907,9 @@ function lexerSecretSpans(sql: string): Span[] {
     i = end;
   }
   const secretStatement = SECRET_STATEMENT.test(sqlCodeOnly(sql));
-  const commentBlanked = withoutComments(sql, comments);
   return [
-    ...[...new Set([sql, commentBlanked])].flatMap((context) => secretSpans(sql, context, literals, secretStatement)),
-    ...insertValueSecretSpans(commentBlanked, literals),
-    ...secretFunctionArgSpans(sql, commentBlanked, literals),
+    ...[...new Set([sql, blank(sql, comments)])].flatMap((context) => secretSpans(sql, context, literals, secretStatement)),
+    ...positionalSecretSpans(sql, { literals, comments }),
   ];
 }
 
@@ -1423,21 +940,10 @@ function dialectSecretSpans(sql: string, dialects: readonly Dialect[]): Span[] {
   const secretStatement = scans.some((scan) => SECRET_STATEMENT.test(scan.code));
   // The merged strings, then each reading that differs, so one reading's quotes cannot hide another's column.
   const readings = scans.map((scan) => scan.literals).filter((found) => !sameSpans(found, literals));
-  const contexts = [...new Set([sql, ...scans.map((scan) => withoutComments(sql, scan.comments))])];
-  const positionalSpans: Span[] = [];
-  const seenPairs: Array<{ context: string; literals: readonly Span[] }> = [];
-  for (const scan of scans) {
-    const context = withoutComments(sql, scan.comments);
-    if (seenPairs.some((pair) => pair.context === context && sameSpans(pair.literals, scan.literals))) continue;
-    seenPairs.push({ context, literals: scan.literals });
-    positionalSpans.push(
-      ...insertValueSecretSpans(context, scan.literals),
-      ...secretFunctionArgSpans(sql, context, scan.literals)
-    );
-  }
+  const contexts = [...new Set([sql, ...scans.map((scan) => blank(sql, scan.comments))])];
   return [
     ...[literals, ...readings].flatMap((found) => contexts.flatMap((context) => secretSpans(sql, context, found, secretStatement))),
-    ...positionalSpans,
+    ...scans.flatMap((scan) => positionalSecretSpans(sql, scan)),
   ];
 }
 
