@@ -724,7 +724,9 @@ function secretPairSpans(sql: string, engines: readonly (SqlEngineKind | undefin
     const { code, strings, closes } = read;
     const start = m.index + m[1]!.length;
     let end = m.index + m[0].length;
-    const suspect = looksLikeCredential(code.slice(start, end));
+    const value = code.slice(start, end);
+    // `[name]` alone is a name only where brackets quote.
+    const suspect = looksLikeCredential(value) || (/(?<!\.)\[\w+\](?!\.)/.test(value) && !engines.every((engine) => dialectsOn(engine)?.[0]?.brackets));
     CODE_OPERAND.lastIndex = CODE_CALL.lastIndex = CALL_NAME.lastIndex = start;
     if (!suspect && CODE_OPERAND.test(code)) continue;
     const open = CALL_NAME.test(code) ? CALL_NAME.lastIndex : -1;

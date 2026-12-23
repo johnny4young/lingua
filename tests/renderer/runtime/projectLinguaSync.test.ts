@@ -453,6 +453,28 @@ describe('.lingua/ SQL links recorded before a value was masked', () => {
     expect(notices.warning).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['SELECT * FROM s JOIN t ON s.token = t.token', 'SELECT * FROM s JOIN t ON s.token = •••'],
+    ["SELECT * FROM s WHERE token = t.token AND jwt = '•••'", "SELECT * FROM s WHERE token = ••• AND jwt = '•••'"],
+  ])('restores code an older mask took out of an unedited query from %j', async (fixed, broken) => {
+    link(broken, projectSqlFingerprint({ name: 'Report', query: broken }));
+    onDisk(fixed);
+    await importSqlFromProjectLingua();
+    expect(local()).toEqual([fixed]);
+    expect(notices.warning).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['SELECT * FROM s JOIN t ON s.token = u.token', '5e3155c6b95b7cd2'],
+    ['SELECT * FROM s JOIN t ON s.token = ••• LIMIT 5', '5e3155c6b95b7cd2'],
+  ])('keeps the local edit %j while the file still matches the older mask', async (edited, recorded) => {
+    link(edited, recorded);
+    onDisk('SELECT * FROM s JOIN t ON s.token = t.token');
+    await importSqlFromProjectLingua();
+    expect(local()).toEqual([edited]);
+    expect(notices.warning).not.toHaveBeenCalled();
+  });
+
   // The old masking of the password cannot be rebuilt from the text as written.
   it('reports a conflict when part of the query was already masked, until it is deleted and imported again', async () => {
     const partial = "SELECT * FROM t WHERE password = 'a' AND jwt NOT IN ('abc')";
@@ -481,14 +503,14 @@ describe('.lingua/ SQL links on a connection across reloads', () => {
     await useWorkspaceSqlStore.persist.rehydrate();
   }
   /** Opens what the previous release saved, with its fingerprint of BEFORE, writes once and reloads. */
-  async function upgrade(query: string) {
+  async function upgrade(query: string, projectSourceHash = '86c6fd125a407b85') {
     const linked = {
       ...createBlankSqlQuery({ id: 'q-report', name: 'Report' }),
       query,
       connectionId: 'c1',
       projectSourcePath: '.lingua/sql/report.sql',
       projectSourceRoot: '/proj',
-      projectSourceHash: '86c6fd125a407b85',
+      projectSourceHash,
     };
     localStorage.setItem(STORAGE, JSON.stringify({ state: { queries: [linked] }, version: 1 }));
     await useWorkspaceSqlStore.persist.rehydrate();
@@ -508,6 +530,14 @@ describe('.lingua/ SQL links on a connection across reloads', () => {
     await importFile(BEFORE);
     await importFile(AFTER);
     expect(local()).toBe(AFTER);
+    expect(notices.warning).not.toHaveBeenCalled();
+  });
+
+  it('keeps a column edited before the upgrade while the file is unchanged', async () => {
+    const edited = 'SELECT * FROM s JOIN t ON s.token = u.token';
+    await upgrade(edited, '5e3155c6b95b7cd2');
+    await importFile('SELECT * FROM s JOIN t ON s.token = t.token');
+    expect(local()).toBe(edited);
     expect(notices.warning).not.toHaveBeenCalled();
   });
 

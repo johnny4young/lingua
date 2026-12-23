@@ -615,7 +615,6 @@ describe('redactSqlSecrets preserves valid non-secret SQL code', () => {
     'SELECT * FROM s JOIN t ON s.token = s."token"',
     'SELECT * FROM s JOIN t ON s.token = `t`.`token`',
     'SELECT * FROM s JOIN t ON s.token = [t].[token]',
-    'SELECT * FROM s WHERE token = [col]',
     'SELECT * FROM s JOIN t ON s.token = public.t.token',
   ])('keeps valid SQL intact on every engine: %j', (sql) => {
     for (const engine of allEngines) {
@@ -712,10 +711,6 @@ describe('redactSqlSecrets preserves valid non-secret SQL code', () => {
     [
       "UPDATE users SET api_key = [dbo].[hash_secret]('super-secret'), name = 'alice'",
       "UPDATE users SET api_key = [dbo].[hash_secret]('•••'), name = 'alice'",
-    ],
-    [
-      "UPDATE users SET api_key = [md5] ('super-secret'), name = 'alice'",
-      "UPDATE users SET api_key = [md5] ('•••'), name = 'alice'",
     ],
     [
       "UPDATE users SET api_key = mydb.pgcrypto.digest('super-secret', 'sha256'), name = 'alice'",
@@ -830,6 +825,19 @@ describe('redactSqlSecrets preserves valid non-secret SQL code', () => {
   ])('still changes a value built by concatenation, so export checks flag it: %j', (sql, expected) => {
     for (const engine of allEngines) expect(redactSqlSecrets(sql, engine), String(engine)).toBe(expected);
     expect(redactSqlSecretsOnAnyEngine(sql)).toBe(expected);
+  });
+
+  it('keeps a lone bracketed name only where brackets quote a name', () => {
+    for (const engine of ['sqlserver', 'sqlite', 'libsql', 'd1'] as const) {
+      expect(redactSqlSecrets('SELECT * FROM s WHERE token = [col]', engine), engine).toBe('SELECT * FROM s WHERE token = [col]');
+      expect(redactSqlSecrets("UPDATE s SET token = [md5] ('x')", engine), engine).toBe("UPDATE s SET token = [md5] ('•••')");
+    }
+    for (const sql of ['UPDATE s SET password = [hunter2]', 'UPDATE s SET password = md5([hunter2])']) {
+      for (const engine of ['postgres', 'duckdb', 'mysql', 'clickhouse', undefined] as const) {
+        expect(redactSqlSecrets(sql, engine), String(engine)).not.toContain('hunter2');
+      }
+      expect(redactSqlSecretsOnAnyEngine(sql)).not.toContain('hunter2');
+    }
   });
 
   it('does not take code after a comment for a call named in it', () => {
