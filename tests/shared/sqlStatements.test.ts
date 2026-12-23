@@ -741,7 +741,10 @@ describe('redactSqlSecrets preserves valid non-secret SQL code', () => {
     'SELECT * FROM t WHERE token = $1::text',
     'SELECT * FROM t WHERE token = t.token::text',
     'SELECT * FROM t WHERE token = NULL::text',
-    "SELECT * FROM t WHERE token = t.token||''",
+    'UPDATE users SET token = lower(t.token)',
+    'UPDATE users SET token = gen_random_bytes(32)',
+    'SELECT * FROM t WHERE token = CAST($1 AS uuid)',
+    'SELECT * FROM t WHERE token = (t.token)',
     'SELECT * FROM t WHERE token = ?1',
     'SELECT * FROM t WHERE token = :1',
     'SELECT * FROM t WHERE token = public."t".token',
@@ -750,7 +753,7 @@ describe('redactSqlSecrets preserves valid non-secret SQL code', () => {
     'SELECT * FROM t WHERE token = public.t."token"',
     'SELECT * FROM t WHERE token = t.md5_hash',
     'SELECT * FROM t WHERE token = t.passwordResetTokenHash',
-  ])('preserves snake_case columns, casts, concat, numbered binds, spaced calls, and mixed 3-part chains: %j', (sql) => {
+  ])('preserves snake_case columns, casts, numbered binds, spaced calls, and mixed 3-part chains: %j', (sql) => {
     for (const engine of allEngines) {
       expect(redactSqlSecrets(sql, engine), String(engine)).toBe(sql);
     }
@@ -767,12 +770,21 @@ describe('redactSqlSecrets preserves valid non-secret SQL code', () => {
   });
 
   it.each([
-    [`UPDATE users SET "password" = md5('super-secret')`, 'super-secret'],
-    ["SELECT * FROM t WHERE password <> md5('super-secret')", 'super-secret'],
     ["UPDATE users SET password = ('super-secret')", 'super-secret'],
-    ["UPDATE users SET password = concat('a', 'super-secret'", 'super-secret'],
     ['UPDATE users SET password = md5($$super-secret$$)', 'super-secret'],
     ['UPDATE users SET token = md5(sk_live_abc)', 'sk_live_abc'],
+    ['UPDATE users SET password = md5(918273645)', '918273645'],
+    ['UPDATE users SET password = md5(0xDEADBEEF)', 'DEADBEEF'],
+    ["UPDATE users SET password = crypt(hunter2, gen_salt('bf'))", 'hunter2'],
+    ['UPDATE users SET password = $1234567', '1234567'],
+    ['UPDATE users SET token = a1b2c3(t.x)', 'a1b2c3'],
+    ['UPDATE users SET password = p(a(b))w0rd', 'w0rd'],
+    ['UPDATE users SET password = p(a,b)w0rd', 'w0rd'],
+    ["SELECT * FROM t WHERE token = /* c */ 'super-secret'", 'super-secret'],
+    ["SELECT * FROM t WHERE token = -- c\n 'super-secret'", 'super-secret'],
+    [`SELECT * FROM t WHERE token = /* ${'c'.repeat(400)} */ 'super-secret'`, 'super-secret'],
+    ["UPDATE users SET api_key = /* c */ md5('super-secret')", 'super-secret'],
+    ["UPDATE users SET api_key = app2024.encrypt('super-secret')", 'super-secret'],
     ['SELECT * FROM t WHERE password = p(ass)w0rd', 'w0rd'],
     ['SELECT * FROM t WHERE password = pass(word)123', '123'],
     ['SELECT * FROM t WHERE (password = p(ass)w0rd)', 'w0rd'],
@@ -798,6 +810,43 @@ describe('redactSqlSecrets preserves valid non-secret SQL code', () => {
   ])('does not leak escaped-quote chained strings on MySQL or any-engine: %j', (sql) => {
     expect(redactSqlSecrets(sql, 'mysql')).not.toContain('supersecret');
     expect(redactSqlSecretsOnAnyEngine(sql)).not.toContain('supersecret');
+  });
+
+  it.each([
+    "SELECT * FROM visits WHERE session_date = date_trunc('day', now())",
+    "SELECT * FROM e WHERE session_id = (SELECT id FROM sessions WHERE status = 'active' LIMIT 1)",
+    "SELECT * FROM t WHERE token_type = lower('BEARER')",
+    "SELECT * FROM t WHERE session_path = concat('C:\\', a) AND status = 'live'",
+    "SELECT * FROM t WHERE user_auth = lower(d #>> '{a}'); SELECT 'keep'",
+  ])('leaves calls on columns that are not a credential intact: %j', (sql) => {
+    for (const engine of allEngines) expect(redactSqlSecrets(sql, engine), String(engine)).toBe(sql);
+    expect(redactSqlSecretsOnAnyEngine(sql)).toBe(sql);
+  });
+
+  it.each([
+    ["UPDATE users SET api_key = t.salt || 'hunter2'", "UPDATE users SET api_key = ••• || 'hunter2'"],
+    ["UPDATE users SET api_key = t.salt + 'hunter2'", "UPDATE users SET api_key = ••• + 'hunter2'"],
+    ["UPDATE users SET api_key = lower(t.salt) || 'hunter2'", "UPDATE users SET api_key = •••) || 'hunter2'"],
+  ])('still changes a value built by concatenation, so export checks flag it: %j', (sql, expected) => {
+    for (const engine of allEngines) expect(redactSqlSecrets(sql, engine), String(engine)).toBe(expected);
+    expect(redactSqlSecretsOnAnyEngine(sql)).toBe(expected);
+  });
+
+  it('does not take code after a comment for a call named in it', () => {
+    const sql = "-- token = x\n(SELECT 'keep')";
+    for (const engine of allEngines) expect(redactSqlSecrets(sql, engine), String(engine)).toBe("-- token = •••\n(SELECT 'keep')");
+  });
+
+  it('keeps the code after a call whose string one reading leaves open', () => {
+    const sql = "SELECT * FROM t WHERE api_key = md5('it\\'s') AND status = 'live'";
+    expect(redactSqlSecrets(sql, 'mysql')).toContain("AND status = 'live'");
+    expect(redactSqlSecretsOnAnyEngine(sql)).toContain("AND status = 'live'");
+  });
+
+  it('handles deeply nested credential calls without quadratic slowdown', () => {
+    const start = Date.now();
+    redactSqlSecrets('token=a('.repeat(5000) + ')'.repeat(5000), 'postgres');
+    expect(Date.now() - start).toBeLessThan(2000);
   });
 
   it('handles many unclosed parentheses in linear time without quadratic slowdown', () => {

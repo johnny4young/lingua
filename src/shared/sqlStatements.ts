@@ -478,6 +478,7 @@ interface DialectScan {
   unclosed: boolean;
   /** [start, end) of each string, heredoc included. */
   literals: Array<[number, number]>;
+  comments: Array<[number, number]>;
 }
 
 /** MySQL or ClickHouse text under `dialect`, with strings, names and comments blanked. Line comments end at either line break. */
@@ -487,6 +488,7 @@ function dialectScan(sql: string, dialect: Dialect): DialectScan {
   let pieceHasCode = false;
   let unclosed = false;
   const literals: Array<[number, number]> = [];
+  const comments: Array<[number, number]> = [];
   let i = 0;
   const skipTo = (end: number) => {
     code += ' ';
@@ -498,7 +500,8 @@ function dialectScan(sql: string, dialect: Dialect): DialectScan {
     if (token) {
       if (!token.closed) unclosed = true;
       if (token.kind === 'string') literals.push([i, token.end]);
-      if (token.kind !== 'comment') pieceHasCode = true;
+      if (token.kind === 'comment') comments.push([i, token.end]);
+      else pieceHasCode = true;
       skipTo(token.end);
     } else if (ch === ';') {
       if (pieceHasCode) statements += 1;
@@ -512,7 +515,7 @@ function dialectScan(sql: string, dialect: Dialect): DialectScan {
     }
   }
   if (pieceHasCode) statements += 1;
-  return { code: code.trim().replace(/;\s*$/, ''), statements, unclosed, literals };
+  return { code: code.trim().replace(/;\s*$/, ''), statements, unclosed, literals, comments };
 }
 
 const CLICKHOUSE_HEREDOC_TAG = /\$([A-Za-z0-9_]*)\$/y;
@@ -624,22 +627,27 @@ function followsSecretColumn(sqlBefore: string): boolean {
 // Whatever the lexer made of the text, comments, quoted names and desynced strings included.
 const URL_CREDENTIALS = /:\/\/[^\s'"`/]*@/g;
 const SECRET_PAIR =
-  /((?:^|[^a-z0-9])(?:password|passwd|pwd|secret|client_secret|api[_-]?key|apikey|auth[_-]?token|access[_-]?token|token)\s*=\s*|[?&;](?:key|sig|signature|accountkey|sharedaccesssignature|x-amz-[a-z-]+)=)(?!\s*')(?:\([^\s;&'"`,()*]*\)|[^\s;&'"`,)*])+/gi;
+  /((?:^|[^a-z0-9])(?:password|passwd|pwd|secret|client_secret|api[_-]?key|apikey|auth[_-]?token|access[_-]?token|token)\s*=\s*|[?&;](?:key|sig|signature|accountkey|sharedaccesssignature|x-amz-[a-z-]+)=)(?!\s*')(?:[^\s;&'"`,)*]+|(?=["`]))/gi;
 
 const quotable = (name: string) => `(?:${name}|"${name}"|\`${name}\`|\\[${name}\\])`;
-// Digits only end a word (`t2`, `oauth2_token`), so most random tokens are not taken for a column.
-const COLUMN = '_*[a-z]+\\d{0,2}(?:_+[a-z]+\\d{0,2})*_*';
+// Digits only end a word (`t2`, `oauth2_token`), so most random tokens are not taken for a name.
+const nameOf = (digits: number) => `_*[a-z]+\\d{0,${digits}}(?:_+[a-z]+\\d{0,${digits}})*_*`;
+const COLUMN = nameOf(2);
 const QUALIFIER = `${quotable(COLUMN)}\\.`;
-const FUNCTION = quotable('[a-z_]\\w*');
+const FUNCTION_NAME = quotable(nameOf(3));
 const CODE_VALUE =
-  `(?:[$:?]\\d+|[:@][a-z_]\\w*|\\?|null|true|false|default|current_(?:timestamp|date|user)|\\[${COLUMN}\\]|(?:${QUALIFIER}){1,2}${quotable(COLUMN)})` +
-  '(?:::[a-z_]\\w*(?:\\.[a-z_]\\w*)?(?:\\[\\])?)*';
-// Both are read on `codeOf` text, where NUL stands for a string, a comment or an unusual name.
+  `(?:[$:?]\\d{1,3}|[:@][a-z_]\\w*|\\?|null|true|false|default|current_(?:timestamp|date|user)|\\[${COLUMN}\\]|(?:${QUALIFIER}){1,2}${quotable(COLUMN)})` +
+  `(?:::${nameOf(3)}(?:\\.${nameOf(3)})?(?:\\[\\])?)*`;
+// These read `codeOn` text: `\uE000` stands for a comment, `\uE001` for a string or an unusual name.
 const AFTER_CODE_KEY = '(?<=(?:^|[\\s.(,])\\w+\\s*=\\s*)';
-const CODE_OPERAND = new RegExp(`${AFTER_CODE_KEY}${CODE_VALUE}(?:\\|\\|${CODE_VALUE})*(?=$|[\\s,;)*]|\\|\\|[\\0"\`])(?!\\s*\\()`, 'iy');
-const CODE_CALL = new RegExp(`${AFTER_CODE_KEY}(?:${QUALIFIER}){0,2}${FUNCTION}\\s*(?=\\()`, 'iy');
-const CALL_OPEN = new RegExp(`(?<![\\w$."\`\\]])(?:(?:${QUALIFIER}){0,2}${FUNCTION}\\s*)?\\(`, 'gi');
-const QUALIFIED_NAME = new RegExp(`(?<![\\w$."'\`\\\\\\]])(?:${QUALIFIER}){1,2}(?:${quotable(COLUMN)}(?![\\w$."'\`\\\\])|${FUNCTION}(?=\\s*\\())`, 'gi');
+// What `||` or `+` adds may be the secret, so those values stay masked.
+const CODE_OPERAND = new RegExp(`${AFTER_CODE_KEY}${CODE_VALUE}(?=$|[\\s,;)*])(?![\\s\\uE000]*(?:[(+]|\\|\\|))`, 'iy');
+const CODE_CALL = new RegExp(`${AFTER_CODE_KEY}(?:(?:(?:${QUALIFIER}){0,2}${FUNCTION_NAME})?\\s*\\()+(?:${CODE_VALUE}|\\d{1,3}|[\\uE000\\uE001])?`, 'iy');
+const CODE_AFTER_CALL = /(?:$|[\s\uE000,;.)*!=<>/:\]}-])(?![\s\uE000]*(?:\+|\|\|))/y;
+const GLUED_TEXT = /[\w@#$%^!~?][^\s;&'"`,)*]*/y;
+// Looser than FUNCTION_NAME: it only finds strings to mask.
+const CALL_NAME = new RegExp(`${AFTER_CODE_KEY}[\\s\\uE000]*[\\w$.\\uE001"\`[\\]]*\\s*(?=\\()`, 'y');
+const QUALIFIED_NAME = new RegExp(`(?<![\\w$."'\`\\\\\\]])(?:${QUALIFIER}){1,2}${FUNCTION_NAME}(?![\\w$."'\`\\\\])`, 'gi');
 // Known token prefixes, mixed case as in base64, names longer than a server allows, and `$$` left outside a dollar quote.
 const KEY_PREFIX = /(?:^|[^a-z0-9_])(?:sk_|gh[pousr]_|xox|akia|asia)/i;
 const RANDOM_NAME = /(?:^|\W)(?:eyJ|SG\b)|[a-z][A-Z][a-z][A-Z]|[A-Z][a-z][A-Z][a-z]|\w{64}|\$\$/;
@@ -666,25 +674,30 @@ function qualifiedNameTest(sql: string): (start: number, end: number) => boolean
   return (start, end) => inName[start] === 1 && inName[end - 1] === 1 && /^"\w+"$/.test(sql.slice(start, end));
 }
 
-/** `sql` with each offset that any reading puts in a string, a comment or an unusual name turned into NUL, and those strings. */
-function codeOf(sql: string, readings: readonly Reading[]): { code: string; strings: Span[] } {
+/** `sql` as code under every reading of `engines` and both endings of a line comment, and the strings any of them finds. */
+function codeOn(sql: string, engines: readonly (SqlEngineKind | undefined)[]): { code: string; strings: Span[] } {
   const isQualifiedName = qualifiedNameTest(sql);
   const opaque = new Uint8Array(sql.length);
   const strings: Span[] = [];
-  for (const read of readings) {
-    for (let i = 0; i < sql.length; ) {
-      const token = read(sql, i);
-      const end = token?.end ?? i + 1;
-      if (token && !isQualifiedName(i, end) && !(token.kind === 'name' && token.closed && /^\w+$/.test(sql.slice(i + 1, end - 1)))) {
-        opaque.fill(1, i, end);
-        if (token.kind === 'string') strings.push([i, end]);
+  const readings = engines.flatMap(readingsOn);
+  for (const text of lineCommentReadings(sql)) {
+    for (const read of readings) {
+      for (let i = 0; i < text.length; ) {
+        const token = read(text, i);
+        const end = token?.end ?? i + 1;
+        if (token?.kind === 'comment') {
+          for (let k = i; k < end; k += 1) opaque[k] ||= 1;
+        } else if (token && !isQualifiedName(i, end) && !(token.kind === 'name' && token.closed && /^\w+$/.test(text.slice(i + 1, end - 1)))) {
+          opaque.fill(2, i, end);
+          if (token.kind === 'string') strings.push([i, end]);
+        }
+        i = end;
       }
-      i = end;
     }
   }
   let code = '';
-  for (let i = 0; i < sql.length; i += 1) code += opaque[i] ? '\0' : sql[i];
-  return { code, strings };
+  for (let i = 0; i < sql.length; i += 1) code += opaque[i] ? '\uE000\uE001'[opaque[i]! - 1] : sql[i];
+  return { code, strings: strings.sort((a, b) => a[0] - b[0]) };
 }
 
 /** The offset of the `)` that closes each `(`. */
@@ -698,59 +711,42 @@ function closingParens(code: string): Map<number, number> {
   return closes;
 }
 
-/** The strings inside a call or parentheses compared to a credential column, as in `password = crypt('…', gen_salt('…'))`. */
-function secretCallSpans(sql: string, read: Reading): Span[] {
-  const { code, strings } = codeOf(sql, [read]);
-  if (strings.length === 0) return [];
-  const closes = closingParens(code);
-  const spans: Span[] = [];
-  let next = 0;
-  let last = 0;
-  for (const call of code.matchAll(CALL_OPEN)) {
-    if (call.index < last || !followsSecretColumn(sql.slice(Math.max(0, call.index - SECRET_LOOKBACK), call.index))) continue;
-    const open = call.index + call[0].length - 1;
-    // An unclosed call may hold any string after it.
-    last = closes.get(open) ?? sql.length;
-    while (next < strings.length && strings[next]![0] < open) next += 1;
-    while (next < strings.length && strings[next]![0] < last) spans.push(strings[next++]!);
-  }
-  return spans;
-}
-
-/** The unquoted values after a credential name, except those every reading of `engines` sees as code. */
+/** What follows a credential name: an unquoted value unless every reading sees code there, and the strings inside a call. */
 function secretPairSpans(sql: string, engines: readonly (SqlEngineKind | undefined)[]): Span[] {
   const spans: Span[] = [];
-  const pairs = new RegExp(SECRET_PAIR);
-  let code: string | undefined;
-  let closes: Map<number, number> | undefined;
-  for (let m = pairs.exec(sql); m; m = pairs.exec(sql)) {
+  let read: (ReturnType<typeof codeOn> & { closes: Map<number, number> }) | undefined;
+  let next = 0;
+  for (const m of sql.matchAll(SECRET_PAIR)) {
+    if (!read) {
+      const found = codeOn(sql, engines);
+      read = { ...found, closes: closingParens(found.code) };
+    }
+    const { code, strings, closes } = read;
     const start = m.index + m[1]!.length;
-    const end = m.index + m[0].length;
-    code ??= codeOnEveryReading(sql, engines);
-    CODE_OPERAND.lastIndex = CODE_CALL.lastIndex = start;
+    let end = m.index + m[0].length;
     const suspect = looksLikeCredential(code.slice(start, end));
+    CODE_OPERAND.lastIndex = CODE_CALL.lastIndex = CALL_NAME.lastIndex = start;
     if (!suspect && CODE_OPERAND.test(code)) continue;
-    const call = suspect ? undefined : CODE_CALL.exec(code)?.[0];
-    const close = call ? (closes ??= closingParens(code)).get(start + call.length) : undefined;
-    // Text glued to the `)` makes it a value such as `p(ass)w0rd`.
-    if (close !== undefined && /^(?:$|[\s,;.)*!=<>+/:|-])/.test(code.slice(close + 1, close + 2))) {
-      // The arguments may hold another pair.
-      pairs.lastIndex = start + call!.length;
-    } else spans.push([start, end, '•••']);
+    const open = CALL_NAME.test(code) ? CALL_NAME.lastIndex : -1;
+    const close = closes.get(open);
+    if (close !== undefined) {
+      while (next < strings.length && strings[next]![0] < open) next += 1;
+      while (next < strings.length && strings[next]![0] < close) spans.push(strings[next++]!);
+      CODE_AFTER_CALL.lastIndex = close + 1;
+      // An argument that could be the value itself, as in `md5(hunter2)`, stops CODE_CALL short of `end`.
+      if (!suspect && CODE_AFTER_CALL.test(code) && CODE_CALL.test(code) && CODE_CALL.lastIndex >= end) continue;
+      // `p(a,b)w0rd` is one value.
+      GLUED_TEXT.lastIndex = close + 1;
+      if (open < end && GLUED_TEXT.test(sql)) end = GLUED_TEXT.lastIndex;
+    }
+    if (end > start) spans.push([start, end, '•••']);
   }
   return spans;
-}
-
-/** `codeOf` under every reading of `engines` and both endings of a line comment. */
-function codeOnEveryReading(sql: string, engines: readonly (SqlEngineKind | undefined)[]): string {
-  const readings = engines.flatMap(readingsOn);
-  const [first, second] = lineCommentReadings(sql).map((text) => codeOf(text, readings).code);
-  return second === undefined ? first! : first!.replace(/[^]/g, (ch, i: number) => (second[i] === '\0' ? '\0' : ch));
 }
 
 function maskSecretFragments(text: string, engines: readonly (SqlEngineKind | undefined)[]): string {
   const sql = text.replace(URL_CREDENTIALS, '://•••@');
-  return replaceSpans(sql, secretPairSpans(sql, engines));
+  return replaceSpans(sql, mergeSpans(secretPairSpans(sql, engines)));
 }
 
 /** True when text still holds what `redactSqlSecrets` left in place of a value. */
@@ -775,11 +771,14 @@ function secretSpansOn(sql: string, engine: SqlEngineKind | undefined): Span[] {
     ...(dialects ? dialectSecretSpans(text, dialects) : lexerSecretSpans(text)),
     // libSQL and D1 also keep what the generic lexer finds.
     ...(engine === 'libsql' || engine === 'd1' ? lexerSecretSpans(text) : []),
-    ...readingsOn(engine).flatMap((read) => secretCallSpans(text, read)),
   ]);
 }
 
 function maskSpans(sql: string, spans: Span[], engines: readonly (SqlEngineKind | undefined)[]): string {
+  return maskSecretFragments(replaceSpans(sql, mergeSpans(spans)), engines);
+}
+
+function mergeSpans(spans: Span[]): Span[] {
   const merged: Span[] = [];
   for (const [start, end, mask] of spans.sort((a, b) => a[0] - b[0])) {
     const open = merged.at(-1);
@@ -789,7 +788,7 @@ function maskSpans(sql: string, spans: Span[], engines: readonly (SqlEngineKind 
       open[2] &&= mask;
     } else merged.push([start, end, mask]);
   }
-  return maskSecretFragments(replaceSpans(sql, merged), engines);
+  return merged;
 }
 
 function replaceSpans(sql: string, spans: readonly Span[]): string {
@@ -802,13 +801,17 @@ function replaceSpans(sql: string, spans: readonly Span[]): string {
   return out + sql.slice(at);
 }
 
-/** The literals to mask, each judged by the masked text before it. */
-function secretSpans(sql: string, literals: readonly Span[], secretStatement: boolean): Span[] {
+/** `sql` with its comments blanked, so one between a column and its value hides neither. */
+const withoutComments = (sql: string, comments: readonly Span[]) =>
+  replaceSpans(sql, comments.map(([start, end]): Span => [start, end, ' '.repeat(end - start)]));
+
+/** The literals to mask, each judged by the masked text before it in `context`, which is `sql` with or without comments. */
+function secretSpans(sql: string, context: string, literals: readonly Span[], secretStatement: boolean): Span[] {
   // Only the end of that text is read; keeping all of it made this quadratic.
   let before = '';
   let last = 0;
   return literals.filter(([start, end]) => {
-    const gap = sql.slice(Math.max(last, start - SECRET_LOOKBACK), start).replace(STRING_PREFIX, '');
+    const gap = context.slice(last, start).replace(/\s+/g, ' ').slice(-SECRET_LOOKBACK).replace(STRING_PREFIX, '');
     before = (before + gap).slice(-SECRET_LOOKBACK);
     const token = sql.slice(start, end);
     const masked = secretStatement || SECRET_LITERAL.test(token) || followsSecretColumn(before);
@@ -821,18 +824,16 @@ function secretSpans(sql: string, literals: readonly Span[], secretStatement: bo
 /** Literals as the generic lexer finds them. */
 function lexerSecretSpans(sql: string): Span[] {
   const literals: Span[] = [];
-  let i = 0;
-  while (i < sql.length) {
-    const end = skipSqlToken(sql, i);
-    if (end === -1) {
-      i += 1;
-      continue;
-    }
-    const ch = sql[i];
-    if (ch === "'" || ch === '$' || ((ch === 'E' || ch === 'e') && sql[i + 1] === "'")) literals.push([i, end]);
+  const comments: Span[] = [];
+  for (let i = 0; i < sql.length; ) {
+    const token = genericSqlToken(sql, i);
+    const end = token?.end ?? i + 1;
+    if (token?.kind === 'string') literals.push([i, end]);
+    else if (token?.kind === 'comment') comments.push([i, end]);
     i = end;
   }
-  return secretSpans(sql, literals, SECRET_STATEMENT.test(sqlCodeOnly(sql)));
+  const secretStatement = SECRET_STATEMENT.test(sqlCodeOnly(sql));
+  return [...new Set([sql, withoutComments(sql, comments)])].flatMap((context) => secretSpans(sql, context, literals, secretStatement));
 }
 
 const sameSpans = (a: readonly Span[], b: readonly Span[]): boolean =>
@@ -862,7 +863,8 @@ function dialectSecretSpans(sql: string, dialects: readonly Dialect[]): Span[] {
   const secretStatement = scans.some((scan) => SECRET_STATEMENT.test(scan.code));
   // The merged strings, then each reading that differs, so one reading's quotes cannot hide another's column.
   const readings = scans.map((scan) => scan.literals).filter((found) => !sameSpans(found, literals));
-  return [literals, ...readings].flatMap((found) => secretSpans(sql, found, secretStatement));
+  const contexts = [...new Set([sql, ...scans.map((scan) => withoutComments(sql, scan.comments))])];
+  return [literals, ...readings].flatMap((found) => contexts.flatMap((context) => secretSpans(sql, context, found, secretStatement)));
 }
 
 /** The unquoted values `maskSecretFragments` replaces, found before any literal's mask can cut one short. */
@@ -885,8 +887,8 @@ export function redactSqlSecretsOnAnyEngine(sql: string): string {
   const values = unquotedSecretSpans(sql, engines);
   // 1 marks where a value starts, 2 the rest of it.
   const inValue = new Uint8Array(sql.length);
-  for (const [from, to] of values) {
-    if (from === to) continue;
+  for (const [from, to, mask] of values) {
+    if (from === to || !mask) continue;
     inValue[from] ||= 1;
     inValue.fill(2, from + 1, to);
   }
@@ -903,6 +905,10 @@ export function redactSqlSecretsOnAnyEngine(sql: string): string {
   const masked = maskSpans(sql, [...literals, ...values], engines);
   return masked === sql ? sql : engines.reduce((text, engine) => redactSqlSecrets(text, engine), masked);
 }
+
+/** `redactSqlSecretsOnAnyEngine` as it was when it also masked code after a credential name. */
+export const redactSqlSecretsAndCode = (sql: string): string =>
+  redactSqlSecretsOnAnyEngine(sql).replace(SECRET_PAIR, (pair, key: string) => (pair === key ? pair : `${key}•••`));
 
 /** True when the code (outside strings and comments) already has a WHERE clause. */
 export function hasWhereClause(sql: string): boolean {

@@ -444,6 +444,15 @@ describe('.lingua/ SQL links recorded before a value was masked', () => {
     expect(local()).toEqual([`${partial} AND id > 1`]);
   });
 
+  it('updates an unedited query recorded when code after a credential name was masked too', async () => {
+    const join = 'SELECT * FROM s JOIN t ON s.token = t.token';
+    link(join, '5e3155c6b95b7cd2');
+    onDisk(`${join} LIMIT 1`);
+    await importSqlFromProjectLingua();
+    expect(local()).toEqual([`${join} LIMIT 1`]);
+    expect(notices.warning).not.toHaveBeenCalled();
+  });
+
   // The old masking of the password cannot be rebuilt from the text as written.
   it('reports a conflict when part of the query was already masked, until it is deleted and imported again', async () => {
     const partial = "SELECT * FROM t WHERE password = 'a' AND jwt NOT IN ('abc')";

@@ -9,7 +9,7 @@ import {
 } from './httpWorkspaceSchema';
 import { parseHttpRequest } from './httpWorkspacePersistence';
 import { looksSecret, looksSecretValue } from './httpEnvironment';
-import { redactSqlSecretsOnAnyEngine } from './sqlStatements';
+import { redactSqlSecretsAndCode, redactSqlSecretsOnAnyEngine } from './sqlStatements';
 import { isSensitiveQueryParamKey } from './sensitiveQueryParam';
 import { MAX_QUERY_BYTES, type SqlQueryV1 } from './sqlWorkspace';
 
@@ -464,14 +464,17 @@ export function projectSqlFingerprint(query: {
 }
 
 /**
- * True when `query` still reads as it did when `hash` was recorded. Masking covers more over
- * time, so a hash recorded for text that was then left as written still matches.
+ * True when `query` still reads as it did when `hash` was recorded. Masking changes over time, so
+ * a hash recorded for text that was then left as written, or had its code masked too, still matches.
  */
 export function matchesProjectSqlFingerprint(
   query: { name: string; query: string; folder?: string },
   hash: string
 ): boolean {
-  return hash === projectSqlFingerprint(query) || hash === fnv64Hex(projectSqlFile(query, query.query));
+  return (
+    hash === projectSqlFingerprint(query) ||
+    [query.query, redactSqlSecretsAndCode(query.query)].some((sql) => hash === fnv64Hex(projectSqlFile(query, sql)))
+  );
 }
 
 /**
