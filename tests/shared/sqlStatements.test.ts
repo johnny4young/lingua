@@ -897,18 +897,58 @@ describe('redactSqlSecrets on INSERT values, declarations and credential functio
     "INSERT INTO users (id, /* a, (b */ email, password) VALUES (1, /* a, b */ 'x', '•••')",
     "INSERT INTO users (email, password, note) VALUES (CONCAT('a,(b', 'c'), crypt('•••', gen_salt('•••')), 'keep')",
     "INSERT INTO users (email, password) VALUES ('a@b.c', '•••'",
+    "INSERT INTO users (email, password) SETTINGS x = tuple(1) VALUES ('a@b.c', '•••')",
+    "INSERT INTO t (name, password) OUTPUT inserted.password INTO @log (password) VALUES ('alice', '•••')",
+    "MERGE t USING (VALUES ('a@b.c', '•••'), ('d@e.f', '•••')) AS s (email, password) ON t.email = s.email WHEN MATCHED THEN DELETE",
+    "SELECT * FROM (VALUES ('a@b.c', '•••')) v(email, password)",
+    "WITH n(email, password) AS (VALUES ('a@b.c', '•••')) INSERT INTO users SELECT * FROM n",
     "DECLARE @password VARCHAR(64) = '•••', @note VARCHAR(64) = 'keep'",
     "DECLARE v_password VARCHAR(255) DEFAULT '•••'",
     "DECLARE v_token CONSTANT character varying(20) COLLATE \"C\" NOT NULL := '•••'",
+    "DECLARE v_password users.password%TYPE := '•••'",
+    "DECLARE v_password text[] := '•••'",
+    "DECLARE v_password VARCHAR(10) CHARACTER SET utf8 DEFAULT '•••'",
+    "DECLARE v_password VARCHAR(64) NOT NULL COLLATE utf8mb4_bin DEFAULT '•••'",
+    "DECLARE @password [nvarchar](64) = '•••'",
+    "DECLARE @password nvarchar(64) = ('•••')",
     "SELECT @password := '•••'",
     "COPY t FROM 's3://b/k' CREDENTIALS '•••'",
     "COPY t FROM 's3://b/k' CREDENTIALS AS '•••'",
+    "COPY t FROM 's3://b/k' ACCESS_KEY_ID 'id' SECRET_ACCESS_KEY '•••'",
     "SELECT set_config('app.jwt_secret', '•••', true)",
+    "SELECT set_config('app.encryption_key', '•••', false)",
     "SELECT pg_catalog.set_config('auth.api_key', concat('•••', x), false)",
     "SELECT * FROM url('https://a.co/d', 'JSON', headers('Accept' = 'json', 'X-Api-Key' = '•••'))",
     "SELECT * FROM urlCluster('c', 'https://a.co/d', 'JSON', headers('Authorization' = '•••', 'Accept' = 'json'))",
   ])('masks only the credential: %s', (expected) => {
     expectOnEveryEngine(expected.replaceAll('•••', 'clave'), expected);
+  });
+
+  it.each([
+    ["INSERT INTO users ([e]]x], [password]) VALUES ('a', 'clave')", "INSERT INTO users ([e]]x], [password]) VALUES ('a', '•••')"],
+    ["INSERT INTO users ([user (x], password) VALUES ('a', 'clave')", "INSERT INTO users ([user (x], password) VALUES ('a', '•••')"],
+    ["INSERT INTO users ([a)], [password]) VALUES ('a', 'clave')", "INSERT INTO users ([a)], [password]) VALUES ('a', '•••')"],
+  ])('keeps the slots in place around a bracketed name: %s', (sql, expected) => {
+    expect(redactSqlSecrets(sql, 'sqlserver')).toBe(expected);
+    expect(redactSqlSecretsOnAnyEngine(sql)).toBe(expected);
+  });
+
+  it.each([
+    "DO $$ DECLARE v_password text := '•••'; BEGIN PERFORM f('keep'); END $$",
+    "DO $$ BEGIN INSERT INTO users (email, password) VALUES ('a', '•••'); END $$",
+    "DO $$ BEGIN PERFORM set_config('app.jwt_secret', '•••', true); END $$",
+    "CREATE FUNCTION f() RETURNS void AS $fn$ DECLARE a int; v_password text DEFAULT '•••'; BEGIN END $fn$ LANGUAGE plpgsql",
+  ])('reads a dollar-quoted body on Postgres: %s', (expected) => {
+    const sql = expected.replaceAll('•••', 'clave');
+    expect(redactSqlSecrets(sql, 'postgres')).toBe(expected);
+    expect(redactSqlSecretsOnAnyEngine(sql)).not.toContain('clave');
+  });
+
+  it.each(['0x636C617665', '1234567890123'])('masks the unquoted value %s as after an equals sign', (value) => {
+    expectOnEveryEngine(
+      `INSERT INTO users (id, session, password) VALUES (20260101, 20260102, ${value})`,
+      'INSERT INTO users (id, session, password) VALUES (20260101, 20260102, •••)'
+    );
   });
 
   it.each(["N'clave'", "E'clave'"])('masks a prefixed value: %s', (value) => {
@@ -940,6 +980,18 @@ describe('redactSqlSecrets on INSERT values, declarations and credential functio
     "UPDATE session SET status = 'active'",
     "SELECT * FROM auth JOIN session ON kind = 'web'",
     "CREATE TABLE t (token text, kind text DEFAULT 'web')",
+    "CREATE TABLE s (token_type varchar(10) NOT NULL DEFAULT 'bearer', auth_provider text DEFAULT 'google')",
+    "ALTER TABLE users ADD COLUMN auth_provider text NOT NULL DEFAULT 'local'",
+    "ALTER TABLE users ALTER COLUMN session_kind SET DEFAULT 'web'",
+    "ALTER TABLE session ADD DEFAULT 'web' FOR kind",
+    "DECLARE @n int; CREATE TABLE t (auth_provider text DEFAULT 'local')",
+    "SELECT * FROM session WHERE (kind) = 'web'",
+    "SELECT * FROM t WHERE a = @token AND (kind) = 'web'",
+    "SELECT * FROM t WHERE x IN (VALUES ('a')) AND (token) IS NULL",
+    "INSERT INTO oss (name) VALUES ('keep')",
+    "INSERT INTO public.iceberg (name) VALUES ('keep')",
+    "CREATE TABLE IF NOT EXISTS hudi (id int, kind text DEFAULT 'web')",
+    "CREATE TABLE a (id int REFERENCES cosn (id), kind text DEFAULT 'web')",
     "SELECT set_config('search_path', 'public', false)",
     "SELECT * FROM hdfs('hdfs://host/path', 'TSV', 'id UInt32')",
   ])('leaves SQL without a credential in reach as written: %s', (sql) => {
@@ -947,6 +999,10 @@ describe('redactSqlSecrets on INSERT values, declarations and credential functio
   });
 
   it.each([
+    's3Queue',
+    'paimonS3',
+    'ytsaurus',
+    'arrowFlight',
     'azureBlobStorageCluster',
     'iceberg',
     'icebergS3',
@@ -974,6 +1030,7 @@ describe('redactSqlSecrets on INSERT values, declarations and credential functio
     const start = Date.now();
     const masked = redactSqlSecrets(`INSERT INTO users (email, password) VALUES ${tuples}`, 'postgres');
     redactSqlSecrets(`INSERT INTO users (email, password) VALUES ${'('.repeat(50_000)}`, 'postgres');
+    redactSqlSecrets(`INSERT INTO t (${'token,'.repeat(16_000)}a) VALUES ${'(),'.repeat(32_000)}`, 'postgres');
     redactSqlSecrets(`(token)${' '.repeat(100_000)}x`, 'postgres');
     expect(Date.now() - start).toBeLessThan(2000);
     expect(masked).toContain("'u1999@x.co', '•••'");
