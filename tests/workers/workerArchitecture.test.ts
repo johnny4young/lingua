@@ -54,7 +54,7 @@ const MODULE_BUDGETS = {
   'js-worker-protocol.ts': 100,
   'js-worker-execution.ts': 520,
   'js-worker-serialization.ts': 500,
-  'js-worker-shareable.ts': 120,
+  'js-worker-shareable.ts': 170,
   'js-worker-runtime.ts': 220,
   'js-worker-debugger.ts': 130,
   'js-worker-debugger-frames.ts': 80,

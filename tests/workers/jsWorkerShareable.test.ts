@@ -61,7 +61,7 @@ describe('safeJsWorkerStructuredResult', () => {
       fn,
       when: new Date(0),
       re: /a/g,
-      error: Object.assign(new Error('boom'), { code: 1 }),
+      error: new TypeError('boom'),
       nan: Number.NaN,
       big: 10n,
       holes: sparse,
@@ -69,11 +69,12 @@ describe('safeJsWorkerStructuredResult', () => {
     expect(shared).toEqual({
       when: new Date(0),
       re: /a/g,
-      error: new Error('boom'),
+      error: new TypeError('boom'),
       nan: Number.NaN,
       big: 10n,
       holes: sparse,
     });
+    expect(shared.error).toBeInstanceOf(TypeError);
     expect(1 in (shared.holes as unknown[])).toBe(false);
   });
 
@@ -91,6 +92,39 @@ describe('safeJsWorkerStructuredResult', () => {
     expect(share({ money: new Money(), point: new Point() })).toStrictEqual({
       money: { amount: 1 },
       point: { x: 1 },
+    });
+  });
+
+  it('copies an Error that carries more than structured clone keeps as plain data', () => {
+    class ApiError extends Error {
+      status = 404;
+      retry = fn;
+    }
+    const named = new Error('named');
+    Object.defineProperty(named, 'name', { value: 'QuotaError' });
+    const shared = share({
+      errors: [new ApiError('nope')],
+      named,
+      wrapped: new Error('outer', { cause: new ApiError('inner') }),
+      all: new AggregateError([new Error('one')], 'many'),
+    });
+    expect(shared).toMatchObject({
+      errors: [{ name: 'Error', message: 'nope', status: 404, stack: expect.any(String) }],
+      named: { name: 'QuotaError', message: 'named' },
+      wrapped: { message: 'outer', cause: { message: 'inner', status: 404 } },
+      all: { name: 'AggregateError', message: 'many', errors: [new Error('one')] },
+    });
+  });
+
+  it('leaves out a built-in with added fields, which would arrive without them', () => {
+    const buffer = Object.assign(new ArrayBuffer(1), { label: 'b' });
+    const map = Object.assign(new Map(), { label: 'm' });
+    const when = Object.assign(new Date(0), { label: 'd' });
+    class Stamp extends Date {
+      label = 's';
+    }
+    expect(share({ buffer, map, when, stamp: new Stamp(0), list: [buffer, 1] })).toStrictEqual({
+      list: [null, 1],
     });
   });
 
@@ -122,6 +156,19 @@ describe('safeJsWorkerStructuredResult', () => {
     let length = 0;
     for (let node = shared.fits as { next: unknown } | null; node; node = node.next as typeof node) length += 1;
     expect(length).toBe(690);
+  });
+
+  it('counts the depth a variable has without the others', () => {
+    const tail = linkedList(500);
+    let head: unknown = tail;
+    for (let index = 0; index < 500; index += 1) head = { next: head };
+    expect(Object.keys(share({ tail, head }))).toEqual(['tail']);
+
+    let cause: Error | undefined;
+    for (let index = 0; index < 400; index += 1) cause = new Error('x', { cause });
+    let boxed: unknown = cause;
+    for (let index = 0; index < 400; index += 1) boxed = [boxed];
+    expect(Object.keys(share({ cause, boxed }))).toEqual(['cause']);
   });
 
   it('leaves no half-made copy for another variable to pick up', () => {

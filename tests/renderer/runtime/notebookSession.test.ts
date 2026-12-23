@@ -180,7 +180,7 @@ describe('composeNotebookCellSource', () => {
     // on every second Run.
     const source = 'let x = 1;';
     const composed = await composeNotebookCellSource(source, { x: 1 });
-    expect(composed).not.toContain('__lingua_inputs.x');
+    expect(composed).not.toContain('let x = __lingua_inputs');
     const AsyncFunction = Object.getPrototypeOf(async function () {})
       .constructor as new (body: string) => () => Promise<{
       sessionDelta: Record<string, unknown>;
@@ -195,7 +195,7 @@ describe('composeNotebookCellSource', () => {
       z: 3,
     });
     // `y` is declared by the cell → no pull-in; `z` still flows in.
-    expect(composed).not.toContain('__lingua_inputs.y');
+    expect(composed).not.toContain('let y = __lingua_inputs');
     expect(composed).toContain('let z = __lingua_inputs.z;');
     const AsyncFunction = Object.getPrototypeOf(async function () {})
       .constructor as new (...args: string[]) => (inputs: unknown) => Promise<{
@@ -220,11 +220,11 @@ describe('composeNotebookCellSource', () => {
       pending: 'stale',
       keep: 'fresh',
     });
-    expect(composed).not.toContain('__lingua_inputs.fn;');
-    expect(composed).not.toContain('__lingua_inputs.Klass;');
-    expect(composed).not.toContain('__lingua_inputs.a;');
-    expect(composed).not.toContain('__lingua_inputs.rest;');
-    expect(composed).not.toContain('__lingua_inputs.pending;');
+    expect(composed).not.toContain('let fn = __lingua_inputs');
+    expect(composed).not.toContain('let Klass = __lingua_inputs');
+    expect(composed).not.toContain('let a = __lingua_inputs');
+    expect(composed).not.toContain('let rest = __lingua_inputs');
+    expect(composed).not.toContain('let pending = __lingua_inputs');
     expect(composed).toContain('let keep = __lingua_inputs.keep;');
   });
 });
@@ -1336,6 +1336,14 @@ describe('shared state across JS and TS cells', () => {
     expect(shared()).toEqual({ early: 2, made: 3, late: 1, hoisted: 1 });
     // The `const late` that never ran does not freeze the earlier `let`.
     expect((await run('late += 1;')).status).toBe('ok');
+  });
+
+  it('keeps a declaration the cell never reached in step with what it changed', async () => {
+    await run('let list = [1];\nconst alias = list;');
+    await run('alias.push(2);\nnull.x;\nconst list = [];');
+    expect(shared()).toEqual({ list: [1, 2], alias: [1, 2] });
+    await run('alias.push(3);\nlist = [...list, 4];');
+    expect(shared()).toEqual({ list: [1, 2, 3, 4], alias: [1, 2, 3] });
   });
 
   it('drops a variable that now holds something it cannot share', async () => {

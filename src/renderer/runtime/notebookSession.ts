@@ -393,6 +393,12 @@ export async function composeNotebookCellProgram(
   const inheritedKeys = Object.keys(sandbox)
     .filter((key) => SANDBOX_KEY_RE.test(key) && !declared.has(key))
     .slice(0, MAX_NOTEBOOK_SANDBOX_KEYS);
+  // The third entry is the earlier value, for a declaration the cell never reached.
+  const declaredReaders = [...declared.keys()].map((name) =>
+    Object.hasOwn(sandbox, name)
+      ? `["${name}", () => ${name}, () => __lingua_inputs.${name}]`
+      : `["${name}", () => ${name}]`
+  );
   const head = [
     'return (async () => {',
     '  "use strict";',
@@ -479,8 +485,8 @@ export async function composeNotebookCellProgram(
       (key) => `  ${constKeys.has(key) ? 'const' : 'let'} ${key} = __lingua_inputs.${key};`
     ),
     `  __notebook_inherited = () => ({ ${inheritedKeys.join(', ')} });`,
-    // A name the cell never reached throws here (TDZ) when it is read, and is skipped.
-    `  __notebook_declared = [${[...declared.keys()].map((name) => `["${name}", () => ${name}]`).join(', ')}];`
+    // A name the cell never reached throws (TDZ) when it is read at the end.
+    `  __notebook_declared = [${declaredReaders.join(', ')}];`
   );
   const userStartLine = head.length + 1;
   // The catch reads its own line from the stack on the line after `catch`.
@@ -493,17 +499,20 @@ export async function composeNotebookCellProgram(
     '  } finally {',
     '    console.log = __notebook_original_log;',
     '    console.error = __notebook_original_error;',
-    '    for (const [name, read] of __notebook_declared) {',
-    '      try {',
-    '        const value = read();',
-    // A `var` the throw skipped reads undefined and must not replace an earlier value.
-    '        if (value === undefined && __notebook_thrown !== null) continue;',
-    '        __notebook_read.push(name);',
-    '        _sessionDelta[name] = value;',
-    '      } catch { /* never initialized */ }',
+    '    const inherited = __notebook_inherited();',
+    '    for (const [name, read, readEarlier] of __notebook_declared) {',
+    '      let value;',
+    '      let reached = true;',
+    // Never initialized: the read throws, or a `var` the throw skipped is undefined.
+    '      try { value = read(); } catch { reached = false; }',
+    '      if (value === undefined && __notebook_thrown !== null) reached = false;',
+    '      if (reached) _sessionDelta[name] = value;',
+    '      else if (readEarlier) inherited[name] = readEarlier();',
+    '      else continue;',
+    '      __notebook_read.push(name);',
     '    }',
     // Inside `finally`, so a `return` in the cell cannot skip it.
-    '    return { stdout: __notebook_console_buffer_stdout, stderr: __notebook_console_buffer_stderr, stdoutLines: __notebook_console_lines_stdout, stderrLines: __notebook_console_lines_stderr, answers: __notebook_answers, inherited: __notebook_inherited(), sessionDelta: _sessionDelta, declaredRead: __notebook_read, thrown: __notebook_thrown };',
+    '    return { stdout: __notebook_console_buffer_stdout, stderr: __notebook_console_buffer_stderr, stdoutLines: __notebook_console_lines_stdout, stderrLines: __notebook_console_lines_stderr, answers: __notebook_answers, inherited, sessionDelta: _sessionDelta, declaredRead: __notebook_read, thrown: __notebook_thrown };',
     '  }',
     '})();',
   ].join('\n');
@@ -1033,8 +1042,7 @@ export async function runNotebookCell(
       mapLine,
     };
     // Every name the cell read back leaves first: one that did not arrive cannot
-    // be shared, and missing beats stale. The rest follow in the worker's order,
-    // which its depth limit assumes, with the newest last for the cap.
+    // be shared, and missing beats stale. The newest go last, for the cap.
     const kept = { ...session.sandbox };
     for (const name of readBack) delete kept[String(name)];
     session.sandbox = enforceSandboxCap({ ...kept, ...inherited, ...sessionDelta });

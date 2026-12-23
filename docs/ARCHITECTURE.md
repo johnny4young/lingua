@@ -2589,9 +2589,10 @@ every name back in `finally`, so a throw or a top-level `return` keeps what the
 cell had reached. `js-worker-shareable.ts` decides what crosses: a value arrives
 whole or its name is removed from the sandbox, never stale or cut short. A
 function, a Promise or another object structured clone rejects is left out of an
-object and reads `null` in an array or as a Map value; a Set or Map key of that
-kind, a throwing getter, or nesting past 700 levels removes the variable. Class
-instances become plain objects.
+object and reads `null` in an array or as a Map value, and so is a built-in with
+added fields; a Set or Map key of that kind, a throwing getter, or nesting past
+700 levels removes the variable. Class instances become plain objects, and so do
+errors with their own fields, a custom name or a `cause`.
 
 Disposal also revokes the in-flight cell's session identity. A delayed SQL,
 Python, JavaScript, or TypeScript completion returns `session-disposed` rather
