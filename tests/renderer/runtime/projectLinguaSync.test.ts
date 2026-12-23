@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   exportHttpToProjectLingua,
@@ -9,7 +10,8 @@ import { useProjectStore } from '@/stores/projectStore';
 import { useWorkspaceSqlStore } from '@/stores/workspaceSqlStore';
 import { useWorkspaceToolStore } from '@/stores/workspaceToolStore';
 import { createBlankHttpRequest } from '../../../src/shared/httpWorkspaceSchema';
-import { createBlankSqlQuery } from '../../../src/shared/sqlWorkspace';
+import { parseHttpRequest } from '../../../src/shared/httpWorkspacePersistence';
+import { createBlankSqlQuery, parseSqlQuery } from '../../../src/shared/sqlWorkspace';
 import {
   detectProjectSqlSecretLiterals,
   projectHttpFingerprint,
@@ -37,7 +39,7 @@ const originalLingua = window.lingua;
 const fs = {
   readdir: vi.fn(),
   read: vi.fn(),
-  write: vi.fn(),
+  writeDocument: vi.fn(),
   mkdir: vi.fn(),
 };
 
@@ -49,7 +51,7 @@ beforeEach(() => {
   Object.values(notices).forEach((mock) => mock.mockClear());
   fs.readdir.mockReset();
   fs.read.mockReset();
-  fs.write.mockReset();
+  fs.writeDocument.mockReset();
   fs.mkdir.mockReset();
   Object.assign(window, { lingua: { ...(originalLingua ?? {}), fs } });
   useProjectStore.setState({
@@ -659,12 +661,29 @@ function createMemoryFs(initialFiles: Record<string, string> = {}, options: Memo
 
   fs.read.mockImplementation(async (_root: string, rel: string) => findExactOrThrow(rel));
 
-  fs.write.mockImplementation(async (_root: string, rel: string, content: string) => {
-    files.set(rel, content);
-    return true;
-  });
+  const sha256 = (content: string) => createHash('sha256').update(content).digest('hex');
+  fs.writeDocument.mockImplementation(
+    async (_root: string, rel: string, content: string, expectedHash: string | null) => {
+      const current = files.get(rel);
+      const actualHash = current === undefined ? null : sha256(current);
+      if (actualHash !== expectedHash) return { status: 'conflict', actualHash };
+      files.set(rel, content);
+      return { status: 'saved', hash: sha256(content) };
+    }
+  );
 
   return files;
+}
+
+/** Rejects only the nth write. */
+function failWrite(nth: number) {
+  const write = fs.writeDocument.getMockImplementation()!;
+  let calls = 0;
+  fs.writeDocument.mockImplementation(async (...args: unknown[]) => {
+    calls += 1;
+    if (calls === nth) throw new Error('ENOSPC');
+    return write(...args);
+  });
 }
 
 function makeHttpRequest(
@@ -963,11 +982,13 @@ describe('.lingua/ project export guards', () => {
 
     // File present during readdir but deleted (ENOENT) before read also recreates without conflict.
     const originalRead = fs.read.getMockImplementation()!;
-    fs.read.mockImplementationOnce(async () => {
+    fs.read.mockImplementationOnce(async (_root: string, rel: string) => {
+      files.delete(rel);
       throw new Error("Error invoking remote method 'fs:read': Error: ENOENT: no such file");
     });
     expect(await exportHttpToProjectLingua()).toEqual({ ok: true, count: 1 });
-    fs.read.mockImplementationOnce(async () => {
+    fs.read.mockImplementationOnce(async (_root: string, rel: string) => {
+      files.delete(rel);
       throw new Error("Error invoking remote method 'fs:read': Error: ENOENT: no such file");
     });
     expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 1 });
@@ -1122,9 +1143,166 @@ describe('.lingua/ project export guards', () => {
     expect(await exportHttpToProjectLingua()).toEqual({ ok: true, count: 1 });
     expect(files.has('.lingua/http/users.json')).toBe(true);
 
-    fs.write.mockClear();
+    fs.writeDocument.mockClear();
     expect(await exportHttpToProjectLingua()).toEqual({ ok: false, count: 0, reason: 'error' });
-    expect(fs.write).not.toHaveBeenCalled();
+    expect(fs.writeDocument).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an empty name', { name: '' }],
+    ['a trailing space in the name', { name: 'Users ' }],
+    ['an empty variable row', { variables: [{ id: 'v1', key: '', value: '', secret: false }] }],
+  ])('keeps exporting an HTTP request with %s to its own file', async (_, extra) => {
+    const files = createMemoryFs();
+    const request = () => parseHttpRequest(useWorkspaceToolStore.getState().requests[0])!;
+    useWorkspaceToolStore.setState({
+      requests: [makeHttpRequest('h1', 'Users', 'https://api.example.com/v1', extra)],
+    });
+    expect(await exportHttpToProjectLingua()).toEqual({ ok: true, count: 1 });
+
+    for (const [version, root] of [
+      ['v1', '/proj'],
+      ['v2', '/proj'],
+      ['v3', '/moved'],
+    ] as const) {
+      switchProject(root);
+      const url = `https://api.example.com/${version}`;
+      useWorkspaceToolStore.setState({ requests: [{ ...request(), url }] });
+      expect(await exportHttpToProjectLingua()).toEqual({ ok: true, count: 1 });
+      expect(files.size).toBe(1);
+      expect([...files.values()][0]).toContain(url);
+    }
+  });
+
+  it.each([
+    ['CRLF line breaks', 'SELECT 1,\r\n2'],
+    ['a leading blank line', '\n  SELECT 1'],
+    ['a leading name comment', '-- name: GetUser :one\nSELECT 1'],
+    ['no text', ''],
+  ])('keeps exporting a SQL query with %s to its own file', async (_, sql) => {
+    const files = createMemoryFs();
+    const query = () => parseSqlQuery(useWorkspaceSqlStore.getState().queries[0])!;
+    useWorkspaceSqlStore.setState({ queries: [makeSqlQuery('s1', 'Report', sql)] });
+    expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 1 });
+
+    for (const [suffix, root] of [
+      ['', '/proj'],
+      [' -- v2', '/proj'],
+      [' -- v3', '/moved'],
+    ] as const) {
+      switchProject(root);
+      useWorkspaceSqlStore.setState({ queries: [{ ...query(), query: `${sql}${suffix}` }] });
+      expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 1 });
+      expect(files.size).toBe(1);
+      expect([...files.values()][0]).toContain(suffix.trim());
+    }
+  });
+
+  it.each(['export', 'import'])(
+    'reports an edit to a blanked or unknown field after an %s',
+    async (sync) => {
+      const headers = [{ name: 'Authorization', value: '', enabled: true }];
+      const request = makeHttpRequest('h1', 'Users', 'https://api.example.com/v1', { headers });
+      const synced = serializeProjectHttpRequest(request);
+      const files = createMemoryFs(sync === 'import' ? { '.lingua/http/users.json': synced } : {});
+      useWorkspaceToolStore.setState({ requests: sync === 'import' ? [] : [request] });
+      await (sync === 'import' ? importHttpFromProjectLingua() : exportHttpToProjectLingua());
+
+      const json = JSON.parse(synced);
+      for (const edited of [
+        { ...json, headers: [{ ...headers[0], value: 'Bearer {{apiToken}}' }] },
+        { ...json, description: 'Lists users' },
+      ]) {
+        const content = JSON.stringify(edited, null, 2);
+        files.set('.lingua/http/users.json', content);
+        expect(await exportHttpToProjectLingua()).toEqual({ ok: true, count: 0, conflictCount: 1 });
+        expect(files.get('.lingua/http/users.json')).toBe(content);
+      }
+    }
+  );
+
+  it('keeps a file that was imported without the blocks it could not read', async () => {
+    const content = JSON.stringify({
+      ...JSON.parse(
+        serializeProjectHttpRequest(makeHttpRequest('h1', 'Users', 'https://api.example.com/v1'))
+      ),
+      assertions: [{ source: 'bogus' }],
+    });
+    const files = createMemoryFs({ '.lingua/http/users.json': content });
+    await importHttpFromProjectLingua();
+
+    expect(await exportHttpToProjectLingua()).toEqual({ ok: true, count: 0, conflictCount: 1 });
+    expect(files.get('.lingua/http/users.json')).toBe(content);
+  });
+
+  it('reports an edit to masked SQL text, and ignores a checkout with CRLF breaks', async () => {
+    const files = createMemoryFs({
+      '.lingua/sql/users.sql':
+        "-- lingua-sql-v1\n-- name: Users\nSELECT 1 WHERE password = 'first'\n",
+    });
+    await importSqlFromProjectLingua();
+    const edited = files.get('.lingua/sql/users.sql')!.replace('first', 'second');
+    files.set('.lingua/sql/users.sql', edited);
+    expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 0, conflictCount: 1 });
+    expect(files.get('.lingua/sql/users.sql')).toBe(edited);
+
+    files.set('.lingua/sql/users.sql', edited.replace('second', 'first').replace(/\n/g, '\r\n'));
+    expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 1 });
+  });
+
+  it('exports later edits after an import finds the same change on both sides', async () => {
+    const files = createMemoryFs();
+    const setLocal = (version: string) => {
+      const [request] = useWorkspaceToolStore.getState().requests;
+      const [query] = useWorkspaceSqlStore.getState().queries;
+      useWorkspaceToolStore.setState({
+        requests: [{ ...request!, url: `https://api.example.com/${version}` }],
+      });
+      useWorkspaceSqlStore.setState({ queries: [{ ...query!, query: `SELECT '${version}'` }] });
+    };
+    useWorkspaceToolStore.setState({ requests: [makeHttpRequest('h1', 'Users', '')] });
+    useWorkspaceSqlStore.setState({ queries: [makeSqlQuery('s1', 'Users', '')] });
+    setLocal('one');
+    await exportHttpToProjectLingua();
+    await exportSqlToProjectLingua();
+
+    for (const [path, content] of files) files.set(path, content.replace('one', 'two'));
+    setLocal('two');
+    await importHttpFromProjectLingua();
+    await importSqlFromProjectLingua();
+    setLocal('three');
+
+    expect(await exportHttpToProjectLingua()).toEqual({ ok: true, count: 1 });
+    expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 1 });
+  });
+
+  it('keeps an edit that lands on disk after the files were read', async () => {
+    const files = createMemoryFs();
+    const request = makeHttpRequest('h1', 'Users', 'https://api.example.com/v1');
+    useWorkspaceToolStore.setState({ requests: [request] });
+    await exportHttpToProjectLingua();
+    const linked = useWorkspaceToolStore.getState().requests[0]!;
+    const added = makeHttpRequest('h2', 'Orders', 'https://api.example.com/orders');
+    useWorkspaceToolStore.setState({ requests: [linked, added] });
+
+    // The folder call sits between the reads and the writes.
+    fs.mkdir.mockImplementationOnce(async () => {
+      files.set('.lingua/http/users.json', 'pulled');
+      files.set('.lingua/http/orders.json', 'pulled');
+      return true;
+    });
+
+    expect(await exportHttpToProjectLingua()).toEqual({ ok: true, count: 0, conflictCount: 2 });
+    expect([...files.values()]).toEqual(['pulled', 'pulled']);
+    expect(useWorkspaceToolStore.getState().requests[1]?.projectSourcePath).toBeUndefined();
+
+    // Approving that notice replaces the reviewed file and gives the new request its own name.
+    const overwrite = notices.warning.mock.calls[0]?.[1]?.actions?.[0]?.onClick as () => void;
+    overwrite();
+    await vi.waitFor(() => expect(notices.success).toHaveBeenCalledTimes(2));
+    expect(files.get('.lingua/http/users.json')).toContain('/v1');
+    expect(files.get('.lingua/http/orders.json')).toBe('pulled');
+    expect(files.get('.lingua/http/orders-2.json')).toContain('/orders');
   });
 
   it('treats unparseable or corrupted linked files on disk as conflicts until explicitly overwritten', async () => {
@@ -1224,20 +1402,22 @@ describe('.lingua/ project export guards', () => {
     expect(files.get('.lingua/sql/join.sql')).toBe(teammateDisk);
   });
 
-  it('handles false writes, mid-export rejections, unreadable folders, malformed paths, and duplicate links cleanly', async () => {
-    // 1. fs.write returning false (web adapter failure) leaves metadata untouched and reports partial count.
+  it('handles a failed folder, mid-export rejections, unreadable folders, malformed paths, and duplicate links cleanly', async () => {
+    // 1. A folder that cannot be created (web adapter returns false) and a failed write leave links untouched.
     createMemoryFs();
     const h1 = makeHttpRequest('h1', 'First', 'https://api.example.com/1');
     const h2 = makeHttpRequest('h2', 'Second', 'https://api.example.com/2');
     useWorkspaceToolStore.setState({ requests: [h1, h2] });
-    fs.write.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    fs.mkdir.mockResolvedValueOnce(false);
+    expect(await exportHttpToProjectLingua()).toEqual({ ok: false, count: 0, reason: 'error' });
+    failWrite(2);
 
     expect(await exportHttpToProjectLingua()).toEqual({ ok: false, count: 1, reason: 'error' });
     expect(useWorkspaceToolStore.getState().requests[0]?.projectSourcePath).toBe('.lingua/http/first.json');
     expect(useWorkspaceToolStore.getState().requests[1]?.projectSourcePath).toBeUndefined();
     expect(notices.error).toHaveBeenCalledWith('projectLingua.syncFailed');
 
-    // 2. fs.write rejecting midway preserves accurate exportedCount and conflictCount.
+    // 2. a write rejecting midway preserves accurate exportedCount and conflictCount.
     notices.error.mockClear();
     const baseSql = makeSqlQuery('s-conflict', 'Conflict', 'SELECT 1;');
     createMemoryFs({
@@ -1251,7 +1431,7 @@ describe('.lingua/ project export guards', () => {
     const sOk = makeSqlQuery('s-ok', 'First', 'SELECT 10;');
     const sFail = makeSqlQuery('s-fail', 'Second', 'SELECT 20;');
     useWorkspaceSqlStore.setState({ queries: [sConflict, sOk, sFail] });
-    fs.write.mockResolvedValueOnce(true).mockRejectedValueOnce(new Error('ENOSPC'));
+    failWrite(2);
 
     expect(await exportSqlToProjectLingua()).toEqual({
       ok: false,
@@ -1263,11 +1443,11 @@ describe('.lingua/ project export guards', () => {
 
     // 3. Unreadable folder returns error with zero writes.
     notices.error.mockClear();
-    fs.write.mockClear();
+    fs.writeDocument.mockClear();
     fs.readdir.mockRejectedValue(new Error('EACCES: permission denied'));
     expect(await exportHttpToProjectLingua()).toEqual({ ok: false, count: 0, reason: 'error' });
     expect(await exportSqlToProjectLingua()).toEqual({ ok: false, count: 0, reason: 'error' });
-    expect(fs.write).not.toHaveBeenCalled();
+    expect(fs.writeDocument).not.toHaveBeenCalled();
 
     // 4. Malformed projectSourcePath and duplicate links fall back to safe fresh slug allocation.
     const files = createMemoryFs();

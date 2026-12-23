@@ -331,6 +331,8 @@ export interface HttpRequestV1 {
   projectSourceRoot?: string;
   /** Deterministic fingerprint of the last synced secret-blanked disk file for 3-way re-import checks. */
   projectSourceHash?: string;
+  /** Hash of the whole project file at the last sync, so an edit to a blanked or unknown field shows. */
+  projectSourceFileHash?: string;
   /** ISO timestamp (millisecond precision). */
   createdAt: string;
   updatedAt: string;

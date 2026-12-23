@@ -286,6 +286,10 @@ export function parseHttpRequest(value: unknown): HttpRequestV1 | null {
     typeof value.projectSourceHash === 'string' && /^[0-9a-f]{16}$/u.test(value.projectSourceHash)
       ? value.projectSourceHash
       : undefined;
+  const projectSourceFileHash =
+    typeof value.projectSourceFileHash === 'string' && /^[0-9a-f]{64}$/u.test(value.projectSourceFileHash)
+      ? value.projectSourceFileHash
+      : undefined;
   return {
     version: 1,
     id: value.id,
@@ -306,6 +310,7 @@ export function parseHttpRequest(value: unknown): HttpRequestV1 | null {
     ...(projectSourcePath !== undefined ? { projectSourcePath } : {}),
     ...(projectSourceRoot !== undefined ? { projectSourceRoot } : {}),
     ...(projectSourceHash !== undefined ? { projectSourceHash } : {}),
+    ...(projectSourceFileHash !== undefined ? { projectSourceFileHash } : {}),
     createdAt,
     updatedAt,
   };

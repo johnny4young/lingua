@@ -1,3 +1,4 @@
+import { computeContentHash } from '../../shared/contentHash';
 import { asRelativePath } from '../../shared/fs/brandedIds';
 import {
   allocateProjectFileSlug,
@@ -79,6 +80,7 @@ interface ProjectLink {
   readonly projectSourcePath?: string;
   readonly projectSourceRoot?: string;
   readonly projectSourceHash?: string;
+  readonly projectSourceFileHash?: string;
 }
 
 /** `Doc` is what a project file holds: an HTTP request, or a named SQL text. */
@@ -103,7 +105,16 @@ interface ExportSurface<Doc extends { name: string }> {
 /** Consent to replace the conflicting files of one project, only while they still read as reviewed. */
 interface OverwriteConsent {
   readonly projectKey: string;
-  readonly contentByName: ReadonlyMap<string, string>;
+  readonly hashByName: ReadonlyMap<string, string | null>;
+}
+
+/** Git can check a file out with CRLF, which is not an edit. */
+function withLfBreaks(content: string): string {
+  return content.replace(/\r\n/g, '\n');
+}
+
+function projectFileHash(content: string): Promise<string> {
+  return computeContentHash(withLfBreaks(content));
 }
 
 function linkedFilename(link: ProjectLink, dir: string, extension: string): string | null {
@@ -124,11 +135,17 @@ async function readProjectLinguaFiles<Doc extends { name: string }>(
     entries.map(async ({ name }) => {
       try {
         const content = await fs.read(rootId, asRelativePath(`${surface.dir}/${name}`));
+        const [hash, fileHash] = await Promise.all([
+          computeContentHash(content),
+          projectFileHash(content),
+        ]);
         const doc = surface.parse(content, name.slice(0, -surface.extension.length));
-        return { name, content, doc, hash: doc && surface.fingerprint(doc) };
+        return { name, text: withLfBreaks(content), hash, fileHash, doc };
       } catch (error) {
         // Deleted since it was listed, so its name is free.
-        return isEnoentError(error) ? null : { name, content: null, doc: null, hash: null };
+        return isEnoentError(error)
+          ? null
+          : { name, text: null, hash: null, fileHash: null, doc: null };
       }
     })
   );
@@ -159,7 +176,7 @@ async function exportToProjectLingua<Doc extends { name: string }>(
   if (listed === 'unreadable') return reportUnreadableFolder();
 
   let exported = 0;
-  const conflicts = new Map<string, string>();
+  const conflicts = new Map<string, string | null>();
   try {
     const files = await readProjectLinguaFiles(fs, active.rootId, surface, listed ?? []);
     type ProjectFile = (typeof files)[number];
@@ -170,12 +187,22 @@ async function exportToProjectLingua<Doc extends { name: string }>(
       if (!name || fileNamed(name)) return name;
       return files.find((file) => file.name.toLowerCase() === name.toLowerCase())?.name ?? name;
     };
-    /** The file still reads as the item does now, or as it did at the last sync. */
-    const isUnchanged = ({ doc }: ProjectFile, item: ProjectLink, localHash: string) =>
-      doc !== null &&
-      [localHash, item.projectSourceHash].some(
-        (hash) => hash !== undefined && surface.matchesFingerprint(doc, hash)
+    /** Writing the item would lose nothing: row ids are all that can differ. */
+    const holdsItem = ({ text, doc }: ProjectFile, item: Doc) =>
+      text === withLfBreaks(surface.serialize(item)) ||
+      (doc !== null &&
+        text === withLfBreaks(surface.serialize(doc)) &&
+        surface.matchesFingerprint(doc, surface.fingerprint(item)));
+    /** Links from older versions have no file hash; their fingerprint cannot see blanked fields. */
+    const isUnchanged = (file: ProjectFile, item: Doc & ProjectLink) => {
+      if (holdsItem(file, item)) return true;
+      if (item.projectSourceFileHash) return item.projectSourceFileHash === file.fileHash;
+      return (
+        file.doc !== null &&
+        item.projectSourceHash !== undefined &&
+        surface.matchesFingerprint(file.doc, item.projectSourceHash)
       );
+    };
 
     // Links to this project keep their file, so claim those before naming anything else.
     const names = new Map<string, string>();
@@ -196,14 +223,13 @@ async function exportToProjectLingua<Doc extends { name: string }>(
     if ((await fs.mkdir(active.rootId, asRelativePath(dir))) === false)
       throw new Error('mkdir failed');
     for (const item of items) {
-      const localHash = surface.fingerprint(item);
       let name = names.get(item.id);
       const linkedFile = name === undefined ? undefined : fileNamed(name);
       if (linkedFile) {
-        if (linkedFile.content === null) throw new Error('linked file is unreadable');
-        const approved = consent?.contentByName.get(linkedFile.name) === linkedFile.content;
-        if (!approved && !isUnchanged(linkedFile, item, localHash)) {
-          conflicts.set(linkedFile.name, linkedFile.content);
+        if (linkedFile.hash === null) throw new Error('linked file is unreadable');
+        const approved = consent?.hashByName.get(linkedFile.name) === linkedFile.hash;
+        if (!approved && !isUnchanged(linkedFile, item)) {
+          conflicts.set(linkedFile.name, linkedFile.hash);
           continue;
         }
       }
@@ -212,20 +238,31 @@ async function exportToProjectLingua<Doc extends { name: string }>(
         const free = files.filter((file) => !taken.has(file.name));
         const previousName = linkedName(item);
         const known =
-          free.find((file) => file.name === previousName && isUnchanged(file, item, localHash)) ??
-          free.find((file) => file.hash === localHash);
+          free.find((file) => file.name === previousName && isUnchanged(file, item)) ??
+          free.find((file) => holdsItem(file, item));
         name =
           known?.name ??
           `${allocateProjectFileSlug(item.name, surface.fallbackSlug, stems)}${extension}`;
         taken.add(name);
       }
       const path = `${dir}/${name}`;
-      const wrote = await fs.write(active.rootId, asRelativePath(path), surface.serialize(item));
-      if (wrote === false) throw new Error('write failed');
+      const content = surface.serialize(item);
+      // Checks the hash again at commit, so an edit that lands during the export is kept.
+      const saved = await fs.writeDocument(
+        active.rootId,
+        asRelativePath(path),
+        content,
+        fileNamed(name)?.hash ?? null
+      );
+      if (saved.status === 'conflict') {
+        conflicts.set(name, saved.actualHash);
+        continue;
+      }
       surface.updateLink(item.id, {
         projectSourcePath: path,
         projectSourceRoot: active.projectKey,
-        projectSourceHash: localHash,
+        projectSourceHash: surface.fingerprint(item),
+        projectSourceFileHash: await projectFileHash(content),
       });
       exported += 1;
     }
@@ -252,7 +289,7 @@ async function exportToProjectLingua<Doc extends { name: string }>(
         onClick: () => {
           void exportToProjectLingua(surface, {
             projectKey: active.projectKey,
-            contentByName: conflicts,
+            hashByName: conflicts,
           });
         },
       },
@@ -454,13 +491,15 @@ export async function importHttpFromProjectLingua(): Promise<ProjectLinguaSyncRe
       continue;
     }
     const diskHash = projectHttpFingerprint(diagnostic.request);
+    const isDegraded = diagnostic.dropped.length > 0;
     const parsed = {
       ...diagnostic.request,
       projectSourcePath: relPath,
       projectSourceRoot: active.projectKey,
       projectSourceHash: diskHash,
+      // Without it, an export reports the file instead of deleting the blocks that were dropped.
+      ...(isDegraded ? {} : { projectSourceFileHash: await projectFileHash(content) }),
     };
-    const isDegraded = diagnostic.dropped.length > 0;
     if (isDegraded) {
       degradedCount += 1;
     }
@@ -472,7 +511,13 @@ export async function importHttpFromProjectLingua(): Promise<ProjectLinguaSyncRe
       const localHash = projectHttpFingerprint(linked);
       if (diskHash === localHash) {
         if (linked.projectSourceHash !== diskHash) {
-          store.updateRequest(linked.id, { projectSourceHash: diskHash });
+          store.updateRequest(linked.id, {
+            projectSourceHash: diskHash,
+            // Only a file with nothing blanked or unknown in it is fully covered by the local copy.
+            ...(withLfBreaks(content) === serializeProjectHttpRequest(diagnostic.request)
+              ? { projectSourceFileHash: parsed.projectSourceFileHash }
+              : {}),
+          });
         }
         continue;
       }
@@ -506,6 +551,7 @@ export async function importHttpFromProjectLingua(): Promise<ProjectLinguaSyncRe
         projectSourcePath: relPath,
         projectSourceRoot: active.projectKey,
         projectSourceHash: diskHash,
+        projectSourceFileHash: parsed.projectSourceFileHash,
       });
       updatedCount += 1;
       continue;
@@ -520,6 +566,7 @@ export async function importHttpFromProjectLingua(): Promise<ProjectLinguaSyncRe
           projectSourcePath: relPath,
           projectSourceRoot: active.projectKey,
           projectSourceHash: diskHash,
+          projectSourceFileHash: parsed.projectSourceFileHash,
         });
       }
       continue;
@@ -648,6 +695,7 @@ export async function importSqlFromProjectLingua(): Promise<ProjectLinguaSyncRes
       ...(parsed.folder ? { folder: parsed.folder } : {}),
     };
     const diskHash = projectSqlFingerprint(onDisk);
+    const fileHash = await projectFileHash(content);
 
     const linked = existingByPath.get(relPath);
     if (linked) {
@@ -663,7 +711,12 @@ export async function importSqlFromProjectLingua(): Promise<ProjectLinguaSyncRes
       if (diskHash === localHash) {
         // Equal only once masked is not enough to record an edited query as current.
         if (recorded !== diskHash && (unedited || linked.query.trim() === parsed.sql.trim())) {
-          store.updateQuery(linked.id, { projectSourceHash: diskHash });
+          store.updateQuery(linked.id, {
+            projectSourceHash: diskHash,
+            ...(withLfBreaks(content) === serializeProjectSqlQuery(onDisk)
+              ? { projectSourceFileHash: fileHash }
+              : {}),
+          });
         }
         continue;
       }
@@ -678,6 +731,7 @@ export async function importSqlFromProjectLingua(): Promise<ProjectLinguaSyncRes
         projectSourcePath: relPath,
         projectSourceRoot: active.projectKey,
         projectSourceHash: diskHash,
+        projectSourceFileHash: fileHash,
       });
       updatedCount += 1;
       continue;
@@ -691,6 +745,7 @@ export async function importSqlFromProjectLingua(): Promise<ProjectLinguaSyncRes
           projectSourcePath: relPath,
           projectSourceRoot: active.projectKey,
           projectSourceHash: diskHash,
+          projectSourceFileHash: fileHash,
         });
       }
       continue;
@@ -703,6 +758,7 @@ export async function importSqlFromProjectLingua(): Promise<ProjectLinguaSyncRes
       projectSourcePath: relPath,
       projectSourceRoot: active.projectKey,
       projectSourceHash: diskHash,
+      projectSourceFileHash: fileHash,
     };
     existingByDedupeKey.set(dedupeKey, created);
     store.createQuery(created);

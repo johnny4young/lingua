@@ -402,6 +402,8 @@ export interface SqlQueryV1 {
   projectSourceRoot?: string;
   /** Deterministic fingerprint of the last synced disk file for 3-way re-import checks. */
   projectSourceHash?: string;
+  /** Hash of the whole project file at the last sync, so an edit to masked text shows. */
+  projectSourceFileHash?: string;
   /** ISO timestamp (millisecond precision). */
   createdAt: string;
   updatedAt: string;
@@ -567,6 +569,10 @@ export function parseSqlQuery(value: unknown): SqlQueryV1 | null {
     typeof value.projectSourceHash === 'string' && /^[0-9a-f]{16}$/u.test(value.projectSourceHash)
       ? value.projectSourceHash
       : undefined;
+  const projectSourceFileHash =
+    typeof value.projectSourceFileHash === 'string' && /^[0-9a-f]{64}$/u.test(value.projectSourceFileHash)
+      ? value.projectSourceFileHash
+      : undefined;
   return {
     version: 1,
     id: value.id,
@@ -581,6 +587,7 @@ export function parseSqlQuery(value: unknown): SqlQueryV1 | null {
     ...(projectSourcePath !== undefined ? { projectSourcePath } : {}),
     ...(projectSourceRoot !== undefined ? { projectSourceRoot } : {}),
     ...(projectSourceHash !== undefined ? { projectSourceHash } : {}),
+    ...(projectSourceFileHash !== undefined ? { projectSourceFileHash } : {}),
     createdAt: value.createdAt,
     updatedAt: value.updatedAt,
   };
