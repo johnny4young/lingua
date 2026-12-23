@@ -9,7 +9,7 @@ import {
 } from './httpWorkspaceSchema';
 import { parseHttpRequest } from './httpWorkspacePersistence';
 import { looksSecret, looksSecretValue } from './httpEnvironment';
-import { redactSqlSecretsOnAnyEngine } from './sqlStatements';
+import { redactSqlSecretsAndCode, redactSqlSecretsOnAnyEngine } from './sqlStatements';
 import { isSensitiveQueryParamKey } from './sensitiveQueryParam';
 import { MAX_QUERY_BYTES, type SqlQueryV1 } from './sqlWorkspace';
 
@@ -575,6 +575,14 @@ export function matchesProjectSqlFingerprint(
   hash: string
 ): boolean {
   return hash === projectSqlFingerprint(query) || hash === fnv64Hex(projectSqlFile(query, query.query));
+}
+
+/** Also accepts a hash recorded when code after a credential name was masked. It cannot see an edit to that code. */
+export function matchesOlderProjectSqlFingerprint(
+  query: { name: string; query: string; folder?: string },
+  hash: string
+): boolean {
+  return matchesProjectSqlFingerprint(query, hash) || hash === fnv64Hex(projectSqlFile(query, redactSqlSecretsAndCode(query.query)));
 }
 
 /**

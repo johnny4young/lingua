@@ -8,7 +8,12 @@ import { useWorkspaceSqlStore } from '@/stores/workspaceSqlStore';
 import { useWorkspaceToolStore } from '@/stores/workspaceToolStore';
 import { createBlankHttpRequest } from '../../../src/shared/httpWorkspaceSchema';
 import { createBlankSqlQuery } from '../../../src/shared/sqlWorkspace';
-import { projectSqlFingerprint, serializeProjectHttpRequest } from '../../../src/shared/projectLinguaSync';
+import {
+  detectProjectSqlSecretLiterals,
+  projectSqlFingerprint,
+  serializeProjectHttpRequest,
+  serializeProjectSqlQuery,
+} from '../../../src/shared/projectLinguaSync';
 
 const notices = vi.hoisted(() => ({
   info: vi.fn(),
@@ -439,6 +444,64 @@ describe('.lingua/ SQL links recorded before a value was masked', () => {
     expect(local()).toEqual([`${partial} AND id > 1`]);
   });
 
+  it('updates an unedited query recorded when code after a credential name was masked too', async () => {
+    const join = 'SELECT * FROM s JOIN t ON s.token = t.token';
+    link(join, '5e3155c6b95b7cd2');
+    onDisk(`${join} LIMIT 1`);
+    await importSqlFromProjectLingua();
+    expect(local()).toEqual([`${join} LIMIT 1`]);
+    expect(notices.warning).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['SELECT * FROM s JOIN t ON s.token = t.token', 'SELECT * FROM s JOIN t ON s.token = •••'],
+    ["SELECT * FROM s WHERE token = t.token AND jwt = '•••'", "SELECT * FROM s WHERE token = ••• AND jwt = '•••'"],
+    ['SELECT * FROM s WHERE s.token = t.token AND s.secret = t.secret', 'SELECT * FROM s WHERE s.token = ••• AND s.secret = •••'],
+    ...["'abc'", '$$abc$$', '"abc"', "E'abc'"].map((literal) => [
+      `SELECT * FROM s WHERE s.token = t.token AND s.secret = t.secret AND jwt = ${literal} LIMIT 5`,
+      "SELECT * FROM s WHERE s.token = ••• AND s.secret = ••• AND jwt = '•••' LIMIT 5",
+    ]),
+  ])('restores code an older mask took out of an unedited query from %j', async (fixed, broken) => {
+    link(broken, projectSqlFingerprint({ name: 'Report', query: broken }));
+    onDisk(fixed);
+    await importSqlFromProjectLingua();
+    expect(local()).toEqual([fixed]);
+    expect(notices.warning).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['SELECT * FROM s JOIN t ON s.token = u.token', '5e3155c6b95b7cd2'],
+    ['SELECT * FROM s JOIN t ON s.token = ••• LIMIT 5', '5e3155c6b95b7cd2'],
+  ])('keeps the local edit %j while the file still matches the older mask', async (edited, recorded) => {
+    link(edited, recorded);
+    onDisk('SELECT * FROM s JOIN t ON s.token = t.token');
+    await importSqlFromProjectLingua();
+    expect(local()).toEqual([edited]);
+    expect(notices.warning).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['s.token = u.token AND s.secret = •••', 's.token = t.token AND s.secret = t.secret'],
+    ['s.secret = ••• AND s.token = u.token', 's.secret = t.secret AND s.token = t.token'],
+    ['s.secret = ••• AND s.token = u.token AND s.password = •••', 's.secret = t.secret AND s.token = t.token AND s.password = t.password'],
+    ["s.token = u.token AND jwt = '•••'", "s.token = t.token AND jwt = 'abc'"],
+    ["jwt = '•••' AND s.token = u.token AND s.secret = •••", 'jwt = $$abc$$ AND s.token = t.token AND s.secret = t.secret'],
+  ])('keeps an edited column next to a masked value in %j while the file is unchanged', async (edited, unchanged) => {
+    const recorded = projectSqlFingerprint({ name: 'Report', query: unchanged.replace(/t\.\w+/g, '•••') });
+    link(edited, recorded);
+    onDisk(unchanged);
+    await importSqlFromProjectLingua();
+    expect(local()).toEqual([edited]);
+  });
+
+  it('records the current fingerprint when the query and the file read the same', async () => {
+    const join = 'SELECT * FROM s JOIN t ON s.token = t.token';
+    link(join, '5e3155c6b95b7cd2');
+    onDisk(join);
+    await importSqlFromProjectLingua();
+    expect(useWorkspaceSqlStore.getState().queries[0]?.projectSourceHash).toBe(projectSqlFingerprint({ name: 'Report', query: join }));
+  });
+
   // The old masking of the password cannot be rebuilt from the text as written.
   it('reports a conflict when part of the query was already masked, until it is deleted and imported again', async () => {
     const partial = "SELECT * FROM t WHERE password = 'a' AND jwt NOT IN ('abc')";
@@ -467,14 +530,14 @@ describe('.lingua/ SQL links on a connection across reloads', () => {
     await useWorkspaceSqlStore.persist.rehydrate();
   }
   /** Opens what the previous release saved, with its fingerprint of BEFORE, writes once and reloads. */
-  async function upgrade(query: string) {
+  async function upgrade(query: string, projectSourceHash = '86c6fd125a407b85') {
     const linked = {
       ...createBlankSqlQuery({ id: 'q-report', name: 'Report' }),
       query,
       connectionId: 'c1',
       projectSourcePath: '.lingua/sql/report.sql',
       projectSourceRoot: '/proj',
-      projectSourceHash: '86c6fd125a407b85',
+      projectSourceHash,
     };
     localStorage.setItem(STORAGE, JSON.stringify({ state: { queries: [linked] }, version: 1 }));
     await useWorkspaceSqlStore.persist.rehydrate();
@@ -497,10 +560,56 @@ describe('.lingua/ SQL links on a connection across reloads', () => {
     expect(notices.warning).not.toHaveBeenCalled();
   });
 
+  it('keeps a column edited before the upgrade while the file is unchanged', async () => {
+    const edited = 'SELECT * FROM s JOIN t ON s.token = u.token';
+    await upgrade(edited, '5e3155c6b95b7cd2');
+    await importFile('SELECT * FROM s JOIN t ON s.token = t.token');
+    expect(local()).toBe(edited);
+    expect(notices.warning).not.toHaveBeenCalled();
+  });
+
   it('keeps an edited query and reports the conflict', async () => {
     await upgrade(`${BEFORE} LIMIT 5`);
     await importFile(AFTER);
     expect(local()).toBe("SELECT * FROM t WHERE jwt NOT IN ('•••') LIMIT 5");
     expect(notices.warning).toHaveBeenCalled();
+  });
+});
+
+describe('.lingua/sql export/import round-trip with non-secret SQL code', () => {
+  it('preserves valid SQL queries intact and masks literal secrets inside calls', async () => {
+    const joinSql = [
+      'SELECT * FROM sessions s JOIN tokens t ON s.token = t.token WHERE s.token = $1;',
+      'SELECT * FROM "s" JOIN "t" ON "s"."token" = "t"."token";',
+    ].join('\n');
+    const updateSql = 'UPDATE users SET password = NULL, api_key = gen_random_uuid() WHERE id = 1;';
+    const mixedSql = "UPDATE users SET api_key = md5('super-secret'), name = 'alice' WHERE token = excluded.token;";
+
+    expect(detectProjectSqlSecretLiterals(joinSql)).toEqual([]);
+    expect(detectProjectSqlSecretLiterals(updateSql)).toEqual([]);
+    expect(detectProjectSqlSecretLiterals(mixedSql)).toHaveLength(1);
+
+    const exportedJoin = serializeProjectSqlQuery({ name: 'Valid Join', query: joinSql });
+    const exportedUpdate = serializeProjectSqlQuery({ name: 'Reset Credentials', query: updateSql });
+    const exportedMixed = serializeProjectSqlQuery({ name: 'Rotate Key', query: mixedSql });
+    expect(exportedMixed).not.toContain('super-secret');
+    expect(exportedMixed).toContain("md5('•••')");
+    expect(exportedMixed).toContain("name = 'alice'");
+
+    fs.readdir.mockResolvedValue([file('valid-join.sql'), file('reset-credentials.sql'), file('rotate-key.sql')]);
+    fs.read.mockImplementation(async (_root: string, rel: string) => {
+      if (rel.endsWith('valid-join.sql')) return exportedJoin;
+      if (rel.endsWith('reset-credentials.sql')) return exportedUpdate;
+      return exportedMixed;
+    });
+
+    const imported = await importSqlFromProjectLingua();
+    expect(imported).toEqual({ ok: true, count: 3 });
+    const byName = new Map(useWorkspaceSqlStore.getState().queries.map((q) => [q.name, q.query]));
+    expect(byName.get('Valid Join')).toBe(joinSql);
+    expect(byName.get('Reset Credentials')).toBe(updateSql);
+    expect(byName.get('Rotate Key')).toBe(
+      "UPDATE users SET api_key = md5('•••'), name = 'alice' WHERE token = excluded.token;"
+    );
   });
 });

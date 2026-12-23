@@ -119,6 +119,8 @@ export interface ExecutionContext {
    * capture ignore the field harmlessly.
    */
   captureStructuredResult?: boolean;
+  /** Notebook-only: live values the JavaScript source reads as `__lingua_inputs`. */
+  structuredInputs?: Readonly<Record<string, unknown>>;
   /**
    * per-notebook Python kernel scope. When set (the notebook session
    * passes the notebook's tabId), the Python worker runs the cell against a

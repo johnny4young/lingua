@@ -6,9 +6,9 @@ import {
   createJsWorkerDebuggerSession,
 } from '../../src/renderer/workers/js-worker-debugger';
 import {
-  safeJsWorkerStructuredResult,
   serializeJsWorkerValues,
 } from '../../src/renderer/workers/js-worker-serialization';
+import { safeJsWorkerStructuredResult } from '../../src/renderer/workers/js-worker-shareable';
 import { createJsWorkerStdinReader } from '../../src/renderer/workers/js-worker-stdin';
 import { createPythonExecutionHandler } from '../../src/renderer/workers/python-worker-execution';
 import type {
