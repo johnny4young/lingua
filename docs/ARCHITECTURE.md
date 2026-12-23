@@ -2555,7 +2555,7 @@ stays unaware of SQL: the SQL panel registers its rows and their actions through
 ## Notebook lazy-reactivity boundary
 
 Notebook languages do not share one typed value graph. JavaScript and
-TypeScript use a per-tab serialized sandbox, Python uses a per-notebook scope,
+TypeScript use a per-tab sandbox of structured-clone copies, Python uses a per-notebook scope,
 and SQL uses the renderer-wide DuckDB connection. Lingua therefore does not
 claim syntax-level dependency inference across languages. It uses conservative
 document order instead:
@@ -2579,7 +2579,20 @@ document order instead:
    next engine opens again keeps the generation.
 4. The one exception is the first stale cell when its own edit made it stale
    (`cellEditedSinceRun`, transient): nothing above it is stale, so its Run runs
-   it in place against the live kernels, and the cells below turn stale.
+   it in place against the live kernels, and the cells below turn stale. A cell
+   that changes an earlier value (`n += 1`, `list.push(2)`) applies that change
+   again each time it runs in place; Refresh starts from the first cell.
+
+A JavaScript or TypeScript cell binds each sandbox name to the value sent in
+`structuredInputs`, as `const` only if it was declared so, and the worker reads
+every name back in `finally`, so a throw or a top-level `return` keeps what the
+cell had reached. `js-worker-shareable.ts` decides what crosses: a value arrives
+whole or its name is removed from the sandbox, never stale or cut short. A
+function, a Promise or another object structured clone rejects is left out of an
+object and reads `null` in an array or as a Map value, and so is a built-in with
+added fields; a Set or Map key of that kind, a throwing getter, or nesting past
+700 levels removes the variable. Class instances become plain objects, and so do
+errors with their own fields, a custom name or a `cause`.
 
 Disposal also revokes the in-flight cell's session identity. A delayed SQL,
 Python, JavaScript, or TypeScript completion returns `session-disposed` rather
