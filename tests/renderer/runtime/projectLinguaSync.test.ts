@@ -39,6 +39,7 @@ const originalLingua = window.lingua;
 const fs = {
   readdir: vi.fn(),
   read: vi.fn(),
+  readBytes: vi.fn(),
   writeDocument: vi.fn(),
   mkdir: vi.fn(),
 };
@@ -51,6 +52,7 @@ beforeEach(() => {
   Object.values(notices).forEach((mock) => mock.mockClear());
   fs.readdir.mockReset();
   fs.read.mockReset();
+  fs.readBytes.mockReset();
   fs.writeDocument.mockReset();
   fs.mkdir.mockReset();
   Object.assign(window, { lingua: { ...(originalLingua ?? {}), fs } });
@@ -625,6 +627,8 @@ describe('.lingua/sql export/import round-trip with non-secret SQL code', () => 
 
 interface MemoryFsOptions {
   missingDirs?: ReadonlyArray<string>;
+  /** Files saved as Latin-1 until something writes them again. */
+  latin1?: ReadonlyArray<string>;
 }
 
 function createMemoryFs(initialFiles: Record<string, string> = {}, options: MemoryFsOptions = {}) {
@@ -659,14 +663,21 @@ function createMemoryFs(initialFiles: Record<string, string> = {}, options: Memo
     return entries;
   });
 
-  fs.read.mockImplementation(async (_root: string, rel: string) => findExactOrThrow(rel));
+  const latin1 = new Set(options.latin1);
+  const bytesOf = (rel: string) =>
+    new Uint8Array(Buffer.from(findExactOrThrow(rel), latin1.has(rel) ? 'latin1' : 'utf8'));
+  fs.readBytes.mockImplementation(async (_root: string, rel: string) => bytesOf(rel));
+  fs.read.mockImplementation(async (_root: string, rel: string) =>
+    new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytesOf(rel))
+  );
 
-  const sha256 = (content: string) => createHash('sha256').update(content).digest('hex');
+  const sha256 = (content: string | Uint8Array) =>
+    createHash('sha256').update(content).digest('hex');
   fs.writeDocument.mockImplementation(
     async (_root: string, rel: string, content: string, expectedHash: string | null) => {
-      const current = files.get(rel);
-      const actualHash = current === undefined ? null : sha256(current);
+      const actualHash = files.has(rel) ? sha256(bytesOf(rel)) : null;
       if (actualHash !== expectedHash) return { status: 'conflict', actualHash };
+      latin1.delete(rel);
       files.set(rel, content);
       return { status: 'saved', hash: sha256(content) };
     }
@@ -981,18 +992,18 @@ describe('.lingua/ project export guards', () => {
     expect(files.has('.lingua/sql/health.sql')).toBe(true);
 
     // File present during readdir but deleted (ENOENT) before read also recreates without conflict.
-    const originalRead = fs.read.getMockImplementation()!;
-    fs.read.mockImplementationOnce(async (_root: string, rel: string) => {
+    const originalRead = fs.readBytes.getMockImplementation()!;
+    fs.readBytes.mockImplementationOnce(async (_root: string, rel: string) => {
       files.delete(rel);
-      throw new Error("Error invoking remote method 'fs:read': Error: ENOENT: no such file");
+      throw new Error("Error invoking remote method 'fs:read-bytes': Error: ENOENT: no such file");
     });
     expect(await exportHttpToProjectLingua()).toEqual({ ok: true, count: 1 });
-    fs.read.mockImplementationOnce(async (_root: string, rel: string) => {
+    fs.readBytes.mockImplementationOnce(async (_root: string, rel: string) => {
       files.delete(rel);
-      throw new Error("Error invoking remote method 'fs:read': Error: ENOENT: no such file");
+      throw new Error("Error invoking remote method 'fs:read-bytes': Error: ENOENT: no such file");
     });
     expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 1 });
-    fs.read.mockImplementation(originalRead);
+    fs.readBytes.mockImplementation(originalRead);
   });
 
   it('relinks moved/re-cloned HTTP and SQL projects without duplicating base, non-slug, or suffixed files, and skips degraded HTTP files', async () => {
@@ -1155,6 +1166,33 @@ describe('.lingua/ project export guards', () => {
     expect(useWorkspaceToolStore.getState().requests[0]?.projectSourceRoot).toBe('/proj');
   });
 
+  it.each([
+    ['holds merge markers', '<<<<<<< HEAD\n{}\n=======\n{}\n>>>>>>> main\n', 1],
+    ['was only read in part', { name: 'Users', assertions: [{ source: 'bogus' }] }, 1],
+    [
+      'was only read in part and is another item',
+      { name: 'Accounts', assertions: [{ source: 'bogus' }] },
+      0,
+    ],
+  ])('checks the previous file of a moved project when it %s', async (_, edit, conflictCount) => {
+    const request = makeHttpRequest('h1', 'Users', 'https://api.example.com/v1', {
+      projectSourcePath: '.lingua/http/users.json',
+      projectSourceRoot: '/old-proj',
+    });
+    const content =
+      typeof edit === 'string'
+        ? edit
+        : JSON.stringify({ ...JSON.parse(serializeProjectHttpRequest(request)), ...edit });
+    const files = createMemoryFs({ '.lingua/http/users.json': content });
+    useWorkspaceToolStore.setState({ requests: [request] });
+
+    expect(await exportHttpToProjectLingua()).toEqual(
+      conflictCount ? { ok: true, count: 0, conflictCount } : { ok: true, count: 1 }
+    );
+    expect(files.get('.lingua/http/users.json')).toBe(content);
+    expect(files.has('.lingua/http/users-2.json')).toBe(conflictCount === 0);
+  });
+
   it('gives an item from another project a new name when the file there is a different item', async () => {
     const other = serializeProjectHttpRequest(
       makeHttpRequest('x', 'Accounts', 'https://other.example.com')
@@ -1223,7 +1261,7 @@ describe('.lingua/ project export guards', () => {
 
   it('fails without writing when a linked file exists but cannot be read, and ignores an unrelated one', async () => {
     const files = createMemoryFs({ '.lingua/http/locked.json': 'x' });
-    fs.read.mockRejectedValue(new Error('EACCES: permission denied'));
+    fs.readBytes.mockRejectedValue(new Error('EACCES: permission denied'));
     const request = makeHttpRequest('h1', 'Users', 'https://api.example.com/1');
     useWorkspaceToolStore.setState({ requests: [request] });
 
@@ -1322,6 +1360,174 @@ describe('.lingua/ project export guards', () => {
     expect(files.get('.lingua/http/users.json')).toBe(content);
   });
 
+  const linkedRequest = (extra: Partial<ReturnType<typeof createBlankHttpRequest>> = {}) =>
+    makeHttpRequest('h1', 'Users', 'https://api.example.com/v1', {
+      headers: [{ name: 'Authorization', value: '', enabled: true }],
+      ...extra,
+    });
+  const editLocalUrl = (url: string) => {
+    const [request] = useWorkspaceToolStore.getState().requests;
+    useWorkspaceToolStore.setState({ requests: [{ ...request!, url }] });
+  };
+
+  it('accepts a reformatted file on import, so later exports write it again', async () => {
+    const files = createMemoryFs();
+    const query = makeSqlQuery('s1', 'Report', 'SELECT 1');
+    useWorkspaceToolStore.setState({ requests: [linkedRequest()] });
+    useWorkspaceSqlStore.setState({ queries: [query] });
+    await exportHttpToProjectLingua();
+    await exportSqlToProjectLingua();
+
+    // Another formatter: no indent, other key order, a blank line before the statement.
+    const json = JSON.parse(files.get('.lingua/http/users.json')!);
+    files.set(
+      '.lingua/http/users.json',
+      JSON.stringify(Object.fromEntries(Object.entries(json).reverse()))
+    );
+    files.set(
+      '.lingua/sql/report.sql',
+      files.get('.lingua/sql/report.sql')!.replace('SELECT', '\nSELECT')
+    );
+    editLocalUrl('https://api.example.com/v2');
+    const [linkedQuery] = useWorkspaceSqlStore.getState().queries;
+    useWorkspaceSqlStore.setState({ queries: [{ ...linkedQuery!, query: 'SELECT 2' }] });
+    expect(await exportHttpToProjectLingua()).toEqual({ ok: true, count: 0, conflictCount: 1 });
+    expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 0, conflictCount: 1 });
+
+    expect(await importHttpFromProjectLingua()).toEqual({ ok: true, count: 0 });
+    expect(await importSqlFromProjectLingua()).toEqual({ ok: true, count: 0 });
+    expect(await exportHttpToProjectLingua()).toEqual({ ok: true, count: 1 });
+    expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 1 });
+    expect(files.get('.lingua/http/users.json')).toContain('/v2');
+    expect(files.get('.lingua/sql/report.sql')).toContain('SELECT 2');
+  });
+
+  it.each([
+    [
+      'a placeholder',
+      { headers: [{ name: 'Authorization', value: 'Bearer {{apiToken}}', enabled: true }] },
+    ],
+    ['an unknown key', { description: 'Lists users' }],
+  ])('reports %s that import cannot take, until the overwrite', async (_, edit) => {
+    const files = createMemoryFs();
+    const path = '.lingua/http/users.json';
+    useWorkspaceToolStore.setState({ requests: [linkedRequest()] });
+    await exportHttpToProjectLingua();
+    const content = JSON.stringify({ ...JSON.parse(files.get(path)!), ...edit });
+    files.set(path, content);
+
+    for (const url of ['https://api.example.com/v1', 'https://api.example.com/v2']) {
+      editLocalUrl(url);
+      expect(await importHttpFromProjectLingua()).toEqual({ ok: true, count: 0, conflictCount: 1 });
+      expect(await exportHttpToProjectLingua()).toEqual({ ok: true, count: 0, conflictCount: 1 });
+      expect(files.get(path)).toBe(content);
+    }
+
+    notices.warning.mock.lastCall![1].actions[0].onClick();
+    await vi.waitFor(() => expect(files.get(path)).toContain('/v2'));
+    expect(await importHttpFromProjectLingua()).toEqual({ ok: true, count: 0 });
+  });
+
+  it.each(['a new request', 'an updated one', 'a link from an older version'])(
+    'asks before an export drops an unknown key that came with %s',
+    async (kind) => {
+      const path = '.lingua/http/users.json';
+      const files = createMemoryFs();
+      if (kind !== 'a new request') {
+        useWorkspaceToolStore.setState({ requests: [linkedRequest()] });
+        await exportHttpToProjectLingua();
+      }
+      if (kind === 'a link from an older version') {
+        const [{ projectSourceFileHash: _, ...older }] = useWorkspaceToolStore.getState()
+          .requests as [ReturnType<typeof linkedRequest>];
+        useWorkspaceToolStore.setState({ requests: [older] });
+      }
+      const url = `https://api.example.com/${kind === 'an updated one' ? 'v2' : 'v1'}`;
+      const content = JSON.stringify({
+        ...JSON.parse(serializeProjectHttpRequest(linkedRequest({ url }))),
+        description: 'Lists users',
+      });
+      files.set(path, content);
+
+      const first = await importHttpFromProjectLingua();
+      expect(first.conflictCount).toBeUndefined();
+      // Nothing changed since, so importing again has nothing to report.
+      expect(await importHttpFromProjectLingua()).toEqual({ ok: true, count: 0 });
+      expect(await exportHttpToProjectLingua()).toEqual({ ok: true, count: 0, conflictCount: 1 });
+      expect(files.get(path)).toBe(content);
+    }
+  );
+
+  it('accepts an unchanged file that an older version wrote with less blanked', async () => {
+    const headers = [{ name: 'Authorization', value: 'Bearer abc', enabled: true }];
+    const request = linkedRequest({ headers });
+    const content = JSON.stringify({
+      ...JSON.parse(serializeProjectHttpRequest(request)),
+      headers,
+    });
+    createMemoryFs({ '.lingua/http/users.json': content });
+    useWorkspaceToolStore.setState({
+      requests: [
+        {
+          ...request,
+          projectSourcePath: '.lingua/http/users.json',
+          projectSourceRoot: '/proj',
+          projectSourceHash: projectHttpFingerprint(request),
+          projectSourceFileHash: createHash('sha256').update(content).digest('hex'),
+        },
+      ],
+    });
+
+    expect(await importHttpFromProjectLingua()).toEqual({ ok: true, count: 0 });
+    expect(await exportHttpToProjectLingua()).toEqual({ ok: true, count: 1 });
+  });
+
+  it.each(['latin1', 'bom'])(
+    'overwrites a changed %s file once that is approved',
+    async (encoding) => {
+      const path = '.lingua/sql/report.sql';
+      const content = "-- lingua-sql-v1\n-- name: Report\nSELECT 'caf\u00e9'\n";
+      const files = createMemoryFs(
+        { [path]: encoding === 'bom' ? `\uFEFF${content}` : content },
+        { latin1: encoding === 'latin1' ? [path] : [] }
+      );
+      useWorkspaceSqlStore.setState({
+        queries: [
+          makeSqlQuery('s1', 'Report', 'SELECT 1', {
+            projectSourcePath: path,
+            projectSourceRoot: '/proj',
+            projectSourceHash: '0'.repeat(16),
+          }),
+        ],
+      });
+
+      expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 0, conflictCount: 1 });
+      notices.warning.mock.lastCall![1].actions[0].onClick();
+      await vi.waitFor(() => expect(files.get(path)).toContain('SELECT 1'));
+      expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 1 });
+    }
+  );
+
+  it('keeps the link to a file with an upper-case extension across a restart', async () => {
+    const http = serializeProjectHttpRequest(linkedRequest());
+    const files = createMemoryFs({
+      '.lingua/http/Users.JSON': http,
+      '.lingua/sql/Report.SQL': '-- lingua-sql-v1\n-- name: Report\nSELECT 1\n',
+    });
+    await importHttpFromProjectLingua();
+    await importSqlFromProjectLingua();
+    const request = parseHttpRequest(useWorkspaceToolStore.getState().requests[0])!;
+    const query = parseSqlQuery(useWorkspaceSqlStore.getState().queries[0])!;
+    useWorkspaceToolStore.setState({
+      requests: [{ ...request, url: 'https://api.example.com/v2' }],
+    });
+    useWorkspaceSqlStore.setState({ queries: [{ ...query, query: 'SELECT 2' }] });
+
+    expect(await exportHttpToProjectLingua()).toEqual({ ok: true, count: 1 });
+    expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 1 });
+    expect([...files.keys()]).toEqual(['.lingua/http/Users.JSON', '.lingua/sql/Report.SQL']);
+  });
+
   it('reports an edit to masked SQL text, and ignores a checkout with CRLF breaks', async () => {
     const files = createMemoryFs({
       '.lingua/sql/users.sql':
@@ -1331,6 +1537,7 @@ describe('.lingua/ project export guards', () => {
     const edited = files.get('.lingua/sql/users.sql')!.replace('first', 'second');
     files.set('.lingua/sql/users.sql', edited);
     expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 0, conflictCount: 1 });
+    expect(await importSqlFromProjectLingua()).toEqual({ ok: true, count: 0, conflictCount: 1 });
     expect(files.get('.lingua/sql/users.sql')).toBe(edited);
 
     files.set('.lingua/sql/users.sql', edited.replace('second', 'first').replace(/\n/g, '\r\n'));

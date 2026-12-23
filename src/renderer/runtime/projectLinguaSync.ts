@@ -1,4 +1,4 @@
-import { computeContentHash } from '../../shared/contentHash';
+import { computeBytesHash, computeContentHash } from '../../shared/contentHash';
 import { asRelativePath } from '../../shared/fs/brandedIds';
 import {
   allocateProjectFileSlug,
@@ -95,8 +95,11 @@ interface ExportSurface<Doc extends { name: string }> {
   };
   readonly getItems: () => ReadonlyArray<Doc & ProjectLink & { readonly id: string }>;
   readonly serialize: (doc: Doc) => string;
-  /** `null` when the file is invalid or only part of it could be read. */
-  readonly parse: (content: string, fallbackName: string) => Doc | null;
+  /** `doc` is `null` when the file is invalid or only part of it could be read; `itemName` when it says none. */
+  readonly parse: (
+    content: string,
+    fallbackName: string
+  ) => { readonly doc: Doc | null; readonly itemName: string | null };
   readonly fingerprint: (doc: Doc) => string;
   readonly matchesFingerprint: (doc: Doc, hash: string) => boolean;
   readonly updateLink: (id: string, link: Required<ProjectLink>) => void;
@@ -117,6 +120,28 @@ function projectFileHash(content: string): Promise<string> {
   return computeContentHash(withLfBreaks(content));
 }
 
+/**
+ * The hash an import records. When the copy cannot hold all of the file, it is one the file never
+ * matches, so an export asks before it drops the rest.
+ */
+function importedFileHash(content: string, holdsAll: boolean): Promise<string> {
+  return holdsAll
+    ? projectFileHash(content)
+    : computeContentHash(`partial:${withLfBreaks(content)}`);
+}
+
+/** True when `kept` has everything `value` says. Blank values say nothing. */
+function isCovered(value: unknown, kept: unknown): boolean {
+  if (value === null || value === undefined || value === '') return true;
+  if (typeof value === 'string' && typeof kept === 'string') return value.trim() === kept.trim();
+  if (typeof value !== 'object') return value === kept;
+  if (typeof kept !== 'object' || kept === null) return Object.keys(value).length === 0;
+  if (Array.isArray(value) && value.length !== (kept as unknown[]).length) return false;
+  return Object.entries(value).every(([key, entry]) =>
+    isCovered(entry, (kept as Record<string, unknown>)[key])
+  );
+}
+
 function linkedFilename(link: ProjectLink, dir: string, extension: string): string | null {
   const path = link.projectSourcePath;
   if (!path?.startsWith(`${dir}/`)) return null;
@@ -134,18 +159,32 @@ async function readProjectLinguaFiles<Doc extends { name: string }>(
   const files = await Promise.all(
     entries.map(async ({ name }) => {
       try {
-        const content = await fs.read(rootId, asRelativePath(`${surface.dir}/${name}`));
+        // The write compares raw bytes, which decoded text cannot give back when it is not UTF-8.
+        const bytes = await fs.readBytes(rootId, asRelativePath(`${surface.dir}/${name}`));
+        const content = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
         const [hash, fileHash] = await Promise.all([
-          computeContentHash(content),
+          computeBytesHash(bytes),
           projectFileHash(content),
         ]);
-        const doc = surface.parse(content, name.slice(0, -surface.extension.length));
-        return { name, text: withLfBreaks(content), hash, fileHash, doc };
+        const text = withLfBreaks(content);
+        const { doc, itemName } = surface.parse(content, name.slice(0, -surface.extension.length));
+        // Set only when the file reads as an export writes it, with nothing blanked or unknown.
+        const fingerprint =
+          doc && text === withLfBreaks(surface.serialize(doc)) ? surface.fingerprint(doc) : null;
+        return { name, text, hash, fileHash, doc, itemName, fingerprint };
       } catch (error) {
         // Deleted since it was listed, so its name is free.
         return isEnoentError(error)
           ? null
-          : { name, text: null, hash: null, fileHash: null, doc: null };
+          : {
+              name,
+              text: null,
+              hash: null,
+              fileHash: null,
+              doc: null,
+              itemName: null,
+              fingerprint: null,
+            };
       }
     })
   );
@@ -188,14 +227,10 @@ async function exportToProjectLingua<Doc extends { name: string }>(
       return files.find((file) => file.name.toLowerCase() === name.toLowerCase())?.name ?? name;
     };
     /** Writing the item would lose nothing: row ids are all that can differ. */
-    const holdsItem = ({ text, doc }: ProjectFile, item: Doc) =>
-      text === withLfBreaks(surface.serialize(item)) ||
-      (doc !== null &&
-        text === withLfBreaks(surface.serialize(doc)) &&
-        surface.matchesFingerprint(doc, surface.fingerprint(item)));
+    const holdsItem = (file: ProjectFile, local: { text: string; fingerprint: string }) =>
+      file.text === local.text || file.fingerprint === local.fingerprint;
     /** Links from older versions have no file hash; their fingerprint cannot see blanked fields. */
-    const isUnchanged = (file: ProjectFile, item: Doc & ProjectLink) => {
-      if (holdsItem(file, item)) return true;
+    const isUnchanged = (file: ProjectFile, item: ProjectLink) => {
       if (item.projectSourceFileHash) return item.projectSourceFileHash === file.fileHash;
       return (
         file.doc !== null &&
@@ -223,18 +258,23 @@ async function exportToProjectLingua<Doc extends { name: string }>(
     if ((await fs.mkdir(active.rootId, asRelativePath(dir))) === false)
       throw new Error('mkdir failed');
     for (const item of items) {
+      const content = surface.serialize(item);
+      const local = { text: withLfBreaks(content), fingerprint: surface.fingerprint(item) };
       let name = names.get(item.id);
       if (name === undefined) {
         // A moved or re-cloned project already holds this item: relink it instead of adding a copy.
         const free = files.filter((file) => !taken.has(file.name));
         const previousName = linkedName(item);
         const previous = free.find((file) => file.name === previousName);
+        // Another name inside means another item, maybe of another project. No name cannot rule it out.
+        const isSameItem =
+          previous !== undefined &&
+          previous.hash !== null &&
+          (previous.itemName ?? item.name.trim()) === item.name.trim();
         const known =
           previous && isUnchanged(previous, item)
             ? previous
-            : (free.find((file) => holdsItem(file, item)) ??
-              // Changed, but still the same item by name. Any other file may belong to another project.
-              (previous?.doc?.name === item.name.trim() ? previous : undefined));
+            : (free.find((file) => holdsItem(file, local)) ?? (isSameItem ? previous : undefined));
         name =
           known?.name ??
           `${allocateProjectFileSlug(item.name, surface.fallbackSlug, stems)}${extension}`;
@@ -244,13 +284,12 @@ async function exportToProjectLingua<Doc extends { name: string }>(
       if (file) {
         if (file.hash === null) throw new Error('linked file is unreadable');
         const approved = consent?.hashByName.get(name) === file.hash;
-        if (!approved && !isUnchanged(file, item)) {
+        if (!approved && !holdsItem(file, local) && !isUnchanged(file, item)) {
           conflicts.set(name, file.hash);
           continue;
         }
       }
       const path = `${dir}/${name}`;
-      const content = surface.serialize(item);
       // Checks the hash again at commit, so an edit that lands during the export is kept.
       const saved = await fs.writeDocument(
         active.rootId,
@@ -265,7 +304,7 @@ async function exportToProjectLingua<Doc extends { name: string }>(
       surface.updateLink(item.id, {
         projectSourcePath: path,
         projectSourceRoot: active.projectKey,
-        projectSourceHash: surface.fingerprint(item),
+        projectSourceHash: local.fingerprint,
         projectSourceFileHash: await projectFileHash(content),
       });
       exported += 1;
@@ -427,7 +466,12 @@ export function exportHttpToProjectLingua(): Promise<ProjectLinguaSyncResult> {
         fallbackName,
         () => crypto.randomUUID()
       );
-      return dropped.length > 0 ? null : request;
+      return {
+        doc: dropped.length > 0 ? null : request,
+        // The parser fills in the filename when the file has no name.
+        itemName:
+          request && (dropped.length === 0 || request.name !== fallbackName) ? request.name : null,
+      };
     },
     fingerprint: projectHttpFingerprint,
     matchesFingerprint: (request, hash) => projectHttpFingerprint(request) === hash,
@@ -496,13 +540,15 @@ export async function importHttpFromProjectLingua(): Promise<ProjectLinguaSyncRe
     }
     const diskHash = projectHttpFingerprint(diagnostic.request);
     const isDegraded = diagnostic.dropped.length > 0;
+    const holdsAll =
+      !isDegraded &&
+      isCovered(JSON.parse(content), JSON.parse(serializeProjectHttpRequest(diagnostic.request)));
     const parsed = {
       ...diagnostic.request,
       projectSourcePath: relPath,
       projectSourceRoot: active.projectKey,
       projectSourceHash: diskHash,
-      // Without it, an export reports the file instead of deleting the blocks that were dropped.
-      ...(isDegraded ? {} : { projectSourceFileHash: await projectFileHash(content) }),
+      projectSourceFileHash: await importedFileHash(content, holdsAll),
     };
     if (isDegraded) {
       degradedCount += 1;
@@ -513,20 +559,20 @@ export async function importHttpFromProjectLingua(): Promise<ProjectLinguaSyncRe
       // Never overwrite a valid linked request with a degraded parse whose optional blocks were dropped.
       if (isDegraded) continue;
       const localHash = projectHttpFingerprint(linked);
-      if (diskHash === localHash) {
-        if (linked.projectSourceHash !== diskHash) {
+      // Nothing to take: the file reads as the local copy does, or as it did at the last sync.
+      if (diskHash === localHash || diskHash === linked.projectSourceHash) {
+        const recorded = linked.projectSourceFileHash;
+        const isKnownFile =
+          recorded === parsed.projectSourceFileHash ||
+          recorded === (await projectFileHash(content));
+        if (recorded && !isKnownFile && !holdsAll) {
+          conflictCount += 1;
+        } else if (!isKnownFile || diskHash !== linked.projectSourceHash) {
           store.updateRequest(linked.id, {
             projectSourceHash: diskHash,
-            // Only a file with nothing blanked or unknown in it is fully covered by the local copy.
-            ...(withLfBreaks(content) === serializeProjectHttpRequest(diagnostic.request)
-              ? { projectSourceFileHash: parsed.projectSourceFileHash }
-              : {}),
+            projectSourceFileHash: parsed.projectSourceFileHash,
           });
         }
-        continue;
-      }
-      // If disk has not changed since the last sync, keep local edits intact.
-      if (linked.projectSourceHash && diskHash === linked.projectSourceHash) {
         continue;
       }
       // If both disk and local changed since the last sync, surface a conflict instead of overwriting.
@@ -606,13 +652,14 @@ export function exportSqlToProjectLingua(): Promise<ProjectLinguaSyncResult> {
     serialize: serializeProjectSqlQuery,
     parse: (content, fallbackName) => {
       const parsed = parseProjectSqlQuery(content, fallbackName);
-      return (
-        parsed && {
+      return {
+        doc: parsed && {
           name: parsed.name,
           query: parsed.sql,
           ...(parsed.folder ? { folder: parsed.folder } : {}),
-        }
-      );
+        },
+        itemName: parsed && parsed.name,
+      };
     },
     fingerprint: projectSqlFingerprint,
     // Not the older-hash match that import uses: it cannot see an edit after a credential name.
@@ -701,26 +748,38 @@ export async function importSqlFromProjectLingua(): Promise<ProjectLinguaSyncRes
     };
     const diskHash = projectSqlFingerprint(onDisk);
     const fileHash = await projectFileHash(content);
-
     const linked = existingByPath.get(relPath);
     if (linked) {
       const localHash = projectSqlFingerprint(linked);
       const recorded = linked.projectSourceHash;
+      // Otherwise the file has text that masking hides, and it is not the text of the local copy.
+      const holdsAll =
+        linked.query.trim() === parsed.sql ||
+        parseProjectSqlQuery(serializeProjectSqlQuery(onDisk), fallback)?.sql === parsed.sql;
+      const hasNewFile =
+        linked.projectSourceFileHash !== undefined && linked.projectSourceFileHash !== fileHash;
       const unedited = !recorded || matchesOlderProjectSqlFingerprint(linked, recorded);
       // The older hash cannot see an edit to code it masked, so only a query that differs by its masks is updated.
       const restoresCode = unedited && recorded !== diskHash && isMaskedCopy(linked.query, parsed.sql);
       // An unchanged file keeps its record, so a local edit that masking hides stays an edit.
       if (recorded && !restoresCode && matchesOlderProjectSqlFingerprint(onDisk, recorded)) {
+        if (hasNewFile && holdsAll && matchesProjectSqlFingerprint(onDisk, recorded)) {
+          store.updateQuery(linked.id, { projectSourceFileHash: fileHash });
+        } else if (hasNewFile) {
+          conflictCount += 1;
+        }
         continue;
       }
       if (diskHash === localHash) {
+        if (hasNewFile && !holdsAll) {
+          conflictCount += 1;
+          continue;
+        }
         // Equal only once masked is not enough to record an edited query as current.
         if (recorded !== diskHash && (unedited || linked.query.trim() === parsed.sql.trim())) {
           store.updateQuery(linked.id, {
             projectSourceHash: diskHash,
-            ...(withLfBreaks(content) === serializeProjectSqlQuery(onDisk)
-              ? { projectSourceFileHash: fileHash }
-              : {}),
+            ...(holdsAll ? { projectSourceFileHash: fileHash } : {}),
           });
         }
         continue;

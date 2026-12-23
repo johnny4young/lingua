@@ -555,8 +555,8 @@ export function parseSqlQuery(value: unknown): SqlQueryV1 | null {
   const projectSourcePath =
     typeof value.projectSourcePath === 'string' &&
     value.projectSourcePath.length <= 256 &&
-    /^\.lingua\/sql\/[^/\\]+\.sql$/u.test(value.projectSourcePath) &&
-    value.projectSourcePath !== '.lingua/sql/..sql'
+    /^\.lingua\/sql\/[^/\\]+\.sql$/iu.test(value.projectSourcePath) &&
+    value.projectSourcePath.toLowerCase() !== '.lingua/sql/..sql'
       ? value.projectSourcePath
       : undefined;
   const projectSourceRoot =

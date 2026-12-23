@@ -272,8 +272,8 @@ export function parseHttpRequest(value: unknown): HttpRequestV1 | null {
   const projectSourcePath =
     typeof value.projectSourcePath === 'string' &&
     value.projectSourcePath.length <= 256 &&
-    /^\.lingua\/http\/[^/\\]+\.json$/u.test(value.projectSourcePath) &&
-    value.projectSourcePath !== '.lingua/http/..json'
+    /^\.lingua\/http\/[^/\\]+\.json$/iu.test(value.projectSourcePath) &&
+    value.projectSourcePath.toLowerCase() !== '.lingua/http/..json'
       ? value.projectSourcePath
       : undefined;
   const projectSourceRoot =
