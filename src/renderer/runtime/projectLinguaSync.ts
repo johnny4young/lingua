@@ -417,7 +417,22 @@ export async function exportSqlToProjectLingua(): Promise<ProjectLinguaSyncResul
   }
 }
 
-const maskCount = (sql: string) => sql.split('•••').length;
+/** True when `local` is `file` with some of its text replaced by `•••`, and nothing else changed. */
+function isMaskedCopy(local: string, file: string): boolean {
+  // A masked string lost its delimiters too: `$$abc$$` became `'•••'`.
+  const [head = '', ...rest] = local.trim().split(/'?•••'?/);
+  const text = file.trim();
+  const tail = rest.pop();
+  if (tail === undefined) return head === text;
+  if (!text.startsWith(head)) return false;
+  let at = head.length;
+  for (const piece of rest) {
+    const found = text.indexOf(piece, at);
+    if (found === -1) return false;
+    at = found + piece.length;
+  }
+  return text.length - tail.length >= at && text.endsWith(tail);
+}
 
 /** Import Git-tracked `.lingua/sql/*.sql` queries from the open project into the SQL workspace. */
 export async function importSqlFromProjectLingua(): Promise<ProjectLinguaSyncResult> {
@@ -487,8 +502,8 @@ export async function importSqlFromProjectLingua(): Promise<ProjectLinguaSyncRes
       const localHash = projectSqlFingerprint(linked);
       const recorded = linked.projectSourceHash;
       const unedited = !recorded || matchesOlderProjectSqlFingerprint(linked, recorded);
-      // A file that brings back code an older mask took out of the local query counts as changed.
-      const restoresCode = unedited && recorded !== diskHash && maskCount(linked.query) > maskCount(parsed.sql);
+      // The older hash cannot see an edit to code it masked, so only a query that differs by its masks is updated.
+      const restoresCode = unedited && recorded !== diskHash && isMaskedCopy(linked.query, parsed.sql);
       // An unchanged file keeps its record, so a local edit that masking hides stays an edit.
       if (recorded && !restoresCode && matchesOlderProjectSqlFingerprint(onDisk, recorded)) {
         continue;
