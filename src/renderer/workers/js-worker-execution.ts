@@ -27,10 +27,10 @@ import {
   createJsWorkerMagicCommentEmitter,
   installJsWorkerConsoleProxy,
   restoreJsWorkerConsole,
-  safeJsWorkerStructuredResult,
   serializeJsWorkerValues,
   truncateJsWorkerValue,
 } from './js-worker-serialization';
+import { safeJsWorkerStructuredResult } from './js-worker-shareable';
 import { buildLinguaWorkerBridge, flushLinguaProgress } from './js-worker-runtime';
 import { createJsWorkerSourceMapper } from './js-worker-source';
 import { createJsWorkerStdinReader, JsWorkerStdinRequest } from './js-worker-stdin';
@@ -66,6 +66,13 @@ export function createJsWorkerMessageHandler(ctx: Worker) {
     // further casts, and the exhaustiveness guard after the last branch
     // makes an unhandled variant a compile error.
     const msg = event.data as JsWorkerInboundMessage;
+
+    // Chrome reads a message nested too deep as null. Fail the run now: without
+    // its id no reply can, and it would wait for the kill timer.
+    if (msg === null) {
+      reportError(new Error('The values for this run are nested too deep'));
+      return;
+    }
 
     // Answers to a network question arrive while the run awaits its fetch.
     if (msg.type === 'network-decision') {
@@ -390,23 +397,17 @@ export function createJsWorkerMessageHandler(ctx: Worker) {
         if (lingua) flushLinguaProgress(lingua);
 
         if (result !== undefined) {
-          const resultMessage: {
-            type: 'result';
-            runId: string;
-            value: unknown;
-            structured?: unknown;
-          } = {
+          // The notebook reads only the structured result; its display string would
+          // stringify every shared value on every cell.
+          const structured =
+            exec.captureStructuredResult === true ? safeJsWorkerStructuredResult(result) : undefined;
+          ctx.postMessage({
             type: 'result',
             runId,
-            value: serializeJsWorkerValues([result], marker)[0],
-          };
-          // The notebook's `{ stdout, stderr, sessionDelta }` round-trips losslessly when asked.
-          // `safeStructuredResult` cascades per leaf, so a function beside data drops alone.
-          if (exec.captureStructuredResult === true) {
-            const snapshot = safeJsWorkerStructuredResult(result);
-            if (snapshot !== undefined) resultMessage.structured = snapshot;
-          }
-          ctx.postMessage(resultMessage);
+            ...(structured === undefined
+              ? { value: serializeJsWorkerValues([result], marker)[0] }
+              : { structured }),
+          });
         }
 
         // Capture the post-execute scope BEFORE the

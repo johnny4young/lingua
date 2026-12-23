@@ -61,6 +61,7 @@ import {
   transpileTypescriptCell,
 } from '../../../src/renderer/runtime/notebookSession';
 import { runnerManager } from '../../../src/renderer/runners';
+import { safeJsWorkerStructuredResult } from '../../../src/renderer/workers/js-worker-shareable';
 import { JS_WORKER_USER_SOURCE } from '../../../src/shared/sourcePosition';
 import {
   claimNotebookRunner,
@@ -1263,13 +1264,7 @@ describe('shared state across JS and TS cells', () => {
   ) => (inputs: unknown) => Promise<unknown>;
   let failWhole = false;
 
-  beforeEach(async () => {
-    // The worker module reads `self` when it loads.
-    vi.stubGlobal('self', globalThis);
-    const { safeJsWorkerStructuredResult } = await import(
-      '../../../src/renderer/workers/js-worker-serialization'
-    );
-    vi.unstubAllGlobals();
+  beforeEach(() => {
     failWhole = false;
     resetNotebookSessionsForTests();
     mockExecute.mockReset();
@@ -1343,10 +1338,26 @@ describe('shared state across JS and TS cells', () => {
     expect((await run('late += 1;')).status).toBe('ok');
   });
 
-  it('drops a variable reassigned to a function instead of passing on the old value', async () => {
-    await run('let handler = 1;');
-    await run('handler = () => 2;');
+  it('drops a variable that now holds something it cannot share', async () => {
+    await run('let handler = 1;\nconst rows = [1];\nconst again = 1;');
+    await run('handler = () => 2;\nconst rows = Promise.resolve([2]);');
+    expect(shared()).toEqual({ again: 1 });
+    // Even when the cell throws after making it.
+    await run('const again = () => 2;\nthrow new Error("late");');
     expect(shared()).toEqual({});
+  });
+
+  it('keeps an array an earlier cell shared after a push it cannot copy', async () => {
+    await run('const links = [{ id: 1 }];');
+    await run('links.push(new URL("https://a.dev/"));');
+    expect(shared()).toEqual({ links: [{ id: 1 }, null] });
+  });
+
+  it('keeps what a cell changed before a top-level return', async () => {
+    await run('let n = 0;');
+    const outcome = await run('n += 1;\nconst done = true;\nif (done) return;\nn = 9;');
+    expect(outcome.producedKeys).toEqual(['done']);
+    expect(shared()).toEqual({ n: 1, done: true });
   });
 
   it('keeps the earlier values when a run returns no structured result', async () => {
@@ -1380,11 +1391,11 @@ describe('shared state across JS and TS cells', () => {
     expect((await run('console.log(Status.Ready, Config.retries);')).stdout).toEqual(['1 3']);
   });
 
-  it('drops the oldest name, not the new one, when the sandbox is full', async () => {
+  it('drops the oldest name, not one the cell just set, when the sandbox is full', async () => {
     const names = Array.from({ length: MAX_NOTEBOOK_SANDBOX_KEYS }, (_, index) => `k${index}`);
     await run(`let ${names.map(name => `${name} = 0`).join(', ')};`);
-    await run(`const fresh = 1;\n${names.at(-1)} = 5;`);
-    expect(getNotebookSessionKeys('tab-live')).toEqual([...names.slice(1), 'fresh']);
-    expect(shared()).toMatchObject({ [names.at(-1)!]: 5 });
+    await run('let k0 = 5;\nconst fresh = 1;');
+    expect(getNotebookSessionKeys('tab-live')).toEqual([...names.slice(2), 'k0', 'fresh']);
+    expect(shared()).toMatchObject({ k0: 5 });
   });
 });

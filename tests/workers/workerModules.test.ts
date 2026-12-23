@@ -6,9 +6,9 @@ import {
   createJsWorkerDebuggerSession,
 } from '../../src/renderer/workers/js-worker-debugger';
 import {
-  safeJsWorkerStructuredResult,
   serializeJsWorkerValues,
 } from '../../src/renderer/workers/js-worker-serialization';
+import { safeJsWorkerStructuredResult } from '../../src/renderer/workers/js-worker-shareable';
 import { createJsWorkerStdinReader } from '../../src/renderer/workers/js-worker-stdin';
 import { createPythonExecutionHandler } from '../../src/renderer/workers/python-worker-execution';
 import type {
@@ -116,40 +116,6 @@ describe('JavaScript worker responsibility modules', () => {
     expect(structured.keep).toEqual([1, 2]);
     expect(structured.circular).not.toBe(circular);
     expect(structured.circular.self).toBe(structured.circular);
-  });
-
-  it('drops only the leaves structured clone rejects', () => {
-    class Point {
-      x = 1;
-    }
-    const cyclic: Record<string, unknown> = { a: 1 };
-    cyclic.self = cyclic;
-    const result = safeJsWorkerStructuredResult({
-      helper: () => 1,
-      pending: Promise.resolve(1),
-      unset: undefined,
-      list: [() => 1, 'second', undefined],
-      map: new Map<unknown, unknown>([['k', 1n], ['fn', () => 1]]),
-      set: new Set<unknown>([Number.NaN, () => 1]),
-      when: new Date(0),
-      bytes: new Uint8Array([1, 2]),
-      point: new Point(),
-      cyclic,
-    }) as Record<string, unknown> & { when: Date; bytes: Uint8Array; cyclic: { self: unknown } };
-
-    const { cyclic: copy, when, bytes, ...rest } = result;
-    expect(Object.keys(rest)).toEqual(['unset', 'list', 'map', 'set', 'point']);
-    expect(rest).toEqual({
-      unset: undefined,
-      list: [null, 'second', undefined],
-      map: new Map([['k', 1n]]),
-      set: new Set([Number.NaN]),
-      point: { x: 1 },
-    });
-    expect(when.getTime()).toBe(0);
-    expect([...bytes]).toEqual([1, 2]);
-    expect(copy).not.toBe(cyclic);
-    expect(copy.self).toBe(copy);
   });
 });
 

@@ -289,13 +289,13 @@ export type NotebookTranspileResult =
  * whose sandbox has no React runtime wants. No `format` is set, so the
  * output keeps the input's module shape the way `module: Preserve`
  * did. `enum` / `namespace` still emit a serializable runtime value
- * that the cross-cell rewriter captures — the reason strip-only
+ * that later cells can read — the reason strip-only
  * transpilers were rejected for this path.
  *
  * esbuild does NOT type-check; the reported errors are parser-level
  * syntax errors only. We surface the first one and
  * leave a clean cell unchanged. The emitted JS then flows through the
- * existing rewriter + `composeNotebookCellSource` untouched, so a TS
+ * `composeNotebookCellSource` untouched, so a TS
  * cell shares declarations cross-cell exactly like a JS cell.
  */
 export async function transpileTypescriptCell(
@@ -397,7 +397,8 @@ export async function composeNotebookCellProgram(
     'return (async () => {',
     '  "use strict";',
     '  const _sessionDelta = {};',
-    '  let __notebook_declared = {};',
+    '  let __notebook_declared = [];',
+    '  const __notebook_read = [];',
     '  let __notebook_inherited = () => ({});',
     '  const __notebook_console_buffer_stdout = [];',
     '  const __notebook_console_buffer_stderr = [];',
@@ -479,7 +480,7 @@ export async function composeNotebookCellProgram(
     ),
     `  __notebook_inherited = () => ({ ${inheritedKeys.join(', ')} });`,
     // A name the cell never reached throws here (TDZ) when it is read, and is skipped.
-    `  __notebook_declared = { ${[...declared.keys()].map((name) => `${name}: () => ${name}`).join(', ')} };`
+    `  __notebook_declared = [${[...declared.keys()].map((name) => `["${name}", () => ${name}]`).join(', ')}];`
   );
   const userStartLine = head.length + 1;
   // The catch reads its own line from the stack on the line after `catch`.
@@ -492,15 +493,18 @@ export async function composeNotebookCellProgram(
     '  } finally {',
     '    console.log = __notebook_original_log;',
     '    console.error = __notebook_original_error;',
-    '    for (const name in __notebook_declared) {',
+    '    for (const [name, read] of __notebook_declared) {',
     '      try {',
-    '        const value = __notebook_declared[name]();',
+    '        const value = read();',
     // A `var` the throw skipped reads undefined and must not replace an earlier value.
-    '        if (value !== undefined || __notebook_thrown === null) _sessionDelta[name] = value;',
+    '        if (value === undefined && __notebook_thrown !== null) continue;',
+    '        __notebook_read.push(name);',
+    '        _sessionDelta[name] = value;',
     '      } catch { /* never initialized */ }',
     '    }',
+    // Inside `finally`, so a `return` in the cell cannot skip it.
+    '    return { stdout: __notebook_console_buffer_stdout, stderr: __notebook_console_buffer_stderr, stdoutLines: __notebook_console_lines_stdout, stderrLines: __notebook_console_lines_stderr, answers: __notebook_answers, inherited: __notebook_inherited(), sessionDelta: _sessionDelta, declaredRead: __notebook_read, thrown: __notebook_thrown };',
     '  }',
-    '  return { stdout: __notebook_console_buffer_stdout, stderr: __notebook_console_buffer_stderr, stdoutLines: __notebook_console_lines_stdout, stderrLines: __notebook_console_lines_stderr, answers: __notebook_answers, sessionDelta: _sessionDelta, inherited: __notebook_inherited(), thrown: __notebook_thrown };',
     '})();',
   ].join('\n');
   return { source, userStartLine, declared, inheritedKeys };
@@ -585,8 +589,7 @@ export interface NotebookCellRunOutcome {
   readonly sandboxKeyCount: number;
   /**
    * The top-level declaration names this cell PRODUCED
-   * (`Object.keys(safeDelta)`), i.e. the new sandbox keys the merge
-   * added on the ok path. Surfaced as the `→ name` variable-flow chip
+   * for later cells on the ok path. Surfaced as the `→ name` variable-flow chip
    * in the cell header. Empty on stopped / error / non-producing runs.
    * Additive only — this does NOT change the kernel merge behavior.
    */
@@ -884,7 +887,7 @@ export async function runNotebookCell(
       };
     }
     // TypeScript cells are type-stripped to JavaScript
-    // BEFORE the rewriter + compose, then run through the identical JS
+    // BEFORE compose, then run through the identical JS
     // pipeline. A transpile (syntax) error short-circuits to an `error`
     // outcome carrying the precise compiler message; JS cells
     // skip this hop entirely.
@@ -979,8 +982,7 @@ export async function runNotebookCell(
     // `captureStructuredResult` on the run (NOT `result.result`, which is
     // a truncated display string). Fall back to the runner's own
     // stdout/stderr arrays when the structured value is missing (defensive
-    // — e.g. a non-cloneable return, which should never happen for the
-    // JSON-clean composed object).
+    // — the worker could not copy it).
     const composedResult = result.structuredResult;
     let composedStdout: string[] = [];
     let composedStderr: string[] = [];
@@ -988,7 +990,8 @@ export async function runNotebookCell(
     let stderrLines: unknown[] = [];
     let captures: NotebookJsAnswerCapture[] = [];
     let sessionDelta: Record<string, unknown> = {};
-    let inherited: Record<string, unknown> | null = null;
+    let inherited: Record<string, unknown> = {};
+    let readBack: unknown[] = [];
     let thrown: NotebookJsThrown | null = null;
     if (
       composedResult !== undefined &&
@@ -1007,7 +1010,10 @@ export async function runNotebookCell(
           .slice(0, MAX_NOTEBOOK_CELL_OUTPUTS);
       }
       sessionDelta = extractSerializableDelta(obj.sessionDelta);
-      if (obj.inherited !== undefined) inherited = extractSerializableDelta(obj.inherited);
+      if (Array.isArray(obj.declaredRead)) {
+        inherited = extractSerializableDelta(obj.inherited);
+        readBack = [...program.inheritedKeys, ...obj.declaredRead];
+      }
       if (Array.isArray(obj.stdoutLines)) stdoutLines = obj.stdoutLines;
       if (Array.isArray(obj.stderrLines)) stderrLines = obj.stderrLines;
       captures = readJsAnswerCaptures(obj.answers);
@@ -1026,16 +1032,15 @@ export async function runNotebookCell(
       stderr: composedStderr.map((text, index) => ({ text, line: jsLine(stderrLines[index]) })),
       mapLine,
     };
-    session.sandbox = enforceSandboxCap({ ...session.sandbox, ...inherited, ...sessionDelta });
+    // Every name the cell read back leaves first: one that did not arrive cannot
+    // be shared, and missing beats stale. The rest follow in the worker's order,
+    // which its depth limit assumes, with the newest last for the cap.
+    const kept = { ...session.sandbox };
+    for (const name of readBack) delete kept[String(name)];
+    session.sandbox = enforceSandboxCap({ ...kept, ...inherited, ...sessionDelta });
     for (const key of Object.keys(sessionDelta)) {
       if (program.declared.get(key)) session.constKeys.add(key);
       else session.constKeys.delete(key);
-    }
-    if (inherited !== null) {
-      // Reassigned to something that cannot be shared: missing beats stale.
-      for (const key of program.inheritedKeys) {
-        if (!Object.hasOwn(inherited, key)) delete session.sandbox[key];
-      }
     }
     if (thrown) {
       return {

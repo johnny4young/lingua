@@ -128,7 +128,7 @@ test.describe('Notebook — cross-cell variable sharing ', () => {
 
     // Cell 1 declares serializable data AND a non-cloneable function.
     // A bare `structuredClone` of the result would throw on the function and
-    // drop the WHOLE delta; the per-leaf copy keeps `data`, drops `helper`.
+    // drop the WHOLE delta; the worker copy keeps `data`, drops `helper`.
     const firstRow = page.getByTestId('notebook-code-cell-row').first();
     await editCell(
       page,

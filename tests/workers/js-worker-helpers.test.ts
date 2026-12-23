@@ -258,9 +258,20 @@ describe('js-worker module', () => {
     expect(resultMessage?.structured).toEqual({
       stdout: [],
       stderr: [],
-      sessionDelta: { trap: { kept: 1 } },
+      sessionDelta: {},
     });
     expect(messages.some((message) => message.type === 'error')).toBe(false);
+  });
+
+  it('fails the run when its message arrives unreadable', async () => {
+    vi.resetModules();
+    const reportError = vi.fn();
+    const postMessage = vi.fn();
+    vi.stubGlobal('self', { addEventListener: vi.fn(), postMessage });
+    vi.stubGlobal('reportError', reportError);
+    const { createJsWorkerMessageHandler } = await import('@/workers/js-worker-execution');
+    await createJsWorkerMessageHandler({ postMessage } as unknown as Worker)({ data: null } as MessageEvent);
+    expect(reportError).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/too deep/) }));
   });
 
   it('hands structured inputs to the source with their types', async () => {
@@ -268,7 +279,8 @@ describe('js-worker module', () => {
       captureStructuredResult: true,
       structuredInputs: { when: new Date(5) },
     });
-    expect(messages).toContainEqual(expect.objectContaining({ type: 'result', structured: 5 }));
+    // No display string beside it: stringifying large shared values can take a cell past its timeout.
+    expect(messages).toContainEqual({ type: 'result', runId: 'run-1', structured: 5 });
   });
 
   // Lock the AsyncFunction trust boundary. The

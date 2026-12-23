@@ -55,12 +55,12 @@ export interface JsWorkerExecuteMessage {
    */
   scopeLanguage?: string;
   /**
-   * When `true`, ALSO post the structured return
-   * value on the `'result'` reply (`structured` field) so the notebook
+   * When `true`, post the structured return value on the `'result'` reply
+   * (`structured` field) in place of the display string, so the notebook
    * runner round-trips `{ stdout, stderr, sessionDelta }` losslessly
    * instead of parsing the truncated display string. Snapshotted via
-   * `safeJsWorkerStructuredResult`, so only the leaves structured clone
-   * rejects drop.
+   * `safeJsWorkerStructuredResult`, which shares each value
+   * whole or leaves it out.
    */
   captureStructuredResult?: boolean;
   /** Values the source reads as `__lingua_inputs`; structured clone keeps their types. */
