@@ -14,6 +14,8 @@ import { parseHttpRequest } from '../../../src/shared/httpWorkspacePersistence';
 import { createBlankSqlQuery, parseSqlQuery } from '../../../src/shared/sqlWorkspace';
 import {
   detectProjectSqlSecretLiterals,
+  parseProjectHttpRequestWithDiagnostics,
+  parseProjectSqlQuery,
   projectHttpFingerprint,
   projectSqlFingerprint,
   serializeProjectHttpRequest,
@@ -485,10 +487,15 @@ describe('.lingua/ SQL links recorded before a value was masked', () => {
     ['SELECT * FROM s JOIN t ON s.token = ••• LIMIT 5', '5e3155c6b95b7cd2'],
   ])('keeps the local edit %j while the file still matches the older mask', async (edited, recorded) => {
     link(edited, recorded);
-    onDisk('SELECT * FROM s JOIN t ON s.token = t.token');
+    createMemoryFs({
+      '.lingua/sql/report.sql':
+        '-- lingua-sql-v1\n-- name: Report\nSELECT * FROM s JOIN t ON s.token = t.token\n',
+    });
     await importSqlFromProjectLingua();
     expect(local()).toEqual([edited]);
     expect(notices.warning).not.toHaveBeenCalled();
+    // That mask hides an edit to the file as well, so the import must not vouch for it.
+    expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 0, conflictCount: 1 });
   });
 
   it.each([
@@ -1166,6 +1173,22 @@ describe('.lingua/ project export guards', () => {
     expect(useWorkspaceToolStore.getState().requests[0]?.projectSourceRoot).toBe('/proj');
   });
 
+  it('reports the previous SQL file of a moved project when it lost its name', async () => {
+    const path = '.lingua/sql/get-users.sql';
+    const files = createMemoryFs({ [path]: 'SELECT 2;\n' });
+    useWorkspaceSqlStore.setState({
+      queries: [
+        makeSqlQuery('s1', 'Get users', 'SELECT 1;', {
+          projectSourcePath: path,
+          projectSourceRoot: '/old-proj',
+        }),
+      ],
+    });
+
+    expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 0, conflictCount: 1 });
+    expect([...files]).toEqual([[path, 'SELECT 2;\n']]);
+  });
+
   it.each([
     ['holds merge markers', '<<<<<<< HEAD\n{}\n=======\n{}\n>>>>>>> main\n', 1],
     ['was only read in part', { name: 'Users', assertions: [{ source: 'bogus' }] }, 1],
@@ -1531,16 +1554,16 @@ describe('.lingua/ project export guards', () => {
   it('reports an edit to masked SQL text, and ignores a checkout with CRLF breaks', async () => {
     const files = createMemoryFs({
       '.lingua/sql/users.sql':
-        "-- lingua-sql-v1\n-- name: Users\nSELECT 1 WHERE password = 'first'\n",
+        "-- lingua-sql-v1\n-- name: Users\nSELECT 1 WHERE password = '•••'\n",
     });
     await importSqlFromProjectLingua();
-    const edited = files.get('.lingua/sql/users.sql')!.replace('first', 'second');
+    const edited = files.get('.lingua/sql/users.sql')!.replace('•••', 'second');
     files.set('.lingua/sql/users.sql', edited);
     expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 0, conflictCount: 1 });
     expect(await importSqlFromProjectLingua()).toEqual({ ok: true, count: 0, conflictCount: 1 });
     expect(files.get('.lingua/sql/users.sql')).toBe(edited);
 
-    files.set('.lingua/sql/users.sql', edited.replace('second', 'first').replace(/\n/g, '\r\n'));
+    files.set('.lingua/sql/users.sql', edited.replace('second', '•••').replace(/\n/g, '\r\n'));
     expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 1 });
   });
 
@@ -1773,5 +1796,189 @@ describe('.lingua/ project export guards', () => {
       '.lingua/http/dup-2.json',
       '.lingua/http/dup.json',
     ]);
+  });
+});
+
+describe('.lingua/ files that others write', () => {
+  const surfaces = {
+    http: {
+      path: '.lingua/http/users.json',
+      importAll: importHttpFromProjectLingua,
+      exportAll: exportHttpToProjectLingua,
+      /** The file as an export would have written it. */
+      synced: (content: string) => {
+        const { request } = parseProjectHttpRequestWithDiagnostics(content, 'users', () => 'id');
+        return serializeProjectHttpRequest(request!);
+      },
+    },
+    sql: {
+      path: '.lingua/sql/users.sql',
+      importAll: importSqlFromProjectLingua,
+      exportAll: exportSqlToProjectLingua,
+      synced: (content: string) => {
+        const parsed = parseProjectSqlQuery(content, 'users')!;
+        return serializeProjectSqlQuery({ ...parsed, query: parsed.sql });
+      },
+    },
+  };
+  type Surface = keyof typeof surfaces;
+  const http = (extra: object) =>
+    JSON.stringify({
+      schemaVersion: 1,
+      kind: 'lingua-http-request',
+      name: 'Users',
+      method: 'POST',
+      url: 'https://api.example.com/users',
+      headers: [],
+      ...extra,
+    });
+  const sql = (text: string) => `-- lingua-sql-v1\n-- name: Users\n${text}\n`;
+  const CONFLICT = { ok: true, count: 0, conflictCount: 1 };
+
+  const overwrite = async () => {
+    notices.success.mockClear();
+    notices.warning.mock.lastCall![1].actions[0].onClick();
+    await vi.waitFor(() => expect(notices.success).toHaveBeenCalled());
+  };
+
+  it.each<[Surface, string, string]>([
+    ['http', 'a compact JSON body', http({ body: { kind: 'json', content: '{"a":1}' } })],
+    ['http', 'a templated JSON body', http({ body: { kind: 'json', content: '{"a":{{id}}}' } })],
+    ['http', 'the default transport', http({ transport: 'http' })],
+    ['http', 'no auth', http({ auth: { kind: 'none' } })],
+    ['http', 'no body', http({ body: { kind: 'none' } })],
+    ['http', 'a lower-case method', http({ method: 'post' })],
+    [
+      'http',
+      'spaces around names',
+      http({ name: ' Users ', headers: [{ name: ' Accept ', value: '*/*', enabled: true }] }),
+    ],
+    [
+      'http',
+      'empty blocks',
+      http({
+        queryParams: [],
+        assertions: [],
+        captures: [],
+        variables: [],
+        description: '',
+        meta: {},
+      }),
+    ],
+    ['http', 'no name', http({ name: undefined })],
+    ['http', 'a timeout over the limit', http({ timeoutMs: 999_999_999 })],
+    [
+      'http',
+      'a blank API key without a header name',
+      http({ auth: { kind: 'apiKey', apiKeyValue: '' } }),
+    ],
+    [
+      'http',
+      'a secret-looking variable not marked secret',
+      http({ variables: [{ id: 'v1', key: 'API_TOKEN', value: '', secret: false }] }),
+    ],
+    [
+      'http',
+      'a placeholder outside a blanked field',
+      http({ url: '{{base}}/users?page={{page}}' }),
+    ],
+    ['sql', 'masked text', sql("CREATE USER a PASSWORD '•••'")],
+    ['sql', 'no header', 'SELECT 1'],
+    ['sql', 'blank lines and CRLF', sql('\n  SELECT 1\n\n').replace(/\n/g, '\r\n')],
+    ['sql', 'a placeholder outside a credential', sql("SELECT '{{day}}'")],
+  ])('imports and exports %s with %s without asking', async (surface, _, content) => {
+    const { path, importAll, exportAll, synced } = surfaces[surface];
+    const files = createMemoryFs({ [path]: content });
+    expect(await importAll()).toEqual({ ok: true, count: 1 });
+    expect(await exportAll()).toEqual({ ok: true, count: 1 });
+    expect(files.get(path)).toBe(synced(content));
+
+    // The same text again, now as an edit to a linked file.
+    files.set(path, content);
+    expect(await importAll()).toEqual({ ok: true, count: 0 });
+    expect(await exportAll()).toEqual({ ok: true, count: 1 });
+    expect([...files.keys()]).toEqual([path]);
+  });
+
+  it.each<[Surface, string, string]>([
+    [
+      'http',
+      'a header',
+      http({ headers: [{ name: 'Authorization', value: 'Bearer {{t}}', enabled: true }] }),
+    ],
+    ['http', 'the auth block', http({ auth: { kind: 'bearer', token: '{{t}}' } })],
+    [
+      'http',
+      'an auth field of another kind',
+      http({ auth: { kind: 'basic', username: 'a', token: '{{t}}' } }),
+    ],
+    ['http', 'the URL', http({ url: 'https://api.example.com/users?token={{t}}' })],
+    [
+      'http',
+      'a query parameter',
+      http({ queryParams: [{ key: 'token', value: '{{t}}', enabled: true }] }),
+    ],
+    [
+      'http',
+      'a secret variable',
+      http({ variables: [{ id: 'v1', key: 'pw', value: '{{t}}', secret: true }] }),
+    ],
+    ['http', 'a JSON body', http({ body: { kind: 'json', content: '{"password":"{{t}}"}' } })],
+    ['http', 'an unknown key', http({ description: 'Lists users' })],
+    [
+      'http',
+      'an unknown key in a row',
+      http({ headers: [{ name: 'Accept', value: '*/*', enabled: true, note: 'x' }] }),
+    ],
+    ['sql', 'a {{variable}} password', sql("CREATE USER a PASSWORD '{{pw}}'")],
+    ['sql', 'a ${VARIABLE} password', sql("CREATE USER a PASSWORD '${DB_PW}'")],
+  ])('asks before a %s export drops text in %s', async (surface, _, content) => {
+    const { path, importAll, exportAll, synced } = surfaces[surface];
+    const files = createMemoryFs({ [path]: content });
+    expect(await importAll()).toEqual({ ok: true, count: 1 });
+    expect(await importAll()).toEqual({ ok: true, count: 0 });
+    expect(await exportAll()).toEqual(CONFLICT);
+    expect(files.get(path)).toBe(content);
+    await overwrite();
+    expect(files.get(path)).toBe(synced(content));
+    expect(await importAll()).toEqual({ ok: true, count: 0 });
+    expect(await exportAll()).toEqual({ ok: true, count: 1 });
+
+    // The same text again, now as an edit the local copy does not have.
+    useWorkspaceToolStore.setState({ requests: [] });
+    useWorkspaceSqlStore.setState({ queries: [] });
+    await importAll();
+    files.set(path, content);
+    expect(await importAll()).toEqual(CONFLICT);
+    expect(await exportAll()).toEqual(CONFLICT);
+    expect(files.get(path)).toBe(content);
+    await overwrite();
+    expect(await exportAll()).toEqual({ ok: true, count: 1 });
+  });
+
+  it.each<[Surface, string, string]>([
+    ['http', 'body', http({ body: { kind: 'text', content: 'theirs' } })],
+    ['sql', 'folder', sql('SELECT 1').replace('SELECT', '-- folder: Team\nSELECT')],
+  ])('asks before a %s item replaces a file with another %s', async (surface, _, content) => {
+    const { path, importAll, exportAll } = surfaces[surface];
+    const files = createMemoryFs({ [path]: content });
+    useWorkspaceToolStore.setState({
+      requests: [
+        makeHttpRequest('h1', 'Users', 'https://api.example.com/users', {
+          method: 'POST',
+          body: { kind: 'text', content: 'mine' },
+        }),
+      ],
+    });
+    useWorkspaceSqlStore.setState({ queries: [makeSqlQuery('s1', 'Users', 'SELECT 1')] });
+
+    expect(await importAll()).toEqual(CONFLICT);
+    expect(await importAll()).toEqual({ ok: true, count: 0 });
+    expect(await exportAll()).toEqual(CONFLICT);
+    expect(files.get(path)).toBe(content);
+    await overwrite();
+    expect(files.get(path)).not.toBe(content);
+    expect(await exportAll()).toEqual({ ok: true, count: 1 });
+    expect([...files.keys()]).toEqual([path]);
   });
 });

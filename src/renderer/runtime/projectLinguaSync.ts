@@ -2,6 +2,8 @@ import { computeBytesHash, computeContentHash } from '../../shared/contentHash';
 import { asRelativePath } from '../../shared/fs/brandedIds';
 import {
   allocateProjectFileSlug,
+  detectProjectSqlSecretLiterals,
+  exportDropsHttpText,
   matchesOlderProjectSqlFingerprint,
   matchesProjectSqlFingerprint,
   mergeLocalSecretsIntoImportedHttpRequest,
@@ -121,25 +123,27 @@ function projectFileHash(content: string): Promise<string> {
 }
 
 /**
- * The hash an import records. When the copy cannot hold all of the file, it is one the file never
- * matches, so an export asks before it drops the rest.
+ * The hash an import records for a file. When an export would drop some of its text, or the copy
+ * differs from it, that is a hash no file has, so the export asks first.
  */
-function importedFileHash(content: string, holdsAll: boolean): Promise<string> {
-  return holdsAll
-    ? projectFileHash(content)
-    : computeContentHash(`partial:${withLfBreaks(content)}`);
+function importedFileHash(content: string, isHeld: boolean): Promise<string> {
+  return isHeld ? projectFileHash(content) : computeContentHash(`ask:${withLfBreaks(content)}`);
 }
 
-/** True when `kept` has everything `value` says. Blank values say nothing. */
-function isCovered(value: unknown, kept: unknown): boolean {
-  if (value === null || value === undefined || value === '') return true;
-  if (typeof value === 'string' && typeof kept === 'string') return value.trim() === kept.trim();
-  if (typeof value !== 'object') return value === kept;
-  if (typeof kept !== 'object' || kept === null) return Object.keys(value).length === 0;
-  if (Array.isArray(value) && value.length !== (kept as unknown[]).length) return false;
-  return Object.entries(value).every(([key, entry]) =>
-    isCovered(entry, (kept as Record<string, unknown>)[key])
-  );
+/**
+ * The hash to keep for a linked file with nothing new to take, or `null` when it changed in a way
+ * the copy cannot hold. A file already recorded keeps its hash, so an export that asks still asks.
+ */
+async function settleFileHash(
+  recorded: string | undefined,
+  content: string,
+  isHeld: boolean
+): Promise<string | null> {
+  const held = await importedFileHash(content, true);
+  const ask = await importedFileHash(content, false);
+  if (recorded === held || recorded === ask) return recorded;
+  if (isHeld) return held;
+  return recorded ? null : ask;
 }
 
 function linkedFilename(link: ProjectLink, dir: string, extension: string): string | null {
@@ -461,16 +465,15 @@ export function exportHttpToProjectLingua(): Promise<ProjectLinguaSyncResult> {
     getItems: () => useWorkspaceToolStore.getState().requests,
     serialize: serializeProjectHttpRequest,
     parse: (content, fallbackName) => {
-      const { request, dropped } = parseProjectHttpRequestWithDiagnostics(
-        content,
-        fallbackName,
-        () => crypto.randomUUID()
+      const { request, dropped } = parseProjectHttpRequestWithDiagnostics(content, '', () =>
+        crypto.randomUUID()
       );
       return {
-        doc: dropped.length > 0 ? null : request,
-        // The parser fills in the filename when the file has no name.
-        itemName:
-          request && (dropped.length === 0 || request.name !== fallbackName) ? request.name : null,
+        doc:
+          request && dropped.length === 0
+            ? { ...request, name: request.name || fallbackName }
+            : null,
+        itemName: request?.name || null,
       };
     },
     fingerprint: projectHttpFingerprint,
@@ -540,15 +543,13 @@ export async function importHttpFromProjectLingua(): Promise<ProjectLinguaSyncRe
     }
     const diskHash = projectHttpFingerprint(diagnostic.request);
     const isDegraded = diagnostic.dropped.length > 0;
-    const holdsAll =
-      !isDegraded &&
-      isCovered(JSON.parse(content), JSON.parse(serializeProjectHttpRequest(diagnostic.request)));
+    const isHeld = !isDegraded && !exportDropsHttpText(content, diagnostic.request);
     const parsed = {
       ...diagnostic.request,
       projectSourcePath: relPath,
       projectSourceRoot: active.projectKey,
       projectSourceHash: diskHash,
-      projectSourceFileHash: await importedFileHash(content, holdsAll),
+      projectSourceFileHash: await importedFileHash(content, isHeld),
     };
     if (isDegraded) {
       degradedCount += 1;
@@ -561,16 +562,16 @@ export async function importHttpFromProjectLingua(): Promise<ProjectLinguaSyncRe
       const localHash = projectHttpFingerprint(linked);
       // Nothing to take: the file reads as the local copy does, or as it did at the last sync.
       if (diskHash === localHash || diskHash === linked.projectSourceHash) {
-        const recorded = linked.projectSourceFileHash;
-        const isKnownFile =
-          recorded === parsed.projectSourceFileHash ||
-          recorded === (await projectFileHash(content));
-        if (recorded && !isKnownFile && !holdsAll) {
+        const fileHash = await settleFileHash(linked.projectSourceFileHash, content, isHeld);
+        if (fileHash === null) {
           conflictCount += 1;
-        } else if (!isKnownFile || diskHash !== linked.projectSourceHash) {
+        } else if (
+          fileHash !== linked.projectSourceFileHash ||
+          diskHash !== linked.projectSourceHash
+        ) {
           store.updateRequest(linked.id, {
             projectSourceHash: diskHash,
-            projectSourceFileHash: parsed.projectSourceFileHash,
+            projectSourceFileHash: fileHash,
           });
         }
         continue;
@@ -612,11 +613,13 @@ export async function importHttpFromProjectLingua(): Promise<ProjectLinguaSyncRe
     if (matchedUnlinked) {
       // Backfill the link for a pre-existing unlinked request that matches this file.
       if (!matchedUnlinked.projectSourcePath && !isDegraded) {
+        const isSame = projectHttpFingerprint(matchedUnlinked) === diskHash;
+        if (!isSame) conflictCount += 1;
         store.updateRequest(matchedUnlinked.id, {
           projectSourcePath: relPath,
           projectSourceRoot: active.projectKey,
           projectSourceHash: diskHash,
-          projectSourceFileHash: parsed.projectSourceFileHash,
+          projectSourceFileHash: await importedFileHash(content, isSame && isHeld),
         });
       }
       continue;
@@ -651,14 +654,14 @@ export function exportSqlToProjectLingua(): Promise<ProjectLinguaSyncResult> {
       useWorkspaceSqlStore.getState().queries.filter((query) => query.kind !== 'scratch'),
     serialize: serializeProjectSqlQuery,
     parse: (content, fallbackName) => {
-      const parsed = parseProjectSqlQuery(content, fallbackName);
+      const parsed = parseProjectSqlQuery(content, '');
       return {
         doc: parsed && {
-          name: parsed.name,
+          name: parsed.name || fallbackName,
           query: parsed.sql,
           ...(parsed.folder ? { folder: parsed.folder } : {}),
         },
-        itemName: parsed && parsed.name,
+        itemName: parsed?.name || null,
       };
     },
     fingerprint: projectSqlFingerprint,
@@ -747,31 +750,29 @@ export async function importSqlFromProjectLingua(): Promise<ProjectLinguaSyncRes
       ...(parsed.folder ? { folder: parsed.folder } : {}),
     };
     const diskHash = projectSqlFingerprint(onDisk);
-    const fileHash = await projectFileHash(content);
+    const isHeld = detectProjectSqlSecretLiterals(parsed.sql).length === 0;
+    const importedHash = await importedFileHash(content, isHeld);
     const linked = existingByPath.get(relPath);
     if (linked) {
       const localHash = projectSqlFingerprint(linked);
       const recorded = linked.projectSourceHash;
-      // Otherwise the file has text that masking hides, and it is not the text of the local copy.
-      const holdsAll =
-        linked.query.trim() === parsed.sql ||
-        parseProjectSqlQuery(serializeProjectSqlQuery(onDisk), fallback)?.sql === parsed.sql;
-      const hasNewFile =
-        linked.projectSourceFileHash !== undefined && linked.projectSourceFileHash !== fileHash;
       const unedited = !recorded || matchesOlderProjectSqlFingerprint(linked, recorded);
       // The older hash cannot see an edit to code it masked, so only a query that differs by its masks is updated.
       const restoresCode = unedited && recorded !== diskHash && isMaskedCopy(linked.query, parsed.sql);
       // An unchanged file keeps its record, so a local edit that masking hides stays an edit.
       if (recorded && !restoresCode && matchesOlderProjectSqlFingerprint(onDisk, recorded)) {
-        if (hasNewFile && holdsAll && matchesProjectSqlFingerprint(onDisk, recorded)) {
+        // A match with the older hash alone cannot rule out an edit to the code it masked.
+        const isCertain = isHeld && matchesProjectSqlFingerprint(onDisk, recorded);
+        const fileHash = await settleFileHash(linked.projectSourceFileHash, content, isCertain);
+        if (fileHash === null) conflictCount += 1;
+        else if (fileHash !== linked.projectSourceFileHash) {
           store.updateQuery(linked.id, { projectSourceFileHash: fileHash });
-        } else if (hasNewFile) {
-          conflictCount += 1;
         }
         continue;
       }
       if (diskHash === localHash) {
-        if (hasNewFile && !holdsAll) {
+        const fileHash = await settleFileHash(linked.projectSourceFileHash, content, isHeld);
+        if (fileHash === null) {
           conflictCount += 1;
           continue;
         }
@@ -779,7 +780,7 @@ export async function importSqlFromProjectLingua(): Promise<ProjectLinguaSyncRes
         if (recorded !== diskHash && (unedited || linked.query.trim() === parsed.sql.trim())) {
           store.updateQuery(linked.id, {
             projectSourceHash: diskHash,
-            ...(holdsAll ? { projectSourceFileHash: fileHash } : {}),
+            projectSourceFileHash: fileHash,
           });
         }
         continue;
@@ -795,7 +796,7 @@ export async function importSqlFromProjectLingua(): Promise<ProjectLinguaSyncRes
         projectSourcePath: relPath,
         projectSourceRoot: active.projectKey,
         projectSourceHash: diskHash,
-        projectSourceFileHash: fileHash,
+        projectSourceFileHash: importedHash,
       });
       updatedCount += 1;
       continue;
@@ -805,11 +806,13 @@ export async function importSqlFromProjectLingua(): Promise<ProjectLinguaSyncRes
     const matchedUnlinked = existingByDedupeKey.get(dedupeKey);
     if (matchedUnlinked) {
       if (!matchedUnlinked.projectSourcePath) {
+        const isSame = projectSqlFingerprint(matchedUnlinked) === diskHash;
+        if (!isSame) conflictCount += 1;
         store.updateQuery(matchedUnlinked.id, {
           projectSourcePath: relPath,
           projectSourceRoot: active.projectKey,
           projectSourceHash: diskHash,
-          projectSourceFileHash: fileHash,
+          projectSourceFileHash: await importedFileHash(content, isSame && isHeld),
         });
       }
       continue;
@@ -822,7 +825,7 @@ export async function importSqlFromProjectLingua(): Promise<ProjectLinguaSyncRes
       projectSourcePath: relPath,
       projectSourceRoot: active.projectKey,
       projectSourceHash: diskHash,
-      projectSourceFileHash: fileHash,
+      projectSourceFileHash: importedHash,
     };
     existingByDedupeKey.set(dedupeKey, created);
     store.createQuery(created);

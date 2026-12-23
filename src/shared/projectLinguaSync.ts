@@ -231,6 +231,18 @@ function maskBodyPieces(content: string, jsonOnly = false): string {
   return out.join('&');
 }
 
+/** The body laid out as a project file holds it, with nothing blanked. */
+function formatHttpBody(body: HttpRequestBody | undefined): HttpRequestBody | undefined {
+  if (!body || body.kind === 'none') return undefined;
+  const content = body.content ?? '';
+  if (body.kind !== 'json') return { kind: body.kind, content };
+  try {
+    return { kind: 'json', content: JSON.stringify(JSON.parse(content), null, 2) };
+  } catch {
+    return { kind: 'json', content };
+  }
+}
+
 /** Blank secret keys and token values inside JSON, form, and plain-text HTTP bodies. */
 export function redactHttpBodyForShare(body: HttpRequestBody | undefined): HttpRequestBody | undefined {
   if (!body || body.kind === 'none') return undefined;
@@ -281,18 +293,21 @@ export function allocateProjectFileSlug(
   return candidate;
 }
 
-function sanitizeAuthForGit(auth: HttpRequestAuth | undefined): HttpRequestAuth | undefined {
+function sanitizeAuthForGit(
+  auth: HttpRequestAuth | undefined,
+  hide = (_secret: string) => ''
+): HttpRequestAuth | undefined {
   if (!auth || auth.kind === 'none') return undefined;
   switch (auth.kind) {
     case 'bearer':
-      return { kind: 'bearer', token: '' };
+      return { kind: 'bearer', token: hide(auth.token ?? '') };
     case 'basic':
-      return { kind: 'basic', username: auth.username ?? '', password: '' };
+      return { kind: 'basic', username: auth.username ?? '', password: hide(auth.password ?? '') };
     case 'apiKey':
       return {
         kind: 'apiKey',
         apiKeyHeader: auth.apiKeyHeader ?? 'X-API-Key',
-        apiKeyValue: '',
+        apiKeyValue: hide(auth.apiKeyValue ?? ''),
       };
   }
 }
@@ -303,35 +318,41 @@ function sanitizeAuthForGit(auth: HttpRequestAuth | undefined): HttpRequestAuth 
  * auth credentials, sensitive headers, secret query params, body secrets, and secret variables).
  */
 export function serializeProjectHttpRequest(request: HttpRequestV1): string {
+  return projectHttpFile(request, true);
+}
+
+/** Without `redact` it differs from the exported file only by the text that sharing blanks. */
+function projectHttpFile(request: HttpRequestV1, redact: boolean): string {
+  const hide = (secret: string) => (redact ? '' : secret);
   const headers: HttpRequestHeader[] = request.headers.map((header) => {
     const isSensitive =
       isSensitiveHttpHeaderName(header.name) || looksSecretValue(header.value);
     return isSensitive
-      ? { name: header.name, value: '', enabled: header.enabled }
+      ? { name: header.name, value: hide(header.value), enabled: header.enabled }
       : { name: header.name, value: header.value, enabled: header.enabled };
   });
 
   const queryParams = request.queryParams?.map((param) =>
     isSensitiveQueryParamName(param.key) || looksSecretValue(param.value)
-      ? { key: param.key, value: '', enabled: param.enabled }
+      ? { key: param.key, value: hide(param.value), enabled: param.enabled }
       : { key: param.key, value: param.value, enabled: param.enabled }
   );
 
   const variables = request.variables?.map((variable) =>
     variable.secret || looksSecret(variable.key) || looksSecretValue(variable.value)
-      ? { ...variable, value: '', secret: true }
+      ? { ...variable, value: hide(variable.value), secret: true }
       : { ...variable }
   );
 
-  const auth = sanitizeAuthForGit(request.auth);
-  const body = redactHttpBodyForShare(request.body);
+  const auth = sanitizeAuthForGit(request.auth, hide);
+  const body = redact ? redactHttpBodyForShare(request.body) : formatHttpBody(request.body);
 
   const payload: ProjectLinguaHttpFileV1 = {
     schemaVersion: 1,
     kind: 'lingua-http-request',
     name: request.name,
     method: request.method,
-    url: redactUrlSecretsForShare(request.url),
+    url: redact ? redactUrlSecretsForShare(request.url) : request.url,
     ...(request.transport && request.transport !== 'http' ? { transport: request.transport } : {}),
     ...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}),
     headers,
@@ -500,6 +521,40 @@ export function parseProjectHttpRequestWithDiagnostics(
     }
   }
   return { request: fallback, dropped };
+}
+
+/** True when `value` has text under a key that `known` lacks. Empty values say nothing. */
+function hasUnknownText(value: unknown, known: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false;
+  const fields = (known ?? {}) as Record<string, unknown>;
+  return Object.entries(value).some(([key, entry]) => {
+    if (entry === null || entry === '') return false;
+    return Object.hasOwn(fields, key)
+      ? hasUnknownText(entry, fields[key])
+      : typeof entry !== 'object' || Object.keys(entry).length > 0;
+  });
+}
+
+/**
+ * True when exporting `request`, parsed from `rawJson`, would drop text of that file: a value that
+ * sharing blanks, `{{variables}}` included, or an unknown key. Defaults and layout do not count.
+ */
+export function exportDropsHttpText(rawJson: string, request: HttpRequestV1): boolean {
+  if (projectHttpFile(request, false) !== projectHttpFile(request, true)) return true;
+  const {
+    id: _id,
+    version: _version,
+    createdAt: _created,
+    updatedAt: _updated,
+    ...fields
+  } = request;
+  return hasUnknownText(JSON.parse(rawJson), {
+    schemaVersion: 1,
+    kind: 'lingua-http-request',
+    ...fields,
+    // The parser keeps fields of the other auth kinds, but the file never holds them.
+    auth: sanitizeAuthForGit(request.auth) ?? { kind: 'none' },
+  });
 }
 
 /**
