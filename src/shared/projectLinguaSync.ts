@@ -61,9 +61,13 @@ function isSensitiveQueryParamName(name: string): boolean {
   const key = name.trim();
   return (
     isSensitiveQueryParamKey(key) ||
-    looksSecret(key) ||
-    SENSITIVE_HEADER_PATTERN.test(key)
+    looksSecret(key)
   );
+}
+
+/** Body field names: wider than the URL list, which would blank ordinary ones such as `session_page`. */
+function isSecretFieldName(name: string): boolean {
+  return isSensitiveQueryParamName(name) || SENSITIVE_HEADER_PATTERN.test(name);
 }
 
 /** Strip embedded URL userinfo (`user:pass@`) and blank sensitive query parameters. */
@@ -113,7 +117,7 @@ function redactJsonValue(value: unknown, depth = 0, keepPlaceholders = false): u
     const out: Record<string, unknown> = {};
     for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
       if (
-        isSensitiveQueryParamName(key) &&
+        isSecretFieldName(key) &&
         typeof entry === 'string' &&
         !(keepPlaceholders && isPlaceholderOnly(entry))
       ) {
@@ -136,6 +140,7 @@ function isPlaceholderOnly(value: string): boolean {
 }
 
 function decodeFormText(raw: string, plusIsSpace = true): string {
+  if (!/[%+]/.test(raw)) return raw;
   return new URLSearchParams(`v=${plusIsSpace ? raw : raw.replace(/\+/g, '%2B')}`).get('v') ?? '';
 }
 
@@ -158,7 +163,7 @@ function maskFormPiece(piece: string): string {
   const value = piece.slice(eq + 1);
   const text = decodeFormText(value);
   const secret =
-    (isSensitiveQueryParamName(decodeFormText(key)) || looksSecretValue(text)) &&
+    (isSecretFieldName(decodeFormText(key)) || looksSecretValue(text)) &&
     text.trim().length > 0 &&
     !isPlaceholderOnly(text);
   if (!hidesToken(key) && (secret || hidesToken(value))) return `${key}=`;
@@ -170,6 +175,20 @@ function maskFormPiece(piece: string): string {
 const JSON_START = /^\s*(?:\{(?!\{)|\[\s*[[{"])/;
 /** JSON holding `&` spans several pieces; the bound keeps malformed input linear. */
 const MAX_JSON_PIECES = 50;
+/** Characters a body may spend on failed parses; each one also costs a flat fee. */
+const JSON_PARSE_BUDGET = 2_000_000;
+const FAILED_PARSE_FEE = 1_000;
+
+/** Object members in valid JSON text, repeated keys included. */
+function countJsonMembers(json: string): number {
+  const strings = json.match(/"[^"\\]*(?:\\.[^"\\]*)*"(?:\s*:)?/g) ?? [];
+  return strings.filter((text) => text.endsWith(':')).length;
+}
+
+/** JSON with an unquoted `{{variable}}` does not parse; an `=` in it splits no field. */
+function isJsonTemplate(piece: string): boolean {
+  return piece.includes('{{') && /^[^=]*"\s*:/.test(piece);
+}
 
 /**
  * Blank the secrets of a `&`-separated body in place: every other byte and every
@@ -178,7 +197,9 @@ const MAX_JSON_PIECES = 50;
  */
 function maskBodyPieces(content: string, jsonOnly = false): string {
   const pieces = content.split('&');
+  const closesJson = pieces.map((piece) => /[}\]]/.test(piece.trimEnd().slice(-1)));
   const out: string[] = [];
+  let budget = JSON_PARSE_BUDGET;
   for (let i = 0; i < pieces.length; i += 1) {
     const piece = pieces[i] ?? '';
     if (!JSON_START.test(piece)) {
@@ -187,18 +208,25 @@ function maskBodyPieces(content: string, jsonOnly = false): string {
     }
     let masked: string | null = null;
     const last = Math.min(pieces.length, i + MAX_JSON_PIECES);
-    for (let end = i + 1; end <= last && masked === null; end += 1) {
+    for (let end = i + 1; end <= last && masked === null && budget > 0; end += 1) {
+      if (!closesJson[end - 1]) continue;
       const raw = pieces.slice(i, end).join('&');
       try {
         const parsed: unknown = JSON.parse(raw);
+        const text = JSON.stringify(parsed);
         const safe = JSON.stringify(redactJsonValue(parsed, 0, true));
-        masked = safe === JSON.stringify(parsed) ? raw : safe;
+        // Parsing drops all but the last of a repeated key, so the raw text may hide a secret.
+        const intact = safe === text && countJsonMembers(raw) === countJsonMembers(text);
+        masked = intact ? raw : safe;
         i = end - 1;
       } catch {
-        // Not complete yet.
+        budget -= raw.length + FAILED_PARSE_FEE;
       }
     }
-    out.push(masked ?? piece.replace(BEARER_OR_JWT_IN_TEXT, ''));
+    const tokensOnly = jsonOnly || isJsonTemplate(piece);
+    out.push(
+      masked ?? (tokensOnly ? piece.replace(BEARER_OR_JWT_IN_TEXT, '') : maskFormPiece(piece))
+    );
   }
   return out.join('&');
 }
@@ -672,7 +700,7 @@ function safeDecodeQueryKey(raw: string): string {
 function jsonContainsLiteralSecret(value: unknown, parentKey?: string): boolean {
   if (typeof value === 'string') {
     if (!isLiteralSecretText(value)) return false;
-    if (parentKey && isSensitiveQueryParamName(parentKey)) return true;
+    if (parentKey && isSecretFieldName(parentKey)) return true;
     return looksSecretValue(value) || value.search(BEARER_OR_JWT_IN_TEXT) !== -1;
   }
   if (Array.isArray(value)) {
@@ -695,7 +723,7 @@ function bodyContainsLiteralSecret(body: HttpRequestBody): boolean {
       const parsed: unknown = JSON.parse(content);
       return jsonContainsLiteralSecret(parsed);
     } catch {
-      return content.search(BEARER_OR_JWT_IN_TEXT) !== -1;
+      return maskBodyPieces(content, true) !== content;
     }
   }
   if (body.kind === 'form') return maskBodyPieces(content) !== content;

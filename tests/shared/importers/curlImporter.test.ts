@@ -6,7 +6,7 @@
  * the original `tryParseCurl` did not have.
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildHttpRequestFromCurl,
   curlImporterAdapter,
@@ -359,6 +359,12 @@ describe('unified cURL parity & HTTP mapper contracts', () => {
     // JSON pieces, alone or beside fields.
     [`-d '{"password":"a&b"}' -d '{"password":"c"}'`, '{"password":""}&{"password":""}'],
     [`-d a=1 -d '{"password":"hunter2"}'`, 'a=1&{"password":""}'],
+    [`-d '{"password":"hunter2","password":""}' -d b=2`, '{"password":""}&b=2'],
+    [`-d '{"n": 1.0, "u": "caf\\u00e9:"}' -d b=2`, '{"n": 1.0, "u": "caf\\u00e9:"}&b=2'],
+    // Not JSON after all, so a field.
+    ["-d '{token}=hunter2'", '{token}='],
+    [`-d '["token"]=hunter2'`, '["token"]='],
+    [`-d '{"password": {{pw}}, "url": "x?a=1"}'`, '{"password": {{pw}}, "url": "x?a=1"}'],
     [`-d '{"password": "{{pw}}"}' -d b=2`, '{"password": "{{pw}}"}&b=2'],
   ])('writes %s to the project as %s', (flags, written) => {
     const parsed = tryParseCurl(`curl ${flags} https://a.b/token`);
@@ -372,6 +378,8 @@ describe('unified cURL parity & HTTP mapper contracts', () => {
     ['form', 'sid=abc', true],
     ['form', 'client_secret={{secret}}&scope=read%20all', false],
     ['json', '{"session_data":"hunter2"}', true],
+    ['json', '{"password":"o"}&{"password":"x"}', true],
+    ['json', '{"id": {{id}}, "url": "x?a=1"}', false],
   ])('checks a project file %s body %s for secrets', (kind, content, found) => {
     const file = JSON.stringify({ body: { kind, content } });
     const expected = found ? ['body contains a literal secret or token'] : [];
@@ -380,9 +388,19 @@ describe('unified cURL parity & HTTP mapper contracts', () => {
     expect(detectProjectHttpSecretLiterals(file)).toEqual(expected);
   });
 
-  it('blanks a session value that -G moves to the URL', () => {
-    const request = tryParseCurl("curl -G --data-urlencode 'session_data=hunter2' https://a.b/x");
-    expect(redactUrlSecretsForShare(request!.url)).toBe('https://a.b/x?session_data=');
+  it('keeps an ordinary query parameter whose name mentions a session', () => {
+    expect(redactUrlSecretsForShare('{{base}}/x?session_page=2')).toBe('{{base}}/x?session_page=2');
+  });
+
+  it.each(['{&', '{}}&', '{"a":1}}&'])('bounds the JSON parses of a body repeating %s', (piece) => {
+    const content = piece.repeat(20_000);
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      expect(redactHttpBodyForShare({ kind: 'form', content })?.content).toBe(content);
+      expect(parse.mock.calls.length).toBeLessThanOrEqual(2_000);
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   it('matches a project file whose form body an older version re-encoded', () => {
