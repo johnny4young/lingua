@@ -185,6 +185,28 @@ function countJsonMembers(json: string): number {
   return strings.filter((text) => text.endsWith(':')).length;
 }
 
+/** The value of a JSON number, the same for `1.0`, `1` and `10e-1`. */
+function decimalValue(literal: string): string {
+  const [, sign, whole = '', fraction = '', exponent = '0'] =
+    /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(literal) ?? [];
+  const digits = `${whole}${fraction}`.replace(/^0+/, '');
+  const kept = /^.*[1-9]/.exec(digits)?.[0] ?? '';
+  return (
+    kept && `${sign}${kept}e${Number(exponent) - fraction.length + digits.length - kept.length}`
+  );
+}
+
+/** True when parsing the text and writing it again loses a repeated key or digits of a number. */
+function reformatLosesJson(json: string): boolean {
+  try {
+    if (countJsonMembers(JSON.stringify(JSON.parse(json))) !== countJsonMembers(json)) return true;
+  } catch {
+    return false;
+  }
+  const numbers = json.replace(/"[^"\\]*(?:\\.[^"\\]*)*"/g, '').match(/-?\d[\d.e+-]*/gi) ?? [];
+  return numbers.some((text) => decimalValue(text) !== decimalValue(String(Number(text))));
+}
+
 /** JSON with an unquoted `{{variable}}` does not parse; an `=` in it splits no field. */
 function isJsonTemplate(piece: string): boolean {
   return piece.includes('{{') && /^[^=]*"\s*:/.test(piece);
@@ -537,10 +559,14 @@ function hasUnknownText(value: unknown, known: unknown): boolean {
 
 /**
  * True when exporting `request`, parsed from `rawJson`, would drop text of that file: a value that
- * sharing blanks, `{{variables}}` included, or an unknown key. Defaults and layout do not count.
+ * sharing blanks, `{{variables}}` included, an unknown key, or a number or repeated key that
+ * rewriting changes. Defaults and layout do not count.
  */
 export function exportDropsHttpText(rawJson: string, request: HttpRequestV1): boolean {
   if (projectHttpFile(request, false) !== projectHttpFile(request, true)) return true;
+  if (request.body?.kind === 'json' && reformatLosesJson(request.body.content ?? '')) return true;
+  const raw = JSON.parse(rawJson) as { timeoutMs?: number };
+  if (raw.timeoutMs !== request.timeoutMs) return true;
   const {
     id: _id,
     version: _version,
@@ -548,7 +574,7 @@ export function exportDropsHttpText(rawJson: string, request: HttpRequestV1): bo
     updatedAt: _updated,
     ...fields
   } = request;
-  return hasUnknownText(JSON.parse(rawJson), {
+  return hasUnknownText(raw, {
     schemaVersion: 1,
     kind: 'lingua-http-request',
     ...fields,

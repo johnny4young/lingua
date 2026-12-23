@@ -1844,6 +1844,16 @@ describe('.lingua/ files that others write', () => {
   it.each<[Surface, string, string]>([
     ['http', 'a compact JSON body', http({ body: { kind: 'json', content: '{"a":1}' } })],
     ['http', 'a templated JSON body', http({ body: { kind: 'json', content: '{"a":{{id}}}' } })],
+    [
+      'http',
+      'numbers written another way',
+      http({
+        body: {
+          kind: 'json',
+          content: '[1.0, 1e3, -0.50, 0.1, 0e5, 1E-7, "12345678901234567890"]',
+        },
+      }),
+    ],
     ['http', 'the default transport', http({ transport: 'http' })],
     ['http', 'no auth', http({ auth: { kind: 'none' } })],
     ['http', 'no body', http({ body: { kind: 'none' } })],
@@ -1866,7 +1876,6 @@ describe('.lingua/ files that others write', () => {
       }),
     ],
     ['http', 'no name', http({ name: undefined })],
-    ['http', 'a timeout over the limit', http({ timeoutMs: 999_999_999 })],
     [
       'http',
       'a blank API key without a header name',
@@ -1924,6 +1933,14 @@ describe('.lingua/ files that others write', () => {
       http({ variables: [{ id: 'v1', key: 'pw', value: '{{t}}', secret: true }] }),
     ],
     ['http', 'a JSON body', http({ body: { kind: 'json', content: '{"password":"{{t}}"}' } })],
+    [
+      'http',
+      'a long number',
+      http({ body: { kind: 'json', content: '{"n":12345678901234567890}' } }),
+    ],
+    ['http', 'a huge number', http({ body: { kind: 'json', content: '{"n":-1e400}' } })],
+    ['http', 'a repeated key', http({ body: { kind: 'json', content: '{"a":1,"a":2}' } })],
+    ['http', 'a timeout over the limit', http({ timeoutMs: 999_999_999 })],
     ['http', 'an unknown key', http({ description: 'Lists users' })],
     [
       'http',
@@ -1975,10 +1992,47 @@ describe('.lingua/ files that others write', () => {
     expect(await importAll()).toEqual(CONFLICT);
     expect(await importAll()).toEqual({ ok: true, count: 0 });
     expect(await exportAll()).toEqual(CONFLICT);
-    expect(files.get(path)).toBe(content);
+
+    // Another layout of the same file settles nothing while the copy still differs.
+    const reformatted = `${content}\n\n`;
+    files.set(path, reformatted);
+    expect(await importAll()).toEqual({ ok: true, count: 0 });
+    expect(await exportAll()).toEqual(CONFLICT);
+    expect(files.get(path)).toBe(reformatted);
     await overwrite();
-    expect(files.get(path)).not.toBe(content);
+    expect(files.get(path)).not.toBe(reformatted);
     expect(await exportAll()).toEqual({ ok: true, count: 1 });
     expect([...files.keys()]).toEqual([path]);
+  });
+
+  it('stops asking once the copy reads as the file does', async () => {
+    const { path, importAll, exportAll, synced } = surfaces.http;
+    const theirs = http({ body: { kind: 'text', content: 'theirs' } });
+    const files = createMemoryFs({ [path]: theirs });
+    const mine = makeHttpRequest('h1', 'Users', 'https://api.example.com/users', {
+      method: 'POST',
+    });
+    useWorkspaceToolStore.setState({ requests: [mine] });
+    expect(await importAll()).toEqual(CONFLICT);
+    useWorkspaceToolStore
+      .getState()
+      .updateRequest('h1', { body: { kind: 'text', content: 'theirs' } });
+    expect(await importAll()).toEqual({ ok: true, count: 0 });
+    expect(await exportAll()).toEqual({ ok: true, count: 1 });
+    expect(files.get(path)).toBe(synced(theirs));
+  });
+
+  it.each([
+    ['{"n":12345678901234567890}', '{"n":12345678901234567891}'],
+    ['{"n":1}', '{"n":2,"n":1}'],
+  ])('reports a linked JSON body edited from %s to %s', async (before, after) => {
+    const { path, importAll, exportAll } = surfaces.http;
+    const file = (content: string) => http({ body: { kind: 'json', content } });
+    const files = createMemoryFs({ [path]: file(before) });
+    await importAll();
+    files.set(path, file(after));
+    expect(await importAll()).toEqual(CONFLICT);
+    expect(await exportAll()).toEqual(CONFLICT);
+    expect(files.get(path)).toBe(file(after));
   });
 });

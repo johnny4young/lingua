@@ -122,28 +122,34 @@ function projectFileHash(content: string): Promise<string> {
   return computeContentHash(withLfBreaks(content));
 }
 
+/** Starts a recorded hash that makes the export ask. */
+const ASK_PREFIX = '0'.repeat(16);
+
 /**
  * The hash an import records for a file. When an export would drop some of its text, or the copy
  * differs from it, that is a hash no file has, so the export asks first.
  */
-function importedFileHash(content: string, isHeld: boolean): Promise<string> {
-  return isHeld ? projectFileHash(content) : computeContentHash(`ask:${withLfBreaks(content)}`);
+async function importedFileHash(content: string, isHeld: boolean): Promise<string> {
+  const hash = await projectFileHash(content);
+  return isHeld ? hash : `${ASK_PREFIX}${hash.slice(ASK_PREFIX.length)}`;
 }
 
 /**
  * The hash to keep for a linked file with nothing new to take, or `null` when it changed in a way
- * the copy cannot hold. A file already recorded keeps its hash, so an export that asks still asks.
+ * the copy cannot hold. A file already recorded keeps its hash, and one that asks keeps asking
+ * while the copy differs from it, whatever its layout.
  */
 async function settleFileHash(
   recorded: string | undefined,
   content: string,
-  isHeld: boolean
+  isHeld: boolean,
+  isSame: boolean
 ): Promise<string | null> {
   const held = await importedFileHash(content, true);
   const ask = await importedFileHash(content, false);
-  if (recorded === held || recorded === ask) return recorded;
-  if (isHeld) return held;
-  return recorded ? null : ask;
+  if (isHeld) return recorded?.startsWith(ASK_PREFIX) && !isSame ? recorded : held;
+  if (!recorded) return ask;
+  return recorded === held || recorded === ask ? recorded : null;
 }
 
 function linkedFilename(link: ProjectLink, dir: string, extension: string): string | null {
@@ -562,7 +568,12 @@ export async function importHttpFromProjectLingua(): Promise<ProjectLinguaSyncRe
       const localHash = projectHttpFingerprint(linked);
       // Nothing to take: the file reads as the local copy does, or as it did at the last sync.
       if (diskHash === localHash || diskHash === linked.projectSourceHash) {
-        const fileHash = await settleFileHash(linked.projectSourceFileHash, content, isHeld);
+        const fileHash = await settleFileHash(
+          linked.projectSourceFileHash,
+          content,
+          isHeld,
+          diskHash === localHash
+        );
         if (fileHash === null) {
           conflictCount += 1;
         } else if (
@@ -763,7 +774,12 @@ export async function importSqlFromProjectLingua(): Promise<ProjectLinguaSyncRes
       if (recorded && !restoresCode && matchesOlderProjectSqlFingerprint(onDisk, recorded)) {
         // A match with the older hash alone cannot rule out an edit to the code it masked.
         const isCertain = isHeld && matchesProjectSqlFingerprint(onDisk, recorded);
-        const fileHash = await settleFileHash(linked.projectSourceFileHash, content, isCertain);
+        const fileHash = await settleFileHash(
+          linked.projectSourceFileHash,
+          content,
+          isCertain,
+          diskHash === localHash
+        );
         if (fileHash === null) conflictCount += 1;
         else if (fileHash !== linked.projectSourceFileHash) {
           store.updateQuery(linked.id, { projectSourceFileHash: fileHash });
@@ -771,7 +787,7 @@ export async function importSqlFromProjectLingua(): Promise<ProjectLinguaSyncRes
         continue;
       }
       if (diskHash === localHash) {
-        const fileHash = await settleFileHash(linked.projectSourceFileHash, content, isHeld);
+        const fileHash = await settleFileHash(linked.projectSourceFileHash, content, isHeld, true);
         if (fileHash === null) {
           conflictCount += 1;
           continue;
