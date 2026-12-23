@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  exportHttpToProjectLingua,
+  exportSqlToProjectLingua,
   importHttpFromProjectLingua,
   importSqlFromProjectLingua,
 } from '@/runtime/projectLinguaSync';
@@ -10,6 +12,7 @@ import { createBlankHttpRequest } from '../../../src/shared/httpWorkspaceSchema'
 import { createBlankSqlQuery } from '../../../src/shared/sqlWorkspace';
 import {
   detectProjectSqlSecretLiterals,
+  projectHttpFingerprint,
   projectSqlFingerprint,
   serializeProjectHttpRequest,
   serializeProjectSqlQuery,
@@ -34,6 +37,8 @@ const originalLingua = window.lingua;
 const fs = {
   readdir: vi.fn(),
   read: vi.fn(),
+  write: vi.fn(),
+  mkdir: vi.fn(),
 };
 
 function file(name: string) {
@@ -44,6 +49,8 @@ beforeEach(() => {
   Object.values(notices).forEach((mock) => mock.mockClear());
   fs.readdir.mockReset();
   fs.read.mockReset();
+  fs.write.mockReset();
+  fs.mkdir.mockReset();
   Object.assign(window, { lingua: { ...(originalLingua ?? {}), fs } });
   useProjectStore.setState({
     currentProject: {
@@ -611,5 +618,627 @@ describe('.lingua/sql export/import round-trip with non-secret SQL code', () => 
     expect(byName.get('Rotate Key')).toBe(
       "UPDATE users SET api_key = md5('•••'), name = 'alice' WHERE token = excluded.token;"
     );
+  });
+});
+
+interface MemoryFsOptions {
+  missingDirs?: ReadonlyArray<string>;
+}
+
+function createMemoryFs(initialFiles: Record<string, string> = {}, options: MemoryFsOptions = {}) {
+  const files = new Map<string, string>(Object.entries(initialFiles));
+  const missingDirs = new Set(options.missingDirs ?? []);
+
+  const findExactOrThrow = (rel: string): string => {
+    const content = files.get(rel);
+    if (content === undefined) {
+      throw new Error(`Error invoking remote method 'fs:read': Error: ENOENT: no such file or directory, open '${rel}'`);
+    }
+    return content;
+  };
+
+  fs.mkdir.mockImplementation(async (_root: string, dir: string) => {
+    missingDirs.delete(dir);
+    return true;
+  });
+
+  fs.readdir.mockImplementation(async (_root: string, dir: string) => {
+    if (missingDirs.has(dir)) {
+      throw new Error(`Error invoking remote method 'fs:readdir': Error: ENOENT: no such file or directory, scandir '${dir}'`);
+    }
+    const prefix = `${dir}/`;
+    const entries: Array<{ name: string; isDirectory: boolean }> = [];
+    for (const rel of files.keys()) {
+      if (!rel.startsWith(prefix)) continue;
+      const rest = rel.slice(prefix.length);
+      if (rest.includes('/')) continue;
+      entries.push(file(rest));
+    }
+    return entries;
+  });
+
+  fs.read.mockImplementation(async (_root: string, rel: string) => findExactOrThrow(rel));
+
+  fs.write.mockImplementation(async (_root: string, rel: string, content: string) => {
+    files.set(rel, content);
+    return true;
+  });
+
+  return files;
+}
+
+function makeHttpRequest(
+  id: string,
+  name: string,
+  url: string,
+  extra: Partial<ReturnType<typeof createBlankHttpRequest>> = {}
+) {
+  return {
+    ...createBlankHttpRequest({ id, name }),
+    url,
+    ...extra,
+  };
+}
+
+function makeSqlQuery(
+  id: string,
+  name: string,
+  query: string,
+  extra: Partial<ReturnType<typeof createBlankSqlQuery>> = {}
+) {
+  return {
+    ...createBlankSqlQuery({ id, name }),
+    query,
+    ...extra,
+  };
+}
+
+function switchProject(rootPath: string) {
+  useProjectStore.setState({
+    currentProject: {
+      id: rootPath,
+      name: rootPath.slice(1) || 'proj',
+      rootId: `root-${rootPath}`,
+      rootPath,
+      openedAt: Date.now(),
+    },
+  } as Partial<ReturnType<typeof useProjectStore.getState>>);
+}
+
+describe('.lingua/ project export guards', () => {
+  it('allocates -2 for an unlinked HTTP or SQL item when a linked item with the same name appears later', async () => {
+    const files = createMemoryFs();
+    const unlinkedHttp = makeHttpRequest('http-new', 'Users', 'https://api.example.com/new');
+    const linkedHttp = makeHttpRequest('http-linked', 'Users', 'https://api.example.com/existing', {
+      projectSourcePath: '.lingua/http/users.json',
+      projectSourceRoot: '/proj',
+    });
+    const linkedHttpDisk = serializeProjectHttpRequest(linkedHttp);
+    files.set('.lingua/http/users.json', linkedHttpDisk);
+    linkedHttp.projectSourceHash = projectHttpFingerprint(linkedHttp);
+    useWorkspaceToolStore.setState({ requests: [unlinkedHttp, linkedHttp] });
+
+    const httpResult = await exportHttpToProjectLingua();
+
+    expect(httpResult).toEqual({ ok: true, count: 2 });
+    expect([...files.keys()].sort()).toEqual(['.lingua/http/users-2.json', '.lingua/http/users.json']);
+    expect(useWorkspaceToolStore.getState().requests.map((r) => r.projectSourcePath)).toEqual([
+      '.lingua/http/users-2.json',
+      '.lingua/http/users.json',
+    ]);
+    expect(notices.warning).not.toHaveBeenCalled();
+
+    const sqlFiles = createMemoryFs();
+    const unlinkedSql = makeSqlQuery('sql-new', 'Report', 'SELECT 2;');
+    const linkedSql = makeSqlQuery('sql-linked', 'Report', 'SELECT 1;', {
+      projectSourcePath: '.lingua/sql/report.sql',
+      projectSourceRoot: '/proj',
+    });
+    sqlFiles.set('.lingua/sql/report.sql', serializeProjectSqlQuery(linkedSql));
+    linkedSql.projectSourceHash = projectSqlFingerprint(linkedSql);
+    useWorkspaceSqlStore.setState({ queries: [unlinkedSql, linkedSql] });
+
+    const sqlResult = await exportSqlToProjectLingua();
+
+    expect(sqlResult).toEqual({ ok: true, count: 2 });
+    expect([...sqlFiles.keys()].sort()).toEqual(['.lingua/sql/report-2.sql', '.lingua/sql/report.sql']);
+    expect(useWorkspaceSqlStore.getState().queries.map((q) => q.projectSourcePath)).toEqual([
+      '.lingua/sql/report-2.sql',
+      '.lingua/sql/report.sql',
+    ]);
+    expect(notices.warning).not.toHaveBeenCalled();
+  });
+
+  it('reserves existing unimported files on disk instead of overwriting them', async () => {
+    const existingHttp = serializeProjectHttpRequest(
+      makeHttpRequest('disk-http', 'Users', 'https://api.example.com/from-git')
+    );
+    const existingSql = serializeProjectSqlQuery(makeSqlQuery('disk-sql', 'Report', 'SELECT 99;'));
+    const files = createMemoryFs({
+      '.lingua/http/users.json': existingHttp,
+      '.lingua/sql/report.sql': existingSql,
+    });
+    useWorkspaceToolStore.setState({
+      requests: [makeHttpRequest('local-http', 'Users', 'https://api.example.com/local')],
+    });
+    useWorkspaceSqlStore.setState({
+      queries: [makeSqlQuery('local-sql', 'Report', 'SELECT 1;')],
+    });
+
+    expect(await exportHttpToProjectLingua()).toEqual({ ok: true, count: 1 });
+    expect(files.get('.lingua/http/users.json')).toBe(existingHttp);
+    expect(files.has('.lingua/http/users-2.json')).toBe(true);
+
+    expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 1 });
+    expect(files.get('.lingua/sql/report.sql')).toBe(existingSql);
+    expect(files.has('.lingua/sql/report-2.sql')).toBe(true);
+  });
+
+  it('prevents case-only filename collisions and keeps exact on-disk casing for linked files', async () => {
+    const diskHttp = makeHttpRequest('disk-h', 'Users', 'https://api.example.com/v1');
+    const diskSql = makeSqlQuery('disk-s', 'Report', 'SELECT 1;');
+    const files = createMemoryFs({
+      '.lingua/http/Users.json': serializeProjectHttpRequest(diskHttp),
+      '.lingua/sql/Report.sql': serializeProjectSqlQuery(diskSql),
+    });
+
+    const linkedHttp = makeHttpRequest('h1', 'Users', 'https://api.example.com/v2', {
+      projectSourcePath: '.lingua/http/users.json',
+      projectSourceRoot: '/proj',
+      projectSourceHash: projectHttpFingerprint(diskHttp),
+    });
+    const newHttp = makeHttpRequest('h2', 'users', 'https://api.example.com/other');
+    useWorkspaceToolStore.setState({ requests: [linkedHttp, newHttp] });
+
+    expect(await exportHttpToProjectLingua()).toEqual({ ok: true, count: 2 });
+    expect([...files.keys()].filter((k) => k.startsWith('.lingua/http/')).sort()).toEqual([
+      '.lingua/http/Users.json',
+      '.lingua/http/users-2.json',
+    ]);
+    expect(useWorkspaceToolStore.getState().requests[0]?.projectSourcePath).toBe('.lingua/http/Users.json');
+    expect(files.get('.lingua/http/Users.json')).toContain('https://api.example.com/v2');
+
+    const linkedSql = makeSqlQuery('s1', 'Report', 'SELECT 2;', {
+      projectSourcePath: '.lingua/sql/report.sql',
+      projectSourceRoot: '/proj',
+      projectSourceHash: projectSqlFingerprint(diskSql),
+    });
+    const newSql = makeSqlQuery('s2', 'report', 'SELECT 3;');
+    useWorkspaceSqlStore.setState({ queries: [linkedSql, newSql] });
+
+    expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 2 });
+    expect([...files.keys()].filter((k) => k.startsWith('.lingua/sql/')).sort()).toEqual([
+      '.lingua/sql/Report.sql',
+      '.lingua/sql/report-2.sql',
+    ]);
+    expect(useWorkspaceSqlStore.getState().queries[0]?.projectSourcePath).toBe('.lingua/sql/Report.sql');
+    expect(files.get('.lingua/sql/Report.sql')).toContain('SELECT 2;');
+  });
+
+  it('skips linked HTTP and SQL files modified on disk, surfaces a sticky overwrite CTA, and scopes overwrite consent to project and snapshot', async () => {
+    const baseHttp = makeHttpRequest('h1', 'Users', 'https://api.example.com/v1');
+    const diskEditedHttp = serializeProjectHttpRequest(
+      makeHttpRequest('h1', 'Users', 'https://api.example.com/upstream')
+    );
+    const localHttp = makeHttpRequest('h1', 'Users', 'https://api.example.com/local', {
+      projectSourcePath: '.lingua/http/users.json',
+      projectSourceRoot: '/proj',
+      projectSourceHash: projectHttpFingerprint(baseHttp),
+    });
+    const files = createMemoryFs({ '.lingua/http/users.json': diskEditedHttp });
+    useWorkspaceToolStore.setState({ requests: [localHttp] });
+
+    const firstHttp = await exportHttpToProjectLingua();
+
+    expect(firstHttp).toEqual({ ok: true, count: 0, conflictCount: 1 });
+    expect(files.get('.lingua/http/users.json')).toBe(diskEditedHttp);
+    expect(notices.warning).toHaveBeenCalledWith(
+      'projectLingua.http.exportConflict',
+      expect.objectContaining({
+        sticky: true,
+        values: { count: 0, conflicts: 1 },
+        actions: [expect.objectContaining({ labelKey: 'projectLingua.exportOverwrite' })],
+      })
+    );
+
+    const httpOverwriteAction = notices.warning.mock.calls[0]?.[1]?.actions?.[0]?.onClick as () => void;
+
+    // Switching projects aborts the stale CTA without writing.
+    switchProject('/proj-other');
+    httpOverwriteAction();
+    await vi.waitFor(() => {
+      expect(notices.info).toHaveBeenCalledWith('projectLingua.exportProjectChanged');
+    });
+    expect(files.get('.lingua/http/users.json')).toBe(diskEditedHttp);
+
+    // Returning to the original project after disk changed AGAIN refuses to overwrite the newer disk content.
+    switchProject('/proj');
+    const newerDiskHttp = serializeProjectHttpRequest(
+      makeHttpRequest('h1', 'Users', 'https://api.example.com/upstream-v2')
+    );
+    files.set('.lingua/http/users.json', newerDiskHttp);
+    notices.warning.mockClear();
+    httpOverwriteAction();
+    await vi.waitFor(() => {
+      expect(notices.warning).toHaveBeenCalledWith(
+        'projectLingua.http.exportConflict',
+        expect.objectContaining({ sticky: true })
+      );
+    });
+    expect(files.get('.lingua/http/users.json')).toBe(newerDiskHttp);
+
+    // Clicking the fresh CTA while disk still matches the reviewed snapshot overwrites and updates projectSourceHash.
+    const freshHttpOverwrite = notices.warning.mock.calls[0]?.[1]?.actions?.[0]?.onClick as () => void;
+    notices.success.mockClear();
+    freshHttpOverwrite();
+    await vi.waitFor(() => {
+      expect(notices.success).toHaveBeenCalledWith('projectLingua.http.exported', {
+        values: { count: 1 },
+      });
+    });
+    expect(files.get('.lingua/http/users.json')).toContain('https://api.example.com/local');
+    expect(useWorkspaceToolStore.getState().requests[0]?.projectSourceHash).toBe(
+      projectHttpFingerprint(localHttp)
+    );
+
+    // Same conflict + scoped CTA lifecycle for SQL.
+    const baseSql = makeSqlQuery('s1', 'Report', 'SELECT 1;');
+    const diskEditedSql = serializeProjectSqlQuery(makeSqlQuery('s1', 'Report', 'SELECT 2;'));
+    const localSql = makeSqlQuery('s1', 'Report', 'SELECT 3;', {
+      projectSourcePath: '.lingua/sql/report.sql',
+      projectSourceRoot: '/proj',
+      projectSourceHash: projectSqlFingerprint(baseSql),
+    });
+    files.set('.lingua/sql/report.sql', diskEditedSql);
+    useWorkspaceSqlStore.setState({ queries: [localSql] });
+    notices.warning.mockClear();
+    notices.info.mockClear();
+    notices.success.mockClear();
+
+    expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 0, conflictCount: 1 });
+    expect(files.get('.lingua/sql/report.sql')).toBe(diskEditedSql);
+    expect(notices.warning).toHaveBeenCalledWith(
+      'projectLingua.sql.exportConflict',
+      expect.objectContaining({
+        sticky: true,
+        values: { count: 0, conflicts: 1 },
+        actions: [expect.objectContaining({ labelKey: 'projectLingua.exportOverwrite' })],
+      })
+    );
+
+    const sqlOverwriteAction = notices.warning.mock.calls[0]?.[1]?.actions?.[0]?.onClick as () => void;
+    switchProject('/proj-other');
+    sqlOverwriteAction();
+    await vi.waitFor(() => {
+      expect(notices.info).toHaveBeenCalledWith('projectLingua.exportProjectChanged');
+    });
+    expect(files.get('.lingua/sql/report.sql')).toBe(diskEditedSql);
+
+    switchProject('/proj');
+    const newerDiskSql = serializeProjectSqlQuery(makeSqlQuery('s1', 'Report', 'SELECT 4;'));
+    files.set('.lingua/sql/report.sql', newerDiskSql);
+    notices.warning.mockClear();
+    sqlOverwriteAction();
+    await vi.waitFor(() => {
+      expect(notices.warning).toHaveBeenCalledWith(
+        'projectLingua.sql.exportConflict',
+        expect.objectContaining({ sticky: true })
+      );
+    });
+    expect(files.get('.lingua/sql/report.sql')).toBe(newerDiskSql);
+
+    const freshSqlOverwrite = notices.warning.mock.calls[0]?.[1]?.actions?.[0]?.onClick as () => void;
+    freshSqlOverwrite();
+    await vi.waitFor(() => {
+      expect(notices.success).toHaveBeenCalledWith('projectLingua.sql.exported', {
+        values: { count: 1 },
+      });
+    });
+    expect(files.get('.lingua/sql/report.sql')).toContain('SELECT 3;');
+    expect(useWorkspaceSqlStore.getState().queries[0]?.projectSourceHash).toBe(
+      projectSqlFingerprint(localSql)
+    );
+  });
+
+  it('recreates deleted linked files and handles first export when .lingua folders do not exist yet', async () => {
+    const files = createMemoryFs({}, { missingDirs: ['.lingua/http', '.lingua/sql'] });
+    const httpReq = makeHttpRequest('h1', 'Health', 'https://api.example.com/health', {
+      projectSourcePath: '.lingua/http/health.json',
+      projectSourceRoot: '/proj',
+      projectSourceHash: 'old-hash',
+    });
+    const sqlQuery = makeSqlQuery('s1', 'Health', 'SELECT 1;', {
+      projectSourcePath: '.lingua/sql/health.sql',
+      projectSourceRoot: '/proj',
+      projectSourceHash: 'old-hash',
+    });
+    useWorkspaceToolStore.setState({ requests: [httpReq] });
+    useWorkspaceSqlStore.setState({ queries: [sqlQuery] });
+
+    expect(await exportHttpToProjectLingua()).toEqual({ ok: true, count: 1 });
+    expect(files.has('.lingua/http/health.json')).toBe(true);
+
+    expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 1 });
+    expect(files.has('.lingua/sql/health.sql')).toBe(true);
+
+    // File present during readdir but deleted (ENOENT) before read also recreates without conflict.
+    const originalRead = fs.read.getMockImplementation()!;
+    fs.read.mockImplementationOnce(async () => {
+      throw new Error("Error invoking remote method 'fs:read': Error: ENOENT: no such file");
+    });
+    expect(await exportHttpToProjectLingua()).toEqual({ ok: true, count: 1 });
+    fs.read.mockImplementationOnce(async () => {
+      throw new Error("Error invoking remote method 'fs:read': Error: ENOENT: no such file");
+    });
+    expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 1 });
+    fs.read.mockImplementation(originalRead);
+  });
+
+  it('relinks moved/re-cloned HTTP and SQL projects without duplicating base, non-slug, or suffixed files, and skips degraded HTTP files', async () => {
+    const baseHttp = makeHttpRequest('h-base', 'Health', 'https://api.example.com/health', {
+      projectSourcePath: '.lingua/http/health.json',
+      projectSourceRoot: '/old-proj',
+    });
+    const customSlugHttp = makeHttpRequest('h-custom', 'Get users', 'https://api.example.com/users', {
+      projectSourcePath: '.lingua/http/users-list.json',
+      projectSourceRoot: '/old-proj',
+    });
+    const dupHttp1 = makeHttpRequest('h-dup-1', 'Orders', 'https://api.example.com/orders/v1', {
+      projectSourcePath: '.lingua/http/orders.json',
+      projectSourceRoot: '/old-proj',
+    });
+    const dupHttp2 = makeHttpRequest('h-dup-2', 'Orders', 'https://api.example.com/orders/v2', {
+      projectSourcePath: '.lingua/http/orders-2.json',
+      projectSourceRoot: '/old-proj',
+    });
+    const degradedTargetHttp = makeHttpRequest('h-deg', 'Metrics', 'https://api.example.com/metrics');
+    const degradedDiskHttp = JSON.stringify({
+      kind: 'lingua-http-request',
+      schemaVersion: 1,
+      name: 'Metrics',
+      method: 'GET',
+      url: 'https://api.example.com/metrics',
+      assertions: [{ source: 'bogus', comparator: 'equals', expected: '200', enabled: true }],
+    });
+
+    const baseSql = makeSqlQuery('s-base', 'Health', 'SELECT 1;', {
+      projectSourcePath: '.lingua/sql/health.sql',
+      projectSourceRoot: '/old-proj',
+    });
+    const customSlugSql = makeSqlQuery('s-custom', 'Monthly Orders', 'SELECT * FROM orders;', {
+      projectSourcePath: '.lingua/sql/orders-report.sql',
+      projectSourceRoot: '/old-proj',
+    });
+    const dupSql1 = makeSqlQuery('s-dup-1', 'Summary', 'SELECT 10;', {
+      projectSourceRoot: '/old-proj',
+    });
+    const dupSql2 = makeSqlQuery('s-dup-2', 'Summary', 'SELECT 20;', {
+      projectSourceRoot: '/old-proj',
+    });
+
+    const files = createMemoryFs({
+      '.lingua/http/health.json': serializeProjectHttpRequest(baseHttp),
+      '.lingua/http/users-list.json': serializeProjectHttpRequest(customSlugHttp),
+      '.lingua/http/orders.json': serializeProjectHttpRequest(dupHttp1),
+      '.lingua/http/orders-2.json': serializeProjectHttpRequest(dupHttp2),
+      '.lingua/http/metrics.json': degradedDiskHttp,
+      '.lingua/sql/health.sql': serializeProjectSqlQuery(baseSql),
+      '.lingua/sql/orders-report.sql': serializeProjectSqlQuery(customSlugSql),
+      '.lingua/sql/summary.sql': serializeProjectSqlQuery(dupSql1),
+      '.lingua/sql/summary-2.sql': serializeProjectSqlQuery(dupSql2),
+    });
+
+    useWorkspaceToolStore.setState({
+      requests: [baseHttp, customSlugHttp, dupHttp2, dupHttp1, degradedTargetHttp],
+    });
+    useWorkspaceSqlStore.setState({
+      queries: [baseSql, customSlugSql, dupSql2, dupSql1],
+    });
+
+    expect(await exportHttpToProjectLingua()).toEqual({ ok: true, count: 5 });
+    expect([...files.keys()].filter((k) => k.startsWith('.lingua/http/')).sort()).toEqual([
+      '.lingua/http/health.json',
+      '.lingua/http/metrics-2.json',
+      '.lingua/http/metrics.json',
+      '.lingua/http/orders-2.json',
+      '.lingua/http/orders.json',
+      '.lingua/http/users-list.json',
+    ]);
+    expect(files.get('.lingua/http/metrics.json')).toBe(degradedDiskHttp);
+    expect(useWorkspaceToolStore.getState().requests.map((r) => [r.id, r.projectSourcePath])).toEqual([
+      ['h-base', '.lingua/http/health.json'],
+      ['h-custom', '.lingua/http/users-list.json'],
+      ['h-dup-2', '.lingua/http/orders-2.json'],
+      ['h-dup-1', '.lingua/http/orders.json'],
+      ['h-deg', '.lingua/http/metrics-2.json'],
+    ]);
+
+    expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 4 });
+    expect([...files.keys()].filter((k) => k.startsWith('.lingua/sql/')).sort()).toEqual([
+      '.lingua/sql/health.sql',
+      '.lingua/sql/orders-report.sql',
+      '.lingua/sql/summary-2.sql',
+      '.lingua/sql/summary.sql',
+    ]);
+    expect(useWorkspaceSqlStore.getState().queries.map((q) => [q.id, q.projectSourcePath])).toEqual([
+      ['s-base', '.lingua/sql/health.sql'],
+      ['s-custom', '.lingua/sql/orders-report.sql'],
+      ['s-dup-2', '.lingua/sql/summary-2.sql'],
+      ['s-dup-1', '.lingua/sql/summary.sql'],
+    ]);
+  });
+
+  it('treats unparseable or corrupted linked files on disk as conflicts until explicitly overwritten', async () => {
+    const files = createMemoryFs({
+      '.lingua/http/broken.json': '{not valid json',
+      '.lingua/sql/empty.sql': '-- lingua-sql-v1\n-- name: Empty\n',
+    });
+    const req = makeHttpRequest('h1', 'Broken', 'https://api.example.com/ok', {
+      projectSourcePath: '.lingua/http/broken.json',
+      projectSourceRoot: '/proj',
+      projectSourceHash: 'prev',
+    });
+    const sql = makeSqlQuery('s1', 'Empty', 'SELECT 1;', {
+      projectSourcePath: '.lingua/sql/empty.sql',
+      projectSourceRoot: '/proj',
+      projectSourceHash: 'prev',
+    });
+    useWorkspaceToolStore.setState({ requests: [req] });
+    useWorkspaceSqlStore.setState({ queries: [sql] });
+
+    expect(await exportHttpToProjectLingua()).toEqual({ ok: true, count: 0, conflictCount: 1 });
+    expect(files.get('.lingua/http/broken.json')).toBe('{not valid json');
+
+    const overwriteHttp = notices.warning.mock.calls[0]?.[1]?.actions?.[0]?.onClick as () => void;
+    overwriteHttp();
+    await vi.waitFor(() => {
+      expect(files.get('.lingua/http/broken.json')).toContain('https://api.example.com/ok');
+    });
+
+    notices.warning.mockClear();
+    expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 0, conflictCount: 1 });
+    expect(files.get('.lingua/sql/empty.sql')).toBe('-- lingua-sql-v1\n-- name: Empty\n');
+
+    const overwriteSql = notices.warning.mock.calls[0]?.[1]?.actions?.[0]?.onClick as () => void;
+    overwriteSql();
+    await vi.waitFor(() => {
+      expect(files.get('.lingua/sql/empty.sql')).toContain('SELECT 1;');
+    });
+  });
+
+  it('keeps strict SQL fingerprint compatibility and blocks clobbering real code or teammate edits under old hashes', async () => {
+    // 1. Unchanged disk file carrying a pre-masking unmasked hash exports cleanly without conflict.
+    const insertSql = "INSERT INTO users (email, password) VALUES ('a@b.c', 'clave');";
+    const jwtSql = "SELECT * FROM t WHERE jwt NOT IN ('abc')";
+    const files = createMemoryFs({
+      '.lingua/sql/seed-users.sql': `-- lingua-sql-v1\n-- name: Seed Users\n${insertSql}\n`,
+      '.lingua/sql/jwt-check.sql': `-- lingua-sql-v1\n-- name: Report\n${jwtSql}\n`,
+    });
+    useWorkspaceSqlStore.setState({
+      queries: [
+        makeSqlQuery('s-seed', 'Seed Users', `${insertSql}\n-- updated`, {
+          projectSourcePath: '.lingua/sql/seed-users.sql',
+          projectSourceRoot: '/proj',
+          projectSourceHash: 'e0d46d82447d02da',
+        }),
+        makeSqlQuery('s-jwt', 'Report', `${jwtSql} LIMIT 5`, {
+          projectSourcePath: '.lingua/sql/jwt-check.sql',
+          projectSourceRoot: '/proj',
+          projectSourceHash: '86c6fd125a407b85',
+        }),
+      ],
+    });
+
+    expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 2 });
+    expect(notices.warning).not.toHaveBeenCalled();
+
+    // 2. Local masked placeholder must conflict against real code on disk under an old hash.
+    const realJoinDisk = '-- lingua-sql-v1\n-- name: Join\nSELECT * FROM s JOIN t ON s.token = t.token\n';
+    files.set('.lingua/sql/join.sql', realJoinDisk);
+    useWorkspaceSqlStore.setState({
+      queries: [
+        makeSqlQuery('s-join-masked', 'Join', 'SELECT * FROM s JOIN t ON s.token = •••', {
+          projectSourcePath: '.lingua/sql/join.sql',
+          projectSourceRoot: '/proj',
+          projectSourceHash: '5e3155c6b95b7cd2',
+        }),
+      ],
+    });
+
+    expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 0, conflictCount: 1 });
+    expect(files.get('.lingua/sql/join.sql')).toBe(realJoinDisk);
+
+    // 3. Teammate edit to a column after a credential name on disk under an old hash must also conflict.
+    const teammateDisk = '-- lingua-sql-v1\n-- name: Join\nSELECT * FROM s JOIN t ON s.token = u.token\n';
+    files.set('.lingua/sql/join.sql', teammateDisk);
+    useWorkspaceSqlStore.setState({
+      queries: [
+        makeSqlQuery('s-join-edit', 'Join', 'SELECT * FROM s JOIN t ON s.token = t.token LIMIT 5', {
+          projectSourcePath: '.lingua/sql/join.sql',
+          projectSourceRoot: '/proj',
+          projectSourceHash: '5e3155c6b95b7cd2',
+        }),
+      ],
+    });
+
+    expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 0, conflictCount: 1 });
+    expect(files.get('.lingua/sql/join.sql')).toBe(teammateDisk);
+  });
+
+  it('handles false writes, mid-export rejections, unreadable folders, malformed paths, and duplicate links cleanly', async () => {
+    // 1. fs.write returning false (web adapter failure) leaves metadata untouched and reports partial count.
+    createMemoryFs();
+    const h1 = makeHttpRequest('h1', 'First', 'https://api.example.com/1');
+    const h2 = makeHttpRequest('h2', 'Second', 'https://api.example.com/2');
+    useWorkspaceToolStore.setState({ requests: [h1, h2] });
+    fs.write.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+
+    expect(await exportHttpToProjectLingua()).toEqual({ ok: false, count: 1, reason: 'error' });
+    expect(useWorkspaceToolStore.getState().requests[0]?.projectSourcePath).toBe('.lingua/http/first.json');
+    expect(useWorkspaceToolStore.getState().requests[1]?.projectSourcePath).toBeUndefined();
+    expect(notices.error).toHaveBeenCalledWith('projectLingua.syncFailed');
+
+    // 2. fs.write rejecting midway preserves accurate exportedCount and conflictCount.
+    notices.error.mockClear();
+    const baseSql = makeSqlQuery('s-conflict', 'Conflict', 'SELECT 1;');
+    createMemoryFs({
+      '.lingua/sql/conflict.sql': serializeProjectSqlQuery(makeSqlQuery('s-conflict', 'Conflict', 'SELECT 2;')),
+    });
+    const sConflict = makeSqlQuery('s-conflict', 'Conflict', 'SELECT 3;', {
+      projectSourcePath: '.lingua/sql/conflict.sql',
+      projectSourceRoot: '/proj',
+      projectSourceHash: projectSqlFingerprint(baseSql),
+    });
+    const sOk = makeSqlQuery('s-ok', 'First', 'SELECT 10;');
+    const sFail = makeSqlQuery('s-fail', 'Second', 'SELECT 20;');
+    useWorkspaceSqlStore.setState({ queries: [sConflict, sOk, sFail] });
+    fs.write.mockResolvedValueOnce(true).mockRejectedValueOnce(new Error('ENOSPC'));
+
+    expect(await exportSqlToProjectLingua()).toEqual({
+      ok: false,
+      count: 1,
+      conflictCount: 1,
+      reason: 'error',
+    });
+    expect(notices.error).toHaveBeenCalledWith('projectLingua.syncFailed');
+
+    // 3. Unreadable folder returns error with zero writes.
+    notices.error.mockClear();
+    fs.write.mockClear();
+    fs.readdir.mockRejectedValue(new Error('EACCES: permission denied'));
+    expect(await exportHttpToProjectLingua()).toEqual({ ok: false, count: 0, reason: 'error' });
+    expect(await exportSqlToProjectLingua()).toEqual({ ok: false, count: 0, reason: 'error' });
+    expect(fs.write).not.toHaveBeenCalled();
+
+    // 4. Malformed projectSourcePath and duplicate links fall back to safe fresh slug allocation.
+    const files = createMemoryFs();
+    useWorkspaceToolStore.setState({
+      requests: [
+        makeHttpRequest('h-trav', 'Alpha', 'https://api.example.com/a', {
+          projectSourcePath: '../evil.json',
+          projectSourceRoot: '/proj',
+        }),
+        makeHttpRequest('h-sub', 'Beta', 'https://api.example.com/b', {
+          projectSourcePath: '.lingua/http/sub/a.json',
+          projectSourceRoot: '/proj',
+        }),
+        makeHttpRequest('h-dup1', 'Dup', 'https://api.example.com/d1', {
+          projectSourcePath: '.lingua/http/dup.json',
+          projectSourceRoot: '/proj',
+        }),
+        makeHttpRequest('h-dup2', 'Dup', 'https://api.example.com/d2', {
+          projectSourcePath: '.lingua/http/dup.json',
+          projectSourceRoot: '/proj',
+        }),
+      ],
+    });
+
+    expect(await exportHttpToProjectLingua()).toEqual({ ok: true, count: 4 });
+    expect([...files.keys()].sort()).toEqual([
+      '.lingua/http/alpha.json',
+      '.lingua/http/beta.json',
+      '.lingua/http/dup-2.json',
+      '.lingua/http/dup.json',
+    ]);
   });
 });
