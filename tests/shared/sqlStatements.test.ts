@@ -588,3 +588,280 @@ describe('redactSqlSecretsOnAnyEngine on a dollar quote inside an expression', (
     expect(redactSqlSecretsOnAnyEngine(sql)).not.toContain('S3CR');
   });
 });
+
+describe('redactSqlSecrets preserves valid non-secret SQL code', () => {
+  const allEngines = ['postgres', 'duckdb', 'mysql', 'clickhouse', 'sqlserver', 'sqlite', 'libsql', 'd1', undefined] as const;
+
+  it.each([
+    'SELECT * FROM sessions s JOIN tokens t ON s.token = t.token',
+    'SELECT * FROM t1 JOIN t2 ON t1.token = t2.token',
+    'SELECT * FROM sessions WHERE token = oauth2.token',
+    'SELECT * FROM sessions WHERE token = $1',
+    'SELECT * FROM sessions WHERE token = :tok',
+    'SELECT * FROM sessions WHERE token = ?',
+    'SELECT * FROM sessions WHERE token = @tok',
+    'SET password = NULL',
+    'SET password = DEFAULT',
+    'SET token = TRUE',
+    'SET token = FALSE',
+    'SET token = CURRENT_TIMESTAMP',
+    'SET token = CURRENT_DATE',
+    'SET token = CURRENT_USER',
+    'UPDATE users SET api_key = gen_random_uuid()',
+    'UPDATE users SET api_key = pgcrypto.gen_random_uuid()',
+    'SELECT * FROM "s" JOIN "t" ON "s"."token" = "t"."token"',
+    'INSERT INTO sessions (id, token) VALUES (1, \'ok\') ON CONFLICT (id) DO UPDATE SET token = excluded.token',
+    'SELECT * FROM sessions s JOIN users u ON s.password = u.password_hash',
+    'SELECT * FROM s JOIN t ON s.token = s."token"',
+    'SELECT * FROM s JOIN t ON s.token = `t`.`token`',
+    'SELECT * FROM s JOIN t ON s.token = [t].[token]',
+    'SELECT * FROM s JOIN t ON s.token = public.t.token',
+  ])('keeps valid SQL intact on every engine: %j', (sql) => {
+    for (const engine of allEngines) {
+      expect(redactSqlSecrets(sql, engine), String(engine)).toBe(sql);
+    }
+    expect(redactSqlSecretsOnAnyEngine(sql)).toBe(sql);
+  });
+
+  it.each([
+    ["SET password = crypt('mysecret', gen_salt('bf'))", "SET password = crypt('•••', gen_salt('•••'))"],
+    ["UPDATE users SET api_key = md5('secret'), name = 'alice'", "UPDATE users SET api_key = md5('•••'), name = 'alice'"],
+    [
+      "UPDATE users SET api_key = crypt('mysecret', gen_salt('bf')), name = 'alice'",
+      "UPDATE users SET api_key = crypt('•••', gen_salt('•••')), name = 'alice'",
+    ],
+    [
+      "UPDATE users SET api_key = pgcrypto.digest('secret', 'sha256'), name = 'alice'",
+      "UPDATE users SET api_key = pgcrypto.digest('•••', '•••'), name = 'alice'",
+    ],
+    [
+      "UPDATE users SET api_key = md5(/* ) */ 'secret'), name = 'alice'",
+      "UPDATE users SET api_key = md5(/* ) */ '•••'), name = 'alice'",
+    ],
+  ])('masks literals inside secret-column function calls while keeping non-secret SQL: %j', (sql, expected) => {
+    for (const engine of allEngines) {
+      expect(redactSqlSecrets(sql, engine), String(engine)).toBe(expected);
+    }
+    expect(redactSqlSecretsOnAnyEngine(sql)).toBe(expected);
+  });
+
+  it.each([
+    ['SELECT * FROM "https://h/f.csv?token=abc.def"', 'abc.def'],
+    ['SELECT * FROM t WHERE token = correcthorse', 'correcthorse'],
+    ['SELECT * FROM t WHERE password = supersecret', 'supersecret'],
+    ['SELECT * FROM t WHERE token = $ecret', '$ecret'],
+    ['SELECT * FROM t WHERE token = SG.abc123.def456', 'SG.abc123.def456'],
+    ['SELECT * FROM t WHERE token = eyJhbGci.eyJzdWIi.sig', 'eyJhbGci'],
+    ['SELECT * FROM t WHERE token = sk_live.token', 'sk_live'],
+    ['SELECT * FROM t WHERE token = a1b2.token', 'a1b2'],
+    ["SELECT 'unclosed\nWHERE token = a.b", 'a.b'],
+    ['SELECT 1 /* password=hunter2 */', 'hunter2'],
+    ['SELECT 1 /* password=a.b */', 'a.b'],
+    ['SELECT 1 -- token=abc123', 'abc123'],
+    ['SELECT 1 -- token=a.b', 'a.b'],
+    ['SELECT 1 -- note\rWHERE token = a.b', 'a.b'],
+    ["SET password = 'hunter2'", 'hunter2'],
+    ["SELECT 'postgres://user:pass@host/db'", 'pass'],
+    ['SELECT * FROM t WHERE token = fn(password=hunter2)', 'hunter2'],
+    ['SELECT * FROM t WHERE token = fn(unclosed', 'unclosed'],
+  ])('fails closed and masks %j across every engine', (sql, leaked) => {
+    for (const engine of allEngines) {
+      expect(redactSqlSecrets(sql, engine), String(engine)).not.toContain(leaked);
+    }
+    expect(redactSqlSecretsOnAnyEngine(sql)).not.toContain(leaked);
+  });
+
+  it('keeps isolated double-quoted strings masked on MySQL and any-engine', () => {
+    const sql = 'SELECT * FROM t WHERE token = "hunter2"';
+    expect(redactSqlSecrets(sql, 'mysql')).toBe("SELECT * FROM t WHERE token = '•••'");
+    expect(redactSqlSecretsOnAnyEngine(sql)).toBe("SELECT * FROM t WHERE token = '•••'");
+  });
+
+  it('masks hash-comment secrets on MySQL, ClickHouse and any-engine', () => {
+    const sql = '# password = abc.def\nSELECT 1';
+    for (const engine of ['mysql', 'clickhouse'] as const) {
+      expect(redactSqlSecrets(sql, engine), engine).toBe('# password = •••\nSELECT 1');
+    }
+    expect(redactSqlSecretsOnAnyEngine(sql)).toBe('# password = •••\nSELECT 1');
+  });
+
+  it('masks nested block-comment secrets on SQL Server and any-engine', () => {
+    const sql = 'SELECT /* a /* b */ token = t.token */ 1';
+    expect(redactSqlSecrets(sql, 'sqlserver')).not.toContain('t.token');
+    expect(redactSqlSecretsOnAnyEngine(sql)).not.toContain('t.token');
+
+    const nestedQuote = "SELECT /* a /* b */ ' */ 1; UPDATE users SET password = 'super-secret'";
+    expect(redactSqlSecrets(nestedQuote, 'sqlserver')).not.toContain('super-secret');
+    expect(redactSqlSecretsOnAnyEngine(nestedQuote)).not.toContain('super-secret');
+
+    const nestedParen = "UPDATE users SET api_key = md5(/* a /* b */ ) */ 'super-secret')";
+    expect(redactSqlSecrets(nestedParen, 'sqlserver')).not.toContain('super-secret');
+    expect(redactSqlSecretsOnAnyEngine(nestedParen)).not.toContain('super-secret');
+  });
+
+  it.each([
+    [
+      `UPDATE users SET api_key = "pgcrypto"."digest"('super-secret', 'sha256'), name = 'alice'`,
+      `UPDATE users SET api_key = "pgcrypto"."digest"('•••', '•••'), name = 'alice'`,
+    ],
+    [
+      "UPDATE users SET api_key = `md5`('super-secret'), name = 'alice'",
+      "UPDATE users SET api_key = `md5`('•••'), name = 'alice'",
+    ],
+    [
+      "UPDATE users SET api_key = [dbo].[hash_secret]('super-secret'), name = 'alice'",
+      "UPDATE users SET api_key = [dbo].[hash_secret]('•••'), name = 'alice'",
+    ],
+    [
+      "UPDATE users SET api_key = mydb.pgcrypto.digest('super-secret', 'sha256'), name = 'alice'",
+      "UPDATE users SET api_key = mydb.pgcrypto.digest('•••', '•••'), name = 'alice'",
+    ],
+    [
+      "UPDATE users SET api_key = md5 ('super-secret'), name = 'alice'",
+      "UPDATE users SET api_key = md5 ('•••'), name = 'alice'",
+    ],
+  ])('masks literals inside quoted, bracketed, 3-part and spaced function calls: %j', (sql, expected) => {
+    for (const engine of allEngines) {
+      expect(redactSqlSecrets(sql, engine), String(engine)).toBe(expected);
+    }
+    expect(redactSqlSecretsOnAnyEngine(sql)).toBe(expected);
+  });
+
+  it.each([
+    'SELECT * FROM t WHERE refresh_token = $1',
+    'SELECT * FROM s JOIN t ON s.refresh_token = t.refresh_token',
+    'UPDATE users SET hashed_password = NULL WHERE id = 1',
+    'UPDATE users SET my_secret = gen_random_uuid() WHERE id = 1',
+    'UPDATE users SET api_key = gen_random_uuid () WHERE id = 1',
+    'SELECT * FROM t WHERE token = $1::text',
+    'SELECT * FROM t WHERE token = t.token::text',
+    'SELECT * FROM t WHERE token = NULL::text',
+    'UPDATE users SET token = lower(t.token)',
+    'UPDATE users SET token = gen_random_bytes(32)',
+    'SELECT * FROM t WHERE token = CAST($1 AS uuid)',
+    'SELECT * FROM t WHERE token = (t.token)',
+    'SELECT * FROM t WHERE token = ?1',
+    'SELECT * FROM t WHERE token = :1',
+    'SELECT * FROM t WHERE token = public."t".token',
+    'SELECT * FROM t WHERE token = public.`t`.token',
+    'SELECT * FROM t WHERE token = "db".s.token',
+    'SELECT * FROM t WHERE token = public.t."token"',
+    'SELECT * FROM t WHERE token = t.md5_hash',
+    'SELECT * FROM t WHERE token = t.passwordResetTokenHash',
+  ])('preserves snake_case columns, casts, numbered binds, spaced calls, and mixed 3-part chains: %j', (sql) => {
+    for (const engine of allEngines) {
+      expect(redactSqlSecrets(sql, engine), String(engine)).toBe(sql);
+    }
+    expect(redactSqlSecretsOnAnyEngine(sql)).toBe(sql);
+  });
+
+  it('preserves quoted qualifier before secret column assignment', () => {
+    const sql = `SELECT * FROM t WHERE "s".token='super-secret'`;
+    const expected = `SELECT * FROM t WHERE "s".token='•••'`;
+    for (const engine of allEngines) {
+      expect(redactSqlSecrets(sql, engine), String(engine)).toBe(expected);
+    }
+    expect(redactSqlSecretsOnAnyEngine(sql)).toBe(expected);
+  });
+
+  it.each([
+    ["UPDATE users SET password = ('super-secret')", 'super-secret'],
+    ['UPDATE users SET password = md5($$super-secret$$)', 'super-secret'],
+    ['UPDATE users SET token = md5(sk_live_abc)', 'sk_live_abc'],
+    ['UPDATE users SET password = md5(918273645)', '918273645'],
+    ['UPDATE users SET password = md5(0xDEADBEEF)', 'DEADBEEF'],
+    ["UPDATE users SET password = crypt(hunter2, gen_salt('bf'))", 'hunter2'],
+    ['UPDATE users SET password = $1234567', '1234567'],
+    ['UPDATE users SET token = a1b2c3(t.x)', 'a1b2c3'],
+    ['UPDATE users SET password = p(a(b))w0rd', 'w0rd'],
+    ['UPDATE users SET password = p(a,b)w0rd', 'w0rd'],
+    ["SELECT * FROM t WHERE token = /* c */ 'super-secret'", 'super-secret'],
+    ["SELECT * FROM t WHERE token = -- c\n 'super-secret'", 'super-secret'],
+    [`SELECT * FROM t WHERE token = /* ${'c'.repeat(400)} */ 'super-secret'`, 'super-secret'],
+    ["UPDATE users SET api_key = /* c */ md5('super-secret')", 'super-secret'],
+    ["UPDATE users SET api_key = app2024.encrypt('super-secret')", 'super-secret'],
+    ['SELECT * FROM t WHERE password = p(ass)w0rd', 'w0rd'],
+    ['SELECT * FROM t WHERE password = pass(word)123', '123'],
+    ['SELECT * FROM t WHERE (password = p(ass)w0rd)', 'w0rd'],
+    ['SELECT * FROM t WHERE token = a.b (x)123', 'a.b'],
+    ['SELECT * FROM t WHERE token = a.b (unclosed', 'a.b'],
+    ['SELECT * FROM t WHERE token = AKIA_KEY.token', 'AKIA_KEY'],
+    ['SELECT * FROM t WHERE token = SK_LIVE.token', 'SK_LIVE'],
+    ['SELECT * FROM t WHERE token = GHP_SECRET.token', 'GHP_SECRET'],
+    ['SELECT * FROM t WHERE token = XOXB_SECRET.token', 'XOXB_SECRET'],
+    ['SELECT * FROM t WHERE token = secret::text', 'secret'],
+    ['SELECT * FROM t WHERE token = t.token||supersecret', 'supersecret'],
+    ['https://h/f.csv?a=1&user_token=abc.def', 'abc.def'],
+  ])('fails closed on adversarial pattern %j across every engine', (sql, leaked) => {
+    for (const engine of allEngines) {
+      expect(redactSqlSecrets(sql, engine), String(engine)).not.toContain(leaked);
+    }
+    expect(redactSqlSecretsOnAnyEngine(sql)).not.toContain(leaked);
+  });
+
+  it.each([
+    'SET password = "foo\\"a"."supersecret"',
+    'SET password = "foo""a"."supersecret"',
+  ])('does not leak escaped-quote chained strings on MySQL or any-engine: %j', (sql) => {
+    expect(redactSqlSecrets(sql, 'mysql')).not.toContain('supersecret');
+    expect(redactSqlSecretsOnAnyEngine(sql)).not.toContain('supersecret');
+  });
+
+  it.each([
+    "SELECT * FROM visits WHERE session_date = date_trunc('day', now())",
+    "SELECT * FROM e WHERE session_id = (SELECT id FROM sessions WHERE status = 'active' LIMIT 1)",
+    "SELECT * FROM t WHERE token_type = lower('BEARER')",
+    "SELECT * FROM t WHERE session_path = concat('C:\\', a) AND status = 'live'",
+    "SELECT * FROM t WHERE user_auth = lower(d #>> '{a}'); SELECT 'keep'",
+  ])('leaves calls on columns that are not a credential intact: %j', (sql) => {
+    for (const engine of allEngines) expect(redactSqlSecrets(sql, engine), String(engine)).toBe(sql);
+    expect(redactSqlSecretsOnAnyEngine(sql)).toBe(sql);
+  });
+
+  it.each([
+    ["UPDATE users SET api_key = t.salt || 'hunter2'", "UPDATE users SET api_key = ••• || 'hunter2'"],
+    ["UPDATE users SET api_key = t.salt + 'hunter2'", "UPDATE users SET api_key = ••• + 'hunter2'"],
+    ["UPDATE users SET api_key = lower(t.salt) || 'hunter2'", "UPDATE users SET api_key = •••) || 'hunter2'"],
+  ])('still changes a value built by concatenation, so export checks flag it: %j', (sql, expected) => {
+    for (const engine of allEngines) expect(redactSqlSecrets(sql, engine), String(engine)).toBe(expected);
+    expect(redactSqlSecretsOnAnyEngine(sql)).toBe(expected);
+  });
+
+  it('keeps a lone bracketed name only where brackets quote a name', () => {
+    for (const engine of ['sqlserver', 'sqlite', 'libsql', 'd1'] as const) {
+      expect(redactSqlSecrets('SELECT * FROM s WHERE token = [col]', engine), engine).toBe('SELECT * FROM s WHERE token = [col]');
+      expect(redactSqlSecrets("UPDATE s SET token = [md5] ('x')", engine), engine).toBe("UPDATE s SET token = [md5] ('•••')");
+    }
+    for (const sql of ['UPDATE s SET password = [hunter2]', 'UPDATE s SET password = md5([hunter2])']) {
+      for (const engine of ['postgres', 'duckdb', 'mysql', 'clickhouse', undefined] as const) {
+        expect(redactSqlSecrets(sql, engine), String(engine)).not.toContain('hunter2');
+      }
+      expect(redactSqlSecretsOnAnyEngine(sql)).not.toContain('hunter2');
+    }
+  });
+
+  it('does not take code after a comment for a call named in it', () => {
+    const sql = "-- token = x\n(SELECT 'keep')";
+    for (const engine of allEngines) expect(redactSqlSecrets(sql, engine), String(engine)).toBe("-- token = •••\n(SELECT 'keep')");
+  });
+
+  it('keeps the code after a call whose string one reading leaves open', () => {
+    const sql = "SELECT * FROM t WHERE api_key = md5('it\\'s') AND status = 'live'";
+    expect(redactSqlSecrets(sql, 'mysql')).toContain("AND status = 'live'");
+    expect(redactSqlSecretsOnAnyEngine(sql)).toContain("AND status = 'live'");
+  });
+
+  it('handles deeply nested credential calls without quadratic slowdown', () => {
+    const start = Date.now();
+    redactSqlSecrets('token=a('.repeat(5000) + ')'.repeat(5000), 'postgres');
+    expect(Date.now() - start).toBeLessThan(2000);
+  });
+
+  it('handles many unclosed parentheses in linear time without quadratic slowdown', () => {
+    const sql = `${'SELECT * FROM t WHERE token = fn('.repeat(2000)}`;
+    const start = Date.now();
+    const masked = redactSqlSecrets(sql, 'postgres');
+    expect(Date.now() - start).toBeLessThan(2000);
+    expect(masked).not.toContain('fn(');
+  });
+});

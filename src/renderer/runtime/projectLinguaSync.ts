@@ -10,7 +10,7 @@ import {
   projectSqlFingerprint,
   redactUrlSecretsForShare,
   serializeProjectHttpRequest,
-  matchesProjectSqlFingerprint,
+  matchesOlderProjectSqlFingerprint,
   serializeProjectSqlQuery,
 } from '../../shared/projectLinguaSync';
 import { createBlankSqlQuery } from '../../shared/sqlWorkspace';
@@ -417,6 +417,8 @@ export async function exportSqlToProjectLingua(): Promise<ProjectLinguaSyncResul
   }
 }
 
+const maskCount = (sql: string) => sql.split('•••').length;
+
 /** Import Git-tracked `.lingua/sql/*.sql` queries from the open project into the SQL workspace. */
 export async function importSqlFromProjectLingua(): Promise<ProjectLinguaSyncResult> {
   const active = getActiveProjectIdentity();
@@ -484,11 +486,13 @@ export async function importSqlFromProjectLingua(): Promise<ProjectLinguaSyncRes
     if (linked) {
       const localHash = projectSqlFingerprint(linked);
       const recorded = linked.projectSourceHash;
+      const unedited = !recorded || matchesOlderProjectSqlFingerprint(linked, recorded);
+      // A file that brings back code an older mask took out of the local query counts as changed.
+      const restoresCode = unedited && recorded !== diskHash && maskCount(linked.query) > maskCount(parsed.sql);
       // An unchanged file keeps its record, so a local edit that masking hides stays an edit.
-      if (recorded && matchesProjectSqlFingerprint(onDisk, recorded)) {
+      if (recorded && !restoresCode && matchesOlderProjectSqlFingerprint(onDisk, recorded)) {
         continue;
       }
-      const unedited = !recorded || matchesProjectSqlFingerprint(linked, recorded);
       if (diskHash === localHash) {
         // Equal only once masked is not enough to record an edited query as current.
         if (recorded !== diskHash && (unedited || linked.query.trim() === parsed.sql.trim())) {
