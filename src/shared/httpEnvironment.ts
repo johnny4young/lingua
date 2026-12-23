@@ -39,9 +39,11 @@ import type {
   HttpRequestV1,
   HttpResponseV1,
 } from './httpWorkspaceSchema';
+import { looksSecret, looksSecretValue } from './httpFormSecrets';
 import { parseEnvVariables } from './httpWorkspacePersistence';
 
 export { parseEnvVariables };
+export { looksSecret, looksSecretValue };
 
 /**
  * One variable binding in an environment.
@@ -73,34 +75,6 @@ export interface HttpEnvVariableV1 {
   secret: boolean;
 }
 
-/**
- * case-insensitive heuristic for "this key looks like a
- * secret". Matches a `_TOKEN` / `_KEY` / `_SECRET` suffix, the whole-word
- * `PASSWORD` / `TOKEN` / `KEY` / `SECRET`, or a `PASSWORD` substring (so
- * `DB_PASSWORD`, `apiPassword`, `MY_API_TOKEN`, `STRIPE_SECRET_KEY`, a bare
- * `password` / `token` all match). Drives the manager's secret-by-default
- * suggestion ONLY — it never forces `secret` on a row the user explicitly
- * unset (that policy lives in the manager, not here). Pure + exported so it
- * is unit-testable.
- *
- * Deliberately conservative on false positives: `host`, `name`, `url`,
- * `base`, `path`, `id` do NOT match.
- */
-export function looksSecret(key: string): boolean {
-  if (typeof key !== 'string' || key.length === 0) return false;
-  // Normalise camelCase → snake so `apiKey` / `clientSecret` expose the
-  // trailing word boundary that `API_KEY` / `CLIENT_SECRET` already have.
-  const normalised = key.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase();
-  // `(^|[^A-Z0-9])` anchors the trailing word so `HOST_KEY` / `API_TOKEN` /
-  // `API_KEY` / bare `KEY` / `TOKEN` match while `MONKEY` / `BROKER`
-  // (KEY/KER inside a word) do not. A PASSWORD substring matches anywhere —
-  // a password rarely belongs on a non-secret token.
-  return (
-    /(^|[^A-Z0-9])(TOKEN|KEY|APIKEY|SECRET|PASSWORD|JWT|BEARER|AUTH|COOKIE|SESSION|SESSION_ID|SID|CSRF|XSRF)$/.test(normalised) ||
-    normalised.includes('PASSWORD')
-  );
-}
-
 /** The text with every secret value replaced by the redaction sentinel. */
 export function maskSecretValuesInText(input: string, secretValues: readonly string[]): string {
   let out = input;
@@ -118,11 +92,6 @@ export function collectSecretKeys(env: HttpEnvironmentV1 | null): Set<string> {
     if (variable.secret) keys.add(variable.key);
   }
   return keys;
-}
-
-/** A value shaped like a JSON Web Token is a credential whatever its name. */
-export function looksSecretValue(value: string): boolean {
-  return /^eyJ[\w-]+\.[\w-]+\.[\w-]*$/.test(value);
 }
 
 /**

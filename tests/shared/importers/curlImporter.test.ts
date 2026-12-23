@@ -13,7 +13,10 @@ import {
   tryParseCurl,
   type CurlImporterPreview,
 } from '../../../src/shared/importers/curlImporter';
-import { redactHttpBodyForShare } from '../../../src/shared/projectLinguaSync';
+import {
+  detectProjectHttpSecretLiterals,
+  redactHttpBodyForShare,
+} from '../../../src/shared/projectLinguaSync';
 import { SHARED_CURL_PARITY_CASES } from '../../__fixtures__/curlCases';
 
 function expectPreview(
@@ -326,9 +329,41 @@ describe('unified cURL parity & HTTP mapper contracts', () => {
     expect(tryParseCurl(`curl ${flags} https://a.b`)?.body?.kind).toBe(kind);
   });
 
-  it('redacts a pasted client_secret when the request is written to the project', () => {
-    const parsed = tryParseCurl("curl -d 'client_secret=zzz&&remember&' https://a.b/token");
-    expect(redactHttpBodyForShare(parsed!.body!)?.content).toBe('client_secret=&remember=');
+  it.each([
+    ["-d 'client_secret=zzz&&remember&'", 'client_secret=&remember='],
+    // Not forms: kept byte for byte.
+    ["--data-binary 'cpu,host=a value=1 1434'", 'cpu,host=a value=1 1434'],
+    ['-d YWJj/ZGVm+g==', 'YWJj/ZGVm+g=='],
+    // Tokens under a harmless or missing name.
+    ["-d 'a=1&note=Bearer abcdefgh12&password=x'", 'a=1&note=&password='],
+    ['-d a=1 -d note=Bearer+abcdefgh12', 'a=1&note='],
+    ['-d a=1 -d note=x%20eyJhbGciOiJI.eyJzdWIiOi.c2lnbmF0dXI', 'a=1&note=x+'],
+    ['-d eyJhbGciOiJI.eyJzdWIiOi.c2lnbmF0dXI -d password=x', 'password='],
+  ])('writes %s to the project as %s', (flags, written) => {
+    const parsed = tryParseCurl(`curl ${flags} https://a.b/token`);
+    expect(redactHttpBodyForShare(parsed!.body!)?.content).toBe(written);
+  });
+
+  it('reports a token under a harmless form field when checking a project file', () => {
+    const body = { kind: 'form', content: 'a=1&note=Bearer abcdefgh12' };
+    expect(detectProjectHttpSecretLiterals(JSON.stringify({ body }))).toContain(
+      'body contains a literal secret or token'
+    );
+  });
+
+  it('refuses uploads and multipart forms, whose body would be lost', () => {
+    const upload = 'curl -T report.csv https://a.b';
+    expect(tryParseCurl(upload)).toBeNull();
+    expect(expectPreview(upload).preview).toMatchObject({
+      original: { method: 'PUT', url: 'https://a.b' },
+      warnings: ['curl-data-binary-file'],
+    });
+    const form = 'curl -F a=1 https://a.b';
+    expect(tryParseCurl(form)).toBeNull();
+    expect(expectPreview(form).preview).toMatchObject({
+      original: { method: 'POST' },
+      warnings: ['curl-multipart-form'],
+    });
   });
 
   it.each([
@@ -365,6 +400,19 @@ describe('unified cURL parity & HTTP mapper contracts', () => {
     expect(tryParseCurl('curl --new-flag sekret')).toBeNull();
   });
 
+  it.each([
+    ['curl -H “X-Api-Key: sekret” https://a.b', 'https://a.b'],
+    ['curl -u $(cat user.txt) https://a.b', 'https://a.b'],
+    ['curl <body.json {{baseUrl}}/x', '{{baseUrl}}/x'],
+    ['curl api:8080/x https://a.b', 'api:8080/x'],
+    ['curl api.example.com https://a.b', 'api.example.com'],
+  ])('lets a certain URL replace only a stray first word: %s', (source, url) => {
+    expect(buildHttpRequestFromCurl(source)).toMatchObject({
+      request: { url },
+      droppedFlags: expect.arrayContaining(['--url']),
+    });
+  });
+
   it('previews no partial body next to a file body', () => {
     const { preview } = expectPreview('curl -X DELETE -d scope=all -d @ids.txt https://a.b');
     expect(preview.original.body).toBeUndefined();
@@ -379,6 +427,11 @@ describe('unified cURL parity & HTTP mapper contracts', () => {
   it('flags a body over the stored-request cap', () => {
     const source = `curl -d '${'x'.repeat(1_048_577)}' https://a.b`;
     expect(buildHttpRequestFromCurl(source)).toMatchObject({ bodyTooLarge: true });
+    expect(curlImporterAdapter.preview(source)).toEqual({
+      ok: false,
+      reason: 'unsupported-feature',
+      detail: 'oversized',
+    });
   });
 
   it('falls back to HEAD/POST/GET for non-standard -X methods while keeping valid HTTP_METHODS', () => {
@@ -417,7 +470,7 @@ describe('unified cURL parity & HTTP mapper contracts', () => {
 
   it('sanitizes droppedFlags so attached secrets and option values never leak', () => {
     const built = buildHttpRequestFromCurl(
-      'curl --oauth2-bearer=SUPER_SECRET -u alice:hunter2 -b session=tok -o/tmp/out -Ffile=@a https://api.example.com'
+      'curl --oauth2-bearer=SUPER_SECRET -u alice:hunter2 -b session=tok -o/tmp/out https://api.example.com'
     );
     expect(built.ok).toBe(true);
     if (!built.ok) return;
@@ -425,7 +478,6 @@ describe('unified cURL parity & HTTP mapper contracts', () => {
     expect(built.droppedFlags).toEqual([
       '--oauth2-bearer',
       '-o',
-      '-F',
       '-u',
       '-b',
     ]);

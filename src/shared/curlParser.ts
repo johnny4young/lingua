@@ -480,17 +480,29 @@ export function parseCurlCore(
   let afterDoubleDash = false;
 
   const recordIgnoredFlag = (flagName: string) => {
-    if (flagName === '-T' || flagName === '--upload-file') hasUploadFlag = true;
-    if (LOSSY_WARNING_BY_FLAG[flagName] === 'curl-multipart-form') hasFormFlag = true;
+    if (flagName === '-T' || flagName === '--upload-file') {
+      hasUploadFlag = true;
+      recordFileBodyFlag(flagName);
+      return;
+    }
+    if (LOSSY_WARNING_BY_FLAG[flagName] === 'curl-multipart-form') {
+      hasFormFlag = true;
+      recordFileBodyFlag(flagName, 'curl-multipart-form');
+      return;
+    }
     addUnique(ignoredFlags, ignoredFlagSet, flagName);
     warnings.push(`Unknown flag ignored: ${flagName}`);
     const lossy = LOSSY_WARNING_BY_FLAG[flagName] ?? 'curl-other-flag';
     addUnique(lossyWarnings, lossyWarningSet, lossy);
   };
 
-  const recordFileBodyFlag = (flagName: string) => {
+  /** The body cannot be carried over, so sending the request would send nothing. */
+  const recordFileBodyFlag = (
+    flagName: string,
+    lossy: ImporterLossyWarning = 'curl-data-binary-file'
+  ) => {
     addUnique(fileBodyFlags, fileBodyFlagSet, flagName);
-    addUnique(lossyWarnings, lossyWarningSet, 'curl-data-binary-file');
+    addUnique(lossyWarnings, lossyWarningSet, lossy);
   };
 
   const addHeader = (flagName: string, raw: string) => {
@@ -528,6 +540,8 @@ export function parseCurlCore(
       addUnique(ignoredFlags, ignoredFlagSet, '--url');
       addUnique(lossyWarnings, lossyWarningSet, 'curl-other-flag');
       warnings.push('Additional URL ignored');
+      // Typographic quotes and `$(...)` leave stray words, maybe secrets, before the URL.
+      if (!looksLikeUrl(url) && SURE_URL.test(candidate)) url = candidate;
     }
   };
 

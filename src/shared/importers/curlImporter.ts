@@ -7,6 +7,7 @@
  */
 
 import { parseCurlCore } from '../curlParser';
+import { isSecretFormField } from '../httpFormSecrets';
 import { isBaselineSensitiveHttpHeader } from '../httpSensitiveHeaders';
 import {
   HTTP_METHODS,
@@ -90,10 +91,17 @@ function looksLikeJsonBody(content: string): boolean {
   }
 }
 
-/** One `name=value` pair is enough: a stray `&` or bare name must not hide a secret. */
+/**
+ * Project sync blanks secrets in a `form` body but also re-encodes it, so only
+ * a body that holds a secret field, or that re-encoding keeps intact, is one.
+ */
 function looksLikeFormBody(content: string): boolean {
-  if (content.trimStart().startsWith('<')) return false;
-  return content.split('&').some((pair) => /^\s*[^\s=<>{}"']+=/.test(pair));
+  if (!content.includes('=') || content.trimStart().startsWith('<')) return false;
+  const params = new URLSearchParams(content);
+  for (const [key, value] of params) {
+    if (/^\s*[^\s,<>{}"']+$/.test(key) && isSecretFormField(key, value)) return true;
+  }
+  return params.toString() === content.replace(/%20/g, '+');
 }
 
 /**
@@ -217,6 +225,9 @@ function previewCurl(
   const result = buildHttpRequestFromCurl(source);
   if (!result.ok) {
     return { ok: false, reason: result.reason };
+  }
+  if (result.bodyTooLarge) {
+    return { ok: false, reason: 'unsupported-feature', detail: 'oversized' };
   }
   const parsed = result.request;
   const warnings = [...result.lossyWarnings];

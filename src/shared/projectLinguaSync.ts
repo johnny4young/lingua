@@ -9,6 +9,7 @@ import {
 } from './httpWorkspaceSchema';
 import { parseHttpRequest } from './httpWorkspacePersistence';
 import { looksSecret, looksSecretValue } from './httpEnvironment';
+import { isSecretFormField, SENSITIVE_NAME_PATTERN } from './httpFormSecrets';
 import { redactSqlSecretsOnAnyEngine } from './sqlStatements';
 import { isSensitiveQueryParamKey } from './sensitiveQueryParam';
 import { MAX_QUERY_BYTES, type SqlQueryV1 } from './sqlWorkspace';
@@ -16,7 +17,6 @@ import { MAX_QUERY_BYTES, type SqlQueryV1 } from './sqlWorkspace';
 export const PROJECT_LINGUA_HTTP_DIR = '.lingua/http';
 export const PROJECT_LINGUA_SQL_DIR = '.lingua/sql';
 
-const SENSITIVE_HEADER_PATTERN = /(authorization|cookie|token|secret|api[-_]?key|password|passwd|credential|csrf|xsrf|session)/i;
 const BEARER_OR_JWT_IN_TEXT = /\b(Bearer\s+[A-Za-z0-9._~+/=-]{8,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b/g;
 
 const ALLOWED_METHODS = new Set<HttpMethod>([
@@ -53,7 +53,7 @@ export interface ParsedProjectSqlFile {
 }
 
 export function isSensitiveHttpHeaderName(name: string): boolean {
-  return SENSITIVE_HEADER_PATTERN.test(name.trim());
+  return SENSITIVE_NAME_PATTERN.test(name.trim());
 }
 
 /** Query parameter names whose values must never leave the machine (URL params, queryParams, form bodies). */
@@ -112,7 +112,7 @@ function redactJsonValue(value: unknown, depth = 0): unknown {
     const out: Record<string, unknown> = {};
     for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
       if (
-        (isSensitiveQueryParamName(key) || SENSITIVE_HEADER_PATTERN.test(key)) &&
+        (isSensitiveQueryParamName(key) || SENSITIVE_NAME_PATTERN.test(key)) &&
         typeof entry === 'string'
       ) {
         out[key] = '';
@@ -141,14 +141,14 @@ export function redactHttpBodyForShare(body: HttpRequestBody | undefined): HttpR
   }
 
   if (body.kind === 'form') {
-    const params = new URLSearchParams(content);
+    // Tokens are masked before and after decoding: `+` and `%20` hide them from one or the other.
+    const params = new URLSearchParams(content.replace(BEARER_OR_JWT_IN_TEXT, ''));
     const out = new URLSearchParams();
     for (const [key, value] of params.entries()) {
-      const secret =
-        isSensitiveQueryParamName(key) ||
-        SENSITIVE_HEADER_PATTERN.test(key) ||
-        looksSecretValue(value);
-      out.append(key, secret ? '' : value);
+      out.append(
+        key.replace(BEARER_OR_JWT_IN_TEXT, ''),
+        isSecretFormField(key, value) ? '' : value.replace(BEARER_OR_JWT_IN_TEXT, '')
+      );
     }
     return { kind: 'form', content: out.toString() };
   }
@@ -624,6 +624,7 @@ function bodyContainsLiteralSecret(body: HttpRequestBody): boolean {
     }
   }
   if (body.kind === 'form') {
+    if (content.search(BEARER_OR_JWT_IN_TEXT) !== -1) return true;
     for (const pair of content.split('&')) {
       const eq = pair.indexOf('=');
       if (eq === -1) continue;

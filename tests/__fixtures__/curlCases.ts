@@ -248,14 +248,6 @@ export const SHARED_CURL_PARITY_CASES: readonly SharedCurlParityCase[] = [
     expectedBody: 'q=%EF%BF%BD',
   },
   {
-    label: '-F implies POST',
-    input: 'curl -F a=1 https://a.b',
-    expectedUrl: 'https://a.b',
-    expectedMethod: 'POST',
-    expectedBody: null,
-    expectedDroppedFlags: ['-F'],
-  },
-  {
     label: '--location-trusted follows redirects and is reported',
     input: 'curl --location-trusted https://a.b',
     expectedUrl: 'https://a.b',

@@ -429,6 +429,12 @@ describe('parseCurlCommand — unified parity & edge cases', () => {
       ok: false,
       errorKey: 'utilities.tool.curlToCode.error.fileBodyUnsupported',
     });
+    for (const flag of ['-T report.csv', '-F a=1']) {
+      expect(parseCurlCommand(`curl ${flag} https://a.b`)).toMatchObject({
+        ok: false,
+        errorKey: 'utilities.tool.curlToCode.error.fileBodyUnsupported',
+      });
+    }
     expect(parseCurlCommand('curl --json @body.json https://a.b')).toMatchObject({
       ok: false,
       errorKey: 'utilities.tool.curlToCode.error.fileBodyUnsupported',

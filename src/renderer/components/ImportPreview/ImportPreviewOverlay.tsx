@@ -399,7 +399,9 @@ export function ImportPreviewOverlay({ onClose }: ImportPreviewOverlayProps) {
                 ? `importPreview.reject.bruno.${state.rejectDetail}`
                 : importerId === 'playground-url'
                   ? `importPreview.reject.playground.${state.rejectDetail}`
-                  : null
+                  : importerId === 'curl-http' && state.rejectDetail === 'oversized'
+                    ? 'httpWorkspace.editor.body.tooLarge'
+                    : null
       : null;
 
   return (
