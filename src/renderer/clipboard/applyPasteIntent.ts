@@ -112,14 +112,7 @@ function applyCapsule(source: string, ctx: ApplyPasteContext): boolean {
 
 async function applyCurl(source: string, ctx: ApplyPasteContext): Promise<boolean> {
   const parsed = buildHttpRequestFromCurl(source);
-  if (!parsed.ok) return false;
-  if (parsed.fileBodyRejected) {
-    useUIStore.getState().pushStatusNotice({
-      tone: 'warning',
-      messageKey: 'httpWorkspace.curlImport.fileBodyUnsupported',
-    });
-    return false;
-  }
+  if (!parsed.ok || parsed.fileBodyRejected) return false;
   const { request: parsedRequest, droppedFlags } = parsed;
   const id = crypto.randomUUID();
   const request: HttpRequestV1 = {

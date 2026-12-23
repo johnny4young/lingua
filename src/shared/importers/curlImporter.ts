@@ -65,16 +65,8 @@ export type HttpCurlBuildResult =
 
 const REDACTED_PLACEHOLDER = '<redacted>';
 
-const FILE_BODY_REJECT_FLAGS = new Set([
-  '-d',
-  '--data',
-  '--data-ascii',
-  '--data-urlencode',
-  '--json',
-]);
-
 function isHttpMethod(value: string): value is HttpMethod {
-  return (HTTP_METHODS as readonly string[]).includes(value.toUpperCase());
+  return (HTTP_METHODS as readonly string[]).includes(value);
 }
 
 function findHeaderValue(
@@ -96,6 +88,11 @@ function looksLikeJsonBody(content: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** `name=value` pairs, as opposed to raw text or XML sent with a `-d` flag. */
+function looksLikeFormBody(content: string): boolean {
+  return content.split('&').every((pair) => /^[^\s=<>{}"']+=/.test(pair));
 }
 
 /**
@@ -148,7 +145,11 @@ export function buildHttpRequestFromCurl(source: string): HttpCurlBuildResult {
         });
       }
     } else {
-      body = { kind: 'text', content: command.body };
+      // Project sync redacts secret fields only in `form` bodies.
+      const isForm =
+        explicitContentType?.toLowerCase().includes('x-www-form-urlencoded') ??
+        looksLikeFormBody(command.body);
+      body = { kind: isForm ? 'form' : 'text', content: command.body };
       // Match cURL's default media type for inline data flags so the client does not send text/plain.
       if (explicitContentType === undefined) {
         headers.push({
@@ -161,30 +162,14 @@ export function buildHttpRequestFromCurl(source: string): HttpCurlBuildResult {
   }
 
   const method: HttpMethod = isHttpMethod(command.method)
-    ? (command.method.toUpperCase() as HttpMethod)
-    : command.isHeadRequest
-      ? 'HEAD'
-      : command.body !== null || command.hasDataFlag
-        ? 'POST'
-        : 'GET';
+    ? command.method
+    : (command.impliedMethod as HttpMethod);
 
-  const droppedFlags: string[] = [];
-  const seenDropped = new Set<string>();
-  for (const flag of [
+  const droppedFlags = [
     ...command.ignoredFlags,
     ...command.basicAuthFlags,
     ...command.cookieFlags,
-    ...command.fileBodyFlags,
-  ]) {
-    if (!seenDropped.has(flag)) {
-      seenDropped.add(flag);
-      droppedFlags.push(flag);
-    }
-  }
-
-  const fileBodyRejected = command.fileBodyFlags.some((flag) =>
-    FILE_BODY_REJECT_FLAGS.has(flag)
-  );
+  ];
 
   const request: ParsedCurl = {
     method,
@@ -196,9 +181,9 @@ export function buildHttpRequestFromCurl(source: string): HttpCurlBuildResult {
   return {
     ok: true,
     request,
-    droppedFlags: Object.freeze(droppedFlags),
+    droppedFlags,
     lossyWarnings: command.lossyWarnings,
-    fileBodyRejected,
+    fileBodyRejected: command.fileBodyFlags.length > 0,
   };
 }
 

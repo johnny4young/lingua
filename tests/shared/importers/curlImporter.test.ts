@@ -13,6 +13,7 @@ import {
   tryParseCurl,
   type CurlImporterPreview,
 } from '../../../src/shared/importers/curlImporter';
+import { redactHttpBodyForShare } from '../../../src/shared/projectLinguaSync';
 import { SHARED_CURL_PARITY_CASES } from '../../__fixtures__/curlCases';
 
 function expectPreview(
@@ -294,34 +295,52 @@ describe('unified cURL parity & HTTP mapper contracts', () => {
     expect(preview.original.method).toBe(testCase.expectedMethod);
   });
 
-  it('returns preview ok: true with POST, empty body, and curl-data-binary-file for -d @body.json', () => {
-    const { preview } = expectPreview('curl -d @body.json https://api.example.com/items');
+  it.each([
+    '-d @body.json',
+    '--data-binary @payload.bin',
+    '--data-urlencode @body.txt',
+    '--data-urlencode note@body.txt',
+    '--json @body.json',
+  ])('rejects a file body from %s but keeps the overlay preview with a warning', (flag) => {
+    const source = `curl ${flag} https://api.example.com/items`;
+    const { preview } = expectPreview(source);
     expect(preview.original.method).toBe('POST');
     expect(preview.original.url).toBe('https://api.example.com/items');
     expect(preview.original.body).toBeUndefined();
     expect(preview.warnings).toContain('curl-data-binary-file');
 
-    const built = buildHttpRequestFromCurl('curl -d @body.json https://api.example.com/items');
-    expect(built.ok).toBe(true);
-    if (!built.ok) return;
-    expect(built.fileBodyRejected).toBe(true);
-    expect(built.droppedFlags).toEqual(['-d']);
-    expect(tryParseCurl('curl -d @body.json https://api.example.com/items')).toBeNull();
+    expect(buildHttpRequestFromCurl(source)).toMatchObject({ ok: true, fileBodyRejected: true });
+    expect(tryParseCurl(source)).toBeNull();
   });
 
-  it('sets POST and curl-data-binary-file without fileBodyRejected for --data-binary @payload.bin', () => {
-    const { preview } = expectPreview('curl --data-binary @payload.bin https://api.example.com');
-    expect(preview.original.method).toBe('POST');
-    expect(preview.original.body).toBeUndefined();
-    expect(preview.warnings).toContain('curl-data-binary-file');
+  it.each([
+    ['-d grant_type=cc -d client_secret=zzz', 'form'],
+    ["--data-urlencode 'email=a@b.co'", 'form'],
+    ["-H 'Content-Type: application/x-www-form-urlencoded' -d token", 'form'],
+    ["-H 'Content-Type: text/plain' -d a=1", 'text'],
+    ["-d '<a b=\"1\"/>'", 'text'],
+    ["-d 'a=1&raw'", 'text'],
+  ])('maps %s to a %s body', (flags, kind) => {
+    expect(tryParseCurl(`curl ${flags} https://a.b`)?.body?.kind).toBe(kind);
+  });
 
-    const built = buildHttpRequestFromCurl(
-      'curl --data-binary @payload.bin https://api.example.com'
-    );
-    expect(built.ok).toBe(true);
-    if (!built.ok) return;
-    expect(built.fileBodyRejected).toBe(false);
-    expect(built.droppedFlags).toEqual(['--data-binary']);
+  it('redacts a pasted client_secret when the request is written to the project', () => {
+    const parsed = tryParseCurl('curl -d grant_type=cc -d client_secret=zzz https://a.b/token');
+    expect(redactHttpBodyForShare(parsed!.body!)?.content).toBe('grant_type=cc&client_secret=');
+  });
+
+  it.each([
+    '--dns-servers 1.1.1.1',
+    '--preproxy socks5://proxy.example:1080',
+    '--haproxy-clientip 10.0.0.1',
+    '-P ftp.example.com',
+  ])('does not read the value of %s as the URL', (flag) => {
+    const built = buildHttpRequestFromCurl(`curl ${flag} https://a.b`);
+    expect(built).toMatchObject({
+      ok: true,
+      request: { url: 'https://a.b' },
+      droppedFlags: [flag.split(' ')[0]],
+    });
   });
 
   it('falls back to HEAD/POST/GET for non-standard -X methods while keeping valid HTTP_METHODS', () => {
@@ -334,6 +353,9 @@ describe('unified cURL parity & HTTP mapper contracts', () => {
     );
     expect(withBody.ok).toBe(true);
     if (withBody.ok) expect(withBody.request.method).toBe('POST');
+
+    const withQuery = buildHttpRequestFromCurl('curl -G -X PROPFIND -d a=1 https://a.b');
+    expect(withQuery.ok && withQuery.request.method).toBe('GET');
 
     const withHead = buildHttpRequestFromCurl('curl -I -X PROPFIND https://api.example.com/dav');
     expect(withHead.ok).toBe(true);

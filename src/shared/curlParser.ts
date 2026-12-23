@@ -20,12 +20,12 @@ type CurlBodySource = 'data' | 'json' | 'none';
 interface ParsedCurlCoreCommand {
   readonly url: string;
   readonly method: string;
-  readonly isHeadRequest: boolean;
+  /** The method cURL would use without `-X`. */
+  readonly impliedMethod: string;
   readonly headerList: readonly CurlHeaderEntry[];
   readonly headers: Readonly<Record<string, string>>;
   readonly body: string | null;
   readonly bodySource: CurlBodySource;
-  readonly hasDataFlag: boolean;
   readonly basicAuth: CurlBasicAuth | null;
   readonly basicAuthFlags: readonly string[];
   readonly followRedirects: boolean;
@@ -130,6 +130,11 @@ const SHORT_IGNORED_VALUE_FLAGS = new Set([
   'C',
   'r',
   'z',
+  'P',
+  'Q',
+  't',
+  'y',
+  'Y',
 ]);
 
 const LONG_SUPPORTED_VALUE_FLAGS = new Set([
@@ -192,6 +197,90 @@ const LONG_IGNORED_VALUE_FLAGS = new Set([
   '--max-redirs',
   '--retry-max-time',
   '--aws-sigv4',
+  '--alt-svc',
+  '--capath',
+  '--cert-type',
+  '--ciphers',
+  '--continue-at',
+  '--create-file-mode',
+  '--crlfile',
+  '--curves',
+  '--delegation',
+  '--dns-interface',
+  '--dns-ipv4-addr',
+  '--dns-ipv6-addr',
+  '--dns-servers',
+  '--ech',
+  '--egd-file',
+  '--engine',
+  '--etag-compare',
+  '--etag-save',
+  '--expect100-timeout',
+  '--ftp-account',
+  '--ftp-alternative-to-user',
+  '--ftp-method',
+  '--ftp-port',
+  '--ftp-ssl-ccc-mode',
+  '--happy-eyeballs-timeout-ms',
+  '--haproxy-clientip',
+  '--hostpubmd5',
+  '--hostpubsha256',
+  '--hsts',
+  '--ip-tos',
+  '--ipfs-gateway',
+  '--keepalive-cnt',
+  '--keepalive-time',
+  '--key-type',
+  '--krb',
+  '--libcurl',
+  '--local-port',
+  '--login-options',
+  '--mail-auth',
+  '--mail-from',
+  '--mail-rcpt',
+  '--max-filesize',
+  '--output-dir',
+  '--parallel-max',
+  '--preproxy',
+  '--proto',
+  '--proto-default',
+  '--proto-redir',
+  '--proxy-capath',
+  '--proxy-cert-type',
+  '--proxy-ciphers',
+  '--proxy-crlfile',
+  '--proxy-key-type',
+  '--proxy-pinnedpubkey',
+  '--proxy-service-name',
+  '--proxy-tls13-ciphers',
+  '--proxy-tlsauthtype',
+  '--proxy-tlspassword',
+  '--proxy-tlsuser',
+  '--proxy1.0',
+  '--pubkey',
+  '--quote',
+  '--random-file',
+  '--range',
+  '--rate',
+  '--request-target',
+  '--sasl-authzid',
+  '--service-name',
+  '--socks5-gssapi-service',
+  '--speed-limit',
+  '--speed-time',
+  '--stderr',
+  '--telnet-option',
+  '--tftp-blksize',
+  '--time-cond',
+  '--tls-max',
+  '--tls13-ciphers',
+  '--tlsauthtype',
+  '--tlspassword',
+  '--tlsuser',
+  '--trace-config',
+  '--url-query',
+  '--variable',
+  '--vlan-priority',
 ]);
 
 const LOSSY_WARNING_BY_FLAG: Readonly<Record<string, ImporterLossyWarning>> = {
@@ -248,7 +337,10 @@ function skipLineContinuation(input: string, index: number): number {
   return index + 2;
 }
 
-function decodeAnsiCEscape(input: string, backslashIndex: number): { text: string; nextIndex: number } {
+function decodeAnsiCEscape(
+  input: string,
+  backslashIndex: number
+): { text: string; nextIndex: number } {
   const esc = input[backslashIndex + 1];
   if (esc === undefined) {
     return { text: '\\', nextIndex: backslashIndex + 1 };
@@ -603,7 +695,8 @@ export function parseCurlCore(
     }
     if (flag === '--data-urlencode') {
       hasDataFlag = true;
-      if (value.startsWith('@')) {
+      // `@file` and `name@file` read a file; an `@` after `=` is plain data.
+      if (/^[^=]*@/.test(value)) {
         recordFileBodyFlag(flag);
       } else {
         usedNonJsonDataFlag = true;
@@ -788,15 +881,12 @@ export function parseCurlCore(
   let bodySource: CurlBodySource =
     body === null ? 'none' : usedJsonFlag && !usedNonJsonDataFlag ? 'json' : 'data';
 
-  const method =
-    explicitMethod ??
-    (isHeadRequest
-      ? 'HEAD'
-      : convertBodyToQuery
-        ? 'GET'
-        : body !== null || hasDataFlag
-          ? 'POST'
-          : 'GET');
+  const impliedMethod = isHeadRequest
+    ? 'HEAD'
+    : hasDataFlag && !convertBodyToQuery
+      ? 'POST'
+      : 'GET';
+  const method = explicitMethod ?? impliedMethod;
 
   let effectiveUrl: string = resolvedUrl;
   let effectiveBody = body;
@@ -806,11 +896,7 @@ export function parseCurlCore(
       const base = hashIndex >= 0 ? resolvedUrl.slice(0, hashIndex) : resolvedUrl;
       const hash = hashIndex >= 0 ? resolvedUrl.slice(hashIndex) : '';
       const separator =
-        base.endsWith('?') || base.endsWith('&')
-          ? ''
-          : base.includes('?')
-            ? '&'
-            : '?';
+        base.endsWith('?') || base.endsWith('&') ? '' : base.includes('?') ? '&' : '?';
       effectiveUrl = `${base}${separator}${body}${hash}`;
     }
     effectiveBody = null;
@@ -822,12 +908,11 @@ export function parseCurlCore(
     command: {
       url: effectiveUrl,
       method,
-      isHeadRequest,
+      impliedMethod,
       headerList: Object.freeze([...headerList]),
       headers: Object.freeze({ ...headers }),
       body: effectiveBody,
       bodySource,
-      hasDataFlag,
       basicAuth,
       basicAuthFlags: Object.freeze([...basicAuthFlags]),
       followRedirects,

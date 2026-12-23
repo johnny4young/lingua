@@ -949,12 +949,6 @@ describe('HttpRequestEditor', () => {
         secret: 'a=1',
       },
       {
-        label: '--data-binary @payload.bin',
-        cmd: 'curl --data-binary @payload.bin https://api.example.com/upload',
-        expectedFlag: '--data-binary',
-        secret: 'payload.bin',
-      },
-      {
         label: '--oauth2-bearer=SECRET',
         cmd: 'curl --oauth2-bearer=SECRET https://api.example.com/me',
         expectedFlag: '--oauth2-bearer',
@@ -1012,7 +1006,7 @@ describe('HttpRequestEditor', () => {
         expect.objectContaining({
           method: 'POST',
           url: 'https://auth.example.com/token',
-          body: { kind: 'text', content: 'grant_type=cc&client_id=abc' },
+          body: { kind: 'form', content: 'grant_type=cc&client_id=abc' },
           headers: [
             {
               name: 'Content-Type',

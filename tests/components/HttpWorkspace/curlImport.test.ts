@@ -89,7 +89,7 @@ describe('tryParseCurl', () => {
   it('defaults method to POST when a body is present and no -X given', () => {
     const parsed = tryParseCurl(`curl -d 'raw=text' https://example.com/`);
     expect(parsed?.method).toBe('POST');
-    expect(parsed?.body?.kind).toBe('text');
+    expect(parsed?.body?.kind).toBe('form');
     expect(parsed?.headers).toContainEqual({
       name: 'Content-Type',
       value: 'application/x-www-form-urlencoded',

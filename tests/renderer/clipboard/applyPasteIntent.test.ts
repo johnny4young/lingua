@@ -283,7 +283,7 @@ describe('applyPasteIntent', () => {
     );
   });
 
-  it('rejects -d @body.json with fileBodyUnsupported notice without creating a request or stripping text', async () => {
+  it('leaves the pasted text alone when the body comes from a file', async () => {
     const { ctx, pushEditOperations } = makeCtx();
     const ok = await applyPasteIntent(
       { kind: 'curl', source: 'curl -d @body.json https://api.example.com/items' },
@@ -291,12 +291,7 @@ describe('applyPasteIntent', () => {
     );
     expect(ok).toBe(false);
     expect(spies.createRequest).not.toHaveBeenCalled();
-    expect(spies.openHttp).not.toHaveBeenCalled();
     expect(pushEditOperations).not.toHaveBeenCalled();
-    expect(useUIStore.getState().statusNotice).toMatchObject({
-      tone: 'warning',
-      messageKey: 'httpWorkspace.curlImport.fileBodyUnsupported',
-    });
   });
 
   it.each([
@@ -311,12 +306,6 @@ describe('applyPasteIntent', () => {
       source: 'curl -b a=1 https://api.example.com',
       expectedFlag: '-b',
       secret: 'a=1',
-    },
-    {
-      label: '--data-binary @payload.bin',
-      source: 'curl --data-binary @payload.bin https://api.example.com',
-      expectedFlag: '--data-binary',
-      secret: 'payload.bin',
     },
     {
       label: '--oauth2-bearer=SECRET',

@@ -36,18 +36,16 @@ describe('detectPasteIntent — positive detection', () => {
     expect(intent?.kind).toBe('curl');
   });
 
-  it('detects uppercase CURL, line-continuation, >50 KB, and --data-binary @file cURL commands', () => {
+  it('detects uppercase CURL, line-continuation, and >50 KB cURL commands', () => {
     expect(detectPasteIntent('CURL https://api.example.com/v1/users')?.kind).toBe('curl');
     expect(detectPasteIntent('curl\\\n https://api.example.com/v1/users')?.kind).toBe('curl');
-    expect(detectPasteIntent('curl --data-binary @payload.bin https://api.example.com/up')?.kind).toBe(
-      'curl'
-    );
     const largeCurl = `curl -d '${'a'.repeat(60 * 1024)}' https://api.example.com/large`;
     expect(detectPasteIntent(largeCurl)?.kind).toBe('curl');
   });
 
-  it('does not suggest Smart Paste import for rejected -d @file cURL commands', () => {
+  it('does not suggest Smart Paste import for file-body cURL commands', () => {
     expect(detectPasteIntent('curl -d @body.json https://api.example.com/items')).toBeNull();
+    expect(detectPasteIntent('curl --data-binary @a.bin https://api.example.com/up')).toBeNull();
   });
 
   it('detects a stack trace and parses the first frame', () => {
