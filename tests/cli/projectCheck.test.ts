@@ -174,6 +174,23 @@ describe('lingua project check', () => {
     expect(badVars?.dropped).toEqual(expect.arrayContaining(['headers', 'variables']));
   });
 
+  it('flags secret literals in INSERT VALUES SQL files as warnings', async () => {
+    const dir = await makeProject();
+    await writeFile(
+      path.join(dir, '.lingua', 'sql', 'seed.sql'),
+      "-- lingua-sql-v1\n-- name: Seed\nINSERT INTO users (email, password) VALUES ('a@b.c', 'clave');\n",
+      'utf8'
+    );
+
+    const fake = createFakeIo();
+    const code = await dispatch(['project', 'check', dir, '--json'], fake.io);
+    expect(code).toBe(CLI_EXIT_CODES.ok);
+    const report = JSON.parse(fake.stdout) as ProjectCheckReport;
+    expect(report.ok).toBe(true);
+    expect(report.summary.warnings).toBe(1);
+    expect(report.files[0]?.warnings[0]?.code).toBe('secret-literal');
+  });
+
   it('exits 1 when the target directory does not exist', async () => {
     const fake = createFakeIo();
     const code = await dispatch(
