@@ -272,8 +272,8 @@ export function parseHttpRequest(value: unknown): HttpRequestV1 | null {
   const projectSourcePath =
     typeof value.projectSourcePath === 'string' &&
     value.projectSourcePath.length <= 256 &&
-    /^\.lingua\/http\/[^/\\]+\.json$/u.test(value.projectSourcePath) &&
-    value.projectSourcePath !== '.lingua/http/..json'
+    /^\.lingua\/http\/[^/\\]+\.json$/iu.test(value.projectSourcePath) &&
+    value.projectSourcePath.toLowerCase() !== '.lingua/http/..json'
       ? value.projectSourcePath
       : undefined;
   const projectSourceRoot =
@@ -285,6 +285,10 @@ export function parseHttpRequest(value: unknown): HttpRequestV1 | null {
   const projectSourceHash =
     typeof value.projectSourceHash === 'string' && /^[0-9a-f]{16}$/u.test(value.projectSourceHash)
       ? value.projectSourceHash
+      : undefined;
+  const projectSourceFileHash =
+    typeof value.projectSourceFileHash === 'string' && /^[0-9a-f]{64}$/u.test(value.projectSourceFileHash)
+      ? value.projectSourceFileHash
       : undefined;
   return {
     version: 1,
@@ -306,6 +310,7 @@ export function parseHttpRequest(value: unknown): HttpRequestV1 | null {
     ...(projectSourcePath !== undefined ? { projectSourcePath } : {}),
     ...(projectSourceRoot !== undefined ? { projectSourceRoot } : {}),
     ...(projectSourceHash !== undefined ? { projectSourceHash } : {}),
+    ...(projectSourceFileHash !== undefined ? { projectSourceFileHash } : {}),
     createdAt,
     updatedAt,
   };
