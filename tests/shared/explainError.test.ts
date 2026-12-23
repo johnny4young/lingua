@@ -24,6 +24,10 @@ describe('redactSecretsFromExcerpt', () => {
     expect(redactSecretsFromExcerpt(sql, 'python').code).toContain('hunter2');
   });
 
+  it('masks a value in a comment only some servers read as one', () => {
+    expect(redactSecretsFromExcerpt('SELECT 1 # password = hunter.two', 'sql').code).not.toContain('hunter.two');
+  });
+
   it('reaches the request sent for an error', () => {
     const request = buildExplainErrorRequest({ errorMessage: 'boom', code: "CREATE USER app PASSWORD 'hunter2'", language: 'sql' });
     expect(JSON.stringify(request)).not.toContain('hunter2');

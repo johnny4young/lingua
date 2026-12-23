@@ -18,7 +18,7 @@
  */
 
 import { looksSecret } from '../httpEnvironment';
-import { redactSqlSecrets } from '../sqlStatements';
+import { redactSqlSecretsOnAnyEngine } from '../sqlStatements';
 
 /** Max characters of code context included in the prompt. */
 export const MAX_EXPLAIN_CODE_CHARS = 4000;
@@ -90,7 +90,7 @@ export function redactSecretsFromCode(code: string): RedactionResult {
 
 /** `redactSecretsFromCode`, after SQL's own mask, which reads literals the line-based one cannot. */
 export function redactSecretsFromExcerpt(code: string, language: string): RedactionResult {
-  const masked = language === 'sql' ? redactSqlSecrets(code) : code;
+  const masked = language === 'sql' ? redactSqlSecretsOnAnyEngine(code) : code;
   const result = redactSecretsFromCode(masked);
   return { code: result.code, redactedCount: result.redactedCount + (masked === code ? 0 : 1) };
 }
