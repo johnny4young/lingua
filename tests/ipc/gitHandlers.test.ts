@@ -410,7 +410,9 @@ describe('git IPC approved-scope gate', () => {
           finishC.push(resolve);
         })
     );
+    // Each watch resolves real paths first, so started together they can arrive in either order.
     const firstC = watch(client, repoC);
+    await vi.waitFor(() => expect(finishC).toHaveLength(1));
     const secondC = watch(client, repoC);
     await vi.waitFor(() => expect(finishC).toHaveLength(2));
     const [resolveFirst, resolveSecond] = finishC;
