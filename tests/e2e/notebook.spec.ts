@@ -88,10 +88,9 @@ test.describe('Notebook — cross-cell variable sharing ', () => {
     await page.keyboard.press('ControlOrMeta+Alt+N');
     await expect(page.getByTestId('notebook-view')).toBeVisible();
 
-    // Cell 1 — a destructuring declaration (the case the column-zero
-    // regex could not capture and the AST rewriter now handles).
+    // Cell 1 — a destructuring declaration, reassigned before the cell ends.
     const firstRow = page.getByTestId('notebook-code-cell-row').first();
-    await editCell(page, firstRow, 'const { shared } = { shared: 42 };');
+    await editCell(page, firstRow, 'let { shared } = { shared: 40 };\nshared += 2;');
     await firstRow.getByTestId('notebook-code-cell-run').click();
     await expect(firstRow.getByTestId('notebook-code-cell-status')).toContainText(
       'Ok'
@@ -128,9 +127,8 @@ test.describe('Notebook — cross-cell variable sharing ', () => {
     await expect(page.getByTestId('notebook-view')).toBeVisible();
 
     // Cell 1 declares serializable data AND a non-cloneable function.
-    // The rewriter captures BOTH into `_sessionDelta`; a bare
-    // `structuredClone` of the result would throw on the function and drop
-    // the WHOLE delta — the JSON cascade keeps `data`, drops `helper`.
+    // A bare `structuredClone` of the result would throw on the function and
+    // drop the WHOLE delta; the per-leaf copy keeps `data`, drops `helper`.
     const firstRow = page.getByTestId('notebook-code-cell-row').first();
     await editCell(
       page,

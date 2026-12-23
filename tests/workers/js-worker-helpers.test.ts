@@ -20,7 +20,7 @@ vi.stubGlobal('self', {
 
 async function executeJsWorkerCode(
   code: string,
-  options: { captureStructuredResult?: boolean } = {}
+  options: { captureStructuredResult?: boolean; structuredInputs?: Record<string, unknown> } = {}
 ): Promise<Array<Record<string, unknown>>> {
   vi.resetModules();
   const messages: Array<Record<string, unknown>> = [];
@@ -55,6 +55,7 @@ async function executeJsWorkerCode(
       code,
       resultTruncationMarker: '[result truncated]',
       captureStructuredResult: options.captureStructuredResult,
+      structuredInputs: options.structuredInputs,
     },
   });
 
@@ -210,7 +211,7 @@ describe('js-worker module', () => {
     ]));
   });
 
-  it('keeps structured-result serializable siblings beside function and bigint leaves', async () => {
+  it('keeps structured-result serializable siblings beside a function leaf', async () => {
     const messages = await executeJsWorkerCode(
       `
         return {
@@ -239,12 +240,9 @@ describe('js-worker module', () => {
   });
 
   it('does not break a clean run when a structured value has a throwing getter', async () => {
-    // A session variable with a throwing getter defeats structuredClone, and the
-    // isolated per-leaf fallback drops only the offending binding while keeping
-    // the clean result envelope without surfacing a run error.
     const messages = await executeJsWorkerCode(
       `
-        const trap = {};
+        const trap = { kept: 1 };
         Object.defineProperty(trap, 'boom', {
           enumerable: true,
           get() { throw new Error('side effect'); }
@@ -255,15 +253,22 @@ describe('js-worker module', () => {
     );
 
     const resultMessage = messages.find((message) => message.type === 'result') as
-      | { structured?: { stdout?: unknown[]; stderr?: unknown[]; sessionDelta?: Record<string, unknown> } }
+      | { structured?: unknown }
       | undefined;
-    expect(resultMessage).toBeDefined();
-    expect(resultMessage?.structured).toMatchObject({
+    expect(resultMessage?.structured).toEqual({
       stdout: [],
       stderr: [],
+      sessionDelta: { trap: { kept: 1 } },
     });
-    expect(resultMessage?.structured?.sessionDelta).not.toHaveProperty('trap');
     expect(messages.some((message) => message.type === 'error')).toBe(false);
+  });
+
+  it('hands structured inputs to the source with their types', async () => {
+    const messages = await executeJsWorkerCode('return __lingua_inputs.when.getTime();', {
+      captureStructuredResult: true,
+      structuredInputs: { when: new Date(5) },
+    });
+    expect(messages).toContainEqual(expect.objectContaining({ type: 'result', structured: 5 }));
   });
 
   // Lock the AsyncFunction trust boundary. The

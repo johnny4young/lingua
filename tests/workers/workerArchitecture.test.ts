@@ -54,7 +54,6 @@ const MODULE_BUDGETS = {
   'js-worker-protocol.ts': 100,
   'js-worker-execution.ts': 520,
   'js-worker-serialization.ts': 500,
-  'js-worker-structured-fallback.ts': 350,
   'js-worker-runtime.ts': 220,
   'js-worker-debugger.ts': 130,
   'js-worker-debugger-frames.ts': 80,
@@ -182,7 +181,7 @@ describe('browser execution worker architecture', () => {
 
   it('keeps production consumers on stable worker entrypoints', () => {
     const internalImport =
-      /(?:from\s+|import\s*\()['"][^'"]*workers\/(?:js-worker-(?:debugger|execution|protocol|runtime|serialization|stdin|structured-fallback)|python-worker-(?:dependencies|execution|protocol|runtime|serialization|sources))/u;
+      /(?:from\s+|import\s*\()['"][^'"]*workers\/(?:js-worker-(?:debugger|execution|protocol|runtime|serialization|stdin)|python-worker-(?:dependencies|execution|protocol|runtime|serialization|sources))/u;
 
     const offenders = sourceModules('src')
       .filter(filename => !filename.startsWith('src/renderer/workers/'))

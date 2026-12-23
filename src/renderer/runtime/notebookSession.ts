@@ -1,45 +1,16 @@
 /**
- * Runner-owned notebook session manager.
+ * Runner-owned notebook session manager: a per-tab sandbox lets cell N use what
+ * cells 1..N-1 made without a raw `globalThis.eval()`, which would bypass the
+ * runner's instrumentation, timeout, debugger, console and stop contracts.
  *
- * Per-tab session that keeps a long-lived sandbox object so cell N
- * can read variables declared in cells 1..N-1 WITHOUT polluting
- * the worker's `globalThis`. The 2026-05-20 research triage
- * explicitly rejected raw `globalThis.eval()`
- * because it would bypass the runner instrumentation, timeout,
- * debugger, console, and stop contracts that already exist.
- *
- * Architecture (structured sandbox delta):
- *
- *   1. The session manager allocates one `NotebookSessionState` per
- *      `tabId`. The state holds a sandbox object (string → serializable
- *      value map), a `constKeys` set preserving `const` immutability,
- *      and an in-flight flag.
- *   2. Each cell run composes a JavaScript source via
- *      `composeNotebookCellSource` that:
- *      - Wraps the user's cell code in `(async () => { ... })()`.
- *      - Captures built-in constructors outside the user `try` block so
- *        user shadowing never triggers TDZ on pull-ins.
- *      - Pre-injects `const NAME = ...;` or `let NAME = ...;` for every
- *        existing sandbox key and registers live end-of-cell closures.
- *      - Registers live capture closures for top-level declarations and
- *        invokes them in `finally` so post-loop/post-mutation/pre-throw
- *        values are captured accurately.
- *      - Captures `console.log` / `.error` into stdout / stderr buffers.
- *      - Resolves to `{ stdout, stderr, sessionDelta, declaredConst, declaredMutable, thrown }`.
- *   3. The renderer reads `result.structuredResult.sessionDelta`,
- *      preserves supported structured types (`Date`, `Map`, `Set`,
- *      `RegExp`, `ArrayBuffer`, TypedArrays, `BigInt`, `NaN`, `Infinity`,
- *      `-0`, `undefined`, arrays, plain objects), filters unchanged
- *      inherited keys, and merges updates into the per-tab sandbox.
- *   4. Tab close + language change call `dispose(tabId)` which drops
- *      the sandbox and `constKeys` so the next session starts clean.
- *
- * The composed source runs through `runnerManager.execute` with the
- * existing JS / TS worker pipeline — so all timeout
- * presets + hardening apply unchanged.
+ * Sandbox values reach the worker as `__lingua_inputs` and come back in
+ * `structuredResult`, read in `finally` so a throw keeps them. Both ways are a
+ * structured clone: dates, Maps, Sets and BigInt survive, class instances
+ * become plain objects, functions and Promises do not cross. `result.result` is
+ * a display string the worker truncates, so nothing is read from it.
  */
 
-// acorn parses the cell body for the cross-cell rewriter. Static import
+// acorn reads the names a cell body declares. Static import
 // on purpose: the renderer already ships acorn for the debugger and the
 // dependency detector, so the notebook chunk reaches it for free. It
 // replaces a lazy `import('typescript')` that pulled the ~0.9 MB gzip
@@ -256,6 +227,8 @@ export function serializeRowsWithinCap(rows: Array<Record<string, unknown>>): {
 // Composed-source helpers
 // ---------------------------------------------------------------------------
 
+const SANDBOX_KEY_RE = /^[A-Za-z_$][\w$]*$/;
+
 /**
  * Parse a cell body.
  *
@@ -355,711 +328,55 @@ export async function transpileTypescriptCell(
   }
 }
 
-function isConstDeclarationKind(kind: string): boolean {
-  return kind === 'const' || kind === 'using' || kind === 'await using';
-}
-
-/** Register live `finally` capture closures on each top-level declaration's own line. */
-export async function rewriteTopLevelDeclarationsForSession(
-  source: string
-): Promise<string> {
-  // Do not splice into broken input: the user's original syntax error is
-  // clearer than a secondary error from a best-effort insert.
-  const program = parseCellBody(source);
-  if (program === null) return source;
-  const inserts: Array<{ end: number; names: string[]; isConst: boolean }> = [];
-  for (const statement of program.body) {
-    const names: string[] = [];
-    let isConst = false;
+/**
+ * The names a cell's TOP-LEVEL statements declare, each with whether it is
+ * constant. Declarations nested inside `if` / `for` / functions stay local to
+ * the cell. A parse failure returns no names: the run surfaces the syntax error.
+ */
+export function collectTopLevelDeclarations(source: string): ReadonlyMap<string, boolean> {
+  const declared = new Map<string, boolean>();
+  for (const statement of parseCellBody(source)?.body ?? []) {
     if (statement.type === 'VariableDeclaration') {
-      isConst = isConstDeclarationKind(statement.kind);
+      const isConstant = statement.kind !== 'let' && statement.kind !== 'var';
       for (const declaration of statement.declarations) {
-        forEachPatternName(declaration.id, (name) => {
-          if (isValidSandboxKey(name)) names.push(name);
-        });
-      }
-    } else if (
-      (statement.type === 'FunctionDeclaration' ||
-        statement.type === 'ClassDeclaration') &&
-      statement.id !== null &&
-      isValidSandboxKey(statement.id.name)
-    ) {
-      names.push(statement.id.name);
-    }
-    if (names.length > 0) {
-      inserts.push({ end: statement.end, names, isConst });
-    }
-  }
-  if (inserts.length === 0) return source;
-  // Splice descending so earlier end offsets stay valid as we insert.
-  let out = source;
-  for (let i = inserts.length - 1; i >= 0; i -= 1) {
-    const insert = inserts[i]!;
-    const declList = insert.isConst
-      ? '__notebook_declared_const'
-      : '__notebook_declared_mutable';
-    const pushes = insert.names
-      .map(
-        (name) =>
-          `__notebook_capture_fns.push(() => { try { _sessionDelta.${name} = ${name}; ${declList}.push(${JSON.stringify(name)}); } catch {} });`
-      )
-      .join(' ');
-    // Leading semicolon handles semicolon-less declarations (`const a = 1`) on the same line.
-    out = `${out.slice(0, insert.end)};${pushes}${out.slice(insert.end)}`;
-  }
-  return out;
-}
-
-function collectTopLevelDeclarationKinds(source: string): {
-  constNames: Set<string>;
-  mutableNames: Set<string>;
-} {
-  const constNames = new Set<string>();
-  const mutableNames = new Set<string>();
-  const program = parseCellBody(source);
-  if (program === null) return { constNames, mutableNames };
-  for (const statement of program.body) {
-    if (statement.type === 'VariableDeclaration') {
-      const target = isConstDeclarationKind(statement.kind) ? constNames : mutableNames;
-      for (const declaration of statement.declarations) {
-        forEachPatternName(declaration.id, (name) => target.add(name));
+        forEachPatternName(declaration.id, (name) => declared.set(name, isConstant));
       }
     } else if (
       (statement.type === 'FunctionDeclaration' ||
         statement.type === 'ClassDeclaration') &&
       statement.id !== null
     ) {
-      mutableNames.add(statement.id.name);
+      declared.set(statement.id.name, false);
     }
   }
-  return { constNames, mutableNames };
-}
-
-/**
- * Collect the names a cell's TOP-LEVEL statements declare (variables —
- * initialized or not — plus function and class declarations) so pull-ins
- * skip keys the cell itself re-declares.
- */
-export async function collectTopLevelDeclaredNames(
-  source: string
-): Promise<ReadonlySet<string>> {
-  const { constNames, mutableNames } = collectTopLevelDeclarationKinds(source);
-  return new Set([...constNames, ...mutableNames]);
-}
-
-// ---------------------------------------------------------------------------
-// Structured sandbox value helpers (strict parity: cloner, equality, emitter)
-// ---------------------------------------------------------------------------
-
-const MAX_SANDBOX_DEPTH = 64;
-const MAX_SANDBOX_NODES = 100_000;
-const DROP_LEAF = Symbol('drop-leaf');
-const ABORT_VALUE = Symbol('abort-value');
-
-type SupportedTypedArray =
-  | Uint8Array
-  | Int8Array
-  | Uint8ClampedArray
-  | Uint16Array
-  | Int16Array
-  | Uint32Array
-  | Int32Array
-  | Float32Array
-  | Float64Array
-  | BigInt64Array
-  | BigUint64Array;
-
-type SupportedTypedArrayName =
-  | 'Uint8Array'
-  | 'Int8Array'
-  | 'Uint8ClampedArray'
-  | 'Uint16Array'
-  | 'Int16Array'
-  | 'Uint32Array'
-  | 'Int32Array'
-  | 'Float32Array'
-  | 'Float64Array'
-  | 'BigInt64Array'
-  | 'BigUint64Array';
-
-function isValidSandboxKey(key: string): boolean {
-  return /^[A-Za-z_$][\w$]*$/.test(key) && key !== '__proto__';
-}
-
-function isPlainObject(value: object): boolean {
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === null || proto === Object.prototype;
-  } catch {
-    return false;
-  }
-}
-
-function getSupportedTypedArrayName(value: unknown): SupportedTypedArrayName | null {
-  // Require a real internal view slot so `Object.create(Uint8Array.prototype)` is rejected.
-  if (!ArrayBuffer.isView(value)) return null;
-  if (value instanceof Uint8Array) return 'Uint8Array';
-  if (value instanceof Int8Array) return 'Int8Array';
-  if (value instanceof Uint8ClampedArray) return 'Uint8ClampedArray';
-  if (value instanceof Uint16Array) return 'Uint16Array';
-  if (value instanceof Int16Array) return 'Int16Array';
-  if (value instanceof Uint32Array) return 'Uint32Array';
-  if (value instanceof Int32Array) return 'Int32Array';
-  if (value instanceof Float32Array) return 'Float32Array';
-  if (value instanceof Float64Array) return 'Float64Array';
-  if (value instanceof BigInt64Array) return 'BigInt64Array';
-  if (value instanceof BigUint64Array) return 'BigUint64Array';
-  return null;
-}
-
-function cloneSupportedTypedArray(value: SupportedTypedArray): SupportedTypedArray | typeof DROP_LEAF {
-  try {
-    if (value instanceof Uint8Array) return new Uint8Array(value);
-    if (value instanceof Int8Array) return new Int8Array(value);
-    if (value instanceof Uint8ClampedArray) return new Uint8ClampedArray(value);
-    if (value instanceof Uint16Array) return new Uint16Array(value);
-    if (value instanceof Int16Array) return new Int16Array(value);
-    if (value instanceof Uint32Array) return new Uint32Array(value);
-    if (value instanceof Int32Array) return new Int32Array(value);
-    if (value instanceof Float32Array) return new Float32Array(value);
-    if (value instanceof Float64Array) return new Float64Array(value);
-    if (value instanceof BigInt64Array) return new BigInt64Array(value);
-    return new BigUint64Array(value);
-  } catch {
-    return DROP_LEAF;
-  }
-}
-
-function escapeJsStringLiteral(value: string): string {
-  return JSON.stringify(value)
-    .replace(/\u2028/gu, '\\u2028')
-    .replace(/\u2029/gu, '\\u2029');
-}
-
-function serializeNumberLiteral(value: number): string {
-  if (Number.isNaN(value)) return '0/0';
-  if (value === Infinity) return '1/0';
-  if (value === -Infinity) return '-1/0';
-  if (Object.is(value, -0)) return '-0';
-  return String(value);
-}
-
-function serializePullInValueInner(
-  value: unknown,
-  neededIntrinsics: Set<string>,
-  seen: WeakSet<object>,
-  depth: number,
-  state: { nodes: number }
-): string | null {
-  state.nodes += 1;
-  if (state.nodes > MAX_SANDBOX_NODES) return null;
-
-  if (value === null) return 'null';
-  if (value === undefined) return 'void 0';
-  const kind = typeof value;
-  if (kind === 'boolean') return value ? 'true' : 'false';
-  if (kind === 'string') return escapeJsStringLiteral(value as string);
-  if (kind === 'number') return serializeNumberLiteral(value as number);
-  if (kind === 'bigint') return `${value}n`;
-  if (kind !== 'object') return null;
-
-  if (depth > MAX_SANDBOX_DEPTH) return null;
-
-  const obj = value as object;
-  if (obj instanceof Date) {
-    try {
-      const ms = obj.getTime();
-      neededIntrinsics.add('Date');
-      return Number.isNaN(ms) ? 'new __nb_Date(0/0)' : `new __nb_Date(${ms})`;
-    } catch {
-      return null;
-    }
-  }
-  if (obj instanceof RegExp) {
-    try {
-      const src = obj.source;
-      const flags = obj.flags;
-      neededIntrinsics.add('RegExp');
-      return `new __nb_RegExp(${escapeJsStringLiteral(src)},${escapeJsStringLiteral(flags)})`;
-    } catch {
-      return null;
-    }
-  }
-  if (obj instanceof ArrayBuffer) {
-    try {
-      const byteLen = obj.byteLength;
-      if (byteLen > MAX_SANDBOX_NODES - state.nodes) return null;
-      state.nodes += byteLen;
-      const bytes = new Uint8Array(obj);
-      neededIntrinsics.add('Uint8Array');
-      const parts: string[] = [];
-      for (let i = 0; i < bytes.length; i += 1) {
-        parts.push(String(bytes[i]!));
-      }
-      return `new __nb_Uint8Array([${parts.join(',')}]).buffer`;
-    } catch {
-      return null;
-    }
-  }
-  const taName = getSupportedTypedArrayName(obj);
-  if (taName !== null) {
-    try {
-      const ta = obj as SupportedTypedArray;
-      const taLen = ta.length;
-      if (taLen > MAX_SANDBOX_NODES - state.nodes) return null;
-      state.nodes += taLen;
-      neededIntrinsics.add(taName);
-      const parts: string[] = [];
-      if (ta instanceof BigInt64Array || ta instanceof BigUint64Array) {
-        for (let i = 0; i < taLen; i += 1) {
-          parts.push(`${ta[i]!}n`);
-        }
-      } else {
-        for (let i = 0; i < taLen; i += 1) {
-          parts.push(serializeNumberLiteral(ta[i]!));
-        }
-      }
-      return `new __nb_${taName}([${parts.join(',')}])`;
-    } catch {
-      return null;
-    }
-  }
-
-  if (seen.has(obj)) return null;
-  seen.add(obj);
-  try {
-    if (Array.isArray(obj)) {
-      let len: number;
-      try {
-        len = obj.length;
-      } catch {
-        return null;
-      }
-      if (len > MAX_SANDBOX_NODES - state.nodes) return null;
-      const parts: string[] = [];
-      for (let i = 0; i < len; i += 1) {
-        let item: unknown;
-        try {
-          item = obj[i];
-        } catch {
-          return null;
-        }
-        const part = serializePullInValueInner(item, neededIntrinsics, seen, depth + 1, state);
-        if (part === null) return null;
-        parts.push(part);
-      }
-      return `[${parts.join(',')}]`;
-    }
-    if (obj instanceof Map) {
-      let size: number;
-      let iter: IterableIterator<[unknown, unknown]>;
-      try {
-        size = obj.size;
-        if (size > MAX_SANDBOX_NODES - state.nodes) return null;
-        iter = obj.entries();
-      } catch {
-        return null;
-      }
-      neededIntrinsics.add('Map');
-      const entries: string[] = [];
-      for (const [k, v] of iter) {
-        const sk = serializePullInValueInner(k, neededIntrinsics, seen, depth + 1, state);
-        const sv = serializePullInValueInner(v, neededIntrinsics, seen, depth + 1, state);
-        if (sk === null || sv === null) return null;
-        entries.push(`[${sk},${sv}]`);
-      }
-      return `new __nb_Map([${entries.join(',')}])`;
-    }
-    if (obj instanceof Set) {
-      let size: number;
-      let iter: IterableIterator<unknown>;
-      try {
-        size = obj.size;
-        if (size > MAX_SANDBOX_NODES - state.nodes) return null;
-        iter = obj.values();
-      } catch {
-        return null;
-      }
-      neededIntrinsics.add('Set');
-      const items: string[] = [];
-      for (const item of iter) {
-        const si = serializePullInValueInner(item, neededIntrinsics, seen, depth + 1, state);
-        if (si === null) return null;
-        items.push(si);
-      }
-      return `new __nb_Set([${items.join(',')}])`;
-    }
-    if (!isPlainObject(obj)) return null;
-
-    let keys: string[];
-    try {
-      keys = Object.keys(obj);
-    } catch {
-      return null;
-    }
-    if (keys.length > MAX_SANDBOX_NODES - state.nodes) return null;
-    const props: string[] = [];
-    for (const key of keys) {
-      let item: unknown;
-      try {
-        item = (obj as Record<string, unknown>)[key];
-      } catch {
-        return null;
-      }
-      const sv = serializePullInValueInner(item, neededIntrinsics, seen, depth + 1, state);
-      if (sv === null) return null;
-      // Computed property avoids triggering Object.prototype.__proto__ setter.
-      const propKey = key === '__proto__' ? '["__proto__"]' : escapeJsStringLiteral(key);
-      props.push(`${propKey}:${sv}`);
-    }
-    return `{${props.join(',')}}`;
-  } finally {
-    seen.delete(obj);
-  }
-}
-
-function serializePullInValue(
-  value: unknown,
-  neededIntrinsics: Set<string>
-): string | null {
-  const keyIntrinsics = new Set<string>();
-  const literal = serializePullInValueInner(
-    value,
-    keyIntrinsics,
-    new WeakSet(),
-    0,
-    { nodes: 0 }
-  );
-  if (literal === null) return null;
-  for (const name of keyIntrinsics) neededIntrinsics.add(name);
-  return literal;
-}
-
-function cloneSandboxValue(
-  value: unknown,
-  depth: number,
-  state: { seen: WeakSet<object>; nodes: number }
-): unknown {
-  state.nodes += 1;
-  if (state.nodes > MAX_SANDBOX_NODES) return ABORT_VALUE;
-
-  if (value === null || value === undefined) return value;
-  const kind = typeof value;
-  if (kind === 'boolean' || kind === 'string' || kind === 'number' || kind === 'bigint') {
-    return value;
-  }
-  if (kind !== 'object') return DROP_LEAF;
-  if (depth > MAX_SANDBOX_DEPTH) return ABORT_VALUE;
-
-  const obj = value as object;
-  if (obj instanceof Date) {
-    try {
-      return new Date(obj.getTime());
-    } catch {
-      return DROP_LEAF;
-    }
-  }
-  if (obj instanceof RegExp) {
-    try {
-      return new RegExp(obj.source, obj.flags);
-    } catch {
-      return DROP_LEAF;
-    }
-  }
-  if (obj instanceof ArrayBuffer) {
-    try {
-      const byteLen = obj.byteLength;
-      if (byteLen > MAX_SANDBOX_NODES - state.nodes) return ABORT_VALUE;
-      state.nodes += byteLen;
-      return obj.slice(0);
-    } catch {
-      return DROP_LEAF;
-    }
-  }
-  const taName = getSupportedTypedArrayName(obj);
-  if (taName !== null) {
-    try {
-      const ta = obj as SupportedTypedArray;
-      const taLen = ta.length;
-      if (taLen > MAX_SANDBOX_NODES - state.nodes) return ABORT_VALUE;
-      state.nodes += taLen;
-      return cloneSupportedTypedArray(ta);
-    } catch {
-      return DROP_LEAF;
-    }
-  }
-
-  if (state.seen.has(obj)) return ABORT_VALUE;
-  state.seen.add(obj);
-  try {
-    if (Array.isArray(obj)) {
-      let len: number;
-      try {
-        len = obj.length;
-      } catch {
-        return DROP_LEAF;
-      }
-      if (len > MAX_SANDBOX_NODES - state.nodes) return ABORT_VALUE;
-      const out: unknown[] = new Array(len);
-      for (let i = 0; i < len; i += 1) {
-        let item: unknown;
-        try {
-          item = obj[i];
-        } catch {
-          return ABORT_VALUE;
-        }
-        const next = cloneSandboxValue(item, depth + 1, state);
-        // Abort whole array on uncloneable elements instead of shifting indices.
-        if (next === ABORT_VALUE || next === DROP_LEAF) return ABORT_VALUE;
-        out[i] = next;
-      }
-      return out;
-    }
-    if (obj instanceof Map) {
-      let size: number;
-      let iter: IterableIterator<[unknown, unknown]>;
-      try {
-        size = obj.size;
-        if (size > MAX_SANDBOX_NODES - state.nodes) return ABORT_VALUE;
-        iter = obj.entries();
-      } catch {
-        return DROP_LEAF;
-      }
-      const out = new Map<unknown, unknown>();
-      for (const [k, v] of iter) {
-        const nextKey = cloneSandboxValue(k, depth + 1, state);
-        if (nextKey === ABORT_VALUE) return ABORT_VALUE;
-        if (nextKey === DROP_LEAF) continue;
-        const nextVal = cloneSandboxValue(v, depth + 1, state);
-        if (nextVal === ABORT_VALUE) return ABORT_VALUE;
-        if (nextVal === DROP_LEAF) continue;
-        out.set(nextKey, nextVal);
-      }
-      return out;
-    }
-    if (obj instanceof Set) {
-      let size: number;
-      let iter: IterableIterator<unknown>;
-      try {
-        size = obj.size;
-        if (size > MAX_SANDBOX_NODES - state.nodes) return ABORT_VALUE;
-        iter = obj.values();
-      } catch {
-        return DROP_LEAF;
-      }
-      const out = new Set<unknown>();
-      for (const item of iter) {
-        const next = cloneSandboxValue(item, depth + 1, state);
-        if (next === ABORT_VALUE) return ABORT_VALUE;
-        if (next !== DROP_LEAF) out.add(next);
-      }
-      return out;
-    }
-    if (!isPlainObject(obj)) return DROP_LEAF;
-
-    let keys: string[];
-    try {
-      keys = Object.keys(obj);
-    } catch {
-      return DROP_LEAF;
-    }
-    if (keys.length > MAX_SANDBOX_NODES - state.nodes) return ABORT_VALUE;
-    const out: Record<string, unknown> = {};
-    for (const key of keys) {
-      let item: unknown;
-      try {
-        item = (obj as Record<string, unknown>)[key];
-      } catch {
-        return ABORT_VALUE;
-      }
-      const next = cloneSandboxValue(item, depth + 1, state);
-      if (next === ABORT_VALUE) return ABORT_VALUE;
-      if (next === DROP_LEAF) continue;
-      if (key === '__proto__') {
-        Object.defineProperty(out, key, {
-          value: next,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
-      } else {
-        out[key] = next;
-      }
-    }
-    return out;
-  } finally {
-    state.seen.delete(obj);
-  }
-}
-
-function areSandboxValuesEqual(
-  a: unknown,
-  b: unknown,
-  depth = 0,
-  seen: WeakMap<object, WeakSet<object>> = new WeakMap()
-): boolean {
-  if (Object.is(a, b)) return true;
-  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
-    return false;
-  }
-  if (depth > MAX_SANDBOX_DEPTH) return false;
-
-  if (a instanceof Date || b instanceof Date) {
-    if (!(a instanceof Date && b instanceof Date)) return false;
-    try {
-      return Object.is(a.getTime(), b.getTime());
-    } catch {
-      return false;
-    }
-  }
-  if (a instanceof RegExp || b instanceof RegExp) {
-    if (!(a instanceof RegExp && b instanceof RegExp)) return false;
-    try {
-      return a.source === b.source && a.flags === b.flags;
-    } catch {
-      return false;
-    }
-  }
-  if (a instanceof ArrayBuffer || b instanceof ArrayBuffer) {
-    if (!(a instanceof ArrayBuffer && b instanceof ArrayBuffer)) return false;
-    try {
-      if (a.byteLength !== b.byteLength) return false;
-      const bytesA = new Uint8Array(a);
-      const bytesB = new Uint8Array(b);
-      for (let i = 0; i < bytesA.length; i += 1) {
-        if (bytesA[i] !== bytesB[i]) return false;
-      }
-      return true;
-    } catch {
-      return false;
-    }
-  }
-  const taNameA = getSupportedTypedArrayName(a);
-  const taNameB = getSupportedTypedArrayName(b);
-  if (taNameA !== null || taNameB !== null) {
-    if (taNameA !== taNameB) return false;
-    try {
-      const taA = a as SupportedTypedArray;
-      const taB = b as SupportedTypedArray;
-      if (taA.length !== taB.length) return false;
-      for (let i = 0; i < taA.length; i += 1) {
-        if (!Object.is(taA[i], taB[i])) return false;
-      }
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  let paired = seen.get(a);
-  if (paired?.has(b)) return true;
-  if (!paired) {
-    paired = new WeakSet();
-    seen.set(a, paired);
-  }
-  paired.add(b);
-  try {
-    if (Array.isArray(a) || Array.isArray(b)) {
-      if (!(Array.isArray(a) && Array.isArray(b))) return false;
-      if (a.length !== b.length) return false;
-      for (let i = 0; i < a.length; i += 1) {
-        if (!areSandboxValuesEqual(a[i], b[i], depth + 1, seen)) return false;
-      }
-      return true;
-    }
-    if (a instanceof Map || b instanceof Map) {
-      if (!(a instanceof Map && b instanceof Map)) return false;
-      try {
-        if (a.size !== b.size) return false;
-        const iterA = a.entries();
-        const iterB = b.entries();
-        for (let i = 0; i < a.size; i += 1) {
-          const entryA = iterA.next().value as [unknown, unknown];
-          const entryB = iterB.next().value as [unknown, unknown];
-          if (!areSandboxValuesEqual(entryA[0], entryB[0], depth + 1, seen)) return false;
-          if (!areSandboxValuesEqual(entryA[1], entryB[1], depth + 1, seen)) return false;
-        }
-        return true;
-      } catch {
-        return false;
-      }
-    }
-    if (a instanceof Set || b instanceof Set) {
-      if (!(a instanceof Set && b instanceof Set)) return false;
-      try {
-        if (a.size !== b.size) return false;
-        const iterA = a.values();
-        const iterB = b.values();
-        for (let i = 0; i < a.size; i += 1) {
-          if (!areSandboxValuesEqual(iterA.next().value, iterB.next().value, depth + 1, seen)) {
-            return false;
-          }
-        }
-        return true;
-      } catch {
-        return false;
-      }
-    }
-    if (!isPlainObject(a) || !isPlainObject(b)) return false;
-    const keysA = Object.keys(a);
-    const keysB = Object.keys(b);
-    if (keysA.length !== keysB.length) return false;
-    for (const key of keysA) {
-      if (!Object.prototype.hasOwnProperty.call(b, key)) return false;
-      if (
-        !areSandboxValuesEqual(
-          (a as Record<string, unknown>)[key],
-          (b as Record<string, unknown>)[key],
-          depth + 1,
-          seen
-        )
-      ) {
-        return false;
-      }
-    }
-    return true;
-  } finally {
-    paired.delete(b);
-  }
-}
-
-function pickFreshPullInsId(
-  userSource: string,
-  declaredInCell: ReadonlySet<string>,
-  sandbox: Readonly<Record<string, unknown>>
-): string {
-  const base = '__notebook_pullins';
-  let candidate = base;
-  let suffix = 1;
-  while (
-    declaredInCell.has(candidate) ||
-    Object.prototype.hasOwnProperty.call(sandbox, candidate) ||
-    userSource.includes(candidate)
-  ) {
-    candidate = `${base}_${suffix}`;
-    suffix += 1;
-  }
-  return candidate;
+  return declared;
 }
 
 /**
  * Compose the JavaScript source for one cell run. The output is the
  * BODY of an `AsyncFunction` invoked by the JS worker
  * (`new AsyncFunction(...)(...)`).
+ *
+ * Every existing sandbox key is bound at the top of the composed body,
+ * except the ones the cell re-declares: both in one block would be a
+ * SyntaxError, and the user's declaration wins.
  */
 export async function composeNotebookCellSource(
   userSource: string,
   sandbox: Readonly<Record<string, unknown>>,
-  constKeys?: ReadonlySet<string>
+  constKeys: ReadonlySet<string> = new Set()
 ): Promise<string> {
   return (await composeNotebookCellProgram(userSource, sandbox, constKeys)).source;
 }
-
 
 export interface NotebookCellProgram {
   readonly source: string;
   /** 1-based line of the composed source where the cell's first line sits. */
   readonly userStartLine: number;
+  /** Top-level names the cell declares, each with whether it is constant. */
+  readonly declared: ReadonlyMap<string, boolean>;
+  /** Sandbox names bound for the cell and read back when it ends. */
+  readonly inheritedKeys: ReadonlyArray<string>;
 }
 
 /**
@@ -1070,59 +387,18 @@ export interface NotebookCellProgram {
 export async function composeNotebookCellProgram(
   userSource: string,
   sandbox: Readonly<Record<string, unknown>>,
-  constKeys?: ReadonlySet<string>
+  constKeys: ReadonlySet<string> = new Set()
 ): Promise<NotebookCellProgram> {
-  const rewritten = await rewriteTopLevelDeclarationsForSession(userSource);
-  const declaredInCell = await collectTopLevelDeclaredNames(userSource);
-  const pullInsId = pickFreshPullInsId(userSource, declaredInCell, sandbox);
-  const neededIntrinsics = new Set<string>();
-  const intrinsicPullInExprs: string[] = [];
-  const pullInLines: string[] = [];
-  const seen = new Set<string>();
-  for (const key of Object.keys(sandbox)) {
-    if (!isValidSandboxKey(key)) continue;
-    if (declaredInCell.has(key)) continue;
-    if (seen.has(key)) continue;
-    if (pullInLines.length >= MAX_NOTEBOOK_SANDBOX_KEYS) break;
-    const keyIntrinsics = new Set<string>();
-    const literal = serializePullInValue(sandbox[key], keyIntrinsics);
-    if (literal === null) continue;
-    seen.add(key);
-    const declKeyword = constKeys?.has(key) ? 'const' : 'let';
-    let rhs = literal;
-    if (keyIntrinsics.size > 0) {
-      for (const name of keyIntrinsics) neededIntrinsics.add(name);
-      const index = intrinsicPullInExprs.length;
-      intrinsicPullInExprs.push(literal);
-      rhs = `${pullInsId}[${index}]`;
-    }
-    pullInLines.push(
-      `  ${declKeyword} ${key} = ${rhs}; __notebook_inherited_fns.push(() => { try { _sessionDelta.${key} = ${key}; } catch {} });`
-    );
-  }
-  // Capture intrinsics and construct rich pull-ins outside the inner async arrow
-  // function so hoisted `var Map` / TS `enum Map` / `const __nb_Map` cannot shadow or TDZ-block them.
-  const intrinsicNames = [...neededIntrinsics];
-  const outerHead =
-    intrinsicNames.length > 0
-      ? [
-          `return ((${intrinsicNames.map((name) => `__nb_${name}`).join(', ')}) => {`,
-          `  const ${pullInsId} = [${intrinsicPullInExprs.join(', ')}];`,
-          '  return (async () => {',
-        ]
-      : ['return (async () => {'];
-  const outerTail =
-    intrinsicNames.length > 0
-      ? `  })(); })(${intrinsicNames.join(', ')});`
-      : '})();';
+  const declared = collectTopLevelDeclarations(userSource);
+  const inheritedKeys = Object.keys(sandbox)
+    .filter((key) => SANDBOX_KEY_RE.test(key) && !declared.has(key))
+    .slice(0, MAX_NOTEBOOK_SANDBOX_KEYS);
   const head = [
-    ...outerHead,
+    'return (async () => {',
     '  "use strict";',
-    '  const _sessionDelta = Object.create(null);',
-    '  const __notebook_capture_fns = [];',
-    '  const __notebook_inherited_fns = [];',
-    '  const __notebook_declared_const = [];',
-    '  const __notebook_declared_mutable = [];',
+    '  const _sessionDelta = {};',
+    '  let __notebook_declared = {};',
+    '  let __notebook_inherited = () => ({});',
     '  const __notebook_console_buffer_stdout = [];',
     '  const __notebook_console_buffer_stderr = [];',
     '  const __notebook_console_lines_stdout = [];',
@@ -1198,31 +474,42 @@ export async function composeNotebookCellProgram(
     '    __notebook_original_error(...args);',
     '  };',
     '  try {',
-    ...pullInLines
+    ...inheritedKeys.map(
+      (key) => `  ${constKeys.has(key) ? 'const' : 'let'} ${key} = __lingua_inputs.${key};`
+    ),
+    `  __notebook_inherited = () => ({ ${inheritedKeys.join(', ')} });`,
+    // A name the cell never reached throws here (TDZ) when it is read, and is skipped.
+    `  __notebook_declared = { ${[...declared.keys()].map((name) => `${name}: () => ${name}`).join(', ')} };`
   );
   const userStartLine = head.length + 1;
   // The catch reads its own line from the stack on the line after `catch`.
-  const describeLine = userStartLine + rewritten.split('\n').length + 1;
+  const describeLine = userStartLine + userSource.split('\n').length + 1;
   const source = [
     ...head,
-    rewritten,
+    userSource,
     '  } catch (__notebook_error) {',
     `    __notebook_thrown = __notebook_describe_error(__notebook_error, new Error().stack, ${describeLine});`,
     '  } finally {',
-    '    for (const __notebook_fn of __notebook_capture_fns) { __notebook_fn(); }',
-    '    for (const __notebook_fn of __notebook_inherited_fns) { __notebook_fn(); }',
     '    console.log = __notebook_original_log;',
     '    console.error = __notebook_original_error;',
+    '    for (const name in __notebook_declared) {',
+    '      try {',
+    '        const value = __notebook_declared[name]();',
+    // A `var` the throw skipped reads undefined and must not replace an earlier value.
+    '        if (value !== undefined || __notebook_thrown === null) _sessionDelta[name] = value;',
+    '      } catch { /* never initialized */ }',
+    '    }',
     '  }',
-    '  return { thrown: __notebook_thrown, declaredConst: __notebook_declared_const, declaredMutable: __notebook_declared_mutable, stdout: __notebook_console_buffer_stdout, stderr: __notebook_console_buffer_stderr, stdoutLines: __notebook_console_lines_stdout, stderrLines: __notebook_console_lines_stderr, answers: __notebook_answers, sessionDelta: _sessionDelta };',
-    outerTail,
+    '  return { stdout: __notebook_console_buffer_stdout, stderr: __notebook_console_buffer_stderr, stdoutLines: __notebook_console_lines_stdout, stderrLines: __notebook_console_lines_stderr, answers: __notebook_answers, sessionDelta: _sessionDelta, inherited: __notebook_inherited(), thrown: __notebook_thrown };',
+    '})();',
   ].join('\n');
-  return { source, userStartLine };
+  return { source, userStartLine, declared, inheritedKeys };
 }
 
 /**
- * Filter a raw sessionDelta to the closed set of supported sandbox values,
- * dropping non-serializable or cyclic entries defensively.
+ * Filter a raw delta to valid sandbox names, capped. The worker's structured
+ * clone already left out what cannot be shared; functions are refused again
+ * because the next run could not post them.
  */
 export function extractSerializableDelta(
   raw: unknown
@@ -1230,80 +517,14 @@ export function extractSerializableDelta(
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     return {};
   }
-  const safe: Record<string, unknown> = {};
-  let count = 0;
-  for (const key of Object.keys(raw)) {
-    if (!isValidSandboxKey(key)) continue;
-    let cloned: unknown;
-    try {
-      const value = (raw as Record<string, unknown>)[key];
-      cloned = cloneSandboxValue(value, 0, { seen: new WeakSet(), nodes: 0 });
-    } catch {
-      continue;
-    }
-    if (cloned === DROP_LEAF || cloned === ABORT_VALUE) continue;
-    safe[key] = cloned;
-    count += 1;
-    if (count >= MAX_NOTEBOOK_SANDBOX_KEYS) break;
-  }
-  return safe;
-}
-
-/**
- * Filter a cell's raw delta against the previous sandbox: drop unchanged
- * inherited keys before applying `MAX_NOTEBOOK_SANDBOX_KEYS`, and prioritize
- * cell-declared keys ahead of modified inherited keys.
- */
-function extractDeltaForSession(
-  raw: unknown,
-  previousSandbox: Readonly<Record<string, unknown>>,
-  declaredKeys: ReadonlySet<string>
-): {
-  safeDelta: Record<string, unknown>;
-  declaredCaptured: string[];
-  changedInherited: string[];
-} {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
-    return { safeDelta: {}, declaredCaptured: [], changedInherited: [] };
-  }
-  const declaredEntries: Array<[string, unknown]> = [];
-  const changedInheritedEntries: Array<[string, unknown]> = [];
-  for (const key of Object.keys(raw)) {
-    if (!isValidSandboxKey(key)) continue;
-    let cloned: unknown;
-    try {
-      const value = (raw as Record<string, unknown>)[key];
-      cloned = cloneSandboxValue(value, 0, { seen: new WeakSet(), nodes: 0 });
-    } catch {
-      continue;
-    }
-    if (cloned === DROP_LEAF || cloned === ABORT_VALUE) continue;
-    if (declaredKeys.has(key)) {
-      declaredEntries.push([key, cloned]);
-    } else if (
-      !Object.prototype.hasOwnProperty.call(previousSandbox, key) ||
-      !areSandboxValuesEqual(cloned, previousSandbox[key])
-    ) {
-      changedInheritedEntries.push([key, cloned]);
-    }
-  }
-  const safeDelta: Record<string, unknown> = {};
-  const declaredCaptured: string[] = [];
-  const changedInherited: string[] = [];
-  let count = 0;
-  for (const [key, value] of declaredEntries) {
-    if (count >= MAX_NOTEBOOK_SANDBOX_KEYS) break;
-    safeDelta[key] = value;
-    declaredCaptured.push(key);
-    count += 1;
-  }
-  for (const [key, value] of changedInheritedEntries) {
-    if (count >= MAX_NOTEBOOK_SANDBOX_KEYS) break;
-    safeDelta[key] = value;
-    changedInherited.push(key);
-    count += 1;
-  }
-  return { safeDelta, declaredCaptured, changedInherited };
+  return Object.fromEntries(
+    Object.entries(raw)
+      .filter(
+        ([key, value]) =>
+          SANDBOX_KEY_RE.test(key) && typeof value !== 'function' && typeof value !== 'symbol'
+      )
+      .slice(0, MAX_NOTEBOOK_SANDBOX_KEYS)
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1311,9 +532,9 @@ function extractDeltaForSession(
 // ---------------------------------------------------------------------------
 
 interface NotebookSessionState {
-  /** Structured sandbox map of top-level bindings captured across cells. */
+  /** Top-level names earlier cells made, with structured-cloneable values. */
   sandbox: Record<string, unknown>;
-  /** Keys originally declared with `const` so pull-ins preserve immutability. */
+  /** Sandbox names declared constant, so reassigning one still throws. */
   constKeys: Set<string>;
   /** SQL `outputVar` bindings queued to sync into this tab's Python `scopeId` before the next Python run. */
   pendingPythonSqlVars: Record<string, Array<Record<string, unknown>>>;
@@ -1515,18 +736,17 @@ export async function runNotebookCell(
       const previousVar = request.cellId ? session.cellSqlOutputVars[request.cellId] : undefined;
       if (previousVar && previousVar !== validOutputVar) {
         delete session.sandbox[previousVar];
-        session.constKeys.delete(previousVar);
         delete session.pendingPythonSqlVars[previousVar];
         session.pendingPythonDeletes.add(previousVar);
         if (request.cellId) delete session.cellSqlOutputVars[request.cellId];
       }
       if (validOutputVar) {
         const crossCellRows = normalizeSqlRowsForCrossCell(outcome.rows);
-        const nextSandbox = { ...session.sandbox };
-        delete nextSandbox[validOutputVar];
-        nextSandbox[validOutputVar] = crossCellRows;
+        session.sandbox = enforceSandboxCap({
+          ...session.sandbox,
+          [validOutputVar]: crossCellRows,
+        });
         session.constKeys.delete(validOutputVar);
-        session.sandbox = enforceSandboxCap(nextSandbox, session.constKeys);
         session.pendingPythonSqlVars[validOutputVar] = crossCellRows;
         session.pendingPythonDeletes.delete(validOutputVar);
         if (request.cellId) session.cellSqlOutputVars[request.cellId] = validOutputVar;
@@ -1702,7 +922,6 @@ export async function runNotebookCell(
       session.sandbox,
       session.constKeys
     );
-    const staticDeclKinds = collectTopLevelDeclarationKinds(runnableSource);
     // Answers arrive in lines of the JavaScript that ran; map them to the cell.
     const mapLine = createCellLineMapper(request.source, runnableSource, typescriptMap);
     const jsLine = (composedLine: unknown): number | null =>
@@ -1717,6 +936,7 @@ export async function runNotebookCell(
       // `result.result` is a display string the worker truncates at
       // MAX_RESULT_BYTES, which silently dropped the cross-cell delta.
       captureStructuredResult: true,
+      structuredInputs: session.sandbox,
       ...(request.timeoutMs !== undefined ? { timeout: request.timeoutMs } : {}),
     });
     if (!isCurrentSession()) return { ok: false, reason: 'session-disposed' };
@@ -1767,9 +987,8 @@ export async function runNotebookCell(
     let stdoutLines: unknown[] = [];
     let stderrLines: unknown[] = [];
     let captures: NotebookJsAnswerCapture[] = [];
-    let sessionDelta: unknown = {};
-    let declaredConst: Set<string> | null = null;
-    let declaredMutable: Set<string> | null = null;
+    let sessionDelta: Record<string, unknown> = {};
+    let inherited: Record<string, unknown> | null = null;
     let thrown: NotebookJsThrown | null = null;
     if (
       composedResult !== undefined &&
@@ -1787,15 +1006,8 @@ export async function runNotebookCell(
           .filter((entry): entry is string => typeof entry === 'string')
           .slice(0, MAX_NOTEBOOK_CELL_OUTPUTS);
       }
-      sessionDelta = obj.sessionDelta;
-      if (Array.isArray(obj.declaredConst) && Array.isArray(obj.declaredMutable)) {
-        declaredConst = new Set(
-          obj.declaredConst.filter((entry): entry is string => typeof entry === 'string')
-        );
-        declaredMutable = new Set(
-          obj.declaredMutable.filter((entry): entry is string => typeof entry === 'string')
-        );
-      }
+      sessionDelta = extractSerializableDelta(obj.sessionDelta);
+      if (obj.inherited !== undefined) inherited = extractSerializableDelta(obj.inherited);
       if (Array.isArray(obj.stdoutLines)) stdoutLines = obj.stdoutLines;
       if (Array.isArray(obj.stderrLines)) stderrLines = obj.stderrLines;
       captures = readJsAnswerCaptures(obj.answers);
@@ -1814,35 +1026,16 @@ export async function runNotebookCell(
       stderr: composedStderr.map((text, index) => ({ text, line: jsLine(stderrLines[index]) })),
       mapLine,
     };
-    const executedConst = declaredConst ?? staticDeclKinds.constNames;
-    const executedMutable = declaredMutable ?? staticDeclKinds.mutableNames;
-    const declaredKeys = new Set([...executedConst, ...executedMutable]);
-    // Merge captured state even when the cell threw so declarations and
-    // mutations completed before the throw remain visible to later cells.
-    const { safeDelta, declaredCaptured, changedInherited } = extractDeltaForSession(
-      sessionDelta,
-      session.sandbox,
-      declaredKeys
-    );
-    const updatedKeys = new Set([...declaredCaptured, ...changedInherited]);
-    if (updatedKeys.size > 0) {
-      const merged: Record<string, unknown> = {};
-      for (const key of Object.keys(session.sandbox)) {
-        if (!updatedKeys.has(key)) merged[key] = session.sandbox[key];
+    session.sandbox = enforceSandboxCap({ ...session.sandbox, ...inherited, ...sessionDelta });
+    for (const key of Object.keys(sessionDelta)) {
+      if (program.declared.get(key)) session.constKeys.add(key);
+      else session.constKeys.delete(key);
+    }
+    if (inherited !== null) {
+      // Reassigned to something that cannot be shared: missing beats stale.
+      for (const key of program.inheritedKeys) {
+        if (!Object.hasOwn(inherited, key)) delete session.sandbox[key];
       }
-      // Keep newly declared keys at the tail so cap eviction prefers older untouched keys.
-      for (const key of changedInherited) {
-        merged[key] = safeDelta[key];
-      }
-      for (const key of declaredCaptured) {
-        merged[key] = safeDelta[key];
-        if (executedConst.has(key)) {
-          session.constKeys.add(key);
-        } else if (executedMutable.has(key)) {
-          session.constKeys.delete(key);
-        }
-      }
-      session.sandbox = enforceSandboxCap(merged, session.constKeys);
     }
     if (thrown) {
       return {
@@ -1858,7 +1051,6 @@ export async function runNotebookCell(
         },
       };
     }
-    const producedKeys = [...declaredCaptured, ...changedInherited];
     return {
       ok: true,
       outcome: {
@@ -1866,7 +1058,7 @@ export async function runNotebookCell(
         stdout: composedStdout,
         stderr: composedStderr,
         sandboxKeyCount: Object.keys(session.sandbox).length,
-        producedKeys,
+        producedKeys: Object.keys(sessionDelta),
         answers: jsAnswers(answerInput),
       },
     };
@@ -1898,19 +1090,15 @@ export function stopNotebookRun(tabId: string): void {
 }
 
 function enforceSandboxCap(
-  sandbox: Record<string, unknown>,
-  constKeys?: Set<string>
+  sandbox: Record<string, unknown>
 ): Record<string, unknown> {
   const keys = Object.keys(sandbox);
   if (keys.length <= MAX_NOTEBOOK_SANDBOX_KEYS) return sandbox;
   const trimmed: Record<string, unknown> = {};
-  const splitIndex = keys.length - MAX_NOTEBOOK_SANDBOX_KEYS;
-  if (constKeys) {
-    for (let i = 0; i < splitIndex; i += 1) {
-      constKeys.delete(keys[i]!);
-    }
-  }
-  const kept = keys.slice(splitIndex);
+  // Keep the LAST `MAX_NOTEBOOK_SANDBOX_KEYS` keys — most recent
+  // declarations win, matching Jupyter's "later cell shadows earlier"
+  // intuition.
+  const kept = keys.slice(keys.length - MAX_NOTEBOOK_SANDBOX_KEYS);
   for (const key of kept) {
     Object.defineProperty(trimmed, key, {
       value: sandbox[key],
@@ -1944,7 +1132,6 @@ export function disposeNotebookSession(tabId: string): void {
   // suites mock only `execute`/`stop`) is a no-op rather than a crash.
   runnerManager.getPythonRunner?.()?.resetScope(tabId);
   if (!state) return;
-  state.constKeys.clear();
   state.isRunning = false;
   sessions.delete(tabId);
 }

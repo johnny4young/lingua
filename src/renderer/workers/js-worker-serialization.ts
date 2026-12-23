@@ -15,10 +15,8 @@ import {
   forceTablePayload,
   serializeRichValue,
 } from '../../shared/richOutput';
-import { cloneStructuredRoot } from './js-worker-structured-fallback';
 
-const workerGlobal = typeof self !== 'undefined' ? self : globalThis;
-const ctx = workerGlobal as unknown as Worker;
+const ctx = self as unknown as Worker;
 
 /**
  * Snapshot of the worker's globals BEFORE any user
@@ -29,7 +27,7 @@ const ctx = workerGlobal as unknown as Worker;
  * caught by the static `INTERNAL_JS_SYMBOLS` list defined in
  * `src/shared/scopeSnapshot.ts`.
  */
-const BOOT_TIME_GLOBALS: ReadonlySet<string> = new Set(Object.getOwnPropertyNames(workerGlobal));
+const BOOT_TIME_GLOBALS: ReadonlySet<string> = new Set(Object.getOwnPropertyNames(self));
 
 /** Override console methods to capture output and send to main thread */
 const originalConsole = {
@@ -69,14 +67,14 @@ export function captureJsScope(
   scopeDepth: number | undefined,
   marker: string
 ): ScopeSnapshot {
-  const names = Object.getOwnPropertyNames(workerGlobal);
+  const names = Object.getOwnPropertyNames(self);
   const variables: ScopeVariable[] = [];
   for (const name of names) {
     if (BOOT_TIME_GLOBALS.has(name)) continue;
     if (INTERNAL_JS_SYMBOLS.has(name)) continue;
     let value: unknown;
     try {
-      value = (workerGlobal as unknown as Record<string, unknown>)[name];
+      value = (self as unknown as Record<string, unknown>)[name];
     } catch (err) {
       variables.push({
         name,
@@ -153,18 +151,79 @@ export function serializeJsWorkerValues(args: unknown[], marker: string): string
   });
 }
 
-/** Snapshot a worker result with `structuredClone`, falling back per leaf on `DataCloneError`. */
+const isDropped = (source: unknown, copy: unknown) => copy === undefined && source !== undefined;
+
+/**
+ * Copy `value` leaf by leaf, leaving out what `structuredClone` rejects.
+ * `copies` keeps shared references and cycles intact.
+ */
+function cloneShareableLeaves(value: unknown, copies: Map<object, unknown>): unknown {
+  if (typeof value === 'function' || typeof value === 'symbol') return undefined;
+  if (typeof value !== 'object' || value === null) return value;
+  if (copies.has(value)) return copies.get(value);
+  if (Array.isArray(value)) {
+    const out: unknown[] = [];
+    copies.set(value, out);
+    out.length = value.length;
+    value.forEach((item, index) => {
+      const copy = cloneShareableLeaves(item, copies);
+      // `null`, as JSON does, so the other items keep their index.
+      out[index] = isDropped(item, copy) ? null : copy;
+    });
+    return out;
+  }
+  if (value instanceof Map) {
+    const out = new Map<unknown, unknown>();
+    copies.set(value, out);
+    for (const [key, item] of value) {
+      const keyCopy = cloneShareableLeaves(key, copies);
+      const copy = cloneShareableLeaves(item, copies);
+      if (!isDropped(key, keyCopy) && !isDropped(item, copy)) out.set(keyCopy, copy);
+    }
+    return out;
+  }
+  if (value instanceof Set) {
+    const out = new Set<unknown>();
+    copies.set(value, out);
+    for (const item of value) {
+      const copy = cloneShareableLeaves(item, copies);
+      if (!isDropped(item, copy)) out.add(copy);
+    }
+    return out;
+  }
+  if (Object.prototype.toString.call(value) !== '[object Object]') {
+    // Date, RegExp, buffers and errors clone whole; a Promise throws and its owner drops it.
+    const copy = structuredClone(value);
+    copies.set(value, copy);
+    return copy;
+  }
+  // Class instances become plain data, as `structuredClone` makes them.
+  const out: Record<string, unknown> = {};
+  copies.set(value, out);
+  for (const key of Object.keys(value)) {
+    try {
+      const item = (value as Record<string, unknown>)[key];
+      const copy = cloneShareableLeaves(item, copies);
+      if (!isDropped(item, copy)) out[key] = copy;
+    } catch {
+      // A throwing getter, or a leaf `structuredClone` rejects, drops alone.
+    }
+  }
+  return out;
+}
+
+/**
+ * Snapshot for the `captureStructuredResult` channel. `structuredClone` is all
+ * or nothing, and a notebook cell often declares a function beside its data, so
+ * a failed clone falls back to a copy that drops only the leaves it rejects.
+ */
 export function safeJsWorkerStructuredResult(value: unknown): unknown {
   try {
     return structuredClone(value);
   } catch {
-    // Guard getter/proxy throws so capture failures never break an otherwise-clean run.
+    // An exotic proxy can still throw; a failed capture must not break the run.
     try {
-      const cloned = cloneStructuredRoot(value);
-      if (cloned === undefined) return undefined;
-      // Validate postMessage cloneability while returning the current-realm copy.
-      structuredClone(cloned);
-      return cloned;
+      return cloneShareableLeaves(value, new Map());
     } catch {
       return undefined;
     }

@@ -118,120 +118,38 @@ describe('JavaScript worker responsibility modules', () => {
     expect(structured.circular.self).toBe(structured.circular);
   });
 
-  it('preserves structured rich types per leaf when a sibling function forces fallback', () => {
-    const date = new Date('2026-06-15T12:00:00.000Z');
-    const invalidDate = new Date(Number.NaN);
-    const map = new Map<string, unknown>([
-      ['k', 1n],
-      ['drop', () => 0],
-    ]);
-    const set = new Set<unknown>([1, 'two', () => 0]);
-    const regex = /abc\d+/gi;
-    const f64 = new Float64Array([1.5, Number.NaN, Number.POSITIVE_INFINITY, -0]);
-    const u8 = new Uint8Array([10, 20, 30]);
-    const buf = new Uint8Array([7, 8]).buffer;
-
-    const result = safeJsWorkerStructuredResult({
-      helper: function helper() {
-        return 1;
-      },
-      sym: Symbol('skip'),
-      date,
-      invalidDate,
-      map,
-      set,
-      regex,
-      nan: Number.NaN,
-      inf: Number.POSITIVE_INFINITY,
-      negInf: Number.NEGATIVE_INFINITY,
-      negZero: -0,
-      undef: undefined,
-      big: 9007199254740993123n,
-      f64,
-      u8,
-      buf,
-    }) as Record<string, unknown>;
-
-    expect('helper' in result).toBe(false);
-    expect('sym' in result).toBe(false);
-    expect(result.date).toBeInstanceOf(Date);
-    expect((result.date as Date).getTime()).toBe(date.getTime());
-    expect(result.invalidDate).toBeInstanceOf(Date);
-    expect(Number.isNaN((result.invalidDate as Date).getTime())).toBe(true);
-    expect(result.map).toBeInstanceOf(Map);
-    expect([...(result.map as Map<string, unknown>).entries()]).toEqual([['k', 1n]]);
-    expect(result.set).toBeInstanceOf(Set);
-    expect([...(result.set as Set<unknown>).values()]).toEqual([1, 'two']);
-    expect(result.regex).toBeInstanceOf(RegExp);
-    expect((result.regex as RegExp).source).toBe(regex.source);
-    expect((result.regex as RegExp).flags).toBe(regex.flags);
-    expect(Number.isNaN(result.nan as number)).toBe(true);
-    expect(result.inf).toBe(Number.POSITIVE_INFINITY);
-    expect(result.negInf).toBe(Number.NEGATIVE_INFINITY);
-    expect(Object.is(result.negZero, -0)).toBe(true);
-    expect('undef' in result).toBe(true);
-    expect(result.undef).toBeUndefined();
-    expect(result.big).toBe(9007199254740993123n);
-    expect(result.f64).toBeInstanceOf(Float64Array);
-    expect((result.f64 as Float64Array)[0]).toBe(1.5);
-    expect(Number.isNaN((result.f64 as Float64Array)[1]!)).toBe(true);
-    expect((result.f64 as Float64Array)[2]).toBe(Number.POSITIVE_INFINITY);
-    expect(Object.is((result.f64 as Float64Array)[3], -0)).toBe(true);
-    expect(result.u8).toBeInstanceOf(Uint8Array);
-    expect([...(result.u8 as Uint8Array)]).toEqual([10, 20, 30]);
-    expect(result.buf).toBeInstanceOf(ArrayBuffer);
-    expect([...new Uint8Array(result.buf as ArrayBuffer)]).toEqual([7, 8]);
-  });
-
-  it('drops cyclic, oversized, fake-builtin, and uncloneable-array values whole without starving envelope metadata or siblings', () => {
+  it('drops only the leaves structured clone rejects', () => {
+    class Point {
+      x = 1;
+    }
     const cyclic: Record<string, unknown> = { a: 1 };
     cyclic.self = cyclic;
-    const huge = new Array(10_000_000);
-    const fakeDate = Object.create(Date.prototype) as Date;
-    const fakeMap = Object.create(Map.prototype) as Map<unknown, unknown>;
-    const fakeU8 = Object.create(Uint8Array.prototype) as Uint8Array;
-    const badArr = [() => 1, 'second', 'third'];
-    const withUndef = [1, undefined, 3];
+    const result = safeJsWorkerStructuredResult({
+      helper: () => 1,
+      pending: Promise.resolve(1),
+      unset: undefined,
+      list: [() => 1, 'second', undefined],
+      map: new Map<unknown, unknown>([['k', 1n], ['fn', () => 1]]),
+      set: new Set<unknown>([Number.NaN, () => 1]),
+      when: new Date(0),
+      bytes: new Uint8Array([1, 2]),
+      point: new Point(),
+      cyclic,
+    }) as Record<string, unknown> & { when: Date; bytes: Uint8Array; cyclic: { self: unknown } };
 
-    const envelope = {
-      thrown: { message: 'boom', text: 'Error: boom', line: 4 },
-      declaredConst: ['ok', 'cyclic', 'huge', 'badArr', 'withUndef'],
-      declaredMutable: ['helper'],
-      stdout: ['hi'],
-      stderr: [],
-      stdoutLines: [1],
-      stderrLines: [],
-      answers: [],
-      sessionDelta: {
-        helper: () => 1,
-        cyclic,
-        huge,
-        fakeDate,
-        fakeMap,
-        fakeU8,
-        badArr,
-        withUndef,
-        ok: 42,
-      },
-    };
-
-    const result = safeJsWorkerStructuredResult(envelope) as {
-      thrown: { message: string };
-      declaredConst: string[];
-      sessionDelta: Record<string, unknown>;
-    };
-
-    expect(result.thrown).toEqual({ message: 'boom', text: 'Error: boom', line: 4 });
-    expect(result.declaredConst).toEqual(['ok', 'cyclic', 'huge', 'badArr', 'withUndef']);
-    expect(result.sessionDelta.ok).toBe(42);
-    expect(result.sessionDelta.withUndef).toEqual([1, undefined, 3]);
-    expect('helper' in result.sessionDelta).toBe(false);
-    expect('cyclic' in result.sessionDelta).toBe(false);
-    expect('huge' in result.sessionDelta).toBe(false);
-    expect('fakeDate' in result.sessionDelta).toBe(false);
-    expect('fakeMap' in result.sessionDelta).toBe(false);
-    expect('fakeU8' in result.sessionDelta).toBe(false);
-    expect('badArr' in result.sessionDelta).toBe(false);
+    const { cyclic: copy, when, bytes, ...rest } = result;
+    expect(Object.keys(rest)).toEqual(['unset', 'list', 'map', 'set', 'point']);
+    expect(rest).toEqual({
+      unset: undefined,
+      list: [null, 'second', undefined],
+      map: new Map([['k', 1n]]),
+      set: new Set([Number.NaN]),
+      point: { x: 1 },
+    });
+    expect(when.getTime()).toBe(0);
+    expect([...bytes]).toEqual([1, 2]);
+    expect(copy).not.toBe(cyclic);
+    expect(copy.self).toBe(copy);
   });
 });
 

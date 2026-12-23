@@ -356,6 +356,7 @@ export function createJsWorkerMessageHandler(ctx: Worker) {
             '__lingua_pass',
             '__lingua_of',
             'lingua',
+            '__lingua_inputs',
             source.body(code)
           );
           return await fn(
@@ -375,7 +376,8 @@ export function createJsWorkerMessageHandler(ctx: Worker) {
             live?.state,
             live?.pass ?? noop,
             live?.of ?? passThrough,
-            lingua
+            lingua,
+            exec.structuredInputs
           );
         })();
 

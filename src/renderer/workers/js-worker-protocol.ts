@@ -59,10 +59,12 @@ export interface JsWorkerExecuteMessage {
    * value on the `'result'` reply (`structured` field) so the notebook
    * runner round-trips `{ stdout, stderr, sessionDelta }` losslessly
    * instead of parsing the truncated display string. Snapshotted via
-   * `safeStructuredResult` (structuredClone → JSON round-trip cascade),
-   * so non-serializable leaves drop while serializable siblings survive.
+   * `safeJsWorkerStructuredResult`, so only the leaves structured clone
+   * rejects drop.
    */
   captureStructuredResult?: boolean;
+  /** Values the source reads as `__lingua_inputs`; structured clone keeps their types. */
+  structuredInputs?: Readonly<Record<string, unknown>>;
   /** Network policy for this run; absent means unrestricted. */
   network?: NetworkRunPolicy;
   /** Post `live-line` snapshots; the source carries live probes and `loops[id]` is each loop's header and body end. */

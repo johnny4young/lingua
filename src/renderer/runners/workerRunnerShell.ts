@@ -551,6 +551,7 @@ export class WorkerRunnerShell {
         scopeDepth: context?.scopeDepth,
         scopeLanguage: language,
         captureStructuredResult,
+        structuredInputs: context?.structuredInputs,
         network,
       });
     });
