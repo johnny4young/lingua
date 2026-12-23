@@ -7,7 +7,6 @@
  */
 
 import { parseCurlCore } from '../curlParser';
-import { isSecretFormField } from '../httpFormSecrets';
 import { isBaselineSensitiveHttpHeader } from '../httpSensitiveHeaders';
 import {
   HTTP_METHODS,
@@ -91,17 +90,9 @@ function looksLikeJsonBody(content: string): boolean {
   }
 }
 
-/**
- * Project sync blanks secrets in a `form` body but also re-encodes it, so only
- * a body that holds a secret field, or that re-encoding keeps intact, is one.
- */
+/** Anything a server could split into fields; project sync looks for secrets in those. */
 function looksLikeFormBody(content: string): boolean {
-  if (!content.includes('=') || content.trimStart().startsWith('<')) return false;
-  const params = new URLSearchParams(content);
-  for (const [key, value] of params) {
-    if (/^\s*[^\s,<>{}"']+$/.test(key) && isSecretFormField(key, value)) return true;
-  }
-  return params.toString() === content.replace(/%20/g, '+');
+  return /[=&]|%[0-9a-f]{2}/i.test(content) && !content.trimStart().startsWith('<');
 }
 
 /**
@@ -154,7 +145,6 @@ export function buildHttpRequestFromCurl(source: string): HttpCurlBuildResult {
         });
       }
     } else {
-      // Project sync redacts secret fields only in `form` bodies.
       const isForm =
         explicitContentType?.toLowerCase().includes('x-www-form-urlencoded') ??
         looksLikeFormBody(command.body);

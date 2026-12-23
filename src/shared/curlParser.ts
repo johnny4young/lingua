@@ -541,7 +541,8 @@ export function parseCurlCore(
       addUnique(lossyWarnings, lossyWarningSet, 'curl-other-flag');
       warnings.push('Additional URL ignored');
       // Typographic quotes and `$(...)` leave stray words, maybe secrets, before the URL.
-      if (!looksLikeUrl(url) && SURE_URL.test(candidate)) url = candidate;
+      const stray = !looksLikeUrl(url) && !/^[a-z][a-z0-9+.-]*:\/\//i.test(url);
+      if (stray && SURE_URL.test(candidate) && !candidate.startsWith('$')) url = candidate;
     }
   };
 

@@ -15,8 +15,11 @@ import {
 } from '../../../src/shared/importers/curlImporter';
 import {
   detectProjectHttpSecretLiterals,
+  projectHttpFingerprint,
   redactHttpBodyForShare,
+  redactUrlSecretsForShare,
 } from '../../../src/shared/projectLinguaSync';
+import type { HttpRequestV1 } from '../../../src/shared/httpWorkspaceSchema';
 import { SHARED_CURL_PARITY_CASES } from '../../__fixtures__/curlCases';
 
 function expectPreview(
@@ -330,24 +333,72 @@ describe('unified cURL parity & HTTP mapper contracts', () => {
   });
 
   it.each([
-    ["-d 'client_secret=zzz&&remember&'", 'client_secret=&remember='],
-    // Not forms: kept byte for byte.
+    ["-d 'client_secret=zzz&&remember&'", 'client_secret=&&remember&'],
+    // Everything but the secret is kept byte for byte.
+    [
+      "-d 'grant_type=cc&client_secret={{secret}}&scope={{scope}}'",
+      'grant_type=cc&client_secret={{secret}}&scope={{scope}}',
+    ],
+    ["-d 'name=caf%E9&q=a%20b&password=x'", 'name=caf%E9&q=a%20b&password='],
+    ["-d 'authorization=Bearer {{token}}'", 'authorization=Bearer {{token}}'],
     ["--data-binary 'cpu,host=a value=1 1434'", 'cpu,host=a value=1 1434'],
     ['-d YWJj/ZGVm+g==', 'YWJj/ZGVm+g=='],
     // Tokens under a harmless or missing name.
     ["-d 'a=1&note=Bearer abcdefgh12&password=x'", 'a=1&note=&password='],
     ['-d a=1 -d note=Bearer+abcdefgh12', 'a=1&note='],
-    ['-d a=1 -d note=x%20eyJhbGciOiJI.eyJzdWIiOi.c2lnbmF0dXI', 'a=1&note=x+'],
-    ['-d eyJhbGciOiJI.eyJzdWIiOi.c2lnbmF0dXI -d password=x', 'password='],
+    ['-d a=1 -d note=x%20eyJhbGciOiJI.eyJzdWIiOi.c2lnbmF0dXI', 'a=1&note='],
+    ['-d eyJhbGciOiJI.eyJzdWIiOi.c2lnbmF0dXI -d password=x', '&password='],
+    ["-d 'note=Bearer+abcdefgh12+tail/9='", 'note='],
+    ["-d 'note=Bearer%20abcd%2Befgh12%2Btail'", 'note='],
+    // Names a server decodes to a secret one.
+    ["-d 'new+password=a@b'", 'new+password='],
+    ["-d 'password%20=a@b'", 'password%20='],
+    ["--data-urlencode 'my password=hunter2'", 'my password='],
+    [`--data-urlencode "user['password']=hunter2"`, "user['password']="],
+    ['-d sid=abc', 'sid='],
+    // JSON pieces, alone or beside fields.
+    [`-d '{"password":"a&b"}' -d '{"password":"c"}'`, '{"password":""}&{"password":""}'],
+    [`-d a=1 -d '{"password":"hunter2"}'`, 'a=1&{"password":""}'],
+    [`-d '{"password": "{{pw}}"}' -d b=2`, '{"password": "{{pw}}"}&b=2'],
   ])('writes %s to the project as %s', (flags, written) => {
     const parsed = tryParseCurl(`curl ${flags} https://a.b/token`);
     expect(redactHttpBodyForShare(parsed!.body!)?.content).toBe(written);
   });
 
-  it('reports a token under a harmless form field when checking a project file', () => {
-    const body = { kind: 'form', content: 'a=1&note=Bearer abcdefgh12' };
-    expect(detectProjectHttpSecretLiterals(JSON.stringify({ body }))).toContain(
-      'body contains a literal secret or token'
+  it.each([
+    ['form', 'a=1&note=Bearer abcdefgh12', true],
+    ['form', 'note=Bearer+abcdefgh12', true],
+    ['form', 'note=Bearer%20abcdefgh12', true],
+    ['form', 'sid=abc', true],
+    ['form', 'client_secret={{secret}}&scope=read%20all', false],
+    ['json', '{"session_data":"hunter2"}', true],
+  ])('checks a project file %s body %s for secrets', (kind, content, found) => {
+    const file = JSON.stringify({ body: { kind, content } });
+    const expected = found ? ['body contains a literal secret or token'] : [];
+    expect(detectProjectHttpSecretLiterals(file)).toEqual(expected);
+    // The token pattern keeps no position between files.
+    expect(detectProjectHttpSecretLiterals(file)).toEqual(expected);
+  });
+
+  it('blanks a session value that -G moves to the URL', () => {
+    const request = tryParseCurl("curl -G --data-urlencode 'session_data=hunter2' https://a.b/x");
+    expect(redactUrlSecretsForShare(request!.url)).toBe('https://a.b/x?session_data=');
+  });
+
+  it('matches a project file whose form body an older version re-encoded', () => {
+    const request = (content: string): HttpRequestV1 => ({
+      version: 1,
+      id: 'r1',
+      name: 'Token',
+      method: 'POST',
+      url: 'https://a.b/token',
+      headers: [],
+      body: { kind: 'form', content },
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    });
+    expect(projectHttpFingerprint(request('scope={{scope}}&q=a%20b&password=x'))).toBe(
+      projectHttpFingerprint(request('scope=%7B%7Bscope%7D%7D&q=a+b&password='))
     );
   });
 
@@ -406,6 +457,8 @@ describe('unified cURL parity & HTTP mapper contracts', () => {
     ['curl <body.json {{baseUrl}}/x', '{{baseUrl}}/x'],
     ['curl api:8080/x https://a.b', 'api:8080/x'],
     ['curl api.example.com https://a.b', 'api.example.com'],
+    ['curl web $OPTS', 'web'],
+    ["curl 'https://a.b/x?q=a b' https://c.d", 'https://a.b/x?q=a b'],
   ])('lets a certain URL replace only a stray first word: %s', (source, url) => {
     expect(buildHttpRequestFromCurl(source)).toMatchObject({
       request: { url },
