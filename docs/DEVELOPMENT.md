@@ -361,11 +361,13 @@ Advanced launcher toggles:
 Fast paths:
 
 ```bash
-pnpm run dev:web:pro
-pnpm run dev:desktop:pro
+pnpm run dev:web:pro                          # tier=pro, valid 30 days
+pnpm run dev:desktop:pro --tier team --days 7 # both commands take these flags
 ```
 
-Both commands mint a throwaway dev public key + signed token, print the token to the terminal, and start the target surface with `VITE_LINGUA_LICENSE_PUBLIC_KEY_JWK` already wired in. Copy the token into **Settings → Account → License → Paste a license token** to unlock Pro locally.
+Both commands mint a throwaway dev public key + signed token, print the token to the terminal, and start the target surface with `VITE_LINGUA_LICENSE_PUBLIC_KEY_JWK` already wired in. Copy the token into **Settings → Account → License → Paste a license token** to unlock Pro locally. The status pill changes to `Active` and `useEntitlement(...)` returns true.
+
+To go back to Free, click **Remove license** in the same section, or on web run `localStorage.removeItem('lingua-license')` and reload. The desktop launcher uses the `Lingua Dev` profile, so the token never touches the installed app's license.
 
 `dev:web:pro` binds Vite to port 5174 with `--strictPort`. If that port is already in use, stop the old web server and run the command again; otherwise the printed token would belong to a fresh keypair while the browser might still be pointed at an older server.
 
@@ -390,6 +392,7 @@ Notes:
   immediately exercises the non-blocking included-updates-lapsed notice;
   use a time-bound tier such as `pro` to smoke grace/expiry handling.
 - Do not commit `dev-license.json`, and never paste the private key (`privateKeyJwkDoNotShip`) into the app.
+- Tests mint tokens in-process with `tests/__fixtures__/license.ts`. Never import that module from app code.
 
 ## Desktop smoke validation
 

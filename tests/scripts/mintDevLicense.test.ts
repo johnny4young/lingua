@@ -5,9 +5,8 @@ import { computeLicenseJwkThumbprint, verifyLicenseToken } from '../../src/share
 /**
  * End-to-end test for `scripts/mint-dev-license.mjs`. Runs the script as a
  * subprocess and verifies the emitted token against the emitted public key,
- * proving that the dev workflow documented in AGENTS.md actually works. If
- * this test breaks, the "paste a dev license" instructions in AGENTS.md are
- * also broken and must be fixed in the same commit.
+ * proving that the workflow in docs/DEVELOPMENT.md (Testing Pro locally) works.
+ * If this test breaks, fix those instructions in the same commit.
  */
 describe('scripts/mint-dev-license.mjs', () => {
   it('produces a token that verifies against the emitted Ed25519 public key', async () => {
