@@ -53,6 +53,7 @@ export default defineConfig({
         test: {
           name: 'renderer-and-runtime',
           environment: 'jsdom',
+          testTimeout: 15_000,
           setupFiles: ['./tests/setup.ts'],
           include: ['tests/**/*.test.ts', 'tests/**/*.test.tsx'],
           exclude: [

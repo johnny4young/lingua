@@ -137,8 +137,10 @@ self.addEventListener('fetch', event => {
     return;
   }
 
+  const waitUntil = event.waitUntil.bind(event);
+
   if (url.origin === PACKAGE_INDEX_ORIGIN) {
-    event.respondWith(networkFirst(request));
+    event.respondWith(networkFirst(request, request, waitUntil));
     return;
   }
 
@@ -154,29 +156,35 @@ self.addEventListener('fetch', event => {
   if (url.origin === self.location.origin &&
       /^\/assets\/lingua-sandbox-[\w-]+\.htm$/.test(url.pathname.slice(BASE_PATH.length - 1))) {
     url.search = '';
-    event.respondWith(networkFirst(request, url.href));
+    event.respondWith(networkFirst(request, url.href, waitUntil));
     return;
   }
 
   if (request.mode === 'navigate') {
-    event.respondWith(networkFirst(request));
+    event.respondWith(networkFirst(request, request, waitUntil));
     return;
   }
 
-  event.respondWith(cacheFirst(request));
+  event.respondWith(cacheFirst(request, waitUntil));
 });
 
 // ------------------------------------------------------------------ Strategies
 
-async function cacheFirst(request) {
+async function cacheFirst(request, waitUntil) {
   const cached = await caches.match(request);
   if (cached) return cached;
 
   try {
     const response = await fetch(request);
     if (response.ok) {
-      const cache = await caches.open(CACHE_NAME);
-      cache.put(request, response.clone());
+      // Clone synchronously before returning so body consumption cannot break caching.
+      const clone = response.clone();
+      waitUntil(
+        caches
+          .open(CACHE_NAME)
+          .then(cache => cache.put(request, clone))
+          .catch(() => {})
+      );
     }
     return response;
   } catch {
@@ -187,12 +195,17 @@ async function cacheFirst(request) {
   }
 }
 
-async function networkFirst(request, cacheKey = request) {
+async function networkFirst(request, cacheKey = request, waitUntil) {
   try {
     const response = await fetch(request);
     if (response.ok) {
-      const cache = await caches.open(CACHE_NAME);
-      cache.put(cacheKey, response.clone());
+      const clone = response.clone();
+      waitUntil(
+        caches
+          .open(CACHE_NAME)
+          .then(cache => cache.put(cacheKey, clone))
+          .catch(() => {})
+      );
     }
     return response;
   } catch {

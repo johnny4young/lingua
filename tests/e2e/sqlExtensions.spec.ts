@@ -4,7 +4,7 @@
  */
 import { readFile } from 'node:fs/promises';
 import type { BrowserContext, Page } from '@playwright/test';
-import { expect, gotoApp, seedSession, test } from './licenseWeb.helpers';
+import { expect, gotoApp, seedSession, test, waitForOfflineShellReady } from './licenseWeb.helpers';
 
 const NOT_INCLUDED = {
   en: (name: string) => `This query needs DuckDB's ${name} extension, which Lingua doesn't include.`,
@@ -181,6 +181,7 @@ test.describe('DuckDB extensions', () => {
       await openQuery(page, 'en');
       await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
       await page.reload();
+      await waitForOfflineShellReady(page);
       await page.keyboard.press('ControlOrMeta+Alt+S');
       await page.getByTestId('sql-query-list-create').click();
       await run(page, 'SELECT current_date AS d');

@@ -792,3 +792,46 @@ export async function createAdditionalJavaScriptTab(page: Page): Promise<void> {
 export async function createTypeScriptTab(page: Page): Promise<void> {
   await createLanguageTab(page, /^TypeScript\b/i, /TS .*\.ts/i);
 }
+
+const OFFLINE_BOOT_EDITOR_ASSETS = [
+  /\/assets\/basicLanguageLoaders-[^/]+\.js$/,
+  /\/assets\/tsMode-[^/]+\.js$/,
+  /\/assets\/editor\.worker-[^/]+\.js$/,
+  /\/assets\/magicCommentProviders-[^/]+\.js$/,
+  /\/assets\/workers-[^/]+\.js$/,
+  /\/assets\/jsDetect-[^/]+\.js$/,
+  /\/assets\/directives-[^/]+\.js$/,
+  /\/assets\/sourcemap-codec-[^/]+\.js$/,
+  /\/assets\/python-[^/]+\.js$/,
+  /\/assets\/codicon-[^/]+\.ttf$/,
+];
+
+/**
+ * Wait until the Service Worker actively controls the page and the default
+ * JS editor's lazy Monaco chunks have been written to CacheStorage, so a
+ * subsequent offline reload does not 503 on assets never fetched under SW control.
+ */
+export async function waitForOfflineShellReady(page: Page): Promise<void> {
+  await expect
+    .poll(() => page.evaluate(() => navigator.serviceWorker.controller !== null))
+    .toBe(true);
+  await expect(page.locator('.monaco-editor').first()).toBeVisible();
+  // Prime Monaco's icon font online while the SW controls the page so offline
+  // suggest/diagnostic widgets never hit a 503 cache miss.
+  await page.evaluate(() => document.fonts.load('16px codicon').catch(() => []));
+  await expect
+    .poll(async () => {
+      const urls = await page.evaluate(async () => {
+        const names = await caches.keys();
+        const found: string[] = [];
+        for (const name of names) {
+          const cache = await caches.open(name);
+          const keys = await cache.keys();
+          for (const req of keys) found.push(new URL(req.url).pathname);
+        }
+        return found;
+      });
+      return OFFLINE_BOOT_EDITOR_ASSETS.every(pattern => urls.some(url => pattern.test(url)));
+    })
+    .toBe(true);
+}

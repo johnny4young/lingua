@@ -211,19 +211,25 @@ describeReal('PythonDebugSession (real pdb)', () => {
     );
   });
 
-  it('terminates a session when a command times out', async () => {
-    const session = new PythonDebugSession({
-      scriptPath: loopPath,
-      pythonPath: pythonPath!,
-      commandTimeoutMs: 250,
-    });
-    sessions.push(session);
-    await session.start();
-    // `continue` never returns a prompt (infinite loop) → times out, and the
-    // wedged subprocess is torn down instead of left running.
-    await expect(session.continue()).rejects.toThrow(/timed out/i);
-    expect(session.isRunning).toBe(false);
-  });
+  it(
+    'terminates a session when a command times out',
+    async () => {
+      // Allow enough headroom for cold CPython + pdb startup while keeping the
+      // infinite-loop `continue` timeout well below the 15s test budget.
+      const session = new PythonDebugSession({
+        scriptPath: loopPath,
+        pythonPath: pythonPath!,
+        commandTimeoutMs: 3_000,
+      });
+      sessions.push(session);
+      await session.start();
+      // `continue` never returns a prompt (infinite loop) → times out, and the
+      // wedged subprocess is torn down instead of left running.
+      await expect(session.continue()).rejects.toThrow(/timed out/i);
+      expect(session.isRunning).toBe(false);
+    },
+    15_000
+  );
 
   it('terminate() stops a running session', async () => {
     const session = newSession();

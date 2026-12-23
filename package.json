@@ -51,7 +51,7 @@
     "preflight": "node ./scripts/preflight.mjs",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "check:deadcode": "knip --treat-config-hints-as-errors",
+    "check:deadcode": "node ./scripts/run-deadcode.mjs",
     "check:deadcode:config": "node ./scripts/check-deadcode-package-boundaries.mjs",
     "typecheck:tests": "tsc --noEmit -p tsconfig.test.json",
     "test:e2e:web": "PLAYWRIGHT_BROWSERS_PATH=0 node ./scripts/run-playwright-web-validation.mjs",
