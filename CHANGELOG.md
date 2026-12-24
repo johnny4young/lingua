@@ -6,6 +6,8 @@ The format follows Keep a Changelog and groups changes by release.
 
 ## [Unreleased]
 
+## [2.7.1] — 2026-12-23
+
 ### Fixed
 - The web app now finishes saving every file it downloads for offline use. Before, the browser could stop the save when a tab closed or went idle, and that file was missing on the next visit without a connection.
 - Exporting HTTP requests and SQL queries to `.lingua/` now reserves existing on-disk and linked filenames case-insensitively, relinks the files of a moved or re-cloned project and reports the ones that changed, leaves out SQL scratches until you save them, checks linked files for any disk change up to the moment of writing, blanked and unknown fields included, and surfaces a sticky warning with a project- and snapshot-scoped **Overwrite conflicts** action instead of silently overwriting external edits or reporting failed writes as synced. Importing accepts linked files that were only reformatted, and an export asks before it drops text of an imported file, such as a `{{variable}}` in a blanked field or an unknown key, or replaces a file that only matches your item by name.

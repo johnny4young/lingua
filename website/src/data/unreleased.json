@@ -1,7 +1,116 @@
 {
-  "generatedAt": "2026-12-19T01:55:59.752Z",
+  "generatedAt": "2026-12-24T03:23:04.096Z",
   "baseRef": "v2.7.0",
-  "commitCount": 0,
-  "totalSinceBase": 0,
-  "commits": []
+  "commitCount": 12,
+  "totalSinceBase": 178,
+  "commits": [
+    {
+      "hash": "a5428d1",
+      "date": "2026-12-23",
+      "type": "fix",
+      "typeLabel": "Fix",
+      "scope": "qa",
+      "message": "harden service worker cache writes, pre-release test timeouts, and deadcode wrapper",
+      "breaking": false
+    },
+    {
+      "hash": "0841634",
+      "date": "2026-12-23",
+      "type": "fix",
+      "typeLabel": "Fix",
+      "scope": "project-sync",
+      "message": "keep asking when a reformat hides a loss",
+      "breaking": false
+    },
+    {
+      "hash": "bfe1a1f",
+      "date": "2026-12-23",
+      "type": "fix",
+      "typeLabel": "Fix",
+      "scope": "project-sync",
+      "message": "ask before an export only when it would drop text",
+      "breaking": false
+    },
+    {
+      "hash": "d783c7e",
+      "date": "2026-12-23",
+      "type": "fix",
+      "typeLabel": "Fix",
+      "scope": "project-sync",
+      "message": "let import settle reformatted files and speed up the export lookup",
+      "breaking": false
+    },
+    {
+      "hash": "905a7fe",
+      "date": "2026-12-23",
+      "type": "fix",
+      "typeLabel": "Fix",
+      "scope": "project-sync",
+      "message": "report changed files of a moved project and leave out SQL scratches",
+      "breaking": false
+    },
+    {
+      "hash": "087259b",
+      "date": "2026-12-23",
+      "type": "fix",
+      "typeLabel": "Fix",
+      "scope": "sql",
+      "message": "find a distant DECLARE and read lake functions after DESCRIBE TABLE",
+      "breaking": false
+    },
+    {
+      "hash": "5404bcb",
+      "date": "2026-12-23",
+      "type": "fix",
+      "typeLabel": "Fix",
+      "scope": "sql",
+      "message": "keep column defaults readable and close positional masking gaps",
+      "breaking": false
+    },
+    {
+      "hash": "3d5b7f3",
+      "date": "2026-12-23",
+      "type": "fix",
+      "typeLabel": "Fix",
+      "scope": "project-sync",
+      "message": "compare whole project files on export and write with a hash check",
+      "breaking": false
+    },
+    {
+      "hash": "8c4e561",
+      "date": "2026-12-23",
+      "type": "fix",
+      "typeLabel": "Fix",
+      "scope": "sql",
+      "message": "share one slot scanner for positional secrets",
+      "breaking": false
+    },
+    {
+      "hash": "a43c055",
+      "date": "2026-12-23",
+      "type": "fix",
+      "typeLabel": "Fix",
+      "scope": "project-sync",
+      "message": "relink moved and case-twin files and shrink the export routine",
+      "breaking": false
+    },
+    {
+      "hash": "92ab1ea",
+      "date": "2026-12-23",
+      "type": "fix",
+      "typeLabel": "Fix",
+      "scope": "project-sync",
+      "message": "guard .lingua export against filename collisions and disk conflicts",
+      "breaking": false
+    },
+    {
+      "hash": "9f0ba3d",
+      "date": "2026-12-23",
+      "type": "fix",
+      "typeLabel": "Fix",
+      "scope": "sql",
+      "message": "mask secrets in INSERT VALUES, declarations and credential functions",
+      "breaking": false
+    }
+  ]
 }
