@@ -36,6 +36,10 @@ The format follows Keep a Changelog and groups changes by release.
 - HTTP chain host confirmation: approving a host the chain returned now sends only what the notice was about. If the environment, or a value the request sends, changed while the notice waited, the approval is discarded and a notice says so, instead of the request going to another host with other credentials.
 - Switching HTTP environments during a run: a chain or pipeline now stops before its next request when another environment becomes active, and captured values are never written into an environment the request was not sent with. Before, a token captured from staging could overwrite the one in production and be sent there.
 - HTTP requests held while offline: when the connection returns, a held GET, HEAD or OPTIONS now waits for the request, chain, pipeline or stream that is running, instead of cancelling it or disappearing from the queue without being sent. Leaving the HTTP tab during the replay and coming back no longer cancels the request being sent, a held read you interrupt with another send goes back in the queue, and Send on a held request while a chain runs no longer drops it. Held writes offer **Send now** as soon as the connection returns.
+- Comparing large, very different texts, as in the Diff utility, no longer stalls or uses gigabytes of memory. Past about 5,600 edits the changed part is shown as one replacement.
+- Starting a benchmark while another is running now cancels the older one, which says so in the console, instead of running both at once.
+- A clipboard value that a developer utility read is no longer applied if clipboard consent is withdrawn or Pro lapses before you apply it.
+- On desktop, a WebSocket session in the HTTP workspace no longer slows down as its messages pile up.
 
 ## [2.7.0] — 2026-12-18
 
