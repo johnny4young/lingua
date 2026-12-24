@@ -1,112 +1,112 @@
 {
   "schemaVersion": 1,
-  "capturedAt": "2026-12-19T01:55:59.635Z",
+  "capturedAt": "2026-12-24T05:00:17.412Z",
   "release": {
-    "tag": "v2.7.0",
-    "publishedAt": "2026-12-19T01:55:34Z",
-    "htmlUrl": "https://github.com/johnny4young/lingua/releases/tag/v2.7.0",
+    "tag": "v2.8.0",
+    "publishedAt": "2026-12-24T04:59:48Z",
+    "htmlUrl": "https://github.com/johnny4young/lingua/releases/tag/v2.8.0",
     "draft": false,
     "prerelease": false,
     "assets": [
       {
         "name": "latest-linux.yml",
-        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.7.0/latest-linux.yml",
+        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.8.0/latest-linux.yml",
         "sizeBytes": 390
       },
       {
         "name": "latest-mac.yml",
-        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.7.0/latest-mac.yml",
+        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.8.0/latest-mac.yml",
         "sizeBytes": 814
       },
       {
         "name": "latest.yml",
-        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.7.0/latest.yml",
+        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.8.0/latest.yml",
         "sizeBytes": 345
       },
       {
-        "name": "Lingua-2.7.0-linux-x86_64.AppImage",
-        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.7.0/Lingua-2.7.0-linux-x86_64.AppImage",
-        "sizeBytes": 210226366
+        "name": "Lingua-2.8.0-linux-x86_64.AppImage",
+        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.8.0/Lingua-2.8.0-linux-x86_64.AppImage",
+        "sizeBytes": 210262235
       },
       {
-        "name": "Lingua-2.7.0-mac-arm64.dmg",
-        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.7.0/Lingua-2.7.0-mac-arm64.dmg",
-        "sizeBytes": 191573303
+        "name": "Lingua-2.8.0-mac-arm64.dmg",
+        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.8.0/Lingua-2.8.0-mac-arm64.dmg",
+        "sizeBytes": 191604187
       },
       {
-        "name": "Lingua-2.7.0-mac-arm64.dmg.blockmap",
-        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.7.0/Lingua-2.7.0-mac-arm64.dmg.blockmap",
-        "sizeBytes": 200426
+        "name": "Lingua-2.8.0-mac-arm64.dmg.blockmap",
+        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.8.0/Lingua-2.8.0-mac-arm64.dmg.blockmap",
+        "sizeBytes": 200779
       },
       {
-        "name": "Lingua-2.7.0-mac-arm64.zip",
-        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.7.0/Lingua-2.7.0-mac-arm64.zip",
-        "sizeBytes": 191123619
+        "name": "Lingua-2.8.0-mac-arm64.zip",
+        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.8.0/Lingua-2.8.0-mac-arm64.zip",
+        "sizeBytes": 191154157
       },
       {
-        "name": "Lingua-2.7.0-mac-arm64.zip.blockmap",
-        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.7.0/Lingua-2.7.0-mac-arm64.zip.blockmap",
-        "sizeBytes": 200233
+        "name": "Lingua-2.8.0-mac-arm64.zip.blockmap",
+        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.8.0/Lingua-2.8.0-mac-arm64.zip.blockmap",
+        "sizeBytes": 200327
       },
       {
-        "name": "Lingua-2.7.0-mac-x64.dmg",
-        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.7.0/Lingua-2.7.0-mac-x64.dmg",
-        "sizeBytes": 201231714
+        "name": "Lingua-2.8.0-mac-x64.dmg",
+        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.8.0/Lingua-2.8.0-mac-x64.dmg",
+        "sizeBytes": 201274741
       },
       {
-        "name": "Lingua-2.7.0-mac-x64.dmg.blockmap",
-        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.7.0/Lingua-2.7.0-mac-x64.dmg.blockmap",
-        "sizeBytes": 210422
+        "name": "Lingua-2.8.0-mac-x64.dmg.blockmap",
+        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.8.0/Lingua-2.8.0-mac-x64.dmg.blockmap",
+        "sizeBytes": 211537
       },
       {
-        "name": "Lingua-2.7.0-mac-x64.zip",
-        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.7.0/Lingua-2.7.0-mac-x64.zip",
-        "sizeBytes": 200868349
+        "name": "Lingua-2.8.0-mac-x64.zip",
+        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.8.0/Lingua-2.8.0-mac-x64.zip",
+        "sizeBytes": 200898869
       },
       {
-        "name": "Lingua-2.7.0-mac-x64.zip.blockmap",
-        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.7.0/Lingua-2.7.0-mac-x64.zip.blockmap",
-        "sizeBytes": 210595
+        "name": "Lingua-2.8.0-mac-x64.zip.blockmap",
+        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.8.0/Lingua-2.8.0-mac-x64.zip.blockmap",
+        "sizeBytes": 209220
       },
       {
-        "name": "Lingua-2.7.0-win-x64.exe",
-        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.7.0/Lingua-2.7.0-win-x64.exe",
-        "sizeBytes": 169000867
+        "name": "Lingua-2.8.0-win-x64.exe",
+        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.8.0/Lingua-2.8.0-win-x64.exe",
+        "sizeBytes": 169061704
       },
       {
-        "name": "Lingua-2.7.0-win-x64.exe.blockmap",
-        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.7.0/Lingua-2.7.0-win-x64.exe.blockmap",
-        "sizeBytes": 177708
+        "name": "Lingua-2.8.0-win-x64.exe.blockmap",
+        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.8.0/Lingua-2.8.0-win-x64.exe.blockmap",
+        "sizeBytes": 177731
       },
       {
-        "name": "lingua-cli-v2.7.0-linux-x64.tar.gz",
-        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.7.0/lingua-cli-v2.7.0-linux-x64.tar.gz",
-        "sizeBytes": 48899302
+        "name": "lingua-cli-v2.8.0-linux-x64.tar.gz",
+        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.8.0/lingua-cli-v2.8.0-linux-x64.tar.gz",
+        "sizeBytes": 48903935
       },
       {
-        "name": "lingua-cli-v2.7.0-windows-x64.tar.gz",
-        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.7.0/lingua-cli-v2.7.0-windows-x64.tar.gz",
-        "sizeBytes": 39349467
+        "name": "lingua-cli-v2.8.0-windows-x64.tar.gz",
+        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.8.0/lingua-cli-v2.8.0-windows-x64.tar.gz",
+        "sizeBytes": 39354160
       },
       {
         "name": "lingua-sbom.cyclonedx.json",
-        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.7.0/lingua-sbom.cyclonedx.json",
-        "sizeBytes": 31288
+        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.8.0/lingua-sbom.cyclonedx.json",
+        "sizeBytes": 31084
       },
       {
-        "name": "linguacode-cli-2.7.0.tgz",
-        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.7.0/linguacode-cli-2.7.0.tgz",
-        "sizeBytes": 363655
+        "name": "linguacode-cli-2.8.0.tgz",
+        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.8.0/linguacode-cli-2.8.0.tgz",
+        "sizeBytes": 368255
       },
       {
         "name": "SHA256SUMS.txt",
-        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.7.0/SHA256SUMS.txt",
+        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.8.0/SHA256SUMS.txt",
         "sizeBytes": 1789
       },
       {
         "name": "THIRD_PARTY_LICENSE_REPORT.md",
-        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.7.0/THIRD_PARTY_LICENSE_REPORT.md",
-        "sizeBytes": 11108
+        "downloadUrl": "https://github.com/johnny4young/lingua/releases/download/v2.8.0/THIRD_PARTY_LICENSE_REPORT.md",
+        "sizeBytes": 11053
       }
     ]
   }
