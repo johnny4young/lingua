@@ -14,7 +14,7 @@
         "path": "skills"
       },
       "description": "Verify trusted generated code locally with the Lingua CLI and structured evidence.",
-      "version": "2.7.1",
+      "version": "2.8.0",
       "author": {
         "name": "johnny4young"
       },
