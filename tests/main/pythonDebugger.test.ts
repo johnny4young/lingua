@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   MAX_PDB_COMMAND_OUTPUT_BYTES,
   PythonDebugSession,
@@ -127,6 +127,7 @@ describeReal('PythonDebugSession (real pdb)', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     for (const s of sessions.splice(0)) s.terminate();
   });
 
@@ -212,16 +213,21 @@ describeReal('PythonDebugSession (real pdb)', () => {
   });
 
   it('terminates a session when a command times out', async () => {
+    const commandTimeoutMs = 60_000;
     const session = new PythonDebugSession({
       scriptPath: loopPath,
       pythonPath: pythonPath!,
-      commandTimeoutMs: 250,
+      commandTimeoutMs,
     });
     sessions.push(session);
     await session.start();
     // `continue` never returns a prompt (infinite loop) → times out, and the
-    // wedged subprocess is torn down instead of left running.
-    await expect(session.continue()).rejects.toThrow(/timed out/i);
+    // wedged subprocess is torn down instead of left running. Only the timer is
+    // faked, after start(), so a slow Python boot cannot spend the timeout.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const timedOut = expect(session.continue()).rejects.toThrow(/timed out/i);
+    await vi.advanceTimersByTimeAsync(commandTimeoutMs);
+    await timedOut;
     expect(session.isRunning).toBe(false);
   });
 

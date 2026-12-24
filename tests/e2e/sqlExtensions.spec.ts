@@ -4,7 +4,7 @@
  */
 import { readFile } from 'node:fs/promises';
 import type { BrowserContext, Page } from '@playwright/test';
-import { expect, gotoApp, seedSession, test } from './licenseWeb.helpers';
+import { expect, gotoApp, reloadIntoOfflineCache, seedSession, test } from './licenseWeb.helpers';
 
 const NOT_INCLUDED = {
   en: (name: string) => `This query needs DuckDB's ${name} extension, which Lingua doesn't include.`,
@@ -179,13 +179,13 @@ test.describe('DuckDB extensions', () => {
 
     test('dates work after an offline reload', async ({ page, context }) => {
       await openQuery(page, 'en');
-      await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
-      await page.reload();
+      const waitUntilCached = await reloadIntoOfflineCache(page);
       await page.keyboard.press('ControlOrMeta+Alt+S');
       await page.getByTestId('sql-query-list-create').click();
       await run(page, 'SELECT current_date AS d');
       await expect(page.getByTestId('sql-result-preview-row')).toHaveCount(1);
 
+      await waitUntilCached();
       await context.setOffline(true);
       await page.reload();
       await page.keyboard.press('ControlOrMeta+Alt+S');

@@ -90,10 +90,17 @@ interface SwHarness {
   navigated: () => string[];
 }
 
+interface InstantiateSwOptions {
+  openGate?: () => Promise<void>;
+  putGate?: () => Promise<void>;
+  fetchImpl?: () => Promise<unknown>;
+}
+
 function instantiateSw(
   source: string,
   location: { hostname: string; port: string },
-  seedCaches: string[] = []
+  seedCaches: string[] = [],
+  options: InstantiateSwOptions = {}
 ): SwHarness {
   const cacheStore = new Map<string, Map<string, unknown>>();
   for (const name of seedCaches) cacheStore.set(name, new Map());
@@ -104,6 +111,7 @@ function instantiateSw(
 
   const fakeCaches = {
     async open(name: string) {
+      if (options.openGate) await options.openGate();
       if (!cacheStore.has(name)) cacheStore.set(name, new Map());
       const bucket = cacheStore.get(name)!;
       return {
@@ -111,6 +119,7 @@ function instantiateSw(
           for (const url of urls) bucket.set(url, { ok: true });
         },
         async put(request: unknown, response: unknown) {
+          if (options.putGate) await options.putGate();
           const key = typeof request === 'string' ? request : (request as { url: string }).url;
           bucket.set(key, response);
         },
@@ -177,6 +186,7 @@ function instantiateSw(
     },
     fetch: async () => {
       if (offline) throw new Error('offline');
+      if (options.fetchImpl) return options.fetchImpl();
       return { ok: true, clone() { return this; } };
     },
     console,
@@ -202,7 +212,11 @@ async function runActivate(sw: SwHarness): Promise<void> {
 
 function fetchRespondsWith(sw: SwHarness, request: { method: string; url: string; mode?: string }): boolean {
   let respondWithCalled = false;
-  sw.handlers.fetch?.({ request, respondWith: () => { respondWithCalled = true; } });
+  sw.handlers.fetch?.({
+    request,
+    respondWith: () => { respondWithCalled = true; },
+    waitUntil: () => {},
+  });
   return respondWithCalled;
 }
 
@@ -263,13 +277,17 @@ describe('public/sw.js — dev-server self-destruct', () => {
   it('asks the package index first and falls back to its last answer offline', async () => {
     const sw = instantiateSw(await readSwSource(), { hostname: 'app.linguacode.dev', port: '' });
     const url = 'https://pypi.org/pypi/attrs/json';
-    const ask = () => {
+    const ask = async () => {
       let response: Promise<{ ok?: boolean; status?: number }> | undefined;
+      const waited: Promise<unknown>[] = [];
       sw.handlers.fetch?.({
         request: { method: 'GET', url, mode: 'cors' },
         respondWith: (value: typeof response) => { response = value; },
+        waitUntil: (promise: Promise<unknown>) => waited.push(promise),
       });
-      return response;
+      const resolved = await response;
+      await Promise.all(waited);
+      return resolved;
     };
     await ask();
     expect(sw.cachedUrls()).toEqual([url]);
@@ -301,11 +319,15 @@ describe('public/sw.js — dev-server self-destruct', () => {
 describe('sandbox document offline cache', () => {
   async function load(sw: SwHarness, url: string) {
     let response: Promise<{ ok?: boolean; status?: number }> | undefined;
+    const waited: Promise<unknown>[] = [];
     sw.handlers.fetch?.({
       request: { method: 'GET', url, mode: 'navigate' },
       respondWith: (value: typeof response) => { response = value; },
+      waitUntil: (promise: Promise<unknown>) => waited.push(promise),
     });
-    return response;
+    const resolved = await response;
+    await Promise.all(waited);
+    return resolved;
   }
   it('keeps one fingerprinted document across per-run handshake tokens', async () => {
     const sw = instantiateSw(await readSwSource(), { hostname: 'app.linguacode.dev', port: '' });
@@ -329,11 +351,15 @@ describe('sandbox document offline cache', () => {
 describe('offline navigation', () => {
   async function navigate(sw: SwHarness, url: string, destination: string) {
     let response: Promise<{ ok?: boolean; status?: number }> | undefined;
+    const waited: Promise<unknown>[] = [];
     sw.handlers.fetch?.({
       request: { method: 'GET', url, mode: 'navigate', destination },
       respondWith: (value: typeof response) => { response = value; },
+      waitUntil: (promise: Promise<unknown>) => waited.push(promise),
     });
-    return response;
+    const resolved = await response;
+    await Promise.all(waited);
+    return resolved;
   }
   async function installed() {
     const sw = instantiateSw(await readSwSource(), { hostname: 'app.linguacode.dev', port: '' });
@@ -350,5 +376,82 @@ describe('offline navigation', () => {
   it('does not hand the app shell to a frame', async () => {
     const sw = await installed();
     expect(await navigate(sw, 'http://app.linguacode.dev/missing.html', 'iframe')).toMatchObject({ status: 503 });
+  });
+});
+
+describe('cache write lifecycle', () => {
+  it.each([
+    ['cache-first asset', 'http://app.linguacode.dev/assets/tsMode-test.js', 'cors'],
+    ['network-first navigation', 'http://app.linguacode.dev/', 'navigate'],
+  ])('copies the body before the page reads it and waits for the write (%s)', async (_, url, mode) => {
+    let releaseOpen!: () => void;
+    const openBlocked = new Promise<void>(resolve => {
+      releaseOpen = resolve;
+    });
+    let consumed = false;
+
+    const sw = instantiateSw(
+      await readSwSource(),
+      { hostname: 'app.linguacode.dev', port: '' },
+      [],
+      {
+        openGate: () => openBlocked,
+        // A macrotask, so a write nobody waits for cannot finish in time.
+        putGate: () => new Promise(resolve => setTimeout(resolve)),
+        fetchImpl: async () => ({
+          ok: true,
+          consume() {
+            consumed = true;
+          },
+          clone() {
+            if (consumed) throw new TypeError('Body has already been consumed');
+            return { ok: true, cloned: true };
+          },
+        }),
+      }
+    );
+
+    let responsePromise: Promise<{ ok?: boolean; consume?: () => void }> | undefined;
+    const waited: Promise<unknown>[] = [];
+    sw.handlers.fetch?.({
+      request: { method: 'GET', url, mode },
+      respondWith: (value: typeof responsePromise) => { responsePromise = value; },
+      waitUntil: (promise: Promise<unknown>) => waited.push(promise),
+    });
+
+    // The response arrives while the cache is still closed, and the page reads it at once.
+    const response = await responsePromise;
+    expect(response).toMatchObject({ ok: true });
+    response?.consume?.();
+    expect(waited).toHaveLength(1);
+    expect(sw.cachedUrls()).toEqual([]);
+
+    releaseOpen();
+    await Promise.all(waited);
+    expect(sw.cachedUrls()).toEqual([url]);
+  });
+
+  it('swallows cache.put failures inside waitUntil without unhandled rejections', async () => {
+    const sw = instantiateSw(
+      await readSwSource(),
+      { hostname: 'app.linguacode.dev', port: '' },
+      [],
+      {
+        putGate: () => Promise.reject(new Error('QuotaExceededError')),
+      }
+    );
+
+    const url = 'http://app.linguacode.dev/assets/tsMode-quota.js';
+    let responsePromise: Promise<{ ok?: boolean }> | undefined;
+    const waited: Promise<unknown>[] = [];
+    sw.handlers.fetch?.({
+      request: { method: 'GET', url, mode: 'cors' },
+      respondWith: (value: typeof responsePromise) => { responsePromise = value; },
+      waitUntil: (promise: Promise<unknown>) => waited.push(promise),
+    });
+
+    expect(await responsePromise).toMatchObject({ ok: true });
+    expect(waited).toHaveLength(1);
+    await expect(Promise.all(waited)).resolves.toEqual([undefined]);
   });
 });

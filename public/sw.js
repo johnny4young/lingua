@@ -138,7 +138,7 @@ self.addEventListener('fetch', event => {
   }
 
   if (url.origin === PACKAGE_INDEX_ORIGIN) {
-    event.respondWith(networkFirst(request));
+    event.respondWith(networkFirst(event));
     return;
   }
 
@@ -154,30 +154,41 @@ self.addEventListener('fetch', event => {
   if (url.origin === self.location.origin &&
       /^\/assets\/lingua-sandbox-[\w-]+\.htm$/.test(url.pathname.slice(BASE_PATH.length - 1))) {
     url.search = '';
-    event.respondWith(networkFirst(request, url.href));
+    event.respondWith(networkFirst(event, url.href));
     return;
   }
 
   if (request.mode === 'navigate') {
-    event.respondWith(networkFirst(request));
+    event.respondWith(networkFirst(event));
     return;
   }
 
-  event.respondWith(cacheFirst(request));
+  event.respondWith(cacheFirst(event));
 });
 
 // ------------------------------------------------------------------ Strategies
 
-async function cacheFirst(request) {
+// The page gets the response without waiting for the write, so the event has to
+// stay alive until the write ends. The copy is taken before the page can read
+// the body, and a failed write (storage full or blocked) never fails the request.
+function saveCopy(event, cacheKey, response) {
+  const copy = response.clone();
+  event.waitUntil(
+    caches
+      .open(CACHE_NAME)
+      .then(cache => cache.put(cacheKey, copy))
+      .catch(() => {})
+  );
+}
+
+async function cacheFirst(event) {
+  const { request } = event;
   const cached = await caches.match(request);
   if (cached) return cached;
 
   try {
     const response = await fetch(request);
-    if (response.ok) {
-      const cache = await caches.open(CACHE_NAME);
-      cache.put(request, response.clone());
-    }
+    if (response.ok) saveCopy(event, request, response);
     return response;
   } catch {
     return new Response('Offline — Lingua could not load this resource.', {
@@ -187,13 +198,11 @@ async function cacheFirst(request) {
   }
 }
 
-async function networkFirst(request, cacheKey = request) {
+async function networkFirst(event, cacheKey = event.request) {
+  const { request } = event;
   try {
     const response = await fetch(request);
-    if (response.ok) {
-      const cache = await caches.open(CACHE_NAME);
-      cache.put(cacheKey, response.clone());
-    }
+    if (response.ok) saveCopy(event, cacheKey, response);
     return response;
   } catch {
     const cached = await caches.match(cacheKey);

@@ -63,8 +63,11 @@ import {
   _resetGitHeadWatchersForTests,
 } from '../../src/main/ipc/git';
 
-const APPROVED = '/home/user/projects/app';
-const UNAPPROVED = '/home/user/other-repo';
+// Not under `/home`: macOS mounts it with autofs, so every lookup of a missing
+// path there waits on the automounter.
+const PROJECTS_ROOT = '/lingua-test-workspace/projects';
+const APPROVED = `${PROJECTS_ROOT}/app`;
+const UNAPPROVED = '/lingua-test-workspace/other-repo';
 
 function handlerFor(channel: string): (...args: unknown[]) => unknown {
   const handler = mocks.handlers.get(channel);
@@ -136,14 +139,14 @@ describe('git IPC approved-scope gate', () => {
     const changes = handlerFor('git:changes');
     // Real-path containment: a symlink out of the root is outside.
     mocks.realPathInsideApprovedScope.mockImplementation(async (candidate: string) => candidate === APPROVED);
-    const repoRoot = '/home/user/projects';
+    const repoRoot = PROJECTS_ROOT;
     mocks.pathIntersectsApprovedScope.mockImplementation(async (candidate: string) => candidate !== UNAPPROVED);
     mocks.getFolderChanges.mockResolvedValue({ paths: [{ path: 'a.ts', status: 'modified' }], truncated: false });
     await expect(changes({}, repoRoot, APPROVED)).resolves.toEqual({ paths: [{ path: 'a.ts', status: 'modified' }], truncated: false });
     expect(mocks.getFolderChanges).toHaveBeenCalledWith(repoRoot, APPROVED);
 
     mocks.getFolderChanges.mockClear();
-    await expect(changes({}, repoRoot, '/home/user/projects/secrets')).resolves.toBeNull();
+    await expect(changes({}, repoRoot, `${PROJECTS_ROOT}/secrets`)).resolves.toBeNull();
     // Lexically inside the root, but a symlink out of it.
     await expect(changes({}, repoRoot, `${APPROVED}/link`)).resolves.toBeNull();
     await expect(changes({}, UNAPPROVED, APPROVED)).resolves.toBeNull();
@@ -195,7 +198,7 @@ describe('git IPC approved-scope gate', () => {
     // Monorepo case: the repo toplevel is an ANCESTOR of the approved
     // project, so the root gate passes — but the requested file lives in a
     // sibling package outside the approved scope and must not be read.
-    const REPO_TOPLEVEL = '/home/user/projects';
+    const REPO_TOPLEVEL = PROJECTS_ROOT;
     mocks.pathIntersectsApprovedScope.mockResolvedValue(true);
     const diff = handlerFor('git:diff');
     await expect(
@@ -209,7 +212,7 @@ describe('git IPC approved-scope gate', () => {
   });
 
   it('git:status refuses a file outside the approved subtree', async () => {
-    const REPO_TOPLEVEL = '/home/user/projects';
+    const REPO_TOPLEVEL = PROJECTS_ROOT;
     mocks.pathIntersectsApprovedScope.mockResolvedValue(true);
     const status = handlerFor('git:status');
     await expect(
