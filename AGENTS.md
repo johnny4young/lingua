@@ -101,10 +101,20 @@ and anything you could not validate.
 - While iterating, run the tests for what you changed. Before a change is done,
   run `pnpm test -- --run` and `pnpm run preflight` once. Preflight runs the
   static CI gates; add `--full` when the web bundle budget can move. The
-  pre-push hook runs the default set again.
+  pre-push hook runs the default set again. Keep `scripts/preflight.mjs` in
+  strict parity with `.github/workflows/ci.yml` (`tests/scripts/preflight.test.ts`).
+  In fresh worktrees, install `website/`, `license-server/` and `update-server/`
+  before running `pnpm run check:deadcode` or verifying zero `skipped` preflight
+  gates.
 - Every `feat`, `fix`, `perf` or breaking commit needs a CHANGELOG.md entry for
   the next version or a `Changelog: none` body line. Commits that touch only
-  `.github/`, `.githooks/`, `docs/`, `tests/` or root Markdown are exempt.
+  `.github/`, `.githooks/`, `docs/`, `tests/` or root Markdown are exempt. Note
+  that `pnpm run changelog:check` validates dated release headings, not
+  `## [Unreleased]`, so non-exempt commits on feature/fix branches still need
+  `Changelog: none` even when you add an `Unreleased` bullet.
+- Do not insert `--` between `pnpm run test:e2e:web` and Playwright flags
+  (`--workers`, `--repeat-each`); `scripts/run-playwright-web-validation.mjs`
+  forwards literal `--` to Playwright, turning later flags into file filters.
 - `pnpm test` does not type-check, and the root `tsconfig.json` covers only
   `src/**`. A `// @ts-expect-error` in a test therefore guards nothing unless
   `tsconfig.test.json` includes the file and `pnpm run typecheck:tests` runs.
