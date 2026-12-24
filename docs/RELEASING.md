@@ -18,13 +18,21 @@ One release touches five surfaces:
 
 `Deploy Update Server` is not part of a routine release. The worker behind
 `updates.linguacode.dev` reads GitHub Releases at request time, so dispatch it
-only when `update-server/` itself changed.
+only when `update-server/` itself changed. Check both workers before cutting a
+release with `git log <last-tag>..main -- update-server/ license-server/`.
+`license-server/` has no GitHub Actions deploy workflow; when it changed,
+deploy it directly with `pnpm --dir license-server run deploy` and verify
+`https://licenses.linguacode.dev/health`.
 
 ## 1. Agree on the version
 
 Ask the maintainer for the target version. Do not pick it yourself. History so
 far uses a minor bump for feature releases and a patch bump for fix-only
-releases; `pnpm run changelog:draft` shows what landed since the last tag.
+releases; inspect both `pnpm run changelog:draft` and the full commit range
+(`git log <last-tag>..main --oneline`) before proposing a bump, because
+substantive user-facing changes sometimes land under `fix(...)` commits and
+warrant a minor bump (`X.Y.0`). Wait for explicit maintainer confirmation of
+`X.Y.Z` before opening the release prep PR.
 
 ## 2. Release prep pull request
 
@@ -65,7 +73,11 @@ pnpm run check:cli-publish-prereqs
 
 `release:preflight` runs the release-blocking gates the way CI runs them,
 including the R2 web-runtime probe (`check:release-infra`). When Windows is
-meant to ship signed, also run `pnpm run check:windows-signing-prereqs`.
+meant to ship signed, also run `pnpm run check:windows-signing-prereqs`. If
+`.env` does not export `R2_PUBLIC_BASE`, prefix the command with
+`R2_PUBLIC_BASE=https://downloads.linguacode.dev`. In a fresh worktree, install
+`website/`, `license-server/`, and `update-server/` before validating
+`pnpm run check:deadcode`.
 
 ## 4. Prerequisites
 
@@ -153,7 +165,10 @@ Promotion fires `release: published`, which runs on its own:
   and pushes them to `johnny4young/homebrew-tap`.
 - `Post-release sync` opens a `release-sync/vX.Y.Z` PR refreshing
   `latest-release.json`, the pinned CLI recipes, and the Homebrew and winget
-  manifests under `packaging/`.
+  manifests under `packaging/`. When repository Actions settings prevent
+  `GITHUB_TOKEN` from opening PRs, the job still pushes `release-sync/vX.Y.Z`
+  and prints a compare link; open the PR manually with
+  `gh pr create --base main --head release-sync/vX.Y.Z`.
 - `Deploy website` redeploys `linguacode.dev`. Its recipe check fails until
   the sync PR lands; that failure is expected.
 
@@ -172,7 +187,9 @@ gh workflow run publish-cli.yml --ref main \
 3. The job stages the version with `npm stage publish`. The maintainer
    approves the staged version on npm with 2FA.
 4. Rerun the workflow with the same inputs. It detects the public version,
-   skips the mutation, and runs the clean-install smoke.
+   skips the mutation, and runs the clean-install smoke. The rerun still
+   pauses at the protected `npm-production` environment gate, so the maintainer
+   must approve it once more before `Smoke exact public package` executes.
 
 After the npm package is public, merge the `release-sync/vX.Y.Z` PR; its push
 to `main` redeploys the website with the new snapshot.
