@@ -91,6 +91,7 @@ interface SwHarness {
 }
 
 interface InstantiateSwOptions {
+  openGate?: () => Promise<void>;
   putGate?: () => Promise<void>;
   fetchImpl?: () => Promise<unknown>;
 }
@@ -110,6 +111,7 @@ function instantiateSw(
 
   const fakeCaches = {
     async open(name: string) {
+      if (options.openGate) await options.openGate();
       if (!cacheStore.has(name)) cacheStore.set(name, new Map());
       const bucket = cacheStore.get(name)!;
       return {
@@ -378,20 +380,24 @@ describe('offline navigation', () => {
 });
 
 describe('cache write lifecycle', () => {
-  it('clones synchronously and registers deferred cache.put writes via event.waitUntil', async () => {
-    let releasePut!: () => void;
-    const putBlocked = new Promise<void>(resolve => {
-      releasePut = resolve;
+  it.each([
+    ['cache-first asset', 'http://app.linguacode.dev/assets/tsMode-test.js', 'cors'],
+    ['network-first navigation', 'http://app.linguacode.dev/', 'navigate'],
+  ])('copies the body before the page reads it and waits for the write (%s)', async (_, url, mode) => {
+    let releaseOpen!: () => void;
+    const openBlocked = new Promise<void>(resolve => {
+      releaseOpen = resolve;
     });
     let consumed = false;
-    let clonedBeforeConsume = false;
 
     const sw = instantiateSw(
       await readSwSource(),
       { hostname: 'app.linguacode.dev', port: '' },
       [],
       {
-        putGate: () => putBlocked,
+        openGate: () => openBlocked,
+        // A macrotask, so a write nobody waits for cannot finish in time.
+        putGate: () => new Promise(resolve => setTimeout(resolve)),
         fetchImpl: async () => ({
           ok: true,
           consume() {
@@ -399,31 +405,28 @@ describe('cache write lifecycle', () => {
           },
           clone() {
             if (consumed) throw new TypeError('Body has already been consumed');
-            clonedBeforeConsume = true;
             return { ok: true, cloned: true };
           },
         }),
       }
     );
 
-    const url = 'http://app.linguacode.dev/assets/tsMode-test.js';
     let responsePromise: Promise<{ ok?: boolean; consume?: () => void }> | undefined;
     const waited: Promise<unknown>[] = [];
     sw.handlers.fetch?.({
-      request: { method: 'GET', url, mode: 'cors' },
+      request: { method: 'GET', url, mode },
       respondWith: (value: typeof responsePromise) => { responsePromise = value; },
       waitUntil: (promise: Promise<unknown>) => waited.push(promise),
     });
 
-    // Response resolves without blocking on cache.put, and the consumer reads its body immediately.
+    // The response arrives while the cache is still closed, and the page reads it at once.
     const response = await responsePromise;
     expect(response).toMatchObject({ ok: true });
     response?.consume?.();
-    expect(clonedBeforeConsume).toBe(true);
     expect(waited).toHaveLength(1);
     expect(sw.cachedUrls()).toEqual([]);
 
-    releasePut();
+    releaseOpen();
     await Promise.all(waited);
     expect(sw.cachedUrls()).toEqual([url]);
   });

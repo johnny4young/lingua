@@ -179,12 +179,13 @@ test.describe('DuckDB extensions', () => {
 
     test('dates work after an offline reload', async ({ page, context }) => {
       await openQuery(page, 'en');
-      await reloadIntoOfflineCache(page);
+      const waitUntilCached = await reloadIntoOfflineCache(page);
       await page.keyboard.press('ControlOrMeta+Alt+S');
       await page.getByTestId('sql-query-list-create').click();
       await run(page, 'SELECT current_date AS d');
       await expect(page.getByTestId('sql-result-preview-row')).toHaveCount(1);
 
+      await waitUntilCached();
       await context.setOffline(true);
       await page.reload();
       await page.keyboard.press('ControlOrMeta+Alt+S');

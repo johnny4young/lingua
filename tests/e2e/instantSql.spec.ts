@@ -137,12 +137,13 @@ test.describe('Instant SQL', () => {
 
     test('previews after an offline reload', async ({ page, context }) => {
       await openQuery(page, 'en');
-      await reloadIntoOfflineCache(page);
+      const waitUntilCached = await reloadIntoOfflineCache(page);
       await page.keyboard.press('ControlOrMeta+Alt+S');
       await page.getByTestId('sql-query-list-create').click();
       await replaceQuery(page, 'SELECT 1 AS x');
       await expect(page.getByTestId('sql-instant-preview').locator('tbody tr')).toHaveCount(1);
 
+      await waitUntilCached();
       await context.setOffline(true);
       await page.reload();
       await page.keyboard.press('ControlOrMeta+Alt+S');

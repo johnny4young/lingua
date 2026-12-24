@@ -804,13 +804,15 @@ const EDITOR_LATE_LOADS = [
  * Reload under the service worker and wait until it has cached every asset the
  * app asks for during startup. The first visit loads before the worker takes
  * control, so only this second one fills the cache an offline reload reads.
+ * Call the returned wait again before going offline: responses do not wait for
+ * their cache write, so what the test loaded since may still be on its way.
  */
-export async function reloadIntoOfflineCache(page: Page): Promise<void> {
+export async function reloadIntoOfflineCache(page: Page): Promise<() => Promise<void>> {
   await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
   const requested = new Set<string>();
   let lastRequestAt = Date.now();
   page.on('request', request => {
-    if (!new URL(request.url()).pathname.startsWith('/assets/')) return;
+    if (!/^\/(assets|duckdb-extensions)\//.test(new URL(request.url()).pathname)) return;
     requested.add(request.url());
     lastRequestAt = Date.now();
   });
@@ -818,23 +820,26 @@ export async function reloadIntoOfflineCache(page: Page): Promise<void> {
   await expect(page.locator('.monaco-editor').first()).toBeVisible();
   // The browser asks for the icon font only when a widget first shows an icon.
   await page.evaluate(() => document.fonts.load('16px codicon').then(() => undefined));
-  await expect
-    .poll(
-      async () => {
-        const urls = [...requested];
-        const notRequested = EDITOR_LATE_LOADS.filter(
-          pattern => !urls.some(url => pattern.test(url))
-        ).map(String);
-        if (notRequested.length > 0) return notRequested;
-        if (Date.now() - lastRequestAt < 1_000) return ['assets still being requested'];
-        return page.evaluate(async assets => {
-          const cached = await Promise.all(
-            assets.map(url => caches.match(url, { ignoreVary: true }))
-          );
-          return assets.filter((_, index) => !cached[index]);
-        }, urls);
-      },
-      { message: 'startup assets missing from the offline cache' }
-    )
-    .toEqual([]);
+  const waitUntilCached = () =>
+    expect
+      .poll(
+        async () => {
+          const urls = [...requested];
+          const notRequested = EDITOR_LATE_LOADS.filter(
+            pattern => !urls.some(url => pattern.test(url))
+          ).map(String);
+          if (notRequested.length > 0) return notRequested;
+          if (Date.now() - lastRequestAt < 1_000) return ['assets still being requested'];
+          return page.evaluate(async assets => {
+            const cached = await Promise.all(
+              assets.map(url => caches.match(url, { ignoreVary: true }))
+            );
+            return assets.filter((_, index) => !cached[index]);
+          }, urls);
+        },
+        { message: 'requested assets missing from the offline cache' }
+      )
+      .toEqual([]);
+  await waitUntilCached();
+  return waitUntilCached;
 }
