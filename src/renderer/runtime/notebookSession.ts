@@ -491,8 +491,14 @@ export async function composeNotebookCellProgram(
     '      });',
     '    } catch { return data; }',
     '  };',
+    // A console method may print through another one, as Node's table does through log.
+    '  let __notebook_forwarding = false;',
+    '  const __notebook_forward = (method, args) => {',
+    '    __notebook_forwarding = true;',
+    '    try { __notebook_originals[method]?.apply(console, args); } finally { __notebook_forwarding = false; }',
+    '  };',
     '  const __notebook_capture = (buffer, lines, line, args) => {',
-    `    if (buffer.length >= ${MAX_NOTEBOOK_CELL_OUTPUTS}) return;`,
+    `    if (__notebook_forwarding || buffer.length >= ${MAX_NOTEBOOK_CELL_OUTPUTS}) return;`,
     '    const text = args.map(__notebook_text).join(" ");',
     `    buffer.push(text.length > ${MAX_NOTEBOOK_CELL_OUTPUT_TEXT_LENGTH} ? text.slice(0, ${MAX_NOTEBOOK_CELL_OUTPUT_TEXT_LENGTH - 1}) + "…" : text);`,
     '    lines.push(line);',
@@ -527,7 +533,7 @@ export async function composeNotebookCellProgram(
     head.push(
       `  console.${method} = (...args) => {`,
       `    __notebook_capture(__notebook_console_buffer_${stream}, __notebook_console_lines_${stream}, __notebook_line_of(new Error().stack, ${selfLine}), ${shown});`,
-      `    __notebook_originals.${method}?.apply(console, args);`,
+      `    __notebook_forward("${method}", args);`,
       '  };'
     );
   }
