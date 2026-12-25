@@ -225,7 +225,7 @@ describe('Script naming docs guard', () => {
       const json = JSON.parse(readFileSync(resolve(__dirname, '../..', path), 'utf-8')) as {
         packageManager?: string;
       };
-      expect(json, path).toMatchObject({ packageManager: 'pnpm@11.3.0' });
+      expect(json, path).toMatchObject({ packageManager: 'pnpm@11.29.1' });
     }
     expect(development).toMatch(/app, license server, and update server are pnpm-only/u);
     expect(development).toContain('website/` remains a standalone npm package');
