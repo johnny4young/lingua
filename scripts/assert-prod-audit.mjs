@@ -13,7 +13,8 @@
  * Modes:
  * - default: spawn `pnpm audit --prod --json`, capturing stdout regardless
  * of pnpm's own exit code, then apply our own threshold via
- * scripts/lib/prodAudit.mjs.
+ * scripts/lib/prodAudit.mjs. It then checks the pinned pnpm itself, which no
+ * lockfile lists (scripts/lib/packageManagerAudit.mjs).
  * - `--fixture <path>`: read a saved audit JSON instead of spawning pnpm, so
  * the "synthetic high advisory fails CI" acceptance criterion is provable
  * in tests/scripts/prodAudit.test.ts without a live registry advisory.
@@ -34,6 +35,7 @@ import { parseArgs } from 'node:util';
 
 import { stripArgSeparator } from './lib/cli-args.mjs';
 import { isDirectInvocation } from './lib/isDirectInvocation.mjs';
+import { auditPinnedPnpm } from './lib/packageManagerAudit.mjs';
 import { spawnPnpmAudit } from './lib/pnpm-audit-spawn.mjs';
 import {
   DEFAULT_AUDIT_LEVEL,
@@ -55,28 +57,60 @@ const repoRoot = path.resolve(__dirname, '..');
  * @returns {string}
  */
 function runPnpmAudit() {
-  const configuredTimeout = Number(process.env.LINGUA_PROD_AUDIT_TIMEOUT_MS);
-  const timeout = Number.isFinite(configuredTimeout) && configuredTimeout > 0
-    ? configuredTimeout
-    : 60_000;
   return spawnPnpmAudit({
     prod: true,
     cwd: repoRoot,
-    timeout,
+    timeout: auditTimeout(),
   });
+}
+
+/** @returns {number} */
+function auditTimeout() {
+  const configured = Number(process.env.LINGUA_PROD_AUDIT_TIMEOUT_MS);
+  return Number.isFinite(configured) && configured > 0 ? configured : 60_000;
+}
+
+/**
+ * @param {string} level
+ * @returns {Promise<number>}
+ */
+async function checkPackageManager(level) {
+  let result;
+  try {
+    result = await auditPinnedPnpm({ repoRoot, level, timeout: auditTimeout() });
+  } catch (error) {
+    // Fail-closed: an answer we could not read does not clear the pin.
+    console.error(
+      `prod-audit: could not check the pinned pnpm: ${error instanceof Error ? error.message : String(error)}`
+    );
+    return 1;
+  }
+  if (result.failures.length > 0) {
+    console.error(
+      [
+        `The pinned pnpm has ${result.failures.length} advisory(ies) at or above "${level}":`,
+        ...result.failures,
+        'Fix: raise packageManager in every pnpm project to a patched release.',
+      ].join('\n')
+    );
+    return 1;
+  }
+  console.log(`prod-audit: ok (pinned pnpm ${result.versions.join(', ')}: 0 advisories at or above ${level})`);
+  return 0;
 }
 
 function printHelp() {
   console.log(`Usage: node scripts/assert-prod-audit.mjs [options]
 
-Fails closed when the production dependency graph carries an advisory at or
-above the threshold. Runs in ci.yml (PR gate) and release.yml.
+Fails closed when the production dependency graph or the pinned pnpm carries an
+advisory at or above the threshold. Runs in ci.yml (PR gate) and release.yml.
 
 Options:
   --level <severity>  Block at/above this severity. Default: ${DEFAULT_AUDIT_LEVEL}
                       (one of: info, low, moderate, high, critical)
   --fixture <path>    Read audit JSON from a file instead of running pnpm
-                      (test mode). Production runs omit this.
+                      (test mode) and skip the pnpm pin check. Production runs
+                      omit this.
 `);
 }
 
@@ -134,7 +168,7 @@ export async function main(argv = process.argv.slice(2)) {
   console.log(
     `prod-audit: ok (production graph: 0 advisories at or above ${result.level}; high=${high} critical=${critical})`
   );
-  return 0;
+  return values.fixture ? 0 : checkPackageManager(level);
 }
 
 if (isDirectInvocation(import.meta.url)) {

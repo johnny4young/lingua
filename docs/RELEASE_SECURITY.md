@@ -282,6 +282,12 @@ run blocking production audits against the independent
 `website/package-lock.json` graphs; a clean root lockfile cannot mask a Worker
 or website advisory.
 
+No lockfile lists pnpm itself, so the same command also asks npm's advisory
+endpoint about the `packageManager` version pinned in the root, `license-server/`
+and `update-server/`. A `high` or `critical` advisory, a pin that is not an exact
+version, or an answer it cannot read fails the gate. Release runners install that
+pin, so raise all three together.
+
 The website graph runs through `pnpm run check:website-audit`
 (`scripts/assert-website-audit.mjs`), which fails on any `high` or `critical`
 production advisory except the entries in `scripts/website-audit-exceptions.json`.

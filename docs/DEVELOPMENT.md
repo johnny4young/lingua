@@ -20,7 +20,7 @@ pnpm run dev:web
 Package manager policy: the app, license server, and update server are pnpm-only
 (`package.json`, `license-server/package.json`, and
 `update-server/package.json`). Use `corepack enable` if your shell does not
-already resolve the pinned `pnpm@11.3.0`; do not commit npm or Yarn lockfiles
+already resolve the pinned `pnpm@11.29.1`; do not commit npm or Yarn lockfiles
 for those packages. `website/` remains a standalone npm package with its own
 `package-lock.json`; use the commands documented in `website/CONTRIBUTING.md`
 there.
@@ -124,7 +124,7 @@ reference for what each command owns.
 | `check:release-infra`        | Probes the public R2 web-runtime assets (`R2_PUBLIC_BASE`) for public access + CORS before a release. Desktop release binaries are not stored there.                                                                                 |
 | `release:preflight`          | Runs the release-blocking gates locally, CI-faithfully (license rotation with an absent `.env`, R2 readiness, changelog/version, prod audit, licenses, compliance, a fresh production web build before performance, and optional desktop smoke), before dispatching the Release workflow. |
 | `check:license-rotation`     | Asserts the embedded verification keyring is registered, ordered, non-drifted, public-only, and that its active key is inside the rotation SLA (`docs/security/license-key-registry.json`).                                          |
-| `check:prod-audit`           | Fails closed on a `high`/`critical` advisory in the production dependency graph (`pnpm audit --prod`); runs in PR CI and release.                                                                                                    |
+| `check:prod-audit`           | Fails closed on a `high`/`critical` advisory in the production dependency graph (`pnpm audit --prod`) or in the pinned pnpm version; runs in PR CI and release.                                                                                                    |
 | `check:bundled-audit`        | Fails closed on a `high`/`critical` advisory in a dependency Vite inlines into the packaged main/preload bundle, which `pnpm audit --prod` cannot see; runs in PR CI and release.                              |
 | `check:website-audit`        | Fails closed on a `high`/`critical` advisory in `website/package-lock.json`, except reviewed, unexpired entries in `scripts/website-audit-exceptions.json`; runs in PR CI and release.                            |
 | `performance:report`         | Collects bundle/runtime performance measurements.                                                                                                                                                                                    |
