@@ -8,6 +8,7 @@ The format follows Keep a Changelog and groups changes by release.
 
 ### Fixed
 - JavaScript and TypeScript notebook cells now show what `console.log` received: an error as its name and message instead of `{}`, `NaN` and `Infinity` instead of `null`, the entries of a `Map` or `Set`, and `undefined`, functions and regular expressions instead of nothing. A line that logs a `BigInt` or an object that contains itself no longer disappears. `console.info`, `console.warn` and `console.table` are kept beside `console.log`, and a logged table renders as a table.
+- SQL secret masking in History, saved queries, `.lingua/sql` exports, `lingua project check` and AI prompts now recognises Spanish credential names (`contraseña`, `contrasena`, `clave`, `clave_api`, `secreto`, `credencial`) and `senha`, masks the literals of an `INSERT … SELECT` or a `WITH name (columns) AS (SELECT …)` by position, every string in a statement that calls `sp_addlogin` and SQL Server's other login procedures, and a dotted password in a pasted connection string such as `Server=db; Password=a.b`. A product code such as `clave_producto`, a keyword in `palabra_clave` and a numeric `clave` stay as written. A linked query whose file an older version did not mask may show as a conflict once.
 
 ## [2.8.0] — 2026-12-23
 

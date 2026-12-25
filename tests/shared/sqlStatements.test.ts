@@ -920,6 +920,16 @@ describe('redactSqlSecrets on INSERT values, declarations and credential functio
     "SELECT pg_catalog.set_config('auth.api_key', concat('•••', x), false)",
     "SELECT * FROM url('https://a.co/d', 'JSON', headers('Accept' = 'json', 'X-Api-Key' = '•••'))",
     "SELECT * FROM urlCluster('c', 'https://a.co/d', 'JSON', headers('Authorization' = '•••', 'Accept' = 'json'))",
+    "INSERT INTO api_keys (name, api_key) SELECT 'x', '•••'",
+    "INSERT INTO api_keys (name, api_key) (SELECT 'x', '•••')",
+    "INSERT INTO api_keys (name, api_key) SELECT 'x', '•••' FROM t WHERE kind = 'web' UNION ALL SELECT 'y', '•••'",
+    "INSERT INTO users (id, name, password) SELECT s.*, '•••' FROM staging s",
+    "INSERT INTO users (name, password) SELECT DISTINCT ON (a, b) f('a', 'b'), crypt('•••', gen_salt('•••')) FROM t",
+    "INSERT TOP (1) INTO users WITH (TABLOCK) (email, password) SELECT TOP (1) 'a@b.c', '•••'",
+    "INSERT INTO a (password) OUTPUT inserted.id SELECT '•••' INSERT INTO b (name) VALUES ('keep')",
+    "WITH n(name, token) AS (SELECT 'x', '•••' UNION SELECT 'y', '•••') SELECT * FROM n WHERE name = 'x'",
+    "EXEC sp_addlogin '•••', '•••'",
+    "EXEC sp_addlinkedsrvlogin '•••', '•••', NULL, '•••', '•••'",
   ])('masks only the credential: %s', (expected) => {
     expectOnEveryEngine(expected.replaceAll('•••', 'clave'), expected);
   });
@@ -981,10 +991,13 @@ describe('redactSqlSecrets on INSERT values, declarations and credential functio
   it.each([
     "INSERT INTO users (email, name) VALUES ('a@b.c', 'Alice')",
     "INSERT INTO users (email, password) VALUES ('a@b.c', $1), ('d@e.f', :pw), ('g@h.i', NULL), ('j@k.l', DEFAULT), ('m@n.o', gen_random_uuid())",
-    "INSERT INTO users (email, password) SELECT email, 'pw' FROM staging",
+    "INSERT INTO users (email, password) SELECT email, password FROM staging WHERE kind = 'web'",
+    "INSERT INTO users (email, name) SELECT 'a@b.c', 'Alice'",
+    "INSERT INTO sessions (id, token) SELECT 1, NULL; SELECT 'a', 'b'",
+    "CREATE TABLE t (token text) SELECT 'web' AS kind",
+    "SELECT * FROM t WHERE id IN (token) UNION SELECT 'web'",
     "INSERT INTO users VALUES ('a@b.c', 'pw')",
     'INSERT INTO users (email, password) DEFAULT VALUES',
-    "INSERT INTO a (password) OUTPUT inserted.id SELECT 'x' INSERT INTO b (name) VALUES ('keep')",
     "SELECT password FROM t WHERE name = 'alice'",
     "SELECT * FROM t WHERE token IS NOT NULL AND status = 'active'",
     "SELECT * FROM t WHERE credentials = $1 AND status = 'active'",
@@ -1050,5 +1063,72 @@ describe('redactSqlSecrets on INSERT values, declarations and credential functio
     expect(Date.now() - start).toBeLessThan(2000);
     expect(masked).toContain("'u1999@x.co', '•••'");
     expect(masked).not.toContain("'pw");
+  });
+});
+
+describe('redactSqlSecrets on Spanish names and connection strings', () => {
+  const engines = ['postgres', 'duckdb', 'mysql', 'clickhouse', 'sqlserver', 'sqlite', 'libsql', 'd1', undefined] as const;
+  const expectOnEveryEngine = (sql: string, expected: string) => {
+    for (const engine of engines) expect(redactSqlSecrets(sql, engine), String(engine)).toBe(expected);
+    expect(redactSqlSecretsOnAnyEngine(sql)).toBe(expected);
+  };
+
+  // `•••` marks the value to mask; the input carries `hunter2` there.
+  it.each([
+    "INSERT INTO usuarios (correo, contraseña, clave) VALUES ('a@b.co', '•••', '•••')",
+    "UPDATE usuarios SET contraseña = '•••', nombre = 'Ana'",
+    "UPDATE usuarios SET contrasena = '•••' WHERE nombre = 'Ana'",
+    "SELECT * FROM usuarios WHERE CONTRASEÑA_HASH = '•••'",
+    'SELECT * FROM usuarios WHERE "contraseña" = \'•••\'',
+    "SELECT * FROM usuarios WHERE [contraseña] = '•••'",
+    "SELECT * FROM usuarios WHERE usu_clave = '•••' AND nombre = 'Ana'",
+    "UPDATE ajustes SET claveApi = '•••', secreto = '•••', credenciales = '•••', senha = '•••', pais = 'CO'",
+    "DECLARE @contraseña nvarchar(50) = '•••'",
+    "UPDATE usuarios SET contraseña = crypt('•••', gen_salt('•••'))",
+    'SET contraseña = •••',
+    'Server=db; Contraseña=•••; Database=x',
+  ])('masks the value of %s', (expected) => {
+    expectOnEveryEngine(expected.replaceAll('•••', 'hunter2'), expected);
+  });
+
+  it('reads a decomposed ñ as the composed one', () => {
+    const sql = "UPDATE usuarios SET contraseña = 'hunter2'".normalize('NFD');
+    expectOnEveryEngine(sql, sql.replace('hunter2', '•••'));
+  });
+
+  it.each([
+    "SELECT * FROM productos WHERE clave_producto = 'A001'",
+    "SELECT * FROM productos WHERE prod_clave = 'A001'",
+    "SELECT * FROM paginas WHERE palabra_clave = 'sql'",
+    'SELECT * FROM productos WHERE clave = 1001',
+    "INSERT INTO productos (clave, nombre) VALUES (100100, 'Mesa')",
+    "SELECT * FROM usuarios WHERE contraseña = $1 AND nombre = 'Ana'",
+    'SELECT * FROM a JOIN b ON a.contraseña = b.contraseña',
+    'SELECT * FROM a JOIN b ON a."contraseña" = "b"."contraseña"',
+    "UPDATE usuarios SET contraseña = gen_random_uuid(), nombre = 'Ana'",
+  ])('leaves %s as written', (sql) => {
+    expectOnEveryEngine(sql, sql);
+  });
+
+  it.each([
+    ['Server=db; Password=summer.winter; Database=x', 'Server=db; Password=•••; Database=x'],
+    ['Password=summer.winter;Server=db', 'Password=•••;Server=db'],
+    ['Data Source=db;User ID=sa;Pwd=summer.winter', 'Data Source=db;User ID=sa;Pwd=•••'],
+  ])('masks a dotted password in the connection string %s', (sql, expected) => {
+    expectOnEveryEngine(sql, expected);
+  });
+
+  it('still reads a dotted value as a column in a statement', () => {
+    const sql = 'UPDATE sessions SET token = t.token FROM t; SELECT 1';
+    expectOnEveryEngine(sql, sql);
+  });
+
+  it('stays linear on nested and repeated SELECT lists', () => {
+    const start = Date.now();
+    redactSqlSecrets('(token) AS (SELECT '.repeat(10_000), 'postgres');
+    redactSqlSecrets(`INSERT INTO t (a, token) SELECT 'x', 'y'${" UNION SELECT 'x', 'y'".repeat(5_000)}`, 'postgres');
+    redactSqlSecrets(`INSERT INTO t (token)${' '.repeat(100_000)}x`, 'postgres');
+    redactSqlSecrets('Password=a.b; '.repeat(10_000), 'postgres');
+    expect(Date.now() - start).toBeLessThan(2000);
   });
 });

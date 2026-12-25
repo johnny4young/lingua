@@ -602,13 +602,16 @@ export function isEstimableSqlStatement(statement: string, engine?: SqlEngineKin
 
 // Settings can carry credentials under any name (connection strings included), so every SET, RESET or PRAGMA is masked.
 // So can logins (PASSWORD =, IDENTIFIED BY, CREATE or ALTER of a user, role, login or foreign server) and functions
-// that take a remote user and password or a connection string. The lake functions are also plausible table names.
+// that take a remote user and password or a connection string, and SQL Server's login procedures. The lake functions are also plausible table names.
 const SECRET_STATEMENT =
-  /\b(secret|attach)\b|^\s*(set|reset|pragma)\b|\bpassword\s*=|\bidentified\b|\b(create|alter)\s+(user|role|login|server)\b|\b(remoteSecure|mysql|postgresql|s3|s3Cluster|s3Queue|gcs|azureBlobStorage(?:Cluster)?|ytsaurus|arrowFlight|mongodb|redis|jdbc|odbc|dblink(?:_connect(?:_u)?|_exec)?|openrowset|opendatasource)\s*\(|(?<!\.|\b(?:into|(?<!\bdesc(?:ribe)?\s+)table|exists|references|on|with)\s+)\b(paimon(?:S3|Azure)?|iceberg(?:S3|Azure)?|deltaLake(?:S3|Azure)?|hudi|cosn|oss)(?:Cluster)?\s*\(|\bremote\s*\((?!\s*,\s*\))/i;
+  /\b(secret|attach)\b|^\s*(set|reset|pragma)\b|\bpassword\s*=|\bidentified\b|\b(create|alter)\s+(user|role|login|server)\b|\bsp_(?:addlogin|password|addlinkedsrvlogin|addapprole|setapprole)\b|\b(remoteSecure|mysql|postgresql|s3|s3Cluster|s3Queue|gcs|azureBlobStorage(?:Cluster)?|ytsaurus|arrowFlight|mongodb|redis|jdbc|odbc|dblink(?:_connect(?:_u)?|_exec)?|openrowset|opendatasource)\s*\(|(?<!\.|\b(?:into|(?<!\bdesc(?:ribe)?\s+)table|exists|references|on|with)\s+)\b(paimon(?:S3|Azure)?|iceberg(?:S3|Azure)?|deltaLake(?:S3|Azure)?|hudi|cosn|oss)(?:Cluster)?\s*\(|\bremote\s*\((?!\s*,\s*\))/i;
 const SECRET_LITERAL =
-  /:\/\/[^\s'"/]*@|[?&;](token|key|sig|signature|password|access_token|accountkey|sharedaccesssignature|x-amz-[a-z-]+)=|(?:^|[^a-z0-9])(password|passwd|pwd|secret|client_secret|api[_-]?key|apikey|auth[_-]?token|access[_-]?token)\s*=|\bbearer\s+\S|\beyJ[\w-]+\.[\w-]+\./i
+  /:\/\/[^\s'"/]*@|[?&;](token|key|sig|signature|password|access_token|accountkey|sharedaccesssignature|x-amz-[a-z-]+)=|(?:^|[^a-z0-9])(password|passwd|pwd|secret|client_secret|api[_-]?key|apikey|auth[_-]?token|access[_-]?token|contrase(?:ñ|n\u0303|ni?)a|senha)\s*=|\bbearer\s+\S|\beyJ[\w-]+\.[\w-]+\./i
 
-const NAME = '("[^"]+"|`[^`]+`|\\[[^[\\]]+\\]|[\\w$@-]+)';
+// Latin letters outside ASCII, composed or not. Wider ranges would take in the `•••` mask.
+const ACCENTED = '\\u00C0-\\u024F\\u0300-\\u036F';
+const PLAIN_NAME = new RegExp(`^[\\w${ACCENTED}]+$`);
+const NAME = `("[^"]+"|\`[^\`]+\`|\\[[^[\\]]+\\]|[\\w$@${ACCENTED}-]+)`;
 // A value on a column named like a credential, as a grid's filter writes it, or assigned to such a variable.
 const COMPARED_NAME = new RegExp(
   `${NAME}\\s*(?::?=|<>|!=|(?:\\bnot\\s+)?(?:\\blike\\s|\\bilike\\s|\\bin\\s*\\((?:\\s*'•••'\\s*,)*))\\s*$`,
@@ -623,7 +626,12 @@ const DECLARED_NAME = new RegExp(
 // So those two forms count only after a DECLARE that none of the other words has closed; comments are skipped.
 const DECLARE_SECTION = /--[^\n]*|\/\*[^]*?(?:\*\/|$)|\b(declare|begin|create|alter)\b/gi;
 const CREDENTIAL_CLAUSE = /\b(?:credentials|secret_access_key)(?:\s+as)?\s*$/i;
-const SECRET_COLUMN = /(?:^|_)(password|passwd|pwd|secret|token|apikey|api_key|jwt|bearer|credential|credentials|session|cookie|auth)(?:_|$)/;
+const SECRET_COLUMN =
+  /(?:^|_)(password|passwd|pwd|secret|token|apikey|api_key|jwt|bearer|credential|credentials|session|cookie|auth|contrase(?:ñ|ni?)a|secret[oa]|credencial(?:es)?|senha)(?:_|$)/;
+// In Spanish `clave` is a password (`usu_clave`, `clave_api`) but also a code, as in `clave_producto`, and `palabra_clave` is a keyword.
+const SECRET_CLAVE =
+  /(?:^|_)clave(?:_(?:acceso|actual|admin|anterior|api|cifrada|encriptada|hash|maestra|nueva|privada|secreta|temporal|usuario))?_*$/;
+const CODE_CLAVE = /(?:^|_)(?:palabras?|prod(?:uctos?)?|art(?:iculos?)?)_+clave_*$/;
 
 /** How far back a literal looks for its column name. */
 const SECRET_LOOKBACK = 200;
@@ -632,8 +640,10 @@ const STRING_PREFIX = /(?<![\w$])(?:[nexb]|_[a-z0-9]+\s*)$/i;
 // Listed values count as one, so a long list cannot push its column out of the lookback.
 const MASKED_LIST_ITEM = /'•••'\s*,\s*$/;
 
-const isSecretName = (name: string): boolean =>
-  SECRET_COLUMN.test(name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[^\w\u0080-\uFFFF]+/g, '_').toLowerCase());
+function isSecretName(name: string): boolean {
+  const words = name.normalize('NFC').replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[^\w\u0080-\uFFFF]+/g, '_').toLowerCase();
+  return SECRET_COLUMN.test(words) || (SECRET_CLAVE.test(words) && !CODE_CLAVE.test(words));
+}
 
 function followsSecretName(sqlBefore: string, declaring: boolean): boolean {
   const tail = sqlBefore.slice(-SECRET_LOOKBACK);
@@ -646,19 +656,20 @@ function followsSecretName(sqlBefore: string, declaring: boolean): boolean {
 // Whatever the lexer made of the text, comments, quoted names and desynced strings included.
 const URL_CREDENTIALS = /:\/\/[^\s'"`/]*@/g;
 const SECRET_PAIR =
-  /((?:^|[^a-z0-9])(?:password|passwd|pwd|secret|client_secret|api[_-]?key|apikey|auth[_-]?token|access[_-]?token|token)\s*=\s*|[?&;](?:key|sig|signature|accountkey|sharedaccesssignature|x-amz-[a-z-]+)=)(?!\s*')(?:[^\s;&'"`,)*]+|(?=["`]))/gi;
+  /((?:^|[^a-z0-9])(?:password|passwd|pwd|secret|client_secret|api[_-]?key|apikey|auth[_-]?token|access[_-]?token|token|contrase(?:ñ|n\u0303|ni?)a|senha|secreto|clave[_-]?api)\s*=\s*|[?&;](?:key|sig|signature|accountkey|sharedaccesssignature|x-amz-[a-z-]+)=)(?!\s*')(?:[^\s;&'"`,)*]+|(?=["`]))/gi;
 
 const quotable = (name: string) => `(?:${name}|"${name}"|\`${name}\`|\\[${name}\\])`;
 // Digits only end a word (`t2`, `oauth2_token`), so most random tokens are not taken for a name.
 const nameOf = (digits: number) => `_*[a-z]+\\d{0,${digits}}(?:_+[a-z]+\\d{0,${digits}})*_*`;
-const COLUMN = nameOf(2);
+// `contraseña` is the one accented word a column may hold; any other accent could be part of a value.
+const COLUMN = `(?:${nameOf(2)}|(?:${nameOf(2)})?contraseña(?:_${nameOf(2)})?)`;
 const QUALIFIER = `${quotable(COLUMN)}\\.`;
 const FUNCTION_NAME = quotable(nameOf(3));
 const CODE_VALUE =
   `(?:[$:?]\\d{1,3}|[:@][a-z_]\\w*|\\?|null|true|false|default|current_(?:timestamp|date|user)|\\[${COLUMN}\\]|(?:${QUALIFIER}){1,2}${quotable(COLUMN)})` +
   `(?:::${nameOf(3)}(?:\\.${nameOf(3)})?(?:\\[\\])?)*`;
 // These read `codeOn` text: `\uE000` stands for a comment, `\uE001` for a string or an unusual name.
-const AFTER_CODE_KEY = '(?<=(?:^|[\\s.(,])\\w+\\s*=\\s*)';
+const AFTER_CODE_KEY = `(?<=(?:^|[\\s.(,])[\\w${ACCENTED}]+\\s*=\\s*)`;
 // What `||` or `+` adds may be the secret, so those values stay masked.
 const CODE_OPERAND = new RegExp(`${AFTER_CODE_KEY}${CODE_VALUE}(?=$|[\\s,;)*])(?![\\s\\uE000]*(?:[(+]|\\|\\|))`, 'iy');
 const CODE_CALL = new RegExp(`${AFTER_CODE_KEY}(?:(?:(?:${QUALIFIER}){0,2}${FUNCTION_NAME})?\\s*\\()+(?:${CODE_VALUE}|\\d{1,3}|[\\uE000\\uE001])?`, 'iy');
@@ -666,11 +677,24 @@ const CODE_AFTER_CALL = /(?:$|[\s\uE000,;.)*!=<>/:\]}-])(?![\s\uE000]*(?:\+|\|\|
 const GLUED_TEXT = /[\w@#$%^!~?][^\s;&'"`,)*]*/y;
 // Looser than FUNCTION_NAME: it only finds strings to mask.
 const CALL_NAME = new RegExp(`${AFTER_CODE_KEY}[\\s\\uE000]*[\\w$.\\uE001"\`[\\]]*\\s*(?=\\()`, 'y');
-const QUALIFIED_NAME = new RegExp(`(?<![\\w$."'\`\\\\\\]])(?:${QUALIFIER}){1,2}${FUNCTION_NAME}(?![\\w$."'\`\\\\])`, 'gi');
+const QUALIFIED_NAME = new RegExp(`(?<![\\w$."'\`\\\\\\]])(?:${QUALIFIER}){1,2}(?:${FUNCTION_NAME}|${quotable(COLUMN)})(?![\\w$."'\`\\\\])`, 'gi');
 // Known token prefixes, mixed case as in base64, names longer than a server allows, and `$$` left outside a dollar quote.
 const KEY_PREFIX = /(?:^|[^a-z0-9_])(?:sk_|gh[pousr]_|xox|akia|asia)/i;
 const RANDOM_NAME = /(?:^|\W)(?:eyJ|SG\b)|[a-z][A-Z][a-z][A-Z]|[A-Z][a-z][A-Z][a-z]|\w{64}|\$\$/;
 const looksLikeCredential = (name: string) => KEY_PREFIX.test(name) || RANDOM_NAME.test(name);
+
+// Fields that tell a connection string from SQL.
+const CONNECTION_FIELD =
+  /(?:^|;)\s*(?:server|data source|address|addr|network address|host|driver|dsn|provider|database|initial catalog|user|user id|username|uid|port)\s*=/i;
+/** How far around a pair its connection string is looked for. */
+const CONNECTION_REACH = 500;
+
+/** True when the pair whose value starts at `start` is a field of a connection string, as in `Server=db; Password=a.b`. */
+function inConnectionString(sql: string, start: number): boolean {
+  const before = sql.slice(Math.max(0, start - CONNECTION_REACH), start).split(/[\r\n]/).at(-1)!;
+  if (!/(?:^|;)\s*[\w -]+=\s*$/.test(before)) return false;
+  return CONNECTION_FIELD.test(before + sql.slice(start, start + CONNECTION_REACH).split(/[\r\n]/, 1)[0]!);
+}
 
 type Reading = (sql: string, i: number) => DialectToken | null;
 
@@ -690,7 +714,7 @@ const lineCommentReadings = (sql: string) => [...new Set([sql, sql.replace(LONE_
 function qualifiedNameTest(sql: string): (start: number, end: number) => boolean {
   const inName = new Uint8Array(sql.length);
   for (const m of sql.matchAll(QUALIFIED_NAME)) if (!looksLikeCredential(m[0])) inName.fill(1, m.index, m.index + m[0].length);
-  return (start, end) => inName[start] === 1 && inName[end - 1] === 1 && /^"\w+"$/.test(sql.slice(start, end));
+  return (start, end) => inName[start] === 1 && inName[end - 1] === 1 && sql[start] === '"' && PLAIN_NAME.test(sql.slice(start + 1, end - 1));
 }
 
 /** `sql` as code under every reading of `engines` and both endings of a line comment, and the strings any of them finds. */
@@ -706,7 +730,7 @@ function codeOn(sql: string, engines: readonly (SqlEngineKind | undefined)[]): {
         const end = token?.end ?? i + 1;
         if (token?.kind === 'comment') {
           for (let k = i; k < end; k += 1) opaque[k] ||= 1;
-        } else if (token && !isQualifiedName(i, end) && !(token.kind === 'name' && token.closed && /^\w+$/.test(text.slice(i + 1, end - 1)))) {
+        } else if (token && !isQualifiedName(i, end) && !(token.kind === 'name' && token.closed && PLAIN_NAME.test(text.slice(i + 1, end - 1)))) {
           opaque.fill(2, i, end);
           if (token.kind === 'string') strings.push([i, end]);
         }
@@ -745,7 +769,7 @@ function secretPairSpans(sql: string, engines: readonly (SqlEngineKind | undefin
     let end = m.index + m[0].length;
     const value = code.slice(start, end);
     // `[name]` alone is a name only where brackets quote.
-    const suspect = looksLikeCredential(value) || (/(?<!\.)\[\w+\](?!\.)/.test(value) && !engines.every((engine) => dialectsOn(engine)?.[0]?.brackets));
+    const suspect = looksLikeCredential(value) || inConnectionString(sql, start) || (/(?<!\.)\[\w+\](?!\.)/.test(value) && !engines.every((engine) => dialectsOn(engine)?.[0]?.brackets));
     CODE_OPERAND.lastIndex = CODE_CALL.lastIndex = CALL_NAME.lastIndex = start;
     if (!suspect && CODE_OPERAND.test(code)) continue;
     const open = CALL_NAME.test(code) ? CALL_NAME.lastIndex : -1;
@@ -877,10 +901,68 @@ const TUPLE_TO_TUPLE = /\s*(?:,\s*)?(?:row\s*)?(?=\()/iy;
 const OPENS_VALUES = /\s*values\s*(?:row\s*)?(?=\()/iy;
 const VALUES_TO_COLUMNS = /\s*(?:as\s+)?(?:(?!(?:and|or|not|on|where|using)\b)[\w$\u0080-\uFFFF]+\s*)?(?=\()/iy;
 
+// `INSERT … (columns) SELECT`, and the CTE form `name (columns) AS (SELECT`.
+const COLUMNS_TO_INSERT_SELECT =
+  /\s*(?:overriding\s+\w+\s+value\s+|(?:settings|output)\b(?:(?!\b(?:select|insert|exec|default|values?)\b)[^;]){0,2000}?)?(?:\(\s*)?(?=\bselect\b)/iy;
+const COLUMNS_TO_CTE_SELECT = /\s*as\s*(?:(?:not\s+)?materialized\s*)?\(\s*(?=select\b)/iy;
+const INSERT_LEAD = /\b(?:insert|replace)\b(?:[^;()]|\([^;()]*\))*$/i;
+/** How far before a column list its `INSERT` is looked for. */
+const INSERT_LOOKBACK = 300;
+const SELECT_LEAD = /\bselect\b(?:\s+(?:all|distinct(?:\s+on\s*\([^()]*\))?))?(?:\s+top\s*\(?\s*\d+\s*\)?)?/iy;
+const SELECT_PUNCTUATION =
+  /[()[\]{},;]|\b(?:select|union|intersect|except|from|where|into|group|having|order|limit|on|returning|settings|format|insert|update|delete|merge|exec|execute|declare)\b/gi;
+
+type SelectList = { items: Span[]; union?: SelectList };
+
+/** What each `SELECT` lists, by the offset of the word, linked to the list a `UNION` adds. */
+function selectLists(code: string): Map<number, SelectList> {
+  const lists = new Map<number, SelectList>();
+  type Frame = { list?: SelectList; open?: boolean; union?: boolean };
+  let frames: Frame[] = [{}];
+  let from = 0;
+  const close = (frame: Frame, at: number) => {
+    if (frame.open) frame.list!.items.at(-1)![1] = at;
+    frame.open = false;
+  };
+  for (const { 0: found, index } of code.matchAll(SELECT_PUNCTUATION)) {
+    // `DISTINCT ON (a, b)` is part of the lead, not of the list.
+    if (index < from) continue;
+    const word = found.toLowerCase();
+    const frame = frames.at(-1)!;
+    if ('([{'.includes(word)) frames.push({});
+    else if (')]}'.includes(word)) {
+      close(frame, index);
+      if (frames.length > 1) frames.pop();
+    } else if (word === ',') {
+      if (!frame.open) continue;
+      frame.list!.items.at(-1)![1] = index;
+      frame.list!.items.push([index + 1, code.length]);
+    } else if (word === ';') {
+      for (const open of frames) close(open, index);
+      frames = [{}];
+    } else if (word === 'select') {
+      close(frame, index);
+      SELECT_LEAD.lastIndex = index;
+      SELECT_LEAD.test(code);
+      from = SELECT_LEAD.lastIndex;
+      const list: SelectList = { items: [[from, code.length]] };
+      if (frame.union) frame.list!.union = list;
+      lists.set(index, list);
+      frame.list = list;
+      frame.open = true;
+      frame.union = false;
+    } else {
+      close(frame, index);
+      frame.union = /^(?:union|intersect|except)$/.test(word) && frame.list !== undefined;
+    }
+  }
+  return lists;
+}
+
 const NUMERIC_VALUE = /^(?:0x[\da-f]+|\d{4,})$/i;
 const isSecretKey = (key: string): boolean => isSecretName(key) || /(?:authorization|[\W_]key)\W*$/i.test(key);
 
-/** Values whose position ties them to a credential name: `VALUES` tuples, `set_config('key', …)` and `headers('key' = …)`. */
+/** Values whose position ties them to a credential name: `VALUES` tuples, `INSERT … SELECT` lists, `set_config('key', …)` and `headers('key' = …)`. */
 function positionalSecretSpans(
   sql: string,
   { literals, quoted, comments }: Record<'literals' | 'quoted' | 'comments', readonly Span[]>
@@ -900,6 +982,15 @@ function positionalSecretSpans(
     return gap.test(code) ? gap.lastIndex : -1;
   };
   const endOf = (slots: readonly Span[]) => slots.at(-1)![1] + 1;
+  const maskSlot = (column: Span, [start, end]: Span) => {
+    mark([start, end]);
+    const value = context.slice(start, end);
+    if (!NUMERIC_VALUE.test(value.trim())) return;
+    // Numbers follow the rule for `password = 1234`, which leaves ids in columns such as `session` alone.
+    const name = context.slice(column[0], column[1]).replace(/[^\w\u0080-\uFFFF]+$/, '');
+    const from = start + value.search(/\S/);
+    if (`${name}=1`.search(SECRET_PAIR) !== -1) numbers.push([from, from + value.trim().length, '•••']);
+  };
   const paired = new Set<number>();
   const maskTuples = (columns: readonly Span[], first: number) => {
     // `OUTPUT … INTO @log (a)` stands between the columns and the tuples: the first list is theirs.
@@ -909,20 +1000,33 @@ function positionalSecretSpans(
     if (!secrets.includes(true)) return;
     for (let at = first; at !== -1; at = after(TUPLE_TO_TUPLE, endOf(groups.get(at)!))) {
       groups.get(at)!.forEach(([start, end], i) => {
-        if (!secrets[i]) return;
-        mark([start, end]);
-        const value = context.slice(start, end);
-        if (!NUMERIC_VALUE.test(value.trim())) return;
-        // Numbers follow the rule for `password = 1234`, which leaves ids in columns such as `session` alone.
-        const name = context.slice(...(columns[i] as [number, number])).replace(/\W+$/, '');
-        const from = start + value.search(/\S/);
-        if (`${name}=1`.search(SECRET_PAIR) !== -1) numbers.push([from, from + value.trim().length, '•••']);
+        if (secrets[i]) maskSlot(columns[i]!, [start, end]);
+      });
+    }
+  };
+  let lists: Map<number, SelectList> | undefined;
+  const maskSelect = (columns: readonly Span[], select: number) => {
+    if (paired.has(select)) return;
+    paired.add(select);
+    const secrets = columns.map(([start, end]) => named(isSecretName, start, end));
+    if (!secrets.includes(true)) return;
+    lists ??= selectLists(code);
+    for (let list = lists.get(select); list; list = list.union) {
+      const { items } = list;
+      // `t.*` stands for the columns the other items leave.
+      const star = items.findIndex(([start, end]) => /(?:^|\.)\*$/.test(code.slice(start, end).trim()));
+      items.forEach((item, i) => {
+        const column = star === -1 || i < star ? i : i + columns.length - items.length;
+        if (i !== star && secrets[column]) maskSlot(columns[column]!, item);
       });
     }
   };
   for (const [open, slots] of groups) {
     const tuple = after(COLUMNS_TO_TUPLE, endOf(slots));
     if (tuple !== -1) maskTuples(slots, tuple);
+    const cte = after(COLUMNS_TO_CTE_SELECT, endOf(slots));
+    const select = cte === -1 ? after(COLUMNS_TO_INSERT_SELECT, endOf(slots)) : cte;
+    if (select !== -1 && (cte !== -1 || INSERT_LEAD.test(code.slice(Math.max(0, open - INSERT_LOOKBACK), open)))) maskSelect(slots, select);
     const listed = after(OPENS_VALUES, open + 1);
     const columns = listed === -1 ? -1 : after(VALUES_TO_COLUMNS, endOf(slots));
     if (columns !== -1) maskTuples(groups.get(columns)!, listed);

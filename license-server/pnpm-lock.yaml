@@ -6,7 +6,7 @@ settings:
 
 overrides:
   esbuild: 0.28.1
-  hono: ^4.13.23
+  hono: ^4.13.28
   postcss: 8.5.25
   sharp: 0.35.5
   source-map-js: 1.2.2
@@ -20,8 +20,8 @@ importers:
   .:
     dependencies:
       hono:
-        specifier: ^4.13.23
-        version: 4.13.26
+        specifier: ^4.13.28
+        version: 4.13.28
     devDependencies:
       '@cloudflare/workers-types':
         specifier: ^4.20260609.1
@@ -676,8 +676,8 @@ packages:
     engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
     os: [darwin]
 
-  hono@4.13.26:
-    resolution: {integrity: sha512-VHFrQfA69ha3J0bpxZ0P0GgoKVv6vMH6kmhYC5jmWfRrDt3z5GspR7UrCSyDAc63reI9VvsfdWvPUXjzNU3xYQ==}
+  hono@4.13.28:
+    resolution: {integrity: sha512-LasKPaq2ZPkVTAOZj374th7lD1UXJx3Pl6dBmGzMi1KAoLd9JIiRABP8mlA3oKKF5JQmVD3EtBMUjVY6CtCwtw==}
     engines: {node: '>=16.9.0'}
 
   kleur@4.1.5:
@@ -1337,7 +1337,7 @@ snapshots:
   fsevents@2.3.3:
     optional: true
 
-  hono@4.13.26: {}
+  hono@4.13.28: {}
 
   kleur@4.1.5: {}
 

@@ -14,7 +14,7 @@ overrides:
   'esbuild': '0.28.1'
   # hono is the only production dependency of this Worker; keep a range floor
   # on the patched 4.13 line so security fixes flow through on lockfile refreshes.
-  'hono': '^4.13.23'
+  'hono': '^4.13.28'
   'postcss': '8.5.25'
   # GHSA-wq5f-xc86-pv6w: miniflare pins sharp 0.35.4; dev-only, via wrangler.
   'sharp': '0.35.5'
