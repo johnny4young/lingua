@@ -363,7 +363,7 @@ describe('undici advisory floors', () => {
 });
 
 describe('hono and ws advisory floors', () => {
-  it.each(['', 'license-server'])('keeps %s hono on 4.13.26 or newer', project => {
+  it.each(['', 'license-server'])('keeps %s hono on 4.13.28 or newer', project => {
     const lock = load(readFileSync(resolve(ROOT, project, 'pnpm-lock.yaml'), 'utf8')) as {
       packages: Record<string, unknown>;
     };
@@ -377,7 +377,7 @@ describe('hono and ws advisory floors', () => {
       const isPrerelease = Boolean(match[4]);
       const atOrAbove =
         major > 4 ||
-        (major === 4 && (minor > 13 || (minor === 13 && (patch > 26 || (patch === 26 && !isPrerelease)))));
+        (major === 4 && (minor > 13 || (minor === 13 && (patch > 28 || (patch === 28 && !isPrerelease)))));
       expect(atOrAbove, `unpatched ${project || 'root'}/${key}`).toBe(true);
     }
   });
