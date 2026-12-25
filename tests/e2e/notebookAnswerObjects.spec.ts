@@ -81,7 +81,11 @@ for (const language of ['en', 'es'] as const) {
       .poll(() => page.evaluate(() => localStorage.getItem('lingua-notebook-state')?.includes('greet(\\"ana\\")') ?? false))
       .toBe(true);
     await page.reload();
-    await page.getByTestId('status-notice-action-editor.restoreSession.promptCta').click();
+    // When the welcome tab ran before the notebook opened, Start's Pick up offers the restore in place of the prompt.
+    await page
+      .getByTestId('status-notice-action-editor.restoreSession.promptCta')
+      .or(page.getByTestId('start-reopen-all'))
+      .click();
     await expect(page.getByTestId('notebook-view')).toBeVisible();
     const rows = page.getByTestId('notebook-code-cell-row');
     await expect(rows.nth(1).getByTestId('notebook-code-cell-produces')).toHaveText(new RegExp(`m, x, y, greet, Box$`));

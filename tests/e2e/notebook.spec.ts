@@ -159,6 +159,35 @@ test.describe('Notebook — cross-cell variable sharing ', () => {
   });
 });
 
+test.describe('Notebook — console output', () => {
+  test('shows errors, BigInt, NaN and the other console methods in a cell', async ({ page }) => {
+    await seedSession(page, { language: 'en', primeProLicense: true });
+    await gotoApp(page);
+
+    await page.keyboard.press('ControlOrMeta+Alt+N');
+    await expect(page.getByTestId('notebook-view')).toBeVisible();
+
+    const row = page.getByTestId('notebook-code-cell-row').first();
+    await editCell(
+      page,
+      row,
+      [
+        "console.log('total', 10n, NaN);",
+        "console.log(new Error('nope'));",
+        "console.info('from info');",
+        "console.warn('from warn');",
+        'console.table([{ id: 1 }, { id: 2 }]);',
+      ].join('\n')
+    );
+    await row.getByTestId('notebook-code-cell-run').click();
+    await expect(row.getByTestId('notebook-code-cell-status')).toContainText('Ok');
+    const answers = row.getByTestId('notebook-cell-answers');
+    for (const text of ['total 10n NaN', 'Error: nope', 'from info', 'from warn', '[{"id":1},{"id":2}]']) {
+      await expect(answers).toContainText(text);
+    }
+  });
+});
+
 test.describe('Notebook — TypeScript cells ', () => {
   test('a TypeScript cell type-strips, runs, and shares a binding with a JS cell', async ({
     page,

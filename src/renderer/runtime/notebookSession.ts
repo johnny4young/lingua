@@ -117,6 +117,15 @@ export const MAX_NOTEBOOK_CELL_OUTPUT_TEXT_LENGTH = 16 * 1024;
 /** Hard cap on total outputs per cell run. */
 export const MAX_NOTEBOOK_CELL_OUTPUTS = 50;
 
+/** Console methods a cell's output keeps, and the stream each one writes to, as in the editor. */
+const NOTEBOOK_CONSOLE_METHODS = [
+  ['log', 'stdout'],
+  ['info', 'stdout'],
+  ['table', 'stdout'],
+  ['warn', 'stderr'],
+  ['error', 'stderr'],
+] as const;
+
 /** Hard cap on the number of sandbox keys that survive cross-cell. Bounds
  * the cost of the pull-in injection step + the JSON serialization of the
  * delta. */
@@ -411,8 +420,7 @@ export async function composeNotebookCellProgram(
     '  const __notebook_console_lines_stdout = [];',
     '  const __notebook_console_lines_stderr = [];',
     '  const __notebook_answers = [];',
-    '  const __notebook_original_log = console.log.bind(console);',
-    '  const __notebook_original_error = console.error.bind(console);',
+    `  const __notebook_originals = { ${NOTEBOOK_CONSOLE_METHODS.map(([method]) => `${method}: console.${method}`).join(', ')} };`,
     // The first user-code frame is the console override (on `selfLine`), the
     // next is its caller; their distance survives any constant offset.
     '  const __notebook_frame_lines = (stack) =>',
@@ -432,16 +440,68 @@ export async function composeNotebookCellProgram(
     '    try { message = isError ? String(error.message) : String(error); text = isError ? `${error.name}: ${message}` : message; } catch { text = message = "Error"; }',
     '    return { message, text, line: thrown !== undefined && self !== undefined ? selfLine + thrown - self : null };',
     '  };',
-    '  const __notebook_capture = (buffer, lines, line, ...args) => {',
+    // The text of a value JSON drops, throws on or shows as something else.
+    '  const __notebook_plain_text = (value) => {',
+    '    if (value === undefined) return "undefined";',
+    '    if (typeof value === "function") return `[Function: ${value.name || "anonymous"}]`;',
+    '    if (typeof value === "bigint") return `${value}n`;',
+    '    if (typeof value === "symbol" || value instanceof RegExp) return String(value);',
+    '    if (typeof value === "number" && !Number.isFinite(value)) return String(value);',
+    '    if (value instanceof Error) return `${value.name}: ${value.message}`;',
+    '    if (value instanceof Date && Number.isNaN(value.getTime())) return "Invalid Date";',
+    '    if (value instanceof Promise) return "Promise";',
+    '    return null;',
+    '  };',
+    // Stays valid JSON, so a list of objects still renders as a table.
+    '  const __notebook_json = (root) => {',
+    '    const path = [];',
+    '    return JSON.stringify(root, function (key, value) {',
+    '      while (path.length > 0 && path.at(-1).shown !== this) path.pop();',
+    // JSON has already turned an invalid date into null here.
+    '      const text = __notebook_plain_text(value === null && this[key] instanceof Date ? this[key] : value);',
+    '      if (text !== null) return text;',
+    '      if (value === null || typeof value !== "object") return value;',
+    '      if (path.some((step) => step.value === value)) return "[Circular]";',
+    // Every item takes at least two characters, so the rest of a long list is past the text cap.
+    `      const list = Array.isArray(value) && value.length > ${MAX_NOTEBOOK_CELL_OUTPUT_TEXT_LENGTH};`,
+    `      const shown = value instanceof Map || value instanceof Set ? [...value] : list ? value.slice(0, ${MAX_NOTEBOOK_CELL_OUTPUT_TEXT_LENGTH}) : value;`,
+    '      path.push({ value, shown });',
+    '      return shown;',
+    '    });',
+    '  };',
+    '  const __notebook_text = (value) => {',
+    '    if (typeof value === "string") return value;',
+    '    const item = (entry) => __notebook_plain_text(entry) ?? __notebook_json(entry);',
     '    try {',
-    '      const text = args',
-    '        .map((a) => (typeof a === "string" ? a : JSON.stringify(a)))',
-    '        .join(" ");',
-    `      if (buffer.length < ${MAX_NOTEBOOK_CELL_OUTPUTS}) {`,
-    `        buffer.push(text.length > ${MAX_NOTEBOOK_CELL_OUTPUT_TEXT_LENGTH} ? text.slice(0, ${MAX_NOTEBOOK_CELL_OUTPUT_TEXT_LENGTH - 1}) + "…" : text);`,
-    '        lines.push(line);',
-    '      }',
-    '    } catch { /* ignore stringify failures */ }',
+    '      if (value instanceof Map) return `Map(${value.size}) {${[...value].map(([key, entry]) => `${item(key)} => ${item(entry)}`).join(", ")}}`;',
+    '      if (value instanceof Set) return `Set(${value.size}) {${[...value].map(item).join(", ")}}`;',
+    '      return item(value) ?? String(value);',
+    '    } catch {',
+    '      try { return String(value); } catch { return "[object Object]"; }',
+    '    }',
+    '  };',
+    // One object per row, which the output layer renders as a table.
+    '  const __notebook_rows = (data, columns) => {',
+    '    const only = Array.isArray(columns) && columns.length > 0 ? columns : null;',
+    '    const isCell = (row) => row === null || typeof row !== "object" || row instanceof Map || row instanceof Set || __notebook_plain_text(row) !== null;',
+    '    try {',
+    '      return (Array.isArray(data) ? data : [data]).map((row) => {',
+    '        if (isCell(row)) return { value: row };',
+    '        return only ? Object.fromEntries(only.filter((name) => name in row).map((name) => [name, row[name]])) : { ...row };',
+    '      });',
+    '    } catch { return data; }',
+    '  };',
+    // A console method may print through another one, as Node's table does through log.
+    '  let __notebook_forwarding = false;',
+    '  const __notebook_forward = (method, args) => {',
+    '    __notebook_forwarding = true;',
+    '    try { __notebook_originals[method]?.apply(console, args); } finally { __notebook_forwarding = false; }',
+    '  };',
+    '  const __notebook_capture = (buffer, lines, line, args) => {',
+    `    if (__notebook_forwarding || buffer.length >= ${MAX_NOTEBOOK_CELL_OUTPUTS}) return;`,
+    '    const text = args.map(__notebook_text).join(" ");',
+    `    buffer.push(text.length > ${MAX_NOTEBOOK_CELL_OUTPUT_TEXT_LENGTH} ? text.slice(0, ${MAX_NOTEBOOK_CELL_OUTPUT_TEXT_LENGTH - 1}) + "…" : text);`,
+    '    lines.push(line);',
     '  };',
     `  const ${NOTEBOOK_ANSWER_FN} = (line, value) => {`,
     `    if (value === undefined || __notebook_answers.length >= ${MAX_ANSWERS_PER_CELL}) return value;`,
@@ -466,20 +526,18 @@ export async function composeNotebookCellProgram(
     '    return value;',
     '  };',
   ];
-  // Each override creates its Error on the line it reports as `selfLine`.
-  const logLine = head.length + 2;
+  // Each override creates its Error on `selfLine`, the second line of what it adds.
+  for (const [method, stream] of NOTEBOOK_CONSOLE_METHODS) {
+    const selfLine = head.length + 2;
+    const shown = method === 'table' ? 'args.length === 0 ? args : [__notebook_rows(...args)]' : 'args';
+    head.push(
+      `  console.${method} = (...args) => {`,
+      `    __notebook_capture(__notebook_console_buffer_${stream}, __notebook_console_lines_${stream}, __notebook_line_of(new Error().stack, ${selfLine}), ${shown});`,
+      `    __notebook_forward("${method}", args);`,
+      '  };'
+    );
+  }
   head.push(
-    '  console.log = (...args) => {',
-    `    __notebook_capture(__notebook_console_buffer_stdout, __notebook_console_lines_stdout, __notebook_line_of(new Error().stack, ${logLine}), ...args);`,
-    '    __notebook_original_log(...args);',
-    '  };'
-  );
-  const errorLine = head.length + 2;
-  head.push(
-    '  console.error = (...args) => {',
-    `    __notebook_capture(__notebook_console_buffer_stderr, __notebook_console_lines_stderr, __notebook_line_of(new Error().stack, ${errorLine}), ...args);`,
-    '    __notebook_original_error(...args);',
-    '  };',
     '  try {',
     ...inheritedKeys.map(
       (key) => `  ${constKeys.has(key) ? 'const' : 'let'} ${key} = __lingua_inputs.${key};`
@@ -497,8 +555,7 @@ export async function composeNotebookCellProgram(
     '  } catch (__notebook_error) {',
     `    __notebook_thrown = __notebook_describe_error(__notebook_error, new Error().stack, ${describeLine});`,
     '  } finally {',
-    '    console.log = __notebook_original_log;',
-    '    console.error = __notebook_original_error;',
+    '    Object.assign(console, __notebook_originals);',
     '    const inherited = __notebook_inherited();',
     '    for (const [name, read, readEarlier] of __notebook_declared) {',
     '      let value;',
@@ -588,9 +645,9 @@ function getOrCreateSession(tabId: string): NotebookSessionState {
 
 export interface NotebookCellRunOutcome {
   readonly status: NotebookCellStatus;
-  /** stdout entries captured by the cell's `console.log` patch. */
+  /** stdout entries captured from `console.log`, `console.info` and `console.table`. */
   readonly stdout: ReadonlyArray<string>;
-  /** stderr entries captured by `console.error` AND the thrown error message. */
+  /** stderr entries captured from `console.warn` and `console.error`, AND the thrown error message. */
   readonly stderr: ReadonlyArray<string>;
   /** Optional rejection reason; populated when status === 'error'. */
   readonly errorMessage?: string;

@@ -1296,6 +1296,57 @@ describe('shared state across JS and TS cells', () => {
   }
   const shared = () => getNotebookSessionSnapshotForTests('tab-live');
 
+  it.each([
+    ['console.log(NaN, 1 / 0, -1 / 0);', 'NaN Infinity -Infinity'],
+    ["console.log('a', undefined, null, Symbol('s'));", 'a undefined null Symbol(s)'],
+    ['console.log(function total() {}, () => 1, /x+/g);', '[Function: total] [Function: anonymous] /x+/g'],
+    ["console.log(new Map([['k', 1], ['s', new Set([2])]]), new Set([1, 'a', NaN]));", 'Map(2) {"k" => 1, "s" => [2]} Set(3) {1, "a", NaN}'],
+    ['console.log(new Error("nope"), new Date(NaN), Promise.resolve(1));', 'Error: nope Invalid Date Promise'],
+    ['console.log({ a: NaN, b: undefined, c: 10n, d: new Error("x") });', '{"a":"NaN","b":"undefined","c":"10n","d":"Error: x"}'],
+    ['const o = { a: 1 };\no.self = o;\nconsole.log(o, [o]);', '{"a":1,"self":"[Circular]"} [{"a":1,"self":"[Circular]"}]'],
+    ['const same = { x: 1 };\nconsole.log([same, same]);', '[{"x":1},{"x":1}]'],
+    ['console.log({ get x() { throw new Error("no"); } });', '[object Object]'],
+  ])('shows what console.log received: %s', async (source, expected) => {
+    const outcome = await run(source);
+    expect(outcome.status).toBe('ok');
+    expect(outcome.stdout).toEqual([expected]);
+  });
+
+  it('keeps the line of a BigInt beside the ones after it', async () => {
+    expect((await run("console.log('total', 10n);\nconsole.log('end');")).stdout).toEqual(['total 10n', 'end']);
+  });
+
+  it('keeps info, table and warn beside log and error, each on its line', async () => {
+    const outcome = await run(
+      [
+        "console.log('one');",
+        "console.info('two');",
+        "console.table([{ id: 1, name: 'a' }, { id: 2, name: 'b' }]);",
+        "console.table([{ id: 1, name: 'a' }], ['name', 'missing']);",
+        'console.table([7]);',
+        "console.warn('careful');",
+        "console.error('broken');",
+      ].join('\n')
+    );
+    expect(outcome.stdout).toEqual(['one', 'two', '[{"id":1,"name":"a"},{"id":2,"name":"b"}]', '[{"name":"a"}]', '[{"value":7}]']);
+    expect(outcome.stderr).toEqual(['careful', 'broken']);
+    expect(outcome.answers?.map(({ line, kind }) => [line, kind])).toEqual([
+      [1, 'output'],
+      [2, 'output'],
+      [3, 'output'],
+      [4, 'output'],
+      [5, 'output'],
+      [6, 'error'],
+      [7, 'error'],
+    ]);
+  });
+
+  it('puts every console method back after a cell, also when it throws', async () => {
+    const before = { ...console };
+    await run("console.info('a');\nthrow new Error('stop');");
+    for (const method of ['log', 'info', 'table', 'warn', 'error'] as const) expect(console[method]).toBe(before[method]);
+  });
+
   it('passes on the value a variable has when the cell ends', async () => {
     const outcome = await run(
       'let total = 0;\nfor (const x of [1, 2, 3]) total += x;\nconst list = [1];\nlist.push(2);'
