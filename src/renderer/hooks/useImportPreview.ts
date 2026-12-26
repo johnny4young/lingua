@@ -6,6 +6,7 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { loadPlaygroundUrlPreview } from '../../shared/importers/playgroundUrlImport';
 import { utf8ByteLength } from '../../shared/httpWorkspaceSchema';
+import type { NotebookCellLanguage } from '../../shared/notebook';
 import { bucketCapsuleSize } from '../../shared/runCapsule';
 import { trackImportApplied } from './importTelemetry';
 import { loadBrunoDirectoryPreview } from './brunoDirectoryImport';
@@ -14,6 +15,7 @@ import {
   INITIAL_IMPORT_PREVIEW_STATE,
   previewImportSource,
   withImportVariableSource,
+  withIpynbLanguage,
   type ImportPreviewState,
   type UseImportPreviewResult,
   type VariableSourceSlot,
@@ -136,6 +138,10 @@ export function useImportPreview(): UseImportPreviewResult {
     setState(previous => withImportVariableSource(previous, slot, raw));
   }, []);
 
+  const setNotebookLanguage = useCallback((language: NotebookCellLanguage) => {
+    setState(previous => withIpynbLanguage(previous, language));
+  }, []);
+
   const confirm = useCallback(async () => {
     const { confirmImportPreview } = await loadImportPreviewConfirm();
     const outcome = confirmImportPreview(state);
@@ -172,6 +178,7 @@ export function useImportPreview(): UseImportPreviewResult {
     previewPlaygroundUrl,
     cancelPlaygroundUrl,
     setVariableSource,
+    setNotebookLanguage,
     confirm,
     reset,
     trackCancelled,

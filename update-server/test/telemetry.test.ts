@@ -1399,6 +1399,7 @@ describe('implementation note — allowlist parity vs src/shared/telemetry.ts', 
     );
     expect([...WORKER_NOTEBOOK_WARNING_KINDS_SET].sort()).toEqual([
       'execute-result-stripped',
+      'magic-command',
       'raw-cell-dropped',
       'rich-output-dropped',
       'unknown-language',

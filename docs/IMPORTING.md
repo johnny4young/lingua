@@ -33,8 +33,15 @@ formats in its [OpenCollection overview](https://docs.usebruno.com/opencollectio
 ## Notebooks
 
 The overlay imports Jupyter `.ipynb` v4 documents and Lingua `.linguanb`
-documents. Jupyter imports may be lossy where the source contains unsupported
-raw cells or rich outputs; `.linguanb` is Lingua's lossless notebook format.
+documents. Raw `.ipynb` files are accepted up to 4 MiB so embedded images,
+HTML outputs, and markdown attachments can be stripped before enforcing the
+256 KiB Lingua notebook limit. Language detection checks
+`metadata.kernelspec.language`, `metadata.language_info.name`, and
+`metadata.kernelspec.name` in order; when metadata cannot decide the language
+for code cells, the preview opens with a code cell language picker (including
+for files dropped onto the window). Python cells using Jupyter magics (`%`,
+`%%`) or shell escapes (`!`) surface a warning because Pyodide cannot run them.
+`.linguanb` is Lingua's lossless notebook format.
 
 ## Playground share URLs
 

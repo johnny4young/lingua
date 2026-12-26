@@ -1,15 +1,26 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { handleUniversalFileDrop } from '@/runtime/universalFileDrop';
+import {
+  handleUniversalFileDrop,
+  handleUniversalFileDropBatch,
+} from '@/runtime/universalFileDrop';
+import {
+  peekPendingImportSource,
+  takePendingImportSource,
+} from '@/clipboard/pendingImportSource';
+import { subscribeCommand } from '@/stores/commandBus';
 import { useEditorStore } from '@/stores/editorStore';
+import { useLicenseStore } from '@/stores/licenseStore';
 import { useWorkspaceSqlStore, resetWorkspaceSqlStoreForTests } from '@/stores/workspaceSqlStore';
 import { useWorkspaceToolStore } from '@/stores/workspaceToolStore';
 import { HAR_MAX_ENTRIES } from '../../../src/shared/importers/harImporter';
+import { MAX_IPYNB_SOURCE_BYTES } from '../../../src/shared/importers/ipynbImporter';
 import { createBlankSqlQuery } from '../../../src/shared/sqlWorkspace';
 
 const trackEventMock = vi.hoisted(() => vi.fn());
 const notices = vi.hoisted(() => ({
   info: vi.fn(),
   success: vi.fn(),
+  warning: vi.fn(),
   error: vi.fn(),
 }));
 
@@ -21,7 +32,7 @@ vi.mock('../../../src/renderer/utils/statusNotice', () => ({
   pushInfoNotice: notices.info,
   pushSuccessNotice: notices.success,
   pushErrorNotice: notices.error,
-  pushWarningNotice: vi.fn(),
+  pushWarningNotice: notices.warning,
 }));
 
 function dropFile(name: string, text: string): File {
@@ -32,8 +43,30 @@ beforeEach(() => {
   trackEventMock.mockClear();
   notices.info.mockClear();
   notices.success.mockClear();
+  notices.warning.mockClear();
   notices.error.mockClear();
+  takePendingImportSource();
   useEditorStore.setState({ tabs: [], activeTabId: null });
+  useLicenseStore.setState({
+    token: 'test.token',
+    status: {
+      kind: 'active',
+      verification: {
+        ok: true,
+        state: 'active',
+        supportWindowEndsAt: Date.now() + 86_400_000,
+        payload: {
+          productId: 'lingua-desktop',
+          tier: 'pro',
+          issuedTo: 'test@example.com',
+          issuedAt: new Date().toISOString(),
+          supportWindowEndsAt: new Date(Date.now() + 86_400_000).toISOString(),
+          entitlements: [],
+        },
+      },
+    },
+    lastVerifiedAt: Date.now(),
+  });
   resetWorkspaceSqlStoreForTests();
   useWorkspaceToolStore.setState({
     requests: [],
@@ -124,5 +157,116 @@ describe('handleUniversalFileDrop', () => {
     const created = state.queries.find((q) => q.id === state.activeQueryId);
     expect(created?.name).toBe('report');
     expect(created?.connectionId).toBeUndefined();
+  });
+
+  it('hands off an unresolved .ipynb (or ipynb .json) drop to the Import Preview overlay', async () => {
+    const opened = vi.fn();
+    const unsubscribe = subscribeCommand('overlay.openImport', opened);
+    const noKernel = JSON.stringify({
+      nbformat: 4,
+      metadata: {},
+      cells: [{ cell_type: 'code', source: ['print(1)'], outputs: [] }],
+    });
+
+    try {
+      const ipynbOutcome = await handleUniversalFileDrop(dropFile('mystery.ipynb', noKernel));
+      expect(ipynbOutcome).toEqual({ handled: true, target: 'notebook' });
+      expect(opened).toHaveBeenCalledTimes(1);
+      expect(peekPendingImportSource()).toEqual({ text: noKernel, filename: 'mystery.ipynb' });
+
+      takePendingImportSource();
+      const jsonOutcome = await handleUniversalFileDrop(dropFile('mystery.json', noKernel));
+      expect(jsonOutcome).toEqual({ handled: true, target: 'notebook' });
+      expect(opened).toHaveBeenCalledTimes(2);
+      expect(peekPendingImportSource()).toEqual({ text: noKernel, filename: 'mystery.json' });
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('keeps the first unresolved notebook seed when two unresolved notebooks are dropped together', async () => {
+    const opened = vi.fn();
+    const unsubscribe = subscribeCommand('overlay.openImport', opened);
+    const first = JSON.stringify({
+      nbformat: 4,
+      metadata: { title: 'First' },
+      cells: [{ cell_type: 'code', source: ['print(1)'], outputs: [] }],
+    });
+    const second = JSON.stringify({
+      nbformat: 4,
+      metadata: { title: 'Second' },
+      cells: [{ cell_type: 'code', source: ['print(2)'], outputs: [] }],
+    });
+
+    try {
+      const outcomes = await handleUniversalFileDropBatch([
+        dropFile('first.ipynb', first),
+        dropFile('second.ipynb', second),
+      ]);
+      expect(outcomes).toEqual([
+        { handled: true, target: 'notebook' },
+        { handled: false },
+      ]);
+      expect(opened).toHaveBeenCalledTimes(1);
+      expect(peekPendingImportSource()).toEqual({ text: first, filename: 'first.ipynb' });
+      expect(notices.info).toHaveBeenCalledWith('importPreview.notice.multipleFilesIgnored', {
+        values: { filename: 'first.ipynb' },
+      });
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('opens a resolved Python notebook with magics and pushes the magic warning notice', async () => {
+    const notebook = JSON.stringify({
+      nbformat: 4,
+      metadata: {
+        kernelspec: { name: 'python3', display_name: 'Python 3' },
+        language_info: { name: 'python' },
+      },
+      cells: [{ cell_type: 'code', source: ['!pip install numpy\nprint(1)'], outputs: [] }],
+    });
+
+    const outcome = await handleUniversalFileDrop(dropFile('colab.ipynb', notebook));
+    expect(outcome).toEqual({ handled: true, target: 'notebook' });
+    expect(notices.success).toHaveBeenCalledWith('universalDrop.openedNotebook', {
+      values: { name: 'colab.ipynb' },
+    });
+    expect(notices.warning).toHaveBeenCalledWith('importPreview.warning.lossy.ipynb-magic-command');
+  });
+
+  it('surfaces specific oversized notices for >4 MiB and post-strip >256 KiB .ipynb and .json notebooks', async () => {
+    const over4MiB = JSON.stringify({
+      nbformat: 4,
+      metadata: { pad: 'a'.repeat(MAX_IPYNB_SOURCE_BYTES + 128) },
+      cells: [],
+    });
+    const over4Outcome = await handleUniversalFileDrop(dropFile('huge.ipynb', over4MiB));
+    expect(over4Outcome).toEqual({ handled: false, reason: 'too-large' });
+    expect(notices.error).toHaveBeenCalledWith('importPreview.reject.ipynb.source-oversized');
+
+    notices.error.mockClear();
+    const postStripOver256 = JSON.stringify({
+      nbformat: 4,
+      metadata: { kernelspec: { language: 'python' } },
+      cells: Array.from({ length: 10 }, () => ({
+        cell_type: 'code',
+        source: ['a'.repeat(30_000)],
+        outputs: [],
+      })),
+    });
+    const jsonOver256Outcome = await handleUniversalFileDrop(
+      dropFile('dense.json', postStripOver256)
+    );
+    expect(jsonOver256Outcome).toEqual({ handled: false, reason: 'too-large' });
+    expect(notices.error).toHaveBeenCalledWith('importPreview.reject.ipynb.oversized');
+    expect(useEditorStore.getState().tabs).toHaveLength(0);
+  });
+
+  it('still falls through to opening nbformat 3 .json files as a .js data literal', async () => {
+    const v3 = JSON.stringify({ nbformat: 3, cells: [] });
+    const outcome = await handleUniversalFileDrop(dropFile('legacy.json', v3));
+    expect(outcome).toEqual({ handled: true, target: 'editor' });
+    expect(useEditorStore.getState().tabs[0]?.name).toBe('legacy.js');
   });
 });

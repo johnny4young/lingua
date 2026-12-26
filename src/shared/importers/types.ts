@@ -104,19 +104,20 @@ const IMPORTER_LOSSY_WARNINGS = [
   // → `NotebookV1` mapping is intentionally lossy:
   //   - `cell_type: 'raw'` cells are dropped (Lingua has no raw kind);
   //   - rich outputs (`image/png`, `text/html`, `application/json`,
-  //     etc.) are dropped, only the `text/plain` MIME variant survives
-  //     as a `NotebookCellOutputV1`;
-  //   - cells whose kernelspec language is not in
-  //     `NOTEBOOK_CELL_LANGUAGES` (JS / TS / Python) fall
-  //     back to JS with `ipynb-unknown-language`;
+  //     etc.) and markdown attachments are dropped, only the
+  //     `text/plain` MIME variant survives as a `NotebookCellOutputV1`;
+  //   - code cells whose notebook metadata lacks a supported language
+  //     fall back to JS with `ipynb-unknown-language` until the user
+  //     picks one in preview;
   //   - cells with `execute_count` metadata lose it on import (only
-  //     content + outputs survive).
-  // future work promotes via rich outputs +
-  // round-trip export.
+  //     content + outputs survive);
+  //   - Python cells using Jupyter magics (`%`, `%%`) or shell escapes
+  //     (`!`) cannot run in Pyodide and emit `ipynb-magic-command`.
   'ipynb-raw-cell-dropped',
   'ipynb-rich-output-dropped',
   'ipynb-unknown-language',
   'ipynb-execute-result-stripped',
+  'ipynb-magic-command',
   // Postman / Bruno collection lossy codes. A
   // collection import is intentionally lossy: Postman's auth helpers,
   // pre-request / test scripts, environment variables, and non-text
@@ -173,13 +174,15 @@ export type ImporterLossyWarning = (typeof IMPORTER_LOSSY_WARNINGS)[number];
  *
  * `'malformed-json'` and `'invalid-shape'` map outward to
  * `IMPORTER_REJECT_REASONS = 'malformed'`. `'wrong-version'`,
- * `'oversized'`, and `'too-many-cells'` map to `'unsupported-feature'`.
+ * `'source-oversized'`, `'oversized'`, and `'too-many-cells'` map to
+ * `'unsupported-feature'`.
  */
 // eslint-disable-next-line @typescript-eslint/no-unused-vars -- canonical tuple for the exported literal union
 const IPYNB_REJECT_REASONS = [
   'malformed-json',
   'wrong-version',
   'invalid-shape',
+  'source-oversized',
   'oversized',
   'too-many-cells',
 ] as const;
@@ -200,6 +203,7 @@ export const NOTEBOOK_WARNING_KINDS = [
   'rich-output-dropped',
   'unknown-language',
   'execute-result-stripped',
+  'magic-command',
 ] as const;
 export type NotebookWarningKind = (typeof NOTEBOOK_WARNING_KINDS)[number];
 

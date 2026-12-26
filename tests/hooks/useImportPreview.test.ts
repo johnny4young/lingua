@@ -319,6 +319,41 @@ describe('useImportPreview — ipynb arm ', () => {
     expect(useUIStore.getState().activeBottomPanel).toBe('console');
   });
 
+  it('setNotebookLanguage updates preview and confirms notebook tab with the chosen language', async () => {
+    const noKernelspec = JSON.stringify({
+      nbformat: 4,
+      nbformat_minor: 5,
+      metadata: {},
+      cells: [{ cell_type: 'code', source: ['SELECT 1;'], outputs: [] }],
+    });
+    const { result } = renderHook(() => useImportPreview());
+    act(() => {
+      result.current.previewSource(noKernelspec);
+    });
+    expect(result.current.state.preview?.kind).toBe('ipynb-notebook');
+    act(() => {
+      result.current.setNotebookLanguage('python');
+    });
+    if (result.current.state.preview?.kind === 'ipynb-notebook') {
+      expect(result.current.state.preview.selectedLanguage).toBe('python');
+      expect(result.current.state.preview.dominantLanguage).toBe('python');
+    }
+    act(() => {
+      result.current.setNotebookLanguage('sql');
+    });
+    let returned: Awaited<ReturnType<typeof result.current.confirm>> = null;
+    await act(async () => {
+      returned = await result.current.confirm();
+    });
+    expect(returned?.kind).toBe('ipynb-notebook');
+    expect(returned?.dominantLanguage).toBe('sql');
+    expect(
+      useEditorStore
+        .getState()
+        .tabs.find((tab) => tab.id === returned?.notebookTabId)?.language
+    ).toBe('sql');
+  });
+
   it('confirm writes every collection request + opens a full-screen HTTP tab', async () => {
     const postman = JSON.stringify({
       info: {

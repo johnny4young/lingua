@@ -743,6 +743,7 @@ export const NOTEBOOK_WARNING_KINDS_SET = new Set([
   'rich-output-dropped',
   'unknown-language',
   'execute-result-stripped',
+  'magic-command',
 ]);
 // implementation Slice B implementation note — mirror of `RECIPE_RUN_STATUSES_SET` in
 // `src/shared/telemetry.ts`. Parity test cross-imports the renderer
