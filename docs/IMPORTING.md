@@ -17,15 +17,22 @@ The Import overlay accepts:
 
 For Bruno folders, Lingua supports classic and OpenCollection request files in
 the same collection. Folder names prefix request names in the flat HTTP request
-list. The importer reads through the capability-scoped filesystem bridge,
-limits a collection to 500 candidate files, 4 MiB of source, and 100 imported
-requests, and releases the temporary folder capability after every attempt.
+list. Valid requests still import when other files in the folder are malformed
+or use unsupported protocols (`trace`, `connect`, gRPC, or WebSocket); skipped
+paths are listed in the preview so you can review what was left out. The
+importer reads through the capability-scoped filesystem bridge, limits a
+collection to 500 candidate files, 4 MiB of source, and 100 imported requests,
+and releases the temporary folder capability after every attempt.
 
-Lingua does not read Bruno `environments/` files or hidden files. It does not
-execute imported scripts, tests, or assertions; the preview warns when these
-are omitted. Unsupported auth helpers, multipart bodies, and request settings
-also remain explicit warnings rather than silently changing a request. Review
-unresolved variables and warnings before confirming.
+GraphQL requests from both classic `.bru` (`body:graphql` +
+`body:graphql:vars`) and OpenCollection YAML (`graphql:` or `http.body` with
+`type: graphql`) are combined into a single JSON request body. Lingua does not
+read Bruno `environments/` files or hidden files. It does not execute imported
+scripts, tests, or assertions; the preview warns when these are omitted.
+Inherited collection/folder auth (`auth: inherit`), unsupported auth helpers,
+multipart or file bodies, and non-default request settings also surface as
+explicit warnings rather than silently changing a request. Review unresolved
+variables and warnings before confirming.
 
 Bruno documents the current folder layouts and migration-compatible mixed
 formats in its [OpenCollection overview](https://docs.usebruno.com/opencollection-yaml/overview).

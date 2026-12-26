@@ -142,8 +142,15 @@ const IMPORTER_LOSSY_WARNINGS = [
   //     are not importable; the text parts survive.
   //   - `bruno-script-dropped`: classic `.bru` scripts/tests or
   //     OpenCollection runtime scripts/assertions.
-  //   - `bruno-settings-dropped`: OpenCollection redirect, timeout, and
+  //   - `bruno-settings-dropped`: non-default redirect, timeout, and
   //     URL-encoding settings have no portable HTTP-workspace equivalent.
+  //   - `bruno-auth-inherit`: Bruno `auth: inherit` delegates to folder or
+  //     collection auth that Lingua does not resolve.
+  //   - `bruno-request-skipped`: one or more files in a Bruno folder could
+  //     not be imported (invalid or unsupported) and were skipped.
+  //   - `bruno-graphql-vars-unparsed`: GraphQL variables were not valid JSON
+  //     (nor valid JSON with Lingua `{{var}}` placeholders) and were kept as
+  //     a string value.
   'postman-auth-helper',
   'postman-prerequest-script',
   'postman-test-script',
@@ -153,6 +160,9 @@ const IMPORTER_LOSSY_WARNINGS = [
   'postman-formdata-file',
   'bruno-script-dropped',
   'bruno-settings-dropped',
+  'bruno-auth-inherit',
+  'bruno-request-skipped',
+  'bruno-graphql-vars-unparsed',
   'val-town-secrets-stripped',
   'val-town-env-placeholders',
   'val-town-cloud-binding',

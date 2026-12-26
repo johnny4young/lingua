@@ -56,6 +56,8 @@ export interface CollectionImporterPreview {
     readonly folders: number;
     /** Requests dropped because the collection exceeded the cap. */
     readonly truncated: number;
+    /** Recognized request files skipped because they were invalid or unsupported. */
+    readonly skipped?: number;
     /**
      * Distinct collection-level `{{variables}}` actually substituted
      * (Postman only; undefined for Bruno, which has no collection-var
@@ -87,6 +89,8 @@ export interface CollectionImporterPreview {
    * `counts.variablesUnresolved` (the count) with the actual names.
    */
   readonly unresolvedVariableNames?: ReadonlyArray<string>;
+  /** Sorted, `/`-normalized relative paths skipped during directory import. */
+  readonly skippedFiles?: ReadonlyArray<string>;
   readonly warnings: ReadonlyArray<ImporterLossyWarning>;
 }
 
