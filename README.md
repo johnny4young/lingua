@@ -4,7 +4,7 @@
 
 Open it, write code and see the result next to each line. Lingua also brings a debugger, an HTTP client, a database client, notebooks and 30+ developer utilities into one app, on macOS, Windows, Linux and the web. It is the multi-language answer to RunJS: the same "open, write, run" ergonomics, with Python, Go, Rust, Ruby and SQL as first-class citizens.
 
-[**Try it in your browser**](https://app.linguacode.dev) · [**Download**](https://github.com/johnny4young/lingua/releases/latest) · [Website](https://linguacode.dev)
+[**Try it in your browser**](https://app.linguacode.dev) · [**Download**](https://github.com/johnny4young/lingua/releases/latest) · [CLI](https://linguacode.dev/cli) · [Docs](./docs/README.md) · [Pricing](https://linguacode.dev/pricing) · [Website](https://linguacode.dev)
 
 [![Latest release](https://img.shields.io/github/v/release/johnny4young/lingua)](https://github.com/johnny4young/lingua/releases/latest)
 [![CI](https://github.com/johnny4young/lingua/actions/workflows/ci.yml/badge.svg)](https://github.com/johnny4young/lingua/actions/workflows/ci.yml)
@@ -115,6 +115,18 @@ These are captures of the real app from reproducible runs, not design mockups. T
   </tr>
 </table>
 
+## At a glance: Desktop vs Web vs CLI
+
+| Capability | Desktop (Free) | Desktop (Pro) | Web (`app.linguacode.dev`) | CLI (`@linguacode/cli`) |
+| --- | --- | --- | --- | --- |
+| **JS / TS / Python / Ruby** | Worker, Node, Deno, Bun, Browser Preview, Pyodide, Ruby WASM/system | Same + unlimited tabs & snippets | Worker, Browser Preview, Pyodide, Ruby WASM | `lingua run` (Node 26) |
+| **Go & Rust** | — | Local `go` → WASM & native `rustc` + `gopls` / `rust-analyzer` | — | — |
+| **Debugger & Timeline** | JS/TS + Python/Go/Rust gutter stepping; 20-step Record run | Full Timeline + trace beside Console | JS/TS debugger; 20-step Record run | — |
+| **SQL & Databases** | Native DuckDB + 3 saved DB connections (PG/MySQL/MSSQL/CH/SQLite/Turso/Neon/D1) | Unlimited connections + `remote()` cross-source joins + Vega-Lite charts | DuckDB-WASM + tab-scoped Turso/Neon | `lingua project check` |
+| **HTTP Workspace** | Requests, SSE/WS, environments, assertions, cURL/Postman/Bruno import | Same + unlimited saved workflows | Browser fetch/WS (CORS-bound) | `lingua http run` |
+| **Notebooks & Utilities** | 31 utilities + 3-step pipelines | Multi-cell TS/Python/SQL notebooks (`as <var>`) + 50-step pipelines + AI (BYOK) | 31 utilities + `#share=v1` links | `lingua utility`, `lingua capsule` |
+| **Project Tools** | Project tests, integrated terminal, Local MCP (read-only) | Same | Browser File System Access API | CI validation & replay |
+
 ## Current capabilities
 
 - Desktop app (Electron + Vite + React 19 + TypeScript, packaged with electron-builder and auto-updating from GitHub Releases) and a parallel web build for browser-based usage.
@@ -125,9 +137,9 @@ These are captures of the real app from reproducible runs, not design mockups. T
 - **Run Capsules**: portable, redacted JSON captures of a run (source, output, input, environment) with confirm-first import, a Pro capsule browser with compare, and one-click export to a self-contained syntax-highlighted HTML document. When a run needs a few related files, Capsule Workspaces package explicitly selected open text tabs behind an exact-source privacy review and reopen them inertly, with no backend or filesystem crawl. Import checks every attached file against its recorded SHA-256 locally and marks each one verified, mismatched, or not verified in the preview before anything opens.
 - **Copy reference / Copy with context**: copy an explicitly selected editor range as a relative file reference or a fenced snippet with that reference. These Free actions also work on the modified side of a diff and never copy hidden file contents or absolute paths.
 - **AI assistance (Pro, bring-your-own-key)**: an opt-in, local-first assistant that never sends anything without an explicit action and an exact-payload preview. Explain selected editor code or any failing surface (notebook cell, editor console, SQL query, HTTP request) with streaming answers, follow-up questions, and runtime-aware fixes; Apply & re-run applies a suggested fix behind a diff preview and re-runs; Ask AI turns natural language into SQL using only the live schema (never rows). Point it at a local model (Ollama / LM Studio) so code never leaves the machine, or at any OpenAI-compatible endpoint — Lingua ships no default key or endpoint and makes no background calls.
-- **Notebook mode**: literate, multi-cell notebooks running TypeScript, Python (a persistent per-notebook kernel that shares imports and variables across cells), and SQL on the shared DuckDB engine; edits mark affected executed cells stale across languages, preserve old output, and refresh only on an explicit replay; homogeneous arrays render as tables; lossless export/import supports native `.linguanb` and Jupyter `.ipynb`.
+- **Notebook mode**: literate, multi-cell notebooks running TypeScript, Python (a persistent per-notebook kernel that shares imports and variables across cells), and SQL on the shared DuckDB engine (including `as <var>` bindings that pass SQL results into subsequent JS/TS/Python cells and no-code Vega-Lite **Chart** views); edits mark affected executed cells stale across languages, preserve old output, and refresh only on an explicit replay; homogeneous arrays render as tables; lossless export/import supports native `.linguanb` and Jupyter `.ipynb`.
 - **Confirm-first playground import**: paste a TypeScript Playground share link to decode it locally, or a Go Playground link to fetch only its official bounded plain-text source. Lingua shows the code before creating a tab, sends no URL or source through telemetry, rejects redirects and unsupported providers, and documents the exact network contract in the [import guide](./docs/IMPORTING.md).
-- **SQL workspace**: a DuckDB-WASM query workspace (and, on desktop, saved Postgres, MySQL, SQL Server, ClickHouse, SQLite, Turso, Neon and Cloudflare D1 connections with Test connection and a production write guard, and Turso and Neon in the browser for the tab) with query tabs (scratches and saved queries in folders), a split Run (statement under the cursor, selection, all statements with a result per statement, Explain plan), cooperative Cancel, a local run History, a Monaco SQL editor, an Explorer (schemas, tables, views, macros, row counts, typed columns) with autocomplete, CSV/JSON/Parquet import as new tables or into an existing table with a column mapping, results under the editor in a virtualized typed grid (Load more past the row window, filters and column picker with the view as SQL, a value viewer for JSON and BLOBs, foreign-key links, and a column rail with histograms) and a Profile tab that summarizes a result's columns locally (type, null %, cardinality, min/max/avg/stddev) through DuckDB `SUMMARIZE`, opt-in OPFS persistence, and Export full result… (CSV, TSV, JSON, NDJSON, Markdown, SQL INSERT, XLSX, Parquet, for the loaded rows or every row of the result; Save as table or, for a connection's result, Copy to Local as table, Send to Python tab, Save as run capsule).
+- **SQL workspace**: a local DuckDB query workspace — native DuckDB (`@duckdb/node-api`) on desktop with WASM fallback, and DuckDB-WASM on web — plus saved Postgres, MySQL, SQL Server, ClickHouse, SQLite, Turso, Neon, and Cloudflare D1 connections on desktop (with Test connection, a production write guard, `.duckdb` files, read-only Parquet/CSV folder mounts, and cross-source `remote('<connection>', 'SELECT ...')` joins), and tab-scoped Turso and Neon in the browser. Includes query tabs (scratches and saved queries in folders), split Run (statement under the cursor, selection, all statements with a result per statement, Explain plan), cooperative Cancel, local run History, a Monaco SQL editor, an Explorer (schemas, tables, views, macros, row counts, typed columns) with autocomplete, CSV/JSON/Parquet import with column mapping, a virtualized typed result grid (Load more past the row window, filters and column picker with view-as-SQL, value viewer for JSON and BLOBs, foreign-key links, column rail with histograms, no-code Vega-Lite **Chart** view, and one-click **Query in SQL** from HTTP responses), a Profile tab through DuckDB `SUMMARIZE`, opt-in OPFS persistence, and Export full result… (CSV, TSV, JSON, NDJSON, Markdown, SQL INSERT, XLSX, Parquet; Save as table, Copy to Local as table, Send to Python tab, Save as run capsule).
 - **Run Ledger**: an opt-in, local, queryable history of your manual runs, stored in the same DuckDB database the SQL workspace uses (schema `lingua_ledger`) so your history *is* a table you can query. Source code never touches the database — only a SHA-256 hash and run metadata; stdin, stdout/stderr, error text, and tab names are never stored; Free keeps 7 days and paid tiers keep everything, with one-click Clear (drops the schema) and Export (every table as JSON). Off by default; enable it in Settings → Privacy.
 - **HTTP workspace**: compose HTTP requests, open bounded SSE/WebSocket sessions, and run named sequential request pipelines with reusable secret-aware `{{variable}}` environments. Response captures chain values into later steps, assertions can stop a pipeline, and cURL/Postman plus Bruno file/folder import stay local; see the [import guide](./docs/IMPORTING.md). Desktop networking uses an SSRF-guarded, DNS-pinned proxy with per-redirect checks and an explicit private-host opt-in. Copy-as-code supports cURL, `fetch`, `axios`, and Python `requests`.
 - Built-in runners for JavaScript, TypeScript, Python (Pyodide), Go (compiled locally to WASM), Rust (`rustc` native subprocess on desktop), and Ruby (hybrid: bundled `@ruby/wasm-wasi` worker everywhere, system `ruby` subprocess on desktop when preferred) — with a live download counter while a WASM runtime boots and actionable install-and-retry guidance when a native toolchain is missing.
@@ -152,7 +164,7 @@ These are captures of the real app from reproducible runs, not design mockups. T
 - Ruby is hybrid: a bundled `@ruby/wasm-wasi` worker runs everywhere, and the desktop app can dispatch to the system `ruby` instead (Settings → Languages → Ruby runtime: auto / system / wasm).
 - Project test suites run only in the desktop app through capability-scoped main-process IPC; the web build does not expose a host-process bridge.
 - The integrated terminal runs only in desktop through an owner-bound pseudoterminal; it starts in the approved project root but remains the user's real unsandboxed shell.
-- SQL runs on DuckDB-WASM locally in both the desktop app and the web build (the web build fetches the oversized runtime from the download mirror); the same engine backs the SQL workspace and notebook SQL cells.
+- Local SQL runs on native DuckDB (`@duckdb/node-api`) by default in the desktop app (with DuckDB-WASM fallback) and on DuckDB-WASM in the web build (fetched from the download mirror); the same engine backs the SQL workspace and notebook SQL cells. See [`docs/SQL_LOCAL_NATIVE_ADR.md`](./docs/SQL_LOCAL_NATIVE_ADR.md).
 - Database connections run in the desktop app, where a separate SQL host process talks to Postgres, MySQL, SQL Server, ClickHouse, SQLite, Turso, Neon and Cloudflare D1 (the last three over HTTPS with Lingua's own small clients); in the browser, Turso and Neon open for the tab only, with the token kept in memory. On desktop, passwords stay in the system keychain or in memory, read-only is enforced by the server, and production writes need the typed connection name. The SQL Explorer browses a connection's schema as you open it, and Format, autocomplete and Ask AI follow its dialect. Connections can go through an SSH tunnel with jump hosts, checking host keys against ~/.ssh/known_hosts. A Connections manager groups and searches them, imports TablePlus, DBeaver, DataGrip and project .env connections without passwords, and exports JSON without secrets.
 - AI assistance talks only to the endpoint you configure — a local model or any OpenAI-compatible provider — with an explicit, per-invocation payload preview; nothing is sent in the background and Lingua ships no default key or endpoint.
 - The web build stubs Go and Rust execution because local toolchains are not available in the browser.
@@ -175,6 +187,10 @@ lingua run ./scripts/check.ts --timeout 60000 -- --verbose
 
 # Validate a Run Capsule without executing its source
 lingua capsule validate ./run.capsule.json --json
+
+# Check committed .lingua/http and .lingua/sql project files or run an HTTP request in CI
+lingua project check
+lingua http run ./.lingua/http/health.json
 ```
 
 Install it with Homebrew on macOS; this also installs and wires Node 26:
@@ -306,7 +322,7 @@ Architecture and decision records:
 
 Public-release and security:
 
-- [`docs/PUBLIC_RELEASE_CHECKLIST.md`](./docs/PUBLIC_RELEASE_CHECKLIST.md) — gates for changing the source repository visibility to public.
+- [`docs/PUBLIC_RELEASE_CHECKLIST.md`](./docs/PUBLIC_RELEASE_CHECKLIST.md) — public-source release checklist and repository hygiene gates.
 - [`docs/RELEASE_SECURITY.md`](./docs/RELEASE_SECURITY.md) — public-release security sign-off checklist.
 - [`SECURITY.md`](./SECURITY.md), [`PRIVACY.md`](./PRIVACY.md), [`CONTRIBUTING.md`](./CONTRIBUTING.md), [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md) — public security reporting, privacy posture, contribution rules, runtime dependency notices.
 

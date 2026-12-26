@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for the suggestion. Please search existing issues and the roadmap first.
+        Thanks for the suggestion. Please search existing issues and the [changelog](https://linguacode.dev/changelog) first.
   - type: textarea
     id: problem
     attributes:
@@ -32,7 +32,12 @@ body:
       options:
         - Desktop app
         - Web app
+        - CLI (@linguacode/cli)
         - A specific language runner
+        - SQL / Database workspace
+        - HTTP workspace
+        - Notebooks
         - Developer utilities
+        - AI / Agent integration (MCP / lingua-verify)
         - Editor / UX
         - Other
