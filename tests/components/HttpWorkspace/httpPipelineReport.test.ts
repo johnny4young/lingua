@@ -167,6 +167,60 @@ describe('readPipelineStep', () => {
     expect(changed.passed).toBe(false);
     expect(changed.report.snapshotChanged).toBe(true);
   });
+
+  it('preserves large integer received values, unquoted scientific captures, canonical decimals, and exponent secret masking', () => {
+    const step = read(
+      request({
+        captures: [
+          capture('c1', 'body-json', 'id', 'orderId'),
+          capture('c2', 'body-json', 'bigSci', 'sciVal'),
+          capture('c3', 'body-json', 'overflow', 'hugeVal'),
+        ],
+        assertions: [
+          { id: 'a1', source: 'body-json', path: 'id', comparator: 'equals', expected: '1234567890123456789', enabled: true },
+        ],
+      }),
+      response({ body: '{"id":1234567890123456789,"bigSci":1e25,"overflow":1e400,"price":10.50}' }),
+      new Set()
+    );
+    expect(step.passed).toBe(true);
+    expect(step.report.check).toEqual({
+      expression: 'body.id == 1234567890123456789',
+      pass: true,
+      received: '1234567890123456789',
+      count: 1,
+    });
+    expect(step.report.captures).toEqual([
+      { variable: 'orderId', from: 'body.id', value: '1234567890123456789' },
+      { variable: 'sciVal', from: 'body.bigSci', value: '1e+25' },
+      { variable: 'hugeVal', from: 'body.overflow', value: '1e400' },
+    ]);
+
+    const priceStep = read(
+      request({
+        assertions: [
+          { id: 'a2', source: 'body-json', path: 'price', comparator: 'equals', expected: '10.5', enabled: true },
+        ],
+      }),
+      response({ body: '{"price":10.50}' }),
+      new Set()
+    );
+    expect(priceStep.passed).toBe(true);
+    expect(priceStep.report.check?.received).toBe('10.5');
+
+    const secretStep = read(
+      request({
+        captures: [capture('c4', 'body-json', 'token', 'accessToken')],
+        assertions: [
+          { id: 'a3', source: 'body-json', path: 'token', comparator: 'equals', expected: '0', enabled: true },
+        ],
+      }),
+      response({ body: '{"token":1234567890e1}' }),
+      new Set()
+    );
+    expect(secretStep.report.captures).toEqual([{ variable: 'accessToken', from: 'body.token' }]);
+    expect(secretStep.report.check?.received).toBe('••••••');
+  });
 });
 
 describe('summarizePipelineRun', () => {

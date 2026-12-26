@@ -66,6 +66,18 @@ describe('httpSqlPayload', () => {
     ]) {
       expect(res.ok && text(res.bytes)).toContain(`"id":${big}`);
     }
+
+    const scalarArray = extractHttpSqlPayload(makeResponse({ body: `[${big}]` }));
+    expect(scalarArray.ok).toBe(true);
+    if (scalarArray.ok) {
+      expect(text(scalarArray.bytes)).toBe(`[{"value":${big}}]`);
+    }
+
+    const decimalRow = extractHttpSqlPayload(makeResponse({ body: '[{"ratio":1.0}]' }));
+    expect(decimalRow.ok).toBe(true);
+    if (decimalRow.ok) {
+      expect(text(decimalRow.bytes)).toBe('[{"ratio":1.0}]');
+    }
   });
 
   it('unwraps collection envelopes such as { items: [...] } and { data: [...] }', () => {

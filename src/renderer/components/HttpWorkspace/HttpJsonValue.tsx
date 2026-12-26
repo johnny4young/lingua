@@ -1,6 +1,7 @@
 import { Variable } from 'lucide-react';
 import type { CSSProperties, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { isJsonNumber, jsonNumericValue } from '../../../shared/losslessJson';
 import type { AnswerContext } from '../Answer/answerObjectModel';
 import { capturePath, isContainer, jsonPointer, normalizeCapturePath, primitiveText, type JsonSearch, type JsonSegment } from './httpJsonTreeModel';
 import { containerSummary, readJsonLeaf, type JsonTableShape } from './httpJsonAnswer';
@@ -96,7 +97,7 @@ export function HttpJsonTable({ items, shape, segments, shown, search, captured,
                       data-pointer={pointer}
                       // A hit nested inside a cell's object marks the cell that holds it.
                       data-hit={search.hits.has(pointer) || search.open.has(pointer)}
-                      data-number={typeof value === 'number' ? '' : undefined}
+                      data-number={isJsonNumber(value) ? '' : undefined}
                       {...(capturedAs !== undefined ? { 'data-captured': capturedAs, title: t('httpWorkspace.response.tree.captured', { name: capturedAs }) } : {})}
                     >
                       {!has ? null : isContainer(value) ? (
@@ -105,7 +106,7 @@ export function HttpJsonTable({ items, shape, segments, shown, search, captured,
                         <span className={scale === undefined ? undefined : 'answer-object-cellbar'}>
                           <JsonLeaf value={value} text={primitiveText(value)} context={context} highlight={highlight} pill="none" />
                           {scale === undefined ? null : (
-                            <span className="answer-object-hbar" aria-hidden style={{ width: Math.max(2, ((value as number) / scale) * BAR_WIDTH) }} />
+                            <span className="answer-object-hbar" aria-hidden style={{ width: Math.max(2, ((jsonNumericValue(value) ?? 0) / scale) * BAR_WIDTH) }} />
                           )}
                         </span>
                       )}

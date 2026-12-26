@@ -19,6 +19,8 @@
  * every unit-test and panel call site awaits the result.
  */
 
+import { minifyJsonLossless } from '../../shared/losslessJson';
+
 export type MinifyLanguage =
   | 'json'
   | 'javascript'
@@ -37,8 +39,7 @@ function minifyJson(source: string): MinifyResult {
     return { ok: true, output: '' };
   }
   try {
-    // `undefined, 0` produces the compact, separator-free form.
-    return { ok: true, output: JSON.stringify(JSON.parse(source)) };
+    return { ok: true, output: minifyJsonLossless(source) };
   } catch (error) {
     return {
       ok: false,

@@ -6,6 +6,7 @@
 
 import { readJsonPath } from '../../../shared/httpWorkspaceCaptures';
 import type { HttpAssertion, HttpAssertionComparator, HttpAssertionResult, HttpAssertionSource, HttpResponseV1 } from '../../../shared/httpWorkspaceSchema';
+import { isJsonNumber, jsonNumericValue, normalizeLosslessNumber } from '../../../shared/losslessJson';
 import { isContainer } from './httpJsonTreeModel';
 
 const OPERATOR: Record<HttpAssertionComparator, string> = {
@@ -18,7 +19,7 @@ const OPERATOR: Record<HttpAssertionComparator, string> = {
   'greater-than': '>',
 };
 
-const NUMERIC = /^-?\d+(?:\.\d+)?$/;
+const NUMERIC = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 
 /** How a literal's text reads: bare numbers, booleans and null, anything else a string. */
 export function literalKind(text: string): 'number' | 'boolean' | 'none' | 'string' {
@@ -76,6 +77,7 @@ export interface AssertionAnswer {
 
 function jsonTag(value: unknown): string {
   if (value === null) return 'null';
+  if (isJsonNumber(value)) return 'number';
   if (Array.isArray(value)) return `array·${value.length}`;
   if (isContainer(value)) return `object·${Object.keys(value).length}`;
   return typeof value;
@@ -111,8 +113,9 @@ export function answerAssertion(
     case 'body-json': {
       const read = body ? readJsonPath(body.value, assertion.path) : { found: false };
       if (!read.found) return { tag: 'body' };
-      const gauge = typeof read.value === 'number' ? gaugeOf(assertion, read.value) : undefined;
-      return { tag: jsonTag(read.value), value: read.value, ...(gauge ? { gauge } : {}) };
+      const numeric = jsonNumericValue(read.value);
+      const gauge = numeric !== null ? gaugeOf(assertion, numeric) : undefined;
+      return { tag: jsonTag(read.value), value: normalizeLosslessNumber(read.value), ...(gauge ? { gauge } : {}) };
     }
   }
 }

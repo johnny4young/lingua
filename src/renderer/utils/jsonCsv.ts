@@ -22,6 +22,14 @@
  * - Output is JSON-stringified at 2-space indent.
  */
 
+import {
+  isJsonContainer,
+  isJsonPlainObject,
+  isRawJsonNumber,
+  jsonNumberText,
+  parseJsonLossless,
+} from '../../shared/losslessJson';
+
 export type JsonCsvDelimiter = ',' | '\t' | ';' | '|';
 
 export const JSON_CSV_DELIMITERS: readonly JsonCsvDelimiter[] = [',', '\t', ';', '|'];
@@ -58,7 +66,7 @@ export function convertJsonToCsv(
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(trimmed);
+    parsed = parseJsonLossless(trimmed);
   } catch (error) {
     return {
       ok: false,
@@ -78,20 +86,17 @@ export function convertJsonToCsv(
 
   for (let rowIndex = 0; rowIndex < parsed.length; rowIndex += 1) {
     const row = parsed[rowIndex];
-    if (row === null || typeof row !== 'object' || Array.isArray(row)) {
+    if (!isJsonPlainObject(row)) {
       return {
         ok: false,
         errorKey: 'utilities.tool.jsonCsv.error.notFlatObjects',
         message: `Row ${rowIndex} is not a flat object.`,
       };
     }
-    const obj = row as Record<string, unknown>;
+    const obj = row;
     for (const key of Object.keys(obj)) {
       const value = obj[key];
-      if (
-        value !== null &&
-        typeof value === 'object'
-      ) {
+      if (isJsonContainer(value)) {
         return {
           ok: false,
           errorKey: 'utilities.tool.jsonCsv.error.notFlatObjects',
@@ -204,6 +209,7 @@ export function convertCsvToJson(
 function formatCellValue(value: unknown): string {
   if (value === null || value === undefined) return '';
   if (typeof value === 'string') return value;
+  if (isRawJsonNumber(value)) return jsonNumberText(value) ?? value.rawJSON;
   if (typeof value === 'number') return Number.isFinite(value) ? value.toString() : '';
   if (typeof value === 'boolean') return value ? 'true' : 'false';
   return String(value);

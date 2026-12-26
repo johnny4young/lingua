@@ -20,6 +20,17 @@ describe('minifySource (json)', () => {
     if (!result.ok) expect(result.reason).toBe('parse-error');
   });
 
+  it('preserves large integers, trailing zeros, overflow exponents, and duplicate keys', async () => {
+    const result = await minifySource(
+      'json',
+      '{\n  "id": 1234567890123456789,\n  "a": 1.0,\n  "b": 1e400,\n  "a": 2\n}'
+    );
+    expect(result).toEqual({
+      ok: true,
+      output: '{"id":1234567890123456789,"a":1.0,"b":1e400,"a":2}',
+    });
+  });
+
   it('round-trips beautify → minify → same minified output for fixture set', async () => {
     const fixtures = [
       '{"a":1}',

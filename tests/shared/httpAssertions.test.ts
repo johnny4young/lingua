@@ -98,6 +98,51 @@ describe('evaluateAssertion', () => {
       evaluateAssertion(response(), assertion({ source: 'body-json', path: 'nope.missing', comparator: 'not-equals', expected: 'x' })).pass
     ).toBe(true);
   });
+
+  it('evaluates equals, not-equals, contains, less-than, and greater-than on integers past 2^53', () => {
+    const res = response({ body: '{"order":{"id":1234567890123456789},"price":10.50}' });
+    const eq = evaluateAssertion(
+      res,
+      assertion({ source: 'body-json', path: 'order.id', comparator: 'equals', expected: '1234567890123456789' })
+    );
+    expect(eq).toMatchObject({ pass: true, actual: '1234567890123456789' });
+    expect(
+      evaluateAssertion(
+        res,
+        assertion({ source: 'body-json', path: 'order.id', comparator: 'not-equals', expected: '1234567890123456790' })
+      ).pass
+    ).toBe(true);
+    expect(
+      evaluateAssertion(
+        res,
+        assertion({ source: 'body-json', path: 'order.id', comparator: 'contains', expected: '6789' })
+      ).pass
+    ).toBe(true);
+    expect(
+      evaluateAssertion(
+        res,
+        assertion({ source: 'body-json', path: 'order.id', comparator: 'less-than', expected: '1234567890123456790' })
+      ).pass
+    ).toBe(true);
+    expect(
+      evaluateAssertion(
+        res,
+        assertion({ source: 'body-json', path: 'order.id', comparator: 'less-than', expected: '1234567890123456790.0' })
+      ).pass
+    ).toBe(true);
+    expect(
+      evaluateAssertion(
+        res,
+        assertion({ source: 'body-json', path: 'order.id', comparator: 'greater-than', expected: '1234567890123456788' })
+      ).pass
+    ).toBe(true);
+    expect(
+      evaluateAssertion(
+        res,
+        assertion({ source: 'body-json', path: 'price', comparator: 'equals', expected: '10.5' })
+      ).pass
+    ).toBe(true);
+  });
 });
 
 describe('runAssertions', () => {

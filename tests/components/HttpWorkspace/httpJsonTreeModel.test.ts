@@ -3,9 +3,12 @@ import {
   capturedByPath,
   capturePath,
   countJsonNodes,
+  isContainer,
   jsonPointer,
   nestsDeeperThan,
   normalizeCapturePath,
+  parseJsonBody,
+  primitiveText,
   searchJson,
   suggestCaptureName,
   type JsonSegment,
@@ -165,5 +168,20 @@ describe('hostile depth', () => {
     expect(nestsDeeperThan(chain(256), 256)).toBe(false);
     expect(nestsDeeperThan(chain(200_000), 256)).toBe(true);
     expect(nestsDeeperThan('flat', 0)).toBe(false);
+  });
+});
+
+describe('lossless large integers in tree model', () => {
+  it('parses, renders, searches, and counts integers past 2^53 as leaves', () => {
+    const parsed = parseJsonBody('{"order":{"id":1234567890123456789,"price":10.50}}');
+    expect(parsed).not.toBeNull();
+    const order = (parsed!.value as { order: { id: unknown; price: unknown } }).order;
+    expect(isContainer(order.id)).toBe(false);
+    expect(primitiveText(order.id)).toBe('1234567890123456789');
+    expect(primitiveText(order.price)).toBe('10.5');
+    expect(countJsonNodes(parsed!.value, 100)).toBe(4);
+    const search = searchJson(parsed!.value, '1234567890123456789');
+    expect(search.count).toBe(1);
+    expect([...search.hits]).toEqual(['/order/id']);
   });
 });

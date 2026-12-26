@@ -4,6 +4,8 @@
  * reach the renderer as base64 (see `sanitiseValueForJson`).
  */
 
+import { formatJsonLossless } from '../../../shared/losslessJson';
+
 export type SqlCellView =
   | { kind: 'null' }
   | { kind: 'json'; pretty: string }
@@ -54,10 +56,9 @@ export function viewCell(value: unknown, duckType: string): SqlCellView {
   }
   if (typeof value === 'string' && /^\s*[[{]/.test(value)) {
     try {
-      const pretty = prettyJson(JSON.parse(value));
-      if (pretty !== null) return { kind: 'json', pretty };
+      return { kind: 'json', pretty: formatJsonLossless(value, 2) };
     } catch {
-      /* not JSON after all; show the text */
+      /* not JSON or too deeply nested; show the text */
     }
   }
   return { kind: 'text', text: typeof value === 'string' ? value : String(value) };

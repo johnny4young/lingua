@@ -8,6 +8,7 @@
  * dragging React or renderer-only deps.
  */
 
+import { formatJsonLossless, minifyJsonLossless } from '../losslessJson';
 import type { UtilityAdapter } from './types';
 
 const INDENT_OPTIONS = ['minified', '2', '4'] as const;
@@ -57,24 +58,20 @@ export const jsonFormatAdapter: UtilityAdapter<JsonFormatOptions> = {
     if (input.trim().length === 0) {
       return { ok: true, value: '' };
     }
-    let parsed: unknown;
     try {
-      parsed = JSON.parse(input);
-    } catch (err) {
-      return {
-        ok: false,
-        reason: 'invalid-input',
-        detail: err instanceof Error ? err.message : String(err ?? 'invalid JSON'),
-      };
-    }
-    try {
-      const spaces = options.indent === 'minified' ? 0 : Number(options.indent);
       const value =
         options.indent === 'minified'
-          ? JSON.stringify(parsed)
-          : JSON.stringify(parsed, null, spaces);
+          ? minifyJsonLossless(input)
+          : formatJsonLossless(input, Number(options.indent));
       return { ok: true, value };
     } catch (err) {
+      if (err instanceof SyntaxError) {
+        return {
+          ok: false,
+          reason: 'invalid-input',
+          detail: err.message,
+        };
+      }
       return {
         ok: false,
         reason: 'execution-error',

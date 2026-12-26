@@ -17,6 +17,15 @@ describe('viewCell', () => {
     expect(viewCell('{not json', 'VARCHAR')).toEqual({ kind: 'text', text: '{not json' });
   });
 
+  it('preserves large integers, trailing zeros, overflow exponents, and duplicate keys in JSON text and falls back on pathological nesting', () => {
+    expect(viewCell('{"id":1234567890123456789,"a":1.0,"b":1e400,"a":2}', 'JSON')).toEqual({
+      kind: 'json',
+      pretty: '{\n  "id": 1234567890123456789,\n  "a": 1.0,\n  "b": 1e400,\n  "a": 2\n}',
+    });
+    const hostile = '['.repeat(15_000) + '1' + ']'.repeat(15_000);
+    expect(viewCell(hostile, 'JSON')).toEqual({ kind: 'text', text: hostile });
+  });
+
   it('decodes a BLOB and recognizes an image', () => {
     const view = viewCell(base64(png), 'BLOB');
     expect(view.kind).toBe('blob');

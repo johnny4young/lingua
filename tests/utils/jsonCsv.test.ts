@@ -88,6 +88,19 @@ describe('convertJsonToCsv', () => {
     expect(result.output).toBe('a,b\n1,\n3,2');
   });
 
+  it('preserves integers past 2^53 and overflow exponents without treating raw numbers as nested objects', () => {
+    const result = convertJsonToCsv(
+      '[{"id":1234567890123456789,"huge":1e400,"price":10.50}]',
+      { delimiter: ',', includeHeader: true }
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      output: 'id,huge,price\n1234567890123456789,1e400,10.5',
+      rowCount: 1,
+      columnCount: 3,
+    });
+  });
+
   it('rejects a non-array top-level JSON value', () => {
     expect(
       convertJsonToCsv('{"name":"lingua"}', { delimiter: ',', includeHeader: true })

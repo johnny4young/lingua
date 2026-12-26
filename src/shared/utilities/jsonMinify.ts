@@ -9,6 +9,7 @@
  * not user copy).
  */
 
+import { minifyJsonLossless } from '../losslessJson';
 import type { UtilityAdapter } from './types';
 
 /** `json-minify` takes no options. */
@@ -34,7 +35,7 @@ export const jsonMinifyAdapter: UtilityAdapter<JsonMinifyOptions> = {
       return { ok: false, reason: 'invalid-input', detail: 'empty input' };
     }
     try {
-      return { ok: true, value: JSON.stringify(JSON.parse(input)) };
+      return { ok: true, value: minifyJsonLossless(input) };
     } catch (error) {
       return {
         ok: false,

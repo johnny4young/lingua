@@ -21,12 +21,73 @@ const STRING_CASE_JOIN: Readonly<Record<string, string>> = {
 };
 const RADIX_PREFIX: Readonly<Record<string, string>> = { '2': '0b', '8': '0o', '16': '0x' };
 
+const JSON_MINIFY_LINES = [
+  'JSON.parse(value);',
+  'let out = "";',
+  'for (let i = 0; i < value.length; i += 1) {',
+  '  const ch = value[i];',
+  '  if (ch === \'"\') {',
+  '    const start = i;',
+  '    for (i += 1; i < value.length && value[i] !== \'"\'; i += value[i] === "\\\\" ? 2 : 1);',
+  '    out += value.slice(start, i + 1);',
+  '  } else if (!/[ \\t\\n\\r]/.test(ch)) {',
+  '    out += ch;',
+  '  }',
+  '}',
+  'value = out;',
+];
+
 const TEMPLATES: Partial<Record<UtilityAdapterId, (options: Options) => string[]>> = {
   'json-format': ({ indent }) => {
-    const spaces = indent === 'minified' ? '' : `, null, ${Number(indent)}`;
-    return [`value = value.trim() === "" ? "" : JSON.stringify(JSON.parse(value)${spaces});`];
+    if (indent === 'minified') {
+      return [
+        'if (value.trim() === "") {',
+        '  value = "";',
+        '} else {',
+        ...JSON_MINIFY_LINES.map((line) => `  ${line}`),
+        '}',
+      ];
+    }
+    const spaces = Number(indent);
+    return [
+      'if (value.trim() === "") {',
+      '  value = "";',
+      '} else {',
+      '  JSON.parse(value);',
+      `  const pad = (n) => " ".repeat(n * ${spaces});`,
+      '  let out = "";',
+      '  let depth = 0;',
+      '  for (let i = 0; i < value.length; i += 1) {',
+      '    const ch = value[i];',
+      '    if (/[ \\t\\n\\r]/.test(ch)) continue;',
+      '    if (ch === \'"\') {',
+      '      const start = i;',
+      '      for (i += 1; i < value.length && value[i] !== \'"\'; i += value[i] === "\\\\" ? 2 : 1);',
+      '      out += value.slice(start, i + 1);',
+      '    } else if (ch === "{" || ch === "[") {',
+      '      let next = i + 1;',
+      '      while (next < value.length && /[ \\t\\n\\r]/.test(value[next])) next += 1;',
+      '      if (value[next] === (ch === "{" ? "}" : "]")) {',
+      '        out += ch + value[next];',
+      '        i = next;',
+      '      } else {',
+      '        out += ch + "\\n" + pad((depth += 1));',
+      '      }',
+      '    } else if (ch === "}" || ch === "]") {',
+      '      out += "\\n" + pad((depth -= 1)) + ch;',
+      '    } else if (ch === ",") {',
+      '      out += ",\\n" + pad(depth);',
+      '    } else if (ch === ":") {',
+      '      out += ": ";',
+      '    } else {',
+      '      out += ch;',
+      '    }',
+      '  }',
+      '  value = out;',
+      '}',
+    ];
   },
-  'json-minify': () => ['value = JSON.stringify(JSON.parse(value));'],
+  'json-minify': () => JSON_MINIFY_LINES,
   'base64-encode': () => ['value = btoa(Array.from(new TextEncoder().encode(value), (byte) => String.fromCharCode(byte)).join(""));'],
   'base64-decode': () => ['value = new TextDecoder().decode(Uint8Array.from(atob(value.replace(/\\s+/gu, "")), (char) => char.charCodeAt(0)));'],
   'url-encode': () => ['value = encodeURIComponent(value);'],

@@ -37,6 +37,11 @@ function extractAssertionValue(
   });
 }
 
+function parseIntegerForComparison(text: string): bigint | null {
+  const normalized = text.trim().replace(/\.0+$/, '');
+  return /^-?\d+$/.test(normalized) ? BigInt(normalized) : null;
+}
+
 /** Evaluate one assertion. Pure and non-throwing. */
 export function evaluateAssertion(
   response: HttpResponseV1,
@@ -64,6 +69,12 @@ export function evaluateAssertion(
       break;
     case 'less-than':
     case 'greater-than': {
+      const actualInt = actual === null ? null : parseIntegerForComparison(actual);
+      const expectedInt = parseIntegerForComparison(expected);
+      if (actualInt !== null && expectedInt !== null) {
+        pass = assertion.comparator === 'less-than' ? actualInt < expectedInt : actualInt > expectedInt;
+        break;
+      }
       const actualNum = actual === null ? Number.NaN : Number(actual);
       const expectedNum = Number(expected);
       if (Number.isNaN(actualNum) || Number.isNaN(expectedNum)) {

@@ -4,6 +4,7 @@
  * objects reads as a table with bars on its measurable columns.
  */
 
+import { isJsonNumber, jsonNumericValue } from '../../../shared/losslessJson';
 import { detectColour, detectIsoDate } from '../Answer/answerDetectors';
 import { answerDateText, type AnswerContext } from '../Answer/answerObjectModel';
 import { measurableMax } from '../../utils/lastAnswer';
@@ -22,7 +23,7 @@ export interface JsonLeafReading {
 }
 
 export function readJsonLeaf(value: unknown, context: AnswerContext): JsonLeafReading {
-  if (typeof value === 'number') return { tone: 'number', pill: true };
+  if (isJsonNumber(value)) return { tone: 'number', pill: true };
   if (typeof value === 'boolean') return { tone: 'boolean', pill: true };
   if (typeof value !== 'string') return { tone: 'none', pill: true };
   const swatch = detectColour(value);
@@ -71,7 +72,13 @@ function readTable(node: readonly unknown[]): JsonTableShape | null {
   }
   const scales = new Map<string, number>();
   for (const column of columns) {
-    const max = measurableMax(column, node.map((item) => (item as Record<string, unknown>)[column]));
+    const max = measurableMax(
+      column,
+      node.map((item) => {
+        const value = (item as Record<string, unknown>)[column];
+        return jsonNumericValue(value) ?? value;
+      })
+    );
     if (max !== undefined) scales.set(column, max);
   }
   return { columns: [...columns], scales };

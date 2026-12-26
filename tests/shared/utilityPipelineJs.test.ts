@@ -49,8 +49,8 @@ async function expectSame(steps: PipelineStepV1[], input: string) {
 const TEXT = ['', ' ', 'hello world', 'Ñandú café ☕ 𝒳', 'line one\nline two\r\nline three\rfour\n', '<a href="x">&amp;\'</a>', 'a+b c/d?e=f&g=h%20'];
 
 const CASES: ReadonlyArray<[UtilityAdapterId, ReadonlyArray<Record<string, unknown>>, readonly string[]]> = [
-  ['json-format', [{ indent: 'minified' }, { indent: '2' }, { indent: '4' }, { indent: 2 }, { indent: 4 }], ['', '  ', '{"a":[1,{"b":null}],"ñ":"☕"}', '[1, 2]', 'null', '{bad', '1e3', '"\\u00e9"']],
-  ['json-minify', [{}], ['', ' ', '{ "a" : [ 1 , 2 ] }', '{bad', ' 12 ']],
+  ['json-format', [{ indent: 'minified' }, { indent: '2' }, { indent: '4' }, { indent: 2 }, { indent: 4 }], ['', '  ', '{"a":[1,{"b":null}],"ñ":"☕"}', '[1, 2]', 'null', '{bad', '1e3', '"\\u00e9"', '{"id":1234567890123456789,"a":1.0,"b":1e400,"a":2}', '{  }', '[ \n ]']],
+  ['json-minify', [{}], ['', ' ', '{ "a" : [ 1 , 2 ] }', '{bad', ' 12 ', '{ "id": 1234567890123456789, "a": 1.0, "b": 1e400, "a": 2, "s": "\\u00e9" }']],
   ['base64-encode', [{}], TEXT],
   ['base64-decode', [{}], ['', 'aGVsbG8=', 'aGVs bG8=\n', 'aGVs\u00a0bG8=', 'w5FhbmTDug==', '4piV', '@@@', 'aGVsbG8', '/+8=']],
   ['url-encode', [{}], TEXT],
@@ -117,8 +117,10 @@ describe('buildPipelineJs', () => {
     expect(code).toContain('// 1. constructor has no short JS form.');
   });
 
-  it('writes a minified format without an indent argument', () => {
-    expect(buildPipelineJs([step('json-format', { indent: 'minified' })], LABELS)).toContain('JSON.stringify(JSON.parse(value))');
+  it('writes a minified format without indentation padding', () => {
+    const code = buildPipelineJs([step('json-format', { indent: 'minified' })], LABELS);
+    expect(code).toContain('JSON.parse(value)');
+    expect(code).not.toContain('.repeat(');
   });
 
   it('turns the long utilities into a comment that says so', () => {

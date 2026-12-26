@@ -95,6 +95,18 @@ describe('extractCaptureValue — body-json', () => {
   it('returns null for an empty path', () => {
     expect(extractCaptureValue(response(), rule({ path: '' }))).toBeNull();
   });
+
+  it('captures integers past 2^53 without rounding and canonicalizes lossless numbers', () => {
+    const res = response({
+      body: '{"order":{"id":1234567890123456789,"neg":-9007199254740993},"price":10.50,"whole":1.0,"sci":1e3}',
+    });
+    expect(extractCaptureValue(res, rule({ path: 'order.id' }))).toBe('1234567890123456789');
+    expect(extractCaptureValue(res, rule({ path: 'order.neg' }))).toBe('-9007199254740993');
+    expect(extractCaptureValue(res, rule({ path: 'price' }))).toBe('10.5');
+    expect(extractCaptureValue(res, rule({ path: 'whole' }))).toBe('1');
+    expect(extractCaptureValue(res, rule({ path: 'sci' }))).toBe('1000');
+    expect(extractCaptureValue(res, rule({ path: 'order.id.rawJSON' }))).toBeNull();
+  });
 });
 
 describe('extractCaptureValue — header + status', () => {

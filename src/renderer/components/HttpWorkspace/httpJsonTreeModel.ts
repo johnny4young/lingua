@@ -5,6 +5,7 @@
 
 import { looksSecret } from '../../../shared/httpEnvironment';
 import type { HttpCaptureRule } from '../../../shared/httpWorkspaceSchema';
+import { isJsonContainer, jsonNumberText, parseJsonLossless } from '../../../shared/losslessJson';
 
 export type JsonSegment = string | number;
 
@@ -20,7 +21,7 @@ const pointerSegment = (segment: JsonSegment) => `/${String(segment).replaceAll(
 
 export function parseJsonBody(raw: string): { value: unknown } | null {
   try {
-    return { value: JSON.parse(raw) as unknown };
+    return { value: parseJsonLossless(raw) };
   } catch {
     return null;
   }
@@ -81,10 +82,10 @@ export function suggestCaptureName(segments: readonly JsonSegment[], taken: Read
 
 /** How a primitive reads in the tree: strings quoted and escaped, the rest as JSON writes them. */
 export function primitiveText(value: unknown): string {
-  return typeof value === 'string' ? JSON.stringify(value) : String(value);
+  return typeof value === 'string' ? JSON.stringify(value) : (jsonNumberText(value) ?? String(value));
 }
 
-export const isContainer = (value: unknown): value is Record<string, unknown> | unknown[] => value !== null && typeof value === 'object';
+export const isContainer = isJsonContainer;
 
 /** A container's children as [key, value] pairs, indexes for arrays. */
 export const jsonEntries = (node: Record<string, unknown> | unknown[]): Array<readonly [JsonSegment, unknown]> =>
