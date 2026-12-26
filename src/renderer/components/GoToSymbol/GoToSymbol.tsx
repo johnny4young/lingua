@@ -163,7 +163,7 @@ export function GoToSymbol({ onClose }: GoToSymbolProps) {
                   type="button"
                   onClick={() => selectSymbol(entry)}
                   onMouseEnter={() => setSelectedIndex(index)}
-                  className={`flex w-full items-center gap-3 rounded-4xl px-3 py-2 text-left transition-colors ${
+                  className={`flex w-full items-center gap-3 rounded-md px-3 py-2 text-left transition-colors ${
                     isSelected ? 'bg-primary-soft' : 'hover:bg-surface-strong/68'
                   }`}
                 >

@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type { PanelImperativeHandle } from 'react-resizable-panels';
 import {
   Boxes,
@@ -20,11 +21,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { ConsolePanel } from '../Console';
 import { DebuggerDrawerHost } from '../Debugger/DebuggerDrawerHost';
-import { BrowserPreviewPanel } from '../BrowserPreview';
-import { StdinInputPanel } from '../Editor/StdinInputPanel';
-import { VariableInspectorPanel } from '../Editor/VariableInspectorPanel';
 import { CompareResultsPanelHost } from '../Editor/CompareResultsPanelHost';
-import { DependenciesPanel } from '../Dependencies/DependenciesPanel';
 import { registerBrowserPreviewActivator } from '../../runtime/browserPreviewBridge';
 import { Tooltip } from '../ui/chrome';
 import { useShortcutLabel } from '../../hooks/useShortcutLabel';
@@ -120,6 +117,26 @@ const DebuggerChangesSwitch = lazy(async () => {
 const TestsDockControls = lazy(async () => {
   const module = await import('../ProjectTests/TestsDockControls');
   return { default: module.TestsDockControls };
+});
+
+const BrowserPreviewPanel = lazy(async () => {
+  const module = await import('../BrowserPreview');
+  return { default: module.BrowserPreviewPanel };
+});
+
+const StdinInputPanel = lazy(async () => {
+  const module = await import('../Editor/StdinInputPanel');
+  return { default: module.StdinInputPanel };
+});
+
+const VariableInspectorPanel = lazy(async () => {
+  const module = await import('../Editor/VariableInspectorPanel');
+  return { default: module.VariableInspectorPanel };
+});
+
+const DependenciesPanel = lazy(async () => {
+  const module = await import('../Dependencies/DependenciesPanel');
+  return { default: module.DependenciesPanel };
 });
 
 // Projects whose tests have been on screen this session; only their first view may grow the dock.
@@ -223,20 +240,17 @@ export function BottomPanel({
   const setConsoleVisible = useUIStore(state => state.setConsoleVisible);
   const dockCombo = useShortcutLabel('view-toggle-console');
   const currentProject = useProjectStore(state => state.currentProject);
-  const terminalRunningCount = useProjectTerminalStore(
-    state => selectProjectTerminalSummary(state, currentProject?.rootId ?? null).runningCount
-  );
-  const terminalPrimaryShell = useProjectTerminalStore(
-    state => selectProjectTerminalSummary(state, currentProject?.rootId ?? null).primaryShell
-  );
-  // Keep running or exited terminals mounted across tab switches and dock folds so xterm
-  // preserves alternate-screen state and avoids teardown/replay on every switch.
-  const keepTerminalMounted = useProjectTerminalStore(
-    state =>
-      keepsTerminal &&
-      currentProject !== null &&
-      selectProjectTerminalSummary(state, currentProject.rootId).mountedCount > 0
-  );
+  const { terminalRunningCount, terminalPrimaryShell, keepTerminalMounted } =
+    useProjectTerminalStore(
+      useShallow(state => {
+        const summary = selectProjectTerminalSummary(state, currentProject?.rootId ?? null);
+        return {
+          terminalRunningCount: summary.runningCount,
+          terminalPrimaryShell: summary.primaryShell,
+          keepTerminalMounted: keepsTerminal && currentProject !== null && summary.mountedCount > 0,
+        };
+      })
+    );
   const terminalBinding = useMemo(
     () =>
       currentProject
@@ -256,8 +270,11 @@ export function BottomPanel({
   const consoleCount = useConsoleStore(state => state.entries.length);
   const failedTests = useProjectTestStore(state => state.cases?.filter(isCurrentFailure).length ?? 0);
   // Lines staged for the next run, so the Input tab says so before it is opened.
-  const stdinLines = useEditorStore(
-    s => (getActiveTab(s)?.stdinBuffer ?? '').split('\n').filter(line => line !== '').length
+  // Select the raw string (reference-stable across code edits) and count lines in useMemo.
+  const stdinBuffer = useEditorStore(s => getActiveTab(s)?.stdinBuffer ?? '');
+  const stdinLines = useMemo(
+    () => (stdinBuffer ? stdinBuffer.split('\n').filter(line => line !== '').length : 0),
+    [stdinBuffer]
   );
   const snapshotCount = useResultStore(state => comparableSnapshotCountFor(state, activeLanguage));
   const runCompareActive = useRunCompareActive();
@@ -266,14 +283,17 @@ export function BottomPanel({
   const variableCount = useResultStore(state =>
     scopeSnapshotVariableCountFor(state, activeLanguage)
   );
-  const allBreakpoints = useDebuggerStore(
-    state => Object.values(state.breakpoints).filter(bp => bp.tabId === activeTabId).length
-  );
-  const enabledBreakpoints = useDebuggerStore(
-    state =>
-      Object.values(state.breakpoints).filter(
-        bp => bp.tabId === activeTabId && bp.enabled !== false
-      ).length
+  const { allBreakpoints, enabledBreakpoints } = useDebuggerStore(
+    useShallow(state => {
+      let all = 0;
+      let enabled = 0;
+      for (const bp of Object.values(state.breakpoints)) {
+        if (bp.tabId !== activeTabId) continue;
+        all += 1;
+        if (bp.enabled !== false) enabled += 1;
+      }
+      return { allBreakpoints: all, enabledBreakpoints: enabled };
+    })
   );
 
   // Register the activator so the BrowserPreviewRunner can switch to the
@@ -587,9 +607,13 @@ export function BottomPanel({
               {effectiveTab === 'debugger' ? (
                 <DebuggerDrawerHost activeTabId={activeTabId ?? null} activeLanguage={activeLanguage} compactDock={compact} />
               ) : effectiveTab === 'browser-preview' ? (
-                <BrowserPreviewPanel />
+                <Suspense fallback={null}>
+                  <BrowserPreviewPanel />
+                </Suspense>
               ) : effectiveTab === 'stdin' ? (
-                <StdinInputPanel />
+                <Suspense fallback={null}>
+                  <StdinInputPanel />
+                </Suspense>
               ) : effectiveTab === 'timeline' ? (
                 <Suspense fallback={null}>
                   <TimelinePanel />
@@ -606,9 +630,13 @@ export function BottomPanel({
                   />
                 </div>
               ) : effectiveTab === 'variables' ? (
-                <VariableInspectorPanel language={activeLanguage ?? 'javascript'} />
+                <Suspense fallback={null}>
+                  <VariableInspectorPanel language={activeLanguage ?? 'javascript'} />
+                </Suspense>
               ) : effectiveTab === 'dependencies' ? (
-                <DependenciesPanel />
+                <Suspense fallback={null}>
+                  <DependenciesPanel />
+                </Suspense>
               ) : effectiveTab === 'git-diff' ? (
                 <Suspense fallback={null}>
                   <GitDiffPanel />

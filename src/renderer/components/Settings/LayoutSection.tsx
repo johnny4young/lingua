@@ -57,8 +57,9 @@ export function LayoutSection() {
               key={preset.id}
               type="button"
               onClick={() => setLayoutPreset(preset.id)}
+              aria-pressed={selected}
               title={description}
-              className={`flex flex-col gap-2.5 rounded-lg border p-3.5 text-left transition-all ${
+              className={`focus-ring flex flex-col gap-2.5 rounded-lg border p-3.5 text-left transition-all ${
                 selected
                   ? 'border-accent bg-primary-soft'
                   : 'border-border-subtle bg-bg-inset hover:border-border'

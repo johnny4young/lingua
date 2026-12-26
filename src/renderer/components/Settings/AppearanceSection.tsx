@@ -186,7 +186,7 @@ export function AppearanceSection() {
               type="button"
               onClick={() => setTheme(option.id)}
               aria-pressed={selected}
-              className={`rounded-lg border p-4 text-left transition-all ${
+              className={`focus-ring rounded-lg border p-4 text-left transition-all ${
                 selected
                   ? 'border-accent bg-primary-soft'
                   : 'border-border-subtle bg-bg-inset hover:border-border'

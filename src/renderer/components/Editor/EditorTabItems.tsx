@@ -74,7 +74,7 @@ export const EditorTabItem = memo(function EditorTabItem({
           data-testid="editor-tab-activation"
           onClick={() => !isRenaming && onActivate(tab.id)}
           onKeyDown={event => onActivationKeyDown(event, tab.id)}
-          className="flex h-full min-w-0 flex-1 items-center gap-2"
+          className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-fg"
         >
           {/* Workspace + notebook tabs lead with
               a kind glyph (Database / Globe / BookOpen) instead of
@@ -207,6 +207,7 @@ function RenameInput({
       onChange={event => setValue(event.target.value)}
       onClick={event => event.stopPropagation()}
       onKeyDown={event => {
+        event.stopPropagation();
         if (event.key === 'Enter') {
           event.preventDefault();
           commit();
@@ -265,7 +266,7 @@ function TabStatusControl({
       {state === 'running' ? (
         <Loader2
           size={11}
-          className="pointer-events-none absolute animate-spin text-primary transition-opacity duration-150 group-hover:opacity-0 group-focus-visible:opacity-0"
+          className="pointer-events-none absolute animate-spin text-primary transition-opacity duration-150 group-hover:opacity-0 group-focus-within:opacity-0"
           aria-hidden="true"
           data-testid="editor-tab-running-spinner"
         />
@@ -276,7 +277,7 @@ function TabStatusControl({
             : { 'aria-hidden': 'true' as const })}
           className={cn(
             'pointer-events-none absolute inline-block rounded-full transition-opacity duration-150',
-            'group-hover:opacity-0 group-focus-visible:opacity-0',
+            'group-hover:opacity-0 group-focus-within:opacity-0',
             stateDotClasses(state, tab.isDirty)
           )}
         />
@@ -289,7 +290,7 @@ function TabStatusControl({
         data-tab-close="true"
         data-tab-id-close={tab.id}
         onClick={onClose}
-        className="focus-ring inline-flex size-6 items-center justify-center rounded-md text-muted opacity-0 transition-opacity duration-150 hover:bg-surface-strong/82 hover:text-foreground group-hover:opacity-100 group-focus-visible:opacity-100 focus-visible:opacity-100"
+        className="focus-ring inline-flex size-6 items-center justify-center rounded-md text-muted opacity-0 transition-opacity duration-150 hover:bg-surface-strong/82 hover:text-foreground group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
       >
         <X size={ICON_GLYPH.sm} />
       </button>

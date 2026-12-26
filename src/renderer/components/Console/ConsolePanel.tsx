@@ -12,7 +12,7 @@ import type {
 import { useConsoleStore } from '../../stores/consoleStore';
 import { getActiveTab, useEditorStore } from '../../stores/editorStore';
 import { useTelemetry } from '../../hooks/useTelemetry';
-import { originSuppressedByMagicComment } from '../../utils/magicComments';
+import { originSuppressedByMagicComment } from '../../utils/magicComments/directives';
 import { useExplainPanelStore } from '../../stores/explainPanelStore';
 import { useResultStore } from '../../stores/resultStore';
 import { useTimelineStore } from '../../stores/timelineStore';
@@ -190,8 +190,14 @@ export function ConsolePanel({ quietEmpty = false }: { quietEmpty?: boolean } = 
   // entry. The shared button self-gates on LOCAL_AI and opens the anchored
   // explain panel (which reads the active tab's source on demand), so here we
   // only assemble the MOST RECENT error text and check whether source exists.
-  const consoleErrorText = entries.filter(entry => entry.type === 'error').at(-1)?.content ?? '';
-  const hasSource = useEditorStore(state => (getActiveTab(state)?.content.trim().length ?? 0) > 0);
+  const consoleErrorText = useMemo(() => {
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const entry = entries[i]!;
+      if (entry.type === 'error') return entry.content;
+    }
+    return '';
+  }, [entries]);
+  const hasSource = useEditorStore(state => /\S/.test(getActiveTab(state)?.content ?? ''));
   const canExplainConsoleError = consoleErrorText.length > 0 && activeTab !== null && hasSource;
   const originSuppressed = useEditorStore(state => {
     const tab = getActiveTab(state);

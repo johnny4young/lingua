@@ -245,7 +245,7 @@ export function FileTreeNode({
     >
       <div
         data-active={isActiveFile ? 'true' : undefined}
-        className={`group flex items-center gap-1 rounded-xl py-1 text-body-sm transition-colors ${
+        className={`group flex items-center gap-1 rounded-md py-1 text-body-sm transition-colors ${
           isActiveFile
             ? 'bg-primary-soft font-medium'
             : rowActive

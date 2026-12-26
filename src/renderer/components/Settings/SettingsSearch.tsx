@@ -52,7 +52,7 @@ export function SettingsSearch({
     <div className="relative mx-2 min-w-0 flex-1">
       <div
         className={cn(
-          'flex h-7 min-w-0 items-center gap-2 rounded-md border bg-bg-base px-2.5 transition-colors',
+          'flex h-7 min-w-0 items-center gap-2 rounded-md border bg-bg-base px-2.5 transition-colors focus-within:border-accent focus-within:ring-2 focus-within:ring-ring/45',
           query ? 'border-accent bg-primary-soft' : 'border-border/80'
         )}
       >

@@ -83,6 +83,7 @@ export function EditorTabs() {
 
   const handleActivationKey = useCallback(
     (event: KeyboardEvent<HTMLDivElement>, tabId: string) => {
+      if (event.target !== event.currentTarget) return;
       const visibleTabs = visibleTabsRef.current;
       if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
         event.preventDefault();

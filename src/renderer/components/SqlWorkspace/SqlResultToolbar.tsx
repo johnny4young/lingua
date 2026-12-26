@@ -4,7 +4,7 @@
  */
 
 import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, Plus, Search, X } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { SqlEngineKind } from '../../../shared/sqlConnections';
@@ -33,12 +33,34 @@ const FIELD =
 const opLabel = (op: SqlFilterOp, t: (key: string) => string) =>
   op === 'contains' || op === 'is-null' || op === 'not-null' ? t(`sqlWorkspace.grid.op.${op}`) : op;
 
-function Popover({ anchor, onClose, children, testId }: { anchor: RefObject<HTMLElement | null>; onClose: () => void; children: ReactNode; testId: string }) {
+function Popover({
+  anchor,
+  onClose,
+  children,
+  testId,
+  ariaLabel,
+}: {
+  anchor: RefObject<HTMLElement | null>;
+  onClose: () => void;
+  children: ReactNode;
+  testId: string;
+  ariaLabel: string;
+}) {
   const ref = useRef<HTMLDivElement | null>(null);
   const position = useFloatingPosition(anchor, true, 'below');
+  const [left, setLeft] = useState(8);
+  useLayoutEffect(() => {
+    const anchorLeft = anchor.current?.getBoundingClientRect().left ?? 8;
+    setLeft(Math.max(8, Math.min(anchorLeft, globalThis.innerWidth - 270)));
+  }, [anchor, position]);
   useEffect(() => {
     const close = (event: Event) => {
-      if (event instanceof globalThis.KeyboardEvent && event.key !== 'Escape') return;
+      if (event instanceof globalThis.KeyboardEvent) {
+        if (event.key !== 'Escape') return;
+        onClose();
+        anchor.current?.focus();
+        return;
+      }
       if (event.type === 'pointerdown' && (ref.current?.contains(event.target as Node) || anchor.current?.contains(event.target as Node))) return;
       onClose();
     };
@@ -50,7 +72,7 @@ function Popover({ anchor, onClose, children, testId }: { anchor: RefObject<HTML
     };
   }, [anchor, onClose]);
   return createPortal(
-    <div ref={ref} role="dialog" data-testid={testId} style={{ ...position, right: undefined, left: Math.max(8, Math.min(anchor.current?.getBoundingClientRect().left ?? 8, globalThis.innerWidth - 270)) }} className="z-50 w-[260px] rounded-lg border border-border-default bg-bg-panel p-2.5 shadow-lg">
+    <div ref={ref} role="dialog" aria-label={ariaLabel} data-testid={testId} style={{ ...position, right: undefined, left }} className="z-50 w-[260px] rounded-lg border border-border-default bg-bg-panel p-2.5 shadow-lg">
       {children}
     </div>,
     document.body
@@ -63,7 +85,7 @@ function ConditionEditor({ columns, onAdd, onClose, anchor }: { columns: Readonl
   const [op, setOp] = useState<SqlFilterOp>('=');
   const [value, setValue] = useState('');
   return (
-    <Popover anchor={anchor} onClose={onClose} testId="sql-condition-editor">
+    <Popover anchor={anchor} onClose={onClose} testId="sql-condition-editor" ariaLabel={t('sqlWorkspace.grid.conditionAdd')}>
       <form
         className="flex flex-col gap-2"
         onSubmit={(event) => {
@@ -106,7 +128,7 @@ function ColumnPicker({ columns, layout, onChange, onClose, anchor }: { columns:
     onChange({ ...layout, order: next });
   };
   return (
-    <Popover anchor={anchor} onClose={onClose} testId="sql-column-picker">
+    <Popover anchor={anchor} onClose={onClose} testId="sql-column-picker" ariaLabel={t('sqlWorkspace.grid.columns')}>
       <ul className="max-h-[260px] overflow-auto" aria-label={t('sqlWorkspace.grid.columns')}>
         {ordered.map((name, index) => {
           const shown = !layout.hidden.includes(name);
