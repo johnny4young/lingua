@@ -205,7 +205,9 @@ describe('CI workflow', () => {
 
   it('runs macOS only on manual workflow_dispatch so PRs and pushes never wait on shared macOS runners', () => {
     const macos = workflow.jobs?.['desktop-bundles-macos'];
-    expect(workflow.jobs?.changes?.if).toBe("github.event_name == 'pull_request'");
+    expect(workflow.jobs?.changes?.if).toBe(
+      "github.event_name == 'pull_request' || github.event_name == 'push'"
+    );
     expect(macos?.needs).toBeUndefined();
     expect(macos?.if).toBe("${{ !cancelled() && github.event_name == 'workflow_dispatch' }}");
   });
@@ -345,10 +347,13 @@ for FAKE_DIFF in "$@"; do (eval "$PICK"); echo "---"; done`;
       ]) {
         expect(lane([rootFile]), rootFile).toEqual(allTrue);
       }
-      // Empty diff, git failure, or missing base must fail closed (run every lane).
+      // Empty diff, git failure, missing base, or zero-SHA push must fail closed (run every lane).
       expect(lane([])).toEqual(allTrue);
       expect(lane(['docs/USAGE.md'], { FAKE_GIT_FAIL: '1' })).toEqual(allTrue);
       expect(lane(['docs/USAGE.md'], { BASE_SHA: '' })).toEqual(allTrue);
+      expect(
+        lane(['docs/USAGE.md'], { BASE_SHA: '0000000000000000000000000000000000000000' })
+      ).toEqual(allTrue);
     });
 
     it('runs macOS, sql-engines, windows, and web e2e for every file their guarded tests import', () => {
@@ -499,6 +504,42 @@ for FAKE_DIFF in "$@"; do (eval "$PICK"); echo "---"; done`;
     expect(workflow.jobs?.['windows-path-hardening']?.if).toContain("needs.changes.result != 'success'");
     expect(workflow.jobs?.['sql-engines']?.needs).toBe('changes');
     expect(workflow.jobs?.['sql-engines']?.if).toContain("needs.changes.result != 'success'");
+  });
+
+  it('standardizes the shared pnpm cache key across root workflows and prunes closed PR caches', () => {
+    const sharedCachePaths = ['pnpm-lock.yaml', 'license-server/pnpm-lock.yaml', 'update-server/pnpm-lock.yaml'];
+    for (const file of ['ci.yml', 'release.yml', 'deploy-web.yml', 'renderer-budget.yml']) {
+      const { parsed } = readWorkflow(resolve(__dirname, `../../.github/workflows/${file}`));
+      for (const [jobId, job] of Object.entries(parsed.jobs ?? {})) {
+        for (const step of job.steps ?? []) {
+          if (step.uses?.startsWith('actions/setup-node@') && step.with?.cache === 'pnpm') {
+            const depPath = String(step.with?.['cache-dependency-path'] ?? '')
+              .trim()
+              .split('\n')
+              .map(line => line.trim())
+              .filter(Boolean);
+            expect(depPath, `${file} ${jobId} cache-dependency-path`).toEqual(sharedCachePaths);
+          }
+        }
+      }
+    }
+
+    const cleanupPath = resolve(__dirname, '../../.github/workflows/cleanup-pr-caches.yml');
+    expect(existsSync(cleanupPath)).toBe(true);
+    const cleanup = readFileSync(cleanupPath, 'utf-8');
+    expect(cleanup).toContain('types: [closed]');
+    expect(cleanup).toContain('actions: write');
+    expect(cleanup).toContain('timeout-minutes:');
+  });
+
+  it('declares timeout-minutes on every workflow job', () => {
+    for (const file of ['publish-cli.yml', 'update-homebrew-tap.yml', 'post-release-sync.yml']) {
+      const { parsed } = readWorkflow(resolve(__dirname, `../../.github/workflows/${file}`));
+      for (const [jobId, job] of Object.entries(parsed.jobs ?? {})) {
+        const timeout = (job as WorkflowJob & { 'timeout-minutes'?: number })['timeout-minutes'];
+        expect(timeout, `${file} ${jobId} timeout-minutes`).toBeGreaterThan(0);
+      }
+    }
   });
 
   it("uses pnpm audit's supported advisory threshold option", () => {
