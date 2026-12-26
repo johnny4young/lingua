@@ -346,3 +346,111 @@ describe('brunoImporterAdapter.import', () => {
     expect(result.requests[0]?.url).toBe('https://api.example.com/users');
   });
 });
+
+describe('brunoImporterAdapter — path variables and form variable preservation', () => {
+  it('substitutes params:path segments in classic .bru files while keeping ports and query intact', () => {
+    const bru = `meta {
+  name: Get post
+  type: http
+}
+
+get {
+  url: https://api.example.com:8443/users/:id/files/:path/v/:empty/:skip/:missing?next=:id
+}
+
+params:path {
+  id: {{userId}}
+  path: a/b
+  empty:
+  ~skip: 99
+}
+`;
+    const p = preview(bru);
+    expect(p.requests[0]?.url).toBe(
+      'https://api.example.com:8443/users/{{userId}}/files/a/b/v/:empty/:skip/:missing?next=:id'
+    );
+  });
+
+  it('substitutes OpenCollection YAML path params including numeric scalars and disabled rows', () => {
+    const yaml = `info:
+  name: Get item
+  type: http
+http:
+  method: get
+  url: https://api.example.com/items/:id/:slug/:disabled1/:disabled2/:blank
+  params:
+    - name: id
+      type: path
+      value: 42
+    - key: slug
+      type: path
+      value: a b
+    - name: disabled1
+      type: path
+      value: nope
+      enabled: false
+    - name: disabled2
+      type: path
+      value: nope
+      disabled: true
+    - name: blank
+      type: path
+      value: ""
+`;
+    const p = preview(yaml);
+    expect(p.requests[0]?.url).toBe(
+      'https://api.example.com/items/42/a%20b/:disabled1/:disabled2/:blank'
+    );
+  });
+
+  it('preserves {{variables}} in classic .bru form-urlencoded while encoding reserved chars', () => {
+    const bru = `meta {
+  name: OAuth token
+  type: http
+}
+
+post {
+  url: https://auth.example.com/token
+}
+
+body:form-urlencoded {
+  client_id: {{cid}}
+  mixed: pre/{{cid}}/a+b&c=d
+  ~ignored: nope
+}
+`;
+    const p = preview(bru);
+    expect(p.requests[0]?.body).toEqual({
+      kind: 'form',
+      content: 'client_id={{cid}}&mixed=pre%2F{{cid}}%2Fa%2Bb%26c%3Dd',
+    });
+  });
+
+  it('preserves {{variables}} and skips disabled rows in OpenCollection YAML form bodies', () => {
+    const yaml = `info:
+  name: OAuth token
+  type: http
+http:
+  method: post
+  url: https://auth.example.com/token
+  body:
+    type: form-urlencoded
+    data:
+      - name: client_id
+        value: "{{cid}}"
+      - name: mixed
+        value: "pre/{{cid}}/a+b&c=d"
+      - name: off_enabled
+        value: skip1
+        enabled: false
+      - name: off_disabled
+        value: skip2
+        disabled: true
+`;
+    const p = preview(yaml);
+    expect(p.requests[0]?.body).toEqual({
+      kind: 'form',
+      content: 'client_id={{cid}}&mixed=pre%2F{{cid}}%2Fa%2Bb%26c%3Dd',
+    });
+  });
+});

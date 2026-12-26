@@ -16,6 +16,11 @@ import {
   type CollectionImporterPreview,
   type CollectionImporterResult,
 } from '../../../src/shared/importers/postmanImporter';
+import {
+  interpolateRequest,
+  type HttpEnvironmentV1,
+} from '../../../src/shared/httpEnvironment';
+import { createBlankHttpRequest } from '../../../src/shared/httpWorkspace';
 
 function collection(items: unknown[], extra: Record<string, unknown> = {}): string {
   return JSON.stringify({
@@ -881,5 +886,387 @@ describe('previewPostmanWithVariables ', () => {
     expect(outcome.ok).toBe(true);
     if (!outcome.ok) throw new Error('expected ok');
     expect(outcome.preview.counts.variablesResolvedFromEnv).toBeUndefined();
+  });
+});
+
+describe('postmanImporterAdapter — form variable encoding, path vars, raw JSON, and unsupported methods', () => {
+  it('resolves and encodes urlencoded form fields while preserving unresolved and dynamic tokens', () => {
+    const c = collection(
+      [
+        leaf('Token', {
+          method: 'POST',
+          url: 'https://auth.example.com/token',
+          body: {
+            mode: 'urlencoded',
+            urlencoded: [
+              { key: 'client_id', value: '{{cid}}' },
+              { key: 'spaced_id', value: '{{ cid }}' },
+              { key: 'reserved', value: '{{reserved}}' },
+              { key: 'client_secret', value: '{{missing_secret}}' },
+              { key: 'nonce', value: '{{$guid}}' },
+              { key: 'mixed', value: 'pre/{{cid}}/{{missing_part}}/a&b' },
+              { key: '{{k}}', value: '{{v}}' },
+              { key: 'single', value: '{a}' },
+              { key: 'surrogate', value: 'x\uD800y' },
+              { key: '', value: '{{ignored_blank_key}}' },
+              { key: '{{emptyKey}}', value: '{{ignored_empty_resolved_key}}' },
+            ],
+          },
+        }),
+      ],
+      {
+        variable: [
+          { key: 'cid', value: 'abc' },
+          { key: 'reserved', value: 'a+b&c=d' },
+          { key: 'k', value: 'field&name' },
+          { key: 'v', value: 'val=1' },
+          { key: 'emptyKey', value: '' },
+        ],
+      }
+    );
+
+    const p = preview(c);
+    expect(p.requests[0]?.body).toEqual({
+      kind: 'form',
+      content: [
+        'client_id=abc',
+        'spaced_id=abc',
+        'reserved=a%2Bb%26c%3Dd',
+        'client_secret={{missing_secret}}',
+        'nonce={{$guid}}',
+        'mixed=pre%2Fabc%2F{{missing_part}}%2Fa%26b',
+        'field%26name=val%3D1',
+        'single=%7Ba%7D',
+        'surrogate=x%EF%BF%BDy',
+      ].join('&'),
+    });
+    expect(p.unresolvedVariableNames).toEqual([
+      'missing_part',
+      'missing_secret',
+    ]);
+    expect(p.counts.variablesUnresolved).toBe(2);
+    expect(p.warnings).toContain('postman-variable');
+    expect(p.warnings).toContain('postman-dynamic-variable');
+  });
+
+  it('resolves and encodes formdata text fields and skips blank keys before resolving values', () => {
+    const c = collection(
+      [
+        leaf('Upload', {
+          method: 'POST',
+          url: 'https://api.example.com/upload',
+          body: {
+            mode: 'formdata',
+            formdata: [
+              { key: 'name', value: '{{user}}', type: 'text' },
+              { key: 'secret', value: '{{missing_fd}}', type: 'text' },
+              { key: '', value: '{{never_counted}}', type: 'text' },
+              { key: '{{emptyKey}}', value: '{{also_never_counted}}', type: 'text' },
+            ],
+          },
+        }),
+      ],
+      {
+        variable: [
+          { key: 'user', value: 'a+b&c=d' },
+          { key: 'emptyKey', value: '' },
+        ],
+      }
+    );
+
+    const p = preview(c);
+    expect(p.requests[0]?.body).toEqual({
+      kind: 'form',
+      content: 'name=a%2Bb%26c%3Dd&secret={{missing_fd}}',
+    });
+    expect(p.unresolvedVariableNames).toEqual(['missing_fd']);
+    expect(p.counts.variablesUnresolved).toBe(1);
+  });
+
+  it('substitutes url.variable path segments, preserves pre-encoded/slashes, and redacts sensitive env vars in displayUrl and fallback name', () => {
+    const c = collection(
+      [
+        leaf('User posts', {
+          method: 'GET',
+          url: {
+            raw: 'https://api.example.com:8443/users/:id/posts/:postId/proj/:proj/sub/:sub/sp/:sp/u/:uni/e/:empty/d/:dis/m/:missing/items:batchGet?next=:id#:postId',
+            variable: [
+              { key: 'id', value: '{{id}}' },
+              { key: 'postId', value: '99' },
+              { key: 'proj', value: 'group%2Fproject' },
+              { key: 'sub', value: 'a/b' },
+              { key: 'sp', value: 'a b?x#y' },
+              { key: 'uni', value: 'é😀' },
+              { key: 'empty', value: '' },
+              { key: 'dis', value: 'ignored', disabled: true },
+              { key: '8443', value: 'bad' },
+              { key: 'batchGet', value: 'bad' },
+            ],
+          },
+        }),
+        leaf('Unresolved path var and reconstructed url', {
+          method: 'GET',
+          url: {
+            protocol: 'https',
+            host: ['api', 'example', 'com'],
+            path: ['tenants', ':tenantId'],
+            variable: [{ key: 'tenantId', value: '{{missing_tenant}}' }],
+          },
+        }),
+        leaf('Scheme-less templated base URL', {
+          method: 'GET',
+          url: {
+            raw: '{{baseUrl}}/users/:id',
+            variable: [{ key: 'id', value: '7' }],
+          },
+        }),
+      ],
+      { variable: [{ key: 'id', value: '42' }] }
+    );
+
+    const p = preview(c);
+    expect(p.requests[0]?.url).toBe(
+      'https://api.example.com:8443/users/42/posts/99/proj/group%2Fproject/sub/a/b/sp/a%20b%3Fx%23y/u/%C3%A9%F0%9F%98%80/e/:empty/d/:dis/m/:missing/items:batchGet?next=:id#:postId'
+    );
+    expect(p.requests[1]?.url).toBe(
+      'https://api.example.com/tenants/{{missing_tenant}}'
+    );
+    expect(p.requests[2]?.url).toBe('{{baseUrl}}/users/7');
+    expect(p.unresolvedVariableNames).toEqual(['baseUrl', 'missing_tenant']);
+
+    // Sensitive env var in path variable is redacted in displayUrl AND unnamed fallback request name.
+    const sensitiveColl = collection([
+      leaf('', {
+        method: 'GET',
+        url: {
+          raw: 'https://api.example.com/secrets/:secretSlug',
+          variable: [{ key: 'secretSlug', value: '{{apiToken}}' }],
+        },
+      }),
+      leaf('Literal redacted', {
+        method: 'GET',
+        url: {
+          raw: 'https://api.example.com/items/:tag',
+          variable: [{ key: 'tag', value: '<redacted>' }],
+        },
+      }),
+    ]);
+    const { outcome } = previewPostmanWithVariables(sensitiveColl, {
+      environment: variableExport([
+        { key: 'apiToken', value: 'top-secret-value', enabled: true },
+      ]),
+    });
+    if (!outcome.ok) throw new Error('expected ok');
+    const unnamed = outcome.preview.requests[0]!;
+    expect(unnamed.url).toBe('https://api.example.com/secrets/top-secret-value');
+    expect(unnamed.displayUrl).toBe('https://api.example.com/secrets/<redacted>');
+    expect(unnamed.name).toBe('GET https://api.example.com/secrets/<redacted>');
+    expect(unnamed.name).not.toContain('top-secret-value');
+
+    // Non-sensitive literal `<redacted>` encodes identically in url and displayUrl, so displayUrl is omitted.
+    const literalRedacted = outcome.preview.requests[1]!;
+    expect(literalRedacted.url).toBe(
+      'https://api.example.com/items/%3Credacted%3E'
+    );
+    expect(literalRedacted.displayUrl).toBeUndefined();
+  });
+
+  it('detects raw JSON bodies using options.raw.language and post-resolution content', () => {
+    const c = collection(
+      [
+        leaf('Explicit json language with unresolved var', {
+          method: 'POST',
+          url: 'https://api.example.com/a',
+          body: {
+            mode: 'raw',
+            raw: '{"id": {{unknown_id}}, "n": 1}',
+            options: { raw: { language: 'json' } },
+          },
+        }),
+        leaf('Inferred json with resolved unquoted var', {
+          method: 'POST',
+          url: 'https://api.example.com/b',
+          body: {
+            mode: 'raw',
+            raw: '{"id": {{id}}, "n": 1}',
+          },
+        }),
+        leaf('Inferred json with unresolved unquoted var', {
+          method: 'POST',
+          url: 'https://api.example.com/c',
+          body: {
+            mode: 'raw',
+            raw: '{"id": {{missing_id}}, "n": 1}',
+          },
+        }),
+        leaf('Explicit text language on numeric string', {
+          method: 'POST',
+          url: 'https://api.example.com/d',
+          body: {
+            mode: 'raw',
+            raw: '123',
+            options: { raw: { language: 'text' } },
+          },
+        }),
+        leaf('Bare template variable stays text', {
+          method: 'POST',
+          url: 'https://api.example.com/e',
+          body: {
+            mode: 'raw',
+            raw: '{{body}}',
+          },
+        }),
+        leaf('Empty raw stays undefined', {
+          method: 'POST',
+          url: 'https://api.example.com/f',
+          body: { mode: 'raw', raw: '' },
+        }),
+        leaf('Template resolving to empty keeps empty body', {
+          method: 'POST',
+          url: 'https://api.example.com/g',
+          body: { mode: 'raw', raw: '{{emptyVar}}' },
+        }),
+        leaf('GraphQL resolves query variables once', {
+          method: 'POST',
+          url: 'https://api.example.com/graphql',
+          body: {
+            mode: 'graphql',
+            graphql: { query: 'query { user(id: {{id}}) { name } }' },
+          },
+        }),
+        leaf('Empty GraphQL stays undefined', {
+          method: 'POST',
+          url: 'https://api.example.com/graphql-empty',
+          body: { mode: 'graphql', graphql: { query: '' } },
+        }),
+      ],
+      {
+        variable: [
+          { key: 'id', value: '42' },
+          { key: 'emptyVar', value: '' },
+        ],
+      }
+    );
+
+    const p = preview(c);
+    expect(p.requests[0]?.body).toEqual({
+      kind: 'json',
+      content: '{"id": {{unknown_id}}, "n": 1}',
+    });
+    expect(p.requests[1]?.body).toEqual({
+      kind: 'json',
+      content: '{"id": 42, "n": 1}',
+    });
+    expect(p.requests[2]?.body).toEqual({
+      kind: 'json',
+      content: '{"id": {{missing_id}}, "n": 1}',
+    });
+    expect(p.requests[3]?.body).toEqual({
+      kind: 'text',
+      content: '123',
+    });
+    expect(p.requests[4]?.body).toEqual({
+      kind: 'text',
+      content: '{{body}}',
+    });
+    expect(p.requests[5]?.body).toBeUndefined();
+    expect(p.requests[6]?.body).toEqual({
+      kind: 'text',
+      content: '',
+    });
+    expect(p.requests[7]?.body).toEqual({
+      kind: 'text',
+      content: 'query { user(id: 42) { name } }',
+    });
+    expect(p.requests[8]?.body).toBeUndefined();
+  });
+
+  it('warns on unsupported HTTP methods, trims valid padded methods, and ignores skipped empty-URL items', () => {
+    const c = collection([
+      leaf('WebDAV propfind', {
+        method: 'PROPFIND',
+        url: 'https://dav.example.com/files',
+      }),
+      leaf('Padded patch', {
+        method: ' patch ',
+        url: 'https://api.example.com/items/1',
+      }),
+      leaf('Missing method', {
+        url: 'https://api.example.com/default',
+      }),
+      leaf('Skipped empty URL with bad method and missing var', {
+        method: 'MKCOL',
+        url: '',
+        body: { mode: 'raw', raw: '{{skipped_var}}' },
+      }),
+    ]);
+
+    const p = preview(c);
+    expect(p.requests).toHaveLength(3);
+    expect(p.requests[0]?.method).toBe('GET');
+    expect(p.requests[1]?.method).toBe('PATCH');
+    expect(p.requests[2]?.method).toBe('GET');
+    expect(p.warnings).toContain('postman-unsupported-method');
+    expect(p.unresolvedVariableNames).toBeUndefined();
+
+    // Padded valid method + missing method alone produce no unsupported-method warning.
+    const clean = preview(
+      collection([
+        leaf('Padded patch', {
+          method: ' patch ',
+          url: 'https://api.example.com/items/1',
+        }),
+        leaf('Missing method', {
+          url: 'https://api.example.com/default',
+        }),
+      ])
+    );
+    expect(clean.warnings).not.toContain('postman-unsupported-method');
+  });
+
+  it('round-trips a Postman urlencoded form through import and send-time interpolateRequest', () => {
+    const c = collection([
+      leaf('OAuth', {
+        method: 'POST',
+        url: 'https://auth.example.com/token',
+        body: {
+          mode: 'urlencoded',
+          urlencoded: [{ key: 'client_secret', value: '{{secret}}' }],
+        },
+      }),
+    ]);
+    const p = preview(c);
+    const imported = postmanImporterAdapter.import(p) as CollectionImporterResult;
+    const req = imported.requests[0]!;
+    expect(req.body).toEqual({
+      kind: 'form',
+      content: 'client_secret={{secret}}',
+    });
+
+    const runtimeEnv: HttpEnvironmentV1 = {
+      version: 1,
+      id: 'env-oauth',
+      name: 'Prod',
+      variables: [
+        { id: 'v1', key: 'secret', value: 'a+b&c=d', secret: true },
+      ],
+      createdAt: '2026-06-16T00:00:00.000Z',
+      updatedAt: '2026-06-16T00:00:00.000Z',
+    };
+    const outbound = interpolateRequest(
+      {
+        ...createBlankHttpRequest({ id: 'req-oauth', now: '2026-06-16T00:00:00.000Z' }),
+        name: req.name,
+        method: req.method,
+        url: req.url,
+        headers: [...req.headers],
+        body: req.body,
+      },
+      runtimeEnv
+    );
+    expect(outbound.body).toEqual({
+      kind: 'form',
+      content: 'client_secret=a%2Bb%26c%3Dd',
+    });
   });
 });

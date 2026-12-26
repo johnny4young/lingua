@@ -21,6 +21,7 @@ import {
   looksSecretValue,
   maskSecretsForCapsule,
   maskSecretValuesInResponse,
+  maskSecretValuesInText,
   parseHttpEnvironment,
   splitVariableTokens,
   toExportableEnvironment,
@@ -721,5 +722,386 @@ describe('httpUrlState', () => {
   it('never returns the resolved URL, which can hold a secret', () => {
     expect(JSON.stringify(httpUrlState('https://x.dev/{{token}}', 'http', vars))).not.toContain('shh');
     expect(JSON.stringify(httpUrlState('{{token}}', 'http', vars))).not.toContain('shh');
+  });
+});
+
+describe('send-time form body encoding and single-pass secret scrubbing', () => {
+  it('percent-encodes resolved variables in key=value form pairs including templated and bracket keys', () => {
+    const e = env([
+      { key: 'secret', value: 'a+b&c=d e%', secret: true },
+      { key: 'pre', value: 'a%2Bb', secret: false },
+      { key: 'k', value: 'user name', secret: false },
+      { key: 'v', value: 'x&y=z', secret: false },
+      { key: 'payload', value: 'grant_type=client_credentials&scope=read', secret: false },
+      { key: 'extra', value: 'b=2&c=3', secret: false },
+      { key: 'obj', value: '{"ok":true}', secret: false },
+    ]);
+
+    const pairReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/token',
+        body: {
+          kind: 'form',
+          content: 'client_secret={{secret}}&pre={{pre}}&missing={{missing}}',
+        },
+      }),
+      e
+    );
+    expect(pairReq.body?.content).toBe(
+      'client_secret=a%2Bb%26c%3Dd%20e%25&pre=a%252Bb&missing={{missing}}'
+    );
+
+    const templatedKeyReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/token',
+        body: {
+          kind: 'form',
+          content: '{{k}}={{v}}&client_secret={{secret}}',
+        },
+      }),
+      e
+    );
+    expect(templatedKeyReq.body?.content).toBe(
+      'user%20name=x%26y%3Dz&client_secret=a%2Bb%26c%3Dd%20e%25'
+    );
+
+    const mixedKeyReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/token',
+        body: {
+          kind: 'form',
+          content: 'a=1&{{k}}={{v}}&[0]={{v}}',
+        },
+      }),
+      e
+    );
+    expect(mixedKeyReq.body?.content).toBe('a=1&user%20name=x%26y%3Dz&[0]=x%26y%3Dz');
+
+    // Whole-fragment tokens and JSON templates stored as kind:'form' stay unencoded.
+    const wholeFragmentReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/token',
+        body: { kind: 'form', content: '{{payload}}' },
+      }),
+      e
+    );
+    expect(wholeFragmentReq.body?.content).toBe(
+      'grant_type=client_credentials&scope=read'
+    );
+
+    const trailingFragmentReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/token',
+        body: { kind: 'form', content: 'a=1&{{extra}}' },
+      }),
+      e
+    );
+    expect(trailingFragmentReq.body?.content).toBe('a=1&b=2&c=3');
+
+    const jsonAsFormReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/json',
+        body: { kind: 'form', content: '{"n": {{obj}}}' },
+      }),
+      e
+    );
+    expect(jsonAsFormReq.body?.content).toBe('{"n": {"ok":true}}');
+
+    const jsonStringAndValueReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/json',
+        body: {
+          kind: 'form',
+          content: '{"a":"{{v}}","b":{{obj}},"c":"escaped \\"{{v}}\\"","d":"slash\\\\"}',
+        },
+      }),
+      e
+    );
+    expect(jsonStringAndValueReq.body?.content).toBe(
+      '{"a":"x&y=z","b":{"ok":true},"c":"escaped \\"x&y=z\\"","d":"slash\\\\"}'
+    );
+
+    const jsonArrayAsFormReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/json',
+        body: { kind: 'form', content: '[{"k":"{{v}}"}]' },
+      }),
+      e
+    );
+    expect(jsonArrayAsFormReq.body?.content).toBe('[{"k":"x&y=z"}]');
+
+    // Form keys starting with `{` or `[[` are not valid JSON bodies and must still be form-encoded.
+    const braceKeyFormReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/token',
+        body: { kind: 'form', content: '{k}=1&secret={{secret}}' },
+      }),
+      e
+    );
+    expect(braceKeyFormReq.body?.content).toBe('{k}=1&secret=a%2Bb%26c%3Dd%20e%25');
+
+    const jsonPrefixSmuggleReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/token',
+        body: { kind: 'form', content: '{"a":1}&secret={{secret}}' },
+      }),
+      e
+    );
+    expect(jsonPrefixSmuggleReq.body?.content).toBe(
+      '{"a":1}&secret=a%2Bb%26c%3Dd%20e%25'
+    );
+
+    const nestedBracketKeyFormReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/token',
+        body: { kind: 'form', content: '[[0]]=1&secret={{secret}}' },
+      }),
+      e
+    );
+    expect(nestedBracketKeyFormReq.body?.content).toBe(
+      '[[0]]=1&secret=a%2Bb%26c%3Dd%20e%25'
+    );
+
+    const nestedBracketEndFormReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/token',
+        body: { kind: 'form', content: '[[0]]=1&secret={{secret}}]' },
+      }),
+      e
+    );
+    expect(nestedBracketEndFormReq.body?.content).toBe(
+      '[[0]]=1&secret=a%2Bb%26c%3Dd%20e%25]'
+    );
+
+    const braceSinglePairReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/token',
+        body: { kind: 'form', content: '{k}={{v}}' },
+      }),
+      e
+    );
+    expect(braceSinglePairReq.body?.content).toBe('{k}=x%26y%3Dz');
+
+    // Non-form bodies are never percent-encoded.
+    const jsonReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/json',
+        body: { kind: 'json', content: '{"s":"{{secret}}"}' },
+      }),
+      e
+    );
+    expect(jsonReq.body?.content).toBe('{"s":"a+b&c=d e%"}');
+
+    const textReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/text',
+        body: { kind: 'text', content: 'client_secret={{secret}}' },
+      }),
+      e
+    );
+    expect(textReq.body?.content).toBe('client_secret=a+b&c=d e%');
+  });
+
+  it('encodes resolved non-secret values in maskSecretsForCapsule while keeping secret tokens literal', () => {
+    const e = env([
+      { key: 'client', value: 'a+b&c=d', secret: false },
+      { key: 'secret', value: 's+1&2', secret: true },
+    ]);
+    const masked = maskSecretsForCapsule(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/token',
+        body: { kind: 'form', content: 'client={{client}}&secret={{secret}}' },
+      }),
+      e
+    );
+    expect(masked.body?.content).toBe('client=a%2Bb%26c%3Dd&secret={{secret}}');
+  });
+
+  it('scrubs raw, percent-encoded, and plus-space-encoded secrets in one pass without leaking substrings or re-scanning <redacted>', () => {
+    const baseResponse = resp({
+      headers: [
+        { name: 'X-Echo-Raw', value: 'val=a b+c', redacted: false },
+        { name: 'X-Echo-Pct', value: 'val=a%20b%2Bc', redacted: false },
+        { name: 'X-Echo-Plus', value: 'val=a+b%2Bc', redacted: false },
+      ],
+      body: 'raw=a b+c pct=a%20b%2Bc plus=a+b%2Bc overlap=alice+1 and alice lt=<',
+      contentType: 'text/plain',
+      durationMs: 12,
+      sizeBytes: 64,
+      url: 'https://api.example.com?s=a%20b%2Bc',
+      finalUrl: 'https://api.example.com?s=a+b%2Bc',
+    });
+
+    const scrubbed = maskSecretValuesInResponse(baseResponse, [
+      'alice',
+      'alice+1',
+      'a b+c',
+      '<',
+    ]);
+
+    expect(scrubbed.headers[0]?.value).toBe('val=<redacted>');
+    expect(scrubbed.headers[1]?.value).toBe('val=<redacted>');
+    expect(scrubbed.headers[2]?.value).toBe('val=<redacted>');
+    expect(scrubbed.url).toBe('https://api.example.com?s=<redacted>');
+    expect(scrubbed.finalUrl).toBe('https://api.example.com?s=<redacted>');
+    // Longest match wins (`alice+1` scrubbed as one token, not `<redacted>+1`),
+    // and `<` does not corrupt previously emitted `<redacted>` sentinels.
+    expect(scrubbed.body).toBe(
+      'raw=<redacted> pct=<redacted> plus=<redacted> overlap=<redacted> and <redacted> lt=<redacted>'
+    );
+  });
+
+  it('scrubs URLSearchParams, RFC 3986, and lowercase/mixed-case hex form echoes without case-folding literals', () => {
+    const uspEcho = new URLSearchParams({ secret: 'p@ss!word' }).toString();
+    expect(maskSecretValuesInText(uspEcho, ['p@ss!word'])).toBe('secret=<redacted>');
+
+    const specialSecret = "a !'()*~+b";
+    const uspFull = new URLSearchParams({ s: specialSecret }).toString();
+    expect(maskSecretValuesInText(uspFull, [specialSecret])).toBe('s=<redacted>');
+
+    const rfc3986Upper = 'a%20%21%27%28%29%2A~%2Bb';
+    const rfc3986Plus = 'a+%21%27%28%29%2A~%2Bb';
+    const rfc3986Lower = 'a+%21%27%28%29%2a%7e%2bb';
+    const mixedHex = 'a%20%21%27%28%29%2A%7e%2Bb';
+    const uspPct20 = 'a%20%21%27%28%29*%7E%2Bb';
+    const encodeUriPct20 = "a%20!'()*~%2Bb";
+    const encodeUriPlus = "a+!'()*~%2Bb";
+    expect(
+      maskSecretValuesInText(
+        `u=${rfc3986Upper} rp=${rfc3986Plus} l=${rfc3986Lower} m=${mixedHex} up=${uspPct20} e1=${encodeUriPct20} e2=${encodeUriPlus}`,
+        [specialSecret]
+      )
+    ).toBe('u=<redacted> rp=<redacted> l=<redacted> m=<redacted> up=<redacted> e1=<redacted> e2=<redacted>');
+
+    // Exact case is preserved for literal characters outside `%XX` hex digits.
+    expect(maskSecretValuesInText('Abc abc a%2Bb A%2Bb a%2bb', ['Abc', 'a+b'])).toBe(
+      '<redacted> abc <redacted> A%2Bb <redacted>'
+    );
+    expect(maskSecretValuesInText('abc', ['Abc'])).toBe('abc');
+    expect(maskSecretValuesInText('x%ab x%2b%2b', ['AB', 'B+'])).toBe('x%ab x%2b%2b');
+
+    // WHATWG URL query serialization, mixed %20/+ spaces, double-encoding, and literal + boundaries.
+    expect(
+      maskSecretValuesInText(
+        new URL("https://api.example.com/v1?key=it's!secret").href,
+        ["it's!secret"]
+      )
+    ).toBe('https://api.example.com/v1?key=<redacted>');
+    expect(
+      maskSecretValuesInText(
+        new URL(`https://api.example.com/v1?s=${encodeURIComponent(specialSecret)}`).href,
+        [specialSecret]
+      )
+    ).toBe('https://api.example.com/v1?s=<redacted>');
+    expect(
+      maskSecretValuesInText(
+        new URL("https://api.example.com/v1?key=p@ss'word").href,
+        ["p@ss'word"]
+      )
+    ).toBe('https://api.example.com/v1?key=<redacted>');
+    expect(
+      maskSecretValuesInText(
+        new URL("https://api.example.com/v1?key=it's+secret").href,
+        ["it's+secret"]
+      )
+    ).toBe('https://api.example.com/v1?key=<redacted>');
+    expect(
+      maskSecretValuesInText(
+        new URL('https://api.example.com/v1?key=p@ss"word<1>').href,
+        ['p@ss"word<1>']
+      )
+    ).toBe('https://api.example.com/v1?key=<redacted>');
+    expect(
+      maskSecretValuesInText(
+        new URL('https://api.example.com/v1?a=café@1&b=café+1').href,
+        ['café@1', 'café+1']
+      )
+    ).toBe('https://api.example.com/v1?a=<redacted>&b=<redacted>');
+    expect(maskSecretValuesInText('a%20b+c', ['a b c'])).toBe('<redacted>');
+    expect(maskSecretValuesInText('a+b%20c+d%20e', ['a b c d e'])).toBe('<redacted>');
+    expect(maskSecretValuesInText('a%2520b', ['a b'])).toBe('a%2520b');
+    expect(maskSecretValuesInText('a%2520b', ['a%20b'])).toBe('<redacted>');
+    expect(maskSecretValuesInText('a%2Bb', ['a b'])).toBe('a%2Bb');
+    expect(maskSecretValuesInText('a%2b+b', ['a+b'])).toBe('a%2b+b');
+    expect(maskSecretValuesInText('a%21', ['a'])).toBe('<redacted>%21');
+    expect(maskSecretValuesInText('a%21', ['a!'])).toBe('<redacted>');
+
+    // Lone UTF-16 surrogates are scrubbed in raw and UTF-8 replacement-encoded forms without throwing.
+    const loneSurrogate = 'a\uD800b';
+    expect(
+      maskSecretValuesInText(`raw=${loneSurrogate} pct=a%EF%BF%BDb lower=a%ef%bf%bdb`, [
+        loneSurrogate,
+      ])
+    ).toBe('raw=<redacted> pct=<redacted> lower=<redacted>');
+  });
+
+  it('scrubs overlapping and self-overlapping secrets without leaking trailing suffixes while preserving adjacent boundaries', () => {
+    const overlappingCases: ReadonlyArray<[string, readonly string[]]> = [
+      ['a!@b', ['a!', 'a!@b']],
+      ['pass!!@', ['pass!!', 'pass!!@']],
+      ['a+bc', ['a b', 'a+bc']],
+      ['a+b+c', ['a b', 'a+b+c']],
+      ['!!!x+y', ['!!!', '!!!x+y']],
+      ['foo*bar/', ['foo*bar', 'foo*bar/']],
+      ['foo~bar/', ['foo~bar', 'foo~bar/']],
+      ['(secret)/x', ['(secret)', '(secret)/x']],
+      ["'a'/b", ["'a'", "'a'/b"]],
+      ['a%21%40b', ['a!', 'a!@b']],
+      ['abcd', ['abc', 'bcd']],
+      ['ababa', ['ab', 'aba']],
+      ['ababa', ['aba']],
+      ['tok_123tok_123tok', ['tok_123', 'tok_123tok']],
+      ['a+a+a', ['a ', 'a+a']],
+      ['aaaa', ['aa']],
+    ];
+    for (const [text, secrets] of overlappingCases) {
+      expect(maskSecretValuesInText(text, secrets)).toBe('<redacted>');
+      expect(maskSecretValuesInText(text, [...secrets].reverse())).toBe('<redacted>');
+    }
+
+    // Adjacent non-overlapping secrets stay distinct redacted tokens.
+    expect(maskSecretValuesInText('secret1secret2', ['secret1', 'secret2'])).toBe(
+      '<redacted><redacted>'
+    );
+    expect(maskSecretValuesInText('abab', ['ab'])).toBe('<redacted><redacted>');
+  });
+
+  it('handles very long and repetitive secrets in linear time without RegExp compilation errors', () => {
+    const longSpaces = 'a '.repeat(5000) + 'z';
+    expect(maskSecretValuesInText(longSpaces, [longSpaces])).toBe('<redacted>');
+    expect(maskSecretValuesInText(encodeURIComponent(longSpaces), [longSpaces])).toBe('<redacted>');
+
+    const longOptional = 'a !()*~'.repeat(1000) + 'Z';
+    const nonMatchingHaystack = 'a !()*~'.repeat(2000);
+    expect(maskSecretValuesInText(nonMatchingHaystack, [longOptional])).toBe(nonMatchingHaystack);
+    expect(maskSecretValuesInText(longOptional, [longOptional])).toBe('<redacted>');
+    expect(
+      maskSecretValuesInText(new URLSearchParams({ s: longOptional }).toString(), [longOptional])
+    ).toBe('s=<redacted>');
+
+    const repeated = 'a'.repeat(50_000);
+    const repeatedNeedle = 'a'.repeat(25_000);
+    expect(maskSecretValuesInText(repeated, [repeatedNeedle])).toBe('<redacted>');
+    expect(maskSecretValuesInText(repeated, [`${repeatedNeedle}b`])).toBe(repeated);
+
+    const repeatedEncoded = '%20'.repeat(10_000);
+    const repeatedSpaceNeedle = ' '.repeat(5_000);
+    expect(maskSecretValuesInText(repeatedEncoded, [repeatedSpaceNeedle])).toBe('<redacted>');
   });
 });

@@ -140,6 +140,8 @@ const IMPORTER_LOSSY_WARNINGS = [
   //   - `postman-graphql-body`: GraphQL body kept as raw text only.
   //   - `postman-formdata-file`: multipart / file-upload body parts
   //     are not importable; the text parts survive.
+  //   - `postman-unsupported-method`: a request used an HTTP method
+  //     outside Lingua's supported set and fell back to `GET`.
   //   - `bruno-script-dropped`: classic `.bru` scripts/tests or
   //     OpenCollection runtime scripts/assertions.
   //   - `bruno-settings-dropped`: OpenCollection redirect, timeout, and
@@ -151,6 +153,7 @@ const IMPORTER_LOSSY_WARNINGS = [
   'postman-dynamic-variable',
   'postman-graphql-body',
   'postman-formdata-file',
+  'postman-unsupported-method',
   'bruno-script-dropped',
   'bruno-settings-dropped',
   'val-town-secrets-stripped',

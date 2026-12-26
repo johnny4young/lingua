@@ -37,6 +37,11 @@ import {
   type HttpRequestBodyKind,
   type HttpRequestHeader,
 } from '../httpWorkspaceSchema';
+import {
+  encodeFormComponentPreservingTokens,
+  encodePathValuePreservingTokens,
+  substitutePathVariables,
+} from './collectionUrlForm';
 import type {
   ImporterAdapter,
   ImporterLossyWarning,
@@ -161,6 +166,23 @@ function reconstructUrl(rawUrl: unknown): string {
   return query.length > 0 ? `${base}?${query}` : base;
 }
 
+function extractUrlVariables(rawUrl: unknown): Map<string, string> {
+  const map = new Map<string, string>();
+  if (rawUrl === null || typeof rawUrl !== 'object') return map;
+  const rawVariables = (rawUrl as Record<string, unknown>).variable;
+  if (!Array.isArray(rawVariables)) return map;
+  for (const entry of rawVariables) {
+    if (entry === null || typeof entry !== 'object') continue;
+    const v = entry as Record<string, unknown>;
+    if (v.disabled === true) continue;
+    const key = typeof v.key === 'string' ? v.key.trim() : '';
+    if (key.length === 0) continue;
+    if (typeof v.value !== 'string') continue;
+    map.set(key, v.value);
+  }
+  return map;
+}
+
 // ---------------------------------------------------------------------------
 // Header + body + auth mapping
 // ---------------------------------------------------------------------------
@@ -187,23 +209,33 @@ function isHttpMethod(value: string): value is HttpMethod {
 }
 
 /**
- * Map a Postman `request.body` block to a Lingua `HttpRequestBody`.
+ * Map a Postman `request.body` block to a Lingua `HttpRequestBody`, resolving
+ * `{{variables}}` once before raw JSON detection and form encoding.
  * Lossy modes push a warning into `warningSink`.
  */
 function mapBody(
   rawBody: unknown,
-  warningSink: Set<ImporterLossyWarning>
+  warningSink: Set<ImporterLossyWarning>,
+  resolution: VariableResolution
 ): HttpRequestBody | undefined {
   if (rawBody === null || typeof rawBody !== 'object') return undefined;
   const body = rawBody as Record<string, unknown>;
   const mode = typeof body.mode === 'string' ? body.mode : '';
   if (mode === 'raw') {
-    const content = typeof body.raw === 'string' ? body.raw : '';
-    if (content.length === 0) return undefined;
-    return { kind: detectRawBodyKind(content), content };
+    const rawContent = typeof body.raw === 'string' ? body.raw : '';
+    if (rawContent.length === 0) return undefined;
+    const content = resolveVariables(rawContent, resolution);
+    const language = readRawBodyLanguage(body.options);
+    const kind: HttpRequestBodyKind =
+      language.length > 0
+        ? language === 'json'
+          ? 'json'
+          : 'text'
+        : detectRawBodyKind(content);
+    return { kind, content };
   }
   if (mode === 'urlencoded') {
-    const content = serializeUrlEncoded(body.urlencoded);
+    const content = serializeUrlEncoded(body.urlencoded, resolution);
     if (content.length === 0) return undefined;
     return { kind: 'form', content };
   }
@@ -213,13 +245,13 @@ function mapBody(
       body.graphql !== null && typeof body.graphql === 'object'
         ? (body.graphql as Record<string, unknown>)
         : {};
-    const query = typeof gql.query === 'string' ? gql.query : '';
-    if (query.length === 0) return undefined;
-    return { kind: 'text', content: query };
+    const rawQuery = typeof gql.query === 'string' ? gql.query : '';
+    if (rawQuery.length === 0) return undefined;
+    return { kind: 'text', content: resolveVariables(rawQuery, resolution) };
   }
   if (mode === 'formdata') {
     warningSink.add('postman-formdata-file');
-    const content = serializeFormData(body.formdata, warningSink);
+    const content = serializeFormData(body.formdata, warningSink, resolution);
     if (content.length === 0) return undefined;
     return { kind: 'form', content };
   }
@@ -231,33 +263,63 @@ function mapBody(
   return undefined;
 }
 
+function readRawBodyLanguage(options: unknown): string {
+  if (options === null || typeof options !== 'object') return '';
+  const raw = (options as Record<string, unknown>).raw;
+  if (raw === null || typeof raw !== 'object') return '';
+  const language = (raw as Record<string, unknown>).language;
+  return typeof language === 'string' ? language.trim().toLowerCase() : '';
+}
+
 function detectRawBodyKind(content: string): HttpRequestBodyKind {
   try {
     JSON.parse(content);
     return 'json';
   } catch {
+    const trimmed = content.trim();
+    if (
+      ((trimmed.startsWith('{') && !trimmed.startsWith('{{')) ||
+        trimmed.startsWith('[')) &&
+      trimmed.includes('{{')
+    ) {
+      try {
+        JSON.parse(trimmed.replace(/\{\{[^{}]+\}\}/g, '0'));
+        return 'json';
+      } catch {
+        return 'text';
+      }
+    }
     return 'text';
   }
 }
 
-function serializeUrlEncoded(raw: unknown): string {
+function serializeUrlEncoded(
+  raw: unknown,
+  resolution: VariableResolution
+): string {
   if (!Array.isArray(raw)) return '';
-  return raw
-    .filter((p): p is RawPostmanHeader => p !== null && typeof p === 'object')
-    .filter((p) => p.disabled !== true)
-    .map((p) => {
-      const k = typeof p.key === 'string' ? p.key : '';
-      const v = typeof p.value === 'string' ? p.value : '';
-      if (k.length === 0) return '';
-      return `${encodeURIComponent(k)}=${encodeURIComponent(v)}`;
-    })
-    .filter((s) => s.length > 0)
-    .join('&');
+  const pairs: string[] = [];
+  for (const entry of raw) {
+    if (entry === null || typeof entry !== 'object') continue;
+    const p = entry as RawPostmanHeader;
+    if (p.disabled === true) continue;
+    const rawKey = typeof p.key === 'string' ? p.key : '';
+    if (rawKey.length === 0) continue;
+    const resolvedKey = resolveVariables(rawKey, resolution);
+    if (resolvedKey.length === 0) continue;
+    const rawValue = typeof p.value === 'string' ? p.value : '';
+    const resolvedValue = resolveVariables(rawValue, resolution);
+    pairs.push(
+      `${encodeFormComponentPreservingTokens(resolvedKey)}=${encodeFormComponentPreservingTokens(resolvedValue)}`
+    );
+  }
+  return pairs.join('&');
 }
 
 function serializeFormData(
   raw: unknown,
-  warningSink: Set<ImporterLossyWarning>
+  warningSink: Set<ImporterLossyWarning>,
+  resolution: VariableResolution
 ): string {
   if (!Array.isArray(raw)) return '';
   const pairs: string[] = [];
@@ -269,10 +331,15 @@ function serializeFormData(
       warningSink.add('postman-formdata-file');
       continue;
     }
-    const k = typeof p.key === 'string' ? p.key : '';
-    const v = typeof p.value === 'string' ? p.value : '';
-    if (k.length === 0) continue;
-    pairs.push(`${encodeURIComponent(k)}=${encodeURIComponent(v)}`);
+    const rawKey = typeof p.key === 'string' ? p.key : '';
+    if (rawKey.length === 0) continue;
+    const resolvedKey = resolveVariables(rawKey, resolution);
+    if (resolvedKey.length === 0) continue;
+    const rawValue = typeof p.value === 'string' ? p.value : '';
+    const resolvedValue = resolveVariables(rawValue, resolution);
+    pairs.push(
+      `${encodeFormComponentPreservingTokens(resolvedKey)}=${encodeFormComponentPreservingTokens(resolvedValue)}`
+    );
   }
   return pairs.join('&');
 }
@@ -782,26 +849,38 @@ function mapRequestItem(
   // `request` is usually an object; a bare string is a GET URL shorthand.
   const rawRequest = item.request;
   let method: HttpMethod = 'GET';
+  let rawMethod = '';
   let url: string;
+  let pathVars = new Map<string, string>();
   let headers: HttpRequestHeader[] = [];
-  let body: HttpRequestBody | undefined;
+  let rawBody: unknown;
   let authSource = inheritedAuth;
 
   if (typeof rawRequest === 'string') {
     url = rawRequest;
   } else if (rawRequest !== null && typeof rawRequest === 'object') {
     const req = rawRequest as Record<string, unknown>;
-    const rawMethod = typeof req.method === 'string' ? req.method : 'GET';
-    method = isHttpMethod(rawMethod) ? (rawMethod.toUpperCase() as HttpMethod) : 'GET';
+    rawMethod = typeof req.method === 'string' ? req.method : '';
     url = reconstructUrl(req.url);
+    pathVars = extractUrlVariables(req.url);
     headers = mapHeaders(req.header);
-    body = mapBody(req.body, warningSink);
+    rawBody = req.body;
     authSource = req.auth !== undefined ? req.auth : inheritedAuth;
   } else {
     return null;
   }
 
   if (url.length === 0) return null;
+
+  const trimmedMethod = rawMethod.trim();
+  if (trimmedMethod.length > 0) {
+    if (isHttpMethod(trimmedMethod)) {
+      method = trimmedMethod.toUpperCase() as HttpMethod;
+    } else {
+      warningSink.add('postman-unsupported-method');
+      method = 'GET';
+    }
+  }
 
   const authHeader = mapAuthToHeader(authSource, warningSink);
   if (
@@ -813,15 +892,38 @@ function mapRequestItem(
 
   scanItemScripts(item.event, warningSink);
 
-  // Resolve `{{variables}}` across the request. The body KIND is kept
-  // as detected pre-resolution (mapBody already classified raw vs
-  // json); only the content string is substituted. Header names whose
-  // resolved value collapses to empty are dropped (defensive — a
-  // header keyed entirely on an unknown var is unusable).
+  // Resolve `{{variables}}` across the request. Body variable resolution runs
+  // inside `mapBody` so raw JSON detection and form encoding see resolved
+  // values once. Header names collapsing to empty are dropped.
   const resolution = state.variables;
-  const resolvedUrl = resolveVariables(url, resolution);
+  const resolvedBaseUrl = resolveVariables(url, resolution);
+  const displayBaseUrl = resolveTextForDisplay(url, resolution);
+  const resolvedPathValues = new Map<
+    string,
+    { readonly resolved: string; readonly displayed: string }
+  >();
+  const getPathPair = (raw: string) => {
+    const cached = resolvedPathValues.get(raw);
+    if (cached) return cached;
+    const pair = {
+      resolved: resolveVariables(raw, resolution),
+      displayed: resolveTextForDisplay(raw, resolution),
+    };
+    resolvedPathValues.set(raw, pair);
+    return pair;
+  };
+  const resolvedUrl = substitutePathVariables(
+    resolvedBaseUrl,
+    pathVars,
+    (raw) => encodePathValuePreservingTokens(getPathPair(raw).resolved)
+  );
   // A display-only URL with sensitive env-sourced values redacted.
-  const displayUrl = resolveTextForDisplay(url, resolution);
+  const displayUrl = substitutePathVariables(displayBaseUrl, pathVars, (raw) => {
+    const { resolved, displayed } = getPathPair(raw);
+    return encodePathValuePreservingTokens(displayed, {
+      preserveRedacted: displayed !== resolved,
+    });
+  });
   const resolvedHeaders = headers
     .map((h) => ({
       ...h,
@@ -829,14 +931,7 @@ function mapRequestItem(
       value: resolveVariables(h.value, resolution),
     }))
     .filter((h) => h.name.length > 0);
-  const resolvedBody = body
-    ? {
-        ...body,
-        ...(typeof body.content === 'string'
-          ? { content: resolveVariables(body.content, resolution) }
-          : {}),
-      }
-    : undefined;
+  const resolvedBody = mapBody(rawBody, warningSink, resolution);
   const resolvedName = resolveVariables(name, resolution);
 
   const label =
@@ -844,7 +939,7 @@ function mapRequestItem(
       ? `${pathPrefix} / ${resolvedName.length > 0 ? resolvedName : method}`
       : resolvedName.length > 0
         ? resolvedName
-        : `${method} ${resolvedUrl}`;
+        : `${method} ${displayUrl}`;
 
   return {
     name: label.slice(0, 120),

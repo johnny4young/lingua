@@ -40,6 +40,7 @@ import type {
   HttpResponseV1,
 } from './httpWorkspaceSchema';
 import { parseEnvVariables } from './httpWorkspacePersistence';
+import { encodeFormComponentValue } from './formEncoding';
 
 export { parseEnvVariables };
 
@@ -101,13 +102,370 @@ export function looksSecret(key: string): boolean {
   );
 }
 
-/** The text with every secret value replaced by the redaction sentinel. */
-export function maskSecretValuesInText(input: string, secretValues: readonly string[]): string {
-  let out = input;
-  for (const secret of secretValues) {
-    out = replaceAllLiteral(out, secret, REDACTED_SENTINEL);
+const PCT_TOKEN_BASE = 0x10000;
+
+interface TextSpan {
+  start: number;
+  end: number;
+}
+
+interface CanonicalTokenStream {
+  tokens: Int32Array;
+  starts: Int32Array;
+  ends: Int32Array;
+  length: number;
+}
+
+function hexNibble(code: number): number {
+  if (code >= 48 && code <= 57) return code - 48;
+  if (code >= 65 && code <= 70) return code - 55;
+  if (code >= 97 && code <= 102) return code - 87;
+  return -1;
+}
+
+// Percent-encoded bytes whose raw and %XX forms are equivalent across form, RFC 3986, and WHATWG URL query serializers.
+function isCanonicalDecodedByte(byte: number): boolean {
+  switch (byte) {
+    case 0x20: // ' '
+    case 0x21: // '!'
+    case 0x22: // '"'
+    case 0x23: // '#'
+    case 0x27: // "'"
+    case 0x28: // '('
+    case 0x29: // ')'
+    case 0x2a: // '*'
+    case 0x3c: // '<'
+    case 0x3e: // '>'
+    case 0x7e: // '~'
+      return true;
+    default:
+      return false;
   }
-  return out;
+}
+
+function needsCanonicalSearch(secret: string): boolean {
+  for (let i = 0; i < secret.length; i += 1) {
+    const c = secret.charCodeAt(i);
+    const strictlyUnreserved =
+      (c >= 65 && c <= 90) ||
+      (c >= 97 && c <= 122) ||
+      (c >= 48 && c <= 57) ||
+      c === 45 || // -
+      c === 46 || // .
+      c === 95; // _
+    if (!strictlyUnreserved) return true;
+  }
+  return false;
+}
+
+// Project input into atomic tokens so %XX hex digits never match literal characters and every token maps back to exact source offsets.
+function tokenizeCanonicalInput(input: string, plusAsSpace: boolean): CanonicalTokenStream {
+  const n = input.length;
+  const tokens = new Int32Array(n);
+  const starts = new Int32Array(n);
+  const ends = new Int32Array(n);
+  let len = 0;
+
+  for (let i = 0; i < n; ) {
+    const code = input.charCodeAt(i);
+    if (plusAsSpace && code === 43) {
+      tokens[len] = 32;
+      starts[len] = i;
+      ends[len] = i + 1;
+      len += 1;
+      i += 1;
+    } else if (code === 37 && i + 2 < n) {
+      const h1 = hexNibble(input.charCodeAt(i + 1));
+      const h2 = hexNibble(input.charCodeAt(i + 2));
+      if (h1 !== -1 && h2 !== -1) {
+        const byte = (h1 << 4) | h2;
+        tokens[len] = isCanonicalDecodedByte(byte) ? byte : PCT_TOKEN_BASE | byte;
+        starts[len] = i;
+        ends[len] = i + 3;
+        len += 1;
+        i += 3;
+      } else {
+        tokens[len] = code;
+        starts[len] = i;
+        ends[len] = i + 1;
+        len += 1;
+        i += 1;
+      }
+    } else {
+      tokens[len] = code;
+      starts[len] = i;
+      ends[len] = i + 1;
+      len += 1;
+      i += 1;
+    }
+  }
+
+  return {
+    tokens: len === n ? tokens : tokens.subarray(0, len),
+    starts: len === n ? starts : starts.subarray(0, len),
+    ends: len === n ? ends : ends.subarray(0, len),
+    length: len,
+  };
+}
+
+function tokenizeCanonicalSecret(secret: string): {
+  tokens: Int32Array;
+  hasAsciiPctToken: boolean;
+  hasDecodedChar: boolean;
+  hasNonAsciiOrControl: boolean;
+} {
+  const encoded = encodeFormComponentValue(secret);
+  const tokens = new Int32Array(encoded.length);
+  let len = 0;
+  let hasAsciiPctToken = false;
+  let hasDecodedChar = false;
+  let hasNonAsciiOrControl = false;
+
+  for (let i = 0; i < encoded.length; ) {
+    const code = encoded.charCodeAt(i);
+    if (code === 37 && i + 2 < encoded.length) {
+      const h1 = hexNibble(encoded.charCodeAt(i + 1));
+      const h2 = hexNibble(encoded.charCodeAt(i + 2));
+      if (h1 !== -1 && h2 !== -1) {
+        const byte = (h1 << 4) | h2;
+        if (isCanonicalDecodedByte(byte)) {
+          tokens[len] = byte;
+          hasDecodedChar = true;
+        } else {
+          tokens[len] = PCT_TOKEN_BASE | byte;
+          if (byte < 0x20 || byte >= 0x7f) {
+            hasNonAsciiOrControl = true;
+          } else {
+            hasAsciiPctToken = true;
+          }
+        }
+        len += 1;
+        i += 3;
+        continue;
+      }
+    }
+    tokens[len] = code;
+    if (isCanonicalDecodedByte(code)) hasDecodedChar = true;
+    len += 1;
+    i += 1;
+  }
+
+  return {
+    tokens: len === encoded.length ? tokens : tokens.subarray(0, len),
+    hasAsciiPctToken,
+    hasDecodedChar,
+    hasNonAsciiOrControl,
+  };
+}
+
+function tokenizeUrlQuerySecret(secret: string): Int32Array {
+  const out: number[] = [];
+  for (let i = 0; i < secret.length; ) {
+    const code = secret.charCodeAt(i);
+    if (code >= 0x20 && code <= 0x7e) {
+      out.push(code);
+      i += 1;
+    } else {
+      const cp = secret.codePointAt(i) ?? code;
+      const step = cp > 0xffff ? 2 : 1;
+      const encoded = encodeFormComponentValue(secret.slice(i, i + step));
+      for (let j = 0; j + 2 < encoded.length; j += 3) {
+        const byte =
+          (hexNibble(encoded.charCodeAt(j + 1)) << 4) | hexNibble(encoded.charCodeAt(j + 2));
+        out.push(PCT_TOKEN_BASE | byte);
+      }
+      i += step;
+    }
+  }
+  return Int32Array.from(out);
+}
+
+function collectRawKmpSpans(haystack: string, needle: string, spans: TextSpan[]): void {
+  const m = needle.length;
+  const n = haystack.length;
+  if (m === 0 || m > n) return;
+
+  const firstIdx = haystack.indexOf(needle);
+  if (firstIdx === -1) return;
+
+  if (firstIdx + 1 > n - m || haystack.indexOf(needle, firstIdx + 1) === -1) {
+    spans.push({ start: firstIdx, end: firstIdx + m });
+    return;
+  }
+
+  const lps = new Int32Array(m);
+  for (let i = 1, len = 0; i < m; ) {
+    if (needle.charCodeAt(i) === needle.charCodeAt(len)) {
+      len += 1;
+      lps[i] = len;
+      i += 1;
+    } else if (len > 0) {
+      len = lps[len - 1] ?? 0;
+    } else {
+      lps[i] = 0;
+      i += 1;
+    }
+  }
+
+  let lastSpan: TextSpan | undefined;
+  for (let i = firstIdx, j = 0; i < n; ) {
+    if (haystack.charCodeAt(i) === needle.charCodeAt(j)) {
+      i += 1;
+      j += 1;
+      if (j === m) {
+        const start = i - m;
+        const end = i;
+        if (lastSpan && start < lastSpan.end) {
+          if (end > lastSpan.end) lastSpan.end = end;
+        } else {
+          lastSpan = { start, end };
+          spans.push(lastSpan);
+        }
+        j = lps[j - 1] ?? 0;
+      }
+    } else if (j > 0) {
+      j = lps[j - 1] ?? 0;
+    } else {
+      i += 1;
+    }
+  }
+}
+
+function collectTokenKmpSpans(
+  stream: CanonicalTokenStream,
+  needle: Int32Array,
+  spans: TextSpan[]
+): void {
+  const m = needle.length;
+  const n = stream.length;
+  if (m === 0 || m > n) return;
+
+  const firstToken = needle[0];
+  if (firstToken === undefined) return;
+  const firstPos = stream.tokens.indexOf(firstToken);
+  if (firstPos === -1 || firstPos > n - m) return;
+
+  const { tokens, starts, ends } = stream;
+  if (m === 1) {
+    for (let i = firstPos; i < n; i += 1) {
+      if (tokens[i] === firstToken) {
+        const start = starts[i];
+        const end = ends[i];
+        if (start !== undefined && end !== undefined) {
+          spans.push({ start, end });
+        }
+      }
+    }
+    return;
+  }
+
+  const lps = new Int32Array(m);
+  for (let i = 1, len = 0; i < m; ) {
+    if (needle[i] === needle[len]) {
+      len += 1;
+      lps[i] = len;
+      i += 1;
+    } else if (len > 0) {
+      len = lps[len - 1] ?? 0;
+    } else {
+      lps[i] = 0;
+      i += 1;
+    }
+  }
+
+  let lastSpan: TextSpan | undefined;
+  for (let i = firstPos, j = 0; i < n; ) {
+    if (tokens[i] === needle[j]) {
+      i += 1;
+      j += 1;
+      if (j === m) {
+        const start = starts[i - m];
+        const end = ends[i - 1];
+        if (start !== undefined && end !== undefined) {
+          if (lastSpan && start < lastSpan.end) {
+            if (end > lastSpan.end) lastSpan.end = end;
+          } else {
+            lastSpan = { start, end };
+            spans.push(lastSpan);
+          }
+        }
+        j = lps[j - 1] ?? 0;
+      }
+    } else if (j > 0) {
+      j = lps[j - 1] ?? 0;
+    } else {
+      i += 1;
+    }
+  }
+}
+
+/** The text with every secret value (raw, percent-encoded, and form-encoded) replaced in one pass. */
+export function maskSecretValuesInText(input: string, secretValues: readonly string[]): string {
+  if (input.length === 0 || secretValues.length === 0) return input;
+
+  const uniqueSecrets = new Set<string>();
+  for (const secret of secretValues) {
+    if (secret.length > 0) uniqueSecrets.add(secret);
+  }
+  if (uniqueSecrets.size === 0) return input;
+
+  const spans: TextSpan[] = [];
+  const hasPercent = input.includes('%');
+  const hasPlus = input.includes('+');
+  const hasEncodedMarkers = hasPercent || hasPlus;
+  let formStream: CanonicalTokenStream | undefined;
+  let urlStream: CanonicalTokenStream | undefined;
+
+  for (const secret of uniqueSecrets) {
+    collectRawKmpSpans(input, secret, spans);
+
+    if (!hasEncodedMarkers || !needsCanonicalSearch(secret)) continue;
+
+    formStream ??= tokenizeCanonicalInput(input, true);
+    const {
+      tokens: canonTokens,
+      hasAsciiPctToken,
+      hasDecodedChar,
+      hasNonAsciiOrControl,
+    } = tokenizeCanonicalSecret(secret);
+    collectTokenKmpSpans(formStream, canonTokens, spans);
+
+    if (hasAsciiPctToken && (hasDecodedChar || hasNonAsciiOrControl)) {
+      const urlQueryTokens = tokenizeUrlQuerySecret(secret);
+      collectTokenKmpSpans(formStream, urlQueryTokens, spans);
+      if (hasPercent && hasPlus && secret.includes('+')) {
+        urlStream ??= tokenizeCanonicalInput(input, false);
+        collectTokenKmpSpans(urlStream, urlQueryTokens, spans);
+      }
+    }
+  }
+  if (spans.length === 0) return input;
+
+  spans.sort((a, b) => a.start - b.start || b.end - a.end);
+  const first = spans[0];
+  if (!first) return input;
+
+  const out: string[] = [];
+  let cursor = 0;
+  let mergedStart = first.start;
+  let mergedEnd = first.end;
+  for (let i = 1; i < spans.length; i += 1) {
+    const span = spans[i];
+    if (!span) continue;
+    if (span.start < mergedEnd) {
+      if (span.end > mergedEnd) mergedEnd = span.end;
+    } else {
+      if (mergedStart > cursor) out.push(input.slice(cursor, mergedStart));
+      out.push(REDACTED_SENTINEL);
+      cursor = mergedEnd;
+      mergedStart = span.start;
+      mergedEnd = span.end;
+    }
+  }
+  if (mergedStart > cursor) out.push(input.slice(cursor, mergedStart));
+  out.push(REDACTED_SENTINEL);
+  if (mergedEnd < input.length) out.push(input.slice(mergedEnd));
+  return out.join('');
 }
 
 /** The keys of the environment's secret variables. */
@@ -396,14 +754,87 @@ export function environmentColor(env: HttpEnvironmentV1 | null | undefined): Htt
  */
 export function interpolateString(
   input: string,
-  lookup: Map<string, string>
+  lookup: Map<string, string>,
+  transformResolved?: (value: string) => string
 ): string {
   if (input.length === 0) return input;
   return input.replace(variableTokenMatcher(), (match, key: string) => {
     const resolved = lookup.get(key);
     // `undefined` → unknown token → leave the original `{{ ... }}` text.
-    return resolved !== undefined ? resolved : match;
+    if (resolved === undefined) return match;
+    return transformResolved ? transformResolved(resolved) : resolved;
   });
+}
+
+function isJsonTemplateBody(content: string): boolean {
+  const trimmed = content.trim();
+  const isObject =
+    trimmed.startsWith('{') && !trimmed.startsWith('{{') && trimmed.endsWith('}');
+  const isArray = trimmed.startsWith('[') && trimmed.endsWith(']');
+  if (!isObject && !isArray) return false;
+
+  const tokenMatcher = /\{\{\s*\$?[A-Za-z0-9_.-]+\s*\}\}/y;
+  let normalized = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed.charAt(i);
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      normalized += ch;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      normalized += ch;
+      continue;
+    }
+    if (ch === '{' && trimmed.charAt(i + 1) === '{') {
+      tokenMatcher.lastIndex = i;
+      const match = tokenMatcher.exec(trimmed);
+      if (match) {
+        normalized += '0';
+        i += match[0].length - 1;
+        continue;
+      }
+    }
+    normalized += ch;
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(normalized);
+    return parsed !== null && typeof parsed === 'object';
+  } catch {
+    return false;
+  }
+}
+
+function interpolateFormBody(
+  content: string,
+  lookup: Map<string, string>
+): string {
+  if (content.length === 0) return content;
+  if (isJsonTemplateBody(content)) {
+    return interpolateString(content, lookup);
+  }
+  return content
+    .split('&')
+    .map((piece) => {
+      if (
+        !isJsonTemplateBody(piece) &&
+        piece.replace(variableTokenMatcher(), '').includes('=')
+      ) {
+        return interpolateString(piece, lookup, encodeFormComponentValue);
+      }
+      return interpolateString(piece, lookup);
+    })
+    .join('&');
 }
 
 /**
@@ -532,7 +963,10 @@ function mapRequestStrings(
   if (request.body && request.body.kind !== 'none' && request.body.content) {
     next.body = {
       ...request.body,
-      content: interpolateString(request.body.content, lookup),
+      content:
+        request.body.kind === 'form'
+          ? interpolateFormBody(request.body.content, lookup)
+          : interpolateString(request.body.content, lookup),
     };
   }
   // Auth is a first-class env surface: a secret `{{token}}` in the Bearer
@@ -735,18 +1169,6 @@ export function collectSecretResolvedValues(
     out.push(variable.value);
   }
   return out;
-}
-
-/** Literal global replace of `needle` with `replacement` (no regex semantics). */
-function replaceAllLiteral(
-  haystack: string,
-  needle: string,
-  replacement: string
-): string {
-  if (needle.length === 0) return haystack;
-  // split/join is a literal, global, non-regex replace — safe for
-  // arbitrary secret bytes (no metacharacter interpretation).
-  return haystack.split(needle).join(replacement);
 }
 
 /** The sentinel a scrubbed secret value is replaced with. */

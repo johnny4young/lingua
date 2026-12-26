@@ -41,6 +41,11 @@ import type {
   ParsedCollectionRequest,
 } from './collectionTypes';
 import { MAX_IMPORT_REQUESTS } from './collectionTypes';
+import {
+  encodeFormComponentPreservingTokens,
+  encodePathValuePreservingTokens,
+  substitutePathVariables,
+} from './collectionUrlForm';
 
 const BRUNO_METHOD_BLOCKS: ReadonlySet<string> = new Set([
   'get',
@@ -203,6 +208,7 @@ function previewBruno(source: string): ImporterPreviewOutcome<CollectionImporter
   const warnings = new Set<ImporterLossyWarning>();
   let method: HttpMethod | null = null;
   let url = '';
+  const pathParams = new Map<string, string>();
   const headers: HttpRequestHeader[] = [];
   let body: HttpRequestBody | undefined;
   let title = '';
@@ -225,6 +231,15 @@ function previewBruno(source: string): ImporterPreviewOutcome<CollectionImporter
     if (header === 'headers') {
       for (const { key, value, disabled } of parseKeyValueLines(block.body)) {
         headers.push({ name: key, value, enabled: !disabled });
+      }
+      continue;
+    }
+    if (header === 'params:path') {
+      for (const { key, value, disabled } of parseKeyValueLines(block.body)) {
+        if (disabled) continue;
+        const trimmedKey = key.trim();
+        if (trimmedKey.length === 0) continue;
+        pathParams.set(trimmedKey, value);
       }
       continue;
     }
@@ -258,6 +273,9 @@ function previewBruno(source: string): ImporterPreviewOutcome<CollectionImporter
 
   if (method === null) return rejectBruno('invalid-shape');
   if (url.length === 0) return rejectBruno('invalid-shape');
+  url = substitutePathVariables(url, pathParams, (raw) =>
+    encodePathValuePreservingTokens(raw)
+  );
 
   const requestName = (title.length > 0 ? title : `${method} ${url}`).slice(0, 120);
   const request: ParsedCollectionRequest = {
@@ -325,6 +343,20 @@ function mapOpenCollectionHeaders(value: unknown): HttpRequestHeader[] {
   }));
 }
 
+function extractOpenCollectionPathParams(value: unknown): Map<string, string> {
+  const params = new Map<string, string>();
+  if (!Array.isArray(value)) return params;
+  for (const entry of value) {
+    if (!isRecord(entry)) continue;
+    if (entry.enabled === false || entry.disabled === true) continue;
+    if (stringValue(entry.type).toLowerCase() !== 'path') continue;
+    const name = stringValue(entry.name ?? entry.key).trim();
+    if (!name) continue;
+    params.set(name, stringValue(entry.value));
+  }
+  return params;
+}
+
 function mapOpenCollectionBody(value: unknown): HttpRequestBody | undefined {
   if (!isRecord(value)) return undefined;
   const type = stringValue(value.type ?? value.mode).toLowerCase();
@@ -338,10 +370,12 @@ function mapOpenCollectionBody(value: unknown): HttpRequestBody | undefined {
     if (Array.isArray(raw)) {
       const encoded = raw
         .flatMap(entry => {
-          if (!isRecord(entry) || entry.enabled === false) return [];
+          if (!isRecord(entry) || entry.enabled === false || entry.disabled === true) return [];
           const name = stringValue(entry.name ?? entry.key);
           return name
-            ? [`${encodeURIComponent(name)}=${encodeURIComponent(stringValue(entry.value))}`]
+            ? [
+                `${encodeFormComponentPreservingTokens(name)}=${encodeFormComponentPreservingTokens(stringValue(entry.value))}`,
+              ]
             : [];
         })
         .join('&');
@@ -365,8 +399,12 @@ function previewOpenCollectionRequest(
     return rejectBruno('invalid-shape');
   }
   const rawMethod = stringValue(parsed.http.method).toUpperCase();
-  const url = stringValue(parsed.http.url).trim();
-  if (!isHttpMethod(rawMethod) || !url) return rejectBruno('invalid-shape');
+  const rawUrl = stringValue(parsed.http.url).trim();
+  if (!isHttpMethod(rawMethod) || !rawUrl) return rejectBruno('invalid-shape');
+  const pathParams = extractOpenCollectionPathParams(parsed.http.params);
+  const url = substitutePathVariables(rawUrl, pathParams, (raw) =>
+    encodePathValuePreservingTokens(raw)
+  );
 
   const title = stringValue(parsed.info.name).trim();
   const headers = mapOpenCollectionHeaders(parsed.http.headers);
@@ -429,7 +467,10 @@ function mapBrunoBody(header: string, body: string): HttpRequestBody | undefined
   if (kind === 'form') {
     const content = parseKeyValueLines(body)
       .filter(p => !p.disabled)
-      .map(p => `${encodeURIComponent(p.key)}=${encodeURIComponent(p.value)}`)
+      .map(
+        p =>
+          `${encodeFormComponentPreservingTokens(p.key)}=${encodeFormComponentPreservingTokens(p.value)}`
+      )
       .join('&');
     return content.length > 0 ? { kind, content } : undefined;
   }
