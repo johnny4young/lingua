@@ -1,7 +1,7 @@
 import { isOllamaCloudModelName } from '../../shared/ai/ollamaLocality';
 
 /** True for the hostnames that never leave this machine. */
-export function isLoopbackHostname(hostname: string): boolean {
+function isLoopbackHostname(hostname: string): boolean {
   const host = hostname.toLowerCase();
   return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
 }
