@@ -2077,4 +2077,56 @@ describe('.lingua/ files that others write', () => {
     expect(await exportAll()).toEqual(CONFLICT);
     expect(files.get(path)).toBe(file(after));
   });
+
+  it('rejects non-UTF-8 .lingua/sql and .lingua/http files on import without importing replacement characters', async () => {
+    const latin1Sql = "-- lingua-sql-v1\n-- name: Cafe\nSELECT 'café';\n";
+    const validSql = "-- lingua-sql-v1\n-- name: Health\nSELECT 1;\n";
+    const latin1Http = JSON.stringify({
+      schemaVersion: 1,
+      name: 'Café',
+      method: 'GET',
+      url: 'https://api.example.com/café',
+    });
+    createMemoryFs(
+      {
+        '.lingua/sql/cafe.sql': latin1Sql,
+        '.lingua/sql/health.sql': validSql,
+        '.lingua/http/cafe.json': latin1Http,
+      },
+      { latin1: ['.lingua/sql/cafe.sql', '.lingua/http/cafe.json'] }
+    );
+
+    const existingLinked = makeSqlQuery('s-linked', 'Cafe', "SELECT 'clean';", {
+      projectSourcePath: '.lingua/sql/cafe.sql',
+      projectSourceRoot: '/proj',
+    });
+    useWorkspaceSqlStore.setState({ queries: [existingLinked] });
+
+    const sqlResult = await importSqlFromProjectLingua();
+    expect(sqlResult).toEqual({
+      ok: false,
+      count: 1,
+      invalidCount: 1,
+      reason: 'error',
+    });
+    const queries = useWorkspaceSqlStore.getState().queries;
+    expect(queries.find((q) => q.id === 's-linked')?.query).toBe("SELECT 'clean';");
+    expect(queries.some((q) => q.query.includes('\uFFFD') || q.name.includes('\uFFFD'))).toBe(false);
+    expect(queries.some((q) => q.name === 'Health')).toBe(true);
+    expect(notices.error).toHaveBeenCalledWith('projectLingua.sql.importWithInvalid', {
+      values: { count: 1, failed: 1 },
+    });
+
+    const httpResult = await importHttpFromProjectLingua();
+    expect(httpResult).toEqual({
+      ok: false,
+      count: 0,
+      invalidCount: 1,
+      reason: 'error',
+    });
+    expect(useWorkspaceToolStore.getState().requests).toHaveLength(0);
+    expect(notices.error).toHaveBeenCalledWith('projectLingua.http.importWithInvalid', {
+      values: { count: 0, failed: 1 },
+    });
+  });
 });

@@ -113,6 +113,7 @@ interface ProjectReplaceState {
     ok: number;
     failed: number;
     replaced: number;
+    appliedPaths?: string[];
     fileChangedPaths?: string[];
     tooManyMatchesPaths?: string[];
     nonUtf8Paths?: string[];
@@ -349,6 +350,7 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
       let okCount = 0;
       let failedCount = 0;
       let totalReplaced = 0;
+      const appliedPaths: string[] = [];
       const fileChangedPaths: string[] = [];
       const tooManyMatchesPaths: string[] = [];
       const nonUtf8Paths: string[] = [];
@@ -362,6 +364,7 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
         if (result.ok) {
           okCount += 1;
           totalReplaced += result.replaced;
+          appliedPaths.push(entry.relativePath);
         } else {
           failedCount += 1;
           if (result.reason === 'file-changed') {
@@ -390,6 +393,7 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
         ok: okCount,
         failed: failedCount,
         replaced: totalReplaced,
+        ...(appliedPaths.length > 0 ? { appliedPaths } : {}),
         ...(fileChangedPaths.length > 0 ? { fileChangedPaths } : {}),
         ...(tooManyMatchesPaths.length > 0 ? { tooManyMatchesPaths } : {}),
         ...(nonUtf8Paths.length > 0 ? { nonUtf8Paths } : {}),

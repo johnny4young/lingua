@@ -65,6 +65,7 @@ function installMockBridge(diskContent: string | null): MockFsBridge {
 }
 
 const ROOT_ID = 'root-1';
+const REAL_SET_TIMEOUT = globalThis.setTimeout;
 
 function primeProjectAndTab(opts: {
   relativePath: string;
@@ -442,5 +443,47 @@ describe('useProjectWatchSync — reload-from-disk notice ', () => {
     });
 
     expect(useUIStore.getState().statusNotice).toBeNull();
+  });
+
+  it('pushes the dirty-tab notice under fake timers even when Web Crypto digest is delayed', async () => {
+    const origDigest = globalThis.crypto.subtle.digest.bind(globalThis.crypto.subtle);
+    const digestSpy = vi
+      .spyOn(globalThis.crypto.subtle, 'digest')
+      .mockImplementation(async (algorithm, data) => {
+        await new Promise<void>((resolve) => {
+          REAL_SET_TIMEOUT(resolve, 25);
+        });
+        return origDigest(algorithm, data);
+      });
+    try {
+      const bridge = installMockBridge('// external rewrite');
+      primeProjectAndTab({
+        relativePath: 'src/dirty.js',
+        name: 'dirty.js',
+        content: '// my unsaved edits',
+        isDirty: true,
+      });
+
+      renderHook(() => useProjectWatchSync());
+
+      act(() => {
+        bridge.emit({
+          rootId: ROOT_ID,
+          relativePath: 'src/dirty.js',
+          eventType: 'change',
+          filename: 'dirty.js',
+        });
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(600);
+      });
+
+      const notice = useUIStore.getState().statusNotice;
+      expect(notice?.messageKey).toBe('git.externalReload.dirty.body');
+      expect(notice?.tone).toBe('warning');
+    } finally {
+      digestSpy.mockRestore();
+    }
   });
 });

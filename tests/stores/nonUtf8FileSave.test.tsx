@@ -257,7 +257,7 @@ describe('non-UTF-8 file open, restore, lossy-save confirmation, and hash parity
     );
     expect(getDiskBytes()).toEqual(LATIN1_CAFE_BYTES);
 
-    // Valid UTF-8 tab Save As over an unrelated Latin-1 file must NOT trigger FileLossySaveDialog.
+    // Save As over an existing non-UTF-8 file must prompt FileLossySaveDialog and wait for confirmation.
     diskFiles.set(keyFor('root-unrelated', 'other.txt'), LATIN1_CAFE_BYTES.slice());
     useEditorStore.setState(state => ({
       tabs: [
@@ -278,8 +278,28 @@ describe('non-UTF-8 file open, restore, lossy-save confirmation, and hash parity
       rootPath: '/other',
       fileRelativePath: asRelativePath('other.txt'),
     });
-    await expect(useEditorStore.getState().saveTabById('utf8-tab', true)).resolves.toBe(true);
-    expect(useSaveConflictStore.getState().lossySave).toBeNull();
+    await expect(useEditorStore.getState().saveTabById('utf8-tab', true)).resolves.toBe(false);
+    const otherPrompt = useSaveConflictStore.getState().lossySave;
+    expect(otherPrompt).toMatchObject({
+      tabId: 'utf8-tab',
+      filePath: '/other/other.txt',
+      lossyUtf8Count: 1,
+      isSaveAs: true,
+    });
+    expect(diskFiles.get(keyFor('root-unrelated', 'other.txt'))).toEqual(LATIN1_CAFE_BYTES);
+    useSaveConflictStore.getState().closeLossySave(false);
+    await expect(
+      useEditorStore.getState().saveTabById('utf8-tab', false, {
+        confirmLossyUtf8: true,
+        expectedHashOverride: otherPrompt!.expectedHash,
+        targetOverride: {
+          rootId: otherPrompt!.rootId,
+          relativePath: otherPrompt!.relativePath,
+          filePath: otherPrompt!.filePath,
+          mintedRootId: otherPrompt!.mintedRootId,
+        },
+      })
+    ).resolves.toBe(true);
     expect(
       new TextDecoder('utf-8').decode(diskFiles.get(keyFor('root-unrelated', 'other.txt'))!)
     ).toBe('clean utf8\n');
@@ -482,5 +502,69 @@ describe('non-UTF-8 file open, restore, lossy-save confirmation, and hash parity
     expect(tab?.diskHash).toBe(
       await computeContentHash('export const sum = (a: number, b: number) => a + b;\n')
     );
+  });
+
+  it('prompts FileLossySaveDialog on Save As over a non-UTF-8 file across path variants, edits, renameTab, or different targets', async () => {
+    diskFiles.set(keyFor('root-proj', 'legacy.txt'), LATIN1_CAFE_BYTES.slice());
+    await useEditorStore
+      .getState()
+      .openFile(asRootId('root-proj'), asRelativePath('legacy.txt'), 'legacy.txt', 'plaintext');
+    useEditorStore.setState((state) => ({
+      tabs: state.tabs.map((t) => ({ ...t, filePath: '/proj/legacy.txt' })),
+    }));
+    const tab = useEditorStore.getState().tabs[0]!;
+
+    // (a) Web/path-variant Save As onto the same file after an external non-UTF-8 edit.
+    diskFiles.set(keyFor('root-saveas-same', 'legacy.txt'), EXTERNAL_LATIN1_BYTES.slice());
+    saveDialogMock.mockResolvedValueOnce({
+      canceled: false,
+      rootId: asRootId('root-saveas-same'),
+      rootPath: '/',
+      fileRelativePath: asRelativePath('legacy.txt'),
+    });
+    await expect(useEditorStore.getState().saveTabById(tab.id, true)).resolves.toBe(false);
+    expect(useSaveConflictStore.getState().lossySave).toMatchObject({
+      tabId: tab.id,
+      filePath: '/legacy.txt',
+      lossyUtf8Count: 1,
+      isSaveAs: true,
+    });
+    expect(diskFiles.get(keyFor('root-saveas-same', 'legacy.txt'))).toEqual(EXTERNAL_LATIN1_BYTES);
+    useSaveConflictStore.getState().closeLossySave(true);
+
+    // (b) Save As from a lossy tab onto a different existing non-UTF-8 file.
+    diskFiles.set(keyFor('root-other', 'other.txt'), EXTERNAL_LATIN1_BYTES.slice());
+    saveDialogMock.mockResolvedValueOnce({
+      canceled: false,
+      rootId: asRootId('root-other'),
+      rootPath: '/other',
+      fileRelativePath: asRelativePath('other.txt'),
+    });
+    await expect(useEditorStore.getState().saveTabById(tab.id, true)).resolves.toBe(false);
+    expect(useSaveConflictStore.getState().lossySave).toMatchObject({
+      tabId: tab.id,
+      filePath: '/other/other.txt',
+      lossyUtf8Count: 1,
+      isSaveAs: true,
+    });
+    expect(diskFiles.get(keyFor('root-other', 'other.txt'))).toEqual(EXTERNAL_LATIN1_BYTES);
+    useSaveConflictStore.getState().closeLossySave(true);
+
+    // (c) After renameTab strips lossyUtf8Count/filePath/diskHash, Save picking a non-UTF-8 file still prompts.
+    useEditorStore.getState().renameTab(tab.id, 'renamed.txt');
+    saveDialogMock.mockResolvedValueOnce({
+      canceled: false,
+      rootId: asRootId('root-other'),
+      rootPath: '/other',
+      fileRelativePath: asRelativePath('other.txt'),
+    });
+    await expect(useEditorStore.getState().saveTabById(tab.id)).resolves.toBe(false);
+    expect(useSaveConflictStore.getState().lossySave).toMatchObject({
+      tabId: tab.id,
+      filePath: '/other/other.txt',
+      lossyUtf8Count: 1,
+      isSaveAs: true,
+    });
+    expect(diskFiles.get(keyFor('root-other', 'other.txt'))).toEqual(EXTERNAL_LATIN1_BYTES);
   });
 });

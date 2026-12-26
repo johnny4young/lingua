@@ -108,13 +108,8 @@ export async function persistTab(
   }
 
   const name = basename(absolutePath);
-  const isSameOriginalFile =
-    absolutePath === tab.filePath ||
-    (expectedHash !== null && expectedHash === tab.diskHash);
   const targetLossyCount = needsPicker
-    ? (tab.lossyUtf8Count ?? 0) > 0 && destinationLossyUtf8Count > 0 && isSameOriginalFile
-      ? destinationLossyUtf8Count
-      : 0
+    ? destinationLossyUtf8Count
     : (tab.lossyUtf8Count ?? 0);
 
   if (targetLossyCount > 0 && options?.confirmLossyUtf8 !== true) {

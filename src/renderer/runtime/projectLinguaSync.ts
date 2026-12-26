@@ -74,6 +74,27 @@ async function listProjectLinguaFiles(
   }
 }
 
+async function readProjectLinguaImportFile(
+  fs: ProjectLinguaFs,
+  rootId: ProjectRootId,
+  relPath: string
+): Promise<{ ok: true; content: string } | { ok: false; reason: 'read-failed' | 'non-utf8' }> {
+  const relative = asRelativePath(relPath);
+  try {
+    if (typeof fs.readBytes === 'function') {
+      const raw: unknown = await fs.readBytes(rootId, relative);
+      if (ArrayBuffer.isView(raw) || raw instanceof ArrayBuffer) {
+        const { text, lossyCount } = decodeUtf8Bytes(raw);
+        if (lossyCount > 0) return { ok: false, reason: 'non-utf8' };
+        return { ok: true, content: text };
+      }
+    }
+    return { ok: true, content: await fs.read(rootId, relative) };
+  } catch {
+    return { ok: false, reason: 'read-failed' };
+  }
+}
+
 function reportUnreadableFolder(): ProjectLinguaSyncResult {
   pushErrorNotice('projectLingua.syncFailed');
   return { ok: false, count: 0, reason: 'error' };
@@ -532,13 +553,13 @@ export async function importHttpFromProjectLingua(): Promise<ProjectLinguaSyncRe
 
   for (const entry of jsonFiles) {
     const relPath = `${PROJECT_LINGUA_HTTP_DIR}/${entry.name}`;
-    let content: string;
-    try {
-      content = await fs.read(active.rootId, asRelativePath(relPath));
-    } catch {
-      readFailedCount += 1;
+    const readResult = await readProjectLinguaImportFile(fs, active.rootId, relPath);
+    if (!readResult.ok) {
+      if (readResult.reason === 'non-utf8') invalidCount += 1;
+      else readFailedCount += 1;
       continue;
     }
+    const content = readResult.content;
     const fallback = entry.name.replace(/\.json$/i, '');
     const diagnostic = parseProjectHttpRequestWithDiagnostics(
       content,
@@ -743,13 +764,13 @@ export async function importSqlFromProjectLingua(): Promise<ProjectLinguaSyncRes
 
   for (const entry of sqlFiles) {
     const relPath = `${PROJECT_LINGUA_SQL_DIR}/${entry.name}`;
-    let content: string;
-    try {
-      content = await fs.read(active.rootId, asRelativePath(relPath));
-    } catch {
-      readFailedCount += 1;
+    const readResult = await readProjectLinguaImportFile(fs, active.rootId, relPath);
+    if (!readResult.ok) {
+      if (readResult.reason === 'non-utf8') invalidCount += 1;
+      else readFailedCount += 1;
       continue;
     }
+    const content = readResult.content;
     const fallback = entry.name.replace(/\.sql$/i, '');
     const parsed = parseProjectSqlQuery(content, fallback);
     if (!parsed) {

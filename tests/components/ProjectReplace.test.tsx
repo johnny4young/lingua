@@ -9,6 +9,7 @@ const mockSetTabContentFromDisk = vi.fn();
 const mockReplaceInFiles = vi.fn();
 const mockApplyReplaceInFile = vi.fn();
 const mockRead = vi.fn();
+const mockReadBytes = vi.fn();
 const mockTrackEvent = vi.fn();
 const mockPushStatusNotice = vi.fn();
 let mockTabs: Array<{
@@ -69,6 +70,7 @@ type LinguaTestWindow = typeof window & {
       replaceInFiles?: typeof mockReplaceInFiles;
       applyReplaceInFile?: typeof mockApplyReplaceInFile;
       read?: typeof mockRead;
+      readBytes?: typeof mockReadBytes;
     };
   };
 };
@@ -98,6 +100,7 @@ describe('ProjectReplace', () => {
     mockReplaceInFiles.mockReset();
     mockApplyReplaceInFile.mockReset();
     mockRead.mockReset();
+    mockReadBytes.mockReset();
     mockTrackEvent.mockClear();
     mockPushStatusNotice.mockClear();
     useProjectReplaceStore.setState({
@@ -324,7 +327,8 @@ describe('ProjectReplace', () => {
       expect(mockSetTabContentFromDisk).toHaveBeenCalledWith(
         'tab-a',
         'const newName = 1;\n',
-        expect.stringMatching(/^[a-f0-9]{64}$/)
+        expect.stringMatching(/^[a-f0-9]{64}$/),
+        0
       );
     });
     expect(mockRead).toHaveBeenCalledWith('root-proj', 'a.ts');
@@ -485,6 +489,64 @@ describe('ProjectReplace', () => {
         messageKey: 'projectReplace.nonUtf8',
         values: { path: 'ok.ts' },
       });
+    });
+  });
+
+  it('only refreshes open tabs whose apply succeeded on apply-to-all and forwards lossyUtf8Count', async () => {
+    mockTabs = [
+      { id: 'tab-ok', filePath: '/project/ok.ts', isDirty: false },
+      { id: 'tab-legacy', filePath: '/project/legacy.ts', isDirty: false },
+    ];
+    mockReplaceInFiles.mockResolvedValue([
+      { relativePath: 'ok.ts', matches: [previewMatch(1, 1)] },
+      { relativePath: 'legacy.ts', matches: [previewMatch(1, 1)] },
+    ]);
+    mockApplyReplaceInFile.mockImplementation(async (_rootId: string, rel: string) =>
+      rel === 'ok.ts'
+        ? { ok: true, replaced: 1 }
+        : { ok: false, replaced: 0, reason: 'non-utf8' }
+    );
+    const okBytes = new TextEncoder().encode('const newName = 1;\n');
+    const latin1Bytes = new Uint8Array([0x63, 0x61, 0x66, 0xe9, 0x0a]);
+    mockReadBytes.mockImplementation(async (_rootId: string, rel: string) =>
+      rel === 'ok.ts' ? okBytes : latin1Bytes
+    );
+    mockRead.mockImplementation(async (_rootId: string, rel: string) =>
+      rel === 'ok.ts' ? 'const newName = 1;\n' : 'caf\uFFFD\n'
+    );
+    (window as LinguaTestWindow).lingua = {
+      fs: {
+        replaceInFiles: mockReplaceInFiles,
+        applyReplaceInFile: mockApplyReplaceInFile,
+        read: mockRead,
+        readBytes: mockReadBytes,
+      },
+    };
+
+    const user = userEvent.setup();
+    render(<ProjectReplace onClose={vi.fn()} />);
+    await user.type(screen.getByTestId('project-replace-find-input'), 'oldName');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('project-replace-apply-all')).toBeTruthy();
+    });
+    await user.click(screen.getByTestId('project-replace-apply-all'));
+    await user.click(screen.getByTestId('project-replace-confirm-confirm'));
+
+    await waitFor(() => {
+      expect(mockSetTabContentFromDisk).toHaveBeenCalledWith(
+        'tab-ok',
+        'const newName = 1;\n',
+        expect.stringMatching(/^[a-f0-9]{64}$/),
+        0
+      );
+    });
+    expect(mockSetTabContentFromDisk).toHaveBeenCalledTimes(1);
+    expect(mockReadBytes).not.toHaveBeenCalledWith('root-proj', 'legacy.ts');
+    expect(mockPushStatusNotice).toHaveBeenCalledWith({
+      tone: 'warning',
+      messageKey: 'projectReplace.nonUtf8',
+      values: { path: 'legacy.ts' },
     });
   });
 });

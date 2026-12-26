@@ -46,7 +46,7 @@ import {
 import { useProjectStore } from '../../stores/projectStore';
 import { asRelativePath } from '../../../shared/fs/brandedIds';
 import { MAX_PROJECT_REPLACE_MATCHES } from '../../../shared/projectReplaceLimits';
-import { computeContentHash } from '../../../shared/contentHash';
+import { readTextAndDiskHash } from '../../utils/fileDiskRead';
 import { joinAbsolute } from '../../utils/filePath';
 import { Kbd, OverlayBackdrop, OverlayCard } from '../ui/chrome';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
@@ -262,18 +262,22 @@ export function ProjectReplace({ onClose }: ProjectReplaceProps) {
 
   const refreshOpenTabFromDisk = useCallback(
     async (tabId: string, relativePath: string) => {
-      if (!currentProject) return;
+      if (!currentProject || !window.lingua?.fs) return;
       try {
-        const fresh = await window.lingua?.fs?.read?.(
+        const diskRead = await readTextAndDiskHash(
           currentProject.rootId,
           asRelativePath(relativePath)
         );
-        if (typeof fresh === 'string') {
-          const diskHash = await computeContentHash(fresh).catch(() => undefined);
+        if (typeof diskRead.content === 'string') {
           const liveTabs = useEditorStore.getState?.()?.tabs;
           const currentTab = liveTabs?.find(t => t.id === tabId);
           if (!liveTabs || (currentTab && !currentTab.isDirty)) {
-            setTabContentFromDisk(tabId, fresh, diskHash);
+            setTabContentFromDisk(
+              tabId,
+              diskRead.content,
+              diskRead.diskHash,
+              diskRead.lossyUtf8Count
+            );
           }
         }
       } catch {
@@ -413,9 +417,12 @@ export function ProjectReplace({ onClose }: ProjectReplaceProps) {
         values: { path: result.nonUtf8Paths[0]! },
       });
     }
-    if (result.ok > 0) {
+    const appliedPaths = new Set(result.appliedPaths ?? []);
+    if (appliedPaths.size > 0) {
       for (const entry of openTabsToRefresh) {
-        await refreshOpenTabFromDisk(entry.tabId, entry.relativePath);
+        if (appliedPaths.has(entry.relativePath)) {
+          await refreshOpenTabFromDisk(entry.tabId, entry.relativePath);
+        }
       }
     }
     void trackEvent('editor.replace_in_files_applied', {

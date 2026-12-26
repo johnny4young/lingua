@@ -3,7 +3,7 @@ import { asRelativePath, asRootId } from '../../shared/fs/brandedIds';
 import { useEditorStore } from '../stores/editorStore';
 import { useUIStore } from '../stores/uiStore';
 import type { FileTab } from '../types/editor';
-import { readTextAndDiskHash } from '../utils/fileDiskRead';
+import { readDiskTextSnapshot } from '../utils/fileDiskRead';
 import { trackGitExternalModificationReload } from './gitTelemetry';
 
 const RELOAD_NOTICE_DEBOUNCE_MS = 500;
@@ -79,16 +79,16 @@ async function readReloadCandidate(
   if (!tab || !tab.rootId || !tab.relativePath) return null;
 
   let rawDiskContent: string | null;
-  let diskHash: string | undefined;
   let lossyUtf8Count: number;
+  let computeHash: () => Promise<string>;
   try {
-    const diskRead = await readTextAndDiskHash(
+    const snapshot = await readDiskTextSnapshot(
       asRootId(tab.rootId),
       asRelativePath(tab.relativePath)
     );
-    rawDiskContent = typeof diskRead.content === 'string' ? diskRead.content : null;
-    diskHash = diskRead.diskHash;
-    lossyUtf8Count = diskRead.lossyUtf8Count;
+    rawDiskContent = typeof snapshot.content === 'string' ? snapshot.content : null;
+    lossyUtf8Count = snapshot.lossyUtf8Count;
+    computeHash = snapshot.computeHash;
   } catch {
     return null;
   }
@@ -108,12 +108,23 @@ async function readReloadCandidate(
     const { readNotebookReloadCandidate } = await import('./notebookDocumentExternalReload');
     return readNotebookReloadCandidate(tab, latestTab, rawDiskContent);
   }
+  const contentChanged = rawDiskContent !== latestTab.content;
+  const lossyChanged = lossyUtf8Count !== (latestTab.lossyUtf8Count ?? 0);
+  const needsHash =
+    forReload || (!contentChanged && !lossyChanged && typeof latestTab.diskHash === 'string');
+  let diskHash: string | undefined;
+  if (needsHash) {
+    try {
+      diskHash = await computeHash();
+    } catch {
+      return null;
+    }
+  }
   const hashChanged =
     typeof latestTab.diskHash === 'string' &&
     diskHash !== undefined &&
     diskHash !== latestTab.diskHash;
-  const lossyChanged = lossyUtf8Count !== (latestTab.lossyUtf8Count ?? 0);
-  if (rawDiskContent === latestTab.content && !hashChanged && !lossyChanged) return null;
+  if (!contentChanged && !hashChanged && !lossyChanged) return null;
   return {
     tabId,
     tabName: latestTab.name,
