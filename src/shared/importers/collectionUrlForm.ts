@@ -1,12 +1,16 @@
 import { encodeFormComponentValue } from '../formEncoding';
 
+// Match runtime `{{key}}` and Postman dynamic `{{$key}}` placeholders only so
+// crafted brace text like `{{a&admin=true}}` or `{{foo#frag}}` is encoded.
+const PRESERVED_VARIABLE_TOKEN_SOURCE = '\\{\\{[ \\t]*\\$?[A-Za-z0-9_.-]+[ \\t]*\\}\\}';
+
 /**
  * Percent-encode a form key or value while keeping `{{variable}}` tokens
  * literal so they remain resolvable in Lingua environments.
  */
 export function encodeFormComponentPreservingTokens(text: string): string {
   if (text.length === 0) return text;
-  const matcher = /\{\{[^{}]+\}\}/g;
+  const matcher = new RegExp(PRESERVED_VARIABLE_TOKEN_SOURCE, 'g');
   let out = '';
   let lastIndex = 0;
   for (const match of text.matchAll(matcher)) {
@@ -24,10 +28,10 @@ export function encodeFormComponentPreservingTokens(text: string): string {
 }
 
 function encodePathChunk(chunk: string): string {
-  // Match Postman's PATH encode set (C0 controls, space, "<>`#?{}, DEL, and
-  // non-ASCII) while keeping `/`, `%`, `:`, `@`, and sub-delims intact.
-  // `/u` keeps astral surrogate pairs whole.
-  return chunk.replace(/[ "<>`#?{}]|[^\x20-\x7E]/gu, (ch) => encodeURIComponent(ch));
+  // Encode C0 controls, space, "<>`#?{}\ (including backslash to prevent
+  // WHATWG URL path traversal), DEL, and non-ASCII while keeping `/`, `%`,
+  // `:`, `@`, and sub-delims intact. `/u` keeps astral surrogate pairs whole.
+  return chunk.replace(/[ "<>`#?{}\\]|[^\x20-\x7E]/gu, (ch) => encodeURIComponent(ch));
 }
 
 /**
@@ -40,7 +44,12 @@ export function encodePathValuePreservingTokens(
 ): string {
   if (text.length === 0) return text;
   const safe = text.replace(/\p{Surrogate}/gu, '\uFFFD');
-  const matcher = options?.preserveRedacted ? /\{\{[^{}]+\}\}|<redacted>/g : /\{\{[^{}]+\}\}/g;
+  const matcher = new RegExp(
+    options?.preserveRedacted
+      ? `${PRESERVED_VARIABLE_TOKEN_SOURCE}|<redacted>`
+      : PRESERVED_VARIABLE_TOKEN_SOURCE,
+    'g'
+  );
   let out = '';
   let lastIndex = 0;
   for (const match of safe.matchAll(matcher)) {
@@ -76,7 +85,9 @@ export function substitutePathVariables(
   const base = url.slice(0, baseEnd);
   const suffix = url.slice(baseEnd);
   const schemeEnd = base.indexOf('://');
-  const pathStart = schemeEnd !== -1 ? base.indexOf('/', schemeEnd + 3) : base.indexOf('/');
+  const hasLeadingScheme =
+    schemeEnd > 0 && /^[A-Za-z][A-Za-z0-9+.-]*$/.test(base.slice(0, schemeEnd));
+  const pathStart = hasLeadingScheme ? base.indexOf('/', schemeEnd + 3) : base.indexOf('/');
   if (pathStart === -1) return url;
 
   const prefix = base.slice(0, pathStart);

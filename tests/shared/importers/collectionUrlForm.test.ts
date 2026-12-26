@@ -35,6 +35,20 @@ describe('encodeFormComponentPreservingTokens', () => {
     expect(encodeFormComponentPreservingTokens('x\uD800{{v}}')).toBe('x%EF%BF%BD{{v}}');
     expect(encodeFormComponentPreservingTokens('')).toBe('');
   });
+
+  it('percent-encodes crafted brace strings that are not valid variable tokens', () => {
+    expect(encodeFormComponentPreservingTokens('{{ var_1.a-b }}')).toBe('{{ var_1.a-b }}');
+    expect(encodeFormComponentPreservingTokens('{{a&admin=true}}')).toBe(
+      '%7B%7Ba%26admin%3Dtrue%7D%7D'
+    );
+    expect(encodeFormComponentPreservingTokens('{{foo?admin=1}}')).toBe(
+      '%7B%7Bfoo%3Fadmin%3D1%7D%7D'
+    );
+    expect(encodeFormComponentPreservingTokens('{{foo#frag}}')).toBe('%7B%7Bfoo%23frag%7D%7D');
+    expect(encodeFormComponentPreservingTokens('{{foo/bar}}')).toBe('%7B%7Bfoo%2Fbar%7D%7D');
+    expect(encodeFormComponentPreservingTokens('{{foo bar}}')).toBe('%7B%7Bfoo%20bar%7D%7D');
+    expect(encodeFormComponentPreservingTokens('{{$}}')).toBe('%7B%7B%24%7D%7D');
+  });
 });
 
 describe('encodePathValuePreservingTokens', () => {
@@ -67,6 +81,24 @@ describe('encodePathValuePreservingTokens', () => {
         preserveRedacted: true,
       })
     ).toBe('pre/<redacted>/%3Cx%3E');
+  });
+
+  it('percent-encodes crafted brace strings in path values to prevent query or fragment injection', () => {
+    expect(encodePathValuePreservingTokens('{{ var_1.a-b }}/{{$guid}}')).toBe(
+      '{{ var_1.a-b }}/{{$guid}}'
+    );
+    expect(encodePathValuePreservingTokens('{{foo?admin=1}}')).toBe('%7B%7Bfoo%3Fadmin=1%7D%7D');
+    expect(encodePathValuePreservingTokens('{{foo#frag}}')).toBe('%7B%7Bfoo%23frag%7D%7D');
+    expect(encodePathValuePreservingTokens('{{foo bar}}')).toBe('%7B%7Bfoo%20bar%7D%7D');
+    expect(encodePathValuePreservingTokens('{{foo/bar}}')).toBe('%7B%7Bfoo/bar%7D%7D');
+  });
+
+  it('percent-encodes backslashes so WHATWG URL parsing cannot traverse path segments', () => {
+    const encoded = encodePathValuePreservingTokens('..\\admin');
+    expect(encoded).toBe('..%5Cadmin');
+    expect(new URL(`https://api.example.com/users/${encoded}/profile`).href).toBe(
+      'https://api.example.com/users/..%5Cadmin/profile'
+    );
   });
 });
 
@@ -108,5 +140,15 @@ describe('substitutePathVariables', () => {
         encodePathValuePreservingTokens(raw)
       )
     ).toBe('https://a.b/users/a%20b/:empty/:missing');
+  });
+
+  it('does not treat embedded :// in scheme-less URLs as a leading URL scheme', () => {
+    const vars = new Map([
+      ['tenant', 'acme'],
+      ['id', '42'],
+    ]);
+    expect(
+      substitutePathVariables('{{baseUrl}}/:tenant/proxy/https://target.example/v1/:id', vars)
+    ).toBe('{{baseUrl}}/acme/proxy/https://target.example/v1/42');
   });
 });

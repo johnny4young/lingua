@@ -106,20 +106,72 @@ function escapeRegexLiteral(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/** The text with every secret value (raw, percent-encoded, and `+`-space form-encoded) replaced in one pass. */
+const OPTIONAL_FORM_ENCODE_HEX: Readonly<Record<string, string>> = {
+  '!': '%21',
+  "'": '%27',
+  '(': '%28',
+  ')': '%29',
+  '*': '%2[Aa]',
+  '~': '%7[Ee]',
+};
+
+function caseInsensitivePercentHex(encoded: string): string {
+  return encoded.replace(/%[0-9A-F]{2}/g, (pct) =>
+    pct.replace(/[A-F]/g, (hex) => `[${hex}${hex.toLowerCase()}]`)
+  );
+}
+
+// Match encodeURIComponent, URLSearchParams, RFC 3986, and mixed-case %xx echoes
+// without case-folding literal characters outside percent escapes.
+function buildEncodedSecretCandidate(secret: string): { pattern: string; maxLength: number } {
+  const safe = secret.replace(/\p{Surrogate}/gu, '\uFFFD');
+  let pattern = '';
+  let maxLength = 0;
+  for (const ch of safe) {
+    if (ch === ' ') {
+      pattern += '(?:%20|\\+)';
+      maxLength += 3;
+      continue;
+    }
+    const optionalHex = OPTIONAL_FORM_ENCODE_HEX[ch];
+    if (optionalHex !== undefined) {
+      pattern += `(?:${escapeRegexLiteral(ch)}|${optionalHex})`;
+      maxLength += 3;
+      continue;
+    }
+    const encoded = encodeURIComponent(ch);
+    if (encoded === ch) {
+      pattern += escapeRegexLiteral(ch);
+      maxLength += ch.length;
+    } else {
+      pattern += caseInsensitivePercentHex(encoded);
+      maxLength += encoded.length;
+    }
+  }
+  return { pattern, maxLength };
+}
+
+/** The text with every secret value (raw, percent-encoded, and form-encoded) replaced in one pass. */
 export function maskSecretValuesInText(input: string, secretValues: readonly string[]): string {
   if (input.length === 0 || secretValues.length === 0) return input;
-  const candidateSet = new Set<string>();
+  const candidateLengths = new Map<string, number>();
+  const addCandidate = (pattern: string, maxLength: number): void => {
+    const existing = candidateLengths.get(pattern);
+    if (existing === undefined || maxLength > existing) {
+      candidateLengths.set(pattern, maxLength);
+    }
+  };
   for (const secret of secretValues) {
     if (secret.length === 0) continue;
-    candidateSet.add(secret);
-    const encoded = encodeFormComponentValue(secret);
-    candidateSet.add(encoded);
-    candidateSet.add(encoded.replace(/%20/g, '+'));
+    addCandidate(escapeRegexLiteral(secret), secret.length);
+    const encoded = buildEncodedSecretCandidate(secret);
+    addCandidate(encoded.pattern, encoded.maxLength);
   }
-  if (candidateSet.size === 0) return input;
-  const candidates = [...candidateSet].sort((a, b) => b.length - a.length);
-  const matcher = new RegExp(candidates.map(escapeRegexLiteral).join('|'), 'g');
+  if (candidateLengths.size === 0) return input;
+  const candidates = [...candidateLengths.entries()].sort(
+    (a, b) => b[1] - a[1] || b[0].length - a[0].length
+  );
+  const matcher = new RegExp(candidates.map(([pattern]) => pattern).join('|'), 'g');
   return input.replace(matcher, REDACTED_SENTINEL);
 }
 
@@ -421,23 +473,69 @@ export function interpolateString(
   });
 }
 
-/** A `{` that opens JSON rather than a `{{variable}}`, or an array of values. */
-const JSON_START = /^\s*(?:\{(?!\{)|\[\s*[[{"])/;
+function isJsonTemplateBody(content: string): boolean {
+  const trimmed = content.trim();
+  const isObject =
+    trimmed.startsWith('{') && !trimmed.startsWith('{{') && trimmed.endsWith('}');
+  const isArray = trimmed.startsWith('[') && trimmed.endsWith(']');
+  if (!isObject && !isArray) return false;
+
+  const tokenMatcher = /\{\{\s*\$?[A-Za-z0-9_.-]+\s*\}\}/y;
+  let normalized = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed.charAt(i);
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      normalized += ch;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      normalized += ch;
+      continue;
+    }
+    if (ch === '{' && trimmed.charAt(i + 1) === '{') {
+      tokenMatcher.lastIndex = i;
+      const match = tokenMatcher.exec(trimmed);
+      if (match) {
+        normalized += '0';
+        i += match[0].length - 1;
+        continue;
+      }
+    }
+    normalized += ch;
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(normalized);
+    return parsed !== null && typeof parsed === 'object';
+  } catch {
+    return false;
+  }
+}
 
 function interpolateFormBody(
   content: string,
   lookup: Map<string, string>
 ): string {
   if (content.length === 0) return content;
-  if (JSON_START.test(content)) {
+  if (isJsonTemplateBody(content)) {
     return interpolateString(content, lookup);
   }
   return content
     .split('&')
     .map((piece) => {
       if (
-        !JSON_START.test(piece) &&
-        piece.replace(/\{\{[^{}]*\}\}/g, '').includes('=')
+        !isJsonTemplateBody(piece) &&
+        piece.replace(variableTokenMatcher(), '').includes('=')
       ) {
         return interpolateString(piece, lookup, encodeFormComponentValue);
       }

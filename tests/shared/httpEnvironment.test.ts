@@ -21,6 +21,7 @@ import {
   looksSecretValue,
   maskSecretsForCapsule,
   maskSecretValuesInResponse,
+  maskSecretValuesInText,
   parseHttpEnvironment,
   splitVariableTokens,
   toExportableEnvironment,
@@ -812,6 +813,88 @@ describe('send-time form body encoding and single-pass secret scrubbing', () => 
     );
     expect(jsonAsFormReq.body?.content).toBe('{"n": {"ok":true}}');
 
+    const jsonStringAndValueReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/json',
+        body: {
+          kind: 'form',
+          content: '{"a":"{{v}}","b":{{obj}},"c":"escaped \\"{{v}}\\"","d":"slash\\\\"}',
+        },
+      }),
+      e
+    );
+    expect(jsonStringAndValueReq.body?.content).toBe(
+      '{"a":"x&y=z","b":{"ok":true},"c":"escaped \\"x&y=z\\"","d":"slash\\\\"}'
+    );
+
+    const jsonArrayAsFormReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/json',
+        body: { kind: 'form', content: '[{"k":"{{v}}"}]' },
+      }),
+      e
+    );
+    expect(jsonArrayAsFormReq.body?.content).toBe('[{"k":"x&y=z"}]');
+
+    // Form keys starting with `{` or `[[` are not valid JSON bodies and must still be form-encoded.
+    const braceKeyFormReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/token',
+        body: { kind: 'form', content: '{k}=1&secret={{secret}}' },
+      }),
+      e
+    );
+    expect(braceKeyFormReq.body?.content).toBe('{k}=1&secret=a%2Bb%26c%3Dd%20e%25');
+
+    const jsonPrefixSmuggleReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/token',
+        body: { kind: 'form', content: '{"a":1}&secret={{secret}}' },
+      }),
+      e
+    );
+    expect(jsonPrefixSmuggleReq.body?.content).toBe(
+      '{"a":1}&secret=a%2Bb%26c%3Dd%20e%25'
+    );
+
+    const nestedBracketKeyFormReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/token',
+        body: { kind: 'form', content: '[[0]]=1&secret={{secret}}' },
+      }),
+      e
+    );
+    expect(nestedBracketKeyFormReq.body?.content).toBe(
+      '[[0]]=1&secret=a%2Bb%26c%3Dd%20e%25'
+    );
+
+    const nestedBracketEndFormReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/token',
+        body: { kind: 'form', content: '[[0]]=1&secret={{secret}}]' },
+      }),
+      e
+    );
+    expect(nestedBracketEndFormReq.body?.content).toBe(
+      '[[0]]=1&secret=a%2Bb%26c%3Dd%20e%25]'
+    );
+
+    const braceSinglePairReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/token',
+        body: { kind: 'form', content: '{k}={{v}}' },
+      }),
+      e
+    );
+    expect(braceSinglePairReq.body?.content).toBe('{k}=x%26y%3Dz');
+
     // Non-form bodies are never percent-encoded.
     const jsonReq = interpolateRequest(
       req({
@@ -881,6 +964,30 @@ describe('send-time form body encoding and single-pass secret scrubbing', () => 
     // and `<` does not corrupt previously emitted `<redacted>` sentinels.
     expect(scrubbed.body).toBe(
       'raw=<redacted> pct=<redacted> plus=<redacted> overlap=<redacted> and <redacted> lt=<redacted>'
+    );
+  });
+
+  it('scrubs URLSearchParams, RFC 3986, and lowercase/mixed-case hex form echoes without case-folding literals', () => {
+    const uspEcho = new URLSearchParams({ secret: 'p@ss!word' }).toString();
+    expect(maskSecretValuesInText(uspEcho, ['p@ss!word'])).toBe('secret=<redacted>');
+
+    const specialSecret = "a !'()*~+b";
+    const uspFull = new URLSearchParams({ s: specialSecret }).toString();
+    expect(maskSecretValuesInText(uspFull, [specialSecret])).toBe('s=<redacted>');
+
+    const rfc3986Upper = 'a%20%21%27%28%29%2A~%2Bb';
+    const rfc3986Lower = 'a+%21%27%28%29%2a%7e%2bb';
+    const mixedHex = 'a%20%21%27%28%29%2A%7e%2Bb';
+    expect(
+      maskSecretValuesInText(
+        `u=${rfc3986Upper} l=${rfc3986Lower} m=${mixedHex}`,
+        [specialSecret]
+      )
+    ).toBe('u=<redacted> l=<redacted> m=<redacted>');
+
+    // Exact case is preserved for literal characters outside `%XX` hex digits.
+    expect(maskSecretValuesInText('Abc abc a%2Bb A%2Bb a%2bb', ['Abc', 'a+b'])).toBe(
+      '<redacted> abc <redacted> A%2Bb <redacted>'
     );
   });
 });
