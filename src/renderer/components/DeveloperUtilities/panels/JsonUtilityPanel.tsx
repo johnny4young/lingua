@@ -19,12 +19,13 @@ export function JsonUtilityPanel() {
   // Seed from a smart-pasted JSON snippet.
   usePendingUtilityInput('json', setInput);
   const analysis = useMemo(() => analyzeJson(input), [input]);
+  const displayOutput = analysis.formatted ?? analysis.minified ?? null;
 
-  // Register the formatted JSON as the panel's
-  // canonical output for Cmd+Shift+C / Cmd+Alt+R. Invalid in-progress
-  // edits surface null so the shortcut shows the empty-output toast
-  // instead of copying malformed JSON.
-  const registerOutput = useCallback(() => analysis.formatted ?? null, [analysis.formatted]);
+  // Register the formatted (or minified fallback when indentation is capped)
+  // JSON as the panel's canonical output for Cmd+Shift+C / Cmd+Alt+R.
+  // Invalid in-progress edits surface null so the shortcut shows the
+  // empty-output toast instead of copying malformed JSON.
+  const registerOutput = useCallback(() => displayOutput, [displayOutput]);
   useRegisterUtilityOutput(registerOutput);
 
   // Apply re-formats the input. For valid JSON the
@@ -55,6 +56,7 @@ export function JsonUtilityPanel() {
             <button
               type="button"
               className="button-secondary"
+              disabled={analysis.formatted === null}
               onClick={() => setInput(analysis.formatted ?? input)}
             >
               {t('utilities.tool.json.actions.pretty')}
@@ -83,7 +85,7 @@ export function JsonUtilityPanel() {
           <JsonSyntaxOutput
             ariaLabel={t('utilities.tool.json.viewerTitle')}
             testid="json-viewer-output"
-            value={analysis.formatted ?? ''}
+            value={displayOutput ?? ''}
             className="max-h-[34rem]"
           />
         )}

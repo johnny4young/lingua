@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  compareLosslessNumbers,
   formatJsonLossless,
   isJsonContainer,
   isJsonNumber,
@@ -165,6 +166,48 @@ describe('formatJsonLossless and minifyJsonLossless', () => {
     for (const invalid of ['{"a":1,}', "{'a':1}", '"unclosed', '01', 'NaN', '']) {
       expect(() => formatJsonLossless(invalid, 2), invalid).toThrow(SyntaxError);
       expect(() => minifyJsonLossless(invalid), invalid).toThrow(SyntaxError);
+    }
+  });
+});
+
+describe('compareLosslessNumbers', () => {
+  it('compares arbitrary decimals, signs, and huge/tiny exponents accurately in O(len)', () => {
+    expect(compareLosslessNumbers('1234567890123456789', '1234567890123456789.5')).toBe(-1);
+    expect(compareLosslessNumbers('9007199254740993', '9007199254740992.5')).toBe(1);
+    expect(compareLosslessNumbers('1.00000000000000001', '1')).toBe(1);
+    expect(compareLosslessNumbers('1e-400', '0')).toBe(1);
+    expect(compareLosslessNumbers('-1e-400', '0')).toBe(-1);
+    expect(compareLosslessNumbers('1e309', '1e310')).toBe(-1);
+    expect(compareLosslessNumbers('-1e310', '-1e309')).toBe(-1);
+    expect(compareLosslessNumbers('1234567890123456789', '+1234567890123456790')).toBe(-1);
+    expect(compareLosslessNumbers('-1234567890123456789.5', '-1234567890123456789')).toBe(-1);
+    expect(compareLosslessNumbers('-0', '0')).toBe(0);
+    expect(compareLosslessNumbers('-0.0e999999999999', '+0')).toBe(0);
+    expect(compareLosslessNumbers('1e999999999999', '1e999999999998')).toBe(1);
+    expect(compareLosslessNumbers('1e-999999999999', '0')).toBe(1);
+    expect(compareLosslessNumbers('9007199254740993.0', '9007199254740993')).toBe(0);
+    expect(compareLosslessNumbers('1e400', '1E+400')).toBe(0);
+    expect(compareLosslessNumbers('0.100000000000000005550', '0.10000000000000000555')).toBe(0);
+    expect(compareLosslessNumbers(' .5 ', '0.5')).toBe(0);
+    expect(compareLosslessNumbers('5.', '5')).toBe(0);
+  });
+
+  it('returns null for non-numeric inputs', () => {
+    for (const invalid of [
+      '',
+      '   ',
+      'abc',
+      'NaN',
+      'Infinity',
+      '-Infinity',
+      '1e',
+      '1e+',
+      '.',
+      '0x10',
+      '1_000',
+    ]) {
+      expect(compareLosslessNumbers(invalid, '1'), invalid).toBeNull();
+      expect(compareLosslessNumbers('1', invalid), invalid).toBeNull();
     }
   });
 });

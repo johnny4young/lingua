@@ -120,6 +120,7 @@ describe('HTTP workspace activation boundary', () => {
     );
     expect(staticSpecifiers(assertionsSource)).toEqual([
       './httpWorkspaceCaptures',
+      './losslessJson',
     ]);
     expect(assertionsSource).toContain("from './httpWorkspaceSchema'");
     expect(assertionsSource).not.toContain("from './httpWorkspace'");

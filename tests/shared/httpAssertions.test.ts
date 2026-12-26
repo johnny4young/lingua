@@ -143,6 +143,136 @@ describe('evaluateAssertion', () => {
       ).pass
     ).toBe(true);
   });
+
+  it('evaluates exact arbitrary-decimal <, >, equals, and not-equals without IEEE-754 loss', () => {
+    const res = response({
+      body: JSON.stringify({
+        strZip: '00123',
+      }).replace(
+        '}',
+        ',"big":1234567890123456789,"safePlusOne":9007199254740993,"safePlusOneDot":9007199254740993.0,"tiny":1.00000000000000001,"underflow":1e-400,"negUnderflow":-1e-400,"huge":1e309,"negHuge":-1e310,"negBig":-1234567890123456789.5,"negZero":-0,"overflow":1e400,"longFrac":0.100000000000000005550,"giant":1e999999999998}'
+      ),
+    });
+
+    expect(
+      evaluateAssertion(
+        res,
+        assertion({ source: 'body-json', path: 'big', comparator: 'less-than', expected: '1234567890123456789.5' })
+      ).pass
+    ).toBe(true);
+    expect(
+      evaluateAssertion(
+        res,
+        assertion({ source: 'body-json', path: 'safePlusOne', comparator: 'greater-than', expected: '9007199254740992.5' })
+      ).pass
+    ).toBe(true);
+    expect(
+      evaluateAssertion(
+        res,
+        assertion({ source: 'body-json', path: 'tiny', comparator: 'greater-than', expected: '1' })
+      ).pass
+    ).toBe(true);
+    expect(
+      evaluateAssertion(
+        res,
+        assertion({ source: 'body-json', path: 'underflow', comparator: 'greater-than', expected: '0' })
+      ).pass
+    ).toBe(true);
+    expect(
+      evaluateAssertion(
+        res,
+        assertion({ source: 'body-json', path: 'negUnderflow', comparator: 'less-than', expected: '0' })
+      ).pass
+    ).toBe(true);
+    expect(
+      evaluateAssertion(
+        res,
+        assertion({ source: 'body-json', path: 'huge', comparator: 'less-than', expected: '1e310' })
+      ).pass
+    ).toBe(true);
+    expect(
+      evaluateAssertion(
+        res,
+        assertion({ source: 'body-json', path: 'negHuge', comparator: 'less-than', expected: '-1e309' })
+      ).pass
+    ).toBe(true);
+    expect(
+      evaluateAssertion(
+        res,
+        assertion({ source: 'body-json', path: 'big', comparator: 'less-than', expected: '+1234567890123456790' })
+      ).pass
+    ).toBe(true);
+    expect(
+      evaluateAssertion(
+        res,
+        assertion({ source: 'body-json', path: 'negBig', comparator: 'less-than', expected: '-1234567890123456789' })
+      ).pass
+    ).toBe(true);
+    expect(
+      evaluateAssertion(
+        res,
+        assertion({ source: 'body-json', path: 'negZero', comparator: 'less-than', expected: '0' })
+      ).pass
+    ).toBe(false);
+    expect(
+      evaluateAssertion(
+        res,
+        assertion({ source: 'body-json', path: 'negZero', comparator: 'greater-than', expected: '0' })
+      ).pass
+    ).toBe(false);
+    expect(
+      evaluateAssertion(
+        res,
+        assertion({ source: 'body-json', path: 'giant', comparator: 'less-than', expected: '1e999999999999' })
+      ).pass
+    ).toBe(true);
+    expect(
+      evaluateAssertion(
+        res,
+        assertion({ source: 'body-json', path: 'big', comparator: 'less-than', expected: 'not-a-number' })
+      ).pass
+    ).toBe(false);
+    expect(
+      evaluateAssertion(
+        res,
+        assertion({ source: 'body-json', path: 'big', comparator: 'greater-than', expected: 'Infinity' })
+      ).pass
+    ).toBe(false);
+
+    // Precision-losing equivalent JSON number spellings match on equals / not-equals
+    expect(
+      evaluateAssertion(
+        res,
+        assertion({ source: 'body-json', path: 'safePlusOneDot', comparator: 'equals', expected: '9007199254740993' })
+      ).pass
+    ).toBe(true);
+    expect(
+      evaluateAssertion(
+        res,
+        assertion({ source: 'body-json', path: 'safePlusOneDot', comparator: 'not-equals', expected: '9007199254740993' })
+      ).pass
+    ).toBe(false);
+    expect(
+      evaluateAssertion(
+        res,
+        assertion({ source: 'body-json', path: 'overflow', comparator: 'equals', expected: '1E+400' })
+      ).pass
+    ).toBe(true);
+    expect(
+      evaluateAssertion(
+        res,
+        assertion({ source: 'body-json', path: 'longFrac', comparator: 'equals', expected: '0.10000000000000000555' })
+      ).pass
+    ).toBe(true);
+
+    // JSON strings keep exact text equality and are never coerced numerically
+    expect(
+      evaluateAssertion(
+        res,
+        assertion({ source: 'body-json', path: 'strZip', comparator: 'equals', expected: '123' })
+      ).pass
+    ).toBe(false);
+  });
 });
 
 describe('runAssertions', () => {

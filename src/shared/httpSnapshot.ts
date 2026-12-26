@@ -15,6 +15,7 @@ import {
 } from './httpWorkspaceSchema';
 import { looksSecret } from './httpEnvironment';
 import {
+  compareLosslessNumbers,
   isJsonContainer,
   isJsonPlainObject,
   jsonNumberText,
@@ -155,6 +156,11 @@ function diffJson(before: unknown, after: unknown, path: string, out: SnapshotCh
       else if (!inBefore) out.push({ kind: 'added', path: next, after: show(b) });
       else diffJson(a, b, next, out);
     }
+    return;
+  }
+  const beforeNum = jsonNumberText(before);
+  const afterNum = jsonNumberText(after);
+  if (beforeNum !== null && afterNum !== null && compareLosslessNumbers(beforeNum, afterNum) === 0) {
     return;
   }
   if (show(before) !== show(after)) out.push({ kind: 'changed', path: path || '$', before: show(before), after: show(after) });

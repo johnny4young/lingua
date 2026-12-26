@@ -105,6 +105,29 @@ describe('snapshot diff', () => {
     const spellingBase = takeSnapshot(response('{"whole":1.0,"sci":1e3}'), DEFAULT_SNAPSHOT_SCRUBBERS)!;
     expect(snapshotChanges(spellingBase, response('{"whole":1,"sci":1000}'))).toEqual([]);
 
+    const lossySpellingBase = takeSnapshot(
+      response('{"big":9007199254740993.0,"huge":1e400,"frac":0.100000000000000005550}'),
+      DEFAULT_SNAPSHOT_SCRUBBERS
+    )!;
+    expect(
+      snapshotChanges(
+        lossySpellingBase,
+        response('{"big":9007199254740993,"huge":1E+400,"frac":0.10000000000000000555}')
+      )
+    ).toEqual([]);
+    expect(
+      snapshotChanges(
+        lossySpellingBase,
+        response('{"big":9007199254740994,"huge":1E+400,"frac":0.10000000000000000555}')
+      )
+    ).toEqual([{ kind: 'changed', path: 'big', before: '9007199254740993.0', after: '9007199254740994' }]);
+    expect(
+      snapshotChanges(
+        lossySpellingBase,
+        response('{"big":"9007199254740993","huge":1E+400,"frac":0.10000000000000000555}')
+      )
+    ).toEqual([{ kind: 'changed', path: 'big', before: '9007199254740993.0', after: '"9007199254740993"' }]);
+
     const scrubbedBase = takeSnapshot(
       response('{"user_id":1234567890123456789,"ts":"2025-01-01T00:00:00Z"}'),
       DEFAULT_SNAPSHOT_SCRUBBERS

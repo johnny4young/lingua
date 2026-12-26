@@ -9,6 +9,7 @@ import {
 import type { HttpPipelineRunSnapshot, HttpPipelineV1 } from '../../../src/shared/httpPipeline';
 import { markSecretCaptures } from '../../../src/shared/httpPersistedSecrets';
 import { applyCaptureRules } from '../../../src/shared/httpWorkspaceCaptures';
+import { parseJsonLossless } from '../../../src/shared/losslessJson';
 import { createBlankHttpRequest, type HttpRequestV1, type HttpResponseV1 } from '../../../src/shared/httpWorkspaceSchema';
 
 function response(overrides: Partial<HttpResponseV1> = {}): HttpResponseV1 {
@@ -220,6 +221,59 @@ describe('readPipelineStep', () => {
     );
     expect(secretStep.report.captures).toEqual([{ variable: 'accessToken', from: 'body.token' }]);
     expect(secretStep.report.check?.received).toBe('••••••');
+  });
+
+  it('masks non-canonical numeric secrets inside objects and arrays and canonicalizes non-secret containers', () => {
+    const objectSecret = read(
+      request({
+        captures: [capture('c1', 'body-json', 'auth.token', 'accessToken')],
+        assertions: [
+          { id: 'a1', source: 'body-json', path: 'auth', comparator: 'not-exists', expected: '', enabled: true },
+        ],
+      }),
+      response({ body: '{"auth":{"token":1234567890e1}}' }),
+      new Set()
+    );
+    expect(objectSecret.report.check?.received).toBe('••••••');
+
+    const arraySecret = read(
+      request({
+        captures: [capture('c2', 'body-json', 'items[0].token', 'accessToken')],
+        assertions: [
+          { id: 'a2', source: 'body-json', path: 'items', comparator: 'not-exists', expected: '', enabled: true },
+        ],
+      }),
+      response({ body: '{"items":[{"token":1234567890e1}]}' }),
+      new Set()
+    );
+    expect(arraySecret.report.check?.received).toBe('••••••');
+
+    const sciSecretRule = capture('c3', 'body-json', 'auth.token', 'accessToken');
+    const sciSecret = readPipelineStep(
+      request({
+        captures: [sciSecretRule],
+        assertions: [
+          { id: 'a3', source: 'body-json', path: 'auth', comparator: 'not-exists', expected: '', enabled: true },
+        ],
+      }),
+      {
+        response: response({ body: '{"auth":{"token":1e6}}' }),
+        captures: [{ targetVariable: 'accessToken', value: '1000000', rule: sciSecretRule, secret: true }],
+      }
+    );
+    expect(sciSecret.report.check?.received).toBe('••••••');
+
+    const container = read(
+      request({
+        assertions: [
+          { id: 'a4', source: 'body-json', path: 'item', comparator: 'not-exists', expected: '', enabled: true },
+        ],
+      }),
+      response({ body: '{"item":{"price":10.50,"sci":1e3,"big":1234567890123456789}}' }),
+      new Set()
+    );
+    expect(container.report.check?.received).toBe('{"price":10.5,"sci":1000,"big":1234567890123456789}');
+    expect(literalText(parseJsonLossless('{"price":10.50,"sci":1e3}'))).toBe('{"price":10.5,"sci":1000}');
   });
 });
 

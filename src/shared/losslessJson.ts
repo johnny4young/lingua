@@ -45,11 +45,15 @@ interface NormalizedDecimal {
   readonly exp: bigint;
 }
 
+const DECIMAL_NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
 function normalizeDecimal(text: string): NormalizedDecimal {
   let negative = false;
   let body = text;
   if (body.startsWith('-')) {
     negative = true;
+    body = body.slice(1);
+  } else if (body.startsWith('+')) {
     body = body.slice(1);
   }
   const expIndex = body.search(/[eE]/);
@@ -72,6 +76,42 @@ function normalizeDecimal(text: string): NormalizedDecimal {
   const trailingZeros = BigInt(raw.length - 1 - end);
   const exp = BigInt(expPart) - BigInt(fracPart.length) + trailingZeros;
   return { negative, digits: raw.slice(start, end + 1), exp };
+}
+
+/**
+ * Exact arbitrary-precision comparison of two decimal strings without IEEE-754
+ * rounding or string expansion. Returns `-1`, `0`, or `1`, or `null` when
+ * either input is not a valid decimal number.
+ */
+export function compareLosslessNumbers(a: string, b: string): -1 | 0 | 1 | null {
+  const leftText = a.trim();
+  const rightText = b.trim();
+  if (!DECIMAL_NUMBER.test(leftText) || !DECIMAL_NUMBER.test(rightText)) return null;
+
+  const left = normalizeDecimal(leftText);
+  const right = normalizeDecimal(rightText);
+
+  const leftZero = left.digits === '';
+  const rightZero = right.digits === '';
+  if (leftZero && rightZero) return 0;
+  if (leftZero) return right.negative ? 1 : -1;
+  if (rightZero) return left.negative ? -1 : 1;
+
+  if (left.negative !== right.negative) {
+    return left.negative ? -1 : 1;
+  }
+
+  const leftMsdExp = left.exp + BigInt(left.digits.length - 1);
+  const rightMsdExp = right.exp + BigInt(right.digits.length - 1);
+
+  let magCmp: -1 | 0 | 1 = 0;
+  if (leftMsdExp !== rightMsdExp) {
+    magCmp = leftMsdExp < rightMsdExp ? -1 : 1;
+  } else if (left.digits !== right.digits) {
+    magCmp = left.digits < right.digits ? -1 : 1;
+  }
+
+  return left.negative ? (magCmp === 0 ? 0 : magCmp === 1 ? -1 : 1) : magCmp;
 }
 
 function hasNumericPrecisionLoss(source: string, num: number): boolean {
