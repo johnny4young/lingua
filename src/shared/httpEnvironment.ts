@@ -102,77 +102,211 @@ export function looksSecret(key: string): boolean {
   );
 }
 
-function escapeRegexLiteral(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-const OPTIONAL_FORM_ENCODE_HEX: Readonly<Record<string, string>> = {
-  '!': '%21',
-  "'": '%27',
-  '(': '%28',
-  ')': '%29',
-  '*': '%2[Aa]',
-  '~': '%7[Ee]',
-};
-
-function caseInsensitivePercentHex(encoded: string): string {
-  return encoded.replace(/%[0-9A-F]{2}/g, (pct) =>
-    pct.replace(/[A-F]/g, (hex) => `[${hex}${hex.toLowerCase()}]`)
+function isHexDigit(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 70) ||
+    (code >= 97 && code <= 102)
   );
 }
 
-// Match encodeURIComponent, URLSearchParams, RFC 3986, and mixed-case %xx echoes
-// without case-folding literal characters outside percent escapes.
-function buildEncodedSecretCandidate(secret: string): { pattern: string; maxLength: number } {
-  const safe = secret.replace(/\p{Surrogate}/gu, '\uFFFD');
-  let pattern = '';
-  let maxLength = 0;
-  for (const ch of safe) {
-    if (ch === ' ') {
-      pattern += '(?:%20|\\+)';
-      maxLength += 3;
-      continue;
-    }
-    const optionalHex = OPTIONAL_FORM_ENCODE_HEX[ch];
-    if (optionalHex !== undefined) {
-      pattern += `(?:${escapeRegexLiteral(ch)}|${optionalHex})`;
-      maxLength += 3;
-      continue;
-    }
-    const encoded = encodeURIComponent(ch);
-    if (encoded === ch) {
-      pattern += escapeRegexLiteral(ch);
-      maxLength += ch.length;
-    } else {
-      pattern += caseInsensitivePercentHex(encoded);
-      maxLength += encoded.length;
+function isLowerHexDigit(code: number): boolean {
+  return code >= 97 && code <= 102;
+}
+
+// Uppercase only hex digits inside valid %XX escapes (1:1 length) so indices match input.
+function uppercasePercentEscapes(input: string): string {
+  let firstChange = -1;
+  for (let i = 0; i + 2 < input.length; i += 1) {
+    if (input.charCodeAt(i) !== 37) continue;
+    const c1 = input.charCodeAt(i + 1);
+    const c2 = input.charCodeAt(i + 2);
+    if (isHexDigit(c1) && isHexDigit(c2)) {
+      if (isLowerHexDigit(c1) || isLowerHexDigit(c2)) {
+        firstChange = i;
+        break;
+      }
+      i += 2;
     }
   }
-  return { pattern, maxLength };
+  if (firstChange === -1) return input;
+
+  const chunks: string[] = [];
+  let cursor = 0;
+  for (let i = firstChange; i + 2 < input.length; i += 1) {
+    if (input.charCodeAt(i) !== 37) continue;
+    const c1 = input.charCodeAt(i + 1);
+    const c2 = input.charCodeAt(i + 2);
+    if (isHexDigit(c1) && isHexDigit(c2)) {
+      if (isLowerHexDigit(c1) || isLowerHexDigit(c2)) {
+        if (i > cursor) chunks.push(input.slice(cursor, i));
+        chunks.push(
+          '%',
+          String.fromCharCode(isLowerHexDigit(c1) ? c1 - 32 : c1),
+          String.fromCharCode(isLowerHexDigit(c2) ? c2 - 32 : c2)
+        );
+        cursor = i + 3;
+      }
+      i += 2;
+    }
+  }
+  if (cursor < input.length) chunks.push(input.slice(cursor));
+  return chunks.join('');
+}
+
+function encodeOptionalFormChars(
+  encoded: string,
+  encodeStar: boolean,
+  encodeTilde: boolean
+): string {
+  const chunks: string[] = [];
+  let last = 0;
+  for (let i = 0; i < encoded.length; i += 1) {
+    let replacement: string | undefined;
+    switch (encoded.charCodeAt(i)) {
+      case 33: // !
+        replacement = '%21';
+        break;
+      case 39: // '
+        replacement = '%27';
+        break;
+      case 40: // (
+        replacement = '%28';
+        break;
+      case 41: // )
+        replacement = '%29';
+        break;
+      case 42: // *
+        if (encodeStar) replacement = '%2A';
+        break;
+      case 126: // ~
+        if (encodeTilde) replacement = '%7E';
+        break;
+    }
+    if (replacement !== undefined) {
+      if (i > last) chunks.push(encoded.slice(last, i));
+      chunks.push(replacement);
+      last = i + 1;
+    }
+  }
+  if (last === 0) return encoded;
+  if (last < encoded.length) chunks.push(encoded.slice(last));
+  return chunks.join('');
+}
+
+// Verify a percent-normalized match so literal A-F characters never match lowercase %xx hex.
+function matchesEncodedAt(input: string, idx: number, candidate: string): boolean {
+  for (let j = 0; j < candidate.length; j += 1) {
+    const ic = input.charCodeAt(idx + j);
+    const cc = candidate.charCodeAt(j);
+    if (ic === cc) continue;
+    if (
+      ic - 32 === cc &&
+      ((j >= 1 && candidate.charCodeAt(j - 1) === 37) ||
+        (j >= 2 && candidate.charCodeAt(j - 2) === 37))
+    ) {
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+function collectCandidateSpans(
+  haystack: string,
+  candidate: string,
+  spans: Array<{ start: number; end: number }>,
+  verify?: (idx: number) => boolean
+): void {
+  let pos = 0;
+  while (pos <= haystack.length - candidate.length) {
+    const idx = haystack.indexOf(candidate, pos);
+    if (idx === -1) break;
+    if (!verify || verify(idx)) {
+      spans.push({ start: idx, end: idx + candidate.length });
+      pos = idx + candidate.length;
+    } else {
+      pos = idx + 1;
+    }
+  }
 }
 
 /** The text with every secret value (raw, percent-encoded, and form-encoded) replaced in one pass. */
 export function maskSecretValuesInText(input: string, secretValues: readonly string[]): string {
   if (input.length === 0 || secretValues.length === 0) return input;
-  const candidateLengths = new Map<string, number>();
-  const addCandidate = (pattern: string, maxLength: number): void => {
-    const existing = candidateLengths.get(pattern);
-    if (existing === undefined || maxLength > existing) {
-      candidateLengths.set(pattern, maxLength);
+  const rawCandidates = new Set<string>();
+  const percentCandidates = new Set<string>();
+  const addEncodedVariant = (variant: string): void => {
+    if (variant.length === 0) return;
+    if (variant.includes('%')) {
+      percentCandidates.add(variant);
+    } else {
+      rawCandidates.add(variant);
+    }
+    if (variant.includes('%20')) {
+      const plusVariant = variant.replaceAll('%20', '+');
+      if (plusVariant.includes('%')) {
+        percentCandidates.add(plusVariant);
+      } else {
+        rawCandidates.add(plusVariant);
+      }
     }
   };
+
   for (const secret of secretValues) {
     if (secret.length === 0) continue;
-    addCandidate(escapeRegexLiteral(secret), secret.length);
-    const encoded = buildEncodedSecretCandidate(secret);
-    addCandidate(encoded.pattern, encoded.maxLength);
+    rawCandidates.add(secret);
+    const base = encodeFormComponentValue(secret);
+    addEncodedVariant(base);
+    addEncodedVariant(encodeOptionalFormChars(base, false, true));
+    addEncodedVariant(encodeOptionalFormChars(base, true, false));
+    addEncodedVariant(encodeOptionalFormChars(base, true, true));
   }
-  if (candidateLengths.size === 0) return input;
-  const candidates = [...candidateLengths.entries()].sort(
-    (a, b) => b[1] - a[1] || b[0].length - a[0].length
-  );
-  const matcher = new RegExp(candidates.map(([pattern]) => pattern).join('|'), 'g');
-  return input.replace(matcher, REDACTED_SENTINEL);
+  if (rawCandidates.size === 0 && percentCandidates.size === 0) return input;
+
+  const spans: Array<{ start: number; end: number }> = [];
+  for (const candidate of rawCandidates) {
+    collectCandidateSpans(input, candidate, spans);
+  }
+  if (percentCandidates.size > 0 && input.includes('%')) {
+    const percentNormalized = uppercasePercentEscapes(input);
+    const verify = percentNormalized !== input;
+    for (const candidate of percentCandidates) {
+      collectCandidateSpans(
+        percentNormalized,
+        candidate,
+        spans,
+        verify ? (idx) => matchesEncodedAt(input, idx, candidate) : undefined
+      );
+    }
+  }
+  if (spans.length === 0) return input;
+
+  spans.sort((a, b) => a.start - b.start || b.end - a.end);
+  const first = spans[0];
+  if (!first) return input;
+
+  const out: string[] = [];
+  let cursor = 0;
+  let mergedStart = first.start;
+  let mergedEnd = first.end;
+  for (let i = 1; i < spans.length; i += 1) {
+    const span = spans[i];
+    if (!span) continue;
+    if (span.start < mergedEnd) {
+      if (span.end > mergedEnd) mergedEnd = span.end;
+    } else {
+      if (mergedStart > cursor) out.push(input.slice(cursor, mergedStart));
+      out.push(REDACTED_SENTINEL);
+      cursor = mergedEnd;
+      mergedStart = span.start;
+      mergedEnd = span.end;
+    }
+  }
+  if (mergedStart > cursor) out.push(input.slice(cursor, mergedStart));
+  out.push(REDACTED_SENTINEL);
+  if (mergedEnd < input.length) out.push(input.slice(mergedEnd));
+  return out.join('');
 }
 
 /** The keys of the environment's secret variables. */

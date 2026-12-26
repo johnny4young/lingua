@@ -976,18 +976,70 @@ describe('send-time form body encoding and single-pass secret scrubbing', () => 
     expect(maskSecretValuesInText(uspFull, [specialSecret])).toBe('s=<redacted>');
 
     const rfc3986Upper = 'a%20%21%27%28%29%2A~%2Bb';
+    const rfc3986Plus = 'a+%21%27%28%29%2A~%2Bb';
     const rfc3986Lower = 'a+%21%27%28%29%2a%7e%2bb';
     const mixedHex = 'a%20%21%27%28%29%2A%7e%2Bb';
+    const uspPct20 = 'a%20%21%27%28%29*%7E%2Bb';
+    const encodeUriPct20 = "a%20!'()*~%2Bb";
+    const encodeUriPlus = "a+!'()*~%2Bb";
     expect(
       maskSecretValuesInText(
-        `u=${rfc3986Upper} l=${rfc3986Lower} m=${mixedHex}`,
+        `u=${rfc3986Upper} rp=${rfc3986Plus} l=${rfc3986Lower} m=${mixedHex} up=${uspPct20} e1=${encodeUriPct20} e2=${encodeUriPlus}`,
         [specialSecret]
       )
-    ).toBe('u=<redacted> l=<redacted> m=<redacted>');
+    ).toBe('u=<redacted> rp=<redacted> l=<redacted> m=<redacted> up=<redacted> e1=<redacted> e2=<redacted>');
 
     // Exact case is preserved for literal characters outside `%XX` hex digits.
     expect(maskSecretValuesInText('Abc abc a%2Bb A%2Bb a%2bb', ['Abc', 'a+b'])).toBe(
       '<redacted> abc <redacted> A%2Bb <redacted>'
     );
+    expect(maskSecretValuesInText('x%ab x%2b%2b', ['AB', 'B+'])).toBe('x%ab x%2b%2b');
+
+    // Lone UTF-16 surrogates are scrubbed in raw and UTF-8 replacement-encoded forms without throwing.
+    const loneSurrogate = 'a\uD800b';
+    expect(
+      maskSecretValuesInText(`raw=${loneSurrogate} pct=a%EF%BF%BDb lower=a%ef%bf%bdb`, [
+        loneSurrogate,
+      ])
+    ).toBe('raw=<redacted> pct=<redacted> lower=<redacted>');
+  });
+
+  it('scrubs overlapping secrets without leaking trailing suffixes while preserving adjacent boundaries', () => {
+    const overlappingCases: ReadonlyArray<[string, readonly string[]]> = [
+      ['a!@b', ['a!', 'a!@b']],
+      ['pass!!@', ['pass!!', 'pass!!@']],
+      ['a+bc', ['a b', 'a+bc']],
+      ['a+b+c', ['a b', 'a+b+c']],
+      ['!!!x+y', ['!!!', '!!!x+y']],
+      ['foo*bar/', ['foo*bar', 'foo*bar/']],
+      ['foo~bar/', ['foo~bar', 'foo~bar/']],
+      ['(secret)/x', ['(secret)', '(secret)/x']],
+      ["'a'/b", ["'a'", "'a'/b"]],
+      ['a%21%40b', ['a!', 'a!@b']],
+      ['abcd', ['abc', 'bcd']],
+    ];
+    for (const [text, secrets] of overlappingCases) {
+      expect(maskSecretValuesInText(text, secrets)).toBe('<redacted>');
+      expect(maskSecretValuesInText(text, [...secrets].reverse())).toBe('<redacted>');
+    }
+
+    // Adjacent non-overlapping secrets stay distinct redacted tokens.
+    expect(maskSecretValuesInText('secret1secret2', ['secret1', 'secret2'])).toBe(
+      '<redacted><redacted>'
+    );
+  });
+
+  it('handles very long secrets with many form-encodable characters without RegExp compilation errors', () => {
+    const longSpaces = 'a '.repeat(5000) + 'z';
+    expect(maskSecretValuesInText(longSpaces, [longSpaces])).toBe('<redacted>');
+    expect(maskSecretValuesInText(encodeURIComponent(longSpaces), [longSpaces])).toBe('<redacted>');
+
+    const longOptional = 'a !()*~'.repeat(1000) + 'Z';
+    const nonMatchingHaystack = 'a !()*~'.repeat(2000);
+    expect(maskSecretValuesInText(nonMatchingHaystack, [longOptional])).toBe(nonMatchingHaystack);
+    expect(maskSecretValuesInText(longOptional, [longOptional])).toBe('<redacted>');
+    expect(
+      maskSecretValuesInText(new URLSearchParams({ s: longOptional }).toString(), [longOptional])
+    ).toBe('s=<redacted>');
   });
 });
