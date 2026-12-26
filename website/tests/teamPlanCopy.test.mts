@@ -259,7 +259,7 @@ test('static Markdown Team surfaces stay aligned with wrangler.toml and keep pre
 });
 
 test('modified Astro legal pages preserve spaces around inline tags under HTML compression', () => {
-  const inlineOpenAfterWord = /[A-Za-zÀ-ÿ0-9]\n[ \t]*<(a|strong|code|em)\b/u;
+  const inlineOpenAfterWord = /[A-Za-zÀ-ÿ0-9,;:]\n[ \t]*<(a|strong|code|em)\b/u;
   const inlineCloseBeforeWord = /<\/(a|strong|code|em)>\n[ \t]*[A-Za-zÀ-ÿ0-9]/u;
 
   for (const [sourceFile, distFile] of [
@@ -287,8 +287,8 @@ test('modified Astro legal pages preserve spaces around inline tags under HTML c
       const body = mainMatch ? mainMatch[1] : html;
       assert.doesNotMatch(
         body,
-        /[A-Za-zÀ-ÿ0-9]<(a|strong|code|em)\b/u,
-        `${distFile}: jammed word before inline tag in built HTML`
+        /[A-Za-zÀ-ÿ0-9,;:]<(a|strong|code|em)\b/u,
+        `${distFile}: jammed word or punctuation before inline tag in built HTML`
       );
       assert.doesNotMatch(
         body,
