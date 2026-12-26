@@ -13,8 +13,14 @@
  * never echoed into any error message.
  */
 
-import { isLocalAiEndpoint } from '../utils/loopbackHost';
+import { isLocalAiEndpoint, isLoopbackAiEndpoint } from '../utils/loopbackHost';
 import type { ChatMessage } from '../../shared/ai/explainError';
+import {
+  classifyModelInOllamaTags,
+  isOllamaCloudModelName,
+  isOllamaDefaultPort,
+  ollamaTagsUrlFor,
+} from '../../shared/ai/ollamaLocality';
 import { utf8ByteLength } from '../../shared/utf8';
 import { readAiResponseBody, AiResponseError, AI_RESPONSE_LIMITS } from './aiResponseBody';
 import { createProxyAiFetch } from './aiProxyFetch';
@@ -24,6 +30,8 @@ import { recordTrustEventBestEffort } from '../stores/trustEventStore';
 const DEFAULT_AI_TIMEOUT_MS = 60_000;
 /** Hard cap so a caller override can't disable the deadline. */
 const MAX_AI_TIMEOUT_MS = 5 * 60_000;
+/** Cap for the pre-send `/api/tags` locality verification on loopback servers. */
+const TAGS_CHECK_TIMEOUT_MS = 10_000;
 
 export interface AiProviderConfig {
   /** Full chat-completions URL, e.g. https://api.openai.com/v1/chat/completions. */
@@ -46,6 +54,10 @@ export type AiChatResult =
       readonly status?: number;
       /** Host of a server on this machine that never answered. */
       readonly localHost?: string;
+      /** Ollama cloud model refused on a loopback endpoint. */
+      readonly cloudModel?: string;
+      /** Model on a loopback server whose locality could not be verified. */
+      readonly unverifiedLocalModel?: string;
     };
 
 export interface AiChatRequest {
@@ -141,6 +153,12 @@ export async function runChatCompletion(
     return { ok: false, kind: 'config', message: 'No model configured.' };
   }
 
+  const local = isLocalAiEndpoint(normalizedConfig.endpoint);
+  const loopback = isLoopbackAiEndpoint(normalizedConfig.endpoint);
+  if (loopback && isOllamaCloudModelName(model)) {
+    return refusedCloudModel(model);
+  }
+
   const fetchImpl = options.fetchImpl ?? defaultFetch(normalizedConfig.endpoint);
   const controller = new AbortController();
   const timeoutMs = boundedTimeout(options.timeoutMs, DEFAULT_AI_TIMEOUT_MS);
@@ -157,10 +175,19 @@ export async function runChatCompletion(
     else options.signal.addEventListener('abort', onAbort, { once: true });
   }
 
-  const local = isLocalAiEndpoint(normalizedConfig.endpoint);
   let answered = false;
   try {
     if (controller.signal.aborted) throw new AiResponseError('cancelled');
+    if (loopback) {
+      const refusal = await verifyLoopbackModelLocality(
+        normalizedConfig.endpoint,
+        model,
+        normalizedConfig.apiKey,
+        fetchImpl,
+        controller.signal
+      );
+      if (refusal) return refusal;
+    }
     recordTrustEventBestEffort({
       feature: 'ai',
       action: 'sent',
@@ -169,6 +196,7 @@ export async function runChatCompletion(
     });
     const response = await fetchImpl(normalizedConfig.endpoint, {
       method: 'POST',
+      ...(loopback ? { redirect: 'error' as const } : {}),
       headers: {
         'Content-Type': 'application/json',
         ...(options.onChunk ? { Accept: 'text/event-stream' } : {}),
@@ -275,6 +303,118 @@ export async function runChatCompletion(
 /** Every literal occurrence of the key masked; a local server's empty key masks nothing. */
 function redactKey(text: string, apiKey: string): string {
   return apiKey ? text.split(apiKey).join('[redacted]') : text;
+}
+
+type AiChatFailure = Extract<AiChatResult, { ok: false }>;
+
+function refusedCloudModel(model: string): AiChatFailure {
+  return {
+    ok: false,
+    kind: 'config',
+    cloudModel: model,
+    message: `Refused Ollama cloud model "${model}" on a local endpoint.`,
+  };
+}
+
+function unverifiedLocalModel(model: string): AiChatFailure {
+  return {
+    ok: false,
+    kind: 'config',
+    unverifiedLocalModel: model,
+    message: `Could not verify that local model "${model}" runs on this machine.`,
+  };
+}
+
+/**
+ * Positive-verification guard for loopback endpoints. Queries `<origin>/api/tags`
+ * before any trust receipt or chat POST so renamed Ollama cloud aliases and
+ * unlisted models cannot silently egress through localhost.
+ */
+async function verifyLoopbackModelLocality(
+  endpoint: string,
+  model: string,
+  apiKey: string,
+  fetchImpl: typeof fetch,
+  signal: AbortSignal
+): Promise<AiChatFailure | null> {
+  const tagsUrl = ollamaTagsUrlFor(endpoint);
+  if (!tagsUrl) return unverifiedLocalModel(model);
+  const mustAnswer = isOllamaDefaultPort(endpoint);
+  const tagsController = new AbortController();
+  const onOuterAbort = (): void => tagsController.abort(signal.reason ?? 'cancelled');
+  if (signal.aborted) onOuterAbort();
+  else signal.addEventListener('abort', onOuterAbort, { once: true });
+  const tagsTimer = setTimeout(() => tagsController.abort('timeout'), TAGS_CHECK_TIMEOUT_MS);
+
+  try {
+    let tagsResponse: Response;
+    try {
+      tagsResponse = await fetchImpl(tagsUrl, {
+        method: 'GET',
+        cache: 'no-store',
+        redirect: 'manual',
+        ...(apiKey ? { headers: { Authorization: `Bearer ${apiKey}` } } : {}),
+        signal: tagsController.signal,
+      });
+    } catch (error) {
+      if (signal.aborted) throw error;
+      if (tagsController.signal.aborted) return unverifiedLocalModel(model);
+      if (mustAnswer) throw error;
+      return null;
+    }
+
+    if (
+      tagsResponse.type === 'opaqueredirect' ||
+      (tagsResponse.status >= 300 && tagsResponse.status < 400)
+    ) {
+      return unverifiedLocalModel(model);
+    }
+
+    if (tagsResponse.status === 401 || tagsResponse.status === 403) {
+      return {
+        ok: false,
+        kind: 'auth',
+        status: tagsResponse.status,
+        message: 'The AI endpoint rejected the API key.',
+      };
+    }
+    if (tagsResponse.status === 404 || tagsResponse.status === 405) {
+      return mustAnswer ? unverifiedLocalModel(model) : null;
+    }
+    if (tagsResponse.status !== 200) {
+      return unverifiedLocalModel(model);
+    }
+
+    let rawBody: string;
+    try {
+      rawBody = await readAiResponseBody(tagsResponse, tagsController.signal, keepDeadline);
+    } catch (error) {
+      if (signal.aborted) throw error;
+      if (tagsController.signal.aborted) return unverifiedLocalModel(model);
+      if (error instanceof AiResponseError && error.kind === 'limit') {
+        return unverifiedLocalModel(model);
+      }
+      if (mustAnswer) throw error;
+      return unverifiedLocalModel(model);
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawBody);
+    } catch {
+      return mustAnswer ? unverifiedLocalModel(model) : null;
+    }
+
+    const locality = classifyModelInOllamaTags(model, parsed);
+    if (locality === 'local') return null;
+    if (locality === 'remote') return refusedCloudModel(model);
+    if (locality === 'unlisted') return unverifiedLocalModel(model);
+    return mustAnswer ? unverifiedLocalModel(model) : null;
+  } finally {
+    clearTimeout(tagsTimer);
+    tagsController.abort('finished');
+    signal.removeEventListener('abort', onOuterAbort);
+  }
 }
 
 function defaultFetch(endpoint: string): typeof fetch {

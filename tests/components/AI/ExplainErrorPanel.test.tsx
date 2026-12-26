@@ -83,6 +83,27 @@ describe('anchored explain panel', () => {
     expect(screen.getByTestId('ai-explain-mode-remote')).toHaveProperty('disabled', false);
   });
 
+  it('explains why an Ollama cloud model on loopback is blocked and hides the local-only caption', () => {
+    act(() => {
+      useAiConfigStore.getState().setMode('local');
+      useAiConfigStore.getState().setModel('gemma4:cloud');
+    });
+    const { unmount } = render(<ExplainErrorPanel target={target} runChatCompletionImpl={answer('x')} />);
+    expect(screen.getByTestId('ai-explain-unconfigured').textContent).toContain('Ollama cloud');
+    expect(screen.queryByTestId('ai-explain-mode-caption')).toBeNull();
+    unmount();
+
+    act(() => {
+      useAiConfigStore.getState().setMode('remote');
+      useAiConfigStore.getState().setEndpoint('http://localhost:11434/v1/chat/completions');
+      useAiConfigStore.getState().setApiKey('sk-test');
+      useAiConfigStore.getState().setModel('gemma4:cloud');
+    });
+    render(<ExplainErrorPanel target={target} runChatCompletionImpl={answer('x')} />);
+    expect(screen.getByTestId('ai-explain-unconfigured').textContent).toContain('Ollama cloud');
+    expect(screen.queryByTestId('ai-explain-mode-caption')).toBeNull();
+  });
+
   it('retries a failed first attempt from a preview of the current code', async () => {
     const edited = "const user = { name: 'Ada' };\nconst name = user.name;";
     const impl = vi.fn()

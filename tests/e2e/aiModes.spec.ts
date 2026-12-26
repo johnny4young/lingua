@@ -53,8 +53,19 @@ for (const language of ['en', 'es'] as const) {
     );
     await page.route(REMOTE, (route) => answerChat(route, 'Remote: user is null.', remoteAuth));
     await page.route(`${LOCAL_ORIGIN}/v1/chat/completions`, (route) => answerChat(route, 'Local: user is null.', localAuth));
-    await page.route(`${LOCAL_ORIGIN}/v1/models`, (route) =>
-      route.fulfill({ status: 200, contentType: 'application/json', headers: CORS, body: JSON.stringify({ data: [{ id: 'qwen-fixture' }] }) })
+    await page.route(`${LOCAL_ORIGIN}/api/tags`, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: CORS,
+        body: JSON.stringify({
+          models: [
+            { name: 'qwen-fixture', model: 'qwen-fixture' },
+            { name: 'gemma4:cloud', model: 'gemma4:cloud', remote_host: 'https://ollama.com:443' },
+            { name: 'my-alias:latest', model: 'my-alias:latest', remote_host: 'https://ollama.com:443' },
+          ],
+        }),
+      })
     );
     await gotoApp(page);
 
@@ -67,6 +78,8 @@ for (const language of ['en', 'es'] as const) {
     await expect(page.getByTestId('ai-settings-key')).toHaveCount(0);
     await expect(page.getByTestId('ai-settings-secret-storage')).toHaveCount(0);
     await page.getByTestId('ai-settings-detect').click();
+    await expect(page.getByTestId('ai-settings-detect-model')).toHaveCount(1);
+    await expect(page.getByTestId('ai-settings-detect-cloud-skipped')).toBeVisible();
     await page.getByTestId('ai-settings-detect-model').filter({ hasText: 'qwen-fixture' }).click();
     await expect(page.getByTestId('ai-settings-endpoint')).toHaveValue(`${LOCAL_ORIGIN}/v1/chat/completions`);
     await expect(page.getByTestId('ai-settings-model')).toHaveValue('qwen-fixture');

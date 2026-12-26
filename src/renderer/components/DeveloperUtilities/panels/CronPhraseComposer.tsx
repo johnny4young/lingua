@@ -23,6 +23,7 @@ import { parseCronExpression } from '../../../utils/cronParser';
 import { runChatCompletion } from '../../../runtime/aiClient';
 import { aiFailureMessage } from '../../../runtime/aiFailureMessage';
 import { isAiConfigured, useAiConfigStore } from '../../../stores/aiConfigStore';
+import { unconfiguredAiKey } from '../../AI/aiSetupCopy';
 import { useEntitlement } from '../../../hooks/useEntitlement';
 import { emitCommand } from '../../../stores/commandBus';
 
@@ -283,7 +284,7 @@ export function CronPhraseComposer({ onExpression }: CronPhraseComposerProps) {
           ) : !configured ? (
             <div className="grid gap-1.5" data-testid="cron-phrase-ai-unconfigured">
               <p className="text-caption text-muted">
-                {t('utilities.tool.cron.phrase.ai.unconfigured')}
+                {t(unconfiguredAiKey(endpoint, model, 'utilities.tool.cron.phrase.ai.unconfigured'))}
               </p>
               <p className="text-caption text-muted">
                 {t('utilities.tool.cron.phrase.ai.suggestion')}

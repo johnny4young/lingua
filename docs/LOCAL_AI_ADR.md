@@ -147,6 +147,22 @@ Local profile, any other host becomes My endpoint with its key.
 - **Keys.** A server on this machine needs no key and gets no
   `Authorization` header. On desktop the key goes to main inside the request
   headers for that one run; main strips it on a cross-origin redirect.
+- **Ollama cloud loopback guard.** Ollama can proxy hosted cloud models
+  (`:cloud`, `*-cloud`, and renamed local aliases with `remote_host` or
+  `remote_model`) behind `http://localhost:11434`. Before sending or recording
+  a trust event on any loopback endpoint (`localhost`, `127.0.0.1`, or `[::1]`),
+  `runChatCompletion` rejects `:cloud` / `*-cloud` model names synchronously
+  and positively verifies the model against `GET <origin>/api/tags`
+  (`cache: 'no-store'`, `redirect: 'manual'` failing closed on redirects, 10 s
+  cap, 2 MiB body cap), and forbids redirects (`redirect: 'error'`) on the
+  subsequent loopback chat `POST`. Aliased remote entries and models unlisted in
+  a valid `/api/tags` response are refused fail-closed on any loopback port, as
+  are `5xx`, oversized responses, and tags-check timeouts; port `11434` also
+  fails closed on `404`/`405` or non-Ollama JSON, while non-`11434` loopback
+  servers (LM Studio, llama.cpp) that do not serve `/api/tags` continue to
+  work. **Detect local AI (Ollama)** queries `/api/tags` directly and hides
+  cloud models. To intentionally use Ollama Cloud, configure an explicit HTTPS
+  endpoint and API key under **My endpoint**.
 - **Web loopback trade-off.** Allowing loopback lets page code reach other
   services on this machine too; they answer only when their CORS allows the
   Lingua origin. Any port is allowed because each server picks its own.

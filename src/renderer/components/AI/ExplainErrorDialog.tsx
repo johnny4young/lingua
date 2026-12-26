@@ -33,6 +33,7 @@ import { useAiConfigStore, isAiConfigured } from '../../stores/aiConfigStore';
 import { useEntitlement } from '../../hooks/useEntitlement';
 import { diffLines } from '../../utils/diff';
 import { ApplyDiff, ExplainExchanges } from './ExplainConversationParts';
+import { unconfiguredAiKey } from './aiSetupCopy';
 import { useExplainConversation } from './useExplainConversation';
 
 export interface ExplainErrorDialogProps {
@@ -141,7 +142,7 @@ export function ExplainErrorDialog({
             </p>
           ) : !configured ? (
             <p data-testid="ai-explain-unconfigured" className="text-fg-muted">
-              {t('ai.explain.unconfigured')}
+              {t(unconfiguredAiKey(endpoint, model, 'ai.explain.unconfigured'))}
             </p>
           ) : phase.kind === 'preview' ? (
             <div className="space-y-2">

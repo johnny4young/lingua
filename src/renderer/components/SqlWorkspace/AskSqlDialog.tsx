@@ -34,6 +34,7 @@ import { aiFailureMessage } from '../../runtime/aiFailureMessage';
 import { useAiConfigStore, isAiConfigured } from '../../stores/aiConfigStore';
 import { useEntitlement } from '../../hooks/useEntitlement';
 import { ExplainErrorAnswer } from '../AI/ExplainErrorAnswer';
+import { unconfiguredAiKey } from '../AI/aiSetupCopy';
 import { firstCodeBlock } from '../AI/answerCode';
 
 export interface AskSqlDialogProps {
@@ -179,7 +180,7 @@ export function AskSqlDialog({
             </p>
           ) : !configured ? (
             <p data-testid="ask-sql-unconfigured" className="text-fg-muted">
-              {t('ai.explain.unconfigured')}
+              {t(unconfiguredAiKey(endpoint, model, 'ai.explain.unconfigured'))}
             </p>
           ) : phase.kind === 'ask' ? (
             <div className="space-y-2">

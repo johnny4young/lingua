@@ -117,6 +117,7 @@
   "settings.privacy.aiSource.hint": "Where Explain this error, Explain this code and Ask SQL send their prompt. Lingua ships no default key or endpoint and sends nothing without an explicit Send.",
   "settings.privacy.aiSource.notSet": "Not configured",
   "settings.privacy.aiSource.local": "Local · {{model}}",
+  "settings.privacy.aiSource.localCloudBlocked": "Blocked · {{model}} (Ollama cloud)",
   "settings.privacy.aiSource.remote": "Endpoint · {{host}}",
   "settings.privacy.aiSource.open": "Open Account › AI assistance",
   "settings.privacy.sensitiveHeaders.description": "Header names listed here are redacted in HTTP workspace history and on exported capsules. Baseline names always apply.",

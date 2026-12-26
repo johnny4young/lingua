@@ -161,9 +161,16 @@ describe('runChatCompletion transport choice', () => {
   it('sends a remote endpoint through the desktop proxy and reaches a local server directly', async () => {
     const fake = fakeBridge();
     Object.defineProperty(window, 'lingua', { value: { http: fake.bridge }, configurable: true });
-    const directFetch = vi.fn(async () =>
-      new Response('{"choices":[{"message":{"content":"local"}}]}', { headers: { 'content-type': 'application/json' } })
-    );
+    const directFetch = vi.fn(async (url: RequestInfo | URL) => {
+      if (String(url).endsWith('/api/tags')) {
+        return new Response(JSON.stringify({ models: [{ name: 'qwen:latest', model: 'qwen:latest' }] }), {
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response('{"choices":[{"message":{"content":"local"}}]}', {
+        headers: { 'content-type': 'application/json' },
+      });
+    });
     vi.stubGlobal('fetch', directFetch);
 
     const remote = runChatCompletion(request, config);
@@ -174,7 +181,7 @@ describe('runChatCompletion transport choice', () => {
 
     const local = await runChatCompletion(request, { endpoint: 'http://localhost:11434/v1/chat/completions', apiKey: '', model: 'qwen' });
     expect(local).toMatchObject({ ok: true, content: 'local' });
-    expect(directFetch).toHaveBeenCalledTimes(1);
+    expect(directFetch).toHaveBeenCalledTimes(2);
     expect(fake.calls).toHaveLength(1);
   });
 });

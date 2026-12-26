@@ -121,6 +121,20 @@ describe('CronPhraseComposer', () => {
     });
   });
 
+  it('explains why an Ollama cloud model on loopback is blocked instead of generic unconfigured copy', () => {
+    useAiConfigStore.setState({
+      endpoint: 'http://localhost:11434/v1/chat/completions',
+      apiKey: '',
+      model: 'gemma4:cloud',
+    });
+    render(<CronPhraseComposer onExpression={vi.fn()} />);
+    generate('deploy the flux capacitor');
+
+    const card = screen.getByTestId('cron-phrase-ai-unconfigured');
+    expect(card.textContent).toContain('Ollama cloud');
+    expect(screen.queryByTestId('cron-phrase-ai-run')).toBeNull();
+  });
+
   it('applies an AI answer only after the cron parser validates it', async () => {
     configureAi(true);
     runChatCompletion.mockResolvedValueOnce({ ok: true, content: '30 7 * * 2' });
