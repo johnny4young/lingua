@@ -1,7 +1,7 @@
 /** Postgres through `pg` and `pg-cursor`: rows stream in pages from a server-side portal. */
 
 import type { Duplex } from 'node:stream';
-import { readFileSync } from 'node:fs';
+import { buildStandardTlsOptions } from './tls';
 import type { ConnectionOptions } from 'node:tls';
 import pg from 'pg';
 import Cursor from 'pg-cursor';
@@ -24,15 +24,10 @@ const columnType = (field: FieldDef) => postgresColumnType(field.dataTypeID, fie
 function pgSsl(config: HostSessionConfig): ConnectionOptions | false {
   const ssl = config.ssl ?? { mode: 'verify-full' as const };
   if (ssl.mode === 'disable') return false;
-  const files: ConnectionOptions = {
-    ...(ssl.caPath ? { ca: readFileSync(ssl.caPath) } : {}),
-    ...(ssl.certPath ? { cert: readFileSync(ssl.certPath) } : {}),
-    ...(ssl.keyPath ? { key: readFileSync(ssl.keyPath) } : {}),
-    ...(config.servername ? { servername: config.servername } : {}),
-  };
-  if (ssl.mode === 'prefer' || ssl.mode === 'require') return { ...files, rejectUnauthorized: false };
-  // verify-ca checks the chain only; verify-full also checks the name.
-  return ssl.mode === 'verify-ca' ? { ...files, rejectUnauthorized: true, checkServerIdentity: () => undefined } : { ...files, rejectUnauthorized: true };
+  return buildStandardTlsOptions(
+    ssl,
+    config.servername ? { servername: config.servername } : {}
+  );
 }
 
 function clientConfig(config: HostSessionConfig, ssl: ConnectionOptions | false, connect?: () => Duplex): pg.ClientConfig {

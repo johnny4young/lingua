@@ -6,7 +6,7 @@ import userEvent from '@testing-library/user-event';
 import i18next from 'i18next';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initI18n } from '../../../src/renderer/i18n';
-import { SqlWorkspacePanel } from '../../../src/renderer/components/SqlWorkspace';
+import { SqlWorkspacePanel } from '../../../src/renderer/components/SqlWorkspace/SqlWorkspacePanel';
 import { SqlQueryEditor } from '../../../src/renderer/components/SqlWorkspace/SqlQueryEditor';
 import { AskSqlButton } from '../../../src/renderer/components/SqlWorkspace/AskSqlButton';
 import { resetSqlRunStateForTests } from '../../../src/renderer/hooks/useSqlRunner';

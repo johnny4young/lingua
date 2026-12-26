@@ -2,7 +2,7 @@ import type { PropsWithChildren } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { HttpWorkspacePanel } from '../../../src/renderer/components/HttpWorkspace';
+import { HttpWorkspacePanel } from '../../../src/renderer/components/HttpWorkspace/HttpWorkspacePanel';
 import { _resetHttpRunStateForTests } from '../../../src/renderer/components/HttpWorkspace/httpWorkspaceRunner';
 import { useExecutionHistoryStore } from '../../../src/renderer/stores/executionHistoryStore';
 import {

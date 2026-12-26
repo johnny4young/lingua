@@ -159,17 +159,29 @@ function capitalize(word: string): string {
   return first + rest;
 }
 
-export function toCamel(input: string): string {
-  const words = toWords(input);
+function camelFromWords(words: readonly string[]): string {
   if (words.length === 0) return '';
   const [head, ...rest] = words;
   return [head ?? '', ...rest.map(capitalize)].join('');
 }
 
-export function toPascal(input: string): string {
-  const words = toWords(input);
+function pascalFromWords(words: readonly string[]): string {
   if (words.length === 0) return '';
   return words.map(capitalize).join('');
+}
+
+function sentenceFromWords(words: readonly string[]): string {
+  if (words.length === 0) return '';
+  const [head, ...rest] = words;
+  return [capitalize(head ?? ''), ...rest].join(' ');
+}
+
+export function toCamel(input: string): string {
+  return camelFromWords(toWords(input));
+}
+
+export function toPascal(input: string): string {
+  return pascalFromWords(toWords(input));
 }
 
 export function toSnake(input: string): string {
@@ -187,10 +199,7 @@ export function toConstant(input: string): string {
 }
 
 export function toSentence(input: string): string {
-  const words = toWords(input);
-  if (words.length === 0) return '';
-  const [head, ...rest] = words;
-  return [capitalize(head ?? ''), ...rest].join(' ');
+  return sentenceFromWords(toWords(input));
 }
 
 export function toTitle(input: string): string {
@@ -198,17 +207,17 @@ export function toTitle(input: string): string {
 }
 
 /**
- * Emit every supported casing at once. Handy for panel rendering where
- * each output cell shares the same token pass.
+ * Emit every supported casing from a single tokenization pass.
  */
 export function formatAllCases(input: string): CaseOutputs {
+  const words = toWords(input);
   return {
-    camel: toCamel(input),
-    pascal: toPascal(input),
-    snake: toSnake(input),
-    kebab: toKebab(input),
-    constant: toConstant(input),
-    sentence: toSentence(input),
-    title: toTitle(input),
+    camel: camelFromWords(words),
+    pascal: pascalFromWords(words),
+    snake: words.join('_'),
+    kebab: words.join('-'),
+    constant: words.map((word) => word.toLocaleUpperCase()).join('_'),
+    sentence: sentenceFromWords(words),
+    title: words.map(capitalize).join(' '),
   };
 }

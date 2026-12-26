@@ -6,7 +6,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { buildStandardTlsOptions } from './tls';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
@@ -78,14 +78,7 @@ interface Endpoint {
 
 function tlsOptions(config: HostSessionConfig): tls.ConnectionOptions {
   const ssl = config.ssl ?? { mode: 'verify-full' as const };
-  const files: tls.ConnectionOptions = {
-    ...(ssl.caPath ? { ca: readFileSync(ssl.caPath) } : {}),
-    ...(ssl.certPath ? { cert: readFileSync(ssl.certPath) } : {}),
-    ...(ssl.keyPath ? { key: readFileSync(ssl.keyPath) } : {}),
-  };
-  if (ssl.mode === 'prefer' || ssl.mode === 'require') return { ...files, rejectUnauthorized: false };
-  // verify-ca checks the chain only; verify-full also checks the name.
-  return ssl.mode === 'verify-ca' ? { ...files, rejectUnauthorized: true, checkServerIdentity: () => undefined } : { ...files, rejectUnauthorized: true };
+  return buildStandardTlsOptions(ssl);
 }
 
 /** An agent whose sockets go to the pinned address or through the tunnel, wrapped in TLS when `secure`. */

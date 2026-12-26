@@ -5,7 +5,7 @@
  */
 
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
+import { readTlsKeyMaterial } from './tls';
 import net from 'node:net';
 import type { Duplex } from 'node:stream';
 import type { Connection, ConnectionConfiguration, Request } from 'tedious';
@@ -79,11 +79,7 @@ type Tls = Pick<NonNullable<ConnectionConfiguration['options']>, 'encrypt' | 'tr
 function sqlServerTls(config: HostSessionConfig): Tls {
   const ssl = config.ssl ?? { mode: 'verify-full' as const };
   if (ssl.mode === 'disable') return { encrypt: false, trustServerCertificate: true };
-  const files = {
-    ...(ssl.caPath ? { ca: readFileSync(ssl.caPath) } : {}),
-    ...(ssl.certPath ? { cert: readFileSync(ssl.certPath) } : {}),
-    ...(ssl.keyPath ? { key: readFileSync(ssl.keyPath) } : {}),
-  };
+  const files = readTlsKeyMaterial(ssl);
   const verify = ssl.mode === 'verify-ca' || ssl.mode === 'verify-full';
   return { encrypt: true, trustServerCertificate: !verify, cryptoCredentialsDetails: files };
 }
