@@ -1362,6 +1362,61 @@ describe('session reset on owner reload and concurrency races', () => {
     expect(await svc.consumeSessionResetNotice(2)).toBeNull();
   });
 
+  it('ignores a pre-reload run settling after owner 2 reloads so establishedOwners is not poisoned', async () => {
+    const sent: Array<{ type: string; connectionId?: string; scope?: string }> = [];
+    let rejectOld!: (err: unknown) => void;
+    let rejectNew!: (err: unknown) => void;
+    const { svc } = service(body => {
+      sent.push({
+        type: String(body.type),
+        ...(typeof body.connectionId === 'string' ? { connectionId: body.connectionId } : {}),
+        ...(typeof body.scope === 'string' ? { scope: body.scope } : {}),
+      });
+      if (body.type === 'execute') {
+        if (body.runId === '2:r2Old') {
+          return new Promise((_, reject) => {
+            rejectOld = reject;
+          });
+        }
+        if (body.runId === '2:r2New') {
+          return new Promise((_, reject) => {
+            rejectNew = reject;
+          });
+        }
+        return emptyRows('h1:1');
+      }
+      if (body.type === 'disconnect') return { disconnected: true, inTransaction: true };
+      return {};
+    });
+
+    const saved = await svc.save({ ...pg, passwordMode: 'none' }, undefined, undefined);
+    if (!saved.ok) throw new Error('save failed');
+
+    await svc.execute(1, 'r1', saved.connection.id, 'BEGIN', { timeoutMs: 1_000 });
+    const r2Old = svc.execute(2, 'r2Old', saved.connection.id, 'SELECT 1', { timeoutMs: 5_000 });
+    await vi.waitFor(() => expect(rejectOld).toBeTypeOf('function'));
+
+    // Owner 2 reloads while owner 1 keeps the shared session alive.
+    svc.releaseOwner(2);
+
+    // Reloaded owner 2 starts a speculative run on the same session before r2Old settles.
+    const r2New = svc.execute(2, 'r2New', saved.connection.id, 'SELECT 2', { timeoutMs: 5_000 });
+    await vi.waitFor(() => expect(rejectNew).toBeTypeOf('function'));
+
+    // Pre-reload r2Old settles with a non-notSent cancel error; must NOT poison establishedOwners for reloaded owner 2.
+    rejectOld(new HostError('HOST_OPERATION_REJECTED', 'Query cancelled'));
+    await r2Old;
+
+    sent.length = 0;
+    svc.releaseOwner(1);
+    expect(sent).toEqual([]);
+
+    // Reloaded owner 2's speculative run fails unsent -> must disconnect the established session.
+    rejectNew(new HostError('HOST_CALL_ABORTED', 'aborted before send'));
+    expect(await r2New).toMatchObject({ status: 'cancelled' });
+    expect(sent).toContainEqual({ type: 'disconnect', connectionId: saved.connection.id, scope: 'session' });
+  });
+
   it('delivers the rolledBack notice to reload #2 rather than dead reload #1 during a fast double reload', async () => {
     let resolveDisconnect!: (value: unknown) => void;
     const { svc } = service(body => {

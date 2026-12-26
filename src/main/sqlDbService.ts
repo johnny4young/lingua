@@ -730,6 +730,7 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
       let releasedEarly = false;
       let registeredSessionId: string | undefined;
       let registeredMeta: SessionMeta | undefined;
+      let ownerGenAtRegister = 0;
       try {
         entry = await connection(connectionId);
         if (abort.signal.aborted) {
@@ -784,6 +785,7 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
             sessionOwners.set(sessionId, owners);
           }
           owners.add(owner);
+          ownerGenAtRegister = ownerConsumeGen.get(owner) ?? 0;
           registeredMeta = sessionMeta.get(sessionId);
           if (!registeredMeta) {
             registeredMeta = {
@@ -848,7 +850,7 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
             }
             registeredMeta.token = result.sessionToken;
           }
-          if (sessionOwners.get(sessionId)?.has(owner)) {
+          if ((ownerConsumeGen.get(owner) ?? 0) === ownerGenAtRegister && sessionOwners.get(sessionId)?.has(owner)) {
             registeredMeta.establishedOwners.add(owner);
           }
         }
@@ -892,12 +894,13 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
           Boolean(sshFix) ||
           isPasswordFailure;
         if (registeredSessionId && registeredMeta && sessionMeta.get(registeredSessionId) === registeredMeta) {
+          const sameOwnerEpoch = (ownerConsumeGen.get(owner) ?? 0) === ownerGenAtRegister;
           if (!isConnectOrUnsentFailure) {
             registeredMeta.established = true;
-            if (sessionOwners.get(registeredSessionId)?.has(owner)) {
+            if (sameOwnerEpoch && sessionOwners.get(registeredSessionId)?.has(owner)) {
               registeredMeta.establishedOwners.add(owner);
             }
-          } else if (!registeredMeta.establishedOwners.has(owner)) {
+          } else if (sameOwnerEpoch && !registeredMeta.establishedOwners.has(owner)) {
             const hasOtherLiveRun = [...liveRuns].some(
               other => other.owner === owner && other.connectionId === registeredSessionId
             );
