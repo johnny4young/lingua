@@ -2,9 +2,11 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  createBusyRetryBudget,
   DEFAULT_RENAME_RETRY_DELAYS_MS,
   isRetryableRenameError,
   renameWithRetry,
+  retryOnBusy,
 } from '../../src/main/renameWithRetry';
 
 function errnoError(code: string, message = `simulated ${code}`): NodeJS.ErrnoException {
@@ -193,6 +195,36 @@ describe('renameWithRetry', () => {
 
     expect(renameFn).not.toHaveBeenCalled();
     expect(sleeps).toEqual([]);
+  });
+
+  it('retryOnBusy consumes a shared delay budget on EBUSY and rethrows non-EBUSY errors', async () => {
+    const sleeps: number[] = [];
+    const budget = createBusyRetryBudget([10, 20], async (ms) => {
+      sleeps.push(ms);
+    });
+    let calls = 0;
+
+    const recovered = await retryOnBusy(budget, async () => {
+      calls += 1;
+      if (calls === 1) throw errnoError('EBUSY');
+      return 'ok';
+    });
+    expect(recovered).toEqual({ ok: true, value: 'ok' });
+    expect(budget.consumed).toBe(1);
+    expect(sleeps).toEqual([10]);
+
+    const exhausted = await retryOnBusy(budget, async () => {
+      throw errnoError('EBUSY');
+    });
+    expect(exhausted).toMatchObject({ ok: false, locked: true });
+    expect(budget.consumed).toBe(2);
+    expect(sleeps).toEqual([10, 20]);
+
+    await expect(
+      retryOnBusy(createBusyRetryBudget([10]), async () => {
+        throw errnoError('EACCES');
+      })
+    ).rejects.toMatchObject({ code: 'EACCES' });
   });
 });
 

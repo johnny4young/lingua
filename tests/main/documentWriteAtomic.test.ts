@@ -41,7 +41,12 @@ describe('writeAtomicDocument', () => {
     // External tool modifies the file before save.
     writeFileSync(target, 'const v = 2; // formatted externally\n', 'utf8');
 
-    const result = await writeAtomicDocument(target, 'const v = 3;\n', openedHash, async () => target);
+    const result = await writeAtomicDocument(
+      target,
+      'const v = 3;\n',
+      openedHash,
+      async () => target
+    );
     expect(result).toEqual({
       status: 'conflict',
       actualHash: sha256('const v = 2; // formatted externally\n'),
@@ -88,15 +93,18 @@ describe('writeAtomicDocument', () => {
     expect(statSync(target).mode & 0o777).toBe(0o775);
   });
 
-  it.skipIf(process.platform === 'win32')('creates a new file with the requested mode', async () => {
-    dir = mkdtempSync(path.join(tmpdir(), 'lingua-atomic-new-'));
-    const shared = path.join(dir, 'index.ts');
-    const secret = path.join(dir, 'notes.linguanb');
-    await writeAtomicDocument(shared, 'code', null, async () => shared, 0o666);
-    await writeAtomicDocument(secret, '{}', null, async () => secret);
-    expect(statSync(shared).mode & 0o777).toBe(0o666 & ~process.umask());
-    expect(statSync(secret).mode & 0o777).toBe(0o600);
-  });
+  it.skipIf(process.platform === 'win32')(
+    'creates a new file with the requested mode',
+    async () => {
+      dir = mkdtempSync(path.join(tmpdir(), 'lingua-atomic-new-'));
+      const shared = path.join(dir, 'index.ts');
+      const secret = path.join(dir, 'notes.linguanb');
+      await writeAtomicDocument(shared, 'code', null, async () => shared, 0o666);
+      await writeAtomicDocument(secret, '{}', null, async () => secret);
+      expect(statSync(shared).mode & 0o777).toBe(0o666 & ~process.umask());
+      expect(statSync(secret).mode & 0o777).toBe(0o600);
+    }
+  );
 
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
     'refuses to replace a read-only file',
@@ -138,7 +146,7 @@ describe('writeAtomicDocument', () => {
     });
 
     expect(result).toEqual({ status: 'saved', hash: sha256('new\n') });
-    expect(revalidate).toHaveBeenCalledTimes(3);
+    expect(revalidate).toHaveBeenCalledTimes(4);
     expect(sleeps).toEqual([10, 20]);
     expect(readFileSync(target, 'utf8')).toBe('new\n');
     expect(readdirSync(dir)).toEqual(['index.ts']);
@@ -262,7 +270,7 @@ describe('writeAtomicDocument', () => {
       dir = mkdtempSync(path.join(tmpdir(), `lingua-atomic-reval-${mode}-`));
       const target = path.join(dir, 'index.ts');
       writeFileSync(target, 'before\n', 'utf8');
-      let attempt = 0;
+      let revoked = false;
       let renameCalls = 0;
 
       await expect(
@@ -271,8 +279,7 @@ describe('writeAtomicDocument', () => {
           'ours\n',
           sha256('before\n'),
           async () => {
-            attempt += 1;
-            if (attempt === 2) {
+            if (revoked) {
               if (mode === 'throws') throw new Error('capability revoked');
               return path.join(dir!, 'other.ts');
             }
@@ -281,7 +288,9 @@ describe('writeAtomicDocument', () => {
           0o600,
           {
             delaysMs: [10, 20],
-            sleepFn: async () => {},
+            sleepFn: async () => {
+              revoked = true;
+            },
             renameFn: async () => {
               renameCalls += 1;
               throw errnoError('EPERM');
@@ -297,6 +306,98 @@ describe('writeAtomicDocument', () => {
       dir = null;
     }
   });
+
+  it('revalidates on lock entry and before every initial EBUSY retry without leaking conflict hashes', async () => {
+    dir = mkdtempSync(path.join(tmpdir(), 'lingua-atomic-reval-ebusy-'));
+    const target = path.join(dir, 'index.ts');
+    writeFileSync(target, 'before\n', 'utf8');
+
+    let revoked = false;
+    let hashCalls = 0;
+    const sleeps: number[] = [];
+
+    await expect(
+      writeAtomicDocument(
+        target,
+        'ours\n',
+        sha256('before\n'),
+        async () => {
+          if (revoked) throw new Error('capability revoked');
+          return target;
+        },
+        0o600,
+        {
+          delaysMs: [10, 20],
+          sleepFn: async (ms) => {
+            sleeps.push(ms);
+            revoked = true;
+          },
+          diskHashFn: async () => {
+            hashCalls += 1;
+            if (hashCalls === 1) throw errnoError('EBUSY');
+            return 'other';
+          },
+        }
+      )
+    ).rejects.toThrow('capability revoked');
+
+    expect(hashCalls).toBe(1);
+    expect(sleeps).toEqual([10]);
+    expect(readdirSync(dir)).toEqual(['index.ts']);
+
+    // Also revalidates immediately on entry before calling diskHashFn.
+    let entryHashCalls = 0;
+    await expect(
+      writeAtomicDocument(
+        target,
+        'ours\n',
+        sha256('before\n'),
+        async () => {
+          throw new Error('capability revoked');
+        },
+        0o600,
+        {
+          diskHashFn: async () => {
+            entryHashCalls += 1;
+            return 'other';
+          },
+        }
+      )
+    ).rejects.toThrow('capability revoked');
+    expect(entryHashCalls).toBe(0);
+    expect(readdirSync(dir)).toEqual(['index.ts']);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'rejects with EACCES without overwriting if the file becomes read-only between retry attempts',
+    async () => {
+      dir = mkdtempSync(path.join(tmpdir(), 'lingua-atomic-readonly-retry-'));
+      const target = path.join(dir, 'locked.ts');
+      writeFileSync(target, 'before\n', 'utf8');
+      const sleeps: number[] = [];
+      let renameCalls = 0;
+
+      await expect(
+        writeAtomicDocument(target, 'ours\n', sha256('before\n'), async () => target, 0o600, {
+          delaysMs: [10, 20],
+          sleepFn: async (ms) => {
+            sleeps.push(ms);
+            chmodSync(target, 0o444);
+          },
+          renameFn: async (from, to) => {
+            renameCalls += 1;
+            if (renameCalls === 1) throw errnoError('EPERM');
+            await rename(from, to);
+          },
+        })
+      ).rejects.toMatchObject({ code: 'EACCES' });
+
+      expect(renameCalls).toBe(1);
+      expect(sleeps).toEqual([10]);
+      expect(readFileSync(target, 'utf8')).toBe('before\n');
+      expect(readdirSync(dir)).toEqual(['locked.ts']);
+    }
+  );
 
   it('fails immediately with zero sleeps on non-retryable rename errors (ENOSPC, ENOENT)', async () => {
     for (const code of ['ENOSPC', 'ENOENT']) {
@@ -417,21 +518,49 @@ describe('writeAtomicDocument', () => {
         }
       );
 
+      child.stdin.on('error', () => {});
+
+      let stderr = '';
+      child.stderr.on('data', (chunk: Buffer) => {
+        stderr += chunk.toString('utf8');
+      });
+
+      let closed = false;
       const exitPromise = new Promise<void>((resolve) => {
-        child.once('exit', () => resolve());
+        const finish = () => {
+          closed = true;
+          resolve();
+        };
+        child.once('close', finish);
+        child.once('error', finish);
       });
 
       try {
         await new Promise<void>((resolve, reject) => {
           let stdout = '';
+          let settled = false;
           child.stdout.on('data', (chunk: Buffer) => {
             stdout += chunk.toString('utf8');
-            if (stdout.includes('LOCKED')) resolve();
+            if (!settled && stdout.includes('LOCKED')) {
+              settled = true;
+              resolve();
+            }
           });
-          child.once('error', reject);
-          child.once('exit', (code) => {
-            if (!stdout.includes('LOCKED')) {
-              reject(new Error(`PowerShell lock helper exited early with code ${code}`));
+          child.once('error', (error) => {
+            if (!settled) {
+              settled = true;
+              reject(error);
+            }
+          });
+          child.once('close', (code) => {
+            if (!settled && !stdout.includes('LOCKED')) {
+              settled = true;
+              const detail = stderr.trim();
+              reject(
+                new Error(
+                  `PowerShell lock helper exited early with code ${code}${detail ? `: ${detail}` : ''}`
+                )
+              );
             }
           });
         });
@@ -468,15 +597,25 @@ describe('writeAtomicDocument', () => {
           }
         );
 
-        expect(observedCodes.some((code) => code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')).toBe(
-          true
-        );
+        expect(
+          observedCodes.some((code) => code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')
+        ).toBe(true);
         expect(attempts).toBeGreaterThanOrEqual(2);
         expect(result).toEqual({ status: 'saved', hash: sha256('after\n') });
         expect(readFileSync(target, 'utf8')).toBe('after\n');
         expect(readdirSync(dir)).toEqual(['locked.ts']);
       } finally {
-        child.kill();
+        if (!closed) {
+          child.kill();
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          await Promise.race([
+            exitPromise,
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, 2_000);
+            }),
+          ]);
+          if (timer !== undefined) clearTimeout(timer);
+        }
       }
     },
     15_000

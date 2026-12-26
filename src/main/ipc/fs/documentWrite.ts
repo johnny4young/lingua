@@ -5,18 +5,30 @@ import { createReadStream } from 'node:fs';
 import { MAX_BUNDLE_ENTRY_BYTES } from '../../../shared/projectBundleLimits';
 import { type DocumentWriteResult, withDocumentWriteLock } from '../../../shared/documentWrite';
 import {
-  DEFAULT_RENAME_RETRY_DELAYS_MS,
+  createBusyRetryBudget,
   renameWithRetry,
+  retryOnBusy,
   type RenameWithRetryOptions,
 } from '../../renameWithRetry';
 
-interface WriteAtomicDocumentOptions
-  extends Pick<RenameWithRetryOptions<never>, 'delaysMs' | 'renameFn' | 'sleepFn'> {
+interface WriteAtomicDocumentOptions extends Pick<
+  RenameWithRetryOptions<never>,
+  'delaysMs' | 'renameFn' | 'sleepFn'
+> {
   diskHashFn?: (file: string) => Promise<string | null>;
 }
 
-function defaultSleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+async function assertDestination(file: string, revalidate: () => Promise<string>): Promise<void> {
+  if ((await revalidate()) !== file) throw new Error('Document destination changed.');
+}
+
+async function assertWritableIfExists(file: string): Promise<void> {
+  try {
+    await access(file, constants.W_OK);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return;
+    throw error;
+  }
 }
 
 async function diskHash(file: string): Promise<string | null> {
@@ -25,7 +37,8 @@ async function diskHash(file: string): Promise<string | null> {
     let bytes = 0;
     for await (const chunk of createReadStream(file)) {
       bytes += chunk.length;
-      if (bytes > MAX_BUNDLE_ENTRY_BYTES) throw new Error('Existing document exceeds its size limit.');
+      if (bytes > MAX_BUNDLE_ENTRY_BYTES)
+        throw new Error('Existing document exceeds its size limit.');
       hash.update(chunk);
     }
     return hash.digest('hex');
@@ -45,36 +58,26 @@ export async function writeAtomicDocument(
   options?: WriteAtomicDocumentOptions
 ): Promise<DocumentWriteResult> {
   return withDocumentWriteLock(file, async () => {
-    const delaysMs = options?.delaysMs ?? DEFAULT_RENAME_RETRY_DELAYS_MS;
-    const sleepFn = options?.sleepFn ?? defaultSleep;
+    const budget = createBusyRetryBudget(options?.delaysMs, options?.sleepFn);
     const readHash = options?.diskHashFn ?? diskHash;
 
-    let consumedDelays = 0;
-    let actualHash: string | null;
-    while (true) {
-      try {
-        actualHash = await readHash(file);
-        break;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException)?.code === 'EBUSY') {
-          if (consumedDelays < delaysMs.length) {
-            await sleepFn(delaysMs[consumedDelays]!);
-            consumedDelays += 1;
-            continue;
-          }
-          return { status: 'locked', code: 'EBUSY' };
-        }
-        throw error;
-      }
-    }
-    if (actualHash !== expectedHash) return { status: 'conflict', actualHash };
+    const initial = await retryOnBusy(budget, async () => {
+      await assertDestination(file, revalidate);
+      return readHash(file);
+    });
+    if (!initial.ok) return { status: 'locked', code: 'EBUSY' };
+    if (initial.value !== expectedHash) return { status: 'conflict', actualHash: initial.value };
 
     const temporary = path.join(path.dirname(file), `.lingua-document-${randomUUID()}.tmp`);
     const existingMode = expectedHash === null ? null : (await stat(file)).mode & 0o777;
     // A rename only needs the folder, so check that the file itself is writable.
-    if (existingMode !== null) await access(file, constants.W_OK);
+    await assertWritableIfExists(file);
     try {
-      await writeFile(temporary, content, { encoding: 'utf8', flag: 'wx', mode: existingMode ?? newFileMode });
+      await writeFile(temporary, content, {
+        encoding: 'utf8',
+        flag: 'wx',
+        mode: existingMode ?? newFileMode,
+      });
       // The umask applies to new files only; an existing one keeps its exact mode.
       if (existingMode !== null) await chmod(temporary, existingMode);
 
@@ -82,12 +85,11 @@ export async function writeAtomicDocument(
         temporary,
         file,
         {
-          delaysMs: delaysMs.slice(consumedDelays),
+          delaysMs: budget.delaysMs.slice(budget.consumed),
           ...(options?.renameFn ? { renameFn: options.renameFn } : {}),
           ...(options?.sleepFn ? { sleepFn: options.sleepFn } : {}),
           beforeAttempt: async () => {
-            const destination = await revalidate();
-            if (destination !== file) throw new Error('Document destination changed.');
+            await assertDestination(file, revalidate);
             let beforeCommit: string | null;
             try {
               beforeCommit = await readHash(file);
@@ -100,13 +102,19 @@ export async function writeAtomicDocument(
             if (beforeCommit !== expectedHash) {
               return { abort: { status: 'conflict' as const, actualHash: beforeCommit } };
             }
+            await assertWritableIfExists(file);
           },
         }
       );
 
       if (!result.ok) {
         if (result.aborted) return result.value;
-        if (result.locked) return { status: 'locked', code: result.code };
+        if (result.locked) {
+          if (result.code === 'EPERM' || result.code === 'EACCES') {
+            await assertWritableIfExists(file);
+          }
+          return { status: 'locked', code: result.code };
+        }
         throw result.error;
       }
       return { status: 'saved', hash: createHash('sha256').update(content).digest('hex') };

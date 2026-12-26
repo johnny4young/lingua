@@ -103,26 +103,42 @@ describe('fs:applyReplaceInFile retry and TOCTOU behavior', () => {
     expect(await readdir(rootDir)).toEqual(['app.ts']);
   });
 
-  it('returns file-locked when initial readFile hits EBUSY and read-error for other read errors', async () => {
+  it('returns file-locked when initial readFile exhausts EBUSY retries and read-error for other read errors', async () => {
     const file = path.join(rootDir, 'app.ts');
     await writeFile(file, 'const oldName = 1;\n', 'utf8');
+    const sleeps: number[] = [];
 
     registerSearchReplaceHandlers({
       readFileFn: async () => {
         throw errnoError('EBUSY');
       },
+      renameOptions: {
+        delaysMs: [5, 10],
+        sleepFn: async (ms) => {
+          sleeps.push(ms);
+        },
+      },
     });
     const busy = await invokeApply(rootId, 'app.ts', 'oldName', 'newName');
     expect(busy).toEqual({ ok: false, replaced: 0, reason: 'file-locked' });
+    expect(sleeps).toEqual([5, 10]);
 
     handlers.clear();
+    sleeps.length = 0;
     registerSearchReplaceHandlers({
       readFileFn: async () => {
         throw errnoError('EACCES');
       },
+      renameOptions: {
+        delaysMs: [5, 10],
+        sleepFn: async (ms) => {
+          sleeps.push(ms);
+        },
+      },
     });
     const denied = await invokeApply(rootId, 'app.ts', 'oldName', 'newName');
     expect(denied).toEqual({ ok: false, replaced: 0, reason: 'read-error' });
+    expect(sleeps).toEqual([]);
   });
 
   it('aborts with file-changed when the target is modified or deleted between retry attempts', async () => {
@@ -211,6 +227,29 @@ describe('fs:applyReplaceInFile retry and TOCTOU behavior', () => {
     expect(locked).toEqual({ ok: false, replaced: 0, reason: 'file-locked' });
     expect(sleeps).toEqual([5, 10]);
     expect(await readFile(file, 'utf8')).toBe('const oldName = 2;\n');
+    expect(await readdir(rootDir)).toEqual(['busy-reread.ts']);
+
+    // Transient EBUSY inside rename beforeAttempt (call 3, after temp staging) recovers cleanly.
+    handlers.clear();
+    sleeps.length = 0;
+    readCalls = 0;
+    registerSearchReplaceHandlers({
+      readFileFn: async (target) => {
+        readCalls += 1;
+        if (readCalls === 3) throw errnoError('EBUSY');
+        return readFile(target, 'utf8');
+      },
+      renameOptions: {
+        delaysMs: [5, 10],
+        sleepFn: async (ms) => {
+          sleeps.push(ms);
+        },
+      },
+    });
+    const recoveredPostStage = await invokeApply(rootId, 'busy-reread.ts', 'oldName', 'newName');
+    expect(recoveredPostStage).toEqual({ ok: true, replaced: 1 });
+    expect(sleeps).toEqual([5]);
+    expect(await readFile(file, 'utf8')).toBe('const newName = 2;\n');
     expect(await readdir(rootDir)).toEqual(['busy-reread.ts']);
   });
 
@@ -311,6 +350,145 @@ describe('fs:applyReplaceInFile retry and TOCTOU behavior', () => {
     expect(await readdir(rootDir)).toEqual(['locked.ts']);
   });
 
+  it('retries transient EBUSY on initial read within the shared delay budget and revalidates before retrying', async () => {
+    const file = path.join(rootDir, 'initial-busy.ts');
+    await writeFile(file, 'const oldName = 1;\n', 'utf8');
+    const sleeps: number[] = [];
+    let readCalls = 0;
+    let renameCalls = 0;
+
+    registerSearchReplaceHandlers({
+      readFileFn: async (target) => {
+        readCalls += 1;
+        if (readCalls === 1) throw errnoError('EBUSY');
+        return readFile(target, 'utf8');
+      },
+      renameOptions: {
+        delaysMs: [5, 10],
+        sleepFn: async (ms) => {
+          sleeps.push(ms);
+        },
+        renameFn: async (from, to) => {
+          renameCalls += 1;
+          if (renameCalls === 1) throw errnoError('EPERM');
+          await rename(from, to);
+        },
+      },
+    });
+
+    const recovered = await invokeApply(rootId, 'initial-busy.ts', 'oldName', 'newName');
+    expect(recovered).toEqual({ ok: true, replaced: 1 });
+    expect(sleeps).toEqual([5, 10]);
+    expect(await readFile(file, 'utf8')).toBe('const newName = 1;\n');
+
+    // Revoking capability during initial EBUSY retry rejects immediately without re-reading.
+    handlers.clear();
+    await writeFile(file, 'const oldName = 2;\n', 'utf8');
+    sleeps.length = 0;
+    readCalls = 0;
+    registerSearchReplaceHandlers({
+      readFileFn: async () => {
+        readCalls += 1;
+        throw errnoError('EBUSY');
+      },
+      renameOptions: {
+        delaysMs: [5, 10],
+        sleepFn: async (ms) => {
+          sleeps.push(ms);
+          revokeRoot(rootId);
+        },
+      },
+    });
+
+    await expect(invokeApply(rootId, 'initial-busy.ts', 'oldName', 'newName')).rejects.toThrow(
+      /unknown-root/i
+    );
+    expect(readCalls).toBe(1);
+    expect(sleeps).toEqual([5]);
+  });
+
+  it('does not stage a temp file if capability is revoked before lock/staging', async () => {
+    const file = path.join(rootDir, 'pre-stage-revoked.ts');
+    await writeFile(file, 'const oldName = 1;\n', 'utf8');
+    const writeFileSpy = vi.fn(writeFile);
+
+    registerSearchReplaceHandlers({
+      readFileFn: async (target) => {
+        const text = await readFile(target, 'utf8');
+        revokeRoot(rootId);
+        return text;
+      },
+      writeFileFn: writeFileSpy as typeof writeFile,
+    });
+
+    await expect(invokeApply(rootId, 'pre-stage-revoked.ts', 'oldName', 'newName')).rejects.toThrow(
+      /unknown-root/i
+    );
+    expect(writeFileSpy).not.toHaveBeenCalled();
+    expect(await readFile(file, 'utf8')).toBe('const oldName = 1;\n');
+    expect(await readdir(rootDir)).toEqual(['pre-stage-revoked.ts']);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'returns write-error without staging, sleeping, or overwriting a POSIX read-only file',
+    async () => {
+      const file = path.join(rootDir, 'readonly-real.ts');
+      await writeFile(file, 'const oldName = 1;\n', 'utf8');
+      await chmod(file, 0o444);
+      const sleeps: number[] = [];
+      const writeFileSpy = vi.fn(writeFile);
+
+      registerSearchReplaceHandlers({
+        writeFileFn: writeFileSpy as typeof writeFile,
+        renameOptions: {
+          delaysMs: [5, 10],
+          sleepFn: async (ms) => {
+            sleeps.push(ms);
+          },
+        },
+      });
+
+      const result = await invokeApply(rootId, 'readonly-real.ts', 'oldName', 'newName');
+      expect(result).toEqual({ ok: false, replaced: 0, reason: 'write-error' });
+      expect(sleeps).toEqual([]);
+      expect(writeFileSpy).not.toHaveBeenCalled();
+      expect(await readFile(file, 'utf8')).toBe('const oldName = 1;\n');
+      expect(await readdir(rootDir)).toEqual(['readonly-real.ts']);
+    }
+  );
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'aborts with write-error without overwriting if target becomes read-only between rename retries',
+    async () => {
+      const file = path.join(rootDir, 'readonly-mid-retry.ts');
+      await writeFile(file, 'const oldName = 1;\n', 'utf8');
+      const sleeps: number[] = [];
+      let renameCalls = 0;
+
+      registerSearchReplaceHandlers({
+        renameOptions: {
+          delaysMs: [5, 10],
+          sleepFn: async (ms) => {
+            sleeps.push(ms);
+            await chmod(file, 0o444);
+          },
+          renameFn: async (from, to) => {
+            renameCalls += 1;
+            if (renameCalls === 1) throw errnoError('EPERM');
+            await rename(from, to);
+          },
+        },
+      });
+
+      const result = await invokeApply(rootId, 'readonly-mid-retry.ts', 'oldName', 'newName');
+      expect(result).toEqual({ ok: false, replaced: 0, reason: 'write-error' });
+      expect(renameCalls).toBe(1);
+      expect(sleeps).toEqual([5]);
+      expect(await readFile(file, 'utf8')).toBe('const oldName = 1;\n');
+      expect(await readdir(rootDir)).toEqual(['readonly-mid-retry.ts']);
+    }
+  );
+
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
     'returns write-error instead of file-locked when EACCES exhausts on a read-only file',
     async () => {
@@ -333,7 +511,7 @@ describe('fs:applyReplaceInFile retry and TOCTOU behavior', () => {
 
       const result = await invokeApply(rootId, 'readonly.ts', 'oldName', 'newName');
       expect(result).toEqual({ ok: false, replaced: 0, reason: 'write-error' });
-      expect(sleeps).toEqual([5]);
+      expect(sleeps).toEqual([]);
       expect(await readdir(rootDir)).toEqual(['readonly.ts']);
     }
   );

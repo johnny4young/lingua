@@ -44,6 +44,53 @@ function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+interface BusyRetryBudget {
+  readonly delaysMs: readonly number[];
+  readonly sleepFn: (ms: number) => Promise<void>;
+  consumed: number;
+}
+
+export function createBusyRetryBudget(
+  delaysMs: readonly number[] = DEFAULT_RENAME_RETRY_DELAYS_MS,
+  sleepFn: (ms: number) => Promise<void> = defaultSleep
+): BusyRetryBudget {
+  return { delaysMs, sleepFn, consumed: 0 };
+}
+
+/**
+ * Run `operation`, retrying transient `EBUSY` errors against a shared delay
+ * budget so pre-staging reads and the subsequent rename share one `< 1 s` cap.
+ */
+export async function retryOnBusy<T>(
+  budget: BusyRetryBudget,
+  operation: (attempt: number) => Promise<T>
+): Promise<
+  | { ok: true; value: T }
+  | { ok: false; locked: true; error: NodeJS.ErrnoException & { code: 'EBUSY' } }
+> {
+  let attempt = 0;
+  while (true) {
+    try {
+      return { ok: true, value: await operation(attempt) };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'EBUSY') {
+        if (budget.consumed < budget.delaysMs.length) {
+          await budget.sleepFn(budget.delaysMs[budget.consumed]!);
+          budget.consumed += 1;
+          attempt += 1;
+          continue;
+        }
+        return {
+          ok: false,
+          locked: true,
+          error: error as NodeJS.ErrnoException & { code: 'EBUSY' },
+        };
+      }
+      throw error;
+    }
+  }
+}
+
 /**
  * Rename `from` to `to`, retrying only transient sharing/lock errors (`EPERM`,
  * `EBUSY`, `EACCES`). Runs `beforeAttempt` before every attempt so callers can

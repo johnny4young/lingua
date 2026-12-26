@@ -1,11 +1,7 @@
 import type { FileTab, SaveTabOptions } from '../types/editor';
 import { resolveFileLanguageOrPlaintext } from '../utils/language';
 import { joinAbsolute } from '../utils/filePath';
-import {
-  formatSource,
-  isFormatterSupported,
-  type FormatterFailure,
-} from '../utils/formatters';
+import { formatSource, isFormatterSupported, type FormatterFailure } from '../utils/formatters';
 import { useSettingsStore } from './settingsStore';
 import { useUIStore } from './uiStore';
 import { runtimeModeForRestoredTab, workflowModeForRestoredTab } from './editorModeHelpers';
@@ -32,7 +28,10 @@ import { useSaveConflictStore } from './saveConflictStore';
  * they make the field omission explicit to TypeScript/ESLint.
  */
 
-const FORMATTER_FAILURE_NOTICE: Record<FormatterFailure, { tone: 'error' | 'info'; messageKey: string } | null> = {
+const FORMATTER_FAILURE_NOTICE: Record<
+  FormatterFailure,
+  { tone: 'error' | 'info'; messageKey: string } | null
+> = {
   unsupported: null,
   'parse-error': { tone: 'error', messageKey: 'editor.formatOnSave.parseError' },
   'binary-missing': { tone: 'error', messageKey: 'editor.formatOnSave.binaryMissing' },
@@ -46,9 +45,7 @@ const FORMATTER_FAILURE_NOTICE: Record<FormatterFailure, { tone: 'error' | 'info
  * failure but never throws — we always fall back to saving the original
  * content so format issues never block persistence.
  */
-async function resolveFormattedContent(
-  tab: FileTab
-): Promise<string> {
+async function resolveFormattedContent(tab: FileTab): Promise<string> {
   const { formatOnSave } = useSettingsStore.getState();
   if (!formatOnSave) return tab.content;
   if (!isFormatterSupported(tab.language)) return tab.content;
@@ -72,32 +69,17 @@ function basename(filePath: string): string {
   return filePath.replace(/\\/g, '/').split('/').filter(Boolean).pop() ?? filePath;
 }
 
-/**
- * Write the tab to disk through the capability registry.
- *
- *   - If the tab already carries a `{ rootId, relativePath }` pair
- *     and we are not in Save-As, write through that capability.
- *   - Otherwise prompt the save dialog: main mints a fresh capability
- *     bound to the parent directory of the chosen target, and we
- *     write the file under that capability's relative path.
- *
- * `tab.filePath` is kept up to date as a display-only string for
- * tooltips and session-store persistence, but is never sent to an IPC
- * handler — every actual filesystem touch goes through `rootId`.
- */
 /** The bridge declined the write without an error worth showing. */
 export class FileWriteRejectedError extends Error {}
 
 /** Target file remained locked by another process across every rename retry. */
 export class FileLockedError extends Error {
-  readonly code: RetryableRenameCode;
-  readonly fileName: string;
-
-  constructor(code: RetryableRenameCode, fileName: string) {
+  constructor(
+    readonly code: RetryableRenameCode,
+    readonly fileName: string
+  ) {
     super(code);
     this.name = 'FileLockedError';
-    this.code = code;
-    this.fileName = fileName;
   }
 }
 
@@ -106,10 +88,7 @@ export async function persistTab(
   forceSaveAs = false,
   options?: SaveTabOptions,
   stillTarget?: () => boolean
-): Promise<
-  | (FileTab & { filePath: string; rootId: string; relativePath: string })
-  | null
-> {
+): Promise<(FileTab & { filePath: string; rootId: string; relativePath: string }) | null> {
   const targetOverride = options?.targetOverride;
   let rootId: string | undefined = targetOverride ? targetOverride.rootId : tab.rootId;
   let relativePath: string | undefined = targetOverride
@@ -120,7 +99,7 @@ export async function persistTab(
   let expectedHash: string | null =
     options?.expectedHashOverride !== undefined
       ? options.expectedHashOverride
-      : tab.diskHash ?? null;
+      : (tab.diskHash ?? null);
 
   const needsPicker = !targetOverride && (forceSaveAs || !rootId || !relativePath);
   const isSaveAsTarget = needsPicker || Boolean(targetOverride);
@@ -153,41 +132,18 @@ export async function persistTab(
   const name = basename(absolutePath);
   const language = resolveFileLanguageOrPlaintext(name);
   const runtimeMode = runtimeModeForRestoredTab(language, tab.runtimeMode);
-  // re-resolve the workflow mode against the
-  // possibly-changed language (Save-As may flip `.js` → `.py`). The
-  // coerce helper snaps an unsupported choice back to the language
-  // default; this branch is the silent equivalent of the explicit
-  // language-change auto-correction in `renameTab`.
   const workflowMode = workflowModeForRestoredTab(language, tab.workflowMode);
-  // Save As can change the tab's language just like renameTab. Keep
-  // JS / TS overrides, but drop stale auto-log flags for every other
-  // language so Python / Go tabs never carry an ignored JS-only bit.
-  const autoLogEnabled = languageSupportsAutoLog(language)
-    ? tab.autoLogEnabled
-    : undefined;
-  // Same Save-As cleanup for the stdin buffer.
-  // `foo.js` → `foo.go` must drop the JS-only buffer so the worker
-  // never receives a value it can't honor and the tab stops
-  // surfacing the Input panel.
-  const stdinBuffer = languageSupportsStdin(language)
-    ? tab.stdinBuffer
-    : undefined;
+  const autoLogEnabled = languageSupportsAutoLog(language) ? tab.autoLogEnabled : undefined;
+  const stdinBuffer = languageSupportsStdin(language) ? tab.stdinBuffer : undefined;
   const inputSets = languageSupportsStdin(language) ? tab.inputSets : undefined;
-  const activeInputSetId = languageSupportsStdin(language)
-    ? tab.activeInputSetId
-    : undefined;
+  const activeInputSetId = languageSupportsStdin(language) ? tab.activeInputSetId : undefined;
   const inputArgs = languageSupportsStdin(language) ? tab.inputArgs : undefined;
-  // Save-As that lands on an unsupported language
-  // drops the Variables toggle. Same-language Save-As keeps it on.
   const variableInspectorEnabled =
     tab.language === language &&
     tab.variableInspectorEnabled === true &&
     VARIABLE_INSPECTOR_SUPPORTED_LANGUAGES.has(language)
       ? true
       : undefined;
-  // Save-As keeps a recipe binding only when the tab
-  // remains on the exact same runnable language. A cross-language save
-  // would pair the old assertion pack with incompatible source syntax.
   const recipeBindingId =
     tab.language === language && isRecipeRunnableLanguage(language)
       ? tab.recipeBindingId
@@ -233,9 +189,7 @@ export async function persistTab(
     ...(inputSets !== undefined ? { inputSets } : {}),
     ...(activeInputSetId !== undefined ? { activeInputSetId } : {}),
     ...(inputArgs !== undefined ? { inputArgs } : {}),
-    ...(variableInspectorEnabled !== undefined
-      ? { variableInspectorEnabled }
-      : {}),
+    ...(variableInspectorEnabled !== undefined ? { variableInspectorEnabled } : {}),
     ...(recipeBindingId !== undefined ? { recipeBindingId } : {}),
     ...(nextRunTimeoutOverrideMs !== undefined ? { nextRunTimeoutOverrideMs } : {}),
   };
@@ -244,8 +198,7 @@ export async function persistTab(
   try {
     content = await resolveFormattedContent(nextTab);
     if (stillTarget && !stillTarget()) {
-      if (mintedRootId)
-        await window.lingua.fs.revokeRoot(asRootId(mintedRootId)).catch(() => {});
+      if (mintedRootId) await window.lingua.fs.revokeRoot(asRootId(mintedRootId)).catch(() => {});
       return null;
     }
     const result = await window.lingua.fs.writeDocument(
@@ -255,8 +208,7 @@ export async function persistTab(
       expectedHash
     );
     if (stillTarget && !stillTarget()) {
-      if (mintedRootId)
-        await window.lingua.fs.revokeRoot(asRootId(mintedRootId)).catch(() => {});
+      if (mintedRootId) await window.lingua.fs.revokeRoot(asRootId(mintedRootId)).catch(() => {});
       return null;
     }
     if (result.status === 'conflict') {
@@ -290,8 +242,7 @@ export async function persistTab(
     }
     committedHash = result.hash;
   } catch (error) {
-    if (mintedRootId)
-      await window.lingua.fs.revokeRoot(asRootId(mintedRootId)).catch(() => {});
+    if (mintedRootId) await window.lingua.fs.revokeRoot(asRootId(mintedRootId)).catch(() => {});
     throw error;
   }
 
