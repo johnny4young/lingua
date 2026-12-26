@@ -543,6 +543,15 @@ function CollectionPreviewBand({
             </StatusBadge>
           </span>
         ) : null}
+        {counts.skipped !== undefined && counts.skipped > 0 ? (
+          <span data-testid="import-preview-collection-skipped-badge" className="inline-flex">
+            <StatusBadge tone="warning">
+              {t('importPreview.collection.skipped', {
+                count: counts.skipped,
+              })}
+            </StatusBadge>
+          </span>
+        ) : null}
         {counts.variablesResolved !== undefined && counts.variablesResolved > 0 ? (
           <span data-testid="import-preview-collection-variables" className="inline-flex">
             <StatusBadge tone="success">
@@ -584,6 +593,31 @@ function CollectionPreviewBand({
                 className="rounded bg-warning-bg px-1.5 py-0.5 font-mono text-micro text-warning-fg"
               >
                 {`{{${name}}}`}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      {preview.skippedFiles && preview.skippedFiles.length > 0 ? (
+        <section
+          className="grid gap-1"
+          data-testid="import-preview-collection-skipped"
+        >
+          <div className="text-eyebrow font-bold uppercase tracking-wider text-fg-subtle">
+            {t('importPreview.collection.skippedTitle')}
+          </div>
+          <ul
+            role="list"
+            className="grid max-h-[160px] gap-1 overflow-auto rounded border border-border-subtle bg-bg-panel p-2"
+          >
+            {preview.skippedFiles.map((file) => (
+              <li
+                key={file}
+                data-skipped-file={file}
+                className="break-all font-mono text-micro text-fg-muted"
+              >
+                {file}
               </li>
             ))}
           </ul>

@@ -191,6 +191,72 @@ describe('ImportPreviewOverlay', () => {
     });
   });
 
+  it('previews a partial Bruno directory import with skipped badge, scrollable skipped files list, warning, and valid-only confirm', async () => {
+    const skippedEntries = Array.from({ length: 32 }, (_, idx) => ({
+      name: `bad-${String(idx).padStart(2, '0')}.bru`,
+      relativePath: `broken/bad-${String(idx).padStart(2, '0')}.bru` as RelativePath,
+    }));
+    const files = [
+      { name: 'bruno.json', relativePath: 'bruno.json' as RelativePath },
+      { name: 'list.bru', relativePath: 'users/list.bru' as RelativePath },
+      ...skippedEntries,
+    ];
+    const fs = {
+      selectDirectory: vi.fn().mockResolvedValue({
+        canceled: false,
+        rootId: 'bruno-partial' as RootId,
+        rootPath: '/tmp/partial-api',
+      }),
+      listAllFiles: vi.fn().mockResolvedValue(files),
+      stat: vi.fn().mockResolvedValue({
+        size: 100,
+        isDirectory: false,
+        isFile: true,
+        mtime: '',
+        ctime: '',
+      }),
+      read: vi.fn().mockImplementation(async (_root: RootId, path: RelativePath) => {
+        if (path === 'bruno.json') return '{"name":"Partial API"}';
+        if (path === 'users/list.bru') {
+          return 'meta {\n  name: List users\n}\nget {\n  url: https://api.example.com/users\n}\n';
+        }
+        return 'get {\n  url: https://api.example.com/broken\n';
+      }),
+      revokeRoot: vi.fn().mockResolvedValue(true),
+    };
+    window.lingua = { platform: 'web', fs } as unknown as LinguaAPI;
+
+    let closed = false;
+    const user = userEvent.setup();
+    render(<ImportPreviewOverlay onClose={() => (closed = true)} />);
+    await user.click(screen.getByTestId('import-preview-pick-bruno-directory'));
+
+    await waitFor(() => {
+      expect(screen.getByText('Partial API')).toBeTruthy();
+      expect(screen.getByTestId('import-preview-collection-skipped-badge')).toBeTruthy();
+    });
+    expect(
+      screen.getByTestId('import-preview-collection-skipped-badge').textContent
+    ).toMatch(/32 files skipped/i);
+    const skippedSection = screen.getByTestId('import-preview-collection-skipped');
+    expect(skippedSection.querySelectorAll('[data-skipped-file]')).toHaveLength(32);
+    expect(skippedSection.textContent).toContain('broken/bad-00.bru');
+    expect(skippedSection.textContent).toContain('broken/bad-31.bru');
+    expect(
+      screen.getByTestId('import-preview-warnings').querySelector('[data-warning-code="bruno-request-skipped"]')
+    ).toBeTruthy();
+    expect(screen.getByTestId('import-preview-confirm').textContent).toMatch(/Import 1 request/i);
+
+    await user.click(screen.getByTestId('import-preview-confirm'));
+    await waitFor(() => expect(closed).toBe(true));
+    expect(useWorkspaceToolStore.getState().requests).toHaveLength(1);
+    expect(useWorkspaceToolStore.getState().requests[0]).toMatchObject({
+      name: 'users / List users',
+      method: 'GET',
+      url: 'https://api.example.com/users',
+    });
+  });
+
   it('rejects a cURL body over the stored-request cap', async () => {
     render(<ImportPreviewOverlay onClose={() => {}} />);
     fireEvent.change(screen.getByTestId('import-preview-paste'), {

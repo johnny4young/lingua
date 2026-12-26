@@ -157,4 +157,33 @@ describe('loadBrunoDirectoryPreview', () => {
     });
     expect(fs.revokeRoot).toHaveBeenCalledWith('bruno-root');
   });
+
+  it('returns a partial preview with skippedFiles and revokes the root when some files fail', async () => {
+    const fs = makeFs();
+    fs.listAllFiles.mockResolvedValue([
+      indexed('bruno.json'),
+      indexed('users/list.bru'),
+      indexed('broken/unclosed.bru'),
+      indexed('admin/trace.yml'),
+    ]);
+    fs.read.mockImplementation(async (_rootId: RootId, path: RelativePath) => {
+      if (path === 'bruno.json') return '{"name":"Partial API"}';
+      if (path === 'users/list.bru') {
+        return 'meta {\n  name: List users\n}\nget {\n  url: https://api.example.com/users\n}\n';
+      }
+      if (path === 'broken/unclosed.bru') {
+        return 'get {\n  url: https://api.example.com/broken\n';
+      }
+      return 'info:\n  name: Trace\n  type: http\nhttp:\n  method: trace\n  url: https://api.example.com/trace\n';
+    });
+
+    const outcome = await loadBrunoDirectoryPreview(fs);
+    expect(outcome.status).toBe('previewed');
+    if (outcome.status !== 'previewed') return;
+    expect(outcome.preview.title).toBe('Partial API');
+    expect(outcome.preview.counts).toMatchObject({ total: 1, folders: 1, skipped: 2 });
+    expect(outcome.preview.skippedFiles).toEqual(['admin/trace.yml', 'broken/unclosed.bru']);
+    expect(outcome.preview.warnings).toContain('bruno-request-skipped');
+    expect(fs.revokeRoot).toHaveBeenCalledWith('bruno-root');
+  });
 });
