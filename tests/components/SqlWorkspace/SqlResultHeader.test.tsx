@@ -118,4 +118,17 @@ describe('SQL result header', () => {
     await user.click(screen.getByTestId('sql-result-preview-export'));
     expect(screen.getByRole('dialog')).toBeTruthy();
   });
+
+  it('switches the header pill to warning Outcome unknown for unconfirmed cancelled writes', () => {
+    render(
+      <SqlResultPreview
+        response={response({ status: 'cancelled', rows: [], columns: [], rowCount: 0, outcomeUnknown: true })}
+        isExecuting={false}
+        rowDisplayLimit={1000}
+      />
+    );
+    const pill = screen.getByTestId('sql-status-pill');
+    expect(pill.textContent).toBe('Outcome unknown');
+    expect(pill.dataset.tone).toBe('warning');
+  });
 });

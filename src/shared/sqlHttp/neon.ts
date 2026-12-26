@@ -7,7 +7,7 @@
 import { explainRowEstimate, introspectPostgres, postgresColumnType } from '../sqlCatalog/postgres';
 import { EDIT_LOCK_WAIT_S, EditFailedError, wholeRows, type DriverSession } from '../sqlDriver';
 import { ROW_EDIT_BUDGET_MS, type RowEditStatement } from '../sqlRowEdits';
-import { HttpSqlError, inflight, parseJson, rowObject, send, summary, type HttpSqlTransport } from './transport';
+import { HttpPostSendError, HttpSqlError, inflight, parseJson, rowObject, send, summary, type HttpSqlTransport } from './transport';
 
 export interface NeonTarget {
   /** `https://api.<region>.neon.tech`, where Neon answers SQL over HTTP. */
@@ -91,14 +91,14 @@ export async function openNeon(target: NeonTarget, transport: HttpSqlTransport):
       // A plain-text answer is the message itself.
     }
     if (typeof error.message === 'string') throw new HttpSqlError(error.message, typeof error.code === 'string' ? error.code : undefined);
-    throw new HttpSqlError(`Neon answered HTTP ${response.status}: ${summary(response.body)}`);
+    throw new HttpPostSendError(`Neon answered HTTP ${response.status}: ${summary(response.body)}`);
   }
 
   /** Queries in one transaction; the last one's result. */
   async function batch(queries: NeonQuery[], signal: AbortSignal, readOnly: boolean): Promise<NeonResult> {
     const answer = await post<{ results: NeonResult[] }>({ queries }, signal, readOnly);
     const last = answer.results?.[queries.length - 1];
-    if (!last) throw new HttpSqlError('Neon sent fewer results than queries.');
+    if (!last) throw new HttpPostSendError('Neon sent fewer results than queries.');
     return last;
   }
 

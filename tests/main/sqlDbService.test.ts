@@ -871,3 +871,100 @@ describe('libSQL over plain HTTP', () => {
     expect(await privateHost.svc.execute(1, 'r1', (kept as { connection: { id: string } }).connection.id, 'SELECT 1', { timeoutMs: 1_000 })).toMatchObject({ status: 'success' });
   });
 });
+
+describe('write cancel and unknown-outcome handling', () => {
+  it('marks answerOrRelease 3s release on a slow UPDATE as outcomeUnknown while keeping SELECT plain', async () => {
+    vi.useFakeTimers();
+    try {
+      const { svc } = service((body) => (body.type === 'execute' ? new Promise(() => undefined) : undefined));
+      const id = ((await svc.save(pg, undefined, 'hunter2')) as { connection: { id: string } }).connection.id;
+
+      const writeRun = svc.execute(1, 'w1', id, 'UPDATE orders SET paid = true', { timeoutMs: 120_000 });
+      await vi.advanceTimersByTimeAsync(0);
+      await svc.cancel(1, 'w1');
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(await writeRun).toMatchObject({ status: 'cancelled', outcomeUnknown: true });
+
+      const readRun = svc.execute(1, 'r1', id, 'SELECT pg_sleep(60)', { timeoutMs: 120_000 });
+      await vi.advanceTimersByTimeAsync(0);
+      await svc.cancel(1, 'r1');
+      await vi.advanceTimersByTimeAsync(3_000);
+      const readRes = await readRun;
+      expect(readRes.status).toBe('cancelled');
+      expect(readRes.outcomeUnknown).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('distinguishes post-dispatch supervisor failures from pre-send failures on writes without changing reads or introspect', async () => {
+    let activeCode: 'HOST_EXITED' | 'HOST_STOPPED' | 'HOST_CALL_TIMEOUT' | 'HOST_START_FAILED' | 'HOST_QUEUE_FULL' = 'HOST_EXITED';
+    const { svc } = service((body) => {
+      if (body.type === 'execute') throw new HostError(activeCode, 'supervisor failed');
+      if (body.type === 'introspect') throw new HostError(activeCode, 'supervisor failed');
+      return undefined;
+    });
+    const id = ((await svc.save(pg, undefined, 'hunter2')) as { connection: { id: string } }).connection.id;
+
+    for (const code of ['HOST_EXITED', 'HOST_STOPPED', 'HOST_CALL_TIMEOUT'] as const) {
+      activeCode = code;
+      const writeRes = await svc.execute(1, 'w1', id, 'UPDATE orders SET paid = true', { timeoutMs: 1_000 });
+      expect(writeRes).toMatchObject({ status: 'connection-failed', outcomeUnknown: true });
+      const readRes = await svc.execute(1, 'r1', id, 'SELECT 1', { timeoutMs: 1_000 });
+      expect(readRes.status).toBe('sql-error');
+      expect(readRes.outcomeUnknown).toBeUndefined();
+      const intro = await svc.introspect(id, { level: 'schemas' });
+      expect(intro.errorMessage).toBeTruthy();
+    }
+
+    for (const code of ['HOST_START_FAILED', 'HOST_QUEUE_FULL'] as const) {
+      activeCode = code;
+      const writeRes = await svc.execute(1, 'w1', id, 'UPDATE orders SET paid = true', { timeoutMs: 1_000 });
+      expect(writeRes.status).toBe('connection-failed');
+      expect(writeRes.outcomeUnknown).toBeUndefined();
+    }
+  });
+
+  it('closes the host run and marks outcomeUnknown on late main-side abort of a hasMore RETURNING write', async () => {
+    const { svc, sent } = service((body, options) =>
+      body.type === 'execute'
+        ? new Promise((resolve) =>
+            options?.signal?.addEventListener('abort', () =>
+              resolve({ columns: [{ name: 'id', type: 'INTEGER' }], rows: [{ id: 1 }], rowCount: 1, tooLarge: true, rowCountIsLowerBound: true, hasMore: true })
+            )
+          )
+        : undefined
+    );
+    const id = ((await svc.save(pg, undefined, 'hunter2')) as { connection: { id: string } }).connection.id;
+    const running = svc.execute(1, 'w1', id, 'UPDATE orders SET paid = true RETURNING id', { timeoutMs: 60_000 });
+    await vi.waitFor(() => expect(sent.some((body) => body.type === 'execute')).toBe(true));
+    await svc.cancel(1, 'w1');
+    const result = await running;
+    expect(result).toMatchObject({ status: 'cancelled', outcomeUnknown: true });
+    await vi.waitFor(() => expect(sent).toContainEqual({ type: 'close-run', runId: '1:w1' }));
+  });
+
+  it('keeps genuine pre-commit SQL errors containing cancel text as sql-error without outcomeUnknown even after timeout', async () => {
+    vi.useFakeTimers();
+    try {
+      let rejectRun!: (err: Error) => void;
+      const { svc } = service((body) =>
+        body.type === 'execute'
+          ? new Promise((_resolve, reject) => {
+              rejectRun = reject;
+            })
+          : undefined
+      );
+      const id = ((await svc.save(pg, undefined, 'hunter2')) as { connection: { id: string } }).connection.id;
+      const running = svc.execute(1, 'w1', id, 'UPDATE orders SET status = 1', { timeoutMs: 500 });
+      await vi.advanceTimersByTimeAsync(500);
+      rejectRun(new SqlHostError({ message: 'new row violates check constraint "cancelled_check"' }));
+      const result = await running;
+      expect(result.status).toBe('sql-error');
+      expect(result.outcomeUnknown).toBeUndefined();
+      expect(result.errorMessage).toContain('cancelled_check');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

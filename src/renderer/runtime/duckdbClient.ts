@@ -48,7 +48,8 @@ import {
   type SqlQueryStatus,
   type SqlStorageMode,
 } from '../../shared/sqlWorkspace';
-import { runClock } from '../../shared/sqlDriver';
+import { isClientAbortError, isConfirmedServerCancel, runClock } from '../../shared/sqlDriver';
+import { isLocalWriteSql, sqlCodeOnly } from '../../shared/sqlStatements';
 import type { RowEditFailure } from '../../shared/sqlRowEdits';
 import type { LocalCopyColumn, LocalCopyOrigin } from '../../shared/sqlCopyToLocal';
 import type {
@@ -130,6 +131,10 @@ export interface DuckDbExecuteOutcome {
   rowCountIsLowerBound?: boolean;
   /** Set on `cancelled` or `timeout`: DuckDB had not stopped within the settle window. */
   stillRunning?: boolean;
+  /** The write finished before stop or timeout could abort it. */
+  completedAfterCancel?: true;
+  /** Stop, timeout, or engine crash happened before DuckDB confirmed whether a write committed. */
+  outcomeUnknown?: true;
   /** With `keepCursor`, the open stream past the window; the caller must close it. */
   cursor?: SqlResultCursor;
   statementCount: number;
@@ -805,21 +810,31 @@ async function checkpointIfPersistent(connection: DuckDbConnection): Promise<voi
 const isResultStatus = (status: DuckDbExecuteOutcome['status']) =>
   status === 'success' || status === 'too-large';
 
+const releasedConnections = new WeakSet<DuckDbConnection>();
+
 /** Closing a cursor checkpoints what the run wrote, then frees the connection it kept. */
 const releaseCursor = (connection: DuckDbConnection) => async () => {
+  releasedConnections.add(connection);
   await checkpointIfPersistent(connection);
   await closeQuietly(connection, true);
 };
+
+interface RunOnConnectionOptions extends ExecuteQueryOptions {
+  /** Statement runs inside an uncommitted transaction, so a late write must roll back rather than report completed. */
+  inTransaction?: boolean;
+}
 
 /** Runs one piece of SQL on an open connection, racing the timeout and the abort signal. */
 async function runOnConnection(
   connection: DuckDbConnection,
   trimmed: string,
-  options: ExecuteQueryOptions
+  options: RunOnConnectionOptions
 ): Promise<DuckDbExecuteOutcome> {
   const start = performance.now();
   const statementCount = countSqlStatements(trimmed);
   const timeoutMs = Math.min(options.timeoutMs ?? DEFAULT_QUERY_TIMEOUT_MS, MAX_QUERY_TIMEOUT_MS);
+  const isWrite = isLocalWriteSql(trimmed);
+  const preserveWrite = isWrite && !options.inTransaction;
   let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
   let settleHandle: ReturnType<typeof setTimeout> | null = null;
   const timeoutPromise = new Promise<QueryTimeoutSentinel>((resolve) => {
@@ -835,7 +850,7 @@ async function runOnConnection(
     options.signal?.addEventListener('abort', onAbort, { once: true });
     removeAbortListener = () => options.signal?.removeEventListener('abort', onAbort);
   });
-  const stopped = (status: 'timeout' | 'cancelled', stillRunning: boolean): DuckDbExecuteOutcome => ({
+  const stopped = (status: 'timeout' | 'cancelled', stillRunning: boolean, outcomeUnknown?: true): DuckDbExecuteOutcome => ({
     ...emptyOutcome(
       status,
       start,
@@ -843,6 +858,7 @@ async function runOnConnection(
       status === 'timeout' ? 'Query exceeded timeout' : 'Query cancelled'
     ),
     ...(stillRunning ? { stillRunning } : {}),
+    ...(outcomeUnknown ? { outcomeUnknown } : {}),
   });
   // Aborted while the connection opened: send nothing.
   if (options.signal?.aborted) {
@@ -855,14 +871,15 @@ async function runOnConnection(
     const stream = statementCount === 1 ? connection.stream : undefined;
     // A stream answers once DuckDB has a result to read: execute ends there and fetch begins.
     const clock = stream ? runClock() : undefined;
-    const queryPromise: Promise<{
+    type QueryValue = {
       columns: SqlColumnMetadata[];
       rows: Array<Record<string, unknown>>;
       rowCount: number;
       tooLarge: boolean;
       rowCountIsLowerBound?: boolean;
       cursor?: SqlResultCursor;
-    }> = stream
+    };
+    const queryPromise: Promise<QueryValue> = stream
       ? stream(trimmed).then((result) => {
           clock?.ran();
           return readResultStream(result, connection.cancel, options.keepCursor ? { keepOpen: releaseCursor(connection) } : {});
@@ -873,20 +890,56 @@ async function runOnConnection(
     const raceResult = await Promise.race([queryPromise, timeoutPromise, abortPromise]);
     if (isTimeoutSentinel(raceResult) || raceResult === 'aborted') {
       const status = raceResult === 'aborted' ? 'cancelled' : 'timeout';
-      // A window that arrives after the stop has nobody to read it.
-      void queryPromise.then((late) => late.cursor?.close(), () => {});
       // A timeout stops the statement like Cancel does, then waits to learn whether DuckDB stopped.
       await connection.cancel?.().catch(() => false);
-      const settled = await Promise.race([
+      const settled = await Promise.race<
+        { kind: 'resolved'; value: QueryValue } | { kind: 'rejected'; error: unknown } | { kind: 'pending' }
+      >([
         queryPromise.then(
-          () => true,
-          () => true
+          (value) => ({ kind: 'resolved' as const, value }),
+          (error: unknown) => ({ kind: 'rejected' as const, error })
         ),
-        new Promise<false>((resolve) => {
-          settleHandle = setTimeout(() => resolve(false), CANCEL_SETTLE_MS);
+        new Promise<{ kind: 'pending' }>((resolve) => {
+          settleHandle = setTimeout(() => resolve({ kind: 'pending' }), CANCEL_SETTLE_MS);
         }),
       ]);
-      return stopped(status, !settled);
+      if (settled.kind === 'resolved') {
+        if (settled.value.cursor) {
+          await settled.value.cursor.close().catch(() => undefined);
+        }
+        if (preserveWrite) {
+          const { columns, rows, rowCount, tooLarge } = settled.value;
+          const phases = clock?.phases({ columns });
+          return {
+            status: tooLarge ? 'too-large' : 'success',
+            rows,
+            columns,
+            rowCount,
+            durationMs: Math.round(performance.now() - start),
+            ...(phases ? { phases } : {}),
+            tooLarge,
+            ...(settled.value.rowCountIsLowerBound ? { rowCountIsLowerBound: true } : {}),
+            completedAfterCancel: true,
+            statementCount,
+          };
+        }
+        return stopped(status, false);
+      }
+      if (settled.kind === 'rejected') {
+        const normalizedMsg = errorMessageForUser(settled.error, 'sql failed');
+        const confirmedLocalCancel =
+          isConfirmedServerCancel('duckdb', new Error(normalizedMsg)) || normalizedMsg === 'Query cancelled';
+        if (preserveWrite && !confirmedLocalCancel) {
+          if ((settled.error as { code?: string } | null)?.code === 'engine-gone' || isClientAbortError(settled.error)) {
+            return stopped(status, false, true);
+          }
+          return emptyOutcome('sql-error', start, statementCount, normalizedMsg);
+        }
+        return stopped(status, false);
+      }
+      // Still running past the settle window: close any cursor that arrives later.
+      void queryPromise.then((late) => late.cursor?.close(), () => {});
+      return stopped(status, true, preserveWrite ? true : undefined);
     }
     const { columns, rows, rowCount, tooLarge } = raceResult;
     const phases = clock?.phases({ columns });
@@ -903,7 +956,11 @@ async function runOnConnection(
       statementCount,
     };
   } catch (err) {
-    return emptyOutcome('sql-error', start, statementCount, errorMessageForUser(err, 'sql failed'));
+    const outcome = emptyOutcome('sql-error', start, statementCount, errorMessageForUser(err, 'sql failed'));
+    if (preserveWrite && (err as { code?: string } | null)?.code === 'engine-gone') {
+      return { ...outcome, outcomeUnknown: true };
+    }
+    return outcome;
   } finally {
     if (timeoutHandle !== null) clearTimeout(timeoutHandle);
     if (settleHandle !== null) clearTimeout(settleHandle);
@@ -933,10 +990,14 @@ export async function executeQuery(
     outcome = await runOnConnection(opened.connection, trimmed, options);
     // An open cursor still reads on this connection; it checkpoints and closes it later.
     if (outcome.cursor) return outcome;
-    if (isResultStatus(outcome.status)) await checkpointIfPersistent(opened.connection);
+    if (isResultStatus(outcome.status) && !releasedConnections.has(opened.connection)) {
+      await checkpointIfPersistent(opened.connection);
+    }
     return outcome;
   } finally {
-    if (!outcome?.cursor) await closeQuietly(opened.connection, !mayStillRun(outcome));
+    if (!outcome?.cursor && !releasedConnections.has(opened.connection)) {
+      await closeQuietly(opened.connection, !mayStillRun(outcome));
+    }
   }
 }
 
@@ -967,6 +1028,7 @@ export async function executeSqlScript(
   const opened = await openConnection(performance.now());
   if ('failure' in opened) return [opened.failure];
   const outcomes: DuckDbExecuteOutcome[] = [];
+  let inUserTx = false;
   try {
     for (const [index, piece] of pieces.entries()) {
       // Only the last statement may keep its stream: the next one would invalidate it.
@@ -987,9 +1049,14 @@ export async function executeSqlScript(
         onSettled = transformed.onSettled;
         onError = transformed.onError;
       }
+      const code = sqlCodeOnly(sqlToRun).trim();
+      const opensTx = /^(?:begin|start\s+transaction)\b/i.test(code);
+      const commitsTx = /^(?:commit|end)\b/i.test(code);
+      const abortsTx = /^(?:rollback|abort)\b/i.test(code);
+      const inTransaction = opensTx || abortsTx || (inUserTx && !commitsTx);
       let outcome: DuckDbExecuteOutcome;
       try {
-        outcome = await runOnConnection(opened.connection, sqlToRun, { ...options, keepCursor });
+        outcome = await runOnConnection(opened.connection, sqlToRun, { ...options, keepCursor, inTransaction });
         if (onSettled) {
           outcome = await onSettled(outcome);
         }
@@ -997,18 +1064,22 @@ export async function executeSqlScript(
         await onError?.();
         throw err;
       }
+      if (isResultStatus(outcome.status)) {
+        if (opensTx) inUserTx = true;
+        else if (commitsTx || abortsTx) inUserTx = false;
+      }
       outcomes.push(outcome);
       options.onStatement?.(index, outcome);
-      if (!isResultStatus(outcome.status)) break;
+      if (!isResultStatus(outcome.status) || outcome.completedAfterCancel) break;
     }
     const last = outcomes[outcomes.length - 1];
     if (last?.cursor) return outcomes;
-    if (!mayStillRun(last) && outcomes.some((outcome) => isResultStatus(outcome.status))) {
+    if (!mayStillRun(last) && !releasedConnections.has(opened.connection) && outcomes.some((outcome) => isResultStatus(outcome.status))) {
       await checkpointIfPersistent(opened.connection);
     }
     return outcomes;
   } finally {
-    if (!outcomes[outcomes.length - 1]?.cursor) {
+    if (!outcomes[outcomes.length - 1]?.cursor && !releasedConnections.has(opened.connection)) {
       await closeQuietly(opened.connection, !mayStillRun(outcomes[outcomes.length - 1]));
     }
   }
@@ -1027,23 +1098,29 @@ export async function executeSqlInTransaction(
   if ('failure' in opened) return [opened.failure];
   const { connection } = opened;
   let last: DuckDbExecuteOutcome | undefined;
-  const run = async (sql: string) => (last = await runOnConnection(connection, sql.trim(), options));
+  const run = async (sql: string, runOptions: RunOnConnectionOptions) =>
+    (last = await runOnConnection(connection, sql.trim(), runOptions));
+  const rollbackOptions: RunOnConnectionOptions =
+    options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {};
   const outcomes: DuckDbExecuteOutcome[] = [];
   try {
-    const begin = await run('BEGIN TRANSACTION');
+    const begin = await run('BEGIN TRANSACTION', { ...options, inTransaction: true });
     if (!isResultStatus(begin.status)) return [begin];
     for (const statement of statements) {
-      const outcome = await run(statement);
+      const outcome = await run(statement, { ...options, inTransaction: true });
       outcomes.push(outcome);
       if (!isResultStatus(outcome.status)) {
-        if (!mayStillRun(outcome)) await run('ROLLBACK');
+        if (!mayStillRun(outcome)) await run('ROLLBACK', rollbackOptions);
         return outcomes;
       }
     }
-    const commit = await run('COMMIT');
+    const commit = await run('COMMIT', options);
     if (!isResultStatus(commit.status)) {
-      if (!mayStillRun(commit)) await run('ROLLBACK');
+      if (!mayStillRun(commit) && !commit.outcomeUnknown) await run('ROLLBACK', rollbackOptions);
       return [...outcomes, commit];
+    }
+    if (commit.completedAfterCancel && outcomes.length > 0) {
+      outcomes[outcomes.length - 1] = { ...outcomes[outcomes.length - 1]!, completedAfterCancel: true };
     }
     await checkpointIfPersistent(connection);
     return outcomes;

@@ -7,13 +7,24 @@
 
 import { parseConnectionDraft, httpEndpoint, WEB_SQL_ENGINES, type SqlConnectionDraft, type SqlConnectionV1 } from '../../shared/sqlConnections';
 import { closedSqlResult, failedRun, type SqlDbBridge, type SqlDbCatalogView, type SqlDbConnectionView, type SqlDbRunResult, type SqlDbSaveResult, type SqlDbTestStep } from '../../shared/sqlDb';
-import { classifyConnectError, EditFailedError, readRowPage, SqlConnectError, type DriverSession, type RowPager, type SqlDriverError } from '../../shared/sqlDriver';
+import {
+  classifyConnectError,
+  EditFailedError,
+  isClientAbortError,
+  isConfirmedServerCancel,
+  isLostConnectionError,
+  readRowPage,
+  SqlConnectError,
+  type DriverSession,
+  type RowPager,
+  type SqlDriverError,
+} from '../../shared/sqlDriver';
 import { openLibsql } from '../../shared/sqlHttp/libsql';
 import { openNeon } from '../../shared/sqlHttp/neon';
-import { MAX_HTTP_SQL_RESPONSE_BYTES, responseTooLarge, type HttpSqlTransport } from '../../shared/sqlHttp/transport';
+import { HttpPostSendError, HttpSqlError, MAX_HTTP_SQL_RESPONSE_BYTES, responseTooLarge, type HttpSqlTransport } from '../../shared/sqlHttp/transport';
 import { rowEditProblem, rowEditStatements, rowEditTableFrom } from '../../shared/sqlRowEdits';
 import { editGuard, runGuard } from '../../shared/sqlRunGuard';
-import { isEstimableSqlStatement } from '../../shared/sqlStatements';
+import { isEstimableSqlStatement, isNonAtomicWriteBatch } from '../../shared/sqlStatements';
 import { MAX_RESULT_PREVIEW_BYTES, MAX_RESULT_ROWS } from '../../shared/sqlWorkspace';
 
 const MAX_SESSION_CONNECTIONS = 20;
@@ -34,7 +45,14 @@ export const fetchTransport: HttpSqlTransport = async ({ url, headers, body, sig
   let text = '';
   let size = 0;
   for (;;) {
-    const { done, value } = await reader.read();
+    let chunk: ReadableStreamReadResult<Uint8Array>;
+    try {
+      chunk = await reader.read();
+    } catch (err) {
+      if ((err as { name?: string } | null)?.name === 'AbortError') throw err;
+      throw new HttpPostSendError(err instanceof Error ? err.message : String(err), { cause: err });
+    }
+    const { done, value } = chunk;
     if (done) break;
     size += value.byteLength;
     if (size > MAX_HTTP_SQL_RESPONSE_BYTES) {
@@ -229,8 +247,8 @@ export function createWebSqlDb(transport: HttpSqlTransport = fetchTransport): Sq
     async execute(runId, connectionId, sql, options) {
       const started = performance.now();
       const entry = connections.get(connectionId);
-      const fail = (status: SqlDbRunResult['status'], message: string, fix?: SqlDbRunResult['fix']) =>
-        failedRun(entry?.engine ?? 'libsql', Math.round(performance.now() - started), status, message, fix);
+      const fail = (status: SqlDbRunResult['status'], message: string, fix?: SqlDbRunResult['fix'], outcomeUnknown?: true) =>
+        failedRun(entry?.engine ?? 'libsql', Math.round(performance.now() - started), status, message, fix, outcomeUnknown);
       if (!entry) return fail('connection-failed', 'Unknown connection.');
       const effectiveEntry = options.forceReadOnly && !entry.readOnly ? { ...entry, readOnly: true } : entry;
       const lane = options.forceReadOnly ? '#xro' : '';
@@ -246,7 +264,7 @@ export function createWebSqlDb(transport: HttpSqlTransport = fetchTransport): Sq
         onCancel = () => resolve(null);
       });
       const pending: PendingRun = { cancelled: false, cancel: onCancel };
-      const cancelled = () => fail('cancelled', 'Query cancelled');
+      const cancelled = (outcomeUnknown?: true) => fail('cancelled', 'Query cancelled', undefined, outcomeUnknown);
       waiting.set(runId, pending);
       try {
         for (const [id, run] of runs) if (run.connectionId === sessionConnectionId) await closeRun(id);
@@ -268,11 +286,35 @@ export function createWebSqlDb(transport: HttpSqlTransport = fetchTransport): Sq
           void session.cancel();
         }, options.timeoutMs);
         try {
-          // Once the statement is sent, a late Cancel cannot unsend it: keep its result.
           const rows = await session.run(sql, { readWrite: !options.forceReadOnly && Boolean(options.readWrite) && writes });
           const run: Run = { connectionId: sessionConnectionId, session, rows, pending: [], done: false };
           runs.set(runId, run);
           const page = await readRowPage(run, MAX_RESULT_ROWS, MAX_RESULT_PREVIEW_BYTES, same, rowSize);
+          const provenComplete = rows.affectedRows !== undefined || page.done;
+          const isWrite = writes || rows.affectedRows !== undefined;
+          if (!isWrite && (pending.cancelled || timedOut)) {
+            await closeRun(runId);
+            return timedOut ? fail('timeout', 'Query exceeded timeout') : cancelled();
+          }
+          if (isWrite && (pending.cancelled || timedOut)) {
+            await closeRun(runId);
+            if (provenComplete) {
+              return {
+                status: 'success',
+                engine: entry.engine,
+                columns: rows.columns,
+                rows: page.rows,
+                rowCount: page.rows.length,
+                tooLarge: false,
+                rowCountIsLowerBound: false,
+                hasMore: false,
+                durationMs: Math.round(performance.now() - started),
+                completedAfterCancel: true,
+                ...(rows.affectedRows !== undefined ? { affectedRows: rows.affectedRows } : {}),
+              };
+            }
+            return fail(timedOut ? 'timeout' : 'cancelled', timedOut ? 'Query exceeded timeout' : 'Query cancelled', undefined, true);
+          }
           const hasMore = !page.done;
           if (!hasMore) await closeRun(runId);
           return {
@@ -289,12 +331,33 @@ export function createWebSqlDb(transport: HttpSqlTransport = fetchTransport): Sq
           };
         } catch (err) {
           await closeRun(runId);
-          if (timedOut) return fail('timeout', 'Query exceeded timeout');
-          if (pending.cancelled) return cancelled();
+          if (err instanceof SqlConnectError && err.detail.step !== 'tcp') {
+            const detail = refused(entry, classifyConnectError(err), revision);
+            return fail('connection-failed', detail.message, detail.fix);
+          }
+          if (err instanceof HttpSqlError && !isConfirmedServerCancel(entry.engine, err)) {
+            return fail('sql-error', err.message);
+          }
           const message = err instanceof Error ? err.message : String(err);
-          if (/cancel/i.test(message)) return fail('cancelled', message);
-          const detail = err instanceof SqlConnectError ? refused(entry, classifyConnectError(err), revision) : null;
-          return detail ? fail('connection-failed', detail.message, detail.fix) : fail('sql-error', message);
+          const confirmedCancel = isConfirmedServerCancel(entry.engine, err);
+          const nonAtomic = writes && isNonAtomicWriteBatch(entry.engine, sql);
+          const lost = isLostConnectionError(err);
+          const postSend = err instanceof HttpPostSendError;
+          const clientAbort = isClientAbortError(err);
+          const unknown: true | undefined =
+            writes && (nonAtomic || postSend || lost || clientAbort || (!confirmedCancel && (pending.cancelled || timedOut)))
+              ? true
+              : undefined;
+          if (timedOut) return fail('timeout', 'Query exceeded timeout', undefined, unknown);
+          if (lost) {
+            const detail = err instanceof SqlConnectError ? classifyConnectError(err) : null;
+            return fail('connection-failed', message, detail?.fix, unknown);
+          }
+          if (pending.cancelled || confirmedCancel || clientAbort) {
+            return fail('cancelled', confirmedCancel ? message : 'Query cancelled', undefined, unknown);
+          }
+          if (postSend) return fail('sql-error', message, undefined, unknown);
+          return fail('sql-error', message);
         } finally {
           clearTimeout(timer);
         }

@@ -122,6 +122,8 @@ export interface HostExecuteResult {
   rowCountIsLowerBound: boolean;
   hasMore: boolean;
   affectedRows?: number;
+  /** The write finished before stop or disconnect could abort it. */
+  completedAfterCancel?: true;
   /** Plan, execute and fetch milliseconds; absent when the engine cannot tell them apart. */
   phases?: SqlPhaseTimings;
 }
@@ -138,6 +140,8 @@ export interface HostError extends SqlDriverError {
   cancelled?: boolean;
   /** The engine could not stop a cancelled statement; main restarts the host. */
   restart?: boolean;
+  /** Stop or disconnect happened before the engine confirmed whether a write committed. */
+  outcomeUnknown?: true;
   /** Why staged edits rolled back. */
   edit?: RowEditFailure;
 }

@@ -417,6 +417,243 @@ describe('result cursor (Load more)', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     controller.abort();
     expect(await pending).toMatchObject({ status: 'cancelled' });
-    await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe('Local DuckDB write cancel and unknown-outcome handling', () => {
+  it('preserves a standalone UPDATE that resolves during cancel settle window with completedAfterCancel and no double close', async () => {
+    let releaseUpdate!: () => void;
+    const close = vi.fn(async () => undefined);
+    const checkpoints = vi.fn(async () => ({ columns: [], rows: [], rowCount: 0, tooLarge: false }));
+    engineWith({
+      query: async (sql: string) => {
+        if (sql === 'CHECKPOINT') return checkpoints();
+        return { columns: [{ name: 'Count', type: 'BIGINT' }], rows: [{ Count: '7' }], rowCount: 1, tooLarge: false };
+      },
+      stream: () =>
+        new Promise<DuckDbResultStream>((resolve) => {
+          releaseUpdate = () =>
+            resolve({
+              fields: () => [{ name: 'Count', type: { toString: () => 'Int64' } }],
+              next: (() => {
+                let sent = false;
+                return async () => {
+                  if (sent) return null;
+                  sent = true;
+                  return {
+                    numRows: 1,
+                    schema: { fields: [{ name: 'Count', type: { toString: () => 'Int64' } }] },
+                    toArray: () => [{ Count: 7n }],
+                  };
+                };
+              })(),
+            });
+        }),
+      cancel: async () => {
+        releaseUpdate();
+        return true;
+      },
+      close,
+    });
+    __setResolvedSqlStorageModeForTests('opfs');
+    try {
+      const controller = new AbortController();
+      const pending = executeQuery('UPDATE orders SET paid = true', { keepCursor: true, signal: controller.signal });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      controller.abort();
+      const outcome = await pending;
+      expect(outcome).toMatchObject({
+        status: 'success',
+        rows: [{ Count: '7' }],
+        rowCount: 1,
+        completedAfterCancel: true,
+      });
+      expect(outcome.cursor).toBeUndefined();
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      __setResolvedSqlStorageModeForTests('memory');
+    }
+  });
+
+  it('keeps WASM raw Interrupt JSON and extension-load Query cancelled as confirmed cancelled without outcomeUnknown', async () => {
+    for (const msg of [
+      '{"exception_type":"Interrupt","exception_message":"Interrupted!"}',
+      'Query cancelled',
+    ]) {
+      let rejectRun!: (err: Error) => void;
+      engineWith({
+        stream: () =>
+          new Promise<DuckDbResultStream>((_resolve, reject) => {
+            rejectRun = reject;
+          }),
+        cancel: async () => {
+          rejectRun(new Error(msg));
+          return true;
+        },
+      });
+      const controller = new AbortController();
+      const pending = executeQuery('DELETE FROM orders', { signal: controller.signal });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      controller.abort();
+      const outcome = await pending;
+      expect(outcome.status).toBe('cancelled');
+      expect(outcome.outcomeUnknown).toBeUndefined();
+    }
+  });
+
+  it('treats commented EXPLAIN SELECT as read-only and discards it on cancel', async () => {
+    let releaseExplain!: () => void;
+    engineWith({
+      stream: () =>
+        new Promise<DuckDbResultStream>((resolve) => {
+          releaseExplain = () => resolve(stream(1, 1).result);
+        }),
+      cancel: async () => {
+        releaseExplain();
+        return true;
+      },
+    });
+    const controller = new AbortController();
+    const pending = executeQuery('-- plan\nEXPLAIN SELECT 1', { signal: controller.signal });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    controller.abort();
+    const outcome = await pending;
+    expect(outcome.status).toBe('cancelled');
+    expect(outcome.completedAfterCancel).toBeUndefined();
+  });
+
+  it('marks still-running writes past CANCEL_SETTLE_MS and engine-gone rejections as outcomeUnknown', async () => {
+    vi.useFakeTimers();
+    try {
+      engineWith({
+        stream: () => new Promise<DuckDbResultStream>(() => undefined),
+        cancel: async () => false,
+      });
+      const controller = new AbortController();
+      const pending = executeQuery('UPDATE orders SET paid = true', { signal: controller.signal });
+      await vi.advanceTimersByTimeAsync(0);
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await pending).toMatchObject({ status: 'cancelled', stillRunning: true, outcomeUnknown: true });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    engineWith({
+      stream: async () => {
+        throw Object.assign(new Error('The Local SQL engine stopped.'), { code: 'engine-gone' });
+      },
+    });
+    const gone = await executeQuery('UPDATE orders SET paid = true');
+    expect(gone).toMatchObject({ status: 'sql-error', outcomeUnknown: true });
+  });
+
+  it('rolls back late-resolving body writes in executeSqlInTransaction and preserves late COMMIT without changing outcomes length', async () => {
+    // 1. Late-resolving body write -> rolled back even though signal is already aborted.
+    const ran1: string[] = [];
+    let releaseBody!: () => void;
+    engineWith({
+      query: async (sql: string) => {
+        ran1.push(sql);
+        return { columns: [], rows: [], rowCount: 0, tooLarge: false };
+      },
+      stream: async (sql: string) => {
+        ran1.push(sql);
+        if (sql.startsWith('UPDATE')) {
+          return new Promise<DuckDbResultStream>((resolve) => {
+            releaseBody = () => resolve(stream(1, 1).result);
+          });
+        }
+        return stream(1, 1).result;
+      },
+      cancel: async () => {
+        releaseBody?.();
+        return true;
+      },
+    });
+    const ac1 = new AbortController();
+    const tx1 = executeSqlInTransaction(['UPDATE t SET a = 1'], { signal: ac1.signal });
+    await vi.waitFor(() => expect(ran1).toContain('UPDATE t SET a = 1'));
+    ac1.abort();
+    const outcomes1 = await tx1;
+    expect(outcomes1.map((o) => o.status)).toEqual(['cancelled']);
+    expect(outcomes1[0]?.completedAfterCancel).toBeUndefined();
+    expect(ran1).toContain('ROLLBACK');
+
+    // 2. Late-resolving COMMIT -> stamps completedAfterCancel on last body outcome, keeps outcomes.length unchanged, no ROLLBACK.
+    const ran2: string[] = [];
+    let releaseCommit!: () => void;
+    engineWith({
+      query: async (sql: string) => {
+        ran2.push(sql);
+        return { columns: [], rows: [], rowCount: 0, tooLarge: false };
+      },
+      stream: async (sql: string) => {
+        ran2.push(sql);
+        if (sql === 'COMMIT') {
+          return new Promise<DuckDbResultStream>((resolve) => {
+            releaseCommit = () => resolve(stream(1, 1).result);
+          });
+        }
+        return stream(1, 1).result;
+      },
+      cancel: async () => {
+        releaseCommit?.();
+        return true;
+      },
+    });
+    const ac2 = new AbortController();
+    const tx2 = executeSqlInTransaction(['DROP TABLE IF EXISTS t', 'CREATE TABLE t AS SELECT 1'], { signal: ac2.signal });
+    await vi.waitFor(() => expect(ran2).toContain('COMMIT'));
+    ac2.abort();
+    const outcomes2 = await tx2;
+    expect(outcomes2).toHaveLength(2);
+    expect(outcomes2[1]).toMatchObject({ status: 'success', completedAfterCancel: true });
+    expect(ran2).not.toContain('ROLLBACK');
+  });
+
+  it('handles user BEGIN/UPDATE/COMMIT/END/ROLLBACK transactions inside executeSqlScript', async () => {
+    const ran: string[] = [];
+    let releaseTarget!: () => void;
+    engineWith({
+      query: async (sql: string) => {
+        ran.push(sql);
+        return { columns: [], rows: [], rowCount: 0, tooLarge: false };
+      },
+      stream: async (sql: string) => {
+        ran.push(sql);
+        if (sql === 'UPDATE t SET a = 1' || sql === 'COMMIT') {
+          return new Promise<DuckDbResultStream>((resolve) => {
+            releaseTarget = () => resolve(stream(1, 1).result);
+          });
+        }
+        return stream(1, 1).result;
+      },
+      cancel: async () => {
+        releaseTarget?.();
+        return true;
+      },
+    });
+
+    // Late UPDATE inside user BEGIN stays cancelled (not committed yet).
+    const ac1 = new AbortController();
+    const s1 = executeSqlScript(['BEGIN', 'UPDATE t SET a = 1', 'COMMIT'], { signal: ac1.signal });
+    await vi.waitFor(() => expect(ran).toContain('UPDATE t SET a = 1'));
+    ac1.abort();
+    const out1 = await s1;
+    expect(out1.map((o) => o.status)).toEqual(['success', 'cancelled']);
+    expect(out1[1]?.completedAfterCancel).toBeUndefined();
+
+    // Late COMMIT after user BEGIN preserves completedAfterCancel and stops before any trailing statement.
+    ran.length = 0;
+    const ac2 = new AbortController();
+    const s2 = executeSqlScript(['BEGIN', 'SELECT 1', 'COMMIT', 'SELECT 2'], { signal: ac2.signal });
+    await vi.waitFor(() => expect(ran).toContain('COMMIT'));
+    ac2.abort();
+    const out2 = await s2;
+    expect(out2).toHaveLength(3);
+    expect(out2[2]).toMatchObject({ status: 'success', completedAfterCancel: true });
+    expect(ran).not.toContain('SELECT 2');
   });
 });

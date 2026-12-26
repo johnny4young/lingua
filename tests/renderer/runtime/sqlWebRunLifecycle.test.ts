@@ -101,7 +101,94 @@ describe('web SQL run lifecycle', () => {
     await sent.promise;
     answered.resolve(pipeline({ cols: [], rows: [], affected_row_count: 1 }));
     await db.cancel('late');
-    expect(await running).toMatchObject({ status: 'success', affectedRows: 1 });
+    expect(await running).toMatchObject({ status: 'success', affectedRows: 1, completedAfterCancel: true });
+  });
+
+  it('marks HTTP 502 non-JSON gateway responses and aborted in-flight writes as outcomeUnknown while keeping 401 auth and structured SQL errors distinct', async () => {
+    let reply!: (request: HttpSqlRequest) => Promise<{ status: number; body: string }>;
+    const db = createWebSqlDb(async (request) => {
+      if (request.body.includes('sqlite_version') || request.body.includes('server_version')) {
+        if (request.url.endsWith('/sql')) {
+          return { status: 200, body: JSON.stringify({ fields: [{ name: 'server_version', dataTypeID: 25 }], rows: [['16.4']], rowCount: 1 }) };
+        }
+        return pipeline(version);
+      }
+      return reply(request);
+    });
+    const libsqlId = await open(db);
+    const neonSaved = await db.openAdhoc(
+      {
+        name: 'neon-qa',
+        engine: 'neon',
+        host: 'ep-1.us-east-2.aws.neon.tech',
+        port: 443,
+        database: 'shop',
+        user: 'app',
+        ssl: { mode: 'verify-full' },
+        readOnly: false,
+        passwordMode: 'session',
+      },
+      'pw'
+    );
+    if (!neonSaved.ok) throw new Error('Neon openAdhoc failed');
+    const neonId = neonSaved.connection.id;
+
+    // 1. libSQL HTTP 502 HTML gateway response on UPDATE -> outcomeUnknown
+    reply = async () => ({ status: 502, body: '<html>Bad Gateway</html>' });
+    const libsql502 = await db.execute('w502', libsqlId, 'UPDATE t SET a = 1', { timeoutMs: 1_000 });
+    expect(libsql502).toMatchObject({ status: 'sql-error', outcomeUnknown: true });
+
+    // 2. Neon HTTP 502 non-JSON gateway response on UPDATE -> outcomeUnknown
+    const neon502 = await db.execute('n502', neonId, 'UPDATE t SET a = 1', { timeoutMs: 1_000 });
+    expect(neon502).toMatchObject({ status: 'sql-error', outcomeUnknown: true });
+
+    // 3. Structured Neon SQL error stays sql-error without outcomeUnknown even if timeout fires
+    reply = async () => ({ status: 400, body: JSON.stringify({ message: 'duplicate key value violates unique constraint', code: '23505' }) });
+    const neonSqlErr = await db.execute('nsql', neonId, 'INSERT INTO t VALUES (1)', { timeoutMs: 1_000 });
+    expect(neonSqlErr.status).toBe('sql-error');
+    expect(neonSqlErr.outcomeUnknown).toBeUndefined();
+
+    // 4. HTTP 401 on UPDATE preserves password-needed fix and forgets token without outcomeUnknown
+    reply = async () => ({ status: 401, body: 'Unauthorized' });
+    const authRes = await db.execute('w401', libsqlId, 'UPDATE t SET a = 1', { timeoutMs: 1_000 });
+    expect(authRes).toMatchObject({ status: 'connection-failed', fix: 'password-needed' });
+    expect(authRes.outcomeUnknown).toBeUndefined();
+    const cat = await db.catalog();
+    expect(cat.adhoc.find((c) => c.id === libsqlId)?.hasPassword).toBe(false);
+  });
+
+  it('marks a write whose fetch response stream drops mid-read as outcomeUnknown', async () => {
+    const originalFetch = globalThis.fetch;
+    let callCount = 0;
+    globalThis.fetch = (async () => {
+      callCount += 1;
+      if (callCount === 1) {
+        return new Response(JSON.stringify({
+          baton: null,
+          base_url: null,
+          results: [{ type: 'ok', response: { type: 'execute', result: version } }, { type: 'ok', response: { type: 'close' } }],
+        }), { status: 200 });
+      }
+      return {
+        status: 200,
+        body: {
+          getReader: () => ({
+            read: async () => {
+              throw new TypeError('network stream closed');
+            },
+            cancel: async () => undefined,
+          }),
+        },
+      } as unknown as Response;
+    }) as typeof fetch;
+    try {
+      const db = createWebSqlDb();
+      const id = await open(db);
+      const res = await db.execute('drop-read', id, 'UPDATE t SET a = 1', { timeoutMs: 1_000 });
+      expect(res).toMatchObject({ status: 'sql-error', outcomeUnknown: true });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   it('rejects an invalidated cursor instead of reporting a complete partial result', async () => {

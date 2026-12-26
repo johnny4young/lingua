@@ -8,7 +8,7 @@
 import { introspectSqlite, sqliteColumnType } from '../sqlCatalog/sqlite';
 import { editDeadline, expectOneRow, wholeRows, type DriverSession } from '../sqlDriver';
 import type { RowEditStatement, RowEditValue } from '../sqlRowEdits';
-import { HttpSqlError, inflight, parseJson, rowObject, send, summary, type HttpSqlTransport } from './transport';
+import { HttpPostSendError, HttpSqlError, inflight, parseJson, rowObject, send, summary, type HttpSqlTransport } from './transport';
 
 export interface LibsqlTarget {
   /** `https://host[:port]`, or `http://` for a local server. */
@@ -83,7 +83,7 @@ const arg = (value: RowEditValue): HranaValue => (value === null ? { type: 'null
 const failure = (error: HranaError) => new HttpSqlError(error.message, error.code);
 
 function okResult(result: HranaResult | undefined): unknown {
-  if (!result) throw new HttpSqlError('The libSQL server sent fewer results than requests.');
+  if (!result) throw new HttpPostSendError('The libSQL server sent fewer results than requests.');
   if (result.type === 'error') throw failure(result.error);
   return result.response.result;
 }
@@ -96,7 +96,7 @@ export async function openLibsql(target: LibsqlTarget, transport: HttpSqlTranspo
   async function pipeline(list: HranaRequest[], baton: string | null, signal: AbortSignal): Promise<PipelineResponse> {
     const response = await send(transport, { url: `${origin}/v2/pipeline`, headers, body: JSON.stringify({ baton, requests: list }), signal });
     if (response.status === 404) throw new HttpSqlError(`No libSQL server answers at ${origin} (HTTP 404).`);
-    if (response.status !== 200) throw new HttpSqlError(`The libSQL server answered HTTP ${response.status}: ${summary(response.body)}`);
+    if (response.status !== 200) throw new HttpPostSendError(`The libSQL server answered HTTP ${response.status}: ${summary(response.body)}`);
     return parseJson<PipelineResponse>(response);
   }
 

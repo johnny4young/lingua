@@ -4,6 +4,7 @@
  * the web build runs the HTTP engines on the same contract.
  */
 
+import type { SqlRemoteEngine } from './sqlConnections';
 import type { SqlDbFixHint, SqlDbIntrospect, SqlDbIntrospectResult } from './sqlDb';
 import { sqlPhaseTimings, type SqlColumnMetadata, type SqlPhaseTimings } from './sqlWorkspace';
 import { ROW_EDIT_BUDGET_MS, type RowEditFailure, type RowEditStatement } from './sqlRowEdits';
@@ -201,4 +202,95 @@ export function classifyConnectError(err: unknown): SqlDriverError {
   }
   if (UNREACHABLE.has(code) || /\b(?:ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH)\b/.test(message)) return { message, step: 'tcp', fix: 'unreachable' };
   return { message, step: 'server', fix: 'unknown' };
+}
+
+interface DriverErrorLike {
+  name?: unknown;
+  code?: unknown;
+  errno?: unknown;
+  sqlState?: unknown;
+  type?: unknown;
+  message?: unknown;
+  cause?: unknown;
+}
+
+const asErrorLike = (err: unknown): DriverErrorLike => (err && typeof err === 'object' ? (err as DriverErrorLike) : {});
+const errorText = (err: unknown): string => {
+  const message = asErrorLike(err).message;
+  return typeof message === 'string' ? message : String(err ?? '');
+};
+
+/**
+ * True only when the database engine itself confirmed it aborted the statement.
+ * Engines that cannot confirm server-side abort over HTTP or in-process (SQLite, libSQL, D1) return false.
+ */
+export function isConfirmedServerCancel(engine: SqlRemoteEngine | undefined, err: unknown): boolean {
+  const record = asErrorLike(err);
+  const code = typeof record.code === 'string' || typeof record.code === 'number' ? String(record.code) : '';
+  const errno = typeof record.errno === 'number' ? record.errno : undefined;
+  const sqlState = typeof record.sqlState === 'string' ? record.sqlState : '';
+  const type = typeof record.type === 'string' ? record.type : '';
+  const message = errorText(err);
+
+  switch (engine) {
+    case 'postgres':
+    case 'neon':
+      return code === '57014' || /canceling statement due to (?:user request|statement timeout)/i.test(message);
+    case 'mysql':
+      return code === 'ER_QUERY_INTERRUPTED' || errno === 1317 || sqlState === '70100' || /query execution was interrupted/i.test(message);
+    case 'sqlserver':
+      return code === 'ECANCEL';
+    case 'clickhouse':
+      return code === '394' || type === 'QUERY_WAS_CANCELLED' || /\bQUERY_WAS_CANCELLED\b/.test(message);
+    case 'duckdb':
+      return /^Interrupt Error:|The DuckDB query was cancelled\./i.test(message);
+    case 'sqlite':
+    case 'libsql':
+    case 'd1':
+    default:
+      return false;
+  }
+}
+
+const hasAbortMarker = (err: unknown): boolean => {
+  const record = asErrorLike(err);
+  return record.name === 'AbortError' || record.code === 'ABORT_ERR';
+};
+
+/** True when an error (or its cause) represents a client-side AbortController cancellation. */
+export function isClientAbortError(err: unknown): boolean {
+  return hasAbortMarker(err) || hasAbortMarker(asErrorLike(err).cause);
+}
+
+const LOST_CONNECTION_CODES = new Set([
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'EPIPE',
+  'PROTOCOL_CONNECTION_LOST',
+  'PROTOCOL_ENQUEUE_AFTER_FATAL_ERROR',
+  'ESOCKET',
+  'ECLOSE',
+  'ETIMEOUT',
+  'CR_SERVER_LOST',
+  'CR_SERVER_GONE_ERROR',
+  '57P01',
+  '57P02',
+  '57P03',
+  '08000',
+  '08003',
+  '08006',
+  '08P01',
+]);
+
+const LOST_CONNECTION_MESSAGE =
+  /connection terminated unexpectedly|connection lost|socket hang up|server closed the connection|client has encountered a connection error|no answer from the server/i;
+
+/** True when a mid-flight transport or server-shutdown error dropped an active connection. */
+export function isLostConnectionError(err: unknown): boolean {
+  if (err instanceof SqlConnectError) return err.detail.step === 'tcp';
+  const record = asErrorLike(err);
+  const code = typeof record.code === 'string' ? record.code : '';
+  const causeCode = typeof asErrorLike(record.cause).code === 'string' ? String(asErrorLike(record.cause).code) : '';
+  if (LOST_CONNECTION_CODES.has(code) || LOST_CONNECTION_CODES.has(causeCode)) return true;
+  return LOST_CONNECTION_MESSAGE.test(errorText(err));
 }

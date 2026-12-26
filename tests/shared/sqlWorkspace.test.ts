@@ -404,3 +404,25 @@ describe('queryChangesSchema', () => {
     expect(queryChangesSchema('SELECT * FROM altered_view')).toBe(false);
   });
 });
+
+describe('parseSqlResponse write-outcome flags', () => {
+  const base = {
+    version: 1,
+    status: 'success',
+    rows: [{ Count: '3' }],
+    columns: [{ name: 'Count', type: 'BIGINT' }],
+    rowCount: 1,
+    durationMs: 12,
+    tooLarge: false,
+    statementCount: 1,
+    recordedAt: '2026-12-26T00:00:00.000Z',
+  };
+
+  it('round-trips completedAfterCancel and outcomeUnknown when strictly true and omits non-true values', () => {
+    expect(parseSqlResponse({ ...base, completedAfterCancel: true })).toMatchObject({ completedAfterCancel: true });
+    expect(parseSqlResponse({ ...base, status: 'cancelled', rows: [], columns: [], rowCount: 0, outcomeUnknown: true })).toMatchObject({ outcomeUnknown: true });
+    const stripped = parseSqlResponse({ ...base, completedAfterCancel: false, outcomeUnknown: 'yes' });
+    expect(stripped?.completedAfterCancel).toBeUndefined();
+    expect(stripped?.outcomeUnknown).toBeUndefined();
+  });
+});

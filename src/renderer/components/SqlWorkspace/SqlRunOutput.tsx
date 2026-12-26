@@ -36,7 +36,11 @@ export function SqlResultTabs({
                 })
               : t('sqlWorkspace.results.resultStatus', {
                   n: index + 1,
-                  status: t(`sqlWorkspace.statusPill.${response.status}`),
+                  status: t(
+                    response.outcomeUnknown && response.status === 'cancelled'
+                      ? 'sqlWorkspace.statusPill.outcomeUnknown'
+                      : `sqlWorkspace.statusPill.${response.status}`
+                  ),
                 }),
           target: { kind: 'result', index } as const,
         })),
@@ -82,28 +86,53 @@ export function SqlRunMessages({ runSet }: { runSet: SqlRunSet }) {
   const line = 'grid grid-cols-[28px_minmax(0,1fr)_auto] items-center gap-3 border-b border-border-subtle px-3 py-1.5';
   return (
     <ol data-testid="sql-run-messages" className="h-full min-h-0 overflow-auto bg-bg-base">
-      {runSet.results.map(({ sql, response }, index) => (
-        <li key={index} data-testid="sql-run-message" data-status={response.status} className={line}>
-          <span className="font-mono text-micro tabular-nums text-fg-subtle">#{index + 1}</span>
-          <div className="min-w-0">
-            <p title={sql} className="truncate font-mono text-caption text-fg-base">
-              {sql.replace(/\s+/g, ' ').trim()}
-            </p>
-            {response.errorMessage && response.status !== 'success' ? (
-              <p className="break-words font-mono text-micro text-error-fg">{response.errorMessage}</p>
-            ) : null}
-          </div>
-          <span className="flex shrink-0 items-center gap-2 font-mono text-micro tabular-nums text-fg-muted">
-            <StatusBadge tone={toneForSqlStatus(response.status)} dot>
-              {t(`sqlWorkspace.statusPill.${response.status}`)}
-            </StatusBadge>
-            {t('sqlWorkspace.results.messageMeta', {
-              count: response.rowCount,
-              duration: Math.round(response.durationMs),
-            })}
-          </span>
-        </li>
-      ))}
+      {runSet.results.map(({ sql, response }, index) => {
+        const outcomeUnknownCancelled = response.outcomeUnknown === true && response.status === 'cancelled';
+        const badgeTone = outcomeUnknownCancelled ? 'warning' : toneForSqlStatus(response.status);
+        const badgeLabel = t(
+          outcomeUnknownCancelled ? 'sqlWorkspace.statusPill.outcomeUnknown' : `sqlWorkspace.statusPill.${response.status}`
+        );
+        return (
+          <li key={index} data-testid="sql-run-message" data-status={response.status} className={line}>
+            <span className="font-mono text-micro tabular-nums text-fg-subtle">#{index + 1}</span>
+            <div className="min-w-0">
+              <p title={sql} className="truncate font-mono text-caption text-fg-base">
+                {sql.replace(/\s+/g, ' ').trim()}
+              </p>
+              {outcomeUnknownCancelled ? (
+                <p className="break-words font-mono text-micro text-warning-fg">
+                  {t('sqlWorkspace.response.cancelledOutcomeUnknownBand')}
+                </p>
+              ) : response.errorMessage && response.status !== 'success' ? (
+                <p className="break-words font-mono text-micro text-error-fg">{response.errorMessage}</p>
+              ) : null}
+              {response.completedAfterCancel ? (
+                <p className="break-words font-mono text-micro text-warning-fg">
+                  {t('sqlWorkspace.response.completedAfterCancelBand')}
+                </p>
+              ) : null}
+              {response.outcomeUnknown && !outcomeUnknownCancelled ? (
+                <p className="break-words font-mono text-micro text-warning-fg">
+                  {t(
+                    response.status === 'timeout'
+                      ? 'sqlWorkspace.response.timeoutOutcomeUnknownBand'
+                      : 'sqlWorkspace.response.outcomeUnknownHint'
+                  )}
+                </p>
+              ) : null}
+            </div>
+            <span className="flex shrink-0 items-center gap-2 font-mono text-micro tabular-nums text-fg-muted">
+              <StatusBadge tone={badgeTone} dot>
+                {badgeLabel}
+              </StatusBadge>
+              {t('sqlWorkspace.results.messageMeta', {
+                count: response.rowCount,
+                duration: Math.round(response.durationMs),
+              })}
+            </span>
+          </li>
+        );
+      })}
       {runSet.notRun.map((sql, offset) => (
         <li key={`not-run-${offset}`} data-testid="sql-run-message" data-status="not-run" className={cn(line, 'opacity-60')}>
           <span className="font-mono text-micro tabular-nums text-fg-subtle">#{runSet.results.length + offset + 1}</span>

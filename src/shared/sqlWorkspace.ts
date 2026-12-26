@@ -486,6 +486,10 @@ export interface SqlResponseV1 {
   engine?: SqlEngineKind;
   /** True when the response came from a saved or session connection (including a `.duckdb` file connection). */
   fromConnection?: boolean;
+  /** The write finished before stop or disconnect could abort it. */
+  completedAfterCancel?: true;
+  /** Stop, timeout, or lost connection happened before the engine confirmed whether a write committed. */
+  outcomeUnknown?: true;
   /** Plan, execute and fetch milliseconds, when the engine measured them apart. */
   phases?: SqlPhaseTimings;
 }
@@ -670,6 +674,8 @@ export function parseSqlResponse(value: unknown): SqlResponseV1 | null {
     ...(errorMessage !== undefined ? { errorMessage } : {}),
     ...(isSqlRemoteEngine(value.engine) ? { engine: value.engine } : {}),
     ...(value.fromConnection === true ? { fromConnection: true } : {}),
+    ...(value.completedAfterCancel === true ? { completedAfterCancel: true as const } : {}),
+    ...(value.outcomeUnknown === true ? { outcomeUnknown: true as const } : {}),
     ...(phases ? { phases } : {}),
   };
 }

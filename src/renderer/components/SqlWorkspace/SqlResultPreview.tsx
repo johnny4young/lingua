@@ -539,6 +539,7 @@ export function SqlResultPreview({
         <ErrorBand
           status={response.status}
           message={response.errorMessage}
+          outcomeUnknown={response.outcomeUnknown}
           {...(response.engine ? { engine: response.engine } : {})}
           // Only the newest run can be matched to the editor text.
           querySource={selectedResponseIndex === 0 ? querySource : undefined}
@@ -547,12 +548,38 @@ export function SqlResultPreview({
       ) : null}
 
       {response.status === 'cancelled' ? (
+        response.outcomeUnknown ? (
+          <div
+            role="alert"
+            data-testid="sql-result-preview-outcome-unknown"
+            className="border-b border-warning-border bg-warning-bg px-3 py-2 text-caption text-warning-fg"
+          >
+            <div className="flex items-start gap-2">
+              <AlertTriangle size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
+              <p className="font-semibold">{t('sqlWorkspace.response.cancelledOutcomeUnknownBand')}</p>
+            </div>
+          </div>
+        ) : (
+          <div
+            role="status"
+            data-testid="sql-result-preview-cancelled"
+            className="border-b border-border-subtle bg-bg-panel-alt px-3 py-2 text-caption text-fg-muted"
+          >
+            {t('sqlWorkspace.response.cancelledBand')}
+          </div>
+        )
+      ) : null}
+
+      {response.completedAfterCancel && hasResultBody ? (
         <div
-          role="status"
-          data-testid="sql-result-preview-cancelled"
-          className="border-b border-border-subtle bg-bg-panel-alt px-3 py-2 text-caption text-fg-muted"
+          role="alert"
+          data-testid="sql-result-preview-completed-after-cancel"
+          className="border-b border-warning-border bg-warning-bg px-3 py-2 text-caption text-warning-fg"
         >
-          {t('sqlWorkspace.response.cancelledBand')}
+          <div className="flex items-start gap-2">
+            <AlertTriangle size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
+            <p className="font-semibold">{t('sqlWorkspace.response.completedAfterCancelBand')}</p>
+          </div>
         </div>
       ) : null}
 
