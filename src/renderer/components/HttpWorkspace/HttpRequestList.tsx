@@ -142,7 +142,7 @@ export function HttpRequestList({
                 if (!isRenaming) onSelect(req.id);
               }}
               onKeyDown={(event) => {
-                if (isRenaming) return;
+                if (isRenaming || event.target !== event.currentTarget) return;
                 if (event.key === 'Enter' || event.key === ' ') {
                   event.preventDefault();
                   onSelect(req.id);

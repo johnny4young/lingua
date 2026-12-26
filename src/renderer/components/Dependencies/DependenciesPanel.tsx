@@ -26,7 +26,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Boxes, Package, Download, X } from 'lucide-react';
-import { getActiveTab, useEditorStore } from '../../stores/editorStore';
+import { useActiveTabFields } from '../../hooks/useActiveTab';
 import {
   ensureJsInstallLogSubscription,
   mapInstallStatusToDependencyStatus,
@@ -237,7 +237,7 @@ function fireInstallTelemetryFailureReason(
 export function DependenciesPanel() {
   const { t } = useTranslation();
   const { track } = useTelemetry();
-  const activeTab = useEditorStore((s) => getActiveTab(s));
+  const activeTab = useActiveTabFields('id', 'language', 'filePath');
   const detection = useDependencyDetectionStore((s) =>
     activeTab
       ? (() => {

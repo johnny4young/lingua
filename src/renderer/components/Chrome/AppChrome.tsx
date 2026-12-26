@@ -1,7 +1,7 @@
 import { Download } from 'lucide-react';
 import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useActiveTab } from '../../hooks/useActiveTab';
+import { useActiveTabFields } from '../../hooks/useActiveTab';
 import { useUpdateStore } from '../../stores/updateStore';
 import { LicenseBadge } from '../Toolbar/LicenseBadge';
 import { cn } from '../../utils/cn';
@@ -23,7 +23,7 @@ interface AppChromeProps {
  */
 export function AppChrome({ onOpenSettings }: AppChromeProps) {
   const { t } = useTranslation();
-  const activeTab = useActiveTab();
+  const activeTab = useActiveTabFields('name', 'isDirty');
   const isWebBuild = typeof window !== 'undefined' && window.lingua?.platform === 'web';
   const filename = activeTab?.name ?? t('chrome.filename.untitled');
   const isDirty = activeTab?.isDirty === true;
@@ -65,6 +65,7 @@ export function AppChrome({ onOpenSettings }: AppChromeProps) {
         </span>
         {isDirty ? (
           <span
+            role="img"
             data-testid="app-chrome-unsaved"
             aria-label={t('chrome.unsaved.aria')}
             className="inline-flex items-center gap-1 rounded-sm border border-border-strong/70 px-1 py-px font-mono text-micro font-bold uppercase tracking-[0.12em] text-warning"

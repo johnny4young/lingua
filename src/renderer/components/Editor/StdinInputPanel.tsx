@@ -47,7 +47,7 @@ import {
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { useEditorStore } from '../../stores/editorStore';
-import { useActiveTab } from '../../hooks/useActiveTab';
+import { useActiveTabFields } from '../../hooks/useActiveTab';
 import { useResultStore } from '../../stores/resultStore';
 import { Kbd } from '../ui/chrome';
 import { TypePill, type TypePillKind, MonoBadge, EyebrowMono } from '../ui/primitives';
@@ -139,7 +139,14 @@ function randomPreset(language: 'javascript' | 'typescript' | 'python', count = 
 
 export function StdinInputPanel() {
   const { t } = useTranslation();
-  const activeTab = useActiveTab();
+  const activeTab = useActiveTabFields(
+    'id',
+    'language',
+    'stdinBuffer',
+    'inputArgs',
+    'inputSets',
+    'activeInputSetId'
+  );
   const setTabStdinBuffer = useEditorStore((state) => state.setTabStdinBuffer);
   const setTabInputArgs = useEditorStore((state) => state.setTabInputArgs);
   const stdinConsumed = useResultStore((state) => state.stdinConsumed);

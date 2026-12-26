@@ -132,6 +132,11 @@ export function RecentRunsPopover({ entries, onClose, sliceOf, focusId }: Recent
                     type="button"
                     data-testid={`recent-runs-popover-pin-${entry.id}`}
                     aria-pressed={entry.pinned === true}
+                    aria-label={
+                      entry.pinned
+                        ? t('executionHistory.tabPill.unpin')
+                        : t('executionHistory.tabPill.pin')
+                    }
                     title={
                       entry.pinned
                         ? t('executionHistory.tabPill.unpin')
@@ -139,7 +144,7 @@ export function RecentRunsPopover({ entries, onClose, sliceOf, focusId }: Recent
                     }
                     onClick={() => togglePin(entry.id)}
                     className={cn(
-                      'inline-flex h-6 w-6 items-center justify-center rounded-md hover:bg-surface',
+                      'focus-ring inline-flex h-6 w-6 items-center justify-center rounded-md hover:bg-surface',
                       entry.pinned ? 'text-primary' : 'text-muted'
                     )}
                   >
@@ -154,6 +159,11 @@ export function RecentRunsPopover({ entries, onClose, sliceOf, focusId }: Recent
                     data-testid={`recent-runs-popover-replay-${entry.id}`}
                     disabled={replayDisabled}
                     aria-disabled={replayDisabled}
+                    aria-label={
+                      replayDisabled
+                        ? t('executionHistory.tabPill.replayUnavailable')
+                        : t('executionHistory.tabPill.replayAction')
+                    }
                     title={
                       replayDisabled
                         ? t('executionHistory.tabPill.replayUnavailable')
@@ -161,7 +171,7 @@ export function RecentRunsPopover({ entries, onClose, sliceOf, focusId }: Recent
                     }
                     onClick={() => handleReplay(entry)}
                     className={cn(
-                      'inline-flex h-6 w-6 items-center justify-center rounded-md hover:bg-surface',
+                      'focus-ring inline-flex h-6 w-6 items-center justify-center rounded-md hover:bg-surface',
                       replayDisabled ? 'cursor-not-allowed text-muted opacity-50' : 'text-primary'
                     )}
                   >

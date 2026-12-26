@@ -123,7 +123,7 @@ export function SqlQueryList({
           if (!isRenaming) onSelect(q.id);
         }}
         onKeyDown={(event) => {
-          if (isRenaming) return;
+          if (isRenaming || event.target !== event.currentTarget) return;
           if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault();
             onSelect(q.id);

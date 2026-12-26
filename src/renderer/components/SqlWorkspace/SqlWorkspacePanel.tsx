@@ -11,7 +11,7 @@
 
 import { X } from 'lucide-react';
 import { Group, Panel, useDefaultLayout } from 'react-resizable-panels';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useWorkspaceSqlStore } from '../../stores/workspaceSqlStore';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -147,14 +147,16 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
   const confirmLeaveRef = useRef<() => boolean>(() => true);
   const canLeaveTable = useCallback(() => confirmLeaveRef.current(), []);
   const tables = useSqlTablePreview(queryTimeoutMs, schemaTables, canLeaveTable);
-  invalidateForeignKeysRef.current = tables.invalidate;
   const { preview: tablePreview, show: showTablePreview } = tables;
   // After a commit the table is read again, from the same SQL, so its rows show what the database holds.
   const rowEdits = useSqlRowEdits(tablePreview, (shown) => {
     const engine = shown.connectionId ? findConnection(shown.connectionId)?.engine : undefined;
     return tables.read(shown.table, shown.sql, shown.back, shown.connectionId && engine ? { connectionId: shown.connectionId, engine } : undefined);
   });
-  confirmLeaveRef.current = rowEdits.confirmLeave;
+  useLayoutEffect(() => {
+    invalidateForeignKeysRef.current = tables.invalidate;
+    confirmLeaveRef.current = rowEdits.confirmLeave;
+  }, [invalidateForeignKeysRef, tables.invalidate, rowEdits.confirmLeave]);
 
   const activeQuery: SqlQueryV1 | undefined = useMemo(
     () => queries.find((q) => q.id === activeQueryId),
