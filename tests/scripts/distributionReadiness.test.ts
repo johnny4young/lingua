@@ -113,11 +113,31 @@ describe('distribution readiness', () => {
           `    InstallerSha256: ${'c'.repeat(64).toUpperCase()}`,
           '  - Architecture: arm64',
           `    InstallerSha256: ${'f'.repeat(64).toUpperCase()}`,
+          '  - Architecture: x86',
+          `    InstallerSha256: ${'9'.repeat(64)}`,
         ].join('\n'),
       })
     ).toMatchObject({
       wingetSha256: 'c'.repeat(64),
       wingetArm64Sha256: 'f'.repeat(64),
+    });
+
+    expect(
+      readLocalDistributionState({
+        cask: `  version "0.15.0"\n  sha256 arm:   "${'a'.repeat(64)}",\n         intel: "${'b'.repeat(64)}"\n`,
+        wingetVersion: 'PackageVersion: 0.15.0\n',
+        wingetInstaller: [
+          'PackageVersion: 0.15.0',
+          'Installers:',
+          '  - Architecture: neutral',
+          `    InstallerSha256: ${'8'.repeat(64)}`,
+          '  - Architecture: x64',
+          `    InstallerSha256: ${'c'.repeat(64)}`,
+        ].join('\n'),
+      })
+    ).toMatchObject({
+      wingetSha256: 'c'.repeat(64),
+      wingetArm64Sha256: null,
     });
   });
 

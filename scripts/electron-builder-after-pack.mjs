@@ -56,19 +56,21 @@ async function verifyWindowsPack(context) {
   const buildReleaseDir = path.join(nodePtyDir, 'build', 'Release');
   const prebuildsDir = path.join(nodePtyDir, 'prebuilds', `win32-${expectedArch}`);
 
-  // Resolve each addon independently: node-pty postinstall can populate
-  // build/Release/conpty/ even when .node addons load from prebuilds/.
+  // Resolve each addon independently, then validate ConPTY helpers relative to
+  // the resolved conpty.node directory rather than postinstall build/Release/conpty/.
+  let resolvedConptyNodePath;
   for (const addon of NODE_PTY_ADDONS) {
     const builtPath = path.join(buildReleaseDir, addon);
     const targetPath = fs.existsSync(builtPath) ? builtPath : path.join(prebuildsDir, addon);
     await assertWindowsPeBinary(targetPath, expectedArch, `node-pty addon (${addon})`);
+    if (addon === 'conpty.node') {
+      resolvedConptyNodePath = targetPath;
+    }
   }
 
+  const conptyBaseDir = path.dirname(resolvedConptyNodePath);
   for (const helper of NODE_PTY_CONPTY_HELPERS) {
-    const builtPath = path.join(buildReleaseDir, 'conpty', helper);
-    const targetPath = fs.existsSync(builtPath)
-      ? builtPath
-      : path.join(prebuildsDir, 'conpty', helper);
+    const targetPath = path.join(conptyBaseDir, 'conpty', helper);
     await assertWindowsPeBinary(targetPath, expectedArch, `node-pty ConPTY helper (${helper})`);
   }
 }

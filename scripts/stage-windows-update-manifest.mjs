@@ -91,18 +91,23 @@ export async function stageWindowsUpdateManifest(root, arch) {
   const files = record.files.map((entry, index) => normalizeFileEntry(entry, index));
   const expectedPattern = new RegExp(`-(?:win|windows)-${arch}\\.exe$`, 'iu');
   const primaryPath = path.basename(record.path.trim());
+  const primarySha512 = record.sha512.trim();
   if (!expectedPattern.test(primaryPath)) {
     throw new Error(`latest.yml path "${primaryPath}" does not match target arch ${arch}`);
   }
-  if (!files.some((file) => expectedPattern.test(file.url))) {
-    throw new Error(`latest.yml files[] does not reference a ${arch} Windows installer`);
+  if (!files.every((file) => expectedPattern.test(file.url))) {
+    throw new Error(`latest.yml files[] contains an entry that does not match target arch ${arch}`);
+  }
+  const primaryFile = files.find((file) => file.url === primaryPath);
+  if (!primaryFile || primaryFile.sha512 !== primarySha512) {
+    throw new Error(`latest.yml path "${primaryPath}" and sha512 must match an entry in files[]`);
   }
 
   const staged = {
     arch,
     version: record.version.trim(),
     path: primaryPath,
-    sha512: record.sha512.trim(),
+    sha512: primarySha512,
     releaseDate: normalizeReleaseDate(record.releaseDate),
     files,
   };

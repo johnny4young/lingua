@@ -3,9 +3,11 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { load } from 'js-yaml';
 import { describe, expect, it } from 'vitest';
+import { resolveMakeDesktopArgs } from '../../scripts/make-desktop.mjs';
 import { resolveMakeDesktopWinArgs } from '../../scripts/make-desktop-win.mjs';
 
 const BUILDER_CONFIG_PATH = resolve(__dirname, '../../electron-builder.yml');
+const PACKAGE_JSON_PATH = resolve(__dirname, '../../package.json');
 const RELEASE_WORKFLOW_PATH = resolve(__dirname, '../../.github/workflows/release.yml');
 const require = createRequire(import.meta.url);
 
@@ -125,6 +127,53 @@ describe('Windows package coverage', () => {
     expect(() => resolveMakeDesktopWinArgs(['--arch', 'ia32'], 'x64')).toThrow(
       /Unsupported Windows architecture/u
     );
+  });
+
+  it('routes make:desktop through single-arch Windows nsis:<arch> on win32 and leaves macOS/Linux args untouched', () => {
+    const pkg = JSON.parse(readFileSync(PACKAGE_JSON_PATH, 'utf-8')) as {
+      scripts?: Record<string, string>;
+    };
+    expect(pkg.scripts?.['make:desktop']).toBe(
+      'pnpm run build:desktop-bundles && node ./scripts/make-desktop.mjs'
+    );
+
+    expect(resolveMakeDesktopArgs([], { platform: 'win32', arch: 'x64' })).toEqual([
+      '--win',
+      'nsis:x64',
+      '--publish',
+      'never',
+      '-c.extraMetadata.linguaBuildChannel=local',
+      '-c.appId=com.lingua.app.local',
+    ]);
+    expect(resolveMakeDesktopArgs([], { platform: 'win32', arch: 'arm64' })).toEqual([
+      '--win',
+      'nsis:arm64',
+      '--publish',
+      'never',
+      '-c.extraMetadata.linguaBuildChannel=local',
+      '-c.appId=com.lingua.app.local',
+    ]);
+    expect(resolveMakeDesktopArgs(['--arch', 'arm64'], { platform: 'win32', arch: 'x64' })).toEqual([
+      '--win',
+      'nsis:arm64',
+      '--publish',
+      'never',
+      '-c.extraMetadata.linguaBuildChannel=local',
+      '-c.appId=com.lingua.app.local',
+    ]);
+    expect(resolveMakeDesktopArgs([], { platform: 'darwin', arch: 'arm64' })).toEqual([
+      '--publish',
+      'never',
+      '-c.extraMetadata.linguaBuildChannel=local',
+      '-c.appId=com.lingua.app.local',
+    ]);
+    expect(resolveMakeDesktopArgs(['--', '--x64'], { platform: 'linux', arch: 'x64' })).toEqual([
+      '--publish',
+      'never',
+      '-c.extraMetadata.linguaBuildChannel=local',
+      '-c.appId=com.lingua.app.local',
+      '--x64',
+    ]);
   });
 
   it('builds and merges Windows x64 and arm64 legs on native runners in release.yml', () => {

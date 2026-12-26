@@ -20,6 +20,11 @@ export async function readPeMachine(filePath) {
     }
 
     const peOffset = dosHeader.readUInt32LE(0x3c);
+    if (peOffset < 0x40) {
+      throw new Error(
+        `Not a valid PE binary (invalid PE header offset 0x${peOffset.toString(16)}): ${filePath}`
+      );
+    }
     const peHeader = Buffer.alloc(6);
     const peRead = await handle.read(peHeader, 0, peHeader.length, peOffset);
     if (

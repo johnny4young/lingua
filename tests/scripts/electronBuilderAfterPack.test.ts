@@ -22,7 +22,7 @@ async function writePe(filePath: string, arch: 'x64' | 'arm64' | 'unknown') {
 async function createWindowsTree(
   arch: 'x64' | 'arm64',
   options: {
-    buildReleaseConptyOnly?: boolean;
+    buildReleaseConptyArch?: 'x64' | 'arm64';
     buildReleaseAddonArch?: 'x64' | 'arm64';
   } = {}
 ) {
@@ -41,10 +41,10 @@ async function createWindowsTree(
     await writePe(path.join(prebuildDir, 'conpty', helper), arch);
   }
 
-  if (options.buildReleaseConptyOnly) {
+  if (options.buildReleaseConptyArch) {
     const releaseConptyDir = path.join(unpacked, 'node-pty', 'build', 'Release', 'conpty');
     for (const helper of ['conpty.dll', 'OpenConsole.exe']) {
-      await writePe(path.join(releaseConptyDir, helper), arch);
+      await writePe(path.join(releaseConptyDir, helper), options.buildReleaseConptyArch);
     }
   }
 
@@ -94,13 +94,31 @@ describe('electron-builder afterPack', () => {
   });
 
   it('still validates prebuilt node-pty addons when build/Release only contains conpty helpers', async () => {
-    const { prebuildDir } = await createWindowsTree('arm64', { buildReleaseConptyOnly: true });
+    const { prebuildDir } = await createWindowsTree('arm64', { buildReleaseConptyArch: 'arm64' });
     await expect(afterPack(context('win32', 3))).resolves.toBeUndefined();
 
     await writePe(path.join(prebuildDir, 'pty.node'), 'x64');
     await expect(afterPack(context('win32', 3))).rejects.toThrow(
       /pty\.node.*targets x64, expected arm64/u
     );
+  });
+
+  it('validates ConPTY helpers relative to resolved conpty.node instead of build/Release/conpty/', async () => {
+    await createWindowsTree('arm64', { buildReleaseConptyArch: 'x64' });
+    await expect(afterPack(context('win32', 3))).resolves.toBeUndefined();
+
+    await rm(appOutDir, { recursive: true, force: true });
+    await mkdir(appOutDir, { recursive: true });
+    const { prebuildDir } = await createWindowsTree('arm64', { buildReleaseConptyArch: 'arm64' });
+
+    await writePe(path.join(prebuildDir, 'conpty', 'conpty.dll'), 'x64');
+    await expect(afterPack(context('win32', 3))).rejects.toThrow(
+      /conpty\.dll.*targets x64, expected arm64/u
+    );
+
+    await writePe(path.join(prebuildDir, 'conpty', 'conpty.dll'), 'arm64');
+    await unlink(path.join(prebuildDir, 'conpty', 'OpenConsole.exe'));
+    await expect(afterPack(context('win32', 3))).rejects.toThrow(/OpenConsole\.exe/u);
   });
 
   it('rejects cross-arch contamination in node-pty build/Release', async () => {

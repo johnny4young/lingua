@@ -68,9 +68,15 @@ function validateStagedManifest(manifest, expectedArch) {
     return normalized;
   });
 
-  if (!files.some((file) => expectedPattern.test(file.url))) {
+  if (!files.every((file) => expectedPattern.test(file.url))) {
     throw new Error(
-      `Staged Windows ${expectedArch} files[] does not reference a ${expectedArch} installer`
+      `Staged Windows ${expectedArch} files[] contains an entry that does not match ${expectedArch}`
+    );
+  }
+  const primaryFile = files.find((file) => file.url === primaryPath);
+  if (!primaryFile || primaryFile.sha512 !== sha512) {
+    throw new Error(
+      `Staged Windows ${expectedArch} path "${primaryPath}" and sha512 must match an entry in files[]`
     );
   }
 

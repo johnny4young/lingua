@@ -257,11 +257,8 @@ async function main() {
     console.log('[desktop-smoke] offline mode: blocking non-loopback HTTP/HTTPS requests');
   }
 
-  // packaged-mode flag. When set, skip the Vite dev
-  // server + run-electron-desktop launcher entirely and run the smoke
-  // directly against the produced `Lingua.app`. macOS-only for now.
-  // Forces the renderer hook into the 2-runtime-case subset
-  // (javascript + python) via LINGUA_DESKTOP_SMOKE_PACKAGED_SUBSET=1.
+  // Packaged mode skips the Vite dev server and runs directly against the built
+  // macOS `.app` or Windows `lingua.exe` using the 2-runtime packaged subset.
   let packagedInput;
   try {
     packagedInput = parseAgainstPackaged(process.argv);

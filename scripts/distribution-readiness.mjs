@@ -62,10 +62,11 @@ function parseWingetInstallerDigests(wingetInstaller) {
   let sawArchitecture = false;
 
   for (const line of wingetInstaller.split('\n')) {
-    const archMatch = line.match(/^\s*-\s*Architecture:\s*(x64|arm64)\s*$/iu);
+    const archMatch = line.match(/^\s*-\s*Architecture:\s*([^\s#]+)\s*(?:#.*)?$/iu);
     if (archMatch) {
       sawArchitecture = true;
-      currentArch = archMatch[1].toLowerCase();
+      const arch = archMatch[1].toLowerCase();
+      currentArch = arch === 'x64' || arch === 'arm64' ? arch : null;
       continue;
     }
     const shaMatch = line.match(/^\s*InstallerSha256:\s*([0-9a-f]{64})\s*$/iu);

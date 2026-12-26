@@ -165,12 +165,117 @@ describe('Windows update manifest staging and zero-dependency merge', () => {
           sha512: 'b',
           releaseDate: '2026-12-26T10:00:00.000Z',
           files: [
-            { url: 'Lingua-2.9.0-win-x64.exe', sha512: 'a', size: 10 },
+            { url: 'Lingua-2.9.0-win-arm64.exe', sha512: 'b', size: 10 },
             { url: 'Lingua-2.9.0-win-arm64.exe', sha512: 'b', size: 10 },
           ],
         },
       })
     ).toThrow(/duplicate/iu);
+  });
+
+  it('rejects stray cross-arch entries and primary path or sha512 mismatches when staging and merging', async () => {
+    const strayRoot = await makeTempRoot();
+    await writeFile(
+      path.join(strayRoot, 'latest.yml'),
+      [
+        'version: 2.9.0',
+        'files:',
+        '  - url: Lingua-2.9.0-win-arm64.exe',
+        '    sha512: arm64Hash==',
+        '    size: 164000000',
+        '  - url: Lingua-2.9.0-win-x64.exe',
+        '    sha512: x64Hash==',
+        '    size: 169061704',
+        'path: Lingua-2.9.0-win-arm64.exe',
+        'sha512: arm64Hash==',
+        "releaseDate: '2026-12-26T10:05:00.000Z'",
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    await expect(stageWindowsUpdateManifest(strayRoot, 'arm64')).rejects.toThrow(
+      /does not match target arch arm64/iu
+    );
+
+    const mismatchedShaRoot = await makeTempRoot();
+    await writeFile(
+      path.join(mismatchedShaRoot, 'latest.yml'),
+      [
+        'version: 2.9.0',
+        'files:',
+        '  - url: Lingua-2.9.0-win-x64.exe',
+        '    sha512: fileHash==',
+        '    size: 169061704',
+        'path: Lingua-2.9.0-win-x64.exe',
+        'sha512: differentHash==',
+        "releaseDate: '2026-12-26T10:00:00.000Z'",
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    await expect(stageWindowsUpdateManifest(mismatchedShaRoot, 'x64')).rejects.toThrow(
+      /must match an entry in files\[\]/iu
+    );
+
+    const mismatchedPathRoot = await makeTempRoot();
+    await writeFile(
+      path.join(mismatchedPathRoot, 'latest.yml'),
+      [
+        'version: 2.9.0',
+        'files:',
+        '  - url: Lingua-2.9.0-win-x64.exe',
+        '    sha512: fileHash==',
+        '    size: 169061704',
+        'path: Lingua-2.9.0-windows-x64.exe',
+        'sha512: fileHash==',
+        "releaseDate: '2026-12-26T10:00:00.000Z'",
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    await expect(stageWindowsUpdateManifest(mismatchedPathRoot, 'x64')).rejects.toThrow(
+      /must match an entry in files\[\]/iu
+    );
+
+    const validX64 = {
+      arch: 'x64',
+      version: '2.9.0',
+      path: 'Lingua-2.9.0-win-x64.exe',
+      sha512: 'a',
+      releaseDate: '2026-12-26T10:00:00.000Z',
+      files: [{ url: 'Lingua-2.9.0-win-x64.exe', sha512: 'a', size: 10 }],
+    };
+
+    expect(() =>
+      mergeWindowsUpdateManifestData({
+        x64: validX64,
+        arm64: {
+          arch: 'arm64',
+          version: '2.9.0',
+          path: 'Lingua-2.9.0-win-arm64.exe',
+          sha512: 'b',
+          releaseDate: '2026-12-26T10:00:00.000Z',
+          files: [
+            { url: 'Lingua-2.9.0-win-arm64.exe', sha512: 'b', size: 10 },
+            { url: 'Lingua-2.9.0-win-x64.exe', sha512: 'a', size: 10 },
+          ],
+        },
+      })
+    ).toThrow(/does not match arm64/iu);
+
+    expect(() =>
+      mergeWindowsUpdateManifestData({
+        x64: validX64,
+        arm64: {
+          arch: 'arm64',
+          version: '2.9.0',
+          path: 'Lingua-2.9.0-win-arm64.exe',
+          sha512: 'wrong',
+          releaseDate: '2026-12-26T10:00:00.000Z',
+          files: [{ url: 'Lingua-2.9.0-win-arm64.exe', sha512: 'b', size: 10 }],
+        },
+      })
+    ).toThrow(/must match an entry in files\[\]/iu);
   });
 
   it('quotes releaseDate and string scalars in serialized YAML', () => {
