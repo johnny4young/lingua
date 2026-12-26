@@ -40,10 +40,7 @@ const WEBSITE_PACKAGE_LOCK_PATH = resolve(ROOT, 'website/package-lock.json');
 // Documented hold-backs: package -> reason. When you add an entry,
 // make the reason specific
 // enough that the next sweep reviewer sees the why.
-const HELD_BACK: Record<string, string> = {
-  pyodide:
-    'npm latest jumped from 0.29.x to the 314.x line; Lingua self-hosts the 0.29 runtime files and the worker bootstrap targets them, so moving is a runtime migration, not a version bump.',
-};
+const HELD_BACK: Record<string, string> = {};
 
 function caretMajor(spec: string | undefined): number | null {
   if (!spec) return null;

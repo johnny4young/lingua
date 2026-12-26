@@ -21,7 +21,9 @@ describe('packaged Electron version', () => {
   it('pins electron-builder to the Electron the lockfile resolves', () => {
     const builder = load(readFileSync(resolve(ROOT, 'electron-builder.yml'), 'utf-8')) as BuilderConfig;
     const lock = load(readFileSync(resolve(ROOT, 'pnpm-lock.yaml'), 'utf-8')) as PnpmLock;
-    const resolved = lock.importers['.']?.devDependencies?.electron?.version;
+    const resolvedRaw = lock.importers['.']?.devDependencies?.electron?.version;
+    // pnpm 11 appends optional peer suffixes like `(supports-color@10.2.2)`.
+    const resolved = resolvedRaw?.replace(/\(.*$/u, '');
 
     expect(resolved, 'pnpm-lock.yaml has no root electron devDependency').toBeDefined();
     expect(

@@ -66,13 +66,13 @@ export type RuntimeAssetEntry = {
 
 export const RUNTIME_ASSETS: { readonly [K in RuntimeAssetId]: RuntimeAssetEntry } = {
   pyodide: {
-    version: '0.29.5',
-    sourceUrl: 'https://cdn.jsdelivr.net/pyodide/v0.29.5/full/',
+    version: '314.0.8',
+    sourceUrl: 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/',
     nodeModulesPath: 'node_modules/pyodide',
     servedPath: 'pyodide',
     criticalFiles: [
       'pyodide.mjs',
-      'pyodide.asm.js',
+      'pyodide.asm.mjs',
       'pyodide.asm.wasm',
       'pyodide-lock.json',
       'python_stdlib.zip',
@@ -80,7 +80,7 @@ export const RUNTIME_ASSETS: { readonly [K in RuntimeAssetId]: RuntimeAssetEntry
     copyFiles: [
       'pyodide.mjs',
       'pyodide.js',
-      'pyodide.asm.js',
+      'pyodide.asm.mjs',
       'pyodide.asm.wasm',
       'pyodide-lock.json',
       'python_stdlib.zip',

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { access, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -75,6 +75,13 @@ describe('runtime-assets.lock.json integrity', () => {
         expect(expected, `lock missing integrity for ${id}/${file}`).toBeDefined();
         const actual = await sha256OfFile(path.join(baseDir, file));
         expect(actual, `${id}/${file} drifted from lock`).toBe(expected);
+      }
+
+      for (const file of entry.copyFiles ?? entry.criticalFiles) {
+        await expect(
+          access(path.join(baseDir, file)),
+          `${id} copyFiles entry ${file} is missing from ${entry.nodeModulesPath}`
+        ).resolves.toBeUndefined();
       }
 
       const lockedFiles = new Set(Object.keys(lockEntry.integrity));
@@ -167,4 +174,19 @@ describe('runtime-assets.lock.json integrity', () => {
       }
     }
   });
+
+  it('boots the vendored Pyodide 3.14 runtime from node_modules', async () => {
+    const { loadPyodide } = await import('pyodide');
+    const pyodideDir = `${path.join(repoRoot, RUNTIME_ASSETS.pyodide.nodeModulesPath)}${path.sep}`;
+    const pyodide = await loadPyodide({ indexURL: pyodideDir });
+    expect(pyodide.version).toBe(RUNTIME_ASSETS.pyodide.version);
+    const pyVersion = String(pyodide.runPython('import sys; sys.version'));
+    expect(pyVersion.startsWith('3.14.')).toBe(true);
+    const zstdRoundTrip = String(
+      pyodide.runPython(
+        'from compression import zstd; zstd.decompress(zstd.compress(b"ok")).decode()'
+      )
+    );
+    expect(zstdRoundTrip).toBe('ok');
+  }, 30_000);
 });
