@@ -509,6 +509,7 @@ function isSqlServerMultiStatementWrite(code: string): boolean {
       continue;
     }
     if (active === 'update' && w === 'set') {
+      active = 'other';
       prevWord = w;
       continue;
     }
@@ -528,6 +529,7 @@ function isSqlServerMultiStatementWrite(code: string): boolean {
         continue;
       }
       if (active === 'merge-update' && w === 'set') {
+        active = 'merge';
         prevWord = w;
         continue;
       }
@@ -561,6 +563,16 @@ const NON_ATOMIC_LEAD = /^(?:call|exec|execute|do)\b/i;
  */
 export function isNonAtomicWriteBatch(engine: SqlRemoteEngine | undefined, sql: string): boolean {
   if (engine === 'clickhouse') return isWriteSqlStatementOn('clickhouse', sql);
+  if (engine === 'mysql') {
+    const text = asServerReads(sql, 'mysql');
+    return MYSQL_DIALECTS.some((dialect) => {
+      const scan = dialectScan(text, dialect);
+      if (scan.unclosed) return false;
+      if (scan.statements > 1) return true;
+      if (scan.comments.some(([start, end]) => /^\/\*M?!/.test(text.slice(start, end)))) return true;
+      return NON_ATOMIC_LEAD.test(scan.code);
+    });
+  }
   if (NON_ATOMIC_LEAD.test(sqlCodeOnly(sql).trim())) return true;
   if (engine === 'sqlserver') {
     const code = tsqlCode(sql);

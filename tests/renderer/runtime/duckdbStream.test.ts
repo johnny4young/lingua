@@ -656,4 +656,57 @@ describe('Local DuckDB write cancel and unknown-outcome handling', () => {
     expect(out2[2]).toMatchObject({ status: 'success', completedAfterCancel: true });
     expect(ran).not.toContain('SELECT 2');
   });
+
+  it('reports outcomeUnknown instead of completedAfterCancel when a streaming RETURNING write exceeds the preview window on cancel', async () => {
+    for (const keepCursor of [true, false]) {
+      let releaseStream!: () => void;
+      const close = vi.fn(async () => undefined);
+      engineWith({
+        stream: () =>
+          new Promise<DuckDbResultStream>((resolve) => {
+            // More rows than MAX_RESULT_ROWS so readResultStream stops early with rowCountIsLowerBound: true.
+            releaseStream = () => resolve(stream(2, MAX_RESULT_ROWS).result);
+          }),
+        cancel: async () => {
+          releaseStream();
+          return true;
+        },
+        close,
+      });
+      const ac = new AbortController();
+      const pending = executeQuery('UPDATE t SET a = 1 RETURNING *', { signal: ac.signal, keepCursor });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      ac.abort();
+      const outcome = await pending;
+      expect(outcome).toMatchObject({ status: 'cancelled', outcomeUnknown: true });
+      expect(outcome.completedAfterCancel).toBeUndefined();
+      expect(outcome.cursor).toBeUndefined();
+    }
+  });
+
+  it('marks multi-statement write batches interrupted mid-batch as outcomeUnknown while keeping multi-statement reads clean cancelled', async () => {
+    for (const [sql, expectUnknown] of [
+      ['INSERT INTO t VALUES (1); UPDATE big SET x = 2', true],
+      ['SELECT 1; SELECT 2', false],
+    ] as const) {
+      let rejectQuery!: (err: Error) => void;
+      engineWith({
+        query: () =>
+          new Promise((_resolve, reject) => {
+            rejectQuery = reject;
+          }),
+        cancel: async () => {
+          rejectQuery(new Error('Interrupt Error: Interrupted!'));
+          return true;
+        },
+      });
+      const ac = new AbortController();
+      const pending = executeQuery(sql, { signal: ac.signal });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      ac.abort();
+      const outcome = await pending;
+      expect(outcome.status).toBe('cancelled');
+      expect(outcome.outcomeUnknown).toBe(expectUnknown ? true : undefined);
+    }
+  });
 });

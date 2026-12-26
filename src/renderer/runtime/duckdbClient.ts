@@ -49,7 +49,7 @@ import {
   type SqlStorageMode,
 } from '../../shared/sqlWorkspace';
 import { isClientAbortError, isConfirmedServerCancel, runClock } from '../../shared/sqlDriver';
-import { isLocalWriteSql, sqlCodeOnly } from '../../shared/sqlStatements';
+import { isLocalWriteSql, isNonAtomicWriteBatch, sqlCodeOnly } from '../../shared/sqlStatements';
 import type { RowEditFailure } from '../../shared/sqlRowEdits';
 import type { LocalCopyColumn, LocalCopyOrigin } from '../../shared/sqlCopyToLocal';
 import type {
@@ -908,6 +908,9 @@ async function runOnConnection(
           await settled.value.cursor.close().catch(() => undefined);
         }
         if (preserveWrite) {
+          if (settled.value.rowCountIsLowerBound) {
+            return stopped(status, false, true);
+          }
           const { columns, rows, rowCount, tooLarge } = settled.value;
           const phases = clock?.phases({ columns });
           return {
@@ -918,7 +921,6 @@ async function runOnConnection(
             durationMs: Math.round(performance.now() - start),
             ...(phases ? { phases } : {}),
             tooLarge,
-            ...(settled.value.rowCountIsLowerBound ? { rowCountIsLowerBound: true } : {}),
             completedAfterCancel: true,
             statementCount,
           };
@@ -929,7 +931,11 @@ async function runOnConnection(
         const normalizedMsg = errorMessageForUser(settled.error, 'sql failed');
         const confirmedLocalCancel =
           isConfirmedServerCancel('duckdb', new Error(normalizedMsg)) || normalizedMsg === 'Query cancelled';
-        if (preserveWrite && !confirmedLocalCancel) {
+        if (confirmedLocalCancel) {
+          const nonAtomicWrite = preserveWrite && (statementCount > 1 || isNonAtomicWriteBatch('duckdb', trimmed));
+          return stopped(status, false, nonAtomicWrite ? true : undefined);
+        }
+        if (preserveWrite) {
           if ((settled.error as { code?: string } | null)?.code === 'engine-gone' || isClientAbortError(settled.error)) {
             return stopped(status, false, true);
           }

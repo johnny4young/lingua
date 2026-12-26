@@ -131,4 +131,29 @@ describe('SQL result header', () => {
     expect(pill.textContent).toBe('Outcome unknown');
     expect(pill.dataset.tone).toBe('warning');
   });
+
+  it('shows warning dot and Outcome unknown label for unconfirmed cancelled runs in SqlRunPicker', async () => {
+    const user = userEvent.setup();
+    const runs = [
+      response({ status: 'cancelled', rows: [], columns: [], rowCount: 0, outcomeUnknown: true, recordedAt: '2026-11-11T14:03:00.000Z' }),
+      response({ status: 'cancelled', rows: [], columns: [], rowCount: 0, recordedAt: '2026-11-11T14:02:00.000Z' }),
+    ];
+    render(
+      <SqlResultPreview
+        response={runs[0]!}
+        isExecuting={false}
+        rowDisplayLimit={1000}
+        responses={runs}
+        selectedResponseIndex={0}
+        onSelectResponse={() => {}}
+      />
+    );
+    await user.click(screen.getByTestId('sql-run-picker'));
+    const entries = screen.getAllByTestId('sql-run-picker-entry');
+    expect(entries).toHaveLength(2);
+    expect(entries[0]?.textContent).toContain('Outcome unknown');
+    expect(entries[0]?.querySelector('span')?.className).toContain('bg-warning-fg');
+    expect(entries[1]?.textContent).toContain('Cancelled');
+    expect(entries[1]?.querySelector('span')?.className).toContain('bg-fg-subtle');
+  });
 });

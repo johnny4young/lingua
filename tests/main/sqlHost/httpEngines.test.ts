@@ -8,6 +8,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { openLibsqlHost } from '../../../src/main/sqlHost/httpEngines';
 import type { HostSessionConfig } from '../../../src/main/sqlHost/protocol';
+import { HttpPostSendError } from '../../../src/shared/sqlHttp/transport';
 
 const version = JSON.stringify({ baton: null, base_url: null, results: [{ type: 'ok', response: { type: 'execute', result: { cols: [{ name: 'v' }], rows: [[{ type: 'text', value: '3.45.1' }]], affected_row_count: 0 } } }, { type: 'ok', response: { type: 'close' } }] });
 
@@ -53,6 +54,32 @@ describe('pinned HTTP transport', () => {
     expect(seen.at(-1)).toEqual({ host: `db.does-not-resolve.test:${port}`, url: '/v2/pipeline', authorization: 'Bearer token' });
     expect(session.encrypted?.()).toBe(false);
     await session.close();
+  });
+
+  it('wraps post-header mid-body stream errors in HttpPostSendError on HTTP writes', async () => {
+    let calls = 0;
+    const flaky = http.createServer((_request, response) => {
+      calls += 1;
+      if (calls === 1) {
+        response.setHeader('content-type', 'application/json');
+        response.end(version);
+        return;
+      }
+      // Send HTTP 200 headers with malformed chunked body so the response stream emits a post-header parse error.
+      response.socket?.write('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: application/json\r\n\r\nNOTHEX\r\n');
+    });
+    await new Promise<void>((resolve) => flaky.listen(0, '127.0.0.1', resolve));
+    const flakyPort = (flaky.address() as AddressInfo).port;
+    try {
+      const session = await openLibsqlHost(config(flakyPort, 'db.does-not-resolve.test', 'disable'));
+      try {
+        await expect(session.run('UPDATE t SET a = 1', { readWrite: true })).rejects.toBeInstanceOf(HttpPostSendError);
+      } finally {
+        await session.close();
+      }
+    } finally {
+      flaky.close();
+    }
   });
 });
 

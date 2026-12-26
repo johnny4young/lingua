@@ -1160,13 +1160,26 @@ describe('isNonAtomicWriteBatch', () => {
         'MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET a = 1 WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id) WHEN NOT MATCHED BY SOURCE THEN DELETE'
       )
     ).toBe(false);
+    expect(
+      isNonAtomicWriteBatch(
+        'sqlserver',
+        'MERGE INTO t USING s ON t.id = s.id WHEN MATCHED AND s.x = 1 THEN UPDATE SET a = 1 WHEN MATCHED THEN UPDATE SET b = 2'
+      )
+    ).toBe(false);
     expect(isNonAtomicWriteBatch('sqlserver', "UPDATE t SET note = 'x; DELETE FROM t' -- ; DROP TABLE t")).toBe(false);
+    expect(isNonAtomicWriteBatch('mysql', "UPDATE t SET note = 'it\\'s ok' WHERE id = 1")).toBe(false);
+    expect(isNonAtomicWriteBatch('mysql', "UPDATE t SET note = '/*!50000 literal */' WHERE id = 1")).toBe(false);
   });
 
-  it('flags ClickHouse writes, procedures/anonymous blocks, and multi-statement or unclosed T-SQL batches', () => {
+  it('flags ClickHouse writes, procedures/anonymous blocks, MySQL #/executable comments, and multi-statement or unclosed T-SQL batches', () => {
     expect(isNonAtomicWriteBatch('clickhouse', 'INSERT INTO events VALUES (1)')).toBe(true);
     expect(isNonAtomicWriteBatch('postgres', 'CALL rebuild_cache()')).toBe(true);
     expect(isNonAtomicWriteBatch('postgres', 'DO $$ BEGIN UPDATE t SET a = 1; END $$')).toBe(true);
+    expect(isNonAtomicWriteBatch('mysql', '# comment\nCALL p()')).toBe(true);
+    expect(isNonAtomicWriteBatch('mysql', '/*!50000 CALL p() */')).toBe(true);
+    expect(isNonAtomicWriteBatch('mysql', '/*M! CALL p() */')).toBe(true);
+    expect(isNonAtomicWriteBatch('sqlserver', 'UPDATE a SET x = 1\nSET @v = 2')).toBe(true);
+    expect(isNonAtomicWriteBatch('sqlserver', 'MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET a = 1\nSET @v = 2')).toBe(true);
     expect(isNonAtomicWriteBatch('sqlserver', 'UPDATE t SET a = 1 DELETE FROM t')).toBe(true);
     expect(isNonAtomicWriteBatch('sqlserver', 'INSERT INTO t VALUES (1) SELECT 1')).toBe(true);
     expect(isNonAtomicWriteBatch('sqlserver', 'UPDATE t SET a = 1; DELETE FROM t')).toBe(true);

@@ -8,9 +8,14 @@ import { createSqlDbService, type SqlDbServiceDeps } from '../../src/main/sqlDbS
 import { createHostKeyStore } from '../../src/main/sqlSsh/hostKeyStore';
 import { createSshTargets } from '../../src/main/sqlSsh/sshTargets';
 import { SqlHostError } from '../../src/main/sqlHostClient';
+import { createSqlHost } from '../../src/main/sqlHost/host';
+import type { HostRequest } from '../../src/main/sqlHost/protocol';
 import { HostError, type CallOptions } from '@electron-stagewright/host-supervisor';
 import type { LicenseTier } from '../../src/shared/license';
 import type { SqlConnectionDraft } from '../../src/shared/sqlConnections';
+import type { SqlDbBridge } from '../../src/shared/sqlDb';
+import type { DriverRows, DriverSession } from '../../src/shared/sqlDriver';
+import { executeRemoteScript } from '../../src/renderer/runtime/sqlRemote';
 
 const pg: SqlConnectionDraft = {
   name: 'orders-dev',
@@ -966,5 +971,68 @@ describe('write cancel and unknown-outcome handling', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('propagates outcomeUnknown end-to-end on ClickHouse HTTP abort during an INSERT write', async () => {
+    let rejectRun!: (err: Error) => void;
+    let runStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      runStarted = resolve;
+    });
+    const fakeSession: DriverSession = {
+      version: async () => 'ClickHouse 24.8',
+      run: () => {
+        runStarted();
+        return new Promise<DriverRows>((_resolve, reject) => {
+          rejectRun = reject;
+        });
+      },
+      cancel: async () => {
+        rejectRun(new Error('The user aborted a request.'));
+        return true;
+      },
+      estimateRows: async () => null,
+      introspect: async () => ({ schemas: [] }),
+      applyEdits: async () => undefined,
+      close: async () => undefined,
+    };
+    const realHost = createSqlHost({
+      postgres: async () => fakeSession,
+      mysql: async () => fakeSession,
+      sqlite: async () => fakeSession,
+      duckdb: async () => fakeSession,
+      sqlserver: async () => fakeSession,
+      clickhouse: async () => fakeSession,
+      libsql: async () => fakeSession,
+      neon: async () => fakeSession,
+      d1: async () => fakeSession,
+    });
+    const { svc } = service((body, options) => realHost.handle(body as unknown as HostRequest, options?.signal));
+    const chDraft: SqlConnectionDraft = {
+      name: 'events-ch',
+      engine: 'clickhouse',
+      host: 'ch.internal',
+      port: 8443,
+      database: 'default',
+      user: 'default',
+      ssl: { mode: 'verify-full' },
+      env: 'dev',
+      readOnly: false,
+      passwordMode: 'keychain',
+    };
+    const id = ((await svc.save(chDraft, undefined, 'pw')) as { connection: { id: string } }).connection.id;
+    const bridge = {
+      execute: (runId: string, connectionId: string, sql: string, options: { timeoutMs: number; readWrite?: { confirmName: string } }) =>
+        svc.execute(1, runId, connectionId, sql, options),
+      cancel: (runId: string) => svc.cancel(1, runId),
+      closeRun: (runId: string) => svc.closeRun(1, runId),
+    } as unknown as SqlDbBridge;
+
+    const ac = new AbortController();
+    const running = executeRemoteScript(bridge, id, ['INSERT INTO t VALUES (1)'], { timeoutMs: 60_000, signal: ac.signal });
+    await started;
+    ac.abort();
+    const [outcome] = await running;
+    expect(outcome).toMatchObject({ status: 'cancelled', outcomeUnknown: true });
   });
 });

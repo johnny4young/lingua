@@ -949,4 +949,122 @@ describe('SQL host write cancel and unknown-outcome handling', () => {
     expect(stuckDetail.restart).toBe(true);
     expect(stuckDetail.outcomeUnknown).toBe(true);
   });
+
+  it('marks ClickHouse client-side HTTP abort errors on writes as outcomeUnknown while keeping reads plain cancelled', async () => {
+    for (const [sql, readWrite, expectUnknown] of [
+      ['INSERT INTO t VALUES (1)', true, true],
+      ['SELECT 1', false, false],
+    ] as const) {
+      let rejectRun!: (err: Error) => void;
+      const started = deferred<void>();
+      const host = createSqlHost(
+        driversWith(async () =>
+          makeDriver({
+            run: () => {
+              started.resolve();
+              return new Promise<DriverRows>((_resolve, reject) => {
+                rejectRun = reject;
+              });
+            },
+            cancel: async () => {
+              rejectRun(new Error('The user aborted a request.'));
+              return true;
+            },
+          })
+        )
+      );
+      const ac = new AbortController();
+      const pending = host.handle(
+        { type: 'execute', config: engineConfig('clickhouse'), runId: 'ch1', sql, readWrite, window: DEFAULT_WINDOW },
+        ac.signal
+      );
+      await started.promise;
+      ac.abort();
+      const detail = await captureHostError(pending);
+      expect(detail.cancelled).toBe(true);
+      expect(detail.outcomeUnknown).toBe(expectUnknown ? true : undefined);
+    }
+  });
+
+  it('preserves outcomeUnknown when signal aborts while closeRun is pending after readPage ECONNRESET or onLost on a RETURNING write', async () => {
+    // 1. readPage rejects with ECONNRESET and rows.close() awaits a deferred promise; abort arrives before close resolves.
+    {
+      const closing = deferred<void>();
+      const releaseClose = deferred<void>();
+      const host = createSqlHost(
+        driversWith(async () =>
+          makeDriver({
+            run: async () => ({
+              columns: [{ name: 'id', type: 'INTEGER' }],
+              next: async () => {
+                throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+              },
+              close: async () => {
+                closing.resolve();
+                await releaseClose.promise;
+              },
+            }),
+            cancel: async () => true,
+          })
+        )
+      );
+      const ac = new AbortController();
+      const pending = host.handle(
+        { type: 'execute', config: engineConfig('postgres'), runId: 'r-close-err', sql: 'UPDATE t SET a = 1 RETURNING *', readWrite: true, window: DEFAULT_WINDOW },
+        ac.signal
+      );
+      await closing.promise;
+      ac.abort();
+      await Promise.resolve();
+      releaseClose.resolve();
+      const detail = await captureHostError(pending);
+      expect(detail.outcomeUnknown).toBe(true);
+    }
+
+    // 2. onLost fires before readPage returns page.done: false and rows.close() awaits a deferred promise; abort arrives before close resolves.
+    {
+      const closing = deferred<void>();
+      const releaseClose = deferred<void>();
+      let triggerLost: (() => void) | undefined;
+      const host = createSqlHost(
+        driversWith(async () =>
+          makeDriver({
+            onLost: (listener) => {
+              triggerLost = listener;
+            },
+            run: async () => {
+              triggerLost?.();
+              return {
+                columns: [{ name: 'id', type: 'INTEGER' }],
+                next: async () => ({ rows: [{ id: 1 }], done: false }),
+                close: async () => {
+                  closing.resolve();
+                  await releaseClose.promise;
+                },
+              };
+            },
+            cancel: async () => true,
+          })
+        )
+      );
+      const ac = new AbortController();
+      const pending = host.handle(
+        {
+          type: 'execute',
+          config: engineConfig('postgres'),
+          runId: 'r-close-lost',
+          sql: 'UPDATE t SET a = 1 RETURNING *',
+          readWrite: true,
+          window: { maxRows: 1, maxBytes: 1_000_000 },
+        },
+        ac.signal
+      );
+      await closing.promise;
+      ac.abort();
+      await Promise.resolve();
+      releaseClose.resolve();
+      const detail = await captureHostError(pending);
+      expect(detail.outcomeUnknown).toBe(true);
+    }
+  });
 });

@@ -288,7 +288,6 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
             };
           }
         }
-        inflight.delete(runId);
         if (isWrite && !provenComplete && (userStopped() || sessionLost())) {
           rowsClosed = true;
           await closeRun(runId);
@@ -302,6 +301,7 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
           await closeRun(runId);
           throw fail({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
         }
+        inflight.delete(runId);
         const phases = clock.phases(rows);
         const hasMore = !page.done;
         if (!hasMore) {
@@ -319,7 +319,6 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
           ...(phases ? { phases } : {}),
         };
       } catch (err) {
-        inflight.delete(runId);
         if (!rowsClosed && runs.has(runId)) await closeRun(runId);
         throw classifyRunError(err, isWrite);
       } finally {

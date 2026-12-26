@@ -254,7 +254,12 @@ export function isConfirmedServerCancel(engine: SqlRemoteEngine | undefined, err
 
 const hasAbortMarker = (err: unknown): boolean => {
   const record = asErrorLike(err);
-  return record.name === 'AbortError' || record.code === 'ABORT_ERR';
+  return (
+    record.name === 'AbortError' ||
+    record.code === 'ABORT_ERR' ||
+    // @clickhouse/client rejects aborted requests with a plain Error carrying this exact message.
+    (record.name === 'Error' && record.code === undefined && record.message === 'The user aborted a request.')
+  );
 };
 
 /** True when an error (or its cause) represents a client-side AbortController cancellation. */
