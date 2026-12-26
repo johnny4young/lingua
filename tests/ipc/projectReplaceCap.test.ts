@@ -72,19 +72,22 @@ describe('Project Replace preview/apply scope alignment and replacement cap', ()
     const lines = Array.from({ length: 30 }, (_, i) => `const v${i} = oldName;`).join('\n');
     await writeFile(path.join(rootDir, 'thirty.ts'), lines, 'utf8');
 
-    const preview = (await invoke('fs:replaceInFiles', rootId, '', 'oldName', 'newName', {})) as Array<{
-      relativePath: string;
-      matches: unknown[];
-      totalMatches?: number;
-      truncated?: boolean;
-      tooManyMatches?: boolean;
-    }>;
+    const preview = (await invoke('fs:replaceInFiles', rootId, '', 'oldName', 'newName', {})) as {
+      results: Array<{
+        relativePath: string;
+        matches: unknown[];
+        totalMatches?: number;
+        truncated?: boolean;
+        tooManyMatches?: boolean;
+      }>;
+      filesCapped?: boolean;
+    };
 
-    expect(preview).toHaveLength(1);
-    expect(preview[0]!.matches).toHaveLength(20);
-    expect(preview[0]!.totalMatches).toBe(30);
-    expect(preview[0]!.truncated).toBe(true);
-    expect(preview[0]!.tooManyMatches).toBeUndefined();
+    expect(preview.results).toHaveLength(1);
+    expect(preview.results[0]!.matches).toHaveLength(20);
+    expect(preview.results[0]!.totalMatches).toBe(30);
+    expect(preview.results[0]!.truncated).toBe(true);
+    expect(preview.results[0]!.tooManyMatches).toBeUndefined();
 
     const applied = (await invoke('fs:applyReplaceInFile', rootId, 'thirty.ts', 'oldName', 'newName', {})) as {
       ok: boolean;
@@ -101,16 +104,18 @@ describe('Project Replace preview/apply scope alignment and replacement cap', ()
     const preview = (await invoke('fs:replaceInFiles', rootId, '', 'foo', 'bar', {
       regex: true,
       maxMatchesPerFile: 100,
-    })) as Array<{
-      matches: unknown[];
-      totalMatches?: number;
-      truncated?: boolean;
-    }>;
+    })) as {
+      results: Array<{
+        matches: unknown[];
+        totalMatches?: number;
+        truncated?: boolean;
+      }>;
+    };
 
-    expect(preview).toHaveLength(1);
-    expect(preview[0]!.matches).toHaveLength(50);
-    expect(preview[0]!.totalMatches).toBe(60);
-    expect(preview[0]!.truncated).toBe(true);
+    expect(preview.results).toHaveLength(1);
+    expect(preview.results[0]!.matches).toHaveLength(50);
+    expect(preview.results[0]!.totalMatches).toBe(60);
+    expect(preview.results[0]!.truncated).toBe(true);
 
     const applied = (await invoke('fs:applyReplaceInFile', rootId, 'wide.txt', 'foo', 'bar', {
       regex: true,
@@ -138,9 +143,9 @@ describe('Project Replace preview/apply scope alignment and replacement cap', ()
 
     const preview = (await invoke('fs:replaceInFiles', rootId, '', 'a', 'b', {
       regex: false,
-    })) as Array<{ tooManyMatches?: boolean }>;
-    expect(preview).toHaveLength(1);
-    expect(preview[0]!.tooManyMatches).toBe(true);
+    })) as { results: Array<{ tooManyMatches?: boolean }> };
+    expect(preview.results).toHaveLength(1);
+    expect(preview.results[0]!.tooManyMatches).toBe(true);
   });
 
   it('offers a literal replace in a file that ends with a very long line', async () => {
@@ -149,12 +154,14 @@ describe('Project Replace preview/apply scope alignment and replacement cap', ()
       `${'old\n'.repeat(25)}//# map ${'x'.repeat(250_000)}`,
       'utf-8'
     );
-    const preview = (await invoke('fs:replaceInFiles', rootId, '', 'old', 'new', {})) as Array<{
-      totalMatches: number;
-      regexTimedOut?: boolean;
-    }>;
-    expect(preview).toHaveLength(1);
-    expect(preview[0]!.totalMatches).toBe(25);
-    expect(preview[0]!.regexTimedOut).toBeUndefined();
+    const preview = (await invoke('fs:replaceInFiles', rootId, '', 'old', 'new', {})) as {
+      results: Array<{
+        totalMatches: number;
+        regexTimedOut?: boolean;
+      }>;
+    };
+    expect(preview.results).toHaveLength(1);
+    expect(preview.results[0]!.totalMatches).toBe(25);
+    expect(preview.results[0]!.regexTimedOut).toBeUndefined();
   });
 });

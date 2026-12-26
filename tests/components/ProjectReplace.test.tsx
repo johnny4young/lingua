@@ -3,6 +3,7 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import i18next from 'i18next';
 import { useProjectReplaceStore } from '../../src/renderer/stores/projectReplaceStore';
+import { useSettingsStore } from '../../src/renderer/stores/settingsStore';
 
 const mockSetActiveTab = vi.fn();
 const mockSetTabContentFromDisk = vi.fn();
@@ -100,6 +101,7 @@ describe('ProjectReplace', () => {
     mockRead.mockReset();
     mockTrackEvent.mockClear();
     mockPushStatusNotice.mockClear();
+    useSettingsStore.setState({ searchIncludeGitIgnored: false });
     useProjectReplaceStore.setState({
       query: '',
       replacement: '',
@@ -109,6 +111,7 @@ describe('ProjectReplace', () => {
       status: 'idle',
       results: [],
       totalMatches: 0,
+      filesCapped: false,
       error: null,
       requestId: 0,
       applying: new Set<string>(),
@@ -446,5 +449,101 @@ describe('ProjectReplace', () => {
     const state = useProjectReplaceStore.getState();
     expect(state.query).toBe('');
     expect(state.results).toEqual([]);
+  });
+
+  it('shows the partial-results notice before confirmation when filesCapped is true and hides it when false', async () => {
+    useSettingsStore.setState({ searchIncludeGitIgnored: false });
+    mockReplaceInFiles.mockResolvedValueOnce({
+      results: [{ relativePath: 'src/main.ts', matches: [previewMatch(1, 1)] }],
+      filesCapped: true,
+    });
+
+    const user = userEvent.setup();
+    render(<ProjectReplace onClose={vi.fn()} />);
+    await user.type(screen.getByTestId('project-replace-find-input'), 'oldName');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('project-replace-partial-notice')).toBeTruthy();
+    });
+    const notice = screen.getByTestId('project-replace-partial-notice');
+    expect(notice.textContent).toContain('Partial results');
+    expect(notice.textContent).toContain('file scan limit');
+
+    // Uncapped preview hides the notice.
+    mockReplaceInFiles.mockResolvedValueOnce({
+      results: [{ relativePath: 'src/main.ts', matches: [previewMatch(1, 1)] }],
+      filesCapped: false,
+    });
+    await user.type(screen.getByTestId('project-replace-find-input'), '2');
+    await waitFor(() => {
+      expect(screen.queryByTestId('project-replace-partial-notice')).toBeNull();
+    });
+  });
+
+  it('shows the partial-results notice even when capped scan has zero matches', async () => {
+    useSettingsStore.setState({ searchIncludeGitIgnored: false });
+    mockReplaceInFiles.mockResolvedValueOnce({ results: [], filesCapped: true });
+
+    const user = userEvent.setup();
+    render(<ProjectReplace onClose={vi.fn()} />);
+    await user.type(screen.getByTestId('project-replace-find-input'), 'missing');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('project-replace-partial-notice')).toBeTruthy();
+    });
+  });
+
+  it('shows .gitignore chip by default, hides it when searchIncludeGitIgnored is enabled, and re-runs preview', async () => {
+    useSettingsStore.setState({ searchIncludeGitIgnored: false });
+    mockReplaceInFiles.mockResolvedValue({ results: [], filesCapped: false });
+
+    const user = userEvent.setup();
+    render(<ProjectReplace onClose={vi.fn()} />);
+    expect(screen.getByTestId('project-replace-excludes-chips').textContent).toContain('.gitignore');
+
+    await user.type(screen.getByTestId('project-replace-find-input'), 'oldName');
+    await waitFor(() => {
+      expect(mockReplaceInFiles).toHaveBeenCalledWith('root-proj', '', 'oldName', '', {
+        regex: false,
+        caseSensitive: false,
+      });
+    });
+
+    act(() => {
+      useSettingsStore.setState({ searchIncludeGitIgnored: true });
+    });
+    expect(screen.getByTestId('project-replace-excludes-chips').textContent).not.toContain('.gitignore');
+
+    await waitFor(() => {
+      expect(mockReplaceInFiles).toHaveBeenLastCalledWith('root-proj', '', 'oldName', '', {
+        regex: false,
+        caseSensitive: false,
+        includeGitIgnored: true,
+      });
+    });
+  });
+
+  it('localizes the partial-results notice in Spanish with no missing keys', async () => {
+    const previous = i18next.language;
+    await i18next.changeLanguage('es');
+    useSettingsStore.setState({ searchIncludeGitIgnored: false });
+    mockReplaceInFiles.mockResolvedValueOnce({
+      results: [{ relativePath: 'src/main.ts', matches: [previewMatch(1, 1)] }],
+      filesCapped: true,
+    });
+    try {
+      const user = userEvent.setup();
+      const { unmount } = render(<ProjectReplace onClose={vi.fn()} />);
+      await user.type(screen.getByTestId('project-replace-find-input'), 'oldName');
+      await waitFor(() => {
+        expect(screen.getByTestId('project-replace-partial-notice')).toBeTruthy();
+      });
+      const notice = screen.getByTestId('project-replace-partial-notice');
+      expect(notice.textContent).toContain('Resultados parciales');
+      expect(notice.textContent).toContain('límite de archivos');
+      unmount();
+    } finally {
+      await i18next.changeLanguage(previous);
+    }
   });
 });

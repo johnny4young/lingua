@@ -888,7 +888,7 @@ describe('fs:replaceInFiles (preview)', () => {
       'new',
       {}
     );
-    expect(result).toEqual([]);
+    expect(result).toEqual({ results: [], filesCapped: false });
   });
 
   it('previews literal substitution with replacedPreview per match', async () => {
@@ -898,26 +898,28 @@ describe('fs:replaceInFiles (preview)', () => {
       'const oldName = 1;\nlog(oldName);\n',
       'utf-8'
     );
-    const result = (await invoke(
+    const response = (await invoke(
       'fs:replaceInFiles',
       rootId,
       '',
       'oldName',
       'newName',
       {}
-    )) as Array<{
-      relativePath: string;
-      matches: Array<{
-        preview: string;
-        replacedPreview: string;
-        replacement: string;
+    )) as {
+      results: Array<{
+        relativePath: string;
+        matches: Array<{
+          preview: string;
+          replacedPreview: string;
+          replacement: string;
+        }>;
       }>;
-    }>;
-    expect(result).toHaveLength(1);
-    expect(result[0]!.matches).toHaveLength(2);
-    expect(result[0]!.matches[0]!.replacement).toBe('newName');
-    expect(result[0]!.matches[0]!.replacedPreview).toContain('newName');
-    expect(result[0]!.matches[0]!.preview).toContain('oldName');
+    };
+    expect(response.results).toHaveLength(1);
+    expect(response.results[0]!.matches).toHaveLength(2);
+    expect(response.results[0]!.matches[0]!.replacement).toBe('newName');
+    expect(response.results[0]!.matches[0]!.replacedPreview).toContain('newName');
+    expect(response.results[0]!.matches[0]!.preview).toContain('oldName');
   });
 
   it('honors the regex flag with backreferences', async () => {
@@ -927,16 +929,16 @@ describe('fs:replaceInFiles (preview)', () => {
       'foo(123) bar(456)\n',
       'utf-8'
     );
-    const result = (await invoke(
+    const response = (await invoke(
       'fs:replaceInFiles',
       rootId,
       '',
       '(foo|bar)\\((\\d+)\\)',
       '$1=$2',
       { regex: true }
-    )) as Array<{ matches: Array<{ replacement: string }> }>;
-    expect(result).toHaveLength(1);
-    expect(result[0]!.matches.map((m) => m.replacement)).toEqual([
+    )) as { results: Array<{ matches: Array<{ replacement: string }> }> };
+    expect(response.results).toHaveLength(1);
+    expect(response.results[0]!.matches.map((m) => m.replacement)).toEqual([
       'foo=123',
       'bar=456',
     ]);
@@ -945,16 +947,16 @@ describe('fs:replaceInFiles (preview)', () => {
   it('treats dollar sequences literally when regex mode is off', async () => {
     const { rootId } = mintFor(tmpRoot);
     await writeFile(path.join(tmpRoot, 'a.ts'), 'oldName\n', 'utf-8');
-    const result = (await invoke(
+    const response = (await invoke(
       'fs:replaceInFiles',
       rootId,
       '',
       'oldName',
       '$&-$1',
       {}
-    )) as Array<{ matches: Array<{ replacement: string; replacedPreview: string }> }>;
-    expect(result[0]!.matches[0]!.replacement).toBe('$&-$1');
-    expect(result[0]!.matches[0]!.replacedPreview).toContain('$&-$1');
+    )) as { results: Array<{ matches: Array<{ replacement: string; replacedPreview: string }> }> };
+    expect(response.results[0]!.matches[0]!.replacement).toBe('$&-$1');
+    expect(response.results[0]!.matches[0]!.replacedPreview).toContain('$&-$1');
   });
 
   it('rejects malformed numeric options before scanning files', async () => {
@@ -985,35 +987,175 @@ describe('fs:replaceInFiles (preview)', () => {
       'const oldName = 1;\n',
       'utf-8'
     );
-    const result = (await invoke(
+    const response = (await invoke(
       'fs:replaceInFiles',
       rootId,
       '',
       'oldName',
       'newName',
       {}
-    )) as Array<{ relativePath: string }>;
-    expect(result.map((r) => r.relativePath)).toEqual(['code.ts']);
+    )) as { results: Array<{ relativePath: string }> };
+    expect(response.results.map((r) => r.relativePath)).toEqual(['code.ts']);
   });
 
   it('returns no results for an invalid regex', async () => {
     const { rootId } = mintFor(tmpRoot);
     await writeFile(path.join(tmpRoot, 'a.ts'), 'oldName\n', 'utf-8');
-    const result = (await invoke(
+    const result = await invoke(
       'fs:replaceInFiles',
       rootId,
       '',
       '(unbalanced',
       'x',
       { regex: true }
-    )) as unknown[];
-    expect(result).toEqual([]);
+    );
+    expect(result).toEqual({ results: [], filesCapped: false });
   });
 
   it('rejects an unknown rootId before walking', async () => {
     await expect(
       invoke('fs:replaceInFiles', 'ghost', '', 'needle', 'x', {})
     ).rejects.toThrow('unknown-root');
+  });
+
+  it('matches fs:searchInFiles gitignore filtering and deterministic path ordering', async () => {
+    const { rootId } = mintFor(tmpRoot);
+    await mkdir(path.join(tmpRoot, 'out'), { recursive: true });
+    await mkdir(path.join(tmpRoot, 'src'), { recursive: true });
+    await mkdir(path.join(tmpRoot, 'a', 'logs'), { recursive: true });
+    await mkdir(path.join(tmpRoot, 'a', 'out'), { recursive: true });
+    await mkdir(path.join(tmpRoot, 'b', 'out'), { recursive: true });
+    await writeFile(path.join(tmpRoot, '.gitignore'), 'out/\n*.log\n/b/out/\n.env\n', 'utf-8');
+    await writeFile(path.join(tmpRoot, 'a', '.gitignore'), '!keep.log\n/out\n', 'utf-8');
+
+    const files = [
+      '.env',
+      'out/a.js',
+      'src/app.js',
+      'a/b.ts',
+      'a/keep.log',
+      'a/logs/drop.log',
+      'a/logs/keep.log',
+      'a/out/x.ts',
+      'b/out/x.ts',
+      'b/c.LOG',
+      'Z.ts',
+    ];
+    for (const rel of files) {
+      await writeFile(path.join(tmpRoot, rel), 'const needle = 1;\n', 'utf-8');
+    }
+
+    const searchDefault = (await invoke(
+      'fs:searchInFiles',
+      rootId,
+      '',
+      'needle',
+      {}
+    )) as { results: Array<{ relativePath: string }>; filesCapped?: boolean };
+    const replaceDefault = (await invoke(
+      'fs:replaceInFiles',
+      rootId,
+      '',
+      'needle',
+      'updated',
+      {}
+    )) as { results: Array<{ relativePath: string }>; filesCapped?: boolean };
+
+    expect(replaceDefault.filesCapped).toBe(false);
+    expect(replaceDefault.results.map((r) => r.relativePath)).toEqual(
+      searchDefault.results.map((r) => r.relativePath)
+    );
+    expect(replaceDefault.results.map((r) => r.relativePath)).not.toContain('out/a.js');
+    expect(replaceDefault.results.map((r) => r.relativePath)).not.toContain('.env');
+
+    const searchIncluded = (await invoke(
+      'fs:searchInFiles',
+      rootId,
+      '',
+      'needle',
+      { includeGitIgnored: true }
+    )) as { results: Array<{ relativePath: string }>; filesCapped?: boolean };
+    const replaceIncluded = (await invoke(
+      'fs:replaceInFiles',
+      rootId,
+      '',
+      'needle',
+      'updated',
+      { includeGitIgnored: true }
+    )) as { results: Array<{ relativePath: string }>; filesCapped?: boolean };
+
+    expect(replaceIncluded.filesCapped).toBe(false);
+    expect(replaceIncluded.results.map((r) => r.relativePath)).toEqual(
+      searchIncluded.results.map((r) => r.relativePath)
+    );
+    expect(replaceIncluded.results.map((r) => r.relativePath)).toContain('out/a.js');
+    expect(replaceIncluded.results.map((r) => r.relativePath)).toContain('.env');
+  });
+
+  it('reports filesCapped deterministically when maxFilesScanned is reached', async () => {
+    const { rootId } = mintFor(tmpRoot);
+    for (const name of ['d.ts', 'b.ts', 'a.ts', 'c.ts']) {
+      await writeFile(path.join(tmpRoot, name), 'const needle = 1;\n', 'utf-8');
+    }
+
+    const capped = (await invoke(
+      'fs:replaceInFiles',
+      rootId,
+      '',
+      'needle',
+      'updated',
+      { maxFilesScanned: 2 }
+    )) as { results: Array<{ relativePath: string }>; filesCapped?: boolean };
+    expect(capped.filesCapped).toBe(true);
+    expect(capped.results.map((r) => r.relativePath)).toEqual(['a.ts', 'b.ts']);
+
+    const exact = (await invoke(
+      'fs:replaceInFiles',
+      rootId,
+      '',
+      'needle',
+      'updated',
+      { maxFilesScanned: 4 }
+    )) as { results: Array<{ relativePath: string }>; filesCapped?: boolean };
+    expect(exact.filesCapped).toBe(false);
+    expect(exact.results.map((r) => r.relativePath)).toEqual(['a.ts', 'b.ts', 'c.ts', 'd.ts']);
+  });
+
+  it('reports filesCapped=true even when zero scanned files matched', async () => {
+    const { rootId } = mintFor(tmpRoot);
+    for (const name of ['a.ts', 'b.ts', 'c.ts']) {
+      await writeFile(path.join(tmpRoot, name), 'const other = 1;\n', 'utf-8');
+    }
+    await writeFile(path.join(tmpRoot, 'z.ts'), 'const needle = 1;\n', 'utf-8');
+
+    const capped = (await invoke(
+      'fs:replaceInFiles',
+      rootId,
+      '',
+      'needle',
+      'updated',
+      { maxFilesScanned: 2 }
+    )) as { results: Array<{ relativePath: string }>; filesCapped?: boolean };
+    expect(capped).toEqual({ results: [], filesCapped: true });
+  });
+
+  it('honors subdirectory .gitignore and returns project-relative paths', async () => {
+    const { rootId } = mintFor(tmpRoot);
+    await mkdir(path.join(tmpRoot, 'sub', 'generated'), { recursive: true });
+    await writeFile(path.join(tmpRoot, 'sub', '.gitignore'), 'generated/\n', 'utf-8');
+    await writeFile(path.join(tmpRoot, 'sub', 'generated', 'skip.ts'), 'needle\n', 'utf-8');
+    await writeFile(path.join(tmpRoot, 'sub', 'keep.ts'), 'needle\n', 'utf-8');
+
+    const response = (await invoke(
+      'fs:replaceInFiles',
+      rootId,
+      'sub',
+      'needle',
+      'updated',
+      {}
+    )) as { results: Array<{ relativePath: string }>; filesCapped?: boolean };
+    expect(response.filesCapped).toBe(false);
+    expect(response.results.map((r) => r.relativePath)).toEqual(['sub/keep.ts']);
   });
 });
 
@@ -1075,39 +1217,39 @@ describe('fs:applyReplaceInFile (atomic write)', () => {
     // `^` anchors every line via `m` flag in both preview and apply.
     const anchoredPreview = (await invoke('fs:replaceInFiles', rootId, '', '^import', 'export', {
       regex: true,
-    })) as Array<{ relativePath: string; contentHash?: string; matches: Array<{ replacement: string }> }>;
-    expect(anchoredPreview).toHaveLength(1);
-    expect(anchoredPreview[0]!.matches).toHaveLength(2);
-    expect(anchoredPreview[0]!.contentHash).toMatch(/^[a-f0-9]{64}$/);
+    })) as { results: Array<{ relativePath: string; contentHash?: string; matches: Array<{ replacement: string }> }> };
+    expect(anchoredPreview.results).toHaveLength(1);
+    expect(anchoredPreview.results[0]!.matches).toHaveLength(2);
+    expect(anchoredPreview.results[0]!.contentHash).toMatch(/^[a-f0-9]{64}$/);
     const anchored = (await invoke('fs:applyReplaceInFile', rootId, 'a.ts', '^import', 'export', {
       regex: true,
-      expectedHash: anchoredPreview[0]!.contentHash,
+      expectedHash: anchoredPreview.results[0]!.contentHash,
     })) as { ok: boolean; replaced: number };
     expect(anchored).toEqual({ ok: true, replaced: 2 });
 
     // Multiline `\n` pattern matches identically in preview and apply.
     const multilinePreview = (await invoke('fs:replaceInFiles', rootId, '', 'foo\\nbar', 'baz', {
       regex: true,
-    })) as Array<{ contentHash?: string; matches: Array<{ line: number; replacement: string }> }>;
-    expect(multilinePreview).toHaveLength(1);
-    expect(multilinePreview[0]!.matches).toEqual([
+    })) as { results: Array<{ contentHash?: string; matches: Array<{ line: number; replacement: string }> }> };
+    expect(multilinePreview.results).toHaveLength(1);
+    expect(multilinePreview.results[0]!.matches).toEqual([
       expect.objectContaining({ line: 3, replacement: 'baz' }),
     ]);
     const multilineApply = (await invoke('fs:applyReplaceInFile', rootId, 'a.ts', 'foo\\nbar', 'baz', {
       regex: true,
-      expectedHash: multilinePreview[0]!.contentHash,
+      expectedHash: multilinePreview.results[0]!.contentHash,
     })) as { ok: boolean; replaced: number };
     expect(multilineApply).toEqual({ ok: true, replaced: 1 });
 
     // Lookbehind `(?<=x=)y` evaluates in full file context for both preview and apply.
     const lookbehindPreview = (await invoke('fs:replaceInFiles', rootId, '', '(?<=x=)y', 'Y', {
       regex: true,
-    })) as Array<{ contentHash?: string; matches: Array<{ replacement: string }> }>;
-    expect(lookbehindPreview).toHaveLength(1);
-    expect(lookbehindPreview[0]!.matches.map((m) => m.replacement)).toEqual(['Y']);
+    })) as { results: Array<{ contentHash?: string; matches: Array<{ replacement: string }> }> };
+    expect(lookbehindPreview.results).toHaveLength(1);
+    expect(lookbehindPreview.results[0]!.matches.map((m) => m.replacement)).toEqual(['Y']);
     const lookbehindApply = (await invoke('fs:applyReplaceInFile', rootId, 'a.ts', '(?<=x=)y', 'Y', {
       regex: true,
-      expectedHash: lookbehindPreview[0]!.contentHash,
+      expectedHash: lookbehindPreview.results[0]!.contentHash,
     })) as { ok: boolean; replaced: number };
     expect(lookbehindApply).toEqual({ ok: true, replaced: 1 });
 
@@ -1118,7 +1260,7 @@ describe('fs:applyReplaceInFile (atomic write)', () => {
     // Passing a stale expectedHash refuses to overwrite the modified file.
     const stale = (await invoke('fs:applyReplaceInFile', rootId, 'a.ts', 'export', 'import', {
       regex: true,
-      expectedHash: anchoredPreview[0]!.contentHash,
+      expectedHash: anchoredPreview.results[0]!.contentHash,
     })) as { ok: boolean; replaced: number; reason?: string };
     expect(stale).toEqual({ ok: false, replaced: 0, reason: 'file-changed' });
   });
@@ -1130,22 +1272,22 @@ describe('fs:applyReplaceInFile (atomic write)', () => {
 
     const anchorPreview = (await invoke('fs:replaceInFiles', rootId, '', '^', '// ', {
       regex: true,
-    })) as Array<{ contentHash?: string; matches: Array<{ line: number }> }>;
+    })) as { results: Array<{ contentHash?: string; matches: Array<{ line: number }> }> };
     // Line 1 ("one"), line 2 ("two"), and the trailing empty line after the final \r\n.
-    expect(anchorPreview[0]!.matches.map((m) => m.line)).toEqual([1, 2, 3]);
+    expect(anchorPreview.results[0]!.matches.map((m) => m.line)).toEqual([1, 2, 3]);
 
     const anchorApply = (await invoke('fs:applyReplaceInFile', rootId, 'crlf.txt', '^', '// ', {
       regex: true,
-      expectedHash: anchorPreview[0]!.contentHash,
+      expectedHash: anchorPreview.results[0]!.contentHash,
     })) as { ok: boolean; replaced: number };
     expect(anchorApply).toEqual({ ok: true, replaced: 3 });
     expect(await readFileNode(filePath, 'utf-8')).toBe('// one\r\n// two\r\n// ');
 
     const mlPreview = (await invoke('fs:replaceInFiles', rootId, '', 'one\\r\\n// two', 'merged', {
       regex: true,
-    })) as Array<{ matches: Array<{ preview: string; replacedPreview: string }> }>;
-    expect(mlPreview[0]!.matches[0]!.preview).toContain('one↵// two');
-    expect(mlPreview[0]!.matches[0]!.replacedPreview).toBe('// merged');
+    })) as { results: Array<{ matches: Array<{ preview: string; replacedPreview: string }> }> };
+    expect(mlPreview.results[0]!.matches[0]!.preview).toContain('one↵// two');
+    expect(mlPreview.results[0]!.matches[0]!.replacedPreview).toBe('// merged');
   });
 
   it.each([
@@ -1166,8 +1308,8 @@ describe('fs:applyReplaceInFile (atomic write)', () => {
     await writeFile(filePath, before, 'utf-8');
     const preview = (await invoke('fs:replaceInFiles', rootId, '', pattern, replacement, {
       regex: true,
-    })) as Array<{ totalMatches: number }>;
-    expect(preview.map((entry) => entry.totalMatches)).toEqual([count]);
+    })) as { results: Array<{ totalMatches: number }> };
+    expect(preview.results.map((entry) => entry.totalMatches)).toEqual([count]);
     expect(
       await invoke('fs:applyReplaceInFile', rootId, 'scope.txt', pattern, replacement, {
         regex: true,
@@ -1179,7 +1321,10 @@ describe('fs:applyReplaceInFile (atomic write)', () => {
   it('keeps unicode syntax errors instead of changing what the pattern means', async () => {
     const { rootId } = mintFor(tmpRoot);
     await writeFile(path.join(tmpRoot, 'u.ts'), 'p{L} {\n', 'utf-8');
-    expect(await invoke('fs:replaceInFiles', rootId, '', '\\p{L} {', 'x', { regex: true })).toEqual([]);
+    expect(await invoke('fs:replaceInFiles', rootId, '', '\\p{L} {', 'x', { regex: true })).toEqual({
+      results: [],
+      filesCapped: false,
+    });
     expect(
       await invoke('fs:applyReplaceInFile', rootId, 'u.ts', '\\p{L} {', 'x', { regex: true })
     ).toEqual({ ok: false, replaced: 0, reason: 'invalid-regex' });
@@ -1780,21 +1925,21 @@ describe('regex replace runs off the main thread', () => {
     const { rootId } = mintFor(tmpRoot);
     await writeFile(path.join(tmpRoot, 'slow.txt'), victim, 'utf-8');
     const started = Date.now();
-    const result = (await invoke('fs:replaceInFiles', rootId, '', pathological, 'x', {
+    const response = (await invoke('fs:replaceInFiles', rootId, '', pathological, 'x', {
       regex: true,
-    })) as Array<{ relativePath: string; matches: unknown[]; regexTimedOut?: boolean }>;
+    })) as { results: Array<{ relativePath: string; matches: unknown[]; regexTimedOut?: boolean }> };
     expect(Date.now() - started).toBeLessThan(3_000);
-    expect(result).toEqual([{ relativePath: 'slow.txt', matches: [], regexTimedOut: true }]);
+    expect(response.results).toEqual([{ relativePath: 'slow.txt', matches: [], regexTimedOut: true }]);
   });
 
   it('keeps scanning past a timed-out file', async () => {
     const { rootId } = mintFor(tmpRoot);
     await writeFile(path.join(tmpRoot, 'a-slow.txt'), victim, 'utf-8');
     await writeFile(path.join(tmpRoot, 'b-fast.txt'), 'aa\n', 'utf-8');
-    const result = (await invoke('fs:replaceInFiles', rootId, '', pathological, 'x', {
+    const response = (await invoke('fs:replaceInFiles', rootId, '', pathological, 'x', {
       regex: true,
-    })) as Array<{ relativePath: string; matches: unknown[]; regexTimedOut?: boolean }>;
-    expect(result).toEqual(
+    })) as { results: Array<{ relativePath: string; matches: unknown[]; regexTimedOut?: boolean }> };
+    expect(response.results).toEqual(
       expect.arrayContaining([
         { relativePath: 'a-slow.txt', matches: [], regexTimedOut: true },
         expect.objectContaining({ relativePath: 'b-fast.txt', matches: [expect.anything()] }),
@@ -1807,11 +1952,11 @@ describe('regex replace runs off the main thread', () => {
     for (const name of ['s1.txt', 's2.txt', 's3.txt', 's4.txt']) {
       await writeFile(path.join(tmpRoot, name), victim, 'utf-8');
     }
-    const result = (await invoke('fs:replaceInFiles', rootId, '', pathological, 'x', {
+    const response = (await invoke('fs:replaceInFiles', rootId, '', pathological, 'x', {
       regex: true,
-    })) as Array<{ regexTimedOut?: boolean }>;
-    expect(result).toHaveLength(3);
-    expect(result.every(entry => entry.regexTimedOut)).toBe(true);
+    })) as { results: Array<{ regexTimedOut?: boolean }> };
+    expect(response.results).toHaveLength(3);
+    expect(response.results.every(entry => entry.regexTimedOut)).toBe(true);
   });
 
   it('keeps the event loop responsive while the worker is busy', async () => {

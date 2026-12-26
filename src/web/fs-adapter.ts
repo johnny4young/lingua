@@ -759,7 +759,10 @@ export const webFsAdapter: LinguaAPI['fs'] & DocumentWriteBridge = {
   // safe-by-default posture is to disable the action entirely and
   // surface "Open Lingua Desktop" copy via the panel context). Both
   // stubs return empty / unsupported so the renderer guards work.
-  replaceInFiles: async (): Promise<FsReplaceResult[]> => [],
+  replaceInFiles: async (): Promise<FsReplaceResponse> => ({
+    results: [],
+    filesCapped: false,
+  }),
   applyReplaceInFile: async (): Promise<FsApplyReplaceResult> => ({
     ok: false,
     replaced: 0,
