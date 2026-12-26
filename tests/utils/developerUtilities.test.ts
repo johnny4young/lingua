@@ -57,6 +57,24 @@ describe('developerUtilities', () => {
     expect(analyzeJson('{bad json}').errorKey).toBe('utilities.tool.json.error');
   });
 
+  it('preserves large integers, trailing zeros, overflow exponents, and duplicate keys and keeps minified output when indentation caps out', () => {
+    const input = '{"order":{"id":1234567890123456789},"a":1.0,"b":1e400,"a":2}';
+    const result = analyzeJson(input);
+    expect(result.errorKey).toBeNull();
+    expect(result.minified).toBe(input);
+    expect(result.formatted).toBe(
+      '{\n  "order": {\n    "id": 1234567890123456789\n  },\n  "a": 1.0,\n  "b": 1e400,\n  "a": 2\n}'
+    );
+    expect(JSON.stringify(result.parsed)).toContain('1234567890123456789');
+
+    const hostile = '['.repeat(15_000) + '1' + ']'.repeat(15_000);
+    const capped = analyzeJson(hostile);
+    expect(capped.errorKey).toBeNull();
+    expect(capped.formatted).toBeNull();
+    expect(capped.minified).toBe(hostile);
+    expect(Array.isArray(capped.parsed)).toBe(true);
+  });
+
   it('encodes and decodes unicode Base64 text', () => {
     const encoded = encodeBase64('Lingua ñ');
     expect(encoded).toBe('TGluZ3VhIMOx');

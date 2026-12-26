@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { HttpJsonTree } from '../../../src/renderer/components/HttpWorkspace/HttpJsonTree';
-import { searchJson } from '../../../src/renderer/components/HttpWorkspace/httpJsonTreeModel';
+import { parseJsonBody, searchJson } from '../../../src/renderer/components/HttpWorkspace/httpJsonTreeModel';
 
 const services = {
   items: [
@@ -84,5 +84,20 @@ describe('HttpJsonTree answers', () => {
   it('keeps cell capture off the tab order, like the other inline tree buttons', () => {
     tree(services);
     expect(cell('/items/0/name').querySelector('button')?.tabIndex).toBe(-1);
+  });
+
+  it('renders mixed plain and lossless numbers with data-number, finite bar widths, and exact digits', () => {
+    const parsed = parseJsonBody(
+      '[{"score": 1.0, "id": 1234567890123456789}, {"score": 2.5, "id": 1234567890123456790}]'
+    )!;
+    tree(parsed.value);
+    expect(cell('/0/id').textContent).toBe('1234567890123456789');
+    expect(cell('/1/id').textContent).toBe('1234567890123456790');
+    expect(cell('/0/id').hasAttribute('data-number')).toBe(true);
+    expect(cell('/0/score').hasAttribute('data-number')).toBe(true);
+    const bar0 = cell('/0/score').querySelector<HTMLElement>('.answer-object-hbar');
+    const bar1 = cell('/1/score').querySelector<HTMLElement>('.answer-object-hbar');
+    expect(bar0?.style.width).toBe(`${(1 / 2.5) * 56}px`);
+    expect(bar1?.style.width).toBe('56px');
   });
 });

@@ -104,9 +104,15 @@ describe('HTTP workspace activation boundary', () => {
 
   it('keeps captures and assertions independent from the implementation facade', () => {
     const capturesSource = readFileSync(path.join(repoRoot, capturesModule), 'utf8');
-    expect(staticSpecifiers(capturesSource)).toEqual([]);
+    expect(staticSpecifiers(capturesSource)).toEqual(['./losslessJson']);
     expect(capturesSource).toContain("from './httpWorkspaceSchema'");
     expect(capturesSource).not.toContain("from './httpWorkspace'");
+
+    const losslessSource = readFileSync(
+      path.join(repoRoot, 'src/shared/losslessJson.ts'),
+      'utf8'
+    );
+    expect(staticSpecifiers(losslessSource)).toEqual([]);
 
     const assertionsSource = readFileSync(
       path.join(repoRoot, assertionsModule),
@@ -114,6 +120,7 @@ describe('HTTP workspace activation boundary', () => {
     );
     expect(staticSpecifiers(assertionsSource)).toEqual([
       './httpWorkspaceCaptures',
+      './losslessJson',
     ]);
     expect(assertionsSource).toContain("from './httpWorkspaceSchema'");
     expect(assertionsSource).not.toContain("from './httpWorkspace'");

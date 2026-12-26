@@ -161,6 +161,30 @@ describe('jsonFormatAdapter', () => {
     expect(r.reason).toBe('invalid-input');
   });
 
+  it('preserves large integers, trailing zeros, overflow exponents, and duplicate keys, and rejects pathological deep nesting', async () => {
+    const input = '{"id":1234567890123456789,"a":1.0,"b":1e400,"a":2}';
+    const two = await jsonFormatAdapter.run(input, { indent: '2' });
+    expect(two).toEqual({
+      ok: true,
+      value: '{\n  "id": 1234567890123456789,\n  "a": 1.0,\n  "b": 1e400,\n  "a": 2\n}',
+    });
+    const four = await jsonFormatAdapter.run(input, { indent: '4' });
+    expect(four).toEqual({
+      ok: true,
+      value: '{\n    "id": 1234567890123456789,\n    "a": 1.0,\n    "b": 1e400,\n    "a": 2\n}',
+    });
+    const min = await jsonFormatAdapter.run(' { "id": 1234567890123456789, "a": 1.0, "b": 1e400, "a": 2 } ', { indent: 'minified' });
+    expect(min).toEqual({ ok: true, value: input });
+
+    const hostile = '['.repeat(15_000) + '1' + ']'.repeat(15_000);
+    const capped = await jsonFormatAdapter.run(hostile, { indent: '2' });
+    expect(capped).toMatchObject({ ok: false, reason: 'execution-error' });
+
+    const shallow = `[${Array.from({ length: 5000 }, (_, i) => `{"id":${i}}`).join(',')}]`;
+    const shallowRes = await jsonFormatAdapter.run(shallow, { indent: '2' });
+    expect(shallowRes.ok).toBe(true);
+  });
+
   it('parseOptions rejects unknown indent value', () => {
     expect(jsonFormatAdapter.parseOptions({ indent: 'wat' })).toBeNull();
   });
@@ -732,6 +756,17 @@ describe('jsonMinifyAdapter', () => {
   it('minifies valid JSON', async () => {
     const r = await jsonMinifyAdapter.run('{\n  "a": 1,\n  "b": [2, 3]\n}', {});
     expect(r.ok && r.value).toBe('{"a":1,"b":[2,3]}');
+  });
+
+  it('preserves large integers, trailing zeros, overflow exponents, and duplicate keys', async () => {
+    const r = await jsonMinifyAdapter.run(
+      '{\n  "id": 1234567890123456789,\n  "a": 1.0,\n  "b": 1e400,\n  "a": 2\n}',
+      {}
+    );
+    expect(r).toEqual({
+      ok: true,
+      value: '{"id":1234567890123456789,"a":1.0,"b":1e400,"a":2}',
+    });
   });
 
   it('rejects malformed JSON with invalid-input', async () => {

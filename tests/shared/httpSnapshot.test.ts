@@ -96,6 +96,47 @@ describe('snapshot diff', () => {
     expect(snapshotChanges(base, response({ USER_ID: 1, requestID: 'a', userId: 2, id: 4 }))).toHaveLength(1);
   });
 
+  it('diffs integers past 2^53 accurately, ignores lossless number spelling differences, and still scrubs large id fields and timestamps', () => {
+    const bigBase = takeSnapshot(response('{"order":{"id":1234567890123456789}}'), DEFAULT_SNAPSHOT_SCRUBBERS)!;
+    expect(snapshotChanges(bigBase, response('{"order":{"id":1234567890123456790}}'))).toEqual([
+      { kind: 'changed', path: 'order.id', before: '1234567890123456789', after: '1234567890123456790' },
+    ]);
+
+    const spellingBase = takeSnapshot(response('{"whole":1.0,"sci":1e3}'), DEFAULT_SNAPSHOT_SCRUBBERS)!;
+    expect(snapshotChanges(spellingBase, response('{"whole":1,"sci":1000}'))).toEqual([]);
+
+    const lossySpellingBase = takeSnapshot(
+      response('{"big":9007199254740993.0,"huge":1e400,"frac":0.100000000000000005550}'),
+      DEFAULT_SNAPSHOT_SCRUBBERS
+    )!;
+    expect(
+      snapshotChanges(
+        lossySpellingBase,
+        response('{"big":9007199254740993,"huge":1E+400,"frac":0.10000000000000000555}')
+      )
+    ).toEqual([]);
+    expect(
+      snapshotChanges(
+        lossySpellingBase,
+        response('{"big":9007199254740994,"huge":1E+400,"frac":0.10000000000000000555}')
+      )
+    ).toEqual([{ kind: 'changed', path: 'big', before: '9007199254740993.0', after: '9007199254740994' }]);
+    expect(
+      snapshotChanges(
+        lossySpellingBase,
+        response('{"big":"9007199254740993","huge":1E+400,"frac":0.10000000000000000555}')
+      )
+    ).toEqual([{ kind: 'changed', path: 'big', before: '9007199254740993.0', after: '"9007199254740993"' }]);
+
+    const scrubbedBase = takeSnapshot(
+      response('{"user_id":1234567890123456789,"ts":"2025-01-01T00:00:00Z"}'),
+      DEFAULT_SNAPSHOT_SCRUBBERS
+    )!;
+    expect(
+      snapshotChanges(scrubbedBase, response('{"user_id":1234567890123456790,"ts":"2026-01-01T00:00:00Z"}'))
+    ).toEqual([]);
+  });
+
   it('uses a custom pattern and ignores one that does not compile', () => {
     expect(scrubText('order A-123 shipped', { ...DEFAULT_SNAPSHOT_SCRUBBERS, regex: 'A-\\d+' })).toBe('order ‹scrubbed› shipped');
     expect(scrubText('order A-123', { ...DEFAULT_SNAPSHOT_SCRUBBERS, regex: '(' })).toBe('order A-123');
@@ -134,6 +175,20 @@ describe('suggested assertions', () => {
   it('never suggests a field that looks like a secret', () => {
     const paths = suggestAssertions(response({ access_token: 'eyJhbGciOi', apiKey: 'k', name: 'janusly' }), []).map((row) => row.path);
     expect(paths).toEqual(['', 'content-type', 'name']);
+  });
+
+  it('preserves large integer suggestions, canonicalizes lossless numbers, and ignores top-level large integers', () => {
+    const suggestions = suggestAssertions(
+      response('{"snowflake":1234567890123456789,"price":10.50}'),
+      []
+    );
+    expect(suggestions.filter((row) => row.source === 'body-json')).toEqual([
+      { source: 'body-json', path: 'snowflake', comparator: 'equals', expected: '1234567890123456789', enabled: true },
+      { source: 'body-json', path: 'price', comparator: 'equals', expected: '10.5', enabled: true },
+    ]);
+
+    const scalarSuggestions = suggestAssertions(response('1234567890123456789'), []);
+    expect(scalarSuggestions.filter((row) => row.source === 'body-json')).toEqual([]);
   });
 });
 

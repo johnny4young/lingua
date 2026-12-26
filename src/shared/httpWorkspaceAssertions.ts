@@ -5,8 +5,9 @@
  * remaining independent from the full HTTP workspace facade.
  */
 
-import { extractCaptureValue } from './httpWorkspaceCaptures';
+import { extractCaptureValue, parseJsonBodyOnce, readJsonPath } from './httpWorkspaceCaptures';
 import type { HttpAssertion, HttpAssertionResult, HttpResponseV1 } from './httpWorkspaceSchema';
+import { compareLosslessNumbers, isJsonNumber } from './losslessJson';
 
 /** A fresh assertion row: status equals an empty expected value. */
 export function createBlankAssertion(): HttpAssertion {
@@ -37,6 +38,14 @@ function extractAssertionValue(
   });
 }
 
+function isBodyJsonNumber(response: HttpResponseV1, assertion: HttpAssertion): boolean {
+  if (assertion.source !== 'body-json') return false;
+  const parsed = parseJsonBodyOnce(response);
+  if (!parsed) return false;
+  const read = readJsonPath(parsed.value, assertion.path);
+  return read.found && isJsonNumber(read.value);
+}
+
 /** Evaluate one assertion. Pure and non-throwing. */
 export function evaluateAssertion(
   response: HttpResponseV1,
@@ -54,24 +63,24 @@ export function evaluateAssertion(
       pass = actual === null;
       break;
     case 'equals':
-      pass = actual !== null && actual === expected;
+      pass =
+        actual !== null &&
+        (actual === expected ||
+          (isBodyJsonNumber(response, assertion) && compareLosslessNumbers(actual, expected) === 0));
       break;
     case 'not-equals':
-      pass = actual === null || actual !== expected;
+      pass =
+        actual === null ||
+        (actual !== expected &&
+          (!isBodyJsonNumber(response, assertion) || compareLosslessNumbers(actual, expected) !== 0));
       break;
     case 'contains':
       pass = actual !== null && actual.includes(expected);
       break;
     case 'less-than':
     case 'greater-than': {
-      const actualNum = actual === null ? Number.NaN : Number(actual);
-      const expectedNum = Number(expected);
-      if (Number.isNaN(actualNum) || Number.isNaN(expectedNum)) {
-        pass = false;
-      } else {
-        pass =
-          assertion.comparator === 'less-than' ? actualNum < expectedNum : actualNum > expectedNum;
-      }
+      const cmp = actual === null ? null : compareLosslessNumbers(actual, expected);
+      pass = cmp !== null && (assertion.comparator === 'less-than' ? cmp < 0 : cmp > 0);
       break;
     }
     default:

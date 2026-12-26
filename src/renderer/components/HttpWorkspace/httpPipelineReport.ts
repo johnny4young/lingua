@@ -11,6 +11,7 @@ import { runAssertions } from '../../../shared/httpWorkspaceAssertions';
 import { parseJsonBodyOnce, type HttpCaptureWrite } from '../../../shared/httpWorkspaceCaptures';
 import type { HttpRequestV1, HttpResponseV1 } from '../../../shared/httpWorkspaceSchema';
 import { snapshotChanges } from '../../../shared/httpSnapshot';
+import { normalizeLosslessNumber } from '../../../shared/losslessJson';
 import { MASKED_VALUE } from './httpScopeColors';
 import { answerAssertion, assertionExpression, literalKind, sourceExpression } from './httpTestLines';
 
@@ -44,6 +45,8 @@ export function pipelineHost(url: string): string | null {
   }
 }
 
+const normalizeNumberReplacer = (_key: string, inner: unknown) => normalizeLosslessNumber(inner);
+
 /** A value as code reads it: strings quoted, numbers, booleans and null bare. */
 export function literalText(value: unknown): string {
   const text =
@@ -51,7 +54,7 @@ export function literalText(value: unknown): string {
       ? JSON.stringify(value)
       : value === undefined
         ? ''
-        : (JSON.stringify(value) ?? String(value));
+        : (JSON.stringify(value, normalizeNumberReplacer) ?? String(value));
   return text.length > LITERAL_MAX ? `${text.slice(0, LITERAL_MAX - 1)}…` : text;
 }
 
@@ -96,7 +99,10 @@ export function readPipelineStep(
     const body = shown.source === 'body-json' ? parseJsonBodyOnce(response) : null;
     const answer = answerAssertion(response, body, shown, result);
     // A token this step just captured is not a known secret yet, so the mask catches it here, also inside an object.
-    const raw = typeof answer.value === 'string' ? answer.value : (JSON.stringify(answer.value) ?? '');
+    const raw =
+      typeof answer.value === 'string'
+        ? answer.value
+        : (JSON.stringify(answer.value, normalizeNumberReplacer) ?? '');
     const secret = captures.some(write => write.secret && raw.includes(write.value));
     check = {
       expression: assertionExpression(shown),

@@ -14,6 +14,14 @@ import {
   type HttpSnapshotScrubbers,
 } from './httpWorkspaceSchema';
 import { looksSecret } from './httpEnvironment';
+import {
+  compareLosslessNumbers,
+  isJsonContainer,
+  isJsonPlainObject,
+  jsonNumberText,
+  normalizeLosslessNumber,
+  parseJsonLossless,
+} from './losslessJson';
 
 export { SNAPSHOT_MAX_BODY_BYTES };
 
@@ -115,13 +123,13 @@ class TooDeep extends Error {}
 
 function scrubJson(value: unknown, scrubbers: HttpSnapshotScrubbers, key: string | null, depth = 0): unknown {
   if (depth > DEPTH_LIMIT) throw new TooDeep();
-  if (scrubbers.ids && key !== null && ID_KEY.test(key) && (value === null || typeof value !== 'object')) return SNAPSHOT_PLACEHOLDERS.id;
+  if (scrubbers.ids && key !== null && ID_KEY.test(key) && !isJsonContainer(value)) return SNAPSHOT_PLACEHOLDERS.id;
   if (typeof value === 'string') return scrubText(value, scrubbers);
   if (Array.isArray(value)) return value.map((entry) => scrubJson(entry, scrubbers, null, depth + 1));
-  if (value !== null && typeof value === 'object') {
+  if (isJsonPlainObject(value)) {
     return Object.fromEntries(Object.entries(value).map(([name, entry]) => [name, scrubJson(entry, scrubbers, name, depth + 1)]));
   }
-  return value;
+  return normalizeLosslessNumber(value);
 }
 
 export type SnapshotChange =
@@ -133,7 +141,7 @@ const show = (value: unknown) => JSON.stringify(value);
 const childPath = (path: string, key: string | number) => (typeof key === 'number' ? `${path}[${key}]` : path ? `${path}.${key}` : key);
 
 function diffJson(before: unknown, after: unknown, path: string, out: SnapshotChange[]): void {
-  const bothObjects = before !== null && after !== null && typeof before === 'object' && typeof after === 'object';
+  const bothObjects = isJsonContainer(before) && isJsonContainer(after);
   if (bothObjects && Array.isArray(before) === Array.isArray(after)) {
     const keys = Array.isArray(before)
       ? Array.from({ length: Math.max(before.length, (after as unknown[]).length) }, (_, index) => index)
@@ -150,12 +158,17 @@ function diffJson(before: unknown, after: unknown, path: string, out: SnapshotCh
     }
     return;
   }
+  const beforeNum = jsonNumberText(before);
+  const afterNum = jsonNumberText(after);
+  if (beforeNum !== null && afterNum !== null && compareLosslessNumbers(beforeNum, afterNum) === 0) {
+    return;
+  }
   if (show(before) !== show(after)) out.push({ kind: 'changed', path: path || '$', before: show(before), after: show(after) });
 }
 
 function parse(body: string): { ok: true; value: unknown } | { ok: false } {
   try {
-    return { ok: true, value: JSON.parse(body) };
+    return { ok: true, value: parseJsonLossless(body) };
   } catch {
     return { ok: false };
   }
@@ -230,14 +243,14 @@ export function suggestAssertions(response: HttpResponseV1, existing: readonly H
   if (response.status > 0) add({ source: 'status', path: '', comparator: 'equals', expected: String(response.status), enabled: true });
   if (/\bjson\b/i.test(response.contentType)) add({ source: 'header', path: 'content-type', comparator: 'contains', expected: 'json', enabled: true });
   const body = parse(response.body);
-  if (body.ok && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value)) {
+  if (body.ok && isJsonPlainObject(body.value)) {
     let fields = 0;
     for (const [key, value] of Object.entries(body.value)) {
       if (fields === 3) break;
-      if (ID_KEY.test(key) || key === 'id' || looksSecret(key) || value === null || typeof value === 'object') continue;
+      if (ID_KEY.test(key) || key === 'id' || looksSecret(key) || value === null || isJsonContainer(value)) continue;
       // A value that changes on every call would make the suggestion fail next time.
       if (typeof value === 'string' && scrubText(value, DEFAULT_SNAPSHOT_SCRUBBERS) !== value) continue;
-      add({ source: 'body-json', path: key, comparator: 'equals', expected: String(value), enabled: true });
+      add({ source: 'body-json', path: key, comparator: 'equals', expected: jsonNumberText(value) ?? String(value), enabled: true });
       fields += 1;
     }
   }

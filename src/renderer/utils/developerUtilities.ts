@@ -9,6 +9,7 @@ import {
 // adapters) so the single-shot URL panel and the pipeline share one
 // implementation of the actual encode/decode call.
 import { decodeUrlComponentSafe, encodeUrlComponent } from '../../shared/utilities/urlComponent';
+import { parseAndFormatJsonLossless } from '../../shared/losslessJson';
 
 export interface JsonAnalysis {
   formatted: string | null;
@@ -117,10 +118,10 @@ export function analyzeJson(value: string): JsonAnalysis {
   }
 
   try {
-    const parsed = JSON.parse(value) as unknown;
+    const { formatted, minified, parsed } = parseAndFormatJsonLossless(value, INDENT_SIZE);
     return {
-      formatted: JSON.stringify(parsed, null, INDENT_SIZE),
-      minified: JSON.stringify(parsed),
+      formatted,
+      minified,
       parsed,
       errorKey: null,
     };

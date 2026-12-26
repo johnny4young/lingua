@@ -6,6 +6,7 @@
  */
 
 import type { HttpCaptureRule, HttpResponseV1 } from './httpWorkspaceSchema';
+import { isJsonContainer, jsonNumberText, parseJsonLossless } from './losslessJson';
 
 /** What a capture rule reads; a stored snapshot has no headers to offer. */
 type HttpCaptureSource = Pick<HttpResponseV1, 'status' | 'headers' | 'body'>;
@@ -29,7 +30,7 @@ export function parseJsonBodyOnce(response: Pick<HttpResponseV1, 'body'>): { val
   if (parsedBodies.has(response)) return parsedBodies.get(response)!;
   let parsed: { value: unknown } | null;
   try {
-    parsed = { value: JSON.parse(response.body) as unknown };
+    parsed = { value: parseJsonLossless(response.body) };
   } catch {
     parsed = null;
   }
@@ -50,7 +51,7 @@ export function readJsonPath(root: unknown, rawPath: string): { found: boolean; 
   if (keys.length === 0) return { found: false };
   let current = root;
   for (const key of keys) {
-    if (current === null || typeof current !== 'object') return { found: false };
+    if (!isJsonContainer(current)) return { found: false };
     current = (current as Record<string, unknown>)[key];
   }
   return current === undefined || typeof current === 'function' ? { found: false } : { found: true, value: current };
@@ -62,7 +63,9 @@ function extractJsonPath(response: HttpCaptureSource, rawPath: string): string |
   if (!parsed) return null;
   const { value } = readJsonPath(parsed.value, rawPath);
   if (typeof value === 'string') return value;
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  const numText = jsonNumberText(value);
+  if (numText !== null) return numText;
+  if (typeof value === 'boolean') return String(value);
   return null;
 }
 

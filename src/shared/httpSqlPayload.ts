@@ -1,4 +1,5 @@
 import type { HttpResponseV1 } from './httpWorkspaceSchema';
+import { isJsonPlainObject, parseJsonLossless } from './losslessJson';
 import { MAX_IMPORT_BYTES, sanitizeTableName, type SqlImportFormat } from './sqlWorkspace';
 
 const ENVELOPE_ARRAY_KEYS = [
@@ -20,10 +21,6 @@ function normalizeUntitledKey(value: string): string {
 }
 
 const UUID_OR_ID_SEGMENT = /^(?:\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{24,})$/iu;
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
 
 function baseContentType(contentType: string): string {
   return contentType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
@@ -86,20 +83,6 @@ export type HttpSqlPayloadOutcome =
       reason: HttpSqlPayloadRejectReason;
     };
 
-type RawJsonFactory = (source: string) => unknown;
-type SourceReviver = (key: string, value: unknown, context?: { source?: string }) => unknown;
-
-// Re-serializing parsed JSON rounds integers past 2^53, so number literals keep their source text where the runtime allows it.
-function parseJsonLossless(text: string): unknown {
-  const rawJSON = (JSON as unknown as { rawJSON?: RawJsonFactory }).rawJSON;
-  if (typeof rawJSON !== 'function') return JSON.parse(text);
-  const reviver: SourceReviver = (_key, value, context) =>
-    typeof value === 'number' && context?.source !== undefined && String(value) !== context.source
-      ? rawJSON(context.source)
-      : value;
-  return JSON.parse(text, reviver as Parameters<typeof JSON.parse>[1]);
-}
-
 function safeDecodeSegment(segment: string): string {
   try {
     return decodeURIComponent(segment);
@@ -114,11 +97,11 @@ function normalizeParsedJsonForDuckDb(
   if (Array.isArray(parsed)) {
     if (parsed.length === 0) return 'empty-rows';
     const records = parsed.map((item) =>
-      isPlainObject(item) ? item : { value: item }
+      isJsonPlainObject(item) ? item : { value: item }
     );
     return { records };
   }
-  if (!isPlainObject(parsed)) return 'unsupported';
+  if (!isJsonPlainObject(parsed)) return 'unsupported';
   const keys = Object.keys(parsed);
   if (keys.length === 0) return 'empty-rows';
 
@@ -132,7 +115,7 @@ function normalizeParsedJsonForDuckDb(
         continue;
       }
       return {
-        records: candidate.map((item) => (isPlainObject(item) ? item : { value: item })),
+        records: candidate.map((item) => (isJsonPlainObject(item) ? item : { value: item })),
         unwrappedKey: key,
       };
     }
@@ -141,7 +124,7 @@ function normalizeParsedJsonForDuckDb(
   // Otherwise unwrap the first own property that holds a non-empty array of plain objects.
   for (const key of keys) {
     const candidate = parsed[key];
-    if (Array.isArray(candidate) && candidate.length > 0 && candidate.every(isPlainObject)) {
+    if (Array.isArray(candidate) && candidate.length > 0 && candidate.every(isJsonPlainObject)) {
       return { records: candidate, unwrappedKey: key };
     }
   }
@@ -192,7 +175,7 @@ export function extractHttpSqlPayload(
       } catch {
         return { ok: false, reason: 'unsupported' };
       }
-      records.push(isPlainObject(item) ? item : { value: item });
+      records.push(isJsonPlainObject(item) ? item : { value: item });
     }
     if (records.length === 0) return { ok: false, reason: 'empty-rows' };
     const normalizedBytes = encoder.encode(JSON.stringify(records));

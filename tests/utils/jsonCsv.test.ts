@@ -7,7 +7,7 @@
  * metadata.
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   JSON_CSV_MAX_BYTES,
   convertCsvToJson,
@@ -86,6 +86,31 @@ describe('convertJsonToCsv', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.output).toBe('a,b\n1,\n3,2');
+  });
+
+  it('preserves integers past 2^53 and overflow exponents without treating raw numbers as nested objects', () => {
+    const result = convertJsonToCsv(
+      '[{"id":1234567890123456789,"huge":1e400,"price":10.50}]',
+      { delimiter: ',', includeHeader: true }
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      output: 'id,huge,price\n1234567890123456789,1e400,10.5',
+      rowCount: 1,
+      columnCount: 3,
+    });
+
+    const jsonAny = JSON as unknown as { rawJSON?: unknown };
+    const spy = vi.spyOn(jsonAny, 'rawJSON', 'get').mockReturnValue(undefined);
+    try {
+      const fallback = convertJsonToCsv('[{"huge":1e400}]', {
+        delimiter: ',',
+        includeHeader: true,
+      });
+      expect(fallback).toMatchObject({ ok: true, output: 'huge\n' });
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('rejects a non-array top-level JSON value', () => {
