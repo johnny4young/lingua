@@ -98,6 +98,9 @@ export const en = {
       disabledPrefix: 'Email signups are not enabled on this build. Follow releases via ',
       disabledSuffix: '.',
       rssLink: 'RSS',
+      privacyNoticePrefix: 'Lingua release updates (and new-app news only if checked). Unsubscribe anytime. ',
+      privacyLink: 'Privacy policy',
+      privacyNoticeSuffix: '.',
     },
     links: {
       home: 'Home',

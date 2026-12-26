@@ -196,9 +196,25 @@
     }
 
     if (siteKey) {
-      const onFirstInteract = () => ensureTurnstile();
-      form.addEventListener('focusin', onFirstInteract, { once: true });
-      form.addEventListener('pointerdown', onFirstInteract, { once: true });
+      const onFirstInteract = (event) => {
+        const target = event && event.target;
+        const targetEl =
+          target && typeof target.closest === 'function'
+            ? target
+            : target && target.parentElement;
+        if (
+          targetEl &&
+          typeof targetEl.closest === 'function' &&
+          targetEl.closest('a[href], [data-newsletter-privacy]')
+        ) {
+          return;
+        }
+        form.removeEventListener('focusin', onFirstInteract);
+        form.removeEventListener('pointerdown', onFirstInteract);
+        ensureTurnstile();
+      };
+      form.addEventListener('focusin', onFirstInteract);
+      form.addEventListener('pointerdown', onFirstInteract);
     }
 
     form.addEventListener('submit', async (event) => {
