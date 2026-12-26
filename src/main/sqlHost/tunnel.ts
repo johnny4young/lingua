@@ -153,6 +153,11 @@ function connectHop(client: Client, hop: HostSshHop, ssh: HostSshConfig, sock: D
       if (signedIn) client.end();
       else reject(new TunnelError(hopError(err, hop, seen)));
     });
+    client.once('close', () => {
+      if (!signedIn) {
+        reject(new TunnelError(hopError(new Error('Connection closed before handshake completed.'), hop, seen)));
+      }
+    });
     client.connect({
       ...(sock ? { sock } : { host: hop.host, port: hop.port }),
       username: hop.user,

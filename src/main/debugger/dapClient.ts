@@ -192,11 +192,11 @@ export class DapClient {
 
   private onData(chunk: Buffer): void {
     if (this.closed) return;
-    this.buffer = Buffer.concat([this.buffer, chunk]);
-    if (this.buffer.length > MAX_DAP_MESSAGE_BYTES * 2) {
+    if (this.buffer.length + chunk.length > MAX_DAP_MESSAGE_BYTES * 2) {
       this.failAll(new Error(`${this.transport.label} input exceeded the buffer limit`));
       return;
     }
+    this.buffer = Buffer.concat([this.buffer, chunk]);
 
     while (true) {
       const headerEnd = this.buffer.indexOf('\r\n\r\n');

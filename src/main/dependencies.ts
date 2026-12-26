@@ -189,6 +189,7 @@ const KILL_ESCALATION_DELAY_MS = 200;
 interface ActiveInstall {
   readonly kill: (signal: 'SIGTERM' | 'SIGKILL') => void;
   readonly markCancelled: () => void;
+  cancelTimer: NodeJS.Timeout | null;
 }
 const activeInstalls = new Map<string, ActiveInstall>();
 
@@ -481,7 +482,14 @@ export async function installJsDependencyBatch(
       settled = true;
       clearTimeout(overallTimer);
       if (!timerOptions.keepKillTimer) clearKillTimer();
-      activeInstalls.delete(runId);
+      const current = activeInstalls.get(runId);
+      if (current === activeEntry) {
+        if (current.cancelTimer !== null) {
+          clearTimeout(current.cancelTimer);
+          current.cancelTimer = null;
+        }
+        activeInstalls.delete(runId);
+      }
       // Each requested name flips to its final state. Anything in
       // `toInstall` that survived without a successful exit code
       // is `failed`; on success they are all `installed`. The
@@ -506,14 +514,16 @@ export async function installJsDependencyBatch(
       });
     }
 
-    activeInstalls.set(runId, {
+    const activeEntry: ActiveInstall = {
       kill: (signal) => {
         killProcessTree(child, signal);
       },
       markCancelled: () => {
         cancelled = true;
       },
-    });
+      cancelTimer: null,
+    };
+    activeInstalls.set(runId, activeEntry);
 
     const decodeStdout = createUtf8ChunkDecoder();
     const decodeStderr = createUtf8ChunkDecoder();
@@ -599,15 +609,23 @@ export function cancelJsDependencyInstall(runId: string): boolean {
   if (!active) return false;
   active.markCancelled();
   active.kill('SIGTERM');
-  setTimeout(() => {
-    // If the install was still running when SIGTERM arrived, escalate.
-    const still = activeInstalls.get(runId);
-    if (still) still.kill('SIGKILL');
-  }, KILL_ESCALATION_DELAY_MS);
+  if (active.cancelTimer === null) {
+    active.cancelTimer = setTimeout(() => {
+      active.cancelTimer = null;
+      // Compare identity so a fast restart reusing `runId` is never SIGKILLed.
+      if (activeInstalls.get(runId) === active) {
+        active.kill('SIGKILL');
+      }
+    }, KILL_ESCALATION_DELAY_MS);
+    active.cancelTimer.unref?.();
+  }
   return true;
 }
 
 /** Test seam — exported only so unit tests can assert isolation. */
 export function __resetActiveInstallsForTests(): void {
+  for (const active of activeInstalls.values()) {
+    if (active.cancelTimer !== null) clearTimeout(active.cancelTimer);
+  }
   activeInstalls.clear();
 }

@@ -1,5 +1,5 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { realpath, rm, writeFile } from 'node:fs/promises';
+import { rmSync } from 'node:fs';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { WebContents } from 'electron';
@@ -271,7 +271,7 @@ async function startSession(owner: WebContents, rawRequest: unknown): Promise<Go
     signal.throwIfAborted();
     disposeForOwner(owner.id);
 
-    tempDir = mkdtempSync(path.join(tmpdir(), 'lingua-go-debug-'));
+    tempDir = await mkdtemp(path.join(tmpdir(), 'lingua-go-debug-'));
     preparation.setCleanupPath(tempDir);
     tempDir = await realpath(tempDir);
     signal.throwIfAborted();

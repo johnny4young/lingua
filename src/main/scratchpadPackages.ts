@@ -273,7 +273,8 @@ async function runNpmInCache(
         cwd: cacheDir,
         env,
         shell: false,
-        stdio: ['ignore', 'pipe', 'pipe'],
+        // stdout is unused; ignore it so a verbose install cannot fill the OS pipe buffer and deadlock.
+        stdio: ['ignore', 'ignore', 'pipe'],
         ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
         ...detachedSpawnOptions(),
       });

@@ -146,13 +146,18 @@ async function closeHttpServer(server: ActiveLocalMcpServer): Promise<void> {
   await server.closeHandler().catch(() => undefined);
   await new Promise<void>(resolve => {
     let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     const finish = () => {
       if (settled) return;
       settled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
       resolve();
     };
     server.httpServer.close(finish);
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       for (const socket of server.sockets) socket.destroy();
       finish();
     }, 1_000);

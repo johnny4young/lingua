@@ -169,12 +169,21 @@ export class TypeScriptStripper {
   }
 }
 
+let activeStripper: TypeScriptStripper | null = null;
+
 export function registerTypeScriptHandlers(): void {
+  activeStripper?.dispose();
   const stripper = new TypeScriptStripper();
+  activeStripper = stripper;
   const owners = new Map<number, () => void>();
   typedHandle('typescript:strip', (event, code: unknown) => {
     if (event.sender.isDestroyed()) return null;
     const ownerId = registerOwnerCleanup(event.sender, owners, id => stripper.cancelOwner(id));
     return stripper.strip(code, ownerId);
   });
+}
+
+export function disposeTypeScriptStripper(): void {
+  activeStripper?.dispose();
+  activeStripper = null;
 }

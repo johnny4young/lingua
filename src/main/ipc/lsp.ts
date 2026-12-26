@@ -4,6 +4,7 @@ import { isLspDocumentUriAllowed, resolveLspNavigationTarget } from '../lsp/navi
 import { typedHandle } from './typedHandle';
 import type { RootId } from '../../shared/fs/brandedIds';
 import { ipcMain, BrowserWindow } from 'electron';
+import { safeBroadcast } from './safeSend';
 import {
   pathToFileUri,
   RustAnalyzerLauncher,
@@ -111,11 +112,7 @@ function rewriteDiagnosticsUri(
 }
 
 function broadcastNotification(channel: string, payload: unknown): void {
-  for (const window of BrowserWindow.getAllWindows()) {
-    if (!window.isDestroyed()) {
-      window.webContents.send(channel, payload);
-    }
-  }
+  safeBroadcast(BrowserWindow.getAllWindows(), channel, payload);
 }
 
 interface WorkspaceRoots {
@@ -232,6 +229,10 @@ export function disposeLspForRoot(rootId: RootId): void {
 export function disposeLspBridge(): void {
   startIntents.rust += 1;
   startIntents.go += 1;
+  contexts.rust = undefined;
+  contexts.go = undefined;
+  delete requestedContexts.rust;
+  delete requestedContexts.go;
   stopLauncher('rust');
   stopLauncher('go');
 }

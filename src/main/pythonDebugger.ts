@@ -273,22 +273,30 @@ export class PythonDebugSession {
     return this.waitForPrompt();
   }
 
+  private trimBufferToCap(): void {
+    const raw = Buffer.from(this.buffer, 'utf8');
+    if (raw.length <= MAX_PDB_COMMAND_OUTPUT_BYTES) {
+      this.bufferBytes = raw.length;
+      return;
+    }
+    let start = raw.length - MAX_PDB_COMMAND_OUTPUT_BYTES;
+    // Advance past UTF-8 continuation bytes (10xxxxxx) to avoid splitting a codepoint.
+    while (start < raw.length && (raw[start]! & 0xc0) === 0x80) start += 1;
+    const tail = raw.subarray(start);
+    this.buffer = tail.toString('utf8');
+    this.bufferBytes = tail.length;
+    this.bufferTruncated = true;
+  }
+
   private onData(chunk: string): void {
     const chunkBytes = Buffer.byteLength(chunk, 'utf8');
     this.buffer += chunk;
     this.bufferBytes += chunkBytes;
-    if (this.bufferBytes > MAX_PDB_COMMAND_OUTPUT_BYTES) {
-      // Keep the tail because the `(Pdb) ` delimiter is emitted last. Retaining
-      // the prefix would make an oversized command wait until timeout even
-      // though pdb had already returned to its prompt.
-      const tail = Buffer.from(this.buffer, 'utf8').subarray(-MAX_PDB_COMMAND_OUTPUT_BYTES);
-      this.buffer = tail.toString('utf8');
-      this.bufferBytes = Buffer.byteLength(this.buffer, 'utf8');
-      this.bufferTruncated = true;
+    // Compact only once the buffer reaches 2x the retention cap so high-volume
+    // output amortizes to O(n) instead of re-encoding 256 KiB on every chunk.
+    if (this.bufferBytes > MAX_PDB_COMMAND_OUTPUT_BYTES * 2) {
+      this.trimBufferToCap();
     }
-    // Resolve only when the buffer ENDS with the prompt — a prompt mid-buffer
-    // means more output is still streaming. (No `includes` scan: it added an
-    // O(n) walk of the whole buffer on every chunk with no behavioral gain.)
     if (this.pendingPrompt && this.buffer.endsWith(PDB_PROMPT)) {
       const pending = this.pendingPrompt;
       this.pendingPrompt = null;
@@ -316,6 +324,9 @@ export class PythonDebugSession {
         if (error) {
           reject(error);
           return;
+        }
+        if (this.bufferBytes > MAX_PDB_COMMAND_OUTPUT_BYTES) {
+          this.trimBufferToCap();
         }
         const raw = this.buffer;
         const outputTruncated = this.bufferTruncated;

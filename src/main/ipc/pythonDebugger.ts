@@ -1,5 +1,5 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { realpath, rm, writeFile } from 'node:fs/promises';
+import { rmSync } from 'node:fs';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { WebContents } from 'electron';
@@ -46,6 +46,9 @@ interface PythonDebuggerRecord {
   watches: string[];
   location: PdbLocation | null;
   pauseReason: PythonDebuggerPauseFrame['reason'];
+  paused: boolean;
+  pauseGeneration: number;
+  watchGeneration: number;
 }
 
 const sessions = new Map<string, PythonDebuggerRecord>();
@@ -310,6 +313,8 @@ async function responseForResult(
   }
   record.location = result.location;
   record.pauseReason = reason;
+  record.paused = true;
+  record.pauseGeneration += 1;
   const frame = await inspectPausedFrame(record, reason);
   return {
     kind: 'paused',
@@ -365,7 +370,7 @@ async function startSession(owner: WebContents, rawRequest: unknown): Promise<Py
     signal.throwIfAborted();
     disposePythonDebuggerSessionsForOwner(owner.id);
 
-    tempDir = mkdtempSync(path.join(tmpdir(), 'lingua-python-debug-'));
+    tempDir = await mkdtemp(path.join(tmpdir(), 'lingua-python-debug-'));
     preparation.setCleanupPath(tempDir);
     signal.throwIfAborted();
     const target = path.join(tempDir, safeScriptName(request.fileName));
@@ -408,6 +413,9 @@ async function startSession(owner: WebContents, rawRequest: unknown): Promise<Py
       watches: normalizeWatches(request.watches),
       location: null,
       pauseReason: 'user-breakpoint',
+      paused: false,
+      pauseGeneration: 0,
+      watchGeneration: 0,
     };
     sessions.set(id, record);
     transferred = true;
@@ -479,6 +487,8 @@ async function runCommand(
   record: PythonDebuggerRecord,
   command: PythonDebuggerStepCommand
 ): Promise<PythonDebuggerResponse> {
+  record.paused = false;
+  record.pauseGeneration += 1;
   try {
     const result =
       command === 'continue'
@@ -537,15 +547,32 @@ async function syncWatches(
   value: unknown
 ): Promise<PythonDebuggerResponse> {
   record.watches = normalizeWatches(value);
-  if (!record.location) return { kind: 'synced', sessionId: record.id };
+  const watchGeneration = ++record.watchGeneration;
+  if (!record.paused || !record.location) return { kind: 'synced', sessionId: record.id };
+  const pauseGeneration = record.pauseGeneration;
   try {
+    const frame = await inspectPausedFrame(record, record.pauseReason);
+    if (
+      !record.paused ||
+      pauseGeneration !== record.pauseGeneration ||
+      watchGeneration !== record.watchGeneration
+    ) {
+      return { kind: 'synced', sessionId: record.id };
+    }
     return {
       kind: 'paused',
       sessionId: record.id,
-      frame: await inspectPausedFrame(record, record.pauseReason),
+      frame,
       output: '',
     };
   } catch (error) {
+    if (
+      !record.paused ||
+      pauseGeneration !== record.pauseGeneration ||
+      watchGeneration !== record.watchGeneration
+    ) {
+      return { kind: 'synced', sessionId: record.id };
+    }
     await removeRecord(record);
     return errorResponse(
       'command-failed',
@@ -563,6 +590,7 @@ export function registerPythonDebuggerHandlers(): void {
     const record = ownedRecord(event.sender.id, sessionId);
     if (!record) return errorResponse('session-not-found');
     if (!isStepCommand(command)) return errorResponse('invalid-request');
+    if (!record.paused) return errorResponse('invalid-request');
     return runCommand(record, command);
   });
   typedHandle(

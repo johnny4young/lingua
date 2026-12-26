@@ -39,12 +39,25 @@ const webStateCreator: StateCreator<LicenseState> = (set, get) => ({
  */
 function attachCrossTabListener(store: {
   getState: () => LicenseState;
+  setState: (partial: Partial<LicenseState>) => void;
   persist: { rehydrate: () => Promise<void> | void };
 }): void {
   if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
   window.addEventListener('storage', (event) => {
-    if (event.key !== 'lingua-license') return;
+    // `event.key === null` signals `localStorage.clear()`.
+    if (event.key !== null && event.key !== 'lingua-license') return;
     queueMicrotask(() => {
+      if (event.key === null || event.newValue === null) {
+        store.setState({
+          token: null,
+          status: FREE_STATUS,
+          lastVerifiedAt: null,
+          devices: null,
+          deviceLimit: null,
+          recoverHint: null,
+        });
+        return;
+      }
       void store.persist.rehydrate();
     });
   });

@@ -1,4 +1,5 @@
 import { app, BrowserWindow } from 'electron';
+import { safeBroadcast } from './ipc/safeSend';
 import { typedHandle } from './ipc/typedHandle';
 import type { AppUpdater, ProgressInfo, UpdateInfo } from 'electron-updater';
 
@@ -24,9 +25,7 @@ function isoNow(): string {
 }
 
 function broadcastUpdateState(): void {
-  for (const window of BrowserWindow.getAllWindows()) {
-    window.webContents.send('updates:state-changed', updateState);
-  }
+  safeBroadcast(BrowserWindow.getAllWindows(), 'updates:state-changed', updateState);
 }
 
 function setUpdateState(next: Partial<UpdateState>): void {
