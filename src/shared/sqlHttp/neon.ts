@@ -6,6 +6,7 @@
 
 import { explainRowEstimate, introspectPostgres, postgresColumnType } from '../sqlCatalog/postgres';
 import { EDIT_LOCK_WAIT_S, EditFailedError, wholeRows, type DriverSession } from '../sqlDriver';
+import { assignColumnKeys, columnKey } from '../sqlWorkspace';
 import { ROW_EDIT_BUDGET_MS, type RowEditStatement } from '../sqlRowEdits';
 import { HttpSqlError, inflight, parseJson, rowObject, send, summary, type HttpSqlTransport } from './transport';
 
@@ -116,8 +117,10 @@ export async function openNeon(target: NeonTarget, transport: HttpSqlTransport):
         // Lifting read-only runs one request as its own read-write transaction.
         const result = target.readOnly && !readWrite ? await batch([plain(sql)], signal, true) : await post<NeonResult>(plain(sql), signal);
         const fields = result.fields ?? [];
-        const columns = fields.map((field) => ({ name: field.name, type: postgresColumnType(field.dataTypeID, field.dataTypeModifier) }));
-        return wholeRows(columns, rowsOf({ ...result, fields }), columns.length === 0 && result.rowCount !== null ? result.rowCount : undefined);
+        const columns = assignColumnKeys(fields.map((field) => ({ name: field.name, type: postgresColumnType(field.dataTypeID, field.dataTypeModifier) })));
+        const keys = columns.map(columnKey);
+        const rows = result.rows.map((row) => rowObject(keys, row.map((value, index) => cell(value, fields[index]?.dataTypeID ?? 25))));
+        return wholeRows(columns, rows, columns.length === 0 && result.rowCount !== null ? result.rowCount : undefined);
       }),
 
     async cancel() {

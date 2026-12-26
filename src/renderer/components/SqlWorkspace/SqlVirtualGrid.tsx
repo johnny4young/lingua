@@ -10,7 +10,7 @@ import { ArrowDown, ArrowUp } from 'lucide-react';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import type { SqlColumnMetadata } from '../../../shared/sqlWorkspace';
+import { columnKey, type SqlColumnMetadata } from '../../../shared/sqlWorkspace';
 import { formatNumber } from '../../i18n/formatNumber';
 import { arrowTypeToDuckDb, isNumericSqlType } from '../../../shared/sqlTypeNames';
 import { cn } from '../../utils/cn';
@@ -237,18 +237,19 @@ const GridRow = memo(function GridRow({
       {slots.map((slot) => {
         if ('gap' in slot) return <td key={slot.key} role="presentation" aria-hidden="true" colSpan={slot.gap} />;
         const { col, duckType, numeric, index: columnIndex } = slot;
-        const value = row[col.name];
+        const key = columnKey(col);
+        const value = row[key];
         const isNull = value === null || value === undefined;
-        const cellSelected = selectedColumn === col.name;
-        const linked = !isNull && canFollow && linkedColumns?.has(col.name) === true;
-        const tone = cellTone(row, col.name);
+        const cellSelected = selectedColumn === key;
+        const linked = !isNull && canFollow && linkedColumns?.has(key) === true;
+        const tone = cellTone(row, key);
         // The fraction scan reads a sample, so a value past it can still fall outside 0–1.
-        const fraction = fractions.has(col.name) && typeof value === 'number' && value >= 0 && value <= 1;
-        const magic = !linked ? cachedMagic(row, col.name, value, duckType, fraction) : null;
-        const share = !linked && !magic ? barShare(value, scales.get(col.name)) : null;
-        if (editor?.column === col.name) {
+        const fraction = fractions.has(key) && typeof value === 'number' && value >= 0 && value <= 1;
+        const magic = !linked ? cachedMagic(row, key, value, duckType, fraction) : null;
+        const share = !linked && !magic ? barShare(value, scales.get(key)) : null;
+        if (editor?.column === key) {
           return (
-            <td key={col.name} role="gridcell" aria-colindex={columnIndex + 1} data-column={col.name} className="p-0">
+            <td key={key} role="gridcell" aria-colindex={columnIndex + 1} data-column={key} className="p-0">
               <input
                 autoFocus
                 data-testid="sql-cell-editor"
@@ -269,15 +270,15 @@ const GridRow = memo(function GridRow({
         }
         return (
           <td
-            key={col.name}
+            key={key}
             role="gridcell"
             aria-colindex={columnIndex + 1}
             aria-selected={cellSelected}
-            data-column={col.name}
+            data-column={key}
             data-null={isNull ? 'true' : undefined}
             data-edit={tone}
-            onDoubleClick={() => actions.open(index, col.name)}
-            onContextMenu={(event) => actions.menu(event, { row: index, column: col.name })}
+            onDoubleClick={() => actions.open(index, key)}
+            onContextMenu={(event) => actions.menu(event, { row: index, column: key })}
             className={cn(cellClass(value, numeric), tone && TONE_CLASS[tone], cellSelected && 'outline outline-1 -outline-offset-1 outline-accent')}
             style={cellColor(value, numeric)}
           >
@@ -288,7 +289,7 @@ const GridRow = memo(function GridRow({
                 data-testid="sql-result-fk-link"
                 onClick={(event) => {
                   event.stopPropagation();
-                  actions.follow(col.name, value);
+                  actions.follow(key, value);
                 }}
                 className="text-accent-fg underline underline-offset-2 hover:text-accent"
               >
@@ -297,10 +298,10 @@ const GridRow = memo(function GridRow({
             ) : tone === 'inserted' && value === undefined ? (
               UNSET_CELL
             ) : magic ? (
-              <MagicCell magic={magic} text={magic.kind === 'bar' && grouped.has(col.name) ? renderNumberCell(value, language) : renderCell(value)} />
+              <MagicCell magic={magic} text={magic.kind === 'bar' && grouped.has(key) ? renderNumberCell(value, language) : renderCell(value)} />
             ) : share !== null ? (
-              <NumberBar share={share} text={grouped.has(col.name) ? renderNumberCell(value, language) : renderCell(value)} />
-            ) : grouped.has(col.name) ? (
+              <NumberBar share={share} text={grouped.has(key) ? renderNumberCell(value, language) : renderCell(value)} />
+            ) : grouped.has(key) ? (
               renderNumberCell(value, language)
             ) : (
               renderCell(value)
@@ -361,12 +362,14 @@ const GridHeader = memo(function GridHeader({
   sort,
   linkedColumns,
   stats,
+  columnLabels,
   onSort,
 }: {
   typed: ReadonlyArray<TypedColumn>;
   sort: SqlSortState;
   linkedColumns: ReadonlySet<string> | undefined;
   stats: ReadonlyMap<string, SqlColumnStats> | undefined;
+  columnLabels?: ReadonlyMap<string, string>;
   onSort: (column: string) => void;
 }) {
   const { t } = useTranslation();
@@ -374,10 +377,13 @@ const GridHeader = memo(function GridHeader({
     <thead className="sticky top-0 z-10 bg-bg-panel">
       <tr aria-rowindex={1}>
         {typed.map(({ col, duckType, numeric, index }) => {
-          const isSorted = sort.column === col.name;
+          const key = columnKey(col);
+          const label = columnLabels?.get(key) ?? col.name;
+          const isSorted = sort.column === key;
+          const sortTitle = t('sqlWorkspace.grid.sortBy', { name: label });
           return (
             <th
-              key={col.name}
+              key={key}
               scope="col"
               aria-colindex={index + 1}
               aria-sort={isSorted ? (sort.direction === 'asc' ? 'ascending' : 'descending') : 'none'}
@@ -385,18 +391,19 @@ const GridHeader = memo(function GridHeader({
             >
               <button
                 type="button"
-                onClick={() => onSort(col.name)}
+                onClick={() => onSort(key)}
                 data-testid="sql-result-preview-sort"
-                data-column={col.name}
+                data-column={key}
                 data-sort={isSorted ? sort.direction : 'none'}
-                title={t('sqlWorkspace.grid.sortBy', { name: col.name })}
+                title={sortTitle}
+                {...(label !== col.name ? { 'aria-label': sortTitle } : {})}
                 className={`flex w-full flex-col gap-0.5 overflow-hidden px-2.5 pb-1.5 pt-2 transition-colors hover:bg-bg-panel-alt/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60 ${numeric ? 'items-end text-right' : 'items-start text-left'}`}
               >
                 <span className="flex h-3 max-w-full items-center gap-1.5 text-micro uppercase tracking-[0.04em] text-fg-subtle">
                   <span data-testid="sql-result-preview-type" className="min-w-0 truncate" title={t('sqlWorkspace.grid.arrowType', { type: col.type })}>
-                    {linkedColumns?.has(col.name) ? `${duckType} · FK` : duckType}
+                    {linkedColumns?.has(key) ? `${duckType} · FK` : duckType}
                   </span>
-                  <HeaderMeta stats={stats?.get(col.name)} sorted={isSorted ? sort.direction : null} />
+                  <HeaderMeta stats={stats?.get(key)} sorted={isSorted ? sort.direction : null} />
                 </span>
                 <span className="max-w-full truncate font-semibold text-fg-base">{col.name}</span>
               </button>
@@ -426,14 +433,15 @@ const SummaryRow = memo(function SummaryRow({
       {slots.map((slot) => {
         if ('gap' in slot) return <td key={slot.key} role="presentation" aria-hidden="true" colSpan={slot.gap} />;
         const { col, index } = slot;
-        const summary = summaries.get(col.name);
-        const label = col.name === labelColumn;
+        const key = columnKey(col);
+        const summary = summaries.get(key);
+        const label = key === labelColumn;
         return (
           <td
-            key={col.name}
+            key={key}
             role="gridcell"
             aria-colindex={index + 1}
-            data-column={col.name}
+            data-column={key}
             data-summary={summary?.kind}
             className={`max-w-[32rem] truncate px-2.5 align-middle ${summary ? 'text-right tabular-nums' : ''}`}
           >
@@ -472,6 +480,7 @@ function editActionsFor(editing: SqlGridEditing, row: Record<string, unknown>, c
 
 export function SqlVirtualGrid({
   columns,
+  columnLabels,
   rows,
   sort,
   onSort,
@@ -486,6 +495,7 @@ export function SqlVirtualGrid({
   instruments,
 }: {
   columns: ReadonlyArray<SqlColumnMetadata>;
+  columnLabels?: ReadonlyMap<string, string>;
   rows: ReadonlyArray<Record<string, unknown>>;
   sort: SqlSortState;
   onSort: (column: string) => void;
@@ -534,8 +544,8 @@ export function SqlVirtualGrid({
     () =>
       new Set(
         typed
-          .filter(({ col, numeric }) => numeric && !linkedColumns?.has(col.name) && groupsDigits(col.name))
-          .map(({ col }) => col.name)
+          .filter(({ col, numeric }) => numeric && !linkedColumns?.has(columnKey(col)) && groupsDigits(col.name))
+          .map(({ col }) => columnKey(col))
       ),
     [typed, linkedColumns]
   );
@@ -548,7 +558,7 @@ export function SqlVirtualGrid({
   // The sticky Σ row steps aside on a grid too short to show a whole row beside it and the header.
   const summaryFits = viewport.height === 0 || viewport.height - viewport.headerHeight >= SUMMARY_HEIGHT + ROW_HEIGHT;
   const summary = summaryFits && instruments && instruments.summaries.size > 0 && instruments.rowCount > 1 ? instruments : null;
-  const statsByName = useMemo(() => (stats ? new Map(stats.map((column) => [column.name, column])) : undefined), [stats]);
+  const statsByKey = useMemo(() => (stats ? new Map(stats.map((column) => [column.key, column])) : undefined), [stats]);
 
   // Only the column set: a sort, filter or Load more must not move columns.
   const plan = useMemo(
@@ -570,7 +580,7 @@ export function SqlVirtualGrid({
     [plan, typed, firstColumn, lastColumn]
   );
   // The open editor's cell stays mounted when scrolled away sideways, so it keeps focus and its keys.
-  const editorColumn = plan && editor ? typed.findIndex(({ col }) => col.name === editor.column) : -1;
+  const editorColumn = plan && editor ? typed.findIndex(({ col }) => columnKey(col) === editor.column) : -1;
   const editorSlots = useMemo(
     () => (editorColumn < 0 ? slots : columnSlots(typed, firstColumn, lastColumn, editorColumn)),
     [editorColumn, slots, typed, firstColumn, lastColumn]
@@ -636,11 +646,11 @@ export function SqlVirtualGrid({
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (rows.length === 0 || typed.length === 0) return;
-    const current = selected ?? { row: -1, column: typed[0]!.col.name };
-    const colIndex = Math.max(0, typed.findIndex(({ col }) => col.name === current.column));
+    const current = selected ?? { row: -1, column: columnKey(typed[0]!.col) };
+    const colIndex = Math.max(0, typed.findIndex(({ col }) => columnKey(col) === current.column));
     const move = (row: number, col: number) => {
       const nextColumn = Math.min(typed.length - 1, Math.max(0, col));
-      const next = { row: Math.min(rows.length - 1, Math.max(0, row)), column: typed[nextColumn]!.col.name };
+      const next = { row: Math.min(rows.length - 1, Math.max(0, row)), column: columnKey(typed[nextColumn]!.col) };
       onSelect(next);
       revealRow(next.row);
       revealColumn(nextColumn);
@@ -682,7 +692,7 @@ export function SqlVirtualGrid({
       sort: (column) => latest.current.onSort(column),
       select: (event, index) => {
         const { selected: current, typed: shown } = latest.current;
-        const column = (event.target as HTMLElement).closest('td')?.dataset.column ?? current?.column ?? shown[0]?.col.name;
+        const column = (event.target as HTMLElement).closest('td')?.dataset.column ?? current?.column ?? (shown[0] ? columnKey(shown[0].col) : undefined);
         if (column) latest.current.onSelect({ row: index, column });
       },
       open: (index, column) => latest.current.openCell({ row: index, column }),
@@ -727,7 +737,7 @@ export function SqlVirtualGrid({
         className={cn('border-collapse font-mono text-caption', plan ? 'table-fixed' : 'w-max min-w-full')}
       >
         {colgroup}
-        <GridHeader typed={typed} sort={sort} linkedColumns={linkedColumns} stats={statsByName} onSort={rowActions.sort} />
+        <GridHeader typed={typed} sort={sort} linkedColumns={linkedColumns} stats={statsByKey} {...(columnLabels ? { columnLabels } : {})} onSort={rowActions.sort} />
         <tbody>
           {slice.top > 0 ? <tr aria-hidden="true" style={{ height: slice.top }} /> : null}
           {rows.slice(slice.start, slice.end + 1).map((row, offset) => {

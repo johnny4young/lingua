@@ -6,7 +6,7 @@
 import type { SqlEngineKind } from '../../../shared/sqlConnections';
 import { sqlDialect, type SqlDialect } from '../../../shared/sqlDialect';
 import { splitSqlStatements } from '../../../shared/sqlStatements';
-import type { SqlColumnMetadata } from '../../../shared/sqlWorkspace';
+import { columnKey, repeatedColumnNames, type SqlColumnMetadata } from '../../../shared/sqlWorkspace';
 import { arrowTypeToDuckDb, isNumericSqlType } from '../../../shared/sqlTypeNames';
 import { compareNumbers, nonFiniteNumber } from './sqlNonFinite';
 import type { SqlSortState } from './sqlResultGrid';
@@ -84,7 +84,7 @@ function matches(value: unknown, condition: SqlFilterCondition, numeric: boolean
 }
 
 const numericColumns = (columns: ReadonlyArray<SqlColumnMetadata>) =>
-  new Set(columns.filter((column) => isNumericSqlType(arrowTypeToDuckDb(column.type))).map((column) => column.name));
+  new Set(columns.filter((column) => isNumericSqlType(arrowTypeToDuckDb(column.type))).map(columnKey));
 
 /** Rows that pass every condition on a column the result still has. */
 export function applyConditions<T extends Row>(
@@ -92,8 +92,8 @@ export function applyConditions<T extends Row>(
   conditions: ReadonlyArray<SqlFilterCondition>,
   columns: ReadonlyArray<SqlColumnMetadata>
 ): T[] {
-  const names = new Set(columns.map((column) => column.name));
-  const live = conditions.filter((condition) => names.has(condition.column));
+  const keys = new Set(columns.map(columnKey));
+  const live = conditions.filter((condition) => keys.has(condition.column));
   if (live.length === 0) return [...rows];
   const numeric = numericColumns(columns);
   return rows.filter((row) => live.every((condition) => matches(row[condition.column], condition, numeric.has(condition.column))));
@@ -104,12 +104,44 @@ export function visibleColumns(
   columns: ReadonlyArray<SqlColumnMetadata>,
   layout: SqlColumnLayout
 ): SqlColumnMetadata[] {
-  const byName = new Map(columns.map((column) => [column.name, column]));
+  const byKey = new Map(columns.map((column) => [columnKey(column), column]));
   const ordered = [
-    ...layout.order.filter((name) => byName.has(name)),
-    ...columns.map((column) => column.name).filter((name) => !layout.order.includes(name)),
+    ...layout.order.filter((key) => byKey.has(key)),
+    ...columns.map(columnKey).filter((key) => !layout.order.includes(key)),
   ];
-  return ordered.filter((name) => !layout.hidden.includes(name)).map((name) => byName.get(name)!);
+  return ordered.filter((key) => !layout.hidden.includes(key)).map((key) => byKey.get(key)!);
+}
+
+/**
+ * Display labels anchored to full result columns: unique names stay as-is,
+ * repeated names carry their 1-based original position (`id (#1)`, `id (#2)`).
+ */
+export function buildColumnDisplayLabels(
+  columns: ReadonlyArray<SqlColumnMetadata>,
+  repeated: ReadonlySet<string>
+): ReadonlyMap<string, string> {
+  const labels = new Map<string, string>();
+  columns.forEach((column, index) => {
+    labels.set(columnKey(column), repeated.has(column.name) ? `${column.name} (#${index + 1})` : column.name);
+  });
+  return labels;
+}
+
+/** Whether filters, sort, or visible column layout differ from the raw query output. */
+export function hasActiveGridTransforms(
+  conditions: ReadonlyArray<SqlFilterCondition>,
+  sort: SqlSortState,
+  columns: ReadonlyArray<SqlColumnMetadata>,
+  layout: SqlColumnLayout
+): boolean {
+  const keys = new Set(columns.map(columnKey));
+  const live = conditions.filter((condition) => keys.has(condition.column));
+  const shown = visibleColumns(columns, layout);
+  const reshaped =
+    shown.length !== columns.length ||
+    shown.some((column, index) => columnKey(column) !== columnKey(columns[index]!));
+  const sorted = sort.column !== null && keys.has(sort.column);
+  return live.length > 0 || sorted || reshaped;
 }
 
 const NUMBER_TEXT = /^-?\d+(\.\d+)?([eE][-+]?\d+)?$/;
@@ -145,14 +177,16 @@ export function buildGridSql(
   layout: SqlColumnLayout,
   engine?: SqlEngineKind
 ): string | null {
+  if (repeatedColumnNames(columns).size > 0) return null;
+  if (!hasActiveGridTransforms(conditions, sort, columns, layout)) return null;
   const dialect = sqlDialect(engine);
-  const names = new Set(columns.map((column) => column.name));
-  const live = conditions.filter((condition) => names.has(condition.column));
+  const keys = new Set(columns.map(columnKey));
+  const live = conditions.filter((condition) => keys.has(condition.column));
   const shown = visibleColumns(columns, layout);
   const reshaped =
-    shown.length !== columns.length || shown.some((column, index) => column.name !== columns[index]?.name);
-  const sorted = sort.column !== null && names.has(sort.column);
-  if (live.length === 0 && !sorted && !reshaped) return null;
+    shown.length !== columns.length ||
+    shown.some((column, index) => columnKey(column) !== columnKey(columns[index]!));
+  const sorted = sort.column !== null && keys.has(sort.column);
   const numeric = numericColumns(columns);
   const select = reshaped ? shown.map((column) => dialect.quoteIdentifier(column.name)).join(', ') : '*';
   // Without its semicolon or a trailing comment, which would end the subquery early.

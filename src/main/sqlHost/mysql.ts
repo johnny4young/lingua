@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import net from 'node:net';
 import mysql from 'mysql2';
 import type { Connection, ConnectionOptions, FieldPacket, Query } from 'mysql2';
-import type { SqlColumnMetadata } from '../../shared/sqlWorkspace';
+import { assignColumnKeys, columnKey, rowFromValues, type SqlColumnMetadata } from '../../shared/sqlWorkspace';
 import { EDIT_LOCK_WAIT_S, editDeadline, expectOneRow, wholeRows, type DriverRows, type DriverSession } from '../../shared/sqlDriver';
 import { mayCreateMysqlTemporaryTable } from '../../shared/sqlStatements';
 import { introspectMysql } from './mysqlCatalog';
@@ -95,14 +95,15 @@ const prepared = <T>(connection: Connection, sql: string, values: unknown[]): Pr
 
 const queryWithFields = (connection: Connection, sql: string): Promise<{ rows: unknown; fields: FieldPacket[] | undefined }> =>
   new Promise((resolve, reject) =>
-    connection.query(sql, (err, rows, fields) => (err ? reject(err) : resolve({ rows, fields: fields as FieldPacket[] | undefined })))
+    connection.query({ sql, rowsAsArray: true }, (err, rows, fields) => (err ? reject(err) : resolve({ rows, fields: fields as FieldPacket[] | undefined })))
   );
 
 /** Streams one statement; the socket pauses whenever a page is full. `kill` stops the server side early. */
 function stream(connection: Connection, sql: string, kill: () => Promise<boolean>): Promise<DriverRows> {
   return new Promise((resolve, reject) => {
-    const q: Query = connection.query(sql);
+    const q: Query = connection.query({ sql, rowsAsArray: true });
     let columns: SqlColumnMetadata[] = [];
+    let keys: string[] = [];
     let affectedRows: number | undefined;
     let buffer: Array<Record<string, unknown>> = [];
     let ended = false;
@@ -154,16 +155,19 @@ function stream(connection: Connection, sql: string, kill: () => Promise<boolean
     };
     // A statement without a result set emits fields as undefined.
     q.on('fields', (fields: FieldPacket[] | undefined) => {
-      columns = (fields ?? []).map((field) => ({ name: field.name, type: columnType(field) }));
+      columns = assignColumnKeys((fields ?? []).map((field) => ({ name: field.name, type: columnType(field) })));
+      keys = columns.map(columnKey);
     });
     q.on('result', (row: unknown) => {
-      const record = row as Record<string, unknown> & { constructor?: { name?: string } };
-      if (record.constructor?.name === 'ResultSetHeader') {
-        affectedRows = Number(record.affectedRows ?? 0);
+      if (!Array.isArray(row)) {
+        const record = row as Record<string, unknown> & { constructor?: { name?: string } };
+        if (record.constructor?.name === 'ResultSetHeader' || 'affectedRows' in record) {
+          affectedRows = Number(record.affectedRows ?? 0);
+        }
         return;
       }
       if (discarding) return;
-      buffer.push(record);
+      buffer.push(rowFromValues(keys, row));
       if (buffer.length >= want) connection.pause();
       begin();
       notify();
@@ -326,5 +330,10 @@ export async function openMysql(config: HostSessionConfig, socket?: () => Duplex
 
 function whole(result: unknown, fields: FieldPacket[] | undefined): DriverRows {
   if (!Array.isArray(result)) return wholeRows([], [], Number((result as { affectedRows?: unknown } | null)?.affectedRows ?? 0));
-  return wholeRows((fields ?? []).map((field) => ({ name: field.name, type: columnType(field) })), result as Array<Record<string, unknown>>);
+  const columns = assignColumnKeys((fields ?? []).map((field) => ({ name: field.name, type: columnType(field) })));
+  const keys = columns.map(columnKey);
+  return wholeRows(
+    columns,
+    (result as unknown[][]).map((row) => rowFromValues(keys, row))
+  );
 }

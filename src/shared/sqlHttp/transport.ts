@@ -86,5 +86,7 @@ export function inflight() {
   };
 }
 
-/** Column names keyed onto each row's values. */
-export const rowObject = (names: string[], values: unknown[]) => Object.fromEntries(names.map((name, index) => [name, values[index]]));
+import { rowFromValues } from '../sqlWorkspace';
+
+/** Column keys mapped onto each row's positional values. */
+export const rowObject = (names: ReadonlyArray<string>, values: ReadonlyArray<unknown>) => rowFromValues(names, values);

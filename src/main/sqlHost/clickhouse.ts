@@ -13,7 +13,7 @@ import net from 'node:net';
 import type { Duplex } from 'node:stream';
 import tls from 'node:tls';
 import { createClient, type ClickHouseClient, type ClickHouseSettings } from '@clickhouse/client';
-import type { SqlColumnMetadata } from '../../shared/sqlWorkspace';
+import { assignColumnKeys, columnKey, rowFromValues, type SqlColumnMetadata } from '../../shared/sqlWorkspace';
 import type { DriverRows, DriverSession } from '../../shared/sqlDriver';
 import type { HostSessionConfig } from './protocol';
 import { introspectClickHouse } from './clickhouseCatalog';
@@ -157,7 +157,10 @@ async function streamRows(
   }
   const [names = [], types = []] = header.splice(0, 2) as [string[]?, string[]?];
   buffer = header;
-  const columns: SqlColumnMetadata[] = names.map((name, index) => ({ name: String(name), type: clickhouseType(String(types[index] ?? '')) }));
+  const columns: SqlColumnMetadata[] = assignColumnKeys(
+    names.map((name, index) => ({ name: String(name), type: clickhouseType(String(types[index] ?? '')) }))
+  );
+  const keys = columns.map(columnKey);
   return {
     columns,
     async next(limit) {
@@ -168,7 +171,7 @@ async function streamRows(
       }
       const page = buffer.slice(0, limit);
       buffer = buffer.slice(page.length);
-      return { rows: page.map((row) => Object.fromEntries(columns.map((column, index) => [column.name, row[index]]))), done: done && buffer.length === 0 };
+      return { rows: page.map((row) => rowFromValues(keys, row)), done: done && buffer.length === 0 };
     },
     async close() {
       if (done) return;

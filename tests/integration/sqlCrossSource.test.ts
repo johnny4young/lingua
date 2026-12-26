@@ -380,4 +380,24 @@ describe('Cross-source SQL queries (remote(connection, query) across SQLite + .d
       dbBridge.stageRemote = savedStageRemote;
     }
   });
+
+  it('preserves distinct values when a remote() subquery returns repeated column names', async () => {
+    const query =
+      "SELECT id, id_2 FROM remote('app_prod', 'SELECT 10 AS id, 99 AS id')";
+    const stagedIpc = await executeCrossSourceQuery(query);
+    expect(stagedIpc.errorMessage).toBeUndefined();
+    expect(stagedIpc.status).toBe('success');
+    expect(stagedIpc.rows).toEqual([{ id: '10', id_2: '99' }]);
+
+    const savedStageRemote = dbBridge.stageRemote;
+    delete dbBridge.stageRemote;
+    try {
+      const stagedVirtual = await executeCrossSourceQuery(query);
+      expect(stagedVirtual.errorMessage).toBeUndefined();
+      expect(stagedVirtual.status).toBe('success');
+      expect(stagedVirtual.rows).toEqual([{ id: '10', id_2: '99' }]);
+    } finally {
+      dbBridge.stageRemote = savedStageRemote;
+    }
+  });
 });

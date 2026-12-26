@@ -15,7 +15,9 @@ import {
   SQL_DURATION_BUCKETS,
   SQL_IMPORT_FILE_ACCEPT,
   SUPPORTED_IMPORT_FORMATS,
+  assignColumnKeys,
   bucketSqlDuration,
+  columnKey,
   createBlankSqlQuery,
   dedupeTableName,
   detectImportFormat,
@@ -23,6 +25,8 @@ import {
   parseSqlQuery,
   parseSqlResponse,
   queryChangesSchema,
+  repeatedColumnNames,
+  rowFromValues,
   sanitizeTableName,
   sqlPhaseTimings,
   utf8ByteLength,
@@ -402,5 +406,148 @@ describe('queryChangesSchema', () => {
   it('does not match a substring of a larger identifier', () => {
     expect(queryChangesSchema('SELECT createdate FROM t')).toBe(false);
     expect(queryChangesSchema('SELECT * FROM altered_view')).toBe(false);
+  });
+});
+
+describe('columnKey, assignColumnKeys, repeatedColumnNames, and rowFromValues', () => {
+  it('omits key when all column names are unique, including distinct-case names', () => {
+    const cols = assignColumnKeys([
+      { name: 'id', type: 'INTEGER' },
+      { name: 'ID', type: 'INTEGER' },
+      { name: 'name', type: 'VARCHAR' },
+    ]);
+    expect(cols).toEqual([
+      { name: 'id', type: 'INTEGER' },
+      { name: 'ID', type: 'INTEGER' },
+      { name: 'name', type: 'VARCHAR' },
+    ]);
+    for (const col of cols) expect('key' in col).toBe(false);
+    expect(cols.map(columnKey)).toEqual(['id', 'ID', 'name']);
+    expect([...repeatedColumnNames(cols)]).toEqual([]);
+  });
+
+  it('assigns deterministic collision-free keys for repeated names', () => {
+    expect(
+      assignColumnKeys([
+        { name: 'id', type: 'INTEGER' },
+        { name: 'id', type: 'INTEGER' },
+      ])
+    ).toEqual([
+      { name: 'id', type: 'INTEGER' },
+      { name: 'id', type: 'INTEGER', key: 'id_1' },
+    ]);
+
+    expect(
+      assignColumnKeys([
+        { name: 'a', type: 'INTEGER' },
+        { name: 'a', type: 'INTEGER' },
+        { name: 'a', type: 'INTEGER' },
+      ]).map(columnKey)
+    ).toEqual(['a', 'a_1', 'a_2']);
+  });
+
+  it('skips existing suffixed column names case-insensitively', () => {
+    const lower = assignColumnKeys([
+      { name: 'id', type: 'INTEGER' },
+      { name: 'id', type: 'INTEGER' },
+      { name: 'id_1', type: 'INTEGER' },
+    ]);
+    expect(lower.map(columnKey)).toEqual(['id', 'id_2', 'id_1']);
+    expect('key' in lower[2]!).toBe(false);
+
+    const upper = assignColumnKeys([
+      { name: 'id', type: 'INTEGER' },
+      { name: 'id', type: 'INTEGER' },
+      { name: 'ID_1', type: 'INTEGER' },
+    ]);
+    expect(upper.map(columnKey)).toEqual(['id', 'id_2', 'ID_1']);
+    expect('key' in upper[2]!).toBe(false);
+    expect([...repeatedColumnNames(upper)]).toEqual(['id']);
+  });
+
+  it('handles empty names and prototype-named columns safely', () => {
+    const empty = assignColumnKeys([
+      { name: '', type: 'INTEGER' },
+      { name: '', type: 'INTEGER' },
+    ]);
+    expect(empty.map(columnKey)).toEqual(['', '_1']);
+
+    const proto = assignColumnKeys([
+      { name: '__proto__', type: 'INTEGER' },
+      { name: '__proto__', type: 'INTEGER' },
+      { name: 'constructor', type: 'INTEGER' },
+    ]);
+    expect(proto.map(columnKey)).toEqual(['__proto__', '__proto___1', 'constructor']);
+
+    const row = rowFromValues(proto.map(columnKey), [10, 20, 30]);
+    expect(Object.prototype.hasOwnProperty.call(row, '__proto__')).toBe(true);
+    expect(row['__proto__']).toBe(10);
+    expect(row['__proto___1']).toBe(20);
+    expect(row['constructor']).toBe(30);
+    expect(Object.getPrototypeOf(row)).toBe(Object.prototype);
+  });
+});
+
+describe('parseSqlResponse with repeated column keys', () => {
+  const baseResponse = () => ({
+    version: 1,
+    status: 'success',
+    rows: [{ id: 10, id_1: 99 }],
+    columns: [
+      { name: 'id', type: 'INTEGER' },
+      { name: 'id', type: 'INTEGER', key: 'id_1' },
+    ],
+    rowCount: 1,
+    durationMs: 1,
+    tooLarge: false,
+    statementCount: 1,
+    recordedAt: '2026-10-20T00:00:00.000Z',
+  });
+
+  it('round-trips valid column keys and omits key when equal to name', () => {
+    const parsed = parseSqlResponse({
+      ...baseResponse(),
+      columns: [
+        { name: 'id', type: 'INTEGER', key: 'id' },
+        { name: 'id', type: 'INTEGER', key: 'id_1' },
+      ],
+    });
+    expect(parsed).not.toBeNull();
+    expect(parsed!.columns).toEqual([
+      { name: 'id', type: 'INTEGER' },
+      { name: 'id', type: 'INTEGER', key: 'id_1' },
+    ]);
+    expect('key' in parsed!.columns[0]!).toBe(false);
+  });
+
+  it('rejects non-string column keys', () => {
+    expect(
+      parseSqlResponse({
+        ...baseResponse(),
+        columns: [{ name: 'id', type: 'INTEGER', key: 123 }],
+      })
+    ).toBeNull();
+  });
+
+  it('rejects colliding column keys and legacy unkeyed duplicate column names', () => {
+    expect(
+      parseSqlResponse({
+        ...baseResponse(),
+        columns: [
+          { name: 'id', type: 'INTEGER' },
+          { name: 'id', type: 'INTEGER' },
+        ],
+      })
+    ).toBeNull();
+
+    expect(
+      parseSqlResponse({
+        ...baseResponse(),
+        columns: [
+          { name: 'id', type: 'INTEGER', key: 'k' },
+          { name: 'other', type: 'INTEGER', key: 'k' },
+        ],
+      })
+    ).toBeNull();
   });
 });

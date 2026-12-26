@@ -7,6 +7,7 @@
 
 import { introspectSqlite } from '../sqlCatalog/sqlite';
 import { SqlConnectError, wholeRows, type DriverSession } from '../sqlDriver';
+import { assignColumnKeys, columnKey } from '../sqlWorkspace';
 import { isWriteSqlStatementOn } from '../sqlStatements';
 import { HttpSqlError, inflight, parseJson, rowObject, send, summary, type HttpSqlTransport } from './transport';
 
@@ -83,8 +84,9 @@ export async function openD1(target: D1Target, transport: HttpSqlTransport): Pro
           throw new HttpSqlError('This connection is read-only, and on D1 it runs one SELECT, WITH or VALUES statement at a time.');
         }
         const result = await raw(sql, [], signal);
-        const columns = result.columns.map((name, index) => ({ name, type: columnType(result.rows, index) }));
-        const rows = result.rows.map((row) => rowObject(result.columns, row.map(cell)));
+        const columns = assignColumnKeys(result.columns.map((name, index) => ({ name, type: columnType(result.rows, index) })));
+        const keys = columns.map(columnKey);
+        const rows = result.rows.map((row) => rowObject(keys, row.map(cell)));
         return wholeRows(columns, rows, columns.length === 0 ? result.changes : undefined);
       }),
 

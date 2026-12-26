@@ -81,7 +81,7 @@ near 8 MiB.
 `tests/integration/duckdbBackendParity.test.ts` runs the client over both real
 engines. Where WASM's Arrow mapping loses data (INTERVAL, TIME WITH TIME
 ZONE, BIT, BIGNUM, UHUGEINT, DECIMAL and HUGEINT inside nested values,
-infinite timestamps, repeated column names, streamed ENUMs on WASM's Node
+infinite timestamps, streamed ENUMs on WASM's Node
 build), the native engine keeps DuckDB's own value; the suite pins each case.
 Two behaviours differ by design: the native engine runs on all cores, so
 unordered results can come back in another order, and it follows the OS time

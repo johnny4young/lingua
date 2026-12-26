@@ -4,7 +4,7 @@
  * (numbers, dates) or the most frequent values.
  */
 
-import type { SqlColumnMetadata } from '../../../shared/sqlWorkspace';
+import { columnKey, type SqlColumnMetadata } from '../../../shared/sqlWorkspace';
 import { quoteSqlIdentifier } from '../../../shared/sqlQuote';
 import { arrowTypeToDuckDb, isNumericSqlType } from '../../../shared/sqlTypeNames';
 import { nonFiniteNumber } from './sqlNonFinite';
@@ -24,6 +24,7 @@ export interface SqlHistogramBin {
 }
 
 export interface SqlColumnStats {
+  key: string;
   name: string;
   duckType: string;
   kind: 'number' | 'date' | 'text';
@@ -110,9 +111,10 @@ export function columnStats(
   const rows = allRows.length > limit ? allRows.slice(0, limit) : allRows;
   // Row by row: rows are hash tables scattered over the heap, so a column at a time misses the cache on every cell.
   const cells = columns.map(() => new Array<unknown>(rows.length));
+  const keys = columns.map(columnKey);
   for (let r = 0; r < rows.length; r++) {
     const row = rows[r]!;
-    for (let c = 0; c < columns.length; c++) cells[c]![r] = row[columns[c]!.name];
+    for (let c = 0; c < columns.length; c++) cells[c]![r] = row[keys[c]!];
   }
   return columns.map((column, columnIndex) => {
     const duckType = arrowTypeToDuckDb(column.type);
@@ -173,6 +175,7 @@ export function columnStats(
             .map(([value, count]) => ({ value, count }))
         : [];
     return {
+      key: keys[columnIndex]!,
       name: column.name,
       duckType,
       kind,

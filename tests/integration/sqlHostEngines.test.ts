@@ -543,6 +543,21 @@ for (const [engine, url] of [
       const result = await send({ type: 'test', config: { ...config, connectionId: `${engine}-bad`, password: 'wrong' } });
       expect(result).toMatchObject({ ok: false, error: { step: 'auth', fix: 'auth' } });
     });
+
+    it('preserves repeated column names in both streamed and readWrite queries', async () => {
+      for (const readWrite of [false, true]) {
+        const res = await ok<{ columns: Array<{ name: string; type: string; key?: string }>; rows: Array<Record<string, unknown>> }>({
+          type: 'execute',
+          config: readOnly,
+          runId: `${engine}-dup-${String(readWrite)}`,
+          sql: 'SELECT 10 AS id, 99 AS id, 300 AS id_1',
+          readWrite,
+          window,
+        });
+        expect(res.columns.map((c) => c.key ?? c.name)).toEqual(['id', 'id_2', 'id_1']);
+        expect(res.rows).toEqual([{ id: 10, id_2: 99, id_1: 300 }]);
+      }
+    });
   });
 }
 

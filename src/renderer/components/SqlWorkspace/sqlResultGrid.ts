@@ -9,7 +9,7 @@
  */
 
 import { coerceSupportedLanguage } from '../../../shared/i18n/languages';
-import type { SqlColumnMetadata } from '../../../shared/sqlWorkspace';
+import { columnKey, type SqlColumnMetadata } from '../../../shared/sqlWorkspace';
 import { arrowTypeToDuckDb, isNumericSqlType } from '../../../shared/sqlTypeNames';
 import { nonFiniteNumber } from './sqlNonFinite';
 
@@ -184,7 +184,7 @@ export function sortRows<T extends Record<string, unknown>>(
   if (sort.column === null) return [...rows];
   const column = sort.column;
   const factor = sort.direction === 'asc' ? 1 : -1;
-  const colMeta = columns?.find((candidate) => candidate.name === column);
+  const colMeta = columns?.find((candidate) => columnKey(candidate) === column);
   const decorated: DecoratedSortRow<T>[] = rows.map((row, index) => {
     const raw = row[column];
     const isNil = raw === null || raw === undefined;

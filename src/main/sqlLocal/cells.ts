@@ -9,7 +9,11 @@
 
 import type { DuckDBDataChunk, DuckDBType, DuckDBValue } from '@duckdb/node-api';
 import { formatDecimalText, temporalFormatter } from '../../shared/sqlResultRows';
-import { MAX_RESULT_PREVIEW_BYTES, type SqlColumnMetadata } from '../../shared/sqlWorkspace';
+import {
+  MAX_RESULT_PREVIEW_BYTES,
+  assignColumnKeys,
+  type SqlColumnMetadata,
+} from '../../shared/sqlWorkspace';
 
 // DuckDB's C API type ids, stable across releases; read here so this module never loads the binding.
 const T = {
@@ -299,7 +303,7 @@ export function cellConverter(type: DuckDBType): Convert {
 }
 
 export function columnsOf(names: readonly string[], types: readonly DuckDBType[]): SqlColumnMetadata[] {
-  return names.map((name, index) => ({ name, type: arrowTypeName(types[index]!) }));
+  return assignColumnKeys(names.map((name, index) => ({ name, type: arrowTypeName(types[index]!) })));
 }
 
 /** The binding's reader for bytes behind a string pointer; passed in so this module never loads it. */
@@ -338,18 +342,18 @@ const textOf = (bytes: Uint8Array, cut: boolean) => {
 const cutText = (value: string) => (value.length > CELL_BYTES ? value.slice(0, CELL_BYTES) : value);
 
 /**
- * Converts a chunk one row at a time, in column order so a repeated name keeps
- * the last value, like an Arrow row. Top-level VARCHAR and BLOB cells are cut to
- * the preview window before any string is built when `read` is given.
+ * Converts a chunk one row at a time using pre-assigned column `keys`.
+ * Top-level VARCHAR and BLOB cells are cut to the preview window before
+ * any string is built when `read` is given.
  */
 export function chunkRows(
   chunk: DuckDBDataChunk,
-  names: readonly string[],
+  keys: readonly string[],
   types: readonly DuckDBType[],
   converters: readonly Convert[],
   read?: PointerReader
 ): { rowCount: number; chunk: DuckDBDataChunk; row(index: number): Record<string, unknown> } {
-  const cells = names.map((_, column): ((row: number) => unknown) => {
+  const cells = keys.map((_, column): ((row: number) => unknown) => {
     const vector = chunk.getColumnVector(column);
     const typeId = types[column]!.typeId;
     if (typeId === T.VARCHAR) {
@@ -390,7 +394,15 @@ export function chunkRows(
     chunk,
     row(index) {
       const out: Record<string, unknown> = {};
-      for (let column = 0; column < names.length; column += 1) out[names[column]!] = cells[column]!(index);
+      for (let column = 0; column < keys.length; column += 1) {
+        const key = keys[column]!;
+        const value = cells[column]!(index);
+        if (key === '__proto__') {
+          Object.defineProperty(out, key, { value, enumerable: true, writable: true, configurable: true });
+        } else {
+          out[key] = value;
+        }
+      }
       return out;
     },
   };

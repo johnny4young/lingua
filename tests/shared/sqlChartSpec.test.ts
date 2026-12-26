@@ -195,4 +195,53 @@ describe('sqlChartSpec', () => {
     const structValues = (structSpec!.spec.data as { values: Array<{ x: string; y: number }> }).values;
     expect(structValues).toEqual([{ x: '{"id":"99"}', y: 0.000012 }]);
   });
+
+  it('charts repeated column names by columnKey and preserves distinct values in sqlChartInputFromRichTable', () => {
+    const rich = sqlChartInputFromRichTable({
+      kind: 'table',
+      columns: ['id', 'id', 'label'],
+      rows: [
+        [
+          { kind: 'primitive', type: 'number', repr: '10' },
+          { kind: 'primitive', type: 'number', repr: '99' },
+          { kind: 'primitive', type: 'string', repr: '"Ada"' },
+        ],
+        [
+          { kind: 'primitive', type: 'number', repr: '11' },
+          { kind: 'primitive', type: 'number', repr: '100' },
+          { kind: 'primitive', type: 'string', repr: '"Grace"' },
+        ],
+      ],
+    });
+    expect(rich.columns).toEqual([
+      { name: 'id', type: '' },
+      { name: 'id', type: '', key: 'id_1' },
+      { name: 'label', type: '' },
+    ]);
+    expect(rich.rows).toEqual([
+      { id: 10, id_1: 99, label: 'Ada' },
+      { id: 11, id_1: 100, label: 'Grace' },
+    ]);
+
+    const inferred = inferDefaultSqlChartConfig(rich.columns, rich.rows);
+    expect(inferred).toEqual({
+      mark: 'bar',
+      xColumn: 'label',
+      yColumn: 'id',
+      aggregate: 'none',
+    });
+
+    const built = buildSqlVegaLiteSpec(rich.columns, rich.rows, {
+      mark: 'bar',
+      xColumn: 'label',
+      yColumn: 'id_1',
+      aggregate: 'none',
+    });
+    expect(built).not.toBeNull();
+    expect((built!.spec.data as { values: Array<{ x: string; y: number }> }).values).toEqual([
+      { x: 'Ada', y: 99 },
+      { x: 'Grace', y: 100 },
+    ]);
+    expect((built!.spec.encoding as { y: { title: string } }).y.title).toBe('id');
+  });
 });

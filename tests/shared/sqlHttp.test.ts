@@ -80,6 +80,30 @@ describe('libSQL client', () => {
     const failure = await openLibsql({ origin: 'https://db.turso.io', token: 'bad', readOnly: false }, transport).catch((err: unknown) => err);
     expect(classifyConnectError(failure)).toMatchObject({ step: 'auth', fix: 'auth' });
   });
+
+  it('preserves repeated column names with collision-free keys', async () => {
+    const { transport } = fake((_request, body) => {
+      const requests = body.requests as Array<{ type: string; stmt?: { sql: string } }>;
+      if (requests[0]?.stmt?.sql === 'SELECT sqlite_version() AS v') {
+        return json({ baton: null, base_url: null, results: [version, ok(null)] });
+      }
+      const cols = [
+        { name: 'id', decltype: 'INTEGER' },
+        { name: 'id', decltype: 'INTEGER' },
+        { name: 'id_1', decltype: 'INTEGER' },
+      ];
+      const values = [[{ type: 'integer', value: '10' }, { type: 'integer', value: '99' }, { type: 'integer', value: '300' }]];
+      return json({ baton: null, base_url: null, results: [ok({ cols, rows: values, affected_row_count: 0 }), ok(null)] });
+    });
+    const session = await openLibsql({ origin: 'https://db.turso.io', readOnly: false }, transport);
+    const result = await session.run('SELECT 10 AS id, 99 AS id, 300 AS id_1', { readWrite: false });
+    expect(result.columns).toEqual([
+      { name: 'id', type: 'INTEGER' },
+      { name: 'id', type: 'INTEGER', key: 'id_2' },
+      { name: 'id_1', type: 'INTEGER' },
+    ]);
+    expect((await result.next(10)).rows).toEqual([{ id: 10, id_2: 99, id_1: 300 }]);
+  });
 });
 
 describe('Neon client', () => {
@@ -131,6 +155,27 @@ describe('Neon client', () => {
     const failure = await openNeon(target, transport).catch((err: unknown) => err);
     expect(classifyConnectError(failure)).toMatchObject({ step: 'auth', fix: 'auth' });
   });
+
+  it('preserves repeated column names with collision-free keys', async () => {
+    const { transport } = fake((_request, body) => {
+      if ('query' in body && body.query === 'SHOW server_version') {
+        return json({ fields: [field('server_version', 25)], rows: [['16.4']], rowCount: 1 });
+      }
+      return json({
+        fields: [field('id', 23), field('id', 23), field('id_1', 23)],
+        rows: [['10', '99', '300']],
+        rowCount: 1,
+      });
+    });
+    const session = await openNeon({ ...target, readOnly: false }, transport);
+    const result = await session.run('SELECT 10 AS id, 99 AS id, 300 AS id_1', { readWrite: false });
+    expect(result.columns).toEqual([
+      { name: 'id', type: 'INTEGER' },
+      { name: 'id', type: 'INTEGER', key: 'id_2' },
+      { name: 'id_1', type: 'INTEGER' },
+    ]);
+    expect((await result.next(10)).rows).toEqual([{ id: 10, id_2: 99, id_1: 300 }]);
+  });
 });
 
 describe('D1 client', () => {
@@ -160,5 +205,21 @@ describe('D1 client', () => {
     const session = await openD1(target, transport);
     await session.introspect({ level: 'objects', schema: 'main' });
     expect(String(sent.at(-1)!.body.sql)).toContain("NOT LIKE '\\_cf\\_%' ESCAPE '\\'");
+  });
+
+  it('preserves repeated column names with collision-free keys', async () => {
+    const { transport } = fake((_request, body) =>
+      body.sql === 'SELECT sqlite_version() AS v'
+        ? answer(['v'], [['3.45.0']])
+        : answer(['id', 'id', 'id_1'], [[10, 99, 300]])
+    );
+    const session = await openD1(target, transport);
+    const result = await session.run('SELECT 10 AS id, 99 AS id, 300 AS id_1', { readWrite: false });
+    expect(result.columns).toEqual([
+      { name: 'id', type: 'BIGINT' },
+      { name: 'id', type: 'BIGINT', key: 'id_2' },
+      { name: 'id_1', type: 'BIGINT' },
+    ]);
+    expect((await result.next(10)).rows).toEqual([{ id: 10, id_2: 99, id_1: 300 }]);
   });
 });

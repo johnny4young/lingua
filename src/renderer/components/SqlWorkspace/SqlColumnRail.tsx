@@ -52,11 +52,16 @@ function Histogram({ stats, onInsert }: { stats: SqlColumnStats; onInsert?: (pre
 /** Column summary beside the grid, from the rows already loaded; opened from the Columns toggle. */
 export function SqlColumnRail({
   stats,
+  columnLabels,
+  repeated,
   rowCount,
   onInsert,
 }: {
   /** `columnStats` of the shown columns over the loaded rows. */
   stats: ReadonlyArray<SqlColumnStats>;
+  columnLabels?: ReadonlyMap<string, string>;
+  /** Column names repeated in the full result; their predicate insertion is disabled. */
+  repeated?: ReadonlySet<string>;
   rowCount: number;
   /** Inserts a predicate at the editor cursor; absent when no query is open. */
   onInsert?: (predicate: string) => void;
@@ -82,53 +87,57 @@ export function SqlColumnRail({
         </span>
       </header>
       <ul className="min-h-0 flex-1 overflow-auto">
-        {stats.map((column) => (
-          <li key={column.name} data-testid="sql-rail-column" data-column={column.name} className="border-b border-border-subtle px-3 py-2">
-            <div className="flex min-w-0 items-end gap-2">
-              <span className="min-w-0 truncate text-caption font-semibold text-fg-base" title={column.name}>
-                {column.name}
-              </span>
-              <span className="shrink-0 font-mono text-micro text-accent-fg">{column.duckType}</span>
-              <span className="flex-1" />
-              <Histogram stats={column} {...(onInsert ? { onInsert } : {})} />
-            </div>
-            <div className="mt-1 flex min-w-0 items-center gap-2.5 font-mono text-micro text-fg-muted">
-              <span className={cn(column.nullShare > 0 && 'text-warning-fg')}>
-                {t('sqlWorkspace.rail.nulls', { share: Math.round(column.nullShare * 100) })}
-              </span>
-              <span>
-                {t(column.distinctCapped ? 'sqlWorkspace.rail.distinctAtLeast' : 'sqlWorkspace.rail.distinct', {
-                  count: column.distinct,
-                  formatted: formatNumber(column.distinct, i18n.language),
-                })}
-              </span>
-              <span className="flex-1" />
-              {column.range ? (
-                <span className="min-w-0 truncate" title={`${column.range.low} – ${column.range.high}`}>
-                  {column.range.low === column.range.high ? column.range.low : `${column.range.low}–${column.range.high}`}
+        {stats.map((column) => {
+          const label = columnLabels?.get(column.key) ?? column.name;
+          const columnInsert = onInsert && !repeated?.has(column.name) ? onInsert : undefined;
+          return (
+            <li key={column.key} data-testid="sql-rail-column" data-column={column.key} className="border-b border-border-subtle px-3 py-2">
+              <div className="flex min-w-0 items-end gap-2">
+                <span className="min-w-0 truncate text-caption font-semibold text-fg-base" title={label}>
+                  {label}
                 </span>
-              ) : null}
-            </div>
-            {column.kind === 'text' && column.top.length > 0 ? (
-              <div className="mt-1.5 flex flex-wrap gap-1">
-                {column.top.map((top) => (
-                  <button
-                    key={top.value}
-                    type="button"
-                    disabled={!onInsert}
-                    onClick={() => onInsert?.(equalsPredicate(column, top.value))}
-                    title={t('sqlWorkspace.rail.insertEquals', { column: column.name, value: top.value })}
-                    data-testid="sql-rail-value"
-                    className="focus-ring inline-flex h-5 max-w-[9rem] items-center gap-1 rounded border border-border-subtle px-1.5 font-mono text-micro text-fg-muted hover:border-border-strong hover:text-fg-base disabled:hover:border-border-subtle"
-                  >
-                    <span className="truncate">{top.value}</span>
-                    <span className="shrink-0 text-fg-subtle">{top.count}</span>
-                  </button>
-                ))}
+                <span className="shrink-0 font-mono text-micro text-accent-fg">{column.duckType}</span>
+                <span className="flex-1" />
+                <Histogram stats={column} {...(columnInsert ? { onInsert: columnInsert } : {})} />
               </div>
-            ) : null}
-          </li>
-        ))}
+              <div className="mt-1 flex min-w-0 items-center gap-2.5 font-mono text-micro text-fg-muted">
+                <span className={cn(column.nullShare > 0 && 'text-warning-fg')}>
+                  {t('sqlWorkspace.rail.nulls', { share: Math.round(column.nullShare * 100) })}
+                </span>
+                <span>
+                  {t(column.distinctCapped ? 'sqlWorkspace.rail.distinctAtLeast' : 'sqlWorkspace.rail.distinct', {
+                    count: column.distinct,
+                    formatted: formatNumber(column.distinct, i18n.language),
+                  })}
+                </span>
+                <span className="flex-1" />
+                {column.range ? (
+                  <span className="min-w-0 truncate" title={`${column.range.low} – ${column.range.high}`}>
+                    {column.range.low === column.range.high ? column.range.low : `${column.range.low}–${column.range.high}`}
+                  </span>
+                ) : null}
+              </div>
+              {column.kind === 'text' && column.top.length > 0 ? (
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {column.top.map((top) => (
+                    <button
+                      key={top.value}
+                      type="button"
+                      disabled={!columnInsert}
+                      onClick={() => columnInsert?.(equalsPredicate(column, top.value))}
+                      title={t('sqlWorkspace.rail.insertEquals', { column: label, value: top.value })}
+                      data-testid="sql-rail-value"
+                      className="focus-ring inline-flex h-5 max-w-[9rem] items-center gap-1 rounded border border-border-subtle px-1.5 font-mono text-micro text-fg-muted hover:border-border-strong hover:text-fg-base disabled:hover:border-border-subtle"
+                    >
+                      <span className="truncate">{top.value}</span>
+                      <span className="shrink-0 text-fg-subtle">{top.count}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </li>
+          );
+        })}
       </ul>
     </aside>
   );

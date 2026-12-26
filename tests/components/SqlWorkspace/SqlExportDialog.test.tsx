@@ -224,4 +224,27 @@ describe('from the result grid', () => {
     expect(screen.getByTestId('sql-export-handoffs').textContent).toContain('Copy to Local as table');
     expect(screen.getByTestId('sql-export-save-table-unavailable').textContent).toBe('Copy to Local needs a single read query on the connection.');
   });
+
+  it('passes columnKeys to exportFullResult when columns have repeated names', async () => {
+    const user = userEvent.setup();
+    exportFullResult.mockResolvedValueOnce({ data: new Uint8Array([1, 2]), rowCount: 10, truncated: false });
+    dialog({
+      columns: [
+        { name: 'id', type: 'INTEGER' },
+        { name: 'id', type: 'INTEGER', key: 'id_2' },
+        { name: 'id_1', type: 'INTEGER' },
+      ],
+      rows: [{ id: 10, id_2: 99, id_1: 300 }],
+      totalRowCount: 10,
+      fullSql: 'SELECT 10 AS id, 99 AS id, 300 AS id_1',
+      handoffs: { fullResult: { sql: 'SELECT 10 AS id, 99 AS id, 300 AS id_1', timeoutMs: 5_000 } },
+    });
+    await user.click(screen.getByTestId('sql-export-download'));
+    expect(exportFullResult).toHaveBeenCalledWith(
+      'SELECT 10 AS id, 99 AS id, 300 AS id_1',
+      'csv',
+      expect.any(Object),
+      expect.objectContaining({ columnKeys: ['id', 'id_2', 'id_1'] })
+    );
+  });
 });

@@ -6,7 +6,7 @@
 
 import type { SqlDbBridge } from '../../shared/sqlDb';
 import { localCopyColumns, LocalCopyValueError } from '../../shared/sqlCopyToLocal';
-import { MAX_RESULT_PREVIEW_BYTES } from '../../shared/sqlWorkspace';
+import { MAX_RESULT_PREVIEW_BYTES, columnKey } from '../../shared/sqlWorkspace';
 import { FULL_EXPORT_BYTE_CAP, FULL_EXPORT_CELL_CAP, FULL_EXPORT_ROW_CAP } from '../components/SqlWorkspace/sqlFullExport';
 import { copyBatchesIntoTable } from './duckdbClient';
 import { executeRemoteScript } from './sqlRemote';
@@ -57,8 +57,8 @@ export async function copyConnectionResultToLocal(args: {
     throw new CopyToLocalError(outcome?.errorMessage ?? 'The connection did not return rows.', outcome?.status === 'cancelled');
   }
   const cursor = outcome.cursor;
-  const sourceNames = outcome.columns.map((column) => column.name);
-  // Rows are keyed by column name, so two columns of one name hold a single value.
+  const sourceNames = outcome.columns.map(columnKey);
+  // Defense-in-depth for synthetic/unkeyed inputs where two columns share a row key.
   const repeated = sourceNames.find((name, index) => sourceNames.indexOf(name) !== index);
   if (repeated !== undefined) {
     await cursor?.close().catch(() => undefined);

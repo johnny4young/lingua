@@ -8,7 +8,7 @@ import { downloadFile, downloadTextFile } from '../../utils/downloadTextFile';
 import { duckDbErrorDetail } from '../../runtime/duckdbClient';
 import { SqlExportError } from '../../runtime/duckdbExport';
 import { exportFullResult, exportLoadedRows } from './sqlFullExport';
-import { isValidTableName, type SqlColumnMetadata } from '../../../shared/sqlWorkspace';
+import { columnKey, isValidTableName, repeatedColumnNames, type SqlColumnMetadata } from '../../../shared/sqlWorkspace';
 import { ModalShell } from '../ui/ModalShell';
 import { copyToClipboard } from './sqlResultActions';
 import {
@@ -167,10 +167,12 @@ export function SqlExportDialog({
     jobRef.current = controller;
     setProgress(0);
     try {
+      const hasRepeated = repeatedColumnNames(columns).size > 0;
       const result = await exportFullResult(fullSql, format, options, {
         signal: controller.signal,
         onProgress: setProgress,
         ...(handoffs.fullResult ? { timeoutMs: handoffs.fullResult.timeoutMs } : {}),
+        ...(hasRepeated ? { columnKeys: columns.map(columnKey) } : {}),
       });
       if (!controller.signal.aborted) finish(result.data, result.rowCount, result.truncated);
     } catch (err) {

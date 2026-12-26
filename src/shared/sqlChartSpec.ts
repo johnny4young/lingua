@@ -1,9 +1,11 @@
 import type { RichOutputTable } from './richOutput';
 import type { ScopeValue } from './scopeSnapshot';
+import { assignColumnKeys, columnKey, rowFromValues } from './sqlWorkspace';
 
 export interface SqlChartColumn {
   readonly name: string;
   readonly type: string;
+  readonly key?: string;
 }
 
 export type SqlChartMark = 'bar' | 'line' | 'point';
@@ -54,8 +56,9 @@ function classifyColumn(
   let sampleCount = 0;
   let numericHits = 0;
   let temporalHits = 0;
+  const colKey = columnKey(column);
   for (const row of rows) {
-    const raw = row[column.name];
+    const raw = row[colKey];
     if (raw === null || raw === undefined || raw === '') continue;
     sampleCount += 1;
     if (
@@ -126,15 +129,14 @@ export function sqlChartInputFromRichTable(table: RichOutputTable): {
   columns: SqlChartColumn[];
   rows: Array<Record<string, unknown>>;
 } {
-  const columns: SqlChartColumn[] = table.columns.map((name) => ({ name, type: '' }));
-  const rows = table.rows.map((cells) => {
-    const record: Record<string, unknown> = {};
-    for (let idx = 0; idx < table.columns.length; idx += 1) {
-      const colName = table.columns[idx]!;
-      record[colName] = cells[idx] !== undefined ? unwrapScopeValue(cells[idx]!) : null;
-    }
-    return record;
-  });
+  const columns: SqlChartColumn[] = assignColumnKeys(table.columns.map((name) => ({ name, type: '' })));
+  const keys = columns.map(columnKey);
+  const rows = table.rows.map((cells) =>
+    rowFromValues(
+      keys,
+      table.columns.map((_, idx) => (cells[idx] !== undefined ? unwrapScopeValue(cells[idx]!) : null))
+    )
+  );
   return { columns, rows };
 }
 
@@ -145,41 +147,42 @@ export function inferDefaultSqlChartConfig(
   if (columns.length === 0) return null;
   const kinds = new Map<string, ColumnKind>();
   for (const col of columns) {
-    kinds.set(col.name, classifyColumn(col, rows));
+    kinds.set(columnKey(col), classifyColumn(col, rows));
   }
 
-  const temporalCols = columns.filter((c) => kinds.get(c.name) === 'temporal');
-  const categoricalCols = columns.filter((c) => kinds.get(c.name) === 'categorical');
-  const numericCols = columns.filter((c) => kinds.get(c.name) === 'numeric');
+  const temporalCols = columns.filter((c) => kinds.get(columnKey(c)) === 'temporal');
+  const categoricalCols = columns.filter((c) => kinds.get(columnKey(c)) === 'categorical');
+  const numericCols = columns.filter((c) => kinds.get(columnKey(c)) === 'numeric');
 
   // Pure numeric table (>= 2 numeric columns, no categorical/temporal): scatter plot
   if (temporalCols.length === 0 && categoricalCols.length === 0 && numericCols.length >= 2) {
     return {
       mark: 'point',
-      xColumn: numericCols[0]!.name,
-      yColumn: numericCols[1]!.name,
+      xColumn: columnKey(numericCols[0]!),
+      yColumn: columnKey(numericCols[1]!),
       aggregate: 'none',
     };
   }
 
   const xCol = temporalCols[0] ?? categoricalCols[0] ?? columns[0]!;
-  const xKind = kinds.get(xCol.name) ?? 'categorical';
-  const yCol = numericCols.find((c) => c.name !== xCol.name) ?? null;
+  const xKey = columnKey(xCol);
+  const xKind = kinds.get(xKey) ?? 'categorical';
+  const yCol = numericCols.find((c) => columnKey(c) !== xKey) ?? null;
 
   if (yCol === null) {
     return {
       mark: 'bar',
-      xColumn: xCol.name,
+      xColumn: xKey,
       yColumn: null,
       aggregate: 'count',
     };
   }
 
-  const duplicates = hasDuplicateNonNullKeys(rows, xCol.name);
+  const duplicates = hasDuplicateNonNullKeys(rows, xKey);
   return {
     mark: xKind === 'temporal' && rows.length >= 2 ? 'line' : 'bar',
-    xColumn: xCol.name,
-    yColumn: yCol.name,
+    xColumn: xKey,
+    yColumn: columnKey(yCol),
     aggregate: duplicates ? 'sum' : 'none',
   };
 }
@@ -219,7 +222,8 @@ export function buildSqlVegaLiteSpec(
   options?: { height?: number }
 ): BuiltSqlChartSpec | null {
   if (columns.length === 0 || rows.length === 0) return null;
-  const xMeta = columns.find((c) => c.name === config.xColumn) ?? columns[0]!;
+  const xMeta = columns.find((c) => columnKey(c) === config.xColumn) ?? columns[0]!;
+  const xKey = columnKey(xMeta);
   const xKind = classifyColumn(xMeta, rows);
   const effectiveAggregate: SqlChartAggregate =
     config.mark === 'point'
@@ -228,8 +232,10 @@ export function buildSqlVegaLiteSpec(
         ? 'count'
         : config.aggregate;
 
-  const yColName = effectiveAggregate === 'count' ? null : config.yColumn;
-  if (effectiveAggregate !== 'count' && !yColName) return null;
+  const yColKey = effectiveAggregate === 'count' ? null : config.yColumn;
+  if (effectiveAggregate !== 'count' && !yColKey) return null;
+  const yMeta = yColKey ? columns.find((c) => columnKey(c) === yColKey) : undefined;
+  const yDisplayName = yMeta?.name ?? yColKey ?? '';
 
   let values: Array<{ x: string | number; y: number }> = [];
   let cappedCategories = false;
@@ -237,9 +243,9 @@ export function buildSqlVegaLiteSpec(
   if (effectiveAggregate === 'none') {
     const sortTemporalLine = xKind === 'temporal' && config.mark === 'line';
     for (const row of rows) {
-      const yVal = toFiniteChartNumber(row[yColName!]);
+      const yVal = toFiniteChartNumber(row[yColKey!]);
       if (yVal === null) continue;
-      const rawX = row[xMeta.name];
+      const rawX = row[xKey];
       if (config.mark === 'point' && xKind === 'numeric') {
         const xNum = toFiniteChartNumber(rawX);
         if (xNum === null) continue;
@@ -261,13 +267,13 @@ export function buildSqlVegaLiteSpec(
   } else {
     const buckets = new Map<string, { sum: number; count: number }>();
     for (const row of rows) {
-      const key = formatXLabel(row[xMeta.name]);
+      const key = formatXLabel(row[xKey]);
       if (effectiveAggregate === 'count') {
         const cur = buckets.get(key) ?? { sum: 0, count: 0 };
         cur.count += 1;
         buckets.set(key, cur);
       } else {
-        const yVal = toFiniteChartNumber(row[yColName!]);
+        const yVal = toFiniteChartNumber(row[yColKey!]);
         if (yVal === null) continue;
         const cur = buckets.get(key) ?? { sum: 0, count: 0 };
         cur.sum += yVal;
@@ -309,8 +315,8 @@ export function buildSqlVegaLiteSpec(
     effectiveAggregate === 'count'
       ? 'count'
       : effectiveAggregate === 'none'
-        ? yColName!
-        : `${effectiveAggregate}(${yColName!})`;
+        ? yDisplayName
+        : `${effectiveAggregate}(${yDisplayName})`;
 
   const xVegaType =
     config.mark === 'point' && xKind === 'numeric'

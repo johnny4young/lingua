@@ -10,6 +10,7 @@
  */
 
 import { localCopyColumns, localCopyLines } from '../../shared/sqlCopyToLocal';
+import { columnKey } from '../../shared/sqlWorkspace';
 import {
   buildStagedRelationSql,
   containsRemoteTableCall,
@@ -216,7 +217,7 @@ async function stageFallbackViaBridge(
     }
 
     const columns = localCopyColumns(first.columns);
-    const sourceNames = first.columns.map((col) => col.name);
+    const sourceNames = first.columns.map(columnKey);
 
     if (first.rows.length === 0 && !first.hasMore) {
       return { ok: true, relationSql: buildStagedRelationSql(columns, null) };

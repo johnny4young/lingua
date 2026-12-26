@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyConditions,
+  buildColumnDisplayLabels,
   buildGridSql,
   fixedRowWindow,
+  hasActiveGridTransforms,
   visibleColumns,
   type SqlFilterCondition,
 } from '../../../src/renderer/components/SqlWorkspace/sqlResultFilters';
@@ -128,5 +130,92 @@ describe('fixedRowWindow', () => {
   it('handles an empty list and an unmeasured viewport', () => {
     expect(fixedRowWindow({ count: 0, rowHeight: 26, scrollTop: 0, viewportHeight: 0, overscan: 5 }).end).toBe(-1);
     expect(fixedRowWindow({ count: 1_000, rowHeight: 26, scrollTop: 0, viewportHeight: 0, overscan: 5 }).end).toBe(45);
+  });
+});
+
+describe('repeated column names in filters, layout, and buildGridSql', () => {
+  const dupColumns = [
+    { name: 'id', type: 'INTEGER' },
+    { name: 'id', type: 'INTEGER', key: 'id_2' },
+    { name: 'id_1', type: 'INTEGER' },
+  ];
+  const dupRows = [
+    { id: 10, id_2: 99, id_1: 1 },
+    { id: 11, id_2: 100, id_1: 2 },
+  ];
+
+  it('preserves repeated columns in visibleColumns and allows hiding or reordering one independently', () => {
+    expect(visibleColumns(dupColumns, { order: [], hidden: [] })).toEqual(dupColumns);
+    expect(visibleColumns(dupColumns, { order: ['id_2', 'id', 'id_1'], hidden: [] }).map((c) => c.key ?? c.name)).toEqual([
+      'id_2',
+      'id',
+      'id_1',
+    ]);
+    expect(visibleColumns(dupColumns, { order: [], hidden: ['id'] }).map((c) => c.key ?? c.name)).toEqual([
+      'id_2',
+      'id_1',
+    ]);
+  });
+
+  it('filters on a targeted repeated column key independently', () => {
+    const filtered = applyConditions(
+      dupRows,
+      [{ id: 'c1', column: 'id_2', op: '=', value: '100' }],
+      dupColumns
+    );
+    expect(filtered).toEqual([dupRows[1]]);
+  });
+
+  it('returns null from buildGridSql when names repeat and reports active transforms accurately', () => {
+    expect(
+      buildGridSql(
+        'SELECT 10 AS id, 99 AS id, 1 AS id_1',
+        [{ id: 'c1', column: 'id_2', op: '=', value: '99' }],
+        { column: 'id_2', direction: 'desc' },
+        dupColumns,
+        { order: [], hidden: [] }
+      )
+    ).toBeNull();
+
+    // Identity layout.order and stale conditions are not active transforms.
+    expect(
+      hasActiveGridTransforms(
+        [{ id: 'stale', column: 'missing', op: '=', value: '1' }],
+        { column: 'missing', direction: 'asc' },
+        dupColumns,
+        { order: ['id', 'id_2', 'id_1'], hidden: [] }
+      )
+    ).toBe(false);
+    expect(
+      hasActiveGridTransforms(
+        [{ id: 'c1', column: 'id_2', op: '=', value: '99' }],
+        { column: null, direction: 'asc' },
+        dupColumns,
+        { order: [], hidden: [] }
+      )
+    ).toBe(true);
+    expect(
+      hasActiveGridTransforms(
+        [],
+        { column: 'id_2', direction: 'asc' },
+        dupColumns,
+        { order: [], hidden: [] }
+      )
+    ).toBe(true);
+    expect(
+      hasActiveGridTransforms(
+        [],
+        { column: null, direction: 'asc' },
+        dupColumns,
+        { order: ['id_2', 'id', 'id_1'], hidden: [] }
+      )
+    ).toBe(true);
+  });
+
+  it('builds 1-based positional display labels only for repeated names', () => {
+    const labels = buildColumnDisplayLabels(dupColumns, new Set(['id']));
+    expect(labels.get('id')).toBe('id (#1)');
+    expect(labels.get('id_2')).toBe('id (#2)');
+    expect(labels.get('id_1')).toBe('id_1');
   });
 });

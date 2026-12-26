@@ -28,24 +28,32 @@ export async function copyQueryToBytes(
   sql: string,
   copyOptions: string,
   extension: string,
-  options: ExecuteQueryOptions = {}
+  options: ExecuteQueryOptions & { columnKeys?: ReadonlyArray<string> } = {}
 ): Promise<{ bytes: Uint8Array; rowCount: number }> {
+  const { columnKeys, ...queryOptions } = options;
   const engine = await getDuckDbEngine();
   if (!engine.registerEmptyFile || !engine.readFile) {
     throw new SqlExportError('unsupported', 'This engine cannot write files');
   }
   const name = `lingua_export_${crypto.randomUUID()}.${extension}`;
   await engine.registerEmptyFile(name);
-  const prepared = await prepareCrossSourceStatement(asSubquery(sql), options);
+  const prepared = await prepareCrossSourceStatement(asSubquery(sql), queryOptions);
   if (prepared.kind === 'failure') {
     await engine.dropFile?.(name).catch(() => {});
     throw failure(prepared.outcome);
   }
   const innerSql = prepared.kind === 'staged' ? prepared.rewrittenSql : prepared.sql;
+  const aliasCols =
+    columnKeys && columnKeys.length > 0 && columnKeys.every((key) => key.length > 0)
+      ? columnKeys.map((key) => `"${key.replaceAll('"', '""')}"`).join(', ')
+      : null;
+  const copyBody = aliasCols
+    ? `SELECT * FROM (\n${innerSql}\n) AS _lingua_export(${aliasCols})`
+    : innerSql;
   try {
     // The newline keeps a trailing line comment from swallowing the closing parenthesis.
     const target = (engine.filePath?.(name) ?? name).replaceAll("'", "''");
-    const outcome = await executeCrossSourceQuery(`COPY (\n${innerSql}\n) TO '${target}' (${copyOptions})`, options);
+    const outcome = await executeCrossSourceQuery(`COPY (\n${copyBody}\n) TO '${target}' (${copyOptions})`, queryOptions);
     if (outcome.status !== 'success') throw failure(outcome);
     const count = Number(outcome.rows[0]?.['Count'] ?? Number.NaN);
     const bytes = await engine.readFile(name);

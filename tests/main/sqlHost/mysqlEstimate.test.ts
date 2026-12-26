@@ -8,7 +8,8 @@ vi.mock('mysql2', () => ({
       threadId: 1,
       connect: (cb: (err: Error | null) => void) => cb(null),
       on: vi.fn(),
-      query: (sql: string, valuesOrCb: unknown, maybeCb?: (err: Error | null, rows: unknown) => void) => {
+      query: (sqlOrOpts: string | { sql: string }, valuesOrCb: unknown, maybeCb?: (err: Error | null, rows: unknown) => void) => {
+        const sql = typeof sqlOrOpts === 'string' ? sqlOrOpts : sqlOrOpts.sql;
         const cb = typeof valuesOrCb === 'function' ? (valuesOrCb as (err: Error | null, rows: unknown) => void) : maybeCb!;
         queries.push(sql);
         if (sql.startsWith('EXPLAIN ')) cb(null, [{ rows: 12 }]);

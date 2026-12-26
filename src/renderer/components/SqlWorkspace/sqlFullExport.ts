@@ -25,6 +25,7 @@ interface FullExportContext {
   signal?: AbortSignal;
   timeoutMs?: number;
   onProgress?: (rows: number) => void;
+  columnKeys?: ReadonlyArray<string>;
 }
 
 const limits = { maxCells: FULL_EXPORT_CELL_CAP, maxBytes: FULL_EXPORT_BYTE_CAP };
@@ -55,10 +56,11 @@ export async function exportFullResult(
   options: SqlExportOptions,
   context: FullExportContext = {}
 ): Promise<SqlFullExportResult> {
-  const { onProgress, ...query } = context;
+  const { onProgress, columnKeys, ...query } = context;
   const copyOptions = copyOptionsFor(format, options);
   if (copyOptions !== null) {
-    const { bytes, rowCount } = await copyQueryToBytes(sql, copyOptions, exportExtension(format), query);
+    const copyContext = columnKeys ? { ...query, columnKeys } : query;
+    const { bytes, rowCount } = await copyQueryToBytes(sql, copyOptions, exportExtension(format), copyContext);
     const data = format === 'json' || format === 'ndjson' ? quoteNonFiniteJson(bytes) : bytes;
     return { data, rowCount, truncated: false };
   }
