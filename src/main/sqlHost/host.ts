@@ -32,6 +32,7 @@ interface Session {
 
 interface Run extends RowPager {
   connectionId: string;
+  ownerSession: Session;
   session: DriverSession;
 }
 
@@ -105,10 +106,10 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
   /** Statements still waiting for their first page, so Cancel can reach them. */
   const inflight = new Map<string, DriverSession>();
 
-  function collectRuns(connectionId: string): Run[] {
+  function collectRuns(connectionId: string, ownerSession?: Session): Run[] {
     const openRuns: Run[] = [];
     for (const [runId, run] of runs) {
-      if (run.connectionId === connectionId) {
+      if (run.connectionId === connectionId && (!ownerSession || run.ownerSession === ownerSession)) {
         runs.delete(runId);
         openRuns.push(run);
       }
@@ -119,17 +120,16 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
   async function dropSession(connectionId: string, expected?: Session): Promise<HostDisconnectResult> {
     const session = sessions.get(connectionId);
     if (!session || (expected && session !== expected)) {
-      if (!expected) await dropping.get(connectionId)?.catch(() => undefined);
+      if (!expected) await waitPriorDrop(dropping.get(connectionId));
       return { disconnected: false };
     }
     session.cancelled = true;
     sessions.delete(connectionId);
-    const openRuns = collectRuns(connectionId);
-    const prev = dropping.get(connectionId);
+    const openRuns = collectRuns(connectionId, session);
     // Close this session immediately without waiting on an older hung socket's teardown.
     const own = (async (): Promise<HostDisconnectResult> => {
       await session.queue.catch(() => undefined);
-      const lateRuns = collectRuns(connectionId);
+      const lateRuns = collectRuns(connectionId, session);
       await Promise.all([...openRuns, ...lateRuns].map(run => run.rows.close().catch(() => undefined)));
       const driver = await session.ready.catch(() => null);
       let inTransaction: boolean | undefined;
@@ -147,10 +147,10 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
         ...(inTransaction !== undefined ? { inTransaction } : {}),
       };
     })();
-    const tail = Promise.all([prev?.catch(() => undefined), own.then(() => undefined, () => undefined)]).then(() => undefined);
-    dropping.set(connectionId, tail);
-    void tail.finally(() => {
-      if (dropping.get(connectionId) === tail) dropping.delete(connectionId);
+    const settled = own.then(() => undefined, () => undefined);
+    dropping.set(connectionId, settled);
+    void settled.finally(() => {
+      if (dropping.get(connectionId) === settled) dropping.delete(connectionId);
     });
     return own;
   }
@@ -258,7 +258,7 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
         throw fail({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
       }
       for (const [id, prior] of runs) {
-        if (prior.connectionId === config.connectionId) await closeRun(id);
+        if (prior.connectionId === config.connectionId && prior.ownerSession === session) await closeRun(id);
       }
       if (signal?.aborted || sessions.get(config.connectionId) !== session) {
         throw fail({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
@@ -274,7 +274,7 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
           throw fail({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
         }
         clock.ran();
-        const run: Run = { connectionId: config.connectionId, session: driver, rows, pending: [], done: false };
+        const run: Run = { connectionId: config.connectionId, ownerSession: session, session: driver, rows, pending: [], done: false };
         runs.set(runId, run);
         const page = await readPage(run, window.maxRows, window.maxBytes);
         inflight.delete(runId);
@@ -492,12 +492,15 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
       case 'apply-edits':
         return applyEdits(request.config, request.statements);
       case 'disconnect': {
-        const primary = await dropSession(request.connectionId);
-        if (request.scope !== 'session') {
-          await dropSession(catalogSessionId(request.connectionId));
-          await dropSession(editsSessionId(request.connectionId));
-          await dropSession(crossReadOnlySessionId(request.connectionId));
+        if (request.scope === 'session') {
+          return dropSession(request.connectionId);
         }
+        const [primary] = await Promise.all([
+          dropSession(request.connectionId),
+          dropSession(catalogSessionId(request.connectionId)),
+          dropSession(editsSessionId(request.connectionId)),
+          dropSession(crossReadOnlySessionId(request.connectionId)),
+        ]);
         return primary;
       }
     }

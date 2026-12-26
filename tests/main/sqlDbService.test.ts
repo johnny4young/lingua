@@ -1269,4 +1269,110 @@ describe('session reset on owner reload and concurrency races', () => {
       restarted: ['gamma-db'],
     });
   });
+
+  it('disconnects an already-established shared session when a second owner fails unsent or connect after the first owner reloads', async () => {
+    let rejectOwner2!: (err: unknown) => void;
+    let owner2Started = false;
+    const { svc, sent } = service(body => {
+      if (body.type === 'execute') {
+        if (body.runId === '2:r2' || body.runId === '2:r3') {
+          owner2Started = true;
+          return new Promise((_resolve, reject) => {
+            rejectOwner2 = reject;
+          });
+        }
+        return emptyRows('h1:1');
+      }
+      if (body.type === 'disconnect') return { disconnected: true, inTransaction: true };
+      return {};
+    });
+
+    const saved = await svc.save({ ...pg, passwordMode: 'none' }, undefined, undefined);
+    if (!saved.ok) throw new Error('save failed');
+
+    // Case 1: owner 2 fails with HOST_CALL_ABORTED (notSent) after owner 1 reloads.
+    await svc.execute(1, 'r1', saved.connection.id, 'BEGIN', { timeoutMs: 1_000 });
+    const owner2Run = svc.execute(2, 'r2', saved.connection.id, 'SELECT 1', { timeoutMs: 5_000 });
+    await vi.waitFor(() => expect(owner2Started).toBe(true));
+
+    sent.length = 0;
+    svc.releaseOwner(1);
+    expect(sent).toEqual([]);
+
+    rejectOwner2(new HostError('HOST_CALL_ABORTED', 'aborted before send'));
+    expect(await owner2Run).toMatchObject({ status: 'cancelled' });
+    expect(sent).toContainEqual({ type: 'disconnect', connectionId: saved.connection.id, scope: 'session' });
+
+    // Case 2: owner 2 fails with a connect error after owner 1 reloads.
+    owner2Started = false;
+    await svc.execute(1, 'r1b', saved.connection.id, 'BEGIN', { timeoutMs: 1_000 });
+    const owner2ConnectFail = svc.execute(2, 'r3', saved.connection.id, 'SELECT 1', { timeoutMs: 5_000 });
+    await vi.waitFor(() => expect(owner2Started).toBe(true));
+
+    sent.length = 0;
+    svc.releaseOwner(1);
+    expect(sent).toEqual([]);
+
+    rejectOwner2(new SqlHostError({ message: 'unreachable', step: 'tcp', fix: 'unreachable' }));
+    expect(await owner2ConnectFail).toMatchObject({ status: 'connection-failed' });
+    expect(sent).toContainEqual({ type: 'disconnect', connectionId: saved.connection.id, scope: 'session' });
+  });
+
+  it('delivers the rolledBack notice to reload #2 rather than dead reload #1 during a fast double reload', async () => {
+    let resolveDisconnect!: (value: unknown) => void;
+    const { svc } = service(body => {
+      if (body.type === 'execute') return emptyRows('h1:1');
+      if (body.type === 'disconnect' && body.scope === 'session') {
+        return new Promise(resolve => {
+          resolveDisconnect = resolve;
+        });
+      }
+      return { disconnected: false };
+    });
+
+    const saved = await svc.save(sqliteDraft('double-reload-db'), undefined, undefined);
+    if (!saved.ok) throw new Error('save failed');
+
+    // Scenario A: reload #2 calls consume before disconnect resolves.
+    await svc.execute(1, 'r1', saved.connection.id, 'BEGIN', { timeoutMs: 1_000 });
+    svc.releaseOwner(1);
+    const p1 = svc.consumeSessionResetNotice(1);
+    await vi.waitFor(() => expect(resolveDisconnect).toBeTypeOf('function'));
+
+    svc.releaseOwner(1);
+    const p2 = svc.consumeSessionResetNotice(1);
+
+    resolveDisconnect({ disconnected: true, inTransaction: true });
+    expect(await p1).toBeNull();
+    expect(await p2).toEqual({ rolledBack: ['double-reload-db'], unknown: [], restarted: [] });
+    expect(await svc.consumeSessionResetNotice(1)).toBeNull();
+
+    // Scenario B: disconnect resolves after reload #2's releaseOwner and before reload #2 calls consume.
+    let resolveSecond!: (value: unknown) => void;
+    const svc2 = service(body => {
+      if (body.type === 'execute') return emptyRows('h1:2');
+      if (body.type === 'disconnect' && body.scope === 'session') {
+        return new Promise(resolve => {
+          resolveSecond = resolve;
+        });
+      }
+      return { disconnected: false };
+    }).svc;
+    const saved2 = await svc2.save(sqliteDraft('double-reload-db-2'), undefined, undefined);
+    if (!saved2.ok) throw new Error('save failed');
+
+    await svc2.execute(1, 'r1', saved2.connection.id, 'BEGIN', { timeoutMs: 1_000 });
+    svc2.releaseOwner(1);
+    const staleConsume = svc2.consumeSessionResetNotice(1);
+    await vi.waitFor(() => expect(resolveSecond).toBeTypeOf('function'));
+
+    svc2.releaseOwner(1);
+    resolveSecond({ disconnected: true, inTransaction: true });
+    expect(await staleConsume).toBeNull();
+    expect(await svc2.consumeSessionResetNotice(1)).toEqual({
+      rolledBack: ['double-reload-db-2'],
+      unknown: [],
+      restarted: [],
+    });
+  });
 });

@@ -84,6 +84,7 @@ interface SessionMeta {
   engine: SqlConnectionV1['engine'];
   isEditor: boolean;
   token?: string;
+  established?: boolean;
 }
 
 const isStatefulSessionEngine = (engine: SqlConnectionV1['engine']): boolean =>
@@ -190,7 +191,8 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
   const pendingDisconnects = new Map<string, Promise<void>>();
   const pendingResetWork = new Map<number, Promise<void>>();
   const pendingResetNotices = new Map<number, SqlDbSessionResetNotice>();
-  const ownerResetGen = new Map<number, number>();
+  const ownerDestroyGen = new Map<number, number>();
+  const ownerConsumeGen = new Map<number, number>();
   let hostKeySeq = 0;
 
   function trackDisconnect(sessionId: string, work: Promise<unknown>): void {
@@ -829,15 +831,18 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
           clearTimeout(timer);
           if (run.abort === abort) delete run.abort;
         }
-        if (!run.superseded && sessionMeta.get(sessionId) === registeredMeta && result.sessionToken) {
-          if (registeredMeta.token && result.sessionToken !== registeredMeta.token) {
-            const active = new Set<number>([owner]);
-            for (const other of liveRuns) {
-              if (other.connectionId === sessionId) active.add(other.owner);
+        if (sessionMeta.get(sessionId) === registeredMeta) {
+          registeredMeta.established = true;
+          if (!run.superseded && result.sessionToken) {
+            if (registeredMeta.token && result.sessionToken !== registeredMeta.token) {
+              const active = new Set<number>([owner]);
+              for (const other of liveRuns) {
+                if (other.connectionId === sessionId) active.add(other.owner);
+              }
+              sessionOwners.set(sessionId, active);
             }
-            sessionOwners.set(sessionId, active);
+            registeredMeta.token = result.sessionToken;
           }
-          registeredMeta.token = result.sessionToken;
         }
         for (const oldHostKey of deferredHostCloses) activeHostKeys.delete(oldHostKey);
         if (!result.hasMore) {
@@ -868,28 +873,35 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
       } catch (err) {
         retireRun(key, run, releasedEarly);
         const detail: HostError = err instanceof SqlHostError ? err.detail : { message: String(err) };
+        const sshFix = entry ? sshFailure(entry, detail) : undefined;
+        const isPasswordFailure = Boolean(entry && passwordRefused(entry, detail));
         const isConnectOrUnsentFailure =
           Boolean(detail.notSent) ||
           Boolean(detail.step) ||
           detail.fix === 'auth' ||
           detail.fix === 'ssh-auth' ||
-          detail.fix === 'ssh-key';
-        if (
-          registeredSessionId &&
-          registeredMeta &&
-          addedOwner &&
-          isConnectOrUnsentFailure &&
-          sessionMeta.get(registeredSessionId) === registeredMeta
-        ) {
-          const hasOtherLiveRun = [...liveRuns].some(
-            other => other.owner === owner && other.connectionId === registeredSessionId
-          );
-          if (!hasOtherLiveRun) {
-            const owners = sessionOwners.get(registeredSessionId);
-            owners?.delete(owner);
-            if (owners && owners.size === 0) {
-              sessionOwners.delete(registeredSessionId);
-              sessionMeta.delete(registeredSessionId);
+          detail.fix === 'ssh-key' ||
+          Boolean(sshFix) ||
+          isPasswordFailure;
+        if (registeredSessionId && registeredMeta && sessionMeta.get(registeredSessionId) === registeredMeta) {
+          if (!isConnectOrUnsentFailure) {
+            registeredMeta.established = true;
+          } else if (addedOwner) {
+            const hasOtherLiveRun = [...liveRuns].some(
+              other => other.owner === owner && other.connectionId === registeredSessionId
+            );
+            if (!hasOtherLiveRun) {
+              const owners = sessionOwners.get(registeredSessionId);
+              owners?.delete(owner);
+              if (owners && owners.size === 0) {
+                sessionOwners.delete(registeredSessionId);
+                sessionMeta.delete(registeredSessionId);
+                if (registeredMeta.established && (deps.host.state === 'running' || deps.host.state === 'starting')) {
+                  const disconnectWork = ask('disconnect', [registeredSessionId, 'session'], { timeoutMs: DISCONNECT_TIMEOUT_MS });
+                  trackDisconnect(registeredSessionId, disconnectWork);
+                  void disconnectWork.catch(() => undefined);
+                }
+              }
             }
           }
         }
@@ -906,9 +918,8 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
         if (err instanceof GuardError) return fail(err.status, err.message, err.fix);
         if (timedOut) return fail('timeout', 'Query exceeded timeout');
         if (detail.cancelled || /cancel|interrupt|query execution was interrupted/i.test(detail.message)) return fail('cancelled', detail.message);
-        const sshFix = entry ? sshFailure(entry, detail) : undefined;
         if (sshFix) return fail('connection-failed', detail.message, sshFix);
-        if (entry && passwordRefused(entry, detail)) return fail('connection-failed', detail.message, 'password-needed');
+        if (isPasswordFailure) return fail('connection-failed', detail.message, 'password-needed');
         return fail(detail.step ? 'connection-failed' : 'sql-error', detail.message, detail.fix);
       }
     },
@@ -1086,10 +1097,15 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
           const meta = sessionMeta.get(sessionId);
           sessionMeta.delete(sessionId);
           toDisconnect.push({ sessionId, meta });
+        } else {
+          // Another owner deferred disconnect; mark established so a speculative failure still disconnects.
+          const meta = sessionMeta.get(sessionId);
+          if (meta) meta.established = true;
         }
       }
+      ownerConsumeGen.set(owner, (ownerConsumeGen.get(owner) ?? 0) + 1);
       if (options?.destroyed) {
-        ownerResetGen.set(owner, (ownerResetGen.get(owner) ?? 0) + 1);
+        ownerDestroyGen.set(owner, (ownerDestroyGen.get(owner) ?? 0) + 1);
         pendingResetNotices.delete(owner);
         pendingResetWork.delete(owner);
       }
@@ -1106,12 +1122,12 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
         return;
       }
 
-      const gen = ownerResetGen.get(owner) ?? 0;
+      const destroyGen = ownerDestroyGen.get(owner) ?? 0;
       const prevWork = pendingResetWork.get(owner);
       const work = (async () => {
         await prevWork?.catch(() => undefined);
         const settled = await Promise.allSettled(calls.map(call => call.promise));
-        if ((ownerResetGen.get(owner) ?? 0) !== gen) return;
+        if ((ownerDestroyGen.get(owner) ?? 0) !== destroyGen) return;
         const additions: SqlDbSessionResetNotice = { rolledBack: [], unknown: [], restarted: [] };
         for (let i = 0; i < calls.length; i += 1) {
           const meta = calls[i]!.entry.meta;
@@ -1126,7 +1142,7 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
             additions.unknown.push(meta.name);
           }
         }
-        if ((ownerResetGen.get(owner) ?? 0) === gen) {
+        if ((ownerDestroyGen.get(owner) ?? 0) === destroyGen) {
           mergeResetNotice(owner, additions);
         }
       })();
@@ -1138,8 +1154,11 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
 
     /** Awaits any pending reset disconnects for this owner and pops its one-shot reset notice. */
     async consumeSessionResetNotice(owner: number): Promise<SqlDbSessionResetNotice | null> {
+      const gen = (ownerConsumeGen.get(owner) ?? 0) + 1;
+      ownerConsumeGen.set(owner, gen);
       while (pendingResetWork.has(owner)) {
         await pendingResetWork.get(owner);
+        if (ownerConsumeGen.get(owner) !== gen) return null;
       }
       const notice = pendingResetNotices.get(owner) ?? null;
       pendingResetNotices.delete(owner);
