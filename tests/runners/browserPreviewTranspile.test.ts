@@ -337,4 +337,85 @@ describe('transpileBrowserPreviewCode', () => {
       });
     }
   });
+
+  it('transpiles non-.tsx TS casts and generics even when matching closing tags or <> appear in strings, comments, or regexes', async () => {
+    const samples = [
+      'const a = <string>x;\nconst html = "</string>";',
+      'const f = <T>(x: T) => x;\n// </T>',
+      'const ok = a</foo/.source.length;\nconst f = <T>(x: T) => x;',
+      'if (ok) /<>/.test(s);\nconst f = <T>(x: T) => x;',
+      'export default /<>/;\nconst a = <string>x;',
+    ];
+
+    for (const sample of samples) {
+      const result = await transpileBrowserPreviewCode(sample, {
+        language: 'typescript',
+        tabNameOrPath: 'generics.ts',
+      });
+      expect(result.ok, sample).toBe(true);
+      if (!result.ok) continue;
+      expect(result.transpiled, sample).toBe(true);
+      expect(result.usesJsx, sample).toBe(false);
+    }
+
+    // Desktop strip fast path is not bypassed by closing tags inside comments or strings
+    const strip = vi.fn(async () => 'const a = x;\nconst html = "</string>";');
+    stubDesktopStrip(strip);
+    const fast = await transpileBrowserPreviewCode(
+      'const a = <string>x;\nconst html = "</string>";',
+      { language: 'typescript', tabNameOrPath: 'generics.ts' }
+    );
+    expect(strip).toHaveBeenCalledTimes(1);
+    expect(fast).toEqual({
+      ok: true,
+      js: 'const a = x;\nconst html = "</string>";',
+      usesJsx: false,
+      transpiled: true,
+    });
+  });
+
+  it('falls back from tsx to ts on non-.tsx TypeScript when strong JSX heuristics guess tsx and tsx fails', async () => {
+    const transform = vi.fn(async (_code: string, opts: { loader: string }) => {
+      if (opts.loader === 'tsx') {
+        throw new Error('tsx parse failure');
+      }
+      return { code: 'const ok = true;\n' };
+    });
+    loadEsbuildMock.mockResolvedValue({ transform } as never);
+
+    const recovered = await transpileBrowserPreviewCode('const el = <div />;', {
+      language: 'typescript',
+      tabNameOrPath: 'untitled.ts',
+    });
+    expect(recovered).toEqual({
+      ok: true,
+      js: 'const ok = true;\n',
+      usesJsx: false,
+      transpiled: true,
+    });
+    expect(transform.mock.calls.map((c) => c[1].loader)).toEqual(['tsx', 'ts']);
+
+    // When both tsx and ts fail, preserve the primary tsx error
+    transform.mockReset();
+    transform.mockImplementation(async (_code: string, opts: { loader: string }) => {
+      throw new Error(`${opts.loader} primary failure`);
+    });
+    const bothFailed = await transpileBrowserPreviewCode('const el = <div />;', {
+      language: 'typescript',
+      tabNameOrPath: 'untitled.ts',
+    });
+    expect(bothFailed.ok).toBe(false);
+    if (!bothFailed.ok && !('cancelled' in bothFailed)) {
+      expect(bothFailed.error.message).toContain('tsx primary failure');
+    }
+
+    // Explicit .tsx tabs do not fall back to ts
+    transform.mockClear();
+    const explicitTsx = await transpileBrowserPreviewCode('const el = <div />;', {
+      language: 'typescript',
+      tabNameOrPath: 'App.tsx',
+    });
+    expect(explicitTsx.ok).toBe(false);
+    expect(transform.mock.calls.map((c) => c[1].loader)).toEqual(['tsx']);
+  });
 });

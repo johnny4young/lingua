@@ -162,64 +162,307 @@ const REGEX_PREFIX_KEYWORDS = new Set([
   'of',
   'instanceof',
   'new',
+  'default',
 ]);
 
-function tokenCanPrecedeRegexLiteral(token: string): boolean {
+const PAREN_EXPR = 0;
+const PAREN_CONTROL_FLOW = 1;
+const PAREN_FUNC_EXPR = 2;
+
+const BRACE_BLOCK = 0;
+const BRACE_EXPR = 1;
+const BRACE_ARROW = 2;
+
+interface TokenSlice {
+  token: string;
+  start: number;
+  end: number;
+  hadNewline: boolean;
+}
+
+interface ScannerCloserState {
+  lastClosedParenPos: number;
+  lastClosedParenKind: number;
+  lastClosedBracePos: number;
+  lastClosedBraceKind: number;
+}
+
+function strippedCharCodeAt(out: string, source: string, copyStart: number, idx: number): number {
+  return idx < copyStart ? out.charCodeAt(idx) : source.charCodeAt(idx);
+}
+
+function strippedSlice(
+  out: string,
+  source: string,
+  copyStart: number,
+  start: number,
+  end: number
+): string {
+  if (end <= copyStart) return out.slice(start, end);
+  if (start >= copyStart) return source.slice(start, end);
+  return out.slice(start, copyStart) + source.slice(copyStart, end);
+}
+
+function readTokenBefore(
+  out: string,
+  source: string,
+  copyStart: number,
+  endExclusive: number
+): TokenSlice {
+  let end = endExclusive;
+  let hadNewline = false;
+  while (end > 0) {
+    const code = strippedCharCodeAt(out, source, copyStart, end - 1);
+    if (!isWhitespaceCode(code)) break;
+    if (code === 10 || code === 13) hadNewline = true;
+    end--;
+  }
+  if (end === 0) return { token: '', start: 0, end: 0, hadNewline };
+
+  const lastCode = strippedCharCodeAt(out, source, copyStart, end - 1);
+  if (isIdentifierCode(lastCode)) {
+    let start = end - 1;
+    while (start > 0 && isIdentifierCode(strippedCharCodeAt(out, source, copyStart, start - 1))) {
+      start--;
+    }
+    return { token: strippedSlice(out, source, copyStart, start, end), start, end, hadNewline };
+  }
+  if (isNonOperatorDelimiterCode(lastCode)) {
+    return {
+      token: strippedSlice(out, source, copyStart, end - 1, end),
+      start: end - 1,
+      end,
+      hadNewline,
+    };
+  }
+  let start = end - 1;
+  while (start > 0 && end - start < 4) {
+    const prevCode = strippedCharCodeAt(out, source, copyStart, start - 1);
+    if (
+      isWhitespaceCode(prevCode) ||
+      isIdentifierCode(prevCode) ||
+      isNonOperatorDelimiterCode(prevCode)
+    ) {
+      break;
+    }
+    start--;
+  }
+  return { token: strippedSlice(out, source, copyStart, start, end), start, end, hadNewline };
+}
+
+function isMemberAccessBefore(
+  out: string,
+  source: string,
+  copyStart: number,
+  tokenStart: number
+): boolean {
+  const prev = readTokenBefore(out, source, copyStart, tokenStart);
+  return prev.token === '.' || prev.token === '?.';
+}
+
+function canPrecedeExpression(
+  out: string,
+  source: string,
+  copyStart: number,
+  endExclusive: number,
+  closers: ScannerCloserState
+): boolean {
+  const tok = readTokenBefore(out, source, copyStart, endExclusive);
+  const token = tok.token;
   if (token === '') return true;
   if (token === '(' || token === '[' || token === '{' || token === ';') return true;
-  if (token.endsWith('!') || token.endsWith('~')) return true;
-  if (REGEX_PREFIX_KEYWORDS.has(token)) return true;
+  if (token === ')') {
+    return (
+      tok.start === closers.lastClosedParenPos &&
+      closers.lastClosedParenKind === PAREN_CONTROL_FLOW
+    );
+  }
+  if (token === '}') {
+    if (tok.start !== closers.lastClosedBracePos) return false;
+    if (closers.lastClosedBraceKind === BRACE_BLOCK) return true;
+    if (closers.lastClosedBraceKind === BRACE_ARROW) return tok.hadNewline;
+    return false;
+  }
+  if (token === '.' || token === '?.') return false;
+  if (token.endsWith('~')) return true;
+  if (token.endsWith('!')) {
+    let bangStart = tok.end - 1;
+    while (
+      bangStart > tok.start &&
+      strippedCharCodeAt(out, source, copyStart, bangStart - 1) === 33
+    ) {
+      bangStart--;
+    }
+    // Attached binary/prefix operator before `!` (e.g. `a&&!/re/`).
+    if (bangStart > tok.start) return true;
+    // TypeScript forbids a line terminator before postfix `!`.
+    const beforeBang = readTokenBefore(out, source, copyStart, bangStart);
+    if (beforeBang.hadNewline) return true;
+    return canPrecedeExpression(out, source, copyStart, bangStart, closers);
+  }
+  if (REGEX_PREFIX_KEYWORDS.has(token)) {
+    return !isMemberAccessBefore(out, source, copyStart, tok.start);
+  }
   return TRAILING_INCOMPLETE_OPERATORS.has(token);
 }
 
-function tokenCanPrecedeJsx(token: string): boolean {
-  if (token === '' || token === '}' || token === 'default') return true;
-  if (token === '.') return false;
-  return tokenCanPrecedeRegexLiteral(token);
+function isExprPrefixBeforeKeyword(
+  out: string,
+  source: string,
+  copyStart: number,
+  keywordStart: number,
+  closers: ScannerCloserState
+): boolean {
+  const prev = readTokenBefore(out, source, copyStart, keywordStart);
+  const t = prev.token;
+  if (
+    t === '' ||
+    t === ';' ||
+    t === '{' ||
+    t === '}' ||
+    t === ')' ||
+    t === 'export' ||
+    t === 'default' ||
+    t === 'else' ||
+    t === 'do'
+  ) {
+    return false;
+  }
+  if (t === 'async' && !isMemberAccessBefore(out, source, copyStart, prev.start)) {
+    return isExprPrefixBeforeKeyword(out, source, copyStart, prev.start, closers);
+  }
+  return canPrecedeExpression(out, source, copyStart, keywordStart, closers);
+}
+
+function classifyOpenParen(
+  out: string,
+  source: string,
+  copyStart: number,
+  parenPos: number,
+  closers: ScannerCloserState
+): number {
+  const tok = readTokenBefore(out, source, copyStart, parenPos);
+  const t = tok.token;
+  if (
+    (t === 'if' || t === 'while' || t === 'for' || t === 'with') &&
+    !isMemberAccessBefore(out, source, copyStart, tok.start)
+  ) {
+    return PAREN_CONTROL_FLOW;
+  }
+  if (t === 'await' && !isMemberAccessBefore(out, source, copyStart, tok.start)) {
+    const prev = readTokenBefore(out, source, copyStart, tok.start);
+    if (prev.token === 'for' && !isMemberAccessBefore(out, source, copyStart, prev.start)) {
+      return PAREN_CONTROL_FLOW;
+    }
+  }
+  if (t === 'function' && !isMemberAccessBefore(out, source, copyStart, tok.start)) {
+    return isExprPrefixBeforeKeyword(out, source, copyStart, tok.start, closers)
+      ? PAREN_FUNC_EXPR
+      : PAREN_EXPR;
+  }
+  if (t === '*') {
+    const prev = readTokenBefore(out, source, copyStart, tok.start);
+    if (prev.token === 'function' && !isMemberAccessBefore(out, source, copyStart, prev.start)) {
+      return isExprPrefixBeforeKeyword(out, source, copyStart, prev.start, closers)
+        ? PAREN_FUNC_EXPR
+        : PAREN_EXPR;
+    }
+  } else if (t !== '' && isIdentifierCode(t.charCodeAt(0))) {
+    const prev = readTokenBefore(out, source, copyStart, tok.start);
+    if (prev.token === 'function' && !isMemberAccessBefore(out, source, copyStart, prev.start)) {
+      return isExprPrefixBeforeKeyword(out, source, copyStart, prev.start, closers)
+        ? PAREN_FUNC_EXPR
+        : PAREN_EXPR;
+    }
+    if (prev.token === '*') {
+      const beforeStar = readTokenBefore(out, source, copyStart, prev.start);
+      if (
+        beforeStar.token === 'function' &&
+        !isMemberAccessBefore(out, source, copyStart, beforeStar.start)
+      ) {
+        return isExprPrefixBeforeKeyword(out, source, copyStart, beforeStar.start, closers)
+          ? PAREN_FUNC_EXPR
+          : PAREN_EXPR;
+      }
+    }
+  }
+  return PAREN_EXPR;
+}
+
+function classifyOpenBrace(
+  out: string,
+  source: string,
+  copyStart: number,
+  bracePos: number,
+  closers: ScannerCloserState
+): number {
+  const tok = readTokenBefore(out, source, copyStart, bracePos);
+  const t = tok.token;
+  if (t === '=>') return BRACE_ARROW;
+  if (t === ')') {
+    return tok.start === closers.lastClosedParenPos &&
+      closers.lastClosedParenKind === PAREN_FUNC_EXPR
+      ? BRACE_EXPR
+      : BRACE_BLOCK;
+  }
+  if (t === '' || t === ';' || t === '{' || t === '}') return BRACE_BLOCK;
+  if (
+    (t === 'else' || t === 'do' || t === 'try' || t === 'finally') &&
+    !isMemberAccessBefore(out, source, copyStart, tok.start)
+  ) {
+    return BRACE_BLOCK;
+  }
+  if (t === 'class' && !isMemberAccessBefore(out, source, copyStart, tok.start)) {
+    return isExprPrefixBeforeKeyword(out, source, copyStart, tok.start, closers)
+      ? BRACE_EXPR
+      : BRACE_BLOCK;
+  }
+  if (canPrecedeExpression(out, source, copyStart, bracePos, closers)) {
+    return BRACE_EXPR;
+  }
+  return BRACE_BLOCK;
 }
 
 function consumeRegexLiteral(
   source: string,
   start: number
 ): { masked: string; nextIndex: number; closed: boolean } {
-  let i = start;
-  let masked = '/';
+  const len = source.length;
+  let i = start + 1;
   let inCharacterClass = false;
-  i++;
 
-  while (i < source.length) {
-    const c = source[i] ?? '';
-    const next = i + 1 < source.length ? source[i + 1] : '';
+  while (i < len) {
+    const code = source.charCodeAt(i);
 
-    if (c === '\n' || c === '\r') {
-      masked += c;
+    if (code === 10 || code === 13) {
       i++;
-      return { masked, nextIndex: i, closed: false };
+      return {
+        masked: '/' + ' '.repeat(i - start - 2) + (code === 10 ? '\n' : '\r'),
+        nextIndex: i,
+        closed: false,
+      };
     }
 
-    if (c === '\\' && next !== '') {
-      masked += '  ';
+    if (code === 92 && i + 1 < len) {
       i += 2;
       continue;
     }
 
-    if (c === '[') {
+    if (code === 91) {
       inCharacterClass = true;
-      masked += ' ';
       i++;
       continue;
     }
 
-    if (c === ']') {
+    if (code === 93) {
       inCharacterClass = false;
-      masked += ' ';
       i++;
       continue;
     }
 
-    if (c === '/' && !inCharacterClass) {
+    if (code === 47 && !inCharacterClass) {
       i++;
-      while (i < source.length && isIdentifierChar(source[i] ?? '')) {
+      while (i < len && isIdentifierCode(source.charCodeAt(i))) {
         i++;
       }
       // Mask closed regex literals with quote delimiters of the same length so
@@ -229,11 +472,10 @@ function consumeRegexLiteral(
       return { masked: closedMask, nextIndex: i, closed: true };
     }
 
-    masked += ' ';
     i++;
   }
 
-  return { masked, nextIndex: i, closed: false };
+  return { masked: '/' + ' '.repeat(i - start - 1), nextIndex: i, closed: false };
 }
 
 interface StripResult {
@@ -254,42 +496,270 @@ type JsxFrame =
   | { kind: 'text'; tagName: string }
   | { kind: 'expr'; targetBraceDepth: number };
 
-const JSX_TAG_NAME_START_RE = /[A-Za-z_$]/;
-const JSX_TAG_NAME_CHAR_RE = /[\w$.:-]/;
 const JSX_CLOSING_TAG_RE = /<\/(?:[A-Za-z_$][\w$.:-]*)?\s*>/y;
 
+function isJsxTagStartCode(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95 ||
+    code === 36
+  );
+}
+
+function isJsxTagNameCode(code: number): boolean {
+  return isIdentifierCode(code) || code === 46 || code === 58 || code === 45;
+}
+
 function readJsxTagName(source: string, ltIndex: number): string | null {
-  const next = source[ltIndex + 1] ?? '';
-  if (next === '>') return '';
-  if (!JSX_TAG_NAME_START_RE.test(next)) return null;
+  const len = source.length;
+  if (ltIndex + 1 >= len) return null;
+  const next = source.charCodeAt(ltIndex + 1);
+  if (next === 62) return ''; // '>'
+  if (!isJsxTagStartCode(next)) return null;
   let end = ltIndex + 2;
-  while (end < source.length && JSX_TAG_NAME_CHAR_RE.test(source[end] ?? '')) {
+  while (end < len && isJsxTagNameCode(source.charCodeAt(end))) {
     end++;
   }
-  const after = source[end] ?? '';
+  if (end === len) return source.slice(ltIndex + 1, end);
+  const after = source.charCodeAt(end);
   if (
-    after === '' ||
-    isWhitespaceChar(after) ||
-    after === '>' ||
-    after === '/' ||
-    after === '<' ||
-    after === ',' ||
-    after === '='
+    isWhitespaceCode(after) ||
+    after === 62 || // '>'
+    after === 47 || // '/'
+    after === 60 // '<' (generic JSX component `<List<T>>`)
   ) {
     return source.slice(ltIndex + 1, end);
   }
   return null;
 }
 
+function skipClosedLineString(source: string, start: number, quoteCode: number): number {
+  const len = source.length;
+  let j = start + 1;
+  while (j < len) {
+    const ch = source.charCodeAt(j);
+    if (ch === 92 && j + 1 < len) {
+      j += 2;
+      continue;
+    }
+    if (ch === 10 || ch === 13) return -1;
+    if (ch === quoteCode) return j + 1;
+    j++;
+  }
+  return -1;
+}
+
+function skipClosedLineRegex(source: string, start: number): number {
+  const len = source.length;
+  let j = start + 1;
+  let inClass = false;
+  while (j < len) {
+    const ch = source.charCodeAt(j);
+    if (ch === 92 && j + 1 < len) {
+      j += 2;
+      continue;
+    }
+    if (ch === 10 || ch === 13) return -1;
+    if (ch === 91) {
+      inClass = true;
+      j++;
+      continue;
+    }
+    if (ch === 93) {
+      inClass = false;
+      j++;
+      continue;
+    }
+    if (ch === 47 && !inClass) {
+      j++;
+      while (j < len && isIdentifierCode(source.charCodeAt(j))) j++;
+      return j;
+    }
+    j++;
+  }
+  return -1;
+}
+
+function skipClosedTemplate(source: string, start: number): number {
+  const len = source.length;
+  let j = start + 1;
+  while (j < len) {
+    const ch = source.charCodeAt(j);
+    if (ch === 92 && j + 1 < len) {
+      j += 2;
+      continue;
+    }
+    if (ch === 96) return j + 1;
+    if (ch === 36 && j + 1 < len && source.charCodeAt(j + 1) === 123) {
+      j += 2;
+      let depth = 1;
+      while (j < len && depth > 0) {
+        const inner = source.charCodeAt(j);
+        if (inner === 39 || inner === 34) {
+          const next = skipClosedLineString(source, j, inner);
+          j = next !== -1 ? next : j + 1;
+          continue;
+        }
+        if (inner === 96) {
+          const next = skipClosedTemplate(source, j);
+          if (next === -1) return -1;
+          j = next;
+          continue;
+        }
+        if (inner === 47 && j + 1 < len) {
+          const after = source.charCodeAt(j + 1);
+          if (after === 47) {
+            const nl = source.indexOf('\n', j + 2);
+            j = nl === -1 ? len : nl + 1;
+            continue;
+          }
+          if (after === 42) {
+            const end = source.indexOf('*/', j + 2);
+            if (end === -1) return -1;
+            j = end + 2;
+            continue;
+          }
+        }
+        if (inner === 123) depth++;
+        else if (inner === 125) depth--;
+        j++;
+      }
+      if (depth !== 0) return -1;
+      continue;
+    }
+    j++;
+  }
+  return -1;
+}
+
+function isRegexPrecursorPunct(code: number): boolean {
+  return (
+    code === 61 || // =
+    code === 40 || // (
+    code === 91 || // [
+    code === 44 || // ,
+    code === 58 || // :
+    code === 63 || // ?
+    code === 59 || // ;
+    code === 33 || // !
+    code === 126 // ~
+  );
+}
+
+/**
+ * Look ahead for a real JSX closing tag matching `tagName`, skipping JS
+ * strings, templates, comments, and `{ ... }` expressions so TS casts/generics
+ * like `<string>x; const s = "</string>"` or `<T>(x: T) => x; // </T>` do not
+ * falsely enter JSX text mode.
+ */
 function hasMatchingClosingTag(source: string, fromIndex: number, tagName: string): boolean {
   const needle = `</${tagName}`;
-  let pos = source.indexOf(needle, fromIndex);
-  while (pos !== -1) {
-    let j = pos + needle.length;
-    while (j < source.length && isWhitespaceChar(source[j] ?? '')) j++;
-    if (source[j] === '>') return true;
-    pos = source.indexOf(needle, pos + 1);
+  if (source.indexOf(needle, fromIndex) === -1) return false;
+
+  const len = source.length;
+  let j = fromIndex;
+  let exprBraceDepth = 0;
+
+  while (j < len) {
+    const ch = source.charCodeAt(j);
+
+    if (exprBraceDepth > 0) {
+      if (ch === 39 || ch === 34) {
+        const next = skipClosedLineString(source, j, ch);
+        j = next !== -1 ? next : j + 1;
+        continue;
+      }
+      if (ch === 96) {
+        const next = skipClosedTemplate(source, j);
+        if (next === -1) return false;
+        j = next;
+        continue;
+      }
+      if (ch === 47 && j + 1 < len) {
+        const after = source.charCodeAt(j + 1);
+        if (after === 47) {
+          const nl = source.indexOf('\n', j + 2);
+          j = nl === -1 ? len : nl + 1;
+          continue;
+        }
+        if (after === 42) {
+          const end = source.indexOf('*/', j + 2);
+          if (end === -1) return false;
+          j = end + 2;
+          continue;
+        }
+      }
+      if (ch === 123) exprBraceDepth++;
+      else if (ch === 125) exprBraceDepth--;
+      j++;
+      continue;
+    }
+
+    if (ch === 123) {
+      exprBraceDepth++;
+      j++;
+      continue;
+    }
+
+    if (ch === 60 && j + 1 < len && source.charCodeAt(j + 1) === 47) {
+      if (source.startsWith(tagName, j + 2)) {
+        let k = j + 2 + tagName.length;
+        while (k < len && isWhitespaceCode(source.charCodeAt(k))) k++;
+        if (k < len && source.charCodeAt(k) === 62) return true;
+      }
+      j += 2;
+      continue;
+    }
+
+    if (ch === 47 && j + 1 < len) {
+      const after = source.charCodeAt(j + 1);
+      // Skip JS line comments, but preserve URL schemes like `https://...` in JSX text.
+      if (after === 47 && (j === 0 || source.charCodeAt(j - 1) !== 58)) {
+        const nl = source.indexOf('\n', j + 2);
+        j = nl === -1 ? len : nl + 1;
+        continue;
+      }
+      if (after === 42) {
+        const end = source.indexOf('*/', j + 2);
+        if (end !== -1) {
+          j = end + 2;
+          continue;
+        }
+      }
+      if (after !== 47 && after !== 42 && j > fromIndex) {
+        let prevIdx = j - 1;
+        while (prevIdx >= fromIndex && isWhitespaceCode(source.charCodeAt(prevIdx))) prevIdx--;
+        if (prevIdx >= fromIndex && isRegexPrecursorPunct(source.charCodeAt(prevIdx))) {
+          const next = skipClosedLineRegex(source, j);
+          if (next !== -1) {
+            j = next;
+            continue;
+          }
+        }
+      }
+    }
+
+    // Skip closed JS strings on the same line, preserving apostrophes / units (`Don't`, `5"`).
+    if ((ch === 39 || ch === 34) && (j === 0 || !isIdentifierCode(source.charCodeAt(j - 1)))) {
+      const next = skipClosedLineString(source, j, ch);
+      if (next !== -1) {
+        j = next;
+        continue;
+      }
+    }
+
+    if (ch === 96) {
+      const next = skipClosedTemplate(source, j);
+      if (next !== -1) {
+        j = next;
+        continue;
+      }
+    }
+
+    j++;
   }
+
   return false;
 }
 
@@ -304,10 +774,7 @@ function scanSource(source: string, allowJsx = false): StripResult {
   let bracketDepth = 0; // ()
   let squareDepth = 0; // []
   let braceDepth = 0; // {}
-  let inLineComment = false;
   let inBlockComment = false;
-  let inSingleQuote = false;
-  let inDoubleQuote = false;
   let unterminatedQuote = false;
   let unterminatedRegex = false;
   // Template literal context. `templateStack[i] = true` while the
@@ -318,364 +785,411 @@ function scanSource(source: string, allowJsx = false): StripResult {
   // moment `${` opens its JS context. Pop back to raw template only
   // when a `}` returns the counter to this saved value; otherwise
   // the `}` closes a NESTED object literal / destructuring / arrow
-  // body inside the placeholder. Without this, `` `${{ a: 1 }}` ``
-  // would prematurely flip out of placeholder context on the first
-  // inner `}` and leave `braceDepth` unbalanced.
+  // body inside the placeholder.
   const placeholderTargetDepth: number[] = [];
+  const parenStack: number[] = [];
+  const braceStack: number[] = [];
+  const closers: ScannerCloserState = {
+    lastClosedParenPos: -1,
+    lastClosedParenKind: PAREN_EXPR,
+    lastClosedBracePos: -1,
+    lastClosedBraceKind: BRACE_BLOCK,
+  };
   // Lightweight JSX tag/text/expression stack (used only when `allowJsx` is true)
   // so JSX text with `'`, `"`, `/`, `//`, `/*` never opens JS strings/comments/regexes
   // while JS mode outside JSX text still enforces exact quote/comment rules.
-  const jsxStack: JsxFrame[] = [];
+  const jsxStack: JsxFrame[] | null = allowJsx ? [] : null;
   let i = 0;
   const len = source.length;
-  // Output buffer: copy chars 1:1, except inside comments where we
-  // emit a space so the offset survives but the trailing-token sweep
-  // skips it naturally.
+  // Output buffer built from verbatim slices + masked spans; invariant: `out.length === copyStart`.
   let out = '';
+  let copyStart = 0;
 
   while (i < len) {
-    const c = source[i];
-    const next = i + 1 < len ? source[i + 1] : '';
-
-    if (inLineComment) {
-      if (c === '\n') {
-        inLineComment = false;
-        out += '\n';
-      } else {
-        out += ' ';
-      }
-      i++;
-      continue;
-    }
-
-    if (inBlockComment) {
-      if (c === '*' && next === '/') {
-        inBlockComment = false;
-        out += '  ';
-        i += 2;
-      } else {
-        out += c === '\n' ? '\n' : ' ';
-        i++;
-      }
-      continue;
-    }
-
-    if (inSingleQuote) {
-      if (c === '\\' && next !== '') {
-        out += '  ';
-        i += 2;
-        continue;
-      }
-      if (c === '\n') {
-        // Unterminated single-quoted string — heuristic still tracks
-        // as "open quote"; emit as-is and bail of the string ctx so
-        // the rest of the buffer is not all marked as string.
-        unterminatedQuote = true;
-        inSingleQuote = false;
-        out += c;
-        i++;
-        continue;
-      }
-      if (c === "'") {
-        inSingleQuote = false;
-        out += c;
-      } else {
-        out += ' ';
-      }
-      i++;
-      continue;
-    }
-
-    if (inDoubleQuote) {
-      if (c === '\\' && next !== '') {
-        out += '  ';
-        i += 2;
-        continue;
-      }
-      if (c === '\n') {
-        unterminatedQuote = true;
-        inDoubleQuote = false;
-        out += c;
-        i++;
-        continue;
-      }
-      if (c === '"') {
-        inDoubleQuote = false;
-        out += c;
-      } else {
-        out += ' ';
-      }
-      i++;
-      continue;
-    }
-
     // Template-literal raw context: inside the back-ticked body.
     if (templateStack.length > 0 && templateStack[templateStack.length - 1]) {
-      if (c === '\\' && next !== '') {
-        out += '  ';
-        i += 2;
-        continue;
-      }
-      if (c === '`') {
-        templateStack.pop();
-        out += c;
+      let runStart = i;
+      while (i < len) {
+        const ch = source.charCodeAt(i);
+        if (ch === 92 && i + 1 < len) {
+          i += 2;
+          continue;
+        }
+        if (ch === 96) {
+          out += ' '.repeat(i - runStart) + '`';
+          templateStack.pop();
+          i++;
+          copyStart = i;
+          runStart = i;
+          break;
+        }
+        if (ch === 36 && i + 1 < len && source.charCodeAt(i + 1) === 123) {
+          out += ' '.repeat(i - runStart) + '${';
+          templateStack[templateStack.length - 1] = false;
+          braceDepth++;
+          placeholderTargetDepth.push(braceDepth);
+          i += 2;
+          copyStart = i;
+          runStart = i;
+          break;
+        }
+        if (ch === 10) {
+          out += ' '.repeat(i - runStart) + '\n';
+          i++;
+          runStart = i;
+          continue;
+        }
         i++;
-        continue;
       }
-      if (c === '$' && next === '{') {
-        // Enter JS context inside the placeholder.
-        templateStack[templateStack.length - 1] = false;
-        // Track the placeholder's brace as an OPEN that the JS
-        // scanner already counts via `braceDepth`. Record the depth
-        // ABOVE which we are in placeholder-JS; popping back to that
-        // depth means we hit the placeholder's closing `}`.
-        braceDepth++;
-        placeholderTargetDepth.push(braceDepth);
-        out += '${';
-        i += 2;
-        continue;
+      if (runStart < i) {
+        out += ' '.repeat(i - runStart);
+        copyStart = i;
       }
-      out += c === '\n' ? '\n' : ' ';
-      i++;
       continue;
     }
 
-    const jsxTop = jsxStack[jsxStack.length - 1];
+    const jsxTop =
+      jsxStack !== null && jsxStack.length > 0 ? jsxStack[jsxStack.length - 1] : undefined;
 
     // JSX text context: treat quotes, slashes, comments, and parens as plain text.
-    if (jsxTop?.kind === 'text') {
-      if (c === '{') {
-        braceDepth++;
-        jsxStack.push({ kind: 'expr', targetBraceDepth: braceDepth });
-        out += '{';
-        i++;
-        continue;
+    if (jsxTop !== undefined && jsxTop.kind === 'text') {
+      if (i > copyStart) {
+        out += source.slice(copyStart, i);
+        copyStart = i;
       }
-      if (c === '}') {
-        braceDepth--;
-        out += '}';
-        i++;
-        continue;
-      }
-      if (c === '<') {
-        if (next === '/') {
-          JSX_CLOSING_TAG_RE.lastIndex = i;
-          const closeMatch = JSX_CLOSING_TAG_RE.exec(source);
-          if (closeMatch) {
-            const closeTag = closeMatch[0];
-            const closeName = closeTag.slice(2, -1).trim();
-            out += closeTag;
-            i += closeTag.length;
-            let matchedIdx = -1;
-            for (let k = jsxStack.length - 1; k >= 0; k--) {
-              const frame = jsxStack[k]!;
-              if (frame.kind === 'expr') break;
-              if (frame.kind === 'text' && frame.tagName === closeName) {
-                matchedIdx = k;
-                break;
+      let runStart = i;
+      while (i < len) {
+        const ch = source.charCodeAt(i);
+        if (ch === 123) {
+          out += ' '.repeat(i - runStart) + '{';
+          braceDepth++;
+          jsxStack!.push({ kind: 'expr', targetBraceDepth: braceDepth });
+          i++;
+          copyStart = i;
+          runStart = i;
+          break;
+        }
+        if (ch === 125) {
+          out += ' '.repeat(i - runStart) + '}';
+          braceDepth--;
+          i++;
+          copyStart = i;
+          runStart = i;
+          continue;
+        }
+        if (ch === 60) {
+          if (i + 1 < len && source.charCodeAt(i + 1) === 47) {
+            JSX_CLOSING_TAG_RE.lastIndex = i;
+            const closeMatch = JSX_CLOSING_TAG_RE.exec(source);
+            if (closeMatch) {
+              const closeTag = closeMatch[0];
+              const closeName = closeTag.slice(2, -1).trim();
+              out += ' '.repeat(i - runStart) + closeTag;
+              i += closeTag.length;
+              copyStart = i;
+              runStart = i;
+              let matchedIdx = -1;
+              for (let k = jsxStack!.length - 1; k >= 0; k--) {
+                const frame = jsxStack![k]!;
+                if (frame.kind === 'expr') break;
+                if (frame.kind === 'text' && frame.tagName === closeName) {
+                  matchedIdx = k;
+                  break;
+                }
               }
+              if (matchedIdx !== -1) {
+                jsxStack!.length = matchedIdx;
+              } else {
+                jsxStack!.pop();
+              }
+              break;
             }
-            if (matchedIdx !== -1) {
-              jsxStack.length = matchedIdx;
-            } else {
-              jsxStack.pop();
+          } else {
+            const tagName = readJsxTagName(source, i);
+            if (tagName === '') {
+              out += ' '.repeat(i - runStart) + '<>';
+              i += 2;
+              copyStart = i;
+              runStart = i;
+              if (hasMatchingClosingTag(source, i, '')) {
+                jsxStack!.push({ kind: 'text', tagName: '' });
+              }
+              break;
             }
-            continue;
-          }
-        } else {
-          const tagName = readJsxTagName(source, i);
-          if (tagName === '') {
-            out += '<>';
-            i += 2;
-            if (hasMatchingClosingTag(source, i, '')) {
-              jsxStack.push({ kind: 'text', tagName: '' });
+            if (tagName !== null) {
+              out += ' '.repeat(i - runStart) + `<${tagName}`;
+              i += 1 + tagName.length;
+              copyStart = i;
+              runStart = i;
+              jsxStack!.push({ kind: 'tag', tagName, angleDepth: 0 });
+              break;
             }
-            continue;
-          }
-          if (tagName !== null) {
-            out += `<${tagName}`;
-            i += 1 + tagName.length;
-            jsxStack.push({ kind: 'tag', tagName, angleDepth: 0 });
-            continue;
           }
         }
+        if (ch === 10) {
+          out += ' '.repeat(i - runStart) + '\n';
+          i++;
+          runStart = i;
+          continue;
+        }
+        i++;
       }
-      out += c === '\n' ? '\n' : ' ';
-      i++;
+      if (runStart < i) {
+        out += ' '.repeat(i - runStart);
+        copyStart = i;
+      }
       continue;
     }
 
-    // JS / JSX-tag / JSX-expression context.
-    if (c === '/' && next === '/') {
-      inLineComment = true;
-      out += '  ';
-      i += 2;
-      continue;
-    }
-    if (c === '/' && next === '*') {
-      inBlockComment = true;
-      out += '  ';
-      i += 2;
-      continue;
-    }
-    if (jsxTop?.kind === 'tag') {
-      if (c === '{') {
-        braceDepth++;
-        jsxStack.push({ kind: 'expr', targetBraceDepth: braceDepth });
-        out += '{';
-        i++;
-        continue;
-      }
-      if (c === '/' && next === '>' && jsxTop.angleDepth === 0) {
-        jsxStack.pop();
-        out += '/>';
+    const c = source.charCodeAt(i);
+
+    // Comments and regexes / closing tags.
+    if (c === 47) {
+      const next = i + 1 < len ? source.charCodeAt(i + 1) : -1;
+      if (next === 47) {
+        if (i > copyStart) out += source.slice(copyStart, i);
+        const commentStart = i;
         i += 2;
-        continue;
-      }
-      if (c === '=' && next === '>') {
-        out += '=>';
-        i += 2;
-        continue;
-      }
-      if (c === '<') {
-        jsxTop.angleDepth++;
-        out += '<';
-        i++;
-        continue;
-      }
-      if (c === '>') {
-        if (jsxTop.angleDepth > 0) {
-          jsxTop.angleDepth--;
-          out += '>';
+        while (i < len && source.charCodeAt(i) !== 10) i++;
+        out += ' '.repeat(i - commentStart);
+        if (i < len) {
+          out += '\n';
           i++;
-          continue;
         }
-        out += '>';
-        i++;
-        if (hasMatchingClosingTag(source, i, jsxTop.tagName)) {
-          jsxStack[jsxStack.length - 1] = { kind: 'text', tagName: jsxTop.tagName };
-        } else {
-          jsxStack.pop();
-        }
+        copyStart = i;
         continue;
       }
-    } else {
-      if (allowJsx && c === '<' && tokenCanPrecedeJsx(lastSignificantToken(out))) {
-        const tagName = readJsxTagName(source, i);
-        if (tagName === '') {
-          out += '<>';
-          i += 2;
-          if (hasMatchingClosingTag(source, i, '')) {
-            jsxStack.push({ kind: 'text', tagName: '' });
+      if (next === 42) {
+        if (i > copyStart) out += source.slice(copyStart, i);
+        let runStart = i;
+        i += 2;
+        let closed = false;
+        while (i < len) {
+          const ch = source.charCodeAt(i);
+          if (ch === 42 && i + 1 < len && source.charCodeAt(i + 1) === 47) {
+            i += 2;
+            out += ' '.repeat(i - runStart);
+            closed = true;
+            break;
           }
+          if (ch === 10) {
+            out += ' '.repeat(i - runStart) + '\n';
+            i++;
+            runStart = i;
+            continue;
+          }
+          i++;
+        }
+        if (!closed) {
+          out += ' '.repeat(i - runStart);
+          inBlockComment = true;
+        }
+        copyStart = i;
+        continue;
+      }
+      if (jsxTop !== undefined && jsxTop.kind === 'tag') {
+        if (next === 62 && jsxTop.angleDepth === 0) {
+          jsxStack!.pop();
+          i += 2;
           continue;
         }
-        if (tagName !== null) {
-          out += `<${tagName}`;
-          i += 1 + tagName.length;
-          jsxStack.push({ kind: 'tag', tagName, angleDepth: 0 });
-          continue;
+        i++;
+        continue;
+      }
+      let isOrphanJsxClosingTag = false;
+      if (allowJsx && i > 0 && strippedCharCodeAt(out, source, copyStart, i - 1) === 60) {
+        JSX_CLOSING_TAG_RE.lastIndex = i - 1;
+        if (
+          JSX_CLOSING_TAG_RE.test(source) &&
+          canPrecedeExpression(out, source, copyStart, i - 1, closers)
+        ) {
+          isOrphanJsxClosingTag = true;
         }
       }
-      if (
-        c === '/' &&
-        !(
-          allowJsx &&
-          out[out.length - 1] === '<' &&
-          next !== undefined &&
-          (next === '>' || /[A-Za-z_$]/.test(next))
-        ) &&
-        tokenCanPrecedeRegexLiteral(lastSignificantToken(out))
-      ) {
+      if (!isOrphanJsxClosingTag && canPrecedeExpression(out, source, copyStart, i, closers)) {
+        if (i > copyStart) out += source.slice(copyStart, i);
         const regex = consumeRegexLiteral(source, i);
         out += regex.masked;
         i = regex.nextIndex;
+        copyStart = i;
         if (!regex.closed) {
           unterminatedRegex = true;
         }
         continue;
       }
-    }
-    if (c === "'") {
-      inSingleQuote = true;
-      out += c;
       i++;
       continue;
     }
-    if (c === '"') {
-      inDoubleQuote = true;
-      out += c;
+
+    if (jsxTop !== undefined && jsxTop.kind === 'tag') {
+      if (c === 123) {
+        braceDepth++;
+        jsxStack!.push({ kind: 'expr', targetBraceDepth: braceDepth });
+        i++;
+        continue;
+      }
+      if (c === 61 && i + 1 < len && source.charCodeAt(i + 1) === 62) {
+        i += 2;
+        continue;
+      }
+      if (c === 60) {
+        jsxTop.angleDepth++;
+        i++;
+        continue;
+      }
+      if (c === 62) {
+        if (jsxTop.angleDepth > 0) {
+          jsxTop.angleDepth--;
+          i++;
+          continue;
+        }
+        i++;
+        if (hasMatchingClosingTag(source, i, jsxTop.tagName)) {
+          jsxStack![jsxStack!.length - 1] = { kind: 'text', tagName: jsxTop.tagName };
+        } else {
+          jsxStack!.pop();
+        }
+        continue;
+      }
+    } else if (allowJsx && c === 60) {
+      if (canPrecedeExpression(out, source, copyStart, i, closers)) {
+        const tagName = readJsxTagName(source, i);
+        if (tagName === '') {
+          i += 2;
+          if (hasMatchingClosingTag(source, i, '')) {
+            jsxStack!.push({ kind: 'text', tagName: '' });
+          }
+          continue;
+        }
+        if (tagName !== null) {
+          i += 1 + tagName.length;
+          jsxStack!.push({ kind: 'tag', tagName, angleDepth: 0 });
+          continue;
+        }
+      }
       i++;
       continue;
     }
-    if (c === '`') {
+
+    if (c === 39 || c === 34) {
+      if (i > copyStart) out += source.slice(copyStart, i);
+      const quoteChar = c === 39 ? "'" : '"';
+      const start = i;
+      i++;
+      let closed = false;
+      while (i < len) {
+        const ch = source.charCodeAt(i);
+        if (ch === 92 && i + 1 < len) {
+          i += 2;
+          continue;
+        }
+        if (ch === 10) {
+          unterminatedQuote = true;
+          out += quoteChar + ' '.repeat(i - start - 1) + '\n';
+          i++;
+          closed = true;
+          break;
+        }
+        if (ch === c) {
+          out += quoteChar + ' '.repeat(i - start - 1) + quoteChar;
+          i++;
+          closed = true;
+          break;
+        }
+        i++;
+      }
+      if (!closed) {
+        out += quoteChar + ' '.repeat(i - start - 1);
+        unterminatedQuote = true;
+      }
+      copyStart = i;
+      continue;
+    }
+
+    if (c === 96) {
+      if (i > copyStart) out += source.slice(copyStart, i);
+      out += '`';
       templateStack.push(true);
-      out += c;
       i++;
+      copyStart = i;
       continue;
     }
-    if (c === '(') {
+
+    if (c === 40) {
       bracketDepth++;
-      out += c;
+      parenStack.push(classifyOpenParen(out, source, copyStart, i, closers));
       i++;
       continue;
     }
-    if (c === ')') {
+    if (c === 41) {
       bracketDepth--;
-      out += c;
+      closers.lastClosedParenPos = i;
+      closers.lastClosedParenKind = parenStack.length > 0 ? parenStack.pop()! : PAREN_EXPR;
       i++;
       continue;
     }
-    if (c === '[') {
+    if (c === 91) {
       squareDepth++;
-      out += c;
       i++;
       continue;
     }
-    if (c === ']') {
+    if (c === 93) {
       squareDepth--;
-      out += c;
       i++;
       continue;
     }
-    if (c === '{') {
+    if (c === 123) {
       braceDepth++;
-      out += c;
+      braceStack.push(classifyOpenBrace(out, source, copyStart, i, closers));
       i++;
       continue;
     }
-    if (c === '}') {
+    if (c === 125) {
       braceDepth--;
-      // Template-placeholder close: pop back to raw template ctx
-      // ONLY when this `}` lands at the depth the placeholder
-      // originally opened from. Inner `}` (object literals,
-      // destructuring patterns, arrow function bodies) leave the
-      // template context untouched.
       if (
         templateStack.length > 0 &&
         templateStack[templateStack.length - 1] === false &&
         placeholderTargetDepth.length > 0 &&
         braceDepth === (placeholderTargetDepth[placeholderTargetDepth.length - 1] ?? 0) - 1
       ) {
+        if (i >= copyStart) out += source.slice(copyStart, i + 1);
         templateStack[templateStack.length - 1] = true;
         placeholderTargetDepth.pop();
-      } else if (jsxTop?.kind === 'expr' && braceDepth === jsxTop.targetBraceDepth - 1) {
-        jsxStack.pop();
+        i++;
+        copyStart = i;
+        continue;
       }
-      out += c;
+      if (
+        jsxTop !== undefined &&
+        jsxTop.kind === 'expr' &&
+        braceDepth === jsxTop.targetBraceDepth - 1
+      ) {
+        jsxStack!.pop();
+      } else {
+        closers.lastClosedBracePos = i;
+        closers.lastClosedBraceKind = braceStack.length > 0 ? braceStack.pop()! : BRACE_BLOCK;
+      }
       i++;
       continue;
     }
-    out += c;
     i++;
+  }
+
+  if (copyStart < len) {
+    out += source.slice(copyStart, len);
   }
 
   const unbalanced =
     bracketDepth !== 0 || squareDepth !== 0 || braceDepth !== 0 || templateStack.length !== 0;
 
-  const openTemplatePlaceholder = templateStack.some((isRaw) => !isRaw);
-  const openQuote =
-    inSingleQuote || inDoubleQuote || unterminatedQuote || unterminatedRegex;
+  let openTemplatePlaceholder = false;
+  for (let t = 0; t < templateStack.length; t++) {
+    if (!templateStack[t]) {
+      openTemplatePlaceholder = true;
+      break;
+    }
+  }
+  const openQuote = unterminatedQuote || unterminatedRegex;
   const openBlockComment = inBlockComment;
 
   return {
@@ -687,41 +1201,53 @@ function scanSource(source: string, allowJsx = false): StripResult {
   };
 }
 
-function isWhitespaceChar(char: string): boolean {
+function isWhitespaceCode(code: number): boolean {
   return (
-    char === ' ' ||
-    char === '\n' ||
-    char === '\r' ||
-    char === '\t' ||
-    char === '\v' ||
-    char === '\f'
+    code === 32 ||
+    code === 10 ||
+    code === 13 ||
+    code === 9 ||
+    code === 11 ||
+    code === 12
   );
 }
 
-function isIdentifierChar(char: string): boolean {
-  const code = char.charCodeAt(0);
+function isIdentifierCode(code: number): boolean {
   return (
     (code >= 65 && code <= 90) ||
     (code >= 97 && code <= 122) ||
     (code >= 48 && code <= 57) ||
-    char === '_' ||
-    char === '$'
+    code === 95 ||
+    code === 36
   );
 }
 
-const NON_OPERATOR_DELIMITERS = new Set([
-  '(',
-  ')',
-  '[',
-  ']',
-  '{',
-  '}',
-  ';',
-  ',',
-  "'",
-  '"',
-  '`',
-]);
+function isNonOperatorDelimiterCode(code: number): boolean {
+  return (
+    code === 40 ||
+    code === 41 ||
+    code === 91 ||
+    code === 93 ||
+    code === 123 ||
+    code === 125 ||
+    code === 59 ||
+    code === 44 ||
+    code === 39 ||
+    code === 34 ||
+    code === 96
+  );
+}
+
+function isWhitespaceOnly(code: string): boolean {
+  const len = code.length;
+  for (let i = 0; i < len; i++) {
+    const ch = code.charCodeAt(i);
+    if (ch > 32 && ch < 127) return false;
+    if (ch >= 127) return code.trim() === '';
+    if (!isWhitespaceCode(ch)) return false;
+  }
+  return true;
+}
 
 /**
  * Pull the last non-whitespace token from a comment-stripped string.
@@ -732,31 +1258,33 @@ const NON_OPERATOR_DELIMITERS = new Set([
 function lastSignificantTokenBefore(stripped: string, endExclusive: number): string {
   // Trim trailing whitespace.
   let end = Math.min(stripped.length, Math.max(0, endExclusive));
-  while (end > 0 && isWhitespaceChar(stripped[end - 1] ?? '')) end--;
+  while (end > 0 && isWhitespaceCode(stripped.charCodeAt(end - 1))) end--;
   if (end === 0) return '';
 
-  const last = stripped[end - 1] ?? '';
+  const lastCode = stripped.charCodeAt(end - 1);
   // Identifier-style token.
-  if (isIdentifierChar(last)) {
+  if (isIdentifierCode(lastCode)) {
     let start = end - 1;
-    while (start > 0 && isIdentifierChar(stripped[start - 1] ?? '')) {
+    while (start > 0 && isIdentifierCode(stripped.charCodeAt(start - 1))) {
       start--;
     }
     return stripped.slice(start, end);
   }
-  if (NON_OPERATOR_DELIMITERS.has(last)) {
-    return last;
+  if (isNonOperatorDelimiterCode(lastCode)) {
+    return stripped.slice(end - 1, end);
   }
   // Operator-style token: walk backward over non-word, non-space, non-delimiter
   // characters (cap at 4 chars — longest we care about is `>>>=`).
   let start = end - 1;
-  while (
-    start > 0 &&
-    end - start < 4 &&
-    !isWhitespaceChar(stripped[start - 1] ?? '') &&
-    !isIdentifierChar(stripped[start - 1] ?? '') &&
-    !NON_OPERATOR_DELIMITERS.has(stripped[start - 1] ?? '')
-  ) {
+  while (start > 0 && end - start < 4) {
+    const prevCode = stripped.charCodeAt(start - 1);
+    if (
+      isWhitespaceCode(prevCode) ||
+      isIdentifierCode(prevCode) ||
+      isNonOperatorDelimiterCode(prevCode)
+    ) {
+      break;
+    }
     start--;
   }
   return stripped.slice(start, end);
@@ -795,12 +1323,13 @@ function lastSignificantToken(stripped: string): string {
  *     operand; treat as complete.
  */
 function hasAutoPairTrap(stripped: string): boolean {
-  for (let i = 0; i < stripped.length; i++) {
-    const c = stripped[i];
-    if (c !== ')' && c !== ']' && c !== '}') continue;
+  const len = stripped.length;
+  for (let i = 0; i < len; i++) {
+    const code = stripped.charCodeAt(i);
+    if (code !== 41 && code !== 93 && code !== 125) continue;
     // Walk backward past whitespace.
     let j = i - 1;
-    while (j >= 0 && isWhitespaceChar(stripped[j] ?? '')) j--;
+    while (j >= 0 && isWhitespaceCode(stripped.charCodeAt(j))) j--;
     if (j < 0) continue;
     // Read the previous token at position j, walking backward.
     const previousToken = lastSignificantTokenBefore(stripped, j + 1);
@@ -838,6 +1367,19 @@ export function stripJsCommentsAndStrings(source: string): string {
   return scanSource(source, true).stripped;
 }
 
+function incompleteOrJsxOk(
+  stripped: string,
+  options: AutoRunGateOptions | undefined
+): AutoRunGateResult {
+  if (
+    options?.allowJsx === true &&
+    (options.isJsxFile === true || JSX_STRIPPED_SYNTAX_RE.test(stripped))
+  ) {
+    return { ready: true, reason: 'ok' };
+  }
+  return { ready: false, reason: 'incomplete' };
+}
+
 /**
  * Public gate. Returns `{ ready: true }` for non-JS/TS languages,
  * empty buffers, and otherwise-balanced JS/TS source. Returns
@@ -851,7 +1393,7 @@ export function isLikelyComplete(
   code: string,
   options?: AutoRunGateOptions
 ): AutoRunGateResult {
-  if (code.trim() === '') {
+  if (isWhitespaceOnly(code)) {
     return { ready: false, reason: 'empty' };
   }
 
@@ -866,23 +1408,13 @@ export function isLikelyComplete(
     return { ready: false, reason: 'incomplete' };
   }
 
-  const incompleteResult = (): AutoRunGateResult => {
-    if (
-      options?.allowJsx === true &&
-      (options.isJsxFile === true || JSX_STRIPPED_SYNTAX_RE.test(scan.stripped))
-    ) {
-      return { ready: true, reason: 'ok' };
-    }
-    return { ready: false, reason: 'incomplete' };
-  };
-
   if (scan.unbalanced) {
-    return incompleteResult();
+    return incompleteOrJsxOk(scan.stripped, options);
   }
 
   // Auto-pair defense. Walks the comment-stripped buffer once; cheap.
   if (hasAutoPairTrap(scan.stripped)) {
-    return incompleteResult();
+    return incompleteOrJsxOk(scan.stripped, options);
   }
 
   const token = lastSignificantToken(scan.stripped);
@@ -893,11 +1425,11 @@ export function isLikelyComplete(
   }
 
   if (TRAILING_INCOMPLETE_OPERATORS.has(token)) {
-    return incompleteResult();
+    return incompleteOrJsxOk(scan.stripped, options);
   }
 
   if (TRAILING_INCOMPLETE_KEYWORDS.has(token)) {
-    return incompleteResult();
+    return incompleteOrJsxOk(scan.stripped, options);
   }
 
   return { ready: true, reason: 'ok' };

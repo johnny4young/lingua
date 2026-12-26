@@ -190,6 +190,22 @@ export async function transpileBrowserPreviewCode(
     const usesJsx = result.code.includes('__linguaJsx') || result.code.includes('__linguaFragment');
     return { ok: true, js: result.code, usesJsx, transpiled: true };
   } catch (err) {
+    if (options.isCurrent && !options.isCurrent()) {
+      return { ok: false, cancelled: true };
+    }
+    // Non-.tsx TypeScript routed here by strong-JSX heuristics falls back to `ts` if `tsx` fails.
+    if (isTypeScript && !isJsxFile) {
+      try {
+        const tsResult = await esbuild.transform(code, {
+          loader: 'ts',
+          target: 'es2022',
+          sourcemap: false,
+        });
+        return { ok: true, js: tsResult.code, usesJsx: false, transpiled: true };
+      } catch {
+        return formatTranspileError(label, err);
+      }
+    }
     return formatTranspileError(label, err);
   }
 }

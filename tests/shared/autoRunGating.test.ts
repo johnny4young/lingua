@@ -519,4 +519,100 @@ describe('isLikelyComplete — browser-preview JSX opt-in', () => {
       });
     }
   });
+
+  it('keeps TS postfix ! and member-property division ready without triggering regex or JSX modes', () => {
+    const divisionCases = [
+      'const x = a / 2;',
+      'const x = a! / 2;',
+      'const x = a!! / 2;',
+      'arr.pop()! / 2;\nconsole.log(x);',
+      'arr[0]! / 2;',
+      'stats.in / 2;',
+      'stats?.in / 2;',
+      'stats.of / 2;',
+      'stats.default / 2;',
+      'stats.return / 2;',
+      'stats.in! / 2;',
+      'const x = (a + b) / 2;',
+      'const x = fn() / 2;',
+      'const x = obj.if(ok) / 2;',
+      'const x = { a: 1 } / 2;',
+      'const x = ({ a: 1 }) / 2;',
+      'const f = function() {} / 2;',
+      'const C = class {} / 2;',
+      'const f = () => {} / 2;',
+    ];
+
+    for (const code of divisionCases) {
+      expect(isLikelyComplete('typescript', code), `default: ${code}`).toEqual({
+        ready: true,
+        reason: 'ok',
+      });
+      expect(isLikelyComplete('typescript', code, { allowJsx: true }), `jsx: ${code}`).toEqual({
+        ready: true,
+        reason: 'ok',
+      });
+    }
+
+    expect(
+      isLikelyComplete('typescript', "const ok = a!<b && /'/.test(s);", { allowJsx: true })
+    ).toEqual({
+      ready: true,
+      reason: 'ok',
+    });
+  });
+
+  it('does not match closing tags inside strings, templates, or comments when disambiguating TS casts and generics', () => {
+    const tsCases = [
+      'const a = <string>x;\nconst html = "</string>";',
+      "const a = <string>x;\nconst html = '</string>';",
+      'const a = <string>x;\nconst html = `</string>`;',
+      'const a = <string>x;\n/* </string> */',
+      'const f = <T>(x: T) => x;\n// </T>',
+      'const f = <T>(x: T) => {\n  const s = "</T>";\n  return x;\n};',
+    ];
+
+    for (const code of tsCases) {
+      expect(isLikelyComplete('typescript', code, { allowJsx: true }), code).toEqual({
+        ready: true,
+        reason: 'ok',
+      });
+      const stripped = stripJsCommentsAndStrings(code);
+      expect(stripped, code).not.toContain('</string>');
+      expect(stripped, code).not.toContain('</T>');
+    }
+  });
+
+  it('masks regex literals after comparison <, control-flow ), statement }, and default', () => {
+    const regexCases = [
+      "const ok = a</foo'/.source.length;",
+      "if (ok) /'/.test(s)",
+      "while (ok) /'/.test(s)",
+      "for (let i = 0; i < 1; i++) /'/.test(s)",
+      "if (ok) {} /'/.test(s)",
+      "try {} catch (e) {} /'/.test(s)",
+      "function f() {} /'/.test(s)",
+      "foo()\nfunction f() {}\n/'/.test(s)",
+      "const f = () => {}\n/'/.test(s)",
+      "export default /'/",
+      "if (ok) !/'/.test(s)",
+    ];
+
+    for (const code of regexCases) {
+      expect(isLikelyComplete('javascript', code), `default: ${code}`).toEqual({
+        ready: true,
+        reason: 'ok',
+      });
+      expect(isLikelyComplete('typescript', code, { allowJsx: true }), `jsx: ${code}`).toEqual({
+        ready: true,
+        reason: 'ok',
+      });
+    }
+
+    expect(stripJsCommentsAndStrings('const ok = a</foo/.source.length;')).not.toContain('</foo');
+    expect(stripJsCommentsAndStrings('const ok = a</foo>/.source.length;')).not.toContain('</foo>');
+    expect(stripJsCommentsAndStrings('if (ok) /<>/.test(s);')).not.toContain('<>');
+    expect(stripJsCommentsAndStrings('if (ok) {} /<>/.test(s);')).not.toContain('<>');
+    expect(stripJsCommentsAndStrings('export default /<>/;')).not.toContain('<>');
+  });
 });
