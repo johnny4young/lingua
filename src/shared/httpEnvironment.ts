@@ -40,6 +40,7 @@ import type {
   HttpResponseV1,
 } from './httpWorkspaceSchema';
 import { parseEnvVariables } from './httpWorkspacePersistence';
+import { encodeFormComponentValue } from './formEncoding';
 
 export { parseEnvVariables };
 
@@ -101,13 +102,25 @@ export function looksSecret(key: string): boolean {
   );
 }
 
-/** The text with every secret value replaced by the redaction sentinel. */
+function escapeRegexLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** The text with every secret value (raw, percent-encoded, and `+`-space form-encoded) replaced in one pass. */
 export function maskSecretValuesInText(input: string, secretValues: readonly string[]): string {
-  let out = input;
+  if (input.length === 0 || secretValues.length === 0) return input;
+  const candidateSet = new Set<string>();
   for (const secret of secretValues) {
-    out = replaceAllLiteral(out, secret, REDACTED_SENTINEL);
+    if (secret.length === 0) continue;
+    candidateSet.add(secret);
+    const encoded = encodeFormComponentValue(secret);
+    candidateSet.add(encoded);
+    candidateSet.add(encoded.replace(/%20/g, '+'));
   }
-  return out;
+  if (candidateSet.size === 0) return input;
+  const candidates = [...candidateSet].sort((a, b) => b.length - a.length);
+  const matcher = new RegExp(candidates.map(escapeRegexLiteral).join('|'), 'g');
+  return input.replace(matcher, REDACTED_SENTINEL);
 }
 
 /** The keys of the environment's secret variables. */
@@ -396,14 +409,41 @@ export function environmentColor(env: HttpEnvironmentV1 | null | undefined): Htt
  */
 export function interpolateString(
   input: string,
-  lookup: Map<string, string>
+  lookup: Map<string, string>,
+  transformResolved?: (value: string) => string
 ): string {
   if (input.length === 0) return input;
   return input.replace(variableTokenMatcher(), (match, key: string) => {
     const resolved = lookup.get(key);
     // `undefined` → unknown token → leave the original `{{ ... }}` text.
-    return resolved !== undefined ? resolved : match;
+    if (resolved === undefined) return match;
+    return transformResolved ? transformResolved(resolved) : resolved;
   });
+}
+
+/** A `{` that opens JSON rather than a `{{variable}}`, or an array of values. */
+const JSON_START = /^\s*(?:\{(?!\{)|\[\s*[[{"])/;
+
+function interpolateFormBody(
+  content: string,
+  lookup: Map<string, string>
+): string {
+  if (content.length === 0) return content;
+  if (JSON_START.test(content)) {
+    return interpolateString(content, lookup);
+  }
+  return content
+    .split('&')
+    .map((piece) => {
+      if (
+        !JSON_START.test(piece) &&
+        piece.replace(/\{\{[^{}]*\}\}/g, '').includes('=')
+      ) {
+        return interpolateString(piece, lookup, encodeFormComponentValue);
+      }
+      return interpolateString(piece, lookup);
+    })
+    .join('&');
 }
 
 /**
@@ -532,7 +572,10 @@ function mapRequestStrings(
   if (request.body && request.body.kind !== 'none' && request.body.content) {
     next.body = {
       ...request.body,
-      content: interpolateString(request.body.content, lookup),
+      content:
+        request.body.kind === 'form'
+          ? interpolateFormBody(request.body.content, lookup)
+          : interpolateString(request.body.content, lookup),
     };
   }
   // Auth is a first-class env surface: a secret `{{token}}` in the Bearer
@@ -735,18 +778,6 @@ export function collectSecretResolvedValues(
     out.push(variable.value);
   }
   return out;
-}
-
-/** Literal global replace of `needle` with `replacement` (no regex semantics). */
-function replaceAllLiteral(
-  haystack: string,
-  needle: string,
-  replacement: string
-): string {
-  if (needle.length === 0) return haystack;
-  // split/join is a literal, global, non-regex replace — safe for
-  // arbitrary secret bytes (no metacharacter interpretation).
-  return haystack.split(needle).join(replacement);
 }
 
 /** The sentinel a scrubbed secret value is replaced with. */

@@ -669,6 +669,7 @@
   "importPreview.warning.lossy.postman-dynamic-variable": "Dynamic variables (like $guid, $timestamp) are resolved by Postman at send time — they were kept literal.",
   "importPreview.warning.lossy.postman-graphql-body": "GraphQL body kept as raw text only.",
   "importPreview.warning.lossy.postman-formdata-file": "File / multipart upload parts are not imported.",
+  "importPreview.warning.lossy.postman-unsupported-method": "Unsupported HTTP methods were imported as GET.",
   "importPreview.warning.lossy.bruno-script-dropped": "Scripts and tests are dropped on import.",
   "importPreview.warning.lossy.bruno-settings-dropped": "Bruno timeout, redirect, and URL-encoding settings are not imported.",
   "importPreview.warning.lossy.val-town-secrets-stripped": "Live environment values in the export were stripped; only placeholder names were kept.",

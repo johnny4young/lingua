@@ -23,7 +23,10 @@ requests, and releases the temporary folder capability after every attempt.
 
 Lingua does not read Bruno `environments/` files or hidden files. It does not
 execute imported scripts, tests, or assertions; the preview warns when these
-are omitted. Unsupported auth helpers, multipart bodies, and request settings
+are omitted. Path variables (`url.variable` in Postman; `params:path` and
+OpenCollection `path` params in Bruno) are substituted into `:name` URL
+segments on import while keeping unresolved `{{variables}}` literal.
+Unsupported HTTP methods, auth helpers, multipart bodies, and request settings
 also remain explicit warnings rather than silently changing a request. Review
 unresolved variables and warnings before confirming.
 

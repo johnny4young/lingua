@@ -723,3 +723,164 @@ describe('httpUrlState', () => {
     expect(JSON.stringify(httpUrlState('{{token}}', 'http', vars))).not.toContain('shh');
   });
 });
+
+describe('send-time form body encoding and single-pass secret scrubbing', () => {
+  it('percent-encodes resolved variables in key=value form pairs including templated and bracket keys', () => {
+    const e = env([
+      { key: 'secret', value: 'a+b&c=d e%', secret: true },
+      { key: 'pre', value: 'a%2Bb', secret: false },
+      { key: 'k', value: 'user name', secret: false },
+      { key: 'v', value: 'x&y=z', secret: false },
+      { key: 'payload', value: 'grant_type=client_credentials&scope=read', secret: false },
+      { key: 'extra', value: 'b=2&c=3', secret: false },
+      { key: 'obj', value: '{"ok":true}', secret: false },
+    ]);
+
+    const pairReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/token',
+        body: {
+          kind: 'form',
+          content: 'client_secret={{secret}}&pre={{pre}}&missing={{missing}}',
+        },
+      }),
+      e
+    );
+    expect(pairReq.body?.content).toBe(
+      'client_secret=a%2Bb%26c%3Dd%20e%25&pre=a%252Bb&missing={{missing}}'
+    );
+
+    const templatedKeyReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/token',
+        body: {
+          kind: 'form',
+          content: '{{k}}={{v}}&client_secret={{secret}}',
+        },
+      }),
+      e
+    );
+    expect(templatedKeyReq.body?.content).toBe(
+      'user%20name=x%26y%3Dz&client_secret=a%2Bb%26c%3Dd%20e%25'
+    );
+
+    const mixedKeyReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/token',
+        body: {
+          kind: 'form',
+          content: 'a=1&{{k}}={{v}}&[0]={{v}}',
+        },
+      }),
+      e
+    );
+    expect(mixedKeyReq.body?.content).toBe('a=1&user%20name=x%26y%3Dz&[0]=x%26y%3Dz');
+
+    // Whole-fragment tokens and JSON templates stored as kind:'form' stay unencoded.
+    const wholeFragmentReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/token',
+        body: { kind: 'form', content: '{{payload}}' },
+      }),
+      e
+    );
+    expect(wholeFragmentReq.body?.content).toBe(
+      'grant_type=client_credentials&scope=read'
+    );
+
+    const trailingFragmentReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/token',
+        body: { kind: 'form', content: 'a=1&{{extra}}' },
+      }),
+      e
+    );
+    expect(trailingFragmentReq.body?.content).toBe('a=1&b=2&c=3');
+
+    const jsonAsFormReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/json',
+        body: { kind: 'form', content: '{"n": {{obj}}}' },
+      }),
+      e
+    );
+    expect(jsonAsFormReq.body?.content).toBe('{"n": {"ok":true}}');
+
+    // Non-form bodies are never percent-encoded.
+    const jsonReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/json',
+        body: { kind: 'json', content: '{"s":"{{secret}}"}' },
+      }),
+      e
+    );
+    expect(jsonReq.body?.content).toBe('{"s":"a+b&c=d e%"}');
+
+    const textReq = interpolateRequest(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/text',
+        body: { kind: 'text', content: 'client_secret={{secret}}' },
+      }),
+      e
+    );
+    expect(textReq.body?.content).toBe('client_secret=a+b&c=d e%');
+  });
+
+  it('encodes resolved non-secret values in maskSecretsForCapsule while keeping secret tokens literal', () => {
+    const e = env([
+      { key: 'client', value: 'a+b&c=d', secret: false },
+      { key: 'secret', value: 's+1&2', secret: true },
+    ]);
+    const masked = maskSecretsForCapsule(
+      req({
+        method: 'POST',
+        url: 'https://api.example.com/token',
+        body: { kind: 'form', content: 'client={{client}}&secret={{secret}}' },
+      }),
+      e
+    );
+    expect(masked.body?.content).toBe('client=a%2Bb%26c%3Dd&secret={{secret}}');
+  });
+
+  it('scrubs raw, percent-encoded, and plus-space-encoded secrets in one pass without leaking substrings or re-scanning <redacted>', () => {
+    const baseResponse = resp({
+      headers: [
+        { name: 'X-Echo-Raw', value: 'val=a b+c', redacted: false },
+        { name: 'X-Echo-Pct', value: 'val=a%20b%2Bc', redacted: false },
+        { name: 'X-Echo-Plus', value: 'val=a+b%2Bc', redacted: false },
+      ],
+      body: 'raw=a b+c pct=a%20b%2Bc plus=a+b%2Bc overlap=alice+1 and alice lt=<',
+      contentType: 'text/plain',
+      durationMs: 12,
+      sizeBytes: 64,
+      url: 'https://api.example.com?s=a%20b%2Bc',
+      finalUrl: 'https://api.example.com?s=a+b%2Bc',
+    });
+
+    const scrubbed = maskSecretValuesInResponse(baseResponse, [
+      'alice',
+      'alice+1',
+      'a b+c',
+      '<',
+    ]);
+
+    expect(scrubbed.headers[0]?.value).toBe('val=<redacted>');
+    expect(scrubbed.headers[1]?.value).toBe('val=<redacted>');
+    expect(scrubbed.headers[2]?.value).toBe('val=<redacted>');
+    expect(scrubbed.url).toBe('https://api.example.com?s=<redacted>');
+    expect(scrubbed.finalUrl).toBe('https://api.example.com?s=<redacted>');
+    // Longest match wins (`alice+1` scrubbed as one token, not `<redacted>+1`),
+    // and `<` does not corrupt previously emitted `<redacted>` sentinels.
+    expect(scrubbed.body).toBe(
+      'raw=<redacted> pct=<redacted> plus=<redacted> overlap=<redacted> and <redacted> lt=<redacted>'
+    );
+  });
+});
