@@ -212,9 +212,12 @@ Web omits the bridge and disables Rust Debug with desktop guidance.
 - **Step Over (F10)** — runs the current line and pauses on the next
   line in the same or shallower frame.
 - **Step Into (F11)** — pauses on the next yielded line anywhere,
-  including inside local synchronous JS / TS functions. Debug mode
-  promotes those local functions and awaits direct calls so entering
-  `llamar(i)` works without changing normal Run semantics.
+  including inside directly called local synchronous JS / TS functions.
+  Debug mode promotes a local function only when every reference to it is
+  a direct awaitable call, boxing return values so returned Promises keep
+  normal Run semantics. Functions passed as callbacks (such as `filter`,
+  `sort`, `map`, `reduce`), constructors (`new`), class methods, or static
+  blocks stay synchronous so Debug produces the same results as Run.
 - **Step Out (Shift+F11)** — runs until the current frame returns.
   The control is disabled while paused at top level because there is
   no active function frame to exit.
@@ -269,6 +272,12 @@ See [Execution timeline](./USAGE.md#execution-timeline) in USAGE.
 
 ## Current limitations
 
+- **Synchronous callbacks and constructors in JS / TS Debug** stay
+  synchronous to preserve Run/Debug result equivalence (for example
+  `Array.prototype.filter`, `sort`, `reduce`, `new`, class methods, and
+  `static {}` blocks). Breakpoints and logpoints placed inside those
+  bodies remain visible in the gutter and Breakpoints list with a notice
+  explaining they won't trigger during the run.
 - **Rust Debug is desktop-only** and requires local Rust plus `lldb-dap`. It
   debugs the current buffer as one temporary crate, not a complete Cargo
   workspace. Native watches may have side effects and only pause breakpoints

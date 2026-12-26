@@ -148,6 +148,8 @@ interface DebuggerSession {
   tabId: string;
   /** Wall-clock time the session attached, used for telemetry latency. */
   attachedAt: number;
+  /** JS/TS: user-source lines that stayed synchronous in this debug session. */
+  nonPromotedLines?: readonly number[];
 }
 
 export interface WatchExpression {
@@ -177,6 +179,8 @@ export interface DebuggerState {
   pauseVisits: Record<string, number>;
   /** Breakpoint pauses per `${tabId}:${line}` this session. */
   breakpointHits: Record<string, number>;
+  /** Transient per-tab breakpoint lines skipped because their function stayed sync; survives detach until the next Debug run. */
+  skippedSyncBreakpoints: Record<string, number[]>;
   /** Whether paused values show the value they replaced; session-only, on by default. */
   showPauseChanges: boolean;
 
@@ -201,6 +205,7 @@ export interface DebuggerState {
   attachSession: (session: DebuggerSession) => void;
   detachSession: () => void;
   setPausedFrame: (frame: PausedFrame | null) => void;
+  setSkippedSyncBreakpoints: (tabId: string, lines: number[]) => void;
 
   // Mutators — watches
   addWatch: (expression: string) => void;
@@ -218,12 +223,56 @@ export function comparablePreviousPause(state: DebuggerState): PauseSnapshot | n
   return showPauseChanges && previousPause && lastPause && previousPause.frame === lastPause.frame ? previousPause : null;
 }
 
+/**
+ * Enabled breakpoint lines in `tabId` that fall inside non-promoted sync bodies,
+ * combining the last Debug run's skipped lines with any live session's `nonPromotedLines`.
+ */
+export function skippedSyncBreakpointsForTab(
+  state: Pick<DebuggerState, 'breakpoints' | 'session' | 'skippedSyncBreakpoints'>,
+  tabId: string | null
+): number[] {
+  if (!tabId) return [];
+  const candidateLines = new Set<number>(state.skippedSyncBreakpoints[tabId] ?? []);
+  if (state.session?.tabId === tabId && state.session.nonPromotedLines) {
+    for (const line of state.session.nonPromotedLines) {
+      if (isPositiveLine(line)) candidateLines.add(line);
+    }
+  }
+  if (candidateLines.size === 0) return [];
+  const matched: number[] = [];
+  for (const bp of Object.values(state.breakpoints)) {
+    if (bp.tabId === tabId && bp.enabled && candidateLines.has(bp.line)) {
+      matched.push(bp.line);
+    }
+  }
+  return matched.sort((a, b) => a - b);
+}
+
 export function bpKey(tabId: string, line: number): string {
   return `${tabId}:${line}`;
 }
 
 function isPositiveLine(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value > 0;
+}
+
+function pruneSkippedSyncLines(
+  skipped: Record<string, number[]>,
+  removed: ReadonlyArray<{ tabId: string; line: number }>
+): Record<string, number[]> {
+  let next = skipped;
+  for (const { tabId, line } of removed) {
+    const existing = next[tabId];
+    if (!existing || !existing.includes(line)) continue;
+    if (next === skipped) next = { ...skipped };
+    const filtered = existing.filter((item) => item !== line);
+    if (filtered.length > 0) {
+      next[tabId] = filtered;
+    } else {
+      delete next[tabId];
+    }
+  }
+  return next;
 }
 
 function isBreakpointMode(value: unknown): value is BreakpointMode {
@@ -341,6 +390,7 @@ export const useDebuggerStore = create<DebuggerState>()(
       lastPause: null,
       pauseVisits: {},
       breakpointHits: {},
+      skippedSyncBreakpoints: {},
       showPauseChanges: true,
 
       toggleBreakpoint: (tabId, line) => {
@@ -356,14 +406,20 @@ export const useDebuggerStore = create<DebuggerState>()(
             return {
               breakpoints: next,
               breakpointOrder: state.breakpointOrder.filter((k) => k !== key),
+              skippedSyncBreakpoints: pruneSkippedSyncLines(state.skippedSyncBreakpoints, [{ tabId, line }]),
             };
           }
           // Add — enforce the global cap with FIFO eviction.
           const breakpoints = { ...state.breakpoints };
           const order = [...state.breakpointOrder];
+          const evicted: Array<{ tabId: string; line: number }> = [];
           while (order.length >= MAX_BREAKPOINTS_GLOBAL) {
             const oldest = order.shift();
-            if (oldest) delete breakpoints[oldest];
+            if (oldest) {
+              const bp = breakpoints[oldest];
+              if (bp) evicted.push({ tabId: bp.tabId, line: bp.line });
+              delete breakpoints[oldest];
+            }
           }
           breakpoints[key] = {
             tabId,
@@ -374,7 +430,11 @@ export const useDebuggerStore = create<DebuggerState>()(
             enabled: true,
           };
           order.push(key);
-          return { breakpoints, breakpointOrder: order };
+          return {
+            breakpoints,
+            breakpointOrder: order,
+            skippedSyncBreakpoints: pruneSkippedSyncLines(state.skippedSyncBreakpoints, evicted),
+          };
         });
       },
 
@@ -471,7 +531,7 @@ export const useDebuggerStore = create<DebuggerState>()(
 
       clearAllBreakpoints: (tabId) => {
         if (!tabId) {
-          set({ breakpoints: {}, breakpointOrder: [] });
+          set({ breakpoints: {}, breakpointOrder: [], skippedSyncBreakpoints: {} });
           return;
         }
         set((state) => {
@@ -484,10 +544,14 @@ export const useDebuggerStore = create<DebuggerState>()(
             }
             next[key] = bp;
           }
-          if (!changed) return state;
+          const hadSkipped = tabId in state.skippedSyncBreakpoints;
+          if (!changed && !hadSkipped) return state;
+          const nextSkipped = hadSkipped ? { ...state.skippedSyncBreakpoints } : state.skippedSyncBreakpoints;
+          if (hadSkipped) delete nextSkipped[tabId];
           return {
             breakpoints: next,
             breakpointOrder: state.breakpointOrder.filter((key) => key in next),
+            skippedSyncBreakpoints: nextSkipped,
           };
         });
       },
@@ -523,7 +587,54 @@ export const useDebuggerStore = create<DebuggerState>()(
       },
 
       detachSession: () => {
-        set({ session: null, ...EMPTY_SESSION_STATE });
+        set((state) => {
+          const session = state.session;
+          if (!session?.nonPromotedLines?.length) {
+            return { session: null, ...EMPTY_SESSION_STATE };
+          }
+          const nonPromotedSet = new Set(session.nonPromotedLines.filter(isPositiveLine));
+          const persisted = new Set<number>();
+          for (const bp of Object.values(state.breakpoints)) {
+            if (bp.tabId === session.tabId && nonPromotedSet.has(bp.line)) {
+              persisted.add(bp.line);
+            }
+          }
+          const normalized = [...persisted].sort((a, b) => a - b);
+          const nextSkipped = { ...state.skippedSyncBreakpoints };
+          if (normalized.length > 0) {
+            nextSkipped[session.tabId] = normalized;
+          } else {
+            delete nextSkipped[session.tabId];
+          }
+          return {
+            session: null,
+            ...EMPTY_SESSION_STATE,
+            skippedSyncBreakpoints: nextSkipped,
+          };
+        });
+      },
+
+      setSkippedSyncBreakpoints: (tabId, lines) => {
+        if (typeof tabId !== 'string' || tabId.length === 0) return;
+        const normalized = [...new Set(lines.filter(isPositiveLine))].sort((a, b) => a - b);
+        set((state) => {
+          const prev = state.skippedSyncBreakpoints[tabId];
+          if (normalized.length === 0) {
+            if (!prev) return state;
+            const next = { ...state.skippedSyncBreakpoints };
+            delete next[tabId];
+            return { skippedSyncBreakpoints: next };
+          }
+          if (prev && prev.length === normalized.length && prev.every((v, i) => v === normalized[i])) {
+            return state;
+          }
+          return {
+            skippedSyncBreakpoints: {
+              ...state.skippedSyncBreakpoints,
+              [tabId]: normalized,
+            },
+          };
+        });
       },
 
       setPausedFrame: (frame) => {

@@ -87,6 +87,9 @@ export class JavaScriptRunner implements LanguageRunner {
       : [];
     const debug = context?.debug === true && debuggerSettings;
     const record = context?.record === true && !debug;
+    if (debug && context?.tabId) {
+      debugStore.setSkippedSyncBreakpoints(context.tabId, []);
+    }
 
     // Loop protection is baseline (the runtime kill switch
     // against `while(true)` cannot be user-tunable on a code editor).
@@ -150,12 +153,21 @@ export class JavaScriptRunner implements LanguageRunner {
 
     let transformedCode = codeWithScopeCapture;
     let liveLoops: LiveLoopSpan[] | undefined;
+    let nonPromotedLines: number[] | undefined;
     if (debug) {
       try {
         const instrumented = instrumentForDebugger(codeWithAutoLog, {
           filename: context?.tabId ?? 'user-code.js',
         });
         transformedCode = instrumented.code;
+        nonPromotedLines = instrumented.nonPromotedLines;
+        if (context?.tabId) {
+          const nonPromotedSet = new Set(nonPromotedLines);
+          const skipped = tabBreakpoints
+            .filter((bp) => nonPromotedSet.has(bp.line))
+            .map((bp) => bp.line);
+          debugStore.setSkippedSyncBreakpoints(context.tabId, skipped);
+        }
         recordMap(instrumented.map);
       } catch {
         // Instrumentation failure should NOT block a run — fall back
@@ -194,6 +206,7 @@ export class JavaScriptRunner implements LanguageRunner {
       liveLoops,
       breakpoints: tabBreakpoints,
       watches: debug ? debugStore.watches.map(w => w.expression) : [],
+      nonPromotedLines,
       sourceMaps,
       sourceLineCount,
       sourceMappingEnabled,

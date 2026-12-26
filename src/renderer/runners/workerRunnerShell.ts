@@ -103,6 +103,8 @@ export interface WorkerRunSpec {
   liveLoops?: LiveLoopSpan[];
   breakpoints: ReadonlyArray<WorkerBreakpoint>;
   watches: string[];
+  /** JS/TS: user-source lines inside non-promoted sync bodies for this Debug run. */
+  nonPromotedLines?: number[];
   /** Character-accurate maps, newest transform first. */
   sourceMaps?: string[];
   sourceLineCount?: number;
@@ -511,6 +513,7 @@ export class WorkerRunnerShell {
           runtime: 'js',
           tabId: context.tabId,
           attachedAt: Date.now(),
+          ...(spec.nonPromotedLines ? { nonPromotedLines: spec.nonPromotedLines } : {}),
         });
         setActiveDebugWorker(worker);
         // `language: 'js'` is correct for both runners: the runtime adapter is

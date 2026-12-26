@@ -3,6 +3,7 @@ import {
   DEBUGGER_STORAGE_KEY,
   MAX_BREAKPOINTS_GLOBAL,
   MAX_WATCHES,
+  skippedSyncBreakpointsForTab,
   useDebuggerStore,
 } from '@/stores/debuggerStore';
 
@@ -18,6 +19,7 @@ beforeEach(() => {
       lastPause: null,
       pauseVisits: {},
       breakpointHits: {},
+      skippedSyncBreakpoints: {},
       showPauseChanges: true,
     },
     false
@@ -312,5 +314,76 @@ describe('debuggerStore ', () => {
     store.detachSession();
     expect(useDebuggerStore.getState().pauseVisits).toEqual({});
     expect(useDebuggerStore.getState().breakpointHits).toEqual({});
+  });
+
+  it('keeps skippedSyncBreakpoints transient, survives detachSession, merges live session nonPromotedLines, and survives disable/re-enable', () => {
+    const store = useDebuggerStore.getState();
+    store.toggleBreakpoint('tab-1', 2);
+    store.setSkippedSyncBreakpoints('tab-1', [2]);
+    store.attachSession({ runtime: 'js', tabId: 'tab-1', attachedAt: 1, nonPromotedLines: [2, 4] });
+    // Breakpoint added mid-session on a non-promoted sync line appears live and survives detach.
+    store.toggleBreakpoint('tab-1', 4);
+
+    expect(skippedSyncBreakpointsForTab(useDebuggerStore.getState(), 'tab-1')).toEqual([2, 4]);
+
+    // Persisted localStorage payload must not include skippedSyncBreakpoints.
+    const raw = localStorage.getItem(DEBUGGER_STORAGE_KEY);
+    expect(raw).toBeTruthy();
+    expect(JSON.parse(raw!).state.skippedSyncBreakpoints).toBeUndefined();
+
+    // Detaching clears the live session but persists both run-start and mid-session skipped lines.
+    store.detachSession();
+    expect(skippedSyncBreakpointsForTab(useDebuggerStore.getState(), 'tab-1')).toEqual([2, 4]);
+
+    // Disabling hides the notice; re-enabling restores it without re-running.
+    store.setBreakpointEnabled('tab-1', 2, false);
+    expect(skippedSyncBreakpointsForTab(useDebuggerStore.getState(), 'tab-1')).toEqual([4]);
+    store.setBreakpointEnabled('tab-1', 2, true);
+    expect(skippedSyncBreakpointsForTab(useDebuggerStore.getState(), 'tab-1')).toEqual([2, 4]);
+
+    // Clearing all breakpoints on a tab drops its skipped lines without touching other tabs.
+    store.toggleBreakpoint('tab-2', 3);
+    store.setSkippedSyncBreakpoints('tab-2', [3]);
+    store.clearAllBreakpoints('tab-1');
+    store.toggleBreakpoint('tab-1', 2);
+    expect(skippedSyncBreakpointsForTab(useDebuggerStore.getState(), 'tab-1')).toEqual([]);
+    expect(skippedSyncBreakpointsForTab(useDebuggerStore.getState(), 'tab-2')).toEqual([3]);
+
+    // Clearing at the start of a new Debug run removes the stale notice.
+    store.setSkippedSyncBreakpoints('tab-2', []);
+    expect(skippedSyncBreakpointsForTab(useDebuggerStore.getState(), 'tab-2')).toEqual([]);
+  });
+
+  it('prunes skippedSyncBreakpoints on single toggleBreakpoint removal, FIFO eviction, and detachSession', () => {
+    const store = useDebuggerStore.getState();
+
+    // Removing a single breakpoint prunes its skippedSyncBreakpoints entry so re-adding does not resurrect it.
+    store.toggleBreakpoint('tab-1', 2);
+    store.toggleBreakpoint('tab-1', 5);
+    store.setSkippedSyncBreakpoints('tab-1', [2, 5]);
+    store.toggleBreakpoint('tab-1', 2);
+    expect(useDebuggerStore.getState().skippedSyncBreakpoints['tab-1']).toEqual([5]);
+    store.toggleBreakpoint('tab-1', 2);
+    expect(skippedSyncBreakpointsForTab(useDebuggerStore.getState(), 'tab-1')).toEqual([5]);
+
+    // Removing a skipped breakpoint mid-session must not re-persist it on detachSession.
+    store.attachSession({ runtime: 'js', tabId: 'tab-1', attachedAt: 1, nonPromotedLines: [2, 5] });
+    store.toggleBreakpoint('tab-1', 5);
+    store.detachSession();
+    expect(useDebuggerStore.getState().skippedSyncBreakpoints['tab-1']).toEqual([2]);
+    store.toggleBreakpoint('tab-1', 5);
+    expect(skippedSyncBreakpointsForTab(useDebuggerStore.getState(), 'tab-1')).toEqual([2]);
+
+    // FIFO eviction prunes the evicted breakpoint from skippedSyncBreakpoints.
+    store.clearAllBreakpoints();
+    store.toggleBreakpoint('tab-evict', 1);
+    store.setSkippedSyncBreakpoints('tab-evict', [1]);
+    for (let i = 1; i <= MAX_BREAKPOINTS_GLOBAL; i += 1) {
+      store.toggleBreakpoint('tab-other', i);
+    }
+    expect(useDebuggerStore.getState().breakpoints['tab-evict:1']).toBeUndefined();
+    expect(useDebuggerStore.getState().skippedSyncBreakpoints['tab-evict']).toBeUndefined();
+    store.toggleBreakpoint('tab-evict', 1);
+    expect(skippedSyncBreakpointsForTab(useDebuggerStore.getState(), 'tab-evict')).toEqual([]);
   });
 });

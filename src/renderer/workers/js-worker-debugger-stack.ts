@@ -7,7 +7,7 @@ import { noteJsWorkerDebugLine, reachJsWorkerDebugLines } from './js-worker-debu
 
 /** The frame a token names while its call runs; the top level otherwise, as for the reach call's 1. */
 export function jsWorkerDebugFrame(session: JsWorkerDebuggerSession, token: unknown): JsWorkerDebuggerFrame {
-  return (typeof token === 'object' && token !== null && session.frames.get(token)) || session.root;
+  return (typeof token === 'object' && token !== null && wmGet(session.frames, token)) || session.root;
 }
 
 /** Whether the armed step pauses on a statement of `frame`: any for into, the stepped frame or a caller of it for over, only a caller for out. */
@@ -31,19 +31,26 @@ export function holdJsWorkerPause(session: JsWorkerDebuggerSession, pause: () =>
   return run;
 }
 
+const { create: createNullProto, freeze } = Object;
+const wmGet = Function.prototype.call.bind(WeakMap.prototype.get) as <V>(m: WeakMap<object, V>, k: object) => V | undefined;
+const wmSet = Function.prototype.call.bind(WeakMap.prototype.set) as <V>(m: WeakMap<object, V>, k: object, v: V) => WeakMap<object, V>;
+const wmDel = Function.prototype.call.bind(WeakMap.prototype.delete) as (m: WeakMap<object, unknown>, k: object) => boolean;
+// Frozen null-prototype WeakMap tokens stay non-thenable and immune to WeakMap.prototype monkey-patching.
+const debugBoxes = new WeakMap<object, unknown>();
+
 function pushJsWorkerDebugFrame(session: JsWorkerDebuggerSession, functionName: string, line: number): object {
   const caller = session.active;
   const calls = (caller.calls ??= new Map());
   const callIndex = (calls.get(functionName) ?? 0) + 1;
   calls.set(functionName, callIndex);
   const frame: JsWorkerDebuggerFrame = { functionName, declarationLine: line, line, callIndex, parent: caller };
-  const token = Object.freeze({});
-  session.frames.set(token, frame);
+  const token = freeze(createNullProto(null) as object);
+  wmSet(session.frames, token, frame);
   session.active = frame;
   return token;
 }
 
-/** The helpers the debug instrumentation calls besides the yield: enter, leave, reach and resume a frame. */
+/** The helpers the debug instrumentation calls besides the yield: enter, leave, reach, resume, and return boxing. */
 export function createJsWorkerDebugHelpers(session: JsWorkerDebuggerSession) {
   return {
     frame: (functionName: string, line: number) => pushJsWorkerDebugFrame(session, functionName, line),
@@ -52,7 +59,7 @@ export function createJsWorkerDebugHelpers(session: JsWorkerDebuggerSession) {
       const frame = jsWorkerDebugFrame(session, token);
       if (frame === session.root) return;
       frame.returned = true;
-      session.frames.delete(token as object);
+      wmDel(session.frames, token as object);
       if (session.active === frame) session.active = frame.parent ?? session.root;
     },
     // `owner`: 0 for a body without a frame, 1 for the top level, else the body's frame token.
@@ -66,5 +73,7 @@ export function createJsWorkerDebugHelpers(session: JsWorkerDebuggerSession) {
       if (session.enabled) session.active = jsWorkerDebugFrame(session, token);
       return value;
     },
+    box: (value: unknown) => { const token = freeze(createNullProto(null) as object); wmSet(debugBoxes, token, value); return token; },
+    unbox: (boxed: unknown) => (typeof boxed === 'object' && boxed !== null ? wmGet(debugBoxes, boxed) : undefined),
   };
 }
