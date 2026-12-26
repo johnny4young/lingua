@@ -45,15 +45,31 @@ function fakeEditor() {
 }
 
 const label = (line: number, modes: boolean) => `line ${line} ${modes ? 'modes' : 'pause only'}`;
+const skippedLabel = (line: number) => `line ${line} skipped sync`;
 
 function mount(language: 'javascript' | 'python') {
   const fake = fakeEditor();
-  renderHook(() => useBreakpointGutter(fake.editor, fake.monaco, { activeTabId: 't1', language, toggleAriaLabel: label }));
+  renderHook(() =>
+    useBreakpointGutter(fake.editor, fake.monaco, {
+      activeTabId: 't1',
+      language,
+      toggleAriaLabel: label,
+      skippedSyncLabel: skippedLabel,
+    })
+  );
   return fake;
 }
 
 beforeEach(() => {
-  useDebuggerStore.setState({ breakpoints: {}, breakpointOrder: [], pausedFrame: null, previousPause: null, lastPause: null, session: null });
+  useDebuggerStore.setState({
+    breakpoints: {},
+    breakpointOrder: [],
+    pausedFrame: null,
+    previousPause: null,
+    lastPause: null,
+    session: null,
+    skippedSyncBreakpoints: {},
+  });
   Object.defineProperty(window, 'lingua', { configurable: true, value: { platform: 'darwin' } });
 });
 
@@ -104,5 +120,20 @@ describe('breakpoint gutter', () => {
     act(() => useDebuggerStore.getState().setPausedFrame(null));
     frame(4, { arr: '[3, 6]', pivot: '10' });
     expect(gutter.latest().some((decoration) => decoration.options.after)).toBe(false);
+  });
+
+  it('uses skippedSyncLabel for enabled skipped breakpoints and standard hover for disabled ones', () => {
+    const gutter = mount('javascript');
+    act(() => {
+      useDebuggerStore.getState().toggleBreakpoint('t1', 2);
+      useDebuggerStore.getState().toggleBreakpoint('t1', 4);
+      useDebuggerStore.getState().setBreakpointEnabled('t1', 4, false);
+      useDebuggerStore.getState().setSkippedSyncBreakpoints('t1', [2, 4]);
+    });
+    const byLine = new Map(
+      gutter.latest().map((decoration) => [decoration.range.startLineNumber, decoration.options.glyphMarginHoverMessage])
+    );
+    expect(byLine.get(2)).toEqual({ value: 'line 2 skipped sync' });
+    expect(byLine.get(4)).toEqual({ value: 'line 4 modes' });
   });
 });

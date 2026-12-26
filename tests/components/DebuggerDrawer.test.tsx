@@ -30,6 +30,7 @@ describe('DebuggerDrawer', () => {
         lastPause: null,
         pauseVisits: {},
         breakpointHits: {},
+        skippedSyncBreakpoints: {},
         showPauseChanges: true,
       },
       false
@@ -410,5 +411,46 @@ describe('DebuggerDrawer', () => {
     });
     render(<DebuggerDrawer activeTabId="tab-1" activeLanguage="javascript" />);
     expect(screen.getByTestId('debugger-callstack-narrow').textContent).toContain('llamar');
+  });
+
+  it('shows skipped-sync banner and per-row badge (including logpoints) in EN and ES after detach and hides when disabled or removed', async () => {
+    const store = useDebuggerStore.getState();
+    store.toggleBreakpoint('tab-1', 2);
+    store.setBreakpointMode('tab-1', 2, 'logpoint');
+    store.setBreakpointLogMessage('tab-1', 2, 'u={u}');
+    store.setSkippedSyncBreakpoints('tab-1', [2]);
+    store.detachSession();
+
+    const { rerender } = render(<DebuggerDrawer activeTabId="tab-1" activeLanguage="javascript" />);
+    expect(screen.getByTestId('debugger-skipped-sync-notice').textContent).toContain(
+      "Breakpoint on line 2 is inside a synchronous function and won't trigger to preserve results."
+    );
+    expect(screen.getByTestId('debugger-breakpoint-skipped-2').textContent).toBe("won't trigger");
+    expect(screen.getByTestId('debugger-breakpoint-skipped-2').dataset.skippedSync).toBe('true');
+
+    await act(async () => {
+      await i18next.changeLanguage('es');
+    });
+    rerender(<DebuggerDrawer activeTabId="tab-1" activeLanguage="javascript" />);
+    expect(screen.getByTestId('debugger-skipped-sync-notice').textContent).toContain(
+      'El punto de interrupción en la línea 2 está en una función sincrónica y no se activa para preservar el resultado.'
+    );
+    expect(screen.getByTestId('debugger-breakpoint-skipped-2').textContent).toBe('no se activa');
+
+    act(() => {
+      useDebuggerStore.getState().setBreakpointEnabled('tab-1', 2, false);
+    });
+    expect(screen.queryByTestId('debugger-skipped-sync-notice')).toBeNull();
+    expect(screen.queryByTestId('debugger-breakpoint-skipped-2')).toBeNull();
+
+    act(() => {
+      useDebuggerStore.getState().setBreakpointEnabled('tab-1', 2, true);
+    });
+    expect(screen.getByTestId('debugger-skipped-sync-notice')).toBeTruthy();
+
+    act(() => {
+      useDebuggerStore.getState().toggleBreakpoint('tab-1', 2);
+    });
+    expect(screen.queryByTestId('debugger-skipped-sync-notice')).toBeNull();
   });
 });

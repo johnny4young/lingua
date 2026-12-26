@@ -60,9 +60,9 @@ describe('instrumentForDebugger ', () => {
     );
     expect(result.instrumentedLines).toEqual([2, 4, 5]);
     expect(result.code).toContain('async function add');
-    // Each awaited call resumes in the frame that made it.
-    expect(result.code).toContain('const x = __lingua_dbg_at(await add(1, 2), 1);');
-    expect(result.code).toContain('__lingua_dbg_at(await add(3, 4), 1);');
+    // Each awaited call resumes in the frame that made it and unboxes the promoted return.
+    expect(result.code).toContain('const x = __lingua_dbg_unbox(__lingua_dbg_at(await add(1, 2), 1));');
+    expect(result.code).toContain('__lingua_dbg_unbox(__lingua_dbg_at(await add(3, 4), 1));');
     expect(result.code).toContain('__lingua_dbg_yield(4');
     expect(result.code).toContain('__lingua_dbg_yield(5');
     expect(result.code).not.toContain('await await __lingua_dbg_yield');
@@ -92,7 +92,7 @@ describe('instrumentForDebugger ', () => {
     const result = instrumentForDebugger(
       ['async function job(ms) {', '  const v = helper(await wait(ms)) + 1;', '  return v;', '}', 'function helper(x) {', '  return x;', '}', 'const run = async (x) => await job(x);', 'await job(1);'].join('\n')
     );
-    expect(result.code).toContain('__lingua_dbg_at(await helper(__lingua_dbg_at(await wait(ms), __lingua_dbg_f)), __lingua_dbg_f) + 1;');
+    expect(result.code).toContain('__lingua_dbg_unbox(__lingua_dbg_at(await helper(__lingua_dbg_at(await wait(ms), __lingua_dbg_f)), __lingua_dbg_f)) + 1;');
     expect(result.code).toContain('const run = async (x) => await job(x);');
     expect(result.code).toContain('__lingua_dbg_at(await job(1), 1);');
   });
@@ -269,6 +269,85 @@ describe('instrumentForDebugger ', () => {
       const js = `  const a = 1;\n  const b = 2;\n`;
       const result = instrumentForDebugger(js, { inputMap: indentedMap });
       expect(result.instrumentedLines).toEqual([3, 4]);
+    });
+
+    it('translates nonPromotedLines through inputMap', () => {
+      const js = [
+        'function isExpired(u) {',
+        '  return u.expired;',
+        '}',
+        '[].filter(isExpired);',
+      ].join('\n');
+      const result = instrumentForDebugger(js, { inputMap: SHIFT_MAP_BY_ONE });
+      expect(result.nonPromotedLines).toContain(3);
+    });
+  });
+
+  describe('safe async promotion and nonPromotedLines', () => {
+    it('does not promote functions passed as callbacks, constructors, exports, reassigned, tagged templates, optional calls, eval-scoped, or block-level FunctionDeclarations', () => {
+      const cases = [
+        ['function isExpired(u) {\n  return u.expired;\n}\n[].filter(isExpired);\n', 'isExpired'],
+        ['function Point(x) {\n  this.x = x;\n}\nnew Point(1);\n', 'Point'],
+        ['export function pub(x) {\n  return x;\n}\npub(1);\n', 'pub'],
+        ['function exp(x) {\n  return x;\n}\nexport { exp };\nexp(1);\n', 'exp'],
+        ['let fn = function (x) {\n  return x;\n};\nfn = (x) => x;\nfn(1);\n', 'function (x)'],
+        ['function tag(s) {\n  return s[0];\n}\ntag`hi`;\n', 'tag'],
+        ['function opt(x) {\n  return x;\n}\nopt?.(1);\n', 'opt'],
+        ['function secret(x) {\n  return x;\n}\neval("secret");\nsecret(1);\n', 'secret'],
+        ['if (true) {\n  function blockFn(x) {\n    return x;\n  }\n}\nblockFn(1);\n', 'blockFn'],
+      ] as const;
+      for (const [source] of cases) {
+        const result = instrumentForDebugger(source);
+        expect(result.code).not.toContain('async function');
+        expect(result.code).not.toContain('async (');
+      }
+    });
+
+    it('promotes direct, recursive, and mutually recursive local sync functions and boxes their returns', () => {
+      const source = [
+        'function isEven(n) {',
+        '  if (n === 0) return true',
+        '  else return isOdd(n - 1)',
+        '}',
+        'function isOdd(n) {',
+        '  if (n === 0) return false',
+        '  return (n, isEven(n - 1))',
+        '}',
+        'const res = isEven(4);',
+      ].join('\n');
+      const result = instrumentForDebugger(source);
+      expect(result.code).toContain('async function isEven');
+      expect(result.code).toContain('async function isOdd');
+      expect(result.code).toContain('__lingua_dbg_box(true)');
+      expect(result.code).toContain('__lingua_dbg_box((n, __lingua_dbg_unbox(__lingua_dbg_at(await isEven(n - 1), __lingua_dbg_f))))');
+      expect(result.code).toContain('__lingua_dbg_unbox(__lingua_dbg_at(await isEven(4), 1))');
+      expect(result.nonPromotedLines).toEqual([]);
+    });
+
+    it('reports nonPromotedLines for sync callbacks, StaticBlock, and unbraced else statements while excluding nested async lines', () => {
+      const source = [
+        'function isExpired(u) {',
+        '  if (u.a) return true;',
+        '  else return false;',
+        '}',
+        '[].filter(isExpired);',
+        'class C {',
+        '  static {',
+        '    const s = 1;',
+        '  }',
+        '}',
+        'function outer() {',
+        '  const nested = async () => {',
+        '    return 1;',
+        '  };',
+        '  return nested;',
+        '}',
+        '[].map(outer);',
+      ].join('\n');
+      const result = instrumentForDebugger(source);
+      expect(result.nonPromotedLines).toEqual(expect.arrayContaining([2, 3, 8, 12, 15]));
+      expect(result.nonPromotedLines).not.toContain(13);
+      expect(result.instrumentedLines).toContain(13);
     });
   });
 });

@@ -249,6 +249,17 @@ remain JS/TS-only until a separate native-expression policy is accepted.
   editor/results area. The same refinement promotes local JS/TS
   functions during Debug so Step Into can enter normal functions
   while Run remains byte-for-byte normal execution.
+- **Safe-only async promotion shipped 2026-12-26.** Local JS/TS functions are
+  promoted to `async` only when lexical scope and fixed-point analysis prove
+  every reference is a direct, non-optional call from an awaitable or promoted
+  context (never callbacks, constructors, exports, reassigned/redeclared
+  bindings, tagged templates, `eval`-poisoned scopes, or block-level
+  `FunctionDeclaration`s). Promoted sync functions box explicit return values
+  with a private non-thenable wrapper and unbox at awaited call sites so
+  returned Promises, `Promise.race`/`Promise.all` concurrency, and rejections
+  match Run. Breakpoints and logpoints inside non-promoted synchronous bodies
+  stay visible and surface a Debugger notice and gutter hover instead of
+  silently altering results.
 - **Bounded expressions shipped 2026-08-01.** Watches evaluate at every pause,
   conditional breakpoints skip only when their safe expression is false, and
   logpoints interpolate safe placeholders without pausing. The implementation

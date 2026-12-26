@@ -11,6 +11,7 @@ vi.mock('esbuild-wasm', () => ({
 }));
 
 import { TypeScriptRunner } from '@/runners/typescript';
+import { useDebuggerStore } from '@/stores/debuggerStore';
 
 describe('TypeScriptRunner', () => {
   it('should have correct metadata', () => {
@@ -618,5 +619,19 @@ describe('TypeScriptRunner', () => {
         configurable: true,
       });
     }
+  });
+
+  it('clears stale skippedSyncBreakpoints when a TS Debug run fails transpilation', async () => {
+    const esbuild = await import('esbuild-wasm');
+    vi.mocked(esbuild.transform).mockRejectedValueOnce(new Error('Expected ";"'));
+    useDebuggerStore.getState().setSkippedSyncBreakpoints('ts-tab', [2]);
+    expect(useDebuggerStore.getState().skippedSyncBreakpoints['ts-tab']).toEqual([2]);
+
+    const runner = new TypeScriptRunner();
+    await runner.init();
+    const res = await runner.execute('const x: = 1;', { debug: true, tabId: 'ts-tab' });
+
+    expect(res.kind).toBe('error');
+    expect(useDebuggerStore.getState().skippedSyncBreakpoints['ts-tab']).toBeUndefined();
   });
 });

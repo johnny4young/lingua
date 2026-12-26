@@ -277,6 +277,7 @@ export function CodeEditor() {
     activeTabId: activeTab?.id ?? null,
     language: activeTab?.language,
     toggleAriaLabel: (line, modes) => t(modes ? 'debugger.gutter.toggleModes' : 'debugger.gutter.togglePauseOnly', { line }),
+    skippedSyncLabel: (line) => t('debugger.gutter.skippedSync', { line }),
   });
   // Listen for editor.highlightLine commands
   // emitted by `<OutputLineBadge>` on hover, apply the

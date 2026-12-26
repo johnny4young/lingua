@@ -43,7 +43,12 @@ function pushJsWorkerDebugFrame(session: JsWorkerDebuggerSession, functionName: 
   return token;
 }
 
-/** The helpers the debug instrumentation calls besides the yield: enter, leave, reach and resume a frame. */
+// Non-thenable wrapper tag so promoted sync functions return Promises without implicit awaiting.
+const DEBUG_BOX_TAG = Symbol('lingua-dbg-box');
+const isDebugBox = (boxed: unknown): boxed is { [DEBUG_BOX_TAG]: true; value: unknown } =>
+  typeof boxed === 'object' && boxed !== null && DEBUG_BOX_TAG in boxed;
+
+/** The helpers the debug instrumentation calls besides the yield: enter, leave, reach, resume, and return boxing. */
 export function createJsWorkerDebugHelpers(session: JsWorkerDebuggerSession) {
   return {
     frame: (functionName: string, line: number) => pushJsWorkerDebugFrame(session, functionName, line),
@@ -66,5 +71,7 @@ export function createJsWorkerDebugHelpers(session: JsWorkerDebuggerSession) {
       if (session.enabled) session.active = jsWorkerDebugFrame(session, token);
       return value;
     },
+    box: <T>(value: T) => ({ [DEBUG_BOX_TAG]: true as const, value }),
+    unbox: (boxed: unknown) => (isDebugBox(boxed) ? boxed.value : undefined),
   };
 }

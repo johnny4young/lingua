@@ -155,6 +155,9 @@ export class TypeScriptRunner implements LanguageRunner {
       : [];
     const debug = context?.debug === true;
     const record = context?.record === true && !debug;
+    if (debug && context?.tabId) {
+      debugStore.setSkippedSyncBreakpoints(context.tabId, []);
+    }
 
     const sourceLineCount = code.split('\n').length;
     const { maxLoopIterations } = settings;
@@ -252,6 +255,7 @@ export class TypeScriptRunner implements LanguageRunner {
 
     let instrumented = jsWithScopeCapture;
     let liveLoops: LiveLoopSpan[] | undefined;
+    let nonPromotedLines: number[] | undefined;
     if (debug) {
       try {
         const result = instrumentForDebugger(js, {
@@ -259,6 +263,14 @@ export class TypeScriptRunner implements LanguageRunner {
           inputMap: tsMap,
         });
         instrumented = result.code;
+        nonPromotedLines = result.nonPromotedLines;
+        if (context?.tabId) {
+          const nonPromotedSet = new Set(nonPromotedLines);
+          const skipped = tabBreakpoints
+            .filter((bp) => nonPromotedSet.has(bp.line))
+            .map((bp) => bp.line);
+          debugStore.setSkippedSyncBreakpoints(context.tabId, skipped);
+        }
         recordMap(result.map);
       } catch {
         instrumented = js;
@@ -292,6 +304,7 @@ export class TypeScriptRunner implements LanguageRunner {
       liveLoops,
       breakpoints: tabBreakpoints,
       watches: debug ? debugStore.watches.map(w => w.expression) : [],
+      nonPromotedLines,
       sourceMaps,
       sourceLineCount,
       sourceMappingEnabled,

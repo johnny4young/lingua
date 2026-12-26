@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Circle, CircleMinus, Diamond, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import '../../i18n/debuggerCatalog';
@@ -6,6 +6,7 @@ import {
   bpKey,
   MAX_BREAKPOINT_CONDITION_LENGTH,
   MAX_LOGPOINT_MESSAGE_LENGTH,
+  skippedSyncBreakpointsForTab,
   useDebuggerStore,
   type BreakpointMode,
 } from '../../stores/debuggerStore';
@@ -37,7 +38,13 @@ export function DebuggerBreakpointList({
         .filter(breakpoint => breakpoint.tabId === activeTabId)
         .sort((left, right) => left.line - right.line)
     : [];
-  const sessionOnTab = useDebuggerStore(state => state.session?.tabId === activeTabId && activeTabId !== null);
+  const session = useDebuggerStore(state => state.session);
+  const skippedSyncBreakpoints = useDebuggerStore(state => state.skippedSyncBreakpoints);
+  const sessionOnTab = session?.tabId === activeTabId && activeTabId !== null;
+  const skippedSyncSet = useMemo(
+    () => new Set(skippedSyncBreakpointsForTab({ breakpoints: allBreakpoints, session, skippedSyncBreakpoints }, activeTabId)),
+    [allBreakpoints, session, skippedSyncBreakpoints, activeTabId]
+  );
   const hits = useDebuggerStore(state => state.breakpointHits);
   const setBreakpointEnabled = useDebuggerStore(state => state.setBreakpointEnabled);
   const setBreakpointMode = useDebuggerStore(state => state.setBreakpointMode);
@@ -99,9 +106,10 @@ export function DebuggerBreakpointList({
                 : mode === 'logpoint' && breakpoint.logMessage.trim()
                   ? t('debugger.breakpoints.logSummary', { message: breakpoint.logMessage.trim() })
                   : t(`debugger.breakpoints.mode.${mode}`);
+            const isSkippedSync = breakpoint.enabled && skippedSyncSet.has(line);
             // Logpoint lines can also print on their own, so their count would not be honest.
             const count =
-              !sessionOnTab || mode === 'logpoint' || !breakpoint.enabled
+              isSkippedSync || !sessionOnTab || mode === 'logpoint' || !breakpoint.enabled
                 ? null
                 : hitCount > 0
                   ? t('debugger.breakpoints.hits', { count: hitCount })
@@ -137,7 +145,16 @@ export function DebuggerBreakpointList({
                   >
                     {summary}
                   </button>
-                  {count ? (
+                  {isSkippedSync ? (
+                    <span
+                      className="debugger-breakpoint-skipped"
+                      data-skipped-sync="true"
+                      data-testid={`debugger-breakpoint-skipped-${line}`}
+                      title={t('debugger.breakpoints.skippedSyncHint')}
+                    >
+                      {t('debugger.breakpoints.skippedSyncBadge')}
+                    </span>
+                  ) : count ? (
                     <span className="debugger-breakpoint-count" data-hit={hitCount > 0 || undefined} data-testid={`debugger-breakpoint-count-${line}`}>
                       {count}
                     </span>

@@ -2,18 +2,14 @@ import { Parser } from 'acorn';
 import MagicString from 'magic-string';
 import { LEAST_UPPER_BOUND, TraceMap, originalPositionFor } from '@jridgewell/trace-mapping';
 import type { UnassignedBinding } from '../../shared/scopeSnapshot';
-import { forEachPatternName } from './instrumentAst';
+import { forEachPatternName, isFunction, MAX_NESTING } from './instrumentAst';
+import { analyzeDebugPromotion, type AwaitableDebugTargets } from './debuggerPromotion';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // Acorn's exported types are loose; we cast to a structural shape per
 // node type as we walk. This is the same pattern Vite plugins use.
 type AcornAst = any;
 type AcornNode = any;
-
-interface AwaitableDebugTargets {
-  names: Set<string>;
-  nodes: WeakSet<AcornNode>;
-}
 
 /**
  * Source instrumentation for the JS/TS debugger.
@@ -113,6 +109,12 @@ export interface InstrumentResult {
    * about.
    */
   instrumentedLines: number[];
+  /**
+   * User-source lines inside synchronous function bodies or class static
+   * blocks that stayed non-awaitable to preserve execution semantics, minus
+   * any line that also has an instrumented yield.
+   */
+  nonPromotedLines: number[];
 }
 
 export interface InstrumentOptions {
@@ -145,6 +147,8 @@ export interface InstrumentOptions {
 const DEFAULT_HELPER_NAME = '__lingua_dbg_yield';
 const REACH_HELPER_NAME = '__lingua_dbg_reach';
 const RESUME_HELPER_NAME = '__lingua_dbg_at';
+const BOX_HELPER_NAME = '__lingua_dbg_box';
+const UNBOX_HELPER_NAME = '__lingua_dbg_unbox';
 /** Each invocation's frame, passed to its yields, reaches and pop, so interleaved async calls never share one. */
 const FRAME_TOKEN = '__lingua_dbg_f';
 
@@ -240,6 +244,8 @@ export function collectLocalIdentifiers(node: AcornNode, extraScopes: readonly A
     '__lingua_dbg_pop',
     REACH_HELPER_NAME,
     RESUME_HELPER_NAME,
+    BOX_HELPER_NAME,
+    UNBOX_HELPER_NAME,
     '__lingua_dbg_locals',
     'arguments',
   ]);
@@ -378,62 +384,13 @@ function collectAssignmentIdentifiers(
   }
 }
 
-function collectAwaitableDebugTargets(ast: AcornNode): AwaitableDebugTargets {
-  const names = new Set<string>();
-  const nodes = new WeakSet<AcornNode>();
-
-  const visit = (node: AcornNode): void => {
-    if (!isAcornNode(node)) return;
-
-    if (node.type === 'FunctionDeclaration') {
-      const id = (node as { id?: { name?: string } | null }).id;
-      if (id?.name && canPromoteFunctionForDebug(node)) {
-        names.add(id.name);
-        nodes.add(node);
-      }
-    }
-
-    if (node.type === 'VariableDeclarator') {
-      const id = (node as { id?: AcornNode }).id;
-      const init = (node as { init?: AcornNode | null }).init;
-      if (id?.type === 'Identifier' && isFunctionLike(init) && canPromoteFunctionForDebug(init)) {
-        names.add((id as { name: string }).name);
-        nodes.add(init);
-      }
-    }
-
-    for (const key of Object.keys(node)) {
-      if (key === 'type' || key === 'start' || key === 'end' || key === 'loc') continue;
-      const value = (node as unknown as Record<string, unknown>)[key];
-      if (Array.isArray(value)) {
-        for (const item of value) {
-          if (isAcornNode(item)) visit(item as AcornNode);
-        }
-      } else if (isAcornNode(value)) {
-        visit(value as AcornNode);
-      }
-    }
-  };
-
-  visit(ast);
-  return { names, nodes };
-}
-
-function canPromoteFunctionForDebug(node: AcornNode): boolean {
-  if (!isFunctionLike(node)) return false;
-  if (node.type === 'MethodDefinition') return false;
-  if ((node as { generator?: boolean }).generator === true) return false;
-  const body = (node as { body?: AcornNode }).body;
-  return !body || body.type === 'BlockStatement';
-}
-
 function markAwaitableDebugFunctions(
   ast: AcornNode,
   ms: MagicString,
   targets: AwaitableDebugTargets
 ): void {
-  const visit = (node: AcornNode): void => {
-    if (!isAcornNode(node)) return;
+  const visit = (node: AcornNode, depth: number): void => {
+    if (!isAcornNode(node) || depth > MAX_NESTING) return;
     if (
       targets.nodes.has(node) &&
       (node as { async?: boolean }).async !== true &&
@@ -447,80 +404,114 @@ function markAwaitableDebugFunctions(
       const value = (node as unknown as Record<string, unknown>)[key];
       if (Array.isArray(value)) {
         for (const item of value) {
-          if (isAcornNode(item)) visit(item as AcornNode);
+          if (isAcornNode(item)) visit(item as AcornNode, depth + 1);
         }
       } else if (isAcornNode(value)) {
-        visit(value as AcornNode);
+        visit(value as AcornNode, depth + 1);
       }
     }
   };
 
-  visit(ast);
+  visit(ast, 0);
 }
 
 /**
- * Awaits calls to promoted functions, and wraps every await of a body with a
- * frame in `__lingua_dbg_at(await …, owner)`, so the frame is active again when
- * it resumes and a call it starts next counts it as the caller.
+ * Awaits and unboxes calls to promoted functions, and wraps every await of a
+ * body with a frame in `__lingua_dbg_at(await …, owner)`, so the frame is
+ * active again when it resumes and a call it starts next counts it as the caller.
  */
 function awaitKnownDebugCalls(
   ast: AcornNode,
   ms: MagicString,
   targets: AwaitableDebugTargets
 ): void {
-  const resume = (node: AcornNode, owner: string | null, prefix: string): void => {
-    if (!owner) {
-      if (prefix) ms.prependRight(node.start, prefix);
-      return;
-    }
-    ms.prependRight(node.start, `${RESUME_HELPER_NAME}(${prefix}`);
-    ms.appendLeft(node.end, `, ${owner})`);
-  };
-  const visit = (
-    node: AcornNode,
-    parent: AcornNode | null,
-    awaitAllowed: boolean,
-    owner: string | null
-  ): void => {
-    if (!isAcornNode(node)) return;
+  const visit = (node: AcornNode, owner: string | null, depth: number): void => {
+    if (!isAcornNode(node) || depth > MAX_NESTING) return;
 
-    let childAwaitAllowed = awaitAllowed;
-    let childOwner = owner;
-    if (isFunctionLike(node)) {
-      childAwaitAllowed =
-        ((node as { async?: boolean }).async === true || targets.nodes.has(node)) &&
-        (node as { generator?: boolean }).generator !== true;
-      childOwner = ownsFrameToken(node, targets) ? FRAME_TOKEN : null;
-    }
+    const childOwner = isFunction(node)
+      ? ownsFrameToken(node, targets)
+        ? FRAME_TOKEN
+        : null
+      : node.type === 'StaticBlock'
+        ? null
+        : owner;
 
-    if (node.type === 'AwaitExpression') resume(node, owner, '');
-    if (
-      childAwaitAllowed &&
-      node.type === 'CallExpression' &&
-      parent?.type !== 'AwaitExpression'
-    ) {
-      const callee = (node as { callee?: AcornNode }).callee;
-      if (callee?.type === 'Identifier' && targets.names.has((callee as { name: string }).name)) {
-        resume(node, owner, 'await ');
-      }
-    }
-
+    // Visit children first (post-order) so nested wraps sharing `node.end`
+    // (e.g. `await f()`) apply strictly inside-out in MagicString.
     for (const key of Object.keys(node)) {
       if (key === 'type' || key === 'start' || key === 'end' || key === 'loc') continue;
-      // Parameters cannot see the body's frame token.
-      const next = key === 'params' ? owner : childOwner;
+      const nextOwner =
+        isFunction(node) && key === 'params'
+          ? owner
+          : node.type === 'PropertyDefinition' && key === 'value'
+            ? null
+            : childOwner;
       const value = (node as unknown as Record<string, unknown>)[key];
       if (Array.isArray(value)) {
         for (const item of value) {
-          if (isAcornNode(item)) visit(item as AcornNode, node, childAwaitAllowed, next);
+          if (isAcornNode(item)) visit(item as AcornNode, nextOwner, depth + 1);
         }
       } else if (isAcornNode(value)) {
-        visit(value as AcornNode, node, childAwaitAllowed, next);
+        visit(value as AcornNode, nextOwner, depth + 1);
+      }
+    }
+
+    if (node.type === 'CallExpression' && targets.awaitedCalls.has(node)) {
+      if (owner) {
+        ms.prependRight(node.start, `${UNBOX_HELPER_NAME}(${RESUME_HELPER_NAME}(await `);
+        ms.appendLeft(node.end, `, ${owner}))`);
+      } else {
+        ms.prependRight(node.start, `${UNBOX_HELPER_NAME}(await `);
+        ms.appendLeft(node.end, ')');
+      }
+    } else if (node.type === 'AwaitExpression' && owner) {
+      ms.prependRight(node.start, `${RESUME_HELPER_NAME}(`);
+      ms.appendLeft(node.end, `, ${owner})`);
+    }
+  };
+
+  visit(ast, '1', 0);
+}
+
+/**
+ * Boxes explicit return arguments of promoted sync functions so returning a
+ * Promise or thenable resolves immediately without the promoted `async` wrapper
+ * implicitly awaiting it.
+ */
+function boxPromotedReturns(
+  ast: AcornNode,
+  ms: MagicString,
+  targets: AwaitableDebugTargets
+): void {
+  const visit = (node: AcornNode, inPromotedFn: boolean, depth: number): void => {
+    if (!isAcornNode(node) || depth > MAX_NESTING) return;
+
+    if (node.type === 'ReturnStatement' && inPromotedFn && isAcornNode(node.argument)) {
+      if (node.argument.type === 'SequenceExpression') {
+        ms.prependRight(node.argument.start, `${BOX_HELPER_NAME}((`);
+        ms.appendLeft(node.argument.end, '))');
+      } else {
+        ms.prependRight(node.argument.start, `${BOX_HELPER_NAME}(`);
+        ms.appendLeft(node.argument.end, ')');
+      }
+    }
+
+    const bodyInPromoted = isFunction(node) ? targets.nodes.has(node) : inPromotedFn;
+    for (const key of Object.keys(node)) {
+      if (key === 'type' || key === 'start' || key === 'end' || key === 'loc') continue;
+      const nextInPromoted = isFunction(node) && key === 'params' ? inPromotedFn : bodyInPromoted;
+      const value = (node as unknown as Record<string, unknown>)[key];
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          if (isAcornNode(item)) visit(item as AcornNode, nextInPromoted, depth + 1);
+        }
+      } else if (isAcornNode(value)) {
+        visit(value as AcornNode, nextInPromoted, depth + 1);
       }
     }
   };
 
-  visit(ast, null, true, '1');
+  visit(ast, false, 0);
 }
 
 /**
@@ -554,7 +545,7 @@ function instrumentBodies(
       const yieldExpr = buildYieldCall(branch, recordedLines, ownerFn, scopes, helperName, translateLine, awaitableTargets);
       if (yieldExpr) {
         ms.appendLeft(branch.start, `{ ${yieldExpr}\n`);
-        ms.prependLeft(branch.end, ' }');
+        ms.appendLeft(branch.end, ' }');
       }
     }
     instrumentControlChildren(branch, ownerFn, scopes, allowAwait);
@@ -813,12 +804,26 @@ function injectReachMarkers(
   ast: AcornNode,
   ms: MagicString,
   translateLine: LineTranslator,
-  awaitableTargets: AwaitableDebugTargets
+  awaitableTargets: AwaitableDebugTargets,
+  nonPromotedLineSet: Set<number>
 ): void {
+  const recordNonPromotedRange = (stmt: AcornNode): void => {
+    if (!runsAsStatement(stmt) || stmt.type === 'EmptyStatement' || stmt.type === 'BlockStatement') return;
+    const jsLine = stmt.loc?.start.line ?? 0;
+    const userLine = jsLine > 0 ? translateLine(jsLine, stmt.loc?.start.column) : 0;
+    if (!Number.isInteger(userLine) || userLine <= 0) return;
+    const end = ownEndLine(stmt, userLine, translateLine);
+    for (let line = userLine; line <= end; line += 1) {
+      nonPromotedLineSet.add(line);
+    }
+  };
+
   // `owner` is the reach call's last argument: 0 for a body without a frame, 1 for the top level, else the body's frame token.
-  const stack: Array<{ node: AcornNode; owner: string; yields: boolean }> = [{ node: ast, owner: '1', yields: true }];
+  const stack: Array<{ node: AcornNode; owner: string; yields: boolean; inSyncContext: boolean }> = [
+    { node: ast, owner: '1', yields: true, inSyncContext: false },
+  ];
   while (stack.length > 0) {
-    const { node, owner, yields } = stack.pop()!;
+    const { node, owner, yields, inSyncContext } = stack.pop()!;
     const list = statementList(node);
     if (list) {
       for (const stmt of list) {
@@ -827,6 +832,32 @@ function injectReachMarkers(
         if (!yields && runsAsStatement(stmt) && Number.isInteger(userLine) && userLine > 0) {
           const end = ownEndLine(stmt, userLine, translateLine);
           ms.appendLeft(stmt.start, `${REACH_HELPER_NAME}(${userLine}, ${end}, ${owner});\n`);
+          if (inSyncContext) {
+            for (let line = userLine; line <= end; line += 1) {
+              nonPromotedLineSet.add(line);
+            }
+          }
+        }
+      }
+    }
+    if (!yields && inSyncContext) {
+      if (node.type === 'IfStatement') {
+        if (isAcornNode(node.consequent) && node.consequent.type !== 'BlockStatement') {
+          recordNonPromotedRange(node.consequent);
+        }
+        if (isAcornNode(node.alternate) && node.alternate.type !== 'BlockStatement') {
+          recordNonPromotedRange(node.alternate);
+        }
+      } else if (
+        node.type === 'ForStatement' ||
+        node.type === 'ForInStatement' ||
+        node.type === 'ForOfStatement' ||
+        node.type === 'WhileStatement' ||
+        node.type === 'DoWhileStatement' ||
+        node.type === 'LabeledStatement'
+      ) {
+        if (isAcornNode(node.body) && node.body.type !== 'BlockStatement') {
+          recordNonPromotedRange(node.body);
         }
       }
     }
@@ -840,12 +871,16 @@ function injectReachMarkers(
           const awaits = canAwaitInBody(item, awaitableTargets);
           const body = (item as { body?: AcornNode }).body;
           const own = ownsFrameToken(item, awaitableTargets) ? FRAME_TOKEN : '0';
-          if (body && isAcornNode(body)) stack.push({ node: body, owner: own, yields: awaits });
-          for (const param of (item as { params?: AcornNode[] }).params ?? []) stack.push({ node: param, owner, yields: false });
+          if (body && isAcornNode(body)) {
+            stack.push({ node: body, owner: own, yields: awaits, inSyncContext: !awaits });
+          }
+          for (const param of (item as { params?: AcornNode[] }).params ?? []) {
+            stack.push({ node: param, owner, yields: false, inSyncContext });
+          }
         } else if (item.type === 'StaticBlock') {
-          stack.push({ node: item, owner: '0', yields: false });
+          stack.push({ node: item, owner: '0', yields: false, inSyncContext: true });
         } else {
-          stack.push({ node: item, owner, yields });
+          stack.push({ node: item, owner, yields, inSyncContext });
         }
       }
     }
@@ -1022,13 +1057,15 @@ export function instrumentForDebugger(
 
   const ms = new MagicString(code, { filename });
   const recordedLines = new Set<number>();
+  const nonPromotedLineSet = new Set<number>();
   const translateLine = buildLineTranslator(options.inputMap);
-  const awaitableTargets = collectAwaitableDebugTargets(ast);
+  const awaitableTargets = analyzeDebugPromotion(ast);
   const inferredNames = collectInferredFunctionNames(ast);
   markAwaitableDebugFunctions(ast, ms, awaitableTargets);
   awaitKnownDebugCalls(ast, ms, awaitableTargets);
+  boxPromotedReturns(ast, ms, awaitableTargets);
   instrumentBodies(ast, ms, helperName, recordedLines, translateLine, awaitableTargets, inferredNames);
-  injectReachMarkers(ast, ms, translateLine, awaitableTargets);
+  injectReachMarkers(ast, ms, translateLine, awaitableTargets, nonPromotedLineSet);
 
   const map = ms.generateMap({
     source: filename,
@@ -1046,5 +1083,8 @@ export function instrumentForDebugger(
     // esbuild's upstream map without losing precision.
     map: mapText,
     instrumentedLines: [...recordedLines].sort((a, b) => a - b),
+    nonPromotedLines: [...nonPromotedLineSet]
+      .filter((line) => !recordedLines.has(line))
+      .sort((a, b) => a - b),
   };
 }

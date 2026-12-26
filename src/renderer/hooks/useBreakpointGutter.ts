@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type * as monacoTypes from 'monaco-editor';
-import { useDebuggerStore } from '../stores/debuggerStore';
+import { skippedSyncBreakpointsForTab, useDebuggerStore } from '../stores/debuggerStore';
 import type { Language } from '../types/language';
 import { languageSupportsBreakpointModes, languageSupportsDebugger } from '../utils/languageMeta';
 
@@ -31,6 +31,8 @@ export interface BreakpointGutterOptions {
   language: Language | undefined;
   /** Localized hover text for a mark; `modes` is false where only plain breakpoints exist. */
   toggleAriaLabel: (line: number, modes: boolean) => string;
+  /** Localized hover text when an enabled breakpoint sits inside a non-promoted sync function. */
+  skippedSyncLabel?: (line: number) => string;
 }
 
 
@@ -41,9 +43,11 @@ export function useBreakpointGutter(
 ): void {
   const breakpoints = useDebuggerStore((state) => state.breakpoints);
   const pausedFrame = useDebuggerStore((state) => state.pausedFrame);
+  const session = useDebuggerStore((state) => state.session);
+  const skippedSyncBreakpoints = useDebuggerStore((state) => state.skippedSyncBreakpoints);
   const decorationsRef = useRef<monacoTypes.editor.IEditorDecorationsCollection | null>(null);
 
-  const { activeTabId, language, toggleAriaLabel } = options;
+  const { activeTabId, language, toggleAriaLabel, skippedSyncLabel } = options;
   const supportsDebugger = languageSupportsDebugger(language);
   const supportsModes = languageSupportsBreakpointModes(language);
 
@@ -69,6 +73,10 @@ export function useBreakpointGutter(
       return;
     }
 
+    const skippedSyncSet = new Set(
+      skippedSyncBreakpointsForTab({ breakpoints, session, skippedSyncBreakpoints }, activeTabId)
+    );
+
     const decorations: monacoTypes.editor.IModelDeltaDecoration[] = tabBreakpoints.map((bp) => ({
       range: new monaco.Range(bp.line, 1, bp.line, 1),
       options: {
@@ -80,7 +88,12 @@ export function useBreakpointGutter(
         ]
           .filter(Boolean)
           .join(' '),
-        glyphMarginHoverMessage: { value: toggleAriaLabel(bp.line, supportsModes) },
+        glyphMarginHoverMessage: {
+          value:
+            bp.enabled && skippedSyncSet.has(bp.line) && skippedSyncLabel
+              ? skippedSyncLabel(bp.line)
+              : toggleAriaLabel(bp.line, supportsModes),
+        },
       },
     }));
 
@@ -109,7 +122,10 @@ export function useBreakpointGutter(
     activeTabId,
     breakpoints,
     pausedFrame,
+    session,
+    skippedSyncBreakpoints,
     toggleAriaLabel,
+    skippedSyncLabel,
   ]);
 
   // Mouse-click pass — only one listener at a time. Re-binds when the
