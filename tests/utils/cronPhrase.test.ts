@@ -673,14 +673,167 @@ const OK_CASES: readonly OkCase[] = [
     assumptions: [`${K}.assumption.midnight`],
   },
   {
+    phrase: 'en febrero, mar y jue',
+    expression: '0 0 * 2 2,4',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'en enero, mar y mie',
+    expression: '0 0 * 1 2,3',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'lun, mar, enero',
+    expression: '0 0 * 1 1,2',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'de ene a feb, mar y jue',
+    expression: '0 0 * 1-2 2,4',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'entre lun y mar, enero',
+    expression: '0 0 * 1 1-2',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'between mon and mar, jan',
+    expression: '0 0 * 1 1-2',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'en ene, en mar',
+    expression: '0 0 * 1,3 *',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'in jan, in mar',
+    expression: '0 0 * 1,3 *',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'en mar, en abr',
+    expression: '0 0 * 3,4 *',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'in mar, in apr',
+    expression: '0 0 * 3,4 *',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'en ene, feb, mar los lunes',
+    expression: '0 0 * 1,2,3 1',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'in jan, feb, mar on mon',
+    expression: '0 0 * 1,2,3 1',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: '15th mar and apr',
+    expression: '0 0 15 3,4 *',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: '6th mar and apr',
+    expression: '0 0 6 3,4 *',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: '1st mar and apr',
+    expression: '0 0 1 3,4 *',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: '15th mar to may',
+    expression: '0 0 15 3-5 *',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
     phrase: 'from 0 to 6',
     expression: '0 0-6 * * *',
     assumptions: [`${K}.assumption.minuteZero`, `${K}.assumption.hourlyWindow`],
   },
   {
+    phrase: 'from 1pm to 5',
+    expression: '0 13-17 * * *',
+    assumptions: [
+      `${K}.assumption.minuteZero`,
+      `${K}.assumption.hourlyWindow`,
+      `${K}.assumption.pmWindowEnd`,
+    ],
+  },
+  {
+    phrase: 'from 2pm to 5',
+    expression: '0 14-17 * * *',
+    assumptions: [
+      `${K}.assumption.minuteZero`,
+      `${K}.assumption.hourlyWindow`,
+      `${K}.assumption.pmWindowEnd`,
+    ],
+  },
+  {
+    phrase: 'from 12pm to 5',
+    expression: '0 12-17 * * *',
+    assumptions: [
+      `${K}.assumption.minuteZero`,
+      `${K}.assumption.hourlyWindow`,
+      `${K}.assumption.pmWindowEnd`,
+    ],
+  },
+  {
     phrase: 'de la una a las 5',
     expression: '0 1-5 * * *',
     assumptions: [`${K}.assumption.minuteZero`, `${K}.assumption.hourlyWindow`],
+  },
+  {
+    phrase: 'entre las 10 y la una',
+    expression: '0 10-13 * * *',
+    assumptions: [
+      `${K}.assumption.minuteZero`,
+      `${K}.assumption.hourlyWindow`,
+      `${K}.assumption.pmWindowEnd`,
+    ],
+  },
+  {
+    phrase: 'entre las 9 y la una pm',
+    expression: '0 9-13 * * *',
+    assumptions: [`${K}.assumption.minuteZero`, `${K}.assumption.hourlyWindow`],
+  },
+  {
+    phrase: 'entre el mediodia y la una',
+    expression: '0 12-13 * * *',
+    assumptions: [
+      `${K}.assumption.minuteZero`,
+      `${K}.assumption.hourlyWindow`,
+      `${K}.assumption.pmWindowEnd`,
+    ],
+  },
+  {
+    phrase: 'de la una pm a las 5',
+    expression: '0 13-17 * * *',
+    assumptions: [
+      `${K}.assumption.minuteZero`,
+      `${K}.assumption.hourlyWindow`,
+      `${K}.assumption.pmWindowEnd`,
+    ],
+  },
+  {
+    phrase: 'at 9am.',
+    expression: '0 9 * * *',
+    assumptions: [`${K}.assumption.daily`],
+  },
+  {
+    phrase: 'at 9.',
+    expression: '0 9 * * *',
+    assumptions: [`${K}.assumption.daily`],
+  },
+  {
+    phrase: 'every 5 minutes...',
+    expression: '*/5 * * * *',
   },
   {
     phrase: 'quarter past 9 pm',
@@ -915,26 +1068,35 @@ describe('phraseToCron — honest failures', () => {
       'from 17:00 to 9:00',
       'de 10:00pm a 6:00am',
       'from 8am to midnight',
+      'from 6pm to 5',
+      'from 5pm to 5',
       // Impossible calendar dates
       '30th of February',
       '31st of April',
       '31st of April and June',
       'el dia 30 del mes en febrero',
       '30th and 31st of April',
-      // Out-of-range nth-weekday ordinals
+      // Out-of-range and malformed nth-weekday ordinals
       '6th monday',
       '7th friday',
       '0th monday',
+      '01st monday',
+      '2th monday',
+      '4st monday',
       '6to lunes',
       'sexto lunes',
       // Monthly / yearly / quarterly cadences with plain weekdays
       'quarterly on weekdays',
       'monthly on Mondays',
       'yearly on Fridays',
-      // Hour step / frequency wider than window
+      // Hour step / frequency wider than window (single or per-window)
       'twice a day between 9 and 5',
       '2 veces al dia de 9 a 17',
       'every 12 hours from 9 to 17',
+      'every 12 hours from 9 to 10 and from 14 to 15',
+      'every 2 hours from 8 to 9 and from 10 to 12',
+      'twice a day from 9 to 10 and from 11 to 12',
+      'twice a day from 6am to 10pm and from 7am to 9pm',
     ];
 
     for (const phrase of conflictingSchedulePhrases) {
@@ -953,6 +1115,10 @@ describe('phraseToCron — honest failures', () => {
       'half past 13 am',
       'at 9.5am',
       'at 9.65am',
+      'at 9..10am',
+      'at 1.2.3am',
+      'from 9 to 5..6',
+      'every 1..5 hours',
       'every 1.5 hours',
       'del 1 al 15 de cada mes',
     ]) {

@@ -117,8 +117,9 @@ const WEEKDAYS: ReadonlyArray<readonly [RegExp, number]> = [
   [/\b(?:saturdays?|sabados?|sat|sab)\b/g, 6],
 ];
 
-const DAY_WORD =
-  '(?:sundays?|domingos?|sun|dom|mondays?|lunes|mon|lun|tuesdays?|martes|tues|tue|mar|wednesdays?|miercoles|wed|mie|thursdays?|jueves|thurs|thur|thu|jue|fridays?|viernes|fri|vie|saturdays?|sabados?|sat|sab)';
+const UNAMBIGUOUS_DAY_WORD =
+  '(?:sundays?|domingos?|sun|dom|mondays?|lunes|mon|lun|tuesdays?|martes|tues|tue|wednesdays?|miercoles|wed|mie|thursdays?|jueves|thurs|thur|thu|jue|fridays?|viernes|fri|vie|saturdays?|sabados?|sat|sab)';
+const DAY_WORD = `(?:${UNAMBIGUOUS_DAY_WORD}|mar)`;
 
 const MONTHS: ReadonlyArray<readonly [RegExp, number]> = [
   [/\b(?:january|enero|jan|ene)\b/g, 1],
@@ -252,13 +253,16 @@ function normalize(phrase: string): string {
     .toLowerCase()
     .normalize('NFD')
     .replace(/[̀-ͯ]/gu, '')
-    // Keep single dots flanked by digits (9.10am, 1.5) intact so extractors
-    // either parse them as times or reject malformed decimals cleanly.
-    .replace(/(?:[,;!?]+|(?<!\d)\.+|\.(?!\d))/gu, ' ')
+    // Keep dots flanked by digits (9.10am, 1.5, 9..10am) intact so extractors
+    // parse valid dot times or reject malformed decimal tokens cleanly.
+    .replace(
+      /(\d+(?:\.+\d+)+)|[.,;!?]+/gu,
+      (_match, numericDots: string | undefined) => numericDots ?? ' '
+    )
     .replace(/\s+/gu, ' ')
     .trim();
   text = text.replace(/\ba las? once\b/gu, 'a las 11');
-  text = text.replace(/\b(a|de|desde|hasta|entre)\s+la\s+una\b/gu, '$1 la 1');
+  text = text.replace(/\b(a|de|desde|hasta|entre|y)\s+la\s+una\b/gu, '$1 la 1');
   for (const [regex, digit] of NUMBER_WORDS) {
     text = text.replace(regex, digit);
   }
@@ -339,16 +343,17 @@ function parseRangeEndpoint(raw: string): ParsedRangeEndpoint | null {
 
 /**
  * Extract "between 9 and 5" / "de 9 a 17" / "entre las 9 y las 5" hour
- * windows. When the end reads lower than the start in a 12-hour window
- * (`start` 1..12, `end` 1..11) with no explicit meridiem, shift the end by 12
- * and report an assumption. Non-whole-hour, zero-end, and overnight windows
- * are consumed and flagged so `extractTimes` never splits them into endpoints.
+ * windows. When the end reads lower than the start (`end` 1..11, no end
+ * meridiem) and the start is either meridiem-qualified or 1..12, shift the end
+ * by 12 when that exceeds `start` and report an assumption. Non-whole-hour,
+ * zero-end, and overnight windows are consumed and flagged so `extractTimes`
+ * never splits them into endpoints.
  */
 function extractHourRange(text: string, state: Extraction): void {
   const endpoint =
     '(?:\\d{1,2}(?:[:.]\\d{2})?(?:\\s*(?:am|pm))?|noon|midnight|mediodia|medianoche)';
   const range = new RegExp(
-    `\\b(?:(?:between|entre|de|desde|from)\\s+(?:(?:las?|el)\\s+)?(${endpoint})|del\\s+(mediodia|medianoche))\\s+(?:(?:and|y|a|hasta|to)\\s+(?:(?:las?|el)\\s+)?(${endpoint})|al\\s+(mediodia|medianoche))\\b(?!\\.\\d)`,
+    `\\b(?:(?:between|entre|de|desde|from)\\s+(?:(?:las?|el)\\s+)?(${endpoint})|del\\s+(mediodia|medianoche))\\s+(?:(?:and|y|a|hasta|to)\\s+(?:(?:las?|el)\\s+)?(${endpoint})|al\\s+(mediodia|medianoche))\\b(?!\\.)`,
     'g'
   );
   runAll(range, text, (m) => {
@@ -365,16 +370,16 @@ function extractHourRange(text: string, state: Extraction): void {
     const start = startEp.hour;
     let end = endEp.hour;
     let pmAssumed = false;
-    // Apply the 12-hour PM-end heuristic only to 12-hour-ambiguous windows
-    // (1..12 to 1..11 without an end meridiem) so zero-end and 24-hour
+    // Apply the 12-hour PM-end heuristic to explicit-meridiem or 1..12 starts
+    // with bare 1..11 ends when shifting exceeds start, so zero-end and
     // overnight ranges fall through to the overnight refusal.
     if (
       end < start &&
       !endEp.explicitMeridiem &&
-      start >= 1 &&
-      start <= 12 &&
+      (startEp.explicitMeridiem || (start >= 1 && start <= 12)) &&
       end >= 1 &&
-      end <= 11
+      end <= 11 &&
+      end + 12 > start
     ) {
       end += 12;
       pmAssumed = true;
@@ -405,7 +410,7 @@ function extractTimes(text: string, state: Extraction): void {
   });
 
   // With colon minutes, meridiem optional: 14:30, 8:15pm.
-  runAll(/(?<!\d\.)\b(\d{1,2}):(\d{2})\s*(am|pm)?\b(?!\.\d)/g, text, (m) => {
+  runAll(/(?<!\.)\b(\d{1,2}):(\d{2})\s*(am|pm)?\b(?!\.)/g, text, (m) => {
     const endIdx = m.index + m[0].length;
     if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
     const hour = toHour(m[1]!, m[3]);
@@ -417,7 +422,7 @@ function extractTimes(text: string, state: Extraction): void {
 
   // Dot-separated clock times (9.10am, at 14.30) require meridiem or at/a las
   // so arbitrary version/decimal numbers are not read as times.
-  runAll(/(?<!\d\.)\b(?:(?:at|a las?)\s+)?(\d{1,2})\.(\d{2})\s*(am|pm)\b(?!\.\d)/g, text, (m) => {
+  runAll(/(?<!\.)\b(?:(?:at|a las?)\s+)?(\d{1,2})\.(\d{2})\s*(am|pm)\b(?!\.)/g, text, (m) => {
     const endIdx = m.index + m[0].length;
     if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
     const hour = toHour(m[1]!, m[3]);
@@ -426,7 +431,7 @@ function extractTimes(text: string, state: Extraction): void {
     state.times.push({ hour, minute });
     consume(state, m.index, endIdx);
   });
-  runAll(/(?<!\d\.)\b(?:at|a las?)\s+(\d{1,2})\.(\d{2})\b(?!\.\d)/g, text, (m) => {
+  runAll(/(?<!\.)\b(?:at|a las?)\s+(\d{1,2})\.(\d{2})\b(?!\.)/g, text, (m) => {
     const endIdx = m.index + m[0].length;
     if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
     if (/^\s*(?:am|pm)\b/.test(text.slice(endIdx))) return;
@@ -440,10 +445,10 @@ function extractTimes(text: string, state: Extraction): void {
   // Half/quarter past forms, both languages. These must run before both bare
   // "8 pm" and bare "at N" or those consume the hour and strand "half"/"media".
   const halfQuarter: ReadonlyArray<readonly [RegExp, number]> = [
-    [/(?<!\d\.)\b(?:at\s+|a las?\s+)?(\d{1,2})\s+y\s+media(?:\s*(am|pm))?\b/g, 30],
-    [/(?<!\d\.)\b(?:at\s+|a las?\s+)?(\d{1,2})\s+y\s+cuarto(?:\s*(am|pm))?\b/g, 15],
-    [/(?<!\d\.)\bhalf past\s+(\d{1,2})(?:\s*(am|pm))?\b/g, 30],
-    [/(?<!\d\.)\bquarter past\s+(\d{1,2})(?:\s*(am|pm))?\b/g, 15],
+    [/(?<!\.)\b(?:at\s+|a las?\s+)?(\d{1,2})\s+y\s+media(?:\s*(am|pm))?\b/g, 30],
+    [/(?<!\.)\b(?:at\s+|a las?\s+)?(\d{1,2})\s+y\s+cuarto(?:\s*(am|pm))?\b/g, 15],
+    [/(?<!\.)\bhalf past\s+(\d{1,2})(?:\s*(am|pm))?\b/g, 30],
+    [/(?<!\.)\bquarter past\s+(\d{1,2})(?:\s*(am|pm))?\b/g, 15],
   ];
   for (const [regex, minute] of halfQuarter) {
     runAll(regex, text, (m) => {
@@ -457,7 +462,7 @@ function extractTimes(text: string, state: Extraction): void {
   }
 
   // Bare hour WITH meridiem: "8am", "8 pm".
-  runAll(/(?<!\d\.)\b(\d{1,2})\s*(am|pm)\b(?!\.\d)/g, text, (m) => {
+  runAll(/(?<!\.)\b(\d{1,2})\s*(am|pm)\b(?!\.)/g, text, (m) => {
     const endIdx = m.index + m[0].length;
     if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
     const hour = toHour(m[1]!, m[2]);
@@ -467,7 +472,7 @@ function extractTimes(text: string, state: Extraction): void {
   });
 
   // Bare hour introduced by "at / a las": "at 8", "a las 17".
-  runAll(/(?<!\d\.)\b(?:at|a las?)\s+(\d{1,2})\b/g, text, (m) => {
+  runAll(/(?<!\.)\b(?:at|a las?)\s+(\d{1,2})\b/g, text, (m) => {
     const endIdx = m.index + m[0].length;
     if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
     const tail = text.slice(endIdx);
@@ -606,6 +611,9 @@ function extractNthWeekdays(text: string, state: Extraction): void {
     [/^(?:fifth|5th|quinto|quinta)$/, 5],
     [/^(?:last|ultimo|ultima)$/, 'last'],
   ];
+  const marFollowedByMonthRe = new RegExp(
+    `^(?:\\s+(?:(?:to|al?|hasta|-)(?:\\s+(?:los?|el))?|(?:and|y|or|o)(?:\\s+(?:in|en))?))?\\s+${UNAMBIGUOUS_MONTH_WORD}\\b`
+  );
   const ordinalWord =
     '(?:first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th|last|primer[oa]?|segund[oa]|tercer[oa]?|cuart[oa]|quint[oa]|ultim[oa])';
   const nthRe = new RegExp(
@@ -617,6 +625,8 @@ function extractNthWeekdays(text: string, state: Extraction): void {
     if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
     // Leave "9 y cuarto lunes" for extractTimes ("9:15") + extractWeekdays ("lunes").
     if (/^cuarto$/.test(m[1]!) && /\b\d{1,2}\s+y\s+$/.test(text.slice(0, m.index))) return;
+    // Leave "1st mar and apr" / "1st mar to may" for date + month extraction.
+    if (m[2] === 'mar' && !m[3] && marFollowedByMonthRe.test(text.slice(endIdx))) return;
     const day = dayNumber(m[2]!);
     if (day === null) return;
     const nth = ORDINALS.find(([re]) => re.test(m[1]!))?.[1];
@@ -625,21 +635,18 @@ function extractNthWeekdays(text: string, state: Extraction): void {
     consume(state, m.index, endIdx);
   });
 
-  // Catch out-of-range nth-weekday ordinals (0th, 6th+, sexto, etc.) before
-  // extractMonthDays turns "6th monday" into a day-of-month OR weekday union.
+  // Catch malformed or out-of-range nth-weekday ordinals (0th, 01st, 2th, 6th+,
+  // sexto, etc.) before extractMonthDays turns them into a DOM-OR-DOW union.
   const outOfRangeWordOrdinal =
     '(?:sixth|seventh|eighth|ninth|tenth|sext[oa]|septim[oa]|octav[oa]|noven[oa]|decim[oa])';
   const outOfRangeNthRe = new RegExp(
-    `\\b(?:(\\d+)(?:st|nd|rd|th|to|mo|vo|no|ro|do|[oa])|${outOfRangeWordOrdinal})\\s+(${DAY_WORD})(\\s+(?:of (?:the |every |each )?month|de cada mes|del mes))?\\b`,
+    `\\b(?:\\d+(?:st|nd|rd|th|to|mo|vo|no|ro|do|[oa])|${outOfRangeWordOrdinal})\\s+(${DAY_WORD})(\\s+(?:of (?:the |every |each )?month|de cada mes|del mes))?\\b`,
     'g'
   );
   runAll(outOfRangeNthRe, text, (m) => {
     const endIdx = m.index + m[0].length;
     if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
-    if (m[1] !== undefined) {
-      const num = Number(m[1]);
-      if (num >= 1 && num <= 5) return;
-    }
+    if (m[1] === 'mar' && !m[2] && marFollowedByMonthRe.test(text.slice(endIdx))) return;
     state.invalidNthWeekday = true;
     consume(state, m.index, endIdx);
   });
@@ -826,25 +833,31 @@ function extractSingleMonths(text: string, state: Extraction): void {
 
   if (state.months.size === 0 && state.monthRanges.length === 0) return;
 
+  const precededByWeekdayRe = new RegExp(
+    `\\b${UNAMBIGUOUS_DAY_WORD}(?:\\s+(?:and|y|or|o|to|al?|hasta|-)(?:\\s+(?:los?|el))?)?\\s+$`
+  );
+  const followedByWeekdayRe = new RegExp(
+    `^(?:\\s+(?:and|y|or|o|to|al?|hasta|-)(?:\\s+(?:los?|el))?)?\\s+${UNAMBIGUOUS_DAY_WORD}\\b`
+  );
   const precededByMonthRe = new RegExp(
-    `\\b${UNAMBIGUOUS_MONTH_WORD}(?:\\s+(?:and|y|or|o)(?:\\s+(?:in|en))?)?\\s+$`
+    `\\b${UNAMBIGUOUS_MONTH_WORD}(?:\\s+(?:and|y|or|o))?(?:\\s+(?:in|en))?\\s+$`
   );
   const followedByMonthRe = new RegExp(
     `^(?:\\s+(?:and|y|or|o)(?:\\s+(?:in|en))?)?\\s+${UNAMBIGUOUS_MONTH_WORD}\\b`
   );
-  const precededByWeekdayRangeRe = new RegExp(
-    `\\b${DAY_WORD}\\s+(?:to|al?|hasta|-)\\s+(?:(?:los?|el)\\s+)?$`
-  );
-  const followedByWeekdayRangeRe = new RegExp(
-    `^\\s+(?:to|al?|hasta|-)\\s+(?:(?:los?|el)\\s+)?${DAY_WORD}\\b`
-  );
+  const precededByInEnRe = /\b(?:in|en)\s+$/;
+  const followedByInEnMonthRe = new RegExp(`^\\s+(?:in|en)\\s+${UNAMBIGUOUS_MONTH_WORD}\\b`);
   runAll(/\bmar\b/g, text, (m) => {
     const endIdx = m.index + m[0].length;
     if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
     const before = text.slice(0, m.index);
     const after = text.slice(endIdx);
-    if (precededByWeekdayRangeRe.test(before) || followedByWeekdayRangeRe.test(after)) return;
-    if (precededByMonthRe.test(before) || followedByMonthRe.test(after)) {
+    if (precededByWeekdayRe.test(before) || followedByWeekdayRe.test(after)) return;
+    if (
+      precededByMonthRe.test(before) ||
+      followedByMonthRe.test(after) ||
+      (precededByInEnRe.test(before) && followedByInEnMonthRe.test(after))
+    ) {
       state.months.add(3);
       consume(state, m.index, endIdx);
     }
@@ -1307,11 +1320,23 @@ export function phraseToCron(phrase: string): CronPhraseResult {
         minute = '0';
         assumptions.push({ key: 'utilities.tool.cron.phrase.assumption.minuteZero' });
         if (state.hourRanges.length > 0) {
+          if (
+            interval.step > 1 &&
+            state.hourRanges.some((range) => range.end - range.start < interval.step)
+          ) {
+            return CONFLICTING_SCHEDULE_RESULT;
+          }
           hour = formatHourRanges(state.hourRanges, interval.step);
           if (interval.step > 1 || interval.minFirings !== undefined) {
             const expandedHours = expandCronField(hour, 0, 23);
-            const minNeeded = interval.minFirings ?? 2;
-            if (!expandedHours || expandedHours.size < minNeeded) {
+            if (!expandedHours) {
+              return CONFLICTING_SCHEDULE_RESULT;
+            }
+            if (interval.minFirings !== undefined) {
+              if (expandedHours.size !== interval.minFirings) {
+                return CONFLICTING_SCHEDULE_RESULT;
+              }
+            } else if (expandedHours.size < 2) {
               return CONFLICTING_SCHEDULE_RESULT;
             }
           }
