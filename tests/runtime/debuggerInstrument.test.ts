@@ -411,11 +411,96 @@ describe('instrumentForDebugger ', () => {
       const argsFloat = instrumentForDebugger('function f() { return arguments[1.5]; }\nf();');
       expect(argsFloat.code).not.toContain('async function f');
 
-      const argsSafe = instrumentForDebugger('function f() { return arguments.length + arguments[0]; }\nf(2);');
-      expect(argsSafe.code).toContain('async function f');
+      const argsIndexedCall = instrumentForDebugger('function f() { return arguments[0](); }\nf(() => 1);');
+      expect(argsIndexedCall.code).not.toContain('async function f');
+
+      const argsOptionalCall = instrumentForDebugger('function f() { return arguments?.[0]?.(); }\nf(() => 1);');
+      expect(argsOptionalCall.code).not.toContain('async function f');
+
+      const argsTaggedTemplate = instrumentForDebugger('function f() { return arguments[0]`hi`; }\nf((s) => s[0]);');
+      expect(argsTaggedTemplate.code).not.toContain('async function f');
+
+      const argsLengthCall = instrumentForDebugger('function f() { arguments.length = () => 1; return arguments.length(); }\nf();');
+      expect(argsLengthCall.code).not.toContain('async function f');
+
+      const argsRead = instrumentForDebugger('function f() { return arguments.length + arguments[0]; }\nf(2);');
+      expect(argsRead.code).not.toContain('async function f');
+
+      const argsArrowInherit = instrumentForDebugger('function f() { const g = () => arguments[0](); return g(); }\nf(() => 1);');
+      expect(argsArrowInherit.code).not.toContain('async function f');
+
+      const nonArgumentsProp = instrumentForDebugger('function f(obj) { return obj.arguments + ({ arguments: 1 }).arguments; }\nf({ arguments: 2 });');
+      expect(nonArgumentsProp.code).toContain('async function f');
 
       const deepAst = instrumentForDebugger(`function f(x) { return x > 1; }\nconst v = [1, 2, 3].filter(f).length${' + 0'.repeat(410)};`);
       expect(deepAst.code).not.toContain('async function f');
+    });
+
+    it('tracks nonPromotedLines and reach markers cleanly across curried and function-returning expression-body arrows', () => {
+      const syncToSyncExpr = instrumentForDebugger([
+        'const add = (x) =>',
+        '  (y) =>',
+        '    (z) =>',
+        '      x + y + z;',
+      ].join('\n'));
+      expect(syncToSyncExpr.instrumentedLines).toEqual([1]);
+      expect(syncToSyncExpr.nonPromotedLines).toEqual([2, 3, 4]);
+
+      const syncToAsyncBlock = instrumentForDebugger([
+        'const make = (x) =>',
+        '  async (y) => {',
+        '    const z =',
+        '      x + y;',
+        '    return z;',
+        '  };',
+      ].join('\n'));
+      expect(syncToAsyncBlock.instrumentedLines).toEqual([1, 3, 5]);
+      expect(syncToAsyncBlock.nonPromotedLines).toEqual([2]);
+      expect(syncToAsyncBlock.code).not.toContain('__lingua_dbg_reach(');
+
+      const syncToAsyncFn = instrumentForDebugger([
+        'const make = (x) =>',
+        '  async function (y) {',
+        '    const z =',
+        '      x + y;',
+        '    return z;',
+        '  };',
+      ].join('\n'));
+      expect(syncToAsyncFn.instrumentedLines).toEqual([1, 3, 5]);
+      expect(syncToAsyncFn.nonPromotedLines).toEqual([2]);
+      expect(syncToAsyncFn.code).not.toContain('__lingua_dbg_reach(');
+
+      const asyncToSyncExpr = instrumentForDebugger([
+        'const make = async (x) =>',
+        '  (y) =>',
+        '    x + y;',
+      ].join('\n'));
+      expect(asyncToSyncExpr.instrumentedLines).toEqual([1]);
+      expect(asyncToSyncExpr.nonPromotedLines).toEqual([3]);
+
+      const asyncToSyncBlock = instrumentForDebugger([
+        'const make = async (x) =>',
+        '  (y) => {',
+        '    const z = x + y;',
+        '    return z;',
+        '  };',
+      ].join('\n'));
+      expect(asyncToSyncBlock.instrumentedLines).toEqual([1]);
+      expect(asyncToSyncBlock.nonPromotedLines).toEqual([3, 4]);
+      expect(asyncToSyncBlock.code).toContain('__lingua_dbg_reach(3, 3, 0);');
+      expect(asyncToSyncBlock.code).toContain('__lingua_dbg_reach(4, 4, 0);');
+
+      const syncToSyncBlock = instrumentForDebugger([
+        'const make = (x) =>',
+        '  (y) => {',
+        '    const z = x + y;',
+        '    return z;',
+        '  };',
+      ].join('\n'));
+      expect(syncToSyncBlock.instrumentedLines).toEqual([1]);
+      expect(syncToSyncBlock.nonPromotedLines).toEqual([2, 3, 4]);
+      expect(syncToSyncBlock.code).toContain('__lingua_dbg_reach(3, 3, 0);');
+      expect(syncToSyncBlock.code).toContain('__lingua_dbg_reach(4, 4, 0);');
     });
   });
 });

@@ -207,78 +207,48 @@ export function buildLineTranslator(inputMap: string | undefined): LineTranslato
   };
 }
 
-/**
- * Local-scope discovery: walk the AST and collect the names declared
- * directly in the enclosing function / program body. The yield helper
- * receives a thunk that returns these as `{ name: value }` so the
- * Variables panel can render them without re-walking the scope chain
- * inside the worker.
- *
- * # Why a thunk instead of a snapshot
- *
- * The yield happens BEFORE the statement executes. If we passed an
- * eager `{ ...locals }` we'd capture pre-statement values; the user
- * expects to see the values AS OF the breakpoint line about to run.
- * The thunk closure is evaluated by the worker only when a pause
- * actually occurs, picking up live bindings.
- *
- * # Identifiers we collect
- *
- * - `let` / `const` / `var` declared in the same body.
- * - Function parameters (including destructuring + defaults).
- * - Function declarations hoisted into the body.
- *
- * # Identifiers we skip
- *
- * - Imports (already global in the worker; renaming them is risky).
- * - Globals injected by us (`__mc`, `__lingua_dbg_yield`).
- * - Anything declared inside nested blocks the user would have to
- *   step into (TDZ semantics on `let` make eager capture wrong).
- */
-export function collectLocalIdentifiers(node: AcornNode, extraScopes: readonly AcornNode[] = []): string[] {
+const SKIPPED_LOCAL_IDENTIFIERS = new Set([
+  '__mc',
+  DEFAULT_HELPER_NAME,
+  '__lingua_dbg_frame',
+  '__lingua_dbg_pop',
+  REACH_HELPER_NAME,
+  RESUME_HELPER_NAME,
+  BOX_HELPER_NAME,
+  UNBOX_HELPER_NAME,
+  '__lingua_dbg_locals',
+  'arguments',
+]);
+
+const localsByScopeNode = new WeakMap<AcornNode, string[]>();
+
+function collectScopeNodeLocals(scopeNode: AcornNode): string[] {
+  if (!scopeNode) return [];
+  const cached = localsByScopeNode.get(scopeNode);
+  if (cached) return cached;
+
   const seen = new Set<string>();
-  const skip = new Set([
-    '__mc',
-    DEFAULT_HELPER_NAME,
-    '__lingua_dbg_frame',
-    '__lingua_dbg_pop',
-    REACH_HELPER_NAME,
-    RESUME_HELPER_NAME,
-    BOX_HELPER_NAME,
-    UNBOX_HELPER_NAME,
-    '__lingua_dbg_locals',
-    'arguments',
-  ]);
+  const add = (name: string): void => {
+    if (!SKIPPED_LOCAL_IDENTIFIERS.has(name)) seen.add(name);
+  };
 
-  function add(name: string): void {
-    if (!skip.has(name)) seen.add(name);
-  }
-
-  function collectScopeNode(scopeNode: AcornNode): void {
-    if (!scopeNode) return;
-    if (scopeNode.type === 'CatchClause') {
-      if (scopeNode.param) forEachPatternName(scopeNode.param, add);
-      return;
-    }
-    if (scopeNode.type === 'ForStatement') {
-      if (scopeNode.init?.type === 'VariableDeclaration') {
-        for (const decl of scopeNode.init.declarations ?? []) {
-          forEachPatternName(decl.id, add);
-        }
+  if (scopeNode.type === 'CatchClause') {
+    if (scopeNode.param) forEachPatternName(scopeNode.param, add);
+  } else if (scopeNode.type === 'ForStatement') {
+    if (scopeNode.init?.type === 'VariableDeclaration') {
+      for (const decl of scopeNode.init.declarations ?? []) {
+        forEachPatternName(decl.id, add);
       }
-      return;
     }
-    if (scopeNode.type === 'ForInStatement' || scopeNode.type === 'ForOfStatement') {
-      if (scopeNode.left?.type === 'VariableDeclaration') {
-        for (const decl of scopeNode.left.declarations ?? []) {
-          forEachPatternName(decl.id, add);
-        }
-      } else if (scopeNode.left) {
-        forEachPatternName(scopeNode.left, add);
+  } else if (scopeNode.type === 'ForInStatement' || scopeNode.type === 'ForOfStatement') {
+    if (scopeNode.left?.type === 'VariableDeclaration') {
+      for (const decl of scopeNode.left.declarations ?? []) {
+        forEachPatternName(decl.id, add);
       }
-      return;
+    } else if (scopeNode.left) {
+      forEachPatternName(scopeNode.left, add);
     }
-
+  } else {
     const params = (scopeNode as { params?: AcornNode[] }).params;
     if (Array.isArray(params)) {
       for (const param of params) forEachPatternName(param, add);
@@ -316,9 +286,45 @@ export function collectLocalIdentifiers(node: AcornNode, extraScopes: readonly A
     }
   }
 
-  collectScopeNode(node);
-  for (const scope of extraScopes) collectScopeNode(scope);
+  const names = [...seen];
+  localsByScopeNode.set(scopeNode, names);
+  return names;
+}
 
+/**
+ * Local-scope discovery: walk the AST and collect the names declared
+ * directly in the enclosing function / program body. The yield helper
+ * receives a thunk that returns these as `{ name: value }` so the
+ * Variables panel can render them without re-walking the scope chain
+ * inside the worker.
+ *
+ * # Why a thunk instead of a snapshot
+ *
+ * The yield happens BEFORE the statement executes. If we passed an
+ * eager `{ ...locals }` we'd capture pre-statement values; the user
+ * expects to see the values AS OF the breakpoint line about to run.
+ * The thunk closure is evaluated by the worker only when a pause
+ * actually occurs, picking up live bindings.
+ *
+ * # Identifiers we collect
+ *
+ * - `let` / `const` / `var` declared in the same body.
+ * - Function parameters (including destructuring + defaults).
+ * - Function declarations hoisted into the body.
+ *
+ * # Identifiers we skip
+ *
+ * - Imports (already global in the worker; renaming them is risky).
+ * - Globals injected by us (`__mc`, `__lingua_dbg_yield`).
+ * - Anything declared inside nested blocks the user would have to
+ *   step into (TDZ semantics on `let` make eager capture wrong).
+ */
+export function collectLocalIdentifiers(node: AcornNode, extraScopes: readonly AcornNode[] = []): string[] {
+  const seen = new Set<string>();
+  for (const name of collectScopeNodeLocals(node)) seen.add(name);
+  for (const scope of extraScopes) {
+    for (const name of collectScopeNodeLocals(scope)) seen.add(name);
+  }
   return [...seen];
 }
 
@@ -901,6 +907,22 @@ function injectReachMarkers(
   ];
   while (stack.length > 0) {
     const { node, owner, yields, inSyncContext } = stack.pop()!;
+    if (isFunctionLike(node) && node.type !== 'MethodDefinition') {
+      // A body that can await gets yields before its own statements and keeps a frame.
+      const awaits = canAwaitInBody(node, awaitableTargets);
+      const body = (node as { body?: AcornNode }).body;
+      const own = ownsFrameToken(node, awaitableTargets) ? FRAME_TOKEN : '0';
+      if (body && isAcornNode(body)) {
+        if (!awaits && body.type !== 'BlockStatement') {
+          recordNonPromotedExpressionLines(body);
+        }
+        stack.push({ node: body, owner: own, yields: awaits, inSyncContext: !awaits });
+      }
+      for (const param of (node as { params?: AcornNode[] }).params ?? []) {
+        stack.push({ node: param, owner, yields: false, inSyncContext });
+      }
+      continue;
+    }
     const list = statementList(node);
     if (list) {
       for (const stmt of list) {
@@ -943,21 +965,7 @@ function injectReachMarkers(
       const value = (node as unknown as Record<string, unknown>)[key];
       for (const item of Array.isArray(value) ? value : [value]) {
         if (!isAcornNode(item)) continue;
-        if (isFunctionLike(item) && item.type !== 'MethodDefinition') {
-          // A body that can await gets yields before its own statements and keeps a frame.
-          const awaits = canAwaitInBody(item, awaitableTargets);
-          const body = (item as { body?: AcornNode }).body;
-          const own = ownsFrameToken(item, awaitableTargets) ? FRAME_TOKEN : '0';
-          if (body && isAcornNode(body)) {
-            if (!awaits && body.type !== 'BlockStatement') {
-              recordNonPromotedExpressionLines(body);
-            }
-            stack.push({ node: body, owner: own, yields: awaits, inSyncContext: !awaits });
-          }
-          for (const param of (item as { params?: AcornNode[] }).params ?? []) {
-            stack.push({ node: param, owner, yields: false, inSyncContext });
-          }
-        } else if (item.type === 'StaticBlock') {
+        if (item.type === 'StaticBlock') {
           stack.push({ node: item, owner: '0', yields: false, inSyncContext: true });
         } else {
           stack.push({ node: item, owner, yields, inSyncContext });

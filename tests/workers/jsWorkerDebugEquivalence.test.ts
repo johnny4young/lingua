@@ -647,7 +647,7 @@ describe('JS worker Run/Debug equivalence', () => {
     );
   });
 
-  it('demotes functions escaping arguments via prototype methods like arguments.valueOf().callee', async () => {
+  it('demotes functions escaping arguments via prototype methods or this-binding calls', async () => {
     await expectEquivalent(
       [
         'function fact(n) {',
@@ -658,9 +658,37 @@ describe('JS worker Run/Debug equivalence', () => {
         '  if (n <= 1) return 1;',
         '  return n * arguments?.valueOf()?.callee(n - 1);',
         '}',
-        'console.log(fact(4), optFact(4));',
+        'function probe() {',
+        '  return this.callee.constructor.name;',
+        '}',
+        'function indexedCall() {',
+        '  return arguments[0]();',
+        '}',
+        'function optionalIndexedCall() {',
+        '  return arguments?.[0]?.();',
+        '}',
+        'function taggedCall() {',
+        '  return arguments[0]`hi`;',
+        '}',
+        'function lengthCall() {',
+        '  arguments.length = probe;',
+        '  return arguments.length();',
+        '}',
+        'function arrowIndexedCall() {',
+        '  const call = () => arguments[0]();',
+        '  return call();',
+        '}',
+        'console.log(',
+        '  fact(4),',
+        '  optFact(4),',
+        '  indexedCall(probe),',
+        '  optionalIndexedCall(probe),',
+        '  taggedCall(probe),',
+        '  lengthCall(),',
+        '  arrowIndexedCall(probe)',
+        ');',
       ].join('\n'),
-      ['24 24']
+      ['24 24 Function Function Function Function Function']
     );
   });
 

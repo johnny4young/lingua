@@ -37,33 +37,6 @@ interface Scope {
 
 type AwaitContext = 'awaitable' | 'non-awaitable' | CandidateInfo;
 
-interface ArgumentsOwner {
-  candidate: CandidateInfo;
-  stopScope: Scope | null;
-}
-
-function isArgumentsShadowed(scope: Scope, stopScope: Scope | null): boolean {
-  let current: Scope | null = scope;
-  while (current && current !== stopScope) {
-    if (current.bindings.has('arguments')) return true;
-    current = current.parent;
-  }
-  return false;
-}
-
-function isSafeArgumentsAccess(node: AcornNode, parent: AcornNode | null): boolean {
-  if (parent?.type !== 'MemberExpression' || parent.object !== node) return false;
-  if (!parent.computed) {
-    return parent.property?.type === 'Identifier' && parent.property.name === 'length';
-  }
-  return (
-    parent.property?.type === 'Literal' &&
-    typeof parent.property.value === 'number' &&
-    Number.isInteger(parent.property.value) &&
-    parent.property.value >= 0
-  );
-}
-
 function isEligibleSyncCandidate(node: unknown): node is AcornNode {
   if (!isNode(node) || !isFunction(node)) return false;
   if (node.async === true || node.generator === true) return false;
@@ -498,7 +471,7 @@ export function analyzeDebugPromotion(ast: AcornNode): AwaitableDebugTargets {
     pattern: AcornNode,
     scope: Scope,
     awaitContext: AwaitContext,
-    argsOwner: ArgumentsOwner | null,
+    argsOwner: CandidateInfo | null,
     markReassigned: boolean,
     depth: number
   ): void => {
@@ -510,6 +483,9 @@ export function analyzeDebugPromotion(ast: AcornNode): AwaitableDebugTargets {
     switch (pattern.type) {
       case 'Identifier': {
         if (markReassigned && typeof pattern.name === 'string') {
+          if (pattern.name === 'arguments' && argsOwner) {
+            argsOwner.unsafe = true;
+          }
           const binding = resolveBinding(scope, pattern.name);
           if (binding) binding.reassigned = true;
         }
@@ -562,7 +538,7 @@ export function analyzeDebugPromotion(ast: AcornNode): AwaitableDebugTargets {
     parent: AcornNode | null,
     scope: Scope,
     awaitContext: AwaitContext,
-    argsOwner: ArgumentsOwner | null,
+    argsOwner: CandidateInfo | null,
     depth: number,
     isDirectFnBody = false
   ): void => {
@@ -582,11 +558,8 @@ export function analyzeDebugPromotion(ast: AcornNode): AwaitableDebugTargets {
         return;
 
       case 'Identifier': {
-        if (node.name === 'arguments' && argsOwner && !isArgumentsShadowed(scope, argsOwner.stopScope)) {
-          if (!isSafeArgumentsAccess(node, parent)) {
-            argsOwner.candidate.unsafe = true;
-          }
-          return;
+        if (node.name === 'arguments' && argsOwner) {
+          argsOwner.unsafe = true;
         }
         const binding = resolveBinding(scope, node.name);
         if (!binding?.candidate) return;
@@ -775,12 +748,8 @@ export function analyzeDebugPromotion(ast: AcornNode): AwaitableDebugTargets {
         const pScope = fnParamScope.get(node) ?? fnNameScope.get(node) ?? scope;
         const bScope = fnBodyScope.get(node) ?? pScope;
         const fnCandidate = candidateByNode.get(node) ?? null;
-        const nextArgsOwner: ArgumentsOwner | null =
-          node.type === 'ArrowFunctionExpression'
-            ? argsOwner
-            : fnCandidate
-              ? { candidate: fnCandidate, stopScope: pScope.parent }
-              : null;
+        const nextArgsOwner: CandidateInfo | null =
+          node.type === 'ArrowFunctionExpression' ? argsOwner : fnCandidate;
         for (const param of node.params ?? []) {
           visitPattern(param, pScope, 'non-awaitable', nextArgsOwner, false, depth + 1);
         }
