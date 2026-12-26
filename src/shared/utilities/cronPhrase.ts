@@ -64,32 +64,59 @@ interface TimeOfDay {
   readonly minute: number;
 }
 
+interface HourRange {
+  readonly start: number;
+  readonly end: number;
+  readonly pmAssumed: boolean;
+}
+
+interface IntervalSpec {
+  readonly unit: 'minute' | 'hour' | 'day' | 'week' | 'month' | 'year';
+  readonly step: number;
+  readonly cadenceFrame?: boolean;
+}
+
+interface NumericRange {
+  readonly from: number;
+  readonly to: number;
+}
+
+interface NthWeekday {
+  readonly day: number;
+  readonly nth: number | 'last';
+}
+
 interface Extraction {
   /** [start, end) spans of the normalized string consumed by extractors. */
   spans: Array<[number, number]>;
   times: TimeOfDay[];
-  hourRange: { start: number; end: number; pmAssumed: boolean } | null;
-  interval: { unit: 'minute' | 'hour' | 'day' | 'week' | 'month' | 'year'; step: number } | null;
+  hourRanges: HourRange[];
+  invalidHourRange: boolean;
+  interval: IntervalSpec | null;
   intervalConflict: boolean;
   stepOutOfRange: { step: number; max: number } | null;
   weekdays: Set<number>;
-  weekdayRange: { from: number; to: number } | null;
-  nthWeekday: { day: number; nth: number | 'last' } | null;
+  weekdayRanges: NumericRange[];
+  nthWeekdays: NthWeekday[];
   semiMonthly: boolean;
   monthDays: number[];
   lastDayOfMonth: boolean;
-  months: number[];
+  months: Set<number>;
+  monthRanges: NumericRange[];
 }
 
 const WEEKDAYS: ReadonlyArray<readonly [RegExp, number]> = [
   [/\b(?:sundays?|domingos?|dom|sun)\b/g, 0],
   [/\b(?:mondays?|lunes|mon|lun)\b/g, 1],
-  [/\b(?:tuesdays?|martes|tue|tues|mar)\b/g, 2],
+  [/\b(?:tuesdays?|martes|tues|tue|mar)\b/g, 2],
   [/\b(?:wednesdays?|miercoles|wed|mie)\b/g, 3],
-  [/\b(?:thursdays?|jueves|thu|thur|thurs|jue)\b/g, 4],
+  [/\b(?:thursdays?|jueves|thurs|thur|thu|jue)\b/g, 4],
   [/\b(?:fridays?|viernes|fri|vie)\b/g, 5],
   [/\b(?:saturdays?|sabados?|sat|sab)\b/g, 6],
 ];
+
+const DAY_WORD =
+  '(?:sundays?|domingos?|sun|dom|mondays?|lunes|mon|lun|tuesdays?|martes|tues|tue|mar|wednesdays?|miercoles|wed|mie|thursdays?|jueves|thurs|thur|thu|jue|fridays?|viernes|fri|vie|saturdays?|sabados?|sat|sab)';
 
 const MONTHS: ReadonlyArray<readonly [RegExp, number]> = [
   [/\b(?:january|enero|jan|ene)\b/g, 1],
@@ -100,11 +127,15 @@ const MONTHS: ReadonlyArray<readonly [RegExp, number]> = [
   [/\b(?:june|junio|jun)\b/g, 6],
   [/\b(?:july|julio|jul)\b/g, 7],
   [/\b(?:august|agosto|aug|ago)\b/g, 8],
-  [/\b(?:september|septiembre|setiembre|sep|sept)\b/g, 9],
+  [/\b(?:september|septiembre|setiembre|sept|sep)\b/g, 9],
   [/\b(?:october|octubre|oct)\b/g, 10],
   [/\b(?:november|noviembre|nov)\b/g, 11],
   [/\b(?:december|diciembre|dec|dic)\b/g, 12],
 ];
+
+const UNAMBIGUOUS_MONTH_WORD =
+  '(?:january|enero|jan|ene|february|febrero|feb|march|marzo|april|abril|apr|abr|may|mayo|june|junio|jun|july|julio|jul|august|agosto|aug|ago|september|septiembre|setiembre|sept|sep|october|octubre|oct|november|noviembre|nov|december|diciembre|dec|dic)';
+const MONTH_OR_MAR_WORD = `(?:${UNAMBIGUOUS_MONTH_WORD}|mar)`;
 
 /**
  * Words that may legitimately remain unconsumed. Anything else left over
@@ -232,6 +263,14 @@ function consume(state: Extraction, start: number, end: number): void {
   state.spans.push([start, end]);
 }
 
+function overlapsConsumedSpan(
+  spans: ReadonlyArray<readonly [number, number]>,
+  start: number,
+  end: number
+): boolean {
+  return spans.some(([s, e]) => start < e && s < end);
+}
+
 function runAll(regex: RegExp, text: string, onMatch: (m: RegExpExecArray) => void): void {
   regex.lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -255,16 +294,36 @@ function toHour(raw: string, meridiem: string | undefined): number | null {
   return hour >= 0 && hour <= 23 ? hour : null;
 }
 
+function dayNumber(word: string): number | null {
+  for (const [regex, value] of WEEKDAYS) {
+    regex.lastIndex = 0;
+    if (regex.test(word)) return value;
+  }
+  return null;
+}
+
+function monthNumber(word: string, allowMar: boolean): number | null {
+  if (allowMar && word === 'mar') return 3;
+  for (const [regex, value] of MONTHS) {
+    regex.lastIndex = 0;
+    if (regex.test(word)) return value;
+  }
+  return null;
+}
+
 /**
  * Extract "between 9 and 5" / "de 9 a 17" / "entre las 9 y las 5" hour
  * windows. When the end reads lower than the start and carries no explicit
  * meridiem, human intent is almost always "…to 5pm"; the shift is applied and
- * reported as an assumption.
+ * reported as an assumption. Inverted or overnight windows are consumed and
+ * flagged so `extractTimes` never splits them into two clock times.
  */
 function extractHourRange(text: string, state: Extraction): void {
   const range =
     /\b(?:between|entre|de|desde|from)\s+(?:las?\s+)?(\d{1,2})\s*(am|pm)?\s+(?:and|y|a|hasta|to)\s+(?:las?\s+)?(\d{1,2})\s*(am|pm)?\b/g;
-  runAll(range, text, m => {
+  runAll(range, text, (m) => {
+    const endIdx = m.index + m[0].length;
+    if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
     const start = toHour(m[1]!, m[2]);
     let end = toHour(m[3]!, m[4]);
     if (start === null || end === null) return;
@@ -276,39 +335,50 @@ function extractHourRange(text: string, state: Extraction): void {
       end += 12;
       pmAssumed = true;
     }
-    if (end <= start) return;
-    state.hourRange = { start, end, pmAssumed };
-    consume(state, m.index, m.index + m[0].length);
+    if (end <= start) {
+      state.invalidHourRange = true;
+      consume(state, m.index, endIdx);
+      return;
+    }
+    state.hourRanges.push({ start, end, pmAssumed });
+    consume(state, m.index, endIdx);
   });
 }
 
 /** Extract explicit clock times: "8am", "14:30", "a las 8", "noon", "medianoche". */
 function extractTimes(text: string, state: Extraction): void {
-  runAll(/\b(?:noon|mediodia)\b/g, text, m => {
+  runAll(/\b(?:noon|mediodia)\b/g, text, (m) => {
+    const endIdx = m.index + m[0].length;
+    if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
     state.times.push({ hour: 12, minute: 0 });
-    consume(state, m.index, m.index + m[0].length);
+    consume(state, m.index, endIdx);
   });
-  runAll(/\b(?:midnight|medianoche)\b/g, text, m => {
+  runAll(/\b(?:midnight|medianoche)\b/g, text, (m) => {
+    const endIdx = m.index + m[0].length;
+    if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
     state.times.push({ hour: 0, minute: 0 });
-    consume(state, m.index, m.index + m[0].length);
+    consume(state, m.index, endIdx);
   });
 
   // With minutes, meridiem optional: 14:30, 8:15pm.
-  runAll(/\b(\d{1,2}):(\d{2})\s*(am|pm)?\b/g, text, m => {
+  runAll(/\b(\d{1,2}):(\d{2})\s*(am|pm)?\b/g, text, (m) => {
+    const endIdx = m.index + m[0].length;
+    if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
     const hour = toHour(m[1]!, m[3]);
     const minute = Number(m[2]);
     if (hour === null || minute < 0 || minute > 59) return;
     state.times.push({ hour, minute });
-    consume(state, m.index, m.index + m[0].length);
+    consume(state, m.index, endIdx);
   });
 
   // Bare hour WITH meridiem: "8am", "8 pm".
-  runAll(/\b(\d{1,2})\s*(am|pm)\b/g, text, m => {
-    if (state.spans.some(([s, e]) => m.index >= s && m.index < e)) return;
+  runAll(/\b(\d{1,2})\s*(am|pm)\b/g, text, (m) => {
+    const endIdx = m.index + m[0].length;
+    if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
     const hour = toHour(m[1]!, m[2]);
     if (hour === null) return;
     state.times.push({ hour, minute: 0 });
-    consume(state, m.index, m.index + m[0].length);
+    consume(state, m.index, endIdx);
   });
 
   // Half/quarter past forms, both languages. These must run before the bare
@@ -320,30 +390,62 @@ function extractTimes(text: string, state: Extraction): void {
     [/\bquarter past\s+(\d{1,2})\b/g, 15],
   ];
   for (const [regex, minute] of halfQuarter) {
-    runAll(regex, text, m => {
-      if (state.spans.some(([s, e]) => m.index >= s && m.index < e)) return;
+    runAll(regex, text, (m) => {
+      const endIdx = m.index + m[0].length;
+      if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
       const hour = toHour(m[1]!, undefined);
       if (hour === null) return;
       state.times.push({ hour, minute });
-      consume(state, m.index, m.index + m[0].length);
+      consume(state, m.index, endIdx);
     });
   }
 
   // Bare hour introduced by "at / a las": "at 8", "a las 17".
-  runAll(/\b(?:at|a las?)\s+(\d{1,2})\b/g, text, m => {
-    if (state.spans.some(([s, e]) => m.index >= s && m.index < e)) return;
-    const tail = text.slice(m.index + m[0].length);
+  runAll(/\b(?:at|a las?)\s+(\d{1,2})\b/g, text, (m) => {
+    const endIdx = m.index + m[0].length;
+    if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
+    const tail = text.slice(endIdx);
     if (/^\s*(?::|am|pm)/.test(tail)) return; // richer form already handled
     const hour = toHour(m[1]!, undefined);
     if (hour === null) return;
     state.times.push({ hour, minute: 0 });
-    consume(state, m.index, m.index + m[0].length);
+    consume(state, m.index, endIdx);
   });
+}
+
+function isDailyCadenceFrame(interval: IntervalSpec): boolean {
+  return interval.unit === 'day' && interval.step === 1 && interval.cadenceFrame === true;
+}
+
+function isSubDayUnit(unit: IntervalSpec['unit']): boolean {
+  return unit === 'minute' || unit === 'hour';
+}
+
+function recordInterval(state: Extraction, next: IntervalSpec): void {
+  const cur = state.interval;
+  if (!cur) {
+    state.interval = next;
+    return;
+  }
+  if (cur.unit === next.unit && cur.step === next.step) {
+    if (!next.cadenceFrame && cur.cadenceFrame) {
+      state.interval = next;
+    }
+    return;
+  }
+  if (isDailyCadenceFrame(cur) && isSubDayUnit(next.unit)) {
+    state.interval = next;
+    return;
+  }
+  if (isSubDayUnit(cur.unit) && isDailyCadenceFrame(next)) {
+    return;
+  }
+  state.intervalConflict = true;
 }
 
 /** Extract "every N unit" intervals and their single-word forms. */
 function extractInterval(text: string, state: Extraction): void {
-  const unitOf = (word: string): 'minute' | 'hour' | 'day' | 'week' | 'month' | 'year' | null => {
+  const unitOf = (word: string): IntervalSpec['unit'] | null => {
     if (/^min(?:s|uto?s?|utes?)?$/.test(word)) return 'minute';
     if (/^(?:hours?|horas?|hrs?|hs)$/.test(word)) return 'hour';
     if (/^(?:days?|dias?)$/.test(word)) return 'day';
@@ -364,79 +466,69 @@ function extractInterval(text: string, state: Extraction): void {
   };
   // "every other day" is a step of 2. Common enough that its absence reads as
   // a bug; several sibling libraries are documented as failing on it.
-  runAll(/\b(?:every other|each other|cada dos)\s+([a-z]+)\b/g, text, m => {
+  runAll(/\b(?:every other|each other|cada dos)\s+([a-z]+)\b/g, text, (m) => {
+    const endIdx = m.index + m[0].length;
+    if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
     const unit = unitOf(m[1]!);
     if (!unit) return;
-    state.interval = { unit, step: 2 };
-    consume(state, m.index, m.index + m[0].length);
+    recordInterval(state, { unit, step: 2 });
+    consume(state, m.index, endIdx);
   });
 
-  runAll(/\b(?:every|each|cada)\s+(?:(\d+)\s+)?([a-z]+)\b/g, text, m => {
-    if (state.spans.some(([s, e]) => m.index >= s && m.index < e)) return;
+  runAll(/\b(?:every|each|cada)\s+(?:(\d+)\s+)?([a-z]+)\b/g, text, (m) => {
+    const endIdx = m.index + m[0].length;
+    if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
     const unit = unitOf(m[2]!);
     if (!unit) return;
     const step = m[1] ? Number(m[1]) : 1;
     if (!Number.isInteger(step) || step < 1 || step > 999) return;
     if (unit !== 'week' && unit !== 'year' && step > FIELD_MAX[unit]) {
       state.stepOutOfRange = { step, max: FIELD_MAX[unit] };
-      consume(state, m.index, m.index + m[0].length);
+      consume(state, m.index, endIdx);
       return;
     }
-    if (state.interval && (state.interval.unit !== unit || state.interval.step !== step)) {
-      // "every 2 hours and every 3 days" is two competing cadences; keeping
-      // either one silently would violate the faithfulness contract.
-      state.intervalConflict = true;
-      consume(state, m.index, m.index + m[0].length);
-      return;
-    }
-    state.interval = { unit, step };
-    consume(state, m.index, m.index + m[0].length);
+    recordInterval(
+      state,
+      unit === 'day' && step === 1 ? { unit, step, cadenceFrame: true } : { unit, step }
+    );
+    consume(state, m.index, endIdx);
   });
 
-  if (!state.interval) {
-    const singles: ReadonlyArray<readonly [RegExp, Extraction['interval']]> = [
-      [/\b(?:every half hour|cada media hora)\b/g, { unit: 'minute', step: 30 }],
-      // "once a day" reads as a plain daily schedule; "twice a day" is the
-      // 12-hour cadence (00:00 and 12:00, or anchored to the given time).
-      [/\b(?:once (?:a|per) (?:day|dia)|once daily)\b/g, { unit: 'day', step: 1 }],
-      [/\b(?:once (?:a|per) week)\b/g, { unit: 'week', step: 1 }],
-      [/\b(?:once (?:a|per) month)\b/g, { unit: 'month', step: 1 }],
-      // Post-normalization forms: "dos veces" already reads "2 veces" here.
-      [/\b(?:twice (?:a|per) (?:day|dia)|twice daily|2 veces al dia)\b/g, { unit: 'hour', step: 12 }],
-      [/\b(?:una|1) vez al dia\b/g, { unit: 'day', step: 1 }],
-      [/\b(?:hourly)\b/g, { unit: 'hour', step: 1 }],
-      [/\b(?:daily|diario|diaria|diariamente|todos los dias)\b/g, { unit: 'day', step: 1 }],
-      [/\b(?:weekly|semanal|semanalmente)\b/g, { unit: 'week', step: 1 }],
-      [/\b(?:monthly|mensual|mensualmente)\b/g, { unit: 'month', step: 1 }],
-      [/\b(?:quarterly|trimestral|trimestralmente|every quarter|cada trimestre)\b/g, { unit: 'month', step: 3 }],
-      [/\b(?:yearly|annually|anual|anualmente)\b/g, { unit: 'year', step: 1 }],
-    ];
-    for (const [regex, interval] of singles) {
-      runAll(regex, text, m => {
-        state.interval = interval;
-        consume(state, m.index, m.index + m[0].length);
-      });
-    }
+  const singles: ReadonlyArray<readonly [RegExp, IntervalSpec]> = [
+    [/\b(?:every half hour|cada media hora)\b/g, { unit: 'minute', step: 30 }],
+    // Explicit once-per-day frequencies are not passive cadence frames, so
+    // combining them with a sub-day interval reports an interval conflict.
+    [/\b(?:once (?:a|per) (?:day|dia)|once daily)\b/g, { unit: 'day', step: 1 }],
+    [/\b(?:once (?:a|per) week)\b/g, { unit: 'week', step: 1 }],
+    [/\b(?:once (?:a|per) month)\b/g, { unit: 'month', step: 1 }],
+    // Post-normalization forms: "dos veces" already reads "2 veces" here.
+    [/\b(?:twice (?:a|per) (?:day|dia)|twice daily|2 veces al dia)\b/g, { unit: 'hour', step: 12 }],
+    [/\b(?:una|1) vez al dia\b/g, { unit: 'day', step: 1 }],
+    [/\b(?:hourly)\b/g, { unit: 'hour', step: 1 }],
+    [
+      /\b(?:daily|diario|diaria|diariamente|todos los dias)\b/g,
+      { unit: 'day', step: 1, cadenceFrame: true },
+    ],
+    [/\b(?:weekly|semanal|semanalmente)\b/g, { unit: 'week', step: 1 }],
+    [/\b(?:monthly|mensual|mensualmente)\b/g, { unit: 'month', step: 1 }],
+    [
+      /\b(?:quarterly|trimestral|trimestralmente|every quarter|cada trimestre)\b/g,
+      { unit: 'month', step: 3 },
+    ],
+    [/\b(?:yearly|annually|anual|anualmente)\b/g, { unit: 'year', step: 1 }],
+  ];
+  for (const [regex, interval] of singles) {
+    runAll(regex, text, (m) => {
+      const endIdx = m.index + m[0].length;
+      if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
+      recordInterval(state, interval);
+      consume(state, m.index, endIdx);
+    });
   }
 }
 
-/** Extract weekday names, ranges ("lunes a viernes") and the weekday/weekend groups. */
-function extractWeekdays(text: string, state: Extraction): void {
-  runAll(/\b(?:weekdays?|entre semana|dias? (?:habiles|laborables)|business days)\b/g, text, m => {
-    state.weekdayRange = { from: 1, to: 5 };
-    consume(state, m.index, m.index + m[0].length);
-  });
-  runAll(/\b(?:weekends?|fines? de semana)\b/g, text, m => {
-    state.weekdays.add(6);
-    state.weekdays.add(0);
-    consume(state, m.index, m.index + m[0].length);
-  });
-
-  // "first monday of the month" / "last friday". Cron's day-of-month field
-  // cannot express this at all, but the nth-weekday (5#1) and last-weekday
-  // (5L) operators can — they are Quartz/Vixie extensions rather than POSIX,
-  // so the result carries the same non-standard caveat "last day" does. This
-  // has to run before the bare-name pass or it would only see "monday".
+/** Extract "first monday of the month" / "last friday" Quartz nth-weekday anchors. */
+function extractNthWeekdays(text: string, state: Extraction): void {
   const ORDINALS: ReadonlyArray<readonly [RegExp, number | 'last']> = [
     [/^(?:first|1st|primer|primero|primera)$/, 1],
     [/^(?:second|2nd|segundo|segunda)$/, 2],
@@ -447,44 +539,72 @@ function extractWeekdays(text: string, state: Extraction): void {
   ];
   const ordinalWord =
     '(?:first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th|last|primer[oa]?|segund[oa]|tercer[oa]?|cuart[oa]|quint[oa]|ultim[oa])';
-
-  // Name-to-name ranges must win over single names: match them first.
-  const dayWord =
-    '(?:sundays?|domingos?|mondays?|lunes|tuesdays?|martes|wednesdays?|miercoles|thursdays?|jueves|fridays?|viernes|saturdays?|sabados?)';
-  const rangeRe = new RegExp(`\\b(${dayWord})\\s+(?:to|a|hasta|-)\\s+(${dayWord})\\b`, 'g');
-  const dayNumber = (word: string): number | null => {
-    for (const [regex, value] of WEEKDAYS) {
-      regex.lastIndex = 0;
-      if (regex.test(word)) return value;
-    }
-    return null;
-  };
   const nthRe = new RegExp(
-    `\\b(${ordinalWord})\\s+(${dayWord})(\\s+(?:of (?:the |every |each )?month|de cada mes|del mes))?\\b`,
+    `\\b(${ordinalWord})\\s+(${DAY_WORD})(\\s+(?:of (?:the |every |each )?month|de cada mes|del mes))?\\b`,
     'g'
   );
-  runAll(nthRe, text, m => {
+  runAll(nthRe, text, (m) => {
+    const endIdx = m.index + m[0].length;
+    if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
+    // Leave "9 y cuarto lunes" for extractTimes ("9:15") + extractWeekdays ("lunes").
+    if (/^cuarto$/.test(m[1]!) && /\b\d{1,2}\s+y\s+$/.test(text.slice(0, m.index))) return;
     const day = dayNumber(m[2]!);
     if (day === null) return;
     const nth = ORDINALS.find(([re]) => re.test(m[1]!))?.[1];
     if (nth === undefined) return;
-    state.nthWeekday = { day, nth };
-    consume(state, m.index, m.index + m[0].length);
+    state.nthWeekdays.push({ day, nth });
+    consume(state, m.index, endIdx);
   });
+}
 
-  runAll(rangeRe, text, m => {
-    const from = dayNumber(m[1]!);
-    const to = dayNumber(m[2]!);
-    if (from === null || to === null || from === to) return;
-    state.weekdayRange = { from, to };
-    consume(state, m.index, m.index + m[0].length);
+/** Extract weekday/weekend group phrases before intervals can grab "todos los dias". */
+function extractWeekdayGroups(text: string, state: Extraction): void {
+  runAll(
+    /\b(?:weekdays?|entre semana|dias? (?:habiles|laborables)|business days)\b/g,
+    text,
+    (m) => {
+      const endIdx = m.index + m[0].length;
+      if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
+      state.weekdayRanges.push({ from: 1, to: 5 });
+      consume(state, m.index, endIdx);
+    }
+  );
+  runAll(/\b(?:weekends?|fines? de semana)\b/g, text, (m) => {
+    const endIdx = m.index + m[0].length;
+    if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
+    state.weekdays.add(6);
+    state.weekdays.add(0);
+    consume(state, m.index, endIdx);
   });
+}
+
+/** Extract weekday ranges ("lunes a viernes", "lun a vie") and individual weekday names. */
+function extractWeekdays(text: string, state: Extraction): void {
+  const rangePatterns = [
+    new RegExp(
+      `\\b(?:(?:from|de|desde)\\s+)?(${DAY_WORD})\\s+(?:to|a|hasta|-)\\s+(${DAY_WORD})\\b`,
+      'g'
+    ),
+    new RegExp(`\\b(?:between|entre)\\s+(${DAY_WORD})\\s+(?:and|y)\\s+(${DAY_WORD})\\b`, 'g'),
+  ];
+  for (const rangeRe of rangePatterns) {
+    runAll(rangeRe, text, (m) => {
+      const endIdx = m.index + m[0].length;
+      if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
+      const from = dayNumber(m[1]!);
+      const to = dayNumber(m[2]!);
+      if (from === null || to === null || from === to) return;
+      state.weekdayRanges.push({ from, to });
+      consume(state, m.index, endIdx);
+    });
+  }
 
   for (const [regex, value] of WEEKDAYS) {
-    runAll(new RegExp(regex.source, 'g'), text, m => {
-      if (state.spans.some(([s, e]) => m.index >= s && m.index < e)) return;
+    runAll(new RegExp(regex.source, 'g'), text, (m) => {
+      const endIdx = m.index + m[0].length;
+      if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
       state.weekdays.add(value);
-      consume(state, m.index, m.index + m[0].length);
+      consume(state, m.index, endIdx);
     });
   }
 }
@@ -505,42 +625,57 @@ function extractSemiMonthly(text: string, state: Extraction): void {
   runAll(
     /\b(?:quincenal(?:mente)?|quincena|semi[-\s]?monthly|twice (?:a|per) month|2 veces al mes)\b/g,
     text,
-    m => {
-      if (state.spans.some(([s, e]) => m.index >= s && m.index < e)) return;
+    (m) => {
+      const endIdx = m.index + m[0].length;
+      if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
       state.semiMonthly = true;
       state.monthDays.push(1, 15);
-      consume(state, m.index, m.index + m[0].length);
+      consume(state, m.index, endIdx);
     }
   );
 }
 
 /** Extract day-of-month anchors: "el 15", "on the 1st", "primer dia del mes", "ultimo dia". */
 function extractMonthDays(text: string, state: Extraction): void {
-  runAll(/\b(?:first day(?: of (?:the )?month)?|primer dia(?: del? mes)?)\b/g, text, m => {
-    state.monthDays.push(1);
-    consume(state, m.index, m.index + m[0].length);
-  });
-  runAll(/\b(?:last day(?: of (?:the )?month)?|ultimo dia(?: del? mes)?)\b/g, text, m => {
-    state.lastDayOfMonth = true;
-    consume(state, m.index, m.index + m[0].length);
-  });
+  runAll(
+    /\b(?:first day(?:\s+of (?:the |every |each )?month)?|primer dia(?:\s+(?:de cada|del?) mes)?)\b/g,
+    text,
+    (m) => {
+      const endIdx = m.index + m[0].length;
+      if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
+      state.monthDays.push(1);
+      consume(state, m.index, endIdx);
+    }
+  );
+  runAll(
+    /\b(?:last day(?:\s+of (?:the |every |each )?month)?|ultimo dia(?:\s+(?:de cada|del?) mes)?)\b/g,
+    text,
+    (m) => {
+      const endIdx = m.index + m[0].length;
+      if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
+      state.lastDayOfMonth = true;
+      consume(state, m.index, endIdx);
+    }
+  );
 
   // Bare English ordinals ("every 25th", "the 1st and 15th", "3rd of January").
   // The suffix itself disambiguates a date from a clock hour, so no lead-in
   // phrase is required — unlike the Spanish "el 15", handled below.
-  runAll(/\b(\d{1,2})(?:st|nd|rd|th)(\s+of (?:the |every |each )?month)?\b/g, text, m => {
-    if (state.spans.some(([s, e]) => m.index >= s && m.index < e)) return;
+  runAll(/\b(\d{1,2})(?:st|nd|rd|th)(\s+of (?:the |every |each )?month)?\b/g, text, (m) => {
+    const endIdx = m.index + m[0].length;
+    if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
     const day = Number(m[1]);
     if (!Number.isInteger(day) || day < 1 || day > 31) return;
     state.monthDays.push(day);
-    consume(state, m.index, m.index + m[0].length);
+    consume(state, m.index, endIdx);
   });
 
   runAll(
-    /\b(?:on the|el dia|los dias|el|dia)\s+(\d{1,2})(?:st|nd|rd|th)?(\s+(?:de cada mes|del mes|of (?:the |every )?month))?\b/g,
+    /\b(?:on the|el dia|los dias|el|dia)\s+(\d{1,2})(?:st|nd|rd|th)?(\s+(?:de cada mes|del? mes|of (?:the |every |each )?month))?\b/g,
     text,
-    m => {
-      if (state.spans.some(([s, e]) => m.index >= s && m.index < e)) return;
+    (m) => {
+      const endIdx = m.index + m[0].length;
+      if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
       // Without the "of the month" tail, a bare "el 15" is ambiguous with an
       // hour in Spanish ("el 15" vs "a las 15") — require the tail OR an
       // ordinal suffix to read it as a date.
@@ -548,18 +683,50 @@ function extractMonthDays(text: string, state: Extraction): void {
       const day = Number(m[1]);
       if (!Number.isInteger(day) || day < 1 || day > 31) return;
       state.monthDays.push(day);
-      consume(state, m.index, m.index + m[0].length);
+      consume(state, m.index, endIdx);
     }
   );
 }
 
-/** Extract month names. */
-function extractMonths(text: string, state: Extraction): void {
+/** Extract month ranges before weekdays so "de ene a mar" resolves "mar" as March. */
+function extractMonthRanges(text: string, state: Extraction): void {
+  const rangePatterns = [
+    new RegExp(
+      `\\b(?:(?:from|de|desde)\\s+)?(${MONTH_OR_MAR_WORD})\\s+(?:to|a|hasta|-)\\s+(${MONTH_OR_MAR_WORD})\\b`,
+      'g'
+    ),
+    new RegExp(
+      `\\b(?:between|entre)\\s+(${MONTH_OR_MAR_WORD})\\s+(?:and|y)\\s+(${MONTH_OR_MAR_WORD})\\b`,
+      'g'
+    ),
+  ];
+  for (const rangeRe of rangePatterns) {
+    runAll(rangeRe, text, (m) => {
+      const endIdx = m.index + m[0].length;
+      if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
+      const left = m[1]!;
+      const right = m[2]!;
+      // Only accept "mar" as March when paired with an unambiguous month.
+      const leftUnambiguous = monthNumber(left, false) !== null;
+      const rightUnambiguous = monthNumber(right, false) !== null;
+      if (!leftUnambiguous && !rightUnambiguous) return;
+      const from = monthNumber(left, true);
+      const to = monthNumber(right, true);
+      if (from === null || to === null || from === to) return;
+      state.monthRanges.push({ from, to });
+      consume(state, m.index, endIdx);
+    });
+  }
+}
+
+/** Extract single month names (excluding bare "mar", which maps to Tuesday). */
+function extractSingleMonths(text: string, state: Extraction): void {
   for (const [regex, value] of MONTHS) {
-    runAll(new RegExp(regex.source, 'g'), text, m => {
-      if (state.spans.some(([s, e]) => m.index >= s && m.index < e)) return;
-      if (!state.months.includes(value)) state.months.push(value);
-      consume(state, m.index, m.index + m[0].length);
+    runAll(new RegExp(regex.source, 'g'), text, (m) => {
+      const endIdx = m.index + m[0].length;
+      if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
+      state.months.add(value);
+      consume(state, m.index, endIdx);
     });
   }
 }
@@ -571,24 +738,237 @@ function leftoverTokens(text: string, spans: Array<[number, number]>): string[] 
     .join('');
   return masked
     .split(/\s+/)
-    .map(token => token.trim())
-    .filter(token => token.length > 0 && !FILLER.has(token));
+    .map((token) => token.trim())
+    .filter((token) => token.length > 0 && !FILLER.has(token));
 }
 
-function formatDow(state: Extraction): string | null {
-  if (state.nthWeekday) {
-    const { day, nth } = state.nthWeekday;
-    return nth === 'last' ? `${day}L` : `${day}#${nth}`;
+function formatBoundedRangeField(
+  ranges: ReadonlyArray<NumericRange>,
+  singles: ReadonlySet<number>,
+  min: number,
+  max: number
+): string | null {
+  const intervals: Array<[number, number]> = [];
+  for (const { from, to } of ranges) {
+    if (from <= to) {
+      intervals.push([from, to]);
+    } else {
+      intervals.push([from, max], [min, to]);
+    }
   }
-  if (state.weekdayRange) {
-    const { from, to } = state.weekdayRange;
-    return from < to ? `${from}-${to}` : `${from}-6,0-${to}`;
+  for (const value of singles) {
+    intervals.push([value, value]);
   }
-  if (state.weekdays.size > 0) {
-    return [...state.weekdays].sort((a, b) => a - b).join(',');
+  if (intervals.length === 0) return null;
+
+  intervals.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged: Array<[number, number]> = [];
+  for (const [start, end] of intervals) {
+    const prev = merged[merged.length - 1];
+    if (prev && start <= prev[1]) {
+      prev[1] = Math.max(prev[1], end);
+    } else {
+      merged.push([start, end]);
+    }
   }
-  return null;
+
+  return merged
+    .map(([start, end]) => (start === end ? String(start) : `${start}-${end}`))
+    .join(',');
 }
+
+function formatHourRanges(ranges: ReadonlyArray<HourRange>, step: number): string {
+  const sorted = [...ranges].sort((a, b) => a.start - b.start || a.end - b.end);
+  const combined: Array<{ start: number; end: number }> = [];
+  for (const range of sorted) {
+    const prev = combined[combined.length - 1];
+    if (prev && prev.start === range.start && prev.end === range.end) {
+      continue;
+    }
+    if (step === 1 && prev && range.start <= prev.end) {
+      prev.end = Math.max(prev.end, range.end);
+    } else {
+      combined.push({ start: range.start, end: range.end });
+    }
+  }
+  return combined
+    .map(({ start, end }) => (step === 1 ? `${start}-${end}` : `${start}-${end}/${step}`))
+    .join(',');
+}
+
+function expandCronField(field: string, min: number, max: number): Set<number> | null {
+  const result = new Set<number>();
+  for (const part of field.split(',')) {
+    if (part.length === 0) return null;
+    const slashParts = part.split('/');
+    if (slashParts.length > 2) return null;
+    const base = slashParts[0]!;
+    let step = 1;
+    if (slashParts.length === 2) {
+      if (!/^\d+$/.test(slashParts[1]!)) return null;
+      step = Number(slashParts[1]);
+      if (!Number.isInteger(step) || step < 1) return null;
+    }
+
+    let rangeStart: number;
+    let rangeEnd: number;
+    if (base === '*') {
+      rangeStart = min;
+      rangeEnd = max;
+    } else if (base.includes('-')) {
+      const bounds = base.split('-');
+      if (bounds.length !== 2 || !/^\d+$/.test(bounds[0]!) || !/^\d+$/.test(bounds[1]!)) {
+        return null;
+      }
+      rangeStart = Number(bounds[0]);
+      rangeEnd = Number(bounds[1]);
+      if (rangeStart < min || rangeEnd > max || rangeStart > rangeEnd) return null;
+    } else {
+      if (!/^\d+$/.test(base) || slashParts.length === 2) return null;
+      const value = Number(base);
+      if (value < min || value > max) return null;
+      rangeStart = value;
+      rangeEnd = value;
+    }
+
+    for (let v = rangeStart; v <= rangeEnd; v += step) {
+      result.add(v);
+    }
+  }
+  return result;
+}
+
+function setsEqual(a: ReadonlySet<number> | null, b: ReadonlySet<number>): boolean {
+  if (!a || a.size !== b.size) return false;
+  for (const value of b) {
+    if (!a.has(value)) return false;
+  }
+  return true;
+}
+
+function expandBoundedRanges(
+  ranges: ReadonlyArray<NumericRange>,
+  singles: ReadonlySet<number>,
+  min: number,
+  max: number
+): Set<number> {
+  const values = new Set<number>(singles);
+  for (const { from, to } of ranges) {
+    if (from <= to) {
+      for (let v = from; v <= to; v += 1) values.add(v);
+    } else {
+      for (let v = from; v <= max; v += 1) values.add(v);
+      for (let v = min; v <= to; v += 1) values.add(v);
+    }
+  }
+  return values;
+}
+
+/**
+ * Defense-in-depth composition invariant: verifies that every non-empty
+ * extracted schedule component is faithfully represented in the final 5 cron
+ * fields before `phraseToCron` returns `ok: true`.
+ */
+export function allExtractedReflected(
+  state: Readonly<{
+    times: ReadonlyArray<TimeOfDay>;
+    hourRanges: ReadonlyArray<HourRange>;
+    interval: IntervalSpec | null;
+    weekdays: ReadonlySet<number>;
+    weekdayRanges: ReadonlyArray<NumericRange>;
+    nthWeekdays: ReadonlyArray<NthWeekday>;
+    monthDays: ReadonlyArray<number>;
+    lastDayOfMonth: boolean;
+    months: ReadonlySet<number>;
+    monthRanges: ReadonlyArray<NumericRange>;
+  }>,
+  fields: Readonly<{
+    minute: string;
+    hour: string;
+    dom: string;
+    month: string;
+    dow: string;
+  }>
+): boolean {
+  if (state.times.length > 0) {
+    const expectedHours = new Set(state.times.map((t) => t.hour));
+    if (!setsEqual(expandCronField(fields.hour, 0, 23), expectedHours)) return false;
+    if (state.interval?.unit === 'minute') {
+      if (state.times.some((t) => t.minute !== 0)) return false;
+    } else {
+      const expectedMinutes = new Set(state.times.map((t) => t.minute));
+      if (!setsEqual(expandCronField(fields.minute, 0, 59), expectedMinutes)) return false;
+    }
+  }
+
+  if (state.hourRanges.length > 0) {
+    const step = state.interval?.unit === 'hour' ? state.interval.step : 1;
+    const expectedHours = new Set<number>();
+    for (const { start, end } of state.hourRanges) {
+      for (let h = start; h <= end; h += step) expectedHours.add(h);
+    }
+    if (!setsEqual(expandCronField(fields.hour, 0, 23), expectedHours)) return false;
+  }
+
+  if (state.nthWeekdays.length > 0) {
+    if (
+      state.nthWeekdays.length !== 1 ||
+      state.weekdays.size > 0 ||
+      state.weekdayRanges.length > 0
+    ) {
+      return false;
+    }
+    const { day, nth } = state.nthWeekdays[0]!;
+    const expectedToken = nth === 'last' ? `${day}L` : `${day}#${nth}`;
+    if (fields.dow !== expectedToken) return false;
+  } else if (state.weekdays.size > 0 || state.weekdayRanges.length > 0) {
+    const expectedDow = expandBoundedRanges(state.weekdayRanges, state.weekdays, 0, 6);
+    if (!setsEqual(expandCronField(fields.dow, 0, 6), expectedDow)) return false;
+  }
+
+  if (state.monthDays.length > 0 || state.lastDayOfMonth) {
+    const tokens = fields.dom.split(',');
+    if (tokens.includes('L') !== state.lastDayOfMonth) return false;
+    const numericTokens = tokens.filter((token) => token !== 'L');
+    if (state.monthDays.length > 0) {
+      if (numericTokens.length === 0) return false;
+      const expectedDom = new Set(state.monthDays);
+      if (!setsEqual(expandCronField(numericTokens.join(','), 1, 31), expectedDom)) return false;
+    } else if (numericTokens.length > 0) {
+      return false;
+    }
+  }
+
+  if (state.months.size > 0 || state.monthRanges.length > 0) {
+    const expectedMonths = expandBoundedRanges(state.monthRanges, state.months, 1, 12);
+    if (!setsEqual(expandCronField(fields.month, 1, 12), expectedMonths)) return false;
+  }
+
+  if (state.interval !== null) {
+    const { unit, step } = state.interval;
+    if (unit === 'minute') {
+      const expectedMinutes = new Set<number>();
+      for (let m = 0; m <= 59; m += step) expectedMinutes.add(m);
+      if (!setsEqual(expandCronField(fields.minute, 0, 59), expectedMinutes)) return false;
+    } else if (unit === 'hour' && state.hourRanges.length === 0) {
+      const expectedHours = new Set<number>();
+      for (let h = 0; h <= 23; h += step) expectedHours.add(h);
+      if (!setsEqual(expandCronField(fields.hour, 0, 23), expectedHours)) return false;
+    } else if (unit === 'day' && step > 1) {
+      if (fields.dom !== `*/${step}`) return false;
+    } else if (unit === 'month' && step > 1) {
+      if (fields.month !== `*/${step}`) return false;
+    }
+  }
+
+  return true;
+}
+
+const CONFLICTING_SCHEDULE_RESULT: CronPhraseResult = {
+  ok: false,
+  reason: 'unsupported',
+  detail: { key: 'utilities.tool.cron.phrase.unsupported.conflictingSchedule' },
+};
 
 export function phraseToCron(phrase: string): CronPhraseResult {
   const text = normalize(phrase);
@@ -597,28 +977,31 @@ export function phraseToCron(phrase: string): CronPhraseResult {
   const state: Extraction = {
     spans: [],
     times: [],
-    hourRange: null,
+    hourRanges: [],
+    invalidHourRange: false,
     interval: null,
     intervalConflict: false,
     stepOutOfRange: null,
     weekdays: new Set(),
-    weekdayRange: null,
-    nthWeekday: null,
+    weekdayRanges: [],
+    nthWeekdays: [],
     semiMonthly: false,
     monthDays: [],
     lastDayOfMonth: false,
-    months: [],
+    months: new Set(),
+    monthRanges: [],
   };
 
-  // Order matters: ranges before bare times (so "de 9 a 17" is not read as
-  // two clock times), intervals before times (so "cada 3" is not an hour),
-  // weekday ranges before single day names.
+  // Compound spans run before their sub-tokens so inner pieces are never stolen.
   extractHourRange(text, state);
-  extractInterval(text, state);
-  extractWeekdays(text, state);
   extractSemiMonthly(text, state);
+  extractNthWeekdays(text, state);
   extractMonthDays(text, state);
-  extractMonths(text, state);
+  extractWeekdayGroups(text, state);
+  extractInterval(text, state);
+  extractMonthRanges(text, state);
+  extractWeekdays(text, state);
+  extractSingleMonths(text, state);
   extractTimes(text, state);
 
   const leftover = leftoverTokens(text, state.spans);
@@ -626,9 +1009,8 @@ export function phraseToCron(phrase: string): CronPhraseResult {
     return { ok: false, reason: 'unrecognized', leftover };
   }
 
-  // Out-of-range and conflicting cadences must win over "nothing found":
-  // both consumed their spans, so without this they would fall through to
-  // the generic unrecognized result and lose their explanation.
+  // Out-of-range, conflicting cadences, and invalid hour windows must win over
+  // "nothing found" so their specific explanation is never lost.
   if (state.stepOutOfRange) {
     return {
       ok: false,
@@ -646,17 +1028,21 @@ export function phraseToCron(phrase: string): CronPhraseResult {
       detail: { key: 'utilities.tool.cron.phrase.unsupported.conflictingIntervals' },
     };
   }
+  if (state.invalidHourRange) {
+    return CONFLICTING_SCHEDULE_RESULT;
+  }
 
   const anythingExtracted =
     state.times.length > 0 ||
-    state.hourRange !== null ||
+    state.hourRanges.length > 0 ||
     state.interval !== null ||
     state.weekdays.size > 0 ||
-    state.weekdayRange !== null ||
-    state.nthWeekday !== null ||
+    state.weekdayRanges.length > 0 ||
+    state.nthWeekdays.length > 0 ||
     state.monthDays.length > 0 ||
     state.lastDayOfMonth ||
-    state.months.length > 0;
+    state.months.size > 0 ||
+    state.monthRanges.length > 0;
   if (!anythingExtracted) {
     return { ok: false, reason: 'unrecognized', leftover: [] };
   }
@@ -675,13 +1061,29 @@ export function phraseToCron(phrase: string): CronPhraseResult {
       },
     };
   }
-  const uniqueMinutes = new Set(state.times.map(t => t.minute));
+  const uniqueMinutes = new Set(state.times.map((t) => t.minute));
   if (state.times.length > 1 && uniqueMinutes.size > 1) {
     return {
       ok: false,
       reason: 'unsupported',
       detail: { key: 'utilities.tool.cron.phrase.unsupported.mixedTimes' },
     };
+  }
+  if (
+    state.nthWeekdays.length > 1 ||
+    (state.nthWeekdays.length === 1 &&
+      (state.weekdays.size > 0 || state.weekdayRanges.length > 0)) ||
+    (state.times.length > 0 && state.hourRanges.length > 0) ||
+    (state.interval?.unit === 'hour' && state.times.length > 0) ||
+    (state.interval?.unit === 'minute' && state.times.some((t) => t.minute !== 0)) ||
+    (state.interval?.unit === 'day' &&
+      state.interval.step > 1 &&
+      (state.monthDays.length > 0 || state.lastDayOfMonth)) ||
+    (state.interval?.unit === 'month' &&
+      state.interval.step > 1 &&
+      (state.months.size > 0 || state.monthRanges.length > 0))
+  ) {
+    return CONFLICTING_SCHEDULE_RESULT;
   }
 
   // ---- field composition ------------------------------------------------
@@ -691,15 +1093,18 @@ export function phraseToCron(phrase: string): CronPhraseResult {
   let month = '*';
   let dow = '*';
 
-  const dowValue = formatDow(state);
-  if (dowValue) dow = dowValue;
-  if (state.nthWeekday) {
+  if (state.nthWeekdays.length === 1) {
+    const { day, nth } = state.nthWeekdays[0]!;
+    dow = nth === 'last' ? `${day}L` : `${day}#${nth}`;
     caveats.push({
       key:
-        state.nthWeekday.nth === 'last'
+        nth === 'last'
           ? 'utilities.tool.cron.phrase.caveat.nonstandardLastWeekday'
           : 'utilities.tool.cron.phrase.caveat.nonstandardNthWeekday',
     });
+  } else {
+    const dowValue = formatBoundedRangeField(state.weekdayRanges, state.weekdays, 0, 6);
+    if (dowValue) dow = dowValue;
   }
 
   if (state.monthDays.length > 0) {
@@ -713,14 +1118,13 @@ export function phraseToCron(phrase: string): CronPhraseResult {
     dom = dom === '*' ? 'L' : `${dom},L`;
     caveats.push({ key: 'utilities.tool.cron.phrase.caveat.nonstandardLast' });
   }
-  if (state.months.length > 0) {
-    month = [...state.months].sort((a, b) => a - b).join(',');
-  }
+  const monthValue = formatBoundedRangeField(state.monthRanges, state.months, 1, 12);
+  if (monthValue) month = monthValue;
 
   if (state.times.length > 0) {
     const minuteValue = state.times[0]!.minute;
     minute = String(minuteValue);
-    hour = [...new Set(state.times.map(t => t.hour))].sort((a, b) => a - b).join(',');
+    hour = [...new Set(state.times.map((t) => t.hour))].sort((a, b) => a - b).join(',');
   }
 
   const interval = state.interval;
@@ -736,9 +1140,11 @@ export function phraseToCron(phrase: string): CronPhraseResult {
         }
         if (state.times.length > 0) {
           // "every 5 minutes at 8am" reads as: within hour 8.
-          hour = [...new Set(state.times.map(t => t.hour))].sort((a, b) => a - b).join(',');
+          hour = [...new Set(state.times.map((t) => t.hour))].sort((a, b) => a - b).join(',');
         }
-        if (state.hourRange) hour = `${state.hourRange.start}-${state.hourRange.end}`;
+        if (state.hourRanges.length > 0) {
+          hour = formatHourRanges(state.hourRanges, 1);
+        }
         break;
       }
       case 'hour': {
@@ -749,15 +1155,10 @@ export function phraseToCron(phrase: string): CronPhraseResult {
             values: { step: interval.step, tail: 24 % interval.step },
           });
         }
-        if (state.times.length === 0) {
-          minute = '0';
-          assumptions.push({ key: 'utilities.tool.cron.phrase.assumption.minuteZero' });
-        }
-        if (state.hourRange) {
-          hour =
-            interval.step === 1
-              ? `${state.hourRange.start}-${state.hourRange.end}`
-              : `${state.hourRange.start}-${state.hourRange.end}/${interval.step}`;
+        minute = '0';
+        assumptions.push({ key: 'utilities.tool.cron.phrase.assumption.minuteZero' });
+        if (state.hourRanges.length > 0) {
+          hour = formatHourRanges(state.hourRanges, interval.step);
         }
         break;
       }
@@ -769,7 +1170,7 @@ export function phraseToCron(phrase: string): CronPhraseResult {
             values: { step: interval.step },
           });
         }
-        if (state.times.length === 0 && !state.hourRange) {
+        if (state.times.length === 0 && state.hourRanges.length === 0) {
           minute = '0';
           hour = '0';
           assumptions.push({ key: 'utilities.tool.cron.phrase.assumption.midnight' });
@@ -781,7 +1182,7 @@ export function phraseToCron(phrase: string): CronPhraseResult {
           dow = '1';
           assumptions.push({ key: 'utilities.tool.cron.phrase.assumption.monday' });
         }
-        if (state.times.length === 0) {
+        if (state.times.length === 0 && state.hourRanges.length === 0) {
           minute = '0';
           hour = '0';
           assumptions.push({ key: 'utilities.tool.cron.phrase.assumption.midnight' });
@@ -794,7 +1195,7 @@ export function phraseToCron(phrase: string): CronPhraseResult {
           month = '1';
           assumptions.push({ key: 'utilities.tool.cron.phrase.assumption.january' });
         }
-        if (dom === '*') {
+        if (dom === '*' && state.nthWeekdays.length === 0) {
           dom = '1';
           assumptions.push({ key: 'utilities.tool.cron.phrase.assumption.firstOfMonth' });
         }
@@ -804,7 +1205,7 @@ export function phraseToCron(phrase: string): CronPhraseResult {
             values: { step: interval.step },
           });
         }
-        if (state.times.length === 0) {
+        if (state.times.length === 0 && state.hourRanges.length === 0) {
           minute = '0';
           hour = '0';
           assumptions.push({ key: 'utilities.tool.cron.phrase.assumption.midnight' });
@@ -821,11 +1222,11 @@ export function phraseToCron(phrase: string): CronPhraseResult {
             });
           }
         }
-        if (dom === '*') {
+        if (dom === '*' && state.nthWeekdays.length === 0) {
           dom = '1';
           assumptions.push({ key: 'utilities.tool.cron.phrase.assumption.firstOfMonth' });
         }
-        if (state.times.length === 0) {
+        if (state.times.length === 0 && state.hourRanges.length === 0) {
           minute = '0';
           hour = '0';
           assumptions.push({ key: 'utilities.tool.cron.phrase.assumption.midnight' });
@@ -835,27 +1236,32 @@ export function phraseToCron(phrase: string): CronPhraseResult {
     }
   }
 
-  if (!interval && state.hourRange) {
-    // A bare window ("between 9 and 5 on weekdays") means hourly within it.
-    hour = `${state.hourRange.start}-${state.hourRange.end}`;
-    if (state.times.length === 0) {
-      minute = '0';
-      assumptions.push({ key: 'utilities.tool.cron.phrase.assumption.minuteZero' });
-    }
+  if (
+    state.hourRanges.length > 0 &&
+    (!interval || (interval.unit !== 'minute' && interval.unit !== 'hour'))
+  ) {
+    // A bare window or a window on a coarser cadence runs hourly within it.
+    hour = formatHourRanges(state.hourRanges, 1);
+    minute = '0';
+    assumptions.push({ key: 'utilities.tool.cron.phrase.assumption.minuteZero' });
     assumptions.push({ key: 'utilities.tool.cron.phrase.assumption.hourlyWindow' });
   }
 
-  if (state.hourRange?.pmAssumed) {
-    assumptions.push({
-      key: 'utilities.tool.cron.phrase.assumption.pmWindowEnd',
-      values: { end: state.hourRange.end - 12, shifted: state.hourRange.end },
-    });
+  const seenPmEnds = new Set<number>();
+  for (const range of state.hourRanges) {
+    if (range.pmAssumed && !seenPmEnds.has(range.end)) {
+      seenPmEnds.add(range.end);
+      assumptions.push({
+        key: 'utilities.tool.cron.phrase.assumption.pmWindowEnd',
+        values: { end: range.end - 12, shifted: range.end },
+      });
+    }
   }
 
   // Times only, no interval and no date anchor → a daily schedule.
   if (
     !interval &&
-    !state.hourRange &&
+    state.hourRanges.length === 0 &&
     state.times.length > 0 &&
     dom === '*' &&
     dow === '*' &&
@@ -865,7 +1271,7 @@ export function phraseToCron(phrase: string): CronPhraseResult {
   }
 
   // Weekday-only or date-only phrases still need a time.
-  if (!interval && !state.hourRange && state.times.length === 0) {
+  if (!interval && state.hourRanges.length === 0 && state.times.length === 0) {
     minute = '0';
     hour = '0';
     assumptions.push({ key: 'utilities.tool.cron.phrase.assumption.midnight' });
@@ -873,6 +1279,10 @@ export function phraseToCron(phrase: string): CronPhraseResult {
 
   if (dom !== '*' && dow !== '*') {
     caveats.push({ key: 'utilities.tool.cron.phrase.caveat.domDowUnion' });
+  }
+
+  if (!allExtractedReflected(state, { minute, hour, dom, month, dow })) {
+    return CONFLICTING_SCHEDULE_RESULT;
   }
 
   return {

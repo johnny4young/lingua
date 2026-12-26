@@ -116,6 +116,21 @@ describe('cronPhraseAdapter', () => {
     expect(r.detail).toContain('every-2-weeks');
   });
 
+  it('combines weekday groups with extra weekdays without dropping either', async () => {
+    const r = await cronPhraseAdapter.run('weekdays and saturdays at 9am', { annotate: false });
+    expect(r).toEqual({ ok: true, value: '0 9 * * 1-5,6' });
+  });
+
+  it('refuses conflicting hour intervals and explicit times with rendered text', async () => {
+    const r = await cronPhraseAdapter.run('cada 2 horas a las 8', { annotate: false });
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.reason).toBe('unsupported');
+    expect(r.detail).toBeDefined();
+    expect(r.detail).not.toContain('utilities.tool.cron.phrase');
+    expect((r.detail ?? '').length).toBeGreaterThan(10);
+  });
+
   it('renders every note key the engine can emit — no fallback ids in output', () => {
     // The engine reports notes as i18n keys; this adapter renders them to
     // English. A key missing from the table would surface raw, so the table

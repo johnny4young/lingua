@@ -50,9 +50,9 @@ function NoteChips({ notes, testid }: { notes: readonly CronPhraseNote[]; testid
   if (notes.length === 0) return null;
   return (
     <ul className="flex flex-wrap gap-1.5" data-testid={testid}>
-      {notes.map(note => (
+      {notes.map((note, index) => (
         <li
-          key={note.key}
+          key={`${note.key}-${index}`}
           className="rounded-full border border-border/60 bg-background/60 px-2 py-0.5 text-caption text-muted"
         >
           {note.values ? t(note.key, note.values) : t(note.key)}
@@ -67,9 +67,9 @@ function CaveatCards({ caveats }: { caveats: readonly CronPhraseNote[] }) {
   if (caveats.length === 0) return null;
   return (
     <div className="grid gap-1.5" data-testid="cron-phrase-caveats">
-      {caveats.map(caveat => (
+      {caveats.map((caveat, index) => (
         <p
-          key={caveat.key}
+          key={`${caveat.key}-${index}`}
           className="flex items-start gap-2 rounded-xl border border-warning-fg/30 bg-warning-fg/5 px-3 py-2 text-caption leading-5 text-foreground"
         >
           <TriangleAlert size={14} className="mt-0.5 shrink-0 text-warning-fg" aria-hidden />

@@ -252,4 +252,32 @@ describe('CronPhraseComposer', () => {
     generate('cada 3 días a las 8am');
     expect(screen.getByTestId('cron-phrase-caveats').textContent).toContain('se reinicia');
   });
+
+  it('refuses conflicting hour intervals and clock times and exposes the AI fallback', () => {
+    const onExpression = vi.fn();
+    render(<CronPhraseComposer onExpression={onExpression} />);
+    generate('cada 2 horas a las 8');
+
+    expect(onExpression).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('cron-phrase-success')).toBeNull();
+    expect(screen.getByTestId('cron-phrase-ai-unconfigured')).toBeTruthy();
+    expect(screen.getByText(/cannot combine|cannot express/i)).toBeTruthy();
+  });
+
+  it('renders multiple pmWindowEnd assumption chips without duplicate React key warnings', () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const onExpression = vi.fn();
+      render(<CronPhraseComposer onExpression={onExpression} />);
+      generate('from 9 to 1 and from 10 to 2');
+
+      expect(onExpression).toHaveBeenCalledWith('0 9-14 * * *');
+      const chips = screen.getByTestId('cron-phrase-assumptions');
+      expect(chips.textContent).toContain('13:00 (1 pm)');
+      expect(chips.textContent).toContain('14:00 (2 pm)');
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });

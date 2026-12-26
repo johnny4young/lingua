@@ -42,5 +42,6 @@
   "utilities.tool.cron.phrase.caveat.monthStepUneven": "12 is not divisible by {{step}}, so this is not a continuous every-{{step}}-months cadence: the count restarts each January, leaving a {{tail}}-month gap before it.",
   "utilities.tool.cron.phrase.unsupported.stepOutOfRange": "A step of {{step}} does not fit this cron field (maximum {{max}}). Express it with the next larger unit instead — for example every 90 minutes is not representable, but every hour or every 2 hours is.",
   "utilities.tool.cron.phrase.unsupported.conflictingIntervals": "The phrase asks for two competing cadences at once. Keep one interval per expression, or create one expression per cadence.",
+  "utilities.tool.cron.phrase.unsupported.conflictingSchedule": "A single expression here cannot combine these times, windows, or dates (including windows that cross midnight). Split it into separate expressions or adjust the constraints.",
   "utilities.tool.cron.phrase.ai.retryNote": "If the answer is not a valid 5-field expression, one corrective retry is sent containing this same phrase plus the validator rejection."
 }

@@ -42,5 +42,6 @@
   "utilities.tool.cron.phrase.caveat.monthStepUneven": "12 no es divisible por {{step}}, así que esto no es una cadencia continua de cada {{step}} meses: el conteo se reinicia cada enero, dejando un hueco de {{tail}} meses antes.",
   "utilities.tool.cron.phrase.unsupported.stepOutOfRange": "Un salto de {{step}} no cabe en este campo cron (máximo {{max}}). Exprésalo con la unidad mayor siguiente — por ejemplo cada 90 minutos no es representable, pero cada hora o cada 2 horas sí.",
   "utilities.tool.cron.phrase.unsupported.conflictingIntervals": "La frase pide dos cadencias que compiten a la vez. Mantén un intervalo por expresión, o crea una expresión por cadencia.",
+  "utilities.tool.cron.phrase.unsupported.conflictingSchedule": "Una sola expresión aquí no puede combinar estas horas, rangos o fechas (incluidos los rangos que cruzan la medianoche). Divídelo en expresiones separadas o ajusta las restricciones.",
   "utilities.tool.cron.phrase.ai.retryNote": "Si la respuesta no es una expresión válida de 5 campos, se envía un único reintento correctivo con esta misma frase más el rechazo del validador."
 }
