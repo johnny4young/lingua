@@ -1,12 +1,4 @@
-/**
- * One-shot handoff for an import source dropped outside the Import overlay
- * (e.g. a `.ipynb` file whose metadata does not specify a language).
- *
- * `handleUniversalFileDrop` stashes the raw source and filename here before
- * emitting `overlay.openImport`. `ImportPreviewOverlay` consumes and clears
- * the seed on mount (or while already mounted) so stale seeds never leak into
- * later opens from the palette or shortcut.
- */
+/** One-shot handoff for window-dropped import sources opened in Import Preview. */
 export interface PendingImportSource {
   readonly text: string;
   readonly filename: string;

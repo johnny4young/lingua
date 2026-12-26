@@ -100,19 +100,7 @@ const IMPORTER_LOSSY_WARNINGS = [
   'curl-cookie-write',
   'curl-output-file',
   'curl-other-flag',
-  // `.ipynb` adapter lossy codes. The `.ipynb`
-  // → `NotebookV1` mapping is intentionally lossy:
-  //   - `cell_type: 'raw'` cells are dropped (Lingua has no raw kind);
-  //   - rich outputs (`image/png`, `text/html`, `application/json`,
-  //     etc.) and markdown attachments are dropped, only the
-  //     `text/plain` MIME variant survives as a `NotebookCellOutputV1`;
-  //   - code cells whose notebook metadata lacks a supported language
-  //     fall back to JS with `ipynb-unknown-language` until the user
-  //     picks one in preview;
-  //   - cells with `execute_count` metadata lose it on import (only
-  //     content + outputs survive);
-  //   - Python cells using Jupyter magics (`%`, `%%`) or shell escapes
-  //     (`!`) cannot run in Pyodide and emit `ipynb-magic-command`.
+  // `.ipynb` lossy codes (raw cells, rich outputs/attachments, fallback language, execution_count, Python magics).
   'ipynb-raw-cell-dropped',
   'ipynb-rich-output-dropped',
   'ipynb-unknown-language',

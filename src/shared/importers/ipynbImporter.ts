@@ -1,44 +1,11 @@
 /**
- * Jupyter `.ipynb` → `NotebookV1` importer adapter.
+ * Jupyter `.ipynb` → `NotebookV1` importer adapter (pure renderer/shared parser).
  *
- * Closes the bridge "bring your Jupyter notebook into Lingua". The
- * adapter walks nbformat v4 cells, maps each one to a
- * `NotebookCellV1` (`markdown` / `code`), drops unsupported cell
- * kinds (`raw`) and rich outputs with a closed-enum warning code,
- * and enforces caps at the preview boundary so the
- * resulting notebook always passes `parseNotebook` on commit.
- *
- * Design boundaries (per the 2026-05-27 plan):
- *
- *   - Pure parser. Runs entirely in the renderer + shared layer; NO
- *     IPC, NO network, NO sandboxed eval.
- *   - Closed-enum outcome (`ImporterPreviewOutcome<IpynbImporterPreview>`)
- *     with `IPYNB_REJECT_REASONS` carried in the `detail` slot so the
- *     UI can render an ipynb-specific localized hint without widening
- *     the generic `IMPORTER_REJECT_REASONS` taxonomy.
- *   - Output preservation is lossy by design: only the `text/plain`
- *     MIME variant of each output survives as a
- *     `NotebookCellOutputV1`; `image/png`, `text/html`, `application/json`
- *     etc. are dropped with a `'ipynb-rich-output-dropped'` warning.
- *     A later rich-outputs wire-up closes this gap.
- *   - Two-stage size caps: raw `.ipynb` input is capped at 4 MiB
- *     (`MAX_IPYNB_SOURCE_BYTES`) before `JSON.parse` so notebooks with
- *     embedded base64 outputs can be read and stripped; the resulting
- *     `NotebookV1` is then checked against `MAX_NOTEBOOK_BYTES`
- *     (256 KiB) via `serializeNotebook`.
- *   - Language resolution checks `metadata.kernelspec.language`,
- *     `metadata.language_info.name`, and `metadata.kernelspec.name` in
- *     order. When none resolves and code cells lack per-cell Lingua
- *     language metadata, cells default to `'javascript'` with
- *     `'ipynb-unknown-language'` until the user picks a language in
- *     preview. Python cells using `%`/`%%` magics or `!` shell escapes
- *     surface `'ipynb-magic-command'`.
- *
- * The adapter contract (`ImporterAdapter<IpynbImporterPreview,
- * IpynbImporterResult>`) is the same as the cURL adapter — `detect`
- * + `preview` + `import`. Detection (by extension + content
- * sniff) lives in `detect`; the cell-count + language summary
- * chip lives in the preview shape.
+ * Caps raw input at 4 MiB before stripping rich outputs/attachments and checks
+ * the mapped notebook against 256 KiB via `serializeNotebook`. Resolves language
+ * across `kernelspec.language`, `language_info.name`, and `kernelspec.name`,
+ * falling back to JS with a preview picker when unresolved, and warns on Python
+ * Jupyter magics (`%`, `%%`) or shell escapes (`!`).
  */
 
 import {
@@ -398,11 +365,7 @@ const LINE_MAGIC_OR_SHELL_RE =
 const ASSIGN_MAGIC_OR_SHELL_RE =
   /^[ \t]*[A-Za-z_][\w, ]*=\s*(?:!(?!=)\s*\S|%[A-Za-z_][A-Za-z0-9_]*\b)/;
 
-/**
- * Detect IPython/Jupyter line magics (`%`), cell magics (`%%`), shell escapes
- * (`!`), and assignment forms (`files = !ls`, `t = %timeit -o f()`) outside
- * multi-line triple-quoted Python string literals.
- */
+/** Detect IPython `%`/`%%` magics and `!` shell escapes outside triple-quoted strings. */
 function hasUnsupportedJupyterMagic(source: string): boolean {
   let tripleQuote: '"""' | "'''" | null = null;
   const lines = source.split(/\r\n|\r|\n/);
@@ -637,18 +600,7 @@ function detectIpynb(source: string): boolean {
 // Preview — parse + map + cap enforcement
 // ---------------------------------------------------------------------------
 
-/**
- * `detail` carries an IPYNB_REJECT_REASONS code on rejection. The
- * outer `reason` stays in `IMPORTER_REJECT_REASONS` (closed UI
- * surface). Mapping:
- *
- *   malformed-json       → outer 'malformed'
- *   invalid-shape        → outer 'malformed'
- *   wrong-version        → outer 'unsupported-feature'
- *   source-oversized     → outer 'unsupported-feature'
- *   oversized            → outer 'unsupported-feature'
- *   too-many-cells       → outer 'unsupported-feature'
- */
+/** Carries an ipynb-specific `detail` while keeping outer `reason` closed. */
 function rejectWith(
   reason: 'malformed' | 'unsupported-feature',
   detail: IpynbRejectReason
