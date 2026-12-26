@@ -12,7 +12,7 @@ import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import type { LicenseTier } from '../shared/license';
 import { dbConnectionCeilingForTier } from '../shared/entitlements';
-import { connectionSecretId, httpEndpoint, isFileSqlEngine, sameSshTarget, type SqlConnectionDraft, type SqlConnectionSsh, type SqlConnectionV1 } from '../shared/sqlConnections';
+import { connectionSecretId, httpEndpoint, isFileSqlEngine, isHttpSqlEngine, sameSshTarget, type SqlConnectionDraft, type SqlConnectionSsh, type SqlConnectionV1 } from '../shared/sqlConnections';
 import {
   closedSqlResult,
   failedRun,
@@ -27,6 +27,7 @@ import {
   type SqlDbRunResult,
   type SqlDbSaveResult,
   type SqlDbSecretKind,
+  type SqlDbSessionResetNotice,
   type SqlDbTarget,
   type SqlDbTestResult,
   type SqlDbTestStep,
@@ -75,6 +76,18 @@ class GuardError extends Error {
 const defaultLookup: LookupImpl = async (hostname) => dns.lookup(hostname, { all: true, verbatim: true });
 
 const MAX_ADHOC = 20;
+const DISCONNECT_TIMEOUT_MS = 10_000;
+const PENDING_DISCONNECT_WAIT_MS = 5_000;
+
+interface SessionMeta {
+  name: string;
+  engine: SqlConnectionV1['engine'];
+  isEditor: boolean;
+  token?: string;
+}
+
+const isStatefulSessionEngine = (engine: SqlConnectionV1['engine']): boolean =>
+  !isHttpSqlEngine(engine) && engine !== 'clickhouse';
 
 interface OpenRun {
   owner: number;
@@ -148,14 +161,18 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
     settle(
       (deps.host.call(op, args, options) as Promise<unknown>).catch((error: unknown) => {
         // Cancelled before the call reached the host.
-        if (isHostError(error, 'HOST_CALL_ABORTED')) throw new SqlHostError<HostError>({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
+        if (isHostError(error, 'HOST_CALL_ABORTED')) throw new SqlHostError<HostError>({ message: QUERY_CANCELLED_MESSAGE, cancelled: true, notSent: true });
         // A host busy in a SQLite statement cannot even read the cancel.
         if (isHostError(error, 'HOST_ABORT_UNSETTLED')) throw new SqlHostError<HostError>({ message: 'The query was cancelled, but the SQL host did not stop it.', cancelled: true, restart: true });
         throw error;
       })
     ).catch((error: unknown) => {
       // An engine that cannot stop a statement gets a new host; its sessions reconnect on the next run.
-      if (error instanceof SqlHostError && (error.detail as HostError).restart) void deps.host.kill();
+      if (error instanceof SqlHostError && (error.detail as HostError).restart) {
+        sessionOwners.clear();
+        sessionMeta.clear();
+        void deps.host.kill();
+      }
       throw error;
     }) as ReturnType<SqlHostOps[K]>;
   /** Passwords asked at connect time (kept for the session, or until a keychain connection signs in), and those of URL connections nobody saved. */
@@ -168,7 +185,66 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
   const runs = new Map<string, OpenRun>();
   const liveRuns = new Set<OpenRun>();
   const activeHostKeys = new Set<string>();
+  const sessionOwners = new Map<string, Set<number>>();
+  const sessionMeta = new Map<string, SessionMeta>();
+  const pendingDisconnects = new Map<string, Promise<void>>();
+  const pendingResetWork = new Map<number, Promise<void>>();
+  const pendingResetNotices = new Map<number, SqlDbSessionResetNotice>();
+  const ownerResetGen = new Map<number, number>();
   let hostKeySeq = 0;
+
+  function trackDisconnect(sessionId: string, work: Promise<unknown>): void {
+    const settled = work.then(() => undefined, () => undefined);
+    const prev = pendingDisconnects.get(sessionId);
+    const tail = prev ? prev.then(() => settled, () => settled) : settled;
+    pendingDisconnects.set(sessionId, tail);
+    void tail.finally(() => {
+      if (pendingDisconnects.get(sessionId) === tail) pendingDisconnects.delete(sessionId);
+    });
+  }
+
+  async function awaitPendingDisconnects(sessionId: string, signal: AbortSignal): Promise<void> {
+    const deadline = Date.now() + PENDING_DISCONNECT_WAIT_MS;
+    while (pendingDisconnects.has(sessionId)) {
+      if (signal.aborted) {
+        throw new SqlHostError<HostError>({ message: QUERY_CANCELLED_MESSAGE, cancelled: true, notSent: true });
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return;
+      const pending = pendingDisconnects.get(sessionId)!;
+      await new Promise<void>((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          signal.removeEventListener('abort', finish);
+          resolve();
+        };
+        const timer = setTimeout(finish, remaining);
+        signal.addEventListener('abort', finish, { once: true });
+        void pending.finally(finish);
+      });
+      if (signal.aborted) {
+        throw new SqlHostError<HostError>({ message: QUERY_CANCELLED_MESSAGE, cancelled: true, notSent: true });
+      }
+    }
+  }
+
+  function mergeResetNotice(owner: number, additions: SqlDbSessionResetNotice): void {
+    const existing = pendingResetNotices.get(owner) ?? { rolledBack: [], unknown: [], restarted: [] };
+    const rolledBack = new Set([...existing.rolledBack, ...additions.rolledBack]);
+    const unknown = new Set([...existing.unknown, ...additions.unknown].filter(name => !rolledBack.has(name)));
+    const restarted = new Set(
+      [...existing.restarted, ...additions.restarted].filter(name => !rolledBack.has(name) && !unknown.has(name))
+    );
+    if (rolledBack.size === 0 && unknown.size === 0 && restarted.size === 0) return;
+    pendingResetNotices.set(owner, {
+      rolledBack: [...rolledBack],
+      unknown: [...unknown],
+      restarted: [...restarted],
+    });
+  }
 
   const retireRun = (key: string, run: OpenRun, keepHostKey = false) => {
     if (runs.get(key) === run) runs.delete(key);
@@ -349,6 +425,9 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
    * still points where it did.
    */
   function keepAsked(entry: SqlConnectionV1, config: HostSessionConfig): Promise<void> {
+    if (!keepOnSuccess.has(connectionSecretId(entry.id)) && !keepOnSuccess.has(sshSecretId(entry.id))) {
+      return Promise.resolve();
+    }
     return withSecrets(entry.id, async () => {
       const current = await deps.catalog.get(entry.id);
       for (const [id, memory, used] of [
@@ -438,7 +517,14 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
     const saved = await deps.catalog.save(draft, id, Number.isFinite(ceiling) ? ceiling : undefined);
     if (saved === 'quota') return { ok: false, reason: 'quota' };
     if (!saved) return { ok: false, reason: 'not-found' };
-    await ask('disconnect', [saved.id]).catch(() => undefined);
+    sessionOwners.delete(saved.id);
+    sessionMeta.delete(saved.id);
+    sessionOwners.delete(`${saved.id}#xro`);
+    sessionMeta.delete(`${saved.id}#xro`);
+    const saveDisconnect = ask('disconnect', [saved.id, 'all'], { timeoutMs: DISCONNECT_TIMEOUT_MS });
+    trackDisconnect(saved.id, saveDisconnect);
+    trackDisconnect(`${saved.id}#xro`, saveDisconnect);
+    await saveDisconnect.catch(() => undefined);
     if (!(await keepPassword(saved, secret)) || !(await keepSshSecret(saved, sshSecretValue))) return { ok: false, reason: 'secret-failed' };
     return { ok: true, connection: await view(saved) };
   }
@@ -451,7 +537,16 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
     keepOnSuccess.delete(sshSecretId(id));
     await deps.secrets.delete(connectionSecretId(id));
     await deps.secrets.delete(sshSecretId(id));
-    if (deps.host.state === 'running' || deps.host.state === 'starting') await ask('disconnect', [id]).catch(() => undefined);
+    sessionOwners.delete(id);
+    sessionMeta.delete(id);
+    sessionOwners.delete(`${id}#xro`);
+    sessionMeta.delete(`${id}#xro`);
+    if (deps.host.state === 'running' || deps.host.state === 'starting') {
+      const removeDisconnect = ask('disconnect', [id, 'all'], { timeoutMs: DISCONNECT_TIMEOUT_MS });
+      trackDisconnect(id, removeDisconnect);
+      trackDisconnect(`${id}#xro`, removeDisconnect);
+      await removeDisconnect.catch(() => undefined);
+    }
     return { ok: await deps.catalog.remove(id) };
   }
 
@@ -630,10 +725,13 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
       liveRuns.add(run);
       let timedOut = false;
       let releasedEarly = false;
+      let registeredSessionId: string | undefined;
+      let registeredMeta: SessionMeta | undefined;
+      let addedOwner = false;
       try {
         entry = await connection(connectionId);
         if (abort.signal.aborted) {
-          throw new SqlHostError<HostError>({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
+          throw new SqlHostError<HostError>({ message: QUERY_CANCELLED_MESSAGE, cancelled: true, notSent: true });
         }
         if (!entry) throw new GuardError('connection-failed', undefined, 'Unknown connection.');
         const effectiveEntry =
@@ -666,50 +764,80 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
         }
         const { config: baseConfig } = await configFor(effectiveEntry);
         if (abort.signal.aborted) {
-          throw new SqlHostError<HostError>({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
+          throw new SqlHostError<HostError>({ message: QUERY_CANCELLED_MESSAGE, cancelled: true, notSent: true });
         }
         const config = sessionId === entry.id ? baseConfig : { ...baseConfig, connectionId: sessionId };
         const window = { maxRows: MAX_RESULT_ROWS, maxBytes: MAX_RESULT_PREVIEW_BYTES };
-        let requestSettled = false;
-        const request = ask('execute', [config, hostKey, sql, hostReadWrite, window], {
-          timeoutMs: options.timeoutMs + run.graceMs + 5_000,
-          signal: abort.signal,
-          abortGraceMs: run.graceMs,
-        });
-        void request.then(
-          () => {
-            requestSettled = true;
-          },
-          () => {
-            requestSettled = true;
-          }
-        );
         // Aborts its own call, even once a newer run on the connection has taken its place in `runs`.
         const timer = setTimeout(() => {
           timedOut = true;
           abort.abort();
         }, options.timeoutMs);
-        let result: Awaited<typeof request>;
+        let result: Awaited<ReturnType<SqlHostOps['execute']>>;
         try {
-          result = await answerOrRelease(request, abort.signal, run.graceMs);
-        } catch (err) {
-          releasedEarly = !requestSettled;
-          if (releasedEarly) {
-            // Released before the server stopped: keep hostKey reserved until the late reply closes on the host.
-            void request
-              .then(
-                (late) => (late.hasMore ? ask('closeRun', [hostKey]) : undefined),
-                () => undefined
-              )
-              .catch(() => undefined)
-              .finally(() => {
-                activeHostKeys.delete(hostKey);
-              });
+          await awaitPendingDisconnects(sessionId, abort.signal);
+          let owners = sessionOwners.get(sessionId);
+          if (!owners) {
+            owners = new Set<number>();
+            sessionOwners.set(sessionId, owners);
           }
-          throw err;
+          addedOwner = !owners.has(owner);
+          owners.add(owner);
+          registeredMeta = sessionMeta.get(sessionId);
+          if (!registeredMeta) {
+            registeredMeta = { name: entry.name, engine: entry.engine, isEditor: !options.forceReadOnly };
+            sessionMeta.set(sessionId, registeredMeta);
+          } else {
+            registeredMeta.name = entry.name;
+            registeredMeta.engine = entry.engine;
+            registeredMeta.isEditor = !options.forceReadOnly;
+          }
+          registeredSessionId = sessionId;
+          let requestSettled = false;
+          const request = ask('execute', [config, hostKey, sql, hostReadWrite, window], {
+            timeoutMs: options.timeoutMs + run.graceMs + 5_000,
+            signal: abort.signal,
+            abortGraceMs: run.graceMs,
+          });
+          void request.then(
+            () => {
+              requestSettled = true;
+            },
+            () => {
+              requestSettled = true;
+            }
+          );
+          try {
+            result = await answerOrRelease(request, abort.signal, run.graceMs);
+          } catch (err) {
+            releasedEarly = !requestSettled;
+            if (releasedEarly) {
+              // Released before the server stopped: keep hostKey reserved until the late reply closes on the host.
+              void request
+                .then(
+                  (late) => (late.hasMore ? ask('closeRun', [hostKey]) : undefined),
+                  () => undefined
+                )
+                .catch(() => undefined)
+                .finally(() => {
+                  activeHostKeys.delete(hostKey);
+                });
+            }
+            throw err;
+          }
         } finally {
           clearTimeout(timer);
           if (run.abort === abort) delete run.abort;
+        }
+        if (!run.superseded && sessionMeta.get(sessionId) === registeredMeta && result.sessionToken) {
+          if (registeredMeta.token && result.sessionToken !== registeredMeta.token) {
+            const active = new Set<number>([owner]);
+            for (const other of liveRuns) {
+              if (other.connectionId === sessionId) active.add(other.owner);
+            }
+            sessionOwners.set(sessionId, active);
+          }
+          registeredMeta.token = result.sessionToken;
         }
         for (const oldHostKey of deferredHostCloses) activeHostKeys.delete(oldHostKey);
         if (!result.hasMore) {
@@ -739,6 +867,32 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
         };
       } catch (err) {
         retireRun(key, run, releasedEarly);
+        const detail: HostError = err instanceof SqlHostError ? err.detail : { message: String(err) };
+        const isConnectOrUnsentFailure =
+          Boolean(detail.notSent) ||
+          Boolean(detail.step) ||
+          detail.fix === 'auth' ||
+          detail.fix === 'ssh-auth' ||
+          detail.fix === 'ssh-key';
+        if (
+          registeredSessionId &&
+          registeredMeta &&
+          addedOwner &&
+          isConnectOrUnsentFailure &&
+          sessionMeta.get(registeredSessionId) === registeredMeta
+        ) {
+          const hasOtherLiveRun = [...liveRuns].some(
+            other => other.owner === owner && other.connectionId === registeredSessionId
+          );
+          if (!hasOtherLiveRun) {
+            const owners = sessionOwners.get(registeredSessionId);
+            owners?.delete(owner);
+            if (owners && owners.size === 0) {
+              sessionOwners.delete(registeredSessionId);
+              sessionMeta.delete(registeredSessionId);
+            }
+          }
+        }
         const restarted = err instanceof SqlHostError && Boolean((err.detail as HostError).restart);
         if (!restarted) {
           for (const oldHostKey of deferredHostCloses) {
@@ -751,7 +905,6 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
         }
         if (err instanceof GuardError) return fail(err.status, err.message, err.fix);
         if (timedOut) return fail('timeout', 'Query exceeded timeout');
-        const detail: HostError = err instanceof SqlHostError ? err.detail : { message: String(err) };
         if (detail.cancelled || /cancel|interrupt|query execution was interrupted/i.test(detail.message)) return fail('cancelled', detail.message);
         const sshFix = entry ? sshFailure(entry, detail) : undefined;
         if (sshFix) return fail('connection-failed', detail.message, sshFix);
@@ -908,8 +1061,8 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
       }
     },
 
-    /** Drops and aborts the in-flight runs of a renderer that went away. */
-    releaseOwner(owner: number): void {
+    /** Drops in-flight runs and disconnects sessions owned solely by a renderer that went away. */
+    releaseOwner(owner: number, options?: { destroyed?: boolean }): void {
       for (const [key, run] of runs) {
         if (run.owner === owner) runs.delete(key);
       }
@@ -924,6 +1077,73 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
           void ask('closeRun', [run.hostKey]).catch(() => undefined);
         }
       }
+      const toDisconnect: Array<{ sessionId: string; meta: SessionMeta | undefined }> = [];
+      for (const [sessionId, owners] of sessionOwners) {
+        if (!owners.has(owner)) continue;
+        owners.delete(owner);
+        if (owners.size === 0) {
+          sessionOwners.delete(sessionId);
+          const meta = sessionMeta.get(sessionId);
+          sessionMeta.delete(sessionId);
+          toDisconnect.push({ sessionId, meta });
+        }
+      }
+      if (options?.destroyed) {
+        ownerResetGen.set(owner, (ownerResetGen.get(owner) ?? 0) + 1);
+        pendingResetNotices.delete(owner);
+        pendingResetWork.delete(owner);
+      }
+      if (toDisconnect.length === 0) return;
+      if (deps.host.state !== 'running' && deps.host.state !== 'starting') return;
+
+      const calls = toDisconnect.map(entry => {
+        const promise = ask('disconnect', [entry.sessionId, 'session'], { timeoutMs: DISCONNECT_TIMEOUT_MS });
+        trackDisconnect(entry.sessionId, promise);
+        return { entry, promise };
+      });
+      if (options?.destroyed) {
+        for (const { promise } of calls) void promise.catch(() => undefined);
+        return;
+      }
+
+      const gen = ownerResetGen.get(owner) ?? 0;
+      const prevWork = pendingResetWork.get(owner);
+      const work = (async () => {
+        await prevWork?.catch(() => undefined);
+        const settled = await Promise.allSettled(calls.map(call => call.promise));
+        if ((ownerResetGen.get(owner) ?? 0) !== gen) return;
+        const additions: SqlDbSessionResetNotice = { rolledBack: [], unknown: [], restarted: [] };
+        for (let i = 0; i < calls.length; i += 1) {
+          const meta = calls[i]!.entry.meta;
+          if (!meta?.isEditor || !isStatefulSessionEngine(meta.engine)) continue;
+          const outcome = settled[i]!;
+          if (outcome.status === 'fulfilled') {
+            if (!outcome.value?.disconnected) continue;
+            if (outcome.value.inTransaction === true) additions.rolledBack.push(meta.name);
+            else if (outcome.value.inTransaction === false) additions.restarted.push(meta.name);
+            else additions.unknown.push(meta.name);
+          } else {
+            additions.unknown.push(meta.name);
+          }
+        }
+        if ((ownerResetGen.get(owner) ?? 0) === gen) {
+          mergeResetNotice(owner, additions);
+        }
+      })();
+      const trackedWork = work.finally(() => {
+        if (pendingResetWork.get(owner) === trackedWork) pendingResetWork.delete(owner);
+      });
+      pendingResetWork.set(owner, trackedWork);
+    },
+
+    /** Awaits any pending reset disconnects for this owner and pops its one-shot reset notice. */
+    async consumeSessionResetNotice(owner: number): Promise<SqlDbSessionResetNotice | null> {
+      while (pendingResetWork.has(owner)) {
+        await pendingResetWork.get(owner);
+      }
+      const notice = pendingResetNotices.get(owner) ?? null;
+      pendingResetNotices.delete(owner);
+      return notice;
     },
   };
   return service;

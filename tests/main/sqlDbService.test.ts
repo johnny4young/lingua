@@ -51,7 +51,7 @@ const bodies: Record<string, (args: unknown[]) => Record<string, unknown>> = {
   estimate: ([config, sql]) => ({ type: 'estimate', config, sql }),
   introspect: ([config, request]) => ({ type: 'introspect', config, request }),
   applyEdits: ([config, statements]) => ({ type: 'apply-edits', config, statements }),
-  disconnect: ([connectionId]) => ({ type: 'disconnect', connectionId }),
+  disconnect: ([connectionId, scope]) => ({ type: 'disconnect', connectionId, scope }),
 };
 
 function fakeHost(respond: Respond = () => ({})) {
@@ -76,7 +76,7 @@ function fakeHost(respond: Respond = () => ({})) {
       return Promise.race([answer, unsettled]);
     }),
     kill: vi.fn(async () => undefined),
-    state: 'running' as const,
+    state: 'running' as 'running' | 'starting' | 'stopped',
   };
   return { host, sent };
 }
@@ -869,5 +869,404 @@ describe('libSQL over plain HTTP', () => {
     const privateHost = service(() => ({ columns: [], rows: [], rowCount: 0, tooLarge: false, rowCountIsLowerBound: false, hasMore: false }), { lookupAddress: '10.0.4.12' });
     const kept = await privateHost.svc.save(local, undefined, 'token');
     expect(await privateHost.svc.execute(1, 'r1', (kept as { connection: { id: string } }).connection.id, 'SELECT 1', { timeoutMs: 1_000 })).toMatchObject({ status: 'success' });
+  });
+});
+
+describe('session reset on owner reload and concurrency races', () => {
+  const emptyRows = (sessionToken?: string) => ({
+    columns: [],
+    rows: [],
+    rowCount: 0,
+    tooLarge: false,
+    rowCountIsLowerBound: false,
+    hasMore: false,
+    ...(sessionToken ? { sessionToken } : {}),
+  });
+
+  const sqliteDraft = (name: string): SqlConnectionDraft => ({
+    name,
+    engine: 'sqlite',
+    path: path.join(dir, `${name}.sqlite`),
+    readOnly: false,
+    passwordMode: 'none',
+  });
+
+  it('does not wake a stopped SQL host on releaseOwner', async () => {
+    const { svc, host, sent } = service(body => (body.type === 'execute' ? emptyRows('h1:1') : { disconnected: true }));
+    const saved = await svc.save(sqliteDraft('stopped-db'), undefined, undefined);
+    if (!saved.ok) throw new Error('save failed');
+    await svc.execute(1, 'r1', saved.connection.id, 'SELECT 1', { timeoutMs: 1_000 });
+
+    sent.length = 0;
+    host.state = 'stopped';
+    svc.releaseOwner(1);
+    expect(sent).toEqual([]);
+    expect(await svc.consumeSessionResetNotice(1)).toBeNull();
+  });
+
+  it('disconnects sole-owned sessions on destroyed window without storing a notice, and discards in-flight batch notices after destroy', async () => {
+    let resolveDisconnect!: (value: unknown) => void;
+    let deferSessionDisconnect = true;
+    const { svc, sent } = service(body => {
+      if (body.type === 'execute') return emptyRows('h1:1');
+      if (body.type === 'disconnect' && body.scope === 'session') {
+        if (deferSessionDisconnect) {
+          deferSessionDisconnect = false;
+          return new Promise(resolve => {
+            resolveDisconnect = resolve;
+          });
+        }
+        return { disconnected: true, inTransaction: true };
+      }
+      return { disconnected: false };
+    });
+
+    const saved = await svc.save(sqliteDraft('crash-then-close'), undefined, undefined);
+    if (!saved.ok) throw new Error('save failed');
+    sent.length = 0;
+
+    await svc.execute(1, 'r1', saved.connection.id, 'BEGIN', { timeoutMs: 1_000 });
+    // First release: render-process-gone (not destroyed yet) starts async disconnect.
+    svc.releaseOwner(1, { destroyed: false });
+    await vi.waitFor(() => expect(resolveDisconnect).toBeTypeOf('function'));
+
+    // User closes the window before disconnect settles -> destroyed: true invalidates the in-flight batch.
+    svc.releaseOwner(1, { destroyed: true });
+    resolveDisconnect({ disconnected: true, inTransaction: true });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(await svc.consumeSessionResetNotice(1)).toBeNull();
+
+    // Direct destroy disconnects the session with scope 'session' and leaves no notice.
+    await svc.execute(2, 'r2', saved.connection.id, 'BEGIN', { timeoutMs: 1_000 });
+    sent.length = 0;
+    svc.releaseOwner(2, { destroyed: true });
+    expect(sent).toEqual([{ type: 'disconnect', connectionId: saved.connection.id, scope: 'session' }]);
+    expect(await svc.consumeSessionResetNotice(2)).toBeNull();
+  });
+
+  it('awaits in-flight disconnect in consumeSessionResetNotice, clears pendingResetWork in finally, and records HOST_STOPPED and HOST_CALL_TIMEOUT as unknown', async () => {
+    let resolveFirst!: (value: unknown) => void;
+    let mode: 'deferred' | 'stopped' | 'timeout' = 'deferred';
+    const { svc } = service(body => {
+      if (body.type === 'execute') return emptyRows('h1:1');
+      if (body.type === 'disconnect' && body.scope === 'session') {
+        if (mode === 'deferred') {
+          return new Promise(resolve => {
+            resolveFirst = resolve;
+          });
+        }
+        if (mode === 'stopped') throw new HostError('HOST_STOPPED', 'stopped');
+        throw new HostError('HOST_CALL_TIMEOUT', 'timeout');
+      }
+      return { disconnected: false };
+    });
+
+    const saved = await svc.save(sqliteDraft('async-db'), undefined, undefined);
+    if (!saved.ok) throw new Error('save failed');
+
+    // 1. Deferred success awaited by consumeSessionResetNotice; second consume returns null without hanging.
+    await svc.execute(1, 'r1', saved.connection.id, 'SELECT 1', { timeoutMs: 1_000 });
+    svc.releaseOwner(1);
+    const pendingConsume = svc.consumeSessionResetNotice(1);
+    await vi.waitFor(() => expect(resolveFirst).toBeTypeOf('function'));
+    resolveFirst({ disconnected: true, inTransaction: true });
+    expect(await pendingConsume).toEqual({ rolledBack: ['async-db'], unknown: [], restarted: [] });
+    expect(await svc.consumeSessionResetNotice(1)).toBeNull();
+
+    // 2. HOST_STOPPED during disconnect -> unknown bucket; second consume returns null.
+    mode = 'stopped';
+    await svc.execute(1, 'r2', saved.connection.id, 'BEGIN', { timeoutMs: 1_000 });
+    svc.releaseOwner(1);
+    expect(await svc.consumeSessionResetNotice(1)).toEqual({ rolledBack: [], unknown: ['async-db'], restarted: [] });
+    expect(await svc.consumeSessionResetNotice(1)).toBeNull();
+
+    // 3. HOST_CALL_TIMEOUT during disconnect -> unknown bucket; second consume returns null.
+    mode = 'timeout';
+    await svc.execute(1, 'r3', saved.connection.id, 'BEGIN', { timeoutMs: 1_000 });
+    svc.releaseOwner(1);
+    expect(await svc.consumeSessionResetNotice(1)).toEqual({ rolledBack: [], unknown: ['async-db'], restarted: [] });
+    expect(await svc.consumeSessionResetNotice(1)).toBeNull();
+  });
+
+  it('records unknown when an un-cancellable SQLite query in flight triggers host.kill during reload', async () => {
+    const { svc, host } = service((body, options) => {
+      if (body.type === 'execute') {
+        return new Promise((_resolve, reject) => {
+          options?.signal?.addEventListener(
+            'abort',
+            () => reject(new SqlHostError({ message: 'cannot cancel', cancelled: true, restart: true })),
+            { once: true }
+          );
+        });
+      }
+      if (body.type === 'disconnect' && body.scope === 'session') {
+        throw new HostError('HOST_STOPPED', 'killed');
+      }
+      return { disconnected: false };
+    });
+
+    const saved = await svc.save(sqliteDraft('busy-sqlite'), undefined, undefined);
+    if (!saved.ok) throw new Error('save failed');
+
+    const running = svc.execute(1, 'r1', saved.connection.id, 'SELECT 1', { timeoutMs: 10_000 });
+    await vi.waitFor(() => expect(host.call).toHaveBeenCalledWith('execute', expect.anything(), expect.anything()));
+
+    svc.releaseOwner(1);
+    expect(await running).toMatchObject({ status: 'cancelled' });
+    expect(host.kill).toHaveBeenCalled();
+    expect(await svc.consumeSessionResetNotice(1)).toEqual({ rolledBack: [], unknown: ['busy-sqlite'], restarted: [] });
+  });
+
+  it('does not leave phantom owners on failed connect or pre-host abort, while preserving ownership on host-side cancel', async () => {
+    let failNext: 'tcp' | 'aborted-unsent' | 'cancelled-on-host' | null = null;
+    const { svc, sent } = service(body => {
+      if (body.type === 'execute') {
+        if (failNext === 'tcp') {
+          failNext = null;
+          throw new SqlHostError({ message: 'unreachable', step: 'tcp', fix: 'unreachable' });
+        }
+        if (failNext === 'aborted-unsent') {
+          failNext = null;
+          throw new HostError('HOST_CALL_ABORTED', 'aborted before send');
+        }
+        if (failNext === 'cancelled-on-host') {
+          failNext = null;
+          throw new SqlHostError({ message: 'The query was cancelled.', cancelled: true });
+        }
+        return emptyRows('h1:1');
+      }
+      if (body.type === 'disconnect') return { disconnected: true, inTransaction: false };
+      return {};
+    });
+
+    const saved = await svc.save({ ...pg, passwordMode: 'session' }, undefined, undefined);
+    if (!saved.ok) throw new Error('save failed');
+
+    // Password-needed GuardError by owner 1 leaves no phantom owner.
+    expect(await svc.execute(1, 'r0', saved.connection.id, 'SELECT 1', { timeoutMs: 1_000 })).toMatchObject({
+      status: 'connection-failed',
+      fix: 'password-needed',
+    });
+    await svc.sessionPassword(saved.connection.id, 'pw');
+
+    // TCP connect error by owner 1 leaves no phantom owner.
+    failNext = 'tcp';
+    expect(await svc.execute(1, 'r1', saved.connection.id, 'SELECT 1', { timeoutMs: 1_000 })).toMatchObject({
+      status: 'connection-failed',
+    });
+
+    // Pre-host abort (HOST_CALL_ABORTED -> notSent) by owner 1 leaves no phantom owner.
+    failNext = 'aborted-unsent';
+    expect(await svc.execute(1, 'r2', saved.connection.id, 'SELECT 1', { timeoutMs: 1_000 })).toMatchObject({
+      status: 'cancelled',
+    });
+
+    // Owner 2 connects and reloads -> disconnects immediately because owner 1 was never stuck as an owner.
+    await svc.execute(2, 'r3', saved.connection.id, 'SELECT 1', { timeoutMs: 1_000 });
+    sent.length = 0;
+    svc.releaseOwner(2);
+    expect(sent).toEqual([{ type: 'disconnect', connectionId: saved.connection.id, scope: 'session' }]);
+    expect(await svc.consumeSessionResetNotice(2)).toEqual({ rolledBack: [], unknown: [], restarted: ['orders-dev'] });
+
+    // Host-side cancellation preserves owner 1's valid ownership, so owner 2 reloading alone does NOT disconnect.
+    failNext = 'cancelled-on-host';
+    expect(await svc.execute(1, 'r4', saved.connection.id, 'SELECT 1', { timeoutMs: 1_000 })).toMatchObject({
+      status: 'cancelled',
+    });
+    await svc.execute(2, 'r5', saved.connection.id, 'SELECT 1', { timeoutMs: 1_000 });
+    sent.length = 0;
+    svc.releaseOwner(2);
+    expect(sent).toEqual([]);
+  });
+
+  it('evicts stale owners when a new sessionToken arrives after a spontaneous host restart or onLost', async () => {
+    let token = 'host-1:1';
+    const { svc, sent } = service(body => {
+      if (body.type === 'execute') return emptyRows(token);
+      if (body.type === 'disconnect') return { disconnected: true, inTransaction: true };
+      return {};
+    });
+
+    const saved = await svc.save(sqliteDraft('restarted-host-db'), undefined, undefined);
+    if (!saved.ok) throw new Error('save failed');
+
+    await svc.execute(1, 'r1', saved.connection.id, 'SELECT 1', { timeoutMs: 1_000 });
+    // Host crashed/restarted spontaneously; next execute gets a fresh sessionToken.
+    token = 'host-2:1';
+    await svc.execute(2, 'r2', saved.connection.id, 'BEGIN', { timeoutMs: 1_000 });
+
+    sent.length = 0;
+    svc.releaseOwner(2);
+    expect(sent).toEqual([{ type: 'disconnect', connectionId: saved.connection.id, scope: 'session' }]);
+    expect(await svc.consumeSessionResetNotice(2)).toEqual({
+      rolledBack: ['restarted-host-db'],
+      unknown: [],
+      restarted: [],
+    });
+  });
+
+  it('does not throw or resurrect a released owner when a late execute reply resolves after releaseOwner', async () => {
+    let resolveLate!: (value: unknown) => void;
+    const { svc, sent } = service(body => {
+      if (body.type === 'execute' && body.runId === '1:late') {
+        return new Promise(resolve => {
+          resolveLate = resolve;
+        });
+      }
+      if (body.type === 'execute') return emptyRows('h1:2');
+      if (body.type === 'disconnect') return { disconnected: true, inTransaction: false };
+      return {};
+    });
+
+    const saved = await svc.save({ ...pg, passwordMode: 'none' }, undefined, undefined);
+    if (!saved.ok) throw new Error('save failed');
+
+    const lateRun = svc.execute(1, 'late', saved.connection.id, 'SELECT pg_sleep(1)', { timeoutMs: 10_000 });
+    await vi.waitFor(() => expect(resolveLate).toBeTypeOf('function'));
+
+    svc.releaseOwner(1);
+    // Late execute reply resolves after releaseOwner already deleted sessionMeta/sessionOwners.
+    resolveLate(emptyRows('h1:1'));
+    await expect(lateRun).resolves.toMatchObject({ status: 'success' });
+
+    // Owner 2 now runs and reloads -> disconnects without owner 1 resurrecting.
+    await svc.execute(2, 'r2', saved.connection.id, 'SELECT 1', { timeoutMs: 1_000 });
+    sent.length = 0;
+    svc.releaseOwner(2);
+    expect(sent).toEqual([{ type: 'disconnect', connectionId: saved.connection.id, scope: 'session' }]);
+  });
+
+  it('serializes concurrent execute behind saveNow disconnect, caps hung disconnect waits at 5s, and wakes on cancel or timeout', async () => {
+    let hangNextDisconnect = false;
+    let resolveDisconnect: ((v: unknown) => void) | null = null;
+    let onDisconnectStarted: (() => void) | null = null;
+    const order: string[] = [];
+    const { svc } = service(body => {
+      order.push(`${String(body.type)}:${String(body.scope ?? '')}`);
+      if (body.type === 'disconnect' && hangNextDisconnect) {
+        hangNextDisconnect = false;
+        return new Promise(resolve => {
+          resolveDisconnect = resolve;
+          onDisconnectStarted?.();
+        });
+      }
+      if (body.type === 'execute') return emptyRows('h1:1');
+      return { disconnected: false };
+    });
+
+    const created = await svc.save(sqliteDraft('save-race'), undefined, undefined);
+    if (!created.ok) throw new Error('save failed');
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const waitForNewTimer = async (before: number) => {
+      while (vi.getTimerCount() <= before) {
+        await new Promise<void>(resolve => setImmediate(resolve));
+      }
+    };
+    try {
+      // Start a second save whose disconnect hangs.
+      order.length = 0;
+      hangNextDisconnect = true;
+      const disconnectStarted = new Promise<void>(resolve => {
+        onDisconnectStarted = resolve;
+      });
+      const resaving = svc.save(sqliteDraft('save-race-v2'), created.connection.id, undefined);
+      await disconnectStarted;
+
+      // 1. Cancelled execute wakes immediately while waiting on pending disconnect.
+      const beforeCancel = vi.getTimerCount();
+      const cancelledExec = svc.execute(1, 'cancel-wait', created.connection.id, 'SELECT 1', { timeoutMs: 10_000 });
+      await waitForNewTimer(beforeCancel);
+      expect(await svc.cancel(1, 'cancel-wait')).toEqual({ cancelled: true });
+      expect(await cancelledExec).toMatchObject({ status: 'cancelled' });
+
+      // 2. Short timeoutMs expires while waiting on pending disconnect.
+      const beforeTimeout = vi.getTimerCount();
+      const timedOutExec = svc.execute(1, 'timeout-wait', created.connection.id, 'SELECT 1', { timeoutMs: 100 });
+      await waitForNewTimer(beforeTimeout);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(await timedOutExec).toMatchObject({ status: 'timeout' });
+
+      // 3. Normal execute waits up to PENDING_DISCONNECT_WAIT_MS (5s) cap even if disconnect hangs, then runs and keeps its owner.
+      const beforeCap = vi.getTimerCount();
+      const cappedExec = svc.execute(1, 'capped-wait', created.connection.id, 'SELECT 1', { timeoutMs: 15_000 });
+      await waitForNewTimer(beforeCap);
+      await vi.advanceTimersByTimeAsync(5_100);
+      expect(await cappedExec).toMatchObject({ status: 'success' });
+      expect(order).toEqual(['disconnect:all', 'execute:']);
+
+      // Unblock save disconnect so resaving settles cleanly.
+      resolveDisconnect!({ disconnected: true });
+      expect(await resaving).toMatchObject({ ok: true });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('disconnects #xro sessions on sole owner reset without touching editor sessions or emitting notices, and skips notices for stateless HTTP engines', async () => {
+    const { svc, sent } = service(body => {
+      if (body.type === 'execute') return emptyRows('h1:1');
+      if (body.type === 'disconnect') return { disconnected: true, inTransaction: true };
+      return {};
+    });
+
+    const savedPg = await svc.save({ ...pg, passwordMode: 'none' }, undefined, undefined);
+    const savedNeon = await svc.save(
+      { name: 'shop-neon', engine: 'neon', host: 'ep-1.us-east-2.aws.neon.tech', port: 443, database: 'shop', user: 'app', ssl: { mode: 'verify-full' }, readOnly: false, passwordMode: 'none' },
+      undefined,
+      undefined
+    );
+    const savedCh = await svc.save(
+      { name: 'events-ch', engine: 'clickhouse', host: 'ch.internal', port: 8443, database: 'default', user: 'default', ssl: { mode: 'verify-full' }, readOnly: false, passwordMode: 'none' },
+      undefined,
+      undefined
+    );
+    if (!savedPg.ok || !savedNeon.ok || !savedCh.ok) throw new Error('save failed');
+
+    // Owner 2 holds the editor session on savedPg; owner 1 runs a forceReadOnly (#xro) query + stateless HTTP queries.
+    await svc.execute(2, 'ed', savedPg.connection.id, 'SELECT 1', { timeoutMs: 1_000 });
+    await svc.execute(1, 'xro', savedPg.connection.id, 'SELECT 1', { timeoutMs: 1_000, forceReadOnly: true });
+    await svc.execute(1, 'neon', savedNeon.connection.id, 'SELECT 1', { timeoutMs: 1_000 });
+    await svc.execute(1, 'ch', savedCh.connection.id, 'SELECT 1', { timeoutMs: 1_000 });
+
+    sent.length = 0;
+    svc.releaseOwner(1);
+    const disconnectedIds = sent.filter(b => b.type === 'disconnect').map(b => `${String(b.connectionId)}:${String(b.scope)}`);
+    expect(disconnectedIds).toContain(`${savedPg.connection.id}#xro:session`);
+    expect(disconnectedIds).not.toContain(`${savedPg.connection.id}:session`);
+    // Neither #xro nor stateless engines (neon, clickhouse) produce a reset notice.
+    expect(await svc.consumeSessionResetNotice(1)).toBeNull();
+  });
+
+  it('groups mixed connections into rolledBack, unknown, and restarted buckets cleanly', async () => {
+    const { svc } = service(body => {
+      if (body.type === 'execute') return emptyRows('h1:1');
+      if (body.type === 'disconnect' && body.scope === 'session') {
+        const id = String(body.connectionId);
+        if (id === idA) return { disconnected: true, inTransaction: true };
+        if (id === idB) return { disconnected: true };
+        if (id === idC) return { disconnected: true, inTransaction: false };
+      }
+      return { disconnected: false };
+    });
+
+    const a = await svc.save(sqliteDraft('alpha-db'), undefined, undefined);
+    const b = await svc.save(sqliteDraft('beta-duckdb'), undefined, undefined);
+    const c = await svc.save(sqliteDraft('gamma-db'), undefined, undefined);
+    if (!a.ok || !b.ok || !c.ok) throw new Error('save failed');
+    const idA = a.connection.id;
+    const idB = b.connection.id;
+    const idC = c.connection.id;
+
+    await svc.execute(1, 'r1', idA, 'BEGIN', { timeoutMs: 1_000 });
+    await svc.execute(1, 'r2', idB, 'SELECT 1', { timeoutMs: 1_000 });
+    await svc.execute(1, 'r3', idC, 'SELECT 1', { timeoutMs: 1_000 });
+
+    svc.releaseOwner(1);
+    expect(await svc.consumeSessionResetNotice(1)).toEqual({
+      rolledBack: ['alpha-db'],
+      unknown: ['beta-duckdb'],
+      restarted: ['gamma-db'],
+    });
   });
 });

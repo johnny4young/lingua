@@ -168,12 +168,22 @@ export function registerSqlDbHandlers(
     });
 
   const watched = new Map<number, () => void>();
-  // Runs belong to the renderer that started them and end with it.
-  const own = (sender: Electron.WebContents): number =>
-    registerOwnerCleanup(sender, watched, id => {
-      service.releaseOwner(id);
-      crossSource?.releaseOwner(id);
+  const destroyWatched = new WeakSet<Electron.WebContents>();
+  // Runs and editor sessions belong to the renderer that started them and reset with it.
+  const own = (sender: Electron.WebContents): number => {
+    const id = registerOwnerCleanup(sender, watched, ownerId => {
+      service.releaseOwner(ownerId, { destroyed: sender.isDestroyed() });
+      crossSource?.releaseOwner(ownerId);
     });
+    if (!destroyWatched.has(sender)) {
+      destroyWatched.add(sender);
+      // Purges any pending notice if the window closes after render-process-gone without reloading.
+      sender.once('destroyed', () => {
+        service.releaseOwner(id, { destroyed: true });
+      });
+    }
+    return id;
+  };
 
   validatedHandle('sql-db:catalog', (args) => (args.length === 0 ? ([] as []) : fail('sql-db:catalog')), () => service.catalog());
 
@@ -404,5 +414,11 @@ export function registerSqlDbHandlers(
     'sql-db:cancel-stage-remote',
     (args) => (args.length === 1 ? ([runId(args[0], 'sql-db:cancel-stage-remote')] as [string]) : fail('sql-db:cancel-stage-remote')),
     async (event, stageId) => (crossSource ? crossSource.cancelStageRemote(own(event.sender), stageId) : { cancelled: false })
+  );
+
+  validatedHandle(
+    'sql-db:consume-session-reset',
+    (args) => (args.length === 0 ? ([] as []) : fail('sql-db:consume-session-reset')),
+    (event) => service.consumeSessionResetNotice(event.sender.id)
   );
 }

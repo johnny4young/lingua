@@ -362,6 +362,8 @@ export async function openSqlServer(config: HostSessionConfig, socket?: () => Du
       lost = listener;
     },
 
+    inTransaction: () => connection.inTransaction === true,
+
     close: () =>
       new Promise<void>((resolve) => {
         // A connection that already ended emits no second end.

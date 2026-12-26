@@ -219,6 +219,11 @@ export async function openPostgres(config: HostSessionConfig, connect?: () => Du
       }
     },
 
+    inTransaction: () => {
+      const status = client.getTransactionStatus();
+      return status === 'T' || status === 'E';
+    },
+
     close: () => client.end(),
   };
 }

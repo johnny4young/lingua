@@ -2321,8 +2321,8 @@ folder (checked as given and after resolving symlinks), estimates only a single 
 Server and `EXPLAIN ESTIMATE` under `readonly = 2` on ClickHouse), and refuses
 a write to a production connection without the typed connection name
 (`runGuard` in `src/shared/sqlRunGuard.ts`, through `isWriteSqlStatementOn`); that confirm is a guard against mistakes, since a
-renderer that knows the name can pass it. The nineteen `sql-db:*` channels in
-`ipc/sqlDb.ts` validate every argument and scope runs to the calling window. Fetching a closed run, or one owned by another window, returns an error instead of an empty end of result.
+renderer that knows the name can pass it. The `sql-db:*` channels in
+`ipc/sqlDb.ts` validate every argument and scope runs and editor sessions to the calling window. Fetching a closed run, or one owned by another window, returns an error instead of an empty end of result. When a window reloads, navigates, crashes or closes, `releaseOwner` disconnects any SQL host session owned solely by that window (rolling back open transactions and releasing locks without disturbing catalog/edit lanes or sessions still shared by another window), and `sql-db:consume-session-reset` delivers a one-shot notice to the reloaded window when stateful editor sessions were restarted or rolled back.
 
 SSH tunnels (`sqlHost/tunnel.ts`) sign in to the bastion with a password, a
 key and its passphrase, or the agent, through up to three jump hosts that sign

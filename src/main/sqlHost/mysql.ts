@@ -320,6 +320,9 @@ export async function openMysql(config: HostSessionConfig, socket?: () => Duplex
       }
     },
 
+    // Bit 0x0001 is MySQL SERVER_STATUS_IN_TRANS.
+    inTransaction: () => Boolean(((connection as unknown as { serverStatus?: number }).serverStatus ?? 0) & 0x0001),
+
     close: () => new Promise<void>((resolve) => connection.end(() => resolve())),
   };
 }
