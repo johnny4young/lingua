@@ -57,5 +57,9 @@ if (isDirectInvocation(import.meta.url)) {
     console.error(`make-desktop-win: ${result.error.message}`);
     process.exit(1);
   }
+  if (result.signal) {
+    process.kill(process.pid, result.signal);
+    process.exit(1);
+  }
   process.exit(result.status ?? 1);
 }

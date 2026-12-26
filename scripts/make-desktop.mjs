@@ -8,10 +8,20 @@ import { stripArgSeparator } from './lib/cli-args.mjs';
 import { isDirectInvocation } from './lib/isDirectInvocation.mjs';
 import { resolveMakeDesktopWinArgs } from './make-desktop-win.mjs';
 
+const BASE_LOCAL_ARGS = [
+  '--publish',
+  'never',
+  '-c.extraMetadata.linguaBuildChannel=local',
+  '-c.appId=com.lingua.app.local',
+];
+
+const EXPLICIT_TARGET_OR_ARCH_RE =
+  /^(?:-w|--win(?:dows)?|-m|-o|--mac(?:os)?|-l|--linux|--(?:x64|arm64|ia32|armv7l|universal))(?:=|$)/u;
+
 /**
  * Resolve electron-builder arguments for local host-platform builds.
- * Routes Windows through single-arch `nsis:<arch>` so `electron-builder.yml`'s
- * `[x64, arm64]` list does not cross-build both architectures on one host.
+ * Routes Windows through single-arch `nsis:<arch>` unless the caller passes
+ * an explicit platform/target/arch flag, forwarding all extra CLI arguments.
  *
  * @param {string[]} [argv]
  * @param {{ platform?: string; arch?: string }} [env]
@@ -21,16 +31,39 @@ export function resolveMakeDesktopArgs(
   argv = [],
   { platform = process.platform, arch = process.arch } = {}
 ) {
-  if (platform === 'win32') {
-    return resolveMakeDesktopWinArgs(argv, arch).args;
+  const cleaned = stripArgSeparator(argv);
+  if (platform !== 'win32') {
+    return [...BASE_LOCAL_ARGS, ...cleaned];
   }
-  return [
-    '--publish',
-    'never',
-    '-c.extraMetadata.linguaBuildChannel=local',
-    '-c.appId=com.lingua.app.local',
-    ...stripArgSeparator(argv),
-  ];
+
+  /** @type {string | undefined} */
+  let explicitArch;
+  /** @type {string[]} */
+  const forwarded = [];
+  for (let i = 0; i < cleaned.length; i += 1) {
+    const token = cleaned[i];
+    if (token === '--arch') {
+      explicitArch = cleaned[i + 1];
+      if (!explicitArch) {
+        throw new Error('Missing value for --arch. Expected one of: x64, arm64.');
+      }
+      i += 1;
+    } else if (token.startsWith('--arch=')) {
+      explicitArch = token.slice('--arch='.length);
+    } else {
+      forwarded.push(token);
+    }
+  }
+
+  if (explicitArch === undefined && forwarded.some((arg) => EXPLICIT_TARGET_OR_ARCH_RE.test(arg))) {
+    return [...BASE_LOCAL_ARGS, ...forwarded];
+  }
+
+  const winArgs = resolveMakeDesktopWinArgs(
+    explicitArch === undefined ? [] : ['--arch', explicitArch],
+    arch
+  ).args;
+  return [...winArgs, ...forwarded];
 }
 
 if (isDirectInvocation(import.meta.url)) {
@@ -42,6 +75,10 @@ if (isDirectInvocation(import.meta.url)) {
   });
   if (result.error) {
     console.error(`make-desktop: ${result.error.message}`);
+    process.exit(1);
+  }
+  if (result.signal) {
+    process.kill(process.pid, result.signal);
     process.exit(1);
   }
   process.exit(result.status ?? 1);

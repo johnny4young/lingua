@@ -153,14 +153,16 @@ describe('Windows package coverage', () => {
       '-c.extraMetadata.linguaBuildChannel=local',
       '-c.appId=com.lingua.app.local',
     ]);
-    expect(resolveMakeDesktopArgs(['--arch', 'arm64'], { platform: 'win32', arch: 'x64' })).toEqual([
-      '--win',
-      'nsis:arm64',
-      '--publish',
-      'never',
-      '-c.extraMetadata.linguaBuildChannel=local',
-      '-c.appId=com.lingua.app.local',
-    ]);
+    expect(resolveMakeDesktopArgs(['--arch', 'arm64'], { platform: 'win32', arch: 'x64' })).toEqual(
+      [
+        '--win',
+        'nsis:arm64',
+        '--publish',
+        'never',
+        '-c.extraMetadata.linguaBuildChannel=local',
+        '-c.appId=com.lingua.app.local',
+      ]
+    );
     expect(resolveMakeDesktopArgs([], { platform: 'darwin', arch: 'arm64' })).toEqual([
       '--publish',
       'never',
@@ -168,6 +170,52 @@ describe('Windows package coverage', () => {
       '-c.appId=com.lingua.app.local',
     ]);
     expect(resolveMakeDesktopArgs(['--', '--x64'], { platform: 'linux', arch: 'x64' })).toEqual([
+      '--publish',
+      'never',
+      '-c.extraMetadata.linguaBuildChannel=local',
+      '-c.appId=com.lingua.app.local',
+      '--x64',
+    ]);
+    expect(resolveMakeDesktopArgs(['--dir'], { platform: 'win32', arch: 'x64' })).toEqual([
+      '--win',
+      'nsis:x64',
+      '--publish',
+      'never',
+      '-c.extraMetadata.linguaBuildChannel=local',
+      '-c.appId=com.lingua.app.local',
+      '--dir',
+    ]);
+    expect(
+      resolveMakeDesktopArgs(['--', '--config', 'custom.yml'], { platform: 'win32', arch: 'x64' })
+    ).toEqual([
+      '--win',
+      'nsis:x64',
+      '--publish',
+      'never',
+      '-c.extraMetadata.linguaBuildChannel=local',
+      '-c.appId=com.lingua.app.local',
+      '--config',
+      'custom.yml',
+    ]);
+    expect(
+      resolveMakeDesktopArgs(['-c.compression=store'], { platform: 'win32', arch: 'arm64' })
+    ).toEqual([
+      '--win',
+      'nsis:arm64',
+      '--publish',
+      'never',
+      '-c.extraMetadata.linguaBuildChannel=local',
+      '-c.appId=com.lingua.app.local',
+      '-c.compression=store',
+    ]);
+    expect(resolveMakeDesktopArgs(['--', '--mac'], { platform: 'win32', arch: 'x64' })).toEqual([
+      '--publish',
+      'never',
+      '-c.extraMetadata.linguaBuildChannel=local',
+      '-c.appId=com.lingua.app.local',
+      '--mac',
+    ]);
+    expect(resolveMakeDesktopArgs(['--', '--x64'], { platform: 'win32', arch: 'arm64' })).toEqual([
       '--publish',
       'never',
       '-c.extraMetadata.linguaBuildChannel=local',
@@ -187,9 +235,13 @@ describe('Windows package coverage', () => {
     expect(buildWindows).toContain('runner: windows-11-arm');
     expect(buildWindows).toContain('arch: arm64');
     expect(buildWindows).toContain('architecture: ${{ matrix.arch }}');
-    expect(buildWindows).toContain('pnpm exec electron-builder --win nsis:${{ matrix.arch }} --publish never');
+    expect(buildWindows).toContain(
+      'pnpm exec electron-builder --win nsis:${{ matrix.arch }} --publish never'
+    );
     expect(buildWindows).toContain('pnpm run smoke:desktop:packaged');
-    expect(buildWindows).toContain('stage-windows-update-manifest.mjs --root out-builder --arch ${{ matrix.arch }}');
+    expect(buildWindows).toContain(
+      'stage-windows-update-manifest.mjs --root out-builder --arch ${{ matrix.arch }}'
+    );
 
     const mergeIndex = publishJob.indexOf('scripts/merge-windows-update-manifests.mjs');
     const prepareIndex = publishJob.indexOf('scripts/prepare-release-payload.mjs');
