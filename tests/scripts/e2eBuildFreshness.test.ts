@@ -228,8 +228,16 @@ describe('web E2E build input cache', () => {
 
   it('ignores caller license/telemetry values which the E2E build overrides', () => {
     const root = fixture();
-    pass(root, { VITE_LINGUA_LICENSE_PUBLIC_KEY_JWK: 'one', VITE_LINGUA_TELEMETRY_URL: 'one' });
-    pass(root, { VITE_LINGUA_LICENSE_PUBLIC_KEY_JWK: 'two', VITE_LINGUA_TELEMETRY_URL: 'two' });
+    pass(root, {
+      VITE_LINGUA_LICENSE_PUBLIC_KEY_JWK: 'one',
+      VITE_LINGUA_TELEMETRY_URL: 'one',
+      VITE_LINGUA_TELEMETRY_DISABLED: '1',
+    });
+    pass(root, {
+      VITE_LINGUA_LICENSE_PUBLIC_KEY_JWK: 'two',
+      VITE_LINGUA_TELEMETRY_URL: 'two',
+      VITE_LINGUA_TELEMETRY_DISABLED: '0',
+    });
     expect(builds(root)).toBe('1');
   });
 

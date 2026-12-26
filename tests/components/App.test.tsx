@@ -1,6 +1,6 @@
 import { StrictMode } from 'react';
 import { act, render, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const {
   mockRestoreSession,
@@ -272,10 +272,18 @@ import {
   _resetCrashFingerprintsForTests,
   quarantineSessionSnapshot,
 } from '../../src/renderer/utils/safeBoot';
+import { _resetEndpointCacheForTesting } from '../../src/renderer/utils/telemetryPolicy';
 
 describe('App', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    _resetEndpointCacheForTesting();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.unstubAllEnvs();
+    _resetEndpointCacheForTesting();
     _resetCrashFingerprintsForTests();
     beforeCloseHandler = undefined;
     smokeEnabled = false;
@@ -406,7 +414,19 @@ describe('App', () => {
     });
   });
 
-  it('waits for the desktop first-run consent dialog before auto-starting the tour', async () => {
+  it('does not block the desktop auto-tour on unset consent when reporting is disabled in the build', async () => {
+    mockSettingsState.telemetryConsent = 'unset';
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(mockStartTour).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('waits for the desktop first-run consent dialog before auto-starting the tour when reporting is available', async () => {
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_URL', 'https://updates.linguacode.dev/telemetry');
+    _resetEndpointCacheForTesting();
     mockSettingsState.telemetryConsent = 'unset';
 
     const { rerender } = render(<App />);

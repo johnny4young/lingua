@@ -46,8 +46,11 @@ try {
   await page.getByTestId('app-chrome').waitFor();
   // Seed only during the next document's initialization. A late persist from
   // the old renderer must not overwrite consent/onboarding/license settings.
-  await page.getByTestId('first-run-consent-decline').click();
-  await expect(page.getByTestId('first-run-consent-modal')).not.toBeVisible();
+  const decline = page.getByTestId('first-run-consent-decline');
+  if (await decline.isVisible().catch(() => false)) {
+    await decline.click();
+    await page.getByTestId('first-run-consent-modal').waitFor({ state: 'hidden' });
+  }
   await page.addInitScript(() => {
     const raw = sessionStorage.getItem('lingua-notebook-package-next-seed');
     if (!raw) return;

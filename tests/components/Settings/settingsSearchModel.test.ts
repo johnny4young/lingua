@@ -56,4 +56,32 @@ describe('searchSettings', () => {
     await i18next.changeLanguage('es');
     expect(searchSettings('precios', i18next.t.bind(i18next))[0]?.id).toBe('license');
   });
+
+  it('surfaces disabled-in-build telemetry and privacy descriptions as resolved string keys in EN and ES', async () => {
+    await initI18n('en');
+    const enTelemetry = searchSettings('telemetry', i18next.t.bind(i18next)).find(
+      (entry) => entry.id === 'telemetry'
+    );
+    const enPrivacy = searchSettings('privacy', i18next.t.bind(i18next)).find(
+      (entry) => entry.id === 'privacy'
+    );
+    expect(enTelemetry?.descriptionKey).toBe('privacy.telemetry.disabledHint');
+    expect(enTelemetry?.description).toContain('Disabled in this build');
+    expect(enPrivacy?.descriptionKey).toBe('privacy.descriptionDisabled');
+    expect(enPrivacy?.description).toContain('Telemetry and crash reporting are disabled in this build.');
+
+    await initI18n('es');
+    const esTelemetry = searchSettings('telemetria', i18next.t.bind(i18next)).find(
+      (entry) => entry.id === 'telemetry'
+    );
+    const esPrivacy = searchSettings('privacidad', i18next.t.bind(i18next)).find(
+      (entry) => entry.id === 'privacy'
+    );
+    expect(esTelemetry?.descriptionKey).toBe('privacy.telemetry.disabledHint');
+    expect(esTelemetry?.description).toContain('Desactivada en esta compilación');
+    expect(esPrivacy?.descriptionKey).toBe('privacy.descriptionDisabled');
+    expect(esPrivacy?.description).toContain(
+      'La telemetría y los reportes de fallos están desactivados en esta compilación.'
+    );
+  });
 });

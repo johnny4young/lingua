@@ -126,5 +126,8 @@
   "settings.privacy.sensitiveHeaders.remove.aria": "Remove {{name}}",
   "settings.privacy.privateHosts.title": "Allow private HTTP targets",
   "settings.privacy.privateHosts.description": "Let the desktop HTTP workspace reach localhost, LAN, and link-local hosts. Public targets stay guarded and every redirect is checked.",
-  "settings.privacy.privateHosts.webUnavailable": "Private-host access is controlled by the browser in the web build. Use Lingua Desktop for an explicit opt-in."
+  "settings.privacy.privateHosts.webUnavailable": "Private-host access is controlled by the browser in the web build. Use Lingua Desktop for an explicit opt-in.",
+  "privacy.descriptionDisabled": "Lingua is local-first. See what Lingua stores on your device, what it redacts, and what it sends over the network. Telemetry and crash reporting are disabled in this build.",
+  "privacy.telemetry.disabledHint": "Disabled in this build. Lingua does not send usage telemetry or crash reports.",
+  "privacy.telemetry.disabledStatus": "Disabled in this build — no telemetry or crash reports are sent."
 }

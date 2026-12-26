@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initI18n } from '@/i18n';
 import { FirstRunConsentModal } from '@/components/FirstRunConsentModal';
 import { useSettingsStore } from '@/stores/settingsStore';
+import * as telemetryPolicy from '@/utils/telemetryPolicy';
 
 const consentSet = vi.fn().mockResolvedValue({ ok: true });
 
@@ -54,11 +55,30 @@ describe('FirstRunConsentModal', () => {
     initI18n('en');
     await i18next.changeLanguage('en');
     stubDesktopBridge();
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_URL', 'https://updates.linguacode.dev/telemetry');
+    telemetryPolicy._resetEndpointCacheForTesting();
   });
 
   afterEach(() => {
     cleanup();
+    vi.unstubAllEnvs();
+    telemetryPolicy._resetEndpointCacheForTesting();
     useSettingsStore.setState(initial, true);
+  });
+
+  it('does not render on desktop when neither telemetry nor crash reporting is enabled in the build', () => {
+    vi.unstubAllEnvs();
+    telemetryPolicy._resetEndpointCacheForTesting();
+    const { container } = render(<FirstRunConsentModal />);
+    expect(container.firstChild).toBeNull();
+  });
+
+  it('renders on desktop when only crash reporting is enabled in the build', () => {
+    vi.unstubAllEnvs();
+    telemetryPolicy._resetEndpointCacheForTesting();
+    telemetryPolicy._setCrashReportingAvailableForTesting(true);
+    render(<FirstRunConsentModal />);
+    expect(screen.getByTestId('first-run-consent-modal')).toBeTruthy();
   });
 
   it('renders on desktop while telemetryConsent is unset', () => {

@@ -7,19 +7,21 @@ import {
   formatShortcutLabel,
 } from '../../data/keyboardShortcuts';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { isConsentManagedReportingAvailable } from '../../utils/telemetryPolicy';
 
 interface SettingsSearchEntry {
   id: string;
   tab: TabId;
   labelKey: string;
-  descriptionKey?: string;
+  descriptionKey?: string | (() => string);
   /** Interpolation for descriptions that name a live shortcut. */
   descriptionValues?: () => Record<string, string>;
   targetId: string;
   keywords: readonly string[];
 }
 
-export interface SettingsSearchResult extends SettingsSearchEntry {
+export interface SettingsSearchResult extends Omit<SettingsSearchEntry, 'descriptionKey'> {
+  descriptionKey?: string;
   label: string;
   description: string | null;
   tabLabel: string;
@@ -258,7 +260,8 @@ const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     id: 'privacy',
     tab: 'privacy',
     labelKey: 'privacy.title',
-    descriptionKey: 'privacy.description',
+    descriptionKey: () =>
+      isConsentManagedReportingAvailable() ? 'privacy.description' : 'privacy.descriptionDisabled',
     targetId: 'section-privacy',
     keywords: ['privacy', 'data', 'local', 'privacidad', 'datos'],
   },
@@ -266,7 +269,10 @@ const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     id: 'telemetry',
     tab: 'privacy',
     labelKey: 'privacy.telemetry.label',
-    descriptionKey: 'privacy.telemetry.hint',
+    descriptionKey: () =>
+      isConsentManagedReportingAvailable()
+        ? 'privacy.telemetry.hint'
+        : 'privacy.telemetry.disabledHint',
     targetId: 'privacy-telemetry',
     keywords: ['telemetry', 'analytics', 'tracking', 'telemetria', 'analitica', 'rastreo'],
   },
@@ -431,12 +437,14 @@ export function searchSettings(
 
   return SETTINGS_SEARCH_ENTRIES.flatMap((entry, index) => {
     const label = t(entry.labelKey);
+    const descriptionKey =
+      typeof entry.descriptionKey === 'function' ? entry.descriptionKey() : entry.descriptionKey;
     let description: string | null = null;
-    if (entry.descriptionKey) {
+    if (descriptionKey) {
       const descriptionValues = entry.descriptionValues?.();
       description = descriptionValues
-        ? t(entry.descriptionKey, descriptionValues)
-        : t(entry.descriptionKey);
+        ? t(descriptionKey, descriptionValues)
+        : t(descriptionKey);
     }
     const tabLabel = t(`settings.tabs.${entry.tab}`);
     const normalizedLabel = normalizeSearchText(label);
@@ -466,6 +474,7 @@ export function searchSettings(
     return [
       {
         ...entry,
+        descriptionKey,
         label,
         description,
         tabLabel,

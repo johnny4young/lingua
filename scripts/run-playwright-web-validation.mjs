@@ -70,10 +70,11 @@ const buildMetadataPath = path.join(cacheDir, 'web-build-metadata.json');
 const distIndexPath = path.join(distDir, 'index.html');
 const buildInputsFingerprint = skipBuild ? null : fingerprintBuildInputs();
 const e2eBuildMetadata = {
-  cacheVersion: 4,
+  cacheVersion: 5,
   buildInputsFingerprint,
   e2eHooks: true,
   telemetryUrl: 'https://updates.linguacode.dev/telemetry',
+  telemetryDisabled: '0',
   // Local e2e builds keep DuckDB/Ruby WASM same-origin (see the
   // LINGUA_WEB_RUNTIME_SAME_ORIGIN note in vite.web.config.mts): the
   // R2 mirror only serves CORS headers to the production app origin,
@@ -104,9 +105,13 @@ function isEditorArtifact(name) {
 function fingerprintBuildInputs() {
   try {
     const hash = createHash('sha256');
-    // These two caller values are replaced by the minted key and fixed E2E
-    // endpoint below. Other VITE_* values can be embedded by Vite.
-    const overridden = new Set(['VITE_LINGUA_LICENSE_PUBLIC_KEY_JWK', 'VITE_LINGUA_TELEMETRY_URL']);
+    // These caller values are replaced by the minted key and fixed E2E
+    // telemetry overrides below. Other VITE_* values can be embedded by Vite.
+    const overridden = new Set([
+      'VITE_LINGUA_LICENSE_PUBLIC_KEY_JWK',
+      'VITE_LINGUA_TELEMETRY_URL',
+      'VITE_LINGUA_TELEMETRY_DISABLED',
+    ]);
     const buildEnv = Object.keys(process.env)
       .filter(name => (name.startsWith('VITE_') && !overridden.has(name)) ||
         name.startsWith('BROWSERSLIST') || name === 'LINGUA_WEBSITE_URL' || name === 'NODE_OPTIONS')
@@ -252,6 +257,7 @@ if (needsRebuild) {
         ...process.env,
         VITE_LINGUA_LICENSE_PUBLIC_KEY_JWK: mintedLicense.publicKeyJwk,
         VITE_LINGUA_TELEMETRY_URL: e2eBuildMetadata.telemetryUrl,
+        VITE_LINGUA_TELEMETRY_DISABLED: e2eBuildMetadata.telemetryDisabled,
         LINGUA_E2E_HOOKS: '1',
         // Hermetic validation build — see e2eBuildMetadata.sameOriginRuntime.
         LINGUA_WEB_RUNTIME_SAME_ORIGIN: '1',

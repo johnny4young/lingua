@@ -1,22 +1,88 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import i18next from 'i18next';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initI18n } from '@/i18n';
 import { PrivacySection } from '@/components/Settings/PrivacySection';
 import { useSettingsStore } from '@/stores/settingsStore';
+import * as telemetryPolicy from '@/utils/telemetryPolicy';
 
 describe('PrivacySection', () => {
   const initial = useSettingsStore.getState();
 
   beforeEach(async () => {
     useSettingsStore.setState(initial, true);
-    initI18n('en');
-    await i18next.changeLanguage('en');
+    await initI18n('en');
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_URL', 'https://updates.linguacode.dev/telemetry');
+    telemetryPolicy._resetEndpointCacheForTesting();
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
+    telemetryPolicy._resetEndpointCacheForTesting();
     useSettingsStore.setState(initial, true);
+  });
+
+  it('locks the toggle off and renders disabled-in-build copy in EN and ES when reporting is unavailable', async () => {
+    vi.unstubAllEnvs();
+    telemetryPolicy._resetEndpointCacheForTesting();
+    useSettingsStore.setState({ ...initial, telemetryConsent: 'granted' });
+
+    const { rerender } = render(<PrivacySection />);
+    const toggle = screen.getByRole('switch', {
+      name: /usage analytics|telemetry/i,
+    }) as HTMLButtonElement;
+    expect(toggle.disabled).toBe(true);
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByTestId('telemetry-status').textContent).toContain(
+      'Disabled in this build'
+    );
+    expect(
+      screen.getByText(/Telemetry and crash reporting are disabled in this build\./i)
+    ).toBeTruthy();
+
+    await initI18n('es');
+    rerender(<PrivacySection />);
+    expect(screen.getByTestId('telemetry-status').textContent).toContain(
+      'Desactivada en esta compilación'
+    );
+    expect(
+      screen.getByText(
+        /La telemetría y los reportes de fallos están desactivados en esta compilación\./i
+      )
+    ).toBeTruthy();
+  });
+
+  it('keeps the toggle interactive when only crash reporting is enabled so granted consent can be revoked', async () => {
+    const user = userEvent.setup();
+    vi.unstubAllEnvs();
+    telemetryPolicy._resetEndpointCacheForTesting();
+    const originalLingua = window.lingua;
+    try {
+      Object.defineProperty(window, 'lingua', {
+        configurable: true,
+        writable: true,
+        value: { platform: 'darwin' },
+      });
+      telemetryPolicy._setCrashReportingAvailableForTesting(true);
+      useSettingsStore.setState({ ...initial, telemetryConsent: 'granted' });
+
+      render(<PrivacySection />);
+      const toggle = screen.getByRole('switch', {
+        name: /usage analytics|telemetry/i,
+      }) as HTMLButtonElement;
+      expect(toggle.disabled).toBe(false);
+      expect(toggle.getAttribute('aria-checked')).toBe('true');
+
+      await user.click(toggle);
+      expect(useSettingsStore.getState().telemetryConsent).toBe('declined');
+    } finally {
+      Object.defineProperty(window, 'lingua', {
+        configurable: true,
+        writable: true,
+        value: originalLingua,
+      });
+    }
   });
 
   it('renders the unset status copy before the user makes a choice', () => {

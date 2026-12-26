@@ -23,6 +23,8 @@ export interface Env {
    * updater only sees non-draft, non-prerelease GitHub Releases.
    */
   GITHUB_RELEASE_CHANNEL?: string;
+  /** Opt-in flag to enable `POST /telemetry`. Unset in production (returns 404). */
+  TELEMETRY_ENABLED?: string;
 }
 
 const CACHE_TTL = 300; // 5 minutes
@@ -114,12 +116,9 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     return handleWebVersion(request, env);
   }
 
-  // implementation — telemetry export endpoint. Method negotiation,
-  // CORS preflight, payload guard, rate limit, allowlist, and
-  // persistence all live inside `handleTelemetry`. The renderer
-  // POSTs here from `src/renderer/utils/telemetry.ts` only after the
-  // user has granted consent in Settings → Privacy.
-  if (path === '/telemetry') {
+  // Telemetry ingest route is opt-in and disabled in production unless
+  // TELEMETRY_ENABLED is explicitly set to '1'.
+  if (path === '/telemetry' && env.TELEMETRY_ENABLED === '1') {
     return handleTelemetry(request);
   }
 

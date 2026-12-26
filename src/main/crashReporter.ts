@@ -45,7 +45,8 @@ function readKillSwitch(): boolean {
     typeof __LINGUA_CRASH_REPORTER_DISABLED__ === 'string'
       ? __LINGUA_CRASH_REPORTER_DISABLED__
       : '';
-  const raw = process.env.LINGUA_CRASH_REPORTER_DISABLED || baked;
+  if (baked === '1' || baked === 'true') return true;
+  const raw = process.env.LINGUA_CRASH_REPORTER_DISABLED ?? '';
   return raw === '1' || raw === 'true';
 }
 

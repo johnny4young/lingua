@@ -126,5 +126,8 @@
   "settings.privacy.sensitiveHeaders.remove.aria": "Eliminar {{name}}",
   "settings.privacy.privateHosts.title": "Permitir destinos HTTP privados",
   "settings.privacy.privateHosts.description": "Permite que el espacio HTTP de escritorio acceda a localhost, la red local y hosts link-local. Los destinos públicos siguen protegidos y se revisa cada redirección.",
-  "settings.privacy.privateHosts.webUnavailable": "En la versión web, el navegador controla el acceso a hosts privados. Usa Lingua Desktop para activarlo de forma explícita."
+  "settings.privacy.privateHosts.webUnavailable": "En la versión web, el navegador controla el acceso a hosts privados. Usa Lingua Desktop para activarlo de forma explícita.",
+  "privacy.descriptionDisabled": "Lingua es local-first. Ve qué guarda Lingua en tu dispositivo, qué redacta y qué envía por la red. La telemetría y los reportes de fallos están desactivados en esta compilación.",
+  "privacy.telemetry.disabledHint": "Desactivada en esta compilación. Lingua no envía telemetría de uso ni reportes de fallos.",
+  "privacy.telemetry.disabledStatus": "Desactivada en esta compilación — no se envían telemetría ni reportes de fallos."
 }

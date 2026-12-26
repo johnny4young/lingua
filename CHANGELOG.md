@@ -6,6 +6,9 @@ The format follows Keep a Changelog and groups changes by release.
 
 ## [Unreleased]
 
+### Changed
+- Official desktop and web release builds now ship with telemetry and automatic crash reporting disabled at build time (`VITE_LINGUA_TELEMETRY_DISABLED=1`, `LINGUA_CRASH_REPORTER_DISABLED=1`, no ingest endpoints configured) and the update-server `/telemetry` route is off by default. On builds with both disabled, Lingua skips the first-run telemetry prompt without blocking the guided tour, locks the telemetry toggle off in Settings › Privacy with disabled-in-build copy, and reports Telemetry as disabled in Network activity even if consent was granted in an earlier version.
+
 ### Fixed
 - JavaScript and TypeScript notebook cells now show what `console.log` received: an error as its name and message instead of `{}`, `NaN` and `Infinity` instead of `null`, the entries of a `Map` or `Set`, and `undefined`, functions and regular expressions instead of nothing. A line that logs a `BigInt` or an object that contains itself no longer disappears. `console.info`, `console.warn` and `console.table` are kept beside `console.log`, and a logged table renders as a table.
 - SQL secret masking in History, saved queries, `.lingua/sql` exports, `lingua project check` and AI prompts now recognises Spanish credential names (`contraseña`, `contrasena`, `clave`, `clave_api`, `secreto`, `credencial`) and `senha`, masks the literals of an `INSERT … SELECT` or a `WITH name (columns) AS (SELECT …)` by position, every string in a statement that calls `sp_addlogin` and SQL Server's other login procedures, and a dotted password in a pasted connection string such as `Server=db; Password=a.b`. A product code such as `clave_producto`, a keyword in `palabra_clave` and a numeric `clave` stay as written. A linked query whose file an older version did not mask may show as a conflict once.

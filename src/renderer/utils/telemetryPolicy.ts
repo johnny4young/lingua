@@ -1,9 +1,12 @@
 import { currentTelemetryConsent } from './telemetryConsentSource';
 
+declare const __LINGUA_CRASH_REPORTER_AVAILABLE__: boolean | undefined;
+
 const UNRESOLVED = Symbol('unresolved');
 let cachedEndpoint: string | null | typeof UNRESOLVED = UNRESOLVED;
 let cachedKillSwitch: boolean | typeof UNRESOLVED = UNRESOLVED;
 let invalidEndpointWarned = false;
+let crashReportingAvailableOverride: boolean | null = null;
 
 /**
  * Reset the cached endpoint, kill switch, and warning flag. Test-only; the
@@ -13,6 +16,12 @@ export function _resetEndpointCacheForTesting(): void {
   cachedEndpoint = UNRESOLVED;
   cachedKillSwitch = UNRESOLVED;
   invalidEndpointWarned = false;
+  crashReportingAvailableOverride = null;
+}
+
+/** Test-only override for build-time crash reporting availability. */
+export function _setCrashReportingAvailableForTesting(value: boolean | null): void {
+  crashReportingAvailableOverride = value;
 }
 
 function warnInvalidEndpointOnce(raw: string, reason: 'parse' | 'scheme' | 'plaintext'): void {
@@ -63,6 +72,28 @@ function resolveKillSwitch(): boolean {
   return cachedKillSwitch;
 }
 
+export function isTelemetryAvailable(): boolean {
+  if (resolveKillSwitch()) return false;
+  return resolveTelemetryEndpoint() !== null;
+}
+
+export function isCrashReportingAvailable(): boolean {
+  if (typeof window !== 'undefined' && window.lingua?.platform === 'web') {
+    return false;
+  }
+  if (crashReportingAvailableOverride !== null) {
+    return crashReportingAvailableOverride;
+  }
+  return (
+    typeof __LINGUA_CRASH_REPORTER_AVAILABLE__ === 'boolean' &&
+    __LINGUA_CRASH_REPORTER_AVAILABLE__
+  );
+}
+
+export function isConsentManagedReportingAvailable(): boolean {
+  return isTelemetryAvailable() || isCrashReportingAvailable();
+}
+
 /**
  * Privacy-first preflight shared by the lightweight client and lazy emitter.
  *
@@ -72,7 +103,6 @@ function resolveKillSwitch(): boolean {
  * fail.
  */
 export function isTelemetryEnabled(): boolean {
-  if (resolveKillSwitch()) return false;
-  if (!resolveTelemetryEndpoint()) return false;
+  if (!isTelemetryAvailable()) return false;
   return currentTelemetryConsent() === 'granted';
 }

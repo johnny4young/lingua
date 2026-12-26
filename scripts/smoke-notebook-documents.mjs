@@ -124,10 +124,13 @@ try {
       console.log('Boot diagnostic:', await page.locator('body').innerText(), errors);
       throw error;
     });
-  // Settle the fresh-profile consent UI before seeding/reloading local storage.
+  // Settle the fresh-profile consent UI when present before seeding/reloading local storage.
   // Otherwise a late first-boot persist can overwrite the seeded declined value.
-  await page.getByTestId('first-run-consent-decline').click();
-  await expect(page.getByTestId('first-run-consent-modal')).not.toBeVisible();
+  const decline = page.getByTestId('first-run-consent-decline');
+  if (await decline.isVisible().catch(() => false)) {
+    await decline.click();
+    await page.getByTestId('first-run-consent-modal').waitFor({ state: 'hidden' });
+  }
   await page.addInitScript(() => {
     const raw = sessionStorage.getItem('lingua-notebook-smoke-next-seed');
     if (!raw) return;

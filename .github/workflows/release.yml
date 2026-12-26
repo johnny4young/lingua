@@ -303,6 +303,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - name: Build desktop bundles
+        env:
+          VITE_LINGUA_TELEMETRY_DISABLED: '1'
+          LINGUA_CRASH_REPORTER_DISABLED: '1'
         run: pnpm run build:desktop-bundles
 
       # electron-builder owns code-signing, notarization, and stapling. When the
@@ -452,6 +455,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - name: Build desktop bundles
+        env:
+          VITE_LINGUA_TELEMETRY_DISABLED: '1'
+          LINGUA_CRASH_REPORTER_DISABLED: '1'
         run: pnpm run build:desktop-bundles
 
       # Authenticode signing is gated on the cert secrets: present -> signed NSIS,
@@ -545,6 +551,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - name: Build desktop bundles
+        env:
+          VITE_LINGUA_TELEMETRY_DISABLED: '1'
+          LINGUA_CRASH_REPORTER_DISABLED: '1'
         run: pnpm run build:desktop-bundles
 
       - name: Build Linux AppImage

@@ -250,3 +250,64 @@ describe('readEndpoint URL validation', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('telemetry and crash reporting build availability', () => {
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    const { _resetEndpointCacheForTesting } = await import('@/utils/telemetryPolicy');
+    _resetEndpointCacheForTesting();
+    vi.restoreAllMocks();
+  });
+
+  it('reports telemetry availability from endpoint and kill switch', async () => {
+    const {
+      _resetEndpointCacheForTesting,
+      isTelemetryAvailable,
+    } = await import('@/utils/telemetryPolicy');
+
+    _resetEndpointCacheForTesting();
+    expect(isTelemetryAvailable()).toBe(false);
+
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_URL', 'https://updates.linguacode.dev/telemetry');
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_DISABLED', '1');
+    _resetEndpointCacheForTesting();
+    expect(isTelemetryAvailable()).toBe(false);
+
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_DISABLED', '0');
+    _resetEndpointCacheForTesting();
+    expect(isTelemetryAvailable()).toBe(true);
+  });
+
+  it('reports crash reporting availability independently on desktop vs web', async () => {
+    const policy = await import('@/utils/telemetryPolicy');
+    const originalLingua = window.lingua;
+    try {
+      Object.defineProperty(window, 'lingua', {
+        configurable: true,
+        writable: true,
+        value: { platform: 'darwin' },
+      });
+      policy._resetEndpointCacheForTesting();
+      expect(policy.isCrashReportingAvailable()).toBe(false);
+      expect(policy.isConsentManagedReportingAvailable()).toBe(false);
+
+      policy._setCrashReportingAvailableForTesting(true);
+      expect(policy.isCrashReportingAvailable()).toBe(true);
+      expect(policy.isConsentManagedReportingAvailable()).toBe(true);
+
+      Object.defineProperty(window, 'lingua', {
+        configurable: true,
+        writable: true,
+        value: { platform: 'web' },
+      });
+      expect(policy.isCrashReportingAvailable()).toBe(false);
+      expect(policy.isConsentManagedReportingAvailable()).toBe(false);
+    } finally {
+      Object.defineProperty(window, 'lingua', {
+        configurable: true,
+        writable: true,
+        value: originalLingua,
+      });
+    }
+  });
+});

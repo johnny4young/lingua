@@ -24,6 +24,8 @@ describe('bootCrashReporter', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
 
@@ -80,6 +82,21 @@ describe('bootCrashReporter', () => {
     expect(options?.submitURL).toBe('https://example.test/report');
     // The `extra` map must not carry user-identifying data — only appVersion.
     expect(options?.extra).toEqual({ appVersion: '0.1.0' });
+  });
+
+  it('cannot be overridden by runtime LINGUA_CRASH_REPORTER_DISABLED=0 when baked disabled', async () => {
+    vi.stubGlobal('__LINGUA_CRASH_REPORTER_DISABLED__', '1');
+    vi.stubEnv('LINGUA_CRASH_REPORTER_DISABLED', '0');
+
+    const { bootCrashReporter } = await import('../../src/main/crashReporter');
+    const result = await bootCrashReporter({
+      appVersion: '0.1.0',
+      endpoint: 'https://example.test/report',
+      readConsentAtBoot: async () => 'granted',
+    });
+
+    expect(result).toEqual({ status: 'skipped-kill-switch' });
+    expect(crashReporterStart).not.toHaveBeenCalled();
   });
 });
 

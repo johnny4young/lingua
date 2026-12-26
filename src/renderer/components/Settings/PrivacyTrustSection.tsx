@@ -20,6 +20,7 @@ import { SettingsSection } from '../ui/SpecRow';
 import { StatusBadge, type StatusBadgeTone } from '../ui/StatusBadge';
 import { LocalDataSummary } from './LocalDataSummary';
 import { trackEvent } from '../../utils/telemetry';
+import { isTelemetryAvailable } from '../../utils/telemetryPolicy';
 import {
   clearPrivacyDashboardSurfaceClaim,
   hasPrivacyDashboardSurfaceFired,
@@ -170,6 +171,7 @@ export function PrivacyTrustSection() {
     const lastAt = latestEventAtByFeature(trustEvents);
     return buildNetworkActivityRows({
       telemetryConsent,
+      telemetryAvailable: isTelemetryAvailable(),
       licenseStatus: deriveLicenseStatus(licenseToken),
       capsuleExportLastAt: lastAt['capsule-export'] ?? null,
       telemetryLastAt: lastAt.telemetry ?? null,
