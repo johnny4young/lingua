@@ -117,6 +117,7 @@ export function ImportPreviewOverlay({ onClose }: ImportPreviewOverlayProps) {
   // Reset hook state on unmount so a re-open starts clean.
   useEffect(() => {
     return () => {
+      takePendingImportSource();
       reset();
     };
   }, [reset]);
@@ -153,6 +154,8 @@ export function ImportPreviewOverlay({ onClose }: ImportPreviewOverlayProps) {
   // listener here, otherwise the cancel telemetry would double-fire.
 
   const handleClose = useCallback(() => {
+    seedRef.current = null;
+    takePendingImportSource();
     trackCancelled();
     closeRef.current();
   }, [trackCancelled]);

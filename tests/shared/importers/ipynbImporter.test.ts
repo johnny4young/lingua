@@ -7,7 +7,7 @@
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   ipynbImporterAdapter,
   mapWarningToTelemetryKind,
@@ -110,6 +110,43 @@ describe('ipynbImporterAdapter.detect', () => {
       nbformat: 4,
       nbformat_minor: 5,
       metadata: { trailing: 'z'.repeat(24_000) },
+    });
+    expect(ipynbImporterAdapter.detect(source)).toBe(true);
+  });
+
+  it('rejects JSON with nested nbformat keys, escaped nbformat strings, or top-level string values', () => {
+    expect(
+      ipynbImporterAdapter.detect(
+        JSON.stringify({
+          info: { schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' },
+          extra: { nbformat: 4 },
+          item: [],
+        })
+      )
+    ).toBe(false);
+    expect(
+      ipynbImporterAdapter.detect(
+        JSON.stringify({
+          name: 'demo',
+          code: 'const s = "{\\"nbformat\\": 4}"; const b = "}";',
+        })
+      )
+    ).toBe(false);
+    expect(
+      ipynbImporterAdapter.detect(JSON.stringify({ key: 'nbformat', other: 1 }))
+    ).toBe(false);
+  });
+
+  it('claims a >256 KiB notebook when top-level nbformat appears at the very end after cells with braces and escapes', () => {
+    const source = JSON.stringify({
+      cells: [
+        {
+          cell_type: 'code',
+          source: ['const s = "\\"{}[]\\\\";\n', 'x'.repeat(300_000)],
+          outputs: [],
+        },
+      ],
+      nbformat: 4,
     });
     expect(ipynbImporterAdapter.detect(source)).toBe(true);
   });
@@ -356,6 +393,10 @@ describe('ipynbImporterAdapter.preview — language inference', () => {
       { metadata: { kernelspec: { name: 'ijavascript' } }, expected: 'javascript' },
       { metadata: { kernelspec: { name: 'javascript-node' } }, expected: 'javascript' },
       { metadata: { kernelspec: { name: 'lingua-sql' } }, expected: 'sql' },
+      { metadata: { kernelspec: { language: 'Python 3' } }, expected: 'python' },
+      { metadata: { kernelspec: { language: 'IPython 3' } }, expected: 'python' },
+      { metadata: { kernelspec: { language: 'ipython3' } }, expected: 'python' },
+      { metadata: { kernelspec: { language: 'python 3.11' } }, expected: 'python' },
       // Empty kernelspec.language falls through to language_info.name.
       {
         metadata: {
@@ -388,6 +429,29 @@ describe('ipynbImporterAdapter.preview — language inference', () => {
       expect(outcome.preview.selectedLanguage).toBe(expected);
       expect(outcome.preview.needsLanguageSelection).toBe(false);
       expect(outcome.preview.warnings).not.toContain('ipynb-unknown-language');
+    }
+  });
+
+  it('does NOT fall through to stale language_info or kernelspec.name when an explicit language is unsupported', () => {
+    const cases: Array<Record<string, unknown>> = [
+      { kernelspec: { name: 'python3', language: 'R' } },
+      { kernelspec: { name: 'ir', language: 'R' }, language_info: { name: 'python' } },
+      { kernelspec: { name: 'python3' }, language_info: { name: 'julia' } },
+    ];
+
+    for (const metadata of cases) {
+      const outcome = ipynbImporterAdapter.preview(
+        JSON.stringify({
+          nbformat: 4,
+          metadata,
+          cells: [{ cell_type: 'code', source: ['x <- 1'], outputs: [] }],
+        })
+      );
+      expect(outcome.ok).toBe(true);
+      if (!outcome.ok) continue;
+      expect(outcome.preview.needsLanguageSelection).toBe(true);
+      expect(outcome.preview.dominantLanguage).toBe('javascript');
+      expect(outcome.preview.warnings).toContain('ipynb-unknown-language');
     }
   });
 
@@ -619,6 +683,21 @@ describe('ipynbImporterAdapter.preview — reject paths', () => {
     expect(exact.length).toBe(MAX_IPYNB_SOURCE_BYTES);
     const boundaryOutcome = ipynbImporterAdapter.preview(exact);
     expect(boundaryOutcome.ok).toBe(true);
+  });
+
+  it('short-circuits source.length > MAX_IPYNB_SOURCE_BYTES without invoking TextEncoder.prototype.encode', () => {
+    const encodeSpy = vi.spyOn(TextEncoder.prototype, 'encode');
+    try {
+      const outcome = previewIpynbWithLanguage('a'.repeat(MAX_IPYNB_SOURCE_BYTES + 1));
+      expect(outcome).toEqual({
+        ok: false,
+        reason: 'unsupported-feature',
+        detail: 'source-oversized',
+      });
+      expect(encodeSpy).not.toHaveBeenCalled();
+    } finally {
+      encodeSpy.mockRestore();
+    }
   });
 
   it('source-oversized when raw UTF-8 bytes exceed MAX_IPYNB_SOURCE_BYTES', () => {

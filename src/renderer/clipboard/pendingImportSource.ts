@@ -10,10 +10,6 @@ export function setPendingImportSource(source: string, filename: string): void {
   pending = { text: source, filename };
 }
 
-export function peekPendingImportSource(): PendingImportSource | null {
-  return pending;
-}
-
 export function takePendingImportSource(): PendingImportSource | null {
   const seed = pending;
   pending = null;

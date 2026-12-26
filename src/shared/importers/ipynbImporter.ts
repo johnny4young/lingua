@@ -112,7 +112,7 @@ export interface IpynbImporterResult {
 // Closed-enum mapping helpers
 // ---------------------------------------------------------------------------
 
-const PYTHON_VERSIONED_NAME_RE = /^python\d+(?:\.\d+)*$/;
+const PYTHON_VERSIONED_NAME_RE = /^(?:i?python)(?:\s*\d+(?:\.\d+)*)?$/;
 
 /**
  * Map a language string (`kernelspec.language` or `language_info.name`)
@@ -137,11 +137,8 @@ function mapKernelLanguage(
   }
   if (lower === 'ts') return 'typescript';
   if (
-    lower === 'python2' ||
-    lower === 'python3' ||
     lower === 'py' ||
     lower === 'py3' ||
-    lower === 'ipython' ||
     PYTHON_VERSIONED_NAME_RE.test(lower)
   ) {
     return 'python';
@@ -173,22 +170,32 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
+function hasNonEmptyString(raw: unknown): raw is string {
+  return typeof raw === 'string' && raw.trim().length > 0;
+}
+
 /**
  * Resolve notebook-level language from metadata in precedence order:
  *   1. `metadata.kernelspec.language`
  *   2. `metadata.language_info.name`
  *   3. `metadata.kernelspec.name`
+ *
+ * Non-empty explicit language declarations stop fallthrough so an unsupported
+ * language (e.g. `R` or `julia`) triggers the picker instead of inheriting a
+ * stale wrapper field.
  */
 function resolveNotebookLanguage(
   metadata: Record<string, unknown>
 ): NotebookCellLanguage | null {
   const kernelspec = asRecord(metadata.kernelspec);
-  const fromKernelLang = mapKernelLanguage(kernelspec.language);
-  if (fromKernelLang !== null) return fromKernelLang;
+  if (hasNonEmptyString(kernelspec.language)) {
+    return mapKernelLanguage(kernelspec.language);
+  }
 
   const languageInfo = asRecord(metadata.language_info);
-  const fromLangInfo = mapKernelLanguage(languageInfo.name);
-  if (fromLangInfo !== null) return fromLangInfo;
+  if (hasNonEmptyString(languageInfo.name)) {
+    return mapKernelLanguage(languageInfo.name);
+  }
 
   return mapKernelSpecName(kernelspec.name);
 }
@@ -560,38 +567,75 @@ function clampCellSource(source: string): string {
 // Detect — fast probe
 // ---------------------------------------------------------------------------
 
+function isJsonWhitespace(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 13;
+}
+
 /**
  * Probe: does this look like a Jupyter notebook?
  *
- * Uses a zero-copy scan checking for a leading `{` and a `"nbformat":` key
- * anywhere in the document so multi-megabyte notebooks with large metadata or
- * embedded images still route here without copying megabytes per keystroke.
+ * Zero-allocation char-code scan tracking JSON nesting depth and string
+ * escapes so only a top-level `"nbformat":` key matches, regardless of file
+ * size or key ordering, without hijacking nested JSON fields in other formats.
  */
 function detectIpynb(source: string): boolean {
   if (typeof source !== 'string') return false;
-  let firstNonWs = 0;
-  while (firstNonWs < source.length && source.charCodeAt(firstNonWs) <= 32) {
-    firstNonWs += 1;
+  const len = source.length;
+  let i = 0;
+  while (i < len && isJsonWhitespace(source.charCodeAt(i))) {
+    i += 1;
   }
-  if (firstNonWs >= source.length || source.charCodeAt(firstNonWs) !== 123) {
+  if (i >= len || source.charCodeAt(i) !== 123) {
     return false;
   }
-  let pos = source.indexOf('"nbformat"', firstNonWs);
-  while (pos !== -1) {
-    let after = pos + 10;
-    while (
-      after < source.length &&
-      (source.charCodeAt(after) === 32 ||
-        source.charCodeAt(after) === 9 ||
-        source.charCodeAt(after) === 10 ||
-        source.charCodeAt(after) === 13)
-    ) {
-      after += 1;
+
+  let depth = 1;
+  i += 1;
+  while (i < len) {
+    const ch = source.charCodeAt(i);
+    if (ch === 34) {
+      const keyStart = i + 1;
+      i += 1;
+      while (i < len) {
+        const sc = source.charCodeAt(i);
+        if (sc === 92) {
+          i += 2;
+          continue;
+        }
+        if (sc === 34) break;
+        i += 1;
+      }
+      if (i >= len) return false;
+      if (
+        depth === 1 &&
+        i - keyStart === 8 &&
+        source.charCodeAt(keyStart) === 110 && // n
+        source.charCodeAt(keyStart + 1) === 98 && // b
+        source.charCodeAt(keyStart + 2) === 102 && // f
+        source.charCodeAt(keyStart + 3) === 111 && // o
+        source.charCodeAt(keyStart + 4) === 114 && // r
+        source.charCodeAt(keyStart + 5) === 109 && // m
+        source.charCodeAt(keyStart + 6) === 97 && // a
+        source.charCodeAt(keyStart + 7) === 116 // t
+      ) {
+        let after = i + 1;
+        while (after < len && isJsonWhitespace(source.charCodeAt(after))) {
+          after += 1;
+        }
+        if (after < len && source.charCodeAt(after) === 58) {
+          return true;
+        }
+      }
+      i += 1;
+      continue;
     }
-    if (after < source.length && source.charCodeAt(after) === 58) {
-      return true;
+    if (ch === 123 || ch === 91) {
+      depth += 1;
+    } else if (ch === 125 || ch === 93) {
+      depth -= 1;
+      if (depth === 0) return false;
     }
-    pos = source.indexOf('"nbformat"', pos + 10);
+    i += 1;
   }
   return false;
 }
@@ -615,8 +659,11 @@ export function previewIpynbWithLanguage(
   if (typeof source !== 'string' || source.trim().length === 0) {
     return { ok: false, reason: 'empty-input' };
   }
-  // Raw source cap BEFORE parse so a huge blob can't OOM the renderer.
-  if (utf8ByteLength(source) > MAX_IPYNB_SOURCE_BYTES) {
+  // UTF-8 byte length is always >= UTF-16 length; reject early to skip encoding huge blobs.
+  if (
+    source.length > MAX_IPYNB_SOURCE_BYTES ||
+    utf8ByteLength(source) > MAX_IPYNB_SOURCE_BYTES
+  ) {
     return rejectWith('unsupported-feature', 'source-oversized');
   }
   let parsed: unknown;

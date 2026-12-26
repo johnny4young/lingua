@@ -145,4 +145,29 @@ describe('detectImporter', () => {
     });
     expect(detectImporter(largeIpynb)).toBe('ipynb-notebook');
   });
+
+  it('routes Postman and Val Town JSON with nested nbformat keys to their own importers', () => {
+    const postmanWithNestedNbformat = JSON.stringify({
+      info: {
+        name: 'API Collection',
+        schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json',
+      },
+      extra: { nbformat: 4 },
+      item: [{ name: 'Ping', request: { method: 'GET', url: 'https://x.dev' } }],
+    });
+    expect(detectImporter(postmanWithNestedNbformat)).toBe('postman-collection');
+
+    const valTownWithNestedNbformat = JSON.stringify({
+      format: 'vt-export',
+      name: 'demo',
+      files: [
+        {
+          path: 'index.ts',
+          content: 'export default function() { return {"nbformat": 4}; }',
+        },
+      ],
+      extra: { nbformat: 4 },
+    });
+    expect(detectImporter(valTownWithNestedNbformat)).toBe('val-town');
+  });
 });

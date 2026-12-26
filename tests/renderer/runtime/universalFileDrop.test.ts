@@ -4,7 +4,7 @@ import {
   handleUniversalFileDropBatch,
 } from '@/runtime/universalFileDrop';
 import {
-  peekPendingImportSource,
+  setPendingImportSource,
   takePendingImportSource,
 } from '@/clipboard/pendingImportSource';
 import { subscribeCommand } from '@/stores/commandBus';
@@ -172,13 +172,12 @@ describe('handleUniversalFileDrop', () => {
       const ipynbOutcome = await handleUniversalFileDrop(dropFile('mystery.ipynb', noKernel));
       expect(ipynbOutcome).toEqual({ handled: true, target: 'notebook' });
       expect(opened).toHaveBeenCalledTimes(1);
-      expect(peekPendingImportSource()).toEqual({ text: noKernel, filename: 'mystery.ipynb' });
+      expect(takePendingImportSource()).toEqual({ text: noKernel, filename: 'mystery.ipynb' });
 
-      takePendingImportSource();
       const jsonOutcome = await handleUniversalFileDrop(dropFile('mystery.json', noKernel));
       expect(jsonOutcome).toEqual({ handled: true, target: 'notebook' });
       expect(opened).toHaveBeenCalledTimes(2);
-      expect(peekPendingImportSource()).toEqual({ text: noKernel, filename: 'mystery.json' });
+      expect(takePendingImportSource()).toEqual({ text: noKernel, filename: 'mystery.json' });
     } finally {
       unsubscribe();
     }
@@ -208,7 +207,7 @@ describe('handleUniversalFileDrop', () => {
         { handled: false },
       ]);
       expect(opened).toHaveBeenCalledTimes(1);
-      expect(peekPendingImportSource()).toEqual({ text: first, filename: 'first.ipynb' });
+      expect(takePendingImportSource()).toEqual({ text: first, filename: 'first.ipynb' });
       expect(notices.info).toHaveBeenCalledWith('importPreview.notice.multipleFilesIgnored', {
         values: { filename: 'first.ipynb' },
       });
@@ -217,7 +216,33 @@ describe('handleUniversalFileDrop', () => {
     }
   });
 
-  it('opens a resolved Python notebook with magics and pushes the magic warning notice', async () => {
+  it('does not let an unconsumed pending import source block a fresh single unresolved .ipynb drop', async () => {
+    const opened = vi.fn();
+    const unsubscribe = subscribeCommand('overlay.openImport', opened);
+    const stale = JSON.stringify({
+      nbformat: 4,
+      metadata: { title: 'Stale' },
+      cells: [{ cell_type: 'code', source: ['print(0)'], outputs: [] }],
+    });
+    const fresh = JSON.stringify({
+      nbformat: 4,
+      metadata: { title: 'Fresh' },
+      cells: [{ cell_type: 'code', source: ['print(1)'], outputs: [] }],
+    });
+
+    try {
+      setPendingImportSource(stale, 'a.ipynb');
+      const outcome = await handleUniversalFileDrop(dropFile('b.ipynb', fresh));
+      expect(outcome).toEqual({ handled: true, target: 'notebook' });
+      expect(opened).toHaveBeenCalledTimes(1);
+      expect(notices.info).not.toHaveBeenCalled();
+      expect(takePendingImportSource()).toEqual({ text: fresh, filename: 'b.ipynb' });
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('opens a resolved Python notebook with magics and pushes only the magic warning notice', async () => {
     const notebook = JSON.stringify({
       nbformat: 4,
       metadata: {
@@ -229,10 +254,26 @@ describe('handleUniversalFileDrop', () => {
 
     const outcome = await handleUniversalFileDrop(dropFile('colab.ipynb', notebook));
     expect(outcome).toEqual({ handled: true, target: 'notebook' });
-    expect(notices.success).toHaveBeenCalledWith('universalDrop.openedNotebook', {
-      values: { name: 'colab.ipynb' },
-    });
+    expect(notices.success).not.toHaveBeenCalled();
     expect(notices.warning).toHaveBeenCalledWith('importPreview.warning.lossy.ipynb-magic-command');
+  });
+
+  it('opens a resolved Python notebook without magics and pushes the openedNotebook success notice', async () => {
+    const notebook = JSON.stringify({
+      nbformat: 4,
+      metadata: {
+        kernelspec: { name: 'python3', display_name: 'Python 3' },
+        language_info: { name: 'python' },
+      },
+      cells: [{ cell_type: 'code', source: ['print(1)'], outputs: [] }],
+    });
+
+    const outcome = await handleUniversalFileDrop(dropFile('clean.ipynb', notebook));
+    expect(outcome).toEqual({ handled: true, target: 'notebook' });
+    expect(notices.success).toHaveBeenCalledWith('universalDrop.openedNotebook', {
+      values: { name: 'clean.ipynb' },
+    });
+    expect(notices.warning).not.toHaveBeenCalled();
   });
 
   it('surfaces specific oversized notices for >4 MiB and post-strip >256 KiB .ipynb and .json notebooks', async () => {

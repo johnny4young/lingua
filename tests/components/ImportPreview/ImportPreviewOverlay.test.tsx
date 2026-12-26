@@ -14,11 +14,11 @@ import { compressToEncodedURIComponent } from 'lz-string';
 import i18next from 'i18next';
 import { ImportPreviewOverlay } from '../../../src/renderer/components/ImportPreview/ImportPreviewOverlay';
 import {
-  peekPendingImportSource,
   setPendingImportSource,
   takePendingImportSource,
 } from '../../../src/renderer/clipboard/pendingImportSource';
 import { emitCommand } from '../../../src/renderer/stores/commandBus';
+import { handleUniversalFileDropBatch } from '../../../src/renderer/runtime/universalFileDrop';
 import { MAX_IPYNB_SOURCE_BYTES } from '../../../src/shared/importers/ipynbImporter';
 import { useLicenseStore } from '../../../src/renderer/stores/licenseStore';
 import { useSettingsStore } from '../../../src/renderer/stores/settingsStore';
@@ -538,7 +538,7 @@ describe('ImportPreviewOverlay — ipynb arm ', () => {
     await waitFor(() => {
       expect(screen.getByTestId('import-preview-notebook-title').textContent).toBe('First Dropped');
     });
-    expect(peekPendingImportSource()).toBeNull();
+    expect(takePendingImportSource()).toBeNull();
     expect(screen.getByTestId('import-preview-notebook-language-picker')).toBeTruthy();
 
     const second = JSON.stringify({
@@ -554,7 +554,48 @@ describe('ImportPreviewOverlay — ipynb arm ', () => {
     await waitFor(() => {
       expect(screen.getByTestId('import-preview-notebook-title').textContent).toBe('Second Dropped');
     });
-    expect(peekPendingImportSource()).toBeNull();
+    expect(takePendingImportSource()).toBeNull();
+  });
+
+  it('keeps the first unresolved notebook when a multi-file batch drops while the overlay is already mounted', async () => {
+    takePendingImportSource();
+    const first = JSON.stringify({
+      nbformat: 4,
+      metadata: { title: 'First Mounted Drop' },
+      cells: [{ cell_type: 'code', source: ['print(1)'], outputs: [] }],
+    });
+    const second = JSON.stringify({
+      nbformat: 4,
+      metadata: { title: 'Second Mounted Drop' },
+      cells: [{ cell_type: 'code', source: ['print(2)'], outputs: [] }],
+    });
+
+    render(<ImportPreviewOverlay onClose={() => {}} />);
+
+    let outcomes: Awaited<ReturnType<typeof handleUniversalFileDropBatch>> = [];
+    await act(async () => {
+      outcomes = await handleUniversalFileDropBatch([
+        new File([first], 'first.ipynb', { type: 'application/octet-stream' }),
+        new File([second], 'second.ipynb', { type: 'application/octet-stream' }),
+      ]);
+    });
+
+    expect(outcomes).toEqual([
+      { handled: true, target: 'notebook' },
+      { handled: false },
+    ]);
+    await waitFor(() => {
+      expect(screen.getByTestId('import-preview-notebook-title').textContent).toBe(
+        'First Mounted Drop'
+      );
+    });
+    expect(useUIStore.getState().statusNotice).toEqual(
+      expect.objectContaining({
+        tone: 'info',
+        messageKey: 'importPreview.notice.multipleFilesIgnored',
+        values: { filename: 'first.ipynb' },
+      })
+    );
   });
 });
 
