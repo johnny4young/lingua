@@ -92,7 +92,8 @@ const ENV_REF_PATTERNS: ReadonlyArray<{
     suffix: ']',
   },
 ];
-const WINDOWS_RESERVED_SEGMENT_PATTERN = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu;
+export const WINDOWS_RESERVED_SEGMENT_PATTERN =
+  /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu;
 const CLOUD_BINDING_PATTERN =
   /(?:esm\.town\/v\/std\/(?:sqlite|blob|email)|@std\/(?:sqlite|blob|email)|val\.town\/v\/std\/(?:sqlite|blob|email)|\bsqlite\.execute\s*\(|\bblob\.getJSON\s*\(|\bemail\s*\(\s*\{)/u;
 const DENO_ENV_ACCESS_PATTERN = /\b(?:Deno|process)\.env\b/u;
@@ -293,9 +294,18 @@ export function stripValTownJsCommentsAndStrings(source: string): StrippedJsSour
       continue;
     }
 
-    // Regex literal vs division operator (never treat JSX closing `</` as a regex start)
+    // Regex literal vs division operator (never treat JSX `</`, `< /`, or `/>` as a regex start)
     if (ch === '/') {
-      if (lastTokenKind === 'operator' && !(i > 0 && source[i - 1] === '<')) {
+      const isSelfClosingJsx = source[i + 1] === '>' && source[i + 2] !== '/';
+      let prevNonSpace = i - 1;
+      while (
+        prevNonSpace >= 0 &&
+        (source[prevNonSpace] === ' ' || source[prevNonSpace] === '\t')
+      ) {
+        prevNonSpace -= 1;
+      }
+      const isClosingJsx = prevNonSpace >= 0 && source[prevNonSpace] === '<';
+      if (lastTokenKind === 'operator' && !isSelfClosingJsx && !isClosingJsx) {
         noComments.push('/');
         noStrings.push(' ');
         i += 1;

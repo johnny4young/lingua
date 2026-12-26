@@ -12,6 +12,7 @@ import { parseProjectTemplate, type ProjectTemplateV1 } from '../projectTemplate
 import {
   stripValTownJsCommentsAndStrings,
   VALID_VAL_TOWN_ENV_KEY_PATTERN,
+  WINDOWS_RESERVED_SEGMENT_PATTERN,
   type ValTownImporterPreview,
   type ValTownParsedVal,
 } from './valTownImporter';
@@ -38,7 +39,6 @@ const PREFERRED_ENTRY_BASENAME_PATTERN = /^(?:index|main|http)\.(?:ts|tsx|mts|js
 const DIRECT_SERVE_CALL_PATTERN = /\bDeno\.(?:serve|listen|listenTls)\s*\(/gu;
 const LOOPBACK_HOSTNAME_OPTION_PATTERN =
   /(?:^|[{,\s])(?:['"]?hostname['"]?)\s*:\s*(['"`])127\.0\.0\.1\1(?=\s*[,}\r\n])/u;
-const WINDOWS_RESERVED_SEGMENT_PATTERN = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu;
 
 function hasSafeWindowsSegments(relPath: string): boolean {
   for (const seg of relPath.split('/')) {

@@ -439,6 +439,37 @@ export default async function (req: Request) {
     if (!fragmentOutcome.ok) return;
     expect(fragmentOutcome.warnings).toContain('val-town-deno-env');
     expect(fragmentOutcome.preview.envPlaceholders).toEqual(['FRAG_KEY']);
+
+    const selfClosingOutcome = valTownImporterAdapter.preview(
+      JSON.stringify({
+        id: 'v_jsx_self_close',
+        name: 'jsxSelfClose',
+        author: { username: 'alice' },
+        code: `const view = <div><Icon size={16} />{Deno.env.get("SELF_CLOSE_KEY")}{await fetch("https://example.com")}</div>;
+const page = <Badge count={n} />; Deno.serve(() => new Response(String(page)));`,
+      })
+    );
+    expect(selfClosingOutcome.ok).toBe(true);
+    if (!selfClosingOutcome.ok) return;
+    expect(selfClosingOutcome.warnings).toContain('val-town-deno-env');
+    expect(selfClosingOutcome.warnings).toContain('val-town-deno-net');
+    expect(selfClosingOutcome.warnings).toContain('val-town-deno-serve');
+    expect(selfClosingOutcome.preview.envPlaceholders).toEqual(['SELF_CLOSE_KEY']);
+    expect(selfClosingOutcome.preview.vals[0]?.kind).toBe('http');
+
+    const spacedCloseOutcome = valTownImporterAdapter.preview(
+      JSON.stringify({
+        id: 'v_jsx_spaced_close',
+        name: 'jsxSpacedClose',
+        type: 'script',
+        author: { username: 'alice' },
+        code: `const el = <div>Hi< /div>; console.log(Deno.env.get("WS_CLOSE_KEY"));`,
+      })
+    );
+    expect(spacedCloseOutcome.ok).toBe(true);
+    if (!spacedCloseOutcome.ok) return;
+    expect(spacedCloseOutcome.warnings).toContain('val-town-deno-env');
+    expect(spacedCloseOutcome.preview.envPlaceholders).toEqual(['WS_CLOSE_KEY']);
   });
 
   it('ignores env references inside string, template, and regex literals while collecting real code refs', () => {
