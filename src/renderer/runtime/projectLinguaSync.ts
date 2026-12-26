@@ -1,5 +1,6 @@
 import { computeBytesHash, computeContentHash } from '../../shared/contentHash';
 import { asRelativePath } from '../../shared/fs/brandedIds';
+import { decodeUtf8Bytes } from '../../shared/utf8';
 import {
   allocateProjectFileSlug,
   detectProjectSqlSecretLiterals,
@@ -171,13 +172,14 @@ async function readProjectLinguaFiles<Doc extends { name: string }>(
       try {
         // The write compares raw bytes, which decoded text cannot give back when it is not UTF-8.
         const bytes = await fs.readBytes(rootId, asRelativePath(`${surface.dir}/${name}`));
-        const content = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
-        const [hash, fileHash] = await Promise.all([
-          computeBytesHash(bytes),
-          projectFileHash(content),
-        ]);
-        const text = withLfBreaks(content);
+        const { text: content, lossyCount } = decodeUtf8Bytes(bytes);
+        const hash = await computeBytesHash(bytes);
         const { doc, itemName } = surface.parse(content, name.slice(0, -surface.extension.length));
+        if (lossyCount > 0) {
+          return { name, text: null, hash, fileHash: null, doc: null, itemName, fingerprint: null };
+        }
+        const fileHash = await projectFileHash(content);
+        const text = withLfBreaks(content);
         // Set only when the file reads as an export writes it, with nothing blanked or unknown.
         const fingerprint =
           doc && text === withLfBreaks(surface.serialize(doc)) ? surface.fingerprint(doc) : null;

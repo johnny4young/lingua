@@ -279,4 +279,29 @@ describe('projectReplaceStore', () => {
     expect(state.status).toBe('ready');
     expect(state.results).toEqual([]);
   });
+
+  it('excludes nonUtf8 rows from totalMatches and applyToAll, and tracks non-utf8 apply rejections', async () => {
+    mockReplaceInFiles.mockResolvedValue([
+      previewResult('valid.ts', 2),
+      { relativePath: 'legacy.txt', matches: [], nonUtf8: true },
+    ]);
+    useProjectReplaceStore.getState().setQuery('oldName');
+    useProjectReplaceStore.getState().setReplacement('newName');
+    await useProjectReplaceStore.getState().preview('root');
+
+    const state = useProjectReplaceStore.getState();
+    expect(state.totalMatches).toBe(2);
+    expect(state.results.find(r => r.relativePath === 'legacy.txt')?.nonUtf8).toBe(true);
+
+    mockApplyReplaceInFile.mockResolvedValue({ ok: false, replaced: 0, reason: 'non-utf8' });
+    const summary = await useProjectReplaceStore.getState().applyToAll();
+    expect(summary).toEqual({
+      ok: 0,
+      failed: 1,
+      replaced: 0,
+      nonUtf8Paths: ['valid.ts'],
+    });
+    expect(mockApplyReplaceInFile).toHaveBeenCalledTimes(1);
+    expect(mockApplyReplaceInFile.mock.calls[0]?.[1]).toBe('valid.ts');
+  });
 });

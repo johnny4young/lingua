@@ -52,11 +52,17 @@ export function createDocumentOpenActions(
         });
         return;
       }
-      const { content, diskHash: rawDiskHash } = await readTextAndDiskHash(
-        asRootId(rootId),
-        asRelativePath(relativePath)
-      );
+      const {
+        content,
+        diskHash: rawDiskHash,
+        lossyUtf8Count,
+      } = await readTextAndDiskHash(asRootId(rootId), asRelativePath(relativePath));
       if (stillCurrent && !stillCurrent()) return;
+      if (isNotebook && lossyUtf8Count > 0) {
+        const { notebookDocumentNotice } = await import('./notebookDocumentPersistence');
+        notebookDocumentNotice('invalid');
+        return;
+      }
       const documents = isNotebook ? await import('./notebookDocumentOpen') : null;
       const prepared = documents
         ? await documents.prepareNotebookDocument(content, rawDiskHash)
@@ -89,7 +95,9 @@ export function createDocumentOpenActions(
         name,
         language,
         content: prepared?.content ?? content,
-        ...(prepared ? documents!.notebookTabMetadata(prepared) : { diskHash }),
+        ...(prepared
+          ? documents!.notebookTabMetadata(prepared)
+          : { diskHash, ...(lossyUtf8Count > 0 ? { lossyUtf8Count } : {}) }),
         isDirty: false,
         rootId,
         relativePath,
@@ -117,6 +125,12 @@ export function createDocumentOpenActions(
         return;
       }
       const isNotebook = result.fileName.toLowerCase().endsWith('.linguanb');
+      if (isNotebook && (result.lossyUtf8Count ?? 0) > 0) {
+        await window.lingua.fs.revokeRoot(result.rootId).catch(() => {});
+        const { notebookDocumentNotice } = await import('./notebookDocumentPersistence');
+        notebookDocumentNotice('invalid');
+        return;
+      }
       const documents = isNotebook ? await import('./notebookDocumentOpen') : null;
       const prepared = documents
         ? await documents.prepareNotebookDocument(result.content, result.diskHash)
@@ -158,20 +172,24 @@ export function createDocumentOpenActions(
         return;
       }
 
-      const diskHash = isNotebook
-        ? undefined
-        : (result.diskHash ??
-          (
-            await readTextAndDiskHash(
-              result.rootId,
-              result.fileRelativePath
-            ).catch(async () => ({
-              content: result.content,
-              diskHash: await (await import('../../shared/contentHash')).computeContentHash(
-                result.content
-              ),
-            }))
-          ).diskHash);
+      let diskHash = isNotebook ? undefined : result.diskHash;
+      let lossyUtf8Count = isNotebook ? 0 : (result.lossyUtf8Count ?? 0);
+      if (!isNotebook && diskHash === undefined) {
+        const fallback = await readTextAndDiskHash(
+          result.rootId,
+          result.fileRelativePath
+        ).catch(async () => ({
+          content: result.content,
+          diskHash: await (await import('../../shared/contentHash')).computeContentHash(
+            result.content
+          ),
+          lossyUtf8Count: 0,
+        }));
+        diskHash = fallback.diskHash;
+        if (result.lossyUtf8Count === undefined) {
+          lossyUtf8Count = fallback.lossyUtf8Count;
+        }
+      }
       const tabsAfterHash = get().tabs;
       const existingAfterHash = tabsAfterHash.find(
         t =>
@@ -192,7 +210,9 @@ export function createDocumentOpenActions(
         name: result.fileName,
         language,
         content: prepared?.content ?? result.content,
-        ...(prepared ? documents!.notebookTabMetadata(prepared) : { diskHash }),
+        ...(prepared
+          ? documents!.notebookTabMetadata(prepared)
+          : { diskHash, ...(lossyUtf8Count > 0 ? { lossyUtf8Count } : {}) }),
         isDirty: false,
         rootId: result.rootId,
         relativePath: result.fileRelativePath,

@@ -19,6 +19,7 @@ export interface ReloadCandidate {
   tabName: string;
   diskSnapshot: string;
   diskHash?: string;
+  lossyUtf8Count?: number;
   isDirty: boolean;
   notebookSnapshot?: string | null;
   rootId?: string;
@@ -79,37 +80,46 @@ async function readReloadCandidate(
 
   let rawDiskContent: string | null;
   let diskHash: string | undefined;
+  let lossyUtf8Count: number;
   try {
-    if (forReload && tab.kind !== 'notebook') {
-      const diskRead = await readTextAndDiskHash(
-        asRootId(tab.rootId),
-        asRelativePath(tab.relativePath)
-      );
-      rawDiskContent = typeof diskRead.content === 'string' ? diskRead.content : null;
-      diskHash = diskRead.diskHash;
-    } else {
-      const result = await window.lingua.fs.read(
-        asRootId(tab.rootId),
-        asRelativePath(tab.relativePath)
-      );
-      rawDiskContent = typeof result === 'string' ? result : null;
-    }
+    const diskRead = await readTextAndDiskHash(
+      asRootId(tab.rootId),
+      asRelativePath(tab.relativePath)
+    );
+    rawDiskContent = typeof diskRead.content === 'string' ? diskRead.content : null;
+    diskHash = diskRead.diskHash;
+    lossyUtf8Count = diskRead.lossyUtf8Count;
   } catch {
     return null;
   }
   const latestTab = useEditorStore.getState().tabs.find(candidate => candidate.id === tabId);
   if (!latestTab || latestTab.rootId !== tab.rootId || latestTab.relativePath !== tab.relativePath)
     return null;
-  if (rawDiskContent === null || rawDiskContent === latestTab.content) return null;
+  if (rawDiskContent === null) return null;
   if (latestTab.kind === 'notebook') {
+    if (lossyUtf8Count > 0) {
+      if (forReload) {
+        const { notebookDocumentNotice } = await import('../stores/notebookDocumentPersistence');
+        notebookDocumentNotice('invalid');
+      }
+      return null;
+    }
+    if (rawDiskContent === latestTab.content) return null;
     const { readNotebookReloadCandidate } = await import('./notebookDocumentExternalReload');
     return readNotebookReloadCandidate(tab, latestTab, rawDiskContent);
   }
+  const hashChanged =
+    typeof latestTab.diskHash === 'string' &&
+    diskHash !== undefined &&
+    diskHash !== latestTab.diskHash;
+  const lossyChanged = lossyUtf8Count !== (latestTab.lossyUtf8Count ?? 0);
+  if (rawDiskContent === latestTab.content && !hashChanged && !lossyChanged) return null;
   return {
     tabId,
     tabName: latestTab.name,
     diskSnapshot: rawDiskContent,
     diskHash,
+    lossyUtf8Count,
     isDirty: latestTab.isDirty,
   };
 }
@@ -132,7 +142,12 @@ async function applyReloadCandidate(
   }
   useEditorStore
     .getState()
-    .setTabContentFromDisk(candidate.tabId, candidate.diskSnapshot, candidate.diskHash);
+    .setTabContentFromDisk(
+      candidate.tabId,
+      candidate.diskSnapshot,
+      candidate.diskHash,
+      candidate.lossyUtf8Count
+    );
   return true;
 }
 

@@ -275,6 +275,35 @@ describe('fs:select-file', () => {
       blockedFamily: 'system',
     });
   });
+
+  it('reports lossyUtf8Count for non-UTF-8 files and omits it for valid UTF-8, BOM, and genuine U+FFFD', async () => {
+    const latin1Path = path.join(tmpRoot, 'latin1.txt');
+    await writeFile(latin1Path, Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]));
+    showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [latin1Path] });
+    const latin1Result = (await invoke('fs:select-file')) as {
+      canceled: false;
+      content: string;
+      lossyUtf8Count?: number;
+    };
+    expect(latin1Result.canceled).toBe(false);
+    expect(latin1Result.content).toBe('caf\uFFFD\n');
+    expect(latin1Result.lossyUtf8Count).toBe(1);
+
+    const validBomFffdPath = path.join(tmpRoot, 'valid-bom-fffd.txt');
+    await writeFile(
+      validBomFffdPath,
+      Buffer.from([0xef, 0xbb, 0xbf, 0xef, 0xbf, 0xbd, 0x0a])
+    );
+    showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [validBomFffdPath] });
+    const validResult = (await invoke('fs:select-file')) as {
+      canceled: false;
+      content: string;
+      lossyUtf8Count?: number;
+    };
+    expect(validResult.canceled).toBe(false);
+    expect(validResult.content).toBe('\uFEFF\uFFFD\n');
+    expect(validResult.lossyUtf8Count).toBeUndefined();
+  });
 });
 
 describe('fs:save-dialog', () => {

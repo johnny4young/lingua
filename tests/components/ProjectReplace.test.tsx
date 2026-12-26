@@ -447,4 +447,44 @@ describe('ProjectReplace', () => {
     expect(state.query).toBe('');
     expect(state.results).toEqual([]);
   });
+
+  it('renders nonUtf8 rows without Apply buttons and surfaces warning notices on non-utf8 rejections', async () => {
+    mockReplaceInFiles.mockResolvedValue([
+      { relativePath: 'legacy.txt', matches: [], nonUtf8: true },
+      { relativePath: 'ok.ts', matches: [previewMatch(1, 1)] },
+    ]);
+    mockApplyReplaceInFile.mockResolvedValue({ ok: false, replaced: 0, reason: 'non-utf8' });
+
+    const user = userEvent.setup();
+    render(<ProjectReplace onClose={vi.fn()} />);
+    await user.type(screen.getByTestId('project-replace-find-input'), 'oldName');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('project-replace-row-legacy.txt').textContent).toContain(
+        'legacy.txt is not UTF-8'
+      );
+    });
+    expect(screen.queryByTestId('project-replace-apply-file-legacy.txt')).toBeNull();
+    expect(screen.getByTestId('project-replace-apply-file-ok.ts')).toBeTruthy();
+
+    await user.click(screen.getByTestId('project-replace-apply-file-ok.ts'));
+    await waitFor(() => {
+      expect(mockPushStatusNotice).toHaveBeenCalledWith({
+        tone: 'warning',
+        messageKey: 'projectReplace.nonUtf8',
+        values: { path: 'ok.ts' },
+      });
+    });
+
+    mockPushStatusNotice.mockClear();
+    await user.click(screen.getByTestId('project-replace-apply-all'));
+    await user.click(screen.getByTestId('project-replace-confirm-confirm'));
+    await waitFor(() => {
+      expect(mockPushStatusNotice).toHaveBeenCalledWith({
+        tone: 'warning',
+        messageKey: 'projectReplace.nonUtf8',
+        values: { path: 'ok.ts' },
+      });
+    });
+  });
 });

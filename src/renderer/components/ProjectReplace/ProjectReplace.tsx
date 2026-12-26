@@ -138,6 +138,16 @@ function FileRow({
       </div>
     );
   }
+  if (result.nonUtf8) {
+    return (
+      <div
+        className="border-t border-border/60 px-4 py-2 text-body-sm text-warning"
+        data-testid={`project-replace-row-${result.relativePath}`}
+      >
+        {t('projectReplace.nonUtf8', { path: result.relativePath })}
+      </div>
+    );
+  }
   const fileMatchCount = result.totalMatches ?? result.matches.length;
   return (
     <div
@@ -328,6 +338,12 @@ export function ProjectReplace({ onClose }: ProjectReplaceProps) {
             max: MAX_PROJECT_REPLACE_MATCHES.toLocaleString(i18n.language),
           },
         });
+      } else if (!result.ok && result.reason === 'non-utf8') {
+        useUIStore.getState().pushStatusNotice({
+          tone: 'warning',
+          messageKey: 'projectReplace.nonUtf8',
+          values: { path: relativePath },
+        });
       }
       // Refresh the in-memory tab from disk on success so the open
       // tab's buffer reflects the replacement.
@@ -359,7 +375,7 @@ export function ProjectReplace({ onClose }: ProjectReplaceProps) {
   const handleApplyToAll = useCallback(async () => {
     setConfirmOpen(false);
     const eligibleResults = results.filter(
-      (r) => !r.regexTimedOut && !r.tooManyMatches && r.matches.length > 0
+      (r) => !r.regexTimedOut && !r.tooManyMatches && !r.nonUtf8 && r.matches.length > 0
     );
     const dirtyOpenResult = eligibleResults.find(
       (result) => openTabForRelativePath(result.relativePath)?.isDirty
@@ -390,6 +406,13 @@ export function ProjectReplace({ onClose }: ProjectReplaceProps) {
         },
       });
     }
+    if (result.nonUtf8Paths && result.nonUtf8Paths.length > 0) {
+      useUIStore.getState().pushStatusNotice({
+        tone: 'warning',
+        messageKey: 'projectReplace.nonUtf8',
+        values: { path: result.nonUtf8Paths[0]! },
+      });
+    }
     if (result.ok > 0) {
       for (const entry of openTabsToRefresh) {
         await refreshOpenTabFromDisk(entry.tabId, entry.relativePath);
@@ -417,7 +440,9 @@ export function ProjectReplace({ onClose }: ProjectReplaceProps) {
   const hasQuery = query.length > 0;
   const installableFileCount = useMemo(
     () =>
-      results.filter((r) => !r.regexTimedOut && !r.tooManyMatches && r.matches.length > 0).length,
+      results.filter(
+        (r) => !r.regexTimedOut && !r.tooManyMatches && !r.nonUtf8 && r.matches.length > 0
+      ).length,
     [results]
   );
   const showEmptyState = status === 'ready' && results.length === 0 && hasQuery;

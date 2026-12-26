@@ -1235,6 +1235,48 @@ describe('.lingua/ project export guards', () => {
     expect(files.get('.lingua/http/users-2.json')).toContain('/v1');
   });
 
+  it('reports a conflict instead of overwriting a linked Latin-1 .lingua/ file', async () => {
+    const rel = '.lingua/sql/cafe.sql';
+    const latin1Sql = '-- lingua-sql-v1\n-- name: Cafe\nSELECT \'café\';\n';
+    const files = createMemoryFs({ [rel]: latin1Sql }, { latin1: [rel] });
+    const rawHash = createHash('sha256').update(Buffer.from(latin1Sql, 'latin1')).digest('hex');
+    useWorkspaceSqlStore.setState({
+      queries: [
+        makeSqlQuery('s1', 'Cafe', "SELECT 'café';", {
+          projectSourcePath: rel,
+          projectSourceRoot: '/proj',
+          projectSourceFileHash: rawHash,
+        }),
+      ],
+    });
+
+    expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 0, conflictCount: 1 });
+    expect(files.get(rel)).toBe(latin1Sql);
+    expect(fs.writeDocument).not.toHaveBeenCalled();
+  });
+
+  it('preserves parsed itemName on a Latin-1 file in a moved project so another item does not claim it', async () => {
+    const otherLatin1 = serializeProjectHttpRequest(
+      makeHttpRequest('x', 'Accounts', 'https://other.example.com/café')
+    );
+    const files = createMemoryFs(
+      { '.lingua/http/users.json': otherLatin1 },
+      { latin1: ['.lingua/http/users.json'] }
+    );
+    useWorkspaceToolStore.setState({
+      requests: [
+        makeHttpRequest('h1', 'Users', 'https://api.example.com/v1', {
+          projectSourcePath: '.lingua/http/users.json',
+          projectSourceRoot: '/old-proj',
+        }),
+      ],
+    });
+
+    expect(await exportHttpToProjectLingua()).toEqual({ ok: true, count: 1 });
+    expect(files.get('.lingua/http/users.json')).toBe(otherLatin1);
+    expect(files.get('.lingua/http/users-2.json')).toContain('/v1');
+  });
+
   it('exports a SQL scratch only once it is saved, and leaves its older file alone', async () => {
     const files = createMemoryFs({ '.lingua/sql/scratch-1.sql': 'older' });
     useWorkspaceSqlStore.setState({

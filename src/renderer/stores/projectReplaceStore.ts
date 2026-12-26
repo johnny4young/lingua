@@ -54,6 +54,8 @@ export interface ProjectReplaceResult {
    * "regex took too long" notice and excludes it from apply-to-all.
    */
   readonly regexTimedOut?: boolean;
+  /** True when the file is not valid UTF-8 and was skipped without modifying it. */
+  readonly nonUtf8?: boolean;
 }
 
 /**
@@ -113,6 +115,7 @@ interface ProjectReplaceState {
     replaced: number;
     fileChangedPaths?: string[];
     tooManyMatchesPaths?: string[];
+    nonUtf8Paths?: string[];
   }>;
   clear: () => void;
 }
@@ -122,7 +125,7 @@ function sumMatches(
 ): number {
   return results.reduce(
     (total, result) =>
-      result.regexTimedOut || result.tooManyMatches
+      result.regexTimedOut || result.tooManyMatches || result.nonUtf8
         ? total
         : total + (result.totalMatches ?? result.matches.length),
     0
@@ -242,6 +245,7 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
             ...(result.truncated ? { truncated: true } : {}),
             ...(result.tooManyMatches ? { tooManyMatches: true } : {}),
             ...(result.regexTimedOut ? { regexTimedOut: true } : {}),
+            ...(result.nonUtf8 ? { nonUtf8: true } : {}),
           })
         );
         set({
@@ -334,7 +338,7 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
       // half-typed follow-up query to the remaining files.
       const frozenParams = { query, replacement, regex, caseSensitive };
       const eligible = results.filter(
-        (r) => !r.regexTimedOut && !r.tooManyMatches && r.matches.length > 0
+        (r) => !r.regexTimedOut && !r.tooManyMatches && !r.nonUtf8 && r.matches.length > 0
       );
       if (eligible.length === 0) {
         return { ok: 0, failed: 0, replaced: 0 };
@@ -347,6 +351,7 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
       let totalReplaced = 0;
       const fileChangedPaths: string[] = [];
       const tooManyMatchesPaths: string[] = [];
+      const nonUtf8Paths: string[] = [];
 
       for (let i = 0; i < eligible.length; i += 1) {
         const entry = eligible[i]!;
@@ -363,6 +368,8 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
             fileChangedPaths.push(entry.relativePath);
           } else if (result.reason === 'too-many-matches') {
             tooManyMatchesPaths.push(entry.relativePath);
+          } else if (result.reason === 'non-utf8') {
+            nonUtf8Paths.push(entry.relativePath);
           }
         }
         set({
@@ -385,6 +392,7 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
         replaced: totalReplaced,
         ...(fileChangedPaths.length > 0 ? { fileChangedPaths } : {}),
         ...(tooManyMatchesPaths.length > 0 ? { tooManyMatchesPaths } : {}),
+        ...(nonUtf8Paths.length > 0 ? { nonUtf8Paths } : {}),
       };
     },
 

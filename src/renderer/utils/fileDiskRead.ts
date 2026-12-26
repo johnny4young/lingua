@@ -1,15 +1,15 @@
 import { computeBytesHash, computeContentHash } from '../../shared/contentHash';
 import type { RelativePath, RootId } from '../../shared/fs/brandedIds';
+import { decodeUtf8Bytes } from '../../shared/utf8';
 
 /**
- * Reads a file's decoded UTF-8 text and its raw on-disk byte SHA-256 from one
- * snapshot when `fs.readBytes` is available, so non-UTF-8 files match main's
- * byte-level `writeAtomicDocument` check without a false conflict on first save.
+ * Reads a file's decoded UTF-8 text, raw on-disk byte SHA-256, and invalid
+ * UTF-8 replacement count from one snapshot when `fs.readBytes` is available.
  */
 export async function readTextAndDiskHash(
   rootId: RootId,
   relativePath: RelativePath
-): Promise<{ content: string; diskHash: string }> {
+): Promise<{ content: string; diskHash: string; lossyUtf8Count: number }> {
   if (typeof window !== 'undefined' && typeof window.lingua?.fs?.readBytes === 'function') {
     try {
       const raw: unknown = await window.lingua.fs.readBytes(rootId, relativePath);
@@ -18,9 +18,11 @@ export async function readTextAndDiskHash(
           raw instanceof Uint8Array
             ? raw
             : new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+        const { text, lossyCount } = decodeUtf8Bytes(view);
         return {
-          content: new TextDecoder('utf-8', { ignoreBOM: true }).decode(view),
+          content: text,
           diskHash: await computeBytesHash(view),
+          lossyUtf8Count: lossyCount,
         };
       }
     } catch {
@@ -31,5 +33,6 @@ export async function readTextAndDiskHash(
   return {
     content,
     diskHash: await computeContentHash(content),
+    lossyUtf8Count: 0,
   };
 }

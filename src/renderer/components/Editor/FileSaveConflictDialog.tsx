@@ -46,6 +46,7 @@ export function FileSaveConflictDialog({ conflict }: { conflict: FileSaveConflic
     try {
       await useEditorStore.getState().saveTabById(conflict.tabId, false, {
         expectedHashOverride: conflict.actualHash,
+        confirmLossyUtf8: true,
         ...(conflict.isSaveAs
           ? {
               targetOverride: {
@@ -82,7 +83,12 @@ export function FileSaveConflictDialog({ conflict }: { conflict: FileSaveConflic
         (await computeContentHash(conflict.diskContent).catch(() => conflict.actualHash));
       useEditorStore
         .getState()
-        .setTabContentFromDisk(conflict.tabId, conflict.diskContent, hash);
+        .setTabContentFromDisk(
+          conflict.tabId,
+          conflict.diskContent,
+          hash,
+          conflict.lossyUtf8Count ?? 0
+        );
       closeConflict(true);
     } finally {
       setBusy(false);

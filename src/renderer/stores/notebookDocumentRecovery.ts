@@ -10,11 +10,16 @@ export async function restoreNotebookDocument(
   saved: { filePath?: string; content: string; notebookDocumentHash?: string | null },
   hasRoot: boolean,
   content: string,
-  rawDiskHash?: string
+  rawDiskHash?: string,
+  diskLossyUtf8 = false
 ) {
   let notebookDocumentHash = saved.notebookDocumentHash;
   const local = notebookDocumentSnapshot(id);
   if (saved.filePath && hasRoot) {
+    if (diskLossyUtf8) {
+      notebookDocumentNotice('invalid');
+      return { content: saved.content, notebookDocumentHash: null };
+    }
     const disk = await prepareNotebookDocument(content, rawDiskHash);
     if (disk && (local === null || local === saved.content || local === disk.content)) {
       useNotebookStore

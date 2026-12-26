@@ -398,6 +398,7 @@ describe('webFsAdapter.writeDocument on externally deleted files', () => {
       const rawHash = await computeBytesHash(latin1Bytes);
       expect(picked.diskHash).toBe(rawHash);
       expect(picked.diskHash).not.toBe(await computeContentHash(picked.content));
+      expect(picked.lossyUtf8Count).toBe(1);
 
       const saved = await webFsAdapter.writeDocument(
         picked.rootId,
@@ -409,6 +410,16 @@ describe('webFsAdapter.writeDocument on externally deleted files', () => {
         status: 'saved',
         hash: await computeContentHash('café\n'),
       });
+
+      const validBomFffd = new Uint8Array([0xef, 0xbb, 0xbf, 0xef, 0xbf, 0xbd, 0x0a]);
+      root.files.push({ name: 'valid.txt', bytes: validBomFffd });
+      singleFileWindow.showOpenFilePicker = vi
+        .fn()
+        .mockResolvedValue([fileHandle(root.files[1]!, root, {})]);
+      const validPicked = await webFsAdapter.selectFile();
+      if (validPicked.canceled !== false) throw new Error('picker canceled');
+      expect(validPicked.content).toBe('\uFEFF\uFFFD\n');
+      expect(validPicked.lossyUtf8Count).toBeUndefined();
     } finally {
       delete singleFileWindow.showOpenFilePicker;
     }

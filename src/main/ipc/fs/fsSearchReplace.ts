@@ -27,8 +27,14 @@ import {
   type RegexWholeMatch,
 } from './regexWorker';
 import { toReplacePreviewMatch } from './replacePreviewRow';
+import {
+  isBinaryBytes,
+  probeLossyPreviewRow,
+  verifyBytesUnchangedBeforeRename,
+} from './replaceVerify';
 import { compileProjectReplaceRegex } from '../../../shared/projectReplaceRegex';
 import { MAX_PROJECT_REPLACE_MATCHES } from '../../../shared/projectReplaceLimits';
+import { decodeUtf8Bytes } from '../../../shared/utf8';
 
 /**
  * project-wide text search + literal/regex replace handlers,
@@ -224,12 +230,6 @@ export function registerSearchReplaceHandlers(): void {
       const results: FsReplaceResult[] = [];
       let totalMatches = 0;
 
-      const NUL = String.fromCharCode(0);
-      function looksBinary(text: string): boolean {
-        const probe = text.slice(0, 1024);
-        return probe.includes(NUL);
-      }
-
       // Escaped literals cannot backtrack catastrophically; user patterns can.
       const regexWorker = regexMode ? createRegexWorker() : null;
       // Each hard timeout costs up to 2 s, so a pattern that keeps stalling ends the scan.
@@ -247,16 +247,35 @@ export function registerSearchReplaceHandlers(): void {
             return true;
           }
           if (!info.isFile() || info.size > maxFileSize) return true;
-          let content: string;
+          let rawBytes: Buffer;
           try {
-            content = await readFile(filePath, 'utf8');
+            rawBytes = await readFile(filePath);
           } catch {
             return true;
           }
-          if (looksBinary(content)) return true;
+          if (isBinaryBytes(rawBytes)) return true;
+          const { text: content, lossyCount } = decodeUtf8Bytes(rawBytes);
+
+          const lines = content.split(/\r?\n/);
+          if (lossyCount > 0) {
+            const { row, hardTimedOut } = await probeLossyPreviewRow({
+              fileRelativePath,
+              content,
+              lines,
+              re,
+              replacement,
+              perLineTimeoutMs,
+              regexWorker,
+            });
+            if (row) results.push(row);
+            if (hardTimedOut) {
+              regexTimeouts += 1;
+              return regexTimeouts < MAX_REGEX_TIMEOUTS;
+            }
+            return true;
+          }
 
           const fileMatches: FsReplaceMatch[] = [];
-          const lines = content.split(/\r?\n/);
           const MAX_MATCHES_PER_LINE = 50;
           const maxMatches = Math.min(
             maxMatchesPerFile,
@@ -340,7 +359,7 @@ export function registerSearchReplaceHandlers(): void {
           }
 
           if (fileMatches.length > 0) {
-            const contentHash = createHash('sha256').update(content).digest('hex');
+            const contentHash = createHash('sha256').update(rawBytes).digest('hex');
             results.push({
               relativePath: asRelativePath(fileRelativePath),
               matches: fileMatches,
@@ -399,7 +418,6 @@ export function registerSearchReplaceHandlers(): void {
         1_000_000,
         1_000_000
       );
-      const NUL = String.fromCharCode(0);
 
       let info;
       try {
@@ -414,17 +432,21 @@ export function registerSearchReplaceHandlers(): void {
         return { ok: false, replaced: 0, reason: 'too-large' };
       }
 
-      let content: string;
+      let rawBytes: Buffer;
       try {
-        content = await readFile(absolutePath, 'utf8');
+        rawBytes = await readFile(absolutePath);
       } catch {
         return { ok: false, replaced: 0, reason: 'read-error' };
       }
-      if (content.slice(0, 1024).includes(NUL)) {
+      if (isBinaryBytes(rawBytes)) {
         return { ok: false, replaced: 0, reason: 'binary' };
       }
+      const { text: content, lossyCount } = decodeUtf8Bytes(rawBytes);
+      if (lossyCount > 0) {
+        return { ok: false, replaced: 0, reason: 'non-utf8' };
+      }
       if (typeof safeOptions.expectedHash === 'string') {
-        const currentHash = createHash('sha256').update(content).digest('hex');
+        const currentHash = createHash('sha256').update(rawBytes).digest('hex');
         if (currentHash !== safeOptions.expectedHash) {
           return { ok: false, replaced: 0, reason: 'file-changed' };
         }
@@ -512,20 +534,13 @@ export function registerSearchReplaceHandlers(): void {
         return { ok: false, replaced: 0, reason: 'write-error' };
       }
 
-      // Re-verify expectedHash immediately before rename so edits made while
-      // the regex worker ran cannot be silently overwritten.
-      if (typeof safeOptions.expectedHash === 'string') {
-        try {
-          const latest = await readFile(absolutePath, 'utf8');
-          const latestHash = createHash('sha256').update(latest).digest('hex');
-          if (latestHash !== safeOptions.expectedHash) {
-            await unlink(tmpPath).catch(() => {});
-            return { ok: false, replaced: 0, reason: 'file-changed' };
-          }
-        } catch {
-          await unlink(tmpPath).catch(() => {});
-          return { ok: false, replaced: 0, reason: 'file-changed' };
-        }
+      const preRenameFailure = await verifyBytesUnchangedBeforeRename(
+        absolutePath,
+        rawBytes,
+        tmpPath
+      );
+      if (preRenameFailure) {
+        return { ok: false, replaced: 0, reason: preRenameFailure };
       }
 
       const renameWithRetry = async (): Promise<boolean> => {

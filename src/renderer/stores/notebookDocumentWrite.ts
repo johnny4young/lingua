@@ -52,9 +52,12 @@ export async function persistNotebookDocument(
           notebookDocumentNotice('invalid');
           return null;
         }
-        expectedHash = (
-          await readTextAndDiskHash(pick.rootId, pick.fileRelativePath)
-        ).diskHash;
+        const existing = await readTextAndDiskHash(pick.rootId, pick.fileRelativePath);
+        if (existing.lossyUtf8Count > 0) {
+          notebookDocumentNotice('invalid');
+          return null;
+        }
+        expectedHash = existing.diskHash;
       } catch {
         /* A new desktop destination does not exist yet; the writer still checks null. */
       }
