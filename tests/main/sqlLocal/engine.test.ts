@@ -1,22 +1,22 @@
 import { existsSync, realpathSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
+import type { DuckDBDataChunk, DuckDBType } from '@duckdb/node-api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withReplies, type Replying } from '../../__fixtures__/hostReply';
-import type { PointerReader } from '../../../src/main/sqlLocal/cells';
+import { cellConverter, chunkRows, type StringDataReader } from '../../../src/main/sqlLocal/cells';
 import { createSqlLocalEngine, type SqlLocalEngine } from '../../../src/main/sqlLocal/engine';
 import type { LocalPaths, LocalRequest } from '../../../src/main/sqlLocal/protocol';
+import { resolveDuckDbStringReader } from '../../../src/main/sqlLocal/stringReader';
 import { SQL_LOCAL_MAX_STREAMS, type SqlLocalOpened, type SqlLocalQueryResult, type SqlLocalStreamOpened } from '../../../src/shared/sqlLocal';
 import { MAX_RESULT_PREVIEW_BYTES } from '../../../src/shared/sqlWorkspace';
 
 type Body = LocalRequest;
 
-const requireApi = createRequire(createRequire(import.meta.url).resolve('@duckdb/node-api'));
-const readPointer = (requireApi('@duckdb/node-bindings') as { get_data_from_pointer: PointerReader }).get_data_from_pointer;
+const stringReader = resolveDuckDbStringReader();
 
 let root: string;
 let outside: string;
@@ -50,7 +50,7 @@ async function openEngine(owner = 1, persist = false) {
 beforeEach(async () => {
   root = await mkdtemp(path.join(tmpdir(), 'lingua-sql-local-'));
   outside = await mkdtemp(path.join(tmpdir(), 'lingua-sql-outside-'));
-  engine = withReplies(createSqlLocalEngine(() => import('@duckdb/node-api'), readPointer));
+  engine = withReplies(createSqlLocalEngine(() => import('@duckdb/node-api'), stringReader));
 });
 
 afterEach(async () => {
@@ -290,7 +290,7 @@ describe('native Local SQL engine', () => {
     expect(await failure({ type: 'query', owner, connectionId, sql: 'SELECT 1' })).toEqual({ message: 'The SQL connection is closed.' });
     expect(await failure({ type: 'stream', owner, connectionId, sql: 'SELECT 1' })).toEqual({ message: 'The SQL connection is closed.' });
     // A new process knows nothing of the owner: its engine is gone.
-    const fresh = withReplies(createSqlLocalEngine(() => import('@duckdb/node-api'), readPointer));
+    const fresh = withReplies(createSqlLocalEngine(() => import('@duckdb/node-api'), stringReader));
     const reply = await fresh.handle({ type: 'query', owner, connectionId, sql: 'SELECT 1' });
     expect(reply).toMatchObject({ ok: false, error: { code: 'engine-gone' } });
     const next = await fresh.handle({ type: 'next', owner, streamId: connectionId });
@@ -298,33 +298,168 @@ describe('native Local SQL engine', () => {
   });
 
   it('cuts huge text and blob cells to the preview window before building them', async () => {
-    const reads: number[] = [];
+    expect(stringReader).toBeDefined();
+    const vectorColumns = new Map<unknown, number>();
+    const readColumns: number[] = [];
+    const spiedReader: StringDataReader = {
+      getVector(chunk, column) {
+        const rawVector = stringReader!.getVector(chunk, column);
+        vectorColumns.set(rawVector, column);
+        return rawVector;
+      },
+      getStringData(vector, rowIndex) {
+        const column = vectorColumns.get(vector);
+        if (column !== undefined) readColumns.push(column);
+        return stringReader!.getStringData(vector, rowIndex);
+      },
+    };
     await engine.dispose();
-    engine = withReplies(createSqlLocalEngine(() => import('@duckdb/node-api'), (buffer, offset, count) => (reads.push(count), readPointer(buffer, offset, count))));
+    engine = withReplies(createSqlLocalEngine(() => import('@duckdb/node-api'), spiedReader));
     const owner = 1;
     const { connectionId, query } = await openEngine(owner);
-    const sql = "SELECT repeat('x', 50000000) AS big, repeat('ab', 4000000)::BLOB AS bin, 'short' AS s";
+    const sql =
+      "SELECT repeat('x', 50000000) AS big, repeat('ab', 4000000)::BLOB AS bin, 'short' AS s, chr(65279) || 'bom' AS bomShort, chr(65279) || repeat('x', 20) AS bomLong, NULL::VARCHAR AS nv, NULL::BLOB AS nb";
     const result = await query(sql);
     expect(result.rowCount).toBe(1);
     expect(result.tooLarge).toBe(true);
+    readColumns.length = 0;
     const opened = await ok<SqlLocalStreamOpened>({ type: 'stream', owner, connectionId, sql });
-    const batch = await ok<Array<{ big: string; bin: string; s: string }>>({ type: 'next', owner, streamId: opened.streamId });
+    const batch = await ok<
+      Array<{
+        big: string;
+        bin: string;
+        s: string;
+        bomShort: string;
+        bomLong: string;
+        nv: string | null;
+        nb: string | null;
+      }>
+    >({ type: 'next', owner, streamId: opened.streamId });
     expect(batch[0]!.big).toHaveLength(MAX_RESULT_PREVIEW_BYTES);
     expect(batch[0]!.bin.length).toBeLessThanOrEqual(MAX_RESULT_PREVIEW_BYTES);
     expect(Buffer.from(batch[0]!.bin, 'base64').toString('latin1')).toMatch(/^(ab)+a?$/);
     expect(batch[0]!.s).toBe('short');
+    expect(batch[0]!.bomShort).toBe('\uFEFFbom');
+    expect(batch[0]!.bomLong).toBe(`\uFEFF${'x'.repeat(20)}`);
+    expect(batch[0]!.nv).toBeNull();
+    expect(batch[0]!.nb).toBeNull();
     expect(JSON.stringify(batch).length).toBeLessThan(3 * MAX_RESULT_PREVIEW_BYTES);
-    expect(Math.max(...reads)).toBeLessThanOrEqual(MAX_RESULT_PREVIEW_BYTES);
+    // Out-of-line (>12 bytes) columns invoke getStringData; inline (<=12 bytes) and NULL columns stay on the fast path.
+    expect(readColumns).toEqual([0, 1, 4]);
+
+    // Truncation drops incomplete trailing UTF-8 sequences without stripping genuine U+FFFD codepoints.
+    const splitRes = await ok<SqlLocalStreamOpened>({
+      type: 'stream',
+      owner,
+      connectionId,
+      sql: [
+        "SELECT 'a' || repeat('é', 200000) AS splitUtf8",
+        "repeat('a', 262143) || 'é' AS split2Byte",
+        "repeat('a', 262143) || '😀' || 'z' AS splitEmoji",
+        "repeat('a', 262140) || '😀' || 'z' AS exactEmoji",
+        "repeat('a', 262141) || chr(65533) || 'tail' AS genuineFffd",
+        "repeat('a', 262140) || chr(65533) || 'é' AS fffdBeforeSplit",
+      ].join(', '),
+    });
+    const splitBatch = await ok<
+      Array<{
+        splitUtf8: string;
+        split2Byte: string;
+        splitEmoji: string;
+        exactEmoji: string;
+        genuineFffd: string;
+        fffdBeforeSplit: string;
+      }>
+    >({ type: 'next', owner, streamId: splitRes.streamId });
+    const splitRow = splitBatch[0]!;
+    expect(splitRow.splitUtf8.endsWith('\uFFFD')).toBe(false);
+    expect(Buffer.byteLength(splitRow.splitUtf8, 'utf8')).toBeLessThanOrEqual(
+      MAX_RESULT_PREVIEW_BYTES
+    );
+    expect(splitRow.splitUtf8.startsWith('aéé')).toBe(true);
+    expect(splitRow.split2Byte).toBe('a'.repeat(262143));
+    expect(splitRow.splitEmoji).toBe('a'.repeat(262143));
+    expect(splitRow.exactEmoji).toBe(`${'a'.repeat(262140)}😀`);
+    expect(splitRow.genuineFffd).toBe(`${'a'.repeat(262141)}\uFFFD`);
+    expect(splitRow.fffdBeforeSplit).toBe(`${'a'.repeat(262140)}\uFFFD`);
   });
 
-  it('cuts a huge cell even without the pointer reader', async () => {
+  it('cuts a huge cell even without the string reader', async () => {
     await engine.dispose();
     engine = withReplies(createSqlLocalEngine(() => import('@duckdb/node-api')));
     const owner = 1;
     const { connectionId } = await openEngine(owner);
-    const opened = await ok<SqlLocalStreamOpened>({ type: 'stream', owner, connectionId, sql: "SELECT repeat('é', 400000) AS big" });
-    const batch = await ok<Array<{ big: string }>>({ type: 'next', owner, streamId: opened.streamId });
-    expect(batch[0]!.big).toHaveLength(MAX_RESULT_PREVIEW_BYTES);
+    const opened = await ok<SqlLocalStreamOpened>({
+      type: 'stream',
+      owner,
+      connectionId,
+      sql: [
+        "SELECT repeat('é', 400000) AS big",
+        "repeat('ab', 400000)::BLOB AS bin",
+        'NULL::BLOB AS nb',
+        "repeat('a', 262143) || '😀' || 'z' AS splitEmoji",
+        "repeat('a', 262140) || '😀' || 'z' AS exactEmoji",
+        "repeat('a', 262141) || chr(65533) || 'tail' AS genuineFffd",
+      ].join(', '),
+    });
+    const batch = await ok<
+      Array<{
+        big: string;
+        bin: string;
+        nb: string | null;
+        splitEmoji: string;
+        exactEmoji: string;
+        genuineFffd: string;
+      }>
+    >({ type: 'next', owner, streamId: opened.streamId });
+    const row = batch[0]!;
+    const hasLoneSurrogate = (s: string) =>
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s);
+    expect(Buffer.byteLength(row.big, 'utf8')).toBe(MAX_RESULT_PREVIEW_BYTES);
+    expect(row.big).toBe('é'.repeat(MAX_RESULT_PREVIEW_BYTES / 2));
+    expect(row.bin.length).toBeLessThanOrEqual(MAX_RESULT_PREVIEW_BYTES);
+    expect(Buffer.from(row.bin, 'base64').toString('latin1')).toMatch(/^(ab)+a?$/);
+    expect(row.nb).toBeNull();
+    expect(row.splitEmoji).toBe('a'.repeat(262143));
+    expect(hasLoneSurrogate(row.splitEmoji)).toBe(false);
+    expect(Buffer.byteLength(row.splitEmoji, 'utf8')).toBeLessThanOrEqual(MAX_RESULT_PREVIEW_BYTES);
+    expect(row.exactEmoji).toBe(`${'a'.repeat(262140)}😀`);
+    expect(hasLoneSurrogate(row.exactEmoji)).toBe(false);
+    expect(Buffer.byteLength(row.exactEmoji, 'utf8')).toBe(MAX_RESULT_PREVIEW_BYTES);
+    expect(row.genuineFffd).toBe(`${'a'.repeat(262141)}\uFFFD`);
+  });
+
+  it('falls back to getStringData when vector layout lacks dataView/validity and prefers getItemBytes on blob fallback', () => {
+    const rawVector = Symbol('raw-vector');
+    const getStringData = vi.fn((_vector: unknown, row: number) =>
+      row === 0 ? new TextEncoder().encode('\uFEFFhello') : null
+    );
+    const getItem = vi.fn(() => 'should-not-be-called');
+    const fakeChunk = {
+      rowCount: 2,
+      chunk: Symbol('raw-chunk'),
+      getColumnVector: () => ({ getItem }),
+    } as unknown as DuckDBDataChunk;
+    const varcharType = { typeId: 17, toString: () => 'VARCHAR' } as unknown as DuckDBType;
+    const reader: StringDataReader = { getVector: () => rawVector, getStringData };
+    const rows = chunkRows(fakeChunk, ['s'], [varcharType], [cellConverter(varcharType)], reader);
+    expect(rows.row(0)).toEqual({ s: '\uFEFFhello' });
+    expect(rows.row(1)).toEqual({ s: null });
+    expect(getStringData).toHaveBeenCalledTimes(2);
+    expect(getItem).not.toHaveBeenCalled();
+
+    const getItemBytes = vi.fn((row: number) => (row === 0 ? new Uint8Array([0x61, 0x62]) : null));
+    const blobGetItem = vi.fn(() => ({ bytes: new Uint8Array([0xff]) }));
+    const blobChunk = {
+      rowCount: 2,
+      getColumnVector: () => ({ getItemBytes, getItem: blobGetItem }),
+    } as unknown as DuckDBDataChunk;
+    const blobType = { typeId: 18, toString: () => 'BLOB' } as unknown as DuckDBType;
+    const blobRows = chunkRows(blobChunk, ['b'], [blobType], [cellConverter(blobType)]);
+    expect(blobRows.row(0)).toEqual({ b: Buffer.from('ab').toString('base64') });
+    expect(blobRows.row(1)).toEqual({ b: null });
+    expect(getItemBytes).toHaveBeenCalledTimes(2);
+    expect(blobGetItem).not.toHaveBeenCalled();
   });
 
   it('grants only the files folder; DuckDB adds its own spill folder and nothing past it', async () => {
@@ -388,7 +523,7 @@ describe('native Local SQL engine', () => {
     await first.query('CREATE TABLE kept AS SELECT 1 AS n');
     await ok({ type: 'dispose' });
     expect(existsSync(pathsFor(1).files)).toBe(false);
-    const other = withReplies(createSqlLocalEngine(() => import('@duckdb/node-api'), readPointer));
+    const other = withReplies(createSqlLocalEngine(() => import('@duckdb/node-api'), stringReader));
     const reply = await other.handle({ type: 'open', owner: 2, persist: true, paths: pathsFor(2) });
     expect(reply).toMatchObject({ ok: true, value: { storageMode: 'opfs' } });
     await other.dispose();
@@ -428,5 +563,55 @@ describe('native Local SQL engine races', () => {
     expect(await streaming).toMatchObject({ ok: false, error: { message: 'The SQL connection is closed.' } });
     expect(await closing).toMatchObject({ ok: true });
     await fake.dispose();
+  });
+});
+
+describe('resolveDuckDbStringReader', () => {
+  it('resolves data_chunk_get_vector and vector_get_string_data from installed @duckdb/node-api', () => {
+    const reader = resolveDuckDbStringReader();
+    expect(reader).toBeDefined();
+    expect(reader?.getVector).toBeTypeOf('function');
+    expect(reader?.getStringData).toBeTypeOf('function');
+  });
+
+  it('returns undefined when resolution throws or the binding export is missing', () => {
+    expect(
+      resolveDuckDbStringReader({
+        resolve: () => {
+          throw new Error('missing package');
+        },
+      })
+    ).toBeUndefined();
+    expect(
+      resolveDuckDbStringReader({
+        resolve: () => '/fake/node-api.js',
+        loadBindings: () => ({ data_chunk_get_vector: () => null }),
+      })
+    ).toBeUndefined();
+  });
+
+  it('logs a one-time warning when default binding resolution fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.resetModules();
+    vi.doMock('node:module', () => ({
+      createRequire: () => ({
+        resolve: () => {
+          throw new Error('missing');
+        },
+      }),
+    }));
+    try {
+      const fresh = await import('../../../src/main/sqlLocal/stringReader');
+      expect(fresh.resolveDuckDbStringReader()).toBeUndefined();
+      expect(fresh.resolveDuckDbStringReader()).toBeUndefined();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        '[sqlLocal] DuckDB vector_get_string_data binding unavailable; falling back to vector.getItem()'
+      );
+    } finally {
+      vi.doUnmock('node:module');
+      vi.resetModules();
+      warn.mockRestore();
+    }
   });
 });

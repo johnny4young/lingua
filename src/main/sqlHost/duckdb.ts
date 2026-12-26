@@ -18,12 +18,11 @@ import type { DuckDBConnection, DuckDBInstance, DuckDBResult } from '@duckdb/nod
 import { duckdbExplainRowEstimate, introspectDuckdb } from '../../shared/sqlCatalog/duckdb';
 import { editDeadline, expectOneRow, wholeRows, type DriverRows, type DriverSession } from '../../shared/sqlDriver';
 import { isEstimableSqlStatement, isReadOnlySqlStatement } from '../../shared/sqlStatements';
-import { cellConverter, chunkRows, columnsOf, type PointerReader } from '../sqlLocal/cells';
+import { cellConverter, chunkRows, columnsOf, type StringDataReader } from '../sqlLocal/cells';
+import { resolveDuckDbStringReader } from '../sqlLocal/stringReader';
 import type { HostSessionConfig } from './protocol';
 
-type DuckDbApi = Pick<typeof import('@duckdb/node-api'), 'DuckDBInstance'> & {
-  readUint8ArrayFromPointer?: PointerReader;
-};
+type DuckDbApi = Pick<typeof import('@duckdb/node-api'), 'DuckDBInstance'>;
 
 const RETURN_CHANGED_ROWS = 1;
 const RETURN_NOTHING = 2;
@@ -122,7 +121,10 @@ async function createLockedInstance(
   return { instance, defaultNameContext };
 }
 
-export function createDuckdbDriver(load: () => Promise<DuckDbApi> = loadDefaultDuckDbApi) {
+export function createDuckdbDriver(
+  load: () => Promise<DuckDbApi> = loadDefaultDuckDbApi,
+  resolveReader: () => StringDataReader | undefined = resolveDuckDbStringReader
+) {
   const pools = new Map<string, Promise<PooledDuckDb>>();
 
   const poolKey = (filePath: string, readOnly: boolean) => `${filePath}\0${readOnly ? 'ro' : 'rw'}`;
@@ -208,7 +210,7 @@ export function createDuckdbDriver(load: () => Promise<DuckDbApi> = loadDefaultD
     const filePath = config.path ?? '';
     accessSync(filePath, constants.R_OK);
     const api = await load();
-    const readPointer = api.readUint8ArrayFromPointer;
+    const stringReader = resolveReader();
 
     let connection: DuckDBConnection | null = null;
     let activeResult: DuckDBResult | null = null;
@@ -316,7 +318,7 @@ export function createDuckdbDriver(load: () => Promise<DuckDbApi> = loadDefaultD
           const converters = types.map(cellConverter);
           const out: Array<Record<string, unknown>> = [];
           for (let chunk = await result.fetchChunk(); chunk && chunk.rowCount > 0; chunk = await result.fetchChunk()) {
-            const rows = chunkRows(chunk, names, types, converters, readPointer);
+            const rows = chunkRows(chunk, names, types, converters, stringReader);
             for (let r = 0; r < rows.rowCount; r += 1) out.push(rows.row(r));
           }
           return out;
@@ -374,7 +376,7 @@ export function createDuckdbDriver(load: () => Promise<DuckDbApi> = loadDefaultD
         const all: Array<Record<string, unknown>> = [];
         try {
           for (let chunk = await result.fetchChunk(); chunk && chunk.rowCount > 0; chunk = await result.fetchChunk()) {
-            const rows = chunkRows(chunk, names, types, converters, readPointer);
+            const rows = chunkRows(chunk, names, types, converters, stringReader);
             for (let index = 0; index < rows.rowCount; index += 1) all.push(rows.row(index));
           }
         } finally {
@@ -420,7 +422,7 @@ export function createDuckdbDriver(load: () => Promise<DuckDbApi> = loadDefaultD
                   releaseResult();
                   break;
                 }
-                active = { rows: chunkRows(chunk, names, types, converters, readPointer), index: 0 };
+                active = { rows: chunkRows(chunk, names, types, converters, stringReader), index: 0 };
               }
               out.push(active.rows.row(active.index));
               active.index += 1;

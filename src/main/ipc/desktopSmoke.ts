@@ -6,7 +6,7 @@ import {
   getBlockedOfflineSmokeUrls,
   isOfflineSmokeRequested,
 } from '../offlineSmoke';
-import { DESKTOP_SMOKE_FLAG } from '../../shared/desktopSmoke';
+import { DESKTOP_SMOKE_FLAG, isDesktopSmokeEnabled } from '../../shared/desktopSmoke';
 import { readProcessFootprints } from '../processFootprint';
 import { collectRendererGarbage } from '../rendererGarbage';
 
@@ -14,20 +14,6 @@ const SMOKE_ARTIFACT_DIR_PREFIX = '--lingua-smoke-artifact-dir=';
 const SMOKE_LICENSE_TOKEN_PREFIX = '--lingua-smoke-license-token=';
 const SMOKE_LAUNCHED_AT_ENV = 'LINGUA_SMOKE_LAUNCHED_AT_MS';
 const SMOKE_LICENSE_TOKEN_ENV = 'LINGUA_DESKTOP_SMOKE_LICENSE_TOKEN';
-
-/**
- * Desktop smoke IPC is opt-in only. The handlers are registered in every
- * desktop boot, but each side-effectful operation below checks this gate before
- * capturing screenshots, writing files, or exiting the app. That keeps the
- * preload surface inert for normal production sessions while still letting the
- * packaged release smoke reuse the real app binary.
- */
-function isDesktopSmokeEnabled(): boolean {
-  return (
-    process.env.LINGUA_DESKTOP_SMOKE === '1' ||
-    process.argv.includes(DESKTOP_SMOKE_FLAG)
-  );
-}
 
 /**
  * Renderer arguments that let the sandboxed preload see smoke mode. A packaged

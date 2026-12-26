@@ -21,7 +21,8 @@ describe('packaged Electron version', () => {
   it('pins electron-builder to the Electron the lockfile resolves', () => {
     const builder = load(readFileSync(resolve(ROOT, 'electron-builder.yml'), 'utf-8')) as BuilderConfig;
     const lock = load(readFileSync(resolve(ROOT, 'pnpm-lock.yaml'), 'utf-8')) as PnpmLock;
-    const resolved = lock.importers['.']?.devDependencies?.electron?.version;
+    const rawResolved = lock.importers['.']?.devDependencies?.electron?.version;
+    const resolved = rawResolved?.replace(/\(.*$/, '');
 
     expect(resolved, 'pnpm-lock.yaml has no root electron devDependency').toBeDefined();
     expect(

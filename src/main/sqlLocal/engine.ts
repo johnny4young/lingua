@@ -18,7 +18,7 @@ import { prepareMountedLocalSql } from '../../shared/sqlMountedPaths';
 import { createRowAccumulator } from '../../shared/sqlResultRows';
 import { SQL_LOCAL_MAX_CONNECTIONS, SQL_LOCAL_MAX_READ_BYTES, SQL_LOCAL_MAX_STREAMS, type SqlLocalError, type SqlLocalOpened, type SqlLocalQueryResult, type SqlLocalStreamOpened } from '../../shared/sqlLocal';
 import type { SqlColumnMetadata, SqlStorageMode } from '../../shared/sqlWorkspace';
-import { cellConverter, chunkRows, columnsOf, type PointerReader } from './cells';
+import { cellConverter, chunkRows, columnsOf, type StringDataReader } from './cells';
 import { sizeOf } from './fileSize';
 import { withoutFolder } from './messages';
 import type { Handlers } from '@electron-stagewright/host-supervisor';
@@ -208,8 +208,8 @@ async function freshFolder(folder: string): Promise<void> {
   await mkdir(folder, { recursive: true });
 }
 
-/** `readPointer` lets text and blob cells be cut before their whole value is read. */
-export function createSqlLocalEngine(load: () => Promise<NodeApi>, readPointer?: PointerReader) {
+/** `stringReader` lets text and blob cells be sliced to the preview window before UTF-8 decoding or base64 encoding. */
+export function createSqlLocalEngine(load: () => Promise<NodeApi>, stringReader?: StringDataReader) {
   const engines = new Map<string, Engine>();
   const connections = new Map<string, Connection>();
   const streams = new Map<string, { owner: number; connection: Connection }>();
@@ -438,7 +438,7 @@ export function createSqlLocalEngine(load: () => Promise<NodeApi>, readPointer?:
         let rowCount = 0;
         for (let chunk = await result.fetchChunk(); chunk && chunk.rowCount > 0; chunk = await result.fetchChunk()) {
           rowCount += chunk.rowCount;
-          const rows = chunkRows(chunk, names, types, converters, readPointer);
+          const rows = chunkRows(chunk, names, types, converters, stringReader);
           for (let index = 0; index < rows.rowCount && !accumulator.isFull(); index += 1) accumulator.add([rows.row(index)]);
         }
         return { columns, rows: accumulator.rows, rowCount, tooLarge: accumulator.isFull() && accumulator.rows.length < rowCount };
@@ -493,7 +493,7 @@ export function createSqlLocalEngine(load: () => Promise<NodeApi>, readPointer?:
           if (entry.stream === current) closeActiveStreamSync(entry);
           return null;
         }
-        current.pending = { rows: chunkRows(chunk, current.names, current.types, current.converters, readPointer), next: 0 };
+        current.pending = { rows: chunkRows(chunk, current.names, current.types, current.converters, stringReader), next: 0 };
       }
       // A chunk of wide rows crosses in several batches instead of one message of any size.
       const pending = current.pending;

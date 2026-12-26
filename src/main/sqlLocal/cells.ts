@@ -3,8 +3,9 @@
  * Arrow names DuckDB-WASM reports and cells match what its Arrow rows become
  * after the shared preview window, so a result reads the same on either engine.
  * Where WASM's Arrow mapping loses data (INTERVAL, TIMETZ, BIT, BIGNUM,
- * UHUGEINT, DECIMAL inside a nested value, infinite timestamps) the native engine
- * keeps DuckDB's own value instead; the parity suite pins each of these.
+ * UHUGEINT, DECIMAL inside a nested value, infinite timestamps, leading U+FEFF)
+ * the native engine keeps DuckDB's own value instead; the parity suite pins
+ * each of these.
  */
 
 import type { DuckDBDataChunk, DuckDBType, DuckDBValue } from '@duckdb/node-api';
@@ -302,13 +303,16 @@ export function columnsOf(names: readonly string[], types: readonly DuckDBType[]
   return names.map((name, index) => ({ name, type: arrowTypeName(types[index]!) }));
 }
 
-/** The binding's reader for bytes behind a string pointer; passed in so this module never loads it. */
-export type PointerReader = (buffer: ArrayBuffer, pointerOffset: number, byteCount: number) => Uint8Array;
+/** Bounded string/blob vector reader from `@duckdb/node-bindings`; passed in so this module never loads it. */
+export interface StringDataReader {
+  getVector(chunk: unknown, column: number): unknown;
+  getStringData(vector: unknown, rowIndex: number): Uint8Array | null;
+}
 
 /** No top-level text or blob cell grows past the preview window, so one huge value never becomes a huge string. */
 const CELL_BYTES = MAX_RESULT_PREVIEW_BYTES;
 const BLOB_BYTES = Math.floor(CELL_BYTES / 4) * 3;
-const decoder = new TextDecoder();
+const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 
 /** The layout of DuckDB's VARCHAR and BLOB vectors in @duckdb/node-api: 16 bytes per item, inlined up to 12. */
 interface StringVector {
@@ -316,44 +320,105 @@ interface StringVector {
   validity?: { itemValid(index: number): boolean };
 }
 
-/** Reads at most `max` bytes of each item, or null when the binding's layout is not the one expected. */
-function boundedBytes(vector: unknown, max: number, read: PointerReader | undefined): ((row: number) => { bytes: Uint8Array; cut: boolean } | null) | null {
+/** Slices VARCHAR/BLOB bytes to at most `max` before decoding/encoding, or null when no reader/raw chunk is available. */
+function boundedBytes(
+  chunk: DuckDBDataChunk,
+  column: number,
+  vector: unknown,
+  max: number,
+  read: StringDataReader | undefined
+): ((row: number) => { bytes: Uint8Array; cut: boolean } | null) | null {
+  const rawChunk = (chunk as { chunk?: unknown }).chunk;
+  if (!read || !rawChunk) return null;
+  const rawVector = read.getVector(rawChunk, column);
   const { dataView, validity } = vector as StringVector;
-  if (!read || !(dataView instanceof DataView) || typeof validity?.itemValid !== 'function') return null;
+  // Expects unsliced fetchChunk() column vectors (itemOffset === 0).
+  const readOutOfLine = (row: number): { bytes: Uint8Array; cut: boolean } | null => {
+    const raw = read.getStringData(rawVector, row);
+    if (raw === null) return null;
+    return raw.byteLength > max ? { bytes: raw.subarray(0, max), cut: true } : { bytes: raw, cut: false };
+  };
+  if (!(dataView instanceof DataView) || typeof validity?.itemValid !== 'function') return readOutOfLine;
   return row => {
     if (!validity.itemValid(row)) return null;
     const offset = row * 16;
     const length = dataView.getUint32(offset, true);
     if (length <= 12) return { bytes: new Uint8Array(dataView.buffer, dataView.byteOffset + offset + 4, length), cut: false };
-    return { bytes: read(dataView.buffer as ArrayBuffer, dataView.byteOffset + offset + 8, Math.min(length, max)), cut: length > max };
+    return readOutOfLine(row);
   };
 }
 
-/** Cuts a decoded prefix at a whole character; a multibyte one split at the cap decodes as U+FFFD. */
-const textOf = (bytes: Uint8Array, cut: boolean) => {
-  const value = decoder.decode(bytes);
-  return cut ? value.replace(/\uFFFD+$/u, '') : value;
-};
+/** Drops an incomplete trailing 1-3 byte UTF-8 sequence when a raw byte slice cut mid-codepoint. */
+function trimIncompleteUtf8Tail(bytes: Uint8Array): Uint8Array {
+  const end = bytes.length;
+  if (end === 0) return bytes;
+  let i = end - 1;
+  while (i > 0 && end - i < 4 && (bytes[i]! & 0xc0) === 0x80) i -= 1;
+  const lead = bytes[i]!;
+  if (lead < 0x80) return bytes;
+  const expected =
+    lead >= 0xc2 && lead <= 0xdf
+      ? 2
+      : lead >= 0xe0 && lead <= 0xef
+        ? 3
+        : lead >= 0xf0 && lead <= 0xf4
+          ? 4
+          : 0;
+  return expected > 0 && end - i < expected ? bytes.subarray(0, i) : bytes;
+}
 
-const cutText = (value: string) => (value.length > CELL_BYTES ? value.slice(0, CELL_BYTES) : value);
+const textOf = (bytes: Uint8Array, cut: boolean) =>
+  decoder.decode(cut ? trimIncompleteUtf8Tail(bytes) : bytes);
+
+/** Caps a fallback JS string to CELL_BYTES UTF-8 bytes on a whole-codepoint boundary (matching `textOf`). */
+function cutText(value: string): string {
+  if (value.length * 3 <= CELL_BYTES) return value;
+  let bytes = 0;
+  let i = 0;
+  while (i < value.length) {
+    const code = value.charCodeAt(i);
+    let step = 1;
+    let width: number;
+    if (code < 0x80) {
+      width = 1;
+    } else if (code < 0x800) {
+      width = 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        step = 2;
+        width = 4;
+      } else {
+        width = 3;
+      }
+    } else {
+      width = 3;
+    }
+    if (bytes + width > CELL_BYTES) return value.slice(0, i);
+    bytes += width;
+    i += step;
+  }
+  return value;
+}
 
 /**
  * Converts a chunk one row at a time, in column order so a repeated name keeps
- * the last value, like an Arrow row. Top-level VARCHAR and BLOB cells are cut to
- * the preview window before any string is built when `read` is given.
+ * the last value, like an Arrow row. Top-level VARCHAR and BLOB cells are
+ * sliced to the preview window before UTF-8 decoding or base64 encoding when
+ * `read` is given, avoiding oversized JS strings and vector.itemCache retention.
  */
 export function chunkRows(
   chunk: DuckDBDataChunk,
   names: readonly string[],
   types: readonly DuckDBType[],
   converters: readonly Convert[],
-  read?: PointerReader
+  read?: StringDataReader
 ): { rowCount: number; chunk: DuckDBDataChunk; row(index: number): Record<string, unknown> } {
   const cells = names.map((_, column): ((row: number) => unknown) => {
     const vector = chunk.getColumnVector(column);
     const typeId = types[column]!.typeId;
     if (typeId === T.VARCHAR) {
-      const bytes = boundedBytes(vector, CELL_BYTES, read);
+      const bytes = boundedBytes(chunk, column, vector, CELL_BYTES, read);
       if (bytes) {
         return row => {
           const value = bytes(row);
@@ -366,11 +431,18 @@ export function chunkRows(
       };
     }
     if (typeId === T.BLOB) {
-      const bytes = boundedBytes(vector, BLOB_BYTES, read);
+      const bytes = boundedBytes(chunk, column, vector, BLOB_BYTES, read);
       if (bytes) {
         return row => {
           const value = bytes(row);
           return value === null ? null : base64(value.bytes);
+        };
+      }
+      const getItemBytes = (vector as { getItemBytes?: (row: number) => Uint8Array | null }).getItemBytes;
+      if (typeof getItemBytes === 'function') {
+        return row => {
+          const raw = getItemBytes.call(vector, row);
+          return raw === null ? null : base64(raw.subarray(0, BLOB_BYTES));
         };
       }
       return row => {
