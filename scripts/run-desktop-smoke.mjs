@@ -13,6 +13,8 @@ import {
 } from './lib/packagedMacArtifact.mjs';
 import { assertPackagedMacProjectTerminalRuntime } from './lib/packagedProjectTerminal.mjs';
 import { inspectDesktopSmokeResult } from './lib/desktopSmokeSummary.mjs';
+import { isDirectInvocation } from './lib/isDirectInvocation.mjs';
+import { readPeMachine } from './lib/peArchitecture.mjs';
 import { mintDevLicense } from './dev-license-shared.mjs';
 import { isolatedCredentialStoreArgs } from './lib/electronLaunchArgs.mjs';
 
@@ -167,6 +169,36 @@ async function resolvePackagedApp(input) {
   throw new Error(`Could not find a Lingua.app under ${input}`);
 }
 
+const SUPPORTED_WINDOWS_SMOKE_ARCHES = new Set(['x64', 'arm64']);
+
+/**
+ * Resolve the packaged Windows executable (`lingua.exe`) for `arch` from an
+ * electron-builder output root (`out-builder`), an unpacked directory, or a
+ * direct `.exe` path.
+ *
+ * @param {string} inputPath
+ * @param {string} [arch]
+ * @returns {Promise<string>}
+ */
+export async function resolvePackagedWindowsBinary(inputPath, arch = process.arch) {
+  if (!SUPPORTED_WINDOWS_SMOKE_ARCHES.has(arch)) {
+    throw new Error(`Unsupported Windows smoke architecture: ${arch}`);
+  }
+  const stats = await stat(inputPath);
+  if (stats.isFile() && inputPath.toLowerCase().endsWith('.exe')) {
+    return inputPath;
+  }
+  if (stats.isDirectory()) {
+    const unpackedDirName = arch === 'x64' ? 'win-unpacked' : `win-${arch}-unpacked`;
+    const nestedBinary = path.join(inputPath, unpackedDirName, 'lingua.exe');
+    if (await exists(nestedBinary)) return nestedBinary;
+
+    const directBinary = path.join(inputPath, 'lingua.exe');
+    if (await exists(directBinary)) return directBinary;
+  }
+  throw new Error(`Could not find packaged Windows ${arch} lingua.exe under ${inputPath}`);
+}
+
 async function extractZipAndFindApp(zipPath) {
   const tempRoot = process.env.RUNNER_TEMP ?? os.tmpdir();
   const extractDir = path.join(tempRoot, 'lingua-packaged-smoke');
@@ -237,8 +269,8 @@ async function main() {
     console.error(`[desktop-smoke] ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);
   }
-  if (packagedInput && process.platform !== 'darwin') {
-    console.error('[desktop-smoke] --against-packaged is macOS-only at this change.');
+  if (packagedInput && process.platform !== 'darwin' && process.platform !== 'win32') {
+    console.error('[desktop-smoke] --against-packaged supports only macOS and Windows.');
     process.exit(1);
   }
 
@@ -252,34 +284,67 @@ async function main() {
       console.error(`[desktop-smoke] --against-packaged path does not exist: ${packagedInput}`);
       process.exit(1);
     }
-    const resolvedAppPath = await resolvePackagedApp(packagedInput);
-    const binary = path.join(resolvedAppPath, 'Contents', 'MacOS', 'Lingua');
-    if (!(await exists(binary))) {
-      console.error(`[desktop-smoke] expected packaged binary missing: ${binary}`);
-      process.exit(1);
+
+    let binary;
+    if (process.platform === 'win32') {
+      try {
+        binary = await resolvePackagedWindowsBinary(packagedInput, process.arch);
+        const binaryArch = await readPeMachine(binary);
+        if (binaryArch !== process.arch) {
+          throw new Error(
+            `Packaged binary ${binary} targets ${binaryArch}, expected host architecture ${process.arch}`
+          );
+        }
+        const rgPath = path.join(path.dirname(binary), 'resources', 'ripgrep', 'rg.exe');
+        if (!(await exists(rgPath))) {
+          throw new Error(`Packaged ripgrep binary missing: ${rgPath}`);
+        }
+        const rgArch = await readPeMachine(rgPath);
+        if (rgArch !== process.arch) {
+          throw new Error(
+            `Packaged ripgrep ${rgPath} targets ${rgArch}, expected host architecture ${process.arch}`
+          );
+        }
+        const rgCheck = spawnSync(rgPath, ['--version'], { encoding: 'utf8' });
+        if (rgCheck.status !== 0) {
+          throw new Error(
+            `Packaged ripgrep failed --version: ${rgCheck.stderr || rgCheck.error?.message || `exit ${rgCheck.status}`}`
+          );
+        }
+      } catch (error) {
+        console.error(`[desktop-smoke] ${error instanceof Error ? error.message : String(error)}`);
+        process.exit(1);
+      }
+    } else {
+      const resolvedAppPath = await resolvePackagedApp(packagedInput);
+      binary = path.join(resolvedAppPath, 'Contents', 'MacOS', 'Lingua');
+      if (!(await exists(binary))) {
+        console.error(`[desktop-smoke] expected packaged binary missing: ${binary}`);
+        process.exit(1);
+      }
+      const inspection = spawnSync('file', [binary], { encoding: 'utf8' });
+      if (inspection.status !== 0) {
+        // When `file` cannot be spawned at all (missing from PATH) spawnSync
+        // leaves status null and stderr empty but sets `error`; surface it so
+        // the failure is actionable instead of a bare "file exit null".
+        const detail =
+          inspection.stderr ||
+          inspection.error?.message ||
+          `file exit ${inspection.status}`;
+        console.error(
+          `[desktop-smoke] failed to inspect packaged binary architecture: ${detail}`
+        );
+        process.exit(1);
+      }
+      try {
+        assertMacBinarySupportsArch(inspection.stdout, process.arch, binary);
+        await assertPackagedMacProjectTerminalRuntime(resolvedAppPath);
+      } catch (error) {
+        console.error(`[desktop-smoke] ${error instanceof Error ? error.message : String(error)}`);
+        process.exit(1);
+      }
+      clearQuarantine(resolvedAppPath);
     }
-    const inspection = spawnSync('file', [binary], { encoding: 'utf8' });
-    if (inspection.status !== 0) {
-      // When `file` cannot be spawned at all (missing from PATH) spawnSync
-      // leaves status null and stderr empty but sets `error`; surface it so
-      // the failure is actionable instead of a bare "file exit null".
-      const detail =
-        inspection.stderr ||
-        inspection.error?.message ||
-        `file exit ${inspection.status}`;
-      console.error(
-        `[desktop-smoke] failed to inspect packaged binary architecture: ${detail}`
-      );
-      process.exit(1);
-    }
-    try {
-      assertMacBinarySupportsArch(inspection.stdout, process.arch, binary);
-      await assertPackagedMacProjectTerminalRuntime(resolvedAppPath);
-    } catch (error) {
-      console.error(`[desktop-smoke] ${error instanceof Error ? error.message : String(error)}`);
-      process.exit(1);
-    }
-    clearQuarantine(resolvedAppPath);
     console.log(`[desktop-smoke] packaged mode: launching ${binary}`);
     const launchedAtMs = Date.now();
     child = spawn(
@@ -372,7 +437,11 @@ async function main() {
   try {
     const summary = JSON.parse(await readFile(summaryPath, 'utf8'));
     const progress = await readJsonIfPresent(progressPath);
-    const result = inspectDesktopSmokeResult(summary, progress);
+    const result = inspectDesktopSmokeResult(
+      summary,
+      progress,
+      packagedInput ? { expectedArch: process.arch } : undefined
+    );
 
     console.log(`[desktop-smoke] Artifacts: ${artifactDir}`);
     console.log(`[desktop-smoke] Cases: ${result.cases.length}, failures: ${result.failedCases.length}`);
@@ -402,4 +471,6 @@ async function main() {
   process.exit(exitCode === 0 && summaryOk ? 0 : 1);
 }
 
-await main();
+if (isDirectInvocation(import.meta.url)) {
+  await main();
+}

@@ -1,9 +1,13 @@
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { load } from 'js-yaml';
 import { describe, expect, it } from 'vitest';
+import { resolveMakeDesktopWinArgs } from '../../scripts/make-desktop-win.mjs';
 
 const BUILDER_CONFIG_PATH = resolve(__dirname, '../../electron-builder.yml');
+const RELEASE_WORKFLOW_PATH = resolve(__dirname, '../../.github/workflows/release.yml');
+const require = createRequire(import.meta.url);
 
 interface WindowsTargetEntry {
   target: string;
@@ -17,24 +21,130 @@ interface BuilderConfig {
   nsis?: {
     oneClick?: boolean;
     perMachine?: boolean;
+    buildUniversalInstaller?: boolean;
   };
   artifactName?: string;
 }
 
+interface ElectronBuilderNormalized {
+  targets: Map<unknown, Map<number, string[]>>;
+}
+
+interface AppBuilderTargetFactory {
+  computeArchToTargetNamesMap: (
+    raw: Map<number, string[]>,
+    packager: {
+      platformSpecificBuildOptions: { target: WindowsTargetEntry[] };
+      defaultTarget: string[];
+    },
+    platform: unknown
+  ) => Map<number, string[]>;
+}
+
 const config = load(readFileSync(BUILDER_CONFIG_PATH, 'utf-8')) as BuilderConfig;
+const releaseWorkflow = readFileSync(RELEASE_WORKFLOW_PATH, 'utf-8');
 
 describe('Windows package coverage', () => {
-  it('pins the Windows target to one x64 NSIS installer', () => {
+  it('targets per-arch x64 and arm64 NSIS installers without a universal wrapper', () => {
     const targets = config.win?.target ?? [];
     expect(targets).toHaveLength(1);
-    expect(targets[0]).toEqual({ target: 'nsis', arch: ['x64'] });
+    expect(targets[0]).toEqual({ target: 'nsis', arch: ['x64', 'arm64'] });
+    expect(config.nsis?.buildUniversalInstaller).toBe(false);
   });
 
   it('keeps the installer compatible with per-user silent updates', () => {
-    expect(config.nsis).toMatchObject({ oneClick: true, perMachine: false });
+    expect(config.nsis).toMatchObject({
+      oneClick: true,
+      perMachine: false,
+      buildUniversalInstaller: false,
+    });
   });
 
   it('keeps the architecture in the published filename', () => {
     expect(config.artifactName).toContain('${arch}');
+  });
+
+  it('resolves --win nsis:<arch> to strictly one architecture in electron-builder', () => {
+    const { Arch, Platform } = require('electron-builder') as {
+      Arch: { x64: number; arm64: number };
+      Platform: { WINDOWS: unknown };
+    };
+    const { normalizeOptions } = require('electron-builder/out/builder.js') as {
+      normalizeOptions: (args: Record<string, unknown>) => ElectronBuilderNormalized;
+    };
+    // Resolve targetFactory through electron-builder's own dependency graph so
+    // this test does not import an unlisted transitive package directly.
+    const builderRequire = createRequire(require.resolve('electron-builder/package.json'));
+    const targetFactorySpecifier = ['app-builder-lib', 'out', 'targets', 'targetFactory.js'].join(
+      '/'
+    );
+    const { computeArchToTargetNamesMap } = builderRequire(
+      targetFactorySpecifier
+    ) as AppBuilderTargetFactory;
+
+    const packager = {
+      platformSpecificBuildOptions: {
+        target: [{ target: 'nsis', arch: ['x64', 'arm64'] }],
+      },
+      defaultTarget: ['nsis'],
+    };
+
+    const x64Raw = normalizeOptions({ win: ['nsis:x64'] }).targets.get(Platform.WINDOWS)!;
+    const x64Map = computeArchToTargetNamesMap(x64Raw, packager, Platform.WINDOWS);
+    expect([...x64Map.entries()]).toEqual([[Arch.x64, ['nsis']]]);
+
+    const arm64Raw = normalizeOptions({ win: ['nsis:arm64'] }).targets.get(Platform.WINDOWS)!;
+    const arm64Map = computeArchToTargetNamesMap(arm64Raw, packager, Platform.WINDOWS);
+    expect([...arm64Map.entries()]).toEqual([[Arch.arm64, ['nsis']]]);
+  });
+
+  it('resolves local Windows build arguments per architecture and rejects invalid values', () => {
+    expect(resolveMakeDesktopWinArgs([], 'x64')).toEqual({
+      arch: 'x64',
+      args: [
+        '--win',
+        'nsis:x64',
+        '--publish',
+        'never',
+        '-c.extraMetadata.linguaBuildChannel=local',
+        '-c.appId=com.lingua.app.local',
+      ],
+    });
+    expect(resolveMakeDesktopWinArgs(['--arch', 'arm64'], 'x64')).toEqual({
+      arch: 'arm64',
+      args: [
+        '--win',
+        'nsis:arm64',
+        '--publish',
+        'never',
+        '-c.extraMetadata.linguaBuildChannel=local',
+        '-c.appId=com.lingua.app.local',
+      ],
+    });
+    expect(resolveMakeDesktopWinArgs(['--', '--arch=x64'], 'arm64').arch).toBe('x64');
+    expect(() => resolveMakeDesktopWinArgs(['--arch', 'ia32'], 'x64')).toThrow(
+      /Unsupported Windows architecture/u
+    );
+  });
+
+  it('builds and merges Windows x64 and arm64 legs on native runners in release.yml', () => {
+    const buildWindows =
+      releaseWorkflow.match(/\n {2}build-windows:[\s\S]*?(?=\n {2}build-linux:)/u)?.[0] ?? '';
+    const publishJob =
+      releaseWorkflow.match(/\n {2}publish:[\s\S]*?(?=\n {2}deploy-web:)/u)?.[0] ?? '';
+
+    expect(buildWindows).toContain('runner: windows-latest');
+    expect(buildWindows).toContain('arch: x64');
+    expect(buildWindows).toContain('runner: windows-11-arm');
+    expect(buildWindows).toContain('arch: arm64');
+    expect(buildWindows).toContain('architecture: ${{ matrix.arch }}');
+    expect(buildWindows).toContain('pnpm exec electron-builder --win nsis:${{ matrix.arch }} --publish never');
+    expect(buildWindows).toContain('pnpm run smoke:desktop:packaged');
+    expect(buildWindows).toContain('stage-windows-update-manifest.mjs --root out-builder --arch ${{ matrix.arch }}');
+
+    const mergeIndex = publishJob.indexOf('scripts/merge-windows-update-manifests.mjs');
+    const prepareIndex = publishJob.indexOf('scripts/prepare-release-payload.mjs');
+    expect(mergeIndex).toBeGreaterThan(0);
+    expect(prepareIndex).toBeGreaterThan(mergeIndex);
   });
 });

@@ -219,6 +219,26 @@ describe('release workflow', () => {
     expect(stepMatch![1]).not.toMatch(/continue-on-error:\s*true/u);
   });
 
+  it('runs a release-blocking packaged desktop smoke and stages/merges Windows manifests', () => {
+    const windowsJob =
+      workflow.match(/\n {2}build-windows:[\s\S]*?(?=\n {2}build-linux:)/u)?.[0] ?? '';
+    expect(windowsJob).toContain('Packaged desktop smoke');
+    expect(windowsJob).toContain('pnpm run smoke:desktop:packaged');
+    const winSmokeMatch = windowsJob.match(
+      /- name: Packaged desktop smoke\s*\n([\s\S]*?)(?=\n\s*-\s+name:|$)/u
+    );
+    expect(winSmokeMatch).not.toBeNull();
+    expect(winSmokeMatch![1]).not.toMatch(/continue-on-error:\s*true/u);
+    expect(windowsJob).toContain('name: windows-${{ matrix.arch }}-packaged-smoke');
+    expect(windowsJob).toContain('name: windows-${{ matrix.arch }}-artifacts');
+    expect(windowsJob).toContain('stage-windows-update-manifest.mjs');
+
+    const mergeIndex = publishJob.indexOf('scripts/merge-windows-update-manifests.mjs');
+    const prepareIndex = publishJob.indexOf('scripts/prepare-release-payload.mjs');
+    expect(mergeIndex).toBeGreaterThan(0);
+    expect(prepareIndex).toBeGreaterThan(mergeIndex);
+  });
+
   it('deploys the web bundle from the validated release tag ref', () => {
     expect(existsSync(DEPLOY_WEB_WORKFLOW_PATH)).toBe(true);
     expect(workflow).toMatch(

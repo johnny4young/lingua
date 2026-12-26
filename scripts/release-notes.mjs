@@ -44,8 +44,8 @@ export function renderReleaseNotes({ version, section, platforms, macNotarized, 
   if (platforms.windows) {
     trust.push(
       windowsSigned
-        ? '- Windows x64: Authenticode-signed NSIS installer.'
-        : '- **Windows x64 preview:** the NSIS installer and standalone CLI are **unsigned**. SmartScreen may warn; verify the file against `SHA256SUMS.txt` before choosing to run it. This release does not claim Authenticode trust.'
+        ? '- Windows x64/arm64: Authenticode-signed NSIS installers.'
+        : '- **Windows x64/arm64 preview:** the NSIS installers (x64/arm64) and standalone CLI (Windows x64) are **unsigned**. SmartScreen may warn; verify the file against `SHA256SUMS.txt` before choosing to run it. This release does not claim Authenticode trust.'
     );
   }
   const attached = [

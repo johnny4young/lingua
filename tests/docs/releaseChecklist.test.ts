@@ -38,6 +38,7 @@ describe('RELEASE.md release checklist', () => {
   it('starts Windows support with a validated NSIS installer', () => {
     expect(checklist).toContain('Windows NSIS structure');
     expect(checklist).toContain('win-unpacked/lingua.exe');
+    expect(checklist).toContain('win-arm64-unpacked/lingua.exe');
     expect(checklist).toContain('resources/app.asar');
     expect(checklist).toContain('resources/app-update.yml');
     expect(checklist).toContain('unsigned preview');

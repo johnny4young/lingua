@@ -12,6 +12,7 @@ import {
 } from '../../scripts/lib/packagedMacArtifact.mjs';
 import { assertPackagedMacProjectTerminalRuntime } from '../../scripts/lib/packagedProjectTerminal.mjs';
 import { inspectDesktopSmokeResult } from '../../scripts/lib/desktopSmokeSummary.mjs';
+import { resolvePackagedWindowsBinary } from '../../scripts/run-desktop-smoke.mjs';
 
 const REPO_ROOT = resolve(__dirname, '../..');
 const SCRIPT_PATH = resolve(REPO_ROOT, 'scripts/run-desktop-smoke.mjs');
@@ -111,11 +112,37 @@ describe('scripts/run-desktop-smoke.mjs', () => {
 
   it('accepts a completed summary with successful cases', () => {
     const result = inspectDesktopSmokeResult(
-      { cases: [{ caseId: 'javascript', language: 'javascript', ok: true }] },
-      { status: 'completed' }
+      { arch: 'arm64', cases: [{ caseId: 'javascript', language: 'javascript', ok: true }] },
+      { status: 'completed' },
+      { expectedArch: 'arm64' }
     );
 
     expect(result.ok).toBe(true);
     expect(result.problems).toEqual([]);
+  });
+
+  it('rejects a summary whose reported architecture disagrees with expectedArch', () => {
+    const result = inspectDesktopSmokeResult(
+      { arch: 'x64', cases: [{ caseId: 'javascript', language: 'javascript', ok: true }] },
+      { status: 'completed' },
+      { expectedArch: 'arm64' }
+    );
+
+    expect(result.ok).toBe(false);
+    expect(result.problems).toContain('Smoke summary arch is x64, expected arm64.');
+  });
+
+  it('resolves packaged Windows binaries for win-unpacked, win-arm64-unpacked, and direct exe paths', async () => {
+    const root = mkdtempSync(resolve(tmpdir(), 'lingua-packaged-win-'));
+    const x64Exe = resolve(root, 'win-unpacked', 'lingua.exe');
+    const arm64Exe = resolve(root, 'win-arm64-unpacked', 'lingua.exe');
+    mkdirSync(resolve(root, 'win-unpacked'), { recursive: true });
+    mkdirSync(resolve(root, 'win-arm64-unpacked'), { recursive: true });
+    writeFileSync(x64Exe, 'x64');
+    writeFileSync(arm64Exe, 'arm64');
+
+    await expect(resolvePackagedWindowsBinary(root, 'x64')).resolves.toBe(x64Exe);
+    await expect(resolvePackagedWindowsBinary(root, 'arm64')).resolves.toBe(arm64Exe);
+    await expect(resolvePackagedWindowsBinary(arm64Exe, 'arm64')).resolves.toBe(arm64Exe);
   });
 });

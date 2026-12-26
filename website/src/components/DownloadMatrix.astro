@@ -32,10 +32,11 @@ function platformNote(id: string): string | undefined {
   return (copy.platformNotes as Record<string, string | undefined>)?.[id];
 }
 
-function archLabel(arch: string): string {
+function archLabel(platform: 'macos' | 'windows' | 'linux', arch: string): string {
+  const labels = platform === 'macos' ? copy.arch.macos : copy.arch.generic;
   switch (arch) {
-    case 'arm64': return copy.arch.arm64;
-    case 'x64': return copy.arch.x64;
+    case 'arm64': return labels.arm64;
+    case 'x64': return labels.x64;
     case 'universal': return copy.arch.universal;
     default: return arch;
   }
@@ -80,7 +81,7 @@ function formatBadge(format: string): string {
                               <a href={a.downloadUrl} class="asset-link" rel="external noopener">
                                 <span class="asset-meta">
                                   <span class="asset-top">
-                                    <span class="asset-arch">{archLabel(a.arch)}</span>
+                                    <span class="asset-arch">{archLabel(p.id, a.arch)}</span>
                                     <span class="asset-format">.{formatBadge(a.format)}</span>
                                   </span>
                                   <span class="asset-name">{a.name}</span>

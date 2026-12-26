@@ -1,14 +1,16 @@
 # Windows distribution and signing
 
-Lingua packages Windows x64 with electron-builder as a one-click, per-user NSIS
-installer. The Release workflow builds the `.exe` on `windows-latest`, validates
-the unpacked application and updater metadata, and builds the native Lingua CLI
-before uploading both surfaces to GitHub Releases.
+Lingua packages Windows x64 and arm64 with electron-builder as one-click,
+per-user NSIS installers. The Release workflow builds each `.exe` natively on
+`windows-latest` (`x64`) and `windows-11-arm` (`arm64`), validates the unpacked
+application, native binaries, and updater metadata, runs the packaged smoke on
+both runners, merges both legs into a single `latest.yml`, and builds the
+native Lingua CLI before uploading both surfaces to GitHub Releases.
 
 ## Current support level
 
-- `electron-builder.yml` target: `nsis`.
-- Installer: `Lingua-<version>-win-x64.exe` plus blockmap.
+- `electron-builder.yml` target: `nsis` (`x64` and `arm64`, `buildUniversalInstaller: false`).
+- Installers: `Lingua-<version>-win-x64.exe` and `Lingua-<version>-win-arm64.exe` plus per-arch blockmaps.
 - Auto-update: `electron-updater` reads `latest.yml` and the installer from the
   public `johnny4young/lingua` GitHub Release.
 - Unsigned installers are allowed as an explicitly labeled preview while no
@@ -24,24 +26,28 @@ an unsigned preview as fully trusted distribution.
 
 `scripts/validate-windows-package.mjs` checks before upload:
 
-- exactly one top-level NSIS `.exe`;
+- exactly one top-level NSIS `.exe` matching `--arch <x64|arm64>`;
 - matching `.exe.blockmap`;
 - `latest.yml` references that installer;
-- `win-unpacked/lingua.exe` and `resources/app.asar` exist;
+- `win-unpacked/lingua.exe` (`x64`) or `win-arm64-unpacked/lingua.exe` (`arm64`)
+  with a matching PE machine header, plus `resources/app.asar`;
 - `resources/app-update.yml` targets the GitHub provider at
   `johnny4young/lingua`.
 
 `pnpm run package:cli -- --binary-only --expect-target windows-x64` separately
 builds and smokes the standalone CLI. The workflow then requires
 `Get-AuthenticodeSignature` to report the same configured/valid state for both
-the NSIS installer and `out-cli/.staging/windows-x64/release/lingua.exe`.
+the NSIS installers and `out-cli/.staging/windows-x64/release/lingua.exe`.
 
 Run it on Windows after packaging:
 
 ```powershell
-pnpm run make:desktop:win
-node scripts/validate-windows-package.mjs --root out-builder
+pnpm run make:desktop:win -- --arch x64
+node scripts/validate-windows-package.mjs --root out-builder --arch x64
 ```
+
+On an ARM64 Windows host, pass `--arch arm64` (or omit `--arch` on
+`make:desktop:win` to target the host architecture).
 
 ## Optional Authenticode signing
 
@@ -68,7 +74,7 @@ standalone CLI verification lines from a draft release.
 When both exist, electron-builder signs the installer and the workflow requires:
 
 ```powershell
-Get-AuthenticodeSignature .\out-builder\Lingua-*-win-x64.exe
+Get-AuthenticodeSignature .\out-builder\Lingua-*-win-*.exe
 ```
 
 to report `Status: Valid`. If signing was configured but the result is anything
@@ -83,10 +89,11 @@ gh secret set WIN_CERT_PASSWORD
 ```
 
 The second command prompts securely. After configuration, dispatch a draft
-release and confirm both summary lines before publishing:
+release and confirm the summary lines before publishing:
 
 ```text
-Windows installer: Authenticode signature valid
+Windows installer (x64): Authenticode signature valid
+Windows installer (arm64): Authenticode signature valid
 Windows CLI: Authenticode signature valid
 ```
 

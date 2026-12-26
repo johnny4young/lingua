@@ -145,10 +145,11 @@ target's binding package, unpacks it from app.asar (`duckdb.node` loads
 and strips local symbols in an
 afterPack hook, and lets electron-builder sign it with the app identity and
 hardened runtime; notarization covers it like any other Mach-O. The existing
-entitlements suffice. Windows signs `duckdb.dll` through the existing hook.
-`2.0.1-r.1` includes `@duckdb/node-bindings-win32-arm64`, while official Windows
-releases currently package only `x64` (so Windows-on-ARM machines run the `x64`
-build under emulation until a native `win32-arm64` installer target is added).
+entitlements suffice. Windows signs `duckdb.dll` through the existing hook, and official Windows
+releases package both `win32-x64` (`@duckdb/node-bindings-win32-x64`) and
+native `win32-arm64` (`@duckdb/node-bindings-win32-arm64`) installers, with
+`afterPack` verifying matching PE architectures for `duckdb.node` and
+`duckdb.dll` on both legs.
 
 ## Residual risks
 

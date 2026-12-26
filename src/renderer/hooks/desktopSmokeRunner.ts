@@ -544,6 +544,7 @@ export async function runDesktopSmoke(): Promise<void> {
     await api.writeJsonArtifact('desktop-smoke-summary.json', {
       generatedAt: new Date().toISOString(),
       artifactDir: config.artifactDir,
+      ...(config.arch ? { arch: config.arch } : {}),
       cases: summaries,
     });
     await api.writeJsonArtifact(
@@ -570,6 +571,7 @@ export async function runDesktopSmoke(): Promise<void> {
     await api.writeJsonArtifact('desktop-smoke-summary.json', {
       generatedAt: new Date().toISOString(),
       artifactDir: config.artifactDir,
+      ...(config.arch ? { arch: config.arch } : {}),
       cases: summaries,
       error: error instanceof Error ? error.message : String(error),
     });

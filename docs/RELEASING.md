@@ -117,7 +117,7 @@ Dispatch inputs (`on.workflow_dispatch.inputs` in `release.yml`):
 | ----------------------------- | ------- | ------------------------------------------------------------------ |
 | `release_tag`                 | —       | stable tag `vX.Y.Z` (required)                                     |
 | `release_macos`               | `true`  | macOS arm64 + x64 dmg/zip, signed and notarized when secrets exist |
-| `release_windows`             | `true`  | Windows x64 NSIS installer                                         |
+| `release_windows`             | `true`  | Windows x64 + arm64 NSIS installers                                |
 | `release_linux`               | `true`  | Linux x64 AppImage                                                 |
 | `release_cli`                 | `true`  | npm tarball plus Windows/Linux standalone CLI archives             |
 | `release_web`                 | `true`  | web bundle to Cloudflare Pages                                     |

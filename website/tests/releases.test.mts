@@ -53,12 +53,27 @@ function fetchReturning(response: Response): typeof fetch {
 }
 
 describe('release asset classification', () => {
-  it('classifies the electron-builder Windows NSIS installer as x64', () => {
+  it('classifies electron-builder Windows x64 and arm64 NSIS installers and orders arm64 first', () => {
     assert.deepEqual(inferPlatformAndArch('Lingua-0.14.0-win-x64.exe'), {
       platform: 'windows',
       arch: 'x64',
       format: 'exe',
     });
+    assert.deepEqual(inferPlatformAndArch('Lingua-0.14.0-win-arm64.exe'), {
+      platform: 'windows',
+      arch: 'arm64',
+      format: 'exe',
+    });
+    const winAssets = ['Lingua-0.14.0-win-x64.exe', 'Lingua-0.14.0-win-arm64.exe'].map(name => ({
+      name,
+      downloadUrl: `https://github.test/${name}`,
+      sizeBytes: 1,
+      ...inferPlatformAndArch(name),
+    }));
+    assert.deepEqual(
+      downloadableAssets(winAssets).map(candidate => candidate.name),
+      ['Lingua-0.14.0-win-arm64.exe', 'Lingua-0.14.0-win-x64.exe']
+    );
   });
 
   it('keeps macOS architectures separate from the Windows installer', () => {

@@ -55,7 +55,7 @@ asarUnpack:
   - '**/*.node'
   # duckdb.node loads libduckdb from its own folder, so the library leaves the asar too.
   - '**/node_modules/@duckdb/node-bindings-*/**'
-# Thins DuckDB's universal macOS library to the packaged architecture before signing.
+# Thins DuckDB's universal macOS library and verifies Windows native bindings before signing.
 afterPack: scripts/electron-builder-after-pack.mjs
 # Deep-link scheme (lingua://) — replaces the Forge packagerConfig.protocols.
 protocols:
@@ -110,12 +110,15 @@ win:
     - target: nsis
       arch:
         - x64
+        - arm64
 nsis:
   # Per-user install (no UAC elevation) so the silent electron-updater install
   # works without a prompt; one-click keeps the manual download a double-click
-  # installer too.
+  # installer too. Keep installers per-arch instead of a combined ~340 MB
+  # universal wrapper that duplicates the bundled WASM runtimes.
   oneClick: true
   perMachine: false
+  buildUniversalInstaller: false
 linux:
   icon: assets/icon.png
   category: Development

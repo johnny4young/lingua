@@ -328,6 +328,8 @@ type DeepLinkTarget = import('./shared/deepLinks').DeepLinkTarget;
 interface DesktopSmokeConfig {
   enabled: boolean;
   artifactDir: string | null;
+  /** Host architecture of the running main process (`process.arch`). */
+  arch?: string;
   /**
    * Epoch milliseconds captured by the smoke launcher immediately
    * before spawning Electron. Present only when the harness controls

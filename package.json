@@ -71,7 +71,7 @@
     "make:desktop": "pnpm run build:desktop-bundles && electron-builder --publish never -c.extraMetadata.linguaBuildChannel=local -c.appId=com.lingua.app.local",
     "make:desktop:mac": "pnpm run build:desktop-bundles && electron-builder --mac --publish never -c.extraMetadata.linguaBuildChannel=local -c.appId=com.lingua.app.local",
     "make:desktop:linux": "pnpm run build:desktop-bundles && electron-builder --linux --publish never -c.extraMetadata.linguaBuildChannel=local -c.appId=com.lingua.app.local",
-    "make:desktop:win": "pnpm run build:desktop-bundles && electron-builder --win --publish never -c.extraMetadata.linguaBuildChannel=local -c.appId=com.lingua.app.local",
+    "make:desktop:win": "pnpm run build:desktop-bundles && node ./scripts/make-desktop-win.mjs",
     "publish:desktop": "pnpm run build:desktop-bundles && electron-builder --publish always",
     "prepare": "node ./scripts/ensure-node-pty-helper-mode.mjs && node ./scripts/build-cli.mjs && node ./scripts/install-git-hooks.mjs"
   },

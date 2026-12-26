@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { chmod, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { copyRipgrepBinaries } from '../../scripts/copy-ripgrep-binaries.mjs';
+import { copyRipgrepBinaries, defaultTargets } from '../../scripts/copy-ripgrep-binaries.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const builderConfigPath = path.join(repoRoot, 'electron-builder.yml');
@@ -63,7 +63,7 @@ describe('ripgrep desktop packaging', () => {
     expect(builderConfig).toContain('to: ripgrep');
   });
 
-  it('keeps both macOS architectures in the bundle build', async () => {
+  it('keeps both macOS and Windows architectures in the bundle build', async () => {
     const [copyScript, workspaceConfig] = await Promise.all([
       readFile(
         path.join(repoRoot, 'scripts', 'copy-ripgrep-binaries.mjs'),
@@ -74,6 +74,14 @@ describe('ripgrep desktop packaging', () => {
 
     expect(copyScript).toContain("{ platform: 'darwin', arch: 'arm64' }");
     expect(copyScript).toContain("{ platform: 'darwin', arch: 'x64' }");
+    expect(defaultTargets('win32', 'x64')).toEqual([
+      { platform: 'win32', arch: 'x64' },
+      { platform: 'win32', arch: 'arm64' },
+    ]);
+    expect(defaultTargets('win32', 'arm64')).toEqual([
+      { platform: 'win32', arch: 'x64' },
+      { platform: 'win32', arch: 'arm64' },
+    ]);
     expect(workspaceConfig).toContain('supportedArchitectures:');
     expect(workspaceConfig).toMatch(/cpu:[\s\S]*- arm64[\s\S]*- x64/);
   });

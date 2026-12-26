@@ -33,6 +33,8 @@ describe('desktop signing guides', () => {
       expect(windowsGuide).toContain(secret);
     }
     expect(windowsGuide).toContain('scripts/validate-windows-package.mjs');
+    expect(windowsGuide).toContain('windows-11-arm');
+    expect(windowsGuide).toContain('--arch');
     expect(windowsGuide).toContain('unsigned preview build');
     expect(windowsGuide).toContain('Get-AuthenticodeSignature');
     expect(windowsGuide).toMatch(/HSM|cloud-managed signing|Artifact Signing/u);

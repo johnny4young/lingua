@@ -11,7 +11,7 @@ const platforms = [
   },
   {
     name: 'Windows',
-    desktop: ['Lingua-0.0.0-win-x64.exe'],
+    desktop: ['Lingua-0.0.0-win-arm64.exe', 'Lingua-0.0.0-win-x64.exe'],
     cli: ['lingua-cli-v0.0.0-windows-x64.zip'],
   },
   {
@@ -71,7 +71,7 @@ for (const locale of locales) {
       page.getByRole('heading', { level: 1, name: 'Lingua v0.0.0', exact: true })
     ).toBeVisible();
     await expect(page.locator('.platform-card')).toHaveCount(3);
-    await expect(page.locator('.asset-link')).toHaveCount(8);
+    await expect(page.locator('.asset-link')).toHaveCount(9);
     await expect(page.locator('[data-download-product="other"]')).toHaveCount(0);
 
     for (const platform of platforms) {
@@ -97,7 +97,13 @@ for (const locale of locales) {
           await expect(link).toHaveAttribute('href', `${downloadBase}${filename}`);
           await expect(link).toHaveAttribute('rel', 'external noopener');
           await expect(link.locator('.asset-arch')).toHaveText(
-            filename.includes('arm64') ? 'Apple Silicon / arm64' : 'Intel / x64'
+            platform.name === 'macOS'
+              ? filename.includes('arm64')
+                ? 'Apple Silicon / arm64'
+                : 'Intel / x64'
+              : filename.includes('arm64')
+                ? 'ARM64'
+                : 'x64'
           );
         }
       }

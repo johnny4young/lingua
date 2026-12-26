@@ -56,17 +56,43 @@ function parseCaskDigests(cask) {
   };
 }
 
+function parseWingetInstallerDigests(wingetInstaller) {
+  const byArch = { x64: null, arm64: null };
+  let currentArch = null;
+  let sawArchitecture = false;
+
+  for (const line of wingetInstaller.split('\n')) {
+    const archMatch = line.match(/^\s*-\s*Architecture:\s*(x64|arm64)\s*$/iu);
+    if (archMatch) {
+      sawArchitecture = true;
+      currentArch = archMatch[1].toLowerCase();
+      continue;
+    }
+    const shaMatch = line.match(/^\s*InstallerSha256:\s*([0-9a-f]{64})\s*$/iu);
+    if (shaMatch) {
+      const digest = shaMatch[1].toLowerCase();
+      if (currentArch === 'x64' || currentArch === 'arm64') {
+        byArch[currentArch] = digest;
+      } else if (!sawArchitecture && byArch.x64 === null) {
+        byArch.x64 = digest;
+      }
+    }
+  }
+
+  return byArch;
+}
+
 export function readLocalDistributionState({ cask, wingetVersion, wingetInstaller }) {
   const caskDigests = parseCaskDigests(cask);
+  const wingetDigests = parseWingetInstallerDigests(wingetInstaller);
   return {
     homebrew: parseQuotedVersion(cask, /^\s*version\s+"([^"]+)"/mu),
     homebrewArmSha256: caskDigests.arm,
     homebrewIntelSha256: caskDigests.intel,
     winget: parseQuotedVersion(wingetVersion, /^PackageVersion:\s*([^\s]+)\s*$/mu),
     wingetInstaller: parseQuotedVersion(wingetInstaller, /^PackageVersion:\s*([^\s]+)\s*$/mu),
-    wingetSha256:
-      wingetInstaller.match(/^\s*InstallerSha256:\s*([0-9a-f]{64})\s*$/imu)?.[1]?.toLowerCase() ??
-      null,
+    wingetSha256: wingetDigests.x64,
+    wingetArm64Sha256: wingetDigests.arm64,
   };
 }
 
@@ -94,11 +120,18 @@ export function assessDistributionReadiness({
   }
 
   const assetNames = (latestRelease.assets ?? []).map(asset => asset.name);
-  const missingDesktopAssets = missingAssets(assetNames, REQUIRED_DESKTOP_ASSETS, releaseVersion);
+  const expectedAssets = releaseAssetNames(releaseVersion);
+  const hasWindowsArm64 =
+    assetNames.includes(expectedAssets.windowsArm64) ||
+    releaseChecksums.has(expectedAssets.windowsArm64);
+  const requiredDesktopAssets = hasWindowsArm64
+    ? [...REQUIRED_DESKTOP_ASSETS, () => expectedAssets.windowsArm64]
+    : REQUIRED_DESKTOP_ASSETS;
+  const missingDesktopAssets = missingAssets(assetNames, requiredDesktopAssets, releaseVersion);
   const missingCliAssets = missingAssets(assetNames, REQUIRED_CLI_ASSETS, releaseVersion);
   const missingDesktopChecksums = missingChecksums(
     releaseChecksums,
-    REQUIRED_DESKTOP_ASSETS,
+    requiredDesktopAssets,
     releaseVersion
   );
   const missingCliChecksums = missingChecksums(
@@ -106,11 +139,11 @@ export function assessDistributionReadiness({
     REQUIRED_CLI_ASSETS,
     releaseVersion
   );
-  const expectedAssets = releaseAssetNames(releaseVersion);
   const expectedDigests = {
     macArm: releaseChecksums.get(expectedAssets.macArm) ?? null,
     macIntel: releaseChecksums.get(expectedAssets.macIntel) ?? null,
     windows: releaseChecksums.get(expectedAssets.windows) ?? null,
+    windowsArm64: releaseChecksums.get(expectedAssets.windowsArm64) ?? null,
   };
   const remoteCaskVersion = remoteCask
     ? parseQuotedVersion(remoteCask, /^\s*version\s+"([^"]+)"/mu)
@@ -130,7 +163,10 @@ export function assessDistributionReadiness({
   const localWingetCurrent =
     localVersions.winget === releaseVersion &&
     localVersions.wingetInstaller === releaseVersion &&
-    localVersions.wingetSha256 === expectedDigests.windows;
+    localVersions.wingetSha256 === expectedDigests.windows &&
+    (!hasWindowsArm64 ||
+      (expectedDigests.windowsArm64 !== null &&
+        localVersions.wingetArm64Sha256 === expectedDigests.windowsArm64));
 
   const actions = [];
   if (!packageExists) {

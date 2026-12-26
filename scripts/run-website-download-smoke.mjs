@@ -25,6 +25,7 @@ export const websiteDownloadFixture = {
     assets: [
       'Lingua-0.0.0-mac-arm64.dmg',
       'Lingua-0.0.0-mac-x64.dmg',
+      'Lingua-0.0.0-win-arm64.exe',
       'Lingua-0.0.0-win-x64.exe',
       'Lingua-0.0.0-linux-x86_64.AppImage',
       'lingua-cli-v0.0.0-darwin-arm64.zip',
@@ -34,6 +35,7 @@ export const websiteDownloadFixture = {
       'SHA256SUMS.txt',
       // Sidecars must not appear as product downloads.
       'latest.yml',
+      'Lingua-0.0.0-win-arm64.exe.blockmap',
       'Lingua-0.0.0-win-x64.exe.blockmap',
       'lingua-sbom.cyclonedx.json',
       'THIRD_PARTY_LICENSE_REPORT.md',
