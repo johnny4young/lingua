@@ -328,7 +328,8 @@ describe('exportNotebookAsIpynb', () => {
     expect(outcome.ok).toBe(true);
     if (!outcome.ok) return;
     const preview = outcome.preview as IpynbImporterPreview;
-    expect(preview.warnings.some((w) => w.kind === 'ipynb-unknown-language')).toBe(false);
+    expect(preview.warnings).not.toContain('ipynb-unknown-language');
+    expect(preview.warnings).toEqual([]);
     expect(
       preview.notebook.cells
         .filter((c) => c.kind === 'code')
