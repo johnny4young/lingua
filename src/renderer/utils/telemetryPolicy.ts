@@ -78,7 +78,7 @@ export function isTelemetryAvailable(): boolean {
 }
 
 export function isCrashReportingAvailable(): boolean {
-  if (typeof window !== 'undefined' && window.lingua?.platform === 'web') {
+  if (typeof window === 'undefined' || !window.lingua || window.lingua.platform === 'web') {
     return false;
   }
   if (crashReportingAvailableOverride !== null) {

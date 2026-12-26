@@ -23,7 +23,8 @@ describe('PrivacySection', () => {
   });
 
   it('locks the toggle off and renders disabled-in-build copy in EN and ES when reporting is unavailable', async () => {
-    vi.unstubAllEnvs();
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_DISABLED', undefined);
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_URL', undefined);
     telemetryPolicy._resetEndpointCacheForTesting();
     useSettingsStore.setState({ ...initial, telemetryConsent: 'granted' });
 
@@ -33,16 +34,14 @@ describe('PrivacySection', () => {
     }) as HTMLButtonElement;
     expect(toggle.disabled).toBe(true);
     expect(toggle.getAttribute('aria-checked')).toBe('false');
-    expect(screen.getByTestId('telemetry-status').textContent).toContain(
-      'Disabled in this build'
-    );
+    expect(screen.getByTestId('telemetry-status').textContent).toBe('Disabled in this build');
     expect(
       screen.getByText(/Telemetry and crash reporting are disabled in this build\./i)
     ).toBeTruthy();
 
     await initI18n('es');
     rerender(<PrivacySection />);
-    expect(screen.getByTestId('telemetry-status').textContent).toContain(
+    expect(screen.getByTestId('telemetry-status').textContent).toBe(
       'Desactivada en esta compilación'
     );
     expect(
@@ -54,7 +53,8 @@ describe('PrivacySection', () => {
 
   it('keeps the toggle interactive when only crash reporting is enabled so granted consent can be revoked', async () => {
     const user = userEvent.setup();
-    vi.unstubAllEnvs();
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_DISABLED', undefined);
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_URL', undefined);
     telemetryPolicy._resetEndpointCacheForTesting();
     const originalLingua = window.lingua;
     try {

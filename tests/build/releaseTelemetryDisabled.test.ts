@@ -81,6 +81,9 @@ describe('release builds disable telemetry and crash reporting', () => {
   });
 
   it('loadRepoRootEnv in production mode resolves telemetry disabled and no endpoint URL', () => {
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_DISABLED', undefined);
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_URL', undefined);
+
     const fileEnv = loadRepoRootEnv('production', ROOT);
     expect(fileEnv.VITE_LINGUA_TELEMETRY_DISABLED).toBe('1');
     expect(fileEnv.VITE_LINGUA_TELEMETRY_URL).toBeUndefined();
@@ -135,6 +138,18 @@ describe('release builds disable telemetry and crash reporting', () => {
     expect(mainConfig.define?.__LINGUA_CRASH_REPORTER_URL__).toBe('""');
     expect(mainConfig.define?.__LINGUA_CRASH_REPORTER_AVAILABLE__).toBe('false');
     expect(rendererConfig.define?.__LINGUA_CRASH_REPORTER_AVAILABLE__).toBe('false');
+    expect(webConfig.define?.__LINGUA_CRASH_REPORTER_AVAILABLE__).toBe('false');
+  });
+
+  it('web Vite config pins __LINGUA_CRASH_REPORTER_AVAILABLE__ to false even when desktop crash-reporter env vars are set', async () => {
+    vi.stubEnv('LINGUA_CRASH_REPORTER_URL', 'https://crash.example.test/submit');
+    vi.stubEnv('LINGUA_CRASH_REPORTER_DISABLED', '0');
+    vi.stubEnv('VITE_LINGUA_CRASH_REPORTER_DISABLED', '0');
+
+    const rendererConfig = await resolveConfig(rendererConfigExport, 'production');
+    const webConfig = await resolveConfig(webConfigExport, 'production');
+
+    expect(rendererConfig.define?.__LINGUA_CRASH_REPORTER_AVAILABLE__).toBe('true');
     expect(webConfig.define?.__LINGUA_CRASH_REPORTER_AVAILABLE__).toBe('false');
   });
 

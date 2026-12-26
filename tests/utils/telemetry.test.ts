@@ -11,15 +11,21 @@ describe('resolveTelemetryBase + trackEvent', () => {
   const initialSettings = useSettingsStore.getState();
   let fetchSpy: ReturnType<typeof vi.spyOn>;
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_DISABLED', undefined);
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_URL', undefined);
+    const { _resetEndpointCacheForTesting } = await import('@/utils/telemetry');
+    _resetEndpointCacheForTesting();
     useSettingsStore.setState(initialSettings, true);
     fetchSpy = vi
       .spyOn(globalThis, 'fetch')
       .mockResolvedValue(new Response(null, { status: 204 }));
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.unstubAllEnvs();
+    const { _resetEndpointCacheForTesting } = await import('@/utils/telemetry');
+    _resetEndpointCacheForTesting();
     useSettingsStore.setState(initialSettings, true);
     vi.restoreAllMocks();
   });
@@ -252,6 +258,13 @@ describe('readEndpoint URL validation', () => {
 });
 
 describe('telemetry and crash reporting build availability', () => {
+  beforeEach(async () => {
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_DISABLED', undefined);
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_URL', undefined);
+    const { _resetEndpointCacheForTesting } = await import('@/utils/telemetryPolicy');
+    _resetEndpointCacheForTesting();
+  });
+
   afterEach(async () => {
     vi.unstubAllEnvs();
     const { _resetEndpointCacheForTesting } = await import('@/utils/telemetryPolicy');
@@ -299,6 +312,14 @@ describe('telemetry and crash reporting build availability', () => {
         configurable: true,
         writable: true,
         value: { platform: 'web' },
+      });
+      expect(policy.isCrashReportingAvailable()).toBe(false);
+      expect(policy.isConsentManagedReportingAvailable()).toBe(false);
+
+      Object.defineProperty(window, 'lingua', {
+        configurable: true,
+        writable: true,
+        value: undefined,
       });
       expect(policy.isCrashReportingAvailable()).toBe(false);
       expect(policy.isConsentManagedReportingAvailable()).toBe(false);

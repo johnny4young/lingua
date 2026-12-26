@@ -1,11 +1,17 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import i18next from 'i18next';
 import { initI18n } from '../../../src/renderer/i18n';
 import { searchSettings } from '../../../src/renderer/components/Settings/settingsSearchModel';
+import { _resetEndpointCacheForTesting } from '../../../src/renderer/utils/telemetryPolicy';
 
 describe('searchSettings', () => {
   beforeAll(async () => {
     await initI18n();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    _resetEndpointCacheForTesting();
   });
 
   it('finds individual controls instead of only their rail tab', async () => {
@@ -58,6 +64,10 @@ describe('searchSettings', () => {
   });
 
   it('surfaces disabled-in-build telemetry and privacy descriptions as resolved string keys in EN and ES', async () => {
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_DISABLED', undefined);
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_URL', undefined);
+    _resetEndpointCacheForTesting();
+
     await initI18n('en');
     const enTelemetry = searchSettings('telemetry', i18next.t.bind(i18next)).find(
       (entry) => entry.id === 'telemetry'

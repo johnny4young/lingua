@@ -6,8 +6,8 @@
  *   - Opt-in is unified with the telemetry consent — this module
  *     reads the same renderer-persisted flag (`lingua-settings.
  *     telemetryConsent`) via the `readConsent` helper the renderer sets up.
- *   - The endpoint is env-configurable so dev / staging / prod can point at
- *     different back-ends with the same binary.
+ *   - The endpoint is build-time configured (`__LINGUA_CRASH_REPORTER_URL__`)
+ *     so main and the renderer consent UI always agree on availability.
  *   - Lingua does not attach app-level user code, file paths, or project
  *     names through `extra` fields. Electron still uploads diagnostic
  *     minidumps to the configured endpoint, so the UI copy must describe
@@ -55,8 +55,7 @@ function readEndpoint(): string | null {
     typeof __LINGUA_CRASH_REPORTER_URL__ === 'string'
       ? __LINGUA_CRASH_REPORTER_URL__
       : '';
-  const raw = process.env.LINGUA_CRASH_REPORTER_URL || baked;
-  return typeof raw === 'string' && raw.length > 0 ? raw : null;
+  return baked.length > 0 ? baked : null;
 }
 
 /**

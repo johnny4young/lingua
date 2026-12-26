@@ -98,6 +98,9 @@ export default defineConfig(({ command, mode }) => {
     ],
     define: {
       ...getSharedBuildDefines(env),
+      // Web builds never ship Electron's native crashReporter, even when
+      // built in an environment that sets desktop crash-reporter variables.
+      __LINGUA_CRASH_REPORTER_AVAILABLE__: JSON.stringify(false),
       // The web build self-hosts Pyodide under dist/web/pyodide via the
       // same runtime-asset copier as Electron, so the worker's
       // `new URL('../pyodide/...')` path is the authority.

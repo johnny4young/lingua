@@ -67,14 +67,16 @@ describe('FirstRunConsentModal', () => {
   });
 
   it('does not render on desktop when neither telemetry nor crash reporting is enabled in the build', () => {
-    vi.unstubAllEnvs();
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_DISABLED', undefined);
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_URL', undefined);
     telemetryPolicy._resetEndpointCacheForTesting();
     const { container } = render(<FirstRunConsentModal />);
     expect(container.firstChild).toBeNull();
   });
 
   it('renders on desktop when only crash reporting is enabled in the build', () => {
-    vi.unstubAllEnvs();
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_DISABLED', undefined);
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_URL', undefined);
     telemetryPolicy._resetEndpointCacheForTesting();
     telemetryPolicy._setCrashReportingAvailableForTesting(true);
     render(<FirstRunConsentModal />);
