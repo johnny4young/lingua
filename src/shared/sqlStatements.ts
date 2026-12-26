@@ -478,12 +478,20 @@ function isSqlServerMultiStatementWrite(code: string): boolean {
   for (const match of body.matchAll(TSQL_TOKEN)) {
     const token = match[0]!;
     if (token === '(') {
+      if (depth === 0) {
+        prevWord = '';
+        onReferential = false;
+      }
       depth += 1;
       continue;
     }
     if (token === ')') {
       depth -= 1;
       if (depth < 0) return true;
+      if (depth === 0) {
+        prevWord = '';
+        onReferential = false;
+      }
       continue;
     }
     if (depth > 0) continue;
@@ -570,10 +578,10 @@ export function isNonAtomicWriteBatch(engine: SqlRemoteEngine | undefined, sql: 
       if (scan.unclosed) return false;
       if (scan.statements > 1) return true;
       if (scan.comments.some(([start, end]) => /^\/\*M?!/.test(text.slice(start, end)))) return true;
-      return NON_ATOMIC_LEAD.test(scan.code);
+      return NON_ATOMIC_LEAD.test(scan.code.replace(/^(?:;|\s)+/, ''));
     });
   }
-  if (NON_ATOMIC_LEAD.test(sqlCodeOnly(sql).trim())) return true;
+  if (NON_ATOMIC_LEAD.test(sqlCodeOnly(sql).replace(/^(?:;|\s)+/, ''))) return true;
   if (engine === 'sqlserver') {
     const code = tsqlCode(sql);
     if (code === null || /\bexec(?:ute)?\b/i.test(code)) return true;

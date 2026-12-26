@@ -1183,7 +1183,11 @@ describe('isNonAtomicWriteBatch', () => {
     expect(isNonAtomicWriteBatch('sqlserver', 'UPDATE t SET a = 1 DELETE FROM t')).toBe(true);
     expect(isNonAtomicWriteBatch('sqlserver', 'INSERT INTO t VALUES (1) SELECT 1')).toBe(true);
     expect(isNonAtomicWriteBatch('sqlserver', 'UPDATE t SET a = 1; DELETE FROM t')).toBe(true);
+    expect(isNonAtomicWriteBatch('sqlserver', 'UPDATE t SET a = 1 FROM t JOIN u ON (t.id = u.id) DELETE FROM t')).toBe(true);
     expect(isNonAtomicWriteBatch('sqlserver', 'EXEC dbo.rebuild')).toBe(true);
     expect(isNonAtomicWriteBatch('sqlserver', "UPDATE t SET a = 'unclosed")).toBe(true);
+    expect(isNonAtomicWriteBatch('postgres', '; CALL p()')).toBe(true);
+    expect(isNonAtomicWriteBatch('mysql', '; CALL p()')).toBe(true);
+    expect(isNonAtomicWriteBatch('postgres', '; DO $$ BEGIN UPDATE t SET a = 1; END $$')).toBe(true);
   });
 });

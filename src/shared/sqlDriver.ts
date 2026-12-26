@@ -295,7 +295,10 @@ export function isLostConnectionError(err: unknown): boolean {
   if (err instanceof SqlConnectError) return err.detail.step === 'tcp';
   const record = asErrorLike(err);
   const code = typeof record.code === 'string' ? record.code : '';
-  const causeCode = typeof asErrorLike(record.cause).code === 'string' ? String(asErrorLike(record.cause).code) : '';
+  const cause = record.cause;
+  if (cause instanceof SqlConnectError && cause.detail.step === 'tcp') return true;
+  const causeCode = typeof asErrorLike(cause).code === 'string' ? String(asErrorLike(cause).code) : '';
   if (LOST_CONNECTION_CODES.has(code) || LOST_CONNECTION_CODES.has(causeCode)) return true;
-  return LOST_CONNECTION_MESSAGE.test(errorText(err));
+  if (LOST_CONNECTION_MESSAGE.test(errorText(err))) return true;
+  return cause !== undefined && cause !== err && LOST_CONNECTION_MESSAGE.test(errorText(cause));
 }

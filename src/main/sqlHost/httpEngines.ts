@@ -93,7 +93,7 @@ function pinned(config: HostSessionConfig): Pinned {
       );
       client.once('timeout', () => client.destroy(Object.assign(new Error('No answer from the server.'), { code: 'ETIMEDOUT' })));
       client.once('error', (err) => {
-        if (headersReceived) failPostSend(err);
+        if (headersReceived || client.writableFinished) failPostSend(err);
         else reject(err);
       });
       client.end(request.body);
