@@ -1,21 +1,22 @@
 ---
 import Legal from '~/layouts/Legal.astro';
 import { proOffer } from '~/data/proPricing';
+import { teamPlan } from '~/data/teamPricing';
 import { proOfferCopy } from '~/i18n/es';
 
 const proCopy = proOfferCopy(proOffer());
+const team = teamPlan();
 ---
 
 <Legal
   title="Licencias"
   description="Free, Mensual, Pro, Team y Education. Tokens Ed25519 verificados offline. Source-available bajo FSL-1.1-MIT."
-  lastUpdated="2026-12-03"
+  lastUpdated="2026-12-26"
   locale="es"
 >
   <p>
-    Lingua es un producto source-available. El repositorio en
-    <a href="https://github.com/johnny4young/lingua" rel="external noopener">github.com/johnny4young/lingua</a>
-    se publica bajo <strong>FSL-1.1-MIT</strong> (Functional Source License, Versión 1.1, con conversión a MIT a los dos años); consulta el archivo <code>LICENSE</code> en
+    Lingua es un producto source-available. El repositorio en <a href="https://github.com/johnny4young/lingua" rel="external noopener">github.com/johnny4young/lingua</a> se
+    publica bajo <strong>FSL-1.1-MIT</strong> (Functional Source License, Versión 1.1, con conversión a MIT a los dos años); consulta el archivo <code>LICENSE</code> en
     la raíz del repositorio para el texto completo.
   </p>
 
@@ -46,17 +47,19 @@ const proCopy = proOfferCopy(proOffer());
 
   <h3>Team</h3>
   <p>
-    Todo lo de Pro, más gestión de asientos y facturación. $7 por asiento por mes.
+    Todo lo de Mensual mientras la suscripción esté activa. Team es una suscripción de
+    $7/asiento/mes (no perpetua) que emite una clave de licencia compartida de equipo al correo
+    de compra con {team.devicesPerSeat} dispositivos por asiento pagado (hasta {team.maxDevices.toLocaleString('en-US')} en
+    total) y facturación. Cancélala cuando quieras para detener la próxima renovación.
   </p>
 
   <h3 id="education">Education</h3>
   <p>
     Pro gratis durante un año, renovable. Abre Lingua, ve a <em>Configuración → Cuenta → Licencia → Licencia
-    educativa</em> e ingresa tu email académico. Aceptamos cualquier dominio <code>.edu</code>
-    más <code>.ac.uk</code>, <code>.edu.mx</code>, <code>.edu.au</code>, <code>.edu.ca</code>,
-    <code>.edu.br</code> y <code>.ac.in</code>. Te llega un email de confirmación con un magic
-    link; al pulsarlo, el token llega por email y se pega solo en la app. Renueva desde la
-    misma pantalla al final del año con el mismo email.
+    educativa</em> e ingresa tu email académico.
+    Aceptamos cualquier dominio <code>.edu</code> más <code>.ac.uk</code>, <code>.edu.mx</code>, <code>.edu.au</code>, <code>.edu.ca</code>, <code>.edu.br</code> y <code>.ac.in</code>.
+    Te llega un email de confirmación con un magic link; al pulsarlo, el token llega por email y se
+    pega solo en la app. Renueva desde la misma pantalla al final del año con el mismo email.
   </p>
 
   <h3 id="trial">Prueba</h3>
@@ -71,9 +74,12 @@ const proCopy = proOfferCopy(proOffer());
   <p>
     Los tiers pagos emiten un token firmado con Ed25519 y verificado offline contra una llave
     pública incluida en el binario desktop. La validación nunca espera a un servidor; el servidor de
-    licencias solo lleva los cupos de dispositivos y actualiza el estado en segundo plano. El token se
-    vincula a un conjunto pequeño de dispositivos (actualmente tres para Pro). Cuando compres una
-    máquina nueva, desactiva la anterior desde Configuración → Cuenta → Licencia; el cupo se libera de inmediato.
+    licencias solo lleva los cupos de dispositivos y actualiza el estado en segundo plano. Un token
+    Mensual o Pro se vincula a un conjunto pequeño de dispositivos (actualmente tres). Team emite
+    una clave compartida de equipo con {team.devicesPerSeat} dispositivos por asiento pagado
+    mientras la suscripción siga activa. Cuando cambies de máquina, desactiva la anterior desde
+    Configuración → Cuenta → Licencia; el cupo se libera de inmediato. Cualquier persona con una
+    clave compartida de Team puede desactivar un cupo de dispositivo desde esa misma pantalla.
   </p>
 
   <h2>Disponibilidad del código fuente</h2>
@@ -88,8 +94,8 @@ const proCopy = proOfferCopy(proOffer());
   <h2>Reembolsos y transferencias</h2>
   <p>
     Reembolsos durante los primeros 14 días después de la compra, sin preguntas. Las transferencias
-    entre máquinas tuyas son ilimitadas. Transferir un token a otra persona no está permitido;
-    compra un asiento Team.
+    entre máquinas tuyas son ilimitadas. Transferir un token personal a otra persona no está
+    permitido; usa una suscripción Team.
   </p>
 
   <h2>Contacto</h2>
