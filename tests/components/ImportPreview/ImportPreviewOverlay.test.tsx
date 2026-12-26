@@ -6,12 +6,20 @@
  * store, ES locale render.
  */
 
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { StrictMode } from 'react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { compressToEncodedURIComponent } from 'lz-string';
 import i18next from 'i18next';
 import { ImportPreviewOverlay } from '../../../src/renderer/components/ImportPreview/ImportPreviewOverlay';
+import {
+  setPendingImportSource,
+  takePendingImportSource,
+} from '../../../src/renderer/clipboard/pendingImportSource';
+import { emitCommand } from '../../../src/renderer/stores/commandBus';
+import { handleUniversalFileDropBatch } from '../../../src/renderer/runtime/universalFileDrop';
+import { MAX_IPYNB_SOURCE_BYTES } from '../../../src/shared/importers/ipynbImporter';
 import { useLicenseStore } from '../../../src/renderer/stores/licenseStore';
 import { useSettingsStore } from '../../../src/renderer/stores/settingsStore';
 import { useUIStore } from '../../../src/renderer/stores/uiStore';
@@ -435,6 +443,159 @@ describe('ImportPreviewOverlay — ipynb arm ', () => {
     expect((screen.getByTestId('import-preview-paste') as HTMLTextAreaElement).value).toBe('');
     expect(screen.getByTestId('import-preview-empty')).toBeTruthy();
     expect(useUIStore.getState().statusNotice).toBeNull();
+  });
+
+  it('shows the language picker above warnings for no-kernelspec notebooks and updates badges on change', async () => {
+    const user = userEvent.setup();
+    const noKernelspec = JSON.stringify({
+      nbformat: 4,
+      nbformat_minor: 5,
+      metadata: {},
+      cells: [{ cell_type: 'code', source: ['print("hi")'], outputs: [] }],
+    });
+    render(<ImportPreviewOverlay onClose={() => {}} />);
+    const paste = screen.getByTestId('import-preview-paste') as HTMLTextAreaElement;
+    fireEvent.change(paste, { target: { value: noKernelspec } });
+
+    const picker = await screen.findByTestId('import-preview-notebook-language-picker');
+    const warnings = screen.getByTestId('import-preview-warnings');
+    expect(picker.compareDocumentPosition(warnings) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    const select = screen.getByTestId('import-preview-notebook-language-select') as HTMLSelectElement;
+    expect(select.value).toBe('javascript');
+    await user.selectOptions(select, 'python');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('import-preview-notebook-language').textContent).toMatch(/Mostly PY/i);
+    });
+    expect(screen.getByTestId('import-preview-notebook-snippets').textContent).toMatch(/PY/);
+    expect(screen.queryByTestId('import-preview-warnings')).toBeNull();
+  });
+
+  it('hides the language picker for Colab notebooks resolved via language_info', async () => {
+    const colab = JSON.stringify({
+      nbformat: 4,
+      nbformat_minor: 0,
+      metadata: {
+        colab: { provenance: [] },
+        kernelspec: { name: 'python3', display_name: 'Python 3' },
+        language_info: { name: 'python' },
+      },
+      cells: [{ cell_type: 'code', source: ['print(1)'], outputs: [] }],
+    });
+    render(<ImportPreviewOverlay onClose={() => {}} />);
+    const paste = screen.getByTestId('import-preview-paste') as HTMLTextAreaElement;
+    fireEvent.change(paste, { target: { value: colab } });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('import-preview-notebook-language').textContent).toMatch(/Mostly PY/i);
+    });
+    expect(screen.queryByTestId('import-preview-notebook-language-picker')).toBeNull();
+  });
+
+  it('shows magic command warnings for Python cells and source-oversized hints above 4 MiB', async () => {
+    render(<ImportPreviewOverlay onClose={() => {}} />);
+    const paste = screen.getByTestId('import-preview-paste') as HTMLTextAreaElement;
+
+    const magicNotebook = JSON.stringify({
+      nbformat: 4,
+      metadata: { kernelspec: { language: 'python' } },
+      cells: [{ cell_type: 'code', source: ['!pip install numpy'], outputs: [] }],
+    });
+    fireEvent.change(paste, { target: { value: magicNotebook } });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('import-preview-warnings').textContent).toMatch(/Jupyter magics/i);
+    });
+
+    const over4MiB = JSON.stringify({
+      nbformat: 4,
+      metadata: { pad: 'a'.repeat(MAX_IPYNB_SOURCE_BYTES + 128) },
+      cells: [],
+    });
+    fireEvent.change(paste, { target: { value: over4MiB } });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('import-preview-reject-detail').textContent).toMatch(/4 MiB/i);
+    });
+  });
+
+  it('consumes a pending dropped notebook under StrictMode and reloads on subsequent overlay.openImport', async () => {
+    takePendingImportSource();
+    const first = JSON.stringify({
+      nbformat: 4,
+      metadata: { title: 'First Dropped' },
+      cells: [{ cell_type: 'code', source: ['print(1)'], outputs: [] }],
+    });
+    setPendingImportSource(first, 'first.ipynb');
+
+    render(
+      <StrictMode>
+        <ImportPreviewOverlay onClose={() => {}} />
+      </StrictMode>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('import-preview-notebook-title').textContent).toBe('First Dropped');
+    });
+    expect(takePendingImportSource()).toBeNull();
+    expect(screen.getByTestId('import-preview-notebook-language-picker')).toBeTruthy();
+
+    const second = JSON.stringify({
+      nbformat: 4,
+      metadata: { title: 'Second Dropped' },
+      cells: [{ cell_type: 'code', source: ['print(2)'], outputs: [] }],
+    });
+    setPendingImportSource(second, 'second.ipynb');
+    act(() => {
+      emitCommand('overlay.openImport');
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('import-preview-notebook-title').textContent).toBe('Second Dropped');
+    });
+    expect(takePendingImportSource()).toBeNull();
+  });
+
+  it('keeps the first unresolved notebook when a multi-file batch drops while the overlay is already mounted', async () => {
+    takePendingImportSource();
+    const first = JSON.stringify({
+      nbformat: 4,
+      metadata: { title: 'First Mounted Drop' },
+      cells: [{ cell_type: 'code', source: ['print(1)'], outputs: [] }],
+    });
+    const second = JSON.stringify({
+      nbformat: 4,
+      metadata: { title: 'Second Mounted Drop' },
+      cells: [{ cell_type: 'code', source: ['print(2)'], outputs: [] }],
+    });
+
+    render(<ImportPreviewOverlay onClose={() => {}} />);
+
+    let outcomes: Awaited<ReturnType<typeof handleUniversalFileDropBatch>> = [];
+    await act(async () => {
+      outcomes = await handleUniversalFileDropBatch([
+        new File([first], 'first.ipynb', { type: 'application/octet-stream' }),
+        new File([second], 'second.ipynb', { type: 'application/octet-stream' }),
+      ]);
+    });
+
+    expect(outcomes).toEqual([
+      { handled: true, target: 'notebook' },
+      { handled: false },
+    ]);
+    await waitFor(() => {
+      expect(screen.getByTestId('import-preview-notebook-title').textContent).toBe(
+        'First Mounted Drop'
+      );
+    });
+    expect(useUIStore.getState().statusNotice).toEqual(
+      expect.objectContaining({
+        tone: 'info',
+        messageKey: 'importPreview.notice.multipleFilesIgnored',
+        values: { filename: 'first.ipynb' },
+      })
+    );
   });
 });
 

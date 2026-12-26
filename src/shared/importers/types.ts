@@ -100,23 +100,12 @@ const IMPORTER_LOSSY_WARNINGS = [
   'curl-cookie-write',
   'curl-output-file',
   'curl-other-flag',
-  // `.ipynb` adapter lossy codes. The `.ipynb`
-  // → `NotebookV1` mapping is intentionally lossy:
-  //   - `cell_type: 'raw'` cells are dropped (Lingua has no raw kind);
-  //   - rich outputs (`image/png`, `text/html`, `application/json`,
-  //     etc.) are dropped, only the `text/plain` MIME variant survives
-  //     as a `NotebookCellOutputV1`;
-  //   - cells whose kernelspec language is not in
-  //     `NOTEBOOK_CELL_LANGUAGES` (JS / TS / Python) fall
-  //     back to JS with `ipynb-unknown-language`;
-  //   - cells with `execute_count` metadata lose it on import (only
-  //     content + outputs survive).
-  // future work promotes via rich outputs +
-  // round-trip export.
+  // `.ipynb` lossy codes (raw cells, rich outputs/attachments, fallback language, execution_count, Python magics).
   'ipynb-raw-cell-dropped',
   'ipynb-rich-output-dropped',
   'ipynb-unknown-language',
   'ipynb-execute-result-stripped',
+  'ipynb-magic-command',
   // Postman / Bruno collection lossy codes. A
   // collection import is intentionally lossy: Postman's auth helpers,
   // pre-request / test scripts, environment variables, and non-text
@@ -173,13 +162,15 @@ export type ImporterLossyWarning = (typeof IMPORTER_LOSSY_WARNINGS)[number];
  *
  * `'malformed-json'` and `'invalid-shape'` map outward to
  * `IMPORTER_REJECT_REASONS = 'malformed'`. `'wrong-version'`,
- * `'oversized'`, and `'too-many-cells'` map to `'unsupported-feature'`.
+ * `'source-oversized'`, `'oversized'`, and `'too-many-cells'` map to
+ * `'unsupported-feature'`.
  */
 // eslint-disable-next-line @typescript-eslint/no-unused-vars -- canonical tuple for the exported literal union
 const IPYNB_REJECT_REASONS = [
   'malformed-json',
   'wrong-version',
   'invalid-shape',
+  'source-oversized',
   'oversized',
   'too-many-cells',
 ] as const;
@@ -200,6 +191,7 @@ export const NOTEBOOK_WARNING_KINDS = [
   'rich-output-dropped',
   'unknown-language',
   'execute-result-stripped',
+  'magic-command',
 ] as const;
 export type NotebookWarningKind = (typeof NOTEBOOK_WARNING_KINDS)[number];
 

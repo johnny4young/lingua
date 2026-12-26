@@ -70,6 +70,7 @@ const LANGUAGE_LABEL: Record<string, string> = {
   javascript: 'JS',
   typescript: 'TS',
   python: 'PY',
+  sql: 'SQL',
   go: 'GO',
 };
 

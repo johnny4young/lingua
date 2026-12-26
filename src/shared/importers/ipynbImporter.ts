@@ -1,36 +1,11 @@
 /**
- * Jupyter `.ipynb` → `NotebookV1` importer adapter.
+ * Jupyter `.ipynb` → `NotebookV1` importer adapter (pure renderer/shared parser).
  *
- * Closes the bridge "bring your Jupyter notebook into Lingua". The
- * adapter walks nbformat v4 cells, maps each one to a
- * `NotebookCellV1` (`markdown` / `code`), drops unsupported cell
- * kinds (`raw`) and rich outputs with a closed-enum warning code,
- * and enforces caps at the preview boundary so the
- * resulting notebook always passes `parseNotebook` on commit.
- *
- * Design boundaries (per the 2026-05-27 plan):
- *
- *   - Pure parser. Runs entirely in the renderer + shared layer; NO
- *     IPC, NO network, NO sandboxed eval.
- *   - Closed-enum outcome (`ImporterPreviewOutcome<IpynbImporterPreview>`)
- *     with `IPYNB_REJECT_REASONS` carried in the `detail` slot so the
- *     UI can render an ipynb-specific localized hint without widening
- *     the generic `IMPORTER_REJECT_REASONS` taxonomy.
- *   - Output preservation is lossy by design: only the `text/plain`
- *     MIME variant of each output survives as a
- *     `NotebookCellOutputV1`; `image/png`, `text/html`, `application/json`
- *     etc. are dropped with a `'ipynb-rich-output-dropped'` warning.
- *     A later rich-outputs wire-up closes this gap.
- *   - Cell language defaults to `'javascript'` when
- *     `metadata.kernelspec.language` is missing / unsupported (warning
- *     `'ipynb-unknown-language'` surfaces). Python + TypeScript pass
- *     through unchanged.
- *
- * The adapter contract (`ImporterAdapter<IpynbImporterPreview,
- * IpynbImporterResult>`) is the same as the cURL adapter — `detect`
- * + `preview` + `import`. Detection (by extension + content
- * sniff) lives in `detect`; the cell-count + language summary
- * chip lives in the preview shape.
+ * Caps raw input at 4 MiB before stripping rich outputs/attachments and checks
+ * the mapped notebook against 256 KiB via `serializeNotebook`. Resolves language
+ * across `kernelspec.language`, `language_info.name`, and `kernelspec.name`,
+ * falling back to JS with a preview picker when unresolved, and warns on Python
+ * Jupyter magics (`%`, `%%`) or shell escapes (`!`).
  */
 
 import {
@@ -38,10 +13,10 @@ import {
   isNotebookCodeCell,
   MAX_CELL_SOURCE_LENGTH,
   MAX_CELLS_PER_NOTEBOOK,
-  MAX_NOTEBOOK_BYTES,
   MAX_OUTPUT_TEXT_LENGTH,
   MAX_OUTPUTS_PER_CELL,
   NOTEBOOK_CELL_LANGUAGES,
+  serializeNotebook,
   utf8ByteLength,
   type NotebookCellLanguage,
   type NotebookCellOutputV1,
@@ -50,6 +25,7 @@ import {
   type NotebookMarkdownCellV1,
   type NotebookV1,
 } from '../notebook';
+import { MAX_COLLECTION_BYTES } from './collectionTypes';
 import type {
   ImporterAdapter,
   ImporterLossyWarning,
@@ -57,6 +33,9 @@ import type {
   IpynbRejectReason,
   NotebookWarningKind,
 } from './types';
+
+/** Max raw `.ipynb` UTF-8 size accepted before stripping embedded outputs. */
+export const MAX_IPYNB_SOURCE_BYTES = MAX_COLLECTION_BYTES;
 
 // ---------------------------------------------------------------------------
 // Public shapes
@@ -104,6 +83,10 @@ export interface IpynbImporterPreview {
   readonly dominantLanguage: NotebookCellLanguage | null;
   /** Title derived from `metadata.title` or the filename guess. */
   readonly title: string;
+  /** True when metadata could not resolve a language for at least one code cell. */
+  readonly needsLanguageSelection: boolean;
+  /** Effective notebook-level fallback language currently applied to code cells. */
+  readonly selectedLanguage: NotebookCellLanguage;
   /** Closed-enum warning occurrences emitted during the mapping pass. */
   readonly warnings: ReadonlyArray<ImporterLossyWarning>;
 }
@@ -129,25 +112,92 @@ export interface IpynbImporterResult {
 // Closed-enum mapping helpers
 // ---------------------------------------------------------------------------
 
+const PYTHON_VERSIONED_NAME_RE = /^(?:i?python)(?:\s*\d+(?:\.\d+)*)?$/;
+
 /**
- * Map `kernelspec.language` (lowercase) to Lingua's closed
- * `NOTEBOOK_CELL_LANGUAGES`. Unknown languages return `null` (caller
- * falls back to `'javascript'` with a warning).
+ * Map a language string (`kernelspec.language` or `language_info.name`)
+ * to Lingua's closed `NOTEBOOK_CELL_LANGUAGES`.
  */
 function mapKernelLanguage(
   raw: unknown
 ): NotebookCellLanguage | null {
   if (typeof raw !== 'string') return null;
   const lower = raw.trim().toLowerCase();
-  // Direct hits.
+  if (lower.length === 0) return null;
   if ((NOTEBOOK_CELL_LANGUAGES as readonly string[]).includes(lower)) {
     return lower as NotebookCellLanguage;
   }
-  // Common Jupyter aliases.
-  if (lower === 'js' || lower === 'node' || lower === 'nodejs') return 'javascript';
+  if (
+    lower === 'js' ||
+    lower === 'node' ||
+    lower === 'nodejs' ||
+    lower === 'ecmascript'
+  ) {
+    return 'javascript';
+  }
   if (lower === 'ts') return 'typescript';
-  if (lower === 'python3' || lower === 'py' || lower === 'py3') return 'python';
+  if (
+    lower === 'py' ||
+    lower === 'py3' ||
+    PYTHON_VERSIONED_NAME_RE.test(lower)
+  ) {
+    return 'python';
+  }
   return null;
+}
+
+/**
+ * Map `kernelspec.name` (e.g. `python3`, `lingua-python`, `tslab`, `ipykernel`)
+ * to Lingua's closed `NOTEBOOK_CELL_LANGUAGES`.
+ */
+function mapKernelSpecName(raw: unknown): NotebookCellLanguage | null {
+  if (typeof raw !== 'string') return null;
+  const lower = raw.trim().toLowerCase().replace(/^lingua-/, '');
+  if (lower.length === 0) return null;
+  const fromLanguage = mapKernelLanguage(lower);
+  if (fromLanguage !== null) return fromLanguage;
+  if (lower === 'ipykernel' || lower === 'pyodide') return 'python';
+  if (lower === 'ijavascript' || lower === 'javascript-node') return 'javascript';
+  if (lower === 'tslab' || lower === 'itypescript' || lower === 'deno') {
+    return 'typescript';
+  }
+  return null;
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function hasNonEmptyString(raw: unknown): raw is string {
+  return typeof raw === 'string' && raw.trim().length > 0;
+}
+
+/**
+ * Resolve notebook-level language from metadata in precedence order:
+ *   1. `metadata.kernelspec.language`
+ *   2. `metadata.language_info.name`
+ *   3. `metadata.kernelspec.name`
+ *
+ * Non-empty explicit language declarations stop fallthrough so an unsupported
+ * language (e.g. `R` or `julia`) triggers the picker instead of inheriting a
+ * stale wrapper field.
+ */
+function resolveNotebookLanguage(
+  metadata: Record<string, unknown>
+): NotebookCellLanguage | null {
+  const kernelspec = asRecord(metadata.kernelspec);
+  if (hasNonEmptyString(kernelspec.language)) {
+    return mapKernelLanguage(kernelspec.language);
+  }
+
+  const languageInfo = asRecord(metadata.language_info);
+  if (hasNonEmptyString(languageInfo.name)) {
+    return mapKernelLanguage(languageInfo.name);
+  }
+
+  return mapKernelSpecName(kernelspec.name);
 }
 
 /**
@@ -166,6 +216,8 @@ export function mapWarningToTelemetryKind(
       return 'unknown-language';
     case 'ipynb-execute-result-stripped':
       return 'execute-result-stripped';
+    case 'ipynb-magic-command':
+      return 'magic-command';
     default:
       return null;
   }
@@ -310,8 +362,73 @@ interface RawJupyterCell {
   source?: unknown;
   outputs?: unknown;
   metadata?: unknown;
+  attachments?: unknown;
   execution_count?: unknown;
   id?: unknown;
+}
+
+const LINE_MAGIC_OR_SHELL_RE =
+  /^[ \t]*(?:%%?[A-Za-z_][A-Za-z0-9_]*\b|!(?!=)\s*\S)/;
+const ASSIGN_MAGIC_OR_SHELL_RE =
+  /^[ \t]*[A-Za-z_][\w, ]*=\s*(?:!(?!=)\s*\S|%[A-Za-z_][A-Za-z0-9_]*\b)/;
+
+/** Detect IPython `%`/`%%` magics and `!` shell escapes outside triple-quoted strings. */
+function hasUnsupportedJupyterMagic(source: string): boolean {
+  let tripleQuote: '"""' | "'''" | null = null;
+  const lines = source.split(/\r\n|\r|\n/);
+
+  for (const line of lines) {
+    if (
+      tripleQuote === null &&
+      (LINE_MAGIC_OR_SHELL_RE.test(line) || ASSIGN_MAGIC_OR_SHELL_RE.test(line))
+    ) {
+      return true;
+    }
+
+    let singleQuote: '"' | "'" | null = null;
+    for (let i = 0; i < line.length; ) {
+      if (tripleQuote !== null) {
+        if (line[i] === '\\') {
+          i += 2;
+        } else if (line.startsWith(tripleQuote, i)) {
+          tripleQuote = null;
+          i += 3;
+        } else {
+          i += 1;
+        }
+        continue;
+      }
+
+      if (singleQuote !== null) {
+        if (line[i] === '\\') {
+          i += 2;
+        } else if (line[i] === singleQuote) {
+          singleQuote = null;
+          i += 1;
+        } else {
+          i += 1;
+        }
+        continue;
+      }
+
+      const ch = line[i];
+      if (ch === '#') break;
+      if (line.startsWith('"""', i)) {
+        tripleQuote = '"""';
+        i += 3;
+      } else if (line.startsWith("'''", i)) {
+        tripleQuote = "'''";
+        i += 3;
+      } else if (ch === '"' || ch === "'") {
+        singleQuote = ch;
+        i += 1;
+      } else {
+        i += 1;
+      }
+    }
+  }
+
+  return false;
 }
 
 function jupyterSourceToString(source: unknown): string {
@@ -368,6 +485,14 @@ function mapMarkdownCell(
   opts: MapCellOptions
 ): NotebookMarkdownCellV1 {
   const source = clampCellSource(jupyterSourceToString(raw.source));
+  if (
+    typeof raw.attachments === 'object' &&
+    raw.attachments !== null &&
+    !Array.isArray(raw.attachments) &&
+    Object.keys(raw.attachments as Record<string, unknown>).length > 0
+  ) {
+    addWarning(opts.warningSink, 'ipynb-rich-output-dropped');
+  }
   return {
     kind: 'markdown',
     id: resolveCellId(raw.id, opts.index, opts.usedCellIds),
@@ -401,6 +526,10 @@ function mapCodeCell(
 ): NotebookCodeCellV1 {
   const source = clampCellSource(jupyterSourceToString(raw.source));
   const cellLanguage = readLinguaCellLanguage(raw.metadata);
+  const effectiveLanguage = cellLanguage ?? opts.notebookLanguage;
+  if (effectiveLanguage === 'python' && hasUnsupportedJupyterMagic(source)) {
+    addWarning(opts.warningSink, 'ipynb-magic-command');
+  }
   const outputs: NotebookCellOutputV1[] = [];
   if (raw.execution_count !== undefined && raw.execution_count !== null) {
     // `execution_count` is cell metadata in nbformat v4. Warn once per
@@ -423,7 +552,7 @@ function mapCodeCell(
     id: resolveCellId(raw.id, opts.index, opts.usedCellIds),
     // A Lingua-stamped per-cell language wins over the single
     // kernel language so mixed JS/TS round-trips losslessly.
-    language: cellLanguage ?? opts.notebookLanguage,
+    language: effectiveLanguage,
     source,
     outputs,
   };
@@ -438,42 +567,84 @@ function clampCellSource(source: string): string {
 // Detect — fast probe
 // ---------------------------------------------------------------------------
 
+function isJsonWhitespace(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 13;
+}
+
 /**
  * Probe: does this look like a Jupyter notebook?
  *
- * Accepts BOTH `.ipynb`-style content sniff (a `{"cells":`
- * substring inside the import cap) AND a relaxed `"nbformat":`
- * match. File extension alone is not trusted; the payload still has
- * to look like notebook JSON before the adapter claims it.
+ * Zero-allocation char-code scan tracking JSON nesting depth and string
+ * escapes so only a top-level `"nbformat":` key matches, regardless of file
+ * size or key ordering, without hijacking nested JSON fields in other formats.
  */
 function detectIpynb(source: string): boolean {
   if (typeof source !== 'string') return false;
-  // Cheap byte cap so a 10 MB blob doesn't slow detection, while
-  // still accepting valid notebooks whose metadata block appears
-  // before `cells` / `nbformat`.
-  const probe = source.slice(0, MAX_NOTEBOOK_BYTES).replace(/\s+/g, '');
-  if (!probe.startsWith('{')) return false;
-  // Must mention either `cells` OR `nbformat` near the start to claim
-  // the input. Both are required by nbformat v4 so either is a
-  // strong signal.
-  return probe.includes('"cells":') || probe.includes('"nbformat":');
+  const len = source.length;
+  let i = 0;
+  while (i < len && isJsonWhitespace(source.charCodeAt(i))) {
+    i += 1;
+  }
+  if (i >= len || source.charCodeAt(i) !== 123) {
+    return false;
+  }
+
+  let depth = 1;
+  i += 1;
+  while (i < len) {
+    const ch = source.charCodeAt(i);
+    if (ch === 34) {
+      const keyStart = i + 1;
+      i += 1;
+      while (i < len) {
+        const sc = source.charCodeAt(i);
+        if (sc === 92) {
+          i += 2;
+          continue;
+        }
+        if (sc === 34) break;
+        i += 1;
+      }
+      if (i >= len) return false;
+      if (
+        depth === 1 &&
+        i - keyStart === 8 &&
+        source.charCodeAt(keyStart) === 110 && // n
+        source.charCodeAt(keyStart + 1) === 98 && // b
+        source.charCodeAt(keyStart + 2) === 102 && // f
+        source.charCodeAt(keyStart + 3) === 111 && // o
+        source.charCodeAt(keyStart + 4) === 114 && // r
+        source.charCodeAt(keyStart + 5) === 109 && // m
+        source.charCodeAt(keyStart + 6) === 97 && // a
+        source.charCodeAt(keyStart + 7) === 116 // t
+      ) {
+        let after = i + 1;
+        while (after < len && isJsonWhitespace(source.charCodeAt(after))) {
+          after += 1;
+        }
+        if (after < len && source.charCodeAt(after) === 58) {
+          return true;
+        }
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === 123 || ch === 91) {
+      depth += 1;
+    } else if (ch === 125 || ch === 93) {
+      depth -= 1;
+      if (depth === 0) return false;
+    }
+    i += 1;
+  }
+  return false;
 }
 
 // ---------------------------------------------------------------------------
 // Preview — parse + map + cap enforcement
 // ---------------------------------------------------------------------------
 
-/**
- * `detail` carries an IPYNB_REJECT_REASONS code on rejection. The
- * outer `reason` stays in `IMPORTER_REJECT_REASONS` (closed UI
- * surface). Mapping:
- *
- *   malformed-json       → outer 'malformed'
- *   invalid-shape        → outer 'malformed'
- *   wrong-version        → outer 'unsupported-feature'
- *   oversized            → outer 'unsupported-feature'
- *   too-many-cells       → outer 'unsupported-feature'
- */
+/** Carries an ipynb-specific `detail` while keeping outer `reason` closed. */
 function rejectWith(
   reason: 'malformed' | 'unsupported-feature',
   detail: IpynbRejectReason
@@ -481,15 +652,19 @@ function rejectWith(
   return { ok: false, reason, detail };
 }
 
-function previewIpynb(
-  source: string
+export function previewIpynbWithLanguage(
+  source: string,
+  fallbackLanguage?: NotebookCellLanguage
 ): ImporterPreviewOutcome<IpynbImporterPreview> {
   if (typeof source !== 'string' || source.trim().length === 0) {
     return { ok: false, reason: 'empty-input' };
   }
-  // Byte cap BEFORE parse so a giant blob can't OOM the renderer.
-  if (utf8ByteLength(source) > MAX_NOTEBOOK_BYTES) {
-    return rejectWith('unsupported-feature', 'oversized');
+  // UTF-8 byte length is always >= UTF-16 length; reject early to skip encoding huge blobs.
+  if (
+    source.length > MAX_IPYNB_SOURCE_BYTES ||
+    utf8ByteLength(source) > MAX_IPYNB_SOURCE_BYTES
+  ) {
+    return rejectWith('unsupported-feature', 'source-oversized');
   }
   let parsed: unknown;
   try {
@@ -517,32 +692,16 @@ function previewIpynb(
     return rejectWith('unsupported-feature', 'too-many-cells');
   }
 
-  // Resolve notebook-level language from `metadata.kernelspec.language`.
-  // Every imported code cell inherits this value; future round-trip
-  // metadata can add per-cell overrides when the export path exists.
-  const metadata =
-    root.metadata !== null && typeof root.metadata === 'object'
-      ? (root.metadata as Record<string, unknown>)
-      : {};
-  const kernelspec =
-    metadata.kernelspec !== null && typeof metadata.kernelspec === 'object'
-      ? (metadata.kernelspec as Record<string, unknown>)
-      : {};
+  const metadata = asRecord(root.metadata);
   const warningSink: ImporterLossyWarning[] = [];
-  const inferredLanguage = mapKernelLanguage(kernelspec.language);
-  let notebookLanguage: NotebookCellLanguage;
-  if (inferredLanguage === null) {
-    notebookLanguage = 'javascript';
-    if (kernelspec.language !== undefined && kernelspec.language !== null) {
-      addWarning(warningSink, 'ipynb-unknown-language');
-    }
-  } else {
-    notebookLanguage = inferredLanguage;
-  }
+  const resolvedLanguage = resolveNotebookLanguage(metadata);
+  const notebookLanguage: NotebookCellLanguage =
+    resolvedLanguage ?? fallbackLanguage ?? 'javascript';
 
   // Walk cells.
   const cells: NotebookCellV1[] = [];
   let droppedRawCount = 0;
+  let usedFallbackLanguage = false;
   const usedCellIds = new Set<string>();
   for (let idx = 0; idx < rawCells.length; idx += 1) {
     const rawCell = rawCells[idx];
@@ -567,6 +726,9 @@ function previewIpynb(
       continue;
     }
     if (cellType === 'code') {
+      if (resolvedLanguage === null && readLinguaCellLanguage(cell.metadata) === null) {
+        usedFallbackLanguage = true;
+      }
       cells.push(
         mapCodeCell(cell, {
           index: idx,
@@ -583,6 +745,10 @@ function previewIpynb(
       continue;
     }
     return rejectWith('malformed', 'invalid-shape');
+  }
+
+  if (usedFallbackLanguage && fallbackLanguage === undefined) {
+    warningSink.unshift('ipynb-unknown-language');
   }
 
   // Build a NotebookV1 that always passes `parseNotebook` on commit.
@@ -605,6 +771,12 @@ function previewIpynb(
     };
   }
 
+  // Enforce the stored NotebookV1 256 KiB cap AFTER stripping rich outputs and
+  // attachments so large notebooks whose code/text fits can still import.
+  if (serializeNotebook(notebook) === null) {
+    return rejectWith('unsupported-feature', 'oversized');
+  }
+
   // When the source mapped to zero usable cells the user still lands
   // on the seeded blank notebook (welcome + demo). Base the summary
   // chip, the snippet band, AND the dominant language on the cells the
@@ -625,9 +797,17 @@ function previewIpynb(
     cellCounts,
     dominantLanguage,
     title,
+    needsLanguageSelection: usedFallbackLanguage,
+    selectedLanguage: notebookLanguage,
     warnings: warningSink,
   };
   return { ok: true, preview, warnings: preview.warnings };
+}
+
+function previewIpynb(
+  source: string
+): ImporterPreviewOutcome<IpynbImporterPreview> {
+  return previewIpynbWithLanguage(source);
 }
 
 function deriveNotebookTitle(metadata: Record<string, unknown>): string {

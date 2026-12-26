@@ -208,6 +208,7 @@ export const NOTEBOOK_WARNING_KINDS_SET = new Set([
   'rich-output-dropped',
   'unknown-language',
   'execute-result-stripped',
+  'magic-command',
 ]);
 // Closed enum of recipe run statuses. Source
 // of truth lives in `src/shared/lessonRunner.ts`

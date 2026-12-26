@@ -7,15 +7,18 @@
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   ipynbImporterAdapter,
   mapWarningToTelemetryKind,
+  MAX_IPYNB_SOURCE_BYTES,
+  previewIpynbWithLanguage,
   type IpynbImporterPreview,
   type IpynbImporterResult,
 } from '../../../src/shared/importers/ipynbImporter';
 import {
   parseNotebook,
+  serializeNotebook,
   MAX_CELLS_PER_NOTEBOOK,
   MAX_NOTEBOOK_BYTES,
 } from '../../../src/shared/notebook';
@@ -73,6 +76,79 @@ describe('ipynbImporterAdapter.detect', () => {
     expect(
       ipynbImporterAdapter.detect(JSON.stringify({ hello: 'world' }))
     ).toBe(false);
+  });
+
+  it('rejects non-notebook JSON with a top-level cells key and no nbformat', () => {
+    expect(
+      ipynbImporterAdapter.detect('{"cells": [{"id": 1}]}')
+    ).toBe(false);
+  });
+
+  it('claims a >256 KiB notebook when metadata precedes nbformat and cells', () => {
+    const source = JSON.stringify({
+      metadata: { title: 'Big', notes: 'x'.repeat(300_000) },
+      nbformat: 4,
+      cells: [],
+    });
+    expect(ipynbImporterAdapter.detect(source)).toBe(true);
+  });
+
+  it('claims a >4 MiB notebook even when nbformat precedes >16 KiB of trailing metadata', () => {
+    const source = JSON.stringify({
+      cells: [
+        {
+          cell_type: 'code',
+          source: ['print(1)'],
+          outputs: [
+            {
+              output_type: 'display_data',
+              data: { 'image/png': 'A'.repeat(MAX_IPYNB_SOURCE_BYTES + 10_000) },
+            },
+          ],
+        },
+      ],
+      nbformat: 4,
+      nbformat_minor: 5,
+      metadata: { trailing: 'z'.repeat(24_000) },
+    });
+    expect(ipynbImporterAdapter.detect(source)).toBe(true);
+  });
+
+  it('rejects JSON with nested nbformat keys, escaped nbformat strings, or top-level string values', () => {
+    expect(
+      ipynbImporterAdapter.detect(
+        JSON.stringify({
+          info: { schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' },
+          extra: { nbformat: 4 },
+          item: [],
+        })
+      )
+    ).toBe(false);
+    expect(
+      ipynbImporterAdapter.detect(
+        JSON.stringify({
+          name: 'demo',
+          code: 'const s = "{\\"nbformat\\": 4}"; const b = "}";',
+        })
+      )
+    ).toBe(false);
+    expect(
+      ipynbImporterAdapter.detect(JSON.stringify({ key: 'nbformat', other: 1 }))
+    ).toBe(false);
+  });
+
+  it('claims a >256 KiB notebook when top-level nbformat appears at the very end after cells with braces and escapes', () => {
+    const source = JSON.stringify({
+      cells: [
+        {
+          cell_type: 'code',
+          source: ['const s = "\\"{}[]\\\\";\n', 'x'.repeat(300_000)],
+          outputs: [],
+        },
+      ],
+      nbformat: 4,
+    });
+    expect(ipynbImporterAdapter.detect(source)).toBe(true);
   });
 });
 
@@ -260,7 +336,7 @@ describe('ipynbImporterAdapter.preview — language inference', () => {
     expect(preview.warnings).toContain('ipynb-unknown-language');
   });
 
-  it('does NOT emit the unknown-language warning when kernelspec is absent', () => {
+  it('does NOT emit the unknown-language warning when kernelspec is absent and there are no code cells', () => {
     const outcome = ipynbImporterAdapter.preview(
       JSON.stringify({
         nbformat: 4,
@@ -273,6 +349,274 @@ describe('ipynbImporterAdapter.preview — language inference', () => {
     if (!outcome.ok) return;
     const preview = outcome.preview as IpynbImporterPreview;
     expect(preview.warnings).not.toContain('ipynb-unknown-language');
+    expect(preview.needsLanguageSelection).toBe(false);
+  });
+
+  it('does NOT emit unknown-language or request a picker for unsupported kernel with 0 code cells', () => {
+    const outcome = ipynbImporterAdapter.preview(
+      JSON.stringify({
+        nbformat: 4,
+        nbformat_minor: 5,
+        metadata: { kernelspec: { name: 'ir', language: 'R' } },
+        cells: [{ cell_type: 'markdown', source: ['# Notes only'] }],
+      })
+    );
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.preview.warnings).not.toContain('ipynb-unknown-language');
+    expect(outcome.preview.needsLanguageSelection).toBe(false);
+  });
+
+  it('resolves Google Colab notebooks via language_info.name and kernelspec.name without warning', () => {
+    const outcome = ipynbImporterAdapter.preview(
+      loadFixture('colab-python.ipynb')
+    );
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.preview.dominantLanguage).toBe('python');
+    expect(outcome.preview.selectedLanguage).toBe('python');
+    expect(outcome.preview.needsLanguageSelection).toBe(false);
+    expect(outcome.preview.warnings).not.toContain('ipynb-unknown-language');
+  });
+
+  it('resolves language_info.name and kernelspec.name aliases with proper precedence', () => {
+    const cases: Array<{ metadata: Record<string, unknown>; expected: string }> = [
+      { metadata: { language_info: { name: 'python' } }, expected: 'python' },
+      { metadata: { language_info: { name: 'python3.11' } }, expected: 'python' },
+      { metadata: { kernelspec: { name: 'python3' } }, expected: 'python' },
+      { metadata: { kernelspec: { name: 'lingua-python' } }, expected: 'python' },
+      { metadata: { kernelspec: { name: 'ipykernel' } }, expected: 'python' },
+      { metadata: { kernelspec: { name: 'pyodide' } }, expected: 'python' },
+      { metadata: { kernelspec: { name: 'tslab' } }, expected: 'typescript' },
+      { metadata: { kernelspec: { name: 'itypescript' } }, expected: 'typescript' },
+      { metadata: { kernelspec: { name: 'deno' } }, expected: 'typescript' },
+      { metadata: { kernelspec: { name: 'ijavascript' } }, expected: 'javascript' },
+      { metadata: { kernelspec: { name: 'javascript-node' } }, expected: 'javascript' },
+      { metadata: { kernelspec: { name: 'lingua-sql' } }, expected: 'sql' },
+      { metadata: { kernelspec: { language: 'Python 3' } }, expected: 'python' },
+      { metadata: { kernelspec: { language: 'IPython 3' } }, expected: 'python' },
+      { metadata: { kernelspec: { language: 'ipython3' } }, expected: 'python' },
+      { metadata: { kernelspec: { language: 'python 3.11' } }, expected: 'python' },
+      // Empty kernelspec.language falls through to language_info.name.
+      {
+        metadata: {
+          kernelspec: { language: '', name: 'ir' },
+          language_info: { name: 'python' },
+        },
+        expected: 'python',
+      },
+      // kernelspec.language takes precedence over language_info.name.
+      {
+        metadata: {
+          kernelspec: { language: 'typescript' },
+          language_info: { name: 'python' },
+        },
+        expected: 'typescript',
+      },
+    ];
+
+    for (const { metadata, expected } of cases) {
+      const outcome = ipynbImporterAdapter.preview(
+        JSON.stringify({
+          nbformat: 4,
+          metadata,
+          cells: [{ cell_type: 'code', source: ['x = 1'], outputs: [] }],
+        })
+      );
+      expect(outcome.ok).toBe(true);
+      if (!outcome.ok) continue;
+      expect(outcome.preview.dominantLanguage).toBe(expected);
+      expect(outcome.preview.selectedLanguage).toBe(expected);
+      expect(outcome.preview.needsLanguageSelection).toBe(false);
+      expect(outcome.preview.warnings).not.toContain('ipynb-unknown-language');
+    }
+  });
+
+  it('does NOT fall through to stale language_info or kernelspec.name when an explicit language is unsupported', () => {
+    const cases: Array<Record<string, unknown>> = [
+      { kernelspec: { name: 'python3', language: 'R' } },
+      { kernelspec: { name: 'ir', language: 'R' }, language_info: { name: 'python' } },
+      { kernelspec: { name: 'python3' }, language_info: { name: 'julia' } },
+    ];
+
+    for (const metadata of cases) {
+      const outcome = ipynbImporterAdapter.preview(
+        JSON.stringify({
+          nbformat: 4,
+          metadata,
+          cells: [{ cell_type: 'code', source: ['x <- 1'], outputs: [] }],
+        })
+      );
+      expect(outcome.ok).toBe(true);
+      if (!outcome.ok) continue;
+      expect(outcome.preview.needsLanguageSelection).toBe(true);
+      expect(outcome.preview.dominantLanguage).toBe('javascript');
+      expect(outcome.preview.warnings).toContain('ipynb-unknown-language');
+    }
+  });
+
+  it('flags no-kernelspec.ipynb with code cells for language selection and warns until overridden', () => {
+    const raw = loadFixture('no-kernelspec.ipynb');
+    const initial = ipynbImporterAdapter.preview(raw);
+    expect(initial.ok).toBe(true);
+    if (!initial.ok) return;
+    expect(initial.preview.dominantLanguage).toBe('javascript');
+    expect(initial.preview.selectedLanguage).toBe('javascript');
+    expect(initial.preview.needsLanguageSelection).toBe(true);
+    expect(initial.preview.warnings).toContain('ipynb-unknown-language');
+
+    const overridden = previewIpynbWithLanguage(raw, 'python');
+    expect(overridden.ok).toBe(true);
+    if (!overridden.ok) return;
+    expect(overridden.preview.dominantLanguage).toBe('python');
+    expect(overridden.preview.selectedLanguage).toBe('python');
+    expect(overridden.preview.needsLanguageSelection).toBe(true);
+    expect(overridden.preview.warnings).not.toContain('ipynb-unknown-language');
+    expect(overridden.preview.cellSnippets[0]?.language).toBe('python');
+  });
+
+  it('keeps per-cell metadata.lingua.language ahead of user-selected fallback language', () => {
+    const raw = JSON.stringify({
+      nbformat: 4,
+      metadata: {},
+      cells: [
+        { cell_type: 'code', source: ['SELECT 1;'], outputs: [], metadata: { lingua: { language: 'sql' } } },
+        { cell_type: 'code', source: ['!pip install numpy'], outputs: [] },
+      ],
+    });
+    const overridden = previewIpynbWithLanguage(raw, 'python');
+    expect(overridden.ok).toBe(true);
+    if (!overridden.ok) return;
+    const codeCells = overridden.preview.notebook.cells.filter((c) => c.kind === 'code');
+    expect(codeCells[0]?.kind === 'code' ? codeCells[0].language : null).toBe('sql');
+    expect(codeCells[1]?.kind === 'code' ? codeCells[1].language : null).toBe('python');
+    expect(overridden.preview.warnings).toContain('ipynb-magic-command');
+  });
+
+  it('imports a 1 MiB image/png notebook and markdown attachments cleanly after stripping', () => {
+    const source = JSON.stringify({
+      nbformat: 4,
+      nbformat_minor: 5,
+      metadata: {
+        title: 'Embedded Plots',
+        kernelspec: { name: 'python3', display_name: 'Python 3' },
+        language_info: { name: 'python' },
+      },
+      cells: [
+        {
+          cell_type: 'markdown',
+          source: ['# Plot\n![chart](attachment:chart.png)'],
+          attachments: {
+            'chart.png': { 'image/png': 'B'.repeat(200_000) },
+          },
+        },
+        {
+          cell_type: 'code',
+          source: ['print("ok")'],
+          outputs: [
+            {
+              output_type: 'display_data',
+              data: {
+                'image/png': 'A'.repeat(1_050_000),
+                'text/plain': ['<Figure>'],
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(ipynbImporterAdapter.detect(source)).toBe(true);
+    const outcome = ipynbImporterAdapter.preview(source);
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.preview.warnings).toContain('ipynb-rich-output-dropped');
+    expect(serializeNotebook(outcome.preview.notebook)).not.toBeNull();
+    expect(parseNotebook(outcome.preview.notebook).ok).toBe(true);
+  });
+
+  it('warns for markdown attachments even when no code outputs are present', () => {
+    const source = JSON.stringify({
+      nbformat: 4,
+      metadata: {},
+      cells: [
+        {
+          cell_type: 'markdown',
+          source: ['# Image'],
+          attachments: { 'fig.png': { 'image/png': 'AAAA' } },
+        },
+      ],
+    });
+    const outcome = ipynbImporterAdapter.preview(source);
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.preview.warnings).toContain('ipynb-rich-output-dropped');
+  });
+
+  it('detects unsupported Jupyter magics in Python cells without false positives', () => {
+    const positiveCases = [
+      '!pip install numpy',
+      '!!ls -la',
+      '%matplotlib inline',
+      '%%bash\necho hi',
+      'files = !ls',
+      't = %timeit -o f()',
+      '# """\n!pip install pandas',
+      'sep = \'"""\'\n%matplotlib inline',
+      'doc = """line\\\\"""\n!ls',
+    ];
+    for (const code of positiveCases) {
+      const outcome = ipynbImporterAdapter.preview(
+        JSON.stringify({
+          nbformat: 4,
+          metadata: { kernelspec: { language: 'python' } },
+          cells: [{ cell_type: 'code', source: [code], outputs: [] }],
+        })
+      );
+      expect(outcome.ok, `expected ok for ${code}`).toBe(true);
+      if (!outcome.ok) continue;
+      expect(outcome.preview.warnings, `expected magic warning for: ${code}`).toContain(
+        'ipynb-magic-command'
+      );
+    }
+
+    const negativePythonCases = [
+      '# !pip install numpy',
+      '"""\n%matplotlib inline\n!ls\n"""',
+      "'''\n%%bash\n'''",
+      'if x\n!= 0:',
+      '  % name',
+      'x = a % b',
+      'x != y',
+      'doc = """not closed \\"""\n!pip install x\n"""',
+    ];
+    for (const code of negativePythonCases) {
+      const outcome = ipynbImporterAdapter.preview(
+        JSON.stringify({
+          nbformat: 4,
+          metadata: { kernelspec: { language: 'python' } },
+          cells: [{ cell_type: 'code', source: [code], outputs: [] }],
+        })
+      );
+      expect(outcome.ok, `expected ok for ${code}`).toBe(true);
+      if (!outcome.ok) continue;
+      expect(outcome.preview.warnings, `unexpected magic warning for: ${code}`).not.toContain(
+        'ipynb-magic-command'
+      );
+    }
+
+    // Never warn on JS/TS/SQL where `!flag` is standard syntax.
+    const jsOutcome = ipynbImporterAdapter.preview(
+      JSON.stringify({
+        nbformat: 4,
+        metadata: { kernelspec: { language: 'javascript' } },
+        cells: [{ cell_type: 'code', source: ['!ready && init()'], outputs: [] }],
+      })
+    );
+    expect(jsOutcome.ok).toBe(true);
+    if (jsOutcome.ok) {
+      expect(jsOutcome.preview.warnings).not.toContain('ipynb-magic-command');
+    }
   });
 
   it('keeps the summary chip consistent with the seeded notebook for an empty .ipynb', () => {
@@ -324,33 +668,110 @@ describe('ipynbImporterAdapter.preview — reject paths', () => {
     expect(outcome).toEqual({ ok: false, reason: 'empty-input' });
   });
 
-  it('oversized when source exceeds MAX_NOTEBOOK_BYTES', () => {
-    const huge = 'x'.repeat(MAX_NOTEBOOK_BYTES + 1);
+  it('source-oversized when raw source exceeds MAX_IPYNB_SOURCE_BYTES, but accepts exact boundary', () => {
+    const huge = 'x'.repeat(MAX_IPYNB_SOURCE_BYTES + 1);
     const outcome = ipynbImporterAdapter.preview(huge);
     expect(outcome.ok).toBe(false);
-    if (outcome.ok) return;
-    expect(outcome.reason).toBe('unsupported-feature');
-    expect(outcome.detail).toBe('oversized');
+    if (!outcome.ok) {
+      expect(outcome.reason).toBe('unsupported-feature');
+      expect(outcome.detail).toBe('source-oversized');
+    }
+
+    const prefix = '{"nbformat":4,"metadata":{"pad":"';
+    const suffix = '"},"cells":[]}';
+    const exact = `${prefix}${'a'.repeat(MAX_IPYNB_SOURCE_BYTES - prefix.length - suffix.length)}${suffix}`;
+    expect(exact.length).toBe(MAX_IPYNB_SOURCE_BYTES);
+    const boundaryOutcome = ipynbImporterAdapter.preview(exact);
+    expect(boundaryOutcome.ok).toBe(true);
   });
 
-  it('oversized when UTF-8 bytes exceed MAX_NOTEBOOK_BYTES', () => {
-    const hugeTitle = 'é'.repeat(Math.ceil(MAX_NOTEBOOK_BYTES / 2));
+  it('short-circuits source.length > MAX_IPYNB_SOURCE_BYTES without invoking TextEncoder.prototype.encode', () => {
+    const encodeSpy = vi.spyOn(TextEncoder.prototype, 'encode');
+    try {
+      const outcome = previewIpynbWithLanguage('a'.repeat(MAX_IPYNB_SOURCE_BYTES + 1));
+      expect(outcome).toEqual({
+        ok: false,
+        reason: 'unsupported-feature',
+        detail: 'source-oversized',
+      });
+      expect(encodeSpy).not.toHaveBeenCalled();
+    } finally {
+      encodeSpy.mockRestore();
+    }
+  });
+
+  it('source-oversized when raw UTF-8 bytes exceed MAX_IPYNB_SOURCE_BYTES', () => {
+    const hugePad = 'é'.repeat(Math.ceil(MAX_IPYNB_SOURCE_BYTES / 2));
     const source = JSON.stringify({
       nbformat: 4,
-      metadata: { title: hugeTitle },
+      metadata: { pad: hugePad },
       cells: [],
     });
 
-    expect(source.length).toBeLessThan(MAX_NOTEBOOK_BYTES);
+    expect(source.length).toBeLessThan(MAX_IPYNB_SOURCE_BYTES);
     expect(new TextEncoder().encode(source).length).toBeGreaterThan(
-      MAX_NOTEBOOK_BYTES
+      MAX_IPYNB_SOURCE_BYTES
     );
 
     const outcome = ipynbImporterAdapter.preview(source);
     expect(outcome.ok).toBe(false);
     if (outcome.ok) return;
     expect(outcome.reason).toBe('unsupported-feature');
-    expect(outcome.detail).toBe('oversized');
+    expect(outcome.detail).toBe('source-oversized');
+  });
+
+  it('oversized when post-strip NotebookV1 exceeds MAX_NOTEBOOK_BYTES (ASCII, UTF-8, and stream outputs)', () => {
+    // 1. ASCII code cells > 256 KiB total while raw file < 4 MiB.
+    const asciiCells = Array.from({ length: 10 }, () => ({
+      cell_type: 'code',
+      source: ['a'.repeat(30_000)],
+      outputs: [],
+    }));
+    const asciiOutcome = ipynbImporterAdapter.preview(
+      JSON.stringify({ nbformat: 4, metadata: { kernelspec: { language: 'python' } }, cells: asciiCells })
+    );
+    expect(asciiOutcome.ok).toBe(false);
+    if (!asciiOutcome.ok) {
+      expect(asciiOutcome.reason).toBe('unsupported-feature');
+      expect(asciiOutcome.detail).toBe('oversized');
+    }
+
+    // 2. Multi-byte UTF-8 code cells > 256 KiB bytes with < 256 KiB chars.
+    const utf8Cells = Array.from({ length: 10 }, () => ({
+      cell_type: 'code',
+      source: ['é'.repeat(15_000)],
+      outputs: [],
+    }));
+    const utf8Raw = JSON.stringify({
+      nbformat: 4,
+      metadata: { kernelspec: { language: 'python' } },
+      cells: utf8Cells,
+    });
+    expect(utf8Raw.length).toBeLessThan(MAX_NOTEBOOK_BYTES);
+    const utf8Outcome = ipynbImporterAdapter.preview(utf8Raw);
+    expect(utf8Outcome.ok).toBe(false);
+    if (!utf8Outcome.ok) {
+      expect(utf8Outcome.reason).toBe('unsupported-feature');
+      expect(utf8Outcome.detail).toBe('oversized');
+    }
+
+    // 3. Long preserved stream text outputs pushing NotebookV1 > 256 KiB.
+    const streamCells = Array.from({ length: 10 }, () => ({
+      cell_type: 'code',
+      source: ['print(1)'],
+      outputs: [
+        { output_type: 'stream', name: 'stdout', text: 'o'.repeat(16_000) },
+        { output_type: 'stream', name: 'stdout', text: 'p'.repeat(16_000) },
+      ],
+    }));
+    const streamOutcome = ipynbImporterAdapter.preview(
+      JSON.stringify({ nbformat: 4, metadata: { kernelspec: { language: 'python' } }, cells: streamCells })
+    );
+    expect(streamOutcome.ok).toBe(false);
+    if (!streamOutcome.ok) {
+      expect(streamOutcome.reason).toBe('unsupported-feature');
+      expect(streamOutcome.detail).toBe('oversized');
+    }
   });
 
   it('malformed when the JSON does not parse', () => {
@@ -448,6 +869,9 @@ describe('mapWarningToTelemetryKind', () => {
     );
     expect(mapWarningToTelemetryKind('ipynb-execute-result-stripped')).toBe(
       'execute-result-stripped'
+    );
+    expect(mapWarningToTelemetryKind('ipynb-magic-command')).toBe(
+      'magic-command'
     );
   });
 

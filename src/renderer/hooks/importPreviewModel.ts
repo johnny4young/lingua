@@ -2,7 +2,10 @@ import type {
   CurlImporterPreview,
   CurlImporterResult,
 } from '../../shared/importers/curlImporter';
-import type { IpynbImporterPreview } from '../../shared/importers/ipynbImporter';
+import {
+  previewIpynbWithLanguage,
+  type IpynbImporterPreview,
+} from '../../shared/importers/ipynbImporter';
 import type { LinguanbImporterPreview } from '../../shared/importers/linguanbImporter';
 import type {
   PlaygroundSourcePreview,
@@ -78,6 +81,7 @@ export interface UseImportPreviewResult {
   ) => Promise<'cancelled' | 'previewed' | 'rejected'>;
   cancelPlaygroundUrl: () => void;
   setVariableSource: (slot: VariableSourceSlot, raw: string) => void;
+  setNotebookLanguage: (language: NotebookCellLanguage) => void;
   confirm: () => Promise<ConfirmResult | null>;
   reset: () => void;
   trackCancelled: () => void;
@@ -175,6 +179,28 @@ export function withImportVariableSource(
     preview: outcome.preview as AnyImporterPreview,
     variableSources,
     variableStatus,
+  };
+}
+
+/** Re-preview an `.ipynb` notebook with a user-selected code cell language. */
+export function withIpynbLanguage(
+  state: ImportPreviewState,
+  language: NotebookCellLanguage
+): ImportPreviewState {
+  if (
+    state.phase !== 'previewed' ||
+    state.importerId !== 'ipynb-notebook' ||
+    state.source === undefined
+  ) {
+    return state;
+  }
+
+  const outcome = previewIpynbWithLanguage(state.source, language);
+  if (!outcome.ok) return state;
+
+  return {
+    ...state,
+    preview: outcome.preview,
   };
 }
 

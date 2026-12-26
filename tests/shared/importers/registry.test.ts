@@ -108,4 +108,66 @@ describe('detectImporter', () => {
   it('returns null when nothing claims the input', () => {
     expect(detectImporter('GET / HTTP/1.1')).toBeNull();
   });
+
+  it('routes a large (>256 KiB) Postman collection to postman-collection', () => {
+    const largePostman = JSON.stringify({
+      info: {
+        name: 'Big Collection',
+        schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json',
+      },
+      item: [
+        {
+          name: 'Ping',
+          request: {
+            method: 'POST',
+            url: 'https://x.dev',
+            body: { mode: 'raw', raw: JSON.stringify({ cells: [], pad: 'd'.repeat(300_000) }) },
+          },
+        },
+      ],
+    });
+    expect(detectImporter(largePostman)).toBe('postman-collection');
+  });
+
+  it('routes a 1 MiB .ipynb with metadata first to ipynb-notebook', () => {
+    const largeIpynb = JSON.stringify({
+      metadata: { notes: 'm'.repeat(300_000) },
+      nbformat: 4,
+      cells: [
+        {
+          cell_type: 'code',
+          source: ['print(1)'],
+          outputs: [
+            { output_type: 'display_data', data: { 'image/png': 'A'.repeat(800_000) } },
+          ],
+        },
+      ],
+    });
+    expect(detectImporter(largeIpynb)).toBe('ipynb-notebook');
+  });
+
+  it('routes Postman and Val Town JSON with nested nbformat keys to their own importers', () => {
+    const postmanWithNestedNbformat = JSON.stringify({
+      info: {
+        name: 'API Collection',
+        schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json',
+      },
+      extra: { nbformat: 4 },
+      item: [{ name: 'Ping', request: { method: 'GET', url: 'https://x.dev' } }],
+    });
+    expect(detectImporter(postmanWithNestedNbformat)).toBe('postman-collection');
+
+    const valTownWithNestedNbformat = JSON.stringify({
+      format: 'vt-export',
+      name: 'demo',
+      files: [
+        {
+          path: 'index.ts',
+          content: 'export default function() { return {"nbformat": 4}; }',
+        },
+      ],
+      extra: { nbformat: 4 },
+    });
+    expect(detectImporter(valTownWithNestedNbformat)).toBe('val-town');
+  });
 });

@@ -47,9 +47,16 @@ import {
   type PostmanVariableSourceStatus,
 } from '../../../shared/importers/postmanImporter';
 import type { ImportFlowId } from '../../../shared/importers/types';
+import {
+  NOTEBOOK_CELL_LANGUAGES,
+  type NotebookCellLanguage,
+} from '../../../shared/notebook';
+import { takePendingImportSource } from '../../clipboard/pendingImportSource';
 import { useImportPreview } from '../../hooks/useImportPreview';
+import { subscribeCommand } from '../../stores/commandBus';
 import { useUIStore } from '../../stores/uiStore';
 import { cn } from '../../utils/cn';
+import { languageLabel } from '../../utils/languageMeta';
 import { ModalShell } from '../ui/ModalShell';
 import { ImportPreviewBody } from './ImportPreviewBody';
 import { PlaygroundUrlImportForm } from './PlaygroundUrlImportForm';
@@ -93,6 +100,7 @@ export function ImportPreviewOverlay({ onClose }: ImportPreviewOverlayProps) {
     previewPlaygroundUrl,
     cancelPlaygroundUrl,
     setVariableSource,
+    setNotebookLanguage,
     confirm,
     reset,
     trackCancelled,
@@ -109,9 +117,36 @@ export function ImportPreviewOverlay({ onClose }: ImportPreviewOverlayProps) {
   // Reset hook state on unmount so a re-open starts clean.
   useEffect(() => {
     return () => {
+      takePendingImportSource();
       reset();
     };
   }, [reset]);
+
+  // Consume a one-shot notebook seed handed off by universal window drop.
+  // Declared after the unmount reset effect so StrictMode's remount replays
+  // the stashed seed from `seedRef`.
+  const seedRef = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (seedRef.current === undefined) {
+      seedRef.current = takePendingImportSource()?.text ?? null;
+    }
+    if (seedRef.current !== null) {
+      setPasteValue(seedRef.current);
+      setPlaygroundUrl('');
+      previewSource(seedRef.current);
+    }
+  }, [previewSource]);
+
+  useEffect(() => {
+    return subscribeCommand('overlay.openImport', () => {
+      const next = takePendingImportSource();
+      if (!next) return;
+      seedRef.current = next.text;
+      setPasteValue(next.text);
+      setPlaygroundUrl('');
+      previewSource(next.text);
+    });
+  }, [previewSource]);
 
   // Escape is owned by `<ModalShell>` now — it routes Escape (and
   // scrim-click and the header `x`) through the `onClose` we pass it
@@ -119,6 +154,8 @@ export function ImportPreviewOverlay({ onClose }: ImportPreviewOverlayProps) {
   // listener here, otherwise the cancel telemetry would double-fire.
 
   const handleClose = useCallback(() => {
+    seedRef.current = null;
+    takePendingImportSource();
     trackCancelled();
     closeRef.current();
   }, [trackCancelled]);
@@ -563,6 +600,36 @@ export function ImportPreviewOverlay({ onClose }: ImportPreviewOverlayProps) {
           ) : previewed ? (
             <div className="grid gap-2">
               <ImportPreviewBody preview={previewed} />
+              {importerId === 'ipynb-notebook' &&
+              previewed.kind === 'ipynb-notebook' &&
+              previewed.needsLanguageSelection ? (
+                <section
+                  data-testid="import-preview-notebook-language-picker"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border-subtle bg-bg-inset p-3"
+                >
+                  <label
+                    htmlFor="import-preview-notebook-language-select"
+                    className="text-body-sm font-medium text-fg-base"
+                  >
+                    {t('importPreview.notebook.languagePickerLabel')}
+                  </label>
+                  <select
+                    id="import-preview-notebook-language-select"
+                    data-testid="import-preview-notebook-language-select"
+                    value={previewed.selectedLanguage}
+                    onChange={(event) =>
+                      setNotebookLanguage(event.target.value as NotebookCellLanguage)
+                    }
+                    className="rounded-md border border-border-default bg-bg-panel px-2.5 py-1.5 text-body-sm text-fg-base outline-none focus:border-border-strong"
+                  >
+                    {NOTEBOOK_CELL_LANGUAGES.map((lang) => (
+                      <option key={lang} value={lang}>
+                        {languageLabel(lang)}
+                      </option>
+                    ))}
+                  </select>
+                </section>
+              ) : null}
               {importerId === 'postman-collection' &&
               previewed.kind === 'http-collection' ? (
                 <PostmanVariablesSection

@@ -5,6 +5,7 @@ import {
   firstNotebookCodeLanguage,
   previewImportSource,
   withImportVariableSource,
+  withIpynbLanguage,
 } from '@/hooks/importPreviewModel';
 
 describe('importPreviewModel', () => {
@@ -82,6 +83,36 @@ describe('importPreviewModel', () => {
   it('keeps non-Postman states unchanged when variable sources change', () => {
     const curl = previewImportSource('curl https://example.com');
     expect(withImportVariableSource(curl, 'globals', '{}')).toBe(curl);
+  });
+
+  it('re-previews an .ipynb notebook with a user-selected language and no-ops otherwise', () => {
+    const noKernel = previewImportSource(
+      JSON.stringify({
+        nbformat: 4,
+        metadata: {},
+        cells: [{ cell_type: 'code', source: ['print(1)'], outputs: [] }],
+      })
+    );
+    expect(noKernel.phase).toBe('previewed');
+    const asPython = withIpynbLanguage(noKernel, 'python');
+    expect(asPython.preview?.kind).toBe('ipynb-notebook');
+    if (asPython.preview?.kind === 'ipynb-notebook') {
+      expect(asPython.preview.dominantLanguage).toBe('python');
+      expect(asPython.preview.selectedLanguage).toBe('python');
+      expect(asPython.preview.needsLanguageSelection).toBe(true);
+      expect(asPython.preview.warnings).not.toContain('ipynb-unknown-language');
+    }
+
+    const asSql = withIpynbLanguage(asPython, 'sql');
+    if (asSql.preview?.kind === 'ipynb-notebook') {
+      expect(asSql.preview.dominantLanguage).toBe('sql');
+      expect(asSql.preview.selectedLanguage).toBe('sql');
+    }
+
+    const curl = previewImportSource('curl https://example.com');
+    expect(withIpynbLanguage(curl, 'python')).toBe(curl);
+    const invalidSource = { ...noKernel, source: '{not valid json' };
+    expect(withIpynbLanguage(invalidSource, 'python')).toBe(invalidSource);
   });
 
   it('derives request names and the first notebook code language', () => {

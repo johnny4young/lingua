@@ -18,8 +18,14 @@ import { createDefaultTab, useEditorStore } from '../stores/editorStore';
 import { useWorkspaceSqlStore } from '../stores/workspaceSqlStore';
 import { useWorkspaceToolStore } from '../stores/workspaceToolStore';
 import { setPendingCapsuleImportSource } from '../clipboard/pendingCapsuleImport';
+import { setPendingImportSource } from '../clipboard/pendingImportSource';
 import { emitCommand } from '../stores/commandBus';
-import { pushErrorNotice, pushInfoNotice, pushSuccessNotice } from '../utils/statusNotice';
+import {
+  pushErrorNotice,
+  pushInfoNotice,
+  pushSuccessNotice,
+  pushWarningNotice,
+} from '../utils/statusNotice';
 
 export interface UniversalDropOutcome {
   readonly handled: boolean;
@@ -32,10 +38,9 @@ function stripExtension(name: string): string {
   return dot > 0 ? name.slice(0, dot) : name;
 }
 
-type DropImporterId = Extract<ImportFlowId, 'ipynb-notebook' | 'linguanb-notebook' | 'postman-collection'>;
+type DropImporterId = Extract<ImportFlowId, 'linguanb-notebook' | 'postman-collection'>;
 
 const DROP_IMPORTERS = {
-  'ipynb-notebook': ipynbImporterAdapter,
   'linguanb-notebook': linguanbImporterAdapter,
   'postman-collection': postmanImporterAdapter,
 } as const;
@@ -51,6 +56,66 @@ function confirmDroppedImport(importerId: DropImporterId, text: string) {
     sourceBytes: utf8ByteLength(text),
   };
   return confirmImportPreview(state).result;
+}
+
+interface UniversalDropBatchState {
+  handedOffImportFilename: string | null;
+}
+
+/**
+ * Preview and route a dropped `.ipynb` (or `.json` classified as `.ipynb`):
+ * - oversized notebooks report their exact cap instead of a generic parse error;
+ * - notebooks without resolvable language metadata open in Import Preview so
+ *   the user can pick a code cell language before committing;
+ * - resolved notebooks confirm directly and surface any Python magic warning.
+ */
+function handleDroppedIpynb(
+  name: string,
+  text: string,
+  batchState?: UniversalDropBatchState
+): UniversalDropOutcome | null {
+  const previewResult = ipynbImporterAdapter.preview(text);
+  if (!previewResult.ok) {
+    if (previewResult.detail === 'source-oversized' || previewResult.detail === 'oversized') {
+      pushErrorNotice(
+        previewResult.detail === 'source-oversized'
+          ? 'importPreview.reject.ipynb.source-oversized'
+          : 'importPreview.reject.ipynb.oversized'
+      );
+      return { handled: false, reason: 'too-large' };
+    }
+    return null;
+  }
+
+  if (previewResult.preview.needsLanguageSelection) {
+    if (batchState?.handedOffImportFilename) {
+      pushInfoNotice('importPreview.notice.multipleFilesIgnored', {
+        values: { filename: batchState.handedOffImportFilename },
+      });
+      return { handled: false };
+    }
+    if (batchState) {
+      batchState.handedOffImportFilename = name;
+    }
+    setPendingImportSource(text, name);
+    emitCommand('overlay.openImport');
+    return { handled: true, target: 'notebook' };
+  }
+
+  const state: ImportPreviewState = {
+    phase: 'previewed',
+    importerId: 'ipynb-notebook',
+    preview: previewResult.preview,
+    sourceBytes: utf8ByteLength(text),
+  };
+  if (!confirmImportPreview(state).result) return null;
+
+  if (previewResult.preview.warnings.includes('ipynb-magic-command')) {
+    pushWarningNotice('importPreview.warning.lossy.ipynb-magic-command');
+  } else {
+    pushSuccessNotice('universalDrop.openedNotebook', { values: { name } });
+  }
+  return { handled: true, target: 'notebook' };
 }
 
 function importHarFromText(text: string): { count: number; truncatedCount: number } {
@@ -82,6 +147,13 @@ function notifyParseError(name: string): UniversalDropOutcome {
  * Loaded lazily on drop so parsers and workspace stores stay out of boot chunks.
  */
 export async function handleUniversalFileDrop(file: File): Promise<UniversalDropOutcome> {
+  return handleSingleUniversalFileDrop(file);
+}
+
+async function handleSingleUniversalFileDrop(
+  file: File,
+  batchState?: UniversalDropBatchState
+): Promise<UniversalDropOutcome> {
   const kind = classifyDroppedFileName(file.name);
   if (!kind) {
     pushInfoNotice('universalDrop.unsupported', { values: { name: file.name } });
@@ -125,9 +197,12 @@ export async function handleUniversalFileDrop(file: File): Promise<UniversalDrop
     return { handled: true, target: 'http' };
   }
 
-  if (kind === 'ipynb' || kind === 'linguanb') {
-    const importerId = kind === 'ipynb' ? 'ipynb-notebook' : 'linguanb-notebook';
-    if (!confirmDroppedImport(importerId, text)) return notifyParseError(file.name);
+  if (kind === 'ipynb') {
+    return handleDroppedIpynb(file.name, text, batchState) ?? notifyParseError(file.name);
+  }
+
+  if (kind === 'linguanb') {
+    if (!confirmDroppedImport('linguanb-notebook', text)) return notifyParseError(file.name);
     pushSuccessNotice('universalDrop.openedNotebook', { values: { name: file.name } });
     return { handled: true, target: 'notebook' };
   }
@@ -159,9 +234,9 @@ export async function handleUniversalFileDrop(file: File): Promise<UniversalDrop
     pushSuccessNotice('universalDrop.openedNotebook', { values: { name: file.name } });
     return { handled: true, target: 'notebook' };
   }
-  if (subtype === 'ipynb' && confirmDroppedImport('ipynb-notebook', text)) {
-    pushSuccessNotice('universalDrop.openedNotebook', { values: { name: file.name } });
-    return { handled: true, target: 'notebook' };
+  if (subtype === 'ipynb') {
+    const outcome = handleDroppedIpynb(file.name, text, batchState);
+    if (outcome) return outcome;
   }
 
   // Re-serialized from the parsed value so the tab holds a data literal, never file text.
@@ -188,6 +263,7 @@ export async function handleUniversalFileDropBatch(
 
   const outcomes: UniversalDropOutcome[] = [];
   const sqlDataBatch: File[] = [];
+  const batchState: UniversalDropBatchState = { handedOffImportFilename: null };
 
   for (const file of files) {
     try {
@@ -202,7 +278,7 @@ export async function handleUniversalFileDropBatch(
           outcomes.push({ handled: true, target: 'sql-data' });
         }
       } else {
-        outcomes.push(await handleUniversalFileDrop(file));
+        outcomes.push(await handleSingleUniversalFileDrop(file, batchState));
       }
     } catch {
       outcomes.push(notifyParseError(file.name));
