@@ -68,6 +68,8 @@ export const CRON_PHRASE_NOTE_TEXT: Readonly<Record<string, string>> = {
     'A step of {{step}} does not fit this cron field (maximum {{max}}). Express it with the next larger unit.',
   'utilities.tool.cron.phrase.unsupported.conflictingIntervals':
     'The phrase asks for two competing cadences at once. Keep one interval per expression.',
+  'utilities.tool.cron.phrase.unsupported.conflictingSchedule':
+    'A single expression here cannot combine these times, windows, or dates (including windows that cross midnight). Split it into separate expressions or adjust the constraints.',
 };
 
 /** Render a note to plain English, interpolating its values. */
