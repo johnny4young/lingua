@@ -106,6 +106,8 @@ describe('readEndpoint URL validation', () => {
 
   beforeEach(async () => {
     useSettingsStore.setState(initialSettings, true);
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_DISABLED', undefined);
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_URL', undefined);
     fetchSpy = vi
       .spyOn(globalThis, 'fetch')
       .mockResolvedValue(new Response(null, { status: 204 }));

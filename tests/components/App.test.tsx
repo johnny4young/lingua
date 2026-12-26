@@ -283,6 +283,8 @@ describe('App', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.unstubAllEnvs();
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_DISABLED', undefined);
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_URL', undefined);
     _resetEndpointCacheForTesting();
     _resetCrashFingerprintsForTests();
     beforeCloseHandler = undefined;

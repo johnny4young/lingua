@@ -12,6 +12,7 @@ describe('PrivacySection', () => {
   beforeEach(async () => {
     useSettingsStore.setState(initial, true);
     await initI18n('en');
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_DISABLED', undefined);
     vi.stubEnv('VITE_LINGUA_TELEMETRY_URL', 'https://updates.linguacode.dev/telemetry');
     telemetryPolicy._resetEndpointCacheForTesting();
   });
