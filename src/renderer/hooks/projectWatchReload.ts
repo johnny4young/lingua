@@ -71,6 +71,11 @@ export function clearReloadBatchState(batch: ReloadBatchState): void {
   batch.pendingTabIds.clear();
 }
 
+function findMatchingTab(tabId: string, rootId?: string, relativePath?: string): FileTab | null {
+  const tab = useEditorStore.getState().tabs.find(candidate => candidate.id === tabId);
+  return tab && tab.rootId === rootId && tab.relativePath === relativePath ? tab : null;
+}
+
 async function readReloadCandidate(
   tabId: string,
   forReload: boolean
@@ -78,24 +83,15 @@ async function readReloadCandidate(
   const tab = useEditorStore.getState().tabs.find(candidate => candidate.id === tabId);
   if (!tab || !tab.rootId || !tab.relativePath) return null;
 
-  let rawDiskContent: string | null;
-  let lossyUtf8Count: number;
-  let computeHash: () => Promise<string>;
-  try {
-    const snapshot = await readDiskTextSnapshot(
-      asRootId(tab.rootId),
-      asRelativePath(tab.relativePath)
-    );
-    rawDiskContent = typeof snapshot.content === 'string' ? snapshot.content : null;
-    lossyUtf8Count = snapshot.lossyUtf8Count;
-    computeHash = snapshot.computeHash;
-  } catch {
-    return null;
-  }
-  const latestTab = useEditorStore.getState().tabs.find(candidate => candidate.id === tabId);
-  if (!latestTab || latestTab.rootId !== tab.rootId || latestTab.relativePath !== tab.relativePath)
-    return null;
-  if (rawDiskContent === null) return null;
+  const snapshot = await readDiskTextSnapshot(
+    asRootId(tab.rootId),
+    asRelativePath(tab.relativePath)
+  ).catch(() => null);
+  if (!snapshot || typeof snapshot.content !== 'string') return null;
+  const { content: rawDiskContent, lossyUtf8Count, computeHash } = snapshot;
+
+  let latestTab = findMatchingTab(tabId, tab.rootId, tab.relativePath);
+  if (!latestTab) return null;
   if (latestTab.kind === 'notebook') {
     if (lossyUtf8Count > 0) {
       if (forReload) {
@@ -108,18 +104,20 @@ async function readReloadCandidate(
     const { readNotebookReloadCandidate } = await import('./notebookDocumentExternalReload');
     return readNotebookReloadCandidate(tab, latestTab, rawDiskContent);
   }
-  const contentChanged = rawDiskContent !== latestTab.content;
-  const lossyChanged = lossyUtf8Count !== (latestTab.lossyUtf8Count ?? 0);
   const needsHash =
-    forReload || (!contentChanged && !lossyChanged && typeof latestTab.diskHash === 'string');
+    forReload ||
+    (rawDiskContent === latestTab.content &&
+      lossyUtf8Count === (latestTab.lossyUtf8Count ?? 0) &&
+      typeof latestTab.diskHash === 'string');
   let diskHash: string | undefined;
   if (needsHash) {
-    try {
-      diskHash = await computeHash();
-    } catch {
-      return null;
-    }
+    diskHash = await computeHash().catch(() => undefined);
+    if (diskHash === undefined) return null;
+    latestTab = findMatchingTab(tabId, tab.rootId, tab.relativePath);
+    if (!latestTab || latestTab.kind === 'notebook') return null;
   }
+  const contentChanged = rawDiskContent !== latestTab.content;
+  const lossyChanged = lossyUtf8Count !== (latestTab.lossyUtf8Count ?? 0);
   const hashChanged =
     typeof latestTab.diskHash === 'string' &&
     diskHash !== undefined &&
@@ -132,6 +130,8 @@ async function readReloadCandidate(
     diskHash,
     lossyUtf8Count,
     isDirty: latestTab.isDirty,
+    rootId: latestTab.rootId,
+    relativePath: latestTab.relativePath,
   };
 }
 
@@ -145,12 +145,13 @@ async function applyReloadCandidate(
   candidate: ReloadCandidate,
   alreadyConfirmed = false
 ): Promise<boolean> {
-  const tab = useEditorStore.getState().tabs.find(t => t.id === candidate.tabId);
+  const tab = findMatchingTab(candidate.tabId, candidate.rootId, candidate.relativePath);
   if (!tab) return false;
   if (tab.kind === 'notebook') {
     const { applyNotebookReloadCandidate } = await import('./notebookDocumentExternalReload');
     return applyNotebookReloadCandidate(tab, candidate, confirmDirtyReload, alreadyConfirmed);
   }
+  if (!alreadyConfirmed && tab.isDirty && !confirmDirtyReload()) return false;
   useEditorStore
     .getState()
     .setTabContentFromDisk(

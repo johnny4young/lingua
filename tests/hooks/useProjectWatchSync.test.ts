@@ -73,6 +73,7 @@ function primeProjectAndTab(opts: {
   content: string;
   isDirty?: boolean;
   rootId?: string;
+  diskHash?: string;
 }): string {
   const tabId = `tab-${opts.name}`;
   useProjectStore.setState((state) => ({
@@ -97,6 +98,7 @@ function primeProjectAndTab(opts: {
         rootId: opts.rootId ?? ROOT_ID,
         relativePath: opts.relativePath,
         filePath: `/tmp/repo/${opts.relativePath}`,
+        diskHash: opts.diskHash,
         executionState: 'idle' as const,
         parseError: null,
       } as unknown as (typeof state.tabs)[number],
@@ -485,5 +487,224 @@ describe('useProjectWatchSync — reload-from-disk notice ', () => {
     } finally {
       digestSpy.mockRestore();
     }
+  });
+
+  it('prompts before reloading when the tab becomes dirty while computeHash is in flight', async () => {
+    const origDigest = globalThis.crypto.subtle.digest.bind(globalThis.crypto.subtle);
+    let releaseDigest: (() => void) | null = null;
+    const digestStarted = new Promise<void>((resolve) => {
+      vi.spyOn(globalThis.crypto.subtle, 'digest').mockImplementation(async (algorithm, data) => {
+        resolve();
+        await new Promise<void>((done) => {
+          releaseDigest = done;
+        });
+        return origDigest(algorithm, data);
+      });
+    });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    try {
+      installMockBridge('// external rewrite');
+      const tabId = primeProjectAndTab({
+        relativePath: 'src/race-dirty.js',
+        name: 'race-dirty.js',
+        content: '// clean buffer',
+        isDirty: false,
+      });
+
+      const reloadPromise = reloadTabFromDisk(tabId);
+      await digestStarted;
+
+      useEditorStore.getState().updateContent(tabId, '// unsaved edit during hash');
+      releaseDigest!();
+
+      await expect(reloadPromise).resolves.toBe(false);
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(useEditorStore.getState().tabs[0]).toMatchObject({
+        content: '// unsaved edit during hash',
+        isDirty: true,
+      });
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('aborts reload when Save As retargets the tab while computeHash is in flight', async () => {
+    const origDigest = globalThis.crypto.subtle.digest.bind(globalThis.crypto.subtle);
+    let releaseDigest: (() => void) | null = null;
+    const digestStarted = new Promise<void>((resolve) => {
+      vi.spyOn(globalThis.crypto.subtle, 'digest').mockImplementation(async (algorithm, data) => {
+        resolve();
+        await new Promise<void>((done) => {
+          releaseDigest = done;
+        });
+        return origDigest(algorithm, data);
+      });
+    });
+    try {
+      installMockBridge('// old file external rewrite');
+      const tabId = primeProjectAndTab({
+        relativePath: 'src/original.js',
+        name: 'original.js',
+        content: '// original buffer',
+        isDirty: false,
+      });
+
+      const reloadPromise = reloadTabFromDisk(tabId);
+      await digestStarted;
+
+      useEditorStore.setState((state) => ({
+        tabs: state.tabs.map((tab) =>
+          tab.id === tabId
+            ? {
+                ...tab,
+                name: 'retargeted.js',
+                relativePath: 'src/retargeted.js',
+                filePath: '/tmp/repo/src/retargeted.js',
+                content: '// saved as new file',
+              }
+            : tab
+        ),
+      }));
+      releaseDigest!();
+
+      await expect(reloadPromise).resolves.toBe(false);
+      expect(useEditorStore.getState().tabs[0]).toMatchObject({
+        relativePath: 'src/retargeted.js',
+        content: '// saved as new file',
+      });
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('suppresses stale reload notice when the tab is retargeted while computeHash is in flight', async () => {
+    const origDigest = globalThis.crypto.subtle.digest.bind(globalThis.crypto.subtle);
+    let releaseDigest: (() => void) | null = null;
+    const digestStarted = new Promise<void>((resolve) => {
+      vi.spyOn(globalThis.crypto.subtle, 'digest').mockImplementation(async (algorithm, data) => {
+        resolve();
+        await new Promise<void>((done) => {
+          releaseDigest = done;
+        });
+        return origDigest(algorithm, data);
+      });
+    });
+    try {
+      const bridge = installMockBridge('// same text');
+      const tabId = primeProjectAndTab({
+        relativePath: 'src/notice-race.js',
+        name: 'notice-race.js',
+        content: '// same text',
+        isDirty: false,
+        diskHash: 'stale-hash',
+      });
+
+      renderHook(() => useProjectWatchSync());
+      act(() => {
+        bridge.emit({
+          rootId: ROOT_ID,
+          relativePath: 'src/notice-race.js',
+          eventType: 'change',
+          filename: 'notice-race.js',
+        });
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(600);
+      });
+      await digestStarted;
+
+      useEditorStore.setState((state) => ({
+        tabs: state.tabs.map((tab) =>
+          tab.id === tabId
+            ? {
+                ...tab,
+                name: 'other.js',
+                relativePath: 'src/other.js',
+                filePath: '/tmp/repo/src/other.js',
+              }
+            : tab
+        ),
+      }));
+      releaseDigest!();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      expect(useUIStore.getState().statusNotice).toBeNull();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('does not overwrite a tab retargeted while another tab in a batched reload is still reading', async () => {
+    let releaseB: ((value: string) => void) | null = null;
+    const bReadStarted = new Promise<void>((resolve) => {
+      const bridge = installMockBridge('// unused');
+      bridge.read.mockImplementation((_rootId: string, relPath: string) => {
+        if (relPath === 'src/b.js') {
+          resolve();
+          return new Promise<string>((done) => {
+            releaseB = done;
+          });
+        }
+        return Promise.resolve('// batch disk content');
+      });
+    });
+    const bridge = (window as unknown as { lingua: { fs: MockFsBridge } }).lingua.fs;
+    const tabA = primeProjectAndTab({ relativePath: 'src/a.js', name: 'a.js', content: 'old-a' });
+    primeProjectAndTab({ relativePath: 'src/b.js', name: 'b.js', content: 'old-b' });
+    primeProjectAndTab({ relativePath: 'src/c.js', name: 'c.js', content: 'old-c' });
+
+    renderHook(() => useProjectWatchSync());
+    act(() => {
+      for (const name of ['a', 'b', 'c']) {
+        bridge.emit({
+          rootId: ROOT_ID,
+          relativePath: `src/${name}.js`,
+          eventType: 'change',
+          filename: `${name}.js`,
+        });
+      }
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+
+    const notice = useUIStore.getState().statusNotice;
+    expect(notice?.messageKey).toBe('git.externalReload.batch.body');
+
+    act(() => {
+      notice?.actions?.[0]?.onClick();
+    });
+    await bReadStarted;
+    // Let a.js and c.js finish readReloadCandidate (including computeHash) while b.js is still pending.
+    await new Promise<void>((resolve) => {
+      REAL_SET_TIMEOUT(resolve, 20);
+    });
+
+    // Retarget a.js via Save As before b.js resolves and applyReloadCandidate runs.
+    useEditorStore.setState((state) => ({
+      tabs: state.tabs.map((tab) =>
+        tab.id === tabA
+          ? {
+              ...tab,
+              name: 'a-saved-as.js',
+              relativePath: 'src/a-saved-as.js',
+              filePath: '/tmp/repo/src/a-saved-as.js',
+              content: '// saved as content',
+            }
+          : tab
+      ),
+    }));
+    releaseB!('// batch disk content');
+
+    await vi.waitFor(() =>
+      expect(useEditorStore.getState().tabs[1]?.content).toBe('// batch disk content')
+    );
+    expect(useEditorStore.getState().tabs[0]).toMatchObject({
+      relativePath: 'src/a-saved-as.js',
+      content: '// saved as content',
+    });
+    expect(useEditorStore.getState().tabs[2]?.content).toBe('// batch disk content');
   });
 });
