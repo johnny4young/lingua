@@ -33,6 +33,9 @@ import {
   type DuckDbExecuteOutcome,
 } from '../../src/renderer/runtime/duckdbClient';
 import { copyQueryToBytes, streamQueryRows } from '../../src/renderer/runtime/duckdbExport';
+import { exportFullResult } from '../../src/renderer/components/SqlWorkspace/sqlFullExport';
+import { DEFAULT_EXPORT_OPTIONS, serializeRows } from '../../src/renderer/components/SqlWorkspace/sqlResultExport';
+import { columnKey } from '../../src/shared/sqlWorkspace';
 import { parseExplainRows } from '../../src/renderer/runtime/sqlExplainPlan';
 import { instantAstBlockReason } from '../../src/shared/sqlCtePreview';
 import { breakdownSource, buildBreakdownTree, computedColumns, parseSerializedSql } from '../../src/shared/sqlExprBreakdown';
@@ -210,13 +213,10 @@ describe('Local engine parity: DuckDB-WASM and native', () => {
     expect(onNative.columns).toEqual(onWasm.columns);
     expect(onNative.rows).toEqual([{ a: '1 month 2 days 00:00:03', b: '03:04:05+02', c: '0101', d: '1', e: '1', f: ['1.50'], g: ['12'] }]);
     for (const column of ['a', 'b', 'c', 'd', 'e', 'f', 'g']) expect(onWasm.rows[0]?.[column], column).not.toEqual(onNative.rows[0]?.[column]);
-    // A streamed ENUM reads as null on WASM's Node build; a repeated column name fails its row proxy.
+    // A streamed ENUM reads as null on WASM's Node build.
     const enums = await onEach(() => executeQuery("SELECT 'a'::ENUM('a', 'b') AS e"));
     expect(enums.native.columns).toEqual(enums.wasm.columns);
     expect(enums.native.rows).toEqual([{ e: 'a' }]);
-    const repeated = await onEach(() => executeQuery('SELECT 1 AS a, 2 AS a, 3 AS b'));
-    expect(repeated.wasm.status).toBe('sql-error');
-    expect(repeated.native).toMatchObject({ status: 'success', rows: [{ a: 2, b: 3 }] });
     // Infinite timestamps fail the whole WASM query; native shows them.
     const infinite = await onEach(() => executeQuery("SELECT TIMESTAMP 'infinity' AS t"));
     expect(infinite.wasm.status).toBe('sql-error');
@@ -247,6 +247,73 @@ describe('Local engine parity: DuckDB-WASM and native', () => {
 
   it('runs a multi-statement text as one query and keeps the last result', async () => {
     await same('CREATE TEMP TABLE m AS SELECT range AS n FROM range(4); INSERT INTO m VALUES (10); SELECT sum(n)::INTEGER AS s FROM m');
+  });
+
+  it('preserves repeated column names with parity across WASM and native (single, JOIN, multi-statement, decimals/dates, cursor)', async () => {
+    const simple = await same('SELECT 1 AS a, 2 AS a, 3 AS b');
+    expect(simple.columns).toEqual([
+      { name: 'a', type: 'Int32' },
+      { name: 'a', type: 'Int32', key: 'a_1' },
+      { name: 'b', type: 'Int32' },
+    ]);
+    expect(simple.rows).toEqual([{ a: 1, a_1: 2, b: 3 }]);
+
+    const joined = await same(
+      "SELECT o.id, c.id, c.name FROM (VALUES (10, 99), (11, 100)) o(id, cid) JOIN (VALUES (99, 'Ada'), (100, 'Grace')) c(id, name) ON o.cid = c.id ORDER BY o.id"
+    );
+    expect(joined.columns).toEqual([
+      { name: 'id', type: 'Int32' },
+      { name: 'id', type: 'Int32', key: 'id_1' },
+      { name: 'name', type: 'Utf8' },
+    ]);
+    expect(joined.rows).toEqual([
+      { id: 10, id_1: 99, name: 'Ada' },
+      { id: 11, id_1: 100, name: 'Grace' },
+    ]);
+
+    const colliding = await same('SELECT 1 AS id, 2 AS id, 3 AS id, 4 AS id_1');
+    expect(colliding.columns.map(columnKey)).toEqual(['id', 'id_2', 'id_3', 'id_1']);
+    expect(colliding.rows).toEqual([{ id: 1, id_2: 2, id_3: 3, id_1: 4 }]);
+
+    const typed = await same("SELECT 1.25::DECIMAL(10,2) AS d, 2.50::DECIMAL(10,2) AS d, DATE '2024-01-01' AS dt, DATE '2024-01-02' AS dt");
+    expect(typed.columns.map(columnKey)).toEqual(['d', 'd_1', 'dt', 'dt_1']);
+    expect(typed.rows).toEqual([{ d: '1.25', d_1: '2.50', dt: '2024-01-01', dt_1: '2024-01-02' }]);
+
+    // Multi-statement query() path (not single-statement stream).
+    const multi = await same('CREATE TEMP TABLE dup_m (id INTEGER); INSERT INTO dup_m VALUES (10); SELECT id, id + 89 AS id FROM dup_m; DROP TABLE dup_m; SELECT 10 AS id, 99 AS id');
+    expect(multi.columns.map(columnKey)).toEqual(['id', 'id_1']);
+    expect(multi.rows).toEqual([{ id: 10, id_1: 99 }]);
+
+    // Paginated Load more cursor across batches with repeated column names.
+    const paged = await onEach(async () => {
+      const first = await executeQuery('SELECT i::INTEGER AS id, (i + 100000)::INTEGER AS id FROM range(1, 10006) t(i) ORDER BY i', {
+        keepCursor: true,
+      });
+      const tail: Array<Record<string, unknown>> = [];
+      let done = !first.cursor;
+      while (!done && first.cursor) {
+        const page = await first.cursor.next(10);
+        tail.push(...page.rows);
+        done = page.done;
+      }
+      await first.cursor?.close();
+      return {
+        columns: first.columns,
+        firstCount: first.rows.length,
+        firstRow: first.rows[0],
+        tail,
+      };
+    });
+    expect(paged.native).toEqual(paged.wasm);
+    expect(paged.native.firstCount).toBe(10_000);
+    expect(paged.native.firstRow).toEqual({ id: 1, id_1: 100_001 });
+    expect(paged.native.tail).toEqual([
+      { id: 10_001, id_1: 110_001 },
+      { id: 10_002, id_1: 110_002 },
+      { id: 10_003, id_1: 110_003 },
+      { id: 10_004, id_1: 110_004 },
+      { id: 10_005, id_1: 110_005 },
+    ]);
   });
 
   it('windows a large result at 10,000 rows with the same lower-bound count', async () => {
@@ -390,6 +457,50 @@ describe('Local engine parity: DuckDB-WASM and native', () => {
         { id: '1', created_at: '2026-10-01T00:00:00.000Z', amount: '10.50', raw: '78' },
         { id: '2', created_at: '2026-10-02T12:30:00.000Z', amount: null, raw: null },
       ]);
+    });
+
+    it('exports repeated column names via COPY (CSV, TSV, JSON, NDJSON, Parquet) matching loaded exports', async () => {
+      const sql = 'SELECT 10 AS id, 99 AS id, 300 AS ID_1';
+      const res = await onNative(async () => {
+        const queryRes = await executeQuery(sql);
+        const keys = queryRes.columns.map(columnKey);
+        const fullCsv = await exportFullResult(sql, 'csv', DEFAULT_EXPORT_OPTIONS, { columnKeys: keys });
+        const fullTsv = await exportFullResult(sql, 'tsv', DEFAULT_EXPORT_OPTIONS, { columnKeys: keys });
+        const fullJson = await exportFullResult(sql, 'json', DEFAULT_EXPORT_OPTIONS, { columnKeys: keys });
+        const fullNdjson = await exportFullResult(sql, 'ndjson', DEFAULT_EXPORT_OPTIONS, { columnKeys: keys });
+        const fullParquet = await exportFullResult(sql, 'parquet', DEFAULT_EXPORT_OPTIONS, { columnKeys: keys });
+        const loadedJson = serializeRows('json', queryRes.columns, queryRes.rows, DEFAULT_EXPORT_OPTIONS);
+        const loadedNdjson = serializeRows('ndjson', queryRes.columns, queryRes.rows, DEFAULT_EXPORT_OPTIONS);
+        // Empty-key exports reject with SqlExportError('unsupported') instead of running unaliased COPY.
+        let emptyKeyError: { name?: string; status?: string } | null = null;
+        try {
+          await exportFullResult('SELECT 1, 2', 'csv', DEFAULT_EXPORT_OPTIONS, {
+            columnKeys: ['', '_1'],
+          });
+        } catch (err) {
+          const typed = err as { name?: string; status?: string };
+          emptyKeyError = { name: typed.name, status: typed.status };
+        }
+        return {
+          fullCsv: new TextDecoder().decode(fullCsv.data as Uint8Array).trim(),
+          fullTsv: new TextDecoder().decode(fullTsv.data as Uint8Array).trim(),
+          fullJson: JSON.parse(new TextDecoder().decode(fullJson.data as Uint8Array)),
+          loadedJson: JSON.parse(loadedJson),
+          fullNdjson: JSON.parse(new TextDecoder().decode(fullNdjson.data as Uint8Array).trim()),
+          loadedNdjson: JSON.parse(loadedNdjson.trim()),
+          parquetRows: fullParquet.rowCount,
+          parquetMagic: new TextDecoder().decode((fullParquet.data as Uint8Array).subarray(0, 4)),
+          emptyKeyError,
+        };
+      });
+      expect(res.fullCsv).toBe('id,id_2,ID_1\n10,99,300');
+      expect(res.fullTsv).toBe('id\tid_2\tID_1\n10\t99\t300');
+      expect(res.fullJson).toEqual(res.loadedJson);
+      expect(res.fullJson).toEqual([{ id: 10, id_2: 99, ID_1: 300 }]);
+      expect(res.fullNdjson).toEqual(res.loadedNdjson);
+      expect(res.parquetRows).toBe(1);
+      expect(res.parquetMagic).toBe('PAR1');
+      expect(res.emptyKeyError).toEqual({ name: 'SqlExportError', status: 'unsupported' });
     });
 
     it('reads DuckDB 2.0 tuples, variants, and nanosecond timestamptz cleanly', async () => {

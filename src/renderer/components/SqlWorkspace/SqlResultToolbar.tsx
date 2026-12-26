@@ -9,7 +9,7 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { SqlEngineKind } from '../../../shared/sqlConnections';
 import { redactSqlSecrets } from '../../../shared/sqlStatements';
-import type { SqlColumnMetadata } from '../../../shared/sqlWorkspace';
+import { columnKey, type SqlColumnMetadata } from '../../../shared/sqlWorkspace';
 import { cn } from '../../utils/cn';
 import {
   SQL_FILTER_OPS,
@@ -57,9 +57,21 @@ function Popover({ anchor, onClose, children, testId }: { anchor: RefObject<HTML
   );
 }
 
-function ConditionEditor({ columns, onAdd, onClose, anchor }: { columns: ReadonlyArray<SqlColumnMetadata>; onAdd: (c: Omit<SqlFilterCondition, 'id'>) => void; onClose: () => void; anchor: RefObject<HTMLElement | null> }) {
+function ConditionEditor({
+  columns,
+  columnLabels,
+  onAdd,
+  onClose,
+  anchor,
+}: {
+  columns: ReadonlyArray<SqlColumnMetadata>;
+  columnLabels?: ReadonlyMap<string, string>;
+  onAdd: (c: Omit<SqlFilterCondition, 'id'>) => void;
+  onClose: () => void;
+  anchor: RefObject<HTMLElement | null>;
+}) {
   const { t } = useTranslation();
-  const [column, setColumn] = useState(columns[0]?.name ?? '');
+  const [column, setColumn] = useState(columns[0] ? columnKey(columns[0]) : '');
   const [op, setOp] = useState<SqlFilterOp>('=');
   const [value, setValue] = useState('');
   return (
@@ -68,15 +80,18 @@ function ConditionEditor({ columns, onAdd, onClose, anchor }: { columns: Readonl
         className="flex flex-col gap-2"
         onSubmit={(event) => {
           event.preventDefault();
-          if (column) onAdd({ column, op, value });
+          if (columns.some((c) => columnKey(c) === column)) onAdd({ column, op, value });
         }}
       >
         <select aria-label={t('sqlWorkspace.grid.conditionColumn')} value={column} onChange={(e) => setColumn(e.target.value)} data-testid="sql-condition-column" className={FIELD}>
-          {columns.map((c) => (
-            <option key={c.name} value={c.name}>
-              {c.name}
-            </option>
-          ))}
+          {columns.map((c) => {
+            const key = columnKey(c);
+            return (
+              <option key={key} value={key}>
+                {columnLabels?.get(key) ?? c.name}
+              </option>
+            );
+          })}
         </select>
         <select aria-label={t('sqlWorkspace.grid.conditionOp')} value={op} onChange={(e) => setOp(e.target.value as SqlFilterOp)} data-testid="sql-condition-op" className={FIELD}>
           {SQL_FILTER_OPS.map((o) => (
@@ -96,9 +111,27 @@ function ConditionEditor({ columns, onAdd, onClose, anchor }: { columns: Readonl
   );
 }
 
-function ColumnPicker({ columns, layout, onChange, onClose, anchor }: { columns: ReadonlyArray<SqlColumnMetadata>; layout: SqlColumnLayout; onChange: (l: SqlColumnLayout) => void; onClose: () => void; anchor: RefObject<HTMLElement | null> }) {
+function ColumnPicker({
+  columns,
+  columnLabels,
+  layout,
+  onChange,
+  onClose,
+  anchor,
+}: {
+  columns: ReadonlyArray<SqlColumnMetadata>;
+  columnLabels?: ReadonlyMap<string, string>;
+  layout: SqlColumnLayout;
+  onChange: (l: SqlColumnLayout) => void;
+  onClose: () => void;
+  anchor: RefObject<HTMLElement | null>;
+}) {
   const { t } = useTranslation();
-  const ordered = [...layout.order.filter((n) => columns.some((c) => c.name === n)), ...columns.map((c) => c.name).filter((n) => !layout.order.includes(n))];
+  const byKey = new Map(columns.map((c) => [columnKey(c), c]));
+  const ordered = [
+    ...layout.order.filter((key) => byKey.has(key)),
+    ...columns.map(columnKey).filter((key) => !layout.order.includes(key)),
+  ];
   const move = (index: number, delta: number) => {
     const next = [...ordered];
     const [item] = next.splice(index, 1);
@@ -108,26 +141,27 @@ function ColumnPicker({ columns, layout, onChange, onClose, anchor }: { columns:
   return (
     <Popover anchor={anchor} onClose={onClose} testId="sql-column-picker">
       <ul className="max-h-[260px] overflow-auto" aria-label={t('sqlWorkspace.grid.columns')}>
-        {ordered.map((name, index) => {
-          const shown = !layout.hidden.includes(name);
+        {ordered.map((key, index) => {
+          const shown = !layout.hidden.includes(key);
+          const label = columnLabels?.get(key) ?? byKey.get(key)?.name ?? key;
           return (
-            <li key={name} className="flex h-7 items-center gap-1.5">
+            <li key={key} className="flex h-7 items-center gap-1.5">
               <label className="flex min-w-0 flex-1 items-center gap-2 text-body-sm text-fg-base">
                 <input
                   type="checkbox"
                   checked={shown}
                   data-testid="sql-column-toggle"
-                  data-column={name}
+                  data-column={key}
                   onChange={() =>
-                    onChange({ ...layout, hidden: shown ? [...layout.hidden, name] : layout.hidden.filter((h) => h !== name) })
+                    onChange({ ...layout, hidden: shown ? [...layout.hidden, key] : layout.hidden.filter((h) => h !== key) })
                   }
                 />
-                <span className="truncate font-mono text-caption">{name}</span>
+                <span className="truncate font-mono text-caption">{label}</span>
               </label>
-              <button type="button" disabled={index === 0} onClick={() => move(index, -1)} aria-label={t('sqlWorkspace.grid.moveUp', { name })} className="focus-ring rounded p-0.5 text-fg-subtle hover:text-fg-base disabled:opacity-30">
+              <button type="button" disabled={index === 0} onClick={() => move(index, -1)} aria-label={t('sqlWorkspace.grid.moveUp', { name: label })} className="focus-ring rounded p-0.5 text-fg-subtle hover:text-fg-base disabled:opacity-30">
                 <ChevronUp size={12} aria-hidden="true" />
               </button>
-              <button type="button" disabled={index === ordered.length - 1} onClick={() => move(index, 1)} aria-label={t('sqlWorkspace.grid.moveDown', { name })} className="focus-ring rounded p-0.5 text-fg-subtle hover:text-fg-base disabled:opacity-30">
+              <button type="button" disabled={index === ordered.length - 1} onClick={() => move(index, 1)} aria-label={t('sqlWorkspace.grid.moveDown', { name: label })} className="focus-ring rounded p-0.5 text-fg-subtle hover:text-fg-base disabled:opacity-30">
                 <ChevronDown size={12} aria-hidden="true" />
               </button>
             </li>
@@ -143,6 +177,7 @@ function ColumnPicker({ columns, layout, onChange, onClose, anchor }: { columns:
 
 export function SqlResultToolbar({
   columns,
+  columnLabels,
   search,
   onSearchChange,
   searchCount,
@@ -159,6 +194,7 @@ export function SqlResultToolbar({
   searchRef,
 }: {
   columns: ReadonlyArray<SqlColumnMetadata>;
+  columnLabels?: ReadonlyMap<string, string>;
   search: string;
   onSearchChange: (value: string) => void;
   /** `shown of total` while a search or condition narrows the rows. */
@@ -185,7 +221,8 @@ export function SqlResultToolbar({
   const addRef = useRef<HTMLButtonElement | null>(null);
   const columnsRef = useRef<HTMLButtonElement | null>(null);
   const shownCount = visibleColumns(columns, layout).length;
-  const live = conditions.filter((c) => columns.some((col) => col.name === c.column));
+  const labelOf = (key: string) => columnLabels?.get(key) ?? columns.find((col) => columnKey(col) === key)?.name ?? key;
+  const live = conditions.filter((c) => columns.some((col) => columnKey(col) === c.column));
 
   return (
     <div className="flex shrink-0 flex-col border-b border-border-subtle">
@@ -208,22 +245,25 @@ export function SqlResultToolbar({
             </button>
           ) : null}
         </span>
-        {live.map((condition) => (
-          <span key={condition.id} data-testid="sql-condition-chip" className={chipClass(true)}>
-            <span className="max-w-[14rem] truncate font-mono">
-              {condition.column} {opLabel(condition.op, t)}
-              {opTakesValue(condition.op) ? ` ${condition.value}` : ''}
+        {live.map((condition) => {
+          const label = labelOf(condition.column);
+          return (
+            <span key={condition.id} data-testid="sql-condition-chip" className={chipClass(true)}>
+              <span className="max-w-[14rem] truncate font-mono">
+                {label} {opLabel(condition.op, t)}
+                {opTakesValue(condition.op) ? ` ${condition.value}` : ''}
+              </span>
+              <button
+                type="button"
+                onClick={() => onConditionsChange(conditions.filter((c) => c.id !== condition.id))}
+                aria-label={t('sqlWorkspace.grid.conditionRemove', { column: label })}
+                className="rounded-full hover:text-fg-base"
+              >
+                <X size={10} aria-hidden="true" />
+              </button>
             </span>
-            <button
-              type="button"
-              onClick={() => onConditionsChange(conditions.filter((c) => c.id !== condition.id))}
-              aria-label={t('sqlWorkspace.grid.conditionRemove', { column: condition.column })}
-              className="rounded-full hover:text-fg-base"
-            >
-              <X size={10} aria-hidden="true" />
-            </button>
-          </span>
-        ))}
+          );
+        })}
         <button ref={addRef} type="button" onClick={() => setEditing((v) => !v)} aria-expanded={editing} data-testid="sql-condition-new" className={chipClass(false)}>
           <Plus size={10} aria-hidden="true" />
           {t('sqlWorkspace.grid.conditionNew')}
@@ -231,7 +271,7 @@ export function SqlResultToolbar({
         {sort.column !== null ? (
           <span data-testid="sql-sort-chip" className={chipClass(true)}>
             <button type="button" onClick={() => onSortChange({ ...sort, direction: sort.direction === 'asc' ? 'desc' : 'asc' })} className="inline-flex items-center gap-1 font-mono">
-              {t('sqlWorkspace.grid.sortChip', { column: sort.column })}
+              {t('sqlWorkspace.grid.sortChip', { column: labelOf(sort.column) })}
               {sort.direction === 'asc' ? <ArrowUp size={10} aria-hidden="true" /> : <ArrowDown size={10} aria-hidden="true" />}
             </button>
             <button type="button" onClick={() => onSortChange({ column: null, direction: 'asc' })} aria-label={t('sqlWorkspace.grid.sortClear')} className="rounded-full hover:text-fg-base">
@@ -268,6 +308,7 @@ export function SqlResultToolbar({
         <ConditionEditor
           anchor={addRef}
           columns={columns}
+          {...(columnLabels ? { columnLabels } : {})}
           onClose={() => setEditing(false)}
           onAdd={(condition) => {
             onConditionsChange([...conditions, { ...condition, id: crypto.randomUUID() }]);
@@ -275,7 +316,7 @@ export function SqlResultToolbar({
           }}
         />
       ) : null}
-      {picking ? <ColumnPicker anchor={columnsRef} columns={columns} layout={layout} onChange={onLayoutChange} onClose={() => setPicking(false)} /> : null}
+      {picking ? <ColumnPicker anchor={columnsRef} columns={columns} {...(columnLabels ? { columnLabels } : {})} layout={layout} onChange={onLayoutChange} onClose={() => setPicking(false)} /> : null}
     </div>
   );
 }

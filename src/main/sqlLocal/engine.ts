@@ -17,7 +17,7 @@ import { isPathBlocked } from '../ipc/permissions';
 import { prepareMountedLocalSql } from '../../shared/sqlMountedPaths';
 import { createRowAccumulator } from '../../shared/sqlResultRows';
 import { SQL_LOCAL_MAX_CONNECTIONS, SQL_LOCAL_MAX_READ_BYTES, SQL_LOCAL_MAX_STREAMS, type SqlLocalError, type SqlLocalOpened, type SqlLocalQueryResult, type SqlLocalStreamOpened } from '../../shared/sqlLocal';
-import type { SqlColumnMetadata, SqlStorageMode } from '../../shared/sqlWorkspace';
+import { columnKey, type SqlColumnMetadata, type SqlStorageMode } from '../../shared/sqlWorkspace';
 import { cellConverter, chunkRows, columnsOf, type PointerReader } from './cells';
 import { sizeOf } from './fileSize';
 import { withoutFolder } from './messages';
@@ -31,7 +31,7 @@ interface Stream {
   id: string;
   owner: number;
   result: DuckDBResult;
-  names: string[];
+  keys: string[];
   types: DuckDBType[];
   converters: Array<ReturnType<typeof cellConverter>>;
   /** The chunk being sent and the next row of it; rows are converted only as a batch takes them. */
@@ -433,12 +433,13 @@ export function createSqlLocalEngine(load: () => Promise<NodeApi>, readPointer?:
         const names = result.columnNames();
         const types: DuckDBType[] = result.columnTypes();
         const columns = columnsOf(names, types);
+        const keys = columns.map(columnKey);
         const converters = types.map(cellConverter);
         const accumulator = createRowAccumulator(fieldsOf(columns));
         let rowCount = 0;
         for (let chunk = await result.fetchChunk(); chunk && chunk.rowCount > 0; chunk = await result.fetchChunk()) {
           rowCount += chunk.rowCount;
-          const rows = chunkRows(chunk, names, types, converters, readPointer);
+          const rows = chunkRows(chunk, keys, types, converters, readPointer);
           for (let index = 0; index < rows.rowCount && !accumulator.isFull(); index += 1) accumulator.add([rows.row(index)]);
         }
         return { columns, rows: accumulator.rows, rowCount, tooLarge: accumulator.isFull() && accumulator.rows.length < rowCount };
@@ -462,10 +463,11 @@ export function createSqlLocalEngine(load: () => Promise<NodeApi>, readPointer?:
         if (connections.get(entry.id) !== entry) throw closedConnection();
         const names = result.columnNames();
         const types = result.columnTypes();
-        const opened: Stream = { id: randomUUID(), owner, result, names, types, converters: types.map(cellConverter), pending: null };
+        const columns = columnsOf(names, types);
+        const opened: Stream = { id: randomUUID(), owner, result, keys: columns.map(columnKey), types, converters: types.map(cellConverter), pending: null };
         entry.stream = opened;
         streams.set(opened.id, { owner, connection: entry });
-        return { streamId: opened.id, columns: columnsOf(names, types) };
+        return { streamId: opened.id, columns };
       } catch (error) {
         closeResult(result);
         throw error;
@@ -493,7 +495,7 @@ export function createSqlLocalEngine(load: () => Promise<NodeApi>, readPointer?:
           if (entry.stream === current) closeActiveStreamSync(entry);
           return null;
         }
-        current.pending = { rows: chunkRows(chunk, current.names, current.types, current.converters, readPointer), next: 0 };
+        current.pending = { rows: chunkRows(chunk, current.keys, current.types, current.converters, readPointer), next: 0 };
       }
       // A chunk of wide rows crosses in several batches instead of one message of any size.
       const pending = current.pending;

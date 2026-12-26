@@ -10,6 +10,7 @@ import { formatNumber } from '../../i18n/formatNumber';
 import '../../i18n/sqlInstantCatalog';
 import { breakdownSource, computedColumns } from '../../../shared/sqlExprBreakdown';
 import { arrowTypeToDuckDb, isNumericSqlType } from '../../../shared/sqlTypeNames';
+import { caseInsensitiveRepeatedColumnNames, columnKey, readRowCell } from '../../../shared/sqlWorkspace';
 import { runInstantPreview, type InstantPreviewResult } from '../../runtime/sqlInstantPreview';
 import { cn } from '../../utils/cn';
 import { SqlExprBreakdown, type BreakdownSelection } from './SqlExprBreakdown';
@@ -45,7 +46,16 @@ export function SqlInstantTable({ shown, dimmed, busy, onStuck }: SqlInstantTabl
   const [narrowed, setNarrowed] = useState<{ pick: BreakdownSelection; result: InstantPreviewResult } | null>(null);
 
   const source = useMemo(() => breakdownSource(shown.statements, shown.cte), [shown]);
-  const computed = useMemo(() => (source ? computedColumns(source, shown.columns.map((column) => column.name)) : []), [source, shown]);
+  const repeated = useMemo(() => caseInsensitiveRepeatedColumnNames(shown.columns), [shown.columns]);
+  const computed = useMemo(
+    () =>
+      source
+        ? computedColumns(source, shown.columns.map((column) => column.name)).filter(
+            (entry) => !repeated.has(entry.column)
+          )
+        : [],
+    [source, shown, repeated]
+  );
   const opened = computed.find((column) => column.column === openColumn);
   const pick = opened && selection?.shown === shown ? selection.pick : null;
   const pickSql = pick?.sql;
@@ -64,12 +74,13 @@ export function SqlInstantTable({ shown, dimmed, busy, onStuck }: SqlInstantTabl
   const outcome = pick && narrowed?.pick === pick ? narrowed.result : null;
   const rows = pick && outcome?.kind === 'rows' ? outcome.rows : shown.rows;
   const columns = shown.columns.map((column) => {
+    const key = columnKey(column);
     const type = arrowTypeToDuckDb(column.type);
     const numeric = isNumericSqlType(type);
     const isComputed = computed.some((entry) => entry.column === column.name);
     const flagged =
-      isComputed && shown.rows.some((row) => isFlaggedSampleValue(row[column.name], numeric));
-    return { name: column.name, type, numeric, computed: isComputed, flagged };
+      isComputed && shown.rows.some((row) => isFlaggedSampleValue(readRowCell(row, key), numeric));
+    return { key, name: column.name, type, numeric, computed: isComputed, flagged };
   });
   const select = (next: BreakdownSelection | null) => setSelection(next ? { shown, pick: next } : null);
 
@@ -91,7 +102,7 @@ export function SqlInstantTable({ shown, dimmed, busy, onStuck }: SqlInstantTabl
             <thead className="sticky top-0 bg-bg-panel text-left text-fg-subtle">
               <tr>
                 {columns.map((column) => (
-                  <th key={column.name} scope="col" className={cn('whitespace-nowrap py-1 pr-4 font-normal', column.numeric && 'text-right')}>
+                  <th key={column.key} scope="col" className={cn('whitespace-nowrap py-1 pr-4 font-normal', column.numeric && 'text-right')}>
                     {column.computed ? (
                       <button
                         type="button"
@@ -138,8 +149,8 @@ export function SqlInstantTable({ shown, dimmed, busy, onStuck }: SqlInstantTabl
               {rows.slice(0, RENDERED_ROWS).map((row, index) => (
                 <tr key={index} className="border-t border-border-subtle">
                   {columns.map((column) => (
-                    <td key={column.name} className={cn('whitespace-nowrap py-1 pr-4 text-fg-base', column.numeric && 'text-right tabular-nums')}>
-                      {renderCell(row[column.name])}
+                    <td key={column.key} className={cn('whitespace-nowrap py-1 pr-4 text-fg-base', column.numeric && 'text-right tabular-nums')}>
+                      {renderCell(readRowCell(row, column.key))}
                     </td>
                   ))}
                 </tr>

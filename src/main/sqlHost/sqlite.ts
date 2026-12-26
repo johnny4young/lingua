@@ -6,6 +6,7 @@
 import { accessSync, constants } from 'node:fs';
 import { constants as sqlite, DatabaseSync, type StatementSync } from 'node:sqlite';
 import { expectOneRow, wholeRows, type DriverRows, type DriverSession } from '../../shared/sqlDriver';
+import { assignColumnKeys, columnKey, rowFromValues } from '../../shared/sqlWorkspace';
 import type { HostSessionConfig } from './protocol';
 import { introspectSqlite, sqliteColumnType } from '../../shared/sqlCatalog/sqlite';
 
@@ -22,11 +23,13 @@ function open(path: string, readOnly: boolean): DatabaseSync {
 /** Steps to the first row now, so the run's execute time covers the work before any row exists. */
 function rowsOf(statement: StatementSync, planMs: number): DriverRows {
   statement.setReadBigInts(true);
-  const columns = statement.columns().map((column) => ({ name: column.name, type: sqliteColumnType(column.type) }));
-  const iterator = statement.iterate() as Iterator<Record<string, unknown>>;
+  statement.setReturnArrays(true);
+  const columns = assignColumnKeys(statement.columns().map((column) => ({ name: column.name, type: sqliteColumnType(column.type) })));
+  const keys = columns.map(columnKey);
+  const iterator = statement.iterate() as Iterator<unknown[]>;
   const head = iterator.next();
   let done = head.done === true;
-  let first: Record<string, unknown> | undefined = done ? undefined : { ...head.value };
+  let first: Record<string, unknown> | undefined = done ? undefined : rowFromValues(keys, head.value);
   return {
     columns,
     planMs,
@@ -36,7 +39,7 @@ function rowsOf(statement: StatementSync, planMs: number): DriverRows {
       while (rows.length < limit && !done) {
         const step = iterator.next();
         if (step.done) done = true;
-        else rows.push({ ...step.value });
+        else rows.push(rowFromValues(keys, step.value));
       }
       return { rows, done };
     },

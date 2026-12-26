@@ -104,4 +104,18 @@ describe('rail predicates', () => {
     expect(betweenPredicate(releases!, bins[7]!, bins[0]!)).toBe('releases BETWEEN 1 AND 31');
     expect(betweenPredicate(latest!, latest!.bins[0]!, latest!.bins[7]!)).toBe("latest BETWEEN '2026-09-30' AND '2026-10-17'");
   });
+
+  it('computes independent stats per repeated column keyed by columnKey', () => {
+    const dupCols = [
+      { name: 'id', type: 'INTEGER' },
+      { name: 'id', type: 'INTEGER', key: 'id_1' },
+    ];
+    const dupRows = [
+      { id: 1, id_1: 100 },
+      { id: 2, id_1: 200 },
+    ];
+    const stats = columnStats(dupCols, dupRows);
+    expect(stats[0]).toMatchObject({ key: 'id', name: 'id', range: { low: '1', high: '2' } });
+    expect(stats[1]).toMatchObject({ key: 'id_1', name: 'id', range: { low: '100', high: '200' } });
+  });
 });

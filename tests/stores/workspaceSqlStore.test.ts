@@ -445,6 +445,56 @@ describe('useWorkspaceSqlStore', () => {
       expect(responsesByQueryId['older']?.[0]?.rows).toEqual([{ x: null }]);
     });
 
+    it('drops legacy persisted responses with unkeyed duplicate columns and keeps keyed ones', async () => {
+      const legacyDup = {
+        version: 1,
+        status: 'success',
+        rows: [{ id: 99 }],
+        columns: [
+          { name: 'id', type: 'Int32' },
+          { name: 'id', type: 'Int32' },
+        ],
+        rowCount: 1,
+        durationMs: 1,
+        tooLarge: false,
+        statementCount: 1,
+        recordedAt: '2026-10-20T00:00:00.000Z',
+      };
+      const keyedDup = {
+        version: 1,
+        status: 'success',
+        rows: [{ id: 10, id_1: 99 }],
+        columns: [
+          { name: 'id', type: 'Int32' },
+          { name: 'id', type: 'Int32', key: 'id_1' },
+        ],
+        rowCount: 1,
+        durationMs: 1,
+        tooLarge: false,
+        statementCount: 1,
+        recordedAt: '2026-10-20T00:00:00.000Z',
+      };
+      localStorage.setItem(
+        'lingua-workspace-sql-state',
+        JSON.stringify({
+          state: {
+            queries: [q('legacy'), q('keyed')],
+            responsesByQueryId: { legacy: [legacyDup], keyed: [keyedDup] },
+            activeQueryId: 'keyed',
+          },
+          version: 1,
+        })
+      );
+      await useWorkspaceSqlStore.persist.rehydrate();
+      const { responsesByQueryId } = useWorkspaceSqlStore.getState();
+      expect(responsesByQueryId['legacy'] ?? []).toEqual([]);
+      expect(responsesByQueryId['keyed']?.[0]?.columns).toEqual([
+        { name: 'id', type: 'Int32' },
+        { name: 'id', type: 'Int32', key: 'id_1' },
+      ]);
+      expect(responsesByQueryId['keyed']?.[0]?.rows).toEqual([{ id: 10, id_1: 99 }]);
+    });
+
     it('opens only the active query as a tab when booting a store from before tabs', async () => {
       const legacy = {
         state: {

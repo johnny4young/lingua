@@ -96,6 +96,28 @@ describe('copyQueryToBytes', () => {
     );
     await expect(copyQueryToBytes('SELECT 1', 'FORMAT csv', 'csv')).rejects.toMatchObject({ status: 'unsupported' });
   });
+
+  it('refuses case-insensitively colliding columnKeys before writing any file', async () => {
+    const { queries, dropped } = copyEngine();
+    await expect(
+      copyQueryToBytes('SELECT 1 AS id, 2 AS ID, 3 AS id', 'FORMAT json, ARRAY true', 'json', {
+        columnKeys: ['id', 'ID', 'id_1'],
+      })
+    ).rejects.toMatchObject({ status: 'unsupported' });
+    expect(queries).toEqual([]);
+    expect(dropped).toEqual([]);
+  });
+
+  it('refuses empty columnKeys before writing any file', async () => {
+    const { queries, dropped } = copyEngine();
+    await expect(
+      copyQueryToBytes('SELECT 1 AS "", 2 AS ""', 'FORMAT json, ARRAY true', 'json', {
+        columnKeys: ['', '_1'],
+      })
+    ).rejects.toMatchObject({ status: 'unsupported' });
+    expect(queries).toEqual([]);
+    expect(dropped).toEqual([]);
+  });
 });
 
 describe('streamQueryRows', () => {

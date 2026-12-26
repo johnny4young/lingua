@@ -4,6 +4,7 @@
  */
 
 import { cellTextIsExact, isBinaryColumn, keyColumns, rowEditOriginal, takesEmptyText, type RowEditChanges, type RowEditTable, type RowEditValue } from '../../../shared/sqlRowEdits';
+import { readRowCell } from '../../../shared/sqlWorkspace';
 
 type Values = Record<string, RowEditValue>;
 
@@ -54,7 +55,7 @@ function rowIdentity(table: RowEditTable, row: Record<string, unknown>): { id: s
   const source = (row as ShownRow)[ORIGINAL] ?? row;
   const key: Values = {};
   for (const column of keyColumns(table)) {
-    const value = cellText(source[column]);
+    const value = cellText(readRowCell(source, column));
     if (value === null) return null;
     key[column] = value;
   }
@@ -90,7 +91,7 @@ export const canSetCellNull = canStageCell;
 /** What a commit checks on this row: the columns changed, or every column when only rowid finds it, since a rowid can come to mean another row. */
 function originalOf(table: RowEditTable, row: Record<string, unknown>, changed: readonly string[]): { original?: Values } {
   const source = (row as ShownRow)[ORIGINAL] ?? row;
-  const original = rowEditOriginal(table, table.key.kind === 'rowid' ? table.columns : changed, (column) => cellText(source[column]));
+  const original = rowEditOriginal(table, table.key.kind === 'rowid' ? table.columns : changed, (column) => cellText(readRowCell(source, column)));
   return Object.keys(original).length > 0 ? { original } : {};
 }
 
@@ -104,7 +105,7 @@ export function stageCell(edits: StagedEdits, table: RowEditTable, row: Record<s
   }
   const identity = rowIdentity(table, row);
   if (!identity) return edits;
-  const original = cellText((shown[ORIGINAL] ?? row)[column]);
+  const original = cellText(readRowCell(shown[ORIGINAL] ?? row, column));
   const values = { ...edits.updates[identity.id]?.values };
   if (next === original) delete values[column];
   else values[column] = next;
@@ -135,7 +136,7 @@ export function toggleDelete(edits: StagedEdits, table: RowEditTable, row: Recor
 export function addRow(edits: StagedEdits, table: RowEditTable, from?: Record<string, unknown>): StagedEdits {
   const keys = new Set(keyColumns(table));
   const values: Values = {};
-  if (from) for (const column of table.columns) if (!keys.has(column) && cellTextIsExact(table, column)) values[column] = cellText(from[column]);
+  if (from) for (const column of table.columns) if (!keys.has(column) && cellTextIsExact(table, column)) values[column] = cellText(readRowCell(from, column));
   return { ...edits, inserts: [...edits.inserts, { id: edits.nextInsert, values }], nextInsert: edits.nextInsert + 1 };
 }
 

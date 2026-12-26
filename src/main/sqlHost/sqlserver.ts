@@ -11,7 +11,7 @@ import type { Duplex } from 'node:stream';
 import type { Connection, ConnectionConfiguration, Request } from 'tedious';
 import type { ColumnMetadata } from 'tedious/lib/token/colmetadata-token-parser';
 import { ROW_EDIT_BUDGET_MS } from '../../shared/sqlRowEdits';
-import type { SqlColumnMetadata } from '../../shared/sqlWorkspace';
+import { assignColumnKeys, columnKey, rowFromValues, type SqlColumnMetadata } from '../../shared/sqlWorkspace';
 import { EDIT_LOCK_WAIT_S, editDeadline, expectOneRow, wholeRows, type DriverRows, type DriverSession } from '../../shared/sqlDriver';
 import type { HostSessionConfig } from './protocol';
 import { introspectSqlServer } from './sqlserverCatalog';
@@ -226,15 +226,17 @@ function stream(lib: Tedious, connection: Connection, sql: string): Promise<Driv
     });
     // A batch can return several result sets; the grid shows the first.
     let resultSets = 0;
+    let keys: string[] = [];
     request.on('columnMetadata', (metadata) => {
       resultSets += 1;
       if (resultSets > 1) return;
       const list = Array.isArray(metadata) ? metadata : Object.values(metadata);
-      columns = list.map((column, index) => ({ name: column.colName || `column${index + 1}`, type: columnType(column) }));
+      columns = assignColumnKeys(list.map((column, index) => ({ name: column.colName || `column${index + 1}`, type: columnType(column) })));
+      keys = columns.map(columnKey);
     });
     request.on('row', (row: Array<{ value: unknown }>) => {
       if (want === Number.POSITIVE_INFINITY || resultSets > 1) return;
-      buffer.push(Object.fromEntries(row.map((cell, index) => [columns[index]!.name, cellValue(cell.value, columns[index]!.type)])));
+      buffer.push(rowFromValues(keys, row.map((cell, index) => cellValue(cell.value, columns[index]!.type))));
       if (buffer.length >= want) request.pause();
       begin();
       notify();

@@ -13,7 +13,7 @@ import { isHiddenUndefinedLineResult } from '../hooks/inlineResultVisibility';
 import { truncateText } from '../../shared/truncateText';
 import type { HttpResponseV1 } from '../../shared/httpWorkspaceSchema';
 import type { ProjectTestRunResult } from '../../shared/projectTests';
-import type { SqlResponseV1 } from '../../shared/sqlWorkspace';
+import { columnKey, readRowCell, type SqlResponseV1 } from '../../shared/sqlWorkspace';
 
 const KINDS = ['code', 'sql', 'http', 'tests'] as const;
 const STATUSES = ['ok', 'error', 'timeout', 'stopped'] as const;
@@ -246,7 +246,7 @@ function sqlPicture(response: SqlResponseV1): LastAnswerPicture | undefined {
   if (rows.length < 2) return undefined;
   for (const column of response.columns) {
     if (KEY_COLUMN.test(column.name)) continue;
-    const values = rows.map(row => row[column.name]);
+    const values = rows.map(row => readRowCell(row, columnKey(column)));
     if (values.every(value => finiteNumber(value) && value >= 0)) return { kind: 'bars', values: barHeights(values as number[]) };
   }
   return undefined;

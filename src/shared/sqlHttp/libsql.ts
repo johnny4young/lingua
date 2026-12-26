@@ -7,6 +7,7 @@
 
 import { introspectSqlite, sqliteColumnType } from '../sqlCatalog/sqlite';
 import { editDeadline, expectOneRow, wholeRows, type DriverSession } from '../sqlDriver';
+import { assignColumnKeys, columnKey } from '../sqlWorkspace';
 import type { RowEditStatement, RowEditValue } from '../sqlRowEdits';
 import { HttpSqlError, inflight, parseJson, rowObject, send, summary, type HttpSqlTransport } from './transport';
 
@@ -144,8 +145,10 @@ export async function openLibsql(target: LibsqlTarget, transport: HttpSqlTranspo
         } else {
           result = await execute({ sql }, signal);
         }
-        const columns = result.cols.map((column, index) => ({ name: column.name ?? `column${index + 1}`, type: sqliteColumnType(column.decltype) }));
-        return wholeRows(columns, rowsOf(result), columns.length === 0 ? result.affected_row_count : undefined);
+        const columns = assignColumnKeys(result.cols.map((column, index) => ({ name: column.name ?? `column${index + 1}`, type: sqliteColumnType(column.decltype) })));
+        const keys = columns.map(columnKey);
+        const rows = result.rows.map((row) => rowObject(keys, row.map(cell)));
+        return wholeRows(columns, rows, columns.length === 0 ? result.affected_row_count : undefined);
       }),
 
     async cancel() {

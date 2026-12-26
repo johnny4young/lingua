@@ -11,12 +11,15 @@ import {
   type SqlChartConfig,
   type SqlChartMark,
 } from '../../../shared/sqlChartSpec';
+import { columnKey, readRowCell, repeatedColumnNames } from '../../../shared/sqlWorkspace';
 import { cn } from '../../utils/cn';
 import { RichValueChart } from '../Console/RichValueChart';
+import { buildColumnDisplayLabels } from './sqlResultFilters';
 
 export interface SqlChartViewProps {
   columns: ReadonlyArray<SqlChartColumn>;
   rows: ReadonlyArray<Record<string, unknown>>;
+  columnLabels?: ReadonlyMap<string, string>;
   compact?: boolean;
 }
 
@@ -37,9 +40,13 @@ const AGGREGATES: ReadonlyArray<{ id: SqlChartAggregate; labelKey: string }> = [
   { id: 'count', labelKey: 'sqlWorkspace.chart.aggCount' },
 ];
 
-export function SqlChartView({ columns, rows, compact = false }: SqlChartViewProps) {
+export function SqlChartView({ columns, rows, columnLabels, compact = false }: SqlChartViewProps) {
   const { t } = useTranslation();
-  const columnKey = useMemo(() => columns.map((c) => `${c.name}:${c.type}`).join('|'), [columns]);
+  const labels = useMemo(
+    () => columnLabels ?? buildColumnDisplayLabels(columns, repeatedColumnNames(columns)),
+    [columnLabels, columns]
+  );
+  const columnSig = useMemo(() => columns.map((c) => `${columnKey(c)}:${c.type}`).join('|'), [columns]);
   const inferred = useMemo(() => inferDefaultSqlChartConfig(columns, rows), [columns, rows]);
 
   const [overrideState, setOverrideState] = useState<{
@@ -49,31 +56,32 @@ export function SqlChartView({ columns, rows, compact = false }: SqlChartViewPro
 
   const numericColumns = useMemo(
     () =>
-      columns.filter((col) =>
-        rows.some((row) => toFiniteChartNumber(row[col.name]) !== null)
-      ),
+      columns.filter((col) => {
+        const key = columnKey(col);
+        return rows.some((row) => toFiniteChartNumber(readRowCell(row, key)) !== null);
+      }),
     [columns, rows]
   );
 
-  const activePatch = overrideState?.key === columnKey ? overrideState.patch : {};
+  const activePatch = overrideState?.key === columnSig ? overrideState.patch : {};
   const updatePatch = (next: Partial<SqlChartConfig>) => {
     setOverrideState((prev) => ({
-      key: columnKey,
-      patch: { ...(prev?.key === columnKey ? prev.patch : {}), ...next },
+      key: columnSig,
+      patch: { ...(prev?.key === columnSig ? prev.patch : {}), ...next },
     }));
   };
 
   const config: SqlChartConfig | null = useMemo(() => {
     if (!inferred) return null;
     const merged: SqlChartConfig = { ...inferred, ...activePatch };
-    if (!columns.some((c) => c.name === merged.xColumn)) {
+    if (!columns.some((c) => columnKey(c) === merged.xColumn)) {
       merged.xColumn = inferred.xColumn;
     }
-    if (merged.yColumn !== null && !columns.some((c) => c.name === merged.yColumn)) {
+    if (merged.yColumn !== null && !columns.some((c) => columnKey(c) === merged.yColumn)) {
       merged.yColumn = inferred.yColumn;
     }
     if (merged.mark === 'point' && merged.yColumn === null && numericColumns.length > 0) {
-      merged.yColumn = numericColumns[0]!.name;
+      merged.yColumn = columnKey(numericColumns[0]!);
     }
     return merged;
   }, [inferred, activePatch, columns, numericColumns]);
@@ -99,15 +107,15 @@ export function SqlChartView({ columns, rows, compact = false }: SqlChartViewPro
 
   const ySelectOptions = numericColumns.length > 0 ? numericColumns : columns;
   const ySelectValue =
-    config.yColumn && ySelectOptions.some((c) => c.name === config.yColumn)
+    config.yColumn !== null && ySelectOptions.some((c) => columnKey(c) === config.yColumn)
       ? config.yColumn
-      : (ySelectOptions[0]?.name ?? '');
+      : (ySelectOptions[0] ? columnKey(ySelectOptions[0]) : '');
 
   const selectMark = (nextMark: SqlChartMark) => {
     updatePatch({
       mark: nextMark,
       ...(nextMark === 'point' && config.aggregate === 'count' && numericColumns[0]
-        ? { aggregate: 'none', yColumn: numericColumns[0].name }
+        ? { aggregate: 'none', yColumn: columnKey(numericColumns[0]) }
         : {}),
     });
   };
@@ -173,11 +181,14 @@ export function SqlChartView({ columns, rows, compact = false }: SqlChartViewPro
             onChange={(e) => updatePatch({ xColumn: e.target.value })}
             className="focus-ring h-6 rounded border border-border-default bg-bg-inset px-1.5 font-mono text-caption text-fg-base"
           >
-            {columns.map((col) => (
-              <option key={col.name} value={col.name}>
-                {col.name}
-              </option>
-            ))}
+            {columns.map((col) => {
+              const key = columnKey(col);
+              return (
+                <option key={key} value={key}>
+                  {labels.get(key) ?? col.name}
+                </option>
+              );
+            })}
           </select>
         </label>
 
@@ -195,7 +206,7 @@ export function SqlChartView({ columns, rows, compact = false }: SqlChartViewPro
                 updatePatch({
                   aggregate: nextAgg,
                   ...(nextAgg !== 'count' && config.yColumn === null && numericColumns[0]
-                    ? { yColumn: numericColumns[0].name }
+                    ? { yColumn: columnKey(numericColumns[0]) }
                     : {}),
                 });
               }}
@@ -223,14 +234,21 @@ export function SqlChartView({ columns, rows, compact = false }: SqlChartViewPro
               data-testid="sql-chart-y-select"
               aria-label={t('sqlWorkspace.chart.yAxis')}
               value={ySelectValue}
-              onChange={(e) => updatePatch({ yColumn: e.target.value || null })}
+              onChange={(e) => {
+                const next = e.target.value;
+                const exists = ySelectOptions.some((c) => columnKey(c) === next);
+                updatePatch({ yColumn: exists ? next : null });
+              }}
               className="focus-ring h-6 rounded border border-border-default bg-bg-inset px-1.5 font-mono text-caption text-fg-base"
             >
-              {ySelectOptions.map((col) => (
-                <option key={col.name} value={col.name}>
-                  {col.name}
-                </option>
-              ))}
+              {ySelectOptions.map((col) => {
+                const key = columnKey(col);
+                return (
+                  <option key={key} value={key}>
+                    {labels.get(key) ?? col.name}
+                  </option>
+                );
+              })}
             </select>
           </label>
         ) : null}

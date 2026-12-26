@@ -4,7 +4,22 @@
  * so switching engines never changes what the grid shows.
  */
 
-import { MAX_RESULT_PREVIEW_BYTES, MAX_RESULT_ROWS, utf8ByteLength, type SqlColumnMetadata } from './sqlWorkspace';
+import {
+  MAX_RESULT_PREVIEW_BYTES,
+  MAX_RESULT_ROWS,
+  assignColumnKeys,
+  columnKey,
+  utf8ByteLength,
+  type SqlColumnMetadata,
+} from './sqlWorkspace';
+
+function setOwnProperty(target: Record<string, unknown>, key: string, value: unknown): void {
+  if (key === '__proto__') {
+    Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+  } else {
+    target[key] = value;
+  }
+}
 
 export interface ResultField {
   name: string;
@@ -19,17 +34,19 @@ export function createRowAccumulator(
   fields: ReadonlyArray<ResultField>,
   caps: { maxRows: number; maxBytes: number } = { maxRows: MAX_RESULT_ROWS, maxBytes: MAX_RESULT_PREVIEW_BYTES }
 ) {
-  const columns: SqlColumnMetadata[] = fields.map((field) => ({
-    name: field.name,
-    type: stringifyArrowType(field.type),
-  }));
+  const columns: SqlColumnMetadata[] = assignColumnKeys(
+    fields.map((field) => ({
+      name: field.name,
+      type: stringifyArrowType(field.type),
+    }))
+  );
   const temporal = columns.flatMap(column => {
     const format = temporalFormatter(column.type);
-    return format ? [[column.name, format] as const] : [];
+    return format ? [[columnKey(column), format] as const] : [];
   });
   const decimals = columns.flatMap(column => {
     const scale = decimalScale(column.type);
-    return scale === null ? [] : [[column.name, scale] as const];
+    return scale === null ? [] : [[columnKey(column), scale] as const];
   });
   const rows: Array<Record<string, unknown>> = [];
   let approxBytes = 0;
@@ -49,13 +66,13 @@ export function createRowAccumulator(
         taken += 1;
         if (raw === undefined || raw === null) continue;
         const safeRow = sanitiseRowForJson(raw);
-        for (const [name, scale] of decimals) {
-          const text = formatArrowDecimal(raw[name], scale);
-          if (text !== null) safeRow[name] = text;
+        for (const [key, scale] of decimals) {
+          const text = formatArrowDecimal(raw[key], scale);
+          if (text !== null) setOwnProperty(safeRow, key, text);
         }
-        for (const [name, format] of temporal) {
-          const cell = safeRow[name];
-          if (typeof cell === 'number') safeRow[name] = format(cell);
+        for (const [key, format] of temporal) {
+          const cell = safeRow[key];
+          if (typeof cell === 'number') setOwnProperty(safeRow, key, format(cell));
         }
         const rowBytes = utf8ByteLength(JSON.stringify(safeRow));
         if (approxBytes + rowBytes > caps.maxBytes) {
@@ -95,7 +112,7 @@ function sanitiseRowForJson(
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const key of Object.keys(row)) {
-    out[key] = sanitiseValueForJson(row[key]);
+    setOwnProperty(out, key, sanitiseValueForJson(row[key]));
   }
   return out;
 }
@@ -127,7 +144,7 @@ function sanitiseValueForJson(value: unknown): unknown {
     if (typeof obj.toJSON === 'function') return sanitiseValueForJson((obj.toJSON as () => unknown)());
     const out: Record<string, unknown> = {};
     for (const key of Object.keys(obj)) {
-      out[key] = sanitiseValueForJson(obj[key]);
+      setOwnProperty(out, key, sanitiseValueForJson(obj[key]));
     }
     return out;
   }

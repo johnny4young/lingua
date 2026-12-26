@@ -5,9 +5,9 @@ import { readFileSync } from 'node:fs';
 import type { ConnectionOptions } from 'node:tls';
 import pg from 'pg';
 import Cursor from 'pg-cursor';
-import type { FieldDef, QueryResult } from 'pg';
+import type { FieldDef, QueryArrayConfig, QueryArrayResult, QueryResult } from 'pg';
 import { ROW_EDIT_BUDGET_MS } from '../../shared/sqlRowEdits';
-import type { SqlColumnMetadata } from '../../shared/sqlWorkspace';
+import { assignColumnKeys, columnKey, rowFromValues, type SqlColumnMetadata } from '../../shared/sqlWorkspace';
 import { EDIT_LOCK_WAIT_S, editDeadline, expectOneRow, wholeRows, type DriverRows, type DriverSession } from '../../shared/sqlDriver';
 import { explainRowEstimate, introspectPostgres, postgresColumnType } from '../../shared/sqlCatalog/postgres';
 import type { HostSessionConfig } from './protocol';
@@ -54,9 +54,9 @@ function clientConfig(config: HostSessionConfig, ssl: ConnectionOptions | false,
 /** One statement over the extended protocol, which refuses a string holding several; `queryMode` is missing from the pg typings. */
 const oneStatement = (text: string): pg.QueryConfig => ({ text, queryMode: 'extended' }) as pg.QueryConfig;
 
-function readPage(cursor: Cursor, limit: number): Promise<{ rows: Array<Record<string, unknown>>; result: QueryResult }> {
+function readPage(cursor: Cursor, limit: number): Promise<{ rows: unknown[][]; result: QueryResult }> {
   return new Promise((resolve, reject) => {
-    cursor.read(limit, (err, rows, result) => (err ? reject(err) : resolve({ rows, result })));
+    cursor.read(limit, (err, rows, result) => (err ? reject(err) : resolve({ rows: rows as unknown[][], result })));
   });
 }
 
@@ -108,7 +108,7 @@ export async function openPostgres(config: HostSessionConfig, connect?: () => Du
         // One read-write transaction for this run; the extended protocol keeps it to one statement.
         await client.query('BEGIN READ WRITE');
         try {
-          const result = await client.query(oneStatement(sql));
+          const result = await client.query({ ...oneStatement(sql), rowMode: 'array' } as QueryArrayConfig);
           await client.query('COMMIT');
           return wholeResult(result);
         } catch (err) {
@@ -122,8 +122,8 @@ export async function openPostgres(config: HostSessionConfig, connect?: () => Du
       if (guarded) await client.query('BEGIN READ ONLY');
       const end = () => (guarded ? client.query('ROLLBACK').then(() => undefined, () => undefined) : Promise.resolve());
       const sentAt = performance.now();
-      const cursor = client.query(new Cursor(sql, undefined, { types }));
-      let first: { rows: Array<Record<string, unknown>>; result: QueryResult };
+      const cursor = client.query(new Cursor(sql, undefined, { types, rowMode: 'array' }));
+      let first: { rows: unknown[][]; result: QueryResult };
       try {
         first = await readPage(cursor, 1);
       } catch (err) {
@@ -131,8 +131,9 @@ export async function openPostgres(config: HostSessionConfig, connect?: () => Du
         await end();
         throw err;
       }
-      const columns = (first.result.fields ?? []).map((field) => ({ name: field.name, type: columnType(field) }));
-      let pending = first.rows;
+      const columns = assignColumnKeys((first.result.fields ?? []).map((field) => ({ name: field.name, type: columnType(field) })));
+      const keys = columns.map(columnKey);
+      let pending = first.rows.map((row) => rowFromValues(keys, row));
       let done = first.rows.length === 0;
       return {
         columns,
@@ -143,7 +144,7 @@ export async function openPostgres(config: HostSessionConfig, connect?: () => Du
           pending = pending.slice(rows.length);
           while (rows.length < limit && !done) {
             const page = await readPage(cursor, limit - rows.length);
-            rows.push(...page.rows);
+            rows.push(...page.rows.map((row) => rowFromValues(keys, row)));
             if (page.rows.length === 0) done = true;
           }
           return { rows, done: done && pending.length === 0 };
@@ -223,7 +224,12 @@ export async function openPostgres(config: HostSessionConfig, connect?: () => Du
   };
 }
 
-function wholeResult(result: QueryResult): DriverRows {
-  const columns: SqlColumnMetadata[] = (result.fields ?? []).map((field) => ({ name: field.name, type: columnType(field) }));
-  return wholeRows(columns, result.rows as Array<Record<string, unknown>>, columns.length === 0 && result.rowCount != null ? result.rowCount : undefined);
+function wholeResult(result: QueryArrayResult): DriverRows {
+  const columns: SqlColumnMetadata[] = assignColumnKeys((result.fields ?? []).map((field) => ({ name: field.name, type: columnType(field) })));
+  const keys = columns.map(columnKey);
+  return wholeRows(
+    columns,
+    result.rows.map((row) => rowFromValues(keys, row)),
+    columns.length === 0 && result.rowCount != null ? result.rowCount : undefined
+  );
 }

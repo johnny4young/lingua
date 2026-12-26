@@ -221,4 +221,18 @@ describe('filterRows', () => {
     expect(filterRows(sales, '1,5', 'es')).toEqual([sales[0]]);
     expect(filterRows(sales, '5,412')).toEqual([]);
   });
+
+  it('sorts repeated columns independently using columnKey for numeric metadata lookup', () => {
+    const columns = [
+      { name: 'val', type: 'Utf8' },
+      { name: 'val', type: 'Int64', key: 'val_1' },
+    ];
+    const data = [
+      { val: '1e2', val_1: '1e2' },
+      { val: '20', val_1: '20' },
+    ];
+    // Text column sorts '1e2' before '20', while numeric column (matched via key val_1) sorts 20 before 100.
+    expect(sortRows(data, { column: 'val', direction: 'asc' }, columns)).toEqual([data[0], data[1]]);
+    expect(sortRows(data, { column: 'val_1', direction: 'asc' }, columns)).toEqual([data[1], data[0]]);
+  });
 });

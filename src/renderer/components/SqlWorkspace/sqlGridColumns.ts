@@ -3,7 +3,7 @@
  * grid can mount only the columns on screen and still lay out like auto layout.
  */
 
-import type { SqlColumnMetadata } from '../../../shared/sqlWorkspace';
+import { columnKey, readRowCell, type SqlColumnMetadata } from '../../../shared/sqlWorkspace';
 import { groupsDigits, isIdentifierColumn } from './sqlColumnInstruments';
 import { BIN_COUNT, isTemporal } from './sqlColumnStats';
 import { renderCell } from './sqlResultFormatters';
@@ -80,21 +80,23 @@ export function planColumns(
   linkedColumns: ReadonlySet<string> | undefined
 ): ColumnPlan {
   const longest = typed.map(() => 0);
-  const grouped = typed.map(({ col, numeric }) => numeric && linkedColumns?.has(col.name) !== true && groupsDigits(col.name));
+  const keys = typed.map(({ col }) => columnKey(col));
+  const grouped = typed.map(({ col, numeric }, c) => numeric && linkedColumns?.has(keys[c]!) !== true && groupsDigits(col.name));
   const step = Math.max(1, Math.floor(rows.length / SAMPLE_ROWS));
   // Row by row, and past a column's cap never again: a long JSON value is costly to stringify.
   for (let r = 0; r < rows.length; r += step) {
     const row = rows[r]!;
     for (let c = 0; c < typed.length; c++) {
       if (longest[c]! >= MAX_CELL_CHARS) continue;
-      const chars = cellChars(row[typed[c]!.col.name], typed[c]!.duckType, grouped[c]!);
+      const chars = cellChars(readRowCell(row, keys[c]!), typed[c]!.duckType, grouped[c]!);
       if (chars > longest[c]!) longest[c] = chars;
     }
   }
   const widths = typed.map(({ col, duckType, numeric }, c) => {
-    const linked = linkedColumns?.has(col.name) === true;
+    const key = keys[c]!;
+    const linked = linkedColumns?.has(key) === true;
     const decoration =
-      (linked ? FK_ARROW_CHARS * CELL_CHAR_PX : 0) + (fractions.has(col.name) ? BAR_PX : numeric && !linked && !isIdentifierColumn(col.name) ? SCALE_BAR_TRACK_PX + SCALE_BAR_GAP_PX : 0);
+      (linked ? FK_ARROW_CHARS * CELL_CHAR_PX : 0) + (fractions.has(key) ? BAR_PX : numeric && !linked && !isIdentifierColumn(col.name) ? SCALE_BAR_TRACK_PX + SCALE_BAR_GAP_PX : 0);
     const cell = Math.min(MAX_CELL_PX, longest[c]! * CELL_CHAR_PX + CELL_PADDING_PX + decoration);
     const typeLabel = linked ? `${duckType} · FK` : duckType;
     const typeLine = typeLabel.length * TYPE_CHAR_PX + META_GAP_PX + (numeric || isTemporal(duckType) ? SORTED_META_PX : DISTINCT_META_PX);

@@ -170,6 +170,27 @@ describe('sqlLastAnswer', () => {
     expect(sqlLastAnswer(response(), 'q', RAN_AT)).not.toHaveProperty('context');
   });
 
+  it('reads repeated SQL columns by key while still skipping KEY_COLUMN names', () => {
+    const answer = sqlLastAnswer(
+      response({
+        columns: [
+          { name: 'id', type: 'INTEGER' },
+          { name: 'id', type: 'INTEGER', key: 'id_1' },
+          { name: 'amount', type: 'DOUBLE' },
+          { name: 'amount', type: 'DOUBLE', key: 'amount_1' },
+        ],
+        rows: [
+          { id: 1, id_1: 10, amount: -5, amount_1: 10 },
+          { id: 2, id_1: 20, amount: -1, amount_1: 40 },
+        ],
+        rowCount: 2,
+      }),
+      'joined',
+      RAN_AT
+    );
+    expect(answer.picture).toEqual({ kind: 'bars', values: [25, 100] });
+  });
+
   it('marks a lower-bound count and leaves a failure without a numeral', () => {
     expect(sqlLastAnswer(response({ rowCountIsLowerBound: true }), 'q', RAN_AT).numeral).toBe('≥3');
     expect(sqlLastAnswer(response({ status: 'sql-error', rows: [], errorMessage: 'syntax' }), 'q', RAN_AT)).toMatchObject({

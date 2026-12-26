@@ -50,4 +50,21 @@ describe('rowsToXlsx', () => {
   it('names columns past Z the way a sheet does', () => {
     expect([0, 25, 26, 51, 52, 701, 702].map(columnLetter)).toEqual(['A', 'Z', 'AA', 'AZ', 'BA', 'ZZ', 'AAA']);
   });
+
+  it('keeps original header names while reading repeated-column cells by key', () => {
+    const bytes = rowsToXlsx(
+      [
+        { name: 'id', type: 'INTEGER' },
+        { name: 'id', type: 'INTEGER', key: 'id_2' },
+        { name: 'id_1', type: 'INTEGER' },
+      ],
+      [{ id: 10, id_2: 99, id_1: 300 }]
+    );
+    const files = unzipSync(bytes);
+    const xml = strFromU8(files['xl/worksheets/sheet1.xml']!);
+    expect(xml).toContain('<c r="A1" t="inlineStr" s="1"><is><t>id</t></is></c>');
+    expect(xml).toContain('<c r="B1" t="inlineStr" s="1"><is><t>id</t></is></c>');
+    expect(xml).toContain('<c r="C1" t="inlineStr" s="1"><is><t>id_1</t></is></c>');
+    expect(xml).toContain('<row r="2"><c r="A2"><v>10</v></c><c r="B2"><v>99</v></c><c r="C2"><v>300</v></c></row>');
+  });
 });

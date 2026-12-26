@@ -33,7 +33,7 @@ async function ok<T>(body: HostRequest): Promise<T> {
   return response.value as T;
 }
 
-type Rows = { rows: Array<Record<string, unknown>>; columns: Array<{ name: string; type: string }>; hasMore: boolean; affectedRows?: number; phases?: Record<string, number> };
+type Rows = { rows: Array<Record<string, unknown>>; columns: Array<{ name: string; type: string; key?: string }>; hasMore: boolean; affectedRows?: number; phases?: Record<string, number> };
 
 function configFrom(url: string | undefined, engine: 'sqlserver' | 'clickhouse', connectionId: string, readOnly = false): HostSessionConfig | null {
   if (!url) return null;
@@ -267,6 +267,12 @@ describe.skipIf(!mssql)('sqlserver host', () => {
     const missing = await send({ type: 'test', config: { ...config, connectionId: 'mssql-missing', database: 'lingua_no_such_db' } });
     expect(missing).toMatchObject({ ok: false, error: { step: 'auth', fix: 'database' } });
   });
+
+  it('preserves repeated column names', async () => {
+    const res = await run('SELECT 10 AS id, 99 AS id, 300 AS id_1');
+    expect(res.columns.map((c) => c.key ?? c.name)).toEqual(['id', 'id_2', 'id_1']);
+    expect(res.rows).toEqual([{ id: 10, id_2: 99, id_1: 300 }]);
+  });
 });
 
 const clickhouse = configFrom(process.env.LINGUA_TEST_CLICKHOUSE_URL, 'clickhouse', 'ch-rw');
@@ -396,6 +402,14 @@ describe.skipIf(!clickhouse)('clickhouse host', () => {
     expect(wrong).toMatchObject({ ok: false, error: { step: 'auth', fix: 'auth' } });
     const missing = await send({ type: 'test', config: { ...config, connectionId: 'ch-missing', database: 'lingua_no_such_db' } });
     expect(missing).toMatchObject({ ok: false, error: { step: 'auth', fix: 'database' } });
+  });
+
+  it('preserves repeated column names', async () => {
+    const res = await run(
+      'SELECT * FROM (SELECT 10 AS id) CROSS JOIN (SELECT 99 AS id) CROSS JOIN (SELECT 300 AS id_1) SETTINGS joined_subquery_requires_alias = 0'
+    );
+    expect(res.columns.map((c) => c.key ?? c.name)).toEqual(['id', 'id_2', 'id_1']);
+    expect(res.rows).toEqual([{ id: 10, id_2: 99, id_1: 300 }]);
   });
 });
 

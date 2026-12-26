@@ -1,23 +1,97 @@
 import i18next from 'i18next';
 import { createRowAccumulator } from '../../shared/sqlResultRows';
 import { splitSqlStatements } from '../../shared/sqlStatements';
-import type { SqlColumnMetadata } from '../../shared/sqlWorkspace';
+import { columnKey, rowFromValues, type SqlColumnMetadata } from '../../shared/sqlWorkspace';
 import { missingExtensionMessage } from './duckdbExtensions';
+
+interface ArrowColumnVectorLike {
+  get(rowIndex: number): unknown;
+}
 
 /**
  * Minimal Arrow Table-like shape we depend on. The real DuckDB-WASM
- * returns an `apache-arrow` `Table`; tests pass a fixture that
- * matches this surface.
+ * returns an `apache-arrow` `Table`; tests and the native stream bridge
+ * pass a fixture matching this surface. When `toArray` is used without
+ * `getChildAt`, its pre-keyed row objects must match `assignColumnKeys(fields)`.
  */
 export interface ArrowTableLike {
   numRows: number;
   schema: { fields: Array<{ name: string; type: { toString(): string } }> };
+  getChildAt?: (index: number) => ArrowColumnVectorLike | null | undefined;
   toArray: () => Array<Record<string, unknown>>;
 }
 
 export interface DuckDbResultStreamLike {
   fields(): ArrowTableLike['schema']['fields'];
   next(): Promise<ArrowTableLike | null>;
+}
+
+type PendingBatch =
+  | {
+      kind: 'vectors';
+      vectors: ReadonlyArray<ArrowColumnVectorLike | null | undefined>;
+      numRows: number;
+      nextRowIndex: number;
+    }
+  | {
+      kind: 'rows';
+      rows: Array<Record<string, unknown>>;
+      nextRowIndex: number;
+    };
+
+function resolveColumnVectors(
+  table: ArrowTableLike,
+  columnCount: number
+): ReadonlyArray<ArrowColumnVectorLike | null | undefined> {
+  const vectors: Array<ArrowColumnVectorLike | null | undefined> = [];
+  for (let index = 0; index < columnCount; index += 1) {
+    vectors.push(table.getChildAt!(index));
+  }
+  return vectors;
+}
+
+function pendingFromTable(table: ArrowTableLike, columnCount: number): PendingBatch {
+  if (typeof table.getChildAt === 'function') {
+    return {
+      kind: 'vectors',
+      vectors: resolveColumnVectors(table, columnCount),
+      numRows: table.numRows,
+      nextRowIndex: 0,
+    };
+  }
+  return {
+    kind: 'rows',
+    rows: table.toArray(),
+    nextRowIndex: 0,
+  };
+}
+
+function pendingLength(pending: PendingBatch): number {
+  return pending.kind === 'vectors' ? pending.numRows : pending.rows.length;
+}
+
+function drainPendingBatch(
+  pending: PendingBatch,
+  keys: ReadonlyArray<string>,
+  accumulator: ReturnType<typeof createRowAccumulator>
+): void {
+  if (pending.kind === 'rows') {
+    if (pending.nextRowIndex >= pending.rows.length) return;
+    const slice = pending.nextRowIndex === 0 ? pending.rows : pending.rows.slice(pending.nextRowIndex);
+    const taken = accumulator.add(slice);
+    pending.nextRowIndex += taken;
+    return;
+  }
+  const values = new Array<unknown>(keys.length);
+  while (pending.nextRowIndex < pending.numRows && !accumulator.isFull()) {
+    const rowIndex = pending.nextRowIndex;
+    for (let col = 0; col < keys.length; col += 1) {
+      values[col] = pending.vectors[col]?.get(rowIndex) ?? null;
+    }
+    const taken = accumulator.add([rowFromValues(keys, values)]);
+    pending.nextRowIndex += taken;
+    if (taken === 0) break;
+  }
 }
 
 /** Convert an Arrow Table to the JSON-serialisable preview row set with caps applied. */
@@ -28,9 +102,10 @@ export function mapArrowTable(table: ArrowTableLike): {
   tooLarge: boolean;
 } {
   const accumulator = createRowAccumulator(table.schema.fields);
-  const allRows = table.toArray();
-  accumulator.add(allRows);
-  const rowCount = allRows.length;
+  const keys = accumulator.columns.map(columnKey);
+  const batch = pendingFromTable(table, keys.length);
+  drainPendingBatch(batch, keys, accumulator);
+  const rowCount = pendingLength(batch);
   return {
     columns: accumulator.columns,
     rows: accumulator.rows,
@@ -47,38 +122,42 @@ export interface SqlResultCursor {
 
 function createResultCursor(
   fields: ArrowTableLike['schema']['fields'],
-  pending: Array<Record<string, unknown>>,
+  keys: ReadonlyArray<string>,
+  pending: PendingBatch | null,
   stream: DuckDbResultStreamLike,
   release: () => Promise<void>
 ): SqlResultCursor {
-  let buffered = pending;
+  let buffered: PendingBatch | null = pending;
   let done = false;
   let closed = false;
   const close = async () => {
     if (closed) return;
     closed = true;
     done = true;
-    buffered = [];
+    buffered = null;
     await release().catch(() => {});
   };
   return {
     async next(limit, maxBytes = Number.POSITIVE_INFINITY) {
       const accumulator = createRowAccumulator(fields, { maxRows: limit, maxBytes });
       while (!accumulator.isFull() && !closed) {
-        if (buffered.length === 0) {
+        if (buffered === null || buffered.nextRowIndex >= pendingLength(buffered)) {
+          buffered = null;
           if (done) break;
           const batch = await stream.next();
           if (batch === null) {
             done = true;
             break;
           }
-          buffered = batch.toArray();
+          buffered = pendingFromTable(batch, keys.length);
           continue;
         }
-        const taken = accumulator.add(buffered);
-        buffered = buffered.slice(taken);
+        drainPendingBatch(buffered, keys, accumulator);
       }
-      const exhausted = done && buffered.length === 0;
+      if (buffered !== null && buffered.nextRowIndex >= pendingLength(buffered)) {
+        buffered = null;
+      }
+      const exhausted = done && buffered === null;
       if (exhausted) await close();
       return { rows: accumulator.rows, done: exhausted || closed, bytes: accumulator.bytes() };
     },
@@ -99,27 +178,44 @@ export async function readResultStream(
   cursor?: SqlResultCursor;
 }> {
   let accumulator: ReturnType<typeof createRowAccumulator> | null = null;
+  let keys: string[] | null = null;
   let seen = 0;
   let stoppedEarly = false;
-  let pending: Array<Record<string, unknown>> = [];
+  let pending: PendingBatch | null = null;
   for (let batch = await stream.next(); batch !== null; batch = await stream.next()) {
-    accumulator ??= createRowAccumulator(batch.schema.fields);
-    const rows = batch.toArray();
-    seen += rows.length;
-    const taken = accumulator.add(rows);
+    if (accumulator === null) {
+      accumulator = createRowAccumulator(batch.schema.fields);
+      keys = accumulator.columns.map(columnKey);
+    }
+    const current = pendingFromTable(batch, keys!.length);
+    const batchRows = pendingLength(current);
+    seen += batchRows;
+    drainPendingBatch(current, keys!, accumulator);
     if (accumulator.isFull()) {
-      pending = rows.slice(taken);
-      const peek = taken < rows.length ? null : await stream.next().catch(() => true as const);
-      if (peek !== null && peek !== true) pending = peek.toArray();
-      stoppedEarly = taken < rows.length || peek !== null;
+      const hasRemaining = current.nextRowIndex < batchRows;
+      if (hasRemaining) {
+        pending = current;
+        stoppedEarly = true;
+      } else {
+        const peek = await stream.next().catch(() => true as const);
+        if (peek !== null && peek !== true) {
+          pending = pendingFromTable(peek, keys!.length);
+          stoppedEarly = true;
+        } else if (peek === true) {
+          stoppedEarly = true;
+        }
+      }
       break;
     }
   }
-  accumulator ??= createRowAccumulator(stream.fields());
+  if (accumulator === null) {
+    accumulator = createRowAccumulator(stream.fields());
+    keys = accumulator.columns.map(columnKey);
+  }
   const keepOpen = options.keepOpen;
   const cursor =
     stoppedEarly && keepOpen
-      ? createResultCursor(stream.fields(), pending, stream, async () => {
+      ? createResultCursor(stream.fields(), keys!, pending, stream, async () => {
           await cancel?.().catch(() => false);
           await keepOpen();
         })

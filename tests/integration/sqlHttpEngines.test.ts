@@ -29,7 +29,7 @@ async function ok<T>(body: HostRequest): Promise<T> {
   return response.value as T;
 }
 
-type Rows = { rows: Array<Record<string, unknown>>; columns: Array<{ name: string; type: string }>; hasMore: boolean; affectedRows?: number; phases?: Record<string, number> };
+type Rows = { rows: Array<Record<string, unknown>>; columns: Array<{ name: string; type: string; key?: string }>; hasMore: boolean; affectedRows?: number; phases?: Record<string, number> };
 
 const run = (config: HostSessionConfig, sql: string, readWrite = false) =>
   ok<Rows>({ type: 'execute', config, runId: `run-${++id}`, sql, readWrite, window });
@@ -105,6 +105,12 @@ describe.skipIf(!libsql)('libSQL over Hrana', () => {
     expect((await rows.next(10)).rows).toEqual([{ n: 3 }]);
     await session.close();
   });
+
+  it('preserves repeated column names', async () => {
+    const res = await run(libsql!, 'SELECT 10 AS id, 99 AS id, 300 AS id_1');
+    expect(res.columns.map((c) => c.key ?? c.name)).toEqual(['id', 'id_2', 'id_1']);
+    expect(res.rows).toEqual([{ id: 10, id_2: 99, id_1: 300 }]);
+  });
 });
 
 describe.skipIf(!neon)('Neon over SQL over HTTP', () => {
@@ -149,5 +155,11 @@ describe.skipIf(!neon)('Neon over SQL over HTTP', () => {
   it('names a refused password as an auth failure', async () => {
     const wrong = await send({ type: 'test', config: { ...neon!, connectionId: 'neon-bad', password: 'nope' } });
     expect(wrong.ok ? null : wrong.error).toMatchObject({ step: 'auth', fix: 'auth' });
+  });
+
+  it('preserves repeated column names', async () => {
+    const res = await run(neon!, 'SELECT 10 AS id, 99 AS id, 300 AS id_1');
+    expect(res.columns.map((c) => c.key ?? c.name)).toEqual(['id', 'id_2', 'id_1']);
+    expect(res.rows).toEqual([{ id: 10, id_2: 99, id_1: 300 }]);
   });
 });

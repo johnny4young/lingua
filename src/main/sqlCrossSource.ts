@@ -9,6 +9,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { localCopyColumns, localCopyLines } from '../shared/sqlCopyToLocal';
+import { columnKey } from '../shared/sqlWorkspace';
 import {
   MAX_CROSS_SOURCE_BYTES,
   MAX_CROSS_SOURCE_ROWS,
@@ -180,7 +181,7 @@ export function createCrossSourceStager(deps: CrossSourceStagerDeps) {
         }
 
         const columns = localCopyColumns(first.columns);
-        const sourceNames = first.columns.map((col) => col.name);
+        const sourceNames = first.columns.map(columnKey);
 
         if (first.rows.length === 0 && !first.hasMore) {
           return {

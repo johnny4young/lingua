@@ -113,4 +113,28 @@ describe('column helpers', () => {
     expect(formatSummary({ kind: 'sum', value: 2927214.7, digits: 2 }, 'en')).toBe('2,927,214.70');
     expect(formatSummary({ kind: 'avg', value: 146.364, digits: 2 }, 'es')).toBe('146,36');
   });
+
+  it('keys instruments by columnKey while checking identifier semantics against col.name', () => {
+    const dupCols = [
+      { name: 'id', type: 'INTEGER' },
+      { name: 'id', type: 'INTEGER', key: 'id_1' },
+      { name: 'amount', type: 'DOUBLE' },
+      { name: 'amount', type: 'DOUBLE', key: 'amount_1' },
+    ];
+    const dupRows = [
+      { id: 10, id_1: 99, amount: 5, amount_1: 20 },
+      { id: 11, id_1: 100, amount: 15, amount_1: 40 },
+    ];
+    const inst = resultInstruments(dupCols, dupRows, new Set(), 100);
+    // Both id columns stay identifiers (no sum or scale bar), even though the second key is id_1.
+    expect(inst.summaries.has('id')).toBe(false);
+    expect(inst.summaries.has('id_1')).toBe(false);
+    expect(inst.scales.has('id')).toBe(false);
+    expect(inst.scales.has('id_1')).toBe(false);
+    expect(inst.summaries.get('amount')).toEqual({ kind: 'sum', value: 20, digits: 0 });
+    expect(inst.summaries.get('amount_1')).toEqual({ kind: 'sum', value: 60, digits: 0 });
+    expect(inst.scales.get('amount')).toBe(15);
+    expect(inst.scales.get('amount_1')).toBe(40);
+    expect(inst.labelColumn).toBe('id');
+  });
 });

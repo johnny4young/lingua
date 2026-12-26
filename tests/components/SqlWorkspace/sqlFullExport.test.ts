@@ -60,4 +60,17 @@ describe('exportFullResult', () => {
     expect(xlsx.data).toBeInstanceOf(Uint8Array);
     expect(streamQueryRows.mock.calls[1]![1]).toMatchObject({ cap: 1_000_000 });
   });
+
+  it('forwards columnKeys to copyQueryToBytes for repeated-column COPY exports', async () => {
+    copyQueryToBytes.mockResolvedValueOnce({ bytes: new TextEncoder().encode('[{"id":10,"id_2":99,"id_1":300}]'), rowCount: 1 });
+    await exportFullResult('SELECT 10 AS id, 99 AS id, 300 AS id_1', 'json', DEFAULT_EXPORT_OPTIONS, {
+      columnKeys: ['id', 'id_2', 'id_1'],
+    });
+    expect(copyQueryToBytes).toHaveBeenLastCalledWith(
+      'SELECT 10 AS id, 99 AS id, 300 AS id_1',
+      'FORMAT json, ARRAY true',
+      'json',
+      { columnKeys: ['id', 'id_2', 'id_1'] }
+    );
+  });
 });

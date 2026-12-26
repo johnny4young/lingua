@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { SqlResponseV1 } from '../../../shared/sqlWorkspace';
+import { repeatedColumnNames, type SqlColumnMetadata, type SqlResponseV1 } from '../../../shared/sqlWorkspace';
 import {
   buildColumnProfileQuery,
   type SqlColumnProfileOutcome,
@@ -11,7 +11,13 @@ export interface UseSqlColumnProfileStateOptions {
   /** A new run started: the profile stops so it does not compete with it for DuckDB. */
   isExecuting: boolean;
   selectedResponseIndex: number;
-  onProfileQuery: ((query: string, signal?: AbortSignal) => Promise<SqlColumnProfileOutcome>) | undefined;
+  onProfileQuery:
+    | ((
+        query: string,
+        signal?: AbortSignal,
+        columns?: ReadonlyArray<SqlColumnMetadata>
+      ) => Promise<SqlColumnProfileOutcome>)
+    | undefined;
   profileQuerySource: string | undefined;
 }
 
@@ -45,10 +51,14 @@ export function useSqlColumnProfileState({
   const visibleProfile =
     responseKey !== null && profileState?.responseKey === responseKey ? profileState : null;
 
+  const responseColumns = response?.columns;
+
   // Memoized: stripping literals and comments walks the whole source on every keystroke otherwise.
   const isProfileableSource = useMemo(
-    () => profileQuerySource !== undefined && buildColumnProfileQuery(profileQuerySource) !== null,
-    [profileQuerySource]
+    () =>
+      profileQuerySource !== undefined &&
+      buildColumnProfileQuery(profileQuerySource, responseColumns) !== null,
+    [profileQuerySource, responseColumns]
   );
   // The profile re-runs the source on Local DuckDB, so a saved connection's result has none.
   const canProfile =
@@ -122,7 +132,10 @@ export function useSqlColumnProfileState({
     setProfileState({ responseKey, outcome: null });
     let outcome: SqlColumnProfileOutcome;
     try {
-      outcome = await onProfileQuery(profileQuerySource, controller.signal);
+      outcome =
+        responseColumns && repeatedColumnNames(responseColumns).size > 0
+          ? await onProfileQuery(profileQuerySource, controller.signal, responseColumns)
+          : await onProfileQuery(profileQuerySource, controller.signal);
     } catch (error) {
       outcome = controller.signal.aborted
         ? { status: 'cancelled' }
@@ -139,7 +152,7 @@ export function useSqlColumnProfileState({
       outcome = { status: 'cancelled' };
     }
     if (profileRequestIdRef.current === requestId) setProfileState({ responseKey, outcome });
-  }, [canProfile, onProfileQuery, profileQuerySource, responseKey]);
+  }, [canProfile, onProfileQuery, profileQuerySource, responseColumns, responseKey]);
 
   return {
     canProfile,

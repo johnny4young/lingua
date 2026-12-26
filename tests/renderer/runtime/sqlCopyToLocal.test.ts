@@ -7,6 +7,7 @@ import { copyConnectionResultToLocal, CopyToLocalError, COPY_BATCH_ROWS } from '
 function fakeEngine(failOn?: RegExp, badColumn?: number) {
   const sql: string[] = [];
   const files: number[] = [];
+  const written: string[] = [];
   const engine: DuckDbEngineHandle = {
     connect: async () => ({
       query: async (statement: string) => {
@@ -19,12 +20,14 @@ function fakeEngine(failOn?: RegExp, badColumn?: number) {
     }),
     terminate: async () => undefined,
     registerFile: async (_name, data) => {
-      files.push(new TextDecoder().decode(data).trimEnd().split('\n').length);
+      const text = new TextDecoder().decode(data);
+      written.push(text);
+      files.push(text.trimEnd().split('\n').length);
     },
     dropFile: async () => undefined,
   };
   __setDuckDbEngineFactoryForTests(async () => engine);
-  return { sql, files };
+  return { sql, files, written };
 }
 
 /** A bridge whose run returns `total` rows of `width` columns: a first window, then pages. */
@@ -140,6 +143,29 @@ describe('copyConnectionResultToLocal', () => {
     await expect(copyConnectionResultToLocal({ ...base, db })).rejects.toMatchObject({ repeated: 'id' });
     expect(sql).toEqual([]);
     expect(closeRun).toHaveBeenCalled();
+  });
+
+  it('copies repeated column names when columns carry distinct keys', async () => {
+    const { sql, written } = fakeEngine();
+    const { db } = fakeBridge(10);
+    (db.execute as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      status: 'success',
+      engine: 'postgres',
+      columns: [
+        { name: 'id', type: 'BIGINT' },
+        { name: 'id', type: 'BIGINT', key: 'id_1' },
+      ],
+      rows: [{ id: 10, id_1: 99 }],
+      rowCount: 1,
+      tooLarge: false,
+      rowCountIsLowerBound: false,
+      hasMore: false,
+      durationMs: 1,
+    });
+    const res = await copyConnectionResultToLocal({ ...base, db });
+    expect(res).toEqual({ rowCount: 1, truncated: false });
+    expect(sql.some((s) => s.includes('"id" BIGINT, "id_2" BIGINT'))).toBe(true);
+    expect(written.join('')).toContain('{"c0":"10","c1":"99"}');
   });
 
   it('copies nothing when the connection refuses the statement', async () => {

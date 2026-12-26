@@ -125,4 +125,18 @@ describe('columnSlots', () => {
       expect(new Set(keys).size).toBe(keys.length);
     }
   });
+
+  it('plans widths for repeated columns using columnKey for cell lookup and col.name for identifier heuristics', () => {
+    const cols: TypedColumn[] = [
+      { col: { name: 'note', type: 'Utf8' }, duckType: 'VARCHAR', numeric: false, index: 0 },
+      { col: { name: 'note', type: 'Utf8', key: 'note_1' }, duckType: 'VARCHAR', numeric: false, index: 1 },
+    ];
+    const plan = planColumns(
+      cols,
+      [{ note: 'short', note_1: 'a much longer text value that forces a wider column width than short' }],
+      new Set(),
+      undefined
+    );
+    expect(plan.widths[1]!).toBeGreaterThan(plan.widths[0]!);
+  });
 });

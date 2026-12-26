@@ -19,6 +19,7 @@ import { duckdbExplainRowEstimate, introspectDuckdb } from '../../shared/sqlCata
 import { editDeadline, expectOneRow, wholeRows, type DriverRows, type DriverSession } from '../../shared/sqlDriver';
 import { isEstimableSqlStatement, isReadOnlySqlStatement } from '../../shared/sqlStatements';
 import { cellConverter, chunkRows, columnsOf, type PointerReader } from '../sqlLocal/cells';
+import { columnKey } from '../../shared/sqlWorkspace';
 import type { HostSessionConfig } from './protocol';
 
 type DuckDbApi = Pick<typeof import('@duckdb/node-api'), 'DuckDBInstance'> & {
@@ -359,11 +360,13 @@ export function createDuckdbDriver(load: () => Promise<DuckDbApi> = loadDefaultD
       let names: string[];
       let types: ReturnType<DuckDBResult['columnTypes']>;
       let columns: ReturnType<typeof columnsOf>;
+      let keys: string[];
       let converters: Array<ReturnType<typeof cellConverter>>;
       try {
         names = result.columnNames();
         types = result.columnTypes();
         columns = columnsOf(names, types);
+        keys = columns.map(columnKey);
         converters = types.map(cellConverter);
       } catch (err) {
         closeResult(result);
@@ -374,7 +377,7 @@ export function createDuckdbDriver(load: () => Promise<DuckDbApi> = loadDefaultD
         const all: Array<Record<string, unknown>> = [];
         try {
           for (let chunk = await result.fetchChunk(); chunk && chunk.rowCount > 0; chunk = await result.fetchChunk()) {
-            const rows = chunkRows(chunk, names, types, converters, readPointer);
+            const rows = chunkRows(chunk, keys, types, converters, readPointer);
             for (let index = 0; index < rows.rowCount; index += 1) all.push(rows.row(index));
           }
         } finally {
@@ -420,7 +423,7 @@ export function createDuckdbDriver(load: () => Promise<DuckDbApi> = loadDefaultD
                   releaseResult();
                   break;
                 }
-                active = { rows: chunkRows(chunk, names, types, converters, readPointer), index: 0 };
+                active = { rows: chunkRows(chunk, keys, types, converters, readPointer), index: 0 };
               }
               out.push(active.rows.row(active.index));
               active.index += 1;

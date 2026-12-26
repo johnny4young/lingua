@@ -370,10 +370,123 @@ export function bucketSqlDuration(durationMs: number): SqlDurationBucket {
  * One column in a result set. `type` carries the DuckDB SQL type
  * name as a string (e.g. `'INTEGER'`, `'VARCHAR'`, `'DOUBLE'`) so
  * the preview can render type chips alongside header cells.
+ * When a result contains repeated column names, later occurrences
+ * carry a collision-free `key` used to address row cells.
  */
 export interface SqlColumnMetadata {
   name: string;
   type: string;
+  key?: string;
+}
+
+/** Row property key for a column (`column.key ?? column.name`). */
+export function columnKey(column: Pick<SqlColumnMetadata, 'name' | 'key'>): string {
+  return column.key ?? column.name;
+}
+
+/** Column names that appear more than once in a result set. */
+export function repeatedColumnNames(columns: ReadonlyArray<Pick<SqlColumnMetadata, 'name'>>): ReadonlySet<string> {
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  for (const column of columns) {
+    if (seen.has(column.name)) repeated.add(column.name);
+    else seen.add(column.name);
+  }
+  return repeated;
+}
+
+/**
+ * Column names whose lowercase spelling collides with another column in the
+ * result set (for example `id` and `id`, or `id` and `ID`).
+ */
+export function caseInsensitiveRepeatedColumnNames(
+  columns: ReadonlyArray<Pick<SqlColumnMetadata, 'name'>>
+): ReadonlySet<string> {
+  const counts = new Map<string, number>();
+  for (const column of columns) {
+    const lower = column.name.toLowerCase();
+    counts.set(lower, (counts.get(lower) ?? 0) + 1);
+  }
+  const repeated = new Set<string>();
+  for (const column of columns) {
+    if ((counts.get(column.name.toLowerCase()) ?? 0) > 1) repeated.add(column.name);
+  }
+  return repeated;
+}
+
+/** Whether every column key is non-empty and case-insensitively unique for DuckDB alias lists. */
+export function canAliasKeysInDuckDb(keys: ReadonlyArray<string>): boolean {
+  if (keys.length === 0) return false;
+  const seen = new Set<string>();
+  for (const key of keys) {
+    if (key.length === 0) return false;
+    const lower = key.toLowerCase();
+    if (seen.has(lower)) return false;
+    seen.add(lower);
+  }
+  return true;
+}
+
+/** Reads an own cell property from a row, preventing Object.prototype leakage on sparse rows. */
+export function readRowCell(row: Readonly<Record<string, unknown>>, key: string): unknown {
+  return Object.hasOwn(row, key) ? row[key] : undefined;
+}
+
+/**
+ * Assigns collision-free `key`s to repeated column names while leaving unique
+ * columns without a `key` property. Generated suffixes avoid colliding with any
+ * existing column name or earlier generated key case-insensitively.
+ */
+export function assignColumnKeys<T extends SqlColumnMetadata>(columns: ReadonlyArray<T>): T[] {
+  const seenExact = new Set<string>();
+  const reservedLower = new Set<string>();
+  let hasDuplicate = false;
+  for (const column of columns) {
+    if (seenExact.has(column.name)) hasDuplicate = true;
+    else seenExact.add(column.name);
+    reservedLower.add(column.name.toLowerCase());
+  }
+  if (!hasDuplicate) {
+    return columns.map((column) => {
+      if (!('key' in column)) return column;
+      const { key: _ignored, ...rest } = column;
+      return rest as T;
+    });
+  }
+  const usedExact = new Set<string>();
+  const usedLower = new Set<string>();
+  return columns.map((column) => {
+    if (!usedExact.has(column.name)) {
+      usedExact.add(column.name);
+      usedLower.add(column.name.toLowerCase());
+      if (!('key' in column)) return column;
+      const { key: _ignored, ...rest } = column;
+      return rest as T;
+    }
+    let suffix = 1;
+    let candidate = `${column.name}_${suffix}`;
+    while (reservedLower.has(candidate.toLowerCase()) || usedLower.has(candidate.toLowerCase())) {
+      suffix += 1;
+      candidate = `${column.name}_${suffix}`;
+    }
+    usedLower.add(candidate.toLowerCase());
+    return { ...column, key: candidate };
+  });
+}
+
+/** Builds a row object positionally from `keys` and `values`, safely handling `__proto__`. */
+export function rowFromValues(keys: ReadonlyArray<string>, values: ReadonlyArray<unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (let index = 0; index < keys.length; index += 1) {
+    const key = keys[index]!;
+    const value = values[index];
+    if (key === '__proto__') {
+      Object.defineProperty(out, key, { value, enumerable: true, writable: true, configurable: true });
+    } else {
+      out[key] = value;
+    }
+  }
+  return out;
 }
 
 /**
@@ -514,7 +627,9 @@ function parseColumn(value: unknown): SqlColumnMetadata | null {
   if (!isRecord(value)) return null;
   if (typeof value.name !== 'string') return null;
   if (typeof value.type !== 'string') return null;
-  return { name: value.name, type: value.type };
+  if (value.key !== undefined && typeof value.key !== 'string') return null;
+  const key = value.key !== undefined && value.key !== value.name ? value.key : undefined;
+  return key !== undefined ? { name: value.name, type: value.type, key } : { name: value.name, type: value.type };
 }
 
 function parseRow(value: unknown): Record<string, unknown> | null {
@@ -620,9 +735,13 @@ export function parseSqlResponse(value: unknown): SqlResponseV1 | null {
   }
   if (!Array.isArray(value.columns)) return null;
   const columns: SqlColumnMetadata[] = [];
+  const seenKeys = new Set<string>();
   for (const raw of value.columns) {
     const parsed = parseColumn(raw);
     if (parsed === null) return null;
+    const key = columnKey(parsed);
+    if (seenKeys.has(key)) return null;
+    seenKeys.add(key);
     columns.push(parsed);
   }
   if (

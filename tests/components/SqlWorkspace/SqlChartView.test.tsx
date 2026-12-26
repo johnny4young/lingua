@@ -111,4 +111,52 @@ describe('SqlChartView and SqlResultPreview Chart tab', () => {
     expect(screen.queryByRole('button', { name: 'Chart' })).toBeNull();
     expect(screen.queryByTestId('sql-chart-view')).toBeNull();
   });
+
+  it('charts repeated column names with distinct option keys, positional labels, and distinct values', () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const dupCols = [
+      { name: 'id', type: 'INTEGER' },
+      { name: 'id', type: 'INTEGER', key: 'id_1' },
+      { name: 'label', type: 'VARCHAR' },
+    ];
+    const dupRows = [
+      { id: 10, id_1: 99, label: 'Ada' },
+      { id: 11, id_1: 100, label: 'Grace' },
+    ];
+    render(<SqlChartView columns={dupCols} rows={dupRows} />);
+    const ySelect = screen.getByTestId('sql-chart-y-select') as HTMLSelectElement;
+    const optionValues = [...ySelect.options].map((o) => o.value);
+    const optionTexts = [...ySelect.options].map((o) => o.textContent);
+    expect(optionValues).toEqual(['id', 'id_1']);
+    expect(optionTexts).toEqual(['id (#1)', 'id (#2)']);
+
+    fireEvent.change(ySelect, { target: { value: 'id_1' } });
+    expect(ySelect.value).toBe('id_1');
+
+    const keyErrors = errorSpy.mock.calls.filter((args) => String(args[0]).includes('same key'));
+    expect(keyErrors).toEqual([]);
+    errorSpy.mockRestore();
+  });
+
+  it('keeps an empty-string column key selectable on the Y axis without resetting to null', () => {
+    const cols = [
+      { name: 'cat', type: 'VARCHAR' },
+      { name: '', type: 'INTEGER' },
+      { name: '', type: 'INTEGER', key: '_1' },
+    ];
+    const rows = [
+      { cat: 'A', '': 10, _1: 20 },
+      { cat: 'B', '': 30, _1: 40 },
+    ];
+    render(<SqlChartView columns={cols} rows={rows} />);
+    const ySelect = screen.getByTestId('sql-chart-y-select') as HTMLSelectElement;
+    expect(ySelect.value).toBe('');
+    expect(screen.getByTestId('sql-chart-canvas')).toBeTruthy();
+
+    fireEvent.change(ySelect, { target: { value: '_1' } });
+    expect(ySelect.value).toBe('_1');
+    fireEvent.change(ySelect, { target: { value: '' } });
+    expect(ySelect.value).toBe('');
+    expect(screen.getByTestId('sql-chart-canvas')).toBeTruthy();
+  });
 });

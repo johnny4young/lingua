@@ -13,7 +13,15 @@ import {
   executeQuery,
 } from './duckdbClient';
 import { prepareCrossSourceStatement } from './sqlCrossSourceClient';
-import { MAX_QUERY_BYTES, utf8ByteLength, type SqlQueryStatus } from '../../shared/sqlWorkspace';
+import {
+  MAX_QUERY_BYTES,
+  canAliasKeysInDuckDb,
+  columnKey,
+  repeatedColumnNames,
+  utf8ByteLength,
+  type SqlColumnMetadata,
+  type SqlQueryStatus,
+} from '../../shared/sqlWorkspace';
 import { sqlCodeOnly, trimSqlComments } from '../../shared/sqlStatements';
 import { isNumericSqlType } from '../../shared/sqlTypeNames';
 
@@ -74,19 +82,43 @@ function wrapSummarizeSql(withoutTrailingSemicolon: string): string {
   return `SELECT column_name, column_type, min, max, approx_unique, avg, std, CAST(null_percentage AS DOUBLE) AS null_percentage FROM (SUMMARIZE ${withoutTrailingSemicolon})`;
 }
 
+function profileAliasSql(
+  baseSql: string,
+  columns: ReadonlyArray<SqlColumnMetadata> | undefined
+): { sql: string; labels: ReadonlyArray<string> | null } | null {
+  if (!columns || columns.length === 0) return { sql: baseSql, labels: null };
+  const keys = columns.map(columnKey);
+  if (!canAliasKeysInDuckDb(keys)) return null;
+  const repeated = repeatedColumnNames(columns);
+  if (repeated.size === 0) return { sql: baseSql, labels: null };
+  const aliasCols = keys.map((key) => `"${key.replaceAll('"', '""')}"`).join(', ');
+  const labels = columns.map((column, index) =>
+    repeated.has(column.name) ? `${column.name} (#${index + 1})` : column.name
+  );
+  return {
+    sql: `SELECT * FROM (\n${baseSql}\n) AS _lingua_profile(${aliasCols})`,
+    labels,
+  };
+}
+
 /**
  * DuckDB's `SUMMARIZE` accepts a query by prefixing it (`SUMMARIZE SELECT …`),
  * not by wrapping it in parentheses.
  */
-export function buildColumnProfileQuery(query: string): string | null {
+export function buildColumnProfileQuery(
+  query: string,
+  columns?: ReadonlyArray<SqlColumnMetadata>
+): string | null {
   const withoutTrailingSemicolon = profileableReadSql(query);
   if (withoutTrailingSemicolon === null) return null;
+  const aliased = profileAliasSql(withoutTrailingSemicolon, columns);
+  if (aliased === null) return null;
 
   // Wrap SUMMARIZE in a subquery to project a stable column set AND cast
   // null_percentage: SUMMARIZE emits it as DECIMAL(9,2), which arrives from
   // Arrow as a value object the presentation mapper cannot render (the Nulls
   // metric showed an em dash for every column). DOUBLE survives the mapping.
-  const profileQuery = wrapSummarizeSql(withoutTrailingSemicolon);
+  const profileQuery = wrapSummarizeSql(aliased.sql);
   return utf8ByteLength(profileQuery) <= MAX_QUERY_BYTES ? profileQuery : null;
 }
 
@@ -154,7 +186,8 @@ function failedProfile(
 async function profileWithNumericOverflowFallback(
   localBaseSql: string,
   options: ExecuteQueryOptions,
-  fallbackDeadlineMs: number | null
+  fallbackDeadlineMs: number | null,
+  labels: ReadonlyArray<string> | null
 ): Promise<SqlColumnProfileOutcome | null> {
   const describeSql = `DESCRIBE ${localBaseSql}`;
   if (utf8ByteLength(describeSql) > MAX_QUERY_BYTES) return null;
@@ -183,7 +216,7 @@ async function profileWithNumericOverflowFallback(
   }
   const aggRow = aggOutcome.rows[0] ?? {};
   const profiles: SqlColumnProfile[] = describedColumns.map((col, index) => ({
-    columnName: col.name,
+    columnName: labels?.[index] ?? col.name,
     columnType: col.type,
     min: valueToText(aggRow[`min_${index}`]),
     max: valueToText(aggRow[`max_${index}`]),
@@ -207,22 +240,28 @@ async function profileWithNumericOverflowFallback(
  */
 export async function profileSqlQuery(
   query: string,
-  options: ExecuteQueryOptions = {}
+  options: ExecuteQueryOptions & { columns?: ReadonlyArray<SqlColumnMetadata> } = {}
 ): Promise<SqlColumnProfileOutcome> {
+  const { columns, ...queryOptions } = options;
   const baseSql = profileableReadSql(query);
-  if (baseSql === null || buildColumnProfileQuery(query) === null) {
+  if (baseSql === null || buildColumnProfileQuery(query, columns) === null) {
     return { status: 'not-profileable' };
   }
   // Skips the engine load for a profile cancelled before it starts.
-  if (options.signal?.aborted) return { status: 'cancelled' };
+  if (queryOptions.signal?.aborted) return { status: 'cancelled' };
 
   const deadlineMs =
-    typeof options.timeoutMs === 'number' ? performance.now() + options.timeoutMs : null;
-  const prepared = await prepareCrossSourceStatement(baseSql, options);
+    typeof queryOptions.timeoutMs === 'number' ? performance.now() + queryOptions.timeoutMs : null;
+  const prepared = await prepareCrossSourceStatement(baseSql, queryOptions);
   if (prepared.kind === 'failure') return failedProfile(prepared.outcome);
 
   const localBaseSql = prepared.kind === 'staged' ? prepared.rewrittenSql : prepared.sql;
-  const localProfileQuery = wrapSummarizeSql(localBaseSql);
+  const aliased = profileAliasSql(localBaseSql, columns);
+  if (aliased === null) {
+    if (prepared.kind === 'staged') await prepared.cleanup();
+    return { status: 'not-profileable' };
+  }
+  const localProfileQuery = wrapSummarizeSql(aliased.sql);
   if (utf8ByteLength(localProfileQuery) > MAX_QUERY_BYTES) {
     if (prepared.kind === 'staged') await prepared.cleanup();
     return { status: 'not-profileable' };
@@ -231,8 +270,8 @@ export async function profileSqlQuery(
   try {
     const runOpts =
       prepared.kind === 'staged'
-        ? { ...options, timeoutMs: prepared.remainingTimeoutMs() }
-        : remainingOptions(options, deadlineMs);
+        ? { ...queryOptions, timeoutMs: prepared.remainingTimeoutMs() }
+        : remainingOptions(queryOptions, deadlineMs);
     const outcome = await executeQuery(localProfileQuery, runOpts);
     if (outcome.status !== 'success' && outcome.status !== 'too-large') {
       if (
@@ -242,13 +281,14 @@ export async function profileSqlQuery(
         // A late overflow must not starve the fallback into a false timeout, yet the
         // whole profile stays within half a timeout past the original deadline.
         const fallbackDeadlineMs =
-          deadlineMs !== null && typeof options.timeoutMs === 'number'
-            ? Math.min(performance.now() + options.timeoutMs, deadlineMs + options.timeoutMs / 2)
+          deadlineMs !== null && typeof queryOptions.timeoutMs === 'number'
+            ? Math.min(performance.now() + queryOptions.timeoutMs, deadlineMs + queryOptions.timeoutMs / 2)
             : null;
         const fallback = await profileWithNumericOverflowFallback(
-          localBaseSql,
-          options,
-          fallbackDeadlineMs
+          aliased.sql,
+          queryOptions,
+          fallbackDeadlineMs,
+          aliased.labels
         );
         if (fallback !== null) return fallback;
       }
@@ -257,7 +297,11 @@ export async function profileSqlQuery(
 
     return {
       status: outcome.status,
-      profiles: outcome.rows.map(toSqlColumnProfile),
+      profiles: outcome.rows.map((row, index) => {
+        const profile = toSqlColumnProfile(row);
+        const label = aliased.labels?.[index];
+        return label !== undefined ? { ...profile, columnName: label } : profile;
+      }),
       tooLarge: outcome.tooLarge,
     };
   } finally {

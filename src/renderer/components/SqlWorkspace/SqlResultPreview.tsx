@@ -9,7 +9,15 @@ import { AlertTriangle, ArrowLeft, Bookmark, Hash, Loader2 } from 'lucide-react'
 import { useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { SqlColumnProfileOutcome } from '../../runtime/sqlColumnProfile';
-import type { SqlResponseV1 } from '../../../shared/sqlWorkspace';
+import {
+  canAliasKeysInDuckDb,
+  caseInsensitiveRepeatedColumnNames,
+  columnKey,
+  readRowCell,
+  repeatedColumnNames,
+  type SqlColumnMetadata,
+  type SqlResponseV1,
+} from '../../../shared/sqlWorkspace';
 import type { SqlStatementPosition } from './SqlQueryEditor';
 import { arrowTypeToDuckDb } from '../../../shared/sqlTypeNames';
 import type { SqlForeignKey } from '../../runtime/sqlForeignKeys';
@@ -22,7 +30,15 @@ import { ErrorBand, JsonView } from './SqlResultPreviewParts';
 import { SqlExportDialog, type SqlResultHandoffs } from './SqlExportDialog';
 import { copyToClipboard } from './sqlResultActions';
 import { filterRows, nextSortState, sortRows, type SqlSortState } from './sqlResultGrid';
-import { applyConditions, buildGridSql, visibleColumns, type SqlColumnLayout, type SqlFilterCondition } from './sqlResultFilters';
+import {
+  applyConditions,
+  buildColumnDisplayLabels,
+  buildGridSql,
+  hasActiveGridTransforms,
+  visibleColumns,
+  type SqlColumnLayout,
+  type SqlFilterCondition,
+} from './sqlResultFilters';
 import { SqlVirtualGrid, type SqlCellAction, type SqlGridCell, type SqlGridEditing } from './SqlVirtualGrid';
 import { SqlRowEditBar } from './SqlRowEditBar';
 import { addRow, canEditCell, canSetCellNull, overlayRows, stageCell, stagedCount, toggleDelete } from './sqlRowEditModel';
@@ -82,7 +98,11 @@ export interface SqlResultPreviewProps {
   /** The name a snippet of the grid's SQL takes. */
   snippetLabel?: string;
   /** Runs the source as a DuckDB column profile for the Profile tab. */
-  onProfileQuery?: (query: string, signal?: AbortSignal) => Promise<SqlColumnProfileOutcome>;
+  onProfileQuery?: (
+    query: string,
+    signal?: AbortSignal,
+    columns?: ReadonlyArray<SqlColumnMetadata>
+  ) => Promise<SqlColumnProfileOutcome>;
   /**
    * The exact SQL behind the newest response in this session. A profile
    * must describe the rows on screen, never a later editor draft.
@@ -218,7 +238,11 @@ export function SqlResultPreview({
     [response, moreRows]
   );
   const columns = useMemo(() => (response ? response.columns : []), [response]);
-  const editTarget = rowEdits?.target ?? null;
+  const repeated = useMemo(() => repeatedColumnNames(columns), [columns]);
+  const ambiguousNames = useMemo(() => caseInsensitiveRepeatedColumnNames(columns), [columns]);
+  const hasAmbiguousNames = ambiguousNames.size > 0;
+  const columnLabels = useMemo(() => buildColumnDisplayLabels(columns, repeated), [columns, repeated]);
+  const editTarget = hasAmbiguousNames ? null : (rowEdits?.target ?? null);
   const stagedEdits = rowEdits?.edits;
   // Staged changes sit on top of the rows read; new rows come last.
   const shownRows = useMemo(
@@ -297,7 +321,7 @@ export function SqlResultPreview({
       );
       return;
     }
-    const value = row[cell.column];
+    const value = readRowCell(row, cell.column);
     const isNull = value === null || value === undefined;
     if (action === 'filter' || action === 'exclude') {
       const op = action === 'filter' ? (isNull ? 'is-null' : '=') : isNull ? 'not-null' : '!=';
@@ -521,7 +545,7 @@ export function SqlResultPreview({
         </div>
       ) : null}
 
-      {rowEdits && source?.origin === 'table' && response.status === 'success' ? (
+      {!hasAmbiguousNames && rowEdits && source?.origin === 'table' && response.status === 'success' ? (
         <div
           ref={pinRef}
           className={cn('shrink-0', pinned && 'sticky z-[15] overflow-y-auto bg-bg-base')}
@@ -585,6 +609,7 @@ export function SqlResultPreview({
         <SqlResultToolbar
           searchRef={filterInputRef}
           columns={columns}
+          columnLabels={columnLabels}
           search={filter}
           onSearchChange={setFilter}
           searchCount={
@@ -616,7 +641,7 @@ export function SqlResultPreview({
         </div>
       ) : activeTab === 'chart' ? (
         <div className="flex min-h-[16rem] flex-1 flex-col">
-          <SqlChartView columns={shownColumns} rows={displayRows} />
+          <SqlChartView columns={shownColumns} rows={displayRows} columnLabels={columnLabels} />
         </div>
       ) : (
         <div
@@ -633,6 +658,7 @@ export function SqlResultPreview({
               ) : (
                 <SqlVirtualGrid
                   columns={shownColumns}
+                  columnLabels={columnLabels}
                   rows={displayRows}
                   sort={sort}
                   onSort={handleSort}
@@ -666,25 +692,31 @@ export function SqlResultPreview({
               </div>
             ) : null}
           </div>
-          {activeTab === 'table' && viewerOpen && selected && displayRows[selected.row] ? (
-            <SqlValueViewer
-              column={selected.column}
-              duckType={arrowTypeToDuckDb((selected ? shownColumns.find((column) => column.name === selected.column) : undefined)?.type ?? '')}
-              value={displayRows[selected.row]![selected.column]}
-              row={displayRows[selected.row]!}
-              {...(foreignKeys
-                ? {
-                    incoming: foreignKeys.incoming,
-                    countReferences: foreignKeys.countReferences,
-                    onOpenReference: foreignKeys.onOpenReference,
-                  }
-                : {})}
-              onClose={() => setViewerOpen(false)}
-            />
-          ) : railOpen && shownStats ? (
+          {activeTab === 'table' && viewerOpen && selected && displayRows[selected.row] ? (() => {
+            const selectedCol = shownColumns.find((column) => columnKey(column) === selected.column);
+            const selectedLabel = columnLabels.get(selected.column) ?? selectedCol?.name ?? selected.column;
+            return (
+              <SqlValueViewer
+                column={selectedLabel}
+                duckType={arrowTypeToDuckDb(selectedCol?.type ?? '')}
+                value={readRowCell(displayRows[selected.row]!, selected.column)}
+                row={displayRows[selected.row]!}
+                {...(foreignKeys
+                  ? {
+                      incoming: foreignKeys.incoming,
+                      countReferences: foreignKeys.countReferences,
+                      onOpenReference: foreignKeys.onOpenReference,
+                    }
+                  : {})}
+                onClose={() => setViewerOpen(false)}
+              />
+            );
+          })() : railOpen && shownStats ? (
             // Load order, not the sort: a sort changes neither the stats nor which rows a sampled rail reads.
             <SqlColumnRail
               stats={shownStats}
+              columnLabels={columnLabels}
+              repeated={ambiguousNames}
               rowCount={railRows.length}
               {...(onInsertPredicate ? { onInsert: onInsertPredicate } : {})}
             />
@@ -727,17 +759,28 @@ export function SqlResultPreview({
         </footer>
       ) : null}
 
-      {exportOpen ? (
-        <SqlExportDialog
-          columns={shownColumns}
-          rows={filteredSortedRows}
-          totalRowCount={response.rowCount}
-          totalIsLowerBound={response.rowCountIsLowerBound === true}
-          {...(handoffs.fullResult ? { fullSql: gridSql ?? handoffs.fullResult.sql } : {})}
-          handoffs={handoffs}
-          onClose={() => setExportOpen(false)}
-        />
-      ) : null}
+      {exportOpen ? (() => {
+        const canFullCopy = columns.length === 0 || canAliasKeysInDuckDb(columns.map(columnKey));
+        const fullExportSql =
+          handoffs.fullResult && canFullCopy
+            ? hasAmbiguousNames
+              ? hasActiveGridTransforms(conditions, sort, columns, layout)
+                ? undefined
+                : handoffs.fullResult.sql
+              : (gridSql ?? handoffs.fullResult.sql)
+            : undefined;
+        return (
+          <SqlExportDialog
+            columns={shownColumns}
+            rows={filteredSortedRows}
+            totalRowCount={response.rowCount}
+            totalIsLowerBound={response.rowCountIsLowerBound === true}
+            {...(fullExportSql !== undefined ? { fullSql: fullExportSql } : {})}
+            handoffs={handoffs}
+            onClose={() => setExportOpen(false)}
+          />
+        );
+      })() : null}
     </div>
   );
 }

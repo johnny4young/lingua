@@ -108,4 +108,68 @@ describe('SQL result export', () => {
     expect(included).toBeLessThan(900);
     expect(source.startsWith(`# ${included} rows\n`)).toBe(true);
   });
+
+  it('exports repeated column names using original headers for tabular formats and disambiguated keys for keyed formats', () => {
+    const columns = [
+      { name: 'id', type: 'INTEGER' },
+      { name: 'id', type: 'INTEGER', key: 'id_2' },
+      { name: 'id_1', type: 'INTEGER' },
+    ];
+    const rows = [{ id: 10, id_2: 99, id_1: 300 }];
+
+    expect(serializeRows('csv', columns, rows, DEFAULT_EXPORT_OPTIONS)).toBe('id,id,id_1\n10,99,300');
+    expect(serializeRows('tsv', columns, rows, DEFAULT_EXPORT_OPTIONS)).toBe('id\tid\tid_1\n10\t99\t300');
+    expect(serializeRows('markdown', columns, rows, DEFAULT_EXPORT_OPTIONS)).toBe(
+      '| id | id | id_1 |\n| --- | --- | --- |\n| 10 | 99 | 300 |'
+    );
+    expect(JSON.parse(serializeRows('json', columns, rows, DEFAULT_EXPORT_OPTIONS))).toEqual([
+      { id: 10, id_2: 99, id_1: 300 },
+    ]);
+    expect(JSON.parse(serializeRows('ndjson', columns, rows, DEFAULT_EXPORT_OPTIONS))).toEqual({
+      id: 10,
+      id_2: 99,
+      id_1: 300,
+    });
+    expect(serializeRows('sql-insert', columns, rows, DEFAULT_EXPORT_OPTIONS)).toBe(
+      'INSERT INTO "result" ("id", "id_2", "id_1") VALUES\n  (10, 99, 300);'
+    );
+    const py = rowsToPythonSource(columns, rows, (n) => `# ${n}`);
+    expect(py.source).toContain('{"id": 10, "id_2": 99, "id_1": 300}');
+  });
+
+  it('does not leak Object.prototype values when sparse rows omit reserved column names', async () => {
+    const { parseSqlResponse } = await import('../../../src/shared/sqlWorkspace');
+    const { rowsToXlsx } = await import('../../../src/renderer/components/SqlWorkspace/sqlXlsx');
+    const parsed = parseSqlResponse({
+      version: 1,
+      status: 'success',
+      columns: [
+        { name: '__proto__', type: 'VARCHAR' },
+        { name: 'toString', type: 'VARCHAR' },
+      ],
+      rows: [{}],
+      rowCount: 1,
+      durationMs: 1,
+      tooLarge: false,
+      statementCount: 1,
+      recordedAt: '2026-12-26T00:00:00.000Z',
+    });
+    expect(parsed).not.toBeNull();
+    const { columns, rows } = parsed!;
+
+    const json = serializeRows('json', columns, rows, DEFAULT_EXPORT_OPTIONS);
+    expect(JSON.parse(json)).toEqual([{}]);
+    expect(json).not.toContain('[Function');
+    expect(serializeRows('csv', columns, rows, DEFAULT_EXPORT_OPTIONS)).toBe('__proto__,toString\n,');
+    expect(serializeRows('markdown', columns, rows, DEFAULT_EXPORT_OPTIONS)).toBe(
+      '| __proto__ | toString |\n| --- | --- |\n|  |  |'
+    );
+    expect(serializeRows('sql-insert', columns, rows, DEFAULT_EXPORT_OPTIONS)).toBe(
+      'INSERT INTO "result" ("__proto__", "toString") VALUES\n  (NULL, NULL);'
+    );
+    const py = rowsToPythonSource(columns, rows, (n) => `# ${n}`);
+    expect(py.source).toContain('{"__proto__": None, "toString": None}');
+    const xlsx = rowsToXlsx(columns, rows);
+    expect(new TextDecoder().decode(xlsx)).not.toContain('function toString');
+  });
 });

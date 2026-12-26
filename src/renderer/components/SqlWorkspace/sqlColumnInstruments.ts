@@ -4,7 +4,7 @@
  */
 
 import { coerceSupportedLanguage } from '../../../shared/i18n/languages';
-import type { SqlColumnMetadata } from '../../../shared/sqlWorkspace';
+import { columnKey, readRowCell, type SqlColumnMetadata } from '../../../shared/sqlWorkspace';
 import { arrowTypeToDuckDb, isNumericSqlType } from '../../../shared/sqlTypeNames';
 import { toWords } from '../../utils/stringCase';
 import { numberOf } from './sqlColumnStats';
@@ -64,9 +64,10 @@ function decimalsOf(raw: unknown, value: number): number {
 }
 
 interface Tally {
+  key: string;
   name: string;
   /** A key by name: no bar, no sum. */
-  key: boolean;
+  identifier: boolean;
   min: number;
   max: number;
   sum: number;
@@ -91,9 +92,10 @@ export function resultInstruments(
 ): SqlResultInstruments {
   const open = columns
     .filter((column) => isNumericSqlType(arrowTypeToDuckDb(column.type)))
-    .map(({ name }): Tally => ({
-      name,
-      key: isIdentifierColumn(name),
+    .map((column): Tally => ({
+      key: columnKey(column),
+      name: column.name,
+      identifier: isIdentifierColumn(column.name),
       min: Number.POSITIVE_INFINITY,
       max: Number.NEGATIVE_INFINITY,
       sum: 0,
@@ -113,7 +115,7 @@ export function resultInstruments(
     }
     rowCount += 1;
     for (const column of open) {
-      const raw = row[column.name];
+      const raw = readRowCell(row, column.key);
       if (raw === null || raw === undefined) continue;
       const value = numberOf(raw);
       if (value === null) {
@@ -135,22 +137,23 @@ export function resultInstruments(
   for (const column of open) {
     if (column.count === 0) continue;
     const fraction = column.unit && column.fractional;
-    if (fraction) fractions.add(column.name);
-    if (column.key || foreignKeys.has(column.name)) continue;
+    if (fraction) fractions.add(column.key);
+    if (column.identifier || foreignKeys.has(column.name)) continue;
     if (!fraction && column.count >= 2 && column.min >= 0 && column.max > column.min) {
-      scales.set(column.name, column.max);
+      scales.set(column.key, column.max);
     }
     const average = fraction || isAverageColumn(column.name);
     // Past 2^53 an integer sum is no longer exact; no Σ beats a wrong one.
     if (!average && column.digits === 0 && !Number.isSafeInteger(column.sum)) continue;
     summaries.set(
-      column.name,
+      column.key,
       average
         ? { kind: 'avg', value: column.sum / column.count, digits: Math.max(2, column.digits) }
         : { kind: 'sum', value: column.sum, digits: column.digits }
     );
   }
-  const labelColumn = (columns.find(({ name }) => !summaries.has(name)) ?? columns[0])?.name ?? null;
+  const labelTarget = columns.find((column) => !summaries.has(columnKey(column))) ?? columns[0];
+  const labelColumn = labelTarget ? columnKey(labelTarget) : null;
   return { fractions, scales, summaries, labelColumn, rowCount, skipped };
 }
 
