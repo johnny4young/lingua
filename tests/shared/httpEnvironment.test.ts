@@ -993,7 +993,54 @@ describe('send-time form body encoding and single-pass secret scrubbing', () => 
     expect(maskSecretValuesInText('Abc abc a%2Bb A%2Bb a%2bb', ['Abc', 'a+b'])).toBe(
       '<redacted> abc <redacted> A%2Bb <redacted>'
     );
+    expect(maskSecretValuesInText('abc', ['Abc'])).toBe('abc');
     expect(maskSecretValuesInText('x%ab x%2b%2b', ['AB', 'B+'])).toBe('x%ab x%2b%2b');
+
+    // WHATWG URL query serialization, mixed %20/+ spaces, double-encoding, and literal + boundaries.
+    expect(
+      maskSecretValuesInText(
+        new URL("https://api.example.com/v1?key=it's!secret").href,
+        ["it's!secret"]
+      )
+    ).toBe('https://api.example.com/v1?key=<redacted>');
+    expect(
+      maskSecretValuesInText(
+        new URL(`https://api.example.com/v1?s=${encodeURIComponent(specialSecret)}`).href,
+        [specialSecret]
+      )
+    ).toBe('https://api.example.com/v1?s=<redacted>');
+    expect(
+      maskSecretValuesInText(
+        new URL("https://api.example.com/v1?key=p@ss'word").href,
+        ["p@ss'word"]
+      )
+    ).toBe('https://api.example.com/v1?key=<redacted>');
+    expect(
+      maskSecretValuesInText(
+        new URL("https://api.example.com/v1?key=it's+secret").href,
+        ["it's+secret"]
+      )
+    ).toBe('https://api.example.com/v1?key=<redacted>');
+    expect(
+      maskSecretValuesInText(
+        new URL('https://api.example.com/v1?key=p@ss"word<1>').href,
+        ['p@ss"word<1>']
+      )
+    ).toBe('https://api.example.com/v1?key=<redacted>');
+    expect(
+      maskSecretValuesInText(
+        new URL('https://api.example.com/v1?a=café@1&b=café+1').href,
+        ['café@1', 'café+1']
+      )
+    ).toBe('https://api.example.com/v1?a=<redacted>&b=<redacted>');
+    expect(maskSecretValuesInText('a%20b+c', ['a b c'])).toBe('<redacted>');
+    expect(maskSecretValuesInText('a+b%20c+d%20e', ['a b c d e'])).toBe('<redacted>');
+    expect(maskSecretValuesInText('a%2520b', ['a b'])).toBe('a%2520b');
+    expect(maskSecretValuesInText('a%2520b', ['a%20b'])).toBe('<redacted>');
+    expect(maskSecretValuesInText('a%2Bb', ['a b'])).toBe('a%2Bb');
+    expect(maskSecretValuesInText('a%2b+b', ['a+b'])).toBe('a%2b+b');
+    expect(maskSecretValuesInText('a%21', ['a'])).toBe('<redacted>%21');
+    expect(maskSecretValuesInText('a%21', ['a!'])).toBe('<redacted>');
 
     // Lone UTF-16 surrogates are scrubbed in raw and UTF-8 replacement-encoded forms without throwing.
     const loneSurrogate = 'a\uD800b';
@@ -1004,7 +1051,7 @@ describe('send-time form body encoding and single-pass secret scrubbing', () => 
     ).toBe('raw=<redacted> pct=<redacted> lower=<redacted>');
   });
 
-  it('scrubs overlapping secrets without leaking trailing suffixes while preserving adjacent boundaries', () => {
+  it('scrubs overlapping and self-overlapping secrets without leaking trailing suffixes while preserving adjacent boundaries', () => {
     const overlappingCases: ReadonlyArray<[string, readonly string[]]> = [
       ['a!@b', ['a!', 'a!@b']],
       ['pass!!@', ['pass!!', 'pass!!@']],
@@ -1017,6 +1064,11 @@ describe('send-time form body encoding and single-pass secret scrubbing', () => 
       ["'a'/b", ["'a'", "'a'/b"]],
       ['a%21%40b', ['a!', 'a!@b']],
       ['abcd', ['abc', 'bcd']],
+      ['ababa', ['ab', 'aba']],
+      ['ababa', ['aba']],
+      ['tok_123tok_123tok', ['tok_123', 'tok_123tok']],
+      ['a+a+a', ['a ', 'a+a']],
+      ['aaaa', ['aa']],
     ];
     for (const [text, secrets] of overlappingCases) {
       expect(maskSecretValuesInText(text, secrets)).toBe('<redacted>');
@@ -1027,9 +1079,10 @@ describe('send-time form body encoding and single-pass secret scrubbing', () => 
     expect(maskSecretValuesInText('secret1secret2', ['secret1', 'secret2'])).toBe(
       '<redacted><redacted>'
     );
+    expect(maskSecretValuesInText('abab', ['ab'])).toBe('<redacted><redacted>');
   });
 
-  it('handles very long secrets with many form-encodable characters without RegExp compilation errors', () => {
+  it('handles very long and repetitive secrets in linear time without RegExp compilation errors', () => {
     const longSpaces = 'a '.repeat(5000) + 'z';
     expect(maskSecretValuesInText(longSpaces, [longSpaces])).toBe('<redacted>');
     expect(maskSecretValuesInText(encodeURIComponent(longSpaces), [longSpaces])).toBe('<redacted>');
@@ -1041,5 +1094,14 @@ describe('send-time form body encoding and single-pass secret scrubbing', () => 
     expect(
       maskSecretValuesInText(new URLSearchParams({ s: longOptional }).toString(), [longOptional])
     ).toBe('s=<redacted>');
+
+    const repeated = 'a'.repeat(50_000);
+    const repeatedNeedle = 'a'.repeat(25_000);
+    expect(maskSecretValuesInText(repeated, [repeatedNeedle])).toBe('<redacted>');
+    expect(maskSecretValuesInText(repeated, [`${repeatedNeedle}b`])).toBe(repeated);
+
+    const repeatedEncoded = '%20'.repeat(10_000);
+    const repeatedSpaceNeedle = ' '.repeat(5_000);
+    expect(maskSecretValuesInText(repeatedEncoded, [repeatedSpaceNeedle])).toBe('<redacted>');
   });
 });
