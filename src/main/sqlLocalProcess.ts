@@ -23,7 +23,7 @@ export function createSqlLocalHost() {
     transport: utilityProcessTransport({
       entry: path.join(__dirname, 'sqlLocal.js'),
       serviceName: 'Lingua local SQL',
-      stdio: 'ignore',
+      stdio: process.env.LINGUA_DESKTOP_SMOKE === '1' ? 'inherit' : 'ignore',
       env: sqlLocalEnvironment(process.env, path.join(app.getPath('userData'), 'sql-local', 'home')),
       fork: (entry, args, options) => utilityProcess.fork(entry, args, options),
     }),

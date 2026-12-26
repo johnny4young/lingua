@@ -14,6 +14,7 @@ const REPEATS = 3;
 /** Typical queries first, then the heavy ones from the WASM-versus-native benchmark. */
 const QUERIES: ReadonlyArray<{ id: string; sql: string; repeat?: boolean }> = [
   { id: 'start', sql: 'SELECT 42 AS answer' },
+  { id: 'long-text', sql: "SELECT repeat('x', 32) AS s" },
   { id: 'typical-small', sql: 'SELECT n, n * n AS square FROM range(1000) t(n) WHERE n % 7 = 0', repeat: true },
   {
     id: 'load-5m',

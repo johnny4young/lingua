@@ -2,14 +2,17 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DuckDBInstance } from '@duckdb/node-api';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { withReplies } from '../../__fixtures__/hostReply';
 import { createDuckdbDriver } from '../../../src/main/sqlHost/duckdb';
 import { createSqlHost } from '../../../src/main/sqlHost/host';
 import type { DriverFactory } from '../../../src/main/sqlHost/driver';
 import type { HostRequest, HostSessionConfig } from '../../../src/main/sqlHost/protocol';
+import type { StringDataReader } from '../../../src/main/sqlLocal/cells';
+import * as stringReaderModule from '../../../src/main/sqlLocal/stringReader';
 import type { SqlDbIntrospectResult } from '../../../src/shared/sqlDb';
 import { rowEditStatements, type RowEditTable } from '../../../src/shared/sqlRowEdits';
+import { MAX_RESULT_PREVIEW_BYTES } from '../../../src/shared/sqlWorkspace';
 
 const unused: DriverFactory = async () => {
   throw new Error('unused');
@@ -339,5 +342,141 @@ describe('sqlHost duckdb file driver', () => {
     });
     expect(next.rows[0]?.total).toBeGreaterThanOrEqual(2);
     await ok({ type: 'disconnect', connectionId: 'ddb-rw' });
+  });
+
+  it('lazily resolves the default string reader when opening a session, not when creating the driver', async () => {
+    const spy = vi.spyOn(stringReaderModule, 'resolveDuckDbStringReader');
+    try {
+      const openDefault = createDuckdbDriver();
+      expect(spy).not.toHaveBeenCalled();
+      const session = await openDefault(roConfig());
+      try {
+        expect(spy).toHaveBeenCalledTimes(1);
+        expect(spy.mock.results[0]?.value).toBeDefined();
+      } finally {
+        await session.close();
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('routes queryObjects, bufferedAll, and paged streaming through vector_get_string_data for >12-byte cells', async () => {
+    const realReader = stringReaderModule.resolveDuckDbStringReader();
+    expect(realReader).toBeDefined();
+    const vectorColumns = new Map<unknown, number>();
+    const readColumns: number[] = [];
+    const spiedReader: StringDataReader = {
+      getVector(chunk, column) {
+        const rawVector = realReader!.getVector(chunk, column);
+        vectorColumns.set(rawVector, column);
+        return rawVector;
+      },
+      getStringData(vector, rowIndex) {
+        const column = vectorColumns.get(vector);
+        if (column !== undefined) readColumns.push(column);
+        return realReader!.getStringData(vector, rowIndex);
+      },
+    };
+    const spiedHost = withReplies(
+      createSqlHost({
+        postgres: unused,
+        mysql: unused,
+        sqlite: unused,
+        duckdb: createDuckdbDriver(undefined, () => spiedReader),
+        sqlserver: unused,
+        clickhouse: unused,
+        libsql: unused,
+        neon: unused,
+        d1: unused,
+      })
+    );
+    const okSpied = async <T>(req: HostRequest): Promise<T> => {
+      const res = await spiedHost.handle(req);
+      if (!res.ok) throw new Error(res.error.message);
+      return res.value as T;
+    };
+
+    try {
+      // 1. queryObjects (EXPLAIN JSON returns a >12-byte VARCHAR plan payload).
+      readColumns.length = 0;
+      const estimated = await okSpied<number | null>({
+        type: 'estimate',
+        config: { ...roConfig(), connectionId: 'ddb-spied-ro' },
+        sql: 'SELECT * FROM events WHERE id <= 50',
+      });
+      expect(estimated).not.toBeNull();
+      expect(readColumns.length).toBeGreaterThan(0);
+
+      const previewSql =
+        "SELECT repeat('x', 500000) AS big, repeat('ab', 200000)::BLOB AS bin, 'short' AS s, chr(65279) || 'bom' AS bomShort, chr(65279) || repeat('x', 20) AS bomLong";
+
+      // 2. bufferedAll (streamRowsOn(..., true) via one-shot readWrite lift on a read-only session).
+      readColumns.length = 0;
+      const buffered = await okSpied<{
+        rows: Array<{ big: string; bin: string; s: string; bomShort: string; bomLong: string }>;
+      }>({
+        type: 'execute',
+        config: { ...roConfig(), connectionId: 'ddb-spied-ro' },
+        runId: 'spied-buffered',
+        sql: previewSql,
+        readWrite: true,
+        window: { maxRows: 10, maxBytes: 4 * 1024 * 1024 },
+      });
+      expect(buffered.rows[0]!.big).toHaveLength(MAX_RESULT_PREVIEW_BYTES);
+      expect(buffered.rows[0]!.bin.length).toBeLessThanOrEqual(MAX_RESULT_PREVIEW_BYTES);
+      expect(Buffer.from(buffered.rows[0]!.bin, 'base64').toString('latin1')).toMatch(/^(ab)+a?$/);
+      expect(buffered.rows[0]!.s).toBe('short');
+      expect(buffered.rows[0]!.bomShort).toBe('\uFEFFbom');
+      expect(buffered.rows[0]!.bomLong).toBe(`\uFEFF${'x'.repeat(20)}`);
+      expect(readColumns).toEqual([0, 1, 4]);
+      await okSpied({ type: 'disconnect', connectionId: 'ddb-spied-ro' });
+
+      // 3. Paged streaming (next()).
+      readColumns.length = 0;
+      const paged = await okSpied<{
+        rows: Array<{ big: string; bin: string; s: string; bomShort: string; bomLong: string }>;
+      }>({
+        type: 'execute',
+        config: { ...rwConfig(), connectionId: 'ddb-spied-rw' },
+        runId: 'spied-paged',
+        sql: previewSql,
+        readWrite: false,
+        window: { maxRows: 10, maxBytes: 4 * 1024 * 1024 },
+      });
+      expect(paged.rows[0]!.big).toHaveLength(MAX_RESULT_PREVIEW_BYTES);
+      expect(paged.rows[0]!.bin.length).toBeLessThanOrEqual(MAX_RESULT_PREVIEW_BYTES);
+      expect(Buffer.from(paged.rows[0]!.bin, 'base64').toString('latin1')).toMatch(/^(ab)+a?$/);
+      expect(paged.rows[0]!.s).toBe('short');
+      expect(paged.rows[0]!.bomShort).toBe('\uFEFFbom');
+      expect(paged.rows[0]!.bomLong).toBe(`\uFEFF${'x'.repeat(20)}`);
+      expect(readColumns).toEqual([0, 1, 4]);
+
+      // 4. Prepared statement lifecycle + interrupt/close under 2.0.1-r.2.
+      const detail = await okSpied<SqlDbIntrospectResult>({
+        type: 'introspect',
+        config: { ...rwConfig(), connectionId: 'ddb-spied-rw' },
+        request: { level: 'detail', schema: 'main', name: 'orgs', kind: 'table' },
+      });
+      expect(detail.detail?.columns.map(c => c.name)).toEqual(['id', 'name', 'slug']);
+      const abort = new AbortController();
+      const running = spiedHost.handle(
+        {
+          type: 'execute',
+          config: { ...rwConfig(), connectionId: 'ddb-spied-rw' },
+          runId: 'spied-cancel',
+          sql: 'SELECT count(*) FROM range(100000000000) a',
+          readWrite: false,
+          window,
+        },
+        abort.signal
+      );
+      await new Promise(resolve => setTimeout(resolve, 150));
+      abort.abort();
+      const cancelled = await running;
+      expect(cancelled.ok).toBe(false);
+    } finally {
+      await spiedHost.dispose();
+    }
   });
 });

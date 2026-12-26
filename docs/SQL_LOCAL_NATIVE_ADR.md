@@ -39,7 +39,7 @@ is an ordinary error; only a missing engine or a stopped process answers
 `engine-gone`, which makes the renderer open a new engine.
 
 **Package.** `@duckdb/node-api`, the binding DuckDB Labs maintains, pinned to
-`2.0.1-r.1` (while `@duckdb/duckdb-wasm` stays on 1.32.0 / DuckDB 1.4.3 until a
+`2.0.1-r.2` (while `@duckdb/duckdb-wasm` stays on 1.32.0 / DuckDB 1.4.3 until a
 stable 2.0 WASM release ships; native and WASM keep separate database files).
 DuckDB 2.0 reads and writes existing 1.4 `.duckdb` files cleanly while preserving
 their storage format, closes undrained streaming results via `result.closeSync()`
@@ -146,7 +146,7 @@ and strips local symbols in an
 afterPack hook, and lets electron-builder sign it with the app identity and
 hardened runtime; notarization covers it like any other Mach-O. The existing
 entitlements suffice. Windows signs `duckdb.dll` through the existing hook.
-`2.0.1-r.1` includes `@duckdb/node-bindings-win32-arm64`, while official Windows
+`2.0.1-r.2` includes `@duckdb/node-bindings-win32-arm64`, while official Windows
 releases currently package only `x64` (so Windows-on-ARM machines run the `x64`
 build under emulation until a native `win32-arm64` installer target is added).
 

@@ -19,6 +19,7 @@ import { reviveSqlHostError, SQL_HOST_ERROR_DETAIL } from '../../src/main/sqlHos
 import { createSqlLocalEngine, type SqlLocalEngine } from '../../src/main/sqlLocal/engine';
 import { SQL_LOCAL_OPERATIONS, SQL_LOCAL_STREAMS, type SqlLocalOps } from '../../src/main/sqlLocal/protocol';
 import { createSqlLocalService, type SqlLocalService } from '../../src/main/sqlLocal/service';
+import { resolveDuckDbStringReader } from '../../src/main/sqlLocal/stringReader';
 import {
   __setDuckDbEngineFactoryForTests,
   executeQuery,
@@ -110,7 +111,7 @@ async function wasmHandle(): Promise<DuckDbEngineHandle> {
 /** The native engine as main serves it to one window, through the real supervisor but without Electron. */
 async function nativeHandle(): Promise<DuckDbEngineHandle> {
   scratch = await mkdtemp(path.join(tmpdir(), 'lingua-parity-'));
-  localEngine = createSqlLocalEngine(() => import('@duckdb/node-api'));
+  localEngine = createSqlLocalEngine(() => import('@duckdb/node-api'), resolveDuckDbStringReader());
   localService = createSqlLocalService({
     root: scratch,
     available: () => true,
@@ -190,6 +191,7 @@ describe('Local engine parity: DuckDB-WASM and native', () => {
     ['floats', "SELECT 1.5::FLOAT a, 1.1::FLOAT b, 2.25::DOUBLE c, 'nan'::DOUBLE d, 'inf'::DOUBLE e, '-inf'::DOUBLE f, 1e300::DOUBLE g"],
     ['decimals', 'SELECT 1.25::DECIMAL(4,2) a, -0.05::DECIMAL(18,2) b, 123456789012345678901234.5::DECIMAL(38,1) c, 7::DECIMAL(9,0) d, sum(x) e FROM range(5) t(x)'],
     ['text', "SELECT 'abc' a, '' b, 'ñandú 🦆' c, NULL::VARCHAR d, '5f1a6b2c-8c59-4b5f-9a6e-1b2c3d4e5f60'::UUID g"],
+    ['out-of-line text and blobs', "SELECT repeat('a', 32) a, repeat('ab', 16)::BLOB b"],
     ['blobs', "SELECT 'abc'::BLOB a, '\\xAA\\xBB'::BLOB b"],
     ['dates', "SELECT DATE '2024-01-02' a, DATE '1969-12-31' b, DATE '0001-01-01' c, DATE 'infinity' d"],
     ['timestamps', "SELECT TIMESTAMP '2024-01-02 03:04:05.123456' a, TIMESTAMPTZ '2024-01-02 03:04:05.123456+00' b, TIMESTAMP_S '2024-01-02 03:04:05' c, TIMESTAMP_MS '2024-01-02 03:04:05.123' d, TIMESTAMP_NS '2024-01-02 03:04:05.123456789' e, TIMESTAMP '1960-06-01 00:00:00.5' f"],
@@ -227,6 +229,10 @@ describe('Local engine parity: DuckDB-WASM and native', () => {
     expect(bareNull.native.columns).toEqual([{ name: 'c', type: 'Null' }]);
     expect(bareNull.native.rows).toEqual([{ c: null }]);
     expect(bareNull.wasm.rows).toEqual([{ c: null }]);
+    // Native preserves leading U+FEFF (BOM) on both inline and out-of-line VARCHAR; WASM's Arrow TextDecoder strips it.
+    const bom = await onEach(() => executeQuery("SELECT chr(65279) || 'bom' AS s, chr(65279) || repeat('x', 20) AS l"));
+    expect(bom.native.rows).toEqual([{ s: '\uFEFFbom', l: `\uFEFF${'x'.repeat(20)}` }]);
+    expect(bom.wasm.rows).toEqual([{ s: 'bom', l: 'x'.repeat(20) }]);
   });
 
   it('reports writes and DDL the same way', async () => {

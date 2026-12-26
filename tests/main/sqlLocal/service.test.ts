@@ -9,7 +9,7 @@ import { SqlHostError } from '../../../src/main/sqlHostClient';
 import { HostError } from '@electron-stagewright/host-supervisor';
 
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp' }, utilityProcess: { fork: vi.fn() } }));
-const { sqlLocalEnvironment } = await import('../../../src/main/sqlLocalProcess');
+const { createSqlLocalHost, sqlLocalEnvironment } = await import('../../../src/main/sqlLocalProcess');
 
 interface FakeHost {
   owner: number | null;
@@ -317,6 +317,31 @@ describe('Local SQL process environment', () => {
   it('passes only what the runtime needs and points HOME at Lingua’s folder', () => {
     const env = sqlLocalEnvironment({ PATH: '/bin', AWS_SECRET_ACCESS_KEY: 's', GITHUB_TOKEN: 't', OPENAI_API_KEY: 'k', HOME: '/Users/me', TZ: 'UTC', PGPASSWORD: 'p' }, '/data/sql-local/home');
     expect(env).toEqual({ PATH: '/bin', TZ: 'UTC', HOME: '/data/sql-local/home', USERPROFILE: '/data/sql-local/home' });
+  });
+
+  it('inherits utility-process stdio only when desktop smoke mode is enabled', async () => {
+    const { utilityProcess } = await import('electron');
+    const forkMock = vi.mocked(utilityProcess.fork);
+    const prev = process.env.LINGUA_DESKTOP_SMOKE;
+    const stopLaunch = () => {
+      throw new Error('stop launch');
+    };
+    try {
+      delete process.env.LINGUA_DESKTOP_SMOKE;
+      forkMock.mockReset().mockImplementation(stopLaunch);
+      const normalHost = createSqlLocalHost();
+      await normalHost.call('dispose', []).catch(() => undefined);
+      expect(forkMock).toHaveBeenCalledWith(expect.any(String), expect.any(Array), expect.objectContaining({ stdio: 'ignore' }));
+
+      process.env.LINGUA_DESKTOP_SMOKE = '1';
+      forkMock.mockReset().mockImplementation(stopLaunch);
+      const smokeHost = createSqlLocalHost();
+      await smokeHost.call('dispose', []).catch(() => undefined);
+      expect(forkMock).toHaveBeenCalledWith(expect.any(String), expect.any(Array), expect.objectContaining({ stdio: 'inherit' }));
+    } finally {
+      if (prev === undefined) delete process.env.LINGUA_DESKTOP_SMOKE;
+      else process.env.LINGUA_DESKTOP_SMOKE = prev;
+    }
   });
 });
 
