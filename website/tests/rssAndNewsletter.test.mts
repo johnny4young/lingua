@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
@@ -16,6 +18,15 @@ import {
 } from '../src/lib/rss.ts';
 
 const websiteRoot = fileURLToPath(new URL('..', import.meta.url));
+const requireFromAstro = createRequire(import.meta.resolve('astro/package.json'));
+const { transform: transformAstro } = requireFromAstro('@astrojs/compiler-rs') as {
+  transform: (
+    source: string,
+    options: { compact: boolean | 'jsx'; filename: string }
+  ) => { code: string };
+};
+const JAMMED_INLINE_TAG_RE =
+  /(?:[\p{L}\p{N};:,.\?!)]<(?:a|strong|code)\b|<\/(?:a|strong|code)>[\p{L}\p{N}(])/gu;
 const VOSEO_RE =
   /(?<![\p{L}])(podés|tenés|querés|sabés|necesitás|pegá|copiá|probá|revisá|elegí|activá|cancelá|marcá|escribí|recibís)(?![\p{L}])/iu;
 
@@ -567,6 +578,57 @@ describe('bilingual newsletter form and RSS wiring', () => {
     assert.match(esSection, /p[aá]gina de confirmaci[oó]n/iu);
     assert.match(enSection, /rather than deleting it automatically|not purged automatically/iu);
     assert.match(esSection, /en lugar de eliminarlo autom[aá]ticamente|no se purgan autom[aá]ticamente/iu);
+  });
+
+  it('preserves spacing around inline tags in #release-updates after Astro HTML compression', async () => {
+    const extractRawReleaseUpdates = (markup: string, label: string): string => {
+      const start = markup.indexOf('<h2 id="release-updates">');
+      assert.ok(start !== -1, `${label} must contain <h2 id="release-updates">`);
+      const afterHeading = markup.indexOf('</h2>', start);
+      assert.ok(afterHeading !== -1, `${label} must close #release-updates heading`);
+      const nextH2 = markup.indexOf('<h2', afterHeading);
+      return nextH2 === -1 ? markup.slice(start) : markup.slice(start, nextH2);
+    };
+
+    const assertNoJammedInlineTags = (section: string, label: string): void => {
+      assert.ok(section.includes('<a '), `${label} must contain inline <a> tags`);
+      assert.ok(section.includes('<strong>'), `${label} must contain inline <strong> tags`);
+      assert.ok(section.includes('<code>'), `${label} must contain inline <code> tags`);
+
+      const jammed = [...section.matchAll(JAMMED_INLINE_TAG_RE)].map((match) => {
+        const idx = match.index ?? 0;
+        return section.slice(Math.max(0, idx - 18), Math.min(section.length, idx + match[0].length + 22));
+      });
+      assert.deepEqual(
+        jammed,
+        [],
+        `${label} has inline tags jammed against adjacent text after compressHTML`
+      );
+    };
+
+    const pages = [
+      { src: 'src/pages/privacy.astro', dist: 'dist/privacy/index.html' },
+      { src: 'src/pages/es/privacy.astro', dist: 'dist/es/privacy/index.html' },
+    ];
+
+    for (const page of pages) {
+      const srcPath = path.join(websiteRoot, page.src);
+      const source = await readFile(srcPath, 'utf8');
+      const compiled = transformAstro(source, { compact: 'jsx', filename: srcPath });
+      assertNoJammedInlineTags(
+        extractRawReleaseUpdates(compiled.code, `${page.src} (compiled)`),
+        `${page.src} (compiled)`
+      );
+
+      const distPath = path.join(websiteRoot, page.dist);
+      if (existsSync(distPath)) {
+        const builtHtml = await readFile(distPath, 'utf8');
+        assertNoJammedInlineTags(
+          extractRawReleaseUpdates(builtHtml, page.dist),
+          page.dist
+        );
+      }
+    }
   });
 
   it('uses zero left accent bars in NewsletterForm and Footer', async () => {
