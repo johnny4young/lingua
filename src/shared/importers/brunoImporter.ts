@@ -1,25 +1,6 @@
 /**
- * Bruno classic `.bru` / OpenCollection YAML → HTTP request importer.
- *
- * Parses a single Bruno request file into one Lingua request, wrapped in
- * the shared `CollectionImporterPreview` shape so the overlay + confirm
- * path handle Postman and Bruno uniformly. A `.bru` file is a sequence of
- * line-delimited top-level blocks:
- *
- *   meta { name: Get users  type: http }
- *   get  { url: https://api.example.com/users  auth: bearer }
- *   headers { Accept: application/json }
- *   auth:bearer { token: {{token}} }
- *   body:json { { "x": 1 } }
- *   script:pre-request { ... }   // dropped + warned
- *
- * Scope is the common HTTP/GraphQL request shape; `script:*` / `tests`
- * blocks are dropped with a `'bruno-script-dropped'` warning. Single-file
- * imports reject structurally invalid input; directory imports keep every
- * valid request and report skipped invalid or unsupported paths.
- *
- * Directory aggregation accepts mixed classic/YAML collections and prefixes
- * folder paths into the flat request list. Pure parser; NO IPC, NO network.
+ * Bruno classic `.bru` and OpenCollection YAML → HTTP request importer.
+ * Pure parser (no IPC or network); directory previews keep valid requests and report skipped paths.
  */
 
 import { load as parseYaml } from 'js-yaml';
@@ -105,12 +86,7 @@ function detectBruno(source: string): boolean {
 // Line-based `.bru` block extractor
 // ---------------------------------------------------------------------------
 
-/**
- * Split a normalized `.bru` file into top-level `<header> { <body> }` blocks
- * using Bruno's line-closing rule (a closing `}` at the opening indentation)
- * rather than JS quote tracking, so apostrophes in docs/comments and regex
- * literals in scripts cannot break parsing.
- */
+// Close multiline blocks on a standalone `}` line at opening indent, not quote tracking.
 function extractBlocks(normalized: string): BruBlock[] | null {
   const lines = normalized.split('\n');
   const blocks: BruBlock[] = [];
@@ -233,12 +209,7 @@ function splitKeyAndValue(effective: string): { key: string; rawValue: string } 
   return { key, rawValue: effective.slice(colonIdx + 1).trim() };
 }
 
-/**
- * Parse `key: value` lines from a `.bru` dictionary block. Supports leading
- * `~` disabled markers, quoted keys (`"x:custom": val`), trailing
- * `@contentType(...)` annotations, and Bruno v2 `'''...'''` values. Returns
- * `null` if a multiline `'''` block is unterminated so callers reject the file.
- */
+// Returns `null` on an unterminated `'''` value so callers reject the file as malformed.
 function parseKeyValueLines(body: string): BruKeyValue[] | null {
   const out: BruKeyValue[] = [];
   const lines = body.split('\n');
