@@ -3,16 +3,6 @@ import { canAliasKeysInDuckDb, type SqlColumnMetadata } from '../../shared/sqlWo
 import { getDuckDbEngine, type DuckDbExecuteOutcome, type ExecuteQueryOptions } from './duckdbClient';
 import { executeCrossSourceQuery, prepareCrossSourceStatement } from './sqlCrossSourceClient';
 
-function hasCaseInsensitiveKeyCollision(keys: ReadonlyArray<string>): boolean {
-  const seen = new Set<string>();
-  for (const key of keys) {
-    const lower = key.toLowerCase();
-    if (seen.has(lower)) return true;
-    seen.add(lower);
-  }
-  return false;
-}
-
 /** A full-result export that DuckDB stopped, refused or could not run. */
 export class SqlExportError extends Error {
   constructor(
@@ -41,10 +31,11 @@ export async function copyQueryToBytes(
   options: ExecuteQueryOptions & { columnKeys?: ReadonlyArray<string> } = {}
 ): Promise<{ bytes: Uint8Array; rowCount: number }> {
   const { columnKeys, ...queryOptions } = options;
-  if (columnKeys && hasCaseInsensitiveKeyCollision(columnKeys)) {
+  const aliasKeys = columnKeys && columnKeys.length > 0 ? columnKeys : null;
+  if (aliasKeys && !canAliasKeysInDuckDb(aliasKeys)) {
     throw new SqlExportError(
       'unsupported',
-      'Full export requires case-insensitively unique column keys'
+      'Full export requires non-empty, case-insensitively unique column keys'
     );
   }
   const engine = await getDuckDbEngine();
@@ -59,10 +50,9 @@ export async function copyQueryToBytes(
     throw failure(prepared.outcome);
   }
   const innerSql = prepared.kind === 'staged' ? prepared.rewrittenSql : prepared.sql;
-  const aliasCols =
-    columnKeys && canAliasKeysInDuckDb(columnKeys)
-      ? columnKeys.map((key) => `"${key.replaceAll('"', '""')}"`).join(', ')
-      : null;
+  const aliasCols = aliasKeys
+    ? aliasKeys.map((key) => `"${key.replaceAll('"', '""')}"`).join(', ')
+    : null;
   const copyBody = aliasCols
     ? `SELECT * FROM (\n${innerSql}\n) AS _lingua_export(${aliasCols})`
     : innerSql;

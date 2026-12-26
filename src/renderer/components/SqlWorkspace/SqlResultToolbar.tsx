@@ -80,7 +80,7 @@ function ConditionEditor({
         className="flex flex-col gap-2"
         onSubmit={(event) => {
           event.preventDefault();
-          if (column) onAdd({ column, op, value });
+          if (columns.some((c) => columnKey(c) === column)) onAdd({ column, op, value });
         }}
       >
         <select aria-label={t('sqlWorkspace.grid.conditionColumn')} value={column} onChange={(e) => setColumn(e.target.value)} data-testid="sql-condition-column" className={FIELD}>

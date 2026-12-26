@@ -244,4 +244,57 @@ describe('SqlInstantTable', () => {
     expect(keyErrors).toEqual([]);
     errorSpy.mockRestore();
   });
+
+  it('closes an open breakdown when its column becomes case-insensitively repeated', async () => {
+    const ticketMixed = { class: 'FUNCTION', alias: 'Ticket', function_name: '/', is_operator: true, children: [column('revenue'), column('orders')] };
+    const uniqueInner = { type: 'SELECT_NODE', select_list: [column('city'), ticketMixed], modifiers: [], group_expressions: [], aggregate_handling: 'STANDARD_HANDLING' };
+    const repeatedInner = {
+      type: 'SELECT_NODE',
+      select_list: [column('city'), ticketMixed, { ...ticketMixed, alias: 'TICKET' }],
+      modifiers: [],
+      group_expressions: [],
+      aggregate_handling: 'STANDARD_HANDLING',
+    };
+    const { container, rerender } = render(
+      <SqlInstantTable
+        shown={{
+          ...makeShown(),
+          columns: [
+            { name: 'city', type: 'Utf8' },
+            { name: 'Ticket', type: 'Float64' },
+          ],
+          rows: [{ city: 'Bogota', Ticket: 2 }],
+          statements: [{ node: { type: 'SELECT_NODE', from_table: { type: 'SUBQUERY', subquery: { node: uniqueInner } } } }],
+        }}
+        dimmed={false}
+        busy={false}
+        onStuck={vi.fn()}
+      />
+    );
+    await openBreakdown();
+    expect(screen.getByTestId('sql-instant-breakdown')).toBeTruthy();
+    expect(container.querySelector('[data-breakdown-open]')).not.toBeNull();
+
+    rerender(
+      <SqlInstantTable
+        shown={{
+          ...makeShown(),
+          columns: [
+            { name: 'city', type: 'Utf8' },
+            { name: 'Ticket', type: 'Float64' },
+            { name: 'TICKET', type: 'Float64' },
+          ],
+          rows: [{ city: 'Bogota', Ticket: 2, TICKET: 4 }],
+          statements: [{ node: { type: 'SELECT_NODE', from_table: { type: 'SUBQUERY', subquery: { node: repeatedInner } } } }],
+        }}
+        dimmed={false}
+        busy={false}
+        onStuck={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByTestId('sql-instant-breakdown')).toBeNull();
+    expect(screen.queryByTestId('sql-instant-column-breakdown')).toBeNull();
+    expect(container.querySelector('[data-breakdown-open]')).toBeNull();
+  });
 });

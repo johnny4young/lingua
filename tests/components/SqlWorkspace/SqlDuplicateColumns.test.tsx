@@ -322,6 +322,43 @@ describe('SqlResultPreview with repeated column names', () => {
     expect(cells[0]!.getAttribute('aria-selected')).toBe('true');
   });
 
+  it('submits a filter condition on an empty-string column key in SqlResultToolbar', async () => {
+    const user = userEvent.setup();
+    render(
+      <SqlResultPreview
+        response={{
+          version: 1,
+          status: 'success',
+          columns: [
+            { name: '', type: 'INTEGER' },
+            { name: '', type: 'INTEGER', key: '_1' },
+          ],
+          rows: [
+            { '': 10, _1: 20 },
+            { '': 30, _1: 40 },
+          ],
+          rowCount: 2,
+          durationMs: 1,
+          tooLarge: false,
+          statementCount: 1,
+          recordedAt: '2026-12-26T00:00:02.500Z',
+        }}
+        isExecuting={false}
+        rowDisplayLimit={100}
+      />
+    );
+
+    await user.click(screen.getByTestId('sql-condition-new'));
+    expect((screen.getByTestId('sql-condition-column') as HTMLSelectElement).value).toBe('');
+    await user.type(screen.getByTestId('sql-condition-value'), '10');
+    await user.click(screen.getByTestId('sql-condition-add'));
+
+    expect(screen.getAllByTestId('sql-condition-chip')).toHaveLength(1);
+    const rows = screen.getAllByTestId('sql-result-preview-row');
+    expect(rows).toHaveLength(1);
+    expect(within(rows[0]!).getAllByRole('gridcell').map((cell) => cell.textContent)).toEqual(['10', '20']);
+  });
+
   it('passes repeated columns into onProfileQuery and hides Profile when a column key is empty', async () => {
     const user = userEvent.setup();
     const onProfileQuery = vi.fn().mockResolvedValue({

@@ -112,4 +112,50 @@ describe('staged edits with column types', () => {
     const shown = overlayRows([], typed, added)[0]!;
     expect(changeSet(stageCell(added, typed, shown, 'at', '')).inserts[0]?.values).toEqual({ at: null });
   });
+
+  it('reads sparse rows without leaking Object.prototype for __proto__ or toString columns', () => {
+    const pkProto: RowEditTable = {
+      engine: 'postgres',
+      name: 't',
+      columns: ['__proto__', 'city'],
+      types: { city: 'varchar' },
+      key: { kind: 'pk', columns: ['__proto__'] },
+    };
+    const pkToString: RowEditTable = {
+      engine: 'postgres',
+      name: 't',
+      columns: ['toString', 'city'],
+      types: { city: 'varchar' },
+      key: { kind: 'pk', columns: ['toString'] },
+    };
+    expect(canEditCell(pkProto, {}, 'city')).toBe(false);
+    expect(canEditCell(pkToString, {}, 'city')).toBe(false);
+
+    const sparseTable: RowEditTable = {
+      engine: 'postgres',
+      name: 't',
+      columns: ['id', 'toString', '__proto__'],
+      types: Object.assign(Object.create(null) as Record<string, string>, {
+        id: 'integer',
+        toString: 'varchar',
+        __proto__: 'varchar',
+      }),
+      key: { kind: 'pk', columns: ['id'] },
+    };
+    const sparseRow = { id: 1 };
+
+    // originalOf must treat missing prototype-named cells as NULL rather than throwing or leaking '{}'
+    const deleted = toggleDelete(NO_EDITS, sparseTable, sparseRow);
+    expect(changeSet(deleted).deletes[0]?.original?.['toString']).toBeNull();
+
+    // stageCell compares against NULL for missing own properties
+    expect(stagedCount(stageCell(NO_EDITS, sparseTable, sparseRow, 'toString', null))).toBe(0);
+    const stagedToString = stageCell(NO_EDITS, sparseTable, sparseRow, 'toString', 'custom');
+    expect(changeSet(stagedToString).updates).toEqual([
+      { key: { id: '1' }, values: { toString: 'custom' }, original: { toString: null } },
+    ]);
+
+    // addRow duplicates missing prototype-named cells as NULL rather than undefined
+    expect(changeSet(addRow(NO_EDITS, sparseTable, sparseRow)).inserts[0]?.values['toString']).toBeNull();
+  });
 });

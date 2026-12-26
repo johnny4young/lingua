@@ -46,7 +46,16 @@ export function SqlInstantTable({ shown, dimmed, busy, onStuck }: SqlInstantTabl
   const [narrowed, setNarrowed] = useState<{ pick: BreakdownSelection; result: InstantPreviewResult } | null>(null);
 
   const source = useMemo(() => breakdownSource(shown.statements, shown.cte), [shown]);
-  const computed = useMemo(() => (source ? computedColumns(source, shown.columns.map((column) => column.name)) : []), [source, shown]);
+  const repeated = useMemo(() => caseInsensitiveRepeatedColumnNames(shown.columns), [shown.columns]);
+  const computed = useMemo(
+    () =>
+      source
+        ? computedColumns(source, shown.columns.map((column) => column.name)).filter(
+            (entry) => !repeated.has(entry.column)
+          )
+        : [],
+    [source, shown, repeated]
+  );
   const opened = computed.find((column) => column.column === openColumn);
   const pick = opened && selection?.shown === shown ? selection.pick : null;
   const pickSql = pick?.sql;
@@ -64,12 +73,11 @@ export function SqlInstantTable({ shown, dimmed, busy, onStuck }: SqlInstantTabl
 
   const outcome = pick && narrowed?.pick === pick ? narrowed.result : null;
   const rows = pick && outcome?.kind === 'rows' ? outcome.rows : shown.rows;
-  const repeated = useMemo(() => caseInsensitiveRepeatedColumnNames(shown.columns), [shown.columns]);
   const columns = shown.columns.map((column) => {
     const key = columnKey(column);
     const type = arrowTypeToDuckDb(column.type);
     const numeric = isNumericSqlType(type);
-    const isComputed = !repeated.has(column.name) && computed.some((entry) => entry.column === column.name);
+    const isComputed = computed.some((entry) => entry.column === column.name);
     const flagged =
       isComputed && shown.rows.some((row) => isFlaggedSampleValue(readRowCell(row, key), numeric));
     return { key, name: column.name, type, numeric, computed: isComputed, flagged };
