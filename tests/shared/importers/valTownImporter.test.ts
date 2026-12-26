@@ -174,7 +174,7 @@ export default async function () {
       schedule: '0 0 * * *\nawait fetch("https://evil.example")',
       secrets: ['ghp_SecretTokenMustNeverEcho1234', 'SAFE_KEY=live-val'],
       env: {
-        'GOOD_ENV': 'secret1',
+        GOOD_ENV: 'secret1',
         'EVIL_KEY\nconsole.log("injected")': 'secret2',
       },
       code: 'export default () => new Response("ok");',
@@ -249,6 +249,8 @@ export default function format(x: number) { return client.fetch(String(x) + docs
     expect(cleanOutcome.ok).toBe(true);
     if (!cleanOutcome.ok) return;
     expect(cleanOutcome.preview.vals[0]!.kind).toBe('script');
+    expect(cleanOutcome.preview.envPlaceholders).toEqual([]);
+    expect(cleanOutcome.warnings).not.toContain('val-town-env-placeholders');
     expect(cleanOutcome.warnings).not.toContain('val-town-deno-net');
     expect(cleanOutcome.warnings).not.toContain('val-town-deno-env');
     expect(cleanOutcome.warnings).not.toContain('val-town-deno-serve');
@@ -370,7 +372,11 @@ export default async function (req: Request) {
       links: { self: 'https://api.val.town/v2/vals/val_multi_meta' },
       env: { API_KEY: 'live-secret' },
       files: [
-        { path: 'api/index.tsx', type: 'http', content: 'export default (req: Request) => new Response(Deno.env.get("API_KEY") ?? "");' },
+        {
+          path: 'api/index.tsx',
+          type: 'http',
+          content: 'export default (req: Request) => new Response(Deno.env.get("API_KEY") ?? "");',
+        },
         { path: 'lib/db.ts', content: 'export const x = 1;' },
         { path: 'README.md', content: '# docs' },
       ],
@@ -385,5 +391,107 @@ export default async function (req: Request) {
     expect(outcome.preview.vals[0]!.hasExplicitFileHttpType).toBe(true);
     expect(outcome.preview.vals[1]!.hasExplicitFileHttpType).toBe(false);
     expect(outcome.preview.omittedFilesByRecord[0]).toEqual(['README.md']);
+  });
+
+  it('does not enter regex mode on same-line JSX closing tags or fragments', () => {
+    const jsxOutcome = valTownImporterAdapter.preview(
+      JSON.stringify({
+        id: 'v_jsx_close',
+        name: 'jsxClose',
+        type: 'script',
+        author: { username: 'alice' },
+        code: `export async function render() {
+  return <div><span>Hi</span>{Deno.env.get("API_KEY")}{await fetch("https://example.com")}</div>;
+}`,
+      })
+    );
+    expect(jsxOutcome.ok).toBe(true);
+    if (!jsxOutcome.ok) return;
+    expect(jsxOutcome.warnings).toContain('val-town-deno-env');
+    expect(jsxOutcome.warnings).toContain('val-town-deno-net');
+    expect(jsxOutcome.preview.envPlaceholders).toEqual(['API_KEY']);
+
+    const serveAfterJsx = valTownImporterAdapter.preview(
+      JSON.stringify({
+        id: 'v_jsx_serve',
+        name: 'jsxServe',
+        privacy: 'public',
+        author: { username: 'alice' },
+        code: `const page = <div>Hello</div>; Deno.serve(() => new Response(String(page)));`,
+      })
+    );
+    expect(serveAfterJsx.ok).toBe(true);
+    if (!serveAfterJsx.ok) return;
+    expect(serveAfterJsx.preview.vals[0]!.kind).toBe('http');
+    expect(serveAfterJsx.preview.vals[0]!.usesDirectServe).toBe(true);
+    expect(serveAfterJsx.warnings).toContain('val-town-deno-serve');
+
+    const fragmentOutcome = valTownImporterAdapter.preview(
+      JSON.stringify({
+        id: 'v_jsx_frag',
+        name: 'jsxFrag',
+        type: 'script',
+        author: { username: 'alice' },
+        code: `const frag = <>Hi</>; console.log(Deno.env.get("FRAG_KEY"));`,
+      })
+    );
+    expect(fragmentOutcome.ok).toBe(true);
+    if (!fragmentOutcome.ok) return;
+    expect(fragmentOutcome.warnings).toContain('val-town-deno-env');
+    expect(fragmentOutcome.preview.envPlaceholders).toEqual(['FRAG_KEY']);
+  });
+
+  it('ignores env references inside string, template, and regex literals while collecting real code refs', () => {
+    const outcome = valTownImporterAdapter.preview(
+      JSON.stringify({
+        id: 'v_env_strings',
+        name: 'envStrings',
+        type: 'script',
+        author: { username: 'alice' },
+        code: `const help = "Deno.env.get('AWS_SECRET_ACCESS_KEY')";
+const tmpl = \`process.env.FAKE_TMPL and \${Deno.env.get("INTERP_KEY")}\`;
+const bracket = "process.env['FAKE_BRACKET']";
+const re = /process.env.FAKE_REGEX/;
+const real = Deno.env.get("REAL_KEY") ?? process.env.PROC_KEY ?? process.env["BRACKET_KEY"];
+console.log(help, tmpl, bracket, re, real);`,
+      })
+    );
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.preview.envPlaceholders).toEqual([
+      'BRACKET_KEY',
+      'INTERP_KEY',
+      'PROC_KEY',
+      'REAL_KEY',
+    ]);
+  });
+
+  it('neutralizes Windows reserved device names and strips trailing dots/spaces before deduplication', () => {
+    const outcome = valTownImporterAdapter.preview(
+      JSON.stringify({
+        source: 'val-town',
+        name: 'winSafe',
+        type: 'script',
+        files: [
+          { path: 'CON.ts', content: 'export const a = 1;' },
+          { path: 'dir./helper.ts', content: 'export const b = 2;' },
+          { path: 'dir/helper.ts', content: 'export const c = 3;' },
+          { path: 'aux/NUL.js', content: 'export const d = 4;' },
+        ],
+      })
+    );
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    const relPaths = outcome.preview.vals.map((v) => v.relativePath);
+    expect(relPaths).toEqual(['_CON.ts', 'dir/helper.ts', 'dir/helper-2.ts', '_aux/_NUL.js']);
+    const reservedPattern = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu;
+    for (const val of outcome.preview.vals) {
+      for (const seg of val.relativePath.split('/')) {
+        expect(seg).not.toMatch(/[. ]$/u);
+        expect(seg).not.toMatch(reservedPattern);
+      }
+      expect(val.filename).not.toMatch(/[. ]$/u);
+      expect(val.filename).not.toMatch(reservedPattern);
+    }
   });
 });

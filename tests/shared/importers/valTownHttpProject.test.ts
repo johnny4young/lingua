@@ -332,6 +332,136 @@ describe('buildValTownHttpProjectPlan', () => {
     expect(explicitLoopbackPlan!.needsLoopbackHostEdit).toBe(false);
   });
 
+  it('excludes string-literal env references from deno.jsonc --allow-env', () => {
+    const plan = buildValTownHttpProjectPlan(
+      previewValTown({
+        id: 'v_str_env',
+        name: 'docsServer',
+        type: 'http',
+        author: { username: 'alice' },
+        code: `const help = "Set Deno.env.get('AWS_SECRET_ACCESS_KEY') or process.env.SECRET_B";
+export default (req: Request) => new Response(help + req.url);`,
+      })
+    );
+    expect(plan).not.toBeNull();
+    const denoJsonc = plan!.template.files.find((f) => f.relPath === 'deno.jsonc')!.content;
+    expect(denoJsonc).toContain('--allow-env=PORT ');
+    expect(denoJsonc).not.toContain('AWS_SECRET_ACCESS_KEY');
+    expect(denoJsonc).not.toContain('SECRET_B');
+  });
+
+  it('prevents file-vs-directory path collisions for wrappers and user files', () => {
+    const assertNoAncestorCollisions = (relPaths: ReadonlyArray<string>): void => {
+      const lowerPaths = relPaths.map((p) => p.toLowerCase());
+      for (let i = 0; i < lowerPaths.length; i += 1) {
+        for (let j = 0; j < lowerPaths.length; j += 1) {
+          if (i === j) continue;
+          expect(lowerPaths[j]).not.toBe(lowerPaths[i]);
+          expect(lowerPaths[j]!.startsWith(`${lowerPaths[i]!}/`)).toBe(false);
+        }
+      }
+    };
+
+    // Wrapper src/main.ts collides with directory src/main.ts/sub.ts
+    const wrapperDirPlan = buildValTownHttpProjectPlan(
+      previewValTown({
+        source: 'val-town',
+        name: 'wrapperDirCollision',
+        type: 'http',
+        files: [
+          {
+            path: 'handler.ts',
+            type: 'http',
+            content: 'export default (req: Request) => new Response(req.url);',
+          },
+          { path: 'main.ts/sub.ts', content: 'export const sub = 1;' },
+        ],
+      })
+    );
+    expect(wrapperDirPlan).not.toBeNull();
+    expect(parseProjectTemplate(wrapperDirPlan!.template).ok).toBe(true);
+    expect(wrapperDirPlan!.template.entryFile).toBe('src/lingua-main.ts');
+    const wrapperDirPaths = wrapperDirPlan!.template.files.map((f) => f.relPath);
+    expect(wrapperDirPaths).toContain('src/lingua-main.ts');
+    expect(wrapperDirPaths).toContain('src/handler.ts');
+    expect(wrapperDirPaths).toContain('src/main.ts/sub.ts');
+    assertNoAncestorCollisions(wrapperDirPaths);
+
+    // User file index.ts collides with directory index.ts/sub.ts (both orders)
+    for (const files of [
+      [
+        {
+          path: 'index.ts',
+          type: 'http',
+          content: 'export default (req: Request) => new Response(req.url);',
+        },
+        { path: 'index.ts/sub.ts', content: 'export const sub = 1;' },
+      ],
+      [
+        { path: 'index.ts/sub.ts', content: 'export const sub = 1;' },
+        {
+          path: 'index.ts',
+          type: 'http',
+          content: 'export default (req: Request) => new Response(req.url);',
+        },
+      ],
+    ]) {
+      const userDirPlan = buildValTownHttpProjectPlan(
+        previewValTown({
+          source: 'val-town',
+          name: 'userDirCollision',
+          type: 'http',
+          files,
+        })
+      );
+      expect(userDirPlan).not.toBeNull();
+      expect(parseProjectTemplate(userDirPlan!.template).ok).toBe(true);
+      const userDirPaths = userDirPlan!.template.files.map((f) => f.relPath);
+      expect(userDirPaths).toContain('src/index.ts');
+      expect(userDirPaths).not.toContain('src/index.ts/sub.ts');
+      expect(userDirPlan!.omittedFileCount).toBe(1);
+      const readme = userDirPlan!.template.files.find((f) => f.relPath === 'README.md')!.content;
+      expect(readme).toContain('index.ts/sub.ts');
+      assertNoAncestorCollisions(userDirPaths);
+    }
+  });
+
+  it('produces Windows-safe, non-overwriting scaffold paths for reserved device names and trailing dots', () => {
+    const plan = buildValTownHttpProjectPlan(
+      previewValTown({
+        source: 'val-town',
+        name: 'winScaffold',
+        type: 'http',
+        files: [
+          {
+            path: 'CON.ts',
+            type: 'http',
+            content: 'export default (req: Request) => new Response(req.url);',
+          },
+          { path: 'dir./helper.ts', content: 'export const a = 1;' },
+          { path: 'dir/helper.ts', content: 'export const b = 2;' },
+          { path: 'aux/NUL.js', content: 'export const c = 3;' },
+        ],
+      })
+    );
+    expect(plan).not.toBeNull();
+    expect(parseProjectTemplate(plan!.template).ok).toBe(true);
+    const relPaths = plan!.template.files.map((f) => f.relPath);
+    expect(relPaths).toContain('src/_CON.ts');
+    expect(relPaths).toContain('src/dir/helper.ts');
+    expect(relPaths).toContain('src/dir/helper-2.ts');
+    expect(relPaths).toContain('src/_aux/_NUL.js');
+    const reservedPattern = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu;
+    for (const relPath of relPaths) {
+      for (const seg of relPath.split('/')) {
+        expect(seg).not.toMatch(/[. ]$/u);
+        expect(seg).not.toMatch(reservedPattern);
+      }
+    }
+    const lowerSet = new Set(relPaths.map((p) => p.toLowerCase()));
+    expect(lowerSet.size).toBe(relPaths.length);
+  });
+
   it.skipIf(!hasDeno)(
     'serves live HTTP 200 via deno task start for TS default export, JS default export, { fetch } object, and loopback self-serving val',
     async () => {

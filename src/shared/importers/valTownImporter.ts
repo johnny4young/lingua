@@ -13,11 +13,7 @@
  *   survive as empty placeholders, with a lossy warning surfaced to the user.
  */
 
-import type {
-  ImporterAdapter,
-  ImporterLossyWarning,
-  ImporterPreviewOutcome,
-} from './types';
+import type { ImporterAdapter, ImporterLossyWarning, ImporterPreviewOutcome } from './types';
 
 export const VAL_TOWN_MAX_SOURCE_BYTES = 2 * 1024 * 1024; // 2 MiB
 export const VAL_TOWN_MAX_VALS = 20;
@@ -76,21 +72,35 @@ const VAL_TOWN_TYPES = new Set([
 const VAL_TOWN_PRIVACIES = new Set(['public', 'unlisted', 'private']);
 const CODE_FILE_EXT_PATTERN = /\.(?:ts|tsx|mts|js|jsx|mjs)$/iu;
 const JSX_IMPORT_SOURCE_PATTERN = /@jsxImportSource\b/u;
-const ENV_REF_PATTERNS = [
-  /\bDeno\.env\.get\(\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*\)/gu,
-  /\bprocess\.env\.([A-Za-z_][A-Za-z0-9_]*)\b/gu,
-  /\bprocess\.env\[\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*\]/gu,
+const ENV_REF_PATTERNS: ReadonlyArray<{
+  readonly pattern: RegExp;
+  readonly prefix: string;
+  readonly suffix?: string;
+}> = [
+  {
+    pattern: /\bDeno\.env\.get\(\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*\)/gu,
+    prefix: 'Deno.env.get(',
+    suffix: ')',
+  },
+  {
+    pattern: /\bprocess\.env\.([A-Za-z_][A-Za-z0-9_]*)\b/gu,
+    prefix: 'process.env.',
+  },
+  {
+    pattern: /\bprocess\.env\[\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*\]/gu,
+    prefix: 'process.env[',
+    suffix: ']',
+  },
 ];
+const WINDOWS_RESERVED_SEGMENT_PATTERN = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu;
 const CLOUD_BINDING_PATTERN =
   /(?:esm\.town\/v\/std\/(?:sqlite|blob|email)|@std\/(?:sqlite|blob|email)|val\.town\/v\/std\/(?:sqlite|blob|email)|\bsqlite\.execute\s*\(|\bblob\.getJSON\s*\(|\bemail\s*\(\s*\{)/u;
 const DENO_ENV_ACCESS_PATTERN = /\b(?:Deno|process)\.env\b/u;
 const DENO_NET_API_PATTERN =
   /\bnew\s+WebSocket\s*\(|\bDeno\.(?:connect|connectTls|resolveDns|createHttpClient)\s*\(/u;
-const FETCH_CALL_PATTERN =
-  /(?:(?<![.\w$])|(?<![.\w$])(?:globalThis|window|self)\.)fetch\s*\(/gu;
+const FETCH_CALL_PATTERN = /(?:(?<![.\w$])|(?<![.\w$])(?:globalThis|window|self)\.)fetch\s*\(/gu;
 const DIRECT_SERVE_PATTERN = /\bDeno\.(?:serve|listen|listenTls)\s*\(/u;
-const DEFAULT_EXPORT_PATTERN =
-  /\bexport\s+default\b|\bexport\s*\{[^}]*\bas\s+default\b/u;
+const DEFAULT_EXPORT_PATTERN = /\bexport\s+default\b|\bexport\s*\{[^}]*\bas\s+default\b/u;
 const HTTP_FUNC_OR_ARROW_HANDLER_PATTERN =
   /\bexport\s+default\s+(?:async\s+)?function(?:\s+[A-Za-z_$][\w$]*)?\s*\(\s*[A-Za-z_$][\w$]*\s*:\s*Request\b|\bexport\s+default\s+(?:async\s+)?\(\s*[A-Za-z_$][\w$]*\s*:\s*Request\b[^)]*\)\s*(?::\s*[^=]+)?=>|\bexport\s+default\s+[A-Za-z_$][\w$]*\.fetch\b/u;
 
@@ -283,9 +293,9 @@ export function stripValTownJsCommentsAndStrings(source: string): StrippedJsSour
       continue;
     }
 
-    // Regex literal vs division operator
+    // Regex literal vs division operator (never treat JSX closing `</` as a regex start)
     if (ch === '/') {
-      if (lastTokenKind === 'operator') {
+      if (lastTokenKind === 'operator' && !(i > 0 && source[i - 1] === '<')) {
         noComments.push('/');
         noStrings.push(' ');
         i += 1;
@@ -442,24 +452,33 @@ function isHttpType(rawType: unknown): boolean {
   return lower === 'http' || lower === 'http-val' || lower === 'express';
 }
 
-function defaultExtensionForCode(
-  language: 'typescript' | 'javascript',
-  rawCode: string
-): string {
+function defaultExtensionForCode(language: 'typescript' | 'javascript', rawCode: string): string {
   if (JSX_IMPORT_SOURCE_PATTERN.test(rawCode)) {
     return language === 'javascript' ? '.jsx' : '.tsx';
   }
   return language === 'javascript' ? '.js' : '.ts';
 }
 
+function sanitizePathSegment(rawSegment: string): string | null {
+  const trimmed = rawSegment.trim();
+  if (!trimmed || trimmed === '.' || trimmed === '..') return null;
+  const cleaned = trimmed
+    .replace(/[^A-Za-z0-9._-]+/gu, '-')
+    .replace(/^-+/gu, '')
+    .replace(/[-. ]+$/gu, '');
+  if (cleaned.length === 0 || /^\.+$/u.test(cleaned)) return null;
+  if (WINDOWS_RESERVED_SEGMENT_PATTERN.test(cleaned)) {
+    return `_${cleaned}`;
+  }
+  return cleaned;
+}
+
 function sanitizeValFilename(rawName: string, language: 'typescript' | 'javascript'): string {
-  const cleaned = rawName
+  const leaf = rawName
     .trim()
     .replace(/^@[^/]+\//u, '')
-    .replace(/^.*[\\/]/u, '')
-    .replace(/[^A-Za-z0-9._-]+/gu, '-')
-    .replace(/^-+|-+$/gu, '');
-  const base = cleaned.length > 0 && !/^\.+$/u.test(cleaned) ? cleaned : 'val';
+    .replace(/^.*[\\/]/u, '');
+  const base = sanitizePathSegment(leaf) ?? 'val';
   const ext = language === 'javascript' ? '.js' : '.ts';
   if (CODE_FILE_EXT_PATTERN.test(base)) {
     return base;
@@ -472,17 +491,16 @@ function sanitizeValRelativePath(
   language: 'typescript' | 'javascript',
   rawCode: string
 ): string {
-  const normalized = rawPath.trim().replace(/^@[^/]+\//u, '').replace(/\\/gu, '/');
+  const normalized = rawPath
+    .trim()
+    .replace(/^@[^/]+\//u, '')
+    .replace(/\\/gu, '/');
   const rawSegments = normalized.split('/');
   const cleanSegments: string[] = [];
 
   for (const seg of rawSegments) {
-    const trimmed = seg.trim();
-    if (!trimmed || trimmed === '.' || trimmed === '..') continue;
-    const cleaned = trimmed
-      .replace(/[^A-Za-z0-9._-]+/gu, '-')
-      .replace(/^-+|-+$/gu, '');
-    if (cleaned.length === 0 || /^\.+$/u.test(cleaned)) continue;
+    const cleaned = sanitizePathSegment(seg);
+    if (!cleaned) continue;
     cleanSegments.push(cleaned);
   }
 
@@ -523,9 +541,7 @@ function allocateUniquePath(basePath: string, used: Set<string>): string {
 function inferLanguage(pathOrName: string, code: string): 'typescript' | 'javascript' {
   if (/\.(?:js|jsx|mjs)$/iu.test(pathOrName)) return 'javascript';
   if (/\.(?:ts|tsx|mts)$/iu.test(pathOrName)) return 'typescript';
-  if (
-    /\b(?:interface|type)\s+\w+|:\s*(?:Request|Response|string|number|boolean)\b/u.test(code)
-  ) {
+  if (/\b(?:interface|type)\s+\w+|:\s*(?:Request|Response|string|number|boolean)\b/u.test(code)) {
     return 'typescript';
   }
   return 'typescript';
@@ -599,10 +615,7 @@ function hasOutboundFetchCall(codeWithoutCommentsOrStrings: string): boolean {
   return false;
 }
 
-function collectEsmTownImports(
-  stripped: StrippedJsSource,
-  target: Set<string>
-): void {
+function collectEsmTownImports(stripped: StrippedJsSource, target: Set<string>): void {
   const { withoutCommentsOrStrings, stringTokens } = stripped;
   for (const token of stringTokens) {
     if (!/^https?:\/\//iu.test(token.value)) continue;
@@ -647,11 +660,22 @@ function inferKind(
   return 'script';
 }
 
-function collectCodeEnvPlaceholders(codeWithoutComments: string, target: Set<string>): void {
-  for (const pattern of ENV_REF_PATTERNS) {
+function collectCodeEnvPlaceholders(stripped: StrippedJsSource, target: Set<string>): void {
+  const { withoutComments, withoutCommentsOrStrings } = stripped;
+  for (const { pattern, prefix, suffix } of ENV_REF_PATTERNS) {
     pattern.lastIndex = 0;
     let match: RegExpExecArray | null;
-    while ((match = pattern.exec(codeWithoutComments)) !== null) {
+    while ((match = pattern.exec(withoutComments)) !== null) {
+      if (!withoutCommentsOrStrings.startsWith(prefix, match.index)) {
+        continue;
+      }
+      if (
+        suffix
+          ? withoutCommentsOrStrings[match.index + match[0].length - 1] !== suffix
+          : !withoutCommentsOrStrings.startsWith(match[0], match.index)
+      ) {
+        continue;
+      }
       const key = match[1];
       if (key && key !== 'PORT' && VALID_VAL_TOWN_ENV_KEY_PATTERN.test(key)) {
         target.add(key);
@@ -660,10 +684,7 @@ function collectCodeEnvPlaceholders(codeWithoutComments: string, target: Set<str
   }
 }
 
-function collectPayloadEnvKeys(
-  record: Record<string, unknown>,
-  placeholders: Set<string>
-): number {
+function collectPayloadEnvKeys(record: Record<string, unknown>, placeholders: Set<string>): number {
   let strippedValues = 0;
   for (const field of ['env', 'envVars', 'environment', 'secrets'] as const) {
     const raw = record[field];
@@ -742,7 +763,8 @@ function isApiV2ValObject(value: unknown): boolean {
   const hasValTownDomain =
     hasLinks &&
     Object.values(value.links as Record<string, unknown>).some(
-      (v) => typeof v === 'string' && /(?:^https?:\/\/[^/]*(?:val\.town|val\.run)(?:\/|$))/iu.test(v)
+      (v) =>
+        typeof v === 'string' && /(?:^https?:\/\/[^/]*(?:val\.town|val\.run)(?:\/|$))/iu.test(v)
     );
   const hasAuthor = isRecord(value.author) && typeof value.author.username === 'string';
   const hasValidType =
@@ -898,9 +920,7 @@ function extractRawItems(parsed: unknown): {
     for (let idx = 0; idx < valItems.length; idx += 1) {
       pushApiV2Entry(valItems[idx]!, idx, items, omittedByRecord);
     }
-    return items.length > 0
-      ? { format: 'api-v2', rootRecord: null, items, omittedByRecord }
-      : null;
+    return items.length > 0 ? { format: 'api-v2', rootRecord: null, items, omittedByRecord } : null;
   }
 
   if (!isRecord(parsed)) return null;
@@ -1018,10 +1038,7 @@ export const valTownImporterAdapter: ImporterAdapter<
     try {
       const parsed: unknown = JSON.parse(trimmed);
       const extracted = extractRawItems(parsed);
-      return (
-        extracted !== null &&
-        extracted.items.some((item) => item.code.trim().length > 0)
-      );
+      return extracted !== null && extracted.items.some((item) => item.code.trim().length > 0);
     } catch {
       return false;
     }
@@ -1093,7 +1110,7 @@ export const valTownImporterAdapter: ImporterAdapter<
       const stripped = stripValTownJsCommentsAndStrings(rawCode);
 
       const perValEnv = new Set<string>(rootEnvPlaceholders);
-      collectCodeEnvPlaceholders(stripped.withoutComments, perValEnv);
+      collectCodeEnvPlaceholders(stripped, perValEnv);
 
       if (item.record !== extracted.rootRecord) {
         let cached = recordEnvCache.get(item.record);
@@ -1154,10 +1171,7 @@ export const valTownImporterAdapter: ImporterAdapter<
 
       const envList = [...perValEnv].sort();
       const annotatedCode = withEnvHeader(rawCode, envList, safeSchedule);
-      const filename = allocateUniquePath(
-        sanitizeValFilename(item.name, language),
-        usedFilenames
-      );
+      const filename = allocateUniquePath(sanitizeValFilename(item.name, language), usedFilenames);
 
       let recordUsedPaths = usedRelativePathsByRecord.get(item.sourceRecordIndex);
       if (!recordUsedPaths) {

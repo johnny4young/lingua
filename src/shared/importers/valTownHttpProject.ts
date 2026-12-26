@@ -38,6 +38,61 @@ const PREFERRED_ENTRY_BASENAME_PATTERN = /^(?:index|main|http)\.(?:ts|tsx|mts|js
 const DIRECT_SERVE_CALL_PATTERN = /\bDeno\.(?:serve|listen|listenTls)\s*\(/gu;
 const LOOPBACK_HOSTNAME_OPTION_PATTERN =
   /(?:^|[{,\s])(?:['"]?hostname['"]?)\s*:\s*(['"`])127\.0\.0\.1\1(?=\s*[,}\r\n])/u;
+const WINDOWS_RESERVED_SEGMENT_PATTERN = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu;
+
+function hasSafeWindowsSegments(relPath: string): boolean {
+  for (const seg of relPath.split('/')) {
+    if (
+      seg.length === 0 ||
+      seg === '.' ||
+      seg === '..' ||
+      /[. ]$/u.test(seg) ||
+      WINDOWS_RESERVED_SEGMENT_PATTERN.test(seg)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function ancestorDirsLower(relPath: string): string[] {
+  const lower = relPath.toLowerCase();
+  const dirs: string[] = [];
+  let slash = lower.indexOf('/');
+  while (slash !== -1) {
+    dirs.push(lower.slice(0, slash));
+    slash = lower.indexOf('/', slash + 1);
+  }
+  return dirs;
+}
+
+function hasPathCollision(
+  relPath: string,
+  usedLowerPaths: ReadonlySet<string>,
+  usedLowerDirs: ReadonlySet<string>
+): boolean {
+  const lower = relPath.toLowerCase();
+  if (usedLowerPaths.has(lower) || usedLowerDirs.has(lower)) {
+    return true;
+  }
+  for (const dir of ancestorDirsLower(relPath)) {
+    if (usedLowerPaths.has(dir)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function markPathUsed(
+  relPath: string,
+  usedLowerPaths: Set<string>,
+  usedLowerDirs: Set<string>
+): void {
+  usedLowerPaths.add(relPath.toLowerCase());
+  for (const dir of ancestorDirsLower(relPath)) {
+    usedLowerDirs.add(dir);
+  }
+}
 
 function basenameOf(relativePath: string): string {
   const slash = relativePath.lastIndexOf('/');
@@ -141,19 +196,20 @@ function hasExplicitLoopbackHostname(rawCode: string): boolean {
 
 function allocateWrapperRelPath(
   language: 'typescript' | 'javascript',
-  usedLowerPaths: Set<string>
+  usedLowerPaths: ReadonlySet<string>,
+  usedLowerDirs: ReadonlySet<string>
 ): string {
   const ext = language === 'javascript' ? '.js' : '.ts';
   const primary = `src/main${ext}`;
-  if (!usedLowerPaths.has(primary.toLowerCase())) {
+  if (!hasPathCollision(primary, usedLowerPaths, usedLowerDirs)) {
     return primary;
   }
   const fallback = `src/lingua-main${ext}`;
-  if (!usedLowerPaths.has(fallback.toLowerCase())) {
+  if (!hasPathCollision(fallback, usedLowerPaths, usedLowerDirs)) {
     return fallback;
   }
   let suffix = 2;
-  while (usedLowerPaths.has(`src/lingua-main-${suffix}${ext}`.toLowerCase())) {
+  while (hasPathCollision(`src/lingua-main-${suffix}${ext}`, usedLowerPaths, usedLowerDirs)) {
     suffix += 1;
   }
   return `src/lingua-main-${suffix}${ext}`;
@@ -320,7 +376,7 @@ function buildReadme(options: {
       '',
       '## Omitted files',
       '',
-      'The following non-code or truncated files from this val record were not included in the scaffold:',
+      'The following non-code, truncated, or conflicting files from this val record were not included in the scaffold:',
       '',
       ...options.omittedFiles.map((filePath) => `- \`${filePath}\``)
     );
@@ -351,12 +407,48 @@ export function buildValTownHttpProjectPlan(
   const recordVals = preview.vals.filter(
     (val) => val.sourceRecordIndex === selected.sourceRecordIndex
   );
-  const omittedFiles = preview.omittedFilesByRecord[selected.sourceRecordIndex] ?? [];
+  const omittedFileSet = new Set<string>(
+    preview.omittedFilesByRecord[selected.sourceRecordIndex] ?? []
+  );
+
+  const files: Array<{ relPath: string; content: string }> = [];
+  const usedLowerPaths = new Set<string>(['deno.jsonc', '.gitignore', 'readme.md']);
+  const usedLowerDirs = new Set<string>();
+  const includedVals: ValTownParsedVal[] = [];
+
+  // Reserve the chosen entry file first so colliding secondary paths cannot displace it.
+  const selectedRelPath = `src/${selected.relativePath}`;
+  if (
+    !hasSafeWindowsSegments(selectedRelPath) ||
+    hasPathCollision(selectedRelPath, usedLowerPaths, usedLowerDirs)
+  ) {
+    return null;
+  }
+  markPathUsed(selectedRelPath, usedLowerPaths, usedLowerDirs);
+
+  for (const val of recordVals) {
+    if (val === selected) {
+      files.push({ relPath: selectedRelPath, content: val.rawCode });
+      includedVals.push(val);
+      continue;
+    }
+    const relPath = `src/${val.relativePath}`;
+    if (
+      !hasSafeWindowsSegments(relPath) ||
+      hasPathCollision(relPath, usedLowerPaths, usedLowerDirs)
+    ) {
+      omittedFileSet.add(val.relativePath);
+      continue;
+    }
+    markPathUsed(relPath, usedLowerPaths, usedLowerDirs);
+    files.push({ relPath, content: val.rawCode });
+    includedVals.push(val);
+  }
 
   const recordEnvSet = new Set<string>();
   const recordEsmImportSet = new Set<string>();
   let recordNeedsOutboundNet = false;
-  for (const val of recordVals) {
+  for (const val of includedVals) {
     if (val.usesOutboundNet) {
       recordNeedsOutboundNet = true;
     }
@@ -372,29 +464,17 @@ export function buildValTownHttpProjectPlan(
   const recordEnvKeys = [...recordEnvSet].sort();
   const recordEsmImports = [...recordEsmImportSet].sort();
   const allowEnvKeys = ['PORT', ...recordEnvKeys];
-
-  const files: Array<{ relPath: string; content: string }> = [];
-  const usedLowerPaths = new Set<string>(['deno.jsonc', '.gitignore', 'readme.md']);
-
-  for (const val of recordVals) {
-    const relPath = `src/${val.relativePath}`;
-    const lower = relPath.toLowerCase();
-    if (usedLowerPaths.has(lower)) {
-      return null;
-    }
-    usedLowerPaths.add(lower);
-    files.push({ relPath, content: val.rawCode });
-  }
+  const omittedFiles = [...omittedFileSet].sort();
 
   let entryFile: string;
   let needsLoopbackHostEdit = false;
 
   if (selected.usesDirectServe) {
-    entryFile = `src/${selected.relativePath}`;
+    entryFile = selectedRelPath;
     needsLoopbackHostEdit = !hasExplicitLoopbackHostname(selected.rawCode);
   } else {
-    entryFile = allocateWrapperRelPath(selected.language, usedLowerPaths);
-    usedLowerPaths.add(entryFile.toLowerCase());
+    entryFile = allocateWrapperRelPath(selected.language, usedLowerPaths, usedLowerDirs);
+    markPathUsed(entryFile, usedLowerPaths, usedLowerDirs);
     files.unshift({
       relPath: entryFile,
       content: buildWrapperSource(selected.relativePath, selected.language),
