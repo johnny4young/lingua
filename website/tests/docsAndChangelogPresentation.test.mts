@@ -54,6 +54,34 @@ describe('bilingual docs parity and quality', () => {
       assert.doesNotMatch(text, voseoRe, `${file} contains voseo`);
     }
   });
+
+  it('preserves explicit spaces before inline Pyodide and lockfile tags under Astro compressHTML', () => {
+    const pagesRoot = path.join(websiteRoot, 'src/pages');
+    const features = readFileSync(path.join(pagesRoot, 'features.astro'), 'utf8');
+    const securityEn = readFileSync(path.join(pagesRoot, 'security.astro'), 'utf8');
+    const securityEs = readFileSync(path.join(pagesRoot, 'es/security.astro'), 'utf8');
+
+    assert.match(
+      features,
+      /\{' '\}\s*<a href=\{localizePath\(locale, '\/security'\)\}>Pyodide v\d+\.\d+\.\d+<\/a>/u,
+      'features.astro must preserve an explicit space before the Pyodide security link'
+    );
+    assert.match(
+      features,
+      /\{' '\}\s*<code>runtime-assets\.lock\.json<\/code>/u,
+      'features.astro must preserve an explicit space before runtime-assets.lock.json'
+    );
+    assert.match(
+      securityEn,
+      /\{' '\}\s*<code>runtime-assets\.lock\.json<\/code>/u,
+      'security.astro must preserve an explicit space before runtime-assets.lock.json'
+    );
+    assert.match(
+      securityEs,
+      /\{' '\}\s*<code>runtime-assets\.lock\.json<\/code>/u,
+      'es/security.astro must preserve an explicit space before runtime-assets.lock.json'
+    );
+  });
 });
 
 describe('changelog and release presentation helpers', () => {

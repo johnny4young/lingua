@@ -47,7 +47,9 @@ describe('detectPythonDependencies', () => {
 
   it('skips Python 3.14 stdlib modules', () => {
     expect(
-      detectPythonDependencies('import annotationlib\nfrom compression import zstd')
+      detectPythonDependencies(
+        'import annotationlib\nimport compression.zstd\nfrom compression import zstd'
+      )
     ).toEqual([]);
   });
 
