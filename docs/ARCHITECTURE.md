@@ -419,7 +419,11 @@ Regex-mode replace (`fs:replaceInFiles` and `fs:applyReplaceInFile`) runs the
 user's pattern in a short-lived worker thread. Each file gets a hard deadline;
 on expiry main terminates the worker, reports that file as `regexTimedOut` and
 stops the scan, or fails the apply with `regex-timeout`. Literal mode escapes
-the query and stays on the main thread. Applied replacements keep the file's
+the query and stays on the main thread. `fs:replaceInFiles` reuses the shared
+`collectSearchFiles` / `GitIgnoreScope` traversal and `includeGitIgnored`
+setting from Project Search, sorts results deterministically by path, and
+returns `{ results, filesCapped }` so the overlay warns before confirmation
+when `maxFilesScanned` is reached. Applied replacements keep the file's
 permission bits.
 
 #### Project text search

@@ -22,6 +22,7 @@ import { create } from 'zustand';
 import i18next from 'i18next';
 import { compileProjectReplaceRegex } from '../../shared/projectReplaceRegex';
 import { asRelativePath, asRootId } from '../../shared/fs/brandedIds';
+import { useSettingsStore } from './settingsStore';
 
 type ProjectReplaceStatus = 'idle' | 'loading' | 'ready' | 'error';
 
@@ -76,6 +77,7 @@ interface ProjectReplaceState {
   readonly status: ProjectReplaceStatus;
   readonly results: readonly ProjectReplaceResult[];
   readonly totalMatches: number;
+  readonly filesCapped: boolean;
   readonly error: string | null;
   readonly requestId: number;
   /** Names currently being applied (apply-to-file or apply-to-all). */
@@ -150,6 +152,7 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
     status: 'idle',
     results: [],
     totalMatches: 0,
+    filesCapped: false,
     error: null,
     requestId: 0,
     applying: new Set<string>(),
@@ -174,6 +177,7 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
           status: 'idle',
           results: [],
           totalMatches: 0,
+          filesCapped: false,
           error: null,
           requestId: get().requestId + 1,
         });
@@ -191,6 +195,7 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
             status: 'error',
             results: [],
             totalMatches: 0,
+            filesCapped: false,
             error: i18next.t('projectReplace.invalidRegex', {
               detail,
             }),
@@ -207,6 +212,7 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
           status: 'ready',
           results: [],
           totalMatches: 0,
+          filesCapped: false,
           error: null,
           requestId: get().requestId + 1,
         });
@@ -214,17 +220,22 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
       }
 
       const requestId = get().requestId + 1;
-      set({ rootId, status: 'loading', error: null, requestId });
+      set({ rootId, status: 'loading', filesCapped: false, error: null, requestId });
 
       try {
-        const results = await replaceInFiles(
+        const includeGitIgnored = useSettingsStore.getState().searchIncludeGitIgnored;
+        const rawResponse = await replaceInFiles(
           asRootId(rootId),
           asRelativePath(''),
           searchText,
           replacement,
-          { regex, caseSensitive }
+          { regex, caseSensitive, ...(includeGitIgnored ? { includeGitIgnored: true } : {}) }
         );
         if (get().requestId !== requestId) return;
+        const results: readonly FsReplaceResult[] = Array.isArray(rawResponse)
+          ? rawResponse
+          : rawResponse.results;
+        const filesCapped = !Array.isArray(rawResponse) && rawResponse.filesCapped === true;
         const projectResults: ProjectReplaceResult[] = results.map(
           (result) => ({
             relativePath: result.relativePath,
@@ -248,6 +259,7 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
           status: 'ready',
           results: projectResults,
           totalMatches: sumMatches(projectResults),
+          filesCapped,
           error: null,
         });
       } catch (err) {
@@ -256,6 +268,7 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
           status: 'error',
           results: [],
           totalMatches: 0,
+          filesCapped: false,
           error: userFacingError(err),
         });
       }
@@ -398,6 +411,7 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
         status: 'idle',
         results: [],
         totalMatches: 0,
+        filesCapped: false,
         error: null,
         applying: new Set<string>(),
         applyProgress: null,

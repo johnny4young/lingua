@@ -309,7 +309,7 @@
   "editor.formatOnSave.webUnavailable": "Formatear {{name}} es exclusivo de escritorio — se guardó el contenido original.",
   "editor.formatOnSave.unknownError": "El formateo al guardar falló para {{name}} — se guardó el contenido original.",
   "editor.searchIncludeGitIgnored.label": "Incluir archivos ignorados por Git",
-  "editor.searchIncludeGitIgnored.hint": "Incluye los archivos ignorados por .gitignore al buscar texto en el proyecto.",
+  "editor.searchIncludeGitIgnored.hint": "Incluye los archivos ignorados por .gitignore al buscar y reemplazar texto en el proyecto.",
   "editor.vimMode.label": "Modo Vim",
   "editor.vimMode.hint": "Los macros funcionan con qa…q y @a.",
   "editor.vimMode.statusBar.normal": "-- NORMAL --",

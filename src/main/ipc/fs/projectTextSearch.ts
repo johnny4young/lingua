@@ -37,6 +37,16 @@ export interface ProjectTextSearchResponse {
   timedOut: boolean;
 }
 
+type CollectSearchFilesRequest = Pick<
+  ProjectTextSearchRequest,
+  | 'searchRootAbsolutePath'
+  | 'rootRelativePath'
+  | 'maxFilesScanned'
+  | 'includeGitIgnored'
+  | 'signal'
+  | 'shouldExcludeRelativePath'
+>;
+
 interface SearchFile {
   absolutePath: string;
   relativePath: string;
@@ -127,14 +137,14 @@ function isHiddenSubPath(subRelativePath: string): boolean {
   return subRelativePath.split('/').some(segment => segment.length > 0 && shouldHide(segment));
 }
 
-async function collectSearchFiles({
+export async function collectSearchFiles({
   searchRootAbsolutePath,
   rootRelativePath,
   maxFilesScanned,
   includeGitIgnored,
   signal,
   shouldExcludeRelativePath,
-}: ProjectTextSearchRequest): Promise<{ files: SearchFile[]; filesCapped: boolean }> {
+}: CollectSearchFilesRequest): Promise<{ files: SearchFile[]; filesCapped: boolean }> {
   const files: SearchFile[] = [];
   let filesCapped = false;
 
@@ -299,7 +309,7 @@ function byteOffsetToStringIndex(text: string, byteOffset: number): number {
   return Buffer.from(text, 'utf8').subarray(0, byteOffset).toString('utf8').length;
 }
 
-function comparePathSegments(left: string, right: string): number {
+export function comparePathSegments(left: string, right: string): number {
   const leftSegments = left.split('/');
   const rightSegments = right.split('/');
   const shared = Math.min(leftSegments.length, rightSegments.length);

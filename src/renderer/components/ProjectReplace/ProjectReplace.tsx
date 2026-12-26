@@ -44,6 +44,7 @@ import {
   type ProjectReplaceResult,
 } from '../../stores/projectReplaceStore';
 import { useProjectStore } from '../../stores/projectStore';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { asRelativePath } from '../../../shared/fs/brandedIds';
 import { MAX_PROJECT_REPLACE_MATCHES } from '../../../shared/projectReplaceLimits';
 import { computeContentHash } from '../../../shared/contentHash';
@@ -58,10 +59,8 @@ import { useUIStore } from '../../stores/uiStore';
 const PREVIEW_DEBOUNCE_MS = 220;
 
 /**
- * Defaults documented by the main IPC's
- * `shouldHide` predicate. Surfacing them in the overlay header as
- * muted chips prevents the "why isn't my replace finding it?"
- * confusion when the match lives inside an excluded directory.
+ * Built-in exclusions skipped by `shouldHide`. `.gitignore` is appended
+ * dynamically while `searchIncludeGitIgnored` is off.
  */
 const EXCLUDE_CHIPS: readonly string[] = [
   'node_modules',
@@ -206,7 +205,11 @@ export function ProjectReplace({ onClose }: ProjectReplaceProps) {
   const status = useProjectReplaceStore((state) => state.status);
   const results = useProjectReplaceStore((state) => state.results);
   const totalMatches = useProjectReplaceStore((state) => state.totalMatches);
+  const filesCapped = useProjectReplaceStore((state) => state.filesCapped);
   const error = useProjectReplaceStore((state) => state.error);
+  const searchIncludeGitIgnored = useSettingsStore(
+    (state) => state.searchIncludeGitIgnored
+  );
   const applying = useProjectReplaceStore((state) => state.applying);
   const applyProgress = useProjectReplaceStore(
     (state) => state.applyProgress
@@ -283,7 +286,15 @@ export function ProjectReplace({ onClose }: ProjectReplaceProps) {
       void preview(rootId);
     }, PREVIEW_DEBOUNCE_MS);
     return () => window.clearTimeout(handle);
-  }, [query, replacement, regex, caseSensitive, currentProject, preview]);
+  }, [
+    query,
+    replacement,
+    regex,
+    caseSensitive,
+    currentProject,
+    preview,
+    searchIncludeGitIgnored,
+  ]);
 
   useEffect(() => {
     findInputRef.current?.focus();
@@ -420,6 +431,11 @@ export function ProjectReplace({ onClose }: ProjectReplaceProps) {
       results.filter((r) => !r.regexTimedOut && !r.tooManyMatches && r.matches.length > 0).length,
     [results]
   );
+  const excludeChips = useMemo(
+    () =>
+      searchIncludeGitIgnored ? EXCLUDE_CHIPS : [...EXCLUDE_CHIPS, '.gitignore'],
+    [searchIncludeGitIgnored]
+  );
   const showEmptyState = status === 'ready' && results.length === 0 && hasQuery;
   const showNoProject = !currentProject;
 
@@ -497,7 +513,7 @@ export function ProjectReplace({ onClose }: ProjectReplaceProps) {
               data-testid="project-replace-excludes-chips"
             >
               <span>{t('projectReplace.excludes.label')}</span>
-              {EXCLUDE_CHIPS.map((name) => (
+              {excludeChips.map((name) => (
                 <span
                   key={name}
                   className="rounded-sm border border-border/40 bg-surface/30 px-1 font-mono"
@@ -508,6 +524,20 @@ export function ProjectReplace({ onClose }: ProjectReplaceProps) {
             </div>
           </div>
         </div>
+
+        {status === 'ready' && hasQuery && filesCapped ? (
+          <div
+            data-testid="project-replace-partial-notice"
+            className="mx-3 mt-2 flex items-center gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-caption text-foreground"
+          >
+            <span className="font-semibold text-warning">
+              {t('projectSearch.partial.badge')}
+            </span>
+            <span className="text-muted">
+              {t('projectSearch.partial.filesCapped')}
+            </span>
+          </div>
+        ) : null}
 
         {applyProgress ? (
           <div
