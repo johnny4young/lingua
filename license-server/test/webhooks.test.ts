@@ -17,11 +17,17 @@ afterEach(() => {
 async function postPolar(
   env: ReturnType<typeof createMockEnv>,
   event: { type: string; data: unknown },
-  options?: { secret?: string; signatureOverride?: string; timestamp?: number }
+  options?: {
+    secret?: string;
+    signatureOverride?: string;
+    timestamp?: number;
+    keyScheme?: 'standard' | 'polar-utf8';
+  }
 ) {
   const signed = await buildSignedPolarWebhook(options?.secret ?? WEBHOOK_SECRET, event, {
     signatureOverride: options?.signatureOverride,
     timestamp: options?.timestamp,
+    keyScheme: options?.keyScheme,
   });
   return app.request(
     'http://localhost/webhooks/polar',
@@ -575,5 +581,127 @@ describe('POST /webhooks/polar', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('mints a license when order.paid is signed with Polar original UTF-8 key for a whsec_ secret', async () => {
+    const keys = await generateEd25519Keypair();
+    const env = createMockEnv({
+      polarWebhookSecret: WEBHOOK_SECRET,
+      polarOrganizationId: 'org_johnny',
+      privateKeyJwk: keys.privateKeyJwk,
+      publicKeyJwk: keys.publicKeyJwk,
+    });
+
+    const res = await postPolar(
+      env,
+      {
+        type: 'order.paid',
+        data: {
+          id: 'ord_polar_utf8_1',
+          organization_id: 'org_johnny',
+          customer: { email: 'legacy-key@example.com' },
+          product: { id: 'prod-lifetime-222' },
+        },
+      },
+      { keyScheme: 'polar-utf8' }
+    );
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { ok: boolean; licenseId: string };
+    expect(body.ok).toBe(true);
+    const row = env.__db.licenses.get(body.licenseId);
+    expect(row).toBeDefined();
+    expect(row!.issued_to).toBe('legacy-key@example.com');
+  });
+
+  it('returns 501 not-implemented when POLAR_WEBHOOK_SECRET is empty after whsec_ or undefined', async () => {
+    const keys = await generateEd25519Keypair();
+
+    const emptyRemainderEnv = createMockEnv({
+      polarWebhookSecret: 'whsec_',
+      privateKeyJwk: keys.privateKeyJwk,
+      publicKeyJwk: keys.publicKeyJwk,
+    });
+    const emptyRes = await postPolar(
+      emptyRemainderEnv,
+      { type: 'order.paid', data: { id: 'ord_empty_whsec' } },
+      { secret: WEBHOOK_SECRET }
+    );
+    expect(emptyRes.status).toBe(501);
+    expect(await emptyRes.json()).toEqual({
+      ok: false,
+      reason: 'not-implemented',
+      message: 'POLAR_WEBHOOK_SECRET is empty after whsec_ prefix.',
+    });
+
+    const emptyMissingHeadersRes = await app.request(
+      'http://localhost/webhooks/polar',
+      { method: 'POST', body: '{}' },
+      emptyRemainderEnv
+    );
+    expect(emptyMissingHeadersRes.status).toBe(501);
+
+    const unsetEnv = createMockEnv({
+      polarWebhookSecret: WEBHOOK_SECRET,
+      privateKeyJwk: keys.privateKeyJwk,
+      publicKeyJwk: keys.publicKeyJwk,
+    });
+    Reflect.deleteProperty(unsetEnv, 'POLAR_WEBHOOK_SECRET');
+    const unsetRes = await postPolar(
+      unsetEnv,
+      { type: 'order.paid', data: { id: 'ord_unset_secret' } },
+      { secret: WEBHOOK_SECRET }
+    );
+    expect(unsetRes.status).toBe(501);
+    expect(await unsetRes.json()).toEqual({
+      ok: false,
+      reason: 'not-implemented',
+      message: 'POLAR_WEBHOOK_SECRET is not set.',
+    });
+  });
+
+  it('returns uniform 401 without leaking secret format and logs when a non-base64 whsec_ candidate is skipped', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const keys = await generateEd25519Keypair();
+    const env = createMockEnv({
+      polarWebhookSecret: 'whsec_legacy!secret',
+      privateKeyJwk: keys.privateKeyJwk,
+      publicKeyJwk: keys.publicKeyJwk,
+    });
+
+    const res = await postPolar(
+      env,
+      { type: 'order.paid', data: { id: 'ord_non_b64' } },
+      {
+        secret: 'whsec_legacy!secret',
+        keyScheme: 'polar-utf8',
+        signatureOverride: 'v1,tampered==',
+      }
+    );
+
+    expect(res.status).toBe(401);
+    const body = (await res.json()) as { ok: boolean; reason: string; message: string };
+    expect(body).toEqual({
+      ok: false,
+      reason: 'invalid-signature',
+      message: 'No v1 signature in the header matched the expected HMAC.',
+    });
+    expect(body.message.toLowerCase()).not.toContain('base64');
+
+    const loggedEvents = logSpy.mock.calls
+      .map((args) => {
+        try {
+          return JSON.parse(String(args[0])) as { event?: string; webhookId?: string | null };
+        } catch {
+          return null;
+        }
+      })
+      .filter((entry): entry is { event?: string; webhookId?: string | null } => entry !== null);
+    expect(loggedEvents).toContainEqual(
+      expect.objectContaining({
+        event: 'webhooks.polar.base64_key_skipped',
+        webhookId: expect.any(String),
+      })
+    );
   });
 });

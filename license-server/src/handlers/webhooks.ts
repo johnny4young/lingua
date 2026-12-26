@@ -1,7 +1,8 @@
 /**
  * Polar webhook handler.
  *
- * Verifies Polar's Standard Webhooks signature + ±5min timestamp window,
+ * Verifies Polar's webhook signature (both Polar's original UTF-8 key and
+ * Standard Webhooks `whsec_` base64 key) + ±5min timestamp window,
  * dispatches events to D1-backed handlers, mints/refreshes Ed25519 offline
  * license tokens, and emails buyers via Resend.
  *
@@ -23,6 +24,7 @@
 import { Hono, type Context } from 'hono';
 import { errorResponse, methodNotAllowedResponse } from '../lib/errors';
 import { jsonNoStore } from '../lib/json';
+import { log } from '../lib/observability';
 import {
   deviceLimitForProduct,
   hasProductPins,
@@ -75,6 +77,11 @@ webhooksRouter.post('/polar', async (c) => {
         { ok: false, reason: 'missing-headers', message: verified.message },
         400
       );
+    }
+    if (verified.reason === 'invalid-signature' && verified.skippedInvalidBase64) {
+      log('webhooks.polar.base64_key_skipped', {
+        webhookId: c.req.header('webhook-id')?.trim() ?? null,
+      });
     }
     return jsonNoStore(
       c,
