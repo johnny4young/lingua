@@ -107,9 +107,11 @@ export function useProjectTemplateScaffolder(): UseProjectTemplateScaffolderApi 
       // Web build has no `selectDirectory`; the panel already gates
       // the click, but a defense-in-depth check here keeps the hook
       // safe if a future caller wires it from a non-UI surface.
-      const platform =
-        typeof window !== 'undefined' ? window.lingua?.platform : undefined;
-      if (platform === 'web') {
+      if (
+        typeof window === 'undefined' ||
+        !window.lingua?.fs?.selectDirectory ||
+        window.lingua.platform === 'web'
+      ) {
         return { kind: 'web-unavailable' };
       }
 

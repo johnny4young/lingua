@@ -158,6 +158,10 @@ const IMPORTER_LOSSY_WARNINGS = [
   'val-town-cloud-binding',
   'val-town-cron-schedule',
   'val-town-truncated',
+  'val-town-esm-town-imports',
+  'val-town-deno-net',
+  'val-town-deno-env',
+  'val-town-deno-serve',
 ] as const;
 export type ImporterLossyWarning = (typeof IMPORTER_LOSSY_WARNINGS)[number];
 

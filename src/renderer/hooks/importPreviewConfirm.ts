@@ -8,9 +8,9 @@ import type { LinguanbImporterResult } from '../../shared/importers/linguanbImpo
 import type { CollectionImporterResult } from '../../shared/importers/collectionTypes';
 import type { ValTownImporterResult } from '../../shared/importers/valTownImporter';
 import { getImporter } from '../../shared/importers/registry';
-import { isRuntimeModeSupportedInShell } from '../../shared/runtimeModes';
 import { bucketCapsuleSize } from '../../shared/runCapsule';
 import { openHttpWorkspaceTab } from '../runtime/openWorkspaceTab';
+import { supportsRuntimeModeHere } from '../utils/runtimeModeSupport';
 import { createDefaultTab, useEditorStore } from '../stores/editorStore';
 import { useNotebookStore } from '../stores/notebookStore';
 import { useWorkspaceToolStore } from '../stores/workspaceToolStore';
@@ -147,12 +147,12 @@ export function confirmImportPreview(
     const result = adapter.import(state.preview) as ValTownImporterResult;
     if (result.vals.length === 0) return completed(null);
 
-    const isWebShell =
-      typeof window === 'undefined' ||
-      !(window as Window & { lingua?: unknown }).lingua;
-    const runtimeMode = isRuntimeModeSupportedInShell('deno', isWebShell)
-      ? ('deno' as const)
-      : ('worker' as const);
+    const runtimeMode =
+      typeof window !== 'undefined' &&
+      Boolean(window.lingua) &&
+      supportsRuntimeModeHere('deno')
+        ? ('deno' as const)
+        : ('worker' as const);
 
     const editor = useEditorStore.getState();
     let createdCount = 0;

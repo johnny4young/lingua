@@ -37,7 +37,7 @@
  * handlers to the body wrapper the shell renders our children into.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertCircle, FileUp, FolderOpen } from 'lucide-react';
 import { detectImporter } from '../../../shared/importers/registry';
@@ -46,8 +46,10 @@ import {
   type PostmanVariableSlotStatus,
   type PostmanVariableSourceStatus,
 } from '../../../shared/importers/postmanImporter';
+import { buildValTownHttpProjectPlan } from '../../../shared/importers/valTownHttpProject';
 import type { ImportFlowId } from '../../../shared/importers/types';
 import { useImportPreview } from '../../hooks/useImportPreview';
+import { useProjectTemplateScaffolder } from '../../hooks/useProjectTemplateScaffolder';
 import { useUIStore } from '../../stores/uiStore';
 import { cn } from '../../utils/cn';
 import { ModalShell } from '../ui/ModalShell';
@@ -95,10 +97,19 @@ export function ImportPreviewOverlay({ onClose }: ImportPreviewOverlayProps) {
     setVariableSource,
     confirm,
     reset,
+    trackSucceeded,
     trackCancelled,
     warnings,
   } = useImportPreview();
+  const { scaffold } = useProjectTemplateScaffolder();
   const pushStatusNotice = useUIStore((s) => s.pushStatusNotice);
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const [pasteValue, setPasteValue] = useState('');
   const [playgroundUrl, setPlaygroundUrl] = useState('');
@@ -119,9 +130,10 @@ export function ImportPreviewOverlay({ onClose }: ImportPreviewOverlayProps) {
   // listener here, otherwise the cancel telemetry would double-fire.
 
   const handleClose = useCallback(() => {
+    if (isConfirming) return;
     trackCancelled();
     closeRef.current();
-  }, [trackCancelled]);
+  }, [isConfirming, trackCancelled]);
 
   const handlePasteChange = useCallback(
     (event: React.ChangeEvent<HTMLTextAreaElement>) => {
@@ -346,11 +358,87 @@ export function ImportPreviewOverlay({ onClose }: ImportPreviewOverlayProps) {
         messageKey: 'importPreview.notice.activationFailed',
       });
     } finally {
-      setIsConfirming(false);
+      if (isMountedRef.current) {
+        setIsConfirming(false);
+      }
     }
   }, [confirm, isConfirming, pushStatusNotice]);
 
   const previewed = state.phase === 'previewed' ? state.preview : undefined;
+  const valTownProjectPlan = useMemo(
+    () =>
+      previewed?.kind === 'val-town'
+        ? buildValTownHttpProjectPlan(previewed)
+        : null,
+    [previewed]
+  );
+
+  const handleCreateValTownProject = useCallback(async () => {
+    if (isConfirming || !valTownProjectPlan) return;
+    setIsConfirming(true);
+    try {
+      const result = await scaffold(valTownProjectPlan.template);
+      if (result.kind === 'success') {
+        const partialDetail =
+          valTownProjectPlan.skippedHttpValCount > 0 ||
+          valTownProjectPlan.omittedFileCount > 0
+            ? t('importPreview.success.valTownProjectPartialDetail', {
+                skipped: valTownProjectPlan.skippedHttpValCount,
+                omitted: valTownProjectPlan.omittedFileCount,
+              })
+            : undefined;
+        pushStatusNotice({
+          tone: 'success',
+          messageKey: valTownProjectPlan.needsLoopbackHostEdit
+            ? 'importPreview.success.valTownProjectCreatedNeedsHostEdit'
+            : 'importPreview.success.valTownProjectCreated',
+          ...(partialDetail ? { detail: partialDetail } : {}),
+        });
+        trackSucceeded();
+        closeRef.current();
+        return;
+      }
+      if (result.kind === 'canceled') {
+        return;
+      }
+      if (result.kind === 'non-empty-dir') {
+        pushStatusNotice({
+          tone: 'warning',
+          messageKey: 'emptyState.projectTemplates.nonEmptyDir',
+        });
+        return;
+      }
+      if (result.kind === 'web-unavailable') {
+        pushStatusNotice({
+          tone: 'info',
+          messageKey: 'emptyState.projectTemplates.webUnavailable',
+        });
+        return;
+      }
+      pushStatusNotice({
+        tone: 'warning',
+        messageKey: 'importPreview.notice.valTownProjectFailed',
+        detail: result.message,
+      });
+    } catch (err) {
+      pushStatusNotice({
+        tone: 'warning',
+        messageKey: 'importPreview.notice.valTownProjectFailed',
+        ...(err instanceof Error && err.message ? { detail: err.message } : {}),
+      });
+    } finally {
+      if (isMountedRef.current) {
+        setIsConfirming(false);
+      }
+    }
+  }, [
+    isConfirming,
+    pushStatusNotice,
+    scaffold,
+    t,
+    trackSucceeded,
+    valTownProjectPlan,
+  ]);
   const rejected = state.phase === 'rejected' ? state.reason : null;
   // The confirm button stays tied to the state machine phase rather than to
   // local text/file state, so malformed-but-present source cannot import.
@@ -441,11 +529,24 @@ export function ImportPreviewOverlay({ onClose }: ImportPreviewOverlayProps) {
           <button
             type="button"
             onClick={handleClose}
+            disabled={isConfirming}
             data-testid="import-preview-cancel"
             className="button-ghost"
           >
             {t('importPreview.action.cancel')}
           </button>
+          {valTownProjectPlan ? (
+            <button
+              type="button"
+              onClick={handleCreateValTownProject}
+              disabled={isConfirming}
+              aria-busy={isConfirming}
+              data-testid="import-preview-val-town-create-project"
+              className="button-secondary"
+            >
+              {t('importPreview.action.createValTownProject')}
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={handleConfirm}

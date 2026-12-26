@@ -15,11 +15,11 @@ const copy =
     ? {
         title: '¿Vienes de Val Town? Migra tus vals a Lingua',
         metaDescription:
-          'Val Town cierra el 10 de enero de 2027. Importa tus vals de API v2 o vt a Lingua y ejecútalos localmente en Deno o Bun, sin cuenta y 100% offline.',
+          'Val Town cierra el 10 de enero de 2027. Importa y edita tus vals de API v2 o vt en Lingua y sirve HTTP vals con la plantilla Deno (deno task start) sin cuenta ni nube.',
         eyebrow: 'Guía de migración · Cierre de Val Town el 10 de enero de 2027',
         heading: 'Trae tus vals a tu máquina, sin cuenta ni nube',
         lede:
-          'Val Town entró en modo de solo lectura el 10 de diciembre de 2026 y cierra el 10 de enero de 2027. Lingua ejecuta tus vals TypeScript y JavaScript localmente con Deno o Bun en macOS, Windows y Linux — gratis, sin cuenta y funcionando sin conexión.',
+          'Val Town entró en modo de solo lectura el 10 de diciembre de 2026 y cierra el 10 de enero de 2027. Lingua te permite importar y editar tus vals localmente en macOS, Windows y Linux, y generar un proyecto «HTTP val en Deno» (deno task start) con permisos explícitos de mínimo privilegio (--allow-net=127.0.0.1 --allow-env=PORT).',
         ctaDownload: 'Descargar Lingua gratis',
         ctaWeb: 'Probar en el navegador',
         stepsTitle: 'Migra en tres pasos',
@@ -34,13 +34,13 @@ const copy =
             num: '02',
             title: 'Impórtalos en Lingua (Mod+Alt+I)',
             body:
-              'Pega o arrastra tu archivo JSON en el diálogo Importar. Lingua convierte cada val en una pestaña Deno, conserva las referencias de variables de entorno como placeholders y descarta cualquier secreto real automáticamente.',
+              'Pega o arrastra tu archivo JSON en el diálogo Importar. Lingua detecta llamadas de red, lecturas de entorno, servidores HTTP e imports de esm.town, conserva las variables como placeholders y elimina cualquier secreto real. Las pestañas Deno independientes en escritorio permanecen aisladas en su carpeta temporal (sin red, entorno, puertos ni imports remotos no predeterminados).',
           },
           {
             num: '03',
-            title: 'Arranca un HTTP val local con Deno.serve',
+            title: 'Crea y ejecuta tu proyecto HTTP val local',
             body:
-              'Usa la plantilla integrada «HTTP val en Deno» para servir rutas con Deno.serve en 127.0.0.1 y pruébalas al instante con el cliente HTTP y el workspace SQL (DuckDB) integrados.',
+              'Usa «Crear proyecto HTTP val» desde la vista previa o la plantilla «HTTP val en Deno» para arrancar con deno task start (--allow-net=127.0.0.1 --allow-env=PORT) en la terminal del proyecto y probar rutas con el cliente HTTP y DuckDB SQL integrados.',
           },
         ],
         mapTitle: 'Equivalentes locales en Lingua',
@@ -49,11 +49,18 @@ const copy =
         rows: [
           {
             vt: 'HTTP vals (Deno.serve)',
-            lingua: 'Plantilla «HTTP val en Deno» + runtime Deno o Bun en escritorio',
+            lingua:
+              'Proyecto «HTTP val en Deno» con deno task start (--allow-net=127.0.0.1 --allow-env=PORT); las pestañas Deno independientes se mantienen aisladas y Bun corre sin sandbox de permisos integrado',
           },
           {
             vt: 'Variables de entorno y secretos',
-            lingua: 'Panel de Entorno por pestaña/proyecto; el importador solo conserva nombres como placeholders',
+            lingua:
+              'El importador elimina valores reales y conserva placeholders; en proyectos Deno pasa --allow-env y tus variables en .env o shell (las pestañas Deno independientes bloquean Deno.env por defecto; el panel de Entorno cubre los workspaces HTTP y SQL)',
+          },
+          {
+            vt: 'Imports desde https://esm.town/...',
+            lingua:
+              'Deno los bloquea hoy sin --allow-import y se espera que dejen de resolver al cierre de Val Town; migra esos imports a npm: o jsr:',
           },
           {
             vt: 'Cron vals y programación',
@@ -80,12 +87,12 @@ const copy =
             a: 'No. El importador de Val Town corre completamente en tu máquina sin peticiones de red y elimina cualquier valor de entorno o secreto presente en el archivo exportado, conservando únicamente los nombres como placeholders.',
           },
           {
-            q: '¿Necesito pagar o crear una cuenta para ejecutar mis vals?',
-            a: 'No. Lingua funciona sin cuenta. JavaScript, TypeScript, Deno, Bun, el cliente HTTP, DuckDB SQL y el importador de Val Town están disponibles localmente.',
+            q: '¿Por qué un HTTP val o fetch falla en una pestaña Deno independiente?',
+            a: 'En escritorio, las pestañas Deno independientes se ejecutan aisladas solo con acceso de lectura a su carpeta temporal (red, Deno.env, Deno.serve e imports remotos no predeterminados están bloqueados por defecto). Para servir HTTP vals o conceder permisos explícitos, genera el proyecto «HTTP val en Deno» y ejecuta deno task start con --allow-net=127.0.0.1 y --allow-env. Si eliges Bun para scripts locales, ten en cuenta que Bun no tiene sandbox de permisos integrado.',
           },
           {
-            q: '¿Qué pasa con los bindings de nube como std/sqlite, std/blob o std/email?',
-            a: 'El importador los detecta y te avisa en la vista previa para que puedas migrarlos a equivalentes locales como DuckDB SQL, archivos en disco o tu proveedor SMTP.',
+            q: '¿Qué pasa con los imports de esm.town y bindings como std/sqlite, std/blob o std/email?',
+            a: 'Deno rechaza hoy los imports de https://esm.town/... sin --allow-import y se espera que dejen de resolver cuando Val Town cierre. El importador lista cada import de esm.town y detecta bindings alojados en la vista previa para que puedas migrarlos a paquetes npm: o jsr: y equivalentes locales como DuckDB SQL, archivos en disco o tu proveedor SMTP.',
           },
         ],
         compareLink: 'Ver todas las comparativas',
@@ -93,11 +100,11 @@ const copy =
     : {
         title: 'Coming from Val Town? Move your vals to Lingua',
         metaDescription:
-          'Val Town shuts down on January 10, 2027. Import your API v2 or vt exports into Lingua and run Deno.serve HTTP vals locally, offline, with zero account.',
+          'Val Town shuts down on January 10, 2027. Import and edit your API v2 or vt exports locally in Lingua and serve HTTP vals with the Deno HTTP val project template (deno task start), offline and with zero account.',
         eyebrow: 'Migration guide · Val Town shutdown on January 10, 2027',
         heading: 'Bring your vals home — local-first, offline, no account',
         lede:
-          'Val Town went read-only on December 10, 2026 and shuts down on January 10, 2027. Lingua runs your TypeScript and JavaScript vals locally with Deno or Bun on macOS, Windows, and Linux — free to start, offline-ready, and without creating another cloud account.',
+          'Val Town went read-only on December 10, 2026 and shuts down on January 10, 2027. Import and edit your TypeScript and JavaScript vals locally on macOS, Windows, and Linux, and scaffold a "Deno HTTP val" project (deno task start) with explicit least-privilege permissions (--allow-net=127.0.0.1 --allow-env=PORT).',
         ctaDownload: 'Download Lingua free',
         ctaWeb: 'Try in the browser',
         stepsTitle: 'Migrate in three steps',
@@ -112,13 +119,13 @@ const copy =
             num: '02',
             title: 'Import directly into Lingua (Mod+Alt+I)',
             body:
-              'Paste or drop the JSON into the Import overlay. Lingua turns each val into a Deno tab, extracts referenced environment variables as safe placeholders, and strips any live secret values automatically.',
+              'Paste or drop the JSON into the Import overlay. Lingua flags outbound network calls, env reads, HTTP servers, and esm.town imports, extracts env names as safe placeholders, and strips live secrets. Standalone desktop Deno tabs stay sandboxed to their temp folder (network, env, server binding, and non-default remote imports denied by default).',
           },
           {
             num: '03',
-            title: 'Run a local HTTP val with Deno.serve',
+            title: 'Scaffold and serve your local HTTP val project',
             body:
-              'Start from the built-in "Deno HTTP val" project template on 127.0.0.1 and test endpoints side-by-side with Lingua’s built-in HTTP client and DuckDB SQL workspace.',
+              'Click "Create HTTP val project" in the preview (or use the "Deno HTTP val" project template) to run deno task start (--allow-net=127.0.0.1 --allow-env=PORT) in the project terminal and test routes with Lingua’s built-in HTTP client and DuckDB SQL workspace.',
           },
         ],
         mapTitle: 'Val Town features mapped to local Lingua equivalents',
@@ -127,11 +134,18 @@ const copy =
         rows: [
           {
             vt: 'HTTP vals (Deno.serve)',
-            lingua: 'Built-in "Deno HTTP val" template + desktop Deno or Bun runtime',
+            lingua:
+              '"Deno HTTP val" project template with deno task start (--allow-net=127.0.0.1 --allow-env=PORT); standalone desktop Deno tabs stay sandboxed, and Bun runs without a permission sandbox',
           },
           {
             vt: 'Environment variables & secrets',
-            lingua: 'Per-tab / per-project Environment panel; importer keeps placeholder names only',
+            lingua:
+              'Importer strips live values and keeps placeholder names; in Deno projects pass --allow-env with your local shell or .env (standalone desktop Deno tabs deny Deno.env by default; Lingua’s Environment panel serves HTTP and SQL workspaces)',
+          },
+          {
+            vt: 'Imports from https://esm.town/...',
+            lingua:
+              'Denied by Deno today without --allow-import and expected to stop resolving when Val Town shuts down; migrate them to npm: or jsr:',
           },
           {
             vt: 'Cron vals & schedules',
@@ -158,12 +172,12 @@ const copy =
             a: 'No. The Val Town importer runs entirely offline inside Lingua with zero network calls, and it strips any live secret or environment values from the export while preserving variable names as safe placeholders.',
           },
           {
-            q: 'Do I need an account or paid plan to run migrated vals?',
-            a: 'No. Lingua requires no account. JavaScript, TypeScript, Deno, Bun, the HTTP client, DuckDB SQL, and the Val Town importer run locally on macOS, Windows, and Linux.',
+            q: 'Why do Deno.serve, fetch, or Deno.env fail inside a standalone desktop Deno tab?',
+            a: 'Standalone desktop Deno tabs stay sandboxed to their temporary folder (network, env reads, server binding, and non-default remote imports are denied by default). To serve HTTP vals or grant explicit permissions, scaffold a "Deno HTTP val" project and run deno task start with --allow-net=127.0.0.1 and --allow-env. If you switch a local script to Bun instead, note that Bun has no built-in permission sandbox.',
           },
           {
-            q: 'What happens to Val Town hosted bindings like std/sqlite, std/blob, or std/email?',
-            a: 'The importer detects those bindings and flags them in the preview so you can swap them for local equivalents such as DuckDB SQL, local files, or your own SMTP provider.',
+            q: 'What happens to esm.town imports and hosted bindings like std/sqlite, std/blob, or std/email?',
+            a: 'Deno denies https://esm.town/... imports today without --allow-import, and esm.town is expected to stop resolving when Val Town shuts down. The importer lists every esm.town import and flags hosted bindings in the preview so you can migrate them to npm: or jsr: packages and local equivalents such as DuckDB SQL, local files, or your own SMTP provider.',
           },
         ],
         compareLink: 'Browse all comparisons',
