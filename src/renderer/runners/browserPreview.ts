@@ -78,7 +78,11 @@ import {
   runnerTimeoutResult,
   type TranslateFn,
 } from './limits';
-import { transpileBrowserPreviewCode } from './browserPreviewTranspile';
+import {
+  transpileBrowserPreviewCode,
+  tryPlainJsBrowserPreview,
+  type BrowserPreviewTranspileResult,
+} from './browserPreviewTranspile';
 
 const t: TranslateFn = (key, options) =>
   i18next.t(key, options ?? {}) as string;
@@ -232,11 +236,39 @@ export class BrowserPreviewRunner implements LanguageRunner {
     const documentTabId = context?.tabId || null;
     const tabCtx = activeTabContextFor(context?.tabId);
     const tabNameOrPath = tabCtx.filePath ?? tabCtx.tabName ?? context?.filePath;
-    const prepared = await transpileBrowserPreviewCode(code, {
+    const fastPath = tryPlainJsBrowserPreview(code, {
       language: context?.language,
       tabNameOrPath,
-      isCurrent: () => this.executionOwner === owner,
     });
+    let prepared: BrowserPreviewTranspileResult;
+    if (fastPath) {
+      prepared = fastPath;
+    } else {
+      // Register cancellation before async transpile so stop() settles execute() immediately.
+      let cancelTranspile: (() => void) | null = null;
+      const cancelledDuringTranspile = new Promise<BrowserPreviewTranspileResult>((resolve) => {
+        cancelTranspile = () => {
+          const currentFrame = getActiveBrowserPreviewIframe();
+          if (currentFrame) {
+            this.restoreOrClearPreview(currentFrame, documentTabId, liveRefresh, true);
+          }
+          resolve({ ok: false, cancelled: true });
+        };
+      });
+      this.cancelInFlight = cancelTranspile;
+      try {
+        prepared = await Promise.race([
+          transpileBrowserPreviewCode(code, {
+            language: context?.language,
+            tabNameOrPath,
+            isCurrent: () => this.executionOwner === owner,
+          }),
+          cancelledDuringTranspile,
+        ]);
+      } finally {
+        if (this.cancelInFlight === cancelTranspile) this.cancelInFlight = null;
+      }
+    }
 
     if (this.executionOwner !== owner || (!prepared.ok && 'cancelled' in prepared)) {
       return runnerStoppedResult(t, { stdout, stderr });

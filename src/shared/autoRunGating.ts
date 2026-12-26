@@ -48,8 +48,7 @@ export interface AutoRunGateOptions {
   isJsxFile?: boolean;
 }
 
-const JSX_STRIPPED_SYNTAX_RE =
-  /<\/[A-Za-z_$]|\/>|<>|(?:^|[=(,:?![{&\s]|return\s)<[A-Za-z_$][\w$.-]*(?:[\s>]|$)/m;
+const JSX_STRIPPED_SYNTAX_RE = /<\/[A-Za-z_$]|\/>|<\/?>/;
 
 /**
  * The shape of a `Language` value we care about. Stays string-typed
@@ -235,6 +234,30 @@ interface StripResult {
   openBlockComment: boolean;
 }
 
+function isJsxTextApostrophe(source: string, out: string, index: number): boolean {
+  const tail = source.slice(index + 1);
+  const closeMatch = /<\/(?:[A-Za-z_$]|>)/.exec(tail);
+  if (!closeMatch) return false;
+  if (tail.slice(0, closeMatch.index).includes("'")) return false;
+
+  let j = out.length - 1;
+  while (j >= 0) {
+    const ch = out[j]!;
+    if (ch === ';' || ch === '=' || ch === '<' || ch === '{') return false;
+    if (ch === '}') return out.includes('<');
+    if (ch === '>') {
+      const prev = j > 0 ? out[j - 1] : '';
+      if (prev === '=' || prev === '/') return false;
+      const openIdx = out.lastIndexOf('<', j - 1);
+      if (openIdx === -1) return false;
+      const afterOpen = out[openIdx + 1] ?? '';
+      return afterOpen === '>' || /[A-Za-z_$]/.test(afterOpen);
+    }
+    j--;
+  }
+  return false;
+}
+
 /**
  * Single-pass scanner: collapse comments and raw string/template
  * text to spaces, count bracket depth, track unterminated string /
@@ -242,7 +265,7 @@ interface StripResult {
  * is masked so the auto-pair sweep never treats a `)` inside a
  * string as a JavaScript close-paren.
  */
-function scanSource(source: string): StripResult {
+function scanSource(source: string, allowJsx = false): StripResult {
   let bracketDepth = 0; // ()
   let squareDepth = 0; // []
   let braceDepth = 0; // {}
@@ -391,7 +414,16 @@ function scanSource(source: string): StripResult {
       i += 2;
       continue;
     }
-    if (c === '/' && tokenCanPrecedeRegexLiteral(lastSignificantToken(out))) {
+    if (
+      c === '/' &&
+      !(
+        allowJsx &&
+        out[out.length - 1] === '<' &&
+        next !== undefined &&
+        (next === '>' || /[A-Za-z_$]/.test(next))
+      ) &&
+      tokenCanPrecedeRegexLiteral(lastSignificantToken(out))
+    ) {
       const regex = consumeRegexLiteral(source, i);
       out += regex.masked;
       i = regex.nextIndex;
@@ -401,6 +433,11 @@ function scanSource(source: string): StripResult {
       continue;
     }
     if (c === "'") {
+      if (allowJsx && isJsxTextApostrophe(source, out, i)) {
+        out += c;
+        i++;
+        continue;
+      }
       inSingleQuote = true;
       out += c;
       i++;
@@ -515,6 +552,20 @@ function isIdentifierChar(char: string): boolean {
   );
 }
 
+const NON_OPERATOR_DELIMITERS = new Set([
+  '(',
+  ')',
+  '[',
+  ']',
+  '{',
+  '}',
+  ';',
+  ',',
+  "'",
+  '"',
+  '`',
+]);
+
 /**
  * Pull the last non-whitespace token from a comment-stripped string.
  * Words match `[A-Za-z_$][A-Za-z0-9_$]*`; operators match a sticky
@@ -536,14 +587,18 @@ function lastSignificantTokenBefore(stripped: string, endExclusive: number): str
     }
     return stripped.slice(start, end);
   }
-  // Operator-style token: walk backward over non-word, non-space
+  if (NON_OPERATOR_DELIMITERS.has(last)) {
+    return last;
+  }
+  // Operator-style token: walk backward over non-word, non-space, non-delimiter
   // characters (cap at 4 chars — longest we care about is `>>>=`).
   let start = end - 1;
   while (
     start > 0 &&
     end - start < 4 &&
     !isWhitespaceChar(stripped[start - 1] ?? '') &&
-    !isIdentifierChar(stripped[start - 1] ?? '')
+    !isIdentifierChar(stripped[start - 1] ?? '') &&
+    !NON_OPERATOR_DELIMITERS.has(stripped[start - 1] ?? '')
   ) {
     start--;
   }
@@ -621,6 +676,11 @@ function hasAutoPairTrap(stripped: string): boolean {
   return false;
 }
 
+/** Strip JS/TS comments, strings, templates, and regexes while preserving offsets. */
+export function stripJsCommentsAndStrings(source: string): string {
+  return scanSource(source, true).stripped;
+}
+
 /**
  * Public gate. Returns `{ ready: true }` for non-JS/TS languages,
  * empty buffers, and otherwise-balanced JS/TS source. Returns
@@ -642,7 +702,13 @@ export function isLikelyComplete(
     return { ready: true, reason: 'ok' };
   }
 
-  const scan = scanSource(code);
+  const scan = scanSource(code, options?.allowJsx === true);
+
+  // Unclosed quotes, block comments, and template placeholders stay gated even in JSX.
+  if (scan.openTemplatePlaceholder || scan.openQuote || scan.openBlockComment) {
+    return { ready: false, reason: 'incomplete' };
+  }
+
   const incompleteResult = (): AutoRunGateResult => {
     if (
       options?.allowJsx === true &&
@@ -653,12 +719,7 @@ export function isLikelyComplete(
     return { ready: false, reason: 'incomplete' };
   };
 
-  if (
-    scan.unbalanced ||
-    scan.openTemplatePlaceholder ||
-    scan.openQuote ||
-    scan.openBlockComment
-  ) {
+  if (scan.unbalanced) {
     return incompleteResult();
   }
 

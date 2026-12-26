@@ -227,4 +227,59 @@ describe('transpileBrowserPreviewCode', () => {
     expect(result.error.line).toBe(2);
     expect(result.error.column).toBeGreaterThanOrEqual(1);
   });
+
+  it('transpiles .ts generic arrows and angle-bracket assertions via ts loader before tsx fallback', async () => {
+    const samples = [
+      'const fn = <T>(x: T): T => x;\ndocument.body.textContent = fn("ok");',
+      'enum E { A = 1 }\nconst fn = <T>(x: T): T => x;\nconsole.log(E.A, fn(2));',
+      'const raw: unknown = "hi";\nconst s = <string>raw;\nconsole.log(s);',
+    ];
+
+    for (const sample of samples) {
+      const result = await transpileBrowserPreviewCode(sample, {
+        language: 'typescript',
+        tabNameOrPath: 'generics.ts',
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) continue;
+      expect(result.transpiled).toBe(true);
+      expect(result.usesJsx).toBe(false);
+    }
+
+    // Untitled .ts buffer containing JSX still falls back to tsx
+    const untitledTsx = await transpileBrowserPreviewCode(
+      'const title: string = "Hi";\nrender(<h1>{title}</h1>);',
+      { language: 'typescript', tabNameOrPath: 'untitled.ts' }
+    );
+    expect(untitledTsx.ok).toBe(true);
+    if (untitledTsx.ok) {
+      expect(untitledTsx.usesJsx).toBe(true);
+      expect(untitledTsx.js).toContain('__linguaJsx');
+    }
+  });
+
+  it('keeps plain .js with HTML strings/comments + syntax errors or ESM imports verbatim without loading esbuild', async () => {
+    const samples = [
+      "document.body.innerHTML = '<h1>Hi</h1>'; const x = ;",
+      'document.body.innerHTML = `<h1>Hi</h1>`; const x = ;',
+      '// <div />\nconst x = ;',
+      'import foo from "bar"; const a = x <y;',
+      'export const a = x <y;',
+    ];
+
+    for (const sample of samples) {
+      const result = await transpileBrowserPreviewCode(sample, {
+        language: 'javascript',
+        tabNameOrPath: 'scratch.js',
+      });
+      expect(result).toEqual({
+        ok: true,
+        js: sample,
+        usesJsx: false,
+        transpiled: false,
+      });
+    }
+
+    expect(loadEsbuildMock).not.toHaveBeenCalled();
+  });
 });

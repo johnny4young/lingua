@@ -428,4 +428,34 @@ describe('isLikelyComplete — browser-preview JSX opt-in', () => {
       reason: 'incomplete',
     });
   });
+
+  it('keeps comparisons, TS generics/casts, and unclosed quotes/comments/templates gated when allowJsx is true', () => {
+    const gatedCases = [
+      ['javascript', 'if (a <b) { const x ='],
+      ['typescript', 'const fn = <T>(x: T) =>'],
+      ['typescript', 'const s = (<string>x).'],
+      ['javascript', 'render(<p>Hi</p>); const s = "open'],
+      ['javascript', 'render(<div title="open'],
+      ['javascript', 'render(<p>Hi</p>); /* open comment'],
+      ['javascript', 'render(<p>Hi</p>); const s = `${x'],
+    ] as const;
+
+    for (const [language, code] of gatedCases) {
+      expect(isLikelyComplete(language, code, { allowJsx: true })).toEqual({
+        ready: false,
+        reason: 'incomplete',
+      });
+    }
+
+    // Even explicit .jsx/.tsx files stay gated on open quotes, block comments, and templates
+    expect(
+      isLikelyComplete('typescript', 'const s = "open', { allowJsx: true, isJsxFile: true })
+    ).toEqual({ ready: false, reason: 'incomplete' });
+    expect(
+      isLikelyComplete('typescript', '/* open', { allowJsx: true, isJsxFile: true })
+    ).toEqual({ ready: false, reason: 'incomplete' });
+    expect(
+      isLikelyComplete('typescript', 'const s = `${x', { allowJsx: true, isJsxFile: true })
+    ).toEqual({ ready: false, reason: 'incomplete' });
+  });
 });

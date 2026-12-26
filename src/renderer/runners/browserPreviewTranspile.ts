@@ -8,6 +8,7 @@
  */
 
 import { Parser } from 'acorn';
+import { stripJsCommentsAndStrings } from '../../shared/autoRunGating';
 import type { ExecutionError } from '../types/execution';
 import { esbuildErrorLocation, loadEsbuild } from './esbuildLoader';
 
@@ -25,6 +26,7 @@ export type BrowserPreviewTranspileResult =
 const TS_EXTENSION_RE = /\.(?:ts|tsx|mts|cts)$/iu;
 const JSX_EXTENSION_RE = /\.(?:jsx|tsx)$/iu;
 const JSX_TAG_LIKE_RE = /<(?:>|\/?[A-Za-z_$])/;
+const STRONG_JSX_RE = /<\/[A-Za-z_$]|\/>|<\/?>/;
 
 type StripInMain = (code: string) => Promise<string | null>;
 
@@ -40,7 +42,7 @@ async function stripInMain(strip: StripInMain, code: string): Promise<string | n
   }
 }
 
-function isPlainJavaScriptScript(code: string): boolean {
+function isPlainJavaScript(code: string): boolean {
   try {
     Parser.parse(code, {
       ecmaVersion: 'latest',
@@ -49,24 +51,61 @@ function isPlainJavaScriptScript(code: string): boolean {
     });
     return true;
   } catch {
-    return false;
+    try {
+      Parser.parse(code, {
+        ecmaVersion: 'latest',
+        sourceType: 'module',
+      });
+      return true;
+    } catch {
+      return false;
+    }
   }
+}
+
+function formatTranspileError(label: string, err: unknown): BrowserPreviewTranspileResult {
+  const msg = err instanceof Error ? err.message : String(err);
+  const { line, column } = esbuildErrorLocation(err);
+  return {
+    ok: false,
+    error: {
+      message: `${label} transpilation error: ${msg}`,
+      line,
+      column,
+    },
+  };
+}
+
+/**
+ * Synchronous fast path for plain JavaScript buffers that need no transpilation.
+ * Returns `null` when TypeScript or JSX transpilation is required.
+ */
+export function tryPlainJsBrowserPreview(
+  code: string,
+  options: Pick<BrowserPreviewTranspileOptions, 'language' | 'tabNameOrPath'> = {}
+): Extract<BrowserPreviewTranspileResult, { ok: true }> | null {
+  const tabNameOrPath = options.tabNameOrPath ?? '';
+  const isTypeScript = options.language === 'typescript' || TS_EXTENSION_RE.test(tabNameOrPath);
+  const isJsxFile = JSX_EXTENSION_RE.test(tabNameOrPath);
+  if (isTypeScript || isJsxFile) return null;
+
+  const stripped = stripJsCommentsAndStrings(code);
+  if (!JSX_TAG_LIKE_RE.test(stripped) || isPlainJavaScript(code)) {
+    return { ok: true, js: code, usesJsx: false, transpiled: false };
+  }
+  return null;
 }
 
 export async function transpileBrowserPreviewCode(
   code: string,
   options: BrowserPreviewTranspileOptions = {}
 ): Promise<BrowserPreviewTranspileResult> {
-  const tabNameOrPath = options.tabNameOrPath ?? '';
-  const isTsFile = TS_EXTENSION_RE.test(tabNameOrPath);
-  const isTypeScript = options.language === 'typescript' || isTsFile;
-  const isJsxFile = JSX_EXTENSION_RE.test(tabNameOrPath);
+  const fastPath = tryPlainJsBrowserPreview(code, options);
+  if (fastPath) return fastPath;
 
-  if (!isTypeScript && !isJsxFile) {
-    if (!JSX_TAG_LIKE_RE.test(code) || isPlainJavaScriptScript(code)) {
-      return { ok: true, js: code, usesJsx: false, transpiled: false };
-    }
-  }
+  const tabNameOrPath = options.tabNameOrPath ?? '';
+  const isTypeScript = options.language === 'typescript' || TS_EXTENSION_RE.test(tabNameOrPath);
+  const isJsxFile = JSX_EXTENSION_RE.test(tabNameOrPath);
 
   if (isTypeScript && !isJsxFile) {
     const strip = stripBridge();
@@ -102,6 +141,41 @@ export async function transpileBrowserPreviewCode(
     return { ok: false, cancelled: true };
   }
 
+  // Non-.tsx TypeScript tries `ts` first so generic arrows and `<T>x` casts work.
+  if (isTypeScript && !isJsxFile) {
+    try {
+      const tsResult = await esbuild.transform(code, {
+        loader: 'ts',
+        target: 'es2022',
+        sourcemap: false,
+      });
+      return { ok: true, js: tsResult.code, usesJsx: false, transpiled: true };
+    } catch (tsErr) {
+      if (options.isCurrent && !options.isCurrent()) {
+        return { ok: false, cancelled: true };
+      }
+      const stripped = stripJsCommentsAndStrings(code);
+      if (!JSX_TAG_LIKE_RE.test(stripped)) {
+        return formatTranspileError(label, tsErr);
+      }
+      try {
+        const tsxResult = await esbuild.transform(code, {
+          loader: 'tsx',
+          target: 'es2022',
+          jsx: 'transform',
+          jsxFactory: '__linguaJsx',
+          jsxFragment: '__linguaFragment',
+          sourcemap: false,
+        });
+        const usesJsx =
+          tsxResult.code.includes('__linguaJsx') || tsxResult.code.includes('__linguaFragment');
+        return { ok: true, js: tsxResult.code, usesJsx, transpiled: true };
+      } catch (tsxErr) {
+        return formatTranspileError(label, STRONG_JSX_RE.test(stripped) ? tsxErr : tsErr);
+      }
+    }
+  }
+
   try {
     const result = await esbuild.transform(code, {
       loader: isTypeScript ? 'tsx' : 'jsx',
@@ -114,15 +188,6 @@ export async function transpileBrowserPreviewCode(
     const usesJsx = result.code.includes('__linguaJsx') || result.code.includes('__linguaFragment');
     return { ok: true, js: result.code, usesJsx, transpiled: true };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    const { line, column } = esbuildErrorLocation(err);
-    return {
-      ok: false,
-      error: {
-        message: `${label} transpilation error: ${msg}`,
-        line,
-        column,
-      },
-    };
+    return formatTranspileError(label, err);
   }
 }

@@ -230,20 +230,23 @@ export function buildJsxRuntimeScript(): string {
   return `
 (function () {
   var SVG_NS = 'http://www.w3.org/2000/svg';
-  var SVG_TAGS = {
+  function nullMap(obj) {
+    return Object.assign(Object.create(null), obj);
+  }
+  var SVG_TAGS = nullMap({
     svg: 1, g: 1, path: 1, circle: 1, rect: 1, line: 1, polygon: 1, polyline: 1,
     ellipse: 1, text: 1, tspan: 1, textPath: 1, defs: 1, linearGradient: 1,
     radialGradient: 1, stop: 1, use: 1, symbol: 1, clipPath: 1, mask: 1,
     pattern: 1, marker: 1, filter: 1, image: 1, animate: 1, animateTransform: 1,
     animateMotion: 1, set: 1, foreignObject: 1
-  };
-  var UNITLESS_CSS_PROPS = {
+  });
+  var UNITLESS_CSS_PROPS = nullMap({
     opacity: 1, zIndex: 1, fontWeight: 1, lineHeight: 1, flex: 1, flexGrow: 1,
     flexShrink: 1, order: 1, scale: 1, zoom: 1, aspectRatio: 1, gridRow: 1,
     gridColumn: 1, animationIterationCount: 1, fillOpacity: 1, strokeOpacity: 1,
     strokeWidth: 1, columnCount: 1, orphans: 1, widows: 1
-  };
-  var SVG_KEBAB_ATTRS = {
+  });
+  var SVG_KEBAB_ATTRS = nullMap({
     strokeWidth: 1, strokeLinecap: 1, strokeLinejoin: 1, strokeDasharray: 1,
     strokeDashoffset: 1, strokeMiterlimit: 1, strokeOpacity: 1, fillOpacity: 1,
     fillRule: 1, clipRule: 1, clipPath: 1, fontFamily: 1, fontSize: 1,
@@ -254,10 +257,10 @@ export function buildJsxRuntimeScript(): string {
     imageRendering: 1, textRendering: 1, vectorEffect: 1, pointerEvents: 1,
     paintOrder: 1, markerStart: 1, markerMid: 1, markerEnd: 1, baselineShift: 1,
     writingMode: 1
-  };
-  var SKIPPED_PROPS = {
-    key: 1, children: 1, innerHTML: 1, outerHTML: 1, dangerouslySetInnerHTML: 1
-  };
+  });
+  var SKIPPED_PROPS = nullMap({
+    key: 1, children: 1, innerhtml: 1, outerhtml: 1, dangerouslysetinnerhtml: 1, srcdoc: 1
+  });
   var FRAGMENT = Symbol.for('lingua.jsx.fragment');
 
   function isSvgTag(tag) {
@@ -291,9 +294,15 @@ export function buildJsxRuntimeScript(): string {
     for (var i = 2; i < arguments.length; i++) {
       children.push(arguments[i]);
     }
+    var resolvedChildren =
+      children.length > 0
+        ? children
+        : props && typeof props === 'object' && 'children' in props
+          ? props.children
+          : children;
     if (type === FRAGMENT) {
       var frag = document.createDocumentFragment();
-      appendChildValue(frag, children);
+      appendChildValue(frag, resolvedChildren);
       return frag;
     }
     if (typeof type === 'function') {
@@ -302,19 +311,22 @@ export function buildJsxRuntimeScript(): string {
       else if (children.length > 1) componentProps.children = children;
       return type(componentProps);
     }
-    var svg = typeof type === 'string' && isSvgTag(type);
+    if (typeof type !== 'string' || type.length === 0) {
+      throw new TypeError('Invalid JSX element type: ' + String(type));
+    }
+    var svg = isSvgTag(type);
     var el = svg
       ? document.createElementNS(SVG_NS, type)
-      : document.createElement(String(type));
+      : document.createElement(type);
+    var ref = null;
     if (props && typeof props === 'object') {
       var keys = Object.keys(props);
       for (var k = 0; k < keys.length; k++) {
         var key = keys[k];
-        if (SKIPPED_PROPS[key]) continue;
+        if (SKIPPED_PROPS[key.toLowerCase()]) continue;
         var val = props[key];
         if (key === 'ref') {
-          if (typeof val === 'function') val(el);
-          else if (val && typeof val === 'object' && 'current' in val) val.current = el;
+          ref = val;
           continue;
         }
         if (val == null || val === false) continue;
@@ -337,7 +349,12 @@ export function buildJsxRuntimeScript(): string {
               if (sv == null) continue;
               if (sk.slice(0, 2) === '--') {
                 el.style.setProperty(sk, String(sv));
-              } else {
+              } else if (
+                sk !== '__proto__' &&
+                sk !== 'constructor' &&
+                sk !== 'prototype' &&
+                typeof el.style[sk] !== 'function'
+              ) {
                 el.style[sk] =
                   typeof sv === 'number' && !UNITLESS_CSS_PROPS[sk] ? sv + 'px' : String(sv);
               }
@@ -345,9 +362,11 @@ export function buildJsxRuntimeScript(): string {
           }
           continue;
         }
-        if (/^on[A-Z]/.test(key) && typeof val === 'function') {
-          var eventName = key === 'onDoubleClick' ? 'dblclick' : key.slice(2).toLowerCase();
-          el.addEventListener(eventName, val);
+        if (/^on/i.test(key)) {
+          if (/^on[A-Z]/.test(key) && typeof val === 'function') {
+            var eventName = key === 'onDoubleClick' ? 'dblclick' : key.slice(2).toLowerCase();
+            el.addEventListener(eventName, val);
+          }
           continue;
         }
         var attrName = svg && SVG_KEBAB_ATTRS[key] ? toKebabCase(key) : key;
@@ -358,14 +377,22 @@ export function buildJsxRuntimeScript(): string {
         }
       }
     }
-    appendChildValue(el, children);
+    appendChildValue(el, resolvedChildren);
+    if (typeof ref === 'function') ref(el);
+    else if (ref && typeof ref === 'object' && 'current' in ref) ref.current = el;
     return el;
   };
   window.render = function (node, target) {
     if (node == null || typeof node === 'boolean') return;
     var host = target || document.body;
     if (!host) return;
-    host.replaceChildren(node instanceof Node ? node : document.createTextNode(String(node)));
+    if (node instanceof Node) {
+      host.replaceChildren(node);
+      return;
+    }
+    var frag = document.createDocumentFragment();
+    appendChildValue(frag, node);
+    host.replaceChildren(frag);
   };
 })();
 `.trim();
@@ -406,16 +433,14 @@ export interface PreviewDocumentInput {
 export function buildPreviewDocument(input: PreviewDocumentInput): string {
   const bridgeScript = buildBridgeScript(input.runId);
   const doneScript = buildDoneScript(input.runId);
-  // User code goes into a `<script>` tag verbatim. Escape only
-  // the close-script sequence so a `</script>` literal in user
-  // code does not break out of the tag.
-  const escapedUserCode = input.userCode.replace(/<\/script>/giu, '<\\/script>');
-  // Sibling CSS is embedded inside a `<style>` block. Symmetric to
-  // the `</script>` escape above — a stray `</style>` in user CSS
-  // would otherwise close the tag and let any trailing characters
-  // re-enter HTML parsing mode.
+  // Escape HTML5 close-script sequences and `<!--` so user code cannot break out
+  // of `<script>` or enter script-data double-escaped state.
+  const escapedUserCode = input.userCode
+    .replace(/<\/(script)(?=[\s/>])/giu, '<\\/$1')
+    .replace(/<!--/gu, '<\\!--');
+  // Escape HTML5 close-style sequences so sibling CSS stays inside `<style>`.
   const escapedSiblingCss = input.siblingCss
-    ? input.siblingCss.replace(/<\/style>/giu, '<\\/style>')
+    ? input.siblingCss.replace(/<\/(style)(?=[\s/>])/giu, '<\\/$1')
     : undefined;
   const cssBlock = escapedSiblingCss
     ? `<style>\n${escapedSiblingCss}\n</style>`

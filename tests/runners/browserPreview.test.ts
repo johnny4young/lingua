@@ -1138,6 +1138,35 @@ describe('iframe bridge — buildJsxRuntimeScript & includeJsxRuntime', () => {
     expect(openTags).toBe(closeTags);
   });
 
+  it('escapes whitespace/slash close-script, HTML comments, and close-style without altering JS string values', () => {
+    const closeScriptSpace = ['<', '/', 'script', ' >'].join('');
+    const closeScriptSlash = ['<', '/', 'script', '/>'].join('');
+    const htmlCommentScript = ['<!', '-- <scr', 'ipt>'].join('');
+    const closeStyleSpace = ['<', '/', 'style', ' >'].join('');
+    const userCode = `const a = "${closeScriptSpace}"; const b = "${closeScriptSlash}"; const c = "${htmlCommentScript}";`;
+    const doc = buildPreviewDocument({
+      runId: 'run-escape',
+      userCode,
+      siblingCss: `body::after { content: "${closeStyleSpace}"; }`,
+    });
+
+    // No raw HTML5 script/style breakouts or script-data double-escape sequences
+    const userScriptMatch = doc.match(/<script>\nconst a =[\s\S]*?\n<\/script>/u);
+    expect(userScriptMatch).not.toBeNull();
+    const userScriptBody = userScriptMatch![0].slice('<script>\n'.length, -'\n</script>'.length);
+    expect(userScriptBody).not.toMatch(/<\/script(?=[\s/>])/iu);
+    expect(userScriptBody).not.toContain('<!--');
+
+    const styleMatch = doc.match(/<style>[\s\S]*?<\/style>/u);
+    expect(styleMatch).not.toBeNull();
+    const styleBody = styleMatch![0].slice('<style>'.length, -'</style>'.length);
+    expect(styleBody).not.toMatch(/<\/style(?=[\s/>])/iu);
+
+    // Escaped JS string literals must evaluate back to the exact original strings
+    const evaluated = new Function(`'use strict'; ${userScriptBody}; return [a, b, c];`)() as string[];
+    expect(evaluated).toEqual([closeScriptSpace, closeScriptSlash, htmlCommentScript]);
+  });
+
   it('executes HTML, styles, events, refs, fragments, components, render(), and SVG safely', () => {
     const runtimeScript = buildJsxRuntimeScript();
     // Execute the IIFE so globals attach to `window` as in an inline <script>.
@@ -1278,6 +1307,89 @@ describe('iframe bridge — buildJsxRuntimeScript & includeJsxRuntime', () => {
       new Function('function render() { return "shadowed"; } return render();')()
     ).toBe('shadowed');
     expect(runtimeScript).not.toMatch(/^(?:const|let|function)\s+render\b/mu);
+  });
+
+  it('invokes ref after props and children, honors props.children, renders arrays, blocks unsafe props, guards prototypes, and rejects invalid types', () => {
+    new Function(buildJsxRuntimeScript())();
+
+    const win = window as unknown as {
+      __linguaJsx: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => Node;
+      __linguaFragment: symbol;
+      render: (node: unknown, target?: Element) => void;
+    };
+
+    // 1a. ref runs after all remaining props and children are attached
+    let seenWidth: string | null = null;
+    let seenHeight: string | null = null;
+    let seenChildCount = -1;
+    const canvas = win.__linguaJsx(
+      'canvas',
+      {
+        ref: (el: Element) => {
+          seenWidth = el.getAttribute('width');
+          seenHeight = el.getAttribute('height');
+          seenChildCount = el.childNodes.length;
+        },
+        width: 200,
+        height: 100,
+      },
+      win.__linguaJsx('span', null, 'fallback')
+    );
+    expect(canvas).toBeInstanceOf(Element);
+    expect(seenWidth).toBe('200');
+    expect(seenHeight).toBe('100');
+    expect(seenChildCount).toBe(1);
+
+    // 1b. props.children works on intrinsic elements and fragments when no extra args are passed
+    const divWithPropChild = win.__linguaJsx('div', { className: 'prop-box', children: 'from-prop' }) as Element;
+    expect(divWithPropChild.textContent).toBe('from-prop');
+    const fragWithPropChildren = win.__linguaJsx(win.__linguaFragment, {
+      children: ['first-', win.__linguaJsx('strong', null, 'second')],
+    }) as DocumentFragment;
+    const fragHost = document.createElement('div');
+    fragHost.appendChild(fragWithPropChildren);
+    expect(fragHost.textContent).toBe('first-second');
+    expect(fragHost.querySelector('strong')?.textContent).toBe('second');
+
+    // 1c. window.render() mounts arrays of nodes instead of stringifying them
+    const listHost = document.createElement('ul');
+    win.render(
+      [win.__linguaJsx('li', null, 'A'), [win.__linguaJsx('li', null, 'B'), null, false]],
+      listHost
+    );
+    expect(listHost.querySelectorAll('li')).toHaveLength(2);
+    expect(listHost.textContent).toBe('AB');
+
+    // 1d. Block srcdoc/srcDoc and non-function on* props from setAttribute fallback
+    const unsafeEl = win.__linguaJsx('iframe', {
+      srcdoc: '<script>alert(1)</script>',
+      srcDoc: '<script>alert(2)</script>',
+      onClick: 'alert(1)',
+      onclick: 'alert(2)',
+      ONERROR: 'alert(3)',
+      title: 'safe',
+    }) as Element;
+    expect(unsafeEl.hasAttribute('srcdoc')).toBe(false);
+    expect(unsafeEl.hasAttribute('onclick')).toBe(false);
+    expect(unsafeEl.hasAttribute('onClick')).toBe(false);
+    expect(unsafeEl.hasAttribute('onerror')).toBe(false);
+    expect(unsafeEl.getAttribute('title')).toBe('safe');
+
+    // 1e. Prototype-safe lookup maps and style method guard
+    const styled = win.__linguaJsx('div', {
+      style: { setProperty: 'oops', constructor: 'bad', '--x': 'red', width: 40 },
+    }) as HTMLElement;
+    expect(typeof styled.style.setProperty).toBe('function');
+    expect(styled.style.getPropertyValue('--x')).toBe('red');
+    expect(styled.style.width).toBe('40px');
+    const nonSvgConstructor = win.__linguaJsx('constructor', null) as Element;
+    expect(nonSvgConstructor.namespaceURI).not.toBe('http://www.w3.org/2000/svg');
+
+    // 1f. Reject invalid element types with TypeError
+    expect(() => win.__linguaJsx(undefined, null)).toThrow(TypeError);
+    expect(() => win.__linguaJsx(null, null)).toThrow(TypeError);
+    expect(() => win.__linguaJsx('', null)).toThrow(TypeError);
+    expect(() => win.__linguaJsx(123, null)).toThrow(TypeError);
   });
 });
 
@@ -1474,13 +1586,8 @@ describe('BrowserPreviewRunner — TypeScript & JSX transpilation', () => {
     await expect(run).resolves.toMatchObject({ kind: 'success' });
   });
 
-  it('cancels safely on stop() or superseding execute() during pending transpilation', async () => {
-    let resolveFirst!: (value: { code: string; warnings: Array<{ text: string }> }) => void;
-    esbuildTransformMock.mockImplementationOnce(
-      () => new Promise((resolve) => {
-        resolveFirst = resolve;
-      })
-    );
+  it('cancels immediately on stop() or superseding execute() even if transpilation never settles', async () => {
+    esbuildTransformMock.mockImplementationOnce(() => new Promise(() => {}));
     const runner = new BrowserPreviewRunner();
     await runner.init();
     const iframe = createFakeIframe();
@@ -1489,25 +1596,18 @@ describe('BrowserPreviewRunner — TypeScript & JSX transpilation', () => {
     const first = runner.execute('const a: number = 1;', { language: 'typescript' });
     await Promise.resolve();
     runner.stop();
-    resolveFirst({ code: 'const a = 1;', warnings: [] });
     const firstResult = await first;
     expect(firstResult.kind).toBe('stopped');
     expect(getSandboxDocument(iframe)).toBe('');
 
-    // Superseding execute() cancels first and runs second
-    let resolveSlow!: (value: { code: string; warnings: Array<{ text: string }> }) => void;
+    // Superseding execute() settles the first run immediately without waiting on stuck transpile
     esbuildTransformMock
-      .mockImplementationOnce(
-        () => new Promise((resolve) => {
-          resolveSlow = resolve;
-        })
-      )
+      .mockImplementationOnce(() => new Promise(() => {}))
       .mockResolvedValueOnce({ code: 'const second = 2;', warnings: [] });
 
     const slow = runner.execute('const first: number = 1;', { language: 'typescript' });
     await Promise.resolve();
     const fast = runner.execute('const second: number = 2;', { language: 'typescript' });
-    resolveSlow({ code: 'const first = 1;', warnings: [] });
 
     expect((await slow).kind).toBe('stopped');
     const doc = await flushUntilDocument(iframe);
