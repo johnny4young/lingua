@@ -205,7 +205,7 @@ describe('<NotebookView />', () => {
     const codeCells = useNotebookStore
       .getState()
       .getNotebookForTab(TAB_ID)!
-      .cells.filter(cell => cell.kind === 'code');
+      .cells.filter((cell) => cell.kind === 'code');
     expect(codeCells.at(-1)).toMatchObject({ language: 'python' });
     // The new empty cell is a static view showing the language-aware
     // placeholder copy until it is edited.
@@ -228,12 +228,12 @@ describe('<NotebookView />', () => {
     const idsBefore = useNotebookStore
       .getState()
       .getNotebookForTab(TAB_ID)!
-      .cells.map(c => c.id);
+      .cells.map((c) => c.id);
     await user.click(screen.getByTestId('notebook-markdown-cell-move-down'));
     const idsAfter = useNotebookStore
       .getState()
       .getNotebookForTab(TAB_ID)!
-      .cells.map(c => c.id);
+      .cells.map((c) => c.id);
     expect(idsAfter[0]).toBe(idsBefore[1]);
     expect(idsAfter[1]).toBe(idsBefore[0]);
   });
@@ -289,7 +289,10 @@ describe('<NotebookView />', () => {
     );
     // One banner for the notebook; each stale cell says so in its status.
     const staleStatuses = screen.getAllByTestId('notebook-code-cell-status');
-    expect(staleStatuses.map(status => status.getAttribute('data-status'))).toEqual(['stale', 'stale']);
+    expect(staleStatuses.map((status) => status.getAttribute('data-status'))).toEqual([
+      'stale',
+      'stale',
+    ]);
     expect(staleStatuses[0]!.getAttribute('title')).toMatch(/may be out of date/i);
     const refresh = screen.getByTestId('notebook-toolbar-refresh-stale');
     expect(refresh.textContent).toMatch(/refresh 2/i);
@@ -314,7 +317,7 @@ describe('<NotebookView />', () => {
     const codeCell = useNotebookStore
       .getState()
       .getNotebookForTab(TAB_ID)!
-      .cells.find(c => c.kind === 'code')!;
+      .cells.find((c) => c.kind === 'code')!;
     expect(codeCell.kind).toBe('code');
     if (codeCell.kind === 'code') expect(codeCell.language).toBe('typescript');
     expect(telemetry.trackEvent).toHaveBeenCalledWith('notebook.cell_language_changed', {
@@ -335,7 +338,7 @@ describe('<NotebookView />', () => {
     const codeCell = useNotebookStore
       .getState()
       .getNotebookForTab(TAB_ID)!
-      .cells.find(c => c.kind === 'code')!;
+      .cells.find((c) => c.kind === 'code')!;
     expect(codeCell.kind).toBe('code');
     if (codeCell.kind !== 'code') return;
     expect(codeCell.language).toBe('python');
@@ -366,6 +369,148 @@ describe('<NotebookView />', () => {
     expect(useUIStore.getState().statusNotice?.messageKey).toBe('notebook.notice.exportIpynbOk');
     // The menu closes after an export action.
     expect(screen.queryByTestId('notebook-export-menu')).toBeNull();
+  });
+
+  it('warns with kernel and 1-based incompatible cells when exporting a mixed-language .ipynb', async () => {
+    (URL as unknown as { createObjectURL: () => string }).createObjectURL = vi.fn(
+      () => 'blob:mock'
+    );
+    (URL as unknown as { revokeObjectURL: () => void }).revokeObjectURL = vi.fn();
+    seedNotebookCells([
+      { kind: 'markdown', id: 'm1', source: '# Notes' },
+      { kind: 'code', id: 'p1', language: 'python', source: 'x = 1', outputs: [] },
+      { kind: 'code', id: 's1', language: 'sql', source: 'SELECT 1;', outputs: [] },
+    ]);
+    const user = userEvent.setup();
+    render(<NotebookView tabId={TAB_ID} />);
+    await user.click(screen.getByTestId('notebook-toolbar-export'));
+    await user.click(screen.getByTestId('notebook-export-ipynb'));
+
+    const notice = useUIStore.getState().statusNotice;
+    expect(notice?.tone).toBe('warning');
+    expect(notice?.messageKey).toBe('notebook.notice.exportIpynbIncompatible');
+    expect(notice?.values).toMatchObject({
+      count: 1,
+      kernel: 'Python 3',
+      cells: 'Cell 3 (SQL)',
+    });
+    const rendered = i18next.t(notice!.messageKey, notice!.values as Record<string, unknown>);
+    expect(rendered).toContain('Python 3');
+    expect(rendered).toContain('Cell 3 (SQL)');
+    expect(rendered).not.toBe(notice!.messageKey);
+  });
+
+  it('renders the mixed-language .ipynb export warning in Spanish without missing keys', async () => {
+    (URL as unknown as { createObjectURL: () => string }).createObjectURL = vi.fn(
+      () => 'blob:mock'
+    );
+    (URL as unknown as { revokeObjectURL: () => void }).revokeObjectURL = vi.fn();
+    await i18next.changeLanguage('es');
+    seedNotebookCells([
+      { kind: 'markdown', id: 'm1', source: '# Notas' },
+      { kind: 'code', id: 'p1', language: 'python', source: 'x = 1', outputs: [] },
+      { kind: 'code', id: 's1', language: 'sql', source: 'SELECT 1;', outputs: [] },
+    ]);
+    const user = userEvent.setup();
+    render(<NotebookView tabId={TAB_ID} />);
+    await user.click(screen.getByTestId('notebook-toolbar-export'));
+    await user.click(screen.getByTestId('notebook-export-ipynb'));
+
+    const notice = useUIStore.getState().statusNotice;
+    expect(notice?.tone).toBe('warning');
+    expect(notice?.messageKey).toBe('notebook.notice.exportIpynbIncompatible');
+    const rendered = i18next.t(notice!.messageKey, notice!.values as Record<string, unknown>);
+    expect(rendered).toContain('Python 3');
+    expect(rendered).toContain('Celda 3 (SQL)');
+    expect(rendered).not.toContain('notebook.notice.');
+  });
+
+  it('truncates incompatible cells in the .ipynb export warning after 5 entries', async () => {
+    (URL as unknown as { createObjectURL: () => string }).createObjectURL = vi.fn(
+      () => 'blob:mock'
+    );
+    (URL as unknown as { revokeObjectURL: () => void }).revokeObjectURL = vi.fn();
+    seedNotebookCells([
+      { kind: 'code', id: 'p1', language: 'python', source: 'x = 1', outputs: [] },
+      { kind: 'code', id: 's1', language: 'sql', source: 'SELECT 1;', outputs: [] },
+      { kind: 'code', id: 's2', language: 'sql', source: 'SELECT 2;', outputs: [] },
+      { kind: 'code', id: 's3', language: 'sql', source: 'SELECT 3;', outputs: [] },
+      { kind: 'code', id: 's4', language: 'sql', source: 'SELECT 4;', outputs: [] },
+      { kind: 'code', id: 's5', language: 'sql', source: 'SELECT 5;', outputs: [] },
+      { kind: 'code', id: 's6', language: 'sql', source: 'SELECT 6;', outputs: [] },
+      { kind: 'code', id: 's7', language: 'sql', source: 'SELECT 7;', outputs: [] },
+    ]);
+    const user = userEvent.setup();
+    render(<NotebookView tabId={TAB_ID} />);
+    await user.click(screen.getByTestId('notebook-toolbar-export'));
+    await user.click(screen.getByTestId('notebook-export-ipynb'));
+
+    const notice = useUIStore.getState().statusNotice;
+    expect(notice?.tone).toBe('warning');
+    expect(notice?.values).toMatchObject({
+      count: 7,
+      kernel: 'Python 3',
+    });
+    expect(String(notice?.values?.cells)).toBe(
+      'Cell 2 (SQL), Cell 3 (SQL), Cell 4 (SQL), Cell 5 (SQL), Cell 6 (SQL), +2 more'
+    );
+  });
+
+  it('lists all 5 incompatible cells with no overflow suffix at the exact cap boundary', async () => {
+    (URL as unknown as { createObjectURL: () => string }).createObjectURL = vi.fn(
+      () => 'blob:mock'
+    );
+    (URL as unknown as { revokeObjectURL: () => void }).revokeObjectURL = vi.fn();
+    seedNotebookCells([
+      { kind: 'code', id: 'p1', language: 'python', source: 'x = 1', outputs: [] },
+      { kind: 'code', id: 's1', language: 'sql', source: 'SELECT 1;', outputs: [] },
+      { kind: 'code', id: 's2', language: 'sql', source: 'SELECT 2;', outputs: [] },
+      { kind: 'code', id: 's3', language: 'sql', source: 'SELECT 3;', outputs: [] },
+      { kind: 'code', id: 's4', language: 'sql', source: 'SELECT 4;', outputs: [] },
+      { kind: 'code', id: 's5', language: 'sql', source: 'SELECT 5;', outputs: [] },
+    ]);
+    const user = userEvent.setup();
+    render(<NotebookView tabId={TAB_ID} />);
+    await user.click(screen.getByTestId('notebook-toolbar-export'));
+    await user.click(screen.getByTestId('notebook-export-ipynb'));
+
+    const notice = useUIStore.getState().statusNotice;
+    expect(notice?.tone).toBe('warning');
+    expect(notice?.values).toMatchObject({ count: 5, kernel: 'Python 3' });
+    expect(String(notice?.values?.cells)).toBe(
+      'Cell 2 (SQL), Cell 3 (SQL), Cell 4 (SQL), Cell 5 (SQL), Cell 6 (SQL)'
+    );
+  });
+
+  it('renders Spanish plural and overflow suffix when more than 5 cells are incompatible', async () => {
+    (URL as unknown as { createObjectURL: () => string }).createObjectURL = vi.fn(
+      () => 'blob:mock'
+    );
+    (URL as unknown as { revokeObjectURL: () => void }).revokeObjectURL = vi.fn();
+    await i18next.changeLanguage('es');
+    seedNotebookCells([
+      { kind: 'code', id: 'p1', language: 'python', source: 'x = 1', outputs: [] },
+      { kind: 'code', id: 's1', language: 'sql', source: 'SELECT 1;', outputs: [] },
+      { kind: 'code', id: 's2', language: 'sql', source: 'SELECT 2;', outputs: [] },
+      { kind: 'code', id: 's3', language: 'sql', source: 'SELECT 3;', outputs: [] },
+      { kind: 'code', id: 's4', language: 'sql', source: 'SELECT 4;', outputs: [] },
+      { kind: 'code', id: 's5', language: 'sql', source: 'SELECT 5;', outputs: [] },
+      { kind: 'code', id: 's6', language: 'sql', source: 'SELECT 6;', outputs: [] },
+      { kind: 'code', id: 's7', language: 'sql', source: 'SELECT 7;', outputs: [] },
+    ]);
+    const user = userEvent.setup();
+    render(<NotebookView tabId={TAB_ID} />);
+    await user.click(screen.getByTestId('notebook-toolbar-export'));
+    await user.click(screen.getByTestId('notebook-export-ipynb'));
+
+    const notice = useUIStore.getState().statusNotice;
+    expect(notice?.tone).toBe('warning');
+    expect(String(notice?.values?.cells)).toBe(
+      'Celda 2 (SQL), Celda 3 (SQL), Celda 4 (SQL), Celda 5 (SQL), Celda 6 (SQL), +2 más'
+    );
+    const rendered = i18next.t(notice!.messageKey, notice!.values as Record<string, unknown>);
+    expect(rendered).toContain('7 celdas');
+    expect(rendered).toContain('+2 más');
   });
 
   it('the export menu offers .linguanb and it fires the lossless export ', async () => {
@@ -470,13 +615,13 @@ describe('<NotebookView />', () => {
       const codeCells = useNotebookStore
         .getState()
         .getNotebookForTab(TAB_ID)!
-        .cells.filter(cell => cell.kind === 'code');
+        .cells.filter((cell) => cell.kind === 'code');
       expect(codeCells).toHaveLength(2);
     });
     const codeCells = useNotebookStore
       .getState()
       .getNotebookForTab(TAB_ID)!
-      .cells.filter(cell => cell.kind === 'code');
+      .cells.filter((cell) => cell.kind === 'code');
     expect(codeCells[1]).toMatchObject({ language: 'python' });
   });
 
@@ -515,7 +660,9 @@ describe('<NotebookView />', () => {
     });
     const user = userEvent.setup();
     await user.click(screen.getByTestId('notebook-command-bar-run-menu'));
-    const runAboveButton = screen.getByTestId('notebook-command-bar-run-above') as HTMLButtonElement;
+    const runAboveButton = screen.getByTestId(
+      'notebook-command-bar-run-above'
+    ) as HTMLButtonElement;
     await waitFor(() => expect(runAboveButton.disabled).toBe(false));
     await user.click(runAboveButton);
 
@@ -545,18 +692,26 @@ describe('<NotebookView />', () => {
     await user.keyboard('X');
     await user.click(screen.getByTestId('notebook-markdown-cell-toggle-edit'));
     await act(async () => {
-      await new Promise(resolve => requestAnimationFrame(resolve));
+      await new Promise((resolve) => requestAnimationFrame(resolve));
     });
     expect(screen.queryByTestId('notebook-markdown-cell-source')).toBeNull();
     const markdown = useNotebookStore
       .getState()
       .getNotebookForTab(TAB_ID)!
-      .cells.find(c => c.kind === 'markdown');
+      .cells.find((c) => c.kind === 'markdown');
     expect(markdown?.source.endsWith('X')).toBe(true);
   });
 
   it('counts a single cell in the singular', async () => {
-    seedNotebookCells([{ kind: 'code', id: 'c1', language: 'javascript', source: '1', outputs: [] } as NotebookCellV1]);
+    seedNotebookCells([
+      {
+        kind: 'code',
+        id: 'c1',
+        language: 'javascript',
+        source: '1',
+        outputs: [],
+      } as NotebookCellV1,
+    ]);
     render(<NotebookView tabId={TAB_ID} />);
     expect(screen.getByTestId('notebook-toolbar-summary').textContent).toBe('1 cell · 1 code');
     await act(async () => {
@@ -577,7 +732,7 @@ describe('<NotebookView />', () => {
     const stored = useNotebookStore
       .getState()
       .getNotebookForTab(TAB_ID)!
-      .cells.find(c => c.kind === 'markdown');
+      .cells.find((c) => c.kind === 'markdown');
     expect(stored?.source).toBe('# Updated');
   });
 
@@ -585,8 +740,12 @@ describe('<NotebookView />', () => {
     await i18next.changeLanguage('es');
     render(<NotebookView tabId={TAB_ID} />);
     expect(screen.getByRole('button', { name: 'Agregar código' }).textContent).toContain('Código');
-    expect(screen.getByRole('button', { name: 'Agregar markdown' }).textContent).toContain('Markdown');
-    expect(screen.getByTestId('notebook-toolbar-restart').textContent).toContain('Reiniciar el kernel');
+    expect(screen.getByRole('button', { name: 'Agregar markdown' }).textContent).toContain(
+      'Markdown'
+    );
+    expect(screen.getByTestId('notebook-toolbar-restart').textContent).toContain(
+      'Reiniciar el kernel'
+    );
     expect(screen.getByTestId('notebook-toolbar-run-all').textContent).toContain('Ejecutar todo');
   });
 

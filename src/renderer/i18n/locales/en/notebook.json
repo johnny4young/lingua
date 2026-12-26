@@ -24,5 +24,9 @@
   "notebookCells.sqlOutputVarLabel": "Expose SQL rows as variable",
   "notebookCells.sqlOutputVarInvalid": "Use a valid identifier (letters, digits, underscores; not a reserved keyword)",
   "notebookCells.availableVarsLabel": "Available:",
-  "notebookCells.insertVarHint": "Insert {{name}} into this cell"
+  "notebookCells.insertVarHint": "Insert {{name}} into this cell",
+  "notebook.notice.exportIpynbIncompatible_one": "Exported .ipynb with the {{kernel}} kernel. {{count}} cell won't run in it: {{cells}}.",
+  "notebook.notice.exportIpynbIncompatible_other": "Exported .ipynb with the {{kernel}} kernel. {{count}} cells won't run in it: {{cells}}.",
+  "notebook.notice.exportIpynbIncompatibleCell": "{{cell}} ({{language}})",
+  "notebook.notice.exportIpynbIncompatibleMore": "+{{count}} more"
 }
