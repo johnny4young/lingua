@@ -15,7 +15,7 @@ The operator notices any of:
 
 ## Mitigation
 
-Webhook processing is **idempotent** — replaying a successful delivery is safe; the handler dedupes by `merchant_order_id` / `merchant_subscription_id` in D1. Polar follows the Standard Webhooks specification (`webhook-id`, `webhook-timestamp`, and `webhook-signature` with `v1,<base64>` HMAC-SHA256 over `${webhook-id}.${webhook-timestamp}.${rawBody}`), and the worker enforces a ±5-minute timestamp window alongside D1 idempotency.
+Webhook processing is **idempotent** — replaying a successful delivery is safe; the handler dedupes by `merchant_order_id` / `merchant_subscription_id` in D1. Polar sends the Standard Webhooks headers (`webhook-id`, `webhook-timestamp`, and `webhook-signature` with `v1,<base64>` HMAC-SHA256 over `${webhook-id}.${webhook-timestamp}.${rawBody}`). For `whsec_` secrets, the worker accepts both Polar's original HMAC key (raw UTF-8 bytes of the full secret string, used for secrets generated before September 8, 2026 UTC) and the Standard Webhooks key (base64-decoded remainder after `whsec_`, used for secrets generated on or after September 8, 2026 UTC), alongside a ±5-minute timestamp window and D1 idempotency.
 
 Preferred: resend from the dashboard.
 
@@ -28,7 +28,7 @@ Manual replay (only if the dashboard resend is unavailable):
 3. Re-sign with a fresh Unix timestamp (within ±5 minutes) using `POLAR_WEBHOOK_SECRET` and send all three Standard Webhooks headers (`webhook-id`, `webhook-timestamp`, `webhook-signature: v1,<base64>`) over the exact body bytes — reusing an old signature fails the ±5-minute replay window:
    ```bash
    # Sign `${WEBHOOK_ID}.${WEBHOOK_TS}.$(cat payload.json)` with POLAR_WEBHOOK_SECRET
-   # (see license-server/scripts/smoke-webhook.mjs for the exact signing recipe)
+   # (see license-server/scripts/smoke-webhook.mjs; pass --scheme polar-utf8 for pre-September-2026 whsec_ secrets)
    curl -X POST https://licenses.linguacode.dev/webhooks/polar \
      -H "webhook-id: <fresh-id>" \
      -H "webhook-timestamp: <current-unix-seconds>" \
@@ -43,6 +43,7 @@ Manual replay (only if the dashboard resend is unavailable):
    - Success: `"event":"request.completed"` with `"route":"webhooks.polar"` and `"status":200`.
    - Idempotent retry: same request envelope with `"status":200`; D1 remains single-row because the handler dedupes by merchant id.
    - Failed: `"errorClass":"client"` with `"status":400` or `"status":401` → the signature or body bytes drifted; use the dashboard Resend instead.
+   - Non-base64 `whsec_` secret fallback: `"event":"webhooks.polar.base64_key_skipped"` with `"route":"webhooks.polar"` precedes a `401` when `POLAR_WEBHOOK_SECRET` has a `whsec_` prefix whose remainder is not valid base64/base64url, indicating only Polar's original UTF-8 key candidate was checked.
 
 ## Rollback
 

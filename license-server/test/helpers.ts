@@ -657,7 +657,7 @@ export async function generateEd25519Keypair(): Promise<{
 
 
 /**
- * Build a Standard Webhooks signed Polar request (`webhook-id`,
+ * Build a signed Polar webhook request (`webhook-id`,
  * `webhook-timestamp`, `webhook-signature: v1,<base64>`).
  */
 export async function buildSignedPolarWebhook(
@@ -667,6 +667,7 @@ export async function buildSignedPolarWebhook(
     webhookId?: string;
     timestamp?: number;
     signatureOverride?: string;
+    keyScheme?: 'standard' | 'polar-utf8';
   } = {}
 ): Promise<{ headers: Headers; body: string }> {
   const body = JSON.stringify(event);
@@ -674,7 +675,7 @@ export async function buildSignedPolarWebhook(
   const timestamp = String(options.timestamp ?? Math.floor(Date.now() / 1000));
 
   let keyBytes: Uint8Array;
-  if (secret.startsWith('whsec_')) {
+  if (secret.startsWith('whsec_') && options.keyScheme !== 'polar-utf8') {
     const base64 = secret.slice('whsec_'.length);
     const padLength = (4 - (base64.length % 4)) % 4;
     const normalized = base64.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat(padLength);

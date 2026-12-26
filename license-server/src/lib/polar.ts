@@ -1,10 +1,15 @@
 /**
  * Polar webhook signature verification, event types, and product mapping.
  *
- * Polar follows the Standard Webhooks spec (https://www.standardwebhooks.com/).
- * The HMAC-SHA256 digest is computed over `${webhook-id}.${webhook-timestamp}.${rawBody}`
- * using the raw bytes of the base64-decoded secret after `whsec_` (or raw UTF-8
- * bytes when unprefixed in local tests), sent as `v1,<base64>` in `webhook-signature`.
+ * Polar uses the Standard Webhooks headers (`webhook-id`, `webhook-timestamp`,
+ * `webhook-signature: v1,<base64>`) with an HMAC-SHA256 digest computed over
+ * `${webhook-id}.${webhook-timestamp}.${rawBody}`. For `whsec_`-prefixed
+ * secrets, Polar accepts two valid HMAC keys:
+ *   1. Polar's original key: raw UTF-8 bytes of the full `whsec_...` string
+ *      (secrets generated before September 8, 2026, 00:00 UTC).
+ *   2. Standard Webhooks key: base64-decoded bytes of the remainder after
+ *      `whsec_` (secrets generated on or after September 8, 2026, 00:00 UTC).
+ * Unprefixed secrets (e.g. local tests or `polar_whs_*`) use raw UTF-8 bytes.
  *
  * Shared-organization defense: the Polar organization also sells sibling products.
  * Every mint path resolves `data.product.id` against maintainer-owned env pins
@@ -15,32 +20,70 @@
 
 const ENCODER = new TextEncoder();
 const FIVE_MINUTES_MS = 5 * 60 * 1000;
+const STANDARD_BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
+const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+={0,2}$/;
 
 type PolarVerifyFailure =
   | { ok: false; reason: 'missing-headers'; message: string }
   | { ok: false; reason: 'bad-timestamp'; message: string }
   | { ok: false; reason: 'replay-window'; message: string }
-  | { ok: false; reason: 'invalid-signature'; message: string }
+  | { ok: false; reason: 'invalid-signature'; message: string; skippedInvalidBase64?: boolean }
   | { ok: false; reason: 'invalid-secret'; message: string };
 
 export type PolarVerifyResult = { ok: true; webhookId: string } | PolarVerifyFailure;
 
-async function hmacSha256Base64(secret: string, message: string): Promise<string> {
-  let keyBytes: Uint8Array;
-  if (secret.startsWith('whsec_')) {
-    const base64 = secret.slice('whsec_'.length);
-    if (base64.length === 0) {
-      throw new Error('POLAR_WEBHOOK_SECRET is empty after whsec_ prefix.');
-    }
-    const padLength = (4 - (base64.length % 4)) % 4;
-    const normalized = base64.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat(padLength);
-    const binary = atob(normalized);
-    keyBytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i += 1) keyBytes[i] = binary.charCodeAt(i);
-  } else {
-    keyBytes = ENCODER.encode(secret);
+function decodeBase64Strict(value: string): Uint8Array | null {
+  if (!STANDARD_BASE64_PATTERN.test(value) && !BASE64URL_PATTERN.test(value)) return null;
+  if (value.includes('=')) {
+    if (value.length % 4 !== 0) return null;
+  } else if (value.length % 4 === 1) {
+    return null;
   }
 
+  const padLength = (4 - (value.length % 4)) % 4;
+  const normalized = value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat(padLength);
+  let binary: string;
+  try {
+    binary = atob(normalized);
+  } catch {
+    return null;
+  }
+  if (binary.length === 0) return null;
+
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function deriveCandidateKeys(
+  trimmedSecret: string
+): { keys: Uint8Array[]; skippedInvalidBase64: boolean } | { error: string } {
+  if (trimmedSecret.length === 0) {
+    return { error: 'POLAR_WEBHOOK_SECRET is not set.' };
+  }
+
+  if (!trimmedSecret.startsWith('whsec_')) {
+    return { keys: [ENCODER.encode(trimmedSecret)], skippedInvalidBase64: false };
+  }
+
+  const remainder = trimmedSecret.slice('whsec_'.length);
+  if (remainder.length === 0) {
+    return { error: 'POLAR_WEBHOOK_SECRET is empty after whsec_ prefix.' };
+  }
+
+  const keys: Uint8Array[] = [ENCODER.encode(trimmedSecret)];
+  const decoded = decodeBase64Strict(remainder);
+  if (decoded !== null) {
+    keys.push(decoded);
+    return { keys, skippedInvalidBase64: false };
+  }
+
+  return { keys, skippedInvalidBase64: true };
+}
+
+async function hmacSha256Base64(keyBytes: Uint8Array, message: string): Promise<string> {
   const key = await crypto.subtle.importKey(
     'raw',
     keyBytes as BufferSource,
@@ -71,11 +114,13 @@ function constantTimeEquals(a: string, b: string): boolean {
 export async function verifyPolarWebhook(
   headers: Headers,
   rawBody: string,
-  secret: string,
+  secret: string | undefined,
   now: number = Date.now()
 ): Promise<PolarVerifyResult> {
-  if (!secret || secret.length === 0) {
-    return { ok: false, reason: 'invalid-secret', message: 'POLAR_WEBHOOK_SECRET is not set.' };
+  const trimmed = (secret ?? '').trim();
+  const derived = deriveCandidateKeys(trimmed);
+  if ('error' in derived) {
+    return { ok: false, reason: 'invalid-secret', message: derived.error };
   }
 
   const webhookId = headers.get('webhook-id')?.trim();
@@ -107,9 +152,11 @@ export async function verifyPolarWebhook(
   }
 
   const signingString = `${webhookId}.${webhookTimestamp}.${rawBody}`;
-  let expected: string;
+  let expectedSignatures: string[];
   try {
-    expected = await hmacSha256Base64(secret, signingString);
+    expectedSignatures = await Promise.all(
+      derived.keys.map((keyBytes) => hmacSha256Base64(keyBytes, signingString))
+    );
   } catch (error) {
     return {
       ok: false,
@@ -118,20 +165,26 @@ export async function verifyPolarWebhook(
     };
   }
 
+  let matched = 0;
   for (const piece of webhookSignature.split(/\s+/)) {
     const comma = piece.indexOf(',');
     if (comma === -1) continue;
     const version = piece.slice(0, comma);
     const sig = piece.slice(comma + 1);
-    if (version === 'v1' && sig.length > 0 && constantTimeEquals(sig, expected)) {
-      return { ok: true, webhookId };
+    if (version !== 'v1' || sig.length === 0) continue;
+    for (const expected of expectedSignatures) {
+      matched |= constantTimeEquals(sig, expected) ? 1 : 0;
     }
+  }
+  if (matched === 1) {
+    return { ok: true, webhookId };
   }
 
   return {
     ok: false,
     reason: 'invalid-signature',
     message: 'No v1 signature in the header matched the expected HMAC.',
+    ...(derived.skippedInvalidBase64 ? { skippedInvalidBase64: true } : {}),
   };
 }
 

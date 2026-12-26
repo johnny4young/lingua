@@ -8,7 +8,7 @@ compatibility_flags = ["nodejs_compat"]
 #   2. wrangler kv namespace create lingua-licenses-rl → fill in `id` below
 #      (rate-limit bucket; consumed by /trials/start in implementation and
 #      /licenses/recover in implementation).
-#   3. wrangler secret put POLAR_WEBHOOK_SECRET  (Polar Standard Webhooks signing secret)
+#   3. wrangler secret put POLAR_WEBHOOK_SECRET  (Polar webhook signing secret; both Polar UTF-8 and Standard Webhooks whsec_ schemes)
 #   4. wrangler secret put LINGUA_LICENSE_PRIVATE_KEY_JWK
 #   5. wrangler secret put LINGUA_LICENSE_PUBLIC_KEY_JWK
 #   Rotation overlap only: wrangler secret put LINGUA_LICENSE_NEXT_PRIVATE_KEY_JWK

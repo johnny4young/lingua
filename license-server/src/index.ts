@@ -47,7 +47,8 @@ export interface Env {
    */
   RATE_LIMIT: KVNamespace;
   /**
-   * Polar Standard Webhooks signing secret (`whsec_<base64>`). Set via
+   * Polar webhook signing secret (`whsec_...`). Accepts both Polar's original
+   * UTF-8 key and the Standard Webhooks base64-decoded key. Set via
    * `wrangler secret put POLAR_WEBHOOK_SECRET`.
    */
   POLAR_WEBHOOK_SECRET: string;
