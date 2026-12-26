@@ -220,6 +220,157 @@ export function buildDoneScript(runId: string): string {
 `.trim();
 }
 
+/**
+ * Minimal zero-dependency DOM/SVG JSX runtime injected only when transpiled
+ * user code references `__linguaJsx` or `__linguaFragment`. Wrapped in an IIFE
+ * assigning globals on `window` so user code declaring `const render` or
+ * `function render()` never collides with top-level bindings.
+ */
+export function buildJsxRuntimeScript(): string {
+  return `
+(function () {
+  var SVG_NS = 'http://www.w3.org/2000/svg';
+  var SVG_TAGS = {
+    svg: 1, g: 1, path: 1, circle: 1, rect: 1, line: 1, polygon: 1, polyline: 1,
+    ellipse: 1, text: 1, tspan: 1, textPath: 1, defs: 1, linearGradient: 1,
+    radialGradient: 1, stop: 1, use: 1, symbol: 1, clipPath: 1, mask: 1,
+    pattern: 1, marker: 1, filter: 1, image: 1, animate: 1, animateTransform: 1,
+    animateMotion: 1, set: 1, foreignObject: 1
+  };
+  var UNITLESS_CSS_PROPS = {
+    opacity: 1, zIndex: 1, fontWeight: 1, lineHeight: 1, flex: 1, flexGrow: 1,
+    flexShrink: 1, order: 1, scale: 1, zoom: 1, aspectRatio: 1, gridRow: 1,
+    gridColumn: 1, animationIterationCount: 1, fillOpacity: 1, strokeOpacity: 1,
+    strokeWidth: 1, columnCount: 1, orphans: 1, widows: 1
+  };
+  var SVG_KEBAB_ATTRS = {
+    strokeWidth: 1, strokeLinecap: 1, strokeLinejoin: 1, strokeDasharray: 1,
+    strokeDashoffset: 1, strokeMiterlimit: 1, strokeOpacity: 1, fillOpacity: 1,
+    fillRule: 1, clipRule: 1, clipPath: 1, fontFamily: 1, fontSize: 1,
+    fontWeight: 1, fontStyle: 1, textAnchor: 1, dominantBaseline: 1,
+    alignmentBaseline: 1, letterSpacing: 1, wordSpacing: 1, stopColor: 1,
+    stopOpacity: 1, floodColor: 1, floodOpacity: 1, lightingColor: 1,
+    colorInterpolation: 1, colorInterpolationFilters: 1, shapeRendering: 1,
+    imageRendering: 1, textRendering: 1, vectorEffect: 1, pointerEvents: 1,
+    paintOrder: 1, markerStart: 1, markerMid: 1, markerEnd: 1, baselineShift: 1,
+    writingMode: 1
+  };
+  var SKIPPED_PROPS = {
+    key: 1, children: 1, innerHTML: 1, outerHTML: 1, dangerouslySetInnerHTML: 1
+  };
+  var FRAGMENT = Symbol.for('lingua.jsx.fragment');
+
+  function isSvgTag(tag) {
+    return Boolean(SVG_TAGS[tag]) || /^fe[A-Z]/.test(tag);
+  }
+
+  function appendChildValue(parent, child) {
+    if (child == null || typeof child === 'boolean') return;
+    if (Array.isArray(child)) {
+      for (var i = 0; i < child.length; i++) {
+        appendChildValue(parent, child[i]);
+      }
+      return;
+    }
+    if (child instanceof Node) {
+      parent.appendChild(child);
+    } else {
+      parent.appendChild(document.createTextNode(String(child)));
+    }
+  }
+
+  function toKebabCase(name) {
+    return name.replace(/[A-Z]/g, function (match) {
+      return '-' + match.toLowerCase();
+    });
+  }
+
+  window.__linguaFragment = FRAGMENT;
+  window.__linguaJsx = function (type, props) {
+    var children = [];
+    for (var i = 2; i < arguments.length; i++) {
+      children.push(arguments[i]);
+    }
+    if (type === FRAGMENT) {
+      var frag = document.createDocumentFragment();
+      appendChildValue(frag, children);
+      return frag;
+    }
+    if (typeof type === 'function') {
+      var componentProps = Object.assign({}, props);
+      if (children.length === 1) componentProps.children = children[0];
+      else if (children.length > 1) componentProps.children = children;
+      return type(componentProps);
+    }
+    var svg = typeof type === 'string' && isSvgTag(type);
+    var el = svg
+      ? document.createElementNS(SVG_NS, type)
+      : document.createElement(String(type));
+    if (props && typeof props === 'object') {
+      var keys = Object.keys(props);
+      for (var k = 0; k < keys.length; k++) {
+        var key = keys[k];
+        if (SKIPPED_PROPS[key]) continue;
+        var val = props[key];
+        if (key === 'ref') {
+          if (typeof val === 'function') val(el);
+          else if (val && typeof val === 'object' && 'current' in val) val.current = el;
+          continue;
+        }
+        if (val == null || val === false) continue;
+        if (key === 'className') {
+          el.setAttribute('class', String(val));
+          continue;
+        }
+        if (key === 'htmlFor') {
+          el.setAttribute('for', String(val));
+          continue;
+        }
+        if (key === 'style') {
+          if (typeof val === 'string') {
+            el.setAttribute('style', val);
+          } else if (typeof val === 'object') {
+            var styleKeys = Object.keys(val);
+            for (var s = 0; s < styleKeys.length; s++) {
+              var sk = styleKeys[s];
+              var sv = val[sk];
+              if (sv == null) continue;
+              if (sk.slice(0, 2) === '--') {
+                el.style.setProperty(sk, String(sv));
+              } else {
+                el.style[sk] =
+                  typeof sv === 'number' && !UNITLESS_CSS_PROPS[sk] ? sv + 'px' : String(sv);
+              }
+            }
+          }
+          continue;
+        }
+        if (/^on[A-Z]/.test(key) && typeof val === 'function') {
+          var eventName = key === 'onDoubleClick' ? 'dblclick' : key.slice(2).toLowerCase();
+          el.addEventListener(eventName, val);
+          continue;
+        }
+        var attrName = svg && SVG_KEBAB_ATTRS[key] ? toKebabCase(key) : key;
+        if (val === true) {
+          el.setAttribute(attrName, '');
+        } else {
+          el.setAttribute(attrName, String(val));
+        }
+      }
+    }
+    appendChildValue(el, children);
+    return el;
+  };
+  window.render = function (node, target) {
+    if (node == null || typeof node === 'boolean') return;
+    var host = target || document.body;
+    if (!host) return;
+    host.replaceChildren(node instanceof Node ? node : document.createTextNode(String(node)));
+  };
+})();
+`.trim();
+}
+
 export interface PreviewDocumentInput {
   runId: string;
   /** Active tab content; the JS / TS body to execute. */
@@ -232,6 +383,8 @@ export interface PreviewDocumentInput {
    */
   siblingCss?: string;
   siblingHtml?: string;
+  /** Inject the zero-dependency DOM/SVG JSX runtime when transpiled code uses JSX. */
+  includeJsxRuntime?: boolean;
 }
 
 /**
@@ -268,6 +421,9 @@ export function buildPreviewDocument(input: PreviewDocumentInput): string {
     ? `<style>\n${escapedSiblingCss}\n</style>`
     : '';
   const bodySeed = input.siblingHtml ?? '';
+  const jsxRuntimeBlock = input.includeJsxRuntime
+    ? `\n  <script>${buildJsxRuntimeScript()}</script>`
+    : '';
   return `<!DOCTYPE html>
 <html>
 <head>
@@ -275,7 +431,7 @@ export function buildPreviewDocument(input: PreviewDocumentInput): string {
   <meta http-equiv="Content-Security-Policy" content="${IFRAME_CONTENT_SECURITY_POLICY}" />
   <title>Lingua browser preview</title>
   ${cssBlock}
-  <script>${bridgeScript}</script>
+  <script>${bridgeScript}</script>${jsxRuntimeBlock}
 </head>
 <body>
 ${bodySeed}

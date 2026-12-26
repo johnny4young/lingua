@@ -41,7 +41,11 @@
  */
 
 import i18next from 'i18next';
-import { clearSandboxDocument, setSandboxDocument } from '../runtime/sandboxDocument';
+import {
+  clearSandboxDocument,
+  getSandboxDocument,
+  setSandboxDocument,
+} from '../runtime/sandboxDocument';
 import type {
   ConsoleOutput,
   ExecutionContext,
@@ -74,6 +78,7 @@ import {
   runnerTimeoutResult,
   type TranslateFn,
 } from './limits';
+import { transpileBrowserPreviewCode } from './browserPreviewTranspile';
 
 const t: TranslateFn = (key, options) =>
   i18next.t(key, options ?? {}) as string;
@@ -100,19 +105,30 @@ function panelMissingResult(): ExecutionResult {
   };
 }
 
+interface ActiveTabContext {
+  tabName?: string;
+  filePath?: string;
+  siblings: BrowserPreviewSiblingSources | null;
+}
+
 /**
- * Sibling `.css` / `.html` tabs of the running tab, read from the editor
- * store at execute time. A run without a `tabId`, an unknown tab, or a
- * lookup that throws yields no seed; plain execution remains valid.
+ * Active tab metadata and sibling `.css` / `.html` tabs, read once from the
+ * editor store at execute time. A run without a `tabId`, an unknown tab, or a
+ * lookup that throws degrades to a plain run with no seed.
  */
-function siblingSourcesFor(tabId: string | undefined): BrowserPreviewSiblingSources | null {
-  if (!tabId) return null;
+function activeTabContextFor(tabId: string | undefined): ActiveTabContext {
+  if (!tabId) return { siblings: null };
   try {
     const { tabs } = useEditorStore.getState();
     const activeTab = tabs.find(tab => tab.id === tabId);
-    return activeTab ? collectBrowserPreviewSiblingSources(tabs, activeTab) : null;
+    if (!activeTab) return { siblings: null };
+    return {
+      tabName: activeTab.name,
+      filePath: activeTab.filePath,
+      siblings: collectBrowserPreviewSiblingSources(tabs, activeTab),
+    };
   } catch {
-    return null;
+    return { siblings: null };
   }
 }
 
@@ -120,9 +136,10 @@ export class BrowserPreviewRunner implements LanguageRunner {
   id = 'browser-preview';
   name = 'Browser preview';
   language = 'javascript' as const;
-  extensions = ['.js', '.mjs', '.ts'];
+  extensions = ['.js', '.mjs', '.jsx', '.ts', '.tsx'];
 
   private ready = false;
+  private executionOwner: symbol | null = null;
   private currentRunId: string | null = null;
   private cancelInFlight: (() => void) | null = null;
   private pendingMount: AbortController | null = null;
@@ -130,6 +147,33 @@ export class BrowserPreviewRunner implements LanguageRunner {
   // detached BrowserPreviewPanel for the renderer session and would prevent a
   // remounted panel from recovering the last successful preview.
   private lastSuccessfulDocument: { tabId: string; srcdoc: string } | null = null;
+
+  private restoreOrClearPreview(
+    frame: HTMLIFrameElement,
+    documentTabId: string | null,
+    preserve: boolean,
+    clearWhenDisabled = false
+  ): void {
+    if (!preserve && !clearWhenDisabled) return;
+    try {
+      const previous =
+        preserve &&
+        documentTabId !== null &&
+        this.lastSuccessfulDocument?.tabId === documentTabId
+          ? this.lastSuccessfulDocument.srcdoc
+          : null;
+      if (previous) {
+        // Avoid reloading an already-mounted good preview (preserves canvas/input state).
+        if (getSandboxDocument(frame) !== previous) {
+          setSandboxDocument(frame, previous);
+        }
+      } else {
+        clearSandboxDocument(frame);
+      }
+    } catch {
+      /* iframe may be detached; ignore */
+    }
+  }
 
   async init(): Promise<void> {
     this.ready = true;
@@ -168,25 +212,79 @@ export class BrowserPreviewRunner implements LanguageRunner {
     // Stop any previous in-flight run before starting a new one.
     this.stop();
 
+    const owner = Symbol('browser-preview-run');
+    this.executionOwner = owner;
+
     if (!iframe) {
       const pendingMount = new AbortController();
       this.pendingMount = pendingMount;
       iframe = await waitForBrowserPreviewIframe(PANEL_MOUNT_WAIT_MS, pendingMount.signal);
       if (this.pendingMount === pendingMount) this.pendingMount = null;
-      if (pendingMount.signal.aborted) return runnerStoppedResult(t, { stdout, stderr });
-      if (!iframe) return panelMissingResult();
+      if (pendingMount.signal.aborted || this.executionOwner !== owner) {
+        return runnerStoppedResult(t, { stdout, stderr });
+      }
+      if (!iframe) {
+        if (this.executionOwner === owner) this.executionOwner = null;
+        return panelMissingResult();
+      }
     }
-    const previewFrame = iframe;
+
+    const documentTabId = context?.tabId || null;
+    const tabCtx = activeTabContextFor(context?.tabId);
+    const tabNameOrPath = tabCtx.filePath ?? tabCtx.tabName ?? context?.filePath;
+    const prepared = await transpileBrowserPreviewCode(code, {
+      language: context?.language,
+      tabNameOrPath,
+      isCurrent: () => this.executionOwner === owner,
+    });
+
+    if (this.executionOwner !== owner || (!prepared.ok && 'cancelled' in prepared)) {
+      return runnerStoppedResult(t, { stdout, stderr });
+    }
+
+    // Re-read after async transpilation in case the panel detached or remounted.
+    const previewFrame = getActiveBrowserPreviewIframe();
+    if (!previewFrame) {
+      if (this.executionOwner === owner) this.executionOwner = null;
+      return runnerStoppedResult(t, { stdout, stderr });
+    }
+
+    if (!prepared.ok) {
+      this.restoreOrClearPreview(previewFrame, documentTabId, liveRefresh, true);
+      if (this.executionOwner === owner) this.executionOwner = null;
+      const live = appendCappedOutput(
+        { stdout, stderr },
+        caps,
+        {
+          captureOrder: nextCaptureOrder++,
+          isExecutionError: true,
+          type: 'error',
+          args: [prepared.error.message],
+        },
+        true,
+        t
+      );
+      if (live) context?.onConsole?.(live);
+      return {
+        stdout,
+        stderr,
+        result: undefined,
+        executionTime: 0,
+        error: prepared.error,
+        kind: 'error',
+        timeoutPreset,
+        timeoutMs: timeout,
+      };
+    }
 
     const runId = crypto.randomUUID();
     this.currentRunId = runId;
-    const documentTabId = context?.tabId || null;
-    const siblingSources = siblingSourcesFor(context?.tabId);
     const doc = buildPreviewDocument({
       runId,
-      userCode: code,
-      siblingCss: siblingSources?.css,
-      siblingHtml: siblingSources?.html,
+      userCode: prepared.js,
+      siblingCss: tabCtx.siblings?.css,
+      siblingHtml: tabCtx.siblings?.html,
+      includeJsxRuntime: prepared.usesJsx,
     });
 
     return new Promise<ExecutionResult>((resolve) => {
@@ -225,18 +323,7 @@ export class BrowserPreviewRunner implements LanguageRunner {
       };
 
       const restoreLastSuccessfulDocument = (clearWhenDisabled = false) => {
-        const preserve = context?.preserveBrowserPreviewOnFailure === true;
-        if (!preserve && !clearWhenDisabled) return;
-        try {
-          const previous =
-            preserve && documentTabId !== null && this.lastSuccessfulDocument?.tabId === documentTabId
-              ? this.lastSuccessfulDocument.srcdoc
-              : null;
-          if (previous) setSandboxDocument(previewFrame, previous);
-          else clearSandboxDocument(previewFrame);
-        } catch {
-          /* iframe may be detached; ignore */
-        }
+        this.restoreOrClearPreview(previewFrame, documentTabId, liveRefresh, clearWhenDisabled);
       };
 
       const finish = (value: ExecutionResult) => {
@@ -245,6 +332,7 @@ export class BrowserPreviewRunner implements LanguageRunner {
         clearDeadline();
         clearSettlement();
         detachListener();
+        if (this.executionOwner === owner) this.executionOwner = null;
         if (this.currentRunId === runId) this.currentRunId = null;
         if (this.cancelInFlight === cancel) this.cancelInFlight = null;
         resolve(value);
@@ -300,8 +388,8 @@ export class BrowserPreviewRunner implements LanguageRunner {
             const live = appendCappedOutput({ stdout, stderr }, caps, error, true, t);
             executionError = {
               message: message.message,
-              line: message.lineno,
-              column: message.colno,
+              line: prepared.transpiled ? undefined : message.lineno,
+              column: prepared.transpiled ? undefined : message.colno,
               stack: message.stack,
             };
             if (live) context?.onConsole?.(live);
@@ -390,6 +478,7 @@ export class BrowserPreviewRunner implements LanguageRunner {
   }
 
   stop(): void {
+    this.executionOwner = null;
     if (this.pendingMount) {
       const pendingMount = this.pendingMount;
       this.pendingMount = null;

@@ -15,6 +15,7 @@
 
 import {
   createJavaScriptTab,
+  createTypeScriptTab,
   dismissWhatsNew,
   expect,
   gotoApp,
@@ -101,6 +102,75 @@ test.describe('Browser preview runtime ', () => {
     await expect(page.getByTestId('browser-preview-error-recovery')).toBeVisible();
     await expect(preview.locator('body')).not.toContainText('tab-A-visual-secret');
     await page.screenshot({ path: 'output/playwright/preview-cross-tab-error-en.png' });
+  });
+
+  test('TypeScript + multi-line JSX/SVG renders, recovers on invalid live edits, and surfaces classic-script import errors', async ({
+    page,
+  }) => {
+    await seedSession(page, {
+      language: 'en',
+      workflowModeDefaultsByLanguage: { typescript: 'run' },
+    });
+    await gotoApp(page);
+    await dismissWhatsNew(page);
+    await createTypeScriptTab(page);
+    await selectRuntimeMode(page, 'browser-preview');
+
+    const run = page.getByTestId('action-pill-run');
+    const preview = page.frameLocator('[data-testid="browser-preview-iframe"]');
+    const edit = async (source: string) => {
+      await page.locator('.monaco-editor').first().click({ position: { x: 140, y: 42 } });
+      await page.keyboard.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A');
+      await page.keyboard.insertText(source);
+    };
+
+    const tsxDemo = [
+      '// @preview-refresh off',
+      'type Props = { title: string };',
+      'const Badge = ({ title }: Props) => (',
+      '  <section className="card">',
+      '    <h1>{title}</h1>',
+      "    <p>Don't blink</p>",
+      '    <svg width="40" height="20" viewBox="0 0 40 20">',
+      '      <rect x="0" y="0" width="40" height="20" strokeWidth={2} />',
+      '    </svg>',
+      '  </section>',
+      ');',
+      'render(<Badge title="Hello TSX Preview" />);',
+    ].join('\n');
+
+    await edit(tsxDemo);
+    await run.click();
+    await expect(preview.getByText('Hello TSX Preview')).toBeVisible({ timeout: 15_000 });
+    await expect(preview.getByText("Don't blink")).toBeVisible();
+    await expect(preview.locator('svg rect')).toBeVisible();
+
+    // Live refresh edit & error recovery on invalid TS/JSX keeps last good preview
+    await selectWorkflowMode(page, 'scratchpad');
+    await edit(
+      ['// @preview-refresh 300', 'const title: string = "Live TSX Ok";', 'render(<div><h2>{title}</h2></div>);'].join(
+        '\n'
+      )
+    );
+    await expect(preview.getByText('Live TSX Ok')).toBeVisible({ timeout: 15_000 });
+
+    await edit(['// @preview-refresh 300', 'const broken: = <div />;'].join('\n'));
+    await expect(page.getByTestId('browser-preview-error-recovery')).toBeVisible({ timeout: 15_000 });
+    await expect(preview.getByText('Live TSX Ok')).toBeVisible();
+
+    await edit(
+      ['// @preview-refresh 300', 'const recovered: string = "Live TSX Recovered";', 'render(<h2>{recovered}</h2>);'].join(
+        '\n'
+      )
+    );
+    await expect(preview.getByText('Live TSX Recovered')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('browser-preview-error-recovery')).toBeHidden();
+
+    // Classic-script import/export boundary surfaces an error cleanly
+    await selectWorkflowMode(page, 'run');
+    await edit(['// @preview-refresh off', 'import React from "react";', 'render(<div>{React}</div>);'].join('\n'));
+    await run.click();
+    await expect(page.getByTestId('browser-preview-error-recovery')).toBeVisible({ timeout: 15_000 });
   });
 });
 

@@ -6,6 +6,9 @@ The format follows Keep a Changelog and groups changes by release.
 
 ## [Unreleased]
 
+### Added
+- Browser preview now transpiles TypeScript, JSX, and TSX automatically (using desktop type stripping first for non-JSX TypeScript and lazy `esbuild-wasm` fallback while leaving plain JavaScript zero-overhead), injects a zero-dependency DOM and SVG JSX runtime (`render(<App />)` and direct DOM nodes) under the unchanged strict sandbox CSP when JSX is used, and lets multi-line JSX and JSX text apostrophes pass live-refresh gating without ungating incomplete plain JavaScript.
+
 ### Fixed
 - JavaScript and TypeScript notebook cells now show what `console.log` received: an error as its name and message instead of `{}`, `NaN` and `Infinity` instead of `null`, the entries of a `Map` or `Set`, and `undefined`, functions and regular expressions instead of nothing. A line that logs a `BigInt` or an object that contains itself no longer disappears. `console.info`, `console.warn` and `console.table` are kept beside `console.log`, and a logged table renders as a table.
 - SQL secret masking in History, saved queries, `.lingua/sql` exports, `lingua project check` and AI prompts now recognises Spanish credential names (`contraseña`, `contrasena`, `clave`, `clave_api`, `secreto`, `credencial`) and `senha`, masks the literals of an `INSERT … SELECT` or a `WITH name (columns) AS (SELECT …)` by position, every string in a statement that calls `sp_addlogin` and SQL Server's other login procedures, and a dotted password in a pasted connection string such as `Server=db; Password=a.b`. A product code such as `clave_producto`, a keyword in `palabra_clave` and a numeric `clave` stay as written. A linked query whose file an older version did not mask may show as a conflict once.

@@ -41,6 +41,16 @@ export interface AutoRunGateResult {
   reason: AutoRunGateReason;
 }
 
+export interface AutoRunGateOptions {
+  /** Allow JSX syntax in `browser-preview` live refresh without ungating plain JS. */
+  allowJsx?: boolean;
+  /** Tab carries an explicit `.jsx` or `.tsx` extension. */
+  isJsxFile?: boolean;
+}
+
+const JSX_STRIPPED_SYNTAX_RE =
+  /<\/[A-Za-z_$]|\/>|<>|(?:^|[=(,:?![{&\s]|return\s)<[A-Za-z_$][\w$.-]*(?:[\s>]|$)/m;
+
 /**
  * The shape of a `Language` value we care about. Stays string-typed
  * so this module never depends on the renderer's `LANGUAGE_PACKS`
@@ -621,7 +631,8 @@ function hasAutoPairTrap(stripped: string): boolean {
  */
 export function isLikelyComplete(
   language: string,
-  code: string
+  code: string,
+  options?: AutoRunGateOptions
 ): AutoRunGateResult {
   if (code.trim() === '') {
     return { ready: false, reason: 'empty' };
@@ -632,6 +643,15 @@ export function isLikelyComplete(
   }
 
   const scan = scanSource(code);
+  const incompleteResult = (): AutoRunGateResult => {
+    if (
+      options?.allowJsx === true &&
+      (options.isJsxFile === true || JSX_STRIPPED_SYNTAX_RE.test(scan.stripped))
+    ) {
+      return { ready: true, reason: 'ok' };
+    }
+    return { ready: false, reason: 'incomplete' };
+  };
 
   if (
     scan.unbalanced ||
@@ -639,12 +659,12 @@ export function isLikelyComplete(
     scan.openQuote ||
     scan.openBlockComment
   ) {
-    return { ready: false, reason: 'incomplete' };
+    return incompleteResult();
   }
 
   // Auto-pair defense. Walks the comment-stripped buffer once; cheap.
   if (hasAutoPairTrap(scan.stripped)) {
-    return { ready: false, reason: 'incomplete' };
+    return incompleteResult();
   }
 
   const token = lastSignificantToken(scan.stripped);
@@ -655,11 +675,11 @@ export function isLikelyComplete(
   }
 
   if (TRAILING_INCOMPLETE_OPERATORS.has(token)) {
-    return { ready: false, reason: 'incomplete' };
+    return incompleteResult();
   }
 
   if (TRAILING_INCOMPLETE_KEYWORDS.has(token)) {
-    return { ready: false, reason: 'incomplete' };
+    return incompleteResult();
   }
 
   return { ready: true, reason: 'ok' };

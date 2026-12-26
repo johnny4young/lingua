@@ -42,16 +42,18 @@ export function runtimeModeLabelKey(mode: RuntimeMode): string {
 }
 
 /**
- * Whether a mode reaches a runner that transpiles TypeScript through
- * esbuild-wasm.
+ * Whether `CodeEditor` should eagerly warm the esbuild-wasm TypeScript
+ * toolchain on idle for this mode.
  *
- * `worker` runs the TypeScriptRunner and `node` the desktop NodeRunner; both
- * call `loadEsbuild()`. The other three never do — `BrowserPreviewRunner.init`
- * is a no-op, and Deno and Bun execute TypeScript natively, so the raw source
- * crosses IPC untouched. An undefined mode is `worker`, the default.
+ * `worker` (`TypeScriptRunner`) and `node` (`NodeRunner`) warm eagerly on
+ * `init()`. `BrowserPreviewRunner` is shared with plain JS tabs, so its
+ * `init()` intentionally stays a no-op and loads `esbuild-wasm` lazily inside
+ * `execute()` only for TS/JSX/TSX runs. Deno and Bun execute TypeScript
+ * natively, so the raw source crosses IPC untouched. An undefined mode is
+ * `worker`, the default.
  *
- * Callers use this to decide whether warming the toolchain is worth a ~14 MB
- * WebAssembly download that a run in that mode would never touch.
+ * Callers use this to avoid a ~14 MB WebAssembly download on idle for modes
+ * whose `init()` would discard or not need it.
  */
 export function runtimeModeTranspilesTypeScript(mode: RuntimeMode | undefined): boolean {
   return mode === undefined || mode === 'worker' || mode === 'node';

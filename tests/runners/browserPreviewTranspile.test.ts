@@ -1,0 +1,230 @@
+/**
+ * Browser preview TypeScript / JSX transpilation and detection tests.
+ *
+ * @vitest-environment node
+ *
+ * Runs against the real `esbuild-wasm` transformer (node environment is
+ * required because jsdom breaks esbuild's Uint8Array check).
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const esbuildPromise = (async () => {
+  const esbuild = await import('esbuild-wasm');
+  await esbuild.initialize({}).catch(() => {});
+  return esbuild;
+})();
+
+const loadEsbuildMock = vi.fn(async () => esbuildPromise);
+
+vi.mock('../../src/renderer/runners/esbuildLoader', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/renderer/runners/esbuildLoader')>();
+  return {
+    ...actual,
+    loadEsbuild: (...args: Parameters<typeof actual.loadEsbuild>) => loadEsbuildMock(...args),
+  };
+});
+
+import { transpileBrowserPreviewCode } from '../../src/renderer/runners/browserPreviewTranspile';
+
+function stubDesktopStrip(strip: (code: string) => Promise<string | null>): void {
+  vi.stubGlobal('window', { lingua: { typescript: { strip } } });
+}
+
+describe('transpileBrowserPreviewCode', () => {
+  beforeEach(() => {
+    loadEsbuildMock.mockReset();
+    loadEsbuildMock.mockImplementation(async () => esbuildPromise);
+    vi.unstubAllGlobals();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('strips TypeScript types via real esbuild-wasm without injecting the JSX runtime', async () => {
+    const result = await transpileBrowserPreviewCode(
+      'const label: string = "ok";\ndocument.body.textContent = label;',
+      { language: 'typescript', tabNameOrPath: 'demo.ts' }
+    );
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.transpiled).toBe(true);
+    expect(result.usesJsx).toBe(false);
+    expect(result.js).not.toContain(': string');
+    expect(result.js).toContain('document.body.textContent = label');
+    expect(loadEsbuildMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('lowers TSX and .jsx files to __linguaJsx / __linguaFragment calls', async () => {
+    const tsxCode =
+      'const App = ({ name }: { name: string }) => <div className="box"><h1>{name}</h1></div>;\nrender(<App name="Lingua" />);';
+    const tsxResult = await transpileBrowserPreviewCode(tsxCode, {
+      language: 'typescript',
+      tabNameOrPath: 'App.tsx',
+    });
+
+    expect(tsxResult.ok).toBe(true);
+    if (!tsxResult.ok) return;
+    expect(tsxResult.transpiled).toBe(true);
+    expect(tsxResult.usesJsx).toBe(true);
+    expect(tsxResult.js).toContain('__linguaJsx');
+    expect(tsxResult.js).not.toContain(': { name: string }');
+
+    const jsxCode = 'render(<><span>Hello</span></>);';
+    const jsxResult = await transpileBrowserPreviewCode(jsxCode, {
+      language: 'javascript',
+      tabNameOrPath: 'Card.jsx',
+    });
+
+    expect(jsxResult.ok).toBe(true);
+    if (!jsxResult.ok) return;
+    expect(jsxResult.transpiled).toBe(true);
+    expect(jsxResult.usesJsx).toBe(true);
+    expect(jsxResult.js).toContain('__linguaFragment');
+  });
+
+  it('runs plain JavaScript verbatim without loading esbuild-wasm, even with <, HTML templates, URLs, or broken JS', async () => {
+    const samples = [
+      'const ok = a < b && c > d;',
+      'document.body.innerHTML = `<h1>${title}</h1>`;',
+      'const url = "http://example.com";',
+      'for (let i = 0; i < n; i++) { const = 1; }',
+      'const re = /<div[^>]*>/g;',
+    ];
+
+    for (const sample of samples) {
+      const result = await transpileBrowserPreviewCode(sample, {
+        language: 'javascript',
+        tabNameOrPath: 'scratch.js',
+      });
+      expect(result).toEqual({
+        ok: true,
+        js: sample,
+        usesJsx: false,
+        transpiled: false,
+      });
+    }
+
+    expect(loadEsbuildMock).not.toHaveBeenCalled();
+  });
+
+  it('detects JSX inside an untitled or .js tab via acorn parse fallback and transpiles with jsx loader', async () => {
+    const trickySamples = [
+      "render(<p>Don't panic</p>);",
+      'const count = 1;\nrender(<Button onClick={() => count > 0} />);',
+    ];
+
+    for (const sample of trickySamples) {
+      const result = await transpileBrowserPreviewCode(sample, {
+        language: 'javascript',
+        tabNameOrPath: 'scratch.js',
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) continue;
+      expect(result.transpiled).toBe(true);
+      expect(result.usesJsx).toBe(true);
+      expect(result.js).toContain('__linguaJsx');
+    }
+
+    expect(loadEsbuildMock).toHaveBeenCalledTimes(trickySamples.length);
+  });
+
+  it('uses desktop window.lingua.typescript.strip for non-JSX TypeScript without loading esbuild-wasm', async () => {
+    const strip = vi.fn(async () => 'const x         = 1;');
+    stubDesktopStrip(strip);
+
+    const result = await transpileBrowserPreviewCode('const x: number = 1;', {
+      language: 'typescript',
+      tabNameOrPath: 'fast.ts',
+    });
+
+    expect(strip).toHaveBeenCalledTimes(1);
+    expect(loadEsbuildMock).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      ok: true,
+      js: 'const x         = 1;',
+      usesJsx: false,
+      transpiled: true,
+    });
+  });
+
+  it('cancels without loading esbuild-wasm when desktop strip returns null for a superseded run', async () => {
+    const strip = vi.fn(async () => null);
+    stubDesktopStrip(strip);
+
+    const result = await transpileBrowserPreviewCode('enum Mode { Fast }', {
+      language: 'typescript',
+      tabNameOrPath: 'enum.ts',
+      isCurrent: () => false,
+    });
+
+    expect(strip).toHaveBeenCalledTimes(1);
+    expect(loadEsbuildMock).not.toHaveBeenCalled();
+    expect(result).toEqual({ ok: false, cancelled: true });
+  });
+
+  it('falls back to esbuild-wasm when desktop strip returns null for TSX or enums while still current', async () => {
+    const strip = vi.fn(async () => null);
+    stubDesktopStrip(strip);
+
+    const result = await transpileBrowserPreviewCode('render(<div>ok</div>);', {
+      language: 'typescript',
+      tabNameOrPath: 'index.ts',
+      isCurrent: () => true,
+    });
+
+    expect(strip).toHaveBeenCalledTimes(1);
+    expect(loadEsbuildMock).toHaveBeenCalledTimes(1);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.usesJsx).toBe(true);
+    expect(result.transpiled).toBe(true);
+  });
+
+  it('falls back to verbatim JS if loadEsbuild fails on a plain .js tab, but errors for TS or .jsx tabs', async () => {
+    loadEsbuildMock.mockRejectedValue(new Error('offline wasm fetch'));
+
+    const jsFallback = await transpileBrowserPreviewCode('render(<div />);', {
+      language: 'javascript',
+      tabNameOrPath: 'scratch.js',
+    });
+    expect(jsFallback).toEqual({
+      ok: true,
+      js: 'render(<div />);',
+      usesJsx: false,
+      transpiled: false,
+    });
+
+    const tsError = await transpileBrowserPreviewCode('const x: number = 1;', {
+      language: 'typescript',
+      tabNameOrPath: 'index.ts',
+    });
+    expect(tsError.ok).toBe(false);
+    if (tsError.ok || 'cancelled' in tsError) return;
+    expect(tsError.error.message).toMatch(/TypeScript transpilation error:.*offline wasm fetch/);
+
+    const jsxError = await transpileBrowserPreviewCode('render(<div />);', {
+      language: 'javascript',
+      tabNameOrPath: 'App.jsx',
+    });
+    expect(jsxError.ok).toBe(false);
+    if (jsxError.ok || 'cancelled' in jsxError) return;
+    expect(jsxError.error.message).toMatch(/JSX transpilation error:.*offline wasm fetch/);
+  });
+
+  it('reports structured 1-based line and column on real esbuild syntax errors', async () => {
+    const badTs = 'const a: number = 1;\nconst b: string = ;\n';
+    const result = await transpileBrowserPreviewCode(badTs, {
+      language: 'typescript',
+      tabNameOrPath: 'broken.ts',
+    });
+
+    expect(result.ok).toBe(false);
+    if (result.ok || 'cancelled' in result) return;
+    expect(result.error.message).toMatch(/^TypeScript transpilation error:/);
+    expect(result.error.line).toBe(2);
+    expect(result.error.column).toBeGreaterThanOrEqual(1);
+  });
+});

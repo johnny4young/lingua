@@ -358,3 +358,74 @@ describe('isLikelyComplete — false-positive defenses', () => {
     });
   });
 });
+
+describe('isLikelyComplete — browser-preview JSX opt-in', () => {
+  it('allows multi-line JSX and apostrophes in JSX text when allowJsx is true', () => {
+    const multilineJsx = '<div>\n  <span>Hi</span>\n</div>';
+    expect(isLikelyComplete('typescript', multilineJsx, { allowJsx: true })).toEqual({
+      ready: true,
+      reason: 'ok',
+    });
+
+    const apostropheJsx = "render(<p>Don't panic</p>)";
+    expect(isLikelyComplete('javascript', apostropheJsx, { allowJsx: true })).toEqual({
+      ready: true,
+      reason: 'ok',
+    });
+
+    const fragmentJsx = 'render(<><span>Hi</span></>)';
+    expect(isLikelyComplete('typescript', fragmentJsx, { allowJsx: true })).toEqual({
+      ready: true,
+      reason: 'ok',
+    });
+
+    const jsxFileOpen = 'const App = () => <div';
+    expect(
+      isLikelyComplete('javascript', jsxFileOpen, { allowJsx: true, isJsxFile: true })
+    ).toEqual({
+      ready: true,
+      reason: 'ok',
+    });
+  });
+
+  it('keeps plain JS with HTML inside strings, templates, or comments gated even when allowJsx is true', () => {
+    expect(
+      isLikelyComplete('javascript', "const s = '<h1>x</h1>'; foo(", { allowJsx: true })
+    ).toEqual({
+      ready: false,
+      reason: 'incomplete',
+    });
+
+    expect(
+      isLikelyComplete('javascript', 'el.innerHTML = `<h1>x</h1>`; foo(', { allowJsx: true })
+    ).toEqual({
+      ready: false,
+      reason: 'incomplete',
+    });
+
+    expect(
+      isLikelyComplete('javascript', '// <div>\nconst x =', { allowJsx: true })
+    ).toEqual({
+      ready: false,
+      reason: 'incomplete',
+    });
+
+    expect(isLikelyComplete('javascript', '   \n\t ', { allowJsx: true })).toEqual({
+      ready: false,
+      reason: 'empty',
+    });
+  });
+
+  it('keeps default behavior unchanged when allowJsx is omitted or false', () => {
+    expect(isLikelyComplete('javascript', "render(<p>Don't</p>)")).toEqual({
+      ready: false,
+      reason: 'incomplete',
+    });
+    expect(
+      isLikelyComplete('javascript', "render(<p>Don't</p>)", { allowJsx: false })
+    ).toEqual({
+      ready: false,
+      reason: 'incomplete',
+    });
+  });
+});

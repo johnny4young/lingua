@@ -2,9 +2,10 @@
  * Which runtime modes actually reach an esbuild-backed transpile.
  *
  * `CodeEditor` warms the TypeScript toolchain on idle, and that warm is worth a
- * ~14 MB WebAssembly download only for modes that will use it. Browser Preview,
- * Deno and Bun never do: `BrowserPreviewRunner.init` is a no-op and
- * `AltJsRunner` executes TypeScript natively, sending the raw source across IPC.
+ * ~14 MB WebAssembly download only for modes whose `init()` uses it eagerly.
+ * `BrowserPreviewRunner.init` intentionally stays a no-op (shared with plain JS
+ * tabs; it loads esbuild lazily on TS/JSX runs) and `AltJsRunner` (Deno / Bun)
+ * executes TypeScript natively, sending the raw source across IPC.
  *
  * Getting this wrong is silent — the warm still "works", it just downloads a
  * toolchain the run discards — so the mapping is pinned here.
@@ -23,7 +24,7 @@ describe('runtimeModeTranspilesTypeScript', () => {
     expect(runtimeModeTranspilesTypeScript('node')).toBe(true);
   });
 
-  it('excludes the modes whose runners never call loadEsbuild', () => {
+  it('excludes modes whose init() does not warm esbuild eagerly', () => {
     expect(runtimeModeTranspilesTypeScript('browser-preview')).toBe(false);
     expect(runtimeModeTranspilesTypeScript('deno')).toBe(false);
     expect(runtimeModeTranspilesTypeScript('bun')).toBe(false);
