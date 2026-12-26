@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import i18next from 'i18next';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initI18n } from '@/i18n';
 import { DebuggerDrawerHost } from '@/components/Debugger/DebuggerDrawerHost';
 
@@ -11,6 +11,10 @@ vi.mock('@/components/Debugger/debuggerDrawerLoader', () => ({
 beforeEach(async () => {
   initI18n('en');
   await i18next.changeLanguage('en');
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe('debugger drawer host', () => {

@@ -18,9 +18,8 @@ function lineCount(rel: string): number {
   return readFileSync(resolve(ROOT, rel), 'utf8').split('\n').length;
 }
 
-// The guard tightened App.tsx from the re-based 560 to the audit's original
-// <500 target. PR #77 extracted the version-notice lifecycle at 441 lines,
-// so keep 40 lines of headroom without allowing the root shell to regrow.
+// Keep 40 lines of headroom after extracting the version-notice lifecycle
+// without allowing the root shell to regrow.
 const APP_MAX_LINES = 460;
 const APP_LAYOUT_MAX_LINES = 920;
 

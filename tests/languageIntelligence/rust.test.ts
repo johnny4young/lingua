@@ -23,7 +23,7 @@ interface FakeTransportSetup {
 
 function setupTransport(): FakeTransportSetup {
   let notificationListener:
-    | ((notification: { method: string; params?: unknown }) => void)
+    | ((notification: { jsonrpc: '2.0'; method: string; params?: unknown }) => void)
     | null = null;
   const requests: Array<{ method: string; params: unknown }> = [];
   const notifications: Array<{ method: string; params: unknown }> = [];

@@ -170,14 +170,18 @@ describe('cell menu and filters', () => {
   it('copies a value and a row as INSERT', async () => {
     const user = userEvent.setup();
     const writeText = vi.spyOn(navigator.clipboard, 'writeText');
-    render(<SqlResultPreview response={response(rows.slice(0, 3))} isExecuting={false} rowDisplayLimit={1_000} />);
-    const cell = screen.getAllByTestId('sql-result-preview-row')[1]!.querySelector('td[data-column="city"]')!;
-    fireEvent.contextMenu(cell);
-    await user.click(screen.getByTestId('sql-cell-menu-copy-value'));
-    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith('Cali'));
-    fireEvent.contextMenu(cell);
-    await user.click(screen.getByTestId('sql-cell-menu-copy-insert'));
-    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(expect.stringMatching(/^INSERT INTO "result"/)));
+    try {
+      render(<SqlResultPreview response={response(rows.slice(0, 3))} isExecuting={false} rowDisplayLimit={1_000} />);
+      const cell = screen.getAllByTestId('sql-result-preview-row')[1]!.querySelector('td[data-column="city"]')!;
+      fireEvent.contextMenu(cell);
+      await user.click(screen.getByTestId('sql-cell-menu-copy-value'));
+      await waitFor(() => expect(writeText).toHaveBeenLastCalledWith('Cali'));
+      fireEvent.contextMenu(cell);
+      await user.click(screen.getByTestId('sql-cell-menu-copy-insert'));
+      await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(expect.stringMatching(/^INSERT INTO "result"/)));
+    } finally {
+      writeText.mockRestore();
+    }
   });
 });
 
