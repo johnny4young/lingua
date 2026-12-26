@@ -430,6 +430,87 @@ headers {
     expect(braceInTripleQuote.requests[0]?.headers).toEqual([
       { name: 'X-Payload', value: '{\n  "a": 1\n}', enabled: true },
     ]);
+
+    const braceInBodyFormTripleQuote = preview(`post {
+  url: https://api.example.com/form
+  body: form
+}
+
+body:form {
+  payload: '''
+{
+  "a": 1
+}
+  '''
+}
+`);
+    expect(braceInBodyFormTripleQuote.requests[0]?.body).toEqual({
+      kind: 'form',
+      content: `payload=${encodeURIComponent('{\n  "a": 1\n}')}`,
+    });
+  });
+
+  it('parses multi-definition unindented body:graphql without rolling back on query {', () => {
+    const fragmentThenQuery = preview(`post {
+  url: https://api.example.com/graphql
+  body: graphql
+}
+
+body:graphql {
+fragment UserFields on User {
+  id
+}
+
+query {
+  viewer {
+    ...UserFields
+  }
+}
+}
+`);
+    expect(JSON.parse(fragmentThenQuery.requests[0]?.body?.content ?? '{}')).toEqual({
+      query:
+        'fragment UserFields on User {\n  id\n}\n\nquery {\n  viewer {\n    ...UserFields\n  }\n}',
+    });
+
+    const namedThenAnonymousQuery = preview(`post {
+  url: https://api.example.com/graphql
+  body: graphql
+}
+
+body:graphql {
+query A {
+  ping
+}
+
+query {
+  pong
+}
+}
+`);
+    expect(JSON.parse(namedThenAnonymousQuery.requests[0]?.body?.content ?? '{}')).toEqual({
+      query: 'query A {\n  ping\n}\n\nquery {\n  pong\n}',
+    });
+  });
+
+  it('closes body:json at its own brace when multiple braces are unclosed before docs', () => {
+    const brokenJsonBeforeDocs = preview(`post {
+  url: https://api.example.com/items
+  body: json
+}
+
+body:json {
+  {"a": {"b": 1
+}
+
+docs {
+  example } and }
+}
+`);
+    expect(brokenJsonBeforeDocs.requests[0]?.body).toEqual({
+      kind: 'json',
+      content: '{"a": {"b": 1',
+    });
   });
 
   it('strips @contentType suffixes in linear time on space-heavy lines', () => {
@@ -483,6 +564,20 @@ http: # request
 `);
     expect(commentedYaml.title).toBe('Commented YAML');
     expect(commentedYaml.requests[0]?.url).toBe('https://api.example.com/yaml-comment');
+
+    const flowMappingFirst = `settings: {}
+info:
+  name: Flow first
+  type: http
+http:
+  method: GET
+  url: https://api.example.com/users
+`;
+    expect(brunoImporterAdapter.detect(flowMappingFirst)).toBe(true);
+    const flowPreview = preview(flowMappingFirst);
+    expect(flowPreview.title).toBe('Flow first');
+    expect(flowPreview.requests[0]?.method).toBe('GET');
+    expect(flowPreview.requests[0]?.url).toBe('https://api.example.com/users');
   });
 
   it('warns bruno-settings-dropped when a .bru settings block uses a prototype key', () => {
@@ -537,6 +632,43 @@ http:
     expect(dirOutcome.ok).toBe(true);
     if (!dirOutcome.ok) return;
     expect(dirOutcome.preview.requests).toHaveLength(2);
+
+    const cyclicRuntimeScripts = preview(`info:
+  name: Cyclic scripts
+  type: http
+http:
+  method: GET
+  url: https://api.example.com/scripts
+runtime:
+  scripts: &loop
+    self: *loop
+`);
+    expect(cyclicRuntimeScripts.warnings).toContain('bruno-script-dropped');
+
+    const cyclicRuntimeAssertions = preview(`info:
+  name: Cyclic assertions
+  type: http
+http:
+  method: GET
+  url: https://api.example.com/assertions
+runtime:
+  assertions: &loop
+    - *loop
+`);
+    expect(cyclicRuntimeAssertions.warnings).toContain('bruno-script-dropped');
+
+    const sharedEmptyAlias = preview(`info:
+  name: Shared empty alias
+  type: http
+http:
+  method: GET
+  url: https://api.example.com/empty-alias
+runtime:
+  scripts:
+    pre: &empty {}
+    post: *empty
+`);
+    expect(sharedEmptyAlias.warnings).not.toContain('bruno-script-dropped');
   });
 
   it('rejects an unterminated triple-quote value as malformed', () => {
@@ -989,7 +1121,8 @@ describe('previewBrunoDirectory', () => {
       },
       {
         relativePath: 'users/folder.bru',
-        content: 'meta {\n  name: Users\n}\nvars:pre-request {\n  url: https://api.example.com/u\n}\n',
+        content:
+          'meta {\n  name: Users\n}\nvars:pre-request {\n  url: https://api.example.com/u\n}\n',
       },
       { relativePath: 'users/list.bru', content: GET_BRU },
     ]);

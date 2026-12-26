@@ -54,7 +54,8 @@ const YAML_HTTP_HEADER_RE = /^http[ \t]*:(?:[ \t]*(?:#.*)?)?$/im;
 const YAML_GRAPHQL_HEADER_RE = /^graphql[ \t]*:(?:[ \t]*(?:#.*)?)?$/im;
 const YAML_REQUEST_SECTION_RE = /^(?:http|graphql)[ \t]*:(?:[ \t]*(?:#.*)?)?$/im;
 const YAML_CANDIDATE_SECTION_RE = /^(?:http|graphql|grpc|websocket)[ \t]*:(?:[ \t]*(?:#.*)?)?$/im;
-const BLOCK_HEADER_LINE_RE = /^([ \t]*)([a-zA-Z][a-zA-Z0-9_:-]*)[ \t]*\{(.*)$/;
+const BLOCK_HEADER_LINE_RE = /^([ \t]*)([a-zA-Z][a-zA-Z0-9_-]*(?::[a-zA-Z0-9_-]+)*)[ \t]*\{(.*)$/;
+const BRU_BLOCK_HEADER_START_RE = /^[a-zA-Z][a-zA-Z0-9_-]*(?::[a-zA-Z0-9_-]+)*[ \t]*\{/;
 
 function normalizeSource(source: string): string {
   const withoutBom = source.startsWith('\uFEFF') ? source.slice(1) : source;
@@ -65,7 +66,7 @@ function startsWithBruBlock(normalized: string): boolean {
   for (const line of normalized.split('\n')) {
     const trimmed = line.trim();
     if (trimmed.length === 0 || trimmed.startsWith('#')) continue;
-    return /^[a-zA-Z][a-zA-Z0-9_:-]*[ \t]*\{/.test(trimmed);
+    return BRU_BLOCK_HEADER_START_RE.test(trimmed);
   }
   return false;
 }
@@ -112,6 +113,7 @@ function isDictionaryBlock(header: string): boolean {
     lower.startsWith('params:') ||
     lower.startsWith('vars:') ||
     lower.startsWith('auth:') ||
+    lower === 'body:form' ||
     lower === 'body:form-urlencoded' ||
     lower === 'body:multipart-form' ||
     lower === 'body:formurlencoded' ||
@@ -139,6 +141,12 @@ function isKnownBrunoBlockHeader(header: string): boolean {
     lower === 'tests' ||
     lower.startsWith('script')
   );
+}
+
+function isOuterBrunoBlockHeader(header: string, isGraphqlBody: boolean): boolean {
+  const lower = header.toLowerCase();
+  if (isGraphqlBody && lower === 'query') return false;
+  return isKnownBrunoBlockHeader(lower);
 }
 
 function isBlockCloseLine(line: string, indent: string): boolean {
@@ -277,14 +285,13 @@ function extractBlocks(normalized: string): BruBlock[] | null {
           }
         }
       } else if (braceTracked) {
-        if (
-          fallbackClose !== null &&
-          braceState.depth === 0 &&
-          !braceState.inBlockString &&
-          candidate.startsWith(indent)
-        ) {
+        if (fallbackClose !== null && !braceState.inBlockString && candidate.startsWith(indent)) {
           const nextHeader = BLOCK_HEADER_LINE_RE.exec(candidate);
-          if (nextHeader && nextHeader[1] === indent && isKnownBrunoBlockHeader(nextHeader[2] ?? '')) {
+          if (
+            nextHeader &&
+            nextHeader[1] === indent &&
+            isOuterBrunoBlockHeader(nextHeader[2] ?? '', isGraphqlBody)
+          ) {
             innerLines.length = fallbackClose.innerLen;
             i = fallbackClose.lineIdx + 1;
             closed = true;
@@ -297,9 +304,7 @@ function extractBlocks(normalized: string): BruBlock[] | null {
             i += 1;
             break;
           }
-          if (fallbackClose === null) {
-            fallbackClose = { lineIdx: i, innerLen: innerLines.length };
-          }
+          fallbackClose = { lineIdx: i, innerLen: innerLines.length };
         }
         advanceBraceDepth(candidate, braceState, isGraphqlBody);
       } else if (isBlockCloseLine(candidate, indent)) {
@@ -321,7 +326,9 @@ function extractBlocks(normalized: string): BruBlock[] | null {
       closed = true;
     }
     if (!closed) return null;
-    const allIndented = innerLines.every((line) => line.trim().length === 0 || line.startsWith('  '));
+    const allIndented = innerLines.every(
+      (line) => line.trim().length === 0 || line.startsWith('  ')
+    );
     const bodyLines = allIndented
       ? innerLines.map((line) => (line.startsWith('  ') ? line.slice(2) : ''))
       : innerLines;
@@ -831,11 +838,22 @@ function stringValue(value: unknown): string {
   return '';
 }
 
-function hasMeaningfulValue(value: unknown): boolean {
+function hasMeaningfulValue(
+  value: unknown,
+  seen: WeakMap<object, 'visiting' | 'empty'> = new WeakMap()
+): boolean {
   if (value === null || value === undefined || value === '') return false;
-  if (Array.isArray(value)) return value.some(hasMeaningfulValue);
-  if (isRecord(value)) return Object.values(value).some(hasMeaningfulValue);
-  return true;
+  if (typeof value !== 'object') return true;
+  const status = seen.get(value);
+  if (status === 'visiting') return true;
+  if (status === 'empty') return false;
+  seen.set(value, 'visiting');
+  const children = Array.isArray(value) ? value : Object.values(value as Record<string, unknown>);
+  for (const child of children) {
+    if (hasMeaningfulValue(child, seen)) return true;
+  }
+  seen.set(value, 'empty');
+  return false;
 }
 
 function mapOpenCollectionHeaders(value: unknown): HttpRequestHeader[] {
