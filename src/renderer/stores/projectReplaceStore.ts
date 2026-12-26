@@ -112,6 +112,7 @@ interface ProjectReplaceState {
     failed: number;
     replaced: number;
     fileChangedPaths?: string[];
+    fileLockedPaths?: string[];
     tooManyMatchesPaths?: string[];
   }>;
   clear: () => void;
@@ -346,6 +347,7 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
       let failedCount = 0;
       let totalReplaced = 0;
       const fileChangedPaths: string[] = [];
+      const fileLockedPaths: string[] = [];
       const tooManyMatchesPaths: string[] = [];
 
       for (let i = 0; i < eligible.length; i += 1) {
@@ -361,6 +363,8 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
           failedCount += 1;
           if (result.reason === 'file-changed') {
             fileChangedPaths.push(entry.relativePath);
+          } else if (result.reason === 'file-locked') {
+            fileLockedPaths.push(entry.relativePath);
           } else if (result.reason === 'too-many-matches') {
             tooManyMatchesPaths.push(entry.relativePath);
           }
@@ -384,6 +388,7 @@ export const useProjectReplaceStore = create<ProjectReplaceState>(
         failed: failedCount,
         replaced: totalReplaced,
         ...(fileChangedPaths.length > 0 ? { fileChangedPaths } : {}),
+        ...(fileLockedPaths.length > 0 ? { fileLockedPaths } : {}),
         ...(tooManyMatchesPaths.length > 0 ? { tooManyMatchesPaths } : {}),
       };
     },

@@ -17,6 +17,7 @@ import {
 import { asRelativePath, asRootId } from '../../shared/fs/brandedIds';
 import { readTextAndDiskHash } from '../utils/fileDiskRead';
 import { isRecipeRunnableLanguage } from '../../shared/recipeLanguages';
+import type { RetryableRenameCode } from '../../shared/documentWrite';
 import { notifyBlockedFamily } from '../utils/blockedPath';
 import { useSaveConflictStore } from './saveConflictStore';
 
@@ -86,6 +87,19 @@ function basename(filePath: string): string {
  */
 /** The bridge declined the write without an error worth showing. */
 export class FileWriteRejectedError extends Error {}
+
+/** Target file remained locked by another process across every rename retry. */
+export class FileLockedError extends Error {
+  readonly code: RetryableRenameCode;
+  readonly fileName: string;
+
+  constructor(code: RetryableRenameCode, fileName: string) {
+    super(code);
+    this.name = 'FileLockedError';
+    this.code = code;
+    this.fileName = fileName;
+  }
+}
 
 export async function persistTab(
   tab: FileTab,
@@ -270,6 +284,9 @@ export async function persistTab(
       // Ownership of any newly minted Save As root transferred to saveConflictStore.
       mintedRootId = null;
       return null;
+    }
+    if (result.status === 'locked') {
+      throw new FileLockedError(result.code, name);
     }
     committedHash = result.hash;
   } catch (error) {

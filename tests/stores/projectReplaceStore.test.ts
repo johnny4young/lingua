@@ -279,4 +279,27 @@ describe('projectReplaceStore', () => {
     expect(state.status).toBe('ready');
     expect(state.results).toEqual([]);
   });
+
+  it('collects fileLockedPaths when applyReplaceInFile returns file-locked', async () => {
+    mockReplaceInFiles.mockResolvedValue([
+      previewResult('a.ts', 1),
+      previewResult('b.ts', 1),
+    ]);
+    mockApplyReplaceInFile
+      .mockResolvedValueOnce({ ok: false, replaced: 0, reason: 'file-locked' })
+      .mockResolvedValueOnce({ ok: true, replaced: 1 });
+
+    useProjectReplaceStore.getState().setQuery('oldName');
+    useProjectReplaceStore.getState().setReplacement('newName');
+    await useProjectReplaceStore.getState().preview('root');
+
+    const summary = await useProjectReplaceStore.getState().applyToAll();
+    expect(summary).toEqual({
+      ok: 1,
+      failed: 1,
+      replaced: 1,
+      fileLockedPaths: ['a.ts'],
+    });
+    expect(useProjectReplaceStore.getState().results.map((r) => r.relativePath)).toEqual(['a.ts']);
+  });
 });

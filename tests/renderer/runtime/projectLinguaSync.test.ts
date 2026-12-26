@@ -2035,4 +2035,19 @@ describe('.lingua/ files that others write', () => {
     expect(await exportAll()).toEqual(CONFLICT);
     expect(files.get(path)).toBe(file(after));
   });
+
+  it('pushes projectLingua.syncLocked and aborts export when writeDocument returns locked', async () => {
+    const { exportAll } = surfaces.http;
+    createMemoryFs({});
+    useWorkspaceToolStore.setState({
+      requests: [
+        makeHttpRequest('h1', 'Users', 'https://api.example.com/users'),
+      ],
+    });
+    fs.writeDocument.mockResolvedValueOnce({ status: 'locked', code: 'EPERM' });
+
+    const outcome = await exportAll();
+    expect(outcome).toEqual({ ok: false, count: 0, reason: 'error' });
+    expect(notices.error).toHaveBeenCalledWith('projectLingua.syncLocked');
+  });
 });

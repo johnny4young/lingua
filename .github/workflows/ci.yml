@@ -751,6 +751,8 @@ jobs:
         run: >-
           pnpm exec vitest run
           tests/ipc/permissions.test.ts
+          tests/main/renameWithRetry.test.ts
+          tests/main/documentWriteAtomic.test.ts
           tests/main/gitSecurity.test.ts
           tests/main/projectTests.test.ts
           tests/main/nativeRunLifecycle.test.ts

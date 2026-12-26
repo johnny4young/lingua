@@ -257,6 +257,7 @@ interface FsReplaceResult {
 type FsApplyReplaceReason =
   | 'no-matches'
   | 'file-changed'
+  | 'file-locked'
   | 'too-many-matches'
   | 'read-error'
   | 'write-error'

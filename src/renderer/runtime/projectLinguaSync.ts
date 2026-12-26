@@ -311,6 +311,15 @@ async function exportToProjectLingua<Doc extends { name: string }>(
         conflicts.set(name, saved.actualHash);
         continue;
       }
+      if (saved.status === 'locked') {
+        pushErrorNotice('projectLingua.syncLocked');
+        return {
+          ok: false,
+          count: exported,
+          ...(conflicts.size > 0 ? { conflictCount: conflicts.size } : {}),
+          reason: 'error',
+        };
+      }
       surface.updateLink(item.id, {
         projectSourcePath: path,
         projectSourceRoot: active.projectKey,

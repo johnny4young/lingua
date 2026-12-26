@@ -1,16 +1,19 @@
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import {
+  access,
   chmod,
+  constants,
   readFile,
   readdir,
-  rename as renameFs,
   stat as statAsync,
   unlink,
   writeFile,
 } from 'node:fs/promises';
 import { validatedHandle } from '../typedHandle';
 import { asRelativePath, type RootId } from '../../../shared/fs/brandedIds';
+import { withDocumentWriteLock } from '../../../shared/documentWrite';
+import { renameWithRetry, type RenameWithRetryOptions } from '../../renameWithRetry';
 import { fsArgs } from './fsArgs';
 import {
   coercePositiveLimit,
@@ -37,8 +40,14 @@ import { MAX_PROJECT_REPLACE_MATCHES } from '../../../shared/projectReplaceLimit
  * the pure `fsShared` helpers and capability-resolved paths. The
  * `Fs*` option/result shapes are ambient globals from `src/types.d.ts`.
  */
-export function registerSearchReplaceHandlers(): void {
+export function registerSearchReplaceHandlers(testOptions?: {
+  renameOptions?: Pick<RenameWithRetryOptions<never>, 'renameFn' | 'sleepFn' | 'delaysMs'>;
+  writeFileFn?: typeof writeFile;
+  readFileFn?: (file: string) => Promise<string>;
+}): void {
   const activeSearches = new Map<number, AbortController>();
+  const readUtf8 = testOptions?.readFileFn ?? ((file: string) => readFile(file, 'utf8'));
+  const writeFileImpl = testOptions?.writeFileFn ?? writeFile;
 
   function buildSearchRegex(
     query: string,
@@ -416,19 +425,27 @@ export function registerSearchReplaceHandlers(): void {
 
       let content: string;
       try {
-        content = await readFile(absolutePath, 'utf8');
-      } catch {
-        return { ok: false, replaced: 0, reason: 'read-error' };
+        content = await readUtf8(absolutePath);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException)?.code;
+        return {
+          ok: false,
+          replaced: 0,
+          reason: code === 'EBUSY' ? 'file-locked' : 'read-error',
+        };
       }
       if (content.slice(0, 1024).includes(NUL)) {
         return { ok: false, replaced: 0, reason: 'binary' };
       }
-      if (typeof safeOptions.expectedHash === 'string') {
-        const currentHash = createHash('sha256').update(content).digest('hex');
-        if (currentHash !== safeOptions.expectedHash) {
-          return { ok: false, replaced: 0, reason: 'file-changed' };
-        }
+      const contentHash = createHash('sha256').update(content).digest('hex');
+      if (
+        typeof safeOptions.expectedHash === 'string' &&
+        contentHash !== safeOptions.expectedHash
+      ) {
+        return { ok: false, replaced: 0, reason: 'file-changed' };
       }
+      const baselineHash =
+        typeof safeOptions.expectedHash === 'string' ? safeOptions.expectedHash : contentHash;
 
       let replaced = 0;
       let next: string;
@@ -489,68 +506,75 @@ export function registerSearchReplaceHandlers(): void {
         return { ok: false, replaced: 0, reason: 'no-matches' };
       }
 
-      // Atomic write: tmpfile in same directory + rename. Same-FS
-      // rename is POSIX-atomic; Windows AV can lock the target, so
-      // retry up to 3 times with exponential backoff.
+      // Atomic write: stage to sibling tmpfile and commit via shared retryable rename.
       const dir = path.dirname(absolutePath);
       const base = path.basename(absolutePath);
       const tmpPath = path.join(
         dir,
         `.${base}.tmp-${randomUUID().slice(0, 8)}`
       );
-      try {
-        // The rename swaps in the temp file's inode; chmod undoes the umask.
-        const mode = info.mode & 0o777;
-        await writeFile(tmpPath, next, { encoding: 'utf8', mode });
-        await chmod(tmpPath, mode).catch(() => {});
-      } catch {
+      const mode = info.mode & 0o777;
+      return withDocumentWriteLock(absolutePath, async (): Promise<FsApplyReplaceResult> => {
         try {
-          await unlink(tmpPath);
-        } catch {
-          /* best-effort */
-        }
-        return { ok: false, replaced: 0, reason: 'write-error' };
-      }
-
-      // Re-verify expectedHash immediately before rename so edits made while
-      // the regex worker ran cannot be silently overwritten.
-      if (typeof safeOptions.expectedHash === 'string') {
-        try {
-          const latest = await readFile(absolutePath, 'utf8');
-          const latestHash = createHash('sha256').update(latest).digest('hex');
-          if (latestHash !== safeOptions.expectedHash) {
-            await unlink(tmpPath).catch(() => {});
-            return { ok: false, replaced: 0, reason: 'file-changed' };
-          }
-        } catch {
-          await unlink(tmpPath).catch(() => {});
-          return { ok: false, replaced: 0, reason: 'file-changed' };
-        }
-      }
-
-      const renameWithRetry = async (): Promise<boolean> => {
-        for (let attempt = 0; attempt < 3; attempt += 1) {
           try {
-            await renameFs(tmpPath, absolutePath);
-            return true;
+            // The rename swaps in the temp file's inode; chmod undoes the umask.
+            await writeFileImpl(tmpPath, next, { encoding: 'utf8', flag: 'wx', mode });
+            await chmod(tmpPath, mode).catch(() => {});
           } catch {
-            await new Promise((r) =>
-              setTimeout(r, [10, 100, 1000][attempt] ?? 1000)
-            );
+            return { ok: false, replaced: 0, reason: 'write-error' };
           }
+
+          const result = await renameWithRetry<'file-changed' | 'write-error'>(
+            tmpPath,
+            absolutePath,
+            {
+              ...testOptions?.renameOptions,
+              beforeAttempt: async () => {
+                const { absolutePath: resolved } = await resolveOrThrow(
+                  rootId,
+                  relativePath,
+                  'write'
+                );
+                if (resolved !== absolutePath) {
+                  throw new Error('Replace destination changed.');
+                }
+                let latest: string;
+                try {
+                  latest = await readUtf8(absolutePath);
+                } catch (error) {
+                  const code = (error as NodeJS.ErrnoException)?.code;
+                  if (code === 'ENOENT') return { abort: 'file-changed' as const };
+                  if (code === 'EBUSY') {
+                    return { retry: error as NodeJS.ErrnoException & { code: 'EBUSY' } };
+                  }
+                  return { abort: 'write-error' as const };
+                }
+                if (createHash('sha256').update(latest).digest('hex') !== baselineHash) {
+                  return { abort: 'file-changed' as const };
+                }
+              },
+            }
+          );
+
+          if (!result.ok) {
+            if (result.aborted) return { ok: false, replaced: 0, reason: result.value };
+            if (result.locked) {
+              if (result.code === 'EPERM' || result.code === 'EACCES') {
+                try {
+                  await access(absolutePath, constants.W_OK);
+                } catch {
+                  return { ok: false, replaced: 0, reason: 'write-error' };
+                }
+              }
+              return { ok: false, replaced: 0, reason: 'file-locked' };
+            }
+            return { ok: false, replaced: 0, reason: 'write-error' };
+          }
+          return { ok: true, replaced };
+        } finally {
+          await unlink(tmpPath).catch(() => {});
         }
-        return false;
-      };
-      const renamed = await renameWithRetry();
-      if (!renamed) {
-        try {
-          await unlink(tmpPath);
-        } catch {
-          /* best-effort */
-        }
-        return { ok: false, replaced: 0, reason: 'write-error' };
-      }
-      return { ok: true, replaced };
+      });
     }
   );
 }

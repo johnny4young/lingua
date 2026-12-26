@@ -74,6 +74,49 @@ describe('notebook conflict notice', () => {
     notebookConflictActions('tab', false)[0]!.onClick();
     await vi.waitFor(() => expect(saveTabById).toHaveBeenCalledWith('tab', true));
   });
+
+  it('pushes an error-tone locked notice and revokes Save As root when notebook writeDocument returns locked', async () => {
+    const writeDocument = vi.fn().mockResolvedValue({ status: 'locked', code: 'EBUSY' });
+    const revokeRoot = vi.fn().mockResolvedValue(undefined);
+    const saveDialog = vi.fn().mockResolvedValue({
+      canceled: false,
+      rootId: 'root-nb-locked',
+      rootPath: '/notebooks',
+      fileRelativePath: 'locked.linguanb',
+    });
+    Object.defineProperty(window, 'lingua', {
+      configurable: true,
+      value: {
+        platform: 'darwin',
+        fs: {
+          read,
+          writeDocument,
+          revokeRoot,
+          saveDialog,
+          stat: vi.fn().mockRejectedValue(new Error('ENOENT')),
+        },
+      },
+    });
+
+    const { persistNotebookDocument } = await import(
+      '../../src/renderer/stores/notebookDocumentWrite'
+    );
+    const tab = seedTab({
+      kind: 'notebook',
+      name: 'notes.linguanb',
+      rootId: undefined,
+      relativePath: undefined,
+      isDirty: true,
+    });
+
+    const saved = await persistNotebookDocument(tab, true, () => true, '{"version":1,"cells":[]}');
+    expect(saved).toBeNull();
+    expect(revokeRoot).toHaveBeenCalledWith('root-nb-locked');
+    expect(useUIStore.getState().statusNotice).toMatchObject({
+      tone: 'error',
+      messageKey: 'notebook.document.locked',
+    });
+  });
 });
 
 describe('reloadTabFromDisk', () => {

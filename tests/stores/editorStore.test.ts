@@ -676,6 +676,34 @@ describe('editorStore', () => {
       expect(useUIStore.getState().statusNotice?.detail).toBeUndefined();
     });
 
+    it('surfaces editor.save.locked with the resolved target filename, keeps tab dirty, and revokes Save As root on locked status', async () => {
+      (window.lingua.fs.saveDialog as ReturnType<typeof vi.fn>).mockResolvedValue({
+        canceled: false,
+        rootId: 'root-save-locked',
+        rootPath: '/saved',
+        fileRelativePath: 'chosen-target.py',
+      });
+      (window.lingua.fs.writeDocument as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+        status: 'locked',
+        code: 'EPERM',
+      });
+
+      const tab = createDefaultTab('python');
+      useEditorStore.getState().addTab(tab);
+      useEditorStore.getState().updateContent(tab.id, 'print("locked")');
+
+      await expect(useEditorStore.getState().saveTabById(tab.id, true)).resolves.toBe(false);
+
+      expect(window.lingua.fs.revokeRoot).toHaveBeenCalledWith('root-save-locked');
+      expect(useEditorStore.getState().tabs[0].isDirty).toBe(true);
+      expect(useUIStore.getState().statusNotice).toMatchObject({
+        tone: 'error',
+        messageKey: 'editor.save.locked',
+        values: { name: 'chosen-target.py' },
+      });
+      expect(useUIStore.getState().statusNotice?.detail).toBeUndefined();
+    });
+
     it('revokes a picker-minted Save As capability when formatting throws before write', async () => {
       const { useSettingsStore } = await import('@/stores/settingsStore');
       useSettingsStore.setState({ formatOnSave: true });
