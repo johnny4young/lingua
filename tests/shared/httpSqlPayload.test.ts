@@ -78,6 +78,11 @@ describe('httpSqlPayload', () => {
     if (decimalRow.ok) {
       expect(text(decimalRow.bytes)).toBe('[{"ratio":1.0}]');
     }
+
+    expect(extractHttpSqlPayload(makeResponse({ body: big }))).toEqual({
+      ok: false,
+      reason: 'unsupported',
+    });
   });
 
   it('unwraps collection envelopes such as { items: [...] } and { data: [...] }', () => {

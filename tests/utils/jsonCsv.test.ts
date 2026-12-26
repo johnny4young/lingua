@@ -7,7 +7,7 @@
  * metadata.
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   JSON_CSV_MAX_BYTES,
   convertCsvToJson,
@@ -99,6 +99,18 @@ describe('convertJsonToCsv', () => {
       rowCount: 1,
       columnCount: 3,
     });
+
+    const jsonAny = JSON as unknown as { rawJSON?: unknown };
+    const spy = vi.spyOn(jsonAny, 'rawJSON', 'get').mockReturnValue(undefined);
+    try {
+      const fallback = convertJsonToCsv('[{"huge":1e400}]', {
+        delimiter: ',',
+        includeHeader: true,
+      });
+      expect(fallback).toMatchObject({ ok: true, output: 'huge\n' });
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('rejects a non-array top-level JSON value', () => {
