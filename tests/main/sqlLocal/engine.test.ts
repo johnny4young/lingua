@@ -347,17 +347,41 @@ describe('native Local SQL engine', () => {
     // Out-of-line (>12 bytes) columns invoke getStringData; inline (<=12 bytes) and NULL columns stay on the fast path.
     expect(readColumns).toEqual([0, 1, 4]);
 
-    // A multibyte UTF-8 character split at MAX_RESULT_PREVIEW_BYTES must not leave a trailing replacement char.
+    // Truncation drops incomplete trailing UTF-8 sequences without stripping genuine U+FFFD codepoints.
     const splitRes = await ok<SqlLocalStreamOpened>({
       type: 'stream',
       owner,
       connectionId,
-      sql: "SELECT 'a' || repeat('é', 200000) AS splitUtf8",
+      sql: [
+        "SELECT 'a' || repeat('é', 200000) AS splitUtf8",
+        "repeat('a', 262143) || 'é' AS split2Byte",
+        "repeat('a', 262143) || '😀' || 'z' AS splitEmoji",
+        "repeat('a', 262140) || '😀' || 'z' AS exactEmoji",
+        "repeat('a', 262141) || chr(65533) || 'tail' AS genuineFffd",
+        "repeat('a', 262140) || chr(65533) || 'é' AS fffdBeforeSplit",
+      ].join(', '),
     });
-    const splitBatch = await ok<Array<{ splitUtf8: string }>>({ type: 'next', owner, streamId: splitRes.streamId });
-    expect(splitBatch[0]!.splitUtf8.endsWith('\uFFFD')).toBe(false);
-    expect(Buffer.byteLength(splitBatch[0]!.splitUtf8, 'utf8')).toBeLessThanOrEqual(MAX_RESULT_PREVIEW_BYTES);
-    expect(splitBatch[0]!.splitUtf8.startsWith('aéé')).toBe(true);
+    const splitBatch = await ok<
+      Array<{
+        splitUtf8: string;
+        split2Byte: string;
+        splitEmoji: string;
+        exactEmoji: string;
+        genuineFffd: string;
+        fffdBeforeSplit: string;
+      }>
+    >({ type: 'next', owner, streamId: splitRes.streamId });
+    const splitRow = splitBatch[0]!;
+    expect(splitRow.splitUtf8.endsWith('\uFFFD')).toBe(false);
+    expect(Buffer.byteLength(splitRow.splitUtf8, 'utf8')).toBeLessThanOrEqual(
+      MAX_RESULT_PREVIEW_BYTES
+    );
+    expect(splitRow.splitUtf8.startsWith('aéé')).toBe(true);
+    expect(splitRow.split2Byte).toBe('a'.repeat(262143));
+    expect(splitRow.splitEmoji).toBe('a'.repeat(262143));
+    expect(splitRow.exactEmoji).toBe(`${'a'.repeat(262140)}😀`);
+    expect(splitRow.genuineFffd).toBe(`${'a'.repeat(262141)}\uFFFD`);
+    expect(splitRow.fffdBeforeSplit).toBe(`${'a'.repeat(262140)}\uFFFD`);
   });
 
   it('cuts a huge cell even without the string reader', async () => {
@@ -369,13 +393,40 @@ describe('native Local SQL engine', () => {
       type: 'stream',
       owner,
       connectionId,
-      sql: "SELECT repeat('é', 400000) AS big, repeat('ab', 400000)::BLOB AS bin, NULL::BLOB AS nb",
+      sql: [
+        "SELECT repeat('é', 400000) AS big",
+        "repeat('ab', 400000)::BLOB AS bin",
+        'NULL::BLOB AS nb',
+        "repeat('a', 262143) || '😀' || 'z' AS splitEmoji",
+        "repeat('a', 262140) || '😀' || 'z' AS exactEmoji",
+        "repeat('a', 262141) || chr(65533) || 'tail' AS genuineFffd",
+      ].join(', '),
     });
-    const batch = await ok<Array<{ big: string; bin: string; nb: string | null }>>({ type: 'next', owner, streamId: opened.streamId });
-    expect(batch[0]!.big).toHaveLength(MAX_RESULT_PREVIEW_BYTES);
-    expect(batch[0]!.bin.length).toBeLessThanOrEqual(MAX_RESULT_PREVIEW_BYTES);
-    expect(Buffer.from(batch[0]!.bin, 'base64').toString('latin1')).toMatch(/^(ab)+a?$/);
-    expect(batch[0]!.nb).toBeNull();
+    const batch = await ok<
+      Array<{
+        big: string;
+        bin: string;
+        nb: string | null;
+        splitEmoji: string;
+        exactEmoji: string;
+        genuineFffd: string;
+      }>
+    >({ type: 'next', owner, streamId: opened.streamId });
+    const row = batch[0]!;
+    const hasLoneSurrogate = (s: string) =>
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s);
+    expect(Buffer.byteLength(row.big, 'utf8')).toBe(MAX_RESULT_PREVIEW_BYTES);
+    expect(row.big).toBe('é'.repeat(MAX_RESULT_PREVIEW_BYTES / 2));
+    expect(row.bin.length).toBeLessThanOrEqual(MAX_RESULT_PREVIEW_BYTES);
+    expect(Buffer.from(row.bin, 'base64').toString('latin1')).toMatch(/^(ab)+a?$/);
+    expect(row.nb).toBeNull();
+    expect(row.splitEmoji).toBe('a'.repeat(262143));
+    expect(hasLoneSurrogate(row.splitEmoji)).toBe(false);
+    expect(Buffer.byteLength(row.splitEmoji, 'utf8')).toBeLessThanOrEqual(MAX_RESULT_PREVIEW_BYTES);
+    expect(row.exactEmoji).toBe(`${'a'.repeat(262140)}😀`);
+    expect(hasLoneSurrogate(row.exactEmoji)).toBe(false);
+    expect(Buffer.byteLength(row.exactEmoji, 'utf8')).toBe(MAX_RESULT_PREVIEW_BYTES);
+    expect(row.genuineFffd).toBe(`${'a'.repeat(262141)}\uFFFD`);
   });
 
   it('falls back to getStringData when vector layout lacks dataView/validity and prefers getItemBytes on blob fallback', () => {

@@ -6,6 +6,7 @@ import { createHost, minimalEnvironment } from '@electron-stagewright/host-super
 import { utilityProcessTransport } from '@electron-stagewright/host-supervisor/utility';
 import { reviveSqlHostError } from './sqlHost/hostError';
 import { SQL_LOCAL_OPERATIONS, SQL_LOCAL_STREAMS, type SqlLocalOps } from './sqlLocal/protocol';
+import { isDesktopSmokeEnabled } from '../shared/desktopSmoke';
 
 /** Only what the runtime needs; HOME points at Lingua's own folder so DuckDB's ~/.duckdb defaults never reach the user's. */
 export function sqlLocalEnvironment(env: NodeJS.ProcessEnv, home: string): Record<string, string> {
@@ -23,7 +24,7 @@ export function createSqlLocalHost() {
     transport: utilityProcessTransport({
       entry: path.join(__dirname, 'sqlLocal.js'),
       serviceName: 'Lingua local SQL',
-      stdio: process.env.LINGUA_DESKTOP_SMOKE === '1' ? 'inherit' : 'ignore',
+      stdio: isDesktopSmokeEnabled() ? 'inherit' : 'ignore',
       env: sqlLocalEnvironment(process.env, path.join(app.getPath('userData'), 'sql-local', 'home')),
       fork: (entry, args, options) => utilityProcess.fork(entry, args, options),
     }),

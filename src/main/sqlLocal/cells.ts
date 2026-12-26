@@ -348,13 +348,58 @@ function boundedBytes(
   };
 }
 
-/** Cuts a decoded prefix at a whole character; a multibyte one split at the cap decodes as U+FFFD. */
-const textOf = (bytes: Uint8Array, cut: boolean) => {
-  const value = decoder.decode(bytes);
-  return cut ? value.replace(/\uFFFD+$/u, '') : value;
-};
+/** Drops an incomplete trailing 1-3 byte UTF-8 sequence when a raw byte slice cut mid-codepoint. */
+function trimIncompleteUtf8Tail(bytes: Uint8Array): Uint8Array {
+  const end = bytes.length;
+  if (end === 0) return bytes;
+  let i = end - 1;
+  while (i > 0 && end - i < 4 && (bytes[i]! & 0xc0) === 0x80) i -= 1;
+  const lead = bytes[i]!;
+  if (lead < 0x80) return bytes;
+  const expected =
+    lead >= 0xc2 && lead <= 0xdf
+      ? 2
+      : lead >= 0xe0 && lead <= 0xef
+        ? 3
+        : lead >= 0xf0 && lead <= 0xf4
+          ? 4
+          : 0;
+  return expected > 0 && end - i < expected ? bytes.subarray(0, i) : bytes;
+}
 
-const cutText = (value: string) => (value.length > CELL_BYTES ? value.slice(0, CELL_BYTES) : value);
+const textOf = (bytes: Uint8Array, cut: boolean) =>
+  decoder.decode(cut ? trimIncompleteUtf8Tail(bytes) : bytes);
+
+/** Caps a fallback JS string to CELL_BYTES UTF-8 bytes on a whole-codepoint boundary (matching `textOf`). */
+function cutText(value: string): string {
+  if (value.length * 3 <= CELL_BYTES) return value;
+  let bytes = 0;
+  let i = 0;
+  while (i < value.length) {
+    const code = value.charCodeAt(i);
+    let step = 1;
+    let width: number;
+    if (code < 0x80) {
+      width = 1;
+    } else if (code < 0x800) {
+      width = 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        step = 2;
+        width = 4;
+      } else {
+        width = 3;
+      }
+    } else {
+      width = 3;
+    }
+    if (bytes + width > CELL_BYTES) return value.slice(0, i);
+    bytes += width;
+    i += step;
+  }
+  return value;
+}
 
 /**
  * Converts a chunk one row at a time, in column order so a repeated name keeps

@@ -6,6 +6,7 @@ import { createHost, minimalEnvironment } from '@electron-stagewright/host-super
 import { utilityProcessTransport } from '@electron-stagewright/host-supervisor/utility';
 import { reviveSqlHostError } from './sqlHost/hostError';
 import { SQL_HOST_OPERATIONS, type SqlHostOps } from './sqlHost/protocol';
+import { isDesktopSmokeEnabled } from '../shared/desktopSmoke';
 
 const SQL_HOST_ALLOWED_ENV_KEYS = [
   'HOME',
@@ -41,7 +42,7 @@ export const sqlHost = createHost<SqlHostOps>({
   transport: utilityProcessTransport({
     entry: path.join(__dirname, 'sqlHost.js'),
     serviceName: 'Lingua SQL host',
-    stdio: 'ignore',
+    stdio: isDesktopSmokeEnabled() ? 'inherit' : 'ignore',
     env: hostEnvironment(process.env),
     fork: (entry, args, options) => utilityProcess.fork(entry, args, options),
   }),

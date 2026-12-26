@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DESKTOP_SMOKE_FLAG } from '../../../src/shared/desktopSmoke';
 import { withoutFolder } from '../../../src/main/sqlLocal/messages';
 import { createSqlLocalService, nativeSqlEngineAvailable, type SqlLocalServiceDeps } from '../../../src/main/sqlLocal/service';
 import { SqlHostError } from '../../../src/main/sqlHostClient';
@@ -319,28 +320,50 @@ describe('Local SQL process environment', () => {
     expect(env).toEqual({ PATH: '/bin', TZ: 'UTC', HOME: '/data/sql-local/home', USERPROFILE: '/data/sql-local/home' });
   });
 
-  it('inherits utility-process stdio only when desktop smoke mode is enabled', async () => {
+  it('inherits utility-process stdio only when desktop smoke mode is enabled via env or argv flag', async () => {
     const { utilityProcess } = await import('electron');
     const forkMock = vi.mocked(utilityProcess.fork);
-    const prev = process.env.LINGUA_DESKTOP_SMOKE;
+    const prevEnv = process.env.LINGUA_DESKTOP_SMOKE;
+    const prevArgv = process.argv;
     const stopLaunch = () => {
       throw new Error('stop launch');
     };
     try {
       delete process.env.LINGUA_DESKTOP_SMOKE;
+      process.argv = ['electron', 'main.js'];
       forkMock.mockReset().mockImplementation(stopLaunch);
       const normalHost = createSqlLocalHost();
       await normalHost.call('dispose', []).catch(() => undefined);
-      expect(forkMock).toHaveBeenCalledWith(expect.any(String), expect.any(Array), expect.objectContaining({ stdio: 'ignore' }));
+      expect(forkMock).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.any(Array),
+        expect.objectContaining({ stdio: 'ignore' })
+      );
 
       process.env.LINGUA_DESKTOP_SMOKE = '1';
       forkMock.mockReset().mockImplementation(stopLaunch);
-      const smokeHost = createSqlLocalHost();
-      await smokeHost.call('dispose', []).catch(() => undefined);
-      expect(forkMock).toHaveBeenCalledWith(expect.any(String), expect.any(Array), expect.objectContaining({ stdio: 'inherit' }));
+      const smokeEnvHost = createSqlLocalHost();
+      await smokeEnvHost.call('dispose', []).catch(() => undefined);
+      expect(forkMock).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.any(Array),
+        expect.objectContaining({ stdio: 'inherit' })
+      );
+
+      delete process.env.LINGUA_DESKTOP_SMOKE;
+      process.argv = ['electron', 'main.js', DESKTOP_SMOKE_FLAG];
+      forkMock.mockReset().mockImplementation(stopLaunch);
+      const smokeFlagHost = createSqlLocalHost();
+      await smokeFlagHost.call('dispose', []).catch(() => undefined);
+      expect(forkMock).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.any(Array),
+        expect.objectContaining({ stdio: 'inherit' })
+      );
     } finally {
-      if (prev === undefined) delete process.env.LINGUA_DESKTOP_SMOKE;
-      else process.env.LINGUA_DESKTOP_SMOKE = prev;
+      if (prevEnv === undefined) delete process.env.LINGUA_DESKTOP_SMOKE;
+      else process.env.LINGUA_DESKTOP_SMOKE = prevEnv;
+      process.argv = prevArgv;
     }
   });
 });
