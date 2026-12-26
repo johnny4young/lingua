@@ -349,5 +349,31 @@ describe('instrumentForDebugger ', () => {
       expect(result.nonPromotedLines).not.toContain(13);
       expect(result.instrumentedLines).toContain(13);
     });
+
+    it('reports nonPromotedLines for multi-line expression-body synchronous arrows', () => {
+      const singleExpr = 'const isExpired = (u) =>\n  u.expired;\nusers.filter(isExpired);\n';
+      expect(instrumentForDebugger(singleExpr).nonPromotedLines).toEqual([2]);
+
+      const multiExpr = 'const isExpired = (u) =>\n  u.active &&\n  u.expired;\nusers.filter(isExpired);\n';
+      expect(instrumentForDebugger(multiExpr).nonPromotedLines).toEqual([2, 3]);
+    });
+
+    it('does not fuse keywords with helper identifiers on spacing-free return or parenthesized direct calls', () => {
+      const source = 'function f() { return{ a: 1 }; }\nconst t = typeof(f)();\n';
+      const result = instrumentForDebugger(source);
+      expect(result.code).toContain('return __lingua_dbg_box({ a: 1 })');
+      expect(result.code).toContain('typeof __lingua_dbg_unbox(');
+    });
+
+    it('demotes Annex B.3.5 catch var, sloppy arguments.callee, and ASTs exceeding MAX_NESTING', () => {
+      const catchVar = instrumentForDebugger('try { throw 1; } catch (f) { var f = () => { return 42; }; f(); }');
+      expect(catchVar.code).not.toContain('async (');
+
+      const argsCallee = instrumentForDebugger('function f(n) { if (n <= 1) return 1; return n * arguments.callee(n - 1); }\nf(3);');
+      expect(argsCallee.code).not.toContain('async function f');
+
+      const deepAst = instrumentForDebugger(`function f(x) { return x > 1; }\nconst v = [1, 2, 3].filter(f).length${' + 0'.repeat(410)};`);
+      expect(deepAst.code).not.toContain('async function f');
+    });
   });
 });

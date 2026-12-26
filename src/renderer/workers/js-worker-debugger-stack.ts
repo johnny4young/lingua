@@ -31,22 +31,21 @@ export function holdJsWorkerPause(session: JsWorkerDebuggerSession, pause: () =>
   return run;
 }
 
+const { create: createNullProto, freeze } = Object;
+// Null-prototype WeakMap tokens keep boxed returns non-thenable even under Object.prototype.then pollution.
+const debugBoxes = new WeakMap<object, unknown>();
+
 function pushJsWorkerDebugFrame(session: JsWorkerDebuggerSession, functionName: string, line: number): object {
   const caller = session.active;
   const calls = (caller.calls ??= new Map());
   const callIndex = (calls.get(functionName) ?? 0) + 1;
   calls.set(functionName, callIndex);
   const frame: JsWorkerDebuggerFrame = { functionName, declarationLine: line, line, callIndex, parent: caller };
-  const token = Object.freeze({});
+  const token = freeze(createNullProto(null) as object);
   session.frames.set(token, frame);
   session.active = frame;
   return token;
 }
-
-// Non-thenable wrapper tag so promoted sync functions return Promises without implicit awaiting.
-const DEBUG_BOX_TAG = Symbol('lingua-dbg-box');
-const isDebugBox = (boxed: unknown): boxed is { [DEBUG_BOX_TAG]: true; value: unknown } =>
-  typeof boxed === 'object' && boxed !== null && DEBUG_BOX_TAG in boxed;
 
 /** The helpers the debug instrumentation calls besides the yield: enter, leave, reach, resume, and return boxing. */
 export function createJsWorkerDebugHelpers(session: JsWorkerDebuggerSession) {
@@ -71,7 +70,7 @@ export function createJsWorkerDebugHelpers(session: JsWorkerDebuggerSession) {
       if (session.enabled) session.active = jsWorkerDebugFrame(session, token);
       return value;
     },
-    box: <T>(value: T) => ({ [DEBUG_BOX_TAG]: true as const, value }),
-    unbox: (boxed: unknown) => (isDebugBox(boxed) ? boxed.value : undefined),
+    box: (value: unknown) => { const token = createNullProto(null) as object; debugBoxes.set(token, value); return token; },
+    unbox: (boxed: unknown) => (typeof boxed === 'object' && boxed !== null ? debugBoxes.get(boxed) : undefined),
   };
 }

@@ -319,9 +319,10 @@ describe('debuggerStore ', () => {
   it('keeps skippedSyncBreakpoints transient, survives detachSession, merges live session nonPromotedLines, and survives disable/re-enable', () => {
     const store = useDebuggerStore.getState();
     store.toggleBreakpoint('tab-1', 2);
-    store.toggleBreakpoint('tab-1', 4);
     store.setSkippedSyncBreakpoints('tab-1', [2]);
     store.attachSession({ runtime: 'js', tabId: 'tab-1', attachedAt: 1, nonPromotedLines: [2, 4] });
+    // Breakpoint added mid-session on a non-promoted sync line appears live and survives detach.
+    store.toggleBreakpoint('tab-1', 4);
 
     expect(skippedSyncBreakpointsForTab(useDebuggerStore.getState(), 'tab-1')).toEqual([2, 4]);
 
@@ -330,18 +331,26 @@ describe('debuggerStore ', () => {
     expect(raw).toBeTruthy();
     expect(JSON.parse(raw!).state.skippedSyncBreakpoints).toBeUndefined();
 
-    // Detaching clears the live session but preserves the skipped lines from the completed run.
+    // Detaching clears the live session but persists both run-start and mid-session skipped lines.
     store.detachSession();
-    expect(skippedSyncBreakpointsForTab(useDebuggerStore.getState(), 'tab-1')).toEqual([2]);
+    expect(skippedSyncBreakpointsForTab(useDebuggerStore.getState(), 'tab-1')).toEqual([2, 4]);
 
     // Disabling hides the notice; re-enabling restores it without re-running.
     store.setBreakpointEnabled('tab-1', 2, false);
-    expect(skippedSyncBreakpointsForTab(useDebuggerStore.getState(), 'tab-1')).toEqual([]);
+    expect(skippedSyncBreakpointsForTab(useDebuggerStore.getState(), 'tab-1')).toEqual([4]);
     store.setBreakpointEnabled('tab-1', 2, true);
-    expect(skippedSyncBreakpointsForTab(useDebuggerStore.getState(), 'tab-1')).toEqual([2]);
+    expect(skippedSyncBreakpointsForTab(useDebuggerStore.getState(), 'tab-1')).toEqual([2, 4]);
+
+    // Clearing all breakpoints on a tab drops its skipped lines without touching other tabs.
+    store.toggleBreakpoint('tab-2', 3);
+    store.setSkippedSyncBreakpoints('tab-2', [3]);
+    store.clearAllBreakpoints('tab-1');
+    store.toggleBreakpoint('tab-1', 2);
+    expect(skippedSyncBreakpointsForTab(useDebuggerStore.getState(), 'tab-1')).toEqual([]);
+    expect(skippedSyncBreakpointsForTab(useDebuggerStore.getState(), 'tab-2')).toEqual([3]);
 
     // Clearing at the start of a new Debug run removes the stale notice.
-    store.setSkippedSyncBreakpoints('tab-1', []);
-    expect(skippedSyncBreakpointsForTab(useDebuggerStore.getState(), 'tab-1')).toEqual([]);
+    store.setSkippedSyncBreakpoints('tab-2', []);
+    expect(skippedSyncBreakpointsForTab(useDebuggerStore.getState(), 'tab-2')).toEqual([]);
   });
 });

@@ -502,7 +502,7 @@ export const useDebuggerStore = create<DebuggerState>()(
 
       clearAllBreakpoints: (tabId) => {
         if (!tabId) {
-          set({ breakpoints: {}, breakpointOrder: [] });
+          set({ breakpoints: {}, breakpointOrder: [], skippedSyncBreakpoints: {} });
           return;
         }
         set((state) => {
@@ -515,10 +515,14 @@ export const useDebuggerStore = create<DebuggerState>()(
             }
             next[key] = bp;
           }
-          if (!changed) return state;
+          const hadSkipped = tabId in state.skippedSyncBreakpoints;
+          if (!changed && !hadSkipped) return state;
+          const nextSkipped = hadSkipped ? { ...state.skippedSyncBreakpoints } : state.skippedSyncBreakpoints;
+          if (hadSkipped) delete nextSkipped[tabId];
           return {
             breakpoints: next,
             breakpointOrder: state.breakpointOrder.filter((key) => key in next),
+            skippedSyncBreakpoints: nextSkipped,
           };
         });
       },
@@ -554,7 +558,31 @@ export const useDebuggerStore = create<DebuggerState>()(
       },
 
       detachSession: () => {
-        set({ session: null, ...EMPTY_SESSION_STATE });
+        set((state) => {
+          const session = state.session;
+          if (!session?.nonPromotedLines?.length) {
+            return { session: null, ...EMPTY_SESSION_STATE };
+          }
+          const nonPromotedSet = new Set(session.nonPromotedLines.filter(isPositiveLine));
+          const persisted = new Set<number>(state.skippedSyncBreakpoints[session.tabId] ?? []);
+          for (const bp of Object.values(state.breakpoints)) {
+            if (bp.tabId === session.tabId && nonPromotedSet.has(bp.line)) {
+              persisted.add(bp.line);
+            }
+          }
+          const normalized = [...persisted].sort((a, b) => a - b);
+          const nextSkipped = { ...state.skippedSyncBreakpoints };
+          if (normalized.length > 0) {
+            nextSkipped[session.tabId] = normalized;
+          } else {
+            delete nextSkipped[session.tabId];
+          }
+          return {
+            session: null,
+            ...EMPTY_SESSION_STATE,
+            skippedSyncBreakpoints: nextSkipped,
+          };
+        });
       },
 
       setSkippedSyncBreakpoints: (tabId, lines) => {

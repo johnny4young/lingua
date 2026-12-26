@@ -4,7 +4,7 @@ import '../../i18n/debuggerCatalog';
 import { expressionErrorText } from './expressionErrorText';
 import { comparablePreviousPause, skippedSyncBreakpointsForTab, useDebuggerStore } from '../../stores/debuggerStore';
 import { dispatchDebuggerControl } from '../../runtime/debuggerControlBridge';
-import { languageSupportsDebugger } from '../../utils/languageMeta';
+import { languageSupportsBreakpointModes, languageSupportsDebugger } from '../../utils/languageMeta';
 import { type LocalChange, localsChanges, orderedLocals } from '../../utils/debuggerLocals';
 import { pausedFunctionName, stackRows } from '../../utils/debuggerStack';
 import type { Language } from '../../types/language';
@@ -31,6 +31,7 @@ export interface DebuggerDrawerProps {
 export function DebuggerDrawer({ activeTabId, activeLanguage, compactDock = false }: DebuggerDrawerProps) {
   const { t } = useTranslation();
   const supportsDebugger = languageSupportsDebugger(activeLanguage);
+  const supportsBreakpointModes = languageSupportsBreakpointModes(activeLanguage);
   const session = useDebuggerStore((state) => state.session);
   const pausedFrame = useDebuggerStore((state) => state.pausedFrame);
   const allBreakpoints = useDebuggerStore((state) => state.breakpoints);
@@ -57,8 +58,11 @@ export function DebuggerDrawer({ activeTabId, activeLanguage, compactDock = fals
     [locals, previousLocals]
   );
   const skippedSyncLines = useMemo(
-    () => skippedSyncBreakpointsForTab({ breakpoints: allBreakpoints, session, skippedSyncBreakpoints }, activeTabId),
-    [allBreakpoints, session, skippedSyncBreakpoints, activeTabId]
+    () =>
+      supportsBreakpointModes
+        ? skippedSyncBreakpointsForTab({ breakpoints: allBreakpoints, session, skippedSyncBreakpoints }, activeTabId)
+        : [],
+    [supportsBreakpointModes, allBreakpoints, session, skippedSyncBreakpoints, activeTabId]
   );
 
   useEffect(() => {

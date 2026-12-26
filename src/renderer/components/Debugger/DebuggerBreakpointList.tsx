@@ -41,9 +41,13 @@ export function DebuggerBreakpointList({
   const session = useDebuggerStore(state => state.session);
   const skippedSyncBreakpoints = useDebuggerStore(state => state.skippedSyncBreakpoints);
   const sessionOnTab = session?.tabId === activeTabId && activeTabId !== null;
+  const supportsAdvancedBreakpoints = languageSupportsBreakpointModes(activeLanguage);
   const skippedSyncSet = useMemo(
-    () => new Set(skippedSyncBreakpointsForTab({ breakpoints: allBreakpoints, session, skippedSyncBreakpoints }, activeTabId)),
-    [allBreakpoints, session, skippedSyncBreakpoints, activeTabId]
+    () =>
+      supportsAdvancedBreakpoints
+        ? new Set(skippedSyncBreakpointsForTab({ breakpoints: allBreakpoints, session, skippedSyncBreakpoints }, activeTabId))
+        : new Set<number>(),
+    [supportsAdvancedBreakpoints, allBreakpoints, session, skippedSyncBreakpoints, activeTabId]
   );
   const hits = useDebuggerStore(state => state.breakpointHits);
   const setBreakpointEnabled = useDebuggerStore(state => state.setBreakpointEnabled);
@@ -53,7 +57,6 @@ export function DebuggerBreakpointList({
   const toggleBreakpoint = useDebuggerStore(state => state.toggleBreakpoint);
   const setAllBreakpointsEnabled = useDebuggerStore(state => state.setAllBreakpointsEnabled);
   const clearAllBreakpoints = useDebuggerStore(state => state.clearAllBreakpoints);
-  const supportsAdvancedBreakpoints = languageSupportsBreakpointModes(activeLanguage);
   const tabCount = breakpoints.length;
   const allDisabled = tabCount > 0 && breakpoints.every(bp => bp.enabled === false);
 

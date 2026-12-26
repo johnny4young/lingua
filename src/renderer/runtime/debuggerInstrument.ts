@@ -415,6 +415,12 @@ function markAwaitableDebugFunctions(
   visit(ast, 0);
 }
 
+const IDENT_BEFORE_HELPER_RE = /[\p{ID_Continue}$_]$/u;
+
+function leadingSpaceIfNeeded(source: string, index: number): string {
+  return index > 0 && IDENT_BEFORE_HELPER_RE.test(source.slice(Math.max(0, index - 2), index)) ? ' ' : '';
+}
+
 /**
  * Awaits and unboxes calls to promoted functions, and wraps every await of a
  * body with a frame in `__lingua_dbg_at(await …, owner)`, so the frame is
@@ -457,15 +463,17 @@ function awaitKnownDebugCalls(
     }
 
     if (node.type === 'CallExpression' && targets.awaitedCalls.has(node)) {
+      const lead = leadingSpaceIfNeeded(ms.original, node.start);
       if (owner) {
-        ms.prependRight(node.start, `${UNBOX_HELPER_NAME}(${RESUME_HELPER_NAME}(await `);
+        ms.prependRight(node.start, `${lead}${UNBOX_HELPER_NAME}(${RESUME_HELPER_NAME}(await `);
         ms.appendLeft(node.end, `, ${owner}))`);
       } else {
-        ms.prependRight(node.start, `${UNBOX_HELPER_NAME}(await `);
+        ms.prependRight(node.start, `${lead}${UNBOX_HELPER_NAME}(await `);
         ms.appendLeft(node.end, ')');
       }
     } else if (node.type === 'AwaitExpression' && owner) {
-      ms.prependRight(node.start, `${RESUME_HELPER_NAME}(`);
+      const lead = leadingSpaceIfNeeded(ms.original, node.start);
+      ms.prependRight(node.start, `${lead}${RESUME_HELPER_NAME}(`);
       ms.appendLeft(node.end, `, ${owner})`);
     }
   };
@@ -487,11 +495,12 @@ function boxPromotedReturns(
     if (!isAcornNode(node) || depth > MAX_NESTING) return;
 
     if (node.type === 'ReturnStatement' && inPromotedFn && isAcornNode(node.argument)) {
+      const lead = leadingSpaceIfNeeded(ms.original, node.argument.start);
       if (node.argument.type === 'SequenceExpression') {
-        ms.prependRight(node.argument.start, `${BOX_HELPER_NAME}((`);
+        ms.prependRight(node.argument.start, `${lead}${BOX_HELPER_NAME}((`);
         ms.appendLeft(node.argument.end, '))');
       } else {
-        ms.prependRight(node.argument.start, `${BOX_HELPER_NAME}(`);
+        ms.prependRight(node.argument.start, `${lead}${BOX_HELPER_NAME}(`);
         ms.appendLeft(node.argument.end, ')');
       }
     }
@@ -872,6 +881,9 @@ function injectReachMarkers(
           const body = (item as { body?: AcornNode }).body;
           const own = ownsFrameToken(item, awaitableTargets) ? FRAME_TOKEN : '0';
           if (body && isAcornNode(body)) {
+            if (!awaits && body.type !== 'BlockStatement') {
+              recordNonPromotedRange(body);
+            }
             stack.push({ node: body, owner: own, yields: awaits, inSyncContext: !awaits });
           }
           for (const param of (item as { params?: AcornNode[] }).params ?? []) {

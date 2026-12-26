@@ -73,9 +73,9 @@ export function useBreakpointGutter(
       return;
     }
 
-    const skippedSyncSet = new Set(
-      skippedSyncBreakpointsForTab({ breakpoints, session, skippedSyncBreakpoints }, activeTabId)
-    );
+    const skippedSyncSet = supportsModes
+      ? new Set(skippedSyncBreakpointsForTab({ breakpoints, session, skippedSyncBreakpoints }, activeTabId))
+      : new Set<number>();
 
     const decorations: monacoTypes.editor.IModelDeltaDecoration[] = tabBreakpoints.map((bp) => ({
       range: new monaco.Range(bp.line, 1, bp.line, 1),

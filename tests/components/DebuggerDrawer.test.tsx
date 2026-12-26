@@ -453,4 +453,19 @@ describe('DebuggerDrawer', () => {
     });
     expect(screen.queryByTestId('debugger-skipped-sync-notice')).toBeNull();
   });
+
+  it('hides skipped-sync banner and per-row badge when the tab language is not JS/TS', () => {
+    const store = useDebuggerStore.getState();
+    store.toggleBreakpoint('tab-1', 2);
+    store.setSkippedSyncBreakpoints('tab-1', [2]);
+
+    const { rerender } = render(<DebuggerDrawer activeTabId="tab-1" activeLanguage="python" />);
+    expect(screen.getByTestId('debugger-drawer')).toBeTruthy();
+    expect(screen.queryByTestId('debugger-skipped-sync-notice')).toBeNull();
+    expect(screen.queryByTestId('debugger-breakpoint-skipped-2')).toBeNull();
+
+    rerender(<DebuggerDrawer activeTabId="tab-1" activeLanguage="javascript" />);
+    expect(screen.getByTestId('debugger-skipped-sync-notice')).toBeTruthy();
+    expect(screen.getByTestId('debugger-breakpoint-skipped-2')).toBeTruthy();
+  });
 });

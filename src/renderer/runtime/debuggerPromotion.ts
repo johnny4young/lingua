@@ -37,6 +37,28 @@ interface Scope {
 
 type AwaitContext = 'awaitable' | 'non-awaitable' | CandidateInfo;
 
+interface ArgumentsOwner {
+  candidate: CandidateInfo;
+  stopScope: Scope | null;
+}
+
+function isArgumentsShadowed(scope: Scope, stopScope: Scope | null): boolean {
+  let current: Scope | null = scope;
+  while (current && current !== stopScope) {
+    if (current.bindings.has('arguments')) return true;
+    current = current.parent;
+  }
+  return false;
+}
+
+function isSafeArgumentsAccess(node: AcornNode, parent: AcornNode | null): boolean {
+  if (parent?.type !== 'MemberExpression' || parent.object !== node) return false;
+  if (!parent.computed) {
+    return parent.property?.type === 'Identifier' && parent.property.name !== 'callee';
+  }
+  return parent.property?.type === 'Literal' && typeof parent.property.value === 'number';
+}
+
 function isEligibleSyncCandidate(node: unknown): node is AcornNode {
   if (!isNode(node) || !isFunction(node)) return false;
   if (node.async === true || node.generator === true) return false;
@@ -107,6 +129,7 @@ function declareBinding(
  * in scope.
  */
 export function analyzeDebugPromotion(ast: AcornNode): AwaitableDebugTargets {
+  let truncated = false;
   const candidates: CandidateInfo[] = [];
   const candidateByNode = new WeakMap<AcornNode, CandidateInfo>();
   const nodeScope = new WeakMap<AcornNode, Scope>();
@@ -134,14 +157,31 @@ export function analyzeDebugPromotion(ast: AcornNode): AwaitableDebugTargets {
     node: AcornNode,
     varScope: Scope,
     inExport: boolean,
-    depth: number
+    depth: number,
+    catchParams?: ReadonlySet<string>
   ): void => {
-    if (!isNode(node) || depth > MAX_NESTING) return;
+    if (!isNode(node)) return;
+    if (depth > MAX_NESTING) {
+      truncated = true;
+      return;
+    }
     if (isFunction(node) || node.type === 'StaticBlock') return;
+
+    if (node.type === 'CatchClause') {
+      const nextCatchParams = new Set(catchParams);
+      if (node.param) {
+        forEachPatternName(node.param, (name) => nextCatchParams.add(name));
+        collectHoistedVars(node.param, varScope, inExport, depth + 1, nextCatchParams);
+      }
+      if (node.body) {
+        collectHoistedVars(node.body, varScope, inExport, depth + 1, nextCatchParams);
+      }
+      return;
+    }
 
     if (node.type === 'ExportNamedDeclaration') {
       if (node.declaration) {
-        collectHoistedVars(node.declaration, varScope, true, depth + 1);
+        collectHoistedVars(node.declaration, varScope, true, depth + 1, catchParams);
       }
       return;
     }
@@ -149,9 +189,12 @@ export function analyzeDebugPromotion(ast: AcornNode): AwaitableDebugTargets {
     if (node.type === 'VariableDeclaration' && node.kind === 'var') {
       for (const decl of node.declarations ?? []) {
         if (!isNode(decl)) continue;
+        // Annex B.3.5 binds a `var` matching an enclosing `catch` parameter to
+        // the catch binding rather than the hoisted outer var, so never promote it.
         if (
           !inExport &&
           decl.id?.type === 'Identifier' &&
+          !catchParams?.has(decl.id.name) &&
           isEligibleSyncCandidate(decl.init)
         ) {
           declareBinding(varScope, decl.id.name, makeCandidate(decl.init), false);
@@ -167,10 +210,10 @@ export function analyzeDebugPromotion(ast: AcornNode): AwaitableDebugTargets {
       const value = node[key];
       if (Array.isArray(value)) {
         for (const item of value) {
-          if (isNode(item)) collectHoistedVars(item, varScope, inExport, depth + 1);
+          if (isNode(item)) collectHoistedVars(item, varScope, inExport, depth + 1, catchParams);
         }
       } else if (isNode(value)) {
-        collectHoistedVars(value, varScope, inExport, depth + 1);
+        collectHoistedVars(value, varScope, inExport, depth + 1, catchParams);
       }
     }
   };
@@ -253,13 +296,17 @@ export function analyzeDebugPromotion(ast: AcornNode): AwaitableDebugTargets {
   nodeScope.set(ast, programScope);
   if (Array.isArray(ast.body)) {
     for (const stmt of ast.body) {
-      collectHoistedVars(stmt, programScope, false, 0);
+      collectHoistedVars(stmt, programScope, false, 1);
     }
     registerStatementListDeclarations(ast.body, programScope, true);
   }
 
   const buildScopes = (node: AcornNode, scope: Scope, depth: number, isDirectFnBody = false): void => {
-    if (!isNode(node) || depth > MAX_NESTING) return;
+    if (!isNode(node)) return;
+    if (depth > MAX_NESTING) {
+      truncated = true;
+      return;
+    }
 
     if (isFunction(node)) {
       let parentScope = scope;
@@ -421,7 +468,10 @@ export function analyzeDebugPromotion(ast: AcornNode): AwaitableDebugTargets {
   };
 
   for (const stmt of ast.body ?? []) {
-    buildScopes(stmt, programScope, 0);
+    buildScopes(stmt, programScope, 1);
+  }
+  if (truncated) {
+    return { nodes: new WeakSet<AcornNode>(), awaitedCalls: new WeakSet<AcornNode>() };
   }
 
   // Pass 2: classify references, mutations, exports, and call sites.
@@ -437,10 +487,15 @@ export function analyzeDebugPromotion(ast: AcornNode): AwaitableDebugTargets {
     pattern: AcornNode,
     scope: Scope,
     awaitContext: AwaitContext,
+    argsOwner: ArgumentsOwner | null,
     markReassigned: boolean,
     depth: number
   ): void => {
-    if (!isNode(pattern) || depth > MAX_NESTING) return;
+    if (!isNode(pattern)) return;
+    if (depth > MAX_NESTING) {
+      truncated = true;
+      return;
+    }
     switch (pattern.type) {
       case 'Identifier': {
         if (markReassigned && typeof pattern.name === 'string') {
@@ -450,20 +505,20 @@ export function analyzeDebugPromotion(ast: AcornNode): AwaitableDebugTargets {
         return;
       }
       case 'AssignmentPattern': {
-        visitPattern(pattern.left, scope, awaitContext, markReassigned, depth + 1);
-        visitExpr(pattern.right, pattern, scope, awaitContext, depth + 1);
+        visitPattern(pattern.left, scope, awaitContext, argsOwner, markReassigned, depth + 1);
+        visitExpr(pattern.right, pattern, scope, awaitContext, argsOwner, depth + 1);
         return;
       }
       case 'ObjectPattern': {
         for (const prop of pattern.properties ?? []) {
           if (!isNode(prop)) continue;
           if (prop.type === 'RestElement') {
-            visitPattern(prop.argument, scope, awaitContext, markReassigned, depth + 1);
+            visitPattern(prop.argument, scope, awaitContext, argsOwner, markReassigned, depth + 1);
           } else {
             if (prop.computed && isNode(prop.key)) {
-              visitExpr(prop.key, prop, scope, awaitContext, depth + 1);
+              visitExpr(prop.key, prop, scope, awaitContext, argsOwner, depth + 1);
             }
-            visitPattern(prop.value, scope, awaitContext, markReassigned, depth + 1);
+            visitPattern(prop.value, scope, awaitContext, argsOwner, markReassigned, depth + 1);
           }
         }
         return;
@@ -471,17 +526,17 @@ export function analyzeDebugPromotion(ast: AcornNode): AwaitableDebugTargets {
       case 'ArrayPattern': {
         for (const element of pattern.elements ?? []) {
           if (isNode(element)) {
-            visitPattern(element, scope, awaitContext, markReassigned, depth + 1);
+            visitPattern(element, scope, awaitContext, argsOwner, markReassigned, depth + 1);
           }
         }
         return;
       }
       case 'RestElement': {
-        visitPattern(pattern.argument, scope, awaitContext, markReassigned, depth + 1);
+        visitPattern(pattern.argument, scope, awaitContext, argsOwner, markReassigned, depth + 1);
         return;
       }
       case 'MemberExpression': {
-        visitExpr(pattern, null, scope, awaitContext, depth + 1);
+        visitExpr(pattern, null, scope, awaitContext, argsOwner, depth + 1);
         return;
       }
     }
@@ -492,10 +547,15 @@ export function analyzeDebugPromotion(ast: AcornNode): AwaitableDebugTargets {
     parent: AcornNode | null,
     scope: Scope,
     awaitContext: AwaitContext,
+    argsOwner: ArgumentsOwner | null,
     depth: number,
     isDirectFnBody = false
   ): void => {
-    if (!isNode(node) || depth > MAX_NESTING) return;
+    if (!isNode(node)) return;
+    if (depth > MAX_NESTING) {
+      truncated = true;
+      return;
+    }
 
     switch (node.type) {
       case 'ImportDeclaration':
@@ -507,6 +567,12 @@ export function analyzeDebugPromotion(ast: AcornNode): AwaitableDebugTargets {
         return;
 
       case 'Identifier': {
+        if (node.name === 'arguments' && argsOwner && !isArgumentsShadowed(scope, argsOwner.stopScope)) {
+          if (!isSafeArgumentsAccess(node, parent)) {
+            argsOwner.candidate.unsafe = true;
+          }
+          return;
+        }
         const binding = resolveBinding(scope, node.name);
         if (!binding?.candidate) return;
         const isSafeDirectCall =
@@ -526,43 +592,43 @@ export function analyzeDebugPromotion(ast: AcornNode): AwaitableDebugTargets {
         if (node.callee?.type === 'Identifier' && node.callee.name === 'eval') {
           poisonAncestors(scope);
         }
-        visitExpr(node.callee, node, scope, awaitContext, depth + 1);
+        visitExpr(node.callee, node, scope, awaitContext, argsOwner, depth + 1);
         for (const arg of node.arguments ?? []) {
-          visitExpr(arg, node, scope, awaitContext, depth + 1);
+          visitExpr(arg, node, scope, awaitContext, argsOwner, depth + 1);
         }
         return;
       }
 
       case 'MemberExpression': {
-        visitExpr(node.object, node, scope, awaitContext, depth + 1);
+        visitExpr(node.object, node, scope, awaitContext, argsOwner, depth + 1);
         if (node.computed) {
-          visitExpr(node.property, node, scope, awaitContext, depth + 1);
+          visitExpr(node.property, node, scope, awaitContext, argsOwner, depth + 1);
         }
         return;
       }
 
       case 'Property': {
         if (node.computed) {
-          visitExpr(node.key, node, scope, awaitContext, depth + 1);
+          visitExpr(node.key, node, scope, awaitContext, argsOwner, depth + 1);
         }
-        visitExpr(node.value, node, scope, awaitContext, depth + 1);
+        visitExpr(node.value, node, scope, awaitContext, argsOwner, depth + 1);
         return;
       }
 
       case 'MethodDefinition': {
         if (node.computed) {
-          visitExpr(node.key, node, scope, awaitContext, depth + 1);
+          visitExpr(node.key, node, scope, awaitContext, argsOwner, depth + 1);
         }
-        visitExpr(node.value, node, scope, awaitContext, depth + 1);
+        visitExpr(node.value, node, scope, awaitContext, argsOwner, depth + 1);
         return;
       }
 
       case 'PropertyDefinition': {
         if (node.computed) {
-          visitExpr(node.key, node, scope, awaitContext, depth + 1);
+          visitExpr(node.key, node, scope, awaitContext, argsOwner, depth + 1);
         }
         if (node.value) {
-          visitExpr(node.value, node, scope, 'non-awaitable', depth + 1);
+          visitExpr(node.value, node, scope, 'non-awaitable', null, depth + 1);
         }
         return;
       }
@@ -570,20 +636,20 @@ export function analyzeDebugPromotion(ast: AcornNode): AwaitableDebugTargets {
       case 'StaticBlock': {
         const sScope = nodeScope.get(node) ?? scope;
         for (const stmt of node.body ?? []) {
-          visitExpr(stmt, node, sScope, 'non-awaitable', depth + 1);
+          visitExpr(stmt, node, sScope, 'non-awaitable', null, depth + 1);
         }
         return;
       }
 
       case 'LabeledStatement': {
-        visitExpr(node.body, node, scope, awaitContext, depth + 1);
+        visitExpr(node.body, node, scope, awaitContext, argsOwner, depth + 1);
         return;
       }
 
       case 'ExportNamedDeclaration': {
         if (node.source) return;
         if (node.declaration) {
-          visitExpr(node.declaration, node, scope, awaitContext, depth + 1);
+          visitExpr(node.declaration, node, scope, awaitContext, argsOwner, depth + 1);
           return;
         }
         for (const spec of node.specifiers ?? []) {
@@ -601,35 +667,35 @@ export function analyzeDebugPromotion(ast: AcornNode): AwaitableDebugTargets {
           const binding = resolveBinding(scope, node.declaration.name);
           if (binding) binding.exported = true;
         }
-        visitExpr(node.declaration, node, scope, awaitContext, depth + 1);
+        visitExpr(node.declaration, node, scope, awaitContext, argsOwner, depth + 1);
         return;
       }
 
       case 'VariableDeclarator': {
-        visitPattern(node.id, scope, awaitContext, false, depth + 1);
+        visitPattern(node.id, scope, awaitContext, argsOwner, false, depth + 1);
         if (node.init) {
-          visitExpr(node.init, node, scope, awaitContext, depth + 1);
+          visitExpr(node.init, node, scope, awaitContext, argsOwner, depth + 1);
         }
         return;
       }
 
       case 'AssignmentExpression': {
-        visitPattern(node.left, scope, awaitContext, true, depth + 1);
-        visitExpr(node.right, node, scope, awaitContext, depth + 1);
+        visitPattern(node.left, scope, awaitContext, argsOwner, true, depth + 1);
+        visitExpr(node.right, node, scope, awaitContext, argsOwner, depth + 1);
         return;
       }
 
       case 'UpdateExpression': {
-        visitPattern(node.argument, scope, awaitContext, true, depth + 1);
+        visitPattern(node.argument, scope, awaitContext, argsOwner, true, depth + 1);
         return;
       }
 
       case 'ForStatement': {
         const forScope = nodeScope.get(node) ?? scope;
-        if (node.init) visitExpr(node.init, node, forScope, awaitContext, depth + 1);
-        if (node.test) visitExpr(node.test, node, forScope, awaitContext, depth + 1);
-        if (node.update) visitExpr(node.update, node, forScope, awaitContext, depth + 1);
-        if (node.body) visitExpr(node.body, node, forScope, awaitContext, depth + 1);
+        if (node.init) visitExpr(node.init, node, forScope, awaitContext, argsOwner, depth + 1);
+        if (node.test) visitExpr(node.test, node, forScope, awaitContext, argsOwner, depth + 1);
+        if (node.update) visitExpr(node.update, node, forScope, awaitContext, argsOwner, depth + 1);
+        if (node.body) visitExpr(node.body, node, forScope, awaitContext, argsOwner, depth + 1);
         return;
       }
 
@@ -637,31 +703,31 @@ export function analyzeDebugPromotion(ast: AcornNode): AwaitableDebugTargets {
       case 'ForOfStatement': {
         const forScope = nodeScope.get(node) ?? scope;
         if (node.left?.type === 'VariableDeclaration') {
-          visitExpr(node.left, node, forScope, awaitContext, depth + 1);
+          visitExpr(node.left, node, forScope, awaitContext, argsOwner, depth + 1);
         } else {
-          visitPattern(node.left, forScope, awaitContext, true, depth + 1);
+          visitPattern(node.left, forScope, awaitContext, argsOwner, true, depth + 1);
         }
-        if (node.right) visitExpr(node.right, node, forScope, awaitContext, depth + 1);
-        if (node.body) visitExpr(node.body, node, forScope, awaitContext, depth + 1);
+        if (node.right) visitExpr(node.right, node, forScope, awaitContext, argsOwner, depth + 1);
+        if (node.body) visitExpr(node.body, node, forScope, awaitContext, argsOwner, depth + 1);
         return;
       }
 
       case 'CatchClause': {
         const catchScope = nodeScope.get(node) ?? scope;
         if (node.param) {
-          visitPattern(node.param, catchScope, awaitContext, false, depth + 1);
+          visitPattern(node.param, catchScope, awaitContext, argsOwner, false, depth + 1);
         }
-        if (node.body) visitExpr(node.body, node, catchScope, awaitContext, depth + 1);
+        if (node.body) visitExpr(node.body, node, catchScope, awaitContext, argsOwner, depth + 1);
         return;
       }
 
       case 'SwitchStatement': {
-        if (node.discriminant) visitExpr(node.discriminant, node, scope, awaitContext, depth + 1);
+        if (node.discriminant) visitExpr(node.discriminant, node, scope, awaitContext, argsOwner, depth + 1);
         const swScope = nodeScope.get(node) ?? scope;
         for (const switchCase of node.cases ?? []) {
-          if (switchCase.test) visitExpr(switchCase.test, switchCase, swScope, awaitContext, depth + 1);
+          if (switchCase.test) visitExpr(switchCase.test, switchCase, swScope, awaitContext, argsOwner, depth + 1);
           for (const stmt of switchCase.consequent ?? []) {
-            visitExpr(stmt, switchCase, swScope, awaitContext, depth + 1);
+            visitExpr(stmt, switchCase, swScope, awaitContext, argsOwner, depth + 1);
           }
         }
         return;
@@ -670,7 +736,7 @@ export function analyzeDebugPromotion(ast: AcornNode): AwaitableDebugTargets {
       case 'BlockStatement': {
         const bScope = isDirectFnBody ? scope : (nodeScope.get(node) ?? scope);
         for (const stmt of node.body ?? []) {
-          visitExpr(stmt, node, bScope, awaitContext, depth + 1);
+          visitExpr(stmt, node, bScope, awaitContext, argsOwner, depth + 1);
         }
         return;
       }
@@ -678,8 +744,8 @@ export function analyzeDebugPromotion(ast: AcornNode): AwaitableDebugTargets {
       case 'ClassDeclaration':
       case 'ClassExpression': {
         const cScope = nodeScope.get(node) ?? scope;
-        if (node.superClass) visitExpr(node.superClass, node, cScope, awaitContext, depth + 1);
-        if (node.body) visitExpr(node.body, node, cScope, awaitContext, depth + 1);
+        if (node.superClass) visitExpr(node.superClass, node, cScope, awaitContext, argsOwner, depth + 1);
+        if (node.body) visitExpr(node.body, node, cScope, awaitContext, argsOwner, depth + 1);
         return;
       }
 
@@ -688,21 +754,29 @@ export function analyzeDebugPromotion(ast: AcornNode): AwaitableDebugTargets {
       case 'ArrowFunctionExpression': {
         const pScope = fnParamScope.get(node) ?? fnNameScope.get(node) ?? scope;
         const bScope = fnBodyScope.get(node) ?? pScope;
+        const fnCandidate = candidateByNode.get(node) ?? null;
+        const nextArgsOwner: ArgumentsOwner | null =
+          node.type === 'ArrowFunctionExpression'
+            ? argsOwner
+            : fnCandidate
+              ? { candidate: fnCandidate, stopScope: pScope.parent }
+              : null;
         for (const param of node.params ?? []) {
-          visitPattern(param, pScope, 'non-awaitable', false, depth + 1);
+          visitPattern(param, pScope, 'non-awaitable', nextArgsOwner, false, depth + 1);
         }
         const bodyAwaitContext: AwaitContext =
           node.generator === true
             ? 'non-awaitable'
             : node.async === true
               ? 'awaitable'
-              : (candidateByNode.get(node) ?? 'non-awaitable');
+              : (fnCandidate ?? 'non-awaitable');
         if (node.body) {
           visitExpr(
             node.body,
             node,
             bScope,
             bodyAwaitContext,
+            nextArgsOwner,
             depth + 1,
             node.body.type === 'BlockStatement'
           );
@@ -716,16 +790,19 @@ export function analyzeDebugPromotion(ast: AcornNode): AwaitableDebugTargets {
       const value = node[key];
       if (Array.isArray(value)) {
         for (const item of value) {
-          if (isNode(item)) visitExpr(item, node, scope, awaitContext, depth + 1);
+          if (isNode(item)) visitExpr(item, node, scope, awaitContext, argsOwner, depth + 1);
         }
       } else if (isNode(value)) {
-        visitExpr(value, node, scope, awaitContext, depth + 1);
+        visitExpr(value, node, scope, awaitContext, argsOwner, depth + 1);
       }
     }
   };
 
   for (const stmt of ast.body ?? []) {
-    visitExpr(stmt, ast, programScope, 'awaitable', 0);
+    visitExpr(stmt, ast, programScope, 'awaitable', null, 1);
+  }
+  if (truncated) {
+    return { nodes: new WeakSet<AcornNode>(), awaitedCalls: new WeakSet<AcornNode>() };
   }
 
   // Pass 3: fixed-point demotion across caller chains.

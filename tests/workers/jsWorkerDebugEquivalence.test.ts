@@ -473,4 +473,144 @@ describe('JS worker Run/Debug equivalence', () => {
     expect(mutual.pauses[0]?.line).toBe(6);
     expect(mutual.pauses[0]?.callStack.map((f) => f.functionName)).toEqual(['isOdd', 'isEven', '<module>']);
   });
+
+  it('preserves whitespace boundaries on spacing-free return and parenthesized direct calls', async () => {
+    await expectEquivalent(
+      [
+        'function retObj() { return{ a: 1 }; }',
+        'function retArr() { return[1, 2]; }',
+        'function retStr() { return"hi"; }',
+        'function retTpl() { return`ok`; }',
+        'function retNot(x) { return!x; }',
+        'function num() { return 42; }',
+        'function retParenCall() { return(num)(); }',
+        'async function awaitParenCall() { return await(num)(); }',
+        'const holder = { x: 1 };',
+        'function getHolder() { return holder; }',
+        'let thrown = 0;',
+        'try { throw(num)(); } catch (e) { thrown = e; }',
+        'console.log(retObj().a, retArr().length, retStr(), retTpl(), retNot(0), typeof(num)(), void(num)(), retParenCall(), await awaitParenCall(), delete(getHolder)().x, holder.x, thrown);',
+      ].join('\n'),
+      ['1 2 hi ok true number undefined 42 42 true undefined 42']
+    );
+  });
+
+  it('keeps boxed returns immune to Object.prototype.then pollution and leaks no internal symbols', async () => {
+    await expectEquivalent(
+      [
+        'function f() { return 42; }',
+        'let leaked = "none";',
+        'Object.defineProperty(Object.prototype, "then", {',
+        '  configurable: true,',
+        '  value(res) {',
+        '    leaked = Object.getOwnPropertySymbols(this).map((s) => s.description).join(",") || "called";',
+        '    res("polluted");',
+        '  },',
+        '});',
+        'let result;',
+        'try {',
+        '  result = f();',
+        '} finally {',
+        '  delete Object.prototype.then;',
+        '}',
+        'console.log(result, leaked);',
+      ].join('\n'),
+      ['42 none']
+    );
+
+    await expectEquivalent(
+      [
+        'function f() { return 42; }',
+        'Object.defineProperty(Object.prototype, "then", {',
+        '  configurable: true,',
+        '  get() { throw new Error("then-getter"); },',
+        '});',
+        'let result;',
+        'try {',
+        '  result = f();',
+        '} finally {',
+        '  delete Object.prototype.then;',
+        '}',
+        'console.log(result);',
+      ].join('\n'),
+      ['42']
+    );
+  });
+
+  it('does not promote Annex B.3.5 catch-parameter var declarations', async () => {
+    await expectEquivalent(
+      [
+        'try {',
+        '  throw 1;',
+        '} catch (f) {',
+        '  var f = () => { return 42; };',
+        '  console.log(f());',
+        '}',
+        'try {',
+        '  throw 1;',
+        '} catch (g) {',
+        '  {',
+        '    var g = () => { return 43; };',
+        '  }',
+        '  console.log(g());',
+        '}',
+        'function outer() {',
+        '  try {',
+        '    throw 1;',
+        '  } catch (h) {',
+        '    var h = function () { return 44; };',
+        '    return h();',
+        '  }',
+        '}',
+        'console.log(outer());',
+      ].join('\n'),
+      ['42', '43', '44']
+    );
+  });
+
+  it('demotes functions using sloppy-mode arguments.callee including arrow-inherited and escaping references', async () => {
+    await expectEquivalent(
+      [
+        'function fact(n) {',
+        '  if (n <= 1) return 1;',
+        '  return n * arguments.callee(n - 1);',
+        '}',
+        'function mapSelf(n) {',
+        '  if (Array.isArray(n)) return n.map(arguments.callee);',
+        '  return n + 1;',
+        '}',
+        'function arrowCallee(n) {',
+        '  const step = () => arguments.callee;',
+        '  if (n <= 0) return 1;',
+        '  return n * step()(n - 1);',
+        '}',
+        'function computedCallee(n) {',
+        '  const k = "callee";',
+        '  if (n <= 1) return 1;',
+        '  return n * arguments[k](n - 1);',
+        '}',
+        'function escapedArgs(n) {',
+        '  const a = arguments;',
+        '  if (n <= 1) return 1;',
+        '  return n * a.callee(n - 1);',
+        '}',
+        'console.log(fact(4), mapSelf([1, 2]).join(","), arrowCallee(4), computedCallee(4), escapedArgs(4));',
+      ].join('\n'),
+      ['24 2,3 24 24 24']
+    );
+  });
+
+  it('fails closed when AST depth exceeds MAX_NESTING', async () => {
+    const deepExpr = `[1, 2, 3].filter(f).length${' + 0'.repeat(410)}`;
+    await expectEquivalent(
+      [
+        'function f(x) {',
+        '  return x > 1;',
+        '}',
+        `const v = ${deepExpr};`,
+        'console.log(v);',
+      ].join('\n'),
+      ['2']
+    );
+  });
 });

@@ -136,4 +136,16 @@ describe('breakpoint gutter', () => {
     expect(byLine.get(2)).toEqual({ value: 'line 2 skipped sync' });
     expect(byLine.get(4)).toEqual({ value: 'line 4 modes' });
   });
+
+  it('does not show skippedSyncLabel on non-JS/TS languages', () => {
+    const gutter = mount('python');
+    act(() => {
+      useDebuggerStore.getState().toggleBreakpoint('t1', 2);
+      useDebuggerStore.getState().setSkippedSyncBreakpoints('t1', [2]);
+    });
+    const byLine = new Map(
+      gutter.latest().map((decoration) => [decoration.range.startLineNumber, decoration.options.glyphMarginHoverMessage])
+    );
+    expect(byLine.get(2)).toEqual({ value: 'line 2 pause only' });
+  });
 });
