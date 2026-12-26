@@ -13,7 +13,7 @@
  * never echoed into any error message.
  */
 
-import { isLocalAiEndpoint } from '../utils/loopbackHost';
+import { isLocalAiEndpoint, isLoopbackAiEndpoint } from '../utils/loopbackHost';
 import type { ChatMessage } from '../../shared/ai/explainError';
 import {
   classifyModelInOllamaTags,
@@ -154,7 +154,8 @@ export async function runChatCompletion(
   }
 
   const local = isLocalAiEndpoint(normalizedConfig.endpoint);
-  if (local && isOllamaCloudModelName(model)) {
+  const loopback = isLoopbackAiEndpoint(normalizedConfig.endpoint);
+  if (loopback && isOllamaCloudModelName(model)) {
     return refusedCloudModel(model);
   }
 
@@ -177,7 +178,7 @@ export async function runChatCompletion(
   let answered = false;
   try {
     if (controller.signal.aborted) throw new AiResponseError('cancelled');
-    if (local) {
+    if (loopback) {
       const refusal = await verifyLoopbackModelLocality(
         normalizedConfig.endpoint,
         model,
@@ -195,6 +196,7 @@ export async function runChatCompletion(
     });
     const response = await fetchImpl(normalizedConfig.endpoint, {
       method: 'POST',
+      ...(loopback ? { redirect: 'error' as const } : {}),
       headers: {
         'Content-Type': 'application/json',
         ...(options.onChunk ? { Accept: 'text/event-stream' } : {}),
@@ -350,7 +352,7 @@ async function verifyLoopbackModelLocality(
       tagsResponse = await fetchImpl(tagsUrl, {
         method: 'GET',
         cache: 'no-store',
-        redirect: 'error',
+        redirect: 'manual',
         ...(apiKey ? { headers: { Authorization: `Bearer ${apiKey}` } } : {}),
         signal: tagsController.signal,
       });
@@ -359,6 +361,13 @@ async function verifyLoopbackModelLocality(
       if (tagsController.signal.aborted) return unverifiedLocalModel(model);
       if (mustAnswer) throw error;
       return null;
+    }
+
+    if (
+      tagsResponse.type === 'opaqueredirect' ||
+      (tagsResponse.status >= 300 && tagsResponse.status < 400)
+    ) {
+      return unverifiedLocalModel(model);
     }
 
     if (tagsResponse.status === 401 || tagsResponse.status === 403) {

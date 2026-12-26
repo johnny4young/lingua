@@ -17,14 +17,22 @@ describe('isOllamaCloudModelName', () => {
     expect(isOllamaCloudModelName('ollama.com/library/kimi-k2:cloud')).toBe(true);
     expect(isOllamaCloudModelName('gemma4:cloud@sha256:abcdef012345')).toBe(true);
     expect(isOllamaCloudModelName('gpt-oss:120b-cloud@sha256:abcdef012345')).toBe(true);
+    expect(isOllamaCloudModelName('gemma4:cloud:local')).toBe(true);
+    expect(isOllamaCloudModelName('gpt-oss:120b-cloud:local')).toBe(true);
+    expect(isOllamaCloudModelName('gemma4:cloud:local:local')).toBe(true);
+    expect(isOllamaCloudModelName('gemma4:local:cloud')).toBe(true);
+    expect(isOllamaCloudModelName('gemma4:cloud:local@sha256:abcdef012345')).toBe(true);
   });
 
   it('ignores local tags, bare names, and registry host ports', () => {
     expect(isOllamaCloudModelName('llama3.2')).toBe(false);
     expect(isOllamaCloudModelName('llama3.2:latest')).toBe(false);
     expect(isOllamaCloudModelName('qwen3:8b')).toBe(false);
+    expect(isOllamaCloudModelName('qwen3:8b:local')).toBe(false);
     expect(isOllamaCloudModelName('cloud')).toBe(false);
+    expect(isOllamaCloudModelName('cloud:local')).toBe(false);
     expect(isOllamaCloudModelName('my-cloud')).toBe(false);
+    expect(isOllamaCloudModelName('my-cloud:local')).toBe(false);
     expect(isOllamaCloudModelName('nimbus-cloud:7b')).toBe(false);
     expect(isOllamaCloudModelName('cloud:5000/llama3.2')).toBe(false);
     expect(isOllamaCloudModelName('localhost:5000/my-cloud')).toBe(false);
@@ -55,6 +63,8 @@ describe('canonicalOllamaModelName', () => {
     expect(canonicalOllamaModelName('qwen3:8b:local')).toBe('qwen3:8b');
     expect(canonicalOllamaModelName('qwen:local')).toBe('qwen:latest');
     expect(canonicalOllamaModelName('my-alias:local')).toBe('my-alias:latest');
+    expect(canonicalOllamaModelName('my-alias:local:local')).toBe('my-alias:latest');
+    expect(canonicalOllamaModelName('gemma4:cloud:local')).toBe('gemma4:cloud');
   });
 });
 
@@ -95,6 +105,31 @@ describe('parseOllamaTags', () => {
         remoteModel: 'qwen3-coder:480b',
       },
     ]);
+  });
+
+  it('treats non-string truthy remote_host and remote_model values as remote while keeping null/undefined/false/blank local', () => {
+    const payload = {
+      models: [
+        { name: 'obj-host:latest', remote_host: { host: 'ollama.com' } },
+        { name: 'arr-host:latest', remote_host: ['https://ollama.com'] },
+        { name: 'bool-host:latest', remote_host: true },
+        { name: 'num-host:latest', remote_host: 443 },
+        { name: 'obj-model:latest', remote_model: { name: 'gpt-oss:120b' } },
+        { name: 'bool-model:latest', remote_model: true },
+        { name: 'null-fields:latest', remote_host: null, remote_model: undefined },
+        { name: 'false-fields:latest', remote_host: false, remote_model: false },
+        { name: 'blank-fields:latest', remote_host: '   ', remote_model: '' },
+      ],
+    };
+    expect(classifyModelInOllamaTags('obj-host', payload)).toBe('remote');
+    expect(classifyModelInOllamaTags('arr-host', payload)).toBe('remote');
+    expect(classifyModelInOllamaTags('bool-host', payload)).toBe('remote');
+    expect(classifyModelInOllamaTags('num-host', payload)).toBe('remote');
+    expect(classifyModelInOllamaTags('obj-model', payload)).toBe('remote');
+    expect(classifyModelInOllamaTags('bool-model', payload)).toBe('remote');
+    expect(classifyModelInOllamaTags('null-fields', payload)).toBe('local');
+    expect(classifyModelInOllamaTags('false-fields', payload)).toBe('local');
+    expect(classifyModelInOllamaTags('blank-fields', payload)).toBe('local');
   });
 
   it('returns null for non-Ollama payloads', () => {

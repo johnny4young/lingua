@@ -18,6 +18,7 @@ import { parseOllamaTags } from '../../../shared/ai/ollamaLocality';
 import { SecretStorageNote } from '../ui/SecretStorageNote';
 import { SettingsSection } from '../ui/SpecRow';
 import { AI_MODES, DEFAULT_LOCAL_AI_ENDPOINT, useAiConfigStore } from '../../stores/aiConfigStore';
+import { readAiResponseBody } from '../../runtime/aiResponseBody';
 import { useEntitlement } from '../../hooks/useEntitlement';
 import { isLoopbackCloudModel } from '../../utils/loopbackHost';
 
@@ -66,7 +67,8 @@ export function AiSection({ fetchImpl }: AiSectionProps = {}) {
         setDetect({ kind: 'failed' });
         return;
       }
-      const parsed = parseOllamaTags(await response.json());
+      const rawBody = await readAiResponseBody(response, controller.signal, () => {});
+      const parsed = parseOllamaTags(JSON.parse(rawBody));
       if (parsed === null) {
         setDetect({ kind: 'failed' });
         return;

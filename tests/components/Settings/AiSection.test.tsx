@@ -181,8 +181,47 @@ describe('AiSection — detect local AI', () => {
     expect(screen.getByTestId('ai-settings-cloud-model-warning')).toBeTruthy();
 
     fireEvent.change(screen.getByTestId('ai-settings-endpoint'), {
+      target: { value: 'https://[::1]:11434/v1/chat/completions' },
+    });
+    expect(screen.getByTestId('ai-settings-cloud-model-warning')).toBeTruthy();
+
+    fireEvent.change(screen.getByTestId('ai-settings-endpoint'), {
       target: { value: 'https://ollama.com/v1/chat/completions' },
     });
     expect(screen.queryByTestId('ai-settings-cloud-model-warning')).toBeNull();
+  });
+
+  it('fails closed without buffering unbounded bytes when /api/tags exceeds 2 MiB', async () => {
+    const chunk = new Uint8Array(64 * 1024).fill(0x20);
+    let pulled = 0;
+    let cancelled = false;
+    const fetchImpl = vi.fn(async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          pulled += 1;
+          if (pulled > 100) {
+            controller.close();
+            return;
+          }
+          controller.enqueue(chunk);
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as unknown as typeof fetch;
+
+    render(<AiSection fetchImpl={fetchImpl} />);
+    fireEvent.click(screen.getByTestId('ai-settings-detect'));
+    await waitFor(() =>
+      expect(screen.getByTestId('ai-settings-detect-failed')).toBeTruthy()
+    );
+    expect(cancelled).toBe(true);
+    expect(pulled).toBeLessThan(50);
+    expect(useAiConfigStore.getState().endpoint).toBe('');
   });
 });

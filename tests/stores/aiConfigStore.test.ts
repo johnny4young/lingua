@@ -72,6 +72,8 @@ describe('aiConfigStore', () => {
     expect(isAiConfigured({ endpoint: 'http://localhost:11434/v1/chat/completions', apiKey: '', model: 'gemma4:cloud' })).toBe(false);
     expect(isAiConfigured({ endpoint: 'http://127.0.0.1:11434/v1/chat/completions', apiKey: '', model: 'gpt-oss:120b-cloud' })).toBe(false);
     expect(isAiConfigured({ endpoint: 'http://localhost:11434/v1/chat/completions', apiKey: 'sk-user', model: 'gemma4:cloud' })).toBe(false);
+    expect(isAiConfigured({ endpoint: 'http://localhost:11434/v1/chat/completions', apiKey: '', model: 'gemma4:cloud:local' })).toBe(false);
+    expect(isAiConfigured({ endpoint: 'https://[::1]:11434/v1/chat/completions', apiKey: 'sk-user', model: 'gemma4:cloud' })).toBe(false);
     expect(isAiConfigured({ endpoint: 'https://ollama.com/v1/chat/completions', apiKey: 'sk-user', model: 'gemma4:cloud' })).toBe(true);
   });
 

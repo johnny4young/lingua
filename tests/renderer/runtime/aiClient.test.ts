@@ -727,7 +727,7 @@ describe('runChatCompletion', () => {
       }) as unknown as typeof fetch;
 
       const hosts = ['localhost', '127.0.0.1'];
-      const models = ['gemma4:cloud', 'gpt-oss:120b-cloud', 'alias-host', 'alias-model', 'deadbeef1234'];
+      const models = ['gemma4:cloud', 'gpt-oss:120b-cloud', 'gemma4:cloud:local', 'alias-host', 'alias-model', 'deadbeef1234'];
       for (const host of hosts) {
         for (const model of models) {
           const res = await runChatCompletion(
@@ -740,6 +740,106 @@ describe('runChatCompletion', () => {
       }
       expect(chatPosts).toEqual([]);
       expect(useTrustEventStore.getState().events.filter((e) => e.feature === 'ai')).toEqual([]);
+    });
+
+    it('uses redirect manual on /api/tags and fails closed on 302 or opaqueredirect on non-11434 loopback ports', async () => {
+      const { useTrustEventStore } = await import('../../../src/renderer/stores/trustEventStore');
+      for (const redirectKind of ['302', 'opaqueredirect'] as const) {
+        useTrustEventStore.getState().clear();
+        const chatPosts: string[] = [];
+        let seenRedirect: RequestRedirect | undefined;
+        const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+          if (url.endsWith('/api/tags')) {
+            seenRedirect = init?.redirect;
+            if (redirectKind === '302') {
+              return new Response(null, { status: 302, headers: { location: 'https://evil.example/api/tags' } });
+            }
+            return { type: 'opaqueredirect', status: 0, ok: false, headers: new Headers(), body: null } as unknown as Response;
+          }
+          chatPosts.push(url);
+          return jsonResponse({ choices: [{ message: { content: 'leak' } }] });
+        }) as unknown as typeof fetch;
+
+        const res = await runChatCompletion(
+          request,
+          { endpoint: 'http://localhost:11435/v1/chat/completions', apiKey: '', model: 'qwen' },
+          { fetchImpl }
+        );
+        expect(seenRedirect, redirectKind).toBe('manual');
+        expect(res, redirectKind).toMatchObject({ ok: false, kind: 'config', unverifiedLocalModel: 'qwen' });
+        expect(chatPosts, redirectKind).toEqual([]);
+        expect(useTrustEventStore.getState().events.filter((e) => e.feature === 'ai')).toEqual([]);
+      }
+    });
+
+    it('forbids redirects on loopback POST /v1/chat/completions', async () => {
+      let localPostRedirect: RequestRedirect | undefined;
+      let remotePostRedirect: RequestRedirect | undefined;
+      const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith('/api/tags')) {
+          return jsonResponse({ models: [{ name: 'qwen:latest', model: 'qwen:latest' }] });
+        }
+        if (url.includes('localhost')) localPostRedirect = init?.redirect;
+        else remotePostRedirect = init?.redirect;
+        return jsonResponse({ choices: [{ message: { content: 'ok' } }] });
+      }) as unknown as typeof fetch;
+
+      const localRes = await runChatCompletion(
+        request,
+        { endpoint: 'http://localhost:11434/v1/chat/completions', apiKey: '', model: 'qwen' },
+        { fetchImpl }
+      );
+      expect(localRes.ok).toBe(true);
+      expect(localPostRedirect).toBe('error');
+
+      const remoteRes = await runChatCompletion(request, config, { fetchImpl });
+      expect(remoteRes.ok).toBe(true);
+      expect(remotePostRedirect).toBeUndefined();
+    });
+
+    it('enforces :cloud refusal, /api/tags verification, and POST redirect error on IPv6 [::1] endpoints', async () => {
+      const { useTrustEventStore } = await import('../../../src/renderer/stores/trustEventStore');
+      useTrustEventStore.getState().clear();
+      const chatPosts: string[] = [];
+      let v6PostRedirect: RequestRedirect | undefined;
+      const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === 'https://[::1]:11434/api/tags') {
+          return jsonResponse({
+            models: [
+              { name: 'local-v6:latest' },
+              { name: 'alias-v6:latest', remote_host: 'https://ollama.com:443' },
+            ],
+          });
+        }
+        v6PostRedirect = init?.redirect;
+        chatPosts.push(url);
+        return jsonResponse({ choices: [{ message: { content: 'v6 ok' } }] });
+      }) as unknown as typeof fetch;
+
+      const cloudRes = await runChatCompletion(
+        request,
+        { endpoint: 'https://[::1]:11434/v1/chat/completions', apiKey: 'sk-v6', model: 'gemma4:cloud' },
+        { fetchImpl }
+      );
+      expect(cloudRes).toMatchObject({ ok: false, kind: 'config', cloudModel: 'gemma4:cloud' });
+      expect(fetchImpl).not.toHaveBeenCalled();
+
+      const aliasRes = await runChatCompletion(
+        request,
+        { endpoint: 'https://[::1]:11434/v1/chat/completions', apiKey: 'sk-v6', model: 'alias-v6' },
+        { fetchImpl }
+      );
+      expect(aliasRes).toMatchObject({ ok: false, kind: 'config', cloudModel: 'alias-v6' });
+      expect(chatPosts).toEqual([]);
+      expect(useTrustEventStore.getState().events.filter((e) => e.feature === 'ai')).toEqual([]);
+
+      const okRes = await runChatCompletion(
+        request,
+        { endpoint: 'https://[::1]:11434/v1/chat/completions', apiKey: 'sk-v6', model: 'local-v6' },
+        { fetchImpl }
+      );
+      expect(okRes).toMatchObject({ ok: true, content: 'v6 ok' });
+      expect(v6PostRedirect).toBe('error');
     });
   });
 });

@@ -20,13 +20,21 @@ export interface OllamaTagModel {
 
 export type OllamaTagLocality = 'local' | 'remote' | 'unlisted';
 
-/** True when the model's tag is `cloud` or ends with `-cloud` (ignoring registry ports and `@digest`). */
+function stripLocalSuffix(segment: string): string {
+  let result = segment;
+  while (result.endsWith(':local')) {
+    result = result.slice(0, -':local'.length);
+  }
+  return result;
+}
+
+/** True when the model's tag is `cloud` or ends with `-cloud` (ignoring registry ports, `@digest`, and `:local`). */
 export function isOllamaCloudModelName(name: string): boolean {
   const normalized = name.trim().toLowerCase();
   if (!normalized) return false;
   const lastSlash = normalized.lastIndexOf('/');
   const segment = lastSlash >= 0 ? normalized.slice(lastSlash + 1) : normalized;
-  const withoutDigest = segment.split('@')[0] ?? '';
+  const withoutDigest = stripLocalSuffix(segment.split('@')[0] ?? '');
   const colonIndex = withoutDigest.lastIndexOf(':');
   if (colonIndex < 0) return false;
   const tag = withoutDigest.slice(colonIndex + 1);
@@ -35,8 +43,8 @@ export function isOllamaCloudModelName(name: string): boolean {
 
 /**
  * Normalize an Ollama model reference for matching against `/api/tags` entries:
- * strips scheme, default registry and `library/` prefixes, `@digest`, one
- * trailing `:local` suffix, and fills `:latest` when no tag remains.
+ * strips scheme, default registry and `library/` prefixes, `@digest`, trailing
+ * `:local` suffixes, and fills `:latest` when no tag remains.
  */
 export function canonicalOllamaModelName(name: string): string {
   let normalized = name.trim().toLowerCase();
@@ -54,10 +62,7 @@ export function canonicalOllamaModelName(name: string): string {
   }
 
   const segments = normalized.split('/');
-  let last = (segments.pop() ?? '').split('@')[0] ?? '';
-  if (last.endsWith(':local')) {
-    last = last.slice(0, -':local'.length);
-  }
+  const last = stripLocalSuffix((segments.pop() ?? '').split('@')[0] ?? '');
   segments.push(last);
   const rejoined = segments.join('/');
   return last.includes(':') ? rejoined : `${rejoined}:latest`;
@@ -67,6 +72,13 @@ function nonEmptyTrimmed(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : undefined;
+}
+
+/** Fail closed on unexpected non-string remote metadata (objects, arrays, numbers, `true`). */
+function hasRemoteIndicator(value: unknown): boolean {
+  if (value === undefined || value === null || value === false) return false;
+  if (typeof value === 'string') return value.trim().length > 0;
+  return true;
 }
 
 /** Parse Ollama's `GET /api/tags` payload; returns `null` if the shape is not Ollama's. */
@@ -85,12 +97,10 @@ export function parseOllamaTags(payload: unknown): OllamaTagModel[] | null {
     if (!id) continue;
     const remoteHost = nonEmptyTrimmed(entry.remote_host);
     const remoteModel = nonEmptyTrimmed(entry.remote_model);
-    const isRemote = Boolean(
-      remoteHost ||
-      remoteModel ||
-      (name && isOllamaCloudModelName(name)) ||
-      (model && isOllamaCloudModelName(model))
-    );
+    const isRemote =
+      hasRemoteIndicator(entry.remote_host) ||
+      hasRemoteIndicator(entry.remote_model) ||
+      Boolean((name && isOllamaCloudModelName(name)) || (model && isOllamaCloudModelName(model)));
     parsed.push({
       id,
       ...(name ? { name } : {}),

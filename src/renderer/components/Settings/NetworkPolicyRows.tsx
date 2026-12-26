@@ -1,12 +1,11 @@
 import '../../i18n/settingsPrivacyCatalog';
 import { useTranslation } from 'react-i18next';
-import { isOllamaCloudModelName } from '../../../shared/ai/ollamaLocality';
 import { NETWORK_POLICIES } from '../../../shared/networkPolicy';
 import { emitCommand } from '../../stores/commandBus';
 import { useAiConfigStore } from '../../stores/aiConfigStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { cn } from '../../utils/cn';
-import { isLoopbackHostname } from '../../utils/loopbackHost';
+import { isLocalAiEndpoint, isLoopbackCloudModel } from '../../utils/loopbackHost';
 import { SpecRow } from '../ui/SpecRow';
 
 /** Allow / Ask / Block for code in the browser runtimes. */
@@ -70,11 +69,11 @@ export function AiSourceRow({ last = false }: { last?: boolean }) {
   const value =
     host === null
       ? t('settings.privacy.aiSource.notSet')
-      : isLoopbackHostname(host)
-        ? isOllamaCloudModelName(model)
-          ? t('settings.privacy.aiSource.localCloudBlocked', { model })
-          : t('settings.privacy.aiSource.local', { model: model || host })
-        : t('settings.privacy.aiSource.remote', { host });
+      : isLoopbackCloudModel(endpoint, model)
+        ? t('settings.privacy.aiSource.localCloudBlocked', { model })
+        : isLocalAiEndpoint(endpoint)
+          ? t('settings.privacy.aiSource.local', { model: model || host })
+          : t('settings.privacy.aiSource.remote', { host });
 
   return (
     <SpecRow

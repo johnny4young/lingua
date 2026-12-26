@@ -2,7 +2,8 @@ import { isOllamaCloudModelName } from '../../shared/ai/ollamaLocality';
 
 /** True for the hostnames that never leave this machine. */
 export function isLoopbackHostname(hostname: string): boolean {
-  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
+  const host = hostname.toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
 }
 
 /** Local AI endpoints: the two loopback hosts both CSPs allow over plain http. */
@@ -15,9 +16,18 @@ export function isLocalAiEndpoint(endpoint: string): boolean {
   }
 }
 
+/** Any loopback AI endpoint (including IPv6 `[::1]`), for cloud-model and redirect guards. */
+export function isLoopbackAiEndpoint(endpoint: string): boolean {
+  try {
+    return isLoopbackHostname(new URL(endpoint.trim()).hostname);
+  } catch {
+    return false;
+  }
+}
+
 /** True when a loopback endpoint targets an Ollama cloud model tag (`:cloud` / `*-cloud`). */
 export function isLoopbackCloudModel(endpoint: string, model: string): boolean {
-  return isLocalAiEndpoint(endpoint) && isOllamaCloudModelName(model);
+  return isLoopbackAiEndpoint(endpoint) && isOllamaCloudModelName(model);
 }
 
 const LOCAL_SUFFIXES = ['.localhost', '.local', '.test', '.internal', '.lan', '.home.arpa'];

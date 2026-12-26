@@ -150,11 +150,13 @@ Local profile, any other host becomes My endpoint with its key.
 - **Ollama cloud loopback guard.** Ollama can proxy hosted cloud models
   (`:cloud`, `*-cloud`, and renamed local aliases with `remote_host` or
   `remote_model`) behind `http://localhost:11434`. Before sending or recording
-  a trust event on any loopback endpoint, `runChatCompletion` rejects `:cloud`
-  / `*-cloud` model names synchronously and positively verifies the model
-  against `GET <origin>/api/tags` (`cache: 'no-store'`, `redirect: 'error'`,
-  10 s cap, 2 MiB body cap). Aliased remote entries and models unlisted in a
-  valid `/api/tags` response are refused fail-closed on any loopback port, as
+  a trust event on any loopback endpoint (`localhost`, `127.0.0.1`, or `[::1]`),
+  `runChatCompletion` rejects `:cloud` / `*-cloud` model names synchronously
+  and positively verifies the model against `GET <origin>/api/tags`
+  (`cache: 'no-store'`, `redirect: 'manual'` failing closed on redirects, 10 s
+  cap, 2 MiB body cap), and forbids redirects (`redirect: 'error'`) on the
+  subsequent loopback chat `POST`. Aliased remote entries and models unlisted in
+  a valid `/api/tags` response are refused fail-closed on any loopback port, as
   are `5xx`, oversized responses, and tags-check timeouts; port `11434` also
   fails closed on `404`/`405` or non-Ollama JSON, while non-`11434` loopback
   servers (LM Studio, llama.cpp) that do not serve `/api/tags` continue to
