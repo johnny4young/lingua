@@ -405,7 +405,9 @@ describe.skipIf(!clickhouse)('clickhouse host', () => {
   });
 
   it('preserves repeated column names', async () => {
-    const res = await run('SELECT 10 AS id, 99 AS id, 300 AS id_1');
+    const res = await run(
+      'SELECT * FROM (SELECT 10 AS id) CROSS JOIN (SELECT 99 AS id) CROSS JOIN (SELECT 300 AS id_1) SETTINGS joined_subquery_requires_alias = 0'
+    );
     expect(res.columns.map((c) => c.key ?? c.name)).toEqual(['id', 'id_2', 'id_1']);
     expect(res.rows).toEqual([{ id: 10, id_2: 99, id_1: 300 }]);
   });

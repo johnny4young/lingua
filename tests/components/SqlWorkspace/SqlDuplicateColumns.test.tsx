@@ -221,4 +221,148 @@ describe('SqlResultPreview with repeated column names', () => {
     await user.click(screen.getByTestId('sql-export-format-parquet'));
     expect((screen.getByTestId('sql-export-download') as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it('treats case-insensitive duplicate names as ambiguous for buildGridSql, rail predicates, full export, and profile', async () => {
+    const user = userEvent.setup();
+    const { buildGridSql } = await import(
+      '../../../src/renderer/components/SqlWorkspace/sqlResultFilters'
+    );
+    const caseCols = [
+      { name: 'id', type: 'INTEGER' },
+      { name: 'ID', type: 'INTEGER' },
+      { name: 'name', type: 'VARCHAR' },
+    ];
+    expect(
+      buildGridSql(
+        'SELECT 1 AS id, 2 AS ID, \'Ada\' AS name',
+        [{ id: '1', column: 'ID', op: '=', value: '2' }],
+        { column: null, direction: 'asc' },
+        caseCols,
+        { order: [], hidden: [] }
+      )
+    ).toBeNull();
+
+    const onInsertPredicate = vi.fn();
+    const onProfileQuery = vi.fn();
+    render(
+      <SqlResultPreview
+        response={{
+          version: 1,
+          status: 'success',
+          columns: caseCols,
+          rows: [
+            { id: 1, ID: 2, name: 'Ada' },
+            { id: 3, ID: 4, name: 'Grace' },
+          ],
+          rowCount: 50,
+          durationMs: 2,
+          tooLarge: true,
+          statementCount: 1,
+          recordedAt: '2026-12-26T00:00:01.000Z',
+        }}
+        isExecuting={false}
+        rowDisplayLimit={100}
+        onInsertPredicate={onInsertPredicate}
+        profileQuerySource="SELECT 1 AS id, 2 AS ID, 'Ada' AS name"
+        onProfileQuery={onProfileQuery}
+        handoffs={{
+          fullResult: {
+            sql: "SELECT 1 AS id, 2 AS ID, 'Ada' AS name",
+            timeoutMs: 10_000,
+          },
+        }}
+      />
+    );
+
+    // Profile button must be disabled/hidden when keys collide case-insensitively.
+    expect(screen.queryByRole('button', { name: 'Profile' })).toBeNull();
+
+    // Column rail disables predicate insertion on both `id` and `ID`, leaving `name` clickable.
+    if (!screen.queryByTestId('sql-column-rail')) {
+      await user.click(screen.getByTestId('sql-column-rail-toggle'));
+    }
+    const railItems = within(screen.getByTestId('sql-column-rail')).getAllByTestId('sql-rail-column');
+    expect(within(railItems[0]!).getAllByTestId('sql-rail-bin').every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
+    expect(within(railItems[1]!).getAllByTestId('sql-rail-bin').every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
+    const nameChips = within(railItems[2]!).getAllByTestId('sql-rail-value');
+    expect((nameChips[0] as HTMLButtonElement).disabled).toBe(false);
+
+    // Full COPY / Parquet is disabled even without grid transforms so DuckDB cannot silently rename ID -> ID_1.
+    await user.click(screen.getByTestId('sql-result-preview-export'));
+    await user.click(screen.getByTestId('sql-export-format-parquet'));
+    expect((screen.getByTestId('sql-export-download') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('selects cells whose column key is empty string on click in SqlVirtualGrid', async () => {
+    const user = userEvent.setup();
+    render(
+      <SqlResultPreview
+        response={{
+          version: 1,
+          status: 'success',
+          columns: [
+            { name: '', type: 'INTEGER' },
+            { name: '', type: 'INTEGER', key: '_1' },
+          ],
+          rows: [{ '': 10, _1: 20 }],
+          rowCount: 1,
+          durationMs: 1,
+          tooLarge: false,
+          statementCount: 1,
+          recordedAt: '2026-12-26T00:00:02.000Z',
+        }}
+        isExecuting={false}
+        rowDisplayLimit={100}
+      />
+    );
+
+    const cells = within(screen.getAllByTestId('sql-result-preview-row')[0]!).getAllByRole('gridcell');
+    expect(cells[0]!.getAttribute('data-column')).toBe('');
+    await user.click(cells[0]!);
+    expect(cells[0]!.getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('passes repeated columns into onProfileQuery and hides Profile when a column key is empty', async () => {
+    const user = userEvent.setup();
+    const onProfileQuery = vi.fn().mockResolvedValue({
+      status: 'success',
+      profiles: [],
+      tooLarge: false,
+    });
+    const { rerender } = render(
+      <SqlResultPreview
+        response={dupResponse}
+        isExecuting={false}
+        rowDisplayLimit={100}
+        profileQuerySource="SELECT 10 AS id, 100 AS id, 300 AS id_1, 'Ada' AS name"
+        onProfileQuery={onProfileQuery}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Profile' }));
+    expect(onProfileQuery).toHaveBeenCalledWith(
+      "SELECT 10 AS id, 100 AS id, 300 AS id_1, 'Ada' AS name",
+      expect.any(AbortSignal),
+      dupResponse.columns
+    );
+
+    rerender(
+      <SqlResultPreview
+        response={{
+          ...dupResponse,
+          columns: [
+            { name: '', type: 'INTEGER' },
+            { name: '', type: 'INTEGER', key: '_1' },
+          ],
+          rows: [{ '': 10, _1: 20 }],
+          recordedAt: '2026-12-26T00:00:03.000Z',
+        }}
+        isExecuting={false}
+        rowDisplayLimit={100}
+        profileQuerySource="SELECT 10, 20"
+        onProfileQuery={onProfileQuery}
+      />
+    );
+    expect(screen.queryByRole('button', { name: 'Profile' })).toBeNull();
+  });
 });

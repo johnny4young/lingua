@@ -16,7 +16,7 @@ import { useTranslation } from 'react-i18next';
 import { useWorkspaceSqlStore } from '../../stores/workspaceSqlStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { ProjectLinguaSyncButtons } from '../ui/ProjectLinguaSyncButtons';
-import type { SqlQueryV1, SqlResponseV1 } from '../../../shared/sqlWorkspace';
+import type { SqlColumnMetadata, SqlQueryV1, SqlResponseV1 } from '../../../shared/sqlWorkspace';
 import { useSqlImportFileRequest, useSqlQueryRequest, useSqlSampleRequest } from './pendingSqlSample';
 import { splitSqlStatements } from '../../../shared/sqlStatements';
 import { profileSqlQuery } from '../../runtime/sqlColumnProfile';
@@ -261,11 +261,12 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
   // A profile is secondary exploration, not a run: no response, history or ledger entry.
   const markEngineStuck = runner.markStuck;
   const handleProfileQuery = useCallback(
-    async (query: string, signal?: AbortSignal) => {
+    async (query: string, signal?: AbortSignal, columns?: ReadonlyArray<SqlColumnMetadata>) => {
       trackSqlProfileOpened();
       const outcome = await profileSqlQuery(query, {
         timeoutMs: queryTimeoutMs,
         ...(signal ? { signal } : {}),
+        ...(columns ? { columns } : {}),
       });
       if ('stillRunning' in outcome && outcome.stillRunning) markEngineStuck();
       return outcome;

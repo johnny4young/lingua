@@ -17,6 +17,8 @@ import {
   SUPPORTED_IMPORT_FORMATS,
   assignColumnKeys,
   bucketSqlDuration,
+  canAliasKeysInDuckDb,
+  caseInsensitiveRepeatedColumnNames,
   columnKey,
   createBlankSqlQuery,
   dedupeTableName,
@@ -25,6 +27,7 @@ import {
   parseSqlQuery,
   parseSqlResponse,
   queryChangesSchema,
+  readRowCell,
   repeatedColumnNames,
   rowFromValues,
   sanitizeTableName,
@@ -485,6 +488,27 @@ describe('columnKey, assignColumnKeys, repeatedColumnNames, and rowFromValues', 
     expect(row['__proto___1']).toBe(20);
     expect(row['constructor']).toBe(30);
     expect(Object.getPrototypeOf(row)).toBe(Object.prototype);
+  });
+
+  it('detects case-insensitive collisions, DuckDB alias eligibility, and reads sparse row cells safely', () => {
+    const caseCols = [
+      { name: 'id', type: 'INTEGER' },
+      { name: 'ID', type: 'INTEGER' },
+      { name: 'name', type: 'VARCHAR' },
+    ];
+    expect([...caseInsensitiveRepeatedColumnNames(caseCols)]).toEqual(['id', 'ID']);
+    expect(canAliasKeysInDuckDb(['id', 'ID'])).toBe(false);
+    expect(canAliasKeysInDuckDb(['', '_1'])).toBe(false);
+    expect(canAliasKeysInDuckDb([])).toBe(false);
+    expect(canAliasKeysInDuckDb(['id', 'id_2', 'ID_1'])).toBe(true);
+
+    const sparse: Record<string, unknown> = {};
+    expect(readRowCell(sparse, '__proto__')).toBeUndefined();
+    expect(readRowCell(sparse, 'toString')).toBeUndefined();
+    expect(readRowCell(sparse, 'constructor')).toBeUndefined();
+    const withProto = rowFromValues(['__proto__', 'toString'], ['own-proto', 'own-str']);
+    expect(readRowCell(withProto, '__proto__')).toBe('own-proto');
+    expect(readRowCell(withProto, 'toString')).toBe('own-str');
   });
 });
 

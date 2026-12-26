@@ -1,5 +1,5 @@
 import { strToU8, zipSync } from 'fflate';
-import { columnKey, type SqlColumnMetadata } from '../../../shared/sqlWorkspace';
+import { columnKey, readRowCell, type SqlColumnMetadata } from '../../../shared/sqlWorkspace';
 import { arrowTypeToDuckDb, isNumericSqlType } from '../../../shared/sqlTypeNames';
 
 /** A sheet holds 1,048,576 rows; the header takes one. */
@@ -69,7 +69,7 @@ function sheetXml(columns: ReadonlyArray<SqlColumnMetadata>, rows: ReadonlyArray
     .join('');
   const body = rows.slice(0, XLSX_MAX_ROWS).map((row, rowIndex) => {
     const line = rowIndex + 2;
-    const cells = columns.map((column, index) => cellXml(`${letters[index]}${line}`, row[columnKey(column)], numeric[index]!));
+    const cells = columns.map((column, index) => cellXml(`${letters[index]}${line}`, readRowCell(row, columnKey(column)), numeric[index]!));
     return `<row r="${line}">${cells.join('')}</row>`;
   });
   return (

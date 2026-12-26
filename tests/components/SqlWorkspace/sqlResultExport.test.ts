@@ -136,4 +136,40 @@ describe('SQL result export', () => {
     const py = rowsToPythonSource(columns, rows, (n) => `# ${n}`);
     expect(py.source).toContain('{"id": 10, "id_2": 99, "id_1": 300}');
   });
+
+  it('does not leak Object.prototype values when sparse rows omit reserved column names', async () => {
+    const { parseSqlResponse } = await import('../../../src/shared/sqlWorkspace');
+    const { rowsToXlsx } = await import('../../../src/renderer/components/SqlWorkspace/sqlXlsx');
+    const parsed = parseSqlResponse({
+      version: 1,
+      status: 'success',
+      columns: [
+        { name: '__proto__', type: 'VARCHAR' },
+        { name: 'toString', type: 'VARCHAR' },
+      ],
+      rows: [{}],
+      rowCount: 1,
+      durationMs: 1,
+      tooLarge: false,
+      statementCount: 1,
+      recordedAt: '2026-12-26T00:00:00.000Z',
+    });
+    expect(parsed).not.toBeNull();
+    const { columns, rows } = parsed!;
+
+    const json = serializeRows('json', columns, rows, DEFAULT_EXPORT_OPTIONS);
+    expect(JSON.parse(json)).toEqual([{}]);
+    expect(json).not.toContain('[Function');
+    expect(serializeRows('csv', columns, rows, DEFAULT_EXPORT_OPTIONS)).toBe('__proto__,toString\n,');
+    expect(serializeRows('markdown', columns, rows, DEFAULT_EXPORT_OPTIONS)).toBe(
+      '| __proto__ | toString |\n| --- | --- |\n|  |  |'
+    );
+    expect(serializeRows('sql-insert', columns, rows, DEFAULT_EXPORT_OPTIONS)).toBe(
+      'INSERT INTO "result" ("__proto__", "toString") VALUES\n  (NULL, NULL);'
+    );
+    const py = rowsToPythonSource(columns, rows, (n) => `# ${n}`);
+    expect(py.source).toContain('{"__proto__": None, "toString": None}');
+    const xlsx = rowsToXlsx(columns, rows);
+    expect(new TextDecoder().decode(xlsx)).not.toContain('function toString');
+  });
 });

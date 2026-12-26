@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { formatNumber } from '../../i18n/formatNumber';
 import { cn } from '../../utils/cn';
@@ -67,6 +67,10 @@ export function SqlColumnRail({
   onInsert?: (predicate: string) => void;
 }) {
   const { t, i18n } = useTranslation();
+  const repeatedLower = useMemo(
+    () => (repeated ? new Set(Array.from(repeated, (name) => name.toLowerCase())) : null),
+    [repeated]
+  );
   const sampled = Math.min(rowCount, statsRowLimit(stats.length));
   return (
     <aside
@@ -89,7 +93,7 @@ export function SqlColumnRail({
       <ul className="min-h-0 flex-1 overflow-auto">
         {stats.map((column) => {
           const label = columnLabels?.get(column.key) ?? column.name;
-          const columnInsert = onInsert && !repeated?.has(column.name) ? onInsert : undefined;
+          const columnInsert = onInsert && !repeatedLower?.has(column.name.toLowerCase()) ? onInsert : undefined;
           return (
             <li key={column.key} data-testid="sql-rail-column" data-column={column.key} className="border-b border-border-subtle px-3 py-2">
               <div className="flex min-w-0 items-end gap-2">

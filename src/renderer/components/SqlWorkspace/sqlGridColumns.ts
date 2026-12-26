@@ -3,7 +3,7 @@
  * grid can mount only the columns on screen and still lay out like auto layout.
  */
 
-import { columnKey, type SqlColumnMetadata } from '../../../shared/sqlWorkspace';
+import { columnKey, readRowCell, type SqlColumnMetadata } from '../../../shared/sqlWorkspace';
 import { groupsDigits, isIdentifierColumn } from './sqlColumnInstruments';
 import { BIN_COUNT, isTemporal } from './sqlColumnStats';
 import { renderCell } from './sqlResultFormatters';
@@ -88,7 +88,7 @@ export function planColumns(
     const row = rows[r]!;
     for (let c = 0; c < typed.length; c++) {
       if (longest[c]! >= MAX_CELL_CHARS) continue;
-      const chars = cellChars(row[keys[c]!], typed[c]!.duckType, grouped[c]!);
+      const chars = cellChars(readRowCell(row, keys[c]!), typed[c]!.duckType, grouped[c]!);
       if (chars > longest[c]!) longest[c] = chars;
     }
   }

@@ -1,4 +1,4 @@
-import { columnKey, rowFromValues, type SqlColumnMetadata } from '../../../shared/sqlWorkspace';
+import { columnKey, readRowCell, rowFromValues, type SqlColumnMetadata } from '../../../shared/sqlWorkspace';
 import { arrowTypeToDuckDb, isNumericSqlType } from '../../../shared/sqlTypeNames';
 import { nonFiniteNumber } from './sqlNonFinite';
 import { quoteSqlIdentifier } from './sqlResultFormatters';
@@ -111,7 +111,7 @@ export function rowsToDelimited(
     return special.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
   };
   const lines = rows.map(row =>
-    columns.map(col => escape(cellText(row[columnKey(col)], options.nullAsEmpty))).join(delimiter)
+    columns.map(col => escape(cellText(readRowCell(row, columnKey(col)), options.nullAsEmpty))).join(delimiter)
   );
   if (options.header) lines.unshift(columns.map(col => escape(col.name)).join(delimiter));
   return lines.join('\n');
@@ -124,7 +124,7 @@ function rowsToMarkdownTable(columns: Columns, rows: Rows, nullAsEmpty = true): 
     cellText(value, nullAsEmpty).replace(/\|/g, '\\|').replace(/\r?\n/g, '<br>');
   const header = `| ${columns.map(c => escape(c.name)).join(' | ')} |`;
   const sep = `| ${columns.map(() => '---').join(' | ')} |`;
-  const body = rows.map(row => `| ${columns.map(col => escape(row[columnKey(col)])).join(' | ')} |`);
+  const body = rows.map(row => `| ${columns.map(col => escape(readRowCell(row, columnKey(col)))).join(' | ')} |`);
   return [header, sep, ...body].join('\n');
 }
 
@@ -149,7 +149,7 @@ export function rowsToSqlInsert(columns: Columns, rows: Rows, tableName: string)
   const target = quoteSqlIdentifier(tableName.trim() || DEFAULT_EXPORT_OPTIONS.tableName);
   const names = columns.map(col => quoteSqlIdentifier(columnKey(col))).join(', ');
   const values = rows.map(
-    row => `  (${columns.map((col, i) => sqlLiteral(row[columnKey(col)], numeric[i]!)).join(', ')})`
+    row => `  (${columns.map((col, i) => sqlLiteral(readRowCell(row, columnKey(col)), numeric[i]!)).join(', ')})`
   );
   return `INSERT INTO ${target} (${names}) VALUES\n${values.join(',\n')};`;
 }
@@ -161,7 +161,7 @@ const jsonReplacer = (_key: string, value: unknown) =>
 /** Each row with only the exported columns, in their order. */
 const pick = (columns: Columns, rows: Rows) => {
   const keys = columns.map(columnKey);
-  return rows.map(row => rowFromValues(keys, keys.map(key => row[key])));
+  return rows.map(row => rowFromValues(keys, keys.map(key => readRowCell(row, key))));
 };
 
 export function serializeRows(
@@ -229,7 +229,7 @@ export function rowsToPythonSource(
     const entries = columns.map(
       (col, i) => {
         const key = columnKey(col);
-        return `${JSON.stringify(key)}: ${pythonLiteral(row[key], numeric[i]!)}`;
+        return `${JSON.stringify(key)}: ${pythonLiteral(readRowCell(row, key), numeric[i]!)}`;
       }
     );
     const line = `    {${entries.join(', ')}},`;

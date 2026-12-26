@@ -6,7 +6,12 @@
 import type { SqlEngineKind } from '../../../shared/sqlConnections';
 import { sqlDialect, type SqlDialect } from '../../../shared/sqlDialect';
 import { splitSqlStatements } from '../../../shared/sqlStatements';
-import { columnKey, repeatedColumnNames, type SqlColumnMetadata } from '../../../shared/sqlWorkspace';
+import {
+  caseInsensitiveRepeatedColumnNames,
+  columnKey,
+  readRowCell,
+  type SqlColumnMetadata,
+} from '../../../shared/sqlWorkspace';
 import { arrowTypeToDuckDb, isNumericSqlType } from '../../../shared/sqlTypeNames';
 import { compareNumbers, nonFiniteNumber } from './sqlNonFinite';
 import type { SqlSortState } from './sqlResultGrid';
@@ -96,7 +101,9 @@ export function applyConditions<T extends Row>(
   const live = conditions.filter((condition) => keys.has(condition.column));
   if (live.length === 0) return [...rows];
   const numeric = numericColumns(columns);
-  return rows.filter((row) => live.every((condition) => matches(row[condition.column], condition, numeric.has(condition.column))));
+  return rows.filter((row) =>
+    live.every((condition) => matches(readRowCell(row, condition.column), condition, numeric.has(condition.column)))
+  );
 }
 
 /** The visible columns in layout order. */
@@ -177,7 +184,7 @@ export function buildGridSql(
   layout: SqlColumnLayout,
   engine?: SqlEngineKind
 ): string | null {
-  if (repeatedColumnNames(columns).size > 0) return null;
+  if (caseInsensitiveRepeatedColumnNames(columns).size > 0) return null;
   if (!hasActiveGridTransforms(conditions, sort, columns, layout)) return null;
   const dialect = sqlDialect(engine);
   const keys = new Set(columns.map(columnKey));

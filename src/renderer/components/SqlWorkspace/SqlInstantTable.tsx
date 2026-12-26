@@ -10,7 +10,7 @@ import { formatNumber } from '../../i18n/formatNumber';
 import '../../i18n/sqlInstantCatalog';
 import { breakdownSource, computedColumns } from '../../../shared/sqlExprBreakdown';
 import { arrowTypeToDuckDb, isNumericSqlType } from '../../../shared/sqlTypeNames';
-import { columnKey, repeatedColumnNames } from '../../../shared/sqlWorkspace';
+import { caseInsensitiveRepeatedColumnNames, columnKey, readRowCell } from '../../../shared/sqlWorkspace';
 import { runInstantPreview, type InstantPreviewResult } from '../../runtime/sqlInstantPreview';
 import { cn } from '../../utils/cn';
 import { SqlExprBreakdown, type BreakdownSelection } from './SqlExprBreakdown';
@@ -64,14 +64,14 @@ export function SqlInstantTable({ shown, dimmed, busy, onStuck }: SqlInstantTabl
 
   const outcome = pick && narrowed?.pick === pick ? narrowed.result : null;
   const rows = pick && outcome?.kind === 'rows' ? outcome.rows : shown.rows;
-  const repeated = useMemo(() => repeatedColumnNames(shown.columns), [shown.columns]);
+  const repeated = useMemo(() => caseInsensitiveRepeatedColumnNames(shown.columns), [shown.columns]);
   const columns = shown.columns.map((column) => {
     const key = columnKey(column);
     const type = arrowTypeToDuckDb(column.type);
     const numeric = isNumericSqlType(type);
     const isComputed = !repeated.has(column.name) && computed.some((entry) => entry.column === column.name);
     const flagged =
-      isComputed && shown.rows.some((row) => isFlaggedSampleValue(row[key], numeric));
+      isComputed && shown.rows.some((row) => isFlaggedSampleValue(readRowCell(row, key), numeric));
     return { key, name: column.name, type, numeric, computed: isComputed, flagged };
   });
   const select = (next: BreakdownSelection | null) => setSelection(next ? { shown, pick: next } : null);
@@ -142,7 +142,7 @@ export function SqlInstantTable({ shown, dimmed, busy, onStuck }: SqlInstantTabl
                 <tr key={index} className="border-t border-border-subtle">
                   {columns.map((column) => (
                     <td key={column.key} className={cn('whitespace-nowrap py-1 pr-4 text-fg-base', column.numeric && 'text-right tabular-nums')}>
-                      {renderCell(row[column.key])}
+                      {renderCell(readRowCell(row, column.key))}
                     </td>
                   ))}
                 </tr>

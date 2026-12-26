@@ -9,7 +9,15 @@ import { AlertTriangle, ArrowLeft, Bookmark, Hash, Loader2 } from 'lucide-react'
 import { useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { SqlColumnProfileOutcome } from '../../runtime/sqlColumnProfile';
-import { columnKey, repeatedColumnNames, type SqlResponseV1 } from '../../../shared/sqlWorkspace';
+import {
+  canAliasKeysInDuckDb,
+  caseInsensitiveRepeatedColumnNames,
+  columnKey,
+  readRowCell,
+  repeatedColumnNames,
+  type SqlColumnMetadata,
+  type SqlResponseV1,
+} from '../../../shared/sqlWorkspace';
 import type { SqlStatementPosition } from './SqlQueryEditor';
 import { arrowTypeToDuckDb } from '../../../shared/sqlTypeNames';
 import type { SqlForeignKey } from '../../runtime/sqlForeignKeys';
@@ -90,7 +98,11 @@ export interface SqlResultPreviewProps {
   /** The name a snippet of the grid's SQL takes. */
   snippetLabel?: string;
   /** Runs the source as a DuckDB column profile for the Profile tab. */
-  onProfileQuery?: (query: string, signal?: AbortSignal) => Promise<SqlColumnProfileOutcome>;
+  onProfileQuery?: (
+    query: string,
+    signal?: AbortSignal,
+    columns?: ReadonlyArray<SqlColumnMetadata>
+  ) => Promise<SqlColumnProfileOutcome>;
   /**
    * The exact SQL behind the newest response in this session. A profile
    * must describe the rows on screen, never a later editor draft.
@@ -227,9 +239,10 @@ export function SqlResultPreview({
   );
   const columns = useMemo(() => (response ? response.columns : []), [response]);
   const repeated = useMemo(() => repeatedColumnNames(columns), [columns]);
-  const hasRepeatedNames = repeated.size > 0;
+  const ambiguousNames = useMemo(() => caseInsensitiveRepeatedColumnNames(columns), [columns]);
+  const hasAmbiguousNames = ambiguousNames.size > 0;
   const columnLabels = useMemo(() => buildColumnDisplayLabels(columns, repeated), [columns, repeated]);
-  const editTarget = hasRepeatedNames ? null : (rowEdits?.target ?? null);
+  const editTarget = hasAmbiguousNames ? null : (rowEdits?.target ?? null);
   const stagedEdits = rowEdits?.edits;
   // Staged changes sit on top of the rows read; new rows come last.
   const shownRows = useMemo(
@@ -308,7 +321,7 @@ export function SqlResultPreview({
       );
       return;
     }
-    const value = row[cell.column];
+    const value = readRowCell(row, cell.column);
     const isNull = value === null || value === undefined;
     if (action === 'filter' || action === 'exclude') {
       const op = action === 'filter' ? (isNull ? 'is-null' : '=') : isNull ? 'not-null' : '!=';
@@ -532,7 +545,7 @@ export function SqlResultPreview({
         </div>
       ) : null}
 
-      {!hasRepeatedNames && rowEdits && source?.origin === 'table' && response.status === 'success' ? (
+      {!hasAmbiguousNames && rowEdits && source?.origin === 'table' && response.status === 'success' ? (
         <div
           ref={pinRef}
           className={cn('shrink-0', pinned && 'sticky z-[15] overflow-y-auto bg-bg-base')}
@@ -686,7 +699,7 @@ export function SqlResultPreview({
               <SqlValueViewer
                 column={selectedLabel}
                 duckType={arrowTypeToDuckDb(selectedCol?.type ?? '')}
-                value={displayRows[selected.row]![selected.column]}
+                value={readRowCell(displayRows[selected.row]!, selected.column)}
                 row={displayRows[selected.row]!}
                 {...(foreignKeys
                   ? {
@@ -703,7 +716,7 @@ export function SqlResultPreview({
             <SqlColumnRail
               stats={shownStats}
               columnLabels={columnLabels}
-              repeated={repeated}
+              repeated={ambiguousNames}
               rowCount={railRows.length}
               {...(onInsertPredicate ? { onInsert: onInsertPredicate } : {})}
             />
@@ -747,13 +760,15 @@ export function SqlResultPreview({
       ) : null}
 
       {exportOpen ? (() => {
-        const fullExportSql = handoffs.fullResult
-          ? hasRepeatedNames
-            ? hasActiveGridTransforms(conditions, sort, columns, layout)
-              ? undefined
-              : handoffs.fullResult.sql
-            : (gridSql ?? handoffs.fullResult.sql)
-          : undefined;
+        const canFullCopy = columns.length === 0 || canAliasKeysInDuckDb(columns.map(columnKey));
+        const fullExportSql =
+          handoffs.fullResult && canFullCopy
+            ? hasAmbiguousNames
+              ? hasActiveGridTransforms(conditions, sort, columns, layout)
+                ? undefined
+                : handoffs.fullResult.sql
+              : (gridSql ?? handoffs.fullResult.sql)
+            : undefined;
         return (
           <SqlExportDialog
             columns={shownColumns}

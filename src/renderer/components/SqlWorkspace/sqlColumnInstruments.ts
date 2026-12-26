@@ -4,7 +4,7 @@
  */
 
 import { coerceSupportedLanguage } from '../../../shared/i18n/languages';
-import { columnKey, type SqlColumnMetadata } from '../../../shared/sqlWorkspace';
+import { columnKey, readRowCell, type SqlColumnMetadata } from '../../../shared/sqlWorkspace';
 import { arrowTypeToDuckDb, isNumericSqlType } from '../../../shared/sqlTypeNames';
 import { toWords } from '../../utils/stringCase';
 import { numberOf } from './sqlColumnStats';
@@ -115,7 +115,7 @@ export function resultInstruments(
     }
     rowCount += 1;
     for (const column of open) {
-      const raw = row[column.key];
+      const raw = readRowCell(row, column.key);
       if (raw === null || raw === undefined) continue;
       const value = numberOf(raw);
       if (value === null) {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import pkg from '../../package.json';
+import { assignColumnKeys } from '../../src/shared/sqlWorkspace';
 import {
   buildSqlVegaLiteSpec,
   inferDefaultSqlChartConfig,
@@ -243,5 +244,49 @@ describe('sqlChartSpec', () => {
       { x: 'Grace', y: 100 },
     ]);
     expect((built!.spec.encoding as { y: { title: string } }).y.title).toBe('id');
+  });
+
+  it('infers and builds a Vega-Lite spec when the selected numeric column key is empty string', () => {
+    const cols = assignColumnKeys([
+      { name: 'cat', type: 'VARCHAR' },
+      { name: '', type: 'INTEGER' },
+      { name: '', type: 'INTEGER' },
+    ]);
+    const rows = [
+      { cat: 'A', '': 10, _1: 20 },
+      { cat: 'B', '': 30, _1: 40 },
+    ];
+    const config = inferDefaultSqlChartConfig(cols, rows);
+    expect(config).toEqual({
+      mark: 'bar',
+      xColumn: 'cat',
+      yColumn: '',
+      aggregate: 'none',
+    });
+    const built = buildSqlVegaLiteSpec(cols, rows, config!);
+    expect(built).not.toBeNull();
+    expect((built!.spec.data as { values: Array<{ x: string; y: number }> }).values).toEqual([
+      { x: 'A', y: 10 },
+      { x: 'B', y: 30 },
+    ]);
+  });
+
+  it('does not leak Object.prototype properties on sparse rows', () => {
+    const cols = [
+      { name: '__proto__', type: 'VARCHAR' },
+      { name: 'toString', type: 'VARCHAR' },
+      { name: 'n', type: 'INTEGER' },
+    ];
+    const rows: Array<Record<string, unknown>> = [{ n: 5 }];
+    const built = buildSqlVegaLiteSpec(cols, rows, {
+      mark: 'bar',
+      xColumn: 'toString',
+      yColumn: 'n',
+      aggregate: 'none',
+    });
+    expect(built).not.toBeNull();
+    expect((built!.spec.data as { values: Array<{ x: string; y: number }> }).values).toEqual([
+      { x: '(null)', y: 5 },
+    ]);
   });
 });

@@ -11,7 +11,7 @@ import {
   type SqlChartConfig,
   type SqlChartMark,
 } from '../../../shared/sqlChartSpec';
-import { columnKey, repeatedColumnNames } from '../../../shared/sqlWorkspace';
+import { columnKey, readRowCell, repeatedColumnNames } from '../../../shared/sqlWorkspace';
 import { cn } from '../../utils/cn';
 import { RichValueChart } from '../Console/RichValueChart';
 import { buildColumnDisplayLabels } from './sqlResultFilters';
@@ -58,7 +58,7 @@ export function SqlChartView({ columns, rows, columnLabels, compact = false }: S
     () =>
       columns.filter((col) => {
         const key = columnKey(col);
-        return rows.some((row) => toFiniteChartNumber(row[key]) !== null);
+        return rows.some((row) => toFiniteChartNumber(readRowCell(row, key)) !== null);
       }),
     [columns, rows]
   );
@@ -107,7 +107,7 @@ export function SqlChartView({ columns, rows, columnLabels, compact = false }: S
 
   const ySelectOptions = numericColumns.length > 0 ? numericColumns : columns;
   const ySelectValue =
-    config.yColumn && ySelectOptions.some((c) => columnKey(c) === config.yColumn)
+    config.yColumn !== null && ySelectOptions.some((c) => columnKey(c) === config.yColumn)
       ? config.yColumn
       : (ySelectOptions[0] ? columnKey(ySelectOptions[0]) : '');
 
@@ -234,7 +234,11 @@ export function SqlChartView({ columns, rows, columnLabels, compact = false }: S
               data-testid="sql-chart-y-select"
               aria-label={t('sqlWorkspace.chart.yAxis')}
               value={ySelectValue}
-              onChange={(e) => updatePatch({ yColumn: e.target.value || null })}
+              onChange={(e) => {
+                const next = e.target.value;
+                const exists = ySelectOptions.some((c) => columnKey(c) === next);
+                updatePatch({ yColumn: exists ? next : null });
+              }}
               className="focus-ring h-6 rounded border border-border-default bg-bg-inset px-1.5 font-mono text-caption text-fg-base"
             >
               {ySelectOptions.map((col) => {

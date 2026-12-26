@@ -555,7 +555,12 @@ for (const [engine, url] of [
           window,
         });
         expect(res.columns.map((c) => c.key ?? c.name)).toEqual(['id', 'id_2', 'id_1']);
-        expect(res.rows).toEqual([{ id: 10, id_2: 99, id_1: 300 }]);
+        // MySQL types integer literals as BIGINT, which mysql2 returns as strings under bigNumberStrings.
+        expect(res.rows).toEqual(
+          engine === 'mysql'
+            ? [{ id: '10', id_2: '99', id_1: '300' }]
+            : [{ id: 10, id_2: 99, id_1: 300 }]
+        );
       }
     });
   });

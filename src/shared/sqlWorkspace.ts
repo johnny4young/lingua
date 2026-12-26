@@ -396,6 +396,43 @@ export function repeatedColumnNames(columns: ReadonlyArray<Pick<SqlColumnMetadat
 }
 
 /**
+ * Column names whose lowercase spelling collides with another column in the
+ * result set (for example `id` and `id`, or `id` and `ID`).
+ */
+export function caseInsensitiveRepeatedColumnNames(
+  columns: ReadonlyArray<Pick<SqlColumnMetadata, 'name'>>
+): ReadonlySet<string> {
+  const counts = new Map<string, number>();
+  for (const column of columns) {
+    const lower = column.name.toLowerCase();
+    counts.set(lower, (counts.get(lower) ?? 0) + 1);
+  }
+  const repeated = new Set<string>();
+  for (const column of columns) {
+    if ((counts.get(column.name.toLowerCase()) ?? 0) > 1) repeated.add(column.name);
+  }
+  return repeated;
+}
+
+/** Whether every column key is non-empty and case-insensitively unique for DuckDB alias lists. */
+export function canAliasKeysInDuckDb(keys: ReadonlyArray<string>): boolean {
+  if (keys.length === 0) return false;
+  const seen = new Set<string>();
+  for (const key of keys) {
+    if (key.length === 0) return false;
+    const lower = key.toLowerCase();
+    if (seen.has(lower)) return false;
+    seen.add(lower);
+  }
+  return true;
+}
+
+/** Reads an own cell property from a row, preventing Object.prototype leakage on sparse rows. */
+export function readRowCell(row: Readonly<Record<string, unknown>>, key: string): unknown {
+  return Object.hasOwn(row, key) ? row[key] : undefined;
+}
+
+/**
  * Assigns collision-free `key`s to repeated column names while leaving unique
  * columns without a `key` property. Generated suffixes avoid colliding with any
  * existing column name or earlier generated key case-insensitively.

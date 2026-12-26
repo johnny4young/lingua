@@ -2,6 +2,7 @@ import { Download, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { SqlForeignKey } from '../../runtime/sqlForeignKeys';
+import { readRowCell } from '../../../shared/sqlWorkspace';
 import { formatNumber } from '../../i18n/formatNumber';
 import { formatByteSize, hexDump, toDataUrl, viewCell } from './sqlCellValue';
 import { renderCell } from './sqlResultFormatters';
@@ -33,7 +34,7 @@ function ReferencedBy({
   const [counts, setCounts] = useState<ReadonlyArray<number | null> | null>(null);
   useEffect(() => {
     let live = true;
-    void Promise.all(incoming.map((key) => countReferences(key, row[key.refColumn]))).then((next) => {
+    void Promise.all(incoming.map((key) => countReferences(key, readRowCell(row, key.refColumn)))).then((next) => {
       if (live) setCounts(next);
     });
     return () => {
@@ -46,7 +47,7 @@ function ReferencedBy({
         <button
           key={`${key.table}.${key.column}`}
           type="button"
-          onClick={() => onOpen(key, row[key.refColumn])}
+          onClick={() => onOpen(key, readRowCell(row, key.refColumn))}
           data-testid="sql-value-referenced-by-chip"
           className="focus-ring inline-flex h-6 items-center rounded-full border border-border-default px-2.5 text-caption text-fg-muted hover:text-fg-base"
         >

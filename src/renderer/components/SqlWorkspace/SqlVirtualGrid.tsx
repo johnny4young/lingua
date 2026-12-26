@@ -10,7 +10,7 @@ import { ArrowDown, ArrowUp } from 'lucide-react';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { columnKey, type SqlColumnMetadata } from '../../../shared/sqlWorkspace';
+import { columnKey, readRowCell, type SqlColumnMetadata } from '../../../shared/sqlWorkspace';
 import { formatNumber } from '../../i18n/formatNumber';
 import { arrowTypeToDuckDb, isNumericSqlType } from '../../../shared/sqlTypeNames';
 import { cn } from '../../utils/cn';
@@ -238,7 +238,7 @@ const GridRow = memo(function GridRow({
         if ('gap' in slot) return <td key={slot.key} role="presentation" aria-hidden="true" colSpan={slot.gap} />;
         const { col, duckType, numeric, index: columnIndex } = slot;
         const key = columnKey(col);
-        const value = row[key];
+        const value = readRowCell(row, key);
         const isNull = value === null || value === undefined;
         const cellSelected = selectedColumn === key;
         const linked = !isNull && canFollow && linkedColumns?.has(key) === true;
@@ -522,7 +522,7 @@ export function SqlVirtualGrid({
   const openCell = (cell: SqlGridCell) => {
     const row = rows[cell.row];
     if (editing && row && editing.canEdit(row, cell.column)) {
-      const text = cellText(row[cell.column]);
+      const text = cellText(readRowCell(row, cell.column));
       setEditor({ ...cell, value: text ?? '', target: row, wasEmpty: text === null });
     } else onCellAction('open-value', cell);
   };
@@ -692,8 +692,10 @@ export function SqlVirtualGrid({
       sort: (column) => latest.current.onSort(column),
       select: (event, index) => {
         const { selected: current, typed: shown } = latest.current;
-        const column = (event.target as HTMLElement).closest('td')?.dataset.column ?? current?.column ?? (shown[0] ? columnKey(shown[0].col) : undefined);
-        if (column) latest.current.onSelect({ row: index, column });
+        const td = (event.target as HTMLElement).closest('td');
+        const attr = td ? td.getAttribute('data-column') : null;
+        const column = attr !== null ? attr : (current?.column ?? (shown[0] ? columnKey(shown[0].col) : undefined));
+        if (column !== undefined) latest.current.onSelect({ row: index, column });
       },
       open: (index, column) => latest.current.openCell({ row: index, column }),
       menu: (event, cell) => latest.current.openMenu(event, cell),

@@ -137,4 +137,26 @@ describe('SqlChartView and SqlResultPreview Chart tab', () => {
     expect(keyErrors).toEqual([]);
     errorSpy.mockRestore();
   });
+
+  it('keeps an empty-string column key selectable on the Y axis without resetting to null', () => {
+    const cols = [
+      { name: 'cat', type: 'VARCHAR' },
+      { name: '', type: 'INTEGER' },
+      { name: '', type: 'INTEGER', key: '_1' },
+    ];
+    const rows = [
+      { cat: 'A', '': 10, _1: 20 },
+      { cat: 'B', '': 30, _1: 40 },
+    ];
+    render(<SqlChartView columns={cols} rows={rows} />);
+    const ySelect = screen.getByTestId('sql-chart-y-select') as HTMLSelectElement;
+    expect(ySelect.value).toBe('');
+    expect(screen.getByTestId('sql-chart-canvas')).toBeTruthy();
+
+    fireEvent.change(ySelect, { target: { value: '_1' } });
+    expect(ySelect.value).toBe('_1');
+    fireEvent.change(ySelect, { target: { value: '' } });
+    expect(ySelect.value).toBe('');
+    expect(screen.getByTestId('sql-chart-canvas')).toBeTruthy();
+  });
 });

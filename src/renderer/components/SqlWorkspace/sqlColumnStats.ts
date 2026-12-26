@@ -4,7 +4,7 @@
  * (numbers, dates) or the most frequent values.
  */
 
-import { columnKey, type SqlColumnMetadata } from '../../../shared/sqlWorkspace';
+import { columnKey, readRowCell, type SqlColumnMetadata } from '../../../shared/sqlWorkspace';
 import { quoteSqlIdentifier } from '../../../shared/sqlQuote';
 import { arrowTypeToDuckDb, isNumericSqlType } from '../../../shared/sqlTypeNames';
 import { nonFiniteNumber } from './sqlNonFinite';
@@ -114,7 +114,7 @@ export function columnStats(
   const keys = columns.map(columnKey);
   for (let r = 0; r < rows.length; r++) {
     const row = rows[r]!;
-    for (let c = 0; c < columns.length; c++) cells[c]![r] = row[keys[c]!];
+    for (let c = 0; c < columns.length; c++) cells[c]![r] = readRowCell(row, keys[c]!);
   }
   return columns.map((column, columnIndex) => {
     const duckType = arrowTypeToDuckDb(column.type);
