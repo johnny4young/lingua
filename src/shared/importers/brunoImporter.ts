@@ -4,9 +4,9 @@
  */
 
 import { load as parseYaml } from 'js-yaml';
-import { variableTokenMatcher } from '../httpEnvironment';
 import {
   HTTP_METHODS,
+  variableTokenMatcher,
   type HttpMethod,
   type HttpRequestBody,
   type HttpRequestHeader,
@@ -49,9 +49,25 @@ interface BruKeyValue {
 // Normalization & Detect
 // ---------------------------------------------------------------------------
 
+const YAML_INFO_HEADER_RE = /^info[ \t]*:(?:[ \t]*(?:#.*)?)?$/im;
+const YAML_HTTP_HEADER_RE = /^http[ \t]*:(?:[ \t]*(?:#.*)?)?$/im;
+const YAML_GRAPHQL_HEADER_RE = /^graphql[ \t]*:(?:[ \t]*(?:#.*)?)?$/im;
+const YAML_REQUEST_SECTION_RE = /^(?:http|graphql)[ \t]*:(?:[ \t]*(?:#.*)?)?$/im;
+const YAML_CANDIDATE_SECTION_RE = /^(?:http|graphql|grpc|websocket)[ \t]*:(?:[ \t]*(?:#.*)?)?$/im;
+const BLOCK_HEADER_LINE_RE = /^([ \t]*)([a-zA-Z][a-zA-Z0-9_:-]*)[ \t]*\{(.*)$/;
+
 function normalizeSource(source: string): string {
   const withoutBom = source.startsWith('\uFEFF') ? source.slice(1) : source;
   return withoutBom.replace(/\r\n?/g, '\n');
+}
+
+function startsWithBruBlock(normalized: string): boolean {
+  for (const line of normalized.split('\n')) {
+    const trimmed = line.trim();
+    if (trimmed.length === 0 || trimmed.startsWith('#')) continue;
+    return /^[a-zA-Z][a-zA-Z0-9_:-]*[ \t]*\{/.test(trimmed);
+  }
+  return false;
 }
 
 /**
@@ -69,24 +85,122 @@ function detectBruno(source: string): boolean {
   );
   if (hasBlock && /(^|\n)[ \t]*url[ \t]*:/i.test(normalized)) return true;
 
-  if (!/(^|\n)info[ \t]*:[ \t]*(?:\n|$)/i.test(head)) return false;
+  if (!YAML_INFO_HEADER_RE.test(head)) return false;
   if (
-    /(^|\n)http[ \t]*:[ \t]*(?:\n|$)/i.test(head) &&
+    YAML_HTTP_HEADER_RE.test(head) &&
     /(^|\n)[ \t]+method[ \t]*:/i.test(normalized) &&
     /(^|\n)[ \t]+url[ \t]*:/i.test(normalized)
   ) {
     return true;
   }
-  return (
-    /(^|\n)graphql[ \t]*:[ \t]*(?:\n|$)/i.test(head) && /(^|\n)[ \t]+url[ \t]*:/i.test(normalized)
-  );
+  return YAML_GRAPHQL_HEADER_RE.test(head) && /(^|\n)[ \t]+url[ \t]*:/i.test(normalized);
 }
 
 // ---------------------------------------------------------------------------
 // Line-based `.bru` block extractor
 // ---------------------------------------------------------------------------
 
-// Close multiline blocks on a standalone `}` line at opening indent, not quote tracking.
+function isDictionaryBlock(header: string): boolean {
+  const lower = header.toLowerCase();
+  return (
+    BRUNO_METHOD_BLOCKS.has(lower) ||
+    lower === 'meta' ||
+    lower === 'headers' ||
+    lower === 'query' ||
+    lower === 'assert' ||
+    lower === 'settings' ||
+    lower.startsWith('params:') ||
+    lower.startsWith('vars:') ||
+    lower.startsWith('auth:') ||
+    lower === 'body:form-urlencoded' ||
+    lower === 'body:multipart-form' ||
+    lower === 'body:formurlencoded' ||
+    lower === 'body:multipartform'
+  );
+}
+
+function isBraceTrackedRawBlock(header: string): boolean {
+  const lower = header.toLowerCase();
+  return (
+    lower === 'body' ||
+    lower === 'body:json' ||
+    lower === 'body:graphql' ||
+    lower === 'body:graphql:vars'
+  );
+}
+
+function isKnownBrunoBlockHeader(header: string): boolean {
+  const lower = header.toLowerCase();
+  return (
+    isDictionaryBlock(lower) ||
+    lower === 'body' ||
+    lower.startsWith('body:') ||
+    lower === 'docs' ||
+    lower === 'tests' ||
+    lower.startsWith('script')
+  );
+}
+
+function isBlockCloseLine(line: string, indent: string): boolean {
+  return line.startsWith(indent) && line.slice(indent.length).trimEnd() === '}';
+}
+
+function findClosingQuote(str: string, quoteIdx: number, limitExclusive: number): number {
+  const quote = str[quoteIdx];
+  for (let i = quoteIdx + 1; i < limitExclusive; i += 1) {
+    const ch = str[i];
+    if (ch === '\\') {
+      i += 1;
+      continue;
+    }
+    if (ch === quote) return i;
+  }
+  return -1;
+}
+
+function advanceBraceDepth(
+  line: string,
+  state: { depth: number; inBlockString: boolean },
+  isGraphql: boolean
+): void {
+  let inString = false;
+  for (let idx = 0; idx < line.length; idx += 1) {
+    const ch = line[idx];
+    if (state.inBlockString) {
+      if (ch === '\\' && line.startsWith('"""', idx + 1)) {
+        idx += 3;
+        continue;
+      }
+      if (line.startsWith('"""', idx)) {
+        state.inBlockString = false;
+        idx += 2;
+      }
+      continue;
+    }
+    if (inString) {
+      if (ch === '\\') {
+        idx += 1;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      continue;
+    }
+    if (isGraphql && ch === '#') break;
+    if (isGraphql && line.startsWith('"""', idx)) {
+      state.inBlockString = true;
+      idx += 2;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === '{') state.depth += 1;
+    else if (ch === '}' && state.depth > 0) state.depth -= 1;
+  }
+}
+
+// Close multiline blocks on a standalone `}` line at opening indent, respecting `'''` and raw JSON/GraphQL braces.
 function extractBlocks(normalized: string): BruBlock[] | null {
   const lines = normalized.split('\n');
   const blocks: BruBlock[] = [];
@@ -99,7 +213,7 @@ function extractBlocks(normalized: string): BruBlock[] | null {
       continue;
     }
 
-    const match = /^([ \t]*)([a-zA-Z][a-zA-Z0-9_:-]*)[ \t]*\{(.*)$/.exec(rawLine);
+    const match = BLOCK_HEADER_LINE_RE.exec(rawLine);
     if (!match) return null;
 
     const indent = match[1] ?? '';
@@ -111,6 +225,13 @@ function extractBlocks(normalized: string): BruBlock[] | null {
       let depth = 1;
       for (let idx = 0; idx < trailing.length; idx += 1) {
         const ch = trailing[idx];
+        if (ch === '"' || ch === "'") {
+          const closedQuote = findClosingQuote(trailing, idx, trailing.length - 1);
+          if (closedQuote >= 0) {
+            idx = closedQuote;
+            continue;
+          }
+        }
         if (ch === '{') depth += 1;
         else if (ch === '}') {
           depth -= 1;
@@ -126,21 +247,85 @@ function extractBlocks(normalized: string): BruBlock[] | null {
     i += 1;
     const innerLines: string[] = [];
     let closed = false;
+    const dictBlock = isDictionaryBlock(header);
+    const braceTracked = isBraceTrackedRawBlock(header);
+    const isGraphqlBody = header.toLowerCase() === 'body:graphql';
+    let inTripleQuote = false;
+    const braceState = { depth: 0, inBlockString: false };
+    let fallbackClose: { lineIdx: number; innerLen: number } | null = null;
+
     while (i < lines.length) {
       const candidate = lines[i] ?? '';
-      if (candidate.startsWith(indent) && candidate.slice(indent.length).trimEnd() === '}') {
+      if (dictBlock) {
+        if (inTripleQuote) {
+          if (parseTripleQuoteClose(candidate) !== null) inTripleQuote = false;
+        } else {
+          if (isBlockCloseLine(candidate, indent)) {
+            closed = true;
+            i += 1;
+            break;
+          }
+          const trimmed = candidate.trim();
+          const effective = trimmed.startsWith('~') ? trimmed.slice(1).trim() : trimmed;
+          const split = splitKeyAndValue(effective);
+          if (
+            split &&
+            split.rawValue.startsWith("'''") &&
+            parseTripleQuoteClose(split.rawValue.slice(3)) === null
+          ) {
+            inTripleQuote = true;
+          }
+        }
+      } else if (braceTracked) {
+        if (
+          fallbackClose !== null &&
+          braceState.depth === 0 &&
+          !braceState.inBlockString &&
+          candidate.startsWith(indent)
+        ) {
+          const nextHeader = BLOCK_HEADER_LINE_RE.exec(candidate);
+          if (nextHeader && nextHeader[1] === indent && isKnownBrunoBlockHeader(nextHeader[2] ?? '')) {
+            innerLines.length = fallbackClose.innerLen;
+            i = fallbackClose.lineIdx + 1;
+            closed = true;
+            break;
+          }
+        }
+        if (isBlockCloseLine(candidate, indent)) {
+          if (braceState.depth === 0 && !braceState.inBlockString) {
+            closed = true;
+            i += 1;
+            break;
+          }
+          if (fallbackClose === null) {
+            fallbackClose = { lineIdx: i, innerLen: innerLines.length };
+          }
+        }
+        advanceBraceDepth(candidate, braceState, isGraphqlBody);
+      } else if (isBlockCloseLine(candidate, indent)) {
         closed = true;
         i += 1;
         break;
       }
+
       const withoutOuter = candidate.startsWith(indent)
         ? candidate.slice(indent.length)
         : candidate;
-      innerLines.push(withoutOuter.replace(/^  /, ''));
+      innerLines.push(withoutOuter);
       i += 1;
     }
+
+    if (!closed && fallbackClose !== null) {
+      innerLines.length = fallbackClose.innerLen;
+      i = fallbackClose.lineIdx + 1;
+      closed = true;
+    }
     if (!closed) return null;
-    blocks.push({ header, body: innerLines.join('\n') });
+    const allIndented = innerLines.every((line) => line.trim().length === 0 || line.startsWith('  '));
+    const bodyLines = allIndented
+      ? innerLines.map((line) => (line.startsWith('  ') ? line.slice(2) : ''))
+      : innerLines;
+    blocks.push({ header, body: bodyLines.join('\n') });
   }
 
   return blocks;
@@ -150,12 +335,37 @@ function extractBlocks(normalized: string): BruBlock[] | null {
 // Dictionary block line parser (quoted keys, Bruno v2 `'''` values)
 // ---------------------------------------------------------------------------
 
-const CONTENT_TYPE_SUFFIX_RE = /[ \t]+@contentType\([^)]*\)[ \t]*$/;
-const TRIPLE_QUOTE_SINGLE_LINE_RE = /^(.*?)'''(?:[ \t]+@contentType\([^)]*\))?[ \t]*$/;
-const TRIPLE_QUOTE_CLOSE_LINE_RE = /^'''(?:[ \t]+@contentType\([^)]*\))?$/;
+function isValidTripleQuoteTail(tail: string): boolean {
+  const trimmedEnd = tail.trimEnd();
+  if (trimmedEnd.length === 0) return true;
+  if (trimmedEnd[0] !== ' ' && trimmedEnd[0] !== '\t') return false;
+  const trimmed = trimmedEnd.trimStart();
+  if (!trimmed.startsWith('@contentType(') || !trimmed.endsWith(')')) return false;
+  return trimmed.indexOf(')', '@contentType('.length) === trimmed.length - 1;
+}
+
+function parseTripleQuoteClose(raw: string): string | null {
+  const closeIdx = raw.lastIndexOf("'''");
+  if (closeIdx < 0) return null;
+  if (!isValidTripleQuoteTail(raw.slice(closeIdx + 3))) return null;
+  return raw.slice(0, closeIdx);
+}
 
 function stripContentTypeAnnotation(value: string): string {
-  return value.replace(CONTENT_TYPE_SUFFIX_RE, '');
+  const marker = '@contentType(';
+  const idx = value.lastIndexOf(marker);
+  if (idx <= 0) return value;
+  const closeIdx = value.indexOf(')', idx + marker.length);
+  if (closeIdx < 0) return value;
+  for (let i = closeIdx + 1; i < value.length; i += 1) {
+    const ch = value[i];
+    if (ch !== ' ' && ch !== '\t') return value;
+  }
+  let end = idx;
+  while (end > 0 && (value[end - 1] === ' ' || value[end - 1] === '\t')) {
+    end -= 1;
+  }
+  return end < idx ? value.slice(0, end) : value;
 }
 
 function outdentMultilineValue(lines: ReadonlyArray<string>): string {
@@ -226,9 +436,9 @@ function parseKeyValueLines(body: string): BruKeyValue[] | null {
     const { key, rawValue } = split;
     if (rawValue.startsWith("'''")) {
       const afterOpen = rawValue.slice(3);
-      const singleLine = TRIPLE_QUOTE_SINGLE_LINE_RE.exec(afterOpen);
-      if (singleLine) {
-        out.push({ key, value: singleLine[1] ?? '', disabled });
+      const singleLineValue = parseTripleQuoteClose(afterOpen);
+      if (singleLineValue !== null) {
+        out.push({ key, value: singleLineValue, disabled });
         continue;
       }
 
@@ -236,14 +446,23 @@ function parseKeyValueLines(body: string): BruKeyValue[] | null {
       let closed = false;
       for (i += 1; i < lines.length; i += 1) {
         const current = lines[i] ?? '';
-        if (TRIPLE_QUOTE_CLOSE_LINE_RE.test(current.trim())) {
+        const beforeClose = parseTripleQuoteClose(current);
+        if (beforeClose !== null) {
+          if (beforeClose.trim().length > 0) valueLines.push(beforeClose);
           closed = true;
           break;
         }
         valueLines.push(current);
       }
       if (!closed) return null;
-      out.push({ key, value: outdentMultilineValue(valueLines), disabled });
+      const outdentedBody = outdentMultilineValue(valueLines);
+      const hasFirstLine = afterOpen.trim().length > 0;
+      const value = hasFirstLine
+        ? valueLines.length > 0
+          ? `${afterOpen}\n${outdentedBody}`
+          : afterOpen
+        : outdentedBody;
+      out.push({ key, value, disabled });
       continue;
     }
 
@@ -272,6 +491,14 @@ function normalizeBrunoBodyMode(raw: string): string {
   return lower;
 }
 
+function safeJsonStringify(value: unknown): string | null {
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Combine a GraphQL query and optional variables into a JSON request body.
  * Unquoted Lingua `{{var}}` placeholders in variables stay unescaped when
@@ -290,10 +517,12 @@ function buildGraphqlJsonBody(
   }
 
   if (typeof rawVariables !== 'string') {
-    return {
-      kind: 'json',
-      content: JSON.stringify({ query: trimmedQuery, variables: rawVariables }, null, 2),
-    };
+    const content = safeJsonStringify({ query: trimmedQuery, variables: rawVariables });
+    if (content !== null) return { kind: 'json', content };
+    warnings.add('bruno-graphql-vars-unparsed');
+    return trimmedQuery.length > 0
+      ? { kind: 'json', content: JSON.stringify({ query: trimmedQuery }, null, 2) }
+      : undefined;
   }
 
   const trimmedVars = rawVariables.trim();
@@ -410,7 +639,11 @@ function previewBruno(source: string): ImporterPreviewOutcome<CollectionImporter
   const normalized = normalizeSource(source);
   if (normalized.trim().length === 0) return rejectBruno('empty-input');
 
-  if (/^info[ \t]*:/m.test(normalized) && /^(?:http|graphql)[ \t]*:/m.test(normalized)) {
+  if (
+    !startsWithBruBlock(normalized) &&
+    YAML_INFO_HEADER_RE.test(normalized) &&
+    YAML_REQUEST_SECTION_RE.test(normalized)
+  ) {
     return previewOpenCollectionRequest(normalized);
   }
   const blocks = extractBlocks(normalized);
@@ -478,7 +711,7 @@ function previewBruno(source: string): ImporterPreviewOutcome<CollectionImporter
     if (header === 'settings') {
       const pairs = parseKeyValueLines(block.body);
       if (pairs === null) return rejectBruno('malformed');
-      const record: Record<string, unknown> = {};
+      const record: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
       for (const { key, value, disabled } of pairs) {
         if (!disabled) record[key] = coerceBruSettingValue(value);
       }
@@ -656,8 +889,8 @@ function mapOpenCollectionBody(
 
   const raw = value.data ?? value.content ?? value.text ?? value.json;
   if (raw === undefined || raw === null) return undefined;
-  const content = typeof raw === 'string' ? raw : JSON.stringify(raw, null, 2);
-  if (!content.trim()) return undefined;
+  const content = typeof raw === 'string' ? raw : safeJsonStringify(raw);
+  if (content === null || !content.trim()) return undefined;
   if (type === 'json' || value.json !== undefined) return { kind: 'json', content };
   if (type === 'form-urlencoded') {
     if (Array.isArray(raw)) {
@@ -784,21 +1017,17 @@ function hasDirectOpenCollectionInfoType(head: string, infoMatchIndex: number): 
 }
 
 function isRecognizedBrunoCandidate(normalizedPath: string, normalizedContent: string): boolean {
-  if (detectBruno(normalizedContent)) return true;
   const lowerPath = normalizedPath.toLowerCase();
   const base = lowerPath.split('/').at(-1) ?? '';
-  if (lowerPath.endsWith('.bru')) {
-    return base !== 'collection.bru' && base !== 'folder.bru';
-  }
+  if (base === 'collection.bru' || base === 'folder.bru') return false;
+  if (detectBruno(normalizedContent)) return true;
+  if (lowerPath.endsWith('.bru')) return true;
   if (lowerPath.endsWith('.yml') || lowerPath.endsWith('.yaml')) {
     const head = normalizedContent.slice(0, 4096);
-    const infoMatch = /(?:^|\n)info[ \t]*:[ \t]*(?:\n|$)/i.exec(head);
+    const infoMatch = YAML_INFO_HEADER_RE.exec(head);
     if (!infoMatch) return false;
-    if (/(?:^|\n)(?:http|graphql|grpc|websocket)[ \t]*:/i.test(head)) return true;
-    return hasDirectOpenCollectionInfoType(
-      head,
-      infoMatch.index + (infoMatch[0].startsWith('\n') ? 1 : 0)
-    );
+    if (YAML_CANDIDATE_SECTION_RE.test(head)) return true;
+    return hasDirectOpenCollectionInfoType(head, infoMatch.index);
   }
   return false;
 }
@@ -824,7 +1053,13 @@ export function previewBrunoDirectory(
     const normalizedContent = normalizeSource(file.content);
     if (!isRecognizedBrunoCandidate(normalizedPath, normalizedContent)) continue;
 
-    const outcome = previewBruno(normalizedContent);
+    let outcome: ImporterPreviewOutcome<CollectionImporterPreview>;
+    try {
+      outcome = previewBruno(normalizedContent);
+    } catch {
+      skippedPaths.push(normalizedPath);
+      continue;
+    }
     if (!outcome.ok) {
       skippedPaths.push(normalizedPath);
       continue;

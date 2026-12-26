@@ -483,3 +483,10 @@ export function createBlankHttpRequest(options: {
     updatedAt: now,
   };
 }
+
+const VARIABLE_TOKEN = /\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/;
+
+/** Return a fresh global-flagged `{{key}}` matcher with no shared `lastIndex` state. */
+export function variableTokenMatcher(): RegExp {
+  return new RegExp(VARIABLE_TOKEN.source, 'g');
+}

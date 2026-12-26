@@ -329,6 +329,216 @@ body:form-urlencoded {
     });
   });
 
+  it('preserves opening-line and closing-line text in multiline triple-quote values and strips valid @contentType suffixes', () => {
+    const p = preview(`get {
+  url: https://api.example.com/items
+}
+
+headers {
+  X-Open: '''first line
+    second line
+      third line
+  '''
+  X-Close: '''
+    line one
+    line two''' @contentType(text/plain)
+  X-Both: '''alpha
+    beta'''
+  X-NoSpace: keep@contentType(text/plain)
+  X-Trailing: keep @contentType(text/plain) extra
+  X-Padded: value   @contentType(application/json)  
+}
+`);
+    expect(p.requests[0]?.headers).toEqual([
+      { name: 'X-Open', value: 'first line\nsecond line\n  third line', enabled: true },
+      { name: 'X-Close', value: 'line one\nline two', enabled: true },
+      { name: 'X-Both', value: 'alpha\nbeta', enabled: true },
+      { name: 'X-NoSpace', value: 'keep@contentType(text/plain)', enabled: true },
+      { name: 'X-Trailing', value: 'keep @contentType(text/plain) extra', enabled: true },
+      { name: 'X-Padded', value: 'value', enabled: true },
+    ]);
+  });
+
+  it('handles single-line quoted braces, unindented JSON/GraphQL bodies, and column-0 braces inside triple-quote values', () => {
+    const singleCloseBrace = preview(`post {
+  url: https://api.example.com/a
+  body: json
+}
+
+body:json { {"msg": "}"} }
+docs { Don't forget the header. }
+`);
+    expect(JSON.parse(singleCloseBrace.requests[0]?.body?.content ?? '{}')).toEqual({
+      msg: '}',
+    });
+
+    const singleOpenBrace = preview(`post {
+  url: https://api.example.com/b
+  body: json
+}
+
+body:json { {"msg": "{"} }
+`);
+    expect(JSON.parse(singleOpenBrace.requests[0]?.body?.content ?? '{}')).toEqual({
+      msg: '{',
+    });
+
+    const unindentedJson = preview(`post {
+  url: https://api.example.com/c
+  body: json
+}
+
+body:json {
+{
+  "ok": true
+}
+}
+`);
+    expect(JSON.parse(unindentedJson.requests[0]?.body?.content ?? '{}')).toEqual({
+      ok: true,
+    });
+
+    const unindentedGraphql = preview(`post {
+  url: https://api.example.com/graphql
+  body: graphql
+}
+
+body:graphql {
+query {
+  viewer {
+    id
+  }
+}
+}
+`);
+    expect(JSON.parse(unindentedGraphql.requests[0]?.body?.content ?? '{}')).toEqual({
+      query: 'query {\n  viewer {\n    id\n  }\n}',
+    });
+
+    const braceInTripleQuote = preview(`get {
+  url: https://api.example.com/d
+}
+
+headers {
+  X-Payload: '''
+{
+  "a": 1
+}
+  '''
+}
+`);
+    expect(braceInTripleQuote.requests[0]?.headers).toEqual([
+      { name: 'X-Payload', value: '{\n  "a": 1\n}', enabled: true },
+    ]);
+  });
+
+  it('strips @contentType suffixes in linear time on space-heavy lines', () => {
+    const padding = ' '.repeat(50_000);
+    const p = preview(`get {
+  url: https://api.example.com/space
+}
+
+headers {
+  X-NoSuffix: a${padding}b
+  X-WithSuffix: a${padding}@contentType(text/plain)  
+}
+`);
+    expect(p.requests[0]?.headers).toEqual([
+      { name: 'X-NoSuffix', value: `a${padding}b`, enabled: true },
+      { name: 'X-WithSuffix', value: 'a', enabled: true },
+    ]);
+  });
+
+  it('keeps classic .bru files in the .bru parser when docs contain info: and http: lines', () => {
+    const scalarDocs = preview(`meta { name: Guide }
+get { url: https://api.example.com/guide }
+docs {
+info: Overview
+http: https://api.example.com
+}
+`);
+    expect(scalarDocs.title).toBe('Guide');
+    expect(scalarDocs.requests[0]?.url).toBe('https://api.example.com/guide');
+
+    const bareMappingDocs = preview(`meta {
+  name: Guide Two
+}
+get {
+  url: https://api.example.com/guide-2
+}
+docs {
+info:
+http:
+}
+`);
+    expect(bareMappingDocs.title).toBe('Guide Two');
+    expect(bareMappingDocs.requests[0]?.url).toBe('https://api.example.com/guide-2');
+
+    const commentedYaml = preview(`info: # metadata
+  name: Commented YAML
+  type: http
+http: # request
+  method: GET
+  url: https://api.example.com/yaml-comment
+`);
+    expect(commentedYaml.title).toBe('Commented YAML');
+    expect(commentedYaml.requests[0]?.url).toBe('https://api.example.com/yaml-comment');
+  });
+
+  it('warns bruno-settings-dropped when a .bru settings block uses a prototype key', () => {
+    const p = preview(`get {
+  url: https://api.example.com/items
+}
+
+settings {
+  __proto__: custom
+}
+`);
+    expect(p.warnings).toContain('bruno-settings-dropped');
+  });
+
+  it('handles non-serializable cyclic YAML GraphQL variables and JSON data without throwing', () => {
+    const p = preview(`info:
+  name: Cyclic vars
+  type: graphql
+graphql:
+  url: https://api.example.com/graphql
+  body:
+    query: query { ping }
+    variables: &self
+      loop: *self
+`);
+    expect(JSON.parse(p.requests[0]?.body?.content ?? '{}')).toEqual({
+      query: 'query { ping }',
+    });
+    expect(p.warnings).toContain('bruno-graphql-vars-unparsed');
+
+    const cyclicJson = preview(`info:
+  name: Cyclic JSON
+  type: http
+http:
+  method: POST
+  url: https://api.example.com/json
+  body:
+    type: json
+    data: &root
+      self: *root
+`);
+    expect(cyclicJson.requests[0]?.body).toBeUndefined();
+
+    const dirOutcome = previewBrunoDirectory('Mixed Cyclic', [
+      { relativePath: 'good.bru', content: GET_BRU },
+      {
+        relativePath: 'cyclic.yml',
+        content:
+          'info:\n  name: Cyclic\n  type: graphql\ngraphql:\n  url: https://api.example.com/gql\n  body:\n    query: query { ping }\n    variables: &a\n      self: *a\n',
+      },
+    ]);
+    expect(dirOutcome.ok).toBe(true);
+    if (!dirOutcome.ok) return;
+    expect(dirOutcome.preview.requests).toHaveLength(2);
+  });
+
   it('rejects an unterminated triple-quote value as malformed', () => {
     const outcome = brunoImporterAdapter.preview(`post {
   url: https://api.example.com/items
@@ -769,6 +979,26 @@ describe('previewBrunoDirectory', () => {
       skipped: 2,
     });
     expect(outcome.preview.skippedFiles).toEqual(['broken/a.bru', 'broken/b.bru']);
+  });
+
+  it('ignores collection.bru and folder.bru metadata files even when vars contain url:', () => {
+    const outcome = previewBrunoDirectory('With Metadata', [
+      {
+        relativePath: 'collection.bru',
+        content: 'meta {\n  name: API\n}\nvars:pre-request {\n  url: https://api.example.com\n}\n',
+      },
+      {
+        relativePath: 'users/folder.bru',
+        content: 'meta {\n  name: Users\n}\nvars:pre-request {\n  url: https://api.example.com/u\n}\n',
+      },
+      { relativePath: 'users/list.bru', content: GET_BRU },
+    ]);
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.preview.requests.map((r) => r.name)).toEqual(['users / Get users']);
+    expect(outcome.preview.counts.skipped).toBeUndefined();
+    expect(outcome.preview.skippedFiles).toBeUndefined();
+    expect(outcome.warnings).not.toContain('bruno-request-skipped');
   });
 
   it('counts every distinct ancestor folder in a nested collection', () => {

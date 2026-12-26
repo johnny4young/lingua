@@ -34,14 +34,15 @@
  * `parseHttpRequest` in `httpWorkspacePersistence.ts`.
  */
 
-import type {
-  HttpRequestAuth,
-  HttpRequestV1,
-  HttpResponseV1,
+import {
+  variableTokenMatcher,
+  type HttpRequestAuth,
+  type HttpRequestV1,
+  type HttpResponseV1,
 } from './httpWorkspaceSchema';
 import { parseEnvVariables } from './httpWorkspacePersistence';
 
-export { parseEnvVariables };
+export { parseEnvVariables, variableTokenMatcher };
 
 /**
  * One variable binding in an environment.
@@ -152,28 +153,7 @@ export interface HttpEnvironmentV1 {
 export const HTTP_ENVIRONMENT_COLORS = ['red', 'orange', 'green', 'blue', 'purple', 'gray'] as const;
 export type HttpEnvironmentColor = (typeof HTTP_ENVIRONMENT_COLORS)[number];
 
-/**
- * Source regex for a `{{ key }}` token. Inner whitespace around the key
- * is optional and ignored; the key charset is `[A-Za-z0-9_.-]+` (the
- * same safe-token shape used for header / env names elsewhere).
- *
- * IMPORTANT: this is the SOURCE pattern, declared WITHOUT the `g` flag,
- * so it carries no `lastIndex` state. Never `.exec()` / `.test()` this
- * object across calls — a stateful global regex shared between calls
- * silently skips matches. Use `variableTokenMatcher()` for a fresh
- * `g`-flagged clone per scan (or pass it straight to `String#matchAll`,
- * which requires the `g` flag).
- */
-const VARIABLE_TOKEN = /\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/;
-
-/**
- * Return a FRESH global-flagged clone of `VARIABLE_TOKEN`, safe to feed
- * to `String#matchAll` / a `replace` callback. A new object per call
- * means no `lastIndex` leaks between scans.
- */
-export function variableTokenMatcher(): RegExp {
-  return new RegExp(VARIABLE_TOKEN.source, 'g');
-}
+// `variableTokenMatcher` is defined in `./httpWorkspaceSchema` and re-exported above.
 
 // ---------------------------------------------------------------------------
 // Parser — defense in depth at the localStorage rehydrate boundary.
