@@ -19,6 +19,7 @@ export function notebookDocumentNotice(
     | 'invalid'
     | 'conflict'
     | 'destinationConflict'
+    | 'locked'
     | 'writeFailed'
     | 'saved'
     | 'openFailed'
@@ -30,7 +31,7 @@ export function notebookDocumentNotice(
     tone:
       reason === 'saved'
         ? 'success'
-        : reason === 'conflict' || reason === 'destinationConflict'
+        : reason === 'conflict' || reason === 'destinationConflict' || reason === 'locked'
           ? 'error'
           : 'warning',
     messageKey: `notebook.document.${reason}`,

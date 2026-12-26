@@ -6,7 +6,7 @@ import { useDependencyDetectionStore } from './dependencyDetectionStore';
 import { useRecipeStore } from './recipeStore';
 import { useResultStore } from './resultStore';
 import { isWorkspaceTab } from './editorTabUtils';
-import { FileWriteRejectedError, persistTab } from './editorPersistence';
+import { FileLockedError, FileWriteRejectedError, persistTab } from './editorPersistence';
 import { useUIStore } from './uiStore';
 import { asRootId } from '../../shared/fs/brandedIds';
 import { notebookDocumentSnapshot } from './notebookDocumentPersistence';
@@ -181,6 +181,14 @@ export function createDocumentSaveAction(set: EditorSet, get: EditorGet) {
 }
 
 function notifySaveFailed(name: string, error: unknown): void {
+  if (error instanceof FileLockedError) {
+    useUIStore.getState().pushStatusNotice({
+      tone: 'error',
+      messageKey: 'editor.save.locked',
+      values: { name: error.fileName },
+    });
+    return;
+  }
   const detail =
     error instanceof Error && !(error instanceof FileWriteRejectedError) && error.message
       ? error.message

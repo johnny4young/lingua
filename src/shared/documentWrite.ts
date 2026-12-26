@@ -1,6 +1,11 @@
+/** Transient rename errno codes retried when another process briefly holds a file open. */
+export type RetryableRenameCode = 'EPERM' | 'EBUSY' | 'EACCES';
+
 /** Optimistic document commits. A hash is evidence, never filesystem authority. */
 export type DocumentWriteResult =
-  { status: 'saved'; hash: string } | { status: 'conflict'; actualHash: string | null };
+  | { status: 'saved'; hash: string }
+  | { status: 'conflict'; actualHash: string | null }
+  | { status: 'locked'; code: RetryableRenameCode };
 
 // Serialize competing saves within this process, including two windows. External
 // processes are not locked; backends recheck the hash immediately before commit.

@@ -319,6 +319,12 @@ export function ProjectReplace({ onClose }: ProjectReplaceProps) {
           messageKey: 'projectReplace.fileChanged',
           values: { path: relativePath },
         });
+      } else if (!result.ok && result.reason === 'file-locked') {
+        useUIStore.getState().pushStatusNotice({
+          tone: 'warning',
+          messageKey: 'projectReplace.fileLocked',
+          values: { path: relativePath },
+        });
       } else if (!result.ok && result.reason === 'too-many-matches') {
         useUIStore.getState().pushStatusNotice({
           tone: 'warning',
@@ -378,6 +384,13 @@ export function ProjectReplace({ onClose }: ProjectReplaceProps) {
         tone: 'warning',
         messageKey: 'projectReplace.fileChanged',
         values: { path: result.fileChangedPaths[0]! },
+      });
+    }
+    if (result.fileLockedPaths && result.fileLockedPaths.length > 0) {
+      useUIStore.getState().pushStatusNotice({
+        tone: 'warning',
+        messageKey: 'projectReplace.fileLocked',
+        values: { path: result.fileLockedPaths[0]! },
       });
     }
     if (result.tooManyMatchesPaths && result.tooManyMatchesPaths.length > 0) {

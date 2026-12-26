@@ -83,6 +83,10 @@ export async function persistNotebookDocument(
       );
       return null;
     }
+    if (result.status === 'locked') {
+      notebookDocumentNotice('locked');
+      return null;
+    }
     // The caller adopts metadata only. New cell edits/outputs in notebookStore
     // are never replaced by this pre-picker snapshot.
     newRoot = undefined;

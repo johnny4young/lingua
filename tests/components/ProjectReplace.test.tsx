@@ -447,4 +447,43 @@ describe('ProjectReplace', () => {
     expect(state.query).toBe('');
     expect(state.results).toEqual([]);
   });
+
+  it('surfaces projectReplace.fileLocked notice in single-file and apply-to-all flows', async () => {
+    mockReplaceInFiles.mockResolvedValue([
+      { relativePath: 'locked.ts', matches: [previewMatch(1, 1)] },
+    ]);
+    mockApplyReplaceInFile.mockResolvedValue({
+      ok: false,
+      replaced: 0,
+      reason: 'file-locked',
+    });
+
+    const user = userEvent.setup();
+    render(<ProjectReplace onClose={vi.fn()} />);
+    await user.type(screen.getByTestId('project-replace-find-input'), 'oldName');
+    await user.type(screen.getByTestId('project-replace-replacement-input'), 'newName');
+
+    const applyFileBtn = await screen.findByTestId('project-replace-apply-file-locked.ts');
+    await user.click(applyFileBtn);
+
+    await waitFor(() => {
+      expect(mockPushStatusNotice).toHaveBeenCalledWith({
+        tone: 'warning',
+        messageKey: 'projectReplace.fileLocked',
+        values: { path: 'locked.ts' },
+      });
+    });
+
+    mockPushStatusNotice.mockClear();
+    await user.click(screen.getByTestId('project-replace-apply-all'));
+    await user.click(screen.getByTestId('project-replace-confirm-confirm'));
+
+    await waitFor(() => {
+      expect(mockPushStatusNotice).toHaveBeenCalledWith({
+        tone: 'warning',
+        messageKey: 'projectReplace.fileLocked',
+        values: { path: 'locked.ts' },
+      });
+    });
+  });
 });
