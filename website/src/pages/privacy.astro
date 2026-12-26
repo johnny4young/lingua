@@ -5,7 +5,7 @@ import Legal from '~/layouts/Legal.astro';
 <Legal
   title="Privacy"
   description="What Lingua collects, what it never collects, and how to revoke consent. Telemetry is off by default."
-  lastUpdated="2026-11-04"
+  lastUpdated="2026-12-26"
   locale="en"
 >
   <p>
@@ -103,6 +103,59 @@ import Legal from '~/layouts/Legal.astro';
     <a href="https://linguacode.dev">linguacode.dev</a> is a static site on Cloudflare Pages. We do
     not run a third-party analytics script. If we add Cloudflare's first-party Web Analytics, it
     runs without cookies and without sending data to any other vendor.
+  </p>
+
+  <h2 id="release-updates">Release updates</h2>
+  <p>
+    Operated by the independent developer of Lingua (<code>johnny4young.dev</code>). The optional
+    footer signup form posts to <code>https://updates.johnny4young.dev/api/subscribe</code>, a
+    Cloudflare Worker shared across the developer's product sites and separate from the app's
+    version check on <code>updates.linguacode.dev</code>. You can also follow releases without
+    giving an email via <a href="/rss.xml">/rss.xml</a>.
+  </p>
+  <p>
+    When you submit the form, we collect your email address (stored normalized in lowercase), page
+    language (<code>en</code> or <code>es</code>), product (<code>lingua</code>), signup source
+    (<code>site</code>), and your optional cross-promotion choice (unchecked by default; only
+    enables announcements when new apps by the same developer launch), along with subscription
+    status and confirmation or unsubscribe timestamps. To prevent abuse, Cloudflare Turnstile
+    (<code>challenges.cloudflare.com</code>) loads only after you interact with the form (never on
+    page load) and processes browser and connection signals (such as your IP address, TLS
+    fingerprint, User-Agent, and sitekey/origin) alongside a verification token; the Worker also
+    keeps 1-hour rate-limit counters in Cloudflare KV using truncated SHA-256 hashes of your IP
+    address and email. Our signup database and the application logs our Worker writes do not store
+    your raw IP address.
+  </p>
+  <p>
+    We use this data only to send Lingua release updates (and new-app announcements only if you
+    check the optional box), based on your explicit opt-in consent (form submission plus email
+    confirmation), which you can withdraw at any time. We do not sell or rent your email or share
+    it for third-party advertising.
+  </p>
+  <p>
+    Submitting stores a pending entry in <strong>Cloudflare D1</strong> and sends a confirmation
+    email via <strong>Resend</strong> (from <code>updates@johnny4young.dev</code>, reply-to
+    <code>hello@johnny4young.dev</code>) with a single-use link valid for 48 hours. No release
+    emails are sent, and your address is not synced to Resend Contacts or Topics, until you
+    confirm. <strong>Cloudflare</strong> acts as a processor for Workers, D1, KV, and Turnstile
+    bot detection, and as a controller when it uses Turnstile signals to improve bot detection
+    under the
+    <a href="https://www.cloudflare.com/turnstile-privacy-policy/" rel="external noopener">Cloudflare Turnstile Privacy Addendum</a>;
+    <strong>Resend</strong> acts as a processor for email delivery and confirmed contact and topic
+    storage.
+  </p>
+  <p>
+    Every email includes an unsubscribe link that opens a confirmation page where you can opt out
+    of Lingua updates alone or all product lists (clearing cross-promotion), as well as a
+    <code>List-Unsubscribe</code> header for one-click unsubscribe in supporting mail clients.
+    Unsubscribing stops future release emails immediately and marks your record as unsubscribed in
+    Cloudflare D1 and Resend rather than deleting it automatically, so no further release emails
+    are sent unless you subscribe and confirm again (a new signup request can still trigger a
+    confirmation email and update stored preferences). Unconfirmed links expire after 48 hours and
+    receive no release emails, though pending and unsubscribed records are not purged
+    automatically. To request full deletion (erasure), access, or correction of your data from both
+    Cloudflare D1 and Resend, email
+    <a href="mailto:hello@linguacode.dev">hello@linguacode.dev</a>.
   </p>
 
   <h2>The web build</h2>

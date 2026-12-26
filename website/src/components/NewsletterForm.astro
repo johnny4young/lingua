@@ -1,5 +1,5 @@
 ---
-import { type Locale, t } from '~/lib/i18n';
+import { type Locale, localizePath, t } from '~/lib/i18n';
 
 interface Props {
   locale: Locale;
@@ -10,6 +10,8 @@ const copy = t(locale).footer.newsletter;
 const turnstileSiteKey = (import.meta.env.PUBLIC_TURNSTILE_SITE_KEY ?? '').trim();
 const emailId = `newsletter-email-${locale}`;
 const crossPromoId = `newsletter-cross-promo-${locale}`;
+const privacyId = `newsletter-privacy-${locale}`;
+const privacyHref = localizePath(locale, '/privacy#release-updates');
 ---
 
 <section class="newsletter-band" aria-labelledby={`newsletter-heading-${locale}`}>
@@ -48,6 +50,7 @@ const crossPromoId = `newsletter-cross-promo-${locale}`;
         inputmode="email"
         autocomplete="email"
         required
+        aria-describedby={privacyId}
         placeholder={copy.emailPlaceholder}
         class="newsletter-input"
       />
@@ -58,6 +61,10 @@ const crossPromoId = `newsletter-cross-promo-${locale}`;
       <input id={crossPromoId} name="crossPromo" type="checkbox" />
       <span>{copy.crossPromo}</span>
     </label>
+
+    <p id={privacyId} class="newsletter-privacy" data-newsletter-privacy>
+      {copy.privacyNoticePrefix}<a href={privacyHref}>{copy.privacyLink}</a>{copy.privacyNoticeSuffix}
+    </p>
 
     <div class="newsletter-turnstile" data-newsletter-turnstile hidden></div>
     <p class="newsletter-status" data-newsletter-status data-state="idle" role="status" aria-live="polite"></p>
@@ -159,6 +166,29 @@ const crossPromoId = `newsletter-cross-promo-${locale}`;
     flex: 0 0 auto;
     accent-color: var(--color-accent);
     cursor: pointer;
+  }
+
+  .newsletter-privacy {
+    margin: 0;
+    font-size: var(--text-xs);
+    line-height: 1.45;
+    color: var(--color-text-muted);
+  }
+
+  .newsletter-privacy a {
+    color: var(--color-text);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .newsletter-privacy a:hover {
+    color: var(--color-accent);
+  }
+
+  .newsletter-privacy a:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+    border-radius: 2px;
   }
 
   .newsletter-turnstile {

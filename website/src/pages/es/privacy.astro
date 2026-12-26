@@ -5,7 +5,7 @@ import Legal from '~/layouts/Legal.astro';
 <Legal
   title="Privacidad"
   description="Qué recopila Lingua, qué nunca recopila y cómo revocar consentimiento. La telemetría está desactivada por defecto."
-  lastUpdated="2026-11-04"
+  lastUpdated="2026-12-26"
   locale="es"
 >
   <p>
@@ -108,6 +108,62 @@ import Legal from '~/layouts/Legal.astro';
     <a href="https://linguacode.dev">linguacode.dev</a> es un sitio estático en Cloudflare Pages.
     No ejecutamos scripts de analytics de terceros. Si agregamos Cloudflare Web Analytics, será de
     primera parte, sin cookies y sin enviar datos a otro vendor.
+  </p>
+
+  <h2 id="release-updates">Novedades de versiones</h2>
+  <p>
+    Operado por el desarrollador independiente de Lingua (<code>johnny4young.dev</code>). El
+    formulario opcional del pie de página envía la solicitud a
+    <code>https://updates.johnny4young.dev/api/subscribe</code>, un Cloudflare Worker compartido
+    entre los sitios de productos del desarrollador y separado de la consulta de versiones de la
+    app en <code>updates.linguacode.dev</code>. También puedes seguir las versiones sin dar un
+    correo a través de <a href="/rss.xml">/rss.xml</a>.
+  </p>
+  <p>
+    Al enviar el formulario recopilamos tu correo electrónico (guardado en minúsculas), el idioma
+    (<code>en</code> o <code>es</code>), el producto (<code>lingua</code>), el origen de la
+    suscripción (<code>site</code>) y tu elección opcional de promoción cruzada (desmarcada por
+    defecto; solo habilita avisos cuando el mismo desarrollador lance nuevas apps), junto con el
+    estado de la suscripción y las marcas de tiempo de confirmación o cancelación. Para evitar
+    abusos, Cloudflare Turnstile (<code>challenges.cloudflare.com</code>) se carga solo cuando
+    interactúas con el formulario (nunca al cargar la página) y procesa señales del navegador y de
+    la conexión (como tu dirección IP, huella TLS, User-Agent y sitekey/origen) junto con un token
+    de verificación; el Worker también mantiene contadores de límite de solicitudes de 1 hora en
+    Cloudflare KV usando hashes SHA-256 truncados de tu IP y tu correo. Nuestra base de datos de
+    suscripciones y los logs de aplicación que escribe el Worker no guardan tu dirección IP sin
+    procesar.
+  </p>
+  <p>
+    Usamos estos datos únicamente para enviarte avisos de versiones de Lingua (y anuncios de nuevas
+    apps solo si marcas la casilla opcional), con base en tu consentimiento explícito (envío del
+    formulario más confirmación por correo), que puedes retirar en cualquier momento. No vendemos
+    ni alquilamos tu correo ni lo compartimos para publicidad de terceros.
+  </p>
+  <p>
+    Al suscribirte se guarda un registro pendiente en <strong>Cloudflare D1</strong> y se envía un
+    correo de confirmación mediante <strong>Resend</strong> (desde
+    <code>updates@johnny4young.dev</code>, con respuesta a <code>hello@johnny4young.dev</code>) con
+    un enlace de un solo uso válido por 48 horas. No enviamos correos de versiones ni sincronizamos
+    tu dirección con Resend Contacts/Topics hasta que confirmes. <strong>Cloudflare</strong> actúa
+    como encargado del tratamiento para Workers, D1, KV y la detección de bots de Turnstile, y como
+    responsable cuando usa señales de Turnstile para mejorar la detección de bots según el
+    <a href="https://www.cloudflare.com/turnstile-privacy-policy/" rel="external noopener">Anexo de Privacidad de Cloudflare Turnstile</a>;
+    <strong>Resend</strong> actúa como encargado para el envío de correos y el almacenamiento de
+    contactos y temas confirmados.
+  </p>
+  <p>
+    Cada correo incluye un enlace de cancelación que abre una página de confirmación donde puedes
+    darte de baja solo de Lingua o de todas las listas de productos (lo que también desactiva la
+    promoción cruzada), además de un encabezado <code>List-Unsubscribe</code> para cancelar en un
+    clic en clientes de correo compatibles. Cancelar detiene de inmediato futuros correos de
+    versiones y marca tu registro como cancelado en Cloudflare D1 y Resend en lugar de eliminarlo
+    automáticamente, de modo que no recibirás más correos de versiones salvo que te suscribas y
+    confirmes de nuevo (una nueva solicitud aún puede disparar un correo de confirmación y
+    actualizar tus preferencias guardadas). Los enlaces sin confirmar vencen a las 48 horas y no
+    reciben correos de versiones, aunque los registros pendientes y cancelados no se purgan
+    automáticamente. Para solicitar la eliminación completa, acceso o corrección de tus datos en
+    Cloudflare D1 y Resend, escribe a
+    <a href="mailto:hello@linguacode.dev">hello@linguacode.dev</a>.
   </p>
 
   <h2>La versión web</h2>
