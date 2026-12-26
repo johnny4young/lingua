@@ -26,7 +26,7 @@ for (const language of ['en', 'es'] as const) {
     );
     // A refused CORS preflight and a stopped server both reject fetch; a fulfilled
     // route would skip Chromium's CORS check.
-    await page.route(LOCAL, (route) => route.abort('failed'));
+    await page.route('http://localhost:1234/**', (route) => route.abort('failed'));
     await gotoApp(page);
     await createJavaScriptTab(page);
     await replaceEditorText(page, FAILING);

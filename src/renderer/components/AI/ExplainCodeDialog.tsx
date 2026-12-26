@@ -32,6 +32,7 @@ import { aiFailureMessage } from '../../runtime/aiFailureMessage';
 import { useAiConfigStore, isAiConfigured } from '../../stores/aiConfigStore';
 import { useEntitlement } from '../../hooks/useEntitlement';
 import { ExplainErrorAnswer } from './ExplainErrorAnswer';
+import { unconfiguredAiKey } from './aiSetupCopy';
 
 export interface ExplainCodeDialogProps {
   readonly code: string;
@@ -200,7 +201,7 @@ export function ExplainCodeDialog({
             </p>
           ) : !configured ? (
             <p data-testid="ai-explain-code-unconfigured" className="text-fg-muted">
-              {t('ai.explainCode.unconfigured')}
+              {t(unconfiguredAiKey(endpoint, model, 'ai.explainCode.unconfigured'))}
             </p>
           ) : phase.kind === 'preview' ? (
             <div className="space-y-2">

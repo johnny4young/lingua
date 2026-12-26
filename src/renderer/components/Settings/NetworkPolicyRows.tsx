@@ -1,5 +1,6 @@
 import '../../i18n/settingsPrivacyCatalog';
 import { useTranslation } from 'react-i18next';
+import { isOllamaCloudModelName } from '../../../shared/ai/ollamaLocality';
 import { NETWORK_POLICIES } from '../../../shared/networkPolicy';
 import { emitCommand } from '../../stores/commandBus';
 import { useAiConfigStore } from '../../stores/aiConfigStore';
@@ -70,7 +71,9 @@ export function AiSourceRow({ last = false }: { last?: boolean }) {
     host === null
       ? t('settings.privacy.aiSource.notSet')
       : isLoopbackHostname(host)
-        ? t('settings.privacy.aiSource.local', { model: model || host })
+        ? isOllamaCloudModelName(model)
+          ? t('settings.privacy.aiSource.localCloudBlocked', { model })
+          : t('settings.privacy.aiSource.local', { model: model || host })
         : t('settings.privacy.aiSource.remote', { host });
 
   return (

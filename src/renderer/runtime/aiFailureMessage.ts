@@ -12,6 +12,10 @@ export function aiFailureMessage(
   if (result.kind === 'limit') return t('ai.response.limit');
   if (result.kind === 'cancelled') return t('ai.response.cancelled');
   if (result.kind === 'timeout') return t('ai.response.timeout');
+  if (result.kind === 'config' && result.cloudModel)
+    return t('ai.response.cloudModelRefused', { model: result.cloudModel });
+  if (result.kind === 'config' && result.unverifiedLocalModel)
+    return t('ai.response.localModelUnverified', { model: result.unverifiedLocalModel });
   if (result.kind === 'network' && result.localHost)
     return t('ai.response.localUnreachable', { host: result.localHost });
   return t(wrapKey, { message: result.message });

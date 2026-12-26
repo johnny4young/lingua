@@ -68,6 +68,13 @@ describe('aiConfigStore', () => {
     expect(isAiConfigured({ endpoint: 'http://[::1]:11434/v1/chat/completions', apiKey: '', model: 'm' })).toBe(false);
   });
 
+  it('treats Ollama cloud models on loopback as not configured regardless of API key', () => {
+    expect(isAiConfigured({ endpoint: 'http://localhost:11434/v1/chat/completions', apiKey: '', model: 'gemma4:cloud' })).toBe(false);
+    expect(isAiConfigured({ endpoint: 'http://127.0.0.1:11434/v1/chat/completions', apiKey: '', model: 'gpt-oss:120b-cloud' })).toBe(false);
+    expect(isAiConfigured({ endpoint: 'http://localhost:11434/v1/chat/completions', apiKey: 'sk-user', model: 'gemma4:cloud' })).toBe(false);
+    expect(isAiConfigured({ endpoint: 'https://ollama.com/v1/chat/completions', apiKey: 'sk-user', model: 'gemma4:cloud' })).toBe(true);
+  });
+
   it('migrates one endpoint into the profile its host belongs to', () => {
     const toV2 = migrationRegistry['lingua-ai'][2]!;
     expect(toV2({ endpoint: 'http://localhost:11434/v1/chat/completions', apiKey: 'ollama', model: 'qwen' })).toEqual({

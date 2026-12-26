@@ -48,7 +48,10 @@ describe('runChatCompletion', () => {
 
   it('calls a local server without a key or an Authorization header', async () => {
     let headers: Headers | null = null;
-    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/tags')) {
+        return jsonResponse({ models: [{ name: 'qwen:latest', model: 'qwen:latest' }] });
+      }
       headers = new Headers(init?.headers);
       return jsonResponse({ error: 'boom' }, { status: 500 });
     }) as unknown as typeof fetch;
@@ -130,7 +133,12 @@ describe('runChatCompletion', () => {
   });
 
   it('allows loopback plain-http endpoints for local AI servers', async () => {
+    const urls: string[] = [];
     const fetchImpl = vi.fn(async (url: string) => {
+      urls.push(url);
+      if (url === 'http://127.0.0.1:11434/api/tags') {
+        return jsonResponse({ models: [{ name: 'gpt-4o-mini:latest', model: 'gpt-4o-mini:latest' }] });
+      }
       expect(url).toBe('http://127.0.0.1:11434/v1/chat/completions');
       return jsonResponse({ choices: [{ message: { content: 'local ok' } }] });
     }) as unknown as typeof fetch;
@@ -143,6 +151,10 @@ describe('runChatCompletion', () => {
       { fetchImpl }
     );
     expect(res.ok).toBe(true);
+    expect(urls).toEqual([
+      'http://127.0.0.1:11434/api/tags',
+      'http://127.0.0.1:11434/v1/chat/completions',
+    ]);
   });
 
   it('classifies 401 as auth and never echoes the key', async () => {
@@ -242,8 +254,10 @@ describe('runChatCompletion', () => {
         controller.error(new TypeError('network error'));
       },
     });
-    const fetchImpl = (async () =>
-      new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } })) as unknown as typeof fetch;
+    const fetchImpl = (async (url: string) => {
+      if (url.endsWith('/api/tags')) return new Response(null, { status: 404 });
+      return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }) as unknown as typeof fetch;
     const res = await runChatCompletion(
       request,
       { endpoint: 'http://localhost:1234/v1/chat/completions', apiKey: '', model: 'q' },
@@ -378,7 +392,12 @@ describe('runChatCompletion', () => {
   it('logs each send in the trust log with metadata only', async () => {
     const { useTrustEventStore } = await import('../../../src/renderer/stores/trustEventStore');
     useTrustEventStore.getState().clear();
-    const fetchImpl = vi.fn(async () => jsonResponse({ choices: [{ message: { content: 'ok' } }] })) as unknown as typeof fetch;
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.endsWith('/api/tags')) {
+        return jsonResponse({ models: [{ name: 'q:latest', model: 'q:latest' }] });
+      }
+      return jsonResponse({ choices: [{ message: { content: 'ok' } }] });
+    }) as unknown as typeof fetch;
     await runChatCompletion(request, config, { fetchImpl });
     await runChatCompletion(request, { endpoint: 'http://localhost:11434/v1/chat/completions', apiKey: '', model: 'q' }, { fetchImpl });
     const events = useTrustEventStore.getState().events.filter((event) => event.feature === 'ai');
@@ -388,5 +407,339 @@ describe('runChatCompletion', () => {
     ]);
     expect(JSON.stringify(events)).not.toContain('sk-secret-key-value');
     expect(JSON.stringify(events)).not.toContain('explain this');
+  });
+
+  describe('loopback Ollama cloud model guard', () => {
+    it('refuses :cloud and *-cloud models on any loopback port before network or trust events', async () => {
+      const { useTrustEventStore } = await import('../../../src/renderer/stores/trustEventStore');
+      useTrustEventStore.getState().clear();
+      const fetchImpl = vi.fn() as unknown as typeof fetch;
+
+      for (const endpoint of [
+        'http://localhost:11434/v1/chat/completions',
+        'http://127.0.0.1:11434/v1/chat/completions',
+        'http://localhost:11435/v1/chat/completions',
+      ]) {
+        for (const model of ['gemma4:cloud', 'gpt-oss:120b-cloud']) {
+          const res = await runChatCompletion(request, { endpoint, apiKey: '', model }, { fetchImpl });
+          expect(res).toMatchObject({ ok: false, kind: 'config', cloudModel: model });
+        }
+      }
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(useTrustEventStore.getState().events.filter((e) => e.feature === 'ai')).toEqual([]);
+    });
+
+    it('refuses a :cloud request.model override even when config.model is local', async () => {
+      const fetchImpl = vi.fn() as unknown as typeof fetch;
+      const res = await runChatCompletion(
+        { ...request, model: 'gemma4:cloud' },
+        { endpoint: 'http://localhost:11434/v1/chat/completions', apiKey: '', model: 'qwen3:8b' },
+        { fetchImpl }
+      );
+      expect(res).toMatchObject({ ok: false, kind: 'config', cloudModel: 'gemma4:cloud' });
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it('refuses aliased cloud models reported by /api/tags across spellings and custom loopback ports with zero chat POSTs or trust events', async () => {
+      const { useTrustEventStore } = await import('../../../src/renderer/stores/trustEventStore');
+      useTrustEventStore.getState().clear();
+      const chatPosts: string[] = [];
+      const fetchImpl = vi.fn(async (url: string) => {
+        if (url.endsWith('/api/tags')) {
+          return jsonResponse({
+            models: [
+              { name: 'my-coder:latest', remote_host: 'https://ollama.com:443' },
+              { name: 'remote-only:latest', remote_model: 'gpt-oss:120b' },
+            ],
+          });
+        }
+        chatPosts.push(url);
+        return jsonResponse({ choices: [{ message: { content: 'should not happen' } }] });
+      }) as unknown as typeof fetch;
+
+      for (const endpoint of [
+        'http://localhost:11434/v1/chat/completions',
+        'http://localhost:11435/v1/chat/completions',
+      ]) {
+        for (const model of [
+          'my-coder',
+          'my-coder:local',
+          'library/my-coder',
+          'https://registry.ollama.ai/library/my-coder',
+          'my-coder@sha256:abc123',
+          'remote-only',
+        ]) {
+          const res = await runChatCompletion(request, { endpoint, apiKey: '', model }, { fetchImpl });
+          expect(res, `${endpoint} ${model}`).toMatchObject({ ok: false, kind: 'config', cloudModel: model });
+        }
+      }
+      expect(chatPosts).toEqual([]);
+      expect(useTrustEventStore.getState().events.filter((e) => e.feature === 'ai')).toEqual([]);
+    });
+
+    it('fails closed on unlisted models, bare hex digests, 5xx, oversized /api/tags, and tags-check timeouts on any loopback port', async () => {
+      const { useTrustEventStore } = await import('../../../src/renderer/stores/trustEventStore');
+      useTrustEventStore.getState().clear();
+      const chatPosts: string[] = [];
+
+      // Unlisted model & bare hex digest against a valid tags payload (both 11434 and custom port)
+      const tagsOnlyQwen = vi.fn(async (url: string) => {
+        if (url.endsWith('/api/tags')) return jsonResponse({ models: [{ name: 'qwen3:8b' }] });
+        chatPosts.push(url);
+        return jsonResponse({ choices: [{ message: { content: 'no' } }] });
+      }) as unknown as typeof fetch;
+      for (const endpoint of [
+        'http://localhost:11434/v1/chat/completions',
+        'http://localhost:11435/v1/chat/completions',
+      ]) {
+        for (const model of ['unknown-model', 'a1b2c3d4e5f6']) {
+          const res = await runChatCompletion(request, { endpoint, apiKey: '', model }, { fetchImpl: tagsOnlyQwen });
+          expect(res).toMatchObject({ ok: false, kind: 'config', unverifiedLocalModel: model });
+        }
+      }
+
+      // 5xx from /api/tags on non-11434 port
+      const tags500 = vi.fn(async (url: string) => {
+        if (url.endsWith('/api/tags')) return new Response('err', { status: 503 });
+        chatPosts.push(url);
+        return jsonResponse({ choices: [{ message: { content: 'no' } }] });
+      }) as unknown as typeof fetch;
+      expect(
+        await runChatCompletion(request, { endpoint: 'http://localhost:1234/v1/chat/completions', apiKey: '', model: 'q' }, { fetchImpl: tags500 })
+      ).toMatchObject({ ok: false, kind: 'config', unverifiedLocalModel: 'q' });
+
+      // Oversized /api/tags body (> 2 MiB)
+      const huge = 'x'.repeat(2 * 1024 * 1024 + 64);
+      const tagsHuge = vi.fn(async (url: string) => {
+        if (url.endsWith('/api/tags')) return new Response(huge, { status: 200 });
+        chatPosts.push(url);
+        return jsonResponse({ choices: [{ message: { content: 'no' } }] });
+      }) as unknown as typeof fetch;
+      expect(
+        await runChatCompletion(request, { endpoint: 'http://localhost:1234/v1/chat/completions', apiKey: '', model: 'q' }, { fetchImpl: tagsHuge })
+      ).toMatchObject({ ok: false, kind: 'config', unverifiedLocalModel: 'q' });
+
+      // Child tags-check header stall timeout & mid-body stall timeout
+      vi.useFakeTimers();
+      try {
+        const headerStall = vi.fn((url: string, init?: RequestInit) => {
+          if (url.endsWith('/api/tags')) {
+            return new Promise<Response>((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+            });
+          }
+          chatPosts.push(url);
+          return Promise.resolve(jsonResponse({ choices: [{ message: { content: 'no' } }] }));
+        }) as unknown as typeof fetch;
+        const headerPromise = runChatCompletion(
+          request,
+          { endpoint: 'http://localhost:1234/v1/chat/completions', apiKey: '', model: 'q' },
+          { fetchImpl: headerStall, timeoutMs: 30_000 }
+        );
+        await vi.advanceTimersByTimeAsync(10_500);
+        expect(await headerPromise).toMatchObject({ ok: false, kind: 'config', unverifiedLocalModel: 'q' });
+
+        const bodyStall = vi.fn(async (url: string, init?: RequestInit) => {
+          if (url.endsWith('/api/tags')) {
+            const stream = new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode('{"models":['));
+                init?.signal?.addEventListener('abort', () => controller.error(new DOMException('aborted', 'AbortError')));
+              },
+            });
+            return new Response(stream, { status: 200, headers: { 'content-type': 'application/json' } });
+          }
+          chatPosts.push(url);
+          return jsonResponse({ choices: [{ message: { content: 'no' } }] });
+        }) as unknown as typeof fetch;
+        const bodyPromise = runChatCompletion(
+          request,
+          { endpoint: 'http://localhost:1234/v1/chat/completions', apiKey: '', model: 'q' },
+          { fetchImpl: bodyStall, timeoutMs: 30_000 }
+        );
+        await vi.advanceTimersByTimeAsync(10_500);
+        expect(await bodyPromise).toMatchObject({ ok: false, kind: 'config', unverifiedLocalModel: 'q' });
+      } finally {
+        vi.useRealTimers();
+      }
+
+      expect(chatPosts).toEqual([]);
+      expect(useTrustEventStore.getState().events.filter((e) => e.feature === 'ai')).toEqual([]);
+    });
+
+    it('fails closed on port 11434 when /api/tags returns 404, 405, or non-Ollama JSON', async () => {
+      for (const responseFactory of [
+        () => new Response('not found', { status: 404 }),
+        () => new Response('method not allowed', { status: 405 }),
+        () => jsonResponse({ data: [{ id: 'qwen' }] }),
+        () => new Response('not json', { status: 200 }),
+      ]) {
+        const fetchImpl = vi.fn(async () => responseFactory()) as unknown as typeof fetch;
+        const res = await runChatCompletion(
+          request,
+          { endpoint: 'http://localhost:11434/v1/chat/completions', apiKey: '', model: 'qwen' },
+          { fetchImpl }
+        );
+        expect(res).toMatchObject({ ok: false, kind: 'config', unverifiedLocalModel: 'qwen' });
+        expect(fetchImpl).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it('sends Authorization on /api/tags for authenticated loopback servers and maps 401/403 to auth', async () => {
+      const { useTrustEventStore } = await import('../../../src/renderer/stores/trustEventStore');
+      useTrustEventStore.getState().clear();
+      const seenAuth: (string | null)[] = [];
+      const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+        const auth = new Headers(init?.headers).get('authorization');
+        seenAuth.push(auth);
+        if (url.endsWith('/api/tags')) {
+          if (auth !== 'Bearer good-key') return new Response('unauthorized', { status: 401 });
+          return new Response('not found', { status: 404 });
+        }
+        return jsonResponse({ choices: [{ message: { content: 'llama ok' } }] });
+      }) as unknown as typeof fetch;
+
+      const bad = await runChatCompletion(
+        request,
+        { endpoint: 'http://localhost:8080/v1/chat/completions', apiKey: 'wrong-key', model: 'llama' },
+        { fetchImpl }
+      );
+      expect(bad).toMatchObject({ ok: false, kind: 'auth', status: 401 });
+      expect(useTrustEventStore.getState().events.filter((e) => e.feature === 'ai')).toEqual([]);
+
+      const good = await runChatCompletion(
+        request,
+        { endpoint: 'http://localhost:8080/v1/chat/completions', apiKey: 'good-key', model: 'llama' },
+        { fetchImpl }
+      );
+      expect(good).toMatchObject({ ok: true, content: 'llama ok' });
+      expect(seenAuth).toEqual(['Bearer wrong-key', 'Bearer good-key', 'Bearer good-key']);
+    });
+
+    it('allows non-Ollama loopback servers on non-11434 ports when /api/tags is 404, non-Ollama JSON, or throws network error', async () => {
+      const { useTrustEventStore } = await import('../../../src/renderer/stores/trustEventStore');
+      for (const tagsOutcome of ['404', 'non-ollama', 'throw'] as const) {
+        useTrustEventStore.getState().clear();
+        const fetchImpl = vi.fn(async (url: string) => {
+          if (url.endsWith('/api/tags')) {
+            if (tagsOutcome === '404') return new Response(null, { status: 404 });
+            if (tagsOutcome === 'non-ollama') return jsonResponse({ data: [] });
+            throw new TypeError('Failed to fetch');
+          }
+          return jsonResponse({ choices: [{ message: { content: `ok-${tagsOutcome}` } }] });
+        }) as unknown as typeof fetch;
+        const res = await runChatCompletion(
+          request,
+          { endpoint: 'http://localhost:1234/v1/chat/completions', apiKey: '', model: 'lm-model' },
+          { fetchImpl }
+        );
+        expect(res).toMatchObject({ ok: true, content: `ok-${tagsOutcome}` });
+        expect(useTrustEventStore.getState().events.filter((e) => e.feature === 'ai')).toHaveLength(1);
+      }
+    });
+
+    it('propagates outer signal abort during /api/tags as cancelled instead of unverifiedLocalModel', async () => {
+      const ac = new AbortController();
+      const fetchImpl = vi.fn((_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+          ac.abort('user-stop');
+        })
+      ) as unknown as typeof fetch;
+      const res = await runChatCompletion(
+        request,
+        { endpoint: 'http://localhost:11434/v1/chat/completions', apiKey: '', model: 'qwen' },
+        { fetchImpl, signal: ac.signal }
+      );
+      expect(res).toMatchObject({ ok: false, kind: 'cancelled' });
+    });
+
+    it('allows genuine local Ollama models including :local suffix and records a low-sensitivity trust event', async () => {
+      const { useTrustEventStore } = await import('../../../src/renderer/stores/trustEventStore');
+      useTrustEventStore.getState().clear();
+      const fetchImpl = vi.fn(async (url: string) => {
+        if (url.endsWith('/api/tags')) {
+          return jsonResponse({ models: [{ name: 'qwen3:8b', model: 'qwen3:8b' }] });
+        }
+        return jsonResponse({ choices: [{ message: { content: 'local answer' } }] });
+      }) as unknown as typeof fetch;
+      const res = await runChatCompletion(
+        request,
+        { endpoint: 'http://localhost:11434/v1/chat/completions', apiKey: '', model: 'qwen3:8b:local' },
+        { fetchImpl }
+      );
+      expect(res).toMatchObject({ ok: true, content: 'local answer' });
+      const events = useTrustEventStore.getState().events.filter((e) => e.feature === 'ai');
+      expect(events.map((e) => [e.sensitivity, e.summary])).toEqual([
+        ['low', 'Sent to a model on this machine'],
+      ]);
+    });
+
+    it('returns localized EN and ES failure messages for cloudModel and unverifiedLocalModel', async () => {
+      const { initI18n } = await import('../../../src/renderer/i18n');
+      await initI18n('en');
+      await i18next.changeLanguage('en');
+      expect(
+        aiFailureMessage(
+          { ok: false, kind: 'config', cloudModel: 'gemma4:cloud', message: 'refused' },
+          i18next.getFixedT('en')
+        )
+      ).toContain('gemma4:cloud');
+      expect(
+        aiFailureMessage(
+          { ok: false, kind: 'config', unverifiedLocalModel: 'mystery', message: 'unverified' },
+          i18next.getFixedT('en')
+        )
+      ).toContain('mystery');
+
+      await i18next.changeLanguage('es');
+      const esCloud = aiFailureMessage(
+        { ok: false, kind: 'config', cloudModel: 'gemma4:cloud', message: 'refused' },
+        i18next.getFixedT('es')
+      );
+      const esUnverified = aiFailureMessage(
+        { ok: false, kind: 'config', unverifiedLocalModel: 'mystery', message: 'unverified' },
+        i18next.getFixedT('es')
+      );
+      expect(esCloud).toContain('gemma4:cloud');
+      expect(esCloud).not.toBe('ai.response.cloudModelRefused');
+      expect(esUnverified).toContain('mystery');
+      expect(esUnverified).not.toBe('ai.response.localModelUnverified');
+      await i18next.changeLanguage('en');
+    });
+
+    it('never logs a low-sensitivity trust event or POSTs chat completions across any loopback host and cloud/unlisted pattern', async () => {
+      const { useTrustEventStore } = await import('../../../src/renderer/stores/trustEventStore');
+      useTrustEventStore.getState().clear();
+      const chatPosts: string[] = [];
+      const fetchImpl = vi.fn(async (url: string) => {
+        if (url.endsWith('/api/tags')) {
+          return jsonResponse({
+            models: [
+              { name: 'local-only:latest' },
+              { name: 'alias-host:latest', remote_host: 'https://ollama.com:443' },
+              { name: 'alias-model:latest', remote_model: 'gpt-oss:120b' },
+            ],
+          });
+        }
+        chatPosts.push(url);
+        return jsonResponse({ choices: [{ message: { content: 'leak' } }] });
+      }) as unknown as typeof fetch;
+
+      const hosts = ['localhost', '127.0.0.1'];
+      const models = ['gemma4:cloud', 'gpt-oss:120b-cloud', 'alias-host', 'alias-model', 'deadbeef1234'];
+      for (const host of hosts) {
+        for (const model of models) {
+          const res = await runChatCompletion(
+            request,
+            { endpoint: `http://${host}:11434/v1/chat/completions`, apiKey: '', model },
+            { fetchImpl }
+          );
+          expect(res.ok, `${host} ${model}`).toBe(false);
+        }
+      }
+      expect(chatPosts).toEqual([]);
+      expect(useTrustEventStore.getState().events.filter((e) => e.feature === 'ai')).toEqual([]);
+    });
   });
 });

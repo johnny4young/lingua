@@ -30,8 +30,9 @@ Ollama reflects CORS for any origin, LM Studio needs its CORS toggle.
    **Settings → Account → License**.
 2. **Settings → Account → AI** — leave **Send to** on **Local · Ollama** and
    click **Detect local AI (Ollama)**: it probes
-   `http://localhost:11434/v1/models`, fills the Local endpoint and lists your
-   installed models to pick. Or fill by hand:
+   `http://localhost:11434/api/tags` (with no `/v1/models` fallback), fills the
+   Local endpoint and lists only your locally installed models (Ollama cloud
+   models and remote aliases are excluded). Or fill by hand:
    - Endpoint: `http://localhost:11434/v1/chat/completions`
    - Model: `qwen3-coder:latest`
    The Local profile takes no API key.

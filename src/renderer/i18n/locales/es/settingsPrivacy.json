@@ -117,6 +117,7 @@
   "settings.privacy.aiSource.hint": "A dónde envían su prompt Explicar este error, Explicar este código y Preguntar a SQL. Lingua no trae clave ni endpoint por defecto y no envía nada sin un Enviar explícito.",
   "settings.privacy.aiSource.notSet": "Sin configurar",
   "settings.privacy.aiSource.local": "Local · {{model}}",
+  "settings.privacy.aiSource.localCloudBlocked": "Bloqueado · {{model}} (nube de Ollama)",
   "settings.privacy.aiSource.remote": "Endpoint · {{host}}",
   "settings.privacy.aiSource.open": "Abrir Cuenta › Asistencia con IA",
   "settings.privacy.sensitiveHeaders.description": "Los nombres de header listados aquí se redactan en el historial del workspace HTTP y en exports de capsules. La lista baseline siempre aplica.",

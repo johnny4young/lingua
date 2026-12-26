@@ -54,6 +54,11 @@ describe('AI assistance source row', () => {
     expect(screen.getByTestId('privacy-ai-source').textContent).toBe('Local · qwen2.5-coder');
     cleanup();
 
+    useAiConfigStore.setState({ endpoint: 'http://localhost:11434/v1', model: 'gemma4:cloud' });
+    render(<AiSourceRow />);
+    expect(screen.getByTestId('privacy-ai-source').textContent).toBe('Blocked · gemma4:cloud (Ollama cloud)');
+    cleanup();
+
     useAiConfigStore.setState({ endpoint: 'https://api.example.dev/v1' });
     render(<AiSourceRow />);
     expect(screen.getByTestId('privacy-ai-source').textContent).toBe('Endpoint · api.example.dev');

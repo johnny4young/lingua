@@ -5,39 +5,32 @@
  * exports, capsules, or telemetry.
  *
  * UX pack — "Detect local AI": one click probes the conventional Ollama
- * port (11434, OpenAI-compatible `/v1/models`), fills the endpoint +
- * placeholder key, and lists the installed models to pick from. This is the
- * zero-config path for the privacy-first user the feature is aimed at. On
+ * port (11434, `/api/tags`), fills the Local endpoint, and lists only local
+ * installed models (excluding Ollama cloud models and remote aliases). This is
+ * the zero-config path for the privacy-first user the feature is aimed at. On
  * web production builds the CSP blocks plain-http localhost — the failure
  * copy says so honestly (works in dev and on desktop).
  */
 
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { parseOllamaTags } from '../../../shared/ai/ollamaLocality';
 import { SecretStorageNote } from '../ui/SecretStorageNote';
 import { SettingsSection } from '../ui/SpecRow';
 import { AI_MODES, DEFAULT_LOCAL_AI_ENDPOINT, useAiConfigStore } from '../../stores/aiConfigStore';
 import { useEntitlement } from '../../hooks/useEntitlement';
+import { isLoopbackCloudModel } from '../../utils/loopbackHost';
 
-const OLLAMA_MODELS_URL = 'http://localhost:11434/v1/models';
+const OLLAMA_TAGS_URL = 'http://localhost:11434/api/tags';
 /** A local server answers in milliseconds; don't hang the Settings pane. */
 const DETECT_TIMEOUT_MS = 3000;
 
 type DetectState =
   | { readonly kind: 'idle' }
   | { readonly kind: 'detecting' }
-  | { readonly kind: 'found'; readonly models: readonly string[] }
+  | { readonly kind: 'found'; readonly models: readonly string[]; readonly skippedCloud: boolean }
+  | { readonly kind: 'only-cloud' }
   | { readonly kind: 'failed' };
-
-/** Parse the OpenAI-compatible `GET /v1/models` payload into model ids. */
-function parseModelIds(payload: unknown): string[] {
-  if (payload === null || typeof payload !== 'object') return [];
-  const data = (payload as { data?: unknown }).data;
-  if (!Array.isArray(data)) return [];
-  return data
-    .map((entry) => (entry as { id?: unknown })?.id)
-    .filter((id): id is string => typeof id === 'string' && id.length > 0);
-}
 
 export interface AiSectionProps {
   /** Test seam: override fetch so tests never touch the network. */
@@ -64,22 +57,32 @@ export function AiSection({ fetchImpl }: AiSectionProps = {}) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), DETECT_TIMEOUT_MS);
     try {
-      const response = await doFetch(OLLAMA_MODELS_URL, {
+      const response = await doFetch(OLLAMA_TAGS_URL, {
+        cache: 'no-store',
+        redirect: 'error',
         signal: controller.signal,
       });
       if (!response.ok) {
         setDetect({ kind: 'failed' });
         return;
       }
-      const models = parseModelIds(await response.json());
-      if (models.length === 0) {
+      const parsed = parseOllamaTags(await response.json());
+      if (parsed === null) {
         setDetect({ kind: 'failed' });
         return;
       }
-      // A reachable server is the Local profile; the model stays the user's pick.
-      setMode('local');
-      setEndpoint(DEFAULT_LOCAL_AI_ENDPOINT);
-      setDetect({ kind: 'found', models });
+      const localModels = parsed.filter((entry) => !entry.isRemote).map((entry) => entry.id);
+      const skippedCloud = parsed.some((entry) => entry.isRemote);
+      if (localModels.length > 0) {
+        // A reachable server is the Local profile; the model stays the user's pick.
+        setMode('local');
+        setEndpoint(DEFAULT_LOCAL_AI_ENDPOINT);
+        setDetect({ kind: 'found', models: localModels, skippedCloud });
+      } else if (skippedCloud) {
+        setDetect({ kind: 'only-cloud' });
+      } else {
+        setDetect({ kind: 'failed' });
+      }
     } catch {
       setDetect({ kind: 'failed' });
     } finally {
@@ -155,6 +158,15 @@ export function AiSection({ fetchImpl }: AiSectionProps = {}) {
               data-testid="ai-settings-model"
             />
           </label>
+          {isLoopbackCloudModel(endpoint, model) ? (
+            <p
+              role="alert"
+              data-testid="ai-settings-cloud-model-warning"
+              className="text-caption text-warning"
+            >
+              {t('ai.settings.cloudModelRefused')}
+            </p>
+          ) : null}
           <div className="space-y-2">
             <button
               type="button"
@@ -173,6 +185,14 @@ export function AiSection({ fetchImpl }: AiSectionProps = {}) {
                 className="text-caption text-warning"
               >
                 {t('ai.settings.detectFailed')}
+              </p>
+            ) : null}
+            {detect.kind === 'only-cloud' ? (
+              <p
+                data-testid="ai-settings-detect-only-cloud"
+                className="text-caption text-warning"
+              >
+                {t('ai.settings.detectOnlyCloud')}
               </p>
             ) : null}
             {detect.kind === 'found' ? (
@@ -198,6 +218,14 @@ export function AiSection({ fetchImpl }: AiSectionProps = {}) {
                     </button>
                   ))}
                 </div>
+                {detect.skippedCloud ? (
+                  <p
+                    data-testid="ai-settings-detect-cloud-skipped"
+                    className="text-caption text-fg-subtle"
+                  >
+                    {t('ai.settings.detectCloudSkipped')}
+                  </p>
+                ) : null}
               </div>
             ) : null}
           </div>

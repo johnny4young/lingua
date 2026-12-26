@@ -26,7 +26,7 @@ import {
   writeSecret,
   writeSecretVerified,
 } from '../services/secretVault';
-import { isLocalAiEndpoint } from '../utils/loopbackHost';
+import { isLocalAiEndpoint, isLoopbackCloudModel } from '../utils/loopbackHost';
 
 /** Which profile the AI features send to: a server on this machine, or the user's own endpoint. */
 export type AiMode = 'local' | 'remote';
@@ -65,10 +65,11 @@ export interface AiConfigState {
   clear: () => void;
 }
 
-/** True when the send path is usable: an endpoint and a model, and a key unless the server is local. */
+/** True when the send path is usable: an endpoint and a non-blocked model, and a key unless the server is local. */
 export function isAiConfigured(
   config: Pick<AiConfigState, 'endpoint' | 'apiKey' | 'model'>
 ): boolean {
+  if (isLoopbackCloudModel(config.endpoint, config.model)) return false;
   return (
     config.endpoint.trim().length > 0 &&
     config.model.trim().length > 0 &&

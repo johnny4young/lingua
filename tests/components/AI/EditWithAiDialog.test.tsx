@@ -120,6 +120,19 @@ describe('EditWithAiDialog', () => {
     expect((screen.getByTestId('ai-edit-instruction') as HTMLInputElement).disabled).toBe(true);
   });
 
+  it('marks an Ollama cloud model on loopback as blocked instead of local', () => {
+    useAiConfigStore.setState({
+      endpoint: 'http://localhost:11434/v1/chat/completions',
+      apiKey: '',
+      model: 'gemma4:cloud',
+    });
+    renderDialog();
+    expect(screen.getByTestId('ai-edit-provider').textContent).toBe('Blocked · gemma4:cloud');
+    expect(screen.getByTestId('ai-edit-provider').textContent).not.toContain('Local');
+    expect(screen.getByText(/Ollama cloud/i)).toBeTruthy();
+    expect((screen.getByTestId('ai-edit-send') as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('shows what would be sent and sends nothing until asked', () => {
     configureAi();
     const { runChatCompletionImpl } = renderDialog();

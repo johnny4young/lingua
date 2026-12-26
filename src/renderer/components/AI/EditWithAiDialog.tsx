@@ -15,7 +15,8 @@ import { isAiConfigured, useAiConfigStore } from '../../stores/aiConfigStore';
 import type { EditSelectionRequest } from '../../stores/aiEditSelectionStore';
 import { useEditorStore } from '../../stores/editorStore';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { isLocalAiEndpoint } from '../../utils/loopbackHost';
+import { isLocalAiEndpoint, isLoopbackCloudModel } from '../../utils/loopbackHost';
+import { unconfiguredAiKey } from './aiSetupCopy';
 import { formatRunDuration } from '../../utils/timeLabels';
 import { cn } from '../../utils/cn';
 import { defineCustomThemes } from '../Editor/editorThemes';
@@ -226,7 +227,15 @@ export function EditWithAiDialog({ request, onClose, runChatCompletionImpl, runP
   const verdict = ran ? comparePreview(ran.before, ran.after) : null;
   const changes = ran && ready ? valueChanges(ran.before, ran.after, { before: span.before, selected: span.selected, proposal: ready.proposal }) : [];
   const masked = ready?.proposal.includes(REDACTED_MARK) === true;
-  const provider = t(isLocalAiEndpoint(endpoint) ? 'ai.edit.provider.local' : 'ai.edit.provider.remote', { model: model || '—' });
+  const blockedCloud = isLoopbackCloudModel(endpoint, model);
+  const provider = t(
+    blockedCloud
+      ? 'ai.edit.provider.blocked'
+      : isLocalAiEndpoint(endpoint)
+        ? 'ai.edit.provider.local'
+        : 'ai.edit.provider.remote',
+    { model: model || '—' }
+  );
 
   return (
     <OverlayBackdrop onKeyDown={onKeyDown}>
@@ -265,7 +274,7 @@ export function EditWithAiDialog({ request, onClose, runChatCompletionImpl, runP
           {!entitled ? (
             <p className="px-4 py-5 text-sm text-fg-muted">{t('ai.explainCode.upsell')}</p>
           ) : !configured ? (
-            <p className="px-4 py-5 text-sm text-fg-muted">{t('ai.explainCode.unconfigured')}</p>
+            <p className="px-4 py-5 text-sm text-fg-muted">{t(unconfiguredAiKey(endpoint, model, 'ai.explainCode.unconfigured'))}</p>
           ) : phase.kind === 'compose' ? (
             <details className="px-4 py-3 text-caption text-fg-muted" data-testid="ai-edit-consent">
               <summary className="cursor-pointer">{t('ai.edit.consent')}</summary>

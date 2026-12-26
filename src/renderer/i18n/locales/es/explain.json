@@ -31,6 +31,7 @@
   "ai.panel.mode.localUnset": "Elige un modelo local en Configuración → Cuenta → IA. Ollama o LM Studio debe estar en ejecución.",
   "ai.panel.mode.remoteUnset": "Agrega tu endpoint, la clave de API y el modelo en Configuración → Cuenta → IA.",
   "ai.panel.mode.localOtherHost": "Local solo llega a localhost o 127.0.0.1, en este equipo. Cambia el endpoint de Local en Configuración → Cuenta → IA.",
+  "ai.panel.mode.localCloudModel": "Los modelos en la nube de Ollama están bloqueados en localhost/127.0.0.1 para que nada salga de este equipo en silencio. Elige un modelo local o configura un endpoint HTTPS con clave en Configuración → Cuenta → IA.",
   "ai.edit.title": "Editar selección con IA",
   "ai.edit.instruction": "Pide a la IA que cambie la selección",
   "ai.edit.send": "Enviar",
@@ -63,5 +64,8 @@
   "ai.edit.stale": "El archivo cambió desde que preguntaste; cierra esto y vuelve a abrir Editar con IA.",
   "ai.edit.provider.local": "Local · {{model}}",
   "ai.edit.provider.remote": "Remoto · {{model}}",
-  "ai.response.localUnreachable": "No hubo respuesta del servidor del modelo en {{host}}. Revisa que esté corriendo y acepte solicitudes de Lingua. LM Studio necesita activar Enable CORS en la configuración de su servidor."
+  "ai.edit.provider.blocked": "Bloqueado · {{model}}",
+  "ai.response.localUnreachable": "No hubo respuesta del servidor del modelo en {{host}}. Revisa que esté corriendo y acepte solicitudes de Lingua. LM Studio necesita activar Enable CORS en la configuración de su servidor.",
+  "ai.response.cloudModelRefused": "Se bloqueó {{model}} porque corre en los servidores en la nube de Ollama, no en este equipo. No se envió nada. Elige un modelo local o configura un endpoint HTTPS con clave en Configuración → Cuenta → IA.",
+  "ai.response.localModelUnverified": "No se pudo verificar con Ollama que {{model}} corra en este equipo, así que no se envió nada. Revisa que el modelo esté instalado localmente y aparezca en Ollama."
 }

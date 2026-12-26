@@ -56,6 +56,10 @@ Secret-looking values are redacted before the preview.
 
 - **Local** starts at Ollama's address on `localhost` and only accepts
   `localhost` or `127.0.0.1`. Nothing leaves the device, and no key is used.
+  Loopback endpoints refuse Ollama cloud models (`:cloud`, `*-cloud`, aliases
+  carrying `remote_host` or `remote_model` in `/api/tags`, and models unlisted
+  in Ollama's `/api/tags` response) before sending anything or recording a
+  trust event.
 - **My endpoint** sends to the provider you configure, under your account and
   its terms. On desktop the request goes through Lingua's network proxy, which
   refuses private-network hosts and drops the key on a redirect to another
