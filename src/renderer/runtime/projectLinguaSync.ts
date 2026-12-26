@@ -1,5 +1,6 @@
 import { computeBytesHash, computeContentHash } from '../../shared/contentHash';
 import { asRelativePath } from '../../shared/fs/brandedIds';
+import { decodeUtf8Bytes } from '../../shared/utf8';
 import {
   allocateProjectFileSlug,
   detectProjectSqlSecretLiterals,
@@ -70,6 +71,27 @@ async function listProjectLinguaFiles(
       .sort((a, b) => a.name.localeCompare(b.name));
   } catch (error) {
     return isEnoentError(error) ? null : 'unreadable';
+  }
+}
+
+async function readProjectLinguaImportFile(
+  fs: ProjectLinguaFs,
+  rootId: ProjectRootId,
+  relPath: string
+): Promise<{ ok: true; content: string } | { ok: false; reason: 'read-failed' | 'non-utf8' }> {
+  const relative = asRelativePath(relPath);
+  try {
+    if (typeof fs.readBytes === 'function') {
+      const raw: unknown = await fs.readBytes(rootId, relative);
+      if (ArrayBuffer.isView(raw) || raw instanceof ArrayBuffer) {
+        const { text, lossyCount } = decodeUtf8Bytes(raw);
+        if (lossyCount > 0) return { ok: false, reason: 'non-utf8' };
+        return { ok: true, content: text };
+      }
+    }
+    return { ok: true, content: await fs.read(rootId, relative) };
+  } catch {
+    return { ok: false, reason: 'read-failed' };
   }
 }
 
@@ -171,13 +193,14 @@ async function readProjectLinguaFiles<Doc extends { name: string }>(
       try {
         // The write compares raw bytes, which decoded text cannot give back when it is not UTF-8.
         const bytes = await fs.readBytes(rootId, asRelativePath(`${surface.dir}/${name}`));
-        const content = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
-        const [hash, fileHash] = await Promise.all([
-          computeBytesHash(bytes),
-          projectFileHash(content),
-        ]);
-        const text = withLfBreaks(content);
+        const { text: content, lossyCount } = decodeUtf8Bytes(bytes);
+        const hash = await computeBytesHash(bytes);
         const { doc, itemName } = surface.parse(content, name.slice(0, -surface.extension.length));
+        if (lossyCount > 0) {
+          return { name, text: null, hash, fileHash: null, doc: null, itemName, fingerprint: null };
+        }
+        const fileHash = await projectFileHash(content);
+        const text = withLfBreaks(content);
         // Set only when the file reads as an export writes it, with nothing blanked or unknown.
         const fingerprint =
           doc && text === withLfBreaks(surface.serialize(doc)) ? surface.fingerprint(doc) : null;
@@ -530,13 +553,13 @@ export async function importHttpFromProjectLingua(): Promise<ProjectLinguaSyncRe
 
   for (const entry of jsonFiles) {
     const relPath = `${PROJECT_LINGUA_HTTP_DIR}/${entry.name}`;
-    let content: string;
-    try {
-      content = await fs.read(active.rootId, asRelativePath(relPath));
-    } catch {
-      readFailedCount += 1;
+    const readResult = await readProjectLinguaImportFile(fs, active.rootId, relPath);
+    if (!readResult.ok) {
+      if (readResult.reason === 'non-utf8') invalidCount += 1;
+      else readFailedCount += 1;
       continue;
     }
+    const content = readResult.content;
     const fallback = entry.name.replace(/\.json$/i, '');
     const diagnostic = parseProjectHttpRequestWithDiagnostics(
       content,
@@ -741,13 +764,13 @@ export async function importSqlFromProjectLingua(): Promise<ProjectLinguaSyncRes
 
   for (const entry of sqlFiles) {
     const relPath = `${PROJECT_LINGUA_SQL_DIR}/${entry.name}`;
-    let content: string;
-    try {
-      content = await fs.read(active.rootId, asRelativePath(relPath));
-    } catch {
-      readFailedCount += 1;
+    const readResult = await readProjectLinguaImportFile(fs, active.rootId, relPath);
+    if (!readResult.ok) {
+      if (readResult.reason === 'non-utf8') invalidCount += 1;
+      else readFailedCount += 1;
       continue;
     }
+    const content = readResult.content;
     const fallback = entry.name.replace(/\.sql$/i, '');
     const parsed = parseProjectSqlQuery(content, fallback);
     if (!parsed) {

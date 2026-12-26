@@ -213,6 +213,7 @@ function withLiveTabState(saved: FileTab, live: FileTab, original: FileTab): Fil
           executionState: live.executionState,
           parseError: live.parseError,
         };
+  if (saved.lossyUtf8Count === undefined) delete committed.lossyUtf8Count;
   // Save cannot leave saveTab's recipe store unbound while the tab keeps the id.
   if (original.recipeBindingId !== undefined && saved.recipeBindingId === undefined)
     delete committed.recipeBindingId;

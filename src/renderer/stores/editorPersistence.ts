@@ -20,16 +20,7 @@ import { isRecipeRunnableLanguage } from '../../shared/recipeLanguages';
 import { notifyBlockedFamily } from '../utils/blockedPath';
 import { useSaveConflictStore } from './saveConflictStore';
 
-/**
- * disk-persistence helpers extracted verbatim from `editorStore.ts`:
- * format-on-save resolution and `persistTab` (the Save / Save-As write path
- * with its capability-revoke ladder). Depends on `editorTabUtils` +
- * `editorModeHelpers` and the settings/UI stores, never on `editorStore`, so
- * `saveTabById` (in `editorSaveActions`) imports this rather than inlining it.
- *
- * The `void _drop` statements below mirror the store's rest-destructure idiom:
- * they make the field omission explicit to TypeScript/ESLint.
- */
+/** Disk-persistence helpers: format-on-save resolution and capability-backed `persistTab`. */
 
 const FORMATTER_FAILURE_NOTICE: Record<FormatterFailure, { tone: 'error' | 'info'; messageKey: string } | null> = {
   unsupported: null,
@@ -39,18 +30,9 @@ const FORMATTER_FAILURE_NOTICE: Record<FormatterFailure, { tone: 'error' | 'info
   unknown: { tone: 'error', messageKey: 'editor.formatOnSave.unknownError' },
 };
 
-/**
- * Try to format `content` when `formatOnSave` is enabled and the tab's
- * language has a formatter strategy. Emits a dismissable status notice on
- * failure but never throws — we always fall back to saving the original
- * content so format issues never block persistence.
- */
-async function resolveFormattedContent(
-  tab: FileTab
-): Promise<string> {
+async function resolveFormattedContent(tab: FileTab): Promise<string> {
   const { formatOnSave } = useSettingsStore.getState();
-  if (!formatOnSave) return tab.content;
-  if (!isFormatterSupported(tab.language)) return tab.content;
+  if (!formatOnSave || !isFormatterSupported(tab.language)) return tab.content;
 
   const result = await formatSource(tab.language, tab.content);
   if (result.ok) return result.formatted;
@@ -71,22 +53,10 @@ function basename(filePath: string): string {
   return filePath.replace(/\\/g, '/').split('/').filter(Boolean).pop() ?? filePath;
 }
 
-/**
- * Write the tab to disk through the capability registry.
- *
- *   - If the tab already carries a `{ rootId, relativePath }` pair
- *     and we are not in Save-As, write through that capability.
- *   - Otherwise prompt the save dialog: main mints a fresh capability
- *     bound to the parent directory of the chosen target, and we
- *     write the file under that capability's relative path.
- *
- * `tab.filePath` is kept up to date as a display-only string for
- * tooltips and session-store persistence, but is never sent to an IPC
- * handler — every actual filesystem touch goes through `rootId`.
- */
 /** The bridge declined the write without an error worth showing. */
 export class FileWriteRejectedError extends Error {}
 
+/** Write the tab to disk through its capability token or a newly picked Save As target. */
 export async function persistTab(
   tab: FileTab,
   forceSaveAs = false,
@@ -110,6 +80,7 @@ export async function persistTab(
 
   const needsPicker = !targetOverride && (forceSaveAs || !rootId || !relativePath);
   const isSaveAsTarget = needsPicker || Boolean(targetOverride);
+  let destinationLossyUtf8Count = 0;
   if (needsPicker) {
     const result = await window.lingua.fs.saveDialog(tab.name);
     if (result.canceled) {
@@ -120,12 +91,12 @@ export async function persistTab(
     mintedRootId = result.rootId;
     relativePath = result.fileRelativePath;
     absolutePath = joinAbsolute(result.rootPath, result.fileRelativePath);
-    // Match the destination file's current hash if it already exists, or null for a new file.
     expectedHash = null;
     try {
       const existing = await readTextAndDiskHash(asRootId(rootId), asRelativePath(relativePath));
       if (typeof existing.content === 'string') {
         expectedHash = existing.diskHash;
+        destinationLossyUtf8Count = existing.lossyUtf8Count;
       }
     } catch {
       expectedHash = null;
@@ -137,43 +108,44 @@ export async function persistTab(
   }
 
   const name = basename(absolutePath);
+  const targetLossyCount = needsPicker
+    ? destinationLossyUtf8Count
+    : (tab.lossyUtf8Count ?? 0);
+
+  if (targetLossyCount > 0 && options?.confirmLossyUtf8 !== true) {
+    if (stillTarget && !stillTarget()) {
+      if (mintedRootId)
+        await window.lingua.fs.revokeRoot(asRootId(mintedRootId)).catch(() => {});
+      return null;
+    }
+    useSaveConflictStore.getState().openLossySave({
+      tabId: tab.id,
+      tabName: name,
+      rootId,
+      relativePath,
+      filePath: absolutePath,
+      lossyUtf8Count: targetLossyCount,
+      expectedHash,
+      isSaveAs: isSaveAsTarget,
+      mintedRootId,
+    });
+    return null;
+  }
+
   const language = resolveFileLanguageOrPlaintext(name);
   const runtimeMode = runtimeModeForRestoredTab(language, tab.runtimeMode);
-  // re-resolve the workflow mode against the
-  // possibly-changed language (Save-As may flip `.js` → `.py`). The
-  // coerce helper snaps an unsupported choice back to the language
-  // default; this branch is the silent equivalent of the explicit
-  // language-change auto-correction in `renameTab`.
   const workflowMode = workflowModeForRestoredTab(language, tab.workflowMode);
-  // Save As can change the tab's language just like renameTab. Keep
-  // JS / TS overrides, but drop stale auto-log flags for every other
-  // language so Python / Go tabs never carry an ignored JS-only bit.
-  const autoLogEnabled = languageSupportsAutoLog(language)
-    ? tab.autoLogEnabled
-    : undefined;
-  // Same Save-As cleanup for the stdin buffer.
-  // `foo.js` → `foo.go` must drop the JS-only buffer so the worker
-  // never receives a value it can't honor and the tab stops
-  // surfacing the Input panel.
-  const stdinBuffer = languageSupportsStdin(language)
-    ? tab.stdinBuffer
-    : undefined;
+  const autoLogEnabled = languageSupportsAutoLog(language) ? tab.autoLogEnabled : undefined;
+  const stdinBuffer = languageSupportsStdin(language) ? tab.stdinBuffer : undefined;
   const inputSets = languageSupportsStdin(language) ? tab.inputSets : undefined;
-  const activeInputSetId = languageSupportsStdin(language)
-    ? tab.activeInputSetId
-    : undefined;
+  const activeInputSetId = languageSupportsStdin(language) ? tab.activeInputSetId : undefined;
   const inputArgs = languageSupportsStdin(language) ? tab.inputArgs : undefined;
-  // Save-As that lands on an unsupported language
-  // drops the Variables toggle. Same-language Save-As keeps it on.
   const variableInspectorEnabled =
     tab.language === language &&
     tab.variableInspectorEnabled === true &&
     VARIABLE_INSPECTOR_SUPPORTED_LANGUAGES.has(language)
       ? true
       : undefined;
-  // Save-As keeps a recipe binding only when the tab
-  // remains on the exact same runnable language. A cross-language save
-  // would pair the old assertion pack with incompatible source syntax.
   const recipeBindingId =
     tab.language === language && isRecipeRunnableLanguage(language)
       ? tab.recipeBindingId
@@ -188,13 +160,10 @@ export async function persistTab(
     inputSets: _staleInputSets,
     activeInputSetId: _staleActiveInputSetId,
     inputArgs: _staleInputArgs,
-    // The per-tab one-shot extended-timeout
-    // override is always scoped to the code the user was looking
-    // at when they armed it. A Save-As that retitles or changes
-    // language drops the override.
     nextRunTimeoutOverrideMs: _staleNextRunTimeoutOverride,
     variableInspectorEnabled: _staleInspectorEnabled,
     recipeBindingId: _staleRecipeBindingId,
+    lossyUtf8Count: _staleLossyUtf8Count,
     ...tabWithoutDropped
   } = tab;
   void _staleAutoLogEnabled;
@@ -205,6 +174,7 @@ export async function persistTab(
   void _staleNextRunTimeoutOverride;
   void _staleInspectorEnabled;
   void _staleRecipeBindingId;
+  void _staleLossyUtf8Count;
   const nextTab: FileTab & { filePath: string; rootId: string; relativePath: string } = {
     ...tabWithoutDropped,
     filePath: absolutePath,
@@ -219,9 +189,7 @@ export async function persistTab(
     ...(inputSets !== undefined ? { inputSets } : {}),
     ...(activeInputSetId !== undefined ? { activeInputSetId } : {}),
     ...(inputArgs !== undefined ? { inputArgs } : {}),
-    ...(variableInspectorEnabled !== undefined
-      ? { variableInspectorEnabled }
-      : {}),
+    ...(variableInspectorEnabled !== undefined ? { variableInspectorEnabled } : {}),
     ...(recipeBindingId !== undefined ? { recipeBindingId } : {}),
     ...(nextRunTimeoutOverrideMs !== undefined ? { nextRunTimeoutOverrideMs } : {}),
   };
@@ -247,10 +215,14 @@ export async function persistTab(
     }
     if (result.status === 'conflict') {
       let diskContent: string | null = null;
+      let diskLossyUtf8Count = 0;
       if (result.actualHash !== null) {
         try {
           const read = await readTextAndDiskHash(asRootId(rootId), asRelativePath(relativePath));
-          if (typeof read.content === 'string') diskContent = read.content;
+          if (typeof read.content === 'string') {
+            diskContent = read.content;
+            diskLossyUtf8Count = read.lossyUtf8Count;
+          }
         } catch {
           diskContent = null;
         }
@@ -264,10 +236,10 @@ export async function persistTab(
         pendingContent: content,
         diskContent,
         actualHash: result.actualHash,
+        ...(diskLossyUtf8Count > 0 ? { lossyUtf8Count: diskLossyUtf8Count } : {}),
         isSaveAs: isSaveAsTarget,
         mintedRootId,
       });
-      // Ownership of any newly minted Save As root transferred to saveConflictStore.
       mintedRootId = null;
       return null;
     }

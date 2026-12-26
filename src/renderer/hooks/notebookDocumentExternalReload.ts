@@ -2,6 +2,7 @@ import { prepareNotebookDocument } from '../stores/notebookDocumentOpen';
 import { flushNotebookDocumentDrafts } from '../stores/notebookDocumentDrafts';
 import { asRelativePath, asRootId } from '../../shared/fs/brandedIds';
 import { computeContentHash } from '../../shared/contentHash';
+import { readTextAndDiskHash } from '../utils/fileDiskRead';
 import type { FileTab } from '../types/editor';
 import { useEditorStore } from '../stores/editorStore';
 import { useNotebookStore } from '../stores/notebookStore';
@@ -40,10 +41,13 @@ export async function applyNotebookReloadCandidate(
   if (tab.rootId !== candidate.rootId || tab.relativePath !== candidate.relativePath) return false;
   if (!alreadyConfirmed && current !== candidate.notebookSnapshot && !confirmDirtyReload())
     return false;
-  const latest = await window.lingua.fs
-    .read(asRootId(tab.rootId!), asRelativePath(tab.relativePath!))
-    .catch(() => null);
-  if (latest !== candidate.diskSnapshot) return false;
+  const latest = await readTextAndDiskHash(
+    asRootId(tab.rootId!),
+    asRelativePath(tab.relativePath!)
+  ).catch(() => null);
+  if (!latest || latest.lossyUtf8Count > 0 || latest.content !== candidate.diskSnapshot) {
+    return false;
+  }
   const prepared = await prepareNotebookDocument(candidate.diskSnapshot);
   const stillOwned = () => {
     const live = useEditorStore.getState().tabs.find(t => t.id === tab.id);

@@ -2,7 +2,7 @@ import { withDocumentWriteLock } from '../shared/documentWrite';
 import { computeBytesHash, computeContentHash } from '../shared/contentHash';
 import type { DocumentWriteBridge } from '../shared/documentWrite';
 import { MAX_BUNDLE_ENTRY_BYTES } from '../shared/projectBundleLimits';
-import { utf8ByteLength } from '../shared/utf8';
+import { decodeUtf8Bytes, utf8ByteLength } from '../shared/utf8';
 /**
  * Web File System Adapter
  *
@@ -551,9 +551,9 @@ export const webFsAdapter: LinguaAPI['fs'] & DocumentWriteBridge = {
       // contract.
       const file = await fh.getFile();
       const rawBytes = typeof file.arrayBuffer === 'function' ? await file.arrayBuffer() : null;
-      const content = rawBytes
-        ? new TextDecoder('utf-8', { ignoreBOM: true }).decode(rawBytes)
-        : await file.text();
+      const decoded = rawBytes ? decodeUtf8Bytes(rawBytes) : null;
+      const content = decoded ? decoded.text : await file.text();
+      const lossyUtf8Count = decoded?.lossyCount ?? 0;
       const diskHash = rawBytes
         ? await computeBytesHash(rawBytes)
         : await computeContentHash(content);
@@ -568,6 +568,7 @@ export const webFsAdapter: LinguaAPI['fs'] & DocumentWriteBridge = {
         fileName,
         content,
         diskHash,
+        ...(lossyUtf8Count > 0 ? { lossyUtf8Count } : {}),
       } as const;
     } catch {
       return { canceled: true } as const;

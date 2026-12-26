@@ -1235,6 +1235,48 @@ describe('.lingua/ project export guards', () => {
     expect(files.get('.lingua/http/users-2.json')).toContain('/v1');
   });
 
+  it('reports a conflict instead of overwriting a linked Latin-1 .lingua/ file', async () => {
+    const rel = '.lingua/sql/cafe.sql';
+    const latin1Sql = '-- lingua-sql-v1\n-- name: Cafe\nSELECT \'café\';\n';
+    const files = createMemoryFs({ [rel]: latin1Sql }, { latin1: [rel] });
+    const rawHash = createHash('sha256').update(Buffer.from(latin1Sql, 'latin1')).digest('hex');
+    useWorkspaceSqlStore.setState({
+      queries: [
+        makeSqlQuery('s1', 'Cafe', "SELECT 'café';", {
+          projectSourcePath: rel,
+          projectSourceRoot: '/proj',
+          projectSourceFileHash: rawHash,
+        }),
+      ],
+    });
+
+    expect(await exportSqlToProjectLingua()).toEqual({ ok: true, count: 0, conflictCount: 1 });
+    expect(files.get(rel)).toBe(latin1Sql);
+    expect(fs.writeDocument).not.toHaveBeenCalled();
+  });
+
+  it('preserves parsed itemName on a Latin-1 file in a moved project so another item does not claim it', async () => {
+    const otherLatin1 = serializeProjectHttpRequest(
+      makeHttpRequest('x', 'Accounts', 'https://other.example.com/café')
+    );
+    const files = createMemoryFs(
+      { '.lingua/http/users.json': otherLatin1 },
+      { latin1: ['.lingua/http/users.json'] }
+    );
+    useWorkspaceToolStore.setState({
+      requests: [
+        makeHttpRequest('h1', 'Users', 'https://api.example.com/v1', {
+          projectSourcePath: '.lingua/http/users.json',
+          projectSourceRoot: '/old-proj',
+        }),
+      ],
+    });
+
+    expect(await exportHttpToProjectLingua()).toEqual({ ok: true, count: 1 });
+    expect(files.get('.lingua/http/users.json')).toBe(otherLatin1);
+    expect(files.get('.lingua/http/users-2.json')).toContain('/v1');
+  });
+
   it('exports a SQL scratch only once it is saved, and leaves its older file alone', async () => {
     const files = createMemoryFs({ '.lingua/sql/scratch-1.sql': 'older' });
     useWorkspaceSqlStore.setState({
@@ -2034,5 +2076,57 @@ describe('.lingua/ files that others write', () => {
     expect(await importAll()).toEqual(CONFLICT);
     expect(await exportAll()).toEqual(CONFLICT);
     expect(files.get(path)).toBe(file(after));
+  });
+
+  it('rejects non-UTF-8 .lingua/sql and .lingua/http files on import without importing replacement characters', async () => {
+    const latin1Sql = "-- lingua-sql-v1\n-- name: Cafe\nSELECT 'café';\n";
+    const validSql = "-- lingua-sql-v1\n-- name: Health\nSELECT 1;\n";
+    const latin1Http = JSON.stringify({
+      schemaVersion: 1,
+      name: 'Café',
+      method: 'GET',
+      url: 'https://api.example.com/café',
+    });
+    createMemoryFs(
+      {
+        '.lingua/sql/cafe.sql': latin1Sql,
+        '.lingua/sql/health.sql': validSql,
+        '.lingua/http/cafe.json': latin1Http,
+      },
+      { latin1: ['.lingua/sql/cafe.sql', '.lingua/http/cafe.json'] }
+    );
+
+    const existingLinked = makeSqlQuery('s-linked', 'Cafe', "SELECT 'clean';", {
+      projectSourcePath: '.lingua/sql/cafe.sql',
+      projectSourceRoot: '/proj',
+    });
+    useWorkspaceSqlStore.setState({ queries: [existingLinked] });
+
+    const sqlResult = await importSqlFromProjectLingua();
+    expect(sqlResult).toEqual({
+      ok: false,
+      count: 1,
+      invalidCount: 1,
+      reason: 'error',
+    });
+    const queries = useWorkspaceSqlStore.getState().queries;
+    expect(queries.find((q) => q.id === 's-linked')?.query).toBe("SELECT 'clean';");
+    expect(queries.some((q) => q.query.includes('\uFFFD') || q.name.includes('\uFFFD'))).toBe(false);
+    expect(queries.some((q) => q.name === 'Health')).toBe(true);
+    expect(notices.error).toHaveBeenCalledWith('projectLingua.sql.importWithInvalid', {
+      values: { count: 1, failed: 1 },
+    });
+
+    const httpResult = await importHttpFromProjectLingua();
+    expect(httpResult).toEqual({
+      ok: false,
+      count: 0,
+      invalidCount: 1,
+      reason: 'error',
+    });
+    expect(useWorkspaceToolStore.getState().requests).toHaveLength(0);
+    expect(notices.error).toHaveBeenCalledWith('projectLingua.http.importWithInvalid', {
+      values: { count: 0, failed: 1 },
+    });
   });
 });

@@ -460,6 +460,7 @@ interface IpcInvokeContract {
           fileName: string;
           content: string;
           diskHash?: string;
+          lossyUtf8Count?: number;
         }
       | { canceled: true; blockedFamily?: FsBlockedPathFamily };
   };

@@ -252,12 +252,15 @@ interface FsReplaceResult {
    * apply path.
    */
   regexTimedOut?: boolean;
+  /** True when the file is not valid UTF-8 and was skipped without modifying it. */
+  nonUtf8?: boolean;
 }
 
 type FsApplyReplaceReason =
   | 'no-matches'
   | 'file-changed'
   | 'too-many-matches'
+  | 'non-utf8'
   | 'read-error'
   | 'write-error'
   | 'binary'
@@ -703,6 +706,7 @@ interface LinguaAPI {
           fileName: string;
           content: string;
           diskHash?: string;
+          lossyUtf8Count?: number;
         }
       | { canceled: true; blockedFamily?: FsBlockedPathFamily }
     >;

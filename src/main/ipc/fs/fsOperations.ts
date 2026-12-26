@@ -1,6 +1,5 @@
 /** Core picker, capability, dialog, and file-operation IPC handlers. */
 
-import { createHash } from 'node:crypto';
 import { BrowserWindow, dialog, shell } from 'electron';
 import {
   lstat,
@@ -40,6 +39,7 @@ import { registerBundleHandlers } from './fsBundle';
 import { fsArgs } from './fsArgs';
 import { writeAtomicDocument } from './documentWrite';
 import { registerSearchReplaceHandlers } from './fsSearchReplace';
+import { readSelectedFilePayload } from './selectFileRead';
 import {
   CapabilityError,
   dirnameRelative,
@@ -106,32 +106,8 @@ export function registerFileOperationHandlers(): void {
     if (blockedFamily) {
       return { canceled: true, blockedFamily } as const;
     }
-    const { rootId, rootPath, fileRelativePath } = mintFileCapability(chosen);
-    // Atomic read while we hold the freshly minted capability so the
-    // renderer never has to make a second IPC call against an absolute
-    // path it does not own.
-    const resolution = await resolveCapabilityPath(rootId, fileRelativePath, 'read');
-    if (!resolution.ok) {
-      revokeRoot(rootId);
-      throw new CapabilityError(resolution.error);
-    }
-    let rawBytes: Buffer;
-    try {
-      rawBytes = await readFile(resolution.absolutePath);
-    } catch (error) {
-      revokeRoot(rootId);
-      throw error;
-    }
-    await rememberApprovedFile(chosen);
-    return {
-      canceled: false,
-      rootId,
-      rootPath,
-      fileRelativePath,
-      content: rawBytes.toString('utf-8'),
-      diskHash: createHash('sha256').update(rawBytes).digest('hex'),
-      fileName: fileRelativePath,
-    } as const;
+    const minted = mintFileCapability(chosen);
+    return readSelectedFilePayload(chosen, minted);
   });
 
   validatedHandle(

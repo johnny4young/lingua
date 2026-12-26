@@ -1,6 +1,12 @@
+import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
 
-import { truncateUtf8, truncateUtf8WithMarker, utf8ByteLength } from '../../src/shared/utf8';
+import {
+  decodeUtf8Bytes,
+  truncateUtf8,
+  truncateUtf8WithMarker,
+  utf8ByteLength,
+} from '../../src/shared/utf8';
 
 function hasLoneSurrogate(value: string): boolean {
   for (let index = 0; index < value.length; index += 1) {
@@ -96,5 +102,68 @@ describe('truncateUtf8WithMarker', () => {
     expect(truncateUtf8WithMarker('abcdefgh', 3, '[cut]')).toBe('[cu');
     expect(truncateUtf8WithMarker('abc', 0, '[cut]')).toBe('');
     expect(truncateUtf8WithMarker('abc', -1, '[cut]')).toBe('');
+  });
+});
+
+describe('decodeUtf8Bytes', () => {
+  it('decodes valid ASCII and UTF-8 with lossyCount 0', () => {
+    const bytes = new TextEncoder().encode('café 日本 😀\n');
+    expect(decodeUtf8Bytes(bytes)).toEqual({ text: 'café 日本 😀\n', lossyCount: 0 });
+  });
+
+  it('preserves a leading UTF-8 BOM without reporting loss', () => {
+    const bytes = new Uint8Array([0xef, 0xbb, 0xbf, 0x68, 0x69]);
+    expect(decodeUtf8Bytes(bytes)).toEqual({ text: '\uFEFFhi', lossyCount: 0 });
+  });
+
+  it('treats genuine encoded U+FFFD as valid UTF-8', () => {
+    const bytes = new Uint8Array([0x61, 0xef, 0xbf, 0xbd, 0x62]);
+    expect(decodeUtf8Bytes(bytes)).toEqual({ text: 'a\uFFFDb', lossyCount: 0 });
+  });
+
+  it('counts invalid standalone Latin-1 bytes accurately', () => {
+    const cafe = new Uint8Array([0x63, 0x61, 0x66, 0xe9, 0x0a]);
+    expect(decodeUtf8Bytes(cafe)).toEqual({ text: 'caf\uFFFD\n', lossyCount: 1 });
+
+    const multi = new Uint8Array([0xe9, 0x20, 0xf1, 0x20, 0xfc]);
+    expect(decodeUtf8Bytes(multi)).toEqual({
+      text: '\uFFFD \uFFFD \uFFFD',
+      lossyCount: 3,
+    });
+  });
+
+  it('does not count genuine U+FFFD triples when mixed with invalid bytes', () => {
+    const mixed = new Uint8Array([0xef, 0xbf, 0xbd, 0x20, 0xe9]);
+    expect(decodeUtf8Bytes(mixed)).toEqual({ text: '\uFFFD \uFFFD', lossyCount: 1 });
+
+    const prefixed = new Uint8Array([0xc2, 0xef, 0xbf, 0xbd]);
+    expect(decodeUtf8Bytes(prefixed)).toEqual({ text: '\uFFFD\uFFFD', lossyCount: 1 });
+  });
+
+  it('counts truncated multibyte, overlong, and surrogate byte sequences', () => {
+    expect(decodeUtf8Bytes(new Uint8Array([0xe2, 0x82]))).toEqual({
+      text: '\uFFFD',
+      lossyCount: 1,
+    });
+    expect(decodeUtf8Bytes(new Uint8Array([0xc0, 0xaf]))).toEqual({
+      text: '\uFFFD\uFFFD',
+      lossyCount: 2,
+    });
+    expect(decodeUtf8Bytes(new Uint8Array([0xed, 0xa0, 0x80]))).toEqual({
+      text: '\uFFFD\uFFFD\uFFFD',
+      lossyCount: 3,
+    });
+  });
+
+  it('handles cross-realm ArrayBuffer and sub-array views safely', () => {
+    const crossRealmBuffer = vm.runInNewContext(
+      'new Uint8Array([0x63, 0x61, 0x66, 0xe9, 0x0a]).buffer'
+    ) as ArrayBuffer;
+    expect(crossRealmBuffer instanceof ArrayBuffer).toBe(false);
+    expect(decodeUtf8Bytes(crossRealmBuffer)).toEqual({ text: 'caf\uFFFD\n', lossyCount: 1 });
+
+    const padded = new Uint8Array([0xff, 0x63, 0x61, 0x66, 0xe9, 0xff]);
+    const subview = new DataView(padded.buffer, 1, 4);
+    expect(decodeUtf8Bytes(subview)).toEqual({ text: 'caf\uFFFD', lossyCount: 1 });
   });
 });

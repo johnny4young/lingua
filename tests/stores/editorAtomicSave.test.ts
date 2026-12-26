@@ -20,7 +20,7 @@ describe('persistTab atomic write and conflict detection', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     useEditorStore.setState(initialEditorState, true);
-    useSaveConflictStore.setState({ conflict: null, queue: [] });
+    useSaveConflictStore.setState({ conflict: null, queue: [], lossySave: null, lossyQueue: [] });
     Object.defineProperty(window, 'lingua', {
       configurable: true,
       writable: true,
@@ -37,7 +37,7 @@ describe('persistTab atomic write and conflict detection', () => {
 
   afterEach(() => {
     useEditorStore.setState(initialEditorState, true);
-    useSaveConflictStore.setState({ conflict: null, queue: [] });
+    useSaveConflictStore.setState({ conflict: null, queue: [], lossySave: null, lossyQueue: [] });
   });
 
   it('writes atomically via writeDocument with expectedHash and updates diskHash on success', async () => {

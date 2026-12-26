@@ -69,6 +69,8 @@ export interface FileTab {
   notebookDocumentHash?: string | null;
   /** Last read or saved SHA-256 disk hash for optimistic atomic code-tab saves. */
   diskHash?: string | null;
+  /** Number of invalid UTF-8 replacement characters decoded when loading this file. */
+  lossyUtf8Count?: number;
   /** Last execution outcome. Drives the status dot in EditorTabs. */
   executionState?: TabExecutionState;
   /** Small summary of the last run's answer for Start and the palette; persisted with the session. */
@@ -214,6 +216,8 @@ export interface SaveTabOptions {
   expectedHashOverride?: string | null;
   /** Reuse a previously picked Save As destination without re-opening the save dialog. */
   targetOverride?: SaveTabTargetOverride;
+  /** Allow overwriting a non-UTF-8 file as UTF-8 after explicit user confirmation. */
+  confirmLossyUtf8?: boolean;
 }
 
 export interface EditorRevealRequest {
@@ -263,7 +267,12 @@ export interface EditorState {
    * not restore the previous content; replace-in-files is a
    * non-undoable operation per the confirmation modal copy.
    */
-  setTabContentFromDisk: (id: string, content: string, diskHash?: string | null) => void;
+  setTabContentFromDisk: (
+    id: string,
+    content: string,
+    diskHash?: string | null,
+    lossyUtf8Count?: number
+  ) => void;
   markSaved: (id: string) => void;
   /**
    * Flip the per-tab lifecycle marker. Called by the runner

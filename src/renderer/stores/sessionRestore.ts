@@ -110,7 +110,9 @@ export async function restoreSavedSession(options: { only?: number }): Promise<v
     let rootId: RootId | undefined;
     let relativePath: RelativePath | undefined;
     let diskHash: string | null | undefined;
+    let lossyUtf8Count: number | undefined;
     let rawNotebookDiskHash: string | undefined;
+    let notebookDiskLossyUtf8 = false;
     let restoredFilePath = saved.filePath;
     const restoredLastAnswer = sanitizeLastAnswer(saved.lastAnswer);
     const lastAnswerField = restoredLastAnswer ? { lastAnswer: restoredLastAnswer } : {};
@@ -173,8 +175,10 @@ export async function restoreSavedSession(options: { only?: number }): Promise<v
           content = diskContent;
           if (saved.kind === 'notebook') {
             rawNotebookDiskHash = diskRead.diskHash;
+            notebookDiskLossyUtf8 = diskRead.lossyUtf8Count > 0;
           } else {
             diskHash = diskRead.diskHash;
+            lossyUtf8Count = diskRead.lossyUtf8Count > 0 ? diskRead.lossyUtf8Count : undefined;
           }
         } else {
           // Name the denylist refusal so a restored tab whose
@@ -384,7 +388,8 @@ export async function restoreSavedSession(options: { only?: number }): Promise<v
         saved,
         Boolean(rootId),
         content,
-        rawNotebookDiskHash
+        rawNotebookDiskHash,
+        notebookDiskLossyUtf8
       );
       content = recovered.content;
       notebookDocumentHash = recovered.notebookDocumentHash;
@@ -413,6 +418,7 @@ export async function restoreSavedSession(options: { only?: number }): Promise<v
       ...(restoredAsNotebook ? { kind: 'notebook' as const, notebookDocumentHash } : {}),
       ...(restoredIsDirty && !restoredAsNotebook ? { isDirty: true } : {}),
       ...(diskHash !== undefined && !restoredAsNotebook ? { diskHash } : {}),
+      ...(lossyUtf8Count !== undefined && !restoredAsNotebook ? { lossyUtf8Count } : {}),
       ...lastAnswerField,
     });
     savedIndexToRestoredId.push(restoredId);

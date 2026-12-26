@@ -47,12 +47,17 @@ describe('FileSaveConflictDialog', () => {
       ],
       activeTabId: 'tab-1',
     });
-    useSaveConflictStore.setState({ conflict: sampleConflict, queue: [sampleConflict] });
+    useSaveConflictStore.setState({
+      conflict: sampleConflict,
+      queue: [sampleConflict],
+      lossySave: null,
+      lossyQueue: [],
+    });
   });
 
   afterEach(() => {
     useEditorStore.setState(initialEditorState, true);
-    useSaveConflictStore.setState({ conflict: null, queue: [] });
+    useSaveConflictStore.setState({ conflict: null, queue: [], lossySave: null, lossyQueue: [] });
   });
 
   it('toggles Compare diff view showing disk vs buffer lines', () => {
@@ -88,6 +93,7 @@ describe('FileSaveConflictDialog', () => {
     await waitFor(() => {
       expect(saveSpy).toHaveBeenCalledWith('tab-1', false, {
         expectedHashOverride: 'b'.repeat(64),
+        confirmLossyUtf8: true,
       });
     });
     expect(useSaveConflictStore.getState().conflict).toBeNull();

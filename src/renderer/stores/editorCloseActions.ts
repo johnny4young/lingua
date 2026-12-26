@@ -150,12 +150,14 @@ export function createCloseActions(
             rootId: _oldRootId,
             relativePath: _oldRelativePath,
             diskHash: _oldDiskHash,
+            lossyUtf8Count: _oldLossyUtf8Count,
             ...tabWithoutDiskBinding
           } = tab;
           void _oldFilePath;
           void _oldRootId;
           void _oldRelativePath;
           void _oldDiskHash;
+          void _oldLossyUtf8Count;
           const renamed = {
             ...tabWithoutDiskBinding,
             name: trimmed,
