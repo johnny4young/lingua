@@ -1,28 +1,10 @@
 /**
- * Export a Lingua notebook to a Jupyter `.ipynb`
- * (nbformat v4) document, the symmetric counterpart of the
- * `.ipynb` importer (`src/shared/importers/ipynbImporter.ts`).
+ * Pure nbformat v4 `.ipynb` serializer (counterpart to `ipynbImporter.ts`).
  *
- * Pure helper (mirrors `notebookExportToScript`): the component layer
- * wraps the JSON in a `Blob` + `URL.createObjectURL` for download. No
- * clipboard / no IPC.
- *
- * Fidelity notes:
- *   - nbformat is a single-kernel format, so `metadata.kernelspec`
- *     carries the dominant code-cell language (ignoring SQL cells when
- *     any non-SQL code cell is present). Python uses the standard
- *     `python3` / `Python 3` kernelspec so Jupyter, VS Code, Colab, and
- *     `nbconvert --execute` open and run it out of the box; JS, TS, and
- *     SQL have no single standard Jupyter kernel and keep `lingua-*`
- *     names.
- *   - To keep a Lingua→Lingua round-trip lossless for mixed-language
- *     notebooks, each code cell also stashes its real language in
- *     `metadata.lingua.language` (Jupyter ignores unknown metadata; the
- *     importer reads it back).
- *   - `execution_count` carries Lingua's Jupyter `[N]` stamp when known,
- *     else `null`.
- *   - Cells only carry text outputs, mapped to nbformat `stream` outputs
- *     (mirroring the importer's vocabulary).
+ * Python exports emit the standard `python3` / `Python 3` kernelspec so
+ * Jupyter, VS Code, Colab, and `nbconvert --execute` run them directly;
+ * JS, TS, and SQL keep `lingua-*` names. Each code cell stashes its real
+ * language in `metadata.lingua.language` for lossless Lingua round-trips.
  */
 
 import {
@@ -144,12 +126,7 @@ const KERNELSPEC: Record<NotebookCellLanguage, IpynbKernelSpec> = {
   },
 };
 
-/**
- * Pick the dominant code-cell language for single-kernel `.ipynb` metadata.
- * Ignores SQL cells whenever any non-SQL code cell exists, breaks ties by
- * first-seen cell order, and falls back to `'javascript'` when there are no
- * code cells.
- */
+/** Dominant code-cell language for single-kernel `.ipynb` metadata (ignores SQL if non-SQL cells exist; ties break by cell order). */
 export function pickIpynbKernelLanguage(notebook: NotebookV1): NotebookCellLanguage {
   const codeCells = notebook.cells.filter(isNotebookCodeCell);
   if (codeCells.length === 0) return 'javascript';
