@@ -170,12 +170,23 @@ export async function executeWebSocketProxyRequest(
         ...(appended !== undefined ? { appended } : {}),
       });
     };
-    const abort = (): void => {
+    const closeOrTerminate = (code: number, reason: string): void => {
+      const targetSocket = session.socket;
+      if (!targetSocket) return;
       try {
-        session.socket?.close(1000, 'cancelled');
+        targetSocket.close(code, reason);
       } catch {
-        session.socket?.terminate();
+        targetSocket.terminate();
+        return;
       }
+      const forceTimer = setTimeout(() => {
+        targetSocket.terminate();
+      }, 1_000);
+      forceTimer.unref?.();
+      targetSocket.once('close', () => clearTimeout(forceTimer));
+    };
+    const abort = (): void => {
+      closeOrTerminate(1000, 'cancelled');
       finish(failure(request, 'network-error', 'Request cancelled', startedAt));
     };
     try {
@@ -229,7 +240,7 @@ export async function executeWebSocketProxyRequest(
       totalBytes += bytes.byteLength;
       messageCount += 1;
       if (totalBytes > cap || messageCount > MAX_STREAM_MESSAGES) {
-        socket.close(1009, 'Lingua stream limit reached');
+        closeOrTerminate(1009, 'Lingua stream limit reached');
         finish(
           failure(
             request,
@@ -252,7 +263,7 @@ export async function executeWebSocketProxyRequest(
       body += appended;
       emit(appended);
     });
-    socket.once('error', (error) => {
+    socket.on('error', (error) => {
       finish(failure(request, 'network-error', error.message, startedAt));
     });
     socket.once('unexpected-response', (_request, response) => {

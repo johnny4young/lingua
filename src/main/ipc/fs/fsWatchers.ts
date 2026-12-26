@@ -16,6 +16,7 @@ import {
 } from '../../../shared/fs/watcherDiagnostic';
 import type { RootId } from '../projectCapabilities';
 import { registerOwnerCleanup } from '../../runners/ownerReset';
+import { safeSend } from '../safeSend';
 import { validatedHandle } from '../typedHandle';
 import { fsArgs } from './fsArgs';
 import { joinRelative, resolveOrThrow } from './fsShared';
@@ -229,6 +230,16 @@ export function registerWatcherHandlers(): void {
         relativePath,
         'read'
       );
+      if (event.sender.isDestroyed()) {
+        return {
+          ok: false,
+          diagnostic: buildWatcherDiagnostic(
+            new Error('Watcher owner closed before registration completed.'),
+            rootId,
+            relativePath
+          ),
+        } as const;
+      }
       // NUL is a delimiter the registry already rejects inside both
       // `rootId` and absolute paths, so concatenating with `\0` gives
       // a collision-free dedup key without any escaping ceremony.
@@ -255,7 +266,7 @@ export function registerWatcherHandlers(): void {
               // itself so the renderer refreshes the right scope —
               // emitting `''` (project root) would mis-route events
               // when the renderer ever watches a subdirectory.
-              event.sender.send('fs:changed', {
+              safeSend(event.sender, 'fs:changed', {
                 rootId,
                 relativePath,
                 eventType,
@@ -271,7 +282,7 @@ export function registerWatcherHandlers(): void {
                   relativePath,
                   errorMessage: 'Watcher reported a sustained burst of null-filename events.',
                 };
-                event.sender.send('fs:watcher-degraded', diagnostic);
+                safeSend(event.sender, 'fs:watcher-degraded', diagnostic);
               }
               return;
             }
@@ -282,7 +293,7 @@ export function registerWatcherHandlers(): void {
             const eventRelative = asRelativePath(
               joinRelative(relativePath, fileName)
             );
-            event.sender.send('fs:changed', {
+            safeSend(event.sender, 'fs:changed', {
               rootId,
               relativePath: eventRelative,
               eventType,
@@ -293,9 +304,7 @@ export function registerWatcherHandlers(): void {
         );
       } catch (error) {
         const diagnostic = buildWatcherDiagnostic(error, rootId, relativePath);
-        if (!event.sender.isDestroyed()) {
-          event.sender.send('fs:watcher-failed', diagnostic);
-        }
+        safeSend(event.sender, 'fs:watcher-failed', diagnostic);
         return { ok: false, diagnostic } as const;
       }
 
@@ -325,9 +334,7 @@ export function registerWatcherHandlers(): void {
       watcher.on('error', (error) => {
         stopWatcherById(watchId);
         const diagnostic = buildWatcherDiagnostic(error, rootId, relativePath);
-        if (!event.sender.isDestroyed()) {
-          event.sender.send('fs:watcher-failed', diagnostic);
-        }
+        safeSend(event.sender, 'fs:watcher-failed', diagnostic);
       });
       return watchId;
     }

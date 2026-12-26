@@ -45,7 +45,7 @@ import { registerFileSystemHandlers } from './ipc/fileSystem';
 import { registerLocaleHandlers } from './ipc/locale';
 import { desktopSmokeRendererArguments, registerDesktopSmokeHandlers } from './ipc/desktopSmoke';
 import { registerEnvHandlers } from './ipc/env';
-import { registerTypeScriptHandlers } from './ipc/typescriptStrip';
+import { registerTypeScriptHandlers, disposeTypeScriptStripper } from './ipc/typescriptStrip';
 import { registerLspHandlers, disposeLspBridge } from './ipc/lsp';
 import { registerProfileHandlers } from './ipc/profile';
 import { registerRecoveryHandlers } from './ipc/recovery';
@@ -269,6 +269,7 @@ async function disposeMainResources(): Promise<void> {
     disposeNativeRuns,
     disposeNativeRunTempDirs,
     disposeLspBridge,
+    disposeTypeScriptStripper,
     disposeProjectTestRuns,
     disposeProjectTerminalSessions,
     disposeLocalMcpServerIfLoaded,

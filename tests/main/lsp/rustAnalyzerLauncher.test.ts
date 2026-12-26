@@ -327,8 +327,11 @@ describe('RustAnalyzerLauncher dispose during startup', () => {
     await expectNoSpawnAfterDispose(parkExecFile(() => false), 0);
   });
 
-  it('does not spawn when disposed during the version probe', async () => {
-    const release = parkExecFile(() => false);
-    await expectNoSpawnAfterDispose(release, 1);
+  it('does not spawn when disposed during the fallback version probe', async () => {
+    let call = 0;
+    const release = parkExecFile(() => call++ === 0);
+    accessMock.mockResolvedValue(undefined);
+    await expectNoSpawnAfterDispose(release, 0);
+    expect(execFileMock).toHaveBeenCalledTimes(2);
   });
 });
