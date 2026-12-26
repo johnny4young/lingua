@@ -294,9 +294,8 @@ export function stripValTownJsCommentsAndStrings(source: string): StrippedJsSour
       continue;
     }
 
-    // Regex literal vs division operator (never treat JSX `</`, `< /`, or `/>` as a regex start)
+    // Regex literal vs division operator (never treat JSX `</`, `< /tag>`, or `} />` as a regex start)
     if (ch === '/') {
-      const isSelfClosingJsx = source[i + 1] === '>' && source[i + 2] !== '/';
       let prevNonSpace = i - 1;
       while (
         prevNonSpace >= 0 &&
@@ -304,7 +303,13 @@ export function stripValTownJsCommentsAndStrings(source: string): StrippedJsSour
       ) {
         prevNonSpace -= 1;
       }
-      const isClosingJsx = prevNonSpace >= 0 && source[prevNonSpace] === '<';
+      const prevNonSpaceChar = prevNonSpace >= 0 ? source[prevNonSpace] : '';
+      const isSelfClosingJsx =
+        source[i + 1] === '>' && (prevNonSpaceChar === '}' || prevNonSpaceChar === '>');
+      const isClosingJsx =
+        (i > 0 && source[i - 1] === '<') ||
+        (prevNonSpaceChar === '<' &&
+          /^[ \t]*(?:[A-Za-z_$][\w$.:-]*[ \t]*)?>/u.test(source.slice(i + 1)));
       if (lastTokenKind === 'operator' && !isSelfClosingJsx && !isClosingJsx) {
         noComments.push('/');
         noStrings.push(' ');

@@ -470,6 +470,27 @@ const page = <Badge count={n} />; Deno.serve(() => new Response(String(page)));`
     if (!spacedCloseOutcome.ok) return;
     expect(spacedCloseOutcome.warnings).toContain('val-town-deno-env');
     expect(spacedCloseOutcome.preview.envPlaceholders).toEqual(['WS_CLOSE_KEY']);
+
+    const regexAndCommentOutcome = valTownImporterAdapter.preview(
+      JSON.stringify({
+        id: 'v_jsx_regex_edges',
+        name: 'jsxRegexEdges',
+        type: 'script',
+        author: { username: 'alice' },
+        code: `html.replace(/>\\s+/g, ">"); const k1 = Deno.env.get("AFTER_GT_REGEX"); const u1 = "https://a.test";
+const a = <Icon size={16} />// Deno.env.get("FAKE_COMMENT")
+const b = <Icon size={16} />/* comment */ Deno.env.get("AFTER_BLOCK_COMMENT"); const u2 = "https://b.test";
+if (n < /\\s+/.exec(s)!.index) { Deno.env.get("AFTER_LT_REGEX"); const u3 = "https://c.test"; }`,
+      })
+    );
+    expect(regexAndCommentOutcome.ok).toBe(true);
+    if (!regexAndCommentOutcome.ok) return;
+    expect(regexAndCommentOutcome.warnings).toContain('val-town-deno-env');
+    expect(regexAndCommentOutcome.preview.envPlaceholders).toEqual([
+      'AFTER_BLOCK_COMMENT',
+      'AFTER_GT_REGEX',
+      'AFTER_LT_REGEX',
+    ]);
   });
 
   it('ignores env references inside string, template, and regex literals while collecting real code refs', () => {
