@@ -15,13 +15,10 @@ const BASE_LOCAL_ARGS = [
   '-c.appId=com.lingua.app.local',
 ];
 
-const EXPLICIT_TARGET_OR_ARCH_RE =
-  /^(?:-w|--win(?:dows)?|-m|-o|--mac(?:os)?|-l|--linux|--(?:x64|arm64|ia32|armv7l|universal))(?:=|$)/u;
-
 /**
  * Resolve electron-builder arguments for local host-platform builds.
- * Routes Windows through single-arch `nsis:<arch>` unless the caller passes
- * an explicit platform/target/arch flag, forwarding all extra CLI arguments.
+ * Routes Windows through `resolveMakeDesktopWinArgs` so `electron-builder.yml`'s
+ * `[x64, arm64]` list does not cross-build both architectures on one host.
  *
  * @param {string[]} [argv]
  * @param {{ platform?: string; arch?: string }} [env]
@@ -31,39 +28,10 @@ export function resolveMakeDesktopArgs(
   argv = [],
   { platform = process.platform, arch = process.arch } = {}
 ) {
-  const cleaned = stripArgSeparator(argv);
-  if (platform !== 'win32') {
-    return [...BASE_LOCAL_ARGS, ...cleaned];
+  if (platform === 'win32') {
+    return resolveMakeDesktopWinArgs(argv, arch).args;
   }
-
-  /** @type {string | undefined} */
-  let explicitArch;
-  /** @type {string[]} */
-  const forwarded = [];
-  for (let i = 0; i < cleaned.length; i += 1) {
-    const token = cleaned[i];
-    if (token === '--arch') {
-      explicitArch = cleaned[i + 1];
-      if (!explicitArch) {
-        throw new Error('Missing value for --arch. Expected one of: x64, arm64.');
-      }
-      i += 1;
-    } else if (token.startsWith('--arch=')) {
-      explicitArch = token.slice('--arch='.length);
-    } else {
-      forwarded.push(token);
-    }
-  }
-
-  if (explicitArch === undefined && forwarded.some((arg) => EXPLICIT_TARGET_OR_ARCH_RE.test(arg))) {
-    return [...BASE_LOCAL_ARGS, ...forwarded];
-  }
-
-  const winArgs = resolveMakeDesktopWinArgs(
-    explicitArch === undefined ? [] : ['--arch', explicitArch],
-    arch
-  ).args;
-  return [...winArgs, ...forwarded];
+  return [...BASE_LOCAL_ARGS, ...stripArgSeparator(argv)];
 }
 
 if (isDirectInvocation(import.meta.url)) {

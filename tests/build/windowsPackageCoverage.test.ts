@@ -177,13 +177,22 @@ describe('Windows package coverage', () => {
       '--x64',
     ]);
     expect(resolveMakeDesktopArgs(['--dir'], { platform: 'win32', arch: 'x64' })).toEqual([
-      '--win',
-      'nsis:x64',
       '--publish',
       'never',
       '-c.extraMetadata.linguaBuildChannel=local',
       '-c.appId=com.lingua.app.local',
       '--dir',
+      '--x64',
+    ]);
+    expect(
+      resolveMakeDesktopArgs(['--arch', 'arm64', '--dir'], { platform: 'win32', arch: 'x64' })
+    ).toEqual([
+      '--publish',
+      'never',
+      '-c.extraMetadata.linguaBuildChannel=local',
+      '-c.appId=com.lingua.app.local',
+      '--dir',
+      '--arm64',
     ]);
     expect(
       resolveMakeDesktopArgs(['--', '--config', 'custom.yml'], { platform: 'win32', arch: 'x64' })
@@ -197,11 +206,9 @@ describe('Windows package coverage', () => {
       '--config',
       'custom.yml',
     ]);
-    expect(
-      resolveMakeDesktopArgs(['-c.compression=store'], { platform: 'win32', arch: 'arm64' })
-    ).toEqual([
+    expect(resolveMakeDesktopWinArgs(['-c.compression=store'], 'x64').args).toEqual([
       '--win',
-      'nsis:arm64',
+      'nsis:x64',
       '--publish',
       'never',
       '-c.extraMetadata.linguaBuildChannel=local',
@@ -215,13 +222,108 @@ describe('Windows package coverage', () => {
       '-c.appId=com.lingua.app.local',
       '--mac',
     ]);
-    expect(resolveMakeDesktopArgs(['--', '--x64'], { platform: 'win32', arch: 'arm64' })).toEqual([
+    expect(resolveMakeDesktopArgs(['-ml'], { platform: 'win32', arch: 'x64' })).toEqual([
       '--publish',
       'never',
       '-c.extraMetadata.linguaBuildChannel=local',
       '-c.appId=com.lingua.app.local',
-      '--x64',
+      '-ml',
     ]);
+    expect(resolveMakeDesktopArgs(['--', '--x64'], { platform: 'win32', arch: 'arm64' })).toEqual([
+      '--win',
+      'nsis:x64',
+      '--publish',
+      'never',
+      '-c.extraMetadata.linguaBuildChannel=local',
+      '-c.appId=com.lingua.app.local',
+    ]);
+    expect(
+      resolveMakeDesktopArgs(['--', '--win', '--x64'], { platform: 'win32', arch: 'arm64' })
+    ).toEqual([
+      '--win',
+      'nsis:x64',
+      '--publish',
+      'never',
+      '-c.extraMetadata.linguaBuildChannel=local',
+      '-c.appId=com.lingua.app.local',
+    ]);
+    expect(
+      resolveMakeDesktopArgs(['--arch', 'arm64', '--win', 'portable'], {
+        platform: 'win32',
+        arch: 'x64',
+      })
+    ).toEqual([
+      '--publish',
+      'never',
+      '-c.extraMetadata.linguaBuildChannel=local',
+      '-c.appId=com.lingua.app.local',
+      '--win',
+      'portable',
+      '--arm64',
+    ]);
+  });
+
+  it('resolves every Windows make:desktop CLI combination to exact single-arch targets in electron-builder', () => {
+    const { Arch, Platform } = require('electron-builder') as {
+      Arch: { x64: number; arm64: number };
+      Platform: { WINDOWS: unknown; current: () => unknown };
+    };
+    const { normalizeOptions, configureBuildCommand } =
+      require('electron-builder/out/builder.js') as {
+        normalizeOptions: (args: Record<string, unknown>) => ElectronBuilderNormalized;
+        configureBuildCommand: (y: unknown) => { parseSync: () => Record<string, unknown> };
+      };
+    const builderRequire = createRequire(require.resolve('electron-builder/package.json'));
+    const yargs = builderRequire('yargs') as (argv: string[]) => unknown;
+    const targetFactorySpecifier = ['app-builder-lib', 'out', 'targets', 'targetFactory.js'].join(
+      '/'
+    );
+    const { computeArchToTargetNamesMap } = builderRequire(
+      targetFactorySpecifier
+    ) as AppBuilderTargetFactory;
+
+    const packager = {
+      platformSpecificBuildOptions: {
+        target: [{ target: 'nsis', arch: ['x64', 'arm64'] }],
+      },
+      defaultTarget: ['nsis'],
+    };
+
+    const originalCurrent = Platform.current;
+    Platform.current = () => Platform.WINDOWS;
+    try {
+      const resolveTargets = (argv: string[], arch: 'x64' | 'arm64') => {
+        const cliArgs = resolveMakeDesktopArgs(argv, { platform: 'win32', arch });
+        const parsed = configureBuildCommand(yargs(cliArgs)).parseSync();
+        const norm = normalizeOptions(parsed);
+        const result: Record<string, Array<[number, string[]]>> = {};
+        for (const [platform, raw] of norm.targets.entries()) {
+          const p = platform as { name: string };
+          result[p.name] =
+            platform === Platform.WINDOWS
+              ? [...computeArchToTargetNamesMap(raw, packager, Platform.WINDOWS).entries()]
+              : [...raw.entries()];
+        }
+        return result;
+      };
+
+      expect(resolveTargets([], 'x64')).toEqual({ windows: [[Arch.x64, ['nsis']]] });
+      expect(resolveTargets(['--dir'], 'x64')).toEqual({ windows: [[Arch.x64, ['dir']]] });
+      expect(resolveTargets(['--arch', 'arm64', '--dir'], 'x64')).toEqual({
+        windows: [[Arch.arm64, ['dir']]],
+      });
+      expect(resolveTargets(['--x64'], 'arm64')).toEqual({ windows: [[Arch.x64, ['nsis']]] });
+      expect(resolveTargets(['--arm64'], 'x64')).toEqual({ windows: [[Arch.arm64, ['nsis']]] });
+      expect(resolveTargets(['--win', '--x64'], 'arm64')).toEqual({
+        windows: [[Arch.x64, ['nsis']]],
+      });
+      expect(resolveTargets(['--arch', 'arm64', '--win', 'portable'], 'x64')).toEqual({
+        windows: [[Arch.arm64, ['portable']]],
+      });
+      expect(resolveTargets(['-ml'], 'x64')).toEqual({ mac: [], linux: [] });
+    } finally {
+      Platform.current = originalCurrent;
+    }
   });
 
   it('builds and merges Windows x64 and arm64 legs on native runners in release.yml', () => {
