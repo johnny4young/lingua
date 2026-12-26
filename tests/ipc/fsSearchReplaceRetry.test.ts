@@ -490,29 +490,40 @@ describe('fs:applyReplaceInFile retry and TOCTOU behavior', () => {
   );
 
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
-    'returns write-error instead of file-locked when EACCES exhausts on a read-only file',
+    'returns write-error instead of file-locked when EACCES or EPERM exhausts after target becomes read-only',
     async () => {
-      const file = path.join(rootDir, 'readonly.ts');
-      await writeFile(file, 'const oldName = 1;\n', 'utf8');
-      await chmod(file, 0o444);
-      const sleeps: number[] = [];
+      for (const code of ['EACCES', 'EPERM'] as const) {
+        handlers.clear();
+        const fileName = `readonly-${code.toLowerCase()}.ts`;
+        const file = path.join(rootDir, fileName);
+        await writeFile(file, 'const oldName = 1;\n', 'utf8');
+        const sleeps: number[] = [];
+        let renameCalls = 0;
 
-      registerSearchReplaceHandlers({
-        renameOptions: {
-          delaysMs: [5],
-          sleepFn: async (ms) => {
-            sleeps.push(ms);
+        registerSearchReplaceHandlers({
+          renameOptions: {
+            delaysMs: [5],
+            sleepFn: async (ms) => {
+              sleeps.push(ms);
+            },
+            renameFn: async () => {
+              renameCalls += 1;
+              if (renameCalls === 2) {
+                await chmod(file, 0o444);
+              }
+              throw errnoError(code);
+            },
           },
-          renameFn: async () => {
-            throw errnoError('EACCES');
-          },
-        },
-      });
+        });
 
-      const result = await invokeApply(rootId, 'readonly.ts', 'oldName', 'newName');
-      expect(result).toEqual({ ok: false, replaced: 0, reason: 'write-error' });
-      expect(sleeps).toEqual([]);
-      expect(await readdir(rootDir)).toEqual(['readonly.ts']);
+        const result = await invokeApply(rootId, fileName, 'oldName', 'newName');
+        expect(result).toEqual({ ok: false, replaced: 0, reason: 'write-error' });
+        expect(renameCalls).toBe(2);
+        expect(sleeps).toEqual([5]);
+        expect(await readFile(file, 'utf8')).toBe('const oldName = 1;\n');
+        expect(await readdir(rootDir)).toEqual([fileName]);
+        await unlink(file);
+      }
     }
   );
 });

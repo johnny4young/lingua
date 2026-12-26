@@ -399,6 +399,42 @@ describe('writeAtomicDocument', () => {
     }
   );
 
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'rejects with EACCES instead of returning locked when EACCES or EPERM exhausts after the file becomes read-only',
+    async () => {
+      for (const code of ['EACCES', 'EPERM'] as const) {
+        dir = mkdtempSync(path.join(tmpdir(), `lingua-atomic-readonly-exhaust-${code}-`));
+        const target = path.join(dir, 'locked.ts');
+        writeFileSync(target, 'before\n', 'utf8');
+        const sleeps: number[] = [];
+        let renameCalls = 0;
+
+        await expect(
+          writeAtomicDocument(target, 'ours\n', sha256('before\n'), async () => target, 0o600, {
+            delaysMs: [10],
+            sleepFn: async (ms) => {
+              sleeps.push(ms);
+            },
+            renameFn: async () => {
+              renameCalls += 1;
+              if (renameCalls === 2) {
+                chmodSync(target, 0o444);
+              }
+              throw errnoError(code);
+            },
+          })
+        ).rejects.toMatchObject({ code: 'EACCES' });
+
+        expect(renameCalls).toBe(2);
+        expect(sleeps).toEqual([10]);
+        expect(readFileSync(target, 'utf8')).toBe('before\n');
+        expect(readdirSync(dir)).toEqual(['locked.ts']);
+        rmSync(dir, { recursive: true, force: true });
+        dir = null;
+      }
+    }
+  );
+
   it('fails immediately with zero sleeps on non-retryable rename errors (ENOSPC, ENOENT)', async () => {
     for (const code of ['ENOSPC', 'ENOENT']) {
       dir = mkdtempSync(path.join(tmpdir(), `lingua-atomic-${code}-`));
@@ -539,26 +575,39 @@ describe('writeAtomicDocument', () => {
         await new Promise<void>((resolve, reject) => {
           let stdout = '';
           let settled = false;
+          const settle = (fn: () => void) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(lockTimer);
+            fn();
+          };
+          const lockTimer = setTimeout(() => {
+            const detail = stderr.trim();
+            settle(() =>
+              reject(
+                new Error(
+                  `PowerShell lock helper timed out waiting for LOCKED${detail ? `: ${detail}` : ''}`
+                )
+              )
+            );
+          }, 8_000);
           child.stdout.on('data', (chunk: Buffer) => {
             stdout += chunk.toString('utf8');
-            if (!settled && stdout.includes('LOCKED')) {
-              settled = true;
-              resolve();
+            if (stdout.includes('LOCKED')) {
+              settle(resolve);
             }
           });
           child.once('error', (error) => {
-            if (!settled) {
-              settled = true;
-              reject(error);
-            }
+            settle(() => reject(error));
           });
           child.once('close', (code) => {
-            if (!settled && !stdout.includes('LOCKED')) {
-              settled = true;
+            if (!stdout.includes('LOCKED')) {
               const detail = stderr.trim();
-              reject(
-                new Error(
-                  `PowerShell lock helper exited early with code ${code}${detail ? `: ${detail}` : ''}`
+              settle(() =>
+                reject(
+                  new Error(
+                    `PowerShell lock helper exited early with code ${code}${detail ? `: ${detail}` : ''}`
+                  )
                 )
               );
             }
@@ -591,7 +640,24 @@ describe('writeAtomicDocument', () => {
               if (!released) {
                 released = true;
                 child.stdin.end('\n');
-                await exitPromise;
+                let exitTimer: ReturnType<typeof setTimeout> | undefined;
+                try {
+                  await Promise.race([
+                    exitPromise,
+                    new Promise<never>((_, reject) => {
+                      exitTimer = setTimeout(() => {
+                        const detail = stderr.trim();
+                        reject(
+                          new Error(
+                            `PowerShell lock helper did not exit after stdin close${detail ? `: ${detail}` : ''}`
+                          )
+                        );
+                      }, 4_000);
+                    }),
+                  ]);
+                } finally {
+                  if (exitTimer !== undefined) clearTimeout(exitTimer);
+                }
               }
             },
           }
