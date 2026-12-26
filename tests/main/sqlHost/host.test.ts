@@ -443,3 +443,293 @@ describe('SQLite driver (node:sqlite)', () => {
     });
   });
 });
+
+describe('disconnect scope, transaction state, session tokens, and hung close serialization', () => {
+  it('disconnects only the requested session when scope is session and drops all four lanes when scope is all or omitted', async () => {
+    const closed: string[] = [];
+    const open = vi.fn(async (config: HostSessionConfig) => {
+      const { session } = fakeDriver(1);
+      session.close = vi.fn(async () => {
+        closed.push(config.connectionId);
+      });
+      return session;
+    });
+    const host = withReplies(createSqlHost({ postgres: open, mysql: open, sqlite: open, duckdb: open, sqlserver: open, clickhouse: open, libsql: open, neon: open, d1: open }));
+
+    await host.handle(req({ type: 'execute', config: pgConfig(), runId: 'r1', sql: 'SELECT 1', readWrite: false, window }));
+    await host.handle(req({ type: 'execute', config: pgConfig({ connectionId: 'c1#xro', readOnly: true }), runId: 'r2', sql: 'SELECT 1', readWrite: false, window }));
+    await host.handle(req({ type: 'introspect', config: pgConfig(), request: { level: 'schemas' } }));
+    await host.handle(req({ type: 'apply-edits', config: pgConfig(), statements: [] }));
+
+    // Scoped session disconnect drops only c1, leaving #xro, #catalog, and #edits open.
+    const scoped = await host.handle(req({ type: 'disconnect', connectionId: 'c1', scope: 'session' }));
+    expect(scoped).toEqual({ ok: true, value: { disconnected: true } });
+    expect(closed).toEqual(['c1']);
+
+    // Reopen c1 and test RPC handler with supervisor CallContext appended as trailing arg.
+    await host.handle(req({ type: 'execute', config: pgConfig(), runId: 'r3', sql: 'SELECT 1', readWrite: false, window }));
+    closed.length = 0;
+    const allRes = await host.handlers.disconnect('c1', 'all', { signal: new AbortController().signal });
+    expect(allRes).toEqual({ disconnected: true });
+    expect(closed.sort()).toEqual(['c1', 'c1#catalog', 'c1#edits', 'c1#xro']);
+
+    // Omitted scope on HostRequest defaults to 'all'.
+    await host.handle(req({ type: 'execute', config: pgConfig(), runId: 'r4', sql: 'SELECT 1', readWrite: false, window }));
+    await host.handle(req({ type: 'introspect', config: pgConfig(), request: { level: 'schemas' } }));
+    closed.length = 0;
+    await host.handle(req({ type: 'disconnect', connectionId: 'c1' }));
+    expect(closed.sort()).toEqual(['c1', 'c1#catalog']);
+  });
+
+  it('reads inTransaction after closing open runs and before driver.close, and reports disconnected false when absent or failed', async () => {
+    const order: string[] = [];
+    let txOpen = true;
+    const open = vi.fn(async (config: HostSessionConfig): Promise<DriverSession> => {
+      if (config.connectionId === 'fail') throw Object.assign(new Error('auth failed'), { code: '28P01' });
+      const { session } = fakeDriver(20_000);
+      const origRun = session.run;
+      session.run = async (sql, opts) => {
+        const rows = await origRun(sql, opts);
+        const origClose = rows.close;
+        return {
+          ...rows,
+          close: async () => {
+            order.push('rows.close');
+            // Simulate a read-only cursor guard ROLLBACK clearing inTransaction during rows.close().
+            if (config.connectionId === 'ro') txOpen = false;
+            await origClose();
+          },
+        };
+      };
+      if (config.connectionId !== 'duck') {
+        session.inTransaction = () => {
+          order.push('inTransaction');
+          return txOpen;
+        };
+      }
+      session.close = vi.fn(async () => {
+        order.push('driver.close');
+      });
+      return session;
+    });
+    const host = withReplies(createSqlHost({ postgres: open, mysql: open, sqlite: open, duckdb: open, sqlserver: open, clickhouse: open, libsql: open, neon: open, d1: open }));
+
+    // Absent session -> disconnected: false
+    expect(await host.handle(req({ type: 'disconnect', connectionId: 'missing', scope: 'session' }))).toEqual({ ok: true, value: { disconnected: false } });
+
+    // Failed connect -> disconnected: false
+    await host.handle(req({ type: 'execute', config: pgConfig({ connectionId: 'fail' }), runId: 'rf', sql: 'SELECT 1', readWrite: false, window }));
+    expect(await host.handle(req({ type: 'disconnect', connectionId: 'fail', scope: 'session' }))).toEqual({ ok: true, value: { disconnected: false } });
+
+    // Open user transaction with an open cursor -> rows.close() runs first, then inTransaction(), then driver.close()
+    txOpen = true;
+    order.length = 0;
+    await host.handle(req({ type: 'execute', config: pgConfig({ connectionId: 'rw' }), runId: 'r1', sql: 'SELECT n', readWrite: false, window }));
+    expect(await host.handle(req({ type: 'disconnect', connectionId: 'rw', scope: 'session' }))).toEqual({
+      ok: true,
+      value: { disconnected: true, inTransaction: true },
+    });
+    expect(order).toEqual(['rows.close', 'inTransaction', 'driver.close']);
+
+    // Read-only guarded cursor rolled back inside rows.close() -> inTransaction: false
+    txOpen = true;
+    order.length = 0;
+    await host.handle(req({ type: 'execute', config: pgConfig({ connectionId: 'ro' }), runId: 'r2', sql: 'SELECT n', readWrite: false, window }));
+    expect(await host.handle(req({ type: 'disconnect', connectionId: 'ro', scope: 'session' }))).toEqual({
+      ok: true,
+      value: { disconnected: true, inTransaction: false },
+    });
+    expect(order).toEqual(['rows.close', 'inTransaction', 'driver.close']);
+
+    // Driver without inTransaction (e.g., DuckDB) -> inTransaction omitted (undefined)
+    await host.handle(req({ type: 'execute', config: pgConfig({ connectionId: 'duck' }), runId: 'r3', sql: 'SELECT n', readWrite: false, window }));
+    expect(await host.handle(req({ type: 'disconnect', connectionId: 'duck', scope: 'session' }))).toEqual({
+      ok: true,
+      value: { disconnected: true },
+    });
+  });
+
+  it('stamps each session with a unique sessionToken that changes after onLost or disconnect', async () => {
+    const lostCallbacks: Array<() => void> = [];
+    const open = vi.fn(async () => {
+      const { session } = fakeDriver(1);
+      session.onLost = cb => lostCallbacks.push(cb);
+      return session;
+    });
+    const host = withReplies(createSqlHost({ postgres: open, mysql: open, sqlite: open, duckdb: open, sqlserver: open, clickhouse: open, libsql: open, neon: open, d1: open }));
+
+    const first = await host.handle(req({ type: 'execute', config: pgConfig(), runId: 'r1', sql: 'SELECT 1', readWrite: false, window }));
+    const second = await host.handle(req({ type: 'execute', config: pgConfig(), runId: 'r2', sql: 'SELECT 1', readWrite: false, window }));
+    expect(first.ok && second.ok && (first.value as { sessionToken?: string }).sessionToken).toBeTruthy();
+    expect((first as { value: { sessionToken?: string } }).value.sessionToken).toBe((second as { value: { sessionToken?: string } }).value.sessionToken);
+
+    lostCallbacks[0]!();
+    const third = await host.handle(req({ type: 'execute', config: pgConfig(), runId: 'r3', sql: 'SELECT 1', readWrite: false, window }));
+    expect((third as { value: { sessionToken?: string } }).value.sessionToken).not.toBe((first as { value: { sessionToken?: string } }).value.sessionToken);
+  });
+
+  it('caps waiting on a hung close, drops a newer session immediately without waiting on an older hung close, and skips opening when dropped before priorDrop settles', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveCloseA!: () => void;
+      const closedDrivers: string[] = [];
+      let openCount = 0;
+      const open = vi.fn(async () => {
+        openCount += 1;
+        const label = `driver-${openCount}`;
+        const { session } = fakeDriver(1);
+        session.close = vi.fn(async () => {
+          if (label === 'driver-1') {
+            await new Promise<void>(resolve => {
+              resolveCloseA = resolve;
+            });
+          }
+          closedDrivers.push(label);
+        });
+        return session;
+      });
+      const host = withReplies(createSqlHost({ postgres: open, mysql: open, sqlite: open, duckdb: open, sqlserver: open, clickhouse: open, libsql: open, neon: open, d1: open }));
+
+      // Open session A and begin disconnecting it; its close() hangs.
+      await host.handle(req({ type: 'execute', config: pgConfig(), runId: 'r1', sql: 'SELECT 1', readWrite: false, window }));
+      const dropA = host.handle(req({ type: 'disconnect', connectionId: 'c1', scope: 'session' }));
+      await vi.waitFor(() => expect(resolveCloseA).toBeTypeOf('function'));
+
+      // Rapid double-reload: start execute B while A's drop is still pending, then drop B immediately before priorDrop settles.
+      const execCancelled = host.handle(req({ type: 'execute', config: pgConfig(), runId: 'r2', sql: 'SELECT 2', readWrite: false, window }));
+      const dropCancelled = host.handle(req({ type: 'disconnect', connectionId: 'c1', scope: 'session' }));
+      await vi.advanceTimersByTimeAsync(5_100);
+      expect(await execCancelled).toMatchObject({ ok: false, error: { cancelled: true } });
+      expect(await dropCancelled).toEqual({ ok: true, value: { disconnected: false } });
+      // No wasted driver was opened for the cancelled reload!
+      expect(open).toHaveBeenCalledTimes(1);
+
+      // Now open session B while A's close is still hung: B waits up to PRIOR_DROP_WAIT_MS (5s), then opens.
+      const execB = host.handle(req({ type: 'execute', config: pgConfig(), runId: 'r3', sql: 'SELECT 3', readWrite: false, window }));
+      await vi.advanceTimersByTimeAsync(5_100);
+      expect(await execB).toMatchObject({ ok: true });
+      expect(open).toHaveBeenCalledTimes(2);
+
+      // Disconnecting B closes driver-2 immediately WITHOUT waiting on driver-1's hung close().
+      const dropB = await host.handle(req({ type: 'disconnect', connectionId: 'c1', scope: 'session' }));
+      expect(dropB).toEqual({ ok: true, value: { disconnected: true } });
+      expect(closedDrivers).toEqual(['driver-2']);
+
+      // Unblock driver-1 so dropA finishes cleanly.
+      resolveCloseA();
+      expect(await dropA).toEqual({ ok: true, value: { disconnected: true } });
+      expect(closedDrivers).toEqual(['driver-2', 'driver-1']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes auxiliary sessions in parallel when primary close hangs and clears dropping after a clean replacement close', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolvePrimaryHang!: () => void;
+      const closed: string[] = [];
+      let primaryOpens = 0;
+      const open = vi.fn(async (config: HostSessionConfig) => {
+        const { session } = fakeDriver(1);
+        const isFirstPrimary = config.connectionId === 'c1' && primaryOpens === 0;
+        if (config.connectionId === 'c1') primaryOpens += 1;
+        session.close = vi.fn(async () => {
+          if (isFirstPrimary) {
+            await new Promise<void>(resolve => {
+              resolvePrimaryHang = resolve;
+            });
+          }
+          closed.push(config.connectionId);
+        });
+        return session;
+      });
+      const host = withReplies(createSqlHost({ postgres: open, mysql: open, sqlite: open, duckdb: open, sqlserver: open, clickhouse: open, libsql: open, neon: open, d1: open }));
+
+      // (a) Open primary c1 (hung close) and auxiliary c1#catalog, then call disconnect('c1', 'all').
+      await host.handle(req({ type: 'execute', config: pgConfig(), runId: 'r1', sql: 'SELECT 1', readWrite: false, window }));
+      await host.handle(req({ type: 'introspect', config: pgConfig(), request: { level: 'schemas' } }));
+
+      const dropAll = host.handle(req({ type: 'disconnect', connectionId: 'c1', scope: 'all' }));
+      await vi.waitFor(() => expect(resolvePrimaryHang).toBeTypeOf('function'));
+      // Auxiliary session #catalog must be closed immediately without waiting on hung primary close().
+      await vi.waitFor(() => expect(closed).toContain('c1#catalog'));
+
+      // (b) After hung session A, open replacement session B (after 5s cap) and close B cleanly.
+      const execB = host.handle(req({ type: 'execute', config: pgConfig(), runId: 'r2', sql: 'SELECT 2', readWrite: false, window }));
+      await vi.advanceTimersByTimeAsync(5_100);
+      expect(await execB).toMatchObject({ ok: true });
+      const dropB = await host.handle(req({ type: 'disconnect', connectionId: 'c1', scope: 'session' }));
+      expect(dropB).toEqual({ ok: true, value: { disconnected: true } });
+
+      // Now dropping must be clear: neither disconnect('c1', 'all') nor opening session C may stall 5s or hang!
+      const dropWhenEmpty = await host.handle(req({ type: 'disconnect', connectionId: 'c1', scope: 'all' }));
+      expect(dropWhenEmpty).toEqual({ ok: true, value: { disconnected: false } });
+      const execC = await host.handle(req({ type: 'execute', config: pgConfig(), runId: 'r3', sql: 'SELECT 3', readWrite: false, window }));
+      expect(execC).toMatchObject({ ok: true });
+
+      resolvePrimaryHang();
+      expect(await dropAll).toEqual({ ok: true, value: { disconnected: true } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not let a late-settling dropped session close a replacement session live cursor', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveSlowRunA!: () => void;
+      let openCount = 0;
+      let rowsBClose!: ReturnType<typeof vi.fn>;
+      const open = vi.fn(async () => {
+        openCount += 1;
+        if (openCount === 1) {
+          const { session } = fakeDriver(1);
+          const origRun = session.run;
+          session.run = async (sql, opts) => {
+            await new Promise<void>(resolve => {
+              resolveSlowRunA = resolve;
+            });
+            return origRun(sql, opts);
+          };
+          return session;
+        }
+        const { session } = fakeDriver(20_000);
+        const origRun = session.run;
+        session.run = async (sql, opts) => {
+          const rows = await origRun(sql, opts);
+          rowsBClose = rows.close as ReturnType<typeof vi.fn>;
+          return rows;
+        };
+        return session;
+      });
+      const host = withReplies(createSqlHost({ postgres: open, mysql: open, sqlite: open, duckdb: open, sqlserver: open, clickhouse: open, libsql: open, neon: open, d1: open }));
+
+      // Session A starts a slow run that keeps sessionA.queue pending.
+      const execA = host.handle(req({ type: 'execute', config: pgConfig(), runId: 'rA', sql: 'SELECT 1', readWrite: false, window }));
+      await vi.waitFor(() => expect(resolveSlowRunA).toBeTypeOf('function'));
+
+      // Drop session A; dropSession awaits sessionA.queue.
+      const dropA = host.handle(req({ type: 'disconnect', connectionId: 'c1', scope: 'session' }));
+
+      // Advance past PRIOR_DROP_WAIT_MS so replacement session B opens and leaves a streaming cursor open.
+      const execB = host.handle(req({ type: 'execute', config: pgConfig(), runId: 'rB', sql: 'SELECT n', readWrite: false, window }));
+      await vi.advanceTimersByTimeAsync(5_100);
+      expect(await execB).toMatchObject({ ok: true, value: { hasMore: true } });
+
+      // Session A's slow run now settles, unblocking sessionA.queue and running lateRuns cleanup in dropA.
+      resolveSlowRunA();
+      expect(await execA).toMatchObject({ ok: false, error: { cancelled: true } });
+      expect(await dropA).toEqual({ ok: true, value: { disconnected: true } });
+
+      // Replacement session B's live cursor must NOT have been closed and must still fetch pages cleanly.
+      expect(rowsBClose).not.toHaveBeenCalled();
+      expect(await host.handle(req({ type: 'fetch', runId: 'rB', limit: 10, maxBytes: 1e6 }))).toMatchObject({
+        ok: true,
+        value: { done: false },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

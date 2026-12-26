@@ -64,6 +64,7 @@ import type {
   SqlDbRunOptions,
   SqlDbRunResult,
   SqlDbSaveResult,
+  SqlDbSessionResetNotice,
   SqlDbTarget,
   SqlDbTestResult,
 } from './sqlDb';
@@ -341,6 +342,10 @@ interface IpcInvokeContract {
   'sql-db:cancel-stage-remote': {
     args: [stageId: string];
     result: { cancelled: boolean };
+  };
+  'sql-db:consume-session-reset': {
+    args: [];
+    result: SqlDbSessionResetNotice | null;
   };
 
   // ------------------------------------------------ native Local SQL engine
@@ -886,6 +891,7 @@ export const IPC_INVOKE_CHANNELS = [
   'sql-db:apply-edits',
   'sql-db:stage-remote',
   'sql-db:cancel-stage-remote',
+  'sql-db:consume-session-reset',
   'sql-local:status',
   'sql-local:open',
   'sql-local:connect',

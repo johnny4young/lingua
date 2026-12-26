@@ -38,7 +38,7 @@ const hostBodies: Record<string, (args: unknown[]) => Record<string, unknown>> =
   estimate: ([config, sql]) => ({ type: 'estimate', config, sql }),
   introspect: ([config, request]) => ({ type: 'introspect', config, request }),
   applyEdits: ([config, statements]) => ({ type: 'apply-edits', config, statements }),
-  disconnect: ([connectionId]) => ({ type: 'disconnect', connectionId }),
+  disconnect: ([connectionId, scope]) => ({ type: 'disconnect', connectionId, scope }),
 };
 
 describe('SQL cancellation, cursor ownership, and Local stream lifecycle races', () => {

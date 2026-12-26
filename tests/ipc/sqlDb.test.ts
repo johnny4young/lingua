@@ -12,9 +12,13 @@ vi.mock('electron', () => ({
     showSaveDialog: vi.fn(async () => ({ canceled: true })),
   },
 }));
+const ownerCleanups = new Map<number, (ownerId: number) => void>();
 vi.mock('../../src/main/runners/ownerReset', () => ({
   onOwnerReset: vi.fn(() => () => undefined),
-  registerOwnerCleanup: vi.fn((owner: { id: number }) => owner.id),
+  registerOwnerCleanup: vi.fn((owner: { id: number }, _watched: Map<number, () => void>, cleanup: (ownerId: number) => void) => {
+    ownerCleanups.set(owner.id, cleanup);
+    return owner.id;
+  }),
 }));
 
 const { registerSqlDbHandlers } = await import('../../src/main/ipc/sqlDb');
@@ -30,15 +34,16 @@ describe('sql-db IPC handlers', () => {
   let service: Record<string, ReturnType<typeof vi.fn>>;
   beforeEach(() => {
     handlers.clear();
+    ownerCleanups.clear();
     service = Object.fromEntries(
-      ['catalog', 'save', 'remove', 'openAdhoc', 'sessionPassword', 'test', 'execute', 'fetch', 'cancel', 'closeRun', 'estimate', 'introspect', 'trustHostKey', 'sshInfo', 'releaseOwner', 'chooseSshKey', 'exportCatalog', 'offerImportedTunnels', 'applyEdits'].map((name) => [name, vi.fn(async () => ({ ok: true }))])
+      ['catalog', 'save', 'remove', 'openAdhoc', 'sessionPassword', 'test', 'execute', 'fetch', 'cancel', 'closeRun', 'estimate', 'introspect', 'trustHostKey', 'sshInfo', 'releaseOwner', 'chooseSshKey', 'exportCatalog', 'offerImportedTunnels', 'applyEdits', 'consumeSessionResetNotice'].map((name) => [name, vi.fn(async () => ({ ok: true }))])
     );
     registerSqlDbHandlers(service as unknown as SqlDbService, (file) => (file.includes('/.ssh/') ? 'ssh' : null));
   });
 
   it('registers every channel', () => {
     expect([...handlers.keys()].sort()).toEqual(
-      ['catalog', 'save', 'delete', 'open-adhoc', 'session-password', 'test', 'execute', 'fetch', 'cancel', 'close-run', 'estimate', 'introspect', 'trust-host-key', 'ssh-info', 'pick-file', 'import-file', 'import-env', 'export', 'apply-edits', 'stage-remote', 'cancel-stage-remote'].map((name) => `sql-db:${name}`).sort()
+      ['catalog', 'save', 'delete', 'open-adhoc', 'session-password', 'test', 'execute', 'fetch', 'cancel', 'close-run', 'estimate', 'introspect', 'trust-host-key', 'ssh-info', 'pick-file', 'import-file', 'import-env', 'export', 'apply-edits', 'stage-remote', 'cancel-stage-remote', 'consume-session-reset'].map((name) => `sql-db:${name}`).sort()
     );
   });
 
@@ -195,6 +200,71 @@ describe('sql-db IPC handlers', () => {
       expect(await invoke('sql-db:export')).toEqual({ canceled: false, ok: false, count: 2 });
       expect(readFileSync(elsewhere, 'utf-8')).toBe('keep');
       await expect(invoke('sql-db:export', 'extra')).rejects.toThrow('Invalid');
+    });
+  });
+
+  describe('session reset notice and owner destroy cleanup', () => {
+    it('re-arms owner reset cleanup on consume-session-reset so a fast double reload still releases the owner', async () => {
+      const notice = { rolledBack: ['orders-dev'], unknown: [], restarted: [] };
+      service.consumeSessionResetNotice!.mockResolvedValueOnce(notice);
+      const customSender = { id: 42, isDestroyed: () => false, once: vi.fn() };
+
+      await handlers.get('sql-db:execute')!({ sender: customSender }, 'r1', 'c_1', 'SELECT 1', { timeoutMs: 1000 });
+      expect(ownerCleanups.has(42)).toBe(true);
+
+      // Simulate reload #1 firing and detaching registerOwnerCleanup's watched entry.
+      const reloadOneCleanup = ownerCleanups.get(42)!;
+      ownerCleanups.delete(42);
+      reloadOneCleanup(42);
+      expect(service.releaseOwner).toHaveBeenCalledTimes(1);
+      expect(service.releaseOwner).toHaveBeenLastCalledWith(42, { destroyed: false });
+
+      // Reload #1 calls consume-session-reset before running any SQL: this must re-arm owner reset cleanup.
+      const result = await handlers.get('sql-db:consume-session-reset')!({ sender: customSender });
+      expect(result).toEqual(notice);
+      expect(service.consumeSessionResetNotice).toHaveBeenCalledWith(42);
+      expect(ownerCleanups.has(42)).toBe(true);
+      expect(customSender.once).toHaveBeenCalledTimes(1);
+
+      // A fast reload #2 before any new SQL runs must invoke releaseOwner again.
+      ownerCleanups.get(42)!(42);
+      expect(service.releaseOwner).toHaveBeenCalledTimes(2);
+      expect(service.releaseOwner).toHaveBeenLastCalledWith(42, { destroyed: false });
+
+      await expect(invoke('sql-db:consume-session-reset', 'extra')).rejects.toThrow('Invalid');
+    });
+
+    it('passes destroyed state on owner reset and purges via one-shot destroyed listener without re-reading sender.id', async () => {
+      let destroyed = false;
+      let idReads = 0;
+      const destroyListeners: Array<() => void> = [];
+      const sender = {
+        get id() {
+          if (destroyed) throw new Error('WebContents is destroyed');
+          idReads += 1;
+          return 19;
+        },
+        isDestroyed: () => destroyed,
+        once: vi.fn((name: string, listener: () => void) => {
+          if (name === 'destroyed') destroyListeners.push(listener);
+        }),
+      };
+
+      await handlers.get('sql-db:execute')!({ sender }, 'r1', 'c_1', 'SELECT 1', { timeoutMs: 1000 });
+      await handlers.get('sql-db:execute')!({ sender }, 'r2', 'c_1', 'SELECT 2', { timeoutMs: 1000 });
+      // WeakSet guards the one-shot destroyed listener so it attaches only once per sender.
+      expect(destroyListeners).toHaveLength(1);
+
+      // Simulate render-process-gone / reload while WebContents is still alive.
+      ownerCleanups.get(19)!(19);
+      expect(service.releaseOwner).toHaveBeenLastCalledWith(19, { destroyed: false });
+
+      // Now destroy the WebContents (user closed the window without reloading): captured id is used.
+      const readsBeforeDestroy = idReads;
+      destroyed = true;
+      destroyListeners[0]!();
+      expect(service.releaseOwner).toHaveBeenLastCalledWith(19, { destroyed: true });
+      expect(idReads).toBe(readsBeforeDestroy);
     });
   });
 });

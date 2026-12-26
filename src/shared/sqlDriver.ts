@@ -86,6 +86,8 @@ export interface DriverSession {
   applyEdits(statements: ReadonlyArray<RowEditStatement>): Promise<void>;
   /** Calls `listener` when the connection drops on its own, as when its tunnel closes. */
   onLost?(listener: () => void): void;
+  /** True when the protocol state shows an open transaction on this session, without querying the server. */
+  inTransaction?(): boolean;
   close(): Promise<void>;
 }
 

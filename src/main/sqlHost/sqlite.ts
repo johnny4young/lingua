@@ -102,6 +102,14 @@ export async function openSqlite(config: HostSessionConfig): Promise<DriverSessi
     introspect: (request) =>
       introspectSqlite(async (sql, values) => db.prepare(sql).all(...(values as Array<string | number>)) as Array<Record<string, unknown>>, request),
 
+    inTransaction: () => {
+      try {
+        return db.isTransaction;
+      } catch {
+        return false;
+      }
+    },
+
     async close() {
       db.close();
     },

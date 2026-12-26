@@ -65,6 +65,13 @@ interface HostWindow {
   maxBytes: number;
 }
 
+type HostDisconnectScope = 'all' | 'session';
+
+export interface HostDisconnectResult {
+  disconnected: boolean;
+  inTransaction?: boolean;
+}
+
 /** The SQL host's closed list of operations. A failure throws `SqlHostError`, whose detail is a `HostError`. */
 export interface SqlHostOps {
   test(config: HostSessionConfig): Promise<HostTestResult>;
@@ -75,7 +82,7 @@ export interface SqlHostOps {
   estimate(config: HostSessionConfig, sql: string): Promise<number | null>;
   introspect(config: HostSessionConfig, request: SqlDbIntrospect): Promise<SqlDbIntrospectResult>;
   applyEdits(config: HostSessionConfig, statements: RowEditStatement[]): Promise<{ applied: number }>;
-  disconnect(connectionId: string): Promise<null>;
+  disconnect(connectionId: string, scope: HostDisconnectScope): Promise<HostDisconnectResult>;
 }
 
 /** One operation as data, as the host's handler and its tests take it. */
@@ -87,7 +94,7 @@ export type HostRequest =
   | { type: 'estimate'; config: HostSessionConfig; sql: string }
   | { type: 'introspect'; config: HostSessionConfig; request: SqlDbIntrospect }
   | { type: 'apply-edits'; config: HostSessionConfig; statements: RowEditStatement[] }
-  | { type: 'disconnect'; connectionId: string };
+  | { type: 'disconnect'; connectionId: string; scope?: HostDisconnectScope };
 
 export const QUERY_CANCELLED_MESSAGE = 'The query was cancelled.';
 
@@ -124,6 +131,8 @@ export interface HostExecuteResult {
   affectedRows?: number;
   /** Plan, execute and fetch milliseconds; absent when the engine cannot tell them apart. */
   phases?: SqlPhaseTimings;
+  /** Unique token identifying the host session instance that executed this statement. */
+  sessionToken?: string;
 }
 
 export interface HostFetchResult {
@@ -136,6 +145,8 @@ export interface HostError extends SqlDriverError {
   /** The key a hop presented that no one trusts yet. */
   hostKey?: SqlDbHostKey & { type: string };
   cancelled?: boolean;
+  /** True when the call was aborted in main before reaching the host. */
+  notSent?: boolean;
   /** The engine could not stop a cancelled statement; main restarts the host. */
   restart?: boolean;
   /** Why staged edits rolled back. */

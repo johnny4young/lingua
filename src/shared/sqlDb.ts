@@ -292,6 +292,13 @@ export type SqlDbStageRemoteResult =
       connectionName?: string;
     };
 
+/** Connections whose SQL host sessions were reset when this window reloaded, grouped by transaction state. */
+export interface SqlDbSessionResetNotice {
+  rolledBack: string[];
+  unknown: string[];
+  restarted: string[];
+}
+
 /** `window.lingua.db` on desktop; the web build has its own for session-only connections. */
 export interface SqlDbBridge {
   catalog(): Promise<SqlDbCatalogView>;
@@ -320,5 +327,7 @@ export interface SqlDbBridge {
   /** Stages a read-only `remote(connection, query)` result directly from `sqlHost` into `sqlLocal` in main without crossing renderer IPC. */
   stageRemote?: (request: SqlDbStageRemoteRequest) => Promise<SqlDbStageRemoteResult>;
   cancelStageRemote?: (stageId: string) => Promise<{ cancelled: boolean }>;
+  /** One-shot notice for sessions reset when this window reloaded. */
+  consumeSessionResetNotice?: () => Promise<SqlDbSessionResetNotice | null>;
 }
 

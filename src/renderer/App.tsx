@@ -32,6 +32,7 @@ import { useGlobalQuickLauncher } from './hooks/useGlobalQuickLauncher';
 import { useDownloadedUpdateNotice } from './hooks/useDownloadedUpdateNotice';
 import { useStorageMigrationNotice } from './hooks/useStorageMigrationNotice';
 import { useRendererRecoveryNotice } from './hooks/useRendererRecoveryNotice';
+import { useSqlSessionResetNotice } from './hooks/useSqlSessionResetNotice';
 import { useWhatsNewNotice } from './hooks/useWhatsNewNotice';
 import { useDefaultOpenFileConsumer } from './hooks/useDefaultOpenFileConsumer';
 import { useShareLinkBoot } from './hooks/useShareLinkBoot';
@@ -142,6 +143,7 @@ function AppChrome({
   useDownloadedUpdateNotice();
   useStorageMigrationNotice();
   useRendererRecoveryNotice();
+  useSqlSessionResetNotice();
   useWhatsNewNotice({
     currentVersion: appInfo?.version,
     hasHandledDeepLink,
