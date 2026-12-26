@@ -524,6 +524,248 @@ const OK_CASES: readonly OkCase[] = [
       `${K}.assumption.pmWindowEnd`,
     ],
   },
+
+  // ---- overlapping/touching stepped hour windows -----------------------
+  {
+    phrase: 'every 2 hours from 8 to 12 and from 10 to 14',
+    expression: '0 8-14/2 * * *',
+    assumptions: [`${K}.assumption.minuteZero`],
+  },
+  {
+    phrase: 'cada 2 horas de 8 a 12 y de 10 a 12',
+    expression: '0 8-12/2 * * *',
+    assumptions: [`${K}.assumption.minuteZero`],
+  },
+  {
+    phrase: 'every 2 hours from 8 to 12 and from 12 to 16',
+    expression: '0 8-16/2 * * *',
+    assumptions: [`${K}.assumption.minuteZero`],
+  },
+  {
+    phrase: 'every 2 hours from 8 to 12 and from 9 to 13 and from 10 to 14',
+    expression: '0 8-14/2,9-13/2 * * *',
+    assumptions: [`${K}.assumption.minuteZero`],
+  },
+  {
+    phrase: 'every 3 hours from 9 to 15 and from 12 to 18',
+    expression: '0 9-18/3 * * *',
+    assumptions: [`${K}.assumption.minuteZero`],
+  },
+
+  // ---- 12h PM-end shift boundary and :00 / noon / midnight / articles --
+  {
+    phrase: 'from 12 to 5',
+    expression: '0 12-17 * * *',
+    assumptions: [
+      `${K}.assumption.minuteZero`,
+      `${K}.assumption.hourlyWindow`,
+      `${K}.assumption.pmWindowEnd`,
+    ],
+  },
+  {
+    phrase: 'cada 15 minutos de 9:00 a 17:00',
+    expression: '*/15 9-17 * * *',
+  },
+  {
+    phrase: 'todos los dias de 9:00 a 17:00',
+    expression: '0 9-17 * * *',
+    assumptions: [`${K}.assumption.minuteZero`, `${K}.assumption.hourlyWindow`],
+  },
+  {
+    phrase: 'cada 15 minutos de 8am a mediodia',
+    expression: '*/15 8-12 * * *',
+  },
+  {
+    phrase: 'del lunes al viernes a las 9',
+    expression: '0 9 * * 1-5',
+  },
+  {
+    phrase: 'de los lunes a los viernes a las 9',
+    expression: '0 9 * * 1-5',
+  },
+  {
+    phrase: 'de enero al marzo el dia 1 de cada mes',
+    expression: '0 0 1 1-3 *',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'from 9:00 to 17:00',
+    expression: '0 9-17 * * *',
+    assumptions: [`${K}.assumption.minuteZero`, `${K}.assumption.hourlyWindow`],
+  },
+  {
+    phrase: 'from 8am to noon',
+    expression: '0 8-12 * * *',
+    assumptions: [`${K}.assumption.minuteZero`, `${K}.assumption.hourlyWindow`],
+  },
+  {
+    phrase: 'between 9:00am and 5:00pm',
+    expression: '0 9-17 * * *',
+    assumptions: [`${K}.assumption.minuteZero`, `${K}.assumption.hourlyWindow`],
+  },
+  {
+    phrase: 'from midnight to 6am',
+    expression: '0 0-6 * * *',
+    assumptions: [`${K}.assumption.minuteZero`, `${K}.assumption.hourlyWindow`],
+  },
+  {
+    phrase: 'del mediodia a las 5pm',
+    expression: '0 12-17 * * *',
+    assumptions: [`${K}.assumption.minuteZero`, `${K}.assumption.hourlyWindow`],
+  },
+
+  // ---- calendar date boundaries ----------------------------------------
+  {
+    phrase: '29th of February',
+    expression: '0 0 29 2 *',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: '31st of January and April',
+    expression: '0 0 31 1,4 *',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+
+  // ---- mar disambiguation in month lists vs weekday lists --------------
+  {
+    phrase: 'jan, feb, mar',
+    expression: '0 0 * 1,2,3 *',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'ene, feb, mar, abr',
+    expression: '0 0 * 1,2,3,4 *',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'from nov to feb and mar',
+    expression: '0 0 * 1-2,3,11-12 *',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'mar, apr, may',
+    expression: '0 0 * 3,4,5 *',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'weekdays in jan, feb, mar',
+    expression: '0 0 * 1,2,3 1-5',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'lun, mar, mie',
+    expression: '0 0 * * 1,2,3',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'lun, mar en enero',
+    expression: '0 0 * 1 1,2',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'mar en enero',
+    expression: '0 0 * 1 2',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'mar a jue en enero',
+    expression: '0 0 * 1 2-4',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'from 0 to 6',
+    expression: '0 0-6 * * *',
+    assumptions: [`${K}.assumption.minuteZero`, `${K}.assumption.hourlyWindow`],
+  },
+  {
+    phrase: 'de la una a las 5',
+    expression: '0 1-5 * * *',
+    assumptions: [`${K}.assumption.minuteZero`, `${K}.assumption.hourlyWindow`],
+  },
+  {
+    phrase: 'quarter past 9 pm',
+    expression: '15 21 * * *',
+    assumptions: [`${K}.assumption.daily`],
+  },
+
+  // ---- Spanish time idioms and dot-separated times ---------------------
+  {
+    phrase: 'a las 8 y media pm',
+    expression: '30 20 * * *',
+    assumptions: [`${K}.assumption.daily`],
+  },
+  {
+    phrase: 'a las 9 y cuarto pm',
+    expression: '15 21 * * *',
+    assumptions: [`${K}.assumption.daily`],
+  },
+  {
+    phrase: 'a las 12 y media am',
+    expression: '30 0 * * *',
+    assumptions: [`${K}.assumption.daily`],
+  },
+  {
+    phrase: 'half past 8 pm',
+    expression: '30 20 * * *',
+    assumptions: [`${K}.assumption.daily`],
+  },
+  {
+    phrase: 'lunes a la una',
+    expression: '0 1 * * 1',
+  },
+  {
+    phrase: 'todos los dias a la una pm',
+    expression: '0 13 * * *',
+  },
+  {
+    phrase: 'a la una y media pm',
+    expression: '30 13 * * *',
+    assumptions: [`${K}.assumption.daily`],
+  },
+  {
+    phrase: 'a la una y cuarto',
+    expression: '15 1 * * *',
+    assumptions: [`${K}.assumption.daily`],
+  },
+  {
+    phrase: 'a la una am',
+    expression: '0 1 * * *',
+    assumptions: [`${K}.assumption.daily`],
+  },
+  {
+    phrase: 'at 9.10am',
+    expression: '10 9 * * *',
+    assumptions: [`${K}.assumption.daily`],
+  },
+  {
+    phrase: 'at 9.05pm',
+    expression: '5 21 * * *',
+    assumptions: [`${K}.assumption.daily`],
+  },
+  {
+    phrase: 'at 14.30',
+    expression: '30 14 * * *',
+    assumptions: [`${K}.assumption.daily`],
+  },
+
+  // ---- quarterly/yearly with nth-weekday & wide twice-a-day windows ----
+  {
+    phrase: 'quarterly on the first monday',
+    expression: '0 0 * */3 1#1',
+    assumptions: [`${K}.assumption.midnight`],
+    caveats: [`${K}.caveat.nonstandardNthWeekday`],
+  },
+  {
+    phrase: 'yearly on the last friday',
+    expression: '0 0 * 1 5L',
+    assumptions: [`${K}.assumption.january`, `${K}.assumption.midnight`],
+    caveats: [`${K}.caveat.nonstandardLastWeekday`],
+  },
+  {
+    phrase: 'twice a day between 6am and 10pm',
+    expression: '0 6-22/12 * * *',
+    assumptions: [`${K}.assumption.minuteZero`],
+  },
 ];
 
 describe('phraseToCron — accepted phrases', () => {
@@ -660,6 +902,39 @@ describe('phraseToCron — honest failures', () => {
       // Month step > 1 + explicit months
       'every 3 months in january',
       'quarterly in january',
+      // Inverted / 24h overnight / zero-end / non-whole-hour windows
+      'from 9 to 0',
+      'between 8 and 0',
+      'de 1 a 0',
+      'de 17 a 9',
+      'from 17 to 6',
+      'from 22 to 11',
+      'de 9:30 a 17:30',
+      'from 9:30 to 17:30',
+      'de 17:00 a 9:00',
+      'from 17:00 to 9:00',
+      'de 10:00pm a 6:00am',
+      'from 8am to midnight',
+      // Impossible calendar dates
+      '30th of February',
+      '31st of April',
+      '31st of April and June',
+      'el dia 30 del mes en febrero',
+      '30th and 31st of April',
+      // Out-of-range nth-weekday ordinals
+      '6th monday',
+      '7th friday',
+      '0th monday',
+      '6to lunes',
+      'sexto lunes',
+      // Monthly / yearly / quarterly cadences with plain weekdays
+      'quarterly on weekdays',
+      'monthly on Mondays',
+      'yearly on Fridays',
+      // Hour step / frequency wider than window
+      'twice a day between 9 and 5',
+      '2 veces al dia de 9 a 17',
+      'every 12 hours from 9 to 17',
     ];
 
     for (const phrase of conflictingSchedulePhrases) {
@@ -669,6 +944,33 @@ describe('phraseToCron — honest failures', () => {
       expect(result.reason, phrase).toBe('unsupported');
       expect(result.detail?.key, phrase).toBe(`${K}.unsupported.conflictingSchedule`);
     }
+  });
+
+  it('rejects invalid 12h half/quarter times and malformed decimal tokens', () => {
+    for (const phrase of [
+      'a las 13 y media am',
+      'a las 0 y media am',
+      'half past 13 am',
+      'at 9.5am',
+      'at 9.65am',
+      'every 1.5 hours',
+      'del 1 al 15 de cada mes',
+    ]) {
+      const result = phraseToCron(phrase);
+      expect(result.ok, phrase).toBe(false);
+      if (result.ok) continue;
+      expect(result.reason, phrase).toBe('unrecognized');
+    }
+  });
+
+  it('handles long repeated inputs in linear time without dropping leftover tokens', () => {
+    const repeated = Array.from({ length: 400 }, () => 'weekdays').join(' ');
+    const result = phraseToCron(`${repeated} mysterytoken at 9am`);
+    expect(result).toEqual({
+      ok: false,
+      reason: 'unrecognized',
+      leftover: ['mysterytoken'],
+    });
   });
 
   it('refuses competing cadences across explicit once-a-day, every-other, and single-word forms', () => {
@@ -987,7 +1289,7 @@ describe('allExtractedReflected — defense-in-depth composition guard', () => {
     expect(allExtractedReflected(state, { ...wildcardFields, minute: '30', hour: '8' })).toBe(true);
   });
 
-  it('returns false when an extracted hour range is missing or overwritten', () => {
+  it('returns false when an extracted hour range is missing, overwritten, or has duplicate values', () => {
     const state = {
       ...emptyState(),
       hourRanges: [
@@ -1000,6 +1302,25 @@ describe('allExtractedReflected — defense-in-depth composition guard', () => {
     );
     expect(
       allExtractedReflected(state, { ...wildcardFields, minute: '0', hour: '8-12,14-18' })
+    ).toBe(true);
+
+    const steppedState = {
+      ...emptyState(),
+      interval: { unit: 'hour' as const, step: 2 },
+      hourRanges: [
+        { start: 8, end: 12, pmAssumed: false },
+        { start: 10, end: 14, pmAssumed: false },
+      ],
+    };
+    expect(
+      allExtractedReflected(steppedState, {
+        ...wildcardFields,
+        minute: '0',
+        hour: '8-12/2,10-14/2',
+      })
+    ).toBe(false);
+    expect(
+      allExtractedReflected(steppedState, { ...wildcardFields, minute: '0', hour: '8-14/2' })
     ).toBe(true);
   });
 

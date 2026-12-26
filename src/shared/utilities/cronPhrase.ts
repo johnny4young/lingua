@@ -74,6 +74,7 @@ interface IntervalSpec {
   readonly unit: 'minute' | 'hour' | 'day' | 'week' | 'month' | 'year';
   readonly step: number;
   readonly cadenceFrame?: boolean;
+  readonly minFirings?: number;
 }
 
 interface NumericRange {
@@ -87,11 +88,12 @@ interface NthWeekday {
 }
 
 interface Extraction {
-  /** [start, end) spans of the normalized string consumed by extractors. */
-  spans: Array<[number, number]>;
+  /** Per-character bitmap marking indices of the normalized string consumed by extractors. */
+  consumed: Uint8Array;
   times: TimeOfDay[];
   hourRanges: HourRange[];
   invalidHourRange: boolean;
+  invalidNthWeekday: boolean;
   interval: IntervalSpec | null;
   intervalConflict: boolean;
   stepOutOfRange: { step: number; max: number } | null;
@@ -136,6 +138,7 @@ const MONTHS: ReadonlyArray<readonly [RegExp, number]> = [
 const UNAMBIGUOUS_MONTH_WORD =
   '(?:january|enero|jan|ene|february|febrero|feb|march|marzo|april|abril|apr|abr|may|mayo|june|junio|jun|july|julio|jul|august|agosto|aug|ago|september|septiembre|setiembre|sept|sep|october|octubre|oct|november|noviembre|nov|december|diciembre|dec|dic)';
 const MONTH_OR_MAR_WORD = `(?:${UNAMBIGUOUS_MONTH_WORD}|mar)`;
+const MONTH_MAX_DAYS = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
 
 /**
  * Words that may legitimately remain unconsumed. Anything else left over
@@ -249,10 +252,13 @@ function normalize(phrase: string): string {
     .toLowerCase()
     .normalize('NFD')
     .replace(/[̀-ͯ]/gu, '')
-    .replace(/[.,;!?]+/gu, ' ')
+    // Keep single dots flanked by digits (9.10am, 1.5) intact so extractors
+    // either parse them as times or reject malformed decimals cleanly.
+    .replace(/(?:[,;!?]+|(?<!\d)\.+|\.(?!\d))/gu, ' ')
     .replace(/\s+/gu, ' ')
     .trim();
   text = text.replace(/\ba las? once\b/gu, 'a las 11');
+  text = text.replace(/\b(a|de|desde|hasta|entre)\s+la\s+una\b/gu, '$1 la 1');
   for (const [regex, digit] of NUMBER_WORDS) {
     text = text.replace(regex, digit);
   }
@@ -260,15 +266,14 @@ function normalize(phrase: string): string {
 }
 
 function consume(state: Extraction, start: number, end: number): void {
-  state.spans.push([start, end]);
+  state.consumed.fill(1, start, end);
 }
 
-function overlapsConsumedSpan(
-  spans: ReadonlyArray<readonly [number, number]>,
-  start: number,
-  end: number
-): boolean {
-  return spans.some(([s, e]) => start < e && s < end);
+function overlapsConsumedSpan(consumed: Uint8Array, start: number, end: number): boolean {
+  for (let i = start; i < end; i += 1) {
+    if (consumed[i] === 1) return true;
+  }
+  return false;
 }
 
 function runAll(regex: RegExp, text: string, onMatch: (m: RegExpExecArray) => void): void {
@@ -311,27 +316,66 @@ function monthNumber(word: string, allowMar: boolean): number | null {
   return null;
 }
 
+interface ParsedRangeEndpoint {
+  readonly hour: number;
+  readonly minute: number;
+  readonly explicitMeridiem: boolean;
+}
+
+function parseRangeEndpoint(raw: string): ParsedRangeEndpoint | null {
+  if (raw === 'noon' || raw === 'mediodia') {
+    return { hour: 12, minute: 0, explicitMeridiem: true };
+  }
+  if (raw === 'midnight' || raw === 'medianoche') {
+    return { hour: 0, minute: 0, explicitMeridiem: true };
+  }
+  const match = /^(\d{1,2})(?:[:.](\d{2}))?(?:\s*(am|pm))?$/.exec(raw);
+  if (!match) return null;
+  const hour = toHour(match[1]!, match[3]);
+  const minute = match[2] ? Number(match[2]) : 0;
+  if (hour === null || !Number.isInteger(minute) || minute < 0 || minute > 59) return null;
+  return { hour, minute, explicitMeridiem: Boolean(match[3]) };
+}
+
 /**
  * Extract "between 9 and 5" / "de 9 a 17" / "entre las 9 y las 5" hour
- * windows. When the end reads lower than the start and carries no explicit
- * meridiem, human intent is almost always "…to 5pm"; the shift is applied and
- * reported as an assumption. Inverted or overnight windows are consumed and
- * flagged so `extractTimes` never splits them into two clock times.
+ * windows. When the end reads lower than the start in a 12-hour window
+ * (`start` 1..12, `end` 1..11) with no explicit meridiem, shift the end by 12
+ * and report an assumption. Non-whole-hour, zero-end, and overnight windows
+ * are consumed and flagged so `extractTimes` never splits them into endpoints.
  */
 function extractHourRange(text: string, state: Extraction): void {
-  const range =
-    /\b(?:between|entre|de|desde|from)\s+(?:las?\s+)?(\d{1,2})\s*(am|pm)?\s+(?:and|y|a|hasta|to)\s+(?:las?\s+)?(\d{1,2})\s*(am|pm)?\b/g;
+  const endpoint =
+    '(?:\\d{1,2}(?:[:.]\\d{2})?(?:\\s*(?:am|pm))?|noon|midnight|mediodia|medianoche)';
+  const range = new RegExp(
+    `\\b(?:(?:between|entre|de|desde|from)\\s+(?:(?:las?|el)\\s+)?(${endpoint})|del\\s+(mediodia|medianoche))\\s+(?:(?:and|y|a|hasta|to)\\s+(?:(?:las?|el)\\s+)?(${endpoint})|al\\s+(mediodia|medianoche))\\b(?!\\.\\d)`,
+    'g'
+  );
   runAll(range, text, (m) => {
     const endIdx = m.index + m[0].length;
-    if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
-    const start = toHour(m[1]!, m[2]);
-    let end = toHour(m[3]!, m[4]);
-    if (start === null || end === null) return;
+    if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
+    const startEp = parseRangeEndpoint(m[1] ?? m[2]!);
+    const endEp = parseRangeEndpoint(m[3] ?? m[4]!);
+    if (!startEp || !endEp) return;
+    if (startEp.minute !== 0 || endEp.minute !== 0) {
+      state.invalidHourRange = true;
+      consume(state, m.index, endIdx);
+      return;
+    }
+    const start = startEp.hour;
+    let end = endEp.hour;
     let pmAssumed = false;
-    // The inferred-PM shift must still land inside the day: "between 23 and
-    // 12" would shift to 24, which no cron field can hold, so leave the pair
-    // inverted and let the end<=start rejection below refuse the range.
-    if (end < start && !m[4] && end <= 12 && end + 12 <= 23) {
+    // Apply the 12-hour PM-end heuristic only to 12-hour-ambiguous windows
+    // (1..12 to 1..11 without an end meridiem) so zero-end and 24-hour
+    // overnight ranges fall through to the overnight refusal.
+    if (
+      end < start &&
+      !endEp.explicitMeridiem &&
+      start >= 1 &&
+      start <= 12 &&
+      end >= 1 &&
+      end <= 11
+    ) {
       end += 12;
       pmAssumed = true;
     }
@@ -349,21 +393,21 @@ function extractHourRange(text: string, state: Extraction): void {
 function extractTimes(text: string, state: Extraction): void {
   runAll(/\b(?:noon|mediodia)\b/g, text, (m) => {
     const endIdx = m.index + m[0].length;
-    if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
+    if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
     state.times.push({ hour: 12, minute: 0 });
     consume(state, m.index, endIdx);
   });
   runAll(/\b(?:midnight|medianoche)\b/g, text, (m) => {
     const endIdx = m.index + m[0].length;
-    if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
+    if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
     state.times.push({ hour: 0, minute: 0 });
     consume(state, m.index, endIdx);
   });
 
-  // With minutes, meridiem optional: 14:30, 8:15pm.
-  runAll(/\b(\d{1,2}):(\d{2})\s*(am|pm)?\b/g, text, (m) => {
+  // With colon minutes, meridiem optional: 14:30, 8:15pm.
+  runAll(/(?<!\d\.)\b(\d{1,2}):(\d{2})\s*(am|pm)?\b(?!\.\d)/g, text, (m) => {
     const endIdx = m.index + m[0].length;
-    if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
+    if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
     const hour = toHour(m[1]!, m[3]);
     const minute = Number(m[2]);
     if (hour === null || minute < 0 || minute > 59) return;
@@ -371,41 +415,63 @@ function extractTimes(text: string, state: Extraction): void {
     consume(state, m.index, endIdx);
   });
 
-  // Bare hour WITH meridiem: "8am", "8 pm".
-  runAll(/\b(\d{1,2})\s*(am|pm)\b/g, text, (m) => {
+  // Dot-separated clock times (9.10am, at 14.30) require meridiem or at/a las
+  // so arbitrary version/decimal numbers are not read as times.
+  runAll(/(?<!\d\.)\b(?:(?:at|a las?)\s+)?(\d{1,2})\.(\d{2})\s*(am|pm)\b(?!\.\d)/g, text, (m) => {
     const endIdx = m.index + m[0].length;
-    if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
-    const hour = toHour(m[1]!, m[2]);
-    if (hour === null) return;
-    state.times.push({ hour, minute: 0 });
+    if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
+    const hour = toHour(m[1]!, m[3]);
+    const minute = Number(m[2]);
+    if (hour === null || minute < 0 || minute > 59) return;
+    state.times.push({ hour, minute });
+    consume(state, m.index, endIdx);
+  });
+  runAll(/(?<!\d\.)\b(?:at|a las?)\s+(\d{1,2})\.(\d{2})\b(?!\.\d)/g, text, (m) => {
+    const endIdx = m.index + m[0].length;
+    if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
+    if (/^\s*(?:am|pm)\b/.test(text.slice(endIdx))) return;
+    const hour = toHour(m[1]!, undefined);
+    const minute = Number(m[2]);
+    if (hour === null || minute < 0 || minute > 59) return;
+    state.times.push({ hour, minute });
     consume(state, m.index, endIdx);
   });
 
-  // Half/quarter past forms, both languages. These must run before the bare
-  // "at N" pattern or it consumes the hour and strands "media"/"past".
+  // Half/quarter past forms, both languages. These must run before both bare
+  // "8 pm" and bare "at N" or those consume the hour and strand "half"/"media".
   const halfQuarter: ReadonlyArray<readonly [RegExp, number]> = [
-    [/\b(?:at\s+|a las?\s+)?(\d{1,2})\s+y\s+media\b/g, 30],
-    [/\b(?:at\s+|a las?\s+)?(\d{1,2})\s+y\s+cuarto\b/g, 15],
-    [/\bhalf past\s+(\d{1,2})\b/g, 30],
-    [/\bquarter past\s+(\d{1,2})\b/g, 15],
+    [/(?<!\d\.)\b(?:at\s+|a las?\s+)?(\d{1,2})\s+y\s+media(?:\s*(am|pm))?\b/g, 30],
+    [/(?<!\d\.)\b(?:at\s+|a las?\s+)?(\d{1,2})\s+y\s+cuarto(?:\s*(am|pm))?\b/g, 15],
+    [/(?<!\d\.)\bhalf past\s+(\d{1,2})(?:\s*(am|pm))?\b/g, 30],
+    [/(?<!\d\.)\bquarter past\s+(\d{1,2})(?:\s*(am|pm))?\b/g, 15],
   ];
   for (const [regex, minute] of halfQuarter) {
     runAll(regex, text, (m) => {
       const endIdx = m.index + m[0].length;
-      if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
-      const hour = toHour(m[1]!, undefined);
+      if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
+      const hour = toHour(m[1]!, m[2]);
       if (hour === null) return;
       state.times.push({ hour, minute });
       consume(state, m.index, endIdx);
     });
   }
 
-  // Bare hour introduced by "at / a las": "at 8", "a las 17".
-  runAll(/\b(?:at|a las?)\s+(\d{1,2})\b/g, text, (m) => {
+  // Bare hour WITH meridiem: "8am", "8 pm".
+  runAll(/(?<!\d\.)\b(\d{1,2})\s*(am|pm)\b(?!\.\d)/g, text, (m) => {
     const endIdx = m.index + m[0].length;
-    if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
+    if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
+    const hour = toHour(m[1]!, m[2]);
+    if (hour === null) return;
+    state.times.push({ hour, minute: 0 });
+    consume(state, m.index, endIdx);
+  });
+
+  // Bare hour introduced by "at / a las": "at 8", "a las 17".
+  runAll(/(?<!\d\.)\b(?:at|a las?)\s+(\d{1,2})\b/g, text, (m) => {
+    const endIdx = m.index + m[0].length;
+    if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
     const tail = text.slice(endIdx);
-    if (/^\s*(?::|am|pm)/.test(tail)) return; // richer form already handled
+    if (/^(?:\s*(?::|am|pm)|\.)/.test(tail)) return; // richer or decimal form
     const hour = toHour(m[1]!, undefined);
     if (hour === null) return;
     state.times.push({ hour, minute: 0 });
@@ -468,7 +534,7 @@ function extractInterval(text: string, state: Extraction): void {
   // a bug; several sibling libraries are documented as failing on it.
   runAll(/\b(?:every other|each other|cada dos)\s+([a-z]+)\b/g, text, (m) => {
     const endIdx = m.index + m[0].length;
-    if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
+    if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
     const unit = unitOf(m[1]!);
     if (!unit) return;
     recordInterval(state, { unit, step: 2 });
@@ -477,7 +543,7 @@ function extractInterval(text: string, state: Extraction): void {
 
   runAll(/\b(?:every|each|cada)\s+(?:(\d+)\s+)?([a-z]+)\b/g, text, (m) => {
     const endIdx = m.index + m[0].length;
-    if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
+    if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
     const unit = unitOf(m[2]!);
     if (!unit) return;
     const step = m[1] ? Number(m[1]) : 1;
@@ -502,7 +568,10 @@ function extractInterval(text: string, state: Extraction): void {
     [/\b(?:once (?:a|per) week)\b/g, { unit: 'week', step: 1 }],
     [/\b(?:once (?:a|per) month)\b/g, { unit: 'month', step: 1 }],
     // Post-normalization forms: "dos veces" already reads "2 veces" here.
-    [/\b(?:twice (?:a|per) (?:day|dia)|twice daily|2 veces al dia)\b/g, { unit: 'hour', step: 12 }],
+    [
+      /\b(?:twice (?:a|per) (?:day|dia)|twice daily|2 veces al dia)\b/g,
+      { unit: 'hour', step: 12, minFirings: 2 },
+    ],
     [/\b(?:una|1) vez al dia\b/g, { unit: 'day', step: 1 }],
     [/\b(?:hourly)\b/g, { unit: 'hour', step: 1 }],
     [
@@ -520,7 +589,7 @@ function extractInterval(text: string, state: Extraction): void {
   for (const [regex, interval] of singles) {
     runAll(regex, text, (m) => {
       const endIdx = m.index + m[0].length;
-      if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
+      if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
       recordInterval(state, interval);
       consume(state, m.index, endIdx);
     });
@@ -545,7 +614,7 @@ function extractNthWeekdays(text: string, state: Extraction): void {
   );
   runAll(nthRe, text, (m) => {
     const endIdx = m.index + m[0].length;
-    if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
+    if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
     // Leave "9 y cuarto lunes" for extractTimes ("9:15") + extractWeekdays ("lunes").
     if (/^cuarto$/.test(m[1]!) && /\b\d{1,2}\s+y\s+$/.test(text.slice(0, m.index))) return;
     const day = dayNumber(m[2]!);
@@ -553,6 +622,25 @@ function extractNthWeekdays(text: string, state: Extraction): void {
     const nth = ORDINALS.find(([re]) => re.test(m[1]!))?.[1];
     if (nth === undefined) return;
     state.nthWeekdays.push({ day, nth });
+    consume(state, m.index, endIdx);
+  });
+
+  // Catch out-of-range nth-weekday ordinals (0th, 6th+, sexto, etc.) before
+  // extractMonthDays turns "6th monday" into a day-of-month OR weekday union.
+  const outOfRangeWordOrdinal =
+    '(?:sixth|seventh|eighth|ninth|tenth|sext[oa]|septim[oa]|octav[oa]|noven[oa]|decim[oa])';
+  const outOfRangeNthRe = new RegExp(
+    `\\b(?:(\\d+)(?:st|nd|rd|th|to|mo|vo|no|ro|do|[oa])|${outOfRangeWordOrdinal})\\s+(${DAY_WORD})(\\s+(?:of (?:the |every |each )?month|de cada mes|del mes))?\\b`,
+    'g'
+  );
+  runAll(outOfRangeNthRe, text, (m) => {
+    const endIdx = m.index + m[0].length;
+    if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
+    if (m[1] !== undefined) {
+      const num = Number(m[1]);
+      if (num >= 1 && num <= 5) return;
+    }
+    state.invalidNthWeekday = true;
     consume(state, m.index, endIdx);
   });
 }
@@ -564,14 +652,14 @@ function extractWeekdayGroups(text: string, state: Extraction): void {
     text,
     (m) => {
       const endIdx = m.index + m[0].length;
-      if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
+      if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
       state.weekdayRanges.push({ from: 1, to: 5 });
       consume(state, m.index, endIdx);
     }
   );
   runAll(/\b(?:weekends?|fines? de semana)\b/g, text, (m) => {
     const endIdx = m.index + m[0].length;
-    if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
+    if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
     state.weekdays.add(6);
     state.weekdays.add(0);
     consume(state, m.index, endIdx);
@@ -582,15 +670,18 @@ function extractWeekdayGroups(text: string, state: Extraction): void {
 function extractWeekdays(text: string, state: Extraction): void {
   const rangePatterns = [
     new RegExp(
-      `\\b(?:(?:from|de|desde)\\s+)?(${DAY_WORD})\\s+(?:to|a|hasta|-)\\s+(${DAY_WORD})\\b`,
+      `\\b(?:(?:from|del?|desde)\\s+)?(?:(?:los?|el)\\s+)?(${DAY_WORD})\\s+(?:to|al?|hasta|-)\\s+(?:(?:los?|el)\\s+)?(${DAY_WORD})\\b`,
       'g'
     ),
-    new RegExp(`\\b(?:between|entre)\\s+(${DAY_WORD})\\s+(?:and|y)\\s+(${DAY_WORD})\\b`, 'g'),
+    new RegExp(
+      `\\b(?:between|entre)\\s+(?:(?:los?|el)\\s+)?(${DAY_WORD})\\s+(?:and|y)\\s+(?:(?:los?|el)\\s+)?(${DAY_WORD})\\b`,
+      'g'
+    ),
   ];
   for (const rangeRe of rangePatterns) {
     runAll(rangeRe, text, (m) => {
       const endIdx = m.index + m[0].length;
-      if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
+      if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
       const from = dayNumber(m[1]!);
       const to = dayNumber(m[2]!);
       if (from === null || to === null || from === to) return;
@@ -602,7 +693,7 @@ function extractWeekdays(text: string, state: Extraction): void {
   for (const [regex, value] of WEEKDAYS) {
     runAll(new RegExp(regex.source, 'g'), text, (m) => {
       const endIdx = m.index + m[0].length;
-      if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
+      if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
       state.weekdays.add(value);
       consume(state, m.index, endIdx);
     });
@@ -627,7 +718,7 @@ function extractSemiMonthly(text: string, state: Extraction): void {
     text,
     (m) => {
       const endIdx = m.index + m[0].length;
-      if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
+      if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
       state.semiMonthly = true;
       state.monthDays.push(1, 15);
       consume(state, m.index, endIdx);
@@ -642,7 +733,7 @@ function extractMonthDays(text: string, state: Extraction): void {
     text,
     (m) => {
       const endIdx = m.index + m[0].length;
-      if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
+      if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
       state.monthDays.push(1);
       consume(state, m.index, endIdx);
     }
@@ -652,7 +743,7 @@ function extractMonthDays(text: string, state: Extraction): void {
     text,
     (m) => {
       const endIdx = m.index + m[0].length;
-      if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
+      if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
       state.lastDayOfMonth = true;
       consume(state, m.index, endIdx);
     }
@@ -663,7 +754,7 @@ function extractMonthDays(text: string, state: Extraction): void {
   // phrase is required — unlike the Spanish "el 15", handled below.
   runAll(/\b(\d{1,2})(?:st|nd|rd|th)(\s+of (?:the |every |each )?month)?\b/g, text, (m) => {
     const endIdx = m.index + m[0].length;
-    if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
+    if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
     const day = Number(m[1]);
     if (!Number.isInteger(day) || day < 1 || day > 31) return;
     state.monthDays.push(day);
@@ -675,7 +766,7 @@ function extractMonthDays(text: string, state: Extraction): void {
     text,
     (m) => {
       const endIdx = m.index + m[0].length;
-      if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
+      if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
       // Without the "of the month" tail, a bare "el 15" is ambiguous with an
       // hour in Spanish ("el 15" vs "a las 15") — require the tail OR an
       // ordinal suffix to read it as a date.
@@ -692,18 +783,18 @@ function extractMonthDays(text: string, state: Extraction): void {
 function extractMonthRanges(text: string, state: Extraction): void {
   const rangePatterns = [
     new RegExp(
-      `\\b(?:(?:from|de|desde)\\s+)?(${MONTH_OR_MAR_WORD})\\s+(?:to|a|hasta|-)\\s+(${MONTH_OR_MAR_WORD})\\b`,
+      `\\b(?:(?:from|del?|desde)\\s+)?(?:(?:los?|el)\\s+)?(${MONTH_OR_MAR_WORD})\\s+(?:to|al?|hasta|-)\\s+(?:(?:los?|el)\\s+)?(${MONTH_OR_MAR_WORD})\\b`,
       'g'
     ),
     new RegExp(
-      `\\b(?:between|entre)\\s+(${MONTH_OR_MAR_WORD})\\s+(?:and|y)\\s+(${MONTH_OR_MAR_WORD})\\b`,
+      `\\b(?:between|entre)\\s+(?:(?:los?|el)\\s+)?(${MONTH_OR_MAR_WORD})\\s+(?:and|y)\\s+(?:(?:los?|el)\\s+)?(${MONTH_OR_MAR_WORD})\\b`,
       'g'
     ),
   ];
   for (const rangeRe of rangePatterns) {
     runAll(rangeRe, text, (m) => {
       const endIdx = m.index + m[0].length;
-      if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
+      if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
       const left = m[1]!;
       const right = m[2]!;
       // Only accept "mar" as March when paired with an unambiguous month.
@@ -719,27 +810,63 @@ function extractMonthRanges(text: string, state: Extraction): void {
   }
 }
 
-/** Extract single month names (excluding bare "mar", which maps to Tuesday). */
+/**
+ * Extract single month names, and resolve "mar" as March when it appears
+ * directly alongside an unambiguous month in a list rather than a weekday range.
+ */
 function extractSingleMonths(text: string, state: Extraction): void {
   for (const [regex, value] of MONTHS) {
     runAll(new RegExp(regex.source, 'g'), text, (m) => {
       const endIdx = m.index + m[0].length;
-      if (overlapsConsumedSpan(state.spans, m.index, endIdx)) return;
+      if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
       state.months.add(value);
       consume(state, m.index, endIdx);
     });
   }
+
+  if (state.months.size === 0 && state.monthRanges.length === 0) return;
+
+  const precededByMonthRe = new RegExp(
+    `\\b${UNAMBIGUOUS_MONTH_WORD}(?:\\s+(?:and|y|or|o)(?:\\s+(?:in|en))?)?\\s+$`
+  );
+  const followedByMonthRe = new RegExp(
+    `^(?:\\s+(?:and|y|or|o)(?:\\s+(?:in|en))?)?\\s+${UNAMBIGUOUS_MONTH_WORD}\\b`
+  );
+  const precededByWeekdayRangeRe = new RegExp(
+    `\\b${DAY_WORD}\\s+(?:to|al?|hasta|-)\\s+(?:(?:los?|el)\\s+)?$`
+  );
+  const followedByWeekdayRangeRe = new RegExp(
+    `^\\s+(?:to|al?|hasta|-)\\s+(?:(?:los?|el)\\s+)?${DAY_WORD}\\b`
+  );
+  runAll(/\bmar\b/g, text, (m) => {
+    const endIdx = m.index + m[0].length;
+    if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
+    const before = text.slice(0, m.index);
+    const after = text.slice(endIdx);
+    if (precededByWeekdayRangeRe.test(before) || followedByWeekdayRangeRe.test(after)) return;
+    if (precededByMonthRe.test(before) || followedByMonthRe.test(after)) {
+      state.months.add(3);
+      consume(state, m.index, endIdx);
+    }
+  });
 }
 
-function leftoverTokens(text: string, spans: Array<[number, number]>): string[] {
-  const masked = text
-    .split('')
-    .map((ch, i) => (spans.some(([s, e]) => i >= s && i < e) ? ' ' : ch))
-    .join('');
-  return masked
-    .split(/\s+/)
-    .map((token) => token.trim())
-    .filter((token) => token.length > 0 && !FILLER.has(token));
+function leftoverTokens(text: string, consumed: Uint8Array): string[] {
+  const tokens: string[] = [];
+  let tokenStart = -1;
+  for (let i = 0; i <= text.length; i += 1) {
+    const isSep = i === text.length || consumed[i] === 1 || /\s/.test(text[i]!);
+    if (isSep) {
+      if (tokenStart !== -1) {
+        const token = text.slice(tokenStart, i);
+        if (!FILLER.has(token)) tokens.push(token);
+        tokenStart = -1;
+      }
+    } else if (tokenStart === -1) {
+      tokenStart = i;
+    }
+  }
+  return tokens;
 }
 
 function formatBoundedRangeField(
@@ -778,20 +905,36 @@ function formatBoundedRangeField(
 }
 
 function formatHourRanges(ranges: ReadonlyArray<HourRange>, step: number): string {
-  const sorted = [...ranges].sort((a, b) => a.start - b.start || a.end - b.end);
-  const combined: Array<{ start: number; end: number }> = [];
-  for (const range of sorted) {
-    const prev = combined[combined.length - 1];
-    if (prev && prev.start === range.start && prev.end === range.end) {
-      continue;
+  // Bucket by start % step so ranges with the same step parity merge when
+  // overlapping or touching, while distinct parity buckets stay disjoint.
+  const buckets = new Map<number, Array<{ start: number; end: number }>>();
+  for (const range of ranges) {
+    const key = step === 1 ? 0 : range.start % step;
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = [];
+      buckets.set(key, bucket);
     }
-    if (step === 1 && prev && range.start <= prev.end) {
-      prev.end = Math.max(prev.end, range.end);
-    } else {
-      combined.push({ start: range.start, end: range.end });
-    }
+    bucket.push({ start: range.start, end: range.end });
   }
-  return combined
+
+  const merged: Array<{ start: number; end: number }> = [];
+  for (const bucket of buckets.values()) {
+    bucket.sort((a, b) => a.start - b.start || a.end - b.end);
+    const bucketMerged: Array<{ start: number; end: number }> = [];
+    for (const range of bucket) {
+      const prev = bucketMerged[bucketMerged.length - 1];
+      if (prev && range.start <= prev.end) {
+        prev.end = Math.max(prev.end, range.end);
+      } else {
+        bucketMerged.push({ start: range.start, end: range.end });
+      }
+    }
+    merged.push(...bucketMerged);
+  }
+
+  merged.sort((a, b) => a.start - b.start || a.end - b.end);
+  return merged
     .map(({ start, end }) => (step === 1 ? `${start}-${end}` : `${start}-${end}/${step}`))
     .join(',');
 }
@@ -832,6 +975,7 @@ function expandCronField(field: string, min: number, max: number): Set<number> |
     }
 
     for (let v = rangeStart; v <= rangeEnd; v += step) {
+      if (result.has(v)) return null;
       result.add(v);
     }
   }
@@ -975,10 +1119,11 @@ export function phraseToCron(phrase: string): CronPhraseResult {
   if (text.length === 0) return { ok: false, reason: 'empty' };
 
   const state: Extraction = {
-    spans: [],
+    consumed: new Uint8Array(text.length),
     times: [],
     hourRanges: [],
     invalidHourRange: false,
+    invalidNthWeekday: false,
     interval: null,
     intervalConflict: false,
     stepOutOfRange: null,
@@ -1000,11 +1145,11 @@ export function phraseToCron(phrase: string): CronPhraseResult {
   extractWeekdayGroups(text, state);
   extractInterval(text, state);
   extractMonthRanges(text, state);
-  extractWeekdays(text, state);
   extractSingleMonths(text, state);
+  extractWeekdays(text, state);
   extractTimes(text, state);
 
-  const leftover = leftoverTokens(text, state.spans);
+  const leftover = leftoverTokens(text, state.consumed);
   if (leftover.length > 0) {
     return { ok: false, reason: 'unrecognized', leftover };
   }
@@ -1028,7 +1173,7 @@ export function phraseToCron(phrase: string): CronPhraseResult {
       detail: { key: 'utilities.tool.cron.phrase.unsupported.conflictingIntervals' },
     };
   }
-  if (state.invalidHourRange) {
+  if (state.invalidHourRange || state.invalidNthWeekday) {
     return CONFLICTING_SCHEDULE_RESULT;
   }
 
@@ -1081,7 +1226,11 @@ export function phraseToCron(phrase: string): CronPhraseResult {
       (state.monthDays.length > 0 || state.lastDayOfMonth)) ||
     (state.interval?.unit === 'month' &&
       state.interval.step > 1 &&
-      (state.months.size > 0 || state.monthRanges.length > 0))
+      (state.months.size > 0 || state.monthRanges.length > 0)) ||
+    ((state.interval?.unit === 'month' || state.interval?.unit === 'year') &&
+      (state.weekdays.size > 0 || state.weekdayRanges.length > 0) &&
+      state.monthDays.length === 0 &&
+      !state.lastDayOfMonth)
   ) {
     return CONFLICTING_SCHEDULE_RESULT;
   }
@@ -1159,6 +1308,13 @@ export function phraseToCron(phrase: string): CronPhraseResult {
         assumptions.push({ key: 'utilities.tool.cron.phrase.assumption.minuteZero' });
         if (state.hourRanges.length > 0) {
           hour = formatHourRanges(state.hourRanges, interval.step);
+          if (interval.step > 1 || interval.minFirings !== undefined) {
+            const expandedHours = expandCronField(hour, 0, 23);
+            const minNeeded = interval.minFirings ?? 2;
+            if (!expandedHours || expandedHours.size < minNeeded) {
+              return CONFLICTING_SCHEDULE_RESULT;
+            }
+          }
         }
         break;
       }
@@ -1195,7 +1351,7 @@ export function phraseToCron(phrase: string): CronPhraseResult {
           month = '1';
           assumptions.push({ key: 'utilities.tool.cron.phrase.assumption.january' });
         }
-        if (dom === '*' && state.nthWeekdays.length === 0) {
+        if (dom === '*' && dow === '*') {
           dom = '1';
           assumptions.push({ key: 'utilities.tool.cron.phrase.assumption.firstOfMonth' });
         }
@@ -1222,7 +1378,7 @@ export function phraseToCron(phrase: string): CronPhraseResult {
             });
           }
         }
-        if (dom === '*' && state.nthWeekdays.length === 0) {
+        if (dom === '*' && dow === '*') {
           dom = '1';
           assumptions.push({ key: 'utilities.tool.cron.phrase.assumption.firstOfMonth' });
         }
@@ -1275,6 +1431,21 @@ export function phraseToCron(phrase: string): CronPhraseResult {
     minute = '0';
     hour = '0';
     assumptions.push({ key: 'utilities.tool.cron.phrase.assumption.midnight' });
+  }
+
+  if (state.monthDays.length > 0 && month !== '*') {
+    const selectedMonths = expandCronField(month, 1, 12);
+    if (!selectedMonths || selectedMonths.size === 0) {
+      return CONFLICTING_SCHEDULE_RESULT;
+    }
+    let maxMonthLength = 0;
+    for (const m of selectedMonths) {
+      const len = MONTH_MAX_DAYS[m] ?? 0;
+      if (len > maxMonthLength) maxMonthLength = len;
+    }
+    if (state.monthDays.some((day) => day > maxMonthLength)) {
+      return CONFLICTING_SCHEDULE_RESULT;
+    }
   }
 
   if (dom !== '*' && dow !== '*') {
