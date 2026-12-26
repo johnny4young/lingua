@@ -85,6 +85,7 @@ interface SessionMeta {
   isEditor: boolean;
   token?: string;
   established?: boolean;
+  establishedOwners: Set<number>;
 }
 
 const isStatefulSessionEngine = (engine: SqlConnectionV1['engine']): boolean =>
@@ -729,7 +730,6 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
       let releasedEarly = false;
       let registeredSessionId: string | undefined;
       let registeredMeta: SessionMeta | undefined;
-      let addedOwner = false;
       try {
         entry = await connection(connectionId);
         if (abort.signal.aborted) {
@@ -783,11 +783,15 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
             owners = new Set<number>();
             sessionOwners.set(sessionId, owners);
           }
-          addedOwner = !owners.has(owner);
           owners.add(owner);
           registeredMeta = sessionMeta.get(sessionId);
           if (!registeredMeta) {
-            registeredMeta = { name: entry.name, engine: entry.engine, isEditor: !options.forceReadOnly };
+            registeredMeta = {
+              name: entry.name,
+              engine: entry.engine,
+              isEditor: !options.forceReadOnly,
+              establishedOwners: new Set<number>(),
+            };
             sessionMeta.set(sessionId, registeredMeta);
           } else {
             registeredMeta.name = entry.name;
@@ -840,8 +844,12 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
                 if (other.connectionId === sessionId) active.add(other.owner);
               }
               sessionOwners.set(sessionId, active);
+              registeredMeta.establishedOwners.clear();
             }
             registeredMeta.token = result.sessionToken;
+          }
+          if (sessionOwners.get(sessionId)?.has(owner)) {
+            registeredMeta.establishedOwners.add(owner);
           }
         }
         for (const oldHostKey of deferredHostCloses) activeHostKeys.delete(oldHostKey);
@@ -886,7 +894,10 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
         if (registeredSessionId && registeredMeta && sessionMeta.get(registeredSessionId) === registeredMeta) {
           if (!isConnectOrUnsentFailure) {
             registeredMeta.established = true;
-          } else if (addedOwner) {
+            if (sessionOwners.get(registeredSessionId)?.has(owner)) {
+              registeredMeta.establishedOwners.add(owner);
+            }
+          } else if (!registeredMeta.establishedOwners.has(owner)) {
             const hasOtherLiveRun = [...liveRuns].some(
               other => other.owner === owner && other.connectionId === registeredSessionId
             );
@@ -1100,7 +1111,10 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
         } else {
           // Another owner deferred disconnect; mark established so a speculative failure still disconnects.
           const meta = sessionMeta.get(sessionId);
-          if (meta) meta.established = true;
+          if (meta) {
+            meta.establishedOwners.delete(owner);
+            meta.established = true;
+          }
         }
       }
       ownerConsumeGen.set(owner, (ownerConsumeGen.get(owner) ?? 0) + 1);

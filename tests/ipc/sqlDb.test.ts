@@ -204,14 +204,33 @@ describe('sql-db IPC handlers', () => {
   });
 
   describe('session reset notice and owner destroy cleanup', () => {
-    it('forwards event.sender.id on consume-session-reset without extra args or owner registration', async () => {
+    it('re-arms owner reset cleanup on consume-session-reset so a fast double reload still releases the owner', async () => {
       const notice = { rolledBack: ['orders-dev'], unknown: [], restarted: [] };
       service.consumeSessionResetNotice!.mockResolvedValueOnce(notice);
       const customSender = { id: 42, isDestroyed: () => false, once: vi.fn() };
+
+      await handlers.get('sql-db:execute')!({ sender: customSender }, 'r1', 'c_1', 'SELECT 1', { timeoutMs: 1000 });
+      expect(ownerCleanups.has(42)).toBe(true);
+
+      // Simulate reload #1 firing and detaching registerOwnerCleanup's watched entry.
+      const reloadOneCleanup = ownerCleanups.get(42)!;
+      ownerCleanups.delete(42);
+      reloadOneCleanup(42);
+      expect(service.releaseOwner).toHaveBeenCalledTimes(1);
+      expect(service.releaseOwner).toHaveBeenLastCalledWith(42, { destroyed: false });
+
+      // Reload #1 calls consume-session-reset before running any SQL: this must re-arm owner reset cleanup.
       const result = await handlers.get('sql-db:consume-session-reset')!({ sender: customSender });
       expect(result).toEqual(notice);
       expect(service.consumeSessionResetNotice).toHaveBeenCalledWith(42);
-      expect(customSender.once).not.toHaveBeenCalled();
+      expect(ownerCleanups.has(42)).toBe(true);
+      expect(customSender.once).toHaveBeenCalledTimes(1);
+
+      // A fast reload #2 before any new SQL runs must invoke releaseOwner again.
+      ownerCleanups.get(42)!(42);
+      expect(service.releaseOwner).toHaveBeenCalledTimes(2);
+      expect(service.releaseOwner).toHaveBeenLastCalledWith(42, { destroyed: false });
+
       await expect(invoke('sql-db:consume-session-reset', 'extra')).rejects.toThrow('Invalid');
     });
 

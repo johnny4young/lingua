@@ -419,6 +419,6 @@ export function registerSqlDbHandlers(
   validatedHandle(
     'sql-db:consume-session-reset',
     (args) => (args.length === 0 ? ([] as []) : fail('sql-db:consume-session-reset')),
-    (event) => service.consumeSessionResetNotice(event.sender.id)
+    (event) => service.consumeSessionResetNotice(own(event.sender))
   );
 }

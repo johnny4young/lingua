@@ -1318,6 +1318,50 @@ describe('session reset on owner reload and concurrency races', () => {
     expect(sent).toContainEqual({ type: 'disconnect', connectionId: saved.connection.id, scope: 'session' });
   });
 
+  it('disconnects an already-established shared session when overlapping speculative runs from a second owner all fail unsent after the first owner reloads', async () => {
+    const rejects = new Map<string, (err: unknown) => void>();
+    const { svc, sent } = service(body => {
+      if (body.type === 'execute') {
+        if (body.runId === '2:r2a' || body.runId === '2:r2b') {
+          return new Promise((_resolve, reject) => {
+            rejects.set(String(body.runId), reject);
+          });
+        }
+        return emptyRows('h1:1');
+      }
+      if (body.type === 'disconnect') return { disconnected: true, inTransaction: true };
+      return {};
+    });
+
+    const saved = await svc.save({ ...pg, passwordMode: 'none' }, undefined, undefined);
+    if (!saved.ok) throw new Error('save failed');
+
+    await svc.execute(1, 'r1', saved.connection.id, 'BEGIN', { timeoutMs: 1_000 });
+    const r2a = svc.execute(2, 'r2a', saved.connection.id, 'SELECT 1', { timeoutMs: 5_000 });
+    const r2b = svc.execute(2, 'r2b', saved.connection.id, 'SELECT 2', { timeoutMs: 5_000 });
+    await vi.waitFor(() => expect(rejects.size).toBe(2));
+
+    sent.length = 0;
+    svc.releaseOwner(1);
+    expect(sent).toEqual([]);
+
+    // First speculative run fails while r2b is still live: disconnect waits for r2b.
+    rejects.get('2:r2a')!(new HostError('HOST_CALL_ABORTED', 'aborted before send'));
+    expect(await r2a).toMatchObject({ status: 'cancelled' });
+    expect(sent).toEqual([]);
+
+    // Second speculative run also fails unsent: owner 2 never established the session, so it must disconnect.
+    rejects.get('2:r2b')!(new HostError('HOST_CALL_ABORTED', 'aborted before send'));
+    expect(await r2b).toMatchObject({ status: 'cancelled' });
+    expect(sent).toContainEqual({ type: 'disconnect', connectionId: saved.connection.id, scope: 'session' });
+
+    // Session is no longer orphaned under owner 2.
+    sent.length = 0;
+    svc.releaseOwner(2);
+    expect(sent).toEqual([]);
+    expect(await svc.consumeSessionResetNotice(2)).toBeNull();
+  });
+
   it('delivers the rolledBack notice to reload #2 rather than dead reload #1 during a fast double reload', async () => {
     let resolveDisconnect!: (value: unknown) => void;
     const { svc } = service(body => {
