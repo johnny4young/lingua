@@ -146,6 +146,55 @@ describe('verifyPolarWebhook', () => {
     }
   });
 
+  it('rejects mixed standard and base64url alphabets as invalid base64 for whsec_ secrets', async () => {
+    const now = 1_765_000_000_000;
+    const ts = Math.floor(now / 1000);
+    const mixedSecrets = [`whsec_${'ab+c-d/e'}`, `whsec_${'ab_c+d/e'}`, `whsec_${'ab-c/d+e'}`];
+
+    for (const secret of mixedSecrets) {
+      const validUtf8 = await buildSignedPolarWebhook(
+        secret,
+        { type: 'order.paid', data: { id: 'ord_mixed' } },
+        { webhookId: 'msg_mixed', timestamp: ts, keyScheme: 'polar-utf8' }
+      );
+      expect(await verifyPolarWebhook(validUtf8.headers, validUtf8.body, secret, now)).toEqual({
+        ok: true,
+        webhookId: 'msg_mixed',
+      });
+
+      const forgedMixedDecoded = await buildSignedPolarWebhook(
+        secret,
+        { type: 'order.paid', data: { id: 'ord_mixed' } },
+        { webhookId: 'msg_mixed', timestamp: ts, keyScheme: 'standard' }
+      );
+      expect(
+        await verifyPolarWebhook(forgedMixedDecoded.headers, forgedMixedDecoded.body, secret, now)
+      ).toEqual({
+        ok: false,
+        reason: 'invalid-signature',
+        message: 'No v1 signature in the header matched the expected HMAC.',
+        skippedInvalidBase64: true,
+      });
+
+      const badSig = await buildSignedPolarWebhook(
+        secret,
+        { type: 'order.paid', data: { id: 'ord_mixed' } },
+        {
+          webhookId: 'msg_mixed',
+          timestamp: ts,
+          keyScheme: 'polar-utf8',
+          signatureOverride: 'v1,wrong==',
+        }
+      );
+      expect(await verifyPolarWebhook(badSig.headers, badSig.body, secret, now)).toEqual({
+        ok: false,
+        reason: 'invalid-signature',
+        message: 'No v1 signature in the header matched the expected HMAC.',
+        skippedInvalidBase64: true,
+      });
+    }
+  });
+
   it('rejects unset, blank, and empty-remainder whsec_ secrets before header or timestamp checks', async () => {
     const now = 1_765_000_000_000;
     const ts = Math.floor(now / 1000);

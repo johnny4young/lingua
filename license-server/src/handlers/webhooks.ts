@@ -80,6 +80,7 @@ webhooksRouter.post('/polar', async (c) => {
     }
     if (verified.reason === 'invalid-signature' && verified.skippedInvalidBase64) {
       log('webhooks.polar.base64_key_skipped', {
+        route: 'webhooks.polar',
         webhookId: c.req.header('webhook-id')?.trim() ?? null,
       });
     }

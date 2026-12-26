@@ -56,6 +56,14 @@ These labels appear in `request.received.route` and `request.completed.route`.
 | `webhooks.polar` | `POST /webhooks/polar` | Polar delivery success and failure are inferred from `status` + D1 / the Polar dashboard. |
 | `unknown` | any unmatched path | Should be low volume; investigate spikes. |
 
+### license-server webhook events
+
+In addition to the common `request.*` envelope, `POST /webhooks/polar` emits:
+
+| Event name | Trigger | Payload | Notes |
+|---|---|---|---|
+| `webhooks.polar.base64_key_skipped` | Signature verification returns `401 invalid-signature` for a `whsec_` secret whose remainder is not valid RFC 4648 base64 or base64url. | `route` (`webhooks.polar`), `webhookId` (`string \| null`) | Diagnostic signal that the Standard Webhooks decoded candidate was skipped and only Polar's original UTF-8 candidate was checked. Includes `route` so `wrangler tail` filters on `webhooks.polar` capture it; HTTP `401` body stays uniform. |
+
 ### update-server route labels
 
 These labels appear in `request.received.route` and `request.completed.route`.

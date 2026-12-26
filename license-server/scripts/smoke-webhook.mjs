@@ -12,7 +12,8 @@
 
 import crypto from 'node:crypto';
 
-const BASE64_PATTERN = /^[A-Za-z0-9+/_-]+={0,2}$/;
+const STANDARD_BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
+const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+={0,2}$/;
 
 const args = process.argv.slice(2);
 function flag(name, fallback) {
@@ -44,7 +45,7 @@ if (!secret) {
 }
 
 function decodeBase64Strict(value) {
-  if (!BASE64_PATTERN.test(value)) return null;
+  if (!STANDARD_BASE64_PATTERN.test(value) && !BASE64URL_PATTERN.test(value)) return null;
   if (value.includes('=')) {
     if (value.length % 4 !== 0) return null;
   } else if (value.length % 4 === 1) {

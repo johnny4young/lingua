@@ -43,6 +43,7 @@ Manual replay (only if the dashboard resend is unavailable):
    - Success: `"event":"request.completed"` with `"route":"webhooks.polar"` and `"status":200`.
    - Idempotent retry: same request envelope with `"status":200`; D1 remains single-row because the handler dedupes by merchant id.
    - Failed: `"errorClass":"client"` with `"status":400` or `"status":401` → the signature or body bytes drifted; use the dashboard Resend instead.
+   - Non-base64 `whsec_` secret fallback: `"event":"webhooks.polar.base64_key_skipped"` with `"route":"webhooks.polar"` precedes a `401` when `POLAR_WEBHOOK_SECRET` has a `whsec_` prefix whose remainder is not valid base64/base64url, indicating only Polar's original UTF-8 key candidate was checked.
 
 ## Rollback
 

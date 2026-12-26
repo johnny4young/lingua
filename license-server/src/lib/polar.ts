@@ -20,7 +20,8 @@
 
 const ENCODER = new TextEncoder();
 const FIVE_MINUTES_MS = 5 * 60 * 1000;
-const BASE64_PATTERN = /^[A-Za-z0-9+/_-]+={0,2}$/;
+const STANDARD_BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
+const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+={0,2}$/;
 
 type PolarVerifyFailure =
   | { ok: false; reason: 'missing-headers'; message: string }
@@ -32,7 +33,7 @@ type PolarVerifyFailure =
 export type PolarVerifyResult = { ok: true; webhookId: string } | PolarVerifyFailure;
 
 function decodeBase64Strict(value: string): Uint8Array | null {
-  if (!BASE64_PATTERN.test(value)) return null;
+  if (!STANDARD_BASE64_PATTERN.test(value) && !BASE64URL_PATTERN.test(value)) return null;
   if (value.includes('=')) {
     if (value.length % 4 !== 0) return null;
   } else if (value.length % 4 === 1) {

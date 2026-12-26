@@ -688,20 +688,36 @@ describe('POST /webhooks/polar', () => {
     });
     expect(body.message.toLowerCase()).not.toContain('base64');
 
-    const loggedEvents = logSpy.mock.calls
-      .map((args) => {
+    const rawLines = logSpy.mock.calls.map((args) => String(args[0]));
+    const loggedEvents = rawLines
+      .map((line) => {
         try {
-          return JSON.parse(String(args[0])) as { event?: string; webhookId?: string | null };
+          return JSON.parse(line) as {
+            event?: string;
+            route?: string;
+            webhookId?: string | null;
+          };
         } catch {
           return null;
         }
       })
-      .filter((entry): entry is { event?: string; webhookId?: string | null } => entry !== null);
+      .filter(
+        (entry): entry is { event?: string; route?: string; webhookId?: string | null } =>
+          entry !== null
+      );
     expect(loggedEvents).toContainEqual(
       expect.objectContaining({
         event: 'webhooks.polar.base64_key_skipped',
+        route: 'webhooks.polar',
         webhookId: expect.any(String),
       })
     );
+    expect(
+      rawLines.some(
+        (line) =>
+          line.includes('"event":"webhooks.polar.base64_key_skipped"') &&
+          /"route":"webhooks\.polar"/.test(line)
+      )
+    ).toBe(true);
   });
 });
