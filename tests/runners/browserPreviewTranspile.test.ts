@@ -25,7 +25,10 @@ vi.mock('../../src/renderer/runners/esbuildLoader', async (importOriginal) => {
   };
 });
 
-import { transpileBrowserPreviewCode } from '../../src/renderer/runners/browserPreviewTranspile';
+import {
+  transpileBrowserPreviewCode,
+  tryPlainJsBrowserPreview,
+} from '../../src/renderer/runners/browserPreviewTranspile';
 
 function stubDesktopStrip(strip: (code: string) => Promise<string | null>): void {
   vi.stubGlobal('window', { lingua: { typescript: { strip } } });
@@ -165,22 +168,26 @@ describe('transpileBrowserPreviewCode', () => {
     expect(result).toEqual({ ok: false, cancelled: true });
   });
 
-  it('falls back to esbuild-wasm when desktop strip returns null for TSX or enums while still current', async () => {
+  it('falls back to esbuild-wasm when desktop strip returns null for enums while still current', async () => {
     const strip = vi.fn(async () => null);
     stubDesktopStrip(strip);
 
-    const result = await transpileBrowserPreviewCode('render(<div>ok</div>);', {
-      language: 'typescript',
-      tabNameOrPath: 'index.ts',
-      isCurrent: () => true,
-    });
+    const result = await transpileBrowserPreviewCode(
+      'enum Status { Ok = 1 }\nconsole.log(Status.Ok);',
+      {
+        language: 'typescript',
+        tabNameOrPath: 'index.ts',
+        isCurrent: () => true,
+      }
+    );
 
     expect(strip).toHaveBeenCalledTimes(1);
     expect(loadEsbuildMock).toHaveBeenCalledTimes(1);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.usesJsx).toBe(true);
+    expect(result.usesJsx).toBe(false);
     expect(result.transpiled).toBe(true);
+    expect(result.js).toContain('Status');
   });
 
   it('falls back to verbatim JS if loadEsbuild fails on a plain .js tab, but errors for TS or .jsx tabs', async () => {
@@ -281,5 +288,53 @@ describe('transpileBrowserPreviewCode', () => {
     }
 
     expect(loadEsbuildMock).not.toHaveBeenCalled();
+  });
+
+  it('routes non-.tsx TypeScript with nested JSX matching RegExp flags straight to tsx without miscompiling as ts', async () => {
+    const strip = vi.fn(async () => 'should-not-run');
+    stubDesktopStrip(strip);
+
+    const samples = [
+      'const a = <div><span>1</span></div>\nrender(a)',
+      'const a = <svg><g>1</g></svg>\nrender(a)',
+      'const a = <i><b>1</b></i>\nrender(a)',
+      'const a = <img><span>1</span></img>\nrender(a)',
+    ];
+
+    for (const sample of samples) {
+      const result = await transpileBrowserPreviewCode(sample, {
+        language: 'typescript',
+        tabNameOrPath: 'untitled.ts',
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) continue;
+      expect(result.transpiled).toBe(true);
+      expect(result.usesJsx).toBe(true);
+      expect(result.js).toContain('__linguaJsx');
+    }
+
+    expect(strip).not.toHaveBeenCalled();
+  });
+
+  it('keeps plain JS with regex literals after ! or ; containing tag-like text on the fast path', () => {
+    const samples = [
+      'if (!/<div>/.test(s)) {} const x = ;',
+      'const a = 1; /<div>/.test(s) const x = ;',
+      'const a = ~/<div>/.test(s); const x = ;',
+      'if (a) foo(); else /<div>/.test(s) const x = ;',
+    ];
+
+    for (const sample of samples) {
+      const fast = tryPlainJsBrowserPreview(sample, {
+        language: 'javascript',
+        tabNameOrPath: 'scratch.js',
+      });
+      expect(fast).toEqual({
+        ok: true,
+        js: sample,
+        usesJsx: false,
+        transpiled: false,
+      });
+    }
   });
 });

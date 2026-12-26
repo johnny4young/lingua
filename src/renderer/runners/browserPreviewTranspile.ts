@@ -106,13 +106,16 @@ export async function transpileBrowserPreviewCode(
   const tabNameOrPath = options.tabNameOrPath ?? '';
   const isTypeScript = options.language === 'typescript' || TS_EXTENSION_RE.test(tabNameOrPath);
   const isJsxFile = JSX_EXTENSION_RE.test(tabNameOrPath);
+  const stripped = isTypeScript && !isJsxFile ? stripJsCommentsAndStrings(code) : '';
+  // Nested JSX like `<div><span>1</span></div>` parses in `ts` as type casts + regex flags.
+  const hasStrongJsx = isTypeScript && !isJsxFile && STRONG_JSX_RE.test(stripped);
 
-  if (isTypeScript && !isJsxFile) {
+  if (isTypeScript && !isJsxFile && !hasStrongJsx) {
     const strip = stripBridge();
     if (strip) {
-      const stripped = await stripInMain(strip, code);
-      if (stripped !== null) {
-        return { ok: true, js: stripped, usesJsx: false, transpiled: true };
+      const strippedJs = await stripInMain(strip, code);
+      if (strippedJs !== null) {
+        return { ok: true, js: strippedJs, usesJsx: false, transpiled: true };
       }
       // Main drops superseded strip requests; do not load esbuild for a dead run.
       if (options.isCurrent && !options.isCurrent()) {
@@ -141,8 +144,8 @@ export async function transpileBrowserPreviewCode(
     return { ok: false, cancelled: true };
   }
 
-  // Non-.tsx TypeScript tries `ts` first so generic arrows and `<T>x` casts work.
-  if (isTypeScript && !isJsxFile) {
+  // Non-.tsx TypeScript without strong JSX syntax tries `ts` first so generic arrows and `<T>x` casts work.
+  if (isTypeScript && !isJsxFile && !hasStrongJsx) {
     try {
       const tsResult = await esbuild.transform(code, {
         loader: 'ts',
@@ -154,7 +157,6 @@ export async function transpileBrowserPreviewCode(
       if (options.isCurrent && !options.isCurrent()) {
         return { ok: false, cancelled: true };
       }
-      const stripped = stripJsCommentsAndStrings(code);
       if (!JSX_TAG_LIKE_RE.test(stripped)) {
         return formatTranspileError(label, tsErr);
       }
@@ -170,8 +172,8 @@ export async function transpileBrowserPreviewCode(
         const usesJsx =
           tsxResult.code.includes('__linguaJsx') || tsxResult.code.includes('__linguaFragment');
         return { ok: true, js: tsxResult.code, usesJsx, transpiled: true };
-      } catch (tsxErr) {
-        return formatTranspileError(label, STRONG_JSX_RE.test(stripped) ? tsxErr : tsErr);
+      } catch {
+        return formatTranspileError(label, tsErr);
       }
     }
   }

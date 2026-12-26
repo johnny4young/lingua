@@ -134,6 +134,23 @@ describe('iframe bridge — buildDoneScript', () => {
   });
 });
 
+function extractUserScriptSource(doc: string): string {
+  const bodySection = doc.slice(doc.indexOf('<body>'));
+  const bootstrapMatch = bodySection.match(/<script>\n([\s\S]*?)\n<\/script>/u);
+  if (!bootstrapMatch) return '';
+  let injectedSource = '';
+  const fakeDoc = {
+    createElement: () => ({ textContent: '' }),
+    body: {
+      appendChild: (node: { textContent: string }) => {
+        injectedSource = node.textContent;
+      },
+    },
+  };
+  new Function('document', bootstrapMatch[1]!)(fakeDoc);
+  return injectedSource;
+}
+
 describe('iframe bridge — buildPreviewDocument', () => {
   it('carries the strict CSP meta tag', () => {
     const doc = buildPreviewDocument({
@@ -151,8 +168,9 @@ describe('iframe bridge — buildPreviewDocument', () => {
     const closeScript = ['<', '/', 'script', '>'].join('');
     const userCode = `const html = '${closeScript}';`;
     const doc = buildPreviewDocument({ runId: 'run-1', userCode });
-    // The escaped variant proves the substitution ran.
-    expect(doc).toContain('<\\/script>');
+    // `<` is escaped in the JSON bootstrap payload so HTML5 never sees `</script>`.
+    expect(doc).toContain('\\u003c/script>');
+    expect(extractUserScriptSource(doc)).toBe(userCode);
     // The user-script wrapper opening + closing tags still
     // balance (so the script payload is wrapped), and the
     // literal close from user code did not leak.
@@ -547,7 +565,7 @@ describe('BrowserPreviewRunner — execute()', () => {
     // the message listener.
     await Promise.resolve();
     const srcdoc = getSandboxDocument(iframe);
-    expect(srcdoc).toContain('console.log("hello");');
+    expect(extractUserScriptSource(srcdoc)).toContain('console.log("hello");');
 
     // Extract the runId the runner is listening for. The bridge
     // script in srcdoc carries it as a JSON literal; we grep.
@@ -742,7 +760,7 @@ describe('BrowserPreviewRunner — execute()', () => {
     await vi.advanceTimersByTimeAsync(100);
     expect((await first).kind).toBe('stopped');
     expect((await second).kind).toBe('success');
-    expect(getSandboxDocument(iframe)).toContain('textContent = "new"');
+    expect(extractUserScriptSource(getSandboxDocument(iframe))).toContain('textContent = "new"');
   });
 
   it('keeps the last successful DOM when a silent refresh throws', async () => {
@@ -1126,7 +1144,10 @@ describe('iframe bridge — buildJsxRuntimeScript & includeJsxRuntime', () => {
     });
     expect(doc).toContain(IFRAME_CONTENT_SECURITY_POLICY);
     expect(doc).toContain('__linguaJsx');
-    expect(doc).toContain('<\\/script>');
+    expect(doc).toContain('\\u003c/script>');
+    expect(extractUserScriptSource(doc)).toBe(
+      `render(__linguaJsx("div", null, "${closeScript}"));`
+    );
     const bridgeIdx = doc.indexOf("post({ type: 'ready' })");
     const jsxIdx = doc.indexOf('window.__linguaJsx');
     const userIdx = doc.indexOf('render(__linguaJsx');
@@ -1151,20 +1172,82 @@ describe('iframe bridge — buildJsxRuntimeScript & includeJsxRuntime', () => {
     });
 
     // No raw HTML5 script/style breakouts or script-data double-escape sequences
-    const userScriptMatch = doc.match(/<script>\nconst a =[\s\S]*?\n<\/script>/u);
+    const bodySection = doc.slice(doc.indexOf('<body>'));
+    const userScriptMatch = bodySection.match(/<script>\n([\s\S]*?)\n<\/script>/u);
     expect(userScriptMatch).not.toBeNull();
-    const userScriptBody = userScriptMatch![0].slice('<script>\n'.length, -'\n</script>'.length);
-    expect(userScriptBody).not.toMatch(/<\/script(?=[\s/>])/iu);
-    expect(userScriptBody).not.toContain('<!--');
+    const bootstrapBody = userScriptMatch![1]!;
+    expect(bootstrapBody).not.toMatch(/<\/script(?=[\s/>])/iu);
+    expect(bootstrapBody).not.toContain('<!--');
 
     const styleMatch = doc.match(/<style>[\s\S]*?<\/style>/u);
     expect(styleMatch).not.toBeNull();
     const styleBody = styleMatch![0].slice('<style>'.length, -'</style>'.length);
     expect(styleBody).not.toMatch(/<\/style(?=[\s/>])/iu);
 
-    // Escaped JS string literals must evaluate back to the exact original strings
-    const evaluated = new Function(`'use strict'; ${userScriptBody}; return [a, b, c];`)() as string[];
+    // Delivered JS source and string literals must evaluate back to the exact original strings
+    const deliveredSource = extractUserScriptSource(doc);
+    expect(deliveredSource).toBe(userCode);
+    const evaluated = new Function(
+      `'use strict'; ${deliveredSource}; return [a, b, c];`
+    )() as string[];
     expect(evaluated).toEqual([closeScriptSpace, closeScriptSlash, htmlCommentScript]);
+  });
+
+  it('delivers byte-exact JS for non-string <!-- and </script sequences without breaking valid syntax', () => {
+    const closeScriptRegex = ['1<', '/', 'script', '/i'].join('');
+    const htmlComment = ['<!', '--'].join('');
+    const cases = [
+      {
+        code: `let a = 1, b = 1; return a${htmlComment}b;`,
+        expected: 1,
+      },
+      {
+        code: `return /${htmlComment}/u.test("${htmlComment}");`,
+        expected: true,
+      },
+      {
+        code: `return /${htmlComment}/v.test("${htmlComment}");`,
+        expected: true,
+      },
+      {
+        code: `return String.raw\`${htmlComment}\`;`,
+        expected: htmlComment,
+      },
+      {
+        code: `return ${closeScriptRegex} ? 1 : 0;`,
+        expected: 0,
+      },
+    ];
+
+    for (const { code, expected } of cases) {
+      const doc = buildPreviewDocument({ runId: 'run-exact', userCode: code });
+      const bodySection = doc.slice(doc.indexOf('<body>'));
+      expect(bodySection).not.toContain(htmlComment);
+      const openTags = (doc.match(/<script>/gu) ?? []).length;
+      const closeTags = (doc.match(/<\/script>/gu) ?? []).length;
+      expect(openTags).toBe(closeTags);
+
+      // Extract the bootstrap script right after <body> and execute it against a minimal DOM stub
+      const bootstrapMatch = bodySection.match(/<script>\n([\s\S]*?)\n<\/script>/u);
+      expect(bootstrapMatch).not.toBeNull();
+      const bootstrapBody = bootstrapMatch![1]!;
+      let injectedSource = '';
+      if (bootstrapBody.includes('createElement')) {
+        const fakeDoc = {
+          createElement: () => ({ textContent: '' }),
+          body: {
+            appendChild: (node: { textContent: string }) => {
+              injectedSource = node.textContent;
+            },
+          },
+        };
+        new Function('document', bootstrapBody)(fakeDoc);
+      } else {
+        injectedSource = bootstrapBody;
+      }
+      expect(injectedSource).toBe(code);
+      expect(new Function(injectedSource)()).toBe(expected);
+    }
   });
 
   it('executes HTML, styles, events, refs, fragments, components, render(), and SVG safely', () => {
@@ -1446,7 +1529,7 @@ describe('BrowserPreviewRunner — TypeScript & JSX transpilation', () => {
     });
     const doc = await flushUntilDocument(iframe);
     expect(doc).toContain('window.__linguaJsx');
-    expect(doc).toContain('render(__linguaJsx("h1", null, "Hi"));');
+    expect(extractUserScriptSource(doc)).toContain('render(__linguaJsx("h1", null, "Hi"));');
     const runId = doc.match(/var RUN_ID = "([^"]+)";/u)![1]!;
     postBridgeMessage({ __lingua: BRIDGE_DISCRIMINATOR, runId, type: 'done' });
     await expect(promise).resolves.toMatchObject({ kind: 'success' });
@@ -1579,7 +1662,7 @@ describe('BrowserPreviewRunner — TypeScript & JSX transpilation', () => {
     loadEsbuildMock.mockRejectedValueOnce(new Error('offline wasm fetch'));
     const run = runner.execute('render(<div />);', { language: 'javascript' });
     const doc = await flushUntilDocument(iframe);
-    expect(doc).toContain('render(<div />);');
+    expect(extractUserScriptSource(doc)).toContain('render(<div />);');
     expect(doc).not.toContain('window.__linguaJsx');
     const runId = doc.match(/var RUN_ID = "([^"]+)";/u)![1]!;
     postBridgeMessage({ __lingua: BRIDGE_DISCRIMINATOR, runId, type: 'done' });

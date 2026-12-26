@@ -168,7 +168,9 @@ test.describe('Browser preview runtime ', () => {
 
     // Classic-script import/export boundary surfaces an error cleanly
     await selectWorkflowMode(page, 'run');
+    await expect(run).toHaveAttribute('data-running', 'false', { timeout: 15_000 });
     await edit(['// @preview-refresh off', 'import React from "react";', 'render(<div>{React}</div>);'].join('\n'));
+    await expect(run).toHaveAttribute('data-running', 'false', { timeout: 15_000 });
     await run.click();
     await expect(page.getByTestId('browser-preview-error-recovery')).toBeVisible({ timeout: 15_000 });
   });

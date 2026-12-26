@@ -21,7 +21,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { isLikelyComplete } from '#src/shared/autoRunGating';
+import { isLikelyComplete, stripJsCommentsAndStrings } from '#src/shared/autoRunGating';
 
 describe('isLikelyComplete — language gating', () => {
   it('returns ok for non-JS/TS languages even on incomplete-looking buffers', () => {
@@ -457,5 +457,66 @@ describe('isLikelyComplete — browser-preview JSX opt-in', () => {
     expect(
       isLikelyComplete('typescript', 'const s = `${x', { allowJsx: true, isJsxFile: true })
     ).toEqual({ ready: false, reason: 'incomplete' });
+  });
+
+  it('allows quotes, slashes, and URLs in JSX text while keeping unclosed JS strings after } gated', () => {
+    const validJsxCases = [
+      "render(\n  <div>\n    Don't worry,\n    it's fine\n  </div>\n)",
+      'render(<div>5" wide</div>)',
+      'render(<div>/home\n</div>)',
+      'render(<div>/home</div>)',
+      'render(<div>https://example.com</div>)',
+      "render(<Card header={<h1>It's ok</h1>}>Don't panic</Card>)",
+    ];
+
+    for (const code of validJsxCases) {
+      expect(isLikelyComplete('javascript', code, { allowJsx: true })).toEqual({
+        ready: true,
+        reason: 'ok',
+      });
+      expect(isLikelyComplete('typescript', code, { allowJsx: true, isJsxFile: true })).toEqual({
+        ready: true,
+        reason: 'ok',
+      });
+    }
+
+    const incompleteCases = [
+      "if (a < b) { foo() }\nrender('hello\n<div>ok</div>",
+      'const s = <string>x;\nconst t = "open',
+      "render(<div>{ 'unclosed\n</div>)",
+    ];
+
+    for (const code of incompleteCases) {
+      expect(isLikelyComplete('typescript', code, { allowJsx: true })).toEqual({
+        ready: false,
+        reason: 'incomplete',
+      });
+    }
+  });
+
+  it('recognizes regex literals after !, ;, ~, else, do, in, of, and instanceof', () => {
+    expect(stripJsCommentsAndStrings('if (!/<div>/.test(s)) {}')).not.toContain('<div>');
+    expect(stripJsCommentsAndStrings('const a = 1; /<div>/.test(s)')).not.toContain('<div>');
+    expect(stripJsCommentsAndStrings('if (a) foo(); else /<div>/.test(s)')).not.toContain('<div>');
+    expect(stripJsCommentsAndStrings('const x = ~/<div>/.test(s)')).not.toContain('<div>');
+
+    const validRegexCases = [
+      'if (!/<div>/.test(s)) {}',
+      "if (!/'/.test(s)) {}",
+      "const a = 1; /'/.test(s)",
+      "const a = ~/'/.test(s)",
+      "if (a) foo(); else /'/.test(s)",
+      "do /'/.test(s); while (false)",
+      "const ok = 'test' in /'/",
+      "for (const x of [/'/]) {}",
+      "const ok = a instanceof /'/",
+    ];
+
+    for (const code of validRegexCases) {
+      expect(isLikelyComplete('javascript', code, { allowJsx: true })).toEqual({
+        ready: true,
+        reason: 'ok',
+      });
+    }
   });
 });

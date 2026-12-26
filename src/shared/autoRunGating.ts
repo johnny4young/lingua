@@ -156,13 +156,26 @@ const REGEX_PREFIX_KEYWORDS = new Set([
   'void',
   'await',
   'yield',
+  'else',
+  'do',
+  'in',
+  'of',
+  'instanceof',
+  'new',
 ]);
 
 function tokenCanPrecedeRegexLiteral(token: string): boolean {
   if (token === '') return true;
-  if (token === '(' || token === '[' || token === '{') return true;
+  if (token === '(' || token === '[' || token === '{' || token === ';') return true;
+  if (token.endsWith('!') || token.endsWith('~')) return true;
   if (REGEX_PREFIX_KEYWORDS.has(token)) return true;
   return TRAILING_INCOMPLETE_OPERATORS.has(token);
+}
+
+function tokenCanPrecedeJsx(token: string): boolean {
+  if (token === '' || token === '}' || token === 'default') return true;
+  if (token === '.') return false;
+  return tokenCanPrecedeRegexLiteral(token);
 }
 
 function consumeRegexLiteral(
@@ -205,13 +218,15 @@ function consumeRegexLiteral(
     }
 
     if (c === '/' && !inCharacterClass) {
-      masked += '/';
       i++;
       while (i < source.length && isIdentifierChar(source[i] ?? '')) {
-        masked += source[i] ?? '';
         i++;
       }
-      return { masked, nextIndex: i, closed: true };
+      // Mask closed regex literals with quote delimiters of the same length so
+      // their closing `/` never reads as a trailing division operator or `/>`.
+      const totalLen = i - start;
+      const closedMask = totalLen >= 2 ? `'${' '.repeat(totalLen - 2)}'` : "'";
+      return { masked: closedMask, nextIndex: i, closed: true };
     }
 
     masked += ' ';
@@ -234,26 +249,46 @@ interface StripResult {
   openBlockComment: boolean;
 }
 
-function isJsxTextApostrophe(source: string, out: string, index: number): boolean {
-  const tail = source.slice(index + 1);
-  const closeMatch = /<\/(?:[A-Za-z_$]|>)/.exec(tail);
-  if (!closeMatch) return false;
-  if (tail.slice(0, closeMatch.index).includes("'")) return false;
+type JsxFrame =
+  | { kind: 'tag'; tagName: string; angleDepth: number }
+  | { kind: 'text'; tagName: string }
+  | { kind: 'expr'; targetBraceDepth: number };
 
-  let j = out.length - 1;
-  while (j >= 0) {
-    const ch = out[j]!;
-    if (ch === ';' || ch === '=' || ch === '<' || ch === '{') return false;
-    if (ch === '}') return out.includes('<');
-    if (ch === '>') {
-      const prev = j > 0 ? out[j - 1] : '';
-      if (prev === '=' || prev === '/') return false;
-      const openIdx = out.lastIndexOf('<', j - 1);
-      if (openIdx === -1) return false;
-      const afterOpen = out[openIdx + 1] ?? '';
-      return afterOpen === '>' || /[A-Za-z_$]/.test(afterOpen);
-    }
-    j--;
+const JSX_TAG_NAME_START_RE = /[A-Za-z_$]/;
+const JSX_TAG_NAME_CHAR_RE = /[\w$.:-]/;
+const JSX_CLOSING_TAG_RE = /<\/(?:[A-Za-z_$][\w$.:-]*)?\s*>/y;
+
+function readJsxTagName(source: string, ltIndex: number): string | null {
+  const next = source[ltIndex + 1] ?? '';
+  if (next === '>') return '';
+  if (!JSX_TAG_NAME_START_RE.test(next)) return null;
+  let end = ltIndex + 2;
+  while (end < source.length && JSX_TAG_NAME_CHAR_RE.test(source[end] ?? '')) {
+    end++;
+  }
+  const after = source[end] ?? '';
+  if (
+    after === '' ||
+    isWhitespaceChar(after) ||
+    after === '>' ||
+    after === '/' ||
+    after === '<' ||
+    after === ',' ||
+    after === '='
+  ) {
+    return source.slice(ltIndex + 1, end);
+  }
+  return null;
+}
+
+function hasMatchingClosingTag(source: string, fromIndex: number, tagName: string): boolean {
+  const needle = `</${tagName}`;
+  let pos = source.indexOf(needle, fromIndex);
+  while (pos !== -1) {
+    let j = pos + needle.length;
+    while (j < source.length && isWhitespaceChar(source[j] ?? '')) j++;
+    if (source[j] === '>') return true;
+    pos = source.indexOf(needle, pos + 1);
   }
   return false;
 }
@@ -287,6 +322,10 @@ function scanSource(source: string, allowJsx = false): StripResult {
   // would prematurely flip out of placeholder context on the first
   // inner `}` and leave `braceDepth` unbalanced.
   const placeholderTargetDepth: number[] = [];
+  // Lightweight JSX tag/text/expression stack (used only when `allowJsx` is true)
+  // so JSX text with `'`, `"`, `/`, `//`, `/*` never opens JS strings/comments/regexes
+  // while JS mode outside JSX text still enforces exact quote/comment rules.
+  const jsxStack: JsxFrame[] = [];
   let i = 0;
   const len = source.length;
   // Output buffer: copy chars 1:1, except inside comments where we
@@ -401,7 +440,72 @@ function scanSource(source: string, allowJsx = false): StripResult {
       continue;
     }
 
-    // JS context (top-level OR template placeholder).
+    const jsxTop = jsxStack[jsxStack.length - 1];
+
+    // JSX text context: treat quotes, slashes, comments, and parens as plain text.
+    if (jsxTop?.kind === 'text') {
+      if (c === '{') {
+        braceDepth++;
+        jsxStack.push({ kind: 'expr', targetBraceDepth: braceDepth });
+        out += '{';
+        i++;
+        continue;
+      }
+      if (c === '}') {
+        braceDepth--;
+        out += '}';
+        i++;
+        continue;
+      }
+      if (c === '<') {
+        if (next === '/') {
+          JSX_CLOSING_TAG_RE.lastIndex = i;
+          const closeMatch = JSX_CLOSING_TAG_RE.exec(source);
+          if (closeMatch) {
+            const closeTag = closeMatch[0];
+            const closeName = closeTag.slice(2, -1).trim();
+            out += closeTag;
+            i += closeTag.length;
+            let matchedIdx = -1;
+            for (let k = jsxStack.length - 1; k >= 0; k--) {
+              const frame = jsxStack[k]!;
+              if (frame.kind === 'expr') break;
+              if (frame.kind === 'text' && frame.tagName === closeName) {
+                matchedIdx = k;
+                break;
+              }
+            }
+            if (matchedIdx !== -1) {
+              jsxStack.length = matchedIdx;
+            } else {
+              jsxStack.pop();
+            }
+            continue;
+          }
+        } else {
+          const tagName = readJsxTagName(source, i);
+          if (tagName === '') {
+            out += '<>';
+            i += 2;
+            if (hasMatchingClosingTag(source, i, '')) {
+              jsxStack.push({ kind: 'text', tagName: '' });
+            }
+            continue;
+          }
+          if (tagName !== null) {
+            out += `<${tagName}`;
+            i += 1 + tagName.length;
+            jsxStack.push({ kind: 'tag', tagName, angleDepth: 0 });
+            continue;
+          }
+        }
+      }
+      out += c === '\n' ? '\n' : ' ';
+      i++;
+      continue;
+    }
+
+    // JS / JSX-tag / JSX-expression context.
     if (c === '/' && next === '/') {
       inLineComment = true;
       out += '  ';
@@ -414,30 +518,85 @@ function scanSource(source: string, allowJsx = false): StripResult {
       i += 2;
       continue;
     }
-    if (
-      c === '/' &&
-      !(
-        allowJsx &&
-        out[out.length - 1] === '<' &&
-        next !== undefined &&
-        (next === '>' || /[A-Za-z_$]/.test(next))
-      ) &&
-      tokenCanPrecedeRegexLiteral(lastSignificantToken(out))
-    ) {
-      const regex = consumeRegexLiteral(source, i);
-      out += regex.masked;
-      i = regex.nextIndex;
-      if (!regex.closed) {
-        unterminatedRegex = true;
-      }
-      continue;
-    }
-    if (c === "'") {
-      if (allowJsx && isJsxTextApostrophe(source, out, i)) {
-        out += c;
+    if (jsxTop?.kind === 'tag') {
+      if (c === '{') {
+        braceDepth++;
+        jsxStack.push({ kind: 'expr', targetBraceDepth: braceDepth });
+        out += '{';
         i++;
         continue;
       }
+      if (c === '/' && next === '>' && jsxTop.angleDepth === 0) {
+        jsxStack.pop();
+        out += '/>';
+        i += 2;
+        continue;
+      }
+      if (c === '=' && next === '>') {
+        out += '=>';
+        i += 2;
+        continue;
+      }
+      if (c === '<') {
+        jsxTop.angleDepth++;
+        out += '<';
+        i++;
+        continue;
+      }
+      if (c === '>') {
+        if (jsxTop.angleDepth > 0) {
+          jsxTop.angleDepth--;
+          out += '>';
+          i++;
+          continue;
+        }
+        out += '>';
+        i++;
+        if (hasMatchingClosingTag(source, i, jsxTop.tagName)) {
+          jsxStack[jsxStack.length - 1] = { kind: 'text', tagName: jsxTop.tagName };
+        } else {
+          jsxStack.pop();
+        }
+        continue;
+      }
+    } else {
+      if (allowJsx && c === '<' && tokenCanPrecedeJsx(lastSignificantToken(out))) {
+        const tagName = readJsxTagName(source, i);
+        if (tagName === '') {
+          out += '<>';
+          i += 2;
+          if (hasMatchingClosingTag(source, i, '')) {
+            jsxStack.push({ kind: 'text', tagName: '' });
+          }
+          continue;
+        }
+        if (tagName !== null) {
+          out += `<${tagName}`;
+          i += 1 + tagName.length;
+          jsxStack.push({ kind: 'tag', tagName, angleDepth: 0 });
+          continue;
+        }
+      }
+      if (
+        c === '/' &&
+        !(
+          allowJsx &&
+          out[out.length - 1] === '<' &&
+          next !== undefined &&
+          (next === '>' || /[A-Za-z_$]/.test(next))
+        ) &&
+        tokenCanPrecedeRegexLiteral(lastSignificantToken(out))
+      ) {
+        const regex = consumeRegexLiteral(source, i);
+        out += regex.masked;
+        i = regex.nextIndex;
+        if (!regex.closed) {
+          unterminatedRegex = true;
+        }
+        continue;
+      }
+    }
+    if (c === "'") {
       inSingleQuote = true;
       out += c;
       i++;
@@ -496,11 +655,12 @@ function scanSource(source: string, allowJsx = false): StripResult {
         templateStack.length > 0 &&
         templateStack[templateStack.length - 1] === false &&
         placeholderTargetDepth.length > 0 &&
-        braceDepth ===
-          (placeholderTargetDepth[placeholderTargetDepth.length - 1] ?? 0) - 1
+        braceDepth === (placeholderTargetDepth[placeholderTargetDepth.length - 1] ?? 0) - 1
       ) {
         templateStack[templateStack.length - 1] = true;
         placeholderTargetDepth.pop();
+      } else if (jsxTop?.kind === 'expr' && braceDepth === jsxTop.targetBraceDepth - 1) {
+        jsxStack.pop();
       }
       out += c;
       i++;
@@ -511,10 +671,7 @@ function scanSource(source: string, allowJsx = false): StripResult {
   }
 
   const unbalanced =
-    bracketDepth !== 0 ||
-    squareDepth !== 0 ||
-    braceDepth !== 0 ||
-    templateStack.length !== 0;
+    bracketDepth !== 0 || squareDepth !== 0 || braceDepth !== 0 || templateStack.length !== 0;
 
   const openTemplatePlaceholder = templateStack.some((isRaw) => !isRaw);
   const openQuote =

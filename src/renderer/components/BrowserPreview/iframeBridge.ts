@@ -425,26 +425,30 @@ export interface PreviewDocumentInput {
  *   4. `<body>` seed from sibling HTML tab — falls back
  *      to an empty body so DOM-mutating user code has somewhere
  *      to write.
- *   5. User code as a separate `<script>` so a top-level
- *      `return` in user code is a SyntaxError caught by the
- *      bridge's `error` listener.
+ *   5. User code delivered via a `<`-escaped JSON bootstrap `<script>`
+ *      that creates a separate `<script>` element via `textContent` and
+ *      appends it synchronously under `script-src 'unsafe-inline'`. This
+ *      keeps HTML5 script parsing immune to `</script` and `<!--` while
+ *      executing arbitrary JS (including regexes, `String.raw`, and
+ *      `a<!--b`) byte-for-byte unmodified, and still ensures a top-level
+ *      `return` is a SyntaxError caught by the bridge's `error` listener.
  *   6. Done IIFE — fires after user code completes.
  */
 export function buildPreviewDocument(input: PreviewDocumentInput): string {
   const bridgeScript = buildBridgeScript(input.runId);
   const doneScript = buildDoneScript(input.runId);
-  // Escape HTML5 close-script sequences and `<!--` so user code cannot break out
-  // of `<script>` or enter script-data double-escaped state.
-  const escapedUserCode = input.userCode
-    .replace(/<\/(script)(?=[\s/>])/giu, '<\\/$1')
-    .replace(/<!--/gu, '<\\!--');
+  // Deliver user code as a `<`-escaped JSON literal mounted via `script.textContent`
+  // so HTML5 never sees `</script` or `<!--` while JS executes unmodified.
+  const serializedUserCode = JSON.stringify(input.userCode)
+    .replace(/</gu, '\\u003c')
+    .replace(/\u2028/gu, '\\u2028')
+    .replace(/\u2029/gu, '\\u2029');
+  const userScriptBootstrap = `(function () { var s = document.createElement('script'); s.textContent = ${serializedUserCode}; document.body.appendChild(s); })();`;
   // Escape HTML5 close-style sequences so sibling CSS stays inside `<style>`.
   const escapedSiblingCss = input.siblingCss
     ? input.siblingCss.replace(/<\/(style)(?=[\s/>])/giu, '<\\/$1')
     : undefined;
-  const cssBlock = escapedSiblingCss
-    ? `<style>\n${escapedSiblingCss}\n</style>`
-    : '';
+  const cssBlock = escapedSiblingCss ? `<style>\n${escapedSiblingCss}\n</style>` : '';
   const bodySeed = input.siblingHtml ?? '';
   const jsxRuntimeBlock = input.includeJsxRuntime
     ? `\n  <script>${buildJsxRuntimeScript()}</script>`
@@ -461,7 +465,7 @@ export function buildPreviewDocument(input: PreviewDocumentInput): string {
 <body>
 ${bodySeed}
 <script>
-${escapedUserCode}
+${userScriptBootstrap}
 </script>
 <script>${doneScript}</script>
 </body>
