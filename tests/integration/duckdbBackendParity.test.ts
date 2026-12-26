@@ -471,10 +471,16 @@ describe('Local engine parity: DuckDB-WASM and native', () => {
         const fullParquet = await exportFullResult(sql, 'parquet', DEFAULT_EXPORT_OPTIONS, { columnKeys: keys });
         const loadedJson = serializeRows('json', queryRes.columns, queryRes.rows, DEFAULT_EXPORT_OPTIONS);
         const loadedNdjson = serializeRows('ndjson', queryRes.columns, queryRes.rows, DEFAULT_EXPORT_OPTIONS);
-        // Empty-key fallback skips positional alias wrapper cleanly instead of emitting "".
-        const emptyKeyCsv = await exportFullResult('SELECT 1, 2', 'csv', DEFAULT_EXPORT_OPTIONS, {
-          columnKeys: ['', '_1'],
-        });
+        // Empty-key exports reject with SqlExportError('unsupported') instead of running unaliased COPY.
+        let emptyKeyError: { name?: string; status?: string } | null = null;
+        try {
+          await exportFullResult('SELECT 1, 2', 'csv', DEFAULT_EXPORT_OPTIONS, {
+            columnKeys: ['', '_1'],
+          });
+        } catch (err) {
+          const typed = err as { name?: string; status?: string };
+          emptyKeyError = { name: typed.name, status: typed.status };
+        }
         return {
           fullCsv: new TextDecoder().decode(fullCsv.data as Uint8Array).trim(),
           fullTsv: new TextDecoder().decode(fullTsv.data as Uint8Array).trim(),
@@ -484,7 +490,7 @@ describe('Local engine parity: DuckDB-WASM and native', () => {
           loadedNdjson: JSON.parse(loadedNdjson.trim()),
           parquetRows: fullParquet.rowCount,
           parquetMagic: new TextDecoder().decode((fullParquet.data as Uint8Array).subarray(0, 4)),
-          emptyKeyRowCount: emptyKeyCsv.rowCount,
+          emptyKeyError,
         };
       });
       expect(res.fullCsv).toBe('id,id_2,ID_1\n10,99,300');
@@ -494,7 +500,7 @@ describe('Local engine parity: DuckDB-WASM and native', () => {
       expect(res.fullNdjson).toEqual(res.loadedNdjson);
       expect(res.parquetRows).toBe(1);
       expect(res.parquetMagic).toBe('PAR1');
-      expect(res.emptyKeyRowCount).toBe(1);
+      expect(res.emptyKeyError).toEqual({ name: 'SqlExportError', status: 'unsupported' });
     });
 
     it('reads DuckDB 2.0 tuples, variants, and nanosecond timestamptz cleanly', async () => {
