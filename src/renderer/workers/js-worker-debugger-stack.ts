@@ -7,7 +7,7 @@ import { noteJsWorkerDebugLine, reachJsWorkerDebugLines } from './js-worker-debu
 
 /** The frame a token names while its call runs; the top level otherwise, as for the reach call's 1. */
 export function jsWorkerDebugFrame(session: JsWorkerDebuggerSession, token: unknown): JsWorkerDebuggerFrame {
-  return (typeof token === 'object' && token !== null && session.frames.get(token)) || session.root;
+  return (typeof token === 'object' && token !== null && wmGet(session.frames, token)) || session.root;
 }
 
 /** Whether the armed step pauses on a statement of `frame`: any for into, the stepped frame or a caller of it for over, only a caller for out. */
@@ -32,7 +32,10 @@ export function holdJsWorkerPause(session: JsWorkerDebuggerSession, pause: () =>
 }
 
 const { create: createNullProto, freeze } = Object;
-// Null-prototype WeakMap tokens keep boxed returns non-thenable even under Object.prototype.then pollution.
+const wmGet = Function.prototype.call.bind(WeakMap.prototype.get) as <V>(m: WeakMap<object, V>, k: object) => V | undefined;
+const wmSet = Function.prototype.call.bind(WeakMap.prototype.set) as <V>(m: WeakMap<object, V>, k: object, v: V) => WeakMap<object, V>;
+const wmDel = Function.prototype.call.bind(WeakMap.prototype.delete) as (m: WeakMap<object, unknown>, k: object) => boolean;
+// Frozen null-prototype WeakMap tokens stay non-thenable and immune to WeakMap.prototype monkey-patching.
 const debugBoxes = new WeakMap<object, unknown>();
 
 function pushJsWorkerDebugFrame(session: JsWorkerDebuggerSession, functionName: string, line: number): object {
@@ -42,7 +45,7 @@ function pushJsWorkerDebugFrame(session: JsWorkerDebuggerSession, functionName: 
   calls.set(functionName, callIndex);
   const frame: JsWorkerDebuggerFrame = { functionName, declarationLine: line, line, callIndex, parent: caller };
   const token = freeze(createNullProto(null) as object);
-  session.frames.set(token, frame);
+  wmSet(session.frames, token, frame);
   session.active = frame;
   return token;
 }
@@ -56,7 +59,7 @@ export function createJsWorkerDebugHelpers(session: JsWorkerDebuggerSession) {
       const frame = jsWorkerDebugFrame(session, token);
       if (frame === session.root) return;
       frame.returned = true;
-      session.frames.delete(token as object);
+      wmDel(session.frames, token as object);
       if (session.active === frame) session.active = frame.parent ?? session.root;
     },
     // `owner`: 0 for a body without a frame, 1 for the top level, else the body's frame token.
@@ -70,7 +73,7 @@ export function createJsWorkerDebugHelpers(session: JsWorkerDebuggerSession) {
       if (session.enabled) session.active = jsWorkerDebugFrame(session, token);
       return value;
     },
-    box: (value: unknown) => { const token = createNullProto(null) as object; debugBoxes.set(token, value); return token; },
-    unbox: (boxed: unknown) => (typeof boxed === 'object' && boxed !== null ? debugBoxes.get(boxed) : undefined),
+    box: (value: unknown) => { const token = freeze(createNullProto(null) as object); wmSet(debugBoxes, token, value); return token; },
+    unbox: (boxed: unknown) => (typeof boxed === 'object' && boxed !== null ? wmGet(debugBoxes, boxed) : undefined),
   };
 }

@@ -2,7 +2,7 @@ import { Parser } from 'acorn';
 import MagicString from 'magic-string';
 import { LEAST_UPPER_BOUND, TraceMap, originalPositionFor } from '@jridgewell/trace-mapping';
 import type { UnassignedBinding } from '../../shared/scopeSnapshot';
-import { forEachPatternName, isFunction, MAX_NESTING } from './instrumentAst';
+import { forEachPatternName, isFunction } from './instrumentAst';
 import { analyzeDebugPromotion, type AwaitableDebugTargets } from './debuggerPromotion';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -389,8 +389,10 @@ function markAwaitableDebugFunctions(
   ms: MagicString,
   targets: AwaitableDebugTargets
 ): void {
-  const visit = (node: AcornNode, depth: number): void => {
-    if (!isAcornNode(node) || depth > MAX_NESTING) return;
+  const stack: AcornNode[] = [ast];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (!isAcornNode(node)) continue;
     if (
       targets.nodes.has(node) &&
       (node as { async?: boolean }).async !== true &&
@@ -404,15 +406,13 @@ function markAwaitableDebugFunctions(
       const value = (node as unknown as Record<string, unknown>)[key];
       if (Array.isArray(value)) {
         for (const item of value) {
-          if (isAcornNode(item)) visit(item as AcornNode, depth + 1);
+          if (isAcornNode(item)) stack.push(item as AcornNode);
         }
       } else if (isAcornNode(value)) {
-        visit(value as AcornNode, depth + 1);
+        stack.push(value as AcornNode);
       }
     }
-  };
-
-  visit(ast, 0);
+  }
 }
 
 const IDENT_BEFORE_HELPER_RE = /[\p{ID_Continue}$_]$/u;
@@ -431,9 +431,35 @@ function awaitKnownDebugCalls(
   ms: MagicString,
   targets: AwaitableDebugTargets
 ): void {
-  const visit = (node: AcornNode, owner: string | null, depth: number): void => {
-    if (!isAcornNode(node) || depth > MAX_NESTING) return;
+  // Explicit stack post-order walk: children wrap before parents so nested edits
+  // sharing `node.end` (e.g. `await f()`) apply strictly inside-out in MagicString.
+  const stack: Array<{ node: AcornNode; owner: string | null; expanded: boolean }> = [
+    { node: ast, owner: '1', expanded: false },
+  ];
+  while (stack.length > 0) {
+    const entry = stack.pop()!;
+    const { node, owner } = entry;
+    if (!isAcornNode(node)) continue;
 
+    if (entry.expanded) {
+      if (node.type === 'CallExpression' && targets.awaitedCalls.has(node)) {
+        const lead = leadingSpaceIfNeeded(ms.original, node.start);
+        if (owner) {
+          ms.prependRight(node.start, `${lead}${UNBOX_HELPER_NAME}(${RESUME_HELPER_NAME}(await `);
+          ms.appendLeft(node.end, `, ${owner}))`);
+        } else {
+          ms.prependRight(node.start, `${lead}${UNBOX_HELPER_NAME}(await `);
+          ms.appendLeft(node.end, ')');
+        }
+      } else if (node.type === 'AwaitExpression' && owner) {
+        const lead = leadingSpaceIfNeeded(ms.original, node.start);
+        ms.prependRight(node.start, `${lead}${RESUME_HELPER_NAME}(`);
+        ms.appendLeft(node.end, `, ${owner})`);
+      }
+      continue;
+    }
+
+    stack.push({ node, owner, expanded: true });
     const childOwner = isFunction(node)
       ? ownsFrameToken(node, targets)
         ? FRAME_TOKEN
@@ -442,8 +468,7 @@ function awaitKnownDebugCalls(
         ? null
         : owner;
 
-    // Visit children first (post-order) so nested wraps sharing `node.end`
-    // (e.g. `await f()`) apply strictly inside-out in MagicString.
+    const children: Array<{ node: AcornNode; owner: string | null }> = [];
     for (const key of Object.keys(node)) {
       if (key === 'type' || key === 'start' || key === 'end' || key === 'loc') continue;
       const nextOwner =
@@ -455,30 +480,17 @@ function awaitKnownDebugCalls(
       const value = (node as unknown as Record<string, unknown>)[key];
       if (Array.isArray(value)) {
         for (const item of value) {
-          if (isAcornNode(item)) visit(item as AcornNode, nextOwner, depth + 1);
+          if (isAcornNode(item)) children.push({ node: item as AcornNode, owner: nextOwner });
         }
       } else if (isAcornNode(value)) {
-        visit(value as AcornNode, nextOwner, depth + 1);
+        children.push({ node: value as AcornNode, owner: nextOwner });
       }
     }
-
-    if (node.type === 'CallExpression' && targets.awaitedCalls.has(node)) {
-      const lead = leadingSpaceIfNeeded(ms.original, node.start);
-      if (owner) {
-        ms.prependRight(node.start, `${lead}${UNBOX_HELPER_NAME}(${RESUME_HELPER_NAME}(await `);
-        ms.appendLeft(node.end, `, ${owner}))`);
-      } else {
-        ms.prependRight(node.start, `${lead}${UNBOX_HELPER_NAME}(await `);
-        ms.appendLeft(node.end, ')');
-      }
-    } else if (node.type === 'AwaitExpression' && owner) {
-      const lead = leadingSpaceIfNeeded(ms.original, node.start);
-      ms.prependRight(node.start, `${lead}${RESUME_HELPER_NAME}(`);
-      ms.appendLeft(node.end, `, ${owner})`);
+    for (let i = children.length - 1; i >= 0; i -= 1) {
+      const child = children[i];
+      if (child) stack.push({ ...child, expanded: false });
     }
-  };
-
-  visit(ast, '1', 0);
+  }
 }
 
 /**
@@ -491,8 +503,12 @@ function boxPromotedReturns(
   ms: MagicString,
   targets: AwaitableDebugTargets
 ): void {
-  const visit = (node: AcornNode, inPromotedFn: boolean, depth: number): void => {
-    if (!isAcornNode(node) || depth > MAX_NESTING) return;
+  const stack: Array<{ node: AcornNode; inPromotedFn: boolean }> = [
+    { node: ast, inPromotedFn: false },
+  ];
+  while (stack.length > 0) {
+    const { node, inPromotedFn } = stack.pop()!;
+    if (!isAcornNode(node)) continue;
 
     if (node.type === 'ReturnStatement' && inPromotedFn && isAcornNode(node.argument)) {
       const lead = leadingSpaceIfNeeded(ms.original, node.argument.start);
@@ -512,15 +528,13 @@ function boxPromotedReturns(
       const value = (node as unknown as Record<string, unknown>)[key];
       if (Array.isArray(value)) {
         for (const item of value) {
-          if (isAcornNode(item)) visit(item as AcornNode, nextInPromoted, depth + 1);
+          if (isAcornNode(item)) stack.push({ node: item as AcornNode, inPromotedFn: nextInPromoted });
         }
       } else if (isAcornNode(value)) {
-        visit(value as AcornNode, nextInPromoted, depth + 1);
+        stack.push({ node: value as AcornNode, inPromotedFn: nextInPromoted });
       }
     }
-  };
-
-  visit(ast, false, 0);
+  }
 }
 
 /**
@@ -827,6 +841,60 @@ function injectReachMarkers(
     }
   };
 
+  const recordNonPromotedExpressionLines = (expr: AcornNode): void => {
+    const startLine = expr.loc?.start.line ?? 0;
+    const endLine = expr.loc?.end.line ?? startLine;
+    if (startLine <= 0) return;
+
+    const excludedRanges: Array<{ start: number; end: number }> = [];
+    const outerNodeCols = new Map<number, number>();
+    const walk: AcornNode[] = [expr];
+
+    while (walk.length > 0) {
+      const current = walk.pop()!;
+      if (!isAcornNode(current)) continue;
+      if (isFunction(current)) {
+        const fnStart = current.loc?.start.line ?? 0;
+        const fnEnd = current.loc?.end.line ?? fnStart;
+        if (fnStart > 0) {
+          if (!outerNodeCols.has(fnStart)) outerNodeCols.set(fnStart, current.loc.start.column);
+          excludedRanges.push({ start: fnStart, end: fnEnd });
+        }
+        continue;
+      }
+      if (current.type === 'StaticBlock') {
+        const sbStart = current.loc?.start.line ?? 0;
+        const sbEnd = current.loc?.end.line ?? sbStart;
+        if (sbStart > 0) excludedRanges.push({ start: sbStart, end: sbEnd });
+        continue;
+      }
+      const nodeStart = current.loc?.start.line ?? 0;
+      if (nodeStart > 0 && !outerNodeCols.has(nodeStart)) {
+        outerNodeCols.set(nodeStart, current.loc.start.column);
+      }
+      for (const key of Object.keys(current)) {
+        if (key === 'type' || key === 'start' || key === 'end' || key === 'loc') continue;
+        const value = (current as unknown as Record<string, unknown>)[key];
+        if (Array.isArray(value)) {
+          for (const item of value) {
+            if (isAcornNode(item)) walk.push(item as AcornNode);
+          }
+        } else if (isAcornNode(value)) {
+          walk.push(value as AcornNode);
+        }
+      }
+    }
+
+    for (let jsLine = startLine; jsLine <= endLine; jsLine += 1) {
+      const inExcluded = excludedRanges.some((range) => jsLine >= range.start && jsLine <= range.end);
+      if (inExcluded && !outerNodeCols.has(jsLine)) continue;
+      const userLine = translateLine(jsLine, outerNodeCols.get(jsLine));
+      if (Number.isInteger(userLine) && userLine > 0) {
+        nonPromotedLineSet.add(userLine);
+      }
+    }
+  };
+
   // `owner` is the reach call's last argument: 0 for a body without a frame, 1 for the top level, else the body's frame token.
   const stack: Array<{ node: AcornNode; owner: string; yields: boolean; inSyncContext: boolean }> = [
     { node: ast, owner: '1', yields: true, inSyncContext: false },
@@ -882,7 +950,7 @@ function injectReachMarkers(
           const own = ownsFrameToken(item, awaitableTargets) ? FRAME_TOKEN : '0';
           if (body && isAcornNode(body)) {
             if (!awaits && body.type !== 'BlockStatement') {
-              recordNonPromotedRange(body);
+              recordNonPromotedExpressionLines(body);
             }
             stack.push({ node: body, owner: own, yields: awaits, inSyncContext: !awaits });
           }

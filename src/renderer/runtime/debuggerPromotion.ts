@@ -54,9 +54,14 @@ function isArgumentsShadowed(scope: Scope, stopScope: Scope | null): boolean {
 function isSafeArgumentsAccess(node: AcornNode, parent: AcornNode | null): boolean {
   if (parent?.type !== 'MemberExpression' || parent.object !== node) return false;
   if (!parent.computed) {
-    return parent.property?.type === 'Identifier' && parent.property.name !== 'callee';
+    return parent.property?.type === 'Identifier' && parent.property.name === 'length';
   }
-  return parent.property?.type === 'Literal' && typeof parent.property.value === 'number';
+  return (
+    parent.property?.type === 'Literal' &&
+    typeof parent.property.value === 'number' &&
+    Number.isInteger(parent.property.value) &&
+    parent.property.value >= 0
+  );
 }
 
 function isEligibleSyncCandidate(node: unknown): node is AcornNode {
@@ -327,7 +332,7 @@ export function analyzeDebugPromotion(ast: AcornNode): AwaitableDebugTargets {
       fnBodyScope.set(node, bodyScope);
       if (node.body?.type === 'BlockStatement') {
         for (const stmt of node.body.body ?? []) {
-          collectHoistedVars(stmt, bodyScope, false, depth + 1);
+          collectHoistedVars(stmt, bodyScope, false, depth + 2);
         }
         registerStatementListDeclarations(node.body.body ?? [], bodyScope, true);
         for (const [name, bodyBinding] of bodyScope.bindings) {
@@ -376,12 +381,18 @@ export function analyzeDebugPromotion(ast: AcornNode): AwaitableDebugTargets {
       const swScope = createScope(scope, 'block');
       nodeScope.set(node, swScope);
       for (const switchCase of node.cases ?? []) {
+        if (!isNode(switchCase)) continue;
+        if (depth + 1 > MAX_NESTING) {
+          truncated = true;
+          return;
+        }
         registerStatementListDeclarations(switchCase.consequent ?? [], swScope, false);
       }
       for (const switchCase of node.cases ?? []) {
-        if (switchCase.test) buildScopes(switchCase.test, swScope, depth + 1);
+        if (!isNode(switchCase)) continue;
+        if (switchCase.test) buildScopes(switchCase.test, swScope, depth + 2);
         for (const stmt of switchCase.consequent ?? []) {
-          buildScopes(stmt, swScope, depth + 1);
+          buildScopes(stmt, swScope, depth + 2);
         }
       }
       return;
@@ -512,13 +523,17 @@ export function analyzeDebugPromotion(ast: AcornNode): AwaitableDebugTargets {
       case 'ObjectPattern': {
         for (const prop of pattern.properties ?? []) {
           if (!isNode(prop)) continue;
+          if (depth + 1 > MAX_NESTING) {
+            truncated = true;
+            return;
+          }
           if (prop.type === 'RestElement') {
-            visitPattern(prop.argument, scope, awaitContext, argsOwner, markReassigned, depth + 1);
+            visitPattern(prop.argument, scope, awaitContext, argsOwner, markReassigned, depth + 2);
           } else {
             if (prop.computed && isNode(prop.key)) {
-              visitExpr(prop.key, prop, scope, awaitContext, argsOwner, depth + 1);
+              visitExpr(prop.key, prop, scope, awaitContext, argsOwner, depth + 2);
             }
-            visitPattern(prop.value, scope, awaitContext, argsOwner, markReassigned, depth + 1);
+            visitPattern(prop.value, scope, awaitContext, argsOwner, markReassigned, depth + 2);
           }
         }
         return;
@@ -725,9 +740,14 @@ export function analyzeDebugPromotion(ast: AcornNode): AwaitableDebugTargets {
         if (node.discriminant) visitExpr(node.discriminant, node, scope, awaitContext, argsOwner, depth + 1);
         const swScope = nodeScope.get(node) ?? scope;
         for (const switchCase of node.cases ?? []) {
-          if (switchCase.test) visitExpr(switchCase.test, switchCase, swScope, awaitContext, argsOwner, depth + 1);
+          if (!isNode(switchCase)) continue;
+          if (depth + 1 > MAX_NESTING) {
+            truncated = true;
+            return;
+          }
+          if (switchCase.test) visitExpr(switchCase.test, switchCase, swScope, awaitContext, argsOwner, depth + 2);
           for (const stmt of switchCase.consequent ?? []) {
-            visitExpr(stmt, switchCase, swScope, awaitContext, argsOwner, depth + 1);
+            visitExpr(stmt, switchCase, swScope, awaitContext, argsOwner, depth + 2);
           }
         }
         return;

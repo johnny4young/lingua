@@ -613,4 +613,88 @@ describe('JS worker Run/Debug equivalence', () => {
       ['2']
     );
   });
+
+  it('never diverges between promotion analysis and AST rewrites near MAX_NESTING across switch cases and object patterns', async () => {
+    await expectEquivalent(
+      [
+        'function f() { return 42; }',
+        `switch (1) { case 1: switch (1) { case 1: var x = f()${' + 0'.repeat(394)}; } }`,
+        'console.log(x);',
+      ].join('\n'),
+      ['42']
+    );
+
+    await expectEquivalent(
+      [
+        `switch (1) { case 1: switch (1) { case 1: ${'{'.repeat(392)} var f = () => { return 42; }; ${'}'.repeat(392)} } }`,
+        'console.log(f());',
+      ].join('\n'),
+      ['42']
+    );
+
+    const openObj = '{ a: '.repeat(198);
+    const closeObj = ' }'.repeat(198);
+    await expectEquivalent(
+      [
+        'function f() { return 42; }',
+        `function read(${openObj}v = f()${closeObj}) { return v; }`,
+        'let obj = {};',
+        'let cur = obj;',
+        'for (let i = 0; i < 197; i += 1) { cur.a = {}; cur = cur.a; }',
+        'console.log(read(obj));',
+      ].join('\n'),
+      ['42']
+    );
+  });
+
+  it('demotes functions escaping arguments via prototype methods like arguments.valueOf().callee', async () => {
+    await expectEquivalent(
+      [
+        'function fact(n) {',
+        '  if (n <= 1) return 1;',
+        '  return n * arguments.valueOf().callee(n - 1);',
+        '}',
+        'function optFact(n) {',
+        '  if (n <= 1) return 1;',
+        '  return n * arguments?.valueOf()?.callee(n - 1);',
+        '}',
+        'console.log(fact(4), optFact(4));',
+      ].join('\n'),
+      ['24 24']
+    );
+  });
+
+  it('keeps boxed returns and frame tracking immune to WeakMap.prototype monkey-patching', async () => {
+    await expectEquivalent(
+      [
+        'function f() { return 42; }',
+        'const origGet = WeakMap.prototype.get;',
+        'const origSet = WeakMap.prototype.set;',
+        'const origDel = WeakMap.prototype.delete;',
+        'let leaked = 0;',
+        'WeakMap.prototype.set = function (k, v) {',
+        '  leaked += 1;',
+        '  return origSet.call(this, k, v);',
+        '};',
+        'WeakMap.prototype.get = function () {',
+        '  leaked += 1;',
+        '  return "polluted";',
+        '};',
+        'WeakMap.prototype.delete = function (k) {',
+        '  leaked += 1;',
+        '  return origDel.call(this, k);',
+        '};',
+        'let result;',
+        'try {',
+        '  result = f();',
+        '} finally {',
+        '  WeakMap.prototype.get = origGet;',
+        '  WeakMap.prototype.set = origSet;',
+        '  WeakMap.prototype.delete = origDel;',
+        '}',
+        'console.log(result, leaked);',
+      ].join('\n'),
+      ['42 0']
+    );
+  });
 });

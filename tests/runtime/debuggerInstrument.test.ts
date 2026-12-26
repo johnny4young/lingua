@@ -356,6 +356,39 @@ describe('instrumentForDebugger ', () => {
 
       const multiExpr = 'const isExpired = (u) =>\n  u.active &&\n  u.expired;\nusers.filter(isExpired);\n';
       expect(instrumentForDebugger(multiExpr).nonPromotedLines).toEqual([2, 3]);
+
+      const withNestedSyncObj = [
+        'const make = (x) => ({ a: () => { return 1; },',
+        '  b: x + 2,',
+        '});',
+      ].join('\n');
+      expect(instrumentForDebugger(withNestedSyncObj).nonPromotedLines).toContain(2);
+
+      const withNestedSyncArr = [
+        'const make = (x) =>',
+        '  [',
+        '    () => { return x; },',
+        '    x + 1,',
+        '  ];',
+      ].join('\n');
+      expect(instrumentForDebugger(withNestedSyncArr).nonPromotedLines).toEqual(expect.arrayContaining([2, 3, 4]));
+
+      const withNestedAsyncObj = [
+        'const make = (x) => ({',
+        '  a: async () => {',
+        '    const y = 1;',
+        '    // comment inside async fn',
+        '    return y;',
+        '  },',
+        '  b: x + 2,',
+        '});',
+      ].join('\n');
+      const asyncResult = instrumentForDebugger(withNestedAsyncObj);
+      expect(asyncResult.nonPromotedLines).toContain(7);
+      expect(asyncResult.nonPromotedLines).not.toContain(3);
+      expect(asyncResult.nonPromotedLines).not.toContain(4);
+      expect(asyncResult.nonPromotedLines).not.toContain(5);
+      expect(asyncResult.instrumentedLines).toEqual(expect.arrayContaining([3, 5]));
     });
 
     it('does not fuse keywords with helper identifiers on spacing-free return or parenthesized direct calls', () => {
@@ -365,12 +398,21 @@ describe('instrumentForDebugger ', () => {
       expect(result.code).toContain('typeof __lingua_dbg_unbox(');
     });
 
-    it('demotes Annex B.3.5 catch var, sloppy arguments.callee, and ASTs exceeding MAX_NESTING', () => {
+    it('demotes Annex B.3.5 catch var, sloppy arguments escapes, and ASTs exceeding MAX_NESTING', () => {
       const catchVar = instrumentForDebugger('try { throw 1; } catch (f) { var f = () => { return 42; }; f(); }');
       expect(catchVar.code).not.toContain('async (');
 
       const argsCallee = instrumentForDebugger('function f(n) { if (n <= 1) return 1; return n * arguments.callee(n - 1); }\nf(3);');
       expect(argsCallee.code).not.toContain('async function f');
+
+      const argsValueOf = instrumentForDebugger('function f(n) { if (n <= 1) return 1; return n * arguments.valueOf().callee(n - 1); }\nf(3);');
+      expect(argsValueOf.code).not.toContain('async function f');
+
+      const argsFloat = instrumentForDebugger('function f() { return arguments[1.5]; }\nf();');
+      expect(argsFloat.code).not.toContain('async function f');
+
+      const argsSafe = instrumentForDebugger('function f() { return arguments.length + arguments[0]; }\nf(2);');
+      expect(argsSafe.code).toContain('async function f');
 
       const deepAst = instrumentForDebugger(`function f(x) { return x > 1; }\nconst v = [1, 2, 3].filter(f).length${' + 0'.repeat(410)};`);
       expect(deepAst.code).not.toContain('async function f');
