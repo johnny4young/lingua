@@ -64,6 +64,8 @@ function toOutcome(result: SqlDbRunResult): RemoteOutcome {
     ...(result.errorMessage !== undefined ? { errorMessage: result.errorMessage } : {}),
     ...(result.fix ? { fix: result.fix } : {}),
     ...(result.affectedRows !== undefined ? { affectedRows: result.affectedRows } : {}),
+    ...(result.completedAfterCancel ? { completedAfterCancel: true as const } : {}),
+    ...(result.outcomeUnknown ? { outcomeUnknown: true as const } : {}),
   };
 }
 
@@ -101,7 +103,13 @@ export async function executeRemoteScript(
     } finally {
       options.signal?.removeEventListener('abort', onAbort);
     }
-    const outcome = toOutcome(options.signal?.aborted && !isResultStatus(result.status) ? { ...result, status: 'cancelled' } : result);
+    const coerceCancelled =
+      options.signal?.aborted &&
+      !isResultStatus(result.status) &&
+      !result.outcomeUnknown &&
+      result.status !== 'connection-failed' &&
+      result.status !== 'timeout';
+    const outcome = toOutcome(coerceCancelled ? { ...result, status: 'cancelled' } : result);
     const last = index === statements.length - 1;
     if (result.hasMore) {
       if (options.keepCursor && last) outcome.cursor = cursorFor(db, runId);
@@ -109,7 +117,7 @@ export async function executeRemoteScript(
     }
     outcomes.push(outcome);
     options.onStatement?.(index, outcome);
-    if (!isResultStatus(outcome.status)) break;
+    if (!isResultStatus(outcome.status) || outcome.completedAfterCancel) break;
   }
   return outcomes;
 }

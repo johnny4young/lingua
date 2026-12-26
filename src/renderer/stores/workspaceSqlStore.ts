@@ -303,6 +303,7 @@ function persistedQuery(query: SqlQueryV1): SqlQueryV1 {
 }
 
 function isTransientSqlResponse(response: SqlResponseV1): boolean {
+  if (response.outcomeUnknown) return false;
   return (
     response.status === 'timeout' ||
     response.status === 'engine-load-failed' ||

@@ -96,6 +96,55 @@ describe('copyQueryToBytes', () => {
     );
     await expect(copyQueryToBytes('SELECT 1', 'FORMAT csv', 'csv')).rejects.toMatchObject({ status: 'unsupported' });
   });
+
+  it('throws SqlExportError instead of returning file bytes when COPY finishes after cancel', async () => {
+    const files = new Map<string, Uint8Array>();
+    const dropped: string[] = [];
+    let releaseCopy!: () => void;
+    __setDuckDbEngineFactoryForTests(() =>
+      Promise.resolve({
+        connect: async () => ({
+          query: async () => mapArrowTable(countTable(2n)),
+          stream: async (sql: string) => {
+            const name = /TO '([^']+)'/.exec(sql)?.[1];
+            return new Promise((resolve) => {
+              releaseCopy = () => {
+                if (name) files.set(name, new TextEncoder().encode('n\n1\n2\n'));
+                let sent = false;
+                resolve({
+                  fields: () => countTable(2n).schema.fields,
+                  next: async () => {
+                    if (sent) return null;
+                    sent = true;
+                    return countTable(2n);
+                  },
+                });
+              };
+            });
+          },
+          cancel: async () => {
+            releaseCopy();
+            return true;
+          },
+          close: async () => undefined,
+        }),
+        terminate: async () => undefined,
+        registerEmptyFile: async (name) => {
+          files.set(name, new Uint8Array());
+        },
+        readFile: async (name) => files.get(name) ?? new Uint8Array(),
+        dropFile: async (name) => {
+          dropped.push(name);
+        },
+      })
+    );
+    const controller = new AbortController();
+    const pending = copyQueryToBytes('SELECT 1', 'FORMAT csv', 'csv', { signal: controller.signal });
+    await vi.waitFor(() => expect(releaseCopy).toBeTypeOf('function'));
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ status: 'cancelled' });
+    expect(dropped).toHaveLength(1);
+  });
 });
 
 describe('streamQueryRows', () => {

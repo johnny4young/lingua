@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   isEstimableSqlStatement,
+  isLocalWriteSql,
+  isNonAtomicWriteBatch,
   isReadOnlySqlStatement,
   isSqlServerReadBatch,
   isWriteSqlStatement,
@@ -1130,5 +1132,62 @@ describe('redactSqlSecrets on Spanish names and connection strings', () => {
     redactSqlSecrets(`INSERT INTO t (token)${' '.repeat(100_000)}x`, 'postgres');
     redactSqlSecrets('Password=a.b; '.repeat(10_000), 'postgres');
     expect(Date.now() - start).toBeLessThan(2000);
+  });
+});
+
+describe('isLocalWriteSql', () => {
+  it('classifies reads and plain EXPLAIN (even commented) as non-writes and mutations as writes', () => {
+    expect(isLocalWriteSql('SELECT 1')).toBe(false);
+    expect(isLocalWriteSql('-- plan\nEXPLAIN SELECT * FROM orders')).toBe(false);
+    expect(isLocalWriteSql('/* comment */ EXPLAIN WITH a AS (SELECT 1) SELECT * FROM a')).toBe(false);
+    expect(isLocalWriteSql('EXPLAIN ANALYZE DELETE FROM orders')).toBe(true);
+    expect(isLocalWriteSql('UPDATE orders SET paid = true')).toBe(true);
+    expect(isLocalWriteSql('SELECT 1; DELETE FROM orders')).toBe(true);
+    expect(isLocalWriteSql("COPY (SELECT 1) TO 'out.csv' (FORMAT csv)")).toBe(true);
+  });
+});
+
+describe('isNonAtomicWriteBatch', () => {
+  it('keeps single atomic statements across Postgres, MySQL, and SQL Server atomic', () => {
+    expect(isNonAtomicWriteBatch('postgres', 'UPDATE orders SET paid = true')).toBe(false);
+    expect(isNonAtomicWriteBatch('postgres', 'INSERT INTO t VALUES (1) ON CONFLICT (id) DO UPDATE SET a = 2')).toBe(false);
+    expect(isNonAtomicWriteBatch('sqlserver', 'UPDATE orders SET paid = 1 WHERE id = 2;')).toBe(false);
+    expect(isNonAtomicWriteBatch('sqlserver', 'INSERT INTO t (a) SELECT a FROM s UNION ALL SELECT b FROM s2')).toBe(false);
+    expect(isNonAtomicWriteBatch('sqlserver', 'WITH cte AS (SELECT 1 AS a) UPDATE t SET a = cte.a FROM cte')).toBe(false);
+    expect(
+      isNonAtomicWriteBatch(
+        'sqlserver',
+        'MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET a = 1 WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id) WHEN NOT MATCHED BY SOURCE THEN DELETE'
+      )
+    ).toBe(false);
+    expect(
+      isNonAtomicWriteBatch(
+        'sqlserver',
+        'MERGE INTO t USING s ON t.id = s.id WHEN MATCHED AND s.x = 1 THEN UPDATE SET a = 1 WHEN MATCHED THEN UPDATE SET b = 2'
+      )
+    ).toBe(false);
+    expect(isNonAtomicWriteBatch('sqlserver', "UPDATE t SET note = 'x; DELETE FROM t' -- ; DROP TABLE t")).toBe(false);
+    expect(isNonAtomicWriteBatch('mysql', "UPDATE t SET note = 'it\\'s ok' WHERE id = 1")).toBe(false);
+    expect(isNonAtomicWriteBatch('mysql', "UPDATE t SET note = '/*!50000 literal */' WHERE id = 1")).toBe(false);
+  });
+
+  it('flags ClickHouse writes, procedures/anonymous blocks, MySQL #/executable comments, and multi-statement or unclosed T-SQL batches', () => {
+    expect(isNonAtomicWriteBatch('clickhouse', 'INSERT INTO events VALUES (1)')).toBe(true);
+    expect(isNonAtomicWriteBatch('postgres', 'CALL rebuild_cache()')).toBe(true);
+    expect(isNonAtomicWriteBatch('postgres', 'DO $$ BEGIN UPDATE t SET a = 1; END $$')).toBe(true);
+    expect(isNonAtomicWriteBatch('mysql', '# comment\nCALL p()')).toBe(true);
+    expect(isNonAtomicWriteBatch('mysql', '/*!50000 CALL p() */')).toBe(true);
+    expect(isNonAtomicWriteBatch('mysql', '/*M! CALL p() */')).toBe(true);
+    expect(isNonAtomicWriteBatch('sqlserver', 'UPDATE a SET x = 1\nSET @v = 2')).toBe(true);
+    expect(isNonAtomicWriteBatch('sqlserver', 'MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET a = 1\nSET @v = 2')).toBe(true);
+    expect(isNonAtomicWriteBatch('sqlserver', 'UPDATE t SET a = 1 DELETE FROM t')).toBe(true);
+    expect(isNonAtomicWriteBatch('sqlserver', 'INSERT INTO t VALUES (1) SELECT 1')).toBe(true);
+    expect(isNonAtomicWriteBatch('sqlserver', 'UPDATE t SET a = 1; DELETE FROM t')).toBe(true);
+    expect(isNonAtomicWriteBatch('sqlserver', 'UPDATE t SET a = 1 FROM t JOIN u ON (t.id = u.id) DELETE FROM t')).toBe(true);
+    expect(isNonAtomicWriteBatch('sqlserver', 'EXEC dbo.rebuild')).toBe(true);
+    expect(isNonAtomicWriteBatch('sqlserver', "UPDATE t SET a = 'unclosed")).toBe(true);
+    expect(isNonAtomicWriteBatch('postgres', '; CALL p()')).toBe(true);
+    expect(isNonAtomicWriteBatch('mysql', '; CALL p()')).toBe(true);
+    expect(isNonAtomicWriteBatch('postgres', '; DO $$ BEGIN UPDATE t SET a = 1; END $$')).toBe(true);
   });
 });

@@ -7,7 +7,7 @@
  * text is read by that server's quoting and comment rules instead.
  */
 
-import type { SqlEngineKind } from './sqlConnections';
+import type { SqlEngineKind, SqlRemoteEngine } from './sqlConnections';
 
 export interface SqlStatement {
   /** Statement text without the trailing semicolon, trimmed of surrounding whitespace. */
@@ -323,6 +323,17 @@ export function isReadOnlySqlStatement(statement: string): boolean {
   return READ_LEAD.test(code) && !WRITE_WORD.test(code);
 }
 
+/** Whether any statement in `sql` may write or mutate state on Local DuckDB. */
+export function isLocalWriteSql(sql: string): boolean {
+  const parts = splitSqlStatements(sql, 'duckdb');
+  if (parts.length === 0) return false;
+  return parts.some((part) => {
+    if (isReadOnlySqlStatement(part.text)) return false;
+    const code = sqlCodeOnly(part.text).trim();
+    return !(/^explain\b/i.test(code) && !isWriteSqlStatement(part.text));
+  });
+}
+
 const EXPLAIN_ANALYZE = /^explain\s*(\([\s\S]*\banaly[sz]e\b|analy[sz]e\b)/i;
 const REMOTE_READ_LEAD = /^(select|with|values|table|show|describe|desc|explain)\b/i;
 
@@ -406,6 +417,177 @@ export function isSqlServerReadBatch(sql: string): boolean {
   if (code === null) return false;
   const body = code.trim().replace(/;\s*$/, '');
   return /^(select|with)\b/i.test(body) && !body.includes(';') && !TSQL_STATEMENT.test(body);
+}
+
+const TSQL_TOP_LEVEL_STARTERS = new Set([
+  'select',
+  'with',
+  'insert',
+  'update',
+  'delete',
+  'merge',
+  'create',
+  'alter',
+  'drop',
+  'truncate',
+  'grant',
+  'revoke',
+  'deny',
+  'declare',
+  'set',
+  'begin',
+  'commit',
+  'rollback',
+  'save',
+  'if',
+  'while',
+  'try',
+  'catch',
+  'exec',
+  'execute',
+  'use',
+  'print',
+  'raiserror',
+  'throw',
+  'waitfor',
+  'bulk',
+  'dbcc',
+  'backup',
+  'restore',
+  'checkpoint',
+  'reconfigure',
+  'kill',
+  'shutdown',
+  'go',
+]);
+
+const TSQL_TOKEN = /[()]|[A-Za-z_#@][A-Za-z0-9_#@$]*|[^()\sA-Za-z_#@]+/g;
+
+/** True when a T-SQL batch has more than one top-level statement or cannot be proven single-statement. */
+function isSqlServerMultiStatementWrite(code: string): boolean {
+  const body = code.trim().replace(/;\s*$/, '');
+  if (body.length === 0) return false;
+  if (body.includes(';')) return true;
+
+  let depth = 0;
+  let statements = 0;
+  let active: 'none' | 'with' | 'insert' | 'insert-values' | 'insert-select' | 'update' | 'delete' | 'merge' | 'merge-update' | 'other' = 'none';
+  let prevWord = '';
+  let onReferential = false;
+
+  for (const match of body.matchAll(TSQL_TOKEN)) {
+    const token = match[0]!;
+    if (token === '(') {
+      if (depth === 0) {
+        prevWord = '';
+        onReferential = false;
+      }
+      depth += 1;
+      continue;
+    }
+    if (token === ')') {
+      depth -= 1;
+      if (depth < 0) return true;
+      if (depth === 0) {
+        prevWord = '';
+        onReferential = false;
+      }
+      continue;
+    }
+    if (depth > 0) continue;
+
+    if (!/^[A-Za-z_#@]/.test(token)) {
+      prevWord = '';
+      onReferential = false;
+      continue;
+    }
+
+    const w = token.toLowerCase();
+    if (!TSQL_TOP_LEVEL_STARTERS.has(w)) {
+      if (active === 'insert' && (w === 'values' || w === 'default')) active = 'insert-values';
+      prevWord = prevWord === 'union' && w === 'all' ? 'union-all' : w;
+      onReferential = false;
+      continue;
+    }
+
+    if (active === 'with' && (w === 'select' || w === 'insert' || w === 'update' || w === 'delete' || w === 'merge')) {
+      active = w === 'select' ? 'other' : w;
+      prevWord = w;
+      onReferential = false;
+      continue;
+    }
+    if (active === 'update' && w === 'set') {
+      active = 'other';
+      prevWord = w;
+      continue;
+    }
+    if (active === 'insert' && w === 'select') {
+      active = 'insert-select';
+      prevWord = w;
+      continue;
+    }
+    if (active === 'insert-select' && w === 'select' && (prevWord === 'union' || prevWord === 'union-all' || prevWord === 'intersect' || prevWord === 'except')) {
+      prevWord = w;
+      continue;
+    }
+    if (active === 'merge' || active === 'merge-update') {
+      if (prevWord === 'then' && (w === 'update' || w === 'delete' || w === 'insert')) {
+        active = w === 'update' ? 'merge-update' : 'merge';
+        prevWord = w;
+        continue;
+      }
+      if (active === 'merge-update' && w === 'set') {
+        active = 'merge';
+        prevWord = w;
+        continue;
+      }
+    }
+    if (prevWord === 'on' && (w === 'delete' || w === 'update')) {
+      prevWord = w;
+      onReferential = true;
+      continue;
+    }
+    if (onReferential && w === 'set') {
+      prevWord = w;
+      onReferential = false;
+      continue;
+    }
+
+    statements += 1;
+    if (statements > 1) return true;
+    active = w === 'with' || w === 'insert' || w === 'update' || w === 'delete' || w === 'merge' ? w : 'other';
+    prevWord = w;
+    onReferential = false;
+  }
+
+  return depth !== 0 || statements > 1;
+}
+
+const NON_ATOMIC_LEAD = /^(?:call|exec|execute|do)\b/i;
+
+/**
+ * True when a confirmed server cancel does not guarantee zero side effects:
+ * ClickHouse writes, stored procedures / anonymous blocks, or multi-statement T-SQL batches.
+ */
+export function isNonAtomicWriteBatch(engine: SqlRemoteEngine | undefined, sql: string): boolean {
+  if (engine === 'clickhouse') return isWriteSqlStatementOn('clickhouse', sql);
+  if (engine === 'mysql') {
+    const text = asServerReads(sql, 'mysql');
+    return MYSQL_DIALECTS.some((dialect) => {
+      const scan = dialectScan(text, dialect);
+      if (scan.unclosed) return false;
+      if (scan.statements > 1) return true;
+      if (scan.comments.some(([start, end]) => /^\/\*M?!/.test(text.slice(start, end)))) return true;
+      return NON_ATOMIC_LEAD.test(scan.code.replace(/^(?:;|\s)+/, ''));
+    });
+  }
+  if (NON_ATOMIC_LEAD.test(sqlCodeOnly(sql).replace(/^(?:;|\s)+/, ''))) return true;
+  if (engine === 'sqlserver') {
+    const code = tsqlCode(sql);
+    if (code === null || /\bexec(?:ute)?\b/i.test(code)) return true;
+    return isSqlServerMultiStatementWrite(code);
+  }
+  return false;
 }
 
 /**

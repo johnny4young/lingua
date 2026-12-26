@@ -31,6 +31,7 @@ import {
   type SqlDbTestResult,
   type SqlDbTestStep,
 } from '../shared/sqlDb';
+import { isConfirmedServerCancel } from '../shared/sqlDriver';
 import { isEstimableSqlStatement } from '../shared/sqlStatements';
 import { editGuard, runGuard } from '../shared/sqlRunGuard';
 import { MAX_RESULT_PREVIEW_BYTES, MAX_RESULT_ROWS } from '../shared/sqlWorkspace';
@@ -97,11 +98,22 @@ const cancelGraceMs = (engine: SqlConnectionV1['engine']) => (engine === 'sqlite
 const CANCEL_ANSWER_MS = 3_000;
 
 /** The call's answer, or a cancellation once the call was aborted and has not answered within `CANCEL_ANSWER_MS`. */
-function answerOrRelease<T>(call: Promise<T>, signal: AbortSignal, graceMs: number): Promise<T> {
+function answerOrRelease<T>(call: Promise<T>, signal: AbortSignal, graceMs: number, writes = false): Promise<T> {
   if (graceMs <= CANCEL_ANSWER_MS) return call;
   return new Promise<T>((resolve, reject) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const release = () => (timer = setTimeout(() => reject(new SqlHostError<HostError>({ message: QUERY_CANCELLED_MESSAGE, cancelled: true })), CANCEL_ANSWER_MS));
+    const release = () =>
+      (timer = setTimeout(
+        () =>
+          reject(
+            new SqlHostError<HostError>({
+              message: QUERY_CANCELLED_MESSAGE,
+              cancelled: true,
+              ...(writes ? { outcomeUnknown: true } : {}),
+            })
+          ),
+        CANCEL_ANSWER_MS
+      ));
     signal.addEventListener('abort', release, { once: true });
     call.then(resolve, reject).finally(() => {
       clearTimeout(timer);
@@ -158,6 +170,44 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
       if (error instanceof SqlHostError && (error.detail as HostError).restart) void deps.host.kill();
       throw error;
     }) as ReturnType<SqlHostOps[K]>;
+
+  /** Runs `execute` with write-aware supervisor error mapping while leaving shared `ask()` unchanged for reads and catalog calls. */
+  const executeOnHost = (args: ArgsOf<SqlHostOps['execute']>, options: CallOptions, writes: boolean): ReturnType<SqlHostOps['execute']> =>
+    settle(
+      (deps.host.call('execute', args, options) as Promise<unknown>).catch((error: unknown) => {
+        if (isHostError(error, 'HOST_CALL_ABORTED')) throw new SqlHostError<HostError>({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
+        if (isHostError(error, 'HOST_ABORT_UNSETTLED')) {
+          throw new SqlHostError<HostError>({
+            message: 'The query was cancelled, but the SQL host did not stop it.',
+            cancelled: true,
+            restart: true,
+            ...(writes ? { outcomeUnknown: true } : {}),
+          });
+        }
+        if (writes) {
+          if (isHostError(error, 'HOST_EXITED') || isHostError(error, 'HOST_STOPPED') || isHostError(error, 'HOST_CALL_TIMEOUT')) {
+            throw new SqlHostError<HostError>({
+              message: isHostError(error, 'HOST_CALL_TIMEOUT') ? 'The SQL host did not answer in time.' : 'The SQL host stopped.',
+              step: 'tcp',
+              outcomeUnknown: true,
+            });
+          }
+          if (
+            isHostError(error, 'HOST_START_FAILED') ||
+            isHostError(error, 'HOST_FATAL') ||
+            isHostError(error, 'HOST_PAUSED') ||
+            isHostError(error, 'HOST_QUEUE_FULL') ||
+            isHostError(error, 'HOST_OPERATION_REJECTED')
+          ) {
+            throw new SqlHostError<HostError>({ message: 'The SQL host stopped.', step: 'tcp' });
+          }
+        }
+        throw error;
+      })
+    ).catch((error: unknown) => {
+      if (error instanceof SqlHostError && (error.detail as HostError).restart) void deps.host.kill();
+      throw error;
+    }) as ReturnType<SqlHostOps['execute']>;
   /** Passwords asked at connect time (kept for the session, or until a keychain connection signs in), and those of URL connections nobody saved. */
   const sessionPasswords = new Map<string, string>();
   const sshSessionSecrets = new Map<string, string>();
@@ -606,8 +656,8 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
     async execute(owner: number, runId: string, connectionId: string, sql: string, options: SqlDbRunOptions): Promise<SqlDbRunResult> {
       const started = performance.now();
       let entry: SqlConnectionV1 | null = null;
-      const fail = (status: SqlDbRunResult['status'], message: string, fix?: SqlDbRunResult['fix']) =>
-        failedRun(entry?.engine ?? 'postgres', Math.round(performance.now() - started), status, message, fix);
+      const fail = (status: SqlDbRunResult['status'], message: string, fix?: SqlDbRunResult['fix'], outcomeUnknown?: true) =>
+        failedRun(entry?.engine ?? 'postgres', Math.round(performance.now() - started), status, message, fix, outcomeUnknown);
       const key = hostRunId(owner, runId);
       const deferredHostCloses: string[] = [];
       const priorSameKey = runs.get(key);
@@ -628,6 +678,7 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
       const run: OpenRun = { owner, hostKey, connectionId: provisionalSessionId, graceMs: CANCEL_ANSWER_MS, abort };
       runs.set(key, run);
       liveRuns.add(run);
+      let writes = false;
       let timedOut = false;
       let releasedEarly = false;
       try {
@@ -640,8 +691,9 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
           options.forceReadOnly && !entry.readOnly && entry.engine !== 'duckdb'
             ? { ...entry, readOnly: true }
             : entry;
-        const { writes, refusal } = runGuard(effectiveEntry, sql, options.forceReadOnly ? { timeoutMs: options.timeoutMs } : options);
-        if (refusal) throw new GuardError('sql-error', 'confirm-needed', refusal);
+        const guarded = runGuard(effectiveEntry, sql, options.forceReadOnly ? { timeoutMs: options.timeoutMs } : options);
+        writes = guarded.writes;
+        if (guarded.refusal) throw new GuardError('sql-error', 'confirm-needed', guarded.refusal);
         // A forced read-only run gets its own session, so it never closes the editor's cursor on this connection.
         const sessionId = options.forceReadOnly ? `${entry.id}#xro` : entry.id;
         run.connectionId = sessionId;
@@ -671,11 +723,15 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
         const config = sessionId === entry.id ? baseConfig : { ...baseConfig, connectionId: sessionId };
         const window = { maxRows: MAX_RESULT_ROWS, maxBytes: MAX_RESULT_PREVIEW_BYTES };
         let requestSettled = false;
-        const request = ask('execute', [config, hostKey, sql, hostReadWrite, window], {
-          timeoutMs: options.timeoutMs + run.graceMs + 5_000,
-          signal: abort.signal,
-          abortGraceMs: run.graceMs,
-        });
+        const request = executeOnHost(
+          [config, hostKey, sql, hostReadWrite, window],
+          {
+            timeoutMs: options.timeoutMs + run.graceMs + 5_000,
+            signal: abort.signal,
+            abortGraceMs: run.graceMs,
+          },
+          writes
+        );
         void request.then(
           () => {
             requestSettled = true;
@@ -691,7 +747,7 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
         }, options.timeoutMs);
         let result: Awaited<typeof request>;
         try {
-          result = await answerOrRelease(request, abort.signal, run.graceMs);
+          result = await answerOrRelease(request, abort.signal, run.graceMs, writes);
         } catch (err) {
           releasedEarly = !requestSettled;
           if (releasedEarly) {
@@ -712,6 +768,13 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
           if (run.abort === abort) delete run.abort;
         }
         for (const oldHostKey of deferredHostCloses) activeHostKeys.delete(oldHostKey);
+        if (writes && abort.signal.aborted && result.hasMore) {
+          retireRun(key, run, true);
+          void ask('closeRun', [hostKey])
+            .catch(() => undefined)
+            .finally(() => activeHostKeys.delete(hostKey));
+          return fail(timedOut ? 'timeout' : 'cancelled', timedOut ? 'Query exceeded timeout' : QUERY_CANCELLED_MESSAGE, undefined, true);
+        }
         if (!result.hasMore) {
           retireRun(key, run);
         } else if (run.superseded || runs.get(key) !== run) {
@@ -724,6 +787,7 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
           run.ready = true;
         }
         await keepAsked(entry, config);
+        const completedAfterCancel = Boolean(result.completedAfterCancel || (writes && abort.signal.aborted));
         return {
           status: result.tooLarge ? 'too-large' : 'success',
           engine: entry.engine,
@@ -736,6 +800,7 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
           durationMs: Math.round(performance.now() - started),
           ...(result.phases ? { phases: result.phases } : {}),
           ...(result.affectedRows !== undefined ? { affectedRows: result.affectedRows } : {}),
+          ...(completedAfterCancel ? { completedAfterCancel: true as const } : {}),
         };
       } catch (err) {
         retireRun(key, run, releasedEarly);
@@ -750,13 +815,21 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
           for (const oldHostKey of deferredHostCloses) activeHostKeys.delete(oldHostKey);
         }
         if (err instanceof GuardError) return fail(err.status, err.message, err.fix);
-        if (timedOut) return fail('timeout', 'Query exceeded timeout');
         const detail: HostError = err instanceof SqlHostError ? err.detail : { message: String(err) };
-        if (detail.cancelled || /cancel|interrupt|query execution was interrupted/i.test(detail.message)) return fail('cancelled', detail.message);
+        const unknown = Boolean(detail.outcomeUnknown || (writes && (releasedEarly || detail.restart)));
+        // A genuine SQL error from the engine proves the write did not commit, even if timeout flipped just before it arrived.
+        if (writes && !detail.cancelled && !detail.step && !detail.restart && !unknown && !isConfirmedServerCancel(entry?.engine, detail)) {
+          return fail('sql-error', detail.message);
+        }
+        if (timedOut) return fail('timeout', 'Query exceeded timeout', undefined, unknown ? true : undefined);
         const sshFix = entry ? sshFailure(entry, detail) : undefined;
         if (sshFix) return fail('connection-failed', detail.message, sshFix);
         if (entry && passwordRefused(entry, detail)) return fail('connection-failed', detail.message, 'password-needed');
-        return fail(detail.step ? 'connection-failed' : 'sql-error', detail.message, detail.fix);
+        if (detail.step === 'tcp') return fail('connection-failed', detail.message, detail.fix, unknown ? true : undefined);
+        if (detail.cancelled || isConfirmedServerCancel(entry?.engine, detail)) {
+          return fail('cancelled', detail.message, undefined, unknown ? true : undefined);
+        }
+        return fail(detail.step ? 'connection-failed' : 'sql-error', detail.message, detail.fix, unknown ? true : undefined);
       }
     },
 

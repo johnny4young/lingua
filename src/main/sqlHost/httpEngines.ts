@@ -9,12 +9,12 @@ import https from 'node:https';
 import net from 'node:net';
 import type { Duplex } from 'node:stream';
 import tls from 'node:tls';
-import type { DriverSession } from '../../shared/sqlDriver';
+import { isClientAbortError, type DriverSession } from '../../shared/sqlDriver';
 import { MAX_QUERY_TIMEOUT_MS } from '../../shared/sqlWorkspace';
 import { openD1 } from '../../shared/sqlHttp/d1';
 import { openLibsql } from '../../shared/sqlHttp/libsql';
 import { openNeon } from '../../shared/sqlHttp/neon';
-import { MAX_HTTP_SQL_RESPONSE_BYTES, responseTooLarge, type HttpSqlTransport } from '../../shared/sqlHttp/transport';
+import { HttpPostSendError, MAX_HTTP_SQL_RESPONSE_BYTES, responseTooLarge, type HttpSqlTransport } from '../../shared/sqlHttp/transport';
 import type { DriverFactory } from './driver';
 import type { HostSessionConfig } from './protocol';
 
@@ -55,10 +55,20 @@ function pinned(config: HostSessionConfig): Pinned {
         reject(new Error('A request left the checked host.'));
         return;
       }
+      let headersReceived = false;
+      let ended = false;
+      const failPostSend = (err: unknown) => {
+        if (err instanceof HttpPostSendError || isClientAbortError(err)) {
+          reject(err);
+          return;
+        }
+        reject(new HttpPostSendError(err instanceof Error ? err.message : String(err), { cause: err }));
+      };
       const client = (secure ? https : http).request(
         url,
         { method: 'POST', agent, headers: { ...request.headers, 'content-length': Buffer.byteLength(request.body) }, timeout: REQUEST_TIMEOUT_MS, ...(request.signal ? { signal: request.signal } : {}) },
         (response) => {
+          headersReceived = true;
           const chunks: Buffer[] = [];
           let size = 0;
           response.on('data', (chunk: Buffer) => {
@@ -69,12 +79,23 @@ function pinned(config: HostSessionConfig): Pinned {
             }
             chunks.push(chunk);
           });
-          response.once('error', reject);
-          response.once('end', () => resolve({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
+          response.once('error', failPostSend);
+          response.once('end', () => {
+            ended = true;
+            resolve({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') });
+          });
+          response.once('close', () => {
+            if (!ended && !request.signal?.aborted) {
+              reject(new HttpPostSendError('The HTTP response ended before it finished.'));
+            }
+          });
         }
       );
       client.once('timeout', () => client.destroy(Object.assign(new Error('No answer from the server.'), { code: 'ETIMEDOUT' })));
-      client.once('error', reject);
+      client.once('error', (err) => {
+        if (headersReceived || client.writableFinished) failPostSend(err);
+        else reject(err);
+      });
       client.end(request.body);
     });
 

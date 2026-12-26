@@ -796,4 +796,82 @@ describe('SqlResultPreview', () => {
       expect(screen.getByTestId('sql-result-preview-table')).toBeTruthy();
     });
   });
+
+  describe('write cancel and unknown-outcome bands', () => {
+    it('renders the completedAfterCancel warning band above rows without a left accent bar', () => {
+      render(
+        <SqlResultPreview
+          response={response({
+            rows: [{ Count: '42' }],
+            columns: [{ name: 'Count', type: 'BIGINT' }],
+            rowCount: 1,
+            completedAfterCancel: true,
+          })}
+          isExecuting={false}
+          rowDisplayLimit={1000}
+        />
+      );
+      const band = screen.getByTestId('sql-result-preview-completed-after-cancel');
+      expect(band.textContent).toContain('This write finished before it could be stopped.');
+      expect(band.className).not.toMatch(/border-l-/);
+      expect(screen.getByTestId('sql-result-preview-table')).toBeTruthy();
+    });
+
+    it('renders the outcomeUnknown warning band and header badge for cancelled, timeout, and connection-failed writes', () => {
+      const { rerender } = render(
+        <SqlResultPreview
+          response={response({
+            status: 'cancelled',
+            rows: [],
+            columns: [],
+            rowCount: 0,
+            errorMessage: 'The query was cancelled.',
+            outcomeUnknown: true,
+          })}
+          isExecuting={false}
+          rowDisplayLimit={1000}
+        />
+      );
+      expect(screen.getByTestId('sql-status-pill').textContent).toBe('Outcome unknown');
+      expect(screen.getByTestId('sql-status-pill').dataset.tone).toBe('warning');
+      expect(screen.queryByTestId('sql-result-preview-cancelled')).toBeNull();
+      const cancelledBand = screen.getByTestId('sql-result-preview-outcome-unknown');
+      expect(cancelledBand.textContent).toContain('did not confirm whether this write was cancelled');
+      expect(cancelledBand.className).not.toMatch(/border-l-/);
+
+      rerender(
+        <SqlResultPreview
+          response={response({
+            status: 'timeout',
+            rows: [],
+            columns: [],
+            rowCount: 0,
+            errorMessage: 'Query exceeded timeout',
+            outcomeUnknown: true,
+          })}
+          isExecuting={false}
+          rowDisplayLimit={1000}
+        />
+      );
+      expect(screen.getByTestId('sql-result-preview-error-timeout').textContent).toContain('may still have changed data');
+
+      rerender(
+        <SqlResultPreview
+          response={response({
+            status: 'connection-failed',
+            rows: [],
+            columns: [],
+            rowCount: 0,
+            errorMessage: 'socket hang up',
+            outcomeUnknown: true,
+          })}
+          isExecuting={false}
+          rowDisplayLimit={1000}
+        />
+      );
+      expect(screen.getByTestId('sql-result-preview-error-connection-failed').textContent).toContain(
+        'The connection ended before the server confirmed this write.'
+      );
+    });
+  });
 });

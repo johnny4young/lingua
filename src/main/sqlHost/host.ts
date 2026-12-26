@@ -10,7 +10,20 @@ import type { CallContext, Handlers } from '@electron-stagewright/host-superviso
 import { isFileSqlEngine, type SqlRemoteEngine } from '../../shared/sqlConnections';
 import type { SqlDbIntrospect, SqlDbIntrospectResult } from '../../shared/sqlDb';
 import type { RowEditStatement } from '../../shared/sqlRowEdits';
-import { classifyConnectError, EditFailedError, readRowPage, runClock, type DriverSession, type RowPager } from '../../shared/sqlDriver';
+import {
+  classifyConnectError,
+  EditFailedError,
+  isClientAbortError,
+  isConfirmedServerCancel,
+  isLostConnectionError,
+  readRowPage,
+  runClock,
+  SqlConnectError,
+  type DriverSession,
+  type RowPager,
+} from '../../shared/sqlDriver';
+import { HttpPostSendError } from '../../shared/sqlHttp/transport';
+import { isNonAtomicWriteBatch, isWriteSqlStatementOn } from '../../shared/sqlStatements';
 import { toJsonCell, type DriverFactory } from './driver';
 import { SqlHostError } from './hostError';
 import { createTunnelPool, TunnelError, type Tunnel, type TunnelPool } from './tunnel';
@@ -25,6 +38,8 @@ interface Session {
   release: () => Promise<void>;
   /** Statements on one connection run one after another. */
   queue: Promise<unknown>;
+  /** Why this session was removed from `sessions`, distinguishing explicit disconnect from transport loss. */
+  droppedBy?: 'disconnect' | 'lost';
 }
 
 interface Run extends RowPager {
@@ -97,11 +112,12 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
   const sessions = new Map<string, Session>();
   const runs = new Map<string, Run>();
   /** Statements still waiting for their first page, so Cancel can reach them. */
-  const inflight = new Map<string, DriverSession>();
+  const inflight = new Map<string, { driver: DriverSession; write: boolean; closing?: boolean; outcomeUnknownOnAbort?: boolean }>();
 
-  async function dropSession(connectionId: string, expected?: Session): Promise<void> {
+  async function dropSession(connectionId: string, expected?: Session, reason: 'disconnect' | 'lost' = 'disconnect'): Promise<void> {
     const session = sessions.get(connectionId);
     if (expected && session !== expected) return;
+    if (session && !session.droppedBy) session.droppedBy = reason;
     sessions.delete(connectionId);
     const openRuns: Run[] = [];
     for (const [runId, run] of runs) {
@@ -151,7 +167,7 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
     void ready.then(
       (driver) =>
         driver.onLost?.(() => {
-          if (sessions.get(config.connectionId) === session) void dropSession(config.connectionId, session);
+          if (sessions.get(config.connectionId) === session) void dropSession(config.connectionId, session, 'lost');
         }),
       () => undefined
     );
@@ -174,9 +190,43 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
   const readPage = (run: Run, maxRows: number, maxBytes: number): Promise<HostFetchResult> =>
     readRowPage(run, maxRows, maxBytes, mapRow, (row) => Buffer.byteLength(JSON.stringify(row)));
 
-  async function execute(request: Extract<HostRequest, { type: 'execute' }>, signal?: AbortSignal): Promise<HostExecuteResult> {
+  async function execute(
+    request: Extract<HostRequest, { type: 'execute' }>,
+    signal?: AbortSignal,
+    completion: { done: boolean } = { done: false }
+  ): Promise<HostExecuteResult> {
     if (signal?.aborted) throw fail({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
     const { config, runId, sql, readWrite, window } = request;
+    const write = readWrite || isWriteSqlStatementOn(config.engine, sql);
+    const classifyRunError = (err: unknown, statementWrites: boolean): unknown => {
+      if (err instanceof SqlHostError) return err;
+      if (err instanceof SqlConnectError) {
+        if (err.detail.step !== 'tcp') return fail(classifyConnectError(err));
+        return fail({ ...classifyConnectError(err), ...(statementWrites ? { outcomeUnknown: true } : {}) });
+      }
+      if (isConfirmedServerCancel(config.engine, err)) {
+        const unknown = statementWrites && isNonAtomicWriteBatch(config.engine, sql);
+        return fail({
+          message: err instanceof Error ? err.message : String(err),
+          cancelled: true,
+          ...(unknown ? { outcomeUnknown: true } : {}),
+        });
+      }
+      if (isClientAbortError(err)) {
+        return fail({ message: QUERY_CANCELLED_MESSAGE, cancelled: true, ...(statementWrites ? { outcomeUnknown: true } : {}) });
+      }
+      if (isLostConnectionError(err)) {
+        return fail({
+          message: err instanceof Error ? err.message : String(err),
+          step: 'tcp',
+          ...(statementWrites ? { outcomeUnknown: true } : {}),
+        });
+      }
+      if (err instanceof HttpPostSendError) {
+        return fail({ message: err.message, ...(statementWrites ? { outcomeUnknown: true } : {}) });
+      }
+      return err;
+    };
     const session = sessionFor(config);
     return serialize(session, async () => {
       let driver: DriverSession;
@@ -196,13 +246,21 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
       if (signal?.aborted || sessions.get(config.connectionId) !== session) {
         throw fail({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
       }
-      inflight.set(runId, driver);
+      inflight.set(runId, { driver, write });
       const clock = runClock();
       let rowsClosed = false;
+      let isWrite = write;
       try {
         const rows = await driver.run(sql, { readWrite });
-        if (signal?.aborted || sessions.get(config.connectionId) !== session) {
+        isWrite = write || rows.affectedRows !== undefined;
+        const userStopped = () => Boolean(signal?.aborted || session.droppedBy === 'disconnect');
+        const sessionLost = () => session.droppedBy === 'lost';
+        if (isWrite && rows.affectedRows !== undefined) {
+          completion.done = true;
+        }
+        if (!isWrite && (userStopped() || sessionLost())) {
           rowsClosed = true;
+          inflight.set(runId, { driver, write: false, closing: true, outcomeUnknownOnAbort: false });
           await rows.close().catch(() => undefined);
           throw fail({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
         }
@@ -210,12 +268,43 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
         const run: Run = { connectionId: config.connectionId, session: driver, rows, pending: [], done: false };
         runs.set(runId, run);
         const page = await readPage(run, window.maxRows, window.maxBytes);
-        inflight.delete(runId);
-        if (signal?.aborted || sessions.get(config.connectionId) !== session) {
+        const provenComplete = rows.affectedRows !== undefined || page.done;
+        if (isWrite && provenComplete) {
+          completion.done = true;
+          inflight.delete(runId);
+          if (userStopped() || sessionLost()) {
+            const phases = clock.phases(rows);
+            rowsClosed = true;
+            await closeRun(runId);
+            return {
+              columns: rows.columns,
+              rows: page.rows,
+              rowCount: page.rows.length,
+              tooLarge: false,
+              rowCountIsLowerBound: false,
+              hasMore: false,
+              ...(userStopped() ? { completedAfterCancel: true as const } : {}),
+              ...(rows.affectedRows !== undefined ? { affectedRows: rows.affectedRows } : {}),
+              ...(phases ? { phases } : {}),
+            };
+          }
+        }
+        if (isWrite && !provenComplete && (userStopped() || sessionLost())) {
           rowsClosed = true;
+          inflight.set(runId, { driver, write: isWrite, closing: true, outcomeUnknownOnAbort: true });
+          await closeRun(runId);
+          if (userStopped()) {
+            throw fail({ message: QUERY_CANCELLED_MESSAGE, cancelled: true, outcomeUnknown: true });
+          }
+          throw fail({ message: 'The connection was lost before the result finished.', step: 'tcp', outcomeUnknown: true });
+        }
+        if (!isWrite && (userStopped() || sessionLost())) {
+          rowsClosed = true;
+          inflight.set(runId, { driver, write: false, closing: true, outcomeUnknownOnAbort: false });
           await closeRun(runId);
           throw fail({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
         }
+        inflight.delete(runId);
         const phases = clock.phases(rows);
         const hasMore = !page.done;
         if (!hasMore) {
@@ -233,9 +322,13 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
           ...(phases ? { phases } : {}),
         };
       } catch (err) {
-        inflight.delete(runId);
-        if (!rowsClosed && runs.has(runId)) await closeRun(runId);
-        throw err;
+        const classified = classifyRunError(err, isWrite);
+        if (!rowsClosed && runs.has(runId)) {
+          const outcomeUnknownOnAbort = classified instanceof SqlHostError && Boolean(classified.detail.outcomeUnknown);
+          inflight.set(runId, { driver, write: isWrite, closing: true, outcomeUnknownOnAbort });
+          await closeRun(runId);
+        }
+        throw classified;
       } finally {
         inflight.delete(runId);
       }
@@ -251,7 +344,7 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
       const run = runs.get(request.runId);
       if (!run) throw fail({ message: 'This result was closed by a newer run on the same connection.' });
       if (signal?.aborted) throw fail({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
-      inflight.set(request.runId, run.session);
+      inflight.set(request.runId, { driver: run.session, write: false });
       try {
         const page = await readPage(run, request.limit, request.maxBytes);
         inflight.delete(request.runId);
@@ -273,21 +366,50 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
    * Runs `work` until the caller aborts, then cancels the run's statement. The engine's own error
    * answers a cancel it honoured; one it could not honour answers with `restart` at once.
    */
-  function untilAborted<T>(runId: string, signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T> {
-    if (!signal) return work();
+  function untilAborted<T>(
+    runId: string,
+    signal: AbortSignal | undefined,
+    work: (completion: { done: boolean }) => Promise<T>
+  ): Promise<T> {
+    const completion = { done: false };
+    if (!signal) return work(completion);
     let onAbort: () => void = () => undefined;
     const refused = new Promise<never>((_, reject) => {
-      const stuck = () => reject(fail({ message: 'The query was cancelled, but the engine could not stop it.', cancelled: true, restart: true }));
+      const stuck = (write: boolean) => {
+        if (completion.done) return;
+        reject(
+          fail({
+            message: 'The query was cancelled, but the engine could not stop it.',
+            cancelled: true,
+            restart: true,
+            ...(write ? { outcomeUnknown: true } : {}),
+          })
+        );
+      };
       onAbort = () => {
+        if (completion.done) return;
         const target = inflight.get(runId);
         // Nothing runs on the driver for this runId yet (queued, or already idle): never cancel another run's shared session.
         if (!target) return reject(fail({ message: QUERY_CANCELLED_MESSAGE, cancelled: true }));
-        void target.cancel().then(cancelled => cancelled || stuck(), stuck);
+        // The statement has already ended and only rows.close() is draining: never call cancel() or restart the host.
+        if (target.closing) {
+          return reject(
+            fail({
+              message: QUERY_CANCELLED_MESSAGE,
+              cancelled: true,
+              ...(target.outcomeUnknownOnAbort ? { outcomeUnknown: true } : {}),
+            })
+          );
+        }
+        void target.driver.cancel().then(
+          (cancelled) => (cancelled ? undefined : stuck(target.write)),
+          () => stuck(target.write)
+        );
       };
     });
     if (signal.aborted) onAbort();
     else signal.addEventListener('abort', onAbort, { once: true });
-    return Promise.race([work(), refused]).finally(() => signal.removeEventListener('abort', onAbort));
+    return Promise.race([work(completion), refused]).finally(() => signal.removeEventListener('abort', onAbort));
   }
 
   async function test(config: HostSessionConfig): Promise<HostTestResult> {
@@ -404,7 +526,7 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
       case 'test':
         return test(request.config);
       case 'execute':
-        return untilAborted(request.runId, signal, () => execute(request, signal));
+        return untilAborted(request.runId, signal, (completion) => execute(request, signal, completion));
       case 'fetch':
         return untilAborted(request.runId, signal, () => fetch(request, signal));
       case 'close-run': {

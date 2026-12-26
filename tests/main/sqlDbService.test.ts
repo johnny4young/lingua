@@ -8,9 +8,14 @@ import { createSqlDbService, type SqlDbServiceDeps } from '../../src/main/sqlDbS
 import { createHostKeyStore } from '../../src/main/sqlSsh/hostKeyStore';
 import { createSshTargets } from '../../src/main/sqlSsh/sshTargets';
 import { SqlHostError } from '../../src/main/sqlHostClient';
+import { createSqlHost } from '../../src/main/sqlHost/host';
+import type { HostRequest } from '../../src/main/sqlHost/protocol';
 import { HostError, type CallOptions } from '@electron-stagewright/host-supervisor';
 import type { LicenseTier } from '../../src/shared/license';
 import type { SqlConnectionDraft } from '../../src/shared/sqlConnections';
+import type { SqlDbBridge } from '../../src/shared/sqlDb';
+import type { DriverRows, DriverSession } from '../../src/shared/sqlDriver';
+import { executeRemoteScript } from '../../src/renderer/runtime/sqlRemote';
 
 const pg: SqlConnectionDraft = {
   name: 'orders-dev',
@@ -869,5 +874,165 @@ describe('libSQL over plain HTTP', () => {
     const privateHost = service(() => ({ columns: [], rows: [], rowCount: 0, tooLarge: false, rowCountIsLowerBound: false, hasMore: false }), { lookupAddress: '10.0.4.12' });
     const kept = await privateHost.svc.save(local, undefined, 'token');
     expect(await privateHost.svc.execute(1, 'r1', (kept as { connection: { id: string } }).connection.id, 'SELECT 1', { timeoutMs: 1_000 })).toMatchObject({ status: 'success' });
+  });
+});
+
+describe('write cancel and unknown-outcome handling', () => {
+  it('marks answerOrRelease 3s release on a slow UPDATE as outcomeUnknown while keeping SELECT plain', async () => {
+    vi.useFakeTimers();
+    try {
+      const { svc } = service((body) => (body.type === 'execute' ? new Promise(() => undefined) : undefined));
+      const id = ((await svc.save(pg, undefined, 'hunter2')) as { connection: { id: string } }).connection.id;
+
+      const writeRun = svc.execute(1, 'w1', id, 'UPDATE orders SET paid = true', { timeoutMs: 120_000 });
+      await vi.advanceTimersByTimeAsync(0);
+      await svc.cancel(1, 'w1');
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(await writeRun).toMatchObject({ status: 'cancelled', outcomeUnknown: true });
+
+      const readRun = svc.execute(1, 'r1', id, 'SELECT pg_sleep(60)', { timeoutMs: 120_000 });
+      await vi.advanceTimersByTimeAsync(0);
+      await svc.cancel(1, 'r1');
+      await vi.advanceTimersByTimeAsync(3_000);
+      const readRes = await readRun;
+      expect(readRes.status).toBe('cancelled');
+      expect(readRes.outcomeUnknown).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('distinguishes post-dispatch supervisor failures from pre-send failures on writes without changing reads or introspect', async () => {
+    let activeCode: 'HOST_EXITED' | 'HOST_STOPPED' | 'HOST_CALL_TIMEOUT' | 'HOST_START_FAILED' | 'HOST_QUEUE_FULL' = 'HOST_EXITED';
+    const { svc } = service((body) => {
+      if (body.type === 'execute') throw new HostError(activeCode, 'supervisor failed');
+      if (body.type === 'introspect') throw new HostError(activeCode, 'supervisor failed');
+      return undefined;
+    });
+    const id = ((await svc.save(pg, undefined, 'hunter2')) as { connection: { id: string } }).connection.id;
+
+    for (const code of ['HOST_EXITED', 'HOST_STOPPED', 'HOST_CALL_TIMEOUT'] as const) {
+      activeCode = code;
+      const writeRes = await svc.execute(1, 'w1', id, 'UPDATE orders SET paid = true', { timeoutMs: 1_000 });
+      expect(writeRes).toMatchObject({ status: 'connection-failed', outcomeUnknown: true });
+      const readRes = await svc.execute(1, 'r1', id, 'SELECT 1', { timeoutMs: 1_000 });
+      expect(readRes.status).toBe('sql-error');
+      expect(readRes.outcomeUnknown).toBeUndefined();
+      const intro = await svc.introspect(id, { level: 'schemas' });
+      expect(intro.errorMessage).toBeTruthy();
+    }
+
+    for (const code of ['HOST_START_FAILED', 'HOST_QUEUE_FULL'] as const) {
+      activeCode = code;
+      const writeRes = await svc.execute(1, 'w1', id, 'UPDATE orders SET paid = true', { timeoutMs: 1_000 });
+      expect(writeRes.status).toBe('connection-failed');
+      expect(writeRes.outcomeUnknown).toBeUndefined();
+    }
+  });
+
+  it('closes the host run and marks outcomeUnknown on late main-side abort of a hasMore RETURNING write', async () => {
+    const { svc, sent } = service((body, options) =>
+      body.type === 'execute'
+        ? new Promise((resolve) =>
+            options?.signal?.addEventListener('abort', () =>
+              resolve({ columns: [{ name: 'id', type: 'INTEGER' }], rows: [{ id: 1 }], rowCount: 1, tooLarge: true, rowCountIsLowerBound: true, hasMore: true })
+            )
+          )
+        : undefined
+    );
+    const id = ((await svc.save(pg, undefined, 'hunter2')) as { connection: { id: string } }).connection.id;
+    const running = svc.execute(1, 'w1', id, 'UPDATE orders SET paid = true RETURNING id', { timeoutMs: 60_000 });
+    await vi.waitFor(() => expect(sent.some((body) => body.type === 'execute')).toBe(true));
+    await svc.cancel(1, 'w1');
+    const result = await running;
+    expect(result).toMatchObject({ status: 'cancelled', outcomeUnknown: true });
+    await vi.waitFor(() => expect(sent).toContainEqual({ type: 'close-run', runId: '1:w1' }));
+  });
+
+  it('keeps genuine pre-commit SQL errors containing cancel text as sql-error without outcomeUnknown even after timeout', async () => {
+    vi.useFakeTimers();
+    try {
+      let rejectRun!: (err: Error) => void;
+      const { svc } = service((body) =>
+        body.type === 'execute'
+          ? new Promise((_resolve, reject) => {
+              rejectRun = reject;
+            })
+          : undefined
+      );
+      const id = ((await svc.save(pg, undefined, 'hunter2')) as { connection: { id: string } }).connection.id;
+      const running = svc.execute(1, 'w1', id, 'UPDATE orders SET status = 1', { timeoutMs: 500 });
+      await vi.advanceTimersByTimeAsync(500);
+      rejectRun(new SqlHostError({ message: 'new row violates check constraint "cancelled_check"' }));
+      const result = await running;
+      expect(result.status).toBe('sql-error');
+      expect(result.outcomeUnknown).toBeUndefined();
+      expect(result.errorMessage).toContain('cancelled_check');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('propagates outcomeUnknown end-to-end on ClickHouse HTTP abort during an INSERT write', async () => {
+    let rejectRun!: (err: Error) => void;
+    let runStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      runStarted = resolve;
+    });
+    const fakeSession: DriverSession = {
+      version: async () => 'ClickHouse 24.8',
+      run: () => {
+        runStarted();
+        return new Promise<DriverRows>((_resolve, reject) => {
+          rejectRun = reject;
+        });
+      },
+      cancel: async () => {
+        rejectRun(new Error('The user aborted a request.'));
+        return true;
+      },
+      estimateRows: async () => null,
+      introspect: async () => ({ schemas: [] }),
+      applyEdits: async () => undefined,
+      close: async () => undefined,
+    };
+    const realHost = createSqlHost({
+      postgres: async () => fakeSession,
+      mysql: async () => fakeSession,
+      sqlite: async () => fakeSession,
+      duckdb: async () => fakeSession,
+      sqlserver: async () => fakeSession,
+      clickhouse: async () => fakeSession,
+      libsql: async () => fakeSession,
+      neon: async () => fakeSession,
+      d1: async () => fakeSession,
+    });
+    const { svc } = service((body, options) => realHost.handle(body as unknown as HostRequest, options?.signal));
+    const chDraft: SqlConnectionDraft = {
+      name: 'events-ch',
+      engine: 'clickhouse',
+      host: 'ch.internal',
+      port: 8443,
+      database: 'default',
+      user: 'default',
+      ssl: { mode: 'verify-full' },
+      env: 'dev',
+      readOnly: false,
+      passwordMode: 'keychain',
+    };
+    const id = ((await svc.save(chDraft, undefined, 'pw')) as { connection: { id: string } }).connection.id;
+    const bridge = {
+      execute: (runId: string, connectionId: string, sql: string, options: { timeoutMs: number; readWrite?: { confirmName: string } }) =>
+        svc.execute(1, runId, connectionId, sql, options),
+      cancel: (runId: string) => svc.cancel(1, runId),
+      closeRun: (runId: string) => svc.closeRun(1, runId),
+    } as unknown as SqlDbBridge;
+
+    const ac = new AbortController();
+    const running = executeRemoteScript(bridge, id, ['INSERT INTO t VALUES (1)'], { timeoutMs: 60_000, signal: ac.signal });
+    await started;
+    ac.abort();
+    const [outcome] = await running;
+    expect(outcome).toMatchObject({ status: 'cancelled', outcomeUnknown: true });
   });
 });

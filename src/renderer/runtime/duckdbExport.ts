@@ -46,6 +46,12 @@ export async function copyQueryToBytes(
     // The newline keeps a trailing line comment from swallowing the closing parenthesis.
     const target = (engine.filePath?.(name) ?? name).replaceAll("'", "''");
     const outcome = await executeCrossSourceQuery(`COPY (\n${innerSql}\n) TO '${target}' (${copyOptions})`, options);
+    if (outcome.completedAfterCancel) {
+      throw new SqlExportError(
+        options.signal?.aborted ? 'cancelled' : 'timeout',
+        options.signal?.aborted ? 'Query cancelled' : 'Query exceeded timeout'
+      );
+    }
     if (outcome.status !== 'success') throw failure(outcome);
     const count = Number(outcome.rows[0]?.['Count'] ?? Number.NaN);
     const bytes = await engine.readFile(name);

@@ -480,4 +480,41 @@ describe('useWorkspaceSqlStore', () => {
     await useWorkspaceSqlStore.persist.rehydrate();
     expect(text()).toBe(shown);
   });
+
+  it('persists Local outcomeUnknown warnings across reload while dropping plain cancelled responses', async () => {
+    const store = useWorkspaceSqlStore.getState();
+    store.createQuery(createBlankSqlQuery({ id: 'q-warn', name: 'warn', query: 'UPDATE t SET a = 1' }));
+    store.recordResponse('q-warn', {
+      version: 1,
+      status: 'cancelled',
+      rows: [],
+      columns: [],
+      rowCount: 0,
+      durationMs: 40,
+      tooLarge: false,
+      statementCount: 1,
+      recordedAt: '2026-12-26T00:00:00.000Z',
+      errorMessage: 'Query cancelled',
+      outcomeUnknown: true,
+    });
+    store.createQuery(createBlankSqlQuery({ id: 'q-plain', name: 'plain', query: 'SELECT 1' }));
+    store.recordResponse('q-plain', {
+      version: 1,
+      status: 'cancelled',
+      rows: [],
+      columns: [],
+      rowCount: 0,
+      durationMs: 10,
+      tooLarge: false,
+      statementCount: 1,
+      recordedAt: '2026-12-26T00:00:01.000Z',
+      errorMessage: 'Query cancelled',
+    });
+
+    const raw = localStorage.getItem('lingua-workspace-sql-state');
+    expect(raw).toBeTruthy();
+    const persisted = JSON.parse(raw!) as { state: { responsesByQueryId: Record<string, Array<{ outcomeUnknown?: boolean }>> } };
+    expect(persisted.state.responsesByQueryId['q-warn']?.[0]?.outcomeUnknown).toBe(true);
+    expect(persisted.state.responsesByQueryId['q-plain']).toBeUndefined();
+  });
 });

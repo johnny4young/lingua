@@ -7,6 +7,7 @@ import { ExplainErrorButton } from '../AI/ExplainErrorButton';
 export function ErrorBand({
   status,
   message,
+  outcomeUnknown,
   querySource,
   onApplyFix,
   engine,
@@ -14,13 +15,16 @@ export function ErrorBand({
   engine?: SqlResponseV1['engine'];
   status: SqlResponseV1['status'];
   message: string | undefined;
+  outcomeUnknown?: boolean | undefined;
   querySource?: string;
   onApplyFix?: (sql: string) => void;
 }) {
   const { t } = useTranslation();
   const bandKey =
     status === 'timeout'
-      ? 'sqlWorkspace.response.timeoutBand'
+      ? outcomeUnknown
+        ? 'sqlWorkspace.response.timeoutOutcomeUnknownBand'
+        : 'sqlWorkspace.response.timeoutBand'
       : status === 'engine-load-failed'
         ? 'sqlWorkspace.response.engineLoadFailedBand'
         : status === 'connection-failed'
@@ -31,7 +35,9 @@ export function ErrorBand({
   const hintKey =
     status === 'engine-load-failed'
       ? 'sqlWorkspace.response.engineLoadFailedHint'
-      : null;
+      : outcomeUnknown && (status === 'connection-failed' || status === 'sql-error')
+        ? 'sqlWorkspace.response.outcomeUnknownHint'
+        : null;
   return (
     <div
       role="alert"

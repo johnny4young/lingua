@@ -22,8 +22,16 @@ export type HttpSqlTransport = (request: HttpSqlRequest) => Promise<HttpSqlRespo
 /** The engines send a whole result at once, so a larger answer is refused before it is parsed. */
 export const MAX_HTTP_SQL_RESPONSE_BYTES = 64 * 1024 * 1024;
 
+/** A post-send transport or gateway failure where the server may already have run the statement. */
+export class HttpPostSendError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'HttpPostSendError';
+  }
+}
+
 export const responseTooLarge = () =>
-  new Error(`The answer is larger than ${MAX_HTTP_SQL_RESPONSE_BYTES / (1024 * 1024)} MB, which this engine sends whole. Add a LIMIT to read it in parts.`);
+  new HttpPostSendError(`The answer is larger than ${MAX_HTTP_SQL_RESPONSE_BYTES / (1024 * 1024)} MB, which this engine sends whole. Add a LIMIT to read it in parts.`);
 
 /** An engine's own error, with its code when it gives one. */
 export class HttpSqlError extends Error {
@@ -62,7 +70,7 @@ export function parseJson<T>(response: HttpSqlResponse): T {
   try {
     return JSON.parse(response.body) as T;
   } catch {
-    throw new HttpSqlError(`The server answered HTTP ${response.status} with something other than JSON: ${summary(response.body)}`);
+    throw new HttpPostSendError(`The server answered HTTP ${response.status} with something other than JSON: ${summary(response.body)}`);
   }
 }
 

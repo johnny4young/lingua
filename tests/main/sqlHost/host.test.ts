@@ -4,12 +4,16 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { asReply, withReplies } from '../../__fixtures__/hostReply';
-import type { DriverSession } from '../../../src/shared/sqlDriver';
-import { classifyConnectError } from '../../../src/shared/sqlDriver';
-import { toJsonCell } from '../../../src/main/sqlHost/driver';
+import type { DriverRows, DriverSession } from '../../../src/shared/sqlDriver';
+import { classifyConnectError, SqlConnectError, wholeRows } from '../../../src/shared/sqlDriver';
+import type { SqlRemoteEngine } from '../../../src/shared/sqlConnections';
+import { HttpPostSendError } from '../../../src/shared/sqlHttp/transport';
+import { isNonAtomicWriteBatch } from '../../../src/shared/sqlStatements';
+import { toJsonCell, type DriverFactory } from '../../../src/main/sqlHost/driver';
 import { createSqlHost } from '../../../src/main/sqlHost/host';
+import { SqlHostError } from '../../../src/main/sqlHost/hostError';
 import { TunnelError } from '../../../src/main/sqlHost/tunnel';
-import type { HostRequest, HostSessionConfig } from '../../../src/main/sqlHost/protocol';
+import type { HostError, HostExecuteResult, HostRequest, HostSessionConfig } from '../../../src/main/sqlHost/protocol';
 import type { SqlDbIntrospectResult } from '../../../src/shared/sqlDb';
 import { openSqlite } from '../../../src/main/sqlHost/sqlite';
 import { rowEditStatements, type RowEditTable } from '../../../src/shared/sqlRowEdits';
@@ -441,5 +445,785 @@ describe('SQLite driver (node:sqlite)', () => {
       ok: false,
       error: { step: 'file', fix: 'file-missing' },
     });
+  });
+});
+
+describe('SQL host write cancel and unknown-outcome handling', () => {
+  const ALL_ENGINES: readonly SqlRemoteEngine[] = [
+    'postgres',
+    'mysql',
+    'sqlite',
+    'duckdb',
+    'sqlserver',
+    'clickhouse',
+    'libsql',
+    'neon',
+    'd1',
+  ];
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  function engineConfig(engine: SqlRemoteEngine, connectionId = 'c1'): HostSessionConfig {
+    return { connectionId, engine, readOnly: false };
+  }
+
+  function driversWith(factory: DriverFactory): Record<SqlRemoteEngine, DriverFactory> {
+    return Object.fromEntries(ALL_ENGINES.map((engine) => [engine, factory])) as Record<SqlRemoteEngine, DriverFactory>;
+  }
+
+  function makeDriver(overrides: Partial<DriverSession> = {}): DriverSession {
+    return {
+      version: async () => 'test 1.0',
+      run: async () => wholeRows([], [], 0),
+      cancel: async () => true,
+      estimateRows: async () => null,
+      introspect: async () => ({}),
+      applyEdits: async () => undefined,
+      close: async () => undefined,
+      ...overrides,
+    };
+  }
+
+  const DEFAULT_WINDOW = { maxRows: 1_000, maxBytes: 1_000_000 };
+
+  async function captureHostError(promise: Promise<unknown>): Promise<HostError> {
+    try {
+      await promise;
+      throw new Error('Expected promise to reject with SqlHostError');
+    } catch (err) {
+      expect(err).toBeInstanceOf(SqlHostError);
+      return (err as SqlHostError<HostError>).detail;
+    }
+  }
+
+  describe.each(ALL_ENGINES)('engine %s', (engine) => {
+    it('preserves a completed UPDATE result with completedAfterCancel when abort arrives as it finishes', async () => {
+      const started = deferred<void>();
+      const runDone = deferred<DriverRows>();
+      const host = createSqlHost(
+        driversWith(async () =>
+          makeDriver({
+            run: () => {
+              started.resolve();
+              return runDone.promise;
+            },
+            cancel: async () => true,
+          })
+        )
+      );
+      const ac = new AbortController();
+      const pending = host.handle(
+        { type: 'execute', config: engineConfig(engine), runId: 'r1', sql: 'UPDATE orders SET paid = 1', readWrite: true, window: DEFAULT_WINDOW },
+        ac.signal
+      ) as Promise<HostExecuteResult>;
+      await started.promise;
+      ac.abort();
+      runDone.resolve(wholeRows([], [], 42));
+      const result = await pending;
+      expect(result).toMatchObject({
+        affectedRows: 42,
+        hasMore: false,
+        tooLarge: false,
+        rowCountIsLowerBound: false,
+        completedAfterCancel: true,
+      });
+    });
+
+    it('preserves a completed DELETE result with completedAfterCancel when explicit disconnect happens mid-run', async () => {
+      const started = deferred<void>();
+      const runDone = deferred<DriverRows>();
+      const host = createSqlHost(
+        driversWith(async () =>
+          makeDriver({
+            run: () => {
+              started.resolve();
+              return runDone.promise;
+            },
+          })
+        )
+      );
+      const pending = host.handle({
+        type: 'execute',
+        config: engineConfig(engine),
+        runId: 'r1',
+        sql: 'DELETE FROM orders WHERE id = 7',
+        readWrite: true,
+        window: DEFAULT_WINDOW,
+      }) as Promise<HostExecuteResult>;
+      await started.promise;
+      const disconnecting = host.handle({ type: 'disconnect', connectionId: 'c1' });
+      runDone.resolve(wholeRows([], [], 1));
+      const result = await pending;
+      await disconnecting;
+      expect(result).toMatchObject({
+        affectedRows: 1,
+        hasMore: false,
+        completedAfterCancel: true,
+      });
+    });
+
+    it('still discards a SELECT that resolves after abort', async () => {
+      const started = deferred<void>();
+      const runDone = deferred<DriverRows>();
+      const closeRows = vi.fn(async () => undefined);
+      const host = createSqlHost(
+        driversWith(async () =>
+          makeDriver({
+            run: () => {
+              started.resolve();
+              return runDone.promise;
+            },
+          })
+        )
+      );
+      const ac = new AbortController();
+      const pending = host.handle(
+        { type: 'execute', config: engineConfig(engine), runId: 'r1', sql: 'SELECT 1 AS n', readWrite: false, window: DEFAULT_WINDOW },
+        ac.signal
+      );
+      await started.promise;
+      ac.abort();
+      runDone.resolve({
+        columns: [{ name: 'n', type: 'INTEGER' }],
+        next: async () => ({ rows: [{ n: 1 }], done: true }),
+        close: closeRows,
+      });
+      const detail = await captureHostError(pending);
+      expect(detail.cancelled).toBe(true);
+      expect(detail.outcomeUnknown).toBeUndefined();
+      expect(closeRows).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('distinguishes driver.onLost from explicit disconnect on both completed and unfinished streaming writes', async () => {
+    let fireLost!: () => void;
+    const started1 = deferred<void>();
+    const runDone1 = deferred<DriverRows>();
+    const started2 = deferred<void>();
+    const runDone2 = deferred<DriverRows>();
+    let call = 0;
+    const closeIncomplete = vi.fn(async () => undefined);
+
+    const host = createSqlHost(
+      driversWith(async () =>
+        makeDriver({
+          onLost: (listener) => {
+            fireLost = listener;
+          },
+          run: () => {
+            call += 1;
+            if (call === 1) {
+              started1.resolve();
+              return runDone1.promise;
+            }
+            started2.resolve();
+            return runDone2.promise;
+          },
+        })
+      )
+    );
+
+    const completed = host.handle({
+      type: 'execute',
+      config: engineConfig('postgres'),
+      runId: 'r1',
+      sql: 'UPDATE t SET a = 1',
+      readWrite: true,
+      window: DEFAULT_WINDOW,
+    }) as Promise<HostExecuteResult>;
+    await started1.promise;
+    fireLost();
+    runDone1.resolve(wholeRows([], [], 5));
+    const result = await completed;
+    expect(result.affectedRows).toBe(5);
+    expect(result.hasMore).toBe(false);
+    expect(result.completedAfterCancel).toBeUndefined();
+
+    const streaming = host.handle({
+      type: 'execute',
+      config: engineConfig('postgres'),
+      runId: 'r2',
+      sql: 'UPDATE t SET a = 2 RETURNING id',
+      readWrite: true,
+      window: { maxRows: 1, maxBytes: 1_000_000 },
+    });
+    await started2.promise;
+    fireLost();
+    runDone2.resolve({
+      columns: [{ name: 'id', type: 'INTEGER' }],
+      next: async () => ({ rows: [{ id: 1 }], done: false }),
+      close: closeIncomplete,
+    });
+    const detail = await captureHostError(streaming);
+    expect(detail.step).toBe('tcp');
+    expect(detail.outcomeUnknown).toBe(true);
+    expect(detail.cancelled).toBeUndefined();
+    expect(closeIncomplete).toHaveBeenCalledTimes(1);
+  });
+
+  it('handles row-returning writes: complete first page preserves rows; incomplete streaming page marks outcomeUnknown', async () => {
+    const startedComplete = deferred<void>();
+    const completeRun = deferred<DriverRows>();
+    const startedPartial = deferred<void>();
+    const partialRun = deferred<DriverRows>();
+    const closePartial = vi.fn(async () => undefined);
+    let idx = 0;
+
+    const host = createSqlHost(
+      driversWith(async () =>
+        makeDriver({
+          run: () => {
+            idx += 1;
+            if (idx === 1) {
+              startedComplete.resolve();
+              return completeRun.promise;
+            }
+            startedPartial.resolve();
+            return partialRun.promise;
+          },
+        })
+      )
+    );
+
+    const ac1 = new AbortController();
+    const p1 = host.handle(
+      {
+        type: 'execute',
+        config: engineConfig('postgres'),
+        runId: 'r1',
+        sql: 'UPDATE orders SET paid = true RETURNING id',
+        readWrite: true,
+        window: DEFAULT_WINDOW,
+      },
+      ac1.signal
+    ) as Promise<HostExecuteResult>;
+    await startedComplete.promise;
+    ac1.abort();
+    completeRun.resolve(wholeRows([{ name: 'id', type: 'INTEGER' }], [{ id: 1 }, { id: 2 }]));
+    const res1 = await p1;
+    expect(res1).toMatchObject({
+      rows: [{ id: 1 }, { id: 2 }],
+      rowCount: 2,
+      hasMore: false,
+      completedAfterCancel: true,
+    });
+
+    const ac2 = new AbortController();
+    const p2 = host.handle(
+      {
+        type: 'execute',
+        config: engineConfig('sqlserver'),
+        runId: 'r2',
+        sql: 'INSERT INTO orders OUTPUT inserted.id VALUES (1), (2)',
+        readWrite: true,
+        window: { maxRows: 1, maxBytes: 1_000_000 },
+      },
+      ac2.signal
+    );
+    await startedPartial.promise;
+    ac2.abort();
+    partialRun.resolve({
+      columns: [{ name: 'id', type: 'INTEGER' }],
+      next: async () => ({ rows: [{ id: 1 }], done: false }),
+      close: closePartial,
+    });
+    const detail = await captureHostError(p2);
+    expect(detail.cancelled).toBe(true);
+    expect(detail.outcomeUnknown).toBe(true);
+    expect(closePartial).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not let a deferred cancel() => false reject restart:true after the write already finished', async () => {
+    const started = deferred<void>();
+    const runDone = deferred<DriverRows>();
+    const cancelDone = deferred<boolean>();
+    const closeDone = deferred<void>();
+
+    const host = createSqlHost(
+      driversWith(async () =>
+        makeDriver({
+          run: () => {
+            started.resolve();
+            return runDone.promise;
+          },
+          cancel: () => cancelDone.promise,
+        })
+      )
+    );
+
+    const ac = new AbortController();
+    const pending = host.handle(
+      { type: 'execute', config: engineConfig('sqlite'), runId: 'r1', sql: 'UPDATE t SET a = 1', readWrite: true, window: DEFAULT_WINDOW },
+      ac.signal
+    ) as Promise<HostExecuteResult>;
+    await started.promise;
+    ac.abort();
+    runDone.resolve({
+      columns: [],
+      affectedRows: 3,
+      next: async () => ({ rows: [], done: true }),
+      close: () => closeDone.promise,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    cancelDone.resolve(false);
+    await Promise.resolve();
+    closeDone.resolve();
+
+    const result = await pending;
+    expect(result).toMatchObject({ affectedRows: 3, completedAfterCancel: true });
+  });
+
+  it('keeps pre-send aborted writes as confirmed cancelled without outcomeUnknown', async () => {
+    const connectReady = deferred<DriverSession>();
+    const host = createSqlHost(driversWith(() => connectReady.promise));
+    const ac = new AbortController();
+    const pending = host.handle(
+      { type: 'execute', config: engineConfig('postgres'), runId: 'r1', sql: 'DELETE FROM t', readWrite: true, window: DEFAULT_WINDOW },
+      ac.signal
+    );
+    ac.abort();
+    connectReady.resolve(makeDriver());
+    const detail = await captureHostError(pending);
+    expect(detail.cancelled).toBe(true);
+    expect(detail.outcomeUnknown).toBeUndefined();
+  });
+
+  it('classifies confirmed server cancels per atomic vs non-atomic statement and readPage errors', async () => {
+    const atomicCases: Array<{ engine: SqlRemoteEngine; sql: string; err: Error }> = [
+      { engine: 'postgres', sql: 'UPDATE t SET a = 1', err: Object.assign(new Error('canceling statement due to user request'), { code: '57014' }) },
+      { engine: 'postgres', sql: 'INSERT INTO t VALUES (1) ON CONFLICT (id) DO UPDATE SET a = 2', err: Object.assign(new Error('canceling statement due to user request'), { code: '57014' }) },
+      { engine: 'mysql', sql: 'DELETE FROM t WHERE id = 1', err: Object.assign(new Error('Query execution was interrupted'), { code: 'ER_QUERY_INTERRUPTED', errno: 1317 }) },
+      { engine: 'sqlserver', sql: 'UPDATE t SET a = 1', err: Object.assign(new Error('Canceled.'), { code: 'ECANCEL' }) },
+      { engine: 'sqlserver', sql: 'INSERT INTO t SELECT a FROM s', err: Object.assign(new Error('Canceled.'), { code: 'ECANCEL' }) },
+      {
+        engine: 'sqlserver',
+        sql: 'MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET a = 1 WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id)',
+        err: Object.assign(new Error('Canceled.'), { code: 'ECANCEL' }),
+      },
+      { engine: 'duckdb', sql: 'UPDATE t SET a = 1', err: new Error('Interrupt Error: Interrupted!') },
+    ];
+
+    for (const tc of atomicCases) {
+      expect(isNonAtomicWriteBatch(tc.engine, tc.sql)).toBe(false);
+      const host = createSqlHost(
+        driversWith(async () =>
+          makeDriver({
+            run: async () => {
+              throw tc.err;
+            },
+          })
+        )
+      );
+      const detail = await captureHostError(
+        host.handle({ type: 'execute', config: engineConfig(tc.engine), runId: 'r1', sql: tc.sql, readWrite: true, window: DEFAULT_WINDOW })
+      );
+      expect(detail.cancelled).toBe(true);
+      expect(detail.outcomeUnknown).toBeUndefined();
+    }
+
+    const nonAtomicCases: Array<{ engine: SqlRemoteEngine; sql: string; err: Error }> = [
+      { engine: 'sqlserver', sql: 'UPDATE t SET a = 1 DELETE FROM t WHERE b = 2', err: Object.assign(new Error('Canceled.'), { code: 'ECANCEL' }) },
+      { engine: 'sqlserver', sql: 'EXEC dbo.rebuild_totals', err: Object.assign(new Error('Canceled.'), { code: 'ECANCEL' }) },
+      { engine: 'postgres', sql: 'CALL refresh_mv()', err: Object.assign(new Error('canceling statement due to user request'), { code: '57014' }) },
+      { engine: 'postgres', sql: 'DO $$ BEGIN UPDATE t SET a = 1; END $$', err: Object.assign(new Error('canceling statement due to user request'), { code: '57014' }) },
+      { engine: 'clickhouse', sql: 'INSERT INTO events VALUES (1)', err: Object.assign(new Error('Code: 394. QUERY_WAS_CANCELLED'), { code: '394', type: 'QUERY_WAS_CANCELLED' }) },
+    ];
+
+    for (const tc of nonAtomicCases) {
+      expect(isNonAtomicWriteBatch(tc.engine, tc.sql)).toBe(true);
+      const host = createSqlHost(
+        driversWith(async () =>
+          makeDriver({
+            run: async () => {
+              throw tc.err;
+            },
+          })
+        )
+      );
+      const detail = await captureHostError(
+        host.handle({ type: 'execute', config: engineConfig(tc.engine), runId: 'r1', sql: tc.sql, readWrite: true, window: DEFAULT_WINDOW })
+      );
+      expect(detail.cancelled).toBe(true);
+      expect(detail.outcomeUnknown).toBe(true);
+    }
+
+    const readPageHost = createSqlHost(
+      driversWith(async () =>
+        makeDriver({
+          run: async () => ({
+            columns: [{ name: 'id', type: 'INTEGER' }],
+            next: async () => {
+              throw Object.assign(new Error('canceling statement due to user request'), { code: '57014' });
+            },
+            close: async () => undefined,
+          }),
+        })
+      )
+    );
+    const readPageDetail = await captureHostError(
+      readPageHost.handle({
+        type: 'execute',
+        config: engineConfig('postgres'),
+        runId: 'r1',
+        sql: 'UPDATE t SET a = 1 RETURNING id',
+        readWrite: true,
+        window: DEFAULT_WINDOW,
+      })
+    );
+    expect(readPageDetail.cancelled).toBe(true);
+    expect(readPageDetail.outcomeUnknown).toBeUndefined();
+  });
+
+  it('marks lost connection, client AbortError, HttpPostSendError, and refused cancel on writes as outcomeUnknown while preserving HTTP 401 auth errors', async () => {
+    const errors: Array<{ engine: SqlRemoteEngine; err: unknown; expectStep?: string; expectCancelled?: boolean }> = [
+      { engine: 'postgres', err: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }), expectStep: 'tcp' },
+      { engine: 'mysql', err: Object.assign(new Error('Connection lost'), { code: 'PROTOCOL_CONNECTION_LOST' }), expectStep: 'tcp' },
+      { engine: 'postgres', err: Object.assign(new Error('terminating connection'), { code: '57P01' }), expectStep: 'tcp' },
+      { engine: 'libsql', err: new Error('Query cancelled', { cause: new DOMException('aborted', 'AbortError') }), expectCancelled: true },
+      { engine: 'neon', err: new HttpPostSendError('Neon answered HTTP 502: Bad Gateway') },
+    ];
+
+    for (const tc of errors) {
+      const host = createSqlHost(
+        driversWith(async () =>
+          makeDriver({
+            run: async () => {
+              throw tc.err;
+            },
+          })
+        )
+      );
+      const detail = await captureHostError(
+        host.handle({ type: 'execute', config: engineConfig(tc.engine), runId: 'r1', sql: 'UPDATE t SET a = 1', readWrite: true, window: DEFAULT_WINDOW })
+      );
+      expect(detail.outcomeUnknown).toBe(true);
+      if (tc.expectStep) expect(detail.step).toBe(tc.expectStep);
+      if (tc.expectCancelled) expect(detail.cancelled).toBe(true);
+    }
+
+    const authHost = createSqlHost(
+      driversWith(async () =>
+        makeDriver({
+          run: async () => {
+            throw new SqlConnectError('Authentication failed (HTTP 401): Unauthorized', { step: 'auth', fix: 'auth' });
+          },
+        })
+      )
+    );
+    const authDetail = await captureHostError(
+      authHost.handle({ type: 'execute', config: engineConfig('libsql'), runId: 'r1', sql: 'UPDATE t SET a = 1', readWrite: true, window: DEFAULT_WINDOW })
+    );
+    expect(authDetail).toMatchObject({ step: 'auth', fix: 'auth' });
+    expect(authDetail.outcomeUnknown).toBeUndefined();
+
+    const started = deferred<void>();
+    const stuckHost = createSqlHost(
+      driversWith(async () =>
+        makeDriver({
+          run: () => {
+            started.resolve();
+            return new Promise<DriverRows>(() => undefined);
+          },
+          cancel: async () => false,
+        })
+      )
+    );
+    const ac = new AbortController();
+    const pending = stuckHost.handle(
+      { type: 'execute', config: engineConfig('sqlite'), runId: 'r1', sql: 'UPDATE t SET a = 1', readWrite: true, window: DEFAULT_WINDOW },
+      ac.signal
+    );
+    await started.promise;
+    ac.abort();
+    const stuckDetail = await captureHostError(pending);
+    expect(stuckDetail.cancelled).toBe(true);
+    expect(stuckDetail.restart).toBe(true);
+    expect(stuckDetail.outcomeUnknown).toBe(true);
+  });
+
+  it('marks ClickHouse client-side HTTP abort errors on writes as outcomeUnknown while keeping reads plain cancelled', async () => {
+    for (const [sql, readWrite, expectUnknown] of [
+      ['INSERT INTO t VALUES (1)', true, true],
+      ['SELECT 1', false, false],
+    ] as const) {
+      let rejectRun!: (err: Error) => void;
+      const started = deferred<void>();
+      const host = createSqlHost(
+        driversWith(async () =>
+          makeDriver({
+            run: () => {
+              started.resolve();
+              return new Promise<DriverRows>((_resolve, reject) => {
+                rejectRun = reject;
+              });
+            },
+            cancel: async () => {
+              rejectRun(new Error('The user aborted a request.'));
+              return true;
+            },
+          })
+        )
+      );
+      const ac = new AbortController();
+      const pending = host.handle(
+        { type: 'execute', config: engineConfig('clickhouse'), runId: 'ch1', sql, readWrite, window: DEFAULT_WINDOW },
+        ac.signal
+      );
+      await started.promise;
+      ac.abort();
+      const detail = await captureHostError(pending);
+      expect(detail.cancelled).toBe(true);
+      expect(detail.outcomeUnknown).toBe(expectUnknown ? true : undefined);
+    }
+  });
+
+  it('preserves outcomeUnknown when signal aborts while closeRun is pending after readPage ECONNRESET or onLost on a RETURNING write', async () => {
+    // 1. readPage rejects with ECONNRESET and rows.close() awaits a deferred promise; abort arrives before close resolves.
+    {
+      const closing = deferred<void>();
+      const releaseClose = deferred<void>();
+      const host = createSqlHost(
+        driversWith(async () =>
+          makeDriver({
+            run: async () => ({
+              columns: [{ name: 'id', type: 'INTEGER' }],
+              next: async () => {
+                throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+              },
+              close: async () => {
+                closing.resolve();
+                await releaseClose.promise;
+              },
+            }),
+            cancel: async () => true,
+          })
+        )
+      );
+      const ac = new AbortController();
+      const pending = host.handle(
+        { type: 'execute', config: engineConfig('postgres'), runId: 'r-close-err', sql: 'UPDATE t SET a = 1 RETURNING *', readWrite: true, window: DEFAULT_WINDOW },
+        ac.signal
+      );
+      await closing.promise;
+      ac.abort();
+      await Promise.resolve();
+      releaseClose.resolve();
+      const detail = await captureHostError(pending);
+      expect(detail.outcomeUnknown).toBe(true);
+    }
+
+    // 2. onLost fires before readPage returns page.done: false and rows.close() awaits a deferred promise; abort arrives before close resolves.
+    {
+      const closing = deferred<void>();
+      const releaseClose = deferred<void>();
+      let triggerLost: (() => void) | undefined;
+      const host = createSqlHost(
+        driversWith(async () =>
+          makeDriver({
+            onLost: (listener) => {
+              triggerLost = listener;
+            },
+            run: async () => {
+              triggerLost?.();
+              return {
+                columns: [{ name: 'id', type: 'INTEGER' }],
+                next: async () => ({ rows: [{ id: 1 }], done: false }),
+                close: async () => {
+                  closing.resolve();
+                  await releaseClose.promise;
+                },
+              };
+            },
+            cancel: async () => true,
+          })
+        )
+      );
+      const ac = new AbortController();
+      const pending = host.handle(
+        {
+          type: 'execute',
+          config: engineConfig('postgres'),
+          runId: 'r-close-lost',
+          sql: 'UPDATE t SET a = 1 RETURNING *',
+          readWrite: true,
+          window: { maxRows: 1, maxBytes: 1_000_000 },
+        },
+        ac.signal
+      );
+      await closing.promise;
+      ac.abort();
+      await Promise.resolve();
+      releaseClose.resolve();
+      const detail = await captureHostError(pending);
+      expect(detail.outcomeUnknown).toBe(true);
+    }
+  });
+
+  it('preserves step: tcp when HttpPostSendError wraps ECONNRESET or ETIMEDOUT, marking outcomeUnknown only on writes', async () => {
+    for (const [label, cause] of [
+      ['ECONNRESET', Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })],
+      ['ETIMEDOUT', Object.assign(new Error('No answer from the server.'), { code: 'ETIMEDOUT' })],
+    ] as const) {
+      for (const [sql, readWrite, expectUnknown] of [
+        ['UPDATE t SET a = 1', true, true],
+        ['SELECT 1', false, false],
+      ] as const) {
+        const host = createSqlHost(
+          driversWith(async () =>
+            makeDriver({
+              run: async () => {
+                throw new HttpPostSendError(cause.message, { cause });
+              },
+            })
+          )
+        );
+        const detail = await captureHostError(
+          host.handle({
+            type: 'execute',
+            config: engineConfig('libsql'),
+            runId: `${label}-${readWrite}`,
+            sql,
+            readWrite,
+            window: DEFAULT_WINDOW,
+          })
+        );
+        expect(detail.step).toBe('tcp');
+        expect(detail.outcomeUnknown).toBe(expectUnknown ? true : undefined);
+      }
+    }
+  });
+
+  it('never triggers cancel() or restart when signal aborts during pending rows.close() after ECONNRESET, onLost, or confirmed readPage sql-error', async () => {
+    // (a) ECONNRESET on a write while rows.close() is pending and cancel() returns false
+    {
+      const closing = deferred<void>();
+      const releaseClose = deferred<void>();
+      const cancel = vi.fn(async () => false);
+      const host = createSqlHost(
+        driversWith(async () =>
+          makeDriver({
+            run: async () => ({
+              columns: [{ name: 'id', type: 'INTEGER' }],
+              next: async () => {
+                throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+              },
+              close: async () => {
+                closing.resolve();
+                await releaseClose.promise;
+              },
+            }),
+            cancel,
+          })
+        )
+      );
+      const ac = new AbortController();
+      const pending = host.handle(
+        { type: 'execute', config: engineConfig('postgres'), runId: 'r-close-rst', sql: 'UPDATE t SET a = 1 RETURNING *', readWrite: true, window: DEFAULT_WINDOW },
+        ac.signal
+      );
+      await closing.promise;
+      ac.abort();
+      await Promise.resolve();
+      releaseClose.resolve();
+      const detail = await captureHostError(pending);
+      expect(detail.outcomeUnknown).toBe(true);
+      expect(detail.restart).toBeUndefined();
+      expect(cancel).not.toHaveBeenCalled();
+    }
+
+    // (a2) onLost before incomplete page while rows.close() is pending and cancel() returns false
+    {
+      const closing = deferred<void>();
+      const releaseClose = deferred<void>();
+      const cancel = vi.fn(async () => false);
+      let triggerLost: (() => void) | undefined;
+      const host = createSqlHost(
+        driversWith(async () =>
+          makeDriver({
+            onLost: (listener) => {
+              triggerLost = listener;
+            },
+            run: async () => {
+              triggerLost?.();
+              return {
+                columns: [{ name: 'id', type: 'INTEGER' }],
+                next: async () => ({ rows: [{ id: 1 }], done: false }),
+                close: async () => {
+                  closing.resolve();
+                  await releaseClose.promise;
+                },
+              };
+            },
+            cancel,
+          })
+        )
+      );
+      const ac = new AbortController();
+      const pending = host.handle(
+        {
+          type: 'execute',
+          config: engineConfig('postgres'),
+          runId: 'r-close-lost-norestart',
+          sql: 'UPDATE t SET a = 1 RETURNING *',
+          readWrite: true,
+          window: { maxRows: 1, maxBytes: 1_000_000 },
+        },
+        ac.signal
+      );
+      await closing.promise;
+      ac.abort();
+      await Promise.resolve();
+      releaseClose.resolve();
+      const detail = await captureHostError(pending);
+      expect(detail.outcomeUnknown).toBe(true);
+      expect(detail.restart).toBeUndefined();
+      expect(cancel).not.toHaveBeenCalled();
+    }
+
+    // (b) confirmed readPage sql-error on a write while rows.close() is pending and cancel() returns false
+    {
+      const closing = deferred<void>();
+      const releaseClose = deferred<void>();
+      const cancel = vi.fn(async () => false);
+      const host = createSqlHost(
+        driversWith(async () =>
+          makeDriver({
+            run: async () => ({
+              columns: [{ name: 'id', type: 'INTEGER' }],
+              next: async () => {
+                throw new Error('division by zero');
+              },
+              close: async () => {
+                closing.resolve();
+                await releaseClose.promise;
+              },
+            }),
+            cancel,
+          })
+        )
+      );
+      const ac = new AbortController();
+      const pending = host.handle(
+        { type: 'execute', config: engineConfig('postgres'), runId: 'r-close-sqlerr', sql: 'UPDATE t SET a = 1 RETURNING *', readWrite: true, window: DEFAULT_WINDOW },
+        ac.signal
+      );
+      await closing.promise;
+      ac.abort();
+      await Promise.resolve();
+      releaseClose.resolve();
+      const detail = await captureHostError(pending);
+      expect(detail.restart).toBeUndefined();
+      expect(detail.outcomeUnknown).toBeUndefined();
+      expect(cancel).not.toHaveBeenCalled();
+    }
   });
 });

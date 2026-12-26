@@ -75,14 +75,38 @@ export interface SqlDbRunResult {
   phases?: SqlPhaseTimings;
   /** Rows a write touched, when the server says. */
   affectedRows?: number;
+  /** The write finished before stop or disconnect could abort it. */
+  completedAfterCancel?: true;
+  /** Stop, timeout, or lost connection happened before the engine confirmed whether a write committed. */
+  outcomeUnknown?: true;
   errorMessage?: string;
   /** Why it failed, when the renderer can act on it (ask for a password, confirm a write). */
   fix?: SqlDbFixHint;
 }
 
 /** A run that failed before any row: no columns, no rows, the message and what the renderer can do about it. */
-export function failedRun(engine: SqlRemoteEngine, durationMs: number, status: SqlQueryStatus, message: string, fix?: SqlDbFixHint): SqlDbRunResult {
-  return { status, engine, columns: [], rows: [], rowCount: 0, tooLarge: false, rowCountIsLowerBound: false, hasMore: false, durationMs, errorMessage: message, ...(fix ? { fix } : {}) };
+export function failedRun(
+  engine: SqlRemoteEngine,
+  durationMs: number,
+  status: SqlQueryStatus,
+  message: string,
+  fix?: SqlDbFixHint,
+  outcomeUnknown?: true
+): SqlDbRunResult {
+  return {
+    status,
+    engine,
+    columns: [],
+    rows: [],
+    rowCount: 0,
+    tooLarge: false,
+    rowCountIsLowerBound: false,
+    hasMore: false,
+    durationMs,
+    errorMessage: message,
+    ...(fix ? { fix } : {}),
+    ...(outcomeUnknown ? { outcomeUnknown } : {}),
+  };
 }
 
 export interface SqlDbFetchResult {

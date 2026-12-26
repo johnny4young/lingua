@@ -114,4 +114,33 @@ describe('executeRemoteScript', () => {
     expect(db.cancel).toHaveBeenCalledTimes(1);
     expect(outcomes.map((o) => o.status)).toEqual(['cancelled']);
   });
+
+  it('forwards completedAfterCancel and stops before running statement 2', async () => {
+    const db = bridge([
+      { ...base, columns: [], rows: [], rowCount: 0, affectedRows: 4, completedAfterCancel: true },
+      base,
+    ]);
+    const outcomes = await executeRemoteScript(db, 'c_1', ['UPDATE t SET a = 1', 'DELETE FROM t'], { timeoutMs: 1_000 });
+    expect(db.execute).toHaveBeenCalledTimes(1);
+    expect(outcomes).toHaveLength(1);
+    expect(outcomes[0]).toMatchObject({ status: 'success', affectedRows: 4, completedAfterCancel: true });
+  });
+
+  it('preserves connection-failed, timeout, and outcomeUnknown instead of coercing them to plain cancelled on abort', async () => {
+    const cases: SqlDbRunResult[] = [
+      { ...base, status: 'connection-failed', columns: [], rows: [], rowCount: 0, errorMessage: 'connection lost', outcomeUnknown: true },
+      { ...base, status: 'timeout', columns: [], rows: [], rowCount: 0, errorMessage: 'Query exceeded timeout', outcomeUnknown: true },
+      { ...base, status: 'sql-error', columns: [], rows: [], rowCount: 0, errorMessage: 'HTTP 502', outcomeUnknown: true },
+    ];
+    for (const reply of cases) {
+      const controller = new AbortController();
+      const db = bridge([]);
+      db.execute.mockImplementation(async () => {
+        controller.abort();
+        return reply;
+      });
+      const [outcome] = await executeRemoteScript(db, 'c_1', ['UPDATE t SET a = 1', 'SELECT 2'], { timeoutMs: 1_000, signal: controller.signal });
+      expect(outcome).toMatchObject({ status: reply.status, outcomeUnknown: true });
+    }
+  });
 });

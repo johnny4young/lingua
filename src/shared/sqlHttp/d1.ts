@@ -8,7 +8,7 @@
 import { introspectSqlite } from '../sqlCatalog/sqlite';
 import { SqlConnectError, wholeRows, type DriverSession } from '../sqlDriver';
 import { isWriteSqlStatementOn } from '../sqlStatements';
-import { HttpSqlError, inflight, parseJson, rowObject, send, summary, type HttpSqlTransport } from './transport';
+import { HttpPostSendError, HttpSqlError, inflight, parseJson, rowObject, send, summary, type HttpSqlTransport } from './transport';
 
 export interface D1Target {
   /** `https://api.cloudflare.com`. */
@@ -57,7 +57,8 @@ export async function openD1(target: D1Target, transport: HttpSqlTransport): Pro
     if (!answer.success || response.status !== 200) {
       const error = answer.errors?.[0];
       if (error?.code === NO_DATABASE || response.status === 404) throw new SqlConnectError(error?.message ?? 'D1 database not found.', { step: 'auth', fix: 'database' });
-      throw new HttpSqlError(error?.message ?? `D1 answered HTTP ${response.status}: ${summary(response.body)}`, error?.code !== undefined ? String(error.code) : undefined);
+      if (!error) throw new HttpPostSendError(`D1 answered HTTP ${response.status}: ${summary(response.body)}`);
+      throw new HttpSqlError(error.message ?? `D1 answered HTTP ${response.status}: ${summary(response.body)}`, error.code !== undefined ? String(error.code) : undefined);
     }
     const last = answer.result?.[answer.result.length - 1];
     const columns = last?.results?.columns ?? [];

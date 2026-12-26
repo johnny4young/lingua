@@ -65,8 +65,12 @@ export function SqlRunPicker({
               className="dropdown-rich z-[1000] w-max max-w-[calc(100vw-16px)]"
             >
               {responses.map((entry, index) => {
-                const tone = toneForSqlStatus(entry.status);
+                const outcomeUnknownCancelled = entry.outcomeUnknown === true && entry.status === 'cancelled';
+                const tone = toneForSqlStatus(entry.status, entry.outcomeUnknown);
                 const hasRows = entry.status === 'success' || entry.status === 'too-large';
+                const statusLabel = outcomeUnknownCancelled
+                  ? t('sqlWorkspace.statusPill.outcomeUnknown')
+                  : t(`sqlWorkspace.statusPill.${entry.status}`);
                 return (
                   <button
                     key={`${entry.recordedAt}-${index}`}
@@ -75,6 +79,7 @@ export function SqlRunPicker({
                     aria-checked={index === selectedIndex}
                     data-testid="sql-run-picker-entry"
                     data-status={entry.status}
+                    data-tone={tone}
                     onClick={() => {
                       closeToTrigger();
                       onSelect(index);
@@ -84,7 +89,10 @@ export function SqlRunPicker({
                       index === selectedIndex && 'bg-bg-panel-alt'
                     )}
                   >
-                    <span aria-hidden="true" className={cn('h-1.5 w-1.5 shrink-0 rounded-full', sqlStatusDotClass(entry.status))} />
+                    <span
+                      aria-hidden="true"
+                      className={cn('h-1.5 w-1.5 shrink-0 rounded-full', sqlStatusDotClass(entry.status, entry.outcomeUnknown))}
+                    />
                     <span className="text-fg-base">{formatClock(entry.recordedAt, i18n.language)}</span>
                     <SqlLatencyBar durationMs={entry.durationMs} maxMs={slowest} failed={tone === 'error'} />
                     <span className="ml-auto pl-3 text-fg-subtle">
@@ -93,7 +101,7 @@ export function SqlRunPicker({
                             count: entry.rowCount,
                             formatted: formatNumber(entry.rowCount, i18n.language),
                           })
-                        : t(`sqlWorkspace.statusPill.${entry.status}`)}
+                        : statusLabel}
                       {' · '}
                       {Math.max(0, Math.round(entry.durationMs))} ms
                     </span>

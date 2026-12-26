@@ -56,6 +56,8 @@ export function toSqlResponse(measured: DuckDbExecuteOutcome): SqlResponseV1 {
     statementCount: outcome.statementCount,
     recordedAt: new Date().toISOString(),
     ...(outcome.errorMessage !== undefined ? { errorMessage: outcome.errorMessage } : {}),
+    ...(outcome.completedAfterCancel ? { completedAfterCancel: true as const } : {}),
+    ...(outcome.outcomeUnknown ? { outcomeUnknown: true as const } : {}),
     ...('engine' in outcome && typeof outcome.engine === 'string' ? { engine: outcome.engine as SqlResponseV1['engine'] } : {}),
     ...('fromConnection' in outcome && outcome.fromConnection === true ? { fromConnection: true } : {}),
   };
@@ -356,11 +358,13 @@ export function useSqlRunner({ timeoutMs, onBeforeRun, canStartRun, onSchemaChan
         onSchemaChanged(remote?.connection.id);
       }
       announce(
-        isResult(last.response.status)
-          ? t('sqlWorkspace.run.announce', { count: last.response.rowCount })
-          : last.response.status === 'cancelled'
-            ? t('sqlWorkspace.run.announceCancelled')
-            : t('sqlWorkspace.run.announceError')
+        last.response.outcomeUnknown
+          ? t('sqlWorkspace.run.announceOutcomeUnknown')
+          : isResult(last.response.status)
+            ? t('sqlWorkspace.run.announce', { count: last.response.rowCount })
+            : last.response.status === 'cancelled'
+              ? t('sqlWorkspace.run.announceCancelled')
+              : t('sqlWorkspace.run.announceError')
       );
       // Capsule auto-attach: the Mod+Shift+X export picks it up from history.
       let capsule;

@@ -45,9 +45,12 @@ const SQL_HEADER_ONE_ROW_WIDTH = 640;
 export function SqlResultHeader({ response, total, shownInView, statementPosition, density, tabs, activeTab, onTabChange, grid, onExport, runs }: SqlResultHeaderProps) {
   const { t, i18n } = useTranslation();
   const num = (value: number) => formatNumber(value, i18n.language);
-  const tone = toneForSqlStatus(response.status);
+  const outcomeUnknownCancelled = response.outcomeUnknown === true && response.status === 'cancelled';
+  const tone = outcomeUnknownCancelled ? 'warning' : toneForSqlStatus(response.status);
   const hasRows = response.status === 'success' || response.status === 'too-large';
-  const statusLabel = t(`sqlWorkspace.statusPill.${response.status}`);
+  const statusLabel = outcomeUnknownCancelled
+    ? t('sqlWorkspace.statusPill.outcomeUnknown')
+    : t(`sqlWorkspace.statusPill.${response.status}`);
   const statusAttributes = { 'data-testid': 'sql-status-pill', 'data-tone': tone, 'data-status': response.status };
   const statementLabel =
     statementPosition && statementPosition.total > 1
