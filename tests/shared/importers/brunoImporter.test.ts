@@ -1186,4 +1186,73 @@ describe('brunoImporterAdapter.import', () => {
     expect(result.requests).toHaveLength(1);
     expect(result.requests[0]?.url).toBe('https://api.example.com/users');
   });
+
+  it('preserves unindented body:graphql fields matching Bruno block headers and block-string braces', () => {
+    const cases = [
+      `post {
+  url: https://api.example.com/graphql
+  body: graphql
+}
+
+body:graphql {
+query {
+viewer {
+  id
+}
+meta {
+  total
+}
+}
+}
+`,
+      `post {
+  url: https://api.example.com/graphql
+  body: graphql
+}
+
+body:graphql {
+fragment UserFields on User {
+  id
+}
+
+query GetUser {
+user {
+  ...UserFields
+}
+meta {
+  requestId
+}
+}
+}
+`,
+      `post {
+  url: https://api.example.com/graphql
+  body: graphql
+}
+
+body:graphql {
+query {
+  note(text: """
+}
+""") {
+    id
+  }
+meta {
+  ok
+}
+}
+}
+`,
+    ];
+
+    for (const bru of cases) {
+      const outcome = brunoImporterAdapter.preview(bru);
+      expect(outcome.ok).toBe(true);
+      if (!outcome.ok) continue;
+      const body = JSON.parse(outcome.preview.requests[0]?.body?.content ?? '{}') as {
+        query?: string;
+      };
+      expect(body.query).toContain('meta {');
+    }
+  });
 });

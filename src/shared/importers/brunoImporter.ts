@@ -285,7 +285,12 @@ function extractBlocks(normalized: string): BruBlock[] | null {
           }
         }
       } else if (braceTracked) {
-        if (fallbackClose !== null && !braceState.inBlockString && candidate.startsWith(indent)) {
+        if (
+          fallbackClose !== null &&
+          !braceState.inBlockString &&
+          (!isGraphqlBody || braceState.depth === 0) &&
+          candidate.startsWith(indent)
+        ) {
           const nextHeader = BLOCK_HEADER_LINE_RE.exec(candidate);
           if (
             nextHeader &&
@@ -298,8 +303,8 @@ function extractBlocks(normalized: string): BruBlock[] | null {
             break;
           }
         }
-        if (isBlockCloseLine(candidate, indent)) {
-          if (braceState.depth === 0 && !braceState.inBlockString) {
+        if (isBlockCloseLine(candidate, indent) && !braceState.inBlockString) {
+          if (braceState.depth === 0) {
             closed = true;
             i += 1;
             break;
