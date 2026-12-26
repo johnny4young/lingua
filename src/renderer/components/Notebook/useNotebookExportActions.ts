@@ -1,12 +1,17 @@
+import '../../i18n/notebookCatalog';
 import { useCallback } from 'react';
+import { useTranslation } from 'react-i18next';
 import type { NotebookV1 } from '../../../shared/notebook';
 import { useUIStore } from '../../stores/uiStore';
 import { trackNotebookExported } from '../../hooks/notebookTelemetry';
 import { downloadTextFile } from '../../utils/downloadTextFile';
+import { languageLabel } from '../../utils/languageMeta';
 import { saveOrDownloadLinguanb } from '../../runtime/notebookLinguanbDisk';
 import { exportNotebookAsScript } from './notebookExportToScript';
 import { exportNotebookAsIpynb } from './notebookExportToIpynb';
 import { exportNotebookAsLinguanb } from './notebookExportToLinguanb';
+
+const MAX_INCOMPATIBLE_CELLS_IN_NOTICE = 5;
 
 interface UseNotebookExportActionsOptions {
   readonly notebook: NotebookV1 | undefined;
@@ -19,6 +24,7 @@ export function useNotebookExportActions({
   cellExecutionOrderMap,
   closeMenu,
 }: UseNotebookExportActionsOptions) {
+  const { t } = useTranslation();
   const pushStatusNotice = useUIStore((state) => state.pushStatusNotice);
 
   const handleExport = useCallback(() => {
@@ -51,11 +57,35 @@ export function useNotebookExportActions({
         'application/x-ipynb+json;charset=utf-8'
       );
       trackNotebookExported('ipynb');
-      pushStatusNotice({ tone: 'success', messageKey: 'notebook.notice.exportIpynbOk' });
+      if (result.incompatibleCells.length === 0) {
+        pushStatusNotice({ tone: 'success', messageKey: 'notebook.notice.exportIpynbOk' });
+        return;
+      }
+      const visible = result.incompatibleCells
+        .slice(0, MAX_INCOMPATIBLE_CELLS_IN_NOTICE)
+        .map((cell) =>
+          t('notebook.notice.exportIpynbIncompatibleCell', {
+            cell: t('notebook.cell.indexLabel', { index: cell.cellNumber }),
+            language: languageLabel(cell.language),
+          })
+        );
+      const overflow = result.incompatibleCells.length - visible.length;
+      if (overflow > 0) {
+        visible.push(t('notebook.notice.exportIpynbIncompatibleMore', { count: overflow }));
+      }
+      pushStatusNotice({
+        tone: 'warning',
+        messageKey: 'notebook.notice.exportIpynbIncompatible',
+        values: {
+          count: result.incompatibleCells.length,
+          kernel: result.kernelDisplayName,
+          cells: visible.join(', '),
+        },
+      });
     } catch {
       pushStatusNotice({ tone: 'error', messageKey: 'notebook.notice.exportFailed' });
     }
-  }, [cellExecutionOrderMap, closeMenu, notebook, pushStatusNotice]);
+  }, [cellExecutionOrderMap, closeMenu, notebook, pushStatusNotice, t]);
 
   const handleExportLinguanb = useCallback(() => {
     closeMenu();

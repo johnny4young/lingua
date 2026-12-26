@@ -24,5 +24,9 @@
   "notebookCells.sqlOutputVarLabel": "Exponer filas SQL como variable",
   "notebookCells.sqlOutputVarInvalid": "Usa un identificador válido (letras, dígitos y guion bajo; sin palabras reservadas)",
   "notebookCells.availableVarsLabel": "Disponibles:",
-  "notebookCells.insertVarHint": "Insertar {{name}} en esta celda"
+  "notebookCells.insertVarHint": "Insertar {{name}} en esta celda",
+  "notebook.notice.exportIpynbIncompatible_one": "Exportaste .ipynb con el kernel {{kernel}}. {{count}} celda no se ejecutará en él: {{cells}}.",
+  "notebook.notice.exportIpynbIncompatible_other": "Exportaste .ipynb con el kernel {{kernel}}. {{count}} celdas no se ejecutarán en él: {{cells}}.",
+  "notebook.notice.exportIpynbIncompatibleCell": "{{cell}} ({{language}})",
+  "notebook.notice.exportIpynbIncompatibleMore": "+{{count}} más"
 }

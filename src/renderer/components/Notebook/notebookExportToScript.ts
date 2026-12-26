@@ -17,6 +17,7 @@ import {
   type NotebookCellLanguage,
   type NotebookV1,
 } from '../../../shared/notebook';
+import { notebookExportFileStem } from './notebookExportFileName';
 
 export interface NotebookExportResult {
   readonly source: string;
@@ -85,18 +86,7 @@ export function exportNotebookAsScript(
   const source = lines.join('\n');
   return {
     source,
-    suggestedFileName: `${toKebabCase(notebook.title || 'notebook')}.${extension}`,
+    suggestedFileName: `${notebookExportFileStem(notebook.title)}.${extension}`,
     language,
   };
-}
-
-function toKebabCase(input: string): string {
-  return (
-    input
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 64) || 'notebook'
-  );
 }

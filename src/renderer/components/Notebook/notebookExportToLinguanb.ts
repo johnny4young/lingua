@@ -15,6 +15,7 @@
 
 import { LINGUANB_FILE_EXTENSION } from '../../../shared/notebookDocument';
 import { serializeNotebookDocumentWithinLimit, type NotebookV1 } from '../../../shared/notebook';
+import { notebookExportFileStem } from './notebookExportFileName';
 
 /**
  * Result of a `.linguanb` export. Oversized documents are refused because
@@ -51,17 +52,6 @@ export function exportNotebookAsLinguanb(
   return {
     ok: true,
     json: outcome.json,
-    suggestedFileName: `${toKebabCase(notebook.title || 'notebook')}${LINGUANB_FILE_EXTENSION}`,
+    suggestedFileName: `${notebookExportFileStem(notebook.title)}${LINGUANB_FILE_EXTENSION}`,
   };
-}
-
-function toKebabCase(input: string): string {
-  return (
-    input
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 64) || 'notebook'
-  );
 }

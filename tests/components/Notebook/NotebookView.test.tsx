@@ -368,6 +368,91 @@ describe('<NotebookView />', () => {
     expect(screen.queryByTestId('notebook-export-menu')).toBeNull();
   });
 
+  it('warns with kernel and 1-based incompatible cells when exporting a mixed-language .ipynb', async () => {
+    (URL as unknown as { createObjectURL: () => string }).createObjectURL = vi.fn(
+      () => 'blob:mock'
+    );
+    (URL as unknown as { revokeObjectURL: () => void }).revokeObjectURL = vi.fn();
+    seedNotebookCells([
+      { kind: 'markdown', id: 'm1', source: '# Notes' },
+      { kind: 'code', id: 'p1', language: 'python', source: 'x = 1', outputs: [] },
+      { kind: 'code', id: 's1', language: 'sql', source: 'SELECT 1;', outputs: [] },
+    ]);
+    const user = userEvent.setup();
+    render(<NotebookView tabId={TAB_ID} />);
+    await user.click(screen.getByTestId('notebook-toolbar-export'));
+    await user.click(screen.getByTestId('notebook-export-ipynb'));
+
+    const notice = useUIStore.getState().statusNotice;
+    expect(notice?.tone).toBe('warning');
+    expect(notice?.messageKey).toBe('notebook.notice.exportIpynbIncompatible');
+    expect(notice?.values).toMatchObject({
+      count: 1,
+      kernel: 'Python 3',
+      cells: 'Cell 3 (SQL)',
+    });
+    const rendered = i18next.t(notice!.messageKey, notice!.values as Record<string, unknown>);
+    expect(rendered).toContain('Python 3');
+    expect(rendered).toContain('Cell 3 (SQL)');
+    expect(rendered).not.toBe(notice!.messageKey);
+  });
+
+  it('renders the mixed-language .ipynb export warning in Spanish without missing keys', async () => {
+    (URL as unknown as { createObjectURL: () => string }).createObjectURL = vi.fn(
+      () => 'blob:mock'
+    );
+    (URL as unknown as { revokeObjectURL: () => void }).revokeObjectURL = vi.fn();
+    await i18next.changeLanguage('es');
+    seedNotebookCells([
+      { kind: 'markdown', id: 'm1', source: '# Notas' },
+      { kind: 'code', id: 'p1', language: 'python', source: 'x = 1', outputs: [] },
+      { kind: 'code', id: 's1', language: 'sql', source: 'SELECT 1;', outputs: [] },
+    ]);
+    const user = userEvent.setup();
+    render(<NotebookView tabId={TAB_ID} />);
+    await user.click(screen.getByTestId('notebook-toolbar-export'));
+    await user.click(screen.getByTestId('notebook-export-ipynb'));
+
+    const notice = useUIStore.getState().statusNotice;
+    expect(notice?.tone).toBe('warning');
+    expect(notice?.messageKey).toBe('notebook.notice.exportIpynbIncompatible');
+    const rendered = i18next.t(notice!.messageKey, notice!.values as Record<string, unknown>);
+    expect(rendered).toContain('Python 3');
+    expect(rendered).toContain('Celda 3 (SQL)');
+    expect(rendered).not.toContain('notebook.notice.');
+  });
+
+  it('truncates incompatible cells in the .ipynb export warning after 5 entries', async () => {
+    (URL as unknown as { createObjectURL: () => string }).createObjectURL = vi.fn(
+      () => 'blob:mock'
+    );
+    (URL as unknown as { revokeObjectURL: () => void }).revokeObjectURL = vi.fn();
+    seedNotebookCells([
+      { kind: 'code', id: 'p1', language: 'python', source: 'x = 1', outputs: [] },
+      { kind: 'code', id: 's1', language: 'sql', source: 'SELECT 1;', outputs: [] },
+      { kind: 'code', id: 's2', language: 'sql', source: 'SELECT 2;', outputs: [] },
+      { kind: 'code', id: 's3', language: 'sql', source: 'SELECT 3;', outputs: [] },
+      { kind: 'code', id: 's4', language: 'sql', source: 'SELECT 4;', outputs: [] },
+      { kind: 'code', id: 's5', language: 'sql', source: 'SELECT 5;', outputs: [] },
+      { kind: 'code', id: 's6', language: 'sql', source: 'SELECT 6;', outputs: [] },
+      { kind: 'code', id: 's7', language: 'sql', source: 'SELECT 7;', outputs: [] },
+    ]);
+    const user = userEvent.setup();
+    render(<NotebookView tabId={TAB_ID} />);
+    await user.click(screen.getByTestId('notebook-toolbar-export'));
+    await user.click(screen.getByTestId('notebook-export-ipynb'));
+
+    const notice = useUIStore.getState().statusNotice;
+    expect(notice?.tone).toBe('warning');
+    expect(notice?.values).toMatchObject({
+      count: 7,
+      kernel: 'Python 3',
+    });
+    expect(String(notice?.values?.cells)).toBe(
+      'Cell 2 (SQL), Cell 3 (SQL), Cell 4 (SQL), Cell 5 (SQL), Cell 6 (SQL), +2 more'
+    );
+  });
+
   it('the export menu offers .linguanb and it fires the lossless export ', async () => {
     const telemetry = await import('../../../src/renderer/utils/telemetry');
     vi.mocked(telemetry.trackEvent).mockClear();
