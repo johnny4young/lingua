@@ -189,7 +189,7 @@
     "@duckdb/node-api": "2.0.1-r.1",
     "@modelcontextprotocol/node": "2.1.2",
     "@modelcontextprotocol/server": "2.4.0",
-    "electron-updater": "^6.8.11",
+    "electron-updater": "^6.8.12",
     "ignore": "^7.0.17",
     "mysql2": "3.26.6",
     "node-pty": "1.1.0",

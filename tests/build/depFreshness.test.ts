@@ -15,6 +15,7 @@
  */
 
 import { execFile, execFileSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
@@ -399,5 +400,174 @@ describe('hono and ws advisory floors', () => {
         (major === 8 && (minor > 23 || (minor === 23 && (patch > 0 || (patch === 0 && !isPrerelease)))));
       expect(atOrAbove, `unpatched ${project || 'root'}/${key}`).toBe(true);
     }
+  });
+});
+
+function isAtLeastStable(version: string, min: readonly [number, number, number]): boolean {
+  const match = /^(\d+)\.(\d+)\.(\d+)(-[^()]+)?(?:\(|$)/u.exec(version);
+  if (!match || match[4]) return false;
+  const parsed = [Number(match[1]), Number(match[2]), Number(match[3])] as const;
+  if (parsed[0] !== min[0]) return parsed[0] > min[0];
+  if (parsed[1] !== min[1]) return parsed[1] > min[1];
+  return parsed[2] >= min[2];
+}
+
+describe('electron-updater redirect and blockmap hardening', () => {
+  it('locks electron-updater >= 6.8.12 with builder-util-runtime >= 9.7.1', () => {
+    const lock = load(readFileSync(PNPM_LOCK_PATH, 'utf-8')) as {
+      snapshots?: Record<string, { dependencies?: Record<string, string> }>;
+    };
+    const entries = Object.entries(lock.snapshots ?? {}).filter(([key]) =>
+      key.startsWith('electron-updater@')
+    );
+    expect(entries.length).toBeGreaterThan(0);
+    for (const [key, snapshot] of entries) {
+      const updaterVersion = key.slice('electron-updater@'.length);
+      expect(isAtLeastStable(updaterVersion, [6, 8, 12]), `stale ${key}`).toBe(true);
+      const runtimeVersion = snapshot.dependencies?.['builder-util-runtime'] ?? '';
+      expect(
+        isAtLeastStable(runtimeVersion, [9, 7, 1]),
+        `stale builder-util-runtime for ${key}: ${runtimeVersion}`
+      ).toBe(true);
+    }
+  });
+
+  it('validates cached NSIS blockmaps against the installed file size', async () => {
+    const rootRequire = createRequire(PACKAGE_JSON_PATH);
+    const appUpdater = rootRequire('electron-updater/out/AppUpdater.js') as {
+      isBlockMapOfFile?: (blockMap: unknown, filePath: string) => Promise<boolean>;
+    };
+    expect(typeof appUpdater.isBlockMapOfFile).toBe('function');
+
+    const cwd = mkdtempSync(resolve(tmpdir(), 'lingua-blockmap-'));
+    try {
+      const targetFile = resolve(cwd, 'installed.exe');
+      writeFileSync(targetFile, Buffer.alloc(16, 0x41));
+      const matching = {
+        version: '2',
+        files: [{ name: 'file', offset: 0, checksums: ['a'], sizes: [16] }],
+      };
+      const mismatched = {
+        version: '2',
+        files: [{ name: 'file', offset: 0, checksums: ['a'], sizes: [32] }],
+      };
+      expect(await appUpdater.isBlockMapOfFile!(matching, targetFile)).toBe(true);
+      expect(await appUpdater.isBlockMapOfFile!(mismatched, targetFile)).toBe(false);
+      expect(await appUpdater.isBlockMapOfFile!({}, targetFile)).toBe(false);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('strips host and sensitive headers on cross-origin updater redirects', () => {
+    const rootRequire = createRequire(PACKAGE_JSON_PATH);
+    const updaterRequire = createRequire(rootRequire.resolve('electron-updater/package.json'));
+    const { HttpExecutor } = updaterRequire('builder-util-runtime/out/httpExecutor.js') as {
+      HttpExecutor: {
+        prepareRedirectUrlOptions: (
+          redirectUrl: string,
+          options: {
+            protocol: string;
+            hostname: string;
+            host?: string;
+            port: number;
+            path: string;
+            headers: Record<string, string>;
+          }
+        ) => {
+          hostname?: string;
+          host?: string;
+          headers?: Record<string, string | undefined>;
+        };
+      };
+    };
+
+    const next = HttpExecutor.prepareRedirectUrlOptions(
+      'https://objects.githubusercontent.com/asset',
+      {
+        protocol: 'https:',
+        hostname: 'github.com',
+        host: 'github.com',
+        port: 443,
+        path: '/release',
+        headers: {
+          authorization: 'Bearer tok',
+          'private-token': 'pt',
+          'x-api-key': 'key',
+          cookie: 'sid=1',
+          accept: '*/*',
+        },
+      }
+    );
+
+    expect(next.hostname).toBe('objects.githubusercontent.com');
+    expect(next.host).toBeUndefined();
+    expect(next.headers?.accept).toBe('*/*');
+    expect(next.headers?.authorization).toBeUndefined();
+    expect(next.headers?.['private-token']).toBeUndefined();
+    expect(next.headers?.['x-api-key']).toBeUndefined();
+    expect(next.headers?.cookie).toBeUndefined();
+  });
+
+  it('rejects non-HTTP(S) redirect protocols and enforces the redirect hop cap', () => {
+    const rootRequire = createRequire(PACKAGE_JSON_PATH);
+    const { ElectronHttpExecutor } = rootRequire(
+      'electron-updater/out/electronHttpExecutor.js'
+    ) as {
+      ElectronHttpExecutor: new () => {
+        addRedirectHandlers: (
+          request: EventEmitter & { abort: () => void },
+          options: Record<string, unknown>,
+          reject: (error: Error) => void,
+          redirectCount: number,
+          handler: (nextOptions: unknown) => void
+        ) => void;
+      };
+    };
+
+    const executor = new ElectronHttpExecutor();
+    const baseOptions = {
+      protocol: 'https:',
+      hostname: 'github.com',
+      host: 'github.com',
+      port: 443,
+      path: '/release',
+      headers: { authorization: 'Bearer tok' },
+    };
+
+    const emitRedirect = (url: string, redirectCount: number) => {
+      let aborted = false;
+      const req = Object.assign(new EventEmitter(), {
+        abort: () => {
+          aborted = true;
+        },
+      });
+      let rejected: Error | null = null;
+      let handled = false;
+      executor.addRedirectHandlers(
+        req,
+        baseOptions,
+        (err) => {
+          rejected = err;
+        },
+        redirectCount,
+        () => {
+          handled = true;
+        }
+      );
+      req.emit('redirect', 302, 'GET', url);
+      return { aborted, rejected: rejected as Error | null, handled };
+    };
+
+    const nonHttp = emitRedirect('file:///etc/passwd', 0);
+    expect(nonHttp.aborted).toBe(true);
+    expect(nonHttp.handled).toBe(false);
+    expect(nonHttp.rejected).toBeInstanceOf(Error);
+    expect(nonHttp.rejected?.message).toMatch(/protocol/i);
+
+    const hopLimit = emitRedirect('https://objects.githubusercontent.com/asset', 10);
+    expect(hopLimit.aborted).toBe(true);
+    expect(hopLimit.handled).toBe(false);
+    expect(hopLimit.rejected).toBeInstanceOf(Error);
   });
 });
