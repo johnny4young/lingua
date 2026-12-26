@@ -80,6 +80,7 @@ export interface UseImportPreviewResult {
   setVariableSource: (slot: VariableSourceSlot, raw: string) => void;
   confirm: () => Promise<ConfirmResult | null>;
   reset: () => void;
+  trackSucceeded: () => void;
   trackCancelled: () => void;
   warnings: ReadonlyArray<ImporterLossyWarning>;
 }

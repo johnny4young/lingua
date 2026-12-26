@@ -33,6 +33,7 @@ import type {
 } from '../../../shared/importers/collectionTypes';
 import type { ValTownImporterPreview } from '../../../shared/importers/valTownImporter';
 import { languageBadgeClass } from '../../utils/languageMeta';
+import { supportsRuntimeModeHere } from '../../utils/runtimeModeSupport';
 import { cn } from '../../utils/cn';
 
 type ImportPreviewBodyShape =
@@ -91,6 +92,7 @@ export function ImportPreviewBody({ preview }: ImportPreviewBodyProps) {
 
 const MAX_PREVIEW_VALS = 6;
 const MAX_PREVIEW_ENV_BADGES = 24;
+const MAX_PREVIEW_ESM_IMPORTS = 12;
 
 function ValTownPreviewBand({ preview }: { preview: ValTownImporterPreview }) {
   const { t } = useTranslation();
@@ -102,6 +104,9 @@ function ValTownPreviewBand({ preview }: { preview: ValTownImporterPreview }) {
   const hiddenValCount = preview.vals.length - visibleVals.length;
   const visibleEnv = preview.envPlaceholders.slice(0, MAX_PREVIEW_ENV_BADGES);
   const hiddenEnvCount = preview.envPlaceholders.length - visibleEnv.length;
+  const visibleEsmImports = preview.esmTownImports.slice(0, MAX_PREVIEW_ESM_IMPORTS);
+  const hiddenEsmImportCount = preview.esmTownImports.length - visibleEsmImports.length;
+  const showDenoRuntimeBadge = supportsRuntimeModeHere('deno');
   return (
     <div
       data-testid="import-preview-body"
@@ -112,9 +117,11 @@ function ValTownPreviewBand({ preview }: { preview: ValTownImporterPreview }) {
         <StatusBadge tone="info">
           {t('importPreview.format.valTown')}
         </StatusBadge>
-        <StatusBadge tone="neutral">
-          {t('importPreview.valTown.runtimeBadge')}
-        </StatusBadge>
+        {showDenoRuntimeBadge ? (
+          <StatusBadge tone="neutral">
+            {t('importPreview.valTown.runtimeBadge')}
+          </StatusBadge>
+        ) : null}
         <span
           data-testid="import-preview-val-town-count"
           className="text-caption text-fg-subtle"
@@ -167,6 +174,28 @@ function ValTownPreviewBand({ preview }: { preview: ValTownImporterPreview }) {
           ))}
           {hiddenEnvCount > 0 ? (
             <span className="text-eyebrow text-fg-subtle">+{hiddenEnvCount}</span>
+          ) : null}
+        </div>
+      ) : null}
+
+      {preview.esmTownImports.length > 0 ? (
+        <div
+          data-testid="import-preview-val-town-esm-imports"
+          className="flex flex-wrap items-center gap-1.5 text-caption text-fg-subtle"
+        >
+          <span className="font-medium text-fg-muted">
+            {t('importPreview.valTown.esmTownImportsLabel')}
+          </span>
+          {visibleEsmImports.map((specifier) => (
+            <code
+              key={specifier}
+              className="rounded border border-border-subtle bg-bg-panel px-1.5 py-0.5 font-mono text-eyebrow text-fg-base"
+            >
+              {specifier}
+            </code>
+          ))}
+          {hiddenEsmImportCount > 0 ? (
+            <span className="text-eyebrow text-fg-subtle">+{hiddenEsmImportCount}</span>
           ) : null}
         </div>
       ) : null}

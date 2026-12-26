@@ -215,4 +215,175 @@ export default async function () {
 
     expect(outcome.preview.vals.map((v) => v.filename)).toEqual(['index.ts', 'index-2.ts']);
   });
+
+  it('emits granular desktop Deno permission warnings without false positives from comments, strings, or member calls', () => {
+    const netPayload = JSON.stringify({
+      id: 'v_net',
+      name: 'fetcher',
+      type: 'script',
+      author: { username: 'alice' },
+      code: `const res = await globalThis.fetch("https://example.com");
+const ws = new WebSocket("wss://example.com");
+const conn = await Deno.connect({ hostname: "example.com", port: 443 });
+console.log(res, ws, conn);`,
+    });
+    const netOutcome = valTownImporterAdapter.preview(netPayload);
+    expect(netOutcome.ok).toBe(true);
+    if (!netOutcome.ok) return;
+    expect(netOutcome.warnings).toContain('val-town-deno-net');
+    expect(netOutcome.warnings).not.toContain('val-town-deno-env');
+    expect(netOutcome.warnings).not.toContain('val-town-deno-serve');
+
+    const cleanPayload = JSON.stringify({
+      id: 'v_clean',
+      name: 'pureHelper',
+      type: 'script',
+      author: { username: 'alice' },
+      code: `// fetch("https://example.com") Deno.env.get("A") Deno.serve(() => new Response("ok"))
+/* new WebSocket("wss://example.com") process.env.SECRET */
+const docs = "fetch() Deno.env.get('A') Deno.serve()";
+const client = { fetch: (u: string) => u };
+export default function format(x: number) { return client.fetch(String(x) + docs); }`,
+    });
+    const cleanOutcome = valTownImporterAdapter.preview(cleanPayload);
+    expect(cleanOutcome.ok).toBe(true);
+    if (!cleanOutcome.ok) return;
+    expect(cleanOutcome.preview.vals[0]!.kind).toBe('script');
+    expect(cleanOutcome.warnings).not.toContain('val-town-deno-net');
+    expect(cleanOutcome.warnings).not.toContain('val-town-deno-env');
+    expect(cleanOutcome.warnings).not.toContain('val-town-deno-serve');
+    expect(cleanOutcome.warnings).not.toContain('val-town-esm-town-imports');
+  });
+
+  it('emits val-town-deno-env for Deno.env (including PORT and toObject) and process.env', () => {
+    for (const code of [
+      'console.log(Deno.env.get("PORT"));',
+      'console.log(Deno.env.toObject());',
+      'console.log(process.env.FOO);',
+    ]) {
+      const outcome = valTownImporterAdapter.preview(
+        JSON.stringify({
+          id: 'v_env',
+          name: 'envReader',
+          type: 'script',
+          author: { username: 'alice' },
+          code,
+        })
+      );
+      expect(outcome.ok).toBe(true);
+      if (!outcome.ok) return;
+      expect(outcome.warnings).toContain('val-town-deno-env');
+    }
+  });
+
+  it('detects HTTP handler variants and Deno.serve/listen while rejecting ordinary default exports', () => {
+    const httpCases = [
+      'Deno.serve(() => new Response("ok"));',
+      'const l = Deno.listen({ port: 8000 }); console.log(l);',
+      'export default async function handle(req: Request) { return new Response(req.url); }',
+      'export default async (req: Request) => new Response(req.url);',
+      'export default { fetch(req: Request) { return new Response(req.url); } };',
+      'const app = { fetch: (r: Request) => new Response(r.url) }; export default app.fetch;',
+    ];
+    for (const code of httpCases) {
+      const outcome = valTownImporterAdapter.preview(
+        JSON.stringify({
+          id: 'v_http',
+          name: 'endpoint',
+          privacy: 'public',
+          author: { username: 'alice' },
+          code,
+        })
+      );
+      expect(outcome.ok).toBe(true);
+      if (!outcome.ok) return;
+      expect(outcome.preview.vals[0]!.kind).toBe('http');
+      expect(outcome.warnings).toContain('val-town-deno-serve');
+      // `{ fetch(req) {} }` method definition alone must not false-positive as outbound fetch()
+      expect(outcome.warnings).not.toContain('val-town-deno-net');
+    }
+  });
+
+  it('extracts sanitized esm.town imports across static, side-effect, re-export, and dynamic forms and emits both warnings for std/sqlite', () => {
+    const payload = JSON.stringify({
+      id: 'v_esm',
+      name: 'esmVal',
+      type: 'script',
+      author: { username: 'alice' },
+      code: `// import { ignored } from "https://esm.town/v/alice/commented"
+import { sqlite } from "https://esm.town/v/std/sqlite";
+import "https://www.esm.town/v/alice/sideEffect?v=2#top";
+export { helper } from "https://user:pass@esm.town/v/alice/helper?token=secret#frag";
+export async function run() {
+  const dyn = await import("https://esm.town/v/alice/helper?dup=1");
+  const str = "import x from 'https://esm.town/v/alice/inString'";
+  await sqlite.execute("SELECT 1");
+  return { dyn, str };
+}`,
+    });
+    const outcome = valTownImporterAdapter.preview(payload);
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.warnings).toContain('val-town-esm-town-imports');
+    expect(outcome.warnings).toContain('val-town-cloud-binding');
+    expect(outcome.preview.esmTownImports).toEqual([
+      'https://esm.town/v/alice/helper',
+      'https://esm.town/v/std/sqlite',
+      'https://www.esm.town/v/alice/sideEffect',
+    ]);
+  });
+
+  it('scans accurately past template literal expressions, regex literals, and JSX apostrophes', () => {
+    const payload = JSON.stringify({
+      id: 'v_scan',
+      name: 'scannerEdge',
+      type: 'http',
+      author: { username: 'alice' },
+      code: `/** @jsxImportSource https://esm.sh/react */
+import { h } from "https://esm.town/v/alice/ui";
+const urlRe = /https?:\\/\\//;
+const quoteRe = /["']/g;
+export default async function (req: Request) {
+  const html = <p>Don't break scanning</p>;
+  const info = \`status=\${await fetch("https://example.com")}\`;
+  const key = Deno.env.get("API_KEY");
+  return Response.json({ html, info, key, ok: urlRe.test(req.url), q: quoteRe.source, h });
+}`,
+    });
+    const outcome = valTownImporterAdapter.preview(payload);
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.warnings).toContain('val-town-deno-net');
+    expect(outcome.warnings).toContain('val-town-deno-env');
+    expect(outcome.warnings).toContain('val-town-deno-serve');
+    expect(outcome.warnings).toContain('val-town-esm-town-imports');
+    expect(outcome.preview.esmTownImports).toEqual(['https://esm.town/v/alice/ui']);
+    expect(outcome.preview.vals[0]!.relativePath).toBe('scannerEdge.tsx');
+  });
+
+  it('preserves multi-file relativePath, rawCode, sourceRecordIndex, and omittedFilesByRecord', () => {
+    const payload = JSON.stringify({
+      id: 'val_multi_meta',
+      name: 'appVal',
+      type: 'http',
+      privacy: 'public',
+      links: { self: 'https://api.val.town/v2/vals/val_multi_meta' },
+      env: { API_KEY: 'live-secret' },
+      files: [
+        { path: 'api/index.tsx', type: 'http', content: 'export default (req: Request) => new Response(Deno.env.get("API_KEY") ?? "");' },
+        { path: 'lib/db.ts', content: 'export const x = 1;' },
+        { path: 'README.md', content: '# docs' },
+      ],
+    });
+    const outcome = valTownImporterAdapter.preview(payload);
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.preview.vals.map((v) => v.relativePath)).toEqual(['api/index.tsx', 'lib/db.ts']);
+    expect(outcome.preview.vals[0]!.rawCode).not.toContain('Val Town env placeholders');
+    expect(outcome.preview.vals[0]!.code).toContain('Val Town env placeholders');
+    expect(outcome.preview.vals[0]!.sourceRecordIndex).toBe(0);
+    expect(outcome.preview.vals[0]!.hasExplicitFileHttpType).toBe(true);
+    expect(outcome.preview.vals[1]!.hasExplicitFileHttpType).toBe(false);
+    expect(outcome.preview.omittedFilesByRecord[0]).toEqual(['README.md']);
+  });
 });

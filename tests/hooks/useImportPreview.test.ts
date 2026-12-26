@@ -588,4 +588,31 @@ describe('useImportPreview — Postman environment/globals sources ', () => {
     expect(result.current.state.importerId).toBe('curl-http');
     expect(result.current.state.variableStatus).toBeUndefined();
   });
+
+  it('emits one ok telemetry event and resets state via trackSucceeded', () => {
+    const { result } = renderHook(() => useImportPreview());
+    act(() => {
+      result.current.previewSource(
+        JSON.stringify({
+          id: 'val_ok',
+          name: 'api',
+          type: 'http',
+          author: { username: 'alice' },
+          code: 'export default () => new Response("ok");',
+        })
+      );
+    });
+    expect(result.current.state.phase).toBe('previewed');
+
+    act(() => {
+      result.current.trackSucceeded();
+    });
+    expect(result.current.state.phase).toBe('idle');
+    expect(trackEventMock).toHaveBeenCalledTimes(1);
+    expect(trackEventMock).toHaveBeenCalledWith('import.applied', {
+      importerId: 'val-town',
+      status: 'ok',
+      sizeBucket: expect.any(String),
+    });
+  });
 });

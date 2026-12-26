@@ -78,4 +78,44 @@ describe('importPreviewConfirm', () => {
     });
     addNotebookTab.mockRestore();
   });
+
+  it('assigns worker runtimeMode on web shell or missing window.lingua and deno on desktop for Val Town imports', () => {
+    const valTownPayload = JSON.stringify({
+      id: 'val_rt',
+      name: 'hello',
+      type: 'http',
+      author: { username: 'alice' },
+      code: 'export default () => new Response("ok");',
+    });
+    const originalLingua = window.lingua;
+
+    try {
+      // Web shell: window.lingua is defined with platform: 'web'
+      window.lingua = { platform: 'web' } as unknown as LinguaAPI;
+      useEditorStore.setState({ tabs: [], activeTabId: null });
+      const addTabSpy = vi.spyOn(useEditorStore.getState(), 'addTab');
+      const webOutcome = confirmImportPreview(previewImportSource(valTownPayload));
+      expect(webOutcome.completed).toBe(true);
+      expect(addTabSpy).toHaveBeenCalledWith(expect.objectContaining({ runtimeMode: 'worker' }));
+      expect(useEditorStore.getState().tabs[0]?.runtimeMode).toBe('worker');
+      addTabSpy.mockRestore();
+
+      // Undefined window.lingua
+      // @ts-expect-error testing undefined preload bridge
+      window.lingua = undefined;
+      useEditorStore.setState({ tabs: [], activeTabId: null });
+      const undefOutcome = confirmImportPreview(previewImportSource(valTownPayload));
+      expect(undefOutcome.completed).toBe(true);
+      expect(useEditorStore.getState().tabs[0]?.runtimeMode).toBe('worker');
+
+      // Desktop shell
+      window.lingua = { platform: 'darwin' } as unknown as LinguaAPI;
+      useEditorStore.setState({ tabs: [], activeTabId: null });
+      const desktopOutcome = confirmImportPreview(previewImportSource(valTownPayload));
+      expect(desktopOutcome.completed).toBe(true);
+      expect(useEditorStore.getState().tabs[0]?.runtimeMode).toBe('deno');
+    } finally {
+      window.lingua = originalLingua;
+    }
+  });
 });

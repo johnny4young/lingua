@@ -148,6 +148,21 @@ export function useImportPreview(): UseImportPreviewResult {
     setState(INITIAL_IMPORT_PREVIEW_STATE);
   }, [abortUrlRequest]);
 
+  const trackSucceeded = useCallback(() => {
+    abortUrlRequest();
+    if (state.phase === 'idle') return;
+    if (!state.importerId) {
+      setState(INITIAL_IMPORT_PREVIEW_STATE);
+      return;
+    }
+    trackImportApplied({
+      importerId: state.importerId,
+      status: 'ok',
+      sizeBucket: bucketCapsuleSize(state.sourceBytes),
+    });
+    setState(INITIAL_IMPORT_PREVIEW_STATE);
+  }, [abortUrlRequest, state]);
+
   const trackCancelled = useCallback(() => {
     abortUrlRequest();
     if (state.phase === 'idle') return;
@@ -174,6 +189,7 @@ export function useImportPreview(): UseImportPreviewResult {
     setVariableSource,
     confirm,
     reset,
+    trackSucceeded,
     trackCancelled,
     warnings,
   };

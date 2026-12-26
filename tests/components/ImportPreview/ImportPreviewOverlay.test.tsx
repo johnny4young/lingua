@@ -6,7 +6,7 @@
  * store, ES locale render.
  */
 
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { compressToEncodedURIComponent } from 'lz-string';
@@ -706,5 +706,238 @@ describe('ImportPreviewOverlay — Postman variables ', () => {
     const section = screen.getByTestId('import-preview-variables');
     expect(section.textContent).toMatch(/agrega/i); // tuteo, not "agregá"
     expect(section.textContent).not.toMatch(/agregá/);
+  });
+});
+
+describe('ImportPreviewOverlay — Val Town warnings, esm.town imports, and HTTP val project scaffold', () => {
+  const valTownHttpWithAllWarnings = JSON.stringify({
+    id: 'val_ui_1',
+    name: 'weatherApi',
+    type: 'http',
+    privacy: 'private',
+    author: { username: 'alice' },
+    env: { API_KEY: 'secret-value' },
+    code: `import { fmt } from "https://esm.town/v/alice/helper?v=1";
+export default async function (req: Request) {
+  const key = Deno.env.get("API_KEY");
+  const res = await fetch("https://example.com?k=" + key);
+  return new Response(fmt(await res.text()));
+}`,
+  });
+
+  const valTownScript = JSON.stringify({
+    id: 'val_ui_script',
+    name: 'mathHelper',
+    type: 'script',
+    author: { username: 'alice' },
+    code: 'export const add = (a: number, b: number) => a + b;',
+  });
+
+  it('renders Deno permission warnings and esm.town imports in EN and ES with tuteo, hiding Deno badge on web', async () => {
+    window.lingua = { platform: 'web' } as unknown as LinguaAPI;
+    const user = userEvent.setup();
+    render(<ImportPreviewOverlay onClose={() => {}} />);
+
+    fireEvent.change(screen.getByTestId('import-preview-paste'), {
+      target: { value: valTownHttpWithAllWarnings },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('import-preview-warnings')).toBeTruthy();
+    });
+
+    const warningsEl = screen.getByTestId('import-preview-warnings');
+    for (const code of [
+      'val-town-esm-town-imports',
+      'val-town-deno-net',
+      'val-town-deno-env',
+      'val-town-deno-serve',
+    ]) {
+      expect(warningsEl.querySelector(`[data-warning-code="${code}"]`)).toBeTruthy();
+    }
+
+    const esmBand = screen.getByTestId('import-preview-val-town-esm-imports');
+    expect(esmBand.textContent).toContain('https://esm.town/v/alice/helper');
+    // Web shell hides the desktop-only Deno · TypeScript badge
+    expect(screen.getByTestId('import-preview-body').textContent).not.toContain('Deno · TypeScript');
+    expect(screen.getByTestId('import-preview-val-town-create-project')).toBeTruthy();
+
+    // Clicking Create HTTP val project on web surfaces desktop-only notice and keeps overlay open
+    await user.click(screen.getByTestId('import-preview-val-town-create-project'));
+    await waitFor(() => {
+      expect(useUIStore.getState().statusNotice?.messageKey).toBe(
+        'emptyState.projectTemplates.webUnavailable'
+      );
+    });
+    expect(screen.getByTestId('import-preview-overlay')).toBeTruthy();
+
+    // Verify Spanish tuteo rendering
+    await act(async () => {
+      await i18next.changeLanguage('es');
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('import-preview-val-town-create-project').textContent).toBe(
+        'Crear proyecto HTTP val'
+      );
+    });
+    const esWarningsText = screen.getByTestId('import-preview-warnings').textContent ?? '';
+    expect(esWarningsText).toMatch(/Migra|Ejecuta|Usa|Crea/);
+    expect(esWarningsText).not.toMatch(/\b(?:migrá|ejecutá|usá|creá|podés)\b/iu);
+  });
+
+  it('hides Create HTTP val project for non-HTTP vals and shows Deno badge on desktop', async () => {
+    window.lingua = { platform: 'darwin' } as unknown as LinguaAPI;
+    render(<ImportPreviewOverlay onClose={() => {}} />);
+
+    fireEvent.change(screen.getByTestId('import-preview-paste'), {
+      target: { value: valTownScript },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('import-preview-body')).toBeTruthy();
+    });
+    expect(screen.getByTestId('import-preview-body').textContent).toContain('Deno · TypeScript');
+    expect(screen.queryByTestId('import-preview-val-town-create-project')).toBeNull();
+  });
+
+  it('locks actions and Escape while scaffolding on desktop, reports success with detail, closes, and records ok telemetry without cancelled', async () => {
+    const telemetryModule = await import('../../../src/renderer/utils/telemetry');
+    const trackSpy = vi.spyOn(telemetryModule, 'trackEvent').mockResolvedValue(undefined);
+    const projectStoreModule = await import('../../../src/renderer/stores/projectStore');
+    const openProjectSpy = vi
+      .spyOn(projectStoreModule.useProjectStore.getState(), 'openProject')
+      .mockImplementation(async (rootPath: string) => {
+        projectStoreModule.useProjectStore.setState({
+          currentProject: {
+            rootId: 'proj-root-1' as RootId,
+            rootPath,
+            name: 'val-proj',
+            files: [],
+          },
+        } as never);
+      });
+    const openFileSpy = vi
+      .spyOn(useEditorStore.getState(), 'openFile')
+      .mockResolvedValue(undefined);
+
+    let resolvePicker!: (value: { canceled: false; rootId: RootId; rootPath: string }) => void;
+    const pickerPromise = new Promise<{ canceled: false; rootId: RootId; rootPath: string }>(
+      (resolve) => {
+        resolvePicker = resolve;
+      }
+    );
+
+    const writeMock = vi.fn().mockResolvedValue(undefined);
+    window.lingua = {
+      platform: 'darwin',
+      fs: {
+        selectDirectory: vi.fn().mockReturnValue(pickerPromise),
+        readdir: vi.fn().mockResolvedValue([]),
+        mkdir: vi.fn().mockResolvedValue(undefined),
+        write: writeMock,
+        revokeRoot: vi.fn().mockResolvedValue(true),
+      },
+    } as unknown as LinguaAPI;
+
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(<ImportPreviewOverlay onClose={onClose} />);
+
+    // Self-serving val missing hostname: '127.0.0.1' + non-code omitted file + second HTTP val
+    const payload = JSON.stringify({
+      data: [
+        {
+          id: 'v_self',
+          name: 'primaryHttp',
+          type: 'http',
+          author: { username: 'alice' },
+          files: [
+            { path: 'index.ts', type: 'http', content: 'Deno.serve(() => new Response("ok"));' },
+            { path: 'README.md', content: '# omitted' },
+          ],
+        },
+        {
+          id: 'v_extra',
+          name: 'secondaryHttp',
+          type: 'http',
+          author: { username: 'alice' },
+          code: 'export default () => new Response("two");',
+        },
+      ],
+    });
+
+    fireEvent.change(screen.getByTestId('import-preview-paste'), {
+      target: { value: payload },
+    });
+
+    const createBtn = await screen.findByTestId('import-preview-val-town-create-project');
+    const confirmBtn = screen.getByTestId('import-preview-confirm');
+
+    await user.click(createBtn);
+
+    // While pending, both buttons are disabled and Escape does not close
+    expect((createBtn as HTMLButtonElement).disabled).toBe(true);
+    expect((confirmBtn as HTMLButtonElement).disabled).toBe(true);
+    await user.keyboard('{Escape}');
+    expect(onClose).not.toHaveBeenCalled();
+
+    resolvePicker({
+      canceled: false,
+      rootId: 'holding-root' as RootId,
+      rootPath: '/tmp/my-val-project',
+    });
+
+    await waitFor(() => {
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    expect(writeMock).toHaveBeenCalled();
+    const notice = useUIStore.getState().statusNotice;
+    expect(notice?.tone).toBe('success');
+    expect(notice?.messageKey).toBe('importPreview.success.valTownProjectCreatedNeedsHostEdit');
+    expect(notice?.detail).toContain('1');
+
+    const importCalls = trackSpy.mock.calls.filter(([name]) => name === 'import.applied');
+    expect(importCalls).toHaveLength(1);
+    expect(importCalls[0]?.[1]).toMatchObject({ importerId: 'val-town', status: 'ok' });
+
+    trackSpy.mockRestore();
+    openProjectSpy.mockRestore();
+    openFileSpy.mockRestore();
+  });
+
+  it('surfaces error detail and keeps overlay open when scaffolding fails', async () => {
+    window.lingua = {
+      platform: 'darwin',
+      fs: {
+        selectDirectory: vi.fn().mockResolvedValue({
+          canceled: false,
+          rootId: 'holding-root' as RootId,
+          rootPath: '/tmp/my-val-project',
+        }),
+        readdir: vi.fn().mockRejectedValue(new Error('disk offline')),
+        revokeRoot: vi.fn().mockResolvedValue(true),
+      },
+    } as unknown as LinguaAPI;
+
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(<ImportPreviewOverlay onClose={onClose} />);
+
+    fireEvent.change(screen.getByTestId('import-preview-paste'), {
+      target: { value: valTownHttpWithAllWarnings },
+    });
+
+    const createBtn = await screen.findByTestId('import-preview-val-town-create-project');
+    await user.click(createBtn);
+
+    await waitFor(() => {
+      const notice = useUIStore.getState().statusNotice;
+      expect(notice?.tone).toBe('warning');
+      expect(notice?.messageKey).toBe('importPreview.notice.valTownProjectFailed');
+      expect(notice?.detail).toBe('disk offline');
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByTestId('import-preview-overlay')).toBeTruthy();
   });
 });

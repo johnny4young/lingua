@@ -24,6 +24,9 @@ import {
   PROJECT_TEMPLATES,
   PROJECT_TEMPLATE_IDS,
 } from '../../../src/renderer/data/projectTemplates';
+import { denoHttpValTemplate } from '../../../src/renderer/data/projectTemplates/denoHttpVal';
+import { buildValTownHttpProjectPlan } from '../../../src/shared/importers/valTownHttpProject';
+import { valTownImporterAdapter } from '../../../src/shared/importers/valTownImporter';
 import { parseProjectTemplate } from '../../../src/shared/projectTemplate';
 import { TEMPLATE_PROJECT_IDS } from '../../../src/shared/telemetry';
 
@@ -112,5 +115,32 @@ describe('PROJECT_TEMPLATES — structural invariants', () => {
         expect(Array.isArray(template.dependencies.pip)).toBe(true);
       }
     }
+  });
+
+  it('keeps valTownHttpProject metadata aligned with denoHttpValTemplate', () => {
+    const outcome = valTownImporterAdapter.preview(
+      JSON.stringify({
+        id: 'val_parity',
+        name: 'hello',
+        type: 'http',
+        author: { username: 'alice' },
+        code: 'export default () => new Response("ok");',
+      })
+    );
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+
+    const plan = buildValTownHttpProjectPlan(outcome.preview);
+    expect(plan).not.toBeNull();
+    expect(plan!.template.id).toBe(denoHttpValTemplate.id);
+    expect(plan!.template.labelKey).toBe(denoHttpValTemplate.labelKey);
+    expect(plan!.template.descriptionKey).toBe(denoHttpValTemplate.descriptionKey);
+    expect(plan!.template.license).toBe(denoHttpValTemplate.license);
+    expect(plan!.template.runCommand).toBe(denoHttpValTemplate.runCommand);
+    expect(
+      plan!.template.files.find((f) => f.relPath === '.gitignore')?.content
+    ).toBe(
+      denoHttpValTemplate.files.find((f) => f.relPath === '.gitignore')?.content
+    );
   });
 });

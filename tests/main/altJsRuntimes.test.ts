@@ -247,9 +247,12 @@ describe('Deno & Bun runtimes', () => {
     await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledTimes(1));
     const [binary, args] = mocks.spawn.mock.calls[0]!;
     expect(binary).toBe('deno');
+    expect(args).toHaveLength(4);
     expect(args[0]).toBe('run');
-    expect(args.some((a: string) => a.startsWith('--allow-read='))).toBe(true);
-    expect(args[args.length - 1]).toMatch(/entry\.ts$/);
+    expect(args[1]).toBe('--quiet');
+    expect(args[2]).toMatch(/^--allow-read=.+/);
+    const tempDir = args[2]!.slice('--allow-read='.length);
+    expect(args).toEqual(['run', '--quiet', `--allow-read=${tempDir}`, `${tempDir}/entry.ts`]);
     child.stdout.emit('data', Buffer.from('2\n'));
     child.emit('close', 0);
     await expect(promise).resolves.toMatchObject({ kind: 'success', stdout: '2\n' });
