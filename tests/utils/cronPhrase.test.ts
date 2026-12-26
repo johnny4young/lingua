@@ -733,6 +733,81 @@ const OK_CASES: readonly OkCase[] = [
     assumptions: [`${K}.assumption.midnight`],
   },
   {
+    phrase: 'in jan and mar, mon',
+    expression: '0 0 * 1,3 1',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'en ene y mar, lun',
+    expression: '0 0 * 1,3 1',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'in jan and in mar, mon',
+    expression: '0 0 * 1,3 1',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'en ene y en mar, lun',
+    expression: '0 0 * 1,3 1',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'in jan, in mar, mon',
+    expression: '0 0 * 1,3 1',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'en ene, en mar, lun',
+    expression: '0 0 * 1,3 1',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'mon, mar and apr',
+    expression: '0 0 * 3,4 1',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'lun, mar y abr',
+    expression: '0 0 * 3,4 1',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'mon, mar and in apr',
+    expression: '0 0 * 3,4 1',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'lun, mar y en abr',
+    expression: '0 0 * 3,4 1',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'in mar, in apr, mon',
+    expression: '0 0 * 3,4 1',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'en mar, en abr, lun',
+    expression: '0 0 * 3,4 1',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'in jan, mon, in mar',
+    expression: '0 0 * 1,3 1',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'en ene, lun, en mar',
+    expression: '0 0 * 1,3 1',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'en ene y mar, lun y mar',
+    expression: '0 0 * 1,3 1,2',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
     phrase: '15th mar and apr',
     expression: '0 0 15 3,4 *',
     assumptions: [`${K}.assumption.midnight`],
@@ -748,9 +823,50 @@ const OK_CASES: readonly OkCase[] = [
     assumptions: [`${K}.assumption.midnight`],
   },
   {
+    phrase: '1st mar, apr',
+    expression: '0 0 1 3,4 *',
+    assumptions: [`${K}.assumption.midnight`],
+  },
+  {
     phrase: '15th mar to may',
     expression: '0 0 15 3-5 *',
     assumptions: [`${K}.assumption.midnight`],
+  },
+  {
+    phrase: 'primer mar, abr',
+    expression: '0 0 * 4 2#1',
+    assumptions: [`${K}.assumption.midnight`],
+    caveats: [`${K}.caveat.nonstandardNthWeekday`],
+  },
+  {
+    phrase: 'ultimo mar, abr',
+    expression: '0 0 * 4 2L',
+    assumptions: [`${K}.assumption.midnight`],
+    caveats: [`${K}.caveat.nonstandardLastWeekday`],
+  },
+  {
+    phrase: 'first mar, apr',
+    expression: '0 0 * 4 2#1',
+    assumptions: [`${K}.assumption.midnight`],
+    caveats: [`${K}.caveat.nonstandardNthWeekday`],
+  },
+  {
+    phrase: 'last mar, apr',
+    expression: '0 0 * 4 2L',
+    assumptions: [`${K}.assumption.midnight`],
+    caveats: [`${K}.caveat.nonstandardLastWeekday`],
+  },
+  {
+    phrase: 'second mar, apr',
+    expression: '0 0 * 4 2#2',
+    assumptions: [`${K}.assumption.midnight`],
+    caveats: [`${K}.caveat.nonstandardNthWeekday`],
+  },
+  {
+    phrase: 'tercer mar, abr',
+    expression: '0 0 * 4 2#3',
+    assumptions: [`${K}.assumption.midnight`],
+    caveats: [`${K}.caveat.nonstandardNthWeekday`],
   },
   {
     phrase: 'from 0 to 6',
@@ -1085,6 +1201,11 @@ describe('phraseToCron — honest failures', () => {
       '4st monday',
       '6to lunes',
       'sexto lunes',
+      'sexto mar, abr',
+      'sixth mar, apr',
+      '6to mar, abr',
+      '2th mar and apr',
+      '0th mar and apr',
       // Monthly / yearly / quarterly cadences with plain weekdays
       'quarterly on weekdays',
       'monthly on Mondays',

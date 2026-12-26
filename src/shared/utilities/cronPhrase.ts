@@ -614,6 +614,7 @@ function extractNthWeekdays(text: string, state: Extraction): void {
   const marFollowedByMonthRe = new RegExp(
     `^(?:\\s+(?:(?:to|al?|hasta|-)(?:\\s+(?:los?|el))?|(?:and|y|or|o)(?:\\s+(?:in|en))?))?\\s+${UNAMBIGUOUS_MONTH_WORD}\\b`
   );
+  const validNumericDateOrdinalRe = /^(?:(?:[4-9]|1\d|2[04-9]|30)th|(?:[23]?1)st|2?2nd|2?3rd)\b/;
   const ordinalWord =
     '(?:first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th|last|primer[oa]?|segund[oa]|tercer[oa]?|cuart[oa]|quint[oa]|ultim[oa])';
   const nthRe = new RegExp(
@@ -625,8 +626,15 @@ function extractNthWeekdays(text: string, state: Extraction): void {
     if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
     // Leave "9 y cuarto lunes" for extractTimes ("9:15") + extractWeekdays ("lunes").
     if (/^cuarto$/.test(m[1]!) && /\b\d{1,2}\s+y\s+$/.test(text.slice(0, m.index))) return;
-    // Leave "1st mar and apr" / "1st mar to may" for date + month extraction.
-    if (m[2] === 'mar' && !m[3] && marFollowedByMonthRe.test(text.slice(endIdx))) return;
+    // Leave numeric date ordinals like "1st mar and apr" / "1st mar to may" for date + month extraction.
+    if (
+      /^\d/.test(m[1]!) &&
+      m[2] === 'mar' &&
+      !m[3] &&
+      marFollowedByMonthRe.test(text.slice(endIdx))
+    ) {
+      return;
+    }
     const day = dayNumber(m[2]!);
     if (day === null) return;
     const nth = ORDINALS.find(([re]) => re.test(m[1]!))?.[1];
@@ -646,7 +654,14 @@ function extractNthWeekdays(text: string, state: Extraction): void {
   runAll(outOfRangeNthRe, text, (m) => {
     const endIdx = m.index + m[0].length;
     if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
-    if (m[1] === 'mar' && !m[2] && marFollowedByMonthRe.test(text.slice(endIdx))) return;
+    if (
+      validNumericDateOrdinalRe.test(m[0]) &&
+      m[1] === 'mar' &&
+      !m[2] &&
+      marFollowedByMonthRe.test(text.slice(endIdx))
+    ) {
+      return;
+    }
     state.invalidNthWeekday = true;
     consume(state, m.index, endIdx);
   });
@@ -833,31 +848,45 @@ function extractSingleMonths(text: string, state: Extraction): void {
 
   if (state.months.size === 0 && state.monthRanges.length === 0) return;
 
-  const precededByWeekdayRe = new RegExp(
-    `\\b${UNAMBIGUOUS_DAY_WORD}(?:\\s+(?:and|y|or|o|to|al?|hasta|-)(?:\\s+(?:los?|el))?)?\\s+$`
+  const precededByExplicitWeekdayRe = new RegExp(
+    `\\b${UNAMBIGUOUS_DAY_WORD}\\s+(?:and|y|or|o|to|al?|hasta|-)(?:\\s+(?:on|los?|el))?\\s+$`
   );
-  const followedByWeekdayRe = new RegExp(
-    `^(?:\\s+(?:and|y|or|o|to|al?|hasta|-)(?:\\s+(?:los?|el))?)?\\s+${UNAMBIGUOUS_DAY_WORD}\\b`
+  const followedByExplicitWeekdayRe = new RegExp(
+    `^\\s+(?:and|y|or|o|to|al?|hasta|-)(?:\\s+(?:on|los?|el))?\\s+${UNAMBIGUOUS_DAY_WORD}\\b`
   );
-  const precededByMonthRe = new RegExp(
-    `\\b${UNAMBIGUOUS_MONTH_WORD}(?:\\s+(?:and|y|or|o))?(?:\\s+(?:in|en))?\\s+$`
+  const precededByExplicitMonthRe = new RegExp(
+    `\\b${UNAMBIGUOUS_MONTH_WORD}\\s+(?:and|y|or|o)(?:\\s+(?:in|en))?\\s+$`
   );
-  const followedByMonthRe = new RegExp(
-    `^(?:\\s+(?:and|y|or|o)(?:\\s+(?:in|en))?)?\\s+${UNAMBIGUOUS_MONTH_WORD}\\b`
+  const followedByExplicitMonthRe = new RegExp(
+    `^\\s+(?:and|y|or|o)(?:\\s+(?:in|en))?\\s+${UNAMBIGUOUS_MONTH_WORD}\\b`
   );
   const precededByInEnRe = /\b(?:in|en)\s+$/;
-  const followedByInEnMonthRe = new RegExp(`^\\s+(?:in|en)\\s+${UNAMBIGUOUS_MONTH_WORD}\\b`);
+  const precededByBareWeekdayRe = new RegExp(`\\b${UNAMBIGUOUS_DAY_WORD}\\s+$`);
+  const followedByBareWeekdayRe = new RegExp(`^\\s+${UNAMBIGUOUS_DAY_WORD}\\b`);
+  const precededByBareMonthRe = new RegExp(`\\b${UNAMBIGUOUS_MONTH_WORD}\\s+$`);
+  const followedByBareMonthRe = new RegExp(`^\\s+${UNAMBIGUOUS_MONTH_WORD}\\b`);
   runAll(/\bmar\b/g, text, (m) => {
     const endIdx = m.index + m[0].length;
     if (overlapsConsumedSpan(state.consumed, m.index, endIdx)) return;
     const before = text.slice(0, m.index);
     const after = text.slice(endIdx);
-    if (precededByWeekdayRe.test(before) || followedByWeekdayRe.test(after)) return;
+    // Precedence: explicit weekday link > explicit month link > bare weekday > bare month.
+    if (precededByExplicitWeekdayRe.test(before) || followedByExplicitWeekdayRe.test(after)) {
+      return;
+    }
     if (
-      precededByMonthRe.test(before) ||
-      followedByMonthRe.test(after) ||
-      (precededByInEnRe.test(before) && followedByInEnMonthRe.test(after))
+      precededByExplicitMonthRe.test(before) ||
+      followedByExplicitMonthRe.test(after) ||
+      precededByInEnRe.test(before)
     ) {
+      state.months.add(3);
+      consume(state, m.index, endIdx);
+      return;
+    }
+    if (precededByBareWeekdayRe.test(before) || followedByBareWeekdayRe.test(after)) {
+      return;
+    }
+    if (precededByBareMonthRe.test(before) || followedByBareMonthRe.test(after)) {
       state.months.add(3);
       consume(state, m.index, endIdx);
     }
