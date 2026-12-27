@@ -87,16 +87,16 @@ const COMPARISONS: Comparison[] = [
         },
       },
       {
-        feature: { en: 'Node.js version', es: 'Versión de Node.js' },
-        lingua: 'yes',
+        feature: { en: 'Node.js version (host vs bundled)', es: 'Versión de Node.js (equipo vs integrado)' },
+        lingua: 'partial',
         linguaNote: {
-          en: 'your installed Node (including Node 26 LTS)',
-          es: 'tu Node instalado (incluido Node 26 LTS)',
+          en: 'desktop, requires your installed Node (including Node 26 LTS)',
+          es: 'desktop, requiere tu Node instalado (incluido Node 26 LTS)',
         },
         other: 'partial',
         otherNote: {
-          en: 'bundled Node 24.17, fixed (RunJS 4.1)',
-          es: 'Node 24.17 integrado, fijo (RunJS 4.1)',
+          en: 'zero-setup bundled Node 24.17, fixed (RunJS 4.1)',
+          es: 'Node 24.17 integrado sin configuración, fijo (RunJS 4.1)',
         },
       },
       {
