@@ -1089,7 +1089,7 @@
   "license.notice.cleared": "License removed. You are back on the Free plan.",
   "license.notice.clearFailed": "The license could not be removed. Check disk permissions and try again.",
   "license.lifetimeUpdates.label": "Included updates ended",
-  "license.lifetimeUpdates.description": "Your Pro features stay unlocked forever. Renew if you want releases published after {{date}}.",
+  "license.lifetimeUpdates.description": "Your Pro features stay unlocked forever, and security updates remain free during the 5-year support period. Renew if you want feature releases published after {{date}}.",
   "license.lifetimeUpdates.renewal": "Optional renewal",
   "license.devices.title": "Devices on this license",
   "license.devices.hint": "Each license can run on up to {{desktop}} desktop and {{web}} web devices at once.",

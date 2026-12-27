@@ -68,7 +68,9 @@ describe('sendLicenseEmail', () => {
     );
     expect(email.html).toContain('Activate in Lingua');
     expect(email.html).toContain('Settings → Account → License → Paste a license token');
-    expect(email.html).toContain('Through December 17, 2027 (features stay unlocked forever)');
+    expect(email.html).toContain(
+      'Through December 17, 2027 (features stay unlocked forever; security updates remain free during the 5-year support period)'
+    );
     expect(email.html).toContain('Up to 3 desktops + 3 browsers');
     expect(email.html).toContain(token);
     expect(email.html).toContain('Settings → Account → License → Recover your license');
@@ -80,7 +82,7 @@ describe('sendLicenseEmail', () => {
     expect(email.text).toContain(token);
     expect(email.text).toContain('Plan: Lingua Pro');
     expect(email.text).toContain(
-      'Updates & Support: Through December 17, 2027 (features stay unlocked forever)'
+      'Updates & Support: Through December 17, 2027 (features stay unlocked forever; security updates remain free during the 5-year support period)'
     );
     expect(email.text).toContain('Devices: Up to 3 desktops + 3 browsers');
     expect(email.text).toContain('hello@linguacode.dev');
@@ -150,7 +152,7 @@ describe('sendLicenseEmail', () => {
     expect(result.ok).toBe(true);
     const email = captured[0]!.body;
     expect(email.html).toContain(
-      'Features stay unlocked forever (optional renewal for future updates)'
+      'Features stay unlocked forever; security updates remain free during the 5-year support period (optional renewal for future feature updates)'
     );
     expect(email.html).toContain('Up to 3 desktops + 3 browsers');
   });

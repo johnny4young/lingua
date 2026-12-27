@@ -1089,7 +1089,7 @@
   "license.notice.cleared": "Licencia eliminada. Regresaste al plan Gratis.",
   "license.notice.clearFailed": "No se pudo quitar la licencia. Revisa los permisos del disco e inténtalo de nuevo.",
   "license.lifetimeUpdates.label": "Actualizaciones incluidas finalizadas",
-  "license.lifetimeUpdates.description": "Las funciones Pro siguen desbloqueadas para siempre. Renueva si quieres recibir versiones publicadas después del {{date}}.",
+  "license.lifetimeUpdates.description": "Las funciones Pro siguen desbloqueadas para siempre y las actualizaciones de seguridad siguen siendo gratuitas durante el período de soporte de 5 años. Renueva si quieres recibir versiones de funciones publicadas después del {{date}}.",
   "license.lifetimeUpdates.renewal": "Renovación opcional",
   "license.devices.title": "Dispositivos en esta licencia",
   "license.devices.hint": "Cada licencia funciona en hasta {{desktop}} dispositivos de escritorio y {{web}} en la web al mismo tiempo.",

@@ -22,7 +22,7 @@ Lingua is free to download and use with no account or license key required. Paid
 | Notebooks, BYOK AI, full history | — | Included | Included | Included |
 | Billing & updates | Free forever | Cancel anytime | Perpetual + 12 mo updates | Seat management + invoicing |
 
-> **Current Pro pricing:** See [Pricing](/pricing) for the live Pro price (including Early Adopter offers) and direct checkout via Polar. Pro is a perpetual license — after 12 months of included updates, your existing version and Pro entitlement never expire.
+> **Current Pro pricing:** See [Pricing](/pricing) for the live Pro price (including Early Adopter offers) and direct checkout via Polar. Pro is a perpetual license — after 12 months of included feature updates, your existing version and Pro entitlement never expire, and security updates on your supported major release line remain free for the declared 5-year support period.
 
 ## Free 14-day trial and Education
 

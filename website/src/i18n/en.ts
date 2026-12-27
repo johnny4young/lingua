@@ -550,7 +550,7 @@ export const en = {
       },
       {
         q: 'What happens after my one-time Pro updates end?',
-        a: 'Your paid features stay unlocked forever. The one-time Pro purchase includes 12 months of new releases; renewal is optional if you want to keep your update eligibility current. Your signed token continues to work offline.',
+        a: 'Your paid features stay unlocked forever. The one-time Pro purchase includes 12 months of new feature releases; security updates on your supported major release line remain free for the declared 5-year support period, and renewal is optional if you want later feature updates. Your signed token continues to work offline.',
       },
     ],
   },

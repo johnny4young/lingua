@@ -51,3 +51,11 @@ test('the RSS feed sets an explicit RSS media type', () => {
     rule('/rss.xml').some(line => /^Content-Type:\s*application\/rss\+xml;\s*charset=utf-8$/iu.test(line))
   );
 });
+
+test('security.txt sets an explicit UTF-8 plain-text media type', () => {
+  assert.ok(
+    rule('/.well-known/security.txt').some(line =>
+      /^Content-Type:\s*text\/plain;\s*charset=utf-8$/iu.test(line)
+    )
+  );
+});

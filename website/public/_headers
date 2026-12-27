@@ -35,3 +35,7 @@
 # RSS feed — explicit media type for feed readers
 /rss.xml
   Content-Type: application/rss+xml; charset=utf-8
+
+# RFC 9116 security.txt — explicit UTF-8 plain text
+/.well-known/security.txt
+  Content-Type: text/plain; charset=utf-8

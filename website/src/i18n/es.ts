@@ -550,7 +550,7 @@ export const es = {
       },
       {
         q: '¿Qué pasa cuando terminan las actualizaciones del pago único Pro?',
-        a: 'Las funciones de pago siguen desbloqueadas para siempre. La compra única de Pro incluye 12 meses de nuevas releases; renovar es opcional si quieres mantener vigente tu elegibilidad para actualizaciones posteriores. Tu token firmado sigue funcionando offline.',
+        a: 'Las funciones de pago siguen desbloqueadas para siempre. La compra única de Pro incluye 12 meses de nuevas versiones de funciones; las actualizaciones de seguridad en tu línea principal soportada siguen siendo gratuitas durante el período de soporte declarado de 5 años, y renovar es opcional si quieres actualizaciones de funciones posteriores. Tu token firmado sigue funcionando offline.',
       },
     ],
   },

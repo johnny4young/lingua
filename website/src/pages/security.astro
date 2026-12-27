@@ -5,7 +5,7 @@ import Legal from '~/layouts/Legal.astro';
 <Legal
   title="Security"
   description="Code signing, notarization, SHA256 checksums, how code runs, and how to report a vulnerability."
-  lastUpdated="2026-11-29"
+  lastUpdated="2026-12-27"
   locale="en"
 >
   <p>
@@ -70,9 +70,13 @@ import Legal from '~/layouts/Legal.astro';
     resources. Everything Lingua needs at runtime is bundled.
   </p>
 
+  <h2>Supported versions &amp; security updates</h2>
+  <p>
+    Each public stable major release line receives security updates for a minimum support period of{' '}<strong>5 years (60 months)</strong>{' '}from its initial public release date. Within a supported major line, security fixes ship at no additional cost across all tiers — including one-time Pro licenses after their 12-month included feature-update window ends. See{' '}<a href="https://github.com/johnny4young/lingua/blob/main/SECURITY.md" rel="external noopener">SECURITY.md</a>{' '}for the full support table and major-version end-of-support upgrade conditions.
+  </p>
+
   <h2>Reporting a vulnerability</h2>
   <p>
-    Email <a href="mailto:security@linguacode.dev">security@linguacode.dev</a> with details. We
-    aim to acknowledge within 72 hours. Please give us 90 days before public disclosure.
+    Email{' '}<a href="mailto:security@linguacode.dev">security@linguacode.dev</a>{' '}or use GitHub Private Vulnerability Reporting with reproduction details. We aim to send an initial acknowledgment within 2 business days (within 24 hours if active exploitation is reported). Machine-readable contact metadata is published at{' '}<a href="/.well-known/security.txt">/.well-known/security.txt</a>.
   </p>
 </Legal>
