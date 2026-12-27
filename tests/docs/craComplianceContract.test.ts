@@ -57,10 +57,15 @@ describe('CRA security.txt and security-update disclosure contract', () => {
     expect(securityEn).toMatch(/5-year|5 years/i);
     expect(securityEn).toContain('/.well-known/security.txt');
 
+    expect(securityEs).toMatch(/Nuestro objetivo es/i);
+    expect(securityEs).not.toMatch(/Confirmamos recepción en un máximo de/i);
     expect(securityEs).toMatch(/2 días hábiles/i);
     expect(securityEs).toMatch(/24 horas/i);
     expect(securityEs).toMatch(/5 años/i);
     expect(securityEs).toContain('/.well-known/security.txt');
+
+    const ciWorkflow = readRepoFile('.github/workflows/ci.yml');
+    expect(ciWorkflow).toContain('node scripts/check-security-txt.mjs');
   });
 
   it('discloses free security updates during the 5-year support period across all EN and ES surfaces', () => {
@@ -117,6 +122,20 @@ describe('CRA security.txt and security-update disclosure contract', () => {
     );
     expect(esCommon['license.lifetimeUpdates.description']).not.toMatch(VOSEO_PATTERN);
 
+    expect(readRepoFile('website/src/i18n/en.ts')).toContain('12 months of feature updates included');
+    expect(readRepoFile('website/src/i18n/en.ts')).toContain(
+      'Free security updates for the 5-year support period'
+    );
+    expect(readRepoFile('website/src/i18n/es.ts')).toContain(
+      '12 meses de actualizaciones de funciones incluidos'
+    );
+    expect(readRepoFile('website/src/i18n/es.ts')).toContain(
+      'Actualizaciones de seguridad gratuitas durante el período de soporte de 5 años'
+    );
+    expect(readRepoFile('website/src/pages/licensing.astro')).toContain('12 months of feature updates');
+    expect(readRepoFile('website/src/pages/es/licensing.astro')).toContain(
+      '12 meses de actualizaciones de funciones'
+    );
     expect(readRepoFile('website/src/pages/licensing.astro')).toContain('href="/security"');
     expect(readRepoFile('website/src/pages/es/licensing.astro')).toContain('href="/es/security"');
     expect(readRepoFile('website/src/pages/terms.astro')).toContain('href="/security"');

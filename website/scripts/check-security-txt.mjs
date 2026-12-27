@@ -10,7 +10,62 @@ const DEFAULT_CANONICAL = 'https://linguacode.dev/.well-known/security.txt';
 const REQUIRED_EMAIL_CONTACT = 'mailto:security@linguacode.dev';
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RFC3339_RE =
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u;
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|([+-])(\d{2}):(\d{2}))$/u;
+
+/**
+ * Parses an RFC 3339 timestamp without silent calendar rollover (rejects e.g. Feb 30).
+ *
+ * @param {string} value
+ * @returns {number | null}
+ */
+function parseStrictRfc3339(value) {
+  const match = value.match(RFC3339_RE);
+  if (!match) {
+    return null;
+  }
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hour < 0 ||
+    hour > 23 ||
+    minute < 0 ||
+    minute > 59 ||
+    second < 0 ||
+    second > 59
+  ) {
+    return null;
+  }
+
+  const checkDate = new Date(Date.UTC(year, month - 1, day));
+  if (
+    checkDate.getUTCFullYear() !== year ||
+    checkDate.getUTCMonth() !== month - 1 ||
+    checkDate.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  if (match[8] !== 'Z') {
+    const tzHour = Number(match[10]);
+    const tzMinute = Number(match[11]);
+    if (tzHour < 0 || tzHour > 23 || tzMinute < 0 || tzMinute > 59) {
+      return null;
+    }
+  }
+
+  const epochMs = Date.parse(value);
+  return Number.isFinite(epochMs) ? epochMs : null;
+}
 
 /**
  * @typedef {{
@@ -146,10 +201,10 @@ export function evaluateSecurityTxt(text, options = {}) {
     errors.push(`Expected exactly one Expires field, found ${expiresValues.length}.`);
   } else {
     const expiresRaw = expiresValues[0] ?? '';
-    const expiresMs = Date.parse(expiresRaw);
-    if (!RFC3339_RE.test(expiresRaw) || !Number.isFinite(expiresMs)) {
+    const expiresMs = parseStrictRfc3339(expiresRaw);
+    if (expiresMs === null) {
       errors.push(
-        `Invalid Expires timestamp "${expiresRaw}" (expected RFC 3339 / ISO 8601 with timezone).`
+        `Invalid Expires timestamp "${expiresRaw}" (expected valid RFC 3339 / ISO 8601 calendar date with timezone).`
       );
     } else {
       const remainingDays = (expiresMs - nowMs) / DAY_MS;
@@ -195,10 +250,12 @@ export function evaluateSecurityTxt(text, options = {}) {
   const languageValues = parsed.fields.get('preferred-languages') ?? [];
   if (languageValues.length === 0) {
     errors.push('Missing required Preferred-Languages field.');
+  } else if (languageValues.length > 1) {
+    errors.push(`Expected at most one Preferred-Languages field, found ${languageValues.length}.`);
   } else {
     const langs = new Set(
-      languageValues
-        .flatMap((entry) => entry.split(','))
+      (languageValues[0] ?? '')
+        .split(',')
         .map((lang) => lang.trim().toLowerCase())
         .filter(Boolean)
     );

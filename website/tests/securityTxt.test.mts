@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +9,7 @@ import { evaluateSecurityTxt, parseSecurityTxt } from '../scripts/check-security
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SECURITY_TXT_PATH = resolve(here, '../public/.well-known/security.txt');
+const CHECK_SCRIPT_PATH = resolve(here, '../scripts/check-security-txt.mjs');
 const NOW_MS = Date.parse('2026-12-27T00:00:00Z');
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -111,6 +113,22 @@ test('evaluateSecurityTxt enforces RFC 3339 Expires format, 30-day lead time, an
     { nowMs: NOW_MS }
   );
   assert.equal(beyondMaxHorizon.ok, false);
+
+  for (const impossibleDate of [
+    '2027-02-30T00:00:00Z',
+    '2027-02-29T00:00:00Z',
+    '2027-13-01T00:00:00Z',
+    '2027-04-31T00:00:00Z',
+    '2027-12-20T25:00:00Z',
+    '2027-12-20T00:60:00Z',
+    '2027-12-20T00:00:00+25:00',
+  ]) {
+    const invalidCalendar = evaluateSecurityTxt(
+      validSecurityTxt({ Expires: impossibleDate }),
+      { nowMs: NOW_MS }
+    );
+    assert.equal(invalidCalendar.ok, false, `must reject impossible timestamp ${impossibleDate}`);
+  }
 });
 
 test('evaluateSecurityTxt validates Canonical, Policy, and Preferred-Languages', () => {
@@ -149,10 +167,36 @@ test('evaluateSecurityTxt validates Canonical, Policy, and Preferred-Languages',
     { nowMs: NOW_MS }
   );
   assert.equal(missingEnglish.ok, false);
+
+  const duplicatePreferredLanguages = evaluateSecurityTxt(
+    `${validSecurityTxt({ 'Preferred-Languages': 'en' })}Preferred-Languages: es\n`,
+    { nowMs: NOW_MS }
+  );
+  assert.equal(duplicatePreferredLanguages.ok, false);
 });
 
 test('published website/public/.well-known/security.txt passes live RFC 9116 validation', async () => {
   const raw = await readFile(SECURITY_TXT_PATH, 'utf8');
   const result = evaluateSecurityTxt(raw, { nowMs: Date.now() });
   assert.equal(result.ok, true, result.errors.join('\n'));
+});
+
+test('check-security-txt.mjs CLI exits 0 for default file and non-zero for empty or missing files', () => {
+  const okRun = spawnSync(process.execPath, [CHECK_SCRIPT_PATH], { encoding: 'utf8' });
+  assert.equal(okRun.status, 0, okRun.stderr);
+  assert.match(okRun.stdout, /\[security\.txt\] Valid/u);
+
+  const emptyRun = spawnSync(process.execPath, [CHECK_SCRIPT_PATH, '--file', '/dev/null'], {
+    encoding: 'utf8',
+  });
+  assert.notEqual(emptyRun.status, 0);
+  assert.match(emptyRun.stderr, /empty/iu);
+
+  const missingRun = spawnSync(
+    process.execPath,
+    [CHECK_SCRIPT_PATH, '--file', resolve(here, '../public/.well-known/does-not-exist.txt')],
+    { encoding: 'utf8' }
+  );
+  assert.notEqual(missingRun.status, 0);
+  assert.match(missingRun.stderr, /Cannot read/u);
 });
