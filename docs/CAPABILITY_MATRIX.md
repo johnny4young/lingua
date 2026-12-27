@@ -162,6 +162,15 @@ auto-derived — do not edit by hand.
   magic comments, and the `//=>` inline-result decorations. Moving to a
   WASM-native runtime (QuickJS WASM, etc.) would require porting the
   instrumentation layer and losing Monaco-level error spans.
+- **Process isolation on desktop; in-process worker on web.** Desktop builds
+  default to hosting `js-worker` inside a separate hidden sandboxed renderer
+  process (`isolateJsRunnerProcess`, toggleable in Settings → Editor) capped at
+  a 512 MB V8 JavaScript heap (`--max-old-space-size=512`), so runaway
+  allocations terminate only that run and leave the editor UI alive. Off-heap
+  `ArrayBuffer`/`TypedArray` backing stores sit outside V8's JS heap cap,
+  though OS-level OOM still affects only the isolated runner process. Web
+  builds remain on in-process Web Workers (browsers expose no configurable V8
+  heap cap and cross-origin iframes break same-origin module workers).
 - **Strip when that is enough, esbuild otherwise.** On desktop the TypeScript
   runner first asks main for `module.stripTypeScriptTypes` (strip-only), which
   keeps every position and loads no compiler. Main returns nothing when Node

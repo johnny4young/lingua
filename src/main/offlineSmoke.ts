@@ -30,7 +30,7 @@ const ALLOWED_PROTOCOLS = new Set([
 ]);
 
 const blockedUrls: string[] = [];
-let installed = false;
+let installedSessions = new WeakSet<Session>();
 
 export function isOfflineSmokeRequested(): boolean {
   return process.env.LINGUA_DESKTOP_SMOKE_OFFLINE === '1';
@@ -65,10 +65,10 @@ function isLoopbackOrAllowed(rawUrl: string): boolean {
 }
 
 export function installOfflineSmokeFilter(session: Session): void {
-  if (installed) {
+  if (installedSessions.has(session)) {
     return;
   }
-  installed = true;
+  installedSessions.add(session);
 
   session.webRequest.onBeforeRequest((details, callback) => {
     if (isLoopbackOrAllowed(details.url)) {
@@ -87,5 +87,5 @@ export function getBlockedOfflineSmokeUrls(): readonly string[] {
 /** Test-only — clear recorded URLs and the install flag between cases. */
 export function __resetOfflineSmokeState(): void {
   blockedUrls.length = 0;
-  installed = false;
+  installedSessions = new WeakSet<Session>();
 }

@@ -53,6 +53,8 @@ import { registerDependencyHandlers } from './ipc/dependencies';
 import { registerGitHandlers } from './ipc/git';
 import { registerUtilityPopoutHandlers } from './ipc/utilityPopout';
 import { createUtilityPopoutManager } from './utilityPopout';
+import { registerJsSandboxHandlers } from './ipc/jsSandbox';
+import { createJsSandboxManager } from './jsSandbox';
 import { registerProjectTestHandlers } from './ipc/projectTests';
 import { registerProjectTerminalHandlers } from './ipc/projectTerminal';
 import { disposeLocalMcpServerIfLoaded, registerLocalMcpHandlers } from './ipc/localMcp';
@@ -188,7 +190,7 @@ function ensureMainWindow(): boolean {
   if (!initialized || startup.signal.aborted) return false;
   if (mainWindow && !mainWindow.isDestroyed()) return false;
   const hasNonPopoutWindow = BrowserWindow.getAllWindows().some(
-    win => !utilityPopoutManager.isPopoutWindow(win)
+    win => !utilityPopoutManager.isPopoutWindow(win) && !jsSandboxManager.isRunnerWindow(win)
   );
   if (hasNonPopoutWindow) return false;
   void startup.run('renderer-load', createWindow);
@@ -208,6 +210,13 @@ const utilityPopoutManager = createUtilityPopoutManager({
   getDocumentBaseUrl: resolveRendererDocumentUrl,
   shouldDeferCloseOnQuit: () =>
     quitInitiated && !forceQuit && Boolean(mainWindow && !mainWindow.isDestroyed()),
+});
+
+const jsSandboxManager = createJsSandboxManager({
+  rendererRoot: path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}`),
+  preloadPath: path.join(__dirname, 'jsRunnerPreload.js'),
+  getDevRendererUrl: () =>
+    getTrustedRendererUrl(process.env.LINGUA_RENDERER_URL ?? MAIN_WINDOW_VITE_DEV_SERVER_URL),
 });
 
 const quickLauncherTrigger = createQuickLauncherTrigger({
@@ -280,6 +289,7 @@ async function disposeMainResources(): Promise<void> {
     disposeSqlLocalService,
     () => quickLauncher.dispose(),
     () => utilityPopoutManager.disposeAll(),
+    () => jsSandboxManager.disposeAll(),
   ]) {
     try {
       tasks.push(
@@ -501,6 +511,7 @@ function registerPrimaryInstance() {
   registerGoDebuggerHandlers();
   registerRustDebuggerHandlers();
   registerUtilityPopoutHandlers(utilityPopoutManager);
+  registerJsSandboxHandlers(jsSandboxManager);
 
   ipcMain.on('app:force-close', event => {
     if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {

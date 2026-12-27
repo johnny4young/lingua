@@ -4,6 +4,7 @@ import { isLspDocumentUriAllowed, resolveLspNavigationTarget } from '../lsp/navi
 import { typedHandle } from './typedHandle';
 import type { RootId } from '../../shared/fs/brandedIds';
 import { ipcMain, BrowserWindow } from 'electron';
+import { isJsSandboxRunnerWindow } from '../jsSandbox';
 import {
   pathToFileUri,
   RustAnalyzerLauncher,
@@ -112,7 +113,7 @@ function rewriteDiagnosticsUri(
 
 function broadcastNotification(channel: string, payload: unknown): void {
   for (const window of BrowserWindow.getAllWindows()) {
-    if (!window.isDestroyed()) {
+    if (!window.isDestroyed() && !isJsSandboxRunnerWindow(window)) {
       window.webContents.send(channel, payload);
     }
   }

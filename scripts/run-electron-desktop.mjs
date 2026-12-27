@@ -35,6 +35,7 @@ const viteBin = path.join(repoRoot, 'node_modules', 'vite', 'bin', 'vite.js');
 const esbuildBin = path.join(repoRoot, 'node_modules', 'esbuild', 'bin', 'esbuild');
 const builtMainPath = path.join(repoRoot, '.vite', 'build', 'main.js');
 const builtPreloadPath = path.join(repoRoot, '.vite', 'build', 'preload.js');
+const builtJsRunnerPreloadPath = path.join(repoRoot, '.vite', 'build', 'jsRunnerPreload.js');
 const builtSqlHostPath = path.join(repoRoot, '.vite', 'build', 'sqlHost.js');
 const builtSqlLocalPath = path.join(repoRoot, '.vite', 'build', 'sqlLocal.js');
 const rendererConfigPath = path.join(repoRoot, 'vite.renderer.config.mts');
@@ -269,9 +270,11 @@ async function runEsbuild(args) {
 async function ensureMainArtifacts(rendererUrl, syncMain) {
   const mainExists = await fileExists(builtMainPath);
   const preloadExists = await fileExists(builtPreloadPath);
+  const jsRunnerPreloadExists = await fileExists(builtJsRunnerPreloadPath);
   const sqlHostExists = await fileExists(builtSqlHostPath);
   const sqlLocalExists = await fileExists(builtSqlLocalPath);
-  const needsBootstrap = !mainExists || !preloadExists || !sqlHostExists || !sqlLocalExists;
+  const needsBootstrap =
+    !mainExists || !preloadExists || !jsRunnerPreloadExists || !sqlHostExists || !sqlLocalExists;
 
   if (!needsBootstrap && !syncMain) {
     return;
@@ -337,6 +340,16 @@ async function ensureMainArtifacts(rendererUrl, syncMain) {
     '--format=cjs',
     '--sourcemap',
     '--outfile=.vite/build/preload.js',
+    '--external:electron',
+  ]);
+
+  await runEsbuild([
+    path.join(repoRoot, 'src', 'preload', 'jsRunner.ts'),
+    '--bundle',
+    '--platform=node',
+    '--format=cjs',
+    '--sourcemap',
+    '--outfile=.vite/build/jsRunnerPreload.js',
     '--external:electron',
   ]);
 }

@@ -93,6 +93,10 @@ import type {
   UtilityPopoutState,
   UtilityPopoutTheme,
 } from './utilityPopout';
+import type {
+  JsSandboxEnsureReadyResult,
+  JsSandboxProcessGoneEvent,
+} from './jsSandbox';
 
 /** A failed storage copy from an older build: it retries next launch, or it gave up. */
 export type StorageMigrationNotice = 'retry' | 'final';
@@ -745,6 +749,13 @@ interface IpcInvokeContract {
   };
   'utility-popout:focus-main': { args: []; result: boolean };
   'utility-popout:list-open': { args: []; result: DeveloperUtilityId[] };
+
+  // ----------------------------------------------------- isolated JS sandbox
+  'js-sandbox:ensure-ready': {
+    args: [handshakeToken: string];
+    result: JsSandboxEnsureReadyResult;
+  };
+  'js-sandbox:restart': { args: []; result: void };
 }
 
 /**
@@ -776,6 +787,8 @@ interface IpcPushContract {
   'utility-popout:state-changed': UtilityPopoutState;
   'utility-popout:theme-changed': UtilityPopoutTheme;
   'utility-popout:open-windows-changed': DeveloperUtilityId[];
+  'js-sandbox:process-gone': JsSandboxProcessGoneEvent;
+  'js-sandbox:evicted': void;
 }
 
 /** Renderer → main fire-and-forget sends (`ipcRenderer.send`). */
@@ -788,6 +801,7 @@ interface IpcSendContract {
   'lsp:go:notify': [method: string, params: unknown];
   'project-terminal:ack': [sessionId: string, charCount: number];
   'desktop-smoke:finish': [success: boolean];
+  'js-runner:activity': [payload: { activeRuns: number }];
 }
 
 export type IpcInvokeChannel = keyof IpcInvokeContract;
@@ -998,4 +1012,6 @@ export const IPC_INVOKE_CHANNELS = [
   'utility-popout:set-always-on-top',
   'utility-popout:focus-main',
   'utility-popout:list-open',
+  'js-sandbox:ensure-ready',
+  'js-sandbox:restart',
 ] as const satisfies readonly IpcInvokeChannel[];

@@ -8,6 +8,11 @@ import {
   DESKTOP_RENDERER_ORIGIN,
   DESKTOP_RENDERER_SCHEME,
 } from '../shared/desktopRendererOrigin';
+import {
+  JS_SANDBOX_RUNNER_CSP,
+  JS_SANDBOX_RUNNER_HTML,
+  JS_SANDBOX_RUNNER_PATH,
+} from '../shared/jsSandbox';
 import { workerScriptCsp } from './workerCsp';
 
 export const RENDERER_ENTRY_URL = `${DESKTOP_RENDERER_ORIGIN}/index.html`;
@@ -16,6 +21,8 @@ export const RENDERER_ENTRY_URL = `${DESKTOP_RENDERER_ORIGIN}/index.html`;
 const INTERNAL_PREFIX = '/.lingua/';
 /** An empty document on the renderer origin, for storage work before the app loads. */
 export const RENDERER_BLANK_URL = `${DESKTOP_RENDERER_ORIGIN}${INTERNAL_PREFIX}blank.html`;
+/** Dedicated CSP-locked document hosting the isolated JS/TS runner preload. */
+export const RENDERER_JS_RUNNER_URL = `${DESKTOP_RENDERER_ORIGIN}${JS_SANDBOX_RUNNER_PATH}`;
 
 export const RENDERER_SCHEME: CustomScheme = {
   scheme: DESKTOP_RENDERER_SCHEME,
@@ -111,6 +118,15 @@ export function createRendererProtocolHandler(args: {
     }
     if (request.url === RENDERER_BLANK_URL) {
       return blankDocumentResponse();
+    }
+    if (request.url === RENDERER_JS_RUNNER_URL) {
+      return new Response(JS_SANDBOX_RUNNER_HTML, {
+        status: 200,
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'content-security-policy': JS_SANDBOX_RUNNER_CSP,
+        },
+      });
     }
     const assetPath = resolveRendererAssetPath(args.rendererRoot, request.url);
     if (!assetPath) return new Response(null, { status: 404 });

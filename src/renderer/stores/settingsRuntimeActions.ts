@@ -45,6 +45,7 @@ export function createRuntimeActions(
   | 'toggleSmartPasteDetection'
   | 'setNativeExecutionAcknowledged'
   | 'setDefaultRuntimeMode'
+  | 'setIsolateJsRunnerProcess'
   | 'setNotebookDefaultCellLanguage'
   | 'setWorkflowModeDefault'
   | 'setScratchpadAutoLogDefault'
@@ -79,6 +80,10 @@ export function createRuntimeActions(
     setDefaultRuntimeMode: (mode: RuntimeMode) => {
       if (!isRuntimeModeImplemented(mode) || !supportsRuntimeModeHere(mode)) return;
       set({ defaultRuntimeMode: mode });
+    },
+    setIsolateJsRunnerProcess: (enabled: boolean) => {
+      if (typeof enabled !== 'boolean') return;
+      set({ isolateJsRunnerProcess: enabled });
     },
     // Seed language for new notebook code cells.
     // Guards the closed pair so a programmatic call can't smuggle an

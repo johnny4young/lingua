@@ -63,6 +63,7 @@ export function settingsPartialize(state: SettingsState) {
     // the tier-aware default when this key is absent.
     dependencyDetectionEnabled: state.dependencyDetectionEnabled,
     defaultRuntimeMode: state.defaultRuntimeMode,
+    isolateJsRunnerProcess: state.isolateJsRunnerProcess,
     workflowModeDefaultsByLanguage: state.workflowModeDefaultsByLanguage,
     scratchpadAutoLogByLanguage: state.scratchpadAutoLogByLanguage,
     browserPreviewRefreshIntervalMs: state.browserPreviewRefreshIntervalMs,

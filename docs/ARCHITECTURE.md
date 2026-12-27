@@ -1266,6 +1266,30 @@ policy table does not list, and `scripts/smoke-worker-csp.mjs` checks the
 headers and their enforcement inside real workers. Development servers and the
 web build send no worker CSP.
 
+On desktop, `WorkerRunnerShell` isolates browser-mode JavaScript and TypeScript
+execution in a hidden, sandboxed `BrowserWindow` (`src/main/jsSandbox.ts`,
+`src/preload/jsRunner.ts`) running in a dedicated non-persistent session
+(`lingua-js-sandbox`) with deny-all permissions, the same `app://lingua`
+protocol and worker CSP handler, and a 512 MB V8 JavaScript heap limit
+(`--js-flags=--max-old-space-size=512`). The hidden runner loads a dedicated
+CSP-locked document (`/.lingua/js-runner.html`, `default-src 'none'; worker-src
+'self'`) and spawns `js-worker.ts` from a main-resolved allowlisted asset URL.
+Execution payloads flow directly between the UI renderer's main world and the
+hidden runner preload over a `MessageChannelMain` `MessagePort` transferred via
+`window.postMessage`, preserving full HTML Structured Clone fidelity (errors,
+circular graphs, null-prototype objects, shared `ArrayBuffer` views) without
+`contextBridge` serialization loss. Main evicts an idle runner window after 10
+minutes when `activeRuns === 0` (never while a run or paused debugger session is
+active) and reports unexpected exits back to the owning window so only that run
+fails with a localized out-of-memory or crash message while the editor stays
+alive. Off-heap `ArrayBuffer`/`TypedArray` backing stores live outside V8's
+JavaScript heap limit, though OS OOM still terminates only the isolated runner
+process. Users can disable process isolation per-app in **Settings → Editor**
+(`isolateJsRunnerProcess`). The web build stays on in-process Web Workers:
+cross-origin `<iframe>` isolation would require hosting/CORS/CSP changes, breaks
+same-origin module worker loading for `js-worker.ts`, and offers no
+configurable V8 heap limit.
+
 `ExecutionContext.blockNetwork` blocks every host for one run whatever the
 policy says; it can only tighten the policy, never loosen it. Edit with AI
 (`runtime/aiEditPreview.ts`) uses it, on the user's Run preview click, to run

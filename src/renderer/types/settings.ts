@@ -138,6 +138,8 @@ export interface SettingsState {
    * per-tab (each tab keeps its own choice).
    */
   defaultRuntimeMode: RuntimeMode;
+  /** Desktop-only: run JS/TS in a separate sandboxed process with a 512 MB JS heap cap. */
+  isolateJsRunnerProcess: boolean;
   /**
    * per-language workflow-mode defaults applied to
    * NEWLY CREATED tabs. Existing tabs keep their explicit choice;
@@ -463,6 +465,7 @@ export interface SettingsState {
    * Rejects (no-op) for modes that are not yet implemented.
    */
   setDefaultRuntimeMode: (mode: RuntimeMode) => void;
+  setIsolateJsRunnerProcess: (enabled: boolean) => void;
   /**
    * Set the default language for new notebook
    * code cells. Rejects (no-op) anything outside the runnable pair.

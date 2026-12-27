@@ -17,6 +17,7 @@ interface SettingsSearchEntry {
   descriptionValues?: () => Record<string, string>;
   targetId: string;
   keywords: readonly string[];
+  desktopOnly?: boolean;
 }
 
 export interface SettingsSearchResult extends SettingsSearchEntry {
@@ -122,6 +123,15 @@ const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     descriptionKey: 'runtimeMode.settings.description',
     targetId: 'editor-default-runtime',
     keywords: ['runtime', 'worker', 'node', 'browser', 'ejecucion', 'motor'],
+  },
+  {
+    id: 'isolate-js-runner',
+    tab: 'editor',
+    labelKey: 'settings.editor.isolateJsRunner.label',
+    descriptionKey: 'settings.editor.isolateJsRunner.hint',
+    targetId: 'editor-isolate-js-runner',
+    keywords: ['isolate', 'sandbox', 'memory', 'oom', 'heap', 'process', 'aislar', 'memoria', 'proceso'],
+    desktopOnly: true,
   },
   {
     id: 'per-language-defaults',
@@ -428,8 +438,12 @@ export function searchSettings(
   if (!normalizedQuery) return [];
 
   const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
+  const isWebBuild = typeof window !== 'undefined' && window.lingua?.platform === 'web';
 
   return SETTINGS_SEARCH_ENTRIES.flatMap((entry, index) => {
+    if (entry.desktopOnly && isWebBuild) {
+      return [];
+    }
     const label = t(entry.labelKey);
     let description: string | null = null;
     if (entry.descriptionKey) {
