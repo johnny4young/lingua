@@ -3,7 +3,7 @@
  * the opt-in code snapshot, and the run-start git posture the capsule carries.
  */
 
-import { orderedConsoleOutputs } from '../../utils/capturedOutput';
+import { collectRichOutputs, joinConsoleEntries } from '../../utils/capsuleOutput';
 import { primaryExecutionError } from '../../utils/executionOutcome';
 import { getBundledAppInfo } from '../../../shared/appInfo';
 import { isEntitled } from '../../../shared/entitlements';
@@ -15,7 +15,7 @@ import { useResultStore } from '../../stores/resultStore';
 import { useGitStore } from '../../stores/gitStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import type { FileTab } from '../../types/editor';
-import type { ConsoleOutput, ExecutionResult } from '../../types/execution';
+import type { ExecutionResult } from '../../types/execution';
 import { appPlatform } from '../../utils/appPlatform';
 
 export type GitSnapshot = { branch?: string; commit?: string };
@@ -52,32 +52,6 @@ function snapshotPayloadFor(
   } catch {
     return null;
   }
-}
-
-/**
- * Collect rich payloads from every runner channel that can surface them:
- * streamed stdout/stderr entries and magic-comment side results. Capsules keep
- * these as opaque payloads so replay/import flows preserve the renderer-visible
- * artifact without this module knowing every rich-output kind.
- */
-function collectRichOutputs(result: ExecutionResult): unknown[] | undefined {
-  const richOutputs: unknown[] = [];
-  const collectFromConsole = (outputs: ConsoleOutput[]) => {
-    for (const output of outputs) {
-      if (Array.isArray(output.payload)) {
-        richOutputs.push(...output.payload);
-      }
-    }
-  };
-
-  collectFromConsole(orderedConsoleOutputs(result));
-  for (const magicResult of result.magicResults ?? []) {
-    if (magicResult.payload !== undefined) {
-      richOutputs.push(magicResult.payload);
-    }
-  }
-
-  return richOutputs.length > 0 ? richOutputs : undefined;
 }
 
 /**
@@ -135,13 +109,9 @@ async function tryBuildCapsule(args: {
       },
       source: { content: args.content },
       input: {
-        ...(args.stdin !== undefined && args.stdin.length > 0
-          ? { stdin: args.stdin }
-          : {}),
+        ...(args.stdin !== undefined && args.stdin.length > 0 ? { stdin: args.stdin } : {}),
         ...(args.inputSetName ? { setName: args.inputSetName } : {}),
-        ...(args.inputArgs && args.inputArgs.length > 0
-          ? { args: args.inputArgs }
-          : {}),
+        ...(args.inputArgs && args.inputArgs.length > 0 ? { args: args.inputArgs } : {}),
       },
       result: {
         status: args.status,
@@ -157,9 +127,7 @@ async function tryBuildCapsule(args: {
         ...(args.diagnostics !== undefined && args.diagnostics.length > 0
           ? { diagnostics: args.diagnostics }
           : {}),
-        ...(args.errorMessage !== undefined
-          ? { errorMessage: args.errorMessage }
-          : {}),
+        ...(args.errorMessage !== undefined ? { errorMessage: args.errorMessage } : {}),
       },
       environment: {
         platform,
@@ -170,8 +138,7 @@ async function tryBuildCapsule(args: {
         // neither branch nor commit so a no-git run keeps the
         // existing capsule shape unchanged.
         ...(args.gitSnapshot &&
-        (args.gitSnapshot.branch !== undefined ||
-          args.gitSnapshot.commit !== undefined)
+        (args.gitSnapshot.branch !== undefined || args.gitSnapshot.commit !== undefined)
           ? {
               git: {
                 ...(args.gitSnapshot.branch !== undefined
@@ -221,15 +188,6 @@ export function snapshotGitPosture(): GitSnapshot | undefined {
   } catch {
     return undefined;
   }
-}
-
-function joinConsoleEntries(entries: ConsoleOutput[], lineTerminated: boolean): string {
-  const text = entries.map(entry => entry.args.join(' ')).join('\n');
-  // JS/TS worker console calls are captured as logical lines, without their
-  // terminal delimiter. Node's console methods emit one; retain that delimiter
-  // in the capsule so CLI replay compares actual output rather than a display
-  // serialization artifact. Native/other runners keep their existing bytes.
-  return lineTerminated ? `${text}\n` : text;
 }
 
 /** Capsule fields every record shares, read from the tab that ran. */

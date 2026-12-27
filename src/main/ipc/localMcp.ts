@@ -1,7 +1,16 @@
-import type { WebContents } from 'electron';
+import { app, BrowserWindow, type WebContents } from 'electron';
 import type { RootId } from '../../shared/fs/brandedIds';
-import type { LocalMcpState } from '../../shared/localMcp';
+import type {
+  LocalMcpApprovalCancelledEvent,
+  LocalMcpApprovalRequest,
+  LocalMcpCapabilities,
+  LocalMcpCapsuleVerifyRequest,
+  LocalMcpCapsuleVerifyResponse,
+  LocalMcpState,
+} from '../../shared/localMcp';
 import { registerOwnerCleanup } from '../runners/ownerReset';
+import type { SqlDbService } from '../sqlDbService';
+import type { SqlLocalService } from '../sqlLocal/service';
 import { typedHandle } from './typedHandle';
 
 const hookedOwners = new Map<number, () => void>();
@@ -18,44 +27,122 @@ export async function disposeLocalMcpServerForRootIfLoaded(rootId: string): Prom
   if (localMcp) await (await localMcp).disposeLocalMcpServerForRoot(rootId);
 }
 
-function sendState(sender: WebContents, state: LocalMcpState): void {
+function safeSend<T>(sender: WebContents, channel: string, payload: T): void {
   if (sender.isDestroyed()) return;
   try {
-    sender.send('local-mcp:state-changed', state);
+    sender.send(channel, payload);
   } catch {
     // A renderer can disappear between isDestroyed() and send().
   }
 }
 
+function requestGentleAttention(sender: WebContents): void {
+  if (sender.isDestroyed()) return;
+  try {
+    const win = BrowserWindow.fromWebContents(sender);
+    if (!win || win.isDestroyed() || win.isFocused()) return;
+    win.flashFrame(true);
+    app.dock?.bounce('informational');
+  } catch {
+    // Non-critical attention hint.
+  }
+}
+
 function installOwnerLifecycle(sender: WebContents): void {
-  registerOwnerCleanup(sender, hookedOwners, ownerId => {
-    if (localMcp) void localMcp.then(mcp => mcp.disposeLocalMcpServerForOwner(ownerId));
+  registerOwnerCleanup(sender, hookedOwners, (ownerId) => {
+    if (localMcp) void localMcp.then((mcp) => mcp.disposeLocalMcpServerForOwner(ownerId));
   });
 }
 
-export function registerLocalMcpHandlers(getAppVersion: () => string): void {
-  typedHandle('local-mcp:get-state', async event =>
+function isValidCapsuleVerifyResponse(value: unknown): value is LocalMcpCapsuleVerifyResponse {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Record<string, unknown>;
+  const validStatus =
+    candidate.status === 'success' ||
+    candidate.status === 'error' ||
+    candidate.status === 'timeout' ||
+    candidate.status === 'stopped';
+  const validRuntime = candidate.runtime === 'web-worker' || candidate.runtime === 'pyodide';
+  return (
+    typeof candidate.runId === 'string' &&
+    candidate.runId.length > 0 &&
+    validStatus &&
+    typeof candidate.stdout === 'string' &&
+    typeof candidate.stderr === 'string' &&
+    Array.isArray(candidate.lineResults) &&
+    Array.isArray(candidate.richOutputs) &&
+    typeof candidate.durationMs === 'number' &&
+    Number.isFinite(candidate.durationMs) &&
+    validRuntime
+  );
+}
+
+export interface RegisterLocalMcpDeps {
+  readonly getAppVersion: () => string;
+  readonly getSqlDbService?: () => SqlDbService | null;
+  readonly getSqlLocalService?: () => SqlLocalService | null;
+  readonly getUserDataDir?: () => string | null;
+}
+
+export function registerLocalMcpHandlers(deps: RegisterLocalMcpDeps): void {
+  typedHandle('local-mcp:get-state', async (event) =>
     localMcp ? (await localMcp).getLocalMcpState(event.sender.id) : { status: 'stopped' as const }
   );
 
   typedHandle(
     'local-mcp:start',
-    async (event, rootId: RootId, acknowledgement: { readonly readOnlySourceAccess: true }) => {
+    async (
+      event,
+      rootId: RootId,
+      acknowledgement: { readonly readOnlySourceAccess: true },
+      capabilities?: Partial<LocalMcpCapabilities>
+    ) => {
       const sender = event.sender;
       installOwnerLifecycle(sender);
       const { startLocalMcpServer } = await loadLocalMcp();
       return startLocalMcpServer({
         rootId,
         ownerId: sender.id,
-        appVersion: getAppVersion(),
+        appVersion: deps.getAppVersion(),
         acknowledged: acknowledgement?.readOnlySourceAccess === true,
+        ...(capabilities ? { capabilities } : {}),
         isOwnerAlive: () => !sender.isDestroyed(),
-        onStateChanged: state => sendState(sender, state),
+        onStateChanged: (state: LocalMcpState) =>
+          safeSend(sender, 'local-mcp:state-changed', state),
+        onApprovalRequest: (request: LocalMcpApprovalRequest) =>
+          safeSend(sender, 'local-mcp:approval-request', request),
+        onApprovalCancelled: (cancelled: LocalMcpApprovalCancelledEvent) =>
+          safeSend(sender, 'local-mcp:approval-cancelled', cancelled),
+        onCapsuleVerifyRequest: (request: LocalMcpCapsuleVerifyRequest) =>
+          safeSend(sender, 'local-mcp:capsule-verify-request', request),
+        onCapsuleVerifyCancel: (cancel: { readonly runId: string }) =>
+          safeSend(sender, 'local-mcp:capsule-verify-cancel', cancel),
+        onRequestAttention: () => requestGentleAttention(sender),
+        ...(deps.getSqlDbService ? { getSqlDbService: deps.getSqlDbService } : {}),
+        ...(deps.getSqlLocalService ? { getSqlLocalService: deps.getSqlLocalService } : {}),
+        ...(deps.getUserDataDir ? { getUserDataDir: deps.getUserDataDir } : {}),
       });
     }
   );
 
-  typedHandle('local-mcp:stop', async event =>
+  typedHandle('local-mcp:stop', async (event) =>
     (await loadLocalMcp()).stopLocalMcpServer(event.sender.id)
+  );
+
+  typedHandle('local-mcp:respond-approval', async (event, requestId: string, approved: boolean) => {
+    if (!localMcp || typeof requestId !== 'string' || typeof approved !== 'boolean') {
+      return { ok: false as const };
+    }
+    return (await localMcp).respondLocalMcpApproval(event.sender.id, requestId, approved);
+  });
+
+  typedHandle(
+    'local-mcp:capsule-verify-result',
+    async (event, response: LocalMcpCapsuleVerifyResponse) => {
+      if (!localMcp || !isValidCapsuleVerifyResponse(response)) {
+        return { ok: false as const };
+      }
+      return (await localMcp).respondLocalMcpCapsuleVerify(event.sender.id, response);
+    }
   );
 }

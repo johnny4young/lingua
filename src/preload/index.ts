@@ -59,28 +59,22 @@ const lsp: LspBridge = {
   },
 };
 
-
 const desktopSmokeEnabled =
-  process.env.LINGUA_DESKTOP_SMOKE === '1' ||
-  process.argv.includes(DESKTOP_SMOKE_FLAG);
+  process.env.LINGUA_DESKTOP_SMOKE === '1' || process.argv.includes(DESKTOP_SMOKE_FLAG);
 
 const http: HttpDesktopAPI = {
-  execute: (runId, request, options) =>
-    typedInvoke('http:execute', runId, request, options),
+  execute: (runId, request, options) => typedInvoke('http:execute', runId, request, options),
   cancel: (runId) => typedInvoke('http:cancel', runId),
   onProgress: (handler) => typedOn('http:stream-progress', handler),
 };
 
 const projectTerminal: ProjectTerminalBridge = {
-  start: (rootId, columns, rows) =>
-    typedInvoke('project-terminal:start', rootId, columns, rows),
-  write: (sessionId, data) =>
-    typedInvoke('project-terminal:write', sessionId, data),
+  start: (rootId, columns, rows) => typedInvoke('project-terminal:start', rootId, columns, rows),
+  write: (sessionId, data) => typedInvoke('project-terminal:write', sessionId, data),
   resize: (sessionId, columns, rows) =>
     typedInvoke('project-terminal:resize', sessionId, columns, rows),
-  stop: sessionId => typedInvoke('project-terminal:stop', sessionId),
-  ack: (sessionId, charCount) =>
-    typedSend('project-terminal:ack', sessionId, charCount),
+  stop: (sessionId) => typedInvoke('project-terminal:stop', sessionId),
+  ack: (sessionId, charCount) => typedSend('project-terminal:ack', sessionId, charCount),
   onData: (handler: (event: ProjectTerminalDataEvent) => void) =>
     typedOn('project-terminal:data', handler),
   onExit: (handler: (event: ProjectTerminalExitEvent) => void) =>
@@ -89,41 +83,46 @@ const projectTerminal: ProjectTerminalBridge = {
 
 const localMcp: LocalMcpBridge = {
   getState: () => typedInvoke('local-mcp:get-state'),
-  start: (rootId, acknowledgement) =>
-    typedInvoke('local-mcp:start', rootId, acknowledgement),
+  start: (rootId, acknowledgement, capabilities) =>
+    typedInvoke('local-mcp:start', rootId, acknowledgement, capabilities),
   stop: () => typedInvoke('local-mcp:stop'),
-  onStateChanged: handler => typedOn('local-mcp:state-changed', handler),
+  onStateChanged: (handler) => typedOn('local-mcp:state-changed', handler),
+  respondApproval: (requestId, approved) =>
+    typedInvoke('local-mcp:respond-approval', requestId, approved),
+  onApprovalRequest: (handler) => typedOn('local-mcp:approval-request', handler),
+  onApprovalCancelled: (handler) => typedOn('local-mcp:approval-cancelled', handler),
+  onCapsuleVerifyRequest: (handler) => typedOn('local-mcp:capsule-verify-request', handler),
+  onCapsuleVerifyCancel: (handler) => typedOn('local-mcp:capsule-verify-cancel', handler),
+  respondCapsuleVerify: (response) => typedInvoke('local-mcp:capsule-verify-result', response),
 };
 
 const pythonDebugger: PythonDebuggerBridge = {
-  start: request => typedInvoke('debugger:python:start', request),
-  command: (sessionId, command) =>
-    typedInvoke('debugger:python:command', sessionId, command),
+  start: (request) => typedInvoke('debugger:python:start', request),
+  command: (sessionId, command) => typedInvoke('debugger:python:command', sessionId, command),
   syncBreakpoints: (sessionId, breakpoints) =>
     typedInvoke('debugger:python:sync-breakpoints', sessionId, breakpoints),
   syncWatches: (sessionId, watches) =>
     typedInvoke('debugger:python:sync-watches', sessionId, watches),
-  stop: sessionId => typedInvoke('debugger:python:stop', sessionId),
+  stop: (sessionId) => typedInvoke('debugger:python:stop', sessionId),
 };
 
 const goDebugger: GoDebuggerBridge = {
-  start: request => typedInvoke('debugger:go:start', request),
+  start: (request) => typedInvoke('debugger:go:start', request),
   command: (sessionId, command) => typedInvoke('debugger:go:command', sessionId, command),
   syncBreakpoints: (sessionId, breakpoints) =>
     typedInvoke('debugger:go:sync-breakpoints', sessionId, breakpoints),
-  syncWatches: (sessionId, watches) =>
-    typedInvoke('debugger:go:sync-watches', sessionId, watches),
-  stop: sessionId => typedInvoke('debugger:go:stop', sessionId),
+  syncWatches: (sessionId, watches) => typedInvoke('debugger:go:sync-watches', sessionId, watches),
+  stop: (sessionId) => typedInvoke('debugger:go:stop', sessionId),
 };
 
 const rustDebugger: RustDebuggerBridge = {
-  start: request => typedInvoke('debugger:rust:start', request),
+  start: (request) => typedInvoke('debugger:rust:start', request),
   command: (sessionId, command) => typedInvoke('debugger:rust:command', sessionId, command),
   syncBreakpoints: (sessionId, breakpoints) =>
     typedInvoke('debugger:rust:sync-breakpoints', sessionId, breakpoints),
   syncWatches: (sessionId, watches) =>
     typedInvoke('debugger:rust:sync-watches', sessionId, watches),
-  stop: sessionId => typedInvoke('debugger:rust:stop', sessionId),
+  stop: (sessionId) => typedInvoke('debugger:rust:stop', sessionId),
 };
 
 const quickLauncher: GlobalQuickLauncherBridge = {
@@ -142,15 +141,13 @@ const scratchpadPackages: ScratchpadPackagesBridge = {
 const utilityPopout: UtilityPopoutBridge = {
   open: (utilityId, options) => typedInvoke('utility-popout:open', utilityId, options),
   getState: (utilityId) => typedInvoke('utility-popout:get-state', utilityId),
-  setAlwaysOnTop: (alwaysOnTop) =>
-    typedInvoke('utility-popout:set-always-on-top', alwaysOnTop),
+  setAlwaysOnTop: (alwaysOnTop) => typedInvoke('utility-popout:set-always-on-top', alwaysOnTop),
   focusMain: () => typedInvoke('utility-popout:focus-main'),
   listOpen: () => typedInvoke('utility-popout:list-open'),
   syncTheme: (theme) => typedSend('utility-popout:sync-theme', theme),
   onStateChanged: (callback) => typedOn('utility-popout:state-changed', callback),
   onThemeChanged: (callback) => typedOn('utility-popout:theme-changed', callback),
-  onOpenWindowsChanged: (callback) =>
-    typedOn('utility-popout:open-windows-changed', callback),
+  onOpenWindowsChanged: (callback) => typedOn('utility-popout:open-windows-changed', callback),
 };
 
 contextBridge.exposeInMainWorld('lingua', {
@@ -169,16 +166,14 @@ contextBridge.exposeInMainWorld('lingua', {
   deepLinks: {
     consumePending: () => typedInvoke('app:consume-pending-deep-link'),
     markReady: () => typedSend('app:deep-link-renderer-ready'),
-    onLink: (callback: (target: DeepLinkTarget) => void) =>
-      typedOn('app:deep-link', callback),
+    onLink: (callback: (target: DeepLinkTarget) => void) => typedOn('app:deep-link', callback),
   },
 
   quickLauncher,
 
   // Go runner IPC
   go: {
-    detect: (userEnv?: Record<string, string>) =>
-      typedInvoke('go:detect', userEnv),
+    detect: (userEnv?: Record<string, string>) => typedInvoke('go:detect', userEnv),
     // userEnv flows through to the Go subprocess and is
     // merged over the minimal host allowlist in main. The
     // renderer-side env-vars store already validated + sanitized the
@@ -197,8 +192,7 @@ contextBridge.exposeInMainWorld('lingua', {
 
   // Rust runner IPC
   rust: {
-    detect: (userEnv?: Record<string, string>) =>
-      typedInvoke('rust:detect', userEnv),
+    detect: (userEnv?: Record<string, string>) => typedInvoke('rust:detect', userEnv),
     // userEnv flows through to rustc + spawn. The
     // renderer-side envVarsStore already sanitized the record; main
     // only adds the host allowlist under it.
@@ -271,8 +265,7 @@ contextBridge.exposeInMainWorld('lingua', {
   // Consent mirror — renderer pushes the telemetry/crash opt-in value so
   // main can read it before creating the window.
   consent: {
-    set: (value: 'granted' | 'declined' | 'unset') =>
-      typedInvoke('consent:set', value),
+    set: (value: 'granted' | 'declined' | 'unset') => typedInvoke('consent:set', value),
   },
 
   // Encrypted secret vault; values are encrypted in main with safeStorage.
@@ -287,14 +280,19 @@ contextBridge.exposeInMainWorld('lingua', {
   // Desktop database client; passwords go to main and never come back.
   db: {
     catalog: () => typedInvoke('sql-db:catalog'),
-    save: (draft, id, password, sshPassword) => typedInvoke('sql-db:save', draft, id, password, sshPassword),
+    save: (draft, id, password, sshPassword) =>
+      typedInvoke('sql-db:save', draft, id, password, sshPassword),
     delete: (id) => typedInvoke('sql-db:delete', id),
-    openAdhoc: (draft, password, sshPassword) => typedInvoke('sql-db:open-adhoc', draft, password, sshPassword),
-    sessionPassword: (id, password, kind) => typedInvoke('sql-db:session-password', id, password, kind),
-    trustHostKey: (host, port, fingerprint) => typedInvoke('sql-db:trust-host-key', host, port, fingerprint),
+    openAdhoc: (draft, password, sshPassword) =>
+      typedInvoke('sql-db:open-adhoc', draft, password, sshPassword),
+    sessionPassword: (id, password, kind) =>
+      typedInvoke('sql-db:session-password', id, password, kind),
+    trustHostKey: (host, port, fingerprint) =>
+      typedInvoke('sql-db:trust-host-key', host, port, fingerprint),
     sshInfo: (alias) => typedInvoke('sql-db:ssh-info', alias),
     test: (target) => typedInvoke('sql-db:test', target),
-    execute: (runId, connectionId, sql, options) => typedInvoke('sql-db:execute', runId, connectionId, sql, options),
+    execute: (runId, connectionId, sql, options) =>
+      typedInvoke('sql-db:execute', runId, connectionId, sql, options),
     fetch: (runId, limit, maxBytes) => typedInvoke('sql-db:fetch', runId, limit, maxBytes),
     cancel: (runId) => typedInvoke('sql-db:cancel', runId),
     closeRun: (runId) => typedInvoke('sql-db:close-run', runId),
@@ -304,7 +302,8 @@ contextBridge.exposeInMainWorld('lingua', {
     importFile: (source) => typedInvoke('sql-db:import-file', source),
     importEnv: (rootId) => typedInvoke('sql-db:import-env', rootId),
     exportCatalog: () => typedInvoke('sql-db:export'),
-    applyEdits: (connectionId, table, changes, confirmName) => typedInvoke('sql-db:apply-edits', connectionId, table, changes, confirmName),
+    applyEdits: (connectionId, table, changes, confirmName) =>
+      typedInvoke('sql-db:apply-edits', connectionId, table, changes, confirmName),
     stageRemote: (request) => typedInvoke('sql-db:stage-remote', request),
     cancelStageRemote: (stageId) => typedInvoke('sql-db:cancel-stage-remote', stageId),
   } satisfies SqlDbBridge,
@@ -319,8 +318,10 @@ contextBridge.exposeInMainWorld('lingua', {
     next: (streamId) => typedInvoke('sql-local:next', streamId),
     cancel: (connectionId) => typedInvoke('sql-local:cancel', connectionId),
     closeConnection: (connectionId) => typedInvoke('sql-local:close-connection', connectionId),
-    registerFile: (engineId, name, bytes) => typedInvoke('sql-local:register-file', engineId, name, bytes),
-    registerEmptyFile: (engineId, name) => typedInvoke('sql-local:register-empty-file', engineId, name),
+    registerFile: (engineId, name, bytes) =>
+      typedInvoke('sql-local:register-file', engineId, name, bytes),
+    registerEmptyFile: (engineId, name) =>
+      typedInvoke('sql-local:register-empty-file', engineId, name),
     dropFile: (engineId, name) => typedInvoke('sql-local:drop-file', engineId, name),
     readFile: (engineId, name) => typedInvoke('sql-local:read-file', engineId, name),
     terminate: (engineId, force) => typedInvoke('sql-local:terminate', engineId, force),
@@ -346,10 +347,13 @@ contextBridge.exposeInMainWorld('lingua', {
 
   projectTests: {
     detect: (rootId: RootId) => typedInvoke('project-tests:detect', rootId),
-    run: (rootId: RootId, framework: ProjectTestFramework, runId: string, scope?: ProjectTestScope) =>
-      typedInvoke('project-tests:run', rootId, framework, runId, scope),
-    stop: (rootId: RootId, runId: string) =>
-      typedInvoke('project-tests:stop', rootId, runId),
+    run: (
+      rootId: RootId,
+      framework: ProjectTestFramework,
+      runId: string,
+      scope?: ProjectTestScope
+    ) => typedInvoke('project-tests:run', rootId, framework, runId, scope),
+    stop: (rootId: RootId, runId: string) => typedInvoke('project-tests:stop', rootId, runId),
     onOutput: (handler: (event: ProjectTestOutputEvent) => void) =>
       typedOn('project-tests:output', handler),
   },
@@ -369,8 +373,7 @@ contextBridge.exposeInMainWorld('lingua', {
     typedInvoke('app:confirm-close', dirtyFileNames, language),
   confirmCloseTab: (fileName: string, language?: string) =>
     typedInvoke('app:confirm-close-tab', fileName, language),
-  onBeforeClose: (callback: () => void) =>
-    typedOn('app:before-close', () => callback()),
+  onBeforeClose: (callback: () => void) => typedOn('app:before-close', () => callback()),
   forceClose: () => typedSend('app:force-close'),
   cancelClose: () => typedSend('app:cancel-close'),
 
@@ -382,10 +385,8 @@ contextBridge.exposeInMainWorld('lingua', {
     selectFile: () => typedInvoke('fs:select-file'),
     saveDialog: (defaultName: string, defaultDir?: string) =>
       typedInvoke('fs:save-dialog', defaultName, defaultDir),
-    reopenRoot: (absolutePath: string) =>
-      typedInvoke('fs:reopen-root', absolutePath),
-    reopenFile: (absolutePath: string) =>
-      typedInvoke('fs:reopen-file', absolutePath),
+    reopenRoot: (absolutePath: string) => typedInvoke('fs:reopen-root', absolutePath),
+    reopenFile: (absolutePath: string) => typedInvoke('fs:reopen-file', absolutePath),
     classifyBlockedPath: (absolutePath: string) =>
       typedInvoke('fs:classify-blocked-path', absolutePath),
     revokeRoot: (rootId: RootId) => typedInvoke('fs:revoke-root', rootId),
@@ -406,30 +407,14 @@ contextBridge.exposeInMainWorld('lingua', {
       query: string,
       replacement: string,
       options?: FsReplaceOptions
-    ) =>
-      typedInvoke(
-        'fs:replaceInFiles',
-        rootId,
-        relativePath,
-        query,
-        replacement,
-        options
-      ),
+    ) => typedInvoke('fs:replaceInFiles', rootId, relativePath, query, replacement, options),
     applyReplaceInFile: (
       rootId: RootId,
       relativePath: RelativePath,
       query: string,
       replacement: string,
       options?: FsReplaceOptions
-    ) =>
-      typedInvoke(
-        'fs:applyReplaceInFile',
-        rootId,
-        relativePath,
-        query,
-        replacement,
-        options
-      ),
+    ) => typedInvoke('fs:applyReplaceInFile', rootId, relativePath, query, replacement, options),
     stat: (rootId: RootId, relativePath: RelativePath) =>
       typedInvoke('fs:stat', rootId, relativePath),
     read: (rootId: RootId, relativePath: RelativePath) =>
@@ -438,7 +423,12 @@ contextBridge.exposeInMainWorld('lingua', {
       typedInvoke('fs:read-bytes', rootId, relativePath),
     write: (rootId: RootId, relativePath: RelativePath, content: string) =>
       typedInvoke('fs:write', rootId, relativePath, content),
-    writeDocument: (rootId: RootId, relativePath: RelativePath, content: string, expectedHash: string | null) => typedInvoke('fs:write-document', rootId, relativePath, content, expectedHash),
+    writeDocument: (
+      rootId: RootId,
+      relativePath: RelativePath,
+      content: string,
+      expectedHash: string | null
+    ) => typedInvoke('fs:write-document', rootId, relativePath, content, expectedHash),
     delete: (
       rootId: RootId,
       relativePath: RelativePath,
@@ -459,12 +449,9 @@ contextBridge.exposeInMainWorld('lingua', {
     // Project zip bundles. Export packs the root into
     // a `.zip` via a save dialog; import extracts renderer-supplied
     // bytes into a chosen folder after authoritative re-validation.
-    exportBundle: (
-      rootId: RootId,
-      opts?: { entryFile?: string; languageHint?: string }
-    ) => typedInvoke('fs:exportBundle', rootId, opts),
-    importBundle: (zipBytes: Uint8Array) =>
-      typedInvoke('fs:importBundle', zipBytes),
+    exportBundle: (rootId: RootId, opts?: { entryFile?: string; languageHint?: string }) =>
+      typedInvoke('fs:exportBundle', rootId, opts),
+    importBundle: (zipBytes: Uint8Array) => typedInvoke('fs:importBundle', zipBytes),
     watchStart: (rootId: RootId, relativePath?: RelativePath) =>
       typedInvoke('fs:watch-start', rootId, relativePath),
     watchStop: (watchId: WatchId) => typedInvoke('fs:watch-stop', watchId),
@@ -519,12 +506,9 @@ contextBridge.exposeInMainWorld('lingua', {
       typedInvoke('license:remove-device', deviceIdToRemove),
     // License-server flows started from Settings; main sends the request.
     startTrial: (input: TrialStartInput) => typedInvoke('license:start-trial', input),
-    startEducation: (input: EducationStartInput) =>
-      typedInvoke('license:start-education', input),
-    renewEducation: (input: EducationRenewInput) =>
-      typedInvoke('license:renew-education', input),
-    startRecovery: (input: LicenseRecoverInput) =>
-      typedInvoke('license:start-recovery', input),
+    startEducation: (input: EducationStartInput) => typedInvoke('license:start-education', input),
+    renewEducation: (input: EducationRenewInput) => typedInvoke('license:renew-education', input),
+    startRecovery: (input: LicenseRecoverInput) => typedInvoke('license:start-recovery', input),
   },
 
   desktopSmoke: {
@@ -562,13 +546,9 @@ contextBridge.exposeInMainWorld('lingua', {
   dependencies: {
     resolveJs: (specifiers: readonly string[], filePath?: string) =>
       typedInvoke('dependencies:js:resolve', specifiers, filePath),
-    installJs: (
-      runId: string,
-      specifiers: readonly string[],
-      filePath: string
-    ) => typedInvoke('dependencies:js:install', runId, specifiers, filePath),
-    cancelInstallJs: (runId: string) =>
-      typedInvoke('dependencies:js:install:cancel', runId),
+    installJs: (runId: string, specifiers: readonly string[], filePath: string) =>
+      typedInvoke('dependencies:js:install', runId, specifiers, filePath),
+    cancelInstallJs: (runId: string) => typedInvoke('dependencies:js:install:cancel', runId),
     onInstallLogJs: (handler: (event: DependencyInstallLogEvent) => void) =>
       typedOn('dependencies:js:install:log', handler),
     // Go / Rust / Ruby install (go get / cargo add / bundle add).
@@ -588,10 +568,8 @@ contextBridge.exposeInMainWorld('lingua', {
   // this implementation runs in Electron preload only.
   git: {
     detect: (folderPath?: string) => typedInvoke('git:detect', folderPath),
-    status: (repoRoot: string, filePath: string) =>
-      typedInvoke('git:status', repoRoot, filePath),
-    diff: (repoRoot: string, filePath: string) =>
-      typedInvoke('git:diff', repoRoot, filePath),
+    status: (repoRoot: string, filePath: string) => typedInvoke('git:status', repoRoot, filePath),
+    diff: (repoRoot: string, filePath: string) => typedInvoke('git:diff', repoRoot, filePath),
     changes: (repoRoot: string, folderPath: string) =>
       typedInvoke('git:changes', repoRoot, folderPath),
     // Reveal repo working tree in the OS file
@@ -604,15 +582,14 @@ contextBridge.exposeInMainWorld('lingua', {
     // renderer subscribes via `onHeadChanged`. Calling twice for the
     // same repoRoot is a no-op.
     watchHead: (repoRoot: string) => typedInvoke('git:watch-head', repoRoot),
-    unwatchHead: (repoRoot: string) =>
-      typedInvoke('git:unwatch-head', repoRoot),
+    unwatchHead: (repoRoot: string) => typedInvoke('git:unwatch-head', repoRoot),
     onHeadChanged: (handler: (payload: GitHeadChangePayload) => void) =>
       typedOn('git:on-head-changed', handler),
-    onHeadWatcherFailed: (
-      handler: (payload: GitHeadWatcherFailurePayload) => void
-    ) => typedOn('git:on-head-watcher-failed', handler),
-    onIndexChanged: (handler: (payload: import('../shared/gitTypes').GitIndexChangePayload) => void) =>
-      typedOn('git:on-index-changed', handler),
+    onHeadWatcherFailed: (handler: (payload: GitHeadWatcherFailurePayload) => void) =>
+      typedOn('git:on-head-watcher-failed', handler),
+    onIndexChanged: (
+      handler: (payload: import('../shared/gitTypes').GitIndexChangePayload) => void
+    ) => typedOn('git:on-index-changed', handler),
   },
   utilityPopout,
 });

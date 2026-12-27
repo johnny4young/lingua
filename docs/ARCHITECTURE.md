@@ -545,12 +545,24 @@ The local MCP endpoint is a desktop-only integration that starts only after a
 user approves read-only access for the currently opened project. Main binds an
 ephemeral port on `127.0.0.1`, requires a random session bearer token, validates
 Host and Origin before protocol dispatch, and caps request size and concurrency.
-Each tool resolves the branded root capability again and applies bounded text
+Base tools resolve the branded root capability again and apply bounded text
 listing, reading, or literal search; secret-like paths, symlinks, binary files,
-writes, process execution, and outbound network access are excluded.
+writes, host process execution, and outbound network access remain closed.
 
-Only the initiating renderer receives the token. The server is replaced on a
-new start and stops when the user requests it, its renderer disappears, the
+Two optional per-capability tools (`lingua_verify_capsule` and
+`lingua_run_sql_readonly`) are off by default and reset on Stop. When opted in
+before starting, main enforces a single-flight approval broker (`localMcpApproval.ts`)
+with a 55 s overall watchdog and one-shot in-app confirmation modal
+(`LocalMcpRuntimeHost` / `LocalMcpApprovalDialog`) for every call:
+`lingua_verify_capsule` pins exact pre-read source bytes and runs JS/TS/Python
+capsules only in isolated no-network renderer workers (`localMcpCapsuleVerify.ts`),
+and `lingua_run_sql_readonly` (`localMcpSql.ts`) runs bounded single-statement
+read-only SQL against saved connections on an isolated `#mcp` SQL host session
+or an unmounted Local DuckDB session without sending remote rows across renderer IPC.
+
+Only the initiating renderer receives the token and approval prompts. The server
+is replaced on a new start and stops—cancelling active approvals, SQL runs, and
+renderer sandboxes first—when the user requests it, its renderer disappears, the
 root capability is revoked, or the app quits. State and credentials remain
 session-only. The complete threat model and promotion rules live in
 [`LOCAL_MCP_SECURITY.md`](./LOCAL_MCP_SECURITY.md).

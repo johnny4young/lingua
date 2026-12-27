@@ -6,7 +6,33 @@ import { LocalMcpSection } from '../../../src/renderer/components/Settings/Local
 import { initI18n } from '../../../src/renderer/i18n';
 import { useProjectStore } from '../../../src/renderer/stores/projectStore';
 import { asRootId } from '../../../src/shared/fs/brandedIds';
-import type { LocalMcpState } from '../../../src/shared/localMcp';
+import {
+  DEFAULT_LOCAL_MCP_CAPABILITIES,
+  type LocalMcpCapabilities,
+  type LocalMcpState,
+} from '../../../src/shared/localMcp';
+
+function createLocalMcpBridgeMock(
+  startImpl: ReturnType<typeof vi.fn>,
+  stopImpl: ReturnType<typeof vi.fn>,
+  listeners: Set<(next: LocalMcpState) => void>
+) {
+  return {
+    getState: () => new Promise<LocalMcpState>(() => undefined),
+    start: startImpl,
+    stop: stopImpl,
+    onStateChanged: (handler: (next: LocalMcpState) => void) => {
+      listeners.add(handler);
+      return () => listeners.delete(handler);
+    },
+    respondApproval: vi.fn(async () => ({ ok: true })),
+    onApprovalRequest: () => () => undefined,
+    onApprovalCancelled: () => () => undefined,
+    onCapsuleVerifyRequest: () => () => undefined,
+    onCapsuleVerifyCancel: () => () => undefined,
+    respondCapsuleVerify: vi.fn(async () => ({ ok: true })),
+  };
+}
 
 describe('LocalMcpSection', () => {
   beforeEach(async () => {
@@ -24,49 +50,87 @@ describe('LocalMcpSection', () => {
     });
   });
 
-  it('requires consent, starts the scoped server, and stops it', async () => {
+  it('requires consent, keeps opt-in tools off by default, starts with selected capabilities, and resets on stop', async () => {
     const user = userEvent.setup();
     let state: LocalMcpState = { status: 'stopped' };
     const listeners = new Set<(next: LocalMcpState) => void>();
-    const start = vi.fn(async () => {
-      state = {
-        status: 'running',
-        endpoint: 'http://127.0.0.1:41234/mcp',
-        accessToken: 'session-token',
-        projectName: 'demo-project',
-        startedAt: '2026-08-01T12:00:00.000Z',
-        requestCount: 0,
-        toolCallCount: 0,
-        tools: ['lingua_project_info'],
-      };
-      return { ok: true, state } as const;
-    });
+    const start = vi.fn(
+      async (_rootId: unknown, _ack: unknown, capabilities?: Partial<LocalMcpCapabilities>) => {
+        const resolved: LocalMcpCapabilities = {
+          verifyCapsule: capabilities?.verifyCapsule === true,
+          runSqlReadonly: capabilities?.runSqlReadonly === true,
+        };
+        state = {
+          status: 'running',
+          endpoint: 'http://127.0.0.1:41234/mcp',
+          accessToken: 'session-token',
+          projectName: 'demo-project',
+          startedAt: '2026-08-01T12:00:00.000Z',
+          requestCount: 0,
+          toolCallCount: 0,
+          capabilities: resolved,
+          tools: [
+            'lingua_project_info',
+            ...(resolved.verifyCapsule ? (['lingua_verify_capsule'] as const) : []),
+            ...(resolved.runSqlReadonly ? (['lingua_run_sql_readonly'] as const) : []),
+          ],
+        };
+        return { ok: true, state } as const;
+      }
+    );
     const stop = vi.fn(async () => ({ status: 'stopped', reason: 'user' }) as const);
     window.lingua = {
       ...(window.lingua ?? {}),
-      localMcp: {
-        getState: () => new Promise<LocalMcpState>(() => undefined),
-        start,
-        stop,
-        onStateChanged: handler => {
-          listeners.add(handler);
-          return () => listeners.delete(handler);
-        },
-      },
+      localMcp: createLocalMcpBridgeMock(start, stop, listeners),
     } as LinguaAPI;
 
     render(<LocalMcpSection />);
     const startButton = screen.getByRole('button', { name: 'Start server' });
+    const consentCheckbox = screen.getByTestId('local-mcp-consent-readonly') as HTMLInputElement;
+    const verifyCheckbox = screen.getByTestId('local-mcp-optin-verify-capsule') as HTMLInputElement;
+    const sqlCheckbox = screen.getByTestId('local-mcp-optin-run-sql') as HTMLInputElement;
+
     expect(startButton.hasAttribute('disabled')).toBe(true);
-    await user.click(screen.getByRole('checkbox'));
+    expect(verifyCheckbox.checked).toBe(false);
+    expect(sqlCheckbox.checked).toBe(false);
+    expect(verifyCheckbox.disabled).toBe(true);
+    expect(sqlCheckbox.disabled).toBe(true);
+
+    await user.click(consentCheckbox);
     expect(startButton.hasAttribute('disabled')).toBe(false);
+    expect(verifyCheckbox.disabled).toBe(false);
+    expect(sqlCheckbox.disabled).toBe(false);
+
+    await user.click(verifyCheckbox);
     await user.click(startButton);
 
     await screen.findByText('Connection ready');
     expect(screen.getByText('http://127.0.0.1:41234/mcp')).toBeTruthy();
-    expect(start).toHaveBeenCalledWith(asRootId('root'), { readOnlySourceAccess: true });
+    expect(start).toHaveBeenCalledWith(
+      asRootId('root'),
+      { readOnlySourceAccess: true },
+      { verifyCapsule: true, runSqlReadonly: false }
+    );
+    expect(screen.getByTestId('local-mcp-active-capabilities').textContent).toContain(
+      'Verify capsule'
+    );
+    expect(screen.getByTestId('local-mcp-active-capabilities').textContent).not.toContain(
+      'Read-only SQL'
+    );
 
     await user.click(screen.getByRole('button', { name: 'Stop server' }));
     await waitFor(() => expect(stop).toHaveBeenCalledOnce());
+
+    const verifyAfterStop = screen.getByTestId(
+      'local-mcp-optin-verify-capsule'
+    ) as HTMLInputElement;
+    const sqlAfterStop = screen.getByTestId('local-mcp-optin-run-sql') as HTMLInputElement;
+    expect(verifyAfterStop.checked).toBe(false);
+    expect(sqlAfterStop.checked).toBe(false);
+    expect(verifyAfterStop.disabled).toBe(true);
+    expect(DEFAULT_LOCAL_MCP_CAPABILITIES).toEqual({
+      verifyCapsule: false,
+      runSqlReadonly: false,
+    });
   });
 });

@@ -11,10 +11,7 @@ import { isSea } from 'node:sea';
 import { sourceRequiresModuleInput } from '../../shared/nodeSourceMode';
 import { rustEditionFromProbe } from '../../shared/rustEdition';
 import { cmdShimVerbatimArgs, isCmdShimSafeArgument } from '../../shared/windowsCmdShim';
-import {
-  pythonCommandCandidates,
-  resolvePythonInterpreter,
-} from '../../shared/python/interpreter';
+import { pythonCommandCandidates, resolvePythonInterpreter } from '../../shared/python/interpreter';
 import type { CliExecutionPlan, CliExecutionStep } from './execution';
 
 export type ExecutionTargetReason =
@@ -99,14 +96,14 @@ export async function resolveCapsuleSource(
         { displayTarget, runtime: 'python', cwd, command: await findPython(cwd, env) },
         input.source,
         programArgs,
-        { inline: source => ['-c', source], filename: 'main.py' }
+        { inline: (source) => ['-c', source], filename: 'main.py' }
       );
     case 'ruby':
       return planScriptSource(
         { displayTarget, runtime: 'ruby', cwd, command: commandName('ruby') },
         input.source,
         programArgs,
-        { inline: source => ['-e', source, '--'], filename: 'main.rb' }
+        { inline: (source) => ['-e', source, '--'], filename: 'main.rb' }
       );
     case 'lua':
       // `lua -e src arg` would load `arg` as a script, so argv needs a staged file.
@@ -114,7 +111,10 @@ export async function resolveCapsuleSource(
         { displayTarget, runtime: 'lua', cwd, command: commandName('lua') },
         input.source,
         programArgs,
-        { inline: programArgs.length === 0 ? source => ['-e', source] : null, filename: 'main.lua' }
+        {
+          inline: programArgs.length === 0 ? (source) => ['-e', source] : null,
+          filename: 'main.lua',
+        }
       );
     case 'go':
       return stageCompiledSource(displayTarget, 'go', 'main.go', input.source, programArgs, env);
@@ -209,16 +209,8 @@ const PROJECT_ENTRY_CANDIDATES = [
   'src/index.ts',
 ] as const;
 
-/** File extensions the CLI plans by language. */
-export const CLI_SOURCE_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
-  javascript: ['.js', '.mjs', '.cjs'],
-  typescript: ['.ts', '.mts', '.cts'],
-  python: ['.py'],
-  go: ['.go'],
-  rust: ['.rs'],
-  ruby: ['.rb'],
-  lua: ['.lua'],
-};
+import { CLI_SOURCE_EXTENSIONS } from '../../shared/sourceExtensions';
+export { CLI_SOURCE_EXTENSIONS };
 
 async function planFile(
   absolute: string,
@@ -228,7 +220,7 @@ async function planFile(
 ): Promise<CliExecutionPlan> {
   const cwd = path.dirname(absolute);
   const extension = path.extname(absolute).toLowerCase();
-  const language = Object.keys(CLI_SOURCE_EXTENSIONS).find(key =>
+  const language = Object.keys(CLI_SOURCE_EXTENSIONS).find((key) =>
     CLI_SOURCE_EXTENSIONS[key]!.includes(extension)
   );
   switch (language) {
@@ -354,7 +346,7 @@ async function resolveRustCompiler(
     windowsExtensions: ['.exe', '.com'],
   });
   const version = rustc
-    ? await new Promise<string | undefined>(resolve => {
+    ? await new Promise<string | undefined>((resolve) => {
         try {
           execFile(
             rustc,
@@ -488,7 +480,7 @@ function planJavaScriptCapsule(
       source,
       programArgs,
       {
-        inline: inlineSource => [...flags, ...inputType, '-e', inlineSource, '--'],
+        inline: (inlineSource) => [...flags, ...inputType, '-e', inlineSource, '--'],
         filename: `entry${extension}`,
         stagedArgs: (entry, root) => [
           ...flags,
@@ -529,7 +521,7 @@ async function findPython(
 ): Promise<string> {
   const resolved = await resolvePythonInterpreter(
     { startDirectory, platform, env, walkUp: true, respectPythonEnv: true },
-    async candidate => {
+    async (candidate) => {
       if (candidate.source === 'path') {
         return (await executableIsOnPath(candidate.command, platform, env))
           ? commandName(candidate.command)
@@ -573,10 +565,10 @@ export async function findExecutableOnPath(
   const delimiter = windows ? ';' : ':';
   const extensions = windows
     ? (options?.windowsExtensions ??
-        (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
-          .split(';')
-          .filter(Boolean)
-          .map(extension => extension.toLowerCase()))
+      (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
+        .split(';')
+        .filter(Boolean)
+        .map((extension) => extension.toLowerCase()))
     : [''];
   const hasExtension = pathApi.extname(executable).length > 0;
   const check =
@@ -588,7 +580,7 @@ export async function findExecutableOnPath(
     if (options?.absoluteOnly && !pathApi.isAbsolute(entry)) continue;
     const base = pathApi.join(entry, executable);
     const candidates =
-      windows && !hasExtension ? extensions.map(extension => base + extension) : [base];
+      windows && !hasExtension ? extensions.map((extension) => base + extension) : [base];
     for (const candidate of candidates) {
       if (await check(candidate)) return candidate;
     }

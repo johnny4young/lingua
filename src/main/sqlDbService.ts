@@ -12,7 +12,15 @@ import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import type { LicenseTier } from '../shared/license';
 import { dbConnectionCeilingForTier } from '../shared/entitlements';
-import { connectionSecretId, httpEndpoint, isFileSqlEngine, sameSshTarget, type SqlConnectionDraft, type SqlConnectionSsh, type SqlConnectionV1 } from '../shared/sqlConnections';
+import {
+  connectionSecretId,
+  httpEndpoint,
+  isFileSqlEngine,
+  sameSshTarget,
+  type SqlConnectionDraft,
+  type SqlConnectionSsh,
+  type SqlConnectionV1,
+} from '../shared/sqlConnections';
 import {
   closedSqlResult,
   failedRun,
@@ -36,12 +44,30 @@ import { editGuard, runGuard } from '../shared/sqlRunGuard';
 import { MAX_RESULT_PREVIEW_BYTES, MAX_RESULT_ROWS } from '../shared/sqlWorkspace';
 import type { SecretStore } from './secretStore';
 import type { ConnectionCatalog } from './sqlConnectionCatalog';
-import { isHostError, type ArgsOf, type CallOperation, type CallOptions, type Host } from '@electron-stagewright/host-supervisor';
+import {
+  isHostError,
+  type ArgsOf,
+  type CallOperation,
+  type CallOptions,
+  type Host,
+} from '@electron-stagewright/host-supervisor';
 import { settle, SqlHostError } from './sqlHostClient';
-import { QUERY_CANCELLED_MESSAGE, type HostError, type HostSessionConfig, type HostSshConfig, type SqlHostOps } from './sqlHost/protocol';
+import {
+  QUERY_CANCELLED_MESSAGE,
+  type HostError,
+  type HostSessionConfig,
+  type HostSshConfig,
+  type SqlHostOps,
+} from './sqlHost/protocol';
 import { SshGuardError, type SshInfo, type SshTargets } from './sqlSsh/sshTargets';
 import { exportText } from './sqlImport/linguaExport';
-import { ROW_EDIT_BUDGET_MS, rowEditProblem, rowEditStatements, rowEditTableFrom, type RowEditChanges } from '../shared/sqlRowEdits';
+import {
+  ROW_EDIT_BUDGET_MS,
+  rowEditProblem,
+  rowEditStatements,
+  rowEditTableFrom,
+  type RowEditChanges,
+} from '../shared/sqlRowEdits';
 import { isPrivateAddress, type LookupImpl } from '../node/networkTargetPolicy';
 
 export interface SqlDbServiceDeps {
@@ -60,7 +86,6 @@ export interface SqlDbServiceDeps {
 /** The SSH password or key passphrase, next to the database password. */
 const sshSecretId = (connectionId: string) => `${connectionSecretId(connectionId)}.ssh`;
 
-
 /** Failures main detects before the host runs anything. */
 class GuardError extends Error {
   constructor(
@@ -72,7 +97,8 @@ class GuardError extends Error {
   }
 }
 
-const defaultLookup: LookupImpl = async (hostname) => dns.lookup(hostname, { all: true, verbatim: true });
+const defaultLookup: LookupImpl = async (hostname) =>
+  dns.lookup(hostname, { all: true, verbatim: true });
 
 const MAX_ADHOC = 20;
 
@@ -92,7 +118,8 @@ interface OpenRun {
  * How long a cancelled statement may take to stop before the host restarts. SQLite blocks the host
  * until a restart; a server keeps it responsive, and a restart would not stop its rollback.
  */
-const cancelGraceMs = (engine: SqlConnectionV1['engine']) => (engine === 'sqlite' ? 3_000 : engine === 'duckdb' ? 5_000 : 30_000);
+const cancelGraceMs = (engine: SqlConnectionV1['engine']) =>
+  engine === 'sqlite' ? 3_000 : engine === 'duckdb' ? 5_000 : 30_000;
 /** How long a cancel or timeout waits for the host before it answers; the host keeps its own grace. */
 const CANCEL_ANSWER_MS = 3_000;
 
@@ -101,7 +128,14 @@ function answerOrRelease<T>(call: Promise<T>, signal: AbortSignal, graceMs: numb
   if (graceMs <= CANCEL_ANSWER_MS) return call;
   return new Promise<T>((resolve, reject) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const release = () => (timer = setTimeout(() => reject(new SqlHostError<HostError>({ message: QUERY_CANCELLED_MESSAGE, cancelled: true })), CANCEL_ANSWER_MS));
+    const release = () =>
+      (timer = setTimeout(
+        () =>
+          reject(
+            new SqlHostError<HostError>({ message: QUERY_CANCELLED_MESSAGE, cancelled: true })
+          ),
+        CANCEL_ANSWER_MS
+      ));
     signal.addEventListener('abort', release, { once: true });
     call.then(resolve, reject).finally(() => {
       clearTimeout(timer);
@@ -144,18 +178,29 @@ function sameTarget(a: SqlConnectionDraft, b: SqlConnectionDraft): boolean {
 export function createSqlDbService(deps: SqlDbServiceDeps) {
   const lookup = deps.lookup ?? defaultLookup;
   /** One host operation; `timeoutMs` fails the call without stopping the host. */
-  const ask = <K extends CallOperation<SqlHostOps>>(op: K, args: ArgsOf<SqlHostOps[K]>, options?: CallOptions): ReturnType<SqlHostOps[K]> =>
+  const ask = <K extends CallOperation<SqlHostOps>>(
+    op: K,
+    args: ArgsOf<SqlHostOps[K]>,
+    options?: CallOptions
+  ): ReturnType<SqlHostOps[K]> =>
     settle(
       (deps.host.call(op, args, options) as Promise<unknown>).catch((error: unknown) => {
         // Cancelled before the call reached the host.
-        if (isHostError(error, 'HOST_CALL_ABORTED')) throw new SqlHostError<HostError>({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
+        if (isHostError(error, 'HOST_CALL_ABORTED'))
+          throw new SqlHostError<HostError>({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
         // A host busy in a SQLite statement cannot even read the cancel.
-        if (isHostError(error, 'HOST_ABORT_UNSETTLED')) throw new SqlHostError<HostError>({ message: 'The query was cancelled, but the SQL host did not stop it.', cancelled: true, restart: true });
+        if (isHostError(error, 'HOST_ABORT_UNSETTLED'))
+          throw new SqlHostError<HostError>({
+            message: 'The query was cancelled, but the SQL host did not stop it.',
+            cancelled: true,
+            restart: true,
+          });
         throw error;
       })
     ).catch((error: unknown) => {
       // An engine that cannot stop a statement gets a new host; its sessions reconnect on the next run.
-      if (error instanceof SqlHostError && (error.detail as HostError).restart) void deps.host.kill();
+      if (error instanceof SqlHostError && (error.detail as HostError).restart)
+        void deps.host.kill();
       throw error;
     }) as ReturnType<SqlHostOps[K]>;
   /** Passwords asked at connect time (kept for the session, or until a keychain connection signs in), and those of URL connections nobody saved. */
@@ -193,20 +238,34 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
       (entry.passwordMode === 'keychain' && (await hasStoredSecret(connectionSecretId(entry.id))));
     const mode = entry.ssh?.secretMode;
     const hasSshSecret =
-      sshSessionSecrets.has(entry.id) || (mode === 'keychain' && (await hasStoredSecret(sshSecretId(entry.id))));
+      sshSessionSecrets.has(entry.id) ||
+      (mode === 'keychain' && (await hasStoredSecret(sshSecretId(entry.id))));
     return { ...entry, hasPassword, ...(entry.ssh && mode !== 'none' ? { hasSshSecret } : {}) };
   }
 
   function pathProblem(draft: SqlConnectionDraft): boolean {
     const files = [draft.path, draft.ssl?.caPath, draft.ssl?.certPath, draft.ssl?.keyPath];
-    return files.some((file) => file !== undefined && (deps.blockedPath(file) !== null || deps.blockedPath(realFile(file)) !== null));
+    return files.some(
+      (file) =>
+        file !== undefined &&
+        (deps.blockedPath(file) !== null || deps.blockedPath(realFile(file)) !== null)
+    );
   }
 
   async function password(entry: SqlConnectionV1, explicit?: string): Promise<string | undefined> {
     if (explicit !== undefined) return explicit;
     if (entry.passwordMode === 'none') return undefined;
-    const kept = sessionPasswords.get(entry.id) ?? (entry.passwordMode === 'keychain' ? await deps.secrets.get(connectionSecretId(entry.id)) : null);
-    if (kept === null || kept === undefined) throw new GuardError('connection-failed', 'password-needed', 'This connection needs its password.');
+    const kept =
+      sessionPasswords.get(entry.id) ??
+      (entry.passwordMode === 'keychain'
+        ? await deps.secrets.get(connectionSecretId(entry.id))
+        : null);
+    if (kept === null || kept === undefined)
+      throw new GuardError(
+        'connection-failed',
+        'password-needed',
+        'This connection needs its password.'
+      );
     return kept;
   }
 
@@ -214,13 +273,22 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
     const mode = entry.ssh?.secretMode;
     if (!mode || mode === 'none') return undefined;
     if (explicit !== undefined) return explicit;
-    const kept = sshSessionSecrets.get(entry.id) ?? (mode === 'keychain' ? await deps.secrets.get(sshSecretId(entry.id)) : null);
-    if (kept === null || kept === undefined) throw new GuardError('connection-failed', 'ssh-password-needed', 'The SSH sign-in needs its password or key passphrase.');
+    const kept =
+      sshSessionSecrets.get(entry.id) ??
+      (mode === 'keychain' ? await deps.secrets.get(sshSecretId(entry.id)) : null);
+    if (kept === null || kept === undefined)
+      throw new GuardError(
+        'connection-failed',
+        'ssh-password-needed',
+        'The SSH sign-in needs its password or key passphrase.'
+      );
     return kept;
   }
 
   /** The host this machine connects to first: the first SSH hop, an HTTP engine's API host, or the database itself. */
-  const firstHost = (entry: SqlConnectionV1 | SqlConnectionDraft): { host: string; port: number } | null => {
+  const firstHost = (
+    entry: SqlConnectionV1 | SqlConnectionDraft
+  ): { host: string; port: number } | null => {
     const endpoint = httpEndpoint(entry);
     if (endpoint) return { host: endpoint.host, port: endpoint.port };
     if (isFileSqlEngine(entry.engine) || !entry.host) return null;
@@ -229,7 +297,9 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
   };
 
   /** Resolves the first host once and pins the address this machine connects to. */
-  async function resolve(entry: SqlConnectionV1 | SqlConnectionDraft): Promise<{ address: string; ms: number; isPrivate: boolean } | null> {
+  async function resolve(
+    entry: SqlConnectionV1 | SqlConnectionDraft
+  ): Promise<{ address: string; ms: number; isPrivate: boolean } | null> {
     const target = firstHost(entry);
     if (!target) return null;
     const start = performance.now();
@@ -237,23 +307,41 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
     try {
       addresses = await lookup(target.host);
     } catch (err) {
-      throw new GuardError('connection-failed', 'dns', `Could not resolve ${target.host}: ${err instanceof Error ? err.message : String(err)}`);
+      throw new GuardError(
+        'connection-failed',
+        'dns',
+        `Could not resolve ${target.host}: ${err instanceof Error ? err.message : String(err)}`
+      );
     }
     const first = addresses[0];
     if (!first) throw new GuardError('connection-failed', 'dns', `${target.host} has no address.`);
     const isPrivate = isPrivateAddress(first.address);
     if (isPrivate && entry.allowPrivateHost === false) {
-      throw new GuardError('blocked-target', 'blocked-host', `${target.host} is a private or local address, which this connection does not allow.`);
+      throw new GuardError(
+        'blocked-target',
+        'blocked-host',
+        `${target.host} is a private or local address, which this connection does not allow.`
+      );
     }
     return { address: first.address, ms: Math.round(performance.now() - start), isPrivate };
   }
 
-  async function tunnelFor(entry: SqlConnectionV1, firstAddress: string, explicitSsh?: string): Promise<HostSshConfig> {
-    if (!deps.ssh) throw new GuardError('connection-failed', 'ssh-unreachable', 'SSH tunnels are not available.');
+  async function tunnelFor(
+    entry: SqlConnectionV1,
+    firstAddress: string,
+    explicitSsh?: string
+  ): Promise<HostSshConfig> {
+    if (!deps.ssh)
+      throw new GuardError(
+        'connection-failed',
+        'ssh-unreachable',
+        'SSH tunnels are not available.'
+      );
     try {
       return await deps.ssh.configFor(entry, firstAddress, await sshSecret(entry, explicitSsh));
     } catch (err) {
-      if (err instanceof SshGuardError) throw new GuardError('connection-failed', err.fix, err.message);
+      if (err instanceof SshGuardError)
+        throw new GuardError('connection-failed', err.fix, err.message);
       throw err;
     }
   }
@@ -263,15 +351,21 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
     explicitPassword?: string,
     explicitSsh?: string
   ): Promise<{ config: HostSessionConfig; resolved: Awaited<ReturnType<typeof resolve>> }> {
-    if (pathProblem(entry)) throw new GuardError('blocked-target', 'blocked-path', 'This file is in a protected folder.');
+    if (pathProblem(entry))
+      throw new GuardError('blocked-target', 'blocked-path', 'This file is in a protected folder.');
     const resolved = await resolve(entry);
     const endpoint = httpEndpoint(entry);
     // A token over plain HTTP stays on this machine or the local network.
     if (endpoint && !endpoint.tls && resolved && !resolved.isPrivate) {
-      throw new GuardError('blocked-target', 'blocked-host', `${endpoint.host} is a public address, and a libSQL token goes over plain HTTP only to a private or local server. Turn TLS on.`);
+      throw new GuardError(
+        'blocked-target',
+        'blocked-host',
+        `${endpoint.host} is a public address, and a libSQL token goes over plain HTTP only to a private or local server. Turn TLS on.`
+      );
     }
     const secret = await password(entry, explicitPassword);
-    const ssh = entry.ssh && !endpoint ? await tunnelFor(entry, resolved!.address, explicitSsh) : undefined;
+    const ssh =
+      entry.ssh && !endpoint ? await tunnelFor(entry, resolved!.address, explicitSsh) : undefined;
     const config: HostSessionConfig = {
       connectionId: entry.id,
       engine: entry.engine,
@@ -289,16 +383,16 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
             ...(entry.d1 ? { d1: entry.d1 } : {}),
           }
         : isFileSqlEngine(entry.engine)
-        ? { path: realFile(entry.path!) }
-        : {
-            // Through a tunnel, the bastion resolves the database host.
-            ...(ssh ? { ssh } : { address: resolved!.address }),
-            servername: entry.host!,
-            ...(entry.port !== undefined ? { port: entry.port } : {}),
-            ...(entry.database ? { database: entry.database } : {}),
-            ...(entry.user ? { user: entry.user } : {}),
-            ...(entry.ssl ? { ssl: entry.ssl } : {}),
-          }),
+          ? { path: realFile(entry.path!) }
+          : {
+              // Through a tunnel, the bastion resolves the database host.
+              ...(ssh ? { ssh } : { address: resolved!.address }),
+              servername: entry.host!,
+              ...(entry.port !== undefined ? { port: entry.port } : {}),
+              ...(entry.database ? { database: entry.database } : {}),
+              ...(entry.user ? { user: entry.user } : {}),
+              ...(entry.ssl ? { ssl: entry.ssl } : {}),
+            }),
       ...(secret !== undefined ? { password: secret } : {}),
     };
     return { config, resolved };
@@ -308,12 +402,17 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
   async function keyRefused(draft: SqlConnectionDraft): Promise<boolean> {
     if (!draft.ssh?.keyPath) return false;
     if (!deps.ssh) return true;
-    const saved = (await deps.catalog.list()).flatMap((entry) => (entry.ssh?.keyPath ? [entry.ssh.keyPath] : []));
+    const saved = (await deps.catalog.list()).flatMap((entry) =>
+      entry.ssh?.keyPath ? [entry.ssh.keyPath] : []
+    );
     return !deps.ssh.keyAllowed(draft.ssh, saved);
   }
 
   /** Keeps a host key to trust once, and drops an asked SSH secret the bastion refused. */
-  function sshFailure(entry: SqlConnectionV1, detail: HostError): SqlDbRunResult['fix'] | undefined {
+  function sshFailure(
+    entry: SqlConnectionV1,
+    detail: HostError
+  ): SqlDbRunResult['fix'] | undefined {
     deps.ssh?.remember(detail);
     if (detail.fix === 'ssh-auth' || detail.fix === 'ssh-key') {
       if (entry.ssh?.secretMode === 'session' || keepOnSuccess.delete(sshSecretId(entry.id))) {
@@ -326,7 +425,11 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
 
   /** A refused password asked this session is forgotten, so the next run asks again. */
   function passwordRefused(entry: SqlConnectionV1, detail: HostError): boolean {
-    if (detail.fix !== 'auth' || !(entry.passwordMode === 'session' || keepOnSuccess.delete(connectionSecretId(entry.id)))) return false;
+    if (
+      detail.fix !== 'auth' ||
+      !(entry.passwordMode === 'session' || keepOnSuccess.delete(connectionSecretId(entry.id)))
+    )
+      return false;
     sessionPasswords.delete(entry.id);
     return true;
   }
@@ -399,7 +502,10 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
     return (await deps.secrets.set(id, value)).ok;
   }
 
-  async function keepSshSecret(entry: SqlConnectionV1, value: string | undefined): Promise<boolean> {
+  async function keepSshSecret(
+    entry: SqlConnectionV1,
+    value: string | undefined
+  ): Promise<boolean> {
     const id = sshSecretId(entry.id);
     if (value !== undefined || entry.ssh?.secretMode !== 'keychain') keepOnSuccess.delete(id);
     const mode = entry.ssh?.secretMode ?? 'none';
@@ -421,7 +527,12 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
     return (await deps.secrets.set(id, value)).ok;
   }
 
-  async function saveNow(draft: SqlConnectionDraft, id: string | undefined, secret: string | undefined, sshSecretValue?: string): Promise<SqlDbSaveResult> {
+  async function saveNow(
+    draft: SqlConnectionDraft,
+    id: string | undefined,
+    secret: string | undefined,
+    sshSecretValue?: string
+  ): Promise<SqlDbSaveResult> {
     if (pathProblem(draft) || (await keyRefused(draft))) return { ok: false, reason: 'invalid' };
     const before = id === undefined ? null : await deps.catalog.get(id);
     if (id !== undefined && !before) return { ok: false, reason: 'not-found' };
@@ -435,11 +546,16 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
       await deps.secrets.delete(sshSecretId(before.id));
     }
     const ceiling = dbConnectionCeilingForTier(await deps.tier());
-    const saved = await deps.catalog.save(draft, id, Number.isFinite(ceiling) ? ceiling : undefined);
+    const saved = await deps.catalog.save(
+      draft,
+      id,
+      Number.isFinite(ceiling) ? ceiling : undefined
+    );
     if (saved === 'quota') return { ok: false, reason: 'quota' };
     if (!saved) return { ok: false, reason: 'not-found' };
     await ask('disconnect', [saved.id]).catch(() => undefined);
-    if (!(await keepPassword(saved, secret)) || !(await keepSshSecret(saved, sshSecretValue))) return { ok: false, reason: 'secret-failed' };
+    if (!(await keepPassword(saved, secret)) || !(await keepSshSecret(saved, sshSecretValue)))
+      return { ok: false, reason: 'secret-failed' };
     return { ok: true, connection: await view(saved) };
   }
 
@@ -451,15 +567,23 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
     keepOnSuccess.delete(sshSecretId(id));
     await deps.secrets.delete(connectionSecretId(id));
     await deps.secrets.delete(sshSecretId(id));
-    if (deps.host.state === 'running' || deps.host.state === 'starting') await ask('disconnect', [id]).catch(() => undefined);
+    if (deps.host.state === 'running' || deps.host.state === 'starting')
+      await ask('disconnect', [id]).catch(() => undefined);
     return { ok: await deps.catalog.remove(id) };
   }
 
   const service = {
     catalog: catalogView,
 
-    save(draft: SqlConnectionDraft, id: string | undefined, secret: string | undefined, sshSecretValue?: string): Promise<SqlDbSaveResult> {
-      return id === undefined ? saveNow(draft, id, secret, sshSecretValue) : withSecrets(id, () => saveNow(draft, id, secret, sshSecretValue));
+    save(
+      draft: SqlConnectionDraft,
+      id: string | undefined,
+      secret: string | undefined,
+      sshSecretValue?: string
+    ): Promise<SqlDbSaveResult> {
+      return id === undefined
+        ? saveNow(draft, id, secret, sshSecretValue)
+        : withSecrets(id, () => saveNow(draft, id, secret, sshSecretValue));
     },
 
     remove(id: string): Promise<{ ok: boolean }> {
@@ -467,7 +591,11 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
     },
 
     /** A connection for this session only, at any quota; its password stays in memory. */
-    async openAdhoc(draft: SqlConnectionDraft, secret: string | undefined, sshSecretValue?: string): Promise<SqlDbSaveResult> {
+    async openAdhoc(
+      draft: SqlConnectionDraft,
+      secret: string | undefined,
+      sshSecretValue?: string
+    ): Promise<SqlDbSaveResult> {
       if (pathProblem(draft) || (await keyRefused(draft))) return { ok: false, reason: 'invalid' };
       if (adhoc.size >= MAX_ADHOC) return { ok: false, reason: 'quota' };
       const stamp = new Date().toISOString();
@@ -476,18 +604,31 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
         id: `adhoc_${randomUUID().replaceAll('-', '')}`,
         ...draft,
         passwordMode: draft.passwordMode === 'none' ? 'none' : 'session',
-        ...(draft.ssh ? { ssh: { ...draft.ssh, secretMode: draft.ssh.secretMode === 'none' ? 'none' : 'session' } } : {}),
+        ...(draft.ssh
+          ? {
+              ssh: {
+                ...draft.ssh,
+                secretMode: draft.ssh.secretMode === 'none' ? 'none' : 'session',
+              },
+            }
+          : {}),
         createdAt: stamp,
         updatedAt: stamp,
       };
       adhoc.set(entry.id, entry);
-      if (secret !== undefined && entry.passwordMode === 'session') sessionPasswords.set(entry.id, secret);
-      if (sshSecretValue !== undefined && entry.ssh?.secretMode === 'session') sshSessionSecrets.set(entry.id, sshSecretValue);
+      if (secret !== undefined && entry.passwordMode === 'session')
+        sessionPasswords.set(entry.id, secret);
+      if (sshSecretValue !== undefined && entry.ssh?.secretMode === 'session')
+        sshSessionSecrets.set(entry.id, sshSecretValue);
       return { ok: true, connection: await view(entry) };
     },
 
     /** A password asked at connect time: kept for the session, or in the keychain once it signs in for a keychain connection. */
-    async sessionPassword(id: string, secret: string, kind: SqlDbSecretKind = 'database'): Promise<{ ok: boolean }> {
+    async sessionPassword(
+      id: string,
+      secret: string,
+      kind: SqlDbSecretKind = 'database'
+    ): Promise<{ ok: boolean }> {
       const entry = await connection(id);
       if (!entry || (kind === 'ssh' && !entry.ssh)) return { ok: false };
       (kind === 'ssh' ? sshSessionSecrets : sessionPasswords).set(id, secret);
@@ -521,7 +662,9 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
 
     /** What ~/.ssh/config says about an alias and whether an agent answers; never a file's content. */
     sshInfo(alias: string): Promise<SshInfo> {
-      return deps.ssh ? deps.ssh.info(alias) : Promise.resolve({ config: null, agent: { available: false } });
+      return deps.ssh
+        ? deps.ssh.info(alias)
+        : Promise.resolve({ config: null, agent: { available: false } });
     },
 
     async test(target: SqlDbTarget): Promise<SqlDbTestResult> {
@@ -536,20 +679,42 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
       const entry: SqlConnectionV1 | null =
         'connectionId' in target
           ? await connection(target.connectionId)
-          : { version: 1, id: `test_${randomUUID().replaceAll('-', '')}`, ...target.draft, createdAt: '', updatedAt: '' };
+          : {
+              version: 1,
+              id: `test_${randomUUID().replaceAll('-', '')}`,
+              ...target.draft,
+              createdAt: '',
+              updatedAt: '',
+            };
       if (!entry) {
-        steps.push({ id: 'server', status: 'failed', detail: 'Unknown connection.', fix: 'unknown' });
+        steps.push({
+          id: 'server',
+          status: 'failed',
+          detail: 'Unknown connection.',
+          fix: 'unknown',
+        });
         return done(false);
       }
       if ('draft' in target && (await keyRefused(target.draft))) {
-        steps.push({ id: 'ssh', status: 'failed', detail: 'Choose the key file again with Choose key.', fix: 'ssh-key' });
+        steps.push({
+          id: 'ssh',
+          status: 'failed',
+          detail: 'Choose the key file again with Choose key.',
+          fix: 'ssh-key',
+        });
         return done(false);
       }
       let built: Awaited<ReturnType<typeof configFor>>;
       try {
-        built = 'draft' in target ? await configFor(entry, target.password, target.sshPassword) : await configFor(entry);
+        built =
+          'draft' in target
+            ? await configFor(entry, target.password, target.sshPassword)
+            : await configFor(entry);
       } catch (err) {
-        const guard = err instanceof GuardError ? err : new GuardError('connection-failed', 'unknown', String(err));
+        const guard =
+          err instanceof GuardError
+            ? err
+            : new GuardError('connection-failed', 'unknown', String(err));
         const id =
           guard.fix === 'dns'
             ? 'resolve'
@@ -562,24 +727,50 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
                 : guard.fix?.startsWith('ssh-')
                   ? 'ssh'
                   : 'auth';
-        steps.push({ id, status: 'failed', detail: guard.message, ...(guard.fix ? { fix: guard.fix } : {}) });
+        steps.push({
+          id,
+          status: 'failed',
+          detail: guard.message,
+          ...(guard.fix ? { fix: guard.fix } : {}),
+        });
         return done(false);
       }
       const { config, resolved } = built;
       const first = firstHost(entry);
       if (resolved) {
-        steps.push({ id: 'resolve', status: 'ok', ms: resolved.ms, detail: `${first!.host} → ${resolved.address}` });
-        steps.push({ id: 'policy', status: 'ok', ms: 0, detail: resolved.isPrivate ? 'private' : 'public' });
+        steps.push({
+          id: 'resolve',
+          status: 'ok',
+          ms: resolved.ms,
+          detail: `${first!.host} → ${resolved.address}`,
+        });
+        steps.push({
+          id: 'policy',
+          status: 'ok',
+          ms: 0,
+          detail: resolved.isPrivate ? 'private' : 'public',
+        });
       }
       try {
         const result = await ask('test', [config], { timeoutMs: 30_000 });
         if (isFileSqlEngine(entry.engine)) {
           steps.push({ id: 'file', status: 'ok', ms: result.connectMs, detail: entry.path! });
         } else {
-          if (result.tcpMs !== undefined) steps.push({ id: 'tcp', status: 'ok', ms: result.tcpMs, detail: `${resolved!.address}:${first!.port}` });
+          if (result.tcpMs !== undefined)
+            steps.push({
+              id: 'tcp',
+              status: 'ok',
+              ms: result.tcpMs,
+              detail: `${resolved!.address}:${first!.port}`,
+            });
           if (entry.ssh) {
             const chain = [...(entry.ssh.jumps ?? []), entry.ssh].map((hop) => hop.host);
-            steps.push({ id: 'ssh', status: 'ok', ms: result.sshMs ?? 0, detail: [...chain, `${entry.host}:${entry.port}`].join(' → ') });
+            steps.push({
+              id: 'ssh',
+              status: 'ok',
+              ms: result.sshMs ?? 0,
+              detail: [...chain, `${entry.host}:${entry.port}`].join(' → '),
+            });
           }
           const tls = entry.ssl?.mode ?? 'verify-full';
           // prefer may have fallen back to a plain session; the driver says so.
@@ -587,27 +778,71 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
           steps.push(
             plain
               ? { id: 'tls', status: 'skipped', detail: tls }
-              : { id: 'tls', status: 'ok', detail: [tls, result.tls?.subject && `CN ${result.tls.subject}`, result.tls?.validTo && `expires ${result.tls.validTo}`].filter(Boolean).join(' · ') }
+              : {
+                  id: 'tls',
+                  status: 'ok',
+                  detail: [
+                    tls,
+                    result.tls?.subject && `CN ${result.tls.subject}`,
+                    result.tls?.validTo && `expires ${result.tls.validTo}`,
+                  ]
+                    .filter(Boolean)
+                    .join(' · '),
+                }
           );
           steps.push({ id: 'auth', status: 'ok', ms: result.connectMs, detail: entry.user ?? '' });
         }
-        steps.push({ id: 'server', status: 'ok', ms: result.serverMs, detail: `${result.serverVersion}${entry.readOnly ? ' · read-only' : ''}` });
+        steps.push({
+          id: 'server',
+          status: 'ok',
+          ms: result.serverMs,
+          detail: `${result.serverVersion}${entry.readOnly ? ' · read-only' : ''}`,
+        });
         if ('connectionId' in target) await keepAsked(entry, config);
         return done(true, result.serverVersion);
       } catch (err) {
-        const detail: HostError = err instanceof SqlHostError ? err.detail : { message: String(err) };
+        const detail: HostError =
+          err instanceof SqlHostError ? err.detail : { message: String(err) };
         sshFailure(entry, detail);
-        const hostKey = detail.hostKey ? { host: detail.hostKey.host, port: detail.hostKey.port, fingerprint: detail.hostKey.fingerprint } : undefined;
-        steps.push({ id: detail.step ?? 'server', status: 'failed', detail: detail.message, fix: detail.fix ?? 'unknown', ...(hostKey ? { hostKey } : {}) });
+        const hostKey = detail.hostKey
+          ? {
+              host: detail.hostKey.host,
+              port: detail.hostKey.port,
+              fingerprint: detail.hostKey.fingerprint,
+            }
+          : undefined;
+        steps.push({
+          id: detail.step ?? 'server',
+          status: 'failed',
+          detail: detail.message,
+          fix: detail.fix ?? 'unknown',
+          ...(hostKey ? { hostKey } : {}),
+        });
         return done(false);
       }
     },
 
-    async execute(owner: number, runId: string, connectionId: string, sql: string, options: SqlDbRunOptions): Promise<SqlDbRunResult> {
+    async execute(
+      owner: number,
+      runId: string,
+      connectionId: string,
+      sql: string,
+      options: SqlDbRunOptions & { readonly sessionTag?: 'xro' | 'mcp' }
+    ): Promise<SqlDbRunResult> {
       const started = performance.now();
       let entry: SqlConnectionV1 | null = null;
-      const fail = (status: SqlDbRunResult['status'], message: string, fix?: SqlDbRunResult['fix']) =>
-        failedRun(entry?.engine ?? 'postgres', Math.round(performance.now() - started), status, message, fix);
+      const fail = (
+        status: SqlDbRunResult['status'],
+        message: string,
+        fix?: SqlDbRunResult['fix']
+      ) =>
+        failedRun(
+          entry?.engine ?? 'postgres',
+          Math.round(performance.now() - started),
+          status,
+          message,
+          fix
+        );
       const key = hostRunId(owner, runId);
       const deferredHostCloses: string[] = [];
       const priorSameKey = runs.get(key);
@@ -624,8 +859,17 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
       const hostKey = activeHostKeys.has(key) ? `${key}#${++hostKeySeq}` : key;
       activeHostKeys.add(hostKey);
       const abort = new AbortController();
-      const provisionalSessionId = options.forceReadOnly ? `${connectionId}#xro` : connectionId;
-      const run: OpenRun = { owner, hostKey, connectionId: provisionalSessionId, graceMs: CANCEL_ANSWER_MS, abort };
+      const roTag = options.sessionTag ?? 'xro';
+      const provisionalSessionId = options.forceReadOnly
+        ? `${connectionId}#${roTag}`
+        : connectionId;
+      const run: OpenRun = {
+        owner,
+        hostKey,
+        connectionId: provisionalSessionId,
+        graceMs: CANCEL_ANSWER_MS,
+        abort,
+      };
       runs.set(key, run);
       liveRuns.add(run);
       let timedOut = false;
@@ -640,10 +884,14 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
           options.forceReadOnly && !entry.readOnly && entry.engine !== 'duckdb'
             ? { ...entry, readOnly: true }
             : entry;
-        const { writes, refusal } = runGuard(effectiveEntry, sql, options.forceReadOnly ? { timeoutMs: options.timeoutMs } : options);
+        const { writes, refusal } = runGuard(
+          effectiveEntry,
+          sql,
+          options.forceReadOnly ? { timeoutMs: options.timeoutMs } : options
+        );
         if (refusal) throw new GuardError('sql-error', 'confirm-needed', refusal);
         // A forced read-only run gets its own session, so it never closes the editor's cursor on this connection.
-        const sessionId = options.forceReadOnly ? `${entry.id}#xro` : entry.id;
+        const sessionId = options.forceReadOnly ? `${entry.id}#${roTag}` : entry.id;
         run.connectionId = sessionId;
         run.graceMs = cancelGraceMs(entry.engine);
         if (priorSameKey && !priorSameKey.abort && priorSameKey.connectionId !== sessionId) {
@@ -668,7 +916,8 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
         if (abort.signal.aborted) {
           throw new SqlHostError<HostError>({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
         }
-        const config = sessionId === entry.id ? baseConfig : { ...baseConfig, connectionId: sessionId };
+        const config =
+          sessionId === entry.id ? baseConfig : { ...baseConfig, connectionId: sessionId };
         const window = { maxRows: MAX_RESULT_ROWS, maxBytes: MAX_RESULT_PREVIEW_BYTES };
         let requestSettled = false;
         const request = ask('execute', [config, hostKey, sql, hostReadWrite, window], {
@@ -751,16 +1000,27 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
         }
         if (err instanceof GuardError) return fail(err.status, err.message, err.fix);
         if (timedOut) return fail('timeout', 'Query exceeded timeout');
-        const detail: HostError = err instanceof SqlHostError ? err.detail : { message: String(err) };
-        if (detail.cancelled || /cancel|interrupt|query execution was interrupted/i.test(detail.message)) return fail('cancelled', detail.message);
+        const detail: HostError =
+          err instanceof SqlHostError ? err.detail : { message: String(err) };
+        if (
+          detail.cancelled ||
+          /cancel|interrupt|query execution was interrupted/i.test(detail.message)
+        )
+          return fail('cancelled', detail.message);
         const sshFix = entry ? sshFailure(entry, detail) : undefined;
         if (sshFix) return fail('connection-failed', detail.message, sshFix);
-        if (entry && passwordRefused(entry, detail)) return fail('connection-failed', detail.message, 'password-needed');
+        if (entry && passwordRefused(entry, detail))
+          return fail('connection-failed', detail.message, 'password-needed');
         return fail(detail.step ? 'connection-failed' : 'sql-error', detail.message, detail.fix);
       }
     },
 
-    async fetch(owner: number, runId: string, limit: number, maxBytes: number): Promise<SqlDbFetchResult> {
+    async fetch(
+      owner: number,
+      runId: string,
+      limit: number,
+      maxBytes: number
+    ): Promise<SqlDbFetchResult> {
       const key = hostRunId(owner, runId);
       const run = runs.get(key);
       if (!run || !run.ready || run.abort || run.superseded) return closedSqlResult();
@@ -769,7 +1029,10 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
       let releasedEarly = false;
       try {
         let requestSettled = false;
-        const request = ask('fetch', [run.hostKey, limit, maxBytes], { signal: abort.signal, abortGraceMs: run.graceMs });
+        const request = ask('fetch', [run.hostKey, limit, maxBytes], {
+          signal: abort.signal,
+          abortGraceMs: run.graceMs,
+        });
         void request.then(
           () => {
             requestSettled = true;
@@ -778,24 +1041,28 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
             requestSettled = true;
           }
         );
-        const page = await answerOrRelease(request, abort.signal, run.graceMs).catch((err: unknown) => {
-          releasedEarly = !requestSettled;
-          if (releasedEarly) {
-            void request
-              .then(
-                (late) => (!late.done ? ask('closeRun', [run.hostKey]) : undefined),
-                (lateErr: unknown) => {
-                  const restarted = lateErr instanceof SqlHostError && Boolean((lateErr.detail as HostError).restart);
-                  return !restarted ? ask('closeRun', [run.hostKey]) : undefined;
-                }
-              )
-              .catch(() => undefined)
-              .finally(() => {
-                activeHostKeys.delete(run.hostKey);
-              });
+        const page = await answerOrRelease(request, abort.signal, run.graceMs).catch(
+          (err: unknown) => {
+            releasedEarly = !requestSettled;
+            if (releasedEarly) {
+              void request
+                .then(
+                  (late) => (!late.done ? ask('closeRun', [run.hostKey]) : undefined),
+                  (lateErr: unknown) => {
+                    const restarted =
+                      lateErr instanceof SqlHostError &&
+                      Boolean((lateErr.detail as HostError).restart);
+                    return !restarted ? ask('closeRun', [run.hostKey]) : undefined;
+                  }
+                )
+                .catch(() => undefined)
+                .finally(() => {
+                  activeHostKeys.delete(run.hostKey);
+                });
+            }
+            throw err;
           }
-          throw err;
-        });
+        );
         if (page.done) {
           retireRun(key, run);
         } else if (run.superseded || runs.get(key) !== run) {
@@ -810,7 +1077,12 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
         if (!releasedEarly && !restarted) {
           void ask('closeRun', [run.hostKey]).catch(() => undefined);
         }
-        return { rows: [], done: true, bytes: 0, errorMessage: err instanceof Error ? err.message : String(err) };
+        return {
+          rows: [],
+          done: true,
+          bytes: 0,
+          errorMessage: err instanceof Error ? err.message : String(err),
+        };
       } finally {
         if (run.abort === abort) delete run.abort;
       }
@@ -828,7 +1100,9 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
       } else {
         liveRuns.delete(run);
         activeHostKeys.delete(run.hostKey);
-        await ask('closeRun', [run.hostKey], { timeoutMs: CANCEL_ANSWER_MS }).catch(() => undefined);
+        await ask('closeRun', [run.hostKey], { timeoutMs: CANCEL_ANSWER_MS }).catch(
+          () => undefined
+        );
       }
       return { cancelled: true };
     },
@@ -861,7 +1135,10 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
     },
 
     /** One level of a connection's catalog; failures come back as a message, like a run's. */
-    async introspect(connectionId: string, request: SqlDbIntrospect): Promise<SqlDbIntrospectResult> {
+    async introspect(
+      connectionId: string,
+      request: SqlDbIntrospect
+    ): Promise<SqlDbIntrospectResult> {
       const entry = await connection(connectionId);
       if (!entry) return { errorMessage: 'Unknown connection.' };
       try {
@@ -870,11 +1147,14 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
         await keepAsked(entry, config);
         return result;
       } catch (err) {
-        if (err instanceof GuardError) return { errorMessage: err.message, ...(err.fix ? { fix: err.fix } : {}) };
-        const detail: HostError = err instanceof SqlHostError ? err.detail : { message: String(err) };
+        if (err instanceof GuardError)
+          return { errorMessage: err.message, ...(err.fix ? { fix: err.fix } : {}) };
+        const detail: HostError =
+          err instanceof SqlHostError ? err.detail : { message: String(err) };
         const sshFix = sshFailure(entry, detail);
         if (sshFix) return { errorMessage: detail.message, fix: sshFix };
-        if (passwordRefused(entry, detail)) return { errorMessage: detail.message, fix: 'password-needed' };
+        if (passwordRefused(entry, detail))
+          return { errorMessage: detail.message, fix: 'password-needed' };
         return { errorMessage: detail.message, ...(detail.fix ? { fix: detail.fix } : {}) };
       }
     },
@@ -884,27 +1164,63 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
      * Main reads the table's columns and primary key itself and builds the SQL
      * from the change set, so the renderer chooses values, never statements.
      */
-    async applyEdits(connectionId: string, target: SqlDbEditTable, changes: RowEditChanges, confirmName?: string): Promise<SqlDbApplyResult> {
+    async applyEdits(
+      connectionId: string,
+      target: SqlDbEditTable,
+      changes: RowEditChanges,
+      confirmName?: string
+    ): Promise<SqlDbApplyResult> {
       const entry = await connection(connectionId);
       if (!entry) return { ok: false, reason: 'failed', message: 'Unknown connection.' };
       const refused = editGuard(entry, confirmName);
       if (refused) return refused;
       try {
         const { config } = await configFor(entry);
-        const detail = await ask('introspect', [config, { level: 'detail', schema: target.schema, name: target.name, kind: 'table' }], { timeoutMs: 30_000 });
-        const table = rowEditTableFrom(entry.engine, target.schema, target.name, detail.detail?.columns ?? [], detail.detail?.transactional);
-        if (!table) return { ok: false, reason: 'not-editable', ...(detail.errorMessage ? { message: detail.errorMessage } : {}) };
+        const detail = await ask(
+          'introspect',
+          [config, { level: 'detail', schema: target.schema, name: target.name, kind: 'table' }],
+          { timeoutMs: 30_000 }
+        );
+        const table = rowEditTableFrom(
+          entry.engine,
+          target.schema,
+          target.name,
+          detail.detail?.columns ?? [],
+          detail.detail?.transactional
+        );
+        if (!table)
+          return {
+            ok: false,
+            reason: 'not-editable',
+            ...(detail.errorMessage ? { message: detail.errorMessage } : {}),
+          };
         if (rowEditProblem(table, changes)) return { ok: false, reason: 'invalid' };
-        const result = await ask('applyEdits', [config, rowEditStatements(table, changes, false)], { timeoutMs: ROW_EDIT_BUDGET_MS * 2 });
+        const result = await ask('applyEdits', [config, rowEditStatements(table, changes, false)], {
+          timeoutMs: ROW_EDIT_BUDGET_MS * 2,
+        });
         await keepAsked(entry, config);
         return { ok: true, applied: result.applied };
       } catch (err) {
-        if (err instanceof GuardError) return { ok: false, reason: 'failed', message: err.message, ...(err.fix ? { fix: err.fix } : {}) };
-        const detail: HostError = err instanceof SqlHostError ? err.detail : { message: String(err) };
+        if (err instanceof GuardError)
+          return {
+            ok: false,
+            reason: 'failed',
+            message: err.message,
+            ...(err.fix ? { fix: err.fix } : {}),
+          };
+        const detail: HostError =
+          err instanceof SqlHostError ? err.detail : { message: String(err) };
         const sshFix = sshFailure(entry, detail);
         if (sshFix) return { ok: false, reason: 'failed', message: detail.message, fix: sshFix };
-        if (passwordRefused(entry, detail)) return { ok: false, reason: 'failed', message: detail.message, fix: 'password-needed' };
-        return { ok: false, reason: 'failed', message: detail.message, ...(detail.fix ? { fix: detail.fix } : {}), ...(detail.edit ? { edit: detail.edit } : {}) };
+        if (passwordRefused(entry, detail))
+          return { ok: false, reason: 'failed', message: detail.message, fix: 'password-needed' };
+        return {
+          ok: false,
+          reason: 'failed',
+          message: detail.message,
+          ...(detail.fix ? { fix: detail.fix } : {}),
+          ...(detail.edit ? { edit: detail.edit } : {}),
+        };
       }
     },
 
