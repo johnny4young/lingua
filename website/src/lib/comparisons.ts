@@ -72,6 +72,33 @@ const COMPARISONS: Comparison[] = [
         linguaNote: { en: 'desktop, from your project node_modules', es: 'desktop, desde los node_modules de tu proyecto' },
         other: 'yes',
       },
+      // RunJS 4.1.0 claims verified 2026-12-26 (per-tab Browser/Node modes, bundled Node 24.17.0).
+      {
+        feature: { en: 'Per-tab JS/TS runtimes', es: 'Runtimes JS/TS por pestaña' },
+        lingua: 'yes',
+        linguaNote: {
+          en: 'Worker, Browser preview; desktop Node, Deno, Bun',
+          es: 'Worker, Vista previa del navegador; desktop Node, Deno, Bun',
+        },
+        other: 'partial',
+        otherNote: {
+          en: 'Browser, Node, or both (RunJS 4.x)',
+          es: 'Navegador, Node o ambos (RunJS 4.x)',
+        },
+      },
+      {
+        feature: { en: 'Node.js version', es: 'Versión de Node.js' },
+        lingua: 'yes',
+        linguaNote: {
+          en: 'your installed Node (including Node 26 LTS)',
+          es: 'tu Node instalado (incluido Node 26 LTS)',
+        },
+        other: 'partial',
+        otherNote: {
+          en: 'bundled Node 24.17, fixed (RunJS 4.1)',
+          es: 'Node 24.17 integrado, fijo (RunJS 4.1)',
+        },
+      },
       {
         feature: { en: 'Python, Go, Rust, Ruby runners', es: 'Runners de Python, Go, Rust, Ruby' },
         lingua: 'yes',
