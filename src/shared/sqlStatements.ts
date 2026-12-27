@@ -24,6 +24,13 @@ const DOLLAR_TAG = /\$([A-Za-z_\u0080-\uFFFF][A-Za-z0-9_\u0080-\uFFFF]*)?\$/y;
 // DuckDB continues an identifier through `$` and any non-ASCII character.
 const IDENTIFIER_CHAR = /[A-Za-z0-9_$\u0080-\uFFFF]/;
 
+/** Matches a dollar-quote opener (`$$` or `$tag$`) at `index`, ignoring `$` inside an identifier. */
+export function matchDollarQuoteTag(sql: string, index: number): string | null {
+  if (sql[index] !== '$' || IDENTIFIER_CHAR.test(sql[index - 1] ?? '')) return null;
+  DOLLAR_TAG.lastIndex = index;
+  return DOLLAR_TAG.exec(sql)?.[0] ?? null;
+}
+
 interface Dialect {
   /** Quotes whose body takes backslash escapes. */
   escapes: string;
@@ -176,9 +183,8 @@ function genericSqlToken(sql: string, index: number, allowBackticks = false): Di
     }
     return { end: sql.length, closed: false, kind: 'name' };
   }
-  if (ch === '$' && !IDENTIFIER_CHAR.test(sql[index - 1] ?? '')) {
-    DOLLAR_TAG.lastIndex = index;
-    const tag = DOLLAR_TAG.exec(sql)?.[0];
+  if (ch === '$') {
+    const tag = matchDollarQuoteTag(sql, index);
     if (tag) {
       const close = sql.indexOf(tag, index + tag.length);
       return close === -1

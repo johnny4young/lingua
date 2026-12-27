@@ -13,7 +13,12 @@
 import type { SqlEngineKind } from './sqlConnections';
 import type { LocalCopyColumn } from './sqlCopyToLocal';
 import { quoteSqlIdentifier } from './sqlQuote';
-import { isWriteSqlStatementOn, splitSqlStatements, sqlCodeOnly } from './sqlStatements';
+import {
+  isWriteSqlStatementOn,
+  matchDollarQuoteTag,
+  splitSqlStatements,
+  sqlCodeOnly,
+} from './sqlStatements';
 
 export const MAX_CROSS_SOURCE_CALLS = 8;
 export const MAX_CROSS_SOURCE_ROWS = 100_000;
@@ -187,9 +192,8 @@ function lexDuckDbSql(sql: string): LexToken[] {
       continue;
     }
     if (ch === '$') {
-      const match = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i));
-      if (match) {
-        const tag = match[0];
+      const tag = matchDollarQuoteTag(sql, i);
+      if (tag) {
         const start = i;
         const bodyStart = i + tag.length;
         const close = sql.indexOf(tag, bodyStart);
@@ -200,10 +204,10 @@ function lexDuckDbSql(sql: string): LexToken[] {
         }
       }
     }
-    if (/[A-Za-z_]/.test(ch)) {
+    if (/[A-Za-z_\u0080-\uFFFF]/.test(ch)) {
       const start = i;
       i += 1;
-      while (i < n && /[A-Za-z0-9_$]/.test(sql[i]!)) i += 1;
+      while (i < n && /[A-Za-z0-9_$\u0080-\uFFFF]/.test(sql[i]!)) i += 1;
       tokens.push({ kind: 'word', value: sql.slice(start, i).toUpperCase(), start, end: i });
       continue;
     }

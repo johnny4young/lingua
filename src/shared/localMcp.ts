@@ -1,4 +1,73 @@
 import type { RootId } from './fs/brandedIds';
+import { utf8ByteLength } from './utf8';
+
+export const MAX_CAPSULE_RUN_ID_CHARS = 128;
+export const MAX_CAPSULE_ERROR_CHARS = 8_192;
+export const MAX_CAPSULE_STRUCTURED_ITEMS = 5_000;
+export const MAX_CAPSULE_STRUCTURED_JSON_BYTES = 1_048_576;
+const MAX_CAPSULE_STRUCTURED_DEPTH = 32;
+
+/**
+ * Estimates serialized UTF-8 byte cost of a JSON-compatible value starting at
+ * `startDepth`, returning `null` when it exceeds `maxBytes` or depth caps,
+ * contains cycles, or includes non-JSON types.
+ */
+export function measureCapsuleJsonBytes(
+  value: unknown,
+  maxBytes: number,
+  startDepth = 0
+): number | null {
+  let bytes = 0;
+  const seen = new WeakSet<object>();
+
+  const walk = (node: unknown, depth: number): boolean => {
+    if (depth > MAX_CAPSULE_STRUCTURED_DEPTH) return false;
+    if (node === null || node === undefined) {
+      bytes += 4;
+      return bytes <= maxBytes;
+    }
+    const kind = typeof node;
+    if (kind === 'boolean') {
+      bytes += 5;
+      return bytes <= maxBytes;
+    }
+    if (kind === 'number') {
+      bytes += 24;
+      return bytes <= maxBytes;
+    }
+    if (kind === 'string') {
+      bytes += utf8ByteLength(node as string) + 2;
+      return bytes <= maxBytes;
+    }
+    if (kind !== 'object') return false;
+
+    const obj = node as object;
+    if (seen.has(obj)) return false;
+    seen.add(obj);
+    try {
+      if (Array.isArray(obj)) {
+        bytes += 2;
+        if (bytes > maxBytes) return false;
+        for (const item of obj) {
+          bytes += 1;
+          if (bytes > maxBytes || !walk(item, depth + 1)) return false;
+        }
+        return true;
+      }
+      bytes += 2;
+      if (bytes > maxBytes) return false;
+      for (const [key, entry] of Object.entries(obj as Record<string, unknown>)) {
+        bytes += utf8ByteLength(key) + 4;
+        if (bytes > maxBytes || !walk(entry, depth + 1)) return false;
+      }
+      return true;
+    } finally {
+      seen.delete(obj);
+    }
+  };
+
+  return walk(value, startDepth) ? bytes : null;
+}
 
 export const LOCAL_MCP_TOOL_NAMES = [
   'lingua_project_info',

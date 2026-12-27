@@ -8,6 +8,7 @@ import {
   resolveConnectionByTarget,
   validateRemoteSubquery,
 } from '../shared/sqlCrossSource';
+import { matchDollarQuoteTag } from '../shared/sqlStatements';
 import type { SqlColumnMetadata } from '../shared/sqlWorkspace';
 import type { SqlDbService } from './sqlDbService';
 import type { SqlLocalService } from './sqlLocal/service';
@@ -118,9 +119,8 @@ export function findBlockedDuckDbIntrospection(sql: string): string | null {
       continue;
     }
     if (ch === '$') {
-      const match = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i));
-      if (match) {
-        const tag = match[0];
+      const tag = matchDollarQuoteTag(sql, i);
+      if (tag) {
         const close = sql.indexOf(tag, i + tag.length);
         if (close >= 0) {
           i = close + tag.length;
@@ -148,10 +148,10 @@ export function findBlockedDuckDbIntrospection(sql: string): string | null {
       if (isBlockedDuckDbIdentifier(ident)) return ident;
       continue;
     }
-    if (/[A-Za-z_]/.test(ch)) {
+    if (/[A-Za-z_\u0080-\uFFFF]/.test(ch)) {
       const start = i;
       i += 1;
-      while (i < n && /[A-Za-z0-9_$]/.test(sql[i]!)) i += 1;
+      while (i < n && /[A-Za-z0-9_$\u0080-\uFFFF]/.test(sql[i]!)) i += 1;
       const word = sql.slice(start, i);
       if (isBlockedDuckDbIdentifier(word)) return word;
       continue;
@@ -179,7 +179,8 @@ function findBlockedSqliteIntrospection(sql: string): string | null {
     }
     if (ch === '-' && sql[i + 1] === '-') {
       i += 2;
-      while (i < n && sql[i] !== '\n' && sql[i] !== '\r') i += 1;
+      // SQLite ends `--` line comments at `\n` only, not a lone `\r`.
+      while (i < n && sql[i] !== '\n') i += 1;
       continue;
     }
     if (ch === '/' && sql[i + 1] === '*') {
@@ -697,6 +698,9 @@ export async function executeLocalMcpSql(args: {
         }
         const needRows = Math.min(FETCH_PAGE_ROWS, Math.max(1, rowCap - rows.length + 1));
         const page = await db.fetch(ownerId, runId, needRows, Math.min(FETCH_PAGE_BYTES, byteCap));
+        if (signal.aborted) {
+          return { ok: false, message: 'SQL execution was cancelled.' };
+        }
         if (page.errorMessage) {
           return {
             ok: false,
@@ -823,6 +827,12 @@ export async function executeLocalMcpSql(args: {
         return { ok: false, message: 'Local DuckDB query timed out.', timedOut: true };
       }
       const nextReply = await local.next(ownerId, streamId);
+      if (signal.aborted) {
+        return { ok: false, message: 'SQL execution was cancelled.' };
+      }
+      if (timedOut) {
+        return { ok: false, message: 'Local DuckDB query timed out.', timedOut: true };
+      }
       if (!nextReply.ok) {
         return {
           ok: false,

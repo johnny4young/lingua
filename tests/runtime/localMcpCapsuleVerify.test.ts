@@ -44,6 +44,12 @@ import {
   cancelCapsuleVerifyInSandbox,
   verifyCapsuleInSandbox,
 } from '../../src/renderer/runtime/localMcpCapsuleVerify';
+import {
+  MAX_CAPSULE_ERROR_CHARS,
+  MAX_CAPSULE_STRUCTURED_ITEMS,
+  MAX_CAPSULE_STRUCTURED_JSON_BYTES,
+  measureCapsuleJsonBytes,
+} from '../../src/shared/localMcp';
 
 describe('localMcpCapsuleVerify sandbox runner', () => {
   beforeEach(() => {
@@ -172,5 +178,118 @@ describe('localMcpCapsuleVerify sandbox runner', () => {
     });
     const result = await pending;
     expect(result.status).toBe('stopped');
+  });
+
+  it('caps errorMessage to <= 8_192 chars for both error results and thrown exceptions', async () => {
+    runnerMocks.jsExecute.mockResolvedValue({
+      kind: 'error',
+      stdout: [],
+      stderr: [],
+      error: { message: 'x'.repeat(9_000) },
+      executionTime: 4,
+      runtime: 'web-worker',
+    } satisfies ExecutionResult);
+
+    const errorResult = await verifyCapsuleInSandbox({
+      runId: 'run-big-err',
+      language: 'javascript',
+      source: 'throw new Error("x".repeat(9000))',
+      timeoutMs: 5_000,
+    });
+    expect(errorResult.status).toBe('error');
+    expect(errorResult.errorMessage?.length).toBeLessThanOrEqual(MAX_CAPSULE_ERROR_CHARS);
+
+    runnerMocks.jsExecute.mockRejectedValue(new Error('y'.repeat(9_500)));
+    const thrownResult = await verifyCapsuleInSandbox({
+      runId: 'run-big-throw',
+      language: 'javascript',
+      source: 'throw new Error("y".repeat(9500))',
+      timeoutMs: 5_000,
+    });
+    expect(thrownResult.status).toBe('error');
+    expect(thrownResult.errorMessage?.length).toBeLessThanOrEqual(MAX_CAPSULE_ERROR_CHARS);
+  });
+
+  it('caps lineResults and richOutputs by item count, JSON size, and nesting depth with truncated=true', async () => {
+    // 1) > 5,000 lineResults
+    const manyEntries = Array.from({ length: 5_050 }, (_, idx) => ({
+      type: 'log' as const,
+      args: [String(idx)],
+      line: idx + 1,
+      captureOrder: idx + 1,
+    }));
+    runnerMocks.jsExecute.mockResolvedValue({
+      kind: 'success',
+      stdout: manyEntries,
+      stderr: [],
+      executionTime: 15,
+      runtime: 'web-worker',
+    } satisfies ExecutionResult);
+
+    const manyLinesRes = await verifyCapsuleInSandbox({
+      runId: 'run-many-lines',
+      language: 'javascript',
+      source: 'for (let i = 0; i < 5050; i++) console.log(i);',
+      timeoutMs: 5_000,
+    });
+    expect(manyLinesRes.lineResults.length).toBeLessThanOrEqual(MAX_CAPSULE_STRUCTURED_ITEMS);
+    expect(
+      measureCapsuleJsonBytes(manyLinesRes.lineResults, MAX_CAPSULE_STRUCTURED_JSON_BYTES)
+    ).not.toBeNull();
+    expect(manyLinesRes.truncated).toBe(true);
+
+    // 2) Oversized richOutputs (> 1 MiB JSON)
+    runnerMocks.jsExecute.mockResolvedValue({
+      kind: 'success',
+      stdout: [
+        {
+          type: 'log',
+          args: ['big'],
+          line: 1,
+          captureOrder: 1,
+          payload: [{ kind: 'rawText', text: 'z'.repeat(1_100_000) }],
+        },
+      ],
+      stderr: [],
+      executionTime: 10,
+      runtime: 'web-worker',
+    } satisfies ExecutionResult);
+
+    const bigRichRes = await verifyCapsuleInSandbox({
+      runId: 'run-big-rich',
+      language: 'javascript',
+      source: 'console.log("z".repeat(1_100_000));',
+      timeoutMs: 5_000,
+    });
+    expect(bigRichRes.richOutputs.length).toBe(0);
+    expect(bigRichRes.truncated).toBe(true);
+
+    // 3) Deeply nested richOutputs (depth > 32)
+    let deep: Record<string, unknown> = { leaf: 'ok' };
+    for (let i = 0; i < 40; i += 1) deep = { nested: deep };
+    runnerMocks.jsExecute.mockResolvedValue({
+      kind: 'success',
+      stdout: [
+        {
+          type: 'log',
+          args: ['deep'],
+          line: 1,
+          captureOrder: 1,
+          payload: [{ kind: 'json', value: deep } as never],
+        },
+      ],
+      stderr: [],
+      executionTime: 10,
+      runtime: 'web-worker',
+    } satisfies ExecutionResult);
+
+    const deepRichRes = await verifyCapsuleInSandbox({
+      runId: 'run-deep-rich',
+      language: 'javascript',
+      source: 'console.log(deep);',
+      timeoutMs: 5_000,
+    });
+    expect(deepRichRes.richOutputs.length).toBe(0);
+    expect(deepRichRes.truncated).toBe(true);
   });
 });

@@ -4,6 +4,8 @@ import type {
   LocalMcpApprovalCancelledEvent,
   LocalMcpApprovalRequest,
   LocalMcpBridge,
+  LocalMcpCapsuleVerifyRequest,
+  LocalMcpCapsuleVerifyResponse,
 } from '../../../src/shared/localMcp';
 
 let releaseDialogImport: (() => void) | null = null;
@@ -21,6 +23,12 @@ vi.mock('../../../src/renderer/components/LocalMcp/LocalMcpApprovalDialog', asyn
 });
 
 vi.mock('../../../src/renderer/i18n/localMcpCatalog', () => ({}));
+
+const verifyCapsuleInSandboxMock = vi.fn();
+vi.mock('../../../src/renderer/runtime/localMcpCapsuleVerify', () => ({
+  verifyCapsuleInSandbox: verifyCapsuleInSandboxMock,
+  cancelCapsuleVerifyInSandbox: vi.fn(),
+}));
 
 import { LocalMcpRuntimeHost } from '../../../src/renderer/components/LocalMcp/LocalMcpRuntimeHost';
 
@@ -102,5 +110,75 @@ describe('LocalMcpRuntimeHost', () => {
     });
 
     expect(screen.queryByTestId('local-mcp-approval-dialog')).toBeNull();
+  });
+
+  it('sends a bounded fallback error reply when respondCapsuleVerify returns ok: false', async () => {
+    let verifyHandler: ((request: LocalMcpCapsuleVerifyRequest) => void) | null = null;
+    const respondCapsuleVerify = vi
+      .fn<(response: LocalMcpCapsuleVerifyResponse) => Promise<{ readonly ok: boolean }>>()
+      .mockResolvedValueOnce({ ok: false })
+      .mockResolvedValueOnce({ ok: true });
+
+    verifyCapsuleInSandboxMock.mockResolvedValue({
+      runId: 'run-ipc-reject',
+      status: 'error',
+      stdout: '',
+      stderr: '',
+      lineResults: [],
+      richOutputs: [],
+      durationMs: 5,
+      runtime: 'web-worker',
+      errorMessage: 'oversized',
+    });
+
+    const mockBridge: LocalMcpBridge = {
+      getState: vi.fn().mockResolvedValue({ status: 'stopped' }),
+      start: vi.fn(),
+      stop: vi.fn(),
+      onStateChanged: vi.fn(() => () => undefined),
+      respondApproval: vi.fn().mockResolvedValue({ ok: true }),
+      onApprovalRequest: vi.fn(() => () => undefined),
+      onApprovalCancelled: vi.fn(() => () => undefined),
+      onCapsuleVerifyRequest: vi.fn((cb) => {
+        verifyHandler = cb;
+        return () => {
+          verifyHandler = null;
+        };
+      }),
+      onCapsuleVerifyCancel: vi.fn(() => () => undefined),
+      respondCapsuleVerify,
+    };
+
+    Object.defineProperty(window, 'lingua', {
+      value: { ...(originalLingua ?? {}), localMcp: mockBridge },
+      configurable: true,
+      writable: true,
+    });
+
+    render(<LocalMcpRuntimeHost />);
+
+    await act(async () => {
+      verifyHandler?.({
+        runId: 'run-ipc-reject',
+        language: 'javascript',
+        source: 'throw new Error("boom")',
+        timeoutMs: 5_000,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(respondCapsuleVerify).toHaveBeenCalledTimes(2);
+    expect(respondCapsuleVerify.mock.calls[1]?.[0]).toMatchObject({
+      runId: 'run-ipc-reject',
+      status: 'error',
+      stdout: '',
+      stderr: '',
+      lineResults: [],
+      richOutputs: [],
+      runtime: 'web-worker',
+      truncated: true,
+    });
   });
 });

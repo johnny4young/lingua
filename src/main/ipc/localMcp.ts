@@ -1,13 +1,18 @@
 import { app, BrowserWindow, type WebContents } from 'electron';
 import type { RootId } from '../../shared/fs/brandedIds';
 import { MAX_STREAM_BYTES } from '../../shared/runCapsule';
-import type {
-  LocalMcpApprovalCancelledEvent,
-  LocalMcpApprovalRequest,
-  LocalMcpCapabilities,
-  LocalMcpCapsuleVerifyRequest,
-  LocalMcpCapsuleVerifyResponse,
-  LocalMcpState,
+import {
+  MAX_CAPSULE_ERROR_CHARS,
+  MAX_CAPSULE_RUN_ID_CHARS,
+  MAX_CAPSULE_STRUCTURED_ITEMS,
+  MAX_CAPSULE_STRUCTURED_JSON_BYTES,
+  measureCapsuleJsonBytes,
+  type LocalMcpApprovalCancelledEvent,
+  type LocalMcpApprovalRequest,
+  type LocalMcpCapabilities,
+  type LocalMcpCapsuleVerifyRequest,
+  type LocalMcpCapsuleVerifyResponse,
+  type LocalMcpState,
 } from '../../shared/localMcp';
 import { registerOwnerCleanup } from '../runners/ownerReset';
 import type { SqlDbService } from '../sqlDbService';
@@ -55,65 +60,6 @@ function installOwnerLifecycle(sender: WebContents): void {
   });
 }
 
-const MAX_CAPSULE_RUN_ID_CHARS = 128;
-const MAX_CAPSULE_ERROR_CHARS = 8_192;
-const MAX_CAPSULE_STRUCTURED_ITEMS = 5_000;
-const MAX_CAPSULE_STRUCTURED_JSON_BYTES = 1_048_576;
-const MAX_CAPSULE_STRUCTURED_DEPTH = 32;
-
-function withinJsonPayloadCap(value: unknown, maxBytes: number): boolean {
-  let bytes = 0;
-  const seen = new WeakSet<object>();
-
-  const walk = (node: unknown, depth: number): boolean => {
-    if (depth > MAX_CAPSULE_STRUCTURED_DEPTH) return false;
-    if (node === null || node === undefined) {
-      bytes += 4;
-      return bytes <= maxBytes;
-    }
-    const kind = typeof node;
-    if (kind === 'boolean') {
-      bytes += 5;
-      return bytes <= maxBytes;
-    }
-    if (kind === 'number') {
-      bytes += 24;
-      return bytes <= maxBytes;
-    }
-    if (kind === 'string') {
-      bytes += Buffer.byteLength(node as string, 'utf8') + 2;
-      return bytes <= maxBytes;
-    }
-    if (kind !== 'object') return false;
-
-    const obj = node as object;
-    if (seen.has(obj)) return false;
-    seen.add(obj);
-    try {
-      if (Array.isArray(obj)) {
-        bytes += 2;
-        if (bytes > maxBytes) return false;
-        for (const item of obj) {
-          bytes += 1;
-          if (bytes > maxBytes || !walk(item, depth + 1)) return false;
-        }
-        return true;
-      }
-      bytes += 2;
-      if (bytes > maxBytes) return false;
-      for (const [key, entry] of Object.entries(obj as Record<string, unknown>)) {
-        bytes += Buffer.byteLength(key, 'utf8') + 4;
-        if (bytes > maxBytes || !walk(entry, depth + 1)) return false;
-      }
-      return true;
-    } finally {
-      seen.delete(obj);
-    }
-  };
-
-  return walk(value, 0);
-}
-
 function isValidCapsuleVerifyResponse(value: unknown): value is LocalMcpCapsuleVerifyResponse {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const candidate = value as Record<string, unknown>;
@@ -152,8 +98,8 @@ function isValidCapsuleVerifyResponse(value: unknown): value is LocalMcpCapsuleV
     Buffer.byteLength(candidate.stderr, 'utf8') <= MAX_STREAM_BYTES &&
     candidate.lineResults.length <= MAX_CAPSULE_STRUCTURED_ITEMS &&
     candidate.richOutputs.length <= MAX_CAPSULE_STRUCTURED_ITEMS &&
-    withinJsonPayloadCap(candidate.lineResults, MAX_CAPSULE_STRUCTURED_JSON_BYTES) &&
-    withinJsonPayloadCap(candidate.richOutputs, MAX_CAPSULE_STRUCTURED_JSON_BYTES)
+    measureCapsuleJsonBytes(candidate.lineResults, MAX_CAPSULE_STRUCTURED_JSON_BYTES) !== null &&
+    measureCapsuleJsonBytes(candidate.richOutputs, MAX_CAPSULE_STRUCTURED_JSON_BYTES) !== null
   );
 }
 

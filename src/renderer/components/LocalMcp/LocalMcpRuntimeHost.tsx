@@ -42,23 +42,35 @@ export function LocalMcpRuntimeHost() {
     });
 
     const unsubVerifyRequest = bridge.onCapsuleVerifyRequest((request) => {
+      const runtime = request.language === 'python' ? 'pyodide' : 'web-worker';
+      const sendFallbackError = (errorMessage: string) =>
+        bridge
+          .respondCapsuleVerify({
+            runId: request.runId,
+            status: 'error',
+            stdout: '',
+            stderr: '',
+            lineResults: [],
+            richOutputs: [],
+            durationMs: 0,
+            runtime,
+            errorMessage,
+            truncated: true,
+          })
+          .catch(() => undefined);
+
       void loadVerifyModule()
         .then((mod) => mod.verifyCapsuleInSandbox(request))
-        .then((response) => bridge.respondCapsuleVerify(response))
+        .then(async (response) => {
+          const ack = await bridge.respondCapsuleVerify(response);
+          if (!ack?.ok) {
+            await sendFallbackError(
+              'Isolated capsule verification response was rejected by IPC validation.'
+            );
+          }
+        })
         .catch(() => {
-          void bridge
-            .respondCapsuleVerify({
-              runId: request.runId,
-              status: 'error',
-              stdout: '',
-              stderr: '',
-              lineResults: [],
-              richOutputs: [],
-              durationMs: 0,
-              runtime: request.language === 'python' ? 'pyodide' : 'web-worker',
-              errorMessage: 'Failed to load isolated capsule verification runner.',
-            })
-            .catch(() => undefined);
+          void sendFallbackError('Failed to load isolated capsule verification runner.');
         });
     });
 

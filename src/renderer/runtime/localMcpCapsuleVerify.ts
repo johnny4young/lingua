@@ -1,6 +1,10 @@
-import type {
-  LocalMcpCapsuleVerifyRequest,
-  LocalMcpCapsuleVerifyResponse,
+import {
+  MAX_CAPSULE_ERROR_CHARS,
+  MAX_CAPSULE_STRUCTURED_ITEMS,
+  MAX_CAPSULE_STRUCTURED_JSON_BYTES,
+  measureCapsuleJsonBytes,
+  type LocalMcpCapsuleVerifyRequest,
+  type LocalMcpCapsuleVerifyResponse,
 } from '../../shared/localMcp';
 import { MAX_STREAM_BYTES } from '../../shared/runCapsule';
 import { truncateUtf8, utf8ByteLength } from '../../shared/utf8';
@@ -33,6 +37,36 @@ function mapStatus(result: ExecutionResult): LocalMcpCapsuleVerifyResponse['stat
 function capStream(text: string): { value: string; truncated: boolean } {
   if (utf8ByteLength(text) <= MAX_STREAM_BYTES) return { value: text, truncated: false };
   return { value: truncateUtf8(text, MAX_STREAM_BYTES), truncated: true };
+}
+
+function capErrorMessage(message: string | undefined): string | undefined {
+  if (!message) return undefined;
+  if (message.length <= MAX_CAPSULE_ERROR_CHARS) return message;
+  let end = MAX_CAPSULE_ERROR_CHARS;
+  const code = message.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  return message.slice(0, end);
+}
+
+function capStructuredArray<T>(items: readonly T[]): { items: T[]; truncated: boolean } {
+  const kept: T[] = [];
+  let bytes = 2;
+  for (const item of items) {
+    if (kept.length >= MAX_CAPSULE_STRUCTURED_ITEMS) {
+      return { items: kept, truncated: true };
+    }
+    const remaining = MAX_CAPSULE_STRUCTURED_JSON_BYTES - bytes - 1;
+    if (remaining < 0) {
+      return { items: kept, truncated: true };
+    }
+    const itemBytes = measureCapsuleJsonBytes(item, remaining, 1);
+    if (itemBytes === null) {
+      return { items: kept, truncated: true };
+    }
+    bytes += 1 + itemBytes;
+    kept.push(item);
+  }
+  return { items: kept, truncated: false };
 }
 
 /** Cancels an in-flight local MCP sandbox verification by stopping its dedicated runner. */
@@ -103,23 +137,26 @@ export async function verifyCapsuleInSandbox(
       result.stderr.length > 0 ? joinConsoleEntries(result.stderr, lineTerminated) : '';
     const stdout = capStream(rawStdout);
     const stderr = capStream(rawStderr);
-    const lineResults = toLineResults(result, request.source);
-    const richOutputs = collectRichOutputs(result) ?? [];
-    const errorMessage = primaryExecutionError(result)?.message;
+    const lineResults = capStructuredArray(toLineResults(result, request.source));
+    const richOutputs = capStructuredArray(collectRichOutputs(result) ?? []);
+    const errorMessage = capErrorMessage(primaryExecutionError(result)?.message);
+    const truncated =
+      stdout.truncated || stderr.truncated || lineResults.truncated || richOutputs.truncated;
 
     return {
       runId: request.runId,
       status: cancelledRuns.has(request.runId) ? 'stopped' : mapStatus(result),
       stdout: stdout.value,
       stderr: stderr.value,
-      lineResults,
-      richOutputs,
+      lineResults: lineResults.items,
+      richOutputs: richOutputs.items,
       durationMs: Math.max(0, Math.round(result.executionTime ?? performance.now() - started)),
       runtime,
       ...(errorMessage ? { errorMessage } : {}),
-      ...(stdout.truncated || stderr.truncated ? { truncated: true } : {}),
+      ...(truncated ? { truncated: true } : {}),
     };
   } catch (error) {
+    const errorMessage = capErrorMessage(error instanceof Error ? error.message : String(error));
     return {
       runId: request.runId,
       status: cancelledRuns.has(request.runId) ? 'stopped' : 'error',
@@ -129,7 +166,7 @@ export async function verifyCapsuleInSandbox(
       richOutputs: [],
       durationMs: Math.max(0, Math.round(performance.now() - started)),
       runtime,
-      errorMessage: error instanceof Error ? error.message : String(error),
+      ...(errorMessage ? { errorMessage } : {}),
     };
   } finally {
     activeRunners.delete(request.runId);

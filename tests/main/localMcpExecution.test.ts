@@ -488,6 +488,46 @@ describe('local MCP opt-in execution tools', () => {
     }
   });
 
+  it('blocks non-ASCII dollar-quoted DuckDB introspection and remote() calls and verifies against live @duckdb/node-api', async () => {
+    const nonAsciiIntrospection =
+      "SELECT $é$' $é$, (SELECT value FROM duckdb_settings() WHERE name = 'access_mode') AS x -- '";
+    const emojiIntrospection =
+      "SELECT $🔥$' $🔥$, (SELECT value FROM pg_settings LIMIT 1) AS x -- '";
+    const nonAsciiRemote = "SELECT $é$' $é$, * FROM remote('prod', 'SELECT 1') -- '";
+
+    expect(findBlockedDuckDbIntrospection(nonAsciiIntrospection)).not.toBeNull();
+    expect(findBlockedDuckDbIntrospection(emojiIntrospection)).not.toBeNull();
+    expect(findBlockedDuckDbIntrospection("SELECT $é$duckdb_settings()$é$ AS label")).toBeNull();
+    expect(containsRemoteTableCall(nonAsciiRemote)).toBe(true);
+
+    const fakeLocalService = {
+      mountedFolder: () => null,
+      activeEngineId: () => 'eng-duck-dollar',
+    } as unknown as SqlLocalService;
+    const prepared = await prepareLocalMcpSql({
+      sql: nonAsciiIntrospection,
+      maxRows: 100,
+      timeoutMs: 5_000,
+      ownerId: 1,
+      sqlDbService: null,
+      sqlLocalService: fakeLocalService,
+    });
+    expect(prepared.ok).toBe(false);
+
+    // Confirm live @duckdb/node-api executes the non-ASCII dollar-quote payload if unblocked.
+    const inst = await DuckDBInstance.create(':memory:');
+    const conn = await inst.connect();
+    try {
+      const reader = await conn.runAndReadAll(nonAsciiIntrospection);
+      const rows = reader.getRowObjects();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.x).toBe('automatic');
+    } finally {
+      conn.closeSync();
+      inst.closeSync();
+    }
+  });
+
   it('enforces read-only SQL guards, mounted-folder refusal, caps, and #mcp session isolation', async () => {
     const { rootId } = mintRootCapability(projectRoot);
     const onApprovalRequest = vi.fn();
@@ -1117,11 +1157,22 @@ describe('local MCP opt-in execution tools', () => {
           truncated: false,
         });
 
-        // SQLite pragma_* introspection must be blocked (plain, bracketed, and after non-nested block comment).
+        // SQLite pragma_* introspection must be blocked (plain, bracketed, non-nested block comment, and lone-CR line comment).
+        const loneCrPragmaSql =
+          "SELECT 1 -- a\r '\n, (SELECT name FROM pragma_database_list) AS db_name -- '";
+        // Confirm real SQLite executes the lone-CR payload if unblocked, proving the guard is load-bearing.
+        const probeDb = new DatabaseSync(':memory:');
+        try {
+          const probeRows = probeDb.prepare(loneCrPragmaSql).all() as Array<Record<string, unknown>>;
+          expect(probeRows[0]?.db_name).toBe('main');
+        } finally {
+          probeDb.close();
+        }
         for (const pragmaSql of [
           'SELECT * FROM pragma_database_list',
           'SELECT * FROM [pragma_database_list]',
           'SELECT * FROM /* /* */ pragma_database_list',
+          loneCrPragmaSql,
         ]) {
           const pragmaRes = await mcpClient.callTool({
             name: 'lingua_run_sql_readonly',
@@ -1365,6 +1416,121 @@ describe('local MCP opt-in execution tools', () => {
       expect(localResult.ok).toBe(false);
       expect(streamSpy).not.toHaveBeenCalled();
       expect(closeConnectionSpy).toHaveBeenCalledWith(1, 'conn-abort-1');
+    }
+  });
+
+  it('rechecks signal.aborted immediately after awaiting db.fetch() and local.next()', async () => {
+    // 1) Abort while awaiting db.fetch() that finishes (done: true) or hits rowCap must return cancelled.
+    for (const fetchResult of [
+      { rows: [{ x: 2 }], done: true },
+      { rows: [{ x: 2 }, { x: 3 }], done: false },
+    ]) {
+      const dbController = new AbortController();
+      const closeRunSpy = vi.fn().mockResolvedValue(undefined);
+      const fakeDb = {
+        catalog: vi.fn().mockResolvedValue({
+          connections: [
+            {
+              version: 1,
+              id: 'pg-fetch-abort',
+              name: 'pg-fetch-abort',
+              engine: 'postgres',
+              host: 'db.internal',
+              readOnly: true,
+              passwordMode: 'none',
+              hasPassword: false,
+              createdAt: '',
+              updatedAt: '',
+            },
+          ],
+          adhoc: [],
+          used: 1,
+          limit: null,
+          vault: 'os-keychain',
+        }),
+        execute: vi.fn().mockResolvedValue({
+          status: 'success',
+          columns: [{ name: 'x', type: 'INT' }],
+          rows: [{ x: 1 }],
+          hasMore: true,
+        }),
+        fetch: vi.fn(async () => {
+          dbController.abort();
+          return fetchResult;
+        }),
+        cancel: vi.fn().mockResolvedValue(undefined),
+        closeRun: closeRunSpy,
+      } as unknown as SqlDbService;
+
+      const preparedDb = await prepareLocalMcpSql({
+        sql: 'SELECT x FROM t',
+        connection: 'pg-fetch-abort',
+        maxRows: 2,
+        timeoutMs: 5_000,
+        ownerId: 1,
+        sqlDbService: fakeDb,
+        sqlLocalService: null,
+      });
+      expect(preparedDb.ok).toBe(true);
+      if (preparedDb.ok) {
+        const result = await executeLocalMcpSql({
+          plan: preparedDb.plan,
+          ownerId: 1,
+          signal: dbController.signal,
+          remainingMs: () => 5_000,
+          sqlDbService: fakeDb,
+          sqlLocalService: null,
+          localPrefixes: [],
+        });
+        expect(result.ok).toBe(false);
+        if (!result.ok) expect(result.message).toContain('cancelled');
+        expect(closeRunSpy).toHaveBeenCalledTimes(1);
+      }
+    }
+
+    // 2) Abort while awaiting local.next() that returns null (EOF) or hits rowCap must return cancelled.
+    for (const nextValue of [null, [{ x: 1 }, { x: 2 }, { x: 3 }]]) {
+      const localController = new AbortController();
+      const closeConnectionSpy = vi.fn().mockResolvedValue({ ok: true, value: null });
+      const fakeLocal = {
+        mountedFolder: () => null,
+        activeEngineId: () => 'eng-next-abort',
+        connect: vi.fn().mockResolvedValue({ ok: true as const, value: 'conn-next-abort' }),
+        stream: vi.fn().mockResolvedValue({
+          ok: true as const,
+          value: { streamId: 'stream-next-abort', columns: [{ name: 'x', type: 'INT' }] },
+        }),
+        next: vi.fn(async () => {
+          localController.abort();
+          return { ok: true as const, value: nextValue };
+        }),
+        cancel: vi.fn().mockResolvedValue({ ok: true, value: null }),
+        closeConnection: closeConnectionSpy,
+      } as unknown as SqlLocalService;
+
+      const preparedLocal = await prepareLocalMcpSql({
+        sql: 'SELECT x FROM t',
+        maxRows: 2,
+        timeoutMs: 5_000,
+        ownerId: 1,
+        sqlDbService: null,
+        sqlLocalService: fakeLocal,
+      });
+      expect(preparedLocal.ok).toBe(true);
+      if (preparedLocal.ok) {
+        const result = await executeLocalMcpSql({
+          plan: preparedLocal.plan,
+          ownerId: 1,
+          signal: localController.signal,
+          remainingMs: () => 5_000,
+          sqlDbService: null,
+          sqlLocalService: fakeLocal,
+          localPrefixes: [],
+        });
+        expect(result.ok).toBe(false);
+        if (!result.ok) expect(result.message).toContain('cancelled');
+        expect(closeConnectionSpy).toHaveBeenCalledWith(1, 'conn-next-abort');
+      }
     }
   });
 });
