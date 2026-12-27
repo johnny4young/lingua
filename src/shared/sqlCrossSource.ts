@@ -14,6 +14,9 @@ import type { SqlEngineKind } from './sqlConnections';
 import type { LocalCopyColumn } from './sqlCopyToLocal';
 import { quoteSqlIdentifier } from './sqlQuote';
 import {
+  isDuckDbIdentifierChar,
+  isDuckDbIdentifierStart,
+  isDuckDbWhitespace,
   isWriteSqlStatementOn,
   matchDollarQuoteTag,
   splitSqlStatements,
@@ -131,7 +134,7 @@ function lexDuckDbSql(sql: string): LexToken[] {
 
   while (i < n) {
     const ch = sql[i]!;
-    if (/\s/.test(ch)) {
+    if (isDuckDbWhitespace(ch)) {
       i += 1;
       continue;
     }
@@ -192,7 +195,7 @@ function lexDuckDbSql(sql: string): LexToken[] {
       continue;
     }
     if (ch === '$') {
-      const tag = matchDollarQuoteTag(sql, i);
+      const tag = matchDollarQuoteTag(sql, i, 'duckdb');
       if (tag) {
         const start = i;
         const bodyStart = i + tag.length;
@@ -204,10 +207,10 @@ function lexDuckDbSql(sql: string): LexToken[] {
         }
       }
     }
-    if (/[A-Za-z_\u0080-\uFFFF]/.test(ch)) {
+    if (isDuckDbIdentifierStart(ch)) {
       const start = i;
       i += 1;
-      while (i < n && /[A-Za-z0-9_$\u0080-\uFFFF]/.test(sql[i]!)) i += 1;
+      while (i < n && isDuckDbIdentifierChar(sql[i])) i += 1;
       tokens.push({ kind: 'word', value: sql.slice(start, i).toUpperCase(), start, end: i });
       continue;
     }
@@ -241,7 +244,7 @@ function isPersistentViewOrMacroDefinition(tokens: ReadonlyArray<LexToken>): boo
 
 /** Fast lexer-accurate check for any `remote(...)` call outside strings, comments, and qualified identifiers. */
 export function containsRemoteTableCall(sql: string): boolean {
-  if (!/\bremote\s*\(/i.test(sql)) return false;
+  if (!/\bremote\b/i.test(sql)) return false;
   const tokens = lexDuckDbSql(sql);
   for (let i = 0; i < tokens.length; i += 1) {
     if (isRemoteCallTokenAt(tokens, i)) return true;
@@ -293,7 +296,7 @@ export function validateRemoteSubquery(subquery: string, engine?: SqlEngineKind)
  * Engine-specific subquery validation runs once the target connection's engine is resolved.
  */
 export function extractRemoteTableCalls(sql: string): RemoteTableCall[] {
-  if (!/\bremote\s*\(/i.test(sql)) return [];
+  if (!/\bremote\b/i.test(sql)) return [];
   const tokens = lexDuckDbSql(sql);
   const calls: RemoteTableCall[] = [];
 

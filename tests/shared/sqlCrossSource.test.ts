@@ -129,6 +129,20 @@ describe('sqlCrossSource parser, guards, and Instant/Monaco integration', () => 
     expect(extractRemoteTableCalls('CREATE TABLE remote (id INT)')).toEqual([]);
     expect(extractRemoteTableCalls('CREATE TABLE IF NOT EXISTS remote (id INT)')).toEqual([]);
     expect(containsRemoteTableCall('INSERT INTO remote (id) VALUES (1)')).toBe(false);
+
+    // DuckDB Unicode whitespace and comments between keywords/remote/( must still detect remote(...).
+    for (const sql of [
+      "SELECT * FROM\u00A0remote('prod', 'SELECT 1')",
+      "SELECT * FROM\u200Bremote('prod', 'SELECT 1')",
+      "SELECT * FROM remote\u200B('prod', 'SELECT 1')",
+      "SELECT * FROM remote\u2060('prod', 'SELECT 1')",
+      "SELECT * FROM\u3000remote\uFEFF('prod', 'SELECT 1')",
+      "SELECT * FROM remote/*c*/('prod', 'SELECT 1')",
+      "SELECT \u00A0$$ ' $$, * FROM remote('prod', 'SELECT 1') -- '",
+    ]) {
+      expect(containsRemoteTableCall(sql), sql).toBe(true);
+      expect(extractRemoteTableCalls(sql), sql).toHaveLength(1);
+    }
   });
 
   it('resolves connections by id, exact name, or unambiguous case-insensitive name', () => {

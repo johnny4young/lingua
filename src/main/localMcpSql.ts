@@ -8,7 +8,12 @@ import {
   resolveConnectionByTarget,
   validateRemoteSubquery,
 } from '../shared/sqlCrossSource';
-import { matchDollarQuoteTag } from '../shared/sqlStatements';
+import {
+  isDuckDbIdentifierChar,
+  isDuckDbIdentifierStart,
+  isDuckDbWhitespace,
+  matchDollarQuoteTag,
+} from '../shared/sqlStatements';
 import type { SqlColumnMetadata } from '../shared/sqlWorkspace';
 import type { SqlDbService } from './sqlDbService';
 import type { SqlLocalService } from './sqlLocal/service';
@@ -44,6 +49,27 @@ function isBlockedDuckDbIdentifier(name: string): boolean {
   );
 }
 
+const DUCKDB_FROM_OPENERS = new Set(['FROM', 'JOIN', 'TABLE']);
+const DUCKDB_FROM_CLOSERS = new Set([
+  'WHERE',
+  'GROUP',
+  'HAVING',
+  'ORDER',
+  'LIMIT',
+  'OFFSET',
+  'QUALIFY',
+  'WINDOW',
+  'UNION',
+  'INTERSECT',
+  'EXCEPT',
+  'SELECT',
+  'VALUES',
+  'SET',
+  'INTO',
+  'RETURNING',
+  'FETCH',
+]);
+
 /**
  * Lexes DuckDB SQL (skipping single-quoted strings, dollar-quoted strings,
  * `--` comments, and nested `/* ... *\/` comments) and returns the first
@@ -52,10 +78,12 @@ function isBlockedDuckDbIdentifier(name: string): boolean {
 export function findBlockedDuckDbIntrospection(sql: string): string | null {
   const n = sql.length;
   let i = 0;
+  const inFromStack: boolean[] = [false];
+  let prevToken = '';
 
   while (i < n) {
     const ch = sql[i]!;
-    if (/\s/.test(ch)) {
+    if (isDuckDbWhitespace(ch)) {
       i += 1;
       continue;
     }
@@ -101,29 +129,42 @@ export function findBlockedDuckDbIntrospection(sql: string): string | null {
         }
         i += 1;
       }
+      prevToken = "'string'";
       continue;
     }
     if (ch === "'") {
       i += 1;
+      let literal = '';
       while (i < n) {
         if (sql[i] === "'") {
           if (sql[i + 1] === "'") {
+            literal += "'";
             i += 2;
             continue;
           }
           i += 1;
           break;
         }
+        literal += sql[i]!;
         i += 1;
       }
+      const inFrom = inFromStack[inFromStack.length - 1] ?? false;
+      if (
+        (DUCKDB_FROM_OPENERS.has(prevToken) || (inFrom && prevToken === ',')) &&
+        isBlockedDuckDbIdentifier(literal)
+      ) {
+        return literal;
+      }
+      prevToken = "'string'";
       continue;
     }
     if (ch === '$') {
-      const tag = matchDollarQuoteTag(sql, i);
+      const tag = matchDollarQuoteTag(sql, i, 'duckdb');
       if (tag) {
         const close = sql.indexOf(tag, i + tag.length);
         if (close >= 0) {
           i = close + tag.length;
+          prevToken = "'dollar'";
           continue;
         }
       }
@@ -146,16 +187,33 @@ export function findBlockedDuckDbIntrospection(sql: string): string | null {
         i += 1;
       }
       if (isBlockedDuckDbIdentifier(ident)) return ident;
+      prevToken = 'IDENT';
       continue;
     }
-    if (/[A-Za-z_\u0080-\uFFFF]/.test(ch)) {
+    if (isDuckDbIdentifierStart(ch)) {
       const start = i;
       i += 1;
-      while (i < n && /[A-Za-z0-9_$\u0080-\uFFFF]/.test(sql[i]!)) i += 1;
+      while (i < n && isDuckDbIdentifierChar(sql[i])) i += 1;
       const word = sql.slice(start, i);
       if (isBlockedDuckDbIdentifier(word)) return word;
+      const upper = word.toUpperCase();
+      if (DUCKDB_FROM_OPENERS.has(upper)) {
+        inFromStack[inFromStack.length - 1] = true;
+      } else if (DUCKDB_FROM_CLOSERS.has(upper)) {
+        inFromStack[inFromStack.length - 1] = false;
+      }
+      prevToken = upper;
       continue;
     }
+    if (ch === '(') {
+      inFromStack.push(false);
+    } else if (ch === ')' && inFromStack.length > 1) {
+      inFromStack.pop();
+    } else if (ch === ';') {
+      inFromStack.length = 1;
+      inFromStack[0] = false;
+    }
+    prevToken = ch;
     i += 1;
   }
 
@@ -163,9 +221,9 @@ export function findBlockedDuckDbIntrospection(sql: string): string | null {
 }
 
 /**
- * Lexes SQLite-family SQL (non-nested block comments, line comments, strings,
- * and `"..."` / `` `...` `` / `[...]` quoted identifiers) and returns the first
- * `pragma_*` identifier, or `null` when clean.
+ * Lexes SQLite-family SQL (non-nested block comments, LF-only line comments,
+ * and `'...'` / `"..."` / `` `...` `` / `[...]` quoted tokens) and returns
+ * the first `pragma_*` identifier, or `null` when clean.
  */
 function findBlockedSqliteIntrospection(sql: string): string | null {
   const n = sql.length;
@@ -188,22 +246,7 @@ function findBlockedSqliteIntrospection(sql: string): string | null {
       i = close < 0 ? n : close + 2;
       continue;
     }
-    if (ch === "'") {
-      i += 1;
-      while (i < n) {
-        if (sql[i] === "'") {
-          if (sql[i + 1] === "'") {
-            i += 2;
-            continue;
-          }
-          i += 1;
-          break;
-        }
-        i += 1;
-      }
-      continue;
-    }
-    if (ch === '"' || ch === '`') {
+    if (ch === "'" || ch === '"' || ch === '`') {
       const quote = ch;
       i += 1;
       let ident = '';

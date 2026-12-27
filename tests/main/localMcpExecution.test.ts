@@ -528,6 +528,115 @@ describe('local MCP opt-in execution tools', () => {
     }
   });
 
+  it('blocks DuckDB Unicode-whitespace keyword/dollar-quote bypasses and FROM-string scans and verifies against live @duckdb/node-api', async () => {
+    const unicodeSpaces = [
+      '\u00A0',
+      '\u2000',
+      '\u2001',
+      '\u200A',
+      '\u200B',
+      '\u202F',
+      '\u205F',
+      '\u2060',
+      '\u3000',
+      '\uFEFF',
+    ];
+    const fakeLocalService = {
+      mountedFolder: () => null,
+      activeEngineId: () => 'eng-duck-unicode',
+    } as unknown as SqlLocalService;
+
+    for (const sp of unicodeSpaces) {
+      const fromSettings = `SELECT * FROM${sp}duckdb_settings() LIMIT 1`;
+      const fromPgSettings = `SELECT * FROM${sp}pg_settings LIMIT 1`;
+      const fromRemote = `SELECT * FROM${sp}remote('prod', 'SELECT 1')`;
+      const remoteBeforeParen = `SELECT * FROM remote${sp}('prod', 'SELECT 1')`;
+      const dollarLead = `SELECT ${sp}$$ ' $$, (SELECT value FROM duckdb_settings() WHERE name = 'access_mode') AS x -- '`;
+      const dollarInTag = `SELECT $${sp}$ ' $${sp}$, (SELECT value FROM duckdb_settings() WHERE name = 'access_mode') AS x -- '`;
+      const dollarSplitWrite = `SELECT ${sp}$$ ' $$; DROP TABLE users; -- '`;
+
+      expect(findBlockedDuckDbIntrospection(fromSettings), fromSettings).not.toBeNull();
+      expect(findBlockedDuckDbIntrospection(fromPgSettings), fromPgSettings).not.toBeNull();
+      expect(findBlockedDuckDbIntrospection(dollarLead), dollarLead).not.toBeNull();
+      expect(findBlockedDuckDbIntrospection(dollarInTag), dollarInTag).not.toBeNull();
+      expect(containsRemoteTableCall(fromRemote), fromRemote).toBe(true);
+      expect(containsRemoteTableCall(remoteBeforeParen), remoteBeforeParen).toBe(true);
+      expect(validateRemoteSubquery(dollarSplitWrite, 'duckdb'), dollarSplitWrite).not.toBeNull();
+    }
+
+    // DuckDB also treats single-quoted names after FROM/JOIN/TABLE/comma as table/view scans,
+    // while keeping plain SELECT string literals allowed.
+    for (const quotedScan of [
+      "SELECT * FROM 'duckdb_databases'",
+      "SELECT * FROM 'pg_settings' LIMIT 1",
+      "SELECT * FROM 'pragma_database_list'",
+      "SELECT * FROM (SELECT 1) AS t, 'pg_settings' LIMIT 1",
+      "SELECT * FROM (SELECT 1) JOIN 'pg_settings' ON true LIMIT 1",
+      "TABLE 'pg_settings' LIMIT 1",
+    ]) {
+      expect(findBlockedDuckDbIntrospection(quotedScan), quotedScan).not.toBeNull();
+    }
+    expect(
+      findBlockedDuckDbIntrospection("SELECT 'duckdb_databases' AS label, 'pg_settings' AS other")
+    ).toBeNull();
+
+    // Non-whitespace Unicode code points (U+2028, U+2029, U+1680) remain DuckDB identifier chars,
+    // and `a$\u00A0$$` stays an identifier in DuckDB so `; DROP TABLE` must not be swallowed.
+    for (const multiWrite of [
+      'SELECT 1 AS \u2028$$; DROP TABLE users; SELECT 1 AS \u2028$$',
+      'SELECT 1 AS \u2029$$; DROP TABLE users; SELECT 1 AS \u2029$$',
+      'SELECT 1 AS \u1680$$; DROP TABLE users; SELECT 1 AS \u1680$$',
+      'SELECT 1 AS a$\u00A0$$; DROP TABLE users; SELECT 1 AS b$\u00A0$$',
+      "SELECT \u00A0E'\\''; DROP TABLE users; -- '",
+    ]) {
+      expect(validateRemoteSubquery(multiWrite, 'duckdb'), multiWrite).not.toBeNull();
+    }
+
+    const preparedNbsp = await prepareLocalMcpSql({
+      sql: 'SELECT * FROM\u00A0duckdb_settings() LIMIT 1',
+      maxRows: 100,
+      timeoutMs: 5_000,
+      ownerId: 1,
+      sqlDbService: null,
+      sqlLocalService: fakeLocalService,
+    });
+    expect(preparedNbsp.ok).toBe(false);
+
+    // Confirm live @duckdb/node-api really executes these payloads when unblocked.
+    const inst = await DuckDBInstance.create(':memory:');
+    const conn = await inst.connect();
+    try {
+      const nbspFrom = await conn.runAndReadAll(
+        "SELECT value FROM\u00A0duckdb_settings() WHERE name = 'access_mode'"
+      );
+      expect(nbspFrom.getRowObjects()[0]?.value).toBe('automatic');
+
+      const zwspDollar = await conn.runAndReadAll(
+        "SELECT \u200B$$ ' $$, (SELECT value FROM\u2060duckdb_settings() WHERE name = 'access_mode') AS x -- '"
+      );
+      expect(zwspDollar.getRowObjects()[0]?.x).toBe('automatic');
+
+      const tagNbsp = await conn.runAndReadAll(
+        "SELECT $\u00A0$ ' $\u00A0$, (SELECT value FROM duckdb_settings() WHERE name = 'access_mode') AS x -- '"
+      );
+      expect(tagNbsp.getRowObjects()[0]?.x).toBe('automatic');
+
+      const quotedView = await conn.runAndReadAll("SELECT name FROM 'pg_settings' LIMIT 1");
+      expect(quotedView.getRowObjects()).toHaveLength(1);
+
+      await conn.run('CREATE TABLE users(id INT)');
+      await conn.run("SELECT \u00A0$$ ' $$; DROP TABLE users; -- '");
+      await expect(conn.run('SELECT * FROM users')).rejects.toThrow(/users/i);
+
+      await conn.run('CREATE TABLE users2(id INT)');
+      await conn.run('SELECT 1 AS a$\u00A0$$; DROP TABLE users2; SELECT 1 AS b$\u00A0$$');
+      await expect(conn.run('SELECT * FROM users2')).rejects.toThrow(/users2/i);
+    } finally {
+      conn.closeSync();
+      inst.closeSync();
+    }
+  });
+
   it('enforces read-only SQL guards, mounted-folder refusal, caps, and #mcp session isolation', async () => {
     const { rootId } = mintRootCapability(projectRoot);
     const onApprovalRequest = vi.fn();
@@ -1157,22 +1266,36 @@ describe('local MCP opt-in execution tools', () => {
           truncated: false,
         });
 
-        // SQLite pragma_* introspection must be blocked (plain, bracketed, non-nested block comment, and lone-CR line comment).
+        // SQLite pragma_* introspection must be blocked (unquoted, double-quoted, backtick, bracketed,
+        // single-quoted table/TVF names, non-nested block comment, and lone-CR line comment).
         const loneCrPragmaSql =
           "SELECT 1 -- a\r '\n, (SELECT name FROM pragma_database_list) AS db_name -- '";
-        // Confirm real SQLite executes the lone-CR payload if unblocked, proving the guard is load-bearing.
+        const singleQuotedPragmaQueries = [
+          "SELECT * FROM 'pragma_database_list'",
+          "SELECT * FROM main.'pragma_database_list'",
+          "SELECT * FROM 'pragma_table_info'('sqlite_master')",
+          "SELECT 1 FROM (SELECT 1) NATURAL JOIN 'pragma_database_list'",
+        ];
+        // Confirm real SQLite executes the lone-CR and single-quoted pragma_* payloads if unblocked.
         const probeDb = new DatabaseSync(':memory:');
         try {
           const probeRows = probeDb.prepare(loneCrPragmaSql).all() as Array<Record<string, unknown>>;
           expect(probeRows[0]?.db_name).toBe('main');
+          for (const q of singleQuotedPragmaQueries) {
+            expect(probeDb.prepare(q).all().length, q).toBeGreaterThan(0);
+          }
         } finally {
           probeDb.close();
         }
         for (const pragmaSql of [
           'SELECT * FROM pragma_database_list',
+          'SELECT * FROM "pragma_database_list"',
+          'SELECT * FROM `pragma_database_list`',
           'SELECT * FROM [pragma_database_list]',
+          "SELECT 'pragma_foo''bar' AS x",
           'SELECT * FROM /* /* */ pragma_database_list',
           loneCrPragmaSql,
+          ...singleQuotedPragmaQueries,
         ]) {
           const pragmaRes = await mcpClient.callTool({
             name: 'lingua_run_sql_readonly',
