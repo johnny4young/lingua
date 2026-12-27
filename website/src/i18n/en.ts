@@ -10,8 +10,8 @@ export function proOfferCopy(offer: ProOffer) {
       price: `${price} once`,
       tag: active ? 'Early Adopter' : 'Pay once',
       desc: active
-        ? `Perpetual license + 12 months of updates included. Early Adopter price through ${date} (regularly ${regularPrice}).`
-        : 'Perpetual license + 12 months of updates included.',
+        ? `Perpetual license + 12 months of feature updates (free 5-year security updates). Early Adopter price through ${date} (regularly ${regularPrice}).`
+        : 'Perpetual license + 12 months of feature updates (free 5-year security updates).',
       ...(active ? { originalPrice: regularPrice } : {}),
     },
     table: {
@@ -28,8 +28,8 @@ export function proOfferCopy(offer: ProOffer) {
       ? `Pro at ${price} Early Adopter (regularly ${regularPrice} one-time, through ${date})`
       : `Pro at ${price} one-time`,
     ledePro: active
-      ? `Pro is ${price} one-time for Early Adopters through ${date} (regularly ${regularPrice}) for a perpetual license and 12 months of updates;`
-      : `Pro is ${price} once for a perpetual license and 12 months of updates;`,
+      ? `Pro is ${price} one-time for Early Adopters through ${date} (regularly ${regularPrice}) for a perpetual license, 12 months of feature updates, and free security updates during the 5-year support period;`
+      : `Pro is ${price} once for a perpetual license, 12 months of feature updates, and free security updates during the 5-year support period;`,
     pressPro: active
       ? `Pro at ${price} Early Adopter through ${date} (regularly ${regularPrice} one-time)`
       : `Pro at ${price} one-time`,
@@ -443,7 +443,7 @@ export const en = {
       `Free, Monthly at $5/mo, ${proCopy.seoPro}, and Team at $7/seat/mo. Offline-verified license keys. Free paid access for verified students and educators.`,
     eyebrow: 'Pricing',
     heading: 'Four tiers. Pay only for what you need.',
-    lede: `Monthly is a $5/month subscription. ${proCopy.ledePro} renew only if you want later releases. Team is $7/seat/month with invoicing. Free covers three-tab scratchpads forever. License keys verify offline.`,
+    lede: `Monthly is a $5/month subscription. ${proCopy.ledePro} renew only if you want later feature releases. Team is $7/seat/month with invoicing. Free covers three-tab scratchpads forever. License keys verify offline.`,
     trialCallout: {
       text: 'First time? Try Pro free for 14 days — no credit card.',
       linkText: 'How to start →',

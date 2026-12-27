@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
@@ -186,17 +188,24 @@ test('check-security-txt.mjs CLI exits 0 for default file and non-zero for empty
   assert.equal(okRun.status, 0, okRun.stderr);
   assert.match(okRun.stdout, /\[security\.txt\] Valid/u);
 
-  const emptyRun = spawnSync(process.execPath, [CHECK_SCRIPT_PATH, '--file', '/dev/null'], {
-    encoding: 'utf8',
-  });
-  assert.notEqual(emptyRun.status, 0);
-  assert.match(emptyRun.stderr, /empty/iu);
+  const tempDir = mkdtempSync(join(tmpdir(), 'lingua-security-txt-'));
+  try {
+    const emptyPath = join(tempDir, 'empty.txt');
+    writeFileSync(emptyPath, '', 'utf8');
+    const emptyRun = spawnSync(process.execPath, [CHECK_SCRIPT_PATH, '--file', emptyPath], {
+      encoding: 'utf8',
+    });
+    assert.notEqual(emptyRun.status, 0);
+    assert.match(emptyRun.stderr, /empty/iu);
 
-  const missingRun = spawnSync(
-    process.execPath,
-    [CHECK_SCRIPT_PATH, '--file', resolve(here, '../public/.well-known/does-not-exist.txt')],
-    { encoding: 'utf8' }
-  );
-  assert.notEqual(missingRun.status, 0);
-  assert.match(missingRun.stderr, /Cannot read/u);
+    const missingRun = spawnSync(
+      process.execPath,
+      [CHECK_SCRIPT_PATH, '--file', join(tempDir, 'does-not-exist.txt')],
+      { encoding: 'utf8' }
+    );
+    assert.notEqual(missingRun.status, 0);
+    assert.match(missingRun.stderr, /Cannot read/u);
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
 });
