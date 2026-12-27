@@ -1,4 +1,4 @@
-import { useEffect, useState, type ComponentType } from 'react';
+import { useEffect, useRef, useState, type ComponentType } from 'react';
 import type { LocalMcpApprovalRequest } from '../../../shared/localMcp';
 import type { LocalMcpApprovalDialogProps } from './LocalMcpApprovalDialog';
 
@@ -13,6 +13,7 @@ export function LocalMcpRuntimeHost() {
   const [activeRequest, setActiveRequest] = useState<LocalMcpApprovalRequest | null>(null);
   const [DialogComponent, setDialogComponent] =
     useState<ComponentType<LocalMcpApprovalDialogProps> | null>(null);
+  const pendingRequestIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!bridge) return;
@@ -22,17 +23,21 @@ export function LocalMcpRuntimeHost() {
       (verifyModulePromise ??= import('../../runtime/localMcpCapsuleVerify'));
 
     const unsubApproval = bridge.onApprovalRequest((request) => {
+      pendingRequestIdRef.current = request.requestId;
       void Promise.all([
         import('../../i18n/localMcpCatalog'),
         import('./LocalMcpApprovalDialog'),
       ]).then(([, mod]) => {
-        if (!alive) return;
+        if (!alive || pendingRequestIdRef.current !== request.requestId) return;
         setDialogComponent(() => mod.LocalMcpApprovalDialog);
         setActiveRequest(request);
       });
     });
 
     const unsubCancelled = bridge.onApprovalCancelled((event) => {
+      if (pendingRequestIdRef.current === event.requestId) {
+        pendingRequestIdRef.current = null;
+      }
       setActiveRequest((current) => (current?.requestId === event.requestId ? null : current));
     });
 
@@ -64,6 +69,7 @@ export function LocalMcpRuntimeHost() {
 
     return () => {
       alive = false;
+      pendingRequestIdRef.current = null;
       unsubApproval();
       unsubCancelled();
       unsubVerifyRequest();
@@ -77,6 +83,9 @@ export function LocalMcpRuntimeHost() {
     <DialogComponent
       request={activeRequest}
       onRespond={(requestId, approved) => {
+        if (pendingRequestIdRef.current === requestId) {
+          pendingRequestIdRef.current = null;
+        }
         setActiveRequest((current) => (current?.requestId === requestId ? null : current));
         void bridge.respondApproval(requestId, approved).catch(() => undefined);
       }}

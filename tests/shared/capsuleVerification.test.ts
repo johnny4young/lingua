@@ -231,4 +231,24 @@ describe('compareCapsuleWasmOutput', () => {
     expect(result.verdict).toBe('fail');
     expect(result.stdout).toBe(false);
   });
+
+  it('fails with output-drift when actual output is truncated at MAX_STREAM_BYTES', async () => {
+    const exactLimit = 'a'.repeat(MAX_STREAM_BYTES);
+    const capsule = await makeCapsule({ runtime: 'web-worker', stdout: exactLimit });
+    const result = compareCapsuleWasmOutput(
+      capsule,
+      {
+        status: 'success',
+        stdout: exactLimit,
+        stderr: '',
+        lineResults: [],
+        richOutputs: [],
+        truncated: true,
+      },
+      { ignoreLineNumbers: false }
+    );
+    expect(result.verdict).toBe('fail');
+    expect(result.matches).toBe(false);
+    expect(result.reason).toBe('output-drift');
+  });
 });

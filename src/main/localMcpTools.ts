@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import { open, readdir, stat } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
@@ -667,7 +668,7 @@ export function registerLocalMcpTools(server: McpServer, context: LocalMcpToolCo
                 lineResults: comparison.lineResults,
                 richOutputs: comparison.richOutputs,
               },
-              ...(actual.errorMessage
+              ...(typeof actual.errorMessage === 'string' && actual.errorMessage.length > 0
                 ? { errorMessage: sanitizeSqlErrorMessage(actual.errorMessage) }
                 : {}),
               ...(actual.truncated ? { truncated: true } : {}),
@@ -763,6 +764,14 @@ export function registerLocalMcpTools(server: McpServer, context: LocalMcpToolCo
               });
             }
 
+            const tmpDir = tmpdir();
+            let realTmpDir: string | null = null;
+            try {
+              const resolved = realpathSync(tmpDir);
+              if (resolved !== tmpDir) realTmpDir = resolved;
+            } catch {
+              // Ignore when tmpdir cannot be resolved.
+            }
             const result = await executeLocalMcpSql({
               plan: prepared.plan,
               ownerId,
@@ -770,7 +779,13 @@ export function registerLocalMcpTools(server: McpServer, context: LocalMcpToolCo
               remainingMs: approvedCtx.remainingMs,
               sqlDbService: context.getSqlDbService?.() ?? null,
               sqlLocalService: context.getSqlLocalService?.() ?? null,
-              localPrefixes: [homedir(), context.getUserDataDir?.(), liveRootAfter.absolutePath],
+              localPrefixes: [
+                homedir(),
+                tmpDir,
+                realTmpDir,
+                context.getUserDataDir?.(),
+                liveRootAfter.absolutePath,
+              ],
             });
             if (!result.ok) {
               return errorResult(result.message);

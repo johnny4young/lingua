@@ -28,6 +28,7 @@ export interface CapsuleWasmActualOutput {
   readonly stderr: string;
   readonly lineResults?: readonly unknown[];
   readonly richOutputs?: readonly unknown[];
+  readonly truncated?: boolean;
 }
 
 export interface CapsuleWasmComparison extends CapsuleComparison {
@@ -239,13 +240,14 @@ export function compareCapsuleWasmOutput(
     };
   }
 
+  const truncated = actual.truncated === true;
   const lineResults =
     normalizeLineResults(capsule.result.lineResults, options.ignoreLineNumbers) ===
     normalizeLineResults(actual.lineResults, options.ignoreLineNumbers);
   const richOutputs =
     normalizeRichOutputs(expectedRich, options.ignoreLineNumbers) ===
     normalizeRichOutputs(actualRich, options.ignoreLineNumbers);
-  const matches = streams.matches && lineResults && richOutputs;
+  const matches = !truncated && streams.matches && lineResults && richOutputs;
 
   return {
     ...streams,

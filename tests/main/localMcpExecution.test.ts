@@ -1,7 +1,9 @@
 import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
+import { DuckDBInstance } from '@duckdb/node-api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { createHost, inProcessTransport } from '@electron-stagewright/host-supervisor';
@@ -20,7 +22,13 @@ import {
   stopLocalMcpServer,
 } from '../../src/main/localMcp';
 import { clearRegistryForTests, mintRootCapability } from '../../src/main/ipc/projectCapabilities';
-import { findBlockedDuckDbIntrospection, redactDuckDbSqlOutput } from '../../src/main/localMcpSql';
+import {
+  executeLocalMcpSql,
+  findBlockedDuckDbIntrospection,
+  prepareLocalMcpSql,
+  redactDuckDbSqlOutput,
+} from '../../src/main/localMcpSql';
+import { containsRemoteTableCall, validateRemoteSubquery } from '../../src/shared/sqlCrossSource';
 import { buildRunCapsule } from '../../src/shared/runCapsule';
 import {
   DEFAULT_LOCAL_MCP_CAPABILITIES,
@@ -402,17 +410,26 @@ describe('local MCP opt-in execution tools', () => {
       'SELECT * FROM "DUCKDB_SETTINGS"',
       'SELECT * FROM pragma_database_list',
       'SELECT * FROM pragma_version()',
+      'SELECT name, setting FROM pg_settings',
+      'SELECT name, setting FROM pg_catalog.pg_settings',
+      "SELECT * FROM which_secret('s3://bucket/key', 's3')",
       "SELECT * FROM query('SELECT 1')",
       "SELECT * FROM query_table('users')",
       "SELECT current_setting('allowed_directories')",
       "SELECT getenv('HOME')",
+      'SELECT name, value FROM --x\rduckdb_settings()',
+      "SELECT --x\rcurrent_setting('temp_directory')",
+      "SELECT * FROM --x\rquery('SELECT 1')",
+      'SELECT * FROM `duckdb_settings`()',
     ]) {
-      expect(findBlockedDuckDbIntrospection(badSql)).not.toBeNull();
+      expect(findBlockedDuckDbIntrospection(badSql), badSql).not.toBeNull();
     }
     expect(
       findBlockedDuckDbIntrospection("SELECT 'duckdb_databases' AS label, '/api/users' AS route")
     ).toBeNull();
+    expect(containsRemoteTableCall("SELECT * FROM --x\rremote('prod', 'SELECT 1')")).toBe(true);
 
+    const tmpPrefix = tmpdir();
     const redacted = redactDuckDbSqlOutput(
       [
         { name: '/Users/alice/secret.duckdb', type: 'VARCHAR' },
@@ -421,17 +438,54 @@ describe('local MCP opt-in execution tools', () => {
       [
         {
           '/Users/alice/secret.duckdb': {
-            nested: ['/Users/alice/project/data.parquet', '/api/users'],
+            nested: ['/Users/alice/project/data.parquet', `${tmpPrefix}/duckdb-temp`, '/api/users'],
           },
           route: '/api/users',
         },
       ],
-      ['/Users/alice/project', '/Users/alice']
+      ['/Users/alice/project', '/Users/alice', tmpPrefix]
     );
     expect(redacted.redacted).toBe(true);
     expect(redacted.columns[0]?.name).not.toContain('/Users/alice');
     expect(JSON.stringify(redacted.rows)).not.toContain('/Users/alice');
+    expect(JSON.stringify(redacted.rows)).not.toContain(tmpPrefix);
     expect(JSON.stringify(redacted.rows)).toContain('/api/users');
+  });
+
+  it('blocks backtick-masked multi-statement writes on DuckDB and verifies against live @duckdb/node-api', async () => {
+    const exploitSql =
+      "SELECT 1 AS `a'`; CREATE TABLE pwned(x INT); INSERT INTO pwned VALUES (42); -- '";
+    const escapedBacktickExploit = "SELECT 1 AS `a``b'`; DROP TABLE users -- '";
+
+    expect(validateRemoteSubquery(exploitSql, 'duckdb')).not.toBeNull();
+    expect(validateRemoteSubquery(escapedBacktickExploit, 'duckdb')).not.toBeNull();
+    expect(validateRemoteSubquery('SELECT 1 AS `safe_alias`', 'duckdb')).toBeNull();
+
+    const fakeLocalService = {
+      mountedFolder: () => null,
+      activeEngineId: () => 'eng-duck-backtick',
+    } as unknown as SqlLocalService;
+    const prepared = await prepareLocalMcpSql({
+      sql: exploitSql,
+      maxRows: 100,
+      timeoutMs: 5_000,
+      ownerId: 1,
+      sqlDbService: null,
+      sqlLocalService: fakeLocalService,
+    });
+    expect(prepared.ok).toBe(false);
+
+    // Confirm live @duckdb/node-api really executes that payload if unblocked, proving the guard is load-bearing.
+    const inst = await DuckDBInstance.create(':memory:');
+    const conn = await inst.connect();
+    try {
+      await conn.run(exploitSql);
+      const check = await conn.runAndReadAll('SELECT x FROM pwned');
+      expect(check.getRowObjects()).toEqual([{ x: 42 }]);
+    } finally {
+      conn.closeSync();
+      inst.closeSync();
+    }
   });
 
   it('enforces read-only SQL guards, mounted-folder refusal, caps, and #mcp session isolation', async () => {
@@ -531,13 +585,13 @@ describe('local MCP opt-in execution tools', () => {
       })
     );
     try {
-      // Blocked before approval: writes on pg & read-write DuckDB, remote(), mounted Local DuckDB, DuckDB introspection.
+      // Blocked before approval: generic writes on saved connections, remote(), mounted Local DuckDB, Local DuckDB introspection.
       for (const args of [
         { connection: 'prod-pg', sql: 'DELETE FROM users' },
         { connection: 'prod-pg', sql: 'SELECT 1; DROP TABLE users' },
         { connection: 'prod-pg', sql: 'SELECT * FROM users FOR UPDATE' },
         { connection: 'local-rw-duck', sql: 'CREATE TABLE evil (x INT)' },
-        { connection: 'local-rw-duck', sql: 'SELECT * FROM duckdb_databases()' },
+        { sql: 'SELECT * FROM duckdb_databases()' },
         { sql: "SELECT * FROM remote('prod-pg', 'SELECT 1')" },
         { sql: 'SELECT 1' }, // Local DuckDB with mounted folder
       ]) {
@@ -545,6 +599,14 @@ describe('local MCP opt-in execution tools', () => {
         expect(res.isError).toBe(true);
       }
       expect(onApprovalRequest).not.toHaveBeenCalled();
+
+      // Saved DuckDB introspection is blocked post-approval before execute() so pre-approval probes cannot infer engine.
+      const duckProbe = await client.callTool({
+        name: 'lingua_run_sql_readonly',
+        arguments: { connection: 'local-rw-duck', sql: 'SELECT * FROM duckdb_databases()' },
+      });
+      expect(duckProbe.isError).toBe(true);
+      expect(execute).not.toHaveBeenCalled();
 
       // Allowed read-only query on saved connection uses forceReadOnly + sessionTag: 'mcp' and caps rows + closes run.
       const okRes = await client.callTool({
@@ -952,5 +1014,357 @@ describe('local MCP opt-in execution tools', () => {
       available: () => true,
     });
     expect(local.activeEngineId(123)).toBeNull();
+  });
+
+  it('paginates real SqlDbService results between 256 KiB and 512 KiB, blocks SQLite pragma_*, and redacts SQLite host paths', async () => {
+    const dbFile = path.join(projectRoot, 'paged-and-redacted.sqlite');
+    const database = new DatabaseSync(dbFile);
+    database.exec('CREATE TABLE big(id INTEGER PRIMARY KEY, payload TEXT);');
+    const insert = database.prepare('INSERT INTO big (id, payload) VALUES (?, ?)');
+    const chunk = 'x'.repeat(4_000);
+    for (let i = 1; i <= 80; i += 1) {
+      insert.run(i, chunk);
+    }
+    database.close();
+
+    const unexpected = async () => {
+      throw new Error('unexpected driver');
+    };
+    const host = createSqlHost({
+      sqlite: openSqlite,
+      duckdb: unexpected,
+      postgres: unexpected,
+      mysql: unexpected,
+      sqlserver: unexpected,
+      clickhouse: unexpected,
+      libsql: unexpected,
+      neon: unexpected,
+      d1: unexpected,
+    });
+    const supervisor = createHost<SqlHostOps>({
+      operations: SQL_HOST_OPERATIONS,
+      transport: inProcessTransport<SqlHostOps>({
+        operations: SQL_HOST_OPERATIONS,
+        start: () => host.handlers,
+        errors: SQL_HOST_ERROR_DETAIL,
+      }),
+      errors: { revive: reviveSqlHostError },
+    });
+    try {
+      const catalog = createConnectionCatalog(path.join(projectRoot, 'paged-connections.json'));
+      const saved = await catalog.save({
+        name: 'Paged SQLite',
+        engine: 'sqlite',
+        path: dbFile,
+        readOnly: true,
+        passwordMode: 'none',
+      });
+      if (!saved || typeof saved === 'string') throw new Error('failed to save connection');
+      const secrets = {
+        get: async () => null,
+        has: async () => false,
+        delete: async () => undefined,
+        status: () => ({ mode: 'memory' as const }),
+      } as unknown as SecretStore;
+      const dbService = createSqlDbService({
+        catalog,
+        secrets,
+        host: supervisor,
+        tier: async () => 'free',
+        blockedPath: (candidate) =>
+          realpathSync(candidate) === realpathSync(dbFile) ? null : 'fixture-only',
+      });
+
+      const { rootId } = mintRootCapability(projectRoot);
+      const started = await startLocalMcpServer({
+        rootId,
+        ownerId: 91,
+        appVersion: '2.8.0-test',
+        acknowledged: true,
+        capabilities: { verifyCapsule: false, runSqlReadonly: true },
+        isOwnerAlive: () => true,
+        onStateChanged: vi.fn(),
+        onApprovalRequest: (req) => {
+          respondLocalMcpApproval(91, req.requestId, true);
+        },
+        onApprovalCancelled: vi.fn(),
+        getSqlDbService: () => dbService,
+      });
+      expect(started.ok).toBe(true);
+      if (!started.ok) return;
+
+      const mcpClient = new Client({ name: 'paged-sqlite-client', version: '1.0.0' });
+      await mcpClient.connect(
+        new StreamableHTTPClientTransport(new URL(started.state.endpoint), {
+          authProvider: { token: async () => started.state.accessToken },
+        })
+      );
+      try {
+        // ~320 KiB across 80 rows (< maxRows=200 and < 512 KiB MCP cap) must page via fetch() and return truncated: false.
+        const pagedRes = await mcpClient.callTool({
+          name: 'lingua_run_sql_readonly',
+          arguments: {
+            connection: 'Paged SQLite',
+            sql: 'SELECT id, payload FROM big ORDER BY id',
+            maxRows: 200,
+          },
+        });
+        expect(pagedRes.isError).not.toBe(true);
+        expect(pagedRes.structuredContent).toMatchObject({
+          target: 'Paged SQLite',
+          engine: 'sqlite',
+          rowCount: 80,
+          truncated: false,
+        });
+
+        // SQLite pragma_* introspection must be blocked (plain, bracketed, and after non-nested block comment).
+        for (const pragmaSql of [
+          'SELECT * FROM pragma_database_list',
+          'SELECT * FROM [pragma_database_list]',
+          'SELECT * FROM /* /* */ pragma_database_list',
+        ]) {
+          const pragmaRes = await mcpClient.callTool({
+            name: 'lingua_run_sql_readonly',
+            arguments: { connection: 'Paged SQLite', sql: pragmaSql },
+          });
+          expect(pragmaRes.isError, pragmaSql).toBe(true);
+        }
+
+        // Known host path prefixes in SQLite cells must be redacted while preserving valid paths like /api/users.
+        const escapedDbPath = dbFile.replace(/'/g, "''");
+        const redactRes = await mcpClient.callTool({
+          name: 'lingua_run_sql_readonly',
+          arguments: {
+            connection: 'Paged SQLite',
+            sql: `SELECT '${escapedDbPath}' AS host_path, '/api/users' AS route`,
+          },
+        });
+        expect(redactRes.isError).not.toBe(true);
+        expect(redactRes.structuredContent).toMatchObject({
+          redacted: true,
+          rowCount: 1,
+        });
+        expect(JSON.stringify(redactRes.structuredContent)).not.toContain(projectRoot);
+        expect(JSON.stringify(redactRes.structuredContent)).toContain('/api/users');
+      } finally {
+        await mcpClient.close();
+      }
+      await stopLocalMcpServer(91);
+    } finally {
+      await supervisor.close();
+      await host.dispose();
+    }
+  });
+
+  it('prevents silent pre-approval enumeration of saved connection names and engine dialects', async () => {
+    const { rootId } = mintRootCapability(projectRoot);
+    const catalogSpy = vi.fn().mockResolvedValue({
+      connections: [
+        {
+          version: 1,
+          id: 'pg-enum',
+          name: 'secret-pg',
+          engine: 'postgres',
+          host: 'db.internal',
+          readOnly: false,
+          passwordMode: 'saved',
+          hasPassword: true,
+          createdAt: '',
+          updatedAt: '',
+        },
+        {
+          version: 1,
+          id: 'duck-enum',
+          name: 'secret-duck',
+          engine: 'duckdb',
+          path: path.join(projectRoot, 'enum.duckdb'),
+          readOnly: false,
+          passwordMode: 'none',
+          hasPassword: false,
+          createdAt: '',
+          updatedAt: '',
+        },
+      ],
+      adhoc: [],
+      used: 2,
+      limit: null,
+      vault: 'os-keychain',
+    });
+    const fakeDbService = {
+      catalog: catalogSpy,
+      execute: vi.fn(),
+      fetch: vi.fn(),
+      cancel: vi.fn(),
+      closeRun: vi.fn(),
+    } as unknown as SqlDbService;
+
+    const approvalRequests: LocalMcpApprovalRequest[] = [];
+    const started = await startLocalMcpServer({
+      rootId,
+      ownerId: 92,
+      appVersion: '2.8.0-test',
+      acknowledged: true,
+      capabilities: { verifyCapsule: false, runSqlReadonly: true },
+      isOwnerAlive: () => true,
+      onStateChanged: vi.fn(),
+      onApprovalRequest: (req) => {
+        approvalRequests.push(req);
+        respondLocalMcpApproval(92, req.requestId, false);
+      },
+      onApprovalCancelled: vi.fn(),
+      getSqlDbService: () => fakeDbService,
+    });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    const client = new Client({ name: 'enum-client', version: '1.0.0' });
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(started.state.endpoint), {
+        authProvider: { token: async () => started.state.accessToken },
+      })
+    );
+    try {
+      // Invalid SQL must produce identical errors for existing and nonexistent connections without touching catalog().
+      const existingInvalid = await client.callTool({
+        name: 'lingua_run_sql_readonly',
+        arguments: { connection: 'secret-pg', sql: 'DROP TABLE x' },
+      });
+      const missingInvalid = await client.callTool({
+        name: 'lingua_run_sql_readonly',
+        arguments: { connection: 'does-not-exist', sql: 'DROP TABLE x' },
+      });
+      expect(existingInvalid.isError).toBe(true);
+      expect(missingInvalid.isError).toBe(true);
+      expect(existingInvalid.content).toEqual(missingInvalid.content);
+      expect(catalogSpy).not.toHaveBeenCalled();
+      expect(approvalRequests).toHaveLength(0);
+
+      // Dialect probes must not leak existence or engine before approval (all reach approval and deny identically).
+      const probeResults = [];
+      for (const probe of [
+        { connection: 'secret-duck', sql: 'SELECT * FROM duckdb_settings()' },
+        { connection: 'secret-pg', sql: 'SELECT * FROM duckdb_settings()' },
+        { connection: 'does-not-exist', sql: 'SELECT * FROM duckdb_settings()' },
+        { connection: 'secret-pg', sql: 'VALUES (1)' },
+        { connection: 'does-not-exist', sql: 'SELECT @x := 1' },
+      ]) {
+        probeResults.push(
+          await client.callTool({ name: 'lingua_run_sql_readonly', arguments: probe })
+        );
+      }
+      expect(catalogSpy).not.toHaveBeenCalled();
+      expect(approvalRequests).toHaveLength(5);
+      for (const res of probeResults) {
+        expect(res.isError).toBe(true);
+        expect(res.structuredContent).toMatchObject({
+          ok: false,
+          denied: true,
+          reason: 'user-denied',
+        });
+      }
+    } finally {
+      await client.close();
+    }
+    await stopLocalMcpServer(92);
+  });
+
+  it('rechecks signal.aborted immediately after awaiting catalog() and local.connect()', async () => {
+    // 1) Abort while awaiting db.catalog() must prevent db.execute() from starting.
+    const dbController = new AbortController();
+    const executeSpy = vi.fn();
+    const fakeDb = {
+      catalog: vi.fn(async () => {
+        dbController.abort();
+        return {
+          connections: [
+            {
+              version: 1,
+              id: 'pg-abort',
+              name: 'pg-abort',
+              engine: 'postgres',
+              host: 'db.internal',
+              readOnly: true,
+              passwordMode: 'none',
+              hasPassword: false,
+              createdAt: '',
+              updatedAt: '',
+            },
+          ],
+          adhoc: [],
+          used: 1,
+          limit: null,
+          vault: 'os-keychain',
+        };
+      }),
+      execute: executeSpy,
+      fetch: vi.fn(),
+      cancel: vi.fn(),
+      closeRun: vi.fn(),
+    } as unknown as SqlDbService;
+
+    const preparedDb = await prepareLocalMcpSql({
+      sql: 'SELECT 1',
+      connection: 'pg-abort',
+      maxRows: 10,
+      timeoutMs: 5_000,
+      ownerId: 1,
+      sqlDbService: fakeDb,
+      sqlLocalService: null,
+    });
+    expect(preparedDb.ok).toBe(true);
+    if (preparedDb.ok) {
+      const dbResult = await executeLocalMcpSql({
+        plan: preparedDb.plan,
+        ownerId: 1,
+        signal: dbController.signal,
+        remainingMs: () => 5_000,
+        sqlDbService: fakeDb,
+        sqlLocalService: null,
+        localPrefixes: [],
+      });
+      expect(dbResult.ok).toBe(false);
+      expect(executeSpy).not.toHaveBeenCalled();
+    }
+
+    // 2) Abort while awaiting local.connect() must prevent local.stream() and still close the connection.
+    const localController = new AbortController();
+    const streamSpy = vi.fn();
+    const closeConnectionSpy = vi.fn().mockResolvedValue({ ok: true, value: null });
+    const fakeLocal = {
+      mountedFolder: () => null,
+      activeEngineId: () => 'eng-abort',
+      connect: vi.fn(async () => {
+        localController.abort();
+        return { ok: true as const, value: 'conn-abort-1' };
+      }),
+      stream: streamSpy,
+      next: vi.fn(),
+      cancel: vi.fn(),
+      closeConnection: closeConnectionSpy,
+    } as unknown as SqlLocalService;
+
+    const preparedLocal = await prepareLocalMcpSql({
+      sql: 'SELECT 1',
+      maxRows: 10,
+      timeoutMs: 5_000,
+      ownerId: 1,
+      sqlDbService: null,
+      sqlLocalService: fakeLocal,
+    });
+    expect(preparedLocal.ok).toBe(true);
+    if (preparedLocal.ok) {
+      const localResult = await executeLocalMcpSql({
+        plan: preparedLocal.plan,
+        ownerId: 1,
+        signal: localController.signal,
+        remainingMs: () => 5_000,
+        sqlDbService: null,
+        sqlLocalService: fakeLocal,
+        localPrefixes: [],
+      });
+      expect(localResult.ok).toBe(false);
+      expect(streamSpy).not.toHaveBeenCalled();
+      expect(closeConnectionSpy).toHaveBeenCalledWith(1, 'conn-abort-1');
+    }
   });
 });

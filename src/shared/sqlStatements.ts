@@ -117,7 +117,7 @@ const asServerReads = (sql: string, engine: SqlEngineKind | undefined): string =
   sql.replace(LONE_CR, engine && LF_ONLY_COMMENTS.has(engine) ? ' ' : '\n');
 
 /** The comment, string or quoted name that starts at `index` under standard SQL / Postgres / DuckDB rules. */
-function genericSqlToken(sql: string, index: number): DialectToken | null {
+function genericSqlToken(sql: string, index: number, allowBackticks = false): DialectToken | null {
   const ch = sql[index];
   const next = sql[index + 1];
   if (ch === '-' && next === '-') {
@@ -161,11 +161,12 @@ function genericSqlToken(sql: string, index: number): DialectToken | null {
     }
     return { end: sql.length, closed: false, kind: 'string' };
   }
-  if (ch === '"') {
+  if (ch === '"' || (allowBackticks && ch === '`')) {
+    const quote = ch;
     let i = index + 1;
     while (i < sql.length) {
-      if (sql[i] === '"') {
-        if (sql[i + 1] === '"') {
+      if (sql[i] === quote) {
+        if (sql[i + 1] === quote) {
           i += 2;
           continue;
         }
@@ -192,7 +193,7 @@ function genericSqlToken(sql: string, index: number): DialectToken | null {
 export function skipSqlToken(sql: string, index: number, engine?: SqlEngineKind): number {
   // MySQL and ClickHouse read quotes and comments by their own rules (backslash escapes, `#`, no `$tag$` on MySQL).
   const dialect = dialectsFor(engine)?.[0];
-  return (dialect ? dialectToken(sql, index, dialect) : genericSqlToken(sql, index))?.end ?? -1;
+  return (dialect ? dialectToken(sql, index, dialect) : genericSqlToken(sql, index, engine === 'duckdb'))?.end ?? -1;
 }
 
 function isCommentAt(sql: string, i: number, engine?: SqlEngineKind): boolean {
@@ -297,11 +298,11 @@ export function trimSqlComments(sql: string): string {
 }
 
 /** Blanks out strings, quoted identifiers and comments so keyword checks see only code. */
-export function sqlCodeOnly(sql: string): string {
+export function sqlCodeOnly(sql: string, engine?: SqlEngineKind): string {
   let out = '';
   let i = 0;
   while (i < sql.length) {
-    const skipped = skipSqlToken(sql, i);
+    const skipped = skipSqlToken(sql, i, engine);
     if (skipped !== -1) {
       out += ' ';
       i = skipped;
@@ -332,10 +333,10 @@ const REMOTE_READ_LEAD = /^(select|with|values|table|show|describe|desc|explain)
  * anywhere in the code (a CTE that deletes, FOR UPDATE), SELECT … INTO, EXECUTE
  * of a prepared statement, or EXPLAIN ANALYZE (or ANALYSE), which runs it.
  */
-export function isWriteSqlStatement(statement: string): boolean {
+export function isWriteSqlStatement(statement: string, engine?: SqlEngineKind): boolean {
   // MySQL runs the inside of /*! … */ as code, and sqlCodeOnly reads it as a comment.
   if (statement.includes('/*!')) return true;
-  const code = sqlCodeOnly(statement);
+  const code = sqlCodeOnly(statement, engine);
   if (!REMOTE_READ_LEAD.test(code)) return true;
   return (
     WRITE_WORD.test(code) ||
@@ -583,7 +584,7 @@ function writesAsRead(engine: SqlEngineKind | undefined, statement: string): boo
   if (engine === 'sqlite' || engine === 'libsql') return isSqliteWrite(statement);
   const dialects = dialectsFor(engine);
   if (dialects) return isDialectWrite(statement, dialects, engine === 'mysql');
-  return isWriteSqlStatement(statement);
+  return isWriteSqlStatement(statement, engine);
 }
 
 const ESTIMABLE_LEAD = /^(select|with|values|table|insert|update|delete|merge|replace)\b/i;
@@ -705,7 +706,8 @@ function dialectsOn(engine: SqlEngineKind | undefined): readonly Dialect[] | nul
 
 function readingsOn(engine: SqlEngineKind | undefined): Reading[] {
   const readings = (dialectsOn(engine) ?? []).map((dialect): Reading => (sql, i) => dialectToken(sql, i, dialect));
-  return readings.length === 0 || engine === 'libsql' || engine === 'd1' ? [...readings, genericSqlToken] : readings;
+  const generic: Reading = (sql, i) => genericSqlToken(sql, i, engine === 'duckdb');
+  return readings.length === 0 || engine === 'libsql' || engine === 'd1' ? [...readings, generic] : readings;
 }
 
 const lineCommentReadings = (sql: string) => [...new Set([sql, sql.replace(LONE_CR, ' ')])];

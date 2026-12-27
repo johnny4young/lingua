@@ -22,7 +22,19 @@ export const MAX_MCP_SQL_TIMEOUT_MS = 30_000;
 const FETCH_PAGE_ROWS = 250;
 const FETCH_PAGE_BYTES = 256 * 1024;
 
-const BLOCKED_DUCKDB_EXACT = new Set(['query', 'query_table', 'current_setting', 'getenv']);
+const BLOCKED_DUCKDB_EXACT = new Set([
+  'query',
+  'query_table',
+  'current_setting',
+  'getenv',
+  'pg_settings',
+  'which_secret',
+]);
+const SQLITE_FAMILY_ENGINES = new Set(['sqlite', 'libsql', 'd1']);
+
+function isSqliteFamilyEngine(engine: string): boolean {
+  return SQLITE_FAMILY_ENGINES.has(engine);
+}
 
 function isBlockedDuckDbIdentifier(name: string): boolean {
   const lower = name.toLowerCase();
@@ -47,8 +59,8 @@ export function findBlockedDuckDbIntrospection(sql: string): string | null {
       continue;
     }
     if (ch === '-' && sql[i + 1] === '-') {
-      const nl = sql.indexOf('\n', i + 2);
-      i = nl < 0 ? n : nl + 1;
+      i += 2;
+      while (i < n && sql[i] !== '\n' && sql[i] !== '\r') i += 1;
       continue;
     }
     if (ch === '/' && sql[i + 1] === '*') {
@@ -142,6 +154,88 @@ export function findBlockedDuckDbIntrospection(sql: string): string | null {
       while (i < n && /[A-Za-z0-9_$]/.test(sql[i]!)) i += 1;
       const word = sql.slice(start, i);
       if (isBlockedDuckDbIdentifier(word)) return word;
+      continue;
+    }
+    i += 1;
+  }
+
+  return null;
+}
+
+/**
+ * Lexes SQLite-family SQL (non-nested block comments, line comments, strings,
+ * and `"..."` / `` `...` `` / `[...]` quoted identifiers) and returns the first
+ * `pragma_*` identifier, or `null` when clean.
+ */
+function findBlockedSqliteIntrospection(sql: string): string | null {
+  const n = sql.length;
+  let i = 0;
+
+  while (i < n) {
+    const ch = sql[i]!;
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === '-' && sql[i + 1] === '-') {
+      i += 2;
+      while (i < n && sql[i] !== '\n' && sql[i] !== '\r') i += 1;
+      continue;
+    }
+    if (ch === '/' && sql[i + 1] === '*') {
+      const close = sql.indexOf('*/', i + 2);
+      i = close < 0 ? n : close + 2;
+      continue;
+    }
+    if (ch === "'") {
+      i += 1;
+      while (i < n) {
+        if (sql[i] === "'") {
+          if (sql[i + 1] === "'") {
+            i += 2;
+            continue;
+          }
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === '`') {
+      const quote = ch;
+      i += 1;
+      let ident = '';
+      while (i < n) {
+        if (sql[i] === quote) {
+          if (sql[i + 1] === quote) {
+            ident += quote;
+            i += 2;
+            continue;
+          }
+          i += 1;
+          break;
+        }
+        ident += sql[i]!;
+        i += 1;
+      }
+      if (ident.toLowerCase().startsWith('pragma_')) return ident;
+      continue;
+    }
+    if (ch === '[') {
+      i += 1;
+      const close = sql.indexOf(']', i);
+      const ident = close < 0 ? sql.slice(i) : sql.slice(i, close);
+      i = close < 0 ? n : close + 1;
+      if (ident.toLowerCase().startsWith('pragma_')) return ident;
+      continue;
+    }
+    if (/[A-Za-z_]/.test(ch)) {
+      const start = i;
+      i += 1;
+      while (i < n && /[A-Za-z0-9_$]/.test(sql[i]!)) i += 1;
+      const word = sql.slice(start, i);
+      if (word.toLowerCase().startsWith('pragma_')) return word;
       continue;
     }
     i += 1;
@@ -298,10 +392,7 @@ export function sanitizeSqlErrorMessage(
 export type PreparedLocalMcpSqlPlan =
   | {
       readonly kind: 'connection';
-      readonly connectionId: string;
-      readonly targetLabel: string;
-      readonly engine: string;
-      readonly filePath?: string;
+      readonly requestedConnection: string;
       readonly sql: string;
       readonly maxRows: number;
       readonly timeoutMs: number;
@@ -355,43 +446,22 @@ export async function prepareLocalMcpSql(args: {
     if (!args.sqlDbService) {
       return { ok: false, message: 'Database connections service is not available.' };
     }
-    const catalog = await args.sqlDbService.catalog();
-    const resolved = resolveConnectionByTarget(
-      [...catalog.connections, ...catalog.adhoc],
-      args.connection
-    );
-    if (!resolved.ok) {
-      if (resolved.reason === 'ambiguous') {
-        return {
-          ok: false,
-          message: 'Multiple connections match that name. Specify the exact connection ID.',
-        };
-      }
-      return { ok: false, message: 'The requested SQL connection was not found.' };
+    const requestedConnection = args.connection.trim();
+    if (!requestedConnection) {
+      return { ok: false, message: 'SQL connection target must not be empty.' };
     }
-    const conn = resolved.connection;
-    const problem = validateRemoteSubquery(sql, conn.engine);
+    // Engine-agnostic validation runs before approval without touching catalog(), so
+    // unapproved callers cannot enumerate connection names or infer engine dialects.
+    const problem = validateRemoteSubquery(sql);
     if (problem) {
       return {
         ok: false,
         message: problem.replace(/^remote\(connection, query\)/, 'Read-only SQL'),
       };
     }
-    if (conn.engine === 'duckdb') {
-      const blocked = findBlockedDuckDbIntrospection(sql);
-      if (blocked) {
-        return {
-          ok: false,
-          message: `DuckDB introspection or dynamic query identifier "${blocked}" is blocked by Lingua’s MCP SQL policy.`,
-        };
-      }
-    }
     const plan: PreparedLocalMcpSqlPlan = {
       kind: 'connection',
-      connectionId: conn.id,
-      targetLabel: conn.name,
-      engine: conn.engine,
-      ...(conn.path ? { filePath: conn.path } : {}),
+      requestedConnection,
       sql,
       maxRows,
       timeoutMs,
@@ -402,8 +472,8 @@ export async function prepareLocalMcpSql(args: {
       preview: {
         tool: 'lingua_run_sql_readonly',
         targetKind: 'connection',
-        targetLabel: conn.name,
-        engine: conn.engine,
+        targetLabel: requestedConnection,
+        engine: 'saved-connection',
         sql,
         maxRows,
         timeoutMs,
@@ -411,6 +481,17 @@ export async function prepareLocalMcpSql(args: {
     };
   }
 
+  const problem = validateRemoteSubquery(sql, 'duckdb');
+  if (problem) {
+    return { ok: false, message: problem.replace(/^remote\(connection, query\)/, 'Read-only SQL') };
+  }
+  const blocked = findBlockedDuckDbIntrospection(sql);
+  if (blocked) {
+    return {
+      ok: false,
+      message: `DuckDB introspection or dynamic query identifier "${blocked}" is blocked by Lingua’s MCP SQL policy.`,
+    };
+  }
   if (!args.sqlLocalService) {
     return { ok: false, message: 'Local DuckDB service is not available.' };
   }
@@ -427,17 +508,6 @@ export async function prepareLocalMcpSql(args: {
       ok: false,
       message:
         'No Local DuckDB session is open in this Lingua window. Open the SQL workspace first or specify a saved connection.',
-    };
-  }
-  const problem = validateRemoteSubquery(sql, 'duckdb');
-  if (problem) {
-    return { ok: false, message: problem.replace(/^remote\(connection, query\)/, 'Read-only SQL') };
-  }
-  const blocked = findBlockedDuckDbIntrospection(sql);
-  if (blocked) {
-    return {
-      ok: false,
-      message: `DuckDB introspection or dynamic query identifier "${blocked}" is blocked by Lingua’s MCP SQL policy.`,
     };
   }
 
@@ -522,10 +592,7 @@ export async function executeLocalMcpSql(args: {
   const rowCap = Math.min(plan.maxRows, MAX_MCP_SQL_ROWS, MAX_CROSS_SOURCE_ROWS);
   const byteCap = Math.min(MAX_MCP_SQL_BYTES, MAX_CROSS_SOURCE_BYTES);
   const effectiveTimeoutMs = Math.min(plan.timeoutMs, Math.max(100, args.remainingMs()));
-  const allPrefixes = [
-    ...args.localPrefixes,
-    ...(plan.kind === 'connection' && plan.filePath ? [plan.filePath] : []),
-  ];
+  const basePrefixes = [...args.localPrefixes];
 
   if (signal.aborted) {
     return { ok: false, message: 'SQL execution was cancelled.' };
@@ -535,23 +602,61 @@ export async function executeLocalMcpSql(args: {
     const db = args.sqlDbService;
     if (!db) return { ok: false, message: 'Database connections service is not available.' };
 
-    // Post-approval re-verification: connection must still exist with the same engine.
+    // Post-approval resolution and engine-specific validation.
     const catalog = await db.catalog();
-    const liveConn = [...catalog.connections, ...catalog.adhoc].find(
-      (c) => c.id === plan.connectionId
+    if (signal.aborted) {
+      return { ok: false, message: 'SQL execution was cancelled.' };
+    }
+    const resolved = resolveConnectionByTarget(
+      [...catalog.connections, ...catalog.adhoc],
+      plan.requestedConnection
     );
-    if (!liveConn || liveConn.engine !== plan.engine) {
+    if (!resolved.ok) {
+      if (resolved.reason === 'ambiguous') {
+        return {
+          ok: false,
+          message: 'Multiple connections match that name. Specify the exact connection ID.',
+        };
+      }
+      return { ok: false, message: 'The requested SQL connection was not found.' };
+    }
+    const liveConn = resolved.connection;
+    const problem = validateRemoteSubquery(plan.sql, liveConn.engine);
+    if (problem) {
       return {
         ok: false,
-        message: 'The approved SQL connection changed or is no longer available.',
+        message: problem.replace(/^remote\(connection, query\)/, 'Read-only SQL'),
       };
     }
+    if (liveConn.engine === 'duckdb') {
+      const blocked = findBlockedDuckDbIntrospection(plan.sql);
+      if (blocked) {
+        return {
+          ok: false,
+          message: `DuckDB introspection or dynamic query identifier "${blocked}" is blocked by Lingua’s MCP SQL policy.`,
+        };
+      }
+    }
+    if (isSqliteFamilyEngine(liveConn.engine)) {
+      const blocked = findBlockedSqliteIntrospection(plan.sql);
+      if (blocked) {
+        return {
+          ok: false,
+          message: `SQLite introspection identifier "${blocked}" is blocked by Lingua’s MCP SQL policy.`,
+        };
+      }
+    }
 
+    const allPrefixes = [...basePrefixes, ...(liveConn.path ? [liveConn.path] : [])];
     const runId = `mcp-${randomUUID()}`;
     const onAbort = () => {
       void db.cancel(ownerId, runId).catch(() => undefined);
     };
     signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) {
+      signal.removeEventListener('abort', onAbort);
+      return { ok: false, message: 'SQL execution was cancelled.' };
+    }
 
     let columns: SqlColumnMetadata[] = [];
     const rows: Array<Record<string, unknown>> = [];
@@ -559,11 +664,14 @@ export async function executeLocalMcpSql(args: {
     let truncated = false;
 
     try {
-      const first = await db.execute(ownerId, runId, plan.connectionId, plan.sql, {
+      const first = await db.execute(ownerId, runId, liveConn.id, plan.sql, {
         timeoutMs: effectiveTimeoutMs,
         forceReadOnly: true,
         sessionTag: 'mcp',
       });
+      if (signal.aborted) {
+        return { ok: false, message: 'SQL execution was cancelled.' };
+      }
       if (first.status !== 'success' && first.status !== 'too-large') {
         return {
           ok: false,
@@ -577,10 +685,7 @@ export async function executeLocalMcpSql(args: {
       columns = first.columns;
       const firstAppend = appendBoundedRows(rows, first.rows, rowCap, byteCap, totalBytes);
       totalBytes = firstAppend.bytes;
-      truncated =
-        firstAppend.truncated ||
-        first.status === 'too-large' ||
-        (first.hasMore && rows.length >= rowCap);
+      truncated = firstAppend.truncated || (first.hasMore && rows.length >= rowCap);
 
       let hasMore = first.hasMore;
       while (hasMore && !truncated) {
@@ -619,12 +724,12 @@ export async function executeLocalMcpSql(args: {
       await db.closeRun(ownerId, runId).catch(() => undefined);
     }
 
-    if (plan.engine === 'duckdb') {
+    if (liveConn.engine === 'duckdb' || isSqliteFamilyEngine(liveConn.engine)) {
       const scrubbed = redactDuckDbSqlOutput(columns, rows, allPrefixes);
       return {
         ok: true,
-        target: plan.targetLabel,
-        engine: plan.engine,
+        target: liveConn.name,
+        engine: liveConn.engine,
         columns: scrubbed.columns,
         rows: scrubbed.rows,
         rowCount: scrubbed.rows.length,
@@ -636,8 +741,8 @@ export async function executeLocalMcpSql(args: {
 
     return {
       ok: true,
-      target: plan.targetLabel,
-      engine: plan.engine,
+      target: liveConn.name,
+      engine: liveConn.engine,
       columns,
       rows,
       rowCount: rows.length,
@@ -647,6 +752,7 @@ export async function executeLocalMcpSql(args: {
   }
 
   // Local DuckDB path
+  const allPrefixes = basePrefixes;
   const local = args.sqlLocalService;
   if (!local) return { ok: false, message: 'Local DuckDB service is not available.' };
 
@@ -690,7 +796,13 @@ export async function executeLocalMcpSql(args: {
   let truncated = false;
 
   try {
+    if (signal.aborted) {
+      return { ok: false, message: 'SQL execution was cancelled.' };
+    }
     const streamReply = await local.stream(ownerId, connectionId, plan.sql);
+    if (signal.aborted) {
+      return { ok: false, message: 'SQL execution was cancelled.' };
+    }
     if (!streamReply.ok) {
       return {
         ok: false,

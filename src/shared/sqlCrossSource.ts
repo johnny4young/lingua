@@ -131,8 +131,8 @@ function lexDuckDbSql(sql: string): LexToken[] {
       continue;
     }
     if (ch === '-' && sql[i + 1] === '-') {
-      const nl = sql.indexOf('\n', i + 2);
-      i = nl < 0 ? n : nl + 1;
+      i += 2;
+      while (i < n && sql[i] !== '\n' && sql[i] !== '\r') i += 1;
       continue;
     }
     if (ch === '/' && sql[i + 1] === '*') {
@@ -271,7 +271,7 @@ export function validateRemoteSubquery(subquery: string, engine?: SqlEngineKind)
     return 'remote(connection, query) is read-only; write, DDL, and administrative statements are blocked.';
   }
 
-  const stripped = sqlCodeOnly(single).replace(/^\(+/, '').trimStart();
+  const stripped = sqlCodeOnly(single, engine).replace(/^\(+/, '').trimStart();
   if (!/^(select|with|values|table)\b/i.test(stripped)) {
     return 'remote(connection, query) only allows read-only SELECT or WITH queries.';
   }

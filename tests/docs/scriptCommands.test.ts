@@ -109,6 +109,7 @@ describe('Script naming docs guard', () => {
       'smoke:desktop:offline',
       // Packaged desktop smoke (release-blocking)
       'smoke:desktop:packaged',
+      'smoke:desktop:local-mcp:packaged',
       'build:runtime-assets',
       'check:runtime-assets',
       // public-release SBOM + third-party license compliance
