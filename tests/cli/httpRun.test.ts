@@ -79,6 +79,24 @@ describe('lingua http run', () => {
         );
         return;
       }
+      if (req.url === '/ids') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            partition: '1',
+            orderId: '1024',
+            session: 'fake-session-77aa',
+            copy: 'id fake-session-77aa',
+            pinned: 'pin 77',
+          })
+        );
+        return;
+      }
+      if (req.url === '/otp') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ otp: '482913', padded: ' 482913\n', blank: ' ' }));
+        return;
+      }
       if (req.url === '/large') {
         res.writeHead(200, { 'content-type': 'text/plain' });
         res.end('A'.repeat(2048));
@@ -171,6 +189,113 @@ describe('lingua http run', () => {
     expect(result.captures).toEqual([
       { targetVariable: 'itemId', value: 'item-42', masked: false },
       { targetVariable: 'sessionToken', value: '[REDACTED]', masked: true },
+    ]);
+  });
+
+  it.each([
+    ['no surrounding whitespace', '', ''],
+    ['a trailing LF', '', '\n'],
+    ['a trailing CRLF', '', '\r\n'],
+    ['a trailing space and tab', '', ' \t'],
+    ['leading whitespace', ' \t\r\n', ''],
+  ])('scrubs an echoed secret passed with %s', async (_label, lead, trail) => {
+    const reqPath = await writeFixture('echo.json', {
+      kind: 'lingua-http-request',
+      schemaVersion: 1,
+      name: 'Echo',
+      method: 'GET',
+      url: `${baseUrl}/health`,
+      headers: [{ name: 'Authorization', value: '{{API_TOKEN}}', enabled: true }],
+      assertions: [
+        { id: 'a1', source: 'body-json', path: 'authSeen', comparator: 'contains', expected: 'fake', enabled: true },
+      ],
+      captures: [{ id: 'c1', source: 'header', path: 'x-echo-auth', targetVariable: 'seen', enabled: true }],
+    });
+
+    const fake = createFakeIo({ API_TOKEN: `${lead}fake-echo-value-42${trail}` });
+    const code = await dispatch(
+      ['http', 'run', reqPath, '--var-from-env', 'API_TOKEN', '--json'],
+      fake.io
+    );
+    expect(code).toBe(CLI_EXIT_CODES.ok);
+    expect(lastAuthHeader).toBe('fake-echo-value-42');
+    expect(fake.stdout).not.toContain('fake-echo-value-42');
+    const result = (JSON.parse(fake.stdout) as { results: HttpRunFileResult[] }).results[0]!;
+    expect(result.response?.headers.find((h) => h.name === 'x-echo-auth')?.value).toBe('<redacted>');
+    expect(result.assertions?.[0]?.actual).toBe('<redacted>');
+    expect(result.captures).toEqual([{ targetVariable: 'seen', value: '<redacted>', masked: true }]);
+  });
+
+  it('scrubs captures against known secrets and only long values from masked captures', async () => {
+    const capture = (id: string, path: string, targetVariable: string) => ({
+      id,
+      source: 'body-json',
+      path,
+      targetVariable,
+      enabled: true,
+    });
+    const reqPath = await writeFixture('ids.json', {
+      kind: 'lingua-http-request',
+      schemaVersion: 1,
+      name: 'Ids',
+      method: 'GET',
+      url: `${baseUrl}/ids`,
+      headers: [{ name: 'X-Pin', value: '{{PIN}}', enabled: true }],
+      captures: [
+        capture('c1', 'partition', 'partition_key'),
+        capture('c2', 'orderId', 'orderId'),
+        capture('c3', 'session', 'session'),
+        capture('c4', 'copy', 'copy'),
+        capture('c5', 'pinned', 'pinned'),
+      ],
+    });
+
+    const fake = createFakeIo({ PIN: '77' });
+    const code = await dispatch(['http', 'run', reqPath, '--var-from-env', 'PIN', '--json'], fake.io);
+    expect(code).toBe(CLI_EXIT_CODES.ok);
+    const result = (JSON.parse(fake.stdout) as { results: HttpRunFileResult[] }).results[0]!;
+    expect(result.captures).toEqual([
+      { targetVariable: 'partition_key', value: '[REDACTED]', masked: true },
+      { targetVariable: 'orderId', value: '1024', masked: false },
+      { targetVariable: 'session', value: '[REDACTED]', masked: true },
+      { targetVariable: 'copy', value: 'id <redacted>', masked: true },
+      { targetVariable: 'pinned', value: 'pin <redacted>', masked: true },
+    ]);
+  });
+
+  it('masks a capture equal to a masked one whatever its length, but not a blank one', async () => {
+    const capture = (path: string, targetVariable: string) => ({
+      id: targetVariable,
+      source: 'body-json',
+      path,
+      targetVariable,
+      enabled: true,
+    });
+    const reqPath = await writeFixture('otp.json', {
+      kind: 'lingua-http-request',
+      schemaVersion: 1,
+      name: 'Otp',
+      method: 'GET',
+      url: `${baseUrl}/otp`,
+      captures: [
+        capture('otp', 'login_token'),
+        capture('otp', 'code'),
+        capture('padded', 'paddedCode'),
+        capture('blank', 'blank_token'),
+        capture('blank', 'note'),
+      ],
+    });
+
+    const fake = createFakeIo();
+    const code = await dispatch(['http', 'run', reqPath, '--json'], fake.io);
+    expect(code).toBe(CLI_EXIT_CODES.ok);
+    const result = (JSON.parse(fake.stdout) as { results: HttpRunFileResult[] }).results[0]!;
+    expect(result.captures).toEqual([
+      { targetVariable: 'login_token', value: '[REDACTED]', masked: true },
+      { targetVariable: 'code', value: '[REDACTED]', masked: true },
+      { targetVariable: 'paddedCode', value: '[REDACTED]', masked: true },
+      { targetVariable: 'blank_token', value: '[REDACTED]', masked: true },
+      { targetVariable: 'note', value: ' ', masked: false },
     ]);
   });
 

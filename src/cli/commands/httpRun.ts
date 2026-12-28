@@ -32,6 +32,7 @@ import {
   type HttpEnvironmentV1,
   type HttpEnvVariableV1,
 } from '../../shared/httpEnvironment';
+import { MIN_CAPTURED_SECRET_CHARS } from '../../shared/httpPersistedSecrets';
 import { runAssertions } from '../../shared/httpWorkspaceAssertions';
 import { applyCaptureRules } from '../../shared/httpWorkspaceCaptures';
 import {
@@ -460,6 +461,25 @@ export async function runHttpRunCommand(
         item.actual !== null ? maskSecretValuesInText(item.actual, allSecretValues) : null,
     }));
 
+    // A capture equal to a masked one is that secret. Inside longer text, short masked values
+    // are flags and counts that would garble ids.
+    const maskedCaptureForms = new Set(
+      maskedCaptureValues.map((value) => value.trim()).filter((value) => value.length > 0)
+    );
+    const captureSecretValues = [
+      ...secretValues,
+      ...maskedCaptureValues.filter((value) => value.trim().length >= MIN_CAPTURED_SECRET_CHARS),
+    ];
+    // A capture not masked by name can still hold an echoed secret.
+    const scrubbedCaptures = captures.map((capture) => {
+      if (capture.masked) return capture;
+      if (maskedCaptureForms.has(capture.value.trim())) {
+        return { ...capture, value: '[REDACTED]', masked: true };
+      }
+      const value = maskSecretValuesInText(capture.value, captureSecretValues);
+      return value === capture.value ? capture : { ...capture, value, masked: true };
+    });
+
     const bodyBytes = Math.max(scrubbedResponse.sizeBytes, utf8ByteLength(scrubbedResponse.body));
     const bounded = truncateUtf8(scrubbedResponse.body, maxBodyBytes);
     const bodyTruncated = scrubbedResponse.tooLarge || bounded.truncated;
@@ -509,7 +529,7 @@ export async function runHttpRunCommand(
         ...(scrubbedResponse.timing !== undefined ? { timing: scrubbedResponse.timing } : {}),
       },
       assertions,
-      captures,
+      captures: scrubbedCaptures,
     });
   }
 

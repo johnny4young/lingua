@@ -435,6 +435,23 @@ describe('maskSecretValuesInResponse', () => {
     expect(scrubbed.body).toBe('<redacted> <redacted> <redacted>');
   });
 
+  it('also scrubs the trimmed form of a value with surrounding whitespace', () => {
+    const r = resp({ body: 'sent=sk-live-XYZ raw= \tsk-live-XYZ\r\n' });
+    const scrubbed = maskSecretValuesInResponse(r, [' \tsk-live-XYZ\r\n']);
+    expect(scrubbed.body).toBe('sent=<redacted> raw=<redacted>');
+  });
+
+  it('leaves the text alone for empty or whitespace-only values', () => {
+    const r = resp({ body: 'a b\n\tc\r\n' });
+    expect(maskSecretValuesInResponse(r, ['', ' ', '\t', '\r\n']).body).toBe(r.body);
+  });
+
+  it('replaces the longest value first when one secret contains another', () => {
+    const r = resp({ body: 'token-long token' });
+    const scrubbed = maskSecretValuesInResponse(r, ['token\n', 'token-long']);
+    expect(scrubbed.body).toBe('<redacted> <redacted>');
+  });
+
   it('is a no-op (same reference) when secretValues is empty', () => {
     const r = resp({ body: 'unchanged' });
     expect(maskSecretValuesInResponse(r, [])).toBe(r);
