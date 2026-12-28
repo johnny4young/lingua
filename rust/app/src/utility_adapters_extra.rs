@@ -327,6 +327,7 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (y + i64::from(m <= 2), m, d)
 }
 
+#[cfg(unix)]
 fn is_leap_year(y: i64) -> bool {
     (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
 }
@@ -351,6 +352,7 @@ fn format_js_iso_string(ms: i64) -> String {
 
 /// Map any Gregorian year to an equivalent year in 2000..=2027 (matching leap-year
 /// status and Jan-1 weekday, per ECMAScript `EquivalentYearForDST`).
+#[cfg(unix)]
 fn equivalent_dst_year(year: i64) -> i64 {
     let leap = is_leap_year(year);
     let jan1_dow = (days_from_civil(year, 1, 1) + 4).rem_euclid(7);
