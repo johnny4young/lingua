@@ -235,6 +235,15 @@ pub fn render_cli_success(mode: ColorMode, text: &str) -> String {
     format!("\x1b[32m{text}\x1b[0m")
 }
 
+pub fn render_cli_notice(mode: ColorMode, text: &str, is_success: bool) -> String {
+    let safe = neutralize_control_characters(text);
+    if !should_use_color(mode, false) {
+        return safe;
+    }
+    let code = if is_success { "32" } else { "33" };
+    format!("\x1b[{code}m{safe}\x1b[0m")
+}
+
 pub fn neutralize_control_characters(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {

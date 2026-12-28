@@ -9,9 +9,10 @@ use std::process::ExitCode;
 use clap::ArgMatches;
 
 use crate::cli_io::{
-    OutputOpts, emit_failure, extract_color_flag, finish_stdout, render_cli_help,
-    sniff_output_options,
+    OutputOpts, emit_failure, extract_color_flag, finish_stdout, neutralize_control_characters,
+    render_cli_help, render_cli_notice, sniff_output_options,
 };
+use serde_json::json;
 
 const HTTP_RUN_ALLOWED_FLAGS: &str = "--env, --var-from-env, --timeout, --max-body, --allow-private-hosts, --json, --quiet, --color, --help";
 
@@ -144,6 +145,7 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
     let mut quiet = false;
     let mut help = false;
     let mut env_file: Option<&str> = None;
+    let mut has_var_from_env = false;
     let mut positionals: Vec<&str> = Vec::new();
 
     let mut i = 1usize;
@@ -203,14 +205,14 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
             "--var-from-env" => match require_flag_value(rest, &mut i, "--var-from-env")
                 .and_then(parse_env_var_name)
             {
-                Ok(()) => {}
+                Ok(()) => has_var_from_env = true,
                 Err(detail) => {
                     return emit_failure(fallback_opts, "lingua", 1, "invalid-arguments", &detail);
                 }
             },
             a if a.starts_with("--var-from-env=") => {
                 match non_empty_inline(a, "--var-from-env").and_then(parse_env_var_name) {
-                    Ok(()) => {}
+                    Ok(()) => has_var_from_env = true,
                     Err(detail) => {
                         return emit_failure(
                             fallback_opts,
@@ -334,5 +336,57 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
 
     // Keep the wired crate linked for upcoming native HTTP request execution.
     let _ = httpworkspaceheaders_rs::port::is_header_sensitive;
+
+    if env_file.is_none()
+        && !has_var_from_env
+        && positionals
+            .iter()
+            .all(|p| std::fs::metadata(p).is_err_and(|e| e.kind() == ErrorKind::NotFound))
+    {
+        let results: Vec<serde_json::Value> = positionals
+            .iter()
+            .map(|p| {
+                let detail = format!(
+                    "Failed to read \"{p}\": ENOENT: no such file or directory, open '{p}'"
+                );
+                json!({
+                    "path": p,
+                    "ok": false,
+                    "exitCode": 1,
+                    "reason": "file-read-failed",
+                    "detail": detail,
+                })
+            })
+            .collect();
+        if opts.json {
+            let report = json!({
+                "ok": false,
+                "summary": {
+                    "total": results.len(),
+                    "passed": 0,
+                    "failed": results.len(),
+                },
+                "results": results,
+            });
+            let body = serde_json::to_string_pretty(&report).unwrap_or_default();
+            let _ = finish_stdout(&format!("{body}\n"));
+            return ExitCode::from(1);
+        }
+        if !opts.quiet {
+            use std::io::Write;
+            let mut stderr = std::io::stderr().lock();
+            for p in &positionals {
+                let safe_path = neutralize_control_characters(p);
+                let detail = format!(
+                    "Failed to read \"{p}\": ENOENT: no such file or directory, open '{p}'"
+                );
+                let safe_detail = neutralize_control_characters(&detail);
+                let fail_tag = render_cli_notice(opts.color, "FAIL", false);
+                let _ = writeln!(stderr, "{fail_tag} {safe_path}: {safe_detail}");
+            }
+        }
+        return ExitCode::from(1);
+    }
+
     crate::original::run(&raw_os)
 }

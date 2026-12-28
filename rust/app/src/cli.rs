@@ -31,7 +31,7 @@ pub fn command() -> Command {
         .arg(
             Arg::new("color")
                 .long("color")
-                .num_args(1)
+                .num_args(0..=1)
                 .action(ArgAction::Append)
                 .value_parser(value_parser!(OsString)),
         )

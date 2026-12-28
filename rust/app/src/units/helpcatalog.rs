@@ -96,12 +96,7 @@ fn run_list(rest: &[String], color: ColorMode, fallback_opts: OutputOpts) -> Exi
     }
 }
 
-fn run_completion(
-    rest: &[String],
-    color: ColorMode,
-    fallback_opts: OutputOpts,
-    raw_os: &[OsString],
-) -> ExitCode {
+fn run_completion(rest: &[String], color: ColorMode, fallback_opts: OutputOpts) -> ExitCode {
     let mut help = false;
     let mut yes = false;
     let mut dry_run = false;
@@ -166,7 +161,7 @@ fn run_completion(
         return emit_help(color, fallback_opts);
     }
     if installing {
-        return crate::original::run(raw_os);
+        return crate::completion_install::run_completion_install(yes, dry_run, color);
     }
     let Some(script) = shell.and_then(render_completion) else {
         return emit_failure(
@@ -207,7 +202,7 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
         return run_list(&args[1..], color, fallback_opts);
     }
     if first == "completion" {
-        return run_completion(&args[1..], color, fallback_opts, &raw_os);
+        return run_completion(&args[1..], color, fallback_opts);
     }
 
     if first == "--version" || first == "-v" {
@@ -229,6 +224,9 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
     }
 
     if TOP_LEVEL_COMMANDS.contains(&first) {
+        if let Some(code) = crate::units::dispatch(first, _matches) {
+            return code;
+        }
         return crate::original::run(&raw_os);
     }
 

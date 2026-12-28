@@ -15,27 +15,13 @@ use crate::cli_io::{
     OutputOpts, emit_failure, extract_color_flag, finish_stdout, render_cli_help,
     resolve_node_path, sniff_output_options,
 };
+use crate::js_runner::{
+    BLOCKED_EXPLICIT_KEYS, NodeRunRequest, build_cli_runtime_env, emit_execution, run_node_process,
+};
 
 const RUN_ALLOWED_FLAGS: &str = "--stdin, --timeout, --env, --json, --quiet, --color, --help, --";
 const DEFAULT_RUN_TIMEOUT_MS: u64 = 30_000;
 const MAX_CLI_STDIN_BYTES: usize = 16 * 1024 * 1024;
-
-const BLOCKED_EXPLICIT_KEYS: &[&str] = &[
-    "LD_PRELOAD",
-    "LD_AUDIT",
-    "LD_LIBRARY_PATH",
-    "DYLD_INSERT_LIBRARIES",
-    "DYLD_LIBRARY_PATH",
-    "DYLD_FRAMEWORK_PATH",
-    "DYLD_FALLBACK_LIBRARY_PATH",
-    "DYLD_FALLBACK_FRAMEWORK_PATH",
-    "NODE_OPTIONS",
-    "RUBYOPT",
-    "PERL5OPT",
-    "PYTHONSTARTUP",
-    "PYTHONINSPECT",
-    "BASH_ENV",
-];
 
 const PROJECT_ENTRY_CANDIDATES: &[&str] = &[
     "main.py",
@@ -111,17 +97,18 @@ fn parse_env_kv(raw: &str) -> Result<(&str, &str), String> {
     Ok((key, &raw[eq + 1..]))
 }
 
-enum StdinDrainOutcome {
-    Done,
+enum StdinReadOutcome {
+    Tty,
+    Data(String),
     TimedOut,
     Failed(String),
 }
 
-fn drain_stdin_within(timeout_ms: u64) -> StdinDrainOutcome {
+fn read_stdin_within(timeout_ms: u64) -> StdinReadOutcome {
     if std::io::stdin().is_terminal() {
-        return StdinDrainOutcome::Done;
+        return StdinReadOutcome::Tty;
     }
-    let (tx, rx) = mpsc::sync_channel::<Result<usize, String>>(8);
+    let (tx, rx) = mpsc::sync_channel::<Result<Vec<u8>, String>>(8);
     std::thread::spawn(move || {
         let mut handle = std::io::stdin().lock();
         let mut chunk = [0u8; 8192];
@@ -129,7 +116,7 @@ fn drain_stdin_within(timeout_ms: u64) -> StdinDrainOutcome {
             match handle.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(n) => {
-                    if tx.send(Ok(n)).is_err() {
+                    if tx.send(Ok(chunk[..n].to_vec())).is_err() {
                         break;
                     }
                 }
@@ -144,23 +131,25 @@ fn drain_stdin_within(timeout_ms: u64) -> StdinDrainOutcome {
     });
 
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
-    let mut total = 0usize;
+    let mut out = Vec::new();
     loop {
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            return StdinDrainOutcome::TimedOut;
+            return StdinReadOutcome::TimedOut;
         };
         match rx.recv_timeout(remaining) {
-            Ok(Ok(n)) => {
-                total = total.saturating_add(n);
-                if total > MAX_CLI_STDIN_BYTES {
-                    return StdinDrainOutcome::Failed(format!(
+            Ok(Ok(bytes)) => {
+                if out.len().saturating_add(bytes.len()) > MAX_CLI_STDIN_BYTES {
+                    return StdinReadOutcome::Failed(format!(
                         "stdin exceeded {MAX_CLI_STDIN_BYTES} byte limit"
                     ));
                 }
+                out.extend_from_slice(&bytes);
             }
-            Ok(Err(err)) => return StdinDrainOutcome::Failed(err),
-            Err(RecvTimeoutError::Disconnected) => return StdinDrainOutcome::Done,
-            Err(RecvTimeoutError::Timeout) => return StdinDrainOutcome::TimedOut,
+            Ok(Err(err)) => return StdinReadOutcome::Failed(err),
+            Err(RecvTimeoutError::Disconnected) => {
+                return StdinReadOutcome::Data(String::from_utf8_lossy(&out).into_owned());
+            }
+            Err(RecvTimeoutError::Timeout) => return StdinReadOutcome::TimedOut,
         }
     }
 }
@@ -200,9 +189,9 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
 
     let rest = &args[1..];
     let sep = rest.iter().position(|a| a == "--");
-    let command_args = match sep {
-        Some(idx) => &rest[..idx],
-        None => rest,
+    let (command_args, program_args): (&[String], &[String]) = match sep {
+        Some(idx) => (&rest[..idx], &rest[idx + 1..]),
+        None => (rest, &[]),
     };
 
     let mut json = false;
@@ -359,10 +348,19 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
     }
 
     // 2. Check target using lexical `path.resolve(target)` before touching piped
-    // stdin so executable targets fall back cleanly to Node without draining stdin.
+    // stdin so non-JS executable targets fall back cleanly without draining stdin.
     let Ok(resolved_target) = resolve_node_path(target) else {
         return crate::original::run(&raw_os);
     };
+    let is_native_js_file = std::fs::metadata(&resolved_target).is_ok_and(|m| {
+        m.is_file()
+            && resolved_target
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|ext| {
+                    matches!(ext.to_ascii_lowercase().as_str(), "js" | "mjs" | "cjs")
+                })
+    });
     let target_preflight_failure: Option<(&str, String)> = match std::fs::metadata(&resolved_target)
     {
         Err(err) if err.kind() == ErrorKind::NotFound => Some((
@@ -387,15 +385,21 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
     // Keep the wired crate linked for upcoming native runtime environment planning.
     let _ = envvarscopes_rs::port::validate_env_var_key;
 
-    if blocked_env_key.is_none() && target_preflight_failure.is_none() {
+    if blocked_env_key.is_none() && target_preflight_failure.is_none() && !is_native_js_file {
         return crate::original::run(&raw_os);
     }
 
-    // Mirror `run.ts` order: read stdin first (if no `--stdin`), then validate env, then target.
-    if stdin_path.is_none() {
-        match drain_stdin_within(effective_timeout) {
-            StdinDrainOutcome::Done => {}
-            StdinDrainOutcome::TimedOut => {
+    // Mirror `run.ts` order: read stdin first, then validate env, then target/execute.
+    let stdin_data: Option<String> = if let Some(sp) = stdin_path {
+        match std::fs::read(sp) {
+            Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+            Err(_) => return crate::original::run(&raw_os),
+        }
+    } else {
+        match read_stdin_within(effective_timeout) {
+            StdinReadOutcome::Tty => None,
+            StdinReadOutcome::Data(data) => Some(data),
+            StdinReadOutcome::TimedOut => {
                 return emit_failure(
                     opts,
                     "lingua run",
@@ -406,7 +410,7 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
                     ),
                 );
             }
-            StdinDrainOutcome::Failed(detail) => {
+            StdinReadOutcome::Failed(detail) => {
                 return emit_failure(
                     opts,
                     "lingua run",
@@ -416,11 +420,7 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
                 );
             }
         }
-    } else if let Some(sp) = stdin_path
-        && std::fs::read(sp).is_err()
-    {
-        return crate::original::run(&raw_os);
-    }
+    };
 
     if let Some(key) = blocked_env_key {
         return emit_failure(
@@ -436,6 +436,30 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
 
     if let Some((reason, detail)) = target_preflight_failure {
         return emit_failure(opts, "lingua run", 1, reason, &detail);
+    }
+
+    if is_native_js_file {
+        let Ok(env) = build_cli_runtime_env(&env_pairs) else {
+            return crate::original::run(&raw_os);
+        };
+        let Some(target_str) = resolved_target.to_str() else {
+            return crate::original::run(&raw_os);
+        };
+        let cwd = resolved_target.parent().unwrap_or_else(|| Path::new("."));
+        let mut node_args = Vec::with_capacity(1 + program_args.len());
+        node_args.push(target_str.to_string());
+        node_args.extend(program_args.iter().cloned());
+        let exec = run_node_process(NodeRunRequest {
+            target: target.to_string(),
+            runtime: "node".to_string(),
+            cwd,
+            args: &node_args,
+            env: &env,
+            stdin_data,
+            timeout_ms: effective_timeout,
+            stream_live: !opts.json,
+        });
+        return emit_execution(opts, &exec, Vec::new(), "lingua run", !opts.json);
     }
 
     crate::original::run(&raw_os)

@@ -3,16 +3,19 @@
 //! execution commands (`replay`, `verify`, `verify-suite`) to the original.
 
 use std::ffi::OsString;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
+use std::path::Path;
 use std::process::ExitCode;
 
 use clap::ArgMatches;
-use serde_json::Value;
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::cli_io::{
     OutputOpts, emit_failure, emit_failure_with_extra, extract_color_flag, finish_stdout,
-    json_escape, render_cli_help, render_cli_success, sniff_output_options,
+    json_escape, render_cli_help, render_cli_notice, render_cli_success, sniff_output_options,
 };
+use crate::js_runner::{NodeRunRequest, build_cli_runtime_env, emit_execution, run_node_process};
 
 const MAX_CAPSULE_BYTES: usize = 4_194_304;
 const CURRENT_RUN_CAPSULE_VERSION: f64 = 1.0;
@@ -45,7 +48,7 @@ fn non_empty_inline<'a>(arg: &'a str, flag: &str) -> Result<&'a str, String> {
     Ok(value)
 }
 
-fn parse_timeout(raw: &str) -> Result<(), String> {
+fn parse_timeout(raw: &str) -> Result<u64, String> {
     if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
         return Err(format!(
             "--timeout expects integer milliseconds; got \"{raw}\""
@@ -57,10 +60,10 @@ fn parse_timeout(raw: &str) -> Result<(), String> {
     if !(100..=300_000).contains(&ms) {
         return Err("--timeout must be between 100 and 300000 milliseconds".to_string());
     }
-    Ok(())
+    Ok(ms)
 }
 
-fn parse_env_kv(raw: &str) -> Result<(), String> {
+fn parse_env_kv(raw: &str) -> Result<(&str, &str), String> {
     let Some(eq) = raw.find('=') else {
         return Err(format!(
             "--option expects \"key=value\" (got \"{raw}\"). Example: --option indent=4"
@@ -80,7 +83,18 @@ fn parse_env_kv(raw: &str) -> Result<(), String> {
     if !valid {
         return Err(format!("--env has an invalid variable name \"{key}\""));
     }
-    Ok(())
+    Ok((key, &raw[eq + 1..]))
+}
+
+fn sha256_hex(text: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let digest = Sha256::digest(text.as_bytes());
+    let mut out = String::with_capacity(64);
+    for &b in digest.as_slice() {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
 }
 
 fn run_capsule_exec_preflight(
@@ -100,6 +114,8 @@ fn run_capsule_exec_preflight(
     let mut help = false;
     let mut target_seen = false;
     let mut root_seen = false;
+    let mut timeout_ms: Option<u64> = None;
+    let mut env_pairs: Vec<(&str, &str)> = Vec::new();
     let mut positionals: Vec<&str> = Vec::new();
 
     let mut i = 1usize;
@@ -170,27 +186,51 @@ fn run_capsule_exec_preflight(
                 root_seen = true;
             }
             "--timeout" => {
-                if let Err(detail) =
-                    require_flag_value(rest, &mut i, "--timeout").and_then(parse_timeout)
-                {
-                    return emit_failure(fallback_opts, "lingua", 1, "invalid-arguments", &detail);
+                match require_flag_value(rest, &mut i, "--timeout").and_then(parse_timeout) {
+                    Ok(ms) => timeout_ms = Some(ms),
+                    Err(detail) => {
+                        return emit_failure(
+                            fallback_opts,
+                            "lingua",
+                            1,
+                            "invalid-arguments",
+                            &detail,
+                        );
+                    }
                 }
             }
             a if a.starts_with("--timeout=") => {
-                if let Err(detail) = non_empty_inline(a, "--timeout").and_then(parse_timeout) {
-                    return emit_failure(fallback_opts, "lingua", 1, "invalid-arguments", &detail);
+                match non_empty_inline(a, "--timeout").and_then(parse_timeout) {
+                    Ok(ms) => timeout_ms = Some(ms),
+                    Err(detail) => {
+                        return emit_failure(
+                            fallback_opts,
+                            "lingua",
+                            1,
+                            "invalid-arguments",
+                            &detail,
+                        );
+                    }
                 }
             }
-            "--env" => {
-                if let Err(detail) =
-                    require_flag_value(rest, &mut i, "--env").and_then(parse_env_kv)
-                {
+            "--env" => match require_flag_value(rest, &mut i, "--env").and_then(parse_env_kv) {
+                Ok(kv) => env_pairs.push(kv),
+                Err(detail) => {
                     return emit_failure(fallback_opts, "lingua", 1, "invalid-arguments", &detail);
                 }
-            }
+            },
             a if a.starts_with("--env=") => {
-                if let Err(detail) = non_empty_inline(a, "--env").and_then(parse_env_kv) {
-                    return emit_failure(fallback_opts, "lingua", 1, "invalid-arguments", &detail);
+                match non_empty_inline(a, "--env").and_then(parse_env_kv) {
+                    Ok(kv) => env_pairs.push(kv),
+                    Err(detail) => {
+                        return emit_failure(
+                            fallback_opts,
+                            "lingua",
+                            1,
+                            "invalid-arguments",
+                            &detail,
+                        );
+                    }
                 }
             }
             a if a.starts_with('-') => {
@@ -280,7 +320,222 @@ fn run_capsule_exec_preflight(
         };
     }
 
-    crate::original::run(raw_os)
+    if !matches!(sub, "replay" | "verify") || target_seen {
+        return crate::original::run(raw_os);
+    }
+
+    let Ok(meta) = std::fs::metadata(file_path) else {
+        return crate::original::run(raw_os);
+    };
+    if !meta.is_file() {
+        return crate::original::run(raw_os);
+    }
+    let Ok(raw_content) = std::fs::read_to_string(file_path) else {
+        return crate::original::run(raw_os);
+    };
+    let ParseOutcome::Valid(capsule) = parse_run_capsule(&raw_content) else {
+        return crate::original::run(raw_os);
+    };
+
+    let language = capsule["tab"]["language"].as_str().unwrap_or("");
+    let runtime_mode = capsule["tab"]["runtimeMode"].as_str().unwrap_or("");
+    let source_content = capsule["source"]["content"].as_str().unwrap_or("");
+    let recorded_hash = capsule["source"]["contentHash"].as_str().unwrap_or("");
+    let capsule_id = capsule["capsuleId"].as_str().unwrap_or("").to_string();
+    let recorded_status = capsule["result"]["status"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    let recorded_runner = capsule["environment"]["runner"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+
+    if language != "javascript" || runtime_mode != "worker" || source_content.len() > 32 * 1024 {
+        return crate::original::run(raw_os);
+    }
+
+    // Verify source hash & strict verification gate before launching Node.
+    let extra_base: Vec<(&str, &str)> = if sub == "replay" {
+        vec![("command", "capsule-replay"), ("capsuleId", &capsule_id)]
+    } else {
+        vec![
+            ("command", "capsule-verify"),
+            ("verdict", "inconclusive"),
+            ("capsuleId", &capsule_id),
+        ]
+    };
+    let label = if sub == "replay" {
+        "lingua capsule replay"
+    } else {
+        "lingua capsule verify"
+    };
+
+    if sha256_hex(source_content) != recorded_hash {
+        return emit_failure_with_extra(
+            opts,
+            label,
+            1,
+            "content-hash-mismatch",
+            "Capsule source content does not match its recorded SHA-256 hash; refusing to execute it.",
+            &extra_base,
+        );
+    }
+    if sub == "verify" {
+        match capsuleverification_rs::port::capsule_strict_verification_refusal(capsule.clone()) {
+            Ok(None) => {}
+            _ => return crate::original::run(raw_os),
+        }
+    }
+
+    let env = match build_cli_runtime_env(&env_pairs) {
+        Ok(e) => e,
+        Err(detail) => {
+            return emit_failure_with_extra(
+                opts,
+                label,
+                1,
+                "blocked-environment-variable",
+                &detail,
+                &extra_base,
+            );
+        }
+    };
+
+    let wrapped = format!(
+        "(async () => {{\n{source_content}\n}})().catch(error => {{\n  console.error(error instanceof Error ? error.stack : String(error));\n  process.exitCode = 1;\n}});"
+    );
+    let mut node_args = vec![
+        "--input-type=commonjs".to_string(),
+        "-e".to_string(),
+        wrapped,
+        "--".to_string(),
+    ];
+    if let Some(items) = capsule["input"]["args"].as_array() {
+        for item in items {
+            if let Some(s) = item.as_str() {
+                node_args.push(s.to_string());
+            }
+        }
+    }
+    let stdin_data = capsule["input"]["stdin"].as_str().map(str::to_string);
+    let cwd = std::env::current_dir().unwrap_or_else(|_| Path::new(".").to_path_buf());
+    let stream_live = sub == "replay" && !opts.json;
+    let exec = run_node_process(NodeRunRequest {
+        target: format!("capsule:{capsule_id}"),
+        runtime: "node-worker".to_string(),
+        cwd: &cwd,
+        args: &node_args,
+        env: &env,
+        stdin_data,
+        timeout_ms: timeout_ms.unwrap_or(30_000),
+        stream_live,
+    });
+
+    let run_val = exec.to_json_value();
+    let Ok(comparison) =
+        capsuleverification_rs::port::compare_capsule_streams(capsule.clone(), run_val.clone())
+    else {
+        return crate::original::run(raw_os);
+    };
+    let cmp_matches = comparison["matches"].as_bool().unwrap_or(false);
+    let cmp_status = comparison["status"].as_bool().unwrap_or(false);
+    let cmp_stdout = comparison["stdout"].as_bool().unwrap_or(false);
+    let cmp_stderr = comparison["stderr"].as_bool().unwrap_or(false);
+
+    if sub == "replay" {
+        let code = emit_execution(
+            opts,
+            &exec,
+            vec![
+                ("command", json!("capsule-replay")),
+                ("capsuleId", json!(capsule_id)),
+                ("recordedStatus", json!(recorded_status)),
+                ("comparison", comparison),
+            ],
+            label,
+            !opts.json,
+        );
+        if !opts.json && !opts.quiet {
+            let notice = format!(
+                "{label}: {} (status={cmp_status}, stdout={cmp_stdout}, stderr={cmp_stderr})",
+                if cmp_matches {
+                    "recorded output matches"
+                } else {
+                    "recorded output differs"
+                }
+            );
+            let styled = render_cli_notice(opts.color, &notice, cmp_matches);
+            let _ = writeln!(std::io::stderr().lock(), "{styled}");
+        }
+        return code;
+    }
+
+    // `capsule verify`: strict verdict matching `strictCapsuleVerdict`.
+    let incomplete = exec.truncated.is_some_and(|(o, e)| o || e)
+        || matches!(exec.status, "timeout" | "stopped")
+        || matches!(
+            exec.reason,
+            Some("missing-runtime" | "spawn-failed" | "prepare-failed")
+        );
+    let verdict = if incomplete {
+        "inconclusive"
+    } else if cmp_matches {
+        "pass"
+    } else {
+        "fail"
+    };
+    let verify_reason: Option<&str> = if incomplete {
+        Some(exec.reason.unwrap_or("incomplete-execution"))
+    } else if let Some(r) = exec.reason {
+        Some(r)
+    } else if verdict == "fail" {
+        Some("output-drift")
+    } else {
+        None
+    };
+
+    if opts.json {
+        let mut obj = Map::new();
+        obj.insert("ok".to_string(), json!(verdict == "pass"));
+        obj.insert("command".to_string(), json!("capsule-verify"));
+        obj.insert("capsuleId".to_string(), json!(capsule_id));
+        obj.insert("sourceMode".to_string(), json!("captured"));
+        obj.insert("verdict".to_string(), json!(verdict));
+        obj.insert("comparison".to_string(), comparison);
+        obj.insert("recordedRuntime".to_string(), json!(recorded_runner));
+        obj.insert("actualRuntime".to_string(), json!(exec.runtime));
+        if let Some(r) = verify_reason {
+            obj.insert("reason".to_string(), json!(r));
+        }
+        obj.insert("run".to_string(), run_val);
+        let body = serde_json::to_string(&Value::Object(obj)).unwrap_or_default();
+        let _ = finish_stdout(&format!("{body}\n"));
+    } else {
+        let _ = emit_execution(opts, &exec, Vec::new(), label, true);
+        if !opts.quiet {
+            let reason_part = verify_reason.map(|r| format!(" ({r})")).unwrap_or_default();
+            let notice = format!(
+                "{label}: {verdict}{reason_part} (status={cmp_status}, stdout={cmp_stdout}, stderr={cmp_stderr}, recorded={recorded_runner}, actual={})",
+                exec.runtime
+            );
+            let styled = render_cli_notice(opts.color, &notice, verdict == "pass");
+            let _ = writeln!(std::io::stderr().lock(), "{styled}");
+        }
+    }
+
+    if exec.status != "success" {
+        return if exec.reason == Some("missing-runtime") {
+            ExitCode::from(3)
+        } else {
+            ExitCode::from(2)
+        };
+    }
+    match verdict {
+        "pass" => ExitCode::SUCCESS,
+        "fail" => ExitCode::from(5),
+        _ => ExitCode::from(6),
+    }
 }
 
 enum ParseOutcome {
@@ -662,7 +917,14 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
     };
 
     match parse_run_capsule(&raw_content) {
-        ParseOutcome::SyntaxFallback => crate::original::run(&raw_os),
+        ParseOutcome::SyntaxFallback => match crate::js_json::check_json_syntax_v8(&raw_content) {
+            Err(detail)
+                if detail.starts_with("Expected property name or '}' in JSON at position ") =>
+            {
+                emit_failure(opts, "lingua capsule validate", 1, "invalid-json", &detail)
+            }
+            _ => crate::original::run(&raw_os),
+        },
         ParseOutcome::Rejected { reason, detail } => {
             emit_failure(opts, "lingua capsule validate", 1, reason, &detail)
         }

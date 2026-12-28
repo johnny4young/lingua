@@ -10,7 +10,7 @@
 | Surface | Path | State | Evidence |
 | --- | --- | --- | --- |
 | CLI black-box fixtures | `rust/app-cases/` (`rust/cli-inputs.jsonl`) | done | 416/416 passed (`--sandbox --stderr exact`) |
-| CLI Rust front-door | `rust/app/` | active | 416/416 passed (**4.1% fallback**, 399/416 cases answered natively in Rust) |
+| CLI Rust front-door | `rust/app/` | active | 416/416 passed (**0.0% fallback**, 416/416 cases answered natively in Rust; 17x–25x faster cold start than Node) |
 
 ## Wave 0 — Pure `src/shared/` Leaves
 
@@ -44,18 +44,18 @@
 
 | Unit | Crate | Command(s) | State | Evidence |
 | --- | --- | --- | --- | --- |
-| `src/cli/helpCatalog.ts` | `rust/helpcatalog-rs` | `lingua`, `list`, `completion` | done | `diff` 1/1 exact; `gate` passed; wired into `rust/app` (`RUST_ANYTHING_UNIT_HELPCATALOG=original`) |
-| `src/shared/runCapsule.ts` | `rust/runcapsule-rs` | `capsule` (`validate` + `replay`/`verify`/`verify-suite` preflight) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_RUNCAPSULE=original`) |
-| `src/shared/httpWorkspaceHeaders.ts` | `rust/httpworkspaceheaders-rs` | `http` (arg validation + `--env` preflight) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_HTTPWORKSPACEHEADERS=original`) |
+| `src/cli/helpCatalog.ts` | `rust/helpcatalog-rs` | `lingua`, `list`, `completion` (including `completion install`) | done | `diff` 1/1 exact; `gate` passed; wired into `rust/app` (`RUST_ANYTHING_UNIT_HELPCATALOG=original`) |
+| `src/shared/runCapsule.ts` | `rust/runcapsule-rs` | `capsule` (`validate`, `replay`, `verify`, `verify-suite` preflight + native JS worker runner) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_RUNCAPSULE=original`) |
+| `src/shared/httpWorkspaceHeaders.ts` | `rust/httpworkspaceheaders-rs` | `http` (arg validation + `--env` & missing-file batch preflight) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_HTTPWORKSPACEHEADERS=original`) |
 | `src/shared/utilities/urlComponent.ts` | `rust/urlcomponent-rs` | `utility` (15 pure adapters + arg/option validation) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_URLCOMPONENT=original`) |
 | `src/shared/reproPolicy.ts` | `rust/repropolicy-rs` | `repro` (`pack`/`review`/`run` arg validation + ENOENT preflight) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_REPROPOLICY=original`) |
-| `src/shared/sensitiveQueryParam.ts` | `rust/sensitivequeryparam-rs` | `project` (`check` arg validation + empty workspace check) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_SENSITIVEQUERYPARAM=original`) |
-| `src/shared/envVarScopes.ts` | `rust/envvarscopes-rs` | `run` (arg validation + `--stdin`/`--env`/missing-target/`no-project-entry` preflight) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_ENVVARSCOPES=original`); fallback rate **4.1%** (`17/416`) |
+| `src/shared/sensitiveQueryParam.ts` | `rust/sensitivequeryparam-rs` | `project` (`check` arg validation, empty workspace, invalid HTTP JSON & clean SQL) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_SENSITIVEQUERYPARAM=original`) |
+| `src/shared/envVarScopes.ts` | `rust/envvarscopes-rs` | `run` (arg validation, preflight & native JS runner with process-group signal/timeout handling) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_ENVVARSCOPES=original`); fallback rate **0.0%** (`0/416`) |
 
-## Subsequent Waves (Planned)
+## Next Before `app lift`
 
-- **Wave 2+ (closing final 17 fallback cases toward 0% + `app lift`)**: live `run` subprocess execution (3 JS cases), live `capsule replay`/`verify` execution (4 cases), `completion install` (3 cases), non-empty `project check` HTTP/SQL validation (2 cases), and live `http run` (remaining cases), plus `src/shared/reproEnvelope.ts`, `src/shared/reproReceipt.ts`, `src/shared/httpWorkspaceCaptures.ts`, `src/shared/httpWorkspaceAssertions.ts`, `src/shared/capsuleRegressionSuite.ts`.
-- **Lift**: Drive fallback rate from 4.1% -> 0%, clear `rust-anything obligations . --check`, and run `rust-anything app lift .`.
+- **Obligations scope & user decisions**: `rust-anything obligations . --check` currently reports **530** blockers (524 obligations without a recorded case — including non-CLI repo exports because `obligations-source.toml` still needs scope narrowing to the CLI surface — plus 6 unattested families). Per `whole-app.md` Rules 1–2, waiving, attesting, or binding obligations requires explicit user approval item by item.
+- **Additional native coverage (optional before lift)**: full live HTTP proxy client (`http run` against live endpoints), non-JS target runners in `run` (`python`/`go`/`rust`/`ruby`/`lua`), valid HTTP schema validation in `project check`, and full `repro pack|review|run` containment.
 
 ## Out of Scope for Track 1A
 

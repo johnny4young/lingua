@@ -105,6 +105,24 @@ struct JsonParser<'a> {
     pos: usize,
 }
 
+fn line_col_at(src: &str, byte_pos: usize) -> (usize, usize, usize) {
+    let prefix = &src[..byte_pos.min(src.len())];
+    let mut utf16_pos = 0usize;
+    let mut line = 1usize;
+    let mut col = 1usize;
+    for ch in prefix.chars() {
+        let u = ch.len_utf16();
+        utf16_pos += u;
+        if ch == '\n' {
+            line += 1;
+            col = 1;
+        } else {
+            col += u;
+        }
+    }
+    (utf16_pos, line, col)
+}
+
 impl<'a> JsonParser<'a> {
     fn new(src: &'a str) -> Self {
         Self {
@@ -295,6 +313,12 @@ impl<'a> JsonParser<'a> {
                         self.pos += 1;
                         JsVal::Obj(Vec::new())
                     } else {
+                        if self.bytes.get(self.pos) != Some(&b'"') {
+                            let (pos, line, col) = line_col_at(self.src, self.pos);
+                            return Err(format!(
+                                "Expected property name or '}}' in JSON at position {pos} (line {line} column {col})"
+                            ));
+                        }
                         let key = self.parse_string()?;
                         self.skip_ws();
                         if self.bytes.get(self.pos) != Some(&b':') {
@@ -537,6 +561,10 @@ fn stringify_js_val(root: &JsVal, spaces: usize) -> String {
 pub fn parse_and_format_js_json(input: &str, spaces: usize) -> Result<String, String> {
     let val = JsonParser::new(input).parse()?;
     Ok(stringify_js_val(&val, spaces))
+}
+
+pub fn check_json_syntax_v8(input: &str) -> Result<(), String> {
+    JsonParser::new(input).parse().map(|_| ())
 }
 
 fn ordered_entries(map: &Map<String, Value>) -> Vec<(&str, &Value)> {

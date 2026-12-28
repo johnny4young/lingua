@@ -20,10 +20,14 @@ unicode-normalization = "0.1"
 url = "2"
 helpcatalog-rs = { path = "../helpcatalog-rs", default-features = false }
 runcapsule-rs = { path = "../runcapsule-rs", default-features = false }
+capsuleverification-rs = { path = "../capsuleverification-rs", default-features = false }
 httpworkspaceheaders-rs = { path = "../httpworkspaceheaders-rs", default-features = false }
 urlcomponent-rs = { path = "../urlcomponent-rs", default-features = false }
 repropolicy-rs = { path = "../repropolicy-rs", default-features = false }
 sensitivequeryparam-rs = { path = "../sensitivequeryparam-rs", default-features = false }
 envvarscopes-rs = { path = "../envvarscopes-rs", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [workspace]

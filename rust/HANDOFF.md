@@ -4,14 +4,14 @@
 - **Branch**: `feat/rust-cli-track-1a` (branched from `origin/main`).
 - **Where the port stands**:
   - Black-box CLI fixtures recorded in [`rust/app-cases/`](./app-cases/) (`416/416` passing on both `node dist/cli/lingua.cjs` and `rust/app/target/release/lingua`).
-  - Front door wired in [`rust/app/`](./app/) with **fallback rate `4.1%` (`17/416`)** — **399/416 (95.9%)** CLI cases now run natively in pure Rust across all 8 top-level commands:
-    - `lingua`, `list`, `completion` via `helpcatalog-rs` (`RUST_ANYTHING_UNIT_HELPCATALOG=original`).
-    - `capsule` (`validate` + `replay`/`verify`/`verify-suite` arg validation & ENOENT preflight) via `runcapsule-rs` (`RUST_ANYTHING_UNIT_RUNCAPSULE=original`).
-    - `http` (arg validation + `--env` ENOENT preflight) via `httpworkspaceheaders-rs` (`RUST_ANYTHING_UNIT_HTTPWORKSPACEHEADERS=original`).
+  - Front door wired in [`rust/app/`](./app/) with **fallback rate `0.0%` (`0/416`)** — **416/416 (100%)** recorded CLI black-box cases run natively in pure Rust across all 8 top-level commands (cold startup 2.5–3.3 ms vs 56.7–64.6 ms in Node, 17x–25x faster):
+    - `lingua`, `list`, `completion` (including `completion install`) via `helpcatalog-rs` (`RUST_ANYTHING_UNIT_HELPCATALOG=original`).
+    - `capsule` (`validate`, `replay`, `verify`, `verify-suite` preflight + native JS worker execution & `capsuleverification-rs` stream comparison) via `runcapsule-rs` (`RUST_ANYTHING_UNIT_RUNCAPSULE=original`).
+    - `http` (arg validation + `--env` & missing-file batch reporting) via `httpworkspaceheaders-rs` (`RUST_ANYTHING_UNIT_HTTPWORKSPACEHEADERS=original`).
     - `utility` (15 deterministic adapters + arg/option validation + 30 s bounded stdin) via `urlcomponent-rs` (`RUST_ANYTHING_UNIT_URLCOMPONENT=original`).
     - `repro` (`pack`/`review`/`run` arg validation + ENOENT preflight) via `repropolicy-rs` (`RUST_ANYTHING_UNIT_REPROPOLICY=original`).
-    - `project` (`check` arg validation + directory access + empty-workspace reporting) via `sensitivequeryparam-rs` (`RUST_ANYTHING_UNIT_SENSITIVEQUERYPARAM=original`).
-    - `run` (arg validation + `--stdin`/`--env`/`target-not-found`/`no-project-entry` preflight) via `envvarscopes-rs` (`RUST_ANYTHING_UNIT_ENVVARSCOPES=original`).
+    - `project` (`check` arg validation, empty workspace, invalid HTTP JSON & clean SQL; delegates SQL with quoted/secret patterns and valid HTTP schemas to Node) via `sensitivequeryparam-rs` (`RUST_ANYTHING_UNIT_SENSITIVEQUERYPARAM=original`).
+    - `run` (arg validation, preflight & native JS runner with host `node` resolution, process-group `SIGTERM`->`SIGKILL` timeout, and `SIGINT`/`SIGTERM`/`SIGHUP` forwarding) via `envvarscopes-rs` (`RUST_ANYTHING_UNIT_ENVVARSCOPES=original`).
   - 18 gated Rust crates total: 8 Wave-0 leaves (`utf8-rs`, `windowscmdshim-rs`, `rustedition-rs`, `redaction-rs`, `httpsensitiveheaders-rs`, `contenthash-rs`, `envvarscopes-rs`, `networkpolicy-rs`), 9 Wave-1/2 shared & utility units (`runcapsule-rs`, `httpworkspacequery-rs`, `httpworkspaceheaders-rs`, `capsuleverification-rs`, `urlcomponent-rs`, `qrcapacity-rs`, `stringinspect-rs`, `repropolicy-rs`, `sensitivequeryparam-rs`), and 1 CLI unit (`helpcatalog-rs`).
 - **Key references**:
   - Plan & unit states: [`MAP.md`](./MAP.md)
@@ -20,4 +20,4 @@
   - Domain glossary: [`GLOSSARY.md`](./GLOSSARY.md)
   - Last CLI replay report: [`app-cases/replay-report.md`](./app-cases/replay-report.md)
   - Obligations scope: [`obligations-source.toml`](./obligations-source.toml)
-- **Next unit**: Close the remaining 17 fallback cases (4.1% -> 0%): live `run` subprocess execution (3 cases), live `capsule replay`/`verify` (4 cases), `completion install` (3 cases), non-empty `project check` (2 cases), and remaining `http run` / live cases; then review `rust-anything obligations . --check` and lift with `rust-anything app lift .`.
+- **Next step**: Decide with the user whether to (a) scope `rust/obligations-source.toml` strictly to `src/cli/**` + its shared leaves and review `rust-anything obligations . --check` blockers for `app lift`, or (b) keep expanding native Rust runtime parity (live `http run`, non-JS `run` toolchains, valid HTTP `project check`, full `repro`) before lifting.

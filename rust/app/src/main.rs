@@ -1,7 +1,9 @@
 mod cli;
 mod cli_io;
+mod completion_install;
 mod completion_render;
 mod js_json;
+mod js_runner;
 mod original;
 mod units;
 mod utility_catalog;

@@ -83,6 +83,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "capsuleverification-rs"
+version = "0.1.0"
+dependencies = [
+ "mimalloc",
+ "napi",
+ "napi-build",
+ "napi-derive",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cc"
 version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -510,10 +522,12 @@ dependencies = [
 name = "lingua"
 version = "0.1.0"
 dependencies = [
+ "capsuleverification-rs",
  "clap",
  "envvarscopes-rs",
  "helpcatalog-rs",
  "httpworkspaceheaders-rs",
+ "libc",
  "num-bigint",
  "repropolicy-rs",
  "runcapsule-rs",
