@@ -806,8 +806,9 @@ jobs:
           rustup default stable
           rustc --version
           cargo --version
-      - name: Windows Rust CLI fmt, clippy, unit tests and smoke
-        run: |
-          pnpm run check:rust-licenses
-          pnpm run check:rust-cli
-          cargo run --manifest-path rust/app/Cargo.toml -- --version
+      - name: Windows Rust third-party license policy
+        run: pnpm run check:rust-licenses
+      - name: Windows Rust CLI fmt, clippy and unit tests
+        run: pnpm run check:rust-cli
+      - name: Windows Rust CLI binary smoke
+        run: cargo run --manifest-path rust/app/Cargo.toml -- --version

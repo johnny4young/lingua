@@ -589,6 +589,7 @@ fn resolve_repro_effective_policy(
     (Some(eff), controls, Vec::new())
 }
 
+#[cfg(target_os = "macos")]
 fn compute_repro_effective_policy_digest(eff: &EffectivePolicy) -> String {
     let mut grants = eff.ambient_grants.clone();
     grants.sort_by(|a, b| cmp_utf16(a, b));
