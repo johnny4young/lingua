@@ -28,6 +28,11 @@ const APPROVED_LICENSE_IDS = new Set([
   'Zlib',
 ]);
 
+const APPROVED_LICENSE_EXCEPTIONS = new Set([
+  // Standard LLVM exception on Apache-2.0 (more permissive than Apache-2.0 alone; used by target-lexicon).
+  'Apache-2.0 WITH LLVM-exception',
+]);
+
 /** Evaluates an SPDX expression; `/` is Cargo's legacy spelling of `OR`. */
 export function isCargoLicenseAllowed(expression) {
   if (typeof expression !== 'string') return false;
@@ -40,10 +45,11 @@ export function isCargoLicenseAllowed(expression) {
       const allowed = parseOr();
       return tokens[index++] === ')' && allowed;
     }
-    // A `WITH` exception is a different license, so it is never approved implicitly.
+    // A `WITH` exception is a different license, so only explicitly reviewed exceptions pass.
     if (tokens[index] === 'WITH') {
+      const exception = tokens[index + 1];
       index += 2;
-      return false;
+      return APPROVED_LICENSE_EXCEPTIONS.has(`${token} WITH ${exception}`);
     }
     return APPROVED_LICENSE_IDS.has(token);
   };

@@ -1,0 +1,558 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{Map, Value, json};
+use url::Url;
+
+const ALLOWED_QUICK_LAUNCHER_PRESETS: &[&str] = &[
+    "CommandOrControl+Shift+Space",
+    "CommandOrControl+Alt+L",
+    "CommandOrControl+Shift+L",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IpcAction {
+    None,
+    Quit(i32),
+}
+
+#[derive(Debug, Clone)]
+pub struct SmokeProbeConfig {
+    pub output_path: PathBuf,
+}
+
+#[derive(Debug, Clone)]
+pub struct DesktopState {
+    pub user_data_dir: PathBuf,
+    pub device_id: String,
+    pub smoke_probe: Option<SmokeProbeConfig>,
+    pub allow_external_open: bool,
+    pub smoke_probe_written: Arc<Mutex<bool>>,
+}
+
+impl DesktopState {
+    pub fn new(user_data_dir: PathBuf, smoke_probe: Option<SmokeProbeConfig>) -> Self {
+        let device_id = load_or_create_device_id(&user_data_dir);
+        Self {
+            user_data_dir,
+            device_id,
+            smoke_probe,
+            allow_external_open: true,
+            smoke_probe_written: Arc::new(Mutex::new(false)),
+        }
+    }
+
+    pub fn consent_mirror_path(&self) -> PathBuf {
+        self.user_data_dir.join("telemetry-consent.json")
+    }
+
+    pub fn plugins_dir(&self) -> PathBuf {
+        self.user_data_dir.join("plugins")
+    }
+}
+
+pub fn desktop_platform_name() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "darwin"
+    } else if cfg!(target_os = "windows") {
+        "win32"
+    } else {
+        "linux"
+    }
+}
+
+fn load_or_create_device_id(user_data_dir: &Path) -> String {
+    let path = user_data_dir.join("device-id");
+    if let Ok(existing) = fs::read_to_string(&path) {
+        let trimmed = existing.trim();
+        if !trimmed.is_empty() && trimmed.len() <= 128 {
+            return trimmed.to_string();
+        }
+    }
+    let id = generate_uuid_v4();
+    if fs::create_dir_all(user_data_dir).is_ok() {
+        let _ = fs::write(&path, format!("{id}\n"));
+    }
+    id
+}
+
+fn generate_uuid_v4() -> String {
+    let mut bytes = [0u8; 16];
+    if getrandom::getrandom(&mut bytes).is_err() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        bytes.copy_from_slice(&nanos.to_le_bytes());
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0],
+        bytes[1],
+        bytes[2],
+        bytes[3],
+        bytes[4],
+        bytes[5],
+        bytes[6],
+        bytes[7],
+        bytes[8],
+        bytes[9],
+        bytes[10],
+        bytes[11],
+        bytes[12],
+        bytes[13],
+        bytes[14],
+        bytes[15]
+    )
+}
+
+pub fn normalize_external_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = Url::parse(trimmed).ok()?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return None;
+    }
+    // Credentials in a URL can disguise the real host behind a userinfo prefix.
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    Some(parsed.to_string())
+}
+
+pub fn resolve_license_type(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "Unknown".to_string();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("see ") && lower.contains("license") {
+        return "Commercial".to_string();
+    }
+    if trimmed.eq_ignore_ascii_case("UNLICENSED") {
+        return "Commercial".to_string();
+    }
+    trimmed.to_string()
+}
+
+pub fn build_app_info() -> Value {
+    let product_name = env!("LINGUA_DESKTOP_PRODUCT_NAME");
+    let version = env!("LINGUA_DESKTOP_VERSION");
+    let license_raw = env!("LINGUA_DESKTOP_LICENSE");
+    let build_date_raw = env!("LINGUA_DESKTOP_BUILD_DATE");
+    let website_raw = env!("LINGUA_DESKTOP_WEBSITE_URL");
+    let repo_raw = env!("LINGUA_DESKTOP_REPOSITORY_URL");
+
+    let build_date = if build_date_raw.trim().is_empty() {
+        Value::Null
+    } else {
+        Value::String(build_date_raw.trim().to_string())
+    };
+    let repository_url = normalize_external_url(repo_raw);
+    let website_url = normalize_external_url(website_raw);
+    let license_url = repository_url
+        .as_ref()
+        .map(|repo| format!("{}/blob/main/LICENSE", repo.trim_end_matches('/')));
+
+    json!({
+        "productName": product_name,
+        "version": version,
+        "buildDate": build_date,
+        "licenseType": resolve_license_type(license_raw),
+        "repositoryUrl": repository_url,
+        "websiteUrl": website_url,
+        "licenseUrl": license_url,
+    })
+}
+
+pub fn detect_system_languages() -> Vec<String> {
+    for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(raw) = std::env::var(var)
+            && let Some(tag) = normalize_locale_tag(&raw)
+        {
+            return vec![tag];
+        }
+    }
+    vec!["en-US".to_string()]
+}
+
+fn normalize_locale_tag(raw: &str) -> Option<String> {
+    let base = raw.trim().split(['.', '@']).next()?.trim();
+    if base.is_empty() || base.eq_ignore_ascii_case("C") || base.eq_ignore_ascii_case("POSIX") {
+        return None;
+    }
+    Some(base.replace('_', "-"))
+}
+
+fn write_consent_mirror(mirror_path: &Path, value: &str) -> Result<(), String> {
+    if !matches!(value, "granted" | "declined" | "unset") {
+        return Err(format!("Refusing to write unknown consent value: {value}"));
+    }
+    if let Some(parent) = mirror_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp_path = mirror_path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let written_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let payload = format!(
+        "{}\n",
+        json!({ "telemetryConsent": value, "writtenAt": written_at })
+    );
+    fs::write(&tmp_path, payload).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
+    }
+    fs::rename(&tmp_path, mirror_path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Handle a raw JSON message posted from `window.ipc.postMessage(...)`.
+/// Returns `(optional_response_json_for_renderer, host_action)`.
+pub fn handle_wire_message(state: &DesktopState, raw: &str) -> (Option<Value>, IpcAction) {
+    let parsed: Value = match serde_json::from_str(raw) {
+        Ok(v) => v,
+        Err(_) => return (None, IpcAction::None),
+    };
+    let Some(obj) = parsed.as_object() else {
+        return (None, IpcAction::None);
+    };
+    let kind = obj.get("kind").and_then(Value::as_str).unwrap_or("");
+    let channel = obj.get("channel").and_then(Value::as_str).unwrap_or("");
+    let args = obj
+        .get("args")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    match kind {
+        "invoke" => {
+            let Some(id) = obj.get("id").and_then(Value::as_u64) else {
+                return (None, IpcAction::None);
+            };
+            let (result, action) = dispatch_invoke(state, channel, &args);
+            let response = match result {
+                Ok(value) => json!({
+                    "kind": "response",
+                    "id": id,
+                    "ok": true,
+                    "value": value,
+                }),
+                Err(error) => json!({
+                    "kind": "response",
+                    "id": id,
+                    "ok": false,
+                    "error": error,
+                }),
+            };
+            (Some(response), action)
+        }
+        "send" => {
+            let action = dispatch_send(state, channel, &args);
+            (None, action)
+        }
+        "smoke-probe-report" => {
+            let action = handle_smoke_probe_report(state, obj);
+            (None, action)
+        }
+        _ => (None, IpcAction::None),
+    }
+}
+
+fn handle_smoke_probe_report(state: &DesktopState, obj: &Map<String, Value>) -> IpcAction {
+    let Some(probe) = &state.smoke_probe else {
+        return IpcAction::None;
+    };
+    let report = obj.get("report").cloned().unwrap_or(Value::Null);
+    let ok = report.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    if let Some(parent) = probe.output_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(pretty) = serde_json::to_string_pretty(&report) {
+        let _ = fs::write(&probe.output_path, format!("{pretty}\n"));
+    }
+    if let Ok(mut guard) = state.smoke_probe_written.lock() {
+        *guard = true;
+    }
+    IpcAction::Quit(if ok { 0 } else { 1 })
+}
+
+fn dispatch_send(state: &DesktopState, channel: &str, args: &[Value]) -> IpcAction {
+    match channel {
+        "app:force-close" => IpcAction::Quit(0),
+        "app:cancel-close" | "app:deep-link-renderer-ready" => IpcAction::None,
+        "desktop-smoke:finish" => {
+            if state.smoke_probe.is_none() {
+                return IpcAction::None;
+            }
+            let success = args.first().and_then(Value::as_bool).unwrap_or(false);
+            IpcAction::Quit(if success { 0 } else { 1 })
+        }
+        _ => IpcAction::None,
+    }
+}
+
+fn dispatch_invoke(
+    state: &DesktopState,
+    channel: &str,
+    args: &[Value],
+) -> (Result<Value, String>, IpcAction) {
+    let result = match channel {
+        "app:get-info" => Ok(build_app_info()),
+        "app:get-system-languages" => Ok(json!(detect_system_languages())),
+        "app:open-external" => {
+            let opened = args
+                .first()
+                .and_then(Value::as_str)
+                .and_then(normalize_external_url)
+                .map(|url| {
+                    if !state.allow_external_open {
+                        true
+                    } else {
+                        open::that_detached(url).is_ok()
+                    }
+                })
+                .unwrap_or(false);
+            Ok(Value::Bool(opened))
+        }
+        "app:consume-storage-migration-notice"
+        | "app:consume-renderer-recovery"
+        | "app:consume-pending-deep-link" => Ok(Value::Null),
+        "app:get-global-quick-launcher" => Ok(json!({
+            "ok": true,
+            "enabled": false,
+            "shortcut": Value::Null,
+            "reason": "unavailable",
+        })),
+        "app:set-global-quick-launcher" => {
+            let shortcut = args
+                .first()
+                .and_then(|v| v.get("shortcut"))
+                .and_then(Value::as_str);
+            let reason = match shortcut {
+                Some(s) if ALLOWED_QUICK_LAUNCHER_PRESETS.contains(&s) => "unavailable",
+                _ => "invalid-shortcut",
+            };
+            Ok(json!({
+                "ok": false,
+                "enabled": false,
+                "shortcut": Value::Null,
+                "reason": reason,
+            }))
+        }
+        // Host process.env never crosses into the renderer.
+        "env:snapshot" => Ok(Value::Object(Map::new())),
+        "consent:set" => {
+            let value = args.first().and_then(Value::as_str);
+            match value {
+                Some(v @ ("granted" | "declined" | "unset")) => {
+                    match write_consent_mirror(&state.consent_mirror_path(), v) {
+                        Ok(()) => Ok(json!({ "ok": true })),
+                        Err(message) => Ok(json!({
+                            "ok": false,
+                            "reason": "write-failed",
+                            "message": message,
+                        })),
+                    }
+                }
+                _ => Ok(json!({
+                    "ok": false,
+                    "reason": "invalid-value",
+                })),
+            }
+        }
+        "updates:get-state" | "updates:check" => Ok(json!({
+            "status": "unavailable",
+            "supported": false,
+            "enabled": false,
+            "message": "",
+        })),
+        "updates:restart-to-apply" => Ok(Value::Bool(false)),
+        "plugins:get-install-directory" => Ok(Value::String(
+            state.plugins_dir().to_string_lossy().into_owned(),
+        )),
+        "plugins:list" => Ok(Value::Array(Vec::new())),
+        "license:get-state" => Ok(json!({
+            "token": Value::Null,
+            "status": { "kind": "free" },
+            "deviceId": state.device_id,
+            "lastVerifiedAt": Value::Null,
+            "serverSync": "disabled",
+            "devices": Value::Null,
+            "deviceLimit": Value::Null,
+        })),
+        "secrets:status" => Ok(json!({ "mode": "session" })),
+        "local-mcp:get-state" => Ok(json!({ "status": "stopped" })),
+        "utility-popout:list-open" => Ok(Value::Array(Vec::new())),
+        "desktop-smoke:get-config" => Ok(Value::Null),
+        "desktop-smoke:get-offline-blocks" => Ok(Value::Array(Vec::new())),
+        "desktop-smoke:get-memory-snapshot" => Ok(json!({
+            "ok": false,
+            "reason": "smoke-disabled",
+        })),
+        _ => Err(format!(
+            "NOT_IMPLEMENTED: IPC channel '{channel}' is not yet implemented in the Rust desktop shell"
+        )),
+    };
+
+    (result, IpcAction::None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_state() -> (DesktopState, PathBuf) {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("lingua-desktop-ipc-{nanos}"));
+        fs::create_dir_all(&dir).expect("temp userData dir");
+        let mut state = DesktopState::new(dir.clone(), None);
+        state.allow_external_open = false;
+        (state, dir)
+    }
+
+    fn invoke(state: &DesktopState, id: u64, channel: &str, args: Value) -> Value {
+        let frame = json!({
+            "kind": "invoke",
+            "id": id,
+            "channel": channel,
+            "args": args,
+        });
+        let (resp, _action) = handle_wire_message(state, &frame.to_string());
+        resp.expect("invoke should produce response")
+    }
+
+    #[test]
+    fn handles_wave_one_app_env_license_secrets_updates_and_plugins() {
+        let (state, dir) = test_state();
+
+        let info = invoke(&state, 1, "app:get-info", json!([]));
+        assert_eq!(info["ok"], true);
+        assert_eq!(info["value"]["productName"], "Lingua");
+        assert_eq!(info["value"]["licenseType"], "FSL-1.1-MIT");
+        assert!(
+            info["value"]["version"]
+                .as_str()
+                .is_some_and(|v| !v.is_empty())
+        );
+
+        let langs = invoke(&state, 2, "app:get-system-languages", json!([]));
+        assert_eq!(langs["ok"], true);
+        assert!(langs["value"].as_array().is_some_and(|a| !a.is_empty()));
+
+        let env_snap = invoke(&state, 3, "env:snapshot", json!([]));
+        assert_eq!(env_snap["ok"], true);
+        assert_eq!(env_snap["value"], json!({}));
+
+        let secrets = invoke(&state, 4, "secrets:status", json!([]));
+        assert_eq!(secrets["value"], json!({ "mode": "session" }));
+
+        let license = invoke(&state, 5, "license:get-state", json!([]));
+        assert_eq!(license["value"]["status"]["kind"], "free");
+        assert_eq!(license["value"]["serverSync"], "disabled");
+        assert_eq!(license["value"]["deviceId"], state.device_id);
+
+        let updates = invoke(&state, 6, "updates:get-state", json!([]));
+        assert_eq!(updates["value"]["status"], "unavailable");
+        assert_eq!(updates["value"]["supported"], false);
+
+        let plugins = invoke(&state, 7, "plugins:list", json!([]));
+        assert_eq!(plugins["value"], json!([]));
+
+        let mcp = invoke(&state, 8, "local-mcp:get-state", json!([]));
+        assert_eq!(mcp["value"]["status"], "stopped");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn enforces_external_url_and_consent_validation() {
+        let (state, dir) = test_state();
+
+        assert_eq!(
+            invoke(
+                &state,
+                1,
+                "app:open-external",
+                json!(["https://lingua.dev"])
+            )["value"],
+            true
+        );
+        let with_userinfo = format!("https://demo{}@lingua.dev", ":example");
+        for bad in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            with_userinfo.as_str(),
+            "ftp://example.com",
+            "",
+        ] {
+            assert_eq!(
+                invoke(&state, 2, "app:open-external", json!([bad]))["value"],
+                false,
+                "expected reject for {bad}"
+            );
+        }
+
+        let bad_consent = invoke(&state, 3, "consent:set", json!(["maybe"]));
+        assert_eq!(
+            bad_consent["value"],
+            json!({ "ok": false, "reason": "invalid-value" })
+        );
+
+        let ok_consent = invoke(&state, 4, "consent:set", json!(["declined"]));
+        assert_eq!(ok_consent["value"], json!({ "ok": true }));
+        let raw = fs::read_to_string(state.consent_mirror_path()).expect("consent file written");
+        let parsed: Value = serde_json::from_str(&raw).expect("valid json");
+        assert_eq!(parsed["telemetryConsent"], "declined");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(state.consent_mirror_path())
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn returns_not_implemented_for_unported_channels_and_handles_force_close() {
+        let (state, dir) = test_state();
+
+        let unknown = invoke(&state, 99, "fs:readdir", json!(["root", "."]));
+        assert_eq!(unknown["ok"], false);
+        assert!(
+            unknown["error"]
+                .as_str()
+                .is_some_and(|msg| msg.starts_with("NOT_IMPLEMENTED:"))
+        );
+
+        let (resp, action) = handle_wire_message(
+            &state,
+            &json!({ "kind": "send", "channel": "app:force-close", "args": [] }).to_string(),
+        );
+        assert!(resp.is_none());
+        assert_eq!(action, IpcAction::Quit(0));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

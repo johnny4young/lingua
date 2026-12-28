@@ -17,6 +17,7 @@ describe('check-rust-licenses', () => {
   it('allows permissive and dual-licensed permissive Cargo expressions and blocks copyleft or unknown', () => {
     expect(isCargoLicenseAllowed('MIT')).toBe(true);
     expect(isCargoLicenseAllowed('MIT OR Apache-2.0')).toBe(true);
+    expect(isCargoLicenseAllowed('Apache-2.0 WITH LLVM-exception')).toBe(true);
     expect(isCargoLicenseAllowed('Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT')).toBe(true);
     expect(isCargoLicenseAllowed('Unlicense OR MIT')).toBe(true);
     expect(isCargoLicenseAllowed('GPL-3.0 OR MIT')).toBe(true);

@@ -79,6 +79,20 @@ Direct dependencies of the Rust CLI in `rust/app`, which no release ships yet.
 | `url` | MIT OR Apache-2.0 |
 | `windows-sys` | MIT OR Apache-2.0 |
 
+## Rust Desktop Crates
+
+Direct dependencies of the Rust desktop shell in `rust/desktop`, which no
+release ships yet.
+
+| Crate | License |
+| --- | --- |
+| `getrandom` | MIT OR Apache-2.0 |
+| `open` | MIT |
+| `serde_json` | MIT OR Apache-2.0 |
+| `tao` | Apache-2.0 |
+| `url` | MIT OR Apache-2.0 |
+| `wry` | Apache-2.0 OR MIT |
+
 ## Vendored Runtime Files
 
 | File | Source | License |

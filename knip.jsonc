@@ -15,6 +15,7 @@
         "src/main/sqlHost/hostEntry.ts",
         "src/main/sqlLocal/localEntry.ts",
         "src/preload/index.ts",
+        "src/preload/wryBridgeEntry.ts",
         // Web-only alias target invisible to static import scanning.
         "src/web/plugin-catalog.ts",
         // CLI bundle entries and URL/dynamic runtime entries.
