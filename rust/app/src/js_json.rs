@@ -600,10 +600,17 @@ pub fn minify_js_val(val: &JsVal) -> String {
     stringify_js_val(val, 0, usize::MAX).unwrap_or_default()
 }
 
-/// `JSON.parse` into a `Value`: lone surrogates become U+FFFD, as they do when Node
-/// writes them out, and nesting is capped because `Value` consumers recurse.
+/// `JSON.parse` into a `Value`. It refuses unpaired surrogates, because a `String`
+/// would change the value that verification and digests compare, and it caps nesting
+/// because `Value` consumers recurse.
 pub fn parse_js_json_value(input: &str) -> Result<Value, String> {
     to_serde_value(&parse_js_json(input)?, 0)
+}
+
+fn to_rust_string(units: &[u16]) -> Result<String, String> {
+    String::from_utf16(units).map_err(|_| {
+        "a string holds an unpaired surrogate, which this CLI cannot represent".to_string()
+    })
 }
 
 fn to_serde_value(val: &JsVal, depth: usize) -> Result<Value, String> {
@@ -617,7 +624,7 @@ fn to_serde_value(val: &JsVal, depth: usize) -> Result<Value, String> {
             Value::from(*n as i64)
         }
         JsVal::Num(n) => Value::from(*n),
-        JsVal::Str(units) => Value::String(String::from_utf16_lossy(units)),
+        JsVal::Str(units) => Value::String(to_rust_string(units)?),
         JsVal::Arr(items) => {
             let mut out = Vec::with_capacity(items.len());
             for item in items {
@@ -629,7 +636,7 @@ fn to_serde_value(val: &JsVal, depth: usize) -> Result<Value, String> {
             let mut out = Map::with_capacity(entries.len());
             for (key, value) in entries {
                 let value = to_serde_value(value, depth + 1)?;
-                out.insert(String::from_utf16_lossy(key), value);
+                out.insert(to_rust_string(key)?, value);
             }
             Value::Object(out)
         }
@@ -757,11 +764,15 @@ mod tests {
     #[test]
     fn value_parse_keeps_js_semantics_and_caps_depth() {
         let value =
-            parse_js_json_value(r#"{"s":"cut \ud83d","n":1.0,"big":1e400,"s":"last \ud83d"}"#);
+            parse_js_json_value(r#"{"s":"first","n":1.0,"big":1e400,"s":"last \ud83d\ude00"}"#);
         assert_eq!(
             value.unwrap().to_string(),
-            "{\"s\":\"last \u{fffd}\",\"n\":1,\"big\":null}"
+            "{\"s\":\"last \u{1f600}\",\"n\":1,\"big\":null}"
         );
+        for unpaired in [r#"["cut \ud83d"]"#, r#"{"\ude00":1}"#] {
+            let err = parse_js_json_value(unpaired).unwrap_err();
+            assert!(err.contains("unpaired surrogate"), "{err}");
+        }
         let nested = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
         assert!(parse_js_json_value(&nested(MAX_VALUE_DEPTH)).is_ok());
         assert!(parse_js_json_value(&nested(MAX_VALUE_DEPTH + 2)).is_err());

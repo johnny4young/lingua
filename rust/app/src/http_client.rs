@@ -6,16 +6,18 @@
 //! - `src/shared/httpWorkspaceCaptures.ts`
 //! - `src/shared/httpWorkspaceAssertions.ts`
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{Cursor, ErrorKind, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::path::Path;
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use brotli_decompressor::Decompressor as BrotliDecompressor;
-use flate2::read::{DeflateDecoder, MultiGzDecoder, ZlibDecoder};
+use flate2::bufread::{DeflateDecoder, GzDecoder, ZlibDecoder};
 use num_bigint::BigUint;
 use regex::Regex;
 use serde_json::{Map, Number, Value, json};
@@ -43,6 +45,11 @@ pub const DEFAULT_HTTP_RUN_MAX_BODY_BYTES: usize = 64 * 1024;
 const MAX_REQUEST_BODY_BYTES: usize = 1_048_576;
 const MAX_RESPONSE_BODY_BYTES: usize = 4 * 1_048_576;
 const MAX_COMPRESSED_WIRE_BYTES: usize = 16 * 1_048_576;
+const MASKED_CAPTURE: &str = "[REDACTED]";
+/// Shorter captures are flags and counts; replacing them inside other captures would garble ids.
+const MIN_CAPTURED_SECRET_CHARS: usize = 8;
+/// Same limit as Fetch in Node. Each coding also nests one more reader.
+const MAX_CONTENT_ENCODINGS: usize = 5;
 const MAX_STREAM_MESSAGES: usize = 1_000;
 const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 30_000;
 const MAX_REQUEST_TIMEOUT_MS: u64 = 300_000;
@@ -1100,11 +1107,8 @@ fn collect_secret_resolved_values(env: Option<&HttpEnvironment>) -> Vec<String> 
         if !v.secret {
             continue;
         }
-        // Headers send the value without surrounding whitespace, so an echo can hold either form.
-        for form in [v.value.as_str(), js_trim(&v.value)] {
-            if !form.is_empty() && seen.insert(form.to_string()) {
-                out.push(form.to_string());
-            }
+        if !v.value.is_empty() && seen.insert(v.value.clone()) {
+            out.push(v.value);
         }
     }
     out
@@ -1202,13 +1206,18 @@ fn build_effective_environment(
 }
 
 fn mask_secret_values_in_text(input: &str, secret_values: &[String]) -> String {
-    let mut out = input.to_string();
-    for secret in secret_values {
-        if !secret.is_empty() {
-            out = out.replace(secret.as_str(), REDACTED_SENTINEL);
-        }
-    }
-    out
+    // Fetch trims header values before sending, so an echo can hold either form.
+    let mut forms: Vec<&str> = secret_values
+        .iter()
+        .map(|secret| (secret.as_str(), js_trim(secret)))
+        .filter(|(_, trimmed)| !trimmed.is_empty())
+        .flat_map(|(secret, trimmed)| [secret, trimmed])
+        .collect();
+    // Longest first, so a secret that contains another is not left half masked.
+    forms.sort_by_key(|form| std::cmp::Reverse(form.encode_utf16().count()));
+    forms.iter().fold(input.to_string(), |out, form| {
+        out.replace(form, REDACTED_SENTINEL)
+    })
 }
 
 fn mask_secret_values_in_response(resp: &HttpResponse, secret_values: &[String]) -> HttpResponse {
@@ -1852,6 +1861,14 @@ fn is_timeout_io_error(io_err: &std::io::Error, deadline: Instant) -> bool {
     Instant::now() >= deadline
 }
 
+fn classify_read_error(io_err: &std::io::Error, deadline: Instant) -> (&'static str, String) {
+    if is_timeout_io_error(io_err, deadline) {
+        ("timeout", "Request timed out".to_string())
+    } else {
+        ("network-error", io_err.to_string())
+    }
+}
+
 /// Counts events as bytes arrive without rescanning the whole body per chunk.
 #[derive(Default)]
 struct SseEventCounter {
@@ -1912,85 +1929,239 @@ fn read_capped_stream(
                     break;
                 }
             }
-            Err(io_err) => {
-                if is_timeout_io_error(&io_err, deadline) {
-                    return Err(("timeout", "Request timed out".to_string()));
-                }
-                return Err(("network-error", io_err.to_string()));
-            }
+            Err(io_err) => return Err(classify_read_error(&io_err, deadline)),
         }
     }
     Ok((kept, total_bytes, too_large))
 }
 
-fn read_capped_decoder(
-    mut reader: impl Read,
-    cap: usize,
-) -> Result<(Vec<u8>, usize, bool), std::io::Error> {
-    let mut kept = Vec::new();
-    let mut total_bytes: usize = 0;
-    let mut too_large = false;
-    let mut buf = [0u8; 16 * 1024];
-    loop {
-        match reader.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                total_bytes += n;
-                if total_bytes > cap {
-                    let overflow = total_bytes - cap;
-                    let keep_n = n.saturating_sub(overflow);
-                    kept.extend_from_slice(&buf[..keep_n]);
-                    too_large = true;
-                    break;
-                }
-                kept.extend_from_slice(&buf[..n]);
-            }
-            // Node flushes what a truncated stream decoded instead of failing.
-            Err(err) if err.kind() == ErrorKind::UnexpectedEof => break,
-            Err(err) => return Err(err),
-        }
-    }
-    Ok((kept, total_bytes, too_large))
+/// How the input of a decoder last answered, which tells a cut stream (Node keeps
+/// what it decoded) from a corrupt one and from a failed connection.
+#[derive(Clone, Copy, PartialEq)]
+enum InputState {
+    Open,
+    Ended,
+    Failed,
 }
 
-fn decode_content_encodings(
-    raw: Vec<u8>,
-    codings: &[String],
-    cap: usize,
-) -> Result<(Vec<u8>, usize, bool), String> {
-    if raw.is_empty() {
-        return Ok((raw, 0, false));
+struct TrackedInput<R> {
+    inner: R,
+    state: Rc<Cell<InputState>>,
+}
+
+impl<R: Read> Read for TrackedInput<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let result = self.inner.read(buf);
+        match &result {
+            Ok(0) if !buf.is_empty() => self.state.set(InputState::Ended),
+            Ok(_) => {}
+            Err(_) => self.state.set(InputState::Failed),
+        }
+        result
     }
-    let mut data = raw;
-    let mut total_size = data.len();
-    let mut too_large = false;
-    for coding in codings.iter().rev() {
-        let stage_res = match coding.as_str() {
-            "gzip" | "x-gzip" => read_capped_decoder(MultiGzDecoder::new(Cursor::new(&data)), cap),
-            "deflate" => match read_capped_decoder(ZlibDecoder::new(Cursor::new(&data)), cap) {
-                Ok(ok) => Ok(ok),
-                Err(_) => read_capped_decoder(DeflateDecoder::new(Cursor::new(&data)), cap),
-            },
-            "br" => read_capped_decoder(BrotliDecompressor::new(Cursor::new(&data), 4096), cap),
-            _ => continue,
-        };
-        match stage_res {
-            Ok((out, size, over)) => {
-                data = out;
-                total_size = size;
-                if over {
-                    too_large = true;
-                    break;
-                }
+}
+
+/// Lets a decoder look at the first bytes of its input without consuming them.
+struct PeekInput<R> {
+    head: Vec<u8>,
+    inner: BufReader<R>,
+}
+
+impl<R: Read> PeekInput<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            head: Vec::new(),
+            inner: BufReader::new(inner),
+        }
+    }
+
+    /// The next `len` bytes, or fewer at the end of the input.
+    fn peek(&mut self, len: usize) -> std::io::Result<&[u8]> {
+        while self.head.len() < len {
+            let mut byte = [0u8; 1];
+            if self.inner.read(&mut byte)? == 0 {
+                break;
             }
-            Err(err) => {
-                return Err(format!(
-                    "Failed to decompress {coding} response body: {err}"
+            self.head.push(byte[0]);
+        }
+        Ok(&self.head)
+    }
+}
+
+impl<R: Read> Read for PeekInput<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let available = self.fill_buf()?;
+        let count = available.len().min(buf.len());
+        buf[..count].copy_from_slice(&available[..count]);
+        self.consume(count);
+        Ok(count)
+    }
+}
+
+impl<R: Read> BufRead for PeekInput<R> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        if self.head.is_empty() {
+            self.inner.fill_buf()
+        } else {
+            Ok(&self.head)
+        }
+    }
+
+    fn consume(&mut self, count: usize) {
+        if self.head.is_empty() {
+            self.inner.consume(count);
+        } else {
+            self.head.drain(..count);
+        }
+    }
+}
+
+/// Reads gzip members in a row with the header rules of zlib, which rejects bad
+/// magic bytes at once and ignores zero padding after a member.
+struct GzipReader<R: Read> {
+    input: Option<PeekInput<R>>,
+    member: Option<GzDecoder<PeekInput<R>>>,
+    first: bool,
+}
+
+impl<R: Read> GzipReader<R> {
+    fn new(input: PeekInput<R>) -> Self {
+        Self {
+            input: Some(input),
+            member: None,
+            first: true,
+        }
+    }
+}
+
+impl<R: Read> Read for GzipReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            if let Some(member) = &mut self.member {
+                let count = member.read(buf)?;
+                if count > 0 || buf.is_empty() {
+                    return Ok(count);
+                }
+                self.input = self.member.take().map(GzDecoder::into_inner);
+            }
+            let Some(input) = &mut self.input else {
+                return Ok(0);
+            };
+            let head = input.peek(4)?;
+            if head.is_empty() || (!self.first && head[0] == 0) {
+                self.input = None;
+                return Ok(0);
+            }
+            let bad_magic = head.len() >= 2 && head[..2] != [0x1f, 0x8b];
+            let bad_method = head.len() >= 4 && (head[2] != 8 || head[3] & 0xe0 != 0);
+            if bad_magic || bad_method {
+                return Err(std::io::Error::new(
+                    ErrorKind::InvalidInput,
+                    "incorrect header check",
                 ));
             }
+            self.first = false;
+            self.member = self.input.take().map(GzDecoder::new);
         }
     }
-    Ok((data, total_size, too_large))
+}
+
+/// Undoes one content coding as its input arrives.
+struct CodingReader<'a> {
+    coding: &'a str,
+    decoder: Box<dyn Read + 'a>,
+    input: Rc<Cell<InputState>>,
+}
+
+impl<'a> CodingReader<'a> {
+    fn new(coding: &'a str, inner: Box<dyn Read + 'a>) -> std::io::Result<Self> {
+        let state = Rc::new(Cell::new(InputState::Open));
+        let mut input = PeekInput::new(TrackedInput {
+            inner,
+            state: Rc::clone(&state),
+        });
+        let decoder: Box<dyn Read + 'a> = match coding {
+            "br" => Box::new(BrotliDecompressor::new(input, 4096)),
+            // Servers send both forms; the low bits of the first byte mark a zlib header.
+            "deflate" if input.peek(1)?.first().is_some_and(|b| b & 0x0f != 8) => {
+                Box::new(DeflateDecoder::new(input))
+            }
+            "deflate" => Box::new(ZlibDecoder::new(input)),
+            _ => Box::new(GzipReader::new(input)),
+        };
+        Ok(Self {
+            coding,
+            decoder,
+            input: state,
+        })
+    }
+}
+
+impl Read for CodingReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let err = match self.decoder.read(buf) {
+            Ok(count) => return Ok(count),
+            Err(err) => err,
+        };
+        match self.input.get() {
+            InputState::Failed => Err(err),
+            // Brotli reports missing input as invalid data.
+            InputState::Ended
+                if matches!(
+                    err.kind(),
+                    ErrorKind::UnexpectedEof | ErrorKind::InvalidData
+                ) =>
+            {
+                Ok(0)
+            }
+            _ => Err(std::io::Error::new(
+                err.kind(),
+                format!("Failed to decompress {} response body: {err}", self.coding),
+            )),
+        }
+    }
+}
+
+/// `reader` with every known coding undone, the last applied one first.
+fn decode_content_encodings<'a>(
+    reader: Box<dyn Read + 'a>,
+    codings: &'a [String],
+) -> std::io::Result<Box<dyn Read + 'a>> {
+    if codings.len() > MAX_CONTENT_ENCODINGS {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidInput,
+            format!(
+                "Too many content encodings in response: {}, maximum allowed is {MAX_CONTENT_ENCODINGS}",
+                codings.len()
+            ),
+        ));
+    }
+    let mut decoded = reader;
+    for coding in codings.iter().rev() {
+        if matches!(coding.as_str(), "gzip" | "x-gzip" | "deflate" | "br") {
+            decoded = Box::new(CodingReader::new(coding, decoded)?);
+        }
+    }
+    Ok(decoded)
+}
+
+/// Ends the input at `left` bytes and records that there was more.
+struct WireCap<'a, R> {
+    inner: R,
+    left: usize,
+    exceeded: &'a Cell<bool>,
+}
+
+impl<R: Read> Read for WireCap<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let count = self.inner.read(buf)?;
+        if count > self.left {
+            self.exceeded.set(true);
+        }
+        let kept = count.min(self.left);
+        self.left -= kept;
+        Ok(kept)
+    }
 }
 
 static RE_SSE_BOUNDARY: LazyLock<Regex> =
@@ -2321,33 +2492,33 @@ fn execute_http_proxy_request(req: &HttpRequest, allow_private_hosts: bool) -> H
             .collect();
 
         // Read response body up to MAX_RESPONSE_BODY_BYTES (4 MiB) with bounded compressed wire cap.
-        let mut reader = body.into_reader();
         let is_sse = req.transport.as_deref() == Some("sse");
         let max_events = is_sse.then_some(MAX_STREAM_MESSAGES);
-        let (kept, total_bytes, mut too_large) = if codings.is_empty() {
-            match read_capped_stream(&mut reader, MAX_RESPONSE_BODY_BYTES, deadline, max_events) {
-                Ok(res) => res,
-                Err((kind, msg)) => return failure_response(req, kind, msg, start),
-            }
+        let wire_exceeded = Cell::new(false);
+        let wire_cap = if codings.is_empty() {
+            usize::MAX
         } else {
-            let (raw_compressed, _raw_size, wire_too_large) =
-                match read_capped_stream(&mut reader, MAX_COMPRESSED_WIRE_BYTES, deadline, None) {
-                    Ok(res) => res,
-                    Err((kind, msg)) => return failure_response(req, kind, msg, start),
-                };
-            if wire_too_large {
-                // Attempt bounded decompression on the prefix; flag too_large either way.
-                match decode_content_encodings(raw_compressed, &codings, MAX_RESPONSE_BODY_BYTES) {
-                    Ok((out, size, _)) => (out, size.max(MAX_RESPONSE_BODY_BYTES + 1), true),
-                    Err(msg) => return failure_response(req, "network-error", msg, start),
-                }
-            } else {
-                match decode_content_encodings(raw_compressed, &codings, MAX_RESPONSE_BODY_BYTES) {
-                    Ok(res) => res,
-                    Err(msg) => return failure_response(req, "network-error", msg, start),
-                }
-            }
+            MAX_COMPRESSED_WIRE_BYTES
         };
+        let wire = Box::new(WireCap {
+            inner: body.into_reader(),
+            left: wire_cap,
+            exceeded: &wire_exceeded,
+        });
+        let read = match decode_content_encodings(wire, &codings) {
+            Ok(mut reader) => {
+                read_capped_stream(&mut reader, MAX_RESPONSE_BODY_BYTES, deadline, max_events)
+            }
+            Err(err) => Err(classify_read_error(&err, deadline)),
+        };
+        let (kept, mut total_bytes, mut too_large) = match read {
+            Ok(res) => res,
+            Err((kind, msg)) => return failure_response(req, kind, msg, start),
+        };
+        if wire_exceeded.get() {
+            total_bytes = total_bytes.max(MAX_RESPONSE_BODY_BYTES + 1);
+            too_large = true;
+        }
 
         let done_at = Instant::now();
         if let Ok(mut m) = marks.lock() {
@@ -2614,6 +2785,36 @@ fn should_mask_capture(
         return true;
     }
     looks_secret_value(value)
+}
+
+/// A capture not masked by name can still hold a secret: a known value anywhere in
+/// it, or exactly what a masked capture holds, however short.
+fn scrub_unmasked_captures(
+    captures: &mut [HttpRunCaptureOutput],
+    secret_values: &[String],
+    masked_values: &[String],
+) {
+    let long_enough =
+        |value: &&String| js_trim(value).encode_utf16().count() >= MIN_CAPTURED_SECRET_CHARS;
+    let replaced: Vec<String> = secret_values
+        .iter()
+        .chain(masked_values.iter().filter(long_enough))
+        .cloned()
+        .collect();
+    for capture in captures.iter_mut().filter(|capture| !capture.masked) {
+        let trimmed = js_trim(&capture.value);
+        let repeats_masked =
+            !trimmed.is_empty() && masked_values.iter().any(|value| js_trim(value) == trimmed);
+        let scrubbed = if repeats_masked {
+            MASKED_CAPTURE.to_string()
+        } else {
+            mask_secret_values_in_text(&capture.value, &replaced)
+        };
+        if scrubbed != capture.value {
+            capture.value = scrubbed;
+            capture.masked = true;
+        }
+    }
 }
 
 fn is_ssrf_blocked_message(msg: Option<&str>) -> bool {
@@ -2944,7 +3145,7 @@ pub fn run_http_run_command(args: HttpRunArgs) -> ExitCode {
         );
 
         let mut masked_capture_values: Vec<String> = Vec::new();
-        let captures: Vec<HttpRunCaptureOutput> = raw_captures
+        let mut captures: Vec<HttpRunCaptureOutput> = raw_captures
             .into_iter()
             .map(|w| {
                 let masked = should_mask_capture(
@@ -2960,7 +3161,7 @@ pub fn run_http_run_command(args: HttpRunArgs) -> ExitCode {
                 HttpRunCaptureOutput {
                     target_variable: w.target_variable,
                     value: if masked {
-                        "[REDACTED]".to_string()
+                        MASKED_CAPTURE.to_string()
                     } else {
                         w.value
                     },
@@ -2969,6 +3170,7 @@ pub fn run_http_run_command(args: HttpRunArgs) -> ExitCode {
             })
             .collect();
 
+        scrub_unmasked_captures(&mut captures, &secret_values, &masked_capture_values);
         let all_secret_values =
             dedup_strings(secret_values.into_iter().chain(masked_capture_values));
         let scrubbed_response = mask_secret_values_in_response(&raw_response, &all_secret_values);

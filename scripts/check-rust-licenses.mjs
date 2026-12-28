@@ -79,12 +79,15 @@ export function discoverRustManifests(root = repoRoot) {
     .sort();
 }
 
-/** Direct runtime crates of `manifestPath` that the notices file does not list. */
-export function findCratesWithoutNotice(metadata, manifestPath, notices) {
-  const app = (metadata.packages ?? []).find((pkg) => pkg.manifest_path === manifestPath);
-  return (app?.dependencies ?? [])
-    .filter((dep) => dep.source && dep.kind === null && !notices.includes(`| \`${dep.name}\` |`))
-    .map((dep) => dep.name);
+/**
+ * Direct runtime crates of the metadata's root package that the notices file does
+ * not list, or `null` when there is no such package or it has no crates to check.
+ */
+export function findCratesWithoutNotice(metadata, notices) {
+  const app = (metadata.packages ?? []).find((pkg) => pkg.id === metadata.resolve?.root);
+  const crates = (app?.dependencies ?? []).filter((dep) => dep.source && dep.kind === null);
+  if (crates.length === 0) return null;
+  return crates.map((dep) => dep.name).filter((name) => !notices.includes(`| \`${name}\` |`));
 }
 
 export function auditRustLicenses({
@@ -104,6 +107,7 @@ export function auditRustLicenses({
 
   const errors = [];
   const seen = new Map();
+  let noticesChecked = false;
 
   for (const manifestPath of manifests) {
     const rel = path.relative(root, manifestPath);
@@ -127,7 +131,9 @@ export function auditRustLicenses({
     const meta = JSON.parse(raw);
     if (rel === SHIPPED_MANIFEST) {
       const notices = readFileSyncImpl(path.join(root, 'THIRD_PARTY_NOTICES.md'), 'utf8');
-      for (const name of findCratesWithoutNotice(meta, manifestPath, notices)) {
+      const missing = findCratesWithoutNotice(meta, notices);
+      noticesChecked = missing !== null;
+      for (const name of missing ?? []) {
         errors.push(`${name}: missing from THIRD_PARTY_NOTICES.md`);
       }
     }
@@ -144,6 +150,9 @@ export function auditRustLicenses({
     }
   }
 
+  if (!noticesChecked && errors.length === 0) {
+    errors.push(`${SHIPPED_MANIFEST}: third-party notices were not checked`);
+  }
   if (seen.size === 0 && errors.length === 0) {
     errors.push('No third-party Cargo packages were resolved across discovered manifests');
   }

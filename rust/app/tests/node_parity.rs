@@ -119,14 +119,13 @@ fn deeply_nested_response_does_not_abort() {
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
 }
 
-#[test]
-fn open_event_stream_stops_at_the_message_cap() {
-    let (port, _) = serve_once(|stream| {
-        let events: String = (0..1500).map(|n| format!("data: {n}\n\n")).collect();
-        let _ = stream.write_all(
-            b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n",
-        );
-        let _ = stream.write_all(events.as_bytes());
+fn assert_open_event_stream_stops_at_the_cap(coding: &str, body: Vec<u8>) {
+    let head = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n{coding}connection: close\r\n\r\n"
+    );
+    let (port, _) = serve_once(move |stream| {
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(&body);
         // Hold the stream open until the client hangs up.
         let _ = stream.read(&mut [0u8; 1]);
     });
@@ -140,6 +139,26 @@ fn open_event_stream_stops_at_the_message_cap() {
     assert!(stdout.contains(r#""bodyTruncated": true"#), "{stdout}");
 }
 
+fn many_events() -> String {
+    (0..1500).map(|n| format!("data: {n}\n\n")).collect()
+}
+
+#[test]
+fn open_event_stream_stops_at_the_message_cap() {
+    assert_open_event_stream_stops_at_the_cap("", many_events().into_bytes());
+}
+
+#[test]
+fn open_compressed_event_stream_stops_at_the_message_cap() {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder
+        .write_all(many_events().as_bytes())
+        .expect("compress");
+    encoder.flush().expect("flush gzip");
+    let body = encoder.get_ref().clone();
+    assert_open_event_stream_stops_at_the_cap("content-encoding: gzip\r\n", body);
+}
+
 #[test]
 fn byte_order_mark_is_not_part_of_the_body() {
     let (port, _) = serve_once(respond_with("", b"\xef\xbb\xbf{\"ok\":true}".to_vec()));
@@ -149,13 +168,56 @@ fn byte_order_mark_is_not_part_of_the_body() {
 
 #[test]
 fn gzip_body_without_its_trailer_is_accepted() {
-    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    encoder.write_all(br#"{"ok":true}"#).expect("compress");
-    let mut body = encoder.finish().expect("finish gzip");
+    let mut body = gzip(br#"{"ok":true}"#);
     body.truncate(body.len() - 8);
     let (port, _) = serve_once(respond_with("content-encoding: gzip\r\n", body));
     let output = http_run(port, OK_IS_TRUE, |_| {});
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stdout));
+}
+
+fn gzip(data: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(data).expect("compress");
+    encoder.finish().expect("finish gzip")
+}
+
+#[test]
+fn body_that_is_not_in_its_declared_coding_is_an_error() {
+    let with_tail = |tail: &[u8]| [&gzip(br#"{"ok":true}"#), tail].concat();
+    for (coding, body, code) in [
+        ("gzip", b"OK".to_vec(), 2),
+        ("gzip", b"\x1f\x8b\x08\xe0".to_vec(), 2),
+        ("deflate", b"xx".to_vec(), 2),
+        ("br", b"OK this is a long plain body".to_vec(), 2),
+        ("gzip", with_tail(b"abc"), 2),
+        ("gzip", with_tail(&[0; 20]), 0),
+    ] {
+        let label = format!("{coding} {body:?}");
+        let headers = format!("content-encoding: {coding}\r\n");
+        let (port, _) = serve_once(respond_with(&headers, body));
+        let output = http_run(port, r#","method":"GET""#, |_| {});
+        let stdout = text(&output.stdout);
+        assert_eq!(output.status.code(), Some(code), "{label}: {stdout}");
+    }
+}
+
+#[test]
+fn brotli_body_without_its_last_byte_is_accepted() {
+    // `{"ok":true}` in Brotli, minus the final 0x03.
+    let body = b"\x0b\x05\x80{\"ok\":true}".to_vec();
+    let (port, _) = serve_once(respond_with("content-encoding: br\r\n", body));
+    let output = http_run(port, OK_IS_TRUE, |_| {});
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stdout));
+}
+
+#[test]
+fn stacked_codings_are_limited() {
+    let once = gzip(b"hi");
+    let headers = format!("content-encoding: {}\r\n", ["gzip"; 4_000].join(","));
+    let (port, _) = serve_once(respond_with(&headers, once));
+    let output = http_run(port, r#","method":"GET""#, |_| {});
+    assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
+    assert!(text(&output.stdout).contains("Too many content encodings"));
 }
 
 #[test]
@@ -178,6 +240,115 @@ fn header_value_loses_surrounding_newlines_and_stays_redacted() {
         request.contains("authorization: bearer tok-9f3a\r\n"),
         "{request}"
     );
+}
+
+/// Runs one request that captures each `(path, target)` of `body`, with `TOKEN` as a
+/// secret, and returns the `(value, masked)` pairs and the whole output.
+fn run_captures(body: &str, rules: &[(&str, &str)]) -> (Vec<(String, bool)>, String) {
+    let (port, _) = serve_once(respond_with("", body.as_bytes().to_vec()));
+    let rules: Vec<String> = rules
+        .iter()
+        .map(|(path, target)| {
+            format!(
+                r#"{{"id":"{target}","source":"body-json","path":"{path}","targetVariable":"{target}","enabled":true}}"#
+            )
+        })
+        .collect();
+    let fields = format!(
+        r#","method":"GET","headers":[{{"name":"X-Key","value":"{{{{TOKEN}}}}","enabled":true}}],"captures":[{}]"#,
+        rules.join(",")
+    );
+    let output = http_run(port, &fields, |command| {
+        command
+            .args(["--var-from-env", "TOKEN"])
+            .env("TOKEN", " tok-9f3a7c21\n");
+    });
+    let stdout = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).expect("JSON report");
+    let captures = report["results"][0]["captures"]
+        .as_array()
+        .expect("captures")
+        .iter()
+        .map(|c| {
+            let value = c["value"].as_str().expect("value").to_string();
+            (value, c["masked"] == true)
+        })
+        .collect();
+    (captures, stdout)
+}
+
+fn captured(rows: &[(&str, bool)]) -> Vec<(String, bool)> {
+    rows.iter().map(|(v, m)| (v.to_string(), *m)).collect()
+}
+
+#[test]
+fn captures_that_echo_a_secret_are_masked() {
+    let (captures, stdout) = run_captures(
+        r#"{"saw":"id-tok-9f3a7c21","session":"sess-55aa77bb","log":"sess-55aa77bb ok","id":"a1b1"}"#,
+        &[
+            ("log", "log_line"),
+            ("saw", "seen"),
+            ("session", "session_token"),
+            ("id", "row"),
+        ],
+    );
+    let expected = [
+        ("<redacted> ok", true),
+        ("id-<redacted>", true),
+        ("[REDACTED]", true),
+        ("a1b1", false),
+    ];
+    assert_eq!(captures, captured(&expected));
+    assert!(!stdout.contains("tok-9f3a7c21") && !stdout.contains("sess-55aa77bb"));
+}
+
+#[test]
+fn a_capture_equal_to_a_short_masked_one_is_masked() {
+    let (captures, stdout) = run_captures(
+        r#"{"otp":"482913","padded":" 482913 ","blank":" ","text":"a b"}"#,
+        &[
+            ("otp", "code"),
+            ("padded", "copy"),
+            ("otp", "login_token"),
+            ("blank", "empty_token"),
+            ("blank", "gap"),
+            ("text", "note"),
+        ],
+    );
+    let expected = [
+        ("[REDACTED]", true),
+        ("[REDACTED]", true),
+        ("[REDACTED]", true),
+        ("[REDACTED]", true),
+        (" ", false),
+        ("a b", false),
+    ];
+    assert_eq!(captures, captured(&expected));
+    assert!(!stdout.contains("482913"), "{stdout}");
+}
+
+#[test]
+fn a_short_masked_capture_leaves_longer_values_alone() {
+    let (captures, _) = run_captures(
+        r#"{"flag":"1","size":"1024"}"#,
+        &[("flag", "flag_token"), ("size", "size")],
+    );
+    assert_eq!(captures, captured(&[("[REDACTED]", true), ("1024", false)]));
+}
+
+#[test]
+fn a_secret_inside_a_longer_secret_leaves_nothing_behind() {
+    let (port, _) = serve_once(respond_with("", b"part-one-two part-one".to_vec()));
+    let output = http_run(port, r#","method":"GET""#, |command| {
+        command
+            .args(["--var-from-env", "SHORT", "--var-from-env", "LONG"])
+            .env("SHORT", "part-one")
+            .env("LONG", "part-one-two");
+    });
+    let stdout = text(&output.stdout);
+    assert!(stdout.contains("<redacted> <redacted>"), "{stdout}");
+    assert!(!stdout.contains("-two"), "{stdout}");
 }
 
 #[test]
@@ -214,6 +385,10 @@ fn legacy_dates_follow_the_v8_year_rules() {
         ("50/1/2 GMT", "1950-01-02T00:00:00.000Z"),
         ("1/2/12345 GMT", "+012345-01-02T00:00:00.000Z"),
         ("0094-11-06T00:00:00Z", "0094-11-06T00:00:00.000Z"),
+        ("0012-05-06 10:00 GMT", "2006-12-05T10:00:00.000Z"),
+        ("0050-05-06 10:00 GMT", "1950-05-06T10:00:00.000Z"),
+        ("0012-05 10:00 GMT", "2001-12-05T10:00:00.000Z"),
+        ("2024-01-05 10:00 GMT", "2024-01-05T10:00:00.000Z"),
     ] {
         let output = run_with_stdin(lingua().args(["utility", "timestamp"]), input.as_bytes());
         let stdout = text(&output.stdout);
@@ -221,6 +396,23 @@ fn legacy_dates_follow_the_v8_year_rules() {
             stdout.starts_with(&format!("ISO 8601: {expected}\n")),
             "{input}: {stdout}{}",
             text(&output.stderr)
+        );
+    }
+    for input in [
+        "0024-01-05 10:00 GMT",
+        "2024-1-5T10:00Z",
+        "1/2/584556019 GMT",
+        "Jan 2 584556019 GMT",
+        "1/2/275761 GMT",
+    ] {
+        let mut command = lingua();
+        command.args(["utility", "timestamp", "--json"]);
+        let output = run_with_stdin(&mut command, input.as_bytes());
+        assert_eq!(output.status.code(), Some(2), "{input}");
+        assert!(
+            text(&output.stdout).contains("\"invalid-input\""),
+            "{input}: {}",
+            text(&output.stdout)
         );
     }
 }
@@ -243,14 +435,15 @@ fn validate_capsule_with(stdout_json: &str, extra: &str) -> Output {
 }
 
 #[test]
-fn capsule_json_accepts_what_json_parse_accepts() {
+fn capsule_json_is_accepted_or_refused_with_a_reason() {
+    // Node keeps an unpaired surrogate. Rust strings cannot, and replacing it could
+    // make a replay match by accident, so the file is refused.
     let surrogate = validate_capsule_with(r#""cut \ud83d""#, "");
-    assert_eq!(
-        surrogate.status.code(),
-        Some(0),
-        "{}",
-        text(&surrogate.stderr)
-    );
+    assert_eq!(surrogate.status.code(), Some(1));
+    let stderr = text(&surrogate.stderr);
+    assert!(stderr.contains("unpaired surrogate"), "{stderr}");
+    let pair = validate_capsule_with(r#""\ud83d\ude00""#, "");
+    assert_eq!(pair.status.code(), Some(0), "{}", text(&pair.stderr));
 
     let nested = format!(r#","extra":{}{}"#, "[".repeat(300), "]".repeat(300));
     let deep = validate_capsule_with(r#""""#, &nested);

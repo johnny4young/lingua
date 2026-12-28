@@ -300,7 +300,14 @@ pub fn run_jwt_decode(input: &str) -> UtilityOutcome {
         ("header".encode_utf16().collect(), header),
         ("payload".encode_utf16().collect(), payload),
     ]);
-    format_outcome(format_js_val(&root, 2))
+    // The Node adapter formats inside the block that reports a bad token.
+    match format_js_val(&root, 2) {
+        Ok(text) => UtilityOutcome::Ok(text),
+        Err(detail) => UtilityOutcome::Err {
+            reason: "invalid-input",
+            detail,
+        },
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -652,7 +659,7 @@ fn parse_iso_date(s: &str) -> Option<f64> {
     }
 
     if !is_strict_iso || rest.starts_with(' ') {
-        year = legacy_year(year);
+        (year, month, day) = compose_legacy_date(None, &[year, i64::from(month), i64::from(day)])?;
     }
     if rest.is_empty() {
         // Strict ISO date-only strings (`YYYY`, `YYYY-MM`, `YYYY-MM-DD`) parse as UTC;
@@ -665,7 +672,8 @@ fn parse_iso_date(s: &str) -> Option<f64> {
     }
 
     let first = rest.as_bytes()[0];
-    if first != b'T' && first != b't' && first != b' ' {
+    // V8 takes a `T` separator only after a zero-padded date.
+    if first != b' ' && !(is_strict_iso && matches!(first, b'T' | b't')) {
         return None;
     }
     let (hour, minute, second, millis, rem) = parse_hms_frac(&rest[1..])?;
@@ -791,7 +799,8 @@ fn compose_legacy_date(named_month: Option<u32>, numbers: &[i64]) -> Option<(i64
         (None, &[month, day, year]) => (year, month, day),
         _ => return None,
     };
-    let in_range = year.abs() < 1 << 30 && (1..=12).contains(&month) && (1..=31).contains(&day);
+    // A JavaScript date cannot hold a later year, and a huge one overflows the callers.
+    let in_range = year.abs() <= 275_760 && (1..=12).contains(&month) && (1..=31).contains(&day);
     in_range.then_some((legacy_year(year), month as u32, day as u32))
 }
 
@@ -1884,13 +1893,21 @@ mod tests {
     #[test]
     fn local_time_uses_the_time_zone_offset() {
         use windows_sys::Win32::System::Time::DYNAMIC_TIME_ZONE_INFORMATION;
-        let utc_minus_five = DYNAMIC_TIME_ZONE_INFORMATION {
-            Bias: 300,
-            DynamicDaylightTimeDisabled: true,
-            ..Default::default()
-        };
-        let local = days_from_civil(2024, 1, 15) * 86_400 + 10 * 3_600;
-        assert_eq!(windows_utc_shift_secs(local, &utc_minus_five), Some(18_000));
+        // Windows reads the rules from the registry by key name and fails without one.
+        let mut eastern = DYNAMIC_TIME_ZONE_INFORMATION::default();
+        for (slot, unit) in eastern
+            .TimeZoneKeyName
+            .iter_mut()
+            .zip("Eastern Standard Time".encode_utf16())
+        {
+            *slot = unit;
+        }
+        let local = |month| days_from_civil(2024, month, 15) * 86_400 + 10 * 3_600;
+        assert_eq!(windows_utc_shift_secs(local(1), &eastern), Some(18_000));
+        assert_eq!(windows_utc_shift_secs(local(7), &eastern), Some(14_400));
+        // Production passes null for the machine's own zone.
+        let own = windows_utc_shift_secs(local(1), std::ptr::null());
+        assert!(own.is_some_and(|shift| shift.abs() <= 14 * 3_600));
     }
 
     #[test]

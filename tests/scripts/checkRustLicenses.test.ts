@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -48,7 +48,7 @@ describe('check-rust-licenses', () => {
     const metadata = {
       packages: [
         {
-          manifest_path: '/repo/rust/app/Cargo.toml',
+          id: 'app',
           dependencies: [
             { name: 'listed', source: registry, kind: null },
             { name: 'missing', source: registry, kind: null },
@@ -57,11 +57,33 @@ describe('check-rust-licenses', () => {
           ],
         },
       ],
+      resolve: { root: 'app' },
     };
     const notices = '| `listed` | MIT |';
-    expect(findCratesWithoutNotice(metadata, '/repo/rust/app/Cargo.toml', notices)).toEqual([
-      'missing',
-    ]);
+    expect(findCratesWithoutNotice(metadata, notices)).toEqual(['missing']);
+  });
+
+  it('fails when the shipped crate or its dependencies are missing from the metadata', () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'lingua-rust-lic-app-'));
+    const audit = (metadata: unknown) =>
+      auditRustLicenses({ root, execFileSyncImpl: () => JSON.stringify(metadata) }).errors;
+    const cargo = 'license-file = "../../LICENSE"\n';
+    const other = { id: 'other', name: 'other', version: '1.0.0', license: 'MIT', source: 'registry' };
+    const app = { id: 'app', name: 'lingua', dependencies: [] };
+    try {
+      writeFileSync(path.join(root, 'THIRD_PARTY_NOTICES.md'), '');
+      mkdirSync(path.join(root, 'rust', 'helper'), { recursive: true });
+      writeFileSync(path.join(root, 'rust', 'helper', 'Cargo.toml'), cargo);
+      const unchecked = `${path.join('rust', 'app', 'Cargo.toml')}: third-party notices were not checked`;
+      expect(audit({ packages: [other] })).toEqual([unchecked]);
+
+      mkdirSync(path.join(root, 'rust', 'app'));
+      writeFileSync(path.join(root, 'rust', 'app', 'Cargo.toml'), cargo);
+      expect(audit({ packages: [other], resolve: { root: 'app' } })).toEqual([unchecked]);
+      expect(audit({ packages: [other, app], resolve: { root: 'app' } })).toEqual([unchecked]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('fails closed when no Rust manifests exist under root', () => {

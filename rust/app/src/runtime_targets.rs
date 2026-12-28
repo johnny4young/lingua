@@ -1044,20 +1044,44 @@ fn class_body_start(tokens: &[JsTok], class_idx: usize) -> Option<usize> {
     None
 }
 
-/// Whether the `:` at `colon` ends a label or a `case`, so a `{` after it is a block.
+/// Whether the `:` at `colon` in a statement list ends a label or a `case`, so a
+/// `{` after it is a block. The only other colon there closes a ternary `?`.
 fn colon_ends_label(tokens: &[JsTok], colon: usize) -> bool {
-    let statement_start = tokens[..colon]
-        .iter()
-        .rposition(|t| matches!(&t.kind, JsTokKind::Punct(p) if matches!(p.as_str(), ";" | "{" | "}" | ":")))
-        .map_or(0, |idx| idx + 1);
-    let statement = &tokens[statement_start..colon];
-    matches!(
-        statement,
-        [JsTok {
-            kind: JsTokKind::Ident(_),
-            ..
-        }]
-    ) || is_ident(statement.first(), "case")
+    let mut open_colons = 1usize;
+    let mut depth = 0usize;
+    let mut idx = colon;
+    while idx > 0 {
+        idx -= 1;
+        let JsTokKind::Punct(p) = &tokens[idx].kind else {
+            continue;
+        };
+        match p.as_str() {
+            ")" | "]" | "}" => depth += 1,
+            "(" | "[" | "{" if depth == 0 => return true,
+            "(" | "[" | "{" => depth -= 1,
+            _ if depth > 0 => {}
+            ":" => open_colons += 1,
+            "?" if idx > 0 && is_punct(tokens.get(idx - 1), "?") => idx -= 1,
+            "?" if is_optional_chain(tokens, idx) => {}
+            "?" => {
+                open_colons -= 1;
+                if open_colons == 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+/// Whether the `?` at `idx` starts `?.`; before a digit, `?.5` is a ternary.
+fn is_optional_chain(tokens: &[JsTok], idx: usize) -> bool {
+    is_punct(tokens.get(idx + 1), ".")
+        && !matches!(
+            tokens.get(idx + 2).map(|t| &t.kind),
+            Some(JsTokKind::Literal)
+        )
 }
 
 /// Whether the `{` at `idx` opens an object literal rather than a block.
@@ -1187,8 +1211,14 @@ pub fn source_requires_module_input(source: &str) -> bool {
         }
         match &tokens[i].kind {
             JsTokKind::Ident(word)
+                // Anything else after `class` makes it a key or a member name.
                 if word == "class"
-                    && !is_punct(i.checked_sub(1).and_then(|p| tokens.get(p)), ".") =>
+                    && !is_punct(i.checked_sub(1).and_then(|p| tokens.get(p)), ".")
+                    && (is_punct(tokens.get(i + 1), "{")
+                        || matches!(
+                            tokens.get(i + 1).map(|t| &t.kind),
+                            Some(JsTokKind::Ident(_))
+                        )) =>
             {
                 class_bodies.extend(class_body_start(&tokens, i));
             }
@@ -1902,6 +1932,12 @@ mod tests {
             "label: { await inner(); }",
             "const api = { [await key()]() {} };",
             "const picked = ok ? { a: 1 } : { b: await load() };",
+            "const attrs = { class: 'row' }; for (const u of urls) { if (u) { await load(u); } }",
+            "class A { class() {} class = 1 }\nfor (const u of urls) { if (u) { await load(u); } }",
+            "switch (k) {\n case 1:\n foo()\n break\n case 2: {\n if (k) { await one() }\n break\n }\n}",
+            "switch (k) {\n case a ? 1 : 2: {\n if (k) { await one() }\n }\n}",
+            "switch (k) {\n case 1:\n foo()\n break\n default: {\n if (k) { await one() }\n }\n}",
+            "const x = a?.b ?? c\nouter: {\n if (k) { await one() }\n}",
         ] {
             assert!(source_requires_module_input(src), "expected module: {src}");
         }
@@ -1922,6 +1958,8 @@ mod tests {
             "module.exports = { async catch(e) { await e; }, async 'with'() { await 1; } };",
             "use({ nested: { get delete() { return async () => { await 1; }; }, async void() { await 1; } } });",
             "const picked = ok ? { async new() { await 1; } } : { async in() { await 1; } };",
+            "switch (k) {\n case 1:\n x = ok ? a : { async if() { await 1; } }\n}",
+            "const o = { class: class { async if() { await 1; } } };",
         ] {
             assert!(!source_requires_module_input(src), "expected script: {src}");
         }
