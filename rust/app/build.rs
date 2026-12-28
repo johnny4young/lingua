@@ -7,6 +7,21 @@ fn main() {
     let text = fs::read_to_string(pkg_path).expect("read repo package.json for CLI version");
     let version = extract_version(&text).expect("find top-level version in package.json");
     println!("cargo:rustc-env=LINGUA_CLI_VERSION={version}");
+
+    let nvmrc_path = Path::new("../../.nvmrc");
+    println!("cargo:rerun-if-changed={}", nvmrc_path.display());
+    let node_major = fs::read_to_string(nvmrc_path)
+        .ok()
+        .and_then(|s| {
+            s.trim()
+                .trim_start_matches('v')
+                .split('.')
+                .next()
+                .map(str::to_string)
+        })
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        .unwrap_or_else(|| "26".to_string());
+    println!("cargo:rustc-env=LINGUA_DEFAULT_NODE_MAJOR={node_major}");
 }
 
 fn extract_version(json_text: &str) -> Option<&str> {

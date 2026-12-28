@@ -309,19 +309,39 @@ pub fn emit_failure_with_extra(
     detail: &str,
     extra: &[(&str, &str)],
 ) -> ExitCode {
+    let json_extra: Vec<(&str, serde_json::Value)> = extra
+        .iter()
+        .map(|&(k, v)| (k, serde_json::Value::String(v.to_string())))
+        .collect();
+    emit_failure_with_json_extra(opts, label, exit_code, reason, detail, &json_extra)
+}
+
+pub fn emit_failure_with_json_extra(
+    opts: OutputOpts,
+    label: &str,
+    exit_code: u8,
+    reason: &str,
+    detail: &str,
+    extra: &[(&str, serde_json::Value)],
+) -> ExitCode {
     if opts.json {
-        let mut body = String::from("{\"ok\":false");
+        let mut map = serde_json::Map::new();
+        map.insert("ok".to_string(), serde_json::Value::Bool(false));
         for (k, v) in extra {
-            body.push(',');
-            body.push_str(&json_escape(k));
-            body.push(':');
-            body.push_str(&json_escape(v));
+            map.insert((*k).to_string(), v.clone());
         }
-        body.push_str(",\"reason\":");
-        body.push_str(&json_escape(reason));
-        body.push_str(",\"detail\":");
-        body.push_str(&json_escape(detail));
-        body.push_str("}\n");
+        map.insert(
+            "reason".to_string(),
+            serde_json::Value::String(reason.to_string()),
+        );
+        map.insert(
+            "detail".to_string(),
+            serde_json::Value::String(detail.to_string()),
+        );
+        let body = format!(
+            "{}\n",
+            serde_json::to_string(&serde_json::Value::Object(map)).unwrap_or_default()
+        );
         return match write_stdout_raw(&body) {
             Err(ErrorKind::BrokenPipe) => ExitCode::SUCCESS,
             _ => ExitCode::from(exit_code),

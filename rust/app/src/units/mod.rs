@@ -8,7 +8,7 @@ mod envvarscopes;
 mod helpcatalog;
 mod httpworkspaceheaders;
 mod repropolicy;
-mod runcapsule;
+pub(crate) mod runcapsule;
 mod sensitivequeryparam;
 mod urlcomponent;
 

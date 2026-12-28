@@ -1,9 +1,8 @@
-//! Glue from the front door to `repropolicy-rs`: owns `lingua repro`
-//! subcommand argument validation, `--help`, and FIFO-safe ENOENT preflight
-//! in pure Rust, delegating live pack/review/run on existing files to the original.
+//! Glue from the front door to `repropolicy-rs` and `repro_engine`: owns
+//! the entire `lingua repro` command surface (`pack`, `review`, `run`) in
+//! pure Rust with zero Node fallback.
 
 use std::ffi::OsString;
-use std::io::ErrorKind;
 use std::process::ExitCode;
 
 use clap::ArgMatches;
@@ -11,6 +10,10 @@ use clap::ArgMatches;
 use crate::cli_io::{
     OutputOpts, emit_failure, extract_color_flag, finish_stdout, render_cli_help,
     sniff_output_options,
+};
+use crate::repro_engine::{
+    ReproPackArgs, ReproReviewArgs, ReproRunArgs, run_repro_pack_command, run_repro_review_command,
+    run_repro_run_command,
 };
 
 const REPRO_SUBCOMMANDS: &str = "pack <capsule>, review <envelope>, run <envelope>";
@@ -41,11 +44,11 @@ fn non_empty_inline<'a>(arg: &'a str, flag: &str) -> Result<&'a str, String> {
     Ok(value)
 }
 
-fn parse_node_major(raw: &str) -> Result<(), String> {
+fn parse_node_major(raw: &str) -> Result<u64, String> {
     if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
         return Err("--node must be a Node.js major version, such as 26".to_string());
     }
-    Ok(())
+    Ok(raw.parse::<u64>().unwrap_or(u64::MAX))
 }
 
 pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
@@ -116,11 +119,12 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
     let mut json = false;
     let mut quiet = false;
     let mut help = false;
-    let mut entry: Option<&str> = None;
-    let mut root: Option<&str> = None;
-    let mut approve: Option<&str> = None;
-    let mut node_seen = false;
-    let mut positionals: Vec<&str> = Vec::new();
+    let mut entry: Option<String> = None;
+    let mut root: Option<String> = None;
+    let mut approve: Option<String> = None;
+    let mut node_major: Option<u64> = None;
+    let mut files: Vec<String> = Vec::new();
+    let mut positionals: Vec<String> = Vec::new();
 
     let mut i = 1usize;
     while i < rest.len() {
@@ -158,9 +162,9 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
                 }
             };
             match name {
-                "--file" => {}
+                "--file" => files.push(value.to_string()),
                 "--node" => {
-                    if node_seen {
+                    if node_major.is_some() {
                         return emit_failure(
                             fallback_opts,
                             "lingua",
@@ -169,16 +173,18 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
                             "--node may be supplied once.",
                         );
                     }
-                    if let Err(detail) = parse_node_major(value) {
-                        return emit_failure(
-                            fallback_opts,
-                            "lingua",
-                            1,
-                            "invalid-arguments",
-                            &detail,
-                        );
+                    match parse_node_major(value) {
+                        Ok(major) => node_major = Some(major),
+                        Err(detail) => {
+                            return emit_failure(
+                                fallback_opts,
+                                "lingua",
+                                1,
+                                "invalid-arguments",
+                                &detail,
+                            );
+                        }
                     }
-                    node_seen = true;
                 }
                 "--entry" => {
                     if entry.is_some() {
@@ -190,7 +196,7 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
                             "--entry may be supplied once.",
                         );
                     }
-                    entry = Some(value);
+                    entry = Some(value.to_string());
                 }
                 "--root" => {
                     if root.is_some() {
@@ -202,7 +208,7 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
                             "--root may be supplied once.",
                         );
                     }
-                    root = Some(value);
+                    root = Some(value.to_string());
                 }
                 "--approve" => {
                     if approve.is_some() {
@@ -214,7 +220,7 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
                             "--approve may be supplied once.",
                         );
                     }
-                    approve = Some(value);
+                    approve = Some(value.to_string());
                 }
                 _ => {}
             }
@@ -233,7 +239,7 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
                 ),
             );
         }
-        positionals.push(arg);
+        positionals.push(arg.to_string());
         i += 1;
     }
 
@@ -291,21 +297,26 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
     }
 
     let opts = OutputOpts { json, quiet, color };
-    let target_path = positionals[0];
-    if let Err(err) = std::fs::metadata(target_path)
-        && err.kind() == ErrorKind::NotFound
-    {
-        let label = format!("lingua repro {sub}");
-        return emit_failure(
-            opts,
-            &label,
-            1,
-            "file-not-found",
-            &format!("ENOENT: no such file or directory, open '{target_path}'"),
-        );
-    }
+    let target_path = positionals.remove(0);
 
-    // Keep the wired crate linked for upcoming native repro review/policy execution.
-    let _ = repropolicy_rs::port::is_record;
-    crate::original::run(&raw_os)
+    match sub {
+        "pack" => run_repro_pack_command(ReproPackArgs {
+            capsule_path: target_path,
+            entry: entry.unwrap_or_default(),
+            files,
+            root,
+            node_major,
+            opts,
+        }),
+        "review" => run_repro_review_command(ReproReviewArgs {
+            envelope_path: target_path,
+            opts,
+        }),
+        "run" => run_repro_run_command(ReproRunArgs {
+            envelope_path: target_path,
+            approve: approve.unwrap_or_default(),
+            opts,
+        }),
+        _ => unreachable!("subcommand already validated"),
+    }
 }

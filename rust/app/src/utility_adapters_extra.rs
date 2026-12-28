@@ -840,7 +840,7 @@ fn parse_rfc2822_or_named_date(s: &str) -> Option<f64> {
     Some(utc_ms as f64)
 }
 
-fn parse_js_date_string(s: &str) -> Option<f64> {
+pub(crate) fn parse_js_date_string(s: &str) -> Option<f64> {
     parse_iso_date(s)
         .or_else(|| parse_slash_date(s))
         .or_else(|| parse_rfc2822_or_named_date(s))

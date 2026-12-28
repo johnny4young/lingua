@@ -135,7 +135,7 @@ fn capsule_program_args(capsule: &Value) -> Vec<String> {
 // Shared capsule JSON parser
 // ---------------------------------------------------------------------------
 
-enum ParseOutcome {
+pub(crate) enum ParseOutcome {
     Valid(Value),
     Rejected {
         reason: &'static str,
@@ -180,7 +180,7 @@ fn is_opt_array_field(obj: &Map<String, Value>, key: &str) -> bool {
     obj.get(key).is_none_or(Value::is_array)
 }
 
-fn parse_run_capsule(raw_json: &str) -> ParseOutcome {
+pub(crate) fn parse_run_capsule(raw_json: &str) -> ParseOutcome {
     if raw_json.is_empty() {
         return ParseOutcome::Rejected {
             reason: "invalid-json",
@@ -389,7 +389,7 @@ fn parse_run_capsule(raw_json: &str) -> ParseOutcome {
     ParseOutcome::Valid(parsed)
 }
 
-fn load_capsule(file_path: &str) -> Result<Value, (&'static str, String)> {
+pub(crate) fn load_capsule(file_path: &str) -> Result<Value, (&'static str, String)> {
     let raw = std::fs::read(file_path).map_err(|err| {
         let reason = if err.kind() == ErrorKind::NotFound {
             "file-not-found"

@@ -49,7 +49,7 @@
 | `src/shared/runCapsule.ts` | `rust/runcapsule-rs` | `capsule` (`validate`, `replay`, `verify`, `verify-suite` 100% native across all 7 languages, captured & `--target` modes, containment & suite budgets) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_RUNCAPSULE=original`); zero fallback |
 | `src/shared/httpWorkspaceHeaders.ts` | `rust/httpworkspaceheaders-rs` | `http` (100% native `http run` via `ureq 3`, SSRF guard with DNS pinning, manual redirects, `gzip`/`deflate`/`br` preserving wire headers, captures, assertions, secret scrubbing, batch exit-code precedence) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_HTTPWORKSPACEHEADERS=original`); zero fallback; 24/24 live differential HTTP cases matched |
 | `src/shared/utilities/urlComponent.ts` | `rust/urlcomponent-rs` | `utility` (all 24 adapters + `line-sort numeric=true` + arg/option validation; `cron-phrase` backed by `cronphrase-rs`) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_URLCOMPONENT=original`); zero fallback |
-| `src/shared/reproPolicy.ts` | `rust/repropolicy-rs` | `repro` (`pack`/`review`/`run` arg validation + ENOENT preflight) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_REPROPOLICY=original`) |
+| `src/shared/reproPolicy.ts` | `rust/repropolicy-rs` | `repro` (100% native `pack`, `review`, `run` with envelope/receipt/verdict, secret detection, `0700` `O_EXCL` staging, and macOS Seatbelt `sandbox-exec`) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_REPROPOLICY=original`); zero fallback; 30/30 live differential repro cases matched |
 | `src/shared/sensitiveQueryParam.ts` | `rust/sensitivequeryparam-rs` | `project` (`check` full HTTP schema diagnostics, degraded-block reporting, HTTP & multi-engine SQL secret-literal detection) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_SENSITIVEQUERYPARAM=original`); zero fallback |
 | `src/shared/envVarScopes.ts` | `rust/envvarscopes-rs` | `run` (100% native multi-language runner across `js`/`ts`/`py`/`go`/`rs`/`rb`/`lua` + project roots `package.json`/`go.mod`/`Cargo.toml` + `rustedition-rs`/`windowscmdshim-rs`) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_ENVVARSCOPES=original`); zero fallback; 416/416 (0.0% fallback) |
 
@@ -57,7 +57,8 @@
 
 - **Obligations scope & user decisions**: `rust-anything obligations . --check` currently reports **530** blockers (524 obligations without a recorded case — including non-CLI repo exports because `obligations-source.toml` still needs scope narrowing to the CLI surface — plus 6 unattested families). Per `whole-app.md` Rules 1–2, waiving, attesting, or binding obligations requires explicit user approval item by item.
 - **Remaining native coverage before `app lift`**:
-  - Block D: full `repro pack`/`review`/`run` containment and receipts.
+  - None: all 8 top-level CLI commands (`lingua`, `list`, `completion`, `utility`, `project`, `run`, `capsule`, `http`, `repro`) are 100% native in pure Rust with zero Node fallback.
+  - Final lift phase: record expanded black-box CLI fixtures covering Blocks A–D, narrow `obligations-source.toml` to CLI scope, review obligations with user approval, and run `rust-anything app lift .`.
 
 ## Out of Scope for Track 1A
 
