@@ -79,6 +79,19 @@ describe('lingua http run', () => {
         );
         return;
       }
+      if (req.url === '/ids') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            partition: '1',
+            orderId: '1024',
+            session: 'fake-session-77aa',
+            copy: 'id fake-session-77aa',
+            pinned: 'pin 77',
+          })
+        );
+        return;
+      }
       if (req.url === '/large') {
         res.writeHead(200, { 'content-type': 'text/plain' });
         res.end('A'.repeat(2048));
@@ -205,7 +218,44 @@ describe('lingua http run', () => {
     const result = (JSON.parse(fake.stdout) as { results: HttpRunFileResult[] }).results[0]!;
     expect(result.response?.headers.find((h) => h.name === 'x-echo-auth')?.value).toBe('<redacted>');
     expect(result.assertions?.[0]?.actual).toBe('<redacted>');
-    expect(result.captures).toEqual([{ targetVariable: 'seen', value: '<redacted>', masked: false }]);
+    expect(result.captures).toEqual([{ targetVariable: 'seen', value: '<redacted>', masked: true }]);
+  });
+
+  it('scrubs captures against known secrets and only long values from masked captures', async () => {
+    const capture = (id: string, path: string, targetVariable: string) => ({
+      id,
+      source: 'body-json',
+      path,
+      targetVariable,
+      enabled: true,
+    });
+    const reqPath = await writeFixture('ids.json', {
+      kind: 'lingua-http-request',
+      schemaVersion: 1,
+      name: 'Ids',
+      method: 'GET',
+      url: `${baseUrl}/ids`,
+      headers: [{ name: 'X-Pin', value: '{{PIN}}', enabled: true }],
+      captures: [
+        capture('c1', 'partition', 'partition_key'),
+        capture('c2', 'orderId', 'orderId'),
+        capture('c3', 'session', 'session'),
+        capture('c4', 'copy', 'copy'),
+        capture('c5', 'pinned', 'pinned'),
+      ],
+    });
+
+    const fake = createFakeIo({ PIN: '77' });
+    const code = await dispatch(['http', 'run', reqPath, '--var-from-env', 'PIN', '--json'], fake.io);
+    expect(code).toBe(CLI_EXIT_CODES.ok);
+    const result = (JSON.parse(fake.stdout) as { results: HttpRunFileResult[] }).results[0]!;
+    expect(result.captures).toEqual([
+      { targetVariable: 'partition_key', value: '[REDACTED]', masked: true },
+      { targetVariable: 'orderId', value: '1024', masked: false },
+      { targetVariable: 'session', value: '[REDACTED]', masked: true },
+      { targetVariable: 'copy', value: 'id <redacted>', masked: true },
+      { targetVariable: 'pinned', value: 'pin <redacted>', masked: true },
+    ]);
   });
 
   it('redacts literal secrets embedded in the request file from the echoed request', async () => {

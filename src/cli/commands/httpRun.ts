@@ -32,6 +32,7 @@ import {
   type HttpEnvironmentV1,
   type HttpEnvVariableV1,
 } from '../../shared/httpEnvironment';
+import { MIN_CAPTURED_SECRET_CHARS } from '../../shared/httpPersistedSecrets';
 import { runAssertions } from '../../shared/httpWorkspaceAssertions';
 import { applyCaptureRules } from '../../shared/httpWorkspaceCaptures';
 import {
@@ -460,6 +461,18 @@ export async function runHttpRunCommand(
         item.actual !== null ? maskSecretValuesInText(item.actual, allSecretValues) : null,
     }));
 
+    // Short values known only from masked captures are flags and counts: they would garble ids.
+    const captureSecretValues = [
+      ...secretValues,
+      ...maskedCaptureValues.filter((value) => value.trim().length >= MIN_CAPTURED_SECRET_CHARS),
+    ];
+    // A capture not masked by name can still hold an echoed secret.
+    const scrubbedCaptures = captures.map((capture) => {
+      if (capture.masked) return capture;
+      const value = maskSecretValuesInText(capture.value, captureSecretValues);
+      return value === capture.value ? capture : { ...capture, value, masked: true };
+    });
+
     const bodyBytes = Math.max(scrubbedResponse.sizeBytes, utf8ByteLength(scrubbedResponse.body));
     const bounded = truncateUtf8(scrubbedResponse.body, maxBodyBytes);
     const bodyTruncated = scrubbedResponse.tooLarge || bounded.truncated;
@@ -509,11 +522,7 @@ export async function runHttpRunCommand(
         ...(scrubbedResponse.timing !== undefined ? { timing: scrubbedResponse.timing } : {}),
       },
       assertions,
-      // A capture not masked by name can still hold an echoed secret.
-      captures: captures.map((capture) => ({
-        ...capture,
-        value: maskSecretValuesInText(capture.value, allSecretValues),
-      })),
+      captures: scrubbedCaptures,
     });
   }
 

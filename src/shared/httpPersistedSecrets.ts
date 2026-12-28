@@ -15,7 +15,7 @@ import { applyCaptureRules } from './httpWorkspaceCaptures';
 import type { HttpCaptureRule, HttpRequestV1, HttpResponseV1 } from './httpWorkspaceSchema';
 
 /** Shorter captures are flags and counts; masking them would garble every body. */
-const MIN_CAPTURED_SECRET_CHARS = 8;
+export const MIN_CAPTURED_SECRET_CHARS = 8;
 
 /** Whether a captured value is a secret: a long enough value bound for a secret-looking variable, or a token by shape. */
 function isSecretCapture(
@@ -23,7 +23,7 @@ function isSecretCapture(
   secretKeys: ReadonlySet<string>
 ): boolean {
   return (
-    value.length >= MIN_CAPTURED_SECRET_CHARS &&
+    value.trim().length >= MIN_CAPTURED_SECRET_CHARS &&
     (secretKeys.has(targetVariable) || looksSecret(targetVariable) || looksSecretValue(value))
   );
 }

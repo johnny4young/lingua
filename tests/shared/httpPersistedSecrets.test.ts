@@ -52,6 +52,12 @@ describe('what the HTTP store writes to disk', () => {
     expect(chainValue(tag, out.responsesByRequestId.login![0])).toBeNull();
   });
 
+  it('does not treat a short captured value padded with spaces as a secret', () => {
+    const body = { session: '1         ', count: 1 };
+    const out = maskPersistedHttpData(data(request({ captures: [rule('session', 'session')] }), [response(body)]));
+    expect(out.responsesByRequestId.login![0]!.body).toBe(JSON.stringify(body));
+  });
+
   it('masks secret rows of every scope, longest first', () => {
     const out = maskPersistedHttpData({
       requests: [request({ variables: [{ id: 'r', key: 'r', value: 'request-secret', secret: true }] })],
