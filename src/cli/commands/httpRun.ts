@@ -509,7 +509,11 @@ export async function runHttpRunCommand(
         ...(scrubbedResponse.timing !== undefined ? { timing: scrubbedResponse.timing } : {}),
       },
       assertions,
-      captures,
+      // A capture not masked by name can still hold an echoed secret.
+      captures: captures.map((capture) => ({
+        ...capture,
+        value: maskSecretValuesInText(capture.value, allSecretValues),
+      })),
     });
   }
 

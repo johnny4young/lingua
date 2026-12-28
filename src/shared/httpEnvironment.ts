@@ -103,9 +103,17 @@ export function looksSecret(key: string): boolean {
 
 /** The text with every secret value replaced by the redaction sentinel. */
 export function maskSecretValuesInText(input: string, secretValues: readonly string[]): string {
+  // Fetch trims header values before sending, so an echo can hold either form.
+  const forms = new Set(
+    secretValues.flatMap((secret) => {
+      const trimmed = secret.trim();
+      return trimmed.length > 0 ? [secret, trimmed] : [];
+    })
+  );
   let out = input;
-  for (const secret of secretValues) {
-    out = replaceAllLiteral(out, secret, REDACTED_SENTINEL);
+  // Longest first, so a secret that contains another is not left half masked.
+  for (const form of [...forms].sort((a, b) => b.length - a.length)) {
+    out = replaceAllLiteral(out, form, REDACTED_SENTINEL);
   }
   return out;
 }

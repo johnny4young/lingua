@@ -174,6 +174,40 @@ describe('lingua http run', () => {
     ]);
   });
 
+  it.each([
+    ['no surrounding whitespace', '', ''],
+    ['a trailing LF', '', '\n'],
+    ['a trailing CRLF', '', '\r\n'],
+    ['a trailing space and tab', '', ' \t'],
+    ['leading whitespace', ' \t\r\n', ''],
+  ])('scrubs an echoed secret passed with %s', async (_label, lead, trail) => {
+    const reqPath = await writeFixture('echo.json', {
+      kind: 'lingua-http-request',
+      schemaVersion: 1,
+      name: 'Echo',
+      method: 'GET',
+      url: `${baseUrl}/health`,
+      headers: [{ name: 'Authorization', value: '{{API_TOKEN}}', enabled: true }],
+      assertions: [
+        { id: 'a1', source: 'body-json', path: 'authSeen', comparator: 'contains', expected: 'fake', enabled: true },
+      ],
+      captures: [{ id: 'c1', source: 'header', path: 'x-echo-auth', targetVariable: 'seen', enabled: true }],
+    });
+
+    const fake = createFakeIo({ API_TOKEN: `${lead}fake-echo-value-42${trail}` });
+    const code = await dispatch(
+      ['http', 'run', reqPath, '--var-from-env', 'API_TOKEN', '--json'],
+      fake.io
+    );
+    expect(code).toBe(CLI_EXIT_CODES.ok);
+    expect(lastAuthHeader).toBe('fake-echo-value-42');
+    expect(fake.stdout).not.toContain('fake-echo-value-42');
+    const result = (JSON.parse(fake.stdout) as { results: HttpRunFileResult[] }).results[0]!;
+    expect(result.response?.headers.find((h) => h.name === 'x-echo-auth')?.value).toBe('<redacted>');
+    expect(result.assertions?.[0]?.actual).toBe('<redacted>');
+    expect(result.captures).toEqual([{ targetVariable: 'seen', value: '<redacted>', masked: false }]);
+  });
+
   it('redacts literal secrets embedded in the request file from the echoed request', async () => {
     const syntheticToken = ['ghp', 'literalSecretToken1234567890'].join('_');
     const reqPath = await writeFixture('literal.json', {
