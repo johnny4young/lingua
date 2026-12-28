@@ -669,6 +669,7 @@ fn run_single_step(step: &CliExecutionStep, ctx: StepRunContext<'_>) -> StepOutc
         }
     };
 
+    #[cfg(unix)]
     let child_pid = child.id();
     let stdin_thread = child.stdin.take().map(|mut pipe| {
         std::thread::spawn(move || {
@@ -691,6 +692,10 @@ fn run_single_step(step: &CliExecutionStep, ctx: StepRunContext<'_>) -> StepOutc
     let started = Instant::now();
     let deadline = started + Duration::from_millis(timeout_ms);
     let mut timed_out = false;
+    #[cfg_attr(
+        not(unix),
+        expect(unused_mut, reason = "signal forwarding sets stopped on unix")
+    )]
     let mut stopped = false;
     let mut kill_started: Option<Instant> = None;
     let mut exit_grace_started: Option<Instant> = None;

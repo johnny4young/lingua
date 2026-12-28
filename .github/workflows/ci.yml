@@ -162,6 +162,33 @@ jobs:
         run: pnpm audit --audit-level high
         continue-on-error: true
 
+  rust-cli:
+    name: Rust CLI (fmt + clippy + tests + licenses + release smoke)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          check-latest: true
+      - name: Ensure Rust stable toolchain (rustfmt + clippy)
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy --no-self-update
+          rustup default stable
+          rustc --version
+          cargo --version
+      - name: Rust third-party license policy
+        run: pnpm run check:rust-licenses
+      - name: Rust CLI fmt, clippy, unit and trycmd suites
+        run: pnpm run check:rust-cli
+      - name: Build and smoke standalone Rust CLI binary
+        run: |
+          cargo build --manifest-path rust/app/Cargo.toml --release
+          ./rust/app/target/release/lingua --version
+          printf hello | ./rust/app/target/release/lingua utility base64-encode | grep -Fx aGVsbG8=
+
   unit:
     name: Unit tests + project template smoke ${{ matrix.shard }}/2
     runs-on: ubuntu-latest
@@ -773,3 +800,14 @@ jobs:
       # drive-letter operands being mistaken for remote archive destinations.
       - name: Windows standalone CLI packaging smoke
         run: pnpm run package:cli -- --binary-only --expect-target windows-x64
+      - name: Ensure Rust stable toolchain (rustfmt + clippy)
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy --no-self-update
+          rustup default stable
+          rustc --version
+          cargo --version
+      - name: Windows Rust CLI fmt, clippy, unit tests and smoke
+        run: |
+          pnpm run check:rust-licenses
+          pnpm run check:rust-cli
+          cargo run --manifest-path rust/app/Cargo.toml -- --version

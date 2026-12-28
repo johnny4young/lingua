@@ -9,7 +9,9 @@
 //! - `src/shared/ai/explainError.ts` (`redactSecretsFromCode`)
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, OpenOptions};
+use std::fs;
+#[cfg(target_os = "macos")]
+use std::fs::OpenOptions;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -26,16 +28,18 @@ use crate::cli::cli_io::{
     OutputOpts, emit_failure, emit_failure_with_json_extra, finish_stdout,
     neutralize_control_characters, render_cli_notice, resolve_node_path, write_stdout_raw,
 };
+#[cfg(target_os = "macos")]
 use crate::cli::js_runner::{JsExecResult, build_cli_runtime_env, execute_cli_plan};
 use crate::cli::project_check::looks_secret;
-use crate::cli::runtime_targets::{
-    CliExecutionPlan, CliExecutionStep, StepKind, find_executable_on_path_in_cwd,
-};
+use crate::cli::runtime_targets::find_executable_on_path_in_cwd;
+#[cfg(target_os = "macos")]
+use crate::cli::runtime_targets::{CliExecutionPlan, CliExecutionStep, StepKind};
 use crate::cli::utility_adapters_extra::parse_js_date_string;
 use crate::cli::utility_engine::js_trim;
 
 const CLI_VERSION: &str = env!("LINGUA_CLI_VERSION");
 const DEFAULT_NODE_MAJOR: &str = env!("LINGUA_DEFAULT_NODE_MAJOR");
+#[cfg(target_os = "macos")]
 const MAX_STREAM_BYTES: usize = 256 * 1024;
 
 const CLI_OUTPUT_TRUNCATION_MARKER: &str = "\n[output truncated by Lingua CLI]\n";
@@ -1260,6 +1264,10 @@ fn compute_repro_approval_token(content_digest: &str, policy_digest: &str) -> St
 
 #[derive(Clone)]
 struct ReproNodeRuntime {
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "used by macOS Seatbelt launch")
+    )]
     path: String,
     version: String,
 }
@@ -1550,6 +1558,7 @@ fn compile_seatbelt_profile(node: &str, staging: &ReproStaging, policy: &Value) 
 // Private parent-owned staging (`reproStaging.ts`)
 // ---------------------------------------------------------------------------
 
+#[cfg(target_os = "macos")]
 struct ReproStaging {
     root: String,
     inputs: String,
@@ -1558,11 +1567,13 @@ struct ReproStaging {
     entry: String,
 }
 
+#[cfg(target_os = "macos")]
 struct StagingError {
     reason: &'static str,
     message: String,
 }
 
+#[cfg(target_os = "macos")]
 fn staged_path(inputs: &str, relative: &str) -> PathBuf {
     let mut p = PathBuf::from(inputs);
     for seg in relative.split('/') {
@@ -1571,6 +1582,7 @@ fn staged_path(inputs: &str, relative: &str) -> PathBuf {
     p
 }
 
+#[cfg(target_os = "macos")]
 fn create_private_temp_dir(parent: &Path) -> Result<PathBuf, std::io::Error> {
     let mut rand = [0u8; 6];
     for _ in 0..64 {
@@ -1596,6 +1608,7 @@ fn create_private_temp_dir(parent: &Path) -> Result<PathBuf, std::io::Error> {
     ))
 }
 
+#[cfg(target_os = "macos")]
 fn create_dir_0700(path: &Path) -> Result<(), std::io::Error> {
     #[cfg(unix)]
     {
@@ -1608,6 +1621,7 @@ fn create_dir_0700(path: &Path) -> Result<(), std::io::Error> {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn create_dir_all_0700(path: &Path) -> Result<(), std::io::Error> {
     #[cfg(unix)]
     {
@@ -1623,6 +1637,7 @@ fn create_dir_all_0700(path: &Path) -> Result<(), std::io::Error> {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn stage_repro_envelope(env: &ReproEnvelope) -> Result<ReproStaging, StagingError> {
     let parent = std::env::temp_dir();
     let root_pb = create_private_temp_dir(&parent).map_err(|e| StagingError {
@@ -1725,7 +1740,7 @@ fn stage_repro_envelope(env: &ReproEnvelope) -> Result<ReproStaging, StagingErro
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 fn restore_dir_permissions_recursive(dir: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
@@ -1743,6 +1758,7 @@ fn restore_dir_permissions_recursive(dir: &Path) {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn dispose_repro_staging(staging: &ReproStaging) -> Result<(), std::io::Error> {
     match fs::remove_dir_all(&staging.root) {
         Ok(()) => Ok(()),
@@ -2007,6 +2023,7 @@ fn summarize_repro_receipt(receipt: &Value, approved_policy: &Value) -> Value {
     })
 }
 
+#[cfg(target_os = "macos")]
 fn verdict_exit_code(overall: &str) -> u8 {
     match overall {
         "pass" => 0,
@@ -2016,6 +2033,7 @@ fn verdict_exit_code(overall: &str) -> u8 {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn strict_capsule_verdict_for_repro(capsule: &Value, run: &JsExecResult) -> &'static str {
     let refusal =
         capsuleverification_rs::port::capsule_strict_verification_refusal(capsule.clone())

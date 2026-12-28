@@ -446,6 +446,19 @@ for FAKE_DIFF in "$@"; do (eval "$PICK"); echo "---"; done`;
     expect(workflowText).toMatch(
       /windows-path-hardening:[\s\S]*?Windows standalone CLI packaging smoke[\s\S]*?pnpm run package:cli -- --binary-only --expect-target windows-x64/u
     );
+    expect(runLines(workflow, 'windows-path-hardening')).toContain('pnpm run check:rust-licenses');
+    expect(runLines(workflow, 'windows-path-hardening')).toContain('pnpm run check:rust-cli');
+  });
+
+  it('runs the pure-Rust CLI gates as a parallel blocking Linux job', () => {
+    const job = workflow.jobs?.['rust-cli'];
+    expect(job).toBeDefined();
+    expect(job?.['runs-on']).toBe('ubuntu-latest');
+    expect(job?.needs).toBeUndefined();
+    const commands = runLines(workflow, 'rust-cli');
+    expect(commands).toContain('pnpm run check:rust-licenses');
+    expect(commands).toContain('pnpm run check:rust-cli');
+    expect(commands).toContain('cargo build --manifest-path rust/app/Cargo.toml --release');
   });
 
   it('shards the end-to-end suite across parallel runners', () => {
